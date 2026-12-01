@@ -4,6 +4,7 @@ import "go:net/url"
 import "go:strconv"
 import "go:strings"
 
+import "ascii"
 import "secret"
 
 pub const MAX_HEARTBEAT_BYTES = 1024
@@ -27,11 +28,7 @@ pub fn validate_name(name: string) -> Result<(), error> {
   if name.length() > MAX_NAME_BYTES {
     return Err(errors.New(f"agent names must be at most {MAX_NAME_BYTES} bytes"))
   }
-  let allowed = "abcdefghijklmnopqrstuvwxyz0123456789-_"
-  if name.is_empty() || strings.ContainsFunc(name, |ch| !strings.ContainsRune(
-    allowed,
-    ch,
-  )) {
+  if name.is_empty() || !ascii.only_lower_alnum(name, "-_") {
     return Err(errors.New(
       "agent names must contain only lowercase ASCII letters, digits, hyphens, or underscores",
     ))
@@ -44,12 +41,13 @@ pub fn reporting_url(address: string) -> Result<string, error> {
     "agent.server_url must be an HTTPS origin or a loopback HTTP origin",
   )
   let mut parsed = url.Parse(address).map_err(|_| invalid_url)?
-  if parsed.Hostname().is_empty() || strings.HasSuffix(parsed.Host, ":") || parsed.User.is_some() || strings.ContainsAny(
-    address,
-    "?#",
-  ) || (parsed.Path != "" && parsed.Path != "/") || parsed.RawPath != "" {
-    return Err(invalid_url)
-  }
+  let bad_host = parsed.Hostname().is_empty() ||
+  strings.HasSuffix(parsed.Host, ":")
+  // check raw address for ?/# so bare delimiters that url.Parse drops are rejected.
+  let has_extra = parsed.User.is_some() || strings.ContainsAny(address, "?#") ||
+  (parsed.Path != "" && parsed.Path != "/") ||
+  parsed.RawPath != ""
+  if bad_host || has_extra { return Err(invalid_url) }
   let loopback = netip
     .ParseAddr(parsed.Hostname())
     .map_or(false, |ip| ip.Zone() == "" && ip.Unmap().IsLoopback())

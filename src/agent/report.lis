@@ -45,15 +45,11 @@ pub fn run(
   loop {
     let result = report(ctx, &client, endpoint, token, body)
     if ctx.Err().is_some() { return Ok(()) }
-    match result {
-      Ok(()) if !ready => {
-        fmt.Println("agent: heartbeat acknowledged")
-        ready = true
-      },
-      Ok(()) => (),
-      Err(err) => {
-        let _ = fmt.Fprintln(os.Stderr, f"agent: {err}")
-      },
+    if let Err(err) = result {
+      let _ = fmt.Fprintln(os.Stderr, f"agent: {err}")
+    } else if !ready {
+      fmt.Println("agent: heartbeat acknowledged")
+      ready = true
     }
     select {
       match ctx.Done().receive() {
@@ -78,12 +74,12 @@ fn report(
   let mut request = http
     .NewRequestWithContext(ctx, "POST", endpoint, Some(strings.NewReader(body)))
     .map_err(|_| errors.New("could not create heartbeat request"))?
-  let Some(request_headers) = request.Header else {
-    return Err(errors.New("heartbeat request has no headers"))
-  }
-  let mut headers = request_headers
+  let mut headers = request.Header.ok_or_else(|| errors.New(
+    "heartbeat request has no headers",
+  ))?
   headers.Set("Content-Type", "application/json")
   headers.Set("Authorization", f"Bearer {token}")
+  // strip net/http's *url.Error wrapper while keeping the underlying transport error.
   let response = client
     .Do(request)
     .map_err(|err| errors.Unwrap(err).unwrap_or(err))

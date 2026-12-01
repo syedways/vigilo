@@ -81,22 +81,28 @@ fn serve_heartbeat(
   response: http.ResponseWriter,
   request: mut Ref<http.Request>,
 ) {
-  if request.Method != "POST" {
-    response.Header().Set("Allow", "POST")
-    http.Error(response, "method not allowed", http.StatusMethodNotAllowed)
+  if !allow_method(response, request.Method, "POST") { return }
+  let Err((status, message)) = handle_heartbeat(agents, response, request) else {
+    response.WriteHeader(http.StatusNoContent)
     return
   }
-  let Some((configured, expected_name)) = authenticate_heartbeat(
-    agents,
-    request,
-  ) else {
-    reject_heartbeat(response)
-    return
+  if status == http.StatusUnauthorized {
+    response.Header().Set("WWW-Authenticate", "Bearer")
   }
-  let Some(body) = request.Body else {
-    http.Error(response, "invalid heartbeat", http.StatusBadRequest)
-    return
-  }
+  http.Error(response, message, status)
+}
+
+fn handle_heartbeat(
+  agents: Option<Agents>,
+  response: http.ResponseWriter,
+  request: mut Ref<http.Request>,
+) -> Result<(), (int, string)> {
+  let unauthorized = (http.StatusUnauthorized, "unauthorized")
+  let bad_request = (http.StatusBadRequest, "invalid heartbeat")
+  let (configured, expected_name) = authenticate_heartbeat(agents, request).ok_or(
+    unauthorized,
+  )?
+  let body = request.Body.ok_or(bad_request)?
   let limited = http.MaxBytesReader(
     response,
     body,
@@ -106,63 +112,37 @@ fn serve_heartbeat(
     Partial.Ok(contents) => contents,
     Partial.Err(err) | Partial.Both(_, err) => {
       if assert_type<Ref<http.MaxBytesError>>(err).is_some() {
-        http.Error(
-          response,
-          "heartbeat too large",
-          http.StatusRequestEntityTooLarge,
-        )
-      } else {
-        http.Error(response, "invalid heartbeat", http.StatusBadRequest)
+        return Err((http.StatusRequestEntityTooLarge, "heartbeat too large"))
       }
-      return
+      return Err(bad_request)
     },
   }
+  // map decoding enforces the exact lowercase "name" key and a string value.
   let mut payload = Map.new<string, string>()
   let result = json.Unmarshal(contents, &payload)
   let name = payload.get("name").unwrap_or("")
   if result.is_err() || payload.length() != 1 || agent
     .validate_name(name)
     .is_err() {
-    http.Error(response, "invalid heartbeat", http.StatusBadRequest)
-    return
+    return Err(bad_request)
   }
-  if name != expected_name {
-    reject_heartbeat(response)
-    return
-  }
-  if (configured.record)(request.Context(), name).is_err() {
-    http.Error(
-      response,
-      "heartbeat storage unavailable",
-      http.StatusServiceUnavailable,
-    )
-    return
-  }
-  response.WriteHeader(http.StatusNoContent)
+  if name != expected_name { return Err(unauthorized) }
+  (configured.record)(request.Context(), name).map_err(|_| {
+    (http.StatusServiceUnavailable, "heartbeat storage unavailable")
+  })
 }
 
 fn authenticate_heartbeat(
   agents: Option<Agents>,
   request: Ref<http.Request>,
 ) -> Option<(Agents, string)> {
-  let Some(configured) = agents else {
-    return None
-  }
-  let Some(headers) = request.Header else {
-    return None
-  }
-  let (scheme, token, _) = strings.Cut(headers.Get("Authorization"), " ")
+  let configured = agents?
+  let (scheme, token, _) = strings.Cut(
+    request.Header?.Get("Authorization"),
+    " ",
+  )
   if !strings.EqualFold(scheme, "Bearer") { return None }
-  let Ok(decoded) = secret.decode_token(token) else {
-    return None
-  }
-  let Some(name) = configured.tokens.get(secret.digest_token(decoded)) else {
-    return None
-  }
+  let decoded = secret.decode_token(token).ok()?
+  let name = configured.tokens.get(secret.digest_token(decoded))?
   Some((configured, name))
-}
-
-fn reject_heartbeat(response: http.ResponseWriter) {
-  response.Header().Set("WWW-Authenticate", "Bearer")
-  http.Error(response, "unauthorized", http.StatusUnauthorized)
 }

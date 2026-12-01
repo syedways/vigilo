@@ -52,6 +52,7 @@ pub fn prune_contacts(
   }
   let mut tx = db.BeginTx(ctx, None)?
   defer tx.Rollback()
+  // close the query cursor before deleting on the single-connection transaction.
   let existing = contact_names(tx, ctx)?
   for name in existing {
     if allowed.get(name).is_none() {
