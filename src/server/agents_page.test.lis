@@ -15,7 +15,7 @@ fn agent_status_uses_the_ninety_second_boundary() {
   let never = agent_row("web", None, contact)
   assert never.status == "Never seen"
   assert never.contact == ""
-  let boundary = contact.Add(90 * time.Second)
+  let boundary = contact.Add(ONLINE_WINDOW)
   let online = agent_row("web", Some(contact), boundary)
   assert online.status == "Online"
   assert online.contact == "2026-11-22T20:02:03Z"

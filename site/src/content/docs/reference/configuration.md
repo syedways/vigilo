@@ -142,10 +142,10 @@ server_url = "https://vigilo.example.com"
 token_file = "/run/secrets/vigilo-web-01"
 ```
 
-For a remote server, use its HTTPS origin. The agent uses the machine's system
-trust store. On a trusted host running both roles, you can keep both tables in
-one file and use `http://127.0.0.1:8080` for the default loopback listener.
-Loopback HTTP trusts the local process listening on that port.
+Use an HTTPS origin for a remote server; the agent trusts the system
+certificate store. When running both roles on one host, you can keep both
+sections in one file and point `server_url` at `http://127.0.0.1:8080`
+(loopback HTTP trusts the local listener on that port).
 
 For systemd credentials, replace both `token_file` entries with
 `token_credential = "web-01-token"` and set
@@ -160,6 +160,9 @@ its first report, **Online** for 90 seconds after its latest report, and
 
 ## All settings
 
+Check and agent names use lowercase ASCII letters, digits, hyphens, or
+underscores.
+
 ### Server
 
 | Key | Default | Accepted values |
@@ -169,7 +172,7 @@ its first report, **Online** for 90 seconds after its latest report, and
 | `server.tls.certificate_file` | None | Absolute path to the PEM certificate chain. Required if `server.tls` is present. |
 | `server.tls.key_file` | None | Absolute path to the matching PEM private key. Required if `server.tls` is present. |
 | `server.storage.path` | `"/var/lib/vigilo/vigilo.db"` | Absolute SQLite database path for check history and agent contacts. |
-| `server.checks.<name>.url` | Required for each check | HTTP or HTTPS URL without credentials or a fragment. Names use lowercase ASCII letters, digits, hyphens, or underscores. |
+| `server.checks.<name>.url` | Required for each check | HTTP or HTTPS URL without credentials or a fragment. |
 | `server.checks.<name>.interval` | `"1m"` | A duration of at least one second, such as `"30s"` or `"5m"`. |
 | `server.agents.<name>.token_file` | None | Absolute path to the machine's token file. Choose one token source per registration. |
 | `server.agents.<name>.token_credential` | None | systemd credential name for the machine's token. |
@@ -190,7 +193,7 @@ in front of its loopback listener.
 
 | Key | Default | Accepted values |
 | --- | --- | --- |
-| `agent.name` | Required | Matches the server registration. Names used for reporting contain 1 to 1,013 lowercase ASCII letters, digits, hyphens, or underscores. |
+| `agent.name` | Required | Matches `server.agents.<name>` when reporting. |
 | `agent.server_url` | None | HTTPS origin or HTTP origin with a literal loopback IP. |
 | `agent.token_file` | None | Absolute path to the machine's token file. |
 | `agent.token_credential` | None | systemd credential name for the machine's token. |

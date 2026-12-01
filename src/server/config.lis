@@ -6,6 +6,7 @@ import "go:strconv"
 import "go:strings"
 import "go:time"
 
+import "ascii"
 import "secret"
 
 pub struct Config {
@@ -24,11 +25,7 @@ pub fn parse_http_check(
   endpoint: string,
   interval: string,
 ) -> Result<HttpCheck, error> {
-  let allowed = "abcdefghijklmnopqrstuvwxyz0123456789-_"
-  if name.is_empty() || strings.ContainsFunc(name, |ch| !strings.ContainsRune(
-    allowed,
-    ch,
-  )) {
+  if name.is_empty() || !ascii.only_lower_alnum(name, "-_") {
     return Err(errors.New(
       "check names must contain only lowercase ASCII letters, digits, hyphens, or underscores",
     ))

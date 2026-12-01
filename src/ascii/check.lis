@@ -1,0 +1,18 @@
+import "go:strings"
+
+pub fn only_lower_alnum(value: string, extra: string) -> bool {
+  only_chars(value, false, extra)
+}
+
+pub fn only_alnum(value: string, extra: string) -> bool {
+  only_chars(value, true, extra)
+}
+
+fn only_chars(value: string, allow_upper: bool, extra: string) -> bool {
+  !strings.ContainsFunc(value, |ch| {
+    let letter = (ch >= 'a' && ch <= 'z') ||
+    (allow_upper && ch >= 'A' && ch <= 'Z')
+    let digit = ch >= '0' && ch <= '9'
+    !(letter || digit || strings.ContainsRune(extra, ch))
+  })
+}

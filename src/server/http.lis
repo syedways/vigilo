@@ -9,6 +9,7 @@ import "go:net/http"
 import "go:strings"
 import "go:time"
 
+import "agent"
 import "storage"
 
 pub fn run(
@@ -67,35 +68,14 @@ pub fn run(
     }
   }
   if !checks.is_empty() {
-    handler.history = Some(
-      History {
-        recent: |request_ctx, name, limit| storage.recent(
-          db,
-          request_ctx,
-          name,
-          limit,
-        ),
-        checks,
-      },
-    )
+    let recent = |c, name, limit| storage.recent(db, c, name, limit)
+    handler.history = Some(History { recent, checks })
   }
   if !names.is_empty() {
-    handler.agents = Some(
-      Agents {
-        names,
-        tokens,
-        record: coalesce_records(
-          |request_ctx, name| storage.record_contact(
-            db,
-            request_ctx,
-            name,
-            time.Now,
-          ),
-          time.Now,
-        ),
-        contacts: |request_ctx| storage.contacts(db, request_ctx),
-      },
-    )
+    let write = |c, name| storage.record_contact(db, c, name, time.Now)
+    let record = coalesce_records(write, time.Now)
+    let contacts = |c| storage.contacts(db, c)
+    handler.agents = Some(Agents { names, tokens, record, contacts })
   }
   serve_http(ctx, listener, handler, scheme)
 }
@@ -171,16 +151,7 @@ fn new_handler(auth: Auth) -> Result<Handler, error> {
   let overview = new_overview(time.Now())?
   let checks_page = parse_page(CHECKS_CONTENT)?
   let agents_page = parse_page(AGENTS_CONTENT)?
-  Ok(
-    Handler {
-      auth,
-      overview,
-      checks_page,
-      history: None,
-      agents_page,
-      agents: None,
-    },
-  )
+  Ok(Handler { auth, overview, checks_page, agents_page, .. })
 }
 
 impl Handler {
@@ -199,7 +170,8 @@ impl Handler {
       http.NotFound(response, request)
       return
     }
-    if url.Path == "/api/agents/heartbeat" {
+    // agent heartbeats use per-machine bearer tokens instead of admin auth.
+    if url.Path == agent.HEARTBEAT_PATH {
       serve_heartbeat(self.agents, response, request)
       return
     }
@@ -212,23 +184,23 @@ impl Handler {
     }
     match url.Path {
       "/" => {
-        if allow_get(response, request.Method) {
+        if allow_method(response, request.Method, "GET") {
           serve_overview(self.overview, response)
         }
       },
       "/checks" => {
-        if allow_get(response, request.Method) {
+        if allow_method(response, request.Method, "GET") {
           let name = url.Query().Get("check")
           serve_checks(self.checks_page, self.history, response, request, name)
         }
       },
       "/agents" => {
-        if allow_get(response, request.Method) {
+        if allow_method(response, request.Method, "GET") {
           serve_agents(self.agents_page, self.agents, response, request)
         }
       },
       "/healthz" => {
-        if allow_get(response, request.Method) {
+        if allow_method(response, request.Method, "GET") {
           response.Header().Set("Content-Type", "text/plain; charset=utf-8")
           let _ = fmt.Fprintln(response, "ok")
         }
@@ -244,9 +216,13 @@ impl Handler {
   }
 }
 
-fn allow_get(response: http.ResponseWriter, method: string) -> bool {
-  if method == "GET" { return true }
-  response.Header().Set("Allow", "GET")
+fn allow_method(
+  response: http.ResponseWriter,
+  method: string,
+  allowed: string,
+) -> bool {
+  if method == allowed { return true }
+  response.Header().Set("Allow", allowed)
   http.Error(response, "method not allowed", http.StatusMethodNotAllowed)
   false
 }
@@ -265,7 +241,7 @@ fn serve_history(
     http.NotFound(response, request)
     return
   }
-  if !allow_get(response, request.Method) { return }
+  if !allow_method(response, request.Method, "GET") { return }
   let Ok(samples) = (history.recent)(
     request.Context(),
     name,
