@@ -3,6 +3,7 @@
   stdenvNoCC,
   fetchurl,
   go_1_27,
+  zstd,
 }:
 let
   manifest = builtins.fromTOML (builtins.readFile ../lisette.toml);
@@ -111,6 +112,33 @@ let
       find "$out" -type f -name list -exec sort -o {} {} \;
     '';
   };
+  goBuildCache = stdenvNoCC.mkDerivation {
+    name = "vigilo-go-build-cache";
+    strictDeps = true;
+    nativeBuildInputs = [ go_1_27 ];
+    CGO_ENABLED = "0";
+    GOTOOLCHAIN = "local";
+    GOPROXY = "file://${goModules}";
+    GOSUMDB = "off";
+    dontUnpack = true;
+    dontConfigure = true;
+    dontFixup = true;
+    allowedReferences = [ ];
+    buildPhase = ''
+      ${goEnv}
+      mkdir -p "$TMPDIR/dependencies"
+      cd "$TMPDIR/dependencies"
+      install -m644 ${goMod} go.mod
+      cp ${goImports} imports.go
+      go mod tidy
+      go build -trimpath ./...
+      go run github.com/ivov/lisette/bindgen@v${compilerVersion} pkg \
+        -target linux/amd64 github.com/pelletier/go-toml/v2 >/dev/null
+    '';
+    installPhase = ''
+      tar -C "$GOCACHE" -cf - . | ${lib.getExe zstd} -q -o "$out"
+    '';
+  };
 in
 stdenvNoCC.mkDerivation (_finalAttrs: {
   pname = "vigilo";
@@ -127,7 +155,11 @@ stdenvNoCC.mkDerivation (_finalAttrs: {
   # emission also resolves modules, and Lisette clears GOFLAGS.
   GOPROXY = "file://${goModules}";
   GOSUMDB = "off";
-  preBuild = goEnv;
+  preBuild = goEnv + ''
+    mkdir -p "$GOCACHE"
+    # refresh timestamps so go keeps entries from older seed archives.
+    ${lib.getExe zstd} -dc ${goBuildCache} | tar -xmf - -C "$GOCACHE"
+  '';
   buildPhase = ''
     runHook preBuild
     lis emit
@@ -147,7 +179,7 @@ stdenvNoCC.mkDerivation (_finalAttrs: {
     install -Dm755 target/vigilo "$out/bin/vigilo"
     runHook postInstall
   '';
-  passthru = { inherit lisette goModules; };
+  passthru = { inherit lisette goModules goBuildCache; };
   meta = {
     description = "lightweight self-hosted monitoring daemon";
     homepage = "https://github.com/syedways/vigilo";

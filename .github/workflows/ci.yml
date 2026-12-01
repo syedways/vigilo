@@ -3,6 +3,14 @@ name: CI
 on:
   pull_request:
     branches: [main]
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/ci.yml
+      - flake.lock
+      - lisette.toml
+      - mise.toml
+      - nix/package.nix
 
 permissions:
   contents: read
@@ -12,11 +20,12 @@ defaults:
     shell: bash
 
 concurrency:
-  group: vigilo-ci-${{ github.event.pull_request.number }}
+  group: vigilo-ci-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
 jobs:
   verify:
+    if: ${{ github.event_name == 'pull_request' }}
     name: ${{ matrix.name }}
     runs-on: ubuntu-26.04
     timeout-minutes: 10
@@ -76,13 +85,39 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Install Determinate Nix
-        uses: DeterminateSystems/determinate-nix-action@4b040423529d49b1a19ba918742e0aa9aa95031a # v3.24.3
+      - name: Install Nix
+        uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
         with:
-          diagnostic-endpoint: ""
+          extra_nix_config: |
+            substituters = https://cache.nixos.org/
+
+      - name: Restore cached Nix build inputs
+        id: nix-inputs
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/vigilo-nix-inputs.nar
+          key: vigilo-nix-inputs-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('flake.lock', 'lisette.toml', 'mise.toml', 'nix/package.nix') }}
+
+      - name: Import cached Nix build inputs
+        if: ${{ steps.nix-inputs.outputs.cache-hit == 'true' }}
+        run: nix-store --import < "$RUNNER_TEMP/vigilo-nix-inputs.nar"
 
       - name: Require KVM
         run: test -r /dev/kvm && test -w /dev/kvm
 
       - name: Run Nix flake checks
         run: nix flake check --print-build-logs
+
+      - name: Export Nix build inputs
+        if: ${{ steps.nix-inputs.outputs.cache-hit != 'true' }}
+        run: |
+          paths=$(nix build --no-link --print-out-paths .#vigilo.goModules .#vigilo.goBuildCache .#vigilo.lisette)
+          mapfile -t inputs <<< "$paths"
+          nix-store --export "${inputs[@]}" > "$RUNNER_TEMP/vigilo-nix-inputs.nar"
+
+      - name: Save Nix build inputs
+        if: ${{ steps.nix-inputs.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/vigilo-nix-inputs.nar
+          key: ${{ steps.nix-inputs.outputs.cache-primary-key }}
