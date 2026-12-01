@@ -57,6 +57,16 @@ let
       ${lib.concatStringsSep "\n  " requirements}
     )
   '';
+  goImports = builtins.toFile "vigilo-dependency-imports.go" ''
+    package dependencies
+
+    import (
+      _ "github.com/ivov/lisette/prelude"
+      _ "github.com/ivov/lisette/prelude/testkit"
+      _ "github.com/pelletier/go-toml/v2"
+      _ "modernc.org/sqlite"
+    )
+  '';
   bindgenMod = builtins.toFile "vigilo-bindgen.mod" ''
     module vigilo-bindgen-dependencies
 
@@ -66,14 +76,11 @@ let
   '';
   goModules = stdenvNoCC.mkDerivation {
     name = "vigilo-go-modules";
-    src = source;
     strictDeps = true;
-    nativeBuildInputs = [
-      lisette
-      go_1_27
-    ];
+    nativeBuildInputs = [ go_1_27 ];
     CGO_ENABLED = "0";
     GOTOOLCHAIN = "local";
+    dontUnpack = true;
     dontConfigure = true;
     dontFixup = true;
     outputHashMode = "recursive";
@@ -83,21 +90,18 @@ let
       ${goEnv}
       export GOPROXY=https://proxy.golang.org
       export GOSUMDB=sum.golang.org
-      project_dir="$PWD"
       mkdir -p "$TMPDIR/dependencies" "$TMPDIR/bindgen"
       cd "$TMPDIR/dependencies"
-      cp ${goMod} go.mod
+      install -m644 ${goMod} go.mod
       go mod download all
       # go run bindgen@version resolves its own module graph.
       cd "$TMPDIR/bindgen"
       cp ${bindgenMod} go.mod
       go mod download all
-      cd "$project_dir"
-      # cached version lists keep tool deprecation checks on pinned versions.
-      export GOPROXY="file://$GOPATH/pkg/mod/cache/download,https://proxy.golang.org"
-      lis emit
-      # emit test imports without running tests in the fetch derivation.
-      lis test --filter vigilo_prefetch_no_matching_test
+      cd "$TMPDIR/dependencies"
+      cp ${goImports} imports.go
+      # tidy also fetches dependencies of tests in imported packages.
+      go mod tidy
     '';
     installPhase = ''
       cp -r "$GOPATH/pkg/mod/cache/download" "$out"
@@ -133,7 +137,8 @@ stdenvNoCC.mkDerivation (_finalAttrs: {
   doCheck = true;
   checkPhase = ''
     runHook preCheck
-    lis test
+    # match the build flags so go can reuse compiled dependencies.
+    lis test --go-flags "-trimpath"
     go version -m target/vigilo | grep -q 'CGO_ENABLED=0'
     runHook postCheck
   '';
