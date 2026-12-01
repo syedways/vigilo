@@ -15,10 +15,6 @@ concurrency:
   group: vigilo-ci-${{ github.event.pull_request.number }}
   cancel-in-progress: true
 
-env:
-  MISE_LOCKED: "1"
-  MISE_NO_HOOKS: "1"
-
 jobs:
   verify:
     name: ${{ matrix.name }}
@@ -36,6 +32,8 @@ jobs:
             tools: go,lisette,bun
     env:
       MISE_ENABLE_TOOLS: ${{ matrix.tools }}
+      MISE_LOCKED: "1"
+      MISE_NO_HOOKS: "1"
     steps:
       - name: Check out the repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -67,3 +65,24 @@ jobs:
       - name: Build and run integration tests
         if: ${{ matrix.check == 'app' }}
         run: mise run test:integration
+
+  nixos:
+    name: NixOS VM tests
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Determinate Nix
+        uses: DeterminateSystems/determinate-nix-action@4b040423529d49b1a19ba918742e0aa9aa95031a # v3.24.3
+        with:
+          diagnostic-endpoint: ""
+
+      - name: Require KVM
+        run: test -r /dev/kvm && test -w /dev/kvm
+
+      - name: Run Nix flake checks
+        run: nix flake check --print-build-logs
