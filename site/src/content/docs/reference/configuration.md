@@ -201,3 +201,38 @@ in front of its loopback listener.
 To start an agent, supply `server_url` and choose one token source. A name-only
 section is valid for config checks. Each token is 64 hexadecimal characters
 with an optional final newline (LF or CRLF).
+
+## Run on NixOS
+
+Add `github:syedways/vigilo` as a flake input
+(`inputs.vigilo.url = "github:syedways/vigilo";`), import
+`vigilo.nixosModules.default`, and enable the server or agent with its runtime
+secret path. The default package targets `x86_64-linux`. The module loads secrets
+with systemd's `LoadCredential` and runs `vigilo-server` and `vigilo-agent` under
+separate system accounts.
+
+```nix
+{ inputs, ... }:
+{
+  imports = [ inputs.vigilo.nixosModules.default ];
+
+  services.vigilo.server = {
+    enable = true;
+    admin.passwordFile = "/run/secrets/vigilo-admin";
+    settings.admin.username = "admin";
+    agents.web-01.tokenFile = "/run/secrets/vigilo-web-01";
+  };
+
+  services.vigilo.agent = {
+    enable = true;
+    tokenFile = "/run/secrets/vigilo-web-01";
+    settings = {
+      name = "web-01";
+      server_url = "https://vigilo.example.com";
+    };
+  };
+}
+```
+
+Provide the secret files before starting the units. After rotating a secret,
+restart `vigilo-server` or `vigilo-agent` as needed.
