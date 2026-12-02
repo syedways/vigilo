@@ -8,7 +8,8 @@
 let
   cfg = config.services.vigilo;
   toml = pkgs.formats.toml { };
-  absPath = lib.types.addCheck lib.types.str (lib.hasPrefix "/");
+  absPath = lib.types.strMatching "/[^\r\n]*";
+  credential = id: path: "${id}:${lib.replaceStrings [ "%" ] [ "%%" ] path}";
   roleOptions = role: {
     enable = lib.mkEnableOption "vigilo ${role}";
     package = lib.mkOption {
@@ -62,7 +63,13 @@ let
       name = "vigilo-${role}";
     in
     lib.mkIf service.enable {
-      inherit assertions;
+      assertions = [
+        {
+          assertion = lib.meta.availableOn pkgs.stdenv.hostPlatform service.package;
+          message = "services.vigilo.${role}.package does not support ${pkgs.stdenv.hostPlatform.system}";
+        }
+      ]
+      ++ assertions;
       users.groups.${name} = { };
       users.users.${name} = {
         isSystemUser = true;
@@ -72,7 +79,6 @@ let
         description = "vigilo ${role}";
         wantedBy = [ "multi-user.target" ];
         after = [ "network.target" ] ++ after;
-        restartTriggers = [ configFile ];
         serviceConfig = {
           Type = "simple";
           ExecStart = "${lib.getExe service.package} ${role} ${configFile}";
@@ -153,8 +159,10 @@ in
         StateDirectory = "vigilo";
         StateDirectoryMode = "0700";
         LoadCredential =
-          lib.optional (passwordFile != null) "vigilo-admin-password:${passwordFile}"
-          ++ lib.mapAttrsToList (name: agent: "vigilo-agent-${name}:${agent.tokenFile}") cfg.server.agents;
+          lib.optional (passwordFile != null) (credential "vigilo-admin-password" passwordFile)
+          ++ lib.mapAttrsToList (
+            name: agent: credential "vigilo-agent-${name}" agent.tokenFile
+          ) cfg.server.agents;
       };
     })
     (mkRole {
@@ -176,7 +184,7 @@ in
       ];
       serviceConfig = {
         InaccessiblePaths = [ "-/var/lib/vigilo" ];
-        LoadCredential = lib.optional (tokenFile != null) "vigilo-agent-token:${tokenFile}";
+        LoadCredential = lib.optional (tokenFile != null) (credential "vigilo-agent-token" tokenFile);
       };
     })
   ];

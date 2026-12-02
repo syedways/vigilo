@@ -8,6 +8,7 @@ on:
     paths:
       - .github/workflows/ci.yml
       - flake.lock
+      - flake.nix
       - lisette.toml
       - mise.toml
       - nix/package.nix
@@ -91,12 +92,12 @@ jobs:
           extra_nix_config: |
             substituters = https://cache.nixos.org/
 
-      - name: Restore cached Nix build inputs
+      - name: Cache Nix build inputs
         id: nix-inputs
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/vigilo-nix-inputs.nar
-          key: vigilo-nix-inputs-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('flake.lock', 'lisette.toml', 'mise.toml', 'nix/package.nix') }}
+          key: vigilo-nix-inputs-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('flake.lock', 'flake.nix', 'lisette.toml', 'mise.toml', 'nix/package.nix') }}
 
       - name: Import cached Nix build inputs
         if: ${{ steps.nix-inputs.outputs.cache-hit == 'true' }}
@@ -114,10 +115,3 @@ jobs:
           paths=$(nix build --no-link --print-out-paths .#vigilo.goModules .#vigilo.goBuildCache .#vigilo.lisette)
           mapfile -t inputs <<< "$paths"
           nix-store --export "${inputs[@]}" > "$RUNNER_TEMP/vigilo-nix-inputs.nar"
-
-      - name: Save Nix build inputs
-        if: ${{ steps.nix-inputs.outputs.cache-hit != 'true' }}
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ runner.temp }}/vigilo-nix-inputs.nar
-          key: ${{ steps.nix-inputs.outputs.cache-primary-key }}

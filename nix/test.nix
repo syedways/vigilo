@@ -1,14 +1,7 @@
-{
-  module,
-  requireKvm ? true,
-}:
-{ pkgs, ... }:
+{ module, requireKvm }:
+{ lib, pkgs, ... }:
 let
-  guestTests = pkgs.runCommand "vigilo-bun-tests" { } ''
-    mkdir -p "$out"
-    cp ${../tests/fixtures.ts} "$out/fixtures.ts"
-    cp ${./services.test.ts} "$out/services.test.ts"
-  '';
+  tokenFile = "/run/vigilo-token-%n";
 in
 {
   name = "vigilo";
@@ -17,23 +10,22 @@ in
     imports = [ module ];
     system.stateVersion = "26.11";
     documentation.enable = false;
-    virtualisation.memorySize = 1024;
     virtualisation.cores = 2;
     environment.systemPackages = [ pkgs.util-linux ];
     systemd.tmpfiles.rules = [
       "f /run/vigilo-admin-test 0600 root root - test-admin-password"
-      "f /run/vigilo-token-test 0600 root root - 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+      "f /run/vigilo-token-%%n 0600 root root - 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
     ];
     services.vigilo = {
       server = {
         enable = true;
         admin.passwordFile = "/run/vigilo-admin-test";
         settings.admin.username = "admin";
-        agents.vm-agent.tokenFile = "/run/vigilo-token-test";
+        agents.vm-agent.tokenFile = tokenFile;
       };
       agent = {
         enable = true;
-        tokenFile = "/run/vigilo-token-test";
+        inherit tokenFile;
         settings = {
           name = "vm-agent";
           server_url = "http://127.0.0.1:8080";
@@ -42,9 +34,54 @@ in
     };
   };
   testScript = ''
+    from datetime import timedelta
+
+    server, agent = "vigilo-server.service", "vigilo-agent.service"
+    state = "/var/lib/vigilo"
+    db = f"{state}/vigilo.db"
+    timeout = timedelta(seconds=30)
+
+    def unit_property(unit: str, field: str) -> str:
+        return machine.succeed(f"systemctl show -p {field} --value {unit}", timeout=timeout).strip()
+
     start_all()
-    machine.wait_for_unit("vigilo-server.service")
-    machine.wait_for_unit("vigilo-agent.service")
-    machine.succeed("${pkgs.lib.getExe pkgs.bun} test ${guestTests}/services.test.ts")
+    for unit in (server, agent):
+        machine.wait_for_unit(unit, timeout=timeout)
+    machine.wait_for_open_port(8080, addr="127.0.0.1", timeout=timeout)
+
+    # retry the initial heartbeat with the server listening.
+    machine.succeed(f"systemctl restart {agent}", timeout=timeout)
+    pid = unit_property(agent, "MainPID")
+    assert int(pid) > 0, pid
+    machine.wait_until_succeeds(
+        f"journalctl --no-pager _SYSTEMD_UNIT={agent} _PID={pid}"
+        " | grep -F 'agent: heartbeat acknowledged'",
+        timeout=timeout,
+    )
+    response = machine.succeed(
+        "${lib.getExe pkgs.curl} -fsS -u admin:test-admin-password"
+        " -w '\\n%{http_code}' http://127.0.0.1:8080/agents",
+        timeout=timeout,
+    )
+    assert response.rstrip().endswith("\n200"), response
+    assert ">vm-agent</th><td>Online</td>" in response, response
+
+    mount = f"nsenter -t {pid} -m --"
+    machine.succeed(
+        "test \"$(stat -c %u:%a ${tokenFile})\" = 0:600",
+        f'test "$(stat -c %a {state})" = 700',
+        f'test "$(stat -c %a {db})" = 600',
+        f"runuser -u vigilo-agent -- test ! -r {db}",
+        f"{mount} test -d {state}",
+        f"{mount} test ! -e {db}",
+        timeout=timeout,
+    )
+    assert unit_property(server, "User") == "vigilo-server"
+    assert unit_property(agent, "User") == "vigilo-agent"
+    machine.succeed(f"systemctl stop {agent} {server}", timeout=timeout)
+    for unit in (agent, server):
+        assert unit_property(unit, "ActiveState") == "inactive"
+        assert unit_property(unit, "Result") == "success"
+        assert unit_property(unit, "ExecMainStatus") == "0"
   '';
 }

@@ -207,8 +207,9 @@ with an optional final newline (LF or CRLF).
 Add `github:syedways/vigilo` as a flake input
 (`inputs.vigilo.url = "github:syedways/vigilo";`), import
 `vigilo.nixosModules.default`, and enable the server or agent with its runtime
-secret path. The module loads each secret with systemd's `LoadCredential` and
-runs `vigilo-server` and `vigilo-agent` under separate system accounts.
+secret path. The default package targets `x86_64-linux`. The module loads secrets
+with systemd's `LoadCredential` and runs `vigilo-server` and `vigilo-agent` under
+separate system accounts.
 
 ```nix
 { inputs, ... }:

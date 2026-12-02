@@ -17,7 +17,6 @@
             inherit module requireKvm;
           }
         );
-      nixos = mkVmTest true;
     in
     {
       packages.${system} = {
@@ -29,14 +28,7 @@
 
       nixosModules.default = module;
 
-      checks.${system} = {
-        generated-config = pkgs.runCommand "vigilo-generated-config" { } ''
-          test -r ${builtins.head nixos.nodes.machine.systemd.services.vigilo-server.restartTriggers}
-          test -r ${builtins.head nixos.nodes.machine.systemd.services.vigilo-agent.restartTriggers}
-          touch "$out"
-        '';
-        inherit nixos;
-      };
+      checks.${system}.nixos = mkVmTest true;
 
       legacyPackages.${system}.nixos-emulated = mkVmTest false;
     };
