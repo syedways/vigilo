@@ -309,14 +309,14 @@ fn reporting_config_checks_names_urls_and_token_selectors_without_reading_files(
     token_credential = \"machine-token\"".bytes(),
   )
   let assert Some(reporting) = machine.reporting
-  assert reporting.endpoint == "http://[::1]:8080/api/agents/heartbeat"
+  assert reporting.endpoint == "http://[::1]:8080/api/v1/report/heartbeat"
   assert settings.agents.get("web_01") ==
   Some(secrets.Source.File("/missing/token"))
   let scoped_origin = "[agent]\nname = 'web'\nserver_url = 'https://[fe80::1%25eth0]:65535/'\ntoken_file = '/missing/token'"
   let assert Ok(Config.Agent(scoped)) = parse(scoped_origin.bytes())
   let assert Some(scoped_reporting) = scoped.reporting
   assert scoped_reporting.endpoint ==
-  "https://[fe80::1%25eth0]:65535/api/agents/heartbeat"
+  "https://[fe80::1%25eth0]:65535/api/v1/report/heartbeat"
   for address in [
     "http://localhost",
     "http://192.0.2.1",

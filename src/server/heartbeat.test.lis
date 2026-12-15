@@ -15,7 +15,7 @@ fn send_heartbeat(
 ) -> mut Ref<httptest.ResponseRecorder> {
   let mut req = httptest.NewRequest(
     method,
-    "/api/agents/heartbeat",
+    "/api/v1/report/heartbeat",
     Some(strings.NewReader(body)),
   )
   if auth != "" {
@@ -37,7 +37,11 @@ fn heartbeat_enforces_method_auth_before_body_and_strict_payload() -> Result<(),
   let mut tokens = Map.new<Array<byte, 32>, string>()
   tokens[digest] = "web"
 
-  let mut request = httptest.NewRequest("POST", "/api/agents/heartbeat", None)
+  let mut request = httptest.NewRequest(
+    "POST",
+    "/api/v1/report/heartbeat",
+    None,
+  )
   let assert Some(headers) = request.Header
   let mut values = headers
   values.Add("Authorization", f"Bearer {raw_token}")
@@ -128,6 +132,7 @@ fn coalesce_records_throttles_per_agent_and_retries_after_errors() {
   let ctx = context.Background()
 
   assert limited(ctx, "web").is_ok()
+  now = now.Add(999 * time.Millisecond)
   assert limited(ctx, "web").is_ok()
   assert writes.equals(["web"])
 
@@ -136,7 +141,7 @@ fn coalesce_records_throttles_per_agent_and_retries_after_errors() {
   assert writes.equals(["web", "worker"])
 
   // after cooldown elapses, web writes again.
-  now = now.Add(HEARTBEAT_WRITE_COOLDOWN)
+  now = now.Add(time.Millisecond)
   assert limited(ctx, "web").is_ok()
   assert writes.equals(["web", "worker", "web"])
 
@@ -152,4 +157,33 @@ fn coalesce_records_throttles_per_agent_and_retries_after_errors() {
   now = now.Add(-time.Second)
   assert limited(ctx, "web").is_ok()
   assert writes.equals(["web", "worker", "web", "web", "web", "web"])
+}
+
+#[test]
+fn overlapping_heartbeats_share_one_write() {
+  let started = Channel.buffered<()>(1)
+  let release = Channel.buffered<()>(1)
+  let done = Channel.buffered<Result<(), error>>(1)
+  let mut writes = 0
+  let limited = coalesce_records(
+    |_, _| {
+      writes += 1
+      if writes == 1 {
+        let _ = started.send(())
+        let _ = release.receive()
+      }
+      Ok(())
+    },
+    || time.Unix(1000, 0),
+  )
+  let ctx = context.Background()
+  task {
+    let _ = done.send(limited(ctx, "web"))
+  }
+  let _ = started.receive()
+  let retry = limited(ctx, "web")
+  let _ = release.send(())
+  let assert Some(first) = done.receive()
+  assert first.is_ok() && retry.is_ok()
+  assert writes == 1
 }

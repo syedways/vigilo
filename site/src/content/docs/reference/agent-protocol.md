@@ -9,14 +9,17 @@ and online status, use the [monitoring API](/api/) with a reader or admin creden
 
 ## Agent heartbeat
 
-`POST /api/agents/heartbeat` accepts a JSON body of up to 1 KiB with the
+`POST /api/v1/report/heartbeat` accepts a JSON body of up to 1 KiB with the
 configured machine name, such as `{"name":"web-01"}`. Send the machine's token
-in the `Authorization: Bearer <token>` header. The server records its own
-timestamp when it accepts the heartbeat.
+in the `Authorization: Bearer <token>` header. Vigilo uses the server’s clock to record
+contact times. If the same agent sends several heartbeats at once or retries
+within one second of a successful write, Vigilo can acknowledge them all
+without updating the timestamp again. Each agent has its own one-second window.
+If a write fails, the agent can retry immediately.
 
 | Status | Meaning |
 | --- | --- |
-| `204` | Heartbeat accepted. Concurrent reports and retries within one second of a successful write may share the same contact time. |
+| `204` | Vigilo accepted the heartbeat. The response body is empty. |
 | `400` | Invalid JSON or heartbeat payload. |
 | `401` | Unknown machine, missing or invalid token, or a token assigned to another machine. |
 | `405` | Request method other than `POST`. |

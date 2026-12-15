@@ -13,7 +13,10 @@ fn run_validates_machine_name_and_endpoint() {
   let bad_name = Config {
     machine_name: "bad\"name",
     reporting: Some(
-      Reporting { endpoint: "https://example.com/api/agents/heartbeat", token },
+      Reporting {
+        endpoint: "https://example.com/api/v1/report/heartbeat",
+        token,
+      },
     ),
   }
   let assert Err(name_err) = run(ctx, bad_name, "")
@@ -22,7 +25,10 @@ fn run_validates_machine_name_and_endpoint() {
   let bad_endpoint = Config {
     machine_name: "web",
     reporting: Some(
-      Reporting { endpoint: "http://example.com/api/agents/heartbeat", token },
+      Reporting {
+        endpoint: "http://example.com/api/v1/report/heartbeat",
+        token,
+      },
     ),
   }
   let assert Err(url_err) = run(ctx, bad_endpoint, "")
@@ -48,7 +54,7 @@ fn report_preserves_transport_error_without_leaking_token() -> Result<(), error>
   let assert Err(err) = report(
     context.Background(),
     &client,
-    f"http://{address}/api/agents/heartbeat",
+    f"http://{address}/api/v1/report/heartbeat",
     sample,
     "{\"name\":\"web\"}",
   )
