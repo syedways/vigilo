@@ -39,6 +39,12 @@ it("reads monitoring data through the published contract across inserts and rest
   const dir = fixture.path;
   const file = join(dir, "reader");
   const dbPath = join(dir, "state.db");
+  function openTestDatabase() {
+    const db = new Database(dbPath, { create: false });
+    // startup checks can still be writing when the server starts accepting requests.
+    db.run("PRAGMA busy_timeout=2000");
+    return db;
+  }
   const token = "ab".repeat(32);
   const admin = { headers: { authorization: "Basic " + btoa("admin:password") } };
   await Bun.write(file, token);
@@ -101,8 +107,7 @@ it("reads monitoring data through the published contract across inserts and rest
     expect((await read("/agents")).agents).toEqual([unseen]);
     expect((await request(address, "/agents", admin)).body).toContain("Never seen");
 
-    using db = new Database(dbPath, { create: false });
-    db.run("PRAGMA busy_timeout=2000");
+    using db = openTestDatabase();
     // Wait for both first probes before replacing their samples with tied timestamps.
     for (let i = 0; i < 100; i++) {
       if (db.query("SELECT id FROM check_results").all().length === 2) break;
@@ -154,7 +159,7 @@ it("reads monitoring data through the published contract across inserts and rest
     expect(server.started_at_ms).toBeGreaterThan(start);
     const samples = JSON.parse((await request(address, "/api/v1" + history, { headers })).body).samples;
     expect(samples.some((s) => s.duration_ms === 52 && s.outcome === "up")).toBe(true);
-    using db = new Database(dbPath, { create: false });
+    using db = openTestDatabase();
     db.run("DROP TABLE agent_contacts");
     const failure = await request(address, "/api/v1/agents", { headers });
     expect(failure.status).toBe(503);
