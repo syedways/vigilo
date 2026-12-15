@@ -142,11 +142,6 @@ struct Handler {
   agents: Option<Agents>,
 }
 
-struct History {
-  recent: fn(context.Context, string, int) -> Result<Slice<storage.Sample>, error>,
-  checks: Map<string, HttpCheck>,
-}
-
 fn new_handler(auth: Auth) -> Result<Handler, error> {
   let overview = new_overview(time.Now())?
   let checks_page = parse_page(CHECKS_CONTENT)?
@@ -242,11 +237,7 @@ fn serve_history(
     return
   }
   if !allow_method(response, request.Method, "GET") { return }
-  let Ok(samples) = (history.recent)(
-    request.Context(),
-    name,
-    storage.HISTORY_LIMIT,
-  ) else {
+  let Ok(samples) = check_history(history, request.Context(), name) else {
     http.Error(
       response,
       "check history unavailable",

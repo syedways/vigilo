@@ -61,13 +61,14 @@ fn new_overview(started_at: time.Time) -> Result<Overview, error> {
 }
 
 fn serve_overview(overview: Overview, response: http.ResponseWriter) {
+  let snapshot = server_snapshot(overview.started_at, time.Now())
   render_page(
     overview.page,
     response,
     OverviewPage {
       title: "Overview",
-      started_at: overview.started_at.UTC().Format(time.RFC3339),
-      uptime: time.Since(overview.started_at).Truncate(time.Second).String(),
+      started_at: snapshot.started_at.UTC().Format(time.RFC3339),
+      uptime: snapshot.uptime.Truncate(time.Second).String(),
     },
   )
 }

@@ -2,8 +2,6 @@ import "go:html/template"
 import "go:net/http"
 import "go:time"
 
-const ONLINE_WINDOW: time.Duration = 90 * time.Second
-
 const AGENTS_CONTENT = "{{define \"content\"}}
 <h1>Agents</h1>
 {{if .Agents}}
@@ -37,12 +35,7 @@ fn agent_row(
   let Some(last) = contact else {
     return AgentRow { name, status: "Never seen", contact: "" }
   }
-  let age = now.Sub(last)
-  let status = if age >= 0 && age <= ONLINE_WINDOW {
-    "Online"
-  } else {
-    "Offline"
-  }
+  let status = if agent_online(last, now) { "Online" } else { "Offline" }
   AgentRow { name, status, contact: last.UTC().Format(time.RFC3339) }
 }
 

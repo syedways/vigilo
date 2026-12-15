@@ -1,11 +1,6 @@
-import "go:context"
 import "go:html/template"
-import "go:maps"
 import "go:net/http"
-import "go:slices"
 import "go:time"
-
-import "storage"
 
 const CHECKS_CONTENT = "{{define \"content\"}}
 <h1>Checks</h1>
@@ -96,7 +91,7 @@ fn serve_checks(
     http.NotFound(response, request)
     return
   }
-  let Ok(data) = checks_page_data(history, request.Context(), name) else {
+  let Ok(data) = check_snapshot(history, request.Context(), name) else {
     http.Error(
       response,
       "check history unavailable",
@@ -104,36 +99,28 @@ fn serve_checks(
     )
     return
   }
-  render_page(page, response, data)
+  render_page(page, response, checks_page(data))
 }
 
-fn checks_page_data(
-  history: History,
-  ctx: context.Context,
-  name: string,
-) -> Result<ChecksPage, error> {
-  let names = slices.Sorted(maps.Keys(history.checks))
-  let selected = if name == "" { names.get(0).unwrap_or("") } else { name }
-  let samples = (history.recent)(ctx, selected, storage.HISTORY_LIMIT)?
-  let mut checks = Slice.new<CheckSummary>()
-  for check in names {
-    let latest = if check == selected {
-      samples.get(0)
-    } else {
-      (history.recent)(ctx, check, 1)?.get(0)
-    }
-    let outcome = latest.map_or("Pending", |sample| outcome_label(
+fn checks_page(snapshot: CheckSnapshot) -> ChecksPage {
+  let checks = snapshot.checks.map(|check| CheckSummary {
+    name: check.name,
+    outcome: check.latest.map_or("Pending", |sample| outcome_label(
       sample.outcome,
-    ))
-    checks = checks.append(CheckSummary { name: check, outcome })
-  }
-  let readings = samples.map(|sample| CheckReading {
+    )),
+  })
+  let readings = snapshot.samples.map(|sample| CheckReading {
     checked_at: time.UnixMilli(sample.checked_at_ms).UTC().Format(time.RFC3339),
     outcome: outcome_label(sample.outcome),
     status_code: sample.status_code,
     duration_ms: sample.duration_ms,
   })
-  Ok(ChecksPage { title: "Checks", checks, selected, samples: readings })
+  ChecksPage {
+    title: "Checks",
+    checks,
+    selected: snapshot.selected,
+    samples: readings,
+  }
 }
 
 fn outcome_label(outcome: string) -> string {
