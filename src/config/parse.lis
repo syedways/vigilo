@@ -28,6 +28,7 @@ struct ServerInput {
   admin: AdminInput,
   tls: TlsInput,
   checks: Map<string, CheckInput>,
+  readers: Map<string, TokenInput>,
   agents: Map<string, TokenInput>,
 }
 
@@ -189,29 +190,38 @@ fn validate_server(
   for (name, check) in input.checks {
     checks[name] = server.parse_http_check(name, check.url, check.interval)?
   }
-  let mut agents = Map.new<string, secret.Source>()
-  if let Some(value) = fields.get("agents") {
-    let table = require_table(value, "server.agents must be a table")?
-    for (name, value) in table {
-      agent.validate_name(name).wrap_err("server.agents")?
-      let entry = require_table(value, "agent registration must be a table")?
-      agents[name] = select_source(
-        entry,
-        "token",
-        f"server.agents.{name}.token",
-      )?
-    }
-  }
   let settings = server.Config {
     listen: input.listen,
     storage_path,
     auth,
     tls,
     checks,
-    agents,
+    agents: token_sources(fields, "agents", agent.validate_name)?,
+    readers: token_sources(fields, "readers", server.validate_reader)?,
   }
   server.validate_endpoint(settings)?
   Ok(settings)
+}
+
+fn token_sources(
+  fields: Map<string, Unknown>,
+  group: string,
+  validate: fn(string) -> Result<(), error>,
+) -> Result<Map<string, secret.Source>, error> {
+  let mut sources = Map.new<string, secret.Source>()
+  if let Some(value) = fields.get(group) {
+    let table = require_table(value, f"server.{group} must be a table")?
+    for (name, value) in table {
+      validate(name).wrap_err(f"server.{group}")?
+      let entry = require_table(value, "token registration must be a table")?
+      sources[name] = select_source(
+        entry,
+        "token",
+        f"server.{group}.{name}.token",
+      )?
+    }
+  }
+  Ok(sources)
 }
 
 fn select_password(fields: Map<string, Unknown>) -> Result<secret.Source, error> {

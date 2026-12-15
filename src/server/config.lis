@@ -14,8 +14,18 @@ pub struct Config {
   pub storage_path: string,
   pub auth: AuthConfig,
   pub tls: Option<TlsFiles>,
+  pub readers: Map<string, secret.Source>,
   pub agents: Map<string, secret.Source>,
   pub checks: Map<string, HttpCheck>,
+}
+
+pub fn validate_reader(name: string) -> Result<(), error> {
+  if name.is_empty() || !ascii.only_lower_alnum(name, "-_") {
+    return Err(errors.New(
+      "reader names must contain only lowercase ASCII letters, digits, hyphens, or underscores",
+    ))
+  }
+  Ok(())
 }
 
 pub struct HttpCheck { url: string, interval: time.Duration }

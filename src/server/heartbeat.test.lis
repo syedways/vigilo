@@ -37,6 +37,13 @@ fn heartbeat_enforces_method_auth_before_body_and_strict_payload() -> Result<(),
   let mut tokens = Map.new<Array<byte, 32>, string>()
   tokens[digest] = "web"
 
+  let mut request = httptest.NewRequest("POST", "/api/agents/heartbeat", None)
+  let assert Some(headers) = request.Header
+  let mut values = headers
+  values.Add("Authorization", f"Bearer {raw_token}")
+  values.Add("Authorization", f"Bearer {other_token}")
+  assert bearer_identity(tokens, request).is_none()
+
   let mut recorded: Slice<string> = []
   let configured = Agents {
     names: ["web"],
