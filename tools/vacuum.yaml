@@ -1,0 +1,10 @@
+extends: [[vacuum:oas, recommended]]
+rules:
+  camel-case-properties:
+    description: Schema property names must use snake_case.
+    severity: warn
+    given: $
+    then:
+      function: oasCamelCaseProperties
+      functionOptions:
+        type: snake

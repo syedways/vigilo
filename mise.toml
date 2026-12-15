@@ -3,6 +3,9 @@ go = "1.27"
 node = "26.15.0"
 aube = "2.11.3"
 bun = "1.4.5"
+uv = "0.13.13"
+vacuum = "0.43.0"
+"pypi:schemathesis" = "4.35.2"
 lisette = { version = "0.13.2", version_prefix = "lisette-v" }
 watchexec = "latest"
 
@@ -27,7 +30,11 @@ run = "hk install --mise"
 
 [tasks.lint]
 description = "Validate hk and check all files without modifying or staging them"
-run = ["hk validate --deny-warnings", "hk check --all --check --safe"]
+run = [
+  "hk validate --deny-warnings",
+  "hk check --all --check --safe",
+  "vacuum lint --ruleset tools/vacuum.yaml --no-banner --details --fail-severity warn site/public/openapi.json",
+]
 
 [tasks.fix]
 description = "Apply hk fixes to all files without staging them"
@@ -96,10 +103,19 @@ run = "lis format --check"
 description = "Run the Lisette test suite"
 run = "lis test"
 
+[tasks.openapi]
+description = "Regenerate the monitoring contract from the emitted Go types"
+depends = ["build"]
+run = "go -C target run ../tools/openapi.go"
+
 [tasks."test:integration"]
 description = "Build Vigilo and run the server and agent integration tests"
 depends = ["build"]
-run = "bun test ./tests/server.integration.test.ts ./tests/agent.integration.test.ts"
+run = [
+  "go -C target run ../tools/openapi.go -check",
+  "bun install --cwd tests --frozen-lockfile --ignore-scripts",
+  "bun test ./tests/*.integration.test.ts",
+]
 
 [tasks.sync]
 description = "Reconcile dependencies with Go imports"

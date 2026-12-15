@@ -154,6 +154,12 @@ checksum_source = "mise-versions"
 url = "https://github.com/apple/pkl/releases/download/0.33.1/pkl-linux-amd64"
 url_api = "https://api.github.com/repos/apple/pkl/releases/assets/764390166"
 
+[[tools."pypi:schemathesis"]]
+version = "4.35.2"
+backend = "pypi:schemathesis"
+specifiers = ["4.35.2"]
+uv = { path = ".mise/locks/pypi-schemathesis/4.35.2", digest = "sha256:36cb964f8208d63874f8538d96a0f56cb018fc8e33a8b608d7e9bb0401067dec" }
+
 [[tools.taplo]]
 version = "0.10.0"
 backend = "aqua:tamasfe/taplo"
@@ -168,6 +174,40 @@ url_api = "https://api.github.com/repos/tamasfe/taplo/releases/assets/257322600"
 checksum = "sha256:8fe196b894ccf9072f98d4e1013a180306e17d244830b03986ee5e8eabeb6156"
 url = "https://github.com/tamasfe/taplo/releases/download/0.10.0/taplo-linux-x86_64.gz"
 url_api = "https://api.github.com/repos/tamasfe/taplo/releases/assets/257322600"
+
+[[tools.uv]]
+version = "0.13.13"
+backend = "aqua:astral-sh/uv"
+specifiers = ["0.13.13"]
+
+[tools.uv."platforms.linux-x64"]
+checksum = "sha256:f5721ccf97321af0b405ca7d615a830a332848e3dfb293bcd93e95c829ab37a9"
+url = "https://github.com/astral-sh/uv/releases/download/0.13.13/uv-x86_64-unknown-linux-gnu.tar.gz"
+url_api = "https://api.github.com/repos/astral-sh/uv/releases/assets/832744071"
+provenance = "github-attestations"
+
+[tools.uv."platforms.linux-x64-musl"]
+checksum = "sha256:926d1122d4033fc7ff0d710d65430d98fdb2fad1fd527ee7fb78ad244910a271"
+url = "https://github.com/astral-sh/uv/releases/download/0.13.13/uv-x86_64-unknown-linux-musl.tar.gz"
+url_api = "https://api.github.com/repos/astral-sh/uv/releases/assets/832744094"
+provenance = "github-attestations"
+
+[[tools.vacuum]]
+version = "0.43.0"
+backend = "aqua:daveshanley/vacuum"
+specifiers = ["0.43.0"]
+
+[tools.vacuum."platforms.linux-x64"]
+checksum = "sha256:dda7f381ad4429b0a788b888e646989554246c0116e93b7cf577b1ed1e8864c5"
+url = "https://github.com/daveshanley/vacuum/releases/download/v0.43.0/vacuum_0.43.0_linux_x86_64.tar.gz"
+url_api = "https://api.github.com/repos/daveshanley/vacuum/releases/assets/792048930"
+provenance = "cosign"
+
+[tools.vacuum."platforms.linux-x64-musl"]
+checksum = "sha256:dda7f381ad4429b0a788b888e646989554246c0116e93b7cf577b1ed1e8864c5"
+url = "https://github.com/daveshanley/vacuum/releases/download/v0.43.0/vacuum_0.43.0_linux_x86_64.tar.gz"
+url_api = "https://api.github.com/repos/daveshanley/vacuum/releases/assets/792048930"
+provenance = "cosign"
 
 [[tools.watchexec]]
 version = "2.8.0"

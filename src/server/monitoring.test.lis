@@ -20,27 +20,34 @@ fn check_snapshot_reuses_selected_history_and_keeps_pending_checks() -> Result<(
   checks["api"] = HttpCheck { .. }
   let history = History {
     checks,
-    recent: |_, name, limit| {
+    page: |_, query| {
+      let storage.HistoryQuery { name, limit, before } = query
+      assert before.is_none()
       if name == "web" {
         assert limit == 1
-        return Ok([])
+        return Ok(storage.Page { samples: [], .. })
       }
       assert name == "api"
       assert limit == storage.HISTORY_LIMIT
-      Ok([
-        storage.Sample {
-          checked_at_ms: 1700000090000,
-          outcome: "up",
-          status_code: 200,
-          duration_ms: 7,
-        },
-        storage.Sample {
-          checked_at_ms: 1700000090000,
-          outcome: "timeout",
-          duration_ms: 5000,
+      Ok(
+        storage.Page {
+          samples: [
+            storage.Sample {
+              checked_at_ms: 1700000090000,
+              outcome: "up",
+              status_code: 200,
+              duration_ms: 7,
+            },
+            storage.Sample {
+              checked_at_ms: 1700000090000,
+              outcome: "timeout",
+              duration_ms: 5000,
+              ..,
+            },
+          ],
           ..,
         },
-      ])
+      )
     },
   }
   let snapshot = check_snapshot(history, context.Background(), "")?

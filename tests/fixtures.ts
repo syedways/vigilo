@@ -20,8 +20,9 @@ export function checkServer(
   configPath: string,
   signal: "SIGTERM" | "SIGINT",
   check?: (address: string) => Promise<void>,
+  timeout: number = processOptions.timeout,
 ) {
-  return checkProcess("server", configPath, readinessLine, signal, check);
+  return checkProcess("server", configPath, readinessLine, signal, check, timeout);
 }
 
 export async function checkProcess(
@@ -30,8 +31,9 @@ export async function checkProcess(
   readyLine: RegExp,
   signal: "SIGTERM" | "SIGINT",
   check?: (match: string) => Promise<void>,
+  timeout: number = processOptions.timeout,
 ) {
-  const child = Bun.spawn([binary, role, configPath], processOptions);
+  const child = Bun.spawn([binary, role, configPath], { ...processOptions, timeout });
   const stderr = child.stderr.text();
   const ready = Promise.withResolvers<string>();
   let output = "";

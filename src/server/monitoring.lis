@@ -19,7 +19,7 @@ fn agent_online(last: time.Time, now: time.Time) -> bool {
 }
 
 struct History {
-  recent: fn(context.Context, string, int) -> Result<Slice<storage.Sample>, error>,
+  page: fn(context.Context, storage.HistoryQuery) -> Result<storage.Page, error>,
   checks: Map<string, HttpCheck>,
 }
 
@@ -31,12 +31,25 @@ struct CheckSnapshot {
   samples: Slice<storage.Sample>,
 }
 
+fn check_ids(history: History) -> Slice<string> {
+  slices.Sorted(maps.Keys(history.checks))
+}
+
 fn check_history(
   history: History,
   ctx: context.Context,
   name: string,
 ) -> Result<Slice<storage.Sample>, error> {
-  (history.recent)(ctx, name, storage.HISTORY_LIMIT)
+  Ok((history.page)(ctx, storage.recent(name))?.samples)
+}
+
+fn latest_sample(
+  history: History,
+  ctx: context.Context,
+  name: string,
+) -> Result<Option<storage.Sample>, error> {
+  let query = storage.HistoryQuery { name, limit: 1, before: None }
+  Ok((history.page)(ctx, query)?.samples.get(0))
 }
 
 fn check_snapshot(
@@ -44,7 +57,7 @@ fn check_snapshot(
   ctx: context.Context,
   name: string,
 ) -> Result<CheckSnapshot, error> {
-  let names = slices.Sorted(maps.Keys(history.checks))
+  let names = check_ids(history)
   let selected = if name == "" { names.get(0).unwrap_or("") } else { name }
   let samples = check_history(history, ctx, selected)?
   let mut checks = Slice.new<CheckStatus>()
@@ -52,7 +65,7 @@ fn check_snapshot(
     let latest = if check == selected {
       samples.get(0)
     } else {
-      (history.recent)(ctx, check, 1)?.get(0)
+      latest_sample(history, ctx, check)?
     }
     checks = checks.append(CheckStatus { name: check, latest })
   }

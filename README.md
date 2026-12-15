@@ -29,6 +29,10 @@ For one-off commands, use `mise run vigilo --help` or
 
 List development tasks with `mise tasks`. Git hooks are installed automatically.
 
+Run `mise run verify` before submitting changes. After changing monitoring
+routes or response types, run `mise run openapi` first and review the
+generated `site/public/openapi.json`.
+
 ### Preview the docs
 
 Run `mise run docs:preview` and open <http://localhost:8787/>. The Markdown source

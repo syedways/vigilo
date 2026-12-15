@@ -1,0 +1,859 @@
+{
+  "components": {
+    "responses": {
+      "forbidden": {
+        "content": {
+          "application/json": {
+            "example": {
+              "error": {
+                "code": "forbidden",
+                "message": "Forbidden host"
+              }
+            },
+            "schema": {
+              "allOf": [
+                {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                {
+                  "const": {
+                    "error": {
+                      "code": "forbidden",
+                      "message": "Forbidden host"
+                    }
+                  }
+                }
+              ]
+            }
+          }
+        },
+        "description": "Forbidden host"
+      },
+      "invalid_request": {
+        "content": {
+          "application/json": {
+            "example": {
+              "error": {
+                "code": "invalid_request",
+                "message": "Invalid request"
+              }
+            },
+            "schema": {
+              "allOf": [
+                {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                {
+                  "const": {
+                    "error": {
+                      "code": "invalid_request",
+                      "message": "Invalid request"
+                    }
+                  }
+                }
+              ]
+            }
+          }
+        },
+        "description": "Invalid request"
+      },
+      "method_not_allowed": {
+        "content": {
+          "application/json": {
+            "example": {
+              "error": {
+                "code": "method_not_allowed",
+                "message": "Method not allowed"
+              }
+            },
+            "schema": {
+              "allOf": [
+                {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                {
+                  "const": {
+                    "error": {
+                      "code": "method_not_allowed",
+                      "message": "Method not allowed"
+                    }
+                  }
+                }
+              ]
+            }
+          }
+        },
+        "description": "Method not allowed"
+      },
+      "not_found": {
+        "content": {
+          "application/json": {
+            "example": {
+              "error": {
+                "code": "not_found",
+                "message": "Resource not found"
+              }
+            },
+            "schema": {
+              "allOf": [
+                {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                {
+                  "const": {
+                    "error": {
+                      "code": "not_found",
+                      "message": "Resource not found"
+                    }
+                  }
+                }
+              ]
+            }
+          }
+        },
+        "description": "Resource not found"
+      },
+      "unauthorized": {
+        "content": {
+          "application/json": {
+            "example": {
+              "error": {
+                "code": "unauthorized",
+                "message": "Unauthorized"
+              }
+            },
+            "schema": {
+              "allOf": [
+                {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                {
+                  "const": {
+                    "error": {
+                      "code": "unauthorized",
+                      "message": "Unauthorized"
+                    }
+                  }
+                }
+              ]
+            }
+          }
+        },
+        "description": "Unauthorized"
+      },
+      "unavailable": {
+        "content": {
+          "application/json": {
+            "example": {
+              "error": {
+                "code": "unavailable",
+                "message": "Monitoring storage unavailable"
+              }
+            },
+            "schema": {
+              "allOf": [
+                {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                {
+                  "const": {
+                    "error": {
+                      "code": "unavailable",
+                      "message": "Monitoring storage unavailable"
+                    }
+                  }
+                }
+              ]
+            }
+          }
+        },
+        "description": "Monitoring storage unavailable"
+      }
+    },
+    "schemas": {
+      "AgentInfo": {
+        "additionalProperties": false,
+        "description": "A registered agent's last contact and current online state.",
+        "properties": {
+          "last_contact_ms": {
+            "anyOf": [
+              {
+                "format": "int64",
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "When the agent last reported, in Unix milliseconds. This is `null` until the first report.",
+            "examples": [
+              null
+            ]
+          },
+          "name": {
+            "description": "Registered agent name.",
+            "examples": [
+              "web"
+            ],
+            "pattern": "^[a-z0-9_-]+$",
+            "type": "string"
+          },
+          "online": {
+            "description": "Vigilo marks the agent online if it last reported between 0 and 90 seconds ago, inclusive. It uses the full timestamp before rounding to milliseconds.",
+            "examples": [
+              false
+            ],
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "name",
+          "last_contact_ms",
+          "online"
+        ],
+        "type": "object"
+      },
+      "AgentList": {
+        "additionalProperties": false,
+        "description": "Registered agents in ascending ASCII order by name.",
+        "properties": {
+          "agents": {
+            "description": "All registered agents in ascending name order, including those never seen.",
+            "examples": [
+              [
+                {
+                  "last_contact_ms": null,
+                  "name": "web",
+                  "online": false
+                }
+              ]
+            ],
+            "items": {
+              "$ref": "#/components/schemas/AgentInfo"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "agents"
+        ],
+        "type": "object"
+      },
+      "CheckDetail": {
+        "additionalProperties": false,
+        "description": "A configured check's probe interval and latest retained result.",
+        "properties": {
+          "id": {
+            "description": "Configured check ID.",
+            "examples": [
+              "api"
+            ],
+            "pattern": "^[a-z0-9_-]+$",
+            "type": "string"
+          },
+          "interval_ms": {
+            "description": "How long Vigilo waits between probes, in milliseconds.",
+            "examples": [
+              30000
+            ],
+            "format": "int64",
+            "minimum": 1000,
+            "type": "integer"
+          },
+          "latest": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Sample"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The most recent result still available for this check. If the check is pending, this value is `null`.",
+            "examples": [
+              null
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "interval_ms",
+          "latest"
+        ],
+        "type": "object"
+      },
+      "CheckInfo": {
+        "additionalProperties": false,
+        "description": "A summary of one check and its latest available result.",
+        "properties": {
+          "id": {
+            "description": "Configured check ID.",
+            "pattern": "^[a-z0-9_-]+$",
+            "type": "string"
+          },
+          "latest": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Sample"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The most recent result still available for this check. If the check is pending, this value is `null`."
+          }
+        },
+        "required": [
+          "id",
+          "latest"
+        ],
+        "type": "object"
+      },
+      "CheckList": {
+        "additionalProperties": false,
+        "description": "Configured checks in ascending ASCII order by ID.",
+        "properties": {
+          "checks": {
+            "description": "All configured checks in ascending ID order, including pending checks.",
+            "examples": [
+              [
+                {
+                  "id": "api",
+                  "latest": null
+                }
+              ]
+            ],
+            "items": {
+              "$ref": "#/components/schemas/CheckInfo"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "checks"
+        ],
+        "type": "object"
+      },
+      "ErrorBody": {
+        "additionalProperties": false,
+        "description": "Response body for a failed monitoring request.",
+        "properties": {
+          "error": {
+            "$ref": "#/components/schemas/Failure"
+          }
+        },
+        "required": [
+          "error"
+        ],
+        "type": "object"
+      },
+      "Failure": {
+        "additionalProperties": false,
+        "description": "Use the error code to handle the failure in your client. The message is safe to display.",
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "code",
+          "message"
+        ],
+        "type": "object"
+      },
+      "HistoryPage": {
+        "additionalProperties": false,
+        "description": "One page of check results and a cursor you can use to request older results.",
+        "properties": {
+          "next_cursor": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Use this value as `cursor` to fetch older results for the same check. A value of `null` means you’ve reached the end.",
+            "examples": [
+              null
+            ]
+          },
+          "samples": {
+            "description": "Vigilo lists the last result it saved first, even when timestamps match.",
+            "examples": [
+              [
+                {
+                  "checked_at_ms": 1700000090000,
+                  "duration_ms": 7,
+                  "outcome": "up",
+                  "status_code": 200
+                }
+              ]
+            ],
+            "items": {
+              "$ref": "#/components/schemas/Sample"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "samples",
+          "next_cursor"
+        ],
+        "type": "object"
+      },
+      "Sample": {
+        "additionalProperties": false,
+        "description": "The outcome of one HTTP request, how long it took, and the status code if the target responded.",
+        "properties": {
+          "checked_at_ms": {
+            "description": "Unix timestamp in milliseconds when the check began.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "duration_ms": {
+            "description": "Check duration in milliseconds.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "outcome": {
+            "description": "The outcome tells you how the request ended.\n\n- `up` means the target returned an HTTP status in the 200–299 range.\n- `down` means the target returned a different HTTP status.\n- `timeout` means the request ran out of time.\n- `error` means the request failed for another reason.",
+            "enum": [
+              "up",
+              "down",
+              "timeout",
+              "error"
+            ],
+            "type": "string"
+          },
+          "status_code": {
+            "description": "The HTTP status code the target returned. Vigilo omits this field if it received no response.",
+            "maximum": 999,
+            "minimum": 100,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "checked_at_ms",
+          "duration_ms",
+          "outcome"
+        ],
+        "type": "object"
+      },
+      "ServerInfo": {
+        "additionalProperties": false,
+        "description": "Start time and elapsed uptime of the current Vigilo process.",
+        "properties": {
+          "started_at_ms": {
+            "description": "Server process start time in Unix milliseconds.",
+            "examples": [
+              1700000000122
+            ],
+            "format": "int64",
+            "type": "integer"
+          },
+          "uptime_ms": {
+            "description": "How long the server has been running, in milliseconds. The dashboard shows whole seconds.",
+            "examples": [
+              90001
+            ],
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "started_at_ms",
+          "uptime_ms"
+        ],
+        "type": "object"
+      }
+    },
+    "securitySchemes": {
+      "admin": {
+        "description": "Use HTTP Basic authentication with the configured admin username and password.",
+        "scheme": "basic",
+        "type": "http"
+      },
+      "reader": {
+        "description": "Send the read-only token as `Authorization: Bearer \u003ctoken\u003e`. Agent tokens cannot read monitoring data.",
+        "scheme": "bearer",
+        "type": "http"
+      }
+    }
+  },
+  "info": {
+    "description": "Use the monitoring API to check server uptime, review check results, and see when agents last reported. This API is in preview. Agent reporting has its own version.\n\nIf your server uses password authentication, send either a read-only bearer token or your admin credentials with HTTP Basic authentication. Use only one per request. If you’ve disabled authentication on a trusted loopback address, omit the Authorization header.\n\nTimestamps count milliseconds since January 1, 1970 at midnight UTC. Each endpoint accepts only the query parameters listed on its page. Specify each parameter once.",
+    "title": "Vigilo monitoring reads",
+    "version": "1.0.0-pre"
+  },
+  "openapi": "3.1.0",
+  "paths": {
+    "/api/v1/agents": {
+      "get": {
+        "description": "See which agents are online and when each one last reported. Vigilo lists all registered agents by name in ascending ASCII order, even those that haven’t reported yet. If no agents are registered, the list is empty.",
+        "operationId": "listAgents",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "agents": [
+                    {
+                      "last_contact_ms": null,
+                      "name": "web",
+                      "online": false
+                    }
+                  ]
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/AgentList"
+                }
+              }
+            },
+            "description": "Registered agents and their last contact times."
+          },
+          "400": {
+            "$ref": "#/components/responses/invalid_request"
+          },
+          "401": {
+            "$ref": "#/components/responses/unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/forbidden"
+          },
+          "405": {
+            "$ref": "#/components/responses/method_not_allowed"
+          },
+          "503": {
+            "$ref": "#/components/responses/unavailable"
+          }
+        },
+        "summary": "List agents",
+        "tags": [
+          "Agents"
+        ]
+      }
+    },
+    "/api/v1/agents/{name}": {
+      "get": {
+        "description": "See when an agent last reported and whether Vigilo considers it online. An agent stays online for 90 seconds after contact, including the 90-second mark. Vigilo determines this before rounding the timestamp to milliseconds.\n\nIf the agent has never reported, `last_contact_ms` is `null` and `online` is `false`. An unknown agent name returns `404`.",
+        "operationId": "getAgent",
+        "parameters": [
+          {
+            "description": "Use the `name` from the list of agents.",
+            "example": "web",
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "pattern": "^[a-z0-9_-]+$",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "last_contact_ms": null,
+                  "name": "web",
+                  "online": false
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/AgentInfo"
+                }
+              }
+            },
+            "description": "Last contact and server-computed online state."
+          },
+          "400": {
+            "$ref": "#/components/responses/invalid_request"
+          },
+          "401": {
+            "$ref": "#/components/responses/unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/not_found"
+          },
+          "405": {
+            "$ref": "#/components/responses/method_not_allowed"
+          },
+          "503": {
+            "$ref": "#/components/responses/unavailable"
+          }
+        },
+        "summary": "Get an agent",
+        "tags": [
+          "Agents"
+        ]
+      }
+    },
+    "/api/v1/checks": {
+      "get": {
+        "description": "See the latest result for each check. Vigilo lists checks by ID in ascending ASCII order. If no checks are configured, the list is empty.\n\nA check is pending when Vigilo has no results on file for it. In that case, `latest` is `null`.",
+        "operationId": "listChecks",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "checks": [
+                    {
+                      "id": "api",
+                      "latest": null
+                    }
+                  ]
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/CheckList"
+                }
+              }
+            },
+            "description": "Configured checks and their latest results."
+          },
+          "400": {
+            "$ref": "#/components/responses/invalid_request"
+          },
+          "401": {
+            "$ref": "#/components/responses/unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/forbidden"
+          },
+          "405": {
+            "$ref": "#/components/responses/method_not_allowed"
+          },
+          "503": {
+            "$ref": "#/components/responses/unavailable"
+          }
+        },
+        "summary": "List checks",
+        "tags": [
+          "Checks"
+        ]
+      }
+    },
+    "/api/v1/checks/{id}": {
+      "get": {
+        "description": "See how often Vigilo runs a check and how it turned out last time. Vigilo keeps the target URL private.\n\nIf no results remain for this check, `latest` is `null`. If the ID doesn’t match a configured check, Vigilo returns `404`.",
+        "operationId": "getCheck",
+        "parameters": [
+          {
+            "description": "Use the `id` from the list of checks.",
+            "example": "api",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "pattern": "^[a-z0-9_-]+$",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "id": "api",
+                  "interval_ms": 30000,
+                  "latest": null
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/CheckDetail"
+                }
+              }
+            },
+            "description": "Check settings and latest result."
+          },
+          "400": {
+            "$ref": "#/components/responses/invalid_request"
+          },
+          "401": {
+            "$ref": "#/components/responses/unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/not_found"
+          },
+          "405": {
+            "$ref": "#/components/responses/method_not_allowed"
+          },
+          "503": {
+            "$ref": "#/components/responses/unavailable"
+          }
+        },
+        "summary": "Get a check",
+        "tags": [
+          "Checks"
+        ]
+      }
+    },
+    "/api/v1/checks/{id}/history": {
+      "get": {
+        "description": "Browse up to 100 results per page. Vigilo shows the results it saved most recently first, even when two checks started at the same time.\n\nTo load older results, copy `next_cursor` into the `cursor` parameter for the same check. Stop when `next_cursor` is `null`. Refresh the first page to see new results. Older results may expire between requests.\n\nIf no results remain, `samples` is empty and `next_cursor` is `null`. An unknown check ID returns `404`.",
+        "operationId": "getCheckHistory",
+        "parameters": [
+          {
+            "description": "Use the `id` from the list of checks.",
+            "example": "api",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "pattern": "^[a-z0-9_-]+$",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Choose how many results to return per page.",
+            "example": 1,
+            "in": "query",
+            "name": "limit",
+            "schema": {
+              "default": 100,
+              "maximum": 100,
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          {
+            "description": "Leave this out on the first request. For older results, use `next_cursor` from the previous page for this check.",
+            "in": "query",
+            "name": "cursor",
+            "schema": {
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "next_cursor": null,
+                  "samples": [
+                    {
+                      "checked_at_ms": 1700000090000,
+                      "duration_ms": 7,
+                      "outcome": "up",
+                      "status_code": 200
+                    }
+                  ]
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/HistoryPage"
+                }
+              }
+            },
+            "description": "The check results for this page and a cursor to the next page."
+          },
+          "400": {
+            "$ref": "#/components/responses/invalid_request"
+          },
+          "401": {
+            "$ref": "#/components/responses/unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/not_found"
+          },
+          "405": {
+            "$ref": "#/components/responses/method_not_allowed"
+          },
+          "503": {
+            "$ref": "#/components/responses/unavailable"
+          }
+        },
+        "summary": "Get check history",
+        "tags": [
+          "Checks"
+        ]
+      }
+    },
+    "/api/v1/server": {
+      "get": {
+        "description": "See when Vigilo started and how long it has been running. Uptime resets each time the server restarts. The dashboard shows both values in whole seconds.",
+        "operationId": "getServer",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "started_at_ms": 1700000000122,
+                  "uptime_ms": 90001
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/ServerInfo"
+                }
+              }
+            },
+            "description": "Start time and uptime in milliseconds."
+          },
+          "400": {
+            "$ref": "#/components/responses/invalid_request"
+          },
+          "401": {
+            "$ref": "#/components/responses/unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/forbidden"
+          },
+          "405": {
+            "$ref": "#/components/responses/method_not_allowed"
+          }
+        },
+        "summary": "Get server uptime",
+        "tags": [
+          "Server"
+        ]
+      }
+    }
+  },
+  "security": [
+    {
+      "reader": []
+    },
+    {
+      "admin": []
+    }
+  ],
+  "servers": [
+    {
+      "description": "Use your Vigilo server's origin.",
+      "url": "/"
+    }
+  ],
+  "tags": [
+    {
+      "description": "See when Vigilo started and how long it has been running.",
+      "name": "Server"
+    },
+    {
+      "description": "Review the latest results or browse a check’s history.",
+      "name": "Checks"
+    },
+    {
+      "description": "Find out which agents are online and when they last reported.",
+      "name": "Agents"
+    }
+  ]
+}

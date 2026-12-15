@@ -59,9 +59,10 @@ fn migrations_are_idempotent_and_preserve_data() -> Result<(), error> {
   let _ = tx.Exec("PRAGMA user_version = 1")?
   tx.Commit()?
   let now = time.Now().UnixMilli()
+  let ctx = context.Background()
   record(
     db,
-    context.Background(),
+    ctx,
     "site",
     Sample {
       checked_at_ms: now,
@@ -74,11 +75,10 @@ fn migrations_are_idempotent_and_preserve_data() -> Result<(), error> {
   db.Close()?
   let mut reopened = open(path)?
   defer reopened.Close()
-  let history = recent(reopened, context.Background(), "site", HISTORY_LIMIT)?
+  let history = history_page(reopened, ctx, recent("site"))?.samples
   let assert [sample] = history
   assert sample.checked_at_ms == now
   assert sample.status_code == 200
-  let ctx = context.Background()
   let first = time.Unix(10, 0)
   let later = first.Add(time.Nanosecond)
   record_contact(reopened, ctx, "web", || later)?
@@ -131,11 +131,11 @@ fn recent_history_is_bounded_and_expired_results_are_pruned() -> Result<(), erro
       },
     )?
   }
-  let history = recent(db, ctx, "site", HISTORY_LIMIT)?
+  let history = history_page(db, ctx, recent("site"))?.samples
   let assert Some(latest) = history.get(0)
   assert latest.duration_ms == HISTORY_LIMIT as int64
   assert history.length() == HISTORY_LIMIT
-  let other = recent(db, ctx, "other", HISTORY_LIMIT)?
+  let other = history_page(db, ctx, recent("other"))?.samples
   assert other.is_empty()
   let mut expired = 0
   db

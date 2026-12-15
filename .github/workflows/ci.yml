@@ -36,10 +36,10 @@ jobs:
         include:
           - check: lint
             name: Lint
-            tools: go,lisette,hk,jactionlint,gitleaks,pkl,taplo
+            tools: go,lisette,hk,jactionlint,gitleaks,pkl,taplo,vacuum
           - check: app
             name: Test and build
-            tools: go,lisette,bun
+            tools: go,lisette,bun,uv,pypi:schemathesis
     env:
       MISE_ENABLE_TOOLS: ${{ matrix.tools }}
       MISE_LOCKED: "1"
@@ -72,7 +72,7 @@ jobs:
         if: ${{ matrix.check == 'app' }}
         run: mise run test
 
-      - name: Build and run integration tests
+      - name: Build and run integration and Schemathesis tests
         if: ${{ matrix.check == 'app' }}
         run: mise run test:integration
 

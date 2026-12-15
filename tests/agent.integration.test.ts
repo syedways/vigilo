@@ -147,7 +147,7 @@ it("limits reader tokens to monitoring reads and rejects reused credentials", as
     checks: { site: { url: "http://127.0.0.1:0/" } },
     storage: { path: join(dir, "state.db") },
   });
-  const history = "/api/checks/site/history";
+  const history = "/api/v1/checks/site/history";
   const headers = { authorization: `Bearer ${reader}` };
   await checkServer(config, "SIGTERM", async (address) => {
     expect((await request(address, history, { headers })).status).toBe(200);

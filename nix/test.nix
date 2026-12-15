@@ -71,7 +71,7 @@ in
 
     machine.succeed(
         "${lib.getExe pkgs.curl} -fsS -H \"Authorization: Bearer $(cat /run/vigilo-reader)\""
-        " http://127.0.0.1:8080/api/checks/local/history",
+        " http://127.0.0.1:8080/api/v1/checks/local/history",
         timeout=timeout,
     )
     mount = f"nsenter -t {pid} -m --"

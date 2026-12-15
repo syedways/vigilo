@@ -1,5 +1,6 @@
 import starlight from "@astrojs/starlight";
 import { defineConfig } from "astro/config";
+import starlightOpenAPI, { openAPISidebarGroups } from "starlight-openapi";
 
 export default defineConfig({
   site: "https://vigilo.syed.page",
@@ -12,6 +13,13 @@ export default defineConfig({
       social: [{ icon: "github", label: "GitHub", href: "https://github.com/syedways/vigilo" }],
       editLink: { baseUrl: "https://github.com/syedways/vigilo/edit/main/site/" },
       customCss: ["./src/styles/header.css", "./src/styles/home.css"],
+      plugins: [
+        starlightOpenAPI([{
+          base: "api",
+          schema: "./public/openapi.json",
+          sidebar: { label: "Monitoring API", collapsed: false },
+        }]),
+      ],
       sidebar: [
         {
           label: "Start Here",
@@ -22,6 +30,7 @@ export default defineConfig({
           label: "Reference",
           items: [{ autogenerate: { directory: "reference" } }],
         },
+        ...openAPISidebarGroups,
       ],
     }),
   ],
