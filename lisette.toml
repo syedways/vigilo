@@ -4,4 +4,26 @@ version = "0.1.0"
 
 [dependencies.go]
 "github.com/pelletier/go-toml/v2" = "v2.4.3"
-"modernc.org/sqlite" = "v1.62.0"
+"modernc.org/sqlite" = "v1.64.0"
+"github.com/dustin/go-humanize" = { version = "v1.1.0", via = [
+  "modernc.org/libc",
+] }
+"github.com/google/uuid" = { version = "v1.6.0", via = ["modernc.org/libc"] }
+"github.com/mattn/go-isatty" = { version = "v0.0.24", via = [
+  "modernc.org/libc",
+] }
+"github.com/ncruces/go-strftime" = { version = "v1.1.0", via = [
+  "modernc.org/libc",
+] }
+"github.com/remyoudompheng/bigfft" = { version = "v0.0.0-20230129092748-24d4a6f8daec", via = [
+  "modernc.org/mathutil",
+] }
+"golang.org/x/sys" = { version = "v0.49.0", via = [
+  "github.com/mattn/go-isatty",
+  "modernc.org/libc",
+  "modernc.org/memory",
+  "modernc.org/sqlite",
+] }
+"modernc.org/libc" = { version = "v1.80.1", via = ["modernc.org/sqlite"] }
+"modernc.org/mathutil" = { version = "v1.7.1", via = ["modernc.org/libc"] }
+"modernc.org/memory" = { version = "v1.12.1", via = ["modernc.org/libc"] }

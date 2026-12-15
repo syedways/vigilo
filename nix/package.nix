@@ -28,7 +28,7 @@ let
     dontConfigure = true;
     src = fetchurl {
       url = "https://github.com/ivov/lisette/releases/download/lisette-v${finalAttrs.version}/lisette-x86_64-unknown-linux-musl.tar.xz";
-      hash = "sha256-LLwKQSKTEw6LBdWunsSS3LqJiFnzsCdGWS9D9++51o4=";
+      hash = "sha256-sNq1ZXat3efw0YObchVeo7EakR1uxubIadILjnyEPgU=";
     };
     sourceRoot = ".";
     installPhase = ''
@@ -86,7 +86,7 @@ let
     dontFixup = true;
     outputHashMode = "recursive";
     outputHashAlgo = "sha256";
-    outputHash = "sha256-pzhie1StzqxokhBzEyUyUuKkUuSTockFiQf/v/hCaWA=";
+    outputHash = "sha256-srRoHxVmIAuYGucPgUSrOdlq973VjNubjoyT6Sximb0=";
     buildPhase = ''
       ${goEnv}
       export GOPROXY=https://proxy.golang.org
