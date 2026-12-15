@@ -1,6 +1,5 @@
 import "go:context"
 import "go:crypto/tls"
-import "go:encoding/json"
 import "go:errors"
 import "go:fmt"
 import "go:html/template"
@@ -70,8 +69,8 @@ pub fn run(
     }
   }
   if !checks.is_empty() {
-    let recent = |c, name, limit| storage.recent(db, c, name, limit)
-    handler.history = Some(History { recent, checks })
+    let page = |c, query| storage.history_page(db, c, query)
+    handler.history = Some(History { page, checks })
   }
   if !names.is_empty() {
     let write = |c, name| storage.record_contact(db, c, name, time.Now)
@@ -158,27 +157,31 @@ impl Handler {
     response: http.ResponseWriter,
     request: mut Ref<http.Request>,
   ) {
-    if let Auth.Disabled = self.auth {
-      if !is_loopback_host(request.Host) {
-        http.Error(response, "forbidden host", http.StatusForbidden)
-        return
-      }
-    }
     let Some(url) = request.URL else {
       http.NotFound(response, request)
       return
+    }
+    let monitoring = strings.HasPrefix(url.Path, "/api/v1/")
+    if let Auth.Disabled = self.auth {
+      if !is_loopback_host(request.Host) {
+        if monitoring {
+          api_error(response, ApiError.Forbidden)
+        } else {
+          http.Error(response, "forbidden host", http.StatusForbidden)
+        }
+        return
+      }
     }
     // agent heartbeats use per-machine bearer tokens instead of admin auth.
     if url.Path == agent.HEARTBEAT_PATH {
       serve_heartbeat(self.agents, response, request)
       return
     }
-    let check = history_name(url.Path)
-    let history_read = request.Method == "GET" && check.is_some()
-    let reader = history_read &&
-    bearer_identity(self.readers, request).is_some()
-    if url.Path != "/healthz" && !reader && !permits(self.auth, request) {
-      if history_read { response.Header().Add("WWW-Authenticate", "Bearer") }
+    if monitoring {
+      serve_monitoring(self, response, request, url.Path, url.RawQuery)
+      return
+    }
+    if url.Path != "/healthz" && !permits(self.auth, request) {
       response
         .Header()
         .Add("WWW-Authenticate", "Basic realm=\"Vigilo\", charset=\"UTF-8\"")
@@ -208,17 +211,7 @@ impl Handler {
           let _ = fmt.Fprintln(response, "ok")
         }
       },
-      _ => {
-        let Some(history) = self.history else {
-          http.NotFound(response, request)
-          return
-        }
-        let Some(name) = check else {
-          http.NotFound(response, request)
-          return
-        }
-        serve_history(history, response, request, name)
-      },
+      _ => http.NotFound(response, request),
     }
   }
 }
@@ -232,37 +225,6 @@ fn allow_method(
   response.Header().Set("Allow", allowed)
   http.Error(response, "method not allowed", http.StatusMethodNotAllowed)
   false
-}
-
-fn history_name(path: string) -> Option<string> {
-  match strings.Split(path, "/") {
-    ["", "api", "checks", name, "history"] => Some(name),
-    _ => None,
-  }
-}
-
-fn serve_history(
-  history: History,
-  response: http.ResponseWriter,
-  request: mut Ref<http.Request>,
-  name: string,
-) {
-  if history.checks.get(name).is_none() {
-    http.NotFound(response, request)
-    return
-  }
-  if !allow_method(response, request.Method, "GET") { return }
-  let Ok(samples) = check_history(history, request.Context(), name) else {
-    http.Error(
-      response,
-      "check history unavailable",
-      http.StatusServiceUnavailable,
-    )
-    return
-  }
-  response.Header().Set("Content-Type", "application/json")
-  response.Header().Set("Cache-Control", "no-store")
-  let _ = json.NewEncoder(response).Encode(samples)
 }
 
 fn is_loopback_host(authority: string) -> bool {

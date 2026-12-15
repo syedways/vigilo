@@ -126,7 +126,7 @@ describe("Server integration", () => {
       storage: { path: join(fixture.path, "checks.db") },
       checks: { site: { url: target.url.href, interval: "1s" } },
     });
-    const route = "/api/checks/site/history";
+    const route = "/api/v1/checks/site/history";
     const headers = { authorization: `Basic ${btoa(`admin:${password}`)}` };
     type Sample = { checked_at_ms: number; duration_ms: number; outcome: string; status_code: number };
 
@@ -134,7 +134,7 @@ describe("Server integration", () => {
       const response = await request(address, route, { headers });
       expect(response.status).toBe(200);
       expect(response.headers.get("cache-control")).toBe("no-store");
-      return JSON.parse(response.body);
+      return JSON.parse(response.body).samples;
     }
 
     async function waitForSample(address: string, code: number) {
@@ -152,7 +152,7 @@ describe("Server integration", () => {
       expect((await request(address, route)).status).toBe(401);
       expect((await request(address, "/checks")).status).toBe(401);
       expect((await request(address, route, { method: "POST", headers })).status).toBe(405);
-      expect((await request(address, "/api/checks/unknown/history", { headers })).status).toBe(404);
+      expect((await request(address, "/api/v1/checks/unknown/history", { headers })).status).toBe(404);
       const up = await waitForSample(address, 200);
       expect(up.outcome).toBe("up");
       status = 503;

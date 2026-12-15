@@ -1,0 +1,37 @@
+// Run with Bun. Supply the server origin and a reader token file.
+const [address, file] = Bun.argv.slice(2);
+if (!address || !file) throw new Error("Usage: bun read-monitoring.mjs ORIGIN TOKEN_FILE");
+const origin = new URL(address);
+const local = ["localhost", "127.0.0.1", "[::1]"].includes(origin.hostname);
+if (origin.protocol !== "https:" && !(local && origin.protocol === "http:")) {
+  throw new Error("Use HTTPS outside loopback");
+}
+const token = (await Bun.file(file).text()).trim();
+if (!/^[0-9a-f]{64}$/i.test(token)) throw new Error("Invalid reader token");
+
+async function read(path) {
+  const response = await fetch(new URL("/api/v1/" + path, origin), {
+    headers: { Authorization: "Bearer " + token },
+    redirect: "error",
+    signal: AbortSignal.timeout(10000),
+  });
+  if (!response.ok) throw new Error("Monitoring request failed with HTTP " + response.status);
+  return response.json();
+}
+
+console.log(JSON.stringify(await read("server")));
+for (const { id } of (await read("checks")).checks) {
+  const path = "checks/" + encodeURIComponent(id);
+  console.log(JSON.stringify(await read(path)));
+  let cursor = null;
+  do {
+    const query = new URLSearchParams({ limit: "50" });
+    if (cursor !== null) query.set("cursor", cursor);
+    const page = await read(path + "/history?" + query);
+    console.log(JSON.stringify({ id, samples: page.samples }));
+    cursor = page.next_cursor;
+  } while (cursor !== null);
+}
+for (const { name } of (await read("agents")).agents) {
+  console.log(JSON.stringify(await read("agents/" + encodeURIComponent(name))));
+}

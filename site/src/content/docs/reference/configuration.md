@@ -162,7 +162,8 @@ For systemd credentials, replace both `token_file` entries with
 
 Restart the server after adding a registration. Start the agent once the server
 has loaded the registration, and restart both after rotating the token.
-The agent reports immediately and every 30 seconds, with a five-second timeout.
+The agent sends a [heartbeat](/reference/agent-protocol/) immediately and
+every 30 seconds, with a five-second timeout.
 Open **Agents** to see the last contact in UTC. A machine is **Never seen** until
 its first report, **Online** for 90 seconds after its latest report, and
 **Offline** after that.

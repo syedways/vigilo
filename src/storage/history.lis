@@ -41,25 +41,49 @@ pub fn record(
   tx.Commit()
 }
 
-pub fn recent(
+pub struct HistoryQuery {
+  pub name: string,
+  pub limit: int,
+  pub before: Option<int64>,
+}
+
+pub fn recent(name: string) -> HistoryQuery {
+  HistoryQuery { name, limit: HISTORY_LIMIT, before: None }
+}
+
+pub struct Page {
+  pub samples: Slice<Sample>,
+  pub next_before: Option<int64>,
+}
+
+pub fn history_page(
   db: mut Ref<sql.DB>,
   ctx: context.Context,
-  name: string,
-  limit: int,
-) -> Result<Slice<Sample>, error> {
-  let mut rows = db.QueryContext(
-    ctx,
-    "SELECT checked_at_ms, duration_ms, outcome, status_code FROM check_results
-     WHERE check_name = ? AND checked_at_ms >= ? ORDER BY id DESC LIMIT ?",
-    name,
-    retention_cutoff(),
-    limit,
-  )?
+  request: HistoryQuery,
+) -> Result<Page, error> {
+  let HistoryQuery { name, limit, before } = request
+  let boundary = before.map_or("", |_| " AND id < ?")
+  let base = "SELECT id, checked_at_ms, duration_ms, outcome, status_code FROM check_results
+     WHERE check_name = ? AND checked_at_ms >= ?"
+  let query = f"{base}{boundary} ORDER BY id DESC LIMIT ?"
+  let cutoff = retention_cutoff()
+  let mut rows = match before {
+    Some(id) => db.QueryContext(ctx, query, name, cutoff, id, limit + 1)?,
+    None => db.QueryContext(ctx, query, name, cutoff, limit + 1)?,
+  }
+  let mut last_id: int64 = 0
+  let mut next_before = None
+
   defer rows.Close()
   let mut samples = Slice.make<Sample>(0)
   while rows.Next() {
+    if samples.length() == limit {
+      next_before = Some(last_id)
+      break
+    }
     let mut sample = Sample { .. }
     rows.Scan(
+      &last_id,
       &sample.checked_at_ms,
       &sample.duration_ms,
       &sample.outcome,
@@ -68,7 +92,7 @@ pub fn recent(
     samples = samples.append(sample)
   }
   if let Some(err) = rows.Err() { return Err(err) }
-  Ok(samples)
+  Ok(Page { samples, next_before })
 }
 
 fn retention_cutoff() -> int64 {

@@ -1,0 +1,289 @@
+import "go:context"
+import "go:encoding/hex"
+import "go:encoding/json"
+import "go:net/http"
+import "go:net/url"
+import "go:strconv"
+import "go:strings"
+import "go:time"
+
+import "storage"
+
+#[json]
+struct ServerInfo { started_at_ms: int64, uptime_ms: int64 }
+
+#[json]
+struct CheckInfo { id: string, latest: Option<storage.Sample> }
+
+#[json]
+struct CheckDetail {
+  id: string,
+  interval_ms: int64,
+  latest: Option<storage.Sample>,
+}
+
+#[json]
+struct CheckList { checks: Slice<CheckInfo> }
+
+#[json]
+struct AgentInfo { name: string, last_contact_ms: Option<int64>, online: bool }
+
+#[json]
+struct AgentList { agents: Slice<AgentInfo> }
+
+#[json]
+struct HistoryPage {
+  samples: Slice<storage.Sample>,
+  next_cursor: Option<string>,
+}
+
+#[json]
+struct Failure { code: string, message: string }
+
+#[json]
+struct ErrorBody { error: Failure }
+
+pub enum Read {
+  Server,
+  Checks,
+  Check,
+  History,
+  Agents,
+  Agent,
+}
+
+pub struct ReadRoute {
+  pub path: string,
+  pub operation: Read,
+}
+
+pub fn read_routes() -> Slice<ReadRoute> {
+  [
+    ReadRoute { path: "/api/v1/server", operation: Read.Server },
+    ReadRoute { path: "/api/v1/checks", operation: Read.Checks },
+    ReadRoute { path: "/api/v1/checks/{id}", operation: Read.Check },
+    ReadRoute { path: "/api/v1/checks/{id}/history", operation: Read.History },
+    ReadRoute { path: "/api/v1/agents", operation: Read.Agents },
+    ReadRoute { path: "/api/v1/agents/{name}", operation: Read.Agent },
+  ]
+}
+
+// monitoring reads have at most one identity segment.
+fn read_route(path: string) -> Option<(Read, string)> {
+  for route in read_routes() {
+    let (prefix, rest, parameter) = strings.Cut(route.path, "{")
+    if !parameter {
+      if route.path == path { return Some((route.operation, "")) }
+      continue
+    }
+    let (_, suffix, _) = strings.Cut(rest, "}")
+    let Some(tail) = strings.CutPrefix(path, prefix) else {
+      continue
+    }
+    let Some(key) = strings.CutSuffix(tail, suffix) else {
+      continue
+    }
+    if !key.is_empty() && !key.contains("/") {
+      return Some((route.operation, key))
+    }
+  }
+  None
+}
+
+pub enum ApiError {
+  Invalid,
+  Unauthorized,
+  Forbidden,
+  Missing,
+  Method,
+  Unavailable,
+}
+
+fn api_json(response: http.ResponseWriter, status: int, body: Unknown) {
+  response.Header().Set("Content-Type", "application/json")
+  response.Header().Set("Cache-Control", "no-store")
+  response.WriteHeader(status)
+  let _ = json.NewEncoder(response).Encode(body)
+}
+
+pub fn error_details(reason: ApiError) -> (int, string, string) {
+  match reason {
+    ApiError.Invalid => (400, "invalid_request", "Invalid request"),
+    ApiError.Unauthorized => (401, "unauthorized", "Unauthorized"),
+    ApiError.Forbidden => (403, "forbidden", "Forbidden host"),
+    ApiError.Missing => (404, "not_found", "Resource not found"),
+    ApiError.Method => (405, "method_not_allowed", "Method not allowed"),
+    ApiError.Unavailable => (
+      503,
+      "unavailable",
+      "Monitoring storage unavailable",
+    ),
+  }
+}
+
+fn api_error(response: http.ResponseWriter, reason: ApiError) {
+  let (status, code, message) = error_details(reason)
+  api_json(response, status, ErrorBody { error: Failure { code, message } })
+}
+
+fn serve_monitoring(
+  handler: Handler,
+  response: http.ResponseWriter,
+  request: Ref<http.Request>,
+  path: string,
+  query: string,
+) {
+  if !permits(handler.auth, request) && bearer_identity(
+    handler.readers,
+    request,
+  ).is_none() {
+    response.Header().Add("WWW-Authenticate", "Bearer")
+    response
+      .Header()
+      .Add("WWW-Authenticate", "Basic realm=\"Vigilo\", charset=\"UTF-8\"")
+    api_error(response, ApiError.Unauthorized)
+    return
+  }
+  if request.Method != "GET" {
+    response.Header().Set("Allow", "GET")
+    api_error(response, ApiError.Method)
+    return
+  }
+  match monitoring_read(handler, request.Context(), path, query) {
+    Ok(body) => api_json(response, http.StatusOK, body),
+    Err(reason) => api_error(response, reason),
+  }
+}
+
+fn monitoring_read(
+  handler: Handler,
+  ctx: context.Context,
+  path: string,
+  query: string,
+) -> Result<Unknown, ApiError> {
+  let (operation, key) = read_route(path).ok_or(ApiError.Missing)?
+  if query != "" && operation != Read.History { return Err(ApiError.Invalid) }
+  match operation {
+    Read.History => {
+      let history = handler.history.ok_or(ApiError.Missing)?
+      if history.checks.get(key).is_none() { return Err(ApiError.Missing) }
+      Ok(read_history(history, ctx, key, query)?)
+    },
+    Read.Server => {
+      let snapshot = server_snapshot(handler.overview.started_at, time.Now())
+      Ok(
+        ServerInfo {
+          started_at_ms: snapshot.started_at.UnixMilli(),
+          uptime_ms: snapshot.uptime.Milliseconds(),
+        },
+      )
+    },
+    Read.Checks => {
+      let mut checks = Slice.make<CheckInfo>(0)
+      if let Some(history) = handler.history {
+        for id in check_ids(history) {
+          let latest = latest_sample(history, ctx, id).map_err(
+            |_| ApiError.Unavailable,
+          )?
+          checks = checks.append(CheckInfo { id, latest })
+        }
+      }
+      Ok(CheckList { checks })
+    },
+    Read.Check => {
+      let id = key
+      let history = handler.history.ok_or(ApiError.Missing)?
+      let check = history.checks.get(id).ok_or(ApiError.Missing)?
+      let latest = latest_sample(history, ctx, id).map_err(
+        |_| ApiError.Unavailable,
+      )?
+      Ok(CheckDetail { id, interval_ms: check.interval.Milliseconds(), latest })
+    },
+    Read.Agents => {
+      let mut agents = Slice.make<AgentInfo>(0)
+      if let Some(configured) = handler.agents {
+        let contacts = (configured.contacts)(ctx).map_err(
+          |_| ApiError.Unavailable,
+        )?
+        let now = time.Now()
+        for name in configured.names {
+          agents = agents.append(agent_info(name, contacts.get(name), now))
+        }
+      }
+      Ok(AgentList { agents })
+    },
+    Read.Agent => {
+      let name = key
+      let configured = handler.agents.ok_or(ApiError.Missing)?
+      if !configured.names.contains(name) { return Err(ApiError.Missing) }
+      let contacts = (configured.contacts)(ctx).map_err(
+        |_| ApiError.Unavailable,
+      )?
+      Ok(agent_info(name, contacts.get(name), time.Now()))
+    },
+  }
+}
+
+fn agent_info(
+  name: string,
+  contact: Option<time.Time>,
+  now: time.Time,
+) -> AgentInfo {
+  AgentInfo {
+    name,
+    last_contact_ms: contact.map(|last| last.UnixMilli()),
+    online: contact.map_or(false, |last| agent_online(last, now)),
+  }
+}
+
+fn cursor_for(id: string, before: int64) -> string {
+  hex.EncodeToString(f"{id}:{before}".bytes())
+}
+
+fn parse_cursor(id: string, cursor: string) -> Result<int64, ApiError> {
+  let bytes = match hex.DecodeString(cursor) {
+    Partial.Ok(decoded) => decoded,
+    Partial.Err(_) | Partial.Both(_, _) => return Err(ApiError.Invalid),
+  }
+  let (_, number, _) = strings.Cut(bytes as string, ":")
+  let before = strconv.ParseInt(number, 10, 64).map_err(|_| ApiError.Invalid)?
+  if before <= 0 || cursor_for(id, before) != cursor {
+    return Err(ApiError.Invalid)
+  }
+  Ok(before)
+}
+
+fn read_history(
+  history: History,
+  ctx: context.Context,
+  id: string,
+  query: string,
+) -> Result<HistoryPage, ApiError> {
+  let Ok(params) = url.ParseQuery(query) else {
+    return Err(ApiError.Invalid)
+  }
+  let mut request = storage.recent(id)
+  for (key, values) in (params as Map<string, Slice<string>>) {
+    let [value] = values else {
+      return Err(ApiError.Invalid)
+    }
+    match key {
+      "limit" => {
+        let limit = strconv.Atoi(value).map_err(|_| ApiError.Invalid)?
+        if limit < 1 || limit > storage.HISTORY_LIMIT || strconv.Itoa(limit) != value {
+          return Err(ApiError.Invalid)
+        }
+        request.limit = limit
+      },
+      "cursor" => request.before = Some(parse_cursor(id, value)?),
+      _ => return Err(ApiError.Invalid),
+    }
+  }
+  let page = (history.page)(ctx, request).map_err(|_| ApiError.Unavailable)?
+  Ok(
+    HistoryPage {
+      samples: page.samples,
+      next_cursor: page.next_before.map(|n| cursor_for(id, n)),
+    },
+  )
+}

@@ -59,5 +59,5 @@ steps.
   to register machines and track when each host is online.
 - [Enable HTTPS](/reference/configuration/#https-directly-from-vigilo) before
   exposing the server beyond loopback.
-- Explore the [Configuration](/reference/configuration/) and
-  [HTTP API](/reference/http-api/) references.
+- Try the [example client](/reference/http-api/#example-client) or explore the
+  [monitoring API reference](/api/).

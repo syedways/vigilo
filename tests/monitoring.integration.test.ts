@@ -1,0 +1,183 @@
+import Ajv from "ajv/dist/2020";
+import { Database } from "bun:sqlite";
+import { expect, it } from "bun:test";
+import { mkdtempDisposable } from "node:fs/promises";
+import { join } from "node:path";
+import spec from "../site/public/openapi.json";
+import { checkServer, fixturePrefix, request, testTimeoutMs, writeConfig } from "./fixtures";
+
+const ajv = new Ajv({ validateFormats: false }).addKeyword("components");
+const validators = new Map<object, ReturnType<typeof ajv.compile>>();
+const operations = Object.entries(spec.paths).map(([path, { get }]) => ({
+  path,
+  pattern: new RegExp("^" + path.replace(/\{(\w+)\}/g, "(?<$1>[^/]+)") + "$"),
+  get,
+}));
+
+function validate(schema: object, value: unknown) {
+  let check = validators.get(schema);
+  if (!check) {
+    check = ajv.compile({ ...schema, components: spec.components });
+    validators.set(schema, check);
+  }
+  expect(check(value), JSON.stringify(check.errors)).toBe(true);
+}
+
+it("matches all monitoring examples to their OpenAPI schemas", () => {
+  for (const { get } of operations) {
+    const { example, schema } = get.responses["200"].content["application/json"];
+    validate(schema, example);
+  }
+  for (const response of Object.values(spec.components.responses)) {
+    const { example, schema } = response.content["application/json"];
+    validate(schema, example);
+  }
+});
+
+it("reads monitoring data through the published contract across inserts and restarts", async () => {
+  await using fixture = await mkdtempDisposable(fixturePrefix);
+  const dir = fixture.path;
+  const file = join(dir, "reader");
+  const dbPath = join(dir, "state.db");
+  function openTestDatabase() {
+    const db = new Database(dbPath, { create: false });
+    // startup checks can still be writing when the server starts accepting requests.
+    db.run("PRAGMA busy_timeout=2000");
+    return db;
+  }
+  const token = "ab".repeat(32);
+  const admin = { headers: { authorization: "Basic " + btoa("admin:password") } };
+  await Bun.write(file, token);
+  await Bun.write(join(dir, "password"), "password");
+  await Bun.write(join(dir, "agent"), "cd".repeat(32));
+  const check = { url: "http://127.0.0.1:0/private", interval: "1h" };
+  const config = await writeConfig(dir, {
+    storage: { path: dbPath },
+    admin: { username: "admin", password_file: join(dir, "password") },
+    readers: { client: { token_file: file } },
+    agents: { web: { token_file: join(dir, "agent") } },
+    checks: { web: check, api: check },
+  });
+  let start = 0;
+  const history = "/checks/api/history";
+  await checkServer(config, "SIGTERM", async (address) => {
+    const covered = new Set<string>();
+    async function read(route: string, status = 200, method = "GET", bearer = token) {
+      const path = "/api/v1" + route;
+      const url = new URL(path, address);
+      const operation = operations.find(({ pattern }) => pattern.test(url.pathname))!;
+      const params = operation.pattern.exec(url.pathname)!.groups;
+      if (status === 200) {
+        for (const field of operation.get.parameters) {
+          const value = field.in === "path" ? params![field.name] : url.searchParams.get(field.name);
+          if (value !== null) validate(field.schema, field.schema.type === "integer" ? Number(value) : value);
+        }
+      }
+      const res = await request(address, path, { method, headers: { authorization: "Bearer " + bearer } });
+      expect(res.status, route).toBe(status);
+      expect(res.headers.get("cache-control")).toBe("no-store");
+      expect(res.headers.get("content-type")).toContain("application/json");
+      const response = operation.get.responses[status];
+      const resolved = response.$ref ? spec.components.responses[response.$ref.split("/").pop()] : response;
+      const body = JSON.parse(res.body);
+      validate(resolved.content["application/json"].schema, body);
+      if (status === 200 && method === "GET") covered.add(operation.path);
+      return body;
+    }
+
+    const server = await read("/server");
+    start = server.started_at_ms;
+    const overview = (await request(address, "/", admin)).body;
+    expect(overview).toContain(new Date(start).toISOString().split(".")[0] + "Z");
+    const after = await read("/server");
+    const seconds = Number(/<dd>(\d+)s<\/dd>/.exec(overview)![1]);
+    expect(seconds).toBeGreaterThanOrEqual(Math.floor(server.uptime_ms / 1000));
+    expect(seconds).toBeLessThanOrEqual(Math.floor(after.uptime_ms / 1000));
+    await read("/server", 401, "GET", "cd".repeat(32));
+    await read("/server", 401, "GET", "invalid");
+    await read("/server", 405, "POST");
+    await read("/server?filter=x", 400);
+    await read("/agents/unknown", 404);
+    await read("/checks/unknown/history", 404);
+    for (const query of ["limit=0", "limit=101", "limit=1&limit=2", "cursor=", "cursor=bad", "limit=%ZZ", "extra=x"]) {
+      await read(history + "?" + query, 400);
+    }
+    const unseen = { name: "web", last_contact_ms: null, online: false };
+    expect(await read("/agents/web")).toEqual(unseen);
+    expect((await read("/agents")).agents).toEqual([unseen]);
+    expect((await request(address, "/agents", admin)).body).toContain("Never seen");
+
+    using db = openTestDatabase();
+    // Wait for both first probes before replacing their samples with tied timestamps.
+    for (let i = 0; i < 100; i++) {
+      if (db.query("SELECT id FROM check_results").all().length === 2) break;
+      await Bun.sleep(10);
+    }
+    expect(db.query("SELECT id FROM check_results").all()).toHaveLength(2);
+    db.run("DELETE FROM check_results");
+    expect(await read(history)).toEqual({ samples: [], next_cursor: null });
+    expect((await read("/checks")).checks).toEqual([{ id: "api", latest: null }, { id: "web", latest: null }]);
+    expect((await request(address, "/checks", admin)).body).toContain("Pending");
+    const now = Date.now();
+    const insert = db.prepare("INSERT INTO check_results(check_name,checked_at_ms,duration_ms,outcome,status_code) VALUES ('api',?,?, 'up',200)");
+    for (let i = 1; i <= 51; i++) insert.run(now, i);
+    const detail = await read("/checks/api");
+    expect(detail.interval_ms).toBe(3600000);
+    expect(detail.latest.duration_ms).toBe(51);
+    expect((await read("/checks")).checks[0].latest).toEqual(detail.latest);
+    expect((await request(address, "/checks", admin)).body).toContain("51 ms");
+    const first = await read(history + "?limit=1");
+    expect(first.samples).toEqual([detail.latest]);
+    expect(first.next_cursor).toBeString();
+    insert.run(now, 52);
+    const next = await read(history + "?limit=100&cursor=" + first.next_cursor);
+    expect(next.next_cursor).toBeNull();
+    expect(next.samples.map((s) => s.duration_ms)).toEqual(Array.from({ length: 50 }, (_, i) => 50 - i));
+    await read("/checks/web/history?cursor=" + first.next_cursor, 400);
+    const post = await request(address, "/api/agents/heartbeat", {
+      method: "POST", body: '{"name":"web"}', headers: { authorization: "Bearer " + "cd".repeat(32) },
+    });
+    expect(post.status).toBe(204);
+    expect((await read("/agents/web")).online).toBe(true);
+    expect((await request(address, "/agents", admin)).body).toContain("Online");
+    db.run("UPDATE agent_contacts SET contacted_at_ns = ? * 1000000", [now - 91000]);
+    expect((await read("/agents/web")).online).toBe(false);
+    expect((await request(address, "/agents", admin)).body).toContain("Offline");
+
+    const client = Bun.spawn([process.execPath, "site/src/examples/read-monitoring.mjs", address, file], { stderr: "pipe" });
+    const output = await client.stdout.text();
+    expect(await client.exited, await client.stderr.text()).toBe(0);
+    const lines = output.trim().split("\n").map((line) => JSON.parse(line));
+    expect(lines[0].started_at_ms).toBe(start);
+    expect(lines.filter((row) => row.id === "api" && row.samples).map((row) => row.samples.length)).toEqual([50, 2]);
+    expect(lines.at(-1)).toEqual(await read("/agents/web"));
+    expect([...covered].sort()).toEqual(Object.keys(spec.paths).sort());
+  });
+  await checkServer(config, "SIGTERM", async (address) => {
+    const headers = { authorization: "Bearer " + token };
+    const server = JSON.parse((await request(address, "/api/v1/server", { headers })).body);
+    expect(server.started_at_ms).toBeGreaterThan(start);
+    const samples = JSON.parse((await request(address, "/api/v1" + history, { headers })).body).samples;
+    expect(samples.some((s) => s.duration_ms === 52 && s.outcome === "up")).toBe(true);
+    using db = openTestDatabase();
+    db.run("DROP TABLE agent_contacts");
+    const failure = await request(address, "/api/v1/agents", { headers });
+    expect(failure.status).toBe(503);
+    validate(spec.components.responses.unavailable.content["application/json"].schema, JSON.parse(failure.body));
+  });
+}, testTimeoutMs);
+
+it("returns empty collections without requiring a database on trusted loopback", async () => {
+  await using fixture = await mkdtempDisposable(fixturePrefix);
+  const config = await writeConfig(fixture.path, { auth: "none" });
+  await checkServer(config, "SIGTERM", async (address) => {
+    for (const name of ["checks", "agents"]) {
+      const result = await request(address, "/api/v1/" + name);
+      expect(result.status).toBe(200);
+      expect(JSON.parse(result.body)).toEqual({ [name]: [] });
+    }
+    const forbidden = await request(address, "/api/v1/server", { headers: { host: "example.com" } });
+    expect(forbidden.status).toBe(403);
+    validate(spec.components.responses.forbidden.content["application/json"].schema, JSON.parse(forbidden.body));
+  });
+}, testTimeoutMs);
