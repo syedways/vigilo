@@ -1,14 +1,14 @@
 [tools]
 go = "1.27"
-node = "26.13.1"
-aube = "2.10.1"
+node = "26.15.0"
+aube = "2.11.3"
 bun = "1.4.5"
-lisette = { version = "0.13.1", version_prefix = "lisette-v" }
+lisette = { version = "0.13.2", version_prefix = "lisette-v" }
 watchexec = "latest"
 
 # formatting/linting
-hk = "2.13.0"
-jactionlint = "2.6.0"
+hk = "2.16.0"
+jactionlint = "2.7.1"
 gitleaks = "latest"
 pkl = "0.33.1"
 taplo = "0.10.0"
@@ -16,6 +16,7 @@ taplo = "0.10.0"
 [settings]
 lockfile = true
 lockfile_platforms = ["linux-x64", "linux-x64-musl"]
+minimum_release_age = "7d"
 
 [hooks]
 postinstall = "mise run hooks:install"

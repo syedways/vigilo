@@ -12,8 +12,8 @@
     "deploy": "aube -C deploy run deploy"
   },
   "dependencies": {
-    "@astrojs/starlight": "0.43.1",
-    "astro": "7.4.13"
+    "@astrojs/starlight": "0.43.3",
+    "astro": "7.5.1"
   },
-  "packageManager": "aube@2.10.1"
+  "packageManager": "aube@2.11.3"
 }
