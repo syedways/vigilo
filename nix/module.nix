@@ -10,6 +10,21 @@ let
   toml = pkgs.formats.toml { };
   absPath = lib.types.strMatching "/[^\r\n]*";
   credential = id: path: "${id}:${lib.replaceStrings [ "%" ] [ "%%" ] path}";
+  registrations =
+    description:
+    lib.mkOption {
+      type = lib.types.attrsOf (
+        lib.types.submodule {
+          options.tokenFile = lib.mkOption {
+            type = absPath;
+            example = "/run/secrets/vigilo-web-01";
+            description = "absolute runtime token path loaded as a systemd credential";
+          };
+        }
+      );
+      default = { };
+      inherit description;
+    };
   roleOptions = role: {
     enable = lib.mkEnableOption "vigilo ${role}";
     package = lib.mkOption {
@@ -25,6 +40,10 @@ let
   };
   passwordFile = cfg.server.admin.passwordFile;
   serverAdmin = cfg.server.settings.admin or { };
+  serverReaders = cfg.server.settings.readers or { };
+  managedReaders = lib.mapAttrs (name: _: {
+    token_credential = "vigilo-reader-${name}";
+  }) cfg.server.readers;
   serverAgents = cfg.server.settings.agents or { };
   managedAgents = lib.mapAttrs (name: _: {
     token_credential = "vigilo-agent-${name}";
@@ -35,6 +54,9 @@ let
       admin = serverAdmin // {
         password_credential = "vigilo-admin-password";
       };
+    }
+    // lib.optionalAttrs (cfg.server.readers != { }) {
+      readers = serverReaders // managedReaders;
     }
     // lib.optionalAttrs (cfg.server.agents != { }) {
       agents = serverAgents // managedAgents;
@@ -115,19 +137,8 @@ in
         example = "/run/secrets/vigilo-admin-password";
         description = "absolute runtime secret path loaded as a systemd credential; restart server after rotation";
       };
-      agents = lib.mkOption {
-        type = lib.types.attrsOf (
-          lib.types.submodule {
-            options.tokenFile = lib.mkOption {
-              type = absPath;
-              example = "/run/secrets/vigilo-web-01";
-              description = "absolute runtime token path loaded as a systemd credential";
-            };
-          }
-        );
-        default = { };
-        description = "registered agents whose tokens are loaded as systemd credentials";
-      };
+      agents = registrations "registered agents whose tokens are loaded as systemd credentials";
+      readers = registrations "read-only API clients whose tokens are loaded as systemd credentials";
     };
     agent = roleOptions "agent" // {
       tokenFile = lib.mkOption {
@@ -154,7 +165,11 @@ in
       ++ lib.mapAttrsToList (name: _: {
         assertion = !(serverAgents ? ${name});
         message = "services.vigilo.server.agents.${name} conflicts with settings.agents.${name}";
-      }) cfg.server.agents;
+      }) cfg.server.agents
+      ++ lib.mapAttrsToList (name: _: {
+        assertion = !(serverReaders ? ${name});
+        message = "services.vigilo.server.readers.${name} conflicts with settings.readers.${name}";
+      }) cfg.server.readers;
       serviceConfig = {
         StateDirectory = "vigilo";
         StateDirectoryMode = "0700";
@@ -162,7 +177,10 @@ in
           lib.optional (passwordFile != null) (credential "vigilo-admin-password" passwordFile)
           ++ lib.mapAttrsToList (
             name: agent: credential "vigilo-agent-${name}" agent.tokenFile
-          ) cfg.server.agents;
+          ) cfg.server.agents
+          ++ lib.mapAttrsToList (
+            name: reader: credential "vigilo-reader-${name}" reader.tokenFile
+          ) cfg.server.readers;
       };
     })
     (mkRole {

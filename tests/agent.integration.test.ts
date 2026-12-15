@@ -128,3 +128,40 @@ it("checks a name-only config and requires reporting settings at startup", async
   runVigilo(["config", "check", config]);
   expect(runVigilo(["agent", config], 1).stderr).toContain("requires server_url and a token source");
 }, testTimeoutMs);
+
+it("limits reader tokens to monitoring reads and rejects reused credentials", async () => {
+  await using fixture = await mkdtempDisposable(fixturePrefix);
+  const dir = fixture.path;
+  const reader = randomBytes(32).toString("hex");
+  const reporter = randomBytes(32).toString("hex");
+  const password = join(dir, "password");
+  const dashboard = join(dir, "dashboard");
+  const machine = join(dir, "machine");
+  await Bun.write(password, "admin-test-password");
+  await Bun.write(dashboard, reader);
+  await Bun.write(machine, reporter);
+  const config = await writeConfig(dir, {
+    admin: { username: "admin", password_file: password },
+    readers: { dashboard: { token_file: dashboard } },
+    agents: { web: { token_file: machine } },
+    checks: { site: { url: "http://127.0.0.1:0/" } },
+    storage: { path: join(dir, "state.db") },
+  });
+  const history = "/api/checks/site/history";
+  const headers = { authorization: `Bearer ${reader}` };
+  await checkServer(config, "SIGTERM", async (address) => {
+    expect((await request(address, history, { headers })).status).toBe(200);
+    for (const token of [reporter, "invalid", reader.slice(1)]) {
+      expect((await request(address, history, { headers: { authorization: `Bearer ${token}` } })).status).toBe(401);
+    }
+    for (const path of ["/", "/checks", "/agents"]) {
+      expect((await request(address, path, { headers })).status).toBe(401);
+    }
+    expect((await request(address, "/api/agents/heartbeat", { headers, method: "POST", body: '{"name":"web"}' })).status).toBe(401);
+  });
+  await Bun.write(password, reader.toUpperCase());
+  expect(runVigilo(["server", config], 1).stderr).toContain("admin password must differ");
+  await Bun.write(password, "admin-test-password");
+  await Bun.write(machine, reader.toUpperCase());
+  expect(runVigilo(["server", config], 1).stderr).toContain("distinct tokens");
+}, testTimeoutMs);

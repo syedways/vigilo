@@ -3,7 +3,11 @@ import "go:crypto/rand"
 import "go:crypto/sha256"
 import "go:errors"
 import "go:net/http"
+import "go:slices"
+import "go:strings"
 import "go:unicode/utf8"
+
+import "secret"
 
 const MIN_PASSWORD_LENGTH = 6
 
@@ -12,7 +16,51 @@ enum Auth {
   Disabled,
 }
 
-fn load_auth(config: AuthConfig, credentials_dir: string) -> Result<Auth, error> {
+type Tokens = Map<Array<byte, 32>, string>
+
+fn load_tokens(
+  sources: Map<string, secret.Source>,
+  role: string,
+  credentials_dir: string,
+) -> Result<(Slice<string>, Tokens), error> {
+  let mut names = Slice.new<string>()
+  let mut tokens = Map.new<Array<byte, 32>, string>()
+  for (name, source) in sources {
+    let token = secret
+      .read_token(source, credentials_dir)
+      .wrap_err(f"load token for {role} {name}")?
+    let digest = secret.digest_token(token)
+    if tokens.get(digest).is_some() {
+      return Err(errors.New(f"{role} registrations must use distinct tokens"))
+    }
+    tokens[digest] = name
+    names = names.append(name)
+  }
+  slices.Sort(names)
+  Ok((names, tokens))
+}
+
+fn bearer_identity(tokens: Tokens, request: Ref<http.Request>) -> Option<string> {
+  let [header] = request.Header?.Values("Authorization") else {
+    return None
+  }
+  let (scheme, token, _) = strings.Cut(header, " ")
+  if !strings.EqualFold(scheme, "Bearer") { return None }
+  let decoded = secret.decode_token(token).ok()?
+  tokens.get(secret.digest_token(decoded))
+}
+
+fn load_auth(
+  config: AuthConfig,
+  credentials_dir: string,
+  readers: Tokens,
+  reporters: Tokens,
+) -> Result<Auth, error> {
+  for (digest, _) in readers {
+    if reporters.get(digest).is_some() {
+      return Err(errors.New("readers and agents must use distinct tokens"))
+    }
+  }
   match config {
     AuthConfig.Disabled => Ok(Auth.Disabled),
     AuthConfig.Password { username, source } => {
@@ -21,6 +69,12 @@ fn load_auth(config: AuthConfig, credentials_dir: string) -> Result<Auth, error>
         return Err(errors.New(
           f"admin password must contain at least {MIN_PASSWORD_LENGTH} characters",
         ))
+      }
+      if let Ok(token) = secret.decode_token(password as string) {
+        let id = secret.digest_token(token)
+        if readers.get(id).is_some() || reporters.get(id).is_some() {
+          return Err(errors.New("admin password must differ from bearer tokens"))
+        }
       }
       let mut key = Slice.make<byte>(32)
       let _ = rand.Read(key).wrap_err("generate admin password verifier key")?
@@ -47,6 +101,10 @@ fn permits(auth: Auth, request: Ref<http.Request>) -> bool {
   match auth {
     Auth.Disabled => true,
     Auth.Password { username, key, digest } => {
+      let Some(headers) = request.Header else {
+        return false
+      }
+      if headers.Values("Authorization").length() != 1 { return false }
       let Some((provided_user, password)) = request.BasicAuth() else {
         return false
       }

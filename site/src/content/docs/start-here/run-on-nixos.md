@@ -117,6 +117,10 @@ services.vigilo.server.settings.checks.homepage = {
 };
 ```
 
+For a read-only API client, generate a separate 64-character hex token and set
+`services.vigilo.server.readers.dashboard.tokenFile = "/run/secrets/vigilo-dashboard";`.
+Restart the server after rotating the token.
+
 Keep secret paths in `admin.passwordFile`, `server.agents.<name>.tokenFile`,
 and `agent.tokenFile` rather than setting `password_file`, `token_file`, or
 `*_credential` inside `settings`; combining both triggers a module assertion.

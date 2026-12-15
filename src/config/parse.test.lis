@@ -341,9 +341,14 @@ fn reporting_config_checks_names_urls_and_token_selectors_without_reading_files(
   ] {
     let client = f"[agent]\nname = 'web'\nserver_url = 'https://example.com'\n{token_fields}"
     let registration = f"[server]\nauth = 'none'\n[server.agents.web]\n{token_fields}"
+    let reader = f"[server]\nauth = 'none'\n[server.readers.dashboard]\n{token_fields}"
+    assert parse(reader.bytes()).is_err()
     assert parse(client.bytes()).is_err()
     assert parse(registration.bytes()).is_err()
   }
+  assert parse(
+    "[server]\nauth = 'none'\n[server.readers.'bad.name']\ntoken_credential = 'token'".bytes(),
+  ).is_err()
   let invalid_name = "[server]\nauth = 'none'\n[server.agents.'web.01']\ntoken_credential = 'token'"
   assert parse(invalid_name.bytes()).is_err()
 }

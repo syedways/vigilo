@@ -167,6 +167,25 @@ Open **Agents** to see the last contact in UTC. A machine is **Never seen** unti
 its first report, **Online** for 90 seconds after its latest report, and
 **Offline** after that.
 
+## Read-only access
+
+Create a separate token for each client that needs to read check history.
+Generate 32 random bytes with `openssl rand -hex 32` and store the 64 hex
+characters in a protected file. A final newline is optional.
+
+```toml
+[server.readers.dashboard]
+token_file = "/run/secrets/vigilo-dashboard"
+```
+
+Choose exactly one source per reader. For systemd, replace `token_file` with
+`token_credential = "dashboard"` and set
+`LoadCredential=dashboard:/run/secrets/vigilo-dashboard` on the server unit.
+Reader names use lowercase ASCII letters, digits, underscores and hyphens.
+The server loads tokens at startup. Restart it after rotation or revocation.
+Reusing a token across readers, agents or the admin password prevents startup,
+even if the hex case differs. Use HTTPS for remote requests.
+
 ## All settings
 
 Check and agent names use lowercase ASCII letters, digits, hyphens, or
@@ -183,6 +202,8 @@ underscores.
 | `server.storage.path` | `"/var/lib/vigilo/vigilo.db"` | Absolute SQLite database path for check history and agent contacts. |
 | `server.checks.<name>.url` | Required for each check | HTTP or HTTPS URL without credentials or a fragment. |
 | `server.checks.<name>.interval` | `"1m"` | A duration of at least one second, such as `"30s"` or `"5m"`. |
+| `server.readers.<name>.token_file` | None | Absolute path to the reader token file. Choose one source per reader. |
+| `server.readers.<name>.token_credential` | None | systemd credential name for the reader token. |
 | `server.agents.<name>.token_file` | None | Absolute path to the machine's token file. Choose one token source per registration. |
 | `server.agents.<name>.token_credential` | None | systemd credential name for the machine's token. |
 | `server.admin.username` | Required in password mode | Username on a single line without a colon |

@@ -11,8 +11,14 @@ It is available without credentials.
 ## Check history
 
 `GET /api/checks/<name>/history` returns up to 100 results for a configured check,
-newest first. Use HTTP Basic authentication when the server runs in password
-mode.
+newest first. In password mode, use HTTP Basic with the admin credentials or
+send a [reader token](/reference/configuration/#read-only-access) as
+`Authorization: Bearer <token>`. Readers can access all check histories.
+Browser pages require admin credentials and heartbeats require agent tokens.
+Send exactly one Authorization header.
+
+With `auth = "none"`, any local client can read history and browser pages.
+Keep the loopback listener private. Heartbeats still require agent tokens.
 
 | Field | Meaning |
 | --- | --- |

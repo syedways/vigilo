@@ -18,8 +18,9 @@ pub fn run(
   credentials_dir: string,
 ) -> Result<(), error> {
   validate_endpoint(settings)?
-  let (names, tokens) = load_tokens(settings.agents, credentials_dir)?
-  let auth = load_auth(settings.auth, credentials_dir)?
+  let (names, tokens) = load_tokens(settings.agents, "agent", credentials_dir)?
+  let (_, readers) = load_tokens(settings.readers, "reader", credentials_dir)?
+  let auth = load_auth(settings.auth, credentials_dir, readers, tokens)?
   let tls_settings = match settings.tls {
     Some(files) => {
       let certificate = tls
@@ -42,6 +43,7 @@ pub fn run(
     (tls.NewListener(socket, &config), "https")
   })
   let mut handler = new_handler(auth)?
+  handler.readers = readers
   let checks = settings.checks
   if checks.is_empty() && names.is_empty() {
     return serve_http(ctx, listener, handler, scheme)
@@ -134,6 +136,7 @@ fn serve_http(
 }
 
 struct Handler {
+  readers: Tokens,
   auth: Auth,
   overview: Overview,
   checks_page: Ref<template.Template>,
@@ -170,10 +173,15 @@ impl Handler {
       serve_heartbeat(self.agents, response, request)
       return
     }
-    if url.Path != "/healthz" && !permits(self.auth, request) {
+    let check = history_name(url.Path)
+    let history_read = request.Method == "GET" && check.is_some()
+    let reader = history_read &&
+    bearer_identity(self.readers, request).is_some()
+    if url.Path != "/healthz" && !reader && !permits(self.auth, request) {
+      if history_read { response.Header().Add("WWW-Authenticate", "Bearer") }
       response
         .Header()
-        .Set("WWW-Authenticate", "Basic realm=\"Vigilo\", charset=\"UTF-8\"")
+        .Add("WWW-Authenticate", "Basic realm=\"Vigilo\", charset=\"UTF-8\"")
       http.Error(response, "unauthorized", http.StatusUnauthorized)
       return
     }
@@ -205,7 +213,11 @@ impl Handler {
           http.NotFound(response, request)
           return
         }
-        serve_history(history, response, request, url.Path)
+        let Some(name) = check else {
+          http.NotFound(response, request)
+          return
+        }
+        serve_history(history, response, request, name)
       },
     }
   }
@@ -222,16 +234,19 @@ fn allow_method(
   false
 }
 
+fn history_name(path: string) -> Option<string> {
+  match strings.Split(path, "/") {
+    ["", "api", "checks", name, "history"] => Some(name),
+    _ => None,
+  }
+}
+
 fn serve_history(
   history: History,
   response: http.ResponseWriter,
   request: mut Ref<http.Request>,
-  path: string,
+  name: string,
 ) {
-  let ["", "api", "checks", name, "history"] = strings.Split(path, "/") else {
-    http.NotFound(response, request)
-    return
-  }
   if history.checks.get(name).is_none() {
     http.NotFound(response, request)
     return
