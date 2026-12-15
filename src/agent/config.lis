@@ -9,7 +9,7 @@ import "secret"
 
 pub const MAX_HEARTBEAT_BYTES = 1024
 
-pub const HEARTBEAT_PATH = "/api/agents/heartbeat"
+pub const HEARTBEAT_PATH = "/api/v1/report/heartbeat"
 
 // the compact heartbeat JSON adds 11 bytes around the ASCII name.
 const MAX_NAME_BYTES: int = MAX_HEARTBEAT_BYTES - 11

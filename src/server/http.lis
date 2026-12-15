@@ -161,7 +161,8 @@ impl Handler {
       http.NotFound(response, request)
       return
     }
-    let monitoring = strings.HasPrefix(url.Path, "/api/v1/")
+    let heartbeat = url.Path == agent.HEARTBEAT_PATH
+    let monitoring = !heartbeat && strings.HasPrefix(url.Path, "/api/v1/")
     if let Auth.Disabled = self.auth {
       if !is_loopback_host(request.Host) {
         if monitoring {
@@ -173,7 +174,7 @@ impl Handler {
       }
     }
     // agent heartbeats use per-machine bearer tokens instead of admin auth.
-    if url.Path == agent.HEARTBEAT_PATH {
+    if heartbeat {
       serve_heartbeat(self.agents, response, request)
       return
     }

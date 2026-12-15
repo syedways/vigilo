@@ -134,10 +134,11 @@ it("reads monitoring data through the published contract across inserts and rest
     expect(next.next_cursor).toBeNull();
     expect(next.samples.map((s) => s.duration_ms)).toEqual(Array.from({ length: 50 }, (_, i) => 50 - i));
     await read("/checks/web/history?cursor=" + first.next_cursor, 400);
-    const post = await request(address, "/api/agents/heartbeat", {
+    const post = await request(address, "/api/v1/report/heartbeat", {
       method: "POST", body: '{"name":"web"}', headers: { authorization: "Bearer " + "cd".repeat(32) },
     });
     expect(post.status).toBe(204);
+    expect(post.body).toBe("");
     expect((await read("/agents/web")).online).toBe(true);
     expect((await request(address, "/agents", admin)).body).toContain("Online");
     db.run("UPDATE agent_contacts SET contacted_at_ns = ? * 1000000", [now - 91000]);
