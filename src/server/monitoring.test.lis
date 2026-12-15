@@ -1,0 +1,59 @@
+import "go:context"
+import "go:time"
+
+import "storage"
+
+#[test]
+fn overview_keeps_elapsed_milliseconds() {
+  let start = time.UnixMilli(1700000000122)
+  let now = time.UnixMilli(1700000090123)
+  let snapshot = server_snapshot(start, now)
+  assert snapshot.started_at.UnixMilli() == 1700000000122
+  assert snapshot.uptime.Milliseconds() == 90001
+  assert server_snapshot(now, now).uptime.Milliseconds() == 0
+}
+
+#[test]
+fn check_snapshot_reuses_selected_history_and_keeps_pending_checks() -> Result<(), error> {
+  let mut checks = Map.new<string, HttpCheck>()
+  checks["web"] = HttpCheck { .. }
+  checks["api"] = HttpCheck { .. }
+  let history = History {
+    checks,
+    recent: |_, name, limit| {
+      if name == "web" {
+        assert limit == 1
+        return Ok([])
+      }
+      assert name == "api"
+      assert limit == storage.HISTORY_LIMIT
+      Ok([
+        storage.Sample {
+          checked_at_ms: 1700000090000,
+          outcome: "up",
+          status_code: 200,
+          duration_ms: 7,
+        },
+        storage.Sample {
+          checked_at_ms: 1700000090000,
+          outcome: "timeout",
+          duration_ms: 5000,
+          ..,
+        },
+      ])
+    },
+  }
+  let snapshot = check_snapshot(history, context.Background(), "")?
+  assert snapshot.selected == "api"
+  assert snapshot.samples.length() == 2
+  assert snapshot.checks.length() == 2
+  let [first, second] = snapshot.checks else {
+    assert false
+    return Ok(())
+  }
+  assert first.name == "api"
+  assert first.latest.map_or(false, |sample| sample.outcome == "up")
+  assert second.name == "web"
+  assert second.latest.is_none()
+  Ok(())
+}

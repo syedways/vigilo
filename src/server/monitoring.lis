@@ -1,0 +1,60 @@
+import "go:context"
+import "go:maps"
+import "go:slices"
+import "go:time"
+
+import "storage"
+
+const ONLINE_WINDOW: time.Duration = 90 * time.Second
+
+struct ServerSnapshot { started_at: time.Time, uptime: time.Duration }
+
+fn server_snapshot(started_at: time.Time, now: time.Time) -> ServerSnapshot {
+  ServerSnapshot { started_at, uptime: now.Sub(started_at) }
+}
+
+fn agent_online(last: time.Time, now: time.Time) -> bool {
+  let age = now.Sub(last)
+  age >= 0 && age <= ONLINE_WINDOW
+}
+
+struct History {
+  recent: fn(context.Context, string, int) -> Result<Slice<storage.Sample>, error>,
+  checks: Map<string, HttpCheck>,
+}
+
+struct CheckStatus { name: string, latest: Option<storage.Sample> }
+
+struct CheckSnapshot {
+  checks: Slice<CheckStatus>,
+  selected: string,
+  samples: Slice<storage.Sample>,
+}
+
+fn check_history(
+  history: History,
+  ctx: context.Context,
+  name: string,
+) -> Result<Slice<storage.Sample>, error> {
+  (history.recent)(ctx, name, storage.HISTORY_LIMIT)
+}
+
+fn check_snapshot(
+  history: History,
+  ctx: context.Context,
+  name: string,
+) -> Result<CheckSnapshot, error> {
+  let names = slices.Sorted(maps.Keys(history.checks))
+  let selected = if name == "" { names.get(0).unwrap_or("") } else { name }
+  let samples = check_history(history, ctx, selected)?
+  let mut checks = Slice.new<CheckStatus>()
+  for check in names {
+    let latest = if check == selected {
+      samples.get(0)
+    } else {
+      (history.recent)(ctx, check, 1)?.get(0)
+    }
+    checks = checks.append(CheckStatus { name: check, latest })
+  }
+  Ok(CheckSnapshot { checks, selected, samples })
+}
