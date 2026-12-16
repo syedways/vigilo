@@ -22,10 +22,13 @@ that a website responds, inspect the result of its HTTP check.
 
 ## How clients use that information
 
-The dashboard ships with the server. For example, you can open **Checks**
-to inspect recent results for a website. An external tool can retrieve those
-results through the [HTTP API](/reference/http-api/) without parsing a page
-or opening the database.
+The dashboard ships embedded in the server binary and enhances the
+server-rendered **Overview**, **Checks**, and **Agents** pages with live
+updates, status grouping, and local search/filter controls. Every live view
+reads exclusively from the documented [HTTP API](/reference/http-api/)
+(`/api/v1/status` and `/api/v1/checks/{id}/history`), and pages still render
+without JavaScript. An external tool can retrieve those same results through the
+API without parsing HTML or opening the database.
 
 The monitoring API exposes the server overview, check status and history,
 and registered agents. The dashboard and API use the same monitoring data.

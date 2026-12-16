@@ -1,0 +1,755 @@
+import { $ } from "bun";
+import { describe, expect, it } from "bun:test";
+import { mkdtempDisposable, readFile } from "node:fs/promises";
+import { join } from "node:path";
+import { gzipSync } from "node:zlib";
+
+import { initDashboard } from "../web/dashboard";
+import {
+  type AgentInfo,
+  type CheckInfo,
+  type HistoryPage,
+  MAX_BACKOFF_MS,
+  POLL_INTERVAL_MS,
+  STALE_AFTER_MS,
+  type ServerInfo,
+  type StatusSnapshot,
+  checkDisplayName,
+  checkOutcomeLabel,
+  checkOutcomeTone,
+  deriveConnectionState,
+  currentUptimeMs,
+  filterAgents,
+  filterAndGroupChecks,
+  formatUptime,
+  freezeUptimeClock,
+  kindLabel,
+  nextBackoffMs,
+  reasonLabel,
+  selectStatusMessage,
+  summarizeCounts,
+  syncUptimeClock,
+} from "../web/model";
+import { checkServer, fixturePrefix, request, testTimeoutMs, writeConfig } from "./fixtures";
+
+function jsonResponse(body: unknown, status = 200): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { "content-type": "application/json" },
+  });
+}
+
+function createDomHarness(initialPage: "overview" | "checks" | "agents", href = "http://127.0.0.1:8080/") {
+  let activeElement: FakeElement | null = null;
+  const docListeners = new Map<string, Set<() => void>>();
+
+  class FakeClassList {
+    constructor(private readonly el: FakeElement) {}
+    contains(name: string): boolean {
+      const raw = this.el.getAttribute("class") ?? "";
+      return raw ? raw.trim().split(/\s+/).includes(name) : false;
+    }
+  }
+
+  function matchesSimple(el: FakeElement, part: string): boolean {
+    if (part === "*") return true;
+    if (part.startsWith("#")) return el.getAttribute("id") === part.slice(1);
+    let rest = part;
+    const tagMatch = /^[a-zA-Z0-9-]+/.exec(rest);
+    if (tagMatch) {
+      if (el.tagName !== tagMatch[0]) return false;
+      rest = rest.slice(tagMatch[0].length);
+    }
+    while (rest.length > 0) {
+      if (rest.startsWith(".")) {
+        const next = /^[.]([a-zA-Z0-9_-]+)/.exec(rest);
+        if (!next || !el.classList.contains(next[1])) return false;
+        rest = rest.slice(next[0].length);
+      } else if (rest.startsWith("[")) {
+        const end = rest.indexOf("]");
+        if (end < 0) return false;
+        const inner = rest.slice(1, end);
+        const eq = inner.indexOf("=");
+        if (eq >= 0) {
+          const k = inner.slice(0, eq);
+          const v = inner.slice(eq + 1).replace(/^["']|["']$/g, "");
+          if (el.getAttribute(k) !== v) return false;
+        } else if (!el.attrs.has(inner)) {
+          return false;
+        }
+        rest = rest.slice(end + 1);
+      } else {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  function matchesSelector(el: FakeElement, selector: string): boolean {
+    const parts = selector.trim().split(/\s+/);
+    if (!matchesSimple(el, parts[parts.length - 1])) return false;
+    let cur = el.parentNode;
+    for (let i = parts.length - 2; i >= 0; i--) {
+      while (cur && !matchesSimple(cur, parts[i])) cur = cur.parentNode;
+      if (!cur) return false;
+      cur = cur.parentNode;
+    }
+    return true;
+  }
+
+  class FakeElement {
+    readonly attrs = new Map<string, string>();
+    private readonly childNodes: (FakeElement | string)[] = [];
+    parentNode: FakeElement | null = null;
+    hidden = false;
+    value = "";
+    tabIndex = 0;
+    private readonly listeners = new Map<string, Set<(ev?: unknown) => void>>();
+    readonly classList = new FakeClassList(this);
+
+    constructor(readonly tagName: string) {}
+
+    get children(): FakeElement[] {
+      return this.childNodes.filter((c): c is FakeElement => typeof c !== "string");
+    }
+
+    setAttribute(name: string, value: string): void {
+      this.attrs.set(name, value);
+      if (name === "hidden") this.hidden = true;
+    }
+
+    getAttribute(name: string): string | null {
+      return this.attrs.get(name) ?? null;
+    }
+
+    removeAttribute(name: string): void {
+      this.attrs.delete(name);
+      if (name === "hidden") this.hidden = false;
+    }
+
+    append(...nodes: (FakeElement | string)[]): void {
+      for (const node of nodes) {
+        if (typeof node === "string") {
+          this.childNodes.push(node);
+        } else if (node.tagName === "#fragment") {
+          const moved = [...node.childNodes];
+          node.childNodes.length = 0;
+          this.append(...moved);
+        } else {
+          if (node.parentNode) {
+            const idx = node.parentNode.childNodes.indexOf(node);
+            if (idx >= 0) node.parentNode.childNodes.splice(idx, 1);
+          }
+          node.parentNode = this;
+          this.childNodes.push(node);
+        }
+      }
+    }
+
+    replaceChildren(...nodes: (FakeElement | string)[]): void {
+      for (const child of this.childNodes) {
+        if (typeof child !== "string") child.parentNode = null;
+      }
+      this.childNodes.length = 0;
+      this.append(...nodes);
+    }
+
+    replaceWith(...nodes: (FakeElement | string)[]): void {
+      const parent = this.parentNode;
+      if (!parent) return;
+      const idx = parent.childNodes.indexOf(this);
+      if (idx < 0) return;
+      this.parentNode = null;
+      parent.childNodes.splice(idx, 1);
+      const expanded: (FakeElement | string)[] = [];
+      for (const node of nodes) {
+        if (typeof node !== "string" && node.tagName === "#fragment") {
+          expanded.push(...node.childNodes);
+          node.childNodes.length = 0;
+        } else {
+          if (typeof node !== "string") node.parentNode = parent;
+          expanded.push(node);
+        }
+      }
+      parent.childNodes.splice(idx, 0, ...expanded);
+    }
+
+    after(...nodes: (FakeElement | string)[]): void {
+      const parent = this.parentNode;
+      if (!parent) return;
+      const idx = parent.childNodes.indexOf(this);
+      if (idx < 0) return;
+      const expanded: (FakeElement | string)[] = [];
+      for (const node of nodes) {
+        if (typeof node !== "string" && node.tagName === "#fragment") {
+          expanded.push(...node.childNodes);
+          node.childNodes.length = 0;
+        } else {
+          if (typeof node !== "string") node.parentNode = parent;
+          expanded.push(node);
+        }
+      }
+      parent.childNodes.splice(idx + 1, 0, ...expanded);
+    }
+
+    get nextElementSibling(): FakeElement | null {
+      const parent = this.parentNode;
+      if (!parent) return null;
+      const idx = parent.childNodes.indexOf(this);
+      for (let i = idx + 1; i < parent.childNodes.length; i++) {
+        const c = parent.childNodes[i];
+        if (typeof c !== "string") return c;
+      }
+      return null;
+    }
+
+    get firstElementChild(): FakeElement | null {
+      for (const c of this.childNodes) {
+        if (typeof c !== "string") return c;
+      }
+      return null;
+    }
+
+    get textContent(): string {
+      return this.childNodes
+        .map((c) => (typeof c === "string" ? c : c.textContent))
+        .join("");
+    }
+
+    set textContent(val: string) {
+      this.replaceChildren(val);
+    }
+
+    remove(): void {
+      const parent = this.parentNode;
+      if (!parent) return;
+      const idx = parent.childNodes.indexOf(this);
+      if (idx >= 0) parent.childNodes.splice(idx, 1);
+      this.parentNode = null;
+    }
+
+    addEventListener(type: string, fn: (ev?: unknown) => void): void {
+      let set = this.listeners.get(type);
+      if (!set) {
+        set = new Set();
+        this.listeners.set(type, set);
+      }
+      set.add(fn);
+    }
+
+    dispatchEvent(type: string, ev?: unknown): void {
+      const event = ev ?? { currentTarget: this, target: this };
+      for (const fn of this.listeners.get(type) ?? []) fn(event);
+    }
+
+    click(): void {
+      this.dispatchEvent("click");
+    }
+
+    focus(): void {
+      activeElement = this;
+    }
+
+    contains(other: FakeElement | null): boolean {
+      let cur: FakeElement | null = other;
+      while (cur) {
+        if (cur === this) return true;
+        cur = cur.parentNode;
+      }
+      return false;
+    }
+
+    closest(selector: string): FakeElement | null {
+      let cur: FakeElement | null = this;
+      while (cur) {
+        if (matchesSimple(cur, selector)) return cur;
+        cur = cur.parentNode;
+      }
+      return null;
+    }
+
+    querySelectorAll<T = FakeElement>(selector: string): T[] {
+      const out: FakeElement[] = [];
+      const walk = (node: FakeElement) => {
+        for (const child of node.childNodes) {
+          if (typeof child === "string") continue;
+          if (matchesSelector(child, selector)) out.push(child);
+          walk(child);
+        }
+      };
+      walk(this);
+      return out as unknown as T[];
+    }
+
+    querySelector<T = FakeElement>(selector: string): T | null {
+      return this.querySelectorAll<T>(selector)[0] ?? null;
+    }
+  }
+
+  const root = new FakeElement("html");
+  const live = new FakeElement("div");
+  live.setAttribute("data-vigilo-live", "");
+  const announce = new FakeElement("div");
+  announce.setAttribute("data-vigilo-announce", "");
+  announce.setAttribute("aria-live", "polite");
+  const banner = new FakeElement("div");
+  banner.setAttribute("data-vigilo-banner", "");
+  banner.setAttribute("hidden", "");
+  const main = new FakeElement("main");
+  main.setAttribute("data-vigilo-page", initialPage);
+
+  if (initialPage === "overview") {
+    const ov = new FakeElement("div");
+    ov.setAttribute("data-vigilo-overview", "");
+    const footer = new FakeElement("footer");
+    footer.setAttribute("class", "server-meta");
+    footer.setAttribute("data-vigilo-server-meta", "");
+    const dl = new FakeElement("dl");
+    const dt1 = new FakeElement("dt");
+    dt1.textContent = "Started (UTC)";
+    const dd1 = new FakeElement("dd");
+    const t = new FakeElement("time");
+    t.setAttribute("datetime", "2026-12-15T00:00:00Z");
+    t.textContent = "2026-12-15T00:00:00Z";
+    dd1.append(t);
+    const dt2 = new FakeElement("dt");
+    dt2.textContent = "Uptime";
+    const dd2 = new FakeElement("dd");
+    dd2.textContent = "0s";
+    dl.append(dt1, dd1, dt2, dd2);
+    footer.append(dl);
+    main.append(ov, footer);
+  } else if (initialPage === "checks") {
+    const tableScroll = new FakeElement("div");
+    tableScroll.setAttribute("class", "table-scroll");
+    main.append(tableScroll);
+    const h2 = new FakeElement("h2");
+    h2.textContent = "History for ";
+    const p = new FakeElement("p");
+    p.textContent = "No results yet.";
+    main.append(h2, p);
+  } else {
+    const tableScroll = new FakeElement("div");
+    tableScroll.setAttribute("class", "table-scroll");
+    main.append(tableScroll);
+  }
+
+  root.append(live, announce, banner, main);
+
+  const prevDoc = (globalThis as { document?: unknown }).document;
+  let visibility: DocumentVisibilityState = "visible";
+
+  const fakeDoc = {
+    defaultView: { location: { href } },
+    get visibilityState() {
+      return visibility;
+    },
+    get activeElement() {
+      return activeElement;
+    },
+    createElement(tag: string) {
+      return new FakeElement(tag);
+    },
+    createDocumentFragment() {
+      return new FakeElement("#fragment");
+    },
+    querySelector(sel: string) {
+      return root.querySelector(sel);
+    },
+    querySelectorAll(sel: string) {
+      return root.querySelectorAll(sel);
+    },
+    addEventListener(type: string, fn: () => void) {
+      let set = docListeners.get(type);
+      if (!set) {
+        set = new Set();
+        docListeners.set(type, set);
+      }
+      set.add(fn);
+    },
+    removeEventListener(type: string, fn: () => void) {
+      docListeners.get(type)?.delete(fn);
+    },
+  };
+  (globalThis as { document?: unknown }).document = fakeDoc;
+
+  return {
+    root,
+    live,
+    announce,
+    banner,
+    main,
+    get activeElement() {
+      return activeElement;
+    },
+    setVisibility(next: DocumentVisibilityState) {
+      visibility = next;
+      for (const fn of docListeners.get("visibilitychange") ?? []) fn();
+    },
+    doc: fakeDoc as unknown as Document,
+    restoreGlobal() {
+      (globalThis as { document?: unknown }).document = prevDoc;
+    },
+  };
+}
+
+describe("Dashboard D1", () => {
+  it("matches checked-in assets to tools/build-web.ts and enforces size budgets", async () => {
+    await using scratch = await mkdtempDisposable(fixturePrefix);
+    const built = await $`bun run tools/build-web.ts --out-dir ${scratch.path}`.quiet();
+    expect(built.exitCode).toBe(0);
+
+    let totalRaw = 0;
+    let totalGzip = 0;
+    for (const file of ["app.js", "app.css"]) {
+      const checkedIn = await readFile(join("assets/dist", file));
+      const rebuilt = await readFile(join(scratch.path, file));
+      expect(Buffer.compare(checkedIn, rebuilt), `${file} drifted from web/ sources`).toBe(0);
+      totalRaw += checkedIn.length;
+      totalGzip += gzipSync(checkedIn, { level: 9 }).length;
+    }
+    expect(totalRaw).toBeLessThanOrEqual(40 * 1024);
+    expect(totalGzip).toBeLessThanOrEqual(15 * 1024);
+
+    const css = await readFile("web/styles.css", "utf8");
+    expect(css).toContain("color-scheme: light dark");
+    expect(css).toContain(":focus-visible");
+    expect(css).toContain(".skip-link");
+    expect(css).toContain("@media (max-width: 600px)");
+    expect(css).toContain("prefers-reduced-motion");
+  }, testTimeoutMs);
+
+  it("enforces pilot workload refresh traffic and DOM element budgets", async () => {
+    const now = 1797382800000;
+    const checks: CheckInfo[] = Array.from({ length: 46 }, (_, idx) => {
+      const isTcp = idx % 8 === 0;
+      const isDown = idx === 1 || idx === 8;
+      const id = idx < 23 ? `probe-${String(idx + 1).padStart(2, "0")}.internal` : `producer-${String(idx - 22).padStart(2, "0")}.internal`;
+      return {
+        id,
+        name: idx % 3 === 0 ? `Service ${idx + 1}` : id,
+        kind: isTcp ? "tcp" : "http",
+        group: idx < 23 ? "Web" : "Hosts",
+        link: idx % 5 === 0 ? `https://service-${idx + 1}.internal/` : null,
+        stale: false,
+        latest: idx === 45 ? null : {
+          source: "server",
+          checked_at_ms: now - idx * 1000,
+          duration_ms: 15 + idx,
+          outcome: isDown ? "down" : "up",
+          reason: idx === 1 ? "unexpected_response" : idx === 8 ? "timeout" : null,
+          status_code: isTcp || idx === 8 ? null : (idx === 1 ? 503 : 200),
+          tls_expires_at_ms: isTcp ? null : now + 60 * 86_400_000,
+          detail: idx === 1 ? "expected 200, got 503" : idx === 8 ? "context deadline exceeded" : null,
+        },
+      };
+    });
+    const agents: AgentInfo[] = Array.from({ length: 6 }, (_, idx) => ({
+      name: `host-${idx + 1}`,
+      last_contact_ms: idx === 5 ? null : now - idx * 30_000,
+      online: idx < 3,
+    }));
+
+    const serverInfo: ServerInfo = {
+      started_at_ms: now - 60_000,
+      uptime_ms: 60_000,
+      startup_grace_ms: 10_000,
+      in_startup_grace: false,
+    };
+    const statusSnapshot: StatusSnapshot = {
+      captured_at_ms: now,
+      server: serverInfo,
+      checks,
+      agents,
+    };
+    const statusPayload = JSON.stringify(statusSnapshot);
+    const pollBytes = Buffer.byteLength(statusPayload);
+    const pollGzipBytes = gzipSync(statusPayload, { level: 9 }).length;
+    expect(pollBytes).toBeLessThanOrEqual(16 * 1024);
+    expect(POLL_INTERVAL_MS).toBe(5_000);
+    const pollsPerMin = 60_000 / POLL_INTERVAL_MS;
+    expect(pollBytes * pollsPerMin).toBeLessThanOrEqual(192 * 1024);
+    expect(pollGzipBytes * pollsPerMin).toBeLessThanOrEqual(20 * 1024);
+
+    const harness = createDomHarness("overview");
+    try {
+      const handle = initDashboard(harness.doc, async (input) => {
+        const path = String(input);
+        if (path === "/api/v1/status") return jsonResponse(statusSnapshot);
+        return new Response("not found", { status: 404 });
+      });
+      expect(handle).toBeDefined();
+      await handle!.refresh();
+      const elementCount = harness.root.querySelectorAll("*").length;
+      expect(elementCount).toBeLessThanOrEqual(1000);
+      expect(harness.main.querySelectorAll("tr[data-check-id]").length).toBe(46);
+      handle!.destroy();
+    } finally {
+      harness.restoreGlobal();
+    }
+  });
+
+  it("handles grouping, search, filters, focus preservation, stale, backoff, and 401 halt", async () => {
+    const now = 1797382800000;
+    let checksPayload: CheckInfo[] = [
+      { id: "api", name: "Public API", kind: "http", group: "Web", link: "https://api.example/", stale: false, latest: { source: "server", checked_at_ms: now, duration_ms: 12, outcome: "up", status_code: 200 } },
+      { id: "db", name: "Primary DB", kind: "tcp", group: "Storage", link: null, stale: false, latest: { source: "server", checked_at_ms: now, duration_ms: 45, outcome: "down", reason: "connect", detail: "connection refused" } },
+      { id: "queue", name: "queue", kind: "http", group: null, link: null, stale: false, latest: null },
+    ];
+    let agentsPayload: AgentInfo[] = [
+      { name: "nuc", last_contact_ms: now, online: true },
+      { name: "backup", last_contact_ms: null, online: false },
+    ];
+    let mode: "ok" | "fail" | "unauth" = "ok";
+
+    const harness = createDomHarness("overview");
+    try {
+      const handle = initDashboard(harness.doc, async (input) => {
+        if (mode === "unauth") return new Response("unauthorized", { status: 401 });
+        if (mode === "fail") return new Response("unavailable", { status: 503 });
+        const path = String(input);
+        if (path === "/api/v1/status") {
+          return jsonResponse({
+            captured_at_ms: now,
+            server: { started_at_ms: now - 65_000, uptime_ms: 65_000, startup_grace_ms: 0, in_startup_grace: false },
+            checks: checksPayload,
+            agents: agentsPayload,
+          });
+        }
+        return new Response("not found", { status: 404 });
+      })!;
+
+      await handle.refresh();
+      const groups = harness.main.querySelectorAll("section.group");
+      expect(groups.map((g) => g.getAttribute("data-group"))).toEqual(["attention", "pending", "up"]);
+      expect(harness.main.querySelectorAll("dl").length).toBe(0);
+      expect(harness.main.querySelector("[data-vigilo-server-meta]")?.textContent).toContain("Server started ");
+      const dbRow = harness.main.querySelector('tr[data-check-id="db"]')!;
+      expect(dbRow.children[0].textContent).toBe("Primary DB");
+      expect(dbRow.children[1].textContent).toBe("Storage");
+      expect(dbRow.children[2].textContent).toBe("TCP");
+      expect(dbRow.children[3].textContent).toBe("Down");
+      expect(dbRow.children[4].textContent).toBe("Connect");
+      const apiRow = harness.main.querySelector('tr[data-check-id="api"]')!;
+      expect(apiRow.children[0].textContent).toBe("Public API (Link)");
+
+      // Focus the `api` check link while it is in `up`, then move it to `attention` on refresh.
+      const apiLink = harness.main.querySelector('tr[data-check-id="api"] a')!;
+      apiLink.focus();
+      expect(harness.activeElement).toBe(apiLink);
+
+      checksPayload = [
+        { id: "api", name: "Public API", kind: "http", group: "Web", link: null, stale: false, latest: { source: "server", checked_at_ms: now + 30_000, duration_ms: 5001, outcome: "down", reason: "timeout" } },
+        { id: "db", name: "Primary DB", kind: "tcp", group: "Storage", link: null, stale: false, latest: { source: "server", checked_at_ms: now + 30_000, duration_ms: 45, outcome: "down", reason: "connect" } },
+        { id: "queue", name: "queue", kind: "http", group: null, link: null, stale: false, latest: null },
+      ];
+      await handle.refresh();
+      expect(harness.activeElement?.textContent).toBe("Public API");
+      expect(apiRow.children[0].textContent).toBe("Public API");
+      expect(harness.main.querySelectorAll('section[data-group="attention"] tr[data-check-id]').length).toBe(2);
+
+      // Search matches ID, display name, and group.
+      const search = harness.main.querySelector("#check-search")!;
+      search.value = "storage";
+      search.dispatchEvent("input");
+      expect(harness.main.querySelectorAll("tr[data-check-id]").map((r) => r.getAttribute("data-check-id"))).toEqual([
+        "db",
+      ]);
+      search.value = "que";
+      search.dispatchEvent("input");
+      expect(harness.main.querySelectorAll("tr[data-check-id]").map((r) => r.getAttribute("data-check-id"))).toEqual([
+        "queue",
+      ]);
+      search.value = "";
+      search.dispatchEvent("input");
+
+      const filterBtns = harness.main.querySelectorAll(".filter-group button");
+      const healthyBtn = filterBtns.find((b) => b.textContent === "Healthy")!;
+      healthyBtn.click();
+      expect(healthyBtn.getAttribute("aria-pressed")).toBe("true");
+      expect(harness.main.querySelector("p")?.textContent).toBe("No checks match the active filter.");
+
+      // Pause & disconnected & 401 states.
+      const pauseBtn = harness.live.querySelector("button")!;
+      pauseBtn.click();
+      expect(pauseBtn.getAttribute("aria-pressed")).toBe("true");
+      expect(harness.live.querySelector(".pill")?.textContent).toBe("Paused");
+      pauseBtn.click();
+      expect(pauseBtn.getAttribute("aria-pressed")).toBe("false");
+
+      mode = "fail";
+      await handle.refresh();
+      expect(harness.live.querySelector(".pill")?.textContent).toBe("Disconnected");
+      expect(harness.banner.hidden).toBe(false);
+      expect(harness.announce.textContent).toContain("Connection lost");
+
+      mode = "unauth";
+      await handle.refresh();
+      expect(harness.live.querySelector(".pill")?.textContent).toBe("Auth required");
+      expect(harness.banner.textContent).toContain("Authentication required");
+
+      // Visibility pause/resume.
+      harness.setVisibility("hidden");
+      harness.setVisibility("visible");
+      handle.destroy();
+    } finally {
+      harness.restoreGlobal();
+    }
+
+    // Checks page 7-column history parity & empty state.
+    const checksHarness = createDomHarness("checks", "http://127.0.0.1:8080/checks?check=api");
+    try {
+      const historyPage: HistoryPage = {
+        samples: [
+          {
+            source: "server",
+            checked_at_ms: now,
+            duration_ms: 42,
+            outcome: "down",
+            reason: "unexpected_response",
+            status_code: 503,
+            tls_expires_at_ms: now + 86_400_000,
+            detail: "expected 200, got 503",
+          },
+        ],
+        next_cursor: null,
+      };
+      const handle = initDashboard(checksHarness.doc, async (input) => {
+        const path = String(input);
+        if (path === "/api/v1/status") {
+          return jsonResponse({
+            captured_at_ms: now,
+            server: { started_at_ms: now - 65_000, uptime_ms: 65_000 },
+            checks: checksPayload,
+            agents: agentsPayload,
+          });
+        }
+        if (path === "/api/v1/checks/api/history") return jsonResponse(historyPage);
+        return new Response("not found", { status: 404 });
+      })!;
+      await handle.refresh();
+      const historyHeading = checksHarness.main.querySelectorAll("h2").find((h) =>
+        h.textContent.startsWith("History for ")
+      );
+      expect(historyHeading?.textContent).toBe("History for Public API");
+      const historyWrap = checksHarness.main.querySelector("[data-vigilo-history]")!;
+      const headers = historyWrap.querySelectorAll("thead th").map((th) => th.textContent);
+      expect(headers).toEqual(["Time (UTC)", "Result", "Reason", "HTTP status", "TLS expiry", "Duration", "Detail"]);
+      const rowCells = historyWrap.querySelectorAll("tbody td").map((td) => td.textContent);
+      expect(rowCells[1]).toBe("Down");
+      expect(rowCells[2]).toBe("Unexpected response");
+      expect(rowCells[3]).toBe("503");
+      expect(rowCells[4]).toMatch(/^\d{4}-\d{2}-\d{2}T/);
+      expect(rowCells[5]).toBe("42 ms");
+      expect(rowCells[6]).toBe("expected 200, got 503");
+      handle.destroy();
+    } finally {
+      checksHarness.restoreGlobal();
+    }
+
+    // Pure model boundary checks.
+    expect(formatUptime(3661_000)).toBe("1h1m1s");
+    let clock = syncUptimeClock(undefined, { started_at_ms: 1000, uptime_ms: 10_000 }, 20_000);
+    expect(currentUptimeMs(clock, "live", 23_400)).toBe(13_400);
+    // Minor (<1.5s) poll latency drift stays monotonic rather than jumping backward.
+    clock = syncUptimeClock(clock, { started_at_ms: 1000, uptime_ms: 14_800 }, 25_000);
+    expect(currentUptimeMs(clock, "live", 25_000)).toBe(15_000);
+    // Server restart resets clock cleanly.
+    clock = syncUptimeClock(clock, { started_at_ms: 30_000, uptime_ms: 1_000 }, 31_000);
+    expect(currentUptimeMs(clock, "live", 32_000)).toBe(2_000);
+    // Freeze on disconnect/stale/pause stops ticking without jumping.
+    const frozen = freezeUptimeClock(clock, 34_000);
+    expect(currentUptimeMs(frozen, "disconnected", 40_000)).toBe(4_000);
+    expect(currentUptimeMs(frozen, "stale", 40_000)).toBe(4_000);
+    expect(currentUptimeMs(frozen, "paused", 40_000)).toBe(4_000);
+    expect(currentUptimeMs(frozen, "unauthorized", 40_000)).toBe(4_000);
+    expect(checkDisplayName({ id: "api", kind: "http" })).toBe("api");
+    expect(checkDisplayName({ id: "api", name: "Public API", kind: "http" })).toBe("Public API");
+    expect(checkOutcomeLabel({ id: "q", kind: "http", latest: null }, true)).toBe("Startup grace");
+    expect(checkOutcomeLabel({ id: "q", kind: "http", latest: null }, false)).toBe("Pending");
+    expect(checkOutcomeLabel({ id: "q", kind: "http", stale: true, latest: { source: "server", checked_at_ms: 0, duration_ms: 1, outcome: "up" } })).toBe("Up (Stale)");
+    expect(checkOutcomeTone({ id: "q", kind: "http", stale: true, latest: { source: "server", checked_at_ms: 0, duration_ms: 1, outcome: "up" } })).toBe("warn");
+    expect(kindLabel("http")).toBe("HTTP");
+    expect(kindLabel("tcp")).toBe("TCP");
+    expect(reasonLabel("unexpected_response")).toBe("Unexpected response");
+    expect(reasonLabel("timeout")).toBe("Timed out");
+    expect(reasonLabel(null)).toBe("");
+    expect(nextBackoffMs(0)).toBe(POLL_INTERVAL_MS);
+    expect(nextBackoffMs(1)).toBe(10_000);
+    expect(nextBackoffMs(2)).toBe(20_000);
+    expect(nextBackoffMs(3)).toBe(40_000);
+    expect(nextBackoffMs(4)).toBe(MAX_BACKOFF_MS);
+    expect(nextBackoffMs(5)).toBe(MAX_BACKOFF_MS);
+    expect(deriveConnectionState({ paused: false, conn: "live", lastOkMs: 1000, nowMs: 1000 + STALE_AFTER_MS + 1 })).toBe("stale");
+    expect(selectStatusMessage("stale", 0).banner).toContain("stale");
+    expect(filterAgents(agentsPayload, "nuc", "online").map((a) => a.name)).toEqual(["nuc"]);
+    expect(filterAndGroupChecks(checksPayload, "", "all").attention.length).toBe(2);
+    expect(summarizeCounts(checksPayload, agentsPayload).onlineAgents).toBe(1);
+  });
+
+  it("serves embedded assets behind admin auth with ETag/304 and agrees with /api/v1/*", async () => {
+    await using fixture = await mkdtempDisposable(fixturePrefix);
+    const dir = fixture.path;
+    const password = "dashboard-admin-secret";
+    const readerToken = "ab".repeat(32);
+    await Bun.write(join(dir, "password"), `${password}\n`);
+    await Bun.write(join(dir, "reader"), readerToken);
+    await Bun.write(join(dir, "agent"), "cd".repeat(32));
+    const configPath = await writeConfig(dir, {
+      storage: { path: join(dir, "state.db") },
+      admin: { username: "admin", password_file: join(dir, "password") },
+      readers: { client: { token_file: join(dir, "reader") } },
+      agents: { nuc: { token_file: join(dir, "agent") } },
+      checks: {
+        downcheck: { url: "http://127.0.0.1:0/down", interval: "1h" },
+      },
+    });
+    const adminHeaders = { authorization: `Basic ${btoa(`admin:${password}`)}` };
+    const readerHeaders = { authorization: `Bearer ${readerToken}` };
+
+    await checkServer(configPath, "SIGTERM", async (address) => {
+      expect((await request(address, "/assets/app.js")).status).toBe(401);
+      expect((await request(address, "/assets/app.js", { headers: readerHeaders })).status).toBe(401);
+      expect((await request(address, "/assets/app.css", { headers: readerHeaders })).status).toBe(401);
+
+      const overview = await request(address, "/", { headers: adminHeaders });
+      expect(overview.status).toBe(200);
+      expect(overview.body).toContain("class='skip-link'");
+      expect(overview.body).toContain("aria-current='page'");
+      expect(overview.body).toContain("data-vigilo-page='overview'");
+      expect(overview.body).toContain("data-vigilo-live");
+      expect(overview.body).toContain("data-vigilo-overview");
+
+      const cssMatch = /\/assets\/app\.css\?v=([0-9a-f]+)/.exec(overview.body);
+      const jsMatch = /\/assets\/app\.js\?v=([0-9a-f]+)/.exec(overview.body);
+      expect(cssMatch).not.toBeNull();
+      expect(jsMatch).not.toBeNull();
+      expect(cssMatch![1]).toBe(jsMatch![1]);
+
+      const jsRes = await request(address, `/assets/app.js?v=${jsMatch![1]}`, { headers: adminHeaders });
+      expect(jsRes.status).toBe(200);
+      expect(jsRes.headers.get("content-type")).toBe("text/javascript; charset=utf-8");
+      expect(jsRes.headers.get("cache-control")).toBe("private, no-cache");
+      const etag = jsRes.headers.get("etag");
+      expect(etag).toMatch(/^"sha256-[0-9a-f]{16}"$/);
+
+      const cached = await request(address, "/assets/app.js", {
+        headers: { ...adminHeaders, "if-none-match": etag! },
+      });
+      expect(cached.status).toBe(304);
+      expect(cached.body).toBe("");
+
+      // API/UI parity against live /api/v1/status data.
+      const statusApi = JSON.parse((await request(address, "/api/v1/status", { headers: adminHeaders })).body) as StatusSnapshot;
+      const counts = summarizeCounts(statusApi.checks, statusApi.agents);
+      expect(counts.attention + counts.pending + counts.up).toBe(1);
+      expect(counts.onlineAgents).toBe(0);
+      expect(counts.totalAgents).toBe(1);
+
+      const agentsPage = await request(address, "/agents", { headers: adminHeaders });
+      expect(agentsPage.status).toBe(200);
+      expect(agentsPage.body).toContain("data-vigilo-page='agents'");
+      expect(agentsPage.body).toContain("Never seen");
+    });
+  }, testTimeoutMs);
+});

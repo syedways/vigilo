@@ -22,13 +22,18 @@ mise run dev
 
 Open <http://127.0.0.1:8080/>. The dashboard starts empty because
 [`vigilo.dev.toml`](vigilo.dev.toml) defines no checks. It also turns off
-authentication and listens only on loopback.
+authentication and listens only on loopback. To explore a populated loopback
+instance with synthetic HTTP/TCP checks and agents, run:
+
+```sh
+mise run dev:demo
+```
 
 Pass an absolute or repository-relative path to `mise run dev <path>`.
 If you add checks, set
 `server.storage.path` to an absolute path where Vigilo can write its database.
-The watcher restarts Vigilo when you edit the configuration, `lisette.toml`,
-or a Lisette source file.
+The watcher rebuilds dashboard assets and restarts Vigilo when you edit `web/`,
+`lisette.toml`, a Lisette source file, or the configuration.
 
 For one-off commands, use `mise run vigilo --help` or
 `mise run vigilo config check path/to/vigilo.toml`.

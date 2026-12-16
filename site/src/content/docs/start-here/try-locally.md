@@ -43,9 +43,13 @@ vigilo server "$demo/vigilo.toml"
 
 ## Verify the result
 
-Open <http://127.0.0.1:8080/> and select **Checks**, then **homepage**.
+Open <http://127.0.0.1:8080/> for the **Overview** dashboard, which shows a
+status summary, groups checks by status (`Needs attention`, `Pending`,
+`Healthy`), and lets you filter or pause live refreshes. Select **Checks**, then
+**homepage** to inspect check history.
 Vigilo checks the site as soon as it starts. You should see **up** and a
-200 response. Wait 30 seconds and refresh the page to see a second result.
+200 response. Wait 30 seconds and the page refreshes automatically (or reload the
+page with JavaScript disabled) to see a second result.
 If you see **down** with a 301 or 302, use the final URL because Vigilo
 doesn't follow redirects.
 

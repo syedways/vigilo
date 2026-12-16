@@ -3,6 +3,7 @@
   stdenvNoCC,
   fetchurl,
   go_1_27,
+  bun,
   zstd,
 }:
 let
@@ -13,6 +14,10 @@ let
     fileset = lib.fileset.unions [
       ../lisette.toml
       ../src
+      ../web
+      ../tools/build-web.ts
+      ../assets/go.mod
+      ../assets/assets.go
     ];
   };
   goEnv = ''
@@ -44,10 +49,13 @@ let
       mainProgram = "lis";
     };
   });
+  remoteDependencies = lib.filterAttrs (
+    _: dependency: builtins.isString dependency || dependency ? version
+  ) manifest.dependencies.go;
   requirements = lib.mapAttrsToList (
     name: dependency:
     "${name} ${if builtins.isString dependency then dependency else dependency.version}"
-  ) manifest.dependencies.go;
+  ) remoteDependencies;
   goMod = builtins.toFile "vigilo-dependencies.mod" ''
     module vigilo
 
@@ -149,6 +157,7 @@ stdenvNoCC.mkDerivation (_finalAttrs: {
   nativeBuildInputs = [
     lisette
     go_1_27
+    bun
   ];
   CGO_ENABLED = "0";
   GOTOOLCHAIN = "local";
@@ -162,6 +171,7 @@ stdenvNoCC.mkDerivation (_finalAttrs: {
   '';
   buildPhase = ''
     runHook preBuild
+    bun run tools/build-web.ts
     lis emit
     (cd target && go build -trimpath -buildvcs=false -ldflags=-s -o vigilo .)
     runHook postBuild
