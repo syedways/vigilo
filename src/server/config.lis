@@ -2,12 +2,17 @@ import "go:errors"
 import "go:net"
 import "go:net/netip"
 import "go:net/url"
+import "go:slices"
 import "go:strconv"
 import "go:strings"
 import "go:time"
 
 import "ascii"
 import "secret"
+
+pub const DEFAULT_CHECK_INTERVAL: time.Duration = time.Minute
+
+pub const DEFAULT_CHECK_TIMEOUT: time.Duration = 5 * time.Second
 
 pub struct Config {
   pub listen: string,
@@ -16,7 +21,7 @@ pub struct Config {
   pub tls: Option<TlsFiles>,
   pub readers: Map<string, secret.Source>,
   pub agents: Map<string, secret.Source>,
-  pub checks: Map<string, HttpCheck>,
+  pub checks: Map<string, Check>,
 }
 
 pub fn validate_reader(name: string) -> Result<(), error> {
@@ -28,17 +33,110 @@ pub fn validate_reader(name: string) -> Result<(), error> {
   Ok(())
 }
 
-pub struct HttpCheck { url: string, interval: time.Duration }
+pub enum ProbeKind {
+  Http,
+  Tcp,
+}
 
-pub fn parse_http_check(
-  name: string,
-  endpoint: string,
-  interval: string,
-) -> Result<HttpCheck, error> {
-  if name.is_empty() || !ascii.only_lower_alnum(name, "-_") {
+pub enum Probe {
+  Http { url: string, expected_status: Option<Slice<int>>, follow_redirects: bool },
+  Tcp { address: string },
+}
+
+pub struct Check {
+  pub probe: Probe,
+  pub interval: time.Duration,
+  pub timeout: time.Duration,
+}
+
+pub struct CheckSpec {
+  pub kind: Option<string>,
+  pub url: Option<string>,
+  pub address: Option<string>,
+  pub interval: Option<string>,
+  pub timeout: Option<string>,
+  pub expected_status: Option<Slice<int>>,
+  pub follow_redirects: Option<bool>,
+}
+
+pub fn check_kind(check: Check) -> ProbeKind {
+  match check.probe {
+    Probe.Http { .. } => ProbeKind.Http,
+    Probe.Tcp { .. } => ProbeKind.Tcp,
+  }
+}
+
+pub fn probe_kind_code(kind: ProbeKind) -> string {
+  match kind {
+    ProbeKind.Http => "http",
+    ProbeKind.Tcp => "tcp",
+  }
+}
+
+pub fn parse_check(id: string, spec: CheckSpec) -> Result<Check, error> {
+  if id.is_empty() || !ascii.only_lower_alnum(id, "-_") {
     return Err(errors.New(
       "check names must contain only lowercase ASCII letters, digits, hyphens, or underscores",
     ))
+  }
+  let interval = parse_duration_option(
+    spec.interval,
+    DEFAULT_CHECK_INTERVAL,
+    time.Second,
+    "check interval must be a duration such as 1m",
+    "check interval must be at least 1s",
+  )?
+  let timeout = parse_duration_option(
+    spec.timeout,
+    DEFAULT_CHECK_TIMEOUT,
+    time.Millisecond,
+    "check timeout must be a duration such as 5s",
+    "check timeout must be at least 1ms",
+  )?
+  let probe = match resolve_probe_kind(spec)? {
+    ProbeKind.Http => parse_http_probe(spec)?,
+    ProbeKind.Tcp => parse_tcp_probe(spec)?,
+  }
+  Ok(Check { probe, interval, timeout })
+}
+
+fn parse_duration_option(
+  raw: Option<string>,
+  default_value: time.Duration,
+  min_value: time.Duration,
+  invalid_msg: string,
+  min_msg: string,
+) -> Result<time.Duration, error> {
+  let Some(text) = raw else {
+    return Ok(default_value)
+  }
+  let parsed = time.ParseDuration(text).map_err(|_| errors.New(invalid_msg))?
+  if parsed < min_value { return Err(errors.New(min_msg)) }
+  Ok(parsed)
+}
+
+fn resolve_probe_kind(spec: CheckSpec) -> Result<ProbeKind, error> {
+  match spec.kind {
+    Some("http") => Ok(ProbeKind.Http),
+    Some("tcp") => Ok(ProbeKind.Tcp),
+    Some(_) => Err(errors.New("check kind must be http or tcp")),
+    None => match (spec.url, spec.address) {
+      (Some(_), None) => Ok(ProbeKind.Http),
+      (None, Some(_)) => Ok(ProbeKind.Tcp),
+      (Some(_), Some(_)) => Err(errors.New(
+        "check cannot set both url and address",
+      )),
+      (None, None) => Err(errors.New("check requires url or address")),
+    },
+  }
+}
+
+fn parse_http_probe(spec: CheckSpec) -> Result<Probe, error> {
+  if spec.address.is_some() {
+    return Err(errors.New("http check must not set address"))
+  }
+  let Some(endpoint) = spec.url else {
+    return Err(errors.New("http check requires url"))
   }
   let parsed = url
     .Parse(endpoint)
@@ -49,17 +147,57 @@ pub fn parse_http_check(
       "check URL requires an HTTP or HTTPS host and must omit credentials and fragments",
     ))
   }
-  let delay = if interval == "" {
-    time.Minute
-  } else {
-    time
-      .ParseDuration(interval)
-      .map_err(|_| errors.New("check interval must be a duration such as 1m"))?
+  let expected_status = normalize_expected_status(spec.expected_status)?
+  let follow_redirects = spec.follow_redirects.unwrap_or(false)
+  Ok(Probe.Http { url: parsed.String(), expected_status, follow_redirects })
+}
+
+fn parse_tcp_probe(spec: CheckSpec) -> Result<Probe, error> {
+  if spec.url.is_some() { return Err(errors.New("tcp check must not set url")) }
+  if spec.expected_status.is_some() {
+    return Err(errors.New("tcp check does not support expected_status"))
   }
-  if delay < time.Second {
-    return Err(errors.New("check interval must be at least 1s"))
+  if spec.follow_redirects.is_some() {
+    return Err(errors.New("tcp check does not support follow_redirects"))
   }
-  Ok(HttpCheck { url: parsed.String(), interval: delay })
+  let Some(address) = spec.address else {
+    return Err(errors.New("tcp check requires address"))
+  }
+  Ok(Probe.Tcp { address: validate_tcp_address(address)? })
+}
+
+fn normalize_expected_status(
+  expected: Option<Slice<int>>,
+) -> Result<Option<Slice<int>>, error> {
+  let Some(codes) = expected else {
+    return Ok(None)
+  }
+  if codes.is_empty() {
+    return Err(errors.New("expected_status must not be empty"))
+  }
+  if codes.any(|code| code < 100 || code > 599) {
+    return Err(errors.New("expected_status codes must be between 100 and 599"))
+  }
+  let mut sorted = codes.clone()
+  slices.Sort(sorted)
+  for (index, code) in sorted.enumerate() {
+    if index > 0 && sorted[index - 1] == code {
+      return Err(errors.New(
+        "expected_status must not contain duplicate status codes",
+      ))
+    }
+  }
+  Ok(Some(sorted))
+}
+
+fn validate_tcp_address(address: string) -> Result<string, error> {
+  let (host, port_text) = validate_host_port(
+    address,
+    "tcp check address",
+    true,
+    1,
+  )?
+  Ok(net.JoinHostPort(host, port_text))
 }
 
 pub struct TlsFiles {
@@ -101,18 +239,36 @@ fn is_loopback_ip(host: string) -> bool {
 }
 
 pub fn validate_listen(address: string) -> Result<(), error> {
+  let _ = validate_host_port(address, "server.listen", false, 0)?
+  Ok(())
+}
+
+fn validate_host_port(
+  address: string,
+  field: string,
+  require_host: bool,
+  min_port: uint64,
+) -> Result<(string, string), error> {
+  if strings.ContainsAny(address, " \t\r\n/\0") {
+    return Err(errors.New(f"{field} has invalid characters"))
+  }
   let (host, port_text) = net
     .SplitHostPort(address)
-    .wrap_err("server.listen must be host:port")?
-  if strings.ContainsAny(host, " \t\r\n/\0") {
-    return Err(errors.New("server.listen has an invalid host"))
+    .wrap_err(f"{field} must be host:port")?
+  if require_host && host.is_empty() {
+    return Err(errors.New(f"{field} requires a host"))
   }
   if host.contains(":") && (strings.Count(host, "%") > 1 ||
   netip.ParseAddr(host).is_err()) {
-    return Err(errors.New("server.listen has an invalid IPv6 address"))
+    return Err(errors.New(f"{field} has an invalid IPv6 address"))
   }
-  let _ = strconv
+  let port = strconv
     .ParseUint(port_text, 10, 16)
-    .wrap_err("server.listen requires a decimal port from 0 to 65535")?
-  Ok(())
+    .wrap_err(f"{field} requires a decimal port from {min_port} to 65535")?
+  if port < min_port || strconv.FormatUint(port, 10) != port_text {
+    return Err(errors.New(
+      f"{field} requires a decimal port from {min_port} to 65535",
+    ))
+  }
+  Ok((host, port_text))
 }

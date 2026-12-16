@@ -1,40 +1,118 @@
 import "go:context"
+import "go:crypto/tls"
+import "go:crypto/x509"
 import "go:database/sql"
 import "go:errors"
 import "go:fmt"
+import "go:net"
 import "go:net/http"
 import "go:os"
+import "go:syscall"
 import "go:time"
 
 import "storage"
+
+const MAX_REDIRECTS = 10
+
+enum FailureReason {
+  Dns,
+  Connect,
+  Tls,
+  Timeout,
+  UnexpectedResponse,
+  Error,
+}
+
+enum ProbeResult {
+  Up { status_code: Option<int>, tls_expires_at_ms: Option<int64> },
+  Down { reason: FailureReason, status_code: Option<int>, tls_expires_at_ms: Option<int64>, detail: string },
+}
+
+fn failure_reason_code(reason: FailureReason) -> string {
+  match reason {
+    FailureReason.Dns => "dns",
+    FailureReason.Connect => "connect",
+    FailureReason.Tls => "tls",
+    FailureReason.Timeout => "timeout",
+    FailureReason.UnexpectedResponse => "unexpected_response",
+    FailureReason.Error => "error",
+  }
+}
+
+fn probe_sample(
+  started: time.Time,
+  duration_ms: int64,
+  result: ProbeResult,
+) -> storage.Sample {
+  let checked_at_ms = started.UnixMilli()
+  match result {
+    ProbeResult.Up { status_code, tls_expires_at_ms } => storage.Sample {
+      source: storage.SERVER_SOURCE,
+      checked_at_ms,
+      duration_ms,
+      outcome: "up",
+      status_code,
+      tls_expires_at_ms,
+      ..,
+    },
+    ProbeResult.Down { reason, status_code, tls_expires_at_ms, detail } => {
+      storage.Sample {
+        source: storage.SERVER_SOURCE,
+        checked_at_ms,
+        duration_ms,
+        outcome: "down",
+        reason: Some(failure_reason_code(reason)),
+        status_code,
+        tls_expires_at_ms,
+        detail: Some(detail),
+      }
+    },
+  }
+}
+
+fn probe_failure(err: error) -> ProbeResult {
+  let (reason, detail) = classify_probe_error(err)
+  ProbeResult.Down {
+    reason,
+    status_code: None,
+    tls_expires_at_ms: None,
+    detail,
+  }
+}
+
+struct RedirectPolicyError { detail: string }
+
+impl RedirectPolicyError {
+  fn Error(self) -> string {
+    self.detail
+  }
+}
 
 fn run_check(
   ctx: context.Context,
   db: mut Ref<sql.DB>,
   name: string,
-  check: HttpCheck,
+  check: Check,
 ) {
-  let mut transport = http.Transport {
-    DisableKeepAlives: true,
-    ForceAttemptHTTP2: true,
-    ..,
-  }
-  let client = http.Client {
-    Transport: Some(&transport),
-    CheckRedirect: Some(|_, _| Err(http.ErrUseLastResponse)),
-    Timeout: 5 * time.Second,
-    ..,
+  let probe_once: fn() -> ProbeResult = match check.probe {
+    Probe.Http { url, expected_status, follow_redirects } => {
+      let client = new_http_client(check.timeout, follow_redirects)
+      || probe_http(ctx, &client, url, expected_status, follow_redirects)
+    },
+    Probe.Tcp { address } => {
+      let dialer = new_tcp_dialer(check.timeout)
+      || probe_tcp(ctx, &dialer, address, check.timeout)
+    },
   }
   while ctx.Err().is_none() {
     let started = time.Now()
-    let (outcome, status_code) = probe(ctx, &client, check.url)
+    let result = probe_once()
     if ctx.Err().is_some() { return }
-    let sample = storage.Sample {
-      checked_at_ms: started.UnixMilli(),
-      duration_ms: time.Since(started).Milliseconds(),
-      outcome,
-      status_code,
-    }
+    let sample = probe_sample(
+      started,
+      time.Since(started).Milliseconds(),
+      result,
+    )
     if let Err(err) = storage.record(db, ctx, name, sample) {
       if ctx.Err().is_some() { return }
       let _ = fmt.Fprintln(os.Stderr, f"record check {name}: {err}")
@@ -54,23 +132,217 @@ fn run_check(
   }
 }
 
-fn probe(
+fn new_tcp_dialer(timeout: time.Duration) -> net.Dialer {
+  let (_, never_cancel) = Channel.new<()>().split()
+  net.Dialer { Timeout: timeout, Cancel: never_cancel, .. }
+}
+
+fn follow_redirect(
+  req: mut Ref<http.Request>,
+  via: mut Slice<mut Ref<http.Request>>,
+) -> Result<(), error> {
+  if via.length() >= MAX_REDIRECTS {
+    return Err(RedirectPolicyError { detail: "too many redirects" })
+  }
+  let valid_scheme = req.URL.map_or(
+    false,
+    |target| target.Scheme == "http" || target.Scheme == "https",
+  )
+  if !valid_scheme {
+    return Err(RedirectPolicyError { detail: "redirect to non-HTTP target" })
+  }
+  Ok(())
+}
+
+fn reject_redirect(
+  _: mut Ref<http.Request>,
+  _: mut Slice<mut Ref<http.Request>>,
+) -> Result<(), error> {
+  Err(http.ErrUseLastResponse)
+}
+
+fn new_http_client(
+  timeout: time.Duration,
+  follow_redirects: bool,
+) -> http.Client {
+  let mut transport = http.Transport {
+    DisableKeepAlives: true,
+    ForceAttemptHTTP2: true,
+    ..,
+  }
+  let check_redirect = if follow_redirects {
+    follow_redirect
+  } else {
+    reject_redirect
+  }
+  http.Client {
+    Transport: Some(&transport),
+    CheckRedirect: Some(check_redirect),
+    Timeout: timeout,
+    ..,
+  }
+}
+
+fn status_matches(status: int, expected: Option<Slice<int>>) -> bool {
+  expected.map_or_else(
+    || status >= 200 && status < 300,
+    |allowed| allowed.contains(status),
+  )
+}
+
+fn unexpected_status_detail(status: int, follow_redirects: bool) -> string {
+  if !follow_redirects && status >= 300 && status < 400 {
+    return f"unexpected redirect (HTTP {status})"
+  }
+  f"unexpected HTTP status {status}"
+}
+
+fn verified_tls_expiry(state: Option<Ref<tls.ConnectionState>>) -> Option<int64> {
+  let tls_state = state.filter(|s| s.HandshakeComplete)?
+  let chain = tls_state.VerifiedChains.get(0)?
+  chain
+    .fold(None, |earliest: Option<time.Time>, cert| {
+      let Some(entry) = cert else {
+        return earliest
+      }
+      match earliest {
+        Some(current) if !entry.NotAfter.Before(current) => Some(current),
+        _ => Some(entry.NotAfter),
+      }
+    })
+    .map(|expiry| expiry.UnixMilli())
+}
+
+fn classify_probe_error(err: error) -> (FailureReason, string) {
+  errors
+    .AsType<RedirectPolicyError>(err)
+    .map(|redirect| (FailureReason.Error, redirect.detail))
+    .or_else(|| classify_dns_or_timeout(err))
+    .or_else(|| {
+      classify_tls_error(err).map(|detail| (FailureReason.Tls, detail))
+    })
+    .or_else(|| {
+      classify_connect_error(err).map(|detail| (FailureReason.Connect, detail))
+    })
+    .unwrap_or((FailureReason.Error, "probe request failed"))
+}
+
+fn match_error<E: error>(err: error, detail: string) -> Option<string> {
+  errors.AsType<E>(err).map(|_| detail)
+}
+
+fn classify_dns_or_timeout(err: error) -> Option<(FailureReason, string)> {
+  errors
+    .AsType<Ref<net.DNSError>>(err)
+    .map(|dns| match (dns.Timeout(), dns.IsNotFound) {
+      (true, _) => (FailureReason.Timeout, "DNS lookup timed out"),
+      (false, true) => (FailureReason.Dns, "DNS host not found"),
+      (false, false) => (FailureReason.Dns, "DNS lookup failed"),
+    })
+    .or_else(|| {
+      let timed_out = errors.Is(err, context.DeadlineExceeded) ||
+      errors.AsType<net.Error>(err).map_or(false, |e| e.Timeout())
+      if timed_out {
+        Some((FailureReason.Timeout, "probe timed out"))
+      } else {
+        None
+      }
+    })
+}
+
+fn classify_tls_error(err: error) -> Option<string> {
+  match_error<x509.HostnameError>(err, "TLS hostname mismatch")
+    .or_else(|| match_error<x509.UnknownAuthorityError>(
+      err,
+      "TLS certificate authority unknown",
+    ))
+    .or_else(|| match_error<x509.CertificateInvalidError>(
+      err,
+      "TLS certificate invalid or expired",
+    ))
+    .or_else(|| match_error<Ref<tls.CertificateVerificationError>>(
+      err,
+      "TLS certificate verification failed",
+    ))
+    .or_else(|| match_error<tls.RecordHeaderError>(err, "invalid TLS record"))
+    .or_else(|| match_error<tls.AlertError>(err, "TLS handshake alert"))
+}
+
+fn classify_connect_error(err: error) -> Option<string> {
+  let known: Slice<(error, string)> = [
+    (syscall.ECONNREFUSED, "connection refused"),
+    (syscall.ENETUNREACH, "network unreachable"),
+    (syscall.EHOSTUNREACH, "host unreachable"),
+    (syscall.ECONNRESET, "connection reset"),
+  ]
+  known
+    .find(|(target, _)| errors.Is(err, target))
+    .map(|(_, detail)| detail)
+    .or_else(|| {
+      errors
+        .AsType<Ref<net.OpError>>(err)
+        .filter(|op| op.Op == "dial")
+        .map(|_| "TCP connection failed")
+    })
+}
+
+fn probe_http(
   ctx: context.Context,
   client: Ref<http.Client>,
   endpoint: string,
-) -> (string, int) {
+  expected_status: Option<Slice<int>>,
+  follow_redirects: bool,
+) -> ProbeResult {
   let Ok(request) = http.NewRequestWithContext(ctx, "GET", endpoint, None) else {
-    return ("error", 0)
+    return ProbeResult.Down {
+      reason: FailureReason.Error,
+      status_code: None,
+      tls_expires_at_ms: None,
+      detail: "invalid HTTP request",
+    }
   }
   match client.Do(request) {
     Ok(response) => {
       if let Some(body) = response.Body { let _ = body.Close() }
+      let tls_expires_at_ms = verified_tls_expiry(response.TLS.map(
+        |s| s as Ref<tls.ConnectionState>,
+      ))
       let status = response.StatusCode
-      if status < 100 || status > 999 { return ("error", 0) }
-      let outcome = if status >= 200 && status < 300 { "up" } else { "down" }
-      (outcome, status)
+      if status < 100 || status > 999 {
+        return ProbeResult.Down {
+          reason: FailureReason.Error,
+          status_code: None,
+          tls_expires_at_ms,
+          detail: "invalid HTTP status code",
+        }
+      }
+      if status_matches(status, expected_status) {
+        return ProbeResult.Up { status_code: Some(status), tls_expires_at_ms }
+      }
+      ProbeResult.Down {
+        reason: FailureReason.UnexpectedResponse,
+        status_code: Some(status),
+        tls_expires_at_ms,
+        detail: unexpected_status_detail(status, follow_redirects),
+      }
     },
-    Err(err) if errors.Is(err, context.DeadlineExceeded) => ("timeout", 0),
-    Err(_) => ("error", 0),
+    Err(err) => probe_failure(err),
+  }
+}
+
+fn probe_tcp(
+  ctx: context.Context,
+  dialer: Ref<net.Dialer>,
+  address: string,
+  timeout: time.Duration,
+) -> ProbeResult {
+  let (probe_ctx, cancel) = context.WithTimeout(ctx, timeout)
+  defer cancel()
+  match dialer.DialContext(probe_ctx, "tcp", address) {
+    Ok(conn) => {
+      let _ = conn.Close()
+      ProbeResult.Up { status_code: None, tls_expires_at_ms: None }
+    },
+    Err(err) => probe_failure(err),
   }
 }

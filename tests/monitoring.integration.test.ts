@@ -50,13 +50,15 @@ it("reads monitoring data through the published contract across inserts and rest
   await Bun.write(file, token);
   await Bun.write(join(dir, "password"), "password");
   await Bun.write(join(dir, "agent"), "cd".repeat(32));
-  const check = { url: "http://127.0.0.1:0/private", interval: "1h" };
   const config = await writeConfig(dir, {
     storage: { path: dbPath },
     admin: { username: "admin", password_file: join(dir, "password") },
     readers: { client: { token_file: file } },
     agents: { web: { token_file: join(dir, "agent") } },
-    checks: { web: check, api: check },
+    checks: {
+      web: { address: "127.0.0.1:1", interval: "1h" },
+      api: { url: "http://127.0.0.1:0/private", interval: "1h" },
+    },
   });
   let start = 0;
   const history = "/checks/api/history";
@@ -116,14 +118,25 @@ it("reads monitoring data through the published contract across inserts and rest
     expect(db.query("SELECT id FROM check_results").all()).toHaveLength(2);
     db.run("DELETE FROM check_results");
     expect(await read(history)).toEqual({ samples: [], next_cursor: null });
-    expect((await read("/checks")).checks).toEqual([{ id: "api", latest: null }, { id: "web", latest: null }]);
+    expect((await read("/checks")).checks).toEqual([
+      { id: "api", kind: "http", latest: null },
+      { id: "web", kind: "tcp", latest: null },
+    ]);
     expect((await request(address, "/checks", admin)).body).toContain("Pending");
     const now = Date.now();
-    const insert = db.prepare("INSERT INTO check_results(check_name,checked_at_ms,duration_ms,outcome,status_code) VALUES ('api',?,?, 'up',200)");
+    const insert = db.prepare("INSERT INTO check_results(check_name,source,checked_at_ms,duration_ms,outcome,status_code) VALUES ('api','server',?,?, 'up',200)");
     for (let i = 1; i <= 51; i++) insert.run(now, i);
     const detail = await read("/checks/api");
+    expect(detail.kind).toBe("http");
     expect(detail.interval_ms).toBe(3600000);
+    expect(detail.timeout_ms).toBe(5000);
+    expect(detail.expected_status).toBeNull();
+    expect(detail.follow_redirects).toBe(false);
     expect(detail.latest.duration_ms).toBe(51);
+    const tcpDetail = await read("/checks/web");
+    expect(tcpDetail.kind).toBe("tcp");
+    expect(tcpDetail.expected_status).toBeNull();
+    expect(tcpDetail.follow_redirects).toBeNull();
     expect((await read("/checks")).checks[0].latest).toEqual(detail.latest);
     expect((await request(address, "/checks", admin)).body).toContain("51 ms");
     const first = await read(history + "?limit=1");

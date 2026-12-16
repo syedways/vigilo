@@ -4,7 +4,7 @@ import { describe, expect, it } from "bun:test";
 import { chmod, mkdtempDisposable } from "node:fs/promises";
 import { join } from "node:path";
 
-import { checkServer, fixturePrefix, readinessLine, request, runVigilo, testTimeoutMs, writeConfig } from "./fixtures";
+import { checkServer, fixturePrefix, readinessLine, request, runVigilo, testTimeoutMs, writeConfig, writeToml } from "./fixtures";
 
 describe("Server integration", () => {
   it("advertises the server command syntax", () => {
@@ -105,7 +105,7 @@ describe("Server integration", () => {
     await checkServer(configPath, "SIGINT", async (address) => {
       const checks = await request(address, "/checks");
       expect(checks.status).toBe(200);
-      expect(checks.body).toContain("No HTTP checks configured.");
+      expect(checks.body).toContain("No checks configured.");
     });
     expect(await Bun.file(dbPath).exists()).toBe(false);
   }, testTimeoutMs);
@@ -128,7 +128,16 @@ describe("Server integration", () => {
     });
     const route = "/api/v1/checks/site/history";
     const headers = { authorization: `Basic ${btoa(`admin:${password}`)}` };
-    type Sample = { checked_at_ms: number; duration_ms: number; outcome: string; status_code: number };
+    type Sample = {
+      source: string;
+      checked_at_ms: number;
+      duration_ms: number;
+      outcome: string;
+      reason: string | null;
+      status_code: number | null;
+      tls_expires_at_ms: number | null;
+      detail: string | null;
+    };
 
     async function history(address: string): Promise<Sample[]> {
       const response = await request(address, route, { headers });
@@ -154,10 +163,15 @@ describe("Server integration", () => {
       expect((await request(address, route, { method: "POST", headers })).status).toBe(405);
       expect((await request(address, "/api/v1/checks/unknown/history", { headers })).status).toBe(404);
       const up = await waitForSample(address, 200);
+      expect(up.source).toBe("server");
       expect(up.outcome).toBe("up");
+      expect(up.reason).toBeNull();
+      expect(up.detail).toBeNull();
       status = 503;
       const down = await waitForSample(address, 503);
       expect(down.outcome).toBe("down");
+      expect(down.reason).toBe("unexpected_response");
+      expect(down.detail).toBe("unexpected HTTP status 503");
       expect(down.duration_ms).toBeGreaterThanOrEqual(0);
       beforeRestart = [up, down];
     });
@@ -169,9 +183,12 @@ describe("Server integration", () => {
       expect(checks.status).toBe(200);
       expect(checks.headers.get("content-type")).toBe("text/html; charset=utf-8");
       expect(checks.body).toContain("<h2>History for site</h2>");
+      expect(checks.body).toContain("<td>HTTP</td>");
       expect(checks.body).toContain("<td>Up</td>");
       expect(checks.body).toContain("<td>Down</td>");
+      expect(checks.body).toContain("<td>Unexpected response</td>");
       expect(checks.body).toContain("<td>503</td>");
+      expect(checks.body).toContain("<td>unexpected HTTP status 503</td>");
       expect((await request(address, "/checks?check=unknown", { headers })).status).toBe(404);
     });
   }, testTimeoutMs);
@@ -181,7 +198,7 @@ describe("Server integration", () => {
     const dbPath = join(fixture.path, "checks.db");
     {
       using database = new Database(dbPath);
-      database.run("PRAGMA user_version = 3");
+      database.run("PRAGMA user_version = 4");
     }
     await chmod(dbPath, 0o600);
     const configPath = await writeConfig(fixture.path, {
@@ -195,7 +212,7 @@ describe("Server integration", () => {
     expect(stdout).not.toMatch(readinessLine);
 
     using database = new Database(dbPath, { readonly: true });
-    expect(database.query("PRAGMA user_version").get()).toEqual({ user_version: 3 });
+    expect(database.query("PRAGMA user_version").get()).toEqual({ user_version: 4 });
     expect(database.query("PRAGMA journal_mode").get()).toEqual({ journal_mode: "delete" });
     expect(database.query("SELECT name FROM sqlite_schema WHERE type = 'table'").all()).toEqual([]);
   }, testTimeoutMs);
@@ -212,5 +229,187 @@ describe("Server integration", () => {
     expect(stderr).toContain("listen");
     expect(stderr).toContain("address already in use");
     expect(stdout).not.toMatch(readinessLine);
+  }, testTimeoutMs);
+
+  it("evaluates exact HTTP status expectations, redirects, and per-check timeouts", async () => {
+    await using fixture = await mkdtempDisposable(fixturePrefix);
+    using target = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      async fetch(req) {
+        const path = new URL(req.url).pathname;
+        if (path === "/ok-200") return new Response("ok", { status: 200 });
+        if (path === "/ok-204") return new Response(null, { status: 204 });
+        if (path === "/auth-401") return new Response("denied", { status: 401 });
+        if (path === "/alexa-405") return new Response("method", { status: 405 });
+        if (path === "/redirect") return Response.redirect(new URL("/ok-200", req.url).href, 302);
+        if (path === "/slow") {
+          await Bun.sleep(200);
+          return new Response("late", { status: 200 });
+        }
+        return new Response("missing", { status: 404 });
+      },
+    });
+    const base = target.url.href.replace(/\/$/, "");
+    const configPath = await writeConfig(fixture.path, {
+      auth: "none",
+      storage: { path: join(fixture.path, "probes.db") },
+      checks: {
+        default_204: { url: `${base}/ok-204`, interval: "1h" },
+        exact_200_fail: { url: `${base}/ok-204`, interval: "1h", expected_status: [200] },
+        exact_401: { url: `${base}/auth-401`, interval: "1h", expected_status: [401] },
+        exact_405: { url: `${base}/alexa-405`, interval: "1h", expected_status: [405] },
+        redirect_reject: { url: `${base}/redirect`, interval: "1h" },
+        redirect_follow: { url: `${base}/redirect`, interval: "1h", follow_redirects: true },
+        fast_timeout: { url: `${base}/slow`, interval: "1h", timeout: "40ms" },
+      },
+    });
+
+    await checkServer(configPath, "SIGTERM", async (address) => {
+      type CheckItem = { id: string; kind: string; latest: { outcome: string; reason: string | null; status_code: number | null; detail: string | null } | null };
+      const deadline = performance.now() + 4_000;
+      let checks: CheckItem[] = [];
+      do {
+        checks = JSON.parse((await request(address, "/api/v1/checks")).body).checks;
+        if (checks.every((c) => c.latest !== null)) break;
+        await Bun.sleep(25);
+      } while (performance.now() < deadline);
+
+      const byId = Object.fromEntries(checks.map((c) => [c.id, c]));
+      expect(byId.default_204.latest).toMatchObject({ outcome: "up", reason: null, status_code: 204 });
+      expect(byId.exact_200_fail.latest).toMatchObject({ outcome: "down", reason: "unexpected_response", status_code: 204 });
+      expect(byId.exact_401.latest).toMatchObject({ outcome: "up", reason: null, status_code: 401 });
+      expect(byId.exact_405.latest).toMatchObject({ outcome: "up", reason: null, status_code: 405 });
+      expect(byId.redirect_reject.latest).toMatchObject({
+        outcome: "down",
+        reason: "unexpected_response",
+        status_code: 302,
+        detail: "unexpected redirect (HTTP 302)",
+      });
+      expect(byId.redirect_follow.latest).toMatchObject({ outcome: "up", reason: null, status_code: 200 });
+      expect(byId.fast_timeout.latest).toMatchObject({ outcome: "down", reason: "timeout", status_code: null });
+    });
+  }, testTimeoutMs);
+
+  it("records verified TLS expiry and classifies untrusted TLS failures", async () => {
+    await using fixture = await mkdtempDisposable(fixturePrefix);
+    const goRoot = (await $`go env GOROOT`.text()).trim();
+    const generator = join(goRoot, "src/crypto/tls/generate_cert.go");
+    await $`CGO_ENABLED=0 go run ${generator} -host 127.0.0.1 -duration 24h -ed25519`.cwd(fixture.path).quiet();
+    const certPath = join(fixture.path, "cert.pem");
+    const keyPath = join(fixture.path, "key.pem");
+    using target = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      tls: { cert: Bun.file(certPath), key: Bun.file(keyPath) },
+      fetch: () => new Response("secure"),
+    });
+    const configPath = await writeConfig(fixture.path, {
+      auth: "none",
+      storage: { path: join(fixture.path, "tls.db") },
+      checks: { https_site: { url: target.url.href, interval: "1h" } },
+    });
+
+    async function waitForLatest(address: string) {
+      const deadline = performance.now() + 4_000;
+      do {
+        const detail = JSON.parse((await request(address, "/api/v1/checks/https_site")).body);
+        if (detail.latest !== null) return detail.latest;
+        await Bun.sleep(25);
+      } while (performance.now() < deadline);
+      throw new Error("https_site did not record a sample");
+    }
+
+    await checkServer(
+      configPath,
+      "SIGTERM",
+      async (address) => {
+        const sample = await waitForLatest(address);
+        expect(sample.outcome).toBe("up");
+        expect(sample.reason).toBeNull();
+        expect(sample.status_code).toBe(200);
+        expect(sample.tls_expires_at_ms).toBeGreaterThan(Date.now());
+        const page = (await request(address, "/checks?check=https_site")).body;
+        const expiryIso = new Date(sample.tls_expires_at_ms).toISOString().split(".")[0] + "Z";
+        expect(page).toContain(`<time datetime='${expiryIso}'>${expiryIso}</time>`);
+      },
+      undefined,
+      { SSL_CERT_FILE: certPath },
+    );
+
+    const untrustedConfig = await writeToml(fixture.path, "untrusted.toml", {
+      server: {
+        listen: "127.0.0.1:0",
+        auth: "none",
+        storage: { path: join(fixture.path, "tls-untrusted.db") },
+        checks: { https_site: { url: target.url.href, interval: "1h" } },
+      },
+    });
+    await checkServer(untrustedConfig, "SIGTERM", async (address) => {
+      const sample = await waitForLatest(address);
+      expect(sample.outcome).toBe("down");
+      expect(sample.reason).toBe("tls");
+      expect(sample.tls_expires_at_ms).toBeNull();
+      expect((await request(address, "/checks?check=https_site")).body).toContain("<td>TLS</td>");
+    });
+  }, 45_000);
+
+  it("probes IPv4 and IPv6 TCP listeners and classifies connection refused", async () => {
+    await using fixture = await mkdtempDisposable(fixturePrefix);
+    using v4 = Bun.listen({ hostname: "127.0.0.1", port: 0, socket: { data() {} } });
+    const closed = Bun.listen({ hostname: "127.0.0.1", port: 0, socket: { data() {} } });
+    const closedPort = closed.port;
+    closed.stop(true);
+
+    let v6: ReturnType<typeof Bun.listen> | undefined;
+    try {
+      v6 = Bun.listen({ hostname: "::1", port: 0, socket: { data() {} } });
+    } catch {
+      v6 = undefined;
+    }
+
+    try {
+      const checks: Record<string, unknown> = {
+        tcp_v4: { address: `127.0.0.1:${v4.port}`, interval: "1h" },
+        tcp_closed: { address: `127.0.0.1:${closedPort}`, interval: "1h" },
+      };
+      if (v6) {
+        checks.tcp_v6 = { address: `[::1]:${v6.port}`, interval: "1h" };
+      }
+      const configPath = await writeConfig(fixture.path, {
+        auth: "none",
+        storage: { path: join(fixture.path, "tcp.db") },
+        checks,
+      });
+
+      await checkServer(configPath, "SIGTERM", async (address) => {
+        const deadline = performance.now() + 4_000;
+        let items: Array<{ id: string; kind: string; latest: Record<string, unknown> | null }> = [];
+        do {
+          items = JSON.parse((await request(address, "/api/v1/checks")).body).checks;
+          if (items.every((c) => c.latest !== null)) break;
+          await Bun.sleep(25);
+        } while (performance.now() < deadline);
+
+        const byId = Object.fromEntries(items.map((c) => [c.id, c]));
+        expect(byId.tcp_v4.kind).toBe("tcp");
+        expect(byId.tcp_v4.latest).toMatchObject({ outcome: "up", reason: null, status_code: null });
+        expect(byId.tcp_closed.latest).toMatchObject({
+          outcome: "down",
+          reason: "connect",
+          status_code: null,
+          detail: "connection refused",
+        });
+        if (v6) {
+          expect(byId.tcp_v6.latest).toMatchObject({ outcome: "up", reason: null, status_code: null });
+        }
+        const page = (await request(address, "/checks?check=tcp_closed")).body;
+        expect(page).toContain("<td>TCP</td>");
+        expect(page).toContain("<td>Connect</td>");
+        expect(page).toContain("<td>connection refused</td>");
+      });
+    } finally {
+      v6?.stop(true);
+    }
   }, testTimeoutMs);
 });

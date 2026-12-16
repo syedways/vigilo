@@ -75,6 +75,17 @@ func constrain(model, field string, rules object) {
 	}
 }
 
+func constrainValue(model, field string, rules object) {
+	props := schemas[model].(object)["properties"].(object)
+	target := props[field].(object)
+	if variants, ok := target["anyOf"].([]object); ok {
+		target = variants[0]
+	}
+	for key, value := range rules {
+		target[key] = value
+	}
+}
+
 type operation struct {
 	id          string
 	tag         string
@@ -91,8 +102,8 @@ func content(description string, shape, example object) object {
 
 func document() object {
 	agent := object{"name": "web", "last_contact_ms": nil, "online": false}
-	check := object{"id": "api", "latest": nil}
-	sample := object{"checked_at_ms": 1700000090000, "duration_ms": 7, "outcome": "up", "status_code": 200}
+	check := object{"id": "api", "kind": "http", "latest": nil}
+	sample := object{"source": "server", "checked_at_ms": 1700000090000, "duration_ms": 7, "outcome": "up", "reason": nil, "status_code": 200, "tls_expires_at_ms": nil, "detail": nil}
 	operations := map[server.ReadTag]operation{
 		server.ReadServer: {"getServer", "Server", "Get server uptime",
 			"See when Vigilo started and how long it has been running. Uptime resets each time the server restarts. The dashboard shows both values in whole seconds.",
@@ -101,8 +112,8 @@ func document() object {
 			"See the latest result for each check. Vigilo lists checks by ID in ascending ASCII order. If no checks are configured, the list is empty.\n\nA check is pending when Vigilo has no results on file for it. In that case, `latest` is `null`.",
 			"Configured checks and their latest results.", server.CheckList{}, object{"checks": []object{check}}},
 		server.ReadCheck: {"getCheck", "Checks", "Get a check",
-			"See how often Vigilo runs a check and how it turned out last time. Vigilo keeps the target URL private.\n\nIf no results remain for this check, `latest` is `null`. If the ID doesn’t match a configured check, Vigilo returns `404`.",
-			"Check settings and latest result.", server.CheckDetail{}, object{"id": "api", "interval_ms": 30000, "latest": nil}},
+			"See how Vigilo probes a check and how it turned out last time. Vigilo keeps the target URL or address private.\n\nIf no results remain for this check, `latest` is `null`. If the ID doesn’t match a configured check, Vigilo returns `404`.",
+			"Check settings and latest result.", server.CheckDetail{}, object{"id": "api", "kind": "http", "interval_ms": 30000, "timeout_ms": 5000, "expected_status": nil, "follow_redirects": false, "latest": nil}},
 		server.ReadHistory: {"getCheckHistory", "Checks", "Get check history",
 			fmt.Sprintf("Browse up to %d results per page. Vigilo shows the results it saved most recently first, even when two checks started at the same time.\n\nTo load older results, copy `next_cursor` into the `cursor` parameter for the same check. Stop when `next_cursor` is `null`. Refresh the first page to see new results. Older results may expire between requests.\n\nIf no results remain, `samples` is empty and `next_cursor` is `null`. An unknown check ID returns `404`.", storage.HistoryLimit),
 			"The check results for this page and a cursor to the next page.", server.HistoryPage{}, object{"samples": []object{sample}, "next_cursor": nil}},
@@ -165,13 +176,13 @@ func document() object {
 	for name, description := range map[string]string{
 		"AgentInfo":   "A registered agent's last contact and current online state.",
 		"AgentList":   "Registered agents in ascending ASCII order by name.",
-		"CheckDetail": "A configured check's probe interval and latest retained result.",
+		"CheckDetail": "A configured check's probe settings and latest retained result.",
 		"CheckInfo":   "A summary of one check and its latest available result.",
 		"CheckList":   "Configured checks in ascending ASCII order by ID.",
 		"ErrorBody":   "Response body for a failed monitoring request.",
 		"Failure":     "Use the error code to handle the failure in your client. The message is safe to display.",
 		"HistoryPage": "One page of check results and a cursor you can use to request older results.",
-		"Sample":      "The outcome of one HTTP request, how long it took, and the status code if the target responded.",
+		"Sample":      "The outcome of one probe observation, including timing, failure classification, HTTP status, verified TLS expiry, and bounded diagnostics.",
 		"ServerInfo":  "Start time and elapsed uptime of the current Vigilo process.",
 	} {
 		schemas[name].(object)["description"] = description
@@ -179,6 +190,7 @@ func document() object {
 	for _, name := range []string{"CheckDetail", "CheckInfo"} {
 		constrain(name, "id", identity)
 		constrain(name, "id", object{"description": "Configured check ID."})
+		constrain(name, "kind", object{"description": "Probe kind (`http` or `tcp`).", "enum": []string{"http", "tcp"}})
 		constrain(name, "latest", object{"description": "The most recent result still available for this check. If the check is pending, this value is `null`."})
 	}
 	constrain("AgentInfo", "last_contact_ms", object{"description": "When the agent last reported, in Unix milliseconds. This is `null` until the first report."})
@@ -187,14 +199,25 @@ func document() object {
 	constrain("AgentList", "agents", object{"description": "All registered agents in ascending name order, including those never seen."})
 	constrain("ServerInfo", "started_at_ms", object{"description": "Server process start time in Unix milliseconds."})
 	constrain("HistoryPage", "samples", object{"description": "Vigilo lists the last result it saved first, even when timestamps match."})
+	constrain("Sample", "source", object{"description": "Identity of the source that recorded this observation.", "minLength": 1})
 	constrain("Sample", "checked_at_ms", object{"description": "Unix timestamp in milliseconds when the check began."})
 	constrain("AgentInfo", "name", identity)
 	constrain("AgentInfo", "name", object{"description": "Registered agent name."})
-	constrain("Sample", "outcome", object{"description": "The outcome tells you how the request ended.\n\n- `up` means the target returned an HTTP status in the 200–299 range.\n- `down` means the target returned a different HTTP status.\n- `timeout` means the request ran out of time.\n- `error` means the request failed for another reason.", "enum": []string{"up", "down", "timeout", "error"}})
-	constrain("Sample", "status_code", object{"description": "The HTTP status code the target returned. Vigilo omits this field if it received no response.", "minimum": 100, "maximum": 999})
+	constrain("Sample", "outcome", object{"description": "Whether the observation succeeded (`up`) or failed (`down`).", "enum": []string{"up", "down"}})
+	constrain("Sample", "reason", object{"description": "Structured failure category when `outcome` is `down`, or `null` when `up`."})
+	constrainValue("Sample", "reason", object{"enum": []string{"dns", "connect", "tls", "timeout", "unexpected_response", "error"}})
+	constrain("Sample", "status_code", object{"description": "The HTTP status code the target returned, or `null` when unavailable."})
+	constrainValue("Sample", "status_code", object{"minimum": 100, "maximum": 999})
+	constrain("Sample", "tls_expires_at_ms", object{"description": "Earliest verified TLS certificate expiration in Unix milliseconds, or `null` when unverified or not HTTPS."})
+	constrain("Sample", "detail", object{"description": "Bounded, sanitized diagnostic message when `outcome` is `down`, or `null` when omitted or `up`."})
+	constrainValue("Sample", "detail", object{"minLength": 1, "maxLength": storage.MaxDetailBytes})
 	constrain("Sample", "duration_ms", object{"description": "Check duration in milliseconds.", "minimum": 0})
 	constrain("ServerInfo", "uptime_ms", object{"description": "How long the server has been running, in milliseconds. The dashboard shows whole seconds.", "minimum": 0})
 	constrain("CheckDetail", "interval_ms", object{"description": "How long Vigilo waits between probes, in milliseconds.", "minimum": 1000})
+	constrain("CheckDetail", "timeout_ms", object{"description": "Maximum duration allowed for each probe attempt, in milliseconds.", "minimum": 1})
+	constrain("CheckDetail", "expected_status", object{"description": "Sorted list of accepted HTTP status codes, or `null` when accepting any 2xx status or for TCP checks."})
+	constrainValue("CheckDetail", "expected_status", object{"minItems": 1, "uniqueItems": true, "items": object{"type": "integer", "minimum": 100, "maximum": 599}})
+	constrain("CheckDetail", "follow_redirects", object{"description": "Whether HTTP redirects are followed, or `null` for TCP checks."})
 	constrain("HistoryPage", "next_cursor", object{"description": "Use this value as `cursor` to fetch older results for the same check. A value of `null` means you’ve reached the end."})
 	return object{
 		"openapi": "3.1.0",

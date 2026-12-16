@@ -1,14 +1,34 @@
 import "go:context"
+import "go:crypto/tls"
+import "go:crypto/x509"
+import "go:errors"
+import "go:net"
 import "go:net/http"
+import "go:syscall"
 import "go:time"
 
-struct ProbeEndpoint { status: Option<int> }
+struct ProbeEndpoint { status: Option<int>, location: Option<string> }
 
 impl ProbeEndpoint {
   fn RoundTrip(
     self,
     request: Ref<http.Request>,
   ) -> Result<mut Ref<http.Response>, error> {
+    if let Some(target) = self.location {
+      let path = request.URL.map_or("", |url| url.Path)
+      if path != "/final" {
+        let mut headers = Map.new<string, mut Slice<string>>()
+        headers["Location"] = [target]
+        return Ok(
+          &http.Response {
+            StatusCode: self.status.unwrap_or(302),
+            Header: Some(http.Header(headers)),
+            ..,
+          },
+        )
+      }
+      return Ok(&http.Response { StatusCode: 200, .. })
+    }
     if let Some(status) = self.status {
       return Ok(&http.Response { StatusCode: status, .. })
     }
@@ -21,32 +41,299 @@ impl ProbeEndpoint {
 }
 
 #[test]
+fn status_matching_supports_default_2xx_and_explicit_codes() {
+  assert status_matches(200, None)
+  assert status_matches(204, None)
+  assert !status_matches(199, None)
+  assert !status_matches(300, None)
+  assert !status_matches(401, None)
+
+  assert status_matches(200, Some([200]))
+  assert !status_matches(204, Some([200]))
+  assert status_matches(401, Some([401]))
+  assert !status_matches(200, Some([401]))
+  assert status_matches(405, Some([405]))
+  assert status_matches(202, Some([200, 202]))
+}
+
+#[test]
 fn classifies_timeout_without_an_http_status() {
   let client = http.Client {
-    Transport: Some(ProbeEndpoint { status: None }),
+    Transport: Some(ProbeEndpoint { status: None, location: None }),
     Timeout: time.Millisecond,
     ..,
   }
-  let (outcome, status) = probe(
+  let assert ProbeResult.Down {
+    reason: FailureReason.Timeout,
+    status_code: None,
+    detail: "probe timed out",
+    ..,
+  } = probe_http(
     context.Background(),
     &client,
     "http://example.test",
+    None,
+    false,
   )
-  assert outcome == "timeout"
-  assert status == 0
 }
 
 #[test]
 fn records_an_out_of_range_status_as_a_request_error() {
   let client = http.Client {
-    Transport: Some(ProbeEndpoint { status: Some(99) }),
+    Transport: Some(ProbeEndpoint { status: Some(99), location: None }),
     ..,
   }
-  let (outcome, status) = probe(
+  let assert ProbeResult.Down {
+    reason: FailureReason.Error,
+    status_code: None,
+    detail: "invalid HTTP status code",
+    ..,
+  } = probe_http(
     context.Background(),
     &client,
     "http://example.test",
+    None,
+    false,
   )
-  assert outcome == "error"
-  assert status == 0
+}
+
+#[test]
+fn http_redirects_respect_policy_and_bounds() {
+  let target = "http://example.test/final"
+  let reject_client = http.Client {
+    Transport: Some(ProbeEndpoint { status: Some(302), location: Some(target) }),
+    CheckRedirect: Some(reject_redirect),
+    ..,
+  }
+  let assert ProbeResult.Down {
+    reason: FailureReason.UnexpectedResponse,
+    status_code: Some(302),
+    detail: "unexpected redirect (HTTP 302)",
+    ..,
+  } = probe_http(
+    context.Background(),
+    &reject_client,
+    "http://example.test/start",
+    None,
+    false,
+  )
+
+  let assert ProbeResult.Up { status_code: Some(302), .. } = probe_http(
+    context.Background(),
+    &reject_client,
+    "http://example.test/start",
+    Some([302]),
+    false,
+  )
+
+  let follow_client = http.Client {
+    Transport: Some(ProbeEndpoint { status: Some(302), location: Some(target) }),
+    CheckRedirect: Some(follow_redirect),
+    ..,
+  }
+  let assert ProbeResult.Up { status_code: Some(200), .. } = probe_http(
+    context.Background(),
+    &follow_client,
+    "http://example.test/start",
+    None,
+    true,
+  )
+
+  let loop_client = http.Client {
+    Transport: Some(
+      ProbeEndpoint {
+        status: Some(302),
+        location: Some("http://example.test/loop"),
+      },
+    ),
+    CheckRedirect: Some(follow_redirect),
+    ..,
+  }
+  let assert ProbeResult.Down {
+    reason: FailureReason.Error,
+    detail: "too many redirects",
+    ..,
+  } = probe_http(
+    context.Background(),
+    &loop_client,
+    "http://example.test/loop",
+    None,
+    true,
+  )
+
+  let non_http_client = http.Client {
+    Transport: Some(
+      ProbeEndpoint {
+        status: Some(302),
+        location: Some("ftp://secret.example/file"),
+      },
+    ),
+    CheckRedirect: Some(follow_redirect),
+    ..,
+  }
+  let assert ProbeResult.Down {
+    reason: FailureReason.Error,
+    detail: "redirect to non-HTTP target",
+    ..,
+  } = probe_http(
+    context.Background(),
+    &non_http_client,
+    "http://example.test/start",
+    None,
+    true,
+  )
+}
+
+#[test]
+fn classifies_probe_errors_without_leaking_targets() {
+  let secret_host = "private.internal.example"
+  let cases: Slice<(error, FailureReason, string)> = [
+    (
+      &net.DNSError { Name: secret_host, IsNotFound: true, .. },
+      FailureReason.Dns,
+      "DNS host not found",
+    ),
+    (
+      &net.DNSError { Name: secret_host, Err: "servfail", .. },
+      FailureReason.Dns,
+      "DNS lookup failed",
+    ),
+    (
+      &net.DNSError { Name: secret_host, IsTimeout: true, .. },
+      FailureReason.Timeout,
+      "DNS lookup timed out",
+    ),
+    (context.DeadlineExceeded, FailureReason.Timeout, "probe timed out"),
+    (
+      x509.HostnameError { Host: secret_host, .. },
+      FailureReason.Tls,
+      "TLS hostname mismatch",
+    ),
+    (
+      x509.UnknownAuthorityError { .. },
+      FailureReason.Tls,
+      "TLS certificate authority unknown",
+    ),
+    (
+      x509.CertificateInvalidError { .. },
+      FailureReason.Tls,
+      "TLS certificate invalid or expired",
+    ),
+    (
+      &tls.CertificateVerificationError { Err: errors.New("verify failed"), .. },
+      FailureReason.Tls,
+      "TLS certificate verification failed",
+    ),
+    (
+      tls.RecordHeaderError { Msg: "bad record", .. },
+      FailureReason.Tls,
+      "invalid TLS record",
+    ),
+    (tls.AlertError(40), FailureReason.Tls, "TLS handshake alert"),
+    (syscall.ECONNREFUSED, FailureReason.Connect, "connection refused"),
+    (
+      &net.OpError { Op: "dial", Net: "tcp", Err: errors.New("broken"), .. },
+      FailureReason.Connect,
+      "TCP connection failed",
+    ),
+    (
+      errors.New("https://user:secret@private.internal.example/path"),
+      FailureReason.Error,
+      "probe request failed",
+    ),
+  ]
+  for (err, expected_reason, expected_detail) in cases {
+    let (reason, detail) = classify_probe_error(err)
+    assert reason == expected_reason
+    assert detail == expected_detail
+    assert !detail.contains(secret_host)
+    assert !detail.contains("secret")
+  }
+}
+
+#[test]
+fn extracts_earliest_verified_tls_expiry() {
+  assert verified_tls_expiry(None).is_none()
+
+  let later = time.Date(2030, time.January, 1, 0, 0, 0, 0, time.UTC)
+  let earlier = time.Date(2027, time.June, 15, 12, 0, 0, 0, time.UTC)
+  let mut leaf = x509.Certificate {
+    PublicKey: () as Unknown,
+    NotAfter: later,
+    ..,
+  }
+  let mut root = x509.Certificate {
+    PublicKey: () as Unknown,
+    NotAfter: earlier,
+    ..,
+  }
+
+  let unverified = tls.ConnectionState {
+    HandshakeComplete: false,
+    VerifiedChains: [[Some(&leaf), Some(&root)]],
+    ..,
+  }
+  assert verified_tls_expiry(Some(&unverified)).is_none()
+
+  let no_chains = tls.ConnectionState {
+    HandshakeComplete: true,
+    VerifiedChains: [],
+    ..,
+  }
+  assert verified_tls_expiry(Some(&no_chains)).is_none()
+
+  let verified = tls.ConnectionState {
+    HandshakeComplete: true,
+    VerifiedChains: [[Some(&leaf), Some(&root)]],
+    ..,
+  }
+  assert verified_tls_expiry(Some(&verified)) == Some(earlier.UnixMilli())
+}
+
+#[test]
+fn tcp_probe_handles_ipv4_ipv6_refused_and_timeout() -> Result<(), error> {
+  let dialer = new_tcp_dialer(time.Second)
+
+  let listener = net.Listen("tcp", "127.0.0.1:0")?
+  let assert Some(addr) = listener.Addr()
+  let address = addr.String()
+  let assert ProbeResult.Up { status_code: None, tls_expires_at_ms: None } = probe_tcp(
+    context.Background(),
+    &dialer,
+    address,
+    time.Second,
+  )
+  let _ = listener.Close()
+
+  let assert ProbeResult.Down { reason: FailureReason.Connect, .. } = probe_tcp(
+    context.Background(),
+    &dialer,
+    address,
+    time.Second,
+  )
+
+  if let Ok(v6_listener) = net.Listen("tcp6", "[::1]:0") {
+    let assert Some(v6_addr) = v6_listener.Addr()
+    let v6_address = v6_addr.String()
+    let assert ProbeResult.Up { .. } = probe_tcp(
+      context.Background(),
+      &dialer,
+      v6_address,
+      time.Second,
+    )
+    let _ = v6_listener.Close()
+  }
+
+  let (expired_ctx, cancel) = context.WithDeadline(
+    context.Background(),
+    time.Now().Add(-time.Second),
+  )
+  defer cancel()
+  let assert ProbeResult.Down { reason: FailureReason.Timeout, .. } = probe_tcp(
+    expired_ctx,
+    &dialer,
+    address,
+    time.Second,
+  )
+  Ok(())
 }

@@ -78,43 +78,64 @@ fn migrate(db: mut Ref<sql.DB>) -> Result<(), error> {
   let mut version = 0
   tx.QueryRow("PRAGMA user_version").Scan(&version)?
   match version {
-    0 => create_history_schema(tx)?,
-    1 | 2 => (),
+    0 => {
+      create_history_schema(tx, "check_results")?
+      create_history_indexes(tx)?
+      create_agent_contacts_schema(tx)?
+    },
+    1 => {
+      create_agent_contacts_schema(tx)?
+      migrate_history_to_v3(tx)?
+    },
+    2 => migrate_history_to_v3(tx)?,
+    3 => (),
     _ if version < 0 => {
       return Err(errors.New("invalid database schema version"))
     },
     _ => return Err(errors.New("database schema is newer than this binary")),
   }
-  if version < 2 {
-    let _ = tx.Exec(
-      "CREATE TABLE agent_contacts (
-      name TEXT PRIMARY KEY,
-      contacted_at_ns INTEGER NOT NULL
-    )",
-    )?
-    let _ = tx.Exec("PRAGMA user_version = 2")?
-  }
+  if version < 3 { let _ = tx.Exec("PRAGMA user_version = 3")? }
   tx.Commit()
 }
 
-fn create_history_schema(tx: mut Ref<sql.Tx>) -> Result<(), error> {
+fn create_agent_contacts_schema(tx: mut Ref<sql.Tx>) -> Result<(), error> {
   let _ = tx.Exec(
-    "CREATE TABLE check_results (
+    "CREATE TABLE agent_contacts (
+      name TEXT PRIMARY KEY,
+      contacted_at_ns INTEGER NOT NULL
+    )",
+  )?
+  Ok(())
+}
+
+fn create_history_schema(
+  tx: mut Ref<sql.Tx>,
+  table: string,
+) -> Result<(), error> {
+  let _ = tx.Exec(
+    f"CREATE TABLE {table} (
       id INTEGER PRIMARY KEY,
       check_name TEXT NOT NULL,
+      source TEXT NOT NULL CHECK(length(source) > 0),
       checked_at_ms INTEGER NOT NULL,
       duration_ms INTEGER NOT NULL CHECK(duration_ms >= 0),
-      outcome TEXT NOT NULL CHECK(outcome IN ('up', 'down', 'timeout', 'error')),
-      status_code INTEGER NOT NULL,
-      CHECK (
-        (outcome = 'up' AND status_code BETWEEN 200 AND 299) OR
-        (outcome = 'down' AND (
-          status_code BETWEEN 100 AND 199 OR status_code BETWEEN 300 AND 999
-        )) OR
-        (outcome IN ('timeout', 'error') AND status_code = 0)
+      outcome TEXT NOT NULL CHECK(outcome IN ('up', 'down')),
+      reason TEXT CHECK(
+        (outcome = 'up' AND reason IS NULL) OR
+        (outcome = 'down' AND reason IN ('dns', 'connect', 'tls', 'timeout', 'unexpected_response', 'error'))
+      ),
+      status_code INTEGER CHECK(status_code IS NULL OR status_code BETWEEN 100 AND 999),
+      tls_expires_at_ms INTEGER,
+      detail TEXT CHECK(
+        (outcome = 'up' AND detail IS NULL) OR
+        (outcome = 'down' AND (detail IS NULL OR (length(detail) > 0 AND length(CAST(detail AS BLOB)) <= 256)))
       )
     )",
   )?
+  Ok(())
+}
+
+fn create_history_indexes(tx: mut Ref<sql.Tx>) -> Result<(), error> {
   let _ = tx.Exec(
     "CREATE INDEX check_results_history ON check_results(check_name, id DESC)",
   )?
@@ -122,4 +143,34 @@ fn create_history_schema(tx: mut Ref<sql.Tx>) -> Result<(), error> {
     "CREATE INDEX check_results_retention ON check_results(checked_at_ms)",
   )?
   Ok(())
+}
+
+fn migrate_history_to_v3(tx: mut Ref<sql.Tx>) -> Result<(), error> {
+  create_history_schema(tx, "check_results_v3")?
+  let _ = tx.Exec(
+    "INSERT INTO check_results_v3 (
+       id, check_name, source, checked_at_ms, duration_ms,
+       outcome, reason, status_code, tls_expires_at_ms, detail
+     )
+     SELECT
+       id,
+       check_name,
+       'server',
+       checked_at_ms,
+       duration_ms,
+       CASE WHEN outcome = 'up' THEN 'up' ELSE 'down' END,
+       CASE outcome
+         WHEN 'up' THEN NULL
+         WHEN 'down' THEN 'unexpected_response'
+         WHEN 'timeout' THEN 'timeout'
+         ELSE 'error'
+       END,
+       CASE WHEN status_code = 0 THEN NULL ELSE status_code END,
+       NULL,
+       NULL
+     FROM check_results",
+  )?
+  let _ = tx.Exec("DROP TABLE check_results")?
+  let _ = tx.Exec("ALTER TABLE check_results_v3 RENAME TO check_results")?
+  create_history_indexes(tx)
 }
