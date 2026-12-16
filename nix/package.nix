@@ -7,7 +7,7 @@
 }:
 let
   manifest = builtins.fromTOML (builtins.readFile ../lisette.toml);
-  compilerVersion = (builtins.fromTOML (builtins.readFile ../mise.toml)).tools.lisette.version;
+  compilerVersion = (builtins.fromTOML (builtins.readFile ../.mise/config.toml)).tools.lisette.version;
   source = lib.fileset.toSource {
     root = ../.;
     fileset = lib.fileset.unions [
