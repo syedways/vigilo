@@ -5,19 +5,27 @@ tableOfContents:
   maxHeadingLevel: 4
 ---
 
-Both the server and agent read TOML from `/etc/vigilo/vigilo.toml` by default
-(override with a CLI path or `VIGILO_CONFIG_PATH`).
+Before the first stable release, configuration keys and database schemas can
+change between revisions. Use the reference for your build and back up any
+state you need to keep before upgrading.
+
+The server and agent read `/etc/vigilo/vigilo.toml` by default.
+[Override the path](#validate-the-file) on the command line or with
+`VIGILO_CONFIG_PATH`.
 
 :::tip[Using NixOS?]
-Follow [Run on NixOS](/docs/run-on-nixos/) for deployment. The module accepts
-the keys in [All settings](#all-settings) under each role's `settings`
-attribute.
+[Getting started](/docs/introduction/) walks you through your first check.
+For the examples below, put the keys under `[server]` in
+`services.vigilo.server.settings` and those under `[agent]` in
+`services.vigilo.agent.settings`. The module has
+[separate options for secrets](/docs/run-on-nixos/#customize-settings).
 :::
 
 ## Configure the server
 
-Use lowercase keys in `/etc/vigilo/vigilo.toml`. Choose how the server receives
-its admin password and whether it serves HTTPS directly.
+Use lowercase keys in your TOML file. By default, the dashboard requires an
+admin username and password. Supply the password through a file or a systemd
+credential.
 
 ### Password file
 
@@ -45,7 +53,7 @@ systemd service that runs the server.
 LoadCredential=admin-password:/run/secrets/vigilo-admin
 ```
 
-The credential name `admin-password` matches `password_credential` in the TOML.
+Use the same credential name in `LoadCredential` and `password_credential`.
 
 ### HTTPS directly from Vigilo
 
@@ -76,10 +84,11 @@ auth = "none"
 ```
 
 Omit `[server.admin]` in this mode. Any process that can reach Vigilo's loopback
-listener can access the server. If you proxy it to other machines, require
-authentication at the proxy and set the upstream `Host` header to the
-loopback address, such as `127.0.0.1:8080`. Vigilo accepts only `localhost`
-and loopback IPs in the `Host` header when built-in authentication is disabled.
+listener can open the dashboard and read the monitoring API. If you proxy
+it to other machines, require authentication at the proxy and set the
+upstream `Host` header to the loopback address, such as `127.0.0.1:8080`.
+Vigilo accepts only `localhost` and loopback IPs in the `Host` header when
+built-in authentication is disabled.
 
 ### Server storage
 
@@ -89,10 +98,8 @@ service user.
 
 ## Validate the file
 
-Pass a path to `vigilo config check` or set `VIGILO_CONFIG_PATH`. A command-line
-path takes priority. If you omit the path and the variable is empty or unset,
-Vigilo reads `/etc/vigilo/vigilo.toml`. Relative paths start from your working
-directory.
+A command-line path takes precedence over `VIGILO_CONFIG_PATH`.
+Relative paths start in your working directory.
 
 ```sh
 vigilo config check
@@ -116,8 +123,7 @@ url = "https://example.com/"
 interval = "1m"
 ```
 
-Open Vigilo in your browser and select **Checks** to see each check's latest
-result. Select a check to see its recent history.
+Open **Checks** for the latest results. Select a check to see its history.
 
 Vigilo records `up` for HTTP 2xx, `down` for other HTTP statuses, `timeout` when
 the five-second deadline expires, and `error` for other request failures.
@@ -151,7 +157,7 @@ server_url = "https://vigilo.example.com"
 token_file = "/run/secrets/vigilo-web-01"
 ```
 
-Use an HTTPS origin for a remote server; the agent trusts the system
+For a remote server, use an HTTPS origin. The agent trusts the system
 certificate store. When running both roles on one host, you can keep both
 sections in one file and point `server_url` at `http://127.0.0.1:8080`
 (loopback HTTP trusts the local listener on that port).
@@ -160,19 +166,25 @@ For systemd credentials, replace both `token_file` entries with
 `token_credential = "web-01-token"` and set
 `LoadCredential=web-01-token:/run/secrets/vigilo-web-01` in both units.
 
-Restart the server after adding a registration. Start the agent once the server
-has loaded the registration, and restart both after rotating the token.
-The agent sends a [heartbeat](/reference/agent-protocol/) immediately and
-every 30 seconds, with a five-second timeout.
-Open **Agents** to see the last contact in UTC. A machine is **Never seen** until
-its first report, **Online** for 90 seconds after its latest report, and
-**Offline** after that.
+Restart the server so it knows about the new machine, then start the agent.
+If you change the token, restart both services.
+
+The agent sends a [heartbeat](/reference/agent-protocol/) immediately and every
+30 seconds after that. Each attempt times out after five seconds. Open
+**Agents** to see when the server last heard from each machine (in UTC).
+
+| Status | Meaning |
+| --- | --- |
+| **Never seen** | The server hasn't received a report yet. |
+| **Online** | The server received a report within the last 90 seconds. |
+| **Offline** | More than 90 seconds have passed since the last report. |
 
 ## Read-only access
 
-Create a separate token for each client that needs to read check history.
+Create a separate token for each client that needs to read monitoring data.
 Generate 32 random bytes with `openssl rand -hex 32` and store the 64 hex
-characters in a protected file. A final newline is optional.
+characters in a protected file that the server can read. A final newline is
+optional.
 
 ```toml
 [server.readers.dashboard]
@@ -186,11 +198,12 @@ Reader names use lowercase ASCII letters, digits, underscores and hyphens.
 The server loads tokens at startup. Restart it after rotation or revocation.
 Reusing a token across readers, agents or the admin password prevents startup,
 even if the hex case differs. Use HTTPS for remote requests.
+See [Using the HTTP API](/reference/http-api/) for an example client.
 
 ## All settings
 
-Check and agent names use lowercase ASCII letters, digits, hyphens, or
-underscores.
+Check, reader and agent names use lowercase ASCII letters, digits, hyphens,
+or underscores.
 
 ### Server
 
@@ -229,6 +242,7 @@ in front of its loopback listener.
 | `agent.token_file` | None | Absolute path to the machine's token file. |
 | `agent.token_credential` | None | systemd credential name for the machine's token. |
 
-To start an agent, supply `server_url` and choose one token source. A name-only
-section is valid for config checks. Each token is 64 hexadecimal characters
-with an optional final newline (LF or CRLF).
+To start an agent, supply `server_url` and choose one token source. A section with
+only `name` passes `vigilo config check`, but the agent won't start.
+Each token is 64 hexadecimal characters with an optional final newline
+(LF or CRLF).

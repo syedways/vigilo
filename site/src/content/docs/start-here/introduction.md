@@ -1,63 +1,87 @@
 ---
-title: Introduction
+title: Getting started
 slug: docs/introduction
-description: Self-hosted uptime and resource monitoring with a single binary.
+description: Deploy Vigilo on NixOS and verify your first HTTP check.
 sidebar:
   order: 1
 ---
 
-Vigilo is a self-hosted uptime and resource monitor designed to keep
-infrastructure monitoring simple, lightweight, and self-contained. A single
-binary runs both roles: a central **server** that tracks service availability,
-collects reports from your machines, and serves the web dashboard, and a
-lightweight **agent** that runs on each host you monitor.
+Set up Vigilo to check a website every minute and save the results across
+reboots. You'll need a flake-based NixOS configuration on `x86_64-linux`.
 
-Configuration stays in plain TOML and data stays in SQLite. Defaults favor
-safety: the server binds to loopback until you enable TLS, and secrets are
-loaded from files or systemd credentials rather than written into config.
+For a temporary setup, [try Vigilo locally](/docs/try-locally/).
 
-:::tip[Using NixOS?]
-Follow [Run on NixOS](/docs/run-on-nixos/) to deploy hardened systemd services
-from the Vigilo flake with build-time config validation.
-:::
+## Add the flake input
 
-## Quick start
+In your existing `flake.nix`, add `vigilo` to the inputs and the arguments
+to `outputs`. Include `vigilo.nixosModules.default` in your server's
+`modules` list.
 
-If you already have the `vigilo` binary, you can start a local server in three
-steps.
+```nix title="flake.nix"
+{
+  inputs = {
+    nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
+    vigilo.url = "github:syedways/vigilo";
+  };
 
-1. Write an admin password (at least 6 characters) to a file readable only by
-   the user running Vigilo, then create `/etc/vigilo/vigilo.toml`:
+  outputs = { nixpkgs, vigilo, ... }: {
+    nixosConfigurations.my-host = nixpkgs.lib.nixosSystem {
+      modules = [
+        ./configuration.nix
+        vigilo.nixosModules.default
+      ];
+    };
+  };
+}
+```
 
-   ```toml title="/etc/vigilo/vigilo.toml"
-   [server.admin]
-   username = "admin"
-   password_file = "/run/secrets/vigilo-admin"
-   ```
+## Enable the server
 
-   For systemd credentials, direct HTTPS, or reverse-proxy setups, see
-   [Configure the server](/reference/configuration/#configure-the-server).
+Save your admin password (at least six characters) in
+`/run/secrets/vigilo-admin`. Keep the file outside the Nix store, owned by
+`root:root` with mode `0600`. Since `/run` is temporary, make sure your
+secrets manager creates the file at each boot before Vigilo starts.
 
-2. Validate the configuration and start the server:
+```nix title="configuration.nix"
+services.vigilo.server = {
+  enable = true;
+  admin.passwordFile = "/run/secrets/vigilo-admin";
+  settings.admin.username = "admin";
+};
+```
 
-   ```sh
-   vigilo config check
-   vigilo server
-   ```
+When the service starts, systemd passes the password to Vigilo through
+`LoadCredential`. The server listens on `127.0.0.1:8080` and keeps its
+SQLite database in `/var/lib/vigilo`.
 
-   Pass a file path to both commands (or set `VIGILO_CONFIG_PATH`) if your
-   config lives outside `/etc/vigilo/vigilo.toml`.
+## Add your first HTTP check
 
-3. Open <http://127.0.0.1:8080/> in your browser and sign in with your admin
-   credentials.
+Replace `https://example.com/` with the URL you want to monitor. The check
+appears as `homepage` in the dashboard.
 
-## Next steps
+```nix title="configuration.nix"
+services.vigilo.server.settings.checks.homepage = {
+  url = "https://example.com/";
+  interval = "1m";
+};
+```
 
-- [Monitor an HTTP endpoint](/reference/configuration/#monitor-an-http-endpoint)
-  to track availability and recent check history.
-- [Set up agent reporting](/reference/configuration/#set-up-agent-reporting)
-  to register machines and track when each host is online.
-- [Enable HTTPS](/reference/configuration/#https-directly-from-vigilo) before
-  exposing the server beyond loopback.
-- Try the [example client](/reference/http-api/#example-client) or explore the
-  [monitoring API reference](/api/).
+## Deploy and verify
+
+From your flake directory, apply the configuration. Replace `my-host` with
+your host's name in `nixosConfigurations`. The module validates the generated
+TOML with `vigilo config check` during the build.
+
+```sh
+sudo nixos-rebuild switch --flake .#my-host
+systemctl status vigilo-server
+```
+
+Open <http://127.0.0.1:8080/> on the server host and sign in as `admin`.
+Select **Checks**, then **homepage**. Vigilo checks the URL at startup and
+records **up** for a 2xx response. If you see a redirect, use the final URL in your configuration
+and rebuild.
+
+To monitor additional websites, give each [HTTP check](/reference/configuration/#monitor-an-http-endpoint)
+a unique name under `services.vigilo.server.settings.checks`. To track whether
+a machine has checked in, [connect an agent](/docs/run-on-nixos/#connect-an-agent).
