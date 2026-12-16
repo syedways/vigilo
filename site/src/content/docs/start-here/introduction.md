@@ -82,6 +82,6 @@ Select **Checks**, then **homepage**. Vigilo checks the URL at startup and
 records **up** for a 2xx response. If you see a redirect, use the final URL in your configuration
 and rebuild.
 
-To monitor additional websites, give each [HTTP check](/reference/configuration/#monitor-an-http-endpoint)
+To monitor additional targets, give each [check](/reference/configuration/#monitor-http-and-tcp-endpoints)
 a unique name under `services.vigilo.server.settings.checks`. To track whether
 a machine has checked in, [connect an agent](/docs/run-on-nixos/#connect-an-agent).

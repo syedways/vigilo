@@ -53,6 +53,14 @@ struct AgentInfo { name: string, last_contact_ms: Option<int64>, online: bool }
 struct AgentList { agents: Slice<AgentInfo> }
 
 #[json]
+struct StatusSnapshot {
+  captured_at_ms: int64,
+  server: ServerInfo,
+  checks: Slice<CheckInfo>,
+  agents: Slice<AgentInfo>,
+}
+
+#[json]
 struct HistoryPage {
   samples: Slice<storage.Sample>,
   next_cursor: Option<string>,
@@ -66,6 +74,7 @@ struct ErrorBody { error: Failure }
 
 pub enum Read {
   Server,
+  Status,
   Checks,
   Check,
   History,
@@ -81,6 +90,7 @@ pub struct ReadRoute {
 pub fn read_routes() -> Slice<ReadRoute> {
   [
     ReadRoute { path: "/api/v1/server", operation: Read.Server },
+    ReadRoute { path: "/api/v1/status", operation: Read.Status },
     ReadRoute { path: "/api/v1/checks", operation: Read.Checks },
     ReadRoute { path: "/api/v1/checks/{id}", operation: Read.Check },
     ReadRoute { path: "/api/v1/checks/{id}/history", operation: Read.History },
@@ -190,42 +200,23 @@ fn monitoring_read(
       if history.checks.get(key).is_none() { return Err(ApiError.Missing) }
       Ok(read_history(history, ctx, key, query)?)
     },
-    Read.Server => {
-      let snapshot = handler.overview.snapshot(time.Now())
+    Read.Server => Ok(server_info(handler.overview, time.Now())),
+    Read.Status => {
+      let now = time.Now()
+      let server = server_info(handler.overview, now)
+      let checks = check_list(handler.history, ctx, now)?
+      let agents = agent_list(handler.agents, ctx, now)?
       Ok(
-        ServerInfo {
-          started_at_ms: snapshot.started_at.UnixMilli(),
-          uptime_ms: snapshot.uptime.Milliseconds(),
-          startup_grace_ms: snapshot.startup_grace.Milliseconds(),
-          in_startup_grace: snapshot.in_startup_grace,
+        StatusSnapshot {
+          captured_at_ms: now.UnixMilli(),
+          server,
+          checks,
+          agents,
         },
       )
     },
     Read.Checks => {
-      let mut checks = Slice.make<CheckInfo>(0)
-      if let Some(history) = handler.history {
-        let now = time.Now()
-        for id in check_ids(history) {
-          let Some(check) = history.checks.get(id) else {
-            return Err(ApiError.Missing)
-          }
-          let latest = latest_sample(history, ctx, id).map_err(
-            |_| ApiError.Unavailable,
-          )?
-          let stale = history.is_stale(id, check, latest, now)
-          checks = checks.append(
-            CheckInfo {
-              id,
-              name: check.name,
-              kind: probe_kind_code(check_kind(check)),
-              group: check.group,
-              link: check.link,
-              stale,
-              latest,
-            },
-          )
-        }
-      }
+      let checks = check_list(handler.history, ctx, time.Now())?
       Ok(CheckList { checks })
     },
     Read.Check => {
@@ -260,16 +251,7 @@ fn monitoring_read(
       )
     },
     Read.Agents => {
-      let mut agents = Slice.make<AgentInfo>(0)
-      if let Some(configured) = handler.agents {
-        let contacts = (configured.contacts)(ctx).map_err(
-          |_| ApiError.Unavailable,
-        )?
-        let now = time.Now()
-        for name in configured.names {
-          agents = agents.append(agent_info(name, contacts.get(name), now))
-        }
-      }
+      let agents = agent_list(handler.agents, ctx, time.Now())?
       Ok(AgentList { agents })
     },
     Read.Agent => {
@@ -282,6 +264,64 @@ fn monitoring_read(
       Ok(agent_info(name, contacts.get(name), time.Now()))
     },
   }
+}
+
+fn server_info(overview: Overview, now: time.Time) -> ServerInfo {
+  let snapshot = overview.snapshot(now)
+  ServerInfo {
+    started_at_ms: snapshot.started_at.UnixMilli(),
+    uptime_ms: snapshot.uptime.Milliseconds(),
+    startup_grace_ms: snapshot.startup_grace.Milliseconds(),
+    in_startup_grace: snapshot.in_startup_grace,
+  }
+}
+
+fn check_list(
+  history_opt: Option<History>,
+  ctx: context.Context,
+  now: time.Time,
+) -> Result<Slice<CheckInfo>, ApiError> {
+  let mut checks = Slice.make<CheckInfo>(0)
+  let Some(history) = history_opt else {
+    return Ok(checks)
+  }
+  for id in check_ids(history) {
+    let Some(check) = history.checks.get(id) else {
+      return Err(ApiError.Missing)
+    }
+    let latest = latest_sample(history, ctx, id).map_err(
+      |_| ApiError.Unavailable,
+    )?
+    let stale = history.is_stale(id, check, latest, now)
+    checks = checks.append(
+      CheckInfo {
+        id,
+        name: check.name,
+        kind: probe_kind_code(check_kind(check)),
+        group: check.group,
+        link: check.link,
+        stale,
+        latest,
+      },
+    )
+  }
+  Ok(checks)
+}
+
+fn agent_list(
+  agents_opt: Option<Agents>,
+  ctx: context.Context,
+  now: time.Time,
+) -> Result<Slice<AgentInfo>, ApiError> {
+  let mut agents = Slice.make<AgentInfo>(0)
+  let Some(configured) = agents_opt else {
+    return Ok(agents)
+  }
+  let contacts = (configured.contacts)(ctx).map_err(|_| ApiError.Unavailable)?
+  for name in configured.names {
+    agents = agents.append(agent_info(name, contacts.get(name), now))
+  }
+  Ok(agents)
 }
 
 fn agent_info(

@@ -92,9 +92,9 @@ built-in authentication is disabled.
 
 ### Server storage
 
-If you configure HTTP checks or register agents, create the parent directory
-for `server.storage.path` and restrict read and write access to the server's
-service user.
+If you configure checks or register agents, create the parent directory for
+`server.storage.path` and restrict read and write access to the server's service
+user.
 
 ## Validate the file
 
@@ -112,23 +112,47 @@ or creating a database. Start the roles with `vigilo server [path]` and
 `vigilo agent [path]`. Both use the same config lookup order and load their
 credentials at startup.
 
-## Monitor an HTTP endpoint
+## Monitor HTTP and TCP endpoints
 
-Add a named check to your server configuration. Vigilo probes the URL when the
-server starts and waits for the configured interval between attempts.
+Add named checks under `[server.checks.<id>]`. Vigilo uses the TOML key as the
+stable check identity so changing `name`, `group`, or `link` preserves history.
 
 ```toml title="/etc/vigilo/vigilo.toml"
+[server]
+startup_grace = "10s"
+max_concurrent_probes = 16
+
 [server.checks.homepage]
 url = "https://example.com/"
+name = "Homepage"
+group = "public"
+link = "https://status.example.com/"
 interval = "1m"
+timeout = "5s"
+expected_status = [200]
+follow_redirects = false
+
+[server.checks.ssh]
+address = "192.0.2.10:22"
+name = "SSH"
+group = "infra"
+interval = "30s"
+timeout = "2s"
 ```
 
 Open **Checks** for the latest results. Select a check to see its history.
 
-Vigilo records `up` for HTTP 2xx, `down` for other HTTP statuses, `timeout` when
-the five-second deadline expires, and `error` for other request failures.
-Checks do not follow redirects. Results older than seven days are removed as
-new results are recorded.
+HTTP checks accept any 2xx status by default, reject redirects unless
+`follow_redirects = true` (at most 10 redirects), and record `tls_expires_at_ms`
+from verified HTTPS connections. Each sample records outcome `up` or `down` and
+categorizes failures with `reason` (`dns`, `connect`, `tls`, `timeout`,
+`unexpected_response`, or `error`) plus bounded diagnostics. TCP checks record
+`up` when a TCP handshake succeeds within `timeout`.
+
+Vigilo staggers initial probes across configured checks, waits for
+`server.startup_grace` after boot without manufacturing samples, bounds active
+probes with `server.max_concurrent_probes`, and marks overdue checks as stale.
+Results older than seven days are removed as new results are recorded.
 
 ## Set up agent reporting
 
@@ -214,8 +238,18 @@ or underscores.
 | `server.tls.certificate_file` | None | Absolute path to the PEM certificate chain. Required if `server.tls` is present. |
 | `server.tls.key_file` | None | Absolute path to the matching PEM private key. Required if `server.tls` is present. |
 | `server.storage.path` | `"/var/lib/vigilo/vigilo.db"` | Absolute SQLite database path for check history and agent contacts. |
-| `server.checks.<name>.url` | Required for each check | HTTP or HTTPS URL without credentials or a fragment. |
-| `server.checks.<name>.interval` | `"1m"` | A duration of at least one second, such as `"30s"` or `"5m"`. |
+| `server.startup_grace` | `"0s"` | Non-negative duration to wait after server start before probes and staleness start, such as `"10s"`. |
+| `server.max_concurrent_probes` | `16` | Integer from `1` to `1024` bounding concurrent active probes. |
+| `server.checks.<name>.kind` | Inferred from target | `"http"` or `"tcp"`. Optional when only `url` or `address` is set. |
+| `server.checks.<name>.url` | Required for HTTP checks | HTTP or HTTPS URL without credentials or a fragment. |
+| `server.checks.<name>.address` | Required for TCP checks | `host:port` target with port from `1` to `65535`; wrap IPv6 hosts in brackets, such as `"[::1]:22"`. |
+| `server.checks.<name>.name` | Check key (`<name>`) | Optional non-empty single-line display label up to 128 bytes. |
+| `server.checks.<name>.group` | None | Optional non-empty single-line group label up to 64 bytes. |
+| `server.checks.<name>.link` | None | Optional HTTP or HTTPS reference URL without credentials up to 2,048 bytes. |
+| `server.checks.<name>.interval` | `"1m"` | Duration of at least `"1s"`, such as `"30s"` or `"5m"`. |
+| `server.checks.<name>.timeout` | `"5s"` | Per-probe timeout duration of at least `"1ms"`, such as `"750ms"` or `"5s"`. |
+| `server.checks.<name>.expected_status` | Any 2xx (HTTP only) | Non-empty list of unique HTTP status codes from `100` to `599`. |
+| `server.checks.<name>.follow_redirects` | `false` (HTTP only) | Whether HTTP probes follow redirects (up to 10 hops). |
 | `server.readers.<name>.token_file` | None | Absolute path to the reader token file. Choose one source per reader. |
 | `server.readers.<name>.token_credential` | None | systemd credential name for the reader token. |
 | `server.agents.<name>.token_file` | None | Absolute path to the machine's token file. Choose one token source per registration. |

@@ -101,6 +101,10 @@ it("reads monitoring data through the published contract across inserts and rest
     await read("/server", 401, "GET", "invalid");
     await read("/server", 405, "POST");
     await read("/server?filter=x", 400);
+    await read("/status", 401, "GET", "cd".repeat(32));
+    await read("/status", 401, "GET", "invalid");
+    await read("/status", 405, "POST");
+    await read("/status?filter=x", 400);
     await read("/agents/unknown", 404);
     await read("/checks/unknown/history", 404);
     for (const query of ["limit=0", "limit=101", "limit=1&limit=2", "cursor=", "cursor=bad", "limit=%ZZ", "extra=x"]) {
@@ -125,6 +129,14 @@ it("reads monitoring data through the published contract across inserts and rest
       { id: "web", name: "web", kind: "tcp", group: null, link: null, stale: false, latest: null },
     ]);
     expect((await request(address, "/checks", admin)).body).toContain("Pending");
+    const pendingSnapshot = await read("/status");
+    expect(pendingSnapshot.captured_at_ms).toBeGreaterThanOrEqual(start);
+    expect(pendingSnapshot.server.started_at_ms).toBe(start);
+    expect(pendingSnapshot.checks).toEqual([
+      { id: "api", name: "api", kind: "http", group: null, link: null, stale: false, latest: null },
+      { id: "web", name: "web", kind: "tcp", group: null, link: null, stale: false, latest: null },
+    ]);
+    expect(pendingSnapshot.agents).toEqual([unseen]);
     const now = Date.now();
     const insert = db.prepare("INSERT INTO check_results(check_name,source,checked_at_ms,duration_ms,outcome,status_code) VALUES ('api','server',?,?, 'up',200)");
     insert.run(now - 3 * 3600_000, 5);
@@ -168,6 +180,11 @@ it("reads monitoring data through the published contract across inserts and rest
     db.run("UPDATE agent_contacts SET contacted_at_ns = ? * 1000000", [now - 91000]);
     expect((await read("/agents/web")).online).toBe(false);
     expect((await request(address, "/agents", admin)).body).toContain("Offline");
+    const liveSnapshot = await read("/status");
+    expect(liveSnapshot.captured_at_ms).toBeGreaterThanOrEqual(pendingSnapshot.captured_at_ms);
+    expect(liveSnapshot.server.uptime_ms).toBeGreaterThanOrEqual(0);
+    expect(liveSnapshot.checks[0].latest.duration_ms).toBe(52);
+    expect(liveSnapshot.agents).toEqual([{ name: "web", last_contact_ms: now - 91000, online: false }]);
 
     const client = Bun.spawn([process.execPath, "site/src/examples/read-monitoring.mjs", address, file], { stderr: "pipe" });
     const output = await client.stdout.text();
@@ -189,6 +206,9 @@ it("reads monitoring data through the published contract across inserts and rest
     const failure = await request(address, "/api/v1/agents", { headers });
     expect(failure.status).toBe(503);
     validate(spec.components.responses.unavailable.content["application/json"].schema, JSON.parse(failure.body));
+    const statusFailure = await request(address, "/api/v1/status", { headers });
+    expect(statusFailure.status).toBe(503);
+    validate(spec.components.responses.unavailable.content["application/json"].schema, JSON.parse(statusFailure.body));
   });
 }, testTimeoutMs);
 
@@ -201,6 +221,13 @@ it("returns empty collections without requiring a database on trusted loopback",
       expect(result.status).toBe(200);
       expect(JSON.parse(result.body)).toEqual({ [name]: [] });
     }
+    const statusRes = await request(address, "/api/v1/status");
+    expect(statusRes.status).toBe(200);
+    const statusBody = JSON.parse(statusRes.body);
+    expect(statusBody.checks).toEqual([]);
+    expect(statusBody.agents).toEqual([]);
+    expect(statusBody.captured_at_ms).toBeGreaterThanOrEqual(statusBody.server.started_at_ms);
+    validate(spec.paths["/api/v1/status"].get.responses["200"].content["application/json"].schema, statusBody);
     const forbidden = await request(address, "/api/v1/server", { headers: { host: "example.com" } });
     expect(forbidden.status).toBe(403);
     validate(spec.components.responses.forbidden.content["application/json"].schema, JSON.parse(forbidden.body));
