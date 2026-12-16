@@ -7,6 +7,9 @@ description: Send authenticated heartbeats and interpret server responses.
 sending heartbeats. Each agent needs its own token. To read contact times
 and online status, use the [monitoring API](/api/) with a reader or admin credential.
 
+Heartbeat reporting is versioned independently of [monitoring reads](/reference/http-api/).
+Use an agent built for the reporting protocol supported by your server.
+
 ## Agent heartbeat
 
 `POST /api/v1/report/heartbeat` accepts a JSON body of up to 1 KiB with the

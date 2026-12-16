@@ -13,7 +13,7 @@ in sample requests. Replace it with your server origin.
 Monitoring reads and the [agent protocol](/reference/agent-protocol/) are
 versioned independently. Until the first stable release either contract may
 change without a grace period. Match the specification and client to the
-server revision.
+server revision. This guide tracks `main`.
 
 ## Authentication
 
@@ -21,9 +21,9 @@ In password mode, use HTTP Basic with admin credentials or send a
 [reader token](/reference/configuration/#read-only-access) as
 `Authorization: Bearer <token>`. Send exactly one Authorization header.
 Readers can access all monitoring data. Browser pages require admin
-credentials and heartbeats require agent tokens. With `auth = "none"`,
-any local client can read monitoring data and browser pages. Keep the
-loopback listener private. Heartbeats still require agent tokens.
+credentials. With `auth = "none"`, any client that can reach the loopback
+listener can read monitoring data and open browser pages. Keep the listener
+private. Heartbeats require the token for the registered agent in either mode.
 
 ## Example client
 
@@ -47,6 +47,14 @@ All monitoring reads use GET and return JSON objects with `Cache-Control: no-sto
 Times are UTC Unix milliseconds. Lists include all configured identities in
 ascending ASCII order and return empty arrays when unconfigured.
 
+- [Server overview](/api/operations/getserver/) gives the startup time and uptime.
+- [Checks](/api/operations/listchecks/) lists configured checks and their latest
+  results. [Check details](/api/operations/getcheck/) gives the probe interval and
+  latest result for one check.
+- [Agents](/api/operations/listagents/) lists registered agents, including ones
+  that have never reported. [Agent details](/api/operations/getagent/) gives
+  the status and last contact time for one agent.
+
 ### History pagination
 
 Start with [check history](/api/operations/getcheckhistory/). Pass the returned
@@ -68,4 +76,5 @@ its possible responses in the [reference](/api/).
 ## Server health
 
 `GET /healthz` returns `200` and the text `ok` when the server is responding.
-It is available without credentials.
+It is available without credentials and indicates the server can answer
+requests. Use the monitoring reads above to inspect individual check results.

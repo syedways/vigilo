@@ -53,3 +53,43 @@
     width: min(100%, 24rem);
   }
 }
+
+.hero:has(.vigilo-name) {
+  padding-block: clamp(1rem, 5vw, 4rem);
+}
+
+.vigilo-guides {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr));
+  gap: 1.5rem;
+}
+
+.vigilo-guides a {
+  display: block;
+  margin: 0;
+  padding-block: 1rem;
+  border-top: 1px solid var(--sl-color-gray-5);
+  color: var(--sl-color-gray-2);
+  text-decoration: none;
+}
+
+.vigilo-guides strong {
+  display: flex;
+  justify-content: space-between;
+  margin-block-end: 0.5rem;
+  color: var(--sl-color-white);
+  font-size: 1.125rem;
+}
+
+.vigilo-guides strong::after {
+  content: "→" / "";
+  color: var(--vigilo-green);
+}
+
+.vigilo-guides a:is(:hover, :focus-visible) {
+  border-color: var(--vigilo-green);
+}
+
+.vigilo-guides a:is(:hover, :focus-visible) strong {
+  color: var(--vigilo-green);
+}

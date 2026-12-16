@@ -1,28 +1,34 @@
 # Vigilo
 
-Vigilo is a self-hosted uptime and resource monitor in development.
+Vigilo is a self-hosted infrastructure monitor. It checks HTTP availability
+and response times, tracks when agents last reported, and serves a dashboard
+and a monitoring API. The server and agent share one binary, use TOML
+configuration, and the server stores results in SQLite.
 
-See the [Introduction](https://vigilo.syed.page/docs/introduction/) to learn where
-to run the server and agents. [Configuration](https://vigilo.syed.page/reference/configuration/)
-covers examples and settings.
+[Get started on NixOS](https://vigilo.syed.page/docs/introduction/)
+or [try Vigilo locally](https://vigilo.syed.page/docs/try-locally/) in a temporary Nix shell.
+Both guides use Nix on `x86_64-linux`.
+See [Using the HTTP API](https://vigilo.syed.page/reference/http-api/)
+to read monitoring results from your own tools.
 
 ## Development
 
-Install [mise](https://mise.jdx.dev/getting-started.html) and start the development watcher.
+Install [mise](https://mise.jdx.dev/getting-started.html) and run these commands from the repository root.
 
 ```sh
 mise install
 mise run dev
 ```
 
-Open <http://127.0.0.1:8080/> once Vigilo is listening. The default
-[`vigilo.dev.toml`](vigilo.dev.toml) uses loopback HTTP with no authentication
-or checks.
+Open <http://127.0.0.1:8080/>. The dashboard starts empty because
+[`vigilo.dev.toml`](vigilo.dev.toml) defines no checks. It also turns off
+authentication and listens only on loopback.
 
-Use `mise run dev <path>` with an absolute or checkout-relative config path.
-For configs with checks, set `server.storage.path` to an absolute, writable
-location. The watcher reloads on changes to the config, `lisette.toml`, or
-Lisette sources.
+Pass an absolute or repository-relative path to `mise run dev <path>`.
+If you add checks, set
+`server.storage.path` to an absolute path where Vigilo can write its database.
+The watcher restarts Vigilo when you edit the configuration, `lisette.toml`,
+or a Lisette source file.
 
 For one-off commands, use `mise run vigilo --help` or
 `mise run vigilo config check path/to/vigilo.toml`.
