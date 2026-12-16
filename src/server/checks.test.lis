@@ -337,3 +337,39 @@ fn tcp_probe_handles_ipv4_ipv6_refused_and_timeout() -> Result<(), error> {
   )
   Ok(())
 }
+
+#[test]
+fn scheduler_stagger_pacing_and_semaphore_behave_deterministically() {
+  assert stagger_delay(0, 0, 30 * time.Second) == 0
+  assert stagger_delay(0, 1, 30 * time.Second) == 0
+  assert stagger_delay(1, 2, time.Second) == 250 * time.Millisecond
+  assert stagger_delay(1, 5, time.Second) == 200 * time.Millisecond
+  assert stagger_delay(22, 23, 30 * time.Second) == 22 * MAX_STAGGER_STEP
+
+  let mut checks = Map.new<string, Check>()
+  let probe = Probe.Tcp { address: "127.0.0.1:22" }
+  checks["z"] = Check { probe, interval: 30 * time.Second, .. }
+  checks["a"] = Check { probe, interval: 30 * time.Second, .. }
+  checks["m"] = Check { probe, interval: 30 * time.Second, .. }
+  let delays = check_stagger_delays(checks)
+  assert delays.get("a") == Some(0 as time.Duration)
+  assert delays.get("m") == Some(MAX_STAGGER_STEP)
+  assert delays.get("z") == Some(2 * MAX_STAGGER_STEP)
+
+  assert next_probe_delay(time.Second, 200 * time.Millisecond) ==
+  800 * time.Millisecond
+  assert next_probe_delay(time.Second, time.Second) == time.Second
+  assert next_probe_delay(time.Second, 3 * time.Second) == time.Second
+  assert next_probe_delay(time.Second, -time.Millisecond) == time.Second
+
+  let slots = Channel.buffered<()>(2)
+  assert acquire_slot(context.Background(), slots)
+  assert acquire_slot(context.Background(), slots)
+  let (canceled_ctx, cancel) = context.WithCancel(context.Background())
+  cancel()
+  assert !acquire_slot(canceled_ctx, slots)
+  release_slot(slots)
+  assert acquire_slot(context.Background(), slots)
+  release_slot(slots)
+  release_slot(slots)
+}

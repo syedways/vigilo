@@ -302,8 +302,8 @@ fn checks_support_http_options_and_tcp_addresses() {
     address = '[::1]:22'".bytes(),
   )
   let assert Some(api) = settings.checks.get("api")
-  assert api.interval == server.DEFAULT_CHECK_INTERVAL
-  assert api.timeout == server.DEFAULT_CHECK_TIMEOUT
+  assert api.interval == time.Minute
+  assert api.timeout == 5 * time.Second
   let assert server.Probe.Http {
     expected_status: None,
     follow_redirects: false,
@@ -326,9 +326,76 @@ fn checks_support_http_options_and_tcp_addresses() {
   let assert server.Probe.Tcp { address: "127.0.0.1:22" } = ssh_v4.probe
 
   let assert Some(ssh_v6) = settings.checks.get("ssh_v6")
-  assert ssh_v6.interval == server.DEFAULT_CHECK_INTERVAL
-  assert ssh_v6.timeout == server.DEFAULT_CHECK_TIMEOUT
+  assert ssh_v6.interval == time.Minute
+  assert ssh_v6.timeout == 5 * time.Second
+  assert ssh_v6.name == "ssh_v6"
+  assert ssh_v6.group.is_none()
+  assert ssh_v6.link.is_none()
   let assert server.Probe.Tcp { address: "[::1]:22" } = ssh_v6.probe
+}
+
+#[test]
+fn server_scheduling_and_check_metadata_defaults_and_validations() {
+  let assert Ok(Config.Server(defaults)) = parse(minimal_server().bytes())
+  assert defaults.startup_grace == 0
+  assert defaults.max_concurrent_probes == server.DEFAULT_MAX_PROBES
+
+  let long_name = strings.Repeat("n", server.MAX_NAME_BYTES)
+  let long_group = strings.Repeat("g", server.MAX_GROUP_BYTES)
+  let assert Ok(Config.Server(configured)) = parse(
+    f"[server]
+    auth = 'none'
+    startup_grace = '10s'
+    max_concurrent_probes = 4
+    [server.checks.api]
+    url = 'https://example.test/health'
+    name = '  {long_name}  '
+    group = ' {long_group} '
+    link = 'https://status.example.test/api#section'".bytes(),
+  )
+  assert configured.startup_grace == 10 * time.Second
+  assert configured.max_concurrent_probes == 4
+  let assert Some(api) = configured.checks.get("api")
+  assert api.name == long_name
+  assert api.group == Some(long_group)
+  assert api.link == Some("https://status.example.test/api#section")
+
+  for bad_server in [
+    "startup_grace = ''\n",
+    "startup_grace = '-1s'\n",
+    "startup_grace = 'soon'\n",
+    "max_concurrent_probes = 0\n",
+    "max_concurrent_probes = -2\n",
+    f"max_concurrent_probes = {1025}\n",
+  ] {
+    let config = f"[server]\nauth = 'none'\n{bad_server}"
+    assert parse(config.bytes()).is_err()
+  }
+
+  let too_long_name = strings.Repeat("n", server.MAX_NAME_BYTES + 1)
+  let too_long_group = strings.Repeat("g", server.MAX_GROUP_BYTES + 1)
+  let too_long_link = f"https://example.test/{strings.Repeat("a", server.MAX_LINK_BYTES)}"
+  for bad_meta in [
+    "name = ''\n",
+    "name = '   '\n",
+    "name = \"line1\\nline2\"\n",
+    f"name = '{too_long_name}'\n",
+    "group = ''\n",
+    "group = '   '\n",
+    "group = \"a\\nb\"\n",
+    f"group = '{too_long_group}'\n",
+    "link = ''\n",
+    "link = 'javascript:alert(1)'\n",
+    "link = 'ftp://example.test/'\n",
+    "link = 'https:///missing-host'\n",
+    "link = 'https://user:secret@example.test/'\n",
+    "link = \"https://example.test/a\\nb\"\n",
+    f"link = '{too_long_link}'\n",
+  ] {
+    let config = f"[server]\nauth = 'none'\n[server.checks.api]\nurl = 'https://example.test/'\n{bad_meta}"
+    let assert Err(err) = parse(config.bytes())
+    assert !err.Error().contains("secret")
+  }
 }
 
 #[test]

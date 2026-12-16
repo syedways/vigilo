@@ -17,7 +17,13 @@ it("checks monitoring reads against OpenAPI with Schemathesis", async () => {
     readers: { client: { token_file: join(dir, "reader") } },
     agents: { web: { token_file: join(dir, "agent") } },
     checks: {
-      api: { url: "http://127.0.0.1:0/", interval: "1h" },
+      api: {
+        url: "http://127.0.0.1:0/",
+        name: "API endpoint",
+        group: "core",
+        link: "https://status.example.test/api",
+        interval: "1h",
+      },
       tcp: { address: "127.0.0.1:1", interval: "1h" },
     },
   });

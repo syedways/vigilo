@@ -7,10 +7,21 @@ import "storage"
 
 const ONLINE_WINDOW: time.Duration = 90 * time.Second
 
-struct ServerSnapshot { started_at: time.Time, uptime: time.Duration }
+struct ServerSnapshot {
+  started_at: time.Time,
+  uptime: time.Duration,
+  startup_grace: time.Duration,
+  in_startup_grace: bool,
+}
 
-fn server_snapshot(started_at: time.Time, now: time.Time) -> ServerSnapshot {
-  ServerSnapshot { started_at, uptime: now.Sub(started_at) }
+fn server_snapshot(
+  started_at: time.Time,
+  startup_grace: time.Duration,
+  now: time.Time,
+) -> ServerSnapshot {
+  let uptime = now.Sub(started_at)
+  let in_startup_grace = startup_grace > 0 && uptime < startup_grace
+  ServerSnapshot { started_at, uptime, startup_grace, in_startup_grace }
 }
 
 fn agent_online(last: time.Time, now: time.Time) -> bool {
@@ -21,18 +32,63 @@ fn agent_online(last: time.Time, now: time.Time) -> bool {
 struct History {
   page: fn(context.Context, storage.HistoryQuery) -> Result<storage.Page, error>,
   checks: Map<string, Check>,
+  started_at: time.Time,
+  startup_grace: time.Duration,
+  staggers: Map<string, time.Duration>,
+}
+
+impl History {
+  fn is_stale(
+    self,
+    id: string,
+    check: Check,
+    latest: Option<storage.Sample>,
+    now: time.Time,
+  ) -> bool {
+    let first_due = self.started_at
+      .Add(self.startup_grace)
+      .Add(self.staggers.get(id).unwrap_or(0))
+    check_stale(check, latest, first_due, now)
+  }
+
+  fn in_startup_grace(self, now: time.Time) -> bool {
+    server_snapshot(self.started_at, self.startup_grace, now).in_startup_grace
+  }
 }
 
 struct CheckStatus {
+  id: string,
   name: string,
   kind: ProbeKind,
+  group: Option<string>,
+  link: Option<string>,
+  stale: bool,
   latest: Option<storage.Sample>,
 }
 
 struct CheckSnapshot {
   checks: Slice<CheckStatus>,
   selected: string,
+  selected_name: string,
+  in_startup_grace: bool,
   samples: Slice<storage.Sample>,
+}
+
+fn check_stale_after(check: Check) -> time.Duration {
+  check.interval * 2 + check.timeout
+}
+
+fn check_stale(
+  check: Check,
+  latest: Option<storage.Sample>,
+  first_due: time.Time,
+  now: time.Time,
+) -> bool {
+  latest.map_or_else(
+    || now.Sub(first_due) > check.interval + check.timeout,
+    |sample| now.Sub(time.UnixMilli(sample.checked_at_ms)) >
+    check_stale_after(check),
+  )
 }
 
 fn check_ids(history: History) -> Slice<string> {
@@ -60,9 +116,14 @@ fn check_snapshot(
   history: History,
   ctx: context.Context,
   name: string,
+  now: time.Time,
 ) -> Result<CheckSnapshot, error> {
   let names = check_ids(history)
   let selected = if name == "" { names.get(0).unwrap_or("") } else { name }
+  let selected_name = history.checks
+    .get(selected)
+    .map_or(selected, |check| check.name)
+  let in_startup_grace = history.in_startup_grace(now)
   let samples = check_history(history, ctx, selected)?
   let mut checks = Slice.new<CheckStatus>()
   for check_id in names {
@@ -74,9 +135,20 @@ fn check_snapshot(
     } else {
       latest_sample(history, ctx, check_id)?
     }
+    let stale = history.is_stale(check_id, check, latest, now)
     checks = checks.append(
-      CheckStatus { name: check_id, kind: check_kind(check), latest },
+      CheckStatus {
+        id: check_id,
+        name: check.name,
+        kind: check_kind(check),
+        group: check.group,
+        link: check.link,
+        stale,
+        latest,
+      },
     )
   }
-  Ok(CheckSnapshot { checks, selected, samples })
+  Ok(
+    CheckSnapshot { checks, selected, selected_name, in_startup_grace, samples },
+  )
 }

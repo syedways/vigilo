@@ -412,4 +412,155 @@ describe("Server integration", () => {
       v6?.stop(true);
     }
   }, testTimeoutMs);
+
+  it("enforces startup grace without manufacturing successes", async () => {
+    await using fixture = await mkdtempDisposable(fixturePrefix);
+    using target = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch: () => new Response("ok", { status: 200 }),
+    });
+    const configPath = await writeConfig(fixture.path, {
+      auth: "none",
+      startup_grace: "300ms",
+      storage: { path: join(fixture.path, "grace.db") },
+      checks: { site: { url: target.url.href, interval: "1h" } },
+    });
+
+    await checkServer(configPath, "SIGTERM", async (address) => {
+      const duringGrace = JSON.parse((await request(address, "/api/v1/server")).body);
+      expect(duringGrace.startup_grace_ms).toBe(300);
+      expect(duringGrace.in_startup_grace).toBe(true);
+      const pending = JSON.parse((await request(address, "/api/v1/checks/site")).body);
+      expect(pending.latest).toBeNull();
+      expect(pending.stale).toBe(false);
+      expect((await request(address, "/checks")).body).toContain("Startup grace");
+
+      const deadline = performance.now() + 3_000;
+      let detail = pending;
+      do {
+        await Bun.sleep(25);
+        detail = JSON.parse((await request(address, "/api/v1/checks/site")).body);
+      } while (detail.latest === null && performance.now() < deadline);
+
+      expect(detail.latest).toMatchObject({ outcome: "up", status_code: 200 });
+      const afterGrace = JSON.parse((await request(address, "/api/v1/server")).body);
+      expect(afterGrace.in_startup_grace).toBe(false);
+    });
+  }, testTimeoutMs);
+
+  it("bounds concurrent probes and isolates slow targets", async () => {
+    await using fixture = await mkdtempDisposable(fixturePrefix);
+    let active = 0;
+    let maxSeen = 0;
+    using target = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      async fetch(req) {
+        active += 1;
+        if (active > maxSeen) maxSeen = active;
+        try {
+          if (new URL(req.url).pathname.startsWith("/slow")) {
+            await Bun.sleep(200);
+          }
+          return new Response("ok", { status: 200 });
+        } finally {
+          active -= 1;
+        }
+      },
+    });
+    const base = target.url.href.replace(/\/$/, "");
+    const configPath = await writeConfig(fixture.path, {
+      auth: "none",
+      max_concurrent_probes: 2,
+      storage: { path: join(fixture.path, "bounded.db") },
+      checks: {
+        slow_a: { url: `${base}/slow1`, interval: "1h" },
+        slow_b: { url: `${base}/slow2`, interval: "1h" },
+        fast_a: { url: `${base}/fast1`, interval: "1h" },
+        fast_b: { url: `${base}/fast2`, interval: "1h" },
+      },
+    });
+
+    await checkServer(configPath, "SIGTERM", async (address) => {
+      const deadline = performance.now() + 4_000;
+      let checks: Array<{ id: string; latest: { outcome: string } | null }> = [];
+      do {
+        checks = JSON.parse((await request(address, "/api/v1/checks")).body).checks;
+        if (checks.every((c) => c.latest !== null)) break;
+        await Bun.sleep(25);
+      } while (performance.now() < deadline);
+
+      expect(checks.every((c) => c.latest?.outcome === "up")).toBe(true);
+      expect(maxSeen).toBeGreaterThanOrEqual(1);
+      expect(maxSeen).toBeLessThanOrEqual(2);
+    });
+  }, testTimeoutMs);
+
+  it("preserves check history across display label edits", async () => {
+    await using fixture = await mkdtempDisposable(fixturePrefix);
+    using target = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch: () => new Response("ok", { status: 200 }),
+    });
+    const dbPath = join(fixture.path, "labels.db");
+    const firstConfig = await writeToml(fixture.path, "first.toml", {
+      server: {
+        listen: "127.0.0.1:0",
+        auth: "none",
+        storage: { path: dbPath },
+        checks: {
+          site: { url: target.url.href, name: "Original Site", group: "web", interval: "1h" },
+        },
+      },
+    });
+
+    let firstTimestamp = 0;
+    await checkServer(firstConfig, "SIGTERM", async (address) => {
+      const deadline = performance.now() + 3_000;
+      do {
+        const detail = JSON.parse((await request(address, "/api/v1/checks/site")).body);
+        if (detail.latest !== null) {
+          firstTimestamp = detail.latest.checked_at_ms;
+          break;
+        }
+        await Bun.sleep(25);
+      } while (performance.now() < deadline);
+      expect(firstTimestamp).toBeGreaterThan(0);
+    });
+
+    const editedConfig = await writeToml(fixture.path, "edited.toml", {
+      server: {
+        listen: "127.0.0.1:0",
+        auth: "none",
+        storage: { path: dbPath },
+        checks: {
+          site: {
+            url: target.url.href,
+            name: "Renamed Site",
+            group: "edge",
+            link: "https://status.example.test/site",
+            interval: "1h",
+          },
+        },
+      },
+    });
+
+    await checkServer(editedConfig, "SIGTERM", async (address) => {
+      const detail = JSON.parse((await request(address, "/api/v1/checks/site")).body);
+      expect(detail.name).toBe("Renamed Site");
+      expect(detail.group).toBe("edge");
+      expect(detail.link).toBe("https://status.example.test/site");
+
+      const history = JSON.parse((await request(address, "/api/v1/checks/site/history")).body).samples;
+      expect(history.some((s: { checked_at_ms: number }) => s.checked_at_ms === firstTimestamp)).toBe(true);
+
+      const page = (await request(address, "/checks?check=site")).body;
+      expect(page).toContain("Renamed Site");
+      expect(page).toContain("<td>edge</td>");
+      expect(page).toContain("<h2>History for Renamed Site</h2>");
+      expect(page).toContain("href='https://status.example.test/site'");
+    });
+  }, testTimeoutMs);
 });

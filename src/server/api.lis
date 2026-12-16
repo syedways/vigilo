@@ -10,19 +10,36 @@ import "go:time"
 import "storage"
 
 #[json]
-struct ServerInfo { started_at_ms: int64, uptime_ms: int64 }
+struct ServerInfo {
+  started_at_ms: int64,
+  uptime_ms: int64,
+  startup_grace_ms: int64,
+  in_startup_grace: bool,
+}
 
 #[json]
-struct CheckInfo { id: string, kind: string, latest: Option<storage.Sample> }
+struct CheckInfo {
+  id: string,
+  name: string,
+  kind: string,
+  group: Option<string>,
+  link: Option<string>,
+  stale: bool,
+  latest: Option<storage.Sample>,
+}
 
 #[json]
 struct CheckDetail {
   id: string,
+  name: string,
   kind: string,
+  group: Option<string>,
+  link: Option<string>,
   interval_ms: int64,
   timeout_ms: int64,
   expected_status: Option<Slice<int>>,
   follow_redirects: Option<bool>,
+  stale: bool,
   latest: Option<storage.Sample>,
 }
 
@@ -174,17 +191,20 @@ fn monitoring_read(
       Ok(read_history(history, ctx, key, query)?)
     },
     Read.Server => {
-      let snapshot = server_snapshot(handler.overview.started_at, time.Now())
+      let snapshot = handler.overview.snapshot(time.Now())
       Ok(
         ServerInfo {
           started_at_ms: snapshot.started_at.UnixMilli(),
           uptime_ms: snapshot.uptime.Milliseconds(),
+          startup_grace_ms: snapshot.startup_grace.Milliseconds(),
+          in_startup_grace: snapshot.in_startup_grace,
         },
       )
     },
     Read.Checks => {
       let mut checks = Slice.make<CheckInfo>(0)
       if let Some(history) = handler.history {
+        let now = time.Now()
         for id in check_ids(history) {
           let Some(check) = history.checks.get(id) else {
             return Err(ApiError.Missing)
@@ -192,8 +212,17 @@ fn monitoring_read(
           let latest = latest_sample(history, ctx, id).map_err(
             |_| ApiError.Unavailable,
           )?
+          let stale = history.is_stale(id, check, latest, now)
           checks = checks.append(
-            CheckInfo { id, kind: probe_kind_code(check_kind(check)), latest },
+            CheckInfo {
+              id,
+              name: check.name,
+              kind: probe_kind_code(check_kind(check)),
+              group: check.group,
+              link: check.link,
+              stale,
+              latest,
+            },
           )
         }
       }
@@ -206,6 +235,7 @@ fn monitoring_read(
       let latest = latest_sample(history, ctx, id).map_err(
         |_| ApiError.Unavailable,
       )?
+      let stale = history.is_stale(id, check, latest, time.Now())
       let (expected_status, follow_redirects) = match check.probe {
         Probe.Http { expected_status, follow_redirects, .. } => (
           expected_status,
@@ -216,11 +246,15 @@ fn monitoring_read(
       Ok(
         CheckDetail {
           id,
+          name: check.name,
           kind: probe_kind_code(check_kind(check)),
+          group: check.group,
+          link: check.link,
           interval_ms: check.interval.Milliseconds(),
           timeout_ms: check.timeout.Milliseconds(),
           expected_status,
           follow_redirects,
+          stale,
           latest,
         },
       )

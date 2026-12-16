@@ -4,25 +4,46 @@ import "go:time"
 import "storage"
 
 #[test]
-fn overview_keeps_elapsed_milliseconds() {
+fn overview_keeps_elapsed_milliseconds_and_startup_grace() {
   let start = time.UnixMilli(1700000000122)
   let now = time.UnixMilli(1700000090123)
-  let snapshot = server_snapshot(start, now)
+  let snapshot = server_snapshot(start, 0, now)
   assert snapshot.started_at.UnixMilli() == 1700000000122
   assert snapshot.uptime.Milliseconds() == 90001
-  assert server_snapshot(now, now).uptime.Milliseconds() == 0
+  assert !snapshot.in_startup_grace
+  assert server_snapshot(now, 0, now).uptime.Milliseconds() == 0
+
+  let grace = 10 * time.Second
+  assert server_snapshot(start, grace, start.Add(9 * time.Second)).in_startup_grace
+  assert !server_snapshot(start, grace, start.Add(grace)).in_startup_grace
+  assert !server_snapshot(start, grace, start.Add(11 * time.Second)).in_startup_grace
 }
 
 #[test]
 fn check_snapshot_reuses_selected_history_and_keeps_pending_checks() -> Result<(), error> {
   let mut checks = Map.new<string, Check>()
-  checks["web"] = Check { probe: Probe.Tcp { address: "127.0.0.1:22" }, .. }
+  checks["web"] = Check {
+    name: "Web SSH",
+    group: Some("infra"),
+    link: Some("https://status.example/web"),
+    probe: Probe.Tcp { address: "127.0.0.1:22" },
+    interval: 30 * time.Second,
+    timeout: 5 * time.Second,
+  }
   checks["api"] = Check {
+    name: "API Health",
     probe: Probe.Http { url: "https://example.test", .. },
+    interval: 30 * time.Second,
+    timeout: 5 * time.Second,
     ..,
   }
+  let started_at = time.UnixMilli(1700000080000)
+  let now = time.UnixMilli(1700000095000)
   let history = History {
     checks,
+    started_at,
+    startup_grace: 20 * time.Second,
+    staggers: Map.new<string, time.Duration>(),
     page: |_, query| {
       let storage.HistoryQuery { name, limit, before } = query
       assert before.is_none()
@@ -59,27 +80,83 @@ fn check_snapshot_reuses_selected_history_and_keeps_pending_checks() -> Result<(
       )
     },
   }
-  let snapshot = check_snapshot(history, context.Background(), "")?
+  let snapshot = check_snapshot(history, context.Background(), "", now)?
   assert snapshot.selected == "api"
+  assert snapshot.selected_name == "API Health"
+  assert snapshot.in_startup_grace
   assert snapshot.samples.length() == 2
   assert snapshot.checks.length() == 2
   let [first, second] = snapshot.checks else {
     assert false
     return Ok(())
   }
-  assert first.name == "api"
+  assert first.id == "api"
+  assert first.name == "API Health"
   assert first.kind == ProbeKind.Http
+  assert !first.stale
   assert first.latest.map_or(false, |sample| sample.outcome == "up")
-  assert second.name == "web"
+  assert second.id == "web"
+  assert second.name == "Web SSH"
   assert second.kind == ProbeKind.Tcp
+  assert second.group == Some("infra")
+  assert second.link == Some("https://status.example/web")
+  assert !second.stale
   assert second.latest.is_none()
 
   let rendered = checks_page(snapshot)
+  assert rendered.selected_name == "API Health"
   assert rendered.checks[0].kind == "HTTP"
+  assert rendered.checks[0].group == ""
+  assert rendered.checks[0].outcome == "Up"
   assert rendered.checks[1].kind == "TCP"
+  assert rendered.checks[1].group == "infra"
+  assert rendered.checks[1].link == "https://status.example/web"
+  assert rendered.checks[1].outcome == "Startup grace"
   assert rendered.samples[0].status_code == "200"
   assert rendered.samples[0].tls_expires_at == "2027-01-15T08:00:00Z"
   assert rendered.samples[1].reason == "Timed out"
   assert rendered.samples[1].detail == "probe timed out"
   Ok(())
+}
+
+#[test]
+fn check_stale_tracks_sample_age_and_startup_grace() {
+  let check = Check {
+    name: "api",
+    probe: Probe.Http { url: "https://example.test", .. },
+    interval: 30 * time.Second,
+    timeout: 5 * time.Second,
+    ..,
+  }
+  let started_at = time.UnixMilli(1700000000000)
+  let grace = 10 * time.Second
+  let stagger = 250 * time.Millisecond
+  let first_due = started_at.Add(grace).Add(stagger)
+  let sample = storage.Sample {
+    source: storage.SERVER_SOURCE,
+    checked_at_ms: started_at.Add(12 * time.Second).UnixMilli(),
+    duration_ms: 5,
+    outcome: "up",
+    ..,
+  }
+
+  let sample_time = time.UnixMilli(sample.checked_at_ms)
+  let max_age = check_stale_after(check)
+  assert !check_stale(check, Some(sample), first_due, sample_time.Add(max_age))
+  assert check_stale(
+    check,
+    Some(sample),
+    first_due,
+    sample_time.Add(max_age + time.Millisecond),
+  )
+
+  let first_deadline = first_due.Add(check.interval + check.timeout)
+  assert !check_stale(check, None, first_due, started_at.Add(5 * time.Second))
+  assert !check_stale(check, None, first_due, first_deadline)
+  assert check_stale(
+    check,
+    None,
+    first_due,
+    first_deadline.Add(time.Millisecond),
+  )
 }

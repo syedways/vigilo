@@ -278,6 +278,22 @@
               false
             ]
           },
+          "group": {
+            "anyOf": [
+              {
+                "maxLength": 64,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Optional group label for organizing checks, or `null` when unset.",
+            "examples": [
+              null
+            ]
+          },
           "id": {
             "description": "Configured check ID.",
             "examples": [
@@ -320,6 +336,38 @@
               null
             ]
           },
+          "link": {
+            "anyOf": [
+              {
+                "maxLength": 2048,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Optional HTTP or HTTPS reference link for the target, or `null` when unset.",
+            "examples": [
+              null
+            ]
+          },
+          "name": {
+            "description": "Display label for the check. Defaults to the check ID.",
+            "examples": [
+              "api"
+            ],
+            "maxLength": 128,
+            "minLength": 1,
+            "type": "string"
+          },
+          "stale": {
+            "description": "Whether the check is overdue for a scheduled sample relative to its interval, timeout, and startup grace window.",
+            "examples": [
+              false
+            ],
+            "type": "boolean"
+          },
           "timeout_ms": {
             "description": "Maximum duration allowed for each probe attempt, in milliseconds.",
             "examples": [
@@ -332,11 +380,15 @@
         },
         "required": [
           "id",
+          "name",
           "kind",
+          "group",
+          "link",
           "interval_ms",
           "timeout_ms",
           "expected_status",
           "follow_redirects",
+          "stale",
           "latest"
         ],
         "type": "object"
@@ -345,6 +397,19 @@
         "additionalProperties": false,
         "description": "A summary of one check and its latest available result.",
         "properties": {
+          "group": {
+            "anyOf": [
+              {
+                "maxLength": 64,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Optional group label for organizing checks, or `null` when unset."
+          },
           "id": {
             "description": "Configured check ID.",
             "pattern": "^[a-z0-9_-]+$",
@@ -368,11 +433,38 @@
               }
             ],
             "description": "The most recent result still available for this check. If the check is pending, this value is `null`."
+          },
+          "link": {
+            "anyOf": [
+              {
+                "maxLength": 2048,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Optional HTTP or HTTPS reference link for the target, or `null` when unset."
+          },
+          "name": {
+            "description": "Display label for the check. Defaults to the check ID.",
+            "maxLength": 128,
+            "minLength": 1,
+            "type": "string"
+          },
+          "stale": {
+            "description": "Whether the check is overdue for a scheduled sample relative to its interval, timeout, and startup grace window.",
+            "type": "boolean"
           }
         },
         "required": [
           "id",
+          "name",
           "kind",
+          "group",
+          "link",
+          "stale",
           "latest"
         ],
         "type": "object"
@@ -386,9 +478,13 @@
             "examples": [
               [
                 {
+                  "group": null,
                   "id": "api",
                   "kind": "http",
-                  "latest": null
+                  "latest": null,
+                  "link": null,
+                  "name": "api",
+                  "stale": false
                 }
               ]
             ],
@@ -581,12 +677,28 @@
         "additionalProperties": false,
         "description": "Start time and elapsed uptime of the current Vigilo process.",
         "properties": {
+          "in_startup_grace": {
+            "description": "Whether the server is currently inside its configured startup grace period.",
+            "examples": [
+              false
+            ],
+            "type": "boolean"
+          },
           "started_at_ms": {
             "description": "Server process start time in Unix milliseconds.",
             "examples": [
               1700000000122
             ],
             "format": "int64",
+            "type": "integer"
+          },
+          "startup_grace_ms": {
+            "description": "Configured startup grace period before active probes begin, in milliseconds.",
+            "examples": [
+              0
+            ],
+            "format": "int64",
+            "minimum": 0,
             "type": "integer"
           },
           "uptime_ms": {
@@ -601,7 +713,9 @@
         },
         "required": [
           "started_at_ms",
-          "uptime_ms"
+          "uptime_ms",
+          "startup_grace_ms",
+          "in_startup_grace"
         ],
         "type": "object"
       }
@@ -743,9 +857,13 @@
                 "example": {
                   "checks": [
                     {
+                      "group": null,
                       "id": "api",
                       "kind": "http",
-                      "latest": null
+                      "latest": null,
+                      "link": null,
+                      "name": "api",
+                      "stale": false
                     }
                   ]
                 },
@@ -802,10 +920,14 @@
                 "example": {
                   "expected_status": null,
                   "follow_redirects": false,
+                  "group": null,
                   "id": "api",
                   "interval_ms": 30000,
                   "kind": "http",
                   "latest": null,
+                  "link": null,
+                  "name": "api",
+                  "stale": false,
                   "timeout_ms": 5000
                 },
                 "schema": {
@@ -939,7 +1061,9 @@
             "content": {
               "application/json": {
                 "example": {
+                  "in_startup_grace": false,
                   "started_at_ms": 1700000000122,
+                  "startup_grace_ms": 0,
                   "uptime_ms": 90001
                 },
                 "schema": {
