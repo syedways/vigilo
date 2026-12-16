@@ -73,14 +73,28 @@ root_filter=$(escape_glob "$root")
 
 # watch directories so a rename into place is seen as well as a write.
 exec watchexec --quiet --restart --stop-timeout 10s --wrap-process group \
-  --ignore-nothing --project-origin / --watch src --watch-non-recursive . \
+  --ignore-nothing --project-origin / --watch src --watch web --watch-non-recursive . \
   --watch-non-recursive "$config_dir" \
-  --filter "$root_filter/src/**/*.lis" --filter "$root_filter/lisette.toml" \
-  --filter "$config_filter" --shell none -- sh -c '
+  --filter "$root_filter/src/**/*.lis" --filter "$root_filter/web/**/*.ts" \
+  --filter "$root_filter/web/**/*.tsx" --filter "$root_filter/web/**/*.css" \
+  --filter "$root_filter/tools/build-web.ts" \
+  --filter "$root_filter/lisette.toml" --filter "$config_filter" --shell none -- sh -c '
     trap "exit 0" INT TERM
-    lis run . -- server "$1" || :
+    bun run tools/build-web.ts && lis run . -- server "$1" || :
   ' vigilo-dev "$config"
 '''
+
+[tasks."dev:demo"]
+description = "Run a populated local demo server with synthetic checks and agents"
+raw_args = true
+quiet = true
+run = "bun run tools/dev-demo.ts"
+
+[tasks."web:build"]
+description = "Build embedded dashboard JS and CSS assets"
+sources = ["web/**/*.css", "web/**/*.ts", "web/**/*.tsx", "tools/build-web.ts"]
+outputs = ["assets/dist/app.css", "assets/dist/app.js"]
+run = "bun run tools/build-web.ts"
 
 [tasks.build]
 description = "Build the application binary"

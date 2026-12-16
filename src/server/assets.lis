@@ -1,0 +1,71 @@
+import "go:crypto/sha256"
+import "go:encoding/hex"
+import "go:net/http"
+import "go:strings"
+import "go:vigilo.local/assets"
+
+struct Asset { body: Slice<byte>, content_type: string, etag: string }
+
+struct Assets { by_path: Map<string, Asset>, version: string }
+
+fn asset_hash_bytes(data: Slice<byte>) -> Result<Slice<byte>, error> {
+  let hasher = sha256.New()
+  match hasher.Write(data) {
+    Partial.Ok(_) => Ok(hasher.Sum([])),
+    Partial.Err(err) | Partial.Both(_, err) => Err(err).wrap_err(
+      "hash embedded asset",
+    ),
+  }
+}
+
+fn load_asset(path: string, content_type: string) -> Result<Asset, error> {
+  let body = assets.Files.ReadFile(path).wrap_err(f"read embedded asset {path}")?
+  let digest = asset_hash_bytes(body)?
+  let etag = f"\"sha256-{hex.EncodeToString(digest[..8])}\""
+  Ok(Asset { body, content_type, etag })
+}
+
+fn load_assets() -> Result<Assets, error> {
+  let js = load_asset("dist/app.js", "text/javascript; charset=utf-8")?
+  let css = load_asset("dist/app.css", "text/css; charset=utf-8")?
+  let combined = asset_hash_bytes(f"{js.etag}:{css.etag}".bytes())?
+  let mut by_path = Map.new<string, Asset>()
+  by_path["/assets/app.js"] = js
+  by_path["/assets/app.css"] = css
+  Ok(Assets { by_path, version: hex.EncodeToString(combined[..6]) })
+}
+
+fn etag_matches(header: string, target: string) -> bool {
+  for candidate in strings.SplitSeq(header, ",") {
+    let trimmed = strings.TrimSpace(candidate)
+    if trimmed == "*" { return true }
+    let normalized = strings.TrimPrefix(trimmed, "W/")
+    if normalized == target { return true }
+  }
+  false
+}
+
+fn serve_asset(
+  catalog: Assets,
+  response: http.ResponseWriter,
+  request: Ref<http.Request>,
+  path: string,
+) {
+  if !allow_method(response, request.Method, "GET") { return }
+  let Some(asset) = catalog.by_path.get(path) else {
+    http.NotFound(response, request)
+    return
+  }
+  response.Header().Set("Content-Type", asset.content_type)
+  response.Header().Set("Cache-Control", "private, no-cache")
+  response.Header().Set("ETag", asset.etag)
+  response.Header().Set("X-Content-Type-Options", "nosniff")
+  if let Some(headers) = request.Header {
+    let if_none_match = headers.Get("If-None-Match")
+    if if_none_match != "" && etag_matches(if_none_match, asset.etag) {
+      response.WriteHeader(http.StatusNotModified)
+      return
+    }
+  }
+  let _ = response.Write(asset.body)
+}

@@ -77,6 +77,20 @@ in
     )
     assert response.rstrip().endswith("\n200"), response
     assert ">vm-agent</th><td>Online</td>" in response, response
+    assert "/assets/app.js?v=" in response, response
+    assert "/assets/app.css?v=" in response, response
+
+    for asset in ("app.js", "app.css"):
+        unauth = machine.succeed(
+            f"${lib.getExe pkgs.curl} -sS -o /dev/null -w '%{{http_code}}' http://127.0.0.1:8080/assets/{asset}",
+            timeout=timeout,
+        ).strip()
+        assert unauth == "401", f"expected 401 for unauthenticated /assets/{asset}, got {unauth}"
+        asset_body = machine.succeed(
+            f"${lib.getExe pkgs.curl} -fsS -u admin:test-admin-password http://127.0.0.1:8080/assets/{asset}",
+            timeout=timeout,
+        )
+        assert len(asset_body) > 0, asset
 
     machine.succeed(
         "${lib.getExe pkgs.curl} -fsS -H \"Authorization: Bearer $(cat /run/vigilo-reader)\""

@@ -27,3 +27,4 @@ version = "0.1.0"
 "modernc.org/libc" = { version = "v1.80.1", via = ["modernc.org/sqlite"] }
 "modernc.org/mathutil" = { version = "v1.7.1", via = ["modernc.org/libc"] }
 "modernc.org/memory" = { version = "v1.12.1", via = ["modernc.org/libc"] }
+"vigilo.local/assets" = { path = "assets" }

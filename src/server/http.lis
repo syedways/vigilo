@@ -159,6 +159,7 @@ fn serve_http(
 struct Handler {
   readers: Tokens,
   auth: Auth,
+  assets: Assets,
   overview: Overview,
   checks_page: Ref<template.Template>,
   history: Option<History>,
@@ -175,10 +176,11 @@ fn new_handler_at(
   started_at: time.Time,
   startup_grace: time.Duration,
 ) -> Result<Handler, error> {
-  let overview = new_overview(started_at, startup_grace)?
-  let checks_page = parse_page(CHECKS_CONTENT)?
-  let agents_page = parse_page(AGENTS_CONTENT)?
-  Ok(Handler { auth, overview, checks_page, agents_page, .. })
+  let assets = load_assets()?
+  let overview = new_overview(started_at, startup_grace, assets.version)?
+  let checks_page = parse_page(CHECKS_CONTENT, "checks", assets.version)?
+  let agents_page = parse_page(AGENTS_CONTENT, "agents", assets.version)?
+  Ok(Handler { auth, assets, overview, checks_page, agents_page, .. })
 }
 
 impl Handler {
@@ -217,6 +219,10 @@ impl Handler {
         .Header()
         .Add("WWW-Authenticate", "Basic realm=\"Vigilo\", charset=\"UTF-8\"")
       http.Error(response, "unauthorized", http.StatusUnauthorized)
+      return
+    }
+    if strings.HasPrefix(url.Path, "/assets/") {
+      serve_asset(self.assets, response, request, url.Path)
       return
     }
     match url.Path {

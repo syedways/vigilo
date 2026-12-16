@@ -1,6 +1,7 @@
 import "go:bytes"
 import "go:html/template"
 import "go:net/http"
+import "go:strings"
 import "go:time"
 
 const PAGE = "<!doctype html>
@@ -8,43 +9,37 @@ const PAGE = "<!doctype html>
 <meta charset='utf-8'>
 <meta name='viewport' content='width=device-width, initial-scale=1'>
 <title>{{.Title}} | Vigilo</title>
-<style>
-  :root {
-    color-scheme: light dark;
-    font: 100%/1.55 system-ui, sans-serif;
-    color: light-dark(#202621, #edf2ec);
-    background: light-dark(#f7f8f5, #151b17);
-    --line: light-dark(#ced8cd, #3a483b);
-    --accent: light-dark(#23593c, #a4d7b2);
-  }
-  body { max-width: 54rem; margin: auto; padding: 0 1.25rem 2rem; }
-  header { display: flex; align-items: baseline; gap: 1.5rem; padding-block: 1rem; border-bottom: 1px solid var(--line); }
-  nav { display: flex; gap: 1rem; }
-  header > a { font-weight: 700; }
-  a { color: var(--accent); }
-  h1 { margin: 2rem 0 1rem; font-size: clamp(1.75rem, 4vw, 2.5rem); }
-  dl { display: grid; grid-template-columns: max-content 1fr; gap: .5rem 1.25rem; }
-  dd { margin: 0; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
-  .table-scroll { overflow-x: auto; }
-  table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
-  th, td { padding: .65rem .75rem; border-bottom: 1px solid var(--line); text-align: left; }
-</style>
+<link rel='stylesheet' href='/assets/app.css?v=__ASSET_VERSION__'>
+<script type='module' src='/assets/app.js?v=__ASSET_VERSION__'></script>
+<a class='skip-link' href='#main-content'>Skip to main content</a>
 <header>
-  <a href='/'>Vigilo</a>
-  <nav aria-label='Main navigation'><a href='/checks'{{if eq .Title \"Checks\"}} aria-current='page'{{end}}>Checks</a> <a href='/agents'{{if eq .Title \"Agents\"}} aria-current='page'{{end}}>Agents</a></nav>
+  <div class='brand-nav'>
+    <a href='/'>Vigilo</a>
+    <nav aria-label='Main navigation'>
+      <a href='/'{{if eq .Title \"Overview\"}} aria-current='page'{{end}}>Overview</a>
+      <a href='/checks'{{if eq .Title \"Checks\"}} aria-current='page'{{end}}>Checks</a>
+      <a href='/agents'{{if eq .Title \"Agents\"}} aria-current='page'{{end}}>Agents</a>
+    </nav>
+  </div>
+  <div class='live-bar' data-vigilo-live></div>
 </header>
-<main>{{template \"content\" .}}</main>
+<div class='sr-only' aria-live='polite' data-vigilo-announce></div>
+<div class='banner' hidden data-vigilo-banner></div>
+<main id='main-content' tabindex='-1' data-vigilo-page='__PAGE_ID__'>{{template \"content\" .}}</main>
 </html>
 "
 
 const OVERVIEW_CONTENT = "{{define \"content\"}}
 <h1>Server overview</h1>
-<dl>
-  <dt>Started (UTC)</dt>
-  <dd><time datetime='{{.StartedAt}}'>{{.StartedAt}}</time></dd>
-  <dt>Uptime</dt>
-  <dd>{{.Uptime}}</dd>
-</dl>
+<div data-vigilo-overview></div>
+<footer class='server-meta' data-vigilo-server-meta>
+  <dl>
+    <dt>Started (UTC)</dt>
+    <dd><time datetime='{{.StartedAt}}'>{{.StartedAt}}</time></dd>
+    <dt>Uptime</dt>
+    <dd>{{.Uptime}}</dd>
+  </dl>
+</footer>
 {{end}}"
 
 struct Overview {
@@ -68,8 +63,9 @@ pub struct OverviewPage {
 fn new_overview(
   started_at: time.Time,
   startup_grace: time.Duration,
+  asset_version: string,
 ) -> Result<Overview, error> {
-  let page = parse_page(OVERVIEW_CONTENT)?
+  let page = parse_page(OVERVIEW_CONTENT, "overview", asset_version)?
   Ok(Overview { page, started_at, startup_grace })
 }
 
@@ -86,8 +82,15 @@ fn serve_overview(overview: Overview, response: http.ResponseWriter) {
   )
 }
 
-fn parse_page(content: string) -> Result<Ref<template.Template>, error> {
-  template.New("page").Parse(f"{PAGE}{content}").wrap_err("parse server page")
+fn parse_page(
+  content: string,
+  page_id: string,
+  asset_version: string,
+) -> Result<Ref<template.Template>, error> {
+  let shell = strings
+    .NewReplacer("__PAGE_ID__", page_id, "__ASSET_VERSION__", asset_version)
+    .Replace(PAGE)
+  template.New("page").Parse(f"{shell}{content}").wrap_err("parse server page")
 }
 
 fn render_page(
