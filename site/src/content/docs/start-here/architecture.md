@@ -12,7 +12,7 @@ send heartbeats.
 
 ## What the server knows
 
-The server runs configured HTTP checks and stores their results in SQLite.
+The server runs configured HTTP and TCP checks and stores their results in SQLite.
 An agent regularly sends its name and token in a
 [heartbeat](/reference/agent-protocol/). The server uses its own clock to
 record last contact. The dashboard shows agent contact alongside check results.

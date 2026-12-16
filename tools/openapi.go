@@ -104,10 +104,14 @@ func document() object {
 	agent := object{"name": "web", "last_contact_ms": nil, "online": false}
 	check := object{"id": "api", "name": "api", "kind": "http", "group": nil, "link": nil, "stale": false, "latest": nil}
 	sample := object{"source": "server", "checked_at_ms": 1700000090000, "duration_ms": 7, "outcome": "up", "reason": nil, "status_code": 200, "tls_expires_at_ms": nil, "detail": nil}
+	serverInfo := object{"started_at_ms": 1700000000122, "uptime_ms": 90001, "startup_grace_ms": 0, "in_startup_grace": false}
 	operations := map[server.ReadTag]operation{
 		server.ReadServer: {"getServer", "Server", "Get server uptime",
 			"See when Vigilo started and how long it has been running. Uptime resets each time the server restarts. The dashboard shows both values in whole seconds.",
-			"Start time and uptime in milliseconds.", server.ServerInfo{}, object{"started_at_ms": 1700000000122, "uptime_ms": 90001, "startup_grace_ms": 0, "in_startup_grace": false}},
+			"Start time and uptime in milliseconds.", server.ServerInfo{}, serverInfo},
+		server.ReadStatus: {"getStatus", "Server", "Get status snapshot",
+			"Get server uptime, all configured checks, and all registered agents evaluated against a single timestamp for comparing monitors.",
+			"Timestamped snapshot of server, check, and agent status.", server.StatusSnapshot{}, object{"captured_at_ms": 1700000090123, "server": serverInfo, "checks": []object{check}, "agents": []object{agent}}},
 		server.ReadChecks: {"listChecks", "Checks", "List checks",
 			"See the latest result for each check. Vigilo lists checks by ID in ascending ASCII order. If no checks are configured, the list is empty.\n\nA check is pending when Vigilo has no results on file for it. In that case, `latest` is `null`.",
 			"Configured checks and their latest results.", server.CheckList{}, object{"checks": []object{check}}},
@@ -182,8 +186,9 @@ func document() object {
 		"ErrorBody":   "Response body for a failed monitoring request.",
 		"Failure":     "Use the error code to handle the failure in your client. The message is safe to display.",
 		"HistoryPage": "One page of check results and a cursor you can use to request older results.",
-		"Sample":      "The outcome of one probe observation, including timing, failure classification, HTTP status, verified TLS expiry, and bounded diagnostics.",
-		"ServerInfo":  "Start time and elapsed uptime of the current Vigilo process.",
+		"Sample":         "The outcome of one probe observation, including timing, failure classification, HTTP status, verified TLS expiry, and bounded diagnostics.",
+		"ServerInfo":     "Start time and elapsed uptime of the current Vigilo process.",
+		"StatusSnapshot": "Timestamped status snapshot of server uptime, configured checks, and registered agents.",
 	} {
 		schemas[name].(object)["description"] = description
 	}
@@ -206,6 +211,10 @@ func document() object {
 	constrain("ServerInfo", "started_at_ms", object{"description": "Server process start time in Unix milliseconds."})
 	constrain("ServerInfo", "startup_grace_ms", object{"description": "Configured startup grace period before active probes begin, in milliseconds.", "minimum": 0})
 	constrain("ServerInfo", "in_startup_grace", object{"description": "Whether the server is currently inside its configured startup grace period."})
+	constrain("StatusSnapshot", "captured_at_ms", object{"description": "Unix timestamp in milliseconds when Vigilo evaluated this snapshot."})
+	constrain("StatusSnapshot", "server", object{"description": "Server process uptime and startup grace status at `captured_at_ms`."})
+	constrain("StatusSnapshot", "checks", object{"description": "All configured checks in ascending ID order, evaluated at `captured_at_ms`."})
+	constrain("StatusSnapshot", "agents", object{"description": "All registered agents in ascending name order, evaluated at `captured_at_ms`."})
 	constrain("HistoryPage", "samples", object{"description": "Vigilo lists the last result it saved first, even when timestamps match."})
 	constrain("Sample", "source", object{"description": "Identity of the source that recorded this observation.", "minLength": 1})
 	constrain("Sample", "checked_at_ms", object{"description": "Unix timestamp in milliseconds when the check began."})
@@ -232,7 +241,7 @@ func document() object {
 		"info":    object{"title": "Vigilo monitoring reads", "version": "1.0.0-pre", "description": "Use the monitoring API to check server uptime, review check results, and see when agents last reported. This API is in preview. Agent reporting has its own version.\n\nIf your server uses password authentication, send either a read-only bearer token or your admin credentials with HTTP Basic authentication. Use only one per request. If you’ve disabled authentication on a trusted loopback address, omit the Authorization header.\n\nTimestamps count milliseconds since January 1, 1970 at midnight UTC. Each endpoint accepts only the query parameters listed on its page. Specify each parameter once."},
 		"servers": []object{{"url": "/", "description": "Use your Vigilo server's origin."}},
 		"tags": []object{
-			{"name": "Server", "description": "See when Vigilo started and how long it has been running."},
+			{"name": "Server", "description": "See when Vigilo started, how long it has been running, and capture a timestamped status snapshot."},
 			{"name": "Checks", "description": "Review the latest results or browse a check’s history."},
 			{"name": "Agents", "description": "Find out which agents are online and when they last reported."},
 		},

@@ -1,6 +1,6 @@
 ---
 title: Vigilo
-description: Self-hosted HTTP checks and agent monitoring.
+description: Self-hosted HTTP and TCP checks and agent monitoring.
 editUrl: false
 head:
   - tag: title
@@ -25,7 +25,7 @@ hero:
 ---
 
 <nav class="vigilo-guides" aria-label="Monitoring guides">
-  <a href="/reference/configuration/#monitor-an-http-endpoint">
+  <a href="/reference/configuration/#monitor-http-and-tcp-endpoints">
     <strong>Track service uptime</strong>
     <span>Check a website regularly and review its response history.</span>
   </a>

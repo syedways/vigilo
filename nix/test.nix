@@ -23,7 +23,16 @@ in
         admin.passwordFile = "/run/vigilo-admin-test";
         settings.admin.username = "admin";
         readers.dashboard.tokenFile = "/run/vigilo-reader";
-        settings.checks.local.url = "http://127.0.0.1:8080/healthz";
+        settings.checks.local = {
+          url = "http://127.0.0.1:8080/healthz";
+          name = "Local health";
+          group = "core";
+          expected_status = [ 200 ];
+        };
+        settings.checks.local_tcp = {
+          address = "127.0.0.1:8080";
+          group = "core";
+        };
         agents.vm-agent.tokenFile = tokenFile;
       };
       agent = {
@@ -74,6 +83,13 @@ in
         " http://127.0.0.1:8080/api/v1/checks/local/history",
         timeout=timeout,
     )
+    status = machine.succeed(
+        "${lib.getExe pkgs.curl} -fsS -H \"Authorization: Bearer $(cat /run/vigilo-reader)\""
+        " http://127.0.0.1:8080/api/v1/status",
+        timeout=timeout,
+    )
+    for token in ('"captured_at_ms"', '"local"', '"local_tcp"', '"vm-agent"'):
+        assert token in status, (token, status)
     mount = f"nsenter -t {pid} -m --"
     machine.succeed(
         "test \"$(stat -c %u:%a ${tokenFile})\" = 0:600",
