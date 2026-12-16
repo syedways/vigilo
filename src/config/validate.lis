@@ -87,12 +87,24 @@ fn validate_server(
   } else {
     None
   }
+  let startup_grace = server.parse_startup_grace(present(
+    fields,
+    "startup_grace",
+    input.startup_grace,
+  ))?
+  let max_concurrent_probes = server.validate_max_concurrent_probes(present(
+    fields,
+    "max_concurrent_probes",
+    input.max_concurrent_probes,
+  ))?
   let checks = validate_checks(input.checks, fields)?
   let settings = server.Config {
     listen: input.listen,
     storage_path,
     auth,
     tls,
+    startup_grace,
+    max_concurrent_probes,
     checks,
     agents: token_sources(fields, "agents", agent.validate_name)?,
     readers: token_sources(fields, "readers", server.validate_reader)?,
@@ -122,6 +134,9 @@ fn validate_checks(
       kind: present(check_fields, "kind", check.kind),
       url: present(check_fields, "url", check.url),
       address: present(check_fields, "address", check.address),
+      name: present(check_fields, "name", check.name),
+      group: present(check_fields, "group", check.group),
+      link: present(check_fields, "link", check.link),
       interval: present(check_fields, "interval", check.interval),
       timeout: present(check_fields, "timeout", check.timeout),
       expected_status: present(

@@ -47,7 +47,17 @@ const OVERVIEW_CONTENT = "{{define \"content\"}}
 </dl>
 {{end}}"
 
-struct Overview { page: Ref<template.Template>, started_at: time.Time }
+struct Overview {
+  page: Ref<template.Template>,
+  started_at: time.Time,
+  startup_grace: time.Duration,
+}
+
+impl Overview {
+  fn snapshot(self, now: time.Time) -> ServerSnapshot {
+    server_snapshot(self.started_at, self.startup_grace, now)
+  }
+}
 
 pub struct OverviewPage {
   pub title: string,
@@ -55,13 +65,16 @@ pub struct OverviewPage {
   pub uptime: string,
 }
 
-fn new_overview(started_at: time.Time) -> Result<Overview, error> {
+fn new_overview(
+  started_at: time.Time,
+  startup_grace: time.Duration,
+) -> Result<Overview, error> {
   let page = parse_page(OVERVIEW_CONTENT)?
-  Ok(Overview { page, started_at })
+  Ok(Overview { page, started_at, startup_grace })
 }
 
 fn serve_overview(overview: Overview, response: http.ResponseWriter) {
-  let snapshot = server_snapshot(overview.started_at, time.Now())
+  let snapshot = overview.snapshot(time.Now())
   render_page(
     overview.page,
     response,

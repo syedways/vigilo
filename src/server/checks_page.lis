@@ -11,6 +11,7 @@ const CHECKS_CONTENT = "{{define \"content\"}}
       <thead>
         <tr>
           <th scope='col'>Check</th>
+          <th scope='col'>Group</th>
           <th scope='col'>Kind</th>
           <th scope='col'>Latest result</th>
         </tr>
@@ -19,8 +20,9 @@ const CHECKS_CONTENT = "{{define \"content\"}}
         {{range .Checks}}
         <tr>
           <th scope='row'>
-            <a href='/checks?check={{.Name}}'{{if eq .Name $.Selected}} aria-current='true'{{end}}>{{.Name}}</a>
+            <a href='/checks?check={{.Id}}'{{if eq .Id $.Selected}} aria-current='true'{{end}}>{{.Name}}</a>{{if .Link}} (<a href='{{.Link}}' rel='noopener noreferrer'>Link</a>){{end}}
           </th>
+          <td>{{if .Group}}{{.Group}}{{else}}&mdash;{{end}}</td>
           <td>{{.Kind}}</td>
           <td>{{.Outcome}}</td>
         </tr>
@@ -28,7 +30,7 @@ const CHECKS_CONTENT = "{{define \"content\"}}
       </tbody>
     </table>
   </div>
-  <h2>History for {{.Selected}}</h2>
+  <h2>History for {{.SelectedName}}</h2>
   {{if .Samples}}
     <div class='table-scroll'>
       <table>
@@ -70,12 +72,16 @@ pub struct ChecksPage {
   pub title: string,
   pub checks: Slice<CheckSummary>,
   pub selected: string,
+  pub selected_name: string,
   pub samples: Slice<CheckReading>,
 }
 
 pub struct CheckSummary {
+  pub id: string,
   pub name: string,
   pub kind: string,
+  pub group: string,
+  pub link: string,
   pub outcome: string,
 }
 
@@ -104,7 +110,7 @@ fn serve_checks(
     http.NotFound(response, request)
     return
   }
-  let Ok(data) = check_snapshot(history, request.Context(), name) else {
+  let Ok(data) = check_snapshot(history, request.Context(), name, time.Now()) else {
     http.Error(
       response,
       "check history unavailable",
@@ -117,11 +123,12 @@ fn serve_checks(
 
 fn checks_page(snapshot: CheckSnapshot) -> ChecksPage {
   let checks = snapshot.checks.map(|check| CheckSummary {
+    id: check.id,
     name: check.name,
     kind: kind_label(check.kind),
-    outcome: check.latest.map_or("Pending", |sample| outcome_label(
-      sample.outcome,
-    )),
+    group: check.group.unwrap_or(""),
+    link: check.link.unwrap_or(""),
+    outcome: check_outcome_label(check, snapshot.in_startup_grace),
   })
   let readings = snapshot.samples.map(|sample| CheckReading {
     checked_at: format_utc_timestamp(sample.checked_at_ms),
@@ -136,8 +143,18 @@ fn checks_page(snapshot: CheckSnapshot) -> ChecksPage {
     title: "Checks",
     checks,
     selected: snapshot.selected,
+    selected_name: snapshot.selected_name,
     samples: readings,
   }
+}
+
+fn check_outcome_label(check: CheckStatus, in_startup_grace: bool) -> string {
+  let base = match check.latest {
+    Some(sample) => outcome_label(sample.outcome),
+    None if in_startup_grace => "Startup grace",
+    None => "Pending",
+  }
+  if check.stale { f"{base} (Stale)" } else { base }
 }
 
 fn format_utc_timestamp(timestamp_ms: int64) -> string {

@@ -10,15 +10,21 @@ import "go:time"
 import "ascii"
 import "secret"
 
-pub const DEFAULT_CHECK_INTERVAL: time.Duration = time.Minute
+pub const DEFAULT_MAX_PROBES = 16
 
-pub const DEFAULT_CHECK_TIMEOUT: time.Duration = 5 * time.Second
+pub const MAX_NAME_BYTES = 128
+
+pub const MAX_GROUP_BYTES = 64
+
+pub const MAX_LINK_BYTES = 2048
 
 pub struct Config {
   pub listen: string,
   pub storage_path: string,
   pub auth: AuthConfig,
   pub tls: Option<TlsFiles>,
+  pub startup_grace: time.Duration,
+  pub max_concurrent_probes: int,
   pub readers: Map<string, secret.Source>,
   pub agents: Map<string, secret.Source>,
   pub checks: Map<string, Check>,
@@ -45,6 +51,9 @@ pub enum Probe {
 
 pub struct Check {
   pub probe: Probe,
+  pub name: string,
+  pub group: Option<string>,
+  pub link: Option<string>,
   pub interval: time.Duration,
   pub timeout: time.Duration,
 }
@@ -53,6 +62,9 @@ pub struct CheckSpec {
   pub kind: Option<string>,
   pub url: Option<string>,
   pub address: Option<string>,
+  pub name: Option<string>,
+  pub group: Option<string>,
+  pub link: Option<string>,
   pub interval: Option<string>,
   pub timeout: Option<string>,
   pub expected_status: Option<Slice<int>>,
@@ -79,39 +91,101 @@ pub fn parse_check(id: string, spec: CheckSpec) -> Result<Check, error> {
       "check names must contain only lowercase ASCII letters, digits, hyphens, or underscores",
     ))
   }
-  let interval = parse_duration_option(
-    spec.interval,
-    DEFAULT_CHECK_INTERVAL,
-    time.Second,
-    "check interval must be a duration such as 1m",
-    "check interval must be at least 1s",
-  )?
-  let timeout = parse_duration_option(
+  let interval = duration(spec.interval, "interval", time.Minute, time.Second)?
+  let timeout = duration(
     spec.timeout,
-    DEFAULT_CHECK_TIMEOUT,
+    "timeout",
+    5 * time.Second,
     time.Millisecond,
-    "check timeout must be a duration such as 5s",
-    "check timeout must be at least 1ms",
   )?
+  let name = label(spec.name, "check name", MAX_NAME_BYTES)?.unwrap_or(id)
+  let group = label(spec.group, "check group", MAX_GROUP_BYTES)?
+  let link = parse_check_link(spec.link)?
   let probe = match resolve_probe_kind(spec)? {
     ProbeKind.Http => parse_http_probe(spec)?,
     ProbeKind.Tcp => parse_tcp_probe(spec)?,
   }
-  Ok(Check { probe, interval, timeout })
+  Ok(Check { probe, name, group, link, interval, timeout })
 }
 
-fn parse_duration_option(
+pub fn parse_startup_grace(raw: Option<string>) -> Result<time.Duration, error> {
+  duration(raw, "server.startup_grace", 0, 0)
+}
+
+pub fn validate_max_concurrent_probes(limit: Option<int>) -> Result<int, error> {
+  const MAX_PROBES = 1024
+  let Some(value) = limit else {
+    return Ok(DEFAULT_MAX_PROBES)
+  }
+  if value < 1 || value > MAX_PROBES {
+    return Err(errors.New(
+      f"server.max_concurrent_probes must be between 1 and {MAX_PROBES}",
+    ))
+  }
+  Ok(value)
+}
+
+fn label(
   raw: Option<string>,
-  default_value: time.Duration,
-  min_value: time.Duration,
-  invalid_msg: string,
-  min_msg: string,
+  field: string,
+  max_bytes: int,
+) -> Result<Option<string>, error> {
+  let Some(text) = raw else {
+    return Ok(None)
+  }
+  let trimmed = strings.TrimSpace(text)
+  if trimmed.is_empty() || strings.ContainsAny(text, "\r\n\0") {
+    return Err(errors.New(
+      f"{field} must be nonempty and contain no newline or NUL",
+    ))
+  }
+  if trimmed.length() > max_bytes {
+    return Err(errors.New(f"{field} must be at most {max_bytes} bytes"))
+  }
+  Ok(Some(trimmed))
+}
+
+fn parse_check_link(raw: Option<string>) -> Result<Option<string>, error> {
+  let Some(link) = raw else {
+    return Ok(None)
+  }
+  if strings.ContainsAny(link, "\r\n\0") || link.length() > MAX_LINK_BYTES {
+    return Err(errors.New(
+      f"check link must contain no newline or NUL and be at most {MAX_LINK_BYTES} bytes",
+    ))
+  }
+  let parsed = url
+    .Parse(link)
+    .map_err(|_| errors.New("check link must be a valid HTTP or HTTPS URL"))?
+  let http_scheme = parsed.Scheme == "http" || parsed.Scheme == "https"
+  if !http_scheme || parsed.Hostname().is_empty() || parsed.User.is_some() {
+    return Err(errors.New(
+      "check link requires an HTTP or HTTPS host and must omit credentials",
+    ))
+  }
+  Ok(Some(parsed.String()))
+}
+
+fn duration(
+  raw: Option<string>,
+  field: string,
+  fallback: time.Duration,
+  minimum: time.Duration,
 ) -> Result<time.Duration, error> {
   let Some(text) = raw else {
-    return Ok(default_value)
+    return Ok(fallback)
   }
-  let parsed = time.ParseDuration(text).map_err(|_| errors.New(invalid_msg))?
-  if parsed < min_value { return Err(errors.New(min_msg)) }
+  let parsed = time
+    .ParseDuration(text)
+    .map_err(|_| errors.New(f"{field} must be a duration"))?
+  if parsed < minimum {
+    let rule = if minimum == 0 {
+      "must not be negative"
+    } else {
+      f"must be at least {minimum}"
+    }
+    return Err(errors.New(f"{field} {rule}"))
+  }
   Ok(parsed)
 }
 

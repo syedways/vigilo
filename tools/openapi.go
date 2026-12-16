@@ -102,18 +102,18 @@ func content(description string, shape, example object) object {
 
 func document() object {
 	agent := object{"name": "web", "last_contact_ms": nil, "online": false}
-	check := object{"id": "api", "kind": "http", "latest": nil}
+	check := object{"id": "api", "name": "api", "kind": "http", "group": nil, "link": nil, "stale": false, "latest": nil}
 	sample := object{"source": "server", "checked_at_ms": 1700000090000, "duration_ms": 7, "outcome": "up", "reason": nil, "status_code": 200, "tls_expires_at_ms": nil, "detail": nil}
 	operations := map[server.ReadTag]operation{
 		server.ReadServer: {"getServer", "Server", "Get server uptime",
 			"See when Vigilo started and how long it has been running. Uptime resets each time the server restarts. The dashboard shows both values in whole seconds.",
-			"Start time and uptime in milliseconds.", server.ServerInfo{}, object{"started_at_ms": 1700000000122, "uptime_ms": 90001}},
+			"Start time and uptime in milliseconds.", server.ServerInfo{}, object{"started_at_ms": 1700000000122, "uptime_ms": 90001, "startup_grace_ms": 0, "in_startup_grace": false}},
 		server.ReadChecks: {"listChecks", "Checks", "List checks",
 			"See the latest result for each check. Vigilo lists checks by ID in ascending ASCII order. If no checks are configured, the list is empty.\n\nA check is pending when Vigilo has no results on file for it. In that case, `latest` is `null`.",
 			"Configured checks and their latest results.", server.CheckList{}, object{"checks": []object{check}}},
 		server.ReadCheck: {"getCheck", "Checks", "Get a check",
 			"See how Vigilo probes a check and how it turned out last time. Vigilo keeps the target URL or address private.\n\nIf no results remain for this check, `latest` is `null`. If the ID doesn’t match a configured check, Vigilo returns `404`.",
-			"Check settings and latest result.", server.CheckDetail{}, object{"id": "api", "kind": "http", "interval_ms": 30000, "timeout_ms": 5000, "expected_status": nil, "follow_redirects": false, "latest": nil}},
+			"Check settings and latest result.", server.CheckDetail{}, object{"id": "api", "name": "api", "kind": "http", "group": nil, "link": nil, "interval_ms": 30000, "timeout_ms": 5000, "expected_status": nil, "follow_redirects": false, "stale": false, "latest": nil}},
 		server.ReadHistory: {"getCheckHistory", "Checks", "Get check history",
 			fmt.Sprintf("Browse up to %d results per page. Vigilo shows the results it saved most recently first, even when two checks started at the same time.\n\nTo load older results, copy `next_cursor` into the `cursor` parameter for the same check. Stop when `next_cursor` is `null`. Refresh the first page to see new results. Older results may expire between requests.\n\nIf no results remain, `samples` is empty and `next_cursor` is `null`. An unknown check ID returns `404`.", storage.HistoryLimit),
 			"The check results for this page and a cursor to the next page.", server.HistoryPage{}, object{"samples": []object{sample}, "next_cursor": nil}},
@@ -190,7 +190,13 @@ func document() object {
 	for _, name := range []string{"CheckDetail", "CheckInfo"} {
 		constrain(name, "id", identity)
 		constrain(name, "id", object{"description": "Configured check ID."})
+		constrain(name, "name", object{"description": "Display label for the check. Defaults to the check ID.", "minLength": 1, "maxLength": server.MaxNameBytes})
 		constrain(name, "kind", object{"description": "Probe kind (`http` or `tcp`).", "enum": []string{"http", "tcp"}})
+		constrain(name, "group", object{"description": "Optional group label for organizing checks, or `null` when unset."})
+		constrainValue(name, "group", object{"minLength": 1, "maxLength": server.MaxGroupBytes})
+		constrain(name, "link", object{"description": "Optional HTTP or HTTPS reference link for the target, or `null` when unset."})
+		constrainValue(name, "link", object{"minLength": 1, "maxLength": server.MaxLinkBytes})
+		constrain(name, "stale", object{"description": "Whether the check is overdue for a scheduled sample relative to its interval, timeout, and startup grace window."})
 		constrain(name, "latest", object{"description": "The most recent result still available for this check. If the check is pending, this value is `null`."})
 	}
 	constrain("AgentInfo", "last_contact_ms", object{"description": "When the agent last reported, in Unix milliseconds. This is `null` until the first report."})
@@ -198,6 +204,8 @@ func document() object {
 	constrain("CheckList", "checks", object{"description": "All configured checks in ascending ID order, including pending checks."})
 	constrain("AgentList", "agents", object{"description": "All registered agents in ascending name order, including those never seen."})
 	constrain("ServerInfo", "started_at_ms", object{"description": "Server process start time in Unix milliseconds."})
+	constrain("ServerInfo", "startup_grace_ms", object{"description": "Configured startup grace period before active probes begin, in milliseconds.", "minimum": 0})
+	constrain("ServerInfo", "in_startup_grace", object{"description": "Whether the server is currently inside its configured startup grace period."})
 	constrain("HistoryPage", "samples", object{"description": "Vigilo lists the last result it saved first, even when timestamps match."})
 	constrain("Sample", "source", object{"description": "Identity of the source that recorded this observation.", "minLength": 1})
 	constrain("Sample", "checked_at_ms", object{"description": "Unix timestamp in milliseconds when the check began."})

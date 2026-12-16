@@ -88,6 +88,8 @@ it("reads monitoring data through the published contract across inserts and rest
     }
 
     const server = await read("/server");
+    expect(server.startup_grace_ms).toBe(0);
+    expect(server.in_startup_grace).toBe(false);
     start = server.started_at_ms;
     const overview = (await request(address, "/", admin)).body;
     expect(overview).toContain(new Date(start).toISOString().split(".")[0] + "Z");
@@ -119,15 +121,23 @@ it("reads monitoring data through the published contract across inserts and rest
     db.run("DELETE FROM check_results");
     expect(await read(history)).toEqual({ samples: [], next_cursor: null });
     expect((await read("/checks")).checks).toEqual([
-      { id: "api", kind: "http", latest: null },
-      { id: "web", kind: "tcp", latest: null },
+      { id: "api", name: "api", kind: "http", group: null, link: null, stale: false, latest: null },
+      { id: "web", name: "web", kind: "tcp", group: null, link: null, stale: false, latest: null },
     ]);
     expect((await request(address, "/checks", admin)).body).toContain("Pending");
     const now = Date.now();
     const insert = db.prepare("INSERT INTO check_results(check_name,source,checked_at_ms,duration_ms,outcome,status_code) VALUES ('api','server',?,?, 'up',200)");
+    insert.run(now - 3 * 3600_000, 5);
+    expect((await read("/checks/api")).stale).toBe(true);
+    expect((await request(address, "/checks", admin)).body).toContain("Up (Stale)");
+    db.run("DELETE FROM check_results");
     for (let i = 1; i <= 51; i++) insert.run(now, i);
     const detail = await read("/checks/api");
+    expect(detail.name).toBe("api");
     expect(detail.kind).toBe("http");
+    expect(detail.group).toBeNull();
+    expect(detail.link).toBeNull();
+    expect(detail.stale).toBe(false);
     expect(detail.interval_ms).toBe(3600000);
     expect(detail.timeout_ms).toBe(5000);
     expect(detail.expected_status).toBeNull();
@@ -135,6 +145,7 @@ it("reads monitoring data through the published contract across inserts and rest
     expect(detail.latest.duration_ms).toBe(51);
     const tcpDetail = await read("/checks/web");
     expect(tcpDetail.kind).toBe("tcp");
+    expect(tcpDetail.stale).toBe(false);
     expect(tcpDetail.expected_status).toBeNull();
     expect(tcpDetail.follow_redirects).toBeNull();
     expect((await read("/checks")).checks[0].latest).toEqual(detail.latest);
