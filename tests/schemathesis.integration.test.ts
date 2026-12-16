@@ -16,7 +16,10 @@ it("checks monitoring reads against OpenAPI with Schemathesis", async () => {
     admin: { username: "admin", password_file: join(dir, "admin") },
     readers: { client: { token_file: join(dir, "reader") } },
     agents: { web: { token_file: join(dir, "agent") } },
-    checks: { api: { url: "http://127.0.0.1:0/", interval: "1h" } },
+    checks: {
+      api: { url: "http://127.0.0.1:0/", interval: "1h" },
+      tcp: { address: "127.0.0.1:1", interval: "1h" },
+    },
   });
   await checkServer(config, "SIGTERM", async (address) => {
     const spec = join(import.meta.dir, "../site/public/openapi.json");

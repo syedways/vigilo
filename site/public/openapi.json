@@ -241,8 +241,43 @@
       },
       "CheckDetail": {
         "additionalProperties": false,
-        "description": "A configured check's probe interval and latest retained result.",
+        "description": "A configured check's probe settings and latest retained result.",
         "properties": {
+          "expected_status": {
+            "anyOf": [
+              {
+                "items": {
+                  "maximum": 599,
+                  "minimum": 100,
+                  "type": "integer"
+                },
+                "minItems": 1,
+                "type": "array",
+                "uniqueItems": true
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Sorted list of accepted HTTP status codes, or `null` when accepting any 2xx status or for TCP checks.",
+            "examples": [
+              null
+            ]
+          },
+          "follow_redirects": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Whether HTTP redirects are followed, or `null` for TCP checks.",
+            "examples": [
+              false
+            ]
+          },
           "id": {
             "description": "Configured check ID.",
             "examples": [
@@ -260,6 +295,17 @@
             "minimum": 1000,
             "type": "integer"
           },
+          "kind": {
+            "description": "Probe kind (`http` or `tcp`).",
+            "enum": [
+              "http",
+              "tcp"
+            ],
+            "examples": [
+              "http"
+            ],
+            "type": "string"
+          },
           "latest": {
             "anyOf": [
               {
@@ -273,11 +319,24 @@
             "examples": [
               null
             ]
+          },
+          "timeout_ms": {
+            "description": "Maximum duration allowed for each probe attempt, in milliseconds.",
+            "examples": [
+              5000
+            ],
+            "format": "int64",
+            "minimum": 1,
+            "type": "integer"
           }
         },
         "required": [
           "id",
+          "kind",
           "interval_ms",
+          "timeout_ms",
+          "expected_status",
+          "follow_redirects",
           "latest"
         ],
         "type": "object"
@@ -289,6 +348,14 @@
           "id": {
             "description": "Configured check ID.",
             "pattern": "^[a-z0-9_-]+$",
+            "type": "string"
+          },
+          "kind": {
+            "description": "Probe kind (`http` or `tcp`).",
+            "enum": [
+              "http",
+              "tcp"
+            ],
             "type": "string"
           },
           "latest": {
@@ -305,6 +372,7 @@
         },
         "required": [
           "id",
+          "kind",
           "latest"
         ],
         "type": "object"
@@ -319,6 +387,7 @@
               [
                 {
                   "id": "api",
+                  "kind": "http",
                   "latest": null
                 }
               ]
@@ -388,9 +457,13 @@
               [
                 {
                   "checked_at_ms": 1700000090000,
+                  "detail": null,
                   "duration_ms": 7,
                   "outcome": "up",
-                  "status_code": 200
+                  "reason": null,
+                  "source": "server",
+                  "status_code": 200,
+                  "tls_expires_at_ms": null
                 }
               ]
             ],
@@ -408,12 +481,25 @@
       },
       "Sample": {
         "additionalProperties": false,
-        "description": "The outcome of one HTTP request, how long it took, and the status code if the target responded.",
+        "description": "The outcome of one probe observation, including timing, failure classification, HTTP status, verified TLS expiry, and bounded diagnostics.",
         "properties": {
           "checked_at_ms": {
             "description": "Unix timestamp in milliseconds when the check began.",
             "format": "int64",
             "type": "integer"
+          },
+          "detail": {
+            "anyOf": [
+              {
+                "maxLength": 256,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Bounded, sanitized diagnostic message when `outcome` is `down`, or `null` when omitted or `up`."
           },
           "duration_ms": {
             "description": "Check duration in milliseconds.",
@@ -422,26 +508,72 @@
             "type": "integer"
           },
           "outcome": {
-            "description": "The outcome tells you how the request ended.\n\n- `up` means the target returned an HTTP status in the 200–299 range.\n- `down` means the target returned a different HTTP status.\n- `timeout` means the request ran out of time.\n- `error` means the request failed for another reason.",
+            "description": "Whether the observation succeeded (`up`) or failed (`down`).",
             "enum": [
               "up",
-              "down",
-              "timeout",
-              "error"
+              "down"
             ],
             "type": "string"
           },
+          "reason": {
+            "anyOf": [
+              {
+                "enum": [
+                  "dns",
+                  "connect",
+                  "tls",
+                  "timeout",
+                  "unexpected_response",
+                  "error"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Structured failure category when `outcome` is `down`, or `null` when `up`."
+          },
+          "source": {
+            "description": "Identity of the source that recorded this observation.",
+            "minLength": 1,
+            "type": "string"
+          },
           "status_code": {
-            "description": "The HTTP status code the target returned. Vigilo omits this field if it received no response.",
-            "maximum": 999,
-            "minimum": 100,
-            "type": "integer"
+            "anyOf": [
+              {
+                "maximum": 999,
+                "minimum": 100,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The HTTP status code the target returned, or `null` when unavailable."
+          },
+          "tls_expires_at_ms": {
+            "anyOf": [
+              {
+                "format": "int64",
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Earliest verified TLS certificate expiration in Unix milliseconds, or `null` when unverified or not HTTPS."
           }
         },
         "required": [
+          "source",
           "checked_at_ms",
           "duration_ms",
-          "outcome"
+          "outcome",
+          "reason",
+          "status_code",
+          "tls_expires_at_ms",
+          "detail"
         ],
         "type": "object"
       },
@@ -612,6 +744,7 @@
                   "checks": [
                     {
                       "id": "api",
+                      "kind": "http",
                       "latest": null
                     }
                   ]
@@ -647,7 +780,7 @@
     },
     "/api/v1/checks/{id}": {
       "get": {
-        "description": "See how often Vigilo runs a check and how it turned out last time. Vigilo keeps the target URL private.\n\nIf no results remain for this check, `latest` is `null`. If the ID doesn’t match a configured check, Vigilo returns `404`.",
+        "description": "See how Vigilo probes a check and how it turned out last time. Vigilo keeps the target URL or address private.\n\nIf no results remain for this check, `latest` is `null`. If the ID doesn’t match a configured check, Vigilo returns `404`.",
         "operationId": "getCheck",
         "parameters": [
           {
@@ -667,9 +800,13 @@
             "content": {
               "application/json": {
                 "example": {
+                  "expected_status": null,
+                  "follow_redirects": false,
                   "id": "api",
                   "interval_ms": 30000,
-                  "latest": null
+                  "kind": "http",
+                  "latest": null,
+                  "timeout_ms": 5000
                 },
                 "schema": {
                   "$ref": "#/components/schemas/CheckDetail"
@@ -750,9 +887,13 @@
                   "samples": [
                     {
                       "checked_at_ms": 1700000090000,
+                      "detail": null,
                       "duration_ms": 7,
                       "outcome": "up",
-                      "status_code": 200
+                      "reason": null,
+                      "source": "server",
+                      "status_code": 200,
+                      "tls_expires_at_ms": null
                     }
                   ]
                 },

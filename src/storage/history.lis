@@ -4,15 +4,22 @@ import "go:time"
 
 pub const HISTORY_LIMIT = 100
 
+pub const SERVER_SOURCE = "server"
+
+pub const MAX_DETAIL_BYTES = 256
+
 const RETENTION_DAYS = 7
 
 #[json]
 pub struct Sample {
+  pub source: string,
   pub checked_at_ms: int64,
   pub duration_ms: int64,
   pub outcome: string,
-  #[json(omitempty)]
-  pub status_code: int,
+  pub reason: Option<string>,
+  pub status_code: Option<int>,
+  pub tls_expires_at_ms: Option<int64>,
+  pub detail: Option<string>,
 }
 
 pub fn record(
@@ -25,13 +32,19 @@ pub fn record(
   defer tx.Rollback()
   let _ = tx.ExecContext(
     ctx,
-    "INSERT INTO check_results (check_name, checked_at_ms, duration_ms, outcome, status_code)
-     VALUES (?, ?, ?, ?, ?)",
+    "INSERT INTO check_results (
+       check_name, source, checked_at_ms, duration_ms,
+       outcome, reason, status_code, tls_expires_at_ms, detail
+     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
     name,
+    sample.source,
     sample.checked_at_ms,
     sample.duration_ms,
     sample.outcome,
-    sample.status_code,
+    to_sql_null(sample.reason),
+    to_sql_null(sample.status_code),
+    to_sql_null(sample.tls_expires_at_ms),
+    to_sql_null(sample.detail),
   )?
   let _ = tx.ExecContext(
     ctx,
@@ -39,6 +52,17 @@ pub fn record(
     retention_cutoff(),
   )?
   tx.Commit()
+}
+
+fn to_sql_null<T: Zeroable>(value: Option<T>) -> sql.Null<T> {
+  value.map_or_else(|| sql.Null { V: zero<T>(), Valid: false }, |v| sql.Null {
+    V: v,
+    Valid: true,
+  })
+}
+
+fn from_sql_null<T>(value: sql.Null<T>) -> Option<T> {
+  if value.Valid { Some(value.V) } else { None }
 }
 
 pub struct HistoryQuery {
@@ -63,7 +87,8 @@ pub fn history_page(
 ) -> Result<Page, error> {
   let HistoryQuery { name, limit, before } = request
   let boundary = before.map_or("", |_| " AND id < ?")
-  let base = "SELECT id, checked_at_ms, duration_ms, outcome, status_code FROM check_results
+  let base = "SELECT id, source, checked_at_ms, duration_ms, outcome, reason, status_code, tls_expires_at_ms, detail
+     FROM check_results
      WHERE check_name = ? AND checked_at_ms >= ?"
   let query = f"{base}{boundary} ORDER BY id DESC LIMIT ?"
   let cutoff = retention_cutoff()
@@ -82,13 +107,25 @@ pub fn history_page(
       break
     }
     let mut sample = Sample { .. }
+    let mut reason: sql.Null<string> = sql.Null { .. }
+    let mut status_code: sql.Null<int> = sql.Null { .. }
+    let mut tls_expires_at_ms: sql.Null<int64> = sql.Null { .. }
+    let mut detail: sql.Null<string> = sql.Null { .. }
     rows.Scan(
       &last_id,
+      &sample.source,
       &sample.checked_at_ms,
       &sample.duration_ms,
       &sample.outcome,
-      &sample.status_code,
+      &reason,
+      &status_code,
+      &tls_expires_at_ms,
+      &detail,
     )?
+    sample.reason = from_sql_null(reason)
+    sample.status_code = from_sql_null(status_code)
+    sample.tls_expires_at_ms = from_sql_null(tls_expires_at_ms)
+    sample.detail = from_sql_null(detail)
     samples = samples.append(sample)
   }
   if let Some(err) = rows.Err() { return Err(err) }

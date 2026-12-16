@@ -15,9 +15,12 @@ fn overview_keeps_elapsed_milliseconds() {
 
 #[test]
 fn check_snapshot_reuses_selected_history_and_keeps_pending_checks() -> Result<(), error> {
-  let mut checks = Map.new<string, HttpCheck>()
-  checks["web"] = HttpCheck { .. }
-  checks["api"] = HttpCheck { .. }
+  let mut checks = Map.new<string, Check>()
+  checks["web"] = Check { probe: Probe.Tcp { address: "127.0.0.1:22" }, .. }
+  checks["api"] = Check {
+    probe: Probe.Http { url: "https://example.test", .. },
+    ..,
+  }
   let history = History {
     checks,
     page: |_, query| {
@@ -33,15 +36,21 @@ fn check_snapshot_reuses_selected_history_and_keeps_pending_checks() -> Result<(
         storage.Page {
           samples: [
             storage.Sample {
+              source: storage.SERVER_SOURCE,
               checked_at_ms: 1700000090000,
-              outcome: "up",
-              status_code: 200,
               duration_ms: 7,
+              outcome: "up",
+              status_code: Some(200),
+              tls_expires_at_ms: Some(1800000000000),
+              ..,
             },
             storage.Sample {
+              source: storage.SERVER_SOURCE,
               checked_at_ms: 1700000090000,
-              outcome: "timeout",
               duration_ms: 5000,
+              outcome: "down",
+              reason: Some("timeout"),
+              detail: Some("probe timed out"),
               ..,
             },
           ],
@@ -59,8 +68,18 @@ fn check_snapshot_reuses_selected_history_and_keeps_pending_checks() -> Result<(
     return Ok(())
   }
   assert first.name == "api"
+  assert first.kind == ProbeKind.Http
   assert first.latest.map_or(false, |sample| sample.outcome == "up")
   assert second.name == "web"
+  assert second.kind == ProbeKind.Tcp
   assert second.latest.is_none()
+
+  let rendered = checks_page(snapshot)
+  assert rendered.checks[0].kind == "HTTP"
+  assert rendered.checks[1].kind == "TCP"
+  assert rendered.samples[0].status_code == "200"
+  assert rendered.samples[0].tls_expires_at == "2027-01-15T08:00:00Z"
+  assert rendered.samples[1].reason == "Timed out"
+  assert rendered.samples[1].detail == "probe timed out"
   Ok(())
 }

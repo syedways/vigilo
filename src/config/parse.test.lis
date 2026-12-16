@@ -1,6 +1,7 @@
 import "go:os"
 import "go:path/filepath"
 import "go:strings"
+import "go:time"
 
 import secrets "secret"
 import "server"
@@ -276,6 +277,95 @@ fn http_checks_accept_named_tables_and_reject_invalid_settings() {
   assert parse(
     "[server]\nauth = 'none'\n[server.checks.'bad/name']\nurl = 'http://example.test/'\n".bytes(),
   ).is_err()
+}
+
+#[test]
+fn checks_support_http_options_and_tcp_addresses() {
+  let assert Ok(Config.Server(settings)) = parse(
+    "[server]
+    auth = 'none'
+    [server.checks.api]
+    url = 'https://example.test/ready'
+    [server.checks.auth_route]
+    kind = 'http'
+    url = 'https://example.test/api/alexa/smart_home'
+    interval = '30s'
+    timeout = '750ms'
+    expected_status = [405, 401]
+    follow_redirects = true
+    [server.checks.ssh_v4]
+    address = '127.0.0.1:22'
+    interval = '30s'
+    timeout = '2s'
+    [server.checks.ssh_v6]
+    kind = 'tcp'
+    address = '[::1]:22'".bytes(),
+  )
+  let assert Some(api) = settings.checks.get("api")
+  assert api.interval == server.DEFAULT_CHECK_INTERVAL
+  assert api.timeout == server.DEFAULT_CHECK_TIMEOUT
+  let assert server.Probe.Http {
+    expected_status: None,
+    follow_redirects: false,
+    ..,
+  } = api.probe
+
+  let assert Some(auth_route) = settings.checks.get("auth_route")
+  assert auth_route.interval == 30 * time.Second
+  assert auth_route.timeout == 750 * time.Millisecond
+  let assert server.Probe.Http {
+    expected_status: Some(codes),
+    follow_redirects: true,
+    ..,
+  } = auth_route.probe
+  assert codes.equals([401, 405])
+
+  let assert Some(ssh_v4) = settings.checks.get("ssh_v4")
+  assert ssh_v4.interval == 30 * time.Second
+  assert ssh_v4.timeout == 2 * time.Second
+  let assert server.Probe.Tcp { address: "127.0.0.1:22" } = ssh_v4.probe
+
+  let assert Some(ssh_v6) = settings.checks.get("ssh_v6")
+  assert ssh_v6.interval == server.DEFAULT_CHECK_INTERVAL
+  assert ssh_v6.timeout == server.DEFAULT_CHECK_TIMEOUT
+  let assert server.Probe.Tcp { address: "[::1]:22" } = ssh_v6.probe
+}
+
+#[test]
+fn checks_reject_invalid_kinds_targets_timeouts_and_statuses() {
+  for check_body in [
+    "url = 'https://example.test/'\naddress = '127.0.0.1:443'\n",
+    "interval = '30s'\n",
+    "kind = 'http'\naddress = '127.0.0.1:80'\n",
+    "kind = 'http'\nurl = 'https://example.test/'\naddress = '127.0.0.1:443'\n",
+    "kind = 'tcp'\nurl = 'https://example.test/'\n",
+    "kind = 'tcp'\naddress = '127.0.0.1:22'\nurl = 'https://example.test/'\n",
+    "kind = 'icmp'\naddress = '127.0.0.1:22'\n",
+    "kind = ''\nurl = 'https://example.test/'\n",
+    "address = '127.0.0.1:22'\nexpected_status = [200]\n",
+    "address = '127.0.0.1:22'\nfollow_redirects = false\n",
+    "address = '127.0.0.1:22'\nfollow_redirects = true\n",
+    "url = 'https://example.test/'\nexpected_status = []\n",
+    "url = 'https://example.test/'\nexpected_status = [99]\n",
+    "url = 'https://example.test/'\nexpected_status = [600]\n",
+    "url = 'https://example.test/'\nexpected_status = [200, 200]\n",
+    "url = 'https://example.test/'\ntimeout = ''\n",
+    "url = 'https://example.test/'\ntimeout = '0s'\n",
+    "url = 'https://example.test/'\ntimeout = '-1s'\n",
+    "url = 'https://example.test/'\ntimeout = '500us'\n",
+    "url = 'https://example.test/'\ntimeout = 'soon'\n",
+    "url = 'https://example.test/'\ninterval = ''\n",
+    "address = '127.0.0.1:0'\n",
+    "address = ':22'\n",
+    "address = '[]:22'\n",
+    "address = '::1:22'\n",
+    "address = '[gg::1]:22'\n",
+    "address = '127.0.0.1:65536'\n",
+    "address = '127.0.0.1'\n",
+  ] {
+    let config = f"[server]\nauth = 'none'\n[server.checks.target]\n{check_body}"
+    assert parse(config.bytes()).is_err()
+  }
 }
 
 #[test]

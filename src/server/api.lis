@@ -13,12 +13,16 @@ import "storage"
 struct ServerInfo { started_at_ms: int64, uptime_ms: int64 }
 
 #[json]
-struct CheckInfo { id: string, latest: Option<storage.Sample> }
+struct CheckInfo { id: string, kind: string, latest: Option<storage.Sample> }
 
 #[json]
 struct CheckDetail {
   id: string,
+  kind: string,
   interval_ms: int64,
+  timeout_ms: int64,
+  expected_status: Option<Slice<int>>,
+  follow_redirects: Option<bool>,
   latest: Option<storage.Sample>,
 }
 
@@ -182,10 +186,15 @@ fn monitoring_read(
       let mut checks = Slice.make<CheckInfo>(0)
       if let Some(history) = handler.history {
         for id in check_ids(history) {
+          let Some(check) = history.checks.get(id) else {
+            return Err(ApiError.Missing)
+          }
           let latest = latest_sample(history, ctx, id).map_err(
             |_| ApiError.Unavailable,
           )?
-          checks = checks.append(CheckInfo { id, latest })
+          checks = checks.append(
+            CheckInfo { id, kind: probe_kind_code(check_kind(check)), latest },
+          )
         }
       }
       Ok(CheckList { checks })
@@ -197,7 +206,24 @@ fn monitoring_read(
       let latest = latest_sample(history, ctx, id).map_err(
         |_| ApiError.Unavailable,
       )?
-      Ok(CheckDetail { id, interval_ms: check.interval.Milliseconds(), latest })
+      let (expected_status, follow_redirects) = match check.probe {
+        Probe.Http { expected_status, follow_redirects, .. } => (
+          expected_status,
+          Some(follow_redirects),
+        ),
+        Probe.Tcp { .. } => (None, None),
+      }
+      Ok(
+        CheckDetail {
+          id,
+          kind: probe_kind_code(check_kind(check)),
+          interval_ms: check.interval.Milliseconds(),
+          timeout_ms: check.timeout.Milliseconds(),
+          expected_status,
+          follow_redirects,
+          latest,
+        },
+      )
     },
     Read.Agents => {
       let mut agents = Slice.make<AgentInfo>(0)

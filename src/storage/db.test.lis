@@ -33,7 +33,7 @@ fn disk_database_configures_every_connection() -> Result<(), error> {
       ("foreign_keys", 1),
       ("busy_timeout", 5000),
       ("wal_autocheckpoint", 1000),
-      ("user_version", 2),
+      ("user_version", 3),
     ] {
       let mut actual = 0
       db.QueryRow(f"PRAGMA {pragma}").Scan(&actual)?
@@ -41,6 +41,26 @@ fn disk_database_configures_every_connection() -> Result<(), error> {
     }
     db.SetMaxIdleConns(0)
   }
+  Ok(())
+}
+
+fn create_v1_schema(tx: mut Ref<sql.Tx>) -> Result<(), error> {
+  let _ = tx.Exec(
+    "CREATE TABLE check_results (
+      id INTEGER PRIMARY KEY,
+      check_name TEXT NOT NULL,
+      checked_at_ms INTEGER NOT NULL,
+      duration_ms INTEGER NOT NULL CHECK(duration_ms >= 0),
+      outcome TEXT NOT NULL CHECK(outcome IN ('up', 'down', 'timeout', 'error')),
+      status_code INTEGER NOT NULL
+    )",
+  )?
+  let _ = tx.Exec(
+    "CREATE INDEX check_results_history ON check_results(check_name, id DESC)",
+  )?
+  let _ = tx.Exec(
+    "CREATE INDEX check_results_retention ON check_results(checked_at_ms)",
+  )?
   Ok(())
 }
 
@@ -55,30 +75,46 @@ fn migrations_are_idempotent_and_preserve_data() -> Result<(), error> {
   let mut db = sql.Open("sqlite", path)?
   defer db.Close()
   let mut tx = db.Begin()?
-  create_history_schema(tx)?
+  create_v1_schema(tx)?
   let _ = tx.Exec("PRAGMA user_version = 1")?
   tx.Commit()?
   let now = time.Now().UnixMilli()
   let ctx = context.Background()
-  record(
-    db,
-    ctx,
-    "site",
-    Sample {
-      checked_at_ms: now,
-      duration_ms: 12,
-      outcome: "up",
-      status_code: 200,
-    },
-  )?
+  for (duration, outcome, status) in [
+    (12, "up", 200),
+    (15, "down", 503),
+    (5000, "timeout", 0),
+    (2, "error", 0),
+  ] {
+    let _ = db.ExecContext(
+      ctx,
+      "INSERT INTO check_results (check_name, checked_at_ms, duration_ms, outcome, status_code) VALUES (?, ?, ?, ?, ?)",
+      "site",
+      now,
+      duration,
+      outcome,
+      status,
+    )?
+  }
+  migrate(db)?
   migrate(db)?
   db.Close()?
   let mut reopened = open(path)?
   defer reopened.Close()
   let history = history_page(reopened, ctx, recent("site"))?.samples
-  let assert [sample] = history
-  assert sample.checked_at_ms == now
-  assert sample.status_code == 200
+  assert history.length() == 4
+  assert history[0].outcome == "down"
+  assert history[0].reason == Some("error")
+  assert history[0].status_code.is_none()
+  assert history[1].reason == Some("timeout")
+  assert history[1].status_code.is_none()
+  assert history[2].reason == Some("unexpected_response")
+  assert history[2].status_code == Some(503)
+  assert history[3].outcome == "up"
+  assert history[3].reason.is_none()
+  assert history[3].status_code == Some(200)
+  assert history[3].source == SERVER_SOURCE
+
   let first = time.Unix(10, 0)
   let later = first.Add(time.Nanosecond)
   record_contact(reopened, ctx, "web", || later)?
@@ -98,6 +134,69 @@ fn migrations_are_idempotent_and_preserve_data() -> Result<(), error> {
 }
 
 #[test]
+fn records_nullable_sample_fields_and_enforces_constraints() -> Result<(), error> {
+  let dir = os.MkdirTemp("", "vigilo-sample-fields-")?
+  defer {
+    let _ = os.RemoveAll(dir)
+  }
+  let mut db = open(filepath.Join(dir, "state.db"))?
+  defer db.Close()
+  let ctx = context.Background()
+  let now = time.Now().UnixMilli()
+  record(
+    db,
+    ctx,
+    "tls-site",
+    Sample {
+      source: SERVER_SOURCE,
+      checked_at_ms: now,
+      duration_ms: 42,
+      outcome: "up",
+      tls_expires_at_ms: Some(now + 86400000),
+      status_code: Some(200),
+      ..,
+    },
+  )?
+  record(
+    db,
+    ctx,
+    "tls-site",
+    Sample {
+      source: SERVER_SOURCE,
+      checked_at_ms: now + 1,
+      duration_ms: 9,
+      outcome: "down",
+      reason: Some("tls"),
+      detail: Some("TLS certificate invalid or expired"),
+      ..,
+    },
+  )?
+  let samples = history_page(db, ctx, recent("tls-site"))?.samples
+  assert samples.length() == 2
+  assert samples[0].reason == Some("tls")
+  assert samples[0].detail == Some("TLS certificate invalid or expired")
+  assert samples[0].status_code.is_none()
+  assert samples[1].tls_expires_at_ms == Some(now + 86400000)
+  assert samples[1].status_code == Some(200)
+
+  let invalid = record(
+    db,
+    ctx,
+    "tls-site",
+    Sample {
+      source: SERVER_SOURCE,
+      checked_at_ms: now,
+      duration_ms: 1,
+      outcome: "up",
+      reason: Some("error"),
+      ..,
+    },
+  )
+  assert invalid.is_err()
+  Ok(())
+}
+
+#[test]
 fn recent_history_is_bounded_and_expired_results_are_pruned() -> Result<(), error> {
   let dir = os.MkdirTemp("", "vigilo-history-")?
   defer {
@@ -112,10 +211,13 @@ fn recent_history_is_bounded_and_expired_results_are_pruned() -> Result<(), erro
     ctx,
     "site",
     Sample {
+      source: SERVER_SOURCE,
       checked_at_ms: now.Add(-8 * 24 * time.Hour).UnixMilli(),
       duration_ms: 2,
       outcome: "down",
-      status_code: 503,
+      reason: Some("unexpected_response"),
+      status_code: Some(503),
+      ..,
     },
   )?
   for index in 0..(HISTORY_LIMIT + 1) {
@@ -124,10 +226,12 @@ fn recent_history_is_bounded_and_expired_results_are_pruned() -> Result<(), erro
       ctx,
       "site",
       Sample {
+        source: SERVER_SOURCE,
         checked_at_ms: now.UnixMilli(),
         duration_ms: index as int64,
         outcome: "up",
-        status_code: 200,
+        status_code: Some(200),
+        ..,
       },
     )?
   }
