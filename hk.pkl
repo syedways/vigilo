@@ -37,7 +37,7 @@ local linters = new Mapping<String, Step> {
     exclude = List("**/*.lis")
   }
   ["taplo-format"] = (Builtins.taplo_format) {
-    exclude = List("mise.toml")
+    exclude = List(".mise/config.toml")
   }
   ["mise"] = Builtins.mise
   ["taplo"] = (Builtins.taplo) {
@@ -62,7 +62,7 @@ local linters = new Mapping<String, Step> {
     exclusive = true
   }
   ["lisette-check"] {
-    glob = List("src/**/*.lis", "lisette.toml", "mise.toml")
+    glob = List("src/**/*.lis", "lisette.toml", ".mise/config.toml")
     check = new CommandSpec {
       command = "mise run check -- --deny warnings"
       effect = "write"

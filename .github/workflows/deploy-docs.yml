@@ -5,8 +5,8 @@ on:
     branches: [main]
     paths:
       - site/**
-      - mise.toml
-      - mise.lock
+      - .mise/config.toml
+      - .mise/mise.lock
       - .github/workflows/deploy-docs.yml
   workflow_dispatch:
 
@@ -43,7 +43,7 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/mise/downloads-cas
-          key: mise-downloads-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('mise.lock') }}
+          key: mise-downloads-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.mise/mise.lock') }}
 
       - name: Set up mise
         uses: jdx/mise-action@ea69a564b0fc6275e517b0f8e00bb1c5cb3cbedd # v5.6.1
@@ -89,7 +89,7 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/mise/downloads-cas
-          key: mise-downloads-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('mise.lock') }}
+          key: mise-downloads-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.mise/mise.lock') }}
 
       - name: Set up mise
         uses: jdx/mise-action@ea69a564b0fc6275e517b0f8e00bb1c5cb3cbedd # v5.6.1

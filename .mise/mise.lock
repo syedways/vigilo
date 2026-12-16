@@ -158,7 +158,7 @@ url_api = "https://api.github.com/repos/apple/pkl/releases/assets/764390166"
 version = "4.35.2"
 backend = "pypi:schemathesis"
 specifiers = ["4.35.2"]
-uv = { path = ".mise/locks/pypi-schemathesis/4.35.2", digest = "sha256:36cb964f8208d63874f8538d96a0f56cb018fc8e33a8b608d7e9bb0401067dec" }
+uv = { path = "locks/pypi-schemathesis/4.35.2", digest = "sha256:36cb964f8208d63874f8538d96a0f56cb018fc8e33a8b608d7e9bb0401067dec" }
 
 [[tools.taplo]]
 version = "0.10.0"
