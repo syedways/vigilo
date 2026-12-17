@@ -7,6 +7,7 @@ import { gzipSync } from "node:zlib";
 import { initDashboard } from "../web/dashboard";
 import {
   type AgentInfo,
+  type CheckDetail,
   type CheckInfo,
   type HistoryPage,
   MAX_BACKOFF_MS,
@@ -14,20 +15,32 @@ import {
   STALE_AFTER_MS,
   type ServerInfo,
   type StatusSnapshot,
+  UNGROUPED_KEY,
+  buildAvailabilitySlots,
+  buildLatencySeries,
   checkDisplayName,
   checkOutcomeLabel,
   checkOutcomeTone,
-  deriveConnectionState,
+  configuredGroups,
   currentUptimeMs,
+  deriveConnectionState,
   filterAgents,
   filterAndGroupChecks,
+  formatDurationMs,
+  formatExpectedStatus,
+  formatTlsExpiry,
   formatUptime,
   freezeUptimeClock,
+  groupChecksByConfiguredGroup,
   kindLabel,
+  mergeHistorySamples,
   nextBackoffMs,
+  niceScaleMax,
   reasonLabel,
+  safeHttpUrl,
   selectStatusMessage,
   summarizeCounts,
+  summarizeSamples,
   syncUptimeClock,
 } from "../web/model";
 import { checkServer, fixturePrefix, request, testTimeoutMs, writeConfig } from "./fixtures";
@@ -41,7 +54,10 @@ function jsonResponse(body: unknown, status = 200): Response {
 
 function createDomHarness(initialPage: "overview" | "checks" | "agents", href = "http://127.0.0.1:8080/") {
   let activeElement: FakeElement | null = null;
+  let currentHref = href;
   const docListeners = new Map<string, Set<() => void>>();
+  const winListeners = new Map<string, Set<() => void>>();
+  const pushedUrls: string[] = [];
 
   class FakeClassList {
     constructor(private readonly el: FakeElement) {}
@@ -103,6 +119,7 @@ function createDomHarness(initialPage: "overview" | "checks" | "agents", href = 
     parentNode: FakeElement | null = null;
     hidden = false;
     value = "";
+    selected = false;
     tabIndex = 0;
     private readonly listeners = new Map<string, Set<(ev?: unknown) => void>>();
     readonly classList = new FakeClassList(this);
@@ -238,7 +255,7 @@ function createDomHarness(initialPage: "overview" | "checks" | "agents", href = 
     }
 
     dispatchEvent(type: string, ev?: unknown): void {
-      const event = ev ?? { currentTarget: this, target: this };
+      const event = ev ?? { currentTarget: this, target: this, button: 0, preventDefault() {} };
       for (const fn of this.listeners.get(type) ?? []) fn(event);
     }
 
@@ -339,8 +356,39 @@ function createDomHarness(initialPage: "overview" | "checks" | "agents", href = 
   const prevDoc = (globalThis as { document?: unknown }).document;
   let visibility: DocumentVisibilityState = "visible";
 
+  const fakeWin = {
+    location: {
+      get href() {
+        return currentHref;
+      },
+      set href(next: string) {
+        currentHref = next;
+      },
+    },
+    history: {
+      pushState(_state: unknown, _title: string, nextUrl?: string | URL | null) {
+        if (nextUrl != null) {
+          const resolved = new URL(String(nextUrl), currentHref).toString();
+          currentHref = resolved;
+          pushedUrls.push(String(nextUrl));
+        }
+      },
+    },
+    addEventListener(type: string, fn: () => void) {
+      let set = winListeners.get(type);
+      if (!set) {
+        set = new Set();
+        winListeners.set(type, set);
+      }
+      set.add(fn);
+    },
+    removeEventListener(type: string, fn: () => void) {
+      winListeners.get(type)?.delete(fn);
+    },
+  };
+
   const fakeDoc = {
-    defaultView: { location: { href } },
+    defaultView: fakeWin,
     get visibilityState() {
       return visibility;
     },
@@ -348,6 +396,9 @@ function createDomHarness(initialPage: "overview" | "checks" | "agents", href = 
       return activeElement;
     },
     createElement(tag: string) {
+      return new FakeElement(tag);
+    },
+    createElementNS(_ns: string, tag: string) {
       return new FakeElement(tag);
     },
     createDocumentFragment() {
@@ -379,12 +430,20 @@ function createDomHarness(initialPage: "overview" | "checks" | "agents", href = 
     announce,
     banner,
     main,
+    pushedUrls,
+    get locationHref() {
+      return currentHref;
+    },
     get activeElement() {
       return activeElement;
     },
     setVisibility(next: DocumentVisibilityState) {
       visibility = next;
       for (const fn of docListeners.get("visibilitychange") ?? []) fn();
+    },
+    triggerPopState(nextHref: string) {
+      currentHref = new URL(nextHref, currentHref).toString();
+      for (const fn of winListeners.get("popstate") ?? []) fn();
     },
     doc: fakeDoc as unknown as Document,
     restoreGlobal() {
@@ -393,7 +452,7 @@ function createDomHarness(initialPage: "overview" | "checks" | "agents", href = 
   };
 }
 
-describe("Dashboard D1", () => {
+describe("Interactive dashboard", () => {
   it("matches checked-in assets to tools/build-web.ts and enforces size budgets", async () => {
     await using scratch = await mkdtempDisposable(fixturePrefix);
     const built = await $`bun run tools/build-web.ts --out-dir ${scratch.path}`.quiet();
@@ -483,6 +542,12 @@ describe("Dashboard D1", () => {
       const elementCount = harness.root.querySelectorAll("*").length;
       expect(elementCount).toBeLessThanOrEqual(1000);
       expect(harness.main.querySelectorAll("tr[data-check-id]").length).toBe(46);
+
+      const byGroupBtn = harness.main.querySelectorAll(".filter-group button").find((b) => b.textContent === "By group")!;
+      byGroupBtn.click();
+      expect(harness.root.querySelectorAll("*").length).toBeLessThanOrEqual(1000);
+      expect(harness.main.querySelectorAll("section[data-config-group]").length).toBe(2);
+      expect(harness.main.querySelectorAll("tr[data-check-id]").length).toBe(46);
       handle!.destroy();
     } finally {
       harness.restoreGlobal();
@@ -568,6 +633,46 @@ describe("Dashboard D1", () => {
       healthyBtn.click();
       expect(healthyBtn.getAttribute("aria-pressed")).toBe("true");
       expect(harness.main.querySelector("p")?.textContent).toBe("No checks match the active filter.");
+      const allBtn = filterBtns.find((b) => b.textContent === "All")!;
+      allBtn.click();
+
+      // Configured group selector & By group mode with focus preservation.
+      const groupSelect = harness.main.querySelector("#check-group-filter")!;
+      expect(groupSelect.hidden).toBe(false);
+      expect(groupSelect.querySelectorAll("option").map((o) => o.getAttribute("value"))).toEqual([
+        "all",
+        "group:Storage",
+        "group:Web",
+        UNGROUPED_KEY,
+      ]);
+
+      const apiFocusLink = harness.main.querySelector('tr[data-check-id="api"] a')!;
+      apiFocusLink.focus();
+      const byGroupBtn = filterBtns.find((b) => b.textContent === "By group")!;
+      byGroupBtn.click();
+      expect(byGroupBtn.getAttribute("aria-pressed")).toBe("true");
+      expect(harness.activeElement?.textContent).toBe("Public API");
+      const configSections = harness.main.querySelectorAll("section[data-config-group]");
+      expect(configSections.map((s) => s.getAttribute("data-config-group"))).toEqual([
+        "group:Storage",
+        "group:Web",
+        UNGROUPED_KEY,
+      ]);
+      expect(configSections[0].querySelector(".group-summary")?.textContent).toContain("1 needs attention");
+
+      groupSelect.value = "group:Storage";
+      groupSelect.dispatchEvent("change");
+      expect(harness.main.querySelectorAll("tr[data-check-id]").map((r) => r.getAttribute("data-check-id"))).toEqual([
+        "db",
+      ]);
+      groupSelect.value = UNGROUPED_KEY;
+      groupSelect.dispatchEvent("change");
+      expect(harness.main.querySelectorAll("tr[data-check-id]").map((r) => r.getAttribute("data-check-id"))).toEqual([
+        "queue",
+      ]);
+      groupSelect.value = "all";
+      groupSelect.dispatchEvent("change");
+      filterBtns.find((b) => b.textContent === "By status")!.click();
 
       // Pause & disconnected & 401 states.
       const pauseBtn = harness.live.querySelector("button")!;
@@ -596,10 +701,50 @@ describe("Dashboard D1", () => {
       harness.restoreGlobal();
     }
 
-    // Checks page 7-column history parity & empty state.
+    // Checks page drill-down, availability strip, latency chart, diagnostic callout, pushState/popstate, and pagination.
     const checksHarness = createDomHarness("checks", "http://127.0.0.1:8080/checks?check=api");
     try {
-      const historyPage: HistoryPage = {
+      const apiDetail: CheckDetail = {
+        id: "api",
+        name: "Public API",
+        kind: "http",
+        group: "Web",
+        link: "https://api.example/",
+        interval_ms: 15_000,
+        timeout_ms: 5_000,
+        expected_status: [200, 204],
+        follow_redirects: false,
+        stale: false,
+        latest: {
+          source: "server",
+          checked_at_ms: now,
+          duration_ms: 42,
+          outcome: "down",
+          reason: "unexpected_response",
+          status_code: 503,
+          tls_expires_at_ms: now + 5 * 86_400_000,
+          detail: "expected 200, got 503",
+        },
+      };
+      const dbDetail: CheckDetail = {
+        id: "db",
+        name: "Primary DB",
+        kind: "tcp",
+        group: "Storage",
+        link: null,
+        interval_ms: 30_000,
+        timeout_ms: 2_000,
+        expected_status: null,
+        follow_redirects: null,
+        stale: false,
+        latest: {
+          source: "server",
+          checked_at_ms: now,
+          duration_ms: 9,
+          outcome: "up",
+        },
+      };
+      const apiHistoryPage1: HistoryPage = {
         samples: [
           {
             source: "server",
@@ -608,26 +753,100 @@ describe("Dashboard D1", () => {
             outcome: "down",
             reason: "unexpected_response",
             status_code: 503,
-            tls_expires_at_ms: now + 86_400_000,
+            tls_expires_at_ms: now + 5 * 86_400_000,
             detail: "expected 200, got 503",
+          },
+          {
+            source: "server",
+            checked_at_ms: now - 15_000,
+            duration_ms: 19,
+            outcome: "up",
+            status_code: 200,
+            tls_expires_at_ms: now + 5 * 86_400_000,
+          },
+        ],
+        next_cursor: "page2",
+      };
+      const apiHistoryPage2: HistoryPage = {
+        samples: [
+          {
+            source: "server",
+            checked_at_ms: now - 30_000,
+            duration_ms: 24,
+            outcome: "up",
+            status_code: 200,
+            tls_expires_at_ms: now + 5 * 86_400_000,
           },
         ],
         next_cursor: null,
       };
-      const handle = initDashboard(checksHarness.doc, async (input) => {
-        const path = String(input);
+      const dbHistoryPage: HistoryPage = {
+        samples: [
+          {
+            source: "server",
+            checked_at_ms: now,
+            duration_ms: 9,
+            outcome: "up",
+          },
+        ],
+        next_cursor: null,
+      };
+
+      let denyPoll = false;
+      let pendingPage = false;
+      const handle = initDashboard(checksHarness.doc, async (input, options) => {
+        if (denyPoll) return new Response(null, { status: 403 });
+        const reqUrl = new URL(String(input), "http://127.0.0.1");
+        const path = reqUrl.pathname;
         if (path === "/api/v1/status") {
           return jsonResponse({
             captured_at_ms: now,
-            server: { started_at_ms: now - 65_000, uptime_ms: 65_000 },
+            server: { started_at_ms: now - 65_000, uptime_ms: 65_000, startup_grace_ms: 0, in_startup_grace: false },
             checks: checksPayload,
             agents: agentsPayload,
           });
         }
-        if (path === "/api/v1/checks/api/history") return jsonResponse(historyPage);
+        if (path === "/api/v1/checks/api") return jsonResponse(apiDetail);
+        if (path === "/api/v1/checks/db") return jsonResponse(dbDetail);
+        if (path === "/api/v1/checks/api/history") {
+          const cursor = reqUrl.searchParams.get("cursor");
+          if (!cursor) return jsonResponse(apiHistoryPage1);
+          if (pendingPage) {
+            return new Promise<Response>((_, reject) => {
+              options?.signal?.addEventListener("abort", () => reject(new Error("aborted")));
+            });
+          }
+          return cursor === "retry" ? jsonResponse(apiHistoryPage2) : new Response(null, { status: 503 });
+        }
+        if (path === "/api/v1/checks/db/history") return jsonResponse(dbHistoryPage);
         return new Response("not found", { status: 404 });
       })!;
+
       await handle.refresh();
+      const detailSection = checksHarness.main.querySelector(".check-detail")!;
+      expect(detailSection.querySelector("h2")?.textContent).toBe("Public API");
+      expect(detailSection.querySelector(".detail-id")?.textContent).toBe("ID: api");
+      expect(detailSection.querySelector(".diag-callout")?.textContent).toContain("expected 200, got 503");
+      expect(detailSection.querySelector(".diag-callout")?.textContent).toContain("TLS certificate:");
+      expect(detailSection.querySelector(".detail-grid")?.textContent).toContain("200, 204");
+      expect(detailSection.querySelector(".detail-grid")?.textContent).toContain("15s");
+
+      // SVG availability strip and latency chart with interactive readout & accessible fallback.
+      const availSvg = detailSection.querySelector("svg.avail-svg")!;
+      expect(availSvg.querySelector("title")?.textContent).toContain("50.0%");
+      expect(availSvg.querySelector("desc")?.textContent).toContain("1 passing and 1 failing");
+      const firstBar = availSvg.querySelectorAll("rect.avail-bar")[0];
+      firstBar.dispatchEvent("focus");
+      expect(detailSection.querySelector(".chart-readout")?.textContent).toContain("Up");
+
+      firstBar.dispatchEvent("keydown", { currentTarget: firstBar, key: "ArrowRight", preventDefault() {} });
+      expect(checksHarness.activeElement).toBe(firstBar.nextElementSibling);
+      const latencySvg = detailSection.querySelector("svg.chart-svg")!;
+      expect(latencySvg.querySelector("title")?.textContent).toContain("2 samples");
+      expect(latencySvg.querySelectorAll("circle.chart-point").length).toBe(1);
+      expect(latencySvg.querySelectorAll("rect.chart-point").length).toBe(1);
+      expect(detailSection.querySelector("details.chart-alt")?.textContent).toContain("Unexpected response: 1");
+
       const historyHeading = checksHarness.main.querySelectorAll("h2").find((h) =>
         h.textContent.startsWith("History for ")
       );
@@ -642,12 +861,137 @@ describe("Dashboard D1", () => {
       expect(rowCells[4]).toMatch(/^\d{4}-\d{2}-\d{2}T/);
       expect(rowCells[5]).toBe("42 ms");
       expect(rowCells[6]).toBe("expected 200, got 503");
+
+      // Load older samples via cursor & keep merged samples deduplicated across polls.
+      const loadMoreBtn = detailSection.querySelector(".history-actions button")!;
+      expect(loadMoreBtn.textContent).toBe("Load older samples");
+      loadMoreBtn.focus();
+      loadMoreBtn.click();
+      expect(checksHarness.activeElement?.getAttribute("aria-disabled")).toBe("true");
+      await new Promise((r) => setTimeout(r, 0));
+      expect(checksHarness.activeElement?.getAttribute("aria-disabled")).toBe("false");
+      apiHistoryPage1.next_cursor = "retry";
+      await handle.refresh();
+      checksHarness.main.querySelector(".history-actions button")!.click();
+      await new Promise((r) => setTimeout(r, 0));
+      expect(checksHarness.main.querySelectorAll("[data-vigilo-history] tbody tr").length).toBe(3);
+      expect(checksHarness.main.querySelector(".history-actions button")).toBeNull();
+      expect(checksHarness.activeElement).toBe(checksHarness.main.querySelector(".history-section"));
+
+      await handle.refresh();
+      expect(checksHarness.main.querySelectorAll("[data-vigilo-history] tbody tr").length).toBe(3);
+
+      // History filter: Failures only.
+      const histBtns = checksHarness.main.querySelectorAll(".history-header button");
+      histBtns.find((b) => b.textContent.startsWith("Failures only"))!.click();
+      expect(checksHarness.main.querySelectorAll("[data-vigilo-history] tbody tr").length).toBe(1);
+      checksHarness.main.querySelectorAll(".history-header button").find((b) => b.textContent.startsWith("All"))!.click();
+      expect(checksHarness.main.querySelectorAll("[data-vigilo-history] tbody tr").length).toBe(3);
+
+      const breakdown = checksHarness.main.querySelector("details")!;
+      breakdown.open = true;
+      histBtns[0].focus();
+      await handle.refresh();
+      expect(checksHarness.main.querySelector("details")).toBe(breakdown);
+      apiHistoryPage1.samples.pop();
+      apiHistoryPage1.samples.unshift({ ...apiHistoryPage1.samples[0], checked_at_ms: now + 15000 });
+      await handle.refresh();
+      expect(checksHarness.main.querySelectorAll("[data-vigilo-history] tbody tr")).toHaveLength(4);
+      expect(checksHarness.main.querySelector("details")?.open).toBe(true);
+      expect(checksHarness.activeElement).toBe(checksHarness.main.querySelector(".history-header button"));
+      expect(checksHarness.main.querySelectorAll('.chart-point[tabindex="0"]')).toHaveLength(1);
+
+      // In-place check selection updates URL and loads db drill-down.
+      const dbLink = checksHarness.main.querySelector('tr[data-check-id="db"] a')!;
+      dbLink.click();
+      await Promise.resolve();
+      await new Promise((r) => setTimeout(r, 0));
+      expect(checksHarness.pushedUrls).toEqual(["/checks?check=db"]);
+      expect(checksHarness.locationHref).toBe("http://127.0.0.1:8080/checks?check=db");
+      expect(checksHarness.main.querySelector(".check-detail h2")?.textContent).toBe("Primary DB");
+      expect(checksHarness.main.querySelectorAll("[data-vigilo-history] tbody tr").length).toBe(1);
+
+      expect(checksHarness.main.querySelector("details.chart-alt")).toBeNull();
+      expect(checksHarness.main.querySelector(".history-jump")).not.toBeNull();
+
+      // Browser back/popstate switches selection back to api.
+      checksHarness.triggerPopState("/checks?check=api");
+      await Promise.resolve();
+      await new Promise((r) => setTimeout(r, 0));
+      expect(checksHarness.main.querySelector(".check-detail h2")?.textContent).toBe("Public API");
+
+      pendingPage = true;
+      checksHarness.main.querySelector(".history-actions button")!.click();
+      expect(checksHarness.main.querySelector(".history-actions button")?.textContent).toBe("Loading...");
+      denyPoll = true;
+      await handle.refresh();
+      expect(checksHarness.main.querySelector(".history-actions button")).toBeNull();
+      expect(checksHarness.main.querySelectorAll("[data-vigilo-history] tbody tr")).toHaveLength(2);
       handle.destroy();
     } finally {
       checksHarness.restoreGlobal();
     }
 
-    // Pure model boundary checks.
+    // pure model boundary checks
+    expect(safeHttpUrl("https://example.com/ok")).toBe("https://example.com/ok");
+    expect(safeHttpUrl("http://127.0.0.1:8080/")).toBe("http://127.0.0.1:8080/");
+    expect(safeHttpUrl("javascript:alert(1)")).toBeNull();
+    expect(safeHttpUrl("  ")).toBeNull();
+    expect(configuredGroups(checksPayload).map((g) => g.key)).toEqual(["group:Storage", "group:Web", UNGROUPED_KEY]);
+    expect(groupChecksByConfiguredGroup(checksPayload, "", "all").map((g) => g.label)).toEqual([
+      "Storage",
+      "Web",
+      "Ungrouped",
+    ]);
+    const reserved = ["all", "__ungrouped__", null].map((group) => ({ ...checksPayload[0], group }));
+    expect(groupChecksByConfiguredGroup(reserved, "", "all")).toHaveLength(3);
+    for (const { key } of configuredGroups(reserved)) {
+      expect(groupChecksByConfiguredGroup(reserved, "", "all", key)[0].checks).toHaveLength(1);
+    }
+    expect(formatDurationMs(500)).toBe("500 ms");
+    expect(formatDurationMs(15_000)).toBe("15s");
+    expect(formatDurationMs(1_500)).toBe("1.5s");
+    expect(formatExpectedStatus(null)).toBe("2xx (default)");
+    expect(formatExpectedStatus([405, 401])).toBe("401, 405");
+    expect(formatTlsExpiry(now + 5 * 86_400_000, now).tone).toBe("warn");
+    expect(formatTlsExpiry(now - 2 * 86_400_000, now)).toMatchObject({ tone: "bad", summary: "Expired 2d ago" });
+    expect(formatTlsExpiry(now + 30 * 86_400_000, now).tone).toBe("ok");
+    expect(niceScaleMax(0)).toBe(10);
+    expect(niceScaleMax(42)).toBe(50);
+    expect(niceScaleMax(210)).toBe(250);
+    const merged = mergeHistorySamples(
+      [{ source: "server", checked_at_ms: 2000, duration_ms: 10, outcome: "up" }],
+      [
+        { source: "server", checked_at_ms: 2000, duration_ms: 10, outcome: "up" },
+        { source: "server", checked_at_ms: 1000, duration_ms: 20, outcome: "down", reason: "timeout" },
+      ],
+    );
+    expect(merged.length).toBe(2);
+    expect(summarizeSamples([])).toMatchObject({ total: 0, medianMs: null, availabilityPct: null });
+    const tied = summarizeSamples([{ ...merged[0], duration_ms: 42 }, merged[0]]);
+    expect(tied.latestMs).toBe(42);
+    expect(tied.chronological.map((sample) => sample.duration_ms)).toEqual([10, 42]);
+    const sampleStats = summarizeSamples(merged);
+    expect(sampleStats.availabilityPct).toBe(50);
+    expect(sampleStats.medianMs).toBe(15);
+    expect(sampleStats.p95Ms).toBe(20);
+    expect(sampleStats.reasonCounts).toEqual([{ reason: "timeout", label: "Timed out", count: 1 }]);
+    expect(buildAvailabilitySlots(sampleStats.chronological, 60).map((s) => s.tone)).toEqual(["bad", "ok"]);
+    expect(buildAvailabilitySlots(Array.from({ length: 120 }, (_, i) => ({
+      source: "server",
+      checked_at_ms: i * 1000,
+      duration_ms: 10,
+      outcome: i % 2 === 0 ? "up" : "down",
+    })), 10).every((s) => s.tone === "warn")).toBe(true);
+    const backdated = summarizeSamples([{ ...merged[0], checked_at_ms: 1500 }, ...merged]).chronological;
+    const series = buildLatencySeries(backdated, 600, 170, { top: 14, right: 12, bottom: 26, left: 48 });
+    expect(series.points.map((p) => p.x)).toEqual([48, 318, 588]);
+    expect(series.linePath).toStartWith("M");
+    expect(series.areaPath).toEndWith("Z");
+    const singleSeries = buildLatencySeries([merged[0]], 600, 170, { top: 14, right: 12, bottom: 26, left: 48 });
+    expect(singleSeries.points.length).toBe(1);
+    expect(singleSeries.areaPath).toBe("");
+
     expect(formatUptime(3661_000)).toBe("1h1m1s");
     let clock = syncUptimeClock(undefined, { started_at_ms: 1000, uptime_ms: 10_000 }, 20_000);
     expect(currentUptimeMs(clock, "live", 23_400)).toBe(13_400);
@@ -739,12 +1083,18 @@ describe("Dashboard D1", () => {
       expect(cached.status).toBe(304);
       expect(cached.body).toBe("");
 
-      // API/UI parity against live /api/v1/status data.
+      // API/UI parity against live /api/v1/status, /api/v1/checks/{id}, and /history data.
       const statusApi = JSON.parse((await request(address, "/api/v1/status", { headers: adminHeaders })).body) as StatusSnapshot;
       const counts = summarizeCounts(statusApi.checks, statusApi.agents);
       expect(counts.attention + counts.pending + counts.up).toBe(1);
       expect(counts.onlineAgents).toBe(0);
       expect(counts.totalAgents).toBe(1);
+      const checkDetailApi = JSON.parse((await request(address, "/api/v1/checks/downcheck", { headers: adminHeaders })).body) as CheckDetail;
+      expect(checkDetailApi.id).toBe("downcheck");
+      expect(checkDetailApi.kind).toBe("http");
+      expect(checkDetailApi.interval_ms).toBe(3_600_000);
+      const historyApi = JSON.parse((await request(address, "/api/v1/checks/downcheck/history?limit=100", { headers: adminHeaders })).body) as HistoryPage;
+      expect(Array.isArray(historyApi.samples)).toBe(true);
 
       const agentsPage = await request(address, "/agents", { headers: adminHeaders });
       expect(agentsPage.status).toBe(200);

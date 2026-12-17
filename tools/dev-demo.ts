@@ -131,6 +131,7 @@ const configObj = {
       "cold-warmup": { name: "Cold warmup", group: "API", url: `${httpBase}/pending`, timeout: "30s", interval: "45s" },
       "ssh-dedi": { name: "Dedi SSH", group: "Hosts", address: `127.0.0.1:${tcpFixture.port}`, interval: "15s" },
       "ssh-unreachable": { name: "Unreachable SSH", group: "Hosts", address: `127.0.0.1:${closedPort}`, interval: "20s" },
+      "status-ping": { name: "Ungrouped health ping", url: `${httpBase}/ok`, interval: "20s" },
     },
   },
 };
@@ -212,11 +213,45 @@ try {
 
   await sendHeartbeat("dedi");
   await sendHeartbeat("nuc");
-  // Backdate `nuc` by 5 minutes so the demo shows Online, Offline, and Never seen agents together.
+  // Backdate `nuc` and seed recent history so Overview, configured groups, and drill-down views start populated.
   const db = new Database(dbPath, { create: false });
   db.run("PRAGMA busy_timeout=2000");
-  const fiveMinutesAgoNs = BigInt(Date.now() - 5 * 60_000) * 1_000_000n;
-  db.query("UPDATE agent_contacts SET contacted_at_ns = ? WHERE name = 'nuc'").run(fiveMinutesAgoNs);
+  const nowMs = Date.now();
+  const fiveMinutesAgoNs = BigInt(nowMs - 5 * 60_000) * 1_000_000n;
+  const futureTlsMs = nowMs + 60 * 86_400_000;
+  const expiringTlsMs = nowMs + 7 * 86_400_000;
+  const insertSample = db.query(
+    `INSERT INTO check_results (
+      check_name, source, checked_at_ms, duration_ms,
+      outcome, reason, status_code, tls_expires_at_ms, detail
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+  );
+  const seedHistory = db.transaction(() => {
+    db.query("UPDATE agent_contacts SET contacted_at_ns = ? WHERE name = 'nuc'").run(fiveMinutesAgoNs);
+    const total = 24;
+    for (let i = total; i >= 1; i--) {
+      const checkedAt = nowMs - i * 30_000;
+      const idx = total - i;
+      function sample(id: string, duration: number, status: number | null, reason: string | null = null,
+        detail: string | null = null, tls: number | null = null) {
+        insertSample.run(id, "server", checkedAt, duration, reason ? "down" : "up", reason, status, tls, detail);
+      }
+      sample("web-home", 14 + (idx % 7) * 5, 200, null, null, futureTlsMs);
+      sample("smlight-auth", 11 + (idx % 4) * 3, 401);
+      const flakyUp = idx < 8 || (idx >= 12 && idx < 19);
+      sample("flaky-edge", flakyUp ? 18 + (idx % 5) * 4 : 35 + (idx % 3) * 10,
+        flakyUp ? 200 : 503, flakyUp ? null : "unexpected_response",
+        flakyUp ? null : "expected 200, got 503", futureTlsMs);
+      sample("legacy-redirect", 9 + (idx % 3) * 4, 302, "unexpected_response", "expected 200, got 302");
+      sample("failing-api", 22 + (idx % 6) * 6, 503, "unexpected_response", "expected 200, got 503", expiringTlsMs);
+      if (idx === 5 || idx === 17) sample("slow-upstream", 420, 200);
+      else sample("slow-upstream", 501, null, "timeout", "context deadline exceeded");
+      sample("ssh-dedi", 3 + (idx % 4), null);
+      sample("ssh-unreachable", 4 + (idx % 3), null, "connect", "connection refused");
+      sample("status-ping", 12 + (idx % 5) * 3, 200);
+    }
+  });
+  seedHistory();
   db.close();
 
   heartbeatTimer = setInterval(() => {
@@ -225,8 +260,9 @@ try {
 
   console.log(`\nVigilo demo running at ${serverUrl}/ (Ctrl-C to stop)`);
   console.log("  Checks: web-home (200), smlight-auth (401), flaky-edge (toggles 45s),");
-  console.log("          legacy-redirect (302), failing-api (503), slow-upstream (timeout),");
-  console.log("          cold-warmup (starts Pending ~25s), ssh-dedi (TCP up), ssh-unreachable (TCP refused)");
+  console.log("          legacy-redirect (302), failing-api (503 + expiring TLS), slow-upstream (timeout),");
+  console.log("          cold-warmup (starts Pending ~25s), ssh-dedi (TCP up), ssh-unreachable (TCP refused),");
+  console.log("          status-ping (ungrouped 200)");
   console.log("  Agents: dedi (Online), nuc (Offline), archive (Never seen)\n");
 
   const code = await serverProc.exited;
