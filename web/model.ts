@@ -23,8 +23,11 @@ export interface CheckInfo {
   latest?: Sample | null;
 }
 
-export interface CheckList {
-  checks: CheckInfo[];
+export interface CheckDetail extends CheckInfo {
+  interval_ms: number;
+  timeout_ms: number;
+  expected_status?: number[] | null;
+  follow_redirects?: boolean | null;
 }
 
 export interface ServerInfo {
@@ -38,10 +41,6 @@ export interface AgentInfo {
   name: string;
   last_contact_ms?: number | null;
   online: boolean;
-}
-
-export interface AgentList {
-  agents: AgentInfo[];
 }
 
 export interface HistoryPage {
@@ -58,6 +57,8 @@ export interface StatusSnapshot {
 
 export type StatusGroup = "attention" | "pending" | "up";
 export type CheckFilter = "all" | StatusGroup;
+export type GroupMode = "status" | "group";
+export type HistoryFilter = "all" | "failures";
 export type AgentStatus = "online" | "offline" | "never_seen";
 export type AgentFilter = "all" | AgentStatus;
 export type ConnectionState = "live" | "paused" | "stale" | "disconnected" | "unauthorized";
@@ -67,6 +68,10 @@ export const POLL_INTERVAL_MS = 5_000;
 export const STALE_AFTER_MS = 30_000;
 export const MAX_BACKOFF_MS = 60_000;
 export const STATUS_GROUP_ORDER: readonly StatusGroup[] = ["attention", "pending", "up"];
+export const UNGROUPED_KEY = "__ungrouped__";
+export const UNGROUPED_LABEL = "Ungrouped";
+export const MAX_HISTORY_SAMPLES = 500;
+const STATUS_PRIORITY: Record<StatusGroup, number> = { attention: 0, pending: 1, up: 2 };
 
 export function checkGroup(check: CheckInfo): StatusGroup {
   if (check.stale) return "attention";
@@ -79,20 +84,12 @@ export function checkDisplayName(check: CheckInfo): string {
 }
 
 export function kindLabel(kind: string): string {
-  switch (kind) {
-    case "http": return "HTTP";
-    case "tcp": return "TCP";
-    default: return kind.toUpperCase();
-  }
+  return kind.toUpperCase();
 }
 
 export function outcomeLabel(sample?: Sample | null): string {
   if (!sample) return "Pending";
-  switch (sample.outcome) {
-    case "up": return "Up";
-    case "down": return "Down";
-    default: return "Error";
-  }
+  return sample.outcome === "up" ? "Up" : sample.outcome === "down" ? "Down" : "Error";
 }
 
 export function checkOutcomeLabel(check: CheckInfo, inStartupGrace = false): string {
@@ -104,85 +101,142 @@ export function checkOutcomeLabel(check: CheckInfo, inStartupGrace = false): str
   return check.stale ? `${base} (Stale)` : base;
 }
 
-export function checkOutcomeTone(check: CheckInfo): Tone | undefined {
-  if (check.stale) {
-    return check.latest && check.latest.outcome !== "up" ? "bad" : "warn";
-  }
-  return outcomeTone(check.latest);
+export function checkOutcomeTone(check: CheckInfo): Tone {
+  if (!check.latest) return "warn";
+  if (check.latest.outcome !== "up") return "bad";
+  return check.stale ? "warn" : "ok";
 }
+
+const REASON_LABELS: Record<FailureReason, string> = {
+  dns: "DNS", connect: "Connect", tls: "TLS", timeout: "Timed out",
+  unexpected_response: "Unexpected response", error: "Error",
+};
 
 export function reasonLabel(reason?: string | null): string {
-  switch (reason) {
-    case "dns": return "DNS";
-    case "connect": return "Connect";
-    case "tls": return "TLS";
-    case "timeout": return "Timed out";
-    case "unexpected_response": return "Unexpected response";
-    case "error": return "Error";
-    case null:
-    case undefined:
-    case "":
-      return "";
-    default:
-      return reason;
-  }
+  if (!reason) return "";
+  return Object.hasOwn(REASON_LABELS, reason) ? REASON_LABELS[reason as FailureReason] : reason;
 }
 
-export function outcomeTone(sample?: Sample | null): Tone | undefined {
-  if (!sample) return "warn";
-  return sample.outcome === "up" ? "ok" : "bad";
-}
-
-export function groupTitle(group: StatusGroup): string {
-  switch (group) {
-    case "attention": return "Needs attention";
-    case "pending": return "Pending";
-    case "up": return "Healthy";
-  }
-}
+export const GROUP_TITLES: Record<StatusGroup, string> = {
+  attention: "Needs attention", pending: "Pending", up: "Healthy",
+};
 
 export function agentStatus(agent: AgentInfo): AgentStatus {
   if (agent.online) return "online";
   return agent.last_contact_ms != null ? "offline" : "never_seen";
 }
 
-export function agentStatusLabel(status: AgentStatus): string {
-  switch (status) {
-    case "online": return "Online";
-    case "offline": return "Offline";
-    case "never_seen": return "Never seen";
-  }
+export const AGENT_STATUS: Record<AgentStatus, { label: string; tone: Tone }> = {
+  online: { label: "Online", tone: "ok" },
+  offline: { label: "Offline", tone: "bad" },
+  never_seen: { label: "Never seen", tone: "warn" },
+};
+
+export function safeHttpUrl(raw?: string | null): string | null {
+  if (!raw) return null;
+  const trimmed = raw.trim();
+  return /^https?:\/\//i.test(trimmed) ? trimmed : null;
 }
 
-export function agentStatusTone(status: AgentStatus): Tone {
-  switch (status) {
-    case "online": return "ok";
-    case "offline": return "bad";
-    case "never_seen": return "warn";
+export function formatUtcTimestamp(ms: number): string {
+  return new Date(ms).toISOString().replace(/\.\d{3}Z$/, "Z");
+}
+
+function compareText(a: string, b: string): number {
+  return a.localeCompare(b, undefined, { sensitivity: "base" }) || a.localeCompare(b);
+}
+
+function groupKey(label: string): string {
+  return label ? "group:" + label : UNGROUPED_KEY;
+}
+
+export function configuredGroups(
+  checks: readonly CheckInfo[],
+): { key: string; label: string; count: number }[] {
+  const counts = new Map<string, number>();
+  let ungrouped = 0;
+  for (const check of checks) {
+    const group = check.group?.trim();
+    if (group) counts.set(group, (counts.get(group) ?? 0) + 1);
+    else ungrouped++;
   }
+  const named = Array.from(counts.entries())
+    .sort(([a], [b]) => compareText(a, b))
+    .map(([label, count]) => ({ key: groupKey(label), label, count }));
+  if (ungrouped > 0) named.push({ key: UNGROUPED_KEY, label: UNGROUPED_LABEL, count: ungrouped });
+  return named;
+}
+
+export function filterChecks(
+  checks: readonly CheckInfo[],
+  query: string,
+  statusFilter: CheckFilter,
+  groupFilter = "all",
+): CheckInfo[] {
+  const needle = query.trim().toLowerCase();
+  const out: CheckInfo[] = [];
+  for (const check of checks) {
+    if (needle) {
+      const hay = `${check.id}\n${check.name ?? ""}\n${check.group ?? ""}`.toLowerCase();
+      if (!hay.includes(needle)) continue;
+    }
+    if (statusFilter !== "all" && checkGroup(check) !== statusFilter) continue;
+    if (groupFilter !== "all" && groupKey(check.group?.trim() ?? "") !== groupFilter) continue;
+    out.push(check);
+  }
+  return out;
 }
 
 export function filterAndGroupChecks(
   checks: readonly CheckInfo[],
   query: string,
   filter: CheckFilter,
+  groupFilter = "all",
 ): Record<StatusGroup, CheckInfo[]> {
-  const needle = query.trim().toLowerCase();
   const grouped: Record<StatusGroup, CheckInfo[]> = {
     attention: [],
     pending: [],
     up: [],
   };
-  for (const check of checks) {
-    if (needle) {
-      const hay = `${check.id}\n${check.name ?? ""}\n${check.group ?? ""}`.toLowerCase();
-      if (!hay.includes(needle)) continue;
-    }
-    const group = checkGroup(check);
-    if (filter !== "all" && group !== filter) continue;
-    grouped[group].push(check);
+  for (const check of filterChecks(checks, query, filter, groupFilter)) {
+    grouped[checkGroup(check)].push(check);
   }
   return grouped;
+}
+
+export function groupChecksByConfiguredGroup(
+  checks: readonly CheckInfo[],
+  query: string,
+  statusFilter: CheckFilter,
+  groupFilter = "all",
+): { key: string; label: string; checks: CheckInfo[]; attention: number; pending: number; up: number }[] {
+  const buckets = new Map<string, { label: string; checks: CheckInfo[]; attention: number; pending: number; up: number }>();
+  for (const check of filterChecks(checks, query, statusFilter, groupFilter)) {
+    const trimmed = check.group?.trim() ?? "";
+    const key = groupKey(trimmed);
+    const label = trimmed || UNGROUPED_LABEL;
+    let bucket = buckets.get(key);
+    if (!bucket) {
+      bucket = { label, checks: [], attention: 0, pending: 0, up: 0 };
+      buckets.set(key, bucket);
+    }
+    bucket.checks.push(check);
+    bucket[checkGroup(check)]++;
+  }
+  const entries = Array.from(buckets.entries()).sort(([ka, a], [kb, b]) => {
+    if (ka === UNGROUPED_KEY) return 1;
+    if (kb === UNGROUPED_KEY) return -1;
+    return compareText(a.label, b.label);
+  });
+  return entries.map(([key, bucket]) => {
+    bucket.checks.sort((a, b) => {
+      const pa = STATUS_PRIORITY[checkGroup(a)];
+      const pb = STATUS_PRIORITY[checkGroup(b)];
+      if (pa !== pb) return pa - pb;
+      return compareText(checkDisplayName(a), checkDisplayName(b));
+    });
+    return { key, ...bucket };
+  });
 }
 
 export function filterAgents(
@@ -201,20 +255,10 @@ export function summarizeCounts(
   checks: readonly CheckInfo[],
   agents: readonly AgentInfo[],
 ): { attention: number; pending: number; up: number; onlineAgents: number; totalAgents: number } {
-  let attention = 0;
-  let pending = 0;
-  let up = 0;
-  for (const check of checks) {
-    const group = checkGroup(check);
-    if (group === "attention") attention++;
-    else if (group === "pending") pending++;
-    else up++;
-  }
-  let onlineAgents = 0;
-  for (const agent of agents) {
-    if (agent.online) onlineAgents++;
-  }
-  return { attention, pending, up, onlineAgents, totalAgents: agents.length };
+  const counts = { attention: 0, pending: 0, up: 0, onlineAgents: 0, totalAgents: agents.length };
+  for (const check of checks) counts[checkGroup(check)]++;
+  for (const agent of agents) if (agent.online) counts.onlineAgents++;
+  return counts;
 }
 
 export function formatUptime(ms: number): string {
@@ -323,4 +367,205 @@ export function selectStatusMessage(
         banner: "Authentication required or credentials changed. Reload to sign in.",
       };
   }
+}
+
+export function formatDurationMs(ms: number): string {
+  const safe = Math.max(0, Math.round(ms));
+  if (safe < 1000) return `${safe} ms`;
+  if (safe % 1000 === 0) return formatUptime(safe);
+  if (safe < 60_000) return `${(safe / 1000).toFixed(1)}s`;
+  return formatUptime(safe);
+}
+
+export function formatRelativeAge(timestampMs: number, nowMs: number): string {
+  const diff = Math.max(0, nowMs - timestampMs);
+  if (diff < 5_000) return "just now";
+  if (diff < 60_000) return `${Math.floor(diff / 1000)}s ago`;
+  if (diff < 3_600_000) return `${Math.floor(diff / 60_000)}m ago`;
+  if (diff < 86_400_000) return `${Math.floor(diff / 3_600_000)}h ago`;
+  return `${Math.floor(diff / 86_400_000)}d ago`;
+}
+
+export function formatTlsExpiry(
+  expiresAtMs: number,
+  nowMs: number,
+): { iso: string; summary: string; tone: Tone } {
+  const iso = formatUtcTimestamp(expiresAtMs);
+  const diff = expiresAtMs - nowMs;
+  const dayMs = 86_400_000;
+  if (diff <= 0) {
+    const days = Math.floor(Math.abs(diff) / dayMs);
+    return {
+      iso,
+      summary: days > 0 ? `Expired ${days}d ago` : "Expired",
+      tone: "bad",
+    };
+  }
+  const days = Math.floor(diff / dayMs);
+  if (days < 1) {
+    return { iso, summary: "Expires in <1d", tone: "warn" };
+  }
+  return {
+    iso,
+    summary: `${days}d remaining`,
+    tone: days <= 14 ? "warn" : "ok",
+  };
+}
+
+export function formatExpectedStatus(codes?: readonly number[] | null): string {
+  if (!codes || codes.length === 0) return "2xx (default)";
+  return [...codes].sort((a, b) => a - b).join(", ");
+}
+
+export function mergeHistorySamples(
+  latestPage: readonly Sample[],
+  olderSamples: readonly Sample[],
+): Sample[] {
+  const seen = new Set<string>();
+  const merged: Sample[] = [];
+  for (const list of [latestPage, olderSamples]) {
+    for (const sample of list) {
+      const key = JSON.stringify(sample);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      merged.push(sample);
+      if (merged.length >= MAX_HISTORY_SAMPLES) return merged;
+    }
+  }
+  return merged;
+}
+
+export function summarizeSamples(samples: readonly Sample[]) {
+  // history arrives in descending row order, so reverse before the stable timestamp sort
+  const chronological = [...samples].reverse().sort((a, b) => a.checked_at_ms - b.checked_at_ms);
+  const latest = chronological.at(-1);
+  let up = 0;
+  const durations: number[] = [];
+  const reasons = new Map<string, number>();
+
+  for (const sample of samples) {
+    if (sample.outcome === "up") up++;
+    durations.push(Math.max(0, sample.duration_ms));
+    if (sample.reason) {
+      reasons.set(sample.reason, (reasons.get(sample.reason) ?? 0) + 1);
+    }
+  }
+
+  durations.sort((a, b) => a - b);
+  const n = durations.length;
+  const medianMs = !n ? null : n % 2 === 1
+    ? durations[(n - 1) / 2]
+    : Math.round((durations[n / 2 - 1] + durations[n / 2]) / 2);
+  const p95Ms = durations[Math.ceil(0.95 * n) - 1];
+  const reasonCounts = Array.from(reasons.entries())
+    .map(([reason, count]) => ({ reason, label: reasonLabel(reason) || reason, count }))
+    .sort((a, b) => b.count - a.count || a.label.localeCompare(b.label));
+
+  return {
+    chronological,
+    total: n,
+    up,
+    down: n - up,
+    availabilityPct: n ? (up / n) * 100 : null,
+    spanMs: latest ? latest.checked_at_ms - chronological[0].checked_at_ms : 0,
+    latestMs: latest?.duration_ms ?? null,
+    minMs: durations[0] ?? null,
+    medianMs,
+    p95Ms: p95Ms ?? null,
+    maxMs: durations[n - 1] ?? null,
+    reasonCounts,
+  };
+}
+
+export function niceScaleMax(maxValue: number): number {
+  if (!(maxValue > 0)) return 10;
+  const exp = Math.floor(Math.log10(maxValue));
+  const mag = 10 ** exp;
+  const norm = maxValue / mag;
+  for (const step of [1, 2, 2.5, 5, 10]) {
+    if (norm <= step) return Math.max(10, Math.ceil(step * mag));
+  }
+  return Math.max(10, Math.ceil(10 * mag));
+}
+
+export interface AvailabilitySlot {
+  startMs: number;
+  endMs: number;
+  total: number;
+  up: number;
+  tone: Tone;
+  sample?: Sample;
+}
+
+export function buildAvailabilitySlots(
+  samples: readonly Sample[],
+  maxSlots = 60,
+): AvailabilitySlot[] {
+  if (samples.length === 0 || maxSlots <= 0) return [];
+  maxSlots = Math.min(maxSlots, samples.length);
+  const slots: AvailabilitySlot[] = [];
+  const n = samples.length;
+  for (let i = 0; i < maxSlots; i++) {
+    const start = Math.floor((i * n) / maxSlots);
+    const end = Math.floor(((i + 1) * n) / maxSlots);
+    let up = 0;
+    for (let j = start; j < end; j++) {
+      if (samples[j].outcome === "up") up++;
+    }
+    slots.push({
+      startMs: samples[start].checked_at_ms,
+      endMs: samples[end - 1].checked_at_ms,
+      sample: end - start === 1 ? samples[start] : undefined,
+      total: end - start,
+      up,
+      tone: up === end - start ? "ok" : up === 0 ? "bad" : "warn",
+    });
+  }
+  return slots;
+}
+
+export function round1(value: number): number {
+  return Math.round(value * 10) / 10;
+}
+
+export function buildLatencySeries(
+  samples: readonly Sample[],
+  width: number,
+  height: number,
+  pad: { top: number; right: number; bottom: number; left: number },
+) {
+  const plotW = Math.max(1, width - pad.left - pad.right);
+  const plotH = Math.max(1, height - pad.top - pad.bottom);
+  const baseline = round1(pad.top + plotH);
+
+  const maxY = niceScaleMax(Math.max(...samples.map((s) => s.duration_ms)));
+  const startMs = samples[0]?.checked_at_ms ?? 0;
+  const endMs = samples.at(-1)?.checked_at_ms ?? 0;
+  const span = endMs - startMs;
+
+  const points = samples.map((sample, idx) => {
+    let x: number;
+    if (samples.length === 1) {
+      x = pad.left + plotW / 2;
+    } else if (span <= 0) {
+      x = pad.left + (idx / (samples.length - 1)) * plotW;
+    } else {
+      x = pad.left + ((sample.checked_at_ms - startMs) / span) * plotW;
+    }
+    const clamped = Math.max(0, sample.duration_ms);
+    const y = pad.top + plotH - (clamped / maxY) * plotH;
+    return { x: round1(x), y: round1(y), sample };
+  });
+
+  const linePath = points.map((p, i) => `${i === 0 ? "M" : "L"}${p.x} ${p.y}`).join(" ");
+  const areaPath = points.length >= 2
+    ? `${linePath} L${points[points.length - 1].x} ${baseline} L${points[0].x} ${baseline} Z`
+    : "";
+  const midVal = Math.round(maxY / 2);
+  const yTicks = [maxY, midVal, 0].map((value) => ({
+    value,
+    y: round1(pad.top + plotH - (value / maxY) * plotH),
+  }));
+
+  return { yTicks, points, linePath, areaPath, startMs, endMs };
 }

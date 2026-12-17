@@ -45,8 +45,9 @@ vigilo server "$demo/vigilo.toml"
 
 Open <http://127.0.0.1:8080/> for the **Overview** dashboard, which shows a
 status summary, groups checks by status (`Needs attention`, `Pending`,
-`Healthy`), and lets you filter or pause live refreshes. Select **Checks**, then
-**homepage** to inspect check history.
+`Healthy`) or configured group, and lets you filter or pause live refreshes.
+Select **Checks**, then **homepage** to inspect its configuration, availability
+strip, latency chart, diagnostic details, and paginated history.
 Vigilo checks the site as soon as it starts. You should see **up** and a
 200 response. Wait 30 seconds and the page refreshes automatically (or reload the
 page with JavaScript disabled) to see a second result.

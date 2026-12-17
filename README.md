@@ -1,9 +1,11 @@
 # Vigilo
 
-Vigilo is a self-hosted infrastructure monitor. It checks HTTP availability
-and response times, tracks when agents last reported, and serves a dashboard
-and a monitoring API. The server and agent share one binary, use TOML
-configuration, and the server stores results in SQLite.
+Vigilo is a self-hosted infrastructure monitor. It checks HTTP and TCP
+availability and response times, tracks when agents last reported, and serves an
+embedded live dashboard (with status or configured-group views, check
+drill-down charts, and diagnostics) alongside a monitoring API. The server and
+agent share one binary, use TOML configuration, and the server stores results
+in SQLite.
 
 [Get started on NixOS](https://vigilo.syed.page/docs/introduction/)
 or [try Vigilo locally](https://vigilo.syed.page/docs/try-locally/) in a temporary Nix shell.

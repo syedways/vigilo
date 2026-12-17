@@ -24,11 +24,13 @@ that a website responds, inspect the result of its HTTP check.
 
 The dashboard ships embedded in the server binary and enhances the
 server-rendered **Overview**, **Checks**, and **Agents** pages with live
-updates, status grouping, and local search/filter controls. Every live view
-reads exclusively from the documented [HTTP API](/reference/http-api/)
-(`/api/v1/status` and `/api/v1/checks/{id}/history`), and pages still render
-without JavaScript. An external tool can retrieve those same results through the
-API without parsing HTML or opening the database.
+updates, status or configured-group views, local search/filter controls, and a
+**Checks** drill-down showing configuration, availability history, latency
+charts, and diagnostic details. Every live view reads exclusively from the
+documented [HTTP API](/reference/http-api/) (`/api/v1/status`,
+`/api/v1/checks/{id}`, and `/api/v1/checks/{id}/history`), and pages still
+render without JavaScript. An external tool can retrieve those same results
+through the API without parsing HTML or opening the database.
 
 The monitoring API exposes the server overview, check status and history,
 and registered agents. The dashboard and API use the same monitoring data.

@@ -2,6 +2,20 @@ export type Child = Node | string | number | boolean | null | undefined | Child[
 
 export const Fragment = Symbol("Fragment");
 
+const SVG_NS = "http://www.w3.org/2000/svg";
+const SVG_TAGS = new Set([
+  "svg",
+  "g",
+  "path",
+  "polyline",
+  "line",
+  "rect",
+  "circle",
+  "text",
+  "title",
+  "desc",
+]);
+
 type Props = Record<string, unknown> | null;
 
 function appendChild(parent: Node, child: Child): void {
@@ -26,16 +40,16 @@ export function h(
     appendChild(frag, children);
     return frag;
   }
-  const node = document.createElement(tag);
+  const node = SVG_TAGS.has(tag)
+    ? document.createElementNS(SVG_NS, tag)
+    : document.createElement(tag);
   if (props) {
     for (const [key, value] of Object.entries(props)) {
       if (key === "children" || value == null || value === false) continue;
       if (key === "ref" && typeof value === "function") {
-        (value as (el: HTMLElement) => void)(node);
+        (value as (el: Element) => void)(node);
       } else if (key.startsWith("on") && typeof value === "function") {
         node.addEventListener(key.slice(2).toLowerCase(), value as EventListener);
-      } else if (key === "hidden") {
-        node.setAttribute("hidden", "");
       } else if (value === true) {
         node.setAttribute(key, key.startsWith("aria-") ? "true" : "");
       } else {
@@ -49,7 +63,7 @@ export function h(
 
 declare global {
   namespace JSX {
-    type Element = HTMLElement;
+    type Element = HTMLElement | SVGElement;
     interface IntrinsicElements {
       [elemName: string]: Record<string, unknown>;
     }
