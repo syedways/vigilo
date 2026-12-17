@@ -1,0 +1,641 @@
+import "go:context"
+import "go:database/sql"
+import "go:errors"
+import "go:strings"
+
+pub const INCIDENTS_LIMIT = 100
+
+pub struct IncidentPolicy {
+  pub failure_threshold: int,
+  pub recovery_threshold: int,
+  pub reminder_interval_ms: Option<int64>,
+  pub depends_on: Slice<string>,
+}
+
+pub struct CheckIncidentState {
+  pub check_name: string,
+  pub state: string,
+  pub incident_id: Option<int64>,
+  pub consecutive_failures: int,
+  pub consecutive_successes: int,
+  pub last_success_at_ms: Option<int64>,
+  pub last_transition_at_ms: Option<int64>,
+  pub last_evidence_at_ms: Option<int64>,
+  pub last_reason: Option<string>,
+  pub last_detail: Option<string>,
+  pub last_status_code: Option<int>,
+  pub suppressed_by: Option<string>,
+  pub silenced_by: Option<string>,
+  pub next_reminder_at_ms: Option<int64>,
+}
+
+pub struct IncidentRecord {
+  pub id: int64,
+  pub check_name: string,
+  pub source: string,
+  pub state: string,
+  pub opened_at_ms: int64,
+  pub recovered_at_ms: Option<int64>,
+  pub last_success_at_ms: Option<int64>,
+  pub last_evidence_at_ms: int64,
+  pub consecutive_failures: int,
+  pub consecutive_successes: int,
+  pub reason: Option<string>,
+  pub detail: Option<string>,
+  pub status_code: Option<int>,
+  pub suppressed_by: Option<string>,
+  pub silenced_by: Option<string>,
+  pub next_reminder_at_ms: Option<int64>,
+}
+
+pub struct IncidentTransition {
+  pub id: int64,
+  pub incident_id: Option<int64>,
+  pub check_name: string,
+  pub source: string,
+  pub from_state: string,
+  pub to_state: string,
+  pub occurred_at_ms: int64,
+  pub consecutive_failures: int,
+  pub consecutive_successes: int,
+  pub reason: Option<string>,
+  pub detail: Option<string>,
+  pub status_code: Option<int>,
+  pub suppressed_by: Option<string>,
+  pub silenced_by: Option<string>,
+}
+
+pub struct TransitionIntent {
+  pub from_state: string,
+  pub to_state: string,
+  pub occurred_at_ms: int64,
+  pub consecutive_failures: int,
+  pub consecutive_successes: int,
+  pub reason: Option<string>,
+  pub detail: Option<string>,
+  pub status_code: Option<int>,
+  pub suppressed_by: Option<string>,
+  pub silenced_by: Option<string>,
+}
+
+pub enum IncidentAction {
+  None,
+  Open { opened_at_ms: int64 },
+  Update { incident_id: int64 },
+  Recover { incident_id: int64, recovered_at_ms: int64 },
+}
+
+pub struct Observation {
+  pub check_name: string,
+  pub sample: Sample,
+  pub policy: IncidentPolicy,
+  pub silenced_by: Option<string>,
+}
+
+pub struct EvaluationInput {
+  pub sample: Sample,
+  pub policy: IncidentPolicy,
+  pub suppressed_by: Option<string>,
+  pub silenced_by: Option<string>,
+}
+
+pub struct EvaluationOutcome {
+  pub next_state: CheckIncidentState,
+  pub transition: Option<TransitionIntent>,
+  pub action: IncidentAction,
+  pub reminder_due: bool,
+}
+
+pub struct IncidentQuery {
+  pub state: Option<string>,
+  pub check_name: Option<string>,
+  pub limit: int,
+  pub before: Option<int64>,
+}
+
+pub struct IncidentPage {
+  pub incidents: Slice<IncidentRecord>,
+  pub next_before: Option<int64>,
+}
+
+pub struct TransitionQuery {
+  pub incident_id: int64,
+  pub limit: int,
+  pub before: Option<int64>,
+}
+
+pub struct TransitionPage {
+  pub transitions: Slice<IncidentTransition>,
+  pub next_before: Option<int64>,
+}
+
+pub fn empty_check_state(check_name: string) -> CheckIncidentState {
+  CheckIncidentState { check_name, state: "unknown", .. }
+}
+
+fn advance_reminder(due: int64, now: int64, interval: int64) -> int64 {
+  let steps = ((now - due) / interval) + 1
+  due + steps * interval
+}
+
+pub fn evaluate_incident(
+  current: CheckIncidentState,
+  input: EvaluationInput,
+) -> EvaluationOutcome {
+  let sample = input.sample
+  let policy = input.policy
+  let now = sample.checked_at_ms
+  let mut next = CheckIncidentState {
+    check_name: current.check_name,
+    state: current.state,
+    incident_id: current.incident_id,
+    last_success_at_ms: current.last_success_at_ms,
+    last_transition_at_ms: current.last_transition_at_ms,
+    last_evidence_at_ms: Some(now),
+    last_status_code: sample.status_code,
+    ..,
+  }
+  let mut action = IncidentAction.None
+  let mut reminder_due = false
+  if sample.outcome == "up" {
+    next.consecutive_successes = current.consecutive_successes + 1
+    next.last_success_at_ms = Some(now)
+    if current.state == "pending" {
+      next.state = "unknown"
+    } else if current.state == "firing" {
+      if next.consecutive_successes >= policy.recovery_threshold {
+        next.state = "recovered"
+        if let Some(incident_id) = current.incident_id {
+          action = IncidentAction.Recover { incident_id, recovered_at_ms: now }
+        }
+      } else {
+        // retain failure evidence until recovery is confirmed
+        next.last_reason = current.last_reason
+        next.last_detail = current.last_detail
+        next.last_status_code = current.last_status_code
+        next.suppressed_by = current.suppressed_by
+        next.silenced_by = current.silenced_by
+        next.next_reminder_at_ms = current.next_reminder_at_ms
+      }
+    }
+  } else {
+    next.consecutive_failures = current.consecutive_failures + 1
+    next.last_reason = sample.reason
+    next.last_detail = sample.detail
+    next.suppressed_by = input.suppressed_by
+    next.silenced_by = input.silenced_by
+    if current.state == "firing" {
+      let (deadline, due_now) = match (
+        policy.reminder_interval_ms,
+        current.next_reminder_at_ms,
+      ) {
+        (Some(interval), Some(due)) if now >= due => (
+          Some(advance_reminder(due, now, interval)),
+          true,
+        ),
+        (Some(_), Some(due)) => (Some(due), false),
+        (Some(interval), None) => (Some(now + interval), false),
+        (None, _) => (None, false),
+      }
+      next.next_reminder_at_ms = deadline
+      reminder_due = due_now
+    } else {
+      next.incident_id = None
+      if next.consecutive_failures >= policy.failure_threshold {
+        next.state = "firing"
+        next.next_reminder_at_ms = policy.reminder_interval_ms.map(
+          |iv| now + iv,
+        )
+        action = IncidentAction.Open { opened_at_ms: now }
+      } else {
+        next.state = "pending"
+      }
+    }
+  }
+  let transition = if next.state != current.state {
+    next.last_transition_at_ms = Some(now)
+    Some(
+      TransitionIntent {
+        from_state: current.state,
+        to_state: next.state,
+        occurred_at_ms: now,
+        consecutive_failures: next.consecutive_failures,
+        consecutive_successes: next.consecutive_successes,
+        reason: next.last_reason,
+        detail: next.last_detail,
+        status_code: next.last_status_code,
+        suppressed_by: next.suppressed_by,
+        silenced_by: next.silenced_by,
+      },
+    )
+  } else {
+    if next.state == "firing" {
+      if let Some(incident_id) = current.incident_id {
+        action = IncidentAction.Update { incident_id }
+      }
+    }
+    None
+  }
+  EvaluationOutcome { next_state: next, transition, action, reminder_due }
+}
+
+pub fn record_observation(
+  db: mut Ref<sql.DB>,
+  ctx: context.Context,
+  obs: Observation,
+) -> Result<EvaluationOutcome, error> {
+  let check_name = obs.check_name
+  let sample = obs.sample
+  let policy = obs.policy
+  let mut tx = db.BeginTx(ctx, None)?
+  defer tx.Rollback()
+  insert_sample(tx, ctx, check_name, sample)?
+  let mut row = tx.QueryRowContext(ctx, SELECT_STATE_SQL, check_name)
+  let current = scan_check_state_row(row, check_name)?
+  let suppressed_by = active_dependency_failure(tx, ctx, policy.depends_on)?
+  let input = EvaluationInput {
+    sample,
+    policy,
+    suppressed_by,
+    silenced_by: obs.silenced_by,
+  }
+  let mut outcome = evaluate_incident(current, input)
+  match outcome.action {
+    IncidentAction.Open { opened_at_ms } => {
+      let res = tx.ExecContext(
+        ctx,
+        "INSERT INTO incidents (
+           check_name, source, state, opened_at_ms, recovered_at_ms,
+           last_success_at_ms, last_evidence_at_ms, consecutive_failures,
+           consecutive_successes, last_reason, last_detail, last_status_code,
+           suppressed_by, silenced_by, next_reminder_at_ms
+         ) VALUES (?, ?, 'firing', ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        check_name,
+        sample.source,
+        opened_at_ms,
+        to_sql_null(outcome.next_state.last_success_at_ms),
+        opened_at_ms,
+        outcome.next_state.consecutive_failures,
+        outcome.next_state.consecutive_successes,
+        to_sql_null(outcome.next_state.last_reason),
+        to_sql_null(outcome.next_state.last_detail),
+        to_sql_null(outcome.next_state.last_status_code),
+        to_sql_null(outcome.next_state.suppressed_by),
+        to_sql_null(outcome.next_state.silenced_by),
+        to_sql_null(outcome.next_state.next_reminder_at_ms),
+      )?
+      let incident_id = res.LastInsertId()?
+      outcome.next_state.incident_id = Some(incident_id)
+    },
+    IncidentAction.Update { incident_id } => {
+      let _ = tx.ExecContext(
+        ctx,
+        "UPDATE incidents SET
+           last_success_at_ms = ?,
+           last_evidence_at_ms = ?,
+           consecutive_failures = ?,
+           consecutive_successes = ?,
+           last_reason = ?,
+           last_detail = ?,
+           last_status_code = ?,
+           suppressed_by = ?,
+           silenced_by = ?,
+           next_reminder_at_ms = ?
+         WHERE id = ?",
+        to_sql_null(outcome.next_state.last_success_at_ms),
+        outcome.next_state.last_evidence_at_ms.unwrap_or(sample.checked_at_ms),
+        outcome.next_state.consecutive_failures,
+        outcome.next_state.consecutive_successes,
+        to_sql_null(outcome.next_state.last_reason),
+        to_sql_null(outcome.next_state.last_detail),
+        to_sql_null(outcome.next_state.last_status_code),
+        to_sql_null(outcome.next_state.suppressed_by),
+        to_sql_null(outcome.next_state.silenced_by),
+        to_sql_null(outcome.next_state.next_reminder_at_ms),
+        incident_id,
+      )?
+    },
+    IncidentAction.Recover { incident_id, recovered_at_ms } => {
+      let _ = tx.ExecContext(
+        ctx,
+        "UPDATE incidents SET
+           state = 'recovered',
+           recovered_at_ms = ?,
+           last_success_at_ms = ?,
+           last_evidence_at_ms = ?,
+           consecutive_failures = ?,
+           consecutive_successes = ?,
+           next_reminder_at_ms = NULL
+         WHERE id = ?",
+        recovered_at_ms,
+        to_sql_null(outcome.next_state.last_success_at_ms),
+        recovered_at_ms,
+        outcome.next_state.consecutive_failures,
+        outcome.next_state.consecutive_successes,
+        incident_id,
+      )?
+    },
+    IncidentAction.None => (),
+  }
+  upsert_state_in_tx(tx, ctx, outcome.next_state)?
+  if let Some(transition) = outcome.transition {
+    let _ = tx.ExecContext(
+      ctx,
+      "INSERT INTO incident_transitions (
+         incident_id, check_name, source, from_state, to_state, occurred_at_ms,
+         consecutive_failures, consecutive_successes, reason, detail, status_code,
+         suppressed_by, silenced_by
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+      to_sql_null(outcome.next_state.incident_id),
+      check_name,
+      sample.source,
+      transition.from_state,
+      transition.to_state,
+      transition.occurred_at_ms,
+      transition.consecutive_failures,
+      transition.consecutive_successes,
+      to_sql_null(transition.reason),
+      to_sql_null(transition.detail),
+      to_sql_null(transition.status_code),
+      to_sql_null(transition.suppressed_by),
+      to_sql_null(transition.silenced_by),
+    )?
+  }
+  tx.Commit()?
+  Ok(outcome)
+}
+
+fn active_dependency_failure(
+  tx: mut Ref<sql.Tx>,
+  ctx: context.Context,
+  depends_on: Slice<string>,
+) -> Result<Option<string>, error> {
+  let query = "SELECT state FROM check_incident_state WHERE check_name = ?"
+  for dep in depends_on {
+    let mut state = ""
+    let err = tx.QueryRowContext(ctx, query, dep).Scan(&state)
+    match err {
+      Ok(()) if state == "firing" => return Ok(Some(dep)),
+      Ok(()) => continue,
+      Err(e) if errors.Is(e, sql.ErrNoRows) => continue,
+      Err(e) => return Err(e),
+    }
+  }
+  Ok(None)
+}
+
+const SELECT_STATE_SQL = "SELECT check_name, state, incident_id, consecutive_failures, consecutive_successes,
+  last_success_at_ms, last_transition_at_ms, last_evidence_at_ms,
+  last_reason, last_detail, last_status_code, suppressed_by, silenced_by, next_reminder_at_ms
+  FROM check_incident_state WHERE check_name = ?"
+
+fn scan_check_state_row(
+  row: mut RowScanner,
+  check_name: string,
+) -> Result<CheckIncidentState, error> {
+  let mut state = CheckIncidentState { .. }
+  let mut incident_id: sql.Null<int64> = sql.Null { .. }
+  let mut last_success_at_ms: sql.Null<int64> = sql.Null { .. }
+  let mut last_transition_at_ms: sql.Null<int64> = sql.Null { .. }
+  let mut last_evidence_at_ms: sql.Null<int64> = sql.Null { .. }
+  let mut last_reason: sql.Null<string> = sql.Null { .. }
+  let mut last_detail: sql.Null<string> = sql.Null { .. }
+  let mut last_status_code: sql.Null<int> = sql.Null { .. }
+  let mut suppressed_by: sql.Null<string> = sql.Null { .. }
+  let mut silenced_by: sql.Null<string> = sql.Null { .. }
+  let mut next_reminder_at_ms: sql.Null<int64> = sql.Null { .. }
+  if let Err(err) = row.Scan(
+    &state.check_name,
+    &state.state,
+    &incident_id,
+    &state.consecutive_failures,
+    &state.consecutive_successes,
+    &last_success_at_ms,
+    &last_transition_at_ms,
+    &last_evidence_at_ms,
+    &last_reason,
+    &last_detail,
+    &last_status_code,
+    &suppressed_by,
+    &silenced_by,
+    &next_reminder_at_ms,
+  ) {
+    if errors.Is(err, sql.ErrNoRows) {
+      return Ok(empty_check_state(check_name))
+    }
+    return Err(err)
+  }
+  state.incident_id = from_sql_null(incident_id)
+  state.last_success_at_ms = from_sql_null(last_success_at_ms)
+  state.last_transition_at_ms = from_sql_null(last_transition_at_ms)
+  state.last_evidence_at_ms = from_sql_null(last_evidence_at_ms)
+  state.last_reason = from_sql_null(last_reason)
+  state.last_detail = from_sql_null(last_detail)
+  state.last_status_code = from_sql_null(last_status_code)
+  state.suppressed_by = from_sql_null(suppressed_by)
+  state.silenced_by = from_sql_null(silenced_by)
+  state.next_reminder_at_ms = from_sql_null(next_reminder_at_ms)
+  Ok(state)
+}
+
+pub fn read_check_incident_state(
+  db: mut Ref<sql.DB>,
+  ctx: context.Context,
+  check_name: string,
+) -> Result<CheckIncidentState, error> {
+  let mut row = db.QueryRowContext(ctx, SELECT_STATE_SQL, check_name)
+  scan_check_state_row(row, check_name)
+}
+
+fn upsert_state_in_tx(
+  tx: mut Ref<sql.Tx>,
+  ctx: context.Context,
+  state: CheckIncidentState,
+) -> Result<(), error> {
+  let _ = tx.ExecContext(
+    ctx,
+    "INSERT INTO check_incident_state (
+       check_name, state, incident_id, consecutive_failures, consecutive_successes,
+       last_success_at_ms, last_transition_at_ms, last_evidence_at_ms,
+       last_reason, last_detail, last_status_code, suppressed_by, silenced_by, next_reminder_at_ms
+     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+     ON CONFLICT(check_name) DO UPDATE SET
+       state = excluded.state,
+       incident_id = excluded.incident_id,
+       consecutive_failures = excluded.consecutive_failures,
+       consecutive_successes = excluded.consecutive_successes,
+       last_success_at_ms = excluded.last_success_at_ms,
+       last_transition_at_ms = excluded.last_transition_at_ms,
+       last_evidence_at_ms = excluded.last_evidence_at_ms,
+       last_reason = excluded.last_reason,
+       last_detail = excluded.last_detail,
+       last_status_code = excluded.last_status_code,
+       suppressed_by = excluded.suppressed_by,
+       silenced_by = excluded.silenced_by,
+       next_reminder_at_ms = excluded.next_reminder_at_ms",
+    state.check_name,
+    state.state,
+    to_sql_null(state.incident_id),
+    state.consecutive_failures,
+    state.consecutive_successes,
+    to_sql_null(state.last_success_at_ms),
+    to_sql_null(state.last_transition_at_ms),
+    to_sql_null(state.last_evidence_at_ms),
+    to_sql_null(state.last_reason),
+    to_sql_null(state.last_detail),
+    to_sql_null(state.last_status_code),
+    to_sql_null(state.suppressed_by),
+    to_sql_null(state.silenced_by),
+    to_sql_null(state.next_reminder_at_ms),
+  )?
+  Ok(())
+}
+
+const SELECT_INCIDENT_FIELDS = "SELECT
+  id, check_name, source, state, opened_at_ms, recovered_at_ms,
+  last_success_at_ms, last_evidence_at_ms,
+  consecutive_failures, consecutive_successes,
+  last_reason, last_detail, last_status_code, suppressed_by, silenced_by, next_reminder_at_ms
+  FROM incidents"
+
+fn scan_incident(row: mut RowScanner) -> Result<(int64, IncidentRecord), error> {
+  let mut record = IncidentRecord { .. }
+  let mut recovered_at_ms: sql.Null<int64> = sql.Null { .. }
+  let mut last_success_at_ms: sql.Null<int64> = sql.Null { .. }
+  let mut reason: sql.Null<string> = sql.Null { .. }
+  let mut detail: sql.Null<string> = sql.Null { .. }
+  let mut status_code: sql.Null<int> = sql.Null { .. }
+  let mut suppressed_by: sql.Null<string> = sql.Null { .. }
+  let mut silenced_by: sql.Null<string> = sql.Null { .. }
+  let mut next_reminder_at_ms: sql.Null<int64> = sql.Null { .. }
+  row.Scan(
+    &record.id,
+    &record.check_name,
+    &record.source,
+    &record.state,
+    &record.opened_at_ms,
+    &recovered_at_ms,
+    &last_success_at_ms,
+    &record.last_evidence_at_ms,
+    &record.consecutive_failures,
+    &record.consecutive_successes,
+    &reason,
+    &detail,
+    &status_code,
+    &suppressed_by,
+    &silenced_by,
+    &next_reminder_at_ms,
+  )?
+  record.recovered_at_ms = from_sql_null(recovered_at_ms)
+  record.last_success_at_ms = from_sql_null(last_success_at_ms)
+  record.reason = from_sql_null(reason)
+  record.detail = from_sql_null(detail)
+  record.status_code = from_sql_null(status_code)
+  record.suppressed_by = from_sql_null(suppressed_by)
+  record.silenced_by = from_sql_null(silenced_by)
+  record.next_reminder_at_ms = from_sql_null(next_reminder_at_ms)
+  Ok((record.id, record))
+}
+
+pub fn incident_by_id(
+  db: mut Ref<sql.DB>,
+  ctx: context.Context,
+  id: int64,
+) -> Result<Option<IncidentRecord>, error> {
+  let query = f"{SELECT_INCIDENT_FIELDS} WHERE id = ?"
+  let mut row = db.QueryRowContext(ctx, query, id)
+  match scan_incident(row) {
+    Ok((_, record)) => Ok(Some(record)),
+    Err(err) if errors.Is(err, sql.ErrNoRows) => Ok(None),
+    Err(err) => Err(err),
+  }
+}
+
+pub fn read_incident_page(
+  db: mut Ref<sql.DB>,
+  ctx: context.Context,
+  request: IncidentQuery,
+) -> Result<IncidentPage, error> {
+  let mut clauses: Slice<string> = []
+  let mut args: Slice<Unknown> = []
+  if let Some(state) = request.state {
+    clauses = clauses.append("state = ?")
+    args = args.append(state)
+  }
+  if let Some(check_name) = request.check_name {
+    clauses = clauses.append("check_name = ?")
+    args = args.append(check_name)
+  }
+  if let Some(before) = request.before {
+    clauses = clauses.append("id < ?")
+    args = args.append(before)
+  }
+  let filter = if clauses.is_empty() {
+    ""
+  } else {
+    f" WHERE {strings.Join(clauses, " AND ")}"
+  }
+  let limit = request.limit
+  args = args.append(limit + 1)
+  let query = f"{SELECT_INCIDENT_FIELDS}{filter} ORDER BY id DESC LIMIT ?"
+  let mut rows = db.QueryContext(ctx, query, args...)?
+  let (incidents, next_before) = collect_page(rows, limit, scan_incident)?
+  Ok(IncidentPage { incidents, next_before })
+}
+
+pub fn incident_transitions_page(
+  db: mut Ref<sql.DB>,
+  ctx: context.Context,
+  request: TransitionQuery,
+) -> Result<TransitionPage, error> {
+  let id = request.incident_id
+  let limit = request.limit
+  let cap = limit + 1
+  let boundary = request.before.map_or("", |_| " AND id < ?")
+  let base = "SELECT id, incident_id, check_name, source, from_state, to_state, occurred_at_ms,
+     consecutive_failures, consecutive_successes, reason, detail, status_code, suppressed_by, silenced_by
+     FROM incident_transitions
+     WHERE incident_id = ?"
+  let query = f"{base}{boundary} ORDER BY id DESC LIMIT ?"
+  let mut rows = match request.before {
+    Some(before) => db.QueryContext(ctx, query, id, before, cap)?,
+    None => db.QueryContext(ctx, query, id, cap)?,
+  }
+  let (transitions, next_before) = collect_page(rows, limit, scan_transition)?
+  Ok(TransitionPage { transitions, next_before })
+}
+
+fn scan_transition(
+  row: mut RowScanner,
+) -> Result<(int64, IncidentTransition), error> {
+  let mut item = IncidentTransition { .. }
+  let mut incident_id: sql.Null<int64> = sql.Null { .. }
+  let mut reason: sql.Null<string> = sql.Null { .. }
+  let mut detail: sql.Null<string> = sql.Null { .. }
+  let mut status_code: sql.Null<int> = sql.Null { .. }
+  let mut suppressed_by: sql.Null<string> = sql.Null { .. }
+  let mut silenced_by: sql.Null<string> = sql.Null { .. }
+  row.Scan(
+    &item.id,
+    &incident_id,
+    &item.check_name,
+    &item.source,
+    &item.from_state,
+    &item.to_state,
+    &item.occurred_at_ms,
+    &item.consecutive_failures,
+    &item.consecutive_successes,
+    &reason,
+    &detail,
+    &status_code,
+    &suppressed_by,
+    &silenced_by,
+  )?
+  item.incident_id = from_sql_null(incident_id)
+  item.reason = from_sql_null(reason)
+  item.detail = from_sql_null(detail)
+  item.status_code = from_sql_null(status_code)
+  item.suppressed_by = from_sql_null(suppressed_by)
+  item.silenced_by = from_sql_null(silenced_by)
+  Ok((item.id, item))
+}

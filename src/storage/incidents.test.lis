@@ -1,0 +1,332 @@
+import "go:context"
+import "go:database/sql"
+import "go:os"
+import "go:path/filepath"
+import "go:time"
+
+fn down_sample(
+  at_ms: int64,
+  reason: string,
+  status: Option<int>,
+  detail: string,
+) -> Sample {
+  Sample {
+    source: SERVER_SOURCE,
+    checked_at_ms: at_ms,
+    duration_ms: 12,
+    outcome: "down",
+    reason: Some(reason),
+    status_code: status,
+    detail: Some(detail),
+    ..,
+  }
+}
+
+fn up_sample(at_ms: int64, status: Option<int>) -> Sample {
+  Sample {
+    source: SERVER_SOURCE,
+    checked_at_ms: at_ms,
+    duration_ms: 4,
+    outcome: "up",
+    status_code: status,
+    ..,
+  }
+}
+
+#[test]
+fn pure_state_machine_handles_flapping_thresholds_reminders_and_recovery() {
+  let policy = IncidentPolicy {
+    failure_threshold: 3,
+    recovery_threshold: 2,
+    reminder_interval_ms: Some(10000),
+    depends_on: [],
+  }
+  let mut state = empty_check_state("api")
+  let step = |s, sample| evaluate_incident(
+    s,
+    EvaluationInput { sample, policy, .. },
+  )
+
+  // initial up sample keeps state unknown without transition.
+  let s0 = step(state, up_sample(1000, Some(200)))
+  assert s0.transition.is_none()
+  assert s0.next_state.state == "unknown"
+  assert s0.next_state.consecutive_successes == 1
+  assert s0.next_state.last_success_at_ms == Some(1000 as int64)
+  state = s0.next_state
+
+  // flapping: 2 failures then 1 up clears pending back to unknown.
+  let f1 = step(
+    state,
+    down_sample(2000, "unexpected_response", Some(503), "503"),
+  )
+  assert f1.next_state.state == "pending"
+  assert f1.next_state.consecutive_failures == 1
+  assert f1.transition.map_or(
+    false,
+    |t| t.from_state == "unknown" && t.to_state == "pending",
+  )
+  state = f1.next_state
+
+  let f2 = step(
+    state,
+    down_sample(3000, "unexpected_response", Some(503), "503"),
+  )
+  assert f2.next_state.state == "pending"
+  assert f2.next_state.consecutive_failures == 2
+  assert f2.transition.is_none()
+  state = f2.next_state
+
+  let clear = step(state, up_sample(4000, Some(200)))
+  assert clear.next_state.state == "unknown"
+  assert clear.next_state.consecutive_failures == 0
+  assert clear.transition.map_or(
+    false,
+    |t| t.from_state == "pending" && t.to_state == "unknown",
+  )
+  state = clear.next_state
+
+  // three consecutive failures open incident and schedule first reminder.
+  for ts in [5000, 6000] {
+    state = step(state, down_sample(ts as int64, "timeout", None, "timed out")).next_state
+  }
+  let open_input = EvaluationInput {
+    sample: down_sample(7000, "timeout", None, "timed out"),
+    policy,
+    silenced_by: Some("maint"),
+    ..,
+  }
+  let open = evaluate_incident(state, open_input)
+  let assert IncidentAction.Open { opened_at_ms: 7000 } = open.action
+  assert open.next_state.state == "firing"
+  assert open.next_state.next_reminder_at_ms == Some(17000 as int64)
+  assert open.next_state.silenced_by == Some("maint")
+  state = CheckIncidentState { incident_id: Some(1), ..open.next_state }
+
+  // reminder before deadline does not fire; at/past deadline advances past now.
+  let early = step(state, down_sample(16999, "timeout", None, "timed out"))
+  assert !early.reminder_due
+  assert early.next_state.next_reminder_at_ms == Some(17000 as int64)
+  state = early.next_state
+
+  let due = step(state, down_sample(27000, "timeout", None, "timed out"))
+  assert due.reminder_due
+  assert due.next_state.next_reminder_at_ms == Some(37000 as int64)
+  state = due.next_state
+
+  // 1st up while firing keeps incident open; 2nd recovers; 3rd does not re-recover.
+  let r1 = step(state, up_sample(28000, Some(200)))
+  assert r1.next_state.state == "firing"
+  assert r1.next_state.consecutive_successes == 1
+  assert r1.transition.is_none()
+  state = r1.next_state
+
+  let r2 = step(state, up_sample(29000, Some(200)))
+  let assert IncidentAction.Recover { incident_id: 1, recovered_at_ms: 29000 } = r2.action
+  assert r2.next_state.state == "recovered"
+  assert r2.transition.map_or(
+    false,
+    |t| t.from_state == "firing" && t.to_state == "recovered",
+  )
+  state = r2.next_state
+
+  let r3 = step(state, up_sample(30000, Some(200)))
+  assert r3.transition.is_none()
+  let assert IncidentAction.None = r3.action
+  assert r3.next_state.state == "recovered"
+
+  // direct failure_threshold = 1 fires on first failure from recovered.
+  let immediate = IncidentPolicy { failure_threshold: 1, ..policy }
+  let second_input = EvaluationInput {
+    sample: down_sample(31000, "connect", None, "connection refused"),
+    policy: immediate,
+    ..,
+  }
+  let second = evaluate_incident(state, second_input)
+  let assert IncidentAction.Open { opened_at_ms: 31000 } = second.action
+  assert second.next_state.state == "firing"
+  assert second.transition.map_or(
+    false,
+    |t| t.from_state == "recovered" && t.to_state == "firing",
+  )
+}
+
+#[test]
+fn sqlite_incident_persistence_restart_dependencies_and_pagination() -> Result<(), error> {
+  let dir = os.MkdirTemp("", "vigilo-incidents-")?
+  defer {
+    let _ = os.RemoveAll(dir)
+  }
+  let db_path = filepath.Join(dir, "state.db")
+  let mut db = open(db_path)?
+  let ctx = context.Background()
+  let base = time.Now().UnixMilli()
+
+  let upstream_policy = IncidentPolicy {
+    failure_threshold: 1,
+    recovery_threshold: 1,
+    reminder_interval_ms: None,
+    depends_on: [],
+  }
+  let child_policy = IncidentPolicy {
+    failure_threshold: 2,
+    recovery_threshold: 2,
+    reminder_interval_ms: Some(60000),
+    depends_on: ["upstream"],
+  }
+
+  let record = |
+    target: mut Ref<sql.DB>,
+    check_name,
+    sample,
+    policy,
+    silenced_by,
+  | {
+    let obs = Observation { check_name, sample, policy, silenced_by }
+    record_observation(target, ctx, obs)
+  }
+
+  // upstream opens firing incident #1.
+  let _ = record(
+    db,
+    "upstream",
+    down_sample(base, "connect", None, "connection refused"),
+    upstream_policy,
+    None,
+  )?
+  // child fails twice -> incident #2 opens with suppressed_by = Some("upstream"), raw samples still saved.
+  let _ = record(
+    db,
+    "child",
+    down_sample(base + 1000, "connect", None, "connection refused"),
+    child_policy,
+    None,
+  )?
+  let _ = record(
+    db,
+    "child",
+    down_sample(base + 2000, "connect", None, "connection refused"),
+    child_policy,
+    None,
+  )?
+
+  let child_history = history_page(db, ctx, recent("child"))?.samples
+  assert child_history.length() == 2
+
+  // upstream recovers -> next child failure clears suppressed_by while remaining incident #2.
+  let _ = record(
+    db,
+    "upstream",
+    up_sample(base + 3000, Some(200)),
+    upstream_policy,
+    None,
+  )?
+  let _ = record(
+    db,
+    "child",
+    down_sample(base + 4000, "timeout", None, "probe timed out"),
+    child_policy,
+    Some("window"),
+  )?
+
+  // simulate server restart: close & reopen DB.
+  db.Close()?
+  let mut reopened = open(db_path)?
+  defer reopened.Close()
+
+  let state = read_check_incident_state(reopened, ctx, "child")?
+  assert state.state == "firing"
+  assert state.incident_id == Some(2 as int64)
+  assert state.consecutive_failures == 3
+  assert state.suppressed_by.is_none()
+  assert state.silenced_by == Some("window")
+
+  // paginate incidents (limit 1 + before cursor) and filter by state.
+  let page1 = read_incident_page(reopened, ctx, IncidentQuery { limit: 1, .. })?
+  assert page1.incidents.length() == 1
+  assert page1.incidents[0].id == 2
+  let assert Some(cursor) = page1.next_before
+  let page2 = read_incident_page(
+    reopened,
+    ctx,
+    IncidentQuery {
+      state: None,
+      check_name: None,
+      limit: 1,
+      before: Some(cursor),
+    },
+  )?
+  assert page2.incidents.length() == 1
+  assert page2.incidents[0].id == 1
+  assert page2.next_before.is_none()
+
+  let firing = read_incident_page(
+    reopened,
+    ctx,
+    IncidentQuery { state: Some("firing"), limit: 10, .. },
+  )?
+  assert firing.incidents.length() == 1
+  assert firing.incidents[0].check_name == "child"
+
+  // recover child with 2 successes across restart -> second outage opens incident #3.
+  let _ = record(
+    reopened,
+    "child",
+    up_sample(base + 5000, Some(200)),
+    child_policy,
+    None,
+  )?
+  let _ = record(
+    reopened,
+    "child",
+    up_sample(base + 6000, Some(200)),
+    child_policy,
+    None,
+  )?
+  let assert Some(closed) = incident_by_id(reopened, ctx, 2)?
+  assert closed.state == "recovered"
+  assert closed.recovered_at_ms == Some(base + 6000)
+  assert closed.last_success_at_ms == Some(base + 6000)
+  assert closed.consecutive_failures == 0
+  assert closed.consecutive_successes == 2
+  // incident preserves latest failure reason/detail even after recovery.
+  assert closed.reason == Some("timeout")
+
+  // extra successes and a later outage must not mutate recovered incident #2.
+  let _ = record(
+    reopened,
+    "child",
+    up_sample(base + 6500, Some(200)),
+    child_policy,
+    None,
+  )?
+
+  let transitions = incident_transitions_page(
+    reopened,
+    ctx,
+    TransitionQuery { incident_id: 2, limit: 10, before: None },
+  )?
+  assert transitions.transitions.length() == 2
+  assert transitions.transitions[0].from_state == "firing"
+  assert transitions.transitions[0].to_state == "recovered"
+  assert transitions.transitions[1].from_state == "pending"
+  assert transitions.transitions[1].to_state == "firing"
+
+  for offset in [7000, 8000] {
+    let sample = down_sample(
+      base + (offset as int64),
+      "connect",
+      None,
+      "connection refused",
+    )
+    let _ = record(reopened, "child", sample, child_policy, None)?
+  }
+  let assert Some(closed_after) = incident_by_id(reopened, ctx, 2)?
+  assert closed_after.last_success_at_ms == Some(base + 6000)
+  assert closed_after.consecutive_failures == 0
+  assert closed_after.consecutive_successes == 2
+  let assert Some(third) = incident_by_id(reopened, ctx, 3)?
+  assert third.state == "firing"
+  assert third.opened_at_ms == base + 8000
+  Ok(())
+}

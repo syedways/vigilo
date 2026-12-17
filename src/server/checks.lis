@@ -1,7 +1,6 @@
 import "go:context"
 import "go:crypto/tls"
 import "go:crypto/x509"
-import "go:database/sql"
 import "go:errors"
 import "go:fmt"
 import "go:maps"
@@ -172,35 +171,53 @@ fn sample_once(
   Some((started, probe_sample(started, duration_ms, result)))
 }
 
-fn run_check(
+struct CheckRunner {
   ctx: context.Context,
-  db: mut Ref<sql.DB>,
   slots: Channel<()>,
-  name: string,
-  check: Check,
-  initial_delay: time.Duration,
-) {
-  let probe_once: fn() -> ProbeResult = match check.probe {
-    Probe.Http { url, expected_status, follow_redirects } => {
-      let client = new_http_client(check.timeout, follow_redirects)
-      || probe_http(ctx, &client, url, expected_status, follow_redirects)
-    },
-    Probe.Tcp { address } => {
-      let dialer = new_tcp_dialer(check.timeout)
-      || probe_tcp(ctx, &dialer, address, check.timeout)
-    },
-  }
-  if !wait_delay(ctx, initial_delay) { return }
-  while ctx.Err().is_none() {
-    let Some((started, sample)) = sample_once(ctx, slots, probe_once) else {
-      return
+  record: fn(context.Context, storage.Observation) -> Result<storage.EvaluationOutcome, error>,
+  silence: fn(string, Option<string>, int64) -> Option<string>,
+}
+
+impl CheckRunner {
+  fn run(self, name: string, check: Check, initial_delay: time.Duration) {
+    let ctx = self.ctx
+    let probe_once: fn() -> ProbeResult = match check.probe {
+      Probe.Http { url, expected_status, follow_redirects } => {
+        let client = new_http_client(check.timeout, follow_redirects)
+        || probe_http(ctx, &client, url, expected_status, follow_redirects)
+      },
+      Probe.Tcp { address } => {
+        let dialer = new_tcp_dialer(check.timeout)
+        || probe_tcp(ctx, &dialer, address, check.timeout)
+      },
     }
-    if let Err(err) = storage.record(db, ctx, name, sample) {
-      if ctx.Err().is_some() { return }
-      let _ = fmt.Fprintln(os.Stderr, f"record check {name}: {err}")
+    let policy = storage.IncidentPolicy {
+      failure_threshold: check.incident.failure_threshold,
+      recovery_threshold: check.incident.recovery_threshold,
+      reminder_interval_ms: check.incident.reminder_interval.map(
+        |d| d.Milliseconds(),
+      ),
+      depends_on: check.depends_on,
     }
-    let remaining = next_probe_delay(check.interval, time.Since(started))
-    if !wait_delay(ctx, remaining) { return }
+    if !wait_delay(ctx, initial_delay) { return }
+    while ctx.Err().is_none() {
+      let Some((started, sample)) = sample_once(ctx, self.slots, probe_once) else {
+        return
+      }
+      let silenced_by = (self.silence)(name, check.group, sample.checked_at_ms)
+      let obs = storage.Observation {
+        check_name: name,
+        sample,
+        policy,
+        silenced_by,
+      }
+      if let Err(err) = (self.record)(ctx, obs) {
+        if ctx.Err().is_some() { return }
+        let _ = fmt.Fprintln(os.Stderr, f"record check {name}: {err}")
+      }
+      let remaining = next_probe_delay(check.interval, time.Since(started))
+      if !wait_delay(ctx, remaining) { return }
+    }
   }
 }
 

@@ -520,3 +520,62 @@ fn reporting_names_fit_the_heartbeat_body() {
     assert parse(registration.bytes()).is_ok() == (length == 1013)
   }
 }
+
+#[test]
+fn incident_defaults_silences_and_scoped_readers_parse_strictly() {
+  let valid = "[server]
+  auth = 'none'
+  [server.incidents]
+  failure_threshold = 4
+  recovery_threshold = 3
+  reminder_interval = '15m'
+  [server.checks.gw]
+  address = '127.0.0.1:53'
+  [server.checks.api]
+  url = 'https://example.test/health'
+  failure_threshold = 2
+  reminder_interval = '0s'
+  depends_on = ['gw']
+  [server.silences.maint]
+  starts_at = '2026-12-16T10:00:00Z'
+  ends_at = '2026-12-16T12:00:00Z'
+  checks = ['api']
+  reason = 'Upgrade'
+  [server.readers.ops]
+  token_credential = 'ops-cur'
+  previous_token_file = '/missing/ops-prev'
+  scopes = ['monitoring', 'incidents']
+  revoked = false"
+  let assert Ok(Config.Server(settings)) = parse(valid.bytes())
+  assert settings.incidents.failure_threshold == 4
+  assert settings.incidents.recovery_threshold == 3
+  assert settings.incidents.reminder_interval == Some(15 * time.Minute)
+  let assert Some(api) = settings.checks.get("api")
+  assert api.incident.failure_threshold == 2
+  assert api.incident.recovery_threshold == 3
+  assert api.incident.reminder_interval.is_none()
+  assert api.depends_on.equals(["gw"])
+  let assert Some(maint) = settings.silences.get("maint")
+  assert maint.checks.equals(["api"])
+  assert maint.reason == Some("Upgrade")
+  let assert Some(ops) = settings.readers.get("ops")
+  assert ops.primary == secrets.Source.Credential("ops-cur")
+  assert ops.previous == Some(secrets.Source.File("/missing/ops-prev"))
+  assert ops.scopes.equals([
+    server.ReadScope.Monitoring,
+    server.ReadScope.Incidents,
+  ])
+  assert !ops.revoked
+
+  for invalid in [
+    "[server]\nauth = 'none'\n[server.incidents]\nfailure_threshold = 0",
+    "[server]\nauth = 'none'\n[server.checks.a]\naddress = '127.0.0.1:1'\ndepends_on = ['missing']",
+    "[server]\nauth = 'none'\n[server.checks.a]\naddress = '127.0.0.1:1'\ndepends_on = ['a']",
+    "[server]\nauth = 'none'\n[server.silences.bad]\nstarts_at = '2026-12-16T12:00:00Z'\nends_at = '2026-12-16T10:00:00Z'",
+    "[server]\nauth = 'none'\n[server.silences.bad]\nends_at = '2026-12-16T10:00:00Z'\nchecks = ['unknown']",
+    "[server]\nauth = 'none'\n[server.readers.r]\ntoken_file = '/missing/a'\nprevious_token_file = '/missing/b'\nprevious_token_credential = 'prev'",
+    "[server]\nauth = 'none'\n[server.readers.r]\ntoken_file = '/missing/a'\nscopes = []",
+  ] {
+    assert parse(invalid.bytes()).is_err()
+  }
+}

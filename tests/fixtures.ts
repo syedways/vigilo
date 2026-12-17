@@ -19,7 +19,7 @@ export function runVigilo(args: string[], expectedCode = 0) {
 export function checkServer(
   configPath: string,
   signal: "SIGTERM" | "SIGINT",
-  check?: (address: string) => Promise<void>,
+  check?: (address: string, reload: () => void) => Promise<void>,
   timeout: number = processOptions.timeout,
   env?: Record<string, string>,
 ) {
@@ -31,7 +31,7 @@ export async function checkProcess(
   configPath: string,
   readyLine: RegExp,
   signal: "SIGTERM" | "SIGINT",
-  check?: (match: string) => Promise<void>,
+  check?: (match: string, reload: () => void) => Promise<void>,
   timeout: number = processOptions.timeout,
   env?: Record<string, string>,
 ) {
@@ -58,7 +58,7 @@ export async function checkProcess(
       throw new Error(`${role} did not announce readiness\n${output}${await stderr}`);
     }
 
-    await check?.(address);
+    await check?.(address, () => child.kill("SIGHUP"));
     child.kill(signal);
     const exitCode = await child.exited;
     expect(exitCode, `${role} exited on ${signal}: ${await stderr}`).toBe(0);

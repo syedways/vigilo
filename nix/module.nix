@@ -38,12 +38,65 @@ let
       description = "TOML settings for this service";
     };
   };
+  readerRegistrations = lib.mkOption {
+    type = lib.types.attrsOf (
+      lib.types.submodule {
+        options = {
+          tokenFile = lib.mkOption {
+            type = absPath;
+            example = "/run/secrets/vigilo-reader";
+            description = "absolute runtime token path loaded as a systemd credential";
+          };
+          previousTokenFile = lib.mkOption {
+            type = lib.types.nullOr absPath;
+            default = null;
+            example = "/run/secrets/vigilo-reader-previous";
+            description = "optional previous runtime token path accepted during key rotation";
+          };
+          scopes = lib.mkOption {
+            type = lib.types.nullOr (
+              lib.types.listOf (
+                lib.types.enum [
+                  "monitoring"
+                  "incidents"
+                  "deliveries"
+                ]
+              )
+            );
+            default = null;
+            description = "optional read scopes granted to this reader token";
+          };
+          revoked = lib.mkOption {
+            type = lib.types.bool;
+            default = false;
+            description = "revoke all tokens for this reader without interrupting other clients";
+          };
+        };
+      }
+    );
+    default = { };
+    description = "read-only API clients whose tokens are loaded as systemd credentials";
+  };
   passwordFile = cfg.server.admin.passwordFile;
   serverAdmin = cfg.server.settings.admin or { };
   serverReaders = cfg.server.settings.readers or { };
-  managedReaders = lib.mapAttrs (name: _: {
-    token_credential = "vigilo-reader-${name}";
-  }) cfg.server.readers;
+  readerPrimaryCred = name: "vigilo-reader-primary-${name}";
+  readerPreviousCred = name: "vigilo-reader-previous-${name}";
+  managedReaders = lib.mapAttrs (
+    name: reader:
+    {
+      token_credential = readerPrimaryCred name;
+    }
+    // lib.optionalAttrs (reader.previousTokenFile != null) {
+      previous_token_credential = readerPreviousCred name;
+    }
+    // lib.optionalAttrs (reader.scopes != null) {
+      inherit (reader) scopes;
+    }
+    // lib.optionalAttrs reader.revoked {
+      inherit (reader) revoked;
+    }
+  ) cfg.server.readers;
   serverAgents = cfg.server.settings.agents or { };
   managedAgents = lib.mapAttrs (name: _: {
     token_credential = "vigilo-agent-${name}";
@@ -138,7 +191,7 @@ in
         description = "absolute runtime secret path loaded as a systemd credential; restart server after rotation";
       };
       agents = registrations "registered agents whose tokens are loaded as systemd credentials";
-      readers = registrations "read-only API clients whose tokens are loaded as systemd credentials";
+      readers = readerRegistrations;
     };
     agent = roleOptions "agent" // {
       tokenFile = lib.mkOption {
@@ -171,6 +224,7 @@ in
         message = "services.vigilo.server.readers.${name} conflicts with settings.readers.${name}";
       }) cfg.server.readers;
       serviceConfig = {
+        ExecReload = "${pkgs.coreutils}/bin/kill -HUP $MAINPID";
         StateDirectory = "vigilo";
         StateDirectoryMode = "0700";
         LoadCredential =
@@ -178,9 +232,17 @@ in
           ++ lib.mapAttrsToList (
             name: agent: credential "vigilo-agent-${name}" agent.tokenFile
           ) cfg.server.agents
-          ++ lib.mapAttrsToList (
-            name: reader: credential "vigilo-reader-${name}" reader.tokenFile
-          ) cfg.server.readers;
+          ++ lib.concatLists (
+            lib.mapAttrsToList (
+              name: reader:
+              lib.optionals (!reader.revoked) (
+                [ (credential (readerPrimaryCred name) reader.tokenFile) ]
+                ++ lib.optional (reader.previousTokenFile != null) (
+                  credential (readerPreviousCred name) reader.previousTokenFile
+                )
+              )
+            ) cfg.server.readers
+          );
       };
     })
     (mkRole {

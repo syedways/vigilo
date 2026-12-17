@@ -28,9 +28,18 @@ struct ServerInput {
   tls: TlsInput,
   startup_grace: string,
   max_concurrent_probes: int,
+  incidents: IncidentsInput,
   checks: Map<string, CheckInput>,
-  readers: Map<string, TokenInput>,
+  silences: Map<string, SilenceInput>,
+  readers: Map<string, ReaderInput>,
   agents: Map<string, TokenInput>,
+}
+
+#[toml]
+struct IncidentsInput {
+  failure_threshold: int,
+  recovery_threshold: int,
+  reminder_interval: string,
 }
 
 #[toml]
@@ -45,6 +54,19 @@ struct CheckInput {
   timeout: string,
   expected_status: Slice<int>,
   follow_redirects: bool,
+  failure_threshold: int,
+  recovery_threshold: int,
+  reminder_interval: string,
+  depends_on: Slice<string>,
+}
+
+#[toml]
+struct SilenceInput {
+  starts_at: string,
+  ends_at: string,
+  checks: Slice<string>,
+  groups: Slice<string>,
+  reason: string,
 }
 
 #[toml]
@@ -70,6 +92,16 @@ struct AgentInput {
 
 #[toml]
 struct TokenInput { token_file: string, token_credential: string }
+
+#[toml]
+struct ReaderInput {
+  token_file: string,
+  token_credential: string,
+  previous_token_file: string,
+  previous_token_credential: string,
+  scopes: Slice<string>,
+  revoked: bool,
+}
 
 struct DecodedConfig { input: SectionsInput, fields: Map<string, Unknown> }
 

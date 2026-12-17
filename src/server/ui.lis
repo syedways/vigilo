@@ -18,6 +18,7 @@ const PAGE = "<!doctype html>
     <nav aria-label='Main navigation'>
       <a href='/'{{if eq .Title \"Overview\"}} aria-current='page'{{end}}>Overview</a>
       <a href='/checks'{{if eq .Title \"Checks\"}} aria-current='page'{{end}}>Checks</a>
+      <a href='/incidents'{{if eq .Title \"Incidents\"}} aria-current='page'{{end}}>Incidents</a>
       <a href='/agents'{{if eq .Title \"Agents\"}} aria-current='page'{{end}}>Agents</a>
     </nav>
   </div>

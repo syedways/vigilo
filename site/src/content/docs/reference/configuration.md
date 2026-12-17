@@ -219,10 +219,48 @@ Choose exactly one source per reader. For systemd, replace `token_file` with
 `token_credential = "dashboard"` and set
 `LoadCredential=dashboard:/run/secrets/vigilo-dashboard` on the server unit.
 Reader names use lowercase ASCII letters, digits, underscores and hyphens.
-The server loads tokens at startup. Restart it after rotation or revocation.
+To rotate a token, set the new primary source and point `previous_token_file`
+or `previous_token_credential` at the old token. Reload, migrate clients,
+then remove the previous source and reload again. Set `revoked = true` to
+disable both tokens without reading either secret.
 Reusing a token across readers, agents or the admin password prevents startup,
 even if the hex case differs. Use HTTPS for remote requests.
 See [Using the HTTP API](/reference/http-api/) for an example client.
+
+## Reloading access and silences
+
+Send `SIGHUP` to the server to reread admin credentials, reader grants, agent
+tokens and maintenance silences together. A failed reload preserves the last
+working settings. Changing the listen address, TLS paths, authentication mode,
+`server.storage.path` or agent names causes the server to reject the reload.
+Restart for these changes, new certificates, probe settings or changes to
+systemd credentials that the service manager supplies at startup.
+
+## Incident policy and maintenance
+
+```toml
+[server.incidents]
+failure_threshold = 3
+recovery_threshold = 2
+reminder_interval = "30m"
+
+[server.silences.upgrade]
+groups = ["edge"]
+starts_at = "2027-01-12T01:00:00Z"
+ends_at = "2027-01-12T02:00:00Z"
+reason = "Router upgrade"
+```
+
+The first failure starts a pending incident unless it already meets the
+opening threshold. A success clears pending failures. A firing incident
+remains open until the recovery threshold is met. The server persists the
+counts across restarts. Reminder deadlines are recorded on observations.
+This version does not send notifications.
+
+Set the same thresholds or reminder interval under a check to override the
+defaults. A firing dependency marks the observation as suppressed. Silences
+match any listed check or group. Omitting both lists or leaving both empty
+matches **every check**. Silences and suppression preserve probe history.
 
 ## All settings
 
@@ -237,7 +275,7 @@ or underscores.
 | `server.auth` | `"password"` | `"password"` for one configured admin, or `"none"` to disable built-in authentication |
 | `server.tls.certificate_file` | None | Absolute path to the PEM certificate chain. Required if `server.tls` is present. |
 | `server.tls.key_file` | None | Absolute path to the matching PEM private key. Required if `server.tls` is present. |
-| `server.storage.path` | `"/var/lib/vigilo/vigilo.db"` | Absolute SQLite database path for check history and agent contacts. |
+| `server.storage.path` | `"/var/lib/vigilo/vigilo.db"` | Absolute SQLite database path for check history, agent contacts, incident state and transitions. |
 | `server.startup_grace` | `"0s"` | Non-negative duration to wait after server start before probes and staleness start, such as `"10s"`. |
 | `server.max_concurrent_probes` | `16` | Integer from `1` to `1024` bounding concurrent active probes. |
 | `server.checks.<name>.kind` | Inferred from target | `"http"` or `"tcp"`. Optional when only `url` or `address` is set. |
@@ -250,6 +288,22 @@ or underscores.
 | `server.checks.<name>.timeout` | `"5s"` | Per-probe timeout duration of at least `"1ms"`, such as `"750ms"` or `"5s"`. |
 | `server.checks.<name>.expected_status` | Any 2xx (HTTP only) | Non-empty list of unique HTTP status codes from `100` to `599`. |
 | `server.checks.<name>.follow_redirects` | `false` (HTTP only) | Whether HTTP probes follow redirects (up to 10 hops). |
+| `server.incidents.failure_threshold` | `3` | Consecutive failures to open, from 1 to 1000. |
+| `server.incidents.recovery_threshold` | `2` | Consecutive successes to recover, from 1 to 1000. |
+| `server.incidents.reminder_interval` | Disabled | Duration of at least one second or `"0s"` to disable. |
+| `server.checks.<name>.failure_threshold` | Inherited from `server.incidents` | Consecutive failures to open, from 1 to 1000. |
+| `server.checks.<name>.recovery_threshold` | Inherited from `server.incidents` | Consecutive successes to recover, from 1 to 1000. |
+| `server.checks.<name>.reminder_interval` | Inherited from `server.incidents` | Duration of at least one second. Set `"0s"` to disable reminders for this check. |
+| `server.checks.<name>.depends_on` | `[]` | Unique check IDs without dependency cycles. |
+| `server.silences.<id>.starts_at` | Immediate | Inclusive RFC 3339 timestamp. |
+| `server.silences.<id>.ends_at` | Required | Exclusive RFC 3339 timestamp. |
+| `server.silences.<id>.checks` | `[]` | Check IDs to silence. |
+| `server.silences.<id>.groups` | `[]` | Group names to silence. |
+| `server.silences.<id>.reason` | None | Explanation visible to incident readers. |
+| `server.readers.<name>.scopes` | `["monitoring"]` | Nonempty list of unique scopes. Choose from `monitoring`, `incidents` and `deliveries` (reserved). |
+| `server.readers.<name>.revoked` | `false` | Disable the reader. |
+| `server.readers.<name>.previous_token_file` | None | Absolute path to the previous token. Choose at most one previous source. |
+| `server.readers.<name>.previous_token_credential` | None | systemd credential for the previous token. |
 | `server.readers.<name>.token_file` | None | Absolute path to the reader token file. Choose one source per reader. |
 | `server.readers.<name>.token_credential` | None | systemd credential name for the reader token. |
 | `server.agents.<name>.token_file` | None | Absolute path to the machine's token file. Choose one token source per registration. |
@@ -261,7 +315,7 @@ or underscores.
 In password mode, choose one password source. The password must have at least
 6 characters and at most 1,024 bytes on a single line. Vigilo removes a final
 LF or CRLF when reading the file and preserves the other bytes. To rotate the
-password, replace the secret and restart Vigilo.
+password, replace the secret and reload access or restart Vigilo.
 
 The server uses HTTP Basic authentication in password mode. For remote
 access, configure HTTPS directly in Vigilo or use an HTTPS reverse proxy

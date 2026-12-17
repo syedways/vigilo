@@ -8,16 +8,27 @@ import "agent"
 import "config"
 import "server"
 
+fn extract_server_config(
+  loaded: config.Config,
+  path: string,
+) -> Result<server.Config, error> {
+  match loaded {
+    config.Config.Server(settings) | config.Config.Both { server: settings, .. } => Ok(
+      settings,
+    ),
+    config.Config.Agent(_) => Err(errors.New(
+      f"validate config {path}: requires a server section",
+    )),
+  }
+}
+
 fn server_command() -> Command {
   role_command("server", "Start the Vigilo server", |ctx, loaded, path, creds| {
-    let settings = match loaded {
-      config.Config.Server(settings) |
-      config.Config.Both { server: settings, .. } => settings,
-      config.Config.Agent(_) => return Err(errors.New(
-        f"validate config {path}: requires a server section",
-      )),
+    let settings = extract_server_config(loaded, path)?
+    let reload = || -> Result<server.Config, error> {
+      extract_server_config(config.load(path)?, path)
     }
-    server.run(ctx, settings, creds)
+    server.run_with_reload(ctx, settings, creds, Some(reload))
   })
 }
 

@@ -51,7 +51,7 @@ fn heartbeat_enforces_method_auth_before_body_and_strict_payload() -> Result<(),
   let mut recorded: Slice<string> = []
   let configured = Agents {
     names: ["web"],
-    tokens,
+    tokens: || tokens,
     record: |_, name| {
       recorded = recorded.append(name)
       Ok(())

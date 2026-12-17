@@ -82,20 +82,97 @@ fn migrate(db: mut Ref<sql.DB>) -> Result<(), error> {
       create_history_schema(tx, "check_results")?
       create_history_indexes(tx)?
       create_agent_contacts_schema(tx)?
+      create_incidents_schema(tx)?
     },
     1 => {
       create_agent_contacts_schema(tx)?
       migrate_history_to_v3(tx)?
+      create_incidents_schema(tx)?
     },
-    2 => migrate_history_to_v3(tx)?,
-    3 => (),
+    2 => {
+      migrate_history_to_v3(tx)?
+      create_incidents_schema(tx)?
+    },
+    3 => create_incidents_schema(tx)?,
+    4 => (),
     _ if version < 0 => {
       return Err(errors.New("invalid database schema version"))
     },
     _ => return Err(errors.New("database schema is newer than this binary")),
   }
-  if version < 3 { let _ = tx.Exec("PRAGMA user_version = 3")? }
+  if version < 4 { let _ = tx.Exec("PRAGMA user_version = 4")? }
   tx.Commit()
+}
+
+fn create_incidents_schema(tx: mut Ref<sql.Tx>) -> Result<(), error> {
+  for statement in [
+    "CREATE TABLE incidents (
+      id INTEGER PRIMARY KEY,
+      check_name TEXT NOT NULL,
+      source TEXT NOT NULL CHECK(length(source) > 0),
+      state TEXT NOT NULL CHECK(state IN ('firing', 'recovered')),
+      opened_at_ms INTEGER NOT NULL,
+      recovered_at_ms INTEGER,
+      last_success_at_ms INTEGER,
+      last_evidence_at_ms INTEGER NOT NULL,
+      consecutive_failures INTEGER NOT NULL CHECK(consecutive_failures >= 0),
+      consecutive_successes INTEGER NOT NULL CHECK(consecutive_successes >= 0),
+      last_reason TEXT,
+      last_detail TEXT CHECK(
+        last_detail IS NULL OR
+        (length(last_detail) > 0 AND length(CAST(last_detail AS BLOB)) <= 256)
+      ),
+      last_status_code INTEGER CHECK(last_status_code IS NULL OR last_status_code BETWEEN 100 AND 999),
+      suppressed_by TEXT,
+      silenced_by TEXT,
+      next_reminder_at_ms INTEGER
+    )",
+    "CREATE TABLE check_incident_state (
+      check_name TEXT PRIMARY KEY,
+      state TEXT NOT NULL CHECK(state IN ('unknown', 'pending', 'firing', 'recovered')),
+      incident_id INTEGER REFERENCES incidents(id),
+      consecutive_failures INTEGER NOT NULL CHECK(consecutive_failures >= 0),
+      consecutive_successes INTEGER NOT NULL CHECK(consecutive_successes >= 0),
+      last_success_at_ms INTEGER,
+      last_transition_at_ms INTEGER,
+      last_evidence_at_ms INTEGER,
+      last_reason TEXT,
+      last_detail TEXT CHECK(
+        last_detail IS NULL OR
+        (length(last_detail) > 0 AND length(CAST(last_detail AS BLOB)) <= 256)
+      ),
+      last_status_code INTEGER CHECK(last_status_code IS NULL OR last_status_code BETWEEN 100 AND 999),
+      suppressed_by TEXT,
+      silenced_by TEXT,
+      next_reminder_at_ms INTEGER
+    )",
+    "CREATE TABLE incident_transitions (
+      id INTEGER PRIMARY KEY,
+      incident_id INTEGER REFERENCES incidents(id),
+      check_name TEXT NOT NULL,
+      source TEXT NOT NULL CHECK(length(source) > 0),
+      from_state TEXT NOT NULL CHECK(from_state IN ('unknown', 'pending', 'firing', 'recovered')),
+      to_state TEXT NOT NULL CHECK(to_state IN ('unknown', 'pending', 'firing', 'recovered')),
+      occurred_at_ms INTEGER NOT NULL,
+      consecutive_failures INTEGER NOT NULL CHECK(consecutive_failures >= 0),
+      consecutive_successes INTEGER NOT NULL CHECK(consecutive_successes >= 0),
+      reason TEXT,
+      detail TEXT CHECK(
+        detail IS NULL OR
+        (length(detail) > 0 AND length(CAST(detail AS BLOB)) <= 256)
+      ),
+      status_code INTEGER CHECK(status_code IS NULL OR status_code BETWEEN 100 AND 999),
+      suppressed_by TEXT,
+      silenced_by TEXT
+    )",
+    "CREATE INDEX incidents_by_check ON incidents(check_name, id DESC)",
+    "CREATE INDEX incidents_by_state ON incidents(state, id DESC)",
+    "CREATE INDEX incident_transitions_by_incident ON incident_transitions(incident_id, id DESC)",
+    "CREATE INDEX incident_transitions_by_check ON incident_transitions(check_name, id DESC)",
+  ] {
+    let _ = tx.Exec(statement)?
+  }
+  Ok(())
 }
 
 fn create_agent_contacts_schema(tx: mut Ref<sql.Tx>) -> Result<(), error> {

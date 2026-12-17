@@ -1,8 +1,10 @@
 import "go:context"
 import "go:encoding/hex"
 import "go:encoding/json"
+import "go:maps"
 import "go:net/http"
 import "go:net/url"
+import "go:slices"
 import "go:strconv"
 import "go:strings"
 import "go:time"
@@ -39,6 +41,10 @@ struct CheckDetail {
   timeout_ms: int64,
   expected_status: Option<Slice<int>>,
   follow_redirects: Option<bool>,
+  failure_threshold: int,
+  recovery_threshold: int,
+  reminder_interval_ms: Option<int64>,
+  depends_on: Slice<string>,
   stale: bool,
   latest: Option<storage.Sample>,
 }
@@ -67,6 +73,91 @@ struct HistoryPage {
 }
 
 #[json]
+struct IncidentInfo {
+  id: int64,
+  check_id: string,
+  check_name: string,
+  source: string,
+  state: string,
+  opened_at_ms: int64,
+  recovered_at_ms: Option<int64>,
+  last_success_at_ms: Option<int64>,
+  last_evidence_at_ms: int64,
+  consecutive_failures: int,
+  consecutive_successes: int,
+  reason: Option<string>,
+  status_code: Option<int>,
+  detail: Option<string>,
+  suppressed_by: Option<string>,
+  silenced_by: Option<string>,
+  next_reminder_at_ms: Option<int64>,
+}
+
+#[json]
+struct IncidentList {
+  incidents: Slice<IncidentInfo>,
+  next_cursor: Option<string>,
+}
+
+#[json]
+struct IncidentTransitionInfo {
+  id: int64,
+  incident_id: Option<int64>,
+  check_id: string,
+  source: string,
+  from_state: string,
+  to_state: string,
+  occurred_at_ms: int64,
+  consecutive_failures: int,
+  consecutive_successes: int,
+  reason: Option<string>,
+  status_code: Option<int>,
+  detail: Option<string>,
+  suppressed_by: Option<string>,
+  silenced_by: Option<string>,
+}
+
+#[json]
+struct TransitionPage {
+  transitions: Slice<IncidentTransitionInfo>,
+  next_cursor: Option<string>,
+}
+
+#[json]
+struct CheckIncidentInfo {
+  check_id: string,
+  check_name: string,
+  state: string,
+  incident_id: Option<int64>,
+  consecutive_failures: int,
+  consecutive_successes: int,
+  last_success_at_ms: Option<int64>,
+  last_transition_at_ms: Option<int64>,
+  last_evidence_at_ms: Option<int64>,
+  reason: Option<string>,
+  status_code: Option<int>,
+  detail: Option<string>,
+  suppressed_by: Option<string>,
+  silenced_by: Option<string>,
+  next_reminder_at_ms: Option<int64>,
+}
+
+#[json]
+struct SilenceInfo {
+  id: string,
+  starts_at_ms: Option<int64>,
+  ends_at_ms: int64,
+  checks: Slice<string>,
+  groups: Slice<string>,
+  reason: Option<string>,
+  active: bool,
+  expired: bool,
+}
+
+#[json]
+struct SilenceList { silences: Slice<SilenceInfo> }
+
+#[json]
 struct Failure { code: string, message: string }
 
 #[json]
@@ -78,6 +169,11 @@ pub enum Read {
   Checks,
   Check,
   History,
+  Incidents,
+  Incident,
+  IncidentTransitions,
+  CheckIncident,
+  Silences,
   Agents,
   Agent,
 }
@@ -94,9 +190,37 @@ pub fn read_routes() -> Slice<ReadRoute> {
     ReadRoute { path: "/api/v1/checks", operation: Read.Checks },
     ReadRoute { path: "/api/v1/checks/{id}", operation: Read.Check },
     ReadRoute { path: "/api/v1/checks/{id}/history", operation: Read.History },
+    ReadRoute {
+      path: "/api/v1/checks/{id}/incident",
+      operation: Read.CheckIncident,
+    },
+    ReadRoute { path: "/api/v1/incidents", operation: Read.Incidents },
+    ReadRoute { path: "/api/v1/incidents/{id}", operation: Read.Incident },
+    ReadRoute {
+      path: "/api/v1/incidents/{id}/transitions",
+      operation: Read.IncidentTransitions,
+    },
+    ReadRoute { path: "/api/v1/silences", operation: Read.Silences },
     ReadRoute { path: "/api/v1/agents", operation: Read.Agents },
     ReadRoute { path: "/api/v1/agents/{name}", operation: Read.Agent },
   ]
+}
+
+fn required_scope(operation: Read) -> ReadScope {
+  match operation {
+    Read.Incidents |
+    Read.Incident |
+    Read.IncidentTransitions |
+    Read.CheckIncident |
+    Read.Silences => ReadScope.Incidents,
+    Read.Server |
+    Read.Status |
+    Read.Checks |
+    Read.Check |
+    Read.History |
+    Read.Agents |
+    Read.Agent => ReadScope.Monitoring,
+  }
 }
 
 // monitoring reads have at most one identity segment.
@@ -141,7 +265,7 @@ pub fn error_details(reason: ApiError) -> (int, string, string) {
   match reason {
     ApiError.Invalid => (400, "invalid_request", "Invalid request"),
     ApiError.Unauthorized => (401, "unauthorized", "Unauthorized"),
-    ApiError.Forbidden => (403, "forbidden", "Forbidden host"),
+    ApiError.Forbidden => (403, "forbidden", "Forbidden"),
     ApiError.Missing => (404, "not_found", "Resource not found"),
     ApiError.Method => (405, "method_not_allowed", "Method not allowed"),
     ApiError.Unavailable => (
@@ -164,10 +288,14 @@ fn serve_monitoring(
   path: string,
   query: string,
 ) {
-  if !permits(handler.auth, request) && bearer_identity(
-    handler.readers,
-    request,
-  ).is_none() {
+  let access = (handler.access)()
+  let admin_ok = permits(access.auth, request)
+  let grant = if admin_ok {
+    None
+  } else {
+    bearer_reader(access.readers, request)
+  }
+  if !admin_ok && grant.is_none() {
     response.Header().Add("WWW-Authenticate", "Bearer")
     response
       .Header()
@@ -180,21 +308,44 @@ fn serve_monitoring(
     api_error(response, ApiError.Method)
     return
   }
-  match monitoring_read(handler, request.Context(), path, query) {
+  let Some((operation, key)) = read_route(path) else {
+    api_error(response, ApiError.Missing)
+    return
+  }
+  if let Some(reader) = grant {
+    if !reader.has_scope(required_scope(operation)) {
+      api_error(response, ApiError.Forbidden)
+      return
+    }
+  }
+  let req = ReadRequest { operation, key, query }
+  match monitoring_read(handler, access, request.Context(), req) {
     Ok(body) => api_json(response, http.StatusOK, body),
     Err(reason) => api_error(response, reason),
   }
 }
 
+struct ReadRequest { operation: Read, key: string, query: string }
+
+fn allows_query(operation: Read) -> bool {
+  match operation {
+    Read.History | Read.Incidents | Read.IncidentTransitions => true,
+    _ => false,
+  }
+}
+
 fn monitoring_read(
   handler: Handler,
+  access: AccessSnapshot,
   ctx: context.Context,
-  path: string,
-  query: string,
+  req: ReadRequest,
 ) -> Result<Unknown, ApiError> {
-  let (operation, key) = read_route(path).ok_or(ApiError.Missing)?
-  if query != "" && operation != Read.History { return Err(ApiError.Invalid) }
-  match operation {
+  let key = req.key
+  let query = req.query
+  if query != "" && !allows_query(req.operation) {
+    return Err(ApiError.Invalid)
+  }
+  match req.operation {
     Read.History => {
       let history = handler.history.ok_or(ApiError.Missing)?
       if history.checks.get(key).is_none() { return Err(ApiError.Missing) }
@@ -245,11 +396,37 @@ fn monitoring_read(
           timeout_ms: check.timeout.Milliseconds(),
           expected_status,
           follow_redirects,
+          failure_threshold: check.incident.failure_threshold,
+          recovery_threshold: check.incident.recovery_threshold,
+          reminder_interval_ms: check.incident.reminder_interval.map(
+            |d| d.Milliseconds(),
+          ),
+          depends_on: check.depends_on,
           stale,
           latest,
         },
       )
     },
+    Read.Incidents => Ok(list_incidents(handler.incidents, ctx, query)?),
+    Read.Incident => {
+      let id = parse_positive_id(key)?
+      let incidents = handler.incidents.ok_or(ApiError.Missing)?
+      let record = get_incident(incidents, ctx, id)?
+      Ok(incident_info(record, incidents.checks))
+    },
+    Read.IncidentTransitions => {
+      let id = parse_positive_id(key)?
+      Ok(list_incident_transitions(handler.incidents, ctx, id, query)?)
+    },
+    Read.CheckIncident => {
+      let incidents = handler.incidents.ok_or(ApiError.Missing)?
+      let check = incidents.checks.get(key).ok_or(ApiError.Missing)?
+      let state = (incidents.check_state)(ctx, key).map_err(
+        |_| ApiError.Unavailable,
+      )?
+      Ok(check_incident_info(check, state))
+    },
+    Read.Silences => Ok(list_silences(access.silences, time.Now().UnixMilli())),
     Read.Agents => {
       let agents = agent_list(handler.agents, ctx, time.Now())?
       Ok(AgentList { agents })
@@ -336,6 +513,166 @@ fn agent_info(
   }
 }
 
+fn incident_info(
+  record: storage.IncidentRecord,
+  checks: Map<string, Check>,
+) -> IncidentInfo {
+  let check_name = checks
+    .get(record.check_name)
+    .map_or(record.check_name, |c| c.name)
+  IncidentInfo {
+    id: record.id,
+    check_id: record.check_name,
+    check_name,
+    source: record.source,
+    state: record.state,
+    opened_at_ms: record.opened_at_ms,
+    recovered_at_ms: record.recovered_at_ms,
+    last_success_at_ms: record.last_success_at_ms,
+    last_evidence_at_ms: record.last_evidence_at_ms,
+    consecutive_failures: record.consecutive_failures,
+    consecutive_successes: record.consecutive_successes,
+    reason: record.reason,
+    status_code: record.status_code,
+    detail: record.detail,
+    suppressed_by: record.suppressed_by,
+    silenced_by: record.silenced_by,
+    next_reminder_at_ms: record.next_reminder_at_ms,
+  }
+}
+
+fn transition_info(item: storage.IncidentTransition) -> IncidentTransitionInfo {
+  IncidentTransitionInfo {
+    id: item.id,
+    incident_id: item.incident_id,
+    check_id: item.check_name,
+    source: item.source,
+    from_state: item.from_state,
+    to_state: item.to_state,
+    occurred_at_ms: item.occurred_at_ms,
+    consecutive_failures: item.consecutive_failures,
+    consecutive_successes: item.consecutive_successes,
+    reason: item.reason,
+    status_code: item.status_code,
+    detail: item.detail,
+    suppressed_by: item.suppressed_by,
+    silenced_by: item.silenced_by,
+  }
+}
+
+fn check_incident_info(
+  check: Check,
+  state: storage.CheckIncidentState,
+) -> CheckIncidentInfo {
+  CheckIncidentInfo {
+    check_id: state.check_name,
+    check_name: check.name,
+    state: state.state,
+    incident_id: state.incident_id,
+    consecutive_failures: state.consecutive_failures,
+    consecutive_successes: state.consecutive_successes,
+    last_success_at_ms: state.last_success_at_ms,
+    last_transition_at_ms: state.last_transition_at_ms,
+    last_evidence_at_ms: state.last_evidence_at_ms,
+    reason: state.last_reason,
+    status_code: state.last_status_code,
+    detail: state.last_detail,
+    suppressed_by: state.suppressed_by,
+    silenced_by: state.silenced_by,
+    next_reminder_at_ms: state.next_reminder_at_ms,
+  }
+}
+
+fn list_silences(silences: Map<string, Silence>, now_ms: int64) -> SilenceList {
+  let mut items = Slice.make<SilenceInfo>(0)
+  for id in slices.Sorted(maps.Keys(silences)) {
+    let Some(silence) = silences.get(id) else {
+      continue
+    }
+    items = items.append(
+      SilenceInfo {
+        id: silence.id,
+        starts_at_ms: silence.starts_at_ms,
+        ends_at_ms: silence.ends_at_ms,
+        checks: silence.checks,
+        groups: silence.groups,
+        reason: silence.reason,
+        active: silence.is_active(now_ms),
+        expired: silence.is_expired(now_ms),
+      },
+    )
+  }
+  SilenceList { silences: items }
+}
+
+fn list_incidents(
+  incidents_opt: Option<Incidents>,
+  ctx: context.Context,
+  query: string,
+) -> Result<IncidentList, ApiError> {
+  let mut request = storage.IncidentQuery { limit: storage.INCIDENTS_LIMIT, .. }
+  for (key, value) in parse_params(query)? {
+    match key {
+      "limit" => request.limit = parse_limit(value, storage.INCIDENTS_LIMIT)?,
+      "cursor" => request.before = Some(parse_cursor("incidents:list", value)?),
+      "state" => {
+        if value != "firing" && value != "recovered" {
+          return Err(ApiError.Invalid)
+        }
+        request.state = Some(value)
+      },
+      "check" => {
+        if !valid_identity(value) { return Err(ApiError.Invalid) }
+        request.check_name = Some(value)
+      },
+      _ => return Err(ApiError.Invalid),
+    }
+  }
+  let Some(incidents) = incidents_opt else {
+    return Ok(IncidentList { incidents: [], next_cursor: None })
+  }
+  let page = (incidents.page)(ctx, request).map_err(|_| ApiError.Unavailable)?
+  let items = page.incidents.map(|rec| incident_info(rec, incidents.checks))
+  Ok(
+    IncidentList {
+      incidents: items,
+      next_cursor: page.next_before.map(|n| cursor_for("incidents:list", n)),
+    },
+  )
+}
+
+fn get_incident(
+  incidents: Incidents,
+  ctx: context.Context,
+  id: int64,
+) -> Result<storage.IncidentRecord, ApiError> {
+  (incidents.by_id)(ctx, id).map_err(|_| ApiError.Unavailable)?.ok_or(
+    ApiError.Missing,
+  )
+}
+
+fn list_incident_transitions(
+  incidents_opt: Option<Incidents>,
+  ctx: context.Context,
+  id: int64,
+  query: string,
+) -> Result<TransitionPage, ApiError> {
+  let key = f"incident:{id}"
+  let (limit, before) = parse_page_query(query, key, storage.INCIDENTS_LIMIT)?
+  let request = storage.TransitionQuery { incident_id: id, limit, before }
+  let incidents = incidents_opt.ok_or(ApiError.Missing)?
+  let _ = get_incident(incidents, ctx, id)?
+  let page = (incidents.transitions)(ctx, request).map_err(
+    |_| ApiError.Unavailable,
+  )?
+  Ok(
+    TransitionPage {
+      transitions: page.transitions.map(transition_info),
+      next_cursor: page.next_before.map(|n| cursor_for(key, n)),
+    },
+  )
+}
+
 fn cursor_for(id: string, before: int64) -> string {
   hex.EncodeToString(f"{id}:{before}".bytes())
 }
@@ -345,12 +682,57 @@ fn parse_cursor(id: string, cursor: string) -> Result<int64, ApiError> {
     Partial.Ok(decoded) => decoded,
     Partial.Err(_) | Partial.Both(_, _) => return Err(ApiError.Invalid),
   }
-  let (_, number, _) = strings.Cut(bytes as string, ":")
-  let before = strconv.ParseInt(number, 10, 64).map_err(|_| ApiError.Invalid)?
-  if before <= 0 || cursor_for(id, before) != cursor {
+  let Some(number) = strings.CutPrefix(bytes as string, f"{id}:") else {
     return Err(ApiError.Invalid)
   }
+  let before = parse_positive_id(number)?
+  if cursor_for(id, before) != cursor { return Err(ApiError.Invalid) }
   Ok(before)
+}
+
+fn parse_positive_id(raw: string) -> Result<int64, ApiError> {
+  let id = strconv.ParseInt(raw, 10, 64).map_err(|_| ApiError.Invalid)?
+  if id <= 0 || strconv.FormatInt(id, 10) != raw {
+    return Err(ApiError.Invalid)
+  }
+  Ok(id)
+}
+
+fn parse_params(query: string) -> Result<Map<string, string>, ApiError> {
+  let params = url.ParseQuery(query).map_err(|_| ApiError.Invalid)?
+  let mut single = Map.new<string, string>()
+  for (key, values) in (params as Map<string, Slice<string>>) {
+    let [value] = values else {
+      return Err(ApiError.Invalid)
+    }
+    single[key] = value
+  }
+  Ok(single)
+}
+
+fn parse_limit(value: string, maximum: int) -> Result<int, ApiError> {
+  let limit = strconv.Atoi(value).map_err(|_| ApiError.Invalid)?
+  if limit < 1 || limit > maximum || strconv.Itoa(limit) != value {
+    return Err(ApiError.Invalid)
+  }
+  Ok(limit)
+}
+
+fn parse_page_query(
+  query: string,
+  key: string,
+  maximum: int,
+) -> Result<(int, Option<int64>), ApiError> {
+  let mut limit = maximum
+  let mut before = None
+  for (param, value) in parse_params(query)? {
+    match param {
+      "limit" => limit = parse_limit(value, maximum)?,
+      "cursor" => before = Some(parse_cursor(key, value)?),
+      _ => return Err(ApiError.Invalid),
+    }
+  }
+  Ok((limit, before))
 }
 
 fn read_history(
@@ -359,26 +741,8 @@ fn read_history(
   id: string,
   query: string,
 ) -> Result<HistoryPage, ApiError> {
-  let Ok(params) = url.ParseQuery(query) else {
-    return Err(ApiError.Invalid)
-  }
-  let mut request = storage.recent(id)
-  for (key, values) in (params as Map<string, Slice<string>>) {
-    let [value] = values else {
-      return Err(ApiError.Invalid)
-    }
-    match key {
-      "limit" => {
-        let limit = strconv.Atoi(value).map_err(|_| ApiError.Invalid)?
-        if limit < 1 || limit > storage.HISTORY_LIMIT || strconv.Itoa(limit) != value {
-          return Err(ApiError.Invalid)
-        }
-        request.limit = limit
-      },
-      "cursor" => request.before = Some(parse_cursor(id, value)?),
-      _ => return Err(ApiError.Invalid),
-    }
-  }
+  let (limit, before) = parse_page_query(query, id, storage.HISTORY_LIMIT)?
+  let request = storage.HistoryQuery { name: id, limit, before }
   let page = (history.page)(ctx, request).map_err(|_| ApiError.Unavailable)?
   Ok(
     HistoryPage {

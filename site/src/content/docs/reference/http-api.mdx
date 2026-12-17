@@ -20,7 +20,12 @@ server revision. This guide tracks `main`.
 In password mode, use HTTP Basic with admin credentials or send a
 [reader token](/reference/configuration/#read-only-access) as
 `Authorization: Bearer <token>`. Send exactly one Authorization header.
-Readers can access all monitoring data. Browser pages require admin
+Readers default to the `monitoring` scope for server, status, check history,
+check configuration and agent reads. Grant `incidents` to read incidents,
+transitions, per-check incident state and silences. A valid token without
+the required scope gets `403`. The `deliveries` scope has no endpoints yet.
+
+Browser pages require admin
 credentials. With `auth = "none"`, any client that can reach the loopback
 listener can read monitoring data and open browser pages. Keep the listener
 private. Heartbeats require the token for the registered agent in either mode.
@@ -44,8 +49,8 @@ bun read-monitoring.mjs https://monitor.example.com /run/secrets/vigilo-dashboar
 ## Reading results
 
 All monitoring reads use GET and return JSON objects with `Cache-Control: no-store`.
-Times are UTC Unix milliseconds. Lists include all configured identities in
-ascending ASCII order and return empty arrays when unconfigured.
+Times are UTC Unix milliseconds. Check and agent lists include all configured
+identities in ascending ASCII order and return empty arrays when unconfigured.
 
 - [Server overview](/api/operations/getserver/) gives the startup time, uptime,
   and startup grace status.
@@ -58,13 +63,24 @@ ascending ASCII order and return empty arrays when unconfigured.
 - [Agents](/api/operations/listagents/) lists registered agents, including ones
   that have never reported. [Agent details](/api/operations/getagent/) gives
   the status and last contact time for one agent.
+- [Check incident state](/api/operations/getcheckincident/) shows the current
+  state and consecutive observation counts, including pending failures.
+- [Incidents](/api/operations/listincidents/) lists firing and recovered incidents.
+  Filter by `check` or `state`. Use an incident ID to read
+  [incident details](/api/operations/getincident/) and its
+  [transitions](/api/operations/listincidenttransitions/).
+- [Silences](/api/operations/listsilences/) lists maintenance windows, their
+  targets and whether each window is active or expired.
 
 ### History pagination
 
-Start with [check history](/api/operations/getcheckhistory/). Pass the returned
-`next_cursor` as `cursor` on the same check until it is null. Leave the
-cursor unchanged and URL-encode it as a query parameter. New inserts appear
-on a fresh first page. Older samples can expire between requests.
+[Check history](/api/operations/getcheckhistory/), incident lists and transition
+timelines return the newest records first. Set `limit` to control page size.
+Pass each `next_cursor` as the URL-encoded `cursor` on the same endpoint
+with the same filters until `next_cursor` is null. For example, a cursor from
+`/api/v1/incidents/7/transitions` belongs only to incident 7’s timeline.
+New inserts appear on a fresh first page. Older samples can expire between
+requests.
 
 A configured check with no retained samples returns
 `{"samples":[],"next_cursor":null}`. An unknown check returns `404`.

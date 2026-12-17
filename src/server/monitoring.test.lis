@@ -29,6 +29,7 @@ fn check_snapshot_reuses_selected_history_and_keeps_pending_checks() -> Result<(
     probe: Probe.Tcp { address: "127.0.0.1:22" },
     interval: 30 * time.Second,
     timeout: 5 * time.Second,
+    ..,
   }
   checks["api"] = Check {
     name: "API Health",

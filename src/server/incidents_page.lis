@@ -1,0 +1,407 @@
+import "go:context"
+import "go:net/http"
+import "go:net/url"
+import "go:strings"
+import "go:time"
+
+const INCIDENTS_CONTENT = "{{define \"content\"}}
+<h1>Incidents</h1>
+{{if .LatestHref}}<p><a href='{{.LatestHref}}'>Latest incidents</a></p>{{end}}
+{{if .Sections}}
+  {{range .Sections}}
+    <h2>{{.Heading}}</h2>
+    <div class='table-scroll'>
+      <table>
+        <thead>
+          <tr>
+            <th scope='col'>ID</th>
+            <th scope='col'>Check</th>
+            <th scope='col'>State</th>
+            <th scope='col'>Reason</th>
+            <th scope='col'>Opened (UTC)</th>
+            <th scope='col'>Last success (UTC)</th>
+            <th scope='col'>Next reminder (UTC)</th>
+            <th scope='col'>Notes</th>
+          </tr>
+        </thead>
+        <tbody>
+          {{range .Items}}
+          <tr>
+            <th scope='row'><a href='{{.Href}}'{{if eq .Id $.Selected}} aria-current='true'{{end}}>#{{.Id}}</a></th>
+            <td>{{.CheckName}}</td>
+            <td>{{.State}}</td>
+            <td>{{if .Reason}}{{.Reason}}{{else}}&mdash;{{end}}</td>
+            <td><time datetime='{{.OpenedAt}}'>{{.OpenedAt}}</time></td>
+            <td>{{if .LastSuccessAt}}<time datetime='{{.LastSuccessAt}}'>{{.LastSuccessAt}}</time>{{else}}&mdash;{{end}}</td>
+            <td>{{if .NextReminderAt}}<time datetime='{{.NextReminderAt}}'>{{.NextReminderAt}}</time>{{else}}&mdash;{{end}}</td>
+            <td>{{if .Notes}}{{.Notes}}{{else}}&mdash;{{end}}</td>
+          </tr>
+          {{end}}
+        </tbody>
+      </table>
+    </div>
+    {{if .NextHref}}<p><a href='{{.NextHref}}'>{{.NextLabel}}</a></p>{{end}}
+  {{end}}
+{{else}}
+  <p>No incidents recorded.</p>
+{{end}}
+{{if .Selected}}
+  <h2>Transitions for #{{.Selected}}</h2>
+  {{if .Transitions}}
+    <div class='table-scroll'>
+      <table>
+        <thead>
+          <tr>
+            <th scope='col'>Time (UTC)</th>
+            <th scope='col'>Transition</th>
+            <th scope='col'>Failures</th>
+            <th scope='col'>Successes</th>
+            <th scope='col'>Reason</th>
+            <th scope='col'>Detail</th>
+            <th scope='col'>Notes</th>
+          </tr>
+        </thead>
+        <tbody>
+          {{range .Transitions}}
+          <tr>
+            <td><time datetime='{{.OccurredAt}}'>{{.OccurredAt}}</time></td>
+            <td>{{.Transition}}</td>
+            <td>{{.Failures}}</td>
+            <td>{{.Successes}}</td>
+            <td>{{if .Reason}}{{.Reason}}{{else}}&mdash;{{end}}</td>
+            <td>{{if .Detail}}{{.Detail}}{{else}}&mdash;{{end}}</td>
+            <td>{{if .Notes}}{{.Notes}}{{else}}&mdash;{{end}}</td>
+          </tr>
+          {{end}}
+        </tbody>
+      </table>
+    </div>
+  {{else}}
+    <p>No transitions recorded.</p>
+  {{end}}
+{{end}}
+<h2>Maintenance silences</h2>
+{{if .Silences}}
+  <div class='table-scroll'>
+    <table>
+      <thead>
+        <tr>
+          <th scope='col'>Silence</th>
+          <th scope='col'>Scope</th>
+          <th scope='col'>Window (UTC)</th>
+          <th scope='col'>Status</th>
+          <th scope='col'>Reason</th>
+        </tr>
+      </thead>
+      <tbody>
+        {{range .Silences}}
+        <tr>
+          <th scope='row'>{{.Id}}</th>
+          <td>{{.Scope}}</td>
+          <td>{{.Window}}</td>
+          <td>{{.Status}}</td>
+          <td>{{if .Reason}}{{.Reason}}{{else}}&mdash;{{end}}</td>
+        </tr>
+        {{end}}
+      </tbody>
+    </table>
+  </div>
+{{else}}
+  <p>No maintenance silences configured.</p>
+{{end}}
+{{end}}"
+
+pub struct IncidentsPage {
+  pub title: string,
+  pub selected: int64,
+  pub latest_href: string,
+  pub sections: Slice<IncidentSection>,
+  pub transitions: Slice<TransitionSummary>,
+  pub silences: Slice<SilenceSummary>,
+}
+
+pub struct IncidentSection {
+  pub heading: string,
+  pub items: Slice<IncidentSummary>,
+  pub next_href: string,
+  pub next_label: string,
+}
+
+pub struct IncidentSummary {
+  pub id: int64,
+  pub href: string,
+  pub check_name: string,
+  pub state: string,
+  pub reason: string,
+  pub opened_at: string,
+  pub last_success_at: string,
+  pub next_reminder_at: string,
+  pub notes: string,
+}
+
+pub struct TransitionSummary {
+  pub occurred_at: string,
+  pub transition: string,
+  pub failures: int,
+  pub successes: int,
+  pub reason: string,
+  pub detail: string,
+  pub notes: string,
+}
+
+pub struct SilenceSummary {
+  pub id: string,
+  pub scope: string,
+  pub window: string,
+  pub status: string,
+  pub reason: string,
+}
+
+struct IncidentSnapshot {
+  selected: int64,
+  latest_href: string,
+  sections: Slice<IncidentSection>,
+  transitions: Slice<IncidentTransitionInfo>,
+  silences: Slice<SilenceInfo>,
+}
+
+fn incidents_query(state: string, cursor: string, incident: int64) -> string {
+  let mut parts: Slice<string> = []
+  if state != "" { parts = parts.append(f"state={url.QueryEscape(state)}") }
+  if cursor != "" { parts = parts.append(f"cursor={url.QueryEscape(cursor)}") }
+  if incident > 0 { parts = parts.append(f"incident={incident}") }
+  strings.Join(parts, "&")
+}
+
+fn incidents_href(state: string, cursor: string, incident: int64) -> string {
+  let query = incidents_query(state, cursor, incident)
+  if query == "" { "/incidents" } else { f"/incidents?{query}" }
+}
+
+fn section_heading(state: string) -> string {
+  match state {
+    "firing" => "Firing incidents",
+    "recovered" => "Recovered incidents",
+    _ => "Incidents",
+  }
+}
+
+fn older_label(state: string) -> string {
+  match state {
+    "firing" => "Older firing incidents",
+    "recovered" => "Older recovered incidents",
+    _ => "Older incidents",
+  }
+}
+
+fn incident_summary(item: IncidentInfo, href: string) -> IncidentSummary {
+  IncidentSummary {
+    id: item.id,
+    href,
+    check_name: item.check_name,
+    state: state_label(item.state),
+    reason: reason_label(item.reason),
+    opened_at: format_utc_timestamp(item.opened_at_ms),
+    last_success_at: item.last_success_at_ms.map_or("", format_utc_timestamp),
+    next_reminder_at: item.next_reminder_at_ms.map_or("", format_utc_timestamp),
+    notes: incident_notes(item.suppressed_by, item.silenced_by),
+  }
+}
+
+fn incident_section(
+  section_state: string,
+  link_state: string,
+  cursor: string,
+  list: IncidentList,
+) -> IncidentSection {
+  let items = list.incidents.map(|item| {
+    let href = incidents_href(link_state, cursor, item.id)
+    incident_summary(item, href)
+  })
+  let next_href = list.next_cursor.map_or("", |next| incidents_href(
+    section_state,
+    next,
+    0,
+  ))
+  IncidentSection {
+    heading: section_heading(section_state),
+    items,
+    next_href,
+    next_label: older_label(section_state),
+  }
+}
+
+fn first_incident_id(items: Slice<IncidentInfo>) -> int64 {
+  items.get(0).map_or(0, |first| first.id)
+}
+
+fn incident_snapshot(
+  incidents_opt: Option<Incidents>,
+  silences: Map<string, Silence>,
+  ctx: context.Context,
+  raw_query: string,
+  now_ms: int64,
+) -> Result<IncidentSnapshot, ApiError> {
+  let mut selected_param = ""
+  let mut state = ""
+  let mut cursor = ""
+  for (param, value) in parse_params(raw_query)? {
+    match param {
+      "incident" => selected_param = value,
+      "state" => state = value,
+      "cursor" => cursor = value,
+      _ => return Err(ApiError.Invalid),
+    }
+  }
+  let silence_list = list_silences(silences, now_ms).silences
+  let mut sections: Slice<IncidentSection> = []
+  let mut latest_href = ""
+  let mut default_id: int64 = 0
+  if state == "" && cursor == "" {
+    let firing = list_incidents(incidents_opt, ctx, "state=firing")?
+    let recovered = list_incidents(incidents_opt, ctx, "state=recovered")?
+    if !firing.incidents.is_empty() {
+      sections = sections.append(incident_section("firing", "", "", firing))
+      default_id = first_incident_id(firing.incidents)
+    }
+    if !recovered.incidents.is_empty() {
+      sections = sections.append(incident_section(
+        "recovered",
+        "",
+        "",
+        recovered,
+      ))
+      if default_id == 0 { default_id = first_incident_id(recovered.incidents) }
+    }
+  } else {
+    latest_href = "/incidents"
+    let page_query = incidents_query(state, cursor, 0)
+    let page = list_incidents(incidents_opt, ctx, page_query)?
+    if !page.incidents.is_empty() {
+      sections = sections.append(incident_section(state, state, cursor, page))
+      default_id = first_incident_id(page.incidents)
+    }
+  }
+  let selected = if selected_param.is_empty() {
+    default_id
+  } else {
+    parse_positive_id(selected_param).map_err(|_| ApiError.Missing)?
+  }
+  let transitions = if selected > 0 {
+    list_incident_transitions(incidents_opt, ctx, selected, "")?.transitions
+  } else {
+    []
+  }
+  Ok(
+    IncidentSnapshot {
+      selected,
+      latest_href,
+      sections,
+      transitions,
+      silences: silence_list,
+    },
+  )
+}
+
+fn serve_incidents(
+  handler: Handler,
+  silences: Map<string, Silence>,
+  response: http.ResponseWriter,
+  request: Ref<http.Request>,
+  raw_query: string,
+) {
+  let ctx = request.Context()
+  let now = time.Now().UnixMilli()
+  match incident_snapshot(handler.incidents, silences, ctx, raw_query, now) {
+    Ok(snapshot) => {
+      render_page(handler.incidents_page, response, incidents_page(snapshot))
+    },
+    Err(ApiError.Invalid) => http.Error(
+      response,
+      "invalid incident query",
+      http.StatusBadRequest,
+    ),
+    Err(ApiError.Missing) => http.NotFound(response, request),
+    Err(_) => http.Error(
+      response,
+      "incident history unavailable",
+      http.StatusServiceUnavailable,
+    ),
+  }
+}
+
+fn incidents_page(snapshot: IncidentSnapshot) -> IncidentsPage {
+  let transitions = snapshot.transitions.map(|item| TransitionSummary {
+    occurred_at: format_utc_timestamp(item.occurred_at_ms),
+    transition: f"{state_label(item.from_state)} -> {state_label(item.to_state)}",
+    failures: item.consecutive_failures,
+    successes: item.consecutive_successes,
+    reason: reason_label(item.reason),
+    detail: item.detail.unwrap_or(""),
+    notes: incident_notes(item.suppressed_by, item.silenced_by),
+  })
+  let silences = snapshot.silences.map(|item| SilenceSummary {
+    id: item.id,
+    scope: silence_scope_label(item),
+    window: silence_window_label(item),
+    status: silence_status_label(item),
+    reason: item.reason.unwrap_or(""),
+  })
+  IncidentsPage {
+    title: "Incidents",
+    selected: snapshot.selected,
+    latest_href: snapshot.latest_href,
+    sections: snapshot.sections,
+    transitions,
+    silences,
+  }
+}
+
+fn state_label(state: string) -> string {
+  match state {
+    "unknown" => "Unknown",
+    "pending" => "Pending",
+    "firing" => "Firing",
+    "recovered" => "Recovered",
+    other => other,
+  }
+}
+
+fn incident_notes(
+  suppressed_by: Option<string>,
+  silenced_by: Option<string>,
+) -> string {
+  let mut parts: Slice<string> = []
+  if let Some(dep) = suppressed_by {
+    parts = parts.append(f"Suppressed by {dep}")
+  }
+  if let Some(silence) = silenced_by {
+    parts = parts.append(f"Silenced by {silence}")
+  }
+  strings.Join(parts, "; ")
+}
+
+fn silence_scope_label(item: SilenceInfo) -> string {
+  let mut parts: Slice<string> = []
+  if !item.checks.is_empty() {
+    parts = parts.append(f"checks: {strings.Join(item.checks, ", ")}")
+  }
+  if !item.groups.is_empty() {
+    parts = parts.append(f"groups: {strings.Join(item.groups, ", ")}")
+  }
+  if parts.is_empty() { "All checks" } else { strings.Join(parts, "; ") }
+}
+
+fn silence_window_label(item: SilenceInfo) -> string {
+  let ends = format_utc_timestamp(item.ends_at_ms)
+  item.starts_at_ms.map_or_else(
+    || f"Until {ends}",
+    |start| f"{format_utc_timestamp(start)} to {ends}",
+  )
+}
+
+fn silence_status_label(item: SilenceInfo) -> string {
+  if item.active {
+    "Active"
+  } else if item.expired { "Expired" } else { "Scheduled" }
+}

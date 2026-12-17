@@ -14,6 +14,9 @@ in
     environment.systemPackages = [ pkgs.util-linux ];
     systemd.tmpfiles.rules = [
       "f /run/vigilo-reader 0600 root root - abababababababababababababababababababababababababababababababab"
+      "f /run/vigilo-ops-primary 0600 root root - cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"
+      "f /run/vigilo-ops-prev 0600 root root - efefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefef"
+      "f /run/vigilo-ops-other 0600 root root - 1212121212121212121212121212121212121212121212121212121212121212"
       "f /run/vigilo-admin-test 0600 root root - test-admin-password"
       "f /run/vigilo-token-%%n 0600 root root - 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
     ];
@@ -22,7 +25,14 @@ in
         enable = true;
         admin.passwordFile = "/run/vigilo-admin-test";
         settings.admin.username = "admin";
-        readers.dashboard.tokenFile = "/run/vigilo-reader";
+        readers = {
+          dashboard.tokenFile = "/run/vigilo-reader";
+          ops = {
+            tokenFile = "/run/vigilo-ops-primary";
+            previousTokenFile = "/run/vigilo-ops-prev";
+          };
+          ops-previous.tokenFile = "/run/vigilo-ops-other";
+        };
         settings.checks.local = {
           url = "http://127.0.0.1:8080/healthz";
           name = "Local health";
@@ -97,13 +107,14 @@ in
         " http://127.0.0.1:8080/api/v1/checks/local/history",
         timeout=timeout,
     )
-    status = machine.succeed(
-        "${lib.getExe pkgs.curl} -fsS -H \"Authorization: Bearer $(cat /run/vigilo-reader)\""
-        " http://127.0.0.1:8080/api/v1/status",
-        timeout=timeout,
-    )
-    for token in ('"captured_at_ms"', '"local"', '"local_tcp"', '"vm-agent"'):
-        assert token in status, (token, status)
+    for token_path in ("/run/vigilo-reader", "/run/vigilo-ops-primary", "/run/vigilo-ops-prev", "/run/vigilo-ops-other"):
+        status = machine.succeed(
+            f"${lib.getExe pkgs.curl} -fsS -H \"Authorization: Bearer $(cat {token_path})\""
+            " http://127.0.0.1:8080/api/v1/status",
+            timeout=timeout,
+        )
+        for token in ('"captured_at_ms"', '"local"', '"local_tcp"', '"vm-agent"'):
+            assert token in status, (token_path, token, status)
     mount = f"nsenter -t {pid} -m --"
     machine.succeed(
         "test \"$(stat -c %u:%a ${tokenFile})\" = 0:600",
