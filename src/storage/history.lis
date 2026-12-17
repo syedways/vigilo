@@ -30,6 +30,16 @@ pub fn record(
 ) -> Result<(), error> {
   let mut tx = db.BeginTx(ctx, None)?
   defer tx.Rollback()
+  insert_sample(tx, ctx, name, sample)?
+  tx.Commit()
+}
+
+fn insert_sample(
+  tx: mut Ref<sql.Tx>,
+  ctx: context.Context,
+  name: string,
+  sample: Sample,
+) -> Result<(), error> {
   let _ = tx.ExecContext(
     ctx,
     "INSERT INTO check_results (
@@ -51,7 +61,7 @@ pub fn record(
     "DELETE FROM check_results WHERE checked_at_ms < ?",
     retention_cutoff(),
   )?
-  tx.Commit()
+  Ok(())
 }
 
 fn to_sql_null<T: Zeroable>(value: Option<T>) -> sql.Null<T> {
@@ -96,40 +106,59 @@ pub fn history_page(
     Some(id) => db.QueryContext(ctx, query, name, cutoff, id, limit + 1)?,
     None => db.QueryContext(ctx, query, name, cutoff, limit + 1)?,
   }
+  let (samples, next_before) = collect_page(rows, limit, scan_sample)?
+  Ok(Page { samples, next_before })
+}
+
+interface RowScanner {
+  fn Scan(dest: VarArgs<mut Unknown>) -> Result<(), error>
+}
+
+fn collect_page<T: Zeroable>(
+  rows: mut Ref<sql.Rows>,
+  limit: int,
+  scan: fn(mut RowScanner) -> Result<(int64, T), error>,
+) -> Result<(Slice<T>, Option<int64>), error> {
+  defer rows.Close()
+  let mut items = Slice.make<T>(0)
   let mut last_id: int64 = 0
   let mut next_before = None
-
-  defer rows.Close()
-  let mut samples = Slice.make<Sample>(0)
   while rows.Next() {
-    if samples.length() == limit {
+    if items.length() == limit {
       next_before = Some(last_id)
       break
     }
-    let mut sample = Sample { .. }
-    let mut reason: sql.Null<string> = sql.Null { .. }
-    let mut status_code: sql.Null<int> = sql.Null { .. }
-    let mut tls_expires_at_ms: sql.Null<int64> = sql.Null { .. }
-    let mut detail: sql.Null<string> = sql.Null { .. }
-    rows.Scan(
-      &last_id,
-      &sample.source,
-      &sample.checked_at_ms,
-      &sample.duration_ms,
-      &sample.outcome,
-      &reason,
-      &status_code,
-      &tls_expires_at_ms,
-      &detail,
-    )?
-    sample.reason = from_sql_null(reason)
-    sample.status_code = from_sql_null(status_code)
-    sample.tls_expires_at_ms = from_sql_null(tls_expires_at_ms)
-    sample.detail = from_sql_null(detail)
-    samples = samples.append(sample)
+    let (id, item) = scan(rows)?
+    last_id = id
+    items = items.append(item)
   }
   if let Some(err) = rows.Err() { return Err(err) }
-  Ok(Page { samples, next_before })
+  Ok((items, next_before))
+}
+
+fn scan_sample(row: mut RowScanner) -> Result<(int64, Sample), error> {
+  let mut id: int64 = 0
+  let mut sample = Sample { .. }
+  let mut reason: sql.Null<string> = sql.Null { .. }
+  let mut status_code: sql.Null<int> = sql.Null { .. }
+  let mut tls_expires_at_ms: sql.Null<int64> = sql.Null { .. }
+  let mut detail: sql.Null<string> = sql.Null { .. }
+  row.Scan(
+    &id,
+    &sample.source,
+    &sample.checked_at_ms,
+    &sample.duration_ms,
+    &sample.outcome,
+    &reason,
+    &status_code,
+    &tls_expires_at_ms,
+    &detail,
+  )?
+  sample.reason = from_sql_null(reason)
+  sample.status_code = from_sql_null(status_code)
+  sample.tls_expires_at_ms = from_sql_null(tls_expires_at_ms)
+  sample.detail = from_sql_null(detail)
+  Ok((id, sample))
 }
 
 fn retention_cutoff() -> int64 {

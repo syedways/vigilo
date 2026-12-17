@@ -2,12 +2,14 @@ import "go:net/http"
 import "go:net/http/httptest"
 import "go:os"
 import "go:path/filepath"
+import "go:strings"
 
 import "secret"
 
 #[test]
 fn password_auth_loads_once_and_matches_the_exact_secret() -> Result<(), error> {
   let empty = Map.new<Array<byte, 32>, string>()
+  let empty_readers = Map.new<Array<byte, 32>, ReaderGrant>()
   let dir = os.MkdirTemp("", "vigilo-admin-auth-")?
   defer {
     let _ = os.RemoveAll(dir)
@@ -19,17 +21,17 @@ fn password_auth_loads_once_and_matches_the_exact_secret() -> Result<(), error> 
   }
   for short in ["12345", "ééééé"] {
     os.WriteFile(path, f"{short}\r\n".bytes(), 0o600)?
-    let assert Err(err) = load_auth(config, "", empty, empty)
+    let assert Err(err) = load_auth(config, "", empty_readers, empty)
     assert err.Error() == "admin password must contain at least 6 characters"
   }
   for accepted in ["123456", "aaaaaa", "éééééé", "operator"] {
     os.WriteFile(path, f"{accepted}\n".bytes(), 0o600)?
-    assert load_auth(config, "", empty, empty).is_ok()
+    assert load_auth(config, "", empty_readers, empty).is_ok()
   }
 
   let password = " pebbles:lantern:fen "
   os.WriteFile(path, f"{password}\r\n".bytes(), 0o600)?
-  let auth = load_auth(config, "", empty, empty)?
+  let auth = load_auth(config, "", empty_readers, empty)?
   os.WriteFile(path, "new-secret-fern-cloud\n".bytes(), 0o600)?
   let handler = new_handler(auth)?
 
@@ -45,7 +47,7 @@ fn password_auth_loads_once_and_matches_the_exact_secret() -> Result<(), error> 
     handler.ServeHTTP(response, request)
     assert response.Code == code
   }
-  let rotated = load_auth(config, "", empty, empty)?
+  let rotated = load_auth(config, "", empty_readers, empty)?
   let mut request = httptest.NewRequest("GET", "/private", None)
   request.SetBasicAuth("operator", "new-secret-fern-cloud")
   assert permits(rotated, request)
@@ -71,7 +73,10 @@ fn disabled_auth_skips_secrets_and_health_is_public() -> Result<(), error> {
   assert response.Code == http.StatusUnauthorized
   assert response.Header().Get("WWW-Authenticate").contains("Basic realm=")
   let empty = Map.new<Array<byte, 32>, string>()
-  let disabled = new_handler(load_auth(AuthConfig.Disabled, "", empty, empty)?)?
+  let empty_readers = Map.new<Array<byte, 32>, ReaderGrant>()
+  let disabled = new_handler(
+    load_auth(AuthConfig.Disabled, "", empty_readers, empty)?,
+  )?
   for (host, code) in [
     ("localhost", http.StatusNotFound),
     ("127.0.0.1:8080", http.StatusNotFound),
@@ -87,4 +92,111 @@ fn disabled_auth_skips_secrets_and_health_is_public() -> Result<(), error> {
     assert response.Code == code
   }
   Ok(())
+}
+
+#[test]
+fn reader_loading_supports_rotation_revocation_and_collision_rejection() -> Result<(), error> {
+  let dir = os.MkdirTemp("", "vigilo-reader-auth-")?
+  defer {
+    let _ = os.RemoveAll(dir)
+  }
+  let tok_cur = strings.Repeat("1", 64)
+  let tok_prev = strings.Repeat("2", 64)
+  let tok_other = strings.Repeat("3", 64)
+  let p_cur = filepath.Join(dir, "cur")
+  let p_prev = filepath.Join(dir, "prev")
+  let p_other = filepath.Join(dir, "other")
+  os.WriteFile(p_cur, tok_cur.bytes(), 0o600)?
+  os.WriteFile(p_prev, tok_prev.bytes(), 0o600)?
+  os.WriteFile(p_other, tok_other.bytes(), 0o600)?
+
+  let mut readers_cfg = Map.new<string, ReaderConfig>()
+  readers_cfg["ops"] = ReaderConfig {
+    primary: secret.Source.File(p_cur),
+    previous: Some(secret.Source.File(p_prev)),
+    scopes: [ReadScope.Monitoring, ReadScope.Incidents],
+    revoked: false,
+  }
+  // revoked reader ignores missing files and registers zero tokens.
+  readers_cfg["retired"] = ReaderConfig {
+    primary: secret.Source.File(filepath.Join(dir, "missing")),
+    previous: None,
+    scopes: [ReadScope.Monitoring],
+    revoked: true,
+  }
+  let loaded = load_readers(readers_cfg, "")?
+  for tok in [tok_cur, tok_prev] {
+    let mut req = httptest.NewRequest("GET", "/api/v1/incidents", None)
+    if let Some(headers) = req.Header {
+      let mut h = headers
+      h.Set("Authorization", f"Bearer {tok}")
+    }
+    let assert Some(grant) = bearer_reader(loaded, req)
+    assert grant.name == "ops"
+    assert grant.has_scope(ReadScope.Incidents)
+    assert !grant.has_scope(ReadScope.Deliveries)
+  }
+
+  // two distinct non-revoked readers cannot share a token.
+  readers_cfg["dup"] = ReaderConfig {
+    primary: secret.Source.File(p_prev),
+    previous: None,
+    scopes: [ReadScope.Monitoring],
+    revoked: false,
+  }
+  assert load_readers(readers_cfg, "").is_err()
+
+  // distinct reader token succeeds, and agent collision fails in load_auth.
+  readers_cfg["dup"] = ReaderConfig {
+    primary: secret.Source.File(p_other),
+    previous: None,
+    scopes: [ReadScope.Monitoring],
+    revoked: false,
+  }
+  let valid_readers = load_readers(readers_cfg, "")?
+  let mut reporters = Map.new<Array<byte, 32>, string>()
+  reporters[secret.digest_token(secret.decode_token(tok_other)?)] = "web"
+  let assert Err(err) = load_auth(
+    AuthConfig.Disabled,
+    "",
+    valid_readers,
+    reporters,
+  )
+  assert err.Error().contains("readers and agents must use distinct tokens")
+  Ok(())
+}
+
+#[test]
+fn reload_requires_the_running_endpoint_storage_and_agent_names() {
+  let source = secret.Source.File("/run/token")
+  let mut agents = Map.new<string, secret.Source>()
+  agents["web"] = source
+  let initial = Config {
+    listen: "0.0.0.0:443",
+    tls: Some(TlsFiles { certificate_file: "/cert", key_file: "/key" }),
+    auth: AuthConfig.Password { username: "ops", source },
+    agents,
+    ..,
+  }
+  let mut candidate = initial
+  candidate.listen = "127.0.0.1:8080"
+  assert validate_reload(initial, candidate).is_err()
+  candidate = initial
+  candidate.storage_path = "/new.db"
+  assert validate_reload(initial, candidate).is_err()
+  candidate = initial
+  candidate.tls = None
+  assert validate_reload(initial, candidate).is_err()
+  candidate = initial
+  candidate.auth = AuthConfig.Disabled
+  assert validate_reload(initial, candidate).is_err()
+  candidate = initial
+  let mut renamed = Map.new<string, secret.Source>()
+  renamed["db"] = source
+  candidate.agents = renamed
+  assert validate_reload(initial, candidate).is_err()
+  let mut rotated = Map.new<string, secret.Source>()
+  rotated["web"] = secret.Source.File("/run/new")
+  candidate.agents = rotated
+  assert validate_reload(initial, candidate).is_ok()
 }

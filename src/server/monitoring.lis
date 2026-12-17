@@ -29,6 +29,14 @@ fn agent_online(last: time.Time, now: time.Time) -> bool {
   age >= 0 && age <= ONLINE_WINDOW
 }
 
+struct Incidents {
+  page: fn(context.Context, storage.IncidentQuery) -> Result<storage.IncidentPage, error>,
+  by_id: fn(context.Context, int64) -> Result<Option<storage.IncidentRecord>, error>,
+  transitions: fn(context.Context, storage.TransitionQuery) -> Result<storage.TransitionPage, error>,
+  check_state: fn(context.Context, string) -> Result<storage.CheckIncidentState, error>,
+  checks: Map<string, Check>,
+}
+
 struct History {
   page: fn(context.Context, storage.HistoryQuery) -> Result<storage.Page, error>,
   checks: Map<string, Check>,

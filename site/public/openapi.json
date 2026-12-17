@@ -7,7 +7,7 @@
             "example": {
               "error": {
                 "code": "forbidden",
-                "message": "Forbidden host"
+                "message": "Forbidden"
               }
             },
             "schema": {
@@ -19,7 +19,7 @@
                   "const": {
                     "error": {
                       "code": "forbidden",
-                      "message": "Forbidden host"
+                      "message": "Forbidden"
                     }
                   }
                 }
@@ -27,7 +27,7 @@
             }
           }
         },
-        "description": "Forbidden host"
+        "description": "Forbidden"
       },
       "invalid_request": {
         "content": {
@@ -241,8 +241,19 @@
       },
       "CheckDetail": {
         "additionalProperties": false,
-        "description": "A configured check's probe settings and latest retained result.",
+        "description": "A configured check's probe and incident settings and latest retained result.",
         "properties": {
+          "depends_on": {
+            "description": "Sorted IDs of upstream checks whose firing incidents suppress notifications for this check.",
+            "examples": [
+              []
+            ],
+            "items": {
+              "pattern": "^[a-z0-9_-]+$",
+              "type": "string"
+            },
+            "type": "array"
+          },
           "expected_status": {
             "anyOf": [
               {
@@ -263,6 +274,15 @@
             "examples": [
               null
             ]
+          },
+          "failure_threshold": {
+            "description": "Consecutive failed observations required before firing an incident.",
+            "examples": [
+              3
+            ],
+            "maximum": 1000,
+            "minimum": 1,
+            "type": "integer"
           },
           "follow_redirects": {
             "anyOf": [
@@ -361,6 +381,31 @@
             "minLength": 1,
             "type": "string"
           },
+          "recovery_threshold": {
+            "description": "Consecutive successful observations required before recovering a firing incident.",
+            "examples": [
+              2
+            ],
+            "maximum": 1000,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "reminder_interval_ms": {
+            "anyOf": [
+              {
+                "format": "int64",
+                "minimum": 1000,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Configured repeat reminder interval in milliseconds, or `null` when disabled.",
+            "examples": [
+              null
+            ]
+          },
           "stale": {
             "description": "Whether the check is overdue for a scheduled sample relative to its interval, timeout, and startup grace window.",
             "examples": [
@@ -388,8 +433,239 @@
           "timeout_ms",
           "expected_status",
           "follow_redirects",
+          "failure_threshold",
+          "recovery_threshold",
+          "reminder_interval_ms",
+          "depends_on",
           "stale",
           "latest"
+        ],
+        "type": "object"
+      },
+      "CheckIncidentInfo": {
+        "additionalProperties": false,
+        "description": "Current incident state machine status for one check.",
+        "properties": {
+          "check_id": {
+            "description": "Configured check ID.",
+            "examples": [
+              "api"
+            ],
+            "pattern": "^[a-z0-9_-]+$",
+            "type": "string"
+          },
+          "check_name": {
+            "description": "Display label for the check.",
+            "examples": [
+              "api"
+            ],
+            "minLength": 1,
+            "type": "string"
+          },
+          "consecutive_failures": {
+            "description": "Consecutive failed observations.",
+            "examples": [
+              3
+            ],
+            "minimum": 0,
+            "type": "integer"
+          },
+          "consecutive_successes": {
+            "description": "Consecutive successful observations.",
+            "examples": [
+              0
+            ],
+            "minimum": 0,
+            "type": "integer"
+          },
+          "detail": {
+            "anyOf": [
+              {
+                "maxLength": 256,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Sanitized failure detail, or `null`.",
+            "examples": [
+              "unexpected HTTP status 503"
+            ]
+          },
+          "incident_id": {
+            "anyOf": [
+              {
+                "format": "int64",
+                "minimum": 1,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Latest or active incident ID, or `null`.",
+            "examples": [
+              1
+            ]
+          },
+          "last_evidence_at_ms": {
+            "anyOf": [
+              {
+                "format": "int64",
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Timestamp of the most recent observation in Unix milliseconds, or `null`.",
+            "examples": [
+              1700000090000
+            ]
+          },
+          "last_success_at_ms": {
+            "anyOf": [
+              {
+                "format": "int64",
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Most recent successful sample timestamp in Unix milliseconds, or `null`.",
+            "examples": [
+              1700000000000
+            ]
+          },
+          "last_transition_at_ms": {
+            "anyOf": [
+              {
+                "format": "int64",
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Timestamp of the most recent state transition in Unix milliseconds, or `null`.",
+            "examples": [
+              1700000060000
+            ]
+          },
+          "next_reminder_at_ms": {
+            "anyOf": [
+              {
+                "format": "int64",
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Next scheduled reminder timestamp in Unix milliseconds, or `null`.",
+            "examples": [
+              null
+            ]
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "enum": [
+                  "dns",
+                  "connect",
+                  "tls",
+                  "timeout",
+                  "unexpected_response",
+                  "error"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Failure category, or `null`.",
+            "examples": [
+              "unexpected_response"
+            ]
+          },
+          "silenced_by": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Matching maintenance silence ID, or `null`.",
+            "examples": [
+              null
+            ]
+          },
+          "state": {
+            "description": "Current state machine phase (`unknown`, `pending`, `firing`, or `recovered`).",
+            "enum": [
+              "unknown",
+              "pending",
+              "firing",
+              "recovered"
+            ],
+            "examples": [
+              "firing"
+            ],
+            "type": "string"
+          },
+          "status_code": {
+            "anyOf": [
+              {
+                "maximum": 999,
+                "minimum": 100,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "HTTP response status code, or `null`.",
+            "examples": [
+              503
+            ]
+          },
+          "suppressed_by": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Upstream check ID responsible for suppression, or `null`.",
+            "examples": [
+              null
+            ]
+          }
+        },
+        "required": [
+          "check_id",
+          "check_name",
+          "state",
+          "incident_id",
+          "consecutive_failures",
+          "consecutive_successes",
+          "last_success_at_ms",
+          "last_transition_at_ms",
+          "last_evidence_at_ms",
+          "reason",
+          "status_code",
+          "detail",
+          "suppressed_by",
+          "silenced_by",
+          "next_reminder_at_ms"
         ],
         "type": "object"
       },
@@ -575,6 +851,444 @@
         ],
         "type": "object"
       },
+      "IncidentInfo": {
+        "additionalProperties": false,
+        "description": "An incident record and its latest evidence.",
+        "properties": {
+          "check_id": {
+            "description": "Configured check ID.",
+            "examples": [
+              "api"
+            ],
+            "pattern": "^[a-z0-9_-]+$",
+            "type": "string"
+          },
+          "check_name": {
+            "description": "Current display label for the check.",
+            "examples": [
+              "api"
+            ],
+            "minLength": 1,
+            "type": "string"
+          },
+          "consecutive_failures": {
+            "description": "Consecutive failed observations.",
+            "examples": [
+              3
+            ],
+            "minimum": 0,
+            "type": "integer"
+          },
+          "consecutive_successes": {
+            "description": "Consecutive successful observations.",
+            "examples": [
+              0
+            ],
+            "minimum": 0,
+            "type": "integer"
+          },
+          "detail": {
+            "anyOf": [
+              {
+                "maxLength": 256,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Sanitized failure detail, or `null`.",
+            "examples": [
+              "unexpected HTTP status 503"
+            ]
+          },
+          "id": {
+            "description": "Numeric incident identifier.",
+            "examples": [
+              1
+            ],
+            "format": "int64",
+            "minimum": 1,
+            "type": "integer"
+          },
+          "last_evidence_at_ms": {
+            "description": "Most recent observation timestamp attached to this incident in Unix milliseconds.",
+            "examples": [
+              1700000090000
+            ],
+            "format": "int64",
+            "type": "integer"
+          },
+          "last_success_at_ms": {
+            "anyOf": [
+              {
+                "format": "int64",
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Most recent successful observation timestamp for this check in Unix milliseconds, or `null`.",
+            "examples": [
+              1700000000000
+            ]
+          },
+          "next_reminder_at_ms": {
+            "anyOf": [
+              {
+                "format": "int64",
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Next scheduled reminder timestamp in Unix milliseconds, or `null`.",
+            "examples": [
+              null
+            ]
+          },
+          "opened_at_ms": {
+            "description": "Unix timestamp in milliseconds when the incident transitioned to `firing`.",
+            "examples": [
+              1700000060000
+            ],
+            "format": "int64",
+            "type": "integer"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "enum": [
+                  "dns",
+                  "connect",
+                  "tls",
+                  "timeout",
+                  "unexpected_response",
+                  "error"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Failure category, or `null`.",
+            "examples": [
+              "unexpected_response"
+            ]
+          },
+          "recovered_at_ms": {
+            "anyOf": [
+              {
+                "format": "int64",
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Unix timestamp in milliseconds when the incident recovered, or `null` while firing.",
+            "examples": [
+              null
+            ]
+          },
+          "silenced_by": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Matching maintenance silence ID, or `null`.",
+            "examples": [
+              null
+            ]
+          },
+          "source": {
+            "description": "Source identity that produced the observation.",
+            "examples": [
+              "server"
+            ],
+            "minLength": 1,
+            "type": "string"
+          },
+          "state": {
+            "description": "Incident state (`firing` or `recovered`).",
+            "enum": [
+              "firing",
+              "recovered"
+            ],
+            "examples": [
+              "firing"
+            ],
+            "type": "string"
+          },
+          "status_code": {
+            "anyOf": [
+              {
+                "maximum": 999,
+                "minimum": 100,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "HTTP response status code, or `null`.",
+            "examples": [
+              503
+            ]
+          },
+          "suppressed_by": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Upstream check ID responsible for suppression, or `null`.",
+            "examples": [
+              null
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "check_id",
+          "check_name",
+          "source",
+          "state",
+          "opened_at_ms",
+          "recovered_at_ms",
+          "last_success_at_ms",
+          "last_evidence_at_ms",
+          "consecutive_failures",
+          "consecutive_successes",
+          "reason",
+          "status_code",
+          "detail",
+          "suppressed_by",
+          "silenced_by",
+          "next_reminder_at_ms"
+        ],
+        "type": "object"
+      },
+      "IncidentList": {
+        "additionalProperties": false,
+        "description": "One page of incidents and a cursor to load older records.",
+        "properties": {
+          "incidents": {
+            "description": "Matching incidents in descending ID order.",
+            "examples": [
+              [
+                {
+                  "check_id": "api",
+                  "check_name": "api",
+                  "consecutive_failures": 3,
+                  "consecutive_successes": 0,
+                  "detail": "unexpected HTTP status 503",
+                  "id": 1,
+                  "last_evidence_at_ms": 1700000090000,
+                  "last_success_at_ms": 1700000000000,
+                  "next_reminder_at_ms": null,
+                  "opened_at_ms": 1700000060000,
+                  "reason": "unexpected_response",
+                  "recovered_at_ms": null,
+                  "silenced_by": null,
+                  "source": "server",
+                  "state": "firing",
+                  "status_code": 503,
+                  "suppressed_by": null
+                }
+              ]
+            ],
+            "items": {
+              "$ref": "#/components/schemas/IncidentInfo"
+            },
+            "type": "array"
+          },
+          "next_cursor": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Cursor for older incidents, or `null` at the end.",
+            "examples": [
+              null
+            ]
+          }
+        },
+        "required": [
+          "incidents",
+          "next_cursor"
+        ],
+        "type": "object"
+      },
+      "IncidentTransitionInfo": {
+        "additionalProperties": false,
+        "description": "A recorded incident state transition.",
+        "properties": {
+          "check_id": {
+            "description": "Configured check ID.",
+            "pattern": "^[a-z0-9_-]+$",
+            "type": "string"
+          },
+          "consecutive_failures": {
+            "description": "Consecutive failed observations.",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "consecutive_successes": {
+            "description": "Consecutive successful observations.",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "detail": {
+            "anyOf": [
+              {
+                "maxLength": 256,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Sanitized failure detail, or `null`."
+          },
+          "from_state": {
+            "description": "State before the transition.",
+            "enum": [
+              "unknown",
+              "pending",
+              "firing",
+              "recovered"
+            ],
+            "type": "string"
+          },
+          "id": {
+            "description": "Numeric transition identifier.",
+            "format": "int64",
+            "minimum": 1,
+            "type": "integer"
+          },
+          "incident_id": {
+            "anyOf": [
+              {
+                "format": "int64",
+                "minimum": 1,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Associated incident ID, or `null` before firing."
+          },
+          "occurred_at_ms": {
+            "description": "Observation timestamp in Unix milliseconds when the transition occurred.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "enum": [
+                  "dns",
+                  "connect",
+                  "tls",
+                  "timeout",
+                  "unexpected_response",
+                  "error"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Failure category, or `null`."
+          },
+          "silenced_by": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Matching maintenance silence ID, or `null`."
+          },
+          "source": {
+            "description": "Source identity that triggered the transition.",
+            "minLength": 1,
+            "type": "string"
+          },
+          "status_code": {
+            "anyOf": [
+              {
+                "maximum": 999,
+                "minimum": 100,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "HTTP response status code, or `null`."
+          },
+          "suppressed_by": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Upstream check ID responsible for suppression, or `null`."
+          },
+          "to_state": {
+            "description": "State after the transition.",
+            "enum": [
+              "unknown",
+              "pending",
+              "firing",
+              "recovered"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "incident_id",
+          "check_id",
+          "source",
+          "from_state",
+          "to_state",
+          "occurred_at_ms",
+          "consecutive_failures",
+          "consecutive_successes",
+          "reason",
+          "status_code",
+          "detail",
+          "suppressed_by",
+          "silenced_by"
+        ],
+        "type": "object"
+      },
       "Sample": {
         "additionalProperties": false,
         "description": "The outcome of one probe observation, including timing, failure classification, HTTP status, verified TLS expiry, and bounded diagnostics.",
@@ -719,6 +1433,114 @@
         ],
         "type": "object"
       },
+      "SilenceInfo": {
+        "additionalProperties": false,
+        "description": "A configured maintenance silence window and evaluation status.",
+        "properties": {
+          "active": {
+            "description": "Whether the silence is currently in effect.",
+            "type": "boolean"
+          },
+          "checks": {
+            "description": "Sorted check IDs covered by this silence.",
+            "items": {
+              "pattern": "^[a-z0-9_-]+$",
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "ends_at_ms": {
+            "description": "Expiration timestamp in Unix milliseconds.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "expired": {
+            "description": "Whether the silence end time has passed.",
+            "type": "boolean"
+          },
+          "groups": {
+            "description": "Sorted group names covered by this silence.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "id": {
+            "description": "Configured maintenance silence ID.",
+            "pattern": "^[a-z0-9_-]+$",
+            "type": "string"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "maxLength": 256,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Operator reason for the maintenance window, or `null`."
+          },
+          "starts_at_ms": {
+            "anyOf": [
+              {
+                "format": "int64",
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Optional start timestamp in Unix milliseconds, or `null` when immediately active."
+          }
+        },
+        "required": [
+          "id",
+          "starts_at_ms",
+          "ends_at_ms",
+          "checks",
+          "groups",
+          "reason",
+          "active",
+          "expired"
+        ],
+        "type": "object"
+      },
+      "SilenceList": {
+        "additionalProperties": false,
+        "description": "Configured maintenance silences in ascending ID order.",
+        "properties": {
+          "silences": {
+            "description": "All configured maintenance silences in ascending ID order.",
+            "examples": [
+              [
+                {
+                  "active": true,
+                  "checks": [
+                    "api"
+                  ],
+                  "ends_at_ms": 1700003600000,
+                  "expired": false,
+                  "groups": [],
+                  "id": "deploy",
+                  "reason": "Planned maintenance",
+                  "starts_at_ms": 1700000000000
+                }
+              ]
+            ],
+            "items": {
+              "$ref": "#/components/schemas/SilenceInfo"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "silences"
+        ],
+        "type": "object"
+      },
       "StatusSnapshot": {
         "additionalProperties": false,
         "description": "Timestamped status snapshot of server uptime, configured checks, and registered agents.",
@@ -787,6 +1609,58 @@
           "agents"
         ],
         "type": "object"
+      },
+      "TransitionPage": {
+        "additionalProperties": false,
+        "description": "One page of incident transitions and a cursor to load older transitions.",
+        "properties": {
+          "next_cursor": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Cursor for older transitions, or `null` at the end.",
+            "examples": [
+              null
+            ]
+          },
+          "transitions": {
+            "description": "Recorded transitions in descending ID order.",
+            "examples": [
+              [
+                {
+                  "check_id": "api",
+                  "consecutive_failures": 3,
+                  "consecutive_successes": 0,
+                  "detail": "unexpected HTTP status 503",
+                  "from_state": "pending",
+                  "id": 2,
+                  "incident_id": 1,
+                  "occurred_at_ms": 1700000060000,
+                  "reason": "unexpected_response",
+                  "silenced_by": null,
+                  "source": "server",
+                  "status_code": 503,
+                  "suppressed_by": null,
+                  "to_state": "firing"
+                }
+              ]
+            ],
+            "items": {
+              "$ref": "#/components/schemas/IncidentTransitionInfo"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "transitions",
+          "next_cursor"
+        ],
+        "type": "object"
       }
     },
     "securitySchemes": {
@@ -796,14 +1670,14 @@
         "type": "http"
       },
       "reader": {
-        "description": "Send the read-only token as `Authorization: Bearer \u003ctoken\u003e`. Agent tokens cannot read monitoring data.",
+        "description": "Send a scoped read-only token (`monitoring` for server/check/agent reads, `incidents` for incident/silence reads, `deliveries` for delivery reads) as `Authorization: Bearer \u003ctoken\u003e`. Agent tokens cannot read monitoring data.",
         "scheme": "bearer",
         "type": "http"
       }
     }
   },
   "info": {
-    "description": "Use the monitoring API to check server uptime, review check results, and see when agents last reported. This API is in preview. Agent reporting has its own version.\n\nIf your server uses password authentication, send either a read-only bearer token or your admin credentials with HTTP Basic authentication. Use only one per request. If you’ve disabled authentication on a trusted loopback address, omit the Authorization header.\n\nTimestamps count milliseconds since January 1, 1970 at midnight UTC. Each endpoint accepts only the query parameters listed on its page. Specify each parameter once.",
+    "description": "Use the monitoring API to check server uptime, review check results, inspect incidents and silences, and see when agents last reported. This API is in preview. Agent reporting has its own version.\n\nIf your server uses password authentication, send either a scoped read-only bearer token (`monitoring`, `incidents`, `deliveries`) or your admin credentials with HTTP Basic authentication. Use only one per request. If you’ve disabled authentication on a trusted loopback address, omit the Authorization header.\n\nTimestamps count milliseconds since January 1, 1970 at midnight UTC. Each endpoint accepts only the query parameters listed on its page. Specify each parameter once.",
     "title": "Vigilo monitoring reads",
     "version": "1.0.0-pre"
   },
@@ -987,7 +1861,9 @@
             "content": {
               "application/json": {
                 "example": {
+                  "depends_on": [],
                   "expected_status": null,
+                  "failure_threshold": 3,
                   "follow_redirects": false,
                   "group": null,
                   "id": "api",
@@ -996,6 +1872,8 @@
                   "latest": null,
                   "link": null,
                   "name": "api",
+                  "recovery_threshold": 2,
+                  "reminder_interval_ms": null,
                   "stale": false,
                   "timeout_ms": 5000
                 },
@@ -1120,6 +1998,350 @@
         ]
       }
     },
+    "/api/v1/checks/{id}/incident": {
+      "get": {
+        "description": "See the current incident state machine status, consecutive counters, last success, and suppression details for a configured check.",
+        "operationId": "getCheckIncident",
+        "parameters": [
+          {
+            "description": "Use the `id` from the list of checks.",
+            "example": "api",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "pattern": "^[a-z0-9_-]+$",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "check_id": "api",
+                  "check_name": "api",
+                  "consecutive_failures": 3,
+                  "consecutive_successes": 0,
+                  "detail": "unexpected HTTP status 503",
+                  "incident_id": 1,
+                  "last_evidence_at_ms": 1700000090000,
+                  "last_success_at_ms": 1700000000000,
+                  "last_transition_at_ms": 1700000060000,
+                  "next_reminder_at_ms": null,
+                  "reason": "unexpected_response",
+                  "silenced_by": null,
+                  "state": "firing",
+                  "status_code": 503,
+                  "suppressed_by": null
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/CheckIncidentInfo"
+                }
+              }
+            },
+            "description": "Current incident state for the check."
+          },
+          "400": {
+            "$ref": "#/components/responses/invalid_request"
+          },
+          "401": {
+            "$ref": "#/components/responses/unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/not_found"
+          },
+          "405": {
+            "$ref": "#/components/responses/method_not_allowed"
+          },
+          "503": {
+            "$ref": "#/components/responses/unavailable"
+          }
+        },
+        "summary": "Get check incident state",
+        "tags": [
+          "Incidents"
+        ]
+      }
+    },
+    "/api/v1/incidents": {
+      "get": {
+        "description": "Browse up to 100 incidents per page in descending ID order. Filter optionally by `state` or `check`.",
+        "operationId": "listIncidents",
+        "parameters": [
+          {
+            "description": "Filter by incident state (`firing` or `recovered`).",
+            "in": "query",
+            "name": "state",
+            "schema": {
+              "enum": [
+                "firing",
+                "recovered"
+              ],
+              "type": "string"
+            }
+          },
+          {
+            "description": "Filter by configured check ID.",
+            "in": "query",
+            "name": "check",
+            "schema": {
+              "pattern": "^[a-z0-9_-]+$",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Choose how many incidents to return per page.",
+            "example": 10,
+            "in": "query",
+            "name": "limit",
+            "schema": {
+              "default": 100,
+              "maximum": 100,
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          {
+            "description": "Use `next_cursor` from a previous page to load older incidents.",
+            "in": "query",
+            "name": "cursor",
+            "schema": {
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "incidents": [
+                    {
+                      "check_id": "api",
+                      "check_name": "api",
+                      "consecutive_failures": 3,
+                      "consecutive_successes": 0,
+                      "detail": "unexpected HTTP status 503",
+                      "id": 1,
+                      "last_evidence_at_ms": 1700000090000,
+                      "last_success_at_ms": 1700000000000,
+                      "next_reminder_at_ms": null,
+                      "opened_at_ms": 1700000060000,
+                      "reason": "unexpected_response",
+                      "recovered_at_ms": null,
+                      "silenced_by": null,
+                      "source": "server",
+                      "state": "firing",
+                      "status_code": 503,
+                      "suppressed_by": null
+                    }
+                  ],
+                  "next_cursor": null
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/IncidentList"
+                }
+              }
+            },
+            "description": "Incidents matching the request and a cursor to older incidents."
+          },
+          "400": {
+            "$ref": "#/components/responses/invalid_request"
+          },
+          "401": {
+            "$ref": "#/components/responses/unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/forbidden"
+          },
+          "405": {
+            "$ref": "#/components/responses/method_not_allowed"
+          },
+          "503": {
+            "$ref": "#/components/responses/unavailable"
+          }
+        },
+        "summary": "List incidents",
+        "tags": [
+          "Incidents"
+        ]
+      }
+    },
+    "/api/v1/incidents/{id}": {
+      "get": {
+        "description": "Retrieve a single incident by numeric ID.",
+        "operationId": "getIncident",
+        "parameters": [
+          {
+            "description": "Use the numeric `id` of the incident.",
+            "example": 1,
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "int64",
+              "minimum": 1,
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "check_id": "api",
+                  "check_name": "api",
+                  "consecutive_failures": 3,
+                  "consecutive_successes": 0,
+                  "detail": "unexpected HTTP status 503",
+                  "id": 1,
+                  "last_evidence_at_ms": 1700000090000,
+                  "last_success_at_ms": 1700000000000,
+                  "next_reminder_at_ms": null,
+                  "opened_at_ms": 1700000060000,
+                  "reason": "unexpected_response",
+                  "recovered_at_ms": null,
+                  "silenced_by": null,
+                  "source": "server",
+                  "state": "firing",
+                  "status_code": 503,
+                  "suppressed_by": null
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/IncidentInfo"
+                }
+              }
+            },
+            "description": "Incident state and latest evidence."
+          },
+          "400": {
+            "$ref": "#/components/responses/invalid_request"
+          },
+          "401": {
+            "$ref": "#/components/responses/unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/not_found"
+          },
+          "405": {
+            "$ref": "#/components/responses/method_not_allowed"
+          },
+          "503": {
+            "$ref": "#/components/responses/unavailable"
+          }
+        },
+        "summary": "Get an incident",
+        "tags": [
+          "Incidents"
+        ]
+      }
+    },
+    "/api/v1/incidents/{id}/transitions": {
+      "get": {
+        "description": "Browse up to 100 recorded state transitions for an incident in descending ID order.",
+        "operationId": "listIncidentTransitions",
+        "parameters": [
+          {
+            "description": "Use the numeric `id` of the incident.",
+            "example": 1,
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "int64",
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          {
+            "description": "Choose how many transitions to return per page.",
+            "example": 10,
+            "in": "query",
+            "name": "limit",
+            "schema": {
+              "default": 100,
+              "maximum": 100,
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          {
+            "description": "Use `next_cursor` from a previous page to load older transitions.",
+            "in": "query",
+            "name": "cursor",
+            "schema": {
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "next_cursor": null,
+                  "transitions": [
+                    {
+                      "check_id": "api",
+                      "consecutive_failures": 3,
+                      "consecutive_successes": 0,
+                      "detail": "unexpected HTTP status 503",
+                      "from_state": "pending",
+                      "id": 2,
+                      "incident_id": 1,
+                      "occurred_at_ms": 1700000060000,
+                      "reason": "unexpected_response",
+                      "silenced_by": null,
+                      "source": "server",
+                      "status_code": 503,
+                      "suppressed_by": null,
+                      "to_state": "firing"
+                    }
+                  ]
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/TransitionPage"
+                }
+              }
+            },
+            "description": "State transitions for the incident and a cursor to older transitions."
+          },
+          "400": {
+            "$ref": "#/components/responses/invalid_request"
+          },
+          "401": {
+            "$ref": "#/components/responses/unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/not_found"
+          },
+          "405": {
+            "$ref": "#/components/responses/method_not_allowed"
+          },
+          "503": {
+            "$ref": "#/components/responses/unavailable"
+          }
+        },
+        "summary": "List incident transitions",
+        "tags": [
+          "Incidents"
+        ]
+      }
+    },
     "/api/v1/server": {
       "get": {
         "description": "See when Vigilo started and how long it has been running. Uptime resets each time the server restarts. The dashboard shows both values in whole seconds.",
@@ -1158,6 +2380,57 @@
         "summary": "Get server uptime",
         "tags": [
           "Server"
+        ]
+      }
+    },
+    "/api/v1/silences": {
+      "get": {
+        "description": "List configured maintenance silences in ascending ID order with active and expired evaluation.",
+        "operationId": "listSilences",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "silences": [
+                    {
+                      "active": true,
+                      "checks": [
+                        "api"
+                      ],
+                      "ends_at_ms": 1700003600000,
+                      "expired": false,
+                      "groups": [],
+                      "id": "deploy",
+                      "reason": "Planned maintenance",
+                      "starts_at_ms": 1700000000000
+                    }
+                  ]
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/SilenceList"
+                }
+              }
+            },
+            "description": "Configured maintenance silences."
+          },
+          "400": {
+            "$ref": "#/components/responses/invalid_request"
+          },
+          "401": {
+            "$ref": "#/components/responses/unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/forbidden"
+          },
+          "405": {
+            "$ref": "#/components/responses/method_not_allowed"
+          }
+        },
+        "summary": "List maintenance silences",
+        "tags": [
+          "Silences"
         ]
       }
     },
@@ -1249,6 +2522,14 @@
     {
       "description": "Review the latest results or browse a check’s history.",
       "name": "Checks"
+    },
+    {
+      "description": "Inspect incidents, state transitions, and per-check incident status.",
+      "name": "Incidents"
+    },
+    {
+      "description": "Review configured maintenance silences.",
+      "name": "Silences"
     },
     {
       "description": "Find out which agents are online and when they last reported.",

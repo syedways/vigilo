@@ -5,6 +5,7 @@ import "go:errors"
 import "go:net/http"
 import "go:slices"
 import "go:strings"
+import "go:sync"
 import "go:unicode/utf8"
 
 import "secret"
@@ -17,6 +18,84 @@ enum Auth {
 }
 
 type Tokens = Map<Array<byte, 32>, string>
+
+struct ReaderGrant { name: string, scopes: Slice<ReadScope> }
+
+impl ReaderGrant {
+  fn has_scope(self, scope: ReadScope) -> bool {
+    self.scopes.contains(scope)
+  }
+}
+
+type ReaderTokens = Map<Array<byte, 32>, ReaderGrant>
+
+struct AccessSnapshot {
+  auth: Auth,
+  readers: ReaderTokens,
+  agent_tokens: Tokens,
+  silences: Map<string, Silence>,
+}
+
+fn new_access_store(
+  initial: AccessSnapshot,
+) -> (fn() -> AccessSnapshot, fn(AccessSnapshot)) {
+  let mut mu = sync.RWMutex { .. }
+  let mut current = initial
+  let get = || {
+    mu.RLock()
+    defer mu.RUnlock()
+    current
+  }
+  let set = |next: AccessSnapshot| {
+    mu.Lock()
+    defer mu.Unlock()
+    current = next
+  }
+  (get, set)
+}
+
+fn load_access(
+  settings: Config,
+  dir: string,
+) -> Result<(Slice<string>, AccessSnapshot), error> {
+  let (names, agent_tokens) = load_tokens(settings.agents, "agent", dir)?
+  let readers = load_readers(settings.readers, dir)?
+  let auth = load_auth(settings.auth, dir, readers, agent_tokens)?
+  Ok((
+    names,
+    AccessSnapshot { auth, readers, agent_tokens, silences: settings.silences },
+  ))
+}
+
+fn load_readers(
+  configs: Map<string, ReaderConfig>,
+  credentials_dir: string,
+) -> Result<ReaderTokens, error> {
+  let mut tokens = Map.new<Array<byte, 32>, ReaderGrant>()
+  for (name, cfg) in configs {
+    if cfg.revoked { continue }
+    let grant = ReaderGrant { name, scopes: cfg.scopes }
+    for (label, source_opt) in [
+      ("token", Some(cfg.primary)),
+      ("previous token", cfg.previous),
+    ] {
+      let Some(source) = source_opt else {
+        continue
+      }
+      let token = secret
+        .read_token(source, credentials_dir)
+        .wrap_err(f"load {label} for reader {name}")?
+      let digest = secret.digest_token(token)
+      if let Some(existing) = tokens.get(digest) {
+        if existing.name != name {
+          return Err(errors.New("reader registrations must use distinct tokens"))
+        }
+      }
+      tokens[digest] = grant
+    }
+  }
+  Ok(tokens)
+}
 
 fn load_tokens(
   sources: Map<string, secret.Source>,
@@ -40,20 +119,31 @@ fn load_tokens(
   Ok((names, tokens))
 }
 
-fn bearer_identity(tokens: Tokens, request: Ref<http.Request>) -> Option<string> {
+fn bearer_token_digest(request: Ref<http.Request>) -> Option<Array<byte, 32>> {
   let [header] = request.Header?.Values("Authorization") else {
     return None
   }
   let (scheme, token, _) = strings.Cut(header, " ")
   if !strings.EqualFold(scheme, "Bearer") { return None }
   let decoded = secret.decode_token(token).ok()?
-  tokens.get(secret.digest_token(decoded))
+  Some(secret.digest_token(decoded))
+}
+
+fn bearer_identity(tokens: Tokens, request: Ref<http.Request>) -> Option<string> {
+  bearer_token_digest(request).and_then(|digest| tokens.get(digest))
+}
+
+fn bearer_reader(
+  tokens: ReaderTokens,
+  request: Ref<http.Request>,
+) -> Option<ReaderGrant> {
+  bearer_token_digest(request).and_then(|digest| tokens.get(digest))
 }
 
 fn load_auth(
   config: AuthConfig,
   credentials_dir: string,
-  readers: Tokens,
+  readers: ReaderTokens,
   reporters: Tokens,
 ) -> Result<Auth, error> {
   for (digest, _) in readers {

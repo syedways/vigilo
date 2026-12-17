@@ -3,11 +3,15 @@ import "go:crypto/tls"
 import "go:errors"
 import "go:fmt"
 import "go:html/template"
+import "go:io/fs"
 import "go:maps"
 import "go:net"
 import "go:net/http"
+import "go:os"
+import "go:os/signal"
 import "go:slices"
 import "go:strings"
+import "go:syscall"
 import "go:time"
 
 import "agent"
@@ -18,10 +22,18 @@ pub fn run(
   settings: Config,
   credentials_dir: string,
 ) -> Result<(), error> {
+  run_with_reload(ctx, settings, credentials_dir, None)
+}
+
+pub fn run_with_reload(
+  ctx: context.Context,
+  settings: Config,
+  credentials_dir: string,
+  reload: Option<fn() -> Result<Config, error>>,
+) -> Result<(), error> {
   validate_endpoint(settings)?
-  let (names, tokens) = load_tokens(settings.agents, "agent", credentials_dir)?
-  let (_, readers) = load_tokens(settings.readers, "reader", credentials_dir)?
-  let auth = load_auth(settings.auth, credentials_dir, readers, tokens)?
+  let (names, initial_access) = load_access(settings, credentials_dir)?
+  let (get_access, set_access) = new_access_store(initial_access)
   let tls_settings = match settings.tls {
     Some(files) => {
       let certificate = tls
@@ -43,12 +55,30 @@ pub fn run(
   let (listener, scheme) = tls_settings.map_or((socket, "http"), |config| {
     (tls.NewListener(socket, &config), "https")
   })
+  let (reload_ctx, stop_reload) = context.WithCancel(ctx)
+  defer stop_reload()
+  if let Some(load_next) = reload {
+    start_reload_watcher(reload_ctx, || {
+      match reload_access(settings, credentials_dir, load_next) {
+        Ok(next) => set_access(next),
+        Err(err) => {
+          let _ = fmt.Fprintln(os.Stderr, f"reload config: {err}")
+        },
+      }
+    })
+  }
   let started_at = time.Now()
-  let mut handler = new_handler_at(auth, started_at, settings.startup_grace)?
-  handler.readers = readers
+  let grace = settings.startup_grace
+  let mut handler = new_handler_with_access(get_access, started_at, grace)?
   let checks = settings.checks
   if checks.is_empty() && names.is_empty() {
-    return serve_http(ctx, listener, handler, scheme)
+    match os.Lstat(settings.storage_path) {
+      Ok(_) => (),
+      Err(err) if errors.Is(err, fs.ErrNotExist) => {
+        return serve_http(ctx, listener, handler, scheme)
+      },
+      Err(err) => return Err(err).wrap_err("inspect server database"),
+    }
   }
 
   let mut db = storage
@@ -70,37 +100,103 @@ pub fn run(
   } else {
     DEFAULT_MAX_PROBES
   }
-  let slots = Channel.buffered<()>(max_concurrent)
+  let runner = CheckRunner {
+    ctx: checks_ctx,
+    slots: Channel.buffered<()>(max_concurrent),
+    record: |c, obs| storage.record_observation(db, c, obs),
+    silence: |id, group, now| matching_silence(
+      get_access().silences,
+      id,
+      group,
+      now,
+    ),
+  }
   let staggers = check_stagger_delays(checks)
   for name in slices.Sorted(maps.Keys(checks)) {
     let Some(check) = checks.get(name) else {
       continue
     }
-    let initial_delay = settings.startup_grace + staggers.get(name).unwrap_or(0)
+    let delay = grace + staggers.get(name).unwrap_or(0)
     task {
-      run_check(checks_ctx, db, slots, name, check, initial_delay)
+      runner.run(name, check, delay)
       let _ = finished.send(())
     }
   }
   if !checks.is_empty() {
     let page = |c, query| storage.history_page(db, c, query)
     handler.history = Some(
-      History {
-        page,
-        checks,
-        started_at,
-        startup_grace: settings.startup_grace,
-        staggers,
-      },
+      History { page, checks, started_at, startup_grace: grace, staggers },
     )
   }
+  handler.incidents = Some(
+    Incidents {
+      page: |c, query| storage.read_incident_page(db, c, query),
+      by_id: |c, id| storage.incident_by_id(db, c, id),
+      transitions: |c, query| storage.incident_transitions_page(db, c, query),
+      check_state: |c, check_id| {
+        storage.read_check_incident_state(db, c, check_id)
+      },
+      checks,
+    },
+  )
   if !names.is_empty() {
     let write = |c, name| storage.record_contact(db, c, name, time.Now)
     let record = coalesce_records(write, time.Now)
     let contacts = |c| storage.contacts(db, c)
-    handler.agents = Some(Agents { names, tokens, record, contacts })
+    handler.agents = Some(
+      Agents { names, tokens: || get_access().agent_tokens, record, contacts },
+    )
   }
   serve_http(ctx, listener, handler, scheme)
+}
+
+fn start_reload_watcher(ctx: context.Context, reload: fn()) {
+  let (sig_tx, sig_rx) = Channel.buffered<os.Signal>(1).split()
+  signal.Notify(sig_tx, syscall.SIGHUP)
+  task {
+    defer signal.Stop(sig_tx)
+    while ctx.Err().is_none() {
+      select {
+        match ctx.Done().receive() {
+          Some(_) => break,
+          None => break,
+        },
+        match sig_rx.receive() {
+          Some(_) => reload(),
+          None => break,
+        },
+      }
+    }
+  }
+}
+
+fn validate_reload(initial: Config, next: Config) -> Result<(), error> {
+  if initial.storage_path != next.storage_path {
+    return Err(errors.New("storage path changes require a restart"))
+  }
+  if initial.listen != next.listen || initial.tls != next.tls || (initial.auth ==
+  AuthConfig.Disabled) != (next.auth == AuthConfig.Disabled) {
+    return Err(errors.New(
+      "listener, TLS or authentication mode changes require a restart",
+    ))
+  }
+  let initial_agents = slices.Sorted(maps.Keys(initial.agents))
+  let next_agents = slices.Sorted(maps.Keys(next.agents))
+  if !slices.Equal(initial_agents, next_agents) {
+    return Err(errors.New("agent membership changes require a restart"))
+  }
+  Ok(())
+}
+
+fn reload_access(
+  initial: Config,
+  credentials_dir: string,
+  load_next: fn() -> Result<Config, error>,
+) -> Result<AccessSnapshot, error> {
+  let next = load_next()?
+  validate_reload(initial, next)?
+  let (_, snapshot) = load_access(next, credentials_dir)?
+  Ok(snapshot)
 }
 
 fn serve_http(
@@ -157,12 +253,13 @@ fn serve_http(
 }
 
 struct Handler {
-  readers: Tokens,
-  auth: Auth,
   assets: Assets,
+  access: fn() -> AccessSnapshot,
   overview: Overview,
   checks_page: Ref<template.Template>,
   history: Option<History>,
+  incidents_page: Ref<template.Template>,
+  incidents: Option<Incidents>,
   agents_page: Ref<template.Template>,
   agents: Option<Agents>,
 }
@@ -176,11 +273,37 @@ fn new_handler_at(
   started_at: time.Time,
   startup_grace: time.Duration,
 ) -> Result<Handler, error> {
+  let snapshot = AccessSnapshot {
+    auth,
+    readers: Map.new(),
+    agent_tokens: Map.new(),
+    silences: Map.new(),
+  }
+  new_handler_with_access(|| snapshot, started_at, startup_grace)
+}
+
+fn new_handler_with_access(
+  access: fn() -> AccessSnapshot,
+  started_at: time.Time,
+  startup_grace: time.Duration,
+) -> Result<Handler, error> {
   let assets = load_assets()?
-  let overview = new_overview(started_at, startup_grace, assets.version)?
-  let checks_page = parse_page(CHECKS_CONTENT, "checks", assets.version)?
-  let agents_page = parse_page(AGENTS_CONTENT, "agents", assets.version)?
-  Ok(Handler { auth, assets, overview, checks_page, agents_page, .. })
+  let ver = assets.version
+  let overview = new_overview(started_at, startup_grace, ver)?
+  let checks_page = parse_page(CHECKS_CONTENT, "checks", ver)?
+  let incidents_page = parse_page(INCIDENTS_CONTENT, "incidents", ver)?
+  let agents_page = parse_page(AGENTS_CONTENT, "agents", ver)?
+  Ok(
+    Handler {
+      assets,
+      access,
+      overview,
+      checks_page,
+      incidents_page,
+      agents_page,
+      ..,
+    },
+  )
 }
 
 impl Handler {
@@ -193,9 +316,10 @@ impl Handler {
       http.NotFound(response, request)
       return
     }
+    let access = (self.access)()
     let heartbeat = url.Path == agent.HEARTBEAT_PATH
     let monitoring = !heartbeat && strings.HasPrefix(url.Path, "/api/v1/")
-    if let Auth.Disabled = self.auth {
+    if let Auth.Disabled = access.auth {
       if !is_loopback_host(request.Host) {
         if monitoring {
           api_error(response, ApiError.Forbidden)
@@ -214,7 +338,7 @@ impl Handler {
       serve_monitoring(self, response, request, url.Path, url.RawQuery)
       return
     }
-    if url.Path != "/healthz" && !permits(self.auth, request) {
+    if url.Path != "/healthz" && !permits(access.auth, request) {
       response
         .Header()
         .Add("WWW-Authenticate", "Basic realm=\"Vigilo\", charset=\"UTF-8\"")
@@ -235,6 +359,12 @@ impl Handler {
         if allow_method(response, request.Method, "GET") {
           let name = url.Query().Get("check")
           serve_checks(self.checks_page, self.history, response, request, name)
+        }
+      },
+      "/incidents" => {
+        if allow_method(response, request.Method, "GET") {
+          let query = url.RawQuery
+          serve_incidents(self, access.silences, response, request, query)
         }
       },
       "/agents" => {

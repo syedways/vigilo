@@ -105,6 +105,10 @@ func document() object {
 	check := object{"id": "api", "name": "api", "kind": "http", "group": nil, "link": nil, "stale": false, "latest": nil}
 	sample := object{"source": "server", "checked_at_ms": 1700000090000, "duration_ms": 7, "outcome": "up", "reason": nil, "status_code": 200, "tls_expires_at_ms": nil, "detail": nil}
 	serverInfo := object{"started_at_ms": 1700000000122, "uptime_ms": 90001, "startup_grace_ms": 0, "in_startup_grace": false}
+	incident := object{"id": 1, "check_id": "api", "check_name": "api", "source": "server", "state": "firing", "opened_at_ms": 1700000060000, "recovered_at_ms": nil, "last_success_at_ms": 1700000000000, "last_evidence_at_ms": 1700000090000, "consecutive_failures": 3, "consecutive_successes": 0, "reason": "unexpected_response", "status_code": 503, "detail": "unexpected HTTP status 503", "suppressed_by": nil, "silenced_by": nil, "next_reminder_at_ms": nil}
+	transition := object{"id": 2, "incident_id": 1, "check_id": "api", "source": "server", "from_state": "pending", "to_state": "firing", "occurred_at_ms": 1700000060000, "consecutive_failures": 3, "consecutive_successes": 0, "reason": "unexpected_response", "status_code": 503, "detail": "unexpected HTTP status 503", "suppressed_by": nil, "silenced_by": nil}
+	checkIncident := object{"check_id": "api", "check_name": "api", "state": "firing", "incident_id": 1, "consecutive_failures": 3, "consecutive_successes": 0, "last_success_at_ms": 1700000000000, "last_transition_at_ms": 1700000060000, "last_evidence_at_ms": 1700000090000, "reason": "unexpected_response", "status_code": 503, "detail": "unexpected HTTP status 503", "suppressed_by": nil, "silenced_by": nil, "next_reminder_at_ms": nil}
+	silence := object{"id": "deploy", "starts_at_ms": 1700000000000, "ends_at_ms": 1700003600000, "checks": []string{"api"}, "groups": []string{}, "reason": "Planned maintenance", "active": true, "expired": false}
 	operations := map[server.ReadTag]operation{
 		server.ReadServer: {"getServer", "Server", "Get server uptime",
 			"See when Vigilo started and how long it has been running. Uptime resets each time the server restarts. The dashboard shows both values in whole seconds.",
@@ -117,10 +121,25 @@ func document() object {
 			"Configured checks and their latest results.", server.CheckList{}, object{"checks": []object{check}}},
 		server.ReadCheck: {"getCheck", "Checks", "Get a check",
 			"See how Vigilo probes a check and how it turned out last time. Vigilo keeps the target URL or address private.\n\nIf no results remain for this check, `latest` is `null`. If the ID doesn’t match a configured check, Vigilo returns `404`.",
-			"Check settings and latest result.", server.CheckDetail{}, object{"id": "api", "name": "api", "kind": "http", "group": nil, "link": nil, "interval_ms": 30000, "timeout_ms": 5000, "expected_status": nil, "follow_redirects": false, "stale": false, "latest": nil}},
+			"Check settings and latest result.", server.CheckDetail{}, object{"id": "api", "name": "api", "kind": "http", "group": nil, "link": nil, "interval_ms": 30000, "timeout_ms": 5000, "expected_status": nil, "follow_redirects": false, "failure_threshold": 3, "recovery_threshold": 2, "reminder_interval_ms": nil, "depends_on": []string{}, "stale": false, "latest": nil}},
 		server.ReadHistory: {"getCheckHistory", "Checks", "Get check history",
 			fmt.Sprintf("Browse up to %d results per page. Vigilo shows the results it saved most recently first, even when two checks started at the same time.\n\nTo load older results, copy `next_cursor` into the `cursor` parameter for the same check. Stop when `next_cursor` is `null`. Refresh the first page to see new results. Older results may expire between requests.\n\nIf no results remain, `samples` is empty and `next_cursor` is `null`. An unknown check ID returns `404`.", storage.HistoryLimit),
 			"The check results for this page and a cursor to the next page.", server.HistoryPage{}, object{"samples": []object{sample}, "next_cursor": nil}},
+		server.ReadCheckIncident: {"getCheckIncident", "Incidents", "Get check incident state",
+			"See the current incident state machine status, consecutive counters, last success, and suppression details for a configured check.",
+			"Current incident state for the check.", server.CheckIncidentInfo{}, checkIncident},
+		server.ReadIncidents: {"listIncidents", "Incidents", "List incidents",
+			fmt.Sprintf("Browse up to %d incidents per page in descending ID order. Filter optionally by `state` or `check`.", storage.IncidentsLimit),
+			"Incidents matching the request and a cursor to older incidents.", server.IncidentList{}, object{"incidents": []object{incident}, "next_cursor": nil}},
+		server.ReadIncident: {"getIncident", "Incidents", "Get an incident",
+			"Retrieve a single incident by numeric ID.",
+			"Incident state and latest evidence.", server.IncidentInfo{}, incident},
+		server.ReadIncidentTransitions: {"listIncidentTransitions", "Incidents", "List incident transitions",
+			fmt.Sprintf("Browse up to %d recorded state transitions for an incident in descending ID order.", storage.IncidentsLimit),
+			"State transitions for the incident and a cursor to older transitions.", server.TransitionPage{}, object{"transitions": []object{transition}, "next_cursor": nil}},
+		server.ReadSilences: {"listSilences", "Silences", "List maintenance silences",
+			"List configured maintenance silences in ascending ID order with active and expired evaluation.",
+			"Configured maintenance silences.", server.SilenceList{}, object{"silences": []object{silence}}},
 		server.ReadAgents: {"listAgents", "Agents", "List agents",
 			"See which agents are online and when each one last reported. Vigilo lists all registered agents by name in ascending ASCII order, even those that haven’t reported yet. If no agents are registered, the list is empty.",
 			"Registered agents and their last contact times.", server.AgentList{}, object{"agents": []object{agent}}},
@@ -146,16 +165,38 @@ func document() object {
 			if !ok || key == "" || strings.Contains(rest, "{") {
 				panic("invalid path " + route.Path)
 			}
+			integerPath := tag == server.ReadIncident || tag == server.ReadIncidentTransitions
 			description := "Use the `id` from the list of checks."
-			example := check["id"]
-			if key == "name" {
+			paramSchema := identity
+			var paramExample any = check["id"]
+			if integerPath {
+				description = "Use the numeric `id` of the incident."
+				paramSchema = object{"type": "integer", "format": "int64", "minimum": 1}
+				paramExample = 1
+			} else if key == "name" {
 				description = "Use the `name` from the list of agents."
-				example = agent["name"]
+				paramExample = agent["name"]
 			}
-			params = append(params, object{"in": "path", "name": key, "description": description, "required": true, "schema": identity, "example": example})
+			params = append(params, object{"in": "path", "name": key, "description": description, "required": true, "schema": paramSchema, "example": paramExample})
 		}
-		if tag == server.ReadHistory {
-			params = append(params, object{"name": "limit", "in": "query", "description": "Choose how many results to return per page.", "example": 1, "schema": object{"type": "integer", "minimum": 1, "maximum": storage.HistoryLimit, "default": storage.HistoryLimit}}, object{"name": "cursor", "in": "query", "description": "Leave this out on the first request. For older results, use `next_cursor` from the previous page for this check.", "schema": cursor})
+		switch tag {
+		case server.ReadHistory:
+			params = append(params,
+				object{"name": "limit", "in": "query", "description": "Choose how many results to return per page.", "example": 1, "schema": object{"type": "integer", "minimum": 1, "maximum": storage.HistoryLimit, "default": storage.HistoryLimit}},
+				object{"name": "cursor", "in": "query", "description": "Leave this out on the first request. For older results, use `next_cursor` from the previous page for this check.", "schema": cursor},
+			)
+		case server.ReadIncidents:
+			params = append(params,
+				object{"name": "state", "in": "query", "description": "Filter by incident state (`firing` or `recovered`).", "schema": object{"type": "string", "enum": []string{"firing", "recovered"}}},
+				object{"name": "check", "in": "query", "description": "Filter by configured check ID.", "schema": identity},
+				object{"name": "limit", "in": "query", "description": "Choose how many incidents to return per page.", "example": 10, "schema": object{"type": "integer", "minimum": 1, "maximum": storage.IncidentsLimit, "default": storage.IncidentsLimit}},
+				object{"name": "cursor", "in": "query", "description": "Use `next_cursor` from a previous page to load older incidents.", "schema": cursor},
+			)
+		case server.ReadIncidentTransitions:
+			params = append(params,
+				object{"name": "limit", "in": "query", "description": "Choose how many transitions to return per page.", "example": 10, "schema": object{"type": "integer", "minimum": 1, "maximum": storage.IncidentsLimit, "default": storage.IncidentsLimit}},
+				object{"name": "cursor", "in": "query", "description": "Use `next_cursor` from a previous page to load older transitions.", "schema": cursor},
+			)
 		}
 		bodyType := reflect.TypeOf(op.body)
 		shape := schema(bodyType)
@@ -164,7 +205,7 @@ func document() object {
 		}
 		responses := object{"200": content(op.response, shape, op.example)}
 		for _, reason := range []server.ApiErrorTag{server.ApiErrorInvalid, server.ApiErrorUnauthorized, server.ApiErrorForbidden, server.ApiErrorMissing, server.ApiErrorMethod, server.ApiErrorUnavailable} {
-			if reason == server.ApiErrorMissing && !detail || reason == server.ApiErrorUnavailable && tag == server.ReadServer {
+			if reason == server.ApiErrorMissing && !detail || reason == server.ApiErrorUnavailable && (tag == server.ReadServer || tag == server.ReadSilences) {
 				continue
 			}
 			status, code, message := server.ErrorDetails(server.ApiError{Tag: reason})
@@ -178,17 +219,24 @@ func document() object {
 		panic("documentation for unregistered reads")
 	}
 	for name, description := range map[string]string{
-		"AgentInfo":   "A registered agent's last contact and current online state.",
-		"AgentList":   "Registered agents in ascending ASCII order by name.",
-		"CheckDetail": "A configured check's probe settings and latest retained result.",
-		"CheckInfo":   "A summary of one check and its latest available result.",
-		"CheckList":   "Configured checks in ascending ASCII order by ID.",
-		"ErrorBody":   "Response body for a failed monitoring request.",
-		"Failure":     "Use the error code to handle the failure in your client. The message is safe to display.",
-		"HistoryPage": "One page of check results and a cursor you can use to request older results.",
-		"Sample":         "The outcome of one probe observation, including timing, failure classification, HTTP status, verified TLS expiry, and bounded diagnostics.",
-		"ServerInfo":     "Start time and elapsed uptime of the current Vigilo process.",
-		"StatusSnapshot": "Timestamped status snapshot of server uptime, configured checks, and registered agents.",
+		"AgentInfo":              "A registered agent's last contact and current online state.",
+		"AgentList":              "Registered agents in ascending ASCII order by name.",
+		"CheckDetail":            "A configured check's probe and incident settings and latest retained result.",
+		"CheckIncidentInfo":      "Current incident state machine status for one check.",
+		"CheckInfo":              "A summary of one check and its latest available result.",
+		"CheckList":              "Configured checks in ascending ASCII order by ID.",
+		"ErrorBody":              "Response body for a failed monitoring request.",
+		"Failure":                "Use the error code to handle the failure in your client. The message is safe to display.",
+		"HistoryPage":            "One page of check results and a cursor you can use to request older results.",
+		"IncidentInfo":           "An incident record and its latest evidence.",
+		"IncidentList":           "One page of incidents and a cursor to load older records.",
+		"IncidentTransitionInfo": "A recorded incident state transition.",
+		"Sample":                 "The outcome of one probe observation, including timing, failure classification, HTTP status, verified TLS expiry, and bounded diagnostics.",
+		"ServerInfo":             "Start time and elapsed uptime of the current Vigilo process.",
+		"SilenceInfo":            "A configured maintenance silence window and evaluation status.",
+		"SilenceList":            "Configured maintenance silences in ascending ID order.",
+		"StatusSnapshot":         "Timestamped status snapshot of server uptime, configured checks, and registered agents.",
+		"TransitionPage":         "One page of incident transitions and a cursor to load older transitions.",
 	} {
 		schemas[name].(object)["description"] = description
 	}
@@ -204,6 +252,66 @@ func document() object {
 		constrain(name, "stale", object{"description": "Whether the check is overdue for a scheduled sample relative to its interval, timeout, and startup grace window."})
 		constrain(name, "latest", object{"description": "The most recent result still available for this check. If the check is pending, this value is `null`."})
 	}
+	constrain("CheckDetail", "failure_threshold", object{"description": "Consecutive failed observations required before firing an incident.", "minimum": 1, "maximum": server.MaxThreshold})
+	constrain("CheckDetail", "recovery_threshold", object{"description": "Consecutive successful observations required before recovering a firing incident.", "minimum": 1, "maximum": server.MaxThreshold})
+	constrain("CheckDetail", "reminder_interval_ms", object{"description": "Configured repeat reminder interval in milliseconds, or `null` when disabled."})
+	constrainValue("CheckDetail", "reminder_interval_ms", object{"minimum": 1000})
+	constrain("CheckDetail", "depends_on", object{"description": "Sorted IDs of upstream checks whose firing incidents suppress notifications for this check.", "items": identity})
+	for _, name := range []string{"Sample", "IncidentInfo", "IncidentTransitionInfo", "CheckIncidentInfo"} {
+		constrainValue(name, "reason", object{"enum": []string{"dns", "connect", "tls", "timeout", "unexpected_response", "error"}})
+		constrainValue(name, "status_code", object{"minimum": 100, "maximum": 999})
+		constrainValue(name, "detail", object{"minLength": 1, "maxLength": storage.MaxDetailBytes})
+	}
+	for _, name := range []string{"IncidentInfo", "IncidentTransitionInfo", "CheckIncidentInfo"} {
+		constrain(name, "check_id", identity)
+		constrain(name, "check_id", object{"description": "Configured check ID."})
+		constrain(name, "consecutive_failures", object{"description": "Consecutive failed observations.", "minimum": 0})
+		constrain(name, "consecutive_successes", object{"description": "Consecutive successful observations.", "minimum": 0})
+		constrain(name, "reason", object{"description": "Failure category, or `null`."})
+		constrain(name, "status_code", object{"description": "HTTP response status code, or `null`."})
+		constrain(name, "detail", object{"description": "Sanitized failure detail, or `null`."})
+		constrain(name, "suppressed_by", object{"description": "Upstream check ID responsible for suppression, or `null`."})
+		constrain(name, "silenced_by", object{"description": "Matching maintenance silence ID, or `null`."})
+	}
+	constrainValue("SilenceInfo", "reason", object{"minLength": 1, "maxLength": server.MaxReasonBytes})
+	constrain("IncidentInfo", "id", object{"description": "Numeric incident identifier.", "minimum": 1})
+	constrain("IncidentInfo", "check_name", object{"description": "Current display label for the check.", "minLength": 1})
+	constrain("IncidentInfo", "source", object{"description": "Source identity that produced the observation.", "minLength": 1})
+	constrain("IncidentInfo", "state", object{"description": "Incident state (`firing` or `recovered`).", "enum": []string{"firing", "recovered"}})
+	constrain("IncidentInfo", "opened_at_ms", object{"description": "Unix timestamp in milliseconds when the incident transitioned to `firing`."})
+	constrain("IncidentInfo", "recovered_at_ms", object{"description": "Unix timestamp in milliseconds when the incident recovered, or `null` while firing."})
+	constrain("IncidentInfo", "last_success_at_ms", object{"description": "Most recent successful observation timestamp for this check in Unix milliseconds, or `null`."})
+	constrain("IncidentInfo", "last_evidence_at_ms", object{"description": "Most recent observation timestamp attached to this incident in Unix milliseconds."})
+	constrain("IncidentInfo", "next_reminder_at_ms", object{"description": "Next scheduled reminder timestamp in Unix milliseconds, or `null`."})
+	constrain("IncidentList", "incidents", object{"description": "Matching incidents in descending ID order."})
+	constrain("IncidentList", "next_cursor", object{"description": "Cursor for older incidents, or `null` at the end."})
+	constrain("IncidentTransitionInfo", "id", object{"description": "Numeric transition identifier.", "minimum": 1})
+	constrain("IncidentTransitionInfo", "incident_id", object{"description": "Associated incident ID, or `null` before firing."})
+	constrainValue("IncidentTransitionInfo", "incident_id", object{"minimum": 1})
+	constrain("IncidentTransitionInfo", "source", object{"description": "Source identity that triggered the transition.", "minLength": 1})
+	constrain("IncidentTransitionInfo", "from_state", object{"description": "State before the transition.", "enum": []string{"unknown", "pending", "firing", "recovered"}})
+	constrain("IncidentTransitionInfo", "to_state", object{"description": "State after the transition.", "enum": []string{"unknown", "pending", "firing", "recovered"}})
+	constrain("IncidentTransitionInfo", "occurred_at_ms", object{"description": "Observation timestamp in Unix milliseconds when the transition occurred."})
+	constrain("TransitionPage", "transitions", object{"description": "Recorded transitions in descending ID order."})
+	constrain("TransitionPage", "next_cursor", object{"description": "Cursor for older transitions, or `null` at the end."})
+	constrain("CheckIncidentInfo", "check_name", object{"description": "Display label for the check.", "minLength": 1})
+	constrain("CheckIncidentInfo", "state", object{"description": "Current state machine phase (`unknown`, `pending`, `firing`, or `recovered`).", "enum": []string{"unknown", "pending", "firing", "recovered"}})
+	constrain("CheckIncidentInfo", "incident_id", object{"description": "Latest or active incident ID, or `null`."})
+	constrainValue("CheckIncidentInfo", "incident_id", object{"minimum": 1})
+	constrain("CheckIncidentInfo", "last_success_at_ms", object{"description": "Most recent successful sample timestamp in Unix milliseconds, or `null`."})
+	constrain("CheckIncidentInfo", "last_transition_at_ms", object{"description": "Timestamp of the most recent state transition in Unix milliseconds, or `null`."})
+	constrain("CheckIncidentInfo", "last_evidence_at_ms", object{"description": "Timestamp of the most recent observation in Unix milliseconds, or `null`."})
+	constrain("CheckIncidentInfo", "next_reminder_at_ms", object{"description": "Next scheduled reminder timestamp in Unix milliseconds, or `null`."})
+	constrain("SilenceInfo", "id", identity)
+	constrain("SilenceInfo", "id", object{"description": "Configured maintenance silence ID."})
+	constrain("SilenceInfo", "starts_at_ms", object{"description": "Optional start timestamp in Unix milliseconds, or `null` when immediately active."})
+	constrain("SilenceInfo", "ends_at_ms", object{"description": "Expiration timestamp in Unix milliseconds."})
+	constrain("SilenceInfo", "checks", object{"description": "Sorted check IDs covered by this silence.", "items": identity})
+	constrain("SilenceInfo", "groups", object{"description": "Sorted group names covered by this silence."})
+	constrain("SilenceInfo", "reason", object{"description": "Operator reason for the maintenance window, or `null`."})
+	constrain("SilenceInfo", "active", object{"description": "Whether the silence is currently in effect."})
+	constrain("SilenceInfo", "expired", object{"description": "Whether the silence end time has passed."})
+	constrain("SilenceList", "silences", object{"description": "All configured maintenance silences in ascending ID order."})
 	constrain("AgentInfo", "last_contact_ms", object{"description": "When the agent last reported, in Unix milliseconds. This is `null` until the first report."})
 	constrain("AgentInfo", "online", object{"description": "Vigilo marks the agent online if it last reported between 0 and 90 seconds ago, inclusive. It uses the full timestamp before rounding to milliseconds."})
 	constrain("CheckList", "checks", object{"description": "All configured checks in ascending ID order, including pending checks."})
@@ -222,12 +330,9 @@ func document() object {
 	constrain("AgentInfo", "name", object{"description": "Registered agent name."})
 	constrain("Sample", "outcome", object{"description": "Whether the observation succeeded (`up`) or failed (`down`).", "enum": []string{"up", "down"}})
 	constrain("Sample", "reason", object{"description": "Structured failure category when `outcome` is `down`, or `null` when `up`."})
-	constrainValue("Sample", "reason", object{"enum": []string{"dns", "connect", "tls", "timeout", "unexpected_response", "error"}})
 	constrain("Sample", "status_code", object{"description": "The HTTP status code the target returned, or `null` when unavailable."})
-	constrainValue("Sample", "status_code", object{"minimum": 100, "maximum": 999})
 	constrain("Sample", "tls_expires_at_ms", object{"description": "Earliest verified TLS certificate expiration in Unix milliseconds, or `null` when unverified or not HTTPS."})
 	constrain("Sample", "detail", object{"description": "Bounded, sanitized diagnostic message when `outcome` is `down`, or `null` when omitted or `up`."})
-	constrainValue("Sample", "detail", object{"minLength": 1, "maxLength": storage.MaxDetailBytes})
 	constrain("Sample", "duration_ms", object{"description": "Check duration in milliseconds.", "minimum": 0})
 	constrain("ServerInfo", "uptime_ms", object{"description": "How long the server has been running, in milliseconds. The dashboard shows whole seconds.", "minimum": 0})
 	constrain("CheckDetail", "interval_ms", object{"description": "How long Vigilo waits between probes, in milliseconds.", "minimum": 1000})
@@ -238,16 +343,18 @@ func document() object {
 	constrain("HistoryPage", "next_cursor", object{"description": "Use this value as `cursor` to fetch older results for the same check. A value of `null` means you’ve reached the end."})
 	return object{
 		"openapi": "3.1.0",
-		"info":    object{"title": "Vigilo monitoring reads", "version": "1.0.0-pre", "description": "Use the monitoring API to check server uptime, review check results, and see when agents last reported. This API is in preview. Agent reporting has its own version.\n\nIf your server uses password authentication, send either a read-only bearer token or your admin credentials with HTTP Basic authentication. Use only one per request. If you’ve disabled authentication on a trusted loopback address, omit the Authorization header.\n\nTimestamps count milliseconds since January 1, 1970 at midnight UTC. Each endpoint accepts only the query parameters listed on its page. Specify each parameter once."},
+		"info":    object{"title": "Vigilo monitoring reads", "version": "1.0.0-pre", "description": "Use the monitoring API to check server uptime, review check results, inspect incidents and silences, and see when agents last reported. This API is in preview. Agent reporting has its own version.\n\nIf your server uses password authentication, send either a scoped read-only bearer token (`monitoring`, `incidents`, `deliveries`) or your admin credentials with HTTP Basic authentication. Use only one per request. If you’ve disabled authentication on a trusted loopback address, omit the Authorization header.\n\nTimestamps count milliseconds since January 1, 1970 at midnight UTC. Each endpoint accepts only the query parameters listed on its page. Specify each parameter once."},
 		"servers": []object{{"url": "/", "description": "Use your Vigilo server's origin."}},
 		"tags": []object{
 			{"name": "Server", "description": "See when Vigilo started, how long it has been running, and capture a timestamped status snapshot."},
 			{"name": "Checks", "description": "Review the latest results or browse a check’s history."},
+			{"name": "Incidents", "description": "Inspect incidents, state transitions, and per-check incident status."},
+			{"name": "Silences", "description": "Review configured maintenance silences."},
 			{"name": "Agents", "description": "Find out which agents are online and when they last reported."},
 		},
 		"security":   []object{{"reader": []string{}}, {"admin": []string{}}},
 		"paths":      paths,
-		"components": object{"schemas": schemas, "responses": failures, "securitySchemes": object{"reader": object{"type": "http", "scheme": "bearer", "description": "Send the read-only token as `Authorization: Bearer <token>`. Agent tokens cannot read monitoring data."}, "admin": object{"type": "http", "scheme": "basic", "description": "Use HTTP Basic authentication with the configured admin username and password."}}},
+		"components": object{"schemas": schemas, "responses": failures, "securitySchemes": object{"reader": object{"type": "http", "scheme": "bearer", "description": "Send a scoped read-only token (`monitoring` for server/check/agent reads, `incidents` for incident/silence reads, `deliveries` for delivery reads) as `Authorization: Bearer <token>`. Agent tokens cannot read monitoring data."}, "admin": object{"type": "http", "scheme": "basic", "description": "Use HTTP Basic authentication with the configured admin username and password."}}},
 	}
 }
 

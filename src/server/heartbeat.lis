@@ -11,7 +11,7 @@ const HEARTBEAT_WRITE_COOLDOWN: time.Duration = time.Second
 
 struct Agents {
   names: Slice<string>,
-  tokens: Tokens,
+  tokens: fn() -> Tokens,
   record: fn(context.Context, string) -> Result<(), error>,
   contacts: fn(context.Context) -> Result<Map<string, time.Time>, error>,
 }
@@ -112,6 +112,6 @@ fn authenticate_heartbeat(
   request: Ref<http.Request>,
 ) -> Option<(Agents, string)> {
   let configured = agents?
-  let name = bearer_identity(configured.tokens, request)?
+  let name = bearer_identity((configured.tokens)(), request)?
   Some((configured, name))
 }

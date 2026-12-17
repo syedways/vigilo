@@ -1,0 +1,314 @@
+import "go:net/http"
+import "go:net/http/httptest"
+import "go:strings"
+import "go:time"
+
+import "secret"
+import "storage"
+
+#[test]
+fn reader_scopes_enforce_403_and_allow_matching_scopes() -> Result<(), error> {
+  let monitor_token = strings.Repeat("a", 64)
+  let incident_token = strings.Repeat("b", 64)
+  let monitor_digest = secret.digest_token(secret.decode_token(monitor_token)?)
+  let incident_digest = secret.digest_token(
+    secret.decode_token(incident_token)?,
+  )
+
+  let mut readers = Map.new<Array<byte, 32>, ReaderGrant>()
+  readers[monitor_digest] = ReaderGrant {
+    name: "mon",
+    scopes: [ReadScope.Monitoring],
+  }
+  readers[incident_digest] = ReaderGrant {
+    name: "inc",
+    scopes: [ReadScope.Incidents],
+  }
+  let mut silences = Map.new<string, Silence>()
+  silences["maint"] = Silence {
+    id: "maint",
+    starts_at_ms: Some(1000),
+    ends_at_ms: 9999999999999,
+    checks: ["api"],
+    groups: [],
+    reason: Some("Deploy"),
+  }
+  let snapshot = AccessSnapshot {
+    auth: Auth.Password { username: "admin", key: [], digest: [] },
+    readers,
+    agent_tokens: Map.new(),
+    silences,
+  }
+  let mut checks = Map.new<string, Check>()
+  checks["api"] = Check {
+    name: "API",
+    probe: Probe.Tcp { address: "127.0.0.1:80" },
+    ..,
+  }
+  let mut handler = new_handler_with_access(|| snapshot, time.Now(), 0)?
+  handler.incidents = Some(
+    Incidents {
+      page: |_, _| Ok(storage.IncidentPage { incidents: [], next_before: None }),
+      by_id: |_, _| Ok(None),
+      transitions: |_, _| Ok(
+        storage.TransitionPage { transitions: [], next_before: None },
+      ),
+      check_state: |_, id| Ok(storage.empty_check_state(id)),
+      checks,
+    },
+  )
+
+  for (token, path, expected) in [
+    (monitor_token, "/api/v1/server", http.StatusOK),
+    (monitor_token, "/api/v1/incidents", http.StatusForbidden),
+    (monitor_token, "/api/v1/silences", http.StatusForbidden),
+    (monitor_token, "/api/v1/checks/api/incident", http.StatusForbidden),
+    (incident_token, "/api/v1/incidents", http.StatusOK),
+    (incident_token, "/api/v1/silences", http.StatusOK),
+    (incident_token, "/api/v1/checks/api/incident", http.StatusOK),
+    (incident_token, "/api/v1/server", http.StatusForbidden),
+    (incident_token, "/api/v1/checks", http.StatusForbidden),
+  ] {
+    let mut req = httptest.NewRequest("GET", path, None)
+    if let Some(headers) = req.Header {
+      let mut h = headers
+      h.Set("Authorization", f"Bearer {token}")
+    }
+    let mut res = httptest.NewRecorder()
+    handler.ServeHTTP(res, req)
+    assert res.Code == expected
+  }
+  Ok(())
+}
+
+#[test]
+fn incidents_page_renders_incidents_transitions_silences_and_404() -> Result<(), error> {
+  let mut checks = Map.new<string, Check>()
+  checks["api"] = Check {
+    name: "Public API",
+    probe: Probe.Tcp { address: "127.0.0.1:80" },
+    ..,
+  }
+  let incidents = Incidents {
+    page: |_, q| if q.state == Some("recovered") {
+      Ok(storage.IncidentPage { incidents: [], next_before: None })
+    } else {
+      Ok(
+        storage.IncidentPage {
+          incidents: [
+            storage.IncidentRecord {
+              id: 4,
+              check_name: "api",
+              source: "server",
+              state: "firing",
+              opened_at_ms: 1700000060000,
+              last_success_at_ms: Some(1700000000000),
+              last_evidence_at_ms: 1700000090000,
+              consecutive_failures: 3,
+              reason: Some("connect"),
+              suppressed_by: Some("gw"),
+              silenced_by: Some("maint"),
+              next_reminder_at_ms: Some(1700000120000),
+              ..,
+            },
+          ],
+          next_before: None,
+        },
+      )
+    },
+    by_id: |_, id| if id == 4 {
+      Ok(Some(
+        storage.IncidentRecord {
+          id: 4,
+          check_name: "api",
+          source: "server",
+          state: "firing",
+          opened_at_ms: 1700000060000,
+          last_evidence_at_ms: 1700000090000,
+          ..,
+        },
+      ))
+    } else {
+      Ok(None)
+    },
+    transitions: |_, _| Ok(
+      storage.TransitionPage {
+        transitions: [
+          storage.IncidentTransition {
+            id: 7,
+            incident_id: Some(4),
+            check_name: "api",
+            source: "server",
+            from_state: "pending",
+            to_state: "firing",
+            occurred_at_ms: 1700000060000,
+            consecutive_failures: 3,
+            reason: Some("connect"),
+            detail: Some("connection refused"),
+            suppressed_by: Some("gw"),
+            ..,
+          },
+        ],
+        next_before: None,
+      },
+    ),
+    check_state: |_, id| Ok(storage.empty_check_state(id)),
+    checks,
+  }
+  let mut silences = Map.new<string, Silence>()
+  silences["maint"] = Silence {
+    id: "maint",
+    starts_at_ms: Some(1700000000000),
+    ends_at_ms: 1700003600000,
+    checks: ["api"],
+    groups: [],
+    reason: Some("Maintenance window"),
+  }
+  let snapshot = AccessSnapshot {
+    auth: Auth.Disabled,
+    readers: Map.new(),
+    agent_tokens: Map.new(),
+    silences,
+  }
+  let mut handler = new_handler_with_access(|| snapshot, time.Now(), 0)?
+  handler.incidents = Some(incidents)
+
+  let mut req = httptest.NewRequest("GET", "/incidents", None)
+  req.Host = "127.0.0.1:8080"
+  let mut res = httptest.NewRecorder()
+  handler.ServeHTTP(res, req)
+  assert res.Code == http.StatusOK
+  let body = res.Body.map_or("", |b| b.String())
+  assert body.contains("Public API")
+  assert body.contains("Firing")
+  assert body.contains("Suppressed by gw; Silenced by maint")
+  assert body.contains("Pending -&gt; Firing")
+  assert body.contains("Maintenance window")
+  assert body.contains("Expired")
+
+  for bad in [
+    "/incidents?incident=99",
+    "/incidents?incident=abc",
+    "/incidents?incident=0",
+  ] {
+    let mut bad_req = httptest.NewRequest("GET", bad, None)
+    bad_req.Host = "127.0.0.1:8080"
+    let mut bad_res = httptest.NewRecorder()
+    handler.ServeHTTP(bad_res, bad_req)
+    assert bad_res.Code == http.StatusNotFound
+  }
+  Ok(())
+}
+
+#[test]
+fn incidents_page_prioritizes_firing_and_paginates_older_incidents() -> Result<(), error> {
+  let mut checks = Map.new<string, Check>()
+  checks["api"] = Check {
+    name: "Public API",
+    probe: Probe.Tcp { address: "127.0.0.1:80" },
+    ..,
+  }
+  let firing_item = storage.IncidentRecord {
+    id: 1,
+    check_name: "api",
+    source: "server",
+    state: "firing",
+    opened_at_ms: 1700000000000,
+    last_evidence_at_ms: 1700000010000,
+    ..,
+  }
+  let newest_recovered = storage.IncidentRecord {
+    id: 105,
+    check_name: "api",
+    source: "server",
+    state: "recovered",
+    opened_at_ms: 1700000100000,
+    recovered_at_ms: Some(1700000110000),
+    last_evidence_at_ms: 1700000110000,
+    ..,
+  }
+  let older_recovered = storage.IncidentRecord {
+    id: 50,
+    check_name: "api",
+    source: "server",
+    state: "recovered",
+    opened_at_ms: 1700000050000,
+    recovered_at_ms: Some(1700000060000),
+    last_evidence_at_ms: 1700000060000,
+    ..,
+  }
+  let incidents = Incidents {
+    page: |_, q| match (q.state, q.before) {
+      (Some("firing"), None) => Ok(
+        storage.IncidentPage { incidents: [firing_item], next_before: None },
+      ),
+      (Some("recovered"), None) => Ok(
+        storage.IncidentPage {
+          incidents: [newest_recovered],
+          next_before: Some(105),
+        },
+      ),
+      (Some("recovered"), Some(_)) => Ok(
+        storage.IncidentPage { incidents: [older_recovered], next_before: None },
+      ),
+      _ => Ok(storage.IncidentPage { incidents: [], next_before: None }),
+    },
+    by_id: |_, _| Ok(Some(firing_item)),
+    transitions: |_, _| Ok(
+      storage.TransitionPage { transitions: [], next_before: None },
+    ),
+    check_state: |_, id| Ok(storage.empty_check_state(id)),
+    checks,
+  }
+  let snapshot = AccessSnapshot {
+    auth: Auth.Disabled,
+    readers: Map.new(),
+    agent_tokens: Map.new(),
+    silences: Map.new(),
+  }
+  let mut handler = new_handler_with_access(|| snapshot, time.Now(), 0)?
+  handler.incidents = Some(incidents)
+
+  let mut req = httptest.NewRequest("GET", "/incidents", None)
+  req.Host = "127.0.0.1:8080"
+  let mut res = httptest.NewRecorder()
+  handler.ServeHTTP(res, req)
+  assert res.Code == http.StatusOK
+  let body = res.Body.map_or("", |b| b.String())
+  let assert Some(firing_pos) = strings.Index(body, "Firing incidents")
+  let assert Some(recovered_pos) = strings.Index(body, "Recovered incidents")
+  assert firing_pos < recovered_pos
+  assert body.contains("href='/incidents?incident=1' aria-current='true'")
+  assert body.contains("#105")
+  let cursor = cursor_for("incidents:list", 105)
+  assert body.contains(f"href='/incidents?state=recovered&amp;cursor={cursor}'")
+  assert body.contains("Older recovered incidents")
+
+  let mut older_req = httptest.NewRequest(
+    "GET",
+    f"/incidents?state=recovered&cursor={cursor}",
+    None,
+  )
+  older_req.Host = "127.0.0.1:8080"
+  let mut older_res = httptest.NewRecorder()
+  handler.ServeHTTP(older_res, older_req)
+  assert older_res.Code == http.StatusOK
+  let older_body = older_res.Body.map_or("", |b| b.String())
+  assert older_body.contains("Latest incidents")
+  assert older_body.contains(
+    f"href='/incidents?state=recovered&amp;cursor={cursor}&amp;incident=50'",
+  )
+
+  for bad in [
+    "/incidents?state=bogus",
+    "/incidents?cursor=zz",
+    "/incidents?extra=1",
+  ] {
+    let mut bad_req = httptest.NewRequest("GET", bad, None)
+    bad_req.Host = "127.0.0.1:8080"
+    let mut bad_res = httptest.NewRecorder()
+    handler.ServeHTTP(bad_res, bad_req)
+    assert bad_res.Code == http.StatusBadRequest
+  }
+  Ok(())
+}

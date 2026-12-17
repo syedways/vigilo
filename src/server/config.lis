@@ -1,4 +1,5 @@
 import "go:errors"
+import "go:maps"
 import "go:net"
 import "go:net/netip"
 import "go:net/url"
@@ -18,6 +19,113 @@ pub const MAX_GROUP_BYTES = 64
 
 pub const MAX_LINK_BYTES = 2048
 
+pub const MAX_THRESHOLD = 1000
+
+pub const MAX_REASON_BYTES = 256
+
+pub enum ReadScope {
+  Monitoring,
+  Incidents,
+  Deliveries,
+}
+
+pub fn parse_read_scopes(
+  raw: Option<Slice<string>>,
+) -> Result<Slice<ReadScope>, error> {
+  let Some(items) = raw else {
+    return Ok([ReadScope.Monitoring])
+  }
+  if items.is_empty() {
+    return Err(errors.New("reader scopes must not be empty"))
+  }
+  let mut scopes = Slice.new<ReadScope>()
+  for item in items {
+    let scope = match item {
+      "monitoring" => ReadScope.Monitoring,
+      "incidents" => ReadScope.Incidents,
+      "deliveries" => ReadScope.Deliveries,
+      _ => return Err(errors.New(
+        "reader scope must be monitoring, incidents, or deliveries",
+      )),
+    }
+    if scopes.contains(scope) {
+      return Err(errors.New("reader scopes must not contain duplicates"))
+    }
+    scopes = scopes.append(scope)
+  }
+  Ok(scopes)
+}
+
+pub struct ReaderConfig {
+  pub primary: secret.Source,
+  pub previous: Option<secret.Source>,
+  pub scopes: Slice<ReadScope>,
+  pub revoked: bool,
+}
+
+pub struct IncidentSettings {
+  pub failure_threshold: int,
+  pub recovery_threshold: int,
+  pub reminder_interval: Option<time.Duration>,
+}
+
+pub struct IncidentSpec {
+  pub failure_threshold: Option<int>,
+  pub recovery_threshold: Option<int>,
+  pub reminder_interval: Option<string>,
+}
+
+pub struct Silence {
+  pub id: string,
+  pub starts_at_ms: Option<int64>,
+  pub ends_at_ms: int64,
+  pub checks: Slice<string>,
+  pub groups: Slice<string>,
+  pub reason: Option<string>,
+}
+
+pub struct SilenceSpec {
+  pub starts_at: Option<string>,
+  pub ends_at: Option<string>,
+  pub checks: Option<Slice<string>>,
+  pub groups: Option<Slice<string>>,
+  pub reason: Option<string>,
+}
+
+impl Silence {
+  pub fn matches(self, check_id: string, group: Option<string>) -> bool {
+    if self.checks.is_empty() && self.groups.is_empty() { return true }
+    if self.checks.contains(check_id) { return true }
+    group.map_or(false, |name| self.groups.contains(name))
+  }
+
+  pub fn is_active(self, now_ms: int64) -> bool {
+    let started = self.starts_at_ms.map_or(true, |start| now_ms >= start)
+    started && now_ms < self.ends_at_ms
+  }
+
+  pub fn is_expired(self, now_ms: int64) -> bool {
+    now_ms >= self.ends_at_ms
+  }
+}
+
+pub fn matching_silence(
+  silences: Map<string, Silence>,
+  check_id: string,
+  group: Option<string>,
+  now_ms: int64,
+) -> Option<string> {
+  for id in slices.Sorted(maps.Keys(silences)) {
+    let Some(silence) = silences.get(id) else {
+      continue
+    }
+    if silence.is_active(now_ms) && silence.matches(check_id, group) {
+      return Some(id)
+    }
+  }
+  None
+}
+
 pub struct Config {
   pub listen: string,
   pub storage_path: string,
@@ -25,13 +133,19 @@ pub struct Config {
   pub tls: Option<TlsFiles>,
   pub startup_grace: time.Duration,
   pub max_concurrent_probes: int,
-  pub readers: Map<string, secret.Source>,
+  pub incidents: IncidentSettings,
+  pub readers: Map<string, ReaderConfig>,
   pub agents: Map<string, secret.Source>,
   pub checks: Map<string, Check>,
+  pub silences: Map<string, Silence>,
+}
+
+pub fn valid_identity(name: string) -> bool {
+  !name.is_empty() && ascii.only_lower_alnum(name, "-_")
 }
 
 pub fn validate_reader(name: string) -> Result<(), error> {
-  if name.is_empty() || !ascii.only_lower_alnum(name, "-_") {
+  if !valid_identity(name) {
     return Err(errors.New(
       "reader names must contain only lowercase ASCII letters, digits, hyphens, or underscores",
     ))
@@ -56,6 +170,8 @@ pub struct Check {
   pub link: Option<string>,
   pub interval: time.Duration,
   pub timeout: time.Duration,
+  pub incident: IncidentSettings,
+  pub depends_on: Slice<string>,
 }
 
 pub struct CheckSpec {
@@ -69,6 +185,10 @@ pub struct CheckSpec {
   pub timeout: Option<string>,
   pub expected_status: Option<Slice<int>>,
   pub follow_redirects: Option<bool>,
+  pub failure_threshold: Option<int>,
+  pub recovery_threshold: Option<int>,
+  pub reminder_interval: Option<string>,
+  pub depends_on: Option<Slice<string>>,
 }
 
 pub fn check_kind(check: Check) -> ProbeKind {
@@ -85,8 +205,52 @@ pub fn probe_kind_code(kind: ProbeKind) -> string {
   }
 }
 
-pub fn parse_check(id: string, spec: CheckSpec) -> Result<Check, error> {
-  if id.is_empty() || !ascii.only_lower_alnum(id, "-_") {
+pub fn parse_incident_defaults(
+  spec: IncidentSpec,
+) -> Result<IncidentSettings, error> {
+  let base = IncidentSettings {
+    failure_threshold: 3,
+    recovery_threshold: 2,
+    reminder_interval: None,
+  }
+  parse_incident_settings(spec, "server.incidents.", base)
+}
+
+fn parse_incident_settings(
+  spec: IncidentSpec,
+  prefix: string,
+  defaults: IncidentSettings,
+) -> Result<IncidentSettings, error> {
+  let failure_threshold = parse_threshold(
+    spec.failure_threshold,
+    f"{prefix}failure_threshold",
+    defaults.failure_threshold,
+  )?
+  let recovery_threshold = parse_threshold(
+    spec.recovery_threshold,
+    f"{prefix}recovery_threshold",
+    defaults.recovery_threshold,
+  )?
+  let reminder_interval = parse_reminder_interval(
+    spec.reminder_interval,
+    f"{prefix}reminder_interval",
+    defaults.reminder_interval,
+  )?
+  Ok(
+    IncidentSettings {
+      failure_threshold,
+      recovery_threshold,
+      reminder_interval,
+    },
+  )
+}
+
+pub fn parse_check(
+  id: string,
+  spec: CheckSpec,
+  defaults: IncidentSettings,
+) -> Result<Check, error> {
+  if !valid_identity(id) {
     return Err(errors.New(
       "check names must contain only lowercase ASCII letters, digits, hyphens, or underscores",
     ))
@@ -105,7 +269,17 @@ pub fn parse_check(id: string, spec: CheckSpec) -> Result<Check, error> {
     ProbeKind.Http => parse_http_probe(spec)?,
     ProbeKind.Tcp => parse_tcp_probe(spec)?,
   }
-  Ok(Check { probe, name, group, link, interval, timeout })
+  let inc_spec = IncidentSpec {
+    failure_threshold: spec.failure_threshold,
+    recovery_threshold: spec.recovery_threshold,
+    reminder_interval: spec.reminder_interval,
+  }
+  let prefix = f"check {id} "
+  let incident = parse_incident_settings(inc_spec, prefix, defaults)?
+  let depends_on = parse_depends_on(id, spec.depends_on)?
+  Ok(
+    Check { probe, name, group, link, interval, timeout, incident, depends_on },
+  )
 }
 
 pub fn parse_startup_grace(raw: Option<string>) -> Result<time.Duration, error> {
@@ -345,4 +519,173 @@ fn validate_host_port(
     ))
   }
   Ok((host, port_text))
+}
+
+fn parse_threshold(
+  raw: Option<int>,
+  field: string,
+  fallback: int,
+) -> Result<int, error> {
+  let Some(value) = raw else {
+    return Ok(fallback)
+  }
+  if value < 1 || value > MAX_THRESHOLD {
+    return Err(errors.New(f"{field} must be between 1 and {MAX_THRESHOLD}"))
+  }
+  Ok(value)
+}
+
+fn parse_reminder_interval(
+  raw: Option<string>,
+  field: string,
+  fallback: Option<time.Duration>,
+) -> Result<Option<time.Duration>, error> {
+  let Some(text) = raw else {
+    return Ok(fallback)
+  }
+  let parsed = time
+    .ParseDuration(text)
+    .map_err(|_| errors.New(f"{field} must be a duration"))?
+  if parsed == 0 { return Ok(None) }
+  if parsed < time.Second {
+    return Err(errors.New(f"{field} must be 0 or at least 1s"))
+  }
+  Ok(Some(parsed))
+}
+
+fn sort_unique(
+  items: Slice<string>,
+  field: string,
+) -> Result<Slice<string>, error> {
+  let mut sorted = items.clone()
+  slices.Sort(sorted)
+  for (index, item) in sorted.enumerate() {
+    if index > 0 && sorted[index - 1] == item {
+      return Err(errors.New(f"{field} must not contain duplicates"))
+    }
+  }
+  Ok(sorted)
+}
+
+fn parse_depends_on(
+  id: string,
+  raw: Option<Slice<string>>,
+) -> Result<Slice<string>, error> {
+  let Some(items) = raw else {
+    return Ok([])
+  }
+  for dep in items {
+    if !valid_identity(dep) {
+      return Err(errors.New(
+        f"check {id} depends_on entries must contain only lowercase ASCII letters, digits, hyphens, or underscores",
+      ))
+    }
+    if dep == id {
+      return Err(errors.New(f"check {id} cannot depend on itself"))
+    }
+  }
+  sort_unique(items, f"check {id} depends_on")
+}
+
+pub fn validate_check_dependencies(
+  checks: Map<string, Check>,
+) -> Result<(), error> {
+  for id in slices.Sorted(maps.Keys(checks)) {
+    let Some(check) = checks.get(id) else {
+      continue
+    }
+    for dep in check.depends_on {
+      if checks.get(dep).is_none() {
+        return Err(errors.New(f"check {id} depends on unknown check {dep}"))
+      }
+    }
+  }
+  let mut state = Map.new<string, int>()
+  for id in slices.Sorted(maps.Keys(checks)) {
+    visit_dependency(id, checks, state)?
+  }
+  Ok(())
+}
+
+fn visit_dependency(
+  id: string,
+  checks: Map<string, Check>,
+  state: mut Map<string, int>,
+) -> Result<(), error> {
+  match state.get(id) {
+    Some(2) => return Ok(()),
+    Some(1) => return Err(errors.New(f"check dependency cycle involving {id}")),
+    _ => (),
+  }
+  state[id] = 1
+  if let Some(check) = checks.get(id) {
+    for dep in check.depends_on {
+      visit_dependency(dep, checks, state)?
+    }
+  }
+  state[id] = 2
+  Ok(())
+}
+
+fn parse_rfc3339_ms(raw: string, field: string) -> Result<int64, error> {
+  let parsed = time
+    .Parse(time.RFC3339, raw)
+    .map_err(|_| errors.New(f"{field} must be an RFC3339 timestamp"))?
+  Ok(parsed.UnixMilli())
+}
+
+pub fn parse_silence(
+  id: string,
+  spec: SilenceSpec,
+  checks: Map<string, Check>,
+) -> Result<Silence, error> {
+  if !valid_identity(id) {
+    return Err(errors.New(
+      "silence IDs must contain only lowercase ASCII letters, digits, hyphens, or underscores",
+    ))
+  }
+  let Some(ends_raw) = spec.ends_at else {
+    return Err(errors.New(f"silence {id} requires ends_at"))
+  }
+  let ends_at_ms = parse_rfc3339_ms(ends_raw, f"silence {id} ends_at")?
+  let starts_at_ms = match spec.starts_at {
+    Some(raw) => {
+      let ms = parse_rfc3339_ms(raw, f"silence {id} starts_at")?
+      if ms >= ends_at_ms {
+        return Err(errors.New(f"silence {id} starts_at must be before ends_at"))
+      }
+      Some(ms)
+    },
+    None => None,
+  }
+  let check_ids = match spec.checks {
+    Some(items) => {
+      for check_id in items {
+        if !valid_identity(check_id) || checks.get(check_id).is_none() {
+          return Err(errors.New(
+            f"silence {id} references unknown check {check_id}",
+          ))
+        }
+      }
+      sort_unique(items, f"silence {id} checks")?
+    },
+    None => [],
+  }
+  let groups = match spec.groups {
+    Some(items) => {
+      let mut trimmed = Slice.new<string>()
+      for item in items {
+        let Some(name) = label(Some(item), "silence group", MAX_GROUP_BYTES)? else {
+          continue
+        }
+        trimmed = trimmed.append(name)
+      }
+      sort_unique(trimmed, f"silence {id} groups")?
+    },
+    None => [],
+  }
+  let reason = label(spec.reason, "silence reason", MAX_REASON_BYTES)?
+  Ok(
+    Silence { id, starts_at_ms, ends_at_ms, checks: check_ids, groups, reason },
+  )
 }

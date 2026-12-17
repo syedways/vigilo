@@ -1,27 +1,9 @@
-import Ajv from "ajv/dist/2020";
 import { Database } from "bun:sqlite";
 import { expect, it } from "bun:test";
 import { mkdtempDisposable } from "node:fs/promises";
 import { join } from "node:path";
-import spec from "../site/public/openapi.json";
 import { checkServer, fixturePrefix, request, testTimeoutMs, writeConfig } from "./fixtures";
-
-const ajv = new Ajv({ validateFormats: false }).addKeyword("components");
-const validators = new Map<object, ReturnType<typeof ajv.compile>>();
-const operations = Object.entries(spec.paths).map(([path, { get }]) => ({
-  path,
-  pattern: new RegExp("^" + path.replace(/\{(\w+)\}/g, "(?<$1>[^/]+)") + "$"),
-  get,
-}));
-
-function validate(schema: object, value: unknown) {
-  let check = validators.get(schema);
-  if (!check) {
-    check = ajv.compile({ ...schema, components: spec.components });
-    validators.set(schema, check);
-  }
-  expect(check(value), JSON.stringify(check.errors)).toBe(true);
-}
+import { operations, spec, validate } from "./openapi";
 
 it("matches all monitoring examples to their OpenAPI schemas", () => {
   for (const { get } of operations) {
@@ -32,6 +14,19 @@ it("matches all monitoring examples to their OpenAPI schemas", () => {
     const { example, schema } = response.content["application/json"];
     validate(schema, example);
   }
+});
+
+it("keeps incident evidence constraints aligned with samples and configuration limits", () => {
+  const schemas = spec.components.schemas;
+  for (const { properties } of [schemas.IncidentInfo, schemas.IncidentTransitionInfo, schemas.CheckIncidentInfo]) {
+    for (const field of ["reason", "detail", "status_code"] as const) {
+      expect(properties[field].anyOf).toEqual(schemas.Sample.properties[field].anyOf);
+    }
+  }
+  for (const field of ["failure_threshold", "recovery_threshold"] as const) {
+    expect(schemas.CheckDetail.properties[field]).toMatchObject({ minimum: 1, maximum: 1000 });
+  }
+  expect(schemas.SilenceInfo.properties.reason.anyOf).toContainEqual({ type: "string", minLength: 1, maxLength: 256 });
 });
 
 it("reads monitoring data through the published contract across inserts and restarts", async () => {
@@ -154,6 +149,10 @@ it("reads monitoring data through the published contract across inserts and rest
     expect(detail.timeout_ms).toBe(5000);
     expect(detail.expected_status).toBeNull();
     expect(detail.follow_redirects).toBe(false);
+    expect(detail.failure_threshold).toBe(3);
+    expect(detail.recovery_threshold).toBe(2);
+    expect(detail.reminder_interval_ms).toBeNull();
+    expect(detail.depends_on).toEqual([]);
     expect(detail.latest.duration_ms).toBe(51);
     const tcpDetail = await read("/checks/web");
     expect(tcpDetail.kind).toBe("tcp");
@@ -193,7 +192,12 @@ it("reads monitoring data through the published contract across inserts and rest
     expect(lines[0].started_at_ms).toBe(start);
     expect(lines.filter((row) => row.id === "api" && row.samples).map((row) => row.samples.length)).toEqual([50, 2]);
     expect(lines.at(-1)).toEqual(await read("/agents/web"));
-    expect([...covered].sort()).toEqual(Object.keys(spec.paths).sort());
+    await read("/incidents", 403);
+    await read("/silences", 403);
+    const monitoringPaths = Object.keys(spec.paths).filter(
+      (path) => !path.includes("/incidents") && !path.includes("/silences") && !path.endsWith("/incident"),
+    );
+    expect([...covered].sort()).toEqual(monitoringPaths.sort());
   });
   await checkServer(config, "SIGTERM", async (address) => {
     const headers = { authorization: "Bearer " + token };
@@ -221,6 +225,8 @@ it("returns empty collections without requiring a database on trusted loopback",
       expect(result.status).toBe(200);
       expect(JSON.parse(result.body)).toEqual({ [name]: [] });
     }
+    expect(JSON.parse((await request(address, "/api/v1/incidents")).body)).toEqual({ incidents: [], next_cursor: null });
+    expect(JSON.parse((await request(address, "/api/v1/silences")).body)).toEqual({ silences: [] });
     const statusRes = await request(address, "/api/v1/status");
     expect(statusRes.status).toBe(200);
     const statusBody = JSON.parse(statusRes.body);

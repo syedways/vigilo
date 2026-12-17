@@ -97,7 +97,10 @@ fn validate_server(
     "max_concurrent_probes",
     input.max_concurrent_probes,
   ))?
-  let checks = validate_checks(input.checks, fields)?
+  let incidents = validate_incident_defaults(input.incidents, fields)?
+  let checks = validate_checks(input.checks, fields, incidents)?
+  let silences = validate_silences(input.silences, fields, checks)?
+  let readers = validate_readers(input.readers, fields)?
   let settings = server.Config {
     listen: input.listen,
     storage_path,
@@ -105,31 +108,52 @@ fn validate_server(
     tls,
     startup_grace,
     max_concurrent_probes,
+    incidents,
     checks,
-    agents: token_sources(fields, "agents", agent.validate_name)?,
-    readers: token_sources(fields, "readers", server.validate_reader)?,
+    silences,
+    agents: validate_agents(fields)?,
+    readers,
   }
   server.validate_endpoint(settings)?
   Ok(settings)
 }
 
+fn validate_incident_defaults(
+  input: IncidentsInput,
+  fields: Map<string, Unknown>,
+) -> Result<server.IncidentSettings, error> {
+  let Some(value) = fields.get("incidents") else {
+    return server.parse_incident_defaults(server.IncidentSpec { .. })
+  }
+  let table = require_table(value, "server.incidents must be a table")?
+  let spec = server.IncidentSpec {
+    failure_threshold: present(
+      table,
+      "failure_threshold",
+      input.failure_threshold,
+    ),
+    recovery_threshold: present(
+      table,
+      "recovery_threshold",
+      input.recovery_threshold,
+    ),
+    reminder_interval: present(
+      table,
+      "reminder_interval",
+      input.reminder_interval,
+    ),
+  }
+  server.parse_incident_defaults(spec)
+}
+
 fn validate_checks(
   inputs: Map<string, CheckInput>,
   fields: Map<string, Unknown>,
+  defaults: server.IncidentSettings,
 ) -> Result<Map<string, server.Check>, error> {
   let mut checks = Map.new<string, server.Check>()
-  if inputs.is_empty() { return Ok(checks) }
-  let checks_table = require_table_field(
-    fields,
-    "checks",
-    "server.checks must be a table",
-  )?
   for (name, check) in inputs {
-    let check_fields = require_table_field(
-      checks_table,
-      name,
-      f"server.checks.{name} must be a table",
-    )?
+    let check_fields = server_entry(fields, "checks", name)?
     let spec = server.CheckSpec {
       kind: present(check_fields, "kind", check.kind),
       url: present(check_fields, "url", check.url),
@@ -149,35 +173,108 @@ fn validate_checks(
         "follow_redirects",
         check.follow_redirects,
       ),
+      failure_threshold: present(
+        check_fields,
+        "failure_threshold",
+        check.failure_threshold,
+      ),
+      recovery_threshold: present(
+        check_fields,
+        "recovery_threshold",
+        check.recovery_threshold,
+      ),
+      reminder_interval: present(
+        check_fields,
+        "reminder_interval",
+        check.reminder_interval,
+      ),
+      depends_on: present(check_fields, "depends_on", check.depends_on),
     }
-    checks[name] = server.parse_check(name, spec)?
+    checks[name] = server.parse_check(name, spec, defaults)?
   }
+  server.validate_check_dependencies(checks)?
   Ok(checks)
+}
+
+fn validate_silences(
+  inputs: Map<string, SilenceInput>,
+  fields: Map<string, Unknown>,
+  checks: Map<string, server.Check>,
+) -> Result<Map<string, server.Silence>, error> {
+  let mut silences = Map.new<string, server.Silence>()
+  for (id, silence) in inputs {
+    let silence_fields = server_entry(fields, "silences", id)?
+    let spec = server.SilenceSpec {
+      starts_at: present(silence_fields, "starts_at", silence.starts_at),
+      ends_at: present(silence_fields, "ends_at", silence.ends_at),
+      checks: present(silence_fields, "checks", silence.checks),
+      groups: present(silence_fields, "groups", silence.groups),
+      reason: present(silence_fields, "reason", silence.reason),
+    }
+    silences[id] = server.parse_silence(id, spec, checks)?
+  }
+  Ok(silences)
+}
+
+fn validate_readers(
+  inputs: Map<string, ReaderInput>,
+  fields: Map<string, Unknown>,
+) -> Result<Map<string, server.ReaderConfig>, error> {
+  let mut readers = Map.new<string, server.ReaderConfig>()
+  for (name, reader) in inputs {
+    server.validate_reader(name).wrap_err("server.readers")?
+    let entry = server_entry(fields, "readers", name)?
+    let primary = select_source(entry, "token", f"server.readers.{name}.token")?
+    let previous = select_optional_source(
+      entry,
+      "previous_token",
+      f"server.readers.{name}.previous_token",
+    )?
+    let raw_scopes = present(entry, "scopes", reader.scopes)
+    let scopes = server.parse_read_scopes(raw_scopes)?
+    let revoked = present(entry, "revoked", reader.revoked).unwrap_or(false)
+    readers[name] = server.ReaderConfig { primary, previous, scopes, revoked }
+  }
+  Ok(readers)
 }
 
 fn present<T>(fields: Map<string, Unknown>, key: string, value: T) -> Option<T> {
   fields.get(key).map(|_| value)
 }
 
-fn token_sources(
+fn validate_agents(
   fields: Map<string, Unknown>,
-  group: string,
-  validate: fn(string) -> Result<(), error>,
 ) -> Result<Map<string, secret.Source>, error> {
   let mut sources = Map.new<string, secret.Source>()
-  if let Some(value) = fields.get(group) {
-    let table = require_table(value, f"server.{group} must be a table")?
-    for (name, value) in table {
-      validate(name).wrap_err(f"server.{group}")?
-      let entry = require_table(value, "token registration must be a table")?
+  if let Some(value) = fields.get("agents") {
+    let table = require_table(value, "server.agents must be a table")?
+    for (name, registration) in table {
+      agent.validate_name(name).wrap_err("server.agents")?
+      let entry = require_table(
+        registration,
+        "token registration must be a table",
+      )?
       sources[name] = select_source(
         entry,
         "token",
-        f"server.{group}.{name}.token",
+        f"server.agents.{name}.token",
       )?
     }
   }
   Ok(sources)
+}
+
+fn server_entry(
+  fields: Map<string, Unknown>,
+  group: string,
+  name: string,
+) -> Result<Map<string, Unknown>, error> {
+  let table = require_table_field(
+    fields,
+    group,
+    f"server.{group} must be a table",
+  )?
+  require_table_field(table, name, f"server.{group}.{name} must be a table")
 }
 
 fn select_password(fields: Map<string, Unknown>) -> Result<secret.Source, error> {
@@ -219,16 +316,29 @@ fn select_source(
   key: string,
   field: string,
 ) -> Result<secret.Source, error> {
+  select_optional_source(fields, key, field)?.ok_or_else(|| {
+    errors.New(
+      f"{field} requires exactly one of {key}_file or {key}_credential",
+    )
+  })
+}
+
+fn select_optional_source(
+  fields: Map<string, Unknown>,
+  key: string,
+  field: string,
+) -> Result<Option<secret.Source>, error> {
   let file_key = f"{key}_file"
   let credential_key = f"{key}_credential"
   let (value, make_source) = match (
     fields.get(file_key),
     fields.get(credential_key),
   ) {
+    (None, None) => return Ok(None),
     (Some(value), None) => (value, secret.Source.File),
     (None, Some(value)) => (value, secret.Source.Credential),
-    _ => return Err(errors.New(
-      f"{field} requires exactly one of {file_key} or {credential_key}",
+    (Some(_), Some(_)) => return Err(errors.New(
+      f"{field} allows at most one of {file_key} or {credential_key}",
     )),
   }
   let Some(path) = assert_type<string>(value) else {
@@ -236,5 +346,5 @@ fn select_source(
   }
   let source = make_source(path)
   secret.validate(source, field)?
-  Ok(source)
+  Ok(Some(source))
 }
