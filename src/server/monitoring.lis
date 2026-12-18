@@ -1,6 +1,4 @@
 import "go:context"
-import "go:maps"
-import "go:slices"
 import "go:time"
 
 import "storage"
@@ -51,6 +49,7 @@ struct Actions {
 struct History {
   page: fn(context.Context, storage.HistoryQuery) -> Result<storage.Page, error>,
   checks: Map<string, Check>,
+  check_ids: Slice<string>,
   started_at: time.Time,
   startup_grace: time.Duration,
   staggers: Map<string, time.Duration>,
@@ -110,10 +109,6 @@ fn check_stale(
   )
 }
 
-fn check_ids(history: History) -> Slice<string> {
-  slices.Sorted(maps.Keys(history.checks))
-}
-
 fn check_history(
   history: History,
   ctx: context.Context,
@@ -137,7 +132,7 @@ fn check_snapshot(
   name: string,
   now: time.Time,
 ) -> Result<CheckSnapshot, error> {
-  let names = check_ids(history)
+  let names = history.check_ids
   let selected = if name == "" { names.get(0).unwrap_or("") } else { name }
   let selected_name = history.checks
     .get(selected)

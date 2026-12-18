@@ -1,10 +1,8 @@
 import "go:context"
 import "go:encoding/hex"
 import "go:encoding/json"
-import "go:maps"
 import "go:net/http"
 import "go:net/url"
-import "go:slices"
 import "go:strconv"
 import "go:strings"
 import "go:time"
@@ -567,7 +565,7 @@ fn check_list(
   let Some(history) = history_opt else {
     return Ok([])
   }
-  let ids = check_ids(history)
+  let ids = history.check_ids
   let mut checks = Slice.make<CheckInfo>(0).reserve(ids.length())
   for id in ids {
     let check = history.checks.get(id).ok_or(ApiError.Missing)?
@@ -683,26 +681,17 @@ fn check_incident_info(
   }
 }
 
-fn list_silences(silences: Map<string, Silence>, now_ms: int64) -> SilenceList {
-  let ids = slices.Sorted(maps.Keys(silences))
-  let mut items = Slice.make<SilenceInfo>(0).reserve(ids.length())
-  for id in ids {
-    let Some(silence) = silences.get(id) else {
-      continue
-    }
-    items = items.append(
-      SilenceInfo {
-        id: silence.id,
-        starts_at_ms: silence.starts_at_ms,
-        ends_at_ms: silence.ends_at_ms,
-        checks: silence.checks,
-        groups: silence.groups,
-        reason: silence.reason,
-        active: silence.is_active(now_ms),
-        expired: silence.is_expired(now_ms),
-      },
-    )
-  }
+fn list_silences(silences: Slice<Silence>, now_ms: int64) -> SilenceList {
+  let items = silences.map(|silence| SilenceInfo {
+    id: silence.id,
+    starts_at_ms: silence.starts_at_ms,
+    ends_at_ms: silence.ends_at_ms,
+    checks: silence.checks,
+    groups: silence.groups,
+    reason: silence.reason,
+    active: silence.is_active(now_ms),
+    expired: silence.is_expired(now_ms),
+  })
   SilenceList { silences: items }
 }
 

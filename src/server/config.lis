@@ -118,20 +118,16 @@ impl Silence {
 }
 
 pub fn matching_silence(
-  silences: Map<string, Silence>,
+  silences: Slice<Silence>,
   check_id: string,
   group: Option<string>,
   now_ms: int64,
 ) -> Option<string> {
-  for id in slices.Sorted(maps.Keys(silences)) {
-    let Some(silence) = silences.get(id) else {
-      continue
-    }
-    if silence.is_active(now_ms) && silence.matches(check_id, group) {
-      return Some(id)
-    }
-  }
-  None
+  silences
+    .find(
+      |silence| silence.is_active(now_ms) && silence.matches(check_id, group),
+    )
+    .map(|silence| silence.id)
 }
 
 pub struct ActionSettings {
@@ -539,12 +535,10 @@ fn normalize_expected_status(
   }
   let mut sorted = codes.clone()
   slices.Sort(sorted)
-  for (index, code) in sorted.enumerate() {
-    if index > 0 && sorted[index - 1] == code {
-      return Err(errors.New(
-        "expected_status must not contain duplicate status codes",
-      ))
-    }
+  if slices.Compact(sorted).length() != codes.length() {
+    return Err(errors.New(
+      "expected_status must not contain duplicate status codes",
+    ))
   }
   Ok(Some(sorted))
 }
@@ -670,10 +664,8 @@ fn sort_unique(
 ) -> Result<Slice<string>, error> {
   let mut sorted = items.clone()
   slices.Sort(sorted)
-  for (index, item) in sorted.enumerate() {
-    if index > 0 && sorted[index - 1] == item {
-      return Err(errors.New(f"{field} must not contain duplicates"))
-    }
+  if slices.Compact(sorted).length() != items.length() {
+    return Err(errors.New(f"{field} must not contain duplicates"))
   }
   Ok(sorted)
 }
@@ -699,7 +691,8 @@ fn parse_depends_on(
 pub fn validate_check_dependencies(
   checks: Map<string, Check>,
 ) -> Result<(), error> {
-  for id in slices.Sorted(maps.Keys(checks)) {
+  let ids = slices.Sorted(maps.Keys(checks))
+  for id in ids {
     let Some(check) = checks.get(id) else {
       continue
     }
@@ -710,7 +703,7 @@ pub fn validate_check_dependencies(
     }
   }
   let mut state = Map.new<string, int>()
-  for id in slices.Sorted(maps.Keys(checks)) {
+  for id in ids {
     visit_dependency(id, checks, state)?
   }
   Ok(())

@@ -70,6 +70,8 @@ impl ResolvedNotification {
 
 struct ActionRuntime {
   settings: ActionSettings,
+  notification_ids: Slice<string>,
+  automation_ids: Slice<string>,
   notifications: Map<string, ResolvedNotification>,
   automations: Map<string, ResolvedHttpTarget>,
   checks: Map<string, Check>,
@@ -253,6 +255,8 @@ fn load_action_runtime(
   Ok(
     ActionRuntime {
       settings: effective,
+      notification_ids: slices.Sorted(maps.Keys(notifications)),
+      automation_ids: slices.Sorted(maps.Keys(automations)),
       notifications,
       automations,
       checks: settings.checks,
@@ -275,7 +279,7 @@ fn dispatch_plan_for_check(
   check: Check,
 ) -> storage.DispatchPlan {
   let mut notifications: Slice<storage.NotificationRule> = []
-  for id in slices.Sorted(maps.Keys(settings.notifications)) {
+  for id in runtime.notification_ids {
     let Some(cfg) = settings.notifications.get(id) else {
       continue
     }
@@ -295,7 +299,7 @@ fn dispatch_plan_for_check(
     )
   }
   let mut automations: Slice<storage.AutomationRule> = []
-  for id in slices.Sorted(maps.Keys(settings.automations)) {
+  for id in runtime.automation_ids {
     let Some(cfg) = settings.automations.get(id) else {
       continue
     }
