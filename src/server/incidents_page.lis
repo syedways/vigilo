@@ -178,19 +178,11 @@ fn incidents_href(state: string, cursor: string, incident: int64) -> string {
   if query == "" { "/incidents" } else { f"/incidents?{query}" }
 }
 
-fn section_heading(state: string) -> string {
+fn section_labels(state: string) -> (string, string) {
   match state {
-    "firing" => "Firing incidents",
-    "recovered" => "Recovered incidents",
-    _ => "Incidents",
-  }
-}
-
-fn older_label(state: string) -> string {
-  match state {
-    "firing" => "Older firing incidents",
-    "recovered" => "Older recovered incidents",
-    _ => "Older incidents",
+    "firing" => ("Firing incidents", "Older firing incidents"),
+    "recovered" => ("Recovered incidents", "Older recovered incidents"),
+    _ => ("Incidents", "Older incidents"),
   }
 }
 
@@ -223,16 +215,8 @@ fn incident_section(
     next,
     0,
   ))
-  IncidentSection {
-    heading: section_heading(section_state),
-    items,
-    next_href,
-    next_label: older_label(section_state),
-  }
-}
-
-fn first_incident_id(items: Slice<IncidentInfo>) -> int64 {
-  items.get(0).map_or(0, |first| first.id)
+  let (heading, next_label) = section_labels(section_state)
+  IncidentSection { heading, items, next_href, next_label }
 }
 
 fn incident_snapshot(
@@ -254,33 +238,20 @@ fn incident_snapshot(
     }
   }
   let silence_list = list_silences(silences, now_ms).silences
+  let latest = state == "" && cursor == ""
+  let section_states = if latest { ["firing", "recovered"] } else { [state] }
+  let latest_href = if latest { "" } else { "/incidents" }
   let mut sections: Slice<IncidentSection> = []
-  let mut latest_href = ""
   let mut default_id: int64 = 0
-  if state == "" && cursor == "" {
-    let firing = list_incidents(incidents_opt, ctx, "state=firing")?
-    let recovered = list_incidents(incidents_opt, ctx, "state=recovered")?
-    if !firing.incidents.is_empty() {
-      sections = sections.append(incident_section("firing", "", "", firing))
-      default_id = first_incident_id(firing.incidents)
+  for section_state in section_states {
+    let query = incidents_query(section_state, cursor, 0)
+    let page = list_incidents(incidents_opt, ctx, query)?
+    let Some(first) = page.incidents.get(0) else {
+      continue
     }
-    if !recovered.incidents.is_empty() {
-      sections = sections.append(incident_section(
-        "recovered",
-        "",
-        "",
-        recovered,
-      ))
-      if default_id == 0 { default_id = first_incident_id(recovered.incidents) }
-    }
-  } else {
-    latest_href = "/incidents"
-    let page_query = incidents_query(state, cursor, 0)
-    let page = list_incidents(incidents_opt, ctx, page_query)?
-    if !page.incidents.is_empty() {
-      sections = sections.append(incident_section(state, state, cursor, page))
-      default_id = first_incident_id(page.incidents)
-    }
+    let section = incident_section(section_state, state, cursor, page)
+    sections = sections.append(section)
+    if default_id == 0 { default_id = first.id }
   }
   let selected = if selected_param.is_empty() {
     default_id

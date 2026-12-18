@@ -69,6 +69,12 @@ pub struct IncidentSettings {
   pub reminder_interval: Option<time.Duration>,
 }
 
+impl IncidentSettings {
+  pub fn reminder_interval_ms(self) -> Option<int64> {
+    self.reminder_interval.map(|interval| interval.Milliseconds())
+  }
+}
+
 pub struct IncidentSpec {
   pub failure_threshold: Option<int>,
   pub recovery_threshold: Option<int>,
@@ -144,12 +150,14 @@ pub fn valid_identity(name: string) -> bool {
   !name.is_empty() && ascii.only_lower_alnum(name, "-_")
 }
 
+fn invalid_identity(field: string) -> error {
+  errors.New(
+    f"{field} must contain only lowercase ASCII letters, digits, hyphens, or underscores",
+  )
+}
+
 pub fn validate_reader(name: string) -> Result<(), error> {
-  if !valid_identity(name) {
-    return Err(errors.New(
-      "reader names must contain only lowercase ASCII letters, digits, hyphens, or underscores",
-    ))
-  }
+  if !valid_identity(name) { return Err(invalid_identity("reader names")) }
   Ok(())
 }
 
@@ -250,11 +258,7 @@ pub fn parse_check(
   spec: CheckSpec,
   defaults: IncidentSettings,
 ) -> Result<Check, error> {
-  if !valid_identity(id) {
-    return Err(errors.New(
-      "check names must contain only lowercase ASCII letters, digits, hyphens, or underscores",
-    ))
-  }
+  if !valid_identity(id) { return Err(invalid_identity("check names")) }
   let interval = duration(spec.interval, "interval", time.Minute, time.Second)?
   let timeout = duration(
     spec.timeout,
@@ -265,10 +269,7 @@ pub fn parse_check(
   let name = label(spec.name, "check name", MAX_NAME_BYTES)?.unwrap_or(id)
   let group = label(spec.group, "check group", MAX_GROUP_BYTES)?
   let link = parse_check_link(spec.link)?
-  let probe = match resolve_probe_kind(spec)? {
-    ProbeKind.Http => parse_http_probe(spec)?,
-    ProbeKind.Tcp => parse_tcp_probe(spec)?,
-  }
+  let probe = parse_probe(spec)?
   let inc_spec = IncidentSpec {
     failure_threshold: spec.failure_threshold,
     recovery_threshold: spec.recovery_threshold,
@@ -363,14 +364,14 @@ fn duration(
   Ok(parsed)
 }
 
-fn resolve_probe_kind(spec: CheckSpec) -> Result<ProbeKind, error> {
+fn parse_probe(spec: CheckSpec) -> Result<Probe, error> {
   match spec.kind {
-    Some("http") => Ok(ProbeKind.Http),
-    Some("tcp") => Ok(ProbeKind.Tcp),
+    Some("http") => parse_http_probe(spec),
+    Some("tcp") => parse_tcp_probe(spec),
     Some(_) => Err(errors.New("check kind must be http or tcp")),
     None => match (spec.url, spec.address) {
-      (Some(_), None) => Ok(ProbeKind.Http),
-      (None, Some(_)) => Ok(ProbeKind.Tcp),
+      (Some(_), None) => parse_http_probe(spec),
+      (None, Some(_)) => parse_tcp_probe(spec),
       (Some(_), Some(_)) => Err(errors.New(
         "check cannot set both url and address",
       )),
@@ -510,13 +511,13 @@ fn validate_host_port(
   netip.ParseAddr(host).is_err()) {
     return Err(errors.New(f"{field} has an invalid IPv6 address"))
   }
-  let port = strconv
-    .ParseUint(port_text, 10, 16)
-    .wrap_err(f"{field} requires a decimal port from {min_port} to 65535")?
+  let message = || f"{field} requires a decimal port from {min_port} to 65535"
+  let port = match strconv.ParseUint(port_text, 10, 16) {
+    Ok(port) => port,
+    Err(err) => return Err(err).wrap_err(message()),
+  }
   if port < min_port || strconv.FormatUint(port, 10) != port_text {
-    return Err(errors.New(
-      f"{field} requires a decimal port from {min_port} to 65535",
-    ))
+    return Err(errors.New(message()))
   }
   Ok((host, port_text))
 }
@@ -576,9 +577,7 @@ fn parse_depends_on(
   }
   for dep in items {
     if !valid_identity(dep) {
-      return Err(errors.New(
-        f"check {id} depends_on entries must contain only lowercase ASCII letters, digits, hyphens, or underscores",
-      ))
+      return Err(invalid_identity(f"check {id} depends_on entries"))
     }
     if dep == id {
       return Err(errors.New(f"check {id} cannot depend on itself"))
@@ -639,11 +638,7 @@ pub fn parse_silence(
   spec: SilenceSpec,
   checks: Map<string, Check>,
 ) -> Result<Silence, error> {
-  if !valid_identity(id) {
-    return Err(errors.New(
-      "silence IDs must contain only lowercase ASCII letters, digits, hyphens, or underscores",
-    ))
-  }
+  if !valid_identity(id) { return Err(invalid_identity("silence IDs")) }
   let Some(ends_raw) = spec.ends_at else {
     return Err(errors.New(f"silence {id} requires ends_at"))
   }

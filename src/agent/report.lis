@@ -20,9 +20,7 @@ pub fn run(
   validate_name(settings.machine_name).wrap_err("agent.name")?
   let origin = strings
     .CutSuffix(reporting.endpoint, HEARTBEAT_PATH)
-    .ok_or_else(|| errors.New(
-      "agent.server_url must be an HTTPS origin or a loopback HTTP origin",
-    ))?
+    .ok_or(ReportingUrlError.InvalidOrigin)?
   let endpoint = reporting_url(origin)?
   let token = hex.EncodeToString(
     secret.read_token(reporting.token, credentials_dir)?,

@@ -45,12 +45,8 @@ fn validate_agent(
   agent.validate_name(machine_name).wrap_err("agent.name")?
   let endpoint = agent.reporting_url(input.server_url)?
   let token = select_source(fields, "token", "agent.token")?
-  Ok(
-    agent.Config {
-      machine_name,
-      reporting: Some(agent.Reporting { endpoint, token }),
-    },
-  )
+  let reporting = Some(agent.Reporting { endpoint, token })
+  Ok(agent.Config { machine_name, reporting })
 }
 
 fn validate_server(
@@ -77,16 +73,9 @@ fn validate_server(
     },
     _ => return Err(errors.New("server.auth must be password or none")),
   }
-  let tls = if fields.get("tls").is_some() {
-    Some(
-      server.TlsFiles {
-        certificate_file: input.tls.certificate_file,
-        key_file: input.tls.key_file,
-      },
-    )
-  } else {
-    None
-  }
+  let TlsInput { certificate_file, key_file } = input.tls
+  let files = server.TlsFiles { certificate_file, key_file }
+  let tls = present(fields, "tls", files)
   let startup_grace = server.parse_startup_grace(present(
     fields,
     "startup_grace",

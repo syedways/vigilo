@@ -36,29 +36,46 @@ pub fn validate_name(name: string) -> Result<(), error> {
   Ok(())
 }
 
-pub fn reporting_url(address: string) -> Result<string, error> {
-  let invalid_url = errors.New(
-    "agent.server_url must be an HTTPS origin or a loopback HTTP origin",
-  )
-  let mut parsed = url.Parse(address).map_err(|_| invalid_url)?
+pub enum ReportingUrlError {
+  InvalidOrigin,
+  InvalidPort,
+}
+
+impl ReportingUrlError {
+  pub fn Error(self) -> string {
+    match self {
+      ReportingUrlError.InvalidOrigin => {
+        "agent.server_url must be an HTTPS origin or a loopback HTTP origin"
+      },
+      ReportingUrlError.InvalidPort => {
+        "agent.server_url port must be between 1 and 65535"
+      },
+    }
+  }
+}
+
+pub fn reporting_url(address: string) -> Result<string, ReportingUrlError> {
+  let mut parsed = url
+    .Parse(address)
+    .map_err(|_| ReportingUrlError.InvalidOrigin)?
   let bad_host = parsed.Hostname().is_empty() ||
   strings.HasSuffix(parsed.Host, ":")
   // check raw address for ?/# so bare delimiters that url.Parse drops are rejected.
   let has_extra = parsed.User.is_some() || strings.ContainsAny(address, "?#") ||
   (parsed.Path != "" && parsed.Path != "/") ||
   parsed.RawPath != ""
-  if bad_host || has_extra { return Err(invalid_url) }
+  if bad_host || has_extra { return Err(ReportingUrlError.InvalidOrigin) }
   let loopback = netip
     .ParseAddr(parsed.Hostname())
     .map_or(false, |ip| ip.Zone() == "" && ip.Unmap().IsLoopback())
   if parsed.Scheme != "https" && !(parsed.Scheme == "http" && loopback) {
-    return Err(invalid_url)
+    return Err(ReportingUrlError.InvalidOrigin)
   }
   let port = parsed.Port()
   if !port.is_empty() && strconv
     .ParseUint(port, 10, 16)
     .map_or(true, |n| n == 0) {
-    return Err(errors.New("agent.server_url port must be between 1 and 65535"))
+    return Err(ReportingUrlError.InvalidPort)
   }
   parsed.Path = HEARTBEAT_PATH
   Ok(parsed.String())

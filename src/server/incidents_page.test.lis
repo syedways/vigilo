@@ -6,6 +6,27 @@ import "go:time"
 import "secret"
 import "storage"
 
+fn empty_incidents() -> Incidents {
+  let mut checks = Map.new<string, Check>()
+  checks["api"] = Check {
+    name: "Public API",
+    probe: Probe.Tcp { address: "127.0.0.1:80" },
+    ..,
+  }
+  let empty_page = storage.IncidentPage { incidents: [], next_before: None }
+  let empty_transitions = storage.TransitionPage {
+    transitions: [],
+    next_before: None,
+  }
+  Incidents {
+    page: |_, _| Ok(empty_page),
+    by_id: |_, _| Ok(None),
+    transitions: |_, _| Ok(empty_transitions),
+    check_state: |_, id| Ok(storage.empty_check_state(id)),
+    checks,
+  }
+}
+
 #[test]
 fn reader_scopes_enforce_403_and_allow_matching_scopes() -> Result<(), error> {
   let monitor_token = strings.Repeat("a", 64)
@@ -39,24 +60,8 @@ fn reader_scopes_enforce_403_and_allow_matching_scopes() -> Result<(), error> {
     agent_tokens: Map.new(),
     silences,
   }
-  let mut checks = Map.new<string, Check>()
-  checks["api"] = Check {
-    name: "API",
-    probe: Probe.Tcp { address: "127.0.0.1:80" },
-    ..,
-  }
   let mut handler = new_handler_with_access(|| snapshot, time.Now(), 0)?
-  handler.incidents = Some(
-    Incidents {
-      page: |_, _| Ok(storage.IncidentPage { incidents: [], next_before: None }),
-      by_id: |_, _| Ok(None),
-      transitions: |_, _| Ok(
-        storage.TransitionPage { transitions: [], next_before: None },
-      ),
-      check_state: |_, id| Ok(storage.empty_check_state(id)),
-      checks,
-    },
-  )
+  handler.incidents = Some(empty_incidents())
 
   for (token, path, expected) in [
     (monitor_token, "/api/v1/server", http.StatusOK),
@@ -83,77 +88,53 @@ fn reader_scopes_enforce_403_and_allow_matching_scopes() -> Result<(), error> {
 
 #[test]
 fn incidents_page_renders_incidents_transitions_silences_and_404() -> Result<(), error> {
-  let mut checks = Map.new<string, Check>()
-  checks["api"] = Check {
-    name: "Public API",
-    probe: Probe.Tcp { address: "127.0.0.1:80" },
+  let base = empty_incidents()
+  let record = storage.IncidentRecord {
+    id: 4,
+    check_name: "api",
+    source: "server",
+    state: "firing",
+    opened_at_ms: 1700000060000,
+    last_success_at_ms: Some(1700000000000),
+    last_evidence_at_ms: 1700000090000,
+    consecutive_failures: 3,
+    reason: Some("connect"),
+    suppressed_by: Some("gw"),
+    silenced_by: Some("maint"),
+    next_reminder_at_ms: Some(1700000120000),
+    ..,
+  }
+  let transition = storage.IncidentTransition {
+    id: 7,
+    incident_id: Some(4),
+    check_name: "api",
+    source: "server",
+    from_state: "pending",
+    to_state: "firing",
+    occurred_at_ms: 1700000060000,
+    consecutive_failures: 3,
+    reason: Some("connect"),
+    detail: Some("connection refused"),
+    suppressed_by: Some("gw"),
     ..,
   }
   let incidents = Incidents {
-    page: |_, q| if q.state == Some("recovered") {
-      Ok(storage.IncidentPage { incidents: [], next_before: None })
-    } else {
-      Ok(
-        storage.IncidentPage {
-          incidents: [
-            storage.IncidentRecord {
-              id: 4,
-              check_name: "api",
-              source: "server",
-              state: "firing",
-              opened_at_ms: 1700000060000,
-              last_success_at_ms: Some(1700000000000),
-              last_evidence_at_ms: 1700000090000,
-              consecutive_failures: 3,
-              reason: Some("connect"),
-              suppressed_by: Some("gw"),
-              silenced_by: Some("maint"),
-              next_reminder_at_ms: Some(1700000120000),
-              ..,
-            },
-          ],
-          next_before: None,
-        },
-      )
+    page: |_, query| {
+      let items = if query.state == Some("recovered") { [] } else { [record] }
+      Ok(storage.IncidentPage { incidents: items, next_before: None })
     },
-    by_id: |_, id| if id == 4 {
-      Ok(Some(
-        storage.IncidentRecord {
-          id: 4,
-          check_name: "api",
-          source: "server",
-          state: "firing",
-          opened_at_ms: 1700000060000,
-          last_evidence_at_ms: 1700000090000,
-          ..,
-        },
-      ))
-    } else {
-      Ok(None)
+    by_id: |_, id| {
+      let item = if id == record.id { Some(record) } else { None }
+      Ok(item)
     },
-    transitions: |_, _| Ok(
-      storage.TransitionPage {
-        transitions: [
-          storage.IncidentTransition {
-            id: 7,
-            incident_id: Some(4),
-            check_name: "api",
-            source: "server",
-            from_state: "pending",
-            to_state: "firing",
-            occurred_at_ms: 1700000060000,
-            consecutive_failures: 3,
-            reason: Some("connect"),
-            detail: Some("connection refused"),
-            suppressed_by: Some("gw"),
-            ..,
-          },
-        ],
+    transitions: |_, _| {
+      let page = storage.TransitionPage {
+        transitions: [transition],
         next_before: None,
-      },
-    ),
-    check_state: |_, id| Ok(storage.empty_check_state(id)),
-    checks,
+      }
+      Ok(page)
+    },
+    ..base,
   }
   let mut silences = Map.new<string, Silence>()
   silences["maint"] = Silence {
@@ -202,12 +183,7 @@ fn incidents_page_renders_incidents_transitions_silences_and_404() -> Result<(),
 
 #[test]
 fn incidents_page_prioritizes_firing_and_paginates_older_incidents() -> Result<(), error> {
-  let mut checks = Map.new<string, Check>()
-  checks["api"] = Check {
-    name: "Public API",
-    probe: Probe.Tcp { address: "127.0.0.1:80" },
-    ..,
-  }
+  let base = empty_incidents()
   let firing_item = storage.IncidentRecord {
     id: 1,
     check_name: "api",
@@ -238,27 +214,20 @@ fn incidents_page_prioritizes_firing_and_paginates_older_incidents() -> Result<(
     ..,
   }
   let incidents = Incidents {
-    page: |_, q| match (q.state, q.before) {
-      (Some("firing"), None) => Ok(
-        storage.IncidentPage { incidents: [firing_item], next_before: None },
-      ),
-      (Some("recovered"), None) => Ok(
-        storage.IncidentPage {
-          incidents: [newest_recovered],
-          next_before: Some(105),
-        },
-      ),
-      (Some("recovered"), Some(_)) => Ok(
-        storage.IncidentPage { incidents: [older_recovered], next_before: None },
-      ),
-      _ => Ok(storage.IncidentPage { incidents: [], next_before: None }),
+    page: |_, query| {
+      let (incidents, next_before) = match (query.state, query.before) {
+        (Some("firing"), None) => ([firing_item], None),
+        (Some("recovered"), None) => (
+          [newest_recovered],
+          Some(newest_recovered.id),
+        ),
+        (Some("recovered"), Some(_)) => ([older_recovered], None),
+        _ => ([], None),
+      }
+      Ok(storage.IncidentPage { incidents, next_before })
     },
     by_id: |_, _| Ok(Some(firing_item)),
-    transitions: |_, _| Ok(
-      storage.TransitionPage { transitions: [], next_before: None },
-    ),
-    check_state: |_, id| Ok(storage.empty_check_state(id)),
-    checks,
+    ..base,
   }
   let snapshot = AccessSnapshot {
     auth: Auth.Disabled,

@@ -80,21 +80,14 @@ fn migrations_are_idempotent_and_preserve_data() -> Result<(), error> {
   tx.Commit()?
   let now = time.Now().UnixMilli()
   let ctx = context.Background()
+  let insert = "INSERT INTO check_results (check_name, checked_at_ms, duration_ms, outcome, status_code) VALUES (?, ?, ?, ?, ?)"
   for (duration, outcome, status) in [
     (12, "up", 200),
     (15, "down", 503),
     (5000, "timeout", 0),
     (2, "error", 0),
   ] {
-    let _ = db.ExecContext(
-      ctx,
-      "INSERT INTO check_results (check_name, checked_at_ms, duration_ms, outcome, status_code) VALUES (?, ?, ?, ?, ?)",
-      "site",
-      now,
-      duration,
-      outcome,
-      status,
-    )?
+    let _ = db.ExecContext(ctx, insert, "site", now, duration, outcome, status)?
   }
   migrate(db)?
   migrate(db)?
@@ -102,18 +95,13 @@ fn migrations_are_idempotent_and_preserve_data() -> Result<(), error> {
   let mut reopened = open(path)?
   defer reopened.Close()
   let history = history_page(reopened, ctx, recent("site"))?.samples
-  assert history.length() == 4
-  assert history[0].outcome == "down"
-  assert history[0].reason == Some("error")
-  assert history[0].status_code.is_none()
-  assert history[1].reason == Some("timeout")
-  assert history[1].status_code.is_none()
-  assert history[2].reason == Some("unexpected_response")
-  assert history[2].status_code == Some(503)
-  assert history[3].outcome == "up"
-  assert history[3].reason.is_none()
-  assert history[3].status_code == Some(200)
-  assert history[3].source == SERVER_SOURCE
+  let assert [
+    Sample { outcome: "down", reason: Some("error"), status_code: None, .. },
+    Sample { reason: Some("timeout"), status_code: None, .. },
+    Sample { reason: Some("unexpected_response"), status_code: Some(503), .. },
+    Sample { outcome: "up", reason: None, status_code: Some(200), source, .. },
+  ] = history
+  assert source == SERVER_SOURCE
 
   let first = time.Unix(10, 0)
   let later = first.Add(time.Nanosecond)
@@ -143,56 +131,40 @@ fn records_nullable_sample_fields_and_enforces_constraints() -> Result<(), error
   defer db.Close()
   let ctx = context.Background()
   let now = time.Now().UnixMilli()
-  record(
-    db,
-    ctx,
-    "tls-site",
+  let success = Sample {
+    source: SERVER_SOURCE,
+    checked_at_ms: now,
+    duration_ms: 42,
+    outcome: "up",
+    tls_expires_at_ms: Some(now + 86400000),
+    status_code: Some(200),
+    ..,
+  }
+  let failure = Sample {
+    source: SERVER_SOURCE,
+    checked_at_ms: now + 1,
+    duration_ms: 9,
+    outcome: "down",
+    reason: Some("tls"),
+    detail: Some("TLS certificate invalid or expired"),
+    ..,
+  }
+  record(db, ctx, "tls-site", success)?
+  record(db, ctx, "tls-site", failure)?
+  let samples = history_page(db, ctx, recent("tls-site"))?.samples
+  let assert [
     Sample {
-      source: SERVER_SOURCE,
-      checked_at_ms: now,
-      duration_ms: 42,
-      outcome: "up",
-      tls_expires_at_ms: Some(now + 86400000),
-      status_code: Some(200),
-      ..,
-    },
-  )?
-  record(
-    db,
-    ctx,
-    "tls-site",
-    Sample {
-      source: SERVER_SOURCE,
-      checked_at_ms: now + 1,
-      duration_ms: 9,
-      outcome: "down",
       reason: Some("tls"),
       detail: Some("TLS certificate invalid or expired"),
+      status_code: None,
       ..,
     },
-  )?
-  let samples = history_page(db, ctx, recent("tls-site"))?.samples
-  assert samples.length() == 2
-  assert samples[0].reason == Some("tls")
-  assert samples[0].detail == Some("TLS certificate invalid or expired")
-  assert samples[0].status_code.is_none()
-  assert samples[1].tls_expires_at_ms == Some(now + 86400000)
-  assert samples[1].status_code == Some(200)
+    Sample { tls_expires_at_ms: Some(expires), status_code: Some(200), .. },
+  ] = samples
+  assert expires == now + 86400000
 
-  let invalid = record(
-    db,
-    ctx,
-    "tls-site",
-    Sample {
-      source: SERVER_SOURCE,
-      checked_at_ms: now,
-      duration_ms: 1,
-      outcome: "up",
-      reason: Some("error"),
-      ..,
-    },
-  )
-  assert invalid.is_err()
+  let invalid = Sample { reason: Some("error"), ..success }
+  let assert Err(_) = record(db, ctx, "tls-site", invalid)
   Ok(())
 }
 
@@ -206,34 +178,19 @@ fn recent_history_is_bounded_and_expired_results_are_pruned() -> Result<(), erro
   defer db.Close()
   let ctx = context.Background()
   let now = time.Now()
-  record(
-    db,
-    ctx,
-    "site",
-    Sample {
-      source: SERVER_SOURCE,
-      checked_at_ms: now.Add(-8 * 24 * time.Hour).UnixMilli(),
-      duration_ms: 2,
-      outcome: "down",
-      reason: Some("unexpected_response"),
-      status_code: Some(503),
-      ..,
-    },
-  )?
+  let sample = up_sample(now.UnixMilli())
+  let expired_sample = Sample {
+    checked_at_ms: now.Add(-8 * 24 * time.Hour).UnixMilli(),
+    duration_ms: 2,
+    outcome: "down",
+    reason: Some("unexpected_response"),
+    status_code: Some(503),
+    ..sample,
+  }
+  record(db, ctx, "site", expired_sample)?
   for index in 0..(HISTORY_LIMIT + 1) {
-    record(
-      db,
-      ctx,
-      "site",
-      Sample {
-        source: SERVER_SOURCE,
-        checked_at_ms: now.UnixMilli(),
-        duration_ms: index as int64,
-        outcome: "up",
-        status_code: Some(200),
-        ..,
-      },
-    )?
+    let current = Sample { duration_ms: index as int64, ..sample }
+    record(db, ctx, "site", current)?
   }
   let history = history_page(db, ctx, recent("site"))?.samples
   let assert Some(latest) = history.get(0)

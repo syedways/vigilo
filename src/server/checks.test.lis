@@ -63,18 +63,21 @@ fn classifies_timeout_without_an_http_status() {
     Timeout: time.Millisecond,
     ..,
   }
-  let assert ProbeResult.Down {
-    reason: FailureReason.Timeout,
-    status_code: None,
-    detail: "probe timed out",
-    ..,
-  } = probe_http(
+  let result = probe_http(
     context.Background(),
     &client,
     "http://example.test",
     None,
     false,
   )
+  let assert ProbeResult {
+    outcome: Outcome.Down {
+      reason: FailureReason.Timeout,
+      detail: "probe timed out",
+    },
+    status_code: None,
+    ..,
+  } = result
 }
 
 #[test]
@@ -83,105 +86,81 @@ fn records_an_out_of_range_status_as_a_request_error() {
     Transport: Some(ProbeEndpoint { status: Some(99), location: None }),
     ..,
   }
-  let assert ProbeResult.Down {
-    reason: FailureReason.Error,
-    status_code: None,
-    detail: "invalid HTTP status code",
-    ..,
-  } = probe_http(
+  let result = probe_http(
     context.Background(),
     &client,
     "http://example.test",
     None,
     false,
   )
+  let assert ProbeResult {
+    outcome: Outcome.Down {
+      reason: FailureReason.Error,
+      detail: "invalid HTTP status code",
+    },
+    status_code: None,
+    ..,
+  } = result
 }
 
 #[test]
 fn http_redirects_respect_policy_and_bounds() {
-  let target = "http://example.test/final"
+  let ctx = context.Background()
+  let endpoint = "http://example.test/start"
+  let redirect = ProbeEndpoint {
+    status: Some(302),
+    location: Some("http://example.test/final"),
+  }
   let reject_client = http.Client {
-    Transport: Some(ProbeEndpoint { status: Some(302), location: Some(target) }),
+    Transport: Some(redirect),
     CheckRedirect: Some(reject_redirect),
     ..,
   }
-  let assert ProbeResult.Down {
-    reason: FailureReason.UnexpectedResponse,
+  let rejected = probe_http(ctx, &reject_client, endpoint, None, false)
+  let assert ProbeResult {
+    outcome: Outcome.Down {
+      reason: FailureReason.UnexpectedResponse,
+      detail: "unexpected redirect (HTTP 302)",
+    },
     status_code: Some(302),
-    detail: "unexpected redirect (HTTP 302)",
     ..,
-  } = probe_http(
-    context.Background(),
-    &reject_client,
-    "http://example.test/start",
-    None,
-    false,
-  )
+  } = rejected
 
-  let assert ProbeResult.Up { status_code: Some(302), .. } = probe_http(
-    context.Background(),
-    &reject_client,
-    "http://example.test/start",
-    Some([302]),
-    false,
-  )
+  let expected = probe_http(ctx, &reject_client, endpoint, Some([302]), false)
+  let assert ProbeResult { outcome: Outcome.Up, status_code: Some(302), .. } = expected
 
   let follow_client = http.Client {
-    Transport: Some(ProbeEndpoint { status: Some(302), location: Some(target) }),
     CheckRedirect: Some(follow_redirect),
-    ..,
+    ..reject_client,
   }
-  let assert ProbeResult.Up { status_code: Some(200), .. } = probe_http(
-    context.Background(),
-    &follow_client,
-    "http://example.test/start",
-    None,
-    true,
-  )
+  let followed = probe_http(ctx, &follow_client, endpoint, None, true)
+  let assert ProbeResult { outcome: Outcome.Up, status_code: Some(200), .. } = followed
 
+  let loop_url = "http://example.test/loop"
+  let loop_endpoint = ProbeEndpoint { location: Some(loop_url), ..redirect }
   let loop_client = http.Client {
-    Transport: Some(
-      ProbeEndpoint {
-        status: Some(302),
-        location: Some("http://example.test/loop"),
-      },
-    ),
-    CheckRedirect: Some(follow_redirect),
-    ..,
+    Transport: Some(loop_endpoint),
+    ..follow_client,
   }
-  let assert ProbeResult.Down {
+  let looping = probe_http(ctx, &loop_client, loop_url, None, true)
+  let assert Outcome.Down {
     reason: FailureReason.Error,
     detail: "too many redirects",
-    ..,
-  } = probe_http(
-    context.Background(),
-    &loop_client,
-    "http://example.test/loop",
-    None,
-    true,
-  )
+  } = looping.outcome
 
-  let non_http_client = http.Client {
-    Transport: Some(
-      ProbeEndpoint {
-        status: Some(302),
-        location: Some("ftp://secret.example/file"),
-      },
-    ),
-    CheckRedirect: Some(follow_redirect),
-    ..,
+  let ftp_endpoint = ProbeEndpoint {
+    location: Some("ftp://secret.example/file"),
+    ..redirect,
   }
-  let assert ProbeResult.Down {
+  let ftp_client = http.Client {
+    Transport: Some(ftp_endpoint),
+    ..follow_client,
+  }
+  let wrong_protocol = probe_http(ctx, &ftp_client, endpoint, None, true)
+  let assert Outcome.Down {
     reason: FailureReason.Error,
     detail: "redirect to non-HTTP target",
-    ..,
-  } = probe_http(
-    context.Background(),
-    &non_http_client,
-    "http://example.test/start",
-    None,
-    true,
-  )
+  } = wrong_protocol.outcome
 }
 
 #[test]
@@ -292,49 +271,36 @@ fn extracts_earliest_verified_tls_expiry() {
 
 #[test]
 fn tcp_probe_handles_ipv4_ipv6_refused_and_timeout() -> Result<(), error> {
-  let dialer = new_tcp_dialer(time.Second)
+  let ctx = context.Background()
+  let timeout = time.Second
+  let dialer = new_tcp_dialer(timeout)
 
   let listener = net.Listen("tcp", "127.0.0.1:0")?
   let assert Some(addr) = listener.Addr()
   let address = addr.String()
-  let assert ProbeResult.Up { status_code: None, tls_expires_at_ms: None } = probe_tcp(
-    context.Background(),
-    &dialer,
-    address,
-    time.Second,
-  )
+  let connected = probe_tcp(ctx, &dialer, address, timeout)
+  let assert ProbeResult {
+    outcome: Outcome.Up,
+    status_code: None,
+    tls_expires_at_ms: None,
+  } = connected
   let _ = listener.Close()
 
-  let assert ProbeResult.Down { reason: FailureReason.Connect, .. } = probe_tcp(
-    context.Background(),
-    &dialer,
-    address,
-    time.Second,
-  )
+  let refused = probe_tcp(ctx, &dialer, address, timeout)
+  let assert Outcome.Down { reason: FailureReason.Connect, .. } = refused.outcome
 
   if let Ok(v6_listener) = net.Listen("tcp6", "[::1]:0") {
     let assert Some(v6_addr) = v6_listener.Addr()
-    let v6_address = v6_addr.String()
-    let assert ProbeResult.Up { .. } = probe_tcp(
-      context.Background(),
-      &dialer,
-      v6_address,
-      time.Second,
-    )
+    let ipv6 = probe_tcp(ctx, &dialer, v6_addr.String(), timeout)
+    let assert Outcome.Up = ipv6.outcome
     let _ = v6_listener.Close()
   }
 
-  let (expired_ctx, cancel) = context.WithDeadline(
-    context.Background(),
-    time.Now().Add(-time.Second),
-  )
+  let deadline = time.Now().Add(-timeout)
+  let (expired_ctx, cancel) = context.WithDeadline(ctx, deadline)
   defer cancel()
-  let assert ProbeResult.Down { reason: FailureReason.Timeout, .. } = probe_tcp(
-    expired_ctx,
-    &dialer,
-    address,
-    time.Second,
-  )
+  let expired = probe_tcp(expired_ctx, &dialer, address, timeout)
+  let assert Outcome.Down { reason: FailureReason.Timeout, .. } = expired.outcome
   Ok(())
 }
 
@@ -348,9 +314,10 @@ fn scheduler_stagger_pacing_and_semaphore_behave_deterministically() {
 
   let mut checks = Map.new<string, Check>()
   let probe = Probe.Tcp { address: "127.0.0.1:22" }
-  checks["z"] = Check { probe, interval: 30 * time.Second, .. }
-  checks["a"] = Check { probe, interval: 30 * time.Second, .. }
-  checks["m"] = Check { probe, interval: 30 * time.Second, .. }
+  let check = Check { probe, interval: 30 * time.Second, .. }
+  for id in ["z", "a", "m"] {
+    checks[id] = check
+  }
   let delays = check_stagger_delays(checks)
   assert delays.get("a") == Some(0 as time.Duration)
   assert delays.get("m") == Some(MAX_STAGGER_STEP)
@@ -362,14 +329,15 @@ fn scheduler_stagger_pacing_and_semaphore_behave_deterministically() {
   assert next_probe_delay(time.Second, 3 * time.Second) == time.Second
   assert next_probe_delay(time.Second, -time.Millisecond) == time.Second
 
+  let ctx = context.Background()
   let slots = Channel.buffered<()>(2)
-  assert acquire_slot(context.Background(), slots)
-  assert acquire_slot(context.Background(), slots)
-  let (canceled_ctx, cancel) = context.WithCancel(context.Background())
+  assert acquire_slot(ctx, slots)
+  assert acquire_slot(ctx, slots)
+  let (canceled_ctx, cancel) = context.WithCancel(ctx)
   cancel()
   assert !acquire_slot(canceled_ctx, slots)
   release_slot(slots)
-  assert acquire_slot(context.Background(), slots)
+  assert acquire_slot(ctx, slots)
   release_slot(slots)
   release_slot(slots)
 }

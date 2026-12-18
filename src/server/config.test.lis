@@ -41,69 +41,52 @@ fn incident_policy_dependencies_silences_and_scopes_validate() -> Result<(), err
   assert defaults.failure_threshold == 2
   assert defaults.recovery_threshold == 4
   assert defaults.reminder_interval == Some(30 * time.Minute)
-  assert parse_incident_defaults(
+  for invalid in [
     IncidentSpec { failure_threshold: Some(0), .. },
-  ).is_err()
-  assert parse_incident_defaults(
     IncidentSpec { recovery_threshold: Some(1001), .. },
-  ).is_err()
-  assert parse_incident_defaults(
     IncidentSpec { reminder_interval: Some("500ms"), .. },
-  ).is_err()
+  ] {
+    assert parse_incident_defaults(invalid).is_err()
+  }
 
   let mut checks = Map.new<string, Check>()
-  checks["gateway"] = parse_check(
-    "gateway",
-    CheckSpec { address: Some("127.0.0.1:1"), .. },
-    defaults,
-  )?
-  checks["api"] = parse_check(
-    "api",
-    CheckSpec {
-      url: Some("https://example.test/"),
-      reminder_interval: Some("0s"),
-      depends_on: Some(["gateway"]),
-      ..,
-    },
-    defaults,
-  )?
-  assert checks
-    .get("api")
-    .map_or(false, |c| c.incident.reminder_interval.is_none())
+  let gateway = CheckSpec { address: Some("127.0.0.1:1"), .. }
+  let api = CheckSpec {
+    url: Some("https://example.test/"),
+    reminder_interval: Some("0s"),
+    depends_on: Some(["gateway"]),
+    ..,
+  }
+  checks["gateway"] = parse_check("gateway", gateway, defaults)?
+  let api_check = parse_check("api", api, defaults)?
+  assert api_check.incident.reminder_interval_ms().is_none()
+  checks["api"] = api_check
   assert validate_check_dependencies(checks).is_ok()
 
   // dependency cycles are rejected.
+  let a = CheckSpec { depends_on: Some(["b"]), ..gateway }
+  let b = CheckSpec {
+    address: Some("127.0.0.1:2"),
+    depends_on: Some(["a"]),
+    ..,
+  }
   let mut cyclic = Map.new<string, Check>()
-  cyclic["a"] = parse_check(
-    "a",
-    CheckSpec { address: Some("127.0.0.1:1"), depends_on: Some(["b"]), .. },
-    defaults,
-  )?
-  cyclic["b"] = parse_check(
-    "b",
-    CheckSpec { address: Some("127.0.0.1:2"), depends_on: Some(["a"]), .. },
-    defaults,
-  )?
+  cyclic["a"] = parse_check("a", a, defaults)?
+  cyclic["b"] = parse_check("b", b, defaults)?
   assert validate_check_dependencies(cyclic).is_err()
 
   // silences match configured checks, groups, or all checks and honor active bounds.
-  let silence = parse_silence(
-    "deploy",
-    SilenceSpec {
-      starts_at: Some("2026-12-16T10:00:00Z"),
-      ends_at: Some("2026-12-16T11:00:00Z"),
-      checks: Some(["api"]),
-      groups: Some(["core"]),
-      reason: Some("Rolling restart"),
-    },
-    checks,
-  )?
-  let start = time
-    .Date(2026, time.December, 16, 10, 0, 0, 0, time.UTC)
-    .UnixMilli()
-  let end = time
-    .Date(2026, time.December, 16, 11, 0, 0, 0, time.UTC)
-    .UnixMilli()
+  let spec = SilenceSpec {
+    starts_at: Some("2026-12-16T10:00:00Z"),
+    ends_at: Some("2026-12-16T11:00:00Z"),
+    checks: Some(["api"]),
+    groups: Some(["core"]),
+    reason: Some("Rolling restart"),
+  }
+  let silence = parse_silence("deploy", spec, checks)?
+  let day = time.Date(2026, time.December, 16, 0, 0, 0, 0, time.UTC)
+  let start = day.Add(10 * time.Hour).UnixMilli()
+  let end = day.Add(11 * time.Hour).UnixMilli()
   assert !silence.is_active(start - 1)
   assert silence.is_active(start)
   assert !silence.is_active(end)
@@ -119,5 +102,27 @@ fn incident_policy_dependencies_silences_and_scopes_validate() -> Result<(), err
   assert parse_read_scopes(Some([])).is_err()
   assert parse_read_scopes(Some(["monitoring", "monitoring"])).is_err()
   assert parse_read_scopes(Some(["admin"])).is_err()
+  Ok(())
+}
+
+#[test]
+fn probe_configuration_reports_the_first_applicable_error() -> Result<(), error> {
+  let defaults = parse_incident_defaults(IncidentSpec { .. })?
+  let url = Some("https://example.test/")
+  let address = Some("127.0.0.1:1")
+  let http = CheckSpec { kind: Some("http"), address, .. }
+  let tcp = CheckSpec { kind: Some("tcp"), follow_redirects: Some(false), .. }
+  let tcp_status = CheckSpec { expected_status: Some([200]), ..tcp }
+  let cases = [
+    (CheckSpec { url, address, .. }, "check cannot set both url and address"),
+    (http, "http check must not set address"),
+    (CheckSpec { url, ..tcp }, "tcp check must not set url"),
+    (tcp_status, "tcp check does not support expected_status"),
+    (tcp, "tcp check does not support follow_redirects"),
+  ]
+  for (spec, message) in cases {
+    let assert Err(err) = parse_check("probe", spec, defaults)
+    assert err.Error() == message
+  }
   Ok(())
 }

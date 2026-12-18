@@ -54,31 +54,27 @@ fn check_snapshot_reuses_selected_history_and_keeps_pending_checks() -> Result<(
       }
       assert name == "api"
       assert limit == storage.HISTORY_LIMIT
-      Ok(
-        storage.Page {
-          samples: [
-            storage.Sample {
-              source: storage.SERVER_SOURCE,
-              checked_at_ms: 1700000090000,
-              duration_ms: 7,
-              outcome: "up",
-              status_code: Some(200),
-              tls_expires_at_ms: Some(1800000000000),
-              ..,
-            },
-            storage.Sample {
-              source: storage.SERVER_SOURCE,
-              checked_at_ms: 1700000090000,
-              duration_ms: 5000,
-              outcome: "down",
-              reason: Some("timeout"),
-              detail: Some("probe timed out"),
-              ..,
-            },
-          ],
+      let samples = [
+        storage.Sample {
+          source: storage.SERVER_SOURCE,
+          checked_at_ms: 1700000090000,
+          duration_ms: 7,
+          outcome: "up",
+          status_code: Some(200),
+          tls_expires_at_ms: Some(1800000000000),
           ..,
         },
-      )
+        storage.Sample {
+          source: storage.SERVER_SOURCE,
+          checked_at_ms: 1700000090000,
+          duration_ms: 5000,
+          outcome: "down",
+          reason: Some("timeout"),
+          detail: Some("probe timed out"),
+          ..,
+        },
+      ]
+      Ok(storage.Page { samples, .. })
     },
   }
   let snapshot = check_snapshot(history, context.Background(), "", now)?
@@ -87,10 +83,7 @@ fn check_snapshot_reuses_selected_history_and_keeps_pending_checks() -> Result<(
   assert snapshot.in_startup_grace
   assert snapshot.samples.length() == 2
   assert snapshot.checks.length() == 2
-  let [first, second] = snapshot.checks else {
-    assert false
-    return Ok(())
-  }
+  let assert [first, second] = snapshot.checks
   assert first.id == "api"
   assert first.name == "API Health"
   assert first.kind == ProbeKind.Http
@@ -144,20 +137,12 @@ fn check_stale_tracks_sample_age_and_startup_grace() {
   let sample_time = time.UnixMilli(sample.checked_at_ms)
   let max_age = check_stale_after(check)
   assert !check_stale(check, Some(sample), first_due, sample_time.Add(max_age))
-  assert check_stale(
-    check,
-    Some(sample),
-    first_due,
-    sample_time.Add(max_age + time.Millisecond),
-  )
+  let stale_time = sample_time.Add(max_age + time.Millisecond)
+  assert check_stale(check, Some(sample), first_due, stale_time)
 
   let first_deadline = first_due.Add(check.interval + check.timeout)
   assert !check_stale(check, None, first_due, started_at.Add(5 * time.Second))
   assert !check_stale(check, None, first_due, first_deadline)
-  assert check_stale(
-    check,
-    None,
-    first_due,
-    first_deadline.Add(time.Millisecond),
-  )
+  let overdue = first_deadline.Add(time.Millisecond)
+  assert check_stale(check, None, first_due, overdue)
 }
