@@ -433,6 +433,15 @@ fn worker_buffers_unsaved_attempts_with_backoff_instead_of_resending() -> Result
     },
   ] = page.notifications
   assert hits == 2
+
+  signal_wake(worker.wake)
+  assert worker.wait_for_wakeup(None)
+  assert worker.wait_for_wakeup(Some(1))
+  let (canceled, cancel) = context.WithCancel(ctx)
+  cancel()
+  worker.ctx = canceled
+  assert !worker.wait_for_wakeup(None)
+  assert !worker.wait_for_wakeup(Some(60000))
   Ok(())
 }
 
@@ -505,16 +514,12 @@ fn runtime_fingerprints_detect_resolved_secret_rotation_without_leaking() -> Res
 }
 
 fn wait_signal(ch: Channel<()>, timeout: time.Duration) -> bool {
-  let timer = time.NewTimer(timeout)
-  defer {
-    let _ = timer.Stop()
-  }
   select {
     match ch.receive() {
       Some(_) => true,
       None => true,
     },
-    match timer.C.receive() {
+    match time.After(timeout).receive() {
       Some(_) => false,
       None => false,
     },

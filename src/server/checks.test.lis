@@ -278,20 +278,29 @@ fn tcp_probe_handles_ipv4_ipv6_refused_and_timeout() -> Result<(), error> {
   let listener = net.Listen("tcp", "127.0.0.1:0")?
   let assert Some(addr) = listener.Addr()
   let address = addr.String()
-  let connected = probe_tcp(ctx, &dialer, address, timeout)
+  let connected = probe_tcp(ctx, &dialer, address)
   let assert ProbeResult {
     outcome: Outcome.Up,
     status_code: None,
     tls_expires_at_ms: None,
   } = connected
+  let (canceled_ctx, stop) = context.WithCancel(ctx)
+  stop()
+  let canceled = probe_tcp(canceled_ctx, &dialer, address)
+  let assert Outcome.Down { .. } = canceled.outcome
+
+  // a negative dial timeout puts the dialer's own deadline in the past.
+  let overdue = new_tcp_dialer(-time.Second)
+  let timed_out = probe_tcp(ctx, &overdue, address)
+  let assert Outcome.Down { reason: FailureReason.Timeout, .. } = timed_out.outcome
   let _ = listener.Close()
 
-  let refused = probe_tcp(ctx, &dialer, address, timeout)
+  let refused = probe_tcp(ctx, &dialer, address)
   let assert Outcome.Down { reason: FailureReason.Connect, .. } = refused.outcome
 
   if let Ok(v6_listener) = net.Listen("tcp6", "[::1]:0") {
     let assert Some(v6_addr) = v6_listener.Addr()
-    let ipv6 = probe_tcp(ctx, &dialer, v6_addr.String(), timeout)
+    let ipv6 = probe_tcp(ctx, &dialer, v6_addr.String())
     let assert Outcome.Up = ipv6.outcome
     let _ = v6_listener.Close()
   }
@@ -299,7 +308,7 @@ fn tcp_probe_handles_ipv4_ipv6_refused_and_timeout() -> Result<(), error> {
   let deadline = time.Now().Add(-timeout)
   let (expired_ctx, cancel) = context.WithDeadline(ctx, deadline)
   defer cancel()
-  let expired = probe_tcp(expired_ctx, &dialer, address, timeout)
+  let expired = probe_tcp(expired_ctx, &dialer, address)
   let assert Outcome.Down { reason: FailureReason.Timeout, .. } = expired.outcome
   Ok(())
 }
@@ -335,6 +344,11 @@ fn scheduler_stagger_pacing_and_semaphore_behave_deterministically() {
   assert acquire_slot(ctx, slots)
   let (canceled_ctx, cancel) = context.WithCancel(ctx)
   cancel()
+  assert wait_delay(ctx, 0)
+  assert wait_delay(ctx, -time.Second)
+  assert wait_delay(ctx, time.Millisecond)
+  assert !wait_delay(canceled_ctx, 0)
+  assert !wait_delay(canceled_ctx, time.Hour)
   assert !acquire_slot(canceled_ctx, slots)
   release_slot(slots)
   assert acquire_slot(ctx, slots)

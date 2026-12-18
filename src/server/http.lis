@@ -11,6 +11,7 @@ import "go:os"
 import "go:os/signal"
 import "go:slices"
 import "go:strings"
+import "go:sync"
 import "go:syscall"
 import "go:time"
 
@@ -108,12 +109,10 @@ pub fn run_with_reload(
     ]
   }
   let (action_ctx, stop_action) = context.WithCancel(ctx)
-  let action_finished = Channel.buffered<()>(queues.length())
+  let mut action_workers = sync.WaitGroup { .. }
   defer {
     stop_action()
-    for _ in queues {
-      let _ = action_finished.receive()
-    }
+    action_workers.Wait()
   }
   for (queue, wake) in queues {
     let mut action_worker = ActionWorker {
@@ -126,19 +125,13 @@ pub fn run_with_reload(
       unsaved_attempt: None,
       storage_backoff_ms: 0,
     }
-    task {
-      action_worker.run()
-      let _ = action_finished.send(())
-    }
+    action_workers.Go(|| action_worker.run())
   }
   let (checks_ctx, stop_checks) = context.WithCancel(ctx)
-  let finished = Channel.buffered<()>(checks.length())
+  let mut probe_workers = sync.WaitGroup { .. }
   defer {
-    // wait for every worker before closing the database.
     stop_checks()
-    for _ in 0..checks.length() {
-      let _ = finished.receive()
-    }
+    probe_workers.Wait()
   }
   let max_concurrent = if settings.max_concurrent_probes > 0 {
     settings.max_concurrent_probes
@@ -176,10 +169,7 @@ pub fn run_with_reload(
       continue
     }
     let delay = grace + staggers.get(name).unwrap_or(0)
-    task {
-      runner.run(name, check, delay)
-      let _ = finished.send(())
-    }
+    probe_workers.Go(|| runner.run(name, check, delay))
   }
   if !checks.is_empty() {
     let page = |c, query| storage.history_page(db, c, query)
