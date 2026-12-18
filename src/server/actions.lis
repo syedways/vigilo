@@ -776,17 +776,13 @@ impl ActionWorker {
     self: mut Ref<ActionWorker>,
     delay_ms: Option<int64>,
   ) -> bool {
-    let (_, never) = Channel.new<time.Time>().split()
-    let mut timeout_ch = never
-    let mut timer_opt: Option<Ref<time.Timer>> = None
-    if let Some(ms) = delay_ms {
-      let timer = time.NewTimer((ms as time.Duration) * time.Millisecond)
-      timeout_ch = timer.C
-      timer_opt = Some(timer)
-    }
-    defer {
-      if let Some(timer) = timer_opt { let _ = timer.Stop() }
-    }
+    let timeout = delay_ms.map_or_else(
+      || {
+        let (_, never) = Channel.new<time.Time>().split()
+        never
+      },
+      |ms| time.After((ms as time.Duration) * time.Millisecond),
+    )
     select {
       match self.ctx.Done().receive() {
         Some(_) => false,
@@ -796,7 +792,7 @@ impl ActionWorker {
         Some(_) => true,
         None => true,
       },
-      match timeout_ch.receive() {
+      match timeout.receive() {
         Some(_) => true,
         None => true,
       },

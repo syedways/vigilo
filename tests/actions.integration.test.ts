@@ -1,3 +1,4 @@
+import { Database } from "bun:sqlite";
 import { expect, it } from "bun:test";
 import { randomBytes } from "node:crypto";
 import { mkdir, mkdtempDisposable } from "node:fs/promises";
@@ -962,7 +963,7 @@ it.each(["success", "failure", "restart"] as const)(
   40_000,
 );
 
-it("delivers and retries a notification while an automation is blocked", async () => {
+it("retries a notification while an automation is blocked and records uncertainty on shutdown", async () => {
   await using fixture = await mkdtempDisposable(fixturePrefix);
   using target = localReceiver(() => new Response(null, { status: 503 }));
   const release = Promise.withResolvers<void>();
@@ -983,8 +984,9 @@ it("delivers and retries a notification while an automation is blocked", async (
     }
     return new Response(null);
   });
+  const dbPath = join(fixture.path, "state.db");
   const config = await writeConfig(fixture.path, {
-    storage: { path: join(fixture.path, "state.db") },
+    storage: { path: dbPath },
     auth: "none",
     actions: { initial_backoff: "100ms", timeout: "20s" },
     incidents: { failure_threshold: 1 },
@@ -994,17 +996,20 @@ it("delivers and retries a notification while an automation is blocked", async (
     automations: { wake: { checks: ["api"], url: `http://127.0.0.1:${receiver.port}/wake` } },
     checks: { api: { url: `http://127.0.0.1:${target.port}/`, interval: "1s" } },
   });
-  await checkServer(config, "SIGTERM", async (address) => {
-    try {
+  try {
+    await checkServer(config, "SIGTERM", async (address) => {
       await waitFor(async () => (await notifications(address))[0]?.status === "sent" ? true : undefined,
         "notification retry during automation");
       expect(completed).toBe(false);
       expect(events).toEqual(["incident:1:open:alert", "incident:1:open:alert"]);
-    } finally {
-      started.resolve();
-      release.resolve();
-    }
-  });
+    });
+    // inspect the shutdown write before startup reconciliation can change the result.
+    using db = new Database(dbPath, { readonly: true });
+    expect(db.query("SELECT status FROM automation_executions").all()).toEqual([{ status: "uncertain" }]);
+  } finally {
+    started.resolve();
+    release.resolve();
+  }
 }, 15000);
 
 it("isolates paired recovery and cooldown across webhook replacements on restart", async () => {
