@@ -1,9 +1,12 @@
 import "go:bytes"
 import "go:context"
+import "go:crypto/x509"
 import "go:errors"
 import "go:io"
+import "go:net"
 import "go:net/http"
 import "go:net/http/httptest"
+import "go:net/url"
 import "go:os"
 import "go:path/filepath"
 import "go:syscall"
@@ -244,15 +247,6 @@ fn action_and_automation_builders_and_error_classification_redact_secrets() -> R
     redir_req,
   ))
   let assert NotificationResult.Permanent(storage.RequestFailure.Http(302)) = redir_res
-  let assert storage.AutomationResult.Uncertain { code: "timeout", .. } = classify_automation_error(
-    context.DeadlineExceeded,
-  )
-  let assert storage.AutomationResult.Uncertain { code: "error", .. } = classify_automation_error(
-    io.ErrUnexpectedEOF,
-  )
-  let assert storage.AutomationResult.Uncertain { code: "connect", .. } = classify_automation_error(
-    syscall.ECONNRESET,
-  )
   let assert NotificationResult.Retryable(
     storage.RequestFailure.Transport {
       code: "error",
@@ -270,6 +264,54 @@ fn action_and_automation_builders_and_error_classification_redact_secrets() -> R
   assert token_err.Error() ==
   "notification alerts token must be a valid HTTP field value"
   Ok(())
+}
+
+#[test]
+fn transport_failures_preserve_automation_uncertainty_through_wrapping() {
+  let reset = &net.OpError {
+    Op: "dial",
+    Net: "tcp",
+    Err: syscall.ECONNRESET,
+    ..,
+  }
+  let cases: Slice<(error, string, bool)> = [
+    (&net.DNSError { IsNotFound: true, .. }, "dns", false),
+    (&net.DNSError { IsTimeout: true, .. }, "timeout", false),
+    (context.DeadlineExceeded, "timeout", true),
+    (x509.UnknownAuthorityError { .. }, "tls", false),
+    (syscall.ECONNREFUSED, "connect", false),
+    (syscall.ENETUNREACH, "connect", false),
+    (syscall.EHOSTUNREACH, "connect", false),
+    (syscall.ECONNRESET, "connect", true),
+    (reset, "connect", true),
+    (io.EOF, "error", true),
+    (io.ErrUnexpectedEOF, "error", true),
+  ]
+  for (cause, expected, uncertain) in cases {
+    let wrapped = &url.Error { Op: "Get", URL: "https://secret", Err: cause }
+    let errors_to_check: Slice<error> = [cause, wrapped]
+    for err in errors_to_check {
+      let assert NotificationResult.Retryable(
+        storage.RequestFailure.Transport { code, detail },
+      ) = classify_notification_result(Err(err))
+      assert code == expected && !detail.contains("secret")
+      let result = classify_automation_error(err)
+      if uncertain {
+        let assert storage.AutomationResult.Uncertain {
+          code: kind,
+          detail: message,
+        } = result
+        assert kind == expected && !message.contains("secret")
+      } else {
+        let assert storage.AutomationResult.Failed(failure) = result
+        let assert storage.RequestFailure.Transport {
+          code: kind,
+          detail: message,
+        } = failure
+        assert kind == expected && message == detail
+      }
+    }
+  }
 }
 
 fn opening(

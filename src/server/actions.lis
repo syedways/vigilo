@@ -526,23 +526,6 @@ fn send_http_request(
   Ok(response.StatusCode)
 }
 
-fn classify_pre_dial_error(err: error) -> Option<string> {
-  let known: Slice<(error, string)> = [
-    (syscall.ECONNREFUSED, "connection refused"),
-    (syscall.ENETUNREACH, "network unreachable"),
-    (syscall.EHOSTUNREACH, "host unreachable"),
-  ]
-  known
-    .find(|(target, _)| errors.Is(err, target))
-    .map(|(_, detail)| detail)
-    .or_else(|| {
-      errors
-        .AsType<Ref<net.OpError>>(err)
-        .filter(|op| op.Op == "dial" && !errors.Is(err, syscall.ECONNRESET))
-        .map(|_| "TCP connection failed")
-    })
-}
-
 fn classify_notification_error(err: error) -> storage.RequestFailure {
   if let Some((reason, detail)) = classify_dns_or_timeout(err) {
     let code = if reason == FailureReason.Timeout { "timeout" } else { "dns" }
@@ -581,7 +564,7 @@ fn classify_automation_error(err: error) -> storage.AutomationResult {
       detail: "connection reset; outcome uncertain",
     }
   }
-  if let Some(detail) = classify_pre_dial_error(err) {
+  if let Some(detail) = classify_connect_error(err) {
     return storage.AutomationResult.Failed(
       storage.RequestFailure.Transport { code: "connect", detail },
     )
