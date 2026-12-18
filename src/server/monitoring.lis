@@ -133,7 +133,7 @@ fn check_snapshot(
     .map_or(selected, |check| check.name)
   let in_startup_grace = history.in_startup_grace(now)
   let samples = check_history(history, ctx, selected)?
-  let mut checks = Slice.new<CheckStatus>()
+  let mut checks = Slice.new<CheckStatus>().reserve(names.length())
   for check_id in names {
     let Some(check) = history.checks.get(check_id) else {
       continue

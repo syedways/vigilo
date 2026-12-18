@@ -1,4 +1,5 @@
 import "go:context"
+import "go:errors"
 import "go:net"
 import "go:net/http"
 import "go:strings"
@@ -10,29 +11,28 @@ import "secret"
 fn run_validates_machine_name_and_endpoint() {
   let ctx = context.Background()
   let token = secret.Source.File("/missing/token")
-  let bad_name = Config {
-    machine_name: "bad\"name",
-    reporting: Some(
-      Reporting {
-        endpoint: "https://example.com/api/v1/report/heartbeat",
-        token,
-      },
-    ),
+  let config = |machine_name, endpoint| {
+    let reporting = Some(Reporting { endpoint, token })
+    Config { machine_name, reporting }
   }
+  let bad_name = config("bad\"name", f"https://example.com{HEARTBEAT_PATH}")
   let assert Err(name_err) = run(ctx, bad_name, "")
   assert name_err.Error().contains("agent.name")
 
-  let bad_endpoint = Config {
-    machine_name: "web",
-    reporting: Some(
-      Reporting {
-        endpoint: "http://example.com/api/v1/report/heartbeat",
-        token,
-      },
-    ),
-  }
+  let bad_endpoint = config("web", f"http://example.com{HEARTBEAT_PATH}")
   let assert Err(url_err) = run(ctx, bad_endpoint, "")
+  assert errors.Is(url_err, ReportingUrlError.InvalidOrigin)
+  let missing_path = config("web", "https://example.com")
+  let assert Err(path_err) = run(ctx, missing_path, "").wrap_err(
+    "validate reporting endpoint",
+  )
+  assert errors.Is(path_err, url_err)
   assert url_err.Error().contains("HTTPS origin or a loopback HTTP origin")
+
+  let bad_port = config("web", f"https://example.com:0{HEARTBEAT_PATH}")
+  let assert Err(port_err) = run(ctx, bad_port, "")
+  assert errors.Is(port_err, ReportingUrlError.InvalidPort)
+  assert port_err.Error() == "agent.server_url port must be between 1 and 65535"
 }
 
 #[test]

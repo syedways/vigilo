@@ -8,19 +8,9 @@ struct Asset { body: Slice<byte>, content_type: string, etag: string }
 
 struct Assets { by_path: Map<string, Asset>, version: string }
 
-fn asset_hash_bytes(data: Slice<byte>) -> Result<Slice<byte>, error> {
-  let hasher = sha256.New()
-  match hasher.Write(data) {
-    Partial.Ok(_) => Ok(hasher.Sum([])),
-    Partial.Err(err) | Partial.Both(_, err) => Err(err).wrap_err(
-      "hash embedded asset",
-    ),
-  }
-}
-
 fn load_asset(path: string, content_type: string) -> Result<Asset, error> {
   let body = assets.Files.ReadFile(path).wrap_err(f"read embedded asset {path}")?
-  let digest = asset_hash_bytes(body)?
+  let digest = sha256.Sum256(body).to_slice()
   let etag = f"\"sha256-{hex.EncodeToString(digest[..8])}\""
   Ok(Asset { body, content_type, etag })
 }
@@ -28,7 +18,7 @@ fn load_asset(path: string, content_type: string) -> Result<Asset, error> {
 fn load_assets() -> Result<Assets, error> {
   let js = load_asset("dist/app.js", "text/javascript; charset=utf-8")?
   let css = load_asset("dist/app.css", "text/css; charset=utf-8")?
-  let combined = asset_hash_bytes(f"{js.etag}:{css.etag}".bytes())?
+  let combined = sha256.Sum256(f"{js.etag}:{css.etag}".bytes()).to_slice()
   let mut by_path = Map.new<string, Asset>()
   by_path["/assets/app.js"] = js
   by_path["/assets/app.css"] = css

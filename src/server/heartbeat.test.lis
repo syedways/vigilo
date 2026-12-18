@@ -5,6 +5,7 @@ import "go:net/http/httptest"
 import "go:strings"
 import "go:time"
 
+import "agent"
 import "secret"
 
 fn send_heartbeat(
@@ -15,7 +16,7 @@ fn send_heartbeat(
 ) -> mut Ref<httptest.ResponseRecorder> {
   let mut req = httptest.NewRequest(
     method,
-    "/api/v1/report/heartbeat",
+    agent.HEARTBEAT_PATH,
     Some(strings.NewReader(body)),
   )
   if auth != "" {
@@ -37,11 +38,7 @@ fn heartbeat_enforces_method_auth_before_body_and_strict_payload() -> Result<(),
   let mut tokens = Map.new<Array<byte, 32>, string>()
   tokens[digest] = "web"
 
-  let mut request = httptest.NewRequest(
-    "POST",
-    "/api/v1/report/heartbeat",
-    None,
-  )
+  let mut request = httptest.NewRequest("POST", agent.HEARTBEAT_PATH, None)
   let assert Some(headers) = request.Header
   let mut values = headers
   values.Add("Authorization", f"Bearer {raw_token}")
@@ -75,6 +72,8 @@ fn heartbeat_enforces_method_auth_before_body_and_strict_payload() -> Result<(),
     assert res.Header().Get("WWW-Authenticate") == "Bearer"
   }
 
+  let bearer = f"Bearer {raw_token}"
+  let post = |body| send_heartbeat(Some(configured), "POST", bearer, body)
   // authenticated requests reject malformed or unexpected JSON shapes.
   for body in [
     "{\"name\":\"web\",\"extra\":\"1\"}",
@@ -84,33 +83,18 @@ fn heartbeat_enforces_method_auth_before_body_and_strict_payload() -> Result<(),
     "{\"name\":123}",
     "{}",
   ] {
-    let res = send_heartbeat(
-      Some(configured),
-      "POST",
-      f"Bearer {raw_token}",
-      body,
-    )
+    let res = post(body)
     assert res.Code == http.StatusBadRequest
   }
 
   // mismatched agent name returns 401.
-  let mut wrong_res = send_heartbeat(
-    Some(configured),
-    "POST",
-    f"Bearer {raw_token}",
-    "{\"name\":\"worker\"}",
-  )
+  let mut wrong_res = post("{\"name\":\"worker\"}")
   assert wrong_res.Code == http.StatusUnauthorized
   assert wrong_res.Header().Get("WWW-Authenticate") == "Bearer"
   assert recorded.is_empty()
 
   // valid authenticated heartbeat records once and returns 204.
-  let valid_res = send_heartbeat(
-    Some(configured),
-    "POST",
-    f"Bearer {raw_token}",
-    "{\"name\":\"web\"}",
-  )
+  let valid_res = post("{\"name\":\"web\"}")
   assert valid_res.Code == http.StatusNoContent
   assert recorded.equals(["web"])
   Ok(())
