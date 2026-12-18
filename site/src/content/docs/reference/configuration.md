@@ -114,8 +114,9 @@ credentials at startup.
 
 ## Monitor HTTP and TCP endpoints
 
-Add named checks under `[server.checks.<id>]`. Vigilo uses the TOML key as the
-stable check identity so changing `name`, `group`, or `link` preserves history.
+Define each check under `[server.checks.<id>]`. The TOML key identifies the
+check, so changing `name`, `group`, or `link` preserves its history. Set
+`url` for HTTP checks or `address` for TCP checks.
 
 ```toml title="/etc/vigilo/vigilo.toml"
 [server]
@@ -142,21 +143,27 @@ timeout = "2s"
 
 Open **Checks** for the latest results. Select a check to see its history.
 
-HTTP checks accept any 2xx status by default, reject redirects unless
-`follow_redirects = true` (at most 10 redirects), and record `tls_expires_at_ms`
-from verified HTTPS connections. Each sample records outcome `up` or `down` and
-categorizes failures with `reason` (`dns`, `connect`, `tls`, `timeout`,
-`unexpected_response`, or `error`) plus bounded diagnostics. TCP checks record
-`up` when a TCP handshake succeeds within `timeout`.
+- **Homepage** expects HTTP `200` within five seconds. By default, HTTP
+  checks accept any 2xx status. Set `expected_status` to specify the accepted
+  codes and `follow_redirects = true` to follow up to 10 redirects.
+- **SSH** requires a TCP handshake on port 22 within two seconds. This
+  confirms the port accepts connections without testing SSH authentication.
 
-Vigilo staggers initial probes across configured checks, waits for
-`server.startup_grace` after boot without manufacturing samples, bounds active
-probes with `server.max_concurrent_probes`, and marks overdue checks as stale.
-Results older than seven days are removed as new results are recorded.
+Each sample records `up` or `down`. Failures include diagnostic details
+with a size limit and a `reason` (`dns`, `connect`, `tls`, `timeout`,
+`unexpected_response`, or `error`). For verified HTTPS connections,
+`tls_expires_at_ms` records the certificate expiration time.
+
+Vigilo waits for `server.startup_grace` before running checks or marking
+them stale. It records no samples during this period. Vigilo staggers the
+first probes, limits concurrent probes to `server.max_concurrent_probes`,
+and marks overdue checks as stale. As it records new results, it removes
+samples older than seven days.
 
 ## Set up agent reporting
 
-Generate a separate token for each machine.
+Run the Vigilo agent on each machine that should check in. Generate a
+unique token per agent to authenticate its heartbeats.
 
 ```sh
 umask 077
@@ -181,10 +188,9 @@ server_url = "https://vigilo.example.com"
 token_file = "/run/secrets/vigilo-web-01"
 ```
 
-For a remote server, use an HTTPS origin. The agent trusts the system
-certificate store. When running both roles on one host, you can keep both
-sections in one file and point `server_url` at `http://127.0.0.1:8080`
-(loopback HTTP trusts the local listener on that port).
+For a remote server, set `server_url` to its HTTPS origin. The agent uses
+the system certificate store. On a single host, you can keep both sections
+in one file and use `http://127.0.0.1:8080` if you trust the local listener.
 
 For systemd credentials, replace both `token_file` entries with
 `token_credential = "web-01-token"` and set
@@ -199,9 +205,9 @@ The agent sends a [heartbeat](/reference/agent-protocol/) immediately and every
 
 | Status | Meaning |
 | --- | --- |
-| **Never seen** | The server hasn't received a report yet. |
-| **Online** | The server received a report within the last 90 seconds. |
-| **Offline** | More than 90 seconds have passed since the last report. |
+| **Never seen** | The server hasn't received a check-in yet. |
+| **Online** | The server received a check-in within the last 90 seconds. |
+| **Offline** | More than 90 seconds have passed since the last check-in. |
 
 ## Read-only access
 
@@ -251,11 +257,14 @@ ends_at = "2027-01-12T02:00:00Z"
 reason = "Router upgrade"
 ```
 
-The first failure starts a pending incident unless it already meets the
-opening threshold. A success clears pending failures. A firing incident
-remains open until the recovery threshold is met. The server persists the
-counts across restarts. Reminder deadlines are recorded on observations.
-This version does not send notifications.
+In this example, the first failure starts a pending incident. A success
+clears pending failures. Three consecutive failures open the incident
+(`firing`), and two consecutive successes mark it as recovered. Set
+`failure_threshold = 1` to skip the pending state and open an incident
+on the first failure.
+
+Vigilo preserves the counts across restarts and records reminder deadlines
+as it processes results. This version does not send notifications.
 
 Set the same thresholds or reminder interval under a check to override the
 defaults. A firing dependency marks the observation as suppressed. Silences

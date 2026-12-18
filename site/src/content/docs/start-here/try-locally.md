@@ -43,20 +43,19 @@ vigilo server "$demo/vigilo.toml"
 
 ## Verify the result
 
-Open <http://127.0.0.1:8080/> for the **Overview** dashboard, which shows a
-status summary, groups checks by status (`Needs attention`, `Pending`,
-`Healthy`) or configured group, and lets you filter or pause live refreshes.
-Select **Checks**, then **homepage** to inspect its configuration, availability
-strip, latency chart, diagnostic details, and paginated history.
-Vigilo checks the site as soon as it starts. You should see **up** and a
-200 response. Wait 30 seconds and the page refreshes automatically (or reload the
-page with JavaScript disabled) to see a second result.
-If you see **down** with a 301 or 302, use the final URL because Vigilo
-doesn't follow redirects.
+1. Open <http://127.0.0.1:8080/> and find `homepage` in **Overview**.
+2. Select **Checks**, then **homepage**. Expect **up** with HTTP `200`.
+3. After the next check, compare the response times in the history. The
+   demo sets `interval = "30s"`. Reload the page if JavaScript is disabled.
 
-In another terminal, fetch the latest result through the
-[monitoring API](/api/operations/getcheckhistory/). Look for `status_code` and
-`duration_ms` in the first entry under `samples`.
+If the result is **down** with HTTP `301` or `302`, use the final URL in
+the configuration and restart the server. Vigilo skips redirects by default.
+
+## Query check history
+
+In another terminal, use the [history endpoint](/api/operations/getcheckhistory/)
+to fetch the latest sample. Compare `status_code` and `duration_ms` in
+`samples[0]` with the HTTP status and response time in the dashboard.
 
 ```sh
 curl --fail 'http://127.0.0.1:8080/api/v1/checks/homepage/history?limit=1'
