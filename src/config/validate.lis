@@ -87,8 +87,12 @@ fn validate_server(
     input.max_concurrent_probes,
   ))?
   let incidents = validate_incident_defaults(input.incidents, fields)?
+  let actions = validate_action_settings(input.actions, fields)?
   let checks = validate_checks(input.checks, fields, incidents)?
   let silences = validate_silences(input.silences, fields, checks)?
+  let context = ActionValidation { fields, actions, checks }
+  let notifications = validate_notifications(input.notifications, context)?
+  let automations = validate_automations(input.automations, context)?
   let readers = validate_readers(input.readers, fields)?
   let settings = server.Config {
     listen: input.listen,
@@ -98,13 +102,34 @@ fn validate_server(
     startup_grace,
     max_concurrent_probes,
     incidents,
+    actions,
     checks,
     silences,
+    notifications,
+    automations,
     agents: validate_agents(fields)?,
     readers,
   }
   server.validate_endpoint(settings)?
   Ok(settings)
+}
+
+fn validate_action_settings(
+  input: ActionInput,
+  fields: Map<string, Unknown>,
+) -> Result<server.ActionSettings, error> {
+  let Some(value) = fields.get("actions") else {
+    return server.parse_action_settings(server.ActionSpec { .. })
+  }
+  let table = require_table(value, "server.actions must be a table")?
+  let spec = server.ActionSpec {
+    dry_run: present(table, "dry_run", input.dry_run),
+    max_attempts: present(table, "max_attempts", input.max_attempts),
+    initial_backoff: present(table, "initial_backoff", input.initial_backoff),
+    max_backoff: present(table, "max_backoff", input.max_backoff),
+    timeout: present(table, "timeout", input.timeout),
+  }
+  server.parse_action_settings(spec)
 }
 
 fn validate_incident_defaults(
@@ -203,6 +228,144 @@ fn validate_silences(
     silences[id] = server.parse_silence(id, spec, checks)?
   }
   Ok(silences)
+}
+
+struct ActionValidation {
+  fields: Map<string, Unknown>,
+  actions: server.ActionSettings,
+  checks: Map<string, server.Check>,
+}
+
+fn validate_notifications(
+  inputs: Map<string, NotificationInput>,
+  context: ActionValidation,
+) -> Result<Map<string, server.NotificationConfig>, error> {
+  let ActionValidation { fields, actions, checks } = context
+  let mut out = Map.new<string, server.NotificationConfig>()
+  for (id, item) in inputs {
+    let entry = server_entry(fields, "notifications", id)?
+    let base = f"server.notifications.{id}"
+    let topic = select_optional_source(entry, "topic", f"{base}.topic")?
+    let token = select_optional_source(entry, "token", f"{base}.token")?
+    let header_secrets = validate_header_secrets(
+      item.header_secrets,
+      entry,
+      base,
+    )?
+    let query_secrets = validate_query_secrets(item.query_secrets, entry, base)?
+    let spec = server.NotificationSpec {
+      kind: present(entry, "kind", item.kind),
+      base_url: present(entry, "base_url", item.base_url),
+      topic,
+      token,
+      priority: present(entry, "priority", item.priority),
+      click_url: present(entry, "click_url", item.click_url),
+      url: present(entry, "url", item.url),
+      method: present(entry, "method", item.method),
+      headers: present(entry, "headers", item.headers),
+      header_secrets,
+      query_secrets,
+      checks: present(entry, "checks", item.checks),
+      groups: present(entry, "groups", item.groups),
+      events: present(entry, "on", item.on),
+      cooldown: present(entry, "cooldown", item.cooldown),
+      timeout: present(entry, "timeout", item.timeout),
+    }
+    out[id] = server.parse_notification(id, spec, actions, checks)?
+  }
+  Ok(out)
+}
+
+fn validate_automations(
+  inputs: Map<string, AutomationInput>,
+  context: ActionValidation,
+) -> Result<Map<string, server.AutomationConfig>, error> {
+  let ActionValidation { fields, actions, checks } = context
+  let mut out = Map.new<string, server.AutomationConfig>()
+  for (id, item) in inputs {
+    let entry = server_entry(fields, "automations", id)?
+    let base = f"server.automations.{id}"
+    let header_secrets = validate_header_secrets(
+      item.header_secrets,
+      entry,
+      base,
+    )?
+    let query_secrets = validate_query_secrets(item.query_secrets, entry, base)?
+    let spec = server.AutomationSpec {
+      kind: present(entry, "kind", item.kind),
+      checks: present(entry, "checks", item.checks),
+      url: present(entry, "url", item.url),
+      header_secrets,
+      query_secrets,
+      timeout: present(entry, "timeout", item.timeout),
+    }
+    out[id] = server.parse_automation(id, spec, actions, checks)?
+  }
+  Ok(out)
+}
+
+fn validate_secret_table<I, O>(
+  inputs: Map<string, I>,
+  entry: Map<string, Unknown>,
+  table_key: string,
+  prefix: string,
+  parse_entry: fn(I, Map<string, Unknown>, string) -> Result<O, error>,
+) -> Result<Option<Map<string, O>>, error> {
+  let Some(raw) = entry.get(table_key) else {
+    return Ok(None)
+  }
+  let table = require_table(raw, f"{prefix}.{table_key} must be a table")?
+  let mut out = Map.new<string, O>()
+  for (key, item) in inputs {
+    let field_prefix = f"{prefix}.{table_key}.{key}"
+    let key_fields = require_table_field(
+      table,
+      key,
+      f"{field_prefix} must be a table",
+    )?
+    out[key] = parse_entry(item, key_fields, field_prefix)?
+  }
+  Ok(Some(out))
+}
+
+fn validate_header_secrets(
+  inputs: Map<string, HeaderSecretInput>,
+  entry: Map<string, Unknown>,
+  prefix: string,
+) -> Result<Option<Map<string, server.HeaderSecretSpec>>, error> {
+  validate_secret_table(
+    inputs,
+    entry,
+    "header_secrets",
+    prefix,
+    |item, key_fields, field_prefix| {
+      let source = select_source(key_fields, "value", f"{field_prefix}.value")?
+      Ok(
+        server.HeaderSecretSpec {
+          source,
+          prefix: present(key_fields, "prefix", item.prefix),
+        },
+      )
+    },
+  )
+}
+
+fn validate_query_secrets(
+  inputs: Map<string, QuerySecretInput>,
+  entry: Map<string, Unknown>,
+  prefix: string,
+) -> Result<Option<Map<string, secret.Source>>, error> {
+  validate_secret_table(
+    inputs,
+    entry,
+    "query_secrets",
+    prefix,
+    |_, key_fields, field_prefix| select_source(
+      key_fields,
+      "value",
+      f"{field_prefix}.value",
+    ),
+  )
 }
 
 fn validate_readers(

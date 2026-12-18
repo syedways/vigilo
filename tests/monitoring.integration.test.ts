@@ -194,8 +194,15 @@ it("reads monitoring data through the published contract across inserts and rest
     expect(lines.at(-1)).toEqual(await read("/agents/web"));
     await read("/incidents", 403);
     await read("/silences", 403);
+    await read("/notifications", 403);
+    await read("/automations", 403);
     const monitoringPaths = Object.keys(spec.paths).filter(
-      (path) => !path.includes("/incidents") && !path.includes("/silences") && !path.endsWith("/incident"),
+      (path) =>
+        !path.includes("/incidents") &&
+        !path.includes("/silences") &&
+        !path.endsWith("/incident") &&
+        !path.includes("/notifications") &&
+        !path.includes("/automations"),
     );
     expect([...covered].sort()).toEqual(monitoringPaths.sort());
   });
@@ -216,9 +223,9 @@ it("reads monitoring data through the published contract across inserts and rest
   });
 }, testTimeoutMs);
 
-it("returns empty collections without requiring a database on trusted loopback", async () => {
+it.each([true, false])("returns empty collections without a database with dry_run=%s", async (dry_run) => {
   await using fixture = await mkdtempDisposable(fixturePrefix);
-  const config = await writeConfig(fixture.path, { auth: "none" });
+  const config = await writeConfig(fixture.path, { auth: "none", actions: { dry_run } });
   await checkServer(config, "SIGTERM", async (address) => {
     for (const name of ["checks", "agents"]) {
       const result = await request(address, "/api/v1/" + name);
@@ -227,6 +234,9 @@ it("returns empty collections without requiring a database on trusted loopback",
     }
     expect(JSON.parse((await request(address, "/api/v1/incidents")).body)).toEqual({ incidents: [], next_cursor: null });
     expect(JSON.parse((await request(address, "/api/v1/silences")).body)).toEqual({ silences: [] });
+    expect(JSON.parse((await request(address, "/api/v1/notifications")).body)).toEqual({ dry_run, notifications: [], next_cursor: null });
+    expect((await request(address, "/incidents")).body.includes("Dry-run mode")).toBe(dry_run);
+    expect(JSON.parse((await request(address, "/api/v1/automations")).body)).toEqual({ automations: [], next_cursor: null });
     const statusRes = await request(address, "/api/v1/status");
     expect(statusRes.status).toBe(200);
     const statusBody = JSON.parse(statusRes.body);

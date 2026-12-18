@@ -379,6 +379,7 @@ fn server_scheduling_and_check_metadata_defaults_and_validations() {
     "name = ''\n",
     "name = '   '\n",
     "name = \"line1\\nline2\"\n",
+    "name = \"API\\u001bprod\"\n",
     f"name = '{too_long_name}'\n",
     "group = ''\n",
     "group = '   '\n",
@@ -575,6 +576,60 @@ fn incident_defaults_silences_and_scoped_readers_parse_strictly() {
     "[server]\nauth = 'none'\n[server.silences.bad]\nends_at = '2026-12-16T10:00:00Z'\nchecks = ['unknown']",
     "[server]\nauth = 'none'\n[server.readers.r]\ntoken_file = '/missing/a'\nprevious_token_file = '/missing/b'\nprevious_token_credential = 'prev'",
     "[server]\nauth = 'none'\n[server.readers.r]\ntoken_file = '/missing/a'\nscopes = []",
+  ] {
+    assert parse(invalid.bytes()).is_err()
+  }
+}
+
+#[test]
+fn notifications_and_automations_parse_strictly() {
+  let valid = "[server]
+  auth = 'none'
+  [server.checks.api]
+  url = 'https://example.test/health'
+  [server.actions]
+  dry_run = true
+  max_attempts = 4
+  initial_backoff = '1s'
+  max_backoff = '30s'
+  timeout = '5s'
+  [server.notifications.ntfy_primary]
+  kind = 'ntfy'
+  base_url = 'https://ntfy.example.test'
+  topic_credential = 'ntfy-topic'
+  token_file = '/missing/ntfy-token'
+  priority = 4
+  click_url = 'https://vigilo.example.test/'
+  on = ['open', 'recover', 'reminder']
+  [server.notifications.hook]
+  kind = 'webhook'
+  url = 'https://hook.example.test/events'
+  method = 'POST'
+  checks = ['api']
+  cooldown = '5m'
+  [server.notifications.hook.headers]
+  x-env = 'prod'
+  [server.notifications.hook.header_secrets.authorization]
+  value_file = '/missing/hook-secret'
+  prefix = 'Bearer '
+  [server.automations.wake]
+  kind = 'http_get'
+  checks = ['api']
+  url = 'http://10.0.0.2/script/webhook'
+  [server.automations.wake.query_secrets.token]
+  value_credential = 'wake-token'"
+  let assert Ok(Config.Server(settings)) = parse(valid.bytes())
+  assert settings.actions.dry_run
+  assert settings.actions.max_attempts == 4
+  assert settings.notifications.length() == 2
+  assert settings.automations.length() == 1
+
+  for invalid in [
+    "[server]\nauth = 'none'\n[server.notifications.a]\nkind = 'ntfy'\nbase_url = 'https://ntfy.example.test'\nurl = 'https://bad'\ntopic_file = '/missing/t'",
+    "[server]\nauth = 'none'\n[server.notifications.a]\nkind = 'webhook'\nurl = 'https://hook.example.test/'\nmethod = 'DELETE'",
+    "[server]\nauth = 'none'\n[server.notifications.a]\nkind = 'webhook'\nurl = 'https://hook.example.test/'\nmethod = 'POST'\n[server.notifications.a.headers]\nauthorization = 'bad'",
+    "[server]\nauth = 'none'\n[server.checks.api]\naddress = '127.0.0.1:22'\n[server.automations.wake]\nurl = 'http://10.0.0.2/wake'",
+    "[server]\nauth = 'none'\n[server.automations.wake]\nchecks = ['missing']\nurl = 'http://10.0.0.2/wake'",
   ] {
     assert parse(invalid.bytes()).is_err()
   }

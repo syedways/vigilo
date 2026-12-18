@@ -53,19 +53,13 @@ let
             example = "/run/secrets/vigilo-reader-previous";
             description = "optional previous runtime token path accepted during key rotation";
           };
-          scopes = lib.mkOption {
-            type = lib.types.nullOr (
-              lib.types.listOf (
-                lib.types.enum [
-                  "monitoring"
-                  "incidents"
-                  "deliveries"
-                ]
-              )
-            );
-            default = null;
-            description = "optional read scopes granted to this reader token";
-          };
+          scopes = optionalSetting (lib.types.listOf (
+            lib.types.enum [
+              "monitoring"
+              "incidents"
+              "actions"
+            ]
+          )) "optional read scopes granted to this reader token";
           revoked = lib.mkOption {
             type = lib.types.bool;
             default = false;
@@ -76,6 +70,119 @@ let
     );
     default = { };
     description = "read-only API clients whose tokens are loaded as systemd credentials";
+  };
+  headerSecretsOption = lib.mkOption {
+    type = lib.types.attrsOf (
+      lib.types.submodule {
+        options = {
+          file = lib.mkOption {
+            type = absPath;
+            example = "/run/secrets/vigilo-webhook-auth";
+            description = "absolute runtime secret path loaded as a systemd credential";
+          };
+          prefix = lib.mkOption {
+            type = lib.types.nullOr lib.types.str;
+            default = null;
+            example = "Bearer ";
+            description = "optional printable ASCII prefix prepended to the secret header value";
+          };
+        };
+      }
+    );
+    default = { };
+    description = "secret header values loaded as systemd credentials";
+  };
+  querySecretsOption = lib.mkOption {
+    type = lib.types.attrsOf (
+      lib.types.submodule {
+        options.file = lib.mkOption {
+          type = absPath;
+          example = "/run/secrets/vigilo-query-token";
+          description = "absolute runtime secret path loaded as a systemd credential";
+        };
+      }
+    );
+    default = { };
+    description = "secret query parameters loaded as systemd credentials";
+  };
+  optionalSetting =
+    type: description:
+    lib.mkOption {
+      type = lib.types.nullOr type;
+      default = null;
+      inherit description;
+    };
+  notificationRegistrations = lib.mkOption {
+    type = lib.types.attrsOf (
+      lib.types.submodule {
+        options = {
+          kind = lib.mkOption {
+            type = lib.types.enum [
+              "ntfy"
+              "webhook"
+            ];
+            description = "notification destination kind";
+          };
+          baseUrl = optionalSetting lib.types.str "ntfy base URL";
+          topicFile = optionalSetting absPath "absolute runtime path for the ntfy topic loaded as a systemd credential";
+          tokenFile = optionalSetting absPath "optional runtime path for an ntfy bearer token loaded as a systemd credential";
+          priority = optionalSetting lib.types.int "optional ntfy message priority from 1 to 5";
+          clickUrl = optionalSetting lib.types.str "optional dashboard origin used for ntfy click links";
+          url = optionalSetting lib.types.str "webhook destination URL";
+          method = optionalSetting (lib.types.enum [
+            "GET"
+            "POST"
+            "PUT"
+          ]) "explicit HTTP method for webhook notifications";
+          headers = lib.mkOption {
+            type = lib.types.attrsOf lib.types.str;
+            default = { };
+            description = "optional non-secret webhook HTTP headers";
+          };
+          headerSecrets = headerSecretsOption;
+          querySecrets = querySecretsOption;
+          checks = optionalSetting (lib.types.listOf lib.types.str) "optional check IDs matched by this notification";
+          groups = optionalSetting (lib.types.listOf lib.types.str) "optional group names matched by this notification";
+          on = optionalSetting (lib.types.listOf (
+            lib.types.enum [
+              "open"
+              "recover"
+              "reminder"
+            ]
+          )) "optional incident lifecycle events delivered by this destination";
+          cooldown = optionalSetting lib.types.str "optional per-check cooldown duration";
+          timeout = optionalSetting lib.types.str "optional per-attempt request timeout duration";
+        };
+      }
+    );
+    default = { };
+    description = "incident notification destinations with credentials loaded via systemd";
+  };
+  automationRegistrations = lib.mkOption {
+    type = lib.types.attrsOf (
+      lib.types.submodule {
+        options = {
+          kind = lib.mkOption {
+            type = lib.types.enum [ "http_get" ];
+            default = "http_get";
+            description = "failure-only automation kind";
+          };
+          checks = lib.mkOption {
+            type = lib.types.listOf lib.types.str;
+            description = "explicit list of check IDs allowed to trigger this automation";
+          };
+          url = lib.mkOption {
+            type = lib.types.str;
+            description = "automation target HTTP or HTTPS URL";
+          };
+          headerSecrets = headerSecretsOption;
+          querySecrets = querySecretsOption;
+          timeout = optionalSetting lib.types.str "optional request timeout duration";
+        };
+      }
+    );
+    default = { };
+    description = "failure-only automations with credentials loaded via systemd";
   };
   passwordFile = cfg.server.admin.passwordFile;
   serverAdmin = cfg.server.settings.admin or { };
@@ -101,6 +208,65 @@ let
   managedAgents = lib.mapAttrs (name: _: {
     token_credential = "vigilo-agent-${name}";
   }) cfg.server.agents;
+  notifTopicCred = name: "vigilo-notif-topic.${name}";
+  notifTokenCred = name: "vigilo-notif-token.${name}";
+  secretCredSuffix = key: builtins.substring 0 12 (builtins.hashString "sha256" key);
+  mkSecretAttrs =
+    credPrefix: entry:
+    lib.optionalAttrs (entry.headerSecrets != { }) {
+      header_secrets = lib.mapAttrs (
+        key: hs:
+        {
+          value_credential = "${credPrefix}.hdr.${secretCredSuffix key}";
+        }
+        // lib.optionalAttrs (hs.prefix != null) { inherit (hs) prefix; }
+      ) entry.headerSecrets;
+    }
+    // lib.optionalAttrs (entry.querySecrets != { }) {
+      query_secrets = lib.mapAttrs (key: _: {
+        value_credential = "${credPrefix}.qry.${secretCredSuffix key}";
+      }) entry.querySecrets;
+    };
+  mkSecretCredentials =
+    credPrefix: entry:
+    lib.mapAttrsToList (
+      key: hs: credential "${credPrefix}.hdr.${secretCredSuffix key}" hs.file
+    ) entry.headerSecrets
+    ++ lib.mapAttrsToList (
+      key: qs: credential "${credPrefix}.qry.${secretCredSuffix key}" qs.file
+    ) entry.querySecrets;
+  serverNotifications = cfg.server.settings.notifications or { };
+  managedNotifications = lib.mapAttrs (
+    name: notif:
+    lib.filterAttrs (_: value: value != null) {
+      inherit (notif)
+        kind
+        priority
+        url
+        method
+        checks
+        groups
+        on
+        cooldown
+        timeout
+        ;
+      base_url = notif.baseUrl;
+      click_url = notif.clickUrl;
+    }
+    // lib.optionalAttrs (notif.topicFile != null) { topic_credential = notifTopicCred name; }
+    // lib.optionalAttrs (notif.tokenFile != null) { token_credential = notifTokenCred name; }
+    // lib.optionalAttrs (notif.headers != { }) { inherit (notif) headers; }
+    // mkSecretAttrs "vigilo-notif.${name}" notif
+  ) cfg.server.notifications;
+  serverAutomations = cfg.server.settings.automations or { };
+  managedAutomations = lib.mapAttrs (
+    name: automation:
+    {
+      inherit (automation) kind checks url;
+    }
+    // mkSecretAttrs "vigilo-automation.${name}" automation
+    // lib.optionalAttrs (automation.timeout != null) { inherit (automation) timeout; }
+  ) cfg.server.automations;
   serverSettings =
     cfg.server.settings
     // lib.optionalAttrs (passwordFile != null) {
@@ -113,6 +279,12 @@ let
     }
     // lib.optionalAttrs (cfg.server.agents != { }) {
       agents = serverAgents // managedAgents;
+    }
+    // lib.optionalAttrs (cfg.server.notifications != { }) {
+      notifications = serverNotifications // managedNotifications;
+    }
+    // lib.optionalAttrs (cfg.server.automations != { }) {
+      automations = serverAutomations // managedAutomations;
     };
   tokenFile = cfg.agent.tokenFile;
   agentSettings =
@@ -192,6 +364,8 @@ in
       };
       agents = registrations "registered agents whose tokens are loaded as systemd credentials";
       readers = readerRegistrations;
+      notifications = notificationRegistrations;
+      automations = automationRegistrations;
     };
     agent = roleOptions "agent" // {
       tokenFile = lib.mkOption {
@@ -222,7 +396,15 @@ in
       ++ lib.mapAttrsToList (name: _: {
         assertion = !(serverReaders ? ${name});
         message = "services.vigilo.server.readers.${name} conflicts with settings.readers.${name}";
-      }) cfg.server.readers;
+      }) cfg.server.readers
+      ++ lib.mapAttrsToList (name: _: {
+        assertion = !(serverNotifications ? ${name});
+        message = "services.vigilo.server.notifications.${name} conflicts with settings.notifications.${name}";
+      }) cfg.server.notifications
+      ++ lib.mapAttrsToList (name: _: {
+        assertion = !(serverAutomations ? ${name});
+        message = "services.vigilo.server.automations.${name} conflicts with settings.automations.${name}";
+      }) cfg.server.automations;
       serviceConfig = {
         ExecReload = "${pkgs.coreutils}/bin/kill -HUP $MAINPID";
         StateDirectory = "vigilo";
@@ -242,6 +424,19 @@ in
                 )
               )
             ) cfg.server.readers
+          )
+          ++ lib.concatLists (
+            lib.mapAttrsToList (
+              name: notif:
+              lib.optional (notif.topicFile != null) (credential (notifTopicCred name) notif.topicFile)
+              ++ lib.optional (notif.tokenFile != null) (credential (notifTokenCred name) notif.tokenFile)
+              ++ mkSecretCredentials "vigilo-notif.${name}" notif
+            ) cfg.server.notifications
+          )
+          ++ lib.concatLists (
+            lib.mapAttrsToList (
+              name: automation: mkSecretCredentials "vigilo-automation.${name}" automation
+            ) cfg.server.automations
           );
       };
     })

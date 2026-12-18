@@ -1,0 +1,195 @@
+import "go:errors"
+
+enum Cooldown {
+  Clear,
+  Active,
+  Unresolved(int64),
+}
+
+enum NotificationDispatch {
+  Skip,
+  Suppressed(string),
+  DryRun,
+  Waiting(int64),
+  Ready,
+}
+
+impl NotificationDispatch {
+  fn replaces_reminder(self, event: EventKind) -> bool {
+    match self {
+      NotificationDispatch.Ready | NotificationDispatch.Waiting(_) => event ==
+      EventKind.Reminder,
+      NotificationDispatch.Skip |
+      NotificationDispatch.Suppressed(_) |
+      NotificationDispatch.DryRun => false,
+    }
+  }
+}
+
+fn suppression(input: DispatchEnqueue) -> Option<string> {
+  if input.suppressed_by.is_some() { return Some("dependency") }
+  if input.silenced_by.is_some() { return Some("silence") }
+  None
+}
+
+struct Opening { status: NotificationStatus, attempted: bool }
+
+fn blocked_notification(
+  input: DispatchEnqueue,
+  rule: NotificationRule,
+  opening: Option<Opening>,
+) -> Option<NotificationDispatch> {
+  if input.event_kind == EventKind.Recover && rule.events.contains(
+    EventKind.Open,
+  ) {
+    // dry-run can close a pending retry without erasing its live attempts.
+    let eligible = match opening {
+      Some(previous) if input.plan.dry_run => previous.status ==
+      NotificationStatus.DryRun,
+      Some(previous) => previous.attempted,
+      None => false,
+    }
+    if !eligible { return Some(NotificationDispatch.Skip) }
+  }
+  if let Some(reason) = suppression(input) {
+    return Some(NotificationDispatch.Suppressed(reason))
+  }
+  if let (
+    EventKind.Reminder,
+    Some(Opening { status: NotificationStatus.Pending, .. }),
+  ) = (input.event_kind, opening) {
+    return Some(NotificationDispatch.Suppressed("superseded"))
+  }
+  None
+}
+
+impl Cooldown {
+  fn dispatch(self, dry_run: bool) -> NotificationDispatch {
+    match self {
+      Cooldown.Active => NotificationDispatch.Suppressed("cooldown"),
+      Cooldown.Unresolved(id) => NotificationDispatch.Waiting(id),
+      Cooldown.Clear if dry_run => NotificationDispatch.DryRun,
+      Cooldown.Clear => NotificationDispatch.Ready,
+    }
+  }
+}
+
+enum IncidentEffect {
+  CancelRecoveries(AutomationDispatch),
+  CancelFiringActions,
+  Reminder,
+}
+
+enum AutomationDispatch {
+  Suppressed(string),
+  DryRun,
+  Ready,
+}
+
+fn incident_effect(input: DispatchEnqueue) -> IncidentEffect {
+  match input.event_kind {
+    EventKind.Open => {
+      let automation = match suppression(input) {
+        Some(reason) => AutomationDispatch.Suppressed(reason),
+        None if input.plan.dry_run => AutomationDispatch.DryRun,
+        None => AutomationDispatch.Ready,
+      }
+      IncidentEffect.CancelRecoveries(automation)
+    },
+    EventKind.Recover => IncidentEffect.CancelFiringActions,
+    EventKind.Reminder => IncidentEffect.Reminder,
+  }
+}
+
+enum RestartDecision {
+  Resume,
+  Release,
+  DryRun,
+  Failed(Option<string>),
+}
+
+struct PendingNotification {
+  attempts: int,
+  limit: int,
+  interrupted: bool,
+  blocked: bool,
+  fingerprint: string,
+}
+
+fn restart_notification(
+  pending: PendingNotification,
+  dry_run: bool,
+  current: Option<string>,
+) -> RestartDecision {
+  let consumed = if pending.interrupted {
+    pending.attempts + 1
+  } else {
+    pending.attempts
+  }
+  if consumed >= pending.limit { return RestartDecision.Failed(None) }
+  if dry_run { return RestartDecision.DryRun }
+  match current {
+    None => RestartDecision.Failed(Some(
+      "notification destination is not configured",
+    )),
+    Some(value) if value != pending.fingerprint => RestartDecision.Failed(Some(
+      "destination configuration changed",
+    )),
+    Some(_) if pending.blocked => RestartDecision.Release,
+    Some(_) => RestartDecision.Resume,
+  }
+}
+
+enum Completion {
+  Sent,
+  Failed,
+  Retry(int64),
+  KeepSuppressed,
+}
+
+// a late success counts for cooldown. a late failure never revives obsolete work.
+fn complete_attempt(
+  current: NotificationStatus,
+  decision: AttemptDecision,
+) -> Result<Completion, error> {
+  match (current, decision) {
+    (
+      NotificationStatus.Sent |
+      NotificationStatus.Failed |
+      NotificationStatus.DryRun,
+      _,
+    ) => Err(errors.New("notification already completed")),
+    (_, AttemptDecision.Sent(_)) => Ok(Completion.Sent),
+    (NotificationStatus.Suppressed, _) => Ok(Completion.KeepSuppressed),
+    (NotificationStatus.Pending, AttemptDecision.Retry { at, .. }) => Ok(
+      Completion.Retry(at),
+    ),
+    (
+      NotificationStatus.Pending,
+      AttemptDecision.Failed(_) | AttemptDecision.Exhausted(_),
+    ) => Ok(Completion.Failed),
+  }
+}
+
+fn restart_automation(
+  status: AutomationStatus,
+) -> Option<(AutomationStatus, Option<string>, string)> {
+  match status {
+    AutomationStatus.Pending => Some((
+      AutomationStatus.Abandoned,
+      None,
+      "not replayed after restart",
+    )),
+    AutomationStatus.InFlight => Some((
+      AutomationStatus.Uncertain,
+      Some("error"),
+      "server restarted during automation",
+    )),
+    AutomationStatus.Succeeded |
+    AutomationStatus.Failed |
+    AutomationStatus.Uncertain |
+    AutomationStatus.DryRun |
+    AutomationStatus.Suppressed |
+    AutomationStatus.Abandoned => None,
+  }
+}

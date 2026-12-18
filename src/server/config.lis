@@ -3,6 +3,7 @@ import "go:maps"
 import "go:net"
 import "go:net/netip"
 import "go:net/url"
+import "go:reflect"
 import "go:slices"
 import "go:strconv"
 import "go:strings"
@@ -10,6 +11,7 @@ import "go:time"
 
 import "ascii"
 import "secret"
+import "storage"
 
 pub const DEFAULT_MAX_PROBES = 16
 
@@ -26,7 +28,7 @@ pub const MAX_REASON_BYTES = 256
 pub enum ReadScope {
   Monitoring,
   Incidents,
-  Deliveries,
+  Actions,
 }
 
 pub fn parse_read_scopes(
@@ -43,9 +45,9 @@ pub fn parse_read_scopes(
     let scope = match item {
       "monitoring" => ReadScope.Monitoring,
       "incidents" => ReadScope.Incidents,
-      "deliveries" => ReadScope.Deliveries,
+      "actions" => ReadScope.Actions,
       _ => return Err(errors.New(
-        "reader scope must be monitoring, incidents, or deliveries",
+        "reader scope must be monitoring, incidents, or actions",
       )),
     }
     if scopes.contains(scope) {
@@ -132,6 +134,106 @@ pub fn matching_silence(
   None
 }
 
+pub struct ActionSettings {
+  pub dry_run: bool,
+  pub max_attempts: int,
+  pub initial_backoff: time.Duration,
+  pub max_backoff: time.Duration,
+  pub timeout: time.Duration,
+}
+
+pub struct ActionSpec {
+  pub dry_run: Option<bool>,
+  pub max_attempts: Option<int>,
+  pub initial_backoff: Option<string>,
+  pub max_backoff: Option<string>,
+  pub timeout: Option<string>,
+}
+
+pub struct HeaderSecret {
+  pub source: secret.Source,
+  pub prefix: string,
+}
+
+pub struct HeaderSecretSpec {
+  pub source: secret.Source,
+  pub prefix: Option<string>,
+}
+
+pub enum NotificationTarget {
+  Ntfy { base_url: string, topic: secret.Source, token: Option<secret.Source>, priority: int, click_url: Option<string> },
+  Webhook { url: string, method: string, headers: Map<string, string>, header_secrets: Map<string, HeaderSecret>, query_secrets: Map<string, secret.Source> },
+}
+
+pub struct NotificationConfig {
+  pub id: string,
+  pub target: NotificationTarget,
+  pub checks: Slice<string>,
+  pub groups: Slice<string>,
+  pub events: Slice<storage.EventKind>,
+  pub cooldown: time.Duration,
+  pub timeout: time.Duration,
+}
+
+impl NotificationConfig {
+  pub fn kind(self) -> string {
+    match self.target {
+      NotificationTarget.Ntfy { .. } => "ntfy",
+      NotificationTarget.Webhook { .. } => "webhook",
+    }
+  }
+
+  pub fn matches(self, check_id: string, group: Option<string>) -> bool {
+    if self.checks.is_empty() && self.groups.is_empty() { return true }
+    if self.checks.contains(check_id) { return true }
+    group.map_or(false, |name| self.groups.contains(name))
+  }
+}
+
+pub struct NotificationSpec {
+  pub kind: Option<string>,
+  pub base_url: Option<string>,
+  pub topic: Option<secret.Source>,
+  pub token: Option<secret.Source>,
+  pub priority: Option<int>,
+  pub click_url: Option<string>,
+  pub url: Option<string>,
+  pub method: Option<string>,
+  pub headers: Option<Map<string, string>>,
+  pub header_secrets: Option<Map<string, HeaderSecretSpec>>,
+  pub query_secrets: Option<Map<string, secret.Source>>,
+  pub checks: Option<Slice<string>>,
+  pub groups: Option<Slice<string>>,
+  pub events: Option<Slice<string>>,
+  pub cooldown: Option<string>,
+  pub timeout: Option<string>,
+}
+
+pub struct AutomationConfig {
+  pub id: string,
+  pub kind: string,
+  pub checks: Slice<string>,
+  pub url: string,
+  pub header_secrets: Map<string, HeaderSecret>,
+  pub query_secrets: Map<string, secret.Source>,
+  pub timeout: time.Duration,
+}
+
+impl AutomationConfig {
+  pub fn matches(self, check_id: string) -> bool {
+    self.checks.contains(check_id)
+  }
+}
+
+pub struct AutomationSpec {
+  pub kind: Option<string>,
+  pub checks: Option<Slice<string>>,
+  pub url: Option<string>,
+  pub header_secrets: Option<Map<string, HeaderSecretSpec>>,
+  pub query_secrets: Option<Map<string, secret.Source>>,
+  pub timeout: Option<string>,
+}
+
 pub struct Config {
   pub listen: string,
   pub storage_path: string,
@@ -140,10 +242,13 @@ pub struct Config {
   pub startup_grace: time.Duration,
   pub max_concurrent_probes: int,
   pub incidents: IncidentSettings,
+  pub actions: ActionSettings,
   pub readers: Map<string, ReaderConfig>,
   pub agents: Map<string, secret.Source>,
   pub checks: Map<string, Check>,
   pub silences: Map<string, Silence>,
+  pub notifications: Map<string, NotificationConfig>,
+  pub automations: Map<string, AutomationConfig>,
 }
 
 pub fn valid_identity(name: string) -> bool {
@@ -266,6 +371,11 @@ pub fn parse_check(
     5 * time.Second,
     time.Millisecond,
   )?
+  if !spec.name.map_or(true, valid_header_value) {
+    return Err(errors.New(
+      f"check {id} display name must be a valid HTTP field value",
+    ))
+  }
   let name = label(spec.name, "check name", MAX_NAME_BYTES)?.unwrap_or(id)
   let group = label(spec.group, "check group", MAX_GROUP_BYTES)?
   let link = parse_check_link(spec.link)?
@@ -639,48 +749,470 @@ pub fn parse_silence(
   checks: Map<string, Check>,
 ) -> Result<Silence, error> {
   if !valid_identity(id) { return Err(invalid_identity("silence IDs")) }
+  let prefix = f"silence {id}"
   let Some(ends_raw) = spec.ends_at else {
-    return Err(errors.New(f"silence {id} requires ends_at"))
+    return Err(errors.New(f"{prefix} requires ends_at"))
   }
-  let ends_at_ms = parse_rfc3339_ms(ends_raw, f"silence {id} ends_at")?
+  let ends_at_ms = parse_rfc3339_ms(ends_raw, f"{prefix} ends_at")?
   let starts_at_ms = match spec.starts_at {
     Some(raw) => {
-      let ms = parse_rfc3339_ms(raw, f"silence {id} starts_at")?
+      let ms = parse_rfc3339_ms(raw, f"{prefix} starts_at")?
       if ms >= ends_at_ms {
-        return Err(errors.New(f"silence {id} starts_at must be before ends_at"))
+        return Err(errors.New(f"{prefix} starts_at must be before ends_at"))
       }
       Some(ms)
     },
     None => None,
   }
-  let check_ids = match spec.checks {
-    Some(items) => {
-      for check_id in items {
-        if !valid_identity(check_id) || checks.get(check_id).is_none() {
-          return Err(errors.New(
-            f"silence {id} references unknown check {check_id}",
-          ))
-        }
-      }
-      sort_unique(items, f"silence {id} checks")?
-    },
-    None => [],
-  }
-  let groups = match spec.groups {
-    Some(items) => {
-      let mut trimmed = Slice.new<string>()
-      for item in items {
-        let Some(name) = label(Some(item), "silence group", MAX_GROUP_BYTES)? else {
-          continue
-        }
-        trimmed = trimmed.append(name)
-      }
-      sort_unique(trimmed, f"silence {id} groups")?
-    },
-    None => [],
-  }
+  let check_ids = parse_target_checks(spec.checks, prefix, checks, false)?
+  let groups = parse_target_groups(spec.groups, "silence group", prefix)?
   let reason = label(spec.reason, "silence reason", MAX_REASON_BYTES)?
   Ok(
     Silence { id, starts_at_ms, ends_at_ms, checks: check_ids, groups, reason },
   )
+}
+
+pub fn default_action_settings() -> ActionSettings {
+  ActionSettings {
+    dry_run: false,
+    max_attempts: 5,
+    initial_backoff: 2 * time.Second,
+    max_backoff: time.Minute,
+    timeout: 10 * time.Second,
+  }
+}
+
+pub fn parse_action_settings(spec: ActionSpec) -> Result<ActionSettings, error> {
+  let defaults = default_action_settings()
+  let dry_run = spec.dry_run.unwrap_or(defaults.dry_run)
+  let max_attempts = match spec.max_attempts {
+    Some(value) if value >= 1 && value <= 20 => value,
+    Some(_) => return Err(errors.New(
+      "server.actions.max_attempts must be between 1 and 20",
+    )),
+    None => defaults.max_attempts,
+  }
+  let initial_backoff = duration_bounds(
+    spec.initial_backoff,
+    "server.actions.initial_backoff",
+    defaults.initial_backoff,
+    100 * time.Millisecond,
+    time.Hour,
+  )?
+  let default_max_backoff = max(defaults.max_backoff, initial_backoff)
+  let max_backoff = duration_bounds(
+    spec.max_backoff,
+    "server.actions.max_backoff",
+    default_max_backoff,
+    initial_backoff,
+    24 * time.Hour,
+  )?
+  let timeout = defaults.parse_timeout(spec.timeout, "server.actions.timeout")?
+  Ok(
+    ActionSettings {
+      dry_run,
+      max_attempts,
+      initial_backoff,
+      max_backoff,
+      timeout,
+    },
+  )
+}
+
+pub fn parse_notification(
+  id: string,
+  spec: NotificationSpec,
+  actions: ActionSettings,
+  checks: Map<string, Check>,
+) -> Result<NotificationConfig, error> {
+  if !valid_identity(id) { return Err(invalid_identity("notification IDs")) }
+  let prefix = f"notification {id}"
+  let check_ids = parse_target_checks(spec.checks, prefix, checks, false)?
+  let groups = parse_target_groups(spec.groups, "notification group", prefix)?
+  let events = parse_notification_events(id, spec.events)?
+  let cooldown = parse_reminder_interval(
+      spec.cooldown,
+      f"{prefix} cooldown",
+      None,
+    )?.unwrap_or(
+    0,
+  )
+  let timeout = actions.parse_timeout(spec.timeout, f"{prefix} timeout")?
+  let target = match spec.kind {
+    Some("ntfy") => parse_ntfy_target(id, spec)?,
+    Some("webhook") => parse_webhook_target(id, spec)?,
+    _ => return Err(errors.New(f"{prefix} kind must be ntfy or webhook")),
+  }
+  Ok(
+    NotificationConfig {
+      id,
+      target,
+      checks: check_ids,
+      groups,
+      events,
+      cooldown,
+      timeout,
+    },
+  )
+}
+
+pub fn parse_automation(
+  id: string,
+  spec: AutomationSpec,
+  actions: ActionSettings,
+  checks: Map<string, Check>,
+) -> Result<AutomationConfig, error> {
+  if !valid_identity(id) { return Err(invalid_identity("automation IDs")) }
+  let prefix = f"automation {id}"
+  let kind = spec.kind.unwrap_or("http_get")
+  if kind != "http_get" {
+    return Err(errors.New(f"{prefix} kind must be http_get"))
+  }
+  let check_ids = parse_target_checks(spec.checks, prefix, checks, true)?
+  let Some(raw_url) = spec.url else {
+    return Err(errors.New(f"{prefix} requires url"))
+  }
+  let (normalized_url, parsed) = parse_http_url(raw_url, f"{prefix} url", true)?
+  let header_secrets = parse_header_secrets(
+    spec.header_secrets,
+    Map.new(),
+    prefix,
+  )?
+  let query_secrets = parse_query_secrets(spec.query_secrets, parsed, prefix)?
+  let timeout = actions.parse_timeout(spec.timeout, f"{prefix} timeout")?
+  Ok(
+    AutomationConfig {
+      id,
+      kind,
+      checks: check_ids,
+      url: normalized_url,
+      header_secrets,
+      query_secrets,
+      timeout,
+    },
+  )
+}
+
+impl ActionSettings {
+  fn parse_timeout(
+    self,
+    raw: Option<string>,
+    field: string,
+  ) -> Result<time.Duration, error> {
+    duration_bounds(
+      raw,
+      field,
+      self.timeout,
+      100 * time.Millisecond,
+      2 * time.Minute,
+    )
+  }
+}
+
+fn duration_bounds(
+  raw: Option<string>,
+  field: string,
+  fallback: time.Duration,
+  minimum: time.Duration,
+  maximum: time.Duration,
+) -> Result<time.Duration, error> {
+  let value = duration(raw, field, fallback, minimum)?
+  if value > maximum {
+    return Err(errors.New(f"{field} must be at most {maximum}"))
+  }
+  Ok(value)
+}
+
+fn parse_target_checks(
+  raw: Option<Slice<string>>,
+  prefix: string,
+  checks: Map<string, Check>,
+  required: bool,
+) -> Result<Slice<string>, error> {
+  let Some(items) = raw else {
+    if required { return Err(errors.New(f"{prefix} requires checks")) }
+    return Ok([])
+  }
+  if required && items.is_empty() {
+    return Err(errors.New(f"{prefix} checks must not be empty"))
+  }
+  for check_id in items {
+    if !valid_identity(check_id) || checks.get(check_id).is_none() {
+      return Err(errors.New(f"{prefix} references unknown check {check_id}"))
+    }
+  }
+  sort_unique(items, f"{prefix} checks")
+}
+
+fn parse_target_groups(
+  raw: Option<Slice<string>>,
+  label_field: string,
+  prefix: string,
+) -> Result<Slice<string>, error> {
+  let Some(items) = raw else {
+    return Ok([])
+  }
+  let mut trimmed = Slice.new<string>()
+  for item in items {
+    let Some(name) = label(Some(item), label_field, MAX_GROUP_BYTES)? else {
+      continue
+    }
+    trimmed = trimmed.append(name)
+  }
+  sort_unique(trimmed, f"{prefix} groups")
+}
+
+fn parse_notification_events(
+  id: string,
+  raw: Option<Slice<string>>,
+) -> Result<Slice<storage.EventKind>, error> {
+  let Some(items) = raw else {
+    return Ok([storage.EventKind.Open, storage.EventKind.Recover])
+  }
+  if items.is_empty() {
+    return Err(errors.New(f"notification {id} on must not be empty"))
+  }
+  let mut events = Slice.new<storage.EventKind>().reserve(items.length())
+  for item in sort_unique(items, f"notification {id} on")? {
+    events = events.append(
+      storage
+        .parse_event_kind(item)
+        .map_err(|_| errors.New(
+          f"notification {id} on entries must be open, recover, or reminder",
+        ))?,
+    )
+  }
+  Ok(events)
+}
+
+fn parse_http_url(
+  raw: string,
+  field: string,
+  allow_query: bool,
+) -> Result<(string, Ref<url.URL>), error> {
+  if strings.ContainsAny(raw, "\r\n\0") || raw.length() > MAX_LINK_BYTES {
+    return Err(errors.New(
+      f"{field} must contain no newline or NUL and be at most {MAX_LINK_BYTES} bytes",
+    ))
+  }
+  let parsed = url
+    .Parse(raw)
+    .map_err(|_| errors.New(f"{field} must be a valid HTTP or HTTPS URL"))?
+  let http_scheme = parsed.Scheme == "http" || parsed.Scheme == "https"
+  if !http_scheme || parsed.Hostname().is_empty() || parsed.User.is_some() || parsed.Fragment != "" {
+    return Err(errors.New(
+      f"{field} requires an HTTP or HTTPS host and must omit credentials and fragments",
+    ))
+  }
+  if !allow_query && (parsed.RawQuery != "" || parsed.ForceQuery) {
+    return Err(errors.New(f"{field} must not include a query string"))
+  }
+  Ok((parsed.String(), parsed))
+}
+
+fn parse_ntfy_target(
+  id: string,
+  spec: NotificationSpec,
+) -> Result<NotificationTarget, error> {
+  if spec.url.is_some() || spec.method.is_some() || spec.headers.is_some() || spec.header_secrets.is_some() || spec.query_secrets.is_some() {
+    return Err(errors.New(f"ntfy notification {id} cannot set webhook fields"))
+  }
+  let Some(base_raw) = spec.base_url else {
+    return Err(errors.New(f"ntfy notification {id} requires base_url"))
+  }
+  let (base_url, _) = parse_http_url(
+    base_raw,
+    f"notification {id} base_url",
+    false,
+  )?
+  let Some(topic) = spec.topic else {
+    return Err(errors.New(
+      f"ntfy notification {id} requires topic_file or topic_credential",
+    ))
+  }
+  let priority = match spec.priority {
+    Some(value) if value >= 1 && value <= 5 => value,
+    Some(_) => return Err(errors.New(
+      f"ntfy notification {id} priority must be between 1 and 5",
+    )),
+    None => 3,
+  }
+  let click_url = match spec.click_url {
+    Some(raw) => {
+      let (normalized, _) = parse_http_url(
+        raw,
+        f"notification {id} click_url",
+        false,
+      )?
+      Some(normalized)
+    },
+    None => None,
+  }
+  Ok(
+    NotificationTarget.Ntfy {
+      base_url: strings.TrimRight(base_url, "/"),
+      topic,
+      token: spec.token,
+      priority,
+      click_url,
+    },
+  )
+}
+
+fn parse_webhook_target(
+  id: string,
+  spec: NotificationSpec,
+) -> Result<NotificationTarget, error> {
+  if spec.base_url.is_some() || spec.topic.is_some() || spec.token.is_some() || spec.priority.is_some() || spec.click_url.is_some() {
+    return Err(errors.New(f"webhook notification {id} cannot set ntfy fields"))
+  }
+  let Some(raw_url) = spec.url else {
+    return Err(errors.New(f"webhook notification {id} requires url"))
+  }
+  let prefix = f"notification {id}"
+  let (normalized_url, parsed) = parse_http_url(raw_url, f"{prefix} url", true)?
+  let method = match spec.method {
+    Some(("POST" | "PUT" | "GET") as method) => method,
+    Some(_) => return Err(errors.New(
+      f"webhook notification {id} method must be GET, POST, or PUT",
+    )),
+    None => return Err(errors.New(
+      f"webhook notification {id} requires explicit method",
+    )),
+  }
+  let headers = parse_plain_headers(spec.headers, prefix)?
+  let header_secrets = parse_header_secrets(
+    spec.header_secrets,
+    headers,
+    prefix,
+  )?
+  let query_secrets = parse_query_secrets(spec.query_secrets, parsed, prefix)?
+  Ok(
+    NotificationTarget.Webhook {
+      url: normalized_url,
+      method,
+      headers,
+      header_secrets,
+      query_secrets,
+    },
+  )
+}
+
+fn valid_header_name(name: string) -> bool {
+  !name.is_empty() && name.length() <= 64 &&
+  ascii.only_alnum(name, "!#$%&'*+-.^_`|~")
+}
+
+fn valid_header_value(value: string) -> bool {
+  !strings.ContainsFunc(value, |ch| (ch < ' ' && ch != '\t') || ch == '\x7f')
+}
+
+fn reserved_transport_header(lower: string) -> bool {
+  match lower {
+    "host" | "content-length" | "transfer-encoding" | "x-vigilo-event-id" => true,
+    _ => false,
+  }
+}
+
+fn parse_plain_headers(
+  raw: Option<Map<string, string>>,
+  prefix: string,
+) -> Result<Map<string, string>, error> {
+  let Some(entries) = raw else {
+    return Ok(Map.new())
+  }
+  let mut out = Map.new<string, string>()
+  for (name, value) in entries {
+    if !valid_header_name(name) {
+      return Err(errors.New(f"{prefix} header name {name} is invalid"))
+    }
+    let lower = strings.ToLower(name)
+    if reserved_transport_header(lower) || lower == "authorization" || lower == "cookie" || lower == "set-cookie" {
+      return Err(errors.New(f"{prefix} plaintext headers cannot set {lower}"))
+    }
+    if value.is_empty() || value.length() > 1024 || !valid_header_value(value) {
+      return Err(errors.New(
+        f"{prefix} header {name} must be a valid HTTP field value of 1 to 1024 bytes",
+      ))
+    }
+    if out.get(lower).is_some() {
+      return Err(errors.New(f"{prefix} duplicate header {lower}"))
+    }
+    out[lower] = value
+  }
+  Ok(out)
+}
+
+fn valid_header_prefix(prefix: string) -> bool {
+  prefix.length() <= 64 &&
+  !strings.ContainsFunc(prefix, |ch| ch < ' ' || ch > '~')
+}
+
+fn parse_header_secrets(
+  raw: Option<Map<string, HeaderSecretSpec>>,
+  plain_headers: Map<string, string>,
+  prefix: string,
+) -> Result<Map<string, HeaderSecret>, error> {
+  let Some(entries) = raw else {
+    return Ok(Map.new())
+  }
+  let mut out = Map.new<string, HeaderSecret>()
+  for (name, spec) in entries {
+    if !valid_header_name(name) {
+      return Err(errors.New(f"{prefix} header_secrets key {name} is invalid"))
+    }
+    let lower = strings.ToLower(name)
+    if reserved_transport_header(lower) {
+      return Err(errors.New(
+        f"{prefix} header_secrets cannot override reserved header {lower}",
+      ))
+    }
+    if plain_headers.get(lower).is_some() || out.get(lower).is_some() {
+      return Err(errors.New(
+        f"{prefix} header_secrets key {lower} duplicates another header",
+      ))
+    }
+    let value_prefix = spec.prefix.unwrap_or("")
+    if !valid_header_prefix(value_prefix) {
+      return Err(errors.New(
+        f"{prefix} header_secrets.{name}.prefix must be printable ASCII up to 64 bytes",
+      ))
+    }
+    out[lower] = HeaderSecret { source: spec.source, prefix: value_prefix }
+  }
+  Ok(out)
+}
+
+fn parse_query_secrets(
+  raw: Option<Map<string, secret.Source>>,
+  parsed_url: Ref<url.URL>,
+  prefix: string,
+) -> Result<Map<string, secret.Source>, error> {
+  let existing = url
+    .ParseQuery(parsed_url.RawQuery)
+    .map_err(|_| errors.New(f"{prefix} url contains an invalid query"))?
+  let Some(entries) = raw else {
+    return Ok(Map.new())
+  }
+  let mut out = Map.new<string, secret.Source>()
+  for (key, source) in entries {
+    if key.is_empty() || key.length() > 64 || !ascii.only_alnum(key, "-_.") {
+      return Err(errors.New(f"{prefix} query_secrets key {key} is invalid"))
+    }
+    if existing.Has(key) {
+      return Err(errors.New(
+        f"{prefix} query_secrets key {key} collides with url query parameter",
+      ))
+    }
+    out[key] = source
+  }
+  Ok(out)
+}
+
+pub fn equal_action_config(a: Config, b: Config) -> bool {
+  a.actions == b.actions &&
+  (a.notifications.is_empty() && b.notifications.is_empty() ||
+  reflect.DeepEqual(a.notifications, b.notifications)) &&
+  (a.automations.is_empty() && b.automations.is_empty() ||
+  reflect.DeepEqual(a.automations, b.automations))
 }

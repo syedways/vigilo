@@ -27,6 +27,10 @@ export default defineConfig({
           items: [{ autogenerate: { directory: "start-here" } }],
         },
         {
+          label: "Guides",
+          items: [{ autogenerate: { directory: "guides" } }],
+        },
+        {
           label: "Reference",
           items: [{ autogenerate: { directory: "reference" } }],
         },

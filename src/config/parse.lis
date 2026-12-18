@@ -29,8 +29,11 @@ struct ServerInput {
   startup_grace: string,
   max_concurrent_probes: int,
   incidents: IncidentsInput,
+  actions: ActionInput,
   checks: Map<string, CheckInput>,
   silences: Map<string, SilenceInput>,
+  notifications: Map<string, NotificationInput>,
+  automations: Map<string, AutomationInput>,
   readers: Map<string, ReaderInput>,
   agents: Map<string, TokenInput>,
 }
@@ -40,6 +43,57 @@ struct IncidentsInput {
   failure_threshold: int,
   recovery_threshold: int,
   reminder_interval: string,
+}
+
+#[toml]
+struct ActionInput {
+  dry_run: bool,
+  max_attempts: int,
+  initial_backoff: string,
+  max_backoff: string,
+  timeout: string,
+}
+
+#[toml]
+struct HeaderSecretInput {
+  value_file: string,
+  value_credential: string,
+  prefix: string,
+}
+
+#[toml]
+struct QuerySecretInput { value_file: string, value_credential: string }
+
+#[toml]
+struct NotificationInput {
+  kind: string,
+  base_url: string,
+  topic_file: string,
+  topic_credential: string,
+  token_file: string,
+  token_credential: string,
+  priority: int,
+  click_url: string,
+  url: string,
+  method: string,
+  headers: Map<string, string>,
+  header_secrets: Map<string, HeaderSecretInput>,
+  query_secrets: Map<string, QuerySecretInput>,
+  checks: Slice<string>,
+  groups: Slice<string>,
+  on: Slice<string>,
+  cooldown: string,
+  timeout: string,
+}
+
+#[toml]
+struct AutomationInput {
+  kind: string,
+  checks: Slice<string>,
+  url: string,
+  header_secrets: Map<string, HeaderSecretInput>,
+  query_secrets: Map<string, QuerySecretInput>,
+  timeout: string,
 }
 
 #[toml]

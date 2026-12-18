@@ -94,14 +94,110 @@ fn migrate(db: mut Ref<sql.DB>) -> Result<(), error> {
       create_incidents_schema(tx)?
     },
     3 => create_incidents_schema(tx)?,
-    4 => (),
+    4 | 5 => (),
     _ if version < 0 => {
       return Err(errors.New("invalid database schema version"))
     },
     _ => return Err(errors.New("database schema is newer than this binary")),
   }
-  if version < 4 { let _ = tx.Exec("PRAGMA user_version = 4")? }
+  if version < 5 {
+    create_actions_schema(tx)?
+    let _ = tx.Exec("PRAGMA user_version = 5")?
+  }
   tx.Commit()
+}
+
+fn create_actions_schema(tx: mut Ref<sql.Tx>) -> Result<(), error> {
+  for statement in [
+    "CREATE TABLE notifications (
+      id INTEGER PRIMARY KEY,
+      event_id TEXT NOT NULL UNIQUE,
+      incident_id INTEGER NOT NULL REFERENCES incidents(id),
+      transition_id INTEGER REFERENCES incident_transitions(id),
+      check_name TEXT NOT NULL,
+      destination TEXT NOT NULL,
+      destination_kind TEXT NOT NULL CHECK(destination_kind IN ('ntfy', 'webhook')),
+      destination_fingerprint TEXT NOT NULL,
+      event_kind TEXT NOT NULL CHECK(event_kind IN ('open', 'recover', 'reminder')),
+      status TEXT NOT NULL CHECK(status IN ('pending', 'sent', 'failed', 'dry_run', 'suppressed')),
+      suppression_reason TEXT CHECK(suppression_reason IS NULL OR suppression_reason IN ('dependency', 'silence', 'cooldown', 'superseded')),
+      source TEXT NOT NULL CHECK(length(source) > 0),
+      incident_state TEXT NOT NULL CHECK(incident_state IN ('firing', 'recovered')),
+      opened_at_ms INTEGER NOT NULL,
+      recovered_at_ms INTEGER,
+      consecutive_failures INTEGER NOT NULL CHECK(consecutive_failures >= 0),
+      consecutive_successes INTEGER NOT NULL CHECK(consecutive_successes >= 0),
+      reason TEXT,
+      status_code INTEGER CHECK(status_code IS NULL OR status_code BETWEEN 100 AND 999),
+      detail TEXT CHECK(
+        detail IS NULL OR
+        (length(detail) > 0 AND length(CAST(detail AS BLOB)) <= 256)
+      ),
+      attempt_count INTEGER NOT NULL DEFAULT 0 CHECK(attempt_count >= 0),
+      max_attempts INTEGER NOT NULL CHECK(max_attempts >= 1),
+      claimed_at_ms INTEGER,
+      reminder_number INTEGER,
+      cooldown_blocked_by INTEGER REFERENCES notifications(id),
+      created_at_ms INTEGER NOT NULL,
+      next_attempt_at_ms INTEGER,
+      completed_at_ms INTEGER,
+      last_status_code INTEGER CHECK(last_status_code IS NULL OR last_status_code BETWEEN 100 AND 999),
+      last_error TEXT CHECK(
+        last_error IS NULL OR
+        (length(last_error) > 0 AND length(CAST(last_error AS BLOB)) <= 256)
+      )
+    )",
+    "CREATE TABLE notification_attempts (
+      id INTEGER PRIMARY KEY,
+      notification_id INTEGER NOT NULL REFERENCES notifications(id),
+      attempt_number INTEGER NOT NULL CHECK(attempt_number >= 1),
+      attempted_at_ms INTEGER NOT NULL,
+      duration_ms INTEGER NOT NULL CHECK(duration_ms >= 0),
+      outcome TEXT NOT NULL CHECK(outcome IN ('sent', 'retryable_error', 'permanent_error', 'interrupted')),
+      status_code INTEGER CHECK(status_code IS NULL OR status_code BETWEEN 100 AND 999),
+      error_code TEXT CHECK(error_code IS NULL OR error_code IN ('dns', 'connect', 'tls', 'timeout', 'http_status', 'error')),
+      detail TEXT CHECK(
+        detail IS NULL OR
+        (length(detail) > 0 AND length(CAST(detail AS BLOB)) <= 256)
+      )
+    )",
+    "CREATE TABLE automation_executions (
+      id INTEGER PRIMARY KEY,
+      event_id TEXT NOT NULL UNIQUE,
+      incident_id INTEGER NOT NULL REFERENCES incidents(id),
+      transition_id INTEGER REFERENCES incident_transitions(id),
+      check_name TEXT NOT NULL,
+      automation_name TEXT NOT NULL,
+      automation_kind TEXT NOT NULL CHECK(automation_kind IN ('http_get')),
+      status TEXT NOT NULL CHECK(status IN ('pending', 'in_flight', 'succeeded', 'failed', 'uncertain', 'dry_run', 'suppressed', 'abandoned')),
+      suppression_reason TEXT CHECK(suppression_reason IS NULL OR suppression_reason IN ('dependency', 'silence')),
+      created_at_ms INTEGER NOT NULL,
+      attempted_at_ms INTEGER,
+      completed_at_ms INTEGER,
+      duration_ms INTEGER CHECK(duration_ms IS NULL OR duration_ms >= 0),
+      status_code INTEGER CHECK(status_code IS NULL OR status_code BETWEEN 100 AND 999),
+      error_code TEXT CHECK(error_code IS NULL OR error_code IN ('dns', 'connect', 'tls', 'timeout', 'http_status', 'error')),
+      detail TEXT CHECK(
+        detail IS NULL OR
+        (length(detail) > 0 AND length(CAST(detail AS BLOB)) <= 256)
+      )
+    )",
+    "CREATE INDEX notifications_by_incident ON notifications(incident_id, id DESC)",
+    "CREATE UNIQUE INDEX notifications_event ON notifications(incident_id, destination, event_kind, reminder_number)",
+    "CREATE INDEX notifications_pending ON notifications(status, next_attempt_at_ms, id)",
+    "CREATE INDEX notifications_cooldown
+     ON notifications(destination, destination_fingerprint, check_name, event_kind, created_at_ms)
+     WHERE cooldown_blocked_by IS NULL
+       AND (status IN ('pending', 'sent', 'dry_run') OR claimed_at_ms IS NOT NULL)",
+    "CREATE INDEX notifications_cooldown_waiting ON notifications(cooldown_blocked_by) WHERE status = 'pending' AND cooldown_blocked_by IS NOT NULL",
+    "CREATE UNIQUE INDEX notification_attempt_number ON notification_attempts(notification_id, attempt_number)",
+    "CREATE INDEX notification_attempts_by_notification ON notification_attempts(notification_id, id DESC)",
+    "CREATE INDEX automation_executions_by_incident ON automation_executions(incident_id, id DESC)",
+    "CREATE INDEX automation_executions_pending ON automation_executions(status, id)",
+  ] {
+    let _ = tx.Exec(statement)?
+  }
+  Ok(())
 }
 
 fn create_incidents_schema(tx: mut Ref<sql.Tx>) -> Result<(), error> {

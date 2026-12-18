@@ -158,6 +158,81 @@ struct SilenceInfo {
 struct SilenceList { silences: Slice<SilenceInfo> }
 
 #[json]
+struct NotificationInfo {
+  id: int64,
+  event_id: string,
+  incident_id: int64,
+  transition_id: Option<int64>,
+  check_id: string,
+  check_name: string,
+  destination: string,
+  destination_kind: string,
+  event_kind: string,
+  status: string,
+  suppression_reason: Option<string>,
+  attempt_count: int,
+  max_attempts: int,
+  created_at_ms: int64,
+  next_attempt_at_ms: Option<int64>,
+  completed_at_ms: Option<int64>,
+  last_status_code: Option<int>,
+  last_error: Option<string>,
+}
+
+#[json]
+struct NotificationList {
+  dry_run: bool,
+  notifications: Slice<NotificationInfo>,
+  next_cursor: Option<string>,
+}
+
+#[json]
+struct NotificationAttemptInfo {
+  id: int64,
+  notification_id: int64,
+  attempt_number: int,
+  attempted_at_ms: int64,
+  duration_ms: int64,
+  outcome: string,
+  status_code: Option<int>,
+  error_code: Option<string>,
+  detail: Option<string>,
+}
+
+#[json]
+struct NotificationAttemptList {
+  attempts: Slice<NotificationAttemptInfo>,
+  next_cursor: Option<string>,
+}
+
+#[json]
+struct AutomationInfo {
+  id: int64,
+  event_id: string,
+  incident_id: int64,
+  transition_id: Option<int64>,
+  check_id: string,
+  check_name: string,
+  automation: string,
+  kind: string,
+  status: string,
+  suppression_reason: Option<string>,
+  created_at_ms: int64,
+  attempted_at_ms: Option<int64>,
+  completed_at_ms: Option<int64>,
+  duration_ms: Option<int64>,
+  status_code: Option<int>,
+  error_code: Option<string>,
+  detail: Option<string>,
+}
+
+#[json]
+struct AutomationList {
+  automations: Slice<AutomationInfo>,
+  next_cursor: Option<string>,
+}
+
+#[json]
 struct Failure { code: string, message: string }
 
 #[json]
@@ -174,6 +249,11 @@ pub enum Read {
   IncidentTransitions,
   CheckIncident,
   Silences,
+  Notifications,
+  Notification,
+  NotificationAttempts,
+  Automations,
+  Automation,
   Agents,
   Agent,
 }
@@ -201,6 +281,17 @@ pub fn read_routes() -> Slice<ReadRoute> {
       operation: Read.IncidentTransitions,
     },
     ReadRoute { path: "/api/v1/silences", operation: Read.Silences },
+    ReadRoute { path: "/api/v1/notifications", operation: Read.Notifications },
+    ReadRoute {
+      path: "/api/v1/notifications/{id}",
+      operation: Read.Notification,
+    },
+    ReadRoute {
+      path: "/api/v1/notifications/{id}/attempts",
+      operation: Read.NotificationAttempts,
+    },
+    ReadRoute { path: "/api/v1/automations", operation: Read.Automations },
+    ReadRoute { path: "/api/v1/automations/{id}", operation: Read.Automation },
     ReadRoute { path: "/api/v1/agents", operation: Read.Agents },
     ReadRoute { path: "/api/v1/agents/{name}", operation: Read.Agent },
   ]
@@ -208,6 +299,11 @@ pub fn read_routes() -> Slice<ReadRoute> {
 
 fn required_scope(operation: Read) -> ReadScope {
   match operation {
+    Read.Notifications |
+    Read.Notification |
+    Read.NotificationAttempts |
+    Read.Automations |
+    Read.Automation => ReadScope.Actions,
     Read.Incidents |
     Read.Incident |
     Read.IncidentTransitions |
@@ -329,7 +425,12 @@ struct ReadRequest { operation: Read, key: string, query: string }
 
 fn allows_query(operation: Read) -> bool {
   match operation {
-    Read.History | Read.Incidents | Read.IncidentTransitions => true,
+    Read.History |
+    Read.Incidents |
+    Read.IncidentTransitions |
+    Read.Notifications |
+    Read.NotificationAttempts |
+    Read.Automations => true,
     _ => false,
   }
 }
@@ -416,6 +517,24 @@ fn monitoring_read(
       Ok(check_incident_info(check, state))
     },
     Read.Silences => Ok(list_silences(access.silences, time.Now().UnixMilli())),
+    Read.Notifications => Ok(list_notifications(handler, ctx, query)?),
+    Read.Notification => {
+      let id = parse_positive_id(key)?
+      let actions = handler.actions.ok_or(ApiError.Missing)?
+      let record = get_notification(actions, ctx, id)?
+      Ok(notification_info(record, actions.checks))
+    },
+    Read.NotificationAttempts => {
+      let id = parse_positive_id(key)?
+      Ok(list_notification_attempts(handler.actions, ctx, id, query)?)
+    },
+    Read.Automations => Ok(list_automations(handler.actions, ctx, query)?),
+    Read.Automation => {
+      let id = parse_positive_id(key)?
+      let actions = handler.actions.ok_or(ApiError.Missing)?
+      let record = get_automation(actions, ctx, id)?
+      Ok(automation_info(record, actions.checks))
+    },
     Read.Agents => {
       let agents = agent_list(handler.agents, ctx, time.Now())?
       Ok(AgentList { agents })
@@ -641,6 +760,236 @@ fn list_incident_transitions(
   let transitions = page.transitions.map(transition_info)
   let next_cursor = page.next_before.map(|n| cursor_for(key, n))
   Ok(TransitionPage { transitions, next_cursor })
+}
+
+fn notification_info(
+  rec: storage.NotificationRecord,
+  checks: Map<string, Check>,
+) -> NotificationInfo {
+  let check_name = checks.get(rec.check_name).map_or(rec.check_name, |c| c.name)
+  NotificationInfo {
+    id: rec.id,
+    event_id: rec.event_id,
+    incident_id: rec.incident_id,
+    transition_id: rec.transition_id,
+    check_id: rec.check_name,
+    check_name,
+    destination: rec.destination,
+    destination_kind: rec.destination_kind,
+    event_kind: rec.event_kind.as_str(),
+    status: rec.status.as_str(),
+    suppression_reason: rec.suppression_reason,
+    attempt_count: rec.attempt_count,
+    max_attempts: rec.max_attempts,
+    created_at_ms: rec.created_at_ms,
+    next_attempt_at_ms: rec.next_attempt_at_ms,
+    completed_at_ms: rec.completed_at_ms,
+    last_status_code: rec.last_status_code,
+    last_error: rec.last_error,
+  }
+}
+
+fn attempt_info(
+  rec: storage.NotificationAttemptRecord,
+) -> NotificationAttemptInfo {
+  NotificationAttemptInfo {
+    id: rec.id,
+    notification_id: rec.notification_id,
+    attempt_number: rec.attempt_number,
+    attempted_at_ms: rec.attempted_at_ms,
+    duration_ms: rec.duration_ms,
+    outcome: rec.outcome.as_str(),
+    status_code: rec.status_code,
+    error_code: rec.error_code,
+    detail: rec.detail,
+  }
+}
+
+fn automation_info(
+  rec: storage.AutomationRecord,
+  checks: Map<string, Check>,
+) -> AutomationInfo {
+  let check_name = checks.get(rec.check_name).map_or(rec.check_name, |c| c.name)
+  AutomationInfo {
+    id: rec.id,
+    event_id: rec.event_id,
+    incident_id: rec.incident_id,
+    transition_id: rec.transition_id,
+    check_id: rec.check_name,
+    check_name,
+    automation: rec.automation_name,
+    kind: rec.automation_kind,
+    status: rec.status.as_str(),
+    suppression_reason: rec.suppression_reason,
+    created_at_ms: rec.created_at_ms,
+    attempted_at_ms: rec.attempted_at_ms,
+    completed_at_ms: rec.completed_at_ms,
+    duration_ms: rec.duration_ms,
+    status_code: rec.status_code,
+    error_code: rec.error_code,
+    detail: rec.detail,
+  }
+}
+
+struct ActionListParams<S> {
+  incident_id: Option<int64>,
+  check_name: Option<string>,
+  target_name: Option<string>,
+  status: Option<S>,
+  limit: int,
+  before: Option<int64>,
+}
+
+fn parse_action_list_params<S>(
+  query: string,
+  cursor_key: string,
+  target_param: string,
+  parse_status: fn(string) -> Result<S, error>,
+) -> Result<ActionListParams<S>, ApiError> {
+  let mut out: ActionListParams<S> = ActionListParams {
+    limit: storage.INCIDENTS_LIMIT,
+    ..,
+  }
+  for (key, value) in parse_params(query)? {
+    match key {
+      "limit" => out.limit = parse_limit(value, storage.INCIDENTS_LIMIT)?,
+      "cursor" => out.before = Some(parse_cursor(cursor_key, value)?),
+      "incident" => out.incident_id = Some(parse_positive_id(value)?),
+      "check" => {
+        if !valid_identity(value) { return Err(ApiError.Invalid) }
+        out.check_name = Some(value)
+      },
+      _ if key == target_param => {
+        if !valid_identity(value) { return Err(ApiError.Invalid) }
+        out.target_name = Some(value)
+      },
+      "status" => out.status = Some(
+        parse_status(value).map_err(|_| ApiError.Invalid)?,
+      ),
+      _ => return Err(ApiError.Invalid),
+    }
+  }
+  Ok(out)
+}
+
+fn list_notifications(
+  handler: Handler,
+  ctx: context.Context,
+  query: string,
+) -> Result<NotificationList, ApiError> {
+  let key = "notifications:list"
+  let params = parse_action_list_params(
+    query,
+    key,
+    "destination",
+    storage.parse_notification_status,
+  )?
+  let request = storage.NotificationQuery {
+    incident_id: params.incident_id,
+    check_name: params.check_name,
+    destination: params.target_name,
+    status: params.status,
+    limit: params.limit,
+    before: params.before,
+  }
+  let Some(actions) = handler.actions else {
+    return Ok(
+      NotificationList {
+        dry_run: handler.dry_run,
+        notifications: [],
+        next_cursor: None,
+      },
+    )
+  }
+  let page = (actions.notifications)(ctx, request).map_err(
+    |_| ApiError.Unavailable,
+  )?
+  let items = page.notifications.map(|rec| notification_info(
+    rec,
+    actions.checks,
+  ))
+  Ok(
+    NotificationList {
+      dry_run: handler.dry_run,
+      notifications: items,
+      next_cursor: page.next_before.map(|n| cursor_for(key, n)),
+    },
+  )
+}
+
+fn get_notification(
+  actions: Actions,
+  ctx: context.Context,
+  id: int64,
+) -> Result<storage.NotificationRecord, ApiError> {
+  (actions.notification_by_id)(ctx, id).map_err(|_| ApiError.Unavailable)?.ok_or(
+    ApiError.Missing,
+  )
+}
+
+fn list_notification_attempts(
+  actions_opt: Option<Actions>,
+  ctx: context.Context,
+  id: int64,
+  query: string,
+) -> Result<NotificationAttemptList, ApiError> {
+  let key = f"notification:{id}"
+  let (limit, before) = parse_page_query(query, key, storage.INCIDENTS_LIMIT)?
+  let request = storage.AttemptQuery { notification_id: id, limit, before }
+  let actions = actions_opt.ok_or(ApiError.Missing)?
+  let _ = get_notification(actions, ctx, id)?
+  let page = (actions.attempts)(ctx, request).map_err(|_| ApiError.Unavailable)?
+  Ok(
+    NotificationAttemptList {
+      attempts: page.attempts.map(attempt_info),
+      next_cursor: page.next_before.map(|n| cursor_for(key, n)),
+    },
+  )
+}
+
+fn list_automations(
+  actions_opt: Option<Actions>,
+  ctx: context.Context,
+  query: string,
+) -> Result<AutomationList, ApiError> {
+  let key = "automations:list"
+  let params = parse_action_list_params(
+    query,
+    key,
+    "automation",
+    storage.parse_automation_status,
+  )?
+  let request = storage.AutomationQuery {
+    incident_id: params.incident_id,
+    check_name: params.check_name,
+    automation_name: params.target_name,
+    status: params.status,
+    limit: params.limit,
+    before: params.before,
+  }
+  let Some(actions) = actions_opt else {
+    return Ok(AutomationList { automations: [], next_cursor: None })
+  }
+  let page = (actions.automations)(ctx, request).map_err(
+    |_| ApiError.Unavailable,
+  )?
+  let items = page.automations.map(|rec| automation_info(rec, actions.checks))
+  Ok(
+    AutomationList {
+      automations: items,
+      next_cursor: page.next_before.map(|n| cursor_for(key, n)),
+    },
+  )
+}
+
+fn get_automation(
+  actions: Actions,
+  ctx: context.Context,
+  id: int64,
+) -> Result<storage.AutomationRecord, ApiError> {
+  (actions.automation_by_id)(ctx, id).map_err(|_| ApiError.Unavailable)?.ok_or(
+    ApiError.Missing,
+  )
 }
 
 fn cursor_for(id: string, before: int64) -> string {

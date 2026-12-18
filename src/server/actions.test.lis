@@ -1,0 +1,662 @@
+import "go:bytes"
+import "go:context"
+import "go:errors"
+import "go:io"
+import "go:net/http"
+import "go:net/http/httptest"
+import "go:os"
+import "go:path/filepath"
+import "go:syscall"
+import "go:time"
+
+import "secret"
+import "storage"
+
+#[test]
+fn retry_backoff_and_click_url_behave_deterministically() {
+  assert retry_backoff_ms(1, 2000, 10000) == 2000
+  assert retry_backoff_ms(2, 2000, 10000) == 4000
+  assert retry_backoff_ms(3, 2000, 10000) == 8000
+  assert retry_backoff_ms(4, 2000, 10000) == 10000
+  assert retry_backoff_ms(20, 2000, 10000) == 10000
+
+  assert ntfy_click_url("https://vigilo.example.test", 7) ==
+  Some("https://vigilo.example.test/incidents?incident=7")
+  assert ntfy_click_url("https://vigilo.example.test/", 7) ==
+  Some("https://vigilo.example.test/incidents?incident=7")
+  assert ntfy_click_url("https://vigilo.example.test/sub", 7) ==
+  Some("https://vigilo.example.test/sub?incident=7")
+}
+
+#[test]
+fn request_queries_preserve_repeated_values_and_reject_malformed_input() -> Result<(), error> {
+  let mut secrets = Map.new<string, string>()
+  secrets["token"] = "a+b"
+  secrets["account"] = "ops team"
+  let target = build_target_url("https://example.test/?key=a&key=b", secrets)?
+  assert target ==
+  "https://example.test/?key=a&key=b&account=ops+team&token=a%2Bb"
+  assert build_target_url("https://example.test/?key=%zz", secrets).is_err()
+  Ok(())
+}
+
+#[test]
+fn action_and_automation_builders_and_error_classification_redact_secrets() -> Result<(), error> {
+  let dir = os.MkdirTemp("", "vigilo-actions-unit-")?
+  defer {
+    let _ = os.RemoveAll(dir)
+  }
+  let topic_path = filepath.Join(dir, "topic")
+  let ntfy_token_path = filepath.Join(dir, "ntfy-token")
+  let query_token_path = filepath.Join(dir, "query-token")
+  let header_token_path = filepath.Join(dir, "header-token")
+  let secret_topic = "alerts-topic"
+  let secret_ntfy_tok = "ntfy-tok"
+  let secret_qtok = "query-tok"
+  let secret_htok = "header-tok"
+  os.WriteFile(topic_path, f"{secret_topic}\n".bytes(), 0o600)?
+  os.WriteFile(ntfy_token_path, f"{secret_ntfy_tok}\n".bytes(), 0o600)?
+  os.WriteFile(query_token_path, f"{secret_qtok}\n".bytes(), 0o600)?
+  os.WriteFile(header_token_path, f"{secret_htok}\n".bytes(), 0o600)?
+
+  let mut saw_ntfy_path = ""
+  let mut saw_ntfy_auth = ""
+  let mut saw_ntfy_click = ""
+  let mut saw_ntfy_event = ""
+  let mut saw_automation_query = ""
+  let mut saw_automation_auth = ""
+  let mut receiver = httptest.NewServer(Some(http.HandlerFunc(
+    |w: http.ResponseWriter, r: mut Ref<http.Request>| {
+      if let Some(u) = r.URL {
+        if u.Path.starts_with("/ntfy/") {
+          saw_ntfy_path = u.Path
+          if let Some(h) = r.Header {
+            saw_ntfy_auth = h.Get("Authorization")
+            saw_ntfy_click = h.Get("Click")
+            saw_ntfy_event = h.Get("X-Vigilo-Event-Id")
+          }
+          w.WriteHeader(http.StatusOK)
+          return
+        }
+        if u.Path == "/redirect" {
+          w.Header().Set("Location", "/other")
+          w.WriteHeader(http.StatusFound)
+          return
+        }
+        if u.Path == "/wake" {
+          saw_automation_query = u.Query().Get("token")
+          if let Some(h) = r.Header {
+            saw_automation_auth = h.Get("Authorization")
+          }
+          w.WriteHeader(http.StatusForbidden)
+          return
+        }
+      }
+      w.WriteHeader(http.StatusServiceUnavailable)
+    },
+  )))
+  defer receiver.Close()
+
+  let mut checks = Map.new<string, Check>()
+  checks["api"] = Check {
+    name: "Public API",
+    probe: Probe.Http {
+      url: "https://target.example.test/",
+      expected_status: None,
+      follow_redirects: false,
+    },
+    ..,
+  }
+  let mut notifications = Map.new<string, NotificationConfig>()
+  notifications["alerts"] = NotificationConfig {
+    id: "alerts",
+    target: NotificationTarget.Ntfy {
+      base_url: f"{receiver.URL}/ntfy",
+      topic: secret.Source.File(topic_path),
+      token: Some(secret.Source.File(ntfy_token_path)),
+      priority: 4,
+      click_url: Some("https://vigilo.example.test"),
+    },
+    checks: [],
+    groups: [],
+    events: [storage.EventKind.Open, storage.EventKind.Recover],
+    cooldown: 0,
+    timeout: 2 * time.Second,
+  }
+  let mut hsecrets = Map.new<string, HeaderSecret>()
+  hsecrets["authorization"] = HeaderSecret {
+    source: secret.Source.File(header_token_path),
+    prefix: "Bearer ",
+  }
+  let mut qsecrets = Map.new<string, secret.Source>()
+  qsecrets["token"] = secret.Source.File(query_token_path)
+  let mut automations = Map.new<string, AutomationConfig>()
+  automations["wake"] = AutomationConfig {
+    id: "wake",
+    kind: "http_get",
+    checks: ["api"],
+    url: f"{receiver.URL}/wake",
+    header_secrets: hsecrets,
+    query_secrets: qsecrets,
+    timeout: 2 * time.Second,
+  }
+
+  let settings = Config {
+    auth: AuthConfig.Disabled,
+    actions: default_action_settings(),
+    checks,
+    notifications,
+    automations,
+    ..,
+  }
+  let runtime = load_action_runtime(settings, "")?
+  let timeout = 2 * time.Second
+  let ctx = context.Background()
+
+  let assert Some(ResolvedNotification.Ntfy(ntfy)) = runtime.notifications.get(
+    "alerts",
+  )
+  let notif = storage.NotificationRecord {
+    id: 1,
+    event_id: "incident:3:open:alerts",
+    incident_id: 3,
+    check_name: "api",
+    destination: "alerts",
+    destination_kind: "ntfy",
+    destination_fingerprint: ntfy.fingerprint,
+    event_kind: storage.EventKind.Open,
+    status: storage.NotificationStatus.Pending,
+    max_attempts: 5,
+    created_at_ms: 1000,
+    source: "server",
+    incident_state: "firing",
+    opened_at_ms: 1000,
+    consecutive_failures: 3,
+    reason: Some("unexpected_response"),
+    status_code: Some(503),
+    detail: Some("unexpected HTTP status 503"),
+    ..,
+  }
+  let mut ntfy_req = build_ntfy_request(ctx, ntfy, notif, "Public API")?
+  let ntfy_res = classify_notification_result(send_http_request(
+    timeout,
+    ntfy_req,
+  ))
+  let assert NotificationResult.Sent(200) = ntfy_res
+  assert saw_ntfy_path == f"/ntfy/{secret_topic}"
+  assert saw_ntfy_auth == f"Bearer {secret_ntfy_tok}"
+  assert saw_ntfy_click == "https://vigilo.example.test/incidents?incident=3"
+  assert saw_ntfy_event == "incident:3:open:alerts"
+
+  let hook = ResolvedWebhook {
+    fingerprint: "fp-hook",
+    target: ResolvedHttpTarget {
+      url: f"{receiver.URL}/hook",
+      header_secrets: Map.new(),
+      query_secrets: Map.new(),
+      timeout: 2 * time.Second,
+    },
+    method: "POST",
+    headers: Map.new(),
+  }
+  let hook_req = build_webhook_request(ctx, hook, notif, "Public API")?
+  let Some(hook_body_reader) = hook_req.Body else {
+    return Err(errors.New("missing webhook request body"))
+  }
+  let mut hook_buf = bytes.Buffer { .. }
+  match hook_buf.ReadFrom(hook_body_reader) {
+    Partial.Ok(_) => (),
+    Partial.Err(err) | Partial.Both(_, err) => return Err(err),
+  }
+  let hook_json = hook_buf.String()
+  assert hook_json.contains("\"state\":\"firing\"")
+  assert hook_json.contains("\"consecutive_failures\":3")
+  assert hook_json.contains("\"event_id\":\"incident:3:open:alerts\"")
+
+  let assert Some(automation) = runtime.automations.get("wake")
+  let exec = storage.AutomationRecord {
+    id: 2,
+    event_id: "automation:3:wake",
+    incident_id: 3,
+    check_name: "api",
+    automation_name: "wake",
+    automation_kind: "http_get",
+    status: storage.AutomationStatus.InFlight,
+    created_at_ms: 1000,
+    ..,
+  }
+  let mut act_req = build_automation_request(ctx, automation, exec)?
+  let assert storage.AutomationResult.Failed(storage.RequestFailure.Http(403)) = classify_automation_result(
+    send_http_request(timeout, act_req),
+  )
+  assert saw_automation_query == secret_qtok
+  assert saw_automation_auth == f"Bearer {secret_htok}"
+
+  // redirects are rejected without following them.
+  let mut redir_req = http.NewRequestWithContext(
+    ctx,
+    "GET",
+    f"{receiver.URL}/redirect",
+    None,
+  )?
+  let redir_res = classify_notification_result(send_http_request(
+    timeout,
+    redir_req,
+  ))
+  let assert NotificationResult.Permanent(storage.RequestFailure.Http(302)) = redir_res
+  let assert storage.AutomationResult.Uncertain { code: "timeout", .. } = classify_automation_error(
+    context.DeadlineExceeded,
+  )
+  let assert storage.AutomationResult.Uncertain { code: "error", .. } = classify_automation_error(
+    io.ErrUnexpectedEOF,
+  )
+  let assert storage.AutomationResult.Uncertain { code: "connect", .. } = classify_automation_error(
+    syscall.ECONNRESET,
+  )
+  let assert NotificationResult.Retryable(
+    storage.RequestFailure.Transport {
+      code: "error",
+      detail: "notification request failed",
+    },
+  ) = classify_notification_result(Err(errors.New(f"post {secret_topic} failed")))
+
+  os.WriteFile(header_token_path, "private\x1bvalue".bytes(), 0o600)?
+  let assert Err(header_err) = load_action_runtime(settings, "")
+  assert header_err.Error() ==
+  "automation wake header secret authorization must be a valid HTTP field value"
+  os.WriteFile(header_token_path, f"{secret_htok}\n".bytes(), 0o600)?
+  os.WriteFile(ntfy_token_path, "private\x7fvalue".bytes(), 0o600)?
+  let assert Err(token_err) = load_action_runtime(settings, "")
+  assert token_err.Error() ==
+  "notification alerts token must be a valid HTTP field value"
+  Ok(())
+}
+
+fn opening(
+  check_name: string,
+  checked_at_ms: int64,
+  dispatch: storage.DispatchPlan,
+) -> storage.Observation {
+  storage.Observation {
+    check_name,
+    dispatch,
+    sample: storage.Sample {
+      source: storage.SERVER_SOURCE,
+      checked_at_ms,
+      duration_ms: 5,
+      outcome: "down",
+      reason: Some("connect"),
+      ..,
+    },
+    policy: storage.IncidentPolicy {
+      failure_threshold: 1,
+      recovery_threshold: 1,
+      ..,
+    },
+    ..,
+  }
+}
+
+#[test]
+fn worker_buffers_unsaved_attempts_with_backoff_instead_of_resending() -> Result<(), error> {
+  let dir = os.MkdirTemp("", "vigilo-worker-backoff-")?
+  defer {
+    let _ = os.RemoveAll(dir)
+  }
+  let mut db = storage.open(filepath.Join(dir, "state.db"))?
+  defer db.Close()
+  let ctx = context.Background()
+
+  let mut hits = 0
+  let mut receiver = httptest.NewServer(Some(http.HandlerFunc(
+    |w: http.ResponseWriter, _: mut Ref<http.Request>| {
+      hits += 1
+      w.WriteHeader(http.StatusOK)
+    },
+  )))
+  defer receiver.Close()
+
+  let topic_path = filepath.Join(dir, "topic")
+  os.WriteFile(topic_path, "alerts-topic\n".bytes(), 0o600)?
+  let check = Check {
+    name: "Public API",
+    probe: Probe.Tcp { address: "127.0.0.1:80" },
+    ..,
+  }
+  let mut checks = Map.new<string, Check>()
+  checks["api"] = check
+  let mut notifications = Map.new<string, NotificationConfig>()
+  notifications["alerts"] = NotificationConfig {
+    id: "alerts",
+    target: NotificationTarget.Ntfy {
+      base_url: receiver.URL,
+      topic: secret.Source.File(topic_path),
+      token: None,
+      priority: 3,
+      click_url: None,
+    },
+    checks: ["api"],
+    groups: [],
+    events: [storage.EventKind.Open],
+    cooldown: 0,
+    timeout: 2 * time.Second,
+  }
+  let mut automations = Map.new<string, AutomationConfig>()
+  automations["wake"] = AutomationConfig {
+    id: "wake",
+    kind: "http_get",
+    checks: ["api"],
+    url: receiver.URL,
+    timeout: 2 * time.Second,
+    ..,
+  }
+  let settings = Config {
+    auth: AuthConfig.Disabled,
+    actions: default_action_settings(),
+    checks,
+    notifications,
+    automations,
+    ..,
+  }
+  let runtime = load_action_runtime(settings, "")?
+  let plan = dispatch_plan_for_check(settings, runtime, "api", check)
+  let obs = opening("api", 1000, plan)
+  let recorded = storage.record_observation(db, ctx, obs)?
+  assert recorded.enqueued_work
+
+  let mut fail_writes = true
+  let mut persist_db = db
+  let mut worker = ActionWorker {
+    queue: ActionQueue.Automations,
+    ctx,
+    db,
+    runtime,
+    wake: Channel.buffered<()>(1),
+    persist_attempt: |save_ctx, outcome| {
+      if fail_writes { return Err(errors.New("database is locked")) }
+      persist_action(persist_db, save_ctx, outcome)
+    },
+    unsaved_attempt: None,
+    storage_backoff_ms: 0,
+  }
+
+  // a claim error must reach the retry loop even when no automation has been sent.
+  let _ = db.Exec(
+    "CREATE TEMP TRIGGER fail_claim BEFORE UPDATE ON automation_executions BEGIN SELECT RAISE(ABORT, 'locked'); END",
+  )?
+  assert worker.process_one().is_err()
+  assert hits == 0
+  assert worker.unsaved_attempt.is_none()
+  let _ = db.Exec("DROP TRIGGER fail_claim")?
+  assert worker.process_one().is_err()
+  assert hits == 1
+  assert worker.unsaved_attempt.is_some()
+  worker.bump_storage_backoff()
+  assert worker.storage_backoff_ms == 200
+
+  // while persistence stays broken, worker pauses dispatch before sending again.
+  assert worker.flush_unsaved_attempt().is_err()
+  worker.bump_storage_backoff()
+  assert worker.storage_backoff_ms == 400
+  assert worker.process_one().is_err()
+  assert hits == 1
+
+  fail_writes = false
+  worker.flush_unsaved_attempt()?
+  assert worker.unsaved_attempt.is_none()
+  let automations_page = storage.read_automation_page(
+    db,
+    ctx,
+    storage.AutomationQuery { limit: 1, .. },
+  )?
+  let assert [
+    storage.AutomationRecord { status: storage.AutomationStatus.Succeeded, .. },
+  ] = automations_page.automations
+  worker.queue = ActionQueue.Notifications
+  fail_writes = true
+  assert worker.process_one().is_err()
+  assert worker.process_one().is_err()
+  assert hits == 2
+  fail_writes = false
+  let assert Poll.Processed = worker.process_one()?
+  let assert Poll.Idle = worker.process_one()?
+  let page = storage.read_notification_page(
+    db,
+    ctx,
+    storage.NotificationQuery { limit: 10, .. },
+  )?
+  let assert [
+    storage.NotificationRecord {
+      status: storage.NotificationStatus.Sent,
+      attempt_count: 1,
+      ..,
+    },
+  ] = page.notifications
+  assert hits == 2
+  Ok(())
+}
+
+#[test]
+fn runtime_fingerprints_detect_resolved_secret_rotation_without_leaking() -> Result<(), error> {
+  let dir = os.MkdirTemp("", "vigilo-fp-rotate-")?
+  defer {
+    let _ = os.RemoveAll(dir)
+  }
+  let topic_path = filepath.Join(dir, "topic")
+  let q_path = filepath.Join(dir, "query-token")
+  os.WriteFile(topic_path, "first-topic\n".bytes(), 0o600)?
+  os.WriteFile(q_path, "route-alpha\n".bytes(), 0o600)?
+
+  let mut notifications = Map.new<string, NotificationConfig>()
+  notifications["alerts"] = NotificationConfig {
+    id: "alerts",
+    target: NotificationTarget.Ntfy {
+      base_url: "https://ntfy.example.test",
+      topic: secret.Source.File(topic_path),
+      token: None,
+      priority: 3,
+      click_url: None,
+    },
+    checks: ["api"],
+    groups: [],
+    events: [storage.EventKind.Open],
+    cooldown: 0,
+    timeout: 2 * time.Second,
+  }
+  let mut qsecrets = Map.new<string, secret.Source>()
+  qsecrets["route"] = secret.Source.File(q_path)
+  notifications["hook"] = NotificationConfig {
+    id: "hook",
+    target: NotificationTarget.Webhook {
+      url: "https://hooks.example.test/notify",
+      method: "POST",
+      headers: Map.new(),
+      header_secrets: Map.new(),
+      query_secrets: qsecrets,
+    },
+    checks: ["api"],
+    groups: [],
+    events: [storage.EventKind.Open],
+    cooldown: 0,
+    timeout: 2 * time.Second,
+  }
+  let settings = Config {
+    auth: AuthConfig.Disabled,
+    actions: default_action_settings(),
+    notifications,
+    ..,
+  }
+
+  let fp1 = runtime_fingerprints(load_action_runtime(settings, "")?)
+  os.WriteFile(topic_path, "second-topic\n".bytes(), 0o600)?
+  os.WriteFile(q_path, "route-beta\n".bytes(), 0o600)?
+  let fp2 = runtime_fingerprints(load_action_runtime(settings, "")?)
+
+  let ntfy1 = fp1.get("alerts").unwrap_or("")
+  let ntfy2 = fp2.get("alerts").unwrap_or("")
+  assert !ntfy1.is_empty() && ntfy1 != ntfy2
+  assert !ntfy1.contains("first-topic") && !ntfy2.contains("second-topic")
+
+  let hook1 = fp1.get("hook").unwrap_or("")
+  let hook2 = fp2.get("hook").unwrap_or("")
+  assert !hook1.is_empty() && hook1 != hook2
+  assert !hook1.contains("route-alpha") && !hook2.contains("route-beta")
+  Ok(())
+}
+
+fn wait_signal(ch: Channel<()>, timeout: time.Duration) -> bool {
+  let timer = time.NewTimer(timeout)
+  defer {
+    let _ = timer.Stop()
+  }
+  select {
+    match ch.receive() {
+      Some(_) => true,
+      None => true,
+    },
+    match timer.C.receive() {
+      Some(_) => false,
+      None => false,
+    },
+  }
+}
+
+#[test]
+fn mismatch_persists_and_canceled_action_consumes_one_attempt() -> Result<(), error> {
+  let dir = os.MkdirTemp("", "vigilo-mismatch-cancel-")?
+  defer {
+    let _ = os.RemoveAll(dir)
+  }
+  let mut db = storage.open(filepath.Join(dir, "state.db"))?
+  defer db.Close()
+  let topic_path = filepath.Join(dir, "topic")
+  os.WriteFile(topic_path, "alerts-topic\n".bytes(), 0o600)?
+
+  let (worker_ctx, cancel_worker) = context.WithCancel(context.Background())
+  defer cancel_worker()
+  let in_flight = Channel.buffered<()>(1)
+  let release = Channel.buffered<()>(1)
+  let mut slow_receiver = httptest.NewServer(Some(http.HandlerFunc(
+    |w: http.ResponseWriter, _: mut Ref<http.Request>| {
+      let _ = in_flight.send(())
+      let _ = release.receive()
+      w.WriteHeader(http.StatusOK)
+    },
+  )))
+  defer {
+    let _ = release.send(())
+    slow_receiver.Close()
+  }
+
+  let check = Check {
+    name: "Public API",
+    probe: Probe.Tcp { address: "127.0.0.1:80" },
+    ..,
+  }
+  let mut checks = Map.new<string, Check>()
+  checks["api"] = check
+  checks["web"] = Check { name: "Web", ..check }
+  let mut notifications = Map.new<string, NotificationConfig>()
+  notifications["alerts"] = NotificationConfig {
+    id: "alerts",
+    target: NotificationTarget.Ntfy {
+      base_url: slow_receiver.URL,
+      topic: secret.Source.File(topic_path),
+      token: None,
+      priority: 3,
+      click_url: None,
+    },
+    checks: ["api", "web"],
+    groups: [],
+    events: [storage.EventKind.Open],
+    cooldown: 0,
+    timeout: 5 * time.Second,
+  }
+  let settings = Config {
+    auth: AuthConfig.Disabled,
+    actions: default_action_settings(),
+    checks,
+    notifications,
+    ..,
+  }
+  let runtime = load_action_runtime(settings, "")?
+
+  // a destination mismatch also needs a durable outcome.
+  let plan = dispatch_plan_for_check(settings, runtime, "api", check)
+  let _ = storage.record_observation(
+    db,
+    context.Background(),
+    opening("api", 1000, plan),
+  )?
+  let assert Some(due) = storage.claim_due_notification(
+    db,
+    context.Background(),
+    1000,
+  )?
+  let stale_notif = storage.NotificationRecord {
+    destination_fingerprint: "stale-fingerprint",
+    ..due,
+  }
+  let mut fail_writes = true
+  let mut persist_db = db
+  let mut worker = ActionWorker {
+    queue: ActionQueue.Notifications,
+    ctx: worker_ctx,
+    db,
+    runtime,
+    wake: Channel.buffered<()>(1),
+    persist_attempt: |save_ctx, outcome| {
+      if fail_writes { return Err(errors.New("database is locked")) }
+      persist_action(persist_db, save_ctx, outcome)
+    },
+    unsaved_attempt: None,
+    storage_backoff_ms: 0,
+  }
+  worker.send_notification(stale_notif)
+  assert worker.unsaved_attempt.is_some()
+  assert worker.flush_unsaved_attempt().is_err()
+  fail_writes = false
+  worker.flush_unsaved_attempt()?
+  let assert Some(failed_notif) = storage.notification_by_id(
+    db,
+    context.Background(),
+    due.id,
+  )?
+  assert failed_notif.status == storage.NotificationStatus.Failed
+  assert failed_notif.last_error == Some("destination configuration changed")
+
+  // shutdown leaves the reservation for startup reconciliation.
+  let plan2 = dispatch_plan_for_check(settings, runtime, "web", check)
+  let _ = storage.record_observation(
+    db,
+    context.Background(),
+    opening("web", 2000, plan2),
+  )?
+  let assert Some(due2) = storage.claim_due_notification(
+    db,
+    context.Background(),
+    2000,
+  )?
+  let done = Channel.buffered<()>(1)
+  task {
+    worker.send_notification(due2)
+    let _ = done.send(())
+  }
+  assert wait_signal(in_flight, 2 * time.Second)
+  cancel_worker()
+  assert wait_signal(done, 2 * time.Second)
+  assert worker.unsaved_attempt.is_none()
+  let ctx = context.Background()
+  let assert None = storage.claim_due_notification(db, ctx, 2000)?
+  storage.reconcile_actions_on_startup(
+    db,
+    ctx,
+    2000,
+    false,
+    runtime_fingerprints(runtime),
+  )?
+  let assert Some(reclaimed) = storage.claim_due_notification(db, ctx, 2000)?
+  assert reclaimed.id == due2.id
+  assert reclaimed.attempt_count == 1
+  Ok(())
+}
