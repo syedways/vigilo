@@ -1,7 +1,8 @@
+import "go:bytes"
 import "go:crypto/sha256"
 import "go:encoding/hex"
 import "go:net/http"
-import "go:strings"
+import "go:time"
 import "go:vigilo.local/assets"
 
 struct Asset { body: Slice<byte>, content_type: string, etag: string }
@@ -25,16 +26,6 @@ fn load_assets() -> Result<Assets, error> {
   Ok(Assets { by_path, version: hex.EncodeToString(combined[..6]) })
 }
 
-fn etag_matches(header: string, target: string) -> bool {
-  for candidate in strings.SplitSeq(header, ",") {
-    let trimmed = strings.TrimSpace(candidate)
-    if trimmed == "*" { return true }
-    let normalized = strings.TrimPrefix(trimmed, "W/")
-    if normalized == target { return true }
-  }
-  false
-}
-
 fn serve_asset(
   catalog: Assets,
   response: http.ResponseWriter,
@@ -50,12 +41,11 @@ fn serve_asset(
   response.Header().Set("Cache-Control", "private, no-cache")
   response.Header().Set("ETag", asset.etag)
   response.Header().Set("X-Content-Type-Options", "nosniff")
-  if let Some(headers) = request.Header {
-    let if_none_match = headers.Get("If-None-Match")
-    if if_none_match != "" && etag_matches(if_none_match, asset.etag) {
-      response.WriteHeader(http.StatusNotModified)
-      return
-    }
-  }
-  let _ = response.Write(asset.body)
+  http.ServeContent(
+    response,
+    request,
+    path,
+    time.Time { .. },
+    bytes.NewReader(asset.body),
+  )
 }

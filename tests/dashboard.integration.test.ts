@@ -1077,11 +1077,33 @@ describe("Interactive dashboard", () => {
       const etag = jsRes.headers.get("etag");
       expect(etag).toMatch(/^"sha256-[0-9a-f]{16}"$/);
 
-      const cached = await request(address, "/assets/app.js", {
-        headers: { ...adminHeaders, "if-none-match": etag! },
+      const asset = (headers: Record<string, string>) =>
+        request(address, "/assets/app.js", { headers: { ...adminHeaders, ...headers } });
+      const denied = await request(address, "/assets/app.js", {
+        headers: { ...readerHeaders, "if-none-match": etag!, range: "bytes=2-9" },
       });
-      expect(cached.status).toBe(304);
-      expect(cached.body).toBe("");
+      expect(denied.status).toBe(401);
+      expect(denied.headers.has("etag")).toBe(false);
+      for (const validator of [etag!, `W/${etag}`, "*"]) {
+        const cached = await asset({ "if-none-match": validator });
+        expect(cached.status).toBe(304);
+        expect(cached.headers.get("etag")).toBe(etag);
+        expect(cached.body).toBe("");
+      }
+      expect((await asset({ "if-match": '"stale"' })).status).toBe(412);
+
+      const size = Buffer.byteLength(jsRes.body);
+      const partial = await asset({ range: "bytes=2-9", "if-range": etag! });
+      expect(partial.status).toBe(206);
+      expect(partial.headers.get("content-range")).toBe(`bytes 2-9/${size}`);
+      expect(partial.headers.get("etag")).toBe(etag);
+      expect(Buffer.from(partial.body)).toEqual(Buffer.from(jsRes.body).subarray(2, 10));
+      const unsatisfiable = await asset({ range: `bytes=${size}-` });
+      expect(unsatisfiable.status).toBe(416);
+      expect(unsatisfiable.headers.get("content-range")).toBe(`bytes */${size}`);
+      const stale = await asset({ range: "bytes=2-9", "if-range": '"stale"' });
+      expect(stale.status).toBe(200);
+      expect(stale.body).toBe(jsRes.body);
 
       // API/UI parity against live /api/v1/status, /api/v1/checks/{id}, and /history data.
       const statusApi = JSON.parse((await request(address, "/api/v1/status", { headers: adminHeaders })).body) as StatusSnapshot;
