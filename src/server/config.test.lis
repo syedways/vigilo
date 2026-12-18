@@ -1,5 +1,8 @@
 import "go:time"
 
+import "secret"
+import "storage"
+
 #[test]
 fn validates_listen_without_resolving_hosts() {
   for address in [
@@ -97,8 +100,8 @@ fn incident_policy_dependencies_silences_and_scopes_validate() -> Result<(), err
 
   let default_scopes = parse_read_scopes(None)?
   assert default_scopes.equals([ReadScope.Monitoring])
-  let custom_scopes = parse_read_scopes(Some(["incidents", "deliveries"]))?
-  assert custom_scopes.equals([ReadScope.Incidents, ReadScope.Deliveries])
+  let custom_scopes = parse_read_scopes(Some(["incidents", "actions"]))?
+  assert custom_scopes.equals([ReadScope.Incidents, ReadScope.Actions])
   assert parse_read_scopes(Some([])).is_err()
   assert parse_read_scopes(Some(["monitoring", "monitoring"])).is_err()
   assert parse_read_scopes(Some(["admin"])).is_err()
@@ -125,4 +128,187 @@ fn probe_configuration_reports_the_first_applicable_error() -> Result<(), error>
     assert err.Error() == message
   }
   Ok(())
+}
+
+#[test]
+fn action_settings_notifications_and_automations_validate() -> Result<(), error> {
+  let actions = parse_action_settings(
+    ActionSpec {
+      dry_run: Some(true),
+      max_attempts: Some(3),
+      initial_backoff: Some("500ms"),
+      max_backoff: Some("30s"),
+      timeout: Some("4s"),
+    },
+  )?
+  assert actions.dry_run
+  assert actions.max_attempts == 3
+  assert actions.initial_backoff == 500 * time.Millisecond
+  assert actions.max_backoff == 30 * time.Second
+  assert actions.timeout == 4 * time.Second
+
+  let large_initial = parse_action_settings(
+    ActionSpec { initial_backoff: Some("5m"), .. },
+  )?
+  assert large_initial.max_backoff == 5 * time.Minute
+
+  assert parse_action_settings(ActionSpec { max_attempts: Some(0), .. }).is_err()
+  assert parse_action_settings(ActionSpec { max_attempts: Some(21), .. }).is_err()
+  assert parse_action_settings(ActionSpec { initial_backoff: Some("50ms"), .. }).is_err()
+  assert parse_action_settings(
+    ActionSpec { initial_backoff: Some("10s"), max_backoff: Some("5s"), .. },
+  ).is_err()
+  assert parse_action_settings(ActionSpec { timeout: Some("5m"), .. }).is_err()
+
+  let defaults = parse_incident_defaults(IncidentSpec { .. })?
+  let mut checks = Map.new<string, Check>()
+  checks["api"] = parse_check(
+    "api",
+    CheckSpec { url: Some("https://example.test/"), group: Some("core"), .. },
+    defaults,
+  )?
+
+  let ntfy = parse_notification(
+    "alerts",
+    NotificationSpec {
+      kind: Some("ntfy"),
+      base_url: Some("https://ntfy.example.test"),
+      topic: Some(secret.Source.File("/run/secrets/topic")),
+      priority: Some(4),
+      click_url: Some("https://vigilo.example.test/"),
+      ..,
+    },
+    actions,
+    checks,
+  )?
+  assert ntfy.kind() == "ntfy"
+  assert ntfy.matches("api", Some("core"))
+  let assert [storage.EventKind.Open, storage.EventKind.Recover] = ntfy.events
+
+  let mut hdrs = Map.new<string, string>()
+  hdrs["authorization"] = "literal-secret"
+  assert parse_notification(
+    "bad_auth",
+    NotificationSpec {
+      kind: Some("webhook"),
+      url: Some("https://hook.example.test/notify"),
+      method: Some("POST"),
+      headers: Some(hdrs),
+      ..,
+    },
+    actions,
+    checks,
+  ).is_err()
+
+  let mut hs = Map.new<string, HeaderSecretSpec>()
+  hs["authorization"] = HeaderSecretSpec {
+    source: secret.Source.File("/run/secrets/hook"),
+    prefix: Some("Bearer "),
+  }
+  let mut qs = Map.new<string, secret.Source>()
+  qs["token"] = secret.Source.File("/run/secrets/qtoken")
+  let hook = parse_notification(
+    "hook",
+    NotificationSpec {
+      kind: Some("webhook"),
+      url: Some("https://hook.example.test/notify?env=prod"),
+      method: Some("POST"),
+      header_secrets: Some(hs),
+      query_secrets: Some(qs),
+      checks: Some(["api"]),
+      events: Some(["open", "reminder"]),
+      cooldown: Some("2m"),
+      ..,
+    },
+    actions,
+    checks,
+  )?
+  assert hook.kind() == "webhook"
+  assert hook.matches("api", None)
+  assert !hook.matches("other", None)
+  let assert [storage.EventKind.Open, storage.EventKind.Reminder] = hook.events
+
+  // query_secrets cannot collide with existing query parameters on url.
+  assert parse_notification(
+    "collide",
+    NotificationSpec {
+      kind: Some("webhook"),
+      url: Some("https://hook.example.test/notify?token=x"),
+      method: Some("POST"),
+      query_secrets: Some(qs),
+      ..,
+    },
+    actions,
+    checks,
+  ).is_err()
+
+  // automations require explicit non-empty check list.
+  assert parse_automation(
+    "wake",
+    AutomationSpec {
+      url: Some("http://10.0.0.2/script/webhook"),
+      query_secrets: Some(qs),
+      ..,
+    },
+    actions,
+    checks,
+  ).is_err()
+  let automation = parse_automation(
+    "wake",
+    AutomationSpec {
+      checks: Some(["api"]),
+      url: Some("http://10.0.0.2/script/webhook"),
+      query_secrets: Some(qs),
+      ..,
+    },
+    actions,
+    checks,
+  )?
+  assert automation.matches("api")
+  assert !automation.matches("other")
+  Ok(())
+}
+
+#[test]
+fn rejects_malformed_queries_before_secret_injection() {
+  let mut secrets = Map.new<string, secret.Source>()
+  secrets["token"] = secret.Source.File("/run/token")
+  for query in ["a=%ZZ", "a=one;b=two"] {
+    let spec = NotificationSpec {
+      method: Some("POST"),
+      url: Some(f"https://example.org/?{query}"),
+      query_secrets: Some(secrets),
+      ..,
+    }
+    let assert Err(err) = parse_webhook_target("alerts", spec)
+    assert err.Error() == "notification alerts url contains an invalid query"
+  }
+}
+
+#[test]
+fn http_header_values_allow_tabs_and_reject_other_ascii_controls() {
+  let mut headers = Map.new<string, string>()
+  headers["x-team"] = "café\tteam"
+  assert parse_plain_headers(Some(headers), "notification ops").is_ok()
+  for control in ["\0", "\x08", "\n", "\r", "\x1b", "\x1f", "\x7f"] {
+    headers["x-team"] = f"my{control}team"
+    let assert Err(err) = parse_plain_headers(Some(headers), "notification ops")
+    assert err.Error() ==
+    "notification ops header x-team must be a valid HTTP field value of 1 to 1024 bytes"
+  }
+}
+
+#[test]
+fn rejects_queries_in_ntfy_click_urls() {
+  for suffix in ["?", "?incident=1"] {
+    let spec = NotificationSpec {
+      base_url: Some("https://ntfy.example.test"),
+      topic: Some(secret.Source.File("/run/topic")),
+      click_url: Some(f"https://vigilo.example.test/{suffix}"),
+      ..,
+    }
+    let assert Err(err) = parse_ntfy_target("alerts", spec)
+    assert err.Error() ==
+    "notification alerts click_url must not include a query string"
+  }
 }

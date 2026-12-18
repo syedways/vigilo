@@ -89,9 +89,19 @@ For an example, see [Add your first HTTP check](/docs/introduction/#add-your-fir
 
 Put secret file paths under `services.vigilo` using the module options
 `server.admin.passwordFile`, `server.agents.<name>.tokenFile`,
-`server.readers.<name>.tokenFile`, and `agent.tokenFile`. The module passes
-these secrets through systemd credentials. A matching entry in `settings`
-causes the NixOS build to fail.
+`server.readers.<name>.tokenFile`, `server.notifications.<name>.topicFile` /
+`tokenFile` / `headerSecrets` / `querySecrets`, `server.automations.<name>.headerSecrets` /
+`querySecrets`, and `agent.tokenFile`. The module passes these secrets through
+systemd credentials. A matching entry in `settings` causes the NixOS build to fail.
+
+Use `services.vigilo.server.settings.actions.dry_run = true;` to record
+notifications and automations without sending requests. Configure the
+destinations under `services.vigilo.server.notifications` and
+`services.vigilo.server.automations`.
+
+See [Send ntfy notifications](/guides/ntfy-notifications/) and
+[Pair notifications with an automation](/guides/incident-automations/) for working
+NixOS examples.
 
 ## Rotate secrets
 

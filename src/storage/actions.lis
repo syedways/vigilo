@@ -1,0 +1,1340 @@
+import "go:context"
+import "go:database/sql"
+import "go:errors"
+import "go:strings"
+
+pub enum EventKind {
+  #[default]
+  Open,
+  Recover,
+  Reminder,
+}
+
+impl EventKind {
+  pub fn as_str(self) -> string {
+    match self {
+      EventKind.Open => "open",
+      EventKind.Recover => "recover",
+      EventKind.Reminder => "reminder",
+    }
+  }
+}
+
+pub fn parse_event_kind(raw: string) -> Result<EventKind, error> {
+  match raw {
+    "open" => Ok(EventKind.Open),
+    "recover" => Ok(EventKind.Recover),
+    "reminder" => Ok(EventKind.Reminder),
+    _ => Err(errors.New(f"invalid event kind {raw}")),
+  }
+}
+
+pub enum NotificationStatus {
+  #[default]
+  Pending,
+  Sent,
+  Failed,
+  DryRun,
+  Suppressed,
+}
+
+impl NotificationStatus {
+  pub fn as_str(self) -> string {
+    match self {
+      NotificationStatus.Pending => "pending",
+      NotificationStatus.Sent => "sent",
+      NotificationStatus.Failed => "failed",
+      NotificationStatus.DryRun => "dry_run",
+      NotificationStatus.Suppressed => "suppressed",
+    }
+  }
+}
+
+pub fn parse_notification_status(
+  raw: string,
+) -> Result<NotificationStatus, error> {
+  match raw {
+    "pending" => Ok(NotificationStatus.Pending),
+    "sent" => Ok(NotificationStatus.Sent),
+    "failed" => Ok(NotificationStatus.Failed),
+    "dry_run" => Ok(NotificationStatus.DryRun),
+    "suppressed" => Ok(NotificationStatus.Suppressed),
+    _ => Err(errors.New(f"invalid notification status {raw}")),
+  }
+}
+
+pub enum AttemptResultKind {
+  #[default]
+  Sent,
+  RetryableError,
+  PermanentError,
+  Interrupted,
+}
+
+impl AttemptResultKind {
+  pub fn as_str(self) -> string {
+    match self {
+      AttemptResultKind.Interrupted => "interrupted",
+      AttemptResultKind.Sent => "sent",
+      AttemptResultKind.RetryableError => "retryable_error",
+      AttemptResultKind.PermanentError => "permanent_error",
+    }
+  }
+}
+
+pub fn parse_attempt_outcome(raw: string) -> Result<AttemptResultKind, error> {
+  match raw {
+    "sent" => Ok(AttemptResultKind.Sent),
+    "interrupted" => Ok(AttemptResultKind.Interrupted),
+    "retryable_error" => Ok(AttemptResultKind.RetryableError),
+    "permanent_error" => Ok(AttemptResultKind.PermanentError),
+    _ => Err(errors.New(f"invalid attempt outcome {raw}")),
+  }
+}
+
+pub enum AutomationStatus {
+  #[default]
+  Pending,
+  InFlight,
+  Succeeded,
+  Failed,
+  Uncertain,
+  DryRun,
+  Suppressed,
+  Abandoned,
+}
+
+impl AutomationStatus {
+  pub fn as_str(self) -> string {
+    match self {
+      AutomationStatus.Pending => "pending",
+      AutomationStatus.InFlight => "in_flight",
+      AutomationStatus.Succeeded => "succeeded",
+      AutomationStatus.Failed => "failed",
+      AutomationStatus.Uncertain => "uncertain",
+      AutomationStatus.DryRun => "dry_run",
+      AutomationStatus.Suppressed => "suppressed",
+      AutomationStatus.Abandoned => "abandoned",
+    }
+  }
+}
+
+pub fn parse_automation_status(raw: string) -> Result<AutomationStatus, error> {
+  match raw {
+    "pending" => Ok(AutomationStatus.Pending),
+    "in_flight" => Ok(AutomationStatus.InFlight),
+    "succeeded" => Ok(AutomationStatus.Succeeded),
+    "failed" => Ok(AutomationStatus.Failed),
+    "uncertain" => Ok(AutomationStatus.Uncertain),
+    "dry_run" => Ok(AutomationStatus.DryRun),
+    "suppressed" => Ok(AutomationStatus.Suppressed),
+    "abandoned" => Ok(AutomationStatus.Abandoned),
+    _ => Err(errors.New(f"invalid automation status {raw}")),
+  }
+}
+
+pub struct NotificationRule {
+  pub destination: string,
+  pub destination_kind: string,
+  pub destination_fingerprint: string,
+  pub events: Slice<EventKind>,
+  pub cooldown_ms: int64,
+  pub max_attempts: int,
+}
+
+pub struct AutomationRule {
+  pub automation_name: string,
+  pub automation_kind: string,
+}
+
+pub struct DispatchPlan {
+  pub dry_run: bool,
+  pub notifications: Slice<NotificationRule>,
+  pub automations: Slice<AutomationRule>,
+}
+
+pub struct DispatchEnqueue {
+  pub incident_id: int64,
+  pub transition_id: Option<int64>,
+  pub check_name: string,
+  pub event_kind: EventKind,
+  pub occurred_at_ms: int64,
+  pub source: string,
+  pub incident_state: string,
+  pub opened_at_ms: int64,
+  pub recovered_at_ms: Option<int64>,
+  pub consecutive_failures: int,
+  pub consecutive_successes: int,
+  pub reason: Option<string>,
+  pub status_code: Option<int>,
+  pub detail: Option<string>,
+  pub suppressed_by: Option<string>,
+  pub silenced_by: Option<string>,
+  pub plan: DispatchPlan,
+}
+
+pub struct NotificationRecord {
+  pub id: int64,
+  pub event_id: string,
+  pub incident_id: int64,
+  pub transition_id: Option<int64>,
+  pub check_name: string,
+  pub destination: string,
+  pub destination_kind: string,
+  pub destination_fingerprint: string,
+  pub event_kind: EventKind,
+  pub status: NotificationStatus,
+  pub suppression_reason: Option<string>,
+  pub source: string,
+  pub incident_state: string,
+  pub opened_at_ms: int64,
+  pub recovered_at_ms: Option<int64>,
+  pub consecutive_failures: int,
+  pub consecutive_successes: int,
+  pub reason: Option<string>,
+  pub status_code: Option<int>,
+  pub detail: Option<string>,
+  pub attempt_count: int,
+  pub max_attempts: int,
+  pub created_at_ms: int64,
+  pub next_attempt_at_ms: Option<int64>,
+  pub completed_at_ms: Option<int64>,
+  pub last_status_code: Option<int>,
+  pub last_error: Option<string>,
+}
+
+pub struct NotificationAttemptRecord {
+  pub id: int64,
+  pub notification_id: int64,
+  pub attempt_number: int,
+  pub attempted_at_ms: int64,
+  pub duration_ms: int64,
+  pub outcome: AttemptResultKind,
+  pub status_code: Option<int>,
+  pub error_code: Option<string>,
+  pub detail: Option<string>,
+}
+
+pub struct AutomationRecord {
+  pub id: int64,
+  pub event_id: string,
+  pub incident_id: int64,
+  pub transition_id: Option<int64>,
+  pub check_name: string,
+  pub automation_name: string,
+  pub automation_kind: string,
+  pub status: AutomationStatus,
+  pub suppression_reason: Option<string>,
+  pub created_at_ms: int64,
+  pub attempted_at_ms: Option<int64>,
+  pub completed_at_ms: Option<int64>,
+  pub duration_ms: Option<int64>,
+  pub status_code: Option<int>,
+  pub error_code: Option<string>,
+  pub detail: Option<string>,
+}
+
+pub enum RequestFailure {
+  Http(int),
+  Transport { code: string, detail: string },
+}
+
+struct ResultColumns {
+  status_code: Option<int>,
+  error_code: Option<string>,
+  detail: Option<string>,
+}
+
+impl RequestFailure {
+  fn columns(self) -> ResultColumns {
+    match self {
+      RequestFailure.Http(status) => ResultColumns {
+        status_code: Some(status),
+        error_code: Some("http_status"),
+        detail: Some(f"HTTP {status}"),
+      },
+      RequestFailure.Transport { code, detail } => ResultColumns {
+        error_code: Some(code),
+        detail: Some(detail),
+        ..,
+      },
+    }
+  }
+}
+
+pub enum AttemptDecision {
+  Sent(int),
+  Failed(RequestFailure),
+  Exhausted(RequestFailure),
+  Retry { failure: RequestFailure, at: int64 },
+}
+
+pub struct AttemptOutcome {
+  pub notification_id: int64,
+  pub attempt_number: int,
+  pub attempted_at_ms: int64,
+  pub duration_ms: int64,
+  pub decision: AttemptDecision,
+}
+
+pub enum AutomationResult {
+  Succeeded(int),
+  Failed(RequestFailure),
+  Uncertain { code: string, detail: string },
+}
+
+pub struct AutomationOutcome {
+  pub id: int64,
+  pub result: AutomationResult,
+  pub completed_at_ms: int64,
+  pub duration_ms: int64,
+}
+
+pub struct NotificationQuery {
+  pub incident_id: Option<int64>,
+  pub check_name: Option<string>,
+  pub destination: Option<string>,
+  pub status: Option<NotificationStatus>,
+  pub limit: int,
+  pub before: Option<int64>,
+}
+
+pub struct NotificationPage {
+  pub notifications: Slice<NotificationRecord>,
+  pub next_before: Option<int64>,
+}
+
+pub struct AttemptQuery {
+  pub notification_id: int64,
+  pub limit: int,
+  pub before: Option<int64>,
+}
+
+pub struct AttemptPage {
+  pub attempts: Slice<NotificationAttemptRecord>,
+  pub next_before: Option<int64>,
+}
+
+pub struct AutomationQuery {
+  pub incident_id: Option<int64>,
+  pub check_name: Option<string>,
+  pub automation_name: Option<string>,
+  pub status: Option<AutomationStatus>,
+  pub limit: int,
+  pub before: Option<int64>,
+}
+
+pub struct AutomationPage {
+  pub automations: Slice<AutomationRecord>,
+  pub next_before: Option<int64>,
+}
+
+pub struct IncidentActionSummary {
+  pub sent: int,
+  pub pending: int,
+  pub failed: int,
+  pub dry_run: int,
+  pub suppressed: int,
+  pub automation_succeeded: int,
+  pub automation_pending: int,
+  pub automation_failed: int,
+  pub automation_uncertain: int,
+  pub automation_dry_run: int,
+  pub automation_suppressed: int,
+  pub automation_abandoned: int,
+}
+
+fn notification_identity(
+  tx: mut Ref<sql.Tx>,
+  ctx: context.Context,
+  incident_id: int64,
+  destination: string,
+  kind: EventKind,
+) -> Result<(string, Option<int64>), error> {
+  match kind {
+    EventKind.Open | EventKind.Recover => Ok((
+      f"incident:{incident_id}:{kind.as_str()}:{destination}",
+      None,
+    )),
+    EventKind.Reminder => {
+      let mut next: int64 = 0
+      tx
+        .QueryRowContext(
+          ctx,
+          "SELECT COALESCE(MAX(reminder_number), 0) + 1 FROM notifications
+         WHERE incident_id = ? AND destination = ? AND event_kind = 'reminder'",
+          incident_id,
+          destination,
+        )
+        .Scan(&next)?
+      Ok((f"incident:{incident_id}:reminder:{next}:{destination}", Some(next)))
+    },
+  }
+}
+
+fn opening_status(
+  tx: mut Ref<sql.Tx>,
+  ctx: context.Context,
+  input: DispatchEnqueue,
+  rule: NotificationRule,
+) -> Result<Option<Opening>, error> {
+  match input.event_kind {
+    EventKind.Open => return Ok(None),
+    EventKind.Recover if !rule.events.contains(EventKind.Open) => return Ok(
+      None,
+    ),
+    EventKind.Recover | EventKind.Reminder => (),
+  }
+  let mut status = ""
+  let mut attempted = false
+  match tx
+    .QueryRowContext(
+      ctx,
+      "SELECT status, attempt_count > 0 OR claimed_at_ms IS NOT NULL
+       FROM notifications
+       WHERE incident_id = ? AND destination = ? AND destination_fingerprint = ?
+         AND event_kind = 'open' AND status != 'suppressed'",
+      input.incident_id,
+      rule.destination,
+      rule.destination_fingerprint,
+    )
+    .Scan(&status, &attempted) {
+    Ok(()) => Ok(Some(
+      Opening { status: parse_notification_status(status)?, attempted },
+    )),
+    Err(err) if errors.Is(err, sql.ErrNoRows) => Ok(None),
+    Err(err) => Err(err),
+  }
+}
+
+fn read_cooldown(
+  tx: mut Ref<sql.Tx>,
+  ctx: context.Context,
+  input: DispatchEnqueue,
+  rule: NotificationRule,
+) -> Result<Cooldown, error> {
+  if rule.cooldown_ms > 0 {
+    let mut id: int64 = 0
+    let mut status = ""
+    // a superseded request can still succeed, but confirmed cooldown takes precedence.
+    match tx
+      .QueryRowContext(
+        ctx,
+        "SELECT id, status FROM notifications
+         WHERE destination = ? AND destination_fingerprint = ? AND check_name = ? AND event_kind = ?
+           AND created_at_ms > ? AND (status = 'dry_run') = ?
+           AND cooldown_blocked_by IS NULL
+           AND (status IN ('pending', 'sent', 'dry_run') OR claimed_at_ms IS NOT NULL)
+         ORDER BY status = 'suppressed', id DESC LIMIT 1",
+        rule.destination,
+        rule.destination_fingerprint,
+        input.check_name,
+        input.event_kind.as_str(),
+        input.occurred_at_ms - rule.cooldown_ms,
+        input.plan.dry_run,
+      )
+      .Scan(&id, &status) {
+      Ok(()) if status == "suppressed" => return Ok(Cooldown.Unresolved(id)),
+      Ok(()) => return Ok(Cooldown.Active),
+      Err(err) if errors.Is(err, sql.ErrNoRows) => (),
+      Err(err) => return Err(err),
+    }
+  }
+  Ok(Cooldown.Clear)
+}
+
+struct DispatchColumns {
+  status: NotificationStatus,
+  suppression_reason: Option<string>,
+  cooldown_blocked_by: Option<int64>,
+  next_attempt_at_ms: Option<int64>,
+  completed_at_ms: Option<int64>,
+}
+
+impl NotificationDispatch {
+  fn columns(self, now: int64) -> Option<DispatchColumns> {
+    let row = match self {
+      NotificationDispatch.Skip => return None,
+      NotificationDispatch.Suppressed(reason) => DispatchColumns {
+        status: NotificationStatus.Suppressed,
+        suppression_reason: Some(reason),
+        completed_at_ms: Some(now),
+        ..,
+      },
+      NotificationDispatch.DryRun => DispatchColumns {
+        status: NotificationStatus.DryRun,
+        completed_at_ms: Some(now),
+        ..,
+      },
+      NotificationDispatch.Waiting(id) => DispatchColumns {
+        status: NotificationStatus.Pending,
+        cooldown_blocked_by: Some(id),
+        ..,
+      },
+      NotificationDispatch.Ready => DispatchColumns {
+        status: NotificationStatus.Pending,
+        next_attempt_at_ms: Some(now),
+        ..,
+      },
+    }
+    Some(row)
+  }
+}
+
+const SUPERSEDE = "UPDATE notifications SET status = 'suppressed', suppression_reason = 'superseded',
+                   next_attempt_at_ms = NULL, completed_at_ms = ? WHERE status = 'pending' AND "
+
+pub fn enqueue_dispatch_in_tx(
+  tx: mut Ref<sql.Tx>,
+  ctx: context.Context,
+  input: DispatchEnqueue,
+) -> Result<bool, error> {
+  let mut enqueued_work = false
+  let mut planned = Slice
+    .new<(NotificationRule, NotificationDispatch)>()
+    .reserve(input.plan.notifications.length())
+  for rule in input.plan.notifications {
+    if !rule.events.contains(input.event_kind) { continue }
+    let opening = opening_status(tx, ctx, input, rule)?
+    let dispatch = match blocked_notification(input, rule, opening) {
+      Some(blocked) => blocked,
+      None => read_cooldown(tx, ctx, input, rule)?.dispatch(input.plan.dry_run),
+    }
+    planned = planned.append((rule, dispatch))
+  }
+  let effect = incident_effect(input)
+  match effect {
+    IncidentEffect.CancelRecoveries(_) => {
+      let _ = tx.ExecContext(
+        ctx,
+        f"{SUPERSEDE}check_name = ? AND incident_id != ? AND event_kind = 'recover'",
+        input.occurred_at_ms,
+        input.check_name,
+        input.incident_id,
+      )?
+    },
+    IncidentEffect.CancelFiringActions => {
+      let _ = tx.ExecContext(
+        ctx,
+        "UPDATE automation_executions
+         SET status = 'abandoned', completed_at_ms = ?,
+             detail = 'incident recovered before execution'
+         WHERE incident_id = ? AND status = 'pending'",
+        input.occurred_at_ms,
+        input.incident_id,
+      )?
+      let _ = tx.ExecContext(
+        ctx,
+        f"{SUPERSEDE}incident_id = ? AND event_kind IN ('open', 'reminder')",
+        input.occurred_at_ms,
+        input.incident_id,
+      )?
+    },
+    IncidentEffect.Reminder => (),
+  }
+  for (rule, dispatch) in planned {
+    let Some(row) = dispatch.columns(input.occurred_at_ms) else {
+      continue
+    }
+    if dispatch.replaces_reminder(input.event_kind) {
+      let _ = tx.ExecContext(
+        ctx,
+        f"{SUPERSEDE}incident_id = ? AND destination = ? AND event_kind = 'reminder'",
+        input.occurred_at_ms,
+        input.incident_id,
+        rule.destination,
+      )?
+    }
+    let (event_id, reminder_number) = notification_identity(
+      tx,
+      ctx,
+      input.incident_id,
+      rule.destination,
+      input.event_kind,
+    )?
+    let max_attempts = if rule.max_attempts > 0 { rule.max_attempts } else { 5 }
+    let _ = tx.ExecContext(
+      ctx,
+      "INSERT INTO notifications (
+         event_id, incident_id, transition_id, check_name, destination,
+         destination_kind, destination_fingerprint, event_kind, status,
+         suppression_reason, source, incident_state, opened_at_ms,
+         recovered_at_ms, consecutive_failures, consecutive_successes, reason,
+         status_code, detail, attempt_count, max_attempts, created_at_ms,
+         reminder_number, cooldown_blocked_by, next_attempt_at_ms, completed_at_ms
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?)",
+      event_id,
+      input.incident_id,
+      to_sql_null(input.transition_id),
+      input.check_name,
+      rule.destination,
+      rule.destination_kind,
+      rule.destination_fingerprint,
+      input.event_kind.as_str(),
+      row.status.as_str(),
+      to_sql_null(row.suppression_reason),
+      input.source,
+      input.incident_state,
+      input.opened_at_ms,
+      to_sql_null(input.recovered_at_ms),
+      input.consecutive_failures,
+      input.consecutive_successes,
+      to_sql_null(input.reason),
+      to_sql_null(input.status_code),
+      to_sql_null(input.detail),
+      max_attempts,
+      input.occurred_at_ms,
+      to_sql_null(reminder_number),
+      to_sql_null(row.cooldown_blocked_by),
+      to_sql_null(row.next_attempt_at_ms),
+      to_sql_null(row.completed_at_ms),
+    )?
+    if row.next_attempt_at_ms.is_some() { enqueued_work = true }
+  }
+  if let IncidentEffect.CancelRecoveries(dispatch) = effect {
+    for rule in input.plan.automations {
+      let (status, suppression_reason, completed_at_ms) = match dispatch {
+        AutomationDispatch.Suppressed(reason) => (
+          AutomationStatus.Suppressed,
+          Some(reason),
+          Some(input.occurred_at_ms),
+        ),
+        AutomationDispatch.DryRun => (
+          AutomationStatus.DryRun,
+          None,
+          Some(input.occurred_at_ms),
+        ),
+        AutomationDispatch.Ready => {
+          enqueued_work = true
+          (AutomationStatus.Pending, None, None)
+        },
+      }
+      let event_id = f"automation:{input.incident_id}:{rule.automation_name}"
+      let _ = tx.ExecContext(
+        ctx,
+        "INSERT INTO automation_executions (
+           event_id, incident_id, transition_id, check_name, automation_name,
+           automation_kind, status, suppression_reason, created_at_ms, completed_at_ms
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        event_id,
+        input.incident_id,
+        to_sql_null(input.transition_id),
+        input.check_name,
+        rule.automation_name,
+        rule.automation_kind,
+        status.as_str(),
+        to_sql_null(suppression_reason),
+        input.occurred_at_ms,
+        to_sql_null(completed_at_ms),
+      )?
+    }
+  }
+  Ok(enqueued_work)
+}
+
+fn restart_changes(
+  tx: mut Ref<sql.Tx>,
+  ctx: context.Context,
+  dry_run: bool,
+  fingerprints: Map<string, string>,
+) -> Result<Slice<(int64, RestartDecision)>, error> {
+  let mut rows = tx.QueryContext(
+    ctx,
+    "SELECT id, destination, destination_fingerprint, attempt_count, max_attempts, claimed_at_ms IS NOT NULL, cooldown_blocked_by IS NOT NULL
+    FROM notifications WHERE status = 'pending'",
+  )?
+  defer rows.Close()
+  let mut changes = Slice.new<(int64, RestartDecision)>()
+  while rows.Next() {
+    let mut id: int64 = 0
+    let mut dest = ""
+    let mut pending = PendingNotification { .. }
+    rows.Scan(
+      &id,
+      &dest,
+      &pending.fingerprint,
+      &pending.attempts,
+      &pending.limit,
+      &pending.interrupted,
+      &pending.blocked,
+    )?
+    let change = restart_notification(pending, dry_run, fingerprints.get(dest))
+    if change != RestartDecision.Resume {
+      changes = changes.append((id, change))
+    }
+  }
+  if let Some(err) = rows.Err() { return Err(err) }
+  Ok(changes)
+}
+
+pub fn reconcile_actions_on_startup(
+  db: mut Ref<sql.DB>,
+  ctx: context.Context,
+  now_ms: int64,
+  dry_run: bool,
+  fingerprints: Map<string, string>,
+) -> Result<(), error> {
+  let mut tx = db.BeginTx(ctx, None)?
+  defer tx.Rollback()
+  let changes = restart_changes(tx, ctx, dry_run, fingerprints)?
+  for previous in [AutomationStatus.Pending, AutomationStatus.InFlight] {
+    let Some((status, code, detail)) = restart_automation(previous) else {
+      continue
+    }
+    let _ = tx.ExecContext(
+      ctx,
+      "UPDATE automation_executions
+      SET status = ?, completed_at_ms = ?, error_code = ?, detail = ? WHERE status = ?",
+      status.as_str(),
+      now_ms,
+      to_sql_null(code),
+      detail,
+      previous.as_str(),
+    )?
+  }
+  let _ = tx.ExecContext(
+    ctx,
+    "INSERT INTO notification_attempts (notification_id, attempt_number, attempted_at_ms, duration_ms, outcome, error_code, detail)
+     SELECT id, attempt_count + 1, claimed_at_ms, 0, 'interrupted', 'error', 'notification interrupted; outcome unknown'
+     FROM notifications WHERE claimed_at_ms IS NOT NULL",
+  )?
+  let _ = tx.ExecContext(
+    ctx,
+    "UPDATE notifications SET claimed_at_ms = NULL, attempt_count = attempt_count + 1,
+      last_status_code = NULL, last_error = 'notification interrupted; outcome unknown'
+     WHERE claimed_at_ms IS NOT NULL",
+  )?
+  for (id, change) in changes {
+    match change {
+      RestartDecision.Resume => (),
+      RestartDecision.Release => {
+        let _ = tx.ExecContext(
+          ctx,
+          "UPDATE notifications SET cooldown_blocked_by = NULL,
+          next_attempt_at_ms = created_at_ms WHERE id = ?",
+          id,
+        )?
+      },
+      RestartDecision.DryRun => {
+        let _ = tx.ExecContext(
+          ctx,
+          "UPDATE notifications SET status = 'dry_run', completed_at_ms = ?,
+            cooldown_blocked_by = NULL, next_attempt_at_ms = NULL WHERE id = ?",
+          now_ms,
+          id,
+        )?
+      },
+      RestartDecision.Failed(reason) => {
+        let _ = tx.ExecContext(
+          ctx,
+          "UPDATE notifications SET status = 'failed', completed_at_ms = ?,
+            cooldown_blocked_by = NULL, next_attempt_at_ms = NULL, last_error = COALESCE(?, last_error)
+            WHERE id = ?",
+          now_ms,
+          to_sql_null(reason),
+          id,
+        )?
+      },
+    }
+  }
+  tx.Commit()
+}
+
+const SELECT_NOTIFICATION_FIELDS = "SELECT
+  id, event_id, incident_id, transition_id, check_name, destination,
+  destination_kind, destination_fingerprint, event_kind, status,
+  suppression_reason, source, incident_state, opened_at_ms, recovered_at_ms,
+  consecutive_failures, consecutive_successes, reason, status_code, detail,
+  attempt_count, max_attempts, created_at_ms, next_attempt_at_ms,
+  completed_at_ms, last_status_code, last_error
+  FROM notifications"
+
+fn scan_notification(
+  row: mut RowScanner,
+) -> Result<(int64, NotificationRecord), error> {
+  let mut rec = NotificationRecord { .. }
+  let mut event_kind = ""
+  let mut status = ""
+  let mut transition_id: sql.Null<int64> = sql.Null { .. }
+  let mut suppression_reason: sql.Null<string> = sql.Null { .. }
+  let mut recovered_at_ms: sql.Null<int64> = sql.Null { .. }
+  let mut reason: sql.Null<string> = sql.Null { .. }
+  let mut status_code: sql.Null<int> = sql.Null { .. }
+  let mut detail: sql.Null<string> = sql.Null { .. }
+  let mut next_attempt_at_ms: sql.Null<int64> = sql.Null { .. }
+  let mut completed_at_ms: sql.Null<int64> = sql.Null { .. }
+  let mut last_status_code: sql.Null<int> = sql.Null { .. }
+  let mut last_error: sql.Null<string> = sql.Null { .. }
+  row.Scan(
+    &rec.id,
+    &rec.event_id,
+    &rec.incident_id,
+    &transition_id,
+    &rec.check_name,
+    &rec.destination,
+    &rec.destination_kind,
+    &rec.destination_fingerprint,
+    &event_kind,
+    &status,
+    &suppression_reason,
+    &rec.source,
+    &rec.incident_state,
+    &rec.opened_at_ms,
+    &recovered_at_ms,
+    &rec.consecutive_failures,
+    &rec.consecutive_successes,
+    &reason,
+    &status_code,
+    &detail,
+    &rec.attempt_count,
+    &rec.max_attempts,
+    &rec.created_at_ms,
+    &next_attempt_at_ms,
+    &completed_at_ms,
+    &last_status_code,
+    &last_error,
+  )?
+  rec.event_kind = parse_event_kind(event_kind)?
+  rec.status = parse_notification_status(status)?
+  rec.transition_id = from_sql_null(transition_id)
+  rec.suppression_reason = from_sql_null(suppression_reason)
+  rec.recovered_at_ms = from_sql_null(recovered_at_ms)
+  rec.reason = from_sql_null(reason)
+  rec.status_code = from_sql_null(status_code)
+  rec.detail = from_sql_null(detail)
+  rec.next_attempt_at_ms = from_sql_null(next_attempt_at_ms)
+  rec.completed_at_ms = from_sql_null(completed_at_ms)
+  rec.last_status_code = from_sql_null(last_status_code)
+  rec.last_error = from_sql_null(last_error)
+  Ok((rec.id, rec))
+}
+
+pub fn claim_due_notification(
+  db: mut Ref<sql.DB>,
+  ctx: context.Context,
+  now_ms: int64,
+) -> Result<Option<NotificationRecord>, error> {
+  let mut tx = db.BeginTx(ctx, None)?
+  defer tx.Rollback()
+  let query = f"{SELECT_NOTIFICATION_FIELDS}
+    WHERE status = 'pending' AND claimed_at_ms IS NULL
+      AND next_attempt_at_ms IS NOT NULL AND next_attempt_at_ms <= ?
+    ORDER BY next_attempt_at_ms ASC, id ASC LIMIT 1"
+  let mut row = tx.QueryRowContext(ctx, query, now_ms)
+  let record = match scan_notification(row) {
+    Ok((_, record)) => record,
+    Err(err) if errors.Is(err, sql.ErrNoRows) => return Ok(None),
+    Err(err) => return Err(err),
+  }
+  let _ = tx.ExecContext(
+    ctx,
+    "UPDATE notifications SET claimed_at_ms = ?
+     WHERE id = ? AND status = 'pending' AND claimed_at_ms IS NULL",
+    now_ms,
+    record.id,
+  )?
+  tx.Commit()?
+  Ok(Some(record))
+}
+
+pub fn next_pending_wakeup_ms(
+  db: mut Ref<sql.DB>,
+  ctx: context.Context,
+) -> Result<Option<int64>, error> {
+  let mut next_ms: sql.Null<int64> = sql.Null { .. }
+  db
+    .QueryRowContext(
+      ctx,
+      "SELECT MIN(next_attempt_at_ms) FROM notifications WHERE status = 'pending' AND claimed_at_ms IS NULL",
+    )
+    .Scan(&next_ms)?
+  Ok(from_sql_null(next_ms))
+}
+
+pub fn record_notification_attempt(
+  db: mut Ref<sql.DB>,
+  ctx: context.Context,
+  record: AttemptOutcome,
+) -> Result<(), error> {
+  let mut tx = db.BeginTx(ctx, None)?
+  defer tx.Rollback()
+  let mut raw_status = ""
+  tx
+    .QueryRowContext(
+      ctx,
+      "SELECT status FROM notifications WHERE id = ?",
+      record.notification_id,
+    )
+    .Scan(&raw_status)?
+  let completion = complete_attempt(
+    parse_notification_status(raw_status)?,
+    record.decision,
+  )?
+  let (outcome, fields) = match record.decision {
+    AttemptDecision.Sent(code) => (
+      AttemptResultKind.Sent,
+      ResultColumns { status_code: Some(code), .. },
+    ),
+    AttemptDecision.Failed(failure) => (
+      AttemptResultKind.PermanentError,
+      failure.columns(),
+    ),
+    AttemptDecision.Exhausted(failure) | AttemptDecision.Retry { failure, .. } => (
+      AttemptResultKind.RetryableError,
+      failure.columns(),
+    ),
+  }
+  let ResultColumns { status_code, error_code, detail } = fields
+  let finished = record.attempted_at_ms + record.duration_ms
+  let _ = tx.ExecContext(
+    ctx,
+    "INSERT INTO notification_attempts (
+       notification_id, attempt_number, attempted_at_ms, duration_ms,
+       outcome, status_code, error_code, detail
+     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+    record.notification_id,
+    record.attempt_number,
+    record.attempted_at_ms,
+    record.duration_ms,
+    outcome.as_str(),
+    to_sql_null(status_code),
+    to_sql_null(error_code),
+    to_sql_null(detail),
+  )?
+  let _ = tx.ExecContext(
+    ctx,
+    "UPDATE notifications SET attempt_count = ?, claimed_at_ms = NULL,
+    last_status_code = ?, last_error = ? WHERE id = ?",
+    record.attempt_number,
+    to_sql_null(status_code),
+    to_sql_null(detail),
+    record.notification_id,
+  )?
+  match completion {
+    Completion.KeepSuppressed => (),
+    Completion.Retry(at) => {
+      let _ = tx.ExecContext(
+        ctx,
+        "UPDATE notifications SET next_attempt_at_ms = ? WHERE id = ?",
+        at,
+        record.notification_id,
+      )?
+    },
+    Completion.Sent | Completion.Failed => {
+      let status = if completion == Completion.Sent {
+        NotificationStatus.Sent
+      } else {
+        NotificationStatus.Failed
+      }
+      let _ = tx.ExecContext(
+        ctx,
+        "UPDATE notifications SET status = ?, suppression_reason = NULL,
+        next_attempt_at_ms = NULL, completed_at_ms = ? WHERE id = ?",
+        status.as_str(),
+        finished,
+        record.notification_id,
+      )?
+    },
+  }
+  if completion == Completion.Sent {
+    let _ = tx.ExecContext(
+      ctx,
+      "UPDATE notifications SET cooldown_blocked_by = NULL, status = 'suppressed',
+        suppression_reason = 'cooldown', completed_at_ms = ?, next_attempt_at_ms = NULL
+        WHERE status = 'pending' AND cooldown_blocked_by = ?",
+      finished,
+      record.notification_id,
+    )?
+  } else {
+    let _ = tx.ExecContext(
+      ctx,
+      "UPDATE notifications SET cooldown_blocked_by = NULL,
+        next_attempt_at_ms = created_at_ms WHERE status = 'pending' AND cooldown_blocked_by = ?",
+      record.notification_id,
+    )?
+  }
+  tx.Commit()
+}
+
+const SELECT_AUTOMATION_FIELDS = "SELECT
+  id, event_id, incident_id, transition_id, check_name, automation_name,
+  automation_kind, status, suppression_reason, created_at_ms, attempted_at_ms,
+  completed_at_ms, duration_ms, status_code, error_code, detail
+  FROM automation_executions"
+
+fn scan_automation(
+  row: mut RowScanner,
+) -> Result<(int64, AutomationRecord), error> {
+  let mut rec = AutomationRecord { .. }
+  let mut status = ""
+  let mut transition_id: sql.Null<int64> = sql.Null { .. }
+  let mut suppression_reason: sql.Null<string> = sql.Null { .. }
+  let mut attempted_at_ms: sql.Null<int64> = sql.Null { .. }
+  let mut completed_at_ms: sql.Null<int64> = sql.Null { .. }
+  let mut duration_ms: sql.Null<int64> = sql.Null { .. }
+  let mut status_code: sql.Null<int> = sql.Null { .. }
+  let mut error_code: sql.Null<string> = sql.Null { .. }
+  let mut detail: sql.Null<string> = sql.Null { .. }
+  row.Scan(
+    &rec.id,
+    &rec.event_id,
+    &rec.incident_id,
+    &transition_id,
+    &rec.check_name,
+    &rec.automation_name,
+    &rec.automation_kind,
+    &status,
+    &suppression_reason,
+    &rec.created_at_ms,
+    &attempted_at_ms,
+    &completed_at_ms,
+    &duration_ms,
+    &status_code,
+    &error_code,
+    &detail,
+  )?
+  rec.status = parse_automation_status(status)?
+  rec.transition_id = from_sql_null(transition_id)
+  rec.suppression_reason = from_sql_null(suppression_reason)
+  rec.attempted_at_ms = from_sql_null(attempted_at_ms)
+  rec.completed_at_ms = from_sql_null(completed_at_ms)
+  rec.duration_ms = from_sql_null(duration_ms)
+  rec.status_code = from_sql_null(status_code)
+  rec.error_code = from_sql_null(error_code)
+  rec.detail = from_sql_null(detail)
+  Ok((rec.id, rec))
+}
+
+pub fn claim_pending_automation(
+  db: mut Ref<sql.DB>,
+  ctx: context.Context,
+  now_ms: int64,
+) -> Result<Option<AutomationRecord>, error> {
+  let mut tx = db.BeginTx(ctx, None)?
+  defer tx.Rollback()
+  let query = f"{SELECT_AUTOMATION_FIELDS} WHERE status = 'pending' ORDER BY id ASC LIMIT 1"
+  let mut row = tx.QueryRowContext(ctx, query)
+  let mut rec = match scan_automation(row) {
+    Ok((_, record)) => record,
+    Err(err) if errors.Is(err, sql.ErrNoRows) => return Ok(None),
+    Err(err) => return Err(err),
+  }
+  let _ = tx.ExecContext(
+    ctx,
+    "UPDATE automation_executions SET status = 'in_flight', attempted_at_ms = ?
+     WHERE id = ? AND status = 'pending'",
+    now_ms,
+    rec.id,
+  )?
+  tx.Commit()?
+  rec.status = AutomationStatus.InFlight
+  rec.attempted_at_ms = Some(now_ms)
+  Ok(Some(rec))
+}
+
+pub fn complete_automation_execution(
+  db: mut Ref<sql.DB>,
+  ctx: context.Context,
+  result: AutomationOutcome,
+) -> Result<(), error> {
+  let (status, fields) = match result.result {
+    AutomationResult.Succeeded(code) => (
+      AutomationStatus.Succeeded,
+      ResultColumns { status_code: Some(code), .. },
+    ),
+    AutomationResult.Failed(failure) => (
+      AutomationStatus.Failed,
+      failure.columns(),
+    ),
+    AutomationResult.Uncertain { code, detail } => (
+      AutomationStatus.Uncertain,
+      ResultColumns { error_code: Some(code), detail: Some(detail), .. },
+    ),
+  }
+  let ResultColumns { status_code, error_code, detail } = fields
+  let mut tx = db.BeginTx(ctx, None)?
+  defer tx.Rollback()
+  let _ = tx.ExecContext(
+    ctx,
+    "UPDATE automation_executions SET
+       status = ?,
+       completed_at_ms = ?,
+       duration_ms = ?,
+       status_code = ?,
+       error_code = ?,
+       detail = ?
+     WHERE id = ? AND status = 'in_flight'",
+    status.as_str(),
+    result.completed_at_ms,
+    result.duration_ms,
+    to_sql_null(status_code),
+    to_sql_null(error_code),
+    to_sql_null(detail),
+    result.id,
+  )?
+  tx.Commit()
+}
+
+pub fn notification_by_id(
+  db: mut Ref<sql.DB>,
+  ctx: context.Context,
+  id: int64,
+) -> Result<Option<NotificationRecord>, error> {
+  let query = f"{SELECT_NOTIFICATION_FIELDS} WHERE id = ?"
+  let mut row = db.QueryRowContext(ctx, query, id)
+  match scan_notification(row) {
+    Ok((_, record)) => Ok(Some(record)),
+    Err(err) if errors.Is(err, sql.ErrNoRows) => Ok(None),
+    Err(err) => Err(err),
+  }
+}
+
+fn build_filtered_page_query(
+  base_sql: string,
+  clauses: Slice<string>,
+  args: Slice<Unknown>,
+  limit: int,
+) -> (string, Slice<Unknown>) {
+  let filter = if clauses.is_empty() {
+    ""
+  } else {
+    f" WHERE {strings.Join(clauses, " AND ")}"
+  }
+  let query_args = args.append(limit + 1)
+  (f"{base_sql}{filter} ORDER BY id DESC LIMIT ?", query_args)
+}
+
+fn build_action_page_query(
+  base_sql: string,
+  incident_id: Option<int64>,
+  check_name: Option<string>,
+  target_col: string,
+  target_val: Option<string>,
+  status: Option<string>,
+  before: Option<int64>,
+  limit: int,
+) -> (string, Slice<Unknown>) {
+  let mut clauses: Slice<string> = []
+  let mut args: Slice<Unknown> = []
+  if let Some(id) = incident_id {
+    clauses = clauses.append("incident_id = ?")
+    args = args.append(id)
+  }
+  if let Some(name) = check_name {
+    clauses = clauses.append("check_name = ?")
+    args = args.append(name)
+  }
+  if let Some(val) = target_val {
+    clauses = clauses.append(f"{target_col} = ?")
+    args = args.append(val)
+  }
+  if let Some(st) = status {
+    clauses = clauses.append("status = ?")
+    args = args.append(st)
+  }
+  if let Some(cursor) = before {
+    clauses = clauses.append("id < ?")
+    args = args.append(cursor)
+  }
+  build_filtered_page_query(base_sql, clauses, args, limit)
+}
+
+pub fn read_notification_page(
+  db: mut Ref<sql.DB>,
+  ctx: context.Context,
+  request: NotificationQuery,
+) -> Result<NotificationPage, error> {
+  let (query, query_args) = build_action_page_query(
+    SELECT_NOTIFICATION_FIELDS,
+    request.incident_id,
+    request.check_name,
+    "destination",
+    request.destination,
+    request.status.map(|s| s.as_str()),
+    request.before,
+    request.limit,
+  )
+  let mut rows = db.QueryContext(ctx, query, query_args...)?
+  let (notifications, next_before) = collect_page(
+    rows,
+    request.limit,
+    scan_notification,
+  )?
+  Ok(NotificationPage { notifications, next_before })
+}
+
+fn scan_attempt(
+  row: mut RowScanner,
+) -> Result<(int64, NotificationAttemptRecord), error> {
+  let mut rec = NotificationAttemptRecord { .. }
+  let mut outcome = ""
+  let mut status_code: sql.Null<int> = sql.Null { .. }
+  let mut error_code: sql.Null<string> = sql.Null { .. }
+  let mut detail: sql.Null<string> = sql.Null { .. }
+  row.Scan(
+    &rec.id,
+    &rec.notification_id,
+    &rec.attempt_number,
+    &rec.attempted_at_ms,
+    &rec.duration_ms,
+    &outcome,
+    &status_code,
+    &error_code,
+    &detail,
+  )?
+  rec.outcome = parse_attempt_outcome(outcome)?
+  rec.status_code = from_sql_null(status_code)
+  rec.error_code = from_sql_null(error_code)
+  rec.detail = from_sql_null(detail)
+  Ok((rec.id, rec))
+}
+
+pub fn read_notification_attempts_page(
+  db: mut Ref<sql.DB>,
+  ctx: context.Context,
+  request: AttemptQuery,
+) -> Result<AttemptPage, error> {
+  let id = request.notification_id
+  let limit = request.limit
+  let cap = limit + 1
+  let boundary = request.before.map_or("", |_| " AND id < ?")
+  let base = "SELECT id, notification_id, attempt_number, attempted_at_ms, duration_ms,
+     outcome, status_code, error_code, detail
+     FROM notification_attempts
+     WHERE notification_id = ?"
+  let query = f"{base}{boundary} ORDER BY id DESC LIMIT ?"
+  let mut rows = match request.before {
+    Some(before) => db.QueryContext(ctx, query, id, before, cap)?,
+    None => db.QueryContext(ctx, query, id, cap)?,
+  }
+  let (attempts, next_before) = collect_page(rows, limit, scan_attempt)?
+  Ok(AttemptPage { attempts, next_before })
+}
+
+pub fn attempts_for_notifications(
+  db: mut Ref<sql.DB>,
+  ctx: context.Context,
+  notification_ids: Slice<int64>,
+) -> Result<Map<int64, Slice<NotificationAttemptRecord>>, error> {
+  let mut out = Map.new<int64, Slice<NotificationAttemptRecord>>()
+  if notification_ids.is_empty() { return Ok(out) }
+  let (placeholders, args) = in_clause(notification_ids)
+  let query = f"SELECT id, notification_id, attempt_number, attempted_at_ms, duration_ms,
+       outcome, status_code, error_code, detail
+     FROM notification_attempts
+     WHERE notification_id IN ({placeholders})
+     ORDER BY notification_id ASC, id DESC"
+  let mut rows = db.QueryContext(ctx, query, args...)?
+  defer rows.Close()
+  while rows.Next() {
+    let (_, rec) = scan_attempt(rows)?
+    let mut existing = out.get(rec.notification_id).unwrap_or([])
+    existing = existing.append(rec)
+    out[rec.notification_id] = existing
+  }
+  if let Some(err) = rows.Err() { return Err(err) }
+  Ok(out)
+}
+
+pub fn automation_by_id(
+  db: mut Ref<sql.DB>,
+  ctx: context.Context,
+  id: int64,
+) -> Result<Option<AutomationRecord>, error> {
+  let query = f"{SELECT_AUTOMATION_FIELDS} WHERE id = ?"
+  let mut row = db.QueryRowContext(ctx, query, id)
+  match scan_automation(row) {
+    Ok((_, record)) => Ok(Some(record)),
+    Err(err) if errors.Is(err, sql.ErrNoRows) => Ok(None),
+    Err(err) => Err(err),
+  }
+}
+
+pub fn read_automation_page(
+  db: mut Ref<sql.DB>,
+  ctx: context.Context,
+  request: AutomationQuery,
+) -> Result<AutomationPage, error> {
+  let (query, query_args) = build_action_page_query(
+    SELECT_AUTOMATION_FIELDS,
+    request.incident_id,
+    request.check_name,
+    "automation_name",
+    request.automation_name,
+    request.status.map(|s| s.as_str()),
+    request.before,
+    request.limit,
+  )
+  let mut rows = db.QueryContext(ctx, query, query_args...)?
+  let (automations, next_before) = collect_page(
+    rows,
+    request.limit,
+    scan_automation,
+  )?
+  Ok(AutomationPage { automations, next_before })
+}
+
+fn in_clause(ids: Slice<int64>) -> (string, Slice<Unknown>) {
+  let placeholders = strings.TrimSuffix(strings.Repeat("?,", ids.length()), ",")
+  (placeholders, ids.map(|id| id as Unknown))
+}
+
+pub fn action_summaries_for_incidents(
+  db: mut Ref<sql.DB>,
+  ctx: context.Context,
+  ids: Slice<int64>,
+) -> Result<Map<int64, IncidentActionSummary>, error> {
+  let mut out = Map.new<int64, IncidentActionSummary>()
+  if ids.is_empty() { return Ok(out) }
+  let (placeholders, args) = in_clause(ids)
+
+  let notif_sql = f"SELECT incident_id, status, COUNT(*)
+    FROM notifications
+    WHERE incident_id IN ({placeholders})
+    GROUP BY incident_id, status"
+  let mut notif_rows = db.QueryContext(ctx, notif_sql, args...)?
+  defer notif_rows.Close()
+  while notif_rows.Next() {
+    let mut id: int64 = 0
+    let mut status = ""
+    let mut count = 0
+    notif_rows.Scan(&id, &status, &count)?
+    let mut summary = out.get(id).unwrap_or(IncidentActionSummary { .. })
+    match parse_notification_status(status)? {
+      NotificationStatus.Sent => summary.sent += count,
+      NotificationStatus.Pending => summary.pending += count,
+      NotificationStatus.Failed => summary.failed += count,
+      NotificationStatus.DryRun => summary.dry_run += count,
+      NotificationStatus.Suppressed => summary.suppressed += count,
+    }
+    out[id] = summary
+  }
+  if let Some(err) = notif_rows.Err() { return Err(err) }
+
+  let act_sql = f"SELECT incident_id, status, COUNT(*)
+    FROM automation_executions
+    WHERE incident_id IN ({placeholders})
+    GROUP BY incident_id, status"
+  let mut act_rows = db.QueryContext(ctx, act_sql, args...)?
+  defer act_rows.Close()
+  while act_rows.Next() {
+    let mut id: int64 = 0
+    let mut status = ""
+    let mut count = 0
+    act_rows.Scan(&id, &status, &count)?
+    let mut summary = out.get(id).unwrap_or(IncidentActionSummary { .. })
+    match parse_automation_status(status)? {
+      AutomationStatus.Succeeded => summary.automation_succeeded += count,
+      AutomationStatus.Pending | AutomationStatus.InFlight => summary.automation_pending += count,
+      AutomationStatus.Failed => summary.automation_failed += count,
+      AutomationStatus.Uncertain => summary.automation_uncertain += count,
+      AutomationStatus.DryRun => summary.automation_dry_run += count,
+      AutomationStatus.Suppressed => summary.automation_suppressed += count,
+      AutomationStatus.Abandoned => summary.automation_abandoned += count,
+    }
+    out[id] = summary
+  }
+  if let Some(err) = act_rows.Err() { return Err(err) }
+
+  Ok(out)
+}

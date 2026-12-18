@@ -1,11 +1,15 @@
 import "go:context"
 import "go:net/http"
 import "go:net/url"
+import "go:strconv"
 import "go:strings"
 import "go:time"
 
+import "storage"
+
 const INCIDENTS_CONTENT = "{{define \"content\"}}
 <h1>Incidents</h1>
+{{if .DryRun}}<p><strong>Dry-run mode:</strong> intended notifications and automations are recorded without network sends.</p>{{end}}
 {{if .LatestHref}}<p><a href='{{.LatestHref}}'>Latest incidents</a></p>{{end}}
 {{if .Sections}}
   {{range .Sections}}
@@ -21,6 +25,7 @@ const INCIDENTS_CONTENT = "{{define \"content\"}}
             <th scope='col'>Opened (UTC)</th>
             <th scope='col'>Last success (UTC)</th>
             <th scope='col'>Next reminder (UTC)</th>
+            <th scope='col'>Notifications and automations</th>
             <th scope='col'>Notes</th>
           </tr>
         </thead>
@@ -34,6 +39,7 @@ const INCIDENTS_CONTENT = "{{define \"content\"}}
             <td><time datetime='{{.OpenedAt}}'>{{.OpenedAt}}</time></td>
             <td>{{if .LastSuccessAt}}<time datetime='{{.LastSuccessAt}}'>{{.LastSuccessAt}}</time>{{else}}&mdash;{{end}}</td>
             <td>{{if .NextReminderAt}}<time datetime='{{.NextReminderAt}}'>{{.NextReminderAt}}</time>{{else}}&mdash;{{end}}</td>
+            <td>{{if .ActionSummary}}{{.ActionSummary}}{{else}}&mdash;{{end}}</td>
             <td>{{if .Notes}}{{.Notes}}{{else}}&mdash;{{end}}</td>
           </tr>
           {{end}}
@@ -79,6 +85,104 @@ const INCIDENTS_CONTENT = "{{define \"content\"}}
   {{else}}
     <p>No transitions recorded.</p>
   {{end}}
+  <h2>Notifications for #{{.Selected}}</h2>
+  {{if .Notifications}}
+    {{if .NotifResetHref}}<p><a href='{{.NotifResetHref}}'>Latest notifications</a></p>{{end}}
+    <div class='table-scroll'>
+      <table>
+        <thead>
+          <tr>
+            <th scope='col'>Destination</th>
+            <th scope='col'>Kind</th>
+            <th scope='col'>Event</th>
+            <th scope='col'>Status</th>
+            <th scope='col'>Attempts</th>
+            <th scope='col'>HTTP status</th>
+            <th scope='col'>Detail</th>
+          </tr>
+        </thead>
+        <tbody>
+          {{range .Notifications}}
+          <tr>
+            <th scope='row'>{{.Destination}}</th>
+            <td>{{.Kind}}</td>
+            <td>{{.Event}}</td>
+            <td>{{.Status}}</td>
+            <td>
+              {{if .AttemptRows}}
+                <details>
+                  <summary>{{.Attempts}}</summary>
+                  <table>
+                    <thead>
+                      <tr>
+                        <th scope='col'>Attempt</th>
+                        <th scope='col'>Time (UTC)</th>
+                        <th scope='col'>Duration</th>
+                        <th scope='col'>Outcome</th>
+                        <th scope='col'>HTTP status</th>
+                        <th scope='col'>Detail</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {{range .AttemptRows}}
+                      <tr>
+                        <td>#{{.Number}}</td>
+                        <td><time datetime='{{.AttemptedAt}}'>{{.AttemptedAt}}</time></td>
+                        <td>{{.Duration}}</td>
+                        <td>{{.Outcome}}</td>
+                        <td>{{if .StatusCode}}{{.StatusCode}}{{else}}&mdash;{{end}}</td>
+                        <td>{{if .Detail}}{{.Detail}}{{else}}&mdash;{{end}}</td>
+                      </tr>
+                      {{end}}
+                    </tbody>
+                  </table>
+                </details>
+              {{else}}
+                {{.Attempts}}
+              {{end}}
+            </td>
+            <td>{{if .LastStatus}}{{.LastStatus}}{{else}}&mdash;{{end}}</td>
+            <td>{{if .Detail}}{{.Detail}}{{else}}&mdash;{{end}}</td>
+          </tr>
+          {{end}}
+        </tbody>
+      </table>
+    </div>
+    {{if .NotifNextHref}}<p><a href='{{.NotifNextHref}}'>Older notifications</a></p>{{end}}
+  {{else}}
+    <p>No notifications recorded.</p>
+  {{end}}
+  <h2>Automations for #{{.Selected}}</h2>
+  {{if .AutomationResetHref}}<p><a href='{{.AutomationResetHref}}'>Latest automations</a></p>{{end}}
+  {{if .Automations}}
+    <div class='table-scroll'>
+      <table>
+        <thead>
+          <tr>
+            <th scope='col'>Automation</th>
+            <th scope='col'>Kind</th>
+            <th scope='col'>Status</th>
+            <th scope='col'>HTTP status</th>
+            <th scope='col'>Detail</th>
+          </tr>
+        </thead>
+        <tbody>
+          {{range .Automations}}
+          <tr>
+            <th scope='row'>{{.Automation}}</th>
+            <td>{{.Kind}}</td>
+            <td>{{.Status}}</td>
+            <td>{{if .StatusCode}}{{.StatusCode}}{{else}}&mdash;{{end}}</td>
+            <td>{{if .Detail}}{{.Detail}}{{else}}&mdash;{{end}}</td>
+          </tr>
+          {{end}}
+        </tbody>
+      </table>
+    </div>
+    {{if .AutomationNextHref}}<p><a href='{{.AutomationNextHref}}'>Older automations</a></p>{{end}}
+  {{else}}
+    <p>No automations recorded.</p>
+  {{end}}
 {{end}}
 <h2>Maintenance silences</h2>
 {{if .Silences}}
@@ -113,10 +217,17 @@ const INCIDENTS_CONTENT = "{{define \"content\"}}
 
 pub struct IncidentsPage {
   pub title: string,
+  pub dry_run: bool,
   pub selected: int64,
   pub latest_href: string,
   pub sections: Slice<IncidentSection>,
   pub transitions: Slice<TransitionSummary>,
+  pub notifications: Slice<NotificationSummary>,
+  pub notif_reset_href: string,
+  pub notif_next_href: string,
+  pub automations: Slice<AutomationSummary>,
+  pub automation_reset_href: string,
+  pub automation_next_href: string,
   pub silences: Slice<SilenceSummary>,
 }
 
@@ -136,6 +247,7 @@ pub struct IncidentSummary {
   pub opened_at: string,
   pub last_success_at: string,
   pub next_reminder_at: string,
+  pub action_summary: string,
   pub notes: string,
 }
 
@@ -149,6 +261,34 @@ pub struct TransitionSummary {
   pub notes: string,
 }
 
+pub struct AttemptSummary {
+  pub number: int,
+  pub attempted_at: string,
+  pub duration: string,
+  pub outcome: string,
+  pub status_code: string,
+  pub detail: string,
+}
+
+pub struct NotificationSummary {
+  pub destination: string,
+  pub kind: string,
+  pub event: string,
+  pub status: string,
+  pub attempts: string,
+  pub last_status: string,
+  pub detail: string,
+  pub attempt_rows: Slice<AttemptSummary>,
+}
+
+pub struct AutomationSummary {
+  pub automation: string,
+  pub kind: string,
+  pub status: string,
+  pub status_code: string,
+  pub detail: string,
+}
+
 pub struct SilenceSummary {
   pub id: string,
   pub scope: string,
@@ -158,24 +298,54 @@ pub struct SilenceSummary {
 }
 
 struct IncidentSnapshot {
+  dry_run: bool,
   selected: int64,
   latest_href: string,
   sections: Slice<IncidentSection>,
   transitions: Slice<IncidentTransitionInfo>,
+  notifications: Slice<NotificationInfo>,
+  attempts_by_notif: Map<int64, Slice<NotificationAttemptInfo>>,
+  notif_reset_href: string,
+  notif_next_href: string,
+  automations: Slice<AutomationInfo>,
+  automation_reset_href: string,
+  automation_next_href: string,
   silences: Slice<SilenceInfo>,
 }
 
-fn incidents_query(state: string, cursor: string, incident: int64) -> string {
+struct PageQueryState {
+  state: string,
+  cursor: string,
+  incident: int64,
+  notif_cursor: string,
+  automation_cursor: string,
+}
+
+fn build_page_query(q: PageQueryState) -> string {
   let mut parts: Slice<string> = []
-  if state != "" { parts = parts.append(f"state={url.QueryEscape(state)}") }
-  if cursor != "" { parts = parts.append(f"cursor={url.QueryEscape(cursor)}") }
-  if incident > 0 { parts = parts.append(f"incident={incident}") }
+  if q.state != "" { parts = parts.append(f"state={url.QueryEscape(q.state)}") }
+  if q.cursor != "" {
+    parts = parts.append(f"cursor={url.QueryEscape(q.cursor)}")
+  }
+  if q.incident > 0 { parts = parts.append(f"incident={q.incident}") }
+  if q.notif_cursor != "" {
+    parts = parts.append(f"notif_cursor={url.QueryEscape(q.notif_cursor)}")
+  }
+  if q.automation_cursor != "" {
+    parts = parts.append(
+      f"automation_cursor={url.QueryEscape(q.automation_cursor)}",
+    )
+  }
   strings.Join(parts, "&")
 }
 
-fn incidents_href(state: string, cursor: string, incident: int64) -> string {
-  let query = incidents_query(state, cursor, incident)
+fn build_page_href(q: PageQueryState) -> string {
+  let query = build_page_query(q)
   if query == "" { "/incidents" } else { f"/incidents?{query}" }
+}
+
+fn incidents_href(state: string, cursor: string, incident: int64) -> string {
+  build_page_href(PageQueryState { state, cursor, incident, .. })
 }
 
 fn section_labels(state: string) -> (string, string) {
@@ -186,7 +356,34 @@ fn section_labels(state: string) -> (string, string) {
   }
 }
 
-fn incident_summary(item: IncidentInfo, href: string) -> IncidentSummary {
+fn action_summary_label(summary: storage.IncidentActionSummary) -> string {
+  let entries: Slice<(int, string)> = [
+    (summary.sent, "sent"),
+    (summary.pending, "pending"),
+    (summary.failed, "failed"),
+    (summary.dry_run, "dry run"),
+    (summary.suppressed, "suppressed"),
+    (summary.automation_succeeded, "automation ok"),
+    (summary.automation_pending, "automation pending"),
+    (summary.automation_failed, "automation failed"),
+    (summary.automation_uncertain, "automation uncertain"),
+    (summary.automation_dry_run, "automation dry run"),
+    (summary.automation_suppressed, "automation suppressed"),
+    (summary.automation_abandoned, "automation abandoned"),
+  ]
+  let mut parts: Slice<string> = []
+  for (count, label) in entries {
+    if count > 0 { parts = parts.append(f"{count} {label}") }
+  }
+  strings.Join(parts, ", ")
+}
+
+fn incident_summary(
+  item: IncidentInfo,
+  href: string,
+  summaries: Map<int64, storage.IncidentActionSummary>,
+) -> IncidentSummary {
+  let action_summary = summaries.get(item.id).map_or("", action_summary_label)
   IncidentSummary {
     id: item.id,
     href,
@@ -196,6 +393,7 @@ fn incident_summary(item: IncidentInfo, href: string) -> IncidentSummary {
     opened_at: format_utc_timestamp(item.opened_at_ms),
     last_success_at: item.last_success_at_ms.map_or("", format_utc_timestamp),
     next_reminder_at: item.next_reminder_at_ms.map_or("", format_utc_timestamp),
+    action_summary,
     notes: incident_notes(item.suppressed_by, item.silenced_by),
   }
 }
@@ -205,10 +403,11 @@ fn incident_section(
   link_state: string,
   cursor: string,
   list: IncidentList,
+  summaries: Map<int64, storage.IncidentActionSummary>,
 ) -> IncidentSection {
   let items = list.incidents.map(|item| {
     let href = incidents_href(link_state, cursor, item.id)
-    incident_summary(item, href)
+    incident_summary(item, href, summaries)
   })
   let next_href = list.next_cursor.map_or("", |next| incidents_href(
     section_state,
@@ -219,8 +418,34 @@ fn incident_section(
   IncidentSection { heading, items, next_href, next_label }
 }
 
+fn action_subquery(selected: int64, cursor: string) -> string {
+  if cursor != "" {
+    f"incident={selected}&cursor={url.QueryEscape(cursor)}"
+  } else {
+    f"incident={selected}"
+  }
+}
+
+fn action_nav_links(
+  base: PageQueryState,
+  cursor: string,
+  next_cursor: Option<string>,
+  with_cursor: fn(PageQueryState, string) -> PageQueryState,
+) -> (string, string) {
+  let reset_href = if cursor != "" {
+    build_page_href(with_cursor(base, ""))
+  } else {
+    ""
+  }
+  let next_href = next_cursor.map_or("", |next| build_page_href(with_cursor(
+    base,
+    next,
+  )))
+  (reset_href, next_href)
+}
+
 fn incident_snapshot(
-  incidents_opt: Option<Incidents>,
+  handler: Handler,
   silences: Map<string, Silence>,
   ctx: context.Context,
   raw_query: string,
@@ -229,29 +454,59 @@ fn incident_snapshot(
   let mut selected_param = ""
   let mut state = ""
   let mut cursor = ""
+  let mut notif_cursor = ""
+  let mut automation_cursor = ""
   for (param, value) in parse_params(raw_query)? {
     match param {
       "incident" => selected_param = value,
       "state" => state = value,
       "cursor" => cursor = value,
+      "notif_cursor" => notif_cursor = value,
+      "automation_cursor" => automation_cursor = value,
       _ => return Err(ApiError.Invalid),
     }
   }
+  if !notif_cursor.is_empty() {
+    let _ = parse_cursor("notifications:list", notif_cursor)?
+  }
+  if !automation_cursor.is_empty() {
+    let _ = parse_cursor("automations:list", automation_cursor)?
+  }
+  let incidents_opt = handler.incidents
+  let actions_opt = handler.actions
   let silence_list = list_silences(silences, now_ms).silences
   let latest = state == "" && cursor == ""
   let section_states = if latest { ["firing", "recovered"] } else { [state] }
   let latest_href = if latest { "" } else { "/incidents" }
-  let mut sections: Slice<IncidentSection> = []
-  let mut default_id: int64 = 0
+  let mut pending_lists: Slice<(string, IncidentList)> = []
+  let mut incident_ids: Slice<int64> = []
   for section_state in section_states {
-    let query = incidents_query(section_state, cursor, 0)
+    let query = build_page_query(
+      PageQueryState { state: section_state, cursor, .. },
+    )
     let page = list_incidents(incidents_opt, ctx, query)?
-    let Some(first) = page.incidents.get(0) else {
-      continue
+    if page.incidents.is_empty() { continue }
+    pending_lists = pending_lists.append((section_state, page))
+    for item in page.incidents {
+      incident_ids = incident_ids.append(item.id)
     }
-    let section = incident_section(section_state, state, cursor, page)
-    sections = sections.append(section)
-    if default_id == 0 { default_id = first.id }
+  }
+  let default_id = incident_ids.get(0).unwrap_or(0)
+  let summaries = match actions_opt {
+    Some(actions) if !incident_ids.is_empty() => {
+      (actions.summaries)(ctx, incident_ids).map_err(|_| ApiError.Unavailable)?
+    },
+    _ => Map.new(),
+  }
+  let mut sections: Slice<IncidentSection> = []
+  for (sec_state, list) in pending_lists {
+    sections = sections.append(incident_section(
+      sec_state,
+      state,
+      cursor,
+      list,
+      summaries,
+    ))
   }
   let selected = if selected_param.is_empty() {
     default_id
@@ -263,12 +518,72 @@ fn incident_snapshot(
   } else {
     []
   }
+  let mut notifications: Slice<NotificationInfo> = []
+  let mut attempts_by_notif = Map.new<int64, Slice<NotificationAttemptInfo>>()
+  let mut notif_next_href = ""
+  let mut notif_reset_href = ""
+  let mut automations: Slice<AutomationInfo> = []
+  let mut automation_next_href = ""
+  let mut automation_reset_href = ""
+  if selected > 0 && actions_opt.is_some() {
+    let base_nav = PageQueryState {
+      state,
+      cursor,
+      incident: selected,
+      notif_cursor,
+      automation_cursor,
+    }
+    let n_query = action_subquery(selected, notif_cursor)
+    let n_list = list_notifications(handler, ctx, n_query)?
+    notifications = n_list.notifications
+    let mut attempt_ids: Slice<int64> = []
+    for item in notifications {
+      if item.attempt_count > 0 { attempt_ids = attempt_ids.append(item.id) }
+    }
+    if !attempt_ids.is_empty() {
+      if let Some(actions) = actions_opt {
+        let grouped = (actions.attempts_for_notifications)(ctx, attempt_ids).map_err(
+          |_| ApiError.Unavailable,
+        )?
+        for (notif_id, rows) in grouped {
+          attempts_by_notif[notif_id] = rows.map(attempt_info)
+        }
+      }
+    }
+    let (n_reset, n_next) = action_nav_links(
+      base_nav,
+      notif_cursor,
+      n_list.next_cursor,
+      |q, c| PageQueryState { notif_cursor: c, ..q },
+    )
+    notif_reset_href = n_reset
+    notif_next_href = n_next
+    let a_query = action_subquery(selected, automation_cursor)
+    let a_list = list_automations(actions_opt, ctx, a_query)?
+    automations = a_list.automations
+    let (a_reset, a_next) = action_nav_links(
+      base_nav,
+      automation_cursor,
+      a_list.next_cursor,
+      |q, c| PageQueryState { automation_cursor: c, ..q },
+    )
+    automation_reset_href = a_reset
+    automation_next_href = a_next
+  }
   Ok(
     IncidentSnapshot {
+      dry_run: handler.dry_run,
       selected,
       latest_href,
       sections,
       transitions,
+      notifications,
+      attempts_by_notif,
+      notif_reset_href,
+      notif_next_href,
+      automations,
+      automation_reset_href,
+      automation_next_href,
       silences: silence_list,
     },
   )
@@ -283,7 +598,7 @@ fn serve_incidents(
 ) {
   let ctx = request.Context()
   let now = time.Now().UnixMilli()
-  match incident_snapshot(handler.incidents, silences, ctx, raw_query, now) {
+  match incident_snapshot(handler, silences, ctx, raw_query, now) {
     Ok(snapshot) => {
       render_page(handler.incidents_page, response, incidents_page(snapshot))
     },
@@ -301,6 +616,10 @@ fn serve_incidents(
   }
 }
 
+fn action_detail_label(reason: Option<string>, detail: Option<string>) -> string {
+  detail.unwrap_or_else(|| reason.unwrap_or(""))
+}
+
 fn incidents_page(snapshot: IncidentSnapshot) -> IncidentsPage {
   let transitions = snapshot.transitions.map(|item| TransitionSummary {
     occurred_at: format_utc_timestamp(item.occurred_at_ms),
@@ -311,6 +630,40 @@ fn incidents_page(snapshot: IncidentSnapshot) -> IncidentsPage {
     detail: item.detail.unwrap_or(""),
     notes: incident_notes(item.suppressed_by, item.silenced_by),
   })
+  let notifications = snapshot.notifications.map(|item| {
+    let raw_attempts = snapshot.attempts_by_notif.get(item.id).unwrap_or([])
+    let attempt_rows = raw_attempts.map(|att| AttemptSummary {
+      number: att.attempt_number,
+      attempted_at: format_utc_timestamp(att.attempted_at_ms),
+      duration: f"{att.duration_ms}ms",
+      outcome: att.outcome,
+      status_code: att.status_code.map_or("", strconv.Itoa),
+      detail: action_detail_label(att.error_code, att.detail),
+    })
+    NotificationSummary {
+      destination: item.destination,
+      kind: item.destination_kind,
+      event: item.event_kind,
+      status: item.suppression_reason.map_or(
+        item.status,
+        |reason| f"{item.status} ({reason})",
+      ),
+      attempts: f"{item.attempt_count}/{item.max_attempts}",
+      last_status: item.last_status_code.map_or("", strconv.Itoa),
+      detail: item.last_error.unwrap_or(""),
+      attempt_rows,
+    }
+  })
+  let automations = snapshot.automations.map(|item| AutomationSummary {
+    automation: item.automation,
+    kind: item.kind,
+    status: item.suppression_reason.map_or(
+      item.status,
+      |reason| f"{item.status} ({reason})",
+    ),
+    status_code: item.status_code.map_or("", strconv.Itoa),
+    detail: action_detail_label(item.error_code, item.detail),
+  })
   let silences = snapshot.silences.map(|item| SilenceSummary {
     id: item.id,
     scope: silence_scope_label(item),
@@ -320,10 +673,17 @@ fn incidents_page(snapshot: IncidentSnapshot) -> IncidentsPage {
   })
   IncidentsPage {
     title: "Incidents",
+    dry_run: snapshot.dry_run,
     selected: snapshot.selected,
     latest_href: snapshot.latest_href,
     sections: snapshot.sections,
     transitions,
+    notifications,
+    notif_reset_href: snapshot.notif_reset_href,
+    notif_next_href: snapshot.notif_next_href,
+    automations,
+    automation_reset_href: snapshot.automation_reset_href,
+    automation_next_href: snapshot.automation_next_href,
     silences,
   }
 }

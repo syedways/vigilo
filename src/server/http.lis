@@ -33,6 +33,7 @@ pub fn run_with_reload(
 ) -> Result<(), error> {
   validate_endpoint(settings)?
   let (names, initial_access) = load_access(settings, credentials_dir)?
+  let action_runtime = load_action_runtime(settings, credentials_dir)?
   let (get_access, set_access) = new_access_store(initial_access)
   let tls_settings = match settings.tls {
     Some(files) => {
@@ -71,7 +72,8 @@ pub fn run_with_reload(
   let grace = settings.startup_grace
   let mut handler = new_handler_with_access(get_access, started_at, grace)?
   let checks = settings.checks
-  if checks.is_empty() && names.is_empty() {
+  handler.dry_run = action_runtime.settings.dry_run
+  if checks.is_empty() && names.is_empty() && settings.notifications.is_empty() && settings.automations.is_empty() {
     match os.Lstat(settings.storage_path) {
       Ok(_) => (),
       Err(err) if errors.Is(err, fs.ErrNotExist) => {
@@ -86,6 +88,49 @@ pub fn run_with_reload(
     .wrap_err("open server database")?
   defer db.Close()
   storage.prune_contacts(db, ctx, names).wrap_err("prune agent contacts")?
+  let dry_run = handler.dry_run
+  let fingerprints = runtime_fingerprints(action_runtime)
+  storage
+    .reconcile_actions_on_startup(
+      db,
+      ctx,
+      time.Now().UnixMilli(),
+      dry_run,
+      fingerprints,
+    )
+    .wrap_err("reconcile pending actions")?
+  let queues: Slice<(ActionQueue, Channel<()>)> = if dry_run {
+    []
+  } else {
+    [
+      (ActionQueue.Notifications, Channel.buffered<()>(1)),
+      (ActionQueue.Automations, Channel.buffered<()>(1)),
+    ]
+  }
+  let (action_ctx, stop_action) = context.WithCancel(ctx)
+  let action_finished = Channel.buffered<()>(queues.length())
+  defer {
+    stop_action()
+    for _ in queues {
+      let _ = action_finished.receive()
+    }
+  }
+  for (queue, wake) in queues {
+    let mut action_worker = ActionWorker {
+      queue,
+      ctx: action_ctx,
+      db,
+      runtime: action_runtime,
+      wake,
+      persist_attempt: |c, rec| persist_action(db, c, rec),
+      unsaved_attempt: None,
+      storage_backoff_ms: 0,
+    }
+    task {
+      action_worker.run()
+      let _ = action_finished.send(())
+    }
+  }
   let (checks_ctx, stop_checks) = context.WithCancel(ctx)
   let finished = Channel.buffered<()>(checks.length())
   defer {
@@ -103,12 +148,26 @@ pub fn run_with_reload(
   let runner = CheckRunner {
     ctx: checks_ctx,
     slots: Channel.buffered<()>(max_concurrent),
-    record: |c, obs| storage.record_observation(db, c, obs),
+    record: |c, obs| {
+      let outcome = storage.record_observation(db, c, obs)?
+      if outcome.enqueued_work {
+        for (_, wake) in queues {
+          signal_wake(wake)
+        }
+      }
+      Ok(outcome)
+    },
     silence: |id, group, now| matching_silence(
       get_access().silences,
       id,
       group,
       now,
+    ),
+    dispatch: |id, check| dispatch_plan_for_check(
+      settings,
+      action_runtime,
+      id,
+      check,
     ),
   }
   let staggers = check_stagger_delays(checks)
@@ -136,6 +195,22 @@ pub fn run_with_reload(
       check_state: |c, check_id| {
         storage.read_check_incident_state(db, c, check_id)
       },
+      checks,
+    },
+  )
+  handler.actions = Some(
+    Actions {
+      notifications: |c, query| storage.read_notification_page(db, c, query),
+      notification_by_id: |c, id| storage.notification_by_id(db, c, id),
+      attempts: |c, query| storage.read_notification_attempts_page(db, c, query),
+      attempts_for_notifications: |c, ids| storage.attempts_for_notifications(
+        db,
+        c,
+        ids,
+      ),
+      automations: |c, query| storage.read_automation_page(db, c, query),
+      automation_by_id: |c, id| storage.automation_by_id(db, c, id),
+      summaries: |c, ids| storage.action_summaries_for_incidents(db, c, ids),
       checks,
     },
   )
@@ -184,6 +259,11 @@ fn validate_reload(initial: Config, next: Config) -> Result<(), error> {
   let next_agents = slices.Sorted(maps.Keys(next.agents))
   if !slices.Equal(initial_agents, next_agents) {
     return Err(errors.New("agent membership changes require a restart"))
+  }
+  if !equal_action_config(initial, next) {
+    return Err(errors.New(
+      "action settings, notification or automation changes require a restart",
+    ))
   }
   Ok(())
 }
@@ -260,6 +340,8 @@ struct Handler {
   history: Option<History>,
   incidents_page: Ref<template.Template>,
   incidents: Option<Incidents>,
+  actions: Option<Actions>,
+  dry_run: bool,
   agents_page: Ref<template.Template>,
   agents: Option<Agents>,
 }

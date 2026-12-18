@@ -31,10 +31,12 @@ fn empty_incidents() -> Incidents {
 fn reader_scopes_enforce_403_and_allow_matching_scopes() -> Result<(), error> {
   let monitor_token = strings.Repeat("a", 64)
   let incident_token = strings.Repeat("b", 64)
+  let action_token = strings.Repeat("c", 64)
   let monitor_digest = secret.digest_token(secret.decode_token(monitor_token)?)
   let incident_digest = secret.digest_token(
     secret.decode_token(incident_token)?,
   )
+  let action_digest = secret.digest_token(secret.decode_token(action_token)?)
 
   let mut readers = Map.new<Array<byte, 32>, ReaderGrant>()
   readers[monitor_digest] = ReaderGrant {
@@ -44,6 +46,10 @@ fn reader_scopes_enforce_403_and_allow_matching_scopes() -> Result<(), error> {
   readers[incident_digest] = ReaderGrant {
     name: "inc",
     scopes: [ReadScope.Incidents],
+  }
+  readers[action_digest] = ReaderGrant {
+    name: "del",
+    scopes: [ReadScope.Actions],
   }
   let mut silences = Map.new<string, Silence>()
   silences["maint"] = Silence {
@@ -61,18 +67,67 @@ fn reader_scopes_enforce_403_and_allow_matching_scopes() -> Result<(), error> {
     silences,
   }
   let mut handler = new_handler_with_access(|| snapshot, time.Now(), 0)?
-  handler.incidents = Some(empty_incidents())
+  let incidents = empty_incidents()
+  handler.incidents = Some(incidents)
+  handler.actions = Some(
+    Actions {
+      notifications: |_, _| Ok(
+        storage.NotificationPage { notifications: [], next_before: None },
+      ),
+      notification_by_id: |_, id| if id == 1 || id == 2 {
+        Ok(Some(
+          storage.NotificationRecord {
+            id,
+            event_id: "incident:4:open:ntfy_alerts",
+            incident_id: 4,
+            check_name: "api",
+            destination: "ntfy_alerts",
+            destination_kind: "ntfy",
+            event_kind: storage.EventKind.Open,
+            status: storage.NotificationStatus.DryRun,
+            attempt_count: 1,
+            max_attempts: 5,
+            created_at_ms: 1700000060000,
+            source: "server",
+            incident_state: "firing",
+            opened_at_ms: 1700000060000,
+            ..,
+          },
+        ))
+      } else {
+        Ok(None)
+      },
+      attempts: |_, _| Ok(
+        storage.AttemptPage { attempts: [], next_before: None },
+      ),
+      attempts_for_notifications: |_, _| Ok(Map.new()),
+      automations: |_, _| Ok(
+        storage.AutomationPage { automations: [], next_before: None },
+      ),
+      automation_by_id: |_, _| Ok(None),
+      summaries: |_, _| Ok(Map.new()),
+      checks: incidents.checks,
+    },
+  )
 
   for (token, path, expected) in [
     (monitor_token, "/api/v1/server", http.StatusOK),
     (monitor_token, "/api/v1/incidents", http.StatusForbidden),
     (monitor_token, "/api/v1/silences", http.StatusForbidden),
     (monitor_token, "/api/v1/checks/api/incident", http.StatusForbidden),
+    (monitor_token, "/api/v1/notifications", http.StatusForbidden),
+    (monitor_token, "/api/v1/automations", http.StatusForbidden),
     (incident_token, "/api/v1/incidents", http.StatusOK),
     (incident_token, "/api/v1/silences", http.StatusOK),
     (incident_token, "/api/v1/checks/api/incident", http.StatusOK),
     (incident_token, "/api/v1/server", http.StatusForbidden),
     (incident_token, "/api/v1/checks", http.StatusForbidden),
+    (incident_token, "/api/v1/notifications", http.StatusForbidden),
+    (incident_token, "/api/v1/automations", http.StatusForbidden),
+    (action_token, "/api/v1/notifications", http.StatusOK),
+    (action_token, "/api/v1/automations", http.StatusOK),
+    (action_token, "/api/v1/incidents", http.StatusForbidden),
+    (action_token, "/api/v1/server", http.StatusForbidden),
   ] {
     let mut req = httptest.NewRequest("GET", path, None)
     if let Some(headers) = req.Header {
@@ -153,6 +208,133 @@ fn incidents_page_renders_incidents_transitions_silences_and_404() -> Result<(),
   }
   let mut handler = new_handler_with_access(|| snapshot, time.Now(), 0)?
   handler.incidents = Some(incidents)
+  handler.dry_run = true
+  let mut summaries = Map.new<int64, storage.IncidentActionSummary>()
+  summaries[4] = storage.IncidentActionSummary {
+    dry_run: 1,
+    automation_dry_run: 1,
+    ..,
+  }
+  handler.actions = Some(
+    Actions {
+      notifications: |_, q| {
+        if q.before.is_some() {
+          return Ok(
+            storage.NotificationPage {
+              notifications: [
+                storage.NotificationRecord {
+                  id: 1,
+                  event_id: "incident:4:open:older",
+                  incident_id: 4,
+                  check_name: "api",
+                  destination: "older_dest",
+                  destination_kind: "webhook",
+                  event_kind: storage.EventKind.Open,
+                  status: storage.NotificationStatus.Failed,
+                  attempt_count: 1,
+                  max_attempts: 1,
+                  created_at_ms: 1700000050000,
+                  source: "server",
+                  incident_state: "firing",
+                  opened_at_ms: 1700000060000,
+                  ..,
+                },
+              ],
+              next_before: None,
+            },
+          )
+        }
+        Ok(
+          storage.NotificationPage {
+            notifications: [
+              storage.NotificationRecord {
+                id: 2,
+                event_id: "incident:4:open:ntfy_alerts",
+                incident_id: 4,
+                check_name: "api",
+                destination: "ntfy_alerts",
+                destination_kind: "ntfy",
+                event_kind: storage.EventKind.Open,
+                status: storage.NotificationStatus.DryRun,
+                attempt_count: 1,
+                max_attempts: 5,
+                created_at_ms: 1700000060000,
+                source: "server",
+                incident_state: "firing",
+                opened_at_ms: 1700000060000,
+                ..,
+              },
+            ],
+            next_before: Some(2),
+          },
+        )
+      },
+      notification_by_id: |_, _| Ok(None),
+      attempts: |_, _| Ok(
+        storage.AttemptPage { attempts: [], next_before: None },
+      ),
+      attempts_for_notifications: |_, _| {
+        let mut out = Map.new<int64, Slice<storage.NotificationAttemptRecord>>()
+        out[2] = [
+          storage.NotificationAttemptRecord {
+            id: 11,
+            notification_id: 2,
+            attempt_number: 1,
+            attempted_at_ms: 1700000061000,
+            duration_ms: 25,
+            outcome: storage.AttemptResultKind.RetryableError,
+            status_code: Some(503),
+            error_code: Some("http_status"),
+            detail: Some("HTTP 503"),
+          },
+        ]
+        Ok(out)
+      },
+      automations: |_, q| {
+        if q.before.is_some() {
+          return Ok(
+            storage.AutomationPage {
+              automations: [
+                storage.AutomationRecord {
+                  id: 1,
+                  event_id: "automation:4:older",
+                  incident_id: 4,
+                  check_name: "api",
+                  automation_name: "older_wake",
+                  automation_kind: "http_get",
+                  status: storage.AutomationStatus.Succeeded,
+                  created_at_ms: 1700000050000,
+                  ..,
+                },
+              ],
+              next_before: None,
+            },
+          )
+        }
+        Ok(
+          storage.AutomationPage {
+            automations: [
+              storage.AutomationRecord {
+                id: 3,
+                event_id: "automation:4:wake",
+                incident_id: 4,
+                check_name: "api",
+                automation_name: "wake",
+                automation_kind: "http_get",
+                status: storage.AutomationStatus.DryRun,
+                created_at_ms: 1700000060000,
+                ..,
+              },
+            ],
+            next_before: Some(3),
+          },
+        )
+      },
+      automation_by_id: |_, _| Ok(None),
+      summaries: |_, _| Ok(summaries),
+      checks: incidents.checks,
+    },
+  )
 
   let mut req = httptest.NewRequest("GET", "/incidents", None)
   req.Host = "127.0.0.1:8080"
@@ -161,11 +343,40 @@ fn incidents_page_renders_incidents_transitions_silences_and_404() -> Result<(),
   assert res.Code == http.StatusOK
   let body = res.Body.map_or("", |b| b.String())
   assert body.contains("Public API")
+  assert body.contains("Dry-run mode:")
+  assert body.contains("1 dry run, 1 automation dry run")
+  assert body.contains("Notifications for #4")
+  assert body.contains("ntfy_alerts")
+  assert body.contains("<details>")
+  assert body.contains("#1")
+  assert body.contains("503")
+  assert body.contains("HTTP 503")
+  assert body.contains("Older notifications")
+  assert body.contains("Automations for #4")
+  assert body.contains("wake")
+  assert body.contains("Older automations")
   assert body.contains("Firing")
   assert body.contains("Suppressed by gw; Silenced by maint")
   assert body.contains("Pending -&gt; Firing")
   assert body.contains("Maintenance window")
   assert body.contains("Expired")
+
+  let n_cur = cursor_for("notifications:list", 2)
+  let a_cur = cursor_for("automations:list", 3)
+  let mut page_req = httptest.NewRequest(
+    "GET",
+    f"/incidents?incident=4&notif_cursor={n_cur}&automation_cursor={a_cur}",
+    None,
+  )
+  page_req.Host = "127.0.0.1:8080"
+  let mut page_res = httptest.NewRecorder()
+  handler.ServeHTTP(page_res, page_req)
+  assert page_res.Code == http.StatusOK
+  let page_body = page_res.Body.map_or("", |b| b.String())
+  assert page_body.contains("older_dest")
+  assert page_body.contains("Latest notifications")
+  assert page_body.contains("older_wake")
+  assert page_body.contains("Latest automations")
 
   for bad in [
     "/incidents?incident=99",
@@ -271,6 +482,8 @@ fn incidents_page_prioritizes_firing_and_paginates_older_incidents() -> Result<(
   for bad in [
     "/incidents?state=bogus",
     "/incidents?cursor=zz",
+    "/incidents?notif_cursor=zz",
+    "/incidents?automation_cursor=zz",
     "/incidents?extra=1",
   ] {
     let mut bad_req = httptest.NewRequest("GET", bad, None)

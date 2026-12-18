@@ -37,6 +37,17 @@ struct Incidents {
   checks: Map<string, Check>,
 }
 
+struct Actions {
+  notifications: fn(context.Context, storage.NotificationQuery) -> Result<storage.NotificationPage, error>,
+  notification_by_id: fn(context.Context, int64) -> Result<Option<storage.NotificationRecord>, error>,
+  attempts: fn(context.Context, storage.AttemptQuery) -> Result<storage.AttemptPage, error>,
+  attempts_for_notifications: fn(context.Context, Slice<int64>) -> Result<Map<int64, Slice<storage.NotificationAttemptRecord>>, error>,
+  automations: fn(context.Context, storage.AutomationQuery) -> Result<storage.AutomationPage, error>,
+  automation_by_id: fn(context.Context, int64) -> Result<Option<storage.AutomationRecord>, error>,
+  summaries: fn(context.Context, Slice<int64>) -> Result<Map<int64, storage.IncidentActionSummary>, error>,
+  checks: Map<string, Check>,
+}
+
 struct History {
   page: fn(context.Context, storage.HistoryQuery) -> Result<storage.Page, error>,
   checks: Map<string, Check>,

@@ -11,11 +11,35 @@ it("checks monitoring reads against OpenAPI with Schemathesis", async () => {
   await Bun.write(join(dir, "reader"), token);
   await Bun.write(join(dir, "agent"), randomBytes(32).toString("hex"));
   await Bun.write(join(dir, "admin"), randomBytes(24).toString("hex"));
+  await Bun.write(join(dir, "ntfy-topic"), "schemathesis-alerts");
+  await Bun.write(join(dir, "wake-token"), "schemathesis-automation-secret");
+  using receiver = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch() {
+      return new Response("ok", { status: 200 });
+    },
+  });
+  const receiverUrl = `http://127.0.0.1:${receiver.port}`;
   const config = await writeConfig(dir, {
     storage: { path: join(dir, "state.db") },
     admin: { username: "admin", password_file: join(dir, "admin") },
-    readers: { client: { token_file: join(dir, "reader"), scopes: ["monitoring", "incidents", "deliveries"] } },
+    readers: { client: { token_file: join(dir, "reader"), scopes: ["monitoring", "incidents", "actions"] } },
     agents: { web: { token_file: join(dir, "agent") } },
+    notifications: {
+      alerts: {
+        kind: "ntfy",
+        base_url: receiverUrl,
+        topic_file: join(dir, "ntfy-topic"),
+      },
+    },
+    automations: {
+      wake: {
+        checks: ["api"],
+        url: `${receiverUrl}/wake`,
+        query_secrets: { token: { value_file: join(dir, "wake-token") } },
+      },
+    },
     checks: {
       api: {
         url: "http://127.0.0.1:0/",
@@ -37,10 +61,16 @@ it("checks monitoring reads against OpenAPI with Schemathesis", async () => {
   });
   await checkServer(config, "SIGTERM", async (address) => {
     const headers = { authorization: "Bearer " + token };
-    for (let i = 0; i < 100; i++) {
-      const incident = await request(address, "/api/v1/incidents/1", { headers });
-      if (incident.status === 200) break;
-      await Bun.sleep(20);
+    for (let i = 0; i < 150; i++) {
+      const [incident, notif, automation] = await Promise.all([
+        request(address, "/api/v1/incidents/1", { headers }),
+        request(address, "/api/v1/notifications/1", { headers }),
+        request(address, "/api/v1/automations/1", { headers }),
+      ]);
+      const notifReady = notif.status === 200 && JSON.parse(notif.body).status === "sent";
+      const actReady = automation.status === 200 && JSON.parse(automation.body).status === "succeeded";
+      if (incident.status === 200 && notifReady && actReady) break;
+      await Bun.sleep(25);
     }
     const spec = join(import.meta.dir, "../site/public/openapi.json");
     const child = Bun.spawn([

@@ -134,7 +134,7 @@ fn reader_loading_supports_rotation_revocation_and_collision_rejection() -> Resu
     let assert Some(grant) = bearer_reader(loaded, req)
     assert grant.name == "ops"
     assert grant.has_scope(ReadScope.Incidents)
-    assert !grant.has_scope(ReadScope.Deliveries)
+    assert !grant.has_scope(ReadScope.Actions)
   }
 
   // two distinct non-revoked readers cannot share a token.
@@ -199,4 +199,7 @@ fn reload_requires_the_running_endpoint_storage_and_agent_names() {
   rotated["web"] = secret.Source.File("/run/new")
   candidate.agents = rotated
   assert validate_reload(initial, candidate).is_ok()
+  candidate = initial
+  candidate.actions.dry_run = true
+  assert validate_reload(initial, candidate).is_err()
 }

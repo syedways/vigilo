@@ -22,8 +22,9 @@ In password mode, use HTTP Basic with admin credentials or send a
 `Authorization: Bearer <token>`. Send exactly one Authorization header.
 Readers default to the `monitoring` scope for server, status, check history,
 check configuration and agent reads. Grant `incidents` to read incidents,
-transitions, per-check incident state and silences. A valid token without
-the required scope gets `403`. The `deliveries` scope has no endpoints yet.
+transitions, per-check incident state and silences, and `actions` to read
+notifications, notification attempts and automation executions. A valid token without
+the required scope gets `403`.
 
 Browser pages require admin
 credentials. With `auth = "none"`, any client that can reach the loopback
@@ -72,15 +73,45 @@ identities in ascending ASCII order and return empty arrays when unconfigured.
 - [Silences](/api/operations/listsilences/) lists maintenance windows, their
   targets and whether each window is active or expired.
 
+### Actions
+
+The `actions` scope lets a reader inspect notifications and automations. It
+does not allow the reader to trigger either one.
+
+- [Notifications](/api/operations/listnotifications/) lists notification records
+  and their current status. The top-level `dry_run` flag reports the current
+  server mode even on an empty page. Filter by `incident`, `check`, `destination`, or
+  `status`. Use a notification ID to read [notification details](/api/operations/getnotification/)
+  and its [attempts](/api/operations/listnotificationattempts/).
+- [Automation executions](/api/operations/listautomations/) lists failure-only automation
+  records. Filter by `incident`, `check`, `automation` or `status`. Read
+  [automation details](/api/operations/getautomation/) by ID.
+
+A notification can be `pending` with a null `next_attempt_at_ms` while it
+waits for a previous request to resolve cooldown. An `interrupted` attempt
+counts toward the retry limit. Its duration is reported as zero because
+the server stopped before recording the outcome.
+
+| Automation status | Meaning |
+| --- | --- |
+| `pending` | Queued for execution. |
+| `in_flight` | Claimed, with no saved outcome yet. |
+| `succeeded` | The receiver returned HTTP 2xx. |
+| `failed` | The request could not be sent or the receiver returned an error. |
+| `uncertain` | The receiver may have executed the automation. Check before intervening. |
+| `abandoned` | Recovery or restart canceled the queued automation before execution. |
+| `dry_run` | Simulated without sending a request. |
+| `suppressed` | Blocked by a silence or dependency. |
+
 ### History pagination
 
-[Check history](/api/operations/getcheckhistory/), incident lists and transition
-timelines return the newest records first. Set `limit` to control page size.
-Pass each `next_cursor` as the URL-encoded `cursor` on the same endpoint
-with the same filters until `next_cursor` is null. For example, a cursor from
-`/api/v1/incidents/7/transitions` belongs only to incident 7’s timeline.
-New inserts appear on a fresh first page. Older samples can expire between
-requests.
+[Check history](/api/operations/getcheckhistory/), incident lists, transition
+timelines, notifications, notification attempts, and automation executions return the
+newest records first. Set `limit` to control page size. Pass each `next_cursor`
+as the URL-encoded `cursor` on the same endpoint with the same filters until
+`next_cursor` is null. For example, a cursor from
+`/api/v1/incidents/7/transitions` belongs only to incident 7’s timeline. New
+inserts appear on a fresh first page. Older samples can expire between requests.
 
 A configured check with no retained samples returns
 `{"samples":[],"next_cursor":null}`. An unknown check returns `404`.

@@ -239,6 +239,306 @@
         ],
         "type": "object"
       },
+      "AutomationInfo": {
+        "additionalProperties": false,
+        "description": "A recorded failure-only automation execution and its outcome.",
+        "properties": {
+          "attempted_at_ms": {
+            "anyOf": [
+              {
+                "format": "int64",
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Execution start timestamp in Unix milliseconds, or `null`.",
+            "examples": [
+              1700000060005
+            ]
+          },
+          "automation": {
+            "description": "Configured automation ID.",
+            "examples": [
+              "wake"
+            ],
+            "pattern": "^[a-z0-9_-]+$",
+            "type": "string"
+          },
+          "check_id": {
+            "description": "Configured check ID.",
+            "examples": [
+              "api"
+            ],
+            "pattern": "^[a-z0-9_-]+$",
+            "type": "string"
+          },
+          "check_name": {
+            "description": "Current display label for the check.",
+            "examples": [
+              "api"
+            ],
+            "minLength": 1,
+            "type": "string"
+          },
+          "completed_at_ms": {
+            "anyOf": [
+              {
+                "format": "int64",
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Execution completion timestamp in Unix milliseconds, or `null`.",
+            "examples": [
+              1700000060020
+            ]
+          },
+          "created_at_ms": {
+            "description": "Unix timestamp in milliseconds when the automation was scheduled.",
+            "examples": [
+              1700000060000
+            ],
+            "format": "int64",
+            "type": "integer"
+          },
+          "detail": {
+            "anyOf": [
+              {
+                "maxLength": 256,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Sanitized outcome detail, or `null`.",
+            "examples": [
+              null
+            ]
+          },
+          "duration_ms": {
+            "anyOf": [
+              {
+                "format": "int64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Execution duration in milliseconds, or `null`.",
+            "examples": [
+              15
+            ]
+          },
+          "error_code": {
+            "anyOf": [
+              {
+                "enum": [
+                  "dns",
+                  "connect",
+                  "tls",
+                  "timeout",
+                  "http_status",
+                  "error"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Sanitized error category, or `null` when succeeded.",
+            "examples": [
+              null
+            ]
+          },
+          "event_id": {
+            "description": "Stable event identifier sent in `X-Vigilo-Event-Id`.",
+            "examples": [
+              "automation:1:wake"
+            ],
+            "minLength": 1,
+            "type": "string"
+          },
+          "id": {
+            "description": "Numeric automation execution identifier.",
+            "examples": [
+              1
+            ],
+            "format": "int64",
+            "minimum": 1,
+            "type": "integer"
+          },
+          "incident_id": {
+            "description": "Associated incident identifier.",
+            "examples": [
+              1
+            ],
+            "format": "int64",
+            "minimum": 1,
+            "type": "integer"
+          },
+          "kind": {
+            "description": "Automation kind (`http_get`).",
+            "enum": [
+              "http_get"
+            ],
+            "examples": [
+              "http_get"
+            ],
+            "type": "string"
+          },
+          "status": {
+            "description": "Automation execution outcome.",
+            "enum": [
+              "pending",
+              "in_flight",
+              "succeeded",
+              "failed",
+              "uncertain",
+              "dry_run",
+              "suppressed",
+              "abandoned"
+            ],
+            "examples": [
+              "succeeded"
+            ],
+            "type": "string"
+          },
+          "status_code": {
+            "anyOf": [
+              {
+                "maximum": 999,
+                "minimum": 100,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "HTTP response status code, or `null`.",
+            "examples": [
+              200
+            ]
+          },
+          "suppression_reason": {
+            "anyOf": [
+              {
+                "enum": [
+                  "dependency",
+                  "silence"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Why the automation was suppressed, or `null`.",
+            "examples": [
+              null
+            ]
+          },
+          "transition_id": {
+            "anyOf": [
+              {
+                "format": "int64",
+                "minimum": 1,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Associated incident transition identifier, or `null`.",
+            "examples": [
+              2
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "event_id",
+          "incident_id",
+          "transition_id",
+          "check_id",
+          "check_name",
+          "automation",
+          "kind",
+          "status",
+          "suppression_reason",
+          "created_at_ms",
+          "attempted_at_ms",
+          "completed_at_ms",
+          "duration_ms",
+          "status_code",
+          "error_code",
+          "detail"
+        ],
+        "type": "object"
+      },
+      "AutomationList": {
+        "additionalProperties": false,
+        "description": "One page of automation executions and a cursor to load older records.",
+        "properties": {
+          "automations": {
+            "description": "Matching automation executions in descending ID order.",
+            "examples": [
+              [
+                {
+                  "attempted_at_ms": 1700000060005,
+                  "automation": "wake",
+                  "check_id": "api",
+                  "check_name": "api",
+                  "completed_at_ms": 1700000060020,
+                  "created_at_ms": 1700000060000,
+                  "detail": null,
+                  "duration_ms": 15,
+                  "error_code": null,
+                  "event_id": "automation:1:wake",
+                  "id": 1,
+                  "incident_id": 1,
+                  "kind": "http_get",
+                  "status": "succeeded",
+                  "status_code": 200,
+                  "suppression_reason": null,
+                  "transition_id": 2
+                }
+              ]
+            ],
+            "items": {
+              "$ref": "#/components/schemas/AutomationInfo"
+            },
+            "type": "array"
+          },
+          "next_cursor": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Cursor for older automation executions, or `null` at the end.",
+            "examples": [
+              null
+            ]
+          }
+        },
+        "required": [
+          "automations",
+          "next_cursor"
+        ],
+        "type": "object"
+      },
       "CheckDetail": {
         "additionalProperties": false,
         "description": "A configured check's probe and incident settings and latest retained result.",
@@ -1289,6 +1589,454 @@
         ],
         "type": "object"
       },
+      "NotificationAttemptInfo": {
+        "additionalProperties": false,
+        "description": "One attempt to send an incident notification.",
+        "properties": {
+          "attempt_number": {
+            "description": "1-based attempt number for this notification.",
+            "minimum": 1,
+            "type": "integer"
+          },
+          "attempted_at_ms": {
+            "description": "Attempt start timestamp in Unix milliseconds.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "detail": {
+            "anyOf": [
+              {
+                "maxLength": 256,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Sanitized failure detail, or `null` when sent."
+          },
+          "duration_ms": {
+            "description": "Attempt duration in milliseconds, or zero when interrupted before the outcome was saved.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "error_code": {
+            "anyOf": [
+              {
+                "enum": [
+                  "dns",
+                  "connect",
+                  "tls",
+                  "timeout",
+                  "http_status",
+                  "error"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Sanitized error category, or `null` when sent."
+          },
+          "id": {
+            "description": "Numeric notification attempt identifier.",
+            "format": "int64",
+            "minimum": 1,
+            "type": "integer"
+          },
+          "notification_id": {
+            "description": "Parent notification identifier.",
+            "format": "int64",
+            "minimum": 1,
+            "type": "integer"
+          },
+          "outcome": {
+            "description": "Outcome classification for this attempt.",
+            "enum": [
+              "sent",
+              "retryable_error",
+              "permanent_error",
+              "interrupted"
+            ],
+            "type": "string"
+          },
+          "status_code": {
+            "anyOf": [
+              {
+                "maximum": 999,
+                "minimum": 100,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "HTTP response status code, or `null`."
+          }
+        },
+        "required": [
+          "id",
+          "notification_id",
+          "attempt_number",
+          "attempted_at_ms",
+          "duration_ms",
+          "outcome",
+          "status_code",
+          "error_code",
+          "detail"
+        ],
+        "type": "object"
+      },
+      "NotificationAttemptList": {
+        "additionalProperties": false,
+        "description": "One page of notification attempts and a cursor to load older records.",
+        "properties": {
+          "attempts": {
+            "description": "Recorded attempts in descending ID order.",
+            "examples": [
+              [
+                {
+                  "attempt_number": 1,
+                  "attempted_at_ms": 1700000060010,
+                  "detail": null,
+                  "duration_ms": 35,
+                  "error_code": null,
+                  "id": 1,
+                  "notification_id": 1,
+                  "outcome": "sent",
+                  "status_code": 200
+                }
+              ]
+            ],
+            "items": {
+              "$ref": "#/components/schemas/NotificationAttemptInfo"
+            },
+            "type": "array"
+          },
+          "next_cursor": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Cursor for older attempts, or `null` at the end.",
+            "examples": [
+              null
+            ]
+          }
+        },
+        "required": [
+          "attempts",
+          "next_cursor"
+        ],
+        "type": "object"
+      },
+      "NotificationInfo": {
+        "additionalProperties": false,
+        "description": "An incident notification record and its latest notification status.",
+        "properties": {
+          "attempt_count": {
+            "description": "Recorded attempts, including interruptions reconciled at startup.",
+            "examples": [
+              1
+            ],
+            "minimum": 0,
+            "type": "integer"
+          },
+          "check_id": {
+            "description": "Configured check ID.",
+            "examples": [
+              "api"
+            ],
+            "pattern": "^[a-z0-9_-]+$",
+            "type": "string"
+          },
+          "check_name": {
+            "description": "Current display label for the check.",
+            "examples": [
+              "api"
+            ],
+            "minLength": 1,
+            "type": "string"
+          },
+          "completed_at_ms": {
+            "anyOf": [
+              {
+                "format": "int64",
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Completion timestamp in Unix milliseconds, or `null` while pending.",
+            "examples": [
+              1700000060045
+            ]
+          },
+          "created_at_ms": {
+            "description": "Unix timestamp in milliseconds when the notification was recorded.",
+            "examples": [
+              1700000060000
+            ],
+            "format": "int64",
+            "type": "integer"
+          },
+          "destination": {
+            "description": "Configured notification destination ID.",
+            "examples": [
+              "alerts"
+            ],
+            "pattern": "^[a-z0-9_-]+$",
+            "type": "string"
+          },
+          "destination_kind": {
+            "description": "Notification transport kind (`ntfy` or `webhook`).",
+            "enum": [
+              "ntfy",
+              "webhook"
+            ],
+            "examples": [
+              "ntfy"
+            ],
+            "type": "string"
+          },
+          "event_id": {
+            "description": "Stable event identifier sent in `X-Vigilo-Event-Id`.",
+            "examples": [
+              "incident:1:open:alerts"
+            ],
+            "minLength": 1,
+            "type": "string"
+          },
+          "event_kind": {
+            "description": "Incident lifecycle event (`open`, `recover`, or `reminder`).",
+            "enum": [
+              "open",
+              "recover",
+              "reminder"
+            ],
+            "examples": [
+              "open"
+            ],
+            "type": "string"
+          },
+          "id": {
+            "description": "Numeric notification identifier.",
+            "examples": [
+              1
+            ],
+            "format": "int64",
+            "minimum": 1,
+            "type": "integer"
+          },
+          "incident_id": {
+            "description": "Associated incident identifier.",
+            "examples": [
+              1
+            ],
+            "format": "int64",
+            "minimum": 1,
+            "type": "integer"
+          },
+          "last_error": {
+            "anyOf": [
+              {
+                "maxLength": 256,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Sanitized failure summary from the latest attempt or startup reconciliation, or `null`.",
+            "examples": [
+              null
+            ]
+          },
+          "last_status_code": {
+            "anyOf": [
+              {
+                "maximum": 999,
+                "minimum": 100,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "HTTP status code from the most recent attempt, or `null`.",
+            "examples": [
+              200
+            ]
+          },
+          "max_attempts": {
+            "description": "Configured maximum attempts for this notification.",
+            "examples": [
+              5
+            ],
+            "minimum": 1,
+            "type": "integer"
+          },
+          "next_attempt_at_ms": {
+            "anyOf": [
+              {
+                "format": "int64",
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Next scheduled retry timestamp in Unix milliseconds, or `null`.",
+            "examples": [
+              null
+            ]
+          },
+          "status": {
+            "description": "Notification status.",
+            "enum": [
+              "pending",
+              "sent",
+              "failed",
+              "dry_run",
+              "suppressed"
+            ],
+            "examples": [
+              "sent"
+            ],
+            "type": "string"
+          },
+          "suppression_reason": {
+            "anyOf": [
+              {
+                "enum": [
+                  "dependency",
+                  "silence",
+                  "cooldown",
+                  "superseded"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Why the notification was suppressed, or `null`.",
+            "examples": [
+              null
+            ]
+          },
+          "transition_id": {
+            "anyOf": [
+              {
+                "format": "int64",
+                "minimum": 1,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Associated incident transition identifier, or `null` for reminders.",
+            "examples": [
+              2
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "event_id",
+          "incident_id",
+          "transition_id",
+          "check_id",
+          "check_name",
+          "destination",
+          "destination_kind",
+          "event_kind",
+          "status",
+          "suppression_reason",
+          "attempt_count",
+          "max_attempts",
+          "created_at_ms",
+          "next_attempt_at_ms",
+          "completed_at_ms",
+          "last_status_code",
+          "last_error"
+        ],
+        "type": "object"
+      },
+      "NotificationList": {
+        "additionalProperties": false,
+        "description": "One page of notifications and a cursor to load older records.",
+        "properties": {
+          "dry_run": {
+            "description": "Whether the server currently simulates notifications and automations, independent of the records on this page.",
+            "examples": [
+              false
+            ],
+            "type": "boolean"
+          },
+          "next_cursor": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Cursor for older notifications, or `null` at the end.",
+            "examples": [
+              null
+            ]
+          },
+          "notifications": {
+            "description": "Matching notifications in descending ID order.",
+            "examples": [
+              [
+                {
+                  "attempt_count": 1,
+                  "check_id": "api",
+                  "check_name": "api",
+                  "completed_at_ms": 1700000060045,
+                  "created_at_ms": 1700000060000,
+                  "destination": "alerts",
+                  "destination_kind": "ntfy",
+                  "event_id": "incident:1:open:alerts",
+                  "event_kind": "open",
+                  "id": 1,
+                  "incident_id": 1,
+                  "last_error": null,
+                  "last_status_code": 200,
+                  "max_attempts": 5,
+                  "next_attempt_at_ms": null,
+                  "status": "sent",
+                  "suppression_reason": null,
+                  "transition_id": 2
+                }
+              ]
+            ],
+            "items": {
+              "$ref": "#/components/schemas/NotificationInfo"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "dry_run",
+          "notifications",
+          "next_cursor"
+        ],
+        "type": "object"
+      },
       "Sample": {
         "additionalProperties": false,
         "description": "The outcome of one probe observation, including timing, failure classification, HTTP status, verified TLS expiry, and bounded diagnostics.",
@@ -1670,14 +2418,14 @@
         "type": "http"
       },
       "reader": {
-        "description": "Send a scoped read-only token (`monitoring` for server/check/agent reads, `incidents` for incident/silence reads, `deliveries` for delivery reads) as `Authorization: Bearer \u003ctoken\u003e`. Agent tokens cannot read monitoring data.",
+        "description": "Send a scoped read-only token (`monitoring` for server/check/agent reads, `incidents` for incident/silence reads, `actions` for action reads) as `Authorization: Bearer \u003ctoken\u003e`. Agent tokens cannot read monitoring data.",
         "scheme": "bearer",
         "type": "http"
       }
     }
   },
   "info": {
-    "description": "Use the monitoring API to check server uptime, review check results, inspect incidents and silences, and see when agents last reported. This API is in preview. Agent reporting has its own version.\n\nIf your server uses password authentication, send either a scoped read-only bearer token (`monitoring`, `incidents`, `deliveries`) or your admin credentials with HTTP Basic authentication. Use only one per request. If you’ve disabled authentication on a trusted loopback address, omit the Authorization header.\n\nTimestamps count milliseconds since January 1, 1970 at midnight UTC. Each endpoint accepts only the query parameters listed on its page. Specify each parameter once.",
+    "description": "Use the monitoring API to check server uptime, review check results, inspect incidents, silences, notifications, notification attempts, and automation executions, and see when agents last reported. This API is in preview. Agent reporting has its own version.\n\nIf your server uses password authentication, send either a scoped read-only bearer token (`monitoring`, `incidents`, `actions`) or your admin credentials with HTTP Basic authentication. Use only one per request. If you’ve disabled authentication on a trusted loopback address, omit the Authorization header.\n\nTimestamps count milliseconds since January 1, 1970 at midnight UTC. Each endpoint accepts only the query parameters listed on its page. Specify each parameter once.",
     "title": "Vigilo monitoring reads",
     "version": "1.0.0-pre"
   },
@@ -1785,6 +2533,209 @@
         "summary": "Get an agent",
         "tags": [
           "Agents"
+        ]
+      }
+    },
+    "/api/v1/automations": {
+      "get": {
+        "description": "Browse up to 100 failure-only automation executions per page in descending ID order. Filter optionally by `incident`, `check`, `automation`, or `status`.",
+        "operationId": "listAutomations",
+        "parameters": [
+          {
+            "description": "Filter by numeric incident ID.",
+            "in": "query",
+            "name": "incident",
+            "schema": {
+              "format": "int64",
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          {
+            "description": "Filter by configured check ID.",
+            "in": "query",
+            "name": "check",
+            "schema": {
+              "pattern": "^[a-z0-9_-]+$",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Filter by configured automation ID.",
+            "in": "query",
+            "name": "automation",
+            "schema": {
+              "pattern": "^[a-z0-9_-]+$",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Filter by automation execution status.",
+            "in": "query",
+            "name": "status",
+            "schema": {
+              "enum": [
+                "pending",
+                "in_flight",
+                "succeeded",
+                "failed",
+                "uncertain",
+                "dry_run",
+                "suppressed",
+                "abandoned"
+              ],
+              "type": "string"
+            }
+          },
+          {
+            "description": "Choose how many automation executions to return per page.",
+            "example": 10,
+            "in": "query",
+            "name": "limit",
+            "schema": {
+              "default": 100,
+              "maximum": 100,
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          {
+            "description": "Use `next_cursor` from a previous page to load older automation executions.",
+            "in": "query",
+            "name": "cursor",
+            "schema": {
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "automations": [
+                    {
+                      "attempted_at_ms": 1700000060005,
+                      "automation": "wake",
+                      "check_id": "api",
+                      "check_name": "api",
+                      "completed_at_ms": 1700000060020,
+                      "created_at_ms": 1700000060000,
+                      "detail": null,
+                      "duration_ms": 15,
+                      "error_code": null,
+                      "event_id": "automation:1:wake",
+                      "id": 1,
+                      "incident_id": 1,
+                      "kind": "http_get",
+                      "status": "succeeded",
+                      "status_code": 200,
+                      "suppression_reason": null,
+                      "transition_id": 2
+                    }
+                  ],
+                  "next_cursor": null
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/AutomationList"
+                }
+              }
+            },
+            "description": "Automation executions matching the request and a cursor to older executions."
+          },
+          "400": {
+            "$ref": "#/components/responses/invalid_request"
+          },
+          "401": {
+            "$ref": "#/components/responses/unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/forbidden"
+          },
+          "405": {
+            "$ref": "#/components/responses/method_not_allowed"
+          },
+          "503": {
+            "$ref": "#/components/responses/unavailable"
+          }
+        },
+        "summary": "List automation executions",
+        "tags": [
+          "Actions"
+        ]
+      }
+    },
+    "/api/v1/automations/{id}": {
+      "get": {
+        "description": "Retrieve a single failure-only automation execution and its outcome by numeric ID.",
+        "operationId": "getAutomation",
+        "parameters": [
+          {
+            "description": "Use the numeric `id` of the automation execution.",
+            "example": 1,
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "int64",
+              "minimum": 1,
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "attempted_at_ms": 1700000060005,
+                  "automation": "wake",
+                  "check_id": "api",
+                  "check_name": "api",
+                  "completed_at_ms": 1700000060020,
+                  "created_at_ms": 1700000060000,
+                  "detail": null,
+                  "duration_ms": 15,
+                  "error_code": null,
+                  "event_id": "automation:1:wake",
+                  "id": 1,
+                  "incident_id": 1,
+                  "kind": "http_get",
+                  "status": "succeeded",
+                  "status_code": 200,
+                  "suppression_reason": null,
+                  "transition_id": 2
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/AutomationInfo"
+                }
+              }
+            },
+            "description": "Automation execution record."
+          },
+          "400": {
+            "$ref": "#/components/responses/invalid_request"
+          },
+          "401": {
+            "$ref": "#/components/responses/unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/not_found"
+          },
+          "405": {
+            "$ref": "#/components/responses/method_not_allowed"
+          },
+          "503": {
+            "$ref": "#/components/responses/unavailable"
+          }
+        },
+        "summary": "Get an automation execution",
+        "tags": [
+          "Actions"
         ]
       }
     },
@@ -2342,6 +3293,300 @@
         ]
       }
     },
+    "/api/v1/notifications": {
+      "get": {
+        "description": "Browse up to 100 incident notifications per page in descending ID order. Filter optionally by `incident`, `check`, `destination`, or `status`.",
+        "operationId": "listNotifications",
+        "parameters": [
+          {
+            "description": "Filter by numeric incident ID.",
+            "in": "query",
+            "name": "incident",
+            "schema": {
+              "format": "int64",
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          {
+            "description": "Filter by configured check ID.",
+            "in": "query",
+            "name": "check",
+            "schema": {
+              "pattern": "^[a-z0-9_-]+$",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Filter by configured notification destination ID.",
+            "in": "query",
+            "name": "destination",
+            "schema": {
+              "pattern": "^[a-z0-9_-]+$",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Filter by notification status.",
+            "in": "query",
+            "name": "status",
+            "schema": {
+              "enum": [
+                "pending",
+                "sent",
+                "failed",
+                "dry_run",
+                "suppressed"
+              ],
+              "type": "string"
+            }
+          },
+          {
+            "description": "Choose how many notifications to return per page.",
+            "example": 10,
+            "in": "query",
+            "name": "limit",
+            "schema": {
+              "default": 100,
+              "maximum": 100,
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          {
+            "description": "Use `next_cursor` from a previous page to load older notifications.",
+            "in": "query",
+            "name": "cursor",
+            "schema": {
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "dry_run": false,
+                  "next_cursor": null,
+                  "notifications": [
+                    {
+                      "attempt_count": 1,
+                      "check_id": "api",
+                      "check_name": "api",
+                      "completed_at_ms": 1700000060045,
+                      "created_at_ms": 1700000060000,
+                      "destination": "alerts",
+                      "destination_kind": "ntfy",
+                      "event_id": "incident:1:open:alerts",
+                      "event_kind": "open",
+                      "id": 1,
+                      "incident_id": 1,
+                      "last_error": null,
+                      "last_status_code": 200,
+                      "max_attempts": 5,
+                      "next_attempt_at_ms": null,
+                      "status": "sent",
+                      "suppression_reason": null,
+                      "transition_id": 2
+                    }
+                  ]
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/NotificationList"
+                }
+              }
+            },
+            "description": "Notifications matching the request and a cursor to older notifications."
+          },
+          "400": {
+            "$ref": "#/components/responses/invalid_request"
+          },
+          "401": {
+            "$ref": "#/components/responses/unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/forbidden"
+          },
+          "405": {
+            "$ref": "#/components/responses/method_not_allowed"
+          },
+          "503": {
+            "$ref": "#/components/responses/unavailable"
+          }
+        },
+        "summary": "List notifications",
+        "tags": [
+          "Actions"
+        ]
+      }
+    },
+    "/api/v1/notifications/{id}": {
+      "get": {
+        "description": "Retrieve a single incident notification and its current notification status by numeric ID.",
+        "operationId": "getNotification",
+        "parameters": [
+          {
+            "description": "Use the numeric `id` of the notification.",
+            "example": 1,
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "int64",
+              "minimum": 1,
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "attempt_count": 1,
+                  "check_id": "api",
+                  "check_name": "api",
+                  "completed_at_ms": 1700000060045,
+                  "created_at_ms": 1700000060000,
+                  "destination": "alerts",
+                  "destination_kind": "ntfy",
+                  "event_id": "incident:1:open:alerts",
+                  "event_kind": "open",
+                  "id": 1,
+                  "incident_id": 1,
+                  "last_error": null,
+                  "last_status_code": 200,
+                  "max_attempts": 5,
+                  "next_attempt_at_ms": null,
+                  "status": "sent",
+                  "suppression_reason": null,
+                  "transition_id": 2
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/NotificationInfo"
+                }
+              }
+            },
+            "description": "Notification record."
+          },
+          "400": {
+            "$ref": "#/components/responses/invalid_request"
+          },
+          "401": {
+            "$ref": "#/components/responses/unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/not_found"
+          },
+          "405": {
+            "$ref": "#/components/responses/method_not_allowed"
+          },
+          "503": {
+            "$ref": "#/components/responses/unavailable"
+          }
+        },
+        "summary": "Get a notification",
+        "tags": [
+          "Actions"
+        ]
+      }
+    },
+    "/api/v1/notifications/{id}/attempts": {
+      "get": {
+        "description": "Browse up to 100 notification attempts for a notification in descending ID order.",
+        "operationId": "listNotificationAttempts",
+        "parameters": [
+          {
+            "description": "Use the numeric `id` of the notification.",
+            "example": 1,
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "int64",
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          {
+            "description": "Choose how many notification attempts to return per page.",
+            "example": 10,
+            "in": "query",
+            "name": "limit",
+            "schema": {
+              "default": 100,
+              "maximum": 100,
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          {
+            "description": "Use `next_cursor` from a previous page to load older notification attempts.",
+            "in": "query",
+            "name": "cursor",
+            "schema": {
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "attempts": [
+                    {
+                      "attempt_number": 1,
+                      "attempted_at_ms": 1700000060010,
+                      "detail": null,
+                      "duration_ms": 35,
+                      "error_code": null,
+                      "id": 1,
+                      "notification_id": 1,
+                      "outcome": "sent",
+                      "status_code": 200
+                    }
+                  ],
+                  "next_cursor": null
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/NotificationAttemptList"
+                }
+              }
+            },
+            "description": "Notification attempts for the notification and a cursor to older attempts."
+          },
+          "400": {
+            "$ref": "#/components/responses/invalid_request"
+          },
+          "401": {
+            "$ref": "#/components/responses/unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/not_found"
+          },
+          "405": {
+            "$ref": "#/components/responses/method_not_allowed"
+          },
+          "503": {
+            "$ref": "#/components/responses/unavailable"
+          }
+        },
+        "summary": "List notification attempts",
+        "tags": [
+          "Actions"
+        ]
+      }
+    },
     "/api/v1/server": {
       "get": {
         "description": "See when Vigilo started and how long it has been running. Uptime resets each time the server restarts. The dashboard shows both values in whole seconds.",
@@ -2526,6 +3771,10 @@
     {
       "description": "Inspect incidents, state transitions, and per-check incident status.",
       "name": "Incidents"
+    },
+    {
+      "description": "Inspect incident notifications, notification attempts, and automation outcomes.",
+      "name": "Actions"
     },
     {
       "description": "Review configured maintenance silences.",

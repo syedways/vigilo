@@ -176,6 +176,7 @@ struct CheckRunner {
   slots: Channel<()>,
   record: fn(context.Context, storage.Observation) -> Result<storage.EvaluationOutcome, error>,
   silence: fn(string, Option<string>, int64) -> Option<string>,
+  dispatch: fn(string, Check) -> storage.DispatchPlan,
 }
 
 impl CheckRunner {
@@ -198,6 +199,7 @@ impl CheckRunner {
       reminder_interval_ms: check.incident.reminder_interval_ms(),
       depends_on: check.depends_on,
     }
+    let dispatch = (self.dispatch)(name, check)
     if !wait_delay(ctx, initial_delay) { return }
     while ctx.Err().is_none() {
       let Some((started, sample)) = sample_once(ctx, self.slots, probe_once) else {
@@ -209,6 +211,7 @@ impl CheckRunner {
         sample,
         policy,
         silenced_by,
+        dispatch,
       }
       if let Err(err) = (self.record)(ctx, obs) {
         if ctx.Err().is_some() { return }

@@ -19,10 +19,10 @@ it("tracks incidents across flapping, restart, recovery, dependencies, silences,
   const dir = fixture.path;
   const incidentReader = randomBytes(32).toString("hex");
   const monitorReader = randomBytes(32).toString("hex");
-  const deliveryReader = randomBytes(32).toString("hex");
+  const actionReader = randomBytes(32).toString("hex");
   await Bun.write(join(dir, "inc"), incidentReader);
   await Bun.write(join(dir, "mon"), monitorReader);
-  await Bun.write(join(dir, "del"), deliveryReader);
+  await Bun.write(join(dir, "actions"), actionReader);
   await Bun.write(join(dir, "admin"), "admin-password");
 
   const scripts: Record<string, { queue: number[]; fallback: number; hits: number }> = {
@@ -49,7 +49,7 @@ it("tracks incidents across flapping, restart, recovery, dependencies, silences,
     readers: {
       inc: { token_file: join(dir, "inc"), scopes: ["incidents"] },
       mon: { token_file: join(dir, "mon"), scopes: ["monitoring"] },
-      del: { token_file: join(dir, "del"), scopes: ["deliveries"] },
+      actions: { token_file: join(dir, "actions"), scopes: ["actions"] },
     },
     incidents: { failure_threshold: 3, recovery_threshold: 2 },
     checks: withChecks ? {
@@ -82,7 +82,7 @@ it("tracks incidents across flapping, restart, recovery, dependencies, silences,
   const configPath = await writeConfig(dir, makeConfig("Original API"));
   const incAuth = { headers: { authorization: "Bearer " + incidentReader } };
   const monAuth = { headers: { authorization: "Bearer " + monitorReader } };
-  const delAuth = { headers: { authorization: "Bearer " + deliveryReader } };
+  const actionsAuth = { headers: { authorization: "Bearer " + actionReader } };
   const adminAuth = { headers: { authorization: "Basic " + btoa("admin:admin-password") } };
   const covered = new Set<string>();
 
@@ -110,12 +110,12 @@ it("tracks incidents across flapping, restart, recovery, dependencies, silences,
     }, "flapping clear to unknown");
     expect((await readValidated(address, "/incidents")).incidents).toEqual([]);
 
-    // 2. Scope checks: monitoring reader is forbidden on incident routes; deliveries on both; admin on all.
+    // 2. Scope checks: monitoring reader is forbidden on incident routes; actions on both; admin on all.
     expect((await request(address, "/api/v1/checks", monAuth)).status).toBe(200);
     await readValidated(address, "/incidents", 403, monAuth.headers);
     await readValidated(address, "/silences", 403, monAuth.headers);
-    await readValidated(address, "/incidents", 403, delAuth.headers);
-    expect((await request(address, "/api/v1/checks", delAuth)).status).toBe(403);
+    await readValidated(address, "/incidents", 403, actionsAuth.headers);
+    expect((await request(address, "/api/v1/checks", actionsAuth)).status).toBe(403);
     expect((await request(address, "/api/v1/checks", incAuth)).status).toBe(403);
     expect((await request(address, "/api/v1/incidents", adminAuth)).status).toBe(200);
 

@@ -119,6 +119,7 @@ impl Evaluation {
       next_state,
       transition_from: self.transition_from,
       reminder_due: self.reminder_due,
+      enqueued_work: false,
     }
   }
 }
@@ -128,6 +129,7 @@ pub struct Observation {
   pub sample: Sample,
   pub policy: IncidentPolicy,
   pub silenced_by: Option<string>,
+  pub dispatch: DispatchPlan,
 }
 
 struct EvaluationInput {
@@ -141,6 +143,7 @@ pub struct EvaluationOutcome {
   pub next_state: CheckIncidentState,
   pub transition_from: Option<IncidentPhase>,
   pub reminder_due: bool,
+  pub enqueued_work: bool,
 }
 
 pub struct IncidentQuery {
@@ -274,12 +277,30 @@ fn evaluate_incident(
   }
 }
 
+impl EvaluationOutcome {
+  fn action_event(self) -> Option<(EventKind, int64)> {
+    match self.next_state.phase {
+      IncidentPhase.Firing { incident_id, .. } if self.transition_from.is_some() => Some(
+        (EventKind.Open, incident_id),
+      ),
+      IncidentPhase.Firing { incident_id, .. } if self.reminder_due => Some((
+        EventKind.Reminder,
+        incident_id,
+      )),
+      IncidentPhase.Recovered(Some(id)) if self.transition_from.is_some() => Some(
+        (EventKind.Recover, id),
+      ),
+      _ => None,
+    }
+  }
+}
+
 pub fn record_observation(
   db: mut Ref<sql.DB>,
   ctx: context.Context,
   obs: Observation,
 ) -> Result<EvaluationOutcome, error> {
-  let Observation { check_name, sample, policy, silenced_by } = obs
+  let Observation { check_name, sample, policy, silenced_by, dispatch } = obs
   let mut tx = db.BeginTx(ctx, None)?
   defer tx.Rollback()
   insert_sample(tx, ctx, check_name, sample)?
@@ -373,12 +394,13 @@ pub fn record_observation(
       known
     },
   }
-  let outcome = evaluation.resolved(phase)
+  let mut outcome = evaluation.resolved(phase)
+  let mut transition_id: Option<int64> = None
   upsert_state_in_tx(tx, ctx, outcome.next_state)?
   if let Some(previous) = outcome.transition_from {
     let from_state = previous.name()
     let (to_state, incident_id, _) = phase.columns()
-    let _ = tx.ExecContext(
+    let res = tx.ExecContext(
       ctx,
       "INSERT INTO incident_transitions (
          incident_id, check_name, source, from_state, to_state, occurred_at_ms,
@@ -398,6 +420,48 @@ pub fn record_observation(
       to_sql_null(evidence.last_status_code),
       to_sql_null(evidence.suppressed_by),
       to_sql_null(evidence.silenced_by),
+    )?
+    transition_id = Some(res.LastInsertId()?)
+  }
+  if let Some((event_kind, incident_id)) = outcome.action_event() {
+    let occurred_at_ms = sample.checked_at_ms
+    let mut opened_at_ms = occurred_at_ms
+    if event_kind != EventKind.Open {
+      tx
+        .QueryRowContext(
+          ctx,
+          "SELECT opened_at_ms FROM incidents WHERE id = ?",
+          incident_id,
+        )
+        .Scan(&opened_at_ms)?
+    }
+    let recovered_at_ms = if event_kind == EventKind.Recover {
+      Some(occurred_at_ms)
+    } else {
+      None
+    }
+    outcome.enqueued_work = enqueue_dispatch_in_tx(
+      tx,
+      ctx,
+      DispatchEnqueue {
+        incident_id,
+        transition_id,
+        check_name,
+        event_kind,
+        occurred_at_ms,
+        source: sample.source,
+        incident_state: phase.name(),
+        opened_at_ms,
+        recovered_at_ms,
+        consecutive_failures: evidence.consecutive_failures,
+        consecutive_successes: evidence.consecutive_successes,
+        reason: evidence.last_reason,
+        status_code: evidence.last_status_code,
+        detail: evidence.last_detail,
+        suppressed_by,
+        silenced_by,
+        plan: dispatch,
+      },
     )?
   }
   tx.Commit()?

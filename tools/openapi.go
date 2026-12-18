@@ -109,6 +109,9 @@ func document() object {
 	transition := object{"id": 2, "incident_id": 1, "check_id": "api", "source": "server", "from_state": "pending", "to_state": "firing", "occurred_at_ms": 1700000060000, "consecutive_failures": 3, "consecutive_successes": 0, "reason": "unexpected_response", "status_code": 503, "detail": "unexpected HTTP status 503", "suppressed_by": nil, "silenced_by": nil}
 	checkIncident := object{"check_id": "api", "check_name": "api", "state": "firing", "incident_id": 1, "consecutive_failures": 3, "consecutive_successes": 0, "last_success_at_ms": 1700000000000, "last_transition_at_ms": 1700000060000, "last_evidence_at_ms": 1700000090000, "reason": "unexpected_response", "status_code": 503, "detail": "unexpected HTTP status 503", "suppressed_by": nil, "silenced_by": nil, "next_reminder_at_ms": nil}
 	silence := object{"id": "deploy", "starts_at_ms": 1700000000000, "ends_at_ms": 1700003600000, "checks": []string{"api"}, "groups": []string{}, "reason": "Planned maintenance", "active": true, "expired": false}
+	notification := object{"id": 1, "event_id": "incident:1:open:alerts", "incident_id": 1, "transition_id": 2, "check_id": "api", "check_name": "api", "destination": "alerts", "destination_kind": "ntfy", "event_kind": "open", "status": "sent", "suppression_reason": nil, "attempt_count": 1, "max_attempts": 5, "created_at_ms": 1700000060000, "next_attempt_at_ms": nil, "completed_at_ms": 1700000060045, "last_status_code": 200, "last_error": nil}
+	attempt := object{"id": 1, "notification_id": 1, "attempt_number": 1, "attempted_at_ms": 1700000060010, "duration_ms": 35, "outcome": "sent", "status_code": 200, "error_code": nil, "detail": nil}
+	automation := object{"id": 1, "event_id": "automation:1:wake", "incident_id": 1, "transition_id": 2, "check_id": "api", "check_name": "api", "automation": "wake", "kind": "http_get", "status": "succeeded", "suppression_reason": nil, "created_at_ms": 1700000060000, "attempted_at_ms": 1700000060005, "completed_at_ms": 1700000060020, "duration_ms": 15, "status_code": 200, "error_code": nil, "detail": nil}
 	operations := map[server.ReadTag]operation{
 		server.ReadServer: {"getServer", "Server", "Get server uptime",
 			"See when Vigilo started and how long it has been running. Uptime resets each time the server restarts. The dashboard shows both values in whole seconds.",
@@ -140,6 +143,21 @@ func document() object {
 		server.ReadSilences: {"listSilences", "Silences", "List maintenance silences",
 			"List configured maintenance silences in ascending ID order with active and expired evaluation.",
 			"Configured maintenance silences.", server.SilenceList{}, object{"silences": []object{silence}}},
+		server.ReadNotifications: {"listNotifications", "Actions", "List notifications",
+			fmt.Sprintf("Browse up to %d incident notifications per page in descending ID order. Filter optionally by `incident`, `check`, `destination`, or `status`.", storage.IncidentsLimit),
+			"Notifications matching the request and a cursor to older notifications.", server.NotificationList{}, object{"dry_run": false, "notifications": []object{notification}, "next_cursor": nil}},
+		server.ReadNotification: {"getNotification", "Actions", "Get a notification",
+			"Retrieve a single incident notification and its current notification status by numeric ID.",
+			"Notification record.", server.NotificationInfo{}, notification},
+		server.ReadNotificationAttempts: {"listNotificationAttempts", "Actions", "List notification attempts",
+			fmt.Sprintf("Browse up to %d notification attempts for a notification in descending ID order.", storage.IncidentsLimit),
+			"Notification attempts for the notification and a cursor to older attempts.", server.NotificationAttemptList{}, object{"attempts": []object{attempt}, "next_cursor": nil}},
+		server.ReadAutomations: {"listAutomations", "Actions", "List automation executions",
+			fmt.Sprintf("Browse up to %d failure-only automation executions per page in descending ID order. Filter optionally by `incident`, `check`, `automation`, or `status`.", storage.IncidentsLimit),
+			"Automation executions matching the request and a cursor to older executions.", server.AutomationList{}, object{"automations": []object{automation}, "next_cursor": nil}},
+		server.ReadAutomation: {"getAutomation", "Actions", "Get an automation execution",
+			"Retrieve a single failure-only automation execution and its outcome by numeric ID.",
+			"Automation execution record.", server.AutomationInfo{}, automation},
 		server.ReadAgents: {"listAgents", "Agents", "List agents",
 			"See which agents are online and when each one last reported. Vigilo lists all registered agents by name in ascending ASCII order, even those that haven’t reported yet. If no agents are registered, the list is empty.",
 			"Registered agents and their last contact times.", server.AgentList{}, object{"agents": []object{agent}}},
@@ -165,11 +183,20 @@ func document() object {
 			if !ok || key == "" || strings.Contains(rest, "{") {
 				panic("invalid path " + route.Path)
 			}
-			integerPath := tag == server.ReadIncident || tag == server.ReadIncidentTransitions
+			integerPath := tag == server.ReadIncident || tag == server.ReadIncidentTransitions ||
+				tag == server.ReadNotification || tag == server.ReadNotificationAttempts || tag == server.ReadAutomation
 			description := "Use the `id` from the list of checks."
 			paramSchema := identity
 			var paramExample any = check["id"]
-			if integerPath {
+			if tag == server.ReadNotification || tag == server.ReadNotificationAttempts {
+				description = "Use the numeric `id` of the notification."
+				paramSchema = object{"type": "integer", "format": "int64", "minimum": 1}
+				paramExample = 1
+			} else if tag == server.ReadAutomation {
+				description = "Use the numeric `id` of the automation execution."
+				paramSchema = object{"type": "integer", "format": "int64", "minimum": 1}
+				paramExample = 1
+			} else if integerPath {
 				description = "Use the numeric `id` of the incident."
 				paramSchema = object{"type": "integer", "format": "int64", "minimum": 1}
 				paramExample = 1
@@ -197,6 +224,29 @@ func document() object {
 				object{"name": "limit", "in": "query", "description": "Choose how many transitions to return per page.", "example": 10, "schema": object{"type": "integer", "minimum": 1, "maximum": storage.IncidentsLimit, "default": storage.IncidentsLimit}},
 				object{"name": "cursor", "in": "query", "description": "Use `next_cursor` from a previous page to load older transitions.", "schema": cursor},
 			)
+		case server.ReadNotifications:
+			params = append(params,
+				object{"name": "incident", "in": "query", "description": "Filter by numeric incident ID.", "schema": object{"type": "integer", "format": "int64", "minimum": 1}},
+				object{"name": "check", "in": "query", "description": "Filter by configured check ID.", "schema": identity},
+				object{"name": "destination", "in": "query", "description": "Filter by configured notification destination ID.", "schema": identity},
+				object{"name": "status", "in": "query", "description": "Filter by notification status.", "schema": object{"type": "string", "enum": []string{"pending", "sent", "failed", "dry_run", "suppressed"}}},
+				object{"name": "limit", "in": "query", "description": "Choose how many notifications to return per page.", "example": 10, "schema": object{"type": "integer", "minimum": 1, "maximum": storage.IncidentsLimit, "default": storage.IncidentsLimit}},
+				object{"name": "cursor", "in": "query", "description": "Use `next_cursor` from a previous page to load older notifications.", "schema": cursor},
+			)
+		case server.ReadNotificationAttempts:
+			params = append(params,
+				object{"name": "limit", "in": "query", "description": "Choose how many notification attempts to return per page.", "example": 10, "schema": object{"type": "integer", "minimum": 1, "maximum": storage.IncidentsLimit, "default": storage.IncidentsLimit}},
+				object{"name": "cursor", "in": "query", "description": "Use `next_cursor` from a previous page to load older notification attempts.", "schema": cursor},
+			)
+		case server.ReadAutomations:
+			params = append(params,
+				object{"name": "incident", "in": "query", "description": "Filter by numeric incident ID.", "schema": object{"type": "integer", "format": "int64", "minimum": 1}},
+				object{"name": "check", "in": "query", "description": "Filter by configured check ID.", "schema": identity},
+				object{"name": "automation", "in": "query", "description": "Filter by configured automation ID.", "schema": identity},
+				object{"name": "status", "in": "query", "description": "Filter by automation execution status.", "schema": object{"type": "string", "enum": []string{"pending", "in_flight", "succeeded", "failed", "uncertain", "dry_run", "suppressed", "abandoned"}}},
+				object{"name": "limit", "in": "query", "description": "Choose how many automation executions to return per page.", "example": 10, "schema": object{"type": "integer", "minimum": 1, "maximum": storage.IncidentsLimit, "default": storage.IncidentsLimit}},
+				object{"name": "cursor", "in": "query", "description": "Use `next_cursor` from a previous page to load older automation executions.", "schema": cursor},
+			)
 		}
 		bodyType := reflect.TypeOf(op.body)
 		shape := schema(bodyType)
@@ -219,24 +269,30 @@ func document() object {
 		panic("documentation for unregistered reads")
 	}
 	for name, description := range map[string]string{
-		"AgentInfo":              "A registered agent's last contact and current online state.",
-		"AgentList":              "Registered agents in ascending ASCII order by name.",
-		"CheckDetail":            "A configured check's probe and incident settings and latest retained result.",
-		"CheckIncidentInfo":      "Current incident state machine status for one check.",
-		"CheckInfo":              "A summary of one check and its latest available result.",
-		"CheckList":              "Configured checks in ascending ASCII order by ID.",
-		"ErrorBody":              "Response body for a failed monitoring request.",
-		"Failure":                "Use the error code to handle the failure in your client. The message is safe to display.",
-		"HistoryPage":            "One page of check results and a cursor you can use to request older results.",
-		"IncidentInfo":           "An incident record and its latest evidence.",
-		"IncidentList":           "One page of incidents and a cursor to load older records.",
-		"IncidentTransitionInfo": "A recorded incident state transition.",
-		"Sample":                 "The outcome of one probe observation, including timing, failure classification, HTTP status, verified TLS expiry, and bounded diagnostics.",
-		"ServerInfo":             "Start time and elapsed uptime of the current Vigilo process.",
-		"SilenceInfo":            "A configured maintenance silence window and evaluation status.",
-		"SilenceList":            "Configured maintenance silences in ascending ID order.",
-		"StatusSnapshot":         "Timestamped status snapshot of server uptime, configured checks, and registered agents.",
-		"TransitionPage":         "One page of incident transitions and a cursor to load older transitions.",
+		"AutomationInfo":          "A recorded failure-only automation execution and its outcome.",
+		"AutomationList":          "One page of automation executions and a cursor to load older records.",
+		"AgentInfo":               "A registered agent's last contact and current online state.",
+		"AgentList":               "Registered agents in ascending ASCII order by name.",
+		"CheckDetail":             "A configured check's probe and incident settings and latest retained result.",
+		"CheckIncidentInfo":       "Current incident state machine status for one check.",
+		"CheckInfo":               "A summary of one check and its latest available result.",
+		"CheckList":               "Configured checks in ascending ASCII order by ID.",
+		"NotificationAttemptInfo": "One attempt to send an incident notification.",
+		"NotificationAttemptList": "One page of notification attempts and a cursor to load older records.",
+		"ErrorBody":               "Response body for a failed monitoring request.",
+		"Failure":                 "Use the error code to handle the failure in your client. The message is safe to display.",
+		"HistoryPage":             "One page of check results and a cursor you can use to request older results.",
+		"IncidentInfo":            "An incident record and its latest evidence.",
+		"IncidentList":            "One page of incidents and a cursor to load older records.",
+		"IncidentTransitionInfo":  "A recorded incident state transition.",
+		"NotificationInfo":        "An incident notification record and its latest notification status.",
+		"NotificationList":        "One page of notifications and a cursor to load older records.",
+		"Sample":                  "The outcome of one probe observation, including timing, failure classification, HTTP status, verified TLS expiry, and bounded diagnostics.",
+		"ServerInfo":              "Start time and elapsed uptime of the current Vigilo process.",
+		"SilenceInfo":             "A configured maintenance silence window and evaluation status.",
+		"SilenceList":             "Configured maintenance silences in ascending ID order.",
+		"StatusSnapshot":          "Timestamped status snapshot of server uptime, configured checks, and registered agents.",
+		"TransitionPage":          "One page of incident transitions and a cursor to load older transitions.",
 	} {
 		schemas[name].(object)["description"] = description
 	}
@@ -341,20 +397,91 @@ func document() object {
 	constrainValue("CheckDetail", "expected_status", object{"minItems": 1, "uniqueItems": true, "items": object{"type": "integer", "minimum": 100, "maximum": 599}})
 	constrain("CheckDetail", "follow_redirects", object{"description": "Whether HTTP redirects are followed, or `null` for TCP checks."})
 	constrain("HistoryPage", "next_cursor", object{"description": "Use this value as `cursor` to fetch older results for the same check. A value of `null` means you’ve reached the end."})
+	constrain("NotificationInfo", "id", object{"description": "Numeric notification identifier.", "minimum": 1})
+	constrain("NotificationInfo", "event_id", object{"description": "Stable event identifier sent in `X-Vigilo-Event-Id`.", "minLength": 1})
+	constrain("NotificationInfo", "incident_id", object{"description": "Associated incident identifier.", "minimum": 1})
+	constrain("NotificationInfo", "transition_id", object{"description": "Associated incident transition identifier, or `null` for reminders."})
+	constrainValue("NotificationInfo", "transition_id", object{"minimum": 1})
+	constrain("NotificationInfo", "check_id", identity)
+	constrain("NotificationInfo", "check_id", object{"description": "Configured check ID."})
+	constrain("NotificationInfo", "check_name", object{"description": "Current display label for the check.", "minLength": 1})
+	constrain("NotificationInfo", "destination", identity)
+	constrain("NotificationInfo", "destination", object{"description": "Configured notification destination ID."})
+	constrain("NotificationInfo", "destination_kind", object{"description": "Notification transport kind (`ntfy` or `webhook`).", "enum": []string{"ntfy", "webhook"}})
+	constrain("NotificationInfo", "event_kind", object{"description": "Incident lifecycle event (`open`, `recover`, or `reminder`).", "enum": []string{"open", "recover", "reminder"}})
+	constrain("NotificationInfo", "status", object{"description": "Notification status.", "enum": []string{"pending", "sent", "failed", "dry_run", "suppressed"}})
+	constrain("NotificationInfo", "suppression_reason", object{"description": "Why the notification was suppressed, or `null`."})
+	constrainValue("NotificationInfo", "suppression_reason", object{"enum": []string{"dependency", "silence", "cooldown", "superseded"}})
+	constrain("NotificationInfo", "attempt_count", object{"description": "Recorded attempts, including interruptions reconciled at startup.", "minimum": 0})
+	constrain("NotificationInfo", "max_attempts", object{"description": "Configured maximum attempts for this notification.", "minimum": 1})
+	constrain("NotificationInfo", "created_at_ms", object{"description": "Unix timestamp in milliseconds when the notification was recorded."})
+	constrain("NotificationInfo", "next_attempt_at_ms", object{"description": "Next scheduled retry timestamp in Unix milliseconds, or `null`."})
+	constrain("NotificationInfo", "completed_at_ms", object{"description": "Completion timestamp in Unix milliseconds, or `null` while pending."})
+	constrain("NotificationInfo", "last_status_code", object{"description": "HTTP status code from the most recent attempt, or `null`."})
+	constrainValue("NotificationInfo", "last_status_code", object{"minimum": 100, "maximum": 999})
+	constrain("NotificationInfo", "last_error", object{"description": "Sanitized failure summary from the latest attempt or startup reconciliation, or `null`."})
+	constrainValue("NotificationInfo", "last_error", object{"minLength": 1, "maxLength": storage.MaxDetailBytes})
+	constrain("NotificationList", "dry_run", object{"description": "Whether the server currently simulates notifications and automations, independent of the records on this page."})
+	constrain("NotificationList", "notifications", object{"description": "Matching notifications in descending ID order."})
+	constrain("NotificationList", "next_cursor", object{"description": "Cursor for older notifications, or `null` at the end."})
+
+	constrain("NotificationAttemptInfo", "id", object{"description": "Numeric notification attempt identifier.", "minimum": 1})
+	constrain("NotificationAttemptInfo", "notification_id", object{"description": "Parent notification identifier.", "minimum": 1})
+	constrain("NotificationAttemptInfo", "attempt_number", object{"description": "1-based attempt number for this notification.", "minimum": 1})
+	constrain("NotificationAttemptInfo", "attempted_at_ms", object{"description": "Attempt start timestamp in Unix milliseconds."})
+	constrain("NotificationAttemptInfo", "duration_ms", object{"description": "Attempt duration in milliseconds, or zero when interrupted before the outcome was saved.", "minimum": 0})
+	constrain("NotificationAttemptInfo", "outcome", object{"description": "Outcome classification for this attempt.", "enum": []string{"sent", "retryable_error", "permanent_error", "interrupted"}})
+	constrain("NotificationAttemptInfo", "status_code", object{"description": "HTTP response status code, or `null`."})
+	constrainValue("NotificationAttemptInfo", "status_code", object{"minimum": 100, "maximum": 999})
+	constrain("NotificationAttemptInfo", "error_code", object{"description": "Sanitized error category, or `null` when sent."})
+	constrainValue("NotificationAttemptInfo", "error_code", object{"enum": []string{"dns", "connect", "tls", "timeout", "http_status", "error"}})
+	constrain("NotificationAttemptInfo", "detail", object{"description": "Sanitized failure detail, or `null` when sent."})
+	constrainValue("NotificationAttemptInfo", "detail", object{"minLength": 1, "maxLength": storage.MaxDetailBytes})
+	constrain("NotificationAttemptList", "attempts", object{"description": "Recorded attempts in descending ID order."})
+	constrain("NotificationAttemptList", "next_cursor", object{"description": "Cursor for older attempts, or `null` at the end."})
+
+	constrain("AutomationInfo", "id", object{"description": "Numeric automation execution identifier.", "minimum": 1})
+	constrain("AutomationInfo", "event_id", object{"description": "Stable event identifier sent in `X-Vigilo-Event-Id`.", "minLength": 1})
+	constrain("AutomationInfo", "incident_id", object{"description": "Associated incident identifier.", "minimum": 1})
+	constrain("AutomationInfo", "transition_id", object{"description": "Associated incident transition identifier, or `null`."})
+	constrainValue("AutomationInfo", "transition_id", object{"minimum": 1})
+	constrain("AutomationInfo", "check_id", identity)
+	constrain("AutomationInfo", "check_id", object{"description": "Configured check ID."})
+	constrain("AutomationInfo", "check_name", object{"description": "Current display label for the check.", "minLength": 1})
+	constrain("AutomationInfo", "automation", identity)
+	constrain("AutomationInfo", "automation", object{"description": "Configured automation ID."})
+	constrain("AutomationInfo", "kind", object{"description": "Automation kind (`http_get`).", "enum": []string{"http_get"}})
+	constrain("AutomationInfo", "status", object{"description": "Automation execution outcome.", "enum": []string{"pending", "in_flight", "succeeded", "failed", "uncertain", "dry_run", "suppressed", "abandoned"}})
+	constrain("AutomationInfo", "suppression_reason", object{"description": "Why the automation was suppressed, or `null`."})
+	constrainValue("AutomationInfo", "suppression_reason", object{"enum": []string{"dependency", "silence"}})
+	constrain("AutomationInfo", "created_at_ms", object{"description": "Unix timestamp in milliseconds when the automation was scheduled."})
+	constrain("AutomationInfo", "attempted_at_ms", object{"description": "Execution start timestamp in Unix milliseconds, or `null`."})
+	constrain("AutomationInfo", "completed_at_ms", object{"description": "Execution completion timestamp in Unix milliseconds, or `null`."})
+	constrain("AutomationInfo", "duration_ms", object{"description": "Execution duration in milliseconds, or `null`."})
+	constrainValue("AutomationInfo", "duration_ms", object{"minimum": 0})
+	constrain("AutomationInfo", "status_code", object{"description": "HTTP response status code, or `null`."})
+	constrainValue("AutomationInfo", "status_code", object{"minimum": 100, "maximum": 999})
+	constrain("AutomationInfo", "error_code", object{"description": "Sanitized error category, or `null` when succeeded."})
+	constrainValue("AutomationInfo", "error_code", object{"enum": []string{"dns", "connect", "tls", "timeout", "http_status", "error"}})
+	constrain("AutomationInfo", "detail", object{"description": "Sanitized outcome detail, or `null`."})
+	constrainValue("AutomationInfo", "detail", object{"minLength": 1, "maxLength": storage.MaxDetailBytes})
+	constrain("AutomationList", "automations", object{"description": "Matching automation executions in descending ID order."})
+	constrain("AutomationList", "next_cursor", object{"description": "Cursor for older automation executions, or `null` at the end."})
 	return object{
 		"openapi": "3.1.0",
-		"info":    object{"title": "Vigilo monitoring reads", "version": "1.0.0-pre", "description": "Use the monitoring API to check server uptime, review check results, inspect incidents and silences, and see when agents last reported. This API is in preview. Agent reporting has its own version.\n\nIf your server uses password authentication, send either a scoped read-only bearer token (`monitoring`, `incidents`, `deliveries`) or your admin credentials with HTTP Basic authentication. Use only one per request. If you’ve disabled authentication on a trusted loopback address, omit the Authorization header.\n\nTimestamps count milliseconds since January 1, 1970 at midnight UTC. Each endpoint accepts only the query parameters listed on its page. Specify each parameter once."},
+		"info":    object{"title": "Vigilo monitoring reads", "version": "1.0.0-pre", "description": "Use the monitoring API to check server uptime, review check results, inspect incidents, silences, notifications, notification attempts, and automation executions, and see when agents last reported. This API is in preview. Agent reporting has its own version.\n\nIf your server uses password authentication, send either a scoped read-only bearer token (`monitoring`, `incidents`, `actions`) or your admin credentials with HTTP Basic authentication. Use only one per request. If you’ve disabled authentication on a trusted loopback address, omit the Authorization header.\n\nTimestamps count milliseconds since January 1, 1970 at midnight UTC. Each endpoint accepts only the query parameters listed on its page. Specify each parameter once."},
 		"servers": []object{{"url": "/", "description": "Use your Vigilo server's origin."}},
 		"tags": []object{
 			{"name": "Server", "description": "See when Vigilo started, how long it has been running, and capture a timestamped status snapshot."},
 			{"name": "Checks", "description": "Review the latest results or browse a check’s history."},
 			{"name": "Incidents", "description": "Inspect incidents, state transitions, and per-check incident status."},
+			{"name": "Actions", "description": "Inspect incident notifications, notification attempts, and automation outcomes."},
 			{"name": "Silences", "description": "Review configured maintenance silences."},
 			{"name": "Agents", "description": "Find out which agents are online and when they last reported."},
 		},
 		"security":   []object{{"reader": []string{}}, {"admin": []string{}}},
 		"paths":      paths,
-		"components": object{"schemas": schemas, "responses": failures, "securitySchemes": object{"reader": object{"type": "http", "scheme": "bearer", "description": "Send a scoped read-only token (`monitoring` for server/check/agent reads, `incidents` for incident/silence reads, `deliveries` for delivery reads) as `Authorization: Bearer <token>`. Agent tokens cannot read monitoring data."}, "admin": object{"type": "http", "scheme": "basic", "description": "Use HTTP Basic authentication with the configured admin username and password."}}},
+		"components": object{"schemas": schemas, "responses": failures, "securitySchemes": object{"reader": object{"type": "http", "scheme": "bearer", "description": "Send a scoped read-only token (`monitoring` for server/check/agent reads, `incidents` for incident/silence reads, `actions` for action reads) as `Authorization: Bearer <token>`. Agent tokens cannot read monitoring data."}, "admin": object{"type": "http", "scheme": "basic", "description": "Use HTTP Basic authentication with the configured admin username and password."}}},
 	}
 }
 
