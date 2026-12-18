@@ -1,10 +1,45 @@
+import "go:errors"
+import "go:html"
 import "go:net/http"
 import "go:net/http/httptest"
+import "go:net/url"
 import "go:strings"
 import "go:time"
 
 import "secret"
 import "storage"
+
+fn incident_link(body: string, label: string) -> Result<url.Values, error> {
+  for link in strings.SplitSeq(body, "href='/incidents?") {
+    let (query, anchor, _) = strings.Cut(link, "'")
+    let (_, text, _) = strings.Cut(anchor, ">")
+    if text.starts_with(f"{label}</a>") {
+      return url.ParseQuery(html.UnescapeString(query))
+    }
+  }
+  Err(errors.New(f"missing incident link for {label}"))
+}
+
+#[test]
+fn page_queries_round_trip_reserved_characters_and_omit_unset_fields() -> Result<(), error> {
+  let cursor = "a+b &/%="
+  let query = PageQueryState {
+    state: "recovered",
+    cursor,
+    incident: 42,
+    notif_cursor: "n+1",
+    automation_cursor: "a&2",
+  }
+  let params = url.ParseQuery(build_page_query(query))?
+  assert params.Get("state") == "recovered"
+  assert params.Get("cursor") == cursor
+  assert params.Get("incident") == "42"
+  assert params.Get("notif_cursor") == "n+1"
+  assert params.Get("automation_cursor") == "a&2"
+  assert build_page_href(PageQueryState { incident: -1, .. }) == "/incidents"
+  assert build_page_query(PageQueryState { .. }) == ""
+  Ok(())
+}
 
 fn empty_incidents() -> Incidents {
   let mut checks = Map.new<string, Check>()
@@ -372,9 +407,15 @@ fn incidents_page_renders_incidents_transitions_silences_and_404() -> Result<(),
   assert page_res.Code == http.StatusOK
   let page_body = page_res.Body.map_or("", |b| b.String())
   assert page_body.contains("older_dest")
-  assert page_body.contains("Latest notifications")
+  let reset_notifications = incident_link(page_body, "Latest notifications")?
+  assert reset_notifications.Get("incident") == "4"
+  assert reset_notifications.Get("automation_cursor") == a_cur
+  assert !reset_notifications.Has("notif_cursor")
   assert page_body.contains("older_wake")
-  assert page_body.contains("Latest automations")
+  let reset_automations = incident_link(page_body, "Latest automations")?
+  assert reset_automations.Get("incident") == "4"
+  assert reset_automations.Get("notif_cursor") == n_cur
+  assert !reset_automations.Has("automation_cursor")
 
   for bad in [
     "/incidents?incident=99",
@@ -459,7 +500,7 @@ fn incidents_page_prioritizes_firing_and_paginates_older_incidents() -> Result<(
   assert body.contains("href='/incidents?incident=1' aria-current='true'")
   assert body.contains("#105")
   let cursor = cursor_for("incidents:list", 105)
-  assert body.contains(f"href='/incidents?state=recovered&amp;cursor={cursor}'")
+  assert body.contains(f"href='/incidents?cursor={cursor}&amp;state=recovered'")
   assert body.contains("Older recovered incidents")
 
   let mut older_req = httptest.NewRequest(
@@ -473,9 +514,10 @@ fn incidents_page_prioritizes_firing_and_paginates_older_incidents() -> Result<(
   assert older_res.Code == http.StatusOK
   let older_body = older_res.Body.map_or("", |b| b.String())
   assert older_body.contains("Latest incidents")
-  assert older_body.contains(
-    f"href='/incidents?state=recovered&amp;cursor={cursor}&amp;incident=50'",
-  )
+  let selected = incident_link(older_body, "#50")?
+  assert selected.Get("cursor") == cursor
+  assert selected.Get("incident") == "50"
+  assert selected.Get("state") == "recovered"
 
   for bad in [
     "/incidents?state=bogus",

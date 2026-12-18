@@ -322,21 +322,15 @@ struct PageQueryState {
 }
 
 fn build_page_query(q: PageQueryState) -> string {
-  let mut parts: Slice<string> = []
-  if q.state != "" { parts = parts.append(f"state={url.QueryEscape(q.state)}") }
-  if q.cursor != "" {
-    parts = parts.append(f"cursor={url.QueryEscape(q.cursor)}")
-  }
-  if q.incident > 0 { parts = parts.append(f"incident={q.incident}") }
-  if q.notif_cursor != "" {
-    parts = parts.append(f"notif_cursor={url.QueryEscape(q.notif_cursor)}")
-  }
+  let mut query = url.Values(Map.new())
+  if q.state != "" { query.Set("state", q.state) }
+  if q.cursor != "" { query.Set("cursor", q.cursor) }
+  if q.incident > 0 { query.Set("incident", strconv.FormatInt(q.incident, 10)) }
+  if q.notif_cursor != "" { query.Set("notif_cursor", q.notif_cursor) }
   if q.automation_cursor != "" {
-    parts = parts.append(
-      f"automation_cursor={url.QueryEscape(q.automation_cursor)}",
-    )
+    query.Set("automation_cursor", q.automation_cursor)
   }
-  strings.Join(parts, "&")
+  query.Encode()
 }
 
 fn build_page_href(q: PageQueryState) -> string {
@@ -418,12 +412,8 @@ fn incident_section(
   IncidentSection { heading, items, next_href, next_label }
 }
 
-fn action_subquery(selected: int64, cursor: string) -> string {
-  if cursor != "" {
-    f"incident={selected}&cursor={url.QueryEscape(cursor)}"
-  } else {
-    f"incident={selected}"
-  }
+fn action_subquery(incident: int64, cursor: string) -> string {
+  build_page_query(PageQueryState { incident, cursor, .. })
 }
 
 fn action_nav_links(
