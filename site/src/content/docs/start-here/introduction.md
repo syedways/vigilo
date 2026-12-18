@@ -6,10 +6,13 @@ sidebar:
   order: 1
 ---
 
-Set up Vigilo to check a website every minute and save the results across
-reboots. You'll need a flake-based NixOS configuration on `x86_64-linux`.
+Set up Vigilo on NixOS to check a website every minute and keep its history
+across reboots. The server makes the HTTP requests directly. You can review
+results in the dashboard or query them from your own tools through the
+[HTTP API](/reference/http-api/).
 
-For a temporary setup, [try Vigilo locally](/docs/try-locally/).
+You'll need a flake-based NixOS configuration on `x86_64-linux`.
+For a temporary setup, [try Vigilo locally with Nix](/docs/try-locally/).
 
 ## Add the flake input
 
@@ -79,8 +82,9 @@ systemctl status vigilo-server
 
 Open <http://127.0.0.1:8080/> on the server host and sign in as `admin`.
 Select **Checks**, then **homepage**. Vigilo checks the URL at startup and
-records **up** for a 2xx response. If you see a redirect, use the final URL in your configuration
-and rebuild.
+shows **up** for an HTTP 2xx response. By default, Vigilo reports redirects
+as **down**. Use the final URL or set `follow_redirects = true;` in the
+check configuration and rebuild.
 
 To monitor additional targets, give each [check](/reference/configuration/#monitor-http-and-tcp-endpoints)
 a unique name under `services.vigilo.server.settings.checks`. To track whether

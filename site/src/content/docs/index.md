@@ -1,6 +1,6 @@
 ---
 title: Vigilo
-description: Self-hosted HTTP and TCP checks and agent monitoring.
+description: Self-hosted monitoring for the systems you run.
 editUrl: false
 head:
   - tag: title
@@ -10,7 +10,7 @@ hero:
   title: >-
     <span class="vigilo-name">Vigilo</span>
     <span class="vigilo-headline">Self-hosted monitoring</span>
-  tagline: Check website uptime and see when your agents last reported.
+  tagline: See what failed, when it happened, and when it recovered.
   image:
     html: >-
       <img src="/vigilo.svg" alt="" width="128" height="128" fetchpriority="high" />
@@ -26,15 +26,15 @@ hero:
 
 <nav class="vigilo-guides" aria-label="Monitoring guides">
   <a href="/reference/configuration/#monitor-http-and-tcp-endpoints">
-    <strong>Track service uptime</strong>
-    <span>Check a website regularly and review its response history.</span>
+    <strong>Monitor a service</strong>
+    <span>Check HTTP responses or test TCP connections.</span>
   </a>
   <a href="/reference/configuration/#set-up-agent-reporting">
     <strong>Connect a machine</strong>
-    <span>Run an agent to track when a machine last checked in.</span>
+    <span>See when the Vigilo agent last checked in.</span>
   </a>
   <a href="/reference/http-api/">
     <strong>Use the API</strong>
-    <span>Read monitoring results from your own tools.</span>
+    <span>Use monitoring data in your tools and workflows.</span>
   </a>
 </nav>

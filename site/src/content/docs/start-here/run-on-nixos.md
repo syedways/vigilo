@@ -12,11 +12,10 @@ services. If you haven't set up the server yet, start with
 
 ## Connect an agent
 
-Each agent checks in every 30 seconds. The server marks a machine **Offline**
-when more than 90 seconds have passed since its last check-in.
-
-If the agent runs on another machine, [import the module](/docs/introduction/#add-the-flake-input)
-there too.
+HTTP and TCP checks run on the server. To track a machine's
+[check-in status](/reference/configuration/#set-up-agent-reporting), run
+the Vigilo agent on that machine. If it's a separate host,
+[import the module](/docs/introduction/#add-the-flake-input) there too.
 
 Generate a unique token for each agent.
 
@@ -46,10 +45,11 @@ services.vigilo.agent = {
 ```
 
 :::tip[Agents on separate hosts]
-The example above runs both roles on one machine over loopback HTTP. For an
-agent on another host, point `server_url` at the server's HTTPS origin, either
-by configuring [TLS directly in Vigilo](/reference/configuration/#https-directly-from-vigilo)
-or placing an HTTPS reverse proxy in front of its loopback listener.
+The example uses loopback HTTP for an agent on the server itself. For a
+remote agent, set `server_url` to the server's HTTPS origin, such as
+`https://vigilo.example.com`. Configure
+[TLS directly in Vigilo](/reference/configuration/#https-directly-from-vigilo)
+or use an HTTPS reverse proxy.
 :::
 
 ### Deploy and verify
