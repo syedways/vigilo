@@ -163,8 +163,9 @@ pub fn run_with_reload(
       check,
     ),
   }
-  let staggers = check_stagger_delays(checks)
-  for name in slices.Sorted(maps.Keys(checks)) {
+  let check_ids = slices.Sorted(maps.Keys(checks))
+  let staggers = check_stagger_delays(checks, check_ids)
+  for name in check_ids {
     let Some(check) = checks.get(name) else {
       continue
     }
@@ -174,7 +175,14 @@ pub fn run_with_reload(
   if !checks.is_empty() {
     let page = |c, query| storage.history_page(db, c, query)
     handler.history = Some(
-      History { page, checks, started_at, startup_grace: grace, staggers },
+      History {
+        page,
+        checks,
+        check_ids,
+        started_at,
+        startup_grace: grace,
+        staggers,
+      },
     )
   }
   handler.incidents = Some(
@@ -245,9 +253,7 @@ fn validate_reload(initial: Config, next: Config) -> Result<(), error> {
       "listener, TLS or authentication mode changes require a restart",
     ))
   }
-  let initial_agents = slices.Sorted(maps.Keys(initial.agents))
-  let next_agents = slices.Sorted(maps.Keys(next.agents))
-  if !slices.Equal(initial_agents, next_agents) {
+  if !maps.EqualFunc(initial.agents, next.agents, |_, _| true) {
     return Err(errors.New("agent membership changes require a restart"))
   }
   if !equal_action_config(initial, next) {
@@ -349,7 +355,7 @@ fn new_handler_at(
     auth,
     readers: Map.new(),
     agent_tokens: Map.new(),
-    silences: Map.new(),
+    silences: [],
   }
   new_handler_with_access(|| snapshot, started_at, startup_grace)
 }

@@ -203,3 +203,28 @@ fn reload_requires_the_running_endpoint_storage_and_agent_names() {
   candidate.actions.dry_run = true
   assert validate_reload(initial, candidate).is_err()
 }
+
+#[test]
+fn ordered_silences_use_the_first_active_match_at_observation_time() -> Result<(), error> {
+  let mut silences = Map.new<string, Silence>()
+  silences["zone"] = Silence { id: "zone", ends_at_ms: 30, .. }
+  silences["deploy"] = Silence {
+    id: "deploy",
+    checks: ["api"],
+    starts_at_ms: Some(10),
+    ends_at_ms: 20,
+    ..,
+  }
+  let settings = Config { auth: AuthConfig.Disabled, silences, .. }
+  let (_, access) = load_access(settings, "")?
+  let ordered = access.silences
+  assert matching_silence(ordered, "api", None, 9) == Some("zone")
+  assert matching_silence(ordered, "api", None, 10) == Some("deploy")
+  assert matching_silence(ordered, "web", None, 10) == Some("zone")
+  assert matching_silence(ordered, "api", None, 20) == Some("zone")
+  assert matching_silence(ordered, "api", None, 30).is_none()
+  let assert [first, second] = list_silences(ordered, 20).silences
+  assert first.id == "deploy" && first.expired && !first.active
+  assert second.id == "zone" && !second.expired && second.active
+  Ok(())
+}

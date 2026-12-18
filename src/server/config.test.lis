@@ -312,3 +312,24 @@ fn rejects_queries_in_ntfy_click_urls() {
     "notification alerts click_url must not include a query string"
   }
 }
+
+#[test]
+fn sorting_and_duplicate_checks_leave_input_slices_unchanged() -> Result<(), error> {
+  let codes = [204, 200, 204]
+  let assert Err(duplicate) = normalize_expected_status(Some(codes))
+  assert duplicate.Error() ==
+  "expected_status must not contain duplicate status codes"
+  assert codes.equals([204, 200, 204])
+  let assert Some(sorted) = normalize_expected_status(Some(codes[..2]))?
+  assert sorted.equals([200, 204])
+  assert codes.equals([204, 200, 204])
+
+  let names = ["web", "api", "web"]
+  let assert Err(repeated) = sort_unique(names, "checks")
+  assert repeated.Error() == "checks must not contain duplicates"
+  assert names.equals(["web", "api", "web"])
+  let unique = sort_unique(names[..2], "checks")?
+  assert unique.equals(["api", "web"])
+  assert names.equals(["web", "api", "web"])
+  Ok(())
+}

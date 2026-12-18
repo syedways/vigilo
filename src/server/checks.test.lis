@@ -327,7 +327,7 @@ fn scheduler_stagger_pacing_and_semaphore_behave_deterministically() {
   for id in ["z", "a", "m"] {
     checks[id] = check
   }
-  let delays = check_stagger_delays(checks)
+  let delays = check_stagger_delays(checks, ["a", "m", "z"])
   assert delays.get("a") == Some(0 as time.Duration)
   assert delays.get("m") == Some(MAX_STAGGER_STEP)
   assert delays.get("z") == Some(2 * MAX_STAGGER_STEP)

@@ -1,7 +1,9 @@
+import "go:cmp"
 import "go:crypto/hmac"
 import "go:crypto/rand"
 import "go:crypto/sha256"
 import "go:errors"
+import "go:maps"
 import "go:net/http"
 import "go:slices"
 import "go:strings"
@@ -33,7 +35,7 @@ struct AccessSnapshot {
   auth: Auth,
   readers: ReaderTokens,
   agent_tokens: Tokens,
-  silences: Map<string, Silence>,
+  silences: Slice<Silence>,
 }
 
 fn new_access_store(
@@ -61,10 +63,10 @@ fn load_access(
   let (names, agent_tokens) = load_tokens(settings.agents, "agent", dir)?
   let readers = load_readers(settings.readers, dir)?
   let auth = load_auth(settings.auth, dir, readers, agent_tokens)?
-  Ok((
-    names,
-    AccessSnapshot { auth, readers, agent_tokens, silences: settings.silences },
-  ))
+  let silences = slices.SortedFunc(maps.Values(settings.silences), |a, b| {
+    cmp.Compare(a.id, b.id)
+  })
+  Ok((names, AccessSnapshot { auth, readers, agent_tokens, silences }))
 }
 
 fn load_readers(

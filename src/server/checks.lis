@@ -3,11 +3,9 @@ import "go:crypto/tls"
 import "go:crypto/x509"
 import "go:errors"
 import "go:fmt"
-import "go:maps"
 import "go:net"
 import "go:net/http"
 import "go:os"
-import "go:slices"
 import "go:syscall"
 import "go:time"
 
@@ -103,8 +101,8 @@ fn stagger_delay(
 
 fn check_stagger_delays(
   checks: Map<string, Check>,
+  ids: Slice<string>,
 ) -> Map<string, time.Duration> {
-  let ids = slices.Sorted(maps.Keys(checks))
   let count = ids.length()
   let mut delays = Map.new<string, time.Duration>()
   for (index, id) in ids.enumerate() {

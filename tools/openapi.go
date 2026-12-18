@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	"maps"
 	"os"
 	"reflect"
 	"strings"
@@ -70,9 +71,7 @@ func schema(t reflect.Type) object {
 func constrain(model, field string, rules object) {
 	props := schemas[model].(object)["properties"].(object)
 	target := props[field].(object)
-	for key, value := range rules {
-		target[key] = value
-	}
+	maps.Copy(target, rules)
 }
 
 func constrainValue(model, field string, rules object) {
@@ -81,9 +80,7 @@ func constrainValue(model, field string, rules object) {
 	if variants, ok := target["anyOf"].([]object); ok {
 		target = variants[0]
 	}
-	for key, value := range rules {
-		target[key] = value
-	}
+	maps.Copy(target, rules)
 }
 
 type operation struct {

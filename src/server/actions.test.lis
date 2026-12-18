@@ -314,6 +314,44 @@ fn transport_failures_preserve_automation_uncertainty_through_wrapping() {
   }
 }
 
+#[test]
+fn dispatch_orders_matching_destinations_independently_of_insertion() -> Result<(), error> {
+  let check = Check { probe: Probe.Tcp { address: "127.0.0.1:80" }, .. }
+  for ids in [["z", "other", "a"], ["a", "z", "other"]] {
+    let mut notifications = Map.new<string, NotificationConfig>()
+    let mut automations = Map.new<string, AutomationConfig>()
+    for id in ids {
+      let checks = if id == "other" { ["web"] } else { ["api"] }
+      let endpoint = f"https://example.test/{id}"
+      notifications[id] = NotificationConfig {
+        id,
+        checks,
+        cooldown: time.Minute,
+        target: NotificationTarget.Webhook { url: endpoint, method: "POST", .. },
+        ..,
+      }
+      automations[id] = AutomationConfig { id, checks, url: endpoint, .. }
+    }
+    let settings = Config {
+      auth: AuthConfig.Disabled,
+      notifications,
+      automations,
+      ..,
+    }
+    let runtime = load_action_runtime(settings, "")?
+    let plan = dispatch_plan_for_check(settings, runtime, "api", check)
+    assert plan.notifications.map(|rule| rule.destination).equals(["a", "z"])
+    assert plan.automations.map(|rule| rule.automation_name).equals(["a", "z"])
+    for rule in plan.notifications {
+      let endpoint = f"https://example.test/{rule.destination}"
+      assert rule.destination_fingerprint ==
+      fingerprint_parts(["vigilo:dest:v1", "webhook", "POST", endpoint])
+      assert rule.cooldown_ms == 60000
+    }
+  }
+  Ok(())
+}
+
 fn opening(
   check_name: string,
   checked_at_ms: int64,
