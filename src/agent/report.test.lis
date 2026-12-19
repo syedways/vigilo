@@ -8,7 +8,7 @@ import "go:time"
 import "secret"
 
 #[test]
-fn run_validates_machine_name_and_endpoint() {
+fn run_validates_reporting_before_reading_the_token() {
   let ctx = context.Background()
   let token = secret.Source.File("/missing/token")
   let config = |machine_name, endpoint| {
@@ -16,6 +16,13 @@ fn run_validates_machine_name_and_endpoint() {
       Reporting { endpoint, token, heartbeat_interval: time.Second },
     )
     Config { machine_name, reporting }
+  }
+  for heartbeat_interval in [-time.Second, 0, time.Second - time.Nanosecond] {
+    let endpoint = f"https://example.com{HEARTBEAT_PATH}"
+    let reporting = Some(Reporting { endpoint, token, heartbeat_interval })
+    let invalid = Config { machine_name: "web", reporting }
+    let assert Err(err) = run(ctx, invalid, "")
+    assert err.Error().contains("agent.heartbeat_interval")
   }
   let bad_name = config("bad\"name", f"https://example.com{HEARTBEAT_PATH}")
   let assert Err(name_err) = run(ctx, bad_name, "")

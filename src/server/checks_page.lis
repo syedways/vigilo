@@ -112,7 +112,7 @@ fn serve_checks(
     http.NotFound(response, request)
     return
   }
-  let Ok(data) = check_snapshot(history, request.Context(), name, time.Now()) else {
+  let Ok(data) = check_snapshot(history, request.Context(), name, time.Now) else {
     http.Error(
       response,
       "check history unavailable",

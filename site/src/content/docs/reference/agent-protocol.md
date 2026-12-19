@@ -15,10 +15,10 @@ Use an agent built for the reporting protocol supported by your server.
 `POST /api/v1/report/heartbeat` accepts a JSON body of up to 1 KiB with the
 configured machine name, such as `{"name":"web-01"}`. Send the machine's token
 in the `Authorization: Bearer <token>` header. Vigilo uses the server’s clock to record
-contact times. If the same agent sends several heartbeats at once or retries
-within one second of a successful write, Vigilo can acknowledge them all
-without updating the timestamp again. Each agent has its own one-second window.
-If a write fails, the agent can retry immediately.
+contact times. Vigilo can acknowledge retries less than 500 milliseconds after
+the same agent’s recorded contact without updating the timestamp again.
+Overlapping requests wait for the pending write. If it fails, the next request
+can retry immediately.
 
 | Status | Meaning |
 | --- | --- |

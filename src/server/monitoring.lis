@@ -58,51 +58,65 @@ struct History {
   staggers: Map<string, time.Duration>,
 }
 
+struct CheckSamples {
+  probes: Map<string, storage.Sample>,
+  jobs: Map<string, storage.JobState>,
+  selected: Slice<storage.Sample>,
+}
+
 impl History {
-  fn reported(
+  fn load(
     self,
     ctx: context.Context,
     ids: Slice<string>,
-  ) -> Result<Map<string, storage.JobState>, error> {
-    let jobs = ids.filter(|id| self.checks
-      .get(id)
-      .map_or(false, |check| check_kind(check) == ProbeKind.Reported))
-    if jobs.is_empty() { return Ok(Map.new<string, storage.JobState>()) }
-    (self.states)(ctx, jobs)
+    selected: Option<string>,
+  ) -> Result<CheckSamples, error> {
+    let mut probes = Map.new<string, storage.Sample>()
+    let mut reported = Slice.new<string>()
+    let samples = match selected {
+      Some(id) => check_history(self, ctx, id)?,
+      None => [],
+    }
+    for id in ids {
+      let Some(check) = self.checks.get(id) else {
+        continue
+      }
+      if let Probe.Reported { .. } = check.probe {
+        reported = reported.append(id)
+        continue
+      }
+      let latest = if selected == Some(id) {
+        samples.get(0)
+      } else {
+        latest_sample(self, ctx, id)?
+      }
+      if let Some(sample) = latest { probes[id] = sample }
+    }
+    let jobs = if reported.is_empty() {
+      Map.new<string, storage.JobState>()
+    } else {
+      (self.states)(ctx, reported)?
+    }
+    Ok(CheckSamples { probes, jobs, selected: samples })
   }
 
   fn current(
     self,
-    ctx: context.Context,
     id: string,
     check: Check,
+    samples: CheckSamples,
     now: time.Time,
-    states: Map<string, storage.JobState>,
-    loaded: Option<Slice<storage.Sample>>,
   ) -> Result<(Option<storage.Sample>, bool), error> {
     if let Probe.Reported { source, deadlines } = check.probe {
-      let state = registered_job(states, id)?
+      let state = registered_job(samples.jobs, id)?
       let freshness = state.freshness(deadlines, now.UnixMilli())
       return Ok((state.sample(source), freshness.missing || freshness.stale))
     }
-    let latest = match loaded {
-      Some(samples) => samples.get(0),
-      None => latest_sample(self, ctx, id)?,
-    }
-    Ok((latest, self.is_stale(id, check, latest, now)))
-  }
-
-  fn is_stale(
-    self,
-    id: string,
-    check: Check,
-    latest: Option<storage.Sample>,
-    now: time.Time,
-  ) -> bool {
+    let latest = samples.probes.get(id)
     let first_due = self.started_at
       .Add(self.startup_grace)
       .Add(self.staggers.get(id).unwrap_or(0))
-    check_stale(check, latest, first_due, now)
+    Ok((latest, check_stale(check, latest, first_due, now)))
   }
 
   fn in_startup_grace(self, now: time.Time) -> bool {
@@ -166,30 +180,23 @@ fn check_snapshot(
   history: History,
   ctx: context.Context,
   name: string,
-  now: time.Time,
+  clock: fn() -> time.Time,
 ) -> Result<CheckSnapshot, error> {
   let names = history.check_ids
   let selected = if name == "" { names.get(0).unwrap_or("") } else { name }
   let selected_name = history.checks
     .get(selected)
     .map_or(selected, |check| check.name)
+  let loaded = history.load(ctx, names, Some(selected))?
+  let now = clock()
   let in_startup_grace = history.in_startup_grace(now)
-  let samples = check_history(history, ctx, selected)?
-  let states = history.reported(ctx, names)?
+  let samples = loaded.selected
   let mut checks = Slice.new<CheckStatus>().reserve(names.length())
   for check_id in names {
     let Some(check) = history.checks.get(check_id) else {
       continue
     }
-    let loaded = if check_id == selected { Some(samples) } else { None }
-    let (latest, stale) = history.current(
-      ctx,
-      check_id,
-      check,
-      now,
-      states,
-      loaded,
-    )?
+    let (latest, stale) = history.current(check_id, check, loaded, now)?
     checks = checks.append(
       CheckStatus {
         id: check_id,

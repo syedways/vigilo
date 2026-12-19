@@ -169,7 +169,7 @@ impl Sources {
 fn list_sources(
   registrations: Option<Sources>,
   ctx: context.Context,
-  now: int64,
+  clock: fn() -> time.Time,
 ) -> Result<SourceList, error> {
   let mut sources = Slice.make<SourceInfo>(0)
   if let Some(configured) = registrations {
@@ -178,6 +178,7 @@ fn list_sources(
       ids = ids.append(checks...)
     }
     let states = (configured.states)(ctx, ids)?
+    let now = clock().UnixMilli()
     for id in configured.names {
       sources = sources.append(configured.info(states, id, now)?)
     }
@@ -332,7 +333,7 @@ fn serve_sources(
   let Ok(list) = list_sources(
     handler.reports.map(|reports| reports.sources),
     request.Context(),
-    time.Now().UnixMilli(),
+    time.Now,
   ) else {
     http.Error(response, "reports unavailable", http.StatusServiceUnavailable)
     return

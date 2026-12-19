@@ -1,6 +1,7 @@
 import "go:context"
 import "go:time"
 
+import "secret"
 import "storage"
 
 #[test]
@@ -79,7 +80,7 @@ fn check_snapshot_reuses_selected_history_and_keeps_pending_checks() -> Result<(
       Ok(storage.Page { samples, .. })
     },
   }
-  let snapshot = check_snapshot(history, context.Background(), "", now)?
+  let snapshot = check_snapshot(history, context.Background(), "", || now)?
   assert snapshot.selected == "api"
   assert snapshot.selected_name == "API Health"
   assert snapshot.in_startup_grace
@@ -175,7 +176,11 @@ fn sources_share_one_snapshot_and_keep_empty_registrations() -> Result<(), error
       Ok(states)
     },
   }
-  let list = list_sources(Some(sources), context.Background(), 200)?
+  let list = list_sources(
+    Some(sources),
+    context.Background(),
+    || time.UnixMilli(200),
+  )?
   assert reads == 1
   let assert [empty, remote, storage_source] = list.sources
   assert empty.checks.is_empty()
@@ -197,11 +202,63 @@ fn sources_share_one_snapshot_and_keep_empty_registrations() -> Result<(), error
   }
   let ctx = context.Background()
   let now = time.UnixMilli(200)
-  let assert Ok(api) = check_list(Some(history), ctx, now)
+  let assert Ok(samples) = check_samples(Some(history), ctx)
+  let assert Ok(api) = check_list(Some(history), samples, now)
   assert reads == 2
   assert api.length() == 3
-  let page = check_snapshot(history, ctx, "a", now)?
+  let page = check_snapshot(history, ctx, "a", || now)?
   assert reads == 3
   assert page.checks.length() == 3
+  Ok(())
+}
+
+#[test]
+fn monitoring_evaluates_contacts_received_during_reads_at_one_time() -> Result<(), error> {
+  let start = time.Unix(1000, 0)
+  let contact = start.Add(time.Second)
+  let mut now = start
+  let mut registrations = Map.new<string, AgentRegistration>()
+  registrations["web"] = AgentRegistration {
+    offline_after: time.Second,
+    token: secret.Source.File("/unused"),
+  }
+  let mut handler = new_handler_at(Auth.Disabled, start, 0)?
+  handler.agents = Some(
+    Agents {
+      names: ["web"],
+      registrations,
+      tokens: || Map.new(),
+      record: |_, _| Ok(()),
+      contacts: |_| {
+        now = contact
+        let mut contacts = Map.new<string, time.Time>()
+        contacts["web"] = contact
+        Ok(contacts)
+      },
+    },
+  )
+  let ctx = context.Background()
+  for operation in [Read.Status, Read.Agents] {
+    now = start
+    let req = ReadRequest { operation, .. }
+    let assert Ok(body) = monitoring_read(
+      handler,
+      (handler.access)(),
+      ctx,
+      req,
+      || now,
+    )
+    let agents = if let Some(snapshot) = assert_type<StatusSnapshot>(body) {
+      assert snapshot.captured_at_ms == contact.UnixMilli()
+      assert snapshot.server.uptime_ms == 1000
+      snapshot.agents
+    } else {
+      let assert Some(list) = assert_type<AgentList>(body)
+      list.agents
+    }
+    let assert [web] = agents
+    assert web.last_contact_ms == Some(contact.UnixMilli())
+    assert web.online
+  }
   Ok(())
 }
