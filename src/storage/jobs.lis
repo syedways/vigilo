@@ -358,7 +358,7 @@ pub fn process_jobs(
     let enqueued = process_job(tx, ctx, batch, now)?
     if enqueued { wake = true }
   }
-  tx.Commit()?
+  commit_history(tx, ctx)?
   Ok(wake)
 }
 
@@ -384,7 +384,7 @@ fn process_job(
   if !results.is_empty() {
     if accepted.is_empty() { return Ok(false) }
     if state.freshness(job.deadlines, now).reason() != state.overdue {
-      let (prior, _, opened) = evaluate_deadlines(tx, ctx, job, state, now)?
+      let (prior, _, opened) = evaluate_deadlines(tx, ctx, job, state, now, [])?
       state = prior
       wake = opened
     }
@@ -393,6 +393,7 @@ fn process_job(
       state.received_at_ms.unwrap_or(received),
     ))
   }
+  let mut evidence = Slice.new<Sample>()
   for result in accepted {
     let sample = job_sample(result)
     insert_sample(tx, ctx, job.id, sample)?
@@ -415,25 +416,13 @@ fn process_job(
     }
     if state.latest.map_or(true, |last| supersedes(result, last)) {
       state.latest = Some(result)
-      // a new deadline failure replaces the health decision for an already expired observation.
-      // ongoing staleness must not count the same missed deadline again on every reported failure.
-      let reason = state.freshness(job.deadlines, now).reason()
-      let apply = match result.outcome {
-        "success" => reason.is_none(),
-        "failure" => reason.is_none() || reason == state.overdue,
+      // an expired success cannot recover an incident, even if a later report is fresh.
+      let counts = match result.outcome {
+        "success" => state.freshness(job.deadlines, now).reason().is_none(),
+        "failure" => true,
         _ => false,
       }
-      if apply {
-        let observation = Observation {
-          check_name: job.id,
-          sample: Sample { checked_at_ms: now, ..sample },
-          policy: job.policy,
-          dispatch: job.dispatch,
-          silenced_by: job.silenced_by,
-        }
-        let outcome = apply_observation(tx, ctx, observation)?
-        wake = wake || outcome.enqueued_work
-      }
+      if counts { evidence = evidence.append(sample) }
     }
   }
   let (final_state, next, enqueued) = evaluate_deadlines(
@@ -442,6 +431,7 @@ fn process_job(
     job,
     state,
     now,
+    evidence,
   )?
   save_job(tx, ctx, job.id, final_state, next)?
   Ok(wake || enqueued)
@@ -461,12 +451,14 @@ fn evaluate_deadlines(
   job: Job,
   current_state: JobState,
   now: int64,
+  evidence: Slice<Sample>,
 ) -> Result<(JobState, Option<int64>, bool), error> {
   let mut state = current_state
   let freshness = state.freshness(job.deadlines, now)
   let reason = freshness.reason()
   let changed = reason != state.overdue
   state.overdue = reason
+  // only a new deadline failure replaces the reported evidence for the batch.
   if let Some(failure) = reason {
     if changed {
       let sample = deadline_sample(job.source, failure, now)
@@ -484,9 +476,21 @@ fn evaluate_deadlines(
       return Ok((state, freshness.next(now, reminder), outcome.enqueued_work))
     }
   }
+  let mut wake = false
+  for sample in evidence {
+    let observation = Observation {
+      check_name: job.id,
+      sample: Sample { checked_at_ms: now, ..sample },
+      policy: job.policy,
+      dispatch: job.dispatch,
+      silenced_by: job.silenced_by,
+    }
+    let outcome = apply_observation(tx, ctx, observation)?
+    wake = wake || outcome.enqueued_work
+  }
   // a fresh report or a skip need not have recovered an open incident.
-  let (reminder, wake) = refresh_reminder(tx, ctx, job, now)?
-  Ok((state, freshness.next(now, reminder), wake))
+  let (reminder, reminded) = refresh_reminder(tx, ctx, job, now)?
+  Ok((state, freshness.next(now, reminder), wake || reminded))
 }
 
 fn save_job(

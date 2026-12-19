@@ -307,7 +307,7 @@ pub fn record_observation(
   defer tx.Rollback()
   insert_sample(tx, ctx, obs.check_name, obs.sample)?
   let outcome = apply_observation(tx, ctx, obs)?
-  tx.Commit()?
+  commit_history(tx, ctx)?
   Ok(outcome)
 }
 

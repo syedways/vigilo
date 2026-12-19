@@ -35,7 +35,7 @@ pub fn record(
   let mut tx = db.BeginTx(ctx, None)?
   defer tx.Rollback()
   insert_sample(tx, ctx, name, sample)?
-  tx.Commit()
+  commit_history(tx, ctx)
 }
 
 fn insert_sample(
@@ -62,12 +62,19 @@ fn insert_sample(
     to_sql_null(sample.detail),
     to_sql_null(result),
   )?
+  Ok(())
+}
+
+fn commit_history(
+  tx: mut Ref<sql.Tx>,
+  ctx: context.Context,
+) -> Result<(), error> {
   let _ = tx.ExecContext(
     ctx,
     "DELETE FROM check_results WHERE checked_at_ms < ?",
     retention_cutoff(),
   )?
-  Ok(())
+  tx.Commit()
 }
 
 fn to_sql_null<T: Zeroable>(value: Option<T>) -> sql.Null<T> {

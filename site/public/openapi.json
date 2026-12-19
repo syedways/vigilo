@@ -2199,7 +2199,7 @@
         "description": "The outcome of one check observation, including timing, failure classification, HTTP status, verified TLS expiry, and bounded diagnostics.",
         "properties": {
           "checked_at_ms": {
-            "description": "Unix timestamp in milliseconds when the check began.",
+            "description": "Unix time in milliseconds when a probe started, a reported job completed, or the server detected a missed deadline.",
             "format": "int64",
             "type": "integer"
           },

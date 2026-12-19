@@ -414,7 +414,7 @@ func document() object {
 	constrainValue("JobResult", "exit_status", object{"minimum": 0, "maximum": 255})
 	constrain("Sample", "result", object{"description": "Original reported result, or null for probes and generated deadline failures."})
 	constrain("Sample", "source", object{"description": "Identity of the source that recorded this observation.", "minLength": 1})
-	constrain("Sample", "checked_at_ms", object{"description": "Unix timestamp in milliseconds when the check began."})
+	constrain("Sample", "checked_at_ms", object{"description": "Unix time in milliseconds when a probe started, a reported job completed, or the server detected a missed deadline."})
 	constrain("AgentInfo", "name", identity)
 	constrain("AgentInfo", "name", object{"description": "Registered agent name."})
 	constrain("Sample", "outcome", object{"description": "Whether the observation succeeded (`up`) or failed (`down`).", "enum": []string{"up", "down"}})
