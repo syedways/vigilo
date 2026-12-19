@@ -7,18 +7,19 @@ pub fn record_contact(
   ctx: context.Context,
   name: string,
   now: fn() -> time.Time,
-) -> Result<(), error> {
+) -> Result<time.Time, error> {
   // sample the wall clock after acquiring the single database connection.
   let mut conn = db.Conn(ctx)?
   defer conn.Close()
+  let ns = now().UnixNano()
   let _ = conn.ExecContext(
     ctx,
     "INSERT INTO agent_contacts (name, contacted_at_ns) VALUES (?, ?)
      ON CONFLICT(name) DO UPDATE SET contacted_at_ns = excluded.contacted_at_ns",
     name,
-    now().UnixNano(),
+    ns,
   )?
-  Ok(())
+  Ok(time.Unix(0, ns))
 }
 
 pub fn contacts(

@@ -7,7 +7,8 @@ import "go:time"
 
 import "agent"
 
-const HEARTBEAT_WRITE_COOLDOWN: time.Duration = time.Second
+// leave room for jitter between scheduled heartbeats at the minimum interval.
+const HEARTBEAT_WRITE_COOLDOWN: time.Duration = agent.MIN_HEARTBEAT_INTERVAL / 2
 
 struct Agents {
   registrations: Map<string, AgentRegistration>,
@@ -24,7 +25,7 @@ impl Agents {
 }
 
 fn coalesce_records(
-  record: fn(context.Context, string) -> Result<(), error>,
+  record: fn(context.Context, string) -> Result<time.Time, error>,
   now: fn() -> time.Time,
 ) -> fn(context.Context, string) -> Result<(), error> {
   let mut mu = sync.Mutex { .. }
@@ -32,7 +33,6 @@ fn coalesce_records(
   let mut in_flight = Map.new<string, Channel<()>>()
   |ctx, name| {
     loop {
-      let started = now()
       mu.Lock()
       // an overlapping request must not acknowledge a write that may still fail.
       if let Some(pending) = in_flight.get(name) {
@@ -49,7 +49,7 @@ fn coalesce_records(
         }
       }
       if let Some(prev) = last.get(name) {
-        let age = started.Sub(prev)
+        let age = now().Sub(prev)
         if age >= 0 && age < HEARTBEAT_WRITE_COOLDOWN {
           mu.Unlock()
           return Ok(())
@@ -61,10 +61,10 @@ fn coalesce_records(
       let saved = record(ctx, name)
       mu.Lock()
       in_flight.delete(name)
-      if saved.is_ok() { last[name] = now() }
+      if let Ok(contact) = saved { last[name] = contact }
       mu.Unlock()
       finished.close()
-      return saved
+      return saved.map(|_| ())
     }
   }
 }

@@ -64,14 +64,12 @@ fn load_access(
   let (names, agent_tokens) = load_tokens(settings.agents, "agent", dir)?
   let readers = load_readers(settings.readers, dir)?
   let source_tokens = load_sources(settings.sources, dir)?
-  let mut reporters = maps.Clone(agent_tokens)
-  for (digest, name) in source_tokens {
-    if reporters.get(digest).is_some() {
+  for (digest, _) in source_tokens {
+    if agent_tokens.get(digest).is_some() {
       return Err(errors.New("sources and agents must use distinct tokens"))
     }
-    reporters[digest] = name
   }
-  let auth = load_auth(settings.auth, dir, readers, reporters)?
+  let auth = load_auth(settings.auth, dir, readers, agent_tokens, source_tokens)?
   let silences = slices.SortedFunc(maps.Values(settings.silences), |a, b| {
     cmp.Compare(a.id, b.id)
   })
@@ -184,10 +182,12 @@ fn load_auth(
   config: AuthConfig,
   credentials_dir: string,
   readers: ReaderTokens,
-  reporters: Tokens,
+  agents: Tokens,
+  sources: Tokens,
 ) -> Result<Auth, error> {
+  let is_reporter = |id| agents.get(id).is_some() || sources.get(id).is_some()
   for (digest, _) in readers {
-    if reporters.get(digest).is_some() {
+    if is_reporter(digest) {
       return Err(errors.New("readers and reporters must use distinct tokens"))
     }
   }
@@ -202,7 +202,7 @@ fn load_auth(
       }
       if let Ok(token) = secret.decode_token(password as string) {
         let id = secret.digest_token(token)
-        if readers.get(id).is_some() || reporters.get(id).is_some() {
+        if readers.get(id).is_some() || is_reporter(id) {
           return Err(errors.New("admin password must differ from bearer tokens"))
         }
       }

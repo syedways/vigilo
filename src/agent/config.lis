@@ -8,6 +8,8 @@ import "go:time"
 import "ascii"
 import "secret"
 
+pub const MIN_HEARTBEAT_INTERVAL: time.Duration = time.Second
+
 pub const MAX_HEARTBEAT_BYTES = 1024
 
 pub const HEARTBEAT_PATH = "/api/v1/report/heartbeat"

@@ -56,7 +56,7 @@ fn validate_agent(
     raw,
     "agent.heartbeat_interval",
     30 * time.Second,
-    time.Second,
+    agent.MIN_HEARTBEAT_INTERVAL,
   )?
   let reporting = Some(agent.Reporting { endpoint, token, heartbeat_interval })
   Ok(agent.Config { machine_name, reporting })

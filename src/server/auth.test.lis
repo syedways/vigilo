@@ -21,17 +21,17 @@ fn password_auth_loads_once_and_matches_the_exact_secret() -> Result<(), error> 
   }
   for short in ["12345", "ééééé"] {
     os.WriteFile(path, f"{short}\r\n".bytes(), 0o600)?
-    let assert Err(err) = load_auth(config, "", empty_readers, empty)
+    let assert Err(err) = load_auth(config, "", empty_readers, empty, empty)
     assert err.Error() == "admin password must contain at least 6 characters"
   }
   for accepted in ["123456", "aaaaaa", "éééééé", "operator"] {
     os.WriteFile(path, f"{accepted}\n".bytes(), 0o600)?
-    assert load_auth(config, "", empty_readers, empty).is_ok()
+    assert load_auth(config, "", empty_readers, empty, empty).is_ok()
   }
 
   let password = " pebbles:lantern:fen "
   os.WriteFile(path, f"{password}\r\n".bytes(), 0o600)?
-  let auth = load_auth(config, "", empty_readers, empty)?
+  let auth = load_auth(config, "", empty_readers, empty, empty)?
   os.WriteFile(path, "new-secret-fern-cloud\n".bytes(), 0o600)?
   let handler = new_handler(auth)?
 
@@ -47,7 +47,7 @@ fn password_auth_loads_once_and_matches_the_exact_secret() -> Result<(), error> 
     handler.ServeHTTP(response, request)
     assert response.Code == code
   }
-  let rotated = load_auth(config, "", empty_readers, empty)?
+  let rotated = load_auth(config, "", empty_readers, empty, empty)?
   let mut request = httptest.NewRequest("GET", "/private", None)
   request.SetBasicAuth("operator", "new-secret-fern-cloud")
   assert permits(rotated, request)
@@ -75,7 +75,7 @@ fn disabled_auth_skips_secrets_and_health_is_public() -> Result<(), error> {
   let empty = Map.new<Array<byte, 32>, string>()
   let empty_readers = Map.new<Array<byte, 32>, ReaderGrant>()
   let disabled = new_handler(
-    load_auth(AuthConfig.Disabled, "", empty_readers, empty)?,
+    load_auth(AuthConfig.Disabled, "", empty_readers, empty, empty)?,
   )?
   for (host, code) in [
     ("localhost", http.StatusNotFound),
@@ -161,6 +161,7 @@ fn reader_loading_supports_rotation_revocation_and_collision_rejection() -> Resu
     "",
     valid_readers,
     reporters,
+    Map.new(),
   )
   assert err.Error().contains("readers and reporters must use distinct tokens")
   Ok(())

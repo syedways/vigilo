@@ -413,7 +413,7 @@ fn serve_monitoring(
     }
   }
   let req = ReadRequest { operation, key, query }
-  match monitoring_read(handler, access, request.Context(), req) {
+  match monitoring_read(handler, access, request.Context(), req, time.Now) {
     Ok(body) => api_json(response, http.StatusOK, body),
     Err(reason) => api_error(response, reason),
   }
@@ -442,6 +442,7 @@ fn monitoring_read(
   access: AccessSnapshot,
   ctx: context.Context,
   req: ReadRequest,
+  clock: fn() -> time.Time,
 ) -> Result<Unknown, ApiError> {
   let ReadRequest { operation, key, query } = req
   if query != "" && !allows_query(operation) { return Err(ApiError.Invalid) }
@@ -451,17 +452,21 @@ fn monitoring_read(
       if history.checks.get(key).is_none() { return Err(ApiError.Missing) }
       Ok(read_history(history, ctx, key, query)?)
     },
-    Read.Server => Ok(server_info(handler.overview, time.Now())),
+    Read.Server => Ok(server_info(handler.overview, clock())),
     Read.Status => {
-      let now = time.Now()
+      let samples = check_samples(handler.history, ctx)?
+      let contacts = agent_contacts(handler.agents, ctx)?
+      // a heartbeat can land during the reads. evaluate all rows at one time afterward.
+      let now = clock()
       let server = server_info(handler.overview, now)
-      let checks = check_list(handler.history, ctx, now)?
-      let agents = agent_list(handler.agents, ctx, now)?
+      let checks = check_list(handler.history, samples, now)?
+      let agents = agent_list(handler.agents, contacts, now)
       let captured_at_ms = now.UnixMilli()
       Ok(StatusSnapshot { captured_at_ms, server, checks, agents })
     },
     Read.Checks => {
-      let checks = check_list(handler.history, ctx, time.Now())?
+      let samples = check_samples(handler.history, ctx)?
+      let checks = check_list(handler.history, samples, clock())?
       Ok(CheckList { checks })
     },
     Read.Check => {
@@ -469,7 +474,7 @@ fn monitoring_read(
       let history = handler.history.ok_or(ApiError.Missing)?
       let check = history.checks.get(id).ok_or(ApiError.Missing)?
       let latest = latest_sample(history, ctx, id).map_err(storage_unavailable)?
-      let stale = history.is_stale(id, check, latest, time.Now())
+      let stale = history.is_stale(id, check, latest, clock())
       let (expected_status, follow_redirects) = match check.probe {
         Probe.Http { expected_status, follow_redirects, .. } => (
           expected_status,
@@ -514,7 +519,7 @@ fn monitoring_read(
       let state = (incidents.check_state)(ctx, key).map_err(storage_unavailable)?
       Ok(check_incident_info(check, state))
     },
-    Read.Silences => Ok(list_silences(access.silences, time.Now().UnixMilli())),
+    Read.Silences => Ok(list_silences(access.silences, clock().UnixMilli())),
     Read.Notifications => Ok(list_notifications(handler, ctx, query)?),
     Read.Notification => {
       let id = parse_positive_id(key)?
@@ -534,7 +539,8 @@ fn monitoring_read(
       Ok(automation_info(record, actions.checks))
     },
     Read.Agents => {
-      let agents = agent_list(handler.agents, ctx, time.Now())?
+      let contacts = agent_contacts(handler.agents, ctx)?
+      let agents = agent_list(handler.agents, contacts, clock())
       Ok(AgentList { agents })
     },
     Read.Agent => {
@@ -542,12 +548,7 @@ fn monitoring_read(
       let configured = handler.agents.ok_or(ApiError.Missing)?
       if !configured.names.contains(name) { return Err(ApiError.Missing) }
       let contacts = (configured.contacts)(ctx).map_err(storage_unavailable)?
-      Ok(agent_info(
-        name,
-        contacts.get(name),
-        time.Now(),
-        configured.window(name),
-      ))
+      Ok(agent_info(name, contacts.get(name), clock(), configured.window(name)))
     },
   }
 }
@@ -562,9 +563,26 @@ fn server_info(overview: Overview, now: time.Time) -> ServerInfo {
   }
 }
 
-fn check_list(
+fn check_samples(
   history_opt: Option<History>,
   ctx: context.Context,
+) -> Result<Slice<Option<storage.Sample>>, ApiError> {
+  let Some(history) = history_opt else {
+    return Ok([])
+  }
+  let mut samples = Slice
+    .new<Option<storage.Sample>>()
+    .reserve(history.check_ids.length())
+  for id in history.check_ids {
+    let latest = latest_sample(history, ctx, id).map_err(storage_unavailable)?
+    samples = samples.append(latest)
+  }
+  Ok(samples)
+}
+
+fn check_list(
+  history_opt: Option<History>,
+  samples: Slice<Option<storage.Sample>>,
   now: time.Time,
 ) -> Result<Slice<CheckInfo>, ApiError> {
   let Some(history) = history_opt else {
@@ -572,9 +590,9 @@ fn check_list(
   }
   let ids = history.check_ids
   let mut checks = Slice.make<CheckInfo>(0).reserve(ids.length())
-  for id in ids {
+  for (index, id) in ids.enumerate() {
     let check = history.checks.get(id).ok_or(ApiError.Missing)?
-    let latest = latest_sample(history, ctx, id).map_err(storage_unavailable)?
+    let latest = samples[index]
     let stale = history.is_stale(id, check, latest, now)
     checks = checks.append(
       CheckInfo {
@@ -591,21 +609,30 @@ fn check_list(
   Ok(checks)
 }
 
-fn agent_list(
-  agents_opt: Option<Agents>,
+fn agent_contacts(
+  agents: Option<Agents>,
   ctx: context.Context,
-  now: time.Time,
-) -> Result<Slice<AgentInfo>, ApiError> {
-  let Some(configured) = agents_opt else {
-    return Ok([])
+) -> Result<Map<string, time.Time>, ApiError> {
+  let Some(configured) = agents else {
+    return Ok(Map.new())
   }
-  let contacts = (configured.contacts)(ctx).map_err(storage_unavailable)?
-  Ok(configured.names.map(|name| agent_info(
+  (configured.contacts)(ctx).map_err(storage_unavailable)
+}
+
+fn agent_list(
+  agents: Option<Agents>,
+  contacts: Map<string, time.Time>,
+  now: time.Time,
+) -> Slice<AgentInfo> {
+  let Some(configured) = agents else {
+    return []
+  }
+  configured.names.map(|name| agent_info(
     name,
     contacts.get(name),
     now,
     configured.window(name),
-  )))
+  ))
 }
 
 fn agent_info(

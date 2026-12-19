@@ -103,14 +103,16 @@ fn migrations_are_idempotent_and_preserve_data() -> Result<(), error> {
   ] = history
   assert source == SERVER_SOURCE
 
-  let first = time.Unix(10, 0)
-  let later = first.Add(time.Nanosecond)
-  record_contact(reopened, ctx, "web", || later)?
-  record_contact(reopened, ctx, "web", || first)?
+  let later = time.Now()
+  let first = later.Add(-time.Nanosecond)
+  let _ = record_contact(reopened, ctx, "web", || later)?
+  let saved = record_contact(reopened, ctx, "web", || first)?
   let latest = contacts(reopened, ctx)?
   let assert Some(contact) = latest.get("web")
   assert contact.Equal(first)
-  record_contact(reopened, ctx, "worker", || later)?
+  // the cooldown must use the same wall clock as contacts read from sqlite.
+  assert saved == contact
+  let _ = record_contact(reopened, ctx, "worker", || later)?
   prune_contacts(reopened, ctx, ["web"])?
   let pruned = contacts(reopened, ctx)?
   assert pruned.get("web").is_some()
