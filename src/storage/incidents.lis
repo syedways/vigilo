@@ -334,17 +334,18 @@ fn apply_observation(
 fn refresh_reminder(
   tx: mut Ref<sql.Tx>,
   ctx: context.Context,
-  obs: Observation,
+  job: Job,
+  now: int64,
 ) -> Result<(Option<int64>, bool), error> {
-  let mut row = tx.QueryRowContext(ctx, SELECT_STATE_SQL, obs.check_name)
-  let current = scan_check_state_row(row, obs.check_name)?
+  let mut row = tx.QueryRowContext(ctx, SELECT_STATE_SQL, job.id)
+  let current = scan_check_state_row(row, job.id)?
   let IncidentPhase.Firing { incident_id, next_reminder_at_ms } = current.phase else {
     return Ok((None, false))
   }
   let (deadline, due) = reminder_deadline(
-    obs.policy.reminder_interval_ms,
+    job.policy.reminder_interval_ms,
     next_reminder_at_ms,
-    obs.sample.checked_at_ms,
+    now,
   )
   if deadline == next_reminder_at_ms { return Ok((deadline, false)) }
   let phase = IncidentPhase.Firing {
@@ -357,7 +358,14 @@ fn refresh_reminder(
     transition_from: None,
     reminder_due: due,
   }
-  let suppressed = active_dependency_failure(tx, ctx, obs.policy.depends_on)?
+  let obs = Observation {
+    check_name: job.id,
+    sample: Sample { source: job.source, checked_at_ms: now, .. },
+    policy: job.policy,
+    dispatch: job.dispatch,
+    silenced_by: job.silenced_by,
+  }
+  let suppressed = active_dependency_failure(tx, ctx, job.policy.depends_on)?
   let outcome = persist_evaluation(tx, ctx, obs, evaluation, suppressed)?
   Ok((deadline, outcome.enqueued_work))
 }

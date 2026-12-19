@@ -541,16 +541,22 @@ fn monitoring_read(
       Ok(automation_info(record, actions.checks))
     },
     Read.Sources => Ok(
-      list_sources(handler.reports, ctx, time.Now().UnixMilli()).map_err(
+      list_sources(
+          handler.reports.map(|reports| reports.sources),
+          ctx,
+          time.Now().UnixMilli(),
+        ).map_err(
         storage_unavailable,
       )?,
     ),
     Read.Source => {
-      let reports = handler.reports.ok_or(ApiError.Missing)?
-      if !reports.names.contains(key) { return Err(ApiError.Missing) }
+      let sources = handler.reports.ok_or(ApiError.Missing)?.sources
+      if !sources.names.contains(key) { return Err(ApiError.Missing) }
+      let ids = sources.by_source.get(key).unwrap_or([])
+      let states = (sources.states)(ctx, ids).map_err(storage_unavailable)?
       Ok(
-        reports
-          .info(ctx, key, time.Now().UnixMilli())
+        sources
+          .info(states, key, time.Now().UnixMilli())
           .map_err(storage_unavailable)?,
       )
     },

@@ -9,13 +9,17 @@ import "go:time"
 import "agent"
 import "storage"
 
-struct Reports {
+struct Sources {
   names: Slice<string>,
   checks: Map<string, Check>,
-  ids: Slice<string>,
+  by_source: Map<string, Slice<string>>,
+  states: fn(context.Context, Slice<string>) -> Result<Map<string, storage.JobState>, error>,
+}
+
+struct Reports {
+  sources: Sources,
   runner: CheckRunner,
   save: fn(context.Context, Slice<storage.Job>, int64) -> Result<(), error>,
-  state: fn(context.Context, string, string) -> Result<storage.JobState, error>,
   due: fn(context.Context, int64) -> Result<Slice<string>, error>,
 }
 
@@ -55,9 +59,26 @@ fn same_reported_checks(
   reflect.DeepEqual(reported_checks(initial), reported_checks(next))
 }
 
+fn checks_by_source(
+  checks: Map<string, Check>,
+  ids: Slice<string>,
+) -> Map<string, Slice<string>> {
+  let mut groups = Map.new<string, Slice<string>>()
+  for id in ids {
+    let Some(check) = checks.get(id) else {
+      continue
+    }
+    if let Probe.Reported { source, .. } = check.probe {
+      let group = groups.get(source).unwrap_or([])
+      groups[source] = group.append(id)
+    }
+  }
+  groups
+}
+
 impl Reports {
   fn job(self, id: string, now: int64) -> Option<storage.Job> {
-    let check = self.checks.get(id)?
+    let check = self.sources.checks.get(id)?
     let Probe.Reported { source, deadlines } = check.probe else {
       return None
     }
@@ -94,24 +115,27 @@ impl Reports {
     }
     (self.save)(self.runner.ctx, jobs, now)
   }
+}
 
+impl Sources {
   fn info(
     self,
-    ctx: context.Context,
+    states: Map<string, storage.JobState>,
     id: string,
     now: int64,
   ) -> Result<SourceInfo, error> {
     let mut checks = Slice.make<ExpectedCheck>(0)
     let mut last_report_at_ms: Option<int64> = None
-    for name in self.ids {
+    for name in self.by_source.get(id).unwrap_or([]) {
       let Some(check) = self.checks.get(name) else {
         continue
       }
-      let Probe.Reported { source, deadlines } = check.probe else {
+      let Probe.Reported { deadlines, .. } = check.probe else {
         continue
       }
-      if source != id { continue }
-      let state = (self.state)(ctx, name, id)?
+      let state = states
+        .get(name)
+        .ok_or_else(|| fmt.Errorf("missing registration for %s", name))?
       if let Some(received) = state.received_at_ms {
         last_report_at_ms = Some(max(
           last_report_at_ms.unwrap_or(received),
@@ -136,14 +160,19 @@ impl Reports {
 }
 
 fn list_sources(
-  reports: Option<Reports>,
+  registrations: Option<Sources>,
   ctx: context.Context,
   now: int64,
 ) -> Result<SourceList, error> {
   let mut sources = Slice.make<SourceInfo>(0)
-  if let Some(configured) = reports {
+  if let Some(configured) = registrations {
+    let mut ids = Slice.new<string>()
+    for (_, checks) in configured.by_source {
+      ids = ids.append(checks...)
+    }
+    let states = (configured.states)(ctx, ids)?
     for id in configured.names {
-      sources = sources.append(configured.info(ctx, id, now)?)
+      sources = sources.append(configured.info(states, id, now)?)
     }
   }
   Ok(SourceList { sources })
@@ -294,7 +323,7 @@ fn serve_sources(
   request: Ref<http.Request>,
 ) {
   let Ok(list) = list_sources(
-    handler.reports,
+    handler.reports.map(|reports| reports.sources),
     request.Context(),
     time.Now().UnixMilli(),
   ) else {

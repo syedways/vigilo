@@ -305,3 +305,59 @@ fn reminders_reuse_the_latest_failure_evidence() -> Result<(), error> {
   let assert ["daily"] = due_jobs(db, ctx, due + 1000)?
   Ok(())
 }
+
+#[test]
+fn reminders_run_before_freshness_expires_and_after_a_skip() -> Result<(), error> {
+  let (connection, cleanup) = action_database()?
+  let mut db = connection
+  defer cleanup()
+  let ctx = context.Background()
+  let base = expected_job("daily", Some(8000), None)
+  let assert [rule] = cooldown_observation(base.id).dispatch.notifications
+  let job = Job {
+    policy: IncidentPolicy {
+      failure_threshold: 1,
+      reminder_interval_ms: Some(1000),
+      ..base.policy,
+    },
+    dispatch: DispatchPlan {
+      notifications: [
+        NotificationRule {
+          events: [EventKind.Reminder],
+          cooldown_ms: 0,
+          ..rule,
+        },
+      ],
+      ..,
+    },
+    ..base,
+  }
+  register_checks(db, ctx, owners_for([job]), START_MS)?
+  let failed = completed_job(job, "bad", START_MS, "failure")
+  let _ = process_jobs(db, ctx, [failed], START_MS)?
+  let before = due_jobs(db, ctx, START_MS + 999)?
+  assert before.is_empty()
+  let assert ["daily"] = due_jobs(db, ctx, START_MS + 1000)?
+  let _ = process_jobs(db, ctx, [job], START_MS + 1000)?
+  let assert Some(first) = claim_due_notification(db, ctx, START_MS + 1000)?
+  assert first.reason == Some("job_failed")
+  assert first.consecutive_failures == 1
+
+  let missed = START_MS + 8000
+  let _ = process_jobs(db, ctx, [job], missed)?
+  let skip = completed_job(job, "skipped", missed + 1, "skipped")
+  let _ = process_jobs(db, ctx, [skip], missed + 1)?
+  let current = read_job_state(db, ctx, job.id, job.source)?
+  assert current.overdue.is_none()
+  let assert ["daily"] = due_jobs(db, ctx, missed + 1000)?
+  let _ = process_jobs(db, ctx, [job], missed + 1000)?
+  let assert Some(next) = claim_due_notification(db, ctx, missed + 1000)?
+  assert next.reason == Some("missing_report")
+  assert next.created_at_ms == missed + 1000
+  assert next.consecutive_failures == 2
+  let recovered = completed_job(job, "ok", missed + 1001, "success")
+  let _ = process_jobs(db, ctx, [recovered], missed + 1001)?
+  let quiet = due_jobs(db, ctx, missed + 2000)?
+  assert quiet.is_empty()
+  Ok(())
+}

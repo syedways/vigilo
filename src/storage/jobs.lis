@@ -22,6 +22,7 @@ pub struct Job {
 }
 
 pub struct JobState {
+  pub check_name: string,
   pub registered_at_ms: int64,
   pub processed_at_ms: int64,
   pub received_at_ms: Option<int64>,
@@ -45,8 +46,8 @@ impl Freshness {
     None
   }
 
-  fn next(self, now: int64) -> Option<int64> {
-    let mut next: Option<int64> = None
+  fn next(self, now: int64, reminder: Option<int64>) -> Option<int64> {
+    let mut next = reminder
     for due in [self.report_due_at_ms, self.success_due_at_ms] {
       if let Some(at) = due {
         if at > now { next = Some(min(at, next.unwrap_or(at))) }
@@ -123,10 +124,15 @@ fn deadline_sample(source: string, reason: string, now: int64) -> Sample {
   }
 }
 
-const SELECT_JOB = "SELECT registered_at_ms, processed_at_ms, received_at_ms, last_success_at_ms, latest, overdue, evaluated_at_ms
-    FROM check_registrations WHERE check_name = ? AND source = ?"
+const SELECT_JOBS = "SELECT check_name, registered_at_ms, processed_at_ms, received_at_ms, last_success_at_ms, latest, overdue, evaluated_at_ms
+    FROM check_registrations"
+
+fn select_job() -> string {
+  f"{SELECT_JOBS} WHERE check_name = ? AND source = ?"
+}
 
 fn scan_job(row: mut RowScanner) -> Result<JobState, error> {
+  let mut check_name = ""
   let mut registered_at_ms: int64 = 0
   let mut processed_at_ms: int64 = 0
   let mut received: sql.Null<int64> = sql.Null { .. }
@@ -135,6 +141,7 @@ fn scan_job(row: mut RowScanner) -> Result<JobState, error> {
   let mut overdue: sql.Null<string> = sql.Null { .. }
   let mut evaluated: sql.Null<int64> = sql.Null { .. }
   row.Scan(
+    &check_name,
     &registered_at_ms,
     &processed_at_ms,
     &received,
@@ -145,6 +152,7 @@ fn scan_job(row: mut RowScanner) -> Result<JobState, error> {
   )?
   Ok(
     JobState {
+      check_name,
       registered_at_ms,
       processed_at_ms,
       received_at_ms: from_sql_null(received),
@@ -197,8 +205,27 @@ pub fn read_job_state(
   id: string,
   source: string,
 ) -> Result<JobState, error> {
-  let mut row = db.QueryRowContext(ctx, SELECT_JOB, id, source)
+  let mut row = db.QueryRowContext(ctx, select_job(), id, source)
   scan_job(row)
+}
+
+// one statement gives every check the same view of a committed batch.
+pub fn read_job_states(
+  db: mut Ref<sql.DB>,
+  ctx: context.Context,
+  ids: Slice<string>,
+) -> Result<Map<string, JobState>, error> {
+  let mut states = Map.new<string, JobState>()
+  if ids.is_empty() { return Ok(states) }
+  let query = f"{SELECT_JOBS} WHERE check_name IN (SELECT value FROM json_each(?))"
+  let mut rows = db.QueryContext(ctx, query, json.Marshal(ids)? as string)?
+  defer rows.Close()
+  while rows.Next() {
+    let state = scan_job(rows)?
+    states[state.check_name] = state
+  }
+  if let Some(err) = rows.Err() { return Err(err) }
+  Ok(states)
 }
 
 pub fn due_jobs(
@@ -298,7 +325,7 @@ fn process_job(
   received: int64,
   tied: bool,
 ) -> Result<bool, error> {
-  let mut row = tx.QueryRowContext(ctx, SELECT_JOB, job.id, job.source)
+  let mut row = tx.QueryRowContext(ctx, select_job(), job.id, job.source)
   let mut state = scan_job(row)?
   // a request can wait for the writer behind a newer deadline scan.
   let now = max(received, state.processed_at_ms)
@@ -386,42 +413,30 @@ fn evaluate_deadlines(
   now: int64,
 ) -> Result<(JobState, Option<int64>, bool), error> {
   let mut state = current_state
-  let mut wake = false
   let freshness = state.freshness(job.deadlines, now)
-  let mut next = freshness.next(now)
-  if let Some(reason) = freshness.reason() {
-    let sample = deadline_sample(job.source, reason, now)
-    let policy = IncidentPolicy { failure_threshold: 1, ..job.policy }
-    let observation = Observation {
-      check_name: job.id,
-      sample,
-      policy,
-      dispatch: job.dispatch,
-      silenced_by: job.silenced_by,
-    }
-    if state.overdue != Some(reason) {
+  let reason = freshness.reason()
+  let changed = reason != state.overdue
+  state.overdue = reason
+  if let Some(failure) = reason {
+    if changed {
+      let sample = deadline_sample(job.source, failure, now)
       insert_sample(tx, ctx, job.id, sample)?
       state.evaluated_at_ms = Some(now)
-      state.overdue = Some(reason)
-      let outcome = apply_observation(tx, ctx, observation)?
-      wake = outcome.enqueued_work
-      let (_, _, next_reminder) = outcome.next_state.phase.columns()
-      next = next_reminder
-    } else {
-      let (deadline, enqueued) = refresh_reminder(tx, ctx, observation)?
-      next = deadline
-      wake = enqueued
-    }
-    if !freshness.missing {
-      if let Some(at) = freshness.report_due_at_ms {
-        next = Some(min(next.unwrap_or(at), at))
+      let observation = Observation {
+        check_name: job.id,
+        sample,
+        policy: IncidentPolicy { failure_threshold: 1, ..job.policy },
+        dispatch: job.dispatch,
+        silenced_by: job.silenced_by,
       }
+      let outcome = apply_observation(tx, ctx, observation)?
+      let (_, _, reminder) = outcome.next_state.phase.columns()
+      return Ok((state, freshness.next(now, reminder), outcome.enqueued_work))
     }
-  } else {
-    // a skip can satisfy the reporting deadline without recovering an incident.
-    state.overdue = None
   }
-  Ok((state, next, wake))
+  // a fresh report or a skip need not have recovered an open incident.
+  let (reminder, wake) = refresh_reminder(tx, ctx, job, now)?
+  Ok((state, freshness.next(now, reminder), wake))
 }
 
 fn save_job(

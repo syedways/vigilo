@@ -175,12 +175,15 @@ pub fn run_with_reload(
   let staggers = check_stagger_delays(checks, check_ids)
   let job = |c, id, source| storage.read_job_state(db, c, id, source)
   if !settings.sources.is_empty() {
-    let reports = Reports {
+    let sources = Sources {
       names: slices.Sorted(maps.Keys(settings.sources)),
-      ids: check_ids,
+      by_source: checks_by_source(checks, check_ids),
       checks,
+      states: |c, ids| storage.read_job_states(db, c, ids),
+    }
+    let reports = Reports {
+      sources,
       runner,
-      state: job,
       due: |c, now| storage.due_jobs(db, c, now),
       save: |c, jobs, now| {
         let wake = storage.process_jobs(db, c, jobs, now)?
