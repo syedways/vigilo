@@ -541,7 +541,7 @@
       },
       "CheckDetail": {
         "additionalProperties": false,
-        "description": "A configured check's probe and incident settings and latest retained result.",
+        "description": "A check's configuration, incident policy and current observation.",
         "properties": {
           "depends_on": {
             "description": "Sorted IDs of upstream checks whose firing incidents suppress notifications for this check.",
@@ -570,7 +570,7 @@
                 "type": "null"
               }
             ],
-            "description": "Sorted list of accepted HTTP status codes, or `null` when accepting any 2xx status or for TCP checks.",
+            "description": "Sorted list of accepted HTTP status codes, or `null` for the default 2xx range, TCP checks and reported checks.",
             "examples": [
               null
             ]
@@ -593,7 +593,7 @@
                 "type": "null"
               }
             ],
-            "description": "Whether HTTP redirects are followed, or `null` for TCP checks.",
+            "description": "Whether HTTP redirects are followed, or `null` for TCP and reported checks.",
             "examples": [
               false
             ]
@@ -623,7 +623,7 @@
             "type": "string"
           },
           "interval_ms": {
-            "description": "How long Vigilo waits between probes, in milliseconds.",
+            "description": "Configured probe interval or expected interval between reported job runs, in milliseconds.",
             "examples": [
               30000
             ],
@@ -975,7 +975,7 @@
       },
       "CheckInfo": {
         "additionalProperties": false,
-        "description": "A summary of one check and its latest available result.",
+        "description": "A summary of one check and its current observation.",
         "properties": {
           "group": {
             "anyOf": [
@@ -2214,7 +2214,7 @@
             "description": "Bounded diagnostic message for failed or skipped observations, or `null` when absent."
           },
           "duration_ms": {
-            "description": "Check duration in milliseconds.",
+            "description": "Probe duration in milliseconds, or zero for reported checks and deadline failures.",
             "format": "int64",
             "minimum": 0,
             "type": "integer"

@@ -284,9 +284,9 @@ func document() object {
 		"AutomationList":          "One page of automation executions and a cursor to load older records.",
 		"AgentInfo":               "A registered agent's last contact and current online state.",
 		"AgentList":               "Registered agents in ascending ASCII order by name.",
-		"CheckDetail":             "A configured check's probe and incident settings and latest retained result.",
+		"CheckDetail":             "A check's configuration, incident policy and current observation.",
 		"CheckIncidentInfo":       "Current incident state machine status for one check.",
-		"CheckInfo":               "A summary of one check and its latest available result.",
+		"CheckInfo":               "A summary of one check and its current observation.",
 		"CheckList":               "Configured checks in ascending ASCII order by ID.",
 		"NotificationAttemptInfo": "One attempt to send an incident notification.",
 		"NotificationAttemptList": "One page of notification attempts and a cursor to load older records.",
@@ -422,13 +422,13 @@ func document() object {
 	constrain("Sample", "status_code", object{"description": "The HTTP status code the target returned, or `null` when unavailable."})
 	constrain("Sample", "tls_expires_at_ms", object{"description": "Earliest verified TLS certificate expiration in Unix milliseconds, or `null` when unverified or not HTTPS."})
 	constrain("Sample", "detail", object{"description": "Bounded diagnostic message for failed or skipped observations, or `null` when absent."})
-	constrain("Sample", "duration_ms", object{"description": "Check duration in milliseconds.", "minimum": 0})
+	constrain("Sample", "duration_ms", object{"description": "Probe duration in milliseconds, or zero for reported checks and deadline failures.", "minimum": 0})
 	constrain("ServerInfo", "uptime_ms", object{"description": "How long the server has been running, in milliseconds. The dashboard shows whole seconds.", "minimum": 0})
-	constrain("CheckDetail", "interval_ms", object{"description": "How long Vigilo waits between probes, in milliseconds.", "minimum": 1000})
+	constrain("CheckDetail", "interval_ms", object{"description": "Configured probe interval or expected interval between reported job runs, in milliseconds.", "minimum": 1000})
 	constrain("CheckDetail", "timeout_ms", object{"description": "Maximum probe duration in milliseconds, or zero for a reported check.", "minimum": 0})
-	constrain("CheckDetail", "expected_status", object{"description": "Sorted list of accepted HTTP status codes, or `null` when accepting any 2xx status or for TCP checks."})
+	constrain("CheckDetail", "expected_status", object{"description": "Sorted list of accepted HTTP status codes, or `null` for the default 2xx range, TCP checks and reported checks."})
 	constrainValue("CheckDetail", "expected_status", object{"minItems": 1, "uniqueItems": true, "items": object{"type": "integer", "minimum": 100, "maximum": 599}})
-	constrain("CheckDetail", "follow_redirects", object{"description": "Whether HTTP redirects are followed, or `null` for TCP checks."})
+	constrain("CheckDetail", "follow_redirects", object{"description": "Whether HTTP redirects are followed, or `null` for TCP and reported checks."})
 	constrain("HistoryPage", "next_cursor", object{"description": "Use this value as `cursor` to fetch older results for the same check. A value of `null` means you’ve reached the end."})
 	constrain("NotificationInfo", "id", object{"description": "Numeric notification identifier.", "minimum": 1})
 	constrain("NotificationInfo", "event_id", object{"description": "Stable event identifier sent in `X-Vigilo-Event-Id`.", "minLength": 1})

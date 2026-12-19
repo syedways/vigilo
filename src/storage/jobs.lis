@@ -25,6 +25,7 @@ struct JobEvaluation {
   embed Job,
   now: int64,
   silenced_by: Option<string>,
+  dependency: fn() -> Result<Option<string>, error>,
 }
 
 pub struct JobState {
@@ -489,11 +490,6 @@ fn process_job(
   // a request can wait for the writer behind a newer deadline scan.
   let now = max(received, state.processed_at_ms)
   state.processed_at_ms = now
-  let evaluation = JobEvaluation {
-    Job: job,
-    now,
-    silenced_by: (job.silence)(now),
-  }
   let mut prior: Option<(Option<int64>, bool)> = None
   // record all new runs before resolving ties, including failures from earlier batches.
   let mut accepted = Slice
@@ -513,8 +509,22 @@ fn process_job(
       accepted = accepted.append((result, encoded))
     }
   }
+  if !results.is_empty() && accepted.is_empty() { return Ok(false) }
+  // dependencies have settled for this transaction. share the first lookup across observations and reminders.
+  let mut cached: Option<Option<string>> = None
+  let dependency = || -> Result<Option<string>, error> {
+    if let Some(value) = cached { return Ok(value) }
+    let value = active_dependency_failure(tx, ctx, job.policy.depends_on)?
+    cached = Some(value)
+    Ok(value)
+  }
+  let evaluation = JobEvaluation {
+    Job: job,
+    now,
+    silenced_by: (job.silence)(now),
+    dependency,
+  }
   if !results.is_empty() {
-    if accepted.is_empty() { return Ok(false) }
     if state.freshness(job.deadlines, now).Overdue != state.overdue {
       let (before, next, wake) = evaluate_deadlines(
         tx,
@@ -648,9 +658,8 @@ fn evaluate_deadlines(
   } else {
     expired.reason()
   }
-  // dependencies have settled before this check and cannot change between its observations.
   let suppressed = if reason.is_some() || !evidence.is_empty() {
-    active_dependency_failure(tx, ctx, job.policy.depends_on)?
+    (job.dependency)()?
   } else {
     None
   }

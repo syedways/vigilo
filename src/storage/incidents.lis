@@ -403,7 +403,7 @@ fn refresh_reminder(
     dispatch: job.dispatch,
     silenced_by: job.silenced_by,
   }
-  let suppressed = active_dependency_failure(tx, ctx, job.policy.depends_on)?
+  let suppressed = if due { (job.dependency)()? } else { None }
   let outcome = persist_evaluation(tx, ctx, obs, evaluation, suppressed)?
   Ok((deadline, outcome.enqueued_work))
 }
