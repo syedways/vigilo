@@ -74,10 +74,19 @@ pub fn run_with_reload(
   let mut handler = new_handler_with_access(get_access, started_at, grace)?
   let checks = settings.checks
   handler.dry_run = action_runtime.settings.dry_run
-  if checks.is_empty() && settings.sources.is_empty() && names.is_empty() && settings.notifications.is_empty() && settings.automations.is_empty() {
+  let source_names = slices.Sorted(maps.Keys(settings.sources))
+  if checks.is_empty() && names.is_empty() && settings.notifications.is_empty() && settings.automations.is_empty() {
     match os.Lstat(settings.storage_path) {
       Ok(_) => (),
       Err(err) if errors.Is(err, fs.ErrNotExist) => {
+        handler.sources = Some(
+          Sources {
+            names: source_names,
+            checks,
+            by_source: Map.new(),
+            states: |_, _| Ok(Map.new()),
+          },
+        )
         return serve_http(ctx, listener, handler, scheme)
       },
       Err(err) => return Err(err).wrap_err("inspect server database"),
@@ -174,16 +183,14 @@ pub fn run_with_reload(
   let check_ids = slices.Sorted(maps.Keys(checks))
   let staggers = check_stagger_delays(checks, check_ids)
   let states = |c, ids| storage.read_job_states(db, c, ids)
-  if !settings.sources.is_empty() {
-    let sources = Sources {
-      names: slices.Sorted(maps.Keys(settings.sources)),
-      by_source: checks_by_source(checks, check_ids),
-      checks,
-      states,
-    }
+  let by_source = checks_by_source(checks, check_ids)
+  handler.sources = Some(
+    Sources { names: source_names, by_source, checks, states },
+  )
+  if !by_source.is_empty() {
     let reports = Reports {
-      sources,
-      runner,
+      ctx: checks_ctx,
+      jobs: reporting_jobs(checks, runner),
       due: |c, now| storage.due_jobs(db, c, now),
       save: |c, jobs, now| {
         let wake = storage.process_jobs(db, c, jobs, now)?
@@ -392,6 +399,7 @@ struct Handler {
   incidents: Option<Incidents>,
   actions: Option<Actions>,
   dry_run: bool,
+  sources: Option<Sources>,
   reports: Option<Reports>,
   sources_page: Ref<template.Template>,
   agents_page: Ref<template.Template>,

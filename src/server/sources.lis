@@ -17,8 +17,8 @@ struct Sources {
 }
 
 struct Reports {
-  sources: Sources,
-  runner: CheckRunner,
+  ctx: context.Context,
+  jobs: Map<string, storage.Job>,
   save: fn(context.Context, Slice<storage.Job>, int64) -> Result<(), error>,
   due: fn(context.Context, int64) -> Result<Slice<string>, error>,
 }
@@ -76,30 +76,33 @@ fn checks_by_source(
   groups
 }
 
-impl Reports {
-  fn job(self, id: string, owner: Option<string>) -> Option<storage.Job> {
-    let check = self.sources.checks.get(id)?
+fn reporting_jobs(
+  checks: Map<string, Check>,
+  runner: CheckRunner,
+) -> Map<string, storage.Job> {
+  let mut jobs = Map.new<string, storage.Job>()
+  let silence = runner.silence
+  for (id, check) in checks {
     let Probe.Reported { source, deadlines } = check.probe else {
-      return None
+      continue
     }
-    if owner.is_some() && owner != Some(source) { return None }
-    let silence = self.runner.silence
     let group = check.group
-    Some(
-      storage.Job {
-        id,
-        source,
-        deadlines,
-        policy: check.policy(),
-        dispatch: (self.runner.dispatch)(id, check),
-        silence: |at| silence(id, group, at),
-        results: [],
-      },
-    )
+    jobs[id] = storage.Job {
+      id,
+      source,
+      deadlines,
+      policy: check.policy(),
+      dispatch: (runner.dispatch)(id, check),
+      silence: |at| silence(id, group, at),
+      results: [],
+    }
   }
+  jobs
+}
 
+impl Reports {
   fn watch(self) {
-    let ctx = self.runner.ctx
+    let ctx = self.ctx
     while wait_delay(ctx, time.Second) {
       let now = time.Now().UnixMilli()
       let result = (self.due)(ctx, now).and_then(|ids| self.evaluate(ids, now))
@@ -114,9 +117,9 @@ impl Reports {
   fn evaluate(self, ids: Slice<string>, now: int64) -> Result<(), error> {
     let mut jobs = Slice.new<storage.Job>()
     for id in ids {
-      if let Some(job) = self.job(id, None) { jobs = jobs.append(job) }
+      if let Some(job) = self.jobs.get(id) { jobs = jobs.append(job) }
     }
-    (self.save)(self.runner.ctx, jobs, now)
+    (self.save)(self.ctx, jobs, now)
   }
 }
 
@@ -201,10 +204,6 @@ fn serve_results(
     http.Error(response, "unauthorized", http.StatusUnauthorized)
     return
   }
-  let Some(configured) = reports else {
-    http.Error(response, "reporting unavailable", http.StatusServiceUnavailable)
-    return
-  }
   let Some(body) = request.Body else {
     http.Error(response, "missing body", http.StatusBadRequest)
     return
@@ -233,6 +232,10 @@ fn serve_results(
     http.Error(response, "invalid results", http.StatusBadRequest)
     return
   }
+  let Some(configured) = reports else {
+    http.Error(response, "forbidden", http.StatusForbidden)
+    return
+  }
   let now = time.Now().UnixMilli()
   let mut positions = Map.new<string, int>()
   let mut jobs = Slice.new<storage.Job>()
@@ -245,7 +248,9 @@ fn serve_results(
     let index = match positions.get(id) {
       Some(index) => index,
       None => {
-        let Some(job) = configured.job(id, Some(source)) else {
+        let Some(job) = configured.jobs
+          .get(id)
+          .filter(|job| job.source == source) else {
           http.Error(response, "forbidden", http.StatusForbidden)
           return
         }
@@ -344,11 +349,7 @@ fn serve_sources(
   response: http.ResponseWriter,
   request: Ref<http.Request>,
 ) {
-  let Ok(list) = list_sources(
-    handler.reports.map(|reports| reports.sources),
-    request.Context(),
-    time.Now,
-  ) else {
+  let Ok(list) = list_sources(handler.sources, request.Context(), time.Now) else {
     http.Error(response, "reports unavailable", http.StatusServiceUnavailable)
     return
   }

@@ -547,12 +547,10 @@ fn monitoring_read(
       Ok(automation_info(record, actions.checks))
     },
     Read.Sources => Ok(
-      list_sources(handler.reports.map(|reports| reports.sources), ctx, clock).map_err(
-        storage_unavailable,
-      )?,
+      list_sources(handler.sources, ctx, clock).map_err(storage_unavailable)?,
     ),
     Read.Source => {
-      let sources = handler.reports.ok_or(ApiError.Missing)?.sources
+      let sources = handler.sources.ok_or(ApiError.Missing)?
       if !sources.names.contains(key) { return Err(ApiError.Missing) }
       let ids = sources.by_source.get(key).unwrap_or([])
       let states = (sources.states)(ctx, ids).map_err(storage_unavailable)?

@@ -193,3 +193,25 @@ it("rotates and revokes both source credentials without changing job ownership",
     expect(JSON.parse(history.body).samples).toHaveLength(1);
   });
 });
+
+it("lists a registered source without checks or a storage directory", async () => {
+  await using fixture = await mkdtempDisposable(fixturePrefix);
+  const token = "cd".repeat(32);
+  const token_file = join(fixture.path, "source");
+  await Bun.write(token_file, token);
+  const config = await writeConfig(fixture.path, {
+    auth: "none",
+    storage: { path: join(fixture.path, "absent", "db") },
+    sources: { backup: { token_file } },
+  });
+  await checkServer(config, "SIGTERM", async (address) => {
+    const source = { id: "backup", last_report_at_ms: null, checks: [] };
+    expect(JSON.parse((await request(address, "/api/v1/sources")).body)).toEqual({ sources: [source] });
+    expect(JSON.parse((await request(address, "/api/v1/sources/backup")).body)).toEqual(source);
+    expect((await request(address, "/sources")).body).toContain("No expected checks.");
+    const result = { source: "backup", check: "copy", run_id: "a", observed_at_ms: Date.now(), outcome: "success" };
+    expect((await request(address, "/api/v1/report/results", {
+      method: "POST", headers: { authorization: "Bearer " + token }, body: JSON.stringify(result),
+    })).status).toBe(403);
+  });
+});
