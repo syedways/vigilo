@@ -168,7 +168,7 @@ fn reports_after_expiry_update_evidence_without_repeating_deadlines() -> Result<
   let _ = process_jobs(db, ctx, [skip], now)?
   let skipped = read_job_state(db, ctx, "sample", "storage")?
   assert !skipped.freshness(sample.deadlines, now).missing
-  assert skipped.overdue.is_none()
+  assert skipped.overdue.reason().is_none()
   let assert Some(Sample { reason: Some("job_skipped"), .. }) = skipped.sample(
     "storage",
   )
@@ -185,7 +185,7 @@ fn reports_after_expiry_update_evidence_without_repeating_deadlines() -> Result<
   assert failed.last_reason == Some("job_failed")
   assert failed.consecutive_failures == 3
   let state = read_job_state(db, ctx, "daily", "storage")?
-  assert state.overdue == Some("stale_success")
+  assert state.overdue.reason() == Some("stale_success")
   assert state.evaluated_at_ms == Some(due)
   let assert Some(Sample { reason: Some("job_failed"), .. }) = state.sample(
     "storage",
@@ -266,7 +266,7 @@ fn queued_request_cannot_rewind_a_committed_scan() -> Result<(), error> {
   let _ = process_jobs(db, ctx, [queued], received)?
   let state = read_job_state(db, ctx, job.id, job.source)?
   assert state.received_at_ms == Some(received)
-  assert state.overdue == Some("missing_report")
+  assert state.overdue.reason() == Some("missing_report")
   let _ = process_jobs(db, ctx, [job], START_MS + 1001)?
   let current = read_check_incident_state(db, ctx, job.id)?
   assert current == opened
@@ -348,7 +348,7 @@ fn reminders_run_before_freshness_expires_and_after_a_skip() -> Result<(), error
   let skip = completed_job(job, "skipped", missed + 1, "skipped")
   let _ = process_jobs(db, ctx, [skip], missed + 1)?
   let current = read_job_state(db, ctx, job.id, job.source)?
-  assert current.overdue.is_none()
+  assert current.overdue.reason().is_none()
   let assert ["daily"] = due_jobs(db, ctx, missed + 1000)?
   let _ = process_jobs(db, ctx, [job], missed + 1000)?
   let assert Some(next) = claim_due_notification(db, ctx, missed + 1000)?
@@ -476,10 +476,62 @@ fn a_fresh_skip_preserves_failure_evidence_in_a_backlog() -> Result<(), error> {
   let _ = process_jobs(db, ctx, [old, skip], START_MS + 200)?
   let state = read_job_state(db, ctx, job.id, job.source)?
   assert state.latest == skip.result
-  assert state.overdue.is_none()
+  assert state.overdue.reason().is_none()
   let incident = read_check_incident_state(db, ctx, job.id)?
   let assert IncidentPhase.Firing { .. } = incident.phase
   assert incident.last_reason == Some("job_failed")
   assert incident.consecutive_failures == 1
+  Ok(())
+}
+
+#[test]
+fn clearing_one_of_two_missed_deadlines_does_not_repeat_the_other() -> Result<(), error> {
+  let (connection, cleanup) = action_database()?
+  let mut db = connection
+  defer cleanup()
+  let ctx = context.Background()
+  for (id, success_ms) in [("together", 1000 as int64), ("later", 1500)] {
+    let job = expected_job(id, Some(1000), Some(success_ms))
+    register_checks(db, ctx, owners_for([job]), START_MS)?
+    let due = START_MS + 1000
+    let _ = process_jobs(db, ctx, [job], due)?
+    let opened = read_check_incident_state(db, ctx, job.id)?
+    assert opened.last_reason == Some("missing_report")
+    let later = START_MS + success_ms
+    let _ = process_jobs(db, ctx, [job], later)?
+    let current = read_job_state(db, ctx, job.id, job.source)?
+    assert current.overdue.missing && current.overdue.stale
+    assert current.evaluated_at_ms == Some(due)
+    let skip = completed_job(job, "skip", later + 10, "skipped")
+    let _ = process_jobs(db, ctx, [skip], later + 30)?
+    let ongoing = read_check_incident_state(db, ctx, job.id)?
+    assert ongoing == opened
+    let success = completed_job(job, "done", later + 20, "success")
+    let _ = process_jobs(db, ctx, [success], later + 40)?
+    let recovered = read_check_incident_state(db, ctx, job.id)?
+    let assert IncidentPhase.Recovered(_) = recovered.phase
+    assert recovered.last_success_at_ms == Some(later + 20)
+  }
+  Ok(())
+}
+
+#[test]
+fn removing_a_check_clears_only_its_schedule() -> Result<(), error> {
+  let (connection, cleanup) = action_database()?
+  let mut db = connection
+  defer cleanup()
+  let ctx = context.Background()
+  let keep = expected_job("keep", Some(1000), None)
+  let old = expected_job("old", Some(1000), None)
+  register_checks(db, ctx, owners_for([keep, old]), START_MS)?
+  let done = completed_job(old, "done", START_MS, "success")
+  let _ = process_jobs(db, ctx, [keep, done], START_MS)?
+  register_checks(db, ctx, owners_for([keep]), START_MS + 100)?
+  let assert ["keep"] = due_jobs(db, ctx, START_MS + 1000)?
+  let state = read_job_state(db, ctx, old.id, old.source)?
+  assert state.latest == done.result
+  register_checks(db, ctx, owners_for([]), START_MS + 200)?
+  let none = due_jobs(db, ctx, START_MS + 1000)?
+  assert none.is_empty()
   Ok(())
 }

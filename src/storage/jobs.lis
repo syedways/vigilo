@@ -28,24 +28,36 @@ pub struct JobState {
   pub received_at_ms: Option<int64>,
   pub latest: Option<agent.JobResult>,
   pub last_success_at_ms: Option<int64>,
-  pub overdue: Option<string>,
+  pub overdue: Overdue,
   pub evaluated_at_ms: Option<int64>,
 }
 
 pub struct Freshness {
   pub report_due_at_ms: Option<int64>,
   pub success_due_at_ms: Option<int64>,
+  embed Overdue,
+}
+
+pub struct Overdue {
   pub missing: bool,
   pub stale: bool,
 }
 
-impl Freshness {
+impl Overdue {
+  fn newly_missed(self, previous: Overdue) -> Option<string> {
+    // missing reports take priority. a change in the displayed reason alone is not a new failure.
+    let ongoing = if self.missing { previous.missing } else { previous.stale }
+    if ongoing { None } else { self.reason() }
+  }
+
   fn reason(self) -> Option<string> {
     if self.missing { return Some("missing_report") }
     if self.stale { return Some("stale_success") }
     None
   }
+}
 
+impl Freshness {
   fn next(self, now: int64, reminder: Option<int64>) -> Option<int64> {
     let mut next = reminder
     for due in [self.report_due_at_ms, self.success_due_at_ms] {
@@ -69,13 +81,15 @@ impl JobState {
     Freshness {
       report_due_at_ms,
       success_due_at_ms,
-      missing: report_due_at_ms.map_or(false, |due| now >= due),
-      stale: success_due_at_ms.map_or(false, |due| now >= due),
+      Overdue: Overdue {
+        missing: report_due_at_ms.map_or(false, |due| now >= due),
+        stale: success_due_at_ms.map_or(false, |due| now >= due),
+      },
     }
   }
 
   pub fn sample(self, source: string) -> Option<Sample> {
-    if let Some(reason) = self.overdue {
+    if let Some(reason) = self.overdue.reason() {
       let at = self.evaluated_at_ms?
       if self.latest.map_or(
         true,
@@ -124,7 +138,7 @@ fn deadline_sample(source: string, reason: string, now: int64) -> Sample {
   }
 }
 
-const SELECT_JOBS = "SELECT check_name, registered_at_ms, processed_at_ms, received_at_ms, last_success_at_ms, latest, overdue, evaluated_at_ms
+const SELECT_JOBS = "SELECT check_name, registered_at_ms, processed_at_ms, received_at_ms, last_success_at_ms, latest, missing, stale, evaluated_at_ms
     FROM check_registrations"
 
 fn select_job() -> string {
@@ -138,7 +152,8 @@ fn scan_job(row: mut RowScanner) -> Result<JobState, error> {
   let mut received: sql.Null<int64> = sql.Null { .. }
   let mut success: sql.Null<int64> = sql.Null { .. }
   let mut latest: sql.Null<string> = sql.Null { .. }
-  let mut overdue: sql.Null<string> = sql.Null { .. }
+  let mut missing = false
+  let mut stale = false
   let mut evaluated: sql.Null<int64> = sql.Null { .. }
   row.Scan(
     &check_name,
@@ -147,7 +162,8 @@ fn scan_job(row: mut RowScanner) -> Result<JobState, error> {
     &received,
     &success,
     &latest,
-    &overdue,
+    &missing,
+    &stale,
     &evaluated,
   )?
   Ok(
@@ -158,7 +174,7 @@ fn scan_job(row: mut RowScanner) -> Result<JobState, error> {
       received_at_ms: from_sql_null(received),
       last_success_at_ms: from_sql_null(success),
       latest: decode_result(latest)?,
-      overdue: from_sql_null(overdue),
+      overdue: Overdue { missing, stale },
       evaluated_at_ms: from_sql_null(evaluated),
     },
   )
@@ -170,7 +186,6 @@ pub fn register_checks(
   owners: Map<string, string>,
   now: int64,
 ) -> Result<(), error> {
-  if owners.is_empty() { return Ok(()) }
   let mut tx = db.BeginTx(ctx, None)?
   defer tx.Rollback()
   for (id, source) in owners {
@@ -196,6 +211,13 @@ pub fn register_checks(
         .wrap_err(f"check {id} cannot change source")?
     }
   }
+  // preserve ownership and run history when a check is no longer configured.
+  let _ = tx.ExecContext(
+    ctx,
+    "UPDATE check_registrations SET next_due_ms = NULL
+     WHERE next_due_ms IS NOT NULL AND check_name NOT IN (SELECT key FROM json_each(?))",
+    json.Marshal(owners)? as string,
+  )?
   tx.Commit()
 }
 
@@ -383,7 +405,7 @@ fn process_job(
   }
   if !results.is_empty() {
     if accepted.is_empty() { return Ok(false) }
-    if state.freshness(job.deadlines, now).reason() != state.overdue {
+    if state.freshness(job.deadlines, now).Overdue != state.overdue {
       let (prior, _, opened) = evaluate_deadlines(tx, ctx, job, state, now, [])?
       state = prior
       wake = opened
@@ -418,7 +440,10 @@ fn process_job(
       state.latest = Some(result)
       // an expired success cannot recover an incident, even if a later report is fresh.
       let counts = match result.outcome {
-        "success" => state.freshness(job.deadlines, now).reason().is_none(),
+        "success" => {
+          let fresh = state.freshness(job.deadlines, now)
+          !fresh.missing && !fresh.stale
+        },
         "failure" => true,
         _ => false,
       }
@@ -455,26 +480,23 @@ fn evaluate_deadlines(
 ) -> Result<(JobState, Option<int64>, bool), error> {
   let mut state = current_state
   let freshness = state.freshness(job.deadlines, now)
-  let reason = freshness.reason()
-  let changed = reason != state.overdue
-  state.overdue = reason
-  // only a new deadline failure replaces the reported evidence for the batch.
-  if let Some(failure) = reason {
-    if changed {
-      let sample = deadline_sample(job.source, failure, now)
-      insert_sample(tx, ctx, job.id, sample)?
-      state.evaluated_at_ms = Some(now)
-      let observation = Observation {
-        check_name: job.id,
-        sample,
-        policy: IncidentPolicy { failure_threshold: 1, ..job.policy },
-        dispatch: job.dispatch,
-        silenced_by: job.silenced_by,
-      }
-      let outcome = apply_observation(tx, ctx, observation)?
-      let (_, _, reminder) = outcome.next_state.phase.columns()
-      return Ok((state, freshness.next(now, reminder), outcome.enqueued_work))
+  let expired = freshness.Overdue.newly_missed(state.overdue)
+  state.overdue = freshness.Overdue
+  // only a newly missed deadline replaces the reported evidence for the batch.
+  if let Some(failure) = expired {
+    let sample = deadline_sample(job.source, failure, now)
+    insert_sample(tx, ctx, job.id, sample)?
+    state.evaluated_at_ms = Some(now)
+    let observation = Observation {
+      check_name: job.id,
+      sample,
+      policy: IncidentPolicy { failure_threshold: 1, ..job.policy },
+      dispatch: job.dispatch,
+      silenced_by: job.silenced_by,
     }
+    let outcome = apply_observation(tx, ctx, observation)?
+    let (_, _, reminder) = outcome.next_state.phase.columns()
+    return Ok((state, freshness.next(now, reminder), outcome.enqueued_work))
   }
   let mut wake = false
   for sample in evidence {
@@ -503,12 +525,13 @@ fn save_job(
   let _ = tx.ExecContext(
     ctx,
     "UPDATE check_registrations SET processed_at_ms=?, received_at_ms=?, last_success_at_ms=?, latest=?,
-     overdue=?, evaluated_at_ms=?, next_due_ms=? WHERE check_name=?",
+     missing=?, stale=?, evaluated_at_ms=?, next_due_ms=? WHERE check_name=?",
     state.processed_at_ms,
     to_sql_null(state.received_at_ms),
     to_sql_null(state.last_success_at_ms),
     to_sql_null(encode_result(state.latest)?),
-    to_sql_null(state.overdue),
+    state.overdue.missing,
+    state.overdue.stale,
     to_sql_null(state.evaluated_at_ms),
     to_sql_null(next),
     id,
