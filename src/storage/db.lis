@@ -152,12 +152,17 @@ fn migrate(db: mut Ref<sql.DB>) -> Result<(), error> {
       run_id TEXT NOT NULL,
       digest BLOB NOT NULL,
       failed_at_ms INTEGER,
+      succeeded_at_ms INTEGER,
       PRIMARY KEY (check_name, run_id)
     ) WITHOUT ROWID",
     )?
     let _ = tx.Exec(
       "CREATE INDEX reporting_failures ON reporting_runs(check_name,failed_at_ms)
        WHERE failed_at_ms IS NOT NULL",
+    )?
+    let _ = tx.Exec(
+      "CREATE INDEX reporting_successes ON reporting_runs(check_name,succeeded_at_ms)
+       WHERE succeeded_at_ms IS NOT NULL",
     )?
     let _ = tx.Exec("PRAGMA user_version = 6")?
   }

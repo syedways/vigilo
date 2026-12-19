@@ -72,9 +72,19 @@ success, and a success takes precedence over a skip. Within one batch the
 outcome that takes precedence is independent of delivery order. All runs
 enter history, but at most one success counts toward recovery for that
 timestamp.
-Across separate requests, a tied failure becomes the latest observation
-and counts toward the failure threshold. It cannot undo an already committed
-recovery or recall its notifications. A tied success cannot reverse a failure.
+Across separate requests, a failure at the latest observation time wins
+and counts toward the failure threshold. A tied success cannot extend
+the success deadline, even if it arrived first. The server uses the most
+recent eligible success without a tied failure, or registration time if
+there is none. It cannot undo an already committed recovery or recall
+its notifications.
+
+The seven-day limit applies to sample history. Vigilo keeps each check’s
+source binding and latest state, even after you remove the check from
+configuration. To recognize retries and resolve ties, it also keeps one
+record per distinct check and run ID indefinitely. Each record stores
+the IDs, a digest of the result and, when applicable, a failure or success
+timestamp. Plan for database growth with the number of distinct runs.
 
 | Status | Meaning |
 | --- | --- |
