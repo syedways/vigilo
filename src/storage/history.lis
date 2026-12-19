@@ -1,6 +1,9 @@
 import "go:context"
 import "go:database/sql"
+import "go:encoding/json"
 import "go:time"
+
+import "agent"
 
 pub const HISTORY_LIMIT = 100
 
@@ -20,6 +23,7 @@ pub struct Sample {
   pub status_code: Option<int>,
   pub tls_expires_at_ms: Option<int64>,
   pub detail: Option<string>,
+  pub result: Option<agent.JobResult>,
 }
 
 pub fn record(
@@ -40,12 +44,13 @@ fn insert_sample(
   name: string,
   sample: Sample,
 ) -> Result<(), error> {
+  let result = encode_result(sample.result)?
   let _ = tx.ExecContext(
     ctx,
     "INSERT INTO check_results (
        check_name, source, checked_at_ms, duration_ms,
-       outcome, reason, status_code, tls_expires_at_ms, detail
-     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+       outcome, reason, status_code, tls_expires_at_ms, detail, result
+     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
     name,
     sample.source,
     sample.checked_at_ms,
@@ -55,6 +60,7 @@ fn insert_sample(
     to_sql_null(sample.status_code),
     to_sql_null(sample.tls_expires_at_ms),
     to_sql_null(sample.detail),
+    to_sql_null(result),
   )?
   let _ = tx.ExecContext(
     ctx,
@@ -97,7 +103,7 @@ pub fn history_page(
 ) -> Result<Page, error> {
   let HistoryQuery { name, limit, before } = request
   let boundary = before.map_or("", |_| " AND id < ?")
-  let base = "SELECT id, source, checked_at_ms, duration_ms, outcome, reason, status_code, tls_expires_at_ms, detail
+  let base = "SELECT id, source, checked_at_ms, duration_ms, outcome, reason, status_code, tls_expires_at_ms, detail, result
      FROM check_results
      WHERE check_name = ? AND checked_at_ms >= ?"
   let query = f"{base}{boundary} ORDER BY id DESC LIMIT ?"
@@ -143,6 +149,7 @@ fn scan_sample(row: mut RowScanner) -> Result<(int64, Sample), error> {
   let mut status_code: sql.Null<int> = sql.Null { .. }
   let mut tls_expires_at_ms: sql.Null<int64> = sql.Null { .. }
   let mut detail: sql.Null<string> = sql.Null { .. }
+  let mut result: sql.Null<string> = sql.Null { .. }
   row.Scan(
     &id,
     &sample.source,
@@ -153,12 +160,32 @@ fn scan_sample(row: mut RowScanner) -> Result<(int64, Sample), error> {
     &status_code,
     &tls_expires_at_ms,
     &detail,
+    &result,
   )?
+  sample.result = decode_result(result)?
   sample.reason = from_sql_null(reason)
   sample.status_code = from_sql_null(status_code)
   sample.tls_expires_at_ms = from_sql_null(tls_expires_at_ms)
   sample.detail = from_sql_null(detail)
   Ok((id, sample))
+}
+
+fn encode_result(
+  result: Option<agent.JobResult>,
+) -> Result<Option<string>, error> {
+  let Some(job) = result else {
+    return Ok(None)
+  }
+  Ok(Some(json.Marshal(job)? as string))
+}
+
+fn decode_result(
+  raw: sql.Null<string>,
+) -> Result<Option<agent.JobResult>, error> {
+  if !raw.Valid { return Ok(None) }
+  let mut job = agent.JobResult { .. }
+  json.Unmarshal(raw.V.bytes(), &job)?
+  Ok(Some(job))
 }
 
 fn retention_cutoff() -> int64 {

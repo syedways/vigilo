@@ -233,6 +233,43 @@ Set `revoked = true` and reload to reject both tokens immediately.
 Keep the registration and token selectors in place. Revocation skips
 reading their contents.
 
+### Expect results from a job
+
+Assign each reported check to its one permitted source. Use a unique check ID
+for each observation, including when two sources inspect the same target.
+A reported check ID accepts the same characters and length as a source ID.
+Keep that binding stable. To change the source, register a new check ID.
+
+```toml
+[server.checks.archive]
+kind = "reported"
+source = "backup"
+interval = "6h"
+report_within = "8h"
+success_within = "24h"
+failure_threshold = 2
+recovery_threshold = 1
+```
+
+The job runs on its existing schedule. Its
+[completion result](/reference/agent-protocol/#named-results) can arrive
+without an agent. Two consecutive failures open an incident in this example.
+A skipped run counts as a report and leaves the failure and recovery counts
+unchanged. An agent heartbeat satisfies neither deadline.
+
+The server tracks two independent clocks. An absent report opens a
+`missing_report` incident after eight hours. If reports keep coming but
+none succeeds within a day, the reason is `stale_success`. Both deadlines
+start at registration, survive restarts and apply even before first contact.
+Vigilo checks them every second, on startup and when accepting a new run.
+Reaching either deadline fires immediately regardless of the failure count.
+An incident recovers only after the configured number of fresh successes.
+
+Use **Sources** or the [monitoring API](/api/) to compare the last server
+receipt with the original observation and success times. **Checks** shows
+the history, including explicit failures, skipped work and deadline events.
+Restart the server after changing expected checks or deadlines.
+
 ## Read-only access
 
 Create a separate token for each client that needs to read monitoring data.
@@ -470,7 +507,10 @@ or underscores.
 | `server.storage.path` | `"/var/lib/vigilo/vigilo.db"` | Absolute SQLite database path for check history, agent contacts, incident state, transitions and action history. |
 | `server.startup_grace` | `"0s"` | Non-negative duration to wait after server start before probes and staleness start, such as `"10s"`. |
 | `server.max_concurrent_probes` | `16` | Integer from `1` to `1024` bounding concurrent active probes. |
-| `server.checks.<name>.kind` | Inferred from target | `"http"` or `"tcp"`. Optional when only `url` or `address` is set. |
+| `server.checks.<name>.kind` | Inferred from target | `"http"`, `"tcp"` or `"reported"`. Optional when only `url` or `address` is set. |
+| `server.checks.<name>.source` | Required for reported checks | Registered source ID. Reported checks exclude probe targets, timeouts and HTTP settings. |
+| `server.checks.<name>.report_within` | None | Maximum silence since the last observation. Set this or `success_within` or both. Each must be at least the expected interval. |
+| `server.checks.<name>.success_within` | None | Maximum age of a successful observation. |
 | `server.checks.<name>.url` | Required for HTTP checks | HTTP or HTTPS URL without credentials or a fragment. |
 | `server.checks.<name>.address` | Required for TCP checks | `host:port` target with port from `1` to `65535`; wrap IPv6 hosts in brackets, such as `"[::1]:22"`. |
 | `server.checks.<name>.name` | Check key (`<name>`) | Optional non-empty display label up to 128 bytes. Vigilo uses it in the ntfy title, so ASCII control characters other than horizontal tabs are invalid. |

@@ -124,6 +124,13 @@ fn validate_server(
     sources: validate_sources(input.sources, fields)?,
     readers,
   }
+  for (id, check) in checks {
+    if let server.Probe.Reported { source, .. } = check.probe {
+      if settings.sources.get(source).is_none() {
+        return Err(errors.New(f"check {id} requires a registered source"))
+      }
+    }
+  }
   server.validate_endpoint(settings)?
   Ok(settings)
 }
@@ -183,6 +190,13 @@ fn validate_checks(
   for (name, check) in inputs {
     let check_fields = server_entry(fields, "checks", name)?
     let spec = server.CheckSpec {
+      source: present(check_fields, "source", check.source),
+      report_within: present(check_fields, "report_within", check.report_within),
+      success_within: present(
+        check_fields,
+        "success_within",
+        check.success_within,
+      ),
       kind: present(check_fields, "kind", check.kind),
       url: present(check_fields, "url", check.url),
       address: present(check_fields, "address", check.address),

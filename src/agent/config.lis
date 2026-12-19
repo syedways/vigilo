@@ -26,11 +26,12 @@ pub struct Reporting {
   pub token: secret.Source,
 }
 
+fn valid_report_id(id: string) -> bool {
+  !id.is_empty() && id.length() <= 128 && ascii.only_lower_alnum(id, "-_")
+}
+
 pub fn validate_source(source: string) -> Result<(), error> {
-  if source == "server" || source.is_empty() || source.length() > 128 || !ascii.only_lower_alnum(
-    source,
-    "-_",
-  ) {
+  if source == "server" || !valid_report_id(source) {
     return Err(errors.New("invalid reporting source"))
   }
   Ok(())

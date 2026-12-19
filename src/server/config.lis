@@ -275,11 +275,13 @@ pub fn validate_reader(name: string) -> Result<(), error> {
 }
 
 pub enum ProbeKind {
+  Reported,
   Http,
   Tcp,
 }
 
 pub enum Probe {
+  Reported { source: string, deadlines: storage.Deadlines },
   Http { url: string, expected_status: Option<Slice<int>>, follow_redirects: bool },
   Tcp { address: string },
 }
@@ -296,6 +298,9 @@ pub struct Check {
 }
 
 pub struct CheckSpec {
+  pub source: Option<string>,
+  pub report_within: Option<string>,
+  pub success_within: Option<string>,
   pub kind: Option<string>,
   pub url: Option<string>,
   pub address: Option<string>,
@@ -315,6 +320,7 @@ pub struct CheckSpec {
 pub fn check_kind(check: Check) -> ProbeKind {
   match check.probe {
     Probe.Http { .. } => ProbeKind.Http,
+    Probe.Reported { .. } => ProbeKind.Reported,
     Probe.Tcp { .. } => ProbeKind.Tcp,
   }
 }
@@ -322,6 +328,7 @@ pub fn check_kind(check: Check) -> ProbeKind {
 pub fn probe_kind_code(kind: ProbeKind) -> string {
   match kind {
     ProbeKind.Http => "http",
+    ProbeKind.Reported => "reported",
     ProbeKind.Tcp => "tcp",
   }
 }
@@ -373,7 +380,7 @@ pub fn parse_check(
 ) -> Result<Check, error> {
   if !valid_identity(id) { return Err(invalid_identity("check names")) }
   let interval = duration(spec.interval, "interval", time.Minute, time.Second)?
-  let timeout = duration(
+  let probe_timeout = duration(
     spec.timeout,
     "timeout",
     5 * time.Second,
@@ -387,7 +394,24 @@ pub fn parse_check(
   let name = label(spec.name, "check name", MAX_NAME_BYTES)?.unwrap_or(id)
   let group = label(spec.group, "check group", MAX_GROUP_BYTES)?
   let link = parse_check_link(spec.link)?
-  let probe = parse_probe(spec)?
+  let probe = if spec.kind == Some("reported") {
+    if id.length() > 128 {
+      return Err(errors.New("reported check IDs must be at most 128 bytes"))
+    }
+    parse_reported(spec, interval)?
+  } else {
+    if spec.source.is_some() || spec.report_within.is_some() || spec.success_within.is_some() {
+      return Err(errors.New(
+        "only reported checks accept source and freshness settings",
+      ))
+    }
+    parse_probe(spec)?
+  }
+  let timeout = if spec.kind == Some("reported") {
+    0 as time.Duration
+  } else {
+    probe_timeout
+  }
   let inc_spec = IncidentSpec {
     failure_threshold: spec.failure_threshold,
     recovery_threshold: spec.recovery_threshold,
@@ -482,11 +506,40 @@ pub fn duration(
   Ok(parsed)
 }
 
+fn parse_reported(
+  spec: CheckSpec,
+  interval: time.Duration,
+) -> Result<Probe, error> {
+  if spec.address.is_some() || spec.url.is_some() || spec.timeout.is_some() || spec.expected_status.is_some() || spec.follow_redirects.is_some() {
+    return Err(errors.New("reported checks do not accept probe settings"))
+  }
+  let source = spec.source.ok_or_else(|| errors.New(
+    "reported checks require a source",
+  ))?
+  if spec.report_within.is_none() && spec.success_within.is_none() {
+    return Err(errors.New(
+      "reported checks require report_within or success_within",
+    ))
+  }
+  let limit: fn(Option<string>, string) -> Result<Option<int64>, error> = |
+    raw,
+    field,
+  | match raw {
+    Some(value) => Ok(Some(duration(Some(value), field, interval, interval)?.Milliseconds())),
+    None => Ok(None),
+  }
+  let deadlines = storage.Deadlines {
+    report_ms: limit(spec.report_within, "report_within")?,
+    success_ms: limit(spec.success_within, "success_within")?,
+  }
+  Ok(Probe.Reported { source, deadlines })
+}
+
 fn parse_probe(spec: CheckSpec) -> Result<Probe, error> {
   match spec.kind {
     Some("http") => parse_http_probe(spec),
     Some("tcp") => parse_tcp_probe(spec),
-    Some(_) => Err(errors.New("check kind must be http or tcp")),
+    Some(_) => Err(errors.New("check kind must be http, tcp or reported")),
     None => match (spec.url, spec.address) {
       (Some(_), None) => parse_http_probe(spec),
       (None, Some(_)) => parse_tcp_probe(spec),

@@ -252,6 +252,8 @@ pub enum Read {
   NotificationAttempts,
   Automations,
   Automation,
+  Sources,
+  Source,
   Agents,
   Agent,
 }
@@ -290,6 +292,8 @@ pub fn read_routes() -> Slice<ReadRoute> {
     },
     ReadRoute { path: "/api/v1/automations", operation: Read.Automations },
     ReadRoute { path: "/api/v1/automations/{id}", operation: Read.Automation },
+    ReadRoute { path: "/api/v1/sources", operation: Read.Sources },
+    ReadRoute { path: "/api/v1/sources/{id}", operation: Read.Source },
     ReadRoute { path: "/api/v1/agents", operation: Read.Agents },
     ReadRoute { path: "/api/v1/agents/{name}", operation: Read.Agent },
   ]
@@ -312,6 +316,8 @@ fn required_scope(operation: Read) -> ReadScope {
     Read.Checks |
     Read.Check |
     Read.History |
+    Read.Sources |
+    Read.Source |
     Read.Agents |
     Read.Agent => ReadScope.Monitoring,
   }
@@ -468,14 +474,15 @@ fn monitoring_read(
       let id = key
       let history = handler.history.ok_or(ApiError.Missing)?
       let check = history.checks.get(id).ok_or(ApiError.Missing)?
-      let latest = latest_sample(history, ctx, id).map_err(storage_unavailable)?
-      let stale = history.is_stale(id, check, latest, time.Now())
+      let (latest, stale) = history
+        .current(ctx, id, check, time.Now(), None)
+        .map_err(storage_unavailable)?
       let (expected_status, follow_redirects) = match check.probe {
         Probe.Http { expected_status, follow_redirects, .. } => (
           expected_status,
           Some(follow_redirects),
         ),
-        Probe.Tcp { .. } => (None, None),
+        Probe.Tcp { .. } | Probe.Reported { .. } => (None, None),
       }
       Ok(
         CheckDetail {
@@ -533,6 +540,20 @@ fn monitoring_read(
       let record = get_automation(actions, ctx, id)?
       Ok(automation_info(record, actions.checks))
     },
+    Read.Sources => Ok(
+      list_sources(handler.reports, ctx, time.Now().UnixMilli()).map_err(
+        storage_unavailable,
+      )?,
+    ),
+    Read.Source => {
+      let reports = handler.reports.ok_or(ApiError.Missing)?
+      if !reports.names.contains(key) { return Err(ApiError.Missing) }
+      Ok(
+        reports
+          .info(ctx, key, time.Now().UnixMilli())
+          .map_err(storage_unavailable)?,
+      )
+    },
     Read.Agents => {
       let agents = agent_list(handler.agents, ctx, time.Now())?
       Ok(AgentList { agents })
@@ -574,8 +595,9 @@ fn check_list(
   let mut checks = Slice.make<CheckInfo>(0).reserve(ids.length())
   for id in ids {
     let check = history.checks.get(id).ok_or(ApiError.Missing)?
-    let latest = latest_sample(history, ctx, id).map_err(storage_unavailable)?
-    let stale = history.is_stale(id, check, latest, now)
+    let (latest, stale) = history
+      .current(ctx, id, check, now, None)
+      .map_err(storage_unavailable)?
     checks = checks.append(
       CheckInfo {
         id,

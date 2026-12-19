@@ -41,6 +41,7 @@ fn check_snapshot_reuses_selected_history_and_keeps_pending_checks() -> Result<(
   let started_at = time.UnixMilli(1700000080000)
   let now = time.UnixMilli(1700000095000)
   let history = History {
+    job: |_, _, _| Ok(storage.JobState { .. }),
     checks,
     check_ids: ["api", "web"],
     started_at,

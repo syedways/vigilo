@@ -1,0 +1,190 @@
+import "go:context"
+import "go:os"
+import "go:path/filepath"
+
+import "agent"
+
+const START_MS: int64 = 1700000000000
+
+fn expected_job(
+  id: string,
+  report: Option<int64>,
+  success: Option<int64>,
+) -> Job {
+  Job {
+    id,
+    source: "storage",
+    deadlines: Deadlines { report_ms: report, success_ms: success },
+    policy: IncidentPolicy { failure_threshold: 2, recovery_threshold: 1, .. },
+    ..,
+  }
+}
+
+fn completed_job(job: Job, run_id: string, at: int64, outcome: string) -> Job {
+  let result = agent.JobResult {
+    source: job.source,
+    check: job.id,
+    run_id,
+    observed_at_ms: at,
+    outcome,
+    ..,
+  }
+  Job { result: Some(result), ..job }
+}
+
+#[test]
+fn never_seen_and_last_success_deadlines_survive_restart() -> Result<(), error> {
+  let dir = os.MkdirTemp("", "vigilo-jobs-")?
+  defer {
+    let _ = os.RemoveAll(dir)
+  }
+  let ctx = context.Background()
+  let path = filepath.Join(dir, "jobs.db")
+  let sample = expected_job("sample", Some(300000), None)
+  let backup = expected_job("backup", Some(28800000), None)
+  let daily = expected_job("daily", None, Some(86400000))
+  let jobs = [sample, backup, daily]
+  let mut first = open(path)?
+  let _ = process_jobs(first, ctx, jobs, START_MS)?
+  let early = due_jobs(first, ctx, START_MS + 299999)?
+  assert early.is_empty()
+  first.Close()?
+  let mut db = open(path)?
+  defer db.Close()
+  let due = due_jobs(db, ctx, START_MS + 300000)?
+  let assert ["sample"] = due
+  let _ = process_jobs(db, ctx, jobs, START_MS + 300000)?
+  let missing = read_check_incident_state(db, ctx, "sample")?
+  let assert IncidentPhase.Firing { .. } = missing.phase
+  assert missing.last_reason == Some("missing_report")
+  assert missing.consecutive_failures == 1
+  let skip = completed_job(daily, "skip", START_MS + 500000, "skipped")
+  let _ = process_jobs(db, ctx, [skip], START_MS + 500000)?
+  let skipped = read_check_incident_state(db, ctx, "daily")?
+  let assert IncidentPhase.Unknown = skipped.phase
+  let backup_due = due_jobs(db, ctx, START_MS + 28800000)?
+  let assert ["backup"] = backup_due
+  let _ = process_jobs(db, ctx, jobs, START_MS + 28800000)?
+  let daily_due = due_jobs(db, ctx, START_MS + 86400000)?
+  let assert ["daily"] = daily_due
+  let _ = process_jobs(db, ctx, jobs, START_MS + 86400000)?
+  let stale = read_check_incident_state(db, ctx, "daily")?
+  let assert IncidentPhase.Firing { .. } = stale.phase
+  assert stale.last_reason == Some("stale_success")
+  let repeated = read_check_incident_state(db, ctx, "sample")?
+  assert repeated == missing
+  Ok(())
+}
+
+#[test]
+fn delayed_results_cannot_cancel_deadlines_or_newer_failures() -> Result<(), error> {
+  let dir = os.MkdirTemp("", "vigilo-offline-")?
+  defer {
+    let _ = os.RemoveAll(dir)
+  }
+  let ctx = context.Background()
+  let path = filepath.Join(dir, "jobs.db")
+  let job = expected_job("backup", Some(300000), None)
+  let mut first = open(path)?
+  let _ = process_jobs(first, ctx, [job], START_MS)?
+  let late = completed_job(job, "late", START_MS + 200000, "success")
+  let _ = process_jobs(first, ctx, [late], START_MS + 300001)?
+  let missing = read_check_incident_state(first, ctx, "backup")?
+  let assert IncidentPhase.Firing { .. } = missing.phase
+  assert missing.last_reason == Some("missing_report")
+  first.Close()?
+  let mut db = open(path)?
+  defer db.Close()
+  let now = START_MS + 301000
+  let _ = process_jobs(db, ctx, [late], now)?
+  let retry = read_check_incident_state(db, ctx, "backup")?
+  assert retry == missing
+  let late_state = read_job_state(db, ctx, "backup", "storage")?
+  assert late_state.freshness(job.deadlines, now).missing
+  assert late_state.latest.is_none()
+  let success = completed_job(job, "next", now, "success")
+  let _ = process_jobs(db, ctx, [success], now + 1)?
+  let recovered = read_check_incident_state(db, ctx, "backup")?
+  let assert IncidentPhase.Recovered(_) = recovered.phase
+  assert recovered.last_success_at_ms == Some(now)
+  let failed = completed_job(job, "bad", now + 2, "failure")
+  let _ = process_jobs(db, ctx, [failed, failed], now + 3)?
+  let pending = read_check_incident_state(db, ctx, "backup")?
+  let assert IncidentPhase.Pending = pending.phase
+  assert pending.consecutive_failures == 1
+  let again = completed_job(job, "bad-2", now + 4, "failure")
+  let conflicting = completed_job(job, "bad", now + 3, "success")
+  assert process_jobs(db, ctx, [again, conflicting], now + 5).is_err()
+  let unchanged = read_check_incident_state(db, ctx, "backup")?
+  assert unchanged == pending
+  let tied = completed_job(job, "tie", now + 4, "success")
+  let delayed = completed_job(job, "old", now + 3, "success")
+  let _ = process_jobs(db, ctx, [again, tied, delayed], now + 5)?
+  let firing = read_check_incident_state(db, ctx, "backup")?
+  let assert IncidentPhase.Firing { .. } = firing.phase
+  assert firing.last_reason == Some("job_failed")
+  assert firing.consecutive_failures == 2
+  let state = read_job_state(db, ctx, "backup", "storage")?
+  assert state.latest == again.result
+  let wrong = Job { source: "other", ..job }
+  assert process_jobs(db, ctx, [wrong], now + 6).is_err()
+  Ok(())
+}
+
+#[test]
+fn reports_after_expiry_update_evidence_without_repeating_deadlines() -> Result<(), error> {
+  let dir = os.MkdirTemp("", "vigilo-expired-")?
+  defer {
+    let _ = os.RemoveAll(dir)
+  }
+  let ctx = context.Background()
+  let mut db = open(filepath.Join(dir, "jobs.db"))?
+  defer db.Close()
+  let sample = expected_job("sample", Some(300000), None)
+  let daily = expected_job("daily", None, Some(86400000))
+  let stale = expected_job("old", Some(300000), None)
+  let _ = process_jobs(db, ctx, [sample, daily, stale], START_MS)?
+  // a late failure reaches the server before its first deadline scan.
+  let old = completed_job(stale, "offline", START_MS + 1000, "failure")
+  let _ = process_jobs(db, ctx, [old, sample], START_MS + 300000)?
+  let overdue = read_check_incident_state(db, ctx, "old")?
+  assert overdue.last_reason == Some("missing_report")
+  assert overdue.consecutive_failures == 1
+
+  let now = START_MS + 300001
+  let skip = completed_job(sample, "skip", now, "skipped")
+  let _ = process_jobs(db, ctx, [skip], now)?
+  let skipped = read_job_state(db, ctx, "sample", "storage")?
+  assert !skipped.freshness(sample.deadlines, now).missing
+  assert skipped.overdue.is_none()
+  let assert Some(Sample { reason: Some("job_skipped"), .. }) = skipped.sample(
+    "storage",
+  )
+  let active = read_check_incident_state(db, ctx, "sample")?
+  let assert IncidentPhase.Firing { .. } = active.phase
+  assert active.consecutive_failures == 1
+
+  let due = START_MS + 86400000
+  let _ = process_jobs(db, ctx, [daily], due)?
+  let first = completed_job(daily, "first", due + 1, "failure")
+  let second = completed_job(daily, "second", due + 2, "failure")
+  let _ = process_jobs(db, ctx, [first, second, daily], due + 3)?
+  let failed = read_check_incident_state(db, ctx, "daily")?
+  assert failed.last_reason == Some("job_failed")
+  assert failed.consecutive_failures == 3
+  let state = read_job_state(db, ctx, "daily", "storage")?
+  assert state.overdue == Some("stale_success")
+  assert state.evaluated_at_ms == Some(due)
+  let assert Some(Sample { reason: Some("job_failed"), .. }) = state.sample(
+    "storage",
+  )
+  let expired_success = completed_job(daily, "delayed", due + 4, "success")
+  let _ = process_jobs(db, ctx, [expired_success], due + 86400004)?
+  let still_firing = read_check_incident_state(db, ctx, "daily")?
+  assert still_firing == failed
+  let expired = read_job_state(db, ctx, "daily", "storage")?
+  let assert Some(Sample { reason: Some("stale_success"), .. }) = expired.sample(
+    "storage",
+  )
+  Ok(())
+}

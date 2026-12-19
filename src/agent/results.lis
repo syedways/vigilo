@@ -1,0 +1,110 @@
+import "go:bytes"
+import "go:encoding/json"
+import "go:errors"
+
+import "ascii"
+
+pub const RESULTS_PATH = "/api/v1/report/results"
+
+pub const MAX_RESULTS_BYTES = 65536
+
+const MAX_RESULTS = 64
+
+#[json]
+pub struct JobResult {
+  pub source: string,
+  pub check: string,
+  pub run_id: string,
+  pub observed_at_ms: int64,
+  pub outcome: string,
+  #[json(omitempty)]
+  pub stage: string,
+  #[json(omitempty)]
+  pub exit_status: Option<int>,
+}
+
+pub fn validate_result(result: JobResult) -> Result<(), error> {
+  validate_source(result.source)?
+  if !valid_report_id(result.check) {
+    return Err(errors.New("invalid reported check"))
+  }
+  let run = result.run_id
+  if run.is_empty() || run.length() > 128 || !ascii.only_alnum(run, "-_.") {
+    return Err(errors.New("invalid run ID"))
+  }
+  if result.observed_at_ms <= 0 {
+    return Err(errors.New("invalid observation time"))
+  }
+  if !["success", "failure", "skipped"].contains(result.outcome) {
+    return Err(errors.New("expected success, failure or skipped"))
+  }
+  if result.stage.length() > 64 || !ascii.only_lower_alnum(result.stage, "-_") {
+    return Err(errors.New("invalid reporting stage"))
+  }
+  if result.exit_status.map_or(false, |status| status < 0 || status > 255) {
+    return Err(errors.New("expected exit status between 0 and 255"))
+  }
+  Ok(())
+}
+
+// go's struct decoder accepts duplicate keys and case-insensitive matches.
+// read the exact wire keys so evidence outside the contract never reaches storage.
+fn read_result(decoder: mut Ref<json.Decoder>) -> Result<JobResult, error> {
+  let invalid = errors.New("invalid job result field")
+  let opening = decoder.Token()?
+  if assert_type<json.Delim>(opening) != Some('{' as json.Delim) {
+    return Err(invalid)
+  }
+  let mut seen = Map.new<string, bool>()
+  let mut result = JobResult { .. }
+  while decoder.More() {
+    let name = assert_type<string>(decoder.Token()?).ok_or(invalid)?
+    if seen.get(name).is_some() { return Err(invalid) }
+    seen[name] = true
+    match name {
+      "source" => decoder.Decode(&result.source)?,
+      "check" => decoder.Decode(&result.check)?,
+      "run_id" => decoder.Decode(&result.run_id)?,
+      "observed_at_ms" => decoder.Decode(&result.observed_at_ms)?,
+      "outcome" => decoder.Decode(&result.outcome)?,
+      "stage" => {
+        decoder.Decode(&result.stage)?
+        if result.stage.is_empty() { return Err(invalid) }
+      },
+      "exit_status" => {
+        decoder.Decode(&result.exit_status)?
+        if result.exit_status.is_none() { return Err(invalid) }
+      },
+      _ => return Err(invalid),
+    }
+  }
+  let _ = decoder.Token()?
+  validate_result(result)?
+  Ok(result)
+}
+
+pub fn decode_results(contents: Slice<byte>) -> Result<Slice<JobResult>, error> {
+  if contents.length() > MAX_RESULTS_BYTES || !json.Valid(contents) {
+    return Err(errors.New("expected a JSON job result or batch up to 64 KiB"))
+  }
+  let data = bytes.TrimSpace(contents)
+  let mut decoder = json.NewDecoder(bytes.NewReader(data))
+  if data[0] != '[' as byte { return Ok([read_result(decoder)?]) }
+  let _ = decoder.Token()?
+  let mut results = Slice.new<JobResult>()
+  let mut seen = Map.new<(string, string), bool>()
+  while decoder.More() {
+    if results.length() == MAX_RESULTS {
+      return Err(errors.New("too many results"))
+    }
+    let result = read_result(decoder)?
+    let key = (result.check, result.run_id)
+    if seen.get(key).is_some() {
+      return Err(errors.New("duplicate result in batch"))
+    }
+    seen[key] = true
+    results = results.append(result)
+  }
+  if results.is_empty() { return Err(errors.New("empty result batch")) }
+  Ok(results)
+}

@@ -49,6 +49,7 @@ struct Actions {
 }
 
 struct History {
+  job: fn(context.Context, string, string) -> Result<storage.JobState, error>,
   page: fn(context.Context, storage.HistoryQuery) -> Result<storage.Page, error>,
   checks: Map<string, Check>,
   check_ids: Slice<string>,
@@ -58,6 +59,26 @@ struct History {
 }
 
 impl History {
+  fn current(
+    self,
+    ctx: context.Context,
+    id: string,
+    check: Check,
+    now: time.Time,
+    loaded: Option<Slice<storage.Sample>>,
+  ) -> Result<(Option<storage.Sample>, bool), error> {
+    if let Probe.Reported { source, deadlines } = check.probe {
+      let state = (self.job)(ctx, id, source)?
+      let freshness = state.freshness(deadlines, now.UnixMilli())
+      return Ok((state.sample(source), freshness.missing || freshness.stale))
+    }
+    let latest = match loaded {
+      Some(samples) => samples.get(0),
+      None => latest_sample(self, ctx, id)?,
+    }
+    Ok((latest, self.is_stale(id, check, latest, now)))
+  }
+
   fn is_stale(
     self,
     id: string,
@@ -146,12 +167,8 @@ fn check_snapshot(
     let Some(check) = history.checks.get(check_id) else {
       continue
     }
-    let latest = if check_id == selected {
-      samples.get(0)
-    } else {
-      latest_sample(history, ctx, check_id)?
-    }
-    let stale = history.is_stale(check_id, check, latest, now)
+    let loaded = if check_id == selected { Some(samples) } else { None }
+    let (latest, stale) = history.current(ctx, check_id, check, now, loaded)?
     checks = checks.append(
       CheckStatus {
         id: check_id,

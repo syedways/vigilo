@@ -53,7 +53,7 @@ func schema(t reflect.Type) object {
 			if key == "-" {
 				continue
 			}
-			if !field.IsExported() || key == "" || (option != "" && option != "omitempty") || props[key] != nil {
+			if !field.IsExported() || key == "" || (option != "" && option != "omitempty" && option != "omitzero") || props[key] != nil {
 				panic("unsupported JSON field " + name + "." + field.Name)
 			}
 			if option == "" {
@@ -98,9 +98,10 @@ func content(description string, shape, example object) object {
 }
 
 func document() object {
+	source := object{"id": "storage", "last_report_at_ms": nil, "checks": []object{{"id": "backup", "latest": nil, "last_success_at_ms": nil, "report_due_at_ms": 1700028800000, "success_due_at_ms": nil, "missing": false, "stale": false}}}
 	agent := object{"name": "web", "last_contact_ms": nil, "online": false}
 	check := object{"id": "api", "name": "api", "kind": "http", "group": nil, "link": nil, "stale": false, "latest": nil}
-	sample := object{"source": "server", "checked_at_ms": 1700000090000, "duration_ms": 7, "outcome": "up", "reason": nil, "status_code": 200, "tls_expires_at_ms": nil, "detail": nil}
+	sample := object{"source": "server", "checked_at_ms": 1700000090000, "duration_ms": 7, "outcome": "up", "result": nil, "reason": nil, "status_code": 200, "tls_expires_at_ms": nil, "detail": nil}
 	serverInfo := object{"started_at_ms": 1700000000122, "uptime_ms": 90001, "startup_grace_ms": 0, "in_startup_grace": false}
 	incident := object{"id": 1, "check_id": "api", "check_name": "api", "source": "server", "state": "firing", "opened_at_ms": 1700000060000, "recovered_at_ms": nil, "last_success_at_ms": 1700000000000, "last_evidence_at_ms": 1700000090000, "consecutive_failures": 3, "consecutive_successes": 0, "reason": "unexpected_response", "status_code": 503, "detail": "unexpected HTTP status 503", "suppressed_by": nil, "silenced_by": nil, "next_reminder_at_ms": nil}
 	transition := object{"id": 2, "incident_id": 1, "check_id": "api", "source": "server", "from_state": "pending", "to_state": "firing", "occurred_at_ms": 1700000060000, "consecutive_failures": 3, "consecutive_successes": 0, "reason": "unexpected_response", "status_code": 503, "detail": "unexpected HTTP status 503", "suppressed_by": nil, "silenced_by": nil}
@@ -155,6 +156,12 @@ func document() object {
 		server.ReadAutomation: {"getAutomation", "Actions", "Get an automation execution",
 			"Retrieve a single failure-only automation execution and its outcome by numeric ID.",
 			"Automation execution record.", server.AutomationInfo{}, automation},
+		server.ReadSources: {"listSources", "Sources", "List reporting sources",
+			"List registered sources and their expected checks, including sources that have never reported.",
+			"Reporting status ordered by source ID.", server.SourceList{}, object{"sources": []object{source}}},
+		server.ReadSource: {"getSource", "Sources", "Get a reporting source",
+			"Inspect the latest observations and reporting deadlines for a source. Agent heartbeats are independent.",
+			"Expected checks and freshness.", server.SourceInfo{}, source},
 		server.ReadAgents: {"listAgents", "Agents", "List agents",
 			"See which agents are online and when each one last reported. Vigilo lists all registered agents by name in ascending ASCII order, even those that haven’t reported yet. If no agents are registered, the list is empty.",
 			"Registered agents and their last contact times.", server.AgentList{}, object{"agents": []object{agent}}},
@@ -197,6 +204,9 @@ func document() object {
 				description = "Use the numeric `id` of the incident."
 				paramSchema = object{"type": "integer", "format": "int64", "minimum": 1}
 				paramExample = 1
+			} else if tag == server.ReadSource {
+				description = "Use the ID from the list of sources."
+				paramExample = source["id"]
 			} else if key == "name" {
 				description = "Use the `name` from the list of agents."
 				paramExample = agent["name"]
@@ -266,6 +276,10 @@ func document() object {
 		panic("documentation for unregistered reads")
 	}
 	for name, description := range map[string]string{
+		"SourceList":              "Reporting registrations ordered by source ID.",
+		"SourceInfo":              "One reporting identity and its allowed checks.",
+		"ExpectedCheck":           "A registered expectation with separate deadlines for silence and success.",
+		"JobResult":               "A typed job outcome recorded by its source.",
 		"AutomationInfo":          "A recorded failure-only automation execution and its outcome.",
 		"AutomationList":          "One page of automation executions and a cursor to load older records.",
 		"AgentInfo":               "A registered agent's last contact and current online state.",
@@ -284,7 +298,7 @@ func document() object {
 		"IncidentTransitionInfo":  "A recorded incident state transition.",
 		"NotificationInfo":        "An incident notification record and its latest notification status.",
 		"NotificationList":        "One page of notifications and a cursor to load older records.",
-		"Sample":                  "The outcome of one probe observation, including timing, failure classification, HTTP status, verified TLS expiry, and bounded diagnostics.",
+		"Sample":                  "The outcome of one check observation, including timing, failure classification, HTTP status, verified TLS expiry, and bounded diagnostics.",
 		"ServerInfo":              "Start time and elapsed uptime of the current Vigilo process.",
 		"SilenceInfo":             "A configured maintenance silence window and evaluation status.",
 		"SilenceList":             "Configured maintenance silences in ascending ID order.",
@@ -297,12 +311,12 @@ func document() object {
 		constrain(name, "id", identity)
 		constrain(name, "id", object{"description": "Configured check ID."})
 		constrain(name, "name", object{"description": "Display label for the check. Defaults to the check ID.", "minLength": 1, "maxLength": server.MaxNameBytes})
-		constrain(name, "kind", object{"description": "Probe kind (`http` or `tcp`).", "enum": []string{"http", "tcp"}})
+		constrain(name, "kind", object{"description": "Configured check kind.", "enum": []string{"http", "tcp", "reported"}})
 		constrain(name, "group", object{"description": "Optional group label for organizing checks, or `null` when unset."})
 		constrainValue(name, "group", object{"minLength": 1, "maxLength": server.MaxGroupBytes})
 		constrain(name, "link", object{"description": "Optional HTTP or HTTPS reference link for the target, or `null` when unset."})
 		constrainValue(name, "link", object{"minLength": 1, "maxLength": server.MaxLinkBytes})
-		constrain(name, "stale", object{"description": "Whether the check is overdue for a scheduled sample relative to its interval, timeout, and startup grace window."})
+		constrain(name, "stale", object{"description": "Whether a scheduled probe is overdue or a reporting deadline has expired."})
 		constrain(name, "latest", object{"description": "The most recent result still available for this check. If the check is pending, this value is `null`."})
 	}
 	constrain("CheckDetail", "failure_threshold", object{"description": "Consecutive failed observations required before firing an incident.", "minimum": 1, "maximum": server.MaxThreshold})
@@ -311,7 +325,7 @@ func document() object {
 	constrainValue("CheckDetail", "reminder_interval_ms", object{"minimum": 1000})
 	constrain("CheckDetail", "depends_on", object{"description": "Sorted IDs of upstream checks whose firing incidents suppress notifications for this check.", "items": identity})
 	for _, name := range []string{"Sample", "IncidentInfo", "IncidentTransitionInfo", "CheckIncidentInfo"} {
-		constrainValue(name, "reason", object{"enum": []string{"dns", "connect", "tls", "timeout", "unexpected_response", "error"}})
+		constrainValue(name, "reason", object{"enum": []string{"dns", "connect", "tls", "timeout", "unexpected_response", "error", "job_failed", "job_skipped", "missing_report", "stale_success"}})
 		constrainValue(name, "status_code", object{"minimum": 100, "maximum": 999})
 		constrainValue(name, "detail", object{"minLength": 1, "maxLength": storage.MaxDetailBytes})
 	}
@@ -377,6 +391,28 @@ func document() object {
 	constrain("StatusSnapshot", "checks", object{"description": "All configured checks in ascending ID order, evaluated at `captured_at_ms`."})
 	constrain("StatusSnapshot", "agents", object{"description": "All registered agents in ascending name order, evaluated at `captured_at_ms`."})
 	constrain("HistoryPage", "samples", object{"description": "Vigilo lists the last result it saved first, even when timestamps match."})
+	constrain("SourceList", "sources", object{"description": "All registered sources in ascending ID order."})
+	constrain("SourceInfo", "id", identity)
+	constrain("SourceInfo", "id", object{"description": "Registered source ID."})
+	constrain("SourceInfo", "last_report_at_ms", object{"description": "Latest server receipt of a new run for a configured check in Unix milliseconds, or null before first contact."})
+	constrain("SourceInfo", "checks", object{"description": "Allowed checks ordered by ID."})
+	constrain("ExpectedCheck", "id", identity)
+	constrain("ExpectedCheck", "id", object{"description": "Configured check ID."})
+	constrain("ExpectedCheck", "latest", object{"description": "Latest accepted result by observation time. Older deliveries and observations superseded by a deadline remain in history."})
+	constrain("ExpectedCheck", "last_success_at_ms", object{"description": "Latest accepted success in Unix milliseconds, or null if none."})
+	constrain("ExpectedCheck", "report_due_at_ms", object{"description": "Deadline for a new report in Unix milliseconds, or null if disabled."})
+	constrain("ExpectedCheck", "success_due_at_ms", object{"description": "Deadline for a successful result in Unix milliseconds, or null if disabled."})
+	constrain("ExpectedCheck", "missing", object{"description": "The reporting deadline has arrived without a new report."})
+	constrain("ExpectedCheck", "stale", object{"description": "The success deadline has arrived without a fresh success."})
+	constrain("JobResult", "source", object{"description": "Source that reported this result.", "pattern": "^[a-z0-9_-]+$", "maxLength": 128})
+	constrain("JobResult", "check", object{"description": "Configured check ID.", "pattern": "^[a-z0-9_-]+$", "maxLength": 128})
+	constrain("JobResult", "run_id", object{"description": "Stable execution ID reused on retry.", "pattern": "^[a-zA-Z0-9._-]+$", "maxLength": 128})
+	constrain("JobResult", "observed_at_ms", object{"description": "Original observation time in Unix milliseconds.", "minimum": 1})
+	constrain("JobResult", "outcome", object{"description": "Source-reported completion state.", "enum": []string{"success", "failure", "skipped"}})
+	constrain("JobResult", "stage", object{"description": "Short stage identifier.", "pattern": "^[a-z0-9_-]+$", "maxLength": 64})
+	constrain("JobResult", "exit_status", object{"description": "Numeric exit status when available."})
+	constrainValue("JobResult", "exit_status", object{"minimum": 0, "maximum": 255})
+	constrain("Sample", "result", object{"description": "Original reported result, or null for probes and generated deadline failures."})
 	constrain("Sample", "source", object{"description": "Identity of the source that recorded this observation.", "minLength": 1})
 	constrain("Sample", "checked_at_ms", object{"description": "Unix timestamp in milliseconds when the check began."})
 	constrain("AgentInfo", "name", identity)
@@ -389,7 +425,7 @@ func document() object {
 	constrain("Sample", "duration_ms", object{"description": "Check duration in milliseconds.", "minimum": 0})
 	constrain("ServerInfo", "uptime_ms", object{"description": "How long the server has been running, in milliseconds. The dashboard shows whole seconds.", "minimum": 0})
 	constrain("CheckDetail", "interval_ms", object{"description": "How long Vigilo waits between probes, in milliseconds.", "minimum": 1000})
-	constrain("CheckDetail", "timeout_ms", object{"description": "Maximum duration allowed for each probe attempt, in milliseconds.", "minimum": 1})
+	constrain("CheckDetail", "timeout_ms", object{"description": "Maximum probe duration in milliseconds, or zero for a reported check.", "minimum": 0})
 	constrain("CheckDetail", "expected_status", object{"description": "Sorted list of accepted HTTP status codes, or `null` when accepting any 2xx status or for TCP checks."})
 	constrainValue("CheckDetail", "expected_status", object{"minItems": 1, "uniqueItems": true, "items": object{"type": "integer", "minimum": 100, "maximum": 599}})
 	constrain("CheckDetail", "follow_redirects", object{"description": "Whether HTTP redirects are followed, or `null` for TCP checks."})
@@ -474,11 +510,12 @@ func document() object {
 			{"name": "Incidents", "description": "Inspect incidents, state transitions, and per-check incident status."},
 			{"name": "Actions", "description": "Inspect incident notifications, notification attempts, and automation outcomes."},
 			{"name": "Silences", "description": "Review configured maintenance silences."},
+			{"name": "Sources", "description": "Review expected reported checks, outcomes and deadlines."},
 			{"name": "Agents", "description": "Find out which agents are online and when they last reported."},
 		},
 		"security":   []object{{"reader": []string{}}, {"admin": []string{}}},
 		"paths":      paths,
-		"components": object{"schemas": schemas, "responses": failures, "securitySchemes": object{"reader": object{"type": "http", "scheme": "bearer", "description": "Send a scoped read-only token (`monitoring` for server/check/agent reads, `incidents` for incident/silence reads, `actions` for action reads) as `Authorization: Bearer <token>`. Agent tokens cannot read monitoring data."}, "admin": object{"type": "http", "scheme": "basic", "description": "Use HTTP Basic authentication with the configured admin username and password."}}},
+		"components": object{"schemas": schemas, "responses": failures, "securitySchemes": object{"reader": object{"type": "http", "scheme": "bearer", "description": "Send a scoped read-only token (`monitoring` for server/check/agent/source reads, `incidents` for incident/silence reads, `actions` for action reads) as `Authorization: Bearer <token>`. Agent and source tokens cannot read monitoring data."}, "admin": object{"type": "http", "scheme": "basic", "description": "Use HTTP Basic authentication with the configured admin username and password."}}},
 	}
 }
 

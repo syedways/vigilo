@@ -99,6 +99,9 @@ struct AutomationInput {
 
 #[toml]
 struct CheckInput {
+  source: string,
+  report_within: string,
+  success_within: string,
   kind: string,
   url: string,
   address: string,

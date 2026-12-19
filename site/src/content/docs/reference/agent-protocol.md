@@ -1,6 +1,6 @@
 ---
 title: Agent protocol
-description: Send authenticated heartbeats and interpret server responses.
+description: Send authenticated heartbeats and named results and interpret server responses.
 ---
 
 [Register the agent](/reference/configuration/#set-up-agent-reporting) before
@@ -28,3 +28,44 @@ If a write fails, the agent can retry immediately.
 | `405` | Request method other than `POST`. |
 | `413` | Request body exceeds 1 KiB. |
 | `503` | The server could not write the heartbeat to SQLite. |
+
+## Named results
+
+[Register the source and its expected checks](/reference/configuration/#register-a-reporting-source).
+Make an HTTP request with the source token.
+Send its token as `Authorization: Bearer <token>` to `POST /api/v1/report/results`.
+The reporting protocol accepts one JSON object or an array of 1 to 64 objects,
+up to 64 KiB total. Use HTTPS outside loopback. Send one source per request.
+
+```json
+[
+  {"source":"backup","check":"archive","run_id":"2026-01-01.1","observed_at_ms":1767225600000,"outcome":"failure","stage":"copy","exit_status":23},
+  {"source":"backup","check":"manifest","run_id":"2026-01-01.1","observed_at_ms":1767225600000,"outcome":"success"}
+]
+```
+
+Register both checks to use this example. Use the original completion time
+in positive Unix milliseconds, never a future time. Choose `success`,
+`failure` or `skipped`. A run ID is 1 to 128 ASCII letters, digits, dots,
+hyphens or underscores. Reuse it for independent outcomes from one execution
+and retry the exact same object for each check. The only optional fields are
+`exit_status` (integer 0 to 255) and `stage` (1 to 64 lowercase ASCII letters,
+digits, hyphens or underscores). Use short public identifiers. Keep command
+lines, secrets and logs out of all fields.
+
+The server accepts the batch atomically. Repeating a stored result has no
+effect. The deduplication key combines check ID and run ID under the fixed
+source binding. A conflicting payload fails the entire request. A late result
+can enter the seven-day history without replacing a newer observation. When
+two timestamps match, failure takes precedence. A success observed before
+the server detected a missed deadline cannot clear that incident.
+
+| Status | Meaning |
+| --- | --- |
+| `204` | Accepted or already recorded. |
+| `400` | Invalid fields, future time, invalid batch or conflicting run ID. |
+| `401` | Missing, invalid or revoked source token. |
+| `403` | The source or check is outside the token's allowed set. |
+| `405` | Use POST. |
+| `413` | Request exceeds 64 KiB. |
+| `503` | Storage unavailable. Retry the original results. |

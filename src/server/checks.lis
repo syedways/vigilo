@@ -67,6 +67,7 @@ fn probe_sample(
     status_code,
     tls_expires_at_ms,
     detail,
+    result: None,
   }
 }
 
@@ -182,17 +183,15 @@ impl CheckRunner {
         let client = new_http_client(timeout, follow_redirects)
         || probe_http(ctx, &client, url, expected_status, follow_redirects)
       },
+      Probe.Reported { .. } => {
+        return
+      },
       Probe.Tcp { address } => {
         let dialer = new_tcp_dialer(timeout)
         || probe_tcp(ctx, &dialer, address)
       },
     }
-    let policy = storage.IncidentPolicy {
-      failure_threshold: check.incident.failure_threshold,
-      recovery_threshold: check.incident.recovery_threshold,
-      reminder_interval_ms: check.incident.reminder_interval_ms(),
-      depends_on: check.depends_on,
-    }
+    let policy = check.policy()
     let dispatch = (self.dispatch)(name, check)
     if !wait_delay(ctx, initial_delay) { return }
     while ctx.Err().is_none() {
@@ -213,6 +212,17 @@ impl CheckRunner {
       }
       let remaining = next_probe_delay(check.interval, time.Since(started))
       if !wait_delay(ctx, remaining) { return }
+    }
+  }
+}
+
+impl Check {
+  fn policy(self) -> storage.IncidentPolicy {
+    storage.IncidentPolicy {
+      failure_threshold: self.incident.failure_threshold,
+      recovery_threshold: self.incident.recovery_threshold,
+      reminder_interval_ms: self.incident.reminder_interval_ms(),
+      depends_on: self.depends_on,
     }
   }
 }

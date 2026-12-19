@@ -45,11 +45,13 @@ it("reads monitoring data through the published contract across inserts and rest
   await Bun.write(file, token);
   await Bun.write(join(dir, "password"), "password");
   await Bun.write(join(dir, "agent"), "cd".repeat(32));
+  await Bun.write(join(dir, "source"), "ef".repeat(32));
   const config = await writeConfig(dir, {
     storage: { path: dbPath },
     admin: { username: "admin", password_file: join(dir, "password") },
     readers: { client: { token_file: file } },
     agents: { web: { token_file: join(dir, "agent") } },
+    sources: { jobs: { token_file: join(dir, "source") } },
     checks: {
       web: { address: "127.0.0.1:1", interval: "1h" },
       api: { url: "http://127.0.0.1:0/private", interval: "1h" },
@@ -101,6 +103,11 @@ it("reads monitoring data through the published contract across inserts and rest
     await read("/status", 405, "POST");
     await read("/status?filter=x", 400);
     await read("/agents/unknown", 404);
+    await read("/sources/unknown", 404);
+    await read("/sources", 401, "GET", "ef".repeat(32));
+    const source = { id: "jobs", last_report_at_ms: null, checks: [] };
+    expect(await read("/sources/jobs")).toEqual(source);
+    expect(await read("/sources")).toEqual({ sources: [source] });
     await read("/checks/unknown/history", 404);
     for (const query of ["limit=0", "limit=101", "limit=1&limit=2", "cursor=", "cursor=bad", "limit=%ZZ", "extra=x"]) {
       await read(history + "?" + query, 400);
@@ -227,7 +234,7 @@ it.each([true, false])("returns empty collections without a database with dry_ru
   await using fixture = await mkdtempDisposable(fixturePrefix);
   const config = await writeConfig(fixture.path, { auth: "none", actions: { dry_run } });
   await checkServer(config, "SIGTERM", async (address) => {
-    for (const name of ["checks", "agents"]) {
+    for (const name of ["checks", "agents", "sources"]) {
       const result = await request(address, "/api/v1/" + name);
       expect(result.status).toBe(200);
       expect(JSON.parse(result.body)).toEqual({ [name]: [] });

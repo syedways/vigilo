@@ -1,6 +1,6 @@
-export type ProbeKind = "http" | "tcp";
+export type ProbeKind = "http" | "tcp" | "reported";
 export type Outcome = "up" | "down";
-export type FailureReason = "dns" | "connect" | "tls" | "timeout" | "unexpected_response" | "error";
+export type FailureReason = "job_failed" | "job_skipped" | "missing_report" | "stale_success" | "dns" | "connect" | "tls" | "timeout" | "unexpected_response" | "error";
 
 export interface Sample {
   source: string;
@@ -108,6 +108,7 @@ export function checkOutcomeTone(check: CheckInfo): Tone {
 }
 
 const REASON_LABELS: Record<FailureReason, string> = {
+  job_failed: "Job failed", job_skipped: "Job skipped", missing_report: "Missing report", stale_success: "Stale success",
   dns: "DNS", connect: "Connect", tls: "TLS", timeout: "Timed out",
   unexpected_response: "Unexpected response", error: "Error",
 };

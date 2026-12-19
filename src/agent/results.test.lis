@@ -1,0 +1,78 @@
+import "go:encoding/json"
+import "go:strings"
+
+const SAMPLE = "{\"source\":\"storage\",\"check\":\"backup\",\"run_id\":\"run-1\",\"observed_at_ms\":100,\"outcome\":\"failure\",\"stage\":\"copy\",\"exit_status\":0}"
+
+#[test]
+fn result_round_trip() -> Result<(), error> {
+  let results = decode_results(SAMPLE.bytes())?
+  let assert [result] = results
+  assert result.exit_status == Some(0)
+  let encoded = json.Marshal(result)?
+  assert (encoded as string) == SAMPLE
+  let bare = JobResult { stage: "", exit_status: None, ..result }
+  let body = json.Marshal([bare])?
+  assert !(body as string).contains("exit_status")
+  let assert [decoded] = decode_results(body)?
+  assert decoded.exit_status == None
+  Ok(())
+}
+
+#[test]
+fn invalid_results() {
+  for key in ["Source", "stage", "stderr", "token"] {
+    let extra = strings.Replace(SAMPLE, "{", f"{{\"{key}\":\"bad\",", 1)
+    assert decode_results(extra.bytes()).is_err()
+  }
+  for input in [
+    "[]",
+    "{}",
+    "null",
+    "1",
+    "[null]",
+    f"{SAMPLE} {{}}",
+    f"[{SAMPLE},1]",
+    f"[{SAMPLE},{SAMPLE}]",
+  ] {
+    assert decode_results(input.bytes()).is_err()
+  }
+  for replacement in ["-1", "256", "0.1", "null", "\"0\""] {
+    let input = strings.Replace(SAMPLE, ":0}", f":{replacement}}}", 1)
+    assert decode_results(input.bytes()).is_err()
+  }
+  let too_large = strings.Repeat(" ", MAX_RESULTS_BYTES)
+  assert decode_results(f"{SAMPLE}{too_large}".bytes()).is_err()
+}
+
+#[test]
+fn batch_size_limit() {
+  let mut items = Slice.new<string>()
+  for i in 0..64 {
+    items = items.append(strings.Replace(SAMPLE, "run-1", f"batch-{i}", 1))
+  }
+  let batch = strings.Join(items, ",")
+  let assert Ok(results) = decode_results(f"[{batch}]".bytes())
+  assert results.length() == 64
+  assert decode_results(f"[{batch},{SAMPLE}]".bytes()).is_err()
+}
+
+#[test]
+fn rejects_invalid_job_fields() -> Result<(), error> {
+  let assert [valid] = decode_results(SAMPLE.bytes())?
+  for invalid in [
+    JobResult { source: "server", ..valid },
+    JobResult { source: "Invalid", ..valid },
+    JobResult { source: strings.Repeat("a", 129), ..valid },
+    JobResult { check: "", ..valid },
+    JobResult { check: "other/id", ..valid },
+    JobResult { run_id: "bad id", ..valid },
+    JobResult { run_id: strings.Repeat("1", 129), ..valid },
+    JobResult { observed_at_ms: 0, ..valid },
+    JobResult { outcome: "up", ..valid },
+    JobResult { stage: "command --text", ..valid },
+    JobResult { stage: strings.Repeat("x", 65), ..valid },
+  ] {
+    assert validate_result(invalid).is_err()
+  }
+  Ok(())
+}

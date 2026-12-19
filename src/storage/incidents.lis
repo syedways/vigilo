@@ -211,7 +211,10 @@ fn evaluate_incident(
   }
   let reminder_due = if outcome == "up" {
     next.consecutive_successes = current.consecutive_successes + 1
-    next.last_success_at_ms = Some(now)
+    next.last_success_at_ms = Some(sample.result.map_or(
+      now,
+      |job| job.observed_at_ms,
+    ))
     let recovered = next.consecutive_successes >= policy.recovery_threshold
     match current.phase {
       IncidentPhase.Pending => phase = IncidentPhase.Unknown,
@@ -223,7 +226,7 @@ fn evaluate_incident(
         next = IncidentEvidence {
           consecutive_failures: 0,
           consecutive_successes: next.consecutive_successes,
-          last_success_at_ms: Some(now),
+          last_success_at_ms: next.last_success_at_ms,
           last_evidence_at_ms: Some(now),
           ..current.IncidentEvidence,
         }
@@ -300,10 +303,20 @@ pub fn record_observation(
   ctx: context.Context,
   obs: Observation,
 ) -> Result<EvaluationOutcome, error> {
-  let Observation { check_name, sample, policy, silenced_by, dispatch } = obs
   let mut tx = db.BeginTx(ctx, None)?
   defer tx.Rollback()
-  insert_sample(tx, ctx, check_name, sample)?
+  insert_sample(tx, ctx, obs.check_name, obs.sample)?
+  let outcome = apply_observation(tx, ctx, obs)?
+  tx.Commit()?
+  Ok(outcome)
+}
+
+fn apply_observation(
+  tx: mut Ref<sql.Tx>,
+  ctx: context.Context,
+  obs: Observation,
+) -> Result<EvaluationOutcome, error> {
+  let Observation { check_name, sample, policy, silenced_by, dispatch } = obs
   let mut row = tx.QueryRowContext(ctx, SELECT_STATE_SQL, check_name)
   let current = scan_check_state_row(row, check_name)?
   let suppressed_by = active_dependency_failure(tx, ctx, policy.depends_on)?
@@ -464,7 +477,6 @@ pub fn record_observation(
       },
     )?
   }
-  tx.Commit()?
   Ok(outcome)
 }
 

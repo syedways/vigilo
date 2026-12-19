@@ -405,7 +405,7 @@ export function CheckDetailPanel({
         {detail ? (
           <>
             <DetailRow label="Interval">{formatDurationMs(detail.interval_ms)}</DetailRow>
-            <DetailRow label="Timeout">{formatDurationMs(detail.timeout_ms)}</DetailRow>
+            {detail.kind !== "reported" ? <DetailRow label="Timeout">{formatDurationMs(detail.timeout_ms)}</DetailRow> : null}
             {detail.kind === "http" ? (
               <>
                 <DetailRow label="Expected status">{formatExpectedStatus(detail.expected_status)}</DetailRow>

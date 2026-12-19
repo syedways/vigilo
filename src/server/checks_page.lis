@@ -165,6 +165,7 @@ fn kind_label(kind: ProbeKind) -> string {
   match kind {
     ProbeKind.Http => "HTTP",
     ProbeKind.Tcp => "TCP",
+    ProbeKind.Reported => "Reported",
   }
 }
 
@@ -178,6 +179,10 @@ fn outcome_label(outcome: string) -> string {
 
 fn reason_label(reason: Option<string>) -> string {
   match reason {
+    Some("job_failed") => "Job failed",
+    Some("job_skipped") => "Job skipped",
+    Some("missing_report") => "Missing report",
+    Some("stale_success") => "Stale success",
     Some("dns") => "DNS",
     Some("connect") => "Connect",
     Some("tls") => "TLS",
