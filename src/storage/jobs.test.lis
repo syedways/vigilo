@@ -361,3 +361,76 @@ fn reminders_run_before_freshness_expires_and_after_a_skip() -> Result<(), error
   assert quiet.is_empty()
   Ok(())
 }
+
+#[test]
+fn a_backlog_with_a_fresh_completion_cannot_create_a_false_deadline() -> Result<(), error> {
+  let (connection, cleanup) = action_database()?
+  let mut db = connection
+  defer cleanup()
+  let ctx = context.Background()
+  for id in ["old-first", "new-first"] {
+    let job = expected_job(id, Some(1000), Some(2000))
+    register_checks(db, ctx, owners_for([job]), START_MS)?
+    let old = completed_job(job, "old", START_MS - 3000, "success")
+    let new = completed_job(job, "new", START_MS + 100, "success")
+    let batch = if id == "old-first" { [old, new] } else { [new, old] }
+    let _ = process_jobs(db, ctx, batch, START_MS + 200)?
+    let state = read_job_state(db, ctx, id, job.source)?
+    assert state.latest == new.result
+    assert state.last_success_at_ms == Some(START_MS + 100)
+    assert state.evaluated_at_ms.is_none()
+    let current = read_check_incident_state(db, ctx, id)?
+    let assert IncidentPhase.Unknown = current.phase
+    assert current.consecutive_successes == 1
+  }
+  Ok(())
+}
+
+#[test]
+fn reported_dependencies_settle_before_dependents_in_batches_and_scans(
+  t: TestContext,
+) -> Result<(), error> {
+  check_dependency_order(t, true)?
+  check_dependency_order(t, false)
+}
+
+fn check_dependency_order(
+  t: TestContext,
+  dependent_first: bool,
+) -> Result<(), error> {
+  let ctx = context.Background()
+  let (connection, cleanup) = action_database()?
+  let mut db = connection
+  defer cleanup()
+  let base = expected_job("network", Some(1000), None)
+  let policy = IncidentPolicy { failure_threshold: 1, ..base.policy }
+  let network = Job { policy, ..base }
+  let assert [rule] = cooldown_observation("app").dispatch.notifications
+  let app = Job {
+    id: "app",
+    dispatch: DispatchPlan {
+      notifications: [NotificationRule { events: [EventKind.Recover], ..rule }],
+      ..,
+    },
+    policy: IncidentPolicy { depends_on: ["network"], ..policy },
+    ..network,
+  }
+  let jobs = if dependent_first { [app, network] } else { [network, app] }
+  register_checks(db, ctx, owners_for(jobs), START_MS)?
+  let down = jobs.map(|job| completed_job(job, "bad", START_MS, "failure"))
+  let _ = process_jobs(db, ctx, down, START_MS)?
+  let opening = read_check_incident_state(db, ctx, "app")?
+  assert opening.suppressed_by == Some("network")
+  let up = jobs.map(|job| completed_job(job, "ok", START_MS + 1, "success"))
+  let _ = process_jobs(db, ctx, up, START_MS + 1)?
+  let recovered = read_check_incident_state(db, ctx, "app")?
+  let assert IncidentPhase.Recovered(_) = recovered.phase
+  let assert Some(notification) = claim_due_notification(db, ctx, START_MS + 1)?
+  assert notification.event_kind == EventKind.Recover
+  assert notification.check_name == "app"
+  let _ = process_jobs(db, ctx, jobs, START_MS + 1001)?
+  let missed = read_check_incident_state(db, ctx, "app")?
+  assert missed.suppressed_by == Some("network")
+  assert missed.last_reason == Some("missing_report")
+  Ok(())
+}

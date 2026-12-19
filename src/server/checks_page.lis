@@ -3,6 +3,8 @@ import "go:net/http"
 import "go:strconv"
 import "go:time"
 
+import "storage"
+
 const CHECKS_CONTENT = "{{define \"content\"}}
 <h1>Checks</h1>
 {{if .Checks}}
@@ -53,7 +55,7 @@ const CHECKS_CONTENT = "{{define \"content\"}}
             <td>{{if .Reason}}{{.Reason}}{{else}}&mdash;{{end}}</td>
             <td>{{if .StatusCode}}{{.StatusCode}}{{else}}&mdash;{{end}}</td>
             <td>{{if .TlsExpiresAt}}<time datetime='{{.TlsExpiresAt}}'>{{.TlsExpiresAt}}</time>{{else}}&mdash;{{end}}</td>
-            <td>{{.DurationMs}} ms</td>
+            <td>{{.Duration}}</td>
             <td>{{if .Detail}}{{.Detail}}{{else}}&mdash;{{end}}</td>
           </tr>
           {{end}}
@@ -91,7 +93,7 @@ pub struct CheckReading {
   pub reason: string,
   pub status_code: string,
   pub tls_expires_at: string,
-  pub duration_ms: int64,
+  pub duration: string,
   pub detail: string,
 }
 
@@ -121,6 +123,14 @@ fn serve_checks(
   render_page(page, response, checks_page(data))
 }
 
+fn probe_duration(sample: storage.Sample) -> string {
+  if sample.source == storage.SERVER_SOURCE {
+    f"{sample.duration_ms} ms"
+  } else {
+    "—"
+  }
+}
+
 fn checks_page(snapshot: CheckSnapshot) -> ChecksPage {
   let checks = snapshot.checks.map(|check| CheckSummary {
     id: check.id,
@@ -136,7 +146,7 @@ fn checks_page(snapshot: CheckSnapshot) -> ChecksPage {
     reason: reason_label(sample.reason),
     status_code: sample.status_code.map_or("", strconv.Itoa),
     tls_expires_at: sample.tls_expires_at_ms.map_or("", format_utc_timestamp),
-    duration_ms: sample.duration_ms,
+    duration: probe_duration(sample),
     detail: sample.detail.unwrap_or(""),
   })
   ChecksPage {

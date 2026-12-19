@@ -41,6 +41,7 @@ import {
   kindLabel,
   mergeHistorySamples,
   nextBackoffMs,
+  probeDuration,
   reasonLabel,
   safeHttpUrl,
   selectStatusMessage,
@@ -449,7 +450,7 @@ export function initDashboard(doc: Document = document, fetchFn: typeof fetch = 
     pill.setAttribute("data-tone", checkOutcomeTone(check));
     row.children[4].textContent = reasonLabel(check.latest?.reason) || "—";
     row.children[5].textContent = check.latest?.status_code != null ? String(check.latest.status_code) : "—";
-    row.children[6].textContent = check.latest ? `${check.latest.duration_ms} ms` : "—";
+    row.children[6].textContent = probeDuration(check.latest) ?? "—";
     return row;
   }
 

@@ -83,6 +83,10 @@ export function checkDisplayName(check: CheckInfo): string {
   return check.name || check.id;
 }
 
+export function probeDuration(sample?: Sample | null): string | null {
+  return sample?.source === "server" ? `${sample.duration_ms} ms` : null;
+}
+
 export function kindLabel(kind: string): string {
   return kind.toUpperCase();
 }

@@ -478,6 +478,37 @@ describe("Interactive dashboard", () => {
     expect(css).toContain("prefers-reduced-motion");
   }, testTimeoutMs);
 
+  it("distinguishes an overdue success from a missing report and omits probe timing", async () => {
+    const harness = createDomHarness("checks", "http://127.0.0.1:8080/checks?check=backup");
+    const now = Date.now();
+    const latest = { source: "storage", checked_at_ms: now, duration_ms: 0, outcome: "down", reason: "job_failed" };
+    const check = { id: "backup", kind: "reported", stale: true, latest, interval_ms: 60000, timeout_ms: 0 };
+    const handle = initDashboard(harness.doc, async (input) => {
+      const path = new URL(String(input), harness.locationHref).pathname;
+      if (path === "/api/v1/status") return jsonResponse({
+        captured_at_ms: now, server: { started_at_ms: now, uptime_ms: 0 }, checks: [check], agents: [],
+      });
+      if (path === "/api/v1/checks/backup") return jsonResponse(check);
+      if (path === "/api/v1/checks/backup/history") return jsonResponse({ samples: [latest], next_cursor: null });
+      return new Response(null, { status: 404 });
+    });
+    try {
+      await handle.refresh();
+      const panel = harness.main.querySelector(".check-detail")!;
+      expect(panel.querySelector(".diag-callout")?.textContent).toContain("Job failed");
+      expect(panel.querySelector(".diag-callout")?.textContent).toContain("report or success deadline");
+      expect(panel.textContent).not.toContain("No recent result");
+      expect(panel.querySelector("svg.chart-svg")).toBeNull();
+      expect(panel.querySelector("svg.avail-svg")).not.toBeNull();
+      expect(panel.querySelector(".detail-grid")?.textContent).not.toContain("Duration");
+      expect(panel.querySelector("tbody")?.textContent).not.toContain("0 ms");
+      expect(harness.main.querySelector('tr[data-check-id="backup"]')?.textContent).not.toContain("0 ms");
+    } finally {
+      handle.destroy();
+      harness.restoreGlobal();
+    }
+  });
+
   it("enforces pilot workload refresh traffic and DOM element budgets", async () => {
     const now = 1797382800000;
     const checks: CheckInfo[] = Array.from({ length: 46 }, (_, idx) => {

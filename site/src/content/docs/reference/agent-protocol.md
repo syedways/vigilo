@@ -53,7 +53,10 @@ and retry the exact same object for each check. The only optional fields are
 digits, hyphens or underscores). Use short public identifiers. Keep command
 lines, secrets and logs out of all fields.
 
-The server accepts the batch atomically. Repeating a stored result has no
+The server accepts the batch atomically. It processes dependencies before
+their dependents. Within a check, send runs in observation order. The server
+checks deadlines before and after the batch, so a backlog can include both
+expired and fresh completions. Repeating a stored result has no
 effect. The deduplication key combines check ID and run ID under the fixed
 source binding. A conflicting payload fails the entire request. A late result
 can enter the seven-day history without replacing a newer observation.

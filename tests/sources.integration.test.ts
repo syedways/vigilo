@@ -48,6 +48,9 @@ it("authorizes entire batches and exposes original evidence through sources, che
     expect(page.body).toContain("copy exit 23");
     const sample = (await read("/checks/backup")).latest;
     expect(sample.result).toEqual(result);
+    const historyPage = await request(address, "/checks?check=backup", admin);
+    expect(historyPage.body).toContain("Job failed");
+    expect(historyPage.body).not.toContain("<td>0 ms</td>");
     expect((await read("/checks/backup/history")).samples).toEqual([sample]);
     const incident = (await read("/incidents")).incidents[0];
     expect(incident).toMatchObject({ state: "firing", reason: "job_failed", source: "storage" });

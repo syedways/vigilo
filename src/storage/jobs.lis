@@ -286,6 +286,40 @@ fn new_run(
   Ok(false)
 }
 
+struct JobBatch { job: Job, results: Slice<agent.JobResult> }
+
+// configuration rejects cycles. only dependencies in this transaction need ordering.
+fn visit_job(
+  id: string,
+  pending: mut Map<string, JobBatch>,
+  ordered: mut Ref<mut Slice<JobBatch>>,
+) {
+  let Some(batch) = pending.get(id) else {
+    return
+  }
+  pending.delete(id)
+  for dependency in batch.job.policy.depends_on {
+    visit_job(dependency, pending, ordered)
+  }
+  ordered.* = ordered.*.append(batch)
+}
+
+fn job_batches(jobs: Slice<Job>) -> Slice<JobBatch> {
+  let mut pending = Map.new<string, JobBatch>()
+  for job in jobs {
+    let mut batch = pending.get(job.id).unwrap_or(JobBatch { job, results: [] })
+    if let Some(result) = job.result {
+      batch.results = batch.results.append(result)
+    }
+    pending[job.id] = batch
+  }
+  let mut ordered = Slice.new<JobBatch>().reserve(pending.length())
+  for job in jobs {
+    visit_job(job.id, pending, &ordered)
+  }
+  ordered
+}
+
 pub fn process_jobs(
   db: mut Ref<sql.DB>,
   ctx: context.Context,
@@ -293,25 +327,12 @@ pub fn process_jobs(
   now: int64,
 ) -> Result<bool, error> {
   if jobs.is_empty() { return Ok(false) }
-  // resolve ties before a success can dispatch a recovery.
-  let mut failures = Map.new<(string, int64), bool>()
-  for job in jobs {
-    if let Some(result) = job.result {
-      if result.outcome == "failure" {
-        failures[(job.id, result.observed_at_ms)] = true
-      }
-    }
-  }
+  let batches = job_batches(jobs)
   let mut tx = db.BeginTx(ctx, None)?
   defer tx.Rollback()
   let mut wake = false
-  for job in jobs {
-    let tied = job.result.map_or(
-      false,
-      |r| r.outcome != "failure" &&
-      failures.get((job.id, r.observed_at_ms)).is_some(),
-    )
-    let enqueued = process_job(tx, ctx, job, now, tied)?
+  for batch in batches {
+    let enqueued = process_job(tx, ctx, batch, now)?
     if enqueued { wake = true }
   }
   tx.Commit()?
@@ -321,31 +342,41 @@ pub fn process_jobs(
 fn process_job(
   tx: mut Ref<sql.Tx>,
   ctx: context.Context,
-  job: Job,
+  batch: JobBatch,
   received: int64,
-  tied: bool,
 ) -> Result<bool, error> {
+  let JobBatch { job, results } = batch
   let mut row = tx.QueryRowContext(ctx, select_job(), job.id, job.source)
   let mut state = scan_job(row)?
   // a request can wait for the writer behind a newer deadline scan.
   let now = max(received, state.processed_at_ms)
   state.processed_at_ms = now
   let mut wake = false
-  if let Some(result) = job.result {
+  let mut failures = Map.new<int64, bool>()
+  for result in results {
+    if result.outcome == "failure" { failures[result.observed_at_ms] = true }
+  }
+  // evaluate the previous state once, then let the entire batch advance the clocks.
+  let mut accepted = false
+  for result in results {
     let fresh = new_run(tx, ctx, result)?
-    if !fresh { return Ok(false) }
-    // close the race between the sender and the periodic deadline scan.
-    if state.freshness(job.deadlines, now).reason() != state.overdue {
-      let (prior, _, opened) = evaluate_deadlines(tx, ctx, job, state, now)?
-      state = prior
-      wake = opened
+    if !fresh { continue }
+    if !accepted {
+      if state.freshness(job.deadlines, now).reason() != state.overdue {
+        let (prior, _, opened) = evaluate_deadlines(tx, ctx, job, state, now)?
+        state = prior
+        wake = opened
+      }
+      accepted = true
+      state.received_at_ms = Some(max(
+        received,
+        state.received_at_ms.unwrap_or(received),
+      ))
     }
+    let tied = result.outcome != "failure" &&
+    failures.get(result.observed_at_ms).is_some()
     let sample = job_sample(result)
     insert_sample(tx, ctx, job.id, sample)?
-    state.received_at_ms = Some(max(
-      received,
-      state.received_at_ms.unwrap_or(received),
-    ))
     // delivery order cannot rewind the latest observation or undo a newer deadline failure.
     let late = state.evaluated_at_ms.map_or(
       false,
@@ -386,6 +417,7 @@ fn process_job(
       }
     }
   }
+  if !accepted && !results.is_empty() { return Ok(false) }
   let (final_state, next, enqueued) = evaluate_deadlines(
     tx,
     ctx,

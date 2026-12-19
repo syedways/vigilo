@@ -21,6 +21,7 @@ import {
   formatUtcTimestamp,
   kindLabel,
   outcomeLabel,
+  probeDuration,
   reasonLabel,
   round1,
   safeHttpUrl,
@@ -51,7 +52,7 @@ function HistoryTable({
             <td>{reasonLabel(sample.reason) || "—"}</td>
             <td>{sample.status_code != null ? String(sample.status_code) : "—"}</td>
             <td>{tlsStamp ? <time datetime={tlsStamp}>{tlsStamp}</time> : "—"}</td>
-            <td>{`${sample.duration_ms} ms`}</td>
+            <td>{probeDuration(sample) ?? "—"}</td>
             <td>{sample.detail || "—"}</td>
           </tr>
         );
@@ -71,7 +72,7 @@ function formatSampleSummary(sample: Sample): string {
   const parts = [
     formatUtcTimestamp(sample.checked_at_ms),
     outcomeLabel(sample),
-    `${sample.duration_ms} ms`,
+    probeDuration(sample),
     sample.status_code != null ? `HTTP ${sample.status_code}` : null,
     reason || null,
   ].filter(Boolean);
@@ -320,7 +321,9 @@ function buildDiagnostics(source: CheckInfo, latest: Sample | null, tls: ReturnT
     messages.push(latest.detail ? `${head}: ${latest.detail}` : head);
   }
   if (source.stale) {
-    messages.push("Sample is stale. No recent result has arrived.");
+    messages.push(source.kind === "reported"
+      ? "A report or success deadline has passed. See Sources for details."
+      : "Sample is stale. No recent result has arrived.");
   }
   if (tls && tls.tone !== "ok") {
     if (tls.tone === "bad") tone = "bad";
@@ -424,7 +427,7 @@ export function CheckDetailPanel({
             </>
           ) : "—"}
         </DetailRow>
-        <DetailRow label="Duration">{latest ? `${latest.duration_ms} ms` : "—"}</DetailRow>
+        {source.kind !== "reported" ? <DetailRow label="Duration">{probeDuration(latest) ?? "—"}</DetailRow> : null}
         {latest?.status_code != null ? (
           <DetailRow label="HTTP status">{String(latest.status_code)}</DetailRow>
         ) : null}
@@ -440,7 +443,7 @@ export function CheckDetailPanel({
 
       <div class="charts-grid">
         <AvailabilityStrip stats={stats} />
-        <LatencyChart stats={stats} />
+        {source.kind !== "reported" ? <LatencyChart stats={stats} /> : null}
       </div>
 
       <div id="check-history-table" class="history-section" tabindex="-1">
