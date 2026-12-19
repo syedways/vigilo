@@ -110,14 +110,14 @@ fn coalesce_records_throttles_per_agent_and_retries_after_errors() {
     |_, name| {
       writes = writes.append(name)
       if fail_next { return Err(errors.New("db busy")) }
-      Ok(())
+      Ok(now)
     },
     || now,
   )
   let ctx = context.Background()
 
   assert limited(ctx, "web").is_ok()
-  now = now.Add(999 * time.Millisecond)
+  now = now.Add(499 * time.Millisecond)
   assert limited(ctx, "web").is_ok()
   assert writes.equals(["web"])
 
@@ -145,6 +145,39 @@ fn coalesce_records_throttles_per_agent_and_retries_after_errors() {
 }
 
 #[test]
+fn cooldown_uses_the_persisted_contact_even_after_a_slow_write() {
+  let ctx = context.Background()
+  let start = time.Unix(1000, 0)
+  let mut now = start
+  let mut writes = 0
+  let limited = coalesce_records(
+    |_, _| {
+      let contact = now
+      writes += 1
+      now = now.Add(600 * time.Millisecond)
+      Ok(contact)
+    },
+    || now,
+  )
+  assert limited(ctx, "web").is_ok()
+  now = start.Add(990 * time.Millisecond)
+  assert limited(ctx, "web").is_ok()
+  assert writes == 2
+}
+
+struct WaitingContext {
+  embed context.Context,
+  waiting: Channel<()>,
+}
+
+impl WaitingContext {
+  fn Done(self) -> Receiver<()> {
+    let _ = self.waiting.send(())
+    self.Context.Done()
+  }
+}
+
+#[test]
 fn overlapping_heartbeats_wait_for_commit_and_retry_cancelled_writes() {
   let ctx = context.Background()
   for cancel_first in [false, true] {
@@ -152,6 +185,7 @@ fn overlapping_heartbeats_wait_for_commit_and_retry_cancelled_writes() {
     let release = Channel.buffered<()>(1)
     let first = Channel.buffered<Result<(), error>>(1)
     let retry = Channel.buffered<Result<(), error>>(1)
+    let waiting = Channel.new<()>()
     let mut writes = 0
     let limited = coalesce_records(
       |_, _| {
@@ -161,7 +195,7 @@ fn overlapping_heartbeats_wait_for_commit_and_retry_cancelled_writes() {
           let _ = release.receive()
           if cancel_first { return Err(context.Canceled) }
         }
-        Ok(())
+        Ok(time.Unix(1000, 0))
       },
       || time.Unix(1000, 0),
     )
@@ -173,9 +207,21 @@ fn overlapping_heartbeats_wait_for_commit_and_retry_cancelled_writes() {
     cancel()
     let cancelled_result = limited(cancelled, "web")
     task {
-      let _ = retry.send(limited(ctx, "web"))
+      let waiter = WaitingContext { Context: ctx, waiting }
+      let _ = retry.send(limited(waiter, "web"))
+    }
+    let blocked = select {
+      match waiting.receive() {
+        Some(_) => true,
+        None => false,
+      },
+      match retry.receive() {
+        Some(_) => false,
+        None => false,
+      },
     }
     let _ = release.send(())
+    assert blocked
     let assert Some(initial) = first.receive()
     let assert Some(retried) = retry.receive()
     assert cancelled_result.is_err()

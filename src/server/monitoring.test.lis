@@ -1,6 +1,7 @@
 import "go:context"
 import "go:time"
 
+import "secret"
 import "storage"
 
 #[test]
@@ -146,4 +147,55 @@ fn check_stale_tracks_sample_age_and_startup_grace() {
   assert !check_stale(check, None, first_due, first_deadline)
   let overdue = first_deadline.Add(time.Millisecond)
   assert check_stale(check, None, first_due, overdue)
+}
+
+#[test]
+fn monitoring_evaluates_contacts_received_during_reads_at_one_time() -> Result<(), error> {
+  let start = time.Unix(1000, 0)
+  let contact = start.Add(time.Second)
+  let mut now = start
+  let mut registrations = Map.new<string, AgentRegistration>()
+  registrations["web"] = AgentRegistration {
+    offline_after: time.Second,
+    token: secret.Source.File("/unused"),
+  }
+  let mut handler = new_handler_at(Auth.Disabled, start, 0)?
+  handler.agents = Some(
+    Agents {
+      names: ["web"],
+      registrations,
+      tokens: || Map.new(),
+      record: |_, _| Ok(()),
+      contacts: |_| {
+        now = contact
+        let mut contacts = Map.new<string, time.Time>()
+        contacts["web"] = contact
+        Ok(contacts)
+      },
+    },
+  )
+  let ctx = context.Background()
+  for operation in [Read.Status, Read.Agents] {
+    now = start
+    let req = ReadRequest { operation, .. }
+    let assert Ok(body) = monitoring_read(
+      handler,
+      (handler.access)(),
+      ctx,
+      req,
+      || now,
+    )
+    let agents = if let Some(snapshot) = assert_type<StatusSnapshot>(body) {
+      assert snapshot.captured_at_ms == contact.UnixMilli()
+      assert snapshot.server.uptime_ms == 1000
+      snapshot.agents
+    } else {
+      let assert Some(list) = assert_type<AgentList>(body)
+      list.agents
+    }
+    let assert [web] = agents
+    assert web.last_contact_ms == Some(contact.UnixMilli())
+    assert web.online
+  }
+  Ok(())
 }

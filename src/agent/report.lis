@@ -22,6 +22,11 @@ pub fn run(
     .CutSuffix(reporting.endpoint, HEARTBEAT_PATH)
     .ok_or(ReportingUrlError.InvalidOrigin)?
   let endpoint = reporting_url(origin)?
+  if reporting.heartbeat_interval < MIN_HEARTBEAT_INTERVAL {
+    return Err(errors.New(
+      f"agent.heartbeat_interval must be at least {MIN_HEARTBEAT_INTERVAL}",
+    ))
+  }
   let token = hex.EncodeToString(
     secret.read_token(reporting.token, credentials_dir)?,
   )
