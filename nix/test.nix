@@ -13,6 +13,7 @@ in
     virtualisation.cores = 2;
     environment.systemPackages = [ pkgs.util-linux ];
     systemd.tmpfiles.rules = [
+      "f /run/vigilo-reporter 0600 root root - bebebebebebebebebebebebebebebebebebebebebebebebebebebebebebebebe"
       "f /run/vigilo-reader 0600 root root - abababababababababababababababababababababababababababababababab"
       "f /run/vigilo-ops-primary 0600 root root - cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"
       "f /run/vigilo-ops-prev 0600 root root - efefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefef"
@@ -62,13 +63,22 @@ in
           address = "127.0.0.1:8080";
           group = "core";
         };
-        agents.vm-agent.tokenFile = tokenFile;
+        sources.backup.tokenFile = "/run/vigilo-reporter";
+        sources.disabled = {
+          tokenFile = "/run/missing";
+          revoked = true;
+        };
+        agents.vm-agent = {
+          inherit tokenFile;
+          offlineAfter = "45s";
+        };
       };
       agent = {
         enable = true;
         inherit tokenFile;
         settings = {
           name = "vm-agent";
+          heartbeat_interval = "15s";
           server_url = "http://127.0.0.1:8080";
         };
       };

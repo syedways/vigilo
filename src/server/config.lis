@@ -230,6 +230,17 @@ pub struct AutomationSpec {
   pub timeout: Option<string>,
 }
 
+pub struct AgentRegistration {
+  pub token: secret.Source,
+  pub offline_after: time.Duration,
+}
+
+pub struct SourceConfig {
+  pub primary: secret.Source,
+  pub previous: Option<secret.Source>,
+  pub revoked: bool,
+}
+
 pub struct Config {
   pub listen: string,
   pub storage_path: string,
@@ -240,7 +251,8 @@ pub struct Config {
   pub incidents: IncidentSettings,
   pub actions: ActionSettings,
   pub readers: Map<string, ReaderConfig>,
-  pub agents: Map<string, secret.Source>,
+  pub agents: Map<string, AgentRegistration>,
+  pub sources: Map<string, SourceConfig>,
   pub checks: Map<string, Check>,
   pub silences: Map<string, Silence>,
   pub notifications: Map<string, NotificationConfig>,
@@ -447,7 +459,7 @@ fn parse_check_link(raw: Option<string>) -> Result<Option<string>, error> {
   Ok(Some(parsed.String()))
 }
 
-fn duration(
+pub fn duration(
   raw: Option<string>,
   field: string,
   fallback: time.Duration,

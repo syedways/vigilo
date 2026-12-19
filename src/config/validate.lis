@@ -1,5 +1,6 @@
 import "go:errors"
 import "go:strings"
+import "go:time"
 
 import "agent"
 import "secret"
@@ -35,7 +36,12 @@ fn validate_agent(
   fields: Map<string, Unknown>,
 ) -> Result<agent.Config, error> {
   let machine_name = input.name
-  let has_reporting = ["server_url", "token_file", "token_credential"].any(
+  let has_reporting = [
+      "server_url",
+      "token_file",
+      "token_credential",
+      "heartbeat_interval",
+    ].any(
     |key| fields.get(key).is_some(),
   )
   if !has_reporting {
@@ -45,7 +51,14 @@ fn validate_agent(
   agent.validate_name(machine_name).wrap_err("agent.name")?
   let endpoint = agent.reporting_url(input.server_url)?
   let token = select_source(fields, "token", "agent.token")?
-  let reporting = Some(agent.Reporting { endpoint, token })
+  let raw = present(fields, "heartbeat_interval", input.heartbeat_interval)
+  let heartbeat_interval = server.duration(
+    raw,
+    "agent.heartbeat_interval",
+    30 * time.Second,
+    time.Second,
+  )?
+  let reporting = Some(agent.Reporting { endpoint, token, heartbeat_interval })
   Ok(agent.Config { machine_name, reporting })
 }
 
@@ -107,7 +120,8 @@ fn validate_server(
     silences,
     notifications,
     automations,
-    agents: validate_agents(fields)?,
+    agents: validate_agents(input.agents, fields)?,
+    sources: validate_sources(input.sources, fields)?,
     readers,
   }
   server.validate_endpoint(settings)?
@@ -395,22 +409,44 @@ fn present<T>(fields: Map<string, Unknown>, key: string, value: T) -> Option<T> 
 }
 
 fn validate_agents(
+  inputs: Map<string, TokenInput>,
   fields: Map<string, Unknown>,
-) -> Result<Map<string, secret.Source>, error> {
-  let mut sources = Map.new<string, secret.Source>()
-  if let Some(value) = fields.get("agents") {
-    let table = require_table(value, "server.agents must be a table")?
-    for (name, registration) in table {
-      agent.validate_name(name).wrap_err("server.agents")?
-      let entry = require_table(
-        registration,
-        "token registration must be a table",
-      )?
-      sources[name] = select_source(
-        entry,
-        "token",
-        f"server.agents.{name}.token",
-      )?
+) -> Result<Map<string, server.AgentRegistration>, error> {
+  let mut registrations = Map.new<string, server.AgentRegistration>()
+  for (name, registration) in inputs {
+    agent.validate_name(name).wrap_err("server.agents")?
+    let entry = server_entry(fields, "agents", name)?
+    let token = select_source(entry, "token", f"server.agents.{name}.token")?
+    let raw = present(entry, "offline_after", registration.offline_after)
+    let offline_after = server.duration(
+      raw,
+      f"server.agents.{name}.offline_after",
+      90 * time.Second,
+      time.Second,
+    )?
+    registrations[name] = server.AgentRegistration { token, offline_after }
+  }
+  Ok(registrations)
+}
+
+fn validate_sources(
+  inputs: Map<string, SourceInput>,
+  fields: Map<string, Unknown>,
+) -> Result<Map<string, server.SourceConfig>, error> {
+  let mut sources = Map.new<string, server.SourceConfig>()
+  for (name, registration) in inputs {
+    agent.validate_source(name).wrap_err("server.sources")?
+    let entry = server_entry(fields, "sources", name)?
+    let primary = select_source(entry, "token", f"server.sources.{name}.token")?
+    let previous = select_optional_source(
+      entry,
+      "previous_token",
+      f"server.sources.{name}.previous_token",
+    )?
+    sources[name] = server.SourceConfig {
+      primary,
+      previous,
+      revoked: registration.revoked,
     }
   }
   Ok(sources)

@@ -217,7 +217,13 @@ pub fn run_with_reload(
     let record = coalesce_records(write, time.Now)
     let contacts = |c| storage.contacts(db, c)
     handler.agents = Some(
-      Agents { names, tokens: || get_access().agent_tokens, record, contacts },
+      Agents {
+        names,
+        registrations: settings.agents,
+        tokens: || get_access().agent_tokens,
+        record,
+        contacts,
+      },
     )
   }
   serve_http(ctx, listener, handler, scheme)
@@ -253,8 +259,17 @@ fn validate_reload(initial: Config, next: Config) -> Result<(), error> {
       "listener, TLS or authentication mode changes require a restart",
     ))
   }
-  if !maps.EqualFunc(initial.agents, next.agents, |_, _| true) {
-    return Err(errors.New("agent membership changes require a restart"))
+  if !maps.EqualFunc(
+    initial.agents,
+    next.agents,
+    |a, b| a.offline_after == b.offline_after,
+  ) {
+    return Err(errors.New(
+      "agent membership or offline threshold changes require a restart",
+    ))
+  }
+  if !maps.EqualFunc(initial.sources, next.sources, |_, _| true) {
+    return Err(errors.New("source membership changes require a restart"))
   }
   if !equal_action_config(initial, next) {
     return Err(errors.New(
@@ -355,6 +370,7 @@ fn new_handler_at(
     auth,
     readers: Map.new(),
     agent_tokens: Map.new(),
+    source_tokens: Map.new(),
     silences: [],
   }
   new_handler_with_access(|| snapshot, started_at, startup_grace)

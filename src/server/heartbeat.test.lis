@@ -48,6 +48,7 @@ fn heartbeat_enforces_method_auth_before_body_and_strict_payload() -> Result<(),
   let mut recorded: Slice<string> = []
   let configured = Agents {
     names: ["web"],
+    registrations: Map.new(),
     tokens: || tokens,
     record: |_, name| {
       recorded = recorded.append(name)
@@ -144,30 +145,43 @@ fn coalesce_records_throttles_per_agent_and_retries_after_errors() {
 }
 
 #[test]
-fn overlapping_heartbeats_share_one_write() {
-  let started = Channel.buffered<()>(1)
-  let release = Channel.buffered<()>(1)
-  let done = Channel.buffered<Result<(), error>>(1)
-  let mut writes = 0
-  let limited = coalesce_records(
-    |_, _| {
-      writes += 1
-      if writes == 1 {
-        let _ = started.send(())
-        let _ = release.receive()
-      }
-      Ok(())
-    },
-    || time.Unix(1000, 0),
-  )
+fn overlapping_heartbeats_wait_for_commit_and_retry_cancelled_writes() {
   let ctx = context.Background()
-  task {
-    let _ = done.send(limited(ctx, "web"))
+  for cancel_first in [false, true] {
+    let started = Channel.buffered<()>(1)
+    let release = Channel.buffered<()>(1)
+    let first = Channel.buffered<Result<(), error>>(1)
+    let retry = Channel.buffered<Result<(), error>>(1)
+    let mut writes = 0
+    let limited = coalesce_records(
+      |_, _| {
+        writes += 1
+        if writes == 1 {
+          let _ = started.send(())
+          let _ = release.receive()
+          if cancel_first { return Err(context.Canceled) }
+        }
+        Ok(())
+      },
+      || time.Unix(1000, 0),
+    )
+    task {
+      let _ = first.send(limited(ctx, "web"))
+    }
+    let _ = started.receive()
+    let (cancelled, cancel) = context.WithCancel(ctx)
+    cancel()
+    let cancelled_result = limited(cancelled, "web")
+    task {
+      let _ = retry.send(limited(ctx, "web"))
+    }
+    let _ = release.send(())
+    let assert Some(initial) = first.receive()
+    let assert Some(retried) = retry.receive()
+    assert cancelled_result.is_err()
+    assert initial.is_err() == cancel_first
+    assert retried.is_ok()
+    let expected = if cancel_first { 2 } else { 1 }
+    assert writes == expected
   }
-  let _ = started.receive()
-  let retry = limited(ctx, "web")
-  let _ = release.send(())
-  let assert Some(first) = done.receive()
-  assert first.is_ok() && retry.is_ok()
-  assert writes == 1
 }

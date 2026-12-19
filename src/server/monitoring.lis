@@ -3,8 +3,6 @@ import "go:time"
 
 import "storage"
 
-const ONLINE_WINDOW: time.Duration = 90 * time.Second
-
 struct ServerSnapshot {
   started_at: time.Time,
   uptime: time.Duration,
@@ -22,9 +20,13 @@ fn server_snapshot(
   ServerSnapshot { started_at, uptime, startup_grace, in_startup_grace }
 }
 
-fn agent_online(last: time.Time, now: time.Time) -> bool {
+fn agent_online(
+  last: time.Time,
+  now: time.Time,
+  offline_after: time.Duration,
+) -> bool {
   let age = now.Sub(last)
-  age >= 0 && age <= ONLINE_WINDOW
+  age >= 0 && age <= offline_after
 }
 
 struct Incidents {

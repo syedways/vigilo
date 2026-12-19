@@ -35,6 +35,7 @@ struct AccessSnapshot {
   auth: Auth,
   readers: ReaderTokens,
   agent_tokens: Tokens,
+  source_tokens: Tokens,
   silences: Slice<Silence>,
 }
 
@@ -62,11 +63,22 @@ fn load_access(
 ) -> Result<(Slice<string>, AccessSnapshot), error> {
   let (names, agent_tokens) = load_tokens(settings.agents, "agent", dir)?
   let readers = load_readers(settings.readers, dir)?
-  let auth = load_auth(settings.auth, dir, readers, agent_tokens)?
+  let source_tokens = load_sources(settings.sources, dir)?
+  let mut reporters = maps.Clone(agent_tokens)
+  for (digest, name) in source_tokens {
+    if reporters.get(digest).is_some() {
+      return Err(errors.New("sources and agents must use distinct tokens"))
+    }
+    reporters[digest] = name
+  }
+  let auth = load_auth(settings.auth, dir, readers, reporters)?
   let silences = slices.SortedFunc(maps.Values(settings.silences), |a, b| {
     cmp.Compare(a.id, b.id)
   })
-  Ok((names, AccessSnapshot { auth, readers, agent_tokens, silences }))
+  Ok((
+    names,
+    AccessSnapshot { auth, readers, agent_tokens, source_tokens, silences },
+  ))
 }
 
 fn load_readers(
@@ -99,8 +111,34 @@ fn load_readers(
   Ok(tokens)
 }
 
+fn load_sources(
+  sources: Map<string, SourceConfig>,
+  dir: string,
+) -> Result<Tokens, error> {
+  let mut tokens = Map.new<Array<byte, 32>, string>()
+  for (name, cfg) in sources {
+    if cfg.revoked { continue }
+    for source in [Some(cfg.primary), cfg.previous] {
+      let Some(selector) = source else {
+        continue
+      }
+      let token = secret
+        .read_token(selector, dir)
+        .wrap_err(f"load token for source {name}")?
+      let digest = secret.digest_token(token)
+      if let Some(other) = tokens.get(digest) {
+        if other != name {
+          return Err(errors.New("source registrations must use distinct tokens"))
+        }
+      }
+      tokens[digest] = name
+    }
+  }
+  Ok(tokens)
+}
+
 fn load_tokens(
-  sources: Map<string, secret.Source>,
+  sources: Map<string, AgentRegistration>,
   role: string,
   credentials_dir: string,
 ) -> Result<(Slice<string>, Tokens), error> {
@@ -108,7 +146,7 @@ fn load_tokens(
   let mut tokens = Map.new<Array<byte, 32>, string>()
   for (name, source) in sources {
     let token = secret
-      .read_token(source, credentials_dir)
+      .read_token(source.token, credentials_dir)
       .wrap_err(f"load token for {role} {name}")?
     let digest = secret.digest_token(token)
     if tokens.get(digest).is_some() {
@@ -150,7 +188,7 @@ fn load_auth(
 ) -> Result<Auth, error> {
   for (digest, _) in readers {
     if reporters.get(digest).is_some() {
-      return Err(errors.New("readers and agents must use distinct tokens"))
+      return Err(errors.New("readers and reporters must use distinct tokens"))
     }
   }
   match config {

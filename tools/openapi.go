@@ -159,7 +159,7 @@ func document() object {
 			"See which agents are online and when each one last reported. Vigilo lists all registered agents by name in ascending ASCII order, even those that haven’t reported yet. If no agents are registered, the list is empty.",
 			"Registered agents and their last contact times.", server.AgentList{}, object{"agents": []object{agent}}},
 		server.ReadAgent: {"getAgent", "Agents", "Get an agent",
-			"See when an agent last reported and whether Vigilo considers it online. An agent stays online for 90 seconds after contact, including the 90-second mark. Vigilo determines this before rounding the timestamp to milliseconds.\n\nIf the agent has never reported, `last_contact_ms` is `null` and `online` is `false`. An unknown agent name returns `404`.",
+			"See when an agent last reported and whether Vigilo considers it online. An agent stays online through its configured offline threshold (90 seconds by default) after contact. Vigilo determines this before rounding the timestamp to milliseconds.\n\nIf the agent has never reported, `last_contact_ms` is `null` and `online` is `false`. An unknown agent name returns `404`.",
 			"Last contact and server-computed online state.", server.AgentInfo{}, agent},
 	}
 	failures := object{}
@@ -366,7 +366,7 @@ func document() object {
 	constrain("SilenceInfo", "expired", object{"description": "Whether the silence end time has passed."})
 	constrain("SilenceList", "silences", object{"description": "All configured maintenance silences in ascending ID order."})
 	constrain("AgentInfo", "last_contact_ms", object{"description": "When the agent last reported, in Unix milliseconds. This is `null` until the first report."})
-	constrain("AgentInfo", "online", object{"description": "Vigilo marks the agent online if it last reported between 0 and 90 seconds ago, inclusive. It uses the full timestamp before rounding to milliseconds."})
+	constrain("AgentInfo", "online", object{"description": "Vigilo marks the agent online if it last reported within its configured offline threshold (default 90 seconds), inclusive. It uses the full timestamp before rounding to milliseconds."})
 	constrain("CheckList", "checks", object{"description": "All configured checks in ascending ID order, including pending checks."})
 	constrain("AgentList", "agents", object{"description": "All registered agents in ascending name order, including those never seen."})
 	constrain("ServerInfo", "started_at_ms", object{"description": "Server process start time in Unix milliseconds."})

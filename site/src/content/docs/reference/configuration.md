@@ -200,14 +200,38 @@ Restart the server so it knows about the new machine, then start the agent.
 If you change the token, restart both services.
 
 The agent sends a [heartbeat](/reference/agent-protocol/) immediately and every
-30 seconds after that. Each attempt times out after five seconds. Open
+30 seconds after that by default. Each attempt times out after five seconds. Open
 **Agents** to see when the server last heard from each machine (in UTC).
+
+Set `heartbeat_interval = "2m"` under `[agent]` for a slower machine and
+`offline_after = "5m"` under its server registration. Both durations must
+be at least one second. Allow time for retries. Only the server's receipt
+of a heartbeat updates machine contact. Job results are independent.
 
 | Status | Meaning |
 | --- | --- |
 | **Never seen** | The server hasn't received a check-in yet. |
-| **Online** | The server received a check-in within the last 90 seconds. |
-| **Offline** | More than 90 seconds have passed since the last check-in. |
+| **Online** | The server received a check-in within the configured window, including the boundary. |
+| **Offline** | The last check-in is older than the window (default 90 seconds). |
+
+## Register a reporting source
+
+Generate a separate 32-byte hex token for each source, as for an agent.
+A source needs no agent registration. Its ID can contain up to 128 lowercase
+ASCII letters, digits, underscores and hyphens. Vigilo reserves `server`.
+
+```toml
+[server.sources.backup]
+token_file = "/run/secrets/vigilo-backup"
+```
+
+For rotation, configure the new token and set `previous_token_file` to the
+old path. Reload the server, switch the sender, then remove the previous
+selector and reload again. With systemd credentials use `token_credential`
+and `previous_token_credential` and restart the service after changes.
+Set `revoked = true` and reload to reject both tokens immediately.
+Keep the registration and token selectors in place. Revocation skips
+reading their contents.
 
 ## Read-only access
 
@@ -229,16 +253,16 @@ To rotate a token, set the new primary source and point `previous_token_file`
 or `previous_token_credential` at the old token. Reload, migrate clients,
 then remove the previous source and reload again. Set `revoked = true` to
 disable both tokens without reading either secret.
-Reusing a token across readers, agents or the admin password prevents startup,
+Reusing a token across readers, reporting sources, agents or the admin password prevents startup,
 even if the hex case differs. Use HTTPS for remote requests.
 See [Using the HTTP API](/reference/http-api/) for an example client.
 
 ## Reloading access and silences
 
 Send `SIGHUP` to the server to reread admin credentials, reader grants, agent
-tokens and maintenance silences together. A failed reload preserves the last
+tokens, source credentials and maintenance silences together. A failed reload preserves the last
 working settings. Changing the listen address, TLS paths, authentication mode,
-`server.storage.path`, agent names, action settings, notifications or
+`server.storage.path`, agent names or offline thresholds, source names, action settings, notifications or
 automations causes the server to reject the reload.
 Restart for these changes, new certificates, probe settings or changes to
 systemd credentials that the service manager supplies at startup.
@@ -501,6 +525,10 @@ or underscores.
 | `server.readers.<name>.previous_token_credential` | None | systemd credential for the previous token. |
 | `server.readers.<name>.token_file` | None | Absolute path to the reader token file. Choose one source per reader. |
 | `server.readers.<name>.token_credential` | None | systemd credential name for the reader token. |
+| `server.sources.<id>.token_file` / `token_credential` | Required | Choose one absolute token file path or systemd credential name. |
+| `server.sources.<id>.previous_token_file` / `previous_token_credential` | None | One previous token during rotation. |
+| `server.sources.<id>.revoked` | `false` | Disable both tokens. |
+| `server.agents.<name>.offline_after` | `90s` | Maximum time since heartbeat receipt, at least one second. |
 | `server.agents.<name>.token_file` | None | Absolute path to the machine's token file. Choose one token source per registration. |
 | `server.agents.<name>.token_credential` | None | systemd credential name for the machine's token. |
 | `server.admin.username` | Required in password mode | Username on a single line without a colon |
@@ -521,6 +549,7 @@ in front of its loopback listener.
 | Key | Default | Accepted values |
 | --- | --- | --- |
 | `agent.name` | Required | Matches `server.agents.<name>` when reporting. |
+| `agent.heartbeat_interval` | `30s` | Time between heartbeats, at least one second. |
 | `agent.server_url` | None | HTTPS origin or HTTP origin with a literal loopback IP. |
 | `agent.token_file` | None | Absolute path to the machine's token file. |
 | `agent.token_credential` | None | systemd credential name for the machine's token. |
