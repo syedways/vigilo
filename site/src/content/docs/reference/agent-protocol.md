@@ -56,7 +56,8 @@ lines, secrets and logs out of all fields.
 The server accepts the batch atomically. It processes dependencies before
 their dependents. Within a check, send runs in observation order. The server
 checks deadlines before and after the batch, so a backlog can include both
-expired and fresh completions. Repeating a stored result has no
+expired and fresh completions. An expired success breaks a pending streak
+of failures but does not count toward recovery. Repeating a stored result has no
 effect. The deduplication key combines check ID and run ID under the fixed
 source binding. A conflicting payload fails the entire request. A late result
 can enter the seven-day history without replacing a newer observation.

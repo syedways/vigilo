@@ -340,6 +340,35 @@ fn apply_observation(
   )
 }
 
+// an expired success breaks consecutive failures but cannot confirm recovery.
+fn clear_pending_failures(
+  tx: mut Ref<sql.Tx>,
+  ctx: context.Context,
+  job: Job,
+  observed: int64,
+  now: int64,
+) -> Result<CheckIncidentState, error> {
+  let evaluation = Evaluation {
+    phase: NextPhase.Known(IncidentPhase.Unknown),
+    transition_from: Some(IncidentPhase.Pending),
+    evidence: IncidentEvidence {
+      check_name: job.id,
+      last_success_at_ms: Some(observed),
+      last_transition_at_ms: Some(now),
+      last_evidence_at_ms: Some(now),
+      ..,
+    },
+    reminder_due: false,
+  }
+  let obs = Observation {
+    check_name: job.id,
+    sample: Sample { source: job.source, checked_at_ms: now, outcome: "up", .. },
+    ..,
+  }
+  let outcome = persist_evaluation(tx, ctx, obs, evaluation, None)?
+  Ok(outcome.next_state)
+}
+
 // timers can dispatch reminders but cannot manufacture new observations.
 fn refresh_reminder(
   tx: mut Ref<sql.Tx>,

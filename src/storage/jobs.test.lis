@@ -662,3 +662,28 @@ fn backlog_failures_open_before_the_success_deadline_is_applied() -> Result<(), 
   assert unchanged == state
   Ok(())
 }
+
+#[test]
+fn expired_success_breaks_pending_failures_without_recovery_credit() -> Result<(), error> {
+  let (connection, cleanup) = action_database()?
+  let mut db = connection
+  defer cleanup()
+  let ctx = context.Background()
+  let base = expected_job("backup", Some(3600000), None)
+  let job = Job { dispatch: cooldown_observation(base.id).dispatch, ..base }
+  register_checks(db, ctx, owners_for([job]), START_MS)?
+  let first = completed_job(job, "first", START_MS - 10800000, "failure")
+  let old = completed_job(job, "old", START_MS - 7200000, "success")
+  let second = completed_job(job, "second", START_MS - 60000, "failure")
+  let batch = same_check([first, old, second])
+  let wake = process_jobs(db, ctx, batch, START_MS)?
+  assert !wake
+  let state = read_check_incident_state(db, ctx, job.id)?
+  let assert IncidentPhase.Pending = state.phase
+  assert state.consecutive_failures == 1
+  assert state.consecutive_successes == 0
+  assert state.last_success_at_ms == Some(START_MS - 7200000)
+  let notification = claim_due_notification(db, ctx, START_MS)?
+  assert notification.is_none()
+  Ok(())
+}

@@ -393,6 +393,11 @@ pub fn process_jobs(
   Ok(wake)
 }
 
+enum JobEvidence {
+  Observation(Sample),
+  ExpiredSuccess(int64),
+}
+
 fn process_job(
   tx: mut Ref<sql.Tx>,
   ctx: context.Context,
@@ -432,7 +437,7 @@ fn process_job(
       state.received_at_ms.unwrap_or(received),
     ))
   }
-  let mut evidence = Slice.new<Sample>()
+  let mut evidence = Slice.new<JobEvidence>()
   for result in accepted {
     let sample = job_sample(result)
     insert_sample(tx, ctx, job.id, sample)?
@@ -462,16 +467,17 @@ fn process_job(
     if state.latest.map_or(true, |last| supersedes(result, last)) {
       state.latest = Some(result)
       if late { continue }
-      // an expired success cannot recover an incident, even if a later report is fresh.
-      let counts = match result.outcome {
-        "success" => {
-          let fresh = state.freshness(job.deadlines, now)
-          !fresh.missing && !fresh.stale
-        },
-        "failure" => true,
-        _ => false,
+      if result.outcome == "skipped" { continue }
+      if result.outcome == "success" {
+        let freshness = state.freshness(job.deadlines, now)
+        if freshness.missing || freshness.stale {
+          evidence = evidence.append(JobEvidence.ExpiredSuccess(
+            result.observed_at_ms,
+          ))
+          continue
+        }
       }
-      if counts { evidence = evidence.append(sample) }
+      evidence = evidence.append(JobEvidence.Observation(sample))
     }
   }
   // reuse the initial decision when only receipt time and history changed.
@@ -512,7 +518,7 @@ fn evaluate_deadlines(
   job: Job,
   current_state: JobState,
   now: int64,
-  evidence: Slice<Sample>,
+  evidence: Slice<JobEvidence>,
 ) -> Result<(JobState, Option<int64>, bool), error> {
   let mut state = current_state
   let freshness = state.freshness(job.deadlines, now)
@@ -533,7 +539,16 @@ fn evaluate_deadlines(
     None
   }
   let mut wake = false
-  for sample in evidence {
+  for item in evidence {
+    let sample = match item {
+      JobEvidence.Observation(sample) => sample,
+      JobEvidence.ExpiredSuccess(at) => {
+        if current.phase == IncidentPhase.Pending {
+          current = clear_pending_failures(tx, ctx, job, at, now)?
+        }
+        continue
+      },
+    }
     let observation = Observation {
       check_name: job.id,
       sample: Sample { checked_at_ms: now, ..sample },

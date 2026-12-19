@@ -380,12 +380,6 @@ pub fn parse_check(
 ) -> Result<Check, error> {
   if !valid_identity(id) { return Err(invalid_identity("check names")) }
   let interval = duration(spec.interval, "interval", time.Minute, time.Second)?
-  let probe_timeout = duration(
-    spec.timeout,
-    "timeout",
-    5 * time.Second,
-    time.Millisecond,
-  )?
   if !spec.name.map_or(true, valid_header_value) {
     return Err(errors.New(
       f"check {id} display name must be a valid HTTP field value",
@@ -394,23 +388,24 @@ pub fn parse_check(
   let name = label(spec.name, "check name", MAX_NAME_BYTES)?.unwrap_or(id)
   let group = label(spec.group, "check group", MAX_GROUP_BYTES)?
   let link = parse_check_link(spec.link)?
-  let probe = if spec.kind == Some("reported") {
+  let (probe, timeout) = if spec.kind == Some("reported") {
     if id.length() > 128 {
       return Err(errors.New("reported check IDs must be at most 128 bytes"))
     }
-    parse_reported(spec, interval)?
+    (parse_reported(spec, interval)?, 0 as time.Duration)
   } else {
     if spec.source.is_some() || spec.report_within.is_some() || spec.success_within.is_some() {
       return Err(errors.New(
         "only reported checks accept source and freshness settings",
       ))
     }
-    parse_probe(spec)?
-  }
-  let timeout = if spec.kind == Some("reported") {
-    0 as time.Duration
-  } else {
-    probe_timeout
+    let timeout = duration(
+      spec.timeout,
+      "timeout",
+      5 * time.Second,
+      time.Millisecond,
+    )?
+    (parse_probe(spec)?, timeout)
   }
   let inc_spec = IncidentSpec {
     failure_threshold: spec.failure_threshold,
