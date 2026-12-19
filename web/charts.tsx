@@ -145,7 +145,7 @@ function AvailabilityStrip({ stats }: { stats: SampleStats }) {
   if (slots.length === 0) {
     return (
       <ChartCard label="Availability history" title="Availability" sub="Loaded samples" kpi="—">
-        <p class="chart-empty">No samples recorded yet.</p>
+        <p class="chart-empty">No availability samples yet.</p>
       </ChartCard>
     );
   }
@@ -310,7 +310,7 @@ function LatencyChart({ stats }: { stats: SampleStats }) {
 function buildDiagnostics(source: CheckInfo, latest: Sample | null, tls: ReturnType<typeof formatTlsExpiry> | null) {
   const messages: string[] = [];
   let tone = "warn";
-  if (latest && latest.outcome !== "up") {
+  if (latest?.outcome === "down") {
     tone = "bad";
     const reason = reasonLabel(latest.reason);
     const head = [
@@ -375,7 +375,7 @@ export function CheckDetailPanel({
   function history(filter: HistoryFilter) {
     const failures = filter === "failures" && samples.length > 0;
     return <HistoryTable
-      samples={failures ? samples.filter((s) => s.outcome !== "up") : samples}
+      samples={failures ? samples.filter((s) => s.outcome === "down") : samples}
       emptyText={failures ? "No failed samples in the loaded history." : undefined}
     />;
   }

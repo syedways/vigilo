@@ -882,7 +882,6 @@
                   "unexpected_response",
                   "error",
                   "job_failed",
-                  "job_skipped",
                   "missing_report",
                   "stale_success"
                 ],
@@ -1352,7 +1351,6 @@
                   "unexpected_response",
                   "error",
                   "job_failed",
-                  "job_skipped",
                   "missing_report",
                   "stale_success"
                 ],
@@ -1599,7 +1597,6 @@
                   "unexpected_response",
                   "error",
                   "job_failed",
-                  "job_skipped",
                   "missing_report",
                   "stale_success"
                 ],
@@ -2214,7 +2211,7 @@
                 "type": "null"
               }
             ],
-            "description": "Bounded, sanitized diagnostic message when `outcome` is `down`, or `null` when omitted or `up`."
+            "description": "Bounded diagnostic message for failed or skipped observations, or `null` when absent."
           },
           "duration_ms": {
             "description": "Check duration in milliseconds.",
@@ -2223,10 +2220,11 @@
             "type": "integer"
           },
           "outcome": {
-            "description": "Whether the observation succeeded (`up`) or failed (`down`).",
+            "description": "Whether the observation succeeded (`up`), failed (`down`), or was skipped.",
             "enum": [
               "up",
-              "down"
+              "down",
+              "skipped"
             ],
             "type": "string"
           },
@@ -2241,7 +2239,6 @@
                   "unexpected_response",
                   "error",
                   "job_failed",
-                  "job_skipped",
                   "missing_report",
                   "stale_success"
                 ],
@@ -2251,7 +2248,7 @@
                 "type": "null"
               }
             ],
-            "description": "Structured failure category when `outcome` is `down`, or `null` when `up`."
+            "description": "Structured failure category when `outcome` is `down`, otherwise `null`."
           },
           "result": {
             "anyOf": [

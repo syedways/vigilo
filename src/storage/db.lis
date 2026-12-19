@@ -349,17 +349,17 @@ fn create_history_schema(
       source TEXT NOT NULL CHECK(length(source) > 0),
       checked_at_ms INTEGER NOT NULL,
       duration_ms INTEGER NOT NULL CHECK(duration_ms >= 0),
-      outcome TEXT NOT NULL CHECK(outcome IN ('up', 'down')),
+      outcome TEXT NOT NULL CHECK(outcome IN ('up', 'down', 'skipped')),
       result TEXT,
       reason TEXT CHECK(
-        (outcome = 'up' AND reason IS NULL) OR
-        (outcome = 'down' AND reason IN ('dns', 'connect', 'tls', 'timeout', 'unexpected_response', 'error', 'job_failed', 'job_skipped', 'missing_report', 'stale_success'))
+        (outcome IN ('up', 'skipped') AND reason IS NULL) OR
+        (outcome = 'down' AND reason IN ('dns', 'connect', 'tls', 'timeout', 'unexpected_response', 'error', 'job_failed', 'missing_report', 'stale_success'))
       ),
       status_code INTEGER CHECK(status_code IS NULL OR status_code BETWEEN 100 AND 999),
       tls_expires_at_ms INTEGER,
       detail TEXT CHECK(
         (outcome = 'up' AND detail IS NULL) OR
-        (outcome = 'down' AND (detail IS NULL OR (length(detail) > 0 AND length(CAST(detail AS BLOB)) <= 256)))
+        (outcome IN ('down', 'skipped') AND (detail IS NULL OR (length(detail) > 0 AND length(CAST(detail AS BLOB)) <= 256)))
       )
     )",
   )?

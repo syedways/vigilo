@@ -325,7 +325,7 @@ func document() object {
 	constrainValue("CheckDetail", "reminder_interval_ms", object{"minimum": 1000})
 	constrain("CheckDetail", "depends_on", object{"description": "Sorted IDs of upstream checks whose firing incidents suppress notifications for this check.", "items": identity})
 	for _, name := range []string{"Sample", "IncidentInfo", "IncidentTransitionInfo", "CheckIncidentInfo"} {
-		constrainValue(name, "reason", object{"enum": []string{"dns", "connect", "tls", "timeout", "unexpected_response", "error", "job_failed", "job_skipped", "missing_report", "stale_success"}})
+		constrainValue(name, "reason", object{"enum": []string{"dns", "connect", "tls", "timeout", "unexpected_response", "error", "job_failed", "missing_report", "stale_success"}})
 		constrainValue(name, "status_code", object{"minimum": 100, "maximum": 999})
 		constrainValue(name, "detail", object{"minLength": 1, "maxLength": storage.MaxDetailBytes})
 	}
@@ -417,11 +417,11 @@ func document() object {
 	constrain("Sample", "checked_at_ms", object{"description": "Unix time in milliseconds when a probe started, a reported job completed, or the server detected a missed deadline."})
 	constrain("AgentInfo", "name", identity)
 	constrain("AgentInfo", "name", object{"description": "Registered agent name."})
-	constrain("Sample", "outcome", object{"description": "Whether the observation succeeded (`up`) or failed (`down`).", "enum": []string{"up", "down"}})
-	constrain("Sample", "reason", object{"description": "Structured failure category when `outcome` is `down`, or `null` when `up`."})
+	constrain("Sample", "outcome", object{"description": "Whether the observation succeeded (`up`), failed (`down`), or was skipped.", "enum": []string{"up", "down", "skipped"}})
+	constrain("Sample", "reason", object{"description": "Structured failure category when `outcome` is `down`, otherwise `null`."})
 	constrain("Sample", "status_code", object{"description": "The HTTP status code the target returned, or `null` when unavailable."})
 	constrain("Sample", "tls_expires_at_ms", object{"description": "Earliest verified TLS certificate expiration in Unix milliseconds, or `null` when unverified or not HTTPS."})
-	constrain("Sample", "detail", object{"description": "Bounded, sanitized diagnostic message when `outcome` is `down`, or `null` when omitted or `up`."})
+	constrain("Sample", "detail", object{"description": "Bounded diagnostic message for failed or skipped observations, or `null` when absent."})
 	constrain("Sample", "duration_ms", object{"description": "Check duration in milliseconds.", "minimum": 0})
 	constrain("ServerInfo", "uptime_ms", object{"description": "How long the server has been running, in milliseconds. The dashboard shows whole seconds.", "minimum": 0})
 	constrain("CheckDetail", "interval_ms", object{"description": "How long Vigilo waits between probes, in milliseconds.", "minimum": 1000})

@@ -44,7 +44,16 @@ fn insert_sample(
   name: string,
   sample: Sample,
 ) -> Result<(), error> {
-  let result = encode_result(sample.result)?
+  insert_history_row(tx, ctx, name, sample, encode_result(sample.result)?)
+}
+
+fn insert_history_row(
+  tx: mut Ref<sql.Tx>,
+  ctx: context.Context,
+  name: string,
+  sample: Sample,
+  result: Option<string>,
+) -> Result<(), error> {
   let _ = tx.ExecContext(
     ctx,
     "INSERT INTO check_results (

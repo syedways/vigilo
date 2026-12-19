@@ -1,6 +1,6 @@
 export type ProbeKind = "http" | "tcp" | "reported";
-export type Outcome = "up" | "down";
-export type FailureReason = "job_failed" | "job_skipped" | "missing_report" | "stale_success" | "dns" | "connect" | "tls" | "timeout" | "unexpected_response" | "error";
+export type Outcome = "up" | "down" | "skipped";
+export type FailureReason = "job_failed" | "missing_report" | "stale_success" | "dns" | "connect" | "tls" | "timeout" | "unexpected_response" | "error";
 
 export interface Sample {
   source: string;
@@ -93,6 +93,7 @@ export function kindLabel(kind: string): string {
 
 export function outcomeLabel(sample?: Sample | null): string {
   if (!sample) return "Pending";
+  if (sample.outcome === "skipped") return "Skipped";
   return sample.outcome === "up" ? "Up" : sample.outcome === "down" ? "Down" : "Error";
 }
 
@@ -106,13 +107,13 @@ export function checkOutcomeLabel(check: CheckInfo, inStartupGrace = false): str
 }
 
 export function checkOutcomeTone(check: CheckInfo): Tone {
-  if (!check.latest) return "warn";
+  if (!check.latest || check.latest.outcome === "skipped") return "warn";
   if (check.latest.outcome !== "up") return "bad";
   return check.stale ? "warn" : "ok";
 }
 
 const REASON_LABELS: Record<FailureReason, string> = {
-  job_failed: "Job failed", job_skipped: "Job skipped", missing_report: "Missing report", stale_success: "Stale success",
+  job_failed: "Job failed", missing_report: "Missing report", stale_success: "Stale success",
   dns: "DNS", connect: "Connect", tls: "TLS", timeout: "Timed out",
   unexpected_response: "Unexpected response", error: "Error",
 };
@@ -441,14 +442,14 @@ export function mergeHistorySamples(
 }
 
 export function summarizeSamples(samples: readonly Sample[]) {
-  // history arrives in descending row order, so reverse before the stable timestamp sort
-  const chronological = [...samples].reverse().sort((a, b) => a.checked_at_ms - b.checked_at_ms);
-  const latest = chronological.at(-1);
+  const chronological: Sample[] = [];
   let up = 0;
   const durations: number[] = [];
   const reasons = new Map<string, number>();
 
   for (const sample of samples) {
+    if (sample.outcome === "skipped") continue;
+    chronological.push(sample);
     if (sample.outcome === "up") up++;
     durations.push(Math.max(0, sample.duration_ms));
     if (sample.reason) {
@@ -456,6 +457,9 @@ export function summarizeSamples(samples: readonly Sample[]) {
     }
   }
 
+  // history arrives in descending row order, so reverse before the stable timestamp sort
+  chronological.reverse().sort((a, b) => a.checked_at_ms - b.checked_at_ms);
+  const latest = chronological.at(-1);
   durations.sort((a, b) => a - b);
   const n = durations.length;
   const medianMs = !n ? null : n % 2 === 1

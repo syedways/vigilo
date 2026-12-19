@@ -183,6 +183,7 @@ fn outcome_label(outcome: string) -> string {
   match outcome {
     "up" => "Up",
     "down" => "Down",
+    "skipped" => "Skipped",
     _ => "Error",
   }
 }
@@ -190,7 +191,6 @@ fn outcome_label(outcome: string) -> string {
 fn reason_label(reason: Option<string>) -> string {
   match reason {
     Some("job_failed") => "Job failed",
-    Some("job_skipped") => "Job skipped",
     Some("missing_report") => "Missing report",
     Some("stale_success") => "Stale success",
     Some("dns") => "DNS",

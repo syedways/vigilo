@@ -177,7 +177,7 @@ fn reports_after_expiry_update_evidence_without_repeating_deadlines() -> Result<
   let skipped = read_job_state(db, ctx, "sample", "storage")?
   assert !skipped.freshness(sample.deadlines, now).missing
   assert skipped.overdue.reason().is_none()
-  let assert Some(Sample { reason: Some("job_skipped"), .. }) = skipped.sample(
+  let assert Some(Sample { outcome: "skipped", reason: None, .. }) = skipped.sample(
     "storage",
   )
   let active = read_check_incident_state(db, ctx, "sample")?

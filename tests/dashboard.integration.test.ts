@@ -512,6 +512,21 @@ describe("Interactive dashboard", () => {
       expect(pending.querySelector(".detail-badges")?.textContent).toContain("Pending");
       expect(pending.querySelector(".sample-age")).toBeNull();
       expect(pending.querySelector("tbody")?.textContent).toContain("Up");
+
+      const skipped = { ...latest, outcome: "skipped", reason: "", checked_at_ms: now + 1 };
+      check = { ...check, latest: skipped };
+      history = [skipped, ...history];
+      await handle.refresh();
+      const updated = harness.main.querySelector(".check-detail")!;
+      expect(updated.querySelector(".detail-badges")?.textContent).toContain("Skipped");
+      expect(updated.querySelector(".diag-callout")).toBeNull();
+      expect(updated.querySelector("tbody")?.textContent).toContain("Skipped");
+      expect(updated.querySelector("svg.avail-svg")?.textContent).toContain("100.0% (1/1 up)");
+      const failures = updated.querySelectorAll(".history-header button").find((b) => b.textContent.startsWith("Failures only"))!;
+      expect(failures.textContent).toBe("Failures only (0)");
+      failures.click();
+      expect(updated.querySelector("[data-vigilo-history]")?.textContent).toContain("No failed samples");
+      expect(summarizeSamples([skipped])).toMatchObject({ down: 0, availabilityPct: null });
     } finally {
       handle.destroy();
       harness.restoreGlobal();

@@ -118,13 +118,12 @@ fn job_sample(result: agent.JobResult) -> Sample {
     ..,
   }
   if result.outcome != "success" {
-    sample.outcome = "down"
-    let reason = if result.outcome == "skipped" {
-      "job_skipped"
+    if result.outcome == "skipped" {
+      sample.outcome = "skipped"
     } else {
-      "job_failed"
+      sample.outcome = "down"
+      sample.reason = Some("job_failed")
     }
-    sample.reason = Some(reason)
     let mut detail = f"run {result.run_id}"
     if !result.stage.is_empty() { detail = f"{detail}, stage {result.stage}" }
     if let Some(status) = result.exit_status {
@@ -298,8 +297,9 @@ fn new_run(
   tx: mut Ref<sql.Tx>,
   ctx: context.Context,
   result: agent.JobResult,
-) -> Result<bool, error> {
-  let digest = sha256.Sum256(json.Marshal(result)?).to_slice()
+) -> Result<Option<string>, error> {
+  let encoded = json.Marshal(result)?
+  let digest = sha256.Sum256(encoded).to_slice()
   let failed_at = if result.outcome == "failure" {
     Some(result.observed_at_ms)
   } else {
@@ -315,7 +315,7 @@ fn new_run(
     to_sql_null(failed_at),
   )?
   let count = inserted.RowsAffected()?
-  if count == 1 { return Ok(true) }
+  if count == 1 { return Ok(Some(encoded as string)) }
   let mut previous = Slice.new<byte>()
   tx
     .QueryRowContext(
@@ -326,7 +326,7 @@ fn new_run(
     )
     .Scan(&previous)?
   if !bytes.Equal(digest, previous) { return Err(RunConflict {}) }
-  Ok(false)
+  Ok(None)
 }
 
 fn has_failure(
@@ -413,10 +413,13 @@ fn process_job(
   state.processed_at_ms = now
   let mut prior: Option<(Option<int64>, bool)> = None
   // record all new runs before resolving ties, including failures from earlier batches.
-  let mut accepted = Slice.new<agent.JobResult>().reserve(results.length())
+  let mut accepted = Slice
+    .new<(agent.JobResult, string)>()
+    .reserve(results.length())
   for result in results {
-    let fresh = new_run(tx, ctx, result)?
-    if fresh { accepted = accepted.append(result) }
+    if let Some(encoded) = new_run(tx, ctx, result)? {
+      accepted = accepted.append((result, encoded))
+    }
   }
   if !results.is_empty() {
     if accepted.is_empty() { return Ok(false) }
@@ -438,9 +441,10 @@ fn process_job(
     ))
   }
   let mut evidence = Slice.new<JobEvidence>()
-  for result in accepted {
+  let mut latest = None
+  for (result, encoded) in accepted {
     let sample = job_sample(result)
-    insert_sample(tx, ctx, job.id, sample)?
+    insert_history_row(tx, ctx, job.id, sample, Some(encoded))?
     // delivery order cannot rewind the latest observation or undo a newer deadline failure.
     let late = state.ignore_through_ms.map_or(
       false,
@@ -466,6 +470,7 @@ fn process_job(
     }
     if state.latest.map_or(true, |last| supersedes(result, last)) {
       state.latest = Some(result)
+      latest = Some(encoded)
       if late { continue }
       if result.outcome == "skipped" { continue }
       if result.outcome == "success" {
@@ -483,8 +488,8 @@ fn process_job(
   // reuse the initial decision when only receipt time and history changed.
   let mut wake = false
   if let Some((next_due, opened)) = prior {
-    if state.latest == initial.latest && state.last_success_at_ms == initial.last_success_at_ms {
-      save_job(tx, ctx, job.id, state, next_due)?
+    if latest.is_none() && state.last_success_at_ms == initial.last_success_at_ms {
+      save_job(tx, ctx, job.id, state, None, next_due)?
       return Ok(opened)
     }
     wake = opened
@@ -497,7 +502,7 @@ fn process_job(
     now,
     evidence,
   )?
-  save_job(tx, ctx, job.id, final_state, next)?
+  save_job(tx, ctx, job.id, final_state, latest, next)?
   Ok(wake || enqueued)
 }
 
@@ -603,16 +608,17 @@ fn save_job(
   ctx: context.Context,
   id: string,
   state: JobState,
+  latest: Option<string>,
   next: Option<int64>,
 ) -> Result<(), error> {
   let _ = tx.ExecContext(
     ctx,
-    "UPDATE check_registrations SET processed_at_ms=?, received_at_ms=?, last_success_at_ms=?, latest=?,
+    "UPDATE check_registrations SET processed_at_ms=?, received_at_ms=?, last_success_at_ms=?, latest=COALESCE(?,latest),
      missing=?, stale=?, deadline_at_ms=?, deadline_reason=?, ignore_through_ms=?, next_due_ms=? WHERE check_name=?",
     state.processed_at_ms,
     to_sql_null(state.received_at_ms),
     to_sql_null(state.last_success_at_ms),
-    to_sql_null(encode_result(state.latest)?),
+    to_sql_null(latest),
     state.overdue.missing,
     state.overdue.stale,
     to_sql_null(state.deadline.map(|d| d.at_ms)),

@@ -77,6 +77,13 @@ it("authorizes entire batches and exposes original evidence through sources, che
     expect(await post([skipped, completed])).toBe(204);
     expect((await read("/checks/backup")).latest.result).toEqual(completed);
     expect((await read("/incidents")).incidents[0].state).toBe("recovered");
+    const next = { ...skipped, run_id: "run-f", observed_at_ms: now + 3 };
+    expect(await post(next)).toBe(204);
+    const check = await read("/checks/backup");
+    validate(spec.paths["/api/v1/checks/{id}"].get.responses["200"].content["application/json"].schema, check);
+    expect(check.latest).toMatchObject({ outcome: "skipped", reason: null, result: next });
+    expect((await read("/checks/backup/history")).samples[0]).toEqual(check.latest);
+    expect((await request(address, "/checks?check=backup", admin)).body.match(/<td>Skipped<\/td>/g)).toHaveLength(3);
   });
 });
 
