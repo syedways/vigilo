@@ -306,19 +306,28 @@ pub fn record_observation(
   let mut tx = db.BeginTx(ctx, None)?
   defer tx.Rollback()
   insert_sample(tx, ctx, obs.check_name, obs.sample)?
-  let outcome = apply_observation(tx, ctx, obs)?
+  let current = load_incident_state(tx, ctx, obs.check_name)?
+  let outcome = apply_observation(tx, ctx, obs, current)?
   commit_history(tx, ctx)?
   Ok(outcome)
+}
+
+fn load_incident_state(
+  tx: mut Ref<sql.Tx>,
+  ctx: context.Context,
+  check_name: string,
+) -> Result<CheckIncidentState, error> {
+  let mut row = tx.QueryRowContext(ctx, SELECT_STATE_SQL, check_name)
+  scan_check_state_row(row, check_name)
 }
 
 fn apply_observation(
   tx: mut Ref<sql.Tx>,
   ctx: context.Context,
   obs: Observation,
+  current: CheckIncidentState,
 ) -> Result<EvaluationOutcome, error> {
-  let Observation { check_name, sample, policy, silenced_by, .. } = obs
-  let mut row = tx.QueryRowContext(ctx, SELECT_STATE_SQL, check_name)
-  let current = scan_check_state_row(row, check_name)?
+  let Observation { sample, policy, silenced_by, .. } = obs
   let suppressed_by = active_dependency_failure(tx, ctx, policy.depends_on)?
   let input = EvaluationInput { sample, policy, suppressed_by, silenced_by }
   persist_evaluation(
@@ -336,9 +345,8 @@ fn refresh_reminder(
   ctx: context.Context,
   job: Job,
   now: int64,
+  current: CheckIncidentState,
 ) -> Result<(Option<int64>, bool), error> {
-  let mut row = tx.QueryRowContext(ctx, SELECT_STATE_SQL, job.id)
-  let current = scan_check_state_row(row, job.id)?
   let IncidentPhase.Firing { incident_id, next_reminder_at_ms } = current.phase else {
     return Ok((None, false))
   }

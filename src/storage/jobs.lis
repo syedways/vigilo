@@ -30,6 +30,7 @@ pub struct JobState {
   pub last_success_at_ms: Option<int64>,
   pub overdue: Overdue,
   pub evaluated_at_ms: Option<int64>,
+  pub ignore_through_ms: Option<int64>,
 }
 
 pub struct Freshness {
@@ -44,10 +45,11 @@ pub struct Overdue {
 }
 
 impl Overdue {
-  fn newly_missed(self, previous: Overdue) -> Option<string> {
-    // missing reports take priority. a change in the displayed reason alone is not a new failure.
-    let ongoing = if self.missing { previous.missing } else { previous.stale }
-    if ongoing { None } else { self.reason() }
+  fn since(self, previous: Overdue) -> Overdue {
+    Overdue {
+      missing: self.missing && !previous.missing,
+      stale: self.stale && !previous.stale,
+    }
   }
 
   fn reason(self) -> Option<string> {
@@ -138,7 +140,7 @@ fn deadline_sample(source: string, reason: string, now: int64) -> Sample {
   }
 }
 
-const SELECT_JOBS = "SELECT check_name, registered_at_ms, processed_at_ms, received_at_ms, last_success_at_ms, latest, missing, stale, evaluated_at_ms
+const SELECT_JOBS = "SELECT check_name, registered_at_ms, processed_at_ms, received_at_ms, last_success_at_ms, latest, missing, stale, evaluated_at_ms, ignore_through_ms
     FROM check_registrations"
 
 fn select_job() -> string {
@@ -155,6 +157,7 @@ fn scan_job(row: mut RowScanner) -> Result<JobState, error> {
   let mut missing = false
   let mut stale = false
   let mut evaluated: sql.Null<int64> = sql.Null { .. }
+  let mut cutoff: sql.Null<int64> = sql.Null { .. }
   row.Scan(
     &check_name,
     &registered_at_ms,
@@ -165,6 +168,7 @@ fn scan_job(row: mut RowScanner) -> Result<JobState, error> {
     &missing,
     &stale,
     &evaluated,
+    &cutoff,
   )?
   Ok(
     JobState {
@@ -176,6 +180,7 @@ fn scan_job(row: mut RowScanner) -> Result<JobState, error> {
       latest: decode_result(latest)?,
       overdue: Overdue { missing, stale },
       evaluated_at_ms: from_sql_null(evaluated),
+      ignore_through_ms: from_sql_null(cutoff),
     },
   )
 }
@@ -414,7 +419,7 @@ fn process_job(
     let sample = job_sample(result)
     insert_sample(tx, ctx, job.id, sample)?
     // delivery order cannot rewind the latest observation or undo a newer deadline failure.
-    let late = state.evaluated_at_ms.map_or(
+    let late = state.ignore_through_ms.map_or(
       false,
       |at| result.observed_at_ms <= at,
     )
@@ -477,10 +482,17 @@ fn evaluate_deadlines(
 ) -> Result<(JobState, Option<int64>, bool), error> {
   let mut state = current_state
   let freshness = state.freshness(job.deadlines, now)
-  let expired = freshness.Overdue.newly_missed(state.overdue)
+  let expired = freshness.Overdue.since(state.overdue)
   state.overdue = freshness.Overdue
-  // only a newly missed deadline replaces the reported evidence for the batch.
-  if let Some(failure) = expired {
+  // both deadlines advance the cutoff, even when a missing report already explains the outage.
+  if expired.missing || expired.stale { state.ignore_through_ms = Some(now) }
+  let mut current = load_incident_state(tx, ctx, job.id)?
+  let reason = if freshness.missing && !expired.missing {
+    None
+  } else {
+    expired.reason()
+  }
+  if let Some(failure) = reason {
     let sample = deadline_sample(job.source, failure, now)
     insert_sample(tx, ctx, job.id, sample)?
     state.evaluated_at_ms = Some(now)
@@ -491,7 +503,7 @@ fn evaluate_deadlines(
       dispatch: job.dispatch,
       silenced_by: job.silenced_by,
     }
-    let outcome = apply_observation(tx, ctx, observation)?
+    let outcome = apply_observation(tx, ctx, observation, current)?
     let (_, _, reminder) = outcome.next_state.phase.columns()
     return Ok((state, freshness.next(now, reminder), outcome.enqueued_work))
   }
@@ -504,11 +516,12 @@ fn evaluate_deadlines(
       dispatch: job.dispatch,
       silenced_by: job.silenced_by,
     }
-    let outcome = apply_observation(tx, ctx, observation)?
+    let outcome = apply_observation(tx, ctx, observation, current)?
+    current = outcome.next_state
     wake = wake || outcome.enqueued_work
   }
   // a fresh report or a skip need not have recovered an open incident.
-  let (reminder, reminded) = refresh_reminder(tx, ctx, job, now)?
+  let (reminder, reminded) = refresh_reminder(tx, ctx, job, now, current)?
   Ok((state, freshness.next(now, reminder), wake || reminded))
 }
 
@@ -522,7 +535,7 @@ fn save_job(
   let _ = tx.ExecContext(
     ctx,
     "UPDATE check_registrations SET processed_at_ms=?, received_at_ms=?, last_success_at_ms=?, latest=?,
-     missing=?, stale=?, evaluated_at_ms=?, next_due_ms=? WHERE check_name=?",
+     missing=?, stale=?, evaluated_at_ms=?, ignore_through_ms=?, next_due_ms=? WHERE check_name=?",
     state.processed_at_ms,
     to_sql_null(state.received_at_ms),
     to_sql_null(state.last_success_at_ms),
@@ -530,6 +543,7 @@ fn save_job(
     state.overdue.missing,
     state.overdue.stale,
     to_sql_null(state.evaluated_at_ms),
+    to_sql_null(state.ignore_through_ms),
     to_sql_null(next),
     id,
   )?

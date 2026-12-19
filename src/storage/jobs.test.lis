@@ -525,6 +525,15 @@ fn clearing_one_of_two_missed_deadlines_does_not_repeat_the_other() -> Result<()
     let current = read_job_state(db, ctx, job.id, job.source)?
     assert current.overdue.missing && current.overdue.stale
     assert current.evaluated_at_ms == Some(due)
+    assert current.ignore_through_ms == Some(later)
+    if later > due {
+      let early = completed_job(job, "early", later - 100, "success")
+      let _ = process_jobs(db, ctx, [early], later + 1)?
+      let delayed = read_job_state(db, ctx, job.id, job.source)?
+      assert delayed.last_success_at_ms.is_none()
+      let unchanged = read_check_incident_state(db, ctx, job.id)?
+      assert unchanged == opened
+    }
     let skip = completed_job(job, "skip", later + 10, "skipped")
     let _ = process_jobs(db, ctx, [skip], later + 30)?
     let ongoing = read_check_incident_state(db, ctx, job.id)?
