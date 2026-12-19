@@ -3,6 +3,7 @@ import "go:net/netip"
 import "go:net/url"
 import "go:strconv"
 import "go:strings"
+import "go:time"
 
 import "ascii"
 import "secret"
@@ -21,7 +22,18 @@ pub struct Config {
 
 pub struct Reporting {
   pub endpoint: string,
+  pub heartbeat_interval: time.Duration,
   pub token: secret.Source,
+}
+
+pub fn validate_source(source: string) -> Result<(), error> {
+  if source == "server" || source.is_empty() || source.length() > 128 || !ascii.only_lower_alnum(
+    source,
+    "-_",
+  ) {
+    return Err(errors.New("invalid reporting source"))
+  }
+  Ok(())
 }
 
 pub fn validate_name(name: string) -> Result<(), error> {

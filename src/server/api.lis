@@ -542,7 +542,12 @@ fn monitoring_read(
       let configured = handler.agents.ok_or(ApiError.Missing)?
       if !configured.names.contains(name) { return Err(ApiError.Missing) }
       let contacts = (configured.contacts)(ctx).map_err(storage_unavailable)?
-      Ok(agent_info(name, contacts.get(name), time.Now()))
+      Ok(agent_info(
+        name,
+        contacts.get(name),
+        time.Now(),
+        configured.window(name),
+      ))
     },
   }
 }
@@ -595,18 +600,24 @@ fn agent_list(
     return Ok([])
   }
   let contacts = (configured.contacts)(ctx).map_err(storage_unavailable)?
-  Ok(configured.names.map(|name| agent_info(name, contacts.get(name), now)))
+  Ok(configured.names.map(|name| agent_info(
+    name,
+    contacts.get(name),
+    now,
+    configured.window(name),
+  )))
 }
 
 fn agent_info(
   name: string,
   contact: Option<time.Time>,
   now: time.Time,
+  offline_after: time.Duration,
 ) -> AgentInfo {
   AgentInfo {
     name,
     last_contact_ms: contact.map(|last| last.UnixMilli()),
-    online: contact.map_or(false, |last| agent_online(last, now)),
+    online: contact.map_or(false, |last| agent_online(last, now, offline_after)),
   }
 }
 

@@ -15,6 +15,7 @@ let
     lib.mkOption {
       type = lib.types.attrsOf (
         lib.types.submodule {
+          options.offlineAfter = optionalSetting lib.types.str "time after which this machine goes offline";
           options.tokenFile = lib.mkOption {
             type = absPath;
             example = "/run/secrets/vigilo-web-01";
@@ -38,39 +39,44 @@ let
       description = "TOML settings for this service";
     };
   };
-  readerRegistrations = lib.mkOption {
-    type = lib.types.attrsOf (
-      lib.types.submodule {
-        options = {
-          tokenFile = lib.mkOption {
-            type = absPath;
-            example = "/run/secrets/vigilo-reader";
-            description = "absolute runtime token path loaded as a systemd credential";
+  tokenRegistrations =
+    reader:
+    lib.mkOption {
+      type = lib.types.attrsOf (
+        lib.types.submodule {
+          options = {
+            tokenFile = lib.mkOption {
+              type = absPath;
+              example = "/run/secrets/vigilo-reader";
+              description = "absolute runtime token path loaded as a systemd credential";
+            };
+            previousTokenFile = lib.mkOption {
+              type = lib.types.nullOr absPath;
+              default = null;
+              example = "/run/secrets/vigilo-reader-previous";
+              description = "optional previous runtime token path accepted during key rotation";
+            };
+            revoked = lib.mkOption {
+              type = lib.types.bool;
+              default = false;
+              description = "revoke all tokens for this registration without interrupting other clients";
+            };
+          }
+          // lib.optionalAttrs reader {
+            scopes = optionalSetting (lib.types.listOf (
+              lib.types.enum [
+                "monitoring"
+                "incidents"
+                "actions"
+              ]
+            )) "optional read scopes granted to this reader token";
           };
-          previousTokenFile = lib.mkOption {
-            type = lib.types.nullOr absPath;
-            default = null;
-            example = "/run/secrets/vigilo-reader-previous";
-            description = "optional previous runtime token path accepted during key rotation";
-          };
-          scopes = optionalSetting (lib.types.listOf (
-            lib.types.enum [
-              "monitoring"
-              "incidents"
-              "actions"
-            ]
-          )) "optional read scopes granted to this reader token";
-          revoked = lib.mkOption {
-            type = lib.types.bool;
-            default = false;
-            description = "revoke all tokens for this reader without interrupting other clients";
-          };
-        };
-      }
-    );
-    default = { };
-    description = "read-only API clients whose tokens are loaded as systemd credentials";
-  };
+        }
+      );
+      default = { };
+      description =
+        if reader then "read-only API clients" else "reporting sources with independent credentials";
+    };
   headerSecretsOption = lib.mkOption {
     type = lib.types.attrsOf (
       lib.types.submodule {
@@ -186,6 +192,19 @@ let
   };
   passwordFile = cfg.server.admin.passwordFile;
   serverAdmin = cfg.server.settings.admin or { };
+  loadTokens =
+    primary: previous: entries:
+    lib.concatLists (
+      lib.mapAttrsToList (
+        name: entry:
+        lib.optionals (!entry.revoked) (
+          [ (credential (primary name) entry.tokenFile) ]
+          ++ lib.optional (entry.previousTokenFile != null) (
+            credential (previous name) entry.previousTokenFile
+          )
+        )
+      ) entries
+    );
   serverReaders = cfg.server.settings.readers or { };
   readerPrimaryCred = name: "vigilo-reader-primary-${name}";
   readerPreviousCred = name: "vigilo-reader-previous-${name}";
@@ -204,10 +223,29 @@ let
       inherit (reader) revoked;
     }
   ) cfg.server.readers;
+  serverSources = cfg.server.settings.sources or { };
+  sourcePrimaryCred = name: "vigilo-source-primary-${name}";
+  sourcePreviousCred = name: "vigilo-source-previous-${name}";
+  managedSources = lib.mapAttrs (
+    name: source:
+    {
+      token_credential = sourcePrimaryCred name;
+      inherit (source) revoked;
+    }
+    // lib.optionalAttrs (source.previousTokenFile != null) {
+      previous_token_credential = sourcePreviousCred name;
+    }
+  ) cfg.server.sources;
   serverAgents = cfg.server.settings.agents or { };
-  managedAgents = lib.mapAttrs (name: _: {
-    token_credential = "vigilo-agent-${name}";
-  }) cfg.server.agents;
+  managedAgents = lib.mapAttrs (
+    name: agent:
+    {
+      token_credential = "vigilo-agent-${name}";
+    }
+    // lib.optionalAttrs (agent.offlineAfter != null) {
+      offline_after = agent.offlineAfter;
+    }
+  ) cfg.server.agents;
   notifTopicCred = name: "vigilo-notif-topic.${name}";
   notifTokenCred = name: "vigilo-notif-token.${name}";
   secretCredSuffix = key: builtins.substring 0 12 (builtins.hashString "sha256" key);
@@ -276,6 +314,9 @@ let
     }
     // lib.optionalAttrs (cfg.server.readers != { }) {
       readers = serverReaders // managedReaders;
+    }
+    // lib.optionalAttrs (cfg.server.sources != { }) {
+      sources = serverSources // managedSources;
     }
     // lib.optionalAttrs (cfg.server.agents != { }) {
       agents = serverAgents // managedAgents;
@@ -363,7 +404,8 @@ in
         description = "absolute runtime secret path loaded as a systemd credential; restart server after rotation";
       };
       agents = registrations "registered agents whose tokens are loaded as systemd credentials";
-      readers = readerRegistrations;
+      readers = tokenRegistrations true;
+      sources = tokenRegistrations false;
       notifications = notificationRegistrations;
       automations = automationRegistrations;
     };
@@ -394,6 +436,10 @@ in
         message = "services.vigilo.server.agents.${name} conflicts with settings.agents.${name}";
       }) cfg.server.agents
       ++ lib.mapAttrsToList (name: _: {
+        assertion = !(serverSources ? ${name});
+        message = "services.vigilo.server.sources.${name} conflicts with settings.sources.${name}";
+      }) cfg.server.sources
+      ++ lib.mapAttrsToList (name: _: {
         assertion = !(serverReaders ? ${name});
         message = "services.vigilo.server.readers.${name} conflicts with settings.readers.${name}";
       }) cfg.server.readers
@@ -414,17 +460,8 @@ in
           ++ lib.mapAttrsToList (
             name: agent: credential "vigilo-agent-${name}" agent.tokenFile
           ) cfg.server.agents
-          ++ lib.concatLists (
-            lib.mapAttrsToList (
-              name: reader:
-              lib.optionals (!reader.revoked) (
-                [ (credential (readerPrimaryCred name) reader.tokenFile) ]
-                ++ lib.optional (reader.previousTokenFile != null) (
-                  credential (readerPreviousCred name) reader.previousTokenFile
-                )
-              )
-            ) cfg.server.readers
-          )
+          ++ loadTokens readerPrimaryCred readerPreviousCred cfg.server.readers
+          ++ loadTokens sourcePrimaryCred sourcePreviousCred cfg.server.sources
           ++ lib.concatLists (
             lib.mapAttrsToList (
               name: notif:

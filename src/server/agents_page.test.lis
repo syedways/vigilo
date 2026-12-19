@@ -1,7 +1,7 @@
 import "go:time"
 
 #[test]
-fn agent_status_uses_the_ninety_second_boundary() {
+fn agent_status_uses_the_registered_boundary() {
   let contact = time.Date(
     2026,
     time.November,
@@ -12,15 +12,28 @@ fn agent_status_uses_the_ninety_second_boundary() {
     0,
     time.FixedZone("PKT", 5 * 3600),
   )
-  let never = agent_row("web", None, contact)
+  let window = 4 * time.Minute
+  let never = agent_row("web", None, contact, window)
   assert never.status == "Never seen"
   assert never.contact == ""
-  let boundary = contact.Add(ONLINE_WINDOW)
-  let online = agent_row("web", Some(contact), boundary)
+  let boundary = contact.Add(window)
+  let online = agent_row("web", Some(contact), boundary, window)
   assert online.status == "Online"
   assert online.contact == "2026-11-22T20:02:03Z"
-  let offline = agent_row("web", Some(contact), boundary.Add(time.Nanosecond))
+  let offline = agent_row(
+    "web",
+    Some(contact),
+    boundary.Add(time.Nanosecond),
+    window,
+  )
   assert offline.status == "Offline"
-  let clock_behind = agent_row("web", Some(contact), contact.Add(-time.Second))
+  assert !agent_info("web", Some(contact), boundary, time.Minute).online
+  assert agent_info("web", Some(boundary), boundary, time.Minute).online
+  let clock_behind = agent_row(
+    "web",
+    Some(contact),
+    contact.Add(-time.Second),
+    window,
+  )
   assert clock_behind.status == "Offline"
 }

@@ -98,6 +98,7 @@ fn reader_scopes_enforce_403_and_allow_matching_scopes() -> Result<(), error> {
     auth: Auth.Password { username: "admin", key: [], digest: [] },
     readers,
     agent_tokens: Map.new(),
+    source_tokens: Map.new(),
     silences: [silence],
   }
   let mut handler = new_handler_with_access(|| snapshot, time.Now(), 0)?
@@ -237,6 +238,7 @@ fn incidents_page_renders_incidents_transitions_silences_and_404() -> Result<(),
     auth: Auth.Disabled,
     readers: Map.new(),
     agent_tokens: Map.new(),
+    source_tokens: Map.new(),
     silences: [silence],
   }
   let mut handler = new_handler_with_access(|| snapshot, time.Now(), 0)?
@@ -483,6 +485,7 @@ fn incidents_page_prioritizes_firing_and_paginates_older_incidents() -> Result<(
     auth: Auth.Disabled,
     readers: Map.new(),
     agent_tokens: Map.new(),
+    source_tokens: Map.new(),
     silences: [],
   }
   let mut handler = new_handler_with_access(|| snapshot, time.Now(), 0)?

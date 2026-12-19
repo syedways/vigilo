@@ -468,8 +468,10 @@ fn reporting_config_checks_names_urls_and_token_selectors_without_reading_files(
   )
   let assert Some(reporting) = machine.reporting
   assert reporting.endpoint == "http://[::1]:8080/api/v1/report/heartbeat"
-  assert settings.agents.get("web_01") ==
-  Some(secrets.Source.File("/missing/token"))
+  assert reporting.heartbeat_interval == 30 * time.Second
+  let assert Some(registration) = settings.agents.get("web_01")
+  assert registration.token == secrets.Source.File("/missing/token")
+  assert registration.offline_after == 90 * time.Second
   let scoped_origin = "[agent]\nname = 'web'\nserver_url = 'https://[fe80::1%25eth0]:65535/'\ntoken_file = '/missing/token'"
   let assert Ok(Config.Agent(scoped)) = parse(scoped_origin.bytes())
   let assert Some(scoped_reporting) = scoped.reporting
@@ -633,4 +635,44 @@ fn notifications_and_automations_parse_strictly() {
   ] {
     assert parse(invalid.bytes()).is_err()
   }
+}
+
+#[test]
+fn machines_can_override_heartbeat_timing_independently() {
+  let base = "[server]\nauth = 'none'\n[server.agents.worker]\ntoken_credential = 'agent'"
+  let machine = "[agent]\nname = 'worker'\nserver_url = 'https://example.test'\ntoken_credential = 'agent'"
+  let custom = f"{base}\noffline_after = '5m'\n{machine}\nheartbeat_interval = '2m'"
+  let assert Ok(Config.Both { server: settings, agent: worker }) = parse(
+    custom.bytes(),
+  )
+  let assert Some(reporting) = worker.reporting
+  let assert Some(registration) = settings.agents.get("worker")
+  assert reporting.heartbeat_interval == 2 * time.Minute
+  assert registration.offline_after == 5 * time.Minute
+  for invalid in ["", "1", "0", "200ms", "-1m"] {
+    assert parse(f"{base}\noffline_after = '{invalid}'".bytes()).is_err()
+    assert parse(f"{machine}\nheartbeat_interval = '{invalid}'".bytes()).is_err()
+  }
+}
+
+#[test]
+fn source_registration_requires_separate_credentials_and_valid_names() {
+  let base = "[server]\nauth = 'none'\n[server.sources"
+  for name in ["server", "with.dot", strings.Repeat("a", 129)] {
+    assert parse(f"{base}.'{name}']\ntoken_file = '/token'".bytes()).is_err()
+  }
+  for invalid in [
+    "",
+    "scopes = ['actions']",
+    "token_file = 'relative'",
+    "token_file = '/token'\ntoken_credential = 'token'",
+  ] {
+    assert parse(f"{base}.jobs]\n{invalid}".bytes()).is_err()
+  }
+  let rotated = f"{base}.jobs]\ntoken_file = '/new'\nprevious_token_credential = 'old'\nrevoked = true"
+  let assert Ok(Config.Server(settings)) = parse(rotated.bytes())
+  let assert Some(jobs) = settings.sources.get("jobs")
+  assert jobs.revoked
+  assert jobs.primary == secrets.Source.File("/new")
+  assert jobs.previous == Some(secrets.Source.Credential("old"))
 }

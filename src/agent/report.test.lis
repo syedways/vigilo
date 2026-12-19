@@ -12,7 +12,9 @@ fn run_validates_machine_name_and_endpoint() {
   let ctx = context.Background()
   let token = secret.Source.File("/missing/token")
   let config = |machine_name, endpoint| {
-    let reporting = Some(Reporting { endpoint, token })
+    let reporting = Some(
+      Reporting { endpoint, token, heartbeat_interval: time.Second },
+    )
     Config { machine_name, reporting }
   }
   let bad_name = config("bad\"name", f"https://example.com{HEARTBEAT_PATH}")

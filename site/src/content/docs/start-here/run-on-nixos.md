@@ -28,7 +28,10 @@ Save the same token on both machines as `/run/secrets/vigilo-web-01`
 (owner `root:root`, mode `0600`). Register `web-01` on the server.
 
 ```nix title="Server configuration"
-services.vigilo.server.agents.web-01.tokenFile = "/run/secrets/vigilo-web-01";
+services.vigilo.server.agents.web-01 = {
+  tokenFile = "/run/secrets/vigilo-web-01";
+  offlineAfter = "90s";
+};
 ```
 
 Use the same name in the agent configuration.
@@ -39,6 +42,7 @@ services.vigilo.agent = {
   tokenFile = "/run/secrets/vigilo-web-01";
   settings = {
     name = "web-01";
+    heartbeat_interval = "30s";
     server_url = "http://127.0.0.1:8080";
   };
 };
@@ -89,7 +93,7 @@ For an example, see [Add your first HTTP check](/docs/introduction/#add-your-fir
 
 Put secret file paths under `services.vigilo` using the module options
 `server.admin.passwordFile`, `server.agents.<name>.tokenFile`,
-`server.readers.<name>.tokenFile`, `server.notifications.<name>.topicFile` /
+`server.sources.<id>.tokenFile`, `server.readers.<name>.tokenFile`, `server.notifications.<name>.topicFile` /
 `tokenFile` / `headerSecrets` / `querySecrets`, `server.automations.<name>.headerSecrets` /
 `querySecrets`, and `agent.tokenFile`. The module passes these secrets through
 systemd credentials. A matching entry in `settings` causes the NixOS build to fail.
@@ -111,5 +115,9 @@ Vigilo reads secrets when it starts.
   `sudo systemctl restart vigilo-server`.
 - To rotate an agent token, replace the token file on both hosts, then restart
   `vigilo-server` and `vigilo-agent`.
+- To rotate a reporting token, configure the new `server.sources.<id>.tokenFile`
+  and point `previousTokenFile` at the old token during the switch. Remove
+  the previous selector once the sender has switched. Use `revoked = true;`
+  to disable both credentials.
 - To rotate a reader token, replace the token file on the server, restart
   `vigilo-server`, and update the client’s token file.

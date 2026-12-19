@@ -36,7 +36,7 @@ pub fn run(
     CheckRedirect: Some(|_, _| Err(http.ErrUseLastResponse)),
     ..,
   }
-  let ticker = time.NewTicker(30 * time.Second)
+  let ticker = time.NewTicker(reporting.heartbeat_interval)
   defer ticker.Stop()
   let body = f"{{\"name\":\"{settings.machine_name}\"}}"
   let mut ready = false

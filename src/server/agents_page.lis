@@ -31,11 +31,16 @@ fn agent_row(
   name: string,
   contact: Option<time.Time>,
   now: time.Time,
+  offline_after: time.Duration,
 ) -> AgentRow {
   let Some(last) = contact else {
     return AgentRow { name, status: "Never seen", contact: "" }
   }
-  let status = if agent_online(last, now) { "Online" } else { "Offline" }
+  let status = if agent_online(last, now, offline_after) {
+    "Online"
+  } else {
+    "Offline"
+  }
   AgentRow { name, status, contact: last.UTC().Format(time.RFC3339) }
 }
 
@@ -56,7 +61,12 @@ fn serve_agents(
       return
     }
     let now = time.Now()
-    rows = configured.names.map(|name| agent_row(name, contacts.get(name), now))
+    rows = configured.names.map(|name| agent_row(
+      name,
+      contacts.get(name),
+      now,
+      configured.window(name),
+    ))
   }
   render_page(page, response, AgentsPage { title: "Agents", agents: rows })
 }

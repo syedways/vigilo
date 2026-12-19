@@ -36,6 +36,7 @@ struct ServerInput {
   automations: Map<string, AutomationInput>,
   readers: Map<string, ReaderInput>,
   agents: Map<string, TokenInput>,
+  sources: Map<string, SourceInput>,
 }
 
 #[toml]
@@ -140,12 +141,26 @@ struct AdminInput {
 struct AgentInput {
   name: string,
   server_url: string,
+  heartbeat_interval: string,
   token_file: string,
   token_credential: string,
 }
 
 #[toml]
-struct TokenInput { token_file: string, token_credential: string }
+struct TokenInput {
+  token_file: string,
+  token_credential: string,
+  offline_after: string,
+}
+
+#[toml]
+struct SourceInput {
+  token_file: string,
+  token_credential: string,
+  previous_token_file: string,
+  previous_token_credential: string,
+  revoked: bool,
+}
 
 #[toml]
 struct ReaderInput {

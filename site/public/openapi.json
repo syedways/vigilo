@@ -199,7 +199,7 @@
             "type": "string"
           },
           "online": {
-            "description": "Vigilo marks the agent online if it last reported between 0 and 90 seconds ago, inclusive. It uses the full timestamp before rounding to milliseconds.",
+            "description": "Vigilo marks the agent online if it last reported within its configured offline threshold (default 90 seconds), inclusive. It uses the full timestamp before rounding to milliseconds.",
             "examples": [
               false
             ],
@@ -2480,7 +2480,7 @@
     },
     "/api/v1/agents/{name}": {
       "get": {
-        "description": "See when an agent last reported and whether Vigilo considers it online. An agent stays online for 90 seconds after contact, including the 90-second mark. Vigilo determines this before rounding the timestamp to milliseconds.\n\nIf the agent has never reported, `last_contact_ms` is `null` and `online` is `false`. An unknown agent name returns `404`.",
+        "description": "See when an agent last reported and whether Vigilo considers it online. An agent stays online through its configured offline threshold (90 seconds by default) after contact. Vigilo determines this before rounding the timestamp to milliseconds.\n\nIf the agent has never reported, `last_contact_ms` is `null` and `online` is `false`. An unknown agent name returns `404`.",
         "operationId": "getAgent",
         "parameters": [
           {
