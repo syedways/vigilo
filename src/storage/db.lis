@@ -136,6 +136,10 @@ fn migrate(db: mut Ref<sql.DB>) -> Result<(), error> {
       CHECK ((deadline_at_ms IS NULL) = (deadline_reason IS NULL))
     )",
     )?
+    let _ = tx.Exec(
+      "CREATE INDEX reporting_due ON check_registrations(next_due_ms,check_name)
+       WHERE next_due_ms IS NOT NULL",
+    )?
     // before reporting, every persisted check belonged to the server.
     let _ = tx.Exec(
       "INSERT INTO check_registrations(check_name,source,registered_at_ms)

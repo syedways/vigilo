@@ -532,6 +532,19 @@ fn evaluate_deadlines(
   } else {
     None
   }
+  let mut wake = false
+  for sample in evidence {
+    let observation = Observation {
+      check_name: job.id,
+      sample: Sample { checked_at_ms: now, ..sample },
+      policy: job.policy,
+      dispatch: job.dispatch,
+      silenced_by: job.silenced_by,
+    }
+    let outcome = apply_observation(tx, ctx, observation, current, suppressed)?
+    current = outcome.next_state
+    wake = wake || outcome.enqueued_work
+  }
   if let Some(failure) = reason {
     let sample = deadline_sample(job.source, failure, now)
     insert_sample(tx, ctx, job.id, sample)?
@@ -546,20 +559,11 @@ fn evaluate_deadlines(
     }
     let outcome = apply_observation(tx, ctx, observation, current, suppressed)?
     let (_, _, reminder) = outcome.next_state.phase.columns()
-    return Ok((state, freshness.next(now, reminder), outcome.enqueued_work))
-  }
-  let mut wake = false
-  for sample in evidence {
-    let observation = Observation {
-      check_name: job.id,
-      sample: Sample { checked_at_ms: now, ..sample },
-      policy: job.policy,
-      dispatch: job.dispatch,
-      silenced_by: job.silenced_by,
-    }
-    let outcome = apply_observation(tx, ctx, observation, current, suppressed)?
-    current = outcome.next_state
-    wake = wake || outcome.enqueued_work
+    return Ok((
+      state,
+      freshness.next(now, reminder),
+      wake || outcome.enqueued_work,
+    ))
   }
   // late successes can advance the clock without changing the incident phase or counts.
   if state.last_success_at_ms != current.last_success_at_ms {

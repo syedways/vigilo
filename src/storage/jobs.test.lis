@@ -632,3 +632,33 @@ fn a_missed_success_deadline_does_not_discard_a_timely_report() -> Result<(), er
   }
   Ok(())
 }
+
+#[test]
+fn backlog_failures_open_before_the_success_deadline_is_applied() -> Result<(), error> {
+  let (connection, cleanup) = action_database()?
+  let mut db = connection
+  defer cleanup()
+  let ctx = context.Background()
+  let base = expected_job("backup", None, Some(3600000))
+  let job = Job { dispatch: cooldown_observation(base.id).dispatch, ..base }
+  register_checks(db, ctx, owners_for([job]), START_MS)?
+  let old = completed_job(job, "old", START_MS - 7200000, "success")
+  let first = completed_job(job, "first", START_MS + 10, "failure")
+  let second = completed_job(job, "second", START_MS + 20, "failure")
+  let batch = same_check([old, first, second])
+  let now = START_MS + 30
+  let wake = process_jobs(db, ctx, batch, now)?
+  assert wake
+  let assert Some(opening) = claim_due_notification(db, ctx, now)?
+  assert opening.event_kind == EventKind.Open
+  assert opening.reason == Some("job_failed")
+  assert opening.consecutive_failures == 2
+  let state = read_check_incident_state(db, ctx, job.id)?
+  assert state.last_reason == Some("stale_success")
+  assert state.consecutive_failures == 3
+  let retried = process_jobs(db, ctx, batch, now + 1)?
+  assert !retried
+  let unchanged = read_check_incident_state(db, ctx, job.id)?
+  assert unchanged == state
+  Ok(())
+}
