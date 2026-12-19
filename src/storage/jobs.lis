@@ -18,7 +18,7 @@ pub struct Job {
   pub policy: IncidentPolicy,
   pub dispatch: DispatchPlan,
   pub silenced_by: Option<string>,
-  pub result: Option<agent.JobResult>,
+  pub results: Slice<agent.JobResult>,
 }
 
 pub struct JobState {
@@ -331,34 +331,28 @@ fn has_failure(
   Ok(found)
 }
 
-struct JobBatch { job: Job, results: Slice<agent.JobResult> }
-
 // configuration rejects cycles. only dependencies in this transaction need ordering.
 fn visit_job(
   id: string,
-  pending: mut Map<string, JobBatch>,
-  ordered: mut Ref<mut Slice<JobBatch>>,
+  pending: mut Map<string, Job>,
+  ordered: mut Ref<mut Slice<Job>>,
 ) {
   let Some(batch) = pending.get(id) else {
     return
   }
   pending.delete(id)
-  for dependency in batch.job.policy.depends_on {
+  for dependency in batch.policy.depends_on {
     visit_job(dependency, pending, ordered)
   }
   ordered.* = ordered.*.append(batch)
 }
 
-fn job_batches(jobs: Slice<Job>) -> Slice<JobBatch> {
-  let mut pending = Map.new<string, JobBatch>()
+fn ordered_jobs(jobs: Slice<Job>) -> Slice<Job> {
+  let mut pending = Map.new<string, Job>()
   for job in jobs {
-    let mut batch = pending.get(job.id).unwrap_or(JobBatch { job, results: [] })
-    if let Some(result) = job.result {
-      batch.results = batch.results.append(result)
-    }
-    pending[job.id] = batch
+    pending[job.id] = job
   }
-  let mut ordered = Slice.new<JobBatch>().reserve(pending.length())
+  let mut ordered = Slice.new<Job>().reserve(pending.length())
   for job in jobs {
     visit_job(job.id, pending, &ordered)
   }
@@ -372,7 +366,7 @@ pub fn process_jobs(
   now: int64,
 ) -> Result<bool, error> {
   if jobs.is_empty() { return Ok(false) }
-  let batches = job_batches(jobs)
+  let batches = ordered_jobs(jobs)
   let mut tx = db.BeginTx(ctx, None)?
   defer tx.Rollback()
   let mut wake = false
@@ -387,10 +381,10 @@ pub fn process_jobs(
 fn process_job(
   tx: mut Ref<sql.Tx>,
   ctx: context.Context,
-  batch: JobBatch,
+  job: Job,
   received: int64,
 ) -> Result<bool, error> {
-  let JobBatch { job, results } = batch
+  let results = job.results
   let mut row = tx.QueryRowContext(ctx, select_job(), job.id, job.source)
   let mut state = scan_job(row)?
   // a request can wait for the writer behind a newer deadline scan.
@@ -466,8 +460,11 @@ fn supersedes(result: agent.JobResult, last: agent.JobResult) -> bool {
   if result.observed_at_ms != last.observed_at_ms {
     return result.observed_at_ms > last.observed_at_ms
   }
-  // without a sequence number a tied success cannot prove recovery.
-  last.outcome != "failure" && result.outcome == "failure"
+  match result.outcome {
+    "failure" => last.outcome != "failure",
+    "success" => last.outcome == "skipped",
+    _ => false,
+  }
 }
 
 fn evaluate_deadlines(

@@ -37,7 +37,15 @@ fn completed_job(job: Job, run_id: string, at: int64, outcome: string) -> Job {
     outcome,
     ..,
   }
-  Job { result: Some(result), ..job }
+  Job { results: [result], ..job }
+}
+
+fn same_check(runs: Slice<Job>) -> Slice<Job> {
+  let mut results = Slice.new<agent.JobResult>()
+  for run in runs {
+    results = results.append(run.results...)
+  }
+  [Job { results, ..runs[0] }]
 }
 
 #[test]
@@ -118,24 +126,24 @@ fn delayed_results_cannot_cancel_deadlines_or_newer_failures() -> Result<(), err
   let assert IncidentPhase.Recovered(_) = recovered.phase
   assert recovered.last_success_at_ms == Some(now)
   let failed = completed_job(job, "bad", now + 2, "failure")
-  let _ = process_jobs(db, ctx, [failed, failed], now + 3)?
+  let _ = process_jobs(db, ctx, same_check([failed, failed]), now + 3)?
   let pending = read_check_incident_state(db, ctx, "backup")?
   let assert IncidentPhase.Pending = pending.phase
   assert pending.consecutive_failures == 1
   let again = completed_job(job, "bad-2", now + 4, "failure")
   let conflicting = completed_job(job, "bad", now + 3, "success")
-  assert process_jobs(db, ctx, [again, conflicting], now + 5).is_err()
+  assert process_jobs(db, ctx, same_check([again, conflicting]), now + 5).is_err()
   let unchanged = read_check_incident_state(db, ctx, "backup")?
   assert unchanged == pending
   let tied = completed_job(job, "tie", now + 4, "success")
   let delayed = completed_job(job, "old", now + 3, "success")
-  let _ = process_jobs(db, ctx, [again, tied, delayed], now + 5)?
+  let _ = process_jobs(db, ctx, same_check([again, tied, delayed]), now + 5)?
   let firing = read_check_incident_state(db, ctx, "backup")?
   let assert IncidentPhase.Firing { .. } = firing.phase
   assert firing.last_reason == Some("job_failed")
   assert firing.consecutive_failures == 2
   let state = read_job_state(db, ctx, "backup", "storage")?
-  assert state.latest == again.result
+  assert state.latest == again.results.get(0)
   let wrong = Job { source: "other", ..job }
   assert process_jobs(db, ctx, [wrong], now + 6).is_err()
   Ok(())
@@ -180,7 +188,7 @@ fn reports_after_expiry_update_evidence_without_repeating_deadlines() -> Result<
   let _ = process_jobs(db, ctx, [daily], due)?
   let first = completed_job(daily, "first", due + 1, "failure")
   let second = completed_job(daily, "second", due + 2, "failure")
-  let _ = process_jobs(db, ctx, [first, second, daily], due + 3)?
+  let _ = process_jobs(db, ctx, same_check([first, second]), due + 3)?
   let failed = read_check_incident_state(db, ctx, "daily")?
   assert failed.last_reason == Some("job_failed")
   assert failed.consecutive_failures == 3
@@ -202,7 +210,7 @@ fn reports_after_expiry_update_evidence_without_repeating_deadlines() -> Result<
 }
 
 #[test]
-fn tied_failure_prevents_recovery_in_either_batch_order() -> Result<(), error> {
+fn tied_results_prefer_failure_then_success_then_skip_in_either_order() -> Result<(), error> {
   let (connection, cleanup) = action_database()?
   let mut db = connection
   defer cleanup()
@@ -212,20 +220,35 @@ fn tied_failure_prevents_recovery_in_either_batch_order() -> Result<(), error> {
     register_checks(db, ctx, owners_for([job]), START_MS)?
     let a = completed_job(job, "a", START_MS, "failure")
     let b = completed_job(job, "b", START_MS + 1, "failure")
-    let _ = process_jobs(db, ctx, [a, b], START_MS + 1)?
+    let _ = process_jobs(db, ctx, same_check([a, b]), START_MS + 1)?
     let opened = read_check_incident_state(db, ctx, id)?
     let assert IncidentPhase.Firing { .. } = opened.phase
     let at = START_MS + 2
     let ok = completed_job(job, "ok", at, "success")
     let bad = completed_job(job, "bad", at, "failure")
     let batch = if id == "success-first" { [ok, bad] } else { [bad, ok] }
-    let _ = process_jobs(db, ctx, batch, at)?
+    let _ = process_jobs(db, ctx, same_check(batch), at)?
     let current = read_check_incident_state(db, ctx, id)?
     assert current.phase == opened.phase
     assert current.consecutive_failures == 3
     let state = read_job_state(db, ctx, id, job.source)?
-    assert state.latest == bad.result
+    assert state.latest == bad.results.get(0)
     assert state.last_success_at_ms.is_none()
+
+    let success = completed_job(job, "next", at + 1, "success")
+    let skip = completed_job(job, "skip", at + 1, "skipped")
+    let other = completed_job(job, "other", at + 1, "success")
+    let recovery = if id == "success-first" {
+      [success, skip, other]
+    } else {
+      [skip, success, other]
+    }
+    let _ = process_jobs(db, ctx, same_check(recovery), at + 1)?
+    let recovered = read_check_incident_state(db, ctx, id)?
+    let assert IncidentPhase.Recovered(_) = recovered.phase
+    assert recovered.consecutive_successes == 1
+    let latest = read_job_state(db, ctx, id, job.source)?
+    assert latest.latest == success.results.get(0)
   }
   Ok(())
 }
@@ -243,7 +266,7 @@ fn success_clock_can_advance_behind_a_newer_skip() -> Result<(), error> {
   let _ = process_jobs(db, ctx, [skip], START_MS + 23000)?
   let _ = process_jobs(db, ctx, [ok], START_MS + 23001)?
   let state = read_job_state(db, ctx, job.id, job.source)?
-  assert state.latest == skip.result
+  assert state.latest == skip.results.get(0)
   assert state.last_success_at_ms == Some(START_MS + 22000)
   let before = due_jobs(db, ctx, START_MS + 45999)?
   assert before.is_empty()
@@ -374,9 +397,9 @@ fn a_backlog_with_a_fresh_completion_cannot_create_a_false_deadline() -> Result<
     let old = completed_job(job, "old", START_MS - 3000, "success")
     let new = completed_job(job, "new", START_MS + 100, "success")
     let batch = if id == "old-first" { [old, new] } else { [new, old] }
-    let _ = process_jobs(db, ctx, batch, START_MS + 200)?
+    let _ = process_jobs(db, ctx, same_check(batch), START_MS + 200)?
     let state = read_job_state(db, ctx, id, job.source)?
-    assert state.latest == new.result
+    assert state.latest == new.results.get(0)
     assert state.last_success_at_ms == Some(START_MS + 100)
     assert state.evaluated_at_ms.is_none()
     let current = read_check_incident_state(db, ctx, id)?
@@ -447,12 +470,12 @@ fn retried_failure_cannot_change_a_delayed_success_deadline() -> Result<(), erro
     let at = START_MS + 100
     let failure = completed_job(job, "failed", at, "failure")
     let skip = completed_job(job, "skip", at + 1, "skipped")
-    let _ = process_jobs(db, ctx, [failure, skip], at + 1)?
+    let _ = process_jobs(db, ctx, same_check([failure, skip]), at + 1)?
     let success = completed_job(job, "delayed", at, "success")
     let batch = if id == "alone" { [success] } else { [failure, success] }
-    let _ = process_jobs(db, ctx, batch, at + 2)?
+    let _ = process_jobs(db, ctx, same_check(batch), at + 2)?
     let state = read_job_state(db, ctx, id, job.source)?
-    assert state.latest == skip.result
+    assert state.latest == skip.results.get(0)
     assert state.last_success_at_ms.is_none()
     let _ = process_jobs(db, ctx, [job], START_MS + 1000)?
     let incident = read_check_incident_state(db, ctx, id)?
@@ -473,9 +496,9 @@ fn a_fresh_skip_preserves_failure_evidence_in_a_backlog() -> Result<(), error> {
   register_checks(db, ctx, owners_for([job]), START_MS)?
   let old = completed_job(job, "failed", START_MS - 2000, "failure")
   let skip = completed_job(job, "skip", START_MS + 100, "skipped")
-  let _ = process_jobs(db, ctx, [old, skip], START_MS + 200)?
+  let _ = process_jobs(db, ctx, same_check([old, skip]), START_MS + 200)?
   let state = read_job_state(db, ctx, job.id, job.source)?
-  assert state.latest == skip.result
+  assert state.latest == skip.results.get(0)
   assert state.overdue.reason().is_none()
   let incident = read_check_incident_state(db, ctx, job.id)?
   let assert IncidentPhase.Firing { .. } = incident.phase
@@ -529,7 +552,7 @@ fn removing_a_check_clears_only_its_schedule() -> Result<(), error> {
   register_checks(db, ctx, owners_for([keep]), START_MS + 100)?
   let assert ["keep"] = due_jobs(db, ctx, START_MS + 1000)?
   let state = read_job_state(db, ctx, old.id, old.source)?
-  assert state.latest == done.result
+  assert state.latest == done.results.get(0)
   register_checks(db, ctx, owners_for([]), START_MS + 200)?
   let none = due_jobs(db, ctx, START_MS + 1000)?
   assert none.is_empty()

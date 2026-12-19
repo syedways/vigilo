@@ -30,6 +30,7 @@ it("authorizes entire batches and exposes original evidence through sources, che
     const result = { source: "storage", check: "backup", run_id: "run-a", observed_at_ms: now, outcome: "failure", stage: "copy", exit_status: 23 };
     expect(await post(result, reader)).toBe(401);
     expect(await post({ ...result, source: "wrong" })).toBe(403);
+    expect(await post([result, { ...result, source: "wrong", run_id: "run-b" }])).toBe(403);
     expect(await post([result, { ...result, check: "wrong" }])).toBe(403);
     expect(await post({ ...result, observed_at_ms: now + 60_000 })).toBe(400);
     expect(await post({ ...result, stderr: "unexpected" })).toBe(400);
@@ -62,7 +63,10 @@ it("authorizes entire batches and exposes original evidence through sources, che
     const active = (await read("/incidents")).incidents;
     expect(active).toHaveLength(1);
     expect(active[0]).toMatchObject({ id: incident.id, state: "firing" });
-    expect(await post({ ...success, run_id: "run-d", observed_at_ms: now + 2 })).toBe(204);
+    const completed = { ...success, run_id: "run-d", observed_at_ms: now + 2 };
+    const skipped = { ...completed, run_id: "run-e", outcome: "skipped" };
+    expect(await post([skipped, completed])).toBe(204);
+    expect((await read("/checks/backup")).latest.result).toEqual(completed);
     expect((await read("/incidents")).incidents[0].state).toBe("recovered");
   });
 });

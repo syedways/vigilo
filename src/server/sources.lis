@@ -77,11 +77,17 @@ fn checks_by_source(
 }
 
 impl Reports {
-  fn job(self, id: string, now: int64) -> Option<storage.Job> {
+  fn job(
+    self,
+    id: string,
+    owner: Option<string>,
+    now: int64,
+  ) -> Option<storage.Job> {
     let check = self.sources.checks.get(id)?
     let Probe.Reported { source, deadlines } = check.probe else {
       return None
     }
+    if owner.is_some() && owner != Some(source) { return None }
     Some(
       storage.Job {
         id,
@@ -90,7 +96,7 @@ impl Reports {
         policy: check.policy(),
         dispatch: (self.runner.dispatch)(id, check),
         silenced_by: (self.runner.silence)(id, check.group, now),
-        result: None,
+        results: [],
       },
     )
   }
@@ -111,7 +117,7 @@ impl Reports {
   fn evaluate(self, ids: Slice<string>, now: int64) -> Result<(), error> {
     let mut jobs = Slice.new<storage.Job>()
     for id in ids {
-      if let Some(job) = self.job(id, now) { jobs = jobs.append(job) }
+      if let Some(job) = self.job(id, None, now) { jobs = jobs.append(job) }
     }
     (self.save)(self.runner.ctx, jobs, now)
   }
@@ -231,21 +237,32 @@ fn serve_results(
     return
   }
   let now = time.Now().UnixMilli()
-  let mut jobs = Slice.new<storage.Job>().reserve(results.length())
+  let mut positions = Map.new<string, int>()
+  let mut jobs = Slice.new<storage.Job>()
   for result in results {
-    let Some(job) = configured.job(result.check, now) else {
+    let id = result.check
+    if result.source != source {
       http.Error(response, "forbidden", http.StatusForbidden)
       return
     }
-    if result.source != source || job.source != source {
-      http.Error(response, "forbidden", http.StatusForbidden)
-      return
+    let index = match positions.get(id) {
+      Some(index) => index,
+      None => {
+        let Some(job) = configured.job(id, Some(source), now) else {
+          http.Error(response, "forbidden", http.StatusForbidden)
+          return
+        }
+        let next = jobs.length()
+        positions[id] = next
+        jobs = jobs.append(job)
+        next
+      },
     }
     if result.observed_at_ms > now {
       http.Error(response, "future observation", http.StatusBadRequest)
       return
     }
-    jobs = jobs.append(storage.Job { result: Some(result), ..job })
+    jobs[index].results = jobs[index].results.append(result)
   }
   if let Err(err) = (configured.save)(request.Context(), jobs, now) {
     if assert_type<storage.RunConflict>(err).is_some() {

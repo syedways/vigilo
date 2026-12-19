@@ -65,7 +65,10 @@ failure. Once the server detects a missed deadline, only a success
 observed after detection can clear the incident or extend the deadline.
 
 For one check and observation time, a failure takes precedence over a
-success in the same batch, regardless of order. Both runs enter history.
+success, and a success takes precedence over a skip. Within one batch the
+outcome that takes precedence is independent of delivery order. All runs
+enter history, but at most one success counts toward recovery for that
+timestamp.
 Across separate requests, a tied failure becomes the latest observation
 and counts toward the failure threshold. It cannot undo an already committed
 recovery or recall its notifications. A tied success cannot reverse a failure.
