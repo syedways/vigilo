@@ -76,8 +76,10 @@ Across separate requests, a failure at the latest observation time wins
 and counts toward the failure threshold. A tied success cannot extend
 the success deadline, even if it arrived first. The server uses the most
 recent eligible success without a tied failure, or registration time if
-there is none. It cannot undo an already committed recovery or recall
-its notifications.
+there is none. A tied failure also breaks an unfinished recovery streak
+at that time, even if a newer run was skipped. Successes after the tie
+still count. A failure cannot undo an already committed recovery or
+recall its notifications.
 
 The seven-day limit applies to sample history. Vigilo keeps each check’s
 source binding and latest state, even after you remove the check from

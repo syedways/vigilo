@@ -727,3 +727,53 @@ fn tied_failure_restores_the_success_deadline_across_restart() -> Result<(), err
   }
   Ok(())
 }
+
+#[test]
+fn a_skip_does_not_preserve_disputed_recovery_credit_across_restart() -> Result<(), error> {
+  let dir = os.MkdirTemp("", "vigilo-credit-")?
+  defer {
+    let _ = os.RemoveAll(dir)
+  }
+  let ctx = context.Background()
+  for newer in [false, true] {
+    let path = filepath.Join(dir, f"jobs-{newer}.db")
+    let base = expected_job("backup", None, Some(60000))
+    let recovery_threshold = if newer { 3 } else { 2 }
+    let policy = IncidentPolicy { failure_threshold: 1, recovery_threshold, .. }
+    let job = Job { policy, ..base }
+    let mut first = open(path)?
+    register_checks(first, ctx, owners_for([job]), START_MS)?
+    let open_run = completed_job(job, "open", START_MS, "failure")
+    let ok = completed_job(job, "ok", START_MS + 1, "success")
+    let _ = process_jobs(first, ctx, same_check([open_run, ok]), START_MS + 1)?
+    if newer {
+      let next = completed_job(job, "next", START_MS + 2, "success")
+      let _ = process_jobs(first, ctx, [next], START_MS + 2)?
+    }
+    let skip = completed_job(job, "skip", START_MS + 3, "skipped")
+    let _ = process_jobs(first, ctx, [skip], START_MS + 3)?
+    first.Close()?
+    let mut db = open(path)?
+    register_checks(db, ctx, owners_for([job]), START_MS + 4)?
+    let bad = completed_job(job, "bad", START_MS + 1, "failure")
+    let _ = process_jobs(db, ctx, [bad], START_MS + 4)?
+    let state = read_job_state(db, ctx, job.id, job.source)?
+    assert state.latest == skip.results.get(0)
+    let current = read_check_incident_state(db, ctx, job.id)?
+    let assert IncidentPhase.Firing { incident_id, .. } = current.phase
+    let expected = if newer { 1 } else { 0 }
+    assert current.consecutive_successes == expected
+    let assert Some(incident) = incident_by_id(db, ctx, incident_id)?
+    assert incident.consecutive_successes == expected
+    let one = completed_job(job, "one", START_MS + 5, "success")
+    let _ = process_jobs(db, ctx, [one], START_MS + 5)?
+    let partial = read_check_incident_state(db, ctx, job.id)?
+    let assert IncidentPhase.Firing { .. } = partial.phase
+    let two = completed_job(job, "two", START_MS + 6, "success")
+    let _ = process_jobs(db, ctx, [two], START_MS + 6)?
+    let recovered = read_check_incident_state(db, ctx, job.id)?
+    let assert IncidentPhase.Recovered(_) = recovered.phase
+    db.Close()?
+  }
+  Ok(())
+}

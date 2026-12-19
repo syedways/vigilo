@@ -334,12 +334,14 @@ fn record_success(
   tx: mut Ref<sql.Tx>,
   ctx: context.Context,
   result: agent.JobResult,
+  credited: bool,
 ) -> Result<bool, error> {
   let updated = tx.ExecContext(
     ctx,
-    "UPDATE reporting_runs SET succeeded_at_ms=? WHERE check_name=? AND run_id=?
+    "UPDATE reporting_runs SET succeeded_at_ms=?, credited=? WHERE check_name=? AND run_id=?
      AND NOT EXISTS(SELECT 1 FROM reporting_runs WHERE check_name=? AND failed_at_ms=?)",
     result.observed_at_ms,
+    credited,
     result.check,
     result.run_id,
     result.check,
@@ -347,6 +349,31 @@ fn record_success(
   )?
   let count = updated.RowsAffected()?
   Ok(count == 1)
+}
+
+// a tie in an earlier request breaks the streak only if that success contributed.
+fn credit_after_tie(
+  tx: mut Ref<sql.Tx>,
+  ctx: context.Context,
+  failure: agent.JobResult,
+) -> Result<Option<int>, error> {
+  let mut remaining: sql.Null<int> = sql.Null { .. }
+  tx
+    .QueryRowContext(
+      ctx,
+      "SELECT CASE WHEN EXISTS(
+       SELECT 1 FROM reporting_runs WHERE check_name=?1 AND succeeded_at_ms=?2 AND credited
+     ) THEN (
+       SELECT COUNT(*) FROM (
+         SELECT 1 FROM reporting_runs WHERE check_name=?1 AND succeeded_at_ms>?2 AND credited
+         LIMIT COALESCE((SELECT consecutive_successes FROM check_incident_state WHERE check_name=?1 AND state='firing'),0)
+       )
+     ) END",
+      failure.check,
+      failure.observed_at_ms,
+    )
+    .Scan(&remaining)?
+  Ok(from_sql_null(remaining))
 }
 
 fn untied_success(
@@ -433,6 +460,7 @@ pub fn process_jobs(
 }
 
 enum JobEvidence {
+  LimitRecovery(int),
   Observation(Sample),
   ExpiredSuccess(int64),
 }
@@ -455,8 +483,17 @@ fn process_job(
   let mut accepted = Slice
     .new<(agent.JobResult, string)>()
     .reserve(results.length())
+  let mut evidence = Slice.new<JobEvidence>()
   for result in results {
     if let Some(encoded) = new_run(tx, ctx, result)? {
+      if result.outcome == "failure" && state.last_success_at_ms.map_or(
+        false,
+        |at| at >= result.observed_at_ms,
+      ) {
+        if let Some(count) = credit_after_tie(tx, ctx, result)? {
+          evidence = evidence.append(JobEvidence.LimitRecovery(count))
+        }
+      }
       accepted = accepted.append((result, encoded))
     }
   }
@@ -485,7 +522,6 @@ fn process_job(
   ) {
     state.last_success_at_ms = untied_success(tx, ctx, job.id)?
   }
-  let mut evidence = Slice.new<JobEvidence>()
   let mut latest = None
   for (result, encoded) in accepted {
     let sample = job_sample(result)
@@ -502,39 +538,44 @@ fn process_job(
         if result.observed_at_ms <= at_ms { continue }
       }
     }
+    let advances = state.latest.map_or(true, |last| supersedes(result, last))
     // a delayed success can advance the success clock without changing health.
     if !late && result.outcome == "success" {
-      let eligible = record_success(tx, ctx, result)?
-      if !eligible { continue }
-      state.last_success_at_ms = Some(max(
+      let mut candidate = state
+      if advances { candidate.latest = Some(result) }
+      candidate.last_success_at_ms = Some(max(
         result.observed_at_ms,
         state.last_success_at_ms.unwrap_or(0),
       ))
-    } else if result.outcome != "failure" {
-      let tied = has_failure(tx, ctx, result)?
-      if tied { continue }
-    }
-    if state.latest.map_or(true, |last| supersedes(result, last)) {
+      let freshness = candidate.freshness(job.deadlines, now)
+      let credited = advances && !freshness.missing && !freshness.stale
+      let eligible = record_success(tx, ctx, result, credited)?
+      if !eligible { continue }
+      state = candidate
+      if !advances { continue }
+      latest = Some(encoded)
+      if !credited {
+        evidence = evidence.append(JobEvidence.ExpiredSuccess(
+          result.observed_at_ms,
+        ))
+        continue
+      }
+    } else {
+      if !advances { continue }
+      if result.outcome != "failure" {
+        let tied = has_failure(tx, ctx, result)?
+        if tied { continue }
+      }
       state.latest = Some(result)
       latest = Some(encoded)
-      if late { continue }
-      if result.outcome == "skipped" { continue }
-      if result.outcome == "success" {
-        let freshness = state.freshness(job.deadlines, now)
-        if freshness.missing || freshness.stale {
-          evidence = evidence.append(JobEvidence.ExpiredSuccess(
-            result.observed_at_ms,
-          ))
-          continue
-        }
-      }
-      evidence = evidence.append(JobEvidence.Observation(sample))
+      if late || result.outcome == "skipped" { continue }
     }
+    evidence = evidence.append(JobEvidence.Observation(sample))
   }
   // reuse the initial decision when only receipt time and history changed.
   let mut wake = false
   if let Some((next_due, opened)) = prior {
-    if latest.is_none() && state.last_success_at_ms == initial.last_success_at_ms {
+    if evidence.is_empty() && latest.is_none() && state.last_success_at_ms == initial.last_success_at_ms {
       save_job(tx, ctx, job.id, state, None, next_due)?
       return Ok(opened)
     }
@@ -590,8 +631,18 @@ fn evaluate_deadlines(
     None
   }
   let mut wake = false
+  let mut revised = false
   for item in evidence {
     let sample = match item {
+      JobEvidence.LimitRecovery(count) => {
+        if let IncidentPhase.Firing { .. } = current.phase {
+          if current.consecutive_successes > count {
+            current.consecutive_successes = count
+            revised = true
+          }
+        }
+        continue
+      },
       JobEvidence.Observation(sample) => sample,
       JobEvidence.ExpiredSuccess(at) => {
         if current.phase == IncidentPhase.Pending {
@@ -609,6 +660,7 @@ fn evaluate_deadlines(
     }
     let outcome = apply_observation(tx, ctx, observation, current, suppressed)?
     current = outcome.next_state
+    revised = false
     wake = wake || outcome.enqueued_work
   }
   if let Some(failure) = reason {
@@ -631,15 +683,16 @@ fn evaluate_deadlines(
       wake || outcome.enqueued_work,
     ))
   }
-  // late successes can advance the clock without changing the incident phase or counts.
-  if state.last_success_at_ms != current.last_success_at_ms {
+  // synchronize delayed evidence even when no observation changed the incident phase.
+  if revised || state.last_success_at_ms != current.last_success_at_ms {
     current.last_success_at_ms = state.last_success_at_ms
     upsert_state_in_tx(tx, ctx, current)?
     if let IncidentPhase.Firing { incident_id, .. } = current.phase {
       let _ = tx.ExecContext(
         ctx,
-        "UPDATE incidents SET last_success_at_ms = ? WHERE id = ?",
+        "UPDATE incidents SET last_success_at_ms = ?, consecutive_successes = ? WHERE id = ?",
         to_sql_null(current.last_success_at_ms),
+        current.consecutive_successes,
         incident_id,
       )?
     }
