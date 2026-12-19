@@ -56,9 +56,16 @@ lines, secrets and logs out of all fields.
 The server accepts the batch atomically. Repeating a stored result has no
 effect. The deduplication key combines check ID and run ID under the fixed
 source binding. A conflicting payload fails the entire request. A late result
-can enter the seven-day history without replacing a newer observation. When
-two timestamps match, failure takes precedence. A success observed before
-the server detected a missed deadline cannot clear that incident.
+can enter the seven-day history without replacing a newer observation.
+A delayed success can advance the success deadline without clearing a newer
+failure. Once the server detects a missed deadline, only a success
+observed after detection can clear the incident or extend the deadline.
+
+For one check and observation time, a failure takes precedence over a
+success in the same batch, regardless of order. Both runs enter history.
+Across separate requests, a tied failure becomes the latest observation
+and counts toward the failure threshold. It cannot undo an already committed
+recovery or recall its notifications. A tied success cannot reverse a failure.
 
 | Status | Meaning |
 | --- | --- |

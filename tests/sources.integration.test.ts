@@ -53,7 +53,13 @@ it("authorizes entire batches and exposes original evidence through sources, che
     expect(incident).toMatchObject({ state: "firing", reason: "job_failed", source: "storage" });
     expect(incident.detail).toContain("copy");
     const success = { ...result, run_id: "run-b", observed_at_ms: now + 1, outcome: "success", exit_status: 0 };
-    expect(await post(success)).toBe(204);
+    const failure = { ...result, run_id: "run-c", observed_at_ms: now + 1 };
+    expect(await post([success, failure])).toBe(204);
+    expect((await read("/checks/backup/history")).samples.map((s: { result: unknown }) => s.result)).toEqual([failure, success, result]);
+    const active = (await read("/incidents")).incidents;
+    expect(active).toHaveLength(1);
+    expect(active[0]).toMatchObject({ id: incident.id, state: "firing" });
+    expect(await post({ ...success, run_id: "run-d", observed_at_ms: now + 2 })).toBe(204);
     expect((await read("/incidents")).incidents[0].state).toBe("recovered");
   });
 });

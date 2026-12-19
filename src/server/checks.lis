@@ -104,9 +104,12 @@ fn check_stagger_delays(
   checks: Map<string, Check>,
   ids: Slice<string>,
 ) -> Map<string, time.Duration> {
-  let count = ids.length()
+  let probes = ids.filter(|id| checks
+    .get(id)
+    .map_or(false, |check| check_kind(check) != ProbeKind.Reported))
+  let count = probes.length()
   let mut delays = Map.new<string, time.Duration>()
-  for (index, id) in ids.enumerate() {
+  for (index, id) in probes.enumerate() {
     let Some(check) = checks.get(id) else {
       continue
     }

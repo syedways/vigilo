@@ -284,3 +284,50 @@ fn database_rejects_symlinks_to_files() -> Result<(), error> {
   assert contents.is_empty()
   Ok(())
 }
+
+#[test]
+fn version_five_history_keeps_probe_ownership_after_upgrade() -> Result<(), error> {
+  let dir = os.MkdirTemp("", "vigilo-ownership-")?
+  defer {
+    let _ = os.RemoveAll(dir)
+  }
+  let path = filepath.Join(dir, "state.db")
+  let mut old = connect(path)?
+  defer old.Close()
+  let mut tx = old.Begin()?
+  create_incidents_schema(tx)?
+  let _ = tx.Exec(
+    "CREATE TABLE check_results (
+    id INTEGER PRIMARY KEY, check_name TEXT, source TEXT, checked_at_ms INTEGER,
+    duration_ms INTEGER, outcome TEXT, reason TEXT, status_code INTEGER,
+    tls_expires_at_ms INTEGER, detail TEXT
+  )",
+  )?
+  let _ = tx.Exec(
+    "INSERT INTO check_results VALUES (42, 'web', 'server', ?, 5, 'up', NULL, 200, NULL, NULL)",
+    time.Now().UnixMilli(),
+  )?
+  let _ = tx.Exec("PRAGMA user_version = 5")?
+  tx.Commit()?
+  old.Close()?
+  let ctx = context.Background()
+  let mut db = open(path)?
+  defer db.Close()
+  let assert [sample] = history_page(db, ctx, recent("web"))?.samples
+  assert sample.status_code == Some(200)
+  assert sample.result.is_none()
+  let mut owners = Map.new<string, string>()
+  owners["web"] = "remote"
+  assert register_checks(db, ctx, owners, 10).is_err()
+  owners["web"] = SERVER_SOURCE
+  owners["backup"] = "remote"
+  register_checks(db, ctx, owners, 10)?
+  db.Close()?
+  let mut again = open(path)?
+  defer again.Close()
+  owners["backup"] = SERVER_SOURCE
+  assert register_checks(again, ctx, owners, 20).is_err()
+  owners["backup"] = "remote"
+  register_checks(again, ctx, owners, 20)?
+  Ok(())
+}

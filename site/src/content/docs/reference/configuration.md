@@ -238,7 +238,8 @@ reading their contents.
 Assign each reported check to its one permitted source. Use a unique check ID
 for each observation, including when two sources inspect the same target.
 A reported check ID accepts the same characters and length as a source ID.
-Keep that binding stable. To change the source, register a new check ID.
+The database remembers each binding. Use a new check ID to change the
+source or switch between a reported job and an HTTP or TCP probe.
 
 ```toml
 [server.checks.archive]

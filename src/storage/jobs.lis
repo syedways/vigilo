@@ -23,6 +23,7 @@ pub struct Job {
 
 pub struct JobState {
   pub registered_at_ms: int64,
+  pub processed_at_ms: int64,
   pub received_at_ms: Option<int64>,
   pub latest: Option<agent.JobResult>,
   pub last_success_at_ms: Option<int64>,
@@ -122,11 +123,12 @@ fn deadline_sample(source: string, reason: string, now: int64) -> Sample {
   }
 }
 
-const SELECT_JOB = "SELECT registered_at_ms, received_at_ms, last_success_at_ms, latest, overdue, evaluated_at_ms
-    FROM reporting_jobs WHERE check_name = ? AND source = ?"
+const SELECT_JOB = "SELECT registered_at_ms, processed_at_ms, received_at_ms, last_success_at_ms, latest, overdue, evaluated_at_ms
+    FROM check_registrations WHERE check_name = ? AND source = ?"
 
 fn scan_job(row: mut RowScanner) -> Result<JobState, error> {
   let mut registered_at_ms: int64 = 0
+  let mut processed_at_ms: int64 = 0
   let mut received: sql.Null<int64> = sql.Null { .. }
   let mut success: sql.Null<int64> = sql.Null { .. }
   let mut latest: sql.Null<string> = sql.Null { .. }
@@ -134,6 +136,7 @@ fn scan_job(row: mut RowScanner) -> Result<JobState, error> {
   let mut evaluated: sql.Null<int64> = sql.Null { .. }
   row.Scan(
     &registered_at_ms,
+    &processed_at_ms,
     &received,
     &success,
     &latest,
@@ -143,6 +146,7 @@ fn scan_job(row: mut RowScanner) -> Result<JobState, error> {
   Ok(
     JobState {
       registered_at_ms,
+      processed_at_ms,
       received_at_ms: from_sql_null(received),
       last_success_at_ms: from_sql_null(success),
       latest: decode_result(latest)?,
@@ -150,6 +154,41 @@ fn scan_job(row: mut RowScanner) -> Result<JobState, error> {
       evaluated_at_ms: from_sql_null(evaluated),
     },
   )
+}
+
+pub fn register_checks(
+  db: mut Ref<sql.DB>,
+  ctx: context.Context,
+  owners: Map<string, string>,
+  now: int64,
+) -> Result<(), error> {
+  if owners.is_empty() { return Ok(()) }
+  let mut tx = db.BeginTx(ctx, None)?
+  defer tx.Rollback()
+  for (id, source) in owners {
+    let inserted = tx.ExecContext(
+      ctx,
+      "INSERT INTO check_registrations(check_name,source,registered_at_ms) VALUES(?,?,?)
+       ON CONFLICT(check_name) DO NOTHING",
+      id,
+      source,
+      now,
+    )?
+    let count = inserted.RowsAffected()?
+    if count == 0 {
+      let mut found = 0
+      tx
+        .QueryRowContext(
+          ctx,
+          "SELECT 1 FROM check_registrations WHERE check_name=? AND source=?",
+          id,
+          source,
+        )
+        .Scan(&found)
+        .wrap_err(f"check {id} cannot change source")?
+    }
+  }
+  tx.Commit()
 }
 
 pub fn read_job_state(
@@ -169,7 +208,7 @@ pub fn due_jobs(
 ) -> Result<Slice<string>, error> {
   let mut rows = db.QueryContext(
     ctx,
-    "SELECT check_name FROM reporting_jobs WHERE next_due_ms <= ? ORDER BY check_name",
+    "SELECT check_name FROM check_registrations WHERE next_due_ms <= ? ORDER BY check_name",
     now,
   )?
   defer rows.Close()
@@ -227,11 +266,25 @@ pub fn process_jobs(
   now: int64,
 ) -> Result<bool, error> {
   if jobs.is_empty() { return Ok(false) }
+  // resolve ties before a success can dispatch a recovery.
+  let mut failures = Map.new<(string, int64), bool>()
+  for job in jobs {
+    if let Some(result) = job.result {
+      if result.outcome == "failure" {
+        failures[(job.id, result.observed_at_ms)] = true
+      }
+    }
+  }
   let mut tx = db.BeginTx(ctx, None)?
   defer tx.Rollback()
   let mut wake = false
   for job in jobs {
-    let enqueued = process_job(tx, ctx, job, now)?
+    let tied = job.result.map_or(
+      false,
+      |r| r.outcome != "failure" &&
+      failures.get((job.id, r.observed_at_ms)).is_some(),
+    )
+    let enqueued = process_job(tx, ctx, job, now, tied)?
     if enqueued { wake = true }
   }
   tx.Commit()?
@@ -242,18 +295,14 @@ fn process_job(
   tx: mut Ref<sql.Tx>,
   ctx: context.Context,
   job: Job,
-  now: int64,
+  received: int64,
+  tied: bool,
 ) -> Result<bool, error> {
-  let _ = tx.ExecContext(
-    ctx,
-    "INSERT INTO reporting_jobs(check_name,source,registered_at_ms) VALUES(?,?,?)
-    ON CONFLICT(check_name) DO NOTHING",
-    job.id,
-    job.source,
-    now,
-  )?
   let mut row = tx.QueryRowContext(ctx, SELECT_JOB, job.id, job.source)
-  let mut state = scan_job(row).wrap_err("reported checks cannot change source")?
+  let mut state = scan_job(row)?
+  // a request can wait for the writer behind a newer deadline scan.
+  let now = max(received, state.processed_at_ms)
+  state.processed_at_ms = now
   let mut wake = false
   if let Some(result) = job.result {
     let fresh = new_run(tx, ctx, result)?
@@ -266,17 +315,29 @@ fn process_job(
     }
     let sample = job_sample(result)
     insert_sample(tx, ctx, job.id, sample)?
-    state.received_at_ms = Some(max(now, state.received_at_ms.unwrap_or(now)))
+    state.received_at_ms = Some(max(
+      received,
+      state.received_at_ms.unwrap_or(received),
+    ))
     // delivery order cannot rewind the latest observation or undo a newer deadline failure.
     let late = state.evaluated_at_ms.map_or(
       false,
       |at| result.observed_at_ms <= at,
     )
-    if !late && state.latest.map_or(true, |last| supersedes(result, last)) {
+    let eligible = !late && !tied
+    // a delayed success can advance the success clock without changing health.
+    if eligible && result.outcome == "success" && !state.latest.map_or(
+      false,
+      |last| last.observed_at_ms == result.observed_at_ms &&
+      last.outcome == "failure",
+    ) {
+      state.last_success_at_ms = Some(max(
+        result.observed_at_ms,
+        state.last_success_at_ms.unwrap_or(0),
+      ))
+    }
+    if eligible && state.latest.map_or(true, |last| supersedes(result, last)) {
       state.latest = Some(result)
-      if result.outcome == "success" {
-        state.last_success_at_ms = Some(result.observed_at_ms)
-      }
       // a new deadline failure replaces the health decision for an already expired observation.
       // ongoing staleness must not count the same missed deadline again on every reported failure.
       let reason = state.freshness(job.deadlines, now).reason()
@@ -329,31 +390,27 @@ fn evaluate_deadlines(
   let freshness = state.freshness(job.deadlines, now)
   let mut next = freshness.next(now)
   if let Some(reason) = freshness.reason() {
-    let mut incident_row = tx.QueryRowContext(ctx, SELECT_STATE_SQL, job.id)
-    let current = scan_check_state_row(incident_row, job.id)?
-    let (_, _, reminder) = current.phase.columns()
-    let due = reminder.map_or(false, |at| now >= at)
-    if state.overdue != Some(reason) || due {
-      let sample = deadline_sample(job.source, reason, now)
-      if state.overdue != Some(reason) {
-        insert_sample(tx, ctx, job.id, sample)?
-        state.evaluated_at_ms = Some(now)
-      }
+    let sample = deadline_sample(job.source, reason, now)
+    let policy = IncidentPolicy { failure_threshold: 1, ..job.policy }
+    let observation = Observation {
+      check_name: job.id,
+      sample,
+      policy,
+      dispatch: job.dispatch,
+      silenced_by: job.silenced_by,
+    }
+    if state.overdue != Some(reason) {
+      insert_sample(tx, ctx, job.id, sample)?
+      state.evaluated_at_ms = Some(now)
       state.overdue = Some(reason)
-      let policy = IncidentPolicy { failure_threshold: 1, ..job.policy }
-      let observation = Observation {
-        check_name: job.id,
-        sample,
-        policy,
-        dispatch: job.dispatch,
-        silenced_by: job.silenced_by,
-      }
       let outcome = apply_observation(tx, ctx, observation)?
       wake = outcome.enqueued_work
       let (_, _, next_reminder) = outcome.next_state.phase.columns()
       next = next_reminder
     } else {
-      next = reminder
+      let (deadline, enqueued) = refresh_reminder(tx, ctx, observation)?
+      next = deadline
+      wake = enqueued
     }
     if !freshness.missing {
       if let Some(at) = freshness.report_due_at_ms {
@@ -376,8 +433,9 @@ fn save_job(
 ) -> Result<(), error> {
   let _ = tx.ExecContext(
     ctx,
-    "UPDATE reporting_jobs SET received_at_ms=?, last_success_at_ms=?, latest=?,
+    "UPDATE check_registrations SET processed_at_ms=?, received_at_ms=?, last_success_at_ms=?, latest=?,
      overdue=?, evaluated_at_ms=?, next_due_ms=? WHERE check_name=?",
+    state.processed_at_ms,
     to_sql_null(state.received_at_ms),
     to_sql_null(state.last_success_at_ms),
     to_sql_null(encode_result(state.latest)?),

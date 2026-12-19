@@ -20,6 +20,14 @@ fn expected_job(
   }
 }
 
+fn owners_for(jobs: Slice<Job>) -> Map<string, string> {
+  let mut owners = Map.new<string, string>()
+  for job in jobs {
+    owners[job.id] = job.source
+  }
+  owners
+}
+
 fn completed_job(job: Job, run_id: string, at: int64, outcome: string) -> Job {
   let result = agent.JobResult {
     source: job.source,
@@ -45,6 +53,7 @@ fn never_seen_and_last_success_deadlines_survive_restart() -> Result<(), error> 
   let daily = expected_job("daily", None, Some(86400000))
   let jobs = [sample, backup, daily]
   let mut first = open(path)?
+  register_checks(first, ctx, owners_for(jobs), START_MS)?
   let _ = process_jobs(first, ctx, jobs, START_MS)?
   let early = due_jobs(first, ctx, START_MS + 299999)?
   assert early.is_empty()
@@ -86,6 +95,7 @@ fn delayed_results_cannot_cancel_deadlines_or_newer_failures() -> Result<(), err
   let path = filepath.Join(dir, "jobs.db")
   let job = expected_job("backup", Some(300000), None)
   let mut first = open(path)?
+  register_checks(first, ctx, owners_for([job]), START_MS)?
   let _ = process_jobs(first, ctx, [job], START_MS)?
   let late = completed_job(job, "late", START_MS + 200000, "success")
   let _ = process_jobs(first, ctx, [late], START_MS + 300001)?
@@ -143,7 +153,9 @@ fn reports_after_expiry_update_evidence_without_repeating_deadlines() -> Result<
   let sample = expected_job("sample", Some(300000), None)
   let daily = expected_job("daily", None, Some(86400000))
   let stale = expected_job("old", Some(300000), None)
-  let _ = process_jobs(db, ctx, [sample, daily, stale], START_MS)?
+  let jobs = [sample, daily, stale]
+  register_checks(db, ctx, owners_for(jobs), START_MS)?
+  let _ = process_jobs(db, ctx, jobs, START_MS)?
   // a late failure reaches the server before its first deadline scan.
   let old = completed_job(stale, "offline", START_MS + 1000, "failure")
   let _ = process_jobs(db, ctx, [old, sample], START_MS + 300000)?
@@ -186,5 +198,110 @@ fn reports_after_expiry_update_evidence_without_repeating_deadlines() -> Result<
   let assert Some(Sample { reason: Some("stale_success"), .. }) = expired.sample(
     "storage",
   )
+  Ok(())
+}
+
+#[test]
+fn tied_failure_prevents_recovery_in_either_batch_order() -> Result<(), error> {
+  let (connection, cleanup) = action_database()?
+  let mut db = connection
+  defer cleanup()
+  let ctx = context.Background()
+  for id in ["success-first", "failure-first"] {
+    let job = expected_job(id, Some(60000), None)
+    register_checks(db, ctx, owners_for([job]), START_MS)?
+    let a = completed_job(job, "a", START_MS, "failure")
+    let b = completed_job(job, "b", START_MS + 1, "failure")
+    let _ = process_jobs(db, ctx, [a, b], START_MS + 1)?
+    let opened = read_check_incident_state(db, ctx, id)?
+    let assert IncidentPhase.Firing { .. } = opened.phase
+    let at = START_MS + 2
+    let ok = completed_job(job, "ok", at, "success")
+    let bad = completed_job(job, "bad", at, "failure")
+    let batch = if id == "success-first" { [ok, bad] } else { [bad, ok] }
+    let _ = process_jobs(db, ctx, batch, at)?
+    let current = read_check_incident_state(db, ctx, id)?
+    assert current.phase == opened.phase
+    assert current.consecutive_failures == 3
+    let state = read_job_state(db, ctx, id, job.source)?
+    assert state.latest == bad.result
+    assert state.last_success_at_ms.is_none()
+  }
+  Ok(())
+}
+
+#[test]
+fn success_clock_can_advance_behind_a_newer_skip() -> Result<(), error> {
+  let (connection, cleanup) = action_database()?
+  let mut db = connection
+  defer cleanup()
+  let ctx = context.Background()
+  let job = expected_job("daily", None, Some(24000))
+  register_checks(db, ctx, owners_for([job]), START_MS)?
+  let skip = completed_job(job, "skip", START_MS + 23000, "skipped")
+  let ok = completed_job(job, "ok", START_MS + 22000, "success")
+  let _ = process_jobs(db, ctx, [skip], START_MS + 23000)?
+  let _ = process_jobs(db, ctx, [ok], START_MS + 23001)?
+  let state = read_job_state(db, ctx, job.id, job.source)?
+  assert state.latest == skip.result
+  assert state.last_success_at_ms == Some(START_MS + 22000)
+  let before = due_jobs(db, ctx, START_MS + 45999)?
+  assert before.is_empty()
+  let assert ["daily"] = due_jobs(db, ctx, START_MS + 46000)?
+  Ok(())
+}
+
+#[test]
+fn queued_request_cannot_rewind_a_committed_scan() -> Result<(), error> {
+  let (connection, cleanup) = action_database()?
+  let mut db = connection
+  defer cleanup()
+  let ctx = context.Background()
+  let job = expected_job("daily", Some(1000), None)
+  register_checks(db, ctx, owners_for([job]), START_MS)?
+  let received = START_MS + 999
+  let queued = completed_job(job, "late", received, "success")
+  let _ = process_jobs(db, ctx, [job], START_MS + 1000)?
+  let opened = read_check_incident_state(db, ctx, job.id)?
+  let _ = process_jobs(db, ctx, [queued], received)?
+  let state = read_job_state(db, ctx, job.id, job.source)?
+  assert state.received_at_ms == Some(received)
+  assert state.overdue == Some("missing_report")
+  let _ = process_jobs(db, ctx, [job], START_MS + 1001)?
+  let current = read_check_incident_state(db, ctx, job.id)?
+  assert current == opened
+  Ok(())
+}
+
+#[test]
+fn reminders_reuse_the_latest_failure_evidence() -> Result<(), error> {
+  let (connection, cleanup) = action_database()?
+  let mut db = connection
+  defer cleanup()
+  let ctx = context.Background()
+  let base = expected_job("daily", None, Some(1000))
+  let assert [rule] = cooldown_observation(base.id).dispatch.notifications
+  let job = Job {
+    policy: IncidentPolicy { reminder_interval_ms: Some(1000), ..base.policy },
+    dispatch: DispatchPlan {
+      notifications: [NotificationRule { events: [EventKind.Reminder], ..rule }],
+      ..,
+    },
+    ..base,
+  }
+  register_checks(db, ctx, owners_for([job]), START_MS)?
+  let _ = process_jobs(db, ctx, [job], START_MS + 1000)?
+  let failed = completed_job(job, "bad", START_MS + 1500, "failure")
+  let _ = process_jobs(db, ctx, [failed], START_MS + 1500)?
+  let before = read_check_incident_state(db, ctx, job.id)?
+  let due = START_MS + 2000
+  let _ = process_jobs(db, ctx, [job], due)?
+  let after = read_check_incident_state(db, ctx, job.id)?
+  assert after.IncidentEvidence == before.IncidentEvidence
+  let assert Some(reminder) = claim_due_notification(db, ctx, due)?
+  assert reminder.event_kind == EventKind.Reminder
+  assert reminder.reason == Some("job_failed")
+  assert reminder.consecutive_failures == 2
+  let assert ["daily"] = due_jobs(db, ctx, due + 1000)?
   Ok(())
 }

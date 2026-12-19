@@ -7,6 +7,8 @@ import "go:net/http"
 import "go:syscall"
 import "go:time"
 
+import "storage"
+
 struct ProbeEndpoint { status: Option<int>, location: Option<string> }
 
 impl ProbeEndpoint {
@@ -327,7 +329,15 @@ fn scheduler_stagger_pacing_and_semaphore_behave_deterministically() {
   for id in ["z", "a", "m"] {
     checks[id] = check
   }
-  let delays = check_stagger_delays(checks, ["a", "m", "z"])
+  checks["backup"] = Check {
+    probe: Probe.Reported {
+      source: "backup",
+      deadlines: storage.Deadlines { .. },
+    },
+    ..check,
+  }
+  let delays = check_stagger_delays(checks, ["a", "backup", "m", "z"])
+  assert delays.get("backup").is_none()
   assert delays.get("a") == Some(0 as time.Duration)
   assert delays.get("m") == Some(MAX_STAGGER_STEP)
   assert delays.get("z") == Some(2 * MAX_STAGGER_STEP)

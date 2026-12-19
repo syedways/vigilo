@@ -88,6 +88,14 @@ pub fn run_with_reload(
     .open(settings.storage_path)
     .wrap_err("open server database")?
   defer db.Close()
+  let mut owners = Map.new<string, string>()
+  for (id, check) in checks {
+    owners[id] = match check.probe {
+      Probe.Reported { source, .. } => source,
+      Probe.Http { .. } | Probe.Tcp { .. } => storage.SERVER_SOURCE,
+    }
+  }
+  storage.register_checks(db, ctx, owners, started_at.UnixMilli())?
   storage.prune_contacts(db, ctx, names).wrap_err("prune agent contacts")?
   let dry_run = handler.dry_run
   let fingerprints = runtime_fingerprints(action_runtime)

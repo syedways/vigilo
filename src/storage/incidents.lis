@@ -316,12 +316,60 @@ fn apply_observation(
   ctx: context.Context,
   obs: Observation,
 ) -> Result<EvaluationOutcome, error> {
-  let Observation { check_name, sample, policy, silenced_by, dispatch } = obs
+  let Observation { check_name, sample, policy, silenced_by, .. } = obs
   let mut row = tx.QueryRowContext(ctx, SELECT_STATE_SQL, check_name)
   let current = scan_check_state_row(row, check_name)?
   let suppressed_by = active_dependency_failure(tx, ctx, policy.depends_on)?
   let input = EvaluationInput { sample, policy, suppressed_by, silenced_by }
-  let evaluation = evaluate_incident(current, input)
+  persist_evaluation(
+    tx,
+    ctx,
+    obs,
+    evaluate_incident(current, input),
+    suppressed_by,
+  )
+}
+
+// timers can dispatch reminders but cannot manufacture new observations.
+fn refresh_reminder(
+  tx: mut Ref<sql.Tx>,
+  ctx: context.Context,
+  obs: Observation,
+) -> Result<(Option<int64>, bool), error> {
+  let mut row = tx.QueryRowContext(ctx, SELECT_STATE_SQL, obs.check_name)
+  let current = scan_check_state_row(row, obs.check_name)?
+  let IncidentPhase.Firing { incident_id, next_reminder_at_ms } = current.phase else {
+    return Ok((None, false))
+  }
+  let (deadline, due) = reminder_deadline(
+    obs.policy.reminder_interval_ms,
+    next_reminder_at_ms,
+    obs.sample.checked_at_ms,
+  )
+  if deadline == next_reminder_at_ms { return Ok((deadline, false)) }
+  let phase = IncidentPhase.Firing {
+    incident_id,
+    next_reminder_at_ms: deadline,
+  }
+  let evaluation = Evaluation {
+    phase: NextPhase.Known(phase),
+    evidence: current.IncidentEvidence,
+    transition_from: None,
+    reminder_due: due,
+  }
+  let suppressed = active_dependency_failure(tx, ctx, obs.policy.depends_on)?
+  let outcome = persist_evaluation(tx, ctx, obs, evaluation, suppressed)?
+  Ok((deadline, outcome.enqueued_work))
+}
+
+fn persist_evaluation(
+  tx: mut Ref<sql.Tx>,
+  ctx: context.Context,
+  obs: Observation,
+  evaluation: Evaluation,
+  suppressed_by: Option<string>,
+) -> Result<EvaluationOutcome, error> {
+  let Observation { check_name, sample, silenced_by, dispatch, .. } = obs
   let evidence = evaluation.evidence
   let phase = match evaluation.phase {
     NextPhase.Opening { next_reminder_at_ms } => {
@@ -368,7 +416,7 @@ fn apply_observation(
                next_reminder_at_ms = ?
              WHERE id = ?",
             to_sql_null(evidence.last_success_at_ms),
-            sample.checked_at_ms,
+            to_sql_null(evidence.last_evidence_at_ms),
             evidence.consecutive_failures,
             evidence.consecutive_successes,
             to_sql_null(evidence.last_reason),
