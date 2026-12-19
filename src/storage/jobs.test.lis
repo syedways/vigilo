@@ -194,14 +194,19 @@ fn reports_after_expiry_update_evidence_without_repeating_deadlines() -> Result<
   assert failed.consecutive_failures == 3
   let state = read_job_state(db, ctx, "daily", "storage")?
   assert state.overdue.reason() == Some("stale_success")
-  assert state.evaluated_at_ms == Some(due)
+  assert state.deadline.map(|d| d.at_ms) == Some(due)
   let assert Some(Sample { reason: Some("job_failed"), .. }) = state.sample(
     "storage",
   )
   let expired_success = completed_job(daily, "delayed", due + 4, "success")
   let _ = process_jobs(db, ctx, [expired_success], due + 86400004)?
   let still_firing = read_check_incident_state(db, ctx, "daily")?
-  assert still_firing == failed
+  let expected = IncidentEvidence {
+    last_success_at_ms: Some(due + 4),
+    ..failed.IncidentEvidence,
+  }
+  assert still_firing ==
+  CheckIncidentState { IncidentEvidence: expected, ..failed }
   let expired = read_job_state(db, ctx, "daily", "storage")?
   let assert Some(Sample { reason: Some("stale_success"), .. }) = expired.sample(
     "storage",
@@ -401,7 +406,7 @@ fn a_backlog_with_a_fresh_completion_cannot_create_a_false_deadline() -> Result<
     let state = read_job_state(db, ctx, id, job.source)?
     assert state.latest == new.results.get(0)
     assert state.last_success_at_ms == Some(START_MS + 100)
-    assert state.evaluated_at_ms.is_none()
+    assert state.deadline.is_none()
     let current = read_check_incident_state(db, ctx, id)?
     let assert IncidentPhase.Unknown = current.phase
     assert current.consecutive_successes == 1
@@ -524,7 +529,7 @@ fn clearing_one_of_two_missed_deadlines_does_not_repeat_the_other() -> Result<()
     let _ = process_jobs(db, ctx, [job], later)?
     let current = read_job_state(db, ctx, job.id, job.source)?
     assert current.overdue.missing && current.overdue.stale
-    assert current.evaluated_at_ms == Some(due)
+    assert current.deadline.map(|d| d.at_ms) == Some(due)
     assert current.ignore_through_ms == Some(later)
     if later > due {
       let early = completed_job(job, "early", later - 100, "success")
@@ -565,5 +570,32 @@ fn removing_a_check_clears_only_its_schedule() -> Result<(), error> {
   register_checks(db, ctx, owners_for([]), START_MS + 200)?
   let none = due_jobs(db, ctx, START_MS + 1000)?
   assert none.is_empty()
+  Ok(())
+}
+
+#[test]
+fn changing_deadlines_on_restart_preserves_recorded_failure() -> Result<(), error> {
+  let dir = os.MkdirTemp("", "vigilo-deadlines-")?
+  defer {
+    let _ = os.RemoveAll(dir)
+  }
+  let ctx = context.Background()
+  let path = filepath.Join(dir, "state.db")
+  let job = expected_job("backup", Some(1000), Some(2000))
+  let mut first = open(path)?
+  register_checks(first, ctx, owners_for([job]), START_MS)?
+  let _ = process_jobs(first, ctx, [job], START_MS + 1000)?
+  let _ = process_jobs(first, ctx, [job], START_MS + 2000)?
+  first.Close()?
+  let mut db = open(path)?
+  defer db.Close()
+  let changed = expected_job(job.id, None, Some(2000))
+  register_checks(db, ctx, owners_for([changed]), START_MS + 3000)?
+  let _ = process_jobs(db, ctx, [changed], START_MS + 3000)?
+  let state = read_job_state(db, ctx, job.id, job.source)?
+  assert state.overdue.reason() == Some("stale_success")
+  let assert Some(sample) = state.sample(job.source)
+  assert sample.reason == Some("missing_report")
+  assert sample.checked_at_ms == START_MS + 1000
   Ok(())
 }

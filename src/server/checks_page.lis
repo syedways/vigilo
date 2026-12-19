@@ -161,7 +161,7 @@ fn checks_page(snapshot: CheckSnapshot) -> ChecksPage {
 fn check_outcome_label(check: CheckStatus, in_startup_grace: bool) -> string {
   let base = match check.latest {
     Some(sample) => outcome_label(sample.outcome),
-    None if in_startup_grace => "Startup grace",
+    None if in_startup_grace && check.kind != ProbeKind.Reported => "Startup grace",
     None => "Pending",
   }
   if check.stale { f"{base} (Stale)" } else { base }

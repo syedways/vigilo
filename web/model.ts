@@ -99,7 +99,7 @@ export function outcomeLabel(sample?: Sample | null): string {
 export function checkOutcomeLabel(check: CheckInfo, inStartupGrace = false): string {
   const base = check.latest
     ? outcomeLabel(check.latest)
-    : inStartupGrace
+    : inStartupGrace && check.kind !== "reported"
       ? "Startup grace"
       : "Pending";
   return check.stale ? `${base} (Stale)` : base;

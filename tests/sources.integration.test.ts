@@ -14,6 +14,7 @@ it("authorizes entire batches and exposes original evidence through sources, che
   await Bun.write(join(dir, "password"), "password");
   const config = await writeConfig(dir, {
     storage: { path: join(dir, "db") },
+    startup_grace: "1h",
     admin: { username: "admin", password_file: join(dir, "password") },
     readers: { status: { token_file: join(dir, "reader") } },
     sources: { storage: { token_file: join(dir, "source") } },
@@ -36,6 +37,8 @@ it("authorizes entire batches and exposes original evidence through sources, che
     expect(await post({ ...result, stderr: "unexpected" })).toBe(400);
     expect(await post("x".repeat(65536))).toBe(413);
     expect((await read("/checks/backup")).latest).toBeNull();
+    expect((await read("/server")).in_startup_grace).toBe(true);
+    expect((await request(address, "/checks?check=backup", admin)).body).toContain("<td>Pending</td>");
     expect((await request(address, "/sources", admin)).body).toContain("Never seen");
     expect(await post(result)).toBe(204);
     expect(await post(result)).toBe(204);
@@ -63,6 +66,12 @@ it("authorizes entire batches and exposes original evidence through sources, che
     const active = (await read("/incidents")).incidents;
     expect(active).toHaveLength(1);
     expect(active[0]).toMatchObject({ id: incident.id, state: "firing" });
+    const delayed = { ...success, run_id: "delayed", observed_at_ms: now - 1 };
+    const before = await read("/checks/backup/incident");
+    expect(await post(delayed)).toBe(204);
+    const advanced = { last_success_at_ms: delayed.observed_at_ms };
+    expect(await read("/checks/backup/incident")).toEqual({ ...before, ...advanced });
+    expect(await read("/incidents/" + incident.id)).toEqual({ ...active[0], ...advanced });
     const completed = { ...success, run_id: "run-d", observed_at_ms: now + 2 };
     const skipped = { ...completed, run_id: "run-e", outcome: "skipped" };
     expect(await post([skipped, completed])).toBe(204);

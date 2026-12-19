@@ -1041,6 +1041,7 @@ describe("Interactive dashboard", () => {
     expect(checkDisplayName({ id: "api", kind: "http" })).toBe("api");
     expect(checkDisplayName({ id: "api", name: "Public API", kind: "http" })).toBe("Public API");
     expect(checkOutcomeLabel({ id: "q", kind: "http", latest: null }, true)).toBe("Startup grace");
+    expect(checkOutcomeLabel({ id: "job", kind: "reported", latest: null }, true)).toBe("Pending");
     expect(checkOutcomeLabel({ id: "q", kind: "http", latest: null }, false)).toBe("Pending");
     expect(checkOutcomeLabel({ id: "q", kind: "http", stale: true, latest: { source: "server", checked_at_ms: 0, duration_ms: 1, outcome: "up" } })).toBe("Up (Stale)");
     expect(checkOutcomeTone({ id: "q", kind: "http", stale: true, latest: { source: "server", checked_at_ms: 0, duration_ms: 1, outcome: "up" } })).toBe("warn");
