@@ -474,8 +474,9 @@ fn monitoring_read(
       let id = key
       let history = handler.history.ok_or(ApiError.Missing)?
       let check = history.checks.get(id).ok_or(ApiError.Missing)?
+      let states = history.reported(ctx, [id]).map_err(storage_unavailable)?
       let (latest, stale) = history
-        .current(ctx, id, check, time.Now(), None)
+        .current(ctx, id, check, time.Now(), states, None)
         .map_err(storage_unavailable)?
       let (expected_status, follow_redirects) = match check.probe {
         Probe.Http { expected_status, follow_redirects, .. } => (
@@ -598,11 +599,12 @@ fn check_list(
     return Ok([])
   }
   let ids = history.check_ids
+  let states = history.reported(ctx, ids).map_err(storage_unavailable)?
   let mut checks = Slice.make<CheckInfo>(0).reserve(ids.length())
   for id in ids {
     let check = history.checks.get(id).ok_or(ApiError.Missing)?
     let (latest, stale) = history
-      .current(ctx, id, check, now, None)
+      .current(ctx, id, check, now, states, None)
       .map_err(storage_unavailable)?
     checks = checks.append(
       CheckInfo {

@@ -41,7 +41,7 @@ fn check_snapshot_reuses_selected_history_and_keeps_pending_checks() -> Result<(
   let started_at = time.UnixMilli(1700000080000)
   let now = time.UnixMilli(1700000095000)
   let history = History {
-    job: |_, _, _| Ok(storage.JobState { .. }),
+    states: |_, _| Ok(Map.new<string, storage.JobState>()),
     checks,
     check_ids: ["api", "web"],
     started_at,
@@ -185,5 +185,23 @@ fn sources_share_one_snapshot_and_keep_empty_registrations() -> Result<(), error
   let assert [first, last] = storage_source.checks
   assert first.id == "a" && last.id == "c"
   assert storage_source.last_report_at_ms == Some(100 as int64)
+
+  let history = History {
+    checks,
+    check_ids: ["a", "b", "c"],
+    states: sources.states,
+    page: |_, _| Ok(storage.Page { samples: [], .. }),
+    started_at: time.UnixMilli(0),
+    staggers: Map.new<string, time.Duration>(),
+    ..,
+  }
+  let ctx = context.Background()
+  let now = time.UnixMilli(200)
+  let assert Ok(api) = check_list(Some(history), ctx, now)
+  assert reads == 2
+  assert api.length() == 3
+  let page = check_snapshot(history, ctx, "a", now)?
+  assert reads == 3
+  assert page.checks.length() == 3
   Ok(())
 }

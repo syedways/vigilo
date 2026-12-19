@@ -49,7 +49,7 @@ struct Actions {
 }
 
 struct History {
-  job: fn(context.Context, string, string) -> Result<storage.JobState, error>,
+  states: fn(context.Context, Slice<string>) -> Result<Map<string, storage.JobState>, error>,
   page: fn(context.Context, storage.HistoryQuery) -> Result<storage.Page, error>,
   checks: Map<string, Check>,
   check_ids: Slice<string>,
@@ -59,16 +59,29 @@ struct History {
 }
 
 impl History {
+  fn reported(
+    self,
+    ctx: context.Context,
+    ids: Slice<string>,
+  ) -> Result<Map<string, storage.JobState>, error> {
+    let jobs = ids.filter(|id| self.checks
+      .get(id)
+      .map_or(false, |check| check_kind(check) == ProbeKind.Reported))
+    if jobs.is_empty() { return Ok(Map.new<string, storage.JobState>()) }
+    (self.states)(ctx, jobs)
+  }
+
   fn current(
     self,
     ctx: context.Context,
     id: string,
     check: Check,
     now: time.Time,
+    states: Map<string, storage.JobState>,
     loaded: Option<Slice<storage.Sample>>,
   ) -> Result<(Option<storage.Sample>, bool), error> {
     if let Probe.Reported { source, deadlines } = check.probe {
-      let state = (self.job)(ctx, id, source)?
+      let state = registered_job(states, id)?
       let freshness = state.freshness(deadlines, now.UnixMilli())
       return Ok((state.sample(source), freshness.missing || freshness.stale))
     }
@@ -162,13 +175,21 @@ fn check_snapshot(
     .map_or(selected, |check| check.name)
   let in_startup_grace = history.in_startup_grace(now)
   let samples = check_history(history, ctx, selected)?
+  let states = history.reported(ctx, names)?
   let mut checks = Slice.new<CheckStatus>().reserve(names.length())
   for check_id in names {
     let Some(check) = history.checks.get(check_id) else {
       continue
     }
     let loaded = if check_id == selected { Some(samples) } else { None }
-    let (latest, stale) = history.current(ctx, check_id, check, now, loaded)?
+    let (latest, stale) = history.current(
+      ctx,
+      check_id,
+      check,
+      now,
+      states,
+      loaded,
+    )?
     checks = checks.append(
       CheckStatus {
         id: check_id,

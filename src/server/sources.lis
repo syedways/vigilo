@@ -117,6 +117,15 @@ impl Reports {
   }
 }
 
+fn registered_job(
+  states: Map<string, storage.JobState>,
+  name: string,
+) -> Result<storage.JobState, error> {
+  states
+    .get(name)
+    .ok_or_else(|| fmt.Errorf("missing registration for %s", name))
+}
+
 impl Sources {
   fn info(
     self,
@@ -133,9 +142,7 @@ impl Sources {
       let Probe.Reported { deadlines, .. } = check.probe else {
         continue
       }
-      let state = states
-        .get(name)
-        .ok_or_else(|| fmt.Errorf("missing registration for %s", name))?
+      let state = registered_job(states, name)?
       if let Some(received) = state.received_at_ms {
         last_report_at_ms = Some(max(
           last_report_at_ms.unwrap_or(received),

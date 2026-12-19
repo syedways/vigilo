@@ -263,13 +263,19 @@ fn new_run(
   result: agent.JobResult,
 ) -> Result<bool, error> {
   let digest = sha256.Sum256(json.Marshal(result)?).to_slice()
+  let failed_at = if result.outcome == "failure" {
+    Some(result.observed_at_ms)
+  } else {
+    None
+  }
   let inserted = tx.ExecContext(
     ctx,
-    "INSERT INTO reporting_runs(check_name,run_id,digest) VALUES(?,?,?)
+    "INSERT INTO reporting_runs(check_name,run_id,digest,failed_at_ms) VALUES(?,?,?,?)
      ON CONFLICT(check_name,run_id) DO NOTHING",
     result.check,
     result.run_id,
     digest,
+    to_sql_null(failed_at),
   )?
   let count = inserted.RowsAffected()?
   if count == 1 { return Ok(true) }
@@ -284,6 +290,23 @@ fn new_run(
     .Scan(&previous)?
   if !bytes.Equal(digest, previous) { return Err(RunConflict {}) }
   Ok(false)
+}
+
+fn has_failure(
+  tx: mut Ref<sql.Tx>,
+  ctx: context.Context,
+  result: agent.JobResult,
+) -> Result<bool, error> {
+  let mut found = false
+  tx
+    .QueryRowContext(
+      ctx,
+      "SELECT EXISTS(SELECT 1 FROM reporting_runs WHERE check_name=? AND failed_at_ms=?)",
+      result.check,
+      result.observed_at_ms,
+    )
+    .Scan(&found)?
+  Ok(found)
 }
 
 struct JobBatch { job: Job, results: Slice<agent.JobResult> }
@@ -352,29 +375,25 @@ fn process_job(
   let now = max(received, state.processed_at_ms)
   state.processed_at_ms = now
   let mut wake = false
-  let mut failures = Map.new<int64, bool>()
-  for result in results {
-    if result.outcome == "failure" { failures[result.observed_at_ms] = true }
-  }
-  // evaluate the previous state once, then let the entire batch advance the clocks.
-  let mut accepted = false
+  // record all new runs before resolving ties, including failures from earlier batches.
+  let mut accepted = Slice.new<agent.JobResult>().reserve(results.length())
   for result in results {
     let fresh = new_run(tx, ctx, result)?
-    if !fresh { continue }
-    if !accepted {
-      if state.freshness(job.deadlines, now).reason() != state.overdue {
-        let (prior, _, opened) = evaluate_deadlines(tx, ctx, job, state, now)?
-        state = prior
-        wake = opened
-      }
-      accepted = true
-      state.received_at_ms = Some(max(
-        received,
-        state.received_at_ms.unwrap_or(received),
-      ))
+    if fresh { accepted = accepted.append(result) }
+  }
+  if !results.is_empty() {
+    if accepted.is_empty() { return Ok(false) }
+    if state.freshness(job.deadlines, now).reason() != state.overdue {
+      let (prior, _, opened) = evaluate_deadlines(tx, ctx, job, state, now)?
+      state = prior
+      wake = opened
     }
-    let tied = result.outcome != "failure" &&
-    failures.get(result.observed_at_ms).is_some()
+    state.received_at_ms = Some(max(
+      received,
+      state.received_at_ms.unwrap_or(received),
+    ))
+  }
+  for result in accepted {
     let sample = job_sample(result)
     insert_sample(tx, ctx, job.id, sample)?
     // delivery order cannot rewind the latest observation or undo a newer deadline failure.
@@ -382,19 +401,19 @@ fn process_job(
       false,
       |at| result.observed_at_ms <= at,
     )
-    let eligible = !late && !tied
+    if late { continue }
+    if result.outcome != "failure" {
+      let tied = has_failure(tx, ctx, result)?
+      if tied { continue }
+    }
     // a delayed success can advance the success clock without changing health.
-    if eligible && result.outcome == "success" && !state.latest.map_or(
-      false,
-      |last| last.observed_at_ms == result.observed_at_ms &&
-      last.outcome == "failure",
-    ) {
+    if result.outcome == "success" {
       state.last_success_at_ms = Some(max(
         result.observed_at_ms,
         state.last_success_at_ms.unwrap_or(0),
       ))
     }
-    if eligible && state.latest.map_or(true, |last| supersedes(result, last)) {
+    if state.latest.map_or(true, |last| supersedes(result, last)) {
       state.latest = Some(result)
       // a new deadline failure replaces the health decision for an already expired observation.
       // ongoing staleness must not count the same missed deadline again on every reported failure.
@@ -417,7 +436,6 @@ fn process_job(
       }
     }
   }
-  if !accepted && !results.is_empty() { return Ok(false) }
   let (final_state, next, enqueued) = evaluate_deadlines(
     tx,
     ctx,
