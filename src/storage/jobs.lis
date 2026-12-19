@@ -401,11 +401,12 @@ fn process_job(
 ) -> Result<bool, error> {
   let results = job.results
   let mut row = tx.QueryRowContext(ctx, select_job(), job.id, job.source)
-  let mut state = scan_job(row)?
+  let initial = scan_job(row)?
+  let mut state = initial
   // a request can wait for the writer behind a newer deadline scan.
   let now = max(received, state.processed_at_ms)
   state.processed_at_ms = now
-  let mut wake = false
+  let mut prior: Option<(Option<int64>, bool)> = None
   // record all new runs before resolving ties, including failures from earlier batches.
   let mut accepted = Slice.new<agent.JobResult>().reserve(results.length())
   for result in results {
@@ -415,9 +416,16 @@ fn process_job(
   if !results.is_empty() {
     if accepted.is_empty() { return Ok(false) }
     if state.freshness(job.deadlines, now).Overdue != state.overdue {
-      let (prior, _, opened) = evaluate_deadlines(tx, ctx, job, state, now, [])?
-      state = prior
-      wake = opened
+      let (before, next, wake) = evaluate_deadlines(
+        tx,
+        ctx,
+        job,
+        state,
+        now,
+        [],
+      )?
+      state = before
+      prior = Some((next, wake))
     }
     state.received_at_ms = Some(max(
       received,
@@ -433,13 +441,19 @@ fn process_job(
       false,
       |at| result.observed_at_ms <= at,
     )
-    if late { continue }
+    // a missed success deadline does not stop the independent report clock.
+    if late {
+      if job.deadlines.report_ms.is_none() { continue }
+      if let Some(DeadlineFailure { reason: "missing_report", at_ms }) = state.deadline {
+        if result.observed_at_ms <= at_ms { continue }
+      }
+    }
     if result.outcome != "failure" {
       let tied = has_failure(tx, ctx, result)?
       if tied { continue }
     }
     // a delayed success can advance the success clock without changing health.
-    if result.outcome == "success" {
+    if !late && result.outcome == "success" {
       state.last_success_at_ms = Some(max(
         result.observed_at_ms,
         state.last_success_at_ms.unwrap_or(0),
@@ -447,6 +461,7 @@ fn process_job(
     }
     if state.latest.map_or(true, |last| supersedes(result, last)) {
       state.latest = Some(result)
+      if late { continue }
       // an expired success cannot recover an incident, even if a later report is fresh.
       let counts = match result.outcome {
         "success" => {
@@ -458,6 +473,15 @@ fn process_job(
       }
       if counts { evidence = evidence.append(sample) }
     }
+  }
+  // reuse the initial decision when only receipt time and history changed.
+  let mut wake = false
+  if let Some((next_due, opened)) = prior {
+    if state.latest == initial.latest && state.last_success_at_ms == initial.last_success_at_ms {
+      save_job(tx, ctx, job.id, state, next_due)?
+      return Ok(opened)
+    }
+    wake = opened
   }
   let (final_state, next, enqueued) = evaluate_deadlines(
     tx,

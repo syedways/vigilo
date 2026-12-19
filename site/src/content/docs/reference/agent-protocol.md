@@ -62,7 +62,9 @@ source binding. A conflicting payload fails the entire request. A late result
 can enter the seven-day history without replacing a newer observation.
 A delayed success can advance the success deadline without clearing a newer
 failure. Once the server detects a missed deadline, only a success
-observed after detection can clear the incident or extend the deadline.
+observed after detection can recover the incident or advance the success
+deadline. A timely report still advances the report deadline while success
+is overdue, even if the run was skipped or failed.
 
 For one check and observation time, a failure takes precedence over a
 success, and a success takes precedence over a skip. Within one batch the

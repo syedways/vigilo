@@ -599,3 +599,36 @@ fn changing_deadlines_on_restart_preserves_recorded_failure() -> Result<(), erro
   assert sample.checked_at_ms == START_MS + 1000
   Ok(())
 }
+
+#[test]
+fn a_missed_success_deadline_does_not_discard_a_timely_report() -> Result<(), error> {
+  let (connection, cleanup) = action_database()?
+  let mut db = connection
+  defer cleanup()
+  let ctx = context.Background()
+  for id in ["timer-first", "request-first"] {
+    let job = expected_job(id, Some(1000), Some(1000))
+    register_checks(db, ctx, owners_for([job]), START_MS)?
+    let failed = completed_job(job, "failed", START_MS + 950, "failure")
+    let _ = process_jobs(db, ctx, [failed], START_MS + 950)?
+    if id == "timer-first" {
+      let _ = process_jobs(db, ctx, [job], START_MS + 1000)?
+    }
+    let skip = completed_job(job, "skip", START_MS + 1001, "skipped")
+    let _ = process_jobs(db, ctx, [skip], START_MS + 1001)?
+    let old_due = START_MS + 1950
+    let early = due_jobs(db, ctx, old_due)?
+    assert early.is_empty()
+    let assert [scheduled] = due_jobs(db, ctx, START_MS + 2001)?
+    assert scheduled == id
+    let _ = process_jobs(db, ctx, [job], old_due)?
+    let state = read_job_state(db, ctx, id, job.source)?
+    assert state.latest == skip.results.get(0)
+    assert state.overdue.stale && !state.overdue.missing
+    let incident = read_check_incident_state(db, ctx, id)?
+    let assert IncidentPhase.Firing { .. } = incident.phase
+    assert incident.last_reason == Some("stale_success")
+    assert incident.consecutive_failures == 2
+  }
+  Ok(())
+}
