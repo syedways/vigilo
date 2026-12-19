@@ -344,10 +344,10 @@ fn apply_observation(
 fn clear_pending_failures(
   tx: mut Ref<sql.Tx>,
   ctx: context.Context,
-  job: Job,
+  job: JobEvaluation,
   observed: int64,
-  now: int64,
 ) -> Result<CheckIncidentState, error> {
+  let now = job.now
   let evaluation = Evaluation {
     phase: NextPhase.Known(IncidentPhase.Unknown),
     transition_from: Some(IncidentPhase.Pending),
@@ -373,10 +373,10 @@ fn clear_pending_failures(
 fn refresh_reminder(
   tx: mut Ref<sql.Tx>,
   ctx: context.Context,
-  job: Job,
-  now: int64,
+  job: JobEvaluation,
   current: CheckIncidentState,
 ) -> Result<(Option<int64>, bool), error> {
+  let now = job.now
   let IncidentPhase.Firing { incident_id, next_reminder_at_ms } = current.phase else {
     return Ok((None, false))
   }

@@ -77,17 +77,14 @@ fn checks_by_source(
 }
 
 impl Reports {
-  fn job(
-    self,
-    id: string,
-    owner: Option<string>,
-    now: int64,
-  ) -> Option<storage.Job> {
+  fn job(self, id: string, owner: Option<string>) -> Option<storage.Job> {
     let check = self.sources.checks.get(id)?
     let Probe.Reported { source, deadlines } = check.probe else {
       return None
     }
     if owner.is_some() && owner != Some(source) { return None }
+    let silence = self.runner.silence
+    let group = check.group
     Some(
       storage.Job {
         id,
@@ -95,7 +92,7 @@ impl Reports {
         deadlines,
         policy: check.policy(),
         dispatch: (self.runner.dispatch)(id, check),
-        silenced_by: (self.runner.silence)(id, check.group, now),
+        silence: |at| silence(id, group, at),
         results: [],
       },
     )
@@ -117,7 +114,7 @@ impl Reports {
   fn evaluate(self, ids: Slice<string>, now: int64) -> Result<(), error> {
     let mut jobs = Slice.new<storage.Job>()
     for id in ids {
-      if let Some(job) = self.job(id, None, now) { jobs = jobs.append(job) }
+      if let Some(job) = self.job(id, None) { jobs = jobs.append(job) }
     }
     (self.save)(self.runner.ctx, jobs, now)
   }
@@ -248,7 +245,7 @@ fn serve_results(
     let index = match positions.get(id) {
       Some(index) => index,
       None => {
-        let Some(job) = configured.job(id, Some(source), now) else {
+        let Some(job) = configured.job(id, Some(source)) else {
           http.Error(response, "forbidden", http.StatusForbidden)
           return
         }

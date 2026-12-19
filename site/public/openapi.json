@@ -652,7 +652,7 @@
                 "type": "null"
               }
             ],
-            "description": "The most recent result still available for this check. If the check is pending, this value is `null`.",
+            "description": "The newest retained probe sample or the current reported check state, including any applicable deadline failure. Pending checks return `null`.",
             "examples": [
               null
             ]
@@ -1013,7 +1013,7 @@
                 "type": "null"
               }
             ],
-            "description": "The most recent result still available for this check. If the check is pending, this value is `null`."
+            "description": "The newest retained probe sample or the current reported check state, including any applicable deadline failure. Pending checks return `null`."
           },
           "link": {
             "anyOf": [
@@ -3002,7 +3002,7 @@
     },
     "/api/v1/checks": {
       "get": {
-        "description": "See the latest result for each check. Vigilo lists checks by ID in ascending ASCII order. If no checks are configured, the list is empty.\n\nA check is pending when Vigilo has no results on file for it. In that case, `latest` is `null`.",
+        "description": "See the latest result for each check. Vigilo lists checks by ID in ascending ASCII order. If no checks are configured, the list is empty.\n\nA pending check has no current observation and returns `null` for `latest`. Reported checks keep their current state independently of sample history.",
         "operationId": "listChecks",
         "parameters": [],
         "responses": {
@@ -3053,7 +3053,7 @@
     },
     "/api/v1/checks/{id}": {
       "get": {
-        "description": "See how Vigilo probes a check and how it turned out last time. Vigilo keeps the target URL or address private.\n\nIf no results remain for this check, `latest` is `null`. If the ID doesn’t match a configured check, Vigilo returns `404`.",
+        "description": "See the check settings and current observation. Vigilo keeps the target URL or address private.\n\nFor probes, `latest` is the newest retained sample. For reported checks, it can remain available after history expires or show a missed deadline despite newer deliveries. If the ID doesn’t match a configured check, Vigilo returns `404`.",
         "operationId": "getCheck",
         "parameters": [
           {

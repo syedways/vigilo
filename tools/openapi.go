@@ -118,10 +118,10 @@ func document() object {
 			"Get server uptime, all configured checks, and all registered agents evaluated against a single timestamp for comparing monitors.",
 			"Timestamped snapshot of server, check, and agent status.", server.StatusSnapshot{}, object{"captured_at_ms": 1700000090123, "server": serverInfo, "checks": []object{check}, "agents": []object{agent}}},
 		server.ReadChecks: {"listChecks", "Checks", "List checks",
-			"See the latest result for each check. Vigilo lists checks by ID in ascending ASCII order. If no checks are configured, the list is empty.\n\nA check is pending when Vigilo has no results on file for it. In that case, `latest` is `null`.",
+			"See the latest result for each check. Vigilo lists checks by ID in ascending ASCII order. If no checks are configured, the list is empty.\n\nA pending check has no current observation and returns `null` for `latest`. Reported checks keep their current state independently of sample history.",
 			"Configured checks and their latest results.", server.CheckList{}, object{"checks": []object{check}}},
 		server.ReadCheck: {"getCheck", "Checks", "Get a check",
-			"See how Vigilo probes a check and how it turned out last time. Vigilo keeps the target URL or address private.\n\nIf no results remain for this check, `latest` is `null`. If the ID doesn’t match a configured check, Vigilo returns `404`.",
+			"See the check settings and current observation. Vigilo keeps the target URL or address private.\n\nFor probes, `latest` is the newest retained sample. For reported checks, it can remain available after history expires or show a missed deadline despite newer deliveries. If the ID doesn’t match a configured check, Vigilo returns `404`.",
 			"Check settings and latest result.", server.CheckDetail{}, object{"id": "api", "name": "api", "kind": "http", "group": nil, "link": nil, "interval_ms": 30000, "timeout_ms": 5000, "expected_status": nil, "follow_redirects": false, "failure_threshold": 3, "recovery_threshold": 2, "reminder_interval_ms": nil, "depends_on": []string{}, "stale": false, "latest": nil}},
 		server.ReadHistory: {"getCheckHistory", "Checks", "Get check history",
 			fmt.Sprintf("Browse up to %d results per page. Vigilo shows the results it saved most recently first, even when two checks started at the same time.\n\nTo load older results, copy `next_cursor` into the `cursor` parameter for the same check. Stop when `next_cursor` is `null`. Refresh the first page to see new results. Older results may expire between requests.\n\nIf no results remain, `samples` is empty and `next_cursor` is `null`. An unknown check ID returns `404`.", storage.HistoryLimit),
@@ -317,7 +317,7 @@ func document() object {
 		constrain(name, "link", object{"description": "Optional HTTP or HTTPS reference link for the target, or `null` when unset."})
 		constrainValue(name, "link", object{"minLength": 1, "maxLength": server.MaxLinkBytes})
 		constrain(name, "stale", object{"description": "Whether a scheduled probe is overdue or a reporting deadline has expired."})
-		constrain(name, "latest", object{"description": "The most recent result still available for this check. If the check is pending, this value is `null`."})
+		constrain(name, "latest", object{"description": "The newest retained probe sample or the current reported check state, including any applicable deadline failure. Pending checks return `null`."})
 	}
 	constrain("CheckDetail", "failure_threshold", object{"description": "Consecutive failed observations required before firing an incident.", "minimum": 1, "maximum": server.MaxThreshold})
 	constrain("CheckDetail", "recovery_threshold", object{"description": "Consecutive successful observations required before recovering a firing incident.", "minimum": 1, "maximum": server.MaxThreshold})

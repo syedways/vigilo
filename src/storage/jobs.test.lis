@@ -14,6 +14,7 @@ fn expected_job(
   Job {
     id,
     source: "storage",
+    silence: |_| None,
     deadlines: Deadlines { report_ms: report, success_ms: success },
     policy: IncidentPolicy { failure_threshold: 2, recovery_threshold: 1, .. },
     ..,
@@ -298,6 +299,40 @@ fn queued_request_cannot_rewind_a_committed_scan() -> Result<(), error> {
   let _ = process_jobs(db, ctx, [job], START_MS + 1001)?
   let current = read_check_incident_state(db, ctx, job.id)?
   assert current == opened
+  Ok(())
+}
+
+#[test]
+fn queued_failure_uses_the_silence_at_the_effective_transition_time() -> Result<(), error> {
+  let (connection, cleanup) = action_database()?
+  let mut db = connection
+  defer cleanup()
+  let ctx = context.Background()
+  let base = expected_job("backup", Some(60000), None)
+  let rule = cooldown_observation(base.id)
+  let start = START_MS + 1000
+  let job = Job {
+    policy: rule.policy,
+    dispatch: rule.dispatch,
+    silence: |at| if at >= start { Some("maintenance") } else { None },
+    ..base,
+  }
+  register_checks(db, ctx, owners_for([job]), START_MS)?
+  let skip = completed_job(job, "skip", START_MS, "skipped")
+  let _ = process_jobs(db, ctx, [skip], start)?
+  let queued = completed_job(job, "bad", start - 1, "failure")
+  let wake = process_jobs(db, ctx, [queued], start - 1)?
+  assert !wake
+  let current = read_check_incident_state(db, ctx, job.id)?
+  let assert IncidentPhase.Firing { .. } = current.phase
+  assert current.last_transition_at_ms == Some(start)
+  assert current.silenced_by == Some("maintenance")
+  let page = read_notification_page(
+    db,
+    ctx,
+    NotificationQuery { limit: 10, .. },
+  )?
+  let assert [NotificationRecord { suppression_reason: Some("silence"), .. }] = page.notifications
   Ok(())
 }
 
