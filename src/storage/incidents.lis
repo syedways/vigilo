@@ -307,7 +307,8 @@ pub fn record_observation(
   defer tx.Rollback()
   insert_sample(tx, ctx, obs.check_name, obs.sample)?
   let current = load_incident_state(tx, ctx, obs.check_name)?
-  let outcome = apply_observation(tx, ctx, obs, current)?
+  let suppressed = active_dependency_failure(tx, ctx, obs.policy.depends_on)?
+  let outcome = apply_observation(tx, ctx, obs, current, suppressed)?
   commit_history(tx, ctx)?
   Ok(outcome)
 }
@@ -326,9 +327,9 @@ fn apply_observation(
   ctx: context.Context,
   obs: Observation,
   current: CheckIncidentState,
+  suppressed_by: Option<string>,
 ) -> Result<EvaluationOutcome, error> {
   let Observation { sample, policy, silenced_by, .. } = obs
-  let suppressed_by = active_dependency_failure(tx, ctx, policy.depends_on)?
   let input = EvaluationInput { sample, policy, suppressed_by, silenced_by }
   persist_evaluation(
     tx,

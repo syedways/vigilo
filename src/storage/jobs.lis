@@ -502,6 +502,12 @@ fn evaluate_deadlines(
   } else {
     expired.reason()
   }
+  // dependencies have settled before this check and cannot change between its observations.
+  let suppressed = if reason.is_some() || !evidence.is_empty() {
+    active_dependency_failure(tx, ctx, job.policy.depends_on)?
+  } else {
+    None
+  }
   if let Some(failure) = reason {
     let sample = deadline_sample(job.source, failure, now)
     insert_sample(tx, ctx, job.id, sample)?
@@ -514,7 +520,7 @@ fn evaluate_deadlines(
       dispatch: job.dispatch,
       silenced_by: job.silenced_by,
     }
-    let outcome = apply_observation(tx, ctx, observation, current)?
+    let outcome = apply_observation(tx, ctx, observation, current, suppressed)?
     let (_, _, reminder) = outcome.next_state.phase.columns()
     return Ok((state, freshness.next(now, reminder), outcome.enqueued_work))
   }
@@ -527,7 +533,7 @@ fn evaluate_deadlines(
       dispatch: job.dispatch,
       silenced_by: job.silenced_by,
     }
-    let outcome = apply_observation(tx, ctx, observation, current)?
+    let outcome = apply_observation(tx, ctx, observation, current, suppressed)?
     current = outcome.next_state
     wake = wake || outcome.enqueued_work
   }

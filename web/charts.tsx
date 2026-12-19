@@ -333,8 +333,7 @@ function buildDiagnostics(source: CheckInfo, latest: Sample | null, tls: ReturnT
 }
 
 export function CheckDetailPanel({
-  detail,
-  fallback,
+  source,
   inStartupGrace,
   samples,
   historyFilter,
@@ -344,8 +343,7 @@ export function CheckDetailPanel({
   onHistoryFilter,
   onLoadMore,
 }: {
-  detail?: CheckDetail;
-  fallback?: CheckInfo;
+  source?: CheckDetail | CheckInfo;
   inStartupGrace: boolean;
   samples: readonly Sample[];
   historyFilter: HistoryFilter;
@@ -355,7 +353,6 @@ export function CheckDetailPanel({
   onHistoryFilter: (next: HistoryFilter) => void;
   onLoadMore: () => void;
 }) {
-  const source: CheckDetail | CheckInfo | undefined = detail ?? fallback;
   if (!source) {
     return (
       <section class="check-detail" aria-label="Check details">
@@ -366,10 +363,10 @@ export function CheckDetailPanel({
 
   const displayName = checkDisplayName(source);
   const extUrl = safeHttpUrl(source.link);
-  const latest = source.latest ?? samples[0] ?? null;
-  const mergedForOutcome = { ...source, latest };
-  const outcomeText = checkOutcomeLabel(mergedForOutcome, inStartupGrace);
-  const outcomeTone = checkOutcomeTone(mergedForOutcome);
+  const detail = "interval_ms" in source ? source : undefined;
+  const latest = source.latest ?? null;
+  const outcomeText = checkOutcomeLabel(source, inStartupGrace);
+  const outcomeTone = checkOutcomeTone(source);
   const tls = latest?.tls_expires_at_ms != null ? formatTlsExpiry(latest.tls_expires_at_ms, nowMs) : null;
 
   const { messages, tone } = buildDiagnostics(source, latest, tls);
