@@ -73,7 +73,9 @@ outcome that takes precedence is independent of delivery order. All runs
 enter history, but at most one success counts toward recovery for that
 timestamp.
 Across separate requests, a failure at the latest observation time wins
-and counts toward the failure threshold. A tied success cannot extend
+and counts toward the failure threshold. If a success at that time
+cleared pending failures, the server restores them before counting the
+failure. A tied success cannot extend
 the success deadline, even if it arrived first. The server uses the most
 recent eligible success without a tied failure, or registration time if
 there is none. A tied failure also breaks an unfinished recovery streak
