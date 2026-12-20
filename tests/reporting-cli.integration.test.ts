@@ -18,6 +18,12 @@ it("preserves local observations through offline delivery, rotation and replay",
   const results = [JSON.parse(first.stdout), JSON.parse(second.stdout)];
   const input = JSON.stringify(results);
   expect(results[0]).toMatchObject({ run_id: "run-1", observed_at_ms: observed, exit_status: 23 });
+  const emptyReport = runVigilo(["report", ...common, "--check", "backup", "--outcome", "success", "--queue", ""], 1);
+  const emptyCollect = runVigilo(["collect", "--source", source, "--queue="], 1, input);
+  for (const rejected of [emptyReport, emptyCollect]) {
+    expect(rejected.stderr).toContain("queue");
+    expect(rejected.stdout).toBe("");
+  }
   const local = ["collect", "--source", source, "--queue", queue];
   const remote = [...local, "--token-file", tokenFile, "--server-url"];
   await Bun.write(tokenFile, token);

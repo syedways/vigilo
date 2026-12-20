@@ -48,7 +48,7 @@ Use --flush to deliver queued results without reading stdin.
 
 struct Options {
   source: string,
-  queue: string,
+  queue: Option<string>,
   server: string,
   token: Option<secret.Source>,
 }
@@ -59,7 +59,12 @@ fn options(
 ) -> Result<Options, error> {
   flags.SetOutput(io.Discard)
   let source = flags.String("source", "", "source ID")
-  let queue = flags.String("queue", "", "path to local queue")
+  let mut queue: Option<string> = None
+  flags.Func("queue", "path to local queue", |path| {
+    if path == "" { return Err(errors.New("queue path must not be empty")) }
+    queue = Some(path)
+    Ok(())
+  })
   let server = flags.String("server-url", "", "reporting origin")
   let file = flags.String("token-file", "", "token path")
   let credential = flags.String(
@@ -82,10 +87,10 @@ fn options(
     ("", name, _) => Some(secret.Source.Credential(name)),
     _ => return Err(errors.New("choose one reporting credential")),
   }
-  if token.is_some() && queue.* == "" {
+  if token.is_some() && queue.is_none() {
     return Err(errors.New("delivery requires --queue"))
   }
-  Ok(Options { source: source.*, queue: queue.*, server: server.*, token })
+  Ok(Options { source: source.*, queue, server: server.*, token })
 }
 
 fn report(args: Slice<string>) -> Result<(), error> {
@@ -184,11 +189,11 @@ fn deliver(
   payload: Option<string>,
   retry: bool,
 ) -> Result<(), error> {
-  if opts.queue == "" {
+  let Some(path) = opts.queue else {
     if let Some(body) = payload { let _ = fmt.Fprintln(os.Stdout, body)? }
     return Ok(())
   }
-  let mut db = storage.open_queue(opts.queue, opts.source)?
+  let mut db = storage.open_queue(path, opts.source)?
   defer db.Close()
   if let Some(body) = payload {
     // finish saving before a broken stdout pipe can terminate the process.

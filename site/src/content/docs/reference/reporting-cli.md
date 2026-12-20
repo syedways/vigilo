@@ -74,6 +74,7 @@ vigilo report --source nas --check backup --outcome success \
   --queue /var/lib/vigilo-nas/results.db
 ```
 
+Omit `--queue` to print without storing a result. An empty path is an error.
 With only `--queue`, the command stores the result locally without contacting
 the server. Run the following command from a timer to retry pending deliveries
 without reading standard input.
@@ -104,7 +105,9 @@ the job's original exit status and check the reporter's errors separately.
 - A failed request leaves the batch queued and stops that flush. A crash
   during delivery can leave a claim active for 15 seconds. Retry the same
   queue after the claim expires. The original run IDs and timestamps let the
-  server recognize a replay even if the acknowledgement was lost.
+  server recognize a replay even if the acknowledgement was lost. A
+  superseded claim means another worker took over the batch. Check Sources
+  for the outcome before retrying.
 - After 32 failed requests for a batch, automatic retries skip it. The queue
   retains it and reports an error until resolved. Correct the destination,
   source grants or credentials, then add `--retry-exhausted` to `collect

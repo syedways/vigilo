@@ -133,12 +133,16 @@ pub fn flush_queue(
       return Err(err)
     }
     if let Err(err) = send(item.payload) {
-      let _ = db.Exec(
+      let updated = db.Exec(
         "UPDATE batches SET lease_until = 0, failures = failures + 1
         WHERE id = ? AND lease_until = ?",
         item.id,
         item.lease,
       )?
+      let rows = updated.RowsAffected()?
+      if rows == 0 {
+        return Err(err).wrap_err(f"batch {item.id} claim superseded")
+      }
       if item.failures + 1 >= MAX_ATTEMPTS {
         return Err(err).wrap_err(f"batch {item.id} exhausted retries")
       }

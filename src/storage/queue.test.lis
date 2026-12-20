@@ -97,3 +97,27 @@ fn canceled_flush_preserves_the_next_batch_final_attempt() -> Result<(), error> 
   assert next.failures == MAX_ATTEMPTS - 1
   Ok(())
 }
+
+#[test]
+fn stale_sender_cannot_report_a_delivered_batch_as_retained() -> Result<(), error> {
+  let dir = os.MkdirTemp("", "vigilo-reclaimed-")?
+  defer {
+    let _ = os.RemoveAll(dir)
+  }
+  let ctx = context.Background()
+  let path = filepath.Join(dir, "queue.db")
+  let mut db = open_queue(path, "nas")?
+  defer db.Close()
+  enqueue(db, "batch")?
+  let paused: fn(string) -> Result<(), error> = |_| {
+    let mut other = open_queue(path, "nas")?
+    defer other.Close()
+    let _ = other.Exec("UPDATE batches SET lease_until = 0")?
+    flush_queue(other, ctx, false, |_| Ok(()))?
+    Err(errors.New("late failure"))
+  }
+  let assert Err(err) = flush_queue(db, ctx, false, paused)
+  assert err.Error().contains("superseded")
+  let assert None = claim(db, 1000)?
+  Ok(())
+}
