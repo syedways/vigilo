@@ -66,7 +66,9 @@ again with defaults would create a new observation.
 
 [Register a source](/reference/configuration/#register-a-reporting-source)
 and assign the expected checks to it. Choose an absolute path in an existing
-private directory writable by the reporter. Each queue belongs to one source,
+private directory writable by the reporter. Use separate files for the server
+database and each source’s queue. Vigilo rejects a queue as server storage
+and rejects a server database as a queue. Each queue belongs to one source,
 including when empty. The SQLite file starts with mode `0600`.
 
 ```sh

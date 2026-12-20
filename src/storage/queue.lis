@@ -3,6 +3,9 @@ import "go:database/sql"
 import "go:errors"
 import "go:time"
 
+// sqlite application id for a vigilo queue (vigq).
+const QUEUE_APPLICATION_ID = 0x56494751
+
 const MAX_BATCHES = 256
 
 const MAX_ATTEMPTS = 32
@@ -23,9 +26,15 @@ pub fn open_queue(
 fn bind_queue(db: mut Ref<sql.DB>, source: string) -> Result<(), error> {
   let mut tx = db.Begin()?
   defer tx.Rollback()
+  let mut marker = 0
   let mut empty = false
-  tx.QueryRow("SELECT NOT EXISTS(SELECT 1 FROM sqlite_schema)").Scan(&empty)?
-  if empty {
+  tx
+    .QueryRow(
+      "SELECT application_id, NOT EXISTS(SELECT 1 FROM sqlite_schema) FROM pragma_application_id",
+    )
+    .Scan(&marker, &empty)?
+  if marker == 0 && empty {
+    let _ = tx.Exec(f"PRAGMA application_id = {QUEUE_APPLICATION_ID}")?
     let _ = tx.Exec("CREATE TABLE reporter (source TEXT PRIMARY KEY)")?
     let _ = tx.Exec("INSERT INTO reporter VALUES (?)", source)?
     let _ = tx.Exec(
@@ -33,10 +42,14 @@ fn bind_queue(db: mut Ref<sql.DB>, source: string) -> Result<(), error> {
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       payload TEXT NOT NULL CHECK (length(payload) BETWEEN 1 AND 65536),
       failures INTEGER NOT NULL DEFAULT 0,
+      generation INTEGER NOT NULL DEFAULT 0,
       lease_until INTEGER NOT NULL DEFAULT 0
     )",
     )?
   } else {
+    if marker != QUEUE_APPLICATION_ID {
+      return Err(errors.New("expected a reporting queue database"))
+    }
     let mut owner = ""
     tx.QueryRow("SELECT source FROM reporter").Scan(&owner)?
     if owner != source {
@@ -65,7 +78,13 @@ pub fn enqueue(db: mut Ref<sql.DB>, payload: string) -> Result<(), error> {
   Ok(())
 }
 
-struct Delivery { id: int64, payload: string, failures: int, lease: int64 }
+struct Delivery {
+  id: int64,
+  payload: string,
+  failures: int,
+  generation: int64,
+  lease: int64,
+}
 
 // only the head can be claimed. a crash before acknowledgement allows replay
 // once the lease expires, with the original run ID and timestamp.
@@ -96,13 +115,61 @@ fn claim(db: mut Ref<sql.DB>, now: int64) -> Result<Option<Delivery>, error> {
     return Err(errors.New("queued delivery already in progress"))
   }
   item.lease = now + 15000
-  let _ = tx.Exec(
-    "UPDATE batches SET lease_until = ? WHERE id = ?",
-    item.lease,
-    item.id,
-  )?
+  // a clock correction can repeat a lease expiry. identify each claim independently.
+  tx
+    .QueryRow(
+      "UPDATE batches SET lease_until = ?, generation = generation + 1
+       WHERE id = ? RETURNING generation",
+      item.lease,
+      item.id,
+    )
+    .Scan(&item.generation)?
   tx.Commit()?
   Ok(Some(item))
+}
+
+enum QueueCompletion {
+  Sent,
+  Failed(error),
+  Canceled(error),
+}
+
+impl Delivery {
+  fn finish(
+    self,
+    db: mut Ref<sql.DB>,
+    completion: QueueCompletion,
+  ) -> Result<(), error> {
+    let statement = match completion {
+      QueueCompletion.Sent => "DELETE FROM batches WHERE id = ? AND generation = ?",
+      QueueCompletion.Failed(_) => "UPDATE batches SET lease_until = 0, failures = failures + 1
+        WHERE id = ? AND generation = ?",
+      QueueCompletion.Canceled(_) => "UPDATE batches SET lease_until = 0 WHERE id = ? AND generation = ?",
+    }
+    let changed = db.Exec(statement, self.id, self.generation)?
+    let rows = changed.RowsAffected()?
+    if rows == 0 {
+      let message = f"batch {self.id} claim superseded"
+      return match completion {
+        QueueCompletion.Sent => Err(errors.New(message)),
+        QueueCompletion.Failed(err) | QueueCompletion.Canceled(err) => {
+          Err(err).wrap_err(message)
+        },
+      }
+    }
+    match completion {
+      QueueCompletion.Sent => Ok(()),
+      QueueCompletion.Canceled(err) => Err(err),
+      QueueCompletion.Failed(err) => {
+        let status = if self.failures + 1 >= MAX_ATTEMPTS {
+          "exhausted retries"
+        } else {
+          "retained for retry"
+        }
+        Err(err).wrap_err(f"batch {self.id} {status}")
+      },
+    }
+  }
 }
 
 pub enum FlushMode {
@@ -131,36 +198,13 @@ pub fn flush_queue(
     }
     // waiting for the writer can consume the rest of the flush deadline.
     if let Some(err) = ctx.Err() {
-      let _ = db.Exec(
-        "UPDATE batches SET lease_until = 0 WHERE id = ? AND lease_until = ?",
-        item.id,
-        item.lease,
-      )?
-      return Err(err)
+      return item.finish(db, QueueCompletion.Canceled(err))
     }
-    if let Err(err) = send(item.payload) {
-      let updated = db.Exec(
-        "UPDATE batches SET lease_until = 0, failures = failures + 1
-        WHERE id = ? AND lease_until = ?",
-        item.id,
-        item.lease,
-      )?
-      let rows = updated.RowsAffected()?
-      if rows == 0 {
-        return Err(err).wrap_err(f"batch {item.id} claim superseded")
-      }
-      if item.failures + 1 >= MAX_ATTEMPTS {
-        return Err(err).wrap_err(f"batch {item.id} exhausted retries")
-      }
-      return Err(err).wrap_err(f"batch {item.id} retained for retry")
+    let completion = match send(item.payload) {
+      Ok(()) => QueueCompletion.Sent,
+      Err(err) => QueueCompletion.Failed(err),
     }
-    let deleted = db.Exec(
-      "DELETE FROM batches WHERE id = ? AND lease_until = ?",
-      item.id,
-      item.lease,
-    )?
-    let rows = deleted.RowsAffected()?
-    if rows == 0 { return Err(errors.New(f"batch {item.id} claim superseded")) }
+    item.finish(db, completion)?
     if mode == FlushMode.One { return Ok(()) }
   }
 }
