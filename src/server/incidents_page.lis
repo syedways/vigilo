@@ -61,10 +61,10 @@ const INCIDENTS_CONTENT = "{{define \"content\"}}
     {{if .NextHref}}<p><a href='{{.NextHref}}'>{{.NextLabel}}</a></p>{{end}}
   {{end}}
 {{else}}
-  <p>No {{if .LatestHref}}older {{end}}incidents recorded.</p>
+  <p>{{if .SelectedLabel}}No incidents on this page.{{else}}No {{if .LatestHref}}older {{end}}incidents recorded.{{end}}</p>
 {{end}}
 {{if .Selected}}
-  <h2>Transitions for #{{.Selected}}</h2>
+  <h2>Transitions for #{{.Selected}}{{if .SelectedLabel}} · {{.SelectedLabel}}{{end}}</h2>
   {{if .TransitionResetHref}}<p><a href='{{.TransitionResetHref}}'>Latest transitions</a></p>{{end}}
   {{if .Transitions}}
     <div class='table-scroll'>
@@ -236,6 +236,7 @@ pub struct IncidentsPage {
   pub state: string,
   pub dry_run: bool,
   pub selected: int64,
+  pub selected_label: string,
   pub latest_href: string,
   pub sections: Slice<IncidentSection>,
   pub transition_reset_href: string,
@@ -321,6 +322,7 @@ struct IncidentSnapshot {
   state: string,
   dry_run: bool,
   selected: int64,
+  off_list: Option<IncidentInfo>,
   latest_href: string,
   sections: Slice<IncidentSection>,
   transition_reset_href: string,
@@ -582,12 +584,12 @@ fn incident_snapshot(
   } else {
     parse_positive_id(selected_param).map_err(|_| ApiError.Missing)?
   }
-  let mut selected_state: Option<string> = None
+  let mut listed_state: Option<string> = None
   let mut incident_ids: Slice<int64> = []
   for (_, list) in lists {
     for item in list.incidents {
       if selected == 0 { selected = item.id }
-      if selected == item.id { selected_state = Some(item.state) }
+      if selected == item.id { listed_state = Some(item.state) }
       incident_ids = incident_ids.append(item.id)
     }
   }
@@ -611,11 +613,14 @@ fn incident_snapshot(
     notif_cursor,
     automation_cursor,
   }
+  let mut off_list = None
   let transition_list = if selected > 0 {
     let query = build_page_query(
       PageQueryState { cursor: transition_cursor, .. },
     )
-    list_incident_transitions(incidents_opt, ctx, selected, query)?
+    let (item, page) = incident_history(incidents_opt, ctx, selected, query)?
+    if listed_state.is_none() { off_list = Some(item) }
+    page
   } else if transition_cursor != "" {
     return Err(ApiError.Invalid)
   } else {
@@ -664,7 +669,7 @@ fn incident_snapshot(
     let a_query = action_subquery(selected, automation_cursor)
     let a_list = list_automations(actions_opt, ctx, a_query)?
     automations = a_list.automations
-    if selected_state.is_some() {
+    if listed_state.is_some() {
       let counts = summaries
         .get(selected)
         .unwrap_or(storage.IncidentActionSummary { .. })
@@ -694,6 +699,7 @@ fn incident_snapshot(
   }
   // recovery or action completion can commit between the list and history reads
   let transitions = transition_list.transitions
+  let selected_state = listed_state.or_else(|| off_list.map(|item| item.state))
   let mut changed = !actions_match
   if !changed && selected_state == Some("firing") {
     changed = transitions.any(|step| step.to_state == "recovered") ||
@@ -717,6 +723,7 @@ fn incident_snapshot(
       state,
       dry_run: handler.dry_run,
       selected,
+      off_list,
       latest_href,
       sections,
       transition_reset_href,
@@ -828,6 +835,10 @@ fn incidents_page(snapshot: IncidentSnapshot) -> IncidentsPage {
     state: snapshot.state,
     dry_run: snapshot.dry_run,
     selected: snapshot.selected,
+    selected_label: snapshot.off_list.map_or(
+      "",
+      |item| f"{item.check_name} · {state_label(item.state)}",
+    ),
     latest_href: snapshot.latest_href,
     sections: snapshot.sections,
     transition_reset_href: snapshot.transition_reset_href,

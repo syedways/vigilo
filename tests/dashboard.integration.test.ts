@@ -835,6 +835,7 @@ describe("Interactive dashboard", () => {
         await Bun.sleep(0);
         expect(reads).toBe(2);
         expect(ui.main.querySelector("#incident-4")).toBeNull();
+        expect(ui.main.textContent).toContain("No incidents on this page.");
         expect(ui.main.textContent).toContain("Recovered");
         const previous = ui.main.textContent;
         persistent = true;

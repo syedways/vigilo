@@ -425,6 +425,7 @@ fn incidents_page_renders_incidents_transitions_silences_and_404() -> Result<(),
   assert body.contains(
     "1 pending, 1 failed, 1 automation ok, 1 automation dry run",
   )
+  assert body.contains("Transitions for #4</h2>")
   assert body.contains("Notifications for #4")
   assert body.contains("ntfy_alerts")
   assert body.contains("<details>")
@@ -583,7 +584,8 @@ fn incidents_page_retries_a_recovery_after_the_filtered_list_read_once() -> Resu
     } else {
       assert res.Code == http.StatusOK
       let body = res.Body.map_or("", |b| b.String())
-      assert body.contains("No incidents recorded.")
+      assert body.contains("No incidents on this page.")
+      assert body.contains("Transitions for #4 · Public API · Recovered")
       assert body.contains("Firing -&gt; Recovered")
     }
   }

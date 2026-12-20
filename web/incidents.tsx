@@ -421,7 +421,7 @@ export function initIncidents(doc: Document = document, fetchFn: typeof fetch = 
       {summary.dry_run && <p class="diag-callout" data-tone="warn"><strong>Dry-run mode</strong> · Intended notifications and automations are recorded without network sends.</p>}
       <div id="incident-list" tabindex="-1">
         {cursor && link(query({ check, state }), "Latest incidents", "latest")}
-        {!labels.size && <p>No {cursor && "older "}incidents recorded.</p>}
+        {!labels.size && (detail ? <p>No incidents on this page.</p> : <p>No {cursor && "older "}incidents recorded.</p>)}
         {lists.map(({ filter, incidents, next_cursor }) => {
           const title = filter ? filter + " incidents" : "incidents";
           return (incidents.length > 0 || next_cursor) && <section>

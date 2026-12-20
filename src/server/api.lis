@@ -526,7 +526,8 @@ fn monitoring_read(
     },
     Read.IncidentTransitions => {
       let id = parse_positive_id(key)?
-      Ok(list_incident_transitions(handler.incidents, ctx, id, query)?)
+      let (_, page) = incident_history(handler.incidents, ctx, id, query)?
+      Ok(page)
     },
     Read.CheckIncident => {
       let incidents = handler.incidents.ok_or(ApiError.Missing)?
@@ -796,21 +797,22 @@ fn get_incident(
   record.ok_or(ApiError.Missing)
 }
 
-fn list_incident_transitions(
+fn incident_history(
   incidents_opt: Option<Incidents>,
   ctx: context.Context,
   id: int64,
   query: string,
-) -> Result<TransitionPage, ApiError> {
+) -> Result<(IncidentInfo, TransitionPage), ApiError> {
   let key = f"incident:{id}"
   let (limit, before) = parse_page_query(query, key, storage.INCIDENTS_LIMIT)?
   let request = storage.TransitionQuery { incident_id: id, limit, before }
   let incidents = incidents_opt.ok_or(ApiError.Missing)?
-  let _ = get_incident(incidents, ctx, id)?
+  let record = get_incident(incidents, ctx, id)?
   let page = (incidents.transitions)(ctx, request).map_err(storage_unavailable)?
   let transitions = page.transitions.map(transition_info)
   let next_cursor = page.next_before.map(|n| cursor_for(key, n))
-  Ok(TransitionPage { transitions, next_cursor })
+  let history = TransitionPage { transitions, next_cursor }
+  Ok((incident_info(record, incidents.checks), history))
 }
 
 fn notification_info(
