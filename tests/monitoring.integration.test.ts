@@ -206,6 +206,7 @@ it("reads monitoring data through the published contract across inserts and rest
     const monitoringPaths = Object.keys(spec.paths).filter(
       (path) =>
         !path.includes("/incidents") &&
+        !path.includes("/action-summaries") &&
         !path.includes("/silences") &&
         !path.endsWith("/incident") &&
         !path.includes("/notifications") &&

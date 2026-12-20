@@ -247,6 +247,7 @@ pub enum Read {
   IncidentTransitions,
   CheckIncident,
   Silences,
+  ActionSummaries,
   Notifications,
   Notification,
   NotificationAttempts,
@@ -281,6 +282,10 @@ pub fn read_routes() -> Slice<ReadRoute> {
       operation: Read.IncidentTransitions,
     },
     ReadRoute { path: "/api/v1/silences", operation: Read.Silences },
+    ReadRoute {
+      path: "/api/v1/action-summaries",
+      operation: Read.ActionSummaries,
+    },
     ReadRoute { path: "/api/v1/notifications", operation: Read.Notifications },
     ReadRoute {
       path: "/api/v1/notifications/{id}",
@@ -301,6 +306,7 @@ pub fn read_routes() -> Slice<ReadRoute> {
 
 fn required_scope(operation: Read) -> ReadScope {
   match operation {
+    Read.ActionSummaries |
     Read.Notifications |
     Read.Notification |
     Read.NotificationAttempts |
@@ -432,6 +438,7 @@ fn allows_query(operation: Read) -> bool {
     Read.History |
     Read.Incidents |
     Read.IncidentTransitions |
+    Read.ActionSummaries |
     Read.Notifications |
     Read.NotificationAttempts |
     Read.Automations => true,
@@ -519,7 +526,10 @@ fn monitoring_read(
     },
     Read.IncidentTransitions => {
       let id = parse_positive_id(key)?
-      Ok(list_incident_transitions(handler.incidents, ctx, id, query)?)
+      let request = transition_query(id, query)?
+      let incidents = handler.incidents.ok_or(ApiError.Missing)?
+      let _ = get_incident(incidents, ctx, id)?
+      Ok(list_incident_transitions(incidents, ctx, request)?)
     },
     Read.CheckIncident => {
       let incidents = handler.incidents.ok_or(ApiError.Missing)?
@@ -528,6 +538,7 @@ fn monitoring_read(
       Ok(check_incident_info(check, state))
     },
     Read.Silences => Ok(list_silences(access.silences, clock().UnixMilli())),
+    Read.ActionSummaries => Ok(list_action_summaries(handler, ctx, query)?),
     Read.Notifications => Ok(list_notifications(handler, ctx, query)?),
     Read.Notification => {
       let id = parse_positive_id(key)?
@@ -788,20 +799,30 @@ fn get_incident(
   record.ok_or(ApiError.Missing)
 }
 
-fn list_incident_transitions(
-  incidents_opt: Option<Incidents>,
-  ctx: context.Context,
+fn transition_key(id: int64) -> string {
+  f"incident:{id}"
+}
+
+fn transition_query(
   id: int64,
   query: string,
-) -> Result<TransitionPage, ApiError> {
-  let key = f"incident:{id}"
+) -> Result<storage.TransitionQuery, ApiError> {
+  let key = transition_key(id)
   let (limit, before) = parse_page_query(query, key, storage.INCIDENTS_LIMIT)?
-  let request = storage.TransitionQuery { incident_id: id, limit, before }
-  let incidents = incidents_opt.ok_or(ApiError.Missing)?
-  let _ = get_incident(incidents, ctx, id)?
+  Ok(storage.TransitionQuery { incident_id: id, limit, before })
+}
+
+fn list_incident_transitions(
+  incidents: Incidents,
+  ctx: context.Context,
+  request: storage.TransitionQuery,
+) -> Result<TransitionPage, ApiError> {
   let page = (incidents.transitions)(ctx, request).map_err(storage_unavailable)?
   let transitions = page.transitions.map(transition_info)
-  let next_cursor = page.next_before.map(|n| cursor_for(key, n))
+  let next_cursor = page.next_before.map(|n| cursor_for(
+    transition_key(request.incident_id),
+    n,
+  ))
   Ok(TransitionPage { transitions, next_cursor })
 }
 
@@ -913,6 +934,60 @@ fn parse_action_list_params<S>(
     }
   }
   Ok(out)
+}
+
+pub const MAX_SUMMARY_IDS: int = 2 * storage.INCIDENTS_LIMIT
+
+#[json]
+struct ActionSummaryInfo {
+  incident_id: int64,
+  counts: storage.IncidentActionSummary,
+}
+
+#[json]
+struct ActionSummaryList { dry_run: bool, summaries: Slice<ActionSummaryInfo> }
+
+fn action_summaries(
+  actions_opt: Option<Actions>,
+  ctx: context.Context,
+  ids: Slice<int64>,
+) -> Result<Map<int64, storage.IncidentActionSummary>, ApiError> {
+  match actions_opt {
+    Some(actions) if !ids.is_empty() => (actions.summaries)(ctx, ids).map_err(
+      storage_unavailable,
+    ),
+    _ => Ok(Map.new()),
+  }
+}
+
+fn list_action_summaries(
+  handler: Handler,
+  ctx: context.Context,
+  query: string,
+) -> Result<ActionSummaryList, ApiError> {
+  let mut ids: Slice<int64> = []
+  for (key, value) in parse_params(query)? {
+    if key != "incidents" || value.length() > MAX_SUMMARY_IDS * 20 {
+      return Err(ApiError.Invalid)
+    }
+    let mut seen = Map.new<int64, bool>()
+    for raw in strings.SplitSeq(value, ",") {
+      let id = parse_positive_id(raw)?
+      if ids.length() >= MAX_SUMMARY_IDS || seen.get(id).is_some() {
+        return Err(ApiError.Invalid)
+      }
+      seen[id] = true
+      ids = ids.append(id)
+    }
+  }
+  let totals = action_summaries(handler.actions, ctx, ids)?
+  let summaries = ids.map(|incident_id| ActionSummaryInfo {
+    incident_id,
+    counts: totals
+      .get(incident_id)
+      .unwrap_or(storage.IncidentActionSummary { .. }),
+  })
+  Ok(ActionSummaryList { dry_run: handler.dry_run, summaries })
 }
 
 fn list_notifications(

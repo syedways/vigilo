@@ -580,8 +580,20 @@ fn recovery_abandons_only_queued_automations_and_cooldown_preserves_retries() ->
   assert due.id == first.id
   assert due.attempt_count == 1
   assert due.next_attempt_at_ms == Some(4010 as int64)
+  let ids = [started.incident_id]
+  let before = action_summaries_for_incidents(db, ctx, ids)?
+  let assert Some(firing) = before.get(started.incident_id)
+  assert firing.pending == 1
+  assert firing.automation_pending == 2
+  assert firing.automation_abandoned == 0
   let recovered = Observation { sample: test_sample(4100, "up"), ..obs }
   let _ = record_observation(db, ctx, recovered)?
+  let after = action_summaries_for_incidents(db, ctx, ids)?
+  let assert Some(closed) = after.get(started.incident_id)
+  assert closed.pending == 0
+  assert closed.suppressed == firing.suppressed + 1
+  assert closed.automation_pending == 1
+  assert closed.automation_abandoned == 1
   let queued = claim_pending_automation(db, ctx, 4200)?
   assert queued.is_none()
   let page = read_automation_page(db, ctx, AutomationQuery { limit: 2, .. })?

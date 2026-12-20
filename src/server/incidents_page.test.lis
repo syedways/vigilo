@@ -1,3 +1,4 @@
+import "go:context"
 import "go:errors"
 import "go:html"
 import "go:net/http"
@@ -24,16 +25,20 @@ fn incident_link(body: string, label: string) -> Result<url.Values, error> {
 fn page_queries_round_trip_reserved_characters_and_omit_unset_fields() -> Result<(), error> {
   let cursor = "a+b &/%="
   let query = PageQueryState {
+    check: "api",
     state: "recovered",
     cursor,
     incident: 42,
+    transition_cursor: "t/1",
     notif_cursor: "n+1",
     automation_cursor: "a&2",
   }
   let params = url.ParseQuery(build_page_query(query))?
+  assert params.Get("check") == "api"
   assert params.Get("state") == "recovered"
   assert params.Get("cursor") == cursor
   assert params.Get("incident") == "42"
+  assert params.Get("transition_cursor") == "t/1"
   assert params.Get("notif_cursor") == "n+1"
   assert params.Get("automation_cursor") == "a&2"
   assert build_page_href(PageQueryState { incident: -1, .. }) == "/incidents"
@@ -208,12 +213,14 @@ fn incidents_page_renders_incidents_transitions_silences_and_404() -> Result<(),
     suppressed_by: Some("gw"),
     ..,
   }
+  let mut lookups = 0
   let incidents = Incidents {
     page: |_, query| {
       let items = if query.state == Some("recovered") { [] } else { [record] }
       Ok(storage.IncidentPage { incidents: items, next_before: None })
     },
     by_id: |_, id| {
+      lookups += 1
       let item = if id == record.id { Some(record) } else { None }
       Ok(item)
     },
@@ -245,14 +252,22 @@ fn incidents_page_renders_incidents_transitions_silences_and_404() -> Result<(),
   handler.incidents = Some(incidents)
   handler.dry_run = true
   let mut summaries = Map.new<int64, storage.IncidentActionSummary>()
+  let mut summary_reads = 0
   summaries[4] = storage.IncidentActionSummary {
-    dry_run: 1,
+    pending: 1,
+    failed: 1,
+    automation_succeeded: 1,
     automation_dry_run: 1,
     ..,
   }
   handler.actions = Some(
     Actions {
       notifications: |_, q| {
+        if let Some(1) = q.before {
+          return Ok(
+            storage.NotificationPage { notifications: [], next_before: None },
+          )
+        }
         if q.before.is_some() {
           return Ok(
             storage.NotificationPage {
@@ -290,8 +305,8 @@ fn incidents_page_renders_incidents_transitions_silences_and_404() -> Result<(),
                 destination: "ntfy_alerts",
                 destination_kind: "ntfy",
                 event_kind: storage.EventKind.Open,
-                status: storage.NotificationStatus.DryRun,
-                attempt_count: 1,
+                status: storage.NotificationStatus.Pending,
+                attempt_count: 2,
                 max_attempts: 5,
                 created_at_ms: 1700000060000,
                 source: "server",
@@ -310,18 +325,35 @@ fn incidents_page_renders_incidents_transitions_silences_and_404() -> Result<(),
       ),
       attempts_for_notifications: |_, _| {
         let mut out = Map.new<int64, Slice<storage.NotificationAttemptRecord>>()
+        let first = storage.NotificationAttemptRecord {
+          id: 11,
+          notification_id: 2,
+          attempt_number: 1,
+          attempted_at_ms: 1700000061000,
+          duration_ms: 25,
+          outcome: storage.AttemptResultKind.RetryableError,
+          status_code: Some(503),
+          error_code: Some("http_status"),
+          detail: Some("HTTP 503"),
+        }
+        // the third attempt completed after the notification was read
         out[2] = [
           storage.NotificationAttemptRecord {
-            id: 11,
+            id: 13,
             notification_id: 2,
-            attempt_number: 1,
-            attempted_at_ms: 1700000061000,
-            duration_ms: 25,
-            outcome: storage.AttemptResultKind.RetryableError,
-            status_code: Some(503),
-            error_code: Some("http_status"),
-            detail: Some("HTTP 503"),
+            attempt_number: 3,
+            attempted_at_ms: 1700000063000,
+            outcome: storage.AttemptResultKind.Sent,
+            status_code: Some(200),
+            ..,
           },
+          storage.NotificationAttemptRecord {
+            id: 12,
+            attempt_number: 2,
+            attempted_at_ms: 1700000062000,
+            ..first,
+          },
+          first,
         ]
         Ok(out)
       },
@@ -366,7 +398,20 @@ fn incidents_page_renders_incidents_transitions_silences_and_404() -> Result<(),
         )
       },
       automation_by_id: |_, _| Ok(None),
-      summaries: |_, _| Ok(summaries),
+      summaries: |_, _| {
+        summary_reads += 1
+        if summary_reads == 1 {
+          let mut earlier = Map.new<int64, storage.IncidentActionSummary>()
+          earlier[4] = storage.IncidentActionSummary {
+            pending: 1,
+            automation_succeeded: 1,
+            automation_dry_run: 1,
+            ..,
+          }
+          return Ok(earlier)
+        }
+        Ok(summaries)
+      },
       checks: incidents.checks,
     },
   )
@@ -379,11 +424,20 @@ fn incidents_page_renders_incidents_transitions_silences_and_404() -> Result<(),
   let body = res.Body.map_or("", |b| b.String())
   assert body.contains("Public API")
   assert body.contains("Dry-run mode:")
-  assert body.contains("1 dry run, 1 automation dry run")
+  assert lookups == 0
+  assert summary_reads == 2
+  assert body.contains(
+    "1 pending, 1 failed, 1 automation ok, 1 automation dry run",
+  )
+  assert body.contains("Transitions for #4</h2>")
   assert body.contains("Notifications for #4")
   assert body.contains("ntfy_alerts")
   assert body.contains("<details>")
-  assert body.contains("#1")
+  assert body.contains("<summary>2/5</summary>")
+  let assert Some(first_attempt) = strings.Index(body, "<td>#1</td>")
+  let assert Some(second_attempt) = strings.Index(body, "<td>#2</td>")
+  assert first_attempt < second_attempt
+  assert !body.contains("<td>#3</td>")
   assert body.contains("503")
   assert body.contains("HTTP 503")
   assert body.contains("Older notifications")
@@ -419,6 +473,29 @@ fn incidents_page_renders_incidents_transitions_silences_and_404() -> Result<(),
   assert reset_automations.Get("notif_cursor") == n_cur
   assert !reset_automations.Has("automation_cursor")
 
+  let t_cur = cursor_for("incident:4", 8)
+  let empty_href = build_page_href(
+    PageQueryState {
+      incident: 4,
+      transition_cursor: t_cur,
+      notif_cursor: cursor_for("notifications:list", 1),
+      automation_cursor: a_cur,
+      ..,
+    },
+  )
+  let mut empty_req = httptest.NewRequest("GET", empty_href, None)
+  empty_req.Host = "127.0.0.1:8080"
+  let mut empty_res = httptest.NewRecorder()
+  handler.ServeHTTP(empty_res, empty_req)
+  assert empty_res.Code == http.StatusOK
+  let empty_body = empty_res.Body.map_or("", |b| b.String())
+  assert empty_body.contains("No older notifications recorded.")
+  let latest = incident_link(empty_body, "Latest notifications")?
+  assert latest.Get("incident") == "4"
+  assert latest.Get("transition_cursor") == t_cur
+  assert latest.Get("automation_cursor") == a_cur
+  assert !latest.Has("notif_cursor")
+
   for bad in [
     "/incidents?incident=99",
     "/incidents?incident=abc",
@@ -429,6 +506,152 @@ fn incidents_page_renders_incidents_transitions_silences_and_404() -> Result<(),
     let mut bad_res = httptest.NewRecorder()
     handler.ServeHTTP(bad_res, bad_req)
     assert bad_res.Code == http.StatusNotFound
+  }
+  Ok(())
+}
+
+#[test]
+fn action_totals_cover_partial_pages_and_match_complete_histories() {
+  let counts = automation_counts(
+    storage.IncidentActionSummary {
+      automation_pending: 1,
+      automation_failed: 1,
+      ..,
+    },
+  )
+  let matches = |rows, cursor, next| counts_match_page(
+    counts,
+    rows,
+    |s| s,
+    cursor,
+    next,
+  )
+  let pending = ["in_flight"]
+  let all = ["in_flight", "failed"]
+  assert matches(pending, "", Some("next"))
+  assert !matches(pending, "", None)
+  assert matches(pending, "older", None)
+  assert matches(all, "", None)
+  assert !matches(all, "", Some("next"))
+  assert !matches(all, "older", Some("next"))
+  assert !matches(["pending", "in_flight"], "older", None)
+  assert !matches(["uncertain"], "older", None)
+}
+
+#[test]
+fn reminders_recheck_the_displayed_deadline_only_when_needed() {
+  let ctx = context.Background()
+  let mut reads = 0
+  let mut deadline: int64 = 2000
+  let incidents = Incidents {
+    by_id: |_, id| {
+      reads += 1
+      Ok(Some(
+        storage.IncidentRecord {
+          id,
+          state: "firing",
+          next_reminder_at_ms: Some(deadline),
+          ..,
+        },
+      ))
+    },
+    ..empty_incidents(),
+  }
+  let item = IncidentInfo {
+    id: 4,
+    state: "firing",
+    next_reminder_at_ms: Some(1000),
+    ..,
+  }
+  let reminder = NotificationInfo {
+    event_kind: "reminder",
+    created_at_ms: 1000,
+    ..,
+  }
+  let earlier = NotificationInfo { created_at_ms: 500, ..reminder }
+  let replaced = NotificationInfo {
+    suppression_reason: Some("superseded"),
+    ..earlier,
+  }
+  let changed = |shown, row| incident_changed(
+    Some(incidents),
+    ctx,
+    Some(shown),
+    [],
+    [row],
+    [],
+  )
+  let assert Ok(true) = changed(item, reminder)
+  let assert Ok(true) = changed(item, replaced)
+  assert reads == 2
+  let next = IncidentInfo { next_reminder_at_ms: Some(deadline), ..item }
+  let assert Ok(false) = changed(next, reminder)
+  assert reads == 2
+  deadline = 1000
+  let assert Ok(false) = changed(item, reminder)
+  assert reads == 3
+}
+
+#[test]
+fn incidents_page_retries_a_recovery_after_the_filtered_list_read_once() -> Result<(), error> {
+  let firing = storage.IncidentRecord {
+    id: 4,
+    check_name: "api",
+    state: "firing",
+    ..,
+  }
+  let recovered = storage.IncidentRecord { state: "recovered", ..firing }
+  let transition = storage.IncidentTransition {
+    incident_id: Some(4),
+    check_name: "api",
+    from_state: "firing",
+    to_state: "recovered",
+    ..,
+  }
+  for persistent in [false, true] {
+    let mut reads = 0
+    let mut lookups = 0
+    let mut handler = new_handler(Auth.Disabled)?
+    handler.incidents = Some(
+      Incidents {
+        page: |_, _| {
+          reads += 1
+          let incidents = if reads == 1 || persistent { [firing] } else { [] }
+          Ok(storage.IncidentPage { incidents, next_before: None })
+        },
+        by_id: |_, _| {
+          lookups += 1
+          Ok(Some(recovered))
+        },
+        transitions: |_, _| Ok(
+          storage.TransitionPage {
+            transitions: [transition],
+            next_before: None,
+          },
+        ),
+        ..empty_incidents(),
+      },
+    )
+    let mut req = httptest.NewRequest(
+      "GET",
+      "/incidents?state=firing&incident=4",
+      None,
+    )
+    req.Host = "127.0.0.1:8080"
+    let mut res = httptest.NewRecorder()
+    handler.ServeHTTP(res, req)
+    assert reads == 2
+    if persistent {
+      assert lookups == 0
+      assert res.Code == http.StatusServiceUnavailable
+    } else {
+      assert lookups == 1
+      assert res.Code == http.StatusOK
+      let body = res.Body.map_or("", |b| b.String())
+      assert body.contains("No incidents on this page.")
+      assert body.contains("Transitions for #4 · Public API · Recovered")
+      assert body.contains("Firing -&gt; Recovered")
+    }
   }
   Ok(())
 }
@@ -468,7 +691,17 @@ fn incidents_page_prioritizes_firing_and_paginates_older_incidents() -> Result<(
   let incidents = Incidents {
     page: |_, query| {
       let (incidents, next_before) = match (query.state, query.before) {
-        (Some("firing"), None) => ([firing_item], None),
+        (Some("firing"), None) => (
+          [
+            storage.IncidentRecord {
+              state: "firing",
+              recovered_at_ms: None,
+              ..newest_recovered,
+            },
+            firing_item,
+          ],
+          None,
+        ),
         (Some("recovered"), None) => (
           [newest_recovered],
           Some(newest_recovered.id),
@@ -501,14 +734,15 @@ fn incidents_page_prioritizes_firing_and_paginates_older_incidents() -> Result<(
   let assert Some(recovered_pos) = strings.Index(body, "Recovered incidents")
   assert firing_pos < recovered_pos
   assert body.contains("href='/incidents?incident=1' aria-current='true'")
-  assert body.contains("#105")
+  assert strings.Count(body, ">#105</a>") == 1
+  assert !body.contains("Latest incidents")
   let cursor = cursor_for("incidents:list", 105)
   assert body.contains(f"href='/incidents?cursor={cursor}&amp;state=recovered'")
   assert body.contains("Older recovered incidents")
 
   let mut older_req = httptest.NewRequest(
     "GET",
-    f"/incidents?state=recovered&cursor={cursor}",
+    f"/incidents?check=api&state=recovered&cursor={cursor}",
     None,
   )
   older_req.Host = "127.0.0.1:8080"
@@ -516,7 +750,10 @@ fn incidents_page_prioritizes_firing_and_paginates_older_incidents() -> Result<(
   handler.ServeHTTP(older_res, older_req)
   assert older_res.Code == http.StatusOK
   let older_body = older_res.Body.map_or("", |b| b.String())
-  assert older_body.contains("Latest incidents")
+  let latest = incident_link(older_body, "Latest incidents")?
+  assert latest.Get("state") == "recovered"
+  assert latest.Get("check") == "api"
+  assert !latest.Has("cursor")
   let selected = incident_link(older_body, "#50")?
   assert selected.Get("cursor") == cursor
   assert selected.Get("incident") == "50"
@@ -525,6 +762,7 @@ fn incidents_page_prioritizes_firing_and_paginates_older_incidents() -> Result<(
   for bad in [
     "/incidents?state=bogus",
     "/incidents?cursor=zz",
+    "/incidents?transition_cursor=zz",
     "/incidents?notif_cursor=zz",
     "/incidents?automation_cursor=zz",
     "/incidents?extra=1",

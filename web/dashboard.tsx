@@ -3,6 +3,7 @@
 /** @jsxFrag Fragment */
 import { CheckDetailPanel } from "./charts";
 import { DataTable, ToggleGroup } from "./controls";
+import { startLive } from "./live";
 import { Fragment, h } from "./dom";
 import {
   type AgentFilter,
@@ -10,7 +11,6 @@ import {
   type CheckDetail,
   type CheckFilter,
   type CheckInfo,
-  type ConnectionState,
   type GroupMode,
   type HistoryFilter,
   type HistoryPage,
@@ -28,7 +28,6 @@ import {
   checkOutcomeTone,
   configuredGroups,
   currentUptimeMs,
-  deriveConnectionState,
   filterAgents,
   filterAndGroupChecks,
   formatUptime,
@@ -40,11 +39,9 @@ import {
   GROUP_TITLES,
   kindLabel,
   mergeHistorySamples,
-  nextBackoffMs,
   probeDuration,
   reasonLabel,
   safeHttpUrl,
-  selectStatusMessage,
   summarizeCounts,
   syncUptimeClock,
 } from "./model";
@@ -61,12 +58,6 @@ interface DashboardState {
   groupMode: GroupMode;
   historyFilter: HistoryFilter;
   agentFilter: AgentFilter;
-  paused: boolean;
-  hiddenPaused: boolean;
-  conn: ConnectionState;
-  failures: number;
-  lastOkMs: number;
-  hasData: boolean;
   server?: ServerInfo;
   uptimeClock?: UptimeClock;
   checks: CheckInfo[];
@@ -243,11 +234,6 @@ export function initDashboard(doc: Document = document, fetchFn: typeof fetch = 
   const page = main.getAttribute("data-vigilo-page") as PageKind;
   if (page !== "overview" && page !== "checks" && page !== "agents") return undefined;
 
-  const liveHost = doc.querySelector<HTMLElement>("[data-vigilo-live]");
-  const bannerHost = doc.querySelector<HTMLElement>("[data-vigilo-banner]");
-  const announceHost = doc.querySelector<HTMLElement>("[data-vigilo-announce]");
-  if (!liveHost || !bannerHost || !announceHost) return undefined;
-
   const url = new URL(doc.defaultView?.location.href ?? "http://localhost/");
   const state: DashboardState = {
     page,
@@ -258,12 +244,6 @@ export function initDashboard(doc: Document = document, fetchFn: typeof fetch = 
     groupMode: "status",
     historyFilter: "all",
     agentFilter: "all",
-    paused: false,
-    hiddenPaused: doc.visibilityState === "hidden",
-    conn: "live",
-    failures: 0,
-    lastOkMs: Date.now(),
-    hasData: false,
     checks: [],
     agents: [],
     samples: [],
@@ -272,101 +252,12 @@ export function initDashboard(doc: Document = document, fetchFn: typeof fetch = 
     loadingMoreHistory: false,
   };
 
-  let pillEl!: HTMLElement;
-  let updatedEl!: HTMLElement;
-  let pauseBtn!: HTMLElement;
-
-  liveHost.replaceChildren(
-    <>
-      <span class="pill" ref={(el: Element) => { pillEl = el as HTMLElement; }}>Connecting</span>
-      <span class="live-meta" aria-label="Last updated" ref={(el: Element) => { updatedEl = el as HTMLElement; }}>
-        Connecting...
-      </span>
-      <button
-        type="button"
-        aria-pressed="false"
-        ref={(el: Element) => { pauseBtn = el as HTMLElement; }}
-        onClick={() => {
-          state.paused = !state.paused;
-          if (state.paused) {
-            inflight?.abort();
-            clearTimer();
-            syncStatusUi();
-          } else {
-            if (state.conn !== "unauthorized") state.conn = "live";
-            syncStatusUi();
-            void poll(true);
-          }
-        }}
-      >
-        Pause
-      </button>
-      <button
-        type="button"
-        onClick={() => {
-          if (state.conn !== "unauthorized") void poll(true);
-        }}
-      >
-        Refresh
-      </button>
-    </>,
-  );
-
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  let tickTimer: ReturnType<typeof setInterval> | undefined;
   let paging: AbortController | undefined;
-  let inflight: AbortController | undefined;
-  let lastBanner = "";
   let destroyed = false;
   let uptimeEl: HTMLElement | undefined;
   let syncGroupSelect = () => {};
 
   const checkRows = new Map<string, HTMLTableRowElement>();
-
-  function announce(msg: string) {
-    if (announceHost.textContent !== msg) announceHost.textContent = msg;
-  }
-
-  function syncStatusUi() {
-    const nowMs = Date.now();
-    const eff = deriveConnectionState({
-      paused: state.paused,
-      conn: state.conn,
-      lastOkMs: state.lastOkMs,
-      nowMs,
-    });
-    if (eff !== "live" && state.uptimeClock) {
-      state.uptimeClock = freezeUptimeClock(state.uptimeClock, nowMs);
-    }
-    if (uptimeEl && state.uptimeClock) {
-      uptimeEl.textContent = formatUptime(currentUptimeMs(state.uptimeClock, eff, nowMs));
-    }
-    const info = selectStatusMessage(eff, state.failures);
-    pillEl.textContent = info.label;
-    pillEl.setAttribute("data-tone", info.tone);
-    if (state.hasData) {
-      updatedEl.textContent = `Updated ${formatUtcTimestamp(state.lastOkMs)}`;
-    }
-    pauseBtn.textContent = state.paused ? "Resume" : "Pause";
-    pauseBtn.setAttribute("aria-pressed", String(state.paused));
-
-    if (info.banner) {
-      bannerHost.hidden = false;
-      bannerHost.setAttribute("data-tone", info.tone);
-      bannerHost.textContent = info.banner;
-      if (lastBanner !== info.banner) {
-        lastBanner = info.banner;
-        announce(info.banner);
-      }
-    } else {
-      bannerHost.hidden = true;
-      bannerHost.textContent = "";
-      if (lastBanner !== "") {
-        lastBanner = "";
-        announce("Live updates resumed.");
-      }
-    }
-  }
 
   function selectCheck(id: string, pushHistory: boolean) {
     if (!id || (state.selectedCheck === id && state.selectedDetail?.id === id)) return;
@@ -382,7 +273,7 @@ export function initDashboard(doc: Document = document, fetchFn: typeof fetch = 
       doc.defaultView?.history?.pushState(null, "", `/checks?check=${encodeURIComponent(id)}`);
     }
     updateView();
-    if (state.conn !== "unauthorized") void poll(true);
+    void live?.refresh();
   }
 
   function upsertCheckRow(check: CheckInfo): HTMLTableRowElement {
@@ -721,30 +612,6 @@ export function initDashboard(doc: Document = document, fetchFn: typeof fetch = 
     : page === "checks" ? setupChecks()
     : setupAgents(main, doc, state);
 
-  function clearTimer() {
-    if (timer !== undefined) {
-      clearTimeout(timer);
-      timer = undefined;
-    }
-  }
-
-  function scheduleNext() {
-    clearTimer();
-    if (destroyed || state.paused || state.hiddenPaused || state.conn === "unauthorized") return;
-    timer = setTimeout(() => void poll(), nextBackoffMs(state.failures));
-  }
-
-  function stopUnauthorized() {
-    inflight?.abort();
-    paging?.abort();
-    clearTimer();
-    state.conn = "unauthorized";
-    state.loadingMoreHistory = false;
-    state.historyNextCursor = null;
-    updateView();
-    syncStatusUi();
-  }
-
   async function loadMoreHistory() {
     if (destroyed || state.loadingMoreHistory || !state.historyNextCursor || !state.selectedCheck) return;
     const requestedCheck = state.selectedCheck;
@@ -756,17 +623,8 @@ export function initDashboard(doc: Document = document, fetchFn: typeof fetch = 
     updateView();
 
     try {
-      const res = await fetchFn(
-        `/api/v1/checks/${encodeURIComponent(requestedCheck)}/history?limit=100&cursor=${encodeURIComponent(cursor)}`,
-        { credentials: "same-origin", cache: "no-store", signal: controller.signal },
-      );
-      if (controller.signal.aborted) return;
-      if (res.status === 401 || res.status === 403) {
-        stopUnauthorized();
-        return;
-      }
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const pageJson = (await res.json()) as HistoryPage;
+      const path = `/api/v1/checks/${encodeURIComponent(requestedCheck)}/history?limit=100&cursor=${encodeURIComponent(cursor)}`;
+      const pageJson = await live.loader(controller.signal)<HistoryPage>(path);
       if (controller.signal.aborted) return;
       // a poll can advance the first page while its cursor is in flight
       const loaded = state.samples === previousPage ? previousPage : mergeHistorySamples(state.samples, previousPage);
@@ -782,29 +640,30 @@ export function initDashboard(doc: Document = document, fetchFn: typeof fetch = 
     updateView();
   }
 
-  async function poll(force = false) {
-    if (destroyed) return;
-    if (!force && (state.paused || state.hiddenPaused || state.conn === "unauthorized")) return;
-    inflight?.abort();
-    const controller = new AbortController();
-    inflight = controller;
+  const onPopState = () => {
+    if (state.page !== "checks") return;
+    const nextUrl = new URL(doc.defaultView?.location.href ?? "http://localhost/");
+    const nextCheck = nextUrl.searchParams.get("check") || state.checks[0]?.id || "";
+    if (nextCheck) selectCheck(nextCheck, false);
+  };
 
-    try {
-      const opts: RequestInit = {
-        credentials: "same-origin",
-        cache: "no-store",
-        signal: controller.signal,
-      };
-      const targetCheck = state.page === "checks" ? state.selectedCheck : "";
-      async function load<T>(path: string): Promise<T> {
-        const response = await fetchFn(path, opts);
-        if (response.status === 401 || response.status === 403) {
-          if (!controller.signal.aborted) stopUnauthorized();
-        }
-        if (!response.ok) throw new Error(`HTTP ${response.status}`);
-        return response.json();
+  const live = startLive(doc, fetchFn, {
+    tick(eff, nowMs) {
+      if (eff !== "live" && state.uptimeClock) {
+        state.uptimeClock = freezeUptimeClock(state.uptimeClock, nowMs);
       }
-
+      if (uptimeEl && state.uptimeClock) {
+        uptimeEl.textContent = formatUptime(currentUptimeMs(state.uptimeClock, eff, nowMs));
+      }
+    },
+    unauthorized() {
+      paging?.abort();
+      state.loadingMoreHistory = false;
+      state.historyNextCursor = null;
+      updateView();
+    },
+    async update(load, signal) {
+      const targetCheck = state.page === "checks" ? state.selectedCheck : "";
       function loadCheck(id: string) {
         const path = `/api/v1/checks/${encodeURIComponent(id)}`;
         return Promise.all([load<CheckDetail>(path), load<HistoryPage>(path + "/history?limit=100")]);
@@ -814,10 +673,10 @@ export function initDashboard(doc: Document = document, fetchFn: typeof fetch = 
         load<StatusSnapshot>("/api/v1/status"),
         targetCheck ? loadCheck(targetCheck) : undefined,
       ]);
-      if (controller.signal.aborted) return;
+      if (signal.aborted) return;
       const firstId = state.page === "checks" ? statusJson.checks[0]?.id : undefined;
       const result = selected ?? (firstId ? await loadCheck(firstId) : undefined);
-      if (controller.signal.aborted) return;
+      if (signal.aborted) return;
 
       const nowMs = Date.now();
       state.server = statusJson.server;
@@ -835,59 +694,18 @@ export function initDashboard(doc: Document = document, fetchFn: typeof fetch = 
         if (!state.paged) state.historyNextCursor = history.next_cursor ?? null;
       }
 
-      state.hasData = true;
-      state.failures = 0;
-      state.conn = "live";
-      state.lastOkMs = nowMs;
       updateView();
-    } catch {
-      if (controller.signal.aborted) return;
-      state.failures++;
-      state.conn = "disconnected";
-    }
-    syncStatusUi();
-    scheduleNext();
-  }
-
-  const onVisibility = () => {
-    if (doc.visibilityState === "hidden") {
-      state.hiddenPaused = true;
-      inflight?.abort();
-      clearTimer();
-    } else {
-      state.hiddenPaused = false;
-      syncStatusUi();
-      if (!state.paused && state.conn !== "unauthorized") void poll();
-    }
-  };
-  const onPopState = () => {
-    if (state.page !== "checks") return;
-    const nextUrl = new URL(doc.defaultView?.location.href ?? "http://localhost/");
-    const nextCheck = nextUrl.searchParams.get("check") || state.checks[0]?.id || "";
-    if (nextCheck) selectCheck(nextCheck, false);
-  };
-
-  doc.addEventListener("visibilitychange", onVisibility);
-  if (state.page === "checks" && typeof doc.defaultView?.addEventListener === "function") {
-    doc.defaultView.addEventListener("popstate", onPopState);
-  }
-  tickTimer = setInterval(syncStatusUi, 1000);
-
-  if (!state.hiddenPaused) void poll();
-  else syncStatusUi();
-
+    },
+  });
+  if (!live) return;
+  if (state.page === "checks") doc.defaultView?.addEventListener("popstate", onPopState);
   return {
-    refresh: () => poll(true),
+    refresh: live.refresh,
     destroy() {
       destroyed = true;
       paging?.abort();
-      inflight?.abort();
-      clearTimer();
-      if (tickTimer !== undefined) clearInterval(tickTimer);
-      doc.removeEventListener("visibilitychange", onVisibility);
-      if (state.page === "checks" && typeof doc.defaultView?.removeEventListener === "function") {
-        doc.defaultView.removeEventListener("popstate", onPopState);
-      }
+      live.destroy();
+      if (state.page === "checks") doc.defaultView?.removeEventListener("popstate", onPopState);
     },
   };
 }

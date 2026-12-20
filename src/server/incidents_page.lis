@@ -1,6 +1,7 @@
 import "go:context"
 import "go:net/http"
 import "go:net/url"
+import "go:slices"
 import "go:strconv"
 import "go:strings"
 import "go:time"
@@ -9,6 +10,17 @@ import "storage"
 
 const INCIDENTS_CONTENT = "{{define \"content\"}}
 <h1>Incidents</h1>
+<form class='toolbar' action='/incidents' method='get'>
+  <input name='check' type='search' aria-label='Filter by exact check ID' placeholder='Filter by exact check ID' pattern='[a-z0-9_\\-]+' value='{{.Check}}'>
+  <select name='state' aria-label='Filter by incident state'>
+    <option value=''>All states</option>
+    <option value='firing'{{if eq .State \"firing\"}} selected{{end}}>Firing</option>
+    <option value='recovered'{{if eq .State \"recovered\"}} selected{{end}}>Recovered</option>
+  </select>
+  <button type='submit'>Apply filters</button>
+  <a href='/incidents'>Reset</a>
+</form>
+<div data-vigilo-incidents='{{.Selected}}'>
 {{if .DryRun}}<p><strong>Dry-run mode:</strong> intended notifications and automations are recorded without network sends.</p>{{end}}
 {{if .LatestHref}}<p><a href='{{.LatestHref}}'>Latest incidents</a></p>{{end}}
 {{if .Sections}}
@@ -49,10 +61,11 @@ const INCIDENTS_CONTENT = "{{define \"content\"}}
     {{if .NextHref}}<p><a href='{{.NextHref}}'>{{.NextLabel}}</a></p>{{end}}
   {{end}}
 {{else}}
-  <p>No incidents recorded.</p>
+  <p>{{if .SelectedLabel}}No incidents on this page.{{else}}No {{if .LatestHref}}older {{end}}incidents recorded.{{end}}</p>
 {{end}}
 {{if .Selected}}
-  <h2>Transitions for #{{.Selected}}</h2>
+  <h2>Transitions for #{{.Selected}}{{if .SelectedLabel}} · {{.SelectedLabel}}{{end}}</h2>
+  {{if .TransitionResetHref}}<p><a href='{{.TransitionResetHref}}'>Latest transitions</a></p>{{end}}
   {{if .Transitions}}
     <div class='table-scroll'>
       <table>
@@ -83,11 +96,12 @@ const INCIDENTS_CONTENT = "{{define \"content\"}}
       </table>
     </div>
   {{else}}
-    <p>No transitions recorded.</p>
+    <p>No {{if .TransitionResetHref}}older {{end}}transitions recorded.</p>
   {{end}}
+  {{if .TransitionNextHref}}<p><a href='{{.TransitionNextHref}}'>Older transitions</a></p>{{end}}
   <h2>Notifications for #{{.Selected}}</h2>
+  {{if .NotifResetHref}}<p><a href='{{.NotifResetHref}}'>Latest notifications</a></p>{{end}}
   {{if .Notifications}}
-    {{if .NotifResetHref}}<p><a href='{{.NotifResetHref}}'>Latest notifications</a></p>{{end}}
     <div class='table-scroll'>
       <table>
         <thead>
@@ -150,7 +164,7 @@ const INCIDENTS_CONTENT = "{{define \"content\"}}
     </div>
     {{if .NotifNextHref}}<p><a href='{{.NotifNextHref}}'>Older notifications</a></p>{{end}}
   {{else}}
-    <p>No notifications recorded.</p>
+    <p>No {{if .NotifResetHref}}older {{end}}notifications recorded.</p>
   {{end}}
   <h2>Automations for #{{.Selected}}</h2>
   {{if .AutomationResetHref}}<p><a href='{{.AutomationResetHref}}'>Latest automations</a></p>{{end}}
@@ -181,7 +195,7 @@ const INCIDENTS_CONTENT = "{{define \"content\"}}
     </div>
     {{if .AutomationNextHref}}<p><a href='{{.AutomationNextHref}}'>Older automations</a></p>{{end}}
   {{else}}
-    <p>No automations recorded.</p>
+    <p>No {{if .AutomationResetHref}}older {{end}}automations recorded.</p>
   {{end}}
 {{end}}
 <h2>Maintenance silences</h2>
@@ -213,14 +227,20 @@ const INCIDENTS_CONTENT = "{{define \"content\"}}
 {{else}}
   <p>No maintenance silences configured.</p>
 {{end}}
+</div>
 {{end}}"
 
 pub struct IncidentsPage {
   pub title: string,
+  pub check: string,
+  pub state: string,
   pub dry_run: bool,
   pub selected: int64,
+  pub selected_label: string,
   pub latest_href: string,
   pub sections: Slice<IncidentSection>,
+  pub transition_reset_href: string,
+  pub transition_next_href: string,
   pub transitions: Slice<TransitionSummary>,
   pub notifications: Slice<NotificationSummary>,
   pub notif_reset_href: string,
@@ -298,10 +318,15 @@ pub struct SilenceSummary {
 }
 
 struct IncidentSnapshot {
+  check: string,
+  state: string,
   dry_run: bool,
   selected: int64,
+  off_list: Option<IncidentInfo>,
   latest_href: string,
   sections: Slice<IncidentSection>,
+  transition_reset_href: string,
+  transition_next_href: string,
   transitions: Slice<IncidentTransitionInfo>,
   notifications: Slice<NotificationInfo>,
   attempts_by_notif: Map<int64, Slice<NotificationAttemptInfo>>,
@@ -314,18 +339,24 @@ struct IncidentSnapshot {
 }
 
 struct PageQueryState {
+  check: string,
   state: string,
   cursor: string,
   incident: int64,
+  transition_cursor: string,
   notif_cursor: string,
   automation_cursor: string,
 }
 
 fn build_page_query(q: PageQueryState) -> string {
   let mut query = url.Values(Map.new())
+  if q.check != "" { query.Set("check", q.check) }
   if q.state != "" { query.Set("state", q.state) }
   if q.cursor != "" { query.Set("cursor", q.cursor) }
   if q.incident > 0 { query.Set("incident", strconv.FormatInt(q.incident, 10)) }
+  if q.transition_cursor != "" {
+    query.Set("transition_cursor", q.transition_cursor)
+  }
   if q.notif_cursor != "" { query.Set("notif_cursor", q.notif_cursor) }
   if q.automation_cursor != "" {
     query.Set("automation_cursor", q.automation_cursor)
@@ -338,10 +369,6 @@ fn build_page_href(q: PageQueryState) -> string {
   if query == "" { "/incidents" } else { f"/incidents?{query}" }
 }
 
-fn incidents_href(state: string, cursor: string, incident: int64) -> string {
-  build_page_href(PageQueryState { state, cursor, incident, .. })
-}
-
 fn section_labels(state: string) -> (string, string) {
   match state {
     "firing" => ("Firing incidents", "Older firing incidents"),
@@ -350,26 +377,77 @@ fn section_labels(state: string) -> (string, string) {
   }
 }
 
-fn action_summary_label(summary: storage.IncidentActionSummary) -> string {
-  let entries: Slice<(int, string)> = [
+fn notification_counts(
+  summary: storage.IncidentActionSummary,
+) -> Slice<(int, string)> {
+  [
     (summary.sent, "sent"),
     (summary.pending, "pending"),
     (summary.failed, "failed"),
-    (summary.dry_run, "dry run"),
+    (summary.dry_run, "dry_run"),
     (summary.suppressed, "suppressed"),
-    (summary.automation_succeeded, "automation ok"),
-    (summary.automation_pending, "automation pending"),
-    (summary.automation_failed, "automation failed"),
-    (summary.automation_uncertain, "automation uncertain"),
-    (summary.automation_dry_run, "automation dry run"),
-    (summary.automation_suppressed, "automation suppressed"),
-    (summary.automation_abandoned, "automation abandoned"),
   ]
+}
+
+fn automation_counts(
+  summary: storage.IncidentActionSummary,
+) -> Slice<(int, string)> {
+  [
+    (summary.automation_succeeded, "succeeded"),
+    (summary.automation_pending, "pending"),
+    (summary.automation_failed, "failed"),
+    (summary.automation_uncertain, "uncertain"),
+    (summary.automation_dry_run, "dry_run"),
+    (summary.automation_suppressed, "suppressed"),
+    (summary.automation_abandoned, "abandoned"),
+  ]
+}
+
+fn action_summary_label(summary: storage.IncidentActionSummary) -> string {
   let mut parts: Slice<string> = []
-  for (count, label) in entries {
-    if count > 0 { parts = parts.append(f"{count} {label}") }
+  for (count, status) in notification_counts(summary) {
+    if count == 0 { continue }
+    let label = strings.ReplaceAll(status, "_", " ")
+    parts = parts.append(f"{count} {label}")
+  }
+  for (count, status) in automation_counts(summary) {
+    if count == 0 { continue }
+    let label = if status == "succeeded" {
+      "ok"
+    } else {
+      strings.ReplaceAll(status, "_", " ")
+    }
+    parts = parts.append(f"{count} automation {label}")
   }
   strings.Join(parts, ", ")
+}
+
+fn counts_match_page<T>(
+  counts: Slice<(int, string)>,
+  rows: Slice<T>,
+  status: fn(T) -> string,
+  cursor: string,
+  next_cursor: Option<string>,
+) -> bool {
+  let mut remaining = Map.new<string, int>()
+  let mut total = 0
+  for (count, key) in counts {
+    remaining[key] = count
+    total += count
+  }
+  if next_cursor.is_some() {
+    if total <= rows.length() { return false }
+  } else if cursor == "" && total != rows.length() { return false }
+  for row in rows {
+    let key = match status(row) {
+      "in_flight" => "pending",
+      other => other,
+    }
+    let count = remaining.get(key).unwrap_or(0)
+    if count == 0 { return false }
+    remaining[key] = count - 1
+  }
+  true
 }
 
 fn incident_summary(
@@ -394,19 +472,16 @@ fn incident_summary(
 
 fn incident_section(
   section_state: string,
-  link_state: string,
-  cursor: string,
+  base: PageQueryState,
   list: IncidentList,
   summaries: Map<int64, storage.IncidentActionSummary>,
 ) -> IncidentSection {
   let items = list.incidents.map(|item| {
-    let href = incidents_href(link_state, cursor, item.id)
+    let href = build_page_href(PageQueryState { incident: item.id, ..base })
     incident_summary(item, href, summaries)
   })
-  let next_href = list.next_cursor.map_or("", |next| incidents_href(
-    section_state,
-    next,
-    0,
+  let next_href = list.next_cursor.map_or("", |next| build_page_href(
+    PageQueryState { state: section_state, cursor: next, ..base },
   ))
   let (heading, next_label) = section_labels(section_state)
   IncidentSection { heading, items, next_href, next_label }
@@ -416,7 +491,7 @@ fn action_subquery(incident: int64, cursor: string) -> string {
   build_page_query(PageQueryState { incident, cursor, .. })
 }
 
-fn action_nav_links(
+fn history_nav_links(
   base: PageQueryState,
   cursor: string,
   next_cursor: Option<string>,
@@ -434,23 +509,90 @@ fn action_nav_links(
   (reset_href, next_href)
 }
 
+fn incident_lists(
+  incidents: Option<Incidents>,
+  ctx: context.Context,
+  check: string,
+  state: string,
+  cursor: string,
+) -> Result<Slice<(string, IncidentList)>, ApiError> {
+  let load = |filter| {
+    let query = build_page_query(
+      PageQueryState { state: filter, check, cursor, .. },
+    )
+    list_incidents(incidents, ctx, query)
+  }
+  if state != "" || cursor != "" { return Ok([(state, load(state)?)]) }
+
+  // a recovery between the two reads supersedes the firing row.
+  let mut firing = load("firing")?
+  let recovered = load("recovered")?
+  let mut recovered_ids = Map.new<int64, bool>()
+  for item in recovered.incidents {
+    recovered_ids[item.id] = true
+  }
+  firing.incidents = firing.incidents.filter(|item| recovered_ids
+    .get(item.id)
+    .is_none())
+  Ok([("firing", firing), ("recovered", recovered)])
+}
+
+fn incident_changed(
+  incidents: Option<Incidents>,
+  ctx: context.Context,
+  selected: Option<IncidentInfo>,
+  transitions: Slice<IncidentTransitionInfo>,
+  notifications: Slice<NotificationInfo>,
+  automations: Slice<AutomationInfo>,
+) -> Result<bool, ApiError> {
+  let Some(item) = selected else {
+    return Ok(false)
+  }
+  if item.state != "firing" { return Ok(false) }
+  if transitions.any(|step| step.to_state == "recovered") || notifications.any(
+    |n| n.event_kind == "recover",
+  ) {
+    return Ok(true)
+  }
+  // restart or rescheduling can leave canceled actions and old reminders in history
+  let dispatched = item.next_reminder_at_ms.map_or(
+    false,
+    |due| notifications.any(
+      |n| n.event_kind == "reminder" && n.created_at_ms >= due,
+    ),
+  )
+  let canceled = automations.any(|a| a.status == "abandoned") ||
+  notifications.any(|n| n.suppression_reason == Some("superseded"))
+  if !dispatched && !canceled { return Ok(false) }
+  let current = get_incident(incidents.ok_or(ApiError.Missing)?, ctx, item.id)?
+  Ok(
+    current.state != item.state ||
+    current.next_reminder_at_ms != item.next_reminder_at_ms,
+  )
+}
+
 fn incident_snapshot(
   handler: Handler,
   silences: Slice<Silence>,
   ctx: context.Context,
   raw_query: string,
   now_ms: int64,
+  retry: bool,
 ) -> Result<IncidentSnapshot, ApiError> {
+  let mut check = ""
   let mut selected_param = ""
   let mut state = ""
   let mut cursor = ""
+  let mut transition_cursor = ""
   let mut notif_cursor = ""
   let mut automation_cursor = ""
   for (param, value) in parse_params(raw_query)? {
     match param {
+      "check" => check = value,
       "incident" => selected_param = value,
       "state" => state = value,
       "cursor" => cursor = value,
+      "transition_cursor" => transition_cursor = value,
       "notif_cursor" => notif_cursor = value,
       "automation_cursor" => automation_cursor = value,
       _ => return Err(ApiError.Invalid),
@@ -465,49 +607,69 @@ fn incident_snapshot(
   let incidents_opt = handler.incidents
   let actions_opt = handler.actions
   let silence_list = list_silences(silences, now_ms).silences
-  let latest = state == "" && cursor == ""
-  let section_states = if latest { ["firing", "recovered"] } else { [state] }
-  let latest_href = if latest { "" } else { "/incidents" }
-  let mut pending_lists: Slice<(string, IncidentList)> = []
+  let latest_href = if cursor == "" {
+    ""
+  } else {
+    build_page_href(PageQueryState { check, state, .. })
+  }
+  let lists = incident_lists(incidents_opt, ctx, check, state, cursor)?
+  let mut selected = if selected_param.is_empty() {
+    0 as int64
+  } else {
+    parse_positive_id(selected_param).map_err(|_| ApiError.Missing)?
+  }
+  let mut listed = None
   let mut incident_ids: Slice<int64> = []
-  for section_state in section_states {
-    let query = build_page_query(
-      PageQueryState { state: section_state, cursor, .. },
-    )
-    let page = list_incidents(incidents_opt, ctx, query)?
-    if page.incidents.is_empty() { continue }
-    pending_lists = pending_lists.append((section_state, page))
-    for item in page.incidents {
+  for (_, list) in lists {
+    for item in list.incidents {
+      if selected == 0 { selected = item.id }
+      if selected == item.id { listed = Some(item) }
       incident_ids = incident_ids.append(item.id)
     }
   }
-  let default_id = incident_ids.get(0).unwrap_or(0)
-  let summaries = match actions_opt {
-    Some(actions) if !incident_ids.is_empty() => {
-      (actions.summaries)(ctx, incident_ids).map_err(|_| ApiError.Unavailable)?
-    },
-    _ => Map.new(),
-  }
+  let summaries = action_summaries(actions_opt, ctx, incident_ids)?
   let mut sections: Slice<IncidentSection> = []
-  for (sec_state, list) in pending_lists {
+  for (sec_state, list) in lists {
+    if list.incidents.is_empty() && list.next_cursor.is_none() { continue }
     sections = sections.append(incident_section(
       sec_state,
-      state,
-      cursor,
+      PageQueryState { state, cursor, check, .. },
       list,
       summaries,
     ))
   }
-  let selected = if selected_param.is_empty() {
-    default_id
-  } else {
-    parse_positive_id(selected_param).map_err(|_| ApiError.Missing)?
+  let base_nav = PageQueryState {
+    check,
+    state,
+    cursor,
+    incident: selected,
+    transition_cursor,
+    notif_cursor,
+    automation_cursor,
   }
-  let transitions = if selected > 0 {
-    list_incident_transitions(incidents_opt, ctx, selected, "")?.transitions
+  let mut off_list = None
+  let transition_list = if selected > 0 {
+    let query = build_page_query(
+      PageQueryState { cursor: transition_cursor, .. },
+    )
+    let request = transition_query(selected, query)?
+    let incidents = incidents_opt.ok_or(ApiError.Missing)?
+    if listed.is_none() {
+      let record = get_incident(incidents, ctx, selected)?
+      off_list = Some(incident_info(record, incidents.checks))
+    }
+    list_incident_transitions(incidents, ctx, request)?
+  } else if transition_cursor != "" {
+    return Err(ApiError.Invalid)
   } else {
-    []
+    TransitionPage { transitions: [], next_cursor: None }
   }
+  let (transition_reset_href, transition_next_href) = history_nav_links(
+    base_nav,
+    transition_cursor,
+    transition_list.next_cursor,
+    |q, c| PageQueryState { transition_cursor: c, ..q },
+  )
   let mut notifications: Slice<NotificationInfo> = []
   let mut attempts_by_notif = Map.new<int64, Slice<NotificationAttemptInfo>>()
   let mut notif_next_href = ""
@@ -515,14 +677,8 @@ fn incident_snapshot(
   let mut automations: Slice<AutomationInfo> = []
   let mut automation_next_href = ""
   let mut automation_reset_href = ""
+  let mut actions_match = true
   if selected > 0 && actions_opt.is_some() {
-    let base_nav = PageQueryState {
-      state,
-      cursor,
-      incident: selected,
-      notif_cursor,
-      automation_cursor,
-    }
     let n_query = action_subquery(selected, notif_cursor)
     let n_list = list_notifications(handler, ctx, n_query)?
     notifications = n_list.notifications
@@ -540,7 +696,7 @@ fn incident_snapshot(
         }
       }
     }
-    let (n_reset, n_next) = action_nav_links(
+    let (n_reset, n_next) = history_nav_links(
       base_nav,
       notif_cursor,
       n_list.next_cursor,
@@ -551,7 +707,26 @@ fn incident_snapshot(
     let a_query = action_subquery(selected, automation_cursor)
     let a_list = list_automations(actions_opt, ctx, a_query)?
     automations = a_list.automations
-    let (a_reset, a_next) = action_nav_links(
+    if listed.is_some() {
+      let counts = summaries
+        .get(selected)
+        .unwrap_or(storage.IncidentActionSummary { .. })
+      actions_match = counts_match_page(
+        notification_counts(counts),
+        notifications,
+        |n| n.status,
+        notif_cursor,
+        n_list.next_cursor,
+      ) &&
+      counts_match_page(
+        automation_counts(counts),
+        automations,
+        |a| a.status,
+        automation_cursor,
+        a_list.next_cursor,
+      )
+    }
+    let (a_reset, a_next) = history_nav_links(
       base_nav,
       automation_cursor,
       a_list.next_cursor,
@@ -560,12 +735,36 @@ fn incident_snapshot(
     automation_reset_href = a_reset
     automation_next_href = a_next
   }
+  // recovery or action completion can commit between the list and history reads
+  let transitions = transition_list.transitions
+  let displayed = listed.or_else(|| off_list)
+  let changed = if actions_match {
+    incident_changed(
+      incidents_opt,
+      ctx,
+      displayed,
+      transitions,
+      notifications,
+      automations,
+    )?
+  } else {
+    true
+  }
+  if changed {
+    if !retry { return Err(ApiError.Unavailable) }
+    return incident_snapshot(handler, silences, ctx, raw_query, now_ms, false)
+  }
   Ok(
     IncidentSnapshot {
+      check,
+      state,
       dry_run: handler.dry_run,
       selected,
+      off_list,
       latest_href,
       sections,
+      transition_reset_href,
+      transition_next_href,
       transitions,
       notifications,
       attempts_by_notif,
@@ -588,7 +787,7 @@ fn serve_incidents(
 ) {
   let ctx = request.Context()
   let now = time.Now().UnixMilli()
-  match incident_snapshot(handler, silences, ctx, raw_query, now) {
+  match incident_snapshot(handler, silences, ctx, raw_query, now, true) {
     Ok(snapshot) => {
       render_page(handler.incidents_page, response, incidents_page(snapshot))
     },
@@ -611,7 +810,7 @@ fn action_detail_label(reason: Option<string>, detail: Option<string>) -> string
 }
 
 fn incidents_page(snapshot: IncidentSnapshot) -> IncidentsPage {
-  let transitions = snapshot.transitions.map(|item| TransitionSummary {
+  let mut transitions = snapshot.transitions.map(|item| TransitionSummary {
     occurred_at: format_utc_timestamp(item.occurred_at_ms),
     transition: f"{state_label(item.from_state)} -> {state_label(item.to_state)}",
     failures: item.consecutive_failures,
@@ -620,9 +819,14 @@ fn incidents_page(snapshot: IncidentSnapshot) -> IncidentsPage {
     detail: item.detail.unwrap_or(""),
     notes: incident_notes(item.suppressed_by, item.silenced_by),
   })
+  slices.Reverse(transitions)
   let notifications = snapshot.notifications.map(|item| {
     let raw_attempts = snapshot.attempts_by_notif.get(item.id).unwrap_or([])
-    let attempt_rows = raw_attempts.map(|att| AttemptSummary {
+    // a retry can finish between reading the notification and its attempts
+    let visible = raw_attempts.filter(
+      |att| att.attempt_number <= item.attempt_count,
+    )
+    let mut attempt_rows = visible.map(|att| AttemptSummary {
       number: att.attempt_number,
       attempted_at: format_utc_timestamp(att.attempted_at_ms),
       duration: f"{att.duration_ms}ms",
@@ -630,6 +834,7 @@ fn incidents_page(snapshot: IncidentSnapshot) -> IncidentsPage {
       status_code: att.status_code.map_or("", strconv.Itoa),
       detail: action_detail_label(att.error_code, att.detail),
     })
+    slices.Reverse(attempt_rows)
     NotificationSummary {
       destination: item.destination,
       kind: item.destination_kind,
@@ -663,10 +868,18 @@ fn incidents_page(snapshot: IncidentSnapshot) -> IncidentsPage {
   })
   IncidentsPage {
     title: "Incidents",
+    check: snapshot.check,
+    state: snapshot.state,
     dry_run: snapshot.dry_run,
     selected: snapshot.selected,
+    selected_label: snapshot.off_list.map_or(
+      "",
+      |item| f"{item.check_name} · {state_label(item.state)}",
+    ),
     latest_href: snapshot.latest_href,
     sections: snapshot.sections,
+    transition_reset_href: snapshot.transition_reset_href,
+    transition_next_href: snapshot.transition_next_href,
     transitions,
     notifications,
     notif_reset_href: snapshot.notif_reset_href,

@@ -67,6 +67,22 @@ With `failure_threshold = 3`, `recovery_threshold = 2`, and a `30s` interval:
    automation. An automation already in flight can finish. Recovery sends no new GET.
 4. **A second outage** opens a new incident and makes the automation eligible again.
 
+## Investigate an incident
+
+Open **Incidents**, enter the exact check ID (for example, `host_ssh`) and
+choose **Apply filters**. Select an incident to see the evidence at each
+transition in chronological order. Copy the incident link to share the
+selection with another admin. Times are in UTC.
+
+Expand a notification’s attempt count to see each request and its outcome.
+Compare any suppression reason with the upstream check and maintenance windows.
+Look at the automation separately. An `uncertain` outcome means the receiver
+might have acted. Check the receiver before taking manual action.
+
+The page refreshes every five seconds while visible. Select **Pause** to hold
+the current view, **Refresh** to update it once or **Resume** to follow new
+events. Without JavaScript, reload the page for the latest records.
+
 ## Verify against a mock receiver
 
 Point **both** destinations at disposable receivers. Use a test check you can

@@ -88,6 +88,12 @@ identities in ascending ASCII order and return empty arrays when unconfigured.
 The `actions` scope lets a reader inspect notifications and automations. It
 does not allow the reader to trigger either one.
 
+- [Action summaries](/api/operations/listactionsummaries/) counts notifications and
+  automations by status for up to 200 distinct incident IDs. For example,
+  `GET /api/v1/action-summaries?incidents=7,3` returns counts for 7 followed by 3.
+  A row of zeros means there are no recorded actions for that ID. In-flight
+  automations count as pending. Omit `incidents` to read just the current
+  `dry_run` setting with an empty `summaries` list.
 - [Notifications](/api/operations/listnotifications/) lists notification records
   and their current status. The top-level `dry_run` flag reports the current
   server mode even on an empty page. Filter by `incident`, `check`, `destination`, or

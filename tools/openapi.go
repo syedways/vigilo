@@ -99,6 +99,8 @@ func content(description string, shape, example object) object {
 
 func document() object {
 	source := object{"id": "storage", "last_report_at_ms": nil, "checks": []object{{"id": "backup", "latest": nil, "last_success_at_ms": nil, "report_due_at_ms": 1700028800000, "success_due_at_ms": nil, "missing": false, "stale": false}}}
+	actionCounts := storage.IncidentActionSummary{Sent: 1}
+	actionSummary := object{"incident_id": 1, "counts": actionCounts}
 	agent := object{"name": "web", "last_contact_ms": nil, "online": false}
 	check := object{"id": "api", "name": "api", "kind": "http", "group": nil, "link": nil, "stale": false, "latest": nil}
 	sample := object{"source": "server", "checked_at_ms": 1700000090000, "duration_ms": 7, "outcome": "up", "result": nil, "reason": nil, "status_code": 200, "tls_expires_at_ms": nil, "detail": nil}
@@ -141,6 +143,9 @@ func document() object {
 		server.ReadSilences: {"listSilences", "Silences", "List maintenance silences",
 			"List configured maintenance silences in ascending ID order with active and expired evaluation.",
 			"Configured maintenance silences.", server.SilenceList{}, object{"silences": []object{silence}}},
+		server.ReadActionSummaries: {"listActionSummaries", "Actions", "Count actions by incident",
+			"Requires the actions scope. Returns one row per requested incident ID in request order. IDs with no actions, including unknown IDs, have zero counts. In-flight automations count as pending. Omit incidents to read only the current dry-run setting.",
+			"Notification and automation counts.", server.ActionSummaryList{}, object{"dry_run": false, "summaries": []object{actionSummary}}},
 		server.ReadNotifications: {"listNotifications", "Actions", "List notifications",
 			fmt.Sprintf("Browse up to %d incident notifications per page in descending ID order. Filter optionally by `incident`, `check`, `destination`, or `status`.", storage.IncidentsLimit),
 			"Notifications matching the request and a cursor to older notifications.", server.NotificationList{}, object{"dry_run": false, "notifications": []object{notification}, "next_cursor": nil}},
@@ -231,6 +236,8 @@ func document() object {
 				object{"name": "limit", "in": "query", "description": "Choose how many transitions to return per page.", "example": 10, "schema": object{"type": "integer", "minimum": 1, "maximum": storage.IncidentsLimit, "default": storage.IncidentsLimit}},
 				object{"name": "cursor", "in": "query", "description": "Use `next_cursor` from a previous page to load older transitions.", "schema": cursor},
 			)
+		case server.ReadActionSummaries:
+			params = append(params, object{"name": "incidents", "in": "query", "description": "Comma-separated list of distinct positive incident IDs.", "example": "1", "schema": object{"type": "string", "pattern": fmt.Sprintf("^[1-9][0-9]{0,18}(,[1-9][0-9]{0,18}){0,%d}$", server.MaxSummaryIds-1)}})
 		case server.ReadNotifications:
 			params = append(params,
 				object{"name": "incident", "in": "query", "description": "Filter by numeric incident ID.", "schema": object{"type": "integer", "format": "int64", "minimum": 1}},
@@ -293,6 +300,9 @@ func document() object {
 		"ErrorBody":               "Response body for a failed monitoring request.",
 		"Failure":                 "Use the error code to handle the failure in your client. The message is safe to display.",
 		"HistoryPage":             "One page of check results and a cursor you can use to request older results.",
+		"ActionSummaryList":       "Current dry-run setting and action counts in request order.",
+		"ActionSummaryInfo":       "Action counts for an incident.",
+		"IncidentActionSummary":   "Notification counts by status and automation counts by status prefixed with automation_.",
 		"IncidentInfo":            "An incident record and its latest evidence.",
 		"IncidentList":            "One page of incidents and a cursor to load older records.",
 		"IncidentTransitionInfo":  "A recorded incident state transition.",
@@ -350,6 +360,13 @@ func document() object {
 	constrain("IncidentInfo", "last_success_at_ms", object{"description": "Most recent successful observation timestamp for this check in Unix milliseconds, or `null`."})
 	constrain("IncidentInfo", "last_evidence_at_ms", object{"description": "Most recent observation timestamp attached to this incident in Unix milliseconds."})
 	constrain("IncidentInfo", "next_reminder_at_ms", object{"description": "Next scheduled reminder timestamp in Unix milliseconds, or `null`."})
+	schemas["ActionSummaryInfo"].(object)["examples"] = []any{actionSummary}
+	constrain("ActionSummaryInfo", "counts", object{"examples": []any{actionCounts}})
+	constrain("ActionSummaryList", "summaries", object{"maxItems": server.MaxSummaryIds})
+	constrain("ActionSummaryInfo", "incident_id", object{"minimum": 1, "examples": []any{1}})
+	for field := range schemas["IncidentActionSummary"].(object)["properties"].(object) {
+		constrain("IncidentActionSummary", field, object{"minimum": 0})
+	}
 	constrain("IncidentList", "incidents", object{"description": "Matching incidents in descending ID order."})
 	constrain("IncidentList", "next_cursor", object{"description": "Cursor for older incidents, or `null` at the end."})
 	constrain("IncidentTransitionInfo", "id", object{"description": "Numeric transition identifier.", "minimum": 1})

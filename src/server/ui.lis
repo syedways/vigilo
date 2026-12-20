@@ -10,7 +10,7 @@ const PAGE = "<!doctype html>
 <meta name='viewport' content='width=device-width, initial-scale=1'>
 <title>{{.Title}} | Vigilo</title>
 <link rel='stylesheet' href='/assets/app.css?v=__ASSET_VERSION__'>
-<script type='module' src='/assets/app.js?v=__ASSET_VERSION__'></script>
+<script type='module' src='/assets/__SCRIPT__.js?v=__ASSET_VERSION__'></script>
 <a class='skip-link' href='#main-content'>Skip to main content</a>
 <header>
   <div class='brand-nav'>
@@ -89,8 +89,16 @@ fn parse_page(
   page_id: string,
   asset_version: string,
 ) -> Result<Ref<template.Template>, error> {
+  let script = if page_id == "incidents" { "incidents" } else { "app" }
   let shell = strings
-    .NewReplacer("__PAGE_ID__", page_id, "__ASSET_VERSION__", asset_version)
+    .NewReplacer(
+      "__SCRIPT__",
+      script,
+      "__PAGE_ID__",
+      page_id,
+      "__ASSET_VERSION__",
+      asset_version,
+    )
     .Replace(PAGE)
   template.New("page").Parse(f"{shell}{content}").wrap_err("parse server page")
 }

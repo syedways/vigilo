@@ -4,6 +4,7 @@ import { mkdtempDisposable, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { gzipSync } from "node:zlib";
 
+import { initIncidents } from "../web/incidents";
 import { initDashboard } from "../web/dashboard";
 import {
   type AgentInfo,
@@ -52,7 +53,7 @@ function jsonResponse(body: unknown, status = 200): Response {
   });
 }
 
-function createDomHarness(initialPage: "overview" | "checks" | "agents", href = "http://127.0.0.1:8080/") {
+function createDomHarness(initialPage: "overview" | "checks" | "agents" | "incidents", href = "http://127.0.0.1:8080/") {
   let activeElement: FakeElement | null = null;
   let currentHref = href;
   const docListeners = new Map<string, Set<() => void>>();
@@ -254,6 +255,10 @@ function createDomHarness(initialPage: "overview" | "checks" | "agents", href = 
       set.add(fn);
     }
 
+    removeEventListener(type: string, fn: (ev?: unknown) => void): void {
+      this.listeners.get(type)?.delete(fn);
+    }
+
     dispatchEvent(type: string, ev?: unknown): void {
       const event = ev ?? { currentTarget: this, target: this, button: 0, preventDefault() {} };
       for (const fn of this.listeners.get(type) ?? []) fn(event);
@@ -336,6 +341,16 @@ function createDomHarness(initialPage: "overview" | "checks" | "agents", href = 
     dl.append(dt1, dd1, dt2, dd2);
     footer.append(dl);
     main.append(ov, footer);
+  } else if (initialPage === "incidents") {
+    const form = new FakeElement("form");
+    const input = new FakeElement("input");
+    input.setAttribute("name", "check");
+    const select = new FakeElement("select");
+    select.setAttribute("name", "state");
+    const host = new FakeElement("div");
+    host.setAttribute("data-vigilo-incidents", "0");
+    form.append(input, select);
+    main.append(form, host);
   } else if (initialPage === "checks") {
     const tableScroll = new FakeElement("div");
     tableScroll.setAttribute("class", "table-scroll");
@@ -458,17 +473,17 @@ describe("Interactive dashboard", () => {
     const built = await $`bun run tools/build-web.ts --out-dir ${scratch.path}`.quiet();
     expect(built.exitCode).toBe(0);
 
-    let totalRaw = 0;
-    let totalGzip = 0;
-    for (const file of ["app.js", "app.css"]) {
+    const sizes = new Map<string, { raw: number; gzip: number }>();
+    for (const file of ["app.js", "incidents.js", "app.css"]) {
       const checkedIn = await readFile(join("assets/dist", file));
       const rebuilt = await readFile(join(scratch.path, file));
       expect(Buffer.compare(checkedIn, rebuilt), `${file} drifted from web/ sources`).toBe(0);
-      totalRaw += checkedIn.length;
-      totalGzip += gzipSync(checkedIn, { level: 9 }).length;
+      sizes.set(file, { raw: checkedIn.length, gzip: gzipSync(checkedIn, { level: 9 }).length });
     }
-    expect(totalRaw).toBeLessThanOrEqual(40 * 1024);
-    expect(totalGzip).toBeLessThanOrEqual(15 * 1024);
+    for (const script of ["app.js", "incidents.js"]) {
+      expect(sizes.get(script)!.raw + sizes.get("app.css")!.raw).toBeLessThanOrEqual(40 * 1024);
+      expect(sizes.get(script)!.gzip + sizes.get("app.css")!.gzip).toBeLessThanOrEqual(15 * 1024);
+    }
 
     const css = await readFile("web/styles.css", "utf8");
     expect(css).toContain("color-scheme: light dark");
@@ -532,6 +547,501 @@ describe("Interactive dashboard", () => {
       harness.restoreGlobal();
     }
   });
+
+  it("keeps incident detail, independent cursors and expanded attempts across refreshes", async () => {
+    const ui = createDomHarness("incidents", "http://localhost/incidents");
+    const requests: string[] = [];
+    const now = 1797382800000;
+    const incident = {
+      id: 2, check_id: "backup", check_name: "Backup", source: "host", state: "firing",
+      opened_at_ms: now, next_reminder_at_ms: now + 60_000, last_evidence_at_ms: now,
+      reason: "future_code", detail: "<script>private evidence</script>", suppressed_by: "router", silenced_by: "deploy",
+    };
+    let overlap = true;
+    let recoveredDuringRead = false;
+    let delayedAttempt: AbortSignal | undefined;
+    let delayAttempts = false;
+    let newest = 2;
+    let mode = 200;
+    const fetchFn = async (path: string, opts: RequestInit) => {
+      requests.push(path);
+      expect(opts.cache).toBe("no-store");
+      expect(opts.credentials).toBe("same-origin");
+      const { pathname, searchParams: q } = new URL(path, ui.locationHref);
+      switch (pathname) {
+        case "/api/v1/incidents": {
+          if (overlap) {
+            if (q.get("state") === "firing") {
+              await Promise.resolve();
+              recoveredDuringRead = true;
+              return jsonResponse({ incidents: [{ ...incident, id: 4 }, incident], next_cursor: null });
+            }
+            const recovered = { ...incident, id: 4, state: "recovered" };
+            return jsonResponse({ incidents: recoveredDuringRead ? [recovered] : [], next_cursor: null });
+          }
+          const id = q.get("cursor") ? 1 : newest;
+          return jsonResponse({
+            incidents: q.get("state") === "recovered" ? [] : [{ ...incident, id }],
+            next_cursor: id > 1 ? "old+" : null,
+          });
+        }
+        case "/api/v1/action-summaries":
+          if (mode !== 200) return jsonResponse({}, mode);
+          return jsonResponse({
+            dry_run: true, summaries: q.get("incidents")?.split(",").map(id => ({
+              incident_id: Number(id), counts: {
+                failed: 2, automation_succeeded: 1, automation_failed: 2, automation_uncertain: 1,
+                automation_suppressed: 1, automation_dry_run: 1,
+              },
+            })) ?? [],
+          });
+        case "/api/v1/silences":
+          return jsonResponse({ silences: [
+            { id: "deploy", reason: "Planned window", checks: ["backup"], groups: [], starts_at_ms: 0, ends_at_ms: now, active: true },
+            { id: "other", checks: [], groups: [], starts_at_ms: null, ends_at_ms: now, active: true },
+          ] });
+        case "/api/v1/incidents/2":
+          return jsonResponse(incident);
+        case "/api/v1/notifications":
+          if (q.has("cursor")) return jsonResponse({ notifications: [], next_cursor: null });
+          return jsonResponse({
+            notifications: [{
+              id: 7, destination: "alerts", destination_kind: "ntfy", event_kind: "open",
+              attempt_count: 2, max_attempts: 2, status: "failed", created_at_ms: now,
+            }],
+            next_cursor: "n/1",
+          });
+        case "/api/v1/notifications/7/attempts":
+          if (delayAttempts) {
+            delayedAttempt = opts.signal!;
+            await new Promise(resolve => delayedAttempt!.addEventListener("abort", resolve));
+            return jsonResponse({}, 403);
+          }
+          if (mode !== 200) return jsonResponse({}, mode);
+          return jsonResponse({ attempts: [
+            { attempt_number: 3, attempted_at_ms: now + 200, outcome: "newer-attempt", duration_ms: 10 },
+            { attempt_number: 2, attempted_at_ms: now + 100, outcome: "failed", status_code: 502, detail: "HTTP 502", duration_ms: 15 },
+            { attempt_number: 1, attempted_at_ms: now, outcome: "interrupted", duration_ms: 0 },
+          ] });
+        case "/api/v1/automations":
+          return jsonResponse({
+            automations: ["succeeded", "failed", "uncertain", "suppressed", "dry_run"].map(status => ({
+              automation: "wake", kind: "http_get", status, created_at_ms: now,
+            })),
+            next_cursor: "a+1",
+          });
+        default:
+          if (pathname.endsWith("/transitions")) return jsonResponse({ transitions: [
+            { ...incident, occurred_at_ms: now, from_state: "pending", to_state: "firing" },
+            { ...incident, occurred_at_ms: now - 500, from_state: "unknown", to_state: "pending" },
+          ] });
+          throw new Error("unexpected request " + path);
+      }
+    };
+    const live = initIncidents(ui.doc, fetchFn as typeof fetch)!;
+    try {
+      await Bun.sleep(0);
+      expect(ui.live.textContent).toContain("Live");
+      expect(requests).toHaveLength(7);
+      expect(requests).toContain("/api/v1/action-summaries?incidents=2%2C4");
+      expect(ui.main.querySelectorAll("#incident-4")).toHaveLength(1);
+      expect(ui.main.textContent).toContain("Notifications for #2");
+      overlap = false;
+      expect(requests.some(p => p.endsWith("/attempts"))).toBe(false);
+      const text = ui.main.textContent;
+      for (const part of ["Dry-run mode", "future_code", "private evidence", "2 failed, 1 automation ok",
+        "Suppressed by router", "Silenced by deploy", "Planned window", "Next reminder",
+        "uncertain", "suppressed", "dry_run", "succeeded"]) expect(text).toContain(part);
+      expect(text).toContain("1970-01-01T00:00:00Z to ");
+      expect(text).toContain("Until 2026-12-16T01:00:00Z");
+      expect(text.indexOf("Unknown → Pending")).toBeLessThan(text.indexOf("Pending → Firing"));
+      expect(ui.main.querySelector("script")).toBeNull();
+
+      const pause = ui.live.querySelector("button")!;
+      pause.click();
+      newest = 3;
+      const beforeExpand = requests.length;
+      const attempts = ui.main.querySelector("#attempts-7")!;
+      attempts.focus();
+      attempts.click();
+      await Bun.sleep(0);
+      expect(ui.activeElement).toBe(ui.main.querySelector("#attempts-7"));
+      expect(ui.main.textContent).toContain("#1 interrupted");
+      expect(ui.main.textContent.match(/HTTP 502/g)).toHaveLength(1);
+      expect(requests.slice(beforeExpand)).toEqual(["/api/v1/notifications/7/attempts"]);
+      expect(ui.main.querySelector("#incident-3")).toBeNull();
+      expect(ui.main.textContent).not.toContain("newer-attempt");
+      ui.triggerPopState("/incidents#main-content");
+      ui.triggerPopState("/incidents");
+      await Bun.sleep(0);
+      expect(requests).toHaveLength(beforeExpand + 1);
+      expect(ui.main.textContent).toContain("Notifications for #2");
+      expect(ui.main.textContent).toContain("#1 interrupted");
+      mode = 503;
+      attempts.click();
+      expect(requests).toHaveLength(beforeExpand + 1);
+      expect(ui.main.textContent).not.toContain("#1 interrupted");
+      expect(attempts.getAttribute("aria-expanded")).toBe("false");
+      attempts.click();
+      await Bun.sleep(0);
+      expect(ui.main.textContent).toContain("Close and reopen to retry");
+      attempts.click();
+      mode = 200;
+      attempts.click();
+      await Bun.sleep(0);
+      pause.click();
+      await Bun.sleep(0);
+      expect(ui.main.textContent).toContain("Notifications for #2");
+      expect(ui.main.textContent).toContain("#1 interrupted");
+      expect(ui.main.querySelector("#incident-3")).not.toBeNull();
+      const refreshedAttempts = ui.main.querySelector("#attempts-7")!;
+      refreshedAttempts.click();
+      delayAttempts = true;
+      refreshedAttempts.click();
+      expect(delayedAttempt?.aborted).toBe(false);
+      ui.main.querySelector("#older-notifications")!.click();
+      expect(delayedAttempt?.aborted).toBe(true);
+      delayAttempts = false;
+      await Bun.sleep(0);
+      expect(ui.live.textContent).toContain("Live");
+      ui.main.querySelector("#older-automations")!.click();
+      await Bun.sleep(0);
+      expect(ui.locationHref).toContain("notif_cursor=n%2F1");
+      expect(ui.locationHref).toContain("automation_cursor=a%2B1");
+      expect(requests).toContain("/api/v1/notifications?incident=2&cursor=n%2F1");
+      expect(ui.main.textContent).toContain("No older notifications recorded.");
+      ui.main.querySelector("#latest-notifications")!.click();
+      await Bun.sleep(0);
+      expect(ui.locationHref).not.toContain("notif_cursor");
+      expect(ui.locationHref).toContain("automation_cursor=a%2B1");
+      expect(ui.main.querySelector("#attempts-7")).not.toBeNull();
+      ui.main.querySelector("#older-firing")!.click();
+      await Bun.sleep(0);
+      await live.refresh();
+      expect(ui.locationHref).toContain("cursor=old%2B");
+      expect(ui.main.querySelector("#incident-1")).not.toBeNull();
+      ui.triggerPopState("/incidents?incident=2");
+      await Bun.sleep(0);
+      expect(ui.main.textContent).toContain("Notifications for #2");
+      ui.main.querySelector("#incident-3")!.click();
+      await Bun.sleep(0);
+      expect(ui.locationHref).toContain("incident=3");
+      expect(ui.activeElement).toBe(ui.main.querySelector("#incident-detail"));
+
+      ui.main.querySelector("[name=check]")!.value = "backup";
+      ui.main.querySelector("[name=state]")!.value = "recovered";
+      ui.main.querySelector("form")!.dispatchEvent("submit");
+      await Bun.sleep(0);
+      expect(ui.locationHref).toContain("state=recovered&check=backup");
+      expect(ui.main.textContent).toContain("No incidents recorded.");
+      ui.triggerPopState("/incidents?incident=2");
+      await Bun.sleep(0);
+      mode = 503;
+      await live.refresh();
+      expect(ui.live.textContent).toContain("Disconnected");
+      expect(ui.main.textContent).toContain("private evidence");
+      mode = 200;
+      ui.setVisibility("hidden");
+      const hiddenCount = requests.length;
+      await live.refresh();
+      expect(requests).toHaveLength(hiddenCount);
+      ui.setVisibility("visible");
+      await Bun.sleep(0);
+      expect(ui.live.textContent).toContain("Live");
+      ui.main.querySelector("#incident-3")!.click();
+      pause.click();
+      await Bun.sleep(0);
+      expect(ui.locationHref).toContain("incident=3");
+      expect(ui.main.textContent).not.toContain("private evidence");
+      expect(ui.main.textContent).toContain("Refresh to retry");
+      mode = 503;
+      ui.triggerPopState("/incidents?incident=2");
+      await Bun.sleep(0);
+      expect(ui.main.textContent).toContain("Refresh to retry");
+      expect(ui.main.textContent).not.toContain("private evidence");
+      mode = 200;
+      await live.refresh();
+      expect(ui.main.textContent).toContain("Notifications for #2");
+      ui.triggerPopState("/incidents?incident=3");
+      await Bun.sleep(0);
+      expect(ui.main.textContent).toContain("Notifications for #3");
+      const pausedCount = requests.length;
+      ui.setVisibility("hidden");
+      ui.setVisibility("visible");
+      expect(requests).toHaveLength(pausedCount);
+      mode = 503;
+      await live.refresh();
+      expect(ui.live.textContent).toContain("Paused");
+      expect(ui.banner.textContent).toContain("Refresh failed");
+      expect(ui.main.textContent).toContain("Notifications for #3");
+      mode = 200;
+      await live.refresh();
+      expect(ui.banner.hidden).toBe(true);
+      expect(ui.announce.textContent).toContain("Live updates paused");
+      expect(ui.live.textContent).toContain("Paused");
+      pause.click();
+      await Bun.sleep(0);
+      mode = 403;
+      await live.refresh();
+      expect(ui.main.textContent).toBe("Incidents");
+      expect(ui.live.textContent).toContain("Auth required");
+      const count = requests.length;
+      await live.refresh();
+      expect(requests).toHaveLength(count);
+    } finally {
+      live.destroy();
+      ui.restoreGlobal();
+    }
+  });
+
+  for (const evidence of ["transition", "notification", "superseded opening", "queued automation"]) {
+    it("retries a filtered firing list when recovery appears in a " + evidence, async () => {
+      const ui = createDomHarness("incidents", "http://localhost/incidents?state=firing&incident=4");
+      const row = { id: 4, check_name: "Backup", opened_at_ms: 1000, last_evidence_at_ms: 2000 };
+      let reads = 0;
+      let persistent = false;
+      const fetchFn = async (path: string) => {
+        switch (new URL(path, ui.locationHref).pathname) {
+          case "/api/v1/incidents":
+            reads++;
+            return jsonResponse({ incidents: reads === 1 || persistent ? [{ ...row, state: "firing" }] : [] });
+          case "/api/v1/action-summaries": {
+            const counts = evidence === "queued automation" ? { automation_abandoned: 1 }
+              : evidence === "transition" ? {} : { suppressed: 1 };
+            return jsonResponse({ summaries: reads === 1 || persistent ? [{ incident_id: 4, counts }] : [] });
+          }
+          case "/api/v1/incidents/4":
+            return jsonResponse({ ...row, state: "recovered", recovered_at_ms: 2000 });
+          case "/api/v1/incidents/4/transitions":
+            return jsonResponse({ transitions: evidence === "transition" ? [
+              { from_state: "firing", to_state: "recovered", occurred_at_ms: 2000 },
+            ] : [] });
+          case "/api/v1/notifications":
+            return jsonResponse({ notifications: evidence === "notification" || evidence === "superseded opening" ? [{
+              id: 7, event_kind: evidence === "notification" ? "recover" : "open", status: "suppressed",
+              suppression_reason: evidence === "notification" ? "silence" : "superseded",
+              created_at_ms: 2000, attempt_count: 0, max_attempts: 1,
+            }] : [] });
+          case "/api/v1/automations":
+            return jsonResponse({ automations: evidence === "queued automation" ? [
+              { automation: "wake", status: "abandoned", created_at_ms: 1000, detail: "incident recovered before execution" },
+            ] : [] });
+          default:
+            return jsonResponse({ summaries: [], automations: [], silences: [] });
+        }
+      };
+      const live = initIncidents(ui.doc, fetchFn as typeof fetch)!;
+      try {
+        await Bun.sleep(0);
+        expect(reads).toBe(2);
+        expect(ui.main.querySelector("#incident-4")).toBeNull();
+        expect(ui.main.textContent).toContain("No incidents on this page.");
+        expect(ui.main.textContent).toContain("Recovered");
+        const previous = ui.main.textContent;
+        persistent = true;
+        await live.refresh();
+        expect(reads).toBe(4);
+        expect(ui.live.textContent).toContain("Disconnected");
+        expect(ui.main.textContent).toBe(previous);
+      } finally {
+        live.destroy();
+        ui.restoreGlobal();
+      }
+    });
+  }
+
+  for (const replaced of [false, true]) {
+    it("rechecks the reminder deadline after " + (replaced ? "supersession" : "dispatch"), async () => {
+      const ui = createDomHarness("incidents", "http://localhost/incidents?state=firing");
+      let deadline = 2000;
+      let reads = 0;
+      const row = () => ({ id: 4, check_name: "Backup", state: "firing", opened_at_ms: 500,
+        last_evidence_at_ms: 1000, next_reminder_at_ms: deadline });
+      const fetchFn = async (path: string) => {
+        switch (new URL(path, ui.locationHref).pathname) {
+          case "/api/v1/incidents":
+            reads++;
+            return jsonResponse({ incidents: [row()] });
+          case "/api/v1/incidents/4":
+            return jsonResponse(row());
+          case "/api/v1/action-summaries":
+            return jsonResponse({ summaries: [{ incident_id: 4, counts: { suppressed: 1 } }] });
+          case "/api/v1/notifications":
+            deadline = 3000;
+            return jsonResponse({ notifications: [{
+              id: 7, event_kind: "reminder", status: "suppressed", created_at_ms: replaced ? 1000 : 2000,
+              suppression_reason: replaced ? "superseded" : "silence", attempt_count: 0, max_attempts: 1,
+            }] });
+          default:
+            return jsonResponse({ silences: [], transitions: [], automations: [] });
+        }
+      };
+      const live = initIncidents(ui.doc, fetchFn as typeof fetch)!;
+      try {
+        await Bun.sleep(0);
+        expect(reads).toBe(2);
+        expect(ui.main.textContent).toContain("Next reminder 1970-01-01T00:00:03Z");
+        expect(ui.main.textContent).not.toContain("Next reminder 1970-01-01T00:00:02Z");
+        await live.refresh();
+        expect(reads).toBe(3);
+        expect(ui.live.textContent).toContain("Live");
+      } finally {
+        live.destroy();
+        ui.restoreGlobal();
+      }
+    });
+  }
+
+  for (const cause of ["restart", "recovery"]) {
+    it("rechecks an off-list pinned incident when an automation is abandoned on " + cause, async () => {
+      const ui = createDomHarness("incidents", "http://localhost/incidents?state=firing&incident=4&transition_cursor=old");
+      let recovered = false;
+      let reads = 0;
+      const fetchFn = async (path: string) => {
+        switch (new URL(path, ui.locationHref).pathname) {
+          case "/api/v1/incidents":
+            reads++;
+            return jsonResponse({ incidents: [] });
+          case "/api/v1/incidents/4":
+            return jsonResponse({ id: 4, check_name: "Backup", opened_at_ms: 1000, last_evidence_at_ms: 2000,
+              state: recovered ? "recovered" : "firing" });
+          case "/api/v1/automations":
+            recovered = cause === "recovery";
+            return jsonResponse({ automations: [{
+              automation: "wake", status: "abandoned", created_at_ms: 1000,
+              detail: recovered ? "incident recovered before execution" : "server restarted",
+            }] });
+          default:
+            return jsonResponse({ transitions: [], notifications: [], silences: [], summaries: [] });
+        }
+      };
+      const live = initIncidents(ui.doc, fetchFn as typeof fetch)!;
+      try {
+        await Bun.sleep(0);
+        expect(ui.main.textContent).toContain("abandoned");
+        if (cause === "restart") {
+          expect(reads).toBe(1);
+          expect(ui.main.textContent).toContain("Firing");
+          expect(ui.main.textContent).toContain("server restarted");
+        } else {
+          expect(reads).toBe(2);
+          expect(ui.main.textContent).toContain("Recovered");
+          expect(ui.main.textContent).toContain("incident recovered before execution");
+        }
+      } finally {
+        live.destroy();
+        ui.restoreGlobal();
+      }
+    });
+  }
+
+  it("retries when selected action totals and detail disagree in either read order", async () => {
+    const ui = createDomHarness("incidents", "http://localhost/incidents?state=firing");
+    let reads = 0;
+    let staleSummary = true;
+    let automationFailed = false;
+    let staleAutomation = false;
+    let missingNotification = false;
+    let olderNotifications = false;
+    let sent = 1;
+    const fetchFn = async (path: string) => {
+      switch (new URL(path, ui.locationHref).pathname) {
+        case "/api/v1/incidents":
+          reads++;
+          return jsonResponse({ incidents: [
+            { id: 1, state: "firing", check_name: "Backup", opened_at_ms: 1000, last_evidence_at_ms: 1000 },
+          ] });
+        case "/api/v1/action-summaries": {
+          const counts = {
+            [staleSummary ? "pending" : "sent"]: sent,
+            [automationFailed ? "automation_failed" : "automation_pending"]: 1,
+          };
+          staleSummary = false;
+          if (olderNotifications) sent = 2;
+          return jsonResponse({ summaries: [{ incident_id: 1, counts }] });
+        }
+        case "/api/v1/notifications":
+          if (missingNotification) {
+            missingNotification = false;
+            return jsonResponse({ notifications: [] });
+          }
+          return jsonResponse({ notifications: [
+            { id: 2, status: "sent", created_at_ms: 1000, attempt_count: 1, max_attempts: 1 },
+          ], next_cursor: olderNotifications ? "older" : null });
+        case "/api/v1/automations": {
+          const status = automationFailed && !staleAutomation ? "failed" : "in_flight";
+          staleAutomation = false;
+          return jsonResponse({ automations: [{ automation: "wake", status, created_at_ms: 1000 }] });
+        }
+        default:
+          return jsonResponse({ silences: [], transitions: [] });
+      }
+    };
+    const live = initIncidents(ui.doc, fetchFn as typeof fetch)!;
+    try {
+      await Bun.sleep(0);
+      expect(reads).toBe(2);
+      expect(ui.main.textContent).toContain("1 sent, 1 automation pending");
+      expect(ui.main.textContent).toContain("in_flight");
+      automationFailed = true;
+      staleAutomation = true;
+      await live.refresh();
+      expect(reads).toBe(4);
+      expect(ui.main.textContent).toContain("1 sent, 1 automation failed");
+      expect(ui.main.textContent).not.toContain("in_flight");
+      missingNotification = true;
+      await live.refresh();
+      expect(reads).toBe(6);
+      olderNotifications = true;
+      await live.refresh();
+      expect(reads).toBe(8);
+      expect(ui.main.textContent).toContain("2 sent, 1 automation failed");
+      expect(ui.main.textContent).toContain("Older notifications");
+      expect(ui.live.textContent).toContain("Live");
+    } finally {
+      live.destroy();
+      ui.restoreGlobal();
+    }
+  });
+
+  for (const denied of [401, 403]) {
+    it("clears incident evidence when expanding an attempt returns " + denied, async () => {
+      const ui = createDomHarness("incidents", "http://localhost/incidents?incident=1");
+      let attemptReads = 0;
+      const fetchFn = async (path: string) => {
+        const url = new URL(path, ui.locationHref);
+        switch (url.pathname) {
+          case "/api/v1/incidents":
+            return jsonResponse({ incidents: url.searchParams.get("state") === "firing" ? [{
+              id: 1, state: "firing", check_name: "private", opened_at_ms: 1000, last_evidence_at_ms: 1000,
+            }] : [] });
+          case "/api/v1/action-summaries":
+            return jsonResponse({ summaries: [{ incident_id: 1, counts: { failed: 1 } }] });
+          case "/api/v1/notifications":
+            return jsonResponse({ notifications: [{ id: 9, status: "failed", attempt_count: 1, max_attempts: 1, created_at_ms: 1000 }] });
+          case "/api/v1/notifications/9/attempts":
+            attemptReads++;
+            return new Response(null, { status: denied });
+          default:
+            return jsonResponse({ transitions: [], automations: [], silences: [] });
+        }
+      };
+      const live = initIncidents(ui.doc, fetchFn as typeof fetch)!;
+      try {
+        await Bun.sleep(0);
+        expect(ui.main.textContent).toContain("private");
+        expect(attemptReads).toBe(0);
+        ui.main.querySelector("#attempts-9")!.click();
+        await Bun.sleep(0);
+        expect(attemptReads).toBe(1);
+        expect(ui.main.textContent).toBe("Incidents");
+        expect(ui.live.textContent).toContain("Auth required");
+      } finally {
+        live.destroy();
+        ui.restoreGlobal();
+      }
+    });
+  }
 
   it("enforces pilot workload refresh traffic and DOM element budgets", async () => {
     const now = 1797382800000;

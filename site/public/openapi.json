@@ -171,6 +171,108 @@
       }
     },
     "schemas": {
+      "ActionSummaryInfo": {
+        "additionalProperties": false,
+        "description": "Action counts for an incident.",
+        "examples": [
+          {
+            "counts": {
+              "sent": 1,
+              "pending": 0,
+              "failed": 0,
+              "dry_run": 0,
+              "suppressed": 0,
+              "automation_succeeded": 0,
+              "automation_pending": 0,
+              "automation_failed": 0,
+              "automation_uncertain": 0,
+              "automation_dry_run": 0,
+              "automation_suppressed": 0,
+              "automation_abandoned": 0
+            },
+            "incident_id": 1
+          }
+        ],
+        "properties": {
+          "counts": {
+            "$ref": "#/components/schemas/IncidentActionSummary",
+            "examples": [
+              {
+                "sent": 1,
+                "pending": 0,
+                "failed": 0,
+                "dry_run": 0,
+                "suppressed": 0,
+                "automation_succeeded": 0,
+                "automation_pending": 0,
+                "automation_failed": 0,
+                "automation_uncertain": 0,
+                "automation_dry_run": 0,
+                "automation_suppressed": 0,
+                "automation_abandoned": 0
+              }
+            ]
+          },
+          "incident_id": {
+            "examples": [
+              1
+            ],
+            "format": "int64",
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "incident_id",
+          "counts"
+        ],
+        "type": "object"
+      },
+      "ActionSummaryList": {
+        "additionalProperties": false,
+        "description": "Current dry-run setting and action counts in request order.",
+        "properties": {
+          "dry_run": {
+            "examples": [
+              false
+            ],
+            "type": "boolean"
+          },
+          "summaries": {
+            "examples": [
+              [
+                {
+                  "counts": {
+                    "sent": 1,
+                    "pending": 0,
+                    "failed": 0,
+                    "dry_run": 0,
+                    "suppressed": 0,
+                    "automation_succeeded": 0,
+                    "automation_pending": 0,
+                    "automation_failed": 0,
+                    "automation_uncertain": 0,
+                    "automation_dry_run": 0,
+                    "automation_suppressed": 0,
+                    "automation_abandoned": 0
+                  },
+                  "incident_id": 1
+                }
+              ]
+            ],
+            "items": {
+              "$ref": "#/components/schemas/ActionSummaryInfo"
+            },
+            "maxItems": 200,
+            "type": "array"
+          }
+        },
+        "required": [
+          "dry_run",
+          "summaries"
+        ],
+        "type": "object"
+      },
       "AgentInfo": {
         "additionalProperties": false,
         "description": "A registered agent's last contact and current online state.",
@@ -1230,6 +1332,75 @@
         "required": [
           "samples",
           "next_cursor"
+        ],
+        "type": "object"
+      },
+      "IncidentActionSummary": {
+        "additionalProperties": false,
+        "description": "Notification counts by status and automation counts by status prefixed with automation_.",
+        "properties": {
+          "automation_abandoned": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "automation_dry_run": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "automation_failed": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "automation_pending": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "automation_succeeded": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "automation_suppressed": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "automation_uncertain": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "dry_run": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "failed": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "pending": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "sent": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "suppressed": {
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "sent",
+          "pending",
+          "failed",
+          "dry_run",
+          "suppressed",
+          "automation_succeeded",
+          "automation_pending",
+          "automation_failed",
+          "automation_uncertain",
+          "automation_dry_run",
+          "automation_suppressed",
+          "automation_abandoned"
         ],
         "type": "object"
       },
@@ -2692,6 +2863,77 @@
   },
   "openapi": "3.1.0",
   "paths": {
+    "/api/v1/action-summaries": {
+      "get": {
+        "description": "Requires the actions scope. Returns one row per requested incident ID in request order. IDs with no actions, including unknown IDs, have zero counts. In-flight automations count as pending. Omit incidents to read only the current dry-run setting.",
+        "operationId": "listActionSummaries",
+        "parameters": [
+          {
+            "description": "Comma-separated list of distinct positive incident IDs.",
+            "example": "1",
+            "in": "query",
+            "name": "incidents",
+            "schema": {
+              "pattern": "^[1-9][0-9]{0,18}(,[1-9][0-9]{0,18}){0,199}$",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "dry_run": false,
+                  "summaries": [
+                    {
+                      "counts": {
+                        "sent": 1,
+                        "pending": 0,
+                        "failed": 0,
+                        "dry_run": 0,
+                        "suppressed": 0,
+                        "automation_succeeded": 0,
+                        "automation_pending": 0,
+                        "automation_failed": 0,
+                        "automation_uncertain": 0,
+                        "automation_dry_run": 0,
+                        "automation_suppressed": 0,
+                        "automation_abandoned": 0
+                      },
+                      "incident_id": 1
+                    }
+                  ]
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/ActionSummaryList"
+                }
+              }
+            },
+            "description": "Notification and automation counts."
+          },
+          "400": {
+            "$ref": "#/components/responses/invalid_request"
+          },
+          "401": {
+            "$ref": "#/components/responses/unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/forbidden"
+          },
+          "405": {
+            "$ref": "#/components/responses/method_not_allowed"
+          },
+          "503": {
+            "$ref": "#/components/responses/unavailable"
+          }
+        },
+        "summary": "Count actions by incident",
+        "tags": [
+          "Actions"
+        ]
+      }
+    },
     "/api/v1/agents": {
       "get": {
         "description": "See which agents are online and when each one last reported. Vigilo lists all registered agents by name in ascending ASCII order, even those that haven’t reported yet. If no agents are registered, the list is empty.",

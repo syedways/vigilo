@@ -329,6 +329,7 @@ pub struct AutomationPage {
   pub next_before: Option<int64>,
 }
 
+#[json]
 pub struct IncidentActionSummary {
   pub sent: int,
   pub pending: int,
@@ -1288,53 +1289,47 @@ pub fn action_summaries_for_incidents(
   if ids.is_empty() { return Ok(out) }
   let (placeholders, args) = in_clause(ids)
 
-  let notif_sql = f"SELECT incident_id, status, COUNT(*)
+  // recovery changes both tables together, so read both groups in one statement
+  let query = f"SELECT incident_id, 0 AS automation, status, COUNT(*)
     FROM notifications
     WHERE incident_id IN ({placeholders})
-    GROUP BY incident_id, status"
-  let mut notif_rows = db.QueryContext(ctx, notif_sql, args...)?
-  defer notif_rows.Close()
-  while notif_rows.Next() {
-    let mut id: int64 = 0
-    let mut status = ""
-    let mut count = 0
-    notif_rows.Scan(&id, &status, &count)?
-    let mut summary = out.get(id).unwrap_or(IncidentActionSummary { .. })
-    match parse_notification_status(status)? {
-      NotificationStatus.Sent => summary.sent += count,
-      NotificationStatus.Pending => summary.pending += count,
-      NotificationStatus.Failed => summary.failed += count,
-      NotificationStatus.DryRun => summary.dry_run += count,
-      NotificationStatus.Suppressed => summary.suppressed += count,
-    }
-    out[id] = summary
-  }
-  if let Some(err) = notif_rows.Err() { return Err(err) }
-
-  let act_sql = f"SELECT incident_id, status, COUNT(*)
+    GROUP BY incident_id, status
+    UNION ALL
+    SELECT incident_id, 1, status, COUNT(*)
     FROM automation_executions
     WHERE incident_id IN ({placeholders})
     GROUP BY incident_id, status"
-  let mut act_rows = db.QueryContext(ctx, act_sql, args...)?
-  defer act_rows.Close()
-  while act_rows.Next() {
+  let bindings = args.append(args...)
+  let mut rows = db.QueryContext(ctx, query, bindings...)?
+  defer rows.Close()
+  while rows.Next() {
     let mut id: int64 = 0
+    let mut automation = false
     let mut status = ""
     let mut count = 0
-    act_rows.Scan(&id, &status, &count)?
+    rows.Scan(&id, &automation, &status, &count)?
     let mut summary = out.get(id).unwrap_or(IncidentActionSummary { .. })
-    match parse_automation_status(status)? {
-      AutomationStatus.Succeeded => summary.automation_succeeded += count,
-      AutomationStatus.Pending | AutomationStatus.InFlight => summary.automation_pending += count,
-      AutomationStatus.Failed => summary.automation_failed += count,
-      AutomationStatus.Uncertain => summary.automation_uncertain += count,
-      AutomationStatus.DryRun => summary.automation_dry_run += count,
-      AutomationStatus.Suppressed => summary.automation_suppressed += count,
-      AutomationStatus.Abandoned => summary.automation_abandoned += count,
+    if automation {
+      match parse_automation_status(status)? {
+        AutomationStatus.Succeeded => summary.automation_succeeded += count,
+        AutomationStatus.Pending | AutomationStatus.InFlight => summary.automation_pending += count,
+        AutomationStatus.Failed => summary.automation_failed += count,
+        AutomationStatus.Uncertain => summary.automation_uncertain += count,
+        AutomationStatus.DryRun => summary.automation_dry_run += count,
+        AutomationStatus.Suppressed => summary.automation_suppressed += count,
+        AutomationStatus.Abandoned => summary.automation_abandoned += count,
+      }
+    } else {
+      match parse_notification_status(status)? {
+        NotificationStatus.Sent => summary.sent += count,
+        NotificationStatus.Pending => summary.pending += count,
+        NotificationStatus.Failed => summary.failed += count,
+        NotificationStatus.DryRun => summary.dry_run += count,
+        NotificationStatus.Suppressed => summary.suppressed += count,
+      }
     }
     out[id] = summary
   }
-  if let Some(err) = act_rows.Err() { return Err(err) }
-
+  if let Some(err) = rows.Err() { return Err(err) }
   Ok(out)
 }

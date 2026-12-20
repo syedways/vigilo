@@ -93,7 +93,11 @@ run = "bun run tools/dev-demo.ts"
 [tasks."web:build"]
 description = "Build embedded dashboard JS and CSS assets"
 sources = ["web/**/*.css", "web/**/*.ts", "web/**/*.tsx", "tools/build-web.ts"]
-outputs = ["assets/dist/app.css", "assets/dist/app.js"]
+outputs = [
+  "assets/dist/app.css",
+  "assets/dist/app.js",
+  "assets/dist/incidents.js",
+]
 run = "bun run tools/build-web.ts"
 
 [tasks.build]
