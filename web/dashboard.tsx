@@ -69,8 +69,8 @@ interface DashboardState {
 function focusRestorer(doc: Document, root: Element): () => void {
   const active = doc.activeElement;
   if (!active || !root.contains(active)) return () => {};
-  const check = active.closest("[data-check-id]");
-  if (check) return () => check.querySelector("a")?.focus();
+  const check = active.closest("tr")?.getAttribute("data-check-id");
+  if (check) return () => root.querySelector<HTMLElement>(`tr[data-check-id="${CSS.escape(check)}"] a`)?.focus();
   const agent = active.closest("tr")?.getAttribute("data-agent-name");
   return () => {
     if (agent) root.querySelector<HTMLElement>(`tr[data-agent-name="${CSS.escape(agent)}"]`)?.focus();
@@ -226,8 +226,6 @@ export function initDashboard(doc: Document = document, fetchFn: typeof fetch = 
   let uptimeEl: Element | undefined;
   let syncGroupSelect = () => {};
 
-  const checkRows = new Map<string, Element>();
-
   function selectCheck(id: string, pushHistory: boolean) {
     if (!id || (state.selection.kind !== "pending" && state.selection.id === id)) return;
     paging?.abort();
@@ -241,46 +239,45 @@ export function initDashboard(doc: Document = document, fetchFn: typeof fetch = 
     void live?.refresh();
   }
 
-  function upsertCheckRow(check: CheckInfo): Element {
-    const row = checkRows.get(check.id) ?? <tr data-check-id={check.id} />;
-    checkRows.set(check.id, row);
+  function checkRow(check: CheckInfo): Element {
     const ext = safeHttpUrl(check.link);
     const current = page === "checks" && check.id === state.selection.id;
     const latest = check.latest;
-    row.replaceChildren(
-      <th scope="row">
-        <a
-          href={`/checks?check=${encodeURIComponent(check.id)}`}
-          aria-current={current ? "true" : null}
-          onClick={(e: MouseEvent) => {
-            if (page !== "checks" || e.button || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
-            e.preventDefault();
-            selectCheck(check.id, true);
-          }}>
-          {checkDisplayName(check)}
-        </a>
-        {ext && (
-          <span data-check-ext="">
-            {" ("}
-            <a href={ext} rel="noopener noreferrer">
-              Link
-            </a>
-            {")"}
+    return (
+      <tr data-check-id={check.id}>
+        <th scope="row">
+          <a
+            href={`/checks?check=${encodeURIComponent(check.id)}`}
+            aria-current={current ? "true" : null}
+            onClick={(e: MouseEvent) => {
+              if (page !== "checks" || e.button || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+              e.preventDefault();
+              selectCheck(check.id, true);
+            }}>
+            {checkDisplayName(check)}
+          </a>
+          {ext && (
+            <span data-check-ext="">
+              {" ("}
+              <a href={ext} rel="noopener noreferrer">
+                Link
+              </a>
+              {")"}
+            </span>
+          )}
+        </th>
+        <td>{check.group || "—"}</td>
+        <td>{kindLabel(check.kind)}</td>
+        <td>
+          <span class="pill" data-tone={checkOutcomeTone(check)}>
+            {checkOutcomeLabel(check, state.server?.in_startup_grace)}
           </span>
-        )}
-      </th>,
-      <td>{check.group || "—"}</td>,
-      <td>{kindLabel(check.kind)}</td>,
-      <td>
-        <span class="pill" data-tone={checkOutcomeTone(check)}>
-          {checkOutcomeLabel(check, state.server?.in_startup_grace)}
-        </span>
-      </td>,
-      <td>{reasonLabel(latest?.reason) || "—"}</td>,
-      <td>{latest?.status_code ?? "—"}</td>,
-      <td>{probeDuration(latest) ?? "—"}</td>,
+        </td>
+        <td>{reasonLabel(latest?.reason) || "—"}</td>
+        <td>{latest?.status_code ?? "—"}</td>
+        <td>{probeDuration(latest) ?? "—"}</td>
+      </tr>
     );
-    return row;
   }
 
   function renderCheckGroups(host: Element) {
@@ -303,7 +300,7 @@ export function initDashboard(doc: Document = document, fetchFn: typeof fetch = 
             <h2>
               {group.label} <span class="group-summary">{`(${group.checks.length}${notes ? ` · ${notes}` : ""})`}</span>
             </h2>
-            {renderCheckTable(group.checks.map(upsertCheckRow))}
+            {renderCheckTable(group.checks.map(checkRow))}
           </section>
         );
       });
@@ -315,7 +312,7 @@ export function initDashboard(doc: Document = document, fetchFn: typeof fetch = 
         return [
           <section class="group" data-group={group}>
             <h2>{`${GROUP_TITLES[group]} (${items.length})`}</h2>
-            {renderCheckTable(items.map(upsertCheckRow))}
+            {renderCheckTable(items.map(checkRow))}
           </section>,
         ];
       });

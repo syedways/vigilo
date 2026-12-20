@@ -204,6 +204,7 @@ describe("Interactive dashboard", () => {
       opened_at_ms: now, next_reminder_at_ms: now + 60_000, last_evidence_at_ms: now,
       reason: "future_code", detail: "<script>private evidence</script>", suppressed_by: "router", silenced_by: "deploy",
     };
+    let wrongOwner = false;
     let overlap = true;
     let recoveredDuringRead = false;
     let delayedAttempt: AbortSignal | undefined;
@@ -253,7 +254,7 @@ describe("Interactive dashboard", () => {
           if (q.has("cursor")) return jsonResponse({ notifications: [], next_cursor: null });
           return jsonResponse({
             notifications: [{
-              ...notification, id: 7, destination: "alerts", destination_kind: "ntfy", event_kind: "open",
+              ...notification, incident_id: wrongOwner ? 99 : Number(q.get("incident")), id: 7, destination: "alerts", destination_kind: "ntfy", event_kind: "open",
               attempt_count: 2, max_attempts: 2, status: "failed", created_at_ms: now,
             }],
             next_cursor: "n/1",
@@ -266,21 +267,21 @@ describe("Interactive dashboard", () => {
           }
           if (mode !== 200) return jsonResponse({}, mode);
           return jsonResponse({ attempts: [
-            { ...result, attempt_number: 3, attempted_at_ms: now + 200, outcome: "newer-attempt", duration_ms: 10 },
-            { ...result, attempt_number: 2, attempted_at_ms: now + 100, outcome: "failed", status_code: 502, detail: "HTTP 502", duration_ms: 15 },
-            { ...result, attempt_number: 1, attempted_at_ms: now, outcome: "interrupted", duration_ms: 0 },
+            { ...result, notification_id: wrongOwner ? 99 : 7, attempt_number: 3, attempted_at_ms: now + 200, outcome: "newer-attempt", duration_ms: 10 },
+            { ...result, notification_id: wrongOwner ? 99 : 7, attempt_number: 2, attempted_at_ms: now + 100, outcome: "failed", status_code: 502, detail: "HTTP 502", duration_ms: 15 },
+            { ...result, notification_id: wrongOwner ? 99 : 7, attempt_number: 1, attempted_at_ms: now, outcome: "interrupted", duration_ms: 0 },
           ] });
         case "/api/v1/automations":
           return jsonResponse({
             automations: ["succeeded", "failed", "uncertain", "suppressed", "dry_run"].map(status => ({
-              ...automation, automation: "wake", kind: "http_get", status, created_at_ms: now,
+              ...automation, incident_id: Number(q.get("incident")), automation: "wake", kind: "http_get", status, created_at_ms: now,
             })),
             next_cursor: "a+1",
           });
         default:
           if (pathname.endsWith("/transitions")) return jsonResponse({ next_cursor: null, transitions: [
-            { ...incident, occurred_at_ms: now, from_state: "pending", to_state: "firing" },
-            { ...incident, occurred_at_ms: now - 500, from_state: "unknown", to_state: "pending" },
+            { ...incident, incident_id: Number(pathname.split("/")[4]), occurred_at_ms: now, from_state: "pending", to_state: "firing" },
+            { ...incident, incident_id: Number(pathname.split("/")[4]), occurred_at_ms: now - 500, from_state: "unknown", to_state: "pending" },
           ] });
           throw new Error("unexpected request " + path);
       }
@@ -304,6 +305,12 @@ describe("Interactive dashboard", () => {
       expect(text.indexOf("Unknown → Pending")).toBeLessThan(text.indexOf("Pending → Firing"));
       expect(ui.main.querySelector("script")).toBeNull();
 
+      wrongOwner = true;
+      await live.refresh();
+      expect(ui.live.textContent).toContain("Disconnected");
+      expect(ui.main.textContent).toBe(text);
+      wrongOwner = false;
+      await live.refresh();
       const pause = ui.live.querySelector("button")!;
       pause.click();
       newest = 3;
@@ -334,6 +341,13 @@ describe("Interactive dashboard", () => {
       expect(ui.main.textContent).toContain("Close and reopen to retry");
       attempts.click();
       mode = 200;
+      wrongOwner = true;
+      attempts.click();
+      await Bun.sleep(0);
+      expect(ui.main.textContent).toContain("Close and reopen to retry");
+      expect(ui.main.textContent).not.toContain("#1 interrupted");
+      attempts.click();
+      wrongOwner = false;
       attempts.click();
       await Bun.sleep(0);
       pause.click();
@@ -461,17 +475,17 @@ describe("Interactive dashboard", () => {
             return jsonResponse({ ...row, state: "recovered", recovered_at_ms: 2000 });
           case "/api/v1/incidents/4/transitions":
             return jsonResponse({ next_cursor: null, transitions: evidence === "transition" ? [
-              { ...evidenceFields, from_state: "firing", to_state: "recovered", occurred_at_ms: 2000 },
+              { ...evidenceFields, incident_id: 4, from_state: "firing", to_state: "recovered", occurred_at_ms: 2000 },
             ] : [] });
           case "/api/v1/notifications":
             return jsonResponse({ next_cursor: null, notifications: evidence === "notification" || evidence === "superseded opening" ? [{
-              ...notification, id: 7, event_kind: evidence === "notification" ? "recover" : "open", status: "suppressed",
+              ...notification, incident_id: 4, id: 7, event_kind: evidence === "notification" ? "recover" : "open", status: "suppressed",
               suppression_reason: evidence === "notification" ? "silence" : "superseded",
               created_at_ms: 2000, attempt_count: 0, max_attempts: 1,
             }] : [] });
           case "/api/v1/automations":
             return jsonResponse({ next_cursor: null, automations: evidence === "queued automation" ? [
-              { ...automation, automation: "wake", status: "abandoned", created_at_ms: 1000, detail: "incident recovered before execution" },
+              { ...automation, incident_id: 4, automation: "wake", status: "abandoned", created_at_ms: 1000, detail: "incident recovered before execution" },
             ] : [] });
           default:
             return jsonResponse({ dry_run: false, next_cursor: null, summaries: [], automations: [], silences: [] });
@@ -516,7 +530,7 @@ describe("Interactive dashboard", () => {
           case "/api/v1/notifications":
             deadline = 3000;
             return jsonResponse({ next_cursor: null, notifications: [{
-              ...notification, id: 7, event_kind: "reminder", status: "suppressed", created_at_ms: replaced ? 1000 : 2000,
+              ...notification, incident_id: 4, id: 7, event_kind: "reminder", status: "suppressed", created_at_ms: replaced ? 1000 : 2000,
               suppression_reason: replaced ? "superseded" : "silence", attempt_count: 0, max_attempts: 1,
             }] });
           default:
@@ -555,7 +569,7 @@ describe("Interactive dashboard", () => {
           case "/api/v1/automations":
             recovered = cause === "recovery";
             return jsonResponse({ next_cursor: null, automations: [{
-              ...automation, automation: "wake", status: "abandoned", created_at_ms: 1000,
+              ...automation, incident_id: 4, automation: "wake", status: "abandoned", created_at_ms: 1000,
               detail: recovered ? "incident recovered before execution" : "server restarted",
             }] });
           default:
@@ -613,12 +627,12 @@ describe("Interactive dashboard", () => {
             return jsonResponse({ next_cursor: null, notifications: [] });
           }
           return jsonResponse({ notifications: [
-            { ...notification, id: 2, status: "sent", created_at_ms: 1000, attempt_count: 1, max_attempts: 1 },
+            { ...notification, incident_id: 1, id: 2, status: "sent", created_at_ms: 1000, attempt_count: 1, max_attempts: 1 },
           ], next_cursor: olderNotifications ? "older" : null });
         case "/api/v1/automations": {
           const status = automationFailed && !staleAutomation ? "failed" : "in_flight";
           staleAutomation = false;
-          return jsonResponse({ next_cursor: null, automations: [{ ...automation, automation: "wake", status, created_at_ms: 1000 }] });
+          return jsonResponse({ next_cursor: null, automations: [{ ...automation, incident_id: 1, automation: "wake", status, created_at_ms: 1000 }] });
         }
         default:
           return jsonResponse({ next_cursor: null, silences: [], transitions: [] });
@@ -665,7 +679,7 @@ describe("Interactive dashboard", () => {
           case "/api/v1/action-summaries":
             return jsonResponse({ dry_run: false, next_cursor: null, summaries: [{ incident_id: 1, counts: { failed: 1 } }] });
           case "/api/v1/notifications":
-            return jsonResponse({ next_cursor: null, notifications: [{ ...notification, id: 9, status: "failed", attempt_count: 1, max_attempts: 1, created_at_ms: 1000 }] });
+            return jsonResponse({ next_cursor: null, notifications: [{ ...notification, incident_id: 1, id: 9, status: "failed", attempt_count: 1, max_attempts: 1, created_at_ms: 1000 }] });
           case "/api/v1/notifications/9/attempts":
             attemptReads++;
             return new Response(null, { status: denied });
@@ -829,7 +843,7 @@ describe("Interactive dashboard", () => {
       ];
       await handle.refresh();
       expect(document.activeElement?.textContent).toBe("Public API");
-      expect(apiRow.children[0].textContent).toBe("Public API");
+      expect(harness.main.querySelector('tr[data-check-id="api"] th')?.textContent).toBe("Public API");
       expect(harness.main.querySelectorAll('section[data-group="attention"] tr[data-check-id]').length).toBe(2);
 
       // Search matches ID, display name, and group.

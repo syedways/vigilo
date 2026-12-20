@@ -52,10 +52,23 @@ const isIncident = shape({
   last_evidence_at_ms: timestamp,
   next_reminder_at_ms: maybeTime,
 });
-const isTransition = shape({ ...evidenceFields, occurred_at_ms: timestamp, from_state: text, to_state: text });
+const isTransition = shape({
+  ...evidenceFields,
+  incident_id: integer,
+  occurred_at_ms: timestamp,
+  from_state: text,
+  to_state: text,
+});
 const resultFields = { status_code: maybeNumber, duration_ms: maybeNumber, error_code: maybeText, detail: maybeText };
-const isAttempt = shape({ ...resultFields, attempt_number: integer, attempted_at_ms: timestamp, outcome: text });
+const isAttempt = shape({
+  ...resultFields,
+  notification_id: integer,
+  attempt_number: integer,
+  attempted_at_ms: timestamp,
+  outcome: text,
+});
 const actionFields = {
+  incident_id: integer,
   status: text,
   suppression_reason: maybeText,
   created_at_ms: timestamp,
@@ -200,6 +213,9 @@ async function readDetail(load: Load, selected: number, params: URLSearchParams,
     load("/api/v1/notifications" + query({ incident: selected, cursor: params.get("notif_cursor") }), isNotifications),
     load("/api/v1/automations" + query({ incident: selected, cursor: params.get("automation_cursor") }), isAutomations),
   ]);
+  for (const rows of [transitions.transitions, notifications.notifications, automations.automations]) {
+    if (rows.some((row) => row.incident_id !== selected)) throw new Error("Incident ID mismatch");
+  }
   return { item, transitions, notifications, automations };
 }
 
@@ -340,6 +356,7 @@ export function initIncidents(doc: Document = document, fetchFn: typeof fetch = 
       const load = live.loader(controller.signal);
       const page = await load("/api/v1/notifications/" + n.id + "/attempts", isAttempts);
       if (controller.signal.aborted) return;
+      if (page.attempts.some((a) => a.notification_id !== n.id)) throw new Error("Notification ID mismatch");
       const rows = page.attempts.filter((a) => a.attempt_number <= n.attempt_count);
       panel.replaceChildren(
         <ol class="timeline">
