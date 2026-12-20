@@ -1,0 +1,18 @@
+[fmt]
+printWidth = 120
+objectWrap = "collapse"
+bracketSameLine = true
+
+[lint]
+typeAware = true
+typeCheck = true
+
+[lint.rules]
+"typescript/no-explicit-any" = "error"
+"typescript/no-floating-promises" = "error"
+"typescript/no-redundant-type-constituents" = "error"
+"typescript/no-unnecessary-condition" = "error"
+"typescript/no-unsafe-assignment" = "error"
+"typescript/no-unsafe-return" = "error"
+"typescript/no-unsafe-type-assertion" = "error"
+"typescript/switch-exhaustiveness-check" = "error"

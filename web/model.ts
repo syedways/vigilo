@@ -1,6 +1,15 @@
 export type ProbeKind = "http" | "tcp" | "reported";
 export type Outcome = "up" | "down" | "skipped";
-export type FailureReason = "job_failed" | "missing_report" | "stale_success" | "dns" | "connect" | "tls" | "timeout" | "unexpected_response" | "error";
+export type FailureReason =
+  | "job_failed"
+  | "missing_report"
+  | "stale_success"
+  | "dns"
+  | "connect"
+  | "tls"
+  | "timeout"
+  | "unexpected_response"
+  | "error";
 
 export interface Sample {
   source: string;
@@ -113,9 +122,15 @@ export function checkOutcomeTone(check: CheckInfo): Tone {
 }
 
 const REASON_LABELS: Record<FailureReason, string> = {
-  job_failed: "Job failed", missing_report: "Missing report", stale_success: "Stale success",
-  dns: "DNS", connect: "Connect", tls: "TLS", timeout: "Timed out",
-  unexpected_response: "Unexpected response", error: "Error",
+  job_failed: "Job failed",
+  missing_report: "Missing report",
+  stale_success: "Stale success",
+  dns: "DNS",
+  connect: "Connect",
+  tls: "TLS",
+  timeout: "Timed out",
+  unexpected_response: "Unexpected response",
+  error: "Error",
 };
 
 export function reasonLabel(reason?: string | null): string {
@@ -124,7 +139,9 @@ export function reasonLabel(reason?: string | null): string {
 }
 
 export const GROUP_TITLES: Record<StatusGroup, string> = {
-  attention: "Needs attention", pending: "Pending", up: "Healthy",
+  attention: "Needs attention",
+  pending: "Pending",
+  up: "Healthy",
 };
 
 export function agentStatus(agent: AgentInfo): AgentStatus {
@@ -156,9 +173,7 @@ function groupKey(label: string): string {
   return label ? "group:" + label : UNGROUPED_KEY;
 }
 
-export function configuredGroups(
-  checks: readonly CheckInfo[],
-): { key: string; label: string; count: number }[] {
+export function configuredGroups(checks: readonly CheckInfo[]): { key: string; label: string; count: number }[] {
   const counts = new Map<string, number>();
   let ungrouped = 0;
   for (const check of checks) {
@@ -199,11 +214,7 @@ export function filterAndGroupChecks(
   filter: CheckFilter,
   groupFilter = "all",
 ): Record<StatusGroup, CheckInfo[]> {
-  const grouped: Record<StatusGroup, CheckInfo[]> = {
-    attention: [],
-    pending: [],
-    up: [],
-  };
+  const grouped: Record<StatusGroup, CheckInfo[]> = { attention: [], pending: [], up: [] };
   for (const check of filterChecks(checks, query, filter, groupFilter)) {
     grouped[checkGroup(check)].push(check);
   }
@@ -216,7 +227,10 @@ export function groupChecksByConfiguredGroup(
   statusFilter: CheckFilter,
   groupFilter = "all",
 ): { key: string; label: string; checks: CheckInfo[]; attention: number; pending: number; up: number }[] {
-  const buckets = new Map<string, { label: string; checks: CheckInfo[]; attention: number; pending: number; up: number }>();
+  const buckets = new Map<
+    string,
+    { label: string; checks: CheckInfo[]; attention: number; pending: number; up: number }
+  >();
   for (const check of filterChecks(checks, query, statusFilter, groupFilter)) {
     const trimmed = check.group?.trim() ?? "";
     const key = groupKey(trimmed);
@@ -245,11 +259,7 @@ export function groupChecksByConfiguredGroup(
   });
 }
 
-export function filterAgents(
-  agents: readonly AgentInfo[],
-  query: string,
-  filter: AgentFilter,
-): AgentInfo[] {
+export function filterAgents(agents: readonly AgentInfo[], query: string, filter: AgentFilter): AgentInfo[] {
   const needle = query.trim().toLowerCase();
   return agents.filter((agent) => {
     if (needle && !agent.name.toLowerCase().includes(needle)) return false;
@@ -284,43 +294,23 @@ export interface UptimeClock {
   frozenUptimeMs?: number;
 }
 
-export function syncUptimeClock(
-  prev: UptimeClock | undefined,
-  server: ServerInfo,
-  nowMs: number,
-): UptimeClock {
+export function syncUptimeClock(prev: UptimeClock | undefined, server: ServerInfo, nowMs: number): UptimeClock {
   if (!prev || prev.startedAtMs !== server.started_at_ms) {
-    return {
-      startedAtMs: server.started_at_ms,
-      baseUptimeMs: server.uptime_ms,
-      syncedAtMs: nowMs,
-    };
+    return { startedAtMs: server.started_at_ms, baseUptimeMs: server.uptime_ms, syncedAtMs: nowMs };
   }
   const projected = prev.baseUptimeMs + Math.max(0, nowMs - prev.syncedAtMs);
   // Avoid minor (<1.5s) backward jumps from poll latency while keeping server truth on larger drift.
-  const baseUptimeMs = projected > server.uptime_ms && projected - server.uptime_ms < 1500
-    ? projected
-    : server.uptime_ms;
-  return {
-    startedAtMs: server.started_at_ms,
-    baseUptimeMs,
-    syncedAtMs: nowMs,
-  };
+  const baseUptimeMs =
+    projected > server.uptime_ms && projected - server.uptime_ms < 1500 ? projected : server.uptime_ms;
+  return { startedAtMs: server.started_at_ms, baseUptimeMs, syncedAtMs: nowMs };
 }
 
 export function freezeUptimeClock(clock: UptimeClock, nowMs: number): UptimeClock {
   if (clock.frozenUptimeMs !== undefined) return clock;
-  return {
-    ...clock,
-    frozenUptimeMs: clock.baseUptimeMs + Math.max(0, nowMs - clock.syncedAtMs),
-  };
+  return { ...clock, frozenUptimeMs: clock.baseUptimeMs + Math.max(0, nowMs - clock.syncedAtMs) };
 }
 
-export function currentUptimeMs(
-  clock: UptimeClock,
-  conn: ConnectionState,
-  nowMs: number,
-): number {
+export function currentUptimeMs(clock: UptimeClock, conn: ConnectionState, nowMs: number): number {
   if (conn !== "live" || clock.frozenUptimeMs !== undefined) {
     return clock.frozenUptimeMs ?? clock.baseUptimeMs;
   }
@@ -359,11 +349,7 @@ export function selectStatusMessage(
         banner: failures ? "Refresh failed. Select Refresh to retry." : undefined,
       };
     case "stale":
-      return {
-        label: "Stale",
-        tone: "warn",
-        banner: "Data may be stale; waiting for the next successful refresh.",
-      };
+      return { label: "Stale", tone: "warn", banner: "Data may be stale; waiting for the next successful refresh." };
     case "disconnected":
       return {
         label: "Disconnected",
@@ -396,30 +382,19 @@ export function formatRelativeAge(timestampMs: number, nowMs: number): string {
   return `${Math.floor(diff / 86_400_000)}d ago`;
 }
 
-export function formatTlsExpiry(
-  expiresAtMs: number,
-  nowMs: number,
-): { iso: string; summary: string; tone: Tone } {
+export function formatTlsExpiry(expiresAtMs: number, nowMs: number): { iso: string; summary: string; tone: Tone } {
   const iso = formatUtcTimestamp(expiresAtMs);
   const diff = expiresAtMs - nowMs;
   const dayMs = 86_400_000;
   if (diff <= 0) {
     const days = Math.floor(Math.abs(diff) / dayMs);
-    return {
-      iso,
-      summary: days > 0 ? `Expired ${days}d ago` : "Expired",
-      tone: "bad",
-    };
+    return { iso, summary: days > 0 ? `Expired ${days}d ago` : "Expired", tone: "bad" };
   }
   const days = Math.floor(diff / dayMs);
   if (days < 1) {
     return { iso, summary: "Expires in <1d", tone: "warn" };
   }
-  return {
-    iso,
-    summary: `${days}d remaining`,
-    tone: days <= 14 ? "warn" : "ok",
-  };
+  return { iso, summary: `${days}d remaining`, tone: days <= 14 ? "warn" : "ok" };
 }
 
 export function formatExpectedStatus(codes?: readonly number[] | null): string {
@@ -427,10 +402,7 @@ export function formatExpectedStatus(codes?: readonly number[] | null): string {
   return [...codes].sort((a, b) => a - b).join(", ");
 }
 
-export function mergeHistorySamples(
-  latestPage: readonly Sample[],
-  olderSamples: readonly Sample[],
-): Sample[] {
+export function mergeHistorySamples(latestPage: readonly Sample[], olderSamples: readonly Sample[]): Sample[] {
   const seen = new Set<string>();
   const merged: Sample[] = [];
   for (const list of [latestPage, olderSamples]) {
@@ -466,9 +438,11 @@ export function summarizeSamples(samples: readonly Sample[]) {
   const latest = chronological.at(-1);
   durations.sort((a, b) => a - b);
   const n = durations.length;
-  const medianMs = !n ? null : n % 2 === 1
-    ? durations[(n - 1) / 2]
-    : Math.round((durations[n / 2 - 1] + durations[n / 2]) / 2);
+  const medianMs = !n
+    ? null
+    : n % 2 === 1
+      ? durations[(n - 1) / 2]
+      : Math.round((durations[n / 2 - 1] + durations[n / 2]) / 2);
   const p95Ms = durations[Math.ceil(0.95 * n) - 1];
   const reasonCounts = Array.from(reasons.entries())
     .map(([reason, count]) => ({ reason, label: reasonLabel(reason) || reason, count }))
@@ -510,10 +484,7 @@ export interface AvailabilitySlot {
   sample?: Sample;
 }
 
-export function buildAvailabilitySlots(
-  samples: readonly Sample[],
-  maxSlots = 60,
-): AvailabilitySlot[] {
+export function buildAvailabilitySlots(samples: readonly Sample[], maxSlots = 60): AvailabilitySlot[] {
   if (samples.length === 0 || maxSlots <= 0) return [];
   maxSlots = Math.min(maxSlots, samples.length);
   const slots: AvailabilitySlot[] = [];
@@ -571,14 +542,10 @@ export function buildLatencySeries(
   });
 
   const linePath = points.map((p, i) => `${i === 0 ? "M" : "L"}${p.x} ${p.y}`).join(" ");
-  const areaPath = points.length >= 2
-    ? `${linePath} L${points[points.length - 1].x} ${baseline} L${points[0].x} ${baseline} Z`
-    : "";
+  const areaPath =
+    points.length >= 2 ? `${linePath} L${points[points.length - 1].x} ${baseline} L${points[0].x} ${baseline} Z` : "";
   const midVal = Math.round(maxY / 2);
-  const yTicks = [maxY, midVal, 0].map((value) => ({
-    value,
-    y: round1(pad.top + plotH - (value / maxY) * plotH),
-  }));
+  const yTicks = [maxY, midVal, 0].map((value) => ({ value, y: round1(pad.top + plotH - (value / maxY) * plotH) }));
 
   return { yTicks, points, linePath, areaPath, startMs, endMs };
 }

@@ -3,18 +3,7 @@ export type Child = Node | string | number | boolean | null | undefined | Child[
 export const Fragment = Symbol("Fragment");
 
 const SVG_NS = "http://www.w3.org/2000/svg";
-const SVG_TAGS = new Set([
-  "svg",
-  "g",
-  "path",
-  "polyline",
-  "line",
-  "rect",
-  "circle",
-  "text",
-  "title",
-  "desc",
-]);
+const SVG_TAGS = new Set(["svg", "g", "path", "polyline", "line", "rect", "circle", "text", "title", "desc"]);
 
 type Props = Record<string, unknown> | null;
 
@@ -40,9 +29,7 @@ export function h(
     appendChild(frag, children);
     return frag;
   }
-  const node = SVG_TAGS.has(tag)
-    ? document.createElementNS(SVG_NS, tag)
-    : document.createElement(tag);
+  const node = SVG_TAGS.has(tag) ? document.createElementNS(SVG_NS, tag) : document.createElement(tag);
   if (props) {
     for (const [key, value] of Object.entries(props)) {
       if (key === "children" || value == null || value === false) continue;

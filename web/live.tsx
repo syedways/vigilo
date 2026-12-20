@@ -3,8 +3,11 @@
 /** @jsxFrag Fragment */
 import { Fragment, h } from "./dom";
 import {
-  type ConnectionState, deriveConnectionState, formatUtcTimestamp,
-  nextBackoffMs, selectStatusMessage,
+  type ConnectionState,
+  deriveConnectionState,
+  formatUtcTimestamp,
+  nextBackoffMs,
+  selectStatusMessage,
 } from "./model";
 
 export type Load = <T>(path: string) => Promise<T>;
@@ -36,14 +39,27 @@ export function startLive(doc: Document, fetchFn: typeof fetch, view: LiveView) 
 
   liveHost.replaceChildren(
     <>
-      <span class="pill" ref={(el: Element) => { pillEl = el as HTMLElement; }}>Connecting</span>
-      <span class="live-meta" aria-label="Last updated" ref={(el: Element) => { updatedEl = el as HTMLElement; }}>
+      <span
+        class="pill"
+        ref={(el: Element) => {
+          pillEl = el as HTMLElement;
+        }}>
+        Connecting
+      </span>
+      <span
+        class="live-meta"
+        aria-label="Last updated"
+        ref={(el: Element) => {
+          updatedEl = el as HTMLElement;
+        }}>
         Connecting...
       </span>
       <button
         type="button"
         aria-pressed="false"
-        ref={(el: Element) => { pauseBtn = el as HTMLElement; }}
+        ref={(el: Element) => {
+          pauseBtn = el as HTMLElement;
+        }}
         onClick={() => {
           state.paused = !state.paused;
           if (state.paused) {
@@ -55,16 +71,14 @@ export function startLive(doc: Document, fetchFn: typeof fetch, view: LiveView) 
             syncStatusUi();
             void poll(true);
           }
-        }}
-      >
+        }}>
         Pause
       </button>
       <button
         type="button"
         onClick={() => {
           if (state.conn !== "unauthorized") void poll(true);
-        }}
-      >
+        }}>
         Refresh
       </button>
     </>,
@@ -82,12 +96,7 @@ export function startLive(doc: Document, fetchFn: typeof fetch, view: LiveView) 
 
   function syncStatusUi() {
     const nowMs = Date.now();
-    const eff = deriveConnectionState({
-      paused: state.paused,
-      conn: state.conn,
-      lastOkMs: state.lastOkMs,
-      nowMs,
-    });
+    const eff = deriveConnectionState({ paused: state.paused, conn: state.conn, lastOkMs: state.lastOkMs, nowMs });
     view.tick?.(eff, nowMs);
     const info = selectStatusMessage(eff, state.failures);
     pillEl.textContent = info.label;

@@ -93,11 +93,21 @@ function focusRestorer(doc: Document, root: HTMLElement): () => void {
   };
 }
 
-function SummaryCard({ label, valueRef, initial = "0" }: { label: string; initial?: string; valueRef: (el: HTMLElement) => void }) {
+function SummaryCard({
+  label,
+  valueRef,
+  initial = "0",
+}: {
+  label: string;
+  initial?: string;
+  valueRef: (el: HTMLElement) => void;
+}) {
   return (
     <div class="card">
       <div class="card-label">{label}</div>
-      <div class="card-value" ref={valueRef}>{initial}</div>
+      <div class="card-value" ref={valueRef}>
+        {initial}
+      </div>
     </div>
   );
 }
@@ -115,7 +125,9 @@ function FilterToolbar<T extends string>(props: {
 }) {
   return (
     <div class="toolbar">
-      <label class="sr-only" for={props.id}>{props.label}</label>
+      <label class="sr-only" for={props.id}>
+        {props.label}
+      </label>
       <input
         id={props.id}
         type="search"
@@ -124,8 +136,12 @@ function FilterToolbar<T extends string>(props: {
         onInput={(e: Event) => props.onSearch((e.currentTarget as HTMLInputElement).value)}
       />
       {props.extra}
-      <ToggleGroup label={props.groupLabel} options={props.options}
-        selected={props.initialFilter} onChange={props.onFilter} />
+      <ToggleGroup
+        label={props.groupLabel}
+        options={props.options}
+        selected={props.initialFilter}
+        onChange={props.onFilter}
+      />
     </div>
   );
 }
@@ -142,8 +158,13 @@ function mountPage(main: HTMLElement, ...nodes: Element[]) {
 }
 
 const DETAIL_FOCUS_SELECTORS = [
-  ".avail-bar", ".chart-point", "summary", ".history-jump", ".detail-badges a",
-  ".history-header button", ".history-actions button",
+  ".avail-bar",
+  ".chart-point",
+  "summary",
+  ".history-jump",
+  ".detail-badges a",
+  ".history-header button",
+  ".history-actions button",
 ];
 
 function detailFocus(host: HTMLElement, active: Element | null) {
@@ -172,7 +193,11 @@ function setupAgents(main: HTMLElement, doc: Document, state: DashboardState) {
         row = (
           <tr data-agent-name={agent.name} tabindex="-1">
             <th scope="row">{agent.name}</th>
-            <td><span class="pill" data-tone="warn">Never seen</span></td>
+            <td>
+              <span class="pill" data-tone="warn">
+                Never seen
+              </span>
+            </td>
             <td>—</td>
           </tr>
         ) as HTMLTableRowElement;
@@ -190,9 +215,7 @@ function setupAgents(main: HTMLElement, doc: Document, state: DashboardState) {
       }
       return row;
     });
-    agentsHost.replaceChildren(
-      <DataTable columns={["Machine", "Status", "Last contact (UTC)"]}>{rows}</DataTable>,
-    );
+    agentsHost.replaceChildren(<DataTable columns={["Machine", "Status", "Last contact (UTC)"]}>{rows}</DataTable>);
     restore();
   };
 
@@ -291,14 +314,17 @@ export function initDashboard(doc: Document = document, fetchFn: typeof fetch = 
                 if (me.metaKey || me.ctrlKey || me.shiftKey || me.altKey) return;
                 e.preventDefault();
                 selectCheck(check.id, true);
-              }}
-            >
+              }}>
               {checkDisplayName(check)}
             </a>
           </th>
           <td>—</td>
           <td>{kindLabel(check.kind)}</td>
-          <td><span class="pill" data-tone="warn">Pending</span></td>
+          <td>
+            <span class="pill" data-tone="warn">
+              Pending
+            </span>
+          </td>
           <td>—</td>
           <td>—</td>
           <td>—</td>
@@ -326,7 +352,9 @@ export function initDashboard(doc: Document = document, fetchFn: typeof fetch = 
         headerCell.append(
           <span data-check-ext="">
             {" ("}
-            <a href={extUrl} rel="noopener noreferrer">Link</a>
+            <a href={extUrl} rel="noopener noreferrer">
+              Link
+            </a>
             {")"}
           </span>,
         );
@@ -357,15 +385,13 @@ export function initDashboard(doc: Document = document, fetchFn: typeof fetch = 
         const notes = [
           group.attention > 0 ? `${group.attention} needs attention` : null,
           group.pending > 0 ? `${group.pending} pending` : null,
-        ].filter(Boolean).join(", ");
+        ]
+          .filter(Boolean)
+          .join(", ");
         return (
           <section class="group" data-config-group={group.key}>
             <h2>
-              {group.label}
-              {" "}
-              <span class="group-summary">
-                {`(${group.checks.length}${notes ? ` · ${notes}` : ""})`}
-              </span>
+              {group.label} <span class="group-summary">{`(${group.checks.length}${notes ? ` · ${notes}` : ""})`}</span>
             </h2>
             {renderCheckTable(group.checks.map(upsertCheckRow))}
           </section>
@@ -417,11 +443,7 @@ export function initDashboard(doc: Document = document, fetchFn: typeof fetch = 
       lastGroupSig = sig;
       groupSelectEl.replaceChildren(
         <option value="all">All groups</option>,
-        ...groups.map((g) => (
-          <option value={g.key}>
-            {`${g.label} (${g.count})`}
-          </option>
-        )),
+        ...groups.map((g) => <option value={g.key}>{`${g.label} (${g.count})`}</option>),
       );
       groupSelectEl.value = state.groupFilter;
     };
@@ -431,17 +453,21 @@ export function initDashboard(doc: Document = document, fetchFn: typeof fetch = 
         id="check-group-filter"
         aria-label="Filter checks by configured group"
         hidden
-        ref={(el: Element) => { groupSelectEl = el as HTMLSelectElement; }}
+        ref={(el: Element) => {
+          groupSelectEl = el as HTMLSelectElement;
+        }}
         onChange={(e: Event) => {
           state.groupFilter = (e.currentTarget as HTMLSelectElement).value || "all";
           onChange();
-        }}
-      >
+        }}>
         <option value="all">All groups</option>
       </select>,
       <ToggleGroup<GroupMode>
         label="Group checks by"
-        options={[["status", "By status"], ["group", "By group"]]}
+        options={[
+          ["status", "By status"],
+          ["group", "By group"],
+        ]}
         selected={state.groupMode}
         onChange={(mode) => {
           state.groupMode = mode;
@@ -488,14 +514,46 @@ export function initDashboard(doc: Document = document, fetchFn: typeof fetch = 
     mount.replaceChildren(
       <section aria-label="Live checks">
         <section class="summary-grid" aria-label="Monitoring summary">
-          <SummaryCard label="Needs attention" valueRef={(el) => { attentionEl = el; }} />
-          <SummaryCard label="Pending" valueRef={(el) => { pendingEl = el; }} />
-          <SummaryCard label="Healthy" valueRef={(el) => { upEl = el; }} />
-          <SummaryCard label="Agents online" initial="0/0" valueRef={(el) => { agentsEl = el; }} />
-          <SummaryCard label="Server uptime" initial="0s" valueRef={(el) => { uptimeEl = el; }} />
+          <SummaryCard
+            label="Needs attention"
+            valueRef={(el) => {
+              attentionEl = el;
+            }}
+          />
+          <SummaryCard
+            label="Pending"
+            valueRef={(el) => {
+              pendingEl = el;
+            }}
+          />
+          <SummaryCard
+            label="Healthy"
+            valueRef={(el) => {
+              upEl = el;
+            }}
+          />
+          <SummaryCard
+            label="Agents online"
+            initial="0/0"
+            valueRef={(el) => {
+              agentsEl = el;
+            }}
+          />
+          <SummaryCard
+            label="Server uptime"
+            initial="0s"
+            valueRef={(el) => {
+              uptimeEl = el;
+            }}
+          />
         </section>
         {makeCheckToolbar(() => renderCheckGroups(groupsHost))}
-        <div data-vigilo-groups="" ref={(el: Element) => { groupsHost = el as HTMLElement; }} />
+        <div
+          data-vigilo-groups=""
+          ref={(el: Element) => {
+            groupsHost = el as HTMLElement;
+          }}
+        />
       </section>,
     );
 
@@ -508,8 +566,9 @@ export function initDashboard(doc: Document = document, fetchFn: typeof fetch = 
           {"Server started "}
           <time
             datetime={initialIso || undefined}
-            ref={(el: Element) => { footerTimeEl = el as HTMLElement; }}
-          >
+            ref={(el: Element) => {
+              footerTimeEl = el as HTMLElement;
+            }}>
             {initialTime?.textContent ?? "—"}
           </time>
           {" (UTC)"}
@@ -549,14 +608,21 @@ export function initDashboard(doc: Document = document, fetchFn: typeof fetch = 
     const renderDetail = () => {
       const check = state.selectedDetail ?? state.checks.find((c) => c.id === state.selectedCheck);
       // reported jobs can have historical runs without a current result.
-      const detail = check && check.kind !== "reported" && !check.latest && state.samples.length
-        ? { ...check, latest: state.samples[0] }
-        : check;
+      const detail =
+        check && check.kind !== "reported" && !check.latest && state.samples.length
+          ? { ...check, latest: state.samples[0] }
+          : check;
       const now = Date.now();
       const latest = detail?.latest;
       const tls = latest?.tls_expires_at_ms;
-      const signature = JSON.stringify([detail, state.samples, state.historyNextCursor,
-        state.loadingMoreHistory, state.server?.in_startup_grace, tls && formatTlsExpiry(tls, now)]);
+      const signature = JSON.stringify([
+        detail,
+        state.samples,
+        state.historyNextCursor,
+        state.loadingMoreHistory,
+        state.server?.in_startup_grace,
+        tls && formatTlsExpiry(tls, now),
+      ]);
       const age = detailHost.querySelector(".sample-age");
       if (signature === previous) {
         if (age && latest) age.textContent = formatRelativeAge(latest.checked_at_ms, now);
@@ -575,7 +641,9 @@ export function initDashboard(doc: Document = document, fetchFn: typeof fetch = 
           hasMoreHistory={state.historyNextCursor != null && state.samples.length < MAX_HISTORY_SAMPLES}
           loadingMoreHistory={state.loadingMoreHistory}
           nowMs={now}
-          onHistoryFilter={(next) => { state.historyFilter = next; }}
+          onHistoryFilter={(next) => {
+            state.historyFilter = next;
+          }}
           onLoadMore={() => {
             void loadMoreHistory();
           }}
@@ -608,9 +676,8 @@ export function initDashboard(doc: Document = document, fetchFn: typeof fetch = 
     };
   }
 
-  const updateView = page === "overview" ? setupOverview()
-    : page === "checks" ? setupChecks()
-    : setupAgents(main, doc, state);
+  const updateView =
+    page === "overview" ? setupOverview() : page === "checks" ? setupChecks() : setupAgents(main, doc, state);
 
   async function loadMoreHistory() {
     if (destroyed || state.loadingMoreHistory || !state.historyNextCursor || !state.selectedCheck) return;
@@ -630,9 +697,7 @@ export function initDashboard(doc: Document = document, fetchFn: typeof fetch = 
       const loaded = state.samples === previousPage ? previousPage : mergeHistorySamples(state.samples, previousPage);
       state.samples = mergeHistorySamples(loaded, pageJson.samples);
       state.paged = true;
-      state.historyNextCursor = state.samples.length >= MAX_HISTORY_SAMPLES
-        ? null
-        : (pageJson.next_cursor ?? null);
+      state.historyNextCursor = state.samples.length >= MAX_HISTORY_SAMPLES ? null : (pageJson.next_cursor ?? null);
     } catch {
       if (controller.signal.aborted) return;
     }
@@ -688,9 +753,7 @@ export function initDashboard(doc: Document = document, fetchFn: typeof fetch = 
         const [detail, history] = result;
         state.selectedCheck = detail.id;
         state.selectedDetail = detail;
-        state.samples = state.paged
-          ? mergeHistorySamples(history.samples, state.samples)
-          : history.samples;
+        state.samples = state.paged ? mergeHistorySamples(history.samples, state.samples) : history.samples;
         if (!state.paged) state.historyNextCursor = history.next_cursor ?? null;
       }
 
