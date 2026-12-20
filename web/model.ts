@@ -1,5 +1,4 @@
 export type ProbeKind = "http" | "tcp" | "reported";
-export type Outcome = "up" | "down" | "skipped";
 export type FailureReason =
   | "job_failed"
   | "missing_report"
@@ -11,33 +10,32 @@ export type FailureReason =
   | "unexpected_response"
   | "error";
 
-export interface Sample {
+export type Sample = {
   source: string;
   checked_at_ms: number;
   duration_ms: number;
-  outcome: Outcome | string;
-  reason?: FailureReason | string | null;
   status_code?: number | null;
   tls_expires_at_ms?: number | null;
-  detail?: string | null;
-}
+} & (
+  | { outcome: "skipped"; reason?: null; detail?: string | null }
+  | { outcome: "up"; reason?: null; detail?: null }
+  | { outcome: "down"; reason: FailureReason; detail?: string | null }
+);
 
 export interface CheckInfo {
   id: string;
   name?: string;
-  kind: ProbeKind | string;
+  kind: ProbeKind;
   group?: string | null;
   link?: string | null;
   stale?: boolean;
   latest?: Sample | null;
 }
 
-export interface CheckDetail extends CheckInfo {
-  interval_ms: number;
-  timeout_ms: number;
-  expected_status?: number[] | null;
-  follow_redirects?: boolean | null;
-}
+export type CheckDetail = CheckInfo & { interval_ms: number; timeout_ms: number } & (
+    | { kind: "http"; expected_status: number[] | null; follow_redirects: boolean }
+    | { kind: "tcp" | "reported"; expected_status: null; follow_redirects: null }
+  );
 
 export interface ServerInfo {
   started_at_ms: number;
@@ -103,7 +101,7 @@ export function kindLabel(kind: string): string {
 export function outcomeLabel(sample?: Sample | null): string {
   if (!sample) return "Pending";
   if (sample.outcome === "skipped") return "Skipped";
-  return sample.outcome === "up" ? "Up" : sample.outcome === "down" ? "Down" : "Error";
+  return sample.outcome === "up" ? "Up" : "Down";
 }
 
 export function checkOutcomeLabel(check: CheckInfo, inStartupGrace = false): string {
@@ -133,9 +131,99 @@ const REASON_LABELS: Record<FailureReason, string> = {
   error: "Error",
 };
 
+function isReason(value: unknown): value is FailureReason {
+  return typeof value === "string" && Object.hasOwn(REASON_LABELS, value);
+}
+
 export function reasonLabel(reason?: string | null): string {
-  if (!reason) return "";
-  return Object.hasOwn(REASON_LABELS, reason) ? REASON_LABELS[reason as FailureReason] : reason;
+  return isReason(reason) ? REASON_LABELS[reason] : (reason ?? "");
+}
+
+export function record(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+export function timestamp(value: unknown): value is number {
+  return typeof value === "number" && Number.isInteger(value) && Math.abs(value) <= 8.64e15;
+}
+
+function optionalTimestamp(value: unknown) {
+  return value == null || timestamp(value);
+}
+
+function optionalString(value: unknown) {
+  return value == null || typeof value === "string";
+}
+
+function isSample(value: unknown): value is Sample {
+  if (
+    !record(value) ||
+    typeof value.source !== "string" ||
+    !timestamp(value.checked_at_ms) ||
+    !Number.isSafeInteger(value.duration_ms) ||
+    (value.status_code != null && !Number.isSafeInteger(value.status_code)) ||
+    !optionalTimestamp(value.tls_expires_at_ms)
+  )
+    return false;
+  if (value.outcome === "skipped") return value.reason == null && optionalString(value.detail);
+  return value.outcome === "up"
+    ? value.reason == null && value.detail == null
+    : value.outcome === "down" && isReason(value.reason) && optionalString(value.detail);
+}
+
+function isCheck(value: unknown): value is CheckInfo {
+  return (
+    record(value) &&
+    typeof value.id === "string" &&
+    (value.kind === "http" || value.kind === "tcp" || value.kind === "reported") &&
+    (value.name === undefined || typeof value.name === "string") &&
+    (value.stale === undefined || typeof value.stale === "boolean") &&
+    optionalString(value.group) &&
+    optionalString(value.link) &&
+    (value.latest == null || isSample(value.latest))
+  );
+}
+
+export function isDetail(value: unknown): value is CheckDetail {
+  return (
+    record(value) &&
+    isCheck(value) &&
+    Number.isSafeInteger(value.interval_ms) &&
+    Number.isSafeInteger(value.timeout_ms) &&
+    (value.kind !== "http"
+      ? value.follow_redirects === null && value.expected_status === null
+      : typeof value.follow_redirects === "boolean" &&
+        (value.expected_status === null ||
+          (Array.isArray(value.expected_status) && value.expected_status.every(Number.isInteger))))
+  );
+}
+
+export function isHistory(value: unknown): value is HistoryPage {
+  return (
+    record(value) && Array.isArray(value.samples) && value.samples.every(isSample) && optionalString(value.next_cursor)
+  );
+}
+
+export function isStatus(value: unknown): value is StatusSnapshot {
+  return (
+    record(value) &&
+    timestamp(value.captured_at_ms) &&
+    record(value.server) &&
+    timestamp(value.server.started_at_ms) &&
+    Number.isSafeInteger(value.server.uptime_ms) &&
+    (value.server.startup_grace_ms === undefined || Number.isSafeInteger(value.server.startup_grace_ms)) &&
+    (value.server.in_startup_grace === undefined || typeof value.server.in_startup_grace === "boolean") &&
+    Array.isArray(value.checks) &&
+    value.checks.every(isCheck) &&
+    Array.isArray(value.agents) &&
+    value.agents.every(
+      (a: unknown) =>
+        record(a) &&
+        typeof a.name === "string" &&
+        typeof a.online === "boolean" &&
+        optionalTimestamp(a.last_contact_ms),
+    )
+  );
 }
 
 export const GROUP_TITLES: Record<StatusGroup, string> = {
@@ -343,11 +431,9 @@ export function selectStatusMessage(
     case "live":
       return { label: "Live", tone: "ok" };
     case "paused":
-      return {
-        label: "Paused",
-        tone: "warn",
-        banner: failures ? "Refresh failed. Select Refresh to retry." : undefined,
-      };
+      return failures
+        ? { label: "Paused", tone: "warn", banner: "Refresh failed. Select Refresh to retry." }
+        : { label: "Paused", tone: "warn" };
     case "stale":
       return { label: "Stale", tone: "warn", banner: "Data may be stale; waiting for the next successful refresh." };
     case "disconnected":
@@ -418,14 +504,17 @@ export function mergeHistorySamples(latestPage: readonly Sample[], olderSamples:
 }
 
 export function summarizeSamples(samples: readonly Sample[]) {
-  const chronological: Sample[] = [];
+  // history arrives in descending row order, so reverse before the stable timestamp sort
+  const chronological = samples
+    .filter((s) => s.outcome !== "skipped")
+    .reverse()
+    .sort((a, b) => a.checked_at_ms - b.checked_at_ms);
+  const latest = chronological.at(-1);
   let up = 0;
   const durations: number[] = [];
-  const reasons = new Map<string, number>();
+  const reasons = new Map<FailureReason, number>();
 
-  for (const sample of samples) {
-    if (sample.outcome === "skipped") continue;
-    chronological.push(sample);
+  for (const sample of chronological) {
     if (sample.outcome === "up") up++;
     durations.push(Math.max(0, sample.duration_ms));
     if (sample.reason) {
@@ -433,16 +522,13 @@ export function summarizeSamples(samples: readonly Sample[]) {
     }
   }
 
-  // history arrives in descending row order, so reverse before the stable timestamp sort
-  chronological.reverse().sort((a, b) => a.checked_at_ms - b.checked_at_ms);
-  const latest = chronological.at(-1);
   durations.sort((a, b) => a - b);
   const n = durations.length;
   const medianMs = !n
     ? null
     : n % 2 === 1
-      ? durations[(n - 1) / 2]
-      : Math.round((durations[n / 2 - 1] + durations[n / 2]) / 2);
+      ? durations[(n - 1) / 2]!
+      : Math.round((durations[n / 2 - 1]! + durations[n / 2]!) / 2);
   const p95Ms = durations[Math.ceil(0.95 * n) - 1];
   const reasonCounts = Array.from(reasons.entries())
     .map(([reason, count]) => ({ reason, label: reasonLabel(reason) || reason, count }))
@@ -454,7 +540,7 @@ export function summarizeSamples(samples: readonly Sample[]) {
     up,
     down: n - up,
     availabilityPct: n ? (up / n) * 100 : null,
-    spanMs: latest ? latest.checked_at_ms - chronological[0].checked_at_ms : 0,
+    spanMs: latest ? latest.checked_at_ms - chronological[0]!.checked_at_ms : 0,
     latestMs: latest?.duration_ms ?? null,
     minMs: durations[0] ?? null,
     medianMs,
@@ -481,7 +567,7 @@ export interface AvailabilitySlot {
   total: number;
   up: number;
   tone: Tone;
-  sample?: Sample;
+  sample: Sample | undefined;
 }
 
 export function buildAvailabilitySlots(samples: readonly Sample[], maxSlots = 60): AvailabilitySlot[] {
@@ -494,11 +580,11 @@ export function buildAvailabilitySlots(samples: readonly Sample[], maxSlots = 60
     const end = Math.floor(((i + 1) * n) / maxSlots);
     let up = 0;
     for (let j = start; j < end; j++) {
-      if (samples[j].outcome === "up") up++;
+      if (samples[j]!.outcome === "up") up++;
     }
     slots.push({
-      startMs: samples[start].checked_at_ms,
-      endMs: samples[end - 1].checked_at_ms,
+      startMs: samples[start]!.checked_at_ms,
+      endMs: samples[end - 1]!.checked_at_ms,
       sample: end - start === 1 ? samples[start] : undefined,
       total: end - start,
       up,
@@ -543,7 +629,7 @@ export function buildLatencySeries(
 
   const linePath = points.map((p, i) => `${i === 0 ? "M" : "L"}${p.x} ${p.y}`).join(" ");
   const areaPath =
-    points.length >= 2 ? `${linePath} L${points[points.length - 1].x} ${baseline} L${points[0].x} ${baseline} Z` : "";
+    points.length >= 2 ? `${linePath} L${points[points.length - 1]!.x} ${baseline} L${points[0]!.x} ${baseline} Z` : "";
   const midVal = Math.round(maxY / 2);
   const yTicks = [maxY, midVal, 0].map((value) => ({ value, y: round1(pad.top + plotH - (value / maxY) * plotH) }));
 

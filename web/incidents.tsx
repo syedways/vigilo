@@ -3,99 +3,113 @@
 /** @jsxFrag Fragment */
 import { Fragment, h } from "./dom";
 import { type Load, startLive } from "./live";
-import { formatDurationMs, formatUtcTimestamp, reasonLabel } from "./model";
+import { formatDurationMs, formatUtcTimestamp, reasonLabel, record, timestamp } from "./model";
 
-interface Evidence {
-  source: string;
-  reason: string | null;
-  status_code: number | null;
-  detail: string | null;
-  suppressed_by: string | null;
-  silenced_by: string | null;
-  consecutive_failures: number;
-  consecutive_successes: number;
+type Guard<T> = (value: unknown) => value is T;
+type Decoded<G> = G extends Guard<infer T> ? T : never;
+
+function shape<T>(fields: { [K in keyof T]: Guard<T[K]> }): Guard<T> {
+  return (value): value is T => {
+    if (!record(value)) return false;
+    for (const key in fields) if (!fields[key](value[key])) return false;
+    return true;
+  };
 }
 
-interface Incident extends Evidence {
-  id: number;
-  check_id: string;
-  check_name: string;
-  state: string;
-  opened_at_ms: number;
-  recovered_at_ms: number | null;
-  last_success_at_ms: number | null;
-  last_evidence_at_ms: number;
-  next_reminder_at_ms: number | null;
+function list<T>(valid: Guard<T>): Guard<T[]> {
+  return (value): value is T[] => Array.isArray(value) && value.every(valid);
 }
 
-interface Transition extends Evidence {
-  occurred_at_ms: number;
-  from_state: string;
-  to_state: string;
+function nullable<T>(valid: Guard<T>): Guard<T | null> {
+  return (value): value is T | null => value === null || valid(value);
 }
 
-interface Result {
-  status_code: number | null;
-  duration_ms: number | null;
-  error_code: string | null;
-  detail: string | null;
-}
-
-interface Attempt extends Result {
-  attempt_number: number;
-  attempted_at_ms: number;
-  outcome: string;
-}
-
-interface Action {
-  status: string;
-  suppression_reason: string | null;
-  created_at_ms: number;
-  completed_at_ms: number | null;
-}
-
-interface Notification extends Action {
-  id: number;
-  event_kind: string;
-  destination: string;
-  destination_kind: string;
-  attempt_count: number;
-  max_attempts: number;
-  last_status_code: number | null;
-  last_error: string | null;
-  next_attempt_at_ms: number | null;
-}
-
-interface Automation extends Action, Result {
-  automation: string;
-  kind: string;
-  attempted_at_ms: number | null;
-}
-
-interface Silence {
-  id: string;
-  reason: string | null;
-  active: boolean;
-  expired: boolean;
-  starts_at_ms: number | null;
-  ends_at_ms: number;
-  checks: string[];
-  groups: string[];
-}
-
-interface Summaries {
-  dry_run: boolean;
-  summaries: { incident_id: number; counts: Record<string, number> }[];
-}
-
-type Page<K extends string, T> = Record<K, T[]> & { next_cursor: string | null };
+const text = (value: unknown) => typeof value === "string";
+const integer = (value: unknown): value is number => Number.isSafeInteger(value);
+const bool = (value: unknown) => typeof value === "boolean";
+const maybeText = nullable(text);
+const maybeNumber = nullable(integer);
+const maybeTime = nullable(timestamp);
+const evidenceFields = {
+  source: text,
+  reason: maybeText,
+  status_code: maybeNumber,
+  detail: maybeText,
+  suppressed_by: maybeText,
+  silenced_by: maybeText,
+  consecutive_failures: integer,
+  consecutive_successes: integer,
+};
+const isIncident = shape({
+  ...evidenceFields,
+  id: integer,
+  check_id: text,
+  check_name: text,
+  state: (v): v is "firing" | "recovered" => v === "firing" || v === "recovered",
+  opened_at_ms: timestamp,
+  recovered_at_ms: maybeTime,
+  last_success_at_ms: maybeTime,
+  last_evidence_at_ms: timestamp,
+  next_reminder_at_ms: maybeTime,
+});
+const isTransition = shape({ ...evidenceFields, occurred_at_ms: timestamp, from_state: text, to_state: text });
+const resultFields = { status_code: maybeNumber, duration_ms: maybeNumber, error_code: maybeText, detail: maybeText };
+const isAttempt = shape({ ...resultFields, attempt_number: integer, attempted_at_ms: timestamp, outcome: text });
+const actionFields = {
+  status: text,
+  suppression_reason: maybeText,
+  created_at_ms: timestamp,
+  completed_at_ms: maybeTime,
+};
+const isNotification = shape({
+  ...actionFields,
+  id: integer,
+  event_kind: text,
+  destination: text,
+  destination_kind: text,
+  attempt_count: integer,
+  max_attempts: integer,
+  last_status_code: maybeNumber,
+  last_error: maybeText,
+  next_attempt_at_ms: maybeTime,
+});
+const isAutomation = shape({
+  ...actionFields,
+  ...resultFields,
+  automation: text,
+  kind: text,
+  attempted_at_ms: maybeTime,
+});
+const isSilence = shape({
+  id: text,
+  reason: maybeText,
+  active: bool,
+  expired: bool,
+  starts_at_ms: maybeTime,
+  ends_at_ms: timestamp,
+  checks: list(text),
+  groups: list(text),
+});
+const isCounts = (v: unknown): v is Record<string, number> => record(v) && Object.values(v).every(integer);
+const isSummaries = shape({ dry_run: bool, summaries: list(shape({ incident_id: integer, counts: isCounts })) });
+const isIncidents = shape({ incidents: list(isIncident), next_cursor: maybeText });
+const isTransitions = shape({ transitions: list(isTransition), next_cursor: maybeText });
+const isNotifications = shape({ notifications: list(isNotification), next_cursor: maybeText });
+const isAutomations = shape({ automations: list(isAutomation), next_cursor: maybeText });
+const isAttempts = shape({ attempts: list(isAttempt) });
+const isSilences = shape({ silences: list(isSilence) });
+type Incident = Decoded<typeof isIncident>;
+type Notification = Decoded<typeof isNotification>;
+type Evidence = Incident | Decoded<typeof isTransition>;
+type Action = Notification | Decoded<typeof isAutomation>;
+type Result = Decoded<typeof isAttempt> | Decoded<typeof isAutomation>;
 
 function query(fields: Record<string, string | number | null>) {
   const params = new URLSearchParams();
   for (const [key, value] of Object.entries(fields)) {
     if (value) params.set(key, String(value));
   }
-  return params.size ? "?" + params : "";
+  return params.size ? "?" + params.toString() : "";
 }
 
 function time(ms: number) {
@@ -104,7 +118,7 @@ function time(ms: number) {
 }
 
 function label(value: string) {
-  return value[0].toUpperCase() + value.slice(1).replaceAll("_", " ");
+  return value.charAt(0).toUpperCase() + value.slice(1).replaceAll("_", " ");
 }
 
 function counters(item: Evidence) {
@@ -139,7 +153,7 @@ function evidence(item: Evidence) {
   );
 }
 
-function countsLabel(counts: Summaries["summaries"][number]["counts"]) {
+function countsLabel(counts: Record<string, number>) {
   return Object.entries(counts)
     .filter(([, count]) => count > 0)
     .map(
@@ -179,15 +193,12 @@ function actionStatus(item: Action) {
 
 async function readDetail(load: Load, selected: number, params: URLSearchParams, visible: Map<number, Incident>) {
   const path = "/api/v1/incidents/" + selected;
-  const item = visible.get(selected) ?? (await load<Incident>(path));
+  const item = visible.get(selected) ?? (await load(path, isIncident));
+  if (item.id !== selected) throw new Error("Incident ID mismatch");
   const [transitions, notifications, automations] = await Promise.all([
-    load<Page<"transitions", Transition>>(path + "/transitions" + query({ cursor: params.get("transition_cursor") })),
-    load<Page<"notifications", Notification>>(
-      "/api/v1/notifications" + query({ incident: selected, cursor: params.get("notif_cursor") }),
-    ),
-    load<Page<"automations", Automation>>(
-      "/api/v1/automations" + query({ incident: selected, cursor: params.get("automation_cursor") }),
-    ),
+    load(path + "/transitions" + query({ cursor: params.get("transition_cursor") }), isTransitions),
+    load("/api/v1/notifications" + query({ incident: selected, cursor: params.get("notif_cursor") }), isNotifications),
+    load("/api/v1/automations" + query({ incident: selected, cursor: params.get("automation_cursor") }), isAutomations),
   ]);
   return { item, transitions, notifications, automations };
 }
@@ -197,8 +208,8 @@ async function incidentLists(load: Load, params: URLSearchParams) {
   const state = params.get("state");
   const check = params.get("check");
   const page = async (filter: string | null) => ({
+    ...(await load("/api/v1/incidents" + query({ state: filter, check, cursor }), isIncidents)),
     filter,
-    ...(await load<Page<"incidents", Incident>>("/api/v1/incidents" + query({ state: filter, check, cursor }))),
   });
   if (state || cursor) return [await page(state)];
 
@@ -251,24 +262,21 @@ async function incidentChanged(load: Load, detail: Awaited<ReturnType<typeof rea
     automations.automations.some((a) => a.status === "abandoned") ||
     notifications.notifications.some((n) => n.suppression_reason === "superseded");
   if (!dispatched && !canceled) return false;
-  const current = await load<Incident>("/api/v1/incidents/" + item.id);
+  const current = await load("/api/v1/incidents/" + item.id, isIncident);
   return current.state !== item.state || current.next_reminder_at_ms !== due;
 }
 
 async function snapshot(load: Load, params: URLSearchParams, pinned: number) {
   // recovery or action completion can commit between the list and history reads.
   for (let attempt = 0; attempt < 2; attempt++) {
-    const [lists, silences] = await Promise.all([
-      incidentLists(load, params),
-      load<{ silences: Silence[] }>("/api/v1/silences"),
-    ]);
+    const [lists, silences] = await Promise.all([incidentLists(load, params), load("/api/v1/silences", isSilences)]);
     const visible = new Map<number, Incident>();
     for (const list of lists) {
       for (const item of list.incidents) visible.set(item.id, item);
     }
     const selected = Number(params.get("incident")) || pinned || visible.keys().next().value;
     const [summary, detail] = await Promise.all([
-      load<Summaries>("/api/v1/action-summaries" + query({ incidents: [...visible.keys()].join(",") })),
+      load("/api/v1/action-summaries" + query({ incidents: [...visible.keys()].join(",") }), isSummaries),
       selected ? readDetail(load, selected, params, visible) : undefined,
     ]);
     if (detail && visible.has(detail.item.id)) {
@@ -328,8 +336,9 @@ export function initIncidents(doc: Document = document, fetchFn: typeof fetch = 
     panel.textContent = "Loading attempts…";
     try {
       // the retry budget caps attempts at 20, within a single page.
+      if (!live) return;
       const load = live.loader(controller.signal);
-      const page = await load<Page<"attempts", Attempt>>("/api/v1/notifications/" + n.id + "/attempts");
+      const page = await load("/api/v1/notifications/" + n.id + "/attempts", isAttempts);
       if (controller.signal.aborted) return;
       const rows = page.attempts.filter((a) => a.attempt_number <= n.attempt_count);
       panel.replaceChildren(
@@ -356,7 +365,7 @@ export function initIncidents(doc: Document = document, fetchFn: typeof fetch = 
     const entry = expanded.get(n.id);
     const panel = entry?.panel ?? <div />;
     if (entry && entry.count !== n.attempt_count) void loadAttempts(n, panel);
-    const toggle = (event: MouseEvent) => {
+    const toggle = (event: MouseEvent & { currentTarget: Element }) => {
       const open = expanded.get(n.id);
       if (open) {
         open.controller.abort();
@@ -365,7 +374,7 @@ export function initIncidents(doc: Document = document, fetchFn: typeof fetch = 
       } else {
         void loadAttempts(n, panel);
       }
-      (event.currentTarget as Element).setAttribute("aria-expanded", String(!open));
+      event.currentTarget.setAttribute("aria-expanded", String(!open));
     };
     return (
       <div>
@@ -382,7 +391,7 @@ export function initIncidents(doc: Document = document, fetchFn: typeof fetch = 
     );
   }
 
-  function navigate(target?: string, focus = "incident-list") {
+  const navigate = (target?: string, focus = "incident-list") => {
     if (target) win.history.pushState(null, "", target);
     const next = new URL(win.location.href).searchParams;
     if (!target && next.toString() === params.toString()) return;
@@ -395,7 +404,7 @@ export function initIncidents(doc: Document = document, fetchFn: typeof fetch = 
     closeAttempts();
     focusAfterNavigation = focus;
     void live?.refresh();
-  }
+  };
 
   function link(search: string, title: string, id: string, focus = "incident-list", current = false) {
     const href = "/incidents" + search;
@@ -420,7 +429,7 @@ export function initIncidents(doc: Document = document, fetchFn: typeof fetch = 
       copy.set("incident", String(pinned));
       if (cursor) copy.set(key, cursor);
       else copy.delete(key);
-      return "?" + copy;
+      return "?" + copy.toString();
     };
     return (
       <>
@@ -534,7 +543,7 @@ export function initIncidents(doc: Document = document, fetchFn: typeof fetch = 
     );
   }
 
-  function render(data: Awaited<ReturnType<typeof snapshot>>) {
+  const render = (data: Awaited<ReturnType<typeof snapshot>>) => {
     const { lists, detail, summary, silences } = data;
     const check = params.get("check");
     const state = params.get("state");
@@ -620,7 +629,7 @@ export function initIncidents(doc: Document = document, fetchFn: typeof fetch = 
       target?.focus({ preventScroll: true });
     }
     focusAfterNavigation = "";
-  }
+  };
 
   const live = startLive(doc, fetchFn, {
     unauthorized() {

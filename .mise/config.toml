@@ -2,7 +2,7 @@
 go = "1.27"
 node = "26.15.0"
 aube = "2.11.3"
-bun = "1.4.5"
+bun = "1.5.0"
 uv = "0.13.13"
 vacuum = "0.43.0"
 "pypi:schemathesis" = "4.35.2"
@@ -90,6 +90,11 @@ raw_args = true
 quiet = true
 run = "bun run tools/dev-demo.ts"
 
+[tasks."web:check"]
+description = "Check dashboard formatting, types and lint rules"
+dir = "{{config_root}}/web"
+run = ["bun fmt --check", "bun lint --max-warnings 0 ."]
+
 [tasks."web:build"]
 description = "Build embedded dashboard JS and CSS assets"
 sources = ["web/**/*.css", "web/**/*.ts", "web/**/*.tsx", "tools/build-web.ts"]
@@ -109,13 +114,13 @@ description = "Lint and type check the project"
 run = "lis check"
 
 [tasks.format]
-description = "Format Lisette source files"
+description = "Format Lisette and dashboard sources"
 alias = "fmt"
-run = "lis format"
+run = ["lis format", "cd web && bun fmt"]
 
 [tasks."format:check"]
 description = "Check source formatting without modifying files"
-run = "lis format --check"
+run = ["lis format --check", "cd web && bun fmt --check"]
 
 [tasks.test]
 description = "Run the Lisette test suite"

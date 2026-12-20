@@ -1,6 +1,6 @@
 /** @jsxRuntime classic */
 /** @jsx h */
-import { h } from "./dom";
+import { type Child, h } from "./dom";
 
 export function ToggleGroup<T extends string>(props: {
   label: string;
@@ -12,8 +12,8 @@ export function ToggleGroup<T extends string>(props: {
     <button
       type="button"
       aria-pressed={String(value === props.selected)}
-      onClick={(event: Event) => {
-        const active = event.currentTarget as HTMLButtonElement;
+      onClick={(event) => {
+        const active = event.currentTarget;
         if (active.getAttribute("aria-pressed") === "true") return;
         for (const button of buttons) button.setAttribute("aria-pressed", String(button === active));
         props.onChange(value);
@@ -28,7 +28,7 @@ export function ToggleGroup<T extends string>(props: {
   );
 }
 
-export function DataTable({ columns, children }: { columns: string[]; children?: unknown }) {
+export function DataTable({ columns, children }: { columns: string[]; children?: Child }) {
   return (
     <div class="table-scroll">
       <table>

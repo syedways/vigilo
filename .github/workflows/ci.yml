@@ -36,7 +36,7 @@ jobs:
         include:
           - check: lint
             name: Lint
-            tools: go,lisette,hk,jactionlint,gitleaks,pkl,taplo,vacuum
+            tools: go,lisette,bun,hk,jactionlint,gitleaks,pkl,taplo,vacuum
           - check: app
             name: Test and build
             tools: go,lisette,bun,uv,pypi:schemathesis

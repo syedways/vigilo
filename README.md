@@ -42,6 +42,10 @@ For one-off commands, use `mise run vigilo --help` or
 
 List development tasks with `mise tasks`. Git hooks are installed automatically.
 
+Use `mise run format` for Lisette and dashboard sources. In `web/`,
+`bun fmt` and `bun lint` use the settings in `bunfig.toml`. Run
+`mise run web:check` to check formatting, types and lint rules together.
+
 Run `mise run verify` before submitting changes. After changing monitoring
 routes or response types, run `mise run openapi` first and review the
 generated `site/public/openapi.json`.

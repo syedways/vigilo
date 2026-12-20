@@ -1,0 +1,132 @@
+import { $ } from "bun";
+import { describe, expect, it } from "bun:test";
+import { mkdtempDisposable, readFile } from "node:fs/promises";
+import { join } from "node:path";
+import { gzipSync } from "node:zlib";
+
+import { isDetail, isHistory, isStatus, summarizeCounts } from "../web/model";
+import { checkServer, fixturePrefix, request, testTimeoutMs, writeConfig } from "./fixtures";
+
+describe("Embedded dashboard assets", () => {
+  it("matches checked-in assets to tools/build-web.ts and enforces size budgets", async () => {
+    await using scratch = await mkdtempDisposable(fixturePrefix);
+    const built = await $`bun run tools/build-web.ts --out-dir ${scratch.path}`.quiet();
+    expect(built.exitCode).toBe(0);
+
+    const sizes = new Map<string, { raw: number; gzip: number }>();
+    for (const file of ["app.js", "incidents.js", "app.css"]) {
+      const checkedIn = await readFile(join("assets/dist", file));
+      const rebuilt = await readFile(join(scratch.path, file));
+      expect(Buffer.compare(checkedIn, rebuilt), `${file} drifted from web/ sources`).toBe(0);
+      sizes.set(file, { raw: checkedIn.length, gzip: gzipSync(checkedIn, { level: 9 }).length });
+    }
+    for (const script of ["app.js", "incidents.js"]) {
+      expect(sizes.get(script)!.raw + sizes.get("app.css")!.raw).toBeLessThanOrEqual(40 * 1024);
+      expect(sizes.get(script)!.gzip + sizes.get("app.css")!.gzip).toBeLessThanOrEqual(15 * 1024);
+    }
+
+    const css = await readFile("web/styles.css", "utf8");
+    expect(css).toContain("color-scheme: light dark");
+    expect(css).toContain(":focus-visible");
+    expect(css).toContain(".skip-link");
+    expect(css).toContain("@media (max-width: 600px)");
+    expect(css).toContain("prefers-reduced-motion");
+  }, testTimeoutMs);
+
+  it("serves embedded assets behind admin auth with ETag/304 and agrees with /api/v1/*", async () => {
+    await using fixture = await mkdtempDisposable(fixturePrefix);
+    const dir = fixture.path;
+    const password = "dashboard-admin-secret";
+    const readerToken = "ab".repeat(32);
+    await Bun.write(join(dir, "password"), `${password}\n`);
+    await Bun.write(join(dir, "reader"), readerToken);
+    await Bun.write(join(dir, "agent"), "cd".repeat(32));
+    const configPath = await writeConfig(dir, {
+      storage: { path: join(dir, "state.db") },
+      admin: { username: "admin", password_file: join(dir, "password") },
+      readers: { client: { token_file: join(dir, "reader") } },
+      agents: { nuc: { token_file: join(dir, "agent") } },
+      checks: {
+        downcheck: { url: "http://127.0.0.1:0/down", interval: "1h" },
+      },
+    });
+    const adminHeaders = { authorization: `Basic ${btoa(`admin:${password}`)}` };
+    const readerHeaders = { authorization: `Bearer ${readerToken}` };
+
+    await checkServer(configPath, "SIGTERM", async (address) => {
+      expect((await request(address, "/assets/app.js")).status).toBe(401);
+      expect((await request(address, "/assets/app.js", { headers: readerHeaders })).status).toBe(401);
+      expect((await request(address, "/assets/app.css", { headers: readerHeaders })).status).toBe(401);
+
+      const overview = await request(address, "/", { headers: adminHeaders });
+      expect(overview.status).toBe(200);
+      expect(overview.body).toContain("class='skip-link'");
+      expect(overview.body).toContain("aria-current='page'");
+      expect(overview.body).toContain("data-vigilo-page='overview'");
+      expect(overview.body).toContain("data-vigilo-live");
+      expect(overview.body).toContain("data-vigilo-overview");
+
+      const cssMatch = /\/assets\/app\.css\?v=([0-9a-f]+)/.exec(overview.body);
+      const jsMatch = /\/assets\/app\.js\?v=([0-9a-f]+)/.exec(overview.body);
+      expect(cssMatch).not.toBeNull();
+      expect(jsMatch).not.toBeNull();
+      expect(cssMatch![1]).toBe(jsMatch![1]);
+
+      const jsRes = await request(address, `/assets/app.js?v=${jsMatch![1]}`, { headers: adminHeaders });
+      expect(jsRes.status).toBe(200);
+      expect(jsRes.headers.get("content-type")).toBe("text/javascript; charset=utf-8");
+      expect(jsRes.headers.get("cache-control")).toBe("private, no-cache");
+      const etag = jsRes.headers.get("etag");
+      expect(etag).toMatch(/^"sha256-[0-9a-f]{16}"$/);
+
+      const asset = (headers: Record<string, string>) =>
+        request(address, "/assets/app.js", { headers: { ...adminHeaders, ...headers } });
+      const denied = await request(address, "/assets/app.js", {
+        headers: { ...readerHeaders, "if-none-match": etag!, range: "bytes=2-9" },
+      });
+      expect(denied.status).toBe(401);
+      expect(denied.headers.has("etag")).toBe(false);
+      for (const validator of [etag!, `W/${etag}`, "*"]) {
+        const cached = await asset({ "if-none-match": validator });
+        expect(cached.status).toBe(304);
+        expect(cached.headers.get("etag")).toBe(etag);
+        expect(cached.body).toBe("");
+      }
+      expect((await asset({ "if-match": '"stale"' })).status).toBe(412);
+
+      const size = Buffer.byteLength(jsRes.body);
+      const partial = await asset({ range: "bytes=2-9", "if-range": etag! });
+      expect(partial.status).toBe(206);
+      expect(partial.headers.get("content-range")).toBe(`bytes 2-9/${size}`);
+      expect(partial.headers.get("etag")).toBe(etag);
+      expect(Buffer.from(partial.body)).toEqual(Buffer.from(jsRes.body).subarray(2, 10));
+      const unsatisfiable = await asset({ range: `bytes=${size}-` });
+      expect(unsatisfiable.status).toBe(416);
+      expect(unsatisfiable.headers.get("content-range")).toBe(`bytes */${size}`);
+      const stale = await asset({ range: "bytes=2-9", "if-range": '"stale"' });
+      expect(stale.status).toBe(200);
+      expect(stale.body).toBe(jsRes.body);
+
+      // API/UI parity against live /api/v1/status, /api/v1/checks/{id}, and /history data.
+      const statusApi: unknown = JSON.parse((await request(address, "/api/v1/status", { headers: adminHeaders })).body);
+      if (!isStatus(statusApi)) throw new Error("Invalid dashboard StatusSnapshot");
+      const counts = summarizeCounts(statusApi.checks, statusApi.agents);
+      expect(counts.attention + counts.pending + counts.up).toBe(1);
+      expect(counts.onlineAgents).toBe(0);
+      expect(counts.totalAgents).toBe(1);
+      const checkDetailApi: unknown = JSON.parse((await request(address, "/api/v1/checks/downcheck", { headers: adminHeaders })).body);
+      if (!isDetail(checkDetailApi)) throw new Error("Invalid dashboard CheckDetail");
+      expect(checkDetailApi.id).toBe("downcheck");
+      expect(checkDetailApi.kind).toBe("http");
+      expect(checkDetailApi.interval_ms).toBe(3_600_000);
+      const historyApi: unknown = JSON.parse((await request(address, "/api/v1/checks/downcheck/history?limit=100", { headers: adminHeaders })).body);
+      if (!isHistory(historyApi)) throw new Error("Invalid dashboard HistoryPage");
+      expect(Array.isArray(historyApi.samples)).toBe(true);
+
+      const agentsPage = await request(address, "/agents", { headers: adminHeaders });
+      expect(agentsPage.status).toBe(200);
+      expect(agentsPage.body).toContain("data-vigilo-page='agents'");
+      expect(agentsPage.body).toContain("Never seen");
+    });
+  }, testTimeoutMs);
+});
