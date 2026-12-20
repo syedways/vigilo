@@ -500,7 +500,7 @@ fn incidents_page(
   let Some(history) = history else {
     if selected_param != "" {
       let id = parse_positive_id(selected_param).map_err(|_| ApiError.Missing)?
-      let _ = page_before(f"incident:{id}", transition_cursor)?
+      let _ = page_before(transition_key(id), transition_cursor)?
       return Err(ApiError.Missing)
     }
     if transition_cursor != "" { return Err(ApiError.Invalid) }
@@ -555,7 +555,7 @@ fn incidents_page(
   let request = storage.TransitionQuery {
     incident_id: selected,
     limit: storage.INCIDENTS_LIMIT,
-    before: page_before(f"incident:{selected}", transition_cursor)?,
+    before: page_before(transition_key(selected), transition_cursor)?,
   }
   let selected_label = if ids.contains(selected) {
     ""

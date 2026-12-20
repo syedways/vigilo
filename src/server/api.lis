@@ -514,7 +514,7 @@ fn monitoring_read(
     },
     Read.IncidentTransitions => {
       let id = parse_positive_id(key)?
-      let cursor_key = f"incident:{id}"
+      let cursor_key = transition_key(id)
       let (limit, before) = parse_page_query(
         query,
         cursor_key,
@@ -818,13 +818,17 @@ fn get_incident(
   record.ok_or(ApiError.Missing)
 }
 
+fn transition_key(id: int64) -> string {
+  f"incident:{id}"
+}
+
 fn list_incident_transitions(
   incidents: Records,
   ctx: context.Context,
   request: storage.TransitionQuery,
 ) -> Result<TransitionPage, ApiError> {
   let id = request.incident_id
-  let key = f"incident:{id}"
+  let key = transition_key(id)
   let page = storage
     .incident_transitions_page(incidents.db, ctx, request)
     .map_err(storage_unavailable)?
