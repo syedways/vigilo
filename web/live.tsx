@@ -45,7 +45,6 @@ export function startLive(doc: Document, fetchFn: typeof fetch, view: LiveView) 
           inflight?.abort();
           clearTimer();
         } else if (conn.kind !== "unauthorized") {
-          conn = { kind: "live" };
           void poll(true);
         }
         syncStatusUi();

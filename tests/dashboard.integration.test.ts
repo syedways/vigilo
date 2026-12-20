@@ -907,6 +907,18 @@ describe("Interactive dashboard", () => {
       expect(harness.banner.hidden).toBe(false);
       expect(harness.announce.textContent).toContain("Connection lost");
 
+      await handle.refresh();
+      expect(harness.banner.textContent).toContain("retry #2");
+      pauseBtn.click();
+      pauseBtn.click();
+      await Bun.sleep(0);
+      expect(harness.banner.textContent).toContain("retry #3");
+      mode = "ok";
+      await handle.refresh();
+      mode = "fail";
+      await handle.refresh();
+      expect(harness.banner.textContent).toContain("retry #1");
+
       mode = "unauth";
       await handle.refresh();
       expect(harness.live.querySelector(".pill")?.textContent).toBe("Auth required");
