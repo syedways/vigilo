@@ -87,6 +87,11 @@ vigilo collect --source nas --flush \
   --token-file /run/secrets/vigilo-nas
 ```
 
+Use the same `--queue` path in the job and the timer. If the file does
+not exist, `collect --flush` creates an empty queue so the timer can run
+before the first report. A typo in the filename can therefore make the
+flush succeed while results remain in the original queue.
+
 You can also add these queue, server and token options to a normal `report`
 or `collect` invocation. Vigilo stores the new evidence first and tries to
 deliver pending batches in insertion order. Each request has a five-second
