@@ -850,6 +850,48 @@ describe("Interactive dashboard", () => {
     });
   }
 
+  for (const replaced of [false, true]) {
+    it("rechecks the reminder deadline after " + (replaced ? "supersession" : "dispatch"), async () => {
+      const ui = createDomHarness("incidents", "http://localhost/incidents?state=firing");
+      let deadline = 2000;
+      let reads = 0;
+      const row = () => ({ id: 4, check_name: "Backup", state: "firing", opened_at_ms: 500,
+        last_evidence_at_ms: 1000, next_reminder_at_ms: deadline });
+      const fetchFn = async (path: string) => {
+        switch (new URL(path, ui.locationHref).pathname) {
+          case "/api/v1/incidents":
+            reads++;
+            return jsonResponse({ incidents: [row()] });
+          case "/api/v1/incidents/4":
+            return jsonResponse(row());
+          case "/api/v1/action-summaries":
+            return jsonResponse({ summaries: [{ incident_id: 4, counts: { suppressed: 1 } }] });
+          case "/api/v1/notifications":
+            deadline = 3000;
+            return jsonResponse({ notifications: [{
+              id: 7, event_kind: "reminder", status: "suppressed", created_at_ms: replaced ? 1000 : 2000,
+              suppression_reason: replaced ? "superseded" : "silence", attempt_count: 0, max_attempts: 1,
+            }] });
+          default:
+            return jsonResponse({ silences: [], transitions: [], automations: [] });
+        }
+      };
+      const live = initIncidents(ui.doc, fetchFn as typeof fetch)!;
+      try {
+        await Bun.sleep(0);
+        expect(reads).toBe(2);
+        expect(ui.main.textContent).toContain("Next reminder 1970-01-01T00:00:03Z");
+        expect(ui.main.textContent).not.toContain("Next reminder 1970-01-01T00:00:02Z");
+        await live.refresh();
+        expect(reads).toBe(3);
+        expect(ui.live.textContent).toContain("Live");
+      } finally {
+        live.destroy();
+        ui.restoreGlobal();
+      }
+    });
+  }
+
   for (const cause of ["restart", "recovery"]) {
     it("rechecks an off-list pinned incident when an automation is abandoned on " + cause, async () => {
       const ui = createDomHarness("incidents", "http://localhost/incidents?state=firing&incident=4&transition_cursor=old");

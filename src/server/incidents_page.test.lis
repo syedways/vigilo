@@ -1,3 +1,4 @@
+import "go:context"
 import "go:errors"
 import "go:html"
 import "go:net/http"
@@ -532,6 +533,60 @@ fn action_totals_cover_partial_pages_and_match_complete_histories() {
   assert !matches(all, "older", Some("next"))
   assert !matches(["pending", "in_flight"], "older", None)
   assert !matches(["uncertain"], "older", None)
+}
+
+#[test]
+fn reminders_recheck_the_displayed_deadline_only_when_needed() {
+  let ctx = context.Background()
+  let mut reads = 0
+  let mut deadline: int64 = 2000
+  let incidents = Incidents {
+    by_id: |_, id| {
+      reads += 1
+      Ok(Some(
+        storage.IncidentRecord {
+          id,
+          state: "firing",
+          next_reminder_at_ms: Some(deadline),
+          ..,
+        },
+      ))
+    },
+    ..empty_incidents(),
+  }
+  let item = IncidentInfo {
+    id: 4,
+    state: "firing",
+    next_reminder_at_ms: Some(1000),
+    ..,
+  }
+  let reminder = NotificationInfo {
+    event_kind: "reminder",
+    created_at_ms: 1000,
+    ..,
+  }
+  let earlier = NotificationInfo { created_at_ms: 500, ..reminder }
+  let replaced = NotificationInfo {
+    suppression_reason: Some("superseded"),
+    ..earlier,
+  }
+  let changed = |shown, row| incident_changed(
+    Some(incidents),
+    ctx,
+    Some(shown),
+    [],
+    [row],
+    [],
+  )
+  let assert Ok(true) = changed(item, reminder)
+  let assert Ok(true) = changed(item, replaced)
+  assert reads == 2
+  let next = IncidentInfo { next_reminder_at_ms: Some(deadline), ..item }
+  let assert Ok(false) = changed(next, reminder)
+  assert reads == 2
+  deadline = 1000
+  let assert Ok(false) = changed(item, reminder)
+  assert reads == 3
 }
 
 #[test]

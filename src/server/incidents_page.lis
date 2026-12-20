@@ -537,6 +537,40 @@ fn incident_lists(
   Ok([("firing", firing), ("recovered", recovered)])
 }
 
+fn incident_changed(
+  incidents: Option<Incidents>,
+  ctx: context.Context,
+  selected: Option<IncidentInfo>,
+  transitions: Slice<IncidentTransitionInfo>,
+  notifications: Slice<NotificationInfo>,
+  automations: Slice<AutomationInfo>,
+) -> Result<bool, ApiError> {
+  let Some(item) = selected else {
+    return Ok(false)
+  }
+  if item.state != "firing" { return Ok(false) }
+  if transitions.any(|step| step.to_state == "recovered") || notifications.any(
+    |n| n.event_kind == "recover",
+  ) {
+    return Ok(true)
+  }
+  // restart or rescheduling can leave canceled actions and old reminders in history
+  let dispatched = item.next_reminder_at_ms.map_or(
+    false,
+    |due| notifications.any(
+      |n| n.event_kind == "reminder" && n.created_at_ms >= due,
+    ),
+  )
+  let canceled = automations.any(|a| a.status == "abandoned") ||
+  notifications.any(|n| n.suppression_reason == Some("superseded"))
+  if !dispatched && !canceled { return Ok(false) }
+  let current = get_incident(incidents.ok_or(ApiError.Missing)?, ctx, item.id)?
+  Ok(
+    current.state != item.state ||
+    current.next_reminder_at_ms != item.next_reminder_at_ms,
+  )
+}
+
 fn incident_snapshot(
   handler: Handler,
   silences: Slice<Silence>,
@@ -584,12 +618,12 @@ fn incident_snapshot(
   } else {
     parse_positive_id(selected_param).map_err(|_| ApiError.Missing)?
   }
-  let mut listed_state: Option<string> = None
+  let mut listed = None
   let mut incident_ids: Slice<int64> = []
   for (_, list) in lists {
     for item in list.incidents {
       if selected == 0 { selected = item.id }
-      if selected == item.id { listed_state = Some(item.state) }
+      if selected == item.id { listed = Some(item) }
       incident_ids = incident_ids.append(item.id)
     }
   }
@@ -619,7 +653,7 @@ fn incident_snapshot(
       PageQueryState { cursor: transition_cursor, .. },
     )
     let (item, page) = incident_history(incidents_opt, ctx, selected, query)?
-    if listed_state.is_none() { off_list = Some(item) }
+    if listed.is_none() { off_list = Some(item) }
     page
   } else if transition_cursor != "" {
     return Err(ApiError.Invalid)
@@ -669,7 +703,7 @@ fn incident_snapshot(
     let a_query = action_subquery(selected, automation_cursor)
     let a_list = list_automations(actions_opt, ctx, a_query)?
     automations = a_list.automations
-    if listed_state.is_some() {
+    if listed.is_some() {
       let counts = summaries
         .get(selected)
         .unwrap_or(storage.IncidentActionSummary { .. })
@@ -699,19 +733,18 @@ fn incident_snapshot(
   }
   // recovery or action completion can commit between the list and history reads
   let transitions = transition_list.transitions
-  let selected_state = listed_state.or_else(|| off_list.map(|item| item.state))
-  let mut changed = !actions_match
-  if !changed && selected_state == Some("firing") {
-    changed = transitions.any(|step| step.to_state == "recovered") ||
-    notifications.any(|n| n.event_kind == "recover")
-    // abandonment and supersession can also occur on restart or a new reminder
-    let canceled = automations.any(|a| a.status == "abandoned") ||
-    notifications.any(|n| n.suppression_reason == Some("superseded"))
-    if !changed && canceled {
-      let incidents = incidents_opt.ok_or(ApiError.Missing)?
-      let current = get_incident(incidents, ctx, selected)?
-      changed = current.state != "firing"
-    }
+  let displayed = listed.or_else(|| off_list)
+  let changed = if actions_match {
+    incident_changed(
+      incidents_opt,
+      ctx,
+      displayed,
+      transitions,
+      notifications,
+      automations,
+    )?
+  } else {
+    true
   }
   if changed {
     if !retry { return Err(ApiError.Unavailable) }

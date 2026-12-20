@@ -212,6 +212,24 @@ function countsMatchPage(
   return true;
 }
 
+async function incidentChanged(load: Load, detail: Awaited<ReturnType<typeof readDetail>>) {
+  const { item, transitions, notifications, automations } = detail;
+  if (item.state !== "firing") return false;
+  if (transitions.transitions.some(step => step.to_state === "recovered") ||
+    notifications.notifications.some(n => n.event_kind === "recover")) return true;
+
+  // restart or rescheduling can leave canceled actions and old reminders in history.
+  const due = item.next_reminder_at_ms;
+  const dispatched = due != null && notifications.notifications.some(
+    n => n.event_kind === "reminder" && n.created_at_ms >= due,
+  );
+  const canceled = automations.automations.some(a => a.status === "abandoned") ||
+    notifications.notifications.some(n => n.suppression_reason === "superseded");
+  if (!dispatched && !canceled) return false;
+  const current = await load<Incident>("/api/v1/incidents/" + item.id);
+  return current.state !== item.state || current.next_reminder_at_ms !== due;
+}
+
 async function snapshot(load: Load, params: URLSearchParams, pinned: number) {
   // recovery or action completion can commit between the list and history reads.
   for (let attempt = 0; attempt < 2; attempt++) {
@@ -228,17 +246,6 @@ async function snapshot(load: Load, params: URLSearchParams, pinned: number) {
       load<Summaries>("/api/v1/action-summaries" + query({ incidents: [...visible.keys()].join(",") })),
       selected ? readDetail(load, selected, params, visible) : undefined,
     ]);
-    if (detail?.item.state === "firing") {
-      const { transitions, notifications, automations } = detail;
-      if (transitions.transitions.some(step => step.to_state === "recovered") ||
-        notifications.notifications.some(n => n.event_kind === "recover")) continue;
-      // abandonment and supersession can also occur on restart or a new reminder.
-      if (automations.automations.some(a => a.status === "abandoned") ||
-        notifications.notifications.some(n => n.suppression_reason === "superseded")) {
-        const current = await load<Incident>("/api/v1/incidents/" + detail.item.id);
-        if (current.state !== "firing") continue;
-      }
-    }
     if (detail && visible.has(detail.item.id)) {
       const counts = summary.summaries.find(row => row.incident_id === detail.item.id)?.counts;
       const { notifications, automations } = detail;
@@ -247,6 +254,7 @@ async function snapshot(load: Load, params: URLSearchParams, pinned: number) {
       if (!countsMatchPage(counts, automations.automations, "automation_",
         params.get("automation_cursor"), automations.next_cursor)) continue;
     }
+    if (detail && await incidentChanged(load, detail)) continue;
     return { lists, summary, detail, silences: silences.silences };
   }
   throw new Error("Incident changed while loading history");
