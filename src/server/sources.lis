@@ -1,0 +1,369 @@
+import "go:context"
+import "go:fmt"
+import "go:io"
+import "go:net/http"
+import "go:os"
+import "go:reflect"
+import "go:time"
+
+import "agent"
+import "storage"
+
+struct Sources {
+  names: Slice<string>,
+  checks: Map<string, Check>,
+  by_source: Map<string, Slice<string>>,
+  states: fn(context.Context, Slice<string>) -> Result<Map<string, storage.JobState>, error>,
+}
+
+struct Reports {
+  ctx: context.Context,
+  jobs: Map<string, storage.Job>,
+  save: fn(context.Context, Slice<storage.Job>, int64) -> Result<(), error>,
+  due: fn(context.Context, int64) -> Result<Slice<string>, error>,
+}
+
+#[json]
+struct ExpectedCheck {
+  id: string,
+  latest: Option<agent.JobResult>,
+  last_success_at_ms: Option<int64>,
+  report_due_at_ms: Option<int64>,
+  success_due_at_ms: Option<int64>,
+  missing: bool,
+  stale: bool,
+}
+
+#[json]
+struct SourceInfo {
+  id: string,
+  last_report_at_ms: Option<int64>,
+  checks: Slice<ExpectedCheck>,
+}
+
+#[json]
+struct SourceList { sources: Slice<SourceInfo> }
+
+fn reported_checks(checks: Map<string, Check>) -> Map<string, Check> {
+  let mut jobs = Map.new<string, Check>()
+  for (id, check) in checks {
+    if let Probe.Reported { .. } = check.probe { jobs[id] = check }
+  }
+  jobs
+}
+
+fn same_reported_checks(
+  initial: Map<string, Check>,
+  next: Map<string, Check>,
+) -> bool {
+  reflect.DeepEqual(reported_checks(initial), reported_checks(next))
+}
+
+fn checks_by_source(
+  checks: Map<string, Check>,
+  ids: Slice<string>,
+) -> Map<string, Slice<string>> {
+  let mut groups = Map.new<string, Slice<string>>()
+  for id in ids {
+    let Some(check) = checks.get(id) else {
+      continue
+    }
+    if let Probe.Reported { source, .. } = check.probe {
+      let group = groups.get(source).unwrap_or([])
+      groups[source] = group.append(id)
+    }
+  }
+  groups
+}
+
+fn reporting_jobs(
+  checks: Map<string, Check>,
+  runner: CheckRunner,
+) -> Map<string, storage.Job> {
+  let mut jobs = Map.new<string, storage.Job>()
+  let silence = runner.silence
+  for (id, check) in checks {
+    let Probe.Reported { source, deadlines } = check.probe else {
+      continue
+    }
+    let group = check.group
+    jobs[id] = storage.Job {
+      id,
+      source,
+      deadlines,
+      policy: check.policy(),
+      dispatch: (runner.dispatch)(id, check),
+      silence: |at| silence(id, group, at),
+      results: [],
+    }
+  }
+  jobs
+}
+
+impl Reports {
+  fn watch(self) {
+    let ctx = self.ctx
+    while wait_delay(ctx, time.Second) {
+      let now = time.Now().UnixMilli()
+      let result = (self.due)(ctx, now).and_then(|ids| self.evaluate(ids, now))
+      if let Err(err) = result {
+        if ctx.Err().is_none() {
+          let _ = fmt.Fprintln(os.Stderr, f"evaluate reported checks: {err}")
+        }
+      }
+    }
+  }
+
+  fn evaluate(self, ids: Slice<string>, now: int64) -> Result<(), error> {
+    let mut jobs = Slice.new<storage.Job>()
+    for id in ids {
+      if let Some(job) = self.jobs.get(id) { jobs = jobs.append(job) }
+    }
+    (self.save)(self.ctx, jobs, now)
+  }
+}
+
+fn registered_job(
+  states: Map<string, storage.JobState>,
+  name: string,
+) -> Result<storage.JobState, error> {
+  states
+    .get(name)
+    .ok_or_else(|| fmt.Errorf("missing registration for %s", name))
+}
+
+impl Sources {
+  fn info(
+    self,
+    states: Map<string, storage.JobState>,
+    id: string,
+    now: int64,
+  ) -> Result<SourceInfo, error> {
+    let mut checks = Slice.make<ExpectedCheck>(0)
+    let mut last_report_at_ms: Option<int64> = None
+    for name in self.by_source.get(id).unwrap_or([]) {
+      let Some(check) = self.checks.get(name) else {
+        continue
+      }
+      let Probe.Reported { deadlines, .. } = check.probe else {
+        continue
+      }
+      let state = registered_job(states, name)?
+      if let Some(received) = state.received_at_ms {
+        last_report_at_ms = Some(max(
+          last_report_at_ms.unwrap_or(received),
+          received,
+        ))
+      }
+      let freshness = state.freshness(deadlines, now)
+      checks = checks.append(
+        ExpectedCheck {
+          id: name,
+          latest: state.latest,
+          last_success_at_ms: state.last_success_at_ms,
+          report_due_at_ms: freshness.report_due_at_ms,
+          success_due_at_ms: freshness.success_due_at_ms,
+          missing: freshness.missing,
+          stale: freshness.stale,
+        },
+      )
+    }
+    Ok(SourceInfo { id, last_report_at_ms, checks })
+  }
+}
+
+fn list_sources(
+  registrations: Option<Sources>,
+  ctx: context.Context,
+  clock: fn() -> time.Time,
+) -> Result<SourceList, error> {
+  let mut sources = Slice.make<SourceInfo>(0)
+  if let Some(configured) = registrations {
+    let mut ids = Slice.new<string>()
+    for (_, checks) in configured.by_source {
+      ids = ids.append(checks...)
+    }
+    let states = (configured.states)(ctx, ids)?
+    let now = clock().UnixMilli()
+    for id in configured.names {
+      sources = sources.append(configured.info(states, id, now)?)
+    }
+  }
+  Ok(SourceList { sources })
+}
+
+fn serve_results(
+  reports: Option<Reports>,
+  tokens: Tokens,
+  response: http.ResponseWriter,
+  request: mut Ref<http.Request>,
+) {
+  if !allow_method(response, request.Method, "POST") { return }
+  let Some(source) = bearer_identity(tokens, request) else {
+    response.Header().Set("WWW-Authenticate", "Bearer")
+    http.Error(response, "unauthorized", http.StatusUnauthorized)
+    return
+  }
+  let Some(body) = request.Body else {
+    http.Error(response, "missing body", http.StatusBadRequest)
+    return
+  }
+  let limited = http.MaxBytesReader(
+    response,
+    body,
+    agent.MAX_RESULTS_BYTES as int64,
+  )
+  let contents = match io.ReadAll(limited) {
+    Partial.Ok(contents) => contents,
+    Partial.Err(err) | Partial.Both(_, err) => {
+      if assert_type<Ref<http.MaxBytesError>>(err).is_some() {
+        http.Error(
+          response,
+          "results too large",
+          http.StatusRequestEntityTooLarge,
+        )
+      } else {
+        http.Error(response, "invalid body", http.StatusBadRequest)
+      }
+      return
+    },
+  }
+  let Ok(results) = agent.decode_results(contents) else {
+    http.Error(response, "invalid results", http.StatusBadRequest)
+    return
+  }
+  let Some(configured) = reports else {
+    http.Error(response, "forbidden", http.StatusForbidden)
+    return
+  }
+  let now = time.Now().UnixMilli()
+  let mut positions = Map.new<string, int>()
+  let mut jobs = Slice.new<storage.Job>()
+  for result in results {
+    let id = result.check
+    if result.source != source {
+      http.Error(response, "forbidden", http.StatusForbidden)
+      return
+    }
+    let index = match positions.get(id) {
+      Some(index) => index,
+      None => {
+        let Some(job) = configured.jobs
+          .get(id)
+          .filter(|job| job.source == source) else {
+          http.Error(response, "forbidden", http.StatusForbidden)
+          return
+        }
+        let next = jobs.length()
+        positions[id] = next
+        jobs = jobs.append(job)
+        next
+      },
+    }
+    if result.observed_at_ms > now {
+      http.Error(response, "future observation", http.StatusBadRequest)
+      return
+    }
+    jobs[index].results = jobs[index].results.append(result)
+  }
+  if let Err(err) = (configured.save)(request.Context(), jobs, now) {
+    if assert_type<storage.RunConflict>(err).is_some() {
+      http.Error(response, "conflicting run ID", http.StatusBadRequest)
+    } else {
+      http.Error(
+        response,
+        "reporting unavailable",
+        http.StatusServiceUnavailable,
+      )
+    }
+    return
+  }
+  response.WriteHeader(http.StatusNoContent)
+}
+
+const SOURCES_CONTENT = "{{define \"content\"}}
+<h1>Sources</h1>
+{{range .Sources}}
+<h2>{{.Id}}</h2>
+<p>Last report (UTC) {{.Received}}</p>
+{{if .Checks}}
+<div class='table-scroll'>
+<table>
+<thead><tr><th scope='col'>Check</th><th scope='col'>Latest run</th><th scope='col'>Outcome</th><th scope='col'>Evidence</th><th scope='col'>Observed (UTC)</th><th scope='col'>Last success (UTC)</th><th scope='col'>Report due (UTC)</th><th scope='col'>Success due (UTC)</th></tr></thead>
+<tbody>{{range .Checks}}
+<tr><th scope='row'><a href='/checks?check={{.Id}}'>{{.Id}}</a></th><td>{{.Run}}</td><td>{{.Outcome}}</td><td>{{.Evidence}}</td><td>{{.Observed}}</td><td>{{.Success}}</td><td>{{if .Missing}}Missing · {{end}}{{.ReportDue}}</td><td>{{if .Stale}}Stale · {{end}}{{.SuccessDue}}</td></tr>
+{{end}}</tbody></table></div>
+{{else}}<p>No expected checks.</p>{{end}}
+{{else}}<p>No sources configured.</p>{{end}}
+{{end}}"
+
+pub struct SourcesPage {
+  pub title: string,
+  pub sources: Slice<SourceRow>,
+}
+
+pub struct SourceRow {
+  pub id: string,
+  pub received: string,
+  pub checks: Slice<JobRow>,
+}
+
+pub struct JobRow {
+  pub id: string,
+  pub run: string,
+  pub outcome: string,
+  pub evidence: string,
+  pub observed: string,
+  pub success: string,
+  pub report_due: string,
+  pub success_due: string,
+  pub missing: bool,
+  pub stale: bool,
+}
+
+fn job_row(check: ExpectedCheck) -> JobRow {
+  let mut row = JobRow {
+    id: check.id,
+    outcome: "No current result",
+    success: check.last_success_at_ms.map_or("—", format_utc_timestamp),
+    report_due: check.report_due_at_ms.map_or("—", format_utc_timestamp),
+    success_due: check.success_due_at_ms.map_or("—", format_utc_timestamp),
+    missing: check.missing,
+    stale: check.stale,
+    ..,
+  }
+  if let Some(result) = check.latest {
+    row.run = result.run_id
+    row.outcome = result.outcome
+    row.observed = format_utc_timestamp(result.observed_at_ms)
+    row.evidence = result.stage
+    if let Some(status) = result.exit_status {
+      row.evidence = f"{result.stage} exit {status}"
+    }
+  }
+  row
+}
+
+fn serve_sources(
+  handler: Handler,
+  response: http.ResponseWriter,
+  request: Ref<http.Request>,
+) {
+  let Ok(list) = list_sources(handler.sources, request.Context(), time.Now) else {
+    http.Error(response, "reports unavailable", http.StatusServiceUnavailable)
+    return
+  }
+  let sources = list.sources.map(|source| SourceRow {
+    id: source.id,
+    received: source.last_report_at_ms.map_or(
+      "Never seen",
+      format_utc_timestamp,
+    ),
+    checks: source.checks.map(job_row),
+  })
+  render_page(
+    handler.sources_page,
+    response,
+    SourcesPage { title: "Sources", sources },
+  )
+}

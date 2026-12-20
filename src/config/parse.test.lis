@@ -676,3 +676,31 @@ fn source_registration_requires_separate_credentials_and_valid_names() {
   assert jobs.primary == secrets.Source.File("/new")
   assert jobs.previous == Some(secrets.Source.Credential("old"))
 }
+
+#[test]
+fn reported_checks_validate_source_deadlines_and_probe_fields() {
+  let base = "[server]
+  auth = 'none'
+  [server.sources.storage]
+  token_credential = 'storage'
+  [server.checks.sample]
+  interval = '2m'
+  kind = 'reported'"
+  let expected = f"{base}\nsource = 'storage'\nreport_within = '5m'"
+  let assert Ok(Config.Server(settings)) = parse(expected.bytes())
+  let assert Some(sample) = settings.checks.get("sample")
+  let assert server.Probe.Reported { source, deadlines } = sample.probe
+  assert source == "storage"
+  assert sample.timeout == 0
+  assert deadlines.report_ms == Some(300000 as int64)
+  assert deadlines.success_ms == None
+  for extra in [
+    "source = 'storage'",
+    "source = 'storage'\nsuccess_within = '1m'",
+    "source = 'other'\nreport_within = '5m'",
+    "report_within = '5m'",
+    "source = 'storage'\nreport_within = '5m'\ntimeout = '1s'",
+  ] {
+    assert parse(f"{base}\n{extra}".bytes()).is_err()
+  }
+}

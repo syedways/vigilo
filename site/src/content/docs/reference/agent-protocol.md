@@ -1,6 +1,6 @@
 ---
 title: Agent protocol
-description: Send authenticated heartbeats and interpret server responses.
+description: Send authenticated heartbeats and named results and interpret server responses.
 ---
 
 [Register the agent](/reference/configuration/#set-up-agent-reporting) before
@@ -28,3 +28,76 @@ can retry immediately.
 | `405` | Request method other than `POST`. |
 | `413` | Request body exceeds 1 KiB. |
 | `503` | The server could not write the heartbeat to SQLite. |
+
+## Named results
+
+[Register the source and its expected checks](/reference/configuration/#register-a-reporting-source).
+Make an HTTP request with the source token.
+Send its token as `Authorization: Bearer <token>` to `POST /api/v1/report/results`.
+The reporting protocol accepts one JSON object or an array of 1 to 64 objects,
+up to 64 KiB total. Use HTTPS outside loopback. Send one source per request.
+
+```json
+[
+  {"source":"backup","check":"archive","run_id":"2026-01-01.1","observed_at_ms":1767225600000,"outcome":"failure","stage":"copy","exit_status":23},
+  {"source":"backup","check":"manifest","run_id":"2026-01-01.1","observed_at_ms":1767225600000,"outcome":"success"}
+]
+```
+
+Register both checks to use this example. Use the original completion time
+in positive Unix milliseconds, never a future time. Choose `success`,
+`failure` or `skipped`. A run ID is 1 to 128 ASCII letters, digits, dots,
+hyphens or underscores. Reuse it for independent outcomes from one execution
+and retry the exact same object for each check. The only optional fields are
+`exit_status` (integer 0 to 255) and `stage` (1 to 64 lowercase ASCII letters,
+digits, hyphens or underscores). Use short public identifiers. Keep command
+lines, secrets and logs out of all fields.
+
+The server accepts the batch atomically. It processes dependencies before
+their dependents. Within a check, send runs in observation order. The server
+checks deadlines before and after the batch, so a backlog can include both
+expired and fresh completions. An expired success breaks a pending streak
+of failures but does not count toward recovery. Repeating a stored result has no
+effect. The deduplication key combines check ID and run ID under the fixed
+source binding. A conflicting payload fails the entire request. A late result
+can enter the seven-day history without replacing a newer observation.
+A delayed success can advance the success deadline without clearing a newer
+failure. Once the server detects a missed deadline, only a success
+observed after detection can recover the incident or advance the success
+deadline. A timely report still advances the report deadline while success
+is overdue, even if the run was skipped or failed.
+
+For one check and observation time, a failure takes precedence over a
+success, and a success takes precedence over a skip. Within one batch the
+outcome that takes precedence is independent of delivery order. All runs
+enter history, but at most one success counts toward recovery for that
+timestamp.
+Across separate requests, a failure at the latest observation time wins
+and counts toward the failure threshold. If a success at that time
+cleared pending failures, the server restores them before counting the
+failure. If a missed deadline has already superseded that observation,
+the tie still updates the latest result in Sources without counting a
+second failure against the incident. A tied success cannot extend the
+success deadline, even if it arrived first. The server uses the most
+recent eligible success without a tied failure, or registration time if
+there is none. A tied failure also breaks an unfinished recovery streak
+at that time, even if a newer run was skipped. Successes after the tie
+still count. A failure cannot undo an already committed recovery or
+recall its notifications.
+
+The seven-day limit applies to sample history. Vigilo keeps each check’s
+source binding and latest state, even after you remove the check from
+configuration. To recognize retries and resolve ties, it also keeps one
+record per distinct check and run ID indefinitely. Each record stores
+the IDs, a digest of the result and, when applicable, a failure or success
+timestamp. Plan for database growth with the number of distinct runs.
+
+| Status | Meaning |
+| --- | --- |
+| `204` | Accepted or already recorded. |
+| `400` | Invalid fields, future time, invalid batch or conflicting run ID. |
+| `401` | Missing, invalid or revoked source token. |
+| `403` | The source or check is outside the token's allowed set. |
+| `405` | Use POST. |
+| `413` | Request exceeds 64 KiB. |
+| `503` | Storage unavailable. Retry the original results. |

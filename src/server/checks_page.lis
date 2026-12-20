@@ -3,6 +3,8 @@ import "go:net/http"
 import "go:strconv"
 import "go:time"
 
+import "storage"
+
 const CHECKS_CONTENT = "{{define \"content\"}}
 <h1>Checks</h1>
 {{if .Checks}}
@@ -53,7 +55,7 @@ const CHECKS_CONTENT = "{{define \"content\"}}
             <td>{{if .Reason}}{{.Reason}}{{else}}&mdash;{{end}}</td>
             <td>{{if .StatusCode}}{{.StatusCode}}{{else}}&mdash;{{end}}</td>
             <td>{{if .TlsExpiresAt}}<time datetime='{{.TlsExpiresAt}}'>{{.TlsExpiresAt}}</time>{{else}}&mdash;{{end}}</td>
-            <td>{{.DurationMs}} ms</td>
+            <td>{{.Duration}}</td>
             <td>{{if .Detail}}{{.Detail}}{{else}}&mdash;{{end}}</td>
           </tr>
           {{end}}
@@ -91,7 +93,7 @@ pub struct CheckReading {
   pub reason: string,
   pub status_code: string,
   pub tls_expires_at: string,
-  pub duration_ms: int64,
+  pub duration: string,
   pub detail: string,
 }
 
@@ -110,7 +112,7 @@ fn serve_checks(
     http.NotFound(response, request)
     return
   }
-  let Ok(data) = check_snapshot(history, request.Context(), name, time.Now()) else {
+  let Ok(data) = check_snapshot(history, request.Context(), name, time.Now) else {
     http.Error(
       response,
       "check history unavailable",
@@ -119,6 +121,14 @@ fn serve_checks(
     return
   }
   render_page(page, response, checks_page(data))
+}
+
+fn probe_duration(sample: storage.Sample) -> string {
+  if sample.source == storage.SERVER_SOURCE {
+    f"{sample.duration_ms} ms"
+  } else {
+    "—"
+  }
 }
 
 fn checks_page(snapshot: CheckSnapshot) -> ChecksPage {
@@ -136,7 +146,7 @@ fn checks_page(snapshot: CheckSnapshot) -> ChecksPage {
     reason: reason_label(sample.reason),
     status_code: sample.status_code.map_or("", strconv.Itoa),
     tls_expires_at: sample.tls_expires_at_ms.map_or("", format_utc_timestamp),
-    duration_ms: sample.duration_ms,
+    duration: probe_duration(sample),
     detail: sample.detail.unwrap_or(""),
   })
   ChecksPage {
@@ -151,7 +161,7 @@ fn checks_page(snapshot: CheckSnapshot) -> ChecksPage {
 fn check_outcome_label(check: CheckStatus, in_startup_grace: bool) -> string {
   let base = match check.latest {
     Some(sample) => outcome_label(sample.outcome),
-    None if in_startup_grace => "Startup grace",
+    None if in_startup_grace && check.kind != ProbeKind.Reported => "Startup grace",
     None => "Pending",
   }
   if check.stale { f"{base} (Stale)" } else { base }
@@ -165,6 +175,7 @@ fn kind_label(kind: ProbeKind) -> string {
   match kind {
     ProbeKind.Http => "HTTP",
     ProbeKind.Tcp => "TCP",
+    ProbeKind.Reported => "Reported",
   }
 }
 
@@ -172,12 +183,16 @@ fn outcome_label(outcome: string) -> string {
   match outcome {
     "up" => "Up",
     "down" => "Down",
+    "skipped" => "Skipped",
     _ => "Error",
   }
 }
 
 fn reason_label(reason: Option<string>) -> string {
   match reason {
+    Some("job_failed") => "Job failed",
+    Some("missing_report") => "Missing report",
+    Some("stale_success") => "Stale success",
     Some("dns") => "DNS",
     Some("connect") => "Connect",
     Some("tls") => "TLS",

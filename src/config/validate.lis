@@ -52,12 +52,12 @@ fn validate_agent(
   let endpoint = agent.reporting_url(input.server_url)?
   let token = select_source(fields, "token", "agent.token")?
   let raw = present(fields, "heartbeat_interval", input.heartbeat_interval)
-  let heartbeat_interval = server.duration(
-    raw,
-    "agent.heartbeat_interval",
-    30 * time.Second,
-    agent.MIN_HEARTBEAT_INTERVAL,
-  )?
+  let heartbeat_rule = server.DurationRule {
+    fallback: 30 * time.Second,
+    minimum: agent.MIN_HEARTBEAT_INTERVAL,
+    ..,
+  }
+  let heartbeat_interval = heartbeat_rule.parse(raw, "agent.heartbeat_interval")?
   let reporting = Some(agent.Reporting { endpoint, token, heartbeat_interval })
   Ok(agent.Config { machine_name, reporting })
 }
@@ -124,6 +124,13 @@ fn validate_server(
     sources: validate_sources(input.sources, fields)?,
     readers,
   }
+  for (id, check) in checks {
+    if let server.Probe.Reported { source, .. } = check.probe {
+      if settings.sources.get(source).is_none() {
+        return Err(errors.New(f"check {id} requires a registered source"))
+      }
+    }
+  }
   server.validate_endpoint(settings)?
   Ok(settings)
 }
@@ -183,6 +190,13 @@ fn validate_checks(
   for (name, check) in inputs {
     let check_fields = server_entry(fields, "checks", name)?
     let spec = server.CheckSpec {
+      source: present(check_fields, "source", check.source),
+      report_within: present(check_fields, "report_within", check.report_within),
+      success_within: present(
+        check_fields,
+        "success_within",
+        check.success_within,
+      ),
       kind: present(check_fields, "kind", check.kind),
       url: present(check_fields, "url", check.url),
       address: present(check_fields, "address", check.address),
@@ -413,16 +427,19 @@ fn validate_agents(
   fields: Map<string, Unknown>,
 ) -> Result<Map<string, server.AgentRegistration>, error> {
   let mut registrations = Map.new<string, server.AgentRegistration>()
+  let offline_rule = server.DurationRule {
+    fallback: 90 * time.Second,
+    minimum: time.Second,
+    ..,
+  }
   for (name, registration) in inputs {
     agent.validate_name(name).wrap_err("server.agents")?
     let entry = server_entry(fields, "agents", name)?
     let token = select_source(entry, "token", f"server.agents.{name}.token")?
     let raw = present(entry, "offline_after", registration.offline_after)
-    let offline_after = server.duration(
+    let offline_after = offline_rule.parse(
       raw,
       f"server.agents.{name}.offline_after",
-      90 * time.Second,
-      time.Second,
     )?
     registrations[name] = server.AgentRegistration { token, offline_after }
   }

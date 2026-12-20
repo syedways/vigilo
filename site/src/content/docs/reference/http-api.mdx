@@ -21,7 +21,7 @@ In password mode, use HTTP Basic with admin credentials or send a
 [reader token](/reference/configuration/#read-only-access) as
 `Authorization: Bearer <token>`. Send exactly one Authorization header.
 Readers default to the `monitoring` scope for server, status, check history,
-check configuration and agent reads. Grant `incidents` to read incidents,
+check configuration, source and agent reads. Grant `incidents` to read incidents,
 transitions, per-check incident state and silences, and `actions` to read
 notifications, notification attempts and automation executions. A valid token without
 the required scope gets `403`.
@@ -29,7 +29,7 @@ the required scope gets `403`.
 Browser pages require admin
 credentials. With `auth = "none"`, any client that can reach the loopback
 listener can read monitoring data and open browser pages. Keep the listener
-private. Heartbeats require the token for the registered agent in either mode.
+private. In either mode, heartbeats require the registered agent token and named results require a separate source token.
 
 ## Example client
 
@@ -50,7 +50,7 @@ bun read-monitoring.mjs https://monitor.example.com /run/secrets/vigilo-dashboar
 ## Reading results
 
 All monitoring reads use GET and return JSON objects with `Cache-Control: no-store`.
-Times are UTC Unix milliseconds. Check and agent lists include all configured
+Times are UTC Unix milliseconds. Check, source and agent lists include all configured
 identities in ascending ASCII order and return empty arrays when unconfigured.
 
 - [Server overview](/api/operations/getserver/) gives the startup time, uptime,
@@ -61,6 +61,16 @@ identities in ascending ASCII order and return empty arrays when unconfigured.
 - [Checks](/api/operations/listchecks/) lists configured checks, their display
   metadata, stale status, and latest results. [Check details](/api/operations/getcheck/)
   gives the probe settings, metadata, stale status, and latest result for one check.
+- [Sources](/api/operations/listsources/) lists reporting identities.
+  [Source details](/api/operations/getsource/) shows expected checks, the
+  latest accepted job outcomes and deadlines. Compare `last_report_at_ms`
+  (server receipt) with `observed_at_ms` (source completion) to identify
+  delayed delivery. A history sample's `result` contains the original
+  [reported result](/reference/agent-protocol/#named-results). The server
+  sets `result` to null for probes and generated deadline failures.
+  A skipped job has sample outcome `skipped` and a null failure reason.
+  **Checks** includes it in history and excludes it from availability
+  and the **Failures only** filter.
 - [Agents](/api/operations/listagents/) lists registered agents, including ones
   that have never reported. [Agent details](/api/operations/getagent/) gives
   the status and last contact time for one agent.

@@ -41,6 +41,7 @@ import {
   kindLabel,
   mergeHistorySamples,
   nextBackoffMs,
+  probeDuration,
   reasonLabel,
   safeHttpUrl,
   selectStatusMessage,
@@ -449,7 +450,7 @@ export function initDashboard(doc: Document = document, fetchFn: typeof fetch = 
     pill.setAttribute("data-tone", checkOutcomeTone(check));
     row.children[4].textContent = reasonLabel(check.latest?.reason) || "—";
     row.children[5].textContent = check.latest?.status_code != null ? String(check.latest.status_code) : "—";
-    row.children[6].textContent = check.latest ? `${check.latest.duration_ms} ms` : "—";
+    row.children[6].textContent = probeDuration(check.latest) ?? "—";
     return row;
   }
 
@@ -655,10 +656,13 @@ export function initDashboard(doc: Document = document, fetchFn: typeof fetch = 
     let previous = "";
     let renderedCheck = "";
     const renderDetail = () => {
-      const fallback = state.checks.find((c) => c.id === state.selectedCheck);
-      const detail = state.selectedDetail ?? fallback;
+      const check = state.selectedDetail ?? state.checks.find((c) => c.id === state.selectedCheck);
+      // reported jobs can have historical runs without a current result.
+      const detail = check && check.kind !== "reported" && !check.latest && state.samples.length
+        ? { ...check, latest: state.samples[0] }
+        : check;
       const now = Date.now();
-      const latest = detail?.latest ?? state.samples[0];
+      const latest = detail?.latest;
       const tls = latest?.tls_expires_at_ms;
       const signature = JSON.stringify([detail, state.samples, state.historyNextCursor,
         state.loadingMoreHistory, state.server?.in_startup_grace, tls && formatTlsExpiry(tls, now)]);
@@ -673,8 +677,7 @@ export function initDashboard(doc: Document = document, fetchFn: typeof fetch = 
       const focus = sameCheck ? detailFocus(detailHost, doc.activeElement) : undefined;
       detailHost.replaceChildren(
         <CheckDetailPanel
-          detail={state.selectedDetail}
-          fallback={fallback}
+          source={detail}
           inStartupGrace={Boolean(state.server?.in_startup_grace)}
           samples={state.samples}
           historyFilter={state.historyFilter}

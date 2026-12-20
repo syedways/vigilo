@@ -42,6 +42,7 @@ fn check_snapshot_reuses_selected_history_and_keeps_pending_checks() -> Result<(
   let started_at = time.UnixMilli(1700000080000)
   let now = time.UnixMilli(1700000095000)
   let history = History {
+    states: |_, _| Ok(Map.new<string, storage.JobState>()),
     checks,
     check_ids: ["api", "web"],
     started_at,
@@ -79,7 +80,7 @@ fn check_snapshot_reuses_selected_history_and_keeps_pending_checks() -> Result<(
       Ok(storage.Page { samples, .. })
     },
   }
-  let snapshot = check_snapshot(history, context.Background(), "", now)?
+  let snapshot = check_snapshot(history, context.Background(), "", || now)?
   assert snapshot.selected == "api"
   assert snapshot.selected_name == "API Health"
   assert snapshot.in_startup_grace
@@ -147,6 +148,68 @@ fn check_stale_tracks_sample_age_and_startup_grace() {
   assert !check_stale(check, None, first_due, first_deadline)
   let overdue = first_deadline.Add(time.Millisecond)
   assert check_stale(check, None, first_due, overdue)
+}
+
+#[test]
+fn sources_share_one_snapshot_and_keep_empty_registrations() -> Result<(), error> {
+  let mut checks = Map.new<string, Check>()
+  for (id, source) in [("a", "storage"), ("b", "remote"), ("c", "storage")] {
+    let deadlines = storage.Deadlines { report_ms: Some(1000), .. }
+    checks[id] = Check { probe: Probe.Reported { source, deadlines }, .. }
+  }
+  let mut reads = 0
+  let sources = Sources {
+    names: ["empty", "remote", "storage"],
+    checks,
+    by_source: checks_by_source(checks, ["a", "b", "c"]),
+    states: |_, ids| {
+      reads += 1
+      assert ids.length() == 3
+      let mut states = Map.new<string, storage.JobState>()
+      for id in ids {
+        states[id] = storage.JobState {
+          check_name: id,
+          received_at_ms: Some(100),
+          ..,
+        }
+      }
+      Ok(states)
+    },
+  }
+  let list = list_sources(
+    Some(sources),
+    context.Background(),
+    || time.UnixMilli(200),
+  )?
+  assert reads == 1
+  let assert [empty, remote, storage_source] = list.sources
+  assert empty.checks.is_empty()
+  assert empty.last_report_at_ms.is_none()
+  let assert [only] = remote.checks
+  assert only.id == "b"
+  let assert [first, last] = storage_source.checks
+  assert first.id == "a" && last.id == "c"
+  assert storage_source.last_report_at_ms == Some(100 as int64)
+
+  let history = History {
+    checks,
+    check_ids: ["a", "b", "c"],
+    states: sources.states,
+    page: |_, _| Ok(storage.Page { samples: [], .. }),
+    started_at: time.UnixMilli(0),
+    staggers: Map.new<string, time.Duration>(),
+    ..,
+  }
+  let ctx = context.Background()
+  let now = time.UnixMilli(200)
+  let assert Ok(samples) = check_samples(Some(history), ctx)
+  let assert Ok(api) = check_list(Some(history), samples, now)
+  assert reads == 2
+  assert api.length() == 3
+  let page = check_snapshot(history, ctx, "a", || now)?
+  assert reads == 3
+  assert page.checks.length() == 3
+  Ok(())
 }
 
 #[test]

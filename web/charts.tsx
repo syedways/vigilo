@@ -21,6 +21,7 @@ import {
   formatUtcTimestamp,
   kindLabel,
   outcomeLabel,
+  probeDuration,
   reasonLabel,
   round1,
   safeHttpUrl,
@@ -51,7 +52,7 @@ function HistoryTable({
             <td>{reasonLabel(sample.reason) || "—"}</td>
             <td>{sample.status_code != null ? String(sample.status_code) : "—"}</td>
             <td>{tlsStamp ? <time datetime={tlsStamp}>{tlsStamp}</time> : "—"}</td>
-            <td>{`${sample.duration_ms} ms`}</td>
+            <td>{probeDuration(sample) ?? "—"}</td>
             <td>{sample.detail || "—"}</td>
           </tr>
         );
@@ -71,7 +72,7 @@ function formatSampleSummary(sample: Sample): string {
   const parts = [
     formatUtcTimestamp(sample.checked_at_ms),
     outcomeLabel(sample),
-    `${sample.duration_ms} ms`,
+    probeDuration(sample),
     sample.status_code != null ? `HTTP ${sample.status_code}` : null,
     reason || null,
   ].filter(Boolean);
@@ -144,7 +145,7 @@ function AvailabilityStrip({ stats }: { stats: SampleStats }) {
   if (slots.length === 0) {
     return (
       <ChartCard label="Availability history" title="Availability" sub="Loaded samples" kpi="—">
-        <p class="chart-empty">No samples recorded yet.</p>
+        <p class="chart-empty">No availability samples yet.</p>
       </ChartCard>
     );
   }
@@ -309,7 +310,7 @@ function LatencyChart({ stats }: { stats: SampleStats }) {
 function buildDiagnostics(source: CheckInfo, latest: Sample | null, tls: ReturnType<typeof formatTlsExpiry> | null) {
   const messages: string[] = [];
   let tone = "warn";
-  if (latest && latest.outcome !== "up") {
+  if (latest?.outcome === "down") {
     tone = "bad";
     const reason = reasonLabel(latest.reason);
     const head = [
@@ -320,7 +321,9 @@ function buildDiagnostics(source: CheckInfo, latest: Sample | null, tls: ReturnT
     messages.push(latest.detail ? `${head}: ${latest.detail}` : head);
   }
   if (source.stale) {
-    messages.push("Sample is stale. No recent result has arrived.");
+    messages.push(source.kind === "reported"
+      ? "A report or success deadline has passed. See Sources for details."
+      : "Sample is stale. No recent result has arrived.");
   }
   if (tls && tls.tone !== "ok") {
     if (tls.tone === "bad") tone = "bad";
@@ -330,8 +333,7 @@ function buildDiagnostics(source: CheckInfo, latest: Sample | null, tls: ReturnT
 }
 
 export function CheckDetailPanel({
-  detail,
-  fallback,
+  source,
   inStartupGrace,
   samples,
   historyFilter,
@@ -341,8 +343,7 @@ export function CheckDetailPanel({
   onHistoryFilter,
   onLoadMore,
 }: {
-  detail?: CheckDetail;
-  fallback?: CheckInfo;
+  source?: CheckDetail | CheckInfo;
   inStartupGrace: boolean;
   samples: readonly Sample[];
   historyFilter: HistoryFilter;
@@ -352,7 +353,6 @@ export function CheckDetailPanel({
   onHistoryFilter: (next: HistoryFilter) => void;
   onLoadMore: () => void;
 }) {
-  const source: CheckDetail | CheckInfo | undefined = detail ?? fallback;
   if (!source) {
     return (
       <section class="check-detail" aria-label="Check details">
@@ -363,10 +363,10 @@ export function CheckDetailPanel({
 
   const displayName = checkDisplayName(source);
   const extUrl = safeHttpUrl(source.link);
-  const latest = source.latest ?? samples[0] ?? null;
-  const mergedForOutcome = { ...source, latest };
-  const outcomeText = checkOutcomeLabel(mergedForOutcome, inStartupGrace);
-  const outcomeTone = checkOutcomeTone(mergedForOutcome);
+  const detail = "interval_ms" in source ? source : undefined;
+  const latest = source.latest ?? null;
+  const outcomeText = checkOutcomeLabel(source, inStartupGrace);
+  const outcomeTone = checkOutcomeTone(source);
   const tls = latest?.tls_expires_at_ms != null ? formatTlsExpiry(latest.tls_expires_at_ms, nowMs) : null;
 
   const { messages, tone } = buildDiagnostics(source, latest, tls);
@@ -375,7 +375,7 @@ export function CheckDetailPanel({
   function history(filter: HistoryFilter) {
     const failures = filter === "failures" && samples.length > 0;
     return <HistoryTable
-      samples={failures ? samples.filter((s) => s.outcome !== "up") : samples}
+      samples={failures ? samples.filter((s) => s.outcome === "down") : samples}
       emptyText={failures ? "No failed samples in the loaded history." : undefined}
     />;
   }
@@ -405,7 +405,7 @@ export function CheckDetailPanel({
         {detail ? (
           <>
             <DetailRow label="Interval">{formatDurationMs(detail.interval_ms)}</DetailRow>
-            <DetailRow label="Timeout">{formatDurationMs(detail.timeout_ms)}</DetailRow>
+            {detail.kind !== "reported" ? <DetailRow label="Timeout">{formatDurationMs(detail.timeout_ms)}</DetailRow> : null}
             {detail.kind === "http" ? (
               <>
                 <DetailRow label="Expected status">{formatExpectedStatus(detail.expected_status)}</DetailRow>
@@ -424,7 +424,7 @@ export function CheckDetailPanel({
             </>
           ) : "—"}
         </DetailRow>
-        <DetailRow label="Duration">{latest ? `${latest.duration_ms} ms` : "—"}</DetailRow>
+        {source.kind !== "reported" ? <DetailRow label="Duration">{probeDuration(latest) ?? "—"}</DetailRow> : null}
         {latest?.status_code != null ? (
           <DetailRow label="HTTP status">{String(latest.status_code)}</DetailRow>
         ) : null}
@@ -440,7 +440,7 @@ export function CheckDetailPanel({
 
       <div class="charts-grid">
         <AvailabilityStrip stats={stats} />
-        <LatencyChart stats={stats} />
+        {source.kind !== "reported" ? <LatencyChart stats={stats} /> : null}
       </div>
 
       <div id="check-history-table" class="history-section" tabindex="-1">

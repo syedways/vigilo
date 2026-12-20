@@ -74,10 +74,19 @@ pub fn run_with_reload(
   let mut handler = new_handler_with_access(get_access, started_at, grace)?
   let checks = settings.checks
   handler.dry_run = action_runtime.settings.dry_run
+  let source_names = slices.Sorted(maps.Keys(settings.sources))
   if checks.is_empty() && names.is_empty() && settings.notifications.is_empty() && settings.automations.is_empty() {
     match os.Lstat(settings.storage_path) {
       Ok(_) => (),
       Err(err) if errors.Is(err, fs.ErrNotExist) => {
+        handler.sources = Some(
+          Sources {
+            names: source_names,
+            checks,
+            by_source: Map.new(),
+            states: |_, _| Ok(Map.new()),
+          },
+        )
         return serve_http(ctx, listener, handler, scheme)
       },
       Err(err) => return Err(err).wrap_err("inspect server database"),
@@ -88,6 +97,14 @@ pub fn run_with_reload(
     .open(settings.storage_path)
     .wrap_err("open server database")?
   defer db.Close()
+  let mut owners = Map.new<string, string>()
+  for (id, check) in checks {
+    owners[id] = match check.probe {
+      Probe.Reported { source, .. } => source,
+      Probe.Http { .. } | Probe.Tcp { .. } => storage.SERVER_SOURCE,
+    }
+  }
+  storage.register_checks(db, ctx, owners, started_at.UnixMilli())?
   storage.prune_contacts(db, ctx, names).wrap_err("prune agent contacts")?
   let dry_run = handler.dry_run
   let fingerprints = runtime_fingerprints(action_runtime)
@@ -165,10 +182,35 @@ pub fn run_with_reload(
   }
   let check_ids = slices.Sorted(maps.Keys(checks))
   let staggers = check_stagger_delays(checks, check_ids)
+  let states = |c, ids| storage.read_job_states(db, c, ids)
+  let by_source = checks_by_source(checks, check_ids)
+  handler.sources = Some(
+    Sources { names: source_names, by_source, checks, states },
+  )
+  if !by_source.is_empty() {
+    let reports = Reports {
+      ctx: checks_ctx,
+      jobs: reporting_jobs(checks, runner),
+      due: |c, now| storage.due_jobs(db, c, now),
+      save: |c, jobs, now| {
+        let wake = storage.process_jobs(db, c, jobs, now)?
+        if wake {
+          for (_, channel) in queues {
+            signal_wake(channel)
+          }
+        }
+        Ok(())
+      },
+    }
+    reports.evaluate(check_ids, started_at.UnixMilli())?
+    handler.reports = Some(reports)
+    probe_workers.Go(|| reports.watch())
+  }
   for name in check_ids {
     let Some(check) = checks.get(name) else {
       continue
     }
+    if let Probe.Reported { .. } = check.probe { continue }
     let delay = grace + staggers.get(name).unwrap_or(0)
     probe_workers.Go(|| runner.run(name, check, delay))
   }
@@ -177,6 +219,7 @@ pub fn run_with_reload(
     handler.history = Some(
       History {
         page,
+        states,
         checks,
         check_ids,
         started_at,
@@ -268,6 +311,9 @@ fn validate_reload(initial: Config, next: Config) -> Result<(), error> {
       "agent membership or offline threshold changes require a restart",
     ))
   }
+  if !same_reported_checks(initial.checks, next.checks) {
+    return Err(errors.New("reported check changes require a restart"))
+  }
   if !maps.EqualFunc(initial.sources, next.sources, |_, _| true) {
     return Err(errors.New("source membership changes require a restart"))
   }
@@ -353,6 +399,9 @@ struct Handler {
   incidents: Option<Incidents>,
   actions: Option<Actions>,
   dry_run: bool,
+  sources: Option<Sources>,
+  reports: Option<Reports>,
+  sources_page: Ref<template.Template>,
   agents_page: Ref<template.Template>,
   agents: Option<Agents>,
 }
@@ -386,6 +435,7 @@ fn new_handler_with_access(
   let overview = new_overview(started_at, startup_grace, ver)?
   let checks_page = parse_page(CHECKS_CONTENT, "checks", ver)?
   let incidents_page = parse_page(INCIDENTS_CONTENT, "incidents", ver)?
+  let sources_page = parse_page(SOURCES_CONTENT, "sources", ver)?
   let agents_page = parse_page(AGENTS_CONTENT, "agents", ver)?
   Ok(
     Handler {
@@ -394,6 +444,7 @@ fn new_handler_with_access(
       overview,
       checks_page,
       incidents_page,
+      sources_page,
       agents_page,
       ..,
     },
@@ -412,7 +463,9 @@ impl Handler {
     }
     let access = (self.access)()
     let heartbeat = url.Path == agent.HEARTBEAT_PATH
-    let monitoring = !heartbeat && strings.HasPrefix(url.Path, "/api/v1/")
+    let results = url.Path == agent.RESULTS_PATH
+    let monitoring = !heartbeat && !results &&
+    strings.HasPrefix(url.Path, "/api/v1/")
     if let Auth.Disabled = access.auth {
       if !is_loopback_host(request.Host) {
         if monitoring {
@@ -424,6 +477,10 @@ impl Handler {
       }
     }
     // agent heartbeats use per-machine bearer tokens instead of admin auth.
+    if results {
+      serve_results(self.reports, access.source_tokens, response, request)
+      return
+    }
     if heartbeat {
       serve_heartbeat(self.agents, response, request)
       return
@@ -459,6 +516,11 @@ impl Handler {
         if allow_method(response, request.Method, "GET") {
           let query = url.RawQuery
           serve_incidents(self, access.silences, response, request, query)
+        }
+      },
+      "/sources" => {
+        if allow_method(response, request.Method, "GET") {
+          serve_sources(self, response, request)
         }
       },
       "/agents" => {

@@ -478,6 +478,61 @@ describe("Interactive dashboard", () => {
     expect(css).toContain("prefers-reduced-motion");
   }, testTimeoutMs);
 
+  it("distinguishes an overdue success from a missing report and omits probe timing", async () => {
+    const harness = createDomHarness("checks", "http://127.0.0.1:8080/checks?check=backup");
+    const now = Date.now();
+    const latest = { source: "storage", checked_at_ms: now, duration_ms: 0, outcome: "down", reason: "job_failed" };
+    let check: CheckDetail = { id: "backup", kind: "reported", stale: true, latest, interval_ms: 60000, timeout_ms: 0 };
+    let history = [latest];
+    const handle = initDashboard(harness.doc, async (input) => {
+      const path = new URL(String(input), harness.locationHref).pathname;
+      if (path === "/api/v1/status") return jsonResponse({
+        captured_at_ms: now, server: { started_at_ms: now, uptime_ms: 0 }, checks: [check], agents: [],
+      });
+      if (path === "/api/v1/checks/backup") return jsonResponse(check);
+      if (path === "/api/v1/checks/backup/history") return jsonResponse({ samples: history, next_cursor: null });
+      return new Response(null, { status: 404 });
+    });
+    try {
+      await handle.refresh();
+      const panel = harness.main.querySelector(".check-detail")!;
+      expect(panel.querySelector(".diag-callout")?.textContent).toContain("Job failed");
+      expect(panel.querySelector(".diag-callout")?.textContent).toContain("report or success deadline");
+      expect(panel.textContent).not.toContain("No recent result");
+      expect(panel.querySelector("svg.chart-svg")).toBeNull();
+      expect(panel.querySelector("svg.avail-svg")).not.toBeNull();
+      expect(panel.querySelector(".detail-grid")?.textContent).not.toContain("Duration");
+      expect(panel.querySelector("tbody")?.textContent).not.toContain("0 ms");
+      expect(harness.main.querySelector('tr[data-check-id="backup"]')?.textContent).not.toContain("0 ms");
+
+      check = { ...check, latest: null, stale: false };
+      history = [{ ...latest, outcome: "up", reason: "" }];
+      await handle.refresh();
+      const pending = harness.main.querySelector(".check-detail")!;
+      expect(pending.querySelector(".detail-badges")?.textContent).toContain("Pending");
+      expect(pending.querySelector(".sample-age")).toBeNull();
+      expect(pending.querySelector("tbody")?.textContent).toContain("Up");
+
+      const skipped = { ...latest, outcome: "skipped", reason: "", checked_at_ms: now + 1 };
+      check = { ...check, latest: skipped };
+      history = [skipped, ...history];
+      await handle.refresh();
+      const updated = harness.main.querySelector(".check-detail")!;
+      expect(updated.querySelector(".detail-badges")?.textContent).toContain("Skipped");
+      expect(updated.querySelector(".diag-callout")).toBeNull();
+      expect(updated.querySelector("tbody")?.textContent).toContain("Skipped");
+      expect(updated.querySelector("svg.avail-svg")?.textContent).toContain("100.0% (1/1 up)");
+      const failures = updated.querySelectorAll(".history-header button").find((b) => b.textContent.startsWith("Failures only"))!;
+      expect(failures.textContent).toBe("Failures only (0)");
+      failures.click();
+      expect(updated.querySelector("[data-vigilo-history]")?.textContent).toContain("No failed samples");
+      expect(summarizeSamples([skipped])).toMatchObject({ down: 0, availabilityPct: null });
+    } finally {
+      handle.destroy();
+      harness.restoreGlobal();
+    }
+  });
+
   it("enforces pilot workload refresh traffic and DOM element budgets", async () => {
     const now = 1797382800000;
     const checks: CheckInfo[] = Array.from({ length: 46 }, (_, idx) => {
@@ -1010,6 +1065,7 @@ describe("Interactive dashboard", () => {
     expect(checkDisplayName({ id: "api", kind: "http" })).toBe("api");
     expect(checkDisplayName({ id: "api", name: "Public API", kind: "http" })).toBe("Public API");
     expect(checkOutcomeLabel({ id: "q", kind: "http", latest: null }, true)).toBe("Startup grace");
+    expect(checkOutcomeLabel({ id: "job", kind: "reported", latest: null }, true)).toBe("Pending");
     expect(checkOutcomeLabel({ id: "q", kind: "http", latest: null }, false)).toBe("Pending");
     expect(checkOutcomeLabel({ id: "q", kind: "http", stale: true, latest: { source: "server", checked_at_ms: 0, duration_ms: 1, outcome: "up" } })).toBe("Up (Stale)");
     expect(checkOutcomeTone({ id: "q", kind: "http", stale: true, latest: { source: "server", checked_at_ms: 0, duration_ms: 1, outcome: "up" } })).toBe("warn");

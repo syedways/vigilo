@@ -541,7 +541,7 @@
       },
       "CheckDetail": {
         "additionalProperties": false,
-        "description": "A configured check's probe and incident settings and latest retained result.",
+        "description": "A check's configuration, incident policy and current observation.",
         "properties": {
           "depends_on": {
             "description": "Sorted IDs of upstream checks whose firing incidents suppress notifications for this check.",
@@ -570,7 +570,7 @@
                 "type": "null"
               }
             ],
-            "description": "Sorted list of accepted HTTP status codes, or `null` when accepting any 2xx status or for TCP checks.",
+            "description": "Sorted list of accepted HTTP status codes, or `null` for the default 2xx range, TCP checks and reported checks.",
             "examples": [
               null
             ]
@@ -593,7 +593,7 @@
                 "type": "null"
               }
             ],
-            "description": "Whether HTTP redirects are followed, or `null` for TCP checks.",
+            "description": "Whether HTTP redirects are followed, or `null` for TCP and reported checks.",
             "examples": [
               false
             ]
@@ -623,7 +623,7 @@
             "type": "string"
           },
           "interval_ms": {
-            "description": "How long Vigilo waits between probes, in milliseconds.",
+            "description": "Configured probe interval or expected interval between reported job runs, in milliseconds.",
             "examples": [
               30000
             ],
@@ -632,10 +632,11 @@
             "type": "integer"
           },
           "kind": {
-            "description": "Probe kind (`http` or `tcp`).",
+            "description": "Configured check kind.",
             "enum": [
               "http",
-              "tcp"
+              "tcp",
+              "reported"
             ],
             "examples": [
               "http"
@@ -651,7 +652,7 @@
                 "type": "null"
               }
             ],
-            "description": "The most recent result still available for this check. If the check is pending, this value is `null`.",
+            "description": "The newest retained probe sample or the current reported check state, including any applicable deadline failure. Pending checks return `null`.",
             "examples": [
               null
             ]
@@ -707,19 +708,19 @@
             ]
           },
           "stale": {
-            "description": "Whether the check is overdue for a scheduled sample relative to its interval, timeout, and startup grace window.",
+            "description": "Whether a scheduled probe is overdue or a reporting deadline has expired.",
             "examples": [
               false
             ],
             "type": "boolean"
           },
           "timeout_ms": {
-            "description": "Maximum duration allowed for each probe attempt, in milliseconds.",
+            "description": "Maximum probe duration in milliseconds, or zero for a reported check.",
             "examples": [
               5000
             ],
             "format": "int64",
-            "minimum": 1,
+            "minimum": 0,
             "type": "integer"
           }
         },
@@ -879,7 +880,10 @@
                   "tls",
                   "timeout",
                   "unexpected_response",
-                  "error"
+                  "error",
+                  "job_failed",
+                  "missing_report",
+                  "stale_success"
                 ],
                 "type": "string"
               },
@@ -971,7 +975,7 @@
       },
       "CheckInfo": {
         "additionalProperties": false,
-        "description": "A summary of one check and its latest available result.",
+        "description": "A summary of one check and its current observation.",
         "properties": {
           "group": {
             "anyOf": [
@@ -992,10 +996,11 @@
             "type": "string"
           },
           "kind": {
-            "description": "Probe kind (`http` or `tcp`).",
+            "description": "Configured check kind.",
             "enum": [
               "http",
-              "tcp"
+              "tcp",
+              "reported"
             ],
             "type": "string"
           },
@@ -1008,7 +1013,7 @@
                 "type": "null"
               }
             ],
-            "description": "The most recent result still available for this check. If the check is pending, this value is `null`."
+            "description": "The newest retained probe sample or the current reported check state, including any applicable deadline failure. Pending checks return `null`."
           },
           "link": {
             "anyOf": [
@@ -1030,7 +1035,7 @@
             "type": "string"
           },
           "stale": {
-            "description": "Whether the check is overdue for a scheduled sample relative to its interval, timeout, and startup grace window.",
+            "description": "Whether a scheduled probe is overdue or a reporting deadline has expired.",
             "type": "boolean"
           }
         },
@@ -1088,6 +1093,82 @@
         ],
         "type": "object"
       },
+      "ExpectedCheck": {
+        "additionalProperties": false,
+        "description": "A registered expectation with separate deadlines for silence and success.",
+        "properties": {
+          "id": {
+            "description": "Configured check ID.",
+            "pattern": "^[a-z0-9_-]+$",
+            "type": "string"
+          },
+          "last_success_at_ms": {
+            "anyOf": [
+              {
+                "format": "int64",
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Latest accepted success in Unix milliseconds, or null if none."
+          },
+          "latest": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/JobResult"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Latest accepted result by observation time. Older deliveries and observations superseded by a deadline remain in history."
+          },
+          "missing": {
+            "description": "The reporting deadline has arrived without a new report.",
+            "type": "boolean"
+          },
+          "report_due_at_ms": {
+            "anyOf": [
+              {
+                "format": "int64",
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Deadline for a new report in Unix milliseconds, or null if disabled."
+          },
+          "stale": {
+            "description": "The success deadline has arrived without a fresh success.",
+            "type": "boolean"
+          },
+          "success_due_at_ms": {
+            "anyOf": [
+              {
+                "format": "int64",
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Deadline for a successful result in Unix milliseconds, or null if disabled."
+          }
+        },
+        "required": [
+          "id",
+          "latest",
+          "last_success_at_ms",
+          "report_due_at_ms",
+          "success_due_at_ms",
+          "missing",
+          "stale"
+        ],
+        "type": "object"
+      },
       "Failure": {
         "additionalProperties": false,
         "description": "Use the error code to handle the failure in your client. The message is safe to display.",
@@ -1133,6 +1214,7 @@
                   "duration_ms": 7,
                   "outcome": "up",
                   "reason": null,
+                  "result": null,
                   "source": "server",
                   "status_code": 200,
                   "tls_expires_at_ms": null
@@ -1267,7 +1349,10 @@
                   "tls",
                   "timeout",
                   "unexpected_response",
-                  "error"
+                  "error",
+                  "job_failed",
+                  "missing_report",
+                  "stale_success"
                 ],
                 "type": "string"
               },
@@ -1510,7 +1595,10 @@
                   "tls",
                   "timeout",
                   "unexpected_response",
-                  "error"
+                  "error",
+                  "job_failed",
+                  "missing_report",
+                  "stale_success"
                 ],
                 "type": "string"
               },
@@ -1586,6 +1674,72 @@
           "detail",
           "suppressed_by",
           "silenced_by"
+        ],
+        "type": "object"
+      },
+      "JobResult": {
+        "additionalProperties": false,
+        "description": "A typed job outcome recorded by its source.",
+        "properties": {
+          "check": {
+            "description": "Configured check ID.",
+            "maxLength": 128,
+            "pattern": "^[a-z0-9_-]+$",
+            "type": "string"
+          },
+          "exit_status": {
+            "anyOf": [
+              {
+                "maximum": 255,
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Numeric exit status when available."
+          },
+          "observed_at_ms": {
+            "description": "Original observation time in Unix milliseconds.",
+            "format": "int64",
+            "minimum": 1,
+            "type": "integer"
+          },
+          "outcome": {
+            "description": "Source-reported completion state.",
+            "enum": [
+              "success",
+              "failure",
+              "skipped"
+            ],
+            "type": "string"
+          },
+          "run_id": {
+            "description": "Stable execution ID reused on retry.",
+            "maxLength": 128,
+            "pattern": "^[a-zA-Z0-9._-]+$",
+            "type": "string"
+          },
+          "source": {
+            "description": "Source that reported this result.",
+            "maxLength": 128,
+            "pattern": "^[a-z0-9_-]+$",
+            "type": "string"
+          },
+          "stage": {
+            "description": "Short stage identifier.",
+            "maxLength": 64,
+            "pattern": "^[a-z0-9_-]+$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "source",
+          "check",
+          "run_id",
+          "observed_at_ms",
+          "outcome"
         ],
         "type": "object"
       },
@@ -2039,10 +2193,10 @@
       },
       "Sample": {
         "additionalProperties": false,
-        "description": "The outcome of one probe observation, including timing, failure classification, HTTP status, verified TLS expiry, and bounded diagnostics.",
+        "description": "The outcome of one check observation, including timing, failure classification, HTTP status, verified TLS expiry, and bounded diagnostics.",
         "properties": {
           "checked_at_ms": {
-            "description": "Unix timestamp in milliseconds when the check began.",
+            "description": "Unix time in milliseconds when a probe started, a reported job completed, or the server detected a missed deadline.",
             "format": "int64",
             "type": "integer"
           },
@@ -2057,19 +2211,20 @@
                 "type": "null"
               }
             ],
-            "description": "Bounded, sanitized diagnostic message when `outcome` is `down`, or `null` when omitted or `up`."
+            "description": "Bounded diagnostic message for failed or skipped observations, or `null` when absent."
           },
           "duration_ms": {
-            "description": "Check duration in milliseconds.",
+            "description": "Probe duration in milliseconds, or zero for reported checks and deadline failures.",
             "format": "int64",
             "minimum": 0,
             "type": "integer"
           },
           "outcome": {
-            "description": "Whether the observation succeeded (`up`) or failed (`down`).",
+            "description": "Whether the observation succeeded (`up`), failed (`down`), or was skipped.",
             "enum": [
               "up",
-              "down"
+              "down",
+              "skipped"
             ],
             "type": "string"
           },
@@ -2082,7 +2237,10 @@
                   "tls",
                   "timeout",
                   "unexpected_response",
-                  "error"
+                  "error",
+                  "job_failed",
+                  "missing_report",
+                  "stale_success"
                 ],
                 "type": "string"
               },
@@ -2090,7 +2248,18 @@
                 "type": "null"
               }
             ],
-            "description": "Structured failure category when `outcome` is `down`, or `null` when `up`."
+            "description": "Structured failure category when `outcome` is `down`, otherwise `null`."
+          },
+          "result": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/JobResult"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Original reported result, or null for probes and generated deadline failures."
           },
           "source": {
             "description": "Identity of the source that recorded this observation.",
@@ -2131,7 +2300,8 @@
           "reason",
           "status_code",
           "tls_expires_at_ms",
-          "detail"
+          "detail",
+          "result"
         ],
         "type": "object"
       },
@@ -2289,6 +2459,97 @@
         ],
         "type": "object"
       },
+      "SourceInfo": {
+        "additionalProperties": false,
+        "description": "One reporting identity and its allowed checks.",
+        "properties": {
+          "checks": {
+            "description": "Allowed checks ordered by ID.",
+            "examples": [
+              [
+                {
+                  "id": "backup",
+                  "last_success_at_ms": null,
+                  "latest": null,
+                  "missing": false,
+                  "report_due_at_ms": 1700028800000,
+                  "stale": false,
+                  "success_due_at_ms": null
+                }
+              ]
+            ],
+            "items": {
+              "$ref": "#/components/schemas/ExpectedCheck"
+            },
+            "type": "array"
+          },
+          "id": {
+            "description": "Registered source ID.",
+            "examples": [
+              "storage"
+            ],
+            "pattern": "^[a-z0-9_-]+$",
+            "type": "string"
+          },
+          "last_report_at_ms": {
+            "anyOf": [
+              {
+                "format": "int64",
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Latest server receipt of a new run for a configured check in Unix milliseconds, or null before first contact.",
+            "examples": [
+              null
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "last_report_at_ms",
+          "checks"
+        ],
+        "type": "object"
+      },
+      "SourceList": {
+        "additionalProperties": false,
+        "description": "Reporting registrations ordered by source ID.",
+        "properties": {
+          "sources": {
+            "description": "All registered sources in ascending ID order.",
+            "examples": [
+              [
+                {
+                  "checks": [
+                    {
+                      "id": "backup",
+                      "last_success_at_ms": null,
+                      "latest": null,
+                      "missing": false,
+                      "report_due_at_ms": 1700028800000,
+                      "stale": false,
+                      "success_due_at_ms": null
+                    }
+                  ],
+                  "id": "storage",
+                  "last_report_at_ms": null
+                }
+              ]
+            ],
+            "items": {
+              "$ref": "#/components/schemas/SourceInfo"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "sources"
+        ],
+        "type": "object"
+      },
       "StatusSnapshot": {
         "additionalProperties": false,
         "description": "Timestamped status snapshot of server uptime, configured checks, and registered agents.",
@@ -2418,7 +2679,7 @@
         "type": "http"
       },
       "reader": {
-        "description": "Send a scoped read-only token (`monitoring` for server/check/agent reads, `incidents` for incident/silence reads, `actions` for action reads) as `Authorization: Bearer \u003ctoken\u003e`. Agent tokens cannot read monitoring data.",
+        "description": "Send a scoped read-only token (`monitoring` for server/check/agent/source reads, `incidents` for incident/silence reads, `actions` for action reads) as `Authorization: Bearer \u003ctoken\u003e`. Agent and source tokens cannot read monitoring data.",
         "scheme": "bearer",
         "type": "http"
       }
@@ -2741,7 +3002,7 @@
     },
     "/api/v1/checks": {
       "get": {
-        "description": "See the latest result for each check. Vigilo lists checks by ID in ascending ASCII order. If no checks are configured, the list is empty.\n\nA check is pending when Vigilo has no results on file for it. In that case, `latest` is `null`.",
+        "description": "See the latest result for each check. Vigilo lists checks by ID in ascending ASCII order. If no checks are configured, the list is empty.\n\nA pending check has no current observation and returns `null` for `latest`. Reported checks keep their current state independently of sample history.",
         "operationId": "listChecks",
         "parameters": [],
         "responses": {
@@ -2792,7 +3053,7 @@
     },
     "/api/v1/checks/{id}": {
       "get": {
-        "description": "See how Vigilo probes a check and how it turned out last time. Vigilo keeps the target URL or address private.\n\nIf no results remain for this check, `latest` is `null`. If the ID doesn’t match a configured check, Vigilo returns `404`.",
+        "description": "See the check settings and current observation. Vigilo keeps the target URL or address private.\n\nFor probes, `latest` is the newest retained sample. For reported checks, it can remain available after history expires or show a missed deadline despite newer deliveries. If the ID doesn’t match a configured check, Vigilo returns `404`.",
         "operationId": "getCheck",
         "parameters": [
           {
@@ -2911,6 +3172,7 @@
                       "duration_ms": 7,
                       "outcome": "up",
                       "reason": null,
+                      "result": null,
                       "source": "server",
                       "status_code": 200,
                       "tls_expires_at_ms": null
@@ -3679,6 +3941,131 @@
         ]
       }
     },
+    "/api/v1/sources": {
+      "get": {
+        "description": "List registered sources and their expected checks, including sources that have never reported.",
+        "operationId": "listSources",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "sources": [
+                    {
+                      "checks": [
+                        {
+                          "id": "backup",
+                          "last_success_at_ms": null,
+                          "latest": null,
+                          "missing": false,
+                          "report_due_at_ms": 1700028800000,
+                          "stale": false,
+                          "success_due_at_ms": null
+                        }
+                      ],
+                      "id": "storage",
+                      "last_report_at_ms": null
+                    }
+                  ]
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/SourceList"
+                }
+              }
+            },
+            "description": "Reporting status ordered by source ID."
+          },
+          "400": {
+            "$ref": "#/components/responses/invalid_request"
+          },
+          "401": {
+            "$ref": "#/components/responses/unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/forbidden"
+          },
+          "405": {
+            "$ref": "#/components/responses/method_not_allowed"
+          },
+          "503": {
+            "$ref": "#/components/responses/unavailable"
+          }
+        },
+        "summary": "List reporting sources",
+        "tags": [
+          "Sources"
+        ]
+      }
+    },
+    "/api/v1/sources/{id}": {
+      "get": {
+        "description": "Inspect the latest observations and reporting deadlines for a source. Agent heartbeats are independent.",
+        "operationId": "getSource",
+        "parameters": [
+          {
+            "description": "Use the ID from the list of sources.",
+            "example": "storage",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "pattern": "^[a-z0-9_-]+$",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "checks": [
+                    {
+                      "id": "backup",
+                      "last_success_at_ms": null,
+                      "latest": null,
+                      "missing": false,
+                      "report_due_at_ms": 1700028800000,
+                      "stale": false,
+                      "success_due_at_ms": null
+                    }
+                  ],
+                  "id": "storage",
+                  "last_report_at_ms": null
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/SourceInfo"
+                }
+              }
+            },
+            "description": "Expected checks and freshness."
+          },
+          "400": {
+            "$ref": "#/components/responses/invalid_request"
+          },
+          "401": {
+            "$ref": "#/components/responses/unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/not_found"
+          },
+          "405": {
+            "$ref": "#/components/responses/method_not_allowed"
+          },
+          "503": {
+            "$ref": "#/components/responses/unavailable"
+          }
+        },
+        "summary": "Get a reporting source",
+        "tags": [
+          "Sources"
+        ]
+      }
+    },
     "/api/v1/status": {
       "get": {
         "description": "Get server uptime, all configured checks, and all registered agents evaluated against a single timestamp for comparing monitors.",
@@ -3779,6 +4166,10 @@
     {
       "description": "Review configured maintenance silences.",
       "name": "Silences"
+    },
+    {
+      "description": "Review expected reported checks, outcomes and deadlines.",
+      "name": "Sources"
     },
     {
       "description": "Find out which agents are online and when they last reported.",

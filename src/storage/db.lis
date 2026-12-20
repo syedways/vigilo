@@ -9,6 +9,15 @@ import "go:runtime"
 import "go:strings"
 
 pub fn open(path: string) -> Result<mut Ref<sql.DB>, error> {
+  let mut db = connect(path)?
+  if let Err(err) = initialize(db) {
+    let _ = db.Close()
+    return Err(err)
+  }
+  Ok(db)
+}
+
+fn connect(path: string) -> Result<mut Ref<sql.DB>, error> {
   if !filepath.IsAbs(path) || strings.ContainsRune(path, '\0') {
     return Err(errors.New("database path must be absolute and contain no NUL"))
   }
@@ -29,10 +38,6 @@ pub fn open(path: string) -> Result<mut Ref<sql.DB>, error> {
   let mut db = sql.Open("sqlite", location.String())?
   db.SetMaxOpenConns(1)
   db.SetMaxIdleConns(1)
-  if let Err(err) = initialize(db) {
-    let _ = db.Close()
-    return Err(err)
-  }
   Ok(db)
 }
 
@@ -94,15 +99,74 @@ fn migrate(db: mut Ref<sql.DB>) -> Result<(), error> {
       create_incidents_schema(tx)?
     },
     3 => create_incidents_schema(tx)?,
-    4 | 5 => (),
+    4 | 5 | 6 => (),
     _ if version < 0 => {
       return Err(errors.New("invalid database schema version"))
     },
     _ => return Err(errors.New("database schema is newer than this binary")),
   }
-  if version < 5 {
-    create_actions_schema(tx)?
-    let _ = tx.Exec("PRAGMA user_version = 5")?
+  if version < 5 { create_actions_schema(tx)? }
+  if version < 6 {
+    if version == 3 || version == 4 || version == 5 {
+      create_history_schema(tx, "check_results_v6")?
+      let _ = tx.Exec(
+        "INSERT INTO check_results_v6 (
+         id, check_name, source, checked_at_ms, duration_ms, outcome, reason, status_code, tls_expires_at_ms, detail
+      ) SELECT * FROM check_results",
+      )?
+      let _ = tx.Exec("DROP TABLE check_results")?
+      let _ = tx.Exec("ALTER TABLE check_results_v6 RENAME TO check_results")?
+      create_history_indexes(tx)?
+    }
+    let _ = tx.Exec(
+      "CREATE TABLE check_registrations (
+      check_name TEXT PRIMARY KEY,
+      source TEXT NOT NULL,
+      registered_at_ms INTEGER NOT NULL,
+      processed_at_ms INTEGER NOT NULL DEFAULT 0,
+      received_at_ms INTEGER,
+      last_success_at_ms INTEGER,
+      latest TEXT,
+      pending_before_success INTEGER NOT NULL DEFAULT 0,
+      missing INTEGER NOT NULL DEFAULT 0,
+      stale INTEGER NOT NULL DEFAULT 0,
+      deadline_at_ms INTEGER,
+      deadline_reason TEXT,
+      ignore_through_ms INTEGER,
+      next_due_ms INTEGER,
+      CHECK ((deadline_at_ms IS NULL) = (deadline_reason IS NULL))
+    )",
+    )?
+    let _ = tx.Exec(
+      "CREATE INDEX reporting_due ON check_registrations(next_due_ms,check_name)
+       WHERE next_due_ms IS NOT NULL",
+    )?
+    // before reporting, every persisted check belonged to the server.
+    let _ = tx.Exec(
+      "INSERT INTO check_registrations(check_name,source,registered_at_ms)
+       SELECT check_name,'server',0 FROM check_results
+       UNION SELECT check_name,'server',0 FROM check_incident_state",
+    )?
+    let _ = tx.Exec(
+      "CREATE TABLE reporting_runs (
+      check_name TEXT NOT NULL REFERENCES check_registrations(check_name),
+      run_id TEXT NOT NULL,
+      digest BLOB NOT NULL,
+      failed_at_ms INTEGER,
+      succeeded_at_ms INTEGER,
+      credited INTEGER NOT NULL DEFAULT 0,
+      PRIMARY KEY (check_name, run_id)
+    ) WITHOUT ROWID",
+    )?
+    let _ = tx.Exec(
+      "CREATE INDEX reporting_failures ON reporting_runs(check_name,failed_at_ms)
+       WHERE failed_at_ms IS NOT NULL",
+    )?
+    let _ = tx.Exec(
+      "CREATE INDEX reporting_successes ON reporting_runs(check_name,succeeded_at_ms)
+       WHERE succeeded_at_ms IS NOT NULL",
+    )?
+    let _ = tx.Exec("PRAGMA user_version = 6")?
   }
   tx.Commit()
 }
@@ -292,16 +356,17 @@ fn create_history_schema(
       source TEXT NOT NULL CHECK(length(source) > 0),
       checked_at_ms INTEGER NOT NULL,
       duration_ms INTEGER NOT NULL CHECK(duration_ms >= 0),
-      outcome TEXT NOT NULL CHECK(outcome IN ('up', 'down')),
+      outcome TEXT NOT NULL CHECK(outcome IN ('up', 'down', 'skipped')),
+      result TEXT,
       reason TEXT CHECK(
-        (outcome = 'up' AND reason IS NULL) OR
-        (outcome = 'down' AND reason IN ('dns', 'connect', 'tls', 'timeout', 'unexpected_response', 'error'))
+        (outcome IN ('up', 'skipped') AND reason IS NULL) OR
+        (outcome = 'down' AND reason IN ('dns', 'connect', 'tls', 'timeout', 'unexpected_response', 'error', 'job_failed', 'missing_report', 'stale_success'))
       ),
       status_code INTEGER CHECK(status_code IS NULL OR status_code BETWEEN 100 AND 999),
       tls_expires_at_ms INTEGER,
       detail TEXT CHECK(
         (outcome = 'up' AND detail IS NULL) OR
-        (outcome = 'down' AND (detail IS NULL OR (length(detail) > 0 AND length(CAST(detail AS BLOB)) <= 256)))
+        (outcome IN ('down', 'skipped') AND (detail IS NULL OR (length(detail) > 0 AND length(CAST(detail AS BLOB)) <= 256)))
       )
     )",
   )?
