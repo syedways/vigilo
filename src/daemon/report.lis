@@ -1,0 +1,226 @@
+import "go:context"
+import "go:crypto/rand"
+import "go:database/sql"
+import "go:encoding/json"
+import "go:errors"
+import "go:flag"
+import "go:fmt"
+import "go:io"
+import "go:os"
+import "go:strconv"
+import "go:time"
+
+import "agent"
+import "secret"
+import "storage"
+
+const DELIVERY_HELP = "Print local JSON by default. Add --queue /path/to/queue.db for durable storage.
+To send queued results, also set --server-url ORIGIN and either --token-file PATH
+or --token-credential NAME. A failed delivery leaves the result queued."
+
+fn report_command() -> Command {
+  Command {
+    name: "report",
+    desc: "Record a single job result",
+    action: Action.Run {
+      args_usage: "--source ID --check ID (--outcome success|failure|skipped | --systemd) [options]",
+      details: f"Use --stage ID and --exit-status N for evidence, or --systemd for completion metadata.
+Set --run-id ID and --observed-at-ms MS to preserve an earlier observation.
+{DELIVERY_HELP}",
+      handler: report,
+    },
+  }
+}
+
+fn collect_command() -> Command {
+  Command {
+    name: "collect",
+    desc: "Read job results from stdin or retry pending deliveries",
+    action: Action.Run {
+      args_usage: "--source ID [--flush [--retry-exhausted]] [options]",
+      details: f"Read a single JSON result or an array of up to 64 results (64 KiB).
+Use --flush to deliver queued results without reading stdin.
+{DELIVERY_HELP}",
+      handler: collect,
+    },
+  }
+}
+
+struct Options {
+  source: string,
+  queue: string,
+  server: string,
+  token: Option<secret.Source>,
+}
+
+fn options(
+  flags: mut Ref<flag.FlagSet>,
+  args: Slice<string>,
+) -> Result<Options, error> {
+  flags.SetOutput(io.Discard)
+  let source = flags.String("source", "", "source ID")
+  let queue = flags.String("queue", "", "path to local queue")
+  let server = flags.String("server-url", "", "reporting origin")
+  let file = flags.String("token-file", "", "token path")
+  let credential = flags.String(
+    "token-credential",
+    "",
+    "systemd credential name",
+  )
+  flags.Parse(args)?
+  if flags.NArg() != 0 {
+    return Err(errors.New("unexpected positional arguments"))
+  }
+  agent.validate_source(source.*)?
+  let token = match (file.*, credential.*, server.*) {
+    ("", "", "") => None,
+    (_, _, "") => return Err(errors.New("a token requires --server-url")),
+    ("", "", _) => return Err(errors.New(
+      "missing --token-file or --token-credential",
+    )),
+    (path, "", _) => Some(secret.Source.File(path)),
+    ("", name, _) => Some(secret.Source.Credential(name)),
+    _ => return Err(errors.New("choose one reporting credential")),
+  }
+  if token.is_some() && queue.* == "" {
+    return Err(errors.New("delivery requires --queue"))
+  }
+  Ok(Options { source: source.*, queue: queue.*, server: server.*, token })
+}
+
+fn report(args: Slice<string>) -> Result<(), error> {
+  let mut flags = flag.NewFlagSet("report", flag.ContinueOnError)
+  let check = flags.String("check", "", "check ID")
+  let outcome = flags.String("outcome", "", "job outcome")
+  let stage = flags.String("stage", "", "stage ID")
+  let status = flags.String("exit-status", "", "exit status")
+  let run = flags.String("run-id", "", "run ID")
+  let observed = flags.Int64(
+    "observed-at-ms",
+    time.Now().UnixMilli(),
+    "Unix milliseconds",
+  )
+  let systemd = flags.Bool("systemd", false, "read systemd completion metadata")
+  let opts = options(flags, args)?
+  let mut result = agent.JobResult {
+    source: opts.source,
+    check: check.*,
+    run_id: run.*,
+    observed_at_ms: observed.*,
+    outcome: outcome.*,
+    stage: stage.*,
+    ..,
+  }
+  if systemd.* {
+    if outcome.* != "" || stage.* != "" || status.* != "" {
+      return Err(errors.New("--systemd supplies outcome, stage and exit status"))
+    }
+    result = completion(result, os.Getenv)?
+  } else if status.* != "" {
+    result.exit_status = Some(strconv.Atoi(status.*)?)
+  }
+  if result.run_id == "" { result.run_id = rand.Text() }
+  agent.validate_result(result)?
+  let data = json.Marshal(result)?
+  deliver(opts, Some(data as string), false)
+}
+
+fn completion(
+  result: agent.JobResult,
+  env: fn(string) -> string,
+) -> Result<agent.JobResult, error> {
+  let prefix = if env("MONITOR_SERVICE_RESULT") == "" { "" } else { "MONITOR_" }
+  let stage = env(f"{prefix}SERVICE_RESULT")
+  let outcome = match stage {
+    "" => return Err(errors.New("missing systemd service result")),
+    "success" => "success",
+    "exec-condition" => "skipped",
+    _ => "failure",
+  }
+  let exit_status = if env(f"{prefix}EXIT_CODE") == "exited" {
+    Some(strconv.Atoi(env(f"{prefix}EXIT_STATUS"))?)
+  } else {
+    None
+  }
+  let run_id = if result.run_id != "" {
+    result.run_id
+  } else {
+    env(f"{prefix}INVOCATION_ID")
+  }
+  Ok(agent.JobResult { run_id, outcome, stage, exit_status, ..result })
+}
+
+fn collect(args: Slice<string>) -> Result<(), error> {
+  let mut flags = flag.NewFlagSet("collect", flag.ContinueOnError)
+  let flush = flags.Bool("flush", false, "send queued results")
+  let retry = flags.Bool(
+    "retry-exhausted",
+    false,
+    "reset exhausted retry counters",
+  )
+  let opts = options(flags, args)?
+  if flush.* {
+    if opts.token.is_none() {
+      return Err(errors.New("--flush requires delivery options"))
+    }
+    return deliver(opts, None, retry.*)
+  }
+  if retry.* { return Err(errors.New("--retry-exhausted requires --flush")) }
+  let limit = agent.MAX_RESULTS_BYTES as int64 + 1
+  let contents = match io.ReadAll(io.LimitReader(os.Stdin, limit)) {
+    Partial.Ok(contents) => contents,
+    Partial.Err(err) | Partial.Both(_, err) => return Err(err),
+  }
+  let results = agent.decode_results(contents)?
+  if results.any(|item| item.source != opts.source) {
+    return Err(errors.New("all results must belong to --source"))
+  }
+  let data = json.Marshal(results)?
+  deliver(opts, Some(data as string), false)
+}
+
+fn deliver(
+  opts: Options,
+  payload: Option<string>,
+  retry: bool,
+) -> Result<(), error> {
+  if opts.queue == "" {
+    if let Some(body) = payload { let _ = fmt.Fprintln(os.Stdout, body)? }
+    return Ok(())
+  }
+  let mut db = storage.open_queue(opts.queue, opts.source)?
+  defer db.Close()
+  if let Some(body) = payload {
+    // keep the observation local even if stdout closes or credentials are missing.
+    let saved = storage.enqueue(db, body)
+    let _ = fmt.Fprintln(os.Stdout, body)?
+    if let Err(err) = saved {
+      if !errors.Is(err, storage.QueueFull {}) || opts.token.is_none() {
+        return Err(err)
+      }
+      // a partial flush can free space even if a later delivery failed.
+      let drained = flush(db, opts, false)
+      if let Err(save_err) = storage.enqueue(db, body) {
+        if let Err(send_err) = drained {
+          return Err(send_err).wrap_err(save_err.Error())
+        }
+        return Err(save_err)
+      }
+      drained.wrap_err("new batch retained for retry")?
+    }
+  }
+  flush(db, opts, retry)
+}
+
+fn flush(db: mut Ref<sql.DB>, opts: Options, retry: bool) -> Result<(), error> {
+  let Some(token) = opts.token else {
+    return Ok(())
+  }
+  let (ctx, cancel) = context.WithTimeout(
+    context.Background(),
+    15 * time.Second,
+  )
+  defer cancel()
+  let send = agent.result_sender(ctx, opts.server, token)?
+  storage.flush_queue(db, retry, send)
+}

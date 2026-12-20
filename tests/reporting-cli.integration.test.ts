@@ -1,0 +1,76 @@
+import { Database } from "bun:sqlite";
+import { expect, it } from "bun:test";
+import { randomBytes } from "node:crypto";
+import { mkdtempDisposable, stat } from "node:fs/promises";
+import { join } from "node:path";
+import { checkServer, fixturePrefix, request, runVigilo, testTimeoutMs, writeConfig } from "./fixtures";
+
+it("preserves local observations through offline delivery, rotation and replay", async () => {
+  await using fixture = await mkdtempDisposable(fixturePrefix);
+  const token = randomBytes(32).toString("hex");
+  const tokenFile = join(fixture.path, "token");
+  const queue = join(fixture.path, "queue.db");
+  const source = "nas";
+  const observed = Date.now();
+  const common = ["--source", source, "--run-id", "run-1", "--observed-at-ms", String(observed)];
+  const first = runVigilo(["report", ...common, "--check", "backup", "--outcome", "failure", "--stage", "copy", "--exit-status", "23"]);
+  const second = runVigilo(["report", ...common, "--check", "cleanup", "--outcome", "success"]);
+  const results = [JSON.parse(first.stdout), JSON.parse(second.stdout)];
+  const input = JSON.stringify(results);
+  expect(results[0]).toMatchObject({ run_id: "run-1", observed_at_ms: observed, exit_status: 23 });
+  const local = ["collect", "--source", source, "--queue", queue];
+  const remote = [...local, "--token-file", tokenFile, "--server-url"];
+  await Bun.write(tokenFile, token);
+  const closed = Bun.listen({ hostname: "127.0.0.1", port: 0, socket: { data() {} } });
+  const unavailable = `http://127.0.0.1:${closed.port}`;
+  closed.stop();
+  const failed = runVigilo([...remote, unavailable], 1, input);
+  expect(JSON.parse(failed.stdout)).toEqual(results);
+  expect(failed.stderr).toContain("retained for retry");
+  expect(failed.stderr).not.toContain(token);
+  expect(await Bun.file(queue).text()).not.toContain(token);
+  expect((await stat(queue)).mode & 0o777).toBe(0o600);
+  const wrong = runVigilo(["collect", "--source", "other", "--queue", queue], 1, input);
+  expect(wrong.stderr).toContain("must belong");
+  const newToken = randomBytes(32).toString("hex");
+  const serverToken = join(fixture.path, "server-token");
+  await Bun.write(serverToken, newToken);
+  const job = { kind: "reported", source, interval: "6h", report_within: "8h" };
+  const config = await writeConfig(fixture.path, {
+    auth: "none",
+    storage: { path: join(fixture.path, "state.db") },
+    sources: { nas: { token_file: serverToken } },
+    checks: { backup: job, cleanup: job },
+  });
+  await checkServer(config, "SIGTERM", async (address) => {
+    const flush = [...remote, address, "--flush"];
+    expect(runVigilo(flush, 1).stderr).toContain("HTTP 401");
+    await Bun.write(tokenFile, newToken);
+    runVigilo(flush);
+    const beforeReplay = await request(address, "/api/v1/sources/nas");
+    expect(JSON.parse(beforeReplay.body).checks.map((check) => check.latest)).toEqual(results);
+    runVigilo([...remote, address], 0, input);
+    runVigilo(flush);
+
+    for (const result of results) {
+      const page = await request(address, `/api/v1/checks/${result.check}/history`);
+      expect(page.status).toBe(200);
+      const { samples } = JSON.parse(page.body);
+      expect(samples).toHaveLength(1);
+      expect(samples[0].result).toEqual(result);
+    }
+
+    // One deliverable batch and 255 exhausted ones leave the queue full.
+    using db = new Database(queue, { create: false });
+    db.run("INSERT INTO batches(payload) VALUES (?)", input);
+    db.run(`WITH RECURSIVE seq(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM seq WHERE n < 255)
+      INSERT INTO batches(payload, failures) SELECT ?, 32 FROM seq`, input);
+    const next = JSON.stringify([{ ...results[0], run_id: "run-2" }]);
+    const full = runVigilo(local, 1, next);
+    expect(full.stderr).toContain("queue full");
+    expect(JSON.parse(full.stdout)).toEqual(JSON.parse(next));
+    const partial = runVigilo([...remote, address], 1, next);
+    expect(partial.stderr).toContain("new batch retained for retry");
+    expect(db.query("SELECT payload FROM batches WHERE failures=0").all()).toEqual([{ payload: next }]);
+  });
+}, testTimeoutMs);

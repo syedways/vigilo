@@ -1,0 +1,61 @@
+import "agent"
+
+#[test]
+fn completion_uses_one_service_invocation() -> Result<(), error> {
+  let result = agent.JobResult {
+    source: "host",
+    check: "copy",
+    observed_at_ms: 10,
+    ..,
+  }
+  for (stage, code, status, outcome, expected) in [
+    ("success", "exited", "0", "success", Some(0)),
+    ("exit-code", "exited", "23", "failure", Some(23)),
+    ("signal", "killed", "TERM", "failure", None),
+    ("timeout", "killed", "KILL", "failure", None),
+    ("exec-condition", "", "", "skipped", None),
+  ] {
+    for prefix in ["", "MONITOR_"] {
+      let env = |key| {
+        if key == f"{prefix}SERVICE_RESULT" { return stage }
+        if key == f"{prefix}EXIT_CODE" { return code }
+        if key == f"{prefix}EXIT_STATUS" { return status }
+        if key == f"{prefix}INVOCATION_ID" { return "original" }
+        if key == "INVOCATION_ID" { return "helper" }
+        ""
+      }
+      let job = completion(result, env)?
+      assert job.run_id == "original"
+      assert job.observed_at_ms == 10
+      assert job.stage == stage
+      assert job.outcome == outcome
+      assert job.exit_status == expected
+      agent.validate_result(job)?
+    }
+  }
+  let assert Err(_) = completion(result, |_| "")
+  Ok(())
+}
+
+#[test]
+fn rejects_ambiguous_or_incomplete_delivery_options() {
+  for args in [
+    [
+      "report",
+      "--source",
+      "host",
+      "--check",
+      "copy",
+      "--outcome",
+      "failure",
+      "--systemd",
+    ],
+    ["collect", "--source", "host", "--flush"],
+    ["collect", "--source", "host", "--retry-exhausted"],
+    ["collect", "--source", "host", "--token-file", "/token"],
+    ["collect", "--source", "host", "--server-url", "https://example.org"],
+    ["collect", "--source", "server", "--flush"],
+  ] {
+    let assert Err(_) = run("vigilo", args)
+  }
+}

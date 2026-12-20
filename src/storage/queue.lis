@@ -1,0 +1,140 @@
+import "go:database/sql"
+import "go:errors"
+import "go:time"
+
+const MAX_BATCHES = 256
+
+const MAX_ATTEMPTS = 32
+
+// a queue is private to one source, even when it is empty.
+pub fn open_queue(
+  path: string,
+  source: string,
+) -> Result<mut Ref<sql.DB>, error> {
+  let mut db = connect(path)?
+  if let Err(err) = bind_queue(db, source) {
+    let _ = db.Close()
+    return Err(err)
+  }
+  Ok(db)
+}
+
+fn bind_queue(db: mut Ref<sql.DB>, source: string) -> Result<(), error> {
+  let mut tx = db.Begin()?
+  defer tx.Rollback()
+  let mut empty = false
+  tx.QueryRow("SELECT NOT EXISTS(SELECT 1 FROM sqlite_schema)").Scan(&empty)?
+  if empty {
+    let _ = tx.Exec("CREATE TABLE reporter (source TEXT PRIMARY KEY)")?
+    let _ = tx.Exec("INSERT INTO reporter VALUES (?)", source)?
+    let _ = tx.Exec(
+      "CREATE TABLE batches (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      payload TEXT NOT NULL CHECK (length(payload) BETWEEN 1 AND 65536),
+      failures INTEGER NOT NULL DEFAULT 0,
+      lease_until INTEGER NOT NULL DEFAULT 0
+    )",
+    )?
+  } else {
+    let mut owner = ""
+    tx.QueryRow("SELECT source FROM reporter").Scan(&owner)?
+    if owner != source {
+      return Err(errors.New("queue belongs to another source"))
+    }
+  }
+  tx.Commit()
+}
+
+pub struct QueueFull {}
+
+impl QueueFull {
+  pub fn Error(self) -> string {
+    "report queue full, new evidence was not saved"
+  }
+}
+
+pub fn enqueue(db: mut Ref<sql.DB>, payload: string) -> Result<(), error> {
+  let inserted = db.Exec(
+    "INSERT INTO batches(payload) SELECT ? WHERE (SELECT COUNT(*) FROM batches) < ?",
+    payload,
+    MAX_BATCHES,
+  )?
+  let rows = inserted.RowsAffected()?
+  if rows == 0 { return Err(QueueFull {}) }
+  Ok(())
+}
+
+struct Delivery { id: int64, payload: string, failures: int, lease: int64 }
+
+// only the head can be claimed. a crash before acknowledgement allows replay
+// once the lease expires, with the original run ID and timestamp.
+fn claim(db: mut Ref<sql.DB>, now: int64) -> Result<Option<Delivery>, error> {
+  let mut tx = db.Begin()?
+  defer tx.Rollback()
+  let mut item = Delivery { .. }
+  let row = tx.QueryRow(
+    "SELECT id, payload, failures, lease_until FROM batches
+    WHERE failures < ? ORDER BY id LIMIT 1",
+    MAX_ATTEMPTS,
+  )
+  if let Err(err) = row.Scan(
+    &item.id,
+    &item.payload,
+    &item.failures,
+    &item.lease,
+  ) {
+    if !errors.Is(err, sql.ErrNoRows) { return Err(err) }
+    let mut count = 0
+    tx.QueryRow("SELECT COUNT(*) FROM batches").Scan(&count)?
+    if count > 0 {
+      return Err(errors.New(f"{count} queued batches exhausted retries"))
+    }
+    return Ok(None)
+  }
+  if item.lease > now {
+    return Err(errors.New("queued delivery already in progress"))
+  }
+  item.lease = now + 15000
+  let _ = tx.Exec(
+    "UPDATE batches SET lease_until = ? WHERE id = ?",
+    item.lease,
+    item.id,
+  )?
+  tx.Commit()?
+  Ok(Some(item))
+}
+
+pub fn flush_queue(
+  db: mut Ref<sql.DB>,
+  retry_exhausted: bool,
+  send: fn(string) -> Result<(), error>,
+) -> Result<(), error> {
+  if retry_exhausted {
+    let _ = db.Exec(
+      "UPDATE batches SET failures = 0 WHERE failures >= ?",
+      MAX_ATTEMPTS,
+    )?
+  }
+  loop {
+    let Some(item) = claim(db, time.Now().UnixMilli())? else {
+      return Ok(())
+    }
+    if let Err(err) = send(item.payload) {
+      let _ = db.Exec(
+        "UPDATE batches SET lease_until = 0, failures = failures + 1
+        WHERE id = ? AND lease_until = ?",
+        item.id,
+        item.lease,
+      )?
+      if item.failures + 1 >= MAX_ATTEMPTS {
+        return Err(err).wrap_err(f"batch {item.id} exhausted retries")
+      }
+      return Err(err).wrap_err(f"batch {item.id} retained for retry")
+    }
+    let _ = db.Exec(
+      "DELETE FROM batches WHERE id = ? AND lease_until = ?",
+      item.id,
+      item.lease,
+    )?
+  }
+}

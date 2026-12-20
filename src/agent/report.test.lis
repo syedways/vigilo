@@ -65,6 +65,7 @@ fn report_preserves_transport_error_without_leaking_token() -> Result<(), error>
     &client,
     f"http://{address}/api/v1/report/heartbeat",
     sample,
+    "heartbeat",
     "{\"name\":\"web\"}",
   )
   let message = err.Error()

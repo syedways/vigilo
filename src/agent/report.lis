@@ -27,26 +27,19 @@ pub fn run(
       f"agent.heartbeat_interval must be at least {MIN_HEARTBEAT_INTERVAL}",
     ))
   }
-  let token = hex.EncodeToString(
-    secret.read_token(reporting.token, credentials_dir)?,
-  )
-  let mut transport = http.Transport {
-    DisableKeepAlives: true,
-    ForceAttemptHTTP2: true,
-    ..,
-  }
-  let client = http.Client {
-    Transport: Some(&transport),
-    Timeout: 5 * time.Second,
-    CheckRedirect: Some(|_, _| Err(http.ErrUseLastResponse)),
-    ..,
-  }
+  let send = sender(
+    ctx,
+    endpoint,
+    reporting.token,
+    credentials_dir,
+    "heartbeat",
+  )?
   let ticker = time.NewTicker(reporting.heartbeat_interval)
   defer ticker.Stop()
   let body = f"{{\"name\":\"{settings.machine_name}\"}}"
   let mut ready = false
   loop {
-    let result = report(ctx, &client, endpoint, token, body)
+    let result = send(body)
     if ctx.Err().is_some() { return Ok(()) }
     if let Err(err) = result {
       let _ = fmt.Fprintln(os.Stderr, f"agent: {err}")
@@ -67,18 +60,50 @@ pub fn run(
   }
 }
 
+pub fn result_sender(
+  ctx: context.Context,
+  origin: string,
+  source: secret.Source,
+) -> Result<fn(string) -> Result<(), error>, error> {
+  let url = endpoint(origin, RESULTS_PATH)?
+  sender(ctx, url, source, os.Getenv("CREDENTIALS_DIRECTORY"), "results")
+}
+
+fn sender(
+  ctx: context.Context,
+  url: string,
+  source: secret.Source,
+  credentials_dir: string,
+  kind: string,
+) -> Result<fn(string) -> Result<(), error>, error> {
+  let token = hex.EncodeToString(secret.read_token(source, credentials_dir)?)
+  let mut transport = http.Transport {
+    DisableKeepAlives: true,
+    ForceAttemptHTTP2: true,
+    ..,
+  }
+  let client = http.Client {
+    Transport: Some(&transport),
+    Timeout: 5 * time.Second,
+    CheckRedirect: Some(|_, _| Err(http.ErrUseLastResponse)),
+    ..,
+  }
+  Ok(|body| report(ctx, &client, url, token, kind, body))
+}
+
 fn report(
   ctx: context.Context,
   client: Ref<http.Client>,
   endpoint: string,
   token: string,
+  kind: string,
   body: string,
 ) -> Result<(), error> {
   let mut request = http
     .NewRequestWithContext(ctx, "POST", endpoint, Some(strings.NewReader(body)))
-    .map_err(|_| errors.New("could not create heartbeat request"))?
+    .map_err(|_| errors.New(f"could not create {kind} request"))?
   let mut headers = request.Header.ok_or_else(|| errors.New(
-    "heartbeat request has no headers",
+    f"{kind} request has no headers",
   ))?
   headers.Set("Content-Type", "application/json")
   headers.Set("Authorization", f"Bearer {token}")
@@ -86,10 +111,10 @@ fn report(
   let response = client
     .Do(request)
     .map_err(|err| errors.Unwrap(err).unwrap_or(err))
-    .wrap_err("heartbeat request failed")?
+    .wrap_err(f"{kind} request failed")?
   if let Some(body) = response.Body { let _ = body.Close() }
   if response.StatusCode != http.StatusNoContent {
-    return Err(errors.New(f"heartbeat returned HTTP {response.StatusCode}"))
+    return Err(errors.New(f"{kind} returned HTTP {response.StatusCode}"))
   }
   Ok(())
 }

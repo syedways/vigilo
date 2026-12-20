@@ -1,0 +1,68 @@
+import "go:errors"
+import "go:os"
+import "go:path/filepath"
+
+#[test]
+fn queue_persists_fifo_and_recovers_abandoned_claims() -> Result<(), error> {
+  let dir = os.MkdirTemp("", "vigilo-queue-")?
+  defer {
+    let _ = os.RemoveAll(dir)
+  }
+  let path = filepath.Join(dir, "queue.db")
+  let mut db = open_queue(path, "nas")?
+  enqueue(db, "first")?
+  enqueue(db, "second")?
+  let assert Ok(Some(first)) = claim(db, 1000)
+  assert first.payload == "first"
+  db.Close()?
+  let assert Err(mismatch) = open_queue(path, "other")
+  assert mismatch.Error().contains("another source")
+  let mut reopened = open_queue(path, "nas")?
+  defer reopened.Close()
+  let assert Err(_) = claim(reopened, first.lease - 1)
+  let assert Ok(Some(retried)) = claim(reopened, first.lease)
+  assert first.id == retried.id
+  let mut delivered = Slice.new<string>()
+  let send = |body| {
+    delivered = delivered.append(body)
+    Ok(())
+  }
+  flush_queue(reopened, false, send)?
+  flush_queue(reopened, false, send)?
+  let assert ["first", "second"] = delivered
+  Ok(())
+}
+
+#[test]
+fn queue_bounds_and_retains_exhausted_deliveries() -> Result<(), error> {
+  let dir = os.MkdirTemp("", "vigilo-queue-")?
+  defer {
+    let _ = os.RemoveAll(dir)
+  }
+  let mut db = open_queue(filepath.Join(dir, "queue.db"), "nas")?
+  defer db.Close()
+  for index in 0..MAX_BATCHES {
+    enqueue(db, f"{index}")?
+  }
+  let assert Err(full) = enqueue(db, "extra")
+  assert errors.Is(full, QueueFull {})
+  let offline = |_| Err(errors.New("offline"))
+  for _ in 1..MAX_ATTEMPTS {
+    let assert Err(err) = flush_queue(db, false, offline)
+    assert err.Error().contains("retained")
+  }
+  let assert Err(last) = flush_queue(db, false, offline)
+  assert last.Error().contains("exhausted")
+  let mut delivered = Slice.new<string>()
+  let send = |body| {
+    delivered = delivered.append(body)
+    Ok(())
+  }
+  let assert Err(exhausted) = flush_queue(db, false, send)
+  assert exhausted.Error().contains("exhausted")
+  assert delivered.length() == MAX_BATCHES - 1
+  assert delivered[0] == "1"
+  flush_queue(db, true, send)?
+  assert delivered[MAX_BATCHES - 1] == "0"
+  Ok(())
+}

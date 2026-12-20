@@ -9,8 +9,11 @@ const requestTimeoutMs = 2_000;
 export const readinessLine = /^server: listening on (https?:\/\/127\.0\.0\.1:\d+)\r?\n/m;
 const processOptions = { env: {}, stderr: "pipe", timeout: 8_000, killSignal: "SIGKILL" } as const;
 
-export function runVigilo(args: string[], expectedCode = 0) {
-  const { exitCode, signalCode, stdout, stderr } = Bun.spawnSync([binary, ...args], processOptions);
+export function runVigilo(args: string[], expectedCode = 0, input?: string) {
+  const { exitCode, signalCode, stdout, stderr } = Bun.spawnSync([binary, ...args], {
+    ...processOptions,
+    stdin: input === undefined ? "ignore" : Buffer.from(input),
+  });
   const error = stderr.toString();
   expect(exitCode, signalCode ? `vigilo received ${signalCode}: ${error}` : error).toBe(expectedCode);
   return { stdout: stdout.toString(), stderr: error };
