@@ -155,16 +155,17 @@ pub fn run_with_reload(
   } else {
     DEFAULT_MAX_PROBES
   }
+  let wake_actions = || {
+    for (_, wake) in queues {
+      signal_wake(wake)
+    }
+  }
   let runner = CheckRunner {
     ctx: checks_ctx,
     slots: Channel.buffered<()>(max_concurrent),
     record: |c, obs| {
       let outcome = storage.record_observation(db, c, obs)?
-      if outcome.enqueued_work {
-        for (_, wake) in queues {
-          signal_wake(wake)
-        }
-      }
+      if outcome.enqueued_work { wake_actions() }
       Ok(outcome)
     },
     silence: |id, group, now| matching_silence(
@@ -194,11 +195,7 @@ pub fn run_with_reload(
       due: |c, now| storage.due_jobs(db, c, now),
       save: |c, jobs, now| {
         let wake = storage.process_jobs(db, c, jobs, now)?
-        if wake {
-          for (_, channel) in queues {
-            signal_wake(channel)
-          }
-        }
+        if wake { wake_actions() }
         Ok(())
       },
     }
@@ -214,45 +211,14 @@ pub fn run_with_reload(
     let delay = grace + staggers.get(name).unwrap_or(0)
     probe_workers.Go(|| runner.run(name, check, delay))
   }
-  if !checks.is_empty() {
-    let page = |c, query| storage.history_page(db, c, query)
-    handler.history = Some(
-      History {
-        page,
-        states,
-        checks,
-        check_ids,
-        started_at,
-        startup_grace: grace,
-        staggers,
-      },
-    )
-  }
-  handler.incidents = Some(
-    Incidents {
-      page: |c, query| storage.read_incident_page(db, c, query),
-      by_id: |c, id| storage.incident_by_id(db, c, id),
-      transitions: |c, query| storage.incident_transitions_page(db, c, query),
-      check_state: |c, check_id| {
-        storage.read_check_incident_state(db, c, check_id)
-      },
+  handler.history = Some(
+    History {
+      db,
       checks,
-    },
-  )
-  handler.actions = Some(
-    Actions {
-      notifications: |c, query| storage.read_notification_page(db, c, query),
-      notification_by_id: |c, id| storage.notification_by_id(db, c, id),
-      attempts: |c, query| storage.read_notification_attempts_page(db, c, query),
-      attempts_for_notifications: |c, ids| storage.attempts_for_notifications(
-        db,
-        c,
-        ids,
-      ),
-      automations: |c, query| storage.read_automation_page(db, c, query),
-      automation_by_id: |c, id| storage.automation_by_id(db, c, id),
-      summaries: |c, ids| storage.action_summaries_for_incidents(db, c, ids),
-      checks,
+      check_ids,
+      started_at,
+      startup_grace: grace,
+      staggers,
     },
   )
   if !names.is_empty() {
@@ -260,13 +226,7 @@ pub fn run_with_reload(
     let record = coalesce_records(write, time.Now)
     let contacts = |c| storage.contacts(db, c)
     handler.agents = Some(
-      Agents {
-        names,
-        registrations: settings.agents,
-        tokens: || get_access().agent_tokens,
-        record,
-        contacts,
-      },
+      Agents { names, registrations: settings.agents, record, contacts },
     )
   }
   serve_http(ctx, listener, handler, scheme)
@@ -396,8 +356,6 @@ struct Handler {
   checks_page: Ref<template.Template>,
   history: Option<History>,
   incidents_page: Ref<template.Template>,
-  incidents: Option<Incidents>,
-  actions: Option<Actions>,
   dry_run: bool,
   sources: Option<Sources>,
   reports: Option<Reports>,
@@ -482,11 +440,11 @@ impl Handler {
       return
     }
     if heartbeat {
-      serve_heartbeat(self.agents, response, request)
+      serve_heartbeat(self.agents, access.agent_tokens, response, request)
       return
     }
     if monitoring {
-      serve_monitoring(self, response, request, url.Path, url.RawQuery)
+      serve_monitoring(self, access, response, request, url.Path, url.RawQuery)
       return
     }
     if url.Path != "/healthz" && !permits(access.auth, request) {

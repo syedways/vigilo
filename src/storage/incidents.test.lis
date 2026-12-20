@@ -52,8 +52,11 @@ fn pure_state_machine_handles_flapping_thresholds_reminders_and_recovery() {
   let mut state = empty_check_state("api")
   let ready = |current, input| {
     let evaluation = evaluate_incident(current, input)
-    let assert NextPhase.Known(phase) = evaluation.phase
-    evaluation.resolved(phase)
+    let assert NextPhase.Known { phase, change } = evaluation.phase
+    (
+      CheckIncidentState { phase, IncidentEvidence: evaluation.evidence },
+      change,
+    )
   }
   let step = |current, sample| ready(
     current,
@@ -61,30 +64,31 @@ fn pure_state_machine_handles_flapping_thresholds_reminders_and_recovery() {
   )
 
   // an initial success stays unknown, and a success after two failures clears pending.
-  let first = step(state, up_sample(1000))
-  let assert None = first.transition_from
-  let assert IncidentPhase.Unknown = first.next_state.phase
-  assert first.next_state.consecutive_successes == 1
-  let assert Some(1000) = first.next_state.last_success_at_ms
+  let (first, first_change) = step(state, up_sample(1000))
+  let assert Change.Unchanged = first_change
+  let assert IncidentPhase.Unknown = first.phase
+  assert first.consecutive_successes == 1
+  let assert Some(1000) = first.last_success_at_ms
   let bad_status = down_sample(2000, "unexpected_response", Some(503), "503")
-  let pending = step(first.next_state, bad_status)
-  let assert Some(IncidentPhase.Unknown) = pending.transition_from
-  let assert IncidentPhase.Pending = pending.next_state.phase
-  assert pending.next_state.consecutive_failures == 1
+  let (pending, pending_change) = step(first, bad_status)
+  let assert Change.Transition(IncidentPhase.Unknown) = pending_change
+  let assert IncidentPhase.Pending = pending.phase
+  assert pending.consecutive_failures == 1
   let repeated = Sample { checked_at_ms: 3000, ..bad_status }
-  let failing = step(pending.next_state, repeated)
-  let assert None = failing.transition_from
-  let assert IncidentPhase.Pending = failing.next_state.phase
-  assert failing.next_state.consecutive_failures == 2
-  let clear = step(failing.next_state, up_sample(4000))
-  let assert Some(IncidentPhase.Pending) = clear.transition_from
-  let assert IncidentPhase.Unknown = clear.next_state.phase
-  assert clear.next_state.consecutive_failures == 0
-  state = clear.next_state
+  let (failing, failing_change) = step(pending, repeated)
+  let assert Change.Unchanged = failing_change
+  let assert IncidentPhase.Pending = failing.phase
+  assert failing.consecutive_failures == 2
+  let (clear, clear_change) = step(failing, up_sample(4000))
+  let assert Change.Transition(IncidentPhase.Pending) = clear_change
+  let assert IncidentPhase.Unknown = clear.phase
+  assert clear.consecutive_failures == 0
+  state = clear
 
   // three consecutive failures open an incident and schedule its first reminder.
   for ts in [5000, 6000] {
-    state = step(state, timeout_sample(ts as int64)).next_state
+    let (updated, _) = step(state, timeout_sample(ts as int64))
+    state = updated
   }
   let open_input = EvaluationInput {
     sample: timeout_sample(7000),
@@ -93,55 +97,57 @@ fn pure_state_machine_handles_flapping_thresholds_reminders_and_recovery() {
     silenced_by: Some("maint"),
   }
   let opening = evaluate_incident(state, open_input)
-  let assert NextPhase.Opening { next_reminder_at_ms } = opening.phase
-  let open = opening.resolved(
-    IncidentPhase.Firing { incident_id: 1, next_reminder_at_ms },
-  )
-  let assert Some(IncidentPhase.Pending) = open.transition_from
+  let assert NextPhase.Opening {
+    from: IncidentPhase.Pending,
+    next_reminder_at_ms,
+  } = opening.phase
+  let open = CheckIncidentState {
+    phase: IncidentPhase.Firing { incident_id: 1, next_reminder_at_ms },
+    IncidentEvidence: opening.evidence,
+  }
   let assert IncidentPhase.Firing {
     incident_id: 1,
     next_reminder_at_ms: Some(17000),
-  } = open.next_state.phase
-  let assert Some(7000) = open.next_state.last_transition_at_ms
-  let assert Some("maint") = open.next_state.silenced_by
-  state = open.next_state
+  } = open.phase
+  let assert Some(7000) = open.last_transition_at_ms
+  let assert Some("maint") = open.silenced_by
+  state = open
 
-  let confirming = step(state, up_sample(8000))
-  let assert IncidentPhase.Firing { incident_id: 1, .. } = confirming.next_state.phase
-  let assert None = confirming.transition_from
-  let assert Some("upstream") = confirming.next_state.suppressed_by
-  let assert Some("maint") = confirming.next_state.silenced_by
-  let assert Some("timeout") = confirming.next_state.last_reason
+  let (confirming, confirming_change) = step(state, up_sample(8000))
+  let assert IncidentPhase.Firing { incident_id: 1, .. } = confirming.phase
+  let assert Change.Unchanged = confirming_change
+  let assert Some("upstream") = confirming.suppressed_by
+  let assert Some("maint") = confirming.silenced_by
+  let assert Some("timeout") = confirming.last_reason
 
   // a reminder before the deadline is quiet. missed intervals advance the deadline past now.
-  let early = step(confirming.next_state, timeout_sample(16999))
-  assert !early.reminder_due
-  let assert IncidentPhase.Firing { next_reminder_at_ms: Some(17000), .. } = early.next_state.phase
+  let (early, early_change) = step(confirming, timeout_sample(16999))
+  let assert Change.Unchanged = early_change
+  let assert IncidentPhase.Firing { next_reminder_at_ms: Some(17000), .. } = early.phase
   let due_input = EvaluationInput {
     sample: timeout_sample(27000),
     ..open_input,
   }
-  let due = ready(early.next_state, due_input)
-  assert due.reminder_due
-  let assert None = due.transition_from
+  let (due, due_change) = ready(early, due_input)
+  let assert Change.Reminder = due_change
   let assert IncidentPhase.Firing {
     incident_id: 1,
     next_reminder_at_ms: Some(37000),
-  } = due.next_state.phase
-  let assert Some(7000) = due.next_state.last_transition_at_ms
+  } = due.phase
+  let assert Some(7000) = due.last_transition_at_ms
 
   // the first success keeps the incident open, the second recovers it.
-  let recovering = step(due.next_state, up_sample(28000))
-  let assert IncidentPhase.Firing { .. } = recovering.next_state.phase
-  assert recovering.next_state.consecutive_successes == 1
-  let assert None = recovering.transition_from
-  let recovered = step(recovering.next_state, up_sample(29000))
-  let assert Some(29000) = recovered.next_state.last_transition_at_ms
-  let assert Some(IncidentPhase.Firing { incident_id: 1, .. }) = recovered.transition_from
-  let assert IncidentPhase.Recovered(Some(1)) = recovered.next_state.phase
-  let after = step(recovered.next_state, up_sample(30000))
-  let assert None = after.transition_from
-  let assert IncidentPhase.Recovered(Some(1)) = after.next_state.phase
+  let (recovering, recovering_change) = step(due, up_sample(28000))
+  let assert IncidentPhase.Firing { .. } = recovering.phase
+  assert recovering.consecutive_successes == 1
+  let assert Change.Unchanged = recovering_change
+  let (recovered, recovered_change) = step(recovering, up_sample(29000))
+  let assert Some(29000) = recovered.last_transition_at_ms
+  let assert Change.Transition(IncidentPhase.Firing { incident_id: 1, .. }) = recovered_change
+  let assert IncidentPhase.Recovered(Some(1)) = recovered.phase
+  let (after, after_change) = step(recovered, up_sample(30000))
+  let assert Change.Unchanged = after_change
+  let assert IncidentPhase.Recovered(Some(1)) = after.phase
 
   // a threshold of one opens a new incident immediately after recovery.
   let immediate = IncidentPolicy { failure_threshold: 1, ..policy }
@@ -150,10 +156,9 @@ fn pure_state_machine_handles_flapping_thresholds_reminders_and_recovery() {
     policy: immediate,
     ..,
   }
-  let second = evaluate_incident(after.next_state, second_input)
-  let assert NextPhase.Opening { .. } = second.phase
+  let second = evaluate_incident(after, second_input)
+  let assert NextPhase.Opening { from: IncidentPhase.Recovered(Some(1)), .. } = second.phase
   let assert Some(31000) = second.evidence.last_transition_at_ms
-  let assert Some(IncidentPhase.Recovered(Some(1))) = second.transition_from
 }
 
 #[test]
@@ -212,7 +217,7 @@ fn sqlite_incident_persistence_restart_dependencies_and_pagination() -> Result<(
   let assert IncidentPhase.Firing { incident_id: 2, .. } = child_opened.next_state.phase
   let assert Some("upstream") = child_opened.next_state.suppressed_by
 
-  let child_history = history_page(db, ctx, recent("child"))?.samples
+  let child_history = history_page(db, ctx, recent("child"))?.items
   assert child_history.length() == 2
 
   // after upstream recovery the next child failure clears suppression.
@@ -238,16 +243,16 @@ fn sqlite_incident_persistence_restart_dependencies_and_pagination() -> Result<(
 
   let query = IncidentQuery { limit: 1, .. }
   let page1 = read_incident_page(reopened, ctx, query)?
-  let assert [IncidentRecord { id: 2, .. }] = page1.incidents
+  let assert [IncidentRecord { id: 2, .. }] = page1.items
   let assert Some(cursor) = page1.next_before
   let page2_query = IncidentQuery { before: Some(cursor), ..query }
   let page2 = read_incident_page(reopened, ctx, page2_query)?
-  let assert [IncidentRecord { id: 1, .. }] = page2.incidents
+  let assert [IncidentRecord { id: 1, .. }] = page2.items
   let assert None = page2.next_before
 
   let firing_query = IncidentQuery { state: Some("firing"), limit: 10, .. }
   let firing = read_incident_page(reopened, ctx, firing_query)?
-  let assert [IncidentRecord { check_name: "child", .. }] = firing.incidents
+  let assert [IncidentRecord { check_name: "child", .. }] = firing.items
 
   // two successes recover the child after restart.
   for offset in [5000, 6000] {
@@ -305,7 +310,7 @@ fn sqlite_incident_persistence_restart_dependencies_and_pagination() -> Result<(
       silenced_by: Some("deploy"),
       ..,
     },
-  ] = transitions.transitions
+  ] = transitions.items
   assert recovered_at_ms == base + 6000
   assert opened_at_ms == base + 2000
 
@@ -354,7 +359,7 @@ fn firing_row_without_incident_id_rejects_observation_atomically() -> Result<(),
   assert record_err.Error() == read_err.Error()
 
   let history = history_page(db, ctx, recent("api"))?
-  let assert [Sample { outcome: "down", .. }] = history.samples
+  let assert [Sample { outcome: "down", .. }] = history.items
   let assert Some(
     IncidentRecord { state: "firing", consecutive_failures: 1, .. },
   ) = incident_by_id(db, ctx, 1)?

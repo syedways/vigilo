@@ -94,7 +94,7 @@ fn migrations_are_idempotent_and_preserve_data() -> Result<(), error> {
   db.Close()?
   let mut reopened = open(path)?
   defer reopened.Close()
-  let history = history_page(reopened, ctx, recent("site"))?.samples
+  let history = history_page(reopened, ctx, recent("site"))?.items
   let assert [
     Sample { outcome: "down", reason: Some("error"), status_code: None, .. },
     Sample { reason: Some("timeout"), status_code: None, .. },
@@ -153,7 +153,7 @@ fn records_nullable_sample_fields_and_enforces_constraints() -> Result<(), error
   }
   record(db, ctx, "tls-site", success)?
   record(db, ctx, "tls-site", failure)?
-  let samples = history_page(db, ctx, recent("tls-site"))?.samples
+  let samples = history_page(db, ctx, recent("tls-site"))?.items
   let assert [
     Sample {
       reason: Some("tls"),
@@ -194,11 +194,11 @@ fn recent_history_is_bounded_and_expired_results_are_pruned() -> Result<(), erro
     let current = Sample { duration_ms: index as int64, ..sample }
     record(db, ctx, "site", current)?
   }
-  let history = history_page(db, ctx, recent("site"))?.samples
+  let history = history_page(db, ctx, recent("site"))?.items
   let assert Some(latest) = history.get(0)
   assert latest.duration_ms == HISTORY_LIMIT as int64
   assert history.length() == HISTORY_LIMIT
-  let other = history_page(db, ctx, recent("other"))?.samples
+  let other = history_page(db, ctx, recent("other"))?.items
   assert other.is_empty()
   let mut expired = 0
   db
@@ -315,7 +315,7 @@ fn version_five_history_keeps_probe_ownership_after_upgrade() -> Result<(), erro
   let ctx = context.Background()
   let mut db = open(path)?
   defer db.Close()
-  let assert [sample] = history_page(db, ctx, recent("web"))?.samples
+  let assert [sample] = history_page(db, ctx, recent("web"))?.items
   assert sample.status_code == Some(200)
   assert sample.result.is_none()
   let mut owners = Map.new<string, string>()

@@ -122,30 +122,22 @@ fn outbox_enqueues_suppresses_claims_and_reconciles_automations() -> Result<(), 
     ctx,
     observation("api", 2000, "up", policy, plan),
   )?
-  let n_page_1 = read_notification_page(
-    db,
-    ctx,
-    NotificationQuery { limit: 10, .. },
-  )?
+  let n_page_1 = read_notification_page(db, ctx, ActionQuery { limit: 10, .. })?
   let assert [
     NotificationRecord {
       status: NotificationStatus.Suppressed,
       suppression_reason: Some("silence"),
       ..,
     },
-  ] = n_page_1.notifications
-  let a_page_1 = read_automation_page(
-    db,
-    ctx,
-    AutomationQuery { limit: 10, .. },
-  )?
+  ] = n_page_1.items
+  let a_page_1 = read_automation_page(db, ctx, ActionQuery { limit: 10, .. })?
   let assert [
     AutomationRecord {
       status: AutomationStatus.Suppressed,
       suppression_reason: Some("silence"),
       ..,
     },
-  ] = a_page_1.automations
+  ] = a_page_1.items
 
   // live outage opens pending notification + automation, then reminder + recovery.
   let opened = record_observation(
@@ -180,15 +172,15 @@ fn outbox_enqueues_suppresses_claims_and_reconciles_automations() -> Result<(), 
   let inc2_automations = read_automation_page(
     db,
     ctx,
-    AutomationQuery { incident_id: Some(opened_id), limit: 10, .. },
+    ActionQuery { incident_id: Some(opened_id), limit: 10, .. },
   )?
-  let assert [AutomationRecord { status: AutomationStatus.Uncertain, .. }] = inc2_automations.automations
+  let assert [AutomationRecord { status: AutomationStatus.Uncertain, .. }] = inc2_automations.items
   let web_automations = read_automation_page(
     db,
     ctx,
-    AutomationQuery { check_name: Some("web"), limit: 10, .. },
+    ActionQuery { check_name: Some("web"), limit: 10, .. },
   )?
-  let assert [AutomationRecord { status: AutomationStatus.Abandoned, .. }] = web_automations.automations
+  let assert [AutomationRecord { status: AutomationStatus.Abandoned, .. }] = web_automations.items
 
   // due notifications can be claimed and recorded with attempt history.
   let assert Some(due) = claim_due_notification(db, ctx, 10000)?
@@ -214,7 +206,7 @@ fn outbox_enqueues_suppresses_claims_and_reconciles_automations() -> Result<(), 
   let assert [
     NotificationAttemptRecord { status_code: Some(503), .. },
     NotificationAttemptRecord { outcome: AttemptResultKind.Interrupted, .. },
-  ] = attempts.attempts
+  ] = attempts.items
   let assert Some(third) = claim_due_notification(db, ctx, 12010)?
   assert third.id == due.id
 
@@ -249,12 +241,12 @@ fn outbox_enqueues_suppresses_claims_and_reconciles_automations() -> Result<(), 
     ctx,
     AttemptQuery { notification_id: due.id, limit: 10, before: None },
   )?
-  assert superseded_attempts.attempts.length() == 3
+  assert superseded_attempts.items.length() == 3
 
   let inc_notifs = read_notification_page(
     db,
     ctx,
-    NotificationQuery { incident_id: Some(opened_id), limit: 10, .. },
+    ActionQuery { incident_id: Some(opened_id), limit: 10, .. },
   )?
   let assert [
     NotificationRecord {
@@ -265,7 +257,7 @@ fn outbox_enqueues_suppresses_claims_and_reconciles_automations() -> Result<(), 
       ..,
     },
     ..,
-  ] = inc_notifs.notifications
+  ] = inc_notifs.items
 
   let summaries = action_summaries_for_incidents(db, ctx, [opened_id])?
   let assert Some(summary) = summaries.get(opened_id)
@@ -330,7 +322,7 @@ fn reconciler_and_recovery_silence_prevent_unexpected_sends() -> Result<(), erro
   let notifs = read_notification_page(
     db,
     ctx,
-    NotificationQuery { incident_id: Some(opened_id), limit: 10, .. },
+    ActionQuery { incident_id: Some(opened_id), limit: 10, .. },
   )?
   let assert [
     NotificationRecord {
@@ -340,7 +332,7 @@ fn reconciler_and_recovery_silence_prevent_unexpected_sends() -> Result<(), erro
       ..,
     },
     ..,
-  ] = notifs.notifications
+  ] = notifs.items
 
   // pending notifications created before a destination change fail reconciliation.
   let _ = record_observation(
@@ -354,7 +346,7 @@ fn reconciler_and_recovery_silence_prevent_unexpected_sends() -> Result<(), erro
   let web_notifs = read_notification_page(
     db,
     ctx,
-    NotificationQuery { check_name: Some("web"), limit: 10, .. },
+    ActionQuery { check_name: Some("web"), limit: 10, .. },
   )?
   let assert [
     NotificationRecord {
@@ -363,7 +355,7 @@ fn reconciler_and_recovery_silence_prevent_unexpected_sends() -> Result<(), erro
       last_error: Some("destination configuration changed"),
       ..,
     },
-  ] = web_notifs.notifications
+  ] = web_notifs.items
 
   // pending notifications created before entering dry_run convert to dry_run on startup.
   let _ = record_observation(
@@ -375,9 +367,9 @@ fn reconciler_and_recovery_silence_prevent_unexpected_sends() -> Result<(), erro
   let db_notifs = read_notification_page(
     db,
     ctx,
-    NotificationQuery { check_name: Some("db"), limit: 10, .. },
+    ActionQuery { check_name: Some("db"), limit: 10, .. },
   )?
-  let assert [NotificationRecord { status: NotificationStatus.DryRun, .. }] = db_notifs.notifications
+  let assert [NotificationRecord { status: NotificationStatus.DryRun, .. }] = db_notifs.items
 
   // opening-only destination still supersedes on recovery, and late attempt #1 syncs audit counters.
   let open_only_plan = DispatchPlan {
@@ -409,9 +401,9 @@ fn reconciler_and_recovery_silence_prevent_unexpected_sends() -> Result<(), erro
   let oo_notifs = read_notification_page(
     db,
     ctx,
-    NotificationQuery { check_name: Some("open_only_chk"), limit: 10, .. },
+    ActionQuery { check_name: Some("open_only_chk"), limit: 10, .. },
   )?
-  let assert [NotificationRecord { id: oo_id, .. }] = oo_notifs.notifications
+  let assert [NotificationRecord { id: oo_id, .. }] = oo_notifs.items
 
   let oo_recovered = record_observation(
     db,
@@ -428,7 +420,7 @@ fn reconciler_and_recovery_silence_prevent_unexpected_sends() -> Result<(), erro
   let oo_after = read_notification_page(
     db,
     ctx,
-    NotificationQuery { check_name: Some("open_only_chk"), limit: 10, .. },
+    ActionQuery { check_name: Some("open_only_chk"), limit: 10, .. },
   )?
   let assert [
     NotificationRecord {
@@ -436,7 +428,7 @@ fn reconciler_and_recovery_silence_prevent_unexpected_sends() -> Result<(), erro
       suppression_reason: Some("superseded"),
       ..,
     },
-  ] = oo_after.notifications
+  ] = oo_after.items
 
   record_notification_attempt(db, ctx, sent_attempt(oo_id, 8010, 12))?
   // if the in-flight attempt actually succeeded over HTTP, status reflects sent rather than suppressed.
@@ -461,9 +453,9 @@ fn reconciler_and_recovery_silence_prevent_unexpected_sends() -> Result<(), erro
     let open_page = read_notification_page(
       db,
       ctx,
-      NotificationQuery { check_name: Some(chk), limit: 10, .. },
+      ActionQuery { check_name: Some(chk), limit: 10, .. },
     )?
-    let assert [flap_opening] = open_page.notifications
+    let assert [flap_opening] = open_page.items
     record_notification_attempt(
       db,
       ctx,
@@ -478,7 +470,7 @@ fn reconciler_and_recovery_silence_prevent_unexpected_sends() -> Result<(), erro
   let flap_before = read_notification_page(
     db,
     ctx,
-    NotificationQuery { check_name: Some("flap_chk"), limit: 10, .. },
+    ActionQuery { check_name: Some("flap_chk"), limit: 10, .. },
   )?
   let assert [
     NotificationRecord {
@@ -488,7 +480,7 @@ fn reconciler_and_recovery_silence_prevent_unexpected_sends() -> Result<(), erro
       ..,
     },
     ..,
-  ] = flap_before.notifications
+  ] = flap_before.items
 
   let flap_reopen = record_observation(
     db,
@@ -504,7 +496,7 @@ fn reconciler_and_recovery_silence_prevent_unexpected_sends() -> Result<(), erro
   let flap_after = read_notification_page(
     db,
     ctx,
-    NotificationQuery { check_name: Some("flap_chk"), limit: 10, .. },
+    ActionQuery { check_name: Some("flap_chk"), limit: 10, .. },
   )?
   let assert [
     NotificationRecord {
@@ -513,11 +505,11 @@ fn reconciler_and_recovery_silence_prevent_unexpected_sends() -> Result<(), erro
       ..,
     },
     ..,
-  ] = flap_after.notifications
+  ] = flap_after.items
   let other_after = read_notification_page(
     db,
     ctx,
-    NotificationQuery { check_name: Some("other_chk"), limit: 10, .. },
+    ActionQuery { check_name: Some("other_chk"), limit: 10, .. },
   )?
   let assert [
     NotificationRecord {
@@ -526,7 +518,7 @@ fn reconciler_and_recovery_silence_prevent_unexpected_sends() -> Result<(), erro
       ..,
     },
     ..,
-  ] = other_after.notifications
+  ] = other_after.items
   Ok(())
 }
 
@@ -596,7 +588,7 @@ fn recovery_abandons_only_queued_automations_and_cooldown_preserves_retries() ->
   assert closed.automation_abandoned == 1
   let queued = claim_pending_automation(db, ctx, 4200)?
   assert queued.is_none()
-  let page = read_automation_page(db, ctx, AutomationQuery { limit: 2, .. })?
+  let page = read_automation_page(db, ctx, ActionQuery { limit: 2, .. })?
   let assert [
     AutomationRecord {
       status: AutomationStatus.Abandoned,
@@ -605,7 +597,7 @@ fn recovery_abandons_only_queued_automations_and_cooldown_preserves_retries() ->
       ..,
     },
     AutomationRecord { id, status: AutomationStatus.InFlight, .. },
-  ] = page.automations
+  ] = page.items
   assert id == started.id
 
   // cooldown honors an in-flight superseded opening in both completion orderings:
@@ -640,7 +632,7 @@ fn recovery_abandons_only_queued_automations_and_cooldown_preserves_retries() ->
   let cd_page2 = read_notification_page(
     db,
     ctx,
-    NotificationQuery { check_name: Some("cd_chk"), limit: 10, .. },
+    ActionQuery { check_name: Some("cd_chk"), limit: 10, .. },
   )?
   let assert [
     NotificationRecord {
@@ -650,7 +642,7 @@ fn recovery_abandons_only_queued_automations_and_cooldown_preserves_retries() ->
       ..,
     },
     ..,
-  ] = cd_page2.notifications
+  ] = cd_page2.items
 
   // Ordering 2: second outage opens while first HTTP attempt is still in flight after supersession.
   let cd2_obs = Observation {
@@ -680,7 +672,7 @@ fn recovery_abandons_only_queued_automations_and_cooldown_preserves_retries() ->
   let cd2_page = read_notification_page(
     db,
     ctx,
-    NotificationQuery { check_name: Some("cd2_chk"), limit: 10, .. },
+    ActionQuery { check_name: Some("cd2_chk"), limit: 10, .. },
   )?
   let assert [
     NotificationRecord {
@@ -692,7 +684,7 @@ fn recovery_abandons_only_queued_automations_and_cooldown_preserves_retries() ->
       ..,
     },
     ..,
-  ] = cd2_page.notifications
+  ] = cd2_page.items
   let assert None = claim_due_notification(db, ctx, 16000)?
   // a late success confirms cooldown for the waiting opening.
   record_notification_attempt(
@@ -818,8 +810,8 @@ fn earlier_success_takes_precedence_over_superseded_in_flight_cooldown() -> Resu
     Observation { sample: test_sample(5000, "down"), ..obs },
   )?
 
-  let page = read_notification_page(db, ctx, NotificationQuery { limit: 3, .. })?
-  let assert [latest, superseded, sent] = page.notifications
+  let page = read_notification_page(db, ctx, ActionQuery { limit: 3, .. })?
+  let assert [latest, superseded, sent] = page.items
   assert latest.status == NotificationStatus.Suppressed
   assert latest.suppression_reason == Some("cooldown")
   assert superseded.id == second.id
@@ -895,9 +887,9 @@ fn check_cooldown_restart(
   let page = read_notification_page(
     restarted,
     ctx,
-    NotificationQuery { limit: 2, .. },
+    ActionQuery { limit: 2, .. },
   )?
-  let assert [next, obsolete] = page.notifications
+  let assert [next, obsolete] = page.items
   assert next.status == expected
   assert next.attempt_count == 0
   assert obsolete.id == first.id
@@ -949,7 +941,7 @@ fn interrupted_last_attempt_is_never_reissued() -> Result<(), error> {
     ctx,
     AttemptQuery { notification_id: claim.id, limit: 10, .. },
   )?
-  let assert [attempt] = history.attempts
+  let assert [attempt] = history.items
   assert attempt.attempted_at_ms == 1010
   assert attempt.outcome == AttemptResultKind.Interrupted
   let _ = record_observation(
@@ -1053,11 +1045,7 @@ fn paired_recovery_skips_unclaimed_openings() -> Result<(), error> {
     Observation { sample: test_sample(2000, "up"), ..obs },
   )?
   record_notification_attempt(db, ctx, sent_attempt(first.id, 1100, 1000))?
-  let page = read_notification_page(
-    db,
-    ctx,
-    NotificationQuery { limit: 10, .. },
-  )?
+  let page = read_notification_page(db, ctx, ActionQuery { limit: 10, .. })?
   let assert [
     NotificationRecord {
       destination: "independent",
@@ -1080,6 +1068,6 @@ fn paired_recovery_skips_unclaimed_openings() -> Result<(), error> {
       status: NotificationStatus.Sent,
       ..,
     },
-  ] = page.notifications
+  ] = page.items
   Ok(())
 }

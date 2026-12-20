@@ -1,4 +1,6 @@
 import "go:context"
+import "go:os"
+import "go:path/filepath"
 import "go:time"
 
 import "secret"
@@ -39,47 +41,28 @@ fn check_snapshot_reuses_selected_history_and_keeps_pending_checks() -> Result<(
     timeout: 5 * time.Second,
     ..,
   }
-  let started_at = time.UnixMilli(1700000080000)
-  let now = time.UnixMilli(1700000095000)
+  let started_at = time.UnixMilli(4102444790000)
+  let now = time.UnixMilli(4102444805000)
+  let dir = os.MkdirTemp("", "vigilo-monitoring-")?
+  defer {
+    let _ = os.RemoveAll(dir)
+  }
+  let mut db = storage.open(filepath.Join(dir, "state.db"))?
+  defer db.Close()
   let history = History {
-    states: |_, _| Ok(Map.new<string, storage.JobState>()),
+    db,
     checks,
     check_ids: ["api", "web"],
     started_at,
     startup_grace: 20 * time.Second,
-    staggers: Map.new<string, time.Duration>(),
-    page: |_, query| {
-      let storage.HistoryQuery { name, limit, before } = query
-      assert before.is_none()
-      if name == "web" {
-        assert limit == 1
-        return Ok(storage.Page { samples: [], .. })
-      }
-      assert name == "api"
-      assert limit == storage.HISTORY_LIMIT
-      let samples = [
-        storage.Sample {
-          source: storage.SERVER_SOURCE,
-          checked_at_ms: 1700000090000,
-          duration_ms: 7,
-          outcome: "up",
-          status_code: Some(200),
-          tls_expires_at_ms: Some(1800000000000),
-          ..,
-        },
-        storage.Sample {
-          source: storage.SERVER_SOURCE,
-          checked_at_ms: 1700000090000,
-          duration_ms: 5000,
-          outcome: "down",
-          reason: Some("timeout"),
-          detail: Some("probe timed out"),
-          ..,
-        },
-      ]
-      Ok(storage.Page { samples, .. })
-    },
+    staggers: Map.new(),
   }
+  let _ = db.Exec(
+    "INSERT INTO check_results
+    (check_name,source,checked_at_ms,duration_ms,outcome,reason,detail,status_code,tls_expires_at_ms)
+    VALUES ('api','server',4102444800000,5000,'down','timeout','probe timed out',NULL,NULL),
+           ('api','server',4102444800000,7,'up',NULL,NULL,200,1800000000000)",
+  )?
   let snapshot = check_snapshot(history, context.Background(), "", || now)?
   assert snapshot.selected == "api"
   assert snapshot.selected_name == "API Health"
@@ -191,23 +174,24 @@ fn sources_share_one_snapshot_and_keep_empty_registrations() -> Result<(), error
   assert first.id == "a" && last.id == "c"
   assert storage_source.last_report_at_ms == Some(100 as int64)
 
-  let history = History {
-    checks,
-    check_ids: ["a", "b", "c"],
-    states: sources.states,
-    page: |_, _| Ok(storage.Page { samples: [], .. }),
-    started_at: time.UnixMilli(0),
-    staggers: Map.new<string, time.Duration>(),
-    ..,
+  let dir = os.MkdirTemp("", "vigilo-jobs-")?
+  defer {
+    let _ = os.RemoveAll(dir)
   }
+  let mut db = storage.open(filepath.Join(dir, "state.db"))?
+  defer db.Close()
+  let mut owners = Map.new<string, string>()
+  owners["a"] = "storage"
+  owners["b"] = "remote"
+  owners["c"] = "storage"
+  storage.register_checks(db, context.Background(), owners, 100)?
+  let history = History { db, checks, check_ids: ["a", "b", "c"], .. }
   let ctx = context.Background()
   let now = time.UnixMilli(200)
   let assert Ok(samples) = check_samples(Some(history), ctx)
   let assert Ok(api) = check_list(Some(history), samples, now)
-  assert reads == 2
   assert api.length() == 3
   let page = check_snapshot(history, ctx, "a", || now)?
-  assert reads == 3
   assert page.checks.length() == 3
   Ok(())
 }
@@ -227,7 +211,6 @@ fn monitoring_evaluates_contacts_received_during_reads_at_one_time() -> Result<(
     Agents {
       names: ["web"],
       registrations,
-      tokens: || Map.new(),
       record: |_, _| Ok(()),
       contacts: |_| {
         now = contact
@@ -240,7 +223,8 @@ fn monitoring_evaluates_contacts_received_during_reads_at_one_time() -> Result<(
   let ctx = context.Background()
   for operation in [Read.Status, Read.Agents] {
     now = start
-    let req = ReadRequest { operation, .. }
+    let assert Some(route) = read_routes().find(|r| r.operation == operation)
+    let req = ReadRequest { route, .. }
     let assert Ok(body) = monitoring_read(
       handler,
       (handler.access)(),

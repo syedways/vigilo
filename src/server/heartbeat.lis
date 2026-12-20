@@ -13,7 +13,6 @@ const HEARTBEAT_WRITE_COOLDOWN: time.Duration = agent.MIN_HEARTBEAT_INTERVAL / 2
 struct Agents {
   registrations: Map<string, AgentRegistration>,
   names: Slice<string>,
-  tokens: fn() -> Tokens,
   record: fn(context.Context, string) -> Result<(), error>,
   contacts: fn(context.Context) -> Result<Map<string, time.Time>, error>,
 }
@@ -71,11 +70,17 @@ fn coalesce_records(
 
 fn serve_heartbeat(
   agents: Option<Agents>,
+  tokens: Tokens,
   response: http.ResponseWriter,
   request: mut Ref<http.Request>,
 ) {
   if !allow_method(response, request.Method, "POST") { return }
-  let Err((status, message)) = handle_heartbeat(agents, response, request) else {
+  let Err((status, message)) = handle_heartbeat(
+    agents,
+    tokens,
+    response,
+    request,
+  ) else {
     response.WriteHeader(http.StatusNoContent)
     return
   }
@@ -87,14 +92,14 @@ fn serve_heartbeat(
 
 fn handle_heartbeat(
   agents: Option<Agents>,
+  tokens: Tokens,
   response: http.ResponseWriter,
   request: mut Ref<http.Request>,
 ) -> Result<(), (int, string)> {
   let unauthorized = (http.StatusUnauthorized, "unauthorized")
   let bad_request = (http.StatusBadRequest, "invalid heartbeat")
-  let (configured, expected_name) = authenticate_heartbeat(agents, request).ok_or(
-    unauthorized,
-  )?
+  let configured = agents.ok_or(unauthorized)?
+  let expected_name = bearer_identity(tokens, request).ok_or(unauthorized)?
   let body = request.Body.ok_or(bad_request)?
   let limited = http.MaxBytesReader(
     response,
@@ -123,13 +128,4 @@ fn handle_heartbeat(
   (configured.record)(request.Context(), name).map_err(|_| {
     (http.StatusServiceUnavailable, "heartbeat storage unavailable")
   })
-}
-
-fn authenticate_heartbeat(
-  agents: Option<Agents>,
-  request: Ref<http.Request>,
-) -> Option<(Agents, string)> {
-  let configured = agents?
-  let name = bearer_identity((configured.tokens)(), request)?
-  Some((configured, name))
 }

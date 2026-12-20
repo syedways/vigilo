@@ -9,6 +9,7 @@ import "agent"
 import "secret"
 
 fn send_heartbeat(
+  tokens: Tokens,
   agents: Option<Agents>,
   method: string,
   auth: string,
@@ -26,7 +27,7 @@ fn send_heartbeat(
     }
   }
   let mut res = httptest.NewRecorder()
-  serve_heartbeat(agents, res, req)
+  serve_heartbeat(agents, tokens, res, req)
   res
 }
 
@@ -49,7 +50,6 @@ fn heartbeat_enforces_method_auth_before_body_and_strict_payload() -> Result<(),
   let configured = Agents {
     names: ["web"],
     registrations: Map.new(),
-    tokens: || tokens,
     record: |_, name| {
       recorded = recorded.append(name)
       Ok(())
@@ -57,7 +57,7 @@ fn heartbeat_enforces_method_auth_before_body_and_strict_payload() -> Result<(),
     contacts: |_| Ok(Map.new<string, time.Time>()),
   }
 
-  let mut get_res = send_heartbeat(Some(configured), "GET", "", "")
+  let mut get_res = send_heartbeat(tokens, Some(configured), "GET", "", "")
   assert get_res.Code == http.StatusMethodNotAllowed
   assert get_res.Header().Get("Allow") == "POST"
 
@@ -68,13 +68,19 @@ fn heartbeat_enforces_method_auth_before_body_and_strict_payload() -> Result<(),
     (Some(configured), f"Bearer {other_token}", strings.Repeat(" ", 1025)),
     (Some(configured), "Basic dXNlcjpwYXNz", "{\"name\":\"web\"}"),
   ] {
-    let mut res = send_heartbeat(agents, "POST", auth, body)
+    let mut res = send_heartbeat(tokens, agents, "POST", auth, body)
     assert res.Code == http.StatusUnauthorized
     assert res.Header().Get("WWW-Authenticate") == "Bearer"
   }
 
   let bearer = f"Bearer {raw_token}"
-  let post = |body| send_heartbeat(Some(configured), "POST", bearer, body)
+  let post = |body| send_heartbeat(
+    tokens,
+    Some(configured),
+    "POST",
+    bearer,
+    body,
+  )
   // authenticated requests reject malformed or unexpected JSON shapes.
   for body in [
     "{\"name\":\"web\",\"extra\":\"1\"}",

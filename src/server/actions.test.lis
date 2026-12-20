@@ -156,9 +156,8 @@ fn action_and_automation_builders_and_error_classification_redact_secrets() -> R
   let timeout = 2 * time.Second
   let ctx = context.Background()
 
-  let assert Some(ResolvedNotification.Ntfy(ntfy)) = runtime.notifications.get(
-    "alerts",
-  )
+  let assert Some(dest) = runtime.notifications.get("alerts")
+  let assert ResolvedTarget.Ntfy(ntfy) = dest.target
   let notif = storage.NotificationRecord {
     id: 1,
     event_id: "incident:3:open:alerts",
@@ -166,7 +165,7 @@ fn action_and_automation_builders_and_error_classification_redact_secrets() -> R
     check_name: "api",
     destination: "alerts",
     destination_kind: "ntfy",
-    destination_fingerprint: ntfy.fingerprint,
+    destination_fingerprint: dest.fingerprint,
     event_kind: storage.EventKind.Open,
     status: storage.NotificationStatus.Pending,
     max_attempts: 5,
@@ -192,7 +191,6 @@ fn action_and_automation_builders_and_error_classification_redact_secrets() -> R
   assert saw_ntfy_event == "incident:3:open:alerts"
 
   let hook = ResolvedWebhook {
-    fingerprint: "fp-hook",
     target: ResolvedHttpTarget {
       url: f"{receiver.URL}/hook",
       header_secrets: Map.new(),
@@ -487,11 +485,11 @@ fn worker_buffers_unsaved_attempts_with_backoff_instead_of_resending() -> Result
   let automations_page = storage.read_automation_page(
     db,
     ctx,
-    storage.AutomationQuery { limit: 1, .. },
+    storage.ActionQuery { limit: 1, .. },
   )?
   let assert [
     storage.AutomationRecord { status: storage.AutomationStatus.Succeeded, .. },
-  ] = automations_page.automations
+  ] = automations_page.items
   worker.queue = ActionQueue.Notifications
   fail_writes = true
   assert worker.process_one().is_err()
@@ -503,7 +501,7 @@ fn worker_buffers_unsaved_attempts_with_backoff_instead_of_resending() -> Result
   let page = storage.read_notification_page(
     db,
     ctx,
-    storage.NotificationQuery { limit: 10, .. },
+    storage.ActionQuery { limit: 10, .. },
   )?
   let assert [
     storage.NotificationRecord {
@@ -511,7 +509,7 @@ fn worker_buffers_unsaved_attempts_with_backoff_instead_of_resending() -> Result
       attempt_count: 1,
       ..,
     },
-  ] = page.notifications
+  ] = page.items
   assert hits == 2
 
   signal_wake(worker.wake)
