@@ -257,6 +257,11 @@ fn incidents_page_renders_incidents_transitions_silences_and_404() -> Result<(),
   handler.actions = Some(
     Actions {
       notifications: |_, q| {
+        if let Some(1) = q.before {
+          return Ok(
+            storage.NotificationPage { notifications: [], next_before: None },
+          )
+        }
         if q.before.is_some() {
           return Ok(
             storage.NotificationPage {
@@ -443,6 +448,29 @@ fn incidents_page_renders_incidents_transitions_silences_and_404() -> Result<(),
   assert reset_automations.Get("incident") == "4"
   assert reset_automations.Get("notif_cursor") == n_cur
   assert !reset_automations.Has("automation_cursor")
+
+  let t_cur = cursor_for("incident:4", 8)
+  let empty_href = build_page_href(
+    PageQueryState {
+      incident: 4,
+      transition_cursor: t_cur,
+      notif_cursor: cursor_for("notifications:list", 1),
+      automation_cursor: a_cur,
+      ..,
+    },
+  )
+  let mut empty_req = httptest.NewRequest("GET", empty_href, None)
+  empty_req.Host = "127.0.0.1:8080"
+  let mut empty_res = httptest.NewRecorder()
+  handler.ServeHTTP(empty_res, empty_req)
+  assert empty_res.Code == http.StatusOK
+  let empty_body = empty_res.Body.map_or("", |b| b.String())
+  assert empty_body.contains("No older notifications recorded.")
+  let latest = incident_link(empty_body, "Latest notifications")?
+  assert latest.Get("incident") == "4"
+  assert latest.Get("transition_cursor") == t_cur
+  assert latest.Get("automation_cursor") == a_cur
+  assert !latest.Has("notif_cursor")
 
   for bad in [
     "/incidents?incident=99",

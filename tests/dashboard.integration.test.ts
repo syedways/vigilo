@@ -599,12 +599,13 @@ describe("Interactive dashboard", () => {
         case "/api/v1/incidents/2":
           return jsonResponse(incident);
         case "/api/v1/notifications":
+          if (q.has("cursor")) return jsonResponse({ notifications: [], next_cursor: null });
           return jsonResponse({
             notifications: [{
               id: 7, destination: "alerts", destination_kind: "ntfy", event_kind: "open",
               attempt_count: 2, max_attempts: 2, status: "failed", created_at_ms: now,
             }],
-            next_cursor: q.has("cursor") ? null : "n/1",
+            next_cursor: "n/1",
           });
         case "/api/v1/notifications/7/attempts":
           if (delayAttempts) {
@@ -696,6 +697,12 @@ describe("Interactive dashboard", () => {
       expect(ui.locationHref).toContain("notif_cursor=n%2F1");
       expect(ui.locationHref).toContain("automation_cursor=a%2B1");
       expect(requests).toContain("/api/v1/notifications?incident=2&cursor=n%2F1");
+      expect(ui.main.textContent).toContain("No older notifications recorded.");
+      ui.main.querySelector("#latest-notifications")!.click();
+      await Bun.sleep(0);
+      expect(ui.locationHref).not.toContain("notif_cursor");
+      expect(ui.locationHref).toContain("automation_cursor=a%2B1");
+      expect(ui.main.querySelector("#attempts-7")).not.toBeNull();
       ui.main.querySelector("#older-firing")!.click();
       await Bun.sleep(0);
       await live.refresh();

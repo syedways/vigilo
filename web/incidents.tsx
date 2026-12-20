@@ -341,10 +341,10 @@ export function initIncidents(doc: Document = document, fetchFn: typeof fetch = 
           <div>{counters(step)} · {step.source}</div>
           {evidence(step)}
         </li>)}
-      </ol> : <p>No transitions recorded.</p>}
+      </ol> : <p>No {params.get("transition_cursor") && "older "}transitions recorded.</p>}
       <h3 id="notifications" tabindex="-1">Notifications for #{item.id}</h3>
       {pager("notifications", "notif_cursor", notifications.next_cursor)}
-      {!notifications.notifications.length && <p>No notifications recorded.</p>}
+      {!notifications.notifications.length && <p>No {params.get("notif_cursor") && "older "}notifications recorded.</p>}
       {notifications.notifications.map(n => {
         return <article class="event">
           <div><strong>{n.destination}</strong> · {n.destination_kind} · {n.event_kind} · {actionStatus(n)}</div>
@@ -355,7 +355,7 @@ export function initIncidents(doc: Document = document, fetchFn: typeof fetch = 
       })}
       <h3 id="automations" tabindex="-1">Automations for #{item.id}</h3>
       {pager("automations", "automation_cursor", automations.next_cursor)}
-      {!automations.automations.length && <p>No automations recorded.</p>}
+      {!automations.automations.length && <p>No {params.get("automation_cursor") && "older "}automations recorded.</p>}
       {automations.automations.map(a => <article class="event">
         <strong>{a.automation}</strong> · {a.kind} · {actionStatus(a)}
         {a.attempted_at_ms && <div>Attempted {time(a.attempted_at_ms)}</div>}
@@ -376,7 +376,7 @@ export function initIncidents(doc: Document = document, fetchFn: typeof fetch = 
       {summary.dry_run && <p class="diag-callout" data-tone="warn"><strong>Dry-run mode</strong> · Intended notifications and automations are recorded without network sends.</p>}
       <div id="incident-list" tabindex="-1">
         {cursor && link(query({ check, state }), "Latest incidents", "latest")}
-        {!labels.size && <p>No incidents recorded.</p>}
+        {!labels.size && <p>No {cursor && "older "}incidents recorded.</p>}
         {lists.map(({ filter, incidents, next_cursor }) => {
           const title = filter ? filter + " incidents" : "incidents";
           return (incidents.length > 0 || next_cursor) && <section>

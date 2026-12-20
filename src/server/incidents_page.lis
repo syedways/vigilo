@@ -61,7 +61,7 @@ const INCIDENTS_CONTENT = "{{define \"content\"}}
     {{if .NextHref}}<p><a href='{{.NextHref}}'>{{.NextLabel}}</a></p>{{end}}
   {{end}}
 {{else}}
-  <p>No incidents recorded.</p>
+  <p>No {{if .LatestHref}}older {{end}}incidents recorded.</p>
 {{end}}
 {{if .Selected}}
   <h2>Transitions for #{{.Selected}}</h2>
@@ -96,12 +96,12 @@ const INCIDENTS_CONTENT = "{{define \"content\"}}
       </table>
     </div>
   {{else}}
-    <p>No transitions recorded.</p>
+    <p>No {{if .TransitionResetHref}}older {{end}}transitions recorded.</p>
   {{end}}
   {{if .TransitionNextHref}}<p><a href='{{.TransitionNextHref}}'>Older transitions</a></p>{{end}}
   <h2>Notifications for #{{.Selected}}</h2>
+  {{if .NotifResetHref}}<p><a href='{{.NotifResetHref}}'>Latest notifications</a></p>{{end}}
   {{if .Notifications}}
-    {{if .NotifResetHref}}<p><a href='{{.NotifResetHref}}'>Latest notifications</a></p>{{end}}
     <div class='table-scroll'>
       <table>
         <thead>
@@ -164,7 +164,7 @@ const INCIDENTS_CONTENT = "{{define \"content\"}}
     </div>
     {{if .NotifNextHref}}<p><a href='{{.NotifNextHref}}'>Older notifications</a></p>{{end}}
   {{else}}
-    <p>No notifications recorded.</p>
+    <p>No {{if .NotifResetHref}}older {{end}}notifications recorded.</p>
   {{end}}
   <h2>Automations for #{{.Selected}}</h2>
   {{if .AutomationResetHref}}<p><a href='{{.AutomationResetHref}}'>Latest automations</a></p>{{end}}
@@ -195,7 +195,7 @@ const INCIDENTS_CONTENT = "{{define \"content\"}}
     </div>
     {{if .AutomationNextHref}}<p><a href='{{.AutomationNextHref}}'>Older automations</a></p>{{end}}
   {{else}}
-    <p>No automations recorded.</p>
+    <p>No {{if .AutomationResetHref}}older {{end}}automations recorded.</p>
   {{end}}
 {{end}}
 <h2>Maintenance silences</h2>
