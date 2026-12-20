@@ -114,18 +114,18 @@ fn report(args: Slice<string>) -> Result<(), error> {
   let stage = flags.String("stage", "", "stage ID")
   let status = flags.String("exit-status", "", "exit status")
   let run = flags.String("run-id", "", "run ID")
-  let observed = flags.Int64(
-    "observed-at-ms",
-    time.Now().UnixMilli(),
-    "Unix milliseconds",
-  )
+  let mut observed_at_ms = time.Now().UnixMilli()
+  flags.Func("observed-at-ms", "Unix milliseconds", |text| {
+    observed_at_ms = strconv.ParseInt(text, 10, 64)?
+    Ok(())
+  })
   let systemd = flags.Bool("systemd", false, "read systemd completion metadata")
   let opts = options(flags, args)?
   let mut result = agent.JobResult {
     source: opts.source,
     check: check.*,
     run_id: run.*,
-    observed_at_ms: observed.*,
+    observed_at_ms,
     outcome: outcome.*,
     stage: stage.*,
     ..,

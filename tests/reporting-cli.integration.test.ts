@@ -5,6 +5,16 @@ import { mkdtempDisposable, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { binary, checkServer, fixturePrefix, request, runVigilo, testTimeoutMs, writeConfig } from "./fixtures";
 
+it("parses observation times as positive decimal milliseconds", () => {
+  const report = ["report", "--source", "nas", "--check", "backup", "--outcome", "success", "--observed-at-ms"];
+  for (const [value, expected] of [["010", 10], ["00089", 89], ["1700000000001", 1700000000001]] as const) {
+    expect(JSON.parse(runVigilo([...report, value]).stdout).observed_at_ms).toBe(expected);
+  }
+  for (const value of ["", "000", "-1", "0x10", "0b10", "1_000", "9223372036854775808"]) {
+    expect(runVigilo([...report, value], 1).stdout).toBe("");
+  }
+});
+
 it("preserves local observations through offline delivery, rotation and replay", async () => {
   await using fixture = await mkdtempDisposable(fixturePrefix);
   const token = randomBytes(32).toString("hex");

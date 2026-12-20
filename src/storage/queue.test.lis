@@ -99,7 +99,7 @@ fn canceled_flush_preserves_the_next_batch_final_attempt() -> Result<(), error> 
 }
 
 #[test]
-fn stale_sender_cannot_report_a_delivered_batch_as_retained() -> Result<(), error> {
+fn late_completions_report_superseded_claims() -> Result<(), error> {
   let dir = os.MkdirTemp("", "vigilo-reclaimed-")?
   defer {
     let _ = os.RemoveAll(dir)
@@ -108,16 +108,48 @@ fn stale_sender_cannot_report_a_delivered_batch_as_retained() -> Result<(), erro
   let path = filepath.Join(dir, "queue.db")
   let mut db = open_queue(path, "nas")?
   defer db.Close()
-  enqueue(db, "batch")?
-  let paused: fn(string) -> Result<(), error> = |_| {
-    let mut other = open_queue(path, "nas")?
-    defer other.Close()
-    let _ = other.Exec("UPDATE batches SET lease_until = 0")?
-    flush_queue(other, ctx, FlushMode.Pending, |_| Ok(()))?
-    Err(errors.New("late failure"))
+  let mut other = open_queue(path, "nas")?
+  defer other.Close()
+  for success in [false, true] {
+    enqueue(db, "batch")?
+    let paused: fn(string) -> Result<(), error> = |_| {
+      let _ = other.Exec("UPDATE batches SET lease_until = 0")?
+      flush_queue(other, ctx, FlushMode.Pending, |_| Ok(()))?
+      if success { Ok(()) } else { Err(errors.New("late failure")) }
+    }
+    let assert Err(err) = flush_queue(db, ctx, FlushMode.Pending, paused)
+    assert err.Error().contains("superseded")
+    let assert None = claim(db, 1000)?
   }
-  let assert Err(err) = flush_queue(db, ctx, FlushMode.Pending, paused)
+  Ok(())
+}
+
+#[test]
+fn late_success_does_not_free_a_reclaimed_slot() -> Result<(), error> {
+  let dir = os.MkdirTemp("", "vigilo-reclaimed-")?
+  defer {
+    let _ = os.RemoveAll(dir)
+  }
+  let path = filepath.Join(dir, "queue.db")
+  let mut db = open_queue(path, "nas")?
+  defer db.Close()
+  let mut other = open_queue(path, "nas")?
+  defer other.Close()
+  enqueue(db, "batch")?
+  let mut renewed_until: int64 = 0
+  let paused: fn(string) -> Result<(), error> = |_| {
+    let mut expires: int64 = 0
+    other.QueryRow("SELECT lease_until FROM batches").Scan(&expires)?
+    let assert Some(reclaimed) = claim(other, expires)?
+    renewed_until = reclaimed.lease
+    Ok(())
+  }
+  let ctx = context.Background()
+  let assert Err(err) = flush_queue(db, ctx, FlushMode.One, paused)
   assert err.Error().contains("superseded")
-  let assert None = claim(db, 1000)?
+  let assert Err(_) = claim(db, renewed_until - 1)
+  let assert Some(next) = claim(db, renewed_until)?
+  assert next.payload == "batch"
+  assert next.failures == 0
   Ok(())
 }

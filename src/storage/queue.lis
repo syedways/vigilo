@@ -154,11 +154,13 @@ pub fn flush_queue(
       }
       return Err(err).wrap_err(f"batch {item.id} retained for retry")
     }
-    let _ = db.Exec(
+    let deleted = db.Exec(
       "DELETE FROM batches WHERE id = ? AND lease_until = ?",
       item.id,
       item.lease,
     )?
+    let rows = deleted.RowsAffected()?
+    if rows == 0 { return Err(errors.New(f"batch {item.id} claim superseded")) }
     if mode == FlushMode.One { return Ok(()) }
   }
 }

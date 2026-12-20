@@ -23,7 +23,7 @@ neither a configuration file nor a credential is needed.
 | `--check` | Reported check ID. Required on `report`. |
 | `--outcome` | `success`, `failure` or `skipped`. Required unless using `--systemd`. |
 | `--run-id` | Identifier shared by outcomes of one execution. Defaults to a fresh random ID. |
-| `--observed-at-ms` | Positive Unix timestamp in milliseconds. Defaults to the current time. |
+| `--observed-at-ms` | Positive Unix timestamp in decimal milliseconds. Leading zeros are allowed. Defaults to the current time. |
 | `--stage` | Optional stage identifier, such as `copy` or `verify`. |
 | `--exit-status` | Optional integer between 0 and 255. |
 | `--systemd` | Derive the outcome and evidence from the unit's completion metadata. |
@@ -113,8 +113,10 @@ the job's original exit status and check the reporter's errors separately.
   during delivery can leave a claim active for 15 seconds. Retry the same
   queue after the claim expires. The original run IDs and timestamps let the
   server recognize a replay even if the acknowledgement was lost. A
-  superseded claim means another worker took over the batch. Check Sources
-  for the outcome before retrying.
+  superseded claim means another worker took over the batch. Even if the
+  server accepted the original request, the first worker reports the
+  superseded claim and leaves the new worker’s queue entry alone. Check
+  Sources for the outcome before retrying.
 - After 32 failed requests for a batch, automatic retries skip it. The queue
   retains it and reports an error until resolved. Correct the destination,
   source grants or credentials, then add `--retry-exhausted` to `collect
