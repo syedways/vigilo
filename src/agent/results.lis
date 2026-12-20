@@ -35,16 +35,18 @@ pub fn validate_result(result: JobResult) -> Result<(), error> {
   if result.observed_at_ms <= 0 {
     return Err(errors.New("invalid observation time"))
   }
-  if !["success", "failure", "skipped"].contains(result.outcome) {
+  let "success" | "failure" | "skipped" = result.outcome else {
     return Err(errors.New("expected success, failure or skipped"))
   }
   if result.stage.length() > 64 || !ascii.only_lower_alnum(result.stage, "-_") {
     return Err(errors.New("invalid reporting stage"))
   }
-  if result.exit_status.map_or(false, |status| status < 0 || status > 255) {
-    return Err(errors.New("expected exit status between 0 and 255"))
+  match result.exit_status {
+    Some(code) if code < 0 || code > 255 => Err(errors.New(
+      "expected exit status between 0 and 255",
+    )),
+    _ => Ok(()),
   }
-  Ok(())
 }
 
 // go's struct decoder accepts duplicate keys and case-insensitive matches.

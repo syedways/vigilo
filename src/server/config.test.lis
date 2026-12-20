@@ -152,6 +152,18 @@ fn action_settings_notifications_and_automations_validate() -> Result<(), error>
   )?
   assert large_initial.max_backoff == 5 * time.Minute
 
+  let limits = parse_action_settings(
+    ActionSpec {
+      initial_backoff: Some("100ms"),
+      max_backoff: Some("24h"),
+      timeout: Some("2m"),
+      ..,
+    },
+  )?
+  assert limits.initial_backoff == 100 * time.Millisecond
+  assert limits.max_backoff == 24 * time.Hour
+  assert limits.timeout == 2 * time.Minute
+
   assert parse_action_settings(ActionSpec { max_attempts: Some(0), .. }).is_err()
   assert parse_action_settings(ActionSpec { max_attempts: Some(21), .. }).is_err()
   assert parse_action_settings(ActionSpec { initial_backoff: Some("50ms"), .. }).is_err()

@@ -379,7 +379,12 @@ pub fn parse_check(
   defaults: IncidentSettings,
 ) -> Result<Check, error> {
   if !valid_identity(id) { return Err(invalid_identity("check names")) }
-  let interval = duration(spec.interval, "interval", time.Minute, time.Second)?
+  let interval_rule = DurationRule {
+    fallback: time.Minute,
+    minimum: time.Second,
+    ..,
+  }
+  let interval = interval_rule.parse(spec.interval, "interval")?
   if !spec.name.map_or(true, valid_header_value) {
     return Err(errors.New(
       f"check {id} display name must be a valid HTTP field value",
@@ -399,12 +404,12 @@ pub fn parse_check(
         "only reported checks accept source and freshness settings",
       ))
     }
-    let timeout = duration(
-      spec.timeout,
-      "timeout",
-      5 * time.Second,
-      time.Millisecond,
-    )?
+    let timeout_rule = DurationRule {
+      fallback: 5 * time.Second,
+      minimum: time.Millisecond,
+      ..,
+    }
+    let timeout = timeout_rule.parse(spec.timeout, "timeout")?
     (parse_probe(spec)?, timeout)
   }
   let inc_spec = IncidentSpec {
@@ -421,7 +426,7 @@ pub fn parse_check(
 }
 
 pub fn parse_startup_grace(raw: Option<string>) -> Result<time.Duration, error> {
-  duration(raw, "server.startup_grace", 0, 0)
+  DurationRule { .. }.parse(raw, "server.startup_grace")
 }
 
 pub fn validate_max_concurrent_probes(limit: Option<int>) -> Result<int, error> {
@@ -478,27 +483,48 @@ fn parse_check_link(raw: Option<string>) -> Result<Option<string>, error> {
   Ok(Some(parsed.String()))
 }
 
-pub fn duration(
-  raw: Option<string>,
-  field: string,
-  fallback: time.Duration,
-  minimum: time.Duration,
-) -> Result<time.Duration, error> {
-  let Some(text) = raw else {
-    return Ok(fallback)
-  }
-  let parsed = time
-    .ParseDuration(text)
-    .map_err(|_| errors.New(f"{field} must be a duration"))?
-  if parsed < minimum {
-    let rule = if minimum == 0 {
-      "must not be negative"
-    } else {
-      f"must be at least {minimum}"
+pub struct DurationRule {
+  pub fallback: time.Duration,
+  pub minimum: time.Duration,
+  pub maximum: Option<time.Duration>,
+}
+
+impl DurationRule {
+  pub fn parse(
+    self,
+    raw: Option<string>,
+    field: string,
+  ) -> Result<time.Duration, error> {
+    let value = match raw {
+      Some(text) => time
+        .ParseDuration(text)
+        .map_err(|_| errors.New(f"{field} must be a duration"))?,
+      None => self.fallback,
     }
-    return Err(errors.New(f"{field} {rule}"))
+    if value < self.minimum {
+      let rule = if self.minimum == 0 {
+        "must not be negative"
+      } else {
+        f"must be at least {self.minimum}"
+      }
+      return Err(errors.New(f"{field} {rule}"))
+    }
+    if let Some(maximum) = self.maximum {
+      if value > maximum {
+        return Err(errors.New(f"{field} must be at most {maximum}"))
+      }
+    }
+    Ok(value)
   }
-  Ok(parsed)
+
+  fn optional_ms(
+    self,
+    raw: Option<string>,
+    field: string,
+  ) -> Result<Option<int64>, error> {
+    if raw.is_none() { return Ok(None) }
+    Ok(Some(self.parse(raw, field)?.Milliseconds()))
+  }
 }
 
 fn parse_reported(
@@ -516,16 +542,10 @@ fn parse_reported(
       "reported checks require report_within or success_within",
     ))
   }
-  let limit: fn(Option<string>, string) -> Result<Option<int64>, error> = |
-    raw,
-    field,
-  | match raw {
-    Some(value) => Ok(Some(duration(Some(value), field, interval, interval)?.Milliseconds())),
-    None => Ok(None),
-  }
+  let deadline = DurationRule { minimum: interval, .. }
   let deadlines = storage.Deadlines {
-    report_ms: limit(spec.report_within, "report_within")?,
-    success_ms: limit(spec.success_within, "success_within")?,
+    report_ms: deadline.optional_ms(spec.report_within, "report_within")?,
+    success_ms: deadline.optional_ms(spec.success_within, "success_within")?,
   }
   Ok(Probe.Reported { source, deadlines })
 }
@@ -845,20 +865,23 @@ pub fn parse_action_settings(spec: ActionSpec) -> Result<ActionSettings, error> 
     )),
     None => defaults.max_attempts,
   }
-  let initial_backoff = duration_bounds(
+  let initial_rule = DurationRule {
+    fallback: defaults.initial_backoff,
+    minimum: 100 * time.Millisecond,
+    maximum: Some(time.Hour),
+  }
+  let initial_backoff = initial_rule.parse(
     spec.initial_backoff,
     "server.actions.initial_backoff",
-    defaults.initial_backoff,
-    100 * time.Millisecond,
-    time.Hour,
   )?
-  let default_max_backoff = max(defaults.max_backoff, initial_backoff)
-  let max_backoff = duration_bounds(
+  let max_rule = DurationRule {
+    fallback: max(defaults.max_backoff, initial_backoff),
+    minimum: initial_backoff,
+    maximum: Some(24 * time.Hour),
+  }
+  let max_backoff = max_rule.parse(
     spec.max_backoff,
     "server.actions.max_backoff",
-    default_max_backoff,
-    initial_backoff,
-    24 * time.Hour,
   )?
   let timeout = defaults.parse_timeout(spec.timeout, "server.actions.timeout")?
   Ok(
@@ -952,28 +975,13 @@ impl ActionSettings {
     raw: Option<string>,
     field: string,
   ) -> Result<time.Duration, error> {
-    duration_bounds(
-      raw,
-      field,
-      self.timeout,
-      100 * time.Millisecond,
-      2 * time.Minute,
-    )
+    let rule = DurationRule {
+      fallback: self.timeout,
+      minimum: 100 * time.Millisecond,
+      maximum: Some(2 * time.Minute),
+    }
+    rule.parse(raw, field)
   }
-}
-
-fn duration_bounds(
-  raw: Option<string>,
-  field: string,
-  fallback: time.Duration,
-  minimum: time.Duration,
-  maximum: time.Duration,
-) -> Result<time.Duration, error> {
-  let value = duration(raw, field, fallback, minimum)?
-  if value > maximum {
-    return Err(errors.New(f"{field} must be at most {maximum}"))
-  }
-  Ok(value)
 }
 
 fn parse_target_checks(

@@ -658,7 +658,7 @@ fn evaluate_deadlines(
   } else {
     expired.reason()
   }
-  let suppressed = if reason.is_some() || !evidence.is_empty() {
+  let suppressed_by = if reason.is_some() || !evidence.is_empty() {
     (job.dependency)()?
   } else {
     None
@@ -698,14 +698,15 @@ fn evaluate_deadlines(
         continue
       },
     }
-    let observation = Observation {
+    let obs = Observation {
       check_name: job.id,
       sample: Sample { checked_at_ms: now, ..sample },
       policy: job.policy,
       dispatch: job.dispatch,
       silenced_by: job.silenced_by,
     }
-    let outcome = apply_observation(tx, ctx, observation, current, suppressed)?
+    let write = IncidentWrite { obs: &obs, suppressed_by }
+    let outcome = write.apply(tx, ctx, current)?
     current = outcome.next_state
     revised = false
     wake = wake || outcome.enqueued_work
@@ -715,14 +716,15 @@ fn evaluate_deadlines(
     insert_sample(tx, ctx, job.id, sample)?
     state.deadline = Some(DeadlineFailure { at_ms: now, reason: failure })
     current.last_success_at_ms = state.last_success_at_ms
-    let observation = Observation {
+    let obs = Observation {
       check_name: job.id,
       sample,
       policy: IncidentPolicy { failure_threshold: 1, ..job.policy },
       dispatch: job.dispatch,
       silenced_by: job.silenced_by,
     }
-    let outcome = apply_observation(tx, ctx, observation, current, suppressed)?
+    let write = IncidentWrite { obs: &obs, suppressed_by }
+    let outcome = write.apply(tx, ctx, current)?
     let (_, _, reminder) = outcome.next_state.phase.columns()
     return Ok((
       state,

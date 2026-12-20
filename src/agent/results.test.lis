@@ -8,6 +8,7 @@ fn result_round_trip() -> Result<(), error> {
   let results = decode_results(SAMPLE.bytes())?
   let assert [result] = results
   assert result.exit_status == Some(0)
+  validate_result(JobResult { exit_status: Some(255), ..result })?
   let encoded = json.Marshal(result)?
   assert (encoded as string) == SAMPLE
   let bare = JobResult { stage: "", exit_status: None, ..result }
