@@ -153,7 +153,7 @@ function actionStatus(item: Action) {
     <strong>{item.status}</strong>
     {item.suppression_reason && " (" + item.suppression_reason + ")"}
     <div class="card-label">Created {time(item.created_at_ms)}
-      {item.completed_at_ms && <> · Completed {time(item.completed_at_ms)}</>}
+      {item.completed_at_ms != null && <> · Completed {time(item.completed_at_ms)}</>}
     </div>
   </>;
 }
@@ -282,7 +282,9 @@ export function initIncidents(doc: Document = document, fetchFn: typeof fetch = 
 
   function navigate(target?: string, focus = "incident-list") {
     if (target) win.history.pushState(null, "", target);
-    params = new URL(win.location.href).searchParams;
+    const next = new URL(win.location.href).searchParams;
+    if (!target && next.toString() === params.toString()) return;
+    params = next;
     checkInput.value = params.get("check") ?? "";
     stateInput.value = params.get("state") ?? "";
     pinned = 0;
@@ -326,9 +328,9 @@ export function initIncidents(doc: Document = document, fetchFn: typeof fetch = 
       <p class="detail-id">{item.check_id} · {item.source}</p>
       <dl class="detail-grid">
         <div><dt>Opened</dt><dd>{time(item.opened_at_ms)}</dd></div>
-        {item.last_success_at_ms && <div><dt>Last success</dt><dd>{time(item.last_success_at_ms)}</dd></div>}
-        {item.next_reminder_at_ms && <div><dt>Next reminder</dt><dd>{time(item.next_reminder_at_ms)}</dd></div>}
-        {item.recovered_at_ms && <div><dt>Recovered</dt><dd>{time(item.recovered_at_ms)}</dd></div>}
+        {item.last_success_at_ms != null && <div><dt>Last success</dt><dd>{time(item.last_success_at_ms)}</dd></div>}
+        {item.next_reminder_at_ms != null && <div><dt>Next reminder</dt><dd>{time(item.next_reminder_at_ms)}</dd></div>}
+        {item.recovered_at_ms != null && <div><dt>Recovered</dt><dd>{time(item.recovered_at_ms)}</dd></div>}
         <div><dt>Last evidence</dt><dd>{time(item.last_evidence_at_ms)}</dd></div>
       </dl>
       <p>{counters(item)}</p>
@@ -348,7 +350,7 @@ export function initIncidents(doc: Document = document, fetchFn: typeof fetch = 
       {notifications.notifications.map(n => {
         return <article class="event">
           <div><strong>{n.destination}</strong> · {n.destination_kind} · {n.event_kind} · {actionStatus(n)}</div>
-          {n.next_attempt_at_ms && <div>Next attempt {time(n.next_attempt_at_ms)}</div>}
+          {n.next_attempt_at_ms != null && <div>Next attempt {time(n.next_attempt_at_ms)}</div>}
           {httpResult(n.last_status_code, n.last_error)}
           {attemptHistory(n)}
         </article>;
@@ -358,7 +360,7 @@ export function initIncidents(doc: Document = document, fetchFn: typeof fetch = 
       {!automations.automations.length && <p>No {params.get("automation_cursor") && "older "}automations recorded.</p>}
       {automations.automations.map(a => <article class="event">
         <strong>{a.automation}</strong> · {a.kind} · {actionStatus(a)}
-        {a.attempted_at_ms && <div>Attempted {time(a.attempted_at_ms)}</div>}
+        {a.attempted_at_ms != null && <div>Attempted {time(a.attempted_at_ms)}</div>}
         {result(a)}
       </article>)}
     </section>;
@@ -388,8 +390,8 @@ export function initIncidents(doc: Document = document, fetchFn: typeof fetch = 
                 <span class="pill" data-tone={i.state === "firing" ? "bad" : "ok"}>{label(i.state)}</span>
               </div>
               <div class="card-label">{i.check_id} · Opened {time(i.opened_at_ms)}
-                {i.last_success_at_ms && <> · Last success {time(i.last_success_at_ms)}</>}
-                {i.next_reminder_at_ms && <> · Next reminder {time(i.next_reminder_at_ms)}</>}
+                {i.last_success_at_ms != null && <> · Last success {time(i.last_success_at_ms)}</>}
+                {i.next_reminder_at_ms != null && <> · Next reminder {time(i.next_reminder_at_ms)}</>}
               </div>
               {reasonLabel(i.reason)}{notes(i)}
               <div>{labels.get(i.id)}</div>
@@ -403,7 +405,7 @@ export function initIncidents(doc: Document = document, fetchFn: typeof fetch = 
       {!silences.length && <p>No maintenance silences configured.</p>}
       {silences.map(s => <article class="event">
         <strong>{s.id} · {s.active ? "Active" : s.expired ? "Expired" : "Scheduled"}</strong>
-        <div>{s.starts_at_ms ? <>{time(s.starts_at_ms)} to </> : "Until "}{time(s.ends_at_ms)}</div>
+        <div>{s.starts_at_ms != null ? <>{time(s.starts_at_ms)} to </> : "Until "}{time(s.ends_at_ms)}</div>
         {!s.checks.length && !s.groups.length && "All checks"}
         {s.checks.length > 0 && <div>Checks · {s.checks.join(", ")}</div>}
         {s.groups.length > 0 && <div>Groups · {s.groups.join(", ")}</div>}

@@ -594,7 +594,8 @@ describe("Interactive dashboard", () => {
           });
         case "/api/v1/silences":
           return jsonResponse({ silences: [
-            { id: "deploy", reason: "Planned window", checks: ["backup"], groups: [], ends_at_ms: now, active: true },
+            { id: "deploy", reason: "Planned window", checks: ["backup"], groups: [], starts_at_ms: 0, ends_at_ms: now, active: true },
+            { id: "other", checks: [], groups: [], starts_at_ms: null, ends_at_ms: now, active: true },
           ] });
         case "/api/v1/incidents/2":
           return jsonResponse(incident);
@@ -648,6 +649,8 @@ describe("Interactive dashboard", () => {
       for (const part of ["Dry-run mode", "future_code", "private evidence", "1 failed, 1 automation ok",
         "Suppressed by router", "Silenced by deploy", "Planned window", "Next reminder",
         "uncertain", "abandoned", "suppressed", "dry_run", "succeeded"]) expect(text).toContain(part);
+      expect(text).toContain("1970-01-01T00:00:00Z to ");
+      expect(text).toContain("Until 2026-12-16T01:00:00Z");
       expect(text.indexOf("Unknown → Pending")).toBeLessThan(text.indexOf("Pending → Firing"));
       expect(ui.main.querySelector("script")).toBeNull();
 
@@ -665,6 +668,12 @@ describe("Interactive dashboard", () => {
       expect(requests.slice(beforeExpand)).toEqual(["/api/v1/notifications/7/attempts"]);
       expect(ui.main.querySelector("#incident-3")).toBeNull();
       expect(ui.main.textContent).not.toContain("newer-attempt");
+      ui.triggerPopState("/incidents#main-content");
+      ui.triggerPopState("/incidents");
+      await Bun.sleep(0);
+      expect(requests).toHaveLength(beforeExpand + 1);
+      expect(ui.main.textContent).toContain("Notifications for #2");
+      expect(ui.main.textContent).toContain("#1 interrupted");
       mode = 503;
       attempts.click();
       expect(requests).toHaveLength(beforeExpand + 1);
