@@ -105,13 +105,19 @@ fn claim(db: mut Ref<sql.DB>, now: int64) -> Result<Option<Delivery>, error> {
   Ok(Some(item))
 }
 
+pub enum FlushMode {
+  One,
+  Pending,
+  RetryExhausted,
+}
+
 pub fn flush_queue(
   db: mut Ref<sql.DB>,
   ctx: context.Context,
-  retry_exhausted: bool,
+  mode: FlushMode,
   send: fn(string) -> Result<(), error>,
 ) -> Result<(), error> {
-  if retry_exhausted {
+  if mode == FlushMode.RetryExhausted {
     let _ = db.ExecContext(
       ctx,
       "UPDATE batches SET failures = 0 WHERE failures >= ?",
@@ -153,5 +159,6 @@ pub fn flush_queue(
       item.id,
       item.lease,
     )?
+    if mode == FlushMode.One { return Ok(()) }
   }
 }

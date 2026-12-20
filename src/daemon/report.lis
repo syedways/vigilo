@@ -46,11 +46,26 @@ Use --flush to deliver queued results without reading stdin.
   }
 }
 
+struct Destination { server: string, token: secret.Source }
+
 struct Options {
   source: string,
   queue: Option<string>,
-  server: string,
-  token: Option<secret.Source>,
+  destination: Option<Destination>,
+}
+
+fn delivery_flag(
+  flags: mut Ref<flag.FlagSet>,
+  name: string,
+  usage: string,
+) -> Ref<Option<string>> {
+  let mut value: Option<string> = None
+  flags.Func(name, usage, |text| {
+    if text == "" { return Err(errors.New(f"--{name} must not be empty")) }
+    value = Some(text)
+    Ok(())
+  })
+  &value
 }
 
 fn options(
@@ -59,17 +74,12 @@ fn options(
 ) -> Result<Options, error> {
   flags.SetOutput(io.Discard)
   let source = flags.String("source", "", "source ID")
-  let mut queue: Option<string> = None
-  flags.Func("queue", "path to local queue", |path| {
-    if path == "" { return Err(errors.New("queue path must not be empty")) }
-    queue = Some(path)
-    Ok(())
-  })
-  let server = flags.String("server-url", "", "reporting origin")
-  let file = flags.String("token-file", "", "token path")
-  let credential = flags.String(
+  let queue = delivery_flag(flags, "queue", "path to local queue")
+  let server = delivery_flag(flags, "server-url", "reporting origin")
+  let file = delivery_flag(flags, "token-file", "token path")
+  let credential = delivery_flag(
+    flags,
     "token-credential",
-    "",
     "systemd credential name",
   )
   flags.Parse(args)?
@@ -77,20 +87,24 @@ fn options(
     return Err(errors.New("unexpected positional arguments"))
   }
   agent.validate_source(source.*)?
-  let token = match (file.*, credential.*, server.*) {
-    ("", "", "") => None,
-    (_, _, "") => return Err(errors.New("a token requires --server-url")),
-    ("", "", _) => return Err(errors.New(
+  let destination = match (server.*, file.*, credential.*) {
+    (None, None, None) => None,
+    (None, _, _) => return Err(errors.New("a token requires --server-url")),
+    (_, None, None) => return Err(errors.New(
       "missing --token-file or --token-credential",
     )),
-    (path, "", _) => Some(secret.Source.File(path)),
-    ("", name, _) => Some(secret.Source.Credential(name)),
+    (Some(url), Some(path), None) => Some(
+      Destination { server: url, token: secret.Source.File(path) },
+    ),
+    (Some(url), None, Some(name)) => Some(
+      Destination { server: url, token: secret.Source.Credential(name) },
+    ),
     _ => return Err(errors.New("choose one reporting credential")),
   }
-  if token.is_some() && queue.is_none() {
+  if destination.is_some() && queue.*.is_none() {
     return Err(errors.New("delivery requires --queue"))
   }
-  Ok(Options { source: source.*, queue, server: server.*, token })
+  Ok(Options { source: source.*, queue: queue.*, destination })
 }
 
 fn report(args: Slice<string>) -> Result<(), error> {
@@ -165,7 +179,7 @@ fn collect(args: Slice<string>) -> Result<(), error> {
   )
   let opts = options(flags, args)?
   if flush.* {
-    if opts.token.is_none() {
+    if opts.destination.is_none() {
       return Err(errors.New("--flush requires delivery options"))
     }
     return deliver(opts, None, retry.*)
@@ -201,7 +215,12 @@ fn deliver(
     let _ = fmt.Fprintln(os.Stdout, body)?
     saved?
   }
-  flush(db, opts, retry)
+  let mode = if retry {
+    storage.FlushMode.RetryExhausted
+  } else {
+    storage.FlushMode.Pending
+  }
+  flush(db, opts, mode)
 }
 
 fn save_batch(
@@ -212,11 +231,11 @@ fn save_batch(
   let Err(err) = storage.enqueue(db, body) else {
     return Ok(())
   }
-  if !errors.Is(err, storage.QueueFull {}) || opts.token.is_none() {
+  if !errors.Is(err, storage.QueueFull {}) || opts.destination.is_none() {
     return Err(err)
   }
-  // a partial flush can free space even if a later delivery failed.
-  let drained = flush(db, opts, false)
+  // save the new observation as soon as one slot opens.
+  let drained = flush(db, opts, storage.FlushMode.One)
   if let Err(save_err) = storage.enqueue(db, body) {
     if let Err(send_err) = drained {
       return Err(send_err).wrap_err(save_err.Error())
@@ -226,8 +245,12 @@ fn save_batch(
   drained.wrap_err("new batch retained for retry")
 }
 
-fn flush(db: mut Ref<sql.DB>, opts: Options, retry: bool) -> Result<(), error> {
-  let Some(token) = opts.token else {
+fn flush(
+  db: mut Ref<sql.DB>,
+  opts: Options,
+  mode: storage.FlushMode,
+) -> Result<(), error> {
+  let Some(dest) = opts.destination else {
     return Ok(())
   }
   let (ctx, cancel) = context.WithTimeout(
@@ -235,6 +258,6 @@ fn flush(db: mut Ref<sql.DB>, opts: Options, retry: bool) -> Result<(), error> {
     15 * time.Second,
   )
   defer cancel()
-  let send = agent.result_sender(ctx, opts.server, token)?
-  storage.flush_queue(db, ctx, retry, send)
+  let send = agent.result_sender(ctx, dest.server, dest.token)?
+  storage.flush_queue(db, ctx, mode, send)
 }

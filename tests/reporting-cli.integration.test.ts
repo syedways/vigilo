@@ -18,13 +18,18 @@ it("preserves local observations through offline delivery, rotation and replay",
   const results = [JSON.parse(first.stdout), JSON.parse(second.stdout)];
   const input = JSON.stringify(results);
   expect(results[0]).toMatchObject({ run_id: "run-1", observed_at_ms: observed, exit_status: 23 });
-  const emptyReport = runVigilo(["report", ...common, "--check", "backup", "--outcome", "success", "--queue", ""], 1);
-  const emptyCollect = runVigilo(["collect", "--source", source, "--queue="], 1, input);
-  for (const rejected of [emptyReport, emptyCollect]) {
-    expect(rejected.stderr).toContain("queue");
-    expect(rejected.stdout).toBe("");
-  }
   const local = ["collect", "--source", source, "--queue", queue];
+  const report = ["report", ...common, "--check", "backup", "--outcome", "success"];
+  for (const flags of [
+    ["--queue", ""], ["--server-url=", "--token-file="], ["--token-credential", ""], ["--token-file", ""],
+  ]) {
+    const emptyReport = runVigilo([...report, "--queue", queue, ...flags], 1);
+    const emptyCollect = runVigilo([...local, ...flags], 1, input);
+    for (const rejected of [emptyReport, emptyCollect]) {
+      expect(rejected.stderr).toContain("must not be empty");
+      expect(rejected.stdout).toBe("");
+    }
+  }
   const remote = [...local, "--token-file", tokenFile, "--server-url"];
   await Bun.write(tokenFile, token);
   const closed = Bun.listen({ hostname: "127.0.0.1", port: 0, socket: { data() {} } });
@@ -66,18 +71,34 @@ it("preserves local observations through offline delivery, rotation and replay",
       expect(samples[0].result).toEqual(result);
     }
 
-    // One deliverable batch and 255 exhausted ones leave the queue full.
+    // Fill the queue with two ready batches and 254 exhausted ones.
     using db = new Database(queue, { create: false });
-    db.run("INSERT INTO batches(payload) VALUES (?)", input);
-    db.run(`WITH RECURSIVE seq(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM seq WHERE n < 255)
+    db.run("INSERT INTO batches(payload) VALUES (?), (?)", input, input);
+    db.run(`WITH RECURSIVE seq(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM seq WHERE n < 254)
       INSERT INTO batches(payload, failures) SELECT ?, 32 FROM seq`, input);
     const next = JSON.stringify([{ ...results[0], run_id: "run-2" }]);
     const full = runVigilo(local, 1, next);
     expect(full.stderr).toContain("queue full");
     expect(JSON.parse(full.stdout)).toEqual(JSON.parse(next));
-    const partial = runVigilo([...remote, address], 1, next);
-    expect(partial.stderr).toContain("new batch retained for retry");
-    const pending = db.query("SELECT payload FROM batches WHERE failures=0");
+    let requests = 0;
+    let savedBeforeSecondResponse = false;
+    using receiver = Bun.serve({
+      hostname: "127.0.0.1", port: 0,
+      fetch() {
+        if (++requests === 1) return new Response(null, { status: 204 });
+        savedBeforeSecondResponse = !!db.query("SELECT 1 FROM batches WHERE payload=?").get(next);
+        return new Response(null, { status: 503 });
+      },
+    });
+    const partial = Bun.spawn([binary, ...remote, receiver.url.origin], {
+      env: {}, stdin: Buffer.from(next), stdout: "pipe", stderr: "pipe", timeout: 8_000,
+    });
+    expect(await partial.exited).toBe(1);
+    expect(await new Response(partial.stderr).text()).toContain("retained for retry");
+    expect((await new Response(partial.stdout).text()).trim()).toBe(next);
+    expect(requests).toBe(2);
+    expect(savedBeforeSecondResponse).toBe(true);
+    const pending = db.query("SELECT payload FROM batches WHERE failures=0 ORDER BY id");
     expect(pending.all()).toEqual([{ payload: next }]);
 
     // Recover space in the full queue before a stdout error can interrupt saving.
@@ -87,6 +108,6 @@ it("preserves local observations through offline delivery, rotation and replay",
     });
     expect(failedOutput.exitCode).toBe(1);
     expect(failedOutput.stderr.toString()).toContain("stdout");
-    expect(pending.all()).toEqual([{ payload: last }]);
+    expect(pending.all()).toEqual([{ payload: next }, { payload: last }]);
   });
 }, testTimeoutMs);

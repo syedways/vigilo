@@ -74,7 +74,8 @@ vigilo report --source nas --check backup --outcome success \
   --queue /var/lib/vigilo-nas/results.db
 ```
 
-Omit `--queue` to print without storing a result. An empty path is an error.
+Omit the delivery options to print without storing a result. Empty values
+for `--queue`, `--server-url`, `--token-file` or `--token-credential` are errors.
 With only `--queue`, the command stores the result locally without contacting
 the server. Run the following command from a timer to retry pending deliveries
 without reading standard input.
@@ -112,7 +113,8 @@ the job's original exit status and check the reporter's errors separately.
   retains it and reports an error until resolved. Correct the destination,
   source grants or credentials, then add `--retry-exhausted` to `collect
   --flush` to reset the exhausted batches.
-- The queue holds at most 256 batches, including exhausted ones. If delivery
-  is configured, Vigilo tries to make room by flushing. When the queue
-  stays full, the new result is printed locally and the command reports
-  an error. Save that JSON and pass it to `collect` once space is available.
+- The queue holds at most 256 batches, including exhausted ones. If it
+  fills up and delivery is configured, Vigilo tries to deliver one batch,
+  save the new result and then resume delivery. If the queue stays full,
+  the command prints the new result and reports an error. Save that JSON
+  and pass it to `collect` once space is available.

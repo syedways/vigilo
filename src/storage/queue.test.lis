@@ -29,8 +29,8 @@ fn queue_persists_fifo_and_recovers_abandoned_claims() -> Result<(), error> {
     delivered = delivered.append(body)
     Ok(())
   }
-  flush_queue(reopened, ctx, false, send)?
-  flush_queue(reopened, ctx, false, send)?
+  flush_queue(reopened, ctx, FlushMode.Pending, send)?
+  flush_queue(reopened, ctx, FlushMode.Pending, send)?
   let assert ["first", "second"] = delivered
   Ok(())
 }
@@ -51,21 +51,21 @@ fn queue_bounds_and_retains_exhausted_deliveries() -> Result<(), error> {
   assert errors.Is(full, QueueFull {})
   let offline = |_| Err(errors.New("offline"))
   for _ in 1..MAX_ATTEMPTS {
-    let assert Err(err) = flush_queue(db, ctx, false, offline)
+    let assert Err(err) = flush_queue(db, ctx, FlushMode.Pending, offline)
     assert err.Error().contains("retained")
   }
-  let assert Err(last) = flush_queue(db, ctx, false, offline)
+  let assert Err(last) = flush_queue(db, ctx, FlushMode.Pending, offline)
   assert last.Error().contains("exhausted")
   let mut delivered = Slice.new<string>()
   let send = |body| {
     delivered = delivered.append(body)
     Ok(())
   }
-  let assert Err(exhausted) = flush_queue(db, ctx, false, send)
+  let assert Err(exhausted) = flush_queue(db, ctx, FlushMode.Pending, send)
   assert exhausted.Error().contains("exhausted")
   assert delivered.length() == MAX_BATCHES - 1
   assert delivered[0] == "1"
-  flush_queue(db, ctx, true, send)?
+  flush_queue(db, ctx, FlushMode.RetryExhausted, send)?
   assert delivered[MAX_BATCHES - 1] == "0"
   Ok(())
 }
@@ -90,7 +90,7 @@ fn canceled_flush_preserves_the_next_batch_final_attempt() -> Result<(), error> 
     }
     Err(errors.New("unexpected send"))
   }
-  let assert Err(err) = flush_queue(db, ctx, false, send)
+  let assert Err(err) = flush_queue(db, ctx, FlushMode.Pending, send)
   assert errors.Is(err, context.Canceled)
   let assert Some(next) = claim(db, 1000)?
   assert next.payload == "next"
@@ -113,10 +113,10 @@ fn stale_sender_cannot_report_a_delivered_batch_as_retained() -> Result<(), erro
     let mut other = open_queue(path, "nas")?
     defer other.Close()
     let _ = other.Exec("UPDATE batches SET lease_until = 0")?
-    flush_queue(other, ctx, false, |_| Ok(()))?
+    flush_queue(other, ctx, FlushMode.Pending, |_| Ok(()))?
     Err(errors.New("late failure"))
   }
-  let assert Err(err) = flush_queue(db, ctx, false, paused)
+  let assert Err(err) = flush_queue(db, ctx, FlushMode.Pending, paused)
   assert err.Error().contains("superseded")
   let assert None = claim(db, 1000)?
   Ok(())
