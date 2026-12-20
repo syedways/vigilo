@@ -1,3 +1,4 @@
+import "go:context"
 import "go:database/sql"
 import "go:errors"
 import "go:time"
@@ -106,18 +107,30 @@ fn claim(db: mut Ref<sql.DB>, now: int64) -> Result<Option<Delivery>, error> {
 
 pub fn flush_queue(
   db: mut Ref<sql.DB>,
+  ctx: context.Context,
   retry_exhausted: bool,
   send: fn(string) -> Result<(), error>,
 ) -> Result<(), error> {
   if retry_exhausted {
-    let _ = db.Exec(
+    let _ = db.ExecContext(
+      ctx,
       "UPDATE batches SET failures = 0 WHERE failures >= ?",
       MAX_ATTEMPTS,
     )?
   }
   loop {
+    if let Some(err) = ctx.Err() { return Err(err) }
     let Some(item) = claim(db, time.Now().UnixMilli())? else {
       return Ok(())
+    }
+    // waiting for the writer can consume the rest of the flush deadline.
+    if let Some(err) = ctx.Err() {
+      let _ = db.Exec(
+        "UPDATE batches SET lease_until = 0 WHERE id = ? AND lease_until = ?",
+        item.id,
+        item.lease,
+      )?
+      return Err(err)
     }
     if let Err(err) = send(item.payload) {
       let _ = db.Exec(

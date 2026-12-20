@@ -191,25 +191,34 @@ fn deliver(
   let mut db = storage.open_queue(opts.queue, opts.source)?
   defer db.Close()
   if let Some(body) = payload {
-    // keep the observation local even if stdout closes or credentials are missing.
-    let saved = storage.enqueue(db, body)
+    // finish saving before a broken stdout pipe can terminate the process.
+    let saved = save_batch(db, opts, body)
     let _ = fmt.Fprintln(os.Stdout, body)?
-    if let Err(err) = saved {
-      if !errors.Is(err, storage.QueueFull {}) || opts.token.is_none() {
-        return Err(err)
-      }
-      // a partial flush can free space even if a later delivery failed.
-      let drained = flush(db, opts, false)
-      if let Err(save_err) = storage.enqueue(db, body) {
-        if let Err(send_err) = drained {
-          return Err(send_err).wrap_err(save_err.Error())
-        }
-        return Err(save_err)
-      }
-      drained.wrap_err("new batch retained for retry")?
-    }
+    saved?
   }
   flush(db, opts, retry)
+}
+
+fn save_batch(
+  db: mut Ref<sql.DB>,
+  opts: Options,
+  body: string,
+) -> Result<(), error> {
+  let Err(err) = storage.enqueue(db, body) else {
+    return Ok(())
+  }
+  if !errors.Is(err, storage.QueueFull {}) || opts.token.is_none() {
+    return Err(err)
+  }
+  // a partial flush can free space even if a later delivery failed.
+  let drained = flush(db, opts, false)
+  if let Err(save_err) = storage.enqueue(db, body) {
+    if let Err(send_err) = drained {
+      return Err(send_err).wrap_err(save_err.Error())
+    }
+    return Err(save_err)
+  }
+  drained.wrap_err("new batch retained for retry")
 }
 
 fn flush(db: mut Ref<sql.DB>, opts: Options, retry: bool) -> Result<(), error> {
@@ -222,5 +231,5 @@ fn flush(db: mut Ref<sql.DB>, opts: Options, retry: bool) -> Result<(), error> {
   )
   defer cancel()
   let send = agent.result_sender(ctx, opts.server, token)?
-  storage.flush_queue(db, retry, send)
+  storage.flush_queue(db, ctx, retry, send)
 }

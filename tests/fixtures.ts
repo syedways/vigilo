@@ -2,7 +2,7 @@ import { expect } from "bun:test";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-const binary = process.env.VIGILO_TEST_BINARY ?? join(import.meta.dir, "../target/.lisette/bin/vigilo");
+export const binary = process.env.VIGILO_TEST_BINARY ?? join(import.meta.dir, "../target/.lisette/bin/vigilo");
 export const fixturePrefix = join(tmpdir(), "vigilo-integration-");
 export const testTimeoutMs = 12_000;
 const requestTimeoutMs = 2_000;

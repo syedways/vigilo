@@ -3,7 +3,7 @@ import { expect, it } from "bun:test";
 import { randomBytes } from "node:crypto";
 import { mkdtempDisposable, stat } from "node:fs/promises";
 import { join } from "node:path";
-import { checkServer, fixturePrefix, request, runVigilo, testTimeoutMs, writeConfig } from "./fixtures";
+import { binary, checkServer, fixturePrefix, request, runVigilo, testTimeoutMs, writeConfig } from "./fixtures";
 
 it("preserves local observations through offline delivery, rotation and replay", async () => {
   await using fixture = await mkdtempDisposable(fixturePrefix);
@@ -71,6 +71,16 @@ it("preserves local observations through offline delivery, rotation and replay",
     expect(JSON.parse(full.stdout)).toEqual(JSON.parse(next));
     const partial = runVigilo([...remote, address], 1, next);
     expect(partial.stderr).toContain("new batch retained for retry");
-    expect(db.query("SELECT payload FROM batches WHERE failures=0").all()).toEqual([{ payload: next }]);
+    const pending = db.query("SELECT payload FROM batches WHERE failures=0");
+    expect(pending.all()).toEqual([{ payload: next }]);
+
+    // Recover space in the full queue before a stdout error can interrupt saving.
+    const last = JSON.stringify([{ ...results[0], run_id: "run-3" }]);
+    const failedOutput = Bun.spawnSync([binary, ...remote, address], {
+      env: {}, stdin: Buffer.from(last), stdout: Bun.file("/dev/full"), stderr: "pipe", timeout: 8_000,
+    });
+    expect(failedOutput.exitCode).toBe(1);
+    expect(failedOutput.stderr.toString()).toContain("stdout");
+    expect(pending.all()).toEqual([{ payload: last }]);
   });
 }, testTimeoutMs);
