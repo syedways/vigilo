@@ -1068,7 +1068,9 @@ describe("Interactive dashboard", () => {
           return jsonResponse({
             captured_at_ms: now,
             server: { started_at_ms: now - 65_000, uptime_ms: 65_000, startup_grace_ms: 0, in_startup_grace: false },
-            checks: checksPayload,
+            // extra fields on a summary cannot establish a valid check detail
+            checks: checksPayload.map(check => check.id === "db"
+              ? { ...check, kind: "http", interval_ms: 1000, expected_status: {} } : check),
             agents: agentsPayload,
           });
         }
@@ -1170,6 +1172,8 @@ describe("Interactive dashboard", () => {
       // In-place check selection updates URL and loads db drill-down.
       const dbLink = checksHarness.main.querySelector('tr[data-check-id="db"] a')!;
       dbLink.click();
+      expect(checksHarness.main.querySelector(".check-detail h2")?.textContent).toBe("Primary DB");
+      expect(checksHarness.main.querySelector(".detail-grid")?.textContent).not.toContain("Interval");
       await Promise.resolve();
       await new Promise((r) => setTimeout(r, 0));
       expect(history.length).toBe(checksHarness.initialHistoryLength + 1);
