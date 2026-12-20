@@ -71,6 +71,68 @@ You should see `web-01` marked **Online**. If it still says **Never seen**,
 check `systemctl status vigilo-agent` on the monitored machine and
 `systemctl status vigilo-server` on the server.
 
+## Monitor a scheduled job
+
+Register a [reporting source](/reference/configuration/#register-a-reporting-source)
+and its expected checks before connecting the job host. Provision a separate
+64-character hex token at the same root-only path on both machines.
+
+```nix title="Server configuration"
+services.vigilo.server = {
+  sources.nas.tokenFile = "/run/secrets/vigilo-nas";
+  settings.checks.snapshot = {
+    kind = "reported";
+    source = "nas";
+    interval = "6h";
+    report_within = "8h";
+    success_within = "24h";
+    failure_threshold = 1;
+    recovery_threshold = 1;
+  };
+};
+```
+
+On the job host, map the check ID to an existing oneshot service name.
+Omit `.service` and use at most 245 characters so the `.service.d` directory
+name fits the filesystem limit. For example, use `nightly-backup` for
+`nightly-backup.service`. For a template, give each instance its own check ID
+and use the full instance name, such as `backup@east`. Vigilo rejects bare
+templates like `backup@` and service prefixes like `backup-`. Their drop-ins
+can match several services, causing systemd to omit completion metadata.
+
+```nix title="Job host configuration"
+services.vigilo.reporters.nas = {
+  serverUrl = "https://vigilo.example.com";
+  tokenFile = "/run/secrets/vigilo-nas";
+  jobs.snapshot = "nightly-backup";
+  retryInterval = "1min";
+};
+```
+
+The job keeps its existing schedule, permissions, cleanup and exit status.
+After it stops, a separate unit records the result in
+`/var/lib/vigilo-reports-nas/queue.db`. Only `vigilo-deliver-nas.service`
+loads the token. Its timer attempts delivery every minute by default, so
+allow for the timer interval when choosing deadlines. No agent is required.
+
+Start the delivery unit to retry pending batches now. After 32 failed requests,
+the unit skips that batch even when started manually. Fix the delivery error,
+then [retry exhausted batches with `--retry-exhausted`](/reference/reporting-cli/#resolve-delivery-errors).
+Inspect the unit's journal and compare the run ID under **Sources** with the
+job's invocation ID.
+
+Use this integration when the unit's final state describes the whole job.
+An `ExecCondition` skip is recorded as skipped. A unit whose start condition
+prevents activation can produce no completion event. The reporting deadline
+still applies.
+
+If a quick retry triggers the same handler before it finishes, systemd can
+combine the starts and lose the second report. To capture every attempt, use
+the [reporting CLI](/reference/reporting-cli/) after each run's cleanup instead
+of mapping the job to a handler. Also use the CLI for services that remain
+active or produce several independent outcomes.
+See [Monitor a systemd job](/guides/job-completion/) for standalone units.
+
 ## Give an API client read access
 
 Generate a separate token for each client and provision a protected file on

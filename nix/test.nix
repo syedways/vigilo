@@ -1,12 +1,46 @@
 { module, requireKvm }:
 { lib, pkgs, ... }:
 let
+  jobs = {
+    upload = {
+      script = "echo ran >> /run/job-runs; exit 23";
+      serviceConfig.ExecStopPost = "${pkgs.coreutils}/bin/touch /run/job-cleaned";
+    };
+    timed = {
+      script = "sleep 30";
+      serviceConfig.TimeoutStartSec = "2s";
+    };
+    interrupted.script = "kill -KILL $$";
+    skipped = {
+      script = "exit 1";
+      serviceConfig.ExecCondition = "${pkgs.coreutils}/bin/false";
+    };
+  };
+  bindings = lib.mapAttrs (name: _: name) jobs // {
+    snapshot = "backup@east";
+    replica = "backup@west";
+  };
   tokenFile = "/run/vigilo-token-%n";
 in
 {
   name = "vigilo";
   requiredFeatures.kvm = requireKvm;
-  nodes.machine = {
+  nodes.machine = { config, options, ... }: {
+    assertions = [
+      {
+        assertion =
+          let
+            reporter = options.services.vigilo.reporters.type.getSubOptions [ ];
+            accepts = reporter.jobs.type.nestedTypes.elemType.check;
+            fits = unit: accepts unit && !accepts "${unit}x";
+          in
+          !accepts "backup@"
+          && !accepts "backup-"
+          && fits (lib.strings.replicate 245 "a")
+          && fits ("backup@" + lib.strings.replicate 238 "a");
+        message = "Vigilo job names must identify one service and fit its drop-in directory";
+      }
+    ];
     imports = [ module ];
     system.stateVersion = "26.11";
     documentation.enable = false;
@@ -24,7 +58,63 @@ in
       "f /run/vigilo-admin-test 0600 root root - test-admin-password"
       "f /run/vigilo-token-%%n 0600 root root - 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
     ];
+    systemd.services =
+      lib.mapAttrs (
+        _: job:
+        lib.recursiveUpdate {
+          serviceConfig.Type = "oneshot";
+        } job
+      ) jobs
+      // {
+        "backup@" = {
+          serviceConfig.Type = "oneshot";
+          script = ''
+            echo "$INVOCATION_ID" > "/run/$1-id"
+            sleep 2
+          '';
+          scriptArgs = "%i";
+        };
+        # a single disposable job with two independent results and no network access.
+        trial = {
+          serviceConfig = {
+            Type = "oneshot";
+            User = config.systemd.services.vigilo-deliver-backup.serviceConfig.User;
+            StateDirectory = "vigilo-reports-backup";
+            StateDirectoryMode = "0700";
+            PrivateNetwork = true;
+            UMask = "0077";
+          };
+          script =
+            let
+              vigilo = lib.getExe config.services.vigilo.reporters.backup.package;
+            in
+            ''
+              cd "$STATE_DIRECTORY"
+              echo ran >> trial-runs
+              status=23
+              touch cleaned
+              observed=$(date +%s%3N)
+              result() {
+                ${vigilo} report --source backup --run-id "$INVOCATION_ID" --observed-at-ms "$observed" "$@"
+              }
+              {
+                echo '['
+                result --check local_copy --outcome success
+                echo ','
+                result --check remote_copy --outcome failure --stage upload --exit-status "$status"
+                echo ']'
+              } | ${vigilo} collect --source backup --queue "$STATE_DIRECTORY/queue.db" > evidence.json || echo 'could not queue results' >&2
+              exit "$status"
+            '';
+        };
+      };
     services.vigilo = {
+      reporters.backup = {
+        tokenFile = "/run/vigilo-reporter";
+        serverUrl = "http://127.0.0.1:8080";
+        jobs = bindings;
+        retryInterval = "6s";
+      };
       server = {
         enable = true;
         admin.passwordFile = "/run/vigilo-admin-test";
@@ -53,16 +143,35 @@ in
           url = "http://127.0.0.1:9/wake";
           querySecrets.token.file = "/run/vigilo-wake-token";
         };
-        settings.checks.local = {
-          url = "http://127.0.0.1:8080/healthz";
-          name = "Local health";
-          group = "core";
-          expected_status = [ 200 ];
-        };
-        settings.checks.local_tcp = {
-          address = "127.0.0.1:8080";
-          group = "core";
-        };
+        settings.checks = {
+          local = {
+            url = "http://127.0.0.1:8080/healthz";
+            name = "Local health";
+            group = "core";
+            expected_status = [ 200 ];
+          };
+          local_tcp = {
+            address = "127.0.0.1:8080";
+            group = "core";
+          };
+        }
+        //
+          lib.mapAttrs
+            (_: _: {
+              kind = "reported";
+              source = "backup";
+              interval = "6h";
+              report_within = "8h";
+              success_within = "24h";
+              failure_threshold = 1;
+            })
+            (
+              bindings
+              // {
+                local_copy = { };
+                remote_copy = { };
+              }
+            );
         sources.backup.tokenFile = "/run/vigilo-reporter";
         sources.disabled = {
           tokenFile = "/run/missing";
@@ -85,6 +194,7 @@ in
     };
   };
   testScript = ''
+    import json
     from datetime import timedelta
 
     server, agent = "vigilo-server.service", "vigilo-agent.service"
@@ -167,6 +277,64 @@ in
             timeout=timeout,
         ).strip()
         assert actions_denied == "403", (denied_path, actions_denied)
+    # stop delivery, then check that job cleanup and status are independent of it.
+    sender = "vigilo-deliver-backup"
+    machine.succeed(f"systemctl stop {server}", timeout=timeout)
+    machine.fail("systemctl start upload", timeout=timeout)
+    assert unit_property("upload", "ExecMainStatus") == "23"
+    machine.succeed("test -e /run/job-cleaned", timeout=timeout)
+    machine.wait_until_succeeds(
+        f"systemctl is-failed {sender} && test -s /var/lib/vigilo-reports-backup/queue.db",
+        timeout=timeout,
+    )
+    queue = "/var/lib/vigilo-reports-backup"
+    machine.fail("systemctl start trial", timeout=timeout)
+    assert unit_property("trial", "ExecMainStatus") == "23"
+    machine.succeed(f"test -e {queue}/cleaned", timeout=timeout)
+    local = json.loads(machine.succeed(f"cat {queue}/evidence.json", timeout=timeout))
+    assert len(local) == 2 and local[0]["run_id"] == local[1]["run_id"]
+    assert local[0]["observed_at_ms"] == local[1]["observed_at_ms"]
+    machine.fail(f"systemctl restart {sender}", timeout=timeout)
+    machine.succeed("systemctl start backup@east backup@west skipped", timeout=timeout)
+    for name in ("timed", "interrupted"):
+        machine.fail(f"systemctl start {name}", timeout=timeout)
+    machine.succeed(f"systemctl start {server}", timeout=timeout)
+    machine.wait_for_open_port(8080, addr="127.0.0.1", timeout=timeout)
+    read_source = "${lib.getExe pkgs.curl} -fsS -u admin:test-admin-password http://127.0.0.1:8080/api/v1/sources/backup"
+    machine.wait_until_succeeds(
+        f"{read_source} | ${lib.getExe pkgs.jq} -e 'all(.checks[]; .latest != null)'", timeout=timeout
+    )
+    actual = json.loads(machine.succeed(read_source, timeout=timeout))
+    results = {job["id"]: job["latest"] for job in actual["checks"]}
+    for name, outcome, stage in (
+        ("snapshot", "success", "success"),
+        ("replica", "success", "success"),
+        ("upload", "failure", "exit-code"),
+        ("timed", "failure", "timeout"),
+        ("interrupted", "failure", "signal"),
+        ("skipped", "skipped", "exec-condition"),
+    ):
+        result = results[name]
+        assert result and result["outcome"] == outcome and result["stage"] == stage, results
+    for check, instance in (("snapshot", "east"), ("replica", "west")):
+        run = machine.succeed(f"cat /run/{instance}-id", timeout=timeout).strip()
+        assert results[check]["run_id"] == run
+    assert results["upload"]["exit_status"] == 23
+    assert machine.succeed("cat /run/job-runs", timeout=timeout).strip() == "ran"
+    assert "LoadCredential=" not in machine.succeed("systemctl cat upload", timeout=timeout)
+    assert machine.succeed(f"cat {queue}/trial-runs", timeout=timeout).strip() == "ran"
+    for item in local:
+        check = item["check"]
+        assert results[check] == item
+        history = read_source.replace("sources/backup", f"checks/{check}/history")
+        samples = json.loads(machine.succeed(history, timeout=timeout))["samples"]
+        assert [sample["result"] for sample in samples] == [item]
+    incidents = read_source.replace("sources/backup", "incidents?state=firing")
+    firing = json.loads(machine.succeed(incidents, timeout=timeout))["incidents"]
+    assert any(i["check_id"] == "remote_copy" and i["reason"] == "job_failed" for i in firing)
+    assert all(i["check_id"] != "local_copy" for i in firing)
+    page = machine.succeed(read_source.replace("/api/v1/sources/backup", "/sources"), timeout=timeout)
+    assert local[0]["run_id"] in page and "upload exit 23" in page
     mount = f"nsenter -t {pid} -m --"
     machine.succeed(
         "test \"$(stat -c %u:%a ${tokenFile})\" = 0:600",

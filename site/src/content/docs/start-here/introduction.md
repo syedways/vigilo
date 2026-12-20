@@ -89,3 +89,9 @@ check configuration and rebuild.
 To monitor additional targets, give each [check](/reference/configuration/#monitor-http-and-tcp-endpoints)
 a unique name under `services.vigilo.server.settings.checks`. To track whether
 a machine has checked in, [connect an agent](/docs/run-on-nixos/#connect-an-agent).
+
+For a scheduled job, [register a source and an expected result](/reference/configuration/#register-a-reporting-source).
+You can [report completion from systemd](/docs/run-on-nixos/#monitor-a-scheduled-job)
+or [submit results directly](/reference/reporting-cli/) without a resident agent.
+Open **Sources** to compare the last result with its deadline and **Incidents**
+to investigate failures or a missing report.
