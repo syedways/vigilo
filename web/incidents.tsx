@@ -1,0 +1,411 @@
+/** @jsxRuntime classic */
+/** @jsx h */
+/** @jsxFrag Fragment */
+import { Fragment, h } from "./dom";
+import { type Load, startLive } from "./live";
+import { formatDurationMs, formatUtcTimestamp, reasonLabel } from "./model";
+
+interface Evidence {
+  source: string;
+  reason: string | null;
+  status_code: number | null;
+  detail: string | null;
+  suppressed_by: string | null;
+  silenced_by: string | null;
+  consecutive_failures: number;
+  consecutive_successes: number;
+}
+
+interface Incident extends Evidence {
+  id: number;
+  check_id: string;
+  check_name: string;
+  state: string;
+  opened_at_ms: number;
+  recovered_at_ms: number | null;
+  last_success_at_ms: number | null;
+  last_evidence_at_ms: number;
+  next_reminder_at_ms: number | null;
+}
+
+interface Transition extends Evidence {
+  occurred_at_ms: number;
+  from_state: string;
+  to_state: string;
+}
+
+interface Result {
+  status_code: number | null;
+  duration_ms: number | null;
+  error_code: string | null;
+  detail: string | null;
+}
+
+interface Attempt extends Result {
+  attempt_number: number;
+  attempted_at_ms: number;
+  outcome: string;
+}
+
+interface Action {
+  status: string;
+  suppression_reason: string | null;
+  created_at_ms: number;
+  completed_at_ms: number | null;
+}
+
+interface Notification extends Action {
+  id: number;
+  event_kind: string;
+  destination: string;
+  destination_kind: string;
+  attempt_count: number;
+  max_attempts: number;
+  last_status_code: number | null;
+  last_error: string | null;
+  next_attempt_at_ms: number | null;
+}
+
+interface Automation extends Action, Result {
+  automation: string;
+  kind: string;
+  attempted_at_ms: number | null;
+}
+
+interface Silence {
+  id: string;
+  reason: string | null;
+  active: boolean;
+  expired: boolean;
+  starts_at_ms: number | null;
+  ends_at_ms: number;
+  checks: string[];
+  groups: string[];
+}
+
+interface Summaries {
+  dry_run: boolean;
+  summaries: { incident_id: number; counts: Record<string, number> }[];
+}
+
+type Page<K extends string, T> = Record<K, T[]> & { next_cursor: string | null };
+
+function query(fields: Record<string, string | number | null>) {
+  const params = new URLSearchParams();
+  for (const [key, value] of Object.entries(fields)) {
+    if (value) params.set(key, String(value));
+  }
+  return params.size ? "?" + params : "";
+}
+
+function time(ms: number) {
+  const iso = formatUtcTimestamp(ms);
+  return <time datetime={iso}>{iso}</time>;
+}
+
+function label(value: string) {
+  return value[0].toUpperCase() + value.slice(1).replaceAll("_", " ");
+}
+
+function counters(item: Evidence) {
+  const failures = item.consecutive_failures;
+  const successes = item.consecutive_successes;
+  return failures + (failures === 1 ? " failure" : " failures") + " · " +
+    successes + (successes === 1 ? " success" : " successes");
+}
+
+function notes(item: Evidence) {
+  return <>
+    {item.suppressed_by && <div>Suppressed by {item.suppressed_by}</div>}
+    {item.silenced_by && <div>Silenced by {item.silenced_by}</div>}
+  </>;
+}
+
+function evidence(item: Evidence) {
+  return <>
+    <strong>{reasonLabel(item.reason)}</strong>
+    {item.status_code && " HTTP " + item.status_code}
+    {item.detail && <div>{item.detail}</div>}
+    {notes(item)}
+  </>;
+}
+
+function countsLabel(counts: Summaries["summaries"][number]["counts"]) {
+  return Object.entries(counts).filter(([, count]) => count > 0).map(([status, count]) =>
+    count + " " + (status === "automation_succeeded" ? "automation ok" : status.replaceAll("_", " ")),
+  ).join(", ");
+}
+
+function httpResult(status: number | null, detail: string | null) {
+  const code = status && "HTTP " + status;
+  return [code, detail !== code && detail].filter(Boolean).join(" · ");
+}
+
+function result(item: Result) {
+  return [
+    item.duration_ms != null && formatDurationMs(item.duration_ms),
+    item.error_code, httpResult(item.status_code, item.detail),
+  ].filter(Boolean).join(" · ");
+}
+
+function actionStatus(item: Action) {
+  return <>
+    <strong>{item.status}</strong>
+    {item.suppression_reason && " (" + item.suppression_reason + ")"}
+    <div class="card-label">Created {time(item.created_at_ms)}
+      {item.completed_at_ms && <> · Completed {time(item.completed_at_ms)}</>}
+    </div>
+  </>;
+}
+
+async function readDetail(load: Load, selected: number, params: URLSearchParams, visible: Map<number, Incident>, expanded: Set<number>) {
+  const incident = visible.get(selected);
+  const path = "/api/v1/incidents/" + selected;
+  const [item, transitions, notifications, automations] = await Promise.all([
+    incident ?? load<Incident>(path),
+    load<Page<"transitions", Transition>>(path + "/transitions" + query({ cursor: params.get("transition_cursor") })),
+    load<Page<"notifications", Notification>>("/api/v1/notifications" + query({
+      incident: selected, cursor: params.get("notif_cursor"),
+    })),
+    load<Page<"automations", Automation>>("/api/v1/automations" + query({
+      incident: selected, cursor: params.get("automation_cursor"),
+    })),
+  ]);
+  // the retry budget caps attempts at 20, within a single page
+  const attempts = await Promise.all(notifications.notifications.filter(n => expanded.has(n.id)).map(async n => {
+    const page = await load<Page<"attempts", Attempt>>("/api/v1/notifications/" + n.id + "/attempts");
+    return [n.id, page.attempts] as const;
+  }));
+  return { item, transitions, notifications, automations, attempts };
+}
+
+async function snapshot(load: Load, params: URLSearchParams, pinned: number, expanded: Set<number>) {
+  const cursor = params.get("cursor");
+  const state = params.get("state");
+  const check = params.get("check");
+  const states = state || cursor ? [state] : ["firing", "recovered"];
+  const [lists, silences] = await Promise.all([
+    Promise.all(states.map(async filter => ({
+      filter,
+      ...await load<Page<"incidents", Incident>>("/api/v1/incidents" + query({ state: filter, check, cursor })),
+    }))),
+    load<{ silences: Silence[] }>("/api/v1/silences"),
+  ]);
+  // a recovery between the two list reads can put the same ID on both pages
+  const visible = new Map<number, Incident>();
+  for (const list of lists) {
+    for (const item of list.incidents) visible.set(item.id, item);
+  }
+  for (const list of lists) {
+    list.incidents = list.incidents.filter(item => visible.get(item.id) === item);
+  }
+  const selected = Number(params.get("incident")) || pinned || visible.keys().next().value;
+  const [summary, detail] = await Promise.all([
+    load<Summaries>("/api/v1/action-summaries" + query({ incidents: [...visible.keys()].join(",") })),
+    selected ? readDetail(load, selected, params, visible, expanded) : undefined,
+  ]);
+  return { lists, summary, detail, silences: silences.silences };
+}
+
+export function initIncidents(doc: Document = document, fetchFn: typeof fetch = fetch) {
+  const main = doc.querySelector<HTMLElement>("main[data-vigilo-page='incidents']");
+  const host = main?.querySelector<HTMLElement>("[data-vigilo-incidents]");
+  const form = main?.querySelector<HTMLFormElement>("form");
+  const checkInput = form?.querySelector<HTMLInputElement>("[name=check]");
+  const stateInput = form?.querySelector<HTMLSelectElement>("[name=state]");
+  const win = doc.defaultView;
+  if (!win || !main || !host || !form || !checkInput || !stateInput) return;
+
+  let params = new URL(win.location.href).searchParams;
+  let pinned = Number(host.getAttribute("data-vigilo-incidents"));
+  let signature = "";
+  let focusAfterNavigation = params.has("incident") ? "incident-detail" : "";
+  const expanded = new Set<number>();
+
+  function navigate(target?: string, focus = "incident-list") {
+    if (target) win.history.pushState(null, "", target);
+    params = new URL(win.location.href).searchParams;
+    checkInput.value = params.get("check") ?? "";
+    stateInput.value = params.get("state") ?? "";
+    pinned = 0;
+    expanded.clear();
+    focusAfterNavigation = focus;
+    void live?.refresh();
+  }
+
+  function link(search: string, title: string, id: string, focus = "incident-list", current = false) {
+    const href = "/incidents" + search;
+    return <a id={id} href={href} aria-current={current || undefined} onClick={(e: MouseEvent) => {
+      if (e.button || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+      e.preventDefault();
+      navigate(href, focus);
+    }}>{title}</a>;
+  }
+
+  function pager(title: string, key: string, next: string | null) {
+    const page = (cursor: string | null) => {
+      const copy = new URLSearchParams(params);
+      copy.set("incident", String(pinned));
+      if (cursor) copy.set(key, cursor);
+      else copy.delete(key);
+      return "?" + copy;
+    };
+    return <>
+      {params.get(key) && link(page(null), "Latest " + title, "latest-" + title, title)}
+      {next && link(page(next), "Older " + title, "older-" + title, title)}
+    </>;
+  }
+
+  function historyRows(detail: NonNullable<Awaited<ReturnType<typeof snapshot>>["detail"]>) {
+    const { item, transitions, notifications, automations } = detail;
+    const attempts = new Map(detail.attempts);
+    return <section class="check-detail" aria-labelledby="incident-detail">
+      <div class="detail-header">
+        <h2 id="incident-detail" tabindex="-1">#{item.id} · {item.check_name}</h2>
+        <span class="pill" data-tone={item.state === "firing" ? "bad" : "ok"}>{label(item.state)}</span>
+      </div>
+      <p class="detail-id">{item.check_id} · {item.source}</p>
+      <dl class="detail-grid">
+        <div><dt>Opened</dt><dd>{time(item.opened_at_ms)}</dd></div>
+        {item.last_success_at_ms && <div><dt>Last success</dt><dd>{time(item.last_success_at_ms)}</dd></div>}
+        {item.next_reminder_at_ms && <div><dt>Next reminder</dt><dd>{time(item.next_reminder_at_ms)}</dd></div>}
+        {item.recovered_at_ms && <div><dt>Recovered</dt><dd>{time(item.recovered_at_ms)}</dd></div>}
+        <div><dt>Last evidence</dt><dd>{time(item.last_evidence_at_ms)}</dd></div>
+      </dl>
+      <p>{counters(item)}</p>
+      {evidence(item)}
+      <h3 id="transitions" tabindex="-1">Transitions for #{item.id}</h3>
+      {pager("transitions", "transition_cursor", transitions.next_cursor)}
+      {transitions.transitions.length ? <ol class="timeline">
+        {transitions.transitions.toReversed().map(step => <li>
+          <strong>{label(step.from_state)} → {label(step.to_state)}</strong> · {time(step.occurred_at_ms)}
+          <div>{counters(step)} · {step.source}</div>
+          {evidence(step)}
+        </li>)}
+      </ol> : <p>No transitions recorded.</p>}
+      <h3 id="notifications" tabindex="-1">Notifications for #{item.id}</h3>
+      {pager("notifications", "notif_cursor", notifications.next_cursor)}
+      {!notifications.notifications.length && <p>No notifications recorded.</p>}
+      {notifications.notifications.map(n => {
+        const open = attempts.has(n.id);
+        const count = n.attempt_count + " of " + n.max_attempts + " attempts";
+        return <article class="event">
+          <div><strong>{n.destination}</strong> · {n.destination_kind} · {n.event_kind} · {actionStatus(n)}</div>
+          {n.next_attempt_at_ms && <div>Next attempt {time(n.next_attempt_at_ms)}</div>}
+          {httpResult(n.last_status_code, n.last_error)}
+          <div>{n.attempt_count ? <button type="button" id={"attempts-" + n.id} aria-expanded={String(open)}
+            aria-label={n.destination + " " + n.event_kind + " · " + count}
+            onClick={() => {
+              if (expanded.has(n.id)) expanded.delete(n.id);
+              else expanded.add(n.id);
+              void live?.refresh();
+            }}>{count}</button> : count}</div>
+          {open && <ol class="timeline">
+            {attempts.get(n.id)!.toReversed().map(a => <li>
+              <strong>#{a.attempt_number} {a.outcome}</strong> · {time(a.attempted_at_ms)}
+              <div>{result(a)}</div>
+            </li>)}
+          </ol>}
+        </article>;
+      })}
+      <h3 id="automations" tabindex="-1">Automations for #{item.id}</h3>
+      {pager("automations", "automation_cursor", automations.next_cursor)}
+      {!automations.automations.length && <p>No automations recorded.</p>}
+      {automations.automations.map(a => <article class="event">
+        <strong>{a.automation}</strong> · {a.kind} · {actionStatus(a)}
+        {a.attempted_at_ms && <div>Attempted {time(a.attempted_at_ms)}</div>}
+        {result(a)}
+      </article>)}
+    </section>;
+  }
+
+  function render(data: Awaited<ReturnType<typeof snapshot>>) {
+    const { lists, detail, summary, silences } = data;
+    const check = params.get("check");
+    const state = params.get("state");
+    const cursor = params.get("cursor");
+    const labels = new Map(summary.summaries.map(row => [row.incident_id, countsLabel(row.counts)]));
+    const active = doc.activeElement;
+    const focusId = active && host.contains(active) ? active.getAttribute("id") : null;
+    host.replaceChildren(<>
+      {summary.dry_run && <p class="diag-callout" data-tone="warn"><strong>Dry-run mode</strong> · Intended notifications and automations are recorded without network sends.</p>}
+      <div id="incident-list" tabindex="-1">
+        {cursor && link(query({ check, state }), "Latest incidents", "latest")}
+        {!labels.size && <p>No incidents recorded.</p>}
+        {lists.map(({ filter, incidents, next_cursor }) => {
+          const title = filter ? filter + " incidents" : "incidents";
+          return incidents.length > 0 && <section>
+            <h2>{label(title)} <span class="group-summary">({incidents.length})</span></h2>
+            {incidents.map(i => <article class="event">
+              <div class="history-header">
+                {link(query({ state, check, cursor, incident: i.id }), "#" + i.id + " · " + i.check_name,
+                  "incident-" + i.id, "incident-detail", pinned === i.id)}
+                <span class="pill" data-tone={i.state === "firing" ? "bad" : "ok"}>{label(i.state)}</span>
+              </div>
+              <div class="card-label">{i.check_id} · Opened {time(i.opened_at_ms)}
+                {i.last_success_at_ms && <> · Last success {time(i.last_success_at_ms)}</>}
+                {i.next_reminder_at_ms && <> · Next reminder {time(i.next_reminder_at_ms)}</>}
+              </div>
+              {reasonLabel(i.reason)}{notes(i)}
+              <div>{labels.get(i.id)}</div>
+            </article>)}
+            {next_cursor && link(query({ state: filter, check, cursor: next_cursor }), "Older " + title, "older-" + filter)}
+          </section>;
+        })}
+      </div>
+      {detail && historyRows(detail)}
+      <h2>Maintenance silences</h2>
+      {!silences.length && <p>No maintenance silences configured.</p>}
+      {silences.map(s => <article class="event">
+        <strong>{s.id} · {s.active ? "Active" : s.expired ? "Expired" : "Scheduled"}</strong>
+        <div>{s.starts_at_ms ? <>{time(s.starts_at_ms)} to </> : "Until "}{time(s.ends_at_ms)}</div>
+        {!s.checks.length && !s.groups.length && "All checks"}
+        {s.checks.length > 0 && <div>Checks · {s.checks.join(", ")}</div>}
+        {s.groups.length > 0 && <div>Groups · {s.groups.join(", ")}</div>}
+        {s.reason && <div>{s.reason}</div>}
+      </article>)}
+    </>);
+    if (focusAfterNavigation) {
+      host.querySelector<HTMLElement>("#" + focusAfterNavigation)?.focus();
+    } else if (focusId) {
+      const target = host.querySelector<HTMLElement>("#" + focusId) ?? host.querySelector<HTMLElement>("#incident-list");
+      target?.focus({ preventScroll: true });
+    }
+    focusAfterNavigation = "";
+  }
+
+  const live = startLive(doc, fetchFn, {
+    unauthorized() {
+      expanded.clear();
+      signature = "";
+      main.replaceChildren(<h1>Incidents</h1>);
+    },
+    async update(load, signal) {
+      const data = await snapshot(load, params, pinned, expanded);
+      if (signal.aborted) return;
+      const next = JSON.stringify([params.toString(), data]);
+      if (signature === next && !focusAfterNavigation) return;
+      pinned = data.detail?.item.id ?? 0;
+      render(data);
+      signature = next;
+    },
+  });
+  if (!live) return;
+  const submit = (e: Event) => {
+    e.preventDefault();
+    navigate("/incidents" + query({ state: stateInput.value, check: checkInput.value }));
+  };
+  const pop = () => navigate();
+  form.addEventListener("submit", submit);
+  win.addEventListener("popstate", pop);
+  return {
+    refresh: live.refresh,
+    destroy() {
+      live.destroy();
+      form.removeEventListener("submit", submit);
+      win.removeEventListener("popstate", pop);
+    },
+  };
+}
+
+if (typeof document !== "undefined") initIncidents();

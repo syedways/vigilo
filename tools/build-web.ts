@@ -46,4 +46,5 @@ async function buildEntry(entry: string, outName: string): Promise<void> {
 }
 
 await buildEntry("web/dashboard.tsx", "app.js");
+await buildEntry("web/incidents.tsx", "incidents.js");
 await buildEntry("web/styles.css", "app.css");

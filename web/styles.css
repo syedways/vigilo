@@ -265,3 +265,12 @@ th[scope="row"] { overflow-wrap: anywhere; }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { transition: none !important; animation: none !important; }
 }
+
+[data-vigilo-incidents] { overflow-wrap: anywhere; }
+[data-vigilo-incidents] a { display: inline-block; margin-right: .75rem; }
+[data-vigilo-incidents] h3 { margin: 1.5rem 0 .5rem; }
+.event { border-bottom: 1px solid var(--line); padding: .75rem 0; }
+.event button { margin-top: .5rem; }
+.timeline { padding-left: 1.5rem; list-style-type: circle; }
+.timeline li { padding: .35rem .5rem; border-left: 2px solid var(--line); }
+.timeline li::marker { color: var(--accent); }

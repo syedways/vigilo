@@ -186,6 +186,27 @@ it("delivers opening, recovery, and failure-only automations once across restart
     expect(automationEvents[0].eventId).toBe("automation:1:wake");
 
     // Scope matrix & OpenAPI coverage.
+    const summary = await readValidated(address, "/action-summaries?incidents=42,1");
+    expect(summary.body.dry_run).toBe(false);
+    const [unknown, opening] = summary.body.summaries;
+    expect(unknown.incident_id).toBe(42);
+    expect(Object.values(unknown.counts).every(n => n === 0)).toBe(true);
+    expect(opening.incident_id).toBe(1);
+    expect(opening.counts.sent).toBe(2);
+    expect(opening.counts.automation_succeeded).toBe(1);
+    const ids = Array.from({ length: 200 }, (_, i) => i + 1).join(",");
+    expect((await readValidated(address, "/action-summaries?incidents=" + ids)).body.summaries).toHaveLength(200);
+    for (const invalid of ["", "0", "-1", "01", "1,1", "1,", "1&incidents=2", "1&other=2", ids + ",201"]) {
+      await readValidated(address, "/action-summaries?incidents=" + invalid, 400);
+    }
+    await readValidated(address, "/action-summaries", 403, incAuth.headers);
+    await readValidated(address, "/action-summaries", 403, monAuth.headers);
+    const filteredHtml = await request(address, "/incidents?check=api&state=firing", adminAuth);
+    expect(filteredHtml.body).toContain("2 sent, 1 automation ok");
+    expect(filteredHtml.body).toContain("/assets/incidents.js?v=");
+    expect(filteredHtml.body).not.toContain("/assets/app.js");
+    expect((await request(address, "/incidents?check=other", adminAuth)).body).toContain("No incidents recorded.");
+    expect((await request(address, "/assets/incidents.js", actionsAuth)).status).toBe(401);
     await readValidated(address, "/notifications/1");
     await readValidated(address, "/notifications/1/attempts");
     const execution = await readValidated(address, "/automations/1");
@@ -202,7 +223,7 @@ it("delivers opening, recovery, and failure-only automations once across restart
     expect((await request(address, "/api/v1/notifications", adminAuth)).status).toBe(200);
 
     const actionPaths = Object.keys(spec.paths).filter(
-      (path) => path.includes("/notifications") || path.includes("/automations"),
+      (path) => path.includes("/action-summaries") || path.includes("/notifications") || path.includes("/automations"),
     );
     expect([...covered].sort()).toEqual(actionPaths.sort());
 

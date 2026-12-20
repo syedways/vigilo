@@ -42,6 +42,8 @@ Vigilo stores results in SQLite and serves the dashboard from the same binary.
   Search or filter the list and pause live updates to inspect a result.
 - **Checks** shows the latest results. Select a check to review its settings,
   availability history, response times, and diagnostic details.
+- **Incidents** lists firing and recovered incidents. Filter by check ID or state
+  and select an incident to [investigate its timeline](/guides/incident-automations/#investigate-an-incident).
 - **Agents** shows when each machine last checked in.
 
 The server renders each page, so you can reload it without JavaScript.

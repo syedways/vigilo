@@ -329,6 +329,7 @@ pub struct AutomationPage {
   pub next_before: Option<int64>,
 }
 
+#[json]
 pub struct IncidentActionSummary {
   pub sent: int,
   pub pending: int,

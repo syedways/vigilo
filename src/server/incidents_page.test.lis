@@ -24,16 +24,20 @@ fn incident_link(body: string, label: string) -> Result<url.Values, error> {
 fn page_queries_round_trip_reserved_characters_and_omit_unset_fields() -> Result<(), error> {
   let cursor = "a+b &/%="
   let query = PageQueryState {
+    check: "api",
     state: "recovered",
     cursor,
     incident: 42,
+    transition_cursor: "t/1",
     notif_cursor: "n+1",
     automation_cursor: "a&2",
   }
   let params = url.ParseQuery(build_page_query(query))?
+  assert params.Get("check") == "api"
   assert params.Get("state") == "recovered"
   assert params.Get("cursor") == cursor
   assert params.Get("incident") == "42"
+  assert params.Get("transition_cursor") == "t/1"
   assert params.Get("notif_cursor") == "n+1"
   assert params.Get("automation_cursor") == "a&2"
   assert build_page_href(PageQueryState { incident: -1, .. }) == "/incidents"
@@ -525,6 +529,7 @@ fn incidents_page_prioritizes_firing_and_paginates_older_incidents() -> Result<(
   for bad in [
     "/incidents?state=bogus",
     "/incidents?cursor=zz",
+    "/incidents?transition_cursor=zz",
     "/incidents?notif_cursor=zz",
     "/incidents?automation_cursor=zz",
     "/incidents?extra=1",
