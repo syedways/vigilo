@@ -118,7 +118,22 @@ const isSilence = shape({
   checks: list(text),
   groups: list(text),
 });
-const isCounts = (v: unknown): v is Record<string, number> => record(v) && Object.values(v).every(nonnegative);
+const countKeys = [
+  "sent",
+  "pending",
+  "failed",
+  "dry_run",
+  "suppressed",
+  "automation_succeeded",
+  "automation_pending",
+  "automation_failed",
+  "automation_uncertain",
+  "automation_dry_run",
+  "automation_suppressed",
+  "automation_abandoned",
+];
+const isCounts = (value: unknown): value is Record<string, number> =>
+  record(value) && Object.keys(value).length === countKeys.length && countKeys.every((key) => nonnegative(value[key]));
 const isSummaries = shape({ dry_run: bool, summaries: list(shape({ incident_id: positive, counts: isCounts })) });
 const isIncidents = shape({ incidents: list(isIncident), next_cursor: cursor });
 const isTransitions = shape({ transitions: list(isTransition), next_cursor: cursor });

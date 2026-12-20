@@ -9,7 +9,7 @@ import {
   selectStatusMessage,
 } from "./model";
 
-type Connection = { kind: "live" | "unauthorized" } | { kind: "disconnected"; failures: number };
+type Connection = { kind: "connecting" | "live" | "unauthorized" } | { kind: "disconnected"; failures: number };
 export type Load = <T>(path: string, valid: (body: unknown) => body is T) => Promise<T>;
 
 interface LiveView {
@@ -25,14 +25,14 @@ export function startLive(doc: Document, fetchFn: typeof fetch, view: LiveView) 
   if (!liveHost || !bannerHost || !announceHost) return undefined;
 
   let paused = false;
-  let conn: Connection = { kind: "live" };
+  let conn: Connection = { kind: "connecting" };
   const connectedAt = Date.now();
   let lastOkMs: number | undefined;
   const failures = () => (conn.kind === "disconnected" ? conn.failures : 0);
   const pillEl = <span class="pill">Connecting</span>;
   const updatedEl = (
     <span class="live-meta" aria-label="Last updated">
-      Connecting...
+      Waiting for data
     </span>
   );
   const pauseBtn = (
@@ -72,7 +72,7 @@ export function startLive(doc: Document, fetchFn: typeof fetch, view: LiveView) 
 
   const syncStatusUi = () => {
     const nowMs = Date.now();
-    const eff = deriveConnectionState({ paused, conn: conn.kind, lastOkMs: lastOkMs ?? connectedAt, nowMs });
+    const eff = deriveConnectionState({ paused, conn: conn.kind, sinceMs: lastOkMs ?? connectedAt, nowMs });
     view.tick?.(eff, nowMs);
     const info = selectStatusMessage(eff, failures());
     pillEl.textContent = info.label;

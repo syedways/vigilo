@@ -68,7 +68,7 @@ export type GroupMode = "status" | "group";
 export type HistoryFilter = "all" | "failures";
 export type AgentStatus = "online" | "offline" | "never_seen";
 export type AgentFilter = "all" | AgentStatus;
-export type ConnectionState = "live" | "paused" | "stale" | "disconnected" | "unauthorized";
+export type ConnectionState = "connecting" | "live" | "paused" | "stale" | "disconnected" | "unauthorized";
 export type Tone = "ok" | "warn" | "bad";
 
 export const POLL_INTERVAL_MS = 5_000;
@@ -428,15 +428,15 @@ export function nextBackoffMs(failures: number): number {
 
 export function deriveConnectionState(params: {
   paused: boolean;
-  conn: ConnectionState;
-  lastOkMs: number;
+  conn: "connecting" | "live" | "disconnected" | "unauthorized";
+  sinceMs: number;
   nowMs: number;
 }): ConnectionState {
   if (params.conn === "unauthorized") return "unauthorized";
   if (params.paused) return "paused";
   if (params.conn === "disconnected") return "disconnected";
-  if (params.nowMs - params.lastOkMs > STALE_AFTER_MS) return "stale";
-  return "live";
+  if (params.nowMs - params.sinceMs > STALE_AFTER_MS) return "stale";
+  return params.conn;
 }
 
 export function selectStatusMessage(
@@ -444,6 +444,8 @@ export function selectStatusMessage(
   failures: number,
 ): { label: string; tone: Tone; banner?: string } {
   switch (state) {
+    case "connecting":
+      return { label: "Connecting", tone: "warn" };
     case "live":
       return { label: "Live", tone: "ok" };
     case "paused":

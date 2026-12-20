@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 import { describe, expect, it } from "bun:test";
 import { gzipSync } from "node:zlib";
+import spec from "../site/public/openapi.json";
 
 import { initIncidents } from "../web/incidents";
 import { initDashboard } from "../web/dashboard";
@@ -183,6 +184,7 @@ describe("Interactive dashboard", () => {
     }
   });
 
+  const zeroCounts = Object.fromEntries(spec.components.schemas.IncidentActionSummary.required.map(key => [key, 0]));
   const evidenceFields = { source: "host", reason: null, status_code: null, detail: null, suppressed_by: null, silenced_by: null, consecutive_failures: 1, consecutive_successes: 0 };
   const incidentFields = { ...evidenceFields, check_id: "backup", recovered_at_ms: null, last_success_at_ms: null, next_reminder_at_ms: null };
   const action = { suppression_reason: null, completed_at_ms: null };
@@ -222,6 +224,7 @@ describe("Interactive dashboard", () => {
       opened_at_ms: now, next_reminder_at_ms: now + 60_000, last_evidence_at_ms: now,
       reason: "future_code", detail: "<script>private evidence</script>", suppressed_by: "router", silenced_by: "deploy",
     };
+    let omitFailure = false;
     let summaryIds: string[] | undefined;
     let wrongOwner = false;
     let overlap = true;
@@ -257,7 +260,7 @@ describe("Interactive dashboard", () => {
           return jsonResponse({
             dry_run: true, summaries: (summaryIds ?? q.get("incidents")?.split(",") ?? []).map(id => ({
               incident_id: Number(id), counts: {
-                failed: 2, automation_succeeded: 1, automation_failed: 2, automation_uncertain: 1,
+                ...zeroCounts, failed: omitFailure && id === "4" ? undefined : 2, automation_succeeded: 1, automation_failed: 2, automation_uncertain: 1,
                 automation_suppressed: 1, automation_dry_run: 1,
               },
             })),
@@ -313,6 +316,13 @@ describe("Interactive dashboard", () => {
       expect(requests).toContain("/api/v1/action-summaries?incidents=2%2C4");
       expect(ui.main.querySelectorAll("#incident-4")).toHaveLength(1);
       expect(ui.main.textContent).toContain("Notifications for #2");
+      const original = ui.main.textContent;
+      expect(original.match(/2 failed/g)).toHaveLength(2);
+      omitFailure = true;
+      await live.refresh();
+      expect(ui.live.textContent).toContain("Disconnected");
+      expect(ui.main.textContent).toBe(original);
+      omitFailure = false;
       for (summaryIds of [["2"], ["4", "2"], ["2", "2"], ["2", "4", "5"]]) {
         await live.refresh();
         expect(ui.live.textContent).toContain("Disconnected");
@@ -500,7 +510,7 @@ describe("Interactive dashboard", () => {
           case "/api/v1/action-summaries": {
             const counts = evidence === "queued automation" ? { automation_abandoned: 1 }
               : evidence === "transition" ? {} : { suppressed: 1 };
-            return jsonResponse({ dry_run: false, next_cursor: null, summaries: reads === 1 || persistent ? [{ incident_id: 4, counts }] : [] });
+            return jsonResponse({ dry_run: false, next_cursor: null, summaries: reads === 1 || persistent ? [{ incident_id: 4, counts: { ...zeroCounts, ...counts } }] : [] });
           }
           case "/api/v1/incidents/4":
             return jsonResponse({ ...row, state: "recovered", recovered_at_ms: 2000 });
@@ -557,7 +567,7 @@ describe("Interactive dashboard", () => {
           case "/api/v1/incidents/4":
             return jsonResponse(row());
           case "/api/v1/action-summaries":
-            return jsonResponse({ dry_run: false, next_cursor: null, summaries: [{ incident_id: 4, counts: { suppressed: 1 } }] });
+            return jsonResponse({ dry_run: false, next_cursor: null, summaries: [{ incident_id: 4, counts: { ...zeroCounts, suppressed: 1 } }] });
           case "/api/v1/notifications":
             deadline = 3000;
             return jsonResponse({ next_cursor: null, notifications: [{
@@ -645,6 +655,7 @@ describe("Interactive dashboard", () => {
           ] });
         case "/api/v1/action-summaries": {
           const counts = {
+            ...zeroCounts,
             [staleSummary ? "pending" : "sent"]: sent,
             ...(sent < 0 ? { failed: 2 } : {}),
             [automationFailed ? "automation_failed" : "automation_pending"]: 1,
@@ -716,7 +727,7 @@ describe("Interactive dashboard", () => {
               ...incidentFields, id: 1, state: "firing", check_name: "private", opened_at_ms: 1000, last_evidence_at_ms: 1000,
             }] : [] });
           case "/api/v1/action-summaries":
-            return jsonResponse({ dry_run: false, next_cursor: null, summaries: [{ incident_id: 1, counts: { failed: 1 } }] });
+            return jsonResponse({ dry_run: false, next_cursor: null, summaries: [{ incident_id: 1, counts: { ...zeroCounts, failed: 1 } }] });
           case "/api/v1/notifications":
             return jsonResponse({ next_cursor: null, notifications: [{ ...notification, incident_id: 1, id: 9, status: "failed", attempt_count: 1, max_attempts: 1, created_at_ms: 1000 }] });
           case "/api/v1/notifications/9/attempts":
@@ -742,6 +753,25 @@ describe("Interactive dashboard", () => {
       }
     });
   }
+
+  it("keeps a pending first poll in the connecting state until it succeeds", async () => {
+    const ui = createDomHarness("overview");
+    const first = Promise.withResolvers<Response>();
+    const handle = initDashboard(document, () => first.promise)!;
+    try {
+      // visibility runs the same status tick as the one-second timer
+      ui.setVisibility("hidden");
+      ui.setVisibility("visible");
+      expect(ui.live.querySelector(".pill")?.textContent).toBe("Connecting");
+      first.resolve(jsonResponse({ captured_at_ms: 1, server, checks: [], agents: [] }));
+      await Bun.sleep(0);
+      expect(ui.live.querySelector(".pill")?.textContent).toBe("Live");
+      expect(ui.live.textContent).toContain("Updated");
+    } finally {
+      handle.destroy();
+      ui.restoreGlobal();
+    }
+  });
 
   it("enforces pilot workload refresh traffic and DOM element budgets", async () => {
     const now = 1797382800000;
@@ -1322,7 +1352,7 @@ describe("Interactive dashboard", () => {
     expect(nextBackoffMs(3)).toBe(40_000);
     expect(nextBackoffMs(4)).toBe(MAX_BACKOFF_MS);
     expect(nextBackoffMs(5)).toBe(MAX_BACKOFF_MS);
-    expect(deriveConnectionState({ paused: false, conn: "live", lastOkMs: 1000, nowMs: 1000 + STALE_AFTER_MS + 1 })).toBe("stale");
+    expect(deriveConnectionState({ paused: false, conn: "live", sinceMs: 1000, nowMs: 1000 + STALE_AFTER_MS + 1 })).toBe("stale");
     expect(selectStatusMessage("stale", 0).banner).toContain("stale");
     expect(filterAgents(agentsPayload, "nuc", "online").map((a) => a.name)).toEqual(["nuc"]);
     expect(filterAndGroupChecks(checksPayload, "", "all").attention.length).toBe(2);
