@@ -3,7 +3,7 @@
 /** @jsxFrag Fragment */
 import { Fragment, h } from "./dom";
 import { type Load, startLive } from "./live";
-import { formatDurationMs, formatUtcTimestamp, reasonLabel, record, timestamp } from "./model";
+import { formatDurationMs, formatUtcTimestamp, reasonLabel, record, timestamp, nonnegative, statusCode } from "./model";
 
 type Guard<T> = (value: unknown) => value is T;
 type Decoded<G> = G extends Guard<infer T> ? T : never;
@@ -25,24 +25,24 @@ function nullable<T>(valid: Guard<T>): Guard<T | null> {
 }
 
 const text = (value: unknown) => typeof value === "string";
-const integer = (value: unknown): value is number => Number.isSafeInteger(value);
+const positive = (value: unknown): value is number => nonnegative(value) && value > 0;
 const bool = (value: unknown) => typeof value === "boolean";
 const maybeText = nullable(text);
-const maybeNumber = nullable(integer);
+const maybeStatus = nullable(statusCode);
 const maybeTime = nullable(timestamp);
 const evidenceFields = {
   source: text,
   reason: maybeText,
-  status_code: maybeNumber,
+  status_code: maybeStatus,
   detail: maybeText,
   suppressed_by: maybeText,
   silenced_by: maybeText,
-  consecutive_failures: integer,
-  consecutive_successes: integer,
+  consecutive_failures: nonnegative,
+  consecutive_successes: nonnegative,
 };
 const isIncident = shape({
   ...evidenceFields,
-  id: integer,
+  id: positive,
   check_id: text,
   check_name: text,
   state: (v): v is "firing" | "recovered" => v === "firing" || v === "recovered",
@@ -54,21 +54,26 @@ const isIncident = shape({
 });
 const isTransition = shape({
   ...evidenceFields,
-  incident_id: integer,
+  incident_id: positive,
   occurred_at_ms: timestamp,
   from_state: text,
   to_state: text,
 });
-const resultFields = { status_code: maybeNumber, duration_ms: maybeNumber, error_code: maybeText, detail: maybeText };
+const resultFields = {
+  status_code: maybeStatus,
+  duration_ms: nullable(nonnegative),
+  error_code: maybeText,
+  detail: maybeText,
+};
 const isAttempt = shape({
   ...resultFields,
-  notification_id: integer,
-  attempt_number: integer,
+  notification_id: positive,
+  attempt_number: positive,
   attempted_at_ms: timestamp,
   outcome: text,
 });
 const actionFields = {
-  incident_id: integer,
+  incident_id: positive,
   status: text,
   suppression_reason: maybeText,
   created_at_ms: timestamp,
@@ -76,13 +81,13 @@ const actionFields = {
 };
 const isNotification = shape({
   ...actionFields,
-  id: integer,
+  id: positive,
   event_kind: text,
   destination: text,
   destination_kind: text,
-  attempt_count: integer,
-  max_attempts: integer,
-  last_status_code: maybeNumber,
+  attempt_count: nonnegative,
+  max_attempts: positive,
+  last_status_code: maybeStatus,
   last_error: maybeText,
   next_attempt_at_ms: maybeTime,
 });
@@ -103,8 +108,8 @@ const isSilence = shape({
   checks: list(text),
   groups: list(text),
 });
-const isCounts = (v: unknown): v is Record<string, number> => record(v) && Object.values(v).every(integer);
-const isSummaries = shape({ dry_run: bool, summaries: list(shape({ incident_id: integer, counts: isCounts })) });
+const isCounts = (v: unknown): v is Record<string, number> => record(v) && Object.values(v).every(nonnegative);
+const isSummaries = shape({ dry_run: bool, summaries: list(shape({ incident_id: positive, counts: isCounts })) });
 const isIncidents = shape({ incidents: list(isIncident), next_cursor: maybeText });
 const isTransitions = shape({ transitions: list(isTransition), next_cursor: maybeText });
 const isNotifications = shape({ notifications: list(isNotification), next_cursor: maybeText });

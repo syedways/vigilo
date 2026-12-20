@@ -143,6 +143,14 @@ export function record(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
+export function nonnegative(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+}
+
+export function statusCode(value: unknown): value is number {
+  return nonnegative(value) && value >= 100 && value <= 999;
+}
+
 export function timestamp(value: unknown): value is number {
   return typeof value === "number" && Number.isInteger(value) && Math.abs(value) <= 8.64e15;
 }
@@ -160,8 +168,8 @@ function isSample(value: unknown): value is Sample {
     !record(value) ||
     typeof value.source !== "string" ||
     !timestamp(value.checked_at_ms) ||
-    !Number.isSafeInteger(value.duration_ms) ||
-    (value.status_code !== null && !Number.isSafeInteger(value.status_code)) ||
+    !nonnegative(value.duration_ms) ||
+    (value.status_code !== null && !statusCode(value.status_code)) ||
     !nullableTimestamp(value.tls_expires_at_ms)
   )
     return false;
@@ -188,13 +196,17 @@ export function isDetail(value: unknown): value is CheckDetail {
   return (
     record(value) &&
     isCheck(value) &&
-    Number.isSafeInteger(value.interval_ms) &&
-    Number.isSafeInteger(value.timeout_ms) &&
+    nonnegative(value.interval_ms) &&
+    value.interval_ms >= 1000 &&
+    nonnegative(value.timeout_ms) &&
     (value.kind !== "http"
       ? value.follow_redirects === null && value.expected_status === null
       : typeof value.follow_redirects === "boolean" &&
         (value.expected_status === null ||
-          (Array.isArray(value.expected_status) && value.expected_status.every(Number.isInteger))))
+          (Array.isArray(value.expected_status) &&
+            value.expected_status.length > 0 &&
+            value.expected_status.every((code) => statusCode(code) && code <= 599) &&
+            new Set(value.expected_status).size === value.expected_status.length)))
   );
 }
 
@@ -210,8 +222,8 @@ export function isStatus(value: unknown): value is StatusSnapshot {
     timestamp(value.captured_at_ms) &&
     record(value.server) &&
     timestamp(value.server.started_at_ms) &&
-    Number.isSafeInteger(value.server.uptime_ms) &&
-    Number.isSafeInteger(value.server.startup_grace_ms) &&
+    nonnegative(value.server.uptime_ms) &&
+    nonnegative(value.server.startup_grace_ms) &&
     typeof value.server.in_startup_grace === "boolean" &&
     Array.isArray(value.checks) &&
     value.checks.every(isCheck) &&

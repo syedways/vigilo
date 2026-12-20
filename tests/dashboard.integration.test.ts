@@ -95,13 +95,19 @@ describe("Interactive dashboard", () => {
     const sample = { ...sampleDefaults, source: "server", checked_at_ms: 1, duration_ms: 2, outcome: "up" };
     const history = (item: unknown) => isHistory({ samples: [item], next_cursor: null });
     expect(history(sample)).toBe(true);
+    expect(history({ ...sample, duration_ms: -1 })).toBe(false);
+    expect(history({ ...sample, status_code: 1000 })).toBe(false);
     expect(history({ ...sample, checked_at_ms: 9e15 })).toBe(false);
     expect(history({ ...sample, reason: "timeout" })).toBe(false);
     expect(history({ ...sample, outcome: "down", reason: "unknown" })).toBe(false);
     const tcp = { id: "db", name: "DB", group: null, link: null, kind: "tcp", stale: true, latest: sample,
-      interval_ms: 10, timeout_ms: 2, expected_status: null, follow_redirects: null };
+      interval_ms: 1000, timeout_ms: 2, expected_status: null, follow_redirects: null };
     const status = { captured_at_ms: 10, server, checks: [tcp], agents: [] };
     expect(isDetail(tcp)).toBe(true);
+    expect(isDetail({ ...tcp, timeout_ms: -1 })).toBe(false);
+    for (const expected_status of [[], [99], [600], [200, 200]]) {
+      expect(isDetail({ ...tcp, kind: "http", expected_status, follow_redirects: false })).toBe(false);
+    }
     expect(isStatus(status)).toBe(true);
     for (const key of ["stale", "latest", "group", "link", "name"]) {
       const incomplete = { ...tcp };
@@ -631,6 +637,7 @@ describe("Interactive dashboard", () => {
         case "/api/v1/action-summaries": {
           const counts = {
             [staleSummary ? "pending" : "sent"]: sent,
+            ...(sent < 0 ? { failed: 2 } : {}),
             [automationFailed ? "automation_failed" : "automation_pending"]: 1,
           };
           staleSummary = false;
@@ -660,18 +667,25 @@ describe("Interactive dashboard", () => {
       expect(reads).toBe(2);
       expect(ui.main.textContent).toContain("1 sent, 1 automation pending");
       expect(ui.main.textContent).toContain("in_flight");
+      sent = -1;
+      await live.refresh();
+      expect(ui.live.textContent).toContain("Disconnected");
+      expect(ui.main.textContent).toContain("1 sent, 1 automation pending");
+      expect(ui.main.textContent).not.toContain("2 failed");
+      sent = 1;
+      expect(reads).toBe(3);
       automationFailed = true;
       staleAutomation = true;
       await live.refresh();
-      expect(reads).toBe(4);
+      expect(reads).toBe(5);
       expect(ui.main.textContent).toContain("1 sent, 1 automation failed");
       expect(ui.main.textContent).not.toContain("in_flight");
       missingNotification = true;
       await live.refresh();
-      expect(reads).toBe(6);
+      expect(reads).toBe(7);
       olderNotifications = true;
       await live.refresh();
-      expect(reads).toBe(8);
+      expect(reads).toBe(9);
       expect(ui.main.textContent).toContain("2 sent, 1 automation failed");
       expect(ui.main.textContent).toContain("Older notifications");
       expect(ui.live.textContent).toContain("Live");
