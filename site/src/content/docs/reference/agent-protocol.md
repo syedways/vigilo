@@ -75,8 +75,10 @@ timestamp.
 Across separate requests, a failure at the latest observation time wins
 and counts toward the failure threshold. If a success at that time
 cleared pending failures, the server restores them before counting the
-failure. A tied success cannot extend
-the success deadline, even if it arrived first. The server uses the most
+failure. If a missed deadline has already superseded that observation,
+the tie still updates the latest result in Sources without counting a
+second failure against the incident. A tied success cannot extend the
+success deadline, even if it arrived first. The server uses the most
 recent eligible success without a tied failure, or registration time if
 there is none. A tied failure also breaks an unfinished recovery streak
 at that time, even if a newer run was skipped. Successes after the tie

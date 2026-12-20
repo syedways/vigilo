@@ -128,6 +128,10 @@ it("explains a failed job, overdue backup and never-seen sender through recovery
     expect(sources[0].id).toBe("remote");
     expect(sources[1]).toEqual(await read("/sources/storage"));
     expect(sources[1].checks.map((check: { latest: unknown }) => check.latest)).toEqual([overdue, upload]);
+    const tied = { ...overdue, run_id: "disputed", outcome: "failure" };
+    expect(await submit(storage, tied)).toBe(204);
+    expect((await read("/sources/storage")).checks[0].latest).toEqual(tied);
+    expect((await read("/checks/snapshot")).latest.reason).toBe("missing_report");
     for (let i = 0; i < 100; i++) {
       if ((await read("/incidents?state=firing")).incidents.length === 3) break;
       await Bun.sleep(50);

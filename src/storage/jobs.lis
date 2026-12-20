@@ -551,16 +551,16 @@ fn process_job(
   for (result, encoded) in accepted {
     let sample = job_sample(result)
     insert_history_row(tx, ctx, job.id, sample, Some(encoded))?
+    let at = result.observed_at_ms
     // delivery order cannot rewind the latest observation or undo a newer deadline failure.
-    let late = state.ignore_through_ms.map_or(
-      false,
-      |at| result.observed_at_ms <= at,
-    )
-    // a missed success deadline does not stop the independent report clock.
-    if late {
+    let late = state.ignore_through_ms.map_or(false, |cutoff| at <= cutoff)
+    // resolve ties for sources even when the deadline supersedes the observation.
+    let tied = state.latest.map(|last| last.observed_at_ms) == Some(at)
+    if late && !tied {
+      // a missed success deadline does not stop the independent report clock.
       if job.deadlines.report_ms.is_none() { continue }
       if let Some(DeadlineFailure { reason: "missing_report", at_ms }) = state.deadline {
-        if result.observed_at_ms <= at_ms { continue }
+        if at <= at_ms { continue }
       }
     }
     let advances = state.latest.map_or(true, |last| supersedes(result, last))
@@ -569,7 +569,7 @@ fn process_job(
       let mut candidate = state
       if advances { candidate.latest = Some(result) }
       candidate.last_success_at_ms = Some(max(
-        result.observed_at_ms,
+        at,
         state.last_success_at_ms.unwrap_or(0),
       ))
       let freshness = candidate.freshness(job.deadlines, now)
@@ -580,22 +580,16 @@ fn process_job(
       if !advances { continue }
       latest = Some(encoded)
       if !credited {
-        evidence = evidence.append(JobEvidence.ExpiredSuccess(
-          result.observed_at_ms,
-        ))
+        evidence = evidence.append(JobEvidence.ExpiredSuccess(at))
         continue
       }
     } else {
       if !advances { continue }
       if result.outcome != "failure" {
-        let tied = has_failure(tx, ctx, result)?
-        if tied { continue }
+        let failed = has_failure(tx, ctx, result)?
+        if failed { continue }
       }
-      if !late && state.pending_before_success > 0 && state.latest.map_or(
-        false,
-        |last| last.outcome == "success" &&
-        last.observed_at_ms == result.observed_at_ms,
-      ) {
+      if !late && tied && state.pending_before_success > 0 {
         evidence = evidence.append(JobEvidence.RestorePending(
           state.pending_before_success,
         ))

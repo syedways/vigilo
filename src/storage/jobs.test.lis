@@ -724,6 +724,45 @@ fn expired_success_breaks_pending_failures_without_recovery_credit() -> Result<(
 }
 
 #[test]
+fn ties_after_expiry_correct_reports_without_repeating_failures() -> Result<(), error> {
+  let dir = os.MkdirTemp("", "vigilo-late-ties-")?
+  defer {
+    let _ = os.RemoveAll(dir)
+  }
+  let ctx = context.Background()
+  let mut db = open(filepath.Join(dir, "jobs.db"))?
+  defer db.Close()
+  let report = expected_job("report", Some(1000), None)
+  let success = expected_job("success", None, Some(1000))
+  let jobs = [report, success]
+  register_checks(db, ctx, owners_for(jobs), START_MS)?
+  let at = START_MS + 100
+  let due = at + 1000
+  for job in jobs {
+    let ok = completed_job(job, "ok", at, "success")
+    let bad = completed_job(job, "bad", at, "failure")
+    let _ = process_jobs(db, ctx, [ok], at)?
+    let _ = process_jobs(db, ctx, [job], due)?
+    let before = read_job_state(db, ctx, job.id, job.source)?
+    let opened = read_check_incident_state(db, ctx, job.id)?
+    let assert IncidentPhase.Firing { .. } = opened.phase
+    let _ = process_jobs(db, ctx, [bad], due + 1)?
+    let state = read_job_state(db, ctx, job.id, job.source)?
+    assert state.latest == bad.results.get(0)
+    assert state.last_success_at_ms.is_none()
+    assert state.sample(job.source) == before.sample(job.source)
+    let current = read_check_incident_state(db, ctx, job.id)?
+    let corrected = IncidentEvidence {
+      last_success_at_ms: None,
+      ..opened.IncidentEvidence,
+    }
+    assert current ==
+    CheckIncidentState { IncidentEvidence: corrected, ..opened }
+  }
+  Ok(())
+}
+
+#[test]
 fn tied_failure_restores_the_success_deadline_across_restart() -> Result<(), error> {
   let dir = os.MkdirTemp("", "vigilo-ties-")?
   defer {
