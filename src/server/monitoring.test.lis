@@ -1,10 +1,40 @@
 import "go:context"
+import "go:database/sql"
 import "go:os"
 import "go:path/filepath"
 import "go:time"
 
 import "secret"
 import "storage"
+
+struct CountedDatabase {
+  embed Database,
+  on_read: fn(),
+}
+
+impl CountedDatabase {
+  #[allow(non_snake_case_function)]
+  fn QueryContext(
+    self,
+    ctx: context.Context,
+    query: string,
+    args: VarArgs<Unknown>,
+  ) -> Result<mut Ref<sql.Rows>, error> {
+    (self.on_read)()
+    self.Database.QueryContext(ctx, query, args...)
+  }
+
+  #[allow(non_snake_case_function)]
+  fn QueryRowContext(
+    self,
+    ctx: context.Context,
+    query: string,
+    args: VarArgs<Unknown>,
+  ) -> mut Ref<sql.Row> {
+    (self.on_read)()
+    self.Database.QueryRowContext(ctx, query, args...)
+  }
+}
 
 #[test]
 fn overview_keeps_elapsed_milliseconds_and_startup_grace() {
@@ -49,8 +79,14 @@ fn check_snapshot_reuses_selected_history_and_keeps_pending_checks() -> Result<(
   }
   let mut db = storage.open(filepath.Join(dir, "state.db"))?
   defer db.Close()
+  let mut reads = 0
   let history = History {
-    db,
+    db: CountedDatabase {
+      Database: db,
+      on_read: || {
+        reads += 1
+      },
+    },
     checks,
     check_ids: ["api", "web"],
     started_at,
@@ -64,6 +100,7 @@ fn check_snapshot_reuses_selected_history_and_keeps_pending_checks() -> Result<(
            ('api','server',4102444800000,7,'up',NULL,NULL,200,1800000000000)",
   )?
   let snapshot = check_snapshot(history, context.Background(), "", || now)?
+  assert reads == 2
   assert snapshot.selected == "api"
   assert snapshot.selected_name == "API Health"
   assert snapshot.in_startup_grace
@@ -185,14 +222,25 @@ fn sources_share_one_snapshot_and_keep_empty_registrations() -> Result<(), error
   owners["b"] = "remote"
   owners["c"] = "storage"
   storage.register_checks(db, context.Background(), owners, 100)?
-  let history = History { db, checks, check_ids: ["a", "b", "c"], .. }
+  let mut queries = 0
+  let counted = CountedDatabase {
+    Database: db,
+    on_read: || {
+      queries += 1
+    },
+  }
+  let history = History { db: counted, checks, check_ids: ["a", "b", "c"], .. }
   let ctx = context.Background()
   let now = time.UnixMilli(200)
   let assert Ok(samples) = check_samples(Some(history), ctx)
   let assert Ok(api) = check_list(Some(history), samples, now)
   assert api.length() == 3
+  assert queries == 1
+  queries = 0
   let page = check_snapshot(history, ctx, "a", || now)?
   assert page.checks.length() == 3
+  // selected history and one batch of job states
+  assert queries == 2
   Ok(())
 }
 
