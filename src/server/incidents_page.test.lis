@@ -397,7 +397,16 @@ fn incidents_page_renders_incidents_transitions_silences_and_404() -> Result<(),
       automation_by_id: |_, _| Ok(None),
       summaries: |_, _| {
         summary_reads += 1
-        if summary_reads == 1 { return Ok(Map.new()) }
+        if summary_reads == 1 {
+          let mut earlier = Map.new<int64, storage.IncidentActionSummary>()
+          earlier[4] = storage.IncidentActionSummary {
+            pending: 1,
+            automation_succeeded: 1,
+            automation_dry_run: 1,
+            ..,
+          }
+          return Ok(earlier)
+        }
         Ok(summaries)
       },
       checks: incidents.checks,
@@ -505,12 +514,23 @@ fn action_totals_cover_partial_pages_and_match_complete_histories() {
       ..,
     },
   )
+  let matches = |rows, cursor, next| counts_match_page(
+    counts,
+    rows,
+    |s| s,
+    cursor,
+    next,
+  )
   let pending = ["in_flight"]
-  assert counts_match_page(counts, pending, |s| s, false)
-  assert !counts_match_page(counts, pending, |s| s, true)
-  assert counts_match_page(counts, ["in_flight", "failed"], |s| s, true)
-  assert !counts_match_page(counts, ["pending", "in_flight"], |s| s, false)
-  assert !counts_match_page(counts, ["uncertain"], |s| s, false)
+  let all = ["in_flight", "failed"]
+  assert matches(pending, "", Some("next"))
+  assert !matches(pending, "", None)
+  assert matches(pending, "older", None)
+  assert matches(all, "", None)
+  assert !matches(all, "", Some("next"))
+  assert !matches(all, "older", Some("next"))
+  assert !matches(["pending", "in_flight"], "older", None)
+  assert !matches(["uncertain"], "older", None)
 }
 
 #[test]

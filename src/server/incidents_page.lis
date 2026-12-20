@@ -424,7 +424,8 @@ fn counts_match_page<T>(
   counts: Slice<(int, string)>,
   rows: Slice<T>,
   status: fn(T) -> string,
-  complete: bool,
+  cursor: string,
+  next_cursor: Option<string>,
 ) -> bool {
   let mut remaining = Map.new<string, int>()
   let mut total = 0
@@ -432,7 +433,9 @@ fn counts_match_page<T>(
     remaining[key] = count
     total += count
   }
-  if complete && total != rows.length() { return false }
+  if next_cursor.is_some() {
+    if total <= rows.length() { return false }
+  } else if cursor == "" && total != rows.length() { return false }
   for row in rows {
     let key = match status(row) {
       "in_flight" => "pending",
@@ -669,13 +672,15 @@ fn incident_snapshot(
         notification_counts(counts),
         notifications,
         |n| n.status,
-        notif_cursor == "" && n_list.next_cursor.is_none(),
+        notif_cursor,
+        n_list.next_cursor,
       ) &&
       counts_match_page(
         automation_counts(counts),
         automations,
         |a| a.status,
-        automation_cursor == "" && a_list.next_cursor.is_none(),
+        automation_cursor,
+        a_list.next_cursor,
       )
     }
     let (a_reset, a_next) = history_nav_links(

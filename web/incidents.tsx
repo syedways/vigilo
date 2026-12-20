@@ -191,7 +191,10 @@ async function incidentLists(load: Load, params: URLSearchParams) {
   return [firing, recovered];
 }
 
-function countsMatchPage(counts: Record<string, number>, rows: Action[], prefix: "" | "automation_", complete: boolean) {
+function countsMatchPage(
+  counts: Record<string, number>, rows: Action[], prefix: "" | "automation_",
+  cursor: string | null, next: string | null,
+) {
   const remaining = new Map<string, number>();
   let total = 0;
   for (const [key, count] of Object.entries(counts)) {
@@ -199,7 +202,7 @@ function countsMatchPage(counts: Record<string, number>, rows: Action[], prefix:
     remaining.set(key, count);
     total += count;
   }
-  if (complete && total !== rows.length) return false;
+  if (next ? total <= rows.length : !cursor && total !== rows.length) return false;
   for (const row of rows) {
     const key = prefix + (row.status === "in_flight" ? "pending" : row.status);
     const count = remaining.get(key);
@@ -240,9 +243,9 @@ async function snapshot(load: Load, params: URLSearchParams, pinned: number) {
       const counts = summary.summaries.find(row => row.incident_id === detail.item.id)?.counts;
       const { notifications, automations } = detail;
       if (!counts || !countsMatchPage(counts, notifications.notifications, "",
-        !params.get("notif_cursor") && !notifications.next_cursor)) continue;
+        params.get("notif_cursor"), notifications.next_cursor)) continue;
       if (!countsMatchPage(counts, automations.automations, "automation_",
-        !params.get("automation_cursor") && !automations.next_cursor)) continue;
+        params.get("automation_cursor"), automations.next_cursor)) continue;
     }
     return { lists, summary, detail, silences: silences.silences };
   }

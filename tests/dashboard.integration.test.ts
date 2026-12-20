@@ -590,7 +590,7 @@ describe("Interactive dashboard", () => {
           return jsonResponse({
             dry_run: true, summaries: q.get("incidents")?.split(",").map(id => ({
               incident_id: Number(id), counts: {
-                failed: 1, automation_succeeded: 1, automation_failed: 1, automation_uncertain: 1,
+                failed: 2, automation_succeeded: 1, automation_failed: 2, automation_uncertain: 1,
                 automation_suppressed: 1, automation_dry_run: 1,
               },
             })) ?? [],
@@ -649,7 +649,7 @@ describe("Interactive dashboard", () => {
       overlap = false;
       expect(requests.some(p => p.endsWith("/attempts"))).toBe(false);
       const text = ui.main.textContent;
-      for (const part of ["Dry-run mode", "future_code", "private evidence", "1 failed, 1 automation ok",
+      for (const part of ["Dry-run mode", "future_code", "private evidence", "2 failed, 1 automation ok",
         "Suppressed by router", "Silenced by deploy", "Planned window", "Next reminder",
         "uncertain", "suppressed", "dry_run", "succeeded"]) expect(text).toContain(part);
       expect(text).toContain("1970-01-01T00:00:00Z to ");
@@ -899,6 +899,8 @@ describe("Interactive dashboard", () => {
     let automationFailed = false;
     let staleAutomation = false;
     let missingNotification = false;
+    let olderNotifications = false;
+    let sent = 1;
     const fetchFn = async (path: string) => {
       switch (new URL(path, ui.locationHref).pathname) {
         case "/api/v1/incidents":
@@ -908,10 +910,11 @@ describe("Interactive dashboard", () => {
           ] });
         case "/api/v1/action-summaries": {
           const counts = {
-            [staleSummary ? "pending" : "sent"]: 1,
+            [staleSummary ? "pending" : "sent"]: sent,
             [automationFailed ? "automation_failed" : "automation_pending"]: 1,
           };
           staleSummary = false;
+          if (olderNotifications) sent = 2;
           return jsonResponse({ summaries: [{ incident_id: 1, counts }] });
         }
         case "/api/v1/notifications":
@@ -920,8 +923,8 @@ describe("Interactive dashboard", () => {
             return jsonResponse({ notifications: [] });
           }
           return jsonResponse({ notifications: [
-            { id: 1, status: "sent", created_at_ms: 1000, attempt_count: 1, max_attempts: 1 },
-          ] });
+            { id: 2, status: "sent", created_at_ms: 1000, attempt_count: 1, max_attempts: 1 },
+          ], next_cursor: olderNotifications ? "older" : null });
         case "/api/v1/automations": {
           const status = automationFailed && !staleAutomation ? "failed" : "in_flight";
           staleAutomation = false;
@@ -946,6 +949,11 @@ describe("Interactive dashboard", () => {
       missingNotification = true;
       await live.refresh();
       expect(reads).toBe(6);
+      olderNotifications = true;
+      await live.refresh();
+      expect(reads).toBe(8);
+      expect(ui.main.textContent).toContain("2 sent, 1 automation failed");
+      expect(ui.main.textContent).toContain("Older notifications");
       expect(ui.live.textContent).toContain("Live");
     } finally {
       live.destroy();
