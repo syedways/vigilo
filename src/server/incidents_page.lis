@@ -652,9 +652,13 @@ fn incident_snapshot(
     let query = build_page_query(
       PageQueryState { cursor: transition_cursor, .. },
     )
-    let (item, page) = incident_history(incidents_opt, ctx, selected, query)?
-    if listed.is_none() { off_list = Some(item) }
-    page
+    let request = transition_query(selected, query)?
+    let incidents = incidents_opt.ok_or(ApiError.Missing)?
+    if listed.is_none() {
+      let record = get_incident(incidents, ctx, selected)?
+      off_list = Some(incident_info(record, incidents.checks))
+    }
+    list_incident_transitions(incidents, ctx, request)?
   } else if transition_cursor != "" {
     return Err(ApiError.Invalid)
   } else {

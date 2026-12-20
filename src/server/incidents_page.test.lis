@@ -213,12 +213,14 @@ fn incidents_page_renders_incidents_transitions_silences_and_404() -> Result<(),
     suppressed_by: Some("gw"),
     ..,
   }
+  let mut lookups = 0
   let incidents = Incidents {
     page: |_, query| {
       let items = if query.state == Some("recovered") { [] } else { [record] }
       Ok(storage.IncidentPage { incidents: items, next_before: None })
     },
     by_id: |_, id| {
+      lookups += 1
       let item = if id == record.id { Some(record) } else { None }
       Ok(item)
     },
@@ -422,6 +424,7 @@ fn incidents_page_renders_incidents_transitions_silences_and_404() -> Result<(),
   let body = res.Body.map_or("", |b| b.String())
   assert body.contains("Public API")
   assert body.contains("Dry-run mode:")
+  assert lookups == 0
   assert summary_reads == 2
   assert body.contains(
     "1 pending, 1 failed, 1 automation ok, 1 automation dry run",
@@ -607,6 +610,7 @@ fn incidents_page_retries_a_recovery_after_the_filtered_list_read_once() -> Resu
   }
   for persistent in [false, true] {
     let mut reads = 0
+    let mut lookups = 0
     let mut handler = new_handler(Auth.Disabled)?
     handler.incidents = Some(
       Incidents {
@@ -615,7 +619,10 @@ fn incidents_page_retries_a_recovery_after_the_filtered_list_read_once() -> Resu
           let incidents = if reads == 1 || persistent { [firing] } else { [] }
           Ok(storage.IncidentPage { incidents, next_before: None })
         },
-        by_id: |_, _| Ok(Some(recovered)),
+        by_id: |_, _| {
+          lookups += 1
+          Ok(Some(recovered))
+        },
         transitions: |_, _| Ok(
           storage.TransitionPage {
             transitions: [transition],
@@ -635,8 +642,10 @@ fn incidents_page_retries_a_recovery_after_the_filtered_list_read_once() -> Resu
     handler.ServeHTTP(res, req)
     assert reads == 2
     if persistent {
+      assert lookups == 0
       assert res.Code == http.StatusServiceUnavailable
     } else {
+      assert lookups == 1
       assert res.Code == http.StatusOK
       let body = res.Body.map_or("", |b| b.String())
       assert body.contains("No incidents on this page.")
