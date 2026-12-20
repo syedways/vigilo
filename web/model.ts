@@ -353,7 +353,11 @@ export function selectStatusMessage(
     case "live":
       return { label: "Live", tone: "ok" };
     case "paused":
-      return { label: "Paused", tone: "warn" };
+      return {
+        label: "Paused",
+        tone: "warn",
+        banner: failures ? "Refresh failed. Select Refresh to retry." : undefined,
+      };
     case "stale":
       return {
         label: "Stale",

@@ -487,6 +487,63 @@ fn incidents_page_renders_incidents_transitions_silences_and_404() -> Result<(),
 }
 
 #[test]
+fn incidents_page_retries_a_recovery_after_the_filtered_list_read_once() -> Result<(), error> {
+  let firing = storage.IncidentRecord {
+    id: 4,
+    check_name: "api",
+    state: "firing",
+    ..,
+  }
+  let recovered = storage.IncidentRecord { state: "recovered", ..firing }
+  let transition = storage.IncidentTransition {
+    incident_id: Some(4),
+    check_name: "api",
+    from_state: "firing",
+    to_state: "recovered",
+    ..,
+  }
+  for persistent in [false, true] {
+    let mut reads = 0
+    let mut handler = new_handler(Auth.Disabled)?
+    handler.incidents = Some(
+      Incidents {
+        page: |_, _| {
+          reads += 1
+          let incidents = if reads == 1 || persistent { [firing] } else { [] }
+          Ok(storage.IncidentPage { incidents, next_before: None })
+        },
+        by_id: |_, _| Ok(Some(recovered)),
+        transitions: |_, _| Ok(
+          storage.TransitionPage {
+            transitions: [transition],
+            next_before: None,
+          },
+        ),
+        ..empty_incidents(),
+      },
+    )
+    let mut req = httptest.NewRequest(
+      "GET",
+      "/incidents?state=firing&incident=4",
+      None,
+    )
+    req.Host = "127.0.0.1:8080"
+    let mut res = httptest.NewRecorder()
+    handler.ServeHTTP(res, req)
+    assert reads == 2
+    if persistent {
+      assert res.Code == http.StatusServiceUnavailable
+    } else {
+      assert res.Code == http.StatusOK
+      let body = res.Body.map_or("", |b| b.String())
+      assert body.contains("No incidents recorded.")
+      assert body.contains("Firing -&gt; Recovered")
+    }
+  }
+  Ok(())
+}
+
+#[test]
 fn incidents_page_prioritizes_firing_and_paginates_older_incidents() -> Result<(), error> {
   let base = empty_incidents()
   let firing_item = storage.IncidentRecord {

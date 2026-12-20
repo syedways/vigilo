@@ -490,6 +490,7 @@ fn incident_snapshot(
   ctx: context.Context,
   raw_query: string,
   now_ms: int64,
+  retry: bool,
 ) -> Result<IncidentSnapshot, ApiError> {
   let mut check = ""
   let mut selected_param = ""
@@ -525,13 +526,20 @@ fn incident_snapshot(
     build_page_href(PageQueryState { check, state, .. })
   }
   let lists = incident_lists(incidents_opt, ctx, check, state, cursor)?
+  let mut selected = if selected_param.is_empty() {
+    0 as int64
+  } else {
+    parse_positive_id(selected_param).map_err(|_| ApiError.Missing)?
+  }
+  let mut selected_firing = false
   let mut incident_ids: Slice<int64> = []
   for (_, list) in lists {
     for item in list.incidents {
+      if selected == 0 { selected = item.id }
+      if selected == item.id { selected_firing = item.state == "firing" }
       incident_ids = incident_ids.append(item.id)
     }
   }
-  let default_id = incident_ids.get(0).unwrap_or(0)
   let summaries = action_summaries(actions_opt, ctx, incident_ids)?
   let mut sections: Slice<IncidentSection> = []
   for (sec_state, list) in lists {
@@ -542,11 +550,6 @@ fn incident_snapshot(
       list,
       summaries,
     ))
-  }
-  let selected = if selected_param.is_empty() {
-    default_id
-  } else {
-    parse_positive_id(selected_param).map_err(|_| ApiError.Missing)?
   }
   let base_nav = PageQueryState {
     check,
@@ -618,6 +621,14 @@ fn incident_snapshot(
     automation_reset_href = a_reset
     automation_next_href = a_next
   }
+  // a recovery can commit between reading the list and either history
+  let transitions = transition_list.transitions
+  let recovered = transitions.any(|step| step.to_state == "recovered") ||
+  notifications.any(|n| n.event_kind == "recover")
+  if selected_firing && recovered {
+    if !retry { return Err(ApiError.Unavailable) }
+    return incident_snapshot(handler, silences, ctx, raw_query, now_ms, false)
+  }
   Ok(
     IncidentSnapshot {
       check,
@@ -628,7 +639,7 @@ fn incident_snapshot(
       sections,
       transition_reset_href,
       transition_next_href,
-      transitions: transition_list.transitions,
+      transitions,
       notifications,
       attempts_by_notif,
       notif_reset_href,
@@ -650,7 +661,7 @@ fn serve_incidents(
 ) {
   let ctx = request.Context()
   let now = time.Now().UnixMilli()
-  match incident_snapshot(handler, silences, ctx, raw_query, now) {
+  match incident_snapshot(handler, silences, ctx, raw_query, now, true) {
     Ok(snapshot) => {
       render_page(handler.incidents_page, response, incidents_page(snapshot))
     },

@@ -159,10 +159,9 @@ function actionStatus(item: Action) {
 }
 
 async function readDetail(load: Load, selected: number, params: URLSearchParams, visible: Map<number, Incident>) {
-  const incident = visible.get(selected);
   const path = "/api/v1/incidents/" + selected;
-  const [item, transitions, notifications, automations] = await Promise.all([
-    incident ?? load<Incident>(path),
+  const item = visible.get(selected) ?? await load<Incident>(path);
+  const [transitions, notifications, automations] = await Promise.all([
     load<Page<"transitions", Transition>>(path + "/transitions" + query({ cursor: params.get("transition_cursor") })),
     load<Page<"notifications", Notification>>("/api/v1/notifications" + query({
       incident: selected, cursor: params.get("notif_cursor"),
@@ -193,20 +192,28 @@ async function incidentLists(load: Load, params: URLSearchParams) {
 }
 
 async function snapshot(load: Load, params: URLSearchParams, pinned: number) {
-  const [lists, silences] = await Promise.all([
-    incidentLists(load, params),
-    load<{ silences: Silence[] }>("/api/v1/silences"),
-  ]);
-  const visible = new Map<number, Incident>();
-  for (const list of lists) {
-    for (const item of list.incidents) visible.set(item.id, item);
+  // a recovery can commit after the last list read and before either history read.
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const [lists, silences] = await Promise.all([
+      incidentLists(load, params),
+      load<{ silences: Silence[] }>("/api/v1/silences"),
+    ]);
+    const visible = new Map<number, Incident>();
+    for (const list of lists) {
+      for (const item of list.incidents) visible.set(item.id, item);
+    }
+    const selected = Number(params.get("incident")) || pinned || visible.keys().next().value;
+    const [summary, detail] = await Promise.all([
+      load<Summaries>("/api/v1/action-summaries" + query({ incidents: [...visible.keys()].join(",") })),
+      selected ? readDetail(load, selected, params, visible) : undefined,
+    ]);
+    if (detail?.item.state === "firing" && (
+      detail.transitions.transitions.some(step => step.to_state === "recovered") ||
+      detail.notifications.notifications.some(n => n.event_kind === "recover")
+    )) continue;
+    return { lists, summary, detail, silences: silences.silences };
   }
-  const selected = Number(params.get("incident")) || pinned || visible.keys().next().value;
-  const [summary, detail] = await Promise.all([
-    load<Summaries>("/api/v1/action-summaries" + query({ incidents: [...visible.keys()].join(",") })),
-    selected ? readDetail(load, selected, params, visible) : undefined,
-  ]);
-  return { lists, summary, detail, silences: silences.silences };
+  throw new Error("Incident changed while loading history");
 }
 
 export function initIncidents(doc: Document = document, fetchFn: typeof fetch = fetch) {

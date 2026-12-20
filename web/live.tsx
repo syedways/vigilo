@@ -111,7 +111,7 @@ export function startLive(doc: Document, fetchFn: typeof fetch, view: LiveView) 
       bannerHost.textContent = "";
       if (lastBanner !== "") {
         lastBanner = "";
-        announce("Live updates resumed.");
+        announce(state.paused ? "Live updates paused." : "Live updates resumed.");
       }
     }
   }

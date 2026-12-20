@@ -766,8 +766,15 @@ describe("Interactive dashboard", () => {
       ui.setVisibility("hidden");
       ui.setVisibility("visible");
       expect(requests).toHaveLength(pausedCount);
+      mode = 503;
       await live.refresh();
-      expect(requests.length).toBeGreaterThan(pausedCount);
+      expect(ui.live.textContent).toContain("Paused");
+      expect(ui.banner.textContent).toContain("Refresh failed");
+      expect(ui.main.textContent).toContain("Notifications for #3");
+      mode = 200;
+      await live.refresh();
+      expect(ui.banner.hidden).toBe(true);
+      expect(ui.announce.textContent).toContain("Live updates paused");
       expect(ui.live.textContent).toContain("Paused");
       pause.click();
       await Bun.sleep(0);
@@ -783,6 +790,50 @@ describe("Interactive dashboard", () => {
       ui.restoreGlobal();
     }
   });
+
+  for (const evidence of ["transition", "notification"]) {
+    it("retries a filtered firing list when recovery appears in a " + evidence, async () => {
+      const ui = createDomHarness("incidents", "http://localhost/incidents?state=firing&incident=4");
+      const row = { id: 4, check_name: "Backup", opened_at_ms: 1000, last_evidence_at_ms: 2000 };
+      let reads = 0;
+      let persistent = false;
+      const fetchFn = async (path: string) => {
+        switch (new URL(path, ui.locationHref).pathname) {
+          case "/api/v1/incidents":
+            reads++;
+            return jsonResponse({ incidents: reads === 1 || persistent ? [{ ...row, state: "firing" }] : [] });
+          case "/api/v1/incidents/4":
+            return jsonResponse({ ...row, state: "recovered", recovered_at_ms: 2000 });
+          case "/api/v1/incidents/4/transitions":
+            return jsonResponse({ transitions: evidence === "transition" ? [
+              { from_state: "firing", to_state: "recovered", occurred_at_ms: 2000 },
+            ] : [] });
+          case "/api/v1/notifications":
+            return jsonResponse({ notifications: evidence === "notification" ? [
+              { id: 7, event_kind: "recover", created_at_ms: 2000, attempt_count: 0, max_attempts: 1 },
+            ] : [] });
+          default:
+            return jsonResponse({ summaries: [], automations: [], silences: [] });
+        }
+      };
+      const live = initIncidents(ui.doc, fetchFn as typeof fetch)!;
+      try {
+        await Bun.sleep(0);
+        expect(reads).toBe(2);
+        expect(ui.main.querySelector("#incident-4")).toBeNull();
+        expect(ui.main.textContent).toContain("Recovered");
+        const previous = ui.main.textContent;
+        persistent = true;
+        await live.refresh();
+        expect(reads).toBe(4);
+        expect(ui.live.textContent).toContain("Disconnected");
+        expect(ui.main.textContent).toBe(previous);
+      } finally {
+        live.destroy();
+        ui.restoreGlobal();
+      }
+    });
+  }
 
   for (const denied of [401, 403]) {
     it("clears incident evidence when expanding an attempt returns " + denied, async () => {
