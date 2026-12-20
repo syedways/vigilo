@@ -179,14 +179,17 @@ describe("Interactive dashboard", () => {
     const ui = createDomHarness("incidents", "http://localhost/incidents?state=firing");
     const host = ui.main.querySelector("[data-vigilo-incidents]")!;
     host.textContent = "Last known incidents";
+    const unexpected: string[] = [];
     const live = initIncidents(document, async (path) => {
-      if (String(path).startsWith("/api/v1/incidents")) {
+      if (String(path) === "/api/v1/incidents?state=firing") {
         return jsonResponse({ incidents: [{ ...incidentFields, id: 1, state: "firing", check_name: "bad", opened_at_ms: "now", last_evidence_at_ms: 1 }], next_cursor: null });
       }
-      return jsonResponse({ silences: [], dry_run: false, summaries: [], transitions: [], notifications: [], automations: [], next_cursor: null });
+      if (String(path) !== "/api/v1/silences") unexpected.push(String(path));
+      return jsonResponse({ silences: [] });
     })!;
     try {
       await live.refresh();
+      expect(unexpected).toEqual([]);
       expect(host.textContent).toBe("Last known incidents");
       expect(ui.live.textContent).toContain("Disconnected");
     } finally {
