@@ -191,8 +191,26 @@ async function incidentLists(load: Load, params: URLSearchParams) {
   return [firing, recovered];
 }
 
+function countsMatchPage(counts: Record<string, number>, rows: Action[], prefix: "" | "automation_", complete: boolean) {
+  const remaining = new Map<string, number>();
+  let total = 0;
+  for (const [key, count] of Object.entries(counts)) {
+    if (key.startsWith("automation_") !== (prefix === "automation_")) continue;
+    remaining.set(key, count);
+    total += count;
+  }
+  if (complete && total !== rows.length) return false;
+  for (const row of rows) {
+    const key = prefix + (row.status === "in_flight" ? "pending" : row.status);
+    const count = remaining.get(key);
+    if (!count) return false;
+    remaining.set(key, count - 1);
+  }
+  return true;
+}
+
 async function snapshot(load: Load, params: URLSearchParams, pinned: number) {
-  // a recovery can commit after the last list read and before either history read.
+  // recovery or action completion can commit between the list and history reads.
   for (let attempt = 0; attempt < 2; attempt++) {
     const [lists, silences] = await Promise.all([
       incidentLists(load, params),
@@ -211,6 +229,14 @@ async function snapshot(load: Load, params: URLSearchParams, pinned: number) {
       detail.transitions.transitions.some(step => step.to_state === "recovered") ||
       detail.notifications.notifications.some(n => n.event_kind === "recover")
     )) continue;
+    if (detail && visible.has(detail.item.id)) {
+      const counts = summary.summaries.find(row => row.incident_id === detail.item.id)?.counts;
+      const { notifications, automations } = detail;
+      if (!counts || !countsMatchPage(counts, notifications.notifications, "",
+        !params.get("notif_cursor") && !notifications.next_cursor)) continue;
+      if (!countsMatchPage(counts, automations.automations, "automation_",
+        !params.get("automation_cursor") && !automations.next_cursor)) continue;
+    }
     return { lists, summary, detail, silences: silences.silences };
   }
   throw new Error("Incident changed while loading history");

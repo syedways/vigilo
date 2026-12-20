@@ -589,7 +589,10 @@ describe("Interactive dashboard", () => {
           if (mode !== 200) return jsonResponse({}, mode);
           return jsonResponse({
             dry_run: true, summaries: q.get("incidents")?.split(",").map(id => ({
-              incident_id: Number(id), counts: { failed: 1, automation_succeeded: 1 },
+              incident_id: Number(id), counts: {
+                failed: 1, automation_succeeded: 1, automation_failed: 1, automation_uncertain: 1,
+                automation_suppressed: 1, automation_abandoned: 1, automation_dry_run: 1,
+              },
             })) ?? [],
           });
         case "/api/v1/silences":
@@ -835,6 +838,67 @@ describe("Interactive dashboard", () => {
     });
   }
 
+  it("retries when selected action totals and detail disagree in either read order", async () => {
+    const ui = createDomHarness("incidents", "http://localhost/incidents?state=firing");
+    let reads = 0;
+    let staleSummary = true;
+    let automationFailed = false;
+    let staleAutomation = false;
+    let missingNotification = false;
+    const fetchFn = async (path: string) => {
+      switch (new URL(path, ui.locationHref).pathname) {
+        case "/api/v1/incidents":
+          reads++;
+          return jsonResponse({ incidents: [
+            { id: 1, state: "firing", check_name: "Backup", opened_at_ms: 1000, last_evidence_at_ms: 1000 },
+          ] });
+        case "/api/v1/action-summaries": {
+          const counts = {
+            [staleSummary ? "pending" : "sent"]: 1,
+            [automationFailed ? "automation_failed" : "automation_pending"]: 1,
+          };
+          staleSummary = false;
+          return jsonResponse({ summaries: [{ incident_id: 1, counts }] });
+        }
+        case "/api/v1/notifications":
+          if (missingNotification) {
+            missingNotification = false;
+            return jsonResponse({ notifications: [] });
+          }
+          return jsonResponse({ notifications: [
+            { id: 1, status: "sent", created_at_ms: 1000, attempt_count: 1, max_attempts: 1 },
+          ] });
+        case "/api/v1/automations": {
+          const status = automationFailed && !staleAutomation ? "failed" : "in_flight";
+          staleAutomation = false;
+          return jsonResponse({ automations: [{ automation: "wake", status, created_at_ms: 1000 }] });
+        }
+        default:
+          return jsonResponse({ silences: [], transitions: [] });
+      }
+    };
+    const live = initIncidents(ui.doc, fetchFn as typeof fetch)!;
+    try {
+      await Bun.sleep(0);
+      expect(reads).toBe(2);
+      expect(ui.main.textContent).toContain("1 sent, 1 automation pending");
+      expect(ui.main.textContent).toContain("in_flight");
+      automationFailed = true;
+      staleAutomation = true;
+      await live.refresh();
+      expect(reads).toBe(4);
+      expect(ui.main.textContent).toContain("1 sent, 1 automation failed");
+      expect(ui.main.textContent).not.toContain("in_flight");
+      missingNotification = true;
+      await live.refresh();
+      expect(reads).toBe(6);
+      expect(ui.live.textContent).toContain("Live");
+    } finally {
+      live.destroy();
+      ui.restoreGlobal();
+    }
+  });
+
   for (const denied of [401, 403]) {
     it("clears incident evidence when expanding an attempt returns " + denied, async () => {
       const ui = createDomHarness("incidents", "http://localhost/incidents?incident=1");
@@ -849,7 +913,7 @@ describe("Interactive dashboard", () => {
           case "/api/v1/action-summaries":
             return jsonResponse({ summaries: [{ incident_id: 1, counts: { failed: 1 } }] });
           case "/api/v1/notifications":
-            return jsonResponse({ notifications: [{ id: 9, attempt_count: 1, max_attempts: 1, created_at_ms: 1000 }] });
+            return jsonResponse({ notifications: [{ id: 9, status: "failed", attempt_count: 1, max_attempts: 1, created_at_ms: 1000 }] });
           case "/api/v1/notifications/9/attempts":
             attemptReads++;
             return new Response(null, { status: denied });

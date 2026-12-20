@@ -375,26 +375,74 @@ fn section_labels(state: string) -> (string, string) {
   }
 }
 
-fn action_summary_label(summary: storage.IncidentActionSummary) -> string {
-  let entries: Slice<(int, string)> = [
+fn notification_counts(
+  summary: storage.IncidentActionSummary,
+) -> Slice<(int, string)> {
+  [
     (summary.sent, "sent"),
     (summary.pending, "pending"),
     (summary.failed, "failed"),
-    (summary.dry_run, "dry run"),
+    (summary.dry_run, "dry_run"),
     (summary.suppressed, "suppressed"),
-    (summary.automation_succeeded, "automation ok"),
-    (summary.automation_pending, "automation pending"),
-    (summary.automation_failed, "automation failed"),
-    (summary.automation_uncertain, "automation uncertain"),
-    (summary.automation_dry_run, "automation dry run"),
-    (summary.automation_suppressed, "automation suppressed"),
-    (summary.automation_abandoned, "automation abandoned"),
   ]
+}
+
+fn automation_counts(
+  summary: storage.IncidentActionSummary,
+) -> Slice<(int, string)> {
+  [
+    (summary.automation_succeeded, "succeeded"),
+    (summary.automation_pending, "pending"),
+    (summary.automation_failed, "failed"),
+    (summary.automation_uncertain, "uncertain"),
+    (summary.automation_dry_run, "dry_run"),
+    (summary.automation_suppressed, "suppressed"),
+    (summary.automation_abandoned, "abandoned"),
+  ]
+}
+
+fn action_summary_label(summary: storage.IncidentActionSummary) -> string {
   let mut parts: Slice<string> = []
-  for (count, label) in entries {
-    if count > 0 { parts = parts.append(f"{count} {label}") }
+  for (count, status) in notification_counts(summary) {
+    if count == 0 { continue }
+    let label = strings.ReplaceAll(status, "_", " ")
+    parts = parts.append(f"{count} {label}")
+  }
+  for (count, status) in automation_counts(summary) {
+    if count == 0 { continue }
+    let label = if status == "succeeded" {
+      "ok"
+    } else {
+      strings.ReplaceAll(status, "_", " ")
+    }
+    parts = parts.append(f"{count} automation {label}")
   }
   strings.Join(parts, ", ")
+}
+
+fn counts_match_page<T>(
+  counts: Slice<(int, string)>,
+  rows: Slice<T>,
+  status: fn(T) -> string,
+  complete: bool,
+) -> bool {
+  let mut remaining = Map.new<string, int>()
+  let mut total = 0
+  for (count, key) in counts {
+    remaining[key] = count
+    total += count
+  }
+  if complete && total != rows.length() { return false }
+  for row in rows {
+    let key = match status(row) {
+      "in_flight" => "pending",
+      other => other,
+    }
+    let count = remaining.get(key).unwrap_or(0)
+    if count == 0 { return false }
+    remaining[key] = count - 1
+  }
+  true
 }
 
 fn incident_summary(
@@ -531,12 +579,12 @@ fn incident_snapshot(
   } else {
     parse_positive_id(selected_param).map_err(|_| ApiError.Missing)?
   }
-  let mut selected_firing = false
+  let mut selected_state: Option<string> = None
   let mut incident_ids: Slice<int64> = []
   for (_, list) in lists {
     for item in list.incidents {
       if selected == 0 { selected = item.id }
-      if selected == item.id { selected_firing = item.state == "firing" }
+      if selected == item.id { selected_state = Some(item.state) }
       incident_ids = incident_ids.append(item.id)
     }
   }
@@ -583,6 +631,7 @@ fn incident_snapshot(
   let mut automations: Slice<AutomationInfo> = []
   let mut automation_next_href = ""
   let mut automation_reset_href = ""
+  let mut actions_match = true
   if selected > 0 && actions_opt.is_some() {
     let n_query = action_subquery(selected, notif_cursor)
     let n_list = list_notifications(handler, ctx, n_query)?
@@ -612,6 +661,23 @@ fn incident_snapshot(
     let a_query = action_subquery(selected, automation_cursor)
     let a_list = list_automations(actions_opt, ctx, a_query)?
     automations = a_list.automations
+    if selected_state.is_some() {
+      let counts = summaries
+        .get(selected)
+        .unwrap_or(storage.IncidentActionSummary { .. })
+      actions_match = counts_match_page(
+        notification_counts(counts),
+        notifications,
+        |n| n.status,
+        notif_cursor == "" && n_list.next_cursor.is_none(),
+      ) &&
+      counts_match_page(
+        automation_counts(counts),
+        automations,
+        |a| a.status,
+        automation_cursor == "" && a_list.next_cursor.is_none(),
+      )
+    }
     let (a_reset, a_next) = history_nav_links(
       base_nav,
       automation_cursor,
@@ -621,11 +687,11 @@ fn incident_snapshot(
     automation_reset_href = a_reset
     automation_next_href = a_next
   }
-  // a recovery can commit between reading the list and either history
+  // recovery or action completion can commit between the list and history reads
   let transitions = transition_list.transitions
   let recovered = transitions.any(|step| step.to_state == "recovered") ||
   notifications.any(|n| n.event_kind == "recover")
-  if selected_firing && recovered {
+  if !actions_match || (selected_state == Some("firing") && recovered) {
     if !retry { return Err(ApiError.Unavailable) }
     return incident_snapshot(handler, silences, ctx, raw_query, now_ms, false)
   }

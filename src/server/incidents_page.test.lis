@@ -249,8 +249,11 @@ fn incidents_page_renders_incidents_transitions_silences_and_404() -> Result<(),
   handler.incidents = Some(incidents)
   handler.dry_run = true
   let mut summaries = Map.new<int64, storage.IncidentActionSummary>()
+  let mut summary_reads = 0
   summaries[4] = storage.IncidentActionSummary {
-    dry_run: 1,
+    pending: 1,
+    failed: 1,
+    automation_succeeded: 1,
     automation_dry_run: 1,
     ..,
   }
@@ -392,7 +395,11 @@ fn incidents_page_renders_incidents_transitions_silences_and_404() -> Result<(),
         )
       },
       automation_by_id: |_, _| Ok(None),
-      summaries: |_, _| Ok(summaries),
+      summaries: |_, _| {
+        summary_reads += 1
+        if summary_reads == 1 { return Ok(Map.new()) }
+        Ok(summaries)
+      },
       checks: incidents.checks,
     },
   )
@@ -405,7 +412,10 @@ fn incidents_page_renders_incidents_transitions_silences_and_404() -> Result<(),
   let body = res.Body.map_or("", |b| b.String())
   assert body.contains("Public API")
   assert body.contains("Dry-run mode:")
-  assert body.contains("1 dry run, 1 automation dry run")
+  assert summary_reads == 2
+  assert body.contains(
+    "1 pending, 1 failed, 1 automation ok, 1 automation dry run",
+  )
   assert body.contains("Notifications for #4")
   assert body.contains("ntfy_alerts")
   assert body.contains("<details>")
@@ -484,6 +494,23 @@ fn incidents_page_renders_incidents_transitions_silences_and_404() -> Result<(),
     assert bad_res.Code == http.StatusNotFound
   }
   Ok(())
+}
+
+#[test]
+fn action_totals_cover_partial_pages_and_match_complete_histories() {
+  let counts = automation_counts(
+    storage.IncidentActionSummary {
+      automation_pending: 1,
+      automation_failed: 1,
+      ..,
+    },
+  )
+  let pending = ["in_flight"]
+  assert counts_match_page(counts, pending, |s| s, false)
+  assert !counts_match_page(counts, pending, |s| s, true)
+  assert counts_match_page(counts, ["in_flight", "failed"], |s| s, true)
+  assert !counts_match_page(counts, ["pending", "in_flight"], |s| s, false)
+  assert !counts_match_page(counts, ["uncertain"], |s| s, false)
 }
 
 #[test]
