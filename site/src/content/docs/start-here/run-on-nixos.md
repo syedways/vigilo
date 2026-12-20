@@ -123,8 +123,13 @@ job's invocation ID.
 Use this integration when the unit's final state describes the whole job.
 An `ExecCondition` skip is recorded as skipped. A unit whose start condition
 prevents activation can produce no completion event. The reporting deadline
-still applies. For services that remain active or produce several independent
-outcomes, use the [reporting CLI](/reference/reporting-cli/) after cleanup.
+still applies.
+
+If a quick retry triggers the same handler before it finishes, systemd can
+combine the starts and lose the second report. To capture every attempt, use
+the [reporting CLI](/reference/reporting-cli/) after each run's cleanup instead
+of mapping the job to a handler. Also use the CLI for services that remain
+active or produce several independent outcomes.
 See [Monitor a systemd job](/guides/job-completion/) for standalone units.
 
 ## Give an API client read access

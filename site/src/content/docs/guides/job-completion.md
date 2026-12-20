@@ -57,6 +57,11 @@ the backup job. Multiple triggers targeting the same instance can prevent
 systemd from passing the [monitored unit's metadata](https://www.freedesktop.org/software/systemd/man/latest/systemd.exec.html#MONITOR_SERVICE_RESULT).
 Both instances read the actual result from the environment.
 
+If two runs trigger the same handler while it is still running, systemd can
+combine the starts and lose the second report. To capture every rapid retry,
+use the [reporting CLI](/reference/reporting-cli/) inside the job after each
+run's cleanup instead of these handlers. Preserve the job's exit status.
+
 ```ini title="/etc/systemd/system/vigilo-backup@.service"
 [Unit]
 Description=Record backup completion for Vigilo
