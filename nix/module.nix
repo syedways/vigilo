@@ -395,6 +395,7 @@ let
     };
 in
 {
+  imports = [ (import ./reporter.nix { inherit defaultPackage credential; }) ];
   options.services.vigilo = {
     server = roleOptions "server" // {
       admin.passwordFile = lib.mkOption {
