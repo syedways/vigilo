@@ -591,7 +591,7 @@ describe("Interactive dashboard", () => {
             dry_run: true, summaries: q.get("incidents")?.split(",").map(id => ({
               incident_id: Number(id), counts: {
                 failed: 1, automation_succeeded: 1, automation_failed: 1, automation_uncertain: 1,
-                automation_suppressed: 1, automation_abandoned: 1, automation_dry_run: 1,
+                automation_suppressed: 1, automation_dry_run: 1,
               },
             })) ?? [],
           });
@@ -625,7 +625,7 @@ describe("Interactive dashboard", () => {
           ] });
         case "/api/v1/automations":
           return jsonResponse({
-            automations: ["succeeded", "failed", "uncertain", "suppressed", "abandoned", "dry_run"].map(status => ({
+            automations: ["succeeded", "failed", "uncertain", "suppressed", "dry_run"].map(status => ({
               automation: "wake", kind: "http_get", status, created_at_ms: now,
             })),
             next_cursor: "a+1",
@@ -651,7 +651,7 @@ describe("Interactive dashboard", () => {
       const text = ui.main.textContent;
       for (const part of ["Dry-run mode", "future_code", "private evidence", "1 failed, 1 automation ok",
         "Suppressed by router", "Silenced by deploy", "Planned window", "Next reminder",
-        "uncertain", "abandoned", "suppressed", "dry_run", "succeeded"]) expect(text).toContain(part);
+        "uncertain", "suppressed", "dry_run", "succeeded"]) expect(text).toContain(part);
       expect(text).toContain("1970-01-01T00:00:00Z to ");
       expect(text).toContain("Until 2026-12-16T01:00:00Z");
       expect(text.indexOf("Unknown → Pending")).toBeLessThan(text.indexOf("Pending → Firing"));
@@ -794,7 +794,7 @@ describe("Interactive dashboard", () => {
     }
   });
 
-  for (const evidence of ["transition", "notification"]) {
+  for (const evidence of ["transition", "notification", "superseded opening", "queued automation"]) {
     it("retries a filtered firing list when recovery appears in a " + evidence, async () => {
       const ui = createDomHarness("incidents", "http://localhost/incidents?state=firing&incident=4");
       const row = { id: 4, check_name: "Backup", opened_at_ms: 1000, last_evidence_at_ms: 2000 };
@@ -805,6 +805,11 @@ describe("Interactive dashboard", () => {
           case "/api/v1/incidents":
             reads++;
             return jsonResponse({ incidents: reads === 1 || persistent ? [{ ...row, state: "firing" }] : [] });
+          case "/api/v1/action-summaries": {
+            const counts = evidence === "queued automation" ? { automation_abandoned: 1 }
+              : evidence === "transition" ? {} : { suppressed: 1 };
+            return jsonResponse({ summaries: reads === 1 || persistent ? [{ incident_id: 4, counts }] : [] });
+          }
           case "/api/v1/incidents/4":
             return jsonResponse({ ...row, state: "recovered", recovered_at_ms: 2000 });
           case "/api/v1/incidents/4/transitions":
@@ -812,8 +817,14 @@ describe("Interactive dashboard", () => {
               { from_state: "firing", to_state: "recovered", occurred_at_ms: 2000 },
             ] : [] });
           case "/api/v1/notifications":
-            return jsonResponse({ notifications: evidence === "notification" ? [
-              { id: 7, event_kind: "recover", created_at_ms: 2000, attempt_count: 0, max_attempts: 1 },
+            return jsonResponse({ notifications: evidence === "notification" || evidence === "superseded opening" ? [{
+              id: 7, event_kind: evidence === "notification" ? "recover" : "open", status: "suppressed",
+              suppression_reason: evidence === "notification" ? "silence" : "superseded",
+              created_at_ms: 2000, attempt_count: 0, max_attempts: 1,
+            }] : [] });
+          case "/api/v1/automations":
+            return jsonResponse({ automations: evidence === "queued automation" ? [
+              { automation: "wake", status: "abandoned", created_at_ms: 1000, detail: "incident recovered before execution" },
             ] : [] });
           default:
             return jsonResponse({ summaries: [], automations: [], silences: [] });
@@ -831,6 +842,49 @@ describe("Interactive dashboard", () => {
         expect(reads).toBe(4);
         expect(ui.live.textContent).toContain("Disconnected");
         expect(ui.main.textContent).toBe(previous);
+      } finally {
+        live.destroy();
+        ui.restoreGlobal();
+      }
+    });
+  }
+
+  for (const cause of ["restart", "recovery"]) {
+    it("rechecks an off-list pinned incident when an automation is abandoned on " + cause, async () => {
+      const ui = createDomHarness("incidents", "http://localhost/incidents?state=firing&incident=4&transition_cursor=old");
+      let recovered = false;
+      let reads = 0;
+      const fetchFn = async (path: string) => {
+        switch (new URL(path, ui.locationHref).pathname) {
+          case "/api/v1/incidents":
+            reads++;
+            return jsonResponse({ incidents: [] });
+          case "/api/v1/incidents/4":
+            return jsonResponse({ id: 4, check_name: "Backup", opened_at_ms: 1000, last_evidence_at_ms: 2000,
+              state: recovered ? "recovered" : "firing" });
+          case "/api/v1/automations":
+            recovered = cause === "recovery";
+            return jsonResponse({ automations: [{
+              automation: "wake", status: "abandoned", created_at_ms: 1000,
+              detail: recovered ? "incident recovered before execution" : "server restarted",
+            }] });
+          default:
+            return jsonResponse({ transitions: [], notifications: [], silences: [], summaries: [] });
+        }
+      };
+      const live = initIncidents(ui.doc, fetchFn as typeof fetch)!;
+      try {
+        await Bun.sleep(0);
+        expect(ui.main.textContent).toContain("abandoned");
+        if (cause === "restart") {
+          expect(reads).toBe(1);
+          expect(ui.main.textContent).toContain("Firing");
+          expect(ui.main.textContent).toContain("server restarted");
+        } else {
+          expect(reads).toBe(2);
+          expect(ui.main.textContent).toContain("Recovered");
+          expect(ui.main.textContent).toContain("incident recovered before execution");
+        }
       } finally {
         live.destroy();
         ui.restoreGlobal();

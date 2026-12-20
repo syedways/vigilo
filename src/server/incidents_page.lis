@@ -689,9 +689,20 @@ fn incident_snapshot(
   }
   // recovery or action completion can commit between the list and history reads
   let transitions = transition_list.transitions
-  let recovered = transitions.any(|step| step.to_state == "recovered") ||
-  notifications.any(|n| n.event_kind == "recover")
-  if !actions_match || (selected_state == Some("firing") && recovered) {
+  let mut changed = !actions_match
+  if !changed && selected_state == Some("firing") {
+    changed = transitions.any(|step| step.to_state == "recovered") ||
+    notifications.any(|n| n.event_kind == "recover")
+    // abandonment and supersession can also occur on restart or a new reminder
+    let canceled = automations.any(|a| a.status == "abandoned") ||
+    notifications.any(|n| n.suppression_reason == Some("superseded"))
+    if !changed && canceled {
+      let incidents = incidents_opt.ok_or(ApiError.Missing)?
+      let current = get_incident(incidents, ctx, selected)?
+      changed = current.state != "firing"
+    }
+  }
+  if changed {
     if !retry { return Err(ApiError.Unavailable) }
     return incident_snapshot(handler, silences, ctx, raw_query, now_ms, false)
   }

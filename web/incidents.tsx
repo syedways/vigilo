@@ -225,10 +225,17 @@ async function snapshot(load: Load, params: URLSearchParams, pinned: number) {
       load<Summaries>("/api/v1/action-summaries" + query({ incidents: [...visible.keys()].join(",") })),
       selected ? readDetail(load, selected, params, visible) : undefined,
     ]);
-    if (detail?.item.state === "firing" && (
-      detail.transitions.transitions.some(step => step.to_state === "recovered") ||
-      detail.notifications.notifications.some(n => n.event_kind === "recover")
-    )) continue;
+    if (detail?.item.state === "firing") {
+      const { transitions, notifications, automations } = detail;
+      if (transitions.transitions.some(step => step.to_state === "recovered") ||
+        notifications.notifications.some(n => n.event_kind === "recover")) continue;
+      // abandonment and supersession can also occur on restart or a new reminder.
+      if (automations.automations.some(a => a.status === "abandoned") ||
+        notifications.notifications.some(n => n.suppression_reason === "superseded")) {
+        const current = await load<Incident>("/api/v1/incidents/" + detail.item.id);
+        if (current.state !== "firing") continue;
+      }
+    }
     if (detail && visible.has(detail.item.id)) {
       const counts = summary.summaries.find(row => row.incident_id === detail.item.id)?.counts;
       const { notifications, automations } = detail;
