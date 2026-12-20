@@ -14,22 +14,22 @@ export type Sample = {
   source: string;
   checked_at_ms: number;
   duration_ms: number;
-  status_code?: number | null;
-  tls_expires_at_ms?: number | null;
+  status_code: number | null;
+  tls_expires_at_ms: number | null;
 } & (
-  | { outcome: "skipped"; reason?: null; detail?: string | null }
-  | { outcome: "up"; reason?: null; detail?: null }
-  | { outcome: "down"; reason: FailureReason; detail?: string | null }
+  | { outcome: "skipped"; reason: null; detail: string | null }
+  | { outcome: "up"; reason: null; detail: null }
+  | { outcome: "down"; reason: FailureReason; detail: string | null }
 );
 
 export interface CheckInfo {
   id: string;
-  name?: string;
+  name: string;
   kind: ProbeKind;
-  group?: string | null;
-  link?: string | null;
-  stale?: boolean;
-  latest?: Sample | null;
+  group: string | null;
+  link: string | null;
+  stale: boolean;
+  latest: Sample | null;
 }
 
 export type CheckDetail = CheckInfo & { interval_ms: number; timeout_ms: number } & (
@@ -40,19 +40,19 @@ export type CheckDetail = CheckInfo & { interval_ms: number; timeout_ms: number 
 export interface ServerInfo {
   started_at_ms: number;
   uptime_ms: number;
-  startup_grace_ms?: number;
-  in_startup_grace?: boolean;
+  startup_grace_ms: number;
+  in_startup_grace: boolean;
 }
 
 export interface AgentInfo {
   name: string;
-  last_contact_ms?: number | null;
+  last_contact_ms: number | null;
   online: boolean;
 }
 
 export interface HistoryPage {
   samples: Sample[];
-  next_cursor?: string | null;
+  next_cursor: string | null;
 }
 
 export interface StatusSnapshot {
@@ -147,12 +147,12 @@ export function timestamp(value: unknown): value is number {
   return typeof value === "number" && Number.isInteger(value) && Math.abs(value) <= 8.64e15;
 }
 
-function optionalTimestamp(value: unknown) {
-  return value == null || timestamp(value);
+function nullableTimestamp(value: unknown) {
+  return value === null || timestamp(value);
 }
 
-function optionalString(value: unknown) {
-  return value == null || typeof value === "string";
+function nullableString(value: unknown) {
+  return value === null || typeof value === "string";
 }
 
 function isSample(value: unknown): value is Sample {
@@ -161,14 +161,14 @@ function isSample(value: unknown): value is Sample {
     typeof value.source !== "string" ||
     !timestamp(value.checked_at_ms) ||
     !Number.isSafeInteger(value.duration_ms) ||
-    (value.status_code != null && !Number.isSafeInteger(value.status_code)) ||
-    !optionalTimestamp(value.tls_expires_at_ms)
+    (value.status_code !== null && !Number.isSafeInteger(value.status_code)) ||
+    !nullableTimestamp(value.tls_expires_at_ms)
   )
     return false;
-  if (value.outcome === "skipped") return value.reason == null && optionalString(value.detail);
+  if (value.outcome === "skipped") return value.reason === null && nullableString(value.detail);
   return value.outcome === "up"
-    ? value.reason == null && value.detail == null
-    : value.outcome === "down" && isReason(value.reason) && optionalString(value.detail);
+    ? value.reason === null && value.detail === null
+    : value.outcome === "down" && isReason(value.reason) && nullableString(value.detail);
 }
 
 function isCheck(value: unknown): value is CheckInfo {
@@ -176,11 +176,11 @@ function isCheck(value: unknown): value is CheckInfo {
     record(value) &&
     typeof value.id === "string" &&
     (value.kind === "http" || value.kind === "tcp" || value.kind === "reported") &&
-    (value.name === undefined || typeof value.name === "string") &&
-    (value.stale === undefined || typeof value.stale === "boolean") &&
-    optionalString(value.group) &&
-    optionalString(value.link) &&
-    (value.latest == null || isSample(value.latest))
+    typeof value.name === "string" &&
+    typeof value.stale === "boolean" &&
+    nullableString(value.group) &&
+    nullableString(value.link) &&
+    (value.latest === null || isSample(value.latest))
   );
 }
 
@@ -200,7 +200,7 @@ export function isDetail(value: unknown): value is CheckDetail {
 
 export function isHistory(value: unknown): value is HistoryPage {
   return (
-    record(value) && Array.isArray(value.samples) && value.samples.every(isSample) && optionalString(value.next_cursor)
+    record(value) && Array.isArray(value.samples) && value.samples.every(isSample) && nullableString(value.next_cursor)
   );
 }
 
@@ -211,8 +211,8 @@ export function isStatus(value: unknown): value is StatusSnapshot {
     record(value.server) &&
     timestamp(value.server.started_at_ms) &&
     Number.isSafeInteger(value.server.uptime_ms) &&
-    (value.server.startup_grace_ms === undefined || Number.isSafeInteger(value.server.startup_grace_ms)) &&
-    (value.server.in_startup_grace === undefined || typeof value.server.in_startup_grace === "boolean") &&
+    Number.isSafeInteger(value.server.startup_grace_ms) &&
+    typeof value.server.in_startup_grace === "boolean" &&
     Array.isArray(value.checks) &&
     value.checks.every(isCheck) &&
     Array.isArray(value.agents) &&
@@ -221,7 +221,7 @@ export function isStatus(value: unknown): value is StatusSnapshot {
         record(a) &&
         typeof a.name === "string" &&
         typeof a.online === "boolean" &&
-        optionalTimestamp(a.last_contact_ms),
+        nullableTimestamp(a.last_contact_ms),
     )
   );
 }
@@ -286,7 +286,7 @@ export function filterChecks(
   const out: CheckInfo[] = [];
   for (const check of checks) {
     if (needle) {
-      const hay = `${check.id}\n${check.name ?? ""}\n${check.group ?? ""}`.toLowerCase();
+      const hay = `${check.id}\n${check.name}\n${check.group ?? ""}`.toLowerCase();
       if (!hay.includes(needle)) continue;
     }
     if (statusFilter !== "all" && checkGroup(check) !== statusFilter) continue;

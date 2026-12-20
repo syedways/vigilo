@@ -88,27 +88,41 @@ function createDomHarness(initialPage: "overview" | "checks" | "agents" | "incid
 }
 
 describe("Interactive dashboard", () => {
+  const sampleDefaults = { reason: null, detail: null, status_code: null, tls_expires_at_ms: null };
+  const server = { started_at_ms: 0, uptime_ms: 10, startup_grace_ms: 100, in_startup_grace: true };
+
   it("rejects incompatible API payloads before rendering", () => {
-    const sample = { source: "server", checked_at_ms: 1, duration_ms: 2, outcome: "up" };
-    expect(isHistory({ samples: [{ ...sample, checked_at_ms: 9e15 }] })).toBe(false);
-    expect(isHistory({ samples: [{ ...sample, reason: "timeout" }] })).toBe(false);
-    expect(isHistory({ samples: [{ ...sample, outcome: "down", reason: "unknown" }] })).toBe(false);
-    const tcp = { id: "db", kind: "tcp", interval_ms: 10, timeout_ms: 2, expected_status: null, follow_redirects: null };
+    const sample = { ...sampleDefaults, source: "server", checked_at_ms: 1, duration_ms: 2, outcome: "up" };
+    const history = (item: unknown) => isHistory({ samples: [item], next_cursor: null });
+    expect(history(sample)).toBe(true);
+    expect(history({ ...sample, checked_at_ms: 9e15 })).toBe(false);
+    expect(history({ ...sample, reason: "timeout" })).toBe(false);
+    expect(history({ ...sample, outcome: "down", reason: "unknown" })).toBe(false);
+    const tcp = { id: "db", name: "DB", group: null, link: null, kind: "tcp", stale: true, latest: sample,
+      interval_ms: 10, timeout_ms: 2, expected_status: null, follow_redirects: null };
+    const status = { captured_at_ms: 10, server, checks: [tcp], agents: [] };
+    expect(isDetail(tcp)).toBe(true);
+    expect(isStatus(status)).toBe(true);
+    for (const key of ["stale", "latest", "group", "link", "name"]) {
+      const incomplete = { ...tcp };
+      Reflect.deleteProperty(incomplete, key);
+      expect(isDetail(incomplete), key).toBe(false);
+      expect(isStatus({ ...status, checks: [incomplete] }), key).toBe(false);
+    }
     expect(isDetail({ ...tcp, follow_redirects: true })).toBe(false);
-    const server = { started_at_ms: 0, uptime_ms: 10 };
-    expect(isStatus({ captured_at_ms: 10, server, checks: [tcp], agents: [{ name: "nuc", online: "true" }] })).toBe(false);
+    expect(isStatus({ ...status, agents: [{ name: "nuc", last_contact_ms: null, online: "true" }] })).toBe(false);
   });
 
   it("distinguishes an overdue success from a missing report and omits probe timing", async () => {
     const harness = createDomHarness("checks", "http://127.0.0.1:8080/checks?check=backup");
     const now = Date.now();
-    const latest = { source: "storage", checked_at_ms: now, duration_ms: 0, outcome: "down", reason: "job_failed" };
-    let check: CheckDetail = { id: "backup", kind: "reported", stale: true, latest, interval_ms: 60000, timeout_ms: 0, expected_status: null, follow_redirects: null };
+    const latest = { ...sampleDefaults, source: "storage", checked_at_ms: now, duration_ms: 0, outcome: "down", reason: "job_failed" };
+    let check: CheckDetail = { id: "backup", name: "backup", group: null, link: null, kind: "reported", stale: true, latest, interval_ms: 60000, timeout_ms: 0, expected_status: null, follow_redirects: null };
     let history = [latest];
     const handle = initDashboard(document, async (input) => {
       const path = new URL(String(input), window.location.href).pathname;
       if (path === "/api/v1/status") return jsonResponse({
-        captured_at_ms: now, server: { started_at_ms: now, uptime_ms: 0 }, checks: [check], agents: [],
+        captured_at_ms: now, server: { ...server, started_at_ms: now, uptime_ms: 0 }, checks: [check], agents: [],
       });
       if (path === "/api/v1/checks/backup") return jsonResponse(check);
       if (path === "/api/v1/checks/backup/history") return jsonResponse({ samples: history, next_cursor: null });
@@ -755,15 +769,15 @@ describe("Interactive dashboard", () => {
   it("handles grouping, search, filters, focus preservation, stale, backoff, and 401 halt", async () => {
     const now = 1797382800000;
     let checksPayload: CheckInfo[] = [
-      { id: "api", name: "Public API", kind: "http", group: "Web", link: "https://api.example/", stale: false, latest: { source: "server", checked_at_ms: now, duration_ms: 12, outcome: "up", status_code: 200 } },
-      { id: "db", name: "Primary DB", kind: "tcp", group: "Storage", link: null, stale: false, latest: { source: "server", checked_at_ms: now, duration_ms: 45, outcome: "down", reason: "connect", detail: "connection refused" } },
+      { id: "api", name: "Public API", kind: "http", group: "Web", link: "https://api.example/", stale: false, latest: { ...sampleDefaults, source: "server", checked_at_ms: now, duration_ms: 12, outcome: "up", status_code: 200 } },
+      { id: "db", name: "Primary DB", kind: "tcp", group: "Storage", link: null, stale: false, latest: { ...sampleDefaults, source: "server", checked_at_ms: now, duration_ms: 45, outcome: "down", reason: "connect", detail: "connection refused" } },
       { id: "queue", name: "queue", kind: "http", group: null, link: null, stale: false, latest: null },
     ];
     let agentsPayload: AgentInfo[] = [
       { name: "nuc", last_contact_ms: now, online: true },
       { name: "backup", last_contact_ms: null, online: false },
     ];
-    let mode: "ok" | "fail" | "unauth" = "ok";
+    let mode: "ok" | "fail" | "unauth" | "malformed" = "ok";
 
     const harness = createDomHarness("overview");
     try {
@@ -775,7 +789,7 @@ describe("Interactive dashboard", () => {
           return jsonResponse({
             captured_at_ms: now,
             server: { started_at_ms: now - 65_000, uptime_ms: 65_000, startup_grace_ms: 0, in_startup_grace: false },
-            checks: checksPayload,
+            checks: mode === "malformed" ? [{ ...checksPayload[0], name: "Invalid", stale: undefined }] : checksPayload,
             agents: agentsPayload,
           });
         }
@@ -796,14 +810,21 @@ describe("Interactive dashboard", () => {
       const apiRow = harness.main.querySelector('tr[data-check-id="api"]')!;
       expect(apiRow.children[0].textContent).toBe("Public API (Link)");
 
+      const lastGood = harness.main.textContent;
+      mode = "malformed";
+      await handle.refresh();
+      expect(harness.live.textContent).toContain("Disconnected");
+      expect(harness.main.textContent).toBe(lastGood);
+      mode = "ok";
+
       // Focus the `api` check link while it is in `up`, then move it to `attention` on refresh.
       const apiLink = harness.main.querySelector('tr[data-check-id="api"] a')!;
       apiLink.focus();
       expect(document.activeElement).toBe(apiLink);
 
       checksPayload = [
-        { id: "api", name: "Public API", kind: "http", group: "Web", link: null, stale: false, latest: { source: "server", checked_at_ms: now + 30_000, duration_ms: 5001, outcome: "down", reason: "timeout" } },
-        { id: "db", name: "Primary DB", kind: "tcp", group: "Storage", link: null, stale: false, latest: { source: "server", checked_at_ms: now + 30_000, duration_ms: 45, outcome: "down", reason: "connect" } },
+        { id: "api", name: "Public API", kind: "http", group: "Web", link: null, stale: false, latest: { ...sampleDefaults, source: "server", checked_at_ms: now + 30_000, duration_ms: 5001, outcome: "down", reason: "timeout" } },
+        { id: "db", name: "Primary DB", kind: "tcp", group: "Storage", link: null, stale: false, latest: { ...sampleDefaults, source: "server", checked_at_ms: now + 30_000, duration_ms: 45, outcome: "down", reason: "connect" } },
         { id: "queue", name: "queue", kind: "http", group: null, link: null, stale: false, latest: null },
       ];
       await handle.refresh();
@@ -922,7 +943,7 @@ describe("Interactive dashboard", () => {
         follow_redirects: false,
         stale: false,
         latest: {
-          source: "server",
+          ...sampleDefaults, source: "server",
           checked_at_ms: now,
           duration_ms: 42,
           outcome: "down",
@@ -944,7 +965,7 @@ describe("Interactive dashboard", () => {
         follow_redirects: null,
         stale: false,
         latest: {
-          source: "server",
+          ...sampleDefaults, source: "server",
           checked_at_ms: now,
           duration_ms: 9,
           outcome: "up",
@@ -953,7 +974,7 @@ describe("Interactive dashboard", () => {
       const apiHistoryPage1: HistoryPage = {
         samples: [
           {
-            source: "server",
+            ...sampleDefaults, source: "server",
             checked_at_ms: now,
             duration_ms: 42,
             outcome: "down",
@@ -963,7 +984,7 @@ describe("Interactive dashboard", () => {
             detail: "expected 200, got 503",
           },
           {
-            source: "server",
+            ...sampleDefaults, source: "server",
             checked_at_ms: now - 15_000,
             duration_ms: 19,
             outcome: "up",
@@ -976,7 +997,7 @@ describe("Interactive dashboard", () => {
       const apiHistoryPage2: HistoryPage = {
         samples: [
           {
-            source: "server",
+            ...sampleDefaults, source: "server",
             checked_at_ms: now - 30_000,
             duration_ms: 24,
             outcome: "up",
@@ -989,7 +1010,7 @@ describe("Interactive dashboard", () => {
       const dbHistoryPage: HistoryPage = {
         samples: [
           {
-            source: "server",
+            ...sampleDefaults, source: "server",
             checked_at_ms: now,
             duration_ms: 9,
             outcome: "up",
@@ -1216,9 +1237,10 @@ describe("Interactive dashboard", () => {
     expect(checkDisplayName({ id: "api", kind: "http" })).toBe("api");
     expect(checkDisplayName({ id: "api", name: "Public API", kind: "http" })).toBe("Public API");
     expect(checkOutcomeLabel({ id: "q", kind: "http", latest: null }, true)).toBe("Startup grace");
+    expect(checkOutcomeLabel({ id: "q", kind: "reported", latest: null }, true)).toBe("Pending");
     expect(checkOutcomeLabel({ id: "q", kind: "http", latest: null }, false)).toBe("Pending");
-    expect(checkOutcomeLabel({ id: "q", kind: "http", stale: true, latest: { source: "server", checked_at_ms: 0, duration_ms: 1, outcome: "up" } })).toBe("Up (Stale)");
-    expect(checkOutcomeTone({ id: "q", kind: "http", stale: true, latest: { source: "server", checked_at_ms: 0, duration_ms: 1, outcome: "up" } })).toBe("warn");
+    expect(checkOutcomeLabel({ id: "q", kind: "http", stale: true, latest: { ...sampleDefaults, source: "server", checked_at_ms: 0, duration_ms: 1, outcome: "up" } })).toBe("Up (Stale)");
+    expect(checkOutcomeTone({ id: "q", kind: "http", stale: true, latest: { ...sampleDefaults, source: "server", checked_at_ms: 0, duration_ms: 1, outcome: "up" } })).toBe("warn");
     expect(kindLabel("http")).toBe("HTTP");
     expect(kindLabel("tcp")).toBe("TCP");
     expect(reasonLabel("unexpected_response")).toBe("Unexpected response");
