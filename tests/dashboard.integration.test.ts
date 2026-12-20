@@ -1127,7 +1127,7 @@ describe("Interactive dashboard", () => {
             server: { started_at_ms: now - 65_000, uptime_ms: 65_000, startup_grace_ms: 0, in_startup_grace: false },
             // extra fields on a summary cannot establish a valid check detail
             checks: checksPayload.map(check => check.id === "db"
-              ? { ...check, kind: "http", interval_ms: 1000, expected_status: {} } : check),
+              ? { ...check, kind: "http", interval_ms: 1000, timeout_ms: 200, follow_redirects: false, expected_status: [204] } : check),
             agents: agentsPayload,
           });
         }

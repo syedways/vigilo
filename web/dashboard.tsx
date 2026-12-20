@@ -478,16 +478,16 @@ export function initDashboard(doc: Document = document, fetchFn: typeof fetch = 
     const renderDetail = () => {
       const selected = state.selection.kind === "pending" ? undefined : state.selection;
       const samples = selected?.samples ?? [];
-      const fallback = state.checks.find((c) => c.id === state.selection.id);
-      const check = selected?.detail ?? fallback;
+      const check = selected?.detail ?? state.checks.find((c) => c.id === state.selection.id);
       // reported jobs can have historical runs without a current result.
-      const detail =
+      const source =
         check && check.kind !== "reported" && !check.latest && samples[0] ? { ...check, latest: samples[0] } : check;
       const now = Date.now();
-      const latest = detail?.latest;
+      const latest = source?.latest;
       const tls = latest?.tls_expires_at_ms;
       const signature = JSON.stringify([
-        detail,
+        source,
+        state.selection.kind,
         samples,
         selected?.cursor,
         Boolean(paging),
@@ -505,7 +505,8 @@ export function initDashboard(doc: Document = document, fetchFn: typeof fetch = 
       const focus = sameCheck ? detailFocus(detailHost, doc.activeElement) : undefined;
       detailHost.replaceChildren(
         <CheckDetailPanel
-          source={detail}
+          source={source}
+          detail={selected?.detail}
           inStartupGrace={Boolean(state.server?.in_startup_grace)}
           samples={samples}
           historyFilter={state.historyFilter}

@@ -4,7 +4,7 @@
 import { DataTable, ToggleGroup } from "./controls";
 import { type Child, Fragment, h } from "./dom";
 import {
-  isDetail,
+  type CheckDetail,
   type CheckInfo,
   type HistoryFilter,
   type Sample,
@@ -332,6 +332,7 @@ function buildDiagnostics(source: CheckInfo, latest: Sample | null, tls: ReturnT
 
 export function CheckDetailPanel({
   source,
+  detail,
   inStartupGrace,
   samples,
   historyFilter,
@@ -342,6 +343,7 @@ export function CheckDetailPanel({
   onLoadMore,
 }: {
   source: CheckInfo | undefined;
+  detail: CheckDetail | undefined;
   inStartupGrace: boolean;
   samples: readonly Sample[];
   historyFilter: HistoryFilter;
@@ -361,7 +363,6 @@ export function CheckDetailPanel({
 
   const displayName = checkDisplayName(source);
   const extUrl = safeHttpUrl(source.link);
-  const detail = isDetail(source) ? source : undefined;
   const latest = source.latest ?? null;
   const outcomeText = checkOutcomeLabel(source, inStartupGrace);
   const outcomeTone = checkOutcomeTone(source);
