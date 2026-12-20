@@ -847,10 +847,11 @@ describe("Interactive dashboard", () => {
       expect(harness.main.textContent).toBe(lastGood);
       mode = "ok";
 
-      // Focus the `api` check link while it is in `up`, then move it to `attention` on refresh.
-      const apiLink = harness.main.querySelector('tr[data-check-id="api"] a')!;
-      apiLink.focus();
-      expect(document.activeElement).toBe(apiLink);
+      // keep the external target focused until it disappears on the next update
+      const external = 'tr[data-check-id="api"] [data-check-ext] a';
+      harness.main.querySelector(external)!.focus();
+      await handle.refresh();
+      expect(document.activeElement).toBe(harness.main.querySelector(external));
 
       checksPayload = [
         { id: "api", name: "Public API", kind: "http", group: "Web", link: null, stale: false, latest: { ...sampleDefaults, source: "server", checked_at_ms: now + 30_000, duration_ms: 5001, outcome: "down", reason: "timeout" } },

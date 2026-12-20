@@ -69,9 +69,17 @@ interface DashboardState {
 function focusRestorer(doc: Document, root: Element): () => void {
   const active = doc.activeElement;
   if (!active || !root.contains(active)) return () => {};
-  const check = active.closest("tr")?.getAttribute("data-check-id");
-  if (check) return () => root.querySelector<HTMLElement>(`tr[data-check-id="${CSS.escape(check)}"] a`)?.focus();
-  const agent = active.closest("tr")?.getAttribute("data-agent-name");
+  const row = active.closest("tr");
+  const check = row?.getAttribute("data-check-id");
+  if (check) {
+    const external = active.closest("[data-check-ext]") !== null;
+    return () => {
+      const current = root.querySelector(`tr[data-check-id="${CSS.escape(check)}"]`);
+      const target = external ? current?.querySelector<HTMLAnchorElement>("[data-check-ext] a") : null;
+      (target ?? current?.querySelector("a"))?.focus();
+    };
+  }
+  const agent = row?.getAttribute("data-agent-name");
   return () => {
     if (agent) root.querySelector<HTMLElement>(`tr[data-agent-name="${CSS.escape(agent)}"]`)?.focus();
   };
