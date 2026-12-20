@@ -2,12 +2,17 @@
 {
   config,
   lib,
+  pkgs,
   utils,
   ...
 }:
 let
   cfg = config.services.vigilo.reporters;
   id = lib.types.strMatching "[a-z0-9_-]{1,128}";
+  # drop-ins for backup- and backup@ would also match other services.
+  jobUnit = lib.types.either
+    (lib.types.strMatching "[a-zA-Z0-9_.:-]*[a-zA-Z0-9_.:]")
+    (lib.types.strMatching "[a-zA-Z0-9_.:-]+@[a-zA-Z0-9_.@:-]+");
   reporter = lib.types.submodule {
     options = {
       serverUrl = lib.mkOption {
@@ -24,12 +29,12 @@ let
         description = "systemd time between attempts to flush pending results";
       };
       jobs = lib.mkOption {
-        type = lib.types.attrsOf (lib.types.strMatching "[a-zA-Z0-9_.@:-]+");
+        type = lib.types.attrsOf jobUnit;
         default = { };
         example = {
           snapshot = "nightly-backup";
         };
-        description = "reported check IDs mapped to existing oneshot service names without .service";
+        description = "reported check IDs mapped to concrete oneshot services without .service, including named instances";
       };
       package = lib.mkOption {
         type = lib.types.package;
@@ -41,7 +46,7 @@ let
   prefix = source: builtins.substring 0 16 (builtins.hashString "sha256" source);
   account = source: "vigilo-r-${prefix source}";
   delivery = source: "vigilo-deliver-${source}";
-  services =
+  units =
     source: sender:
     let
       user = account source;
@@ -77,14 +82,18 @@ let
         check: unit:
         let
           # systemd omits MONITOR_* when a handler has two incoming trigger edges.
-          handler = "vigilo-record-${prefix source}-${check}@";
+          handler = "vigilo-record-${prefix source}-${check}";
         in
         {
-          ${unit} = {
-            onSuccess = [ "${handler}success.service" ];
-            onFailure = [ "${handler}failure.service" ];
-          };
-          ${handler} = {
+          # a standalone instance unit would shadow the job's template.
+          packages = [
+            (pkgs.writeTextDir "lib/systemd/system/${unit}.service.d/${handler}.conf" ''
+              [Unit]
+              OnSuccess=${handler}@success.service
+              OnFailure=${handler}@failure.service
+            '')
+          ];
+          services."${handler}@" = {
             description = "Record completion of ${unit} for ${source}";
             serviceConfig = common // {
               PrivateNetwork = true;
@@ -101,7 +110,15 @@ let
     lib.mkMerge (
       [
         {
-          ${name} = {
+          timers.${name} = {
+            wantedBy = [ "timers.target" ];
+            timerConfig = {
+              OnBootSec = sender.retryInterval;
+              OnUnitInactiveSec = sender.retryInterval;
+              AccuracySec = "1s";
+            };
+          };
+          services.${name} = {
             description = "Deliver queued Vigilo results for ${source}";
             after = [ "network.target" ];
             serviceConfig = common // {
@@ -141,17 +158,6 @@ in
       }
     ) cfg;
     users.groups = lib.mapAttrs' (source: _: lib.nameValuePair (account source) { }) cfg;
-    systemd.services = lib.mkMerge (lib.mapAttrsToList services cfg);
-    systemd.timers = lib.mapAttrs' (
-      source: sender:
-      lib.nameValuePair (delivery source) {
-        wantedBy = [ "timers.target" ];
-        timerConfig = {
-          OnBootSec = sender.retryInterval;
-          OnUnitInactiveSec = sender.retryInterval;
-          AccuracySec = "1s";
-        };
-      }
-    ) cfg;
+    systemd = lib.mkMerge (lib.mapAttrsToList units cfg);
   };
 }

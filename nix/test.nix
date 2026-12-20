@@ -2,7 +2,6 @@
 { lib, pkgs, ... }:
 let
   jobs = {
-    snapshot.script = "sleep 2";
     upload = {
       script = "echo ran >> /run/job-runs; exit 23";
       serviceConfig.ExecStopPost = "${pkgs.coreutils}/bin/touch /run/job-cleaned";
@@ -17,12 +16,27 @@ let
       serviceConfig.ExecCondition = "${pkgs.coreutils}/bin/false";
     };
   };
+  bindings = lib.mapAttrs (name: _: name) jobs // {
+    snapshot = "backup@east";
+    replica = "backup@west";
+  };
   tokenFile = "/run/vigilo-token-%n";
 in
 {
   name = "vigilo";
   requiredFeatures.kvm = requireKvm;
-  nodes.machine = { config, ... }: {
+  nodes.machine = { config, options, ... }: {
+    assertions = [
+      {
+        assertion =
+          let
+            reporter = options.services.vigilo.reporters.type.getSubOptions [ ];
+            accepts = reporter.jobs.type.nestedTypes.elemType.check;
+          in
+          !accepts "backup@" && !accepts "backup-";
+        message = "Vigilo must reject service templates and drop-in prefixes";
+      }
+    ];
     imports = [ module ];
     system.stateVersion = "26.11";
     documentation.enable = false;
@@ -48,6 +62,14 @@ in
         } job
       ) jobs
       // {
+        "backup@" = {
+          serviceConfig.Type = "oneshot";
+          script = ''
+            echo "$INVOCATION_ID" > "/run/$1-id"
+            sleep 2
+          '';
+          scriptArgs = "%i";
+        };
         # a single disposable job with two independent results and no network access.
         trial = {
           serviceConfig = {
@@ -86,7 +108,7 @@ in
       reporters.backup = {
         tokenFile = "/run/vigilo-reporter";
         serverUrl = "http://127.0.0.1:8080";
-        jobs = lib.mapAttrs (name: _: name) jobs;
+        jobs = bindings;
         retryInterval = "6s";
       };
       server = {
@@ -140,7 +162,7 @@ in
               failure_threshold = 1;
             })
             (
-              jobs
+              bindings
               // {
                 local_copy = { };
                 remote_copy = { };
@@ -269,7 +291,7 @@ in
     assert len(local) == 2 and local[0]["run_id"] == local[1]["run_id"]
     assert local[0]["observed_at_ms"] == local[1]["observed_at_ms"]
     machine.fail(f"systemctl restart {sender}", timeout=timeout)
-    machine.succeed("systemctl start snapshot skipped", timeout=timeout)
+    machine.succeed("systemctl start backup@east backup@west skipped", timeout=timeout)
     for name in ("timed", "interrupted"):
         machine.fail(f"systemctl start {name}", timeout=timeout)
     machine.succeed(f"systemctl start {server}", timeout=timeout)
@@ -282,6 +304,7 @@ in
     results = {job["id"]: job["latest"] for job in actual["checks"]}
     for name, outcome, stage in (
         ("snapshot", "success", "success"),
+        ("replica", "success", "success"),
         ("upload", "failure", "exit-code"),
         ("timed", "failure", "timeout"),
         ("interrupted", "failure", "signal"),
@@ -289,6 +312,9 @@ in
     ):
         result = results[name]
         assert result and result["outcome"] == outcome and result["stage"] == stage, results
+    for check, instance in (("snapshot", "east"), ("replica", "west")):
+        run = machine.succeed(f"cat /run/{instance}-id", timeout=timeout).strip()
+        assert results[check]["run_id"] == run
     assert results["upload"]["exit_status"] == 23
     assert machine.succeed("cat /run/job-runs", timeout=timeout).strip() == "ran"
     assert "LoadCredential=" not in machine.succeed("systemctl cat upload", timeout=timeout)
