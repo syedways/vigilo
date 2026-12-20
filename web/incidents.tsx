@@ -279,6 +279,7 @@ async function incidentChanged(load: Load, detail: Awaited<ReturnType<typeof rea
     notifications.notifications.some((n) => n.suppression_reason === "superseded");
   if (!dispatched && !canceled) return false;
   const current = await load("/api/v1/incidents/" + item.id, isIncident);
+  if (current.id !== item.id) throw new Error("Incident ID mismatch");
   return current.state !== item.state || current.next_reminder_at_ms !== due;
 }
 
@@ -290,11 +291,15 @@ async function snapshot(load: Load, params: URLSearchParams, pinned: number) {
     for (const list of lists) {
       for (const item of list.incidents) visible.set(item.id, item);
     }
-    const selected = Number(params.get("incident")) || pinned || visible.keys().next().value;
+    const ids = [...visible.keys()];
+    const selected = Number(params.get("incident")) || pinned || ids[0];
     const [summary, detail] = await Promise.all([
-      load("/api/v1/action-summaries" + query({ incidents: [...visible.keys()].join(",") }), isSummaries),
+      load("/api/v1/action-summaries" + query({ incidents: ids.join(",") }), isSummaries),
       selected ? readDetail(load, selected, params, visible) : undefined,
     ]);
+    if (summary.summaries.length !== ids.length || summary.summaries.some((row, i) => row.incident_id !== ids[i])) {
+      throw new Error("Incident summaries do not match the requested IDs");
+    }
     if (detail && visible.has(detail.item.id)) {
       const counts = summary.summaries.find((row) => row.incident_id === detail.item.id)?.counts;
       const { notifications, automations } = detail;

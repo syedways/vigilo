@@ -204,6 +204,7 @@ describe("Interactive dashboard", () => {
       opened_at_ms: now, next_reminder_at_ms: now + 60_000, last_evidence_at_ms: now,
       reason: "future_code", detail: "<script>private evidence</script>", suppressed_by: "router", silenced_by: "deploy",
     };
+    let summaryIds: string[] | undefined;
     let wrongOwner = false;
     let overlap = true;
     let recoveredDuringRead = false;
@@ -236,12 +237,12 @@ describe("Interactive dashboard", () => {
         case "/api/v1/action-summaries":
           if (mode !== 200) return jsonResponse({}, mode);
           return jsonResponse({
-            dry_run: true, summaries: q.get("incidents")?.split(",").map(id => ({
+            dry_run: true, summaries: (summaryIds ?? q.get("incidents")?.split(",") ?? []).map(id => ({
               incident_id: Number(id), counts: {
                 failed: 2, automation_succeeded: 1, automation_failed: 2, automation_uncertain: 1,
                 automation_suppressed: 1, automation_dry_run: 1,
               },
-            })) ?? [],
+            })),
           });
         case "/api/v1/silences":
           return jsonResponse({ next_cursor: null, silences: [
@@ -294,6 +295,12 @@ describe("Interactive dashboard", () => {
       expect(requests).toContain("/api/v1/action-summaries?incidents=2%2C4");
       expect(ui.main.querySelectorAll("#incident-4")).toHaveLength(1);
       expect(ui.main.textContent).toContain("Notifications for #2");
+      for (summaryIds of [["2"], ["4", "2"], ["2", "2"], ["2", "4", "5"]]) {
+        await live.refresh();
+        expect(ui.live.textContent).toContain("Disconnected");
+        expect(ui.main.querySelector("#incident-4")).not.toBeNull();
+      }
+      summaryIds = undefined;
       overlap = false;
       expect(requests.some(p => p.endsWith("/attempts"))).toBe(false);
       const text = ui.main.textContent;
@@ -355,6 +362,12 @@ describe("Interactive dashboard", () => {
       expect(ui.main.textContent).toContain("Notifications for #2");
       expect(ui.main.textContent).toContain("#1 interrupted");
       expect(ui.main.querySelector("#incident-3")).not.toBeNull();
+      summaryIds = [];
+      await live.refresh();
+      expect(ui.live.textContent).toContain("Disconnected");
+      expect(ui.main.textContent).not.toContain("No incidents on this page.");
+      summaryIds = undefined;
+      await live.refresh();
       const refreshedAttempts = ui.main.querySelector("#attempts-7")!;
       refreshedAttempts.click();
       delayAttempts = true;
