@@ -32,7 +32,7 @@ can retry immediately.
 ## Named results
 
 [Register the source and its expected checks](/reference/configuration/#register-a-reporting-source).
-Make an HTTP request with the source token.
+Use the [reporting CLI](/reference/reporting-cli/) or make an HTTP request.
 Send its token as `Authorization: Bearer <token>` to `POST /api/v1/report/results`.
 The reporting protocol accepts one JSON object or an array of 1 to 64 objects,
 up to 64 KiB total. Use HTTPS outside loopback. Send one source per request.

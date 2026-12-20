@@ -1,0 +1,130 @@
+---
+title: Reporting CLI
+description: Record job outcomes locally and deliver the same evidence after an outage.
+---
+
+Use `vigilo report` after a job finishes. Use `vigilo collect` to read one or
+more existing results or retry a queue. Both commands work without a running
+agent. They never launch the job.
+
+## Record one outcome
+
+```sh
+vigilo report --source nas --check backup --outcome failure \
+  --stage copy --exit-status 23
+```
+
+This writes one JSON object to standard output. Without delivery options,
+neither a configuration file nor a credential is needed.
+
+| Option | Meaning |
+| --- | --- |
+| `--source` | Reporting source ID. Required on both commands, including retries. |
+| `--check` | Reported check ID. Required on `report`. |
+| `--outcome` | `success`, `failure` or `skipped`. Required unless using `--systemd`. |
+| `--run-id` | Identifier shared by outcomes of one execution. Defaults to a fresh random ID. |
+| `--observed-at-ms` | Positive Unix timestamp in decimal milliseconds. Leading zeros are allowed. Defaults to the current time. |
+| `--stage` | Optional stage identifier, such as `copy` or `verify`. |
+| `--exit-status` | Optional integer between 0 and 255. |
+| `--systemd` | Derive the outcome and evidence from the unit's completion metadata. |
+
+Use up to 128 lowercase ASCII letters, digits, hyphens or underscores for each
+source and check ID. The source name `server` is reserved. Stages use the same
+characters with a limit of 64. Run IDs allow up to 128 characters and also
+accept uppercase ASCII letters and periods. Keep command lines, secrets and
+raw output out of every field.
+
+With `--systemd`, the service result becomes the stage. Vigilo reports
+`success` as success, `exec-condition` as skipped and other results as
+failure. It records a numeric exit status for a normal exit. It uses the
+invocation ID when available unless you specify a run ID. If
+`MONITOR_SERVICE_RESULT` is present and nonempty, Vigilo uses the monitored
+unit's `MONITOR_*` variables together. Otherwise it reads `SERVICE_RESULT`,
+`EXIT_CODE`, `EXIT_STATUS` and `INVOCATION_ID`.
+
+## Collect several outcomes
+
+Pass one object or an array of up to 64 objects on standard input, with a
+total size of at most 64 KiB. Every result must match `--source`. Each
+check and run ID pair may occur once per batch. The command validates the
+input and prints a JSON array.
+
+```sh
+vigilo collect --source nas <<'JSON'
+[
+  {"source":"nas","check":"backup","run_id":"daily-42","observed_at_ms":1797600000000,"outcome":"failure","stage":"copy","exit_status":23},
+  {"source":"nas","check":"cleanup","run_id":"daily-42","observed_at_ms":1797600000000,"outcome":"success"}
+]
+JSON
+```
+
+Use actual observation times and unique run IDs for live data. To deliver an
+existing observation, feed the original JSON into `collect`. Running `report`
+again with defaults would create a new observation.
+
+## Queue and retry
+
+[Register a source](/reference/configuration/#register-a-reporting-source)
+and assign the expected checks to it. Choose an absolute path in an existing
+private directory writable by the reporter. Use separate files for the server
+database and each source’s queue. Vigilo rejects a queue as server storage
+and rejects a server database as a queue. Each queue belongs to one source,
+including when empty. The SQLite file starts with mode `0600`.
+
+```sh
+vigilo report --source nas --check backup --outcome success \
+  --queue /var/lib/vigilo-nas/results.db
+```
+
+Omit the delivery options to print without storing a result. Empty values
+for `--queue`, `--server-url`, `--token-file` or `--token-credential` are errors.
+With only `--queue`, the command stores the result locally without contacting
+the server. Run the following command from a timer to retry pending deliveries
+without reading standard input.
+
+```sh
+vigilo collect --source nas --flush \
+  --queue /var/lib/vigilo-nas/results.db \
+  --server-url https://monitor.example.org \
+  --token-file /run/secrets/vigilo-nas
+```
+
+Use the same `--queue` path in the job and the timer. If the file does
+not exist, `collect --flush` creates an empty queue so the timer can run
+before the first report. A typo in the filename can therefore make the
+flush succeed while results remain in the original queue.
+
+You can also add these queue, server and token options to a normal `report`
+or `collect` invocation. Vigilo stores the new evidence first and tries to
+deliver pending batches in insertion order. Each request has a five-second
+timeout. Making space and resuming delivery share one 15-second network
+deadline and one credential read per invocation. Only HTTPS origins and
+loopback IP addresses over HTTP are accepted. Redirects are disabled.
+
+Use a token file with an absolute path or `--token-credential NAME` for a
+systemd credential. Each invocation reads the current token. Neither the
+token nor its location is written to the queue.
+
+## Resolve delivery errors
+
+A nonzero exit status indicates a CLI or delivery error. A successfully
+recorded failure outcome returns zero. Run reporting after cleanup, preserve
+the job's original exit status and check the reporter's errors separately.
+
+- A failed request leaves the batch queued and stops that flush. A crash
+  during delivery can leave a claim active for 15 seconds. Retry the same
+  queue after the claim expires. The original run IDs and timestamps let the
+  server recognize a replay even if the acknowledgement was lost. A
+  superseded claim means another worker took over the batch. Even if the
+  server accepted the original request, the first worker reports the
+  superseded claim and leaves the new worker’s queue entry alone. Check
+  Sources for the outcome before retrying.
+- After 32 failed requests for a batch, automatic retries skip it. The queue
+  retains it and reports an error until resolved. Correct the destination,
+  source grants or credentials, then add `--retry-exhausted` to `collect
+  --flush` to reset the exhausted batches.
+- The queue holds at most 256 batches, including exhausted ones. If it
+  fills up and delivery is configured, Vigilo tries to deliver one batch,
+  save the new result and then resume delivery. If the queue stays full,
+  the command prints the new result and reports an error. Save that JSON
+  and pass it to `collect` once space is available.

@@ -1,0 +1,204 @@
+import "go:context"
+import "go:errors"
+import "go:os"
+import "go:path/filepath"
+
+#[test]
+fn queue_persists_fifo_and_recovers_abandoned_claims() -> Result<(), error> {
+  let ctx = context.Background()
+  let dir = os.MkdirTemp("", "vigilo-queue-")?
+  defer {
+    let _ = os.RemoveAll(dir)
+  }
+  let path = filepath.Join(dir, "queue.db")
+  let mut db = open_queue(path, "nas")?
+  enqueue(db, "first")?
+  enqueue(db, "second")?
+  let assert Ok(Some(first)) = claim(db, 1000)
+  assert first.payload == "first"
+  db.Close()?
+  let assert Err(mismatch) = open_queue(path, "other")
+  assert mismatch.Error().contains("another source")
+  let mut reopened = open_queue(path, "nas")?
+  defer reopened.Close()
+  let assert Err(_) = claim(reopened, first.lease - 1)
+  let assert Ok(Some(retried)) = claim(reopened, first.lease)
+  assert first.id == retried.id
+  assert retried.generation > first.generation
+  let mut delivered = Slice.new<string>()
+  let send = |body| {
+    delivered = delivered.append(body)
+    Ok(())
+  }
+  flush_queue(reopened, ctx, FlushMode.Pending, send)?
+  flush_queue(reopened, ctx, FlushMode.Pending, send)?
+  let assert ["first", "second"] = delivered
+  Ok(())
+}
+
+#[test]
+fn queue_bounds_and_retains_exhausted_deliveries() -> Result<(), error> {
+  let ctx = context.Background()
+  let dir = os.MkdirTemp("", "vigilo-queue-")?
+  defer {
+    let _ = os.RemoveAll(dir)
+  }
+  let mut db = open_queue(filepath.Join(dir, "queue.db"), "nas")?
+  defer db.Close()
+  for index in 0..MAX_BATCHES {
+    enqueue(db, f"{index}")?
+  }
+  let assert Err(full) = enqueue(db, "extra")
+  assert errors.Is(full, QueueFull {})
+  let offline = |_| Err(errors.New("offline"))
+  for _ in 1..MAX_ATTEMPTS {
+    let assert Err(err) = flush_queue(db, ctx, FlushMode.Pending, offline)
+    assert err.Error().contains("retained")
+  }
+  let assert Err(last) = flush_queue(db, ctx, FlushMode.Pending, offline)
+  assert last.Error().contains("exhausted")
+  let mut delivered = Slice.new<string>()
+  let send = |body| {
+    delivered = delivered.append(body)
+    Ok(())
+  }
+  let assert Err(exhausted) = flush_queue(db, ctx, FlushMode.Pending, send)
+  assert exhausted.Error().contains("exhausted")
+  assert delivered.length() == MAX_BATCHES - 1
+  assert delivered[0] == "1"
+  flush_queue(db, ctx, FlushMode.RetryExhausted, send)?
+  assert delivered[MAX_BATCHES - 1] == "0"
+  Ok(())
+}
+
+#[test]
+fn canceled_flush_preserves_the_next_batch_final_attempt() -> Result<(), error> {
+  let dir = os.MkdirTemp("", "vigilo-canceled-")?
+  defer {
+    let _ = os.RemoveAll(dir)
+  }
+  let mut db = open_queue(filepath.Join(dir, "queue.db"), "nas")?
+  defer db.Close()
+  enqueue(db, "first")?
+  enqueue(db, "next")?
+  let _ = db.Exec("UPDATE batches SET failures = ?", MAX_ATTEMPTS - 1)?
+  let (ctx, cancel) = context.WithCancel(context.Background())
+  defer cancel()
+  let send = |body| {
+    if body == "first" {
+      cancel()
+      return Ok(())
+    }
+    Err(errors.New("unexpected send"))
+  }
+  let assert Err(err) = flush_queue(db, ctx, FlushMode.Pending, send)
+  assert errors.Is(err, context.Canceled)
+  let assert Some(next) = claim(db, 1000)?
+  assert next.payload == "next"
+  assert next.failures == MAX_ATTEMPTS - 1
+  Ok(())
+}
+
+#[test]
+fn late_completions_report_superseded_claims() -> Result<(), error> {
+  let dir = os.MkdirTemp("", "vigilo-reclaimed-")?
+  defer {
+    let _ = os.RemoveAll(dir)
+  }
+  let ctx = context.Background()
+  let path = filepath.Join(dir, "queue.db")
+  let mut db = open_queue(path, "nas")?
+  defer db.Close()
+  let mut other = open_queue(path, "nas")?
+  defer other.Close()
+  for (mode, success) in [
+    (FlushMode.Pending, false),
+    (FlushMode.Pending, true),
+    (FlushMode.One, true),
+  ] {
+    enqueue(db, "batch")?
+    let paused: fn(string) -> Result<(), error> = |_| {
+      let _ = other.Exec("UPDATE batches SET lease_until = 0")?
+      flush_queue(other, ctx, FlushMode.Pending, |_| Ok(()))?
+      if success { Ok(()) } else { Err(errors.New("late failure")) }
+    }
+    let assert Err(err) = flush_queue(db, ctx, mode, paused)
+    assert err.Error().contains("superseded")
+    let assert None = claim(db, 1000)?
+  }
+  Ok(())
+}
+
+#[test]
+fn clock_rollback_cannot_restore_a_superseded_claim() -> Result<(), error> {
+  let dir = os.MkdirTemp("", "vigilo-rollback-")?
+  defer {
+    let _ = os.RemoveAll(dir)
+  }
+  let path = filepath.Join(dir, "queue.db")
+  let mut db = open_queue(path, "nas")?
+  defer db.Close()
+  let mut other = open_queue(path, "nas")?
+  defer other.Close()
+  let failed = QueueCompletion.Failed(errors.New("offline"))
+  for completion in [
+    QueueCompletion.Sent,
+    failed,
+    QueueCompletion.Canceled(context.Canceled),
+  ] {
+    enqueue(db, "batch")?
+    let assert Some(first) = claim(db, 1000)?
+    let assert Some(second) = claim(other, first.lease)?
+    let assert Err(retry) = second.finish(other, failed)
+    assert retry.Error().contains("retained")
+    // after a clock correction the next claim can have the original expiry.
+    let assert Some(current) = claim(other, 1000)?
+    assert current.lease == first.lease
+    assert current.failures == 1
+    let assert Err(err) = first.finish(db, completion)
+    assert err.Error().contains("superseded")
+    let assert Err(_) = claim(db, current.lease - 1)
+    let assert Some(next) = claim(other, current.lease)?
+    assert next.payload == "batch"
+    assert next.failures == 1
+    next.finish(other, QueueCompletion.Sent)?
+  }
+  Ok(())
+}
+
+#[test]
+fn server_and_queue_require_separate_files() -> Result<(), error> {
+  let dir = os.MkdirTemp("", "vigilo-databases-")?
+  defer {
+    let _ = os.RemoveAll(dir)
+  }
+  let queue_path = filepath.Join(dir, "queue.db")
+  let mut queue = open_queue(queue_path, "nas")?
+  enqueue(queue, "pending")?
+  queue.Close()?
+  let assert Err(queue_err) = open(queue_path)
+  assert queue_err.Error().contains("queue")
+  let mut reopened = open_queue(queue_path, "nas")?
+  defer reopened.Close()
+  let assert Some(batch) = claim(reopened, 1000)?
+  assert batch.payload == "pending"
+  let mut server_tables = 0
+  reopened
+    .QueryRow("SELECT count(*) FROM sqlite_schema WHERE name='check_results'")
+    .Scan(&server_tables)?
+  assert server_tables == 0
+
+  let server_path = filepath.Join(dir, "state.db")
+  let mut server = open(server_path)?
+  server.Close()?
+  let assert Err(server_err) = open_queue(server_path, "nas")
+  assert server_err.Error().contains("queue")
+  let mut state = open(server_path)?
+  defer state.Close()
+  let mut queue_tables = 0
+  state
+    .QueryRow("SELECT count(*) FROM sqlite_schema WHERE name='batches'")
+    .Scan(&queue_tables)?
+  assert queue_tables == 0
+  Ok(())
+}

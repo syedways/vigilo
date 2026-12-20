@@ -70,6 +70,10 @@ impl ReportingUrlError {
 }
 
 pub fn reporting_url(address: string) -> Result<string, ReportingUrlError> {
+  endpoint(address, HEARTBEAT_PATH)
+}
+
+fn endpoint(address: string, path: string) -> Result<string, ReportingUrlError> {
   let mut parsed = url
     .Parse(address)
     .map_err(|_| ReportingUrlError.InvalidOrigin)?
@@ -92,6 +96,6 @@ pub fn reporting_url(address: string) -> Result<string, ReportingUrlError> {
     .map_or(true, |n| n == 0) {
     return Err(ReportingUrlError.InvalidPort)
   }
-  parsed.Path = HEARTBEAT_PATH
+  parsed.Path = path
   Ok(parsed.String())
 }
