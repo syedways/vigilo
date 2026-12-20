@@ -113,8 +113,12 @@ After it stops, a separate unit records the result in
 `/var/lib/vigilo-reports-nas/queue.db`. Only `vigilo-deliver-nas.service`
 loads the token. Its timer attempts delivery every minute by default, so
 allow for the timer interval when choosing deadlines. No agent is required.
-To retry now, start the delivery unit. Inspect its journal for errors and
-compare the run ID under **Sources** with the job's invocation ID.
+
+Start the delivery unit to retry pending batches now. After 32 failed requests,
+the unit skips that batch even when started manually. Fix the delivery error,
+then [retry exhausted batches with `--retry-exhausted`](/reference/reporting-cli/#resolve-delivery-errors).
+Inspect the unit's journal and compare the run ID under **Sources** with the
+job's invocation ID.
 
 Use this integration when the unit's final state describes the whole job.
 An `ExecCondition` skip is recorded as skipped. A unit whose start condition
