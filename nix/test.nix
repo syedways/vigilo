@@ -32,9 +32,13 @@ in
           let
             reporter = options.services.vigilo.reporters.type.getSubOptions [ ];
             accepts = reporter.jobs.type.nestedTypes.elemType.check;
+            fits = unit: accepts unit && !accepts "${unit}x";
           in
-          !accepts "backup@" && !accepts "backup-";
-        message = "Vigilo must reject service templates and drop-in prefixes";
+          !accepts "backup@"
+          && !accepts "backup-"
+          && fits (lib.strings.replicate 245 "a")
+          && fits ("backup@" + lib.strings.replicate 238 "a");
+        message = "Vigilo job names must identify one service and fit its drop-in directory";
       }
     ];
     imports = [ module ];

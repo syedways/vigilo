@@ -10,9 +10,11 @@ let
   cfg = config.services.vigilo.reporters;
   id = lib.types.strMatching "[a-z0-9_-]{1,128}";
   # drop-ins for backup- and backup@ would also match other services.
-  jobUnit = lib.types.either
+  concreteUnit = lib.types.either
     (lib.types.strMatching "[a-zA-Z0-9_.:-]*[a-zA-Z0-9_.:]")
     (lib.types.strMatching "[a-zA-Z0-9_.:-]+@[a-zA-Z0-9_.@:-]+");
+  dropInDir = unit: "${unit}.service.d";
+  jobUnit = lib.types.addCheck concreteUnit (unit: builtins.stringLength (dropInDir unit) <= 255);
   reporter = lib.types.submodule {
     options = {
       serverUrl = lib.mkOption {
@@ -34,7 +36,7 @@ let
         example = {
           snapshot = "nightly-backup";
         };
-        description = "reported check IDs mapped to concrete oneshot services without .service, including named instances";
+        description = "reported check IDs mapped to concrete oneshot service names of up to 245 characters without .service";
       };
       package = lib.mkOption {
         type = lib.types.package;
@@ -87,7 +89,7 @@ let
         {
           # a standalone instance unit would shadow the job's template.
           packages = [
-            (pkgs.writeTextDir "lib/systemd/system/${unit}.service.d/${handler}.conf" ''
+            (pkgs.writeTextDir "lib/systemd/system/${dropInDir unit}/${handler}.conf" ''
               [Unit]
               OnSuccess=${handler}@success.service
               OnFailure=${handler}@failure.service

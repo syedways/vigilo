@@ -93,11 +93,12 @@ services.vigilo.server = {
 ```
 
 On the job host, map the check ID to an existing oneshot service name.
-For example, use `nightly-backup` for `nightly-backup.service`. For a template,
-give each instance its own check ID and use the full instance name, such as
-`backup@east`. Vigilo rejects bare templates like `backup@` and service prefixes
-like `backup-`. Their drop-ins can match several services, causing systemd to
-omit completion metadata.
+Omit `.service` and use at most 245 characters so the `.service.d` directory
+name fits the filesystem limit. For example, use `nightly-backup` for
+`nightly-backup.service`. For a template, give each instance its own check ID
+and use the full instance name, such as `backup@east`. Vigilo rejects bare
+templates like `backup@` and service prefixes like `backup-`. Their drop-ins
+can match several services, causing systemd to omit completion metadata.
 
 ```nix title="Job host configuration"
 services.vigilo.reporters.nas = {
