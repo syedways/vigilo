@@ -80,12 +80,28 @@ it("preserves local observations through offline delivery, rotation and replay",
     const full = runVigilo(local, 1, next);
     expect(full.stderr).toContain("queue full");
     expect(JSON.parse(full.stdout)).toEqual(JSON.parse(next));
+    const failedWrite = (args: string[], body: string) => {
+      const result = Bun.spawnSync([binary, ...args], {
+        env: {}, stdin: Buffer.from(body), stdout: Bun.file("/dev/full"), stderr: "pipe", timeout: 8_000,
+      });
+      expect(result.exitCode).toBe(1);
+      const message = result.stderr.toString();
+      expect(message).toContain("stdout");
+      return message;
+    };
+    expect(failedWrite(local, next)).toContain("queue full");
+
     let requests = 0;
+    let sameCredential = false;
     let savedBeforeSecondResponse = false;
     using receiver = Bun.serve({
       hostname: "127.0.0.1", port: 0,
-      fetch() {
-        if (++requests === 1) return new Response(null, { status: 204 });
+      async fetch(request) {
+        if (++requests === 1) {
+          await Bun.write(tokenFile, token);
+          return new Response(null, { status: 204 });
+        }
+        sameCredential = request.headers.get("authorization") === "Bearer " + newToken;
         savedBeforeSecondResponse = !!db.query("SELECT 1 FROM batches WHERE payload=?").get(next);
         return new Response(null, { status: 503 });
       },
@@ -98,16 +114,14 @@ it("preserves local observations through offline delivery, rotation and replay",
     expect((await new Response(partial.stdout).text()).trim()).toBe(next);
     expect(requests).toBe(2);
     expect(savedBeforeSecondResponse).toBe(true);
+    expect(sameCredential).toBe(true);
+    await Bun.write(tokenFile, newToken);
     const pending = db.query("SELECT payload FROM batches WHERE failures=0 ORDER BY id");
     expect(pending.all()).toEqual([{ payload: next }]);
 
     // Recover space in the full queue before a stdout error can interrupt saving.
     const last = JSON.stringify([{ ...results[0], run_id: "run-3" }]);
-    const failedOutput = Bun.spawnSync([binary, ...remote, address], {
-      env: {}, stdin: Buffer.from(last), stdout: Bun.file("/dev/full"), stderr: "pipe", timeout: 8_000,
-    });
-    expect(failedOutput.exitCode).toBe(1);
-    expect(failedOutput.stderr.toString()).toContain("stdout");
+    failedWrite([...remote, address], last);
     expect(pending.all()).toEqual([{ payload: next }, { payload: last }]);
   });
 }, testTimeoutMs);

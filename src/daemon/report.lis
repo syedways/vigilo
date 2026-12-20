@@ -204,38 +204,54 @@ fn deliver(
   retry: bool,
 ) -> Result<(), error> {
   let Some(path) = opts.queue else {
-    if let Some(body) = payload { let _ = fmt.Fprintln(os.Stdout, body)? }
+    if let Some(body) = payload { return output(body, Ok(())) }
     return Ok(())
   }
   let mut db = storage.open_queue(path, opts.source)?
   defer db.Close()
+  let mut waiting = None
   if let Some(body) = payload {
-    // finish saving before a broken stdout pipe can terminate the process.
-    let saved = save_batch(db, opts, body)
-    let _ = fmt.Fprintln(os.Stdout, body)?
-    saved?
+    let saved = storage.enqueue(db, body)
+    match saved {
+      Err(err) if opts.destination.is_some() &&
+      errors.Is(err, storage.QueueFull {}) => {
+        waiting = Some(body)
+      },
+      _ => output(body, saved)?,
+    }
+  }
+  let Some(dest) = opts.destination else {
+    return Ok(())
+  }
+  let (ctx, cancel) = context.WithTimeout(
+    context.Background(),
+    15 * time.Second,
+  )
+  defer cancel()
+  let sender = agent.result_sender(ctx, dest.server, dest.token)
+  if let Some(body) = waiting {
+    // make room and save before sending any more queued batches.
+    let drained = sender.and_then(|send| storage.flush_queue(
+      db,
+      ctx,
+      storage.FlushMode.One,
+      send,
+    ))
+    output(body, retry_enqueue(db, body, drained))?
   }
   let mode = if retry {
     storage.FlushMode.RetryExhausted
   } else {
     storage.FlushMode.Pending
   }
-  flush(db, opts, mode)
+  storage.flush_queue(db, ctx, mode, sender?)
 }
 
-fn save_batch(
+fn retry_enqueue(
   db: mut Ref<sql.DB>,
-  opts: Options,
   body: string,
+  drained: Result<(), error>,
 ) -> Result<(), error> {
-  let Err(err) = storage.enqueue(db, body) else {
-    return Ok(())
-  }
-  if !errors.Is(err, storage.QueueFull {}) || opts.destination.is_none() {
-    return Err(err)
-  }
-  // save the new observation as soon as one slot opens.
-  let drained = flush(db, opts, storage.FlushMode.One)
   if let Err(save_err) = storage.enqueue(db, body) {
     if let Err(send_err) = drained {
       return Err(send_err).wrap_err(save_err.Error())
@@ -245,19 +261,12 @@ fn save_batch(
   drained.wrap_err("new batch retained for retry")
 }
 
-fn flush(
-  db: mut Ref<sql.DB>,
-  opts: Options,
-  mode: storage.FlushMode,
-) -> Result<(), error> {
-  let Some(dest) = opts.destination else {
-    return Ok(())
+// finish saving before a broken stdout pipe can terminate the process.
+fn output(body: string, saved: Result<(), error>) -> Result<(), error> {
+  let printed = fmt.Fprintln(os.Stdout, body)
+  match (saved, printed) {
+    (Err(err), Err(write_err)) => Err(err).wrap_err(write_err.Error()),
+    (Err(err), _) | (_, Err(err)) => Err(err),
+    _ => Ok(()),
   }
-  let (ctx, cancel) = context.WithTimeout(
-    context.Background(),
-    15 * time.Second,
-  )
-  defer cancel()
-  let send = agent.result_sender(ctx, dest.server, dest.token)?
-  storage.flush_queue(db, ctx, mode, send)
 }

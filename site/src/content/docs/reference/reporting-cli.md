@@ -90,7 +90,8 @@ vigilo collect --source nas --flush \
 You can also add these queue, server and token options to a normal `report`
 or `collect` invocation. Vigilo stores the new evidence first and tries to
 deliver pending batches in insertion order. Each request has a five-second
-timeout. A flush allows 15 seconds of network time. Only HTTPS origins and
+timeout. Making space and resuming delivery share one 15-second network
+deadline and one credential read per invocation. Only HTTPS origins and
 loopback IP addresses over HTTP are accepted. Redirects are disabled.
 
 Use a token file with an absolute path or `--token-credential NAME` for a
