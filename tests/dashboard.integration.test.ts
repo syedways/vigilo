@@ -109,6 +109,15 @@ describe("Interactive dashboard", () => {
       expect(isDetail({ ...tcp, kind: "http", expected_status, follow_redirects: false })).toBe(false);
     }
     expect(isStatus(status)).toBe(true);
+    for (const id of ["", "Bad", "../api", "\ud800"]) {
+      const check = { ...tcp, id };
+      expect(isStatus({ ...status, checks: [check] })).toBe(false);
+      expect(isDetail(check)).toBe(false);
+      expect(isStatus({ ...status, agents: [{ name: id, last_contact_ms: null, online: false }] })).toBe(false);
+    }
+    for (const next_cursor of ["", "\ud800"]) {
+      expect(isHistory({ samples: [sample], next_cursor })).toBe(false);
+    }
     for (const key of ["stale", "latest", "group", "link", "name"]) {
       const incomplete = { ...tcp };
       Reflect.deleteProperty(incomplete, key);
@@ -739,7 +748,7 @@ describe("Interactive dashboard", () => {
     const checks: CheckInfo[] = Array.from({ length: 46 }, (_, idx) => {
       const isTcp = idx % 8 === 0;
       const isDown = idx === 1 || idx === 8;
-      const id = idx < 23 ? `probe-${String(idx + 1).padStart(2, "0")}.internal` : `producer-${String(idx - 22).padStart(2, "0")}.internal`;
+      const id = idx < 23 ? `probe-${String(idx + 1).padStart(2, "0")}-internal` : `producer-${String(idx - 22).padStart(2, "0")}-internal`;
       return {
         id,
         name: idx % 3 === 0 ? `Service ${idx + 1}` : id,

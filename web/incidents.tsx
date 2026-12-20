@@ -3,7 +3,17 @@
 /** @jsxFrag Fragment */
 import { Fragment, h } from "./dom";
 import { type Load, startLive } from "./live";
-import { formatDurationMs, formatUtcTimestamp, reasonLabel, record, timestamp, nonnegative, statusCode } from "./model";
+import {
+  identity,
+  cursor,
+  formatDurationMs,
+  formatUtcTimestamp,
+  reasonLabel,
+  record,
+  timestamp,
+  nonnegative,
+  statusCode,
+} from "./model";
 
 type Guard<T> = (value: unknown) => value is T;
 type Decoded<G> = G extends Guard<infer T> ? T : never;
@@ -43,7 +53,7 @@ const evidenceFields = {
 const isIncident = shape({
   ...evidenceFields,
   id: positive,
-  check_id: text,
+  check_id: identity,
   check_name: text,
   state: (v): v is "firing" | "recovered" => v === "firing" || v === "recovered",
   opened_at_ms: timestamp,
@@ -99,7 +109,7 @@ const isAutomation = shape({
   attempted_at_ms: maybeTime,
 });
 const isSilence = shape({
-  id: text,
+  id: identity,
   reason: maybeText,
   active: bool,
   expired: bool,
@@ -110,10 +120,10 @@ const isSilence = shape({
 });
 const isCounts = (v: unknown): v is Record<string, number> => record(v) && Object.values(v).every(nonnegative);
 const isSummaries = shape({ dry_run: bool, summaries: list(shape({ incident_id: positive, counts: isCounts })) });
-const isIncidents = shape({ incidents: list(isIncident), next_cursor: maybeText });
-const isTransitions = shape({ transitions: list(isTransition), next_cursor: maybeText });
-const isNotifications = shape({ notifications: list(isNotification), next_cursor: maybeText });
-const isAutomations = shape({ automations: list(isAutomation), next_cursor: maybeText });
+const isIncidents = shape({ incidents: list(isIncident), next_cursor: cursor });
+const isTransitions = shape({ transitions: list(isTransition), next_cursor: cursor });
+const isNotifications = shape({ notifications: list(isNotification), next_cursor: cursor });
+const isAutomations = shape({ automations: list(isAutomation), next_cursor: cursor });
 const isAttempts = shape({ attempts: list(isAttempt) });
 const isSilences = shape({ silences: list(isSilence) });
 type Incident = Decoded<typeof isIncident>;

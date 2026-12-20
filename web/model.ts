@@ -143,6 +143,14 @@ export function record(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
+export function identity(value: unknown): value is string {
+  return typeof value === "string" && /^[a-z0-9_-]+$/.test(value);
+}
+
+export function cursor(value: unknown): value is string | null {
+  return value === null || (typeof value === "string" && value.length > 0 && !/[\uD800-\uDFFF]/u.test(value));
+}
+
 export function nonnegative(value: unknown): value is number {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
 }
@@ -182,9 +190,10 @@ function isSample(value: unknown): value is Sample {
 function isCheck(value: unknown): value is CheckInfo {
   return (
     record(value) &&
-    typeof value.id === "string" &&
+    identity(value.id) &&
     (value.kind === "http" || value.kind === "tcp" || value.kind === "reported") &&
     typeof value.name === "string" &&
+    value.name.length > 0 &&
     typeof value.stale === "boolean" &&
     nullableString(value.group) &&
     nullableString(value.link) &&
@@ -211,9 +220,7 @@ export function isDetail(value: unknown): value is CheckDetail {
 }
 
 export function isHistory(value: unknown): value is HistoryPage {
-  return (
-    record(value) && Array.isArray(value.samples) && value.samples.every(isSample) && nullableString(value.next_cursor)
-  );
+  return record(value) && Array.isArray(value.samples) && value.samples.every(isSample) && cursor(value.next_cursor);
 }
 
 export function isStatus(value: unknown): value is StatusSnapshot {
@@ -230,10 +237,7 @@ export function isStatus(value: unknown): value is StatusSnapshot {
     Array.isArray(value.agents) &&
     value.agents.every(
       (a: unknown) =>
-        record(a) &&
-        typeof a.name === "string" &&
-        typeof a.online === "boolean" &&
-        nullableTimestamp(a.last_contact_ms),
+        record(a) && identity(a.name) && typeof a.online === "boolean" && nullableTimestamp(a.last_contact_ms),
     )
   );
 }
