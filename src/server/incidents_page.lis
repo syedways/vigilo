@@ -456,6 +456,34 @@ fn history_nav_links(
   (reset_href, next_href)
 }
 
+fn incident_lists(
+  incidents: Option<Incidents>,
+  ctx: context.Context,
+  check: string,
+  state: string,
+  cursor: string,
+) -> Result<Slice<(string, IncidentList)>, ApiError> {
+  let load = |filter| {
+    let query = build_page_query(
+      PageQueryState { state: filter, check, cursor, .. },
+    )
+    list_incidents(incidents, ctx, query)
+  }
+  if state != "" || cursor != "" { return Ok([(state, load(state)?)]) }
+
+  // a recovery between the two reads supersedes the firing row.
+  let mut firing = load("firing")?
+  let recovered = load("recovered")?
+  let mut recovered_ids = Map.new<int64, bool>()
+  for item in recovered.incidents {
+    recovered_ids[item.id] = true
+  }
+  firing.incidents = firing.incidents.filter(|item| recovered_ids
+    .get(item.id)
+    .is_none())
+  Ok([("firing", firing), ("recovered", recovered)])
+}
+
 fn incident_snapshot(
   handler: Handler,
   silences: Slice<Silence>,
@@ -491,30 +519,23 @@ fn incident_snapshot(
   let incidents_opt = handler.incidents
   let actions_opt = handler.actions
   let silence_list = list_silences(silences, now_ms).silences
-  let latest = state == "" && cursor == ""
-  let section_states = if latest { ["firing", "recovered"] } else { [state] }
-  let latest_href = if latest {
+  let latest_href = if cursor == "" {
     ""
   } else {
-    build_page_href(PageQueryState { check, .. })
+    build_page_href(PageQueryState { check, state, .. })
   }
-  let mut pending_lists: Slice<(string, IncidentList)> = []
+  let lists = incident_lists(incidents_opt, ctx, check, state, cursor)?
   let mut incident_ids: Slice<int64> = []
-  for section_state in section_states {
-    let query = build_page_query(
-      PageQueryState { state: section_state, cursor, check, .. },
-    )
-    let page = list_incidents(incidents_opt, ctx, query)?
-    if page.incidents.is_empty() { continue }
-    pending_lists = pending_lists.append((section_state, page))
-    for item in page.incidents {
+  for (_, list) in lists {
+    for item in list.incidents {
       incident_ids = incident_ids.append(item.id)
     }
   }
   let default_id = incident_ids.get(0).unwrap_or(0)
   let summaries = action_summaries(actions_opt, ctx, incident_ids)?
   let mut sections: Slice<IncidentSection> = []
-  for (sec_state, list) in pending_lists {
+  for (sec_state, list) in lists {
+    if list.incidents.is_empty() && list.next_cursor.is_none() { continue }
     sections = sections.append(incident_section(
       sec_state,
       PageQueryState { state, cursor, check, .. },

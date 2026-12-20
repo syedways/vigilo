@@ -557,6 +557,7 @@ describe("Interactive dashboard", () => {
       opened_at_ms: now, next_reminder_at_ms: now + 60_000, last_evidence_at_ms: now,
       reason: "future_code", detail: "<script>private evidence</script>", suppressed_by: "router", silenced_by: "deploy",
     };
+    let overlap = true;
     let newest = 2;
     let mode = 200;
     const fetchFn = async (path: string, opts: RequestInit) => {
@@ -566,6 +567,13 @@ describe("Interactive dashboard", () => {
       const { pathname, searchParams: q } = new URL(path, ui.locationHref);
       switch (pathname) {
         case "/api/v1/incidents": {
+          if (overlap) {
+            const recovered = { ...incident, id: 3, state: "recovered" };
+            return jsonResponse({
+              incidents: q.get("state") === "recovered" ? [recovered] : [{ ...incident, id: 3 }, incident],
+              next_cursor: null,
+            });
+          }
           const id = q.get("cursor") ? 1 : newest;
           return jsonResponse({
             incidents: q.get("state") === "recovered" ? [] : [{ ...incident, id }],
@@ -618,6 +626,10 @@ describe("Interactive dashboard", () => {
       await Bun.sleep(0);
       expect(ui.live.textContent).toContain("Live");
       expect(requests).toHaveLength(7);
+      expect(requests).toContain("/api/v1/action-summaries?incidents=2%2C3");
+      expect(ui.main.querySelectorAll("#incident-3")).toHaveLength(1);
+      expect(ui.main.textContent).toContain("Notifications for #2");
+      overlap = false;
       expect(requests.some(p => p.endsWith("/attempts"))).toBe(false);
       const text = ui.main.textContent;
       for (const part of ["Dry-run mode", "future_code", "private evidence", "1 failed, 1 automation ok",
@@ -679,7 +691,23 @@ describe("Interactive dashboard", () => {
       await Bun.sleep(0);
       expect(ui.live.textContent).toContain("Live");
       const pause = ui.live.querySelector("button")!;
+      ui.main.querySelector("#incident-3")!.click();
       pause.click();
+      await Bun.sleep(0);
+      expect(ui.locationHref).toContain("incident=3");
+      expect(ui.main.textContent).not.toContain("private evidence");
+      expect(ui.main.textContent).toContain("Refresh to retry");
+      mode = 503;
+      ui.triggerPopState("/incidents?incident=2");
+      await Bun.sleep(0);
+      expect(ui.main.textContent).toContain("Refresh to retry");
+      expect(ui.main.textContent).not.toContain("private evidence");
+      mode = 200;
+      await live.refresh();
+      expect(ui.main.textContent).toContain("Notifications for #2");
+      ui.triggerPopState("/incidents?incident=3");
+      await Bun.sleep(0);
+      expect(ui.main.textContent).toContain("Notifications for #3");
       const pausedCount = requests.length;
       ui.setVisibility("hidden");
       ui.setVisibility("visible");

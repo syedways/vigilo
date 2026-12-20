@@ -191,13 +191,15 @@ async function snapshot(load: Load, params: URLSearchParams, pinned: number, exp
     }))),
     load<{ silences: Silence[] }>("/api/v1/silences"),
   ]);
-  // a recovery between the two list reads can put the same ID on both pages
+  // a recovery between the two reads supersedes the firing row.
+  if (lists.length === 2) {
+    const [firing, recovered] = lists;
+    const ids = new Set(recovered.incidents.map(item => item.id));
+    firing.incidents = firing.incidents.filter(item => !ids.has(item.id));
+  }
   const visible = new Map<number, Incident>();
   for (const list of lists) {
     for (const item of list.incidents) visible.set(item.id, item);
-  }
-  for (const list of lists) {
-    list.incidents = list.incidents.filter(item => visible.get(item.id) === item);
   }
   const selected = Number(params.get("incident")) || pinned || visible.keys().next().value;
   const [summary, detail] = await Promise.all([
@@ -228,6 +230,8 @@ export function initIncidents(doc: Document = document, fetchFn: typeof fetch = 
     checkInput.value = params.get("check") ?? "";
     stateInput.value = params.get("state") ?? "";
     pinned = 0;
+    signature = "";
+    host.replaceChildren(<p role="status">Waiting for incidents. Select Refresh to retry.</p>);
     expanded.clear();
     focusAfterNavigation = focus;
     void live?.refresh();
@@ -334,7 +338,7 @@ export function initIncidents(doc: Document = document, fetchFn: typeof fetch = 
         {!labels.size && <p>No incidents recorded.</p>}
         {lists.map(({ filter, incidents, next_cursor }) => {
           const title = filter ? filter + " incidents" : "incidents";
-          return incidents.length > 0 && <section>
+          return (incidents.length > 0 || next_cursor) && <section>
             <h2>{label(title)} <span class="group-summary">({incidents.length})</span></h2>
             {incidents.map(i => <article class="event">
               <div class="history-header">
