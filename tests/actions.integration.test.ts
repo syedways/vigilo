@@ -3,8 +3,8 @@ import { expect, it } from "bun:test";
 import { randomBytes } from "node:crypto";
 import { mkdir, mkdtempDisposable } from "node:fs/promises";
 import { join } from "node:path";
-import { checkServer, fixturePrefix, request, writeConfig } from "./fixtures";
-import { operations, spec, validate } from "./openapi";
+import { reporter, waitFor, checkServer, fixturePrefix, request, writeConfig } from "./fixtures";
+import { reader, spec } from "./openapi";
 
 function localReceiver(fetch: (req: Request) => Response | Promise<Response>) {
   return Bun.serve({ hostname: "127.0.0.1", port: 0, fetch });
@@ -12,15 +12,6 @@ function localReceiver(fetch: (req: Request) => Response | Promise<Response>) {
 
 async function notifications(address: string) {
   return JSON.parse((await request(address, "/api/v1/notifications")).body).notifications;
-}
-
-async function waitFor<T>(fn: () => Promise<T | undefined>, label: string, attempts = 100, delayMs = 80): Promise<T> {
-  for (let i = 0; i < attempts; i++) {
-    const value = await fn();
-    if (value !== undefined) return value;
-    await Bun.sleep(delayMs);
-  }
-  throw new Error(`timed out waiting for ${label}`);
 }
 
 async function waitForRecovery(address: string) {
@@ -49,15 +40,7 @@ it("delivers opening, recovery, and failure-only automations once across restart
   await Bun.write(join(dir, "hook-secret"), hookSecret);
   await Bun.write(join(dir, "wake-secret"), wakeSecret);
 
-  const probeQueue = [503, 503, 200, 503, 503, 503];
-  let fallbackStatus = 503;
-  let probeHits = 0;
-  using target = localReceiver(() => {
-    probeHits++;
-    const status = probeQueue.length > 0 ? probeQueue.shift()! : fallbackStatus;
-    return new Response(status === 200 ? "ok" : "down", { status });
-  });
-
+  const { sources, check, report } = await reporter(dir);
   const ntfyEvents: { path: string; title: string | null; click: string | null; eventId: string | null; body: string }[] = [];
   const hookEvents: { auth: string | null; eventId: string | null; env: string | null; payload: Record<string, unknown> }[] = [];
   const automationEvents: { method: string; token: string | null; eventId: string | null }[] = [];
@@ -131,42 +114,31 @@ it("delivers opening, recovery, and failure-only automations once across restart
         query_secrets: { token: { value_file: join(dir, "wake-secret") } },
       },
     },
-    checks: {
-      api: { url: `http://127.0.0.1:${target.port}/`, name: "Primary API", interval: "1s" },
-    },
+    sources,
+    checks: { api: { ...check, name: "Primary API" } },
   });
 
   const actionsAuth = { headers: { authorization: "Bearer " + actionsToken } };
   const incAuth = { headers: { authorization: "Bearer " + incToken } };
   const monAuth = { headers: { authorization: "Bearer " + monToken } };
   const adminAuth = { headers: { authorization: "Basic " + btoa("admin:admin-password") } };
-  const covered = new Set<string>();
+  const { covered, responseFor: readValidated } = reader(actionsAuth.headers.authorization);
 
-  async function readValidated(address: string, route: string, status = 200, headers = actionsAuth.headers) {
-    const path = "/api/v1" + route;
-    const url = new URL(path, address);
-    const operation = operations.find(({ pattern }) => pattern.test(url.pathname))!;
-    const res = await request(address, path, { headers });
-    expect(res.status, route).toBe(status);
-    const response = operation.get.responses[status];
-    const resolved = response.$ref ? spec.components.responses[response.$ref.split("/").pop()] : response;
-    const body = JSON.parse(res.body);
-    validate(resolved.content["application/json"].schema, body);
-    if (status === 200) covered.add(operation.path);
-    return { body, raw: res.body };
+  async function waitForOpening(address: string, incident: number) {
+    await waitFor(async () => {
+      const { body: { notifications } } = await readValidated(address, "/notifications?incident=" + incident);
+      const { body: { automations } } = await readValidated(address, "/automations?incident=" + incident);
+      const sent = notifications.length === 2 && notifications.every((n: { status: string }) => n.status === "sent");
+      return sent && automations.length === 1 && automations[0].status === "succeeded" ? true : undefined;
+    }, `opening actions for incident ${incident}`);
   }
 
   // First run: flapping (0 sends) -> 3 failures open incident 1 + 1 ntfy + 1 hook + 1 GET automation.
   await checkServer(configPath, "SIGTERM", async (address) => {
-    const settled = await waitFor(async () => {
-      if (probeHits < 6) return undefined;
-      const nRes = await readValidated(address, "/notifications");
-      const aRes = await readValidated(address, "/automations");
-      const allSent = nRes.body.notifications.length === 2 &&
-        nRes.body.notifications.every((n: { status: string }) => n.status === "sent");
-      const automationDone = aRes.body.automations.length === 1 && aRes.body.automations[0].status === "succeeded";
-      return allSent && automationDone ? true : undefined;
-    }, "opening notifications and automation");
+    await report(address, "api", "failure", "failure", "success");
+    expect((await readValidated(address, "/notifications")).body.notifications).toEqual([]);
+    await report(address, "api", "failure", "failure", "failure");
+    await waitForOpening(address, 1);
 
     expect(ntfyEvents.length).toBe(1);
     expect(ntfyEvents[0].path).toBe(`/ntfy/${ntfyTopic}`);
@@ -240,12 +212,13 @@ it("delivers opening, recovery, and failure-only automations once across restart
 
   // Restart while firing -> more failures do not duplicate open/automation -> 2 successes recover -> 2nd outage re-arms automation.
   await checkServer(configPath, "SIGTERM", async (address) => {
-    await Bun.sleep(150);
+    await report(address, "api", "failure");
+    expect((await readValidated(address, "/notifications")).body.notifications).toHaveLength(2);
     expect(ntfyEvents.length).toBe(1);
     expect(hookEvents.length).toBe(1);
     expect(automationEvents.length).toBe(1);
 
-    fallbackStatus = 200;
+    await report(address, "api", "success", "success");
     await waitFor(async () => {
       const inc = await request(address, "/api/v1/incidents/1", incAuth);
       const body = JSON.parse(inc.body);
@@ -260,17 +233,8 @@ it("delivers opening, recovery, and failure-only automations once across restart
     expect(hookEvents.length).toBe(2);
     expect(automationEvents.length).toBe(1);
 
-    fallbackStatus = 503;
-    await waitFor(async () => {
-      const nRes = await readValidated(address, "/notifications?incident=2");
-      const aRes = await readValidated(address, "/automations?incident=2");
-      return nRes.body.notifications.length === 2 &&
-        nRes.body.notifications.every((n: { status: string }) => n.status === "sent") &&
-        aRes.body.automations.length === 1 &&
-        aRes.body.automations[0].status === "succeeded"
-        ? true
-        : undefined;
-    }, "second outage notifications and re-armed automation");
+    await report(address, "api", "failure", "failure", "failure");
+    await waitForOpening(address, 2);
 
     expect(ntfyEvents.length).toBe(3);
     expect(hookEvents.length).toBe(3);
@@ -403,12 +367,14 @@ it("retries transient errors, fails permanent errors, marks slow automations unc
     const attempts = JSON.parse(
       (await request(address, `/api/v1/notifications/${settled.ntfyRow.id}/attempts`, actionsAuth)).body,
     ).attempts;
-    expect(attempts.length).toBeGreaterThanOrEqual(1);
+    expect(attempts).toHaveLength(3);
     const adminAuth = {
       headers: {
         authorization: "Basic " + Buffer.from("admin:admin-password").toString("base64"),
       },
     };
+    const incidents = await request(address, "/api/v1/incidents?check=api", adminAuth);
+    expect(JSON.parse(incidents.body).incidents[0]).toMatchObject({ reason: "unexpected_response", status_code: 503 });
     const incPageRes = await request(address, `/incidents?incident=${settled.ntfyRow.incident_id}`, adminAuth);
     expect(incPageRes.status).toBe(200);
     expect(incPageRes.body).toContain("<details>");
@@ -420,9 +386,7 @@ it("retries transient errors, fails permanent errors, marks slow automations unc
       expect(notifsText).not.toContain(secretText);
       expect(automationsText).not.toContain(secretText);
     }
-    const depChildNotifs = JSON.parse(
-      (await request(address, "/api/v1/notifications?check=dep_child", actionsAuth)).body,
-    ).notifications;
+    const depChildNotifs = settled.depNotifs;
     expect(depChildNotifs[0].status).toBe("suppressed");
     expect(depChildNotifs[0].suppression_reason).toBe("dependency");
   }, 20_000);
@@ -552,8 +516,7 @@ it("prevents stale retries on recovery, dry-run restarts, silenced recoveries, a
       return undefined;
     }, "recovery superseding opening retry");
     expect(settled.openRow.suppression_reason).toBe("superseded");
-    // Sleep briefly past the 2s retry window to confirm superseded open never resends after recover.
-    await Bun.sleep(2200);
+    expect(settled.openRow.next_attempt_at_ms).toBeNull();
     expect(receivedHooks.filter((e) => e.eventKind === "open").length).toBe(1);
     expect(receivedHooks.filter((e) => e.eventKind === "recover")).toEqual([
       {
@@ -736,7 +699,6 @@ it("stops retries on topic or query rotation and superseding transitions", async
   await Bun.write(queryPath, "route-b");
   const rotCountBeforeRestart = rotHits.length;
   await checkServer(rotCfg, "SIGTERM", async (address) => {
-    await Bun.sleep(200);
     const rows = await notifications(address);
     const failedOld = rows.filter((n: { incident_id: number; status: string }) =>
       n.incident_id === 1 && n.status === "failed"
@@ -783,7 +745,7 @@ it("stops retries on topic or query rotation and superseding transitions", async
     }, "open-only supersession on recovery");
     expect(rows.length).toBe(1);
     expect(rows[0].suppression_reason).toBe("superseded");
-    await Bun.sleep(2200);
+    expect(rows[0].next_attempt_at_ms).toBeNull();
     expect(openOnlyCalls).toBe(1);
   }, 15_000);
 
@@ -837,7 +799,7 @@ it("stops retries on topic or query rotation and superseding transitions", async
 
     failRecover.active = false;
     probeStatus = 503;
-    await waitFor(async () => {
+    const rec1 = await waitFor(async () => {
       const rows = await notifications(address);
       const open2 = rows.find((n: { incident_id: number; event_kind: string }) =>
         n.incident_id === 2 && n.event_kind === "open"
@@ -847,12 +809,7 @@ it("stops retries on topic or query rotation and superseding transitions", async
       );
       return open2?.status === "sent" && rec1?.status === "suppressed" ? rec1 : undefined;
     }, "incident 2 opening superseding incident 1 recovery");
-
-    await Bun.sleep(2200);
-    const rows = await notifications(address);
-    const rec1 = rows.find((n: { incident_id: number; event_kind: string }) =>
-      n.incident_id === 1 && n.event_kind === "recover"
-    );
+    expect(rec1.next_attempt_at_ms).toBeNull();
     expect(rec1.status).toBe("suppressed");
     expect(rec1.suppression_reason).toBe("superseded");
     expect(flapEvents.filter((e) => e.event === "recover" && e.incidentId === 1).length).toBe(1);
@@ -865,13 +822,7 @@ it.each(["success", "failure", "restart"] as const)(
   async (outcome) => {
     await using fixture = await mkdtempDisposable(fixturePrefix);
     const dir = fixture.path;
-    let probeStatus = 503;
-    using target = Bun.serve({
-      hostname: "127.0.0.1",
-      port: 0,
-      fetch: () => new Response(null, { status: probeStatus }),
-    });
-
+    const { sources, check, report } = await reporter(dir);
     const openings: number[] = [];
     const releaseFirst = Promise.withResolvers<number>();
     using receiver = Bun.serve({
@@ -909,7 +860,8 @@ it.each(["success", "failure", "restart"] as const)(
           cooldown: "1h",
         },
       },
-      checks: { api: { url: `http://127.0.0.1:${target.port}/`, interval: "1s" } },
+      sources,
+      checks: { api: check },
     });
 
     async function opening(address: string, incident: number) {
@@ -928,13 +880,14 @@ it.each(["success", "failure", "restart"] as const)(
 
     try {
       await checkServer(config, "SIGTERM", async (address) => {
+        await report(address, "api", "failure");
         await waitFor(async () => openings.length > 0 ? true : undefined, "first opening started");
-        probeStatus = 200;
+        await report(address, "api", "success");
         await waitFor(async () => {
           const row = await opening(address, 1);
           return row?.suppression_reason === "superseded" ? true : undefined;
         }, "first opening superseded");
-        probeStatus = 503;
+        await report(address, "api", "failure");
         const next = await waitFor(() => opening(address, 2), "second opening waiting");
         expect(next.status).toBe("pending");
         expect(next.next_attempt_at_ms).toBeNull();

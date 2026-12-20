@@ -3,7 +3,7 @@ import { expect, it } from "bun:test";
 import { mkdtempDisposable } from "node:fs/promises";
 import { join } from "node:path";
 import { checkServer, fixturePrefix, request, testTimeoutMs, writeConfig } from "./fixtures";
-import { operations, spec, validate } from "./openapi";
+import { reader, operations, spec, validate } from "./openapi";
 
 it("matches all monitoring examples to their OpenAPI schemas", () => {
   for (const { get } of operations) {
@@ -60,29 +60,9 @@ it("reads monitoring data through the published contract across inserts and rest
   let start = 0;
   const history = "/checks/api/history";
   await checkServer(config, "SIGTERM", async (address) => {
-    const covered = new Set<string>();
-    async function read(route: string, status = 200, method = "GET", bearer = token) {
-      const path = "/api/v1" + route;
-      const url = new URL(path, address);
-      const operation = operations.find(({ pattern }) => pattern.test(url.pathname))!;
-      const params = operation.pattern.exec(url.pathname)!.groups;
-      if (status === 200) {
-        for (const field of operation.get.parameters) {
-          const value = field.in === "path" ? params![field.name] : url.searchParams.get(field.name);
-          if (value !== null) validate(field.schema, field.schema.type === "integer" ? Number(value) : value);
-        }
-      }
-      const res = await request(address, path, { method, headers: { authorization: "Bearer " + bearer } });
-      expect(res.status, route).toBe(status);
-      expect(res.headers.get("cache-control")).toBe("no-store");
-      expect(res.headers.get("content-type")).toContain("application/json");
-      const response = operation.get.responses[status];
-      const resolved = response.$ref ? spec.components.responses[response.$ref.split("/").pop()] : response;
-      const body = JSON.parse(res.body);
-      validate(resolved.content["application/json"].schema, body);
-      if (status === 200 && method === "GET") covered.add(operation.path);
-      return body;
-    }
+    const { covered, read: readValidated } = reader("Bearer " + token);
+    const read = (route: string, status = 200, method = "GET", bearer = token) =>
+      readValidated(address, route, status, { authorization: "Bearer " + bearer }, method);
 
     const server = await read("/server");
     expect(server.startup_grace_ms).toBe(0);

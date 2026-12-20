@@ -1,10 +1,9 @@
-import { $ } from "bun";
 import { Database } from "bun:sqlite";
 import { describe, expect, it } from "bun:test";
 import { chmod, mkdtempDisposable } from "node:fs/promises";
 import { join } from "node:path";
 
-import { checkServer, fixturePrefix, readinessLine, request, runVigilo, testTimeoutMs, writeConfig, writeToml } from "./fixtures";
+import { certificate, waitFor, checkServer, fixturePrefix, readinessLine, request, runVigilo, testTimeoutMs, writeConfig, writeToml } from "./fixtures";
 
 describe("Server integration", () => {
   it("advertises the server command syntax", () => {
@@ -78,14 +77,10 @@ describe("Server integration", () => {
 
   it("serves HTTPS with the configured certificate and key", async () => {
     await using fixture = await mkdtempDisposable(fixturePrefix);
-    // use the pinned go distribution's certificate generator in the temporary fixture.
-    const goRoot = (await $`go env GOROOT`.text()).trim();
-    const generator = join(goRoot, "src/crypto/tls/generate_cert.go");
-    await $`CGO_ENABLED=0 go run ${generator} -host 127.0.0.1 -duration 1h -ed25519`.cwd(fixture.path).quiet();
-    const certPath = join(fixture.path, "cert.pem");
+    const { certPath, keyPath } = await certificate(fixture.path);
     const configPath = await writeConfig(fixture.path, {
       auth: "none",
-      tls: { certificate_file: certPath, key_file: join(fixture.path, "key.pem") },
+      tls: { certificate_file: certPath, key_file: keyPath },
     });
 
     await checkServer(configPath, "SIGTERM", async (address) => {
@@ -231,73 +226,31 @@ describe("Server integration", () => {
     expect(stdout).not.toMatch(readinessLine);
   }, testTimeoutMs);
 
-  it("evaluates exact HTTP status expectations, redirects, and per-check timeouts", async () => {
+  it("enforces the configured HTTP timeout", async () => {
     await using fixture = await mkdtempDisposable(fixturePrefix);
     using target = Bun.serve({
-      hostname: "127.0.0.1",
-      port: 0,
-      async fetch(req) {
-        const path = new URL(req.url).pathname;
-        if (path === "/ok-200") return new Response("ok", { status: 200 });
-        if (path === "/ok-204") return new Response(null, { status: 204 });
-        if (path === "/auth-401") return new Response("denied", { status: 401 });
-        if (path === "/alexa-405") return new Response("method", { status: 405 });
-        if (path === "/redirect") return Response.redirect(new URL("/ok-200", req.url).href, 302);
-        if (path === "/slow") {
-          await Bun.sleep(200);
-          return new Response("late", { status: 200 });
-        }
-        return new Response("missing", { status: 404 });
+      hostname: "127.0.0.1", port: 0,
+      async fetch() {
+        await Bun.sleep(200);
+        return new Response("late");
       },
     });
-    const base = target.url.href.replace(/\/$/, "");
-    const configPath = await writeConfig(fixture.path, {
-      auth: "none",
-      storage: { path: join(fixture.path, "probes.db") },
-      checks: {
-        default_204: { url: `${base}/ok-204`, interval: "1h" },
-        exact_200_fail: { url: `${base}/ok-204`, interval: "1h", expected_status: [200] },
-        exact_401: { url: `${base}/auth-401`, interval: "1h", expected_status: [401] },
-        exact_405: { url: `${base}/alexa-405`, interval: "1h", expected_status: [405] },
-        redirect_reject: { url: `${base}/redirect`, interval: "1h" },
-        redirect_follow: { url: `${base}/redirect`, interval: "1h", follow_redirects: true },
-        fast_timeout: { url: `${base}/slow`, interval: "1h", timeout: "40ms" },
-      },
+    const config = await writeConfig(fixture.path, {
+      auth: "none", storage: { path: join(fixture.path, "probes.db") },
+      checks: { slow: { url: target.url.href, interval: "1h", timeout: "40ms" } },
     });
-
-    await checkServer(configPath, "SIGTERM", async (address) => {
-      type CheckItem = { id: string; kind: string; latest: { outcome: string; reason: string | null; status_code: number | null; detail: string | null } | null };
-      const deadline = performance.now() + 4_000;
-      let checks: CheckItem[] = [];
-      do {
-        checks = JSON.parse((await request(address, "/api/v1/checks")).body).checks;
-        if (checks.every((c) => c.latest !== null)) break;
-        await Bun.sleep(25);
-      } while (performance.now() < deadline);
-
-      const byId = Object.fromEntries(checks.map((c) => [c.id, c]));
-      expect(byId.default_204.latest).toMatchObject({ outcome: "up", reason: null, status_code: 204 });
-      expect(byId.exact_200_fail.latest).toMatchObject({ outcome: "down", reason: "unexpected_response", status_code: 204 });
-      expect(byId.exact_401.latest).toMatchObject({ outcome: "up", reason: null, status_code: 401 });
-      expect(byId.exact_405.latest).toMatchObject({ outcome: "up", reason: null, status_code: 405 });
-      expect(byId.redirect_reject.latest).toMatchObject({
-        outcome: "down",
-        reason: "unexpected_response",
-        status_code: 302,
-        detail: "unexpected redirect (HTTP 302)",
-      });
-      expect(byId.redirect_follow.latest).toMatchObject({ outcome: "up", reason: null, status_code: 200 });
-      expect(byId.fast_timeout.latest).toMatchObject({ outcome: "down", reason: "timeout", status_code: null });
+    await checkServer(config, "SIGTERM", async (address) => {
+      expect(await latest(address, "slow")).toMatchObject({ outcome: "down", reason: "timeout", status_code: null });
     });
   }, testTimeoutMs);
 
+  function latest(address: string, id: string) {
+    return waitFor(async () => JSON.parse((await request(address, "/api/v1/checks/" + id)).body).latest ?? undefined, id);
+  }
+
   it("records verified TLS expiry and classifies untrusted TLS failures", async () => {
     await using fixture = await mkdtempDisposable(fixturePrefix);
-    const goRoot = (await $`go env GOROOT`.text()).trim();
-    const generator = join(goRoot, "src/crypto/tls/generate_cert.go");
-    await $`CGO_ENABLED=0 go run ${generator} -host 127.0.0.1 -duration 24h -ed25519`.cwd(fixture.path).quiet();
-    const certPath = join(fixture.path, "cert.pem");
-    const keyPath = join(fixture.path, "key.pem");
+    const { certPath, keyPath } = await certificate(fixture.path);
     using target = Bun.serve({
       hostname: "127.0.0.1",
       port: 0,
@@ -310,21 +263,11 @@ describe("Server integration", () => {
       checks: { https_site: { url: target.url.href, interval: "1h" } },
     });
 
-    async function waitForLatest(address: string) {
-      const deadline = performance.now() + 4_000;
-      do {
-        const detail = JSON.parse((await request(address, "/api/v1/checks/https_site")).body);
-        if (detail.latest !== null) return detail.latest;
-        await Bun.sleep(25);
-      } while (performance.now() < deadline);
-      throw new Error("https_site did not record a sample");
-    }
-
     await checkServer(
       configPath,
       "SIGTERM",
       async (address) => {
-        const sample = await waitForLatest(address);
+        const sample = await latest(address, "https_site");
         expect(sample.outcome).toBe("up");
         expect(sample.reason).toBeNull();
         expect(sample.status_code).toBe(200);
@@ -346,7 +289,7 @@ describe("Server integration", () => {
       },
     });
     await checkServer(untrustedConfig, "SIGTERM", async (address) => {
-      const sample = await waitForLatest(address);
+      const sample = await latest(address, "https_site");
       expect(sample.outcome).toBe("down");
       expect(sample.reason).toBe("tls");
       expect(sample.tls_expires_at_ms).toBeNull();

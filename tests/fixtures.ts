@@ -1,3 +1,5 @@
+import { $ } from "bun";
+import { randomBytes } from "node:crypto";
 import { expect } from "bun:test";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -90,4 +92,43 @@ export async function request(address: string, path: string, options?: RequestIn
     signal: AbortSignal.timeout(requestTimeoutMs),
   });
   return { status: response.status, headers: response.headers, body: await response.text() };
+}
+
+export async function waitFor<T>(read: () => Promise<T | undefined>, label: string, timeout = 8_000) {
+  const deadline = performance.now() + timeout;
+  do {
+    const value = await read();
+    if (value !== undefined) return value;
+    await Bun.sleep(25);
+  } while (performance.now() < deadline);
+  throw new Error(`timed out waiting for ${label}`);
+}
+
+// submit ordered evidence without waiting for probe ticks
+export async function reporter(dir: string) {
+  const token = randomBytes(32).toString("hex");
+  const token_file = join(dir, "runner-token");
+  await Bun.write(token_file, token);
+  const source = "runner";
+  let at = Date.now() - 60_000;
+  return {
+    sources: { runner: { token_file } },
+    check: { kind: "reported", source, interval: "1h", report_within: "2h" },
+    async report(address: string, check: string, ...outcomes: ("failure" | "success")[]) {
+      const results = outcomes.map(outcome => ({
+        source, check, outcome, observed_at_ms: ++at, run_id: String(at),
+      }));
+      const res = await request(address, "/api/v1/report/results", {
+        method: "POST", headers: { authorization: "Bearer " + token }, body: JSON.stringify(results),
+      });
+      expect(res.status, res.body).toBe(204);
+    },
+  };
+}
+
+export async function certificate(dir: string) {
+  const goRoot = (await $`go env GOROOT`.text()).trim();
+  const generator = join(goRoot, "src/crypto/tls/generate_cert.go");
+  await $`CGO_ENABLED=0 go run ${generator} -host 127.0.0.1 -duration 24h -ed25519`.cwd(dir).quiet();
+  return { certPath: join(dir, "cert.pem"), keyPath: join(dir, "key.pem") };
 }
