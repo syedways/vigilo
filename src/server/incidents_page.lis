@@ -685,7 +685,11 @@ fn incidents_page(snapshot: IncidentSnapshot) -> IncidentsPage {
   slices.Reverse(transitions)
   let notifications = snapshot.notifications.map(|item| {
     let raw_attempts = snapshot.attempts_by_notif.get(item.id).unwrap_or([])
-    let attempt_rows = raw_attempts.map(|att| AttemptSummary {
+    // a retry can finish between reading the notification and its attempts
+    let visible = raw_attempts.filter(
+      |att| att.attempt_number <= item.attempt_count,
+    )
+    let mut attempt_rows = visible.map(|att| AttemptSummary {
       number: att.attempt_number,
       attempted_at: format_utc_timestamp(att.attempted_at_ms),
       duration: f"{att.duration_ms}ms",
@@ -693,6 +697,7 @@ fn incidents_page(snapshot: IncidentSnapshot) -> IncidentsPage {
       status_code: att.status_code.map_or("", strconv.Itoa),
       detail: action_detail_label(att.error_code, att.detail),
     })
+    slices.Reverse(attempt_rows)
     NotificationSummary {
       destination: item.destination,
       kind: item.destination_kind,

@@ -294,8 +294,8 @@ fn incidents_page_renders_incidents_transitions_silences_and_404() -> Result<(),
                 destination: "ntfy_alerts",
                 destination_kind: "ntfy",
                 event_kind: storage.EventKind.Open,
-                status: storage.NotificationStatus.DryRun,
-                attempt_count: 1,
+                status: storage.NotificationStatus.Pending,
+                attempt_count: 2,
                 max_attempts: 5,
                 created_at_ms: 1700000060000,
                 source: "server",
@@ -314,18 +314,35 @@ fn incidents_page_renders_incidents_transitions_silences_and_404() -> Result<(),
       ),
       attempts_for_notifications: |_, _| {
         let mut out = Map.new<int64, Slice<storage.NotificationAttemptRecord>>()
+        let first = storage.NotificationAttemptRecord {
+          id: 11,
+          notification_id: 2,
+          attempt_number: 1,
+          attempted_at_ms: 1700000061000,
+          duration_ms: 25,
+          outcome: storage.AttemptResultKind.RetryableError,
+          status_code: Some(503),
+          error_code: Some("http_status"),
+          detail: Some("HTTP 503"),
+        }
+        // the third attempt completed after the notification was read
         out[2] = [
           storage.NotificationAttemptRecord {
-            id: 11,
+            id: 13,
             notification_id: 2,
-            attempt_number: 1,
-            attempted_at_ms: 1700000061000,
-            duration_ms: 25,
-            outcome: storage.AttemptResultKind.RetryableError,
-            status_code: Some(503),
-            error_code: Some("http_status"),
-            detail: Some("HTTP 503"),
+            attempt_number: 3,
+            attempted_at_ms: 1700000063000,
+            outcome: storage.AttemptResultKind.Sent,
+            status_code: Some(200),
+            ..,
           },
+          storage.NotificationAttemptRecord {
+            id: 12,
+            attempt_number: 2,
+            attempted_at_ms: 1700000062000,
+            ..first,
+          },
+          first,
         ]
         Ok(out)
       },
@@ -387,7 +404,11 @@ fn incidents_page_renders_incidents_transitions_silences_and_404() -> Result<(),
   assert body.contains("Notifications for #4")
   assert body.contains("ntfy_alerts")
   assert body.contains("<details>")
-  assert body.contains("#1")
+  assert body.contains("<summary>2/5</summary>")
+  let assert Some(first_attempt) = strings.Index(body, "<td>#1</td>")
+  let assert Some(second_attempt) = strings.Index(body, "<td>#2</td>")
+  assert first_attempt < second_attempt
+  assert !body.contains("<td>#3</td>")
   assert body.contains("503")
   assert body.contains("HTTP 503")
   assert body.contains("Older notifications")
