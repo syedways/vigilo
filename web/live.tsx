@@ -137,6 +137,17 @@ export function startLive(doc: Document, fetchFn: typeof fetch, view: LiveView) 
     syncStatusUi();
   }
 
+  function loader(signal: AbortSignal): Load {
+    return async function load<T>(path: string): Promise<T> {
+      signal.throwIfAborted();
+      const response = await fetchFn(path, { credentials: "same-origin", cache: "no-store", signal });
+      signal.throwIfAborted();
+      if (response.status === 401 || response.status === 403) stopUnauthorized();
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      return response.json();
+    };
+  }
+
   async function poll(force = false) {
     if (destroyed || state.hiddenPaused || state.conn === "unauthorized") return;
     if (!force && state.paused) return;
@@ -146,21 +157,7 @@ export function startLive(doc: Document, fetchFn: typeof fetch, view: LiveView) 
     inflight = controller;
 
     try {
-      const opts: RequestInit = {
-        credentials: "same-origin",
-        cache: "no-store",
-        signal: controller.signal,
-      };
-      async function load<T>(path: string): Promise<T> {
-        const response = await fetchFn(path, opts);
-        if (response.status === 401 || response.status === 403) {
-          if (!controller.signal.aborted) stopUnauthorized();
-        }
-        if (!response.ok) throw new Error(`HTTP ${response.status}`);
-        return response.json();
-      }
-
-      await view.update(load, controller.signal);
+      await view.update(loader(controller.signal), controller.signal);
       if (controller.signal.aborted) return;
       state.hasData = true;
       state.failures = 0;
@@ -193,7 +190,7 @@ export function startLive(doc: Document, fetchFn: typeof fetch, view: LiveView) 
   else syncStatusUi();
 
   return {
-    stopUnauthorized,
+    loader,
     refresh: () => poll(true),
     destroy() {
       destroyed = true;

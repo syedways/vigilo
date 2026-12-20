@@ -158,7 +158,7 @@ function actionStatus(item: Action) {
   </>;
 }
 
-async function readDetail(load: Load, selected: number, params: URLSearchParams, visible: Map<number, Incident>, expanded: Set<number>) {
+async function readDetail(load: Load, selected: number, params: URLSearchParams, visible: Map<number, Incident>) {
   const incident = visible.get(selected);
   const path = "/api/v1/incidents/" + selected;
   const [item, transitions, notifications, automations] = await Promise.all([
@@ -171,32 +171,32 @@ async function readDetail(load: Load, selected: number, params: URLSearchParams,
       incident: selected, cursor: params.get("automation_cursor"),
     })),
   ]);
-  // the retry budget caps attempts at 20, within a single page
-  const attempts = await Promise.all(notifications.notifications.filter(n => expanded.has(n.id)).map(async n => {
-    const page = await load<Page<"attempts", Attempt>>("/api/v1/notifications/" + n.id + "/attempts");
-    return [n.id, page.attempts] as const;
-  }));
-  return { item, transitions, notifications, automations, attempts };
+  return { item, transitions, notifications, automations };
 }
 
-async function snapshot(load: Load, params: URLSearchParams, pinned: number, expanded: Set<number>) {
+async function incidentLists(load: Load, params: URLSearchParams) {
   const cursor = params.get("cursor");
   const state = params.get("state");
   const check = params.get("check");
-  const states = state || cursor ? [state] : ["firing", "recovered"];
+  const page = async (filter: string | null) => ({
+    filter,
+    ...await load<Page<"incidents", Incident>>("/api/v1/incidents" + query({ state: filter, check, cursor })),
+  });
+  if (state || cursor) return [await page(state)];
+
+  // read firing first so a recovery can appear twice but cannot fall between the reads.
+  const firing = await page("firing");
+  const recovered = await page("recovered");
+  const ids = new Set(recovered.incidents.map(item => item.id));
+  firing.incidents = firing.incidents.filter(item => !ids.has(item.id));
+  return [firing, recovered];
+}
+
+async function snapshot(load: Load, params: URLSearchParams, pinned: number) {
   const [lists, silences] = await Promise.all([
-    Promise.all(states.map(async filter => ({
-      filter,
-      ...await load<Page<"incidents", Incident>>("/api/v1/incidents" + query({ state: filter, check, cursor })),
-    }))),
+    incidentLists(load, params),
     load<{ silences: Silence[] }>("/api/v1/silences"),
   ]);
-  // a recovery between the two reads supersedes the firing row.
-  if (lists.length === 2) {
-    const [firing, recovered] = lists;
-    const ids = new Set(recovered.incidents.map(item => item.id));
-    firing.incidents = firing.incidents.filter(item => !ids.has(item.id));
-  }
   const visible = new Map<number, Incident>();
   for (const list of lists) {
     for (const item of list.incidents) visible.set(item.id, item);
@@ -204,7 +204,7 @@ async function snapshot(load: Load, params: URLSearchParams, pinned: number, exp
   const selected = Number(params.get("incident")) || pinned || visible.keys().next().value;
   const [summary, detail] = await Promise.all([
     load<Summaries>("/api/v1/action-summaries" + query({ incidents: [...visible.keys()].join(",") })),
-    selected ? readDetail(load, selected, params, visible, expanded) : undefined,
+    selected ? readDetail(load, selected, params, visible) : undefined,
   ]);
   return { lists, summary, detail, silences: silences.silences };
 }
@@ -222,7 +222,63 @@ export function initIncidents(doc: Document = document, fetchFn: typeof fetch = 
   let pinned = Number(host.getAttribute("data-vigilo-incidents"));
   let signature = "";
   let focusAfterNavigation = params.has("incident") ? "incident-detail" : "";
-  const expanded = new Set<number>();
+  const expanded = new Map<number, { count: number; controller: AbortController; panel: Element }>();
+
+  function closeAttempts(visible: Notification[] = []) {
+    if (!expanded.size) return;
+    const ids = new Set(visible.map(n => n.id));
+    for (const [id, entry] of expanded) {
+      if (ids.has(id)) continue;
+      entry.controller.abort();
+      expanded.delete(id);
+    }
+  }
+
+  async function loadAttempts(n: Notification, panel: Element) {
+    expanded.get(n.id)?.controller.abort();
+    const controller = new AbortController();
+    expanded.set(n.id, { count: n.attempt_count, controller, panel });
+    panel.textContent = "Loading attempts…";
+    try {
+      // the retry budget caps attempts at 20, within a single page.
+      const load = live.loader(controller.signal);
+      const page = await load<Page<"attempts", Attempt>>("/api/v1/notifications/" + n.id + "/attempts");
+      if (controller.signal.aborted) return;
+      const rows = page.attempts.filter(a => a.attempt_number <= n.attempt_count);
+      panel.replaceChildren(<ol class="timeline">
+        {rows.toReversed().map(a => <li>
+          <strong>#{a.attempt_number} {a.outcome}</strong> · {time(a.attempted_at_ms)}
+          <div>{result(a)}</div>
+        </li>)}
+      </ol>);
+    } catch {
+      if (!controller.signal.aborted) panel.textContent = "Could not load attempts. Close and reopen to retry.";
+    }
+  }
+
+  function attemptHistory(n: Notification) {
+    const count = n.attempt_count + " of " + n.max_attempts + " attempts";
+    if (!n.attempt_count) return <div>{count}</div>;
+    const entry = expanded.get(n.id);
+    const panel = entry?.panel ?? <div />;
+    if (entry && entry.count !== n.attempt_count) void loadAttempts(n, panel);
+    const toggle = (event: MouseEvent) => {
+      const open = expanded.get(n.id);
+      if (open) {
+        open.controller.abort();
+        expanded.delete(n.id);
+        panel.replaceChildren();
+      } else {
+        void loadAttempts(n, panel);
+      }
+      (event.currentTarget as Element).setAttribute("aria-expanded", String(!open));
+    };
+    return <div>
+      <button type="button" id={"attempts-" + n.id} aria-expanded={String(!!entry)}
+        aria-label={n.destination + " " + n.event_kind + " · " + count} onClick={toggle}>{count}</button>
+      {panel}
+    </div>;
+  }
 
   function navigate(target?: string, focus = "incident-list") {
     if (target) win.history.pushState(null, "", target);
@@ -232,7 +288,7 @@ export function initIncidents(doc: Document = document, fetchFn: typeof fetch = 
     pinned = 0;
     signature = "";
     host.replaceChildren(<p role="status">Waiting for incidents. Select Refresh to retry.</p>);
-    expanded.clear();
+    closeAttempts();
     focusAfterNavigation = focus;
     void live?.refresh();
   }
@@ -262,7 +318,6 @@ export function initIncidents(doc: Document = document, fetchFn: typeof fetch = 
 
   function historyRows(detail: NonNullable<Awaited<ReturnType<typeof snapshot>>["detail"]>) {
     const { item, transitions, notifications, automations } = detail;
-    const attempts = new Map(detail.attempts);
     return <section class="check-detail" aria-labelledby="incident-detail">
       <div class="detail-header">
         <h2 id="incident-detail" tabindex="-1">#{item.id} · {item.check_name}</h2>
@@ -291,25 +346,11 @@ export function initIncidents(doc: Document = document, fetchFn: typeof fetch = 
       {pager("notifications", "notif_cursor", notifications.next_cursor)}
       {!notifications.notifications.length && <p>No notifications recorded.</p>}
       {notifications.notifications.map(n => {
-        const open = attempts.has(n.id);
-        const count = n.attempt_count + " of " + n.max_attempts + " attempts";
         return <article class="event">
           <div><strong>{n.destination}</strong> · {n.destination_kind} · {n.event_kind} · {actionStatus(n)}</div>
           {n.next_attempt_at_ms && <div>Next attempt {time(n.next_attempt_at_ms)}</div>}
           {httpResult(n.last_status_code, n.last_error)}
-          <div>{n.attempt_count ? <button type="button" id={"attempts-" + n.id} aria-expanded={String(open)}
-            aria-label={n.destination + " " + n.event_kind + " · " + count}
-            onClick={() => {
-              if (expanded.has(n.id)) expanded.delete(n.id);
-              else expanded.add(n.id);
-              void live?.refresh();
-            }}>{count}</button> : count}</div>
-          {open && <ol class="timeline">
-            {attempts.get(n.id)!.toReversed().map(a => <li>
-              <strong>#{a.attempt_number} {a.outcome}</strong> · {time(a.attempted_at_ms)}
-              <div>{result(a)}</div>
-            </li>)}
-          </ol>}
+          {attemptHistory(n)}
         </article>;
       })}
       <h3 id="automations" tabindex="-1">Automations for #{item.id}</h3>
@@ -380,16 +421,17 @@ export function initIncidents(doc: Document = document, fetchFn: typeof fetch = 
 
   const live = startLive(doc, fetchFn, {
     unauthorized() {
-      expanded.clear();
+      closeAttempts();
       signature = "";
       main.replaceChildren(<h1>Incidents</h1>);
     },
     async update(load, signal) {
-      const data = await snapshot(load, params, pinned, expanded);
+      const data = await snapshot(load, params, pinned);
       if (signal.aborted) return;
       const next = JSON.stringify([params.toString(), data]);
       if (signature === next && !focusAfterNavigation) return;
       pinned = data.detail?.item.id ?? 0;
+      closeAttempts(data.detail?.notifications.notifications);
       render(data);
       signature = next;
     },
@@ -405,6 +447,7 @@ export function initIncidents(doc: Document = document, fetchFn: typeof fetch = 
   return {
     refresh: live.refresh,
     destroy() {
+      closeAttempts();
       live.destroy();
       form.removeEventListener("submit", submit);
       win.removeEventListener("popstate", pop);

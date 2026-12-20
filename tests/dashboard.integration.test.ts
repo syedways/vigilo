@@ -558,6 +558,9 @@ describe("Interactive dashboard", () => {
       reason: "future_code", detail: "<script>private evidence</script>", suppressed_by: "router", silenced_by: "deploy",
     };
     let overlap = true;
+    let recoveredDuringRead = false;
+    let delayedAttempt: AbortSignal | undefined;
+    let delayAttempts = false;
     let newest = 2;
     let mode = 200;
     const fetchFn = async (path: string, opts: RequestInit) => {
@@ -568,11 +571,13 @@ describe("Interactive dashboard", () => {
       switch (pathname) {
         case "/api/v1/incidents": {
           if (overlap) {
-            const recovered = { ...incident, id: 3, state: "recovered" };
-            return jsonResponse({
-              incidents: q.get("state") === "recovered" ? [recovered] : [{ ...incident, id: 3 }, incident],
-              next_cursor: null,
-            });
+            if (q.get("state") === "firing") {
+              await Promise.resolve();
+              recoveredDuringRead = true;
+              return jsonResponse({ incidents: [{ ...incident, id: 4 }, incident], next_cursor: null });
+            }
+            const recovered = { ...incident, id: 4, state: "recovered" };
+            return jsonResponse({ incidents: recoveredDuringRead ? [recovered] : [], next_cursor: null });
           }
           const id = q.get("cursor") ? 1 : newest;
           return jsonResponse({
@@ -602,7 +607,14 @@ describe("Interactive dashboard", () => {
             next_cursor: q.has("cursor") ? null : "n/1",
           });
         case "/api/v1/notifications/7/attempts":
+          if (delayAttempts) {
+            delayedAttempt = opts.signal!;
+            await new Promise(resolve => delayedAttempt!.addEventListener("abort", resolve));
+            return jsonResponse({}, 403);
+          }
+          if (mode !== 200) return jsonResponse({}, mode);
           return jsonResponse({ attempts: [
+            { attempt_number: 3, attempted_at_ms: now + 200, outcome: "newer-attempt", duration_ms: 10 },
             { attempt_number: 2, attempted_at_ms: now + 100, outcome: "failed", status_code: 502, detail: "HTTP 502", duration_ms: 15 },
             { attempt_number: 1, attempted_at_ms: now, outcome: "interrupted", duration_ms: 0 },
           ] });
@@ -626,8 +638,8 @@ describe("Interactive dashboard", () => {
       await Bun.sleep(0);
       expect(ui.live.textContent).toContain("Live");
       expect(requests).toHaveLength(7);
-      expect(requests).toContain("/api/v1/action-summaries?incidents=2%2C3");
-      expect(ui.main.querySelectorAll("#incident-3")).toHaveLength(1);
+      expect(requests).toContain("/api/v1/action-summaries?incidents=2%2C4");
+      expect(ui.main.querySelectorAll("#incident-4")).toHaveLength(1);
       expect(ui.main.textContent).toContain("Notifications for #2");
       overlap = false;
       expect(requests.some(p => p.endsWith("/attempts"))).toBe(false);
@@ -638,6 +650,10 @@ describe("Interactive dashboard", () => {
       expect(text.indexOf("Unknown → Pending")).toBeLessThan(text.indexOf("Pending → Firing"));
       expect(ui.main.querySelector("script")).toBeNull();
 
+      const pause = ui.live.querySelector("button")!;
+      pause.click();
+      newest = 3;
+      const beforeExpand = requests.length;
       const attempts = ui.main.querySelector("#attempts-7")!;
       attempts.focus();
       attempts.click();
@@ -645,13 +661,36 @@ describe("Interactive dashboard", () => {
       expect(ui.activeElement).toBe(ui.main.querySelector("#attempts-7"));
       expect(ui.main.textContent).toContain("#1 interrupted");
       expect(ui.main.textContent.match(/HTTP 502/g)).toHaveLength(1);
-      newest = 3;
-      await live.refresh();
+      expect(requests.slice(beforeExpand)).toEqual(["/api/v1/notifications/7/attempts"]);
+      expect(ui.main.querySelector("#incident-3")).toBeNull();
+      expect(ui.main.textContent).not.toContain("newer-attempt");
+      mode = 503;
+      attempts.click();
+      expect(requests).toHaveLength(beforeExpand + 1);
+      expect(ui.main.textContent).not.toContain("#1 interrupted");
+      expect(attempts.getAttribute("aria-expanded")).toBe("false");
+      attempts.click();
+      await Bun.sleep(0);
+      expect(ui.main.textContent).toContain("Close and reopen to retry");
+      attempts.click();
+      mode = 200;
+      attempts.click();
+      await Bun.sleep(0);
+      pause.click();
+      await Bun.sleep(0);
       expect(ui.main.textContent).toContain("Notifications for #2");
       expect(ui.main.textContent).toContain("#1 interrupted");
       expect(ui.main.querySelector("#incident-3")).not.toBeNull();
+      const refreshedAttempts = ui.main.querySelector("#attempts-7")!;
+      refreshedAttempts.click();
+      delayAttempts = true;
+      refreshedAttempts.click();
+      expect(delayedAttempt?.aborted).toBe(false);
       ui.main.querySelector("#older-notifications")!.click();
+      expect(delayedAttempt?.aborted).toBe(true);
+      delayAttempts = false;
       await Bun.sleep(0);
+      expect(ui.live.textContent).toContain("Live");
       ui.main.querySelector("#older-automations")!.click();
       await Bun.sleep(0);
       expect(ui.locationHref).toContain("notif_cursor=n%2F1");
@@ -690,7 +729,6 @@ describe("Interactive dashboard", () => {
       ui.setVisibility("visible");
       await Bun.sleep(0);
       expect(ui.live.textContent).toContain("Live");
-      const pause = ui.live.querySelector("button")!;
       ui.main.querySelector("#incident-3")!.click();
       pause.click();
       await Bun.sleep(0);

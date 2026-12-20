@@ -623,17 +623,8 @@ export function initDashboard(doc: Document = document, fetchFn: typeof fetch = 
     updateView();
 
     try {
-      const res = await fetchFn(
-        `/api/v1/checks/${encodeURIComponent(requestedCheck)}/history?limit=100&cursor=${encodeURIComponent(cursor)}`,
-        { credentials: "same-origin", cache: "no-store", signal: controller.signal },
-      );
-      if (controller.signal.aborted) return;
-      if (res.status === 401 || res.status === 403) {
-        live?.stopUnauthorized();
-        return;
-      }
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const pageJson = (await res.json()) as HistoryPage;
+      const path = `/api/v1/checks/${encodeURIComponent(requestedCheck)}/history?limit=100&cursor=${encodeURIComponent(cursor)}`;
+      const pageJson = await live.loader(controller.signal)<HistoryPage>(path);
       if (controller.signal.aborted) return;
       // a poll can advance the first page while its cursor is in flight
       const loaded = state.samples === previousPage ? previousPage : mergeHistorySamples(state.samples, previousPage);
