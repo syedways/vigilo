@@ -58,6 +58,10 @@ in
       "f /run/vigilo-admin-test 0600 root root - test-admin-password"
       "f /run/vigilo-token-%%n 0600 root root - 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
     ];
+    systemd.timers.offline = {
+      wantedBy = [ "timers.target" ];
+      timerConfig.OnBootSec = "24h";
+    };
     systemd.services =
       lib.mapAttrs (
         _: job:
@@ -66,6 +70,10 @@ in
         } job
       ) jobs
       // {
+        offline = {
+          serviceConfig.Type = "oneshot";
+          script = "true";
+        };
         "backup@" = {
           serviceConfig.Type = "oneshot";
           script = ''
@@ -193,7 +201,7 @@ in
       };
     };
   };
-  testScript = ''
+  testScript = { nodes, ... }: ''
     import json
     from datetime import timedelta
 
@@ -204,6 +212,17 @@ in
 
     def unit_property(unit: str, field: str) -> str:
         return machine.succeed(f"systemctl show -p {field} --value {unit}", timeout=timeout).strip()
+
+    def check_unit(unit: str, expectation: str, outcome: str, reason: str) -> None:
+        status, stdout = machine.execute(
+            f"${lib.getExe nodes.machine.services.vigilo.server.package} check systemd"
+            f" --expect {expectation} {unit} 2>/dev/null",
+            timeout=timeout,
+        )
+        assert status == (0 if outcome == "healthy" else 1), (unit, status, stdout)
+        result = json.loads(stdout)
+        assert result["unit"] == unit and result["expectation"] == expectation, result
+        assert result["outcome"] == outcome and result["reason"] == reason, result
 
     start_all()
     for unit in (server, agent):
@@ -280,7 +299,16 @@ in
     # stop delivery, then check that job cleanup and status are independent of it.
     sender = "vigilo-deliver-backup"
     machine.succeed(f"systemctl stop {server}", timeout=timeout)
+    check_unit(agent, "active", "healthy", "active")
+    check_unit(server, "active", "unhealthy", "unexpected_state")
+    check_unit("offline.timer", "active", "healthy", "active")
+    check_unit("offline.service", "on-demand", "healthy", "idle")
+    check_unit("offline.service", "oneshot", "unhealthy", "never_started")
+    machine.succeed("systemctl start offline.service", timeout=timeout)
+    check_unit("offline.service", "oneshot", "healthy", "completed")
+    check_unit("absent.service", "active", "unhealthy", "missing")
     machine.fail("systemctl start upload", timeout=timeout)
+    check_unit("upload.service", "oneshot", "unhealthy", "failed")
     assert unit_property("upload", "ExecMainStatus") == "23"
     machine.succeed("test -e /run/job-cleaned", timeout=timeout)
     machine.wait_until_succeeds(
