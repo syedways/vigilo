@@ -188,6 +188,107 @@ of mapping the job to a handler. Also use the CLI for services that remain
 active or produce several independent outcomes.
 See [Monitor a systemd job](/guides/job-completion/) for standalone units.
 
+## Schedule local checks
+
+Use `vigilo.lib.mkCollectionPlan` to generate both ends of a local check.
+Pass the server only `plan.checks` and give each host its own entry from
+`plan.reporters`. You can also include [job bindings](#share-a-job-declaration)
+under the same source. No resident agent is required.
+
+```nix title="Shared flake binding"
+plan = vigilo.lib.mkCollectionPlan {
+  sources.nas = {
+    checks = {
+      scrub = {
+        collector = "systemd";
+        unit = "scrub.service";
+        expect = "on-demand";
+      };
+      snapshot = {
+        collector = "file";
+        path = "/srv/data/last-snapshot";
+        expect = "present";
+        max_age = "12h";
+      };
+      storage = {
+        collector = "mount";
+        path = "/srv/data";
+        sentinel = ".ready";
+        writable = true;
+      };
+    };
+  };
+};
+```
+
+Register the source on the server first. Provision the same reporting token
+on the two machines as a protected file outside the Nix store.
+
+```nix title="Server configuration"
+services.vigilo.server = {
+  sources.nas.tokenFile = "/run/secrets/vigilo-nas";
+  settings.checks = plan.checks;
+};
+```
+
+```nix title="Source configuration"
+services.vigilo.reporters.nas = plan.reporters.nas // {
+  serverUrl = "https://vigilo.example.com";
+  tokenFile = "/run/secrets/vigilo-nas";
+};
+```
+
+Both generated configurations pass through `vigilo config check` at build
+time. Each check uses the [TOML collector settings](/reference/configuration/#define-local-checks).
+IDs default to `<source>-<name>`. Set `id` on a check to override it.
+Use valid [job IDs](#share-a-job-declaration) and at most 64 local checks
+per source, including runners. The helper rejects duplicate IDs across
+checks, runners and jobs. Keep secrets out of collector settings because
+the generated TOML is readable in the Nix store.
+
+### Timing and delivery
+
+`vigilo-collect-nas.timer` starts the first run two minutes after boot
+and waits two minutes after each run finishes. A successful run queues
+the observations, including failures, and starts `vigilo-deliver-nas.service`.
+Only delivery loads the credential. If the server is unavailable, the
+[delivery timer](#configure-each-machine-directly) retries the same source queue.
+
+The server expects a report within five minutes, even before the first
+observation. To change the schedule, set `intervalSec` (default 120) and
+`reportWithinSec` (default 300) on `sources.nas`. Use positive whole
+seconds and leave time beyond the interval for timer accuracy, checks,
+delivery and retries. A fresh unavailable result counts as a failure and
+satisfies the report deadline. A missed deadline fires immediately.
+
+Start a run now and compare the result in **Sources** with the journal.
+Open **Checks** for history or **Incidents** for the firing and recovery
+timeline.
+
+```sh
+sudo systemctl start vigilo-collect-nas.service
+sudo journalctl -u vigilo-collect-nas.service -u vigilo-deliver-nas.service
+```
+
+### Filesystem access
+
+Collection runs without network access under the source's unprivileged
+reporter account. It sees the host paths and mount permissions. Grant the
+collector only the access it needs, for example by adding an existing group
+to the collection unit.
+
+```nix
+systemd.services.vigilo-collect-nas.serviceConfig.SupplementaryGroups = [
+  "storage-readers"
+];
+```
+
+Use `systemctl show -p User --value vigilo-collect-nas.service` to identify
+the account for an ACL. A [writable mount](/reference/local-checks/#mounts)
+passes if that identity has write and search access. The check creates no
+files. A read-only bind, additional filesystem sandboxing or a different
+service identity can change the result.
+
 ## Inspect microvm.nix runners
 
 On the hypervisor, pass the evaluated host declarations to
@@ -228,7 +329,40 @@ with `nix eval --json .#guestPlan`.
 Overrides take precedence over autostart. For example, check the archive runner
 on the host with `vigilo check systemd --expect active microvm@archive.service`.
 A running unit tells you nothing about the health of services inside the guest.
-The plan schedules no checks and sends no reports.
+Reading the guest plan alone schedules no checks.
+
+### Monitor runners from the host
+
+Pass the same guest declarations and overrides to `mkCollectionPlan`.
+It calls `mkGuestPlan` for the source and adds a systemd check for every
+enabled runner. Use the [server and source settings](#schedule-local-checks)
+above with `hypervisor` in place of `nas`. The host needs no per-guest
+publisher. Leave out `vms` on machines without microvm.nix.
+
+```nix
+plan = vigilo.lib.mkCollectionPlan {
+  sources.hypervisor = {
+    vms = config.microvm.vms;
+    overrides.archive = "maintenance";
+  };
+};
+```
+
+Check IDs use `<source>-runner-<guest>` when valid. For example,
+`hypervisor-runner-app` checks `microvm@app.service`. Names with uppercase
+letters, dots, colons or excessive length use `runner-` followed by the
+SHA-256 digest of the JSON pair `[source, guest]`. Find the binding under
+`plan.reporters.hypervisor.checks`. Changing autostart changes the
+expectation and keeps the same ID.
+
+Before removing or pausing a guest, stop its source timer, finish any
+active collection and flush the source queue while the old server still
+accepts every check in each batch. Apply the new plan on both machines.
+Maintenance keeps the guest in the inventory but omits its collection and
+server expectation, so no missing report fires during the pause. Exclusion
+also omits the inventory entry. When resuming, register the expectation
+first. An already open incident still needs fresh healthy observations
+to recover.
 
 ## Give an API client read access
 

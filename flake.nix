@@ -12,11 +12,15 @@
       module = import ./nix/module.nix { defaultPackage = vigilo; };
       mkJobPlan = import ./nix/job-plan.nix nixpkgs.lib;
       mkGuestPlan = import ./nix/guest-plan.nix nixpkgs.lib;
+      mkCollectionPlan = import ./nix/collection-plan.nix {
+        inherit (nixpkgs) lib;
+        inherit mkJobPlan mkGuestPlan;
+      };
       mkVmTest =
         requireKvm:
         pkgs.testers.runNixOSTest (
           import ./nix/test.nix {
-            inherit module requireKvm mkJobPlan mkGuestPlan;
+            inherit module requireKvm mkCollectionPlan;
           }
         );
     in
@@ -28,12 +32,13 @@
 
       formatter.${system} = pkgs.nixfmt;
 
-      lib = { inherit mkJobPlan mkGuestPlan; };
+      lib = { inherit mkJobPlan mkGuestPlan mkCollectionPlan; };
 
       nixosModules.default = module;
 
       checks.${system} = {
         nixos = mkVmTest true;
+        collection-plan = import ./nix/collection-plan-test.nix { inherit pkgs vigilo mkCollectionPlan; };
         guest-plan = import ./nix/guest-plan-test.nix { inherit pkgs mkGuestPlan; };
         job-plan = import ./nix/job-plan-test.nix { inherit pkgs vigilo mkJobPlan; };
       };

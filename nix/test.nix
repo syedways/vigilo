@@ -1,8 +1,7 @@
 {
   module,
   requireKvm,
-  mkJobPlan,
-  mkGuestPlan,
+  mkCollectionPlan,
 }:
 { lib, pkgs, ... }:
 let
@@ -25,22 +24,34 @@ let
     snapshot = "backup@east";
     replica = "backup@west";
   };
-  plan = mkJobPlan {
+  plan = mkCollectionPlan {
     sources.backup.jobs = lib.mapAttrs (id: unit: {
       inherit id unit;
       interval = "6h";
       reportWithin = "8h";
       successWithin = "24h";
     }) bindings;
-  };
-  guestPlan = mkGuestPlan {
-    source = "hypervisor";
-    vms = {
-      running.autostart = true;
-      stopped.autostart = false;
-      broken.autostart = false;
+    sources.hypervisor = {
+      intervalSec = 5;
+      reportWithinSec = 20;
+      checks.data = {
+        collector = "mount";
+        path = "/mnt/data";
+        writable = true;
+      };
+      vms = {
+        running.autostart = true;
+        stopped.autostart = false;
+        broken.autostart = false;
+        paused = { };
+        excluded = { };
+      };
+      overrides = {
+        broken = "include";
+        paused = "maintenance";
+        excluded = "exclude";
+      };
     };
-    overrides.broken = "include";
   };
   tokenFile = "/run/vigilo-token-%n";
 in
@@ -68,7 +79,21 @@ in
     documentation.enable = false;
     virtualisation.cores = 2;
     environment.systemPackages = [ pkgs.util-linux ];
+    systemd.targets.multi-user.wants = [
+      "microvm@running.service"
+      "microvm@broken.service"
+    ];
+    systemd.mounts = [
+      {
+        wantedBy = [ "multi-user.target" ];
+        what = "tmpfs";
+        where = "/mnt/data";
+        type = "tmpfs";
+        options = "mode=1777,size=1m";
+      }
+    ];
     systemd.tmpfiles.rules = [
+      "f /run/vigilo-host 0600 root root - bcbcbcbcbcbcbcbcbcbcbcbcbcbcbcbcbcbcbcbcbcbcbcbcbcbcbcbcbcbcbcbc"
       "f /run/vigilo-reporter 0600 root root - bebebebebebebebebebebebebebebebebebebebebebebebebebebebebebebebe"
       "f /run/vigilo-reader 0600 root root - abababababababababababababababababababababababababababababababab"
       "f /run/vigilo-ops-primary 0600 root root - cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"
@@ -111,11 +136,14 @@ in
           serviceConfig = {
             Type = "oneshot";
             RemainAfterExit = true;
-            ExecStart = "${pkgs.coreutils}/bin/test %i != broken";
+            ExecStart = "${pkgs.coreutils}/bin/test ! -e /run/fail-%i";
           };
         };
         # allow ten timer firings and the explicit restart in ten seconds.
         vigilo-deliver-backup.startLimitBurst = 11;
+        # the test also starts the generated oneshots manually.
+        vigilo-collect-hypervisor.startLimitBurst = 20;
+        vigilo-deliver-hypervisor.startLimitBurst = 40;
         "backup@" = {
           serviceConfig.Type = "oneshot";
           script = ''
@@ -165,6 +193,10 @@ in
         };
       };
     services.vigilo = {
+      reporters.hypervisor = plan.reporters.hypervisor // {
+        tokenFile = "/run/vigilo-host";
+        serverUrl = "http://127.0.0.1:8080";
+      };
       reporters.backup = {
         tokenFile = "/run/vigilo-reporter";
         serverUrl = "http://127.0.0.1:8080";
@@ -220,6 +252,7 @@ in
           success_within = "24h";
           failure_threshold = 1;
         });
+        sources.hypervisor.tokenFile = "/run/vigilo-host";
         sources.backup.tokenFile = "/run/vigilo-reporter";
         sources.disabled = {
           tokenFile = "/run/missing";
@@ -416,6 +449,87 @@ in
             timeout=timeout,
         ).strip()
         assert actions_denied == "403", (denied_path, actions_denied)
+    with subtest("scheduled runner observations survive a delivery outage"):
+        collector = "vigilo-collect-hypervisor"
+        delivery = "vigilo-deliver-hypervisor"
+        runner = "hypervisor-runner-broken"
+        api = "${lib.getExe pkgs.curl} -fsS -u admin:test-admin-password http://127.0.0.1:8080/api/v1/"
+        read_host = api + "sources/hypervisor"
+
+        def observations() -> dict:
+            host = json.loads(machine.succeed(read_host, timeout=timeout))
+            return {item["id"]: item["latest"] for item in host["checks"]}
+
+        def collect() -> dict:
+            machine.succeed(f"systemctl start {collector} && systemctl start {delivery}", timeout=timeout)
+            return observations()
+
+        def incidents_for_runner() -> list:
+            response = machine.succeed(api + "incidents?state=firing", timeout=timeout)
+            return [i for i in json.loads(response)["incidents"] if i["check_id"] == runner]
+
+        machine.wait_for_unit(f"{collector}.timer", timeout=timeout)
+        machine.wait_until_succeeds(
+            f"{read_host} | ${lib.getExe pkgs.jq} -e 'all(.checks[]; .latest.outcome == \"healthy\")'",
+            timeout=timeout,
+        )
+        machine.succeed(f"systemctl stop {collector}.timer {delivery}.timer", timeout=timeout)
+        assert "LoadCredential=" not in machine.succeed(f"systemctl cat {collector}", timeout=timeout)
+        user = unit_property(collector, "User")
+        assert user == unit_property(delivery, "User")
+        machine.succeed(f"runuser -u {user} -- test ! -r /run/vigilo-host", timeout=timeout)
+        observed = observations()
+        assert {key: value["reason"] for key, value in observed.items()} == {
+            "hypervisor-runner-running": "active",
+            "hypervisor-runner-stopped": "idle",
+            runner: "active",
+            "hypervisor-data": "mounted",
+        }, observed
+        machine.succeed("chmod 0555 /mnt/data", timeout=timeout)
+        assert collect()["hypervisor-data"]["reason"] == "not_writable"
+        machine.succeed("chmod 1777 /mnt/data", "touch /run/fail-broken", timeout=timeout)
+        machine.fail("systemctl restart microvm@broken.service", timeout=timeout)
+        checks = json.loads('${builtins.toJSON plan.reporters.hypervisor.checks}')
+        for name, outcome, reason in (
+            ("running", "healthy", "active"),
+            ("stopped", "healthy", "idle"),
+            ("broken", "unhealthy", "failed"),
+        ):
+            guest = checks["hypervisor-runner-" + name]
+            check_unit(guest["unit"], guest["expect"], outcome, reason)
+        for _ in range(2):
+            assert collect()[runner]["reason"] == "failed"
+            assert not incidents_for_runner()
+        assert collect()[runner]["reason"] == "failed"
+        opening, = incidents_for_runner()
+        assert opening["reason"] == "local_unhealthy", opening
+
+        machine.succeed(f"systemctl stop {server}", f"systemctl start {collector}", timeout=timeout)
+        machine.wait_until_succeeds(f"systemctl is-failed {delivery}", timeout=timeout)
+        machine.succeed(f"systemctl start {server}", timeout=timeout)
+        machine.wait_for_open_port(8080, addr="127.0.0.1", timeout=timeout)
+        machine.succeed(f"systemctl start {delivery}", timeout=timeout)
+        history = json.loads(machine.succeed(api + f"checks/{runner}/history", timeout=timeout))
+        assert [s["result"]["reason"] for s in history["samples"][:4]] == ["failed"] * 4
+        machine.succeed("rm /run/fail-broken", "systemctl start microvm@broken.service", timeout=timeout)
+        assert collect()[runner]["reason"] == "active"
+        assert [i["id"] for i in incidents_for_runner()] == [opening["id"]]
+        assert collect()[runner]["reason"] == "active"
+        assert not incidents_for_runner()
+
+        # stopping the reporting timer leaves the healthy runner untouched.
+        machine.wait_until_succeeds(
+            f"{api}incidents?state=firing | ${lib.getExe pkgs.jq} -e "
+            f"'any(.incidents[]; .check_id == \"{runner}\" and .reason == \"missing_report\")'",
+            timeout=timeout,
+        )
+        machine.succeed("systemctl is-active microvm@broken.service", timeout=timeout)
+        collect()
+        assert incidents_for_runner()
+        collect()
+        assert not incidents_for_runner()
+        machine.succeed(f"systemctl start {collector}.timer {delivery}.timer", timeout=timeout)
+
     # stop delivery, then check that job cleanup and status are independent of it.
     sender = "vigilo-deliver-backup"
     machine.succeed(f"systemctl stop {server}", timeout=timeout)
@@ -433,18 +547,6 @@ in
     machine.succeed("systemctl start offline.service", timeout=timeout)
     check_unit("offline.service", "oneshot", "healthy", "completed")
     check_unit("absent.service", "active", "unhealthy", "missing")
-    guests = json.loads('${builtins.toJSON guestPlan.guests}')
-    machine.succeed("systemctl start microvm@running.service", timeout=timeout)
-    machine.fail("systemctl start microvm@broken.service", timeout=timeout)
-    expectations = {"expected-running": "active", "stopped-by-design": "on-demand"}
-    for name, outcome, reason in (
-        ("running", "healthy", "active"),
-        ("stopped", "healthy", "idle"),
-        ("broken", "unhealthy", "failed"),
-    ):
-        guest = guests[name]
-        check_unit(guest["unit"], expectations[guest["expected"]], outcome, reason)
-
     machine.wait_until_succeeds(
         f"systemctl is-failed {sender} && test -s /var/lib/vigilo-reports-backup/queue.db",
         timeout=timeout,
