@@ -4,55 +4,25 @@
 import { localizeTimes, time } from "./time";
 import { Fragment, h } from "./dom";
 import { type Load, startLive } from "./live";
-import { identity, cursor, formatDurationMs, reasonLabel, record, timestamp, nonnegative, statusCode } from "./model";
+import { cursor, formatDurationMs, reasonLabel, record, nonnegative, identity, timestamp } from "./model";
+import {
+  type Incident,
+  incidentTitle,
+  isIncident,
+  isIncidents,
+  type Decoded,
+  list,
+  shape,
+  nullable,
+  positive,
+  text,
+  maybeText,
+  maybeStatus,
+  maybeTime,
+  evidenceFields,
+} from "./incident";
 
-type Guard<T> = (value: unknown) => value is T;
-type Decoded<G> = G extends Guard<infer T> ? T : never;
-
-function shape<T>(fields: { [K in keyof T]: Guard<T[K]> }): Guard<T> {
-  return (value): value is T => {
-    if (!record(value)) return false;
-    for (const key in fields) if (!fields[key](value[key])) return false;
-    return true;
-  };
-}
-
-function list<T>(valid: Guard<T>): Guard<T[]> {
-  return (value): value is T[] => Array.isArray(value) && value.every(valid);
-}
-
-function nullable<T>(valid: Guard<T>): Guard<T | null> {
-  return (value): value is T | null => value === null || valid(value);
-}
-
-const text = (value: unknown) => typeof value === "string";
-const positive = (value: unknown): value is number => nonnegative(value) && value > 0;
 const bool = (value: unknown) => typeof value === "boolean";
-const maybeText = nullable(text);
-const maybeStatus = nullable(statusCode);
-const maybeTime = nullable(timestamp);
-const evidenceFields = {
-  source: text,
-  reason: maybeText,
-  status_code: maybeStatus,
-  detail: maybeText,
-  suppressed_by: maybeText,
-  silenced_by: maybeText,
-  consecutive_failures: nonnegative,
-  consecutive_successes: nonnegative,
-};
-const isIncident = shape({
-  ...evidenceFields,
-  id: positive,
-  check_id: identity,
-  check_name: text,
-  state: (v): v is "firing" | "recovered" => v === "firing" || v === "recovered",
-  opened_at_ms: timestamp,
-  recovered_at_ms: maybeTime,
-  last_success_at_ms: maybeTime,
-  last_evidence_at_ms: timestamp,
-  next_reminder_at_ms: maybeTime,
-});
 const isTransition = shape({
   ...evidenceFields,
   incident_id: positive,
@@ -126,13 +96,11 @@ const countKeys = [
 const isCounts = (value: unknown): value is Record<string, number> =>
   record(value) && Object.keys(value).length === countKeys.length && countKeys.every((key) => nonnegative(value[key]));
 const isSummaries = shape({ dry_run: bool, summaries: list(shape({ incident_id: positive, counts: isCounts })) });
-const isIncidents = shape({ incidents: list(isIncident), next_cursor: cursor });
 const isTransitions = shape({ transitions: list(isTransition), next_cursor: cursor });
 const isNotifications = shape({ notifications: list(isNotification), next_cursor: cursor });
 const isAutomations = shape({ automations: list(isAutomation), next_cursor: cursor });
 const isAttempts = shape({ attempts: list(isAttempt) });
 const isSilences = shape({ silences: list(isSilence) });
-type Incident = Decoded<typeof isIncident>;
 type Notification = Decoded<typeof isNotification>;
 type Evidence = Incident | Decoded<typeof isTransition>;
 type Action = Notification | Decoded<typeof isAutomation>;
@@ -614,7 +582,7 @@ export function initIncidents(doc: Document = document, fetchFn: typeof fetch = 
                       <div class="history-header">
                         {link(
                           query({ state, check, cursor, incident: i.id }),
-                          "#" + i.id + " · " + i.check_name,
+                          incidentTitle(i),
                           "incident-" + i.id,
                           "incident-detail",
                           pinned === i.id,

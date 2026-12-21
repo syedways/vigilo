@@ -156,28 +156,16 @@ dd {
   border-color: transparent;
 }
 
-.summary-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(9.5rem, 1fr));
-  gap: 0.75rem;
-  margin: 1.25rem 0;
-}
-.card {
-  padding: 0.85rem 1rem;
-  border: 1px solid var(--line);
-  border-radius: 0.5rem;
-  background: var(--surface);
-}
 .card-label {
   font-size: 0.8125rem;
   color: var(--muted);
 }
-.card-value {
-  font-size: 1.5rem;
-  font-weight: 700;
-  font-variant-numeric: tabular-nums;
+.group summary {
+  cursor: pointer;
+  padding-block: 0.65rem;
+  overflow-wrap: anywhere;
+  color: var(--accent);
 }
-
 .toolbar {
   display: flex;
   flex-wrap: wrap;
@@ -468,6 +456,28 @@ th[scope="row"] {
 }
 
 @media (max-width: 760px) {
+  .overview {
+    thead {
+      position: absolute;
+      clip-path: inset(50%);
+    }
+    tr {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      border-bottom: 1px solid var(--line);
+    }
+    td,
+    th {
+      border: none;
+      padding: 0.35rem;
+      overflow-wrap: anywhere;
+    }
+    th {
+      width: 100%;
+    }
+  }
+
   .charts-grid {
     grid-template-columns: 1fr;
   }

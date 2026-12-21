@@ -3,6 +3,7 @@
 import { localizeTimes, time } from "./time";
 import { CheckDetailPanel } from "./charts";
 import { DataTable, ToggleGroup } from "./controls";
+import { type Incident, isIncidents, incidentTitle, validateOverview } from "./incident";
 import { startLive } from "./live";
 import { h } from "./dom";
 import {
@@ -42,7 +43,6 @@ import {
   mergeHistorySamples,
   reasonLabel,
   safeHttpUrl,
-  summarizeCounts,
   syncUptimeClock,
 } from "./model";
 
@@ -64,19 +64,29 @@ interface DashboardState {
   uptimeClock?: UptimeClock;
   checks: CheckInfo[];
   agents: AgentInfo[];
+  incidents: Incident[];
 }
 
-function focusRestorer(doc: Document, root: Element): () => void {
+function focusRestorer(doc: Document, root: Element, fallback = "#check-search"): () => void {
   const active = doc.activeElement;
   if (!active || !root.contains(active)) return () => {};
+  const key = active.getAttribute("data-focus");
+  if (key)
+    return () => {
+      const match = root.querySelector<HTMLElement>(`[data-focus="${CSS.escape(key)}"]`);
+      if (match) match.focus({ preventScroll: true });
+      else doc.querySelector<HTMLElement>(fallback)?.focus();
+    };
   const row = active.closest("tr");
   const check = row?.getAttribute("data-check-id");
   if (check) {
     const external = active.closest("[data-check-ext]") !== null;
     return () => {
       const current = root.querySelector(`tr[data-check-id="${CSS.escape(check)}"]`);
+      const group = current?.closest("details");
+      if (group) group.open = true;
       const target = external ? current?.querySelector<HTMLAnchorElement>("[data-check-ext] a") : null;
-      (target ?? current?.querySelector("a"))?.focus();
+      (target ?? current?.querySelector("a") ?? doc.querySelector<HTMLElement>(fallback))?.focus();
     };
   }
   const agent = row?.getAttribute("data-agent-name");
@@ -227,6 +237,7 @@ export function initDashboard(doc: Document = document, fetchFn: typeof fetch = 
     agentFilter: "all",
     checks: [],
     agents: [],
+    incidents: [],
   };
 
   let paging: AbortController | undefined;
@@ -281,14 +292,39 @@ export function initDashboard(doc: Document = document, fetchFn: typeof fetch = 
             {checkOutcomeLabel(check, state.server?.in_startup_grace)}
           </span>
         </td>
-        <td>{reasonLabel(latest?.reason) || "—"}</td>
+        <td>
+          {reasonLabel(latest?.reason) ||
+            (check.stale && check.kind === "reported" ? "Report or success overdue" : "—")}
+        </td>
         <td>{latest?.status_code ?? "—"}</td>
         <td>{probeDuration(latest) ?? "—"}</td>
       </tr>
     );
   }
 
+  const expanded = new Set<string>();
+  function healthyGroups(items: CheckInfo[]) {
+    return (
+      <section class="group" data-group="up">
+        <h2>Healthy groups</h2>
+        {groupChecksByConfiguredGroup(items, "", "all").map((group) => (
+          <details data-config-group={group.key} open={expanded.has(group.key)}>
+            <summary data-focus={group.key}>
+              {group.label} ({group.checks.length})
+            </summary>
+            {renderCheckTable(group.checks.map(checkRow))}
+          </details>
+        ))}
+      </section>
+    );
+  }
+
   function renderCheckGroups(host: Element) {
+    for (const details of host.querySelectorAll<HTMLDetailsElement>("details[data-config-group]")) {
+      const key = details.dataset.configGroup!;
+      if (details.open) expanded.add(key);
+      else expanded.delete(key);
+    }
     syncGroupSelect();
     const restore = focusRestorer(doc, host);
     let sections: Element[];
@@ -314,12 +350,19 @@ export function initDashboard(doc: Document = document, fetchFn: typeof fetch = 
       });
     } else {
       const grouped = filterAndGroupChecks(...filters);
+      const combined = page === "overview" && grouped.pending.length > 0;
+      if (combined) {
+        grouped.attention = grouped.attention.concat(grouped.pending);
+        grouped.pending = [];
+      }
       sections = STATUS_GROUP_ORDER.flatMap((group) => {
         const items = grouped[group];
         if (items.length === 0) return [];
+        if (page === "overview" && group === "up") return [healthyGroups(items)];
+        const title = combined ? "Needs attention or pending" : GROUP_TITLES[group];
         return [
           <section class="group" data-group={group}>
-            <h2>{`${GROUP_TITLES[group]} (${items.length})`}</h2>
+            <h2>{`${title} (${items.length})`}</h2>
             {renderCheckTable(items.map(checkRow))}
           </section>,
         ];
@@ -341,7 +384,6 @@ export function initDashboard(doc: Document = document, fetchFn: typeof fetch = 
     groupSelectEl.id = "check-group-filter";
     groupSelectEl.setAttribute("aria-label", "Filter checks by configured group");
     groupSelectEl.hidden = true;
-    groupSelectEl.append(<option value="all">All groups</option>);
     groupSelectEl.addEventListener("change", () => {
       state.groupFilter = groupSelectEl.value || "all";
       onChange();
@@ -351,12 +393,9 @@ export function initDashboard(doc: Document = document, fetchFn: typeof fetch = 
     syncGroupSelect = () => {
       const groups = configuredGroups(state.checks);
       const hasNamed = groups.some((g) => g.key !== UNGROUPED_KEY);
+      if (!hasNamed && doc.activeElement === groupSelectEl) doc.getElementById("check-search")?.focus();
       groupSelectEl.hidden = !hasNamed;
-      if (!hasNamed) {
-        if (state.groupFilter !== "all") state.groupFilter = "all";
-        return;
-      }
-      if (state.groupFilter !== "all" && !groups.some((g) => g.key === state.groupFilter)) {
+      if (state.groupFilter !== "all" && (!hasNamed || !groups.some((g) => g.key === state.groupFilter))) {
         state.groupFilter = "all";
       }
       const sig = JSON.stringify([groups, state.groupFilter]);
@@ -415,41 +454,48 @@ export function initDashboard(doc: Document = document, fetchFn: typeof fetch = 
     const mount = main.querySelector<HTMLElement>("[data-vigilo-overview]") ?? main;
     const footerMeta = main.querySelector<HTMLElement>("[data-vigilo-server-meta]");
     const groupsHost = <div data-vigilo-groups="" />;
-    const summary = <section class="summary-grid" aria-label="Monitoring summary" />;
-    function card(label: string, initial = "0") {
-      const value = <div class="card-value">{initial}</div>;
-      summary.append(
-        <div class="card">
-          <div class="card-label">{label}</div>
-          {value}
-        </div>,
-      );
-      return value;
-    }
-    const attentionEl = card("Needs attention");
-    const pendingEl = card("Pending");
-    const upEl = card("Healthy");
-    const agentsEl = card("Agents online", "0/0");
-    uptimeEl = card("Server uptime", "0s");
+    const incidentsHost = <div data-vigilo-incidents="" />;
+    const agentsEl = <a href="/agents" />;
+    uptimeEl = <span />;
     const toolbar = makeCheckToolbar(() => renderCheckGroups(groupsHost));
-    mount.replaceChildren(
-      <section aria-label="Live checks">
-        {summary}
+    const overview = (
+      <div class="overview">
+        <section>
+          <div id="open-incidents" class="history-header">
+            <h2>Open incidents</h2>
+            <a href="/incidents?state=firing">All open incidents</a>
+          </div>
+          {incidentsHost}
+        </section>
         {toolbar}
         {groupsHost}
-      </section>,
+        <p>
+          {agentsEl} · Server uptime {uptimeEl}
+        </p>
+      </div>
     );
 
-    const initialTime = footerMeta?.querySelector("time");
-    footerMeta?.replaceChildren(<p>Server started {initialTime ?? "—"}</p>);
-
     return () => {
+      if (!overview.isConnected) mount.replaceChildren(overview);
+      const restore = focusRestorer(doc, incidentsHost, "#open-incidents a");
+      incidentsHost.replaceChildren(
+        ...state.incidents.map((item) => (
+          <article class="event history-header">
+            <a data-focus={item.id} href={`/incidents?incident=${item.id}`}>
+              {incidentTitle(item)}
+            </a>
+            <strong>
+              {reasonLabel(item.reason) || "Firing"}
+              {item.status_code && " HTTP " + item.status_code}
+            </strong>
+            <span>Opened {time(item.opened_at_ms)}</span>
+          </article>
+        )),
+      );
+      if (!state.incidents.length) incidentsHost.textContent = "No open incidents.";
+      restore();
       if (state.server) footerMeta?.replaceChildren(<p>Server started {time(state.server.started_at_ms)}</p>);
-      const counts = summarizeCounts(state.checks, state.agents);
-      attentionEl.textContent = String(counts.attention);
-      pendingEl.textContent = String(counts.pending);
-      upEl.textContent = String(counts.up);
-      agentsEl.textContent = `${counts.onlineAgents}/${counts.totalAgents}`;
+      agentsEl.textContent = `Agents online ${state.agents.filter((agent) => agent.online).length}/${state.agents.length}`;
       renderCheckGroups(groupsHost);
     };
   };
@@ -583,6 +629,14 @@ export function initDashboard(doc: Document = document, fetchFn: typeof fetch = 
     unauthorized() {
       paging?.abort();
       paging = undefined;
+      if (page === "overview") {
+        state.incidents = [];
+        state.checks = [];
+        state.agents = [];
+        updateView();
+        main.replaceChildren();
+        return;
+      }
       if (state.selection.kind !== "pending") state.selection.cursor = null;
       updateView();
     },
@@ -596,16 +650,19 @@ export function initDashboard(doc: Document = document, fetchFn: typeof fetch = 
         ]);
       }
 
-      const [status, requested] = await Promise.all([
+      const [status, requested, firing] = await Promise.all([
         load("/api/v1/status", isStatus),
         target ? loadCheck(target) : undefined,
+        page === "overview" ? load("/api/v1/incidents?state=firing&limit=3", isIncidents) : undefined,
       ]);
       signal.throwIfAborted();
+      if (firing) validateOverview(status.checks, firing);
       const first = page === "checks" ? status.checks[0]?.id : undefined;
       const result = requested ?? (first ? await loadCheck(first) : undefined);
       signal.throwIfAborted();
 
       const now = Date.now();
+      if (firing) state.incidents = firing.incidents;
       state.server = status.server;
       state.uptimeClock = syncUptimeClock(state.uptimeClock, status.server, now);
       state.checks = status.checks;
