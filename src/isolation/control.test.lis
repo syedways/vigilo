@@ -24,3 +24,37 @@ fn check_size(t: TestContext, size: int) -> Result<(), error> {
   if let Ok(bytes) = result { assert bytes as string == data }
   Ok(())
 }
+
+#[test]
+fn resource_exhaustion_does_not_prove_socket_denial() -> Result<(), error> {
+  for expected in [unix.EPERM, unix.EAFNOSUPPORT] {
+    denied_socket(Err(expected), expected)?
+    assert denied_socket(Err(unix.EMFILE), expected).is_err()
+    assert denied_socket(Err(unix.ENOMEM), expected).is_err()
+  }
+  assert denied_socket(Err(unix.EPERM), unix.EAFNOSUPPORT).is_err()
+  assert denied_socket(Err(unix.EAFNOSUPPORT), unix.EPERM).is_err()
+  Ok(())
+}
+
+#[test]
+fn permission_requires_one_complete_matching_release() -> Result<(), error> {
+  let gate = Gate { run: "this", revision: "r1", .. }
+  let valid = "release 1 this r1 current\n"
+  permission(strings.NewReader(valid), gate, "current")?
+  for message in [
+    "",
+    "release",
+    "release 1 this r1 current",
+    "ready 1 this r1 current\n",
+    "release 2 this r1 current\n",
+    "release 1 other r1 current\n",
+    "release 1 this r2 current\n",
+    "release 1 this r1 old\n",
+    valid + valid,
+    valid + strings.Repeat("x", CONTROL_LIMIT),
+  ] {
+    assert permission(strings.NewReader(message), gate, "current").is_err()
+  }
+  Ok(())
+}

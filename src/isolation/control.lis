@@ -116,6 +116,38 @@ fn restricted(pid: string, uid: int) -> Result<(), error> {
   Ok(())
 }
 
+fn unwritable(path: string) -> Result<(), error> {
+  let Err(err) = unix.Access(path, unix.W_OK as uint32) else {
+    return Err(errors.New("unexpected writable path"))
+  }
+  if errors.Is(err, unix.EACCES) || errors.Is(err, unix.EROFS) { return Ok(()) }
+  if path == "/dev/hugepages" && errors.Is(err, unix.ENOENT) { return Ok(()) }
+  Err(err)
+}
+
+fn denied_socket(
+  result: Result<int, error>,
+  expected: syscall.Errno,
+) -> Result<(), error> {
+  match result {
+    Err(err) if errors.Is(err, expected) => Ok(()),
+    Err(err) => Err(err),
+    Ok(fd) => {
+      unix.Close(fd)?
+      Err(errors.New("unexpected socket"))
+    },
+  }
+}
+
+fn permission(
+  source: io.Reader,
+  gate: Gate,
+  invocation: string,
+) -> Result<(), error> {
+  let decision = bounded(source, CONTROL_LIMIT)? as string
+  require(decision == record("release", gate, invocation), "permission")
+}
+
 pub fn helper(encoded: string) -> Result<(), error> {
   let mut gate = Gate { .. }
   let Partial.Ok(payload) = base64.RawStdEncoding.DecodeString(encoded) else {
@@ -139,25 +171,21 @@ pub fn helper(encoded: string) -> Result<(), error> {
     .NewFile(4, "release")
     .ok_or_else(|| errors.New("missing descriptor"))?
   restricted("self", gate.uid)?
-  require(
-    unix.Access("/dev/shm", unix.W_OK as uint32).is_err() &&
-    unix.Access("/tmp", unix.W_OK as uint32).is_ok() &&
-    unix.Access("/", unix.W_OK as uint32).is_err(),
-    "writable mounts",
-  )?
-  require(
-    unix.Access("/dev/mqueue", unix.W_OK as uint32).is_err() &&
-    unix.Access("/dev/hugepages", unix.W_OK as uint32).is_err() &&
-    unix.Access("/run", unix.W_OK as uint32).is_err(),
-    "private devices",
-  )?
-  let socket = unix.Socket(unix.AF_INET, unix.SOCK_STREAM, 0)
-  if let Ok(fd) = socket { unix.Close(fd)? }
-  require(socket.is_ok() == gate.network, "socket privileges")?
-  require(
-    unix.Socket(unix.AF_UNIX, unix.SOCK_STREAM, 0).is_err(),
-    "local sockets",
-  )?
+  unix.Access("/tmp", unix.W_OK as uint32)?
+  for path in ["/", "/dev/shm", "/dev/mqueue", "/dev/hugepages", "/run"] {
+    unwritable(path)?
+  }
+  let inet = unix.Socket(unix.AF_INET, unix.SOCK_STREAM, 0)
+  // the syscall filter blocks all sockets offline. with networking,
+  // the address-family filter blocks local sockets independently.
+  let local_denial = if gate.network {
+    unix.Close(inet?)?
+    unix.EAFNOSUPPORT
+  } else {
+    denied_socket(inet, unix.EPERM)?
+    unix.EPERM
+  }
+  denied_socket(unix.Socket(unix.AF_UNIX, unix.SOCK_STREAM, 0), local_denial)?
   let expected = record("ready", gate, invocation)
   let message = match gate.fault {
     "silent" => {
@@ -175,9 +203,9 @@ pub fn helper(encoded: string) -> Result<(), error> {
   send(ready, message)?
   unix.Shutdown(3, unix.SHUT_WR)?
   ready.Close()?
-  let decision = bounded(release, CONTROL_LIMIT)? as string
+  let decision = permission(release, gate, invocation)
   release.Close()?
-  require(decision == record("release", gate, invocation), "permission")?
+  decision?
   require(boottime_ms()? < gate.until_ms, "deadline")?
   syscall.Exec(gate.argv[0], gate.argv, [
     "PATH=/bin",

@@ -1,6 +1,7 @@
 import "go:encoding/base64"
 import "go:encoding/json"
 import "go:github.com/godbus/dbus/v5"
+import "go:os"
 
 import "isolation"
 
@@ -14,10 +15,18 @@ fn private_control_descriptors_required() -> Result<(), error> {
     until_ms: isolation.boottime_ms()? + 30000,
     ..,
   }
-  let payload = json.Marshal(gate)?
-  assert isolation
-    .helper(base64.RawStdEncoding.EncodeToString(payload))
-    .is_err()
+  let encoded = base64.RawStdEncoding.EncodeToString(json.Marshal(gate)?)
+  let key = "LISTEN_PID"
+  let original = os.LookupEnv(key)
+  defer {
+    let _ = match original {
+      Some(value) => os.Setenv(key, value),
+      None => os.Unsetenv(key),
+    }
+  }
+  os.Unsetenv(key)?
+  let assert Err(err) = isolation.helper(encoded)
+  assert err.Error() == "control descriptors"
   Ok(())
 }
 

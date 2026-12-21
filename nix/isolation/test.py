@@ -186,6 +186,7 @@ for fault in (
     "extra-mount",
     "undeclared",
     "privileges",
+    "socket-error",
     "revoked",
     "ineligible",
     "revised",

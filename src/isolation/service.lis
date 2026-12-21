@@ -3,6 +3,7 @@ import "go:encoding/base64"
 import "go:encoding/json"
 import "go:errors"
 import "go:github.com/godbus/dbus/v5"
+import "go:golang.org/x/sys/unix"
 import "go:os"
 import "go:strconv"
 import "go:time"
@@ -111,6 +112,11 @@ impl Plan {
     let memory = self.limits.memory
     let maximum = if self.gate.fault == "limits" { 2 * memory } else { memory }
     let capabilities = if self.gate.fault == "privileges" { 8192 } else { 0 }
+    let denial = if self.gate.fault == "socket-error" {
+      unix.EMFILE
+    } else {
+      unix.EPERM
+    }
     let remaining = time.Until(self.deadline).Microseconds()
     require(remaining > 0, "expired")?
     let mut properties = [
@@ -139,7 +145,7 @@ impl Plan {
       property("NoNewPrivileges", true),
       property("LimitCORE", 0 as uint64),
       property("SystemCallArchitectures", ["native"]),
-      property("SystemCallErrorNumber", 1 as int32),
+      property("SystemCallErrorNumber", denial as int32),
       property("PrivateDevices", self.gate.fault != "device"),
       property("PrivateIPC", true),
       property("ProtectProc", "invisible"),
