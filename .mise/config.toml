@@ -137,7 +137,7 @@ depends = ["build"]
 run = [
   "go -C target run ../tools/openapi.go -check",
   "bun install --cwd tests --frozen-lockfile --ignore-scripts",
-  "bun test ./tests/*.integration.test.ts",
+  "bun test --parallel=2 ./tests/*.integration.test.ts",
 ]
 
 [tasks.sync]

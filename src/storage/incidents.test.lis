@@ -333,12 +333,10 @@ fn sqlite_incident_persistence_restart_dependencies_and_pagination() -> Result<(
 
 #[test]
 fn firing_row_without_incident_id_rejects_observation_atomically() -> Result<(), error> {
-  let dir = os.MkdirTemp("", "vigilo-incidents-")?
-  defer {
-    let _ = os.RemoveAll(dir)
-  }
-  let mut db = open(filepath.Join(dir, "state.db"))?
-  defer db.Close()
+  let (connection, cleanup) = test_database()?
+  let mut db = connection
+  defer cleanup()
+
   let ctx = context.Background()
   let now = time.Now().UnixMilli()
   let observation = Observation {

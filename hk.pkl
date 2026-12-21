@@ -106,25 +106,8 @@ hooks {
     stage = false
     steps = linters
   }
+  // keep existing hook installations valid while CI handles test and build.
   ["pre-push"] {
-    fix = false
-    stage = false
-    steps {
-      ["test"] {
-        check = new CommandSpec {
-          command = "mise run test"
-          effect = "write"
-        }
-        exclusive = true
-      }
-      ["build"] {
-        check = new CommandSpec {
-          command = "mise run build"
-          effect = "write"
-        }
-        depends = List("test")
-        exclusive = true
-      }
-    }
+    steps {}
   }
 }

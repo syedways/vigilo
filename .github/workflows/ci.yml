@@ -11,6 +11,8 @@ on:
       - flake.nix
       - lisette.toml
       - .mise/config.toml
+      - .mise/mise.lock
+      - assets/go.mod
       - nix/package.nix
 
 permissions:
@@ -26,7 +28,6 @@ concurrency:
 
 jobs:
   verify:
-    if: ${{ github.event_name == 'pull_request' }}
     name: ${{ matrix.name }}
     runs-on: ubuntu-26.04
     timeout-minutes: 10
@@ -50,12 +51,6 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Cache mise downloads
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cache/mise/downloads-cas
-          key: mise-ci-downloads-${{ matrix.check }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.mise/mise.lock') }}
-
       - name: Set up mise
         uses: jdx/mise-action@ea69a564b0fc6275e517b0f8e00bb1c5cb3cbedd # v5.6.1
         with:
@@ -68,6 +63,23 @@ jobs:
         if: ${{ matrix.check == 'lint' }}
         run: mise run lint
 
+      - name: Locate Go caches
+        if: ${{ matrix.check == 'app' }}
+        id: go
+        run: |
+          echo "build=$(mise exec -- go env GOCACHE)" >> "$GITHUB_OUTPUT"
+          echo "modules=$(mise exec -- go env GOMODCACHE)" >> "$GITHUB_OUTPUT"
+
+      - name: Restore Go caches
+        if: ${{ matrix.check == 'app' }}
+        id: go-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ${{ steps.go.outputs.build }}
+            ${{ steps.go.outputs.modules }}
+          key: vigilo-go-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.mise/mise.lock', 'lisette.toml', 'assets/go.mod') }}
+
       - name: Test
         if: ${{ matrix.check == 'app' }}
         run: mise run test
@@ -75,6 +87,15 @@ jobs:
       - name: Build and run integration and Schemathesis tests
         if: ${{ matrix.check == 'app' }}
         run: mise run test:integration
+
+      - name: Seed Go caches from main
+        if: ${{ github.event_name == 'push' && matrix.check == 'app' && steps.go-cache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ${{ steps.go.outputs.build }}
+            ${{ steps.go.outputs.modules }}
+          key: ${{ steps.go-cache.outputs.cache-primary-key }}
 
   nixos:
     name: NixOS VM tests

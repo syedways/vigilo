@@ -2,17 +2,8 @@ import { expect, it } from "bun:test";
 import { randomBytes } from "node:crypto";
 import { mkdtempDisposable, rm } from "node:fs/promises";
 import { join } from "node:path";
-import { checkServer, fixturePrefix, request, runVigilo, writeConfig } from "./fixtures";
-import { operations, spec, validate } from "./openapi";
-
-async function waitFor<T>(fn: () => Promise<T | undefined>, label: string, attempts = 80, delayMs = 100): Promise<T> {
-  for (let i = 0; i < attempts; i++) {
-    const value = await fn();
-    if (value !== undefined) return value;
-    await Bun.sleep(delayMs);
-  }
-  throw new Error(`timed out waiting for ${label}`);
-}
+import { reporter, waitFor, checkServer, fixturePrefix, request, runVigilo, writeConfig } from "./fixtures";
+import { reader, spec } from "./openapi";
 
 it("tracks incidents across flapping, restart, recovery, dependencies, silences, and scopes", async () => {
   await using fixture = await mkdtempDisposable(fixturePrefix);
@@ -25,23 +16,7 @@ it("tracks incidents across flapping, restart, recovery, dependencies, silences,
   await Bun.write(join(dir, "actions"), actionReader);
   await Bun.write(join(dir, "admin"), "admin-password");
 
-  const scripts: Record<string, { queue: number[]; fallback: number; hits: number }> = {
-    "/gw": { queue: [], fallback: 200, hits: 0 },
-    "/api": { queue: [503, 503, 200], fallback: 200, hits: 0 },
-    "/child": { queue: [], fallback: 200, hits: 0 },
-  };
-  using target = Bun.serve({
-    hostname: "127.0.0.1",
-    port: 0,
-    fetch(req) {
-      const entry = scripts[new URL(req.url).pathname];
-      if (!entry) return new Response("not found", { status: 404 });
-      entry.hits++;
-      const status = entry.queue.length > 0 ? entry.queue.shift()! : entry.fallback;
-      return new Response(status === 200 ? "ok" : "fail", { status });
-    },
-  });
-  const baseUrl = `http://127.0.0.1:${target.port}`;
+  const { sources, check, report } = await reporter(dir);
   const dbPath = join(dir, "state.db");
   const makeConfig = (apiName: string, withChecks = true) => ({
     storage: { path: dbPath },
@@ -52,17 +27,11 @@ it("tracks incidents across flapping, restart, recovery, dependencies, silences,
       actions: { token_file: join(dir, "actions"), scopes: ["actions"] },
     },
     incidents: { failure_threshold: 3, recovery_threshold: 2 },
+    sources,
     checks: withChecks ? {
-      gw: { url: `${baseUrl}/gw`, interval: "1s", failure_threshold: 1, recovery_threshold: 1 },
-      api: { url: `${baseUrl}/api`, name: apiName, group: "core", interval: "1s" },
-      child: {
-        url: `${baseUrl}/child`,
-        group: "apps",
-        interval: "1s",
-        failure_threshold: 1,
-        recovery_threshold: 1,
-        depends_on: ["gw"],
-      },
+      gw: { ...check, failure_threshold: 1, recovery_threshold: 1 },
+      api: { ...check, name: apiName, group: "core" },
+      child: { ...check, group: "apps", failure_threshold: 1, recovery_threshold: 1, depends_on: ["gw"] },
     } : {},
     silences: withChecks ? {
       active_child: {
@@ -84,33 +53,19 @@ it("tracks incidents across flapping, restart, recovery, dependencies, silences,
   const monAuth = { headers: { authorization: "Bearer " + monitorReader } };
   const actionsAuth = { headers: { authorization: "Bearer " + actionReader } };
   const adminAuth = { headers: { authorization: "Basic " + btoa("admin:admin-password") } };
-  const covered = new Set<string>();
-
-  async function readValidated(address: string, route: string, status = 200, headers = incAuth.headers) {
-    const path = "/api/v1" + route;
-    const url = new URL(path, address);
-    const operation = operations.find(({ pattern }) => pattern.test(url.pathname))!;
-    const res = await request(address, path, { headers });
-    expect(res.status, route).toBe(status);
-    const response = operation.get.responses[status];
-    const resolved = response.$ref ? spec.components.responses[response.$ref.split("/").pop()] : response;
-    const body = JSON.parse(res.body);
-    validate(resolved.content["application/json"].schema, body);
-    if (status === 200) covered.add(operation.path);
-    return body;
-  }
+  const { covered, read: readValidated } = reader(incAuth.headers.authorization);
 
   let firstIncidentId = 0;
   await checkServer(configPath, "SIGTERM", async (address) => {
-    // 1. Flapping: 2 failures then 1 success returns api to unknown without opening an incident.
-    await waitFor(async () => {
-      if (scripts["/api"].hits < 3) return undefined;
-      const body = await readValidated(address, "/checks/api/incident");
-      return body.state === "unknown" && body.last_transition_at_ms !== null ? body : undefined;
-    }, "flapping clear to unknown");
+    await report(address, "api", "failure", "failure");
+    expect((await readValidated(address, "/checks/api/incident")).state).toBe("pending");
+    await report(address, "api", "success");
+    const cleared = await readValidated(address, "/checks/api/incident");
+    expect(cleared.state).toBe("unknown");
+    expect(cleared.last_transition_at_ms).toBeNumber();
     expect((await readValidated(address, "/incidents")).incidents).toEqual([]);
 
-    // 2. Scope checks: monitoring reader is forbidden on incident routes; actions on both; admin on all.
+    // Scope checks: monitoring reader is forbidden on incident routes; actions on both; admin on all.
     expect((await request(address, "/api/v1/checks", monAuth)).status).toBe(200);
     await readValidated(address, "/incidents", 403, monAuth.headers);
     await readValidated(address, "/silences", 403, monAuth.headers);
@@ -119,12 +74,10 @@ it("tracks incidents across flapping, restart, recovery, dependencies, silences,
     expect((await request(address, "/api/v1/checks", incAuth)).status).toBe(403);
     expect((await request(address, "/api/v1/incidents", adminAuth)).status).toBe(200);
 
-    // 3. Three failures open incident #1.
-    scripts["/api"].fallback = 503;
-    const firing = await waitFor(async () => {
-      const body = await readValidated(address, "/checks/api/incident");
-      return body.state === "firing" ? body : undefined;
-    }, "incident 1 firing");
+    // Three failures open incident #1.
+    await report(address, "api", "failure", "failure", "failure");
+    const firing = await readValidated(address, "/checks/api/incident");
+    expect(firing.state).toBe("firing");
     firstIncidentId = firing.incident_id;
     expect(firstIncidentId).toBe(1);
 
@@ -132,8 +85,8 @@ it("tracks incidents across flapping, restart, recovery, dependencies, silences,
     expect(list.incidents).toHaveLength(1);
     expect(list.incidents[0].check_name).toBe("Original API");
     const single = await readValidated(address, `/incidents/${firstIncidentId}`);
-    expect(single.reason).toBe("unexpected_response");
-    expect(single.status_code).toBe(503);
+    expect(single.reason).toBe("job_failed");
+    expect(single.status_code).toBeNull();
     const transitions = await readValidated(address, `/incidents/${firstIncidentId}/transitions?limit=10`);
     expect(transitions.transitions).toHaveLength(1);
     expect(transitions.transitions[0].from_state).toBe("pending");
@@ -163,25 +116,20 @@ it("tracks incidents across flapping, restart, recovery, dependencies, silences,
     await readValidated(address, "/checks/missing/incident", 404);
   }, 25_000);
 
-  // 4. Restart with renamed display label while firing -> preserves incident #1, recovers on 2 successes, 2nd outage opens #2.
+  // Restart with renamed display label while firing -> preserves incident #1, recovers on 2 successes, 2nd outage opens #2.
   await writeConfig(dir, makeConfig("Renamed API"));
-  scripts["/api"].queue = [503];
-  scripts["/api"].fallback = 200;
-  const hitsBeforeRestart = scripts["/api"].hits;
   await checkServer(configPath, "SIGTERM", async (address) => {
-    await waitFor(
-      async () => (scripts["/api"].hits > hitsBeforeRestart ? true : undefined),
-      "first post-restart failure",
-    );
+    await report(address, "api", "failure");
     const persisted = await readValidated(address, `/incidents/${firstIncidentId}`);
     expect(persisted.state).toBe("firing");
     expect(persisted.check_name).toBe("Renamed API");
     expect((await readValidated(address, "/incidents")).incidents).toHaveLength(1);
 
-    const recovered = await waitFor(async () => {
-      const body = await readValidated(address, `/incidents/${firstIncidentId}`);
-      return body.state === "recovered" ? body : undefined;
-    }, "incident 1 recovery");
+    await report(address, "api", "success");
+    expect((await readValidated(address, `/incidents/${firstIncidentId}`)).state).toBe("firing");
+    await report(address, "api", "success");
+    const recovered = await readValidated(address, `/incidents/${firstIncidentId}`);
+    expect(recovered.state).toBe("recovered");
     expect(recovered.recovered_at_ms).toBeNumber();
     expect(recovered.consecutive_failures).toBe(0);
     expect(recovered.consecutive_successes).toBe(2);
@@ -194,19 +142,16 @@ it("tracks incidents across flapping, restart, recovery, dependencies, silences,
     expect(opening.next_cursor).toBeNull();
 
     // Subsequent success must not repeat recovery transition or alter recovered counters.
-    const hitsAtRecovery = scripts["/api"].hits;
-    await waitFor(async () => (scripts["/api"].hits > hitsAtRecovery ? true : undefined), "extra healthy sample");
+    await report(address, "api", "success");
     expect((await readValidated(address, `/incidents/${firstIncidentId}/transitions`)).transitions).toHaveLength(2);
     const stabilized = await readValidated(address, `/incidents/${firstIncidentId}`);
     expect(stabilized.consecutive_failures).toBe(0);
     expect(stabilized.consecutive_successes).toBe(2);
 
     // Second outage opens distinct incident #2 without altering recovered incident #1 counters.
-    scripts["/api"].fallback = 503;
-    const second = await waitFor(async () => {
-      const body = await readValidated(address, "/checks/api/incident");
-      return body.state === "firing" && body.incident_id > firstIncidentId ? body : undefined;
-    }, "second outage incident");
+    await report(address, "api", "failure", "failure", "failure");
+    const second = await readValidated(address, "/checks/api/incident");
+    expect(second.state).toBe("firing");
     expect(second.incident_id).toBe(2);
     const firstAfterSecond = await readValidated(address, `/incidents/${firstIncidentId}`);
     expect(firstAfterSecond.consecutive_failures).toBe(0);
@@ -224,20 +169,12 @@ it("tracks incidents across flapping, restart, recovery, dependencies, silences,
     const historyCursor = Buffer.from("incidents:2").toString("hex");
     await readValidated(address, `/incidents?cursor=${historyCursor}`, 400);
 
-    // 5. Dependency suppression + maintenance silence still preserve raw check_results history.
-    scripts["/gw"].fallback = 503;
-    await waitFor(async () => {
-      const body = await readValidated(address, "/checks/gw/incident");
-      return body.state === "firing" ? body : undefined;
-    }, "upstream gw firing");
-
-    const hitsChildBefore = scripts["/child"].hits;
-    scripts["/child"].fallback = 503;
-    const childIncident = await waitFor(async () => {
-      if (scripts["/child"].hits <= hitsChildBefore) return undefined;
-      const body = await readValidated(address, "/checks/child/incident");
-      return body.state === "firing" ? body : undefined;
-    }, "child suppressed firing");
+    // Dependency suppression + maintenance silence still preserve raw check_results history.
+    await report(address, "gw", "failure");
+    expect((await readValidated(address, "/checks/gw/incident")).state).toBe("firing");
+    await report(address, "child", "failure");
+    const childIncident = await readValidated(address, "/checks/child/incident");
+    expect(childIncident.state).toBe("firing");
     expect(childIncident.suppressed_by).toBe("gw");
     expect(childIncident.silenced_by).toBe("active_child");
     const childHistory = JSON.parse((await request(address, "/api/v1/checks/child/history", monAuth)).body);
@@ -249,7 +186,7 @@ it("tracks incidents across flapping, restart, recovery, dependencies, silences,
     expect([...covered].sort()).toEqual(incidentPaths.sort());
   }, 30_000);
 
-  // 6. Removing all checks keeps persisted incident history and UI available.
+  // Removing all checks keeps persisted incident history and UI available.
   await writeConfig(dir, makeConfig("Renamed API", false));
   await checkServer(configPath, "SIGTERM", async (address) => {
     expect(JSON.parse((await request(address, "/api/v1/checks", monAuth)).body).checks).toEqual([]);

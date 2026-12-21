@@ -2,13 +2,14 @@ import { expect, it } from "bun:test";
 import { randomBytes } from "node:crypto";
 import { mkdtempDisposable } from "node:fs/promises";
 import { join } from "node:path";
-import { checkServer, fixturePrefix, request, writeConfig } from "./fixtures";
+import { waitFor, checkServer, fixturePrefix, request, writeConfig } from "./fixtures";
 
 it("checks monitoring reads against OpenAPI with Schemathesis", async () => {
   await using fixture = await mkdtempDisposable(fixturePrefix);
   const dir = fixture.path;
   const token = randomBytes(32).toString("hex");
   await Bun.write(join(dir, "reader"), token);
+  await Bun.write(join(dir, "source"), randomBytes(32).toString("hex"));
   await Bun.write(join(dir, "agent"), randomBytes(32).toString("hex"));
   await Bun.write(join(dir, "admin"), randomBytes(24).toString("hex"));
   await Bun.write(join(dir, "ntfy-topic"), "schemathesis-alerts");
@@ -25,6 +26,7 @@ it("checks monitoring reads against OpenAPI with Schemathesis", async () => {
     storage: { path: join(dir, "state.db") },
     admin: { username: "admin", password_file: join(dir, "admin") },
     readers: { client: { token_file: join(dir, "reader"), scopes: ["monitoring", "incidents", "actions"] } },
+    sources: { storage: { token_file: join(dir, "source") } },
     agents: { web: { token_file: join(dir, "agent") } },
     notifications: {
       alerts: {
@@ -54,14 +56,14 @@ it("checks monitoring reads against OpenAPI with Schemathesis", async () => {
     silences: {
       planned: {
         ends_at: "2099-01-01T00:00:00Z",
-        checks: ["api"],
+        checks: ["tcp"],
         reason: "Contract validation window",
       },
     },
   });
   await checkServer(config, "SIGTERM", async (address) => {
     const headers = { authorization: "Bearer " + token };
-    for (let i = 0; i < 150; i++) {
+    await waitFor(async () => {
       const [incident, notif, automation] = await Promise.all([
         request(address, "/api/v1/incidents/1", { headers }),
         request(address, "/api/v1/notifications/1", { headers }),
@@ -69,9 +71,8 @@ it("checks monitoring reads against OpenAPI with Schemathesis", async () => {
       ]);
       const notifReady = notif.status === 200 && JSON.parse(notif.body).status === "sent";
       const actReady = automation.status === 200 && JSON.parse(automation.body).status === "succeeded";
-      if (incident.status === 200 && notifReady && actReady) break;
-      await Bun.sleep(25);
-    }
+      return incident.status === 200 && notifReady && actReady ? true : undefined;
+    }, "contract examples with completed actions");
     const spec = join(import.meta.dir, "../site/public/openapi.json");
     const child = Bun.spawn([
       "st", "run", spec, "--url", address,

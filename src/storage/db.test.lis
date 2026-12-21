@@ -6,6 +6,24 @@ import "go:runtime"
 import "go:strings"
 import "go:time"
 
+fn test_database() -> Result<(mut Ref<sql.DB>, fn()), error> {
+  let dir = os.MkdirTemp("", "vigilo-test-")?
+  let mut db = match open(filepath.Join(dir, "state.db")) {
+    Ok(conn) => conn,
+    Err(err) => {
+      let _ = os.RemoveAll(dir)
+      return Err(err)
+    },
+  }
+  Ok((
+    db,
+    || {
+      let _ = db.Close()
+      let _ = os.RemoveAll(dir)
+    },
+  ))
+}
+
 #[test]
 fn disk_database_configures_every_connection() -> Result<(), error> {
   let dir = os.MkdirTemp("", "vigilo-db-")?
@@ -125,12 +143,10 @@ fn migrations_are_idempotent_and_preserve_data() -> Result<(), error> {
 
 #[test]
 fn records_nullable_sample_fields_and_enforces_constraints() -> Result<(), error> {
-  let dir = os.MkdirTemp("", "vigilo-sample-fields-")?
-  defer {
-    let _ = os.RemoveAll(dir)
-  }
-  let mut db = open(filepath.Join(dir, "state.db"))?
-  defer db.Close()
+  let (connection, cleanup) = test_database()?
+  let mut db = connection
+  defer cleanup()
+
   let ctx = context.Background()
   let now = time.Now().UnixMilli()
   let success = Sample {
@@ -172,12 +188,10 @@ fn records_nullable_sample_fields_and_enforces_constraints() -> Result<(), error
 
 #[test]
 fn recent_history_is_bounded_and_expired_results_are_pruned() -> Result<(), error> {
-  let dir = os.MkdirTemp("", "vigilo-history-")?
-  defer {
-    let _ = os.RemoveAll(dir)
-  }
-  let mut db = open(filepath.Join(dir, "state.db"))?
-  defer db.Close()
+  let (connection, cleanup) = test_database()?
+  let mut db = connection
+  defer cleanup()
+
   let ctx = context.Background()
   let now = time.Now()
   let sample = up_sample(now.UnixMilli())

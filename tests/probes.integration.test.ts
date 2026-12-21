@@ -1,12 +1,10 @@
-import Ajv from "ajv/dist/2020";
-import { $ } from "bun";
 import { expect, it } from "bun:test";
 import { randomBytes } from "node:crypto";
 import { mkdtempDisposable } from "node:fs/promises";
 import { join } from "node:path";
 
-import spec from "../site/public/openapi.json";
-import { checkServer, fixturePrefix, request, writeToml } from "./fixtures";
+import { spec, validate } from "./openapi";
+import { certificate, waitFor, checkServer, fixturePrefix, tcpClient, request, writeToml } from "./fixtures";
 
 type CheckExpectation = {
   id: string;
@@ -40,12 +38,7 @@ it("verifies 20 HTTP/TLS and 3 TCP probe expectations across restart", async () 
   await using fixture = await mkdtempDisposable(fixturePrefix);
   const dir = fixture.path;
 
-  const goRoot = (await $`go env GOROOT`.text()).trim();
-  const generator = join(goRoot, "src/crypto/tls/generate_cert.go");
-  await $`CGO_ENABLED=0 go run ${generator} -host 127.0.0.1 -duration 24h -ed25519`.cwd(dir).quiet();
-  const certPath = join(dir, "cert.pem");
-  const keyPath = join(dir, "key.pem");
-
+  const { certPath, keyPath } = await certificate(dir);
   using httpTarget = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
@@ -70,11 +63,9 @@ it("verifies 20 HTTP/TLS and 3 TCP probe expectations across restart", async () 
 
   const tcpA = Bun.listen({ hostname: "127.0.0.1", port: 0, socket: { data() {} } });
   const tcpB = Bun.listen({ hostname: "127.0.0.1", port: 0, socket: { data() {} } });
-  const closedProbe = Bun.listen({ hostname: "127.0.0.1", port: 0, socket: { data() {} } });
-  const closedPort = closedProbe.port;
-  closedProbe.stop(true);
 
   try {
+    using client = await tcpClient(tcpA.port);
     const readerToken = randomBytes(32).toString("hex");
     const adminPassword = randomBytes(16).toString("hex");
     await Bun.write(join(dir, "reader"), readerToken);
@@ -139,7 +130,7 @@ it("verifies 20 HTTP/TLS and 3 TCP probe expectations across restart", async () 
     const tcpTargets = [
       { id: "tcp_a", port: tcpA.port, outcome: "up" as const, reason: null },
       { id: "tcp_b", port: tcpB.port, outcome: "up" as const, reason: null },
-      { id: "tcp_closed", port: closedPort, outcome: "down" as const, reason: "connect" },
+      { id: "tcp_closed", port: client.localPort, outcome: "down" as const, reason: "connect" },
     ];
     for (const target of tcpTargets) {
       const name = `Check ${target.id}`;
@@ -165,12 +156,6 @@ it("verifies 20 HTTP/TLS and 3 TCP probe expectations across restart", async () 
       },
     });
 
-    const ajv = new Ajv({ validateFormats: false }).addKeyword("components");
-    const validateStatus = ajv.compile({
-      ...spec.paths["/api/v1/status"].get.responses["200"].content["application/json"].schema,
-      components: spec.components,
-    });
-
     const authHeaders = { authorization: `Bearer ${readerToken}` };
     const adminHeaders = { authorization: `Basic ${btoa(`admin:${adminPassword}`)}` };
     const recordedTimestamps = new Map<string, number>();
@@ -179,20 +164,15 @@ it("verifies 20 HTTP/TLS and 3 TCP probe expectations across restart", async () 
       configPath,
       "SIGTERM",
       async (address) => {
-        const deadline = performance.now() + 15_000;
-        let snapshot: { captured_at_ms: number; checks: SnapshotCheck[] } | null = null;
-        do {
+        const snapshot = await waitFor(async () => {
           const res = await request(address, "/api/v1/status", { headers: authHeaders });
           expect(res.status).toBe(200);
-          snapshot = JSON.parse(res.body);
-          if (snapshot!.checks.length === 23 && snapshot!.checks.every((c) => c.latest !== null)) {
-            break;
-          }
-          await Bun.sleep(50);
-        } while (performance.now() < deadline);
-
-        expect(validateStatus(snapshot), JSON.stringify(validateStatus.errors)).toBe(true);
-        const byId = new Map(snapshot!.checks.map((c) => [c.id, c]));
+          const data: { checks: SnapshotCheck[] } = JSON.parse(res.body);
+          return data.checks.length === expected.length && data.checks.every(c => c.latest !== null) ? data : undefined;
+        }, "first sample for every probe", 15_000);
+        validate(spec.paths["/api/v1/status"].get.responses["200"].content["application/json"].schema, snapshot);
+        const byId = new Map(snapshot.checks.map((c) => [c.id, c]));
+        expect(byId.get("redirect_reject")?.latest).toMatchObject({ detail: "unexpected redirect (HTTP 302)" });
         for (const item of expected) {
           const got = byId.get(item.id);
           expect(got, item.id).toBeDefined();

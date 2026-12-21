@@ -152,13 +152,11 @@ fn delayed_results_cannot_cancel_deadlines_or_newer_failures() -> Result<(), err
 
 #[test]
 fn reports_after_expiry_update_evidence_without_repeating_deadlines() -> Result<(), error> {
-  let dir = os.MkdirTemp("", "vigilo-expired-")?
-  defer {
-    let _ = os.RemoveAll(dir)
-  }
+  let (connection, cleanup) = test_database()?
+  let mut db = connection
+  defer cleanup()
   let ctx = context.Background()
-  let mut db = open(filepath.Join(dir, "jobs.db"))?
-  defer db.Close()
+
   let sample = expected_job("sample", Some(300000), None)
   let daily = expected_job("daily", None, Some(86400000))
   let stale = expected_job("old", Some(300000), None)
@@ -217,7 +215,7 @@ fn reports_after_expiry_update_evidence_without_repeating_deadlines() -> Result<
 
 #[test]
 fn tied_results_prefer_failure_then_success_then_skip_in_either_order() -> Result<(), error> {
-  let (connection, cleanup) = action_database()?
+  let (connection, cleanup) = test_database()?
   let mut db = connection
   defer cleanup()
   let ctx = context.Background()
@@ -261,7 +259,7 @@ fn tied_results_prefer_failure_then_success_then_skip_in_either_order() -> Resul
 
 #[test]
 fn success_clock_can_advance_behind_a_newer_skip() -> Result<(), error> {
-  let (connection, cleanup) = action_database()?
+  let (connection, cleanup) = test_database()?
   let mut db = connection
   defer cleanup()
   let ctx = context.Background()
@@ -282,7 +280,7 @@ fn success_clock_can_advance_behind_a_newer_skip() -> Result<(), error> {
 
 #[test]
 fn queued_request_cannot_rewind_a_committed_scan() -> Result<(), error> {
-  let (connection, cleanup) = action_database()?
+  let (connection, cleanup) = test_database()?
   let mut db = connection
   defer cleanup()
   let ctx = context.Background()
@@ -304,7 +302,7 @@ fn queued_request_cannot_rewind_a_committed_scan() -> Result<(), error> {
 
 #[test]
 fn queued_failure_uses_the_silence_at_the_effective_transition_time() -> Result<(), error> {
-  let (connection, cleanup) = action_database()?
+  let (connection, cleanup) = test_database()?
   let mut db = connection
   defer cleanup()
   let ctx = context.Background()
@@ -334,7 +332,7 @@ fn queued_failure_uses_the_silence_at_the_effective_transition_time() -> Result<
 
 #[test]
 fn reminders_reuse_the_latest_failure_evidence() -> Result<(), error> {
-  let (connection, cleanup) = action_database()?
+  let (connection, cleanup) = test_database()?
   let mut db = connection
   defer cleanup()
   let ctx = context.Background()
@@ -367,7 +365,7 @@ fn reminders_reuse_the_latest_failure_evidence() -> Result<(), error> {
 
 #[test]
 fn reminders_run_before_freshness_expires_and_after_a_skip() -> Result<(), error> {
-  let (connection, cleanup) = action_database()?
+  let (connection, cleanup) = test_database()?
   let mut db = connection
   defer cleanup()
   let ctx = context.Background()
@@ -423,7 +421,7 @@ fn reminders_run_before_freshness_expires_and_after_a_skip() -> Result<(), error
 
 #[test]
 fn a_backlog_with_a_fresh_completion_cannot_create_a_false_deadline() -> Result<(), error> {
-  let (connection, cleanup) = action_database()?
+  let (connection, cleanup) = test_database()?
   let mut db = connection
   defer cleanup()
   let ctx = context.Background()
@@ -458,7 +456,7 @@ fn check_dependency_order(
   dependent_first: bool,
 ) -> Result<(), error> {
   let ctx = context.Background()
-  let (connection, cleanup) = action_database()?
+  let (connection, cleanup) = test_database()?
   let mut db = connection
   defer cleanup()
   let base = expected_job("network", Some(1000), None)
@@ -496,7 +494,7 @@ fn check_dependency_order(
 
 #[test]
 fn retried_failure_cannot_change_a_delayed_success_deadline() -> Result<(), error> {
-  let (connection, cleanup) = action_database()?
+  let (connection, cleanup) = test_database()?
   let mut db = connection
   defer cleanup()
   let ctx = context.Background()
@@ -522,7 +520,7 @@ fn retried_failure_cannot_change_a_delayed_success_deadline() -> Result<(), erro
 
 #[test]
 fn a_fresh_skip_preserves_failure_evidence_in_a_backlog() -> Result<(), error> {
-  let (connection, cleanup) = action_database()?
+  let (connection, cleanup) = test_database()?
   let mut db = connection
   defer cleanup()
   let ctx = context.Background()
@@ -545,7 +543,7 @@ fn a_fresh_skip_preserves_failure_evidence_in_a_backlog() -> Result<(), error> {
 
 #[test]
 fn clearing_one_of_two_missed_deadlines_does_not_repeat_the_other() -> Result<(), error> {
-  let (connection, cleanup) = action_database()?
+  let (connection, cleanup) = test_database()?
   let mut db = connection
   defer cleanup()
   let ctx = context.Background()
@@ -585,7 +583,7 @@ fn clearing_one_of_two_missed_deadlines_does_not_repeat_the_other() -> Result<()
 
 #[test]
 fn removing_a_check_clears_only_its_schedule() -> Result<(), error> {
-  let (connection, cleanup) = action_database()?
+  let (connection, cleanup) = test_database()?
   let mut db = connection
   defer cleanup()
   let ctx = context.Background()
@@ -633,7 +631,7 @@ fn changing_deadlines_on_restart_preserves_recorded_failure() -> Result<(), erro
 
 #[test]
 fn a_missed_success_deadline_does_not_discard_a_timely_report() -> Result<(), error> {
-  let (connection, cleanup) = action_database()?
+  let (connection, cleanup) = test_database()?
   let mut db = connection
   defer cleanup()
   let ctx = context.Background()
@@ -666,7 +664,7 @@ fn a_missed_success_deadline_does_not_discard_a_timely_report() -> Result<(), er
 
 #[test]
 fn backlog_failures_open_before_the_success_deadline_is_applied() -> Result<(), error> {
-  let (connection, cleanup) = action_database()?
+  let (connection, cleanup) = test_database()?
   let mut db = connection
   defer cleanup()
   let ctx = context.Background()
@@ -696,7 +694,7 @@ fn backlog_failures_open_before_the_success_deadline_is_applied() -> Result<(), 
 
 #[test]
 fn expired_success_breaks_pending_failures_without_recovery_credit() -> Result<(), error> {
-  let (connection, cleanup) = action_database()?
+  let (connection, cleanup) = test_database()?
   let mut db = connection
   defer cleanup()
   let ctx = context.Background()
@@ -721,13 +719,11 @@ fn expired_success_breaks_pending_failures_without_recovery_credit() -> Result<(
 
 #[test]
 fn ties_after_expiry_correct_reports_without_repeating_failures() -> Result<(), error> {
-  let dir = os.MkdirTemp("", "vigilo-late-ties-")?
-  defer {
-    let _ = os.RemoveAll(dir)
-  }
+  let (connection, cleanup) = test_database()?
+  let mut db = connection
+  defer cleanup()
   let ctx = context.Background()
-  let mut db = open(filepath.Join(dir, "jobs.db"))?
-  defer db.Close()
+
   let report = expected_job("report", Some(1000), None)
   let success = expected_job("success", None, Some(1000))
   let jobs = [report, success]
