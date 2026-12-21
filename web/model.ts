@@ -361,16 +361,6 @@ export function filterAgents(agents: readonly AgentInfo[], query: string, filter
   });
 }
 
-export function summarizeCounts(
-  checks: readonly CheckInfo[],
-  agents: readonly AgentInfo[],
-): { attention: number; pending: number; up: number; onlineAgents: number; totalAgents: number } {
-  const counts = { attention: 0, pending: 0, up: 0, onlineAgents: 0, totalAgents: agents.length };
-  for (const check of checks) counts[checkGroup(check)]++;
-  for (const agent of agents) if (agent.online) counts.onlineAgents++;
-  return counts;
-}
-
 export function formatUptime(ms: number): string {
   const secs = Math.max(0, Math.floor(ms / 1000));
   const h = Math.floor(secs / 3600);

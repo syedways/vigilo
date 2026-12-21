@@ -43,7 +43,6 @@ import {
   reasonLabel,
   safeHttpUrl,
   selectStatusMessage,
-  summarizeCounts,
   summarizeSamples,
   syncUptimeClock,
 } from "../web/model";
@@ -912,39 +911,68 @@ describe("Interactive dashboard", () => {
     }
   });
 
+  const backup = { id: "backup", name: "Backup", kind: "reported", group: null, link: null, stale: true, latest: null };
+
+  it("keeps the last valid overview when either inventory or incident relationships are invalid", async () => {
+    const ui = createDomHarness("overview");
+    const status = { captured_at_ms: 3000, checks: [backup], agents: [], server };
+    const [other, third, fourth] = ["Other", "Third", "Fourth"].map((name, index) => ({
+      ...incident, id: 3 - index, check_id: name.toLowerCase(), check_name: name,
+    }));
+    const checks = [backup, ...[other, third, fourth].map(item => ({ ...backup, id: item.check_id, name: item.check_name }))];
+    let page: unknown = { incidents: [incident], next_cursor: null };
+    const handle = initDashboard(document, async path => jsonResponse(path === overviewPath ? page : status))!;
+    try {
+      await handle.refresh();
+      const lastGood = ui.main.textContent;
+      const lastUpdate = ui.live.querySelector("time");
+      for (const invalid of [
+        { incidents: [{ ...incident, opened_at_ms: "bad" }] },
+        { incidents: [{ ...incident, state: "recovered" }] },
+        { incidents: [{ ...incident, recovered_at_ms: 1000 }] },
+        { incidents: [{ ...incident, check_id: "other" }] },
+        { incidents: [incident, { ...incident, id: 1 }] },
+        { incidents: [incident, { ...other, id: incident.id }] },
+        { incidents: [other, incident] },
+        { incidents: [incident, other, third, fourth] },
+        { incidents: [incident, other], next_cursor: "older" },
+        { incidents: [incident], checks: [...checks, backup] },
+      ]) {
+        status.checks = invalid.checks ?? checks;
+        page = { incidents: invalid.incidents, next_cursor: invalid.next_cursor ?? null };
+        await handle.refresh();
+        expect(ui.live.textContent).toContain("Disconnected");
+        expect(ui.live.querySelector("time")).toBe(lastUpdate);
+        expect(ui.main.textContent).toBe(lastGood);
+      }
+      status.checks = checks;
+      page = { incidents: [incident, other, third], next_cursor: "older" };
+      await handle.refresh();
+      expect(Array.from(ui.main.querySelectorAll("article a"), link => link.textContent)).toEqual([
+        "#4 · Backup", "#3 · Other", "#2 · Third",
+      ]);
+      expect(ui.main.textContent).toContain("Fourth");
+    } finally {
+      handle.destroy();
+      ui.restoreGlobal();
+    }
+  });
+
   for (const deniedPath of [overviewPath, "/api/v1/status"]) {
-    it("rejects inconsistent overview data and clears evidence on delayed denial from " + deniedPath, async () => {
+    it("clears overview evidence on delayed denial from " + deniedPath, async () => {
       const ui = createDomHarness("overview");
-      const check = { id: "backup", name: "Backup", kind: "reported", group: null, link: null, stale: true, latest: null };
-      const status = { captured_at_ms: 3000, checks: [check], agents: [], server };
-      let incidents: unknown[] = [incident];
+      const status = { captured_at_ms: 3000, checks: [backup], agents: [], server };
       let deny = false;
       let calls = 0;
       const denied = Promise.withResolvers<Response>();
       const handle = initDashboard(document, async path => {
         calls++;
         if (deny) return path === deniedPath ? denied.promise : new Response(null, { status: 503 });
-        return jsonResponse(path === overviewPath ? { incidents, next_cursor: null } : status);
+        return jsonResponse(path === overviewPath ? { incidents: [incident], next_cursor: null } : status);
       })!;
       try {
         await handle.refresh();
-        const lastGood = ui.main.textContent;
-        const lastUpdate = ui.live.querySelector("time");
-        status.checks.push({ ...check, id: "other", name: "Other" });
-        for (const invalid of [
-          [{ ...incident, opened_at_ms: "bad" }], [{ ...incident, state: "recovered" }],
-          [{ ...incident, recovered_at_ms: 1000 }], [{ ...incident, check_id: "other" }],
-          [incident, { ...incident, id: 1 }], [incident, { ...incident, check_id: "other", check_name: "Other" }],
-        ]) {
-          incidents = invalid;
-          await handle.refresh();
-          expect(ui.live.textContent).toContain("Disconnected");
-          expect(ui.live.querySelector("time")).toBe(lastUpdate);
-          expect(ui.main.textContent).toBe(lastGood);
-        }
-        incidents = [incident];
-        await handle.refresh();
-        expect(ui.main.textContent).toContain("Other");
+        expect(ui.main.querySelector("article")?.textContent).toContain("Backup");
         deny = true;
         const refresh = handle.refresh();
         await Bun.sleep(0);
@@ -1085,6 +1113,7 @@ describe("Interactive dashboard", () => {
       expect(groups.map((g) => g.getAttribute("data-group"))).toEqual(["attention", "up"]);
       expect(harness.main.querySelectorAll("dl").length).toBe(0);
       expect(harness.main.querySelector("[data-vigilo-server-meta]")?.textContent).toContain("Server started ");
+      expect(harness.main.querySelector('a[href="/agents"]')?.textContent).toBe("Agents online 1/2");
       const dbRow = harness.main.querySelector('tr[data-check-id="db"]')!;
       expect(dbRow.children[0].textContent).toBe("Primary DB");
       expect(dbRow.children[1].textContent).toBe("Storage");
@@ -1572,6 +1601,5 @@ describe("Interactive dashboard", () => {
     expect(selectStatusMessage("stale", 0).banner).toContain("stale");
     expect(filterAgents(agentsPayload, "nuc", "online").map((a) => a.name)).toEqual(["nuc"]);
     expect(filterAndGroupChecks(checksPayload, "", "all").attention.length).toBe(2);
-    expect(summarizeCounts(checksPayload, agentsPayload).onlineAgents).toBe(1);
   });
 });
