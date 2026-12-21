@@ -1,13 +1,16 @@
 /** @jsxRuntime classic */
 /** @jsx h */
-/** @jsxFrag Fragment */
-import { Fragment, h } from "./dom";
+import { h } from "./dom";
 import {
-  type ConnectionState, deriveConnectionState, formatUtcTimestamp,
-  nextBackoffMs, selectStatusMessage,
+  type ConnectionState,
+  deriveConnectionState,
+  formatUtcTimestamp,
+  nextBackoffMs,
+  selectStatusMessage,
 } from "./model";
 
-export type Load = <T>(path: string) => Promise<T>;
+type Connection = { kind: "connecting" | "live" | "unauthorized" } | { kind: "disconnected"; failures: number };
+export type Load = <T>(path: string, valid: (body: unknown) => body is T) => Promise<T>;
 
 interface LiveView {
   update(load: Load, signal: AbortSignal): Promise<void>;
@@ -21,100 +24,74 @@ export function startLive(doc: Document, fetchFn: typeof fetch, view: LiveView) 
   const announceHost = doc.querySelector<HTMLElement>("[data-vigilo-announce]");
   if (!liveHost || !bannerHost || !announceHost) return undefined;
 
-  const state = {
-    paused: false,
-    hiddenPaused: doc.visibilityState === "hidden",
-    conn: "live" as ConnectionState,
-    failures: 0,
-    lastOkMs: Date.now(),
-    hasData: false,
-  };
-
-  let pillEl!: HTMLElement;
-  let updatedEl!: HTMLElement;
-  let pauseBtn!: HTMLElement;
-
+  let paused = false;
+  let conn: Connection = { kind: "connecting" };
+  const connectedAt = Date.now();
+  let lastOkMs: number | undefined;
+  const failures = () => (conn.kind === "disconnected" ? conn.failures : 0);
+  const pillEl = <span class="pill">Connecting</span>;
+  const updatedEl = (
+    <span class="live-meta" aria-label="Last updated">
+      Waiting for data
+    </span>
+  );
+  const pauseBtn = (
+    <button
+      type="button"
+      aria-pressed="false"
+      onClick={() => {
+        paused = !paused;
+        if (paused) {
+          inflight?.abort();
+          clearTimer();
+        } else if (conn.kind !== "unauthorized") {
+          void poll(true);
+        }
+        syncStatusUi();
+      }}>
+      Pause
+    </button>
+  );
   liveHost.replaceChildren(
-    <>
-      <span class="pill" ref={(el: Element) => { pillEl = el as HTMLElement; }}>Connecting</span>
-      <span class="live-meta" aria-label="Last updated" ref={(el: Element) => { updatedEl = el as HTMLElement; }}>
-        Connecting...
-      </span>
-      <button
-        type="button"
-        aria-pressed="false"
-        ref={(el: Element) => { pauseBtn = el as HTMLElement; }}
-        onClick={() => {
-          state.paused = !state.paused;
-          if (state.paused) {
-            inflight?.abort();
-            clearTimer();
-            syncStatusUi();
-          } else {
-            if (state.conn !== "unauthorized") state.conn = "live";
-            syncStatusUi();
-            void poll(true);
-          }
-        }}
-      >
-        Pause
-      </button>
-      <button
-        type="button"
-        onClick={() => {
-          if (state.conn !== "unauthorized") void poll(true);
-        }}
-      >
-        Refresh
-      </button>
-    </>,
+    pillEl,
+    updatedEl,
+    pauseBtn,
+    <button type="button" onClick={() => void poll(true)}>
+      Refresh
+    </button>,
   );
 
   let timer: ReturnType<typeof setTimeout> | undefined;
-  let tickTimer: ReturnType<typeof setInterval> | undefined;
   let inflight: AbortController | undefined;
   let lastBanner = "";
   let destroyed = false;
 
-  function announce(msg: string) {
+  const announce = (msg: string) => {
     if (announceHost.textContent !== msg) announceHost.textContent = msg;
-  }
+  };
 
-  function syncStatusUi() {
+  const syncStatusUi = () => {
     const nowMs = Date.now();
-    const eff = deriveConnectionState({
-      paused: state.paused,
-      conn: state.conn,
-      lastOkMs: state.lastOkMs,
-      nowMs,
-    });
+    const eff = deriveConnectionState({ paused, conn: conn.kind, sinceMs: lastOkMs ?? connectedAt, nowMs });
     view.tick?.(eff, nowMs);
-    const info = selectStatusMessage(eff, state.failures);
+    const info = selectStatusMessage(eff, failures());
     pillEl.textContent = info.label;
     pillEl.setAttribute("data-tone", info.tone);
-    if (state.hasData) {
-      updatedEl.textContent = `Updated ${formatUtcTimestamp(state.lastOkMs)}`;
+    if (lastOkMs !== undefined) {
+      updatedEl.textContent = `Updated ${formatUtcTimestamp(lastOkMs)}`;
     }
-    pauseBtn.textContent = state.paused ? "Resume" : "Pause";
-    pauseBtn.setAttribute("aria-pressed", String(state.paused));
+    pauseBtn.textContent = paused ? "Resume" : "Pause";
+    pauseBtn.setAttribute("aria-pressed", String(paused));
 
-    if (info.banner) {
-      bannerHost.hidden = false;
-      bannerHost.setAttribute("data-tone", info.tone);
-      bannerHost.textContent = info.banner;
-      if (lastBanner !== info.banner) {
-        lastBanner = info.banner;
-        announce(info.banner);
-      }
-    } else {
-      bannerHost.hidden = true;
-      bannerHost.textContent = "";
-      if (lastBanner !== "") {
-        lastBanner = "";
-        announce(state.paused ? "Live updates paused." : "Live updates resumed.");
-      }
+    const banner = info.banner ?? "";
+    bannerHost.hidden = !banner;
+    if (banner) bannerHost.setAttribute("data-tone", info.tone);
+    bannerHost.textContent = banner;
+    if (lastBanner !== banner) {
+      lastBanner = banner;
+      announce(banner || (paused ? "Live updates paused." : "Live updates resumed."));
     }
-  }
+  };
 
   function clearTimer() {
     if (timer !== undefined) {
@@ -125,32 +102,35 @@ export function startLive(doc: Document, fetchFn: typeof fetch, view: LiveView) 
 
   function scheduleNext() {
     clearTimer();
-    if (destroyed || state.paused || state.hiddenPaused || state.conn === "unauthorized") return;
-    timer = setTimeout(() => void poll(), nextBackoffMs(state.failures));
+    if (destroyed || paused || doc.visibilityState === "hidden" || conn.kind === "unauthorized") return;
+    timer = setTimeout(() => void poll(), nextBackoffMs(failures()));
   }
 
   function stopUnauthorized() {
     inflight?.abort();
     clearTimer();
-    state.conn = "unauthorized";
+    conn = { kind: "unauthorized" };
     view.unauthorized();
     syncStatusUi();
   }
 
   function loader(signal: AbortSignal): Load {
-    return async function load<T>(path: string): Promise<T> {
+    return async function load<T>(path: string, valid: (body: unknown) => body is T): Promise<T> {
       signal.throwIfAborted();
       const response = await fetchFn(path, { credentials: "same-origin", cache: "no-store", signal });
       signal.throwIfAborted();
       if (response.status === 401 || response.status === 403) stopUnauthorized();
       if (!response.ok) throw new Error(`HTTP ${response.status}`);
-      return response.json();
+      const body: unknown = await response.json();
+      signal.throwIfAborted();
+      if (!valid(body)) throw new Error("Invalid monitoring response");
+      return body;
     };
   }
 
   async function poll(force = false) {
-    if (destroyed || state.hiddenPaused || state.conn === "unauthorized") return;
-    if (!force && state.paused) return;
+    if (destroyed || doc.visibilityState === "hidden" || conn.kind === "unauthorized") return;
+    if (!force && paused) return;
     clearTimer();
     inflight?.abort();
     const controller = new AbortController();
@@ -159,14 +139,11 @@ export function startLive(doc: Document, fetchFn: typeof fetch, view: LiveView) 
     try {
       await view.update(loader(controller.signal), controller.signal);
       if (controller.signal.aborted) return;
-      state.hasData = true;
-      state.failures = 0;
-      state.conn = "live";
-      state.lastOkMs = Date.now();
+      conn = { kind: "live" };
+      lastOkMs = Date.now();
     } catch {
       if (controller.signal.aborted) return;
-      state.failures++;
-      state.conn = "disconnected";
+      conn = { kind: "disconnected", failures: failures() + 1 };
     }
     syncStatusUi();
     scheduleNext();
@@ -174,19 +151,17 @@ export function startLive(doc: Document, fetchFn: typeof fetch, view: LiveView) 
 
   const onVisibility = () => {
     if (doc.visibilityState === "hidden") {
-      state.hiddenPaused = true;
       inflight?.abort();
       clearTimer();
     } else {
-      state.hiddenPaused = false;
       syncStatusUi();
-      if (!state.paused && state.conn !== "unauthorized") void poll();
+      void poll();
     }
   };
   doc.addEventListener("visibilitychange", onVisibility);
-  tickTimer = setInterval(syncStatusUi, 1000);
+  const tickTimer = setInterval(syncStatusUi, 1000);
 
-  if (!state.hiddenPaused) void poll();
+  if (doc.visibilityState !== "hidden") void poll();
   else syncStatusUi();
 
   return {
@@ -196,7 +171,7 @@ export function startLive(doc: Document, fetchFn: typeof fetch, view: LiveView) 
       destroyed = true;
       inflight?.abort();
       clearTimer();
-      if (tickTimer !== undefined) clearInterval(tickTimer);
+      clearInterval(tickTimer);
       doc.removeEventListener("visibilitychange", onVisibility);
     },
   };

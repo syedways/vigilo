@@ -2,7 +2,7 @@
 /** @jsx h */
 /** @jsxFrag Fragment */
 import { DataTable, ToggleGroup } from "./controls";
-import { Fragment, h } from "./dom";
+import { type Child, Fragment, h } from "./dom";
 import {
   type CheckDetail,
   type CheckInfo,
@@ -37,7 +37,7 @@ function HistoryTable({
   emptyText = "No results yet.",
 }: {
   samples: readonly Sample[];
-  emptyText?: string;
+  emptyText?: string | undefined;
 }) {
   if (samples.length === 0) return <p>{emptyText}</p>;
   return (
@@ -47,7 +47,9 @@ function HistoryTable({
         const tlsStamp = sample.tls_expires_at_ms != null ? formatUtcTimestamp(sample.tls_expires_at_ms) : null;
         return (
           <tr>
-            <td><time datetime={stamp}>{stamp}</time></td>
+            <td>
+              <time datetime={stamp}>{stamp}</time>
+            </td>
             <td>{outcomeLabel(sample)}</td>
             <td>{reasonLabel(sample.reason) || "—"}</td>
             <td>{sample.status_code != null ? String(sample.status_code) : "—"}</td>
@@ -79,18 +81,24 @@ function formatSampleSummary(sample: Sample): string {
   return parts.join(" · ");
 }
 
-function inspectPoint(index: number, summary: string, readout: () => HTMLElement) {
-  const show = () => { readout().textContent = summary; };
+function inspectPoint(index: number, summary: string, readout: Element) {
+  const show = () => {
+    readout.textContent = summary;
+  };
   return {
     tabindex: index === 0 ? "0" : "-1",
     "aria-label": summary,
     onMouseEnter: show,
     onFocus: show,
-    onKeyDown(event: KeyboardEvent) {
-      const point = event.currentTarget as SVGElement;
-      const next = (event.key === "ArrowRight" ? point.nextElementSibling
-        : event.key === "ArrowLeft" ? point.previousElementSibling : null) as SVGElement | null;
-      if (next?.getAttribute("tabindex") == null) return;
+    onKeyDown(event: KeyboardEvent & { currentTarget: SVGElement }) {
+      const point = event.currentTarget;
+      const next =
+        event.key === "ArrowRight"
+          ? point.nextElementSibling
+          : event.key === "ArrowLeft"
+            ? point.previousElementSibling
+            : null;
+      if (!(next instanceof SVGElement) || !next.hasAttribute("tabindex")) return;
       event.preventDefault();
       point.tabIndex = -1;
       next.tabIndex = 0;
@@ -110,7 +118,7 @@ function ChartCard({
   title: string;
   sub: string;
   kpi: string;
-  children?: unknown;
+  children?: Child;
 }) {
   return (
     <figure class="chart-card" aria-label={label}>
@@ -126,7 +134,7 @@ function ChartCard({
   );
 }
 
-function DetailRow({ label, children }: { label: string; children?: unknown }) {
+function DetailRow({ label, children }: { label: string; children?: Child }) {
   return (
     <div>
       <dt>{label}</dt>
@@ -140,7 +148,6 @@ function AvailabilityStrip({ stats }: { stats: SampleStats }) {
   const pctLabel = stats.availabilityPct != null ? `${stats.availabilityPct.toFixed(1)}%` : "—";
   const countLabel = stats.total > 0 ? `${stats.up}/${stats.total} up` : "No samples";
   const windowLabel = stats.spanMs > 0 ? `Over ${formatDurationMs(stats.spanMs)}` : "Loaded samples";
-  let readoutEl!: HTMLElement;
 
   if (slots.length === 0) {
     return (
@@ -156,26 +163,20 @@ function AvailabilityStrip({ stats }: { stats: SampleStats }) {
   const step = width / slots.length;
   const barW = Math.max(2, round1(step - gap));
 
+  const readout = <div class="chart-readout">{READOUT_HINT}</div>;
   return (
-    <ChartCard
-      label="Availability history"
-      title="Availability"
-      sub={`${countLabel} · ${windowLabel}`}
-      kpi={pctLabel}
-    >
-      <div class="chart-readout" ref={(el: HTMLElement) => { readoutEl = el; }}>
-        {READOUT_HINT}
-      </div>
+    <ChartCard label="Availability history" title="Availability" sub={`${countLabel} · ${windowLabel}`} kpi={pctLabel}>
+      {readout}
       <svg
         class="avail-svg"
         viewBox={`0 0 ${width} ${height}`}
         role="group"
         aria-labelledby="avail-title"
-        aria-describedby="avail-desc"
-      >
+        aria-describedby="avail-desc">
         <title id="avail-title">{`Availability: ${pctLabel} (${countLabel})`}</title>
         <desc id="avail-desc">
-          {`${slots.length} chronological sample buckets showing ${stats.up} passing and ${stats.down} failing samples.`}
+          {`${slots.length} chronological sample buckets showing ` +
+            `${stats.up} passing and ${stats.down} failing samples.`}
         </desc>
         {slots.map((slot, idx) => {
           const x = round1(idx * step + gap / 2);
@@ -189,8 +190,7 @@ function AvailabilityStrip({ stats }: { stats: SampleStats }) {
               width={barW}
               height={height - 8}
               rx={2}
-              {...inspectPoint(idx, summary, () => readoutEl)}
-            >
+              {...inspectPoint(idx, summary, readout)}>
               <title>{summary}</title>
             </rect>
           );
@@ -205,7 +205,6 @@ function LatencyChart({ stats }: { stats: SampleStats }) {
   const height = 170;
   const pad = { top: 14, right: 12, bottom: 26, left: 48 };
   const series = buildLatencySeries(stats.chronological, width, height, pad);
-  let readoutEl!: HTMLElement;
 
   if (series.points.length === 0) {
     return (
@@ -215,36 +214,29 @@ function LatencyChart({ stats }: { stats: SampleStats }) {
     );
   }
 
+  const readout = <div class="chart-readout">{READOUT_HINT}</div>;
   return (
     <ChartCard
       label="Latency chart"
       title="Latency"
       sub={`Min ${stats.minMs} ms · Median ${stats.medianMs} ms · p95 ${stats.p95Ms} ms · Max ${stats.maxMs} ms`}
-      kpi={`${stats.latestMs ?? 0} ms`}
-    >
-      <div class="chart-readout" ref={(el: HTMLElement) => { readoutEl = el; }}>
-        {READOUT_HINT}
-      </div>
+      kpi={`${stats.latestMs ?? 0} ms`}>
+      {readout}
       <svg
         class="chart-svg"
         viewBox={`0 0 ${width} ${height}`}
         role="group"
         aria-labelledby="latency-title"
-        aria-describedby="latency-desc"
-      >
+        aria-describedby="latency-desc">
         <title id="latency-title">{`Response latency across ${stats.total} samples`}</title>
         <desc id="latency-desc">
-          {`Minimum ${stats.minMs} ms, median ${stats.medianMs} ms, 95th percentile ${stats.p95Ms} ms, maximum ${stats.maxMs} ms. Circles represent passing checks and squares represent failures.`}
+          {`Minimum ${stats.minMs} ms, median ${stats.medianMs} ms, ` +
+            `95th percentile ${stats.p95Ms} ms, maximum ${stats.maxMs} ms. ` +
+            "Circles represent passing checks and squares represent failures."}
         </desc>
         {series.yTicks.map((tick) => (
           <>
-            <line
-              class="chart-grid"
-              x1={pad.left}
-              y1={tick.y}
-              x2={width - pad.right}
-              y2={tick.y}
-            />
+            <line class="chart-grid" x1={pad.left} y1={tick.y} x2={width - pad.right} y2={tick.y} />
             <text class="chart-axis" x={pad.left - 6} y={tick.y + 3} text-anchor="end">
               {`${tick.value} ms`}
             </text>
@@ -262,8 +254,7 @@ function LatencyChart({ stats }: { stats: SampleStats }) {
                 cx={pt.x}
                 cy={pt.y}
                 r={3.5}
-                {...inspectPoint(idx, summary, () => readoutEl)}
-              >
+                {...inspectPoint(idx, summary, readout)}>
                 <title>{summary}</title>
               </circle>
             );
@@ -277,8 +268,7 @@ function LatencyChart({ stats }: { stats: SampleStats }) {
               width={8}
               height={8}
               transform={`rotate(45 ${pt.x} ${pt.y})`}
-              {...inspectPoint(idx, summary, () => readoutEl)}
-            >
+              {...inspectPoint(idx, summary, readout)}>
               <title>{summary}</title>
             </rect>
           );
@@ -302,7 +292,11 @@ function LatencyChart({ stats }: { stats: SampleStats }) {
           </ul>
         </details>
       ) : null}
-      <p class="chart-alt"><a class="history-jump" href="#check-history-table">Jump to sample history table</a></p>
+      <p class="chart-alt">
+        <a class="history-jump" href="#check-history-table">
+          Jump to sample history table
+        </a>
+      </p>
     </ChartCard>
   );
 }
@@ -317,13 +311,17 @@ function buildDiagnostics(source: CheckInfo, latest: Sample | null, tls: ReturnT
       outcomeLabel(latest),
       reason ? `(${reason})` : null,
       latest.status_code != null ? `HTTP ${latest.status_code}` : null,
-    ].filter(Boolean).join(" ");
+    ]
+      .filter(Boolean)
+      .join(" ");
     messages.push(latest.detail ? `${head}: ${latest.detail}` : head);
   }
   if (source.stale) {
-    messages.push(source.kind === "reported"
-      ? "A report or success deadline has passed. See Sources for details."
-      : "Sample is stale. No recent result has arrived.");
+    messages.push(
+      source.kind === "reported"
+        ? "A report or success deadline has passed. See Sources for details."
+        : "Sample is stale. No recent result has arrived.",
+    );
   }
   if (tls && tls.tone !== "ok") {
     if (tls.tone === "bad") tone = "bad";
@@ -334,6 +332,7 @@ function buildDiagnostics(source: CheckInfo, latest: Sample | null, tls: ReturnT
 
 export function CheckDetailPanel({
   source,
+  detail,
   inStartupGrace,
   samples,
   historyFilter,
@@ -343,7 +342,8 @@ export function CheckDetailPanel({
   onHistoryFilter,
   onLoadMore,
 }: {
-  source?: CheckDetail | CheckInfo;
+  source: CheckInfo | undefined;
+  detail: CheckDetail | undefined;
   inStartupGrace: boolean;
   samples: readonly Sample[];
   historyFilter: HistoryFilter;
@@ -363,7 +363,6 @@ export function CheckDetailPanel({
 
   const displayName = checkDisplayName(source);
   const extUrl = safeHttpUrl(source.link);
-  const detail = "interval_ms" in source ? source : undefined;
   const latest = source.latest ?? null;
   const outcomeText = checkOutcomeLabel(source, inStartupGrace);
   const outcomeTone = checkOutcomeTone(source);
@@ -371,15 +370,17 @@ export function CheckDetailPanel({
 
   const { messages, tone } = buildDiagnostics(source, latest, tls);
   const stats = summarizeSamples(samples);
-  let table!: HTMLElement;
   function history(filter: HistoryFilter) {
     const failures = filter === "failures" && samples.length > 0;
-    return <HistoryTable
-      samples={failures ? samples.filter((s) => s.outcome === "down") : samples}
-      emptyText={failures ? "No failed samples in the loaded history." : undefined}
-    />;
+    return (
+      <HistoryTable
+        samples={failures ? samples.filter((s) => s.outcome === "down") : samples}
+        emptyText={failures ? "No failed samples in the loaded history." : undefined}
+      />
+    );
   }
 
+  const table = <div data-vigilo-history="">{history(historyFilter)}</div>;
   return (
     <section class="check-detail" aria-label="Check details">
       <div class="detail-header">
@@ -388,16 +389,24 @@ export function CheckDetailPanel({
           {displayName !== source.id ? <p class="detail-id">{`ID: ${source.id}`}</p> : null}
         </div>
         <div class="detail-badges">
-          <span class="pill" data-tone={outcomeTone}>{outcomeText}</span>
+          <span class="pill" data-tone={outcomeTone}>
+            {outcomeText}
+          </span>
           <span class="pill">{kindLabel(source.kind)}</span>
           {source.group ? <span class="pill">{source.group}</span> : null}
-          {extUrl ? <a href={extUrl} rel="noopener noreferrer">Open target</a> : null}
+          {extUrl ? (
+            <a href={extUrl} rel="noopener noreferrer">
+              Open target
+            </a>
+          ) : null}
         </div>
       </div>
 
       {messages.length > 0 ? (
         <div class="diag-callout" data-tone={tone}>
-          {messages.map((msg) => <p>{msg}</p>)}
+          {messages.map((msg) => (
+            <p>{msg}</p>
+          ))}
         </div>
       ) : null}
 
@@ -405,7 +414,7 @@ export function CheckDetailPanel({
         {detail ? (
           <>
             <DetailRow label="Interval">{formatDurationMs(detail.interval_ms)}</DetailRow>
-            {detail.kind !== "reported" ? <DetailRow label="Timeout">{formatDurationMs(detail.timeout_ms)}</DetailRow> : null}
+            {detail.kind !== "reported" && <DetailRow label="Timeout">{formatDurationMs(detail.timeout_ms)}</DetailRow>}
             {detail.kind === "http" ? (
               <>
                 <DetailRow label="Expected status">{formatExpectedStatus(detail.expected_status)}</DetailRow>
@@ -420,19 +429,22 @@ export function CheckDetailPanel({
               <time datetime={formatUtcTimestamp(latest.checked_at_ms)}>
                 {formatUtcTimestamp(latest.checked_at_ms)}
               </time>
-              {" ("}<span class="sample-age">{formatRelativeAge(latest.checked_at_ms, nowMs)}</span>{")"}
+              {" ("}
+              <span class="sample-age">{formatRelativeAge(latest.checked_at_ms, nowMs)}</span>
+              {")"}
             </>
-          ) : "—"}
+          ) : (
+            "—"
+          )}
         </DetailRow>
-        {source.kind !== "reported" ? <DetailRow label="Duration">{probeDuration(latest) ?? "—"}</DetailRow> : null}
-        {latest?.status_code != null ? (
-          <DetailRow label="HTTP status">{String(latest.status_code)}</DetailRow>
-        ) : null}
+        {source.kind !== "reported" && <DetailRow label="Duration">{probeDuration(latest) ?? "—"}</DetailRow>}
+        {latest?.status_code != null ? <DetailRow label="HTTP status">{String(latest.status_code)}</DetailRow> : null}
         {tls ? (
           <DetailRow label="TLS expiry">
-            <time datetime={tls.iso}>{tls.iso}</time>
-            {" "}
-            <span class="pill" data-tone={tls.tone}>{tls.summary}</span>
+            <time datetime={tls.iso}>{tls.iso}</time>{" "}
+            <span class="pill" data-tone={tls.tone}>
+              {tls.summary}
+            </span>
           </DetailRow>
         ) : null}
         <DetailRow label="Source">{latest?.source ?? "—"}</DetailRow>
@@ -440,7 +452,7 @@ export function CheckDetailPanel({
 
       <div class="charts-grid">
         <AvailabilityStrip stats={stats} />
-        {source.kind !== "reported" ? <LatencyChart stats={stats} /> : null}
+        {source.kind !== "reported" && <LatencyChart stats={stats} />}
       </div>
 
       <div id="check-history-table" class="history-section" tabindex="-1">
@@ -448,7 +460,10 @@ export function CheckDetailPanel({
           <h2>{`History for ${displayName}`}</h2>
           <ToggleGroup<HistoryFilter>
             label="Filter check history"
-            options={[["all", `All (${samples.length})`], ["failures", `Failures only (${stats.down})`]]}
+            options={[
+              ["all", `All (${samples.length})`],
+              ["failures", `Failures only (${stats.down})`],
+            ]}
             selected={historyFilter}
             onChange={(filter) => {
               onHistoryFilter(filter);
@@ -456,16 +471,10 @@ export function CheckDetailPanel({
             }}
           />
         </div>
-        <div data-vigilo-history="" ref={(el: HTMLElement) => { table = el; }}>
-          {history(historyFilter)}
-        </div>
+        {table}
         {hasMoreHistory ? (
           <div class="history-actions">
-            <button
-              type="button"
-              aria-disabled={String(loadingMoreHistory)}
-              onClick={onLoadMore}
-            >
+            <button type="button" aria-disabled={String(loadingMoreHistory)} onClick={onLoadMore}>
               {loadingMoreHistory ? "Loading..." : "Load older samples"}
             </button>
           </div>

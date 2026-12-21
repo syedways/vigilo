@@ -1,51 +1,58 @@
 export type ProbeKind = "http" | "tcp" | "reported";
-export type Outcome = "up" | "down" | "skipped";
-export type FailureReason = "job_failed" | "missing_report" | "stale_success" | "dns" | "connect" | "tls" | "timeout" | "unexpected_response" | "error";
+export type FailureReason =
+  | "job_failed"
+  | "missing_report"
+  | "stale_success"
+  | "dns"
+  | "connect"
+  | "tls"
+  | "timeout"
+  | "unexpected_response"
+  | "error";
 
-export interface Sample {
+export type Sample = {
   source: string;
   checked_at_ms: number;
   duration_ms: number;
-  outcome: Outcome | string;
-  reason?: FailureReason | string | null;
-  status_code?: number | null;
-  tls_expires_at_ms?: number | null;
-  detail?: string | null;
-}
+  status_code: number | null;
+  tls_expires_at_ms: number | null;
+} & (
+  | { outcome: "skipped"; reason: null; detail: string | null }
+  | { outcome: "up"; reason: null; detail: null }
+  | { outcome: "down"; reason: FailureReason; detail: string | null }
+);
 
 export interface CheckInfo {
   id: string;
-  name?: string;
-  kind: ProbeKind | string;
-  group?: string | null;
-  link?: string | null;
-  stale?: boolean;
-  latest?: Sample | null;
+  name: string;
+  kind: ProbeKind;
+  group: string | null;
+  link: string | null;
+  stale: boolean;
+  latest: Sample | null;
 }
 
-export interface CheckDetail extends CheckInfo {
-  interval_ms: number;
-  timeout_ms: number;
-  expected_status?: number[] | null;
-  follow_redirects?: boolean | null;
-}
+export type CheckDetail = CheckInfo & { interval_ms: number; timeout_ms: number } & (
+    | { kind: "http"; expected_status: number[] | null; follow_redirects: boolean }
+    | { kind: "tcp" | "reported"; expected_status: null; follow_redirects: null }
+  );
 
 export interface ServerInfo {
   started_at_ms: number;
   uptime_ms: number;
-  startup_grace_ms?: number;
-  in_startup_grace?: boolean;
+  startup_grace_ms: number;
+  in_startup_grace: boolean;
 }
 
 export interface AgentInfo {
   name: string;
-  last_contact_ms?: number | null;
+  last_contact_ms: number | null;
   online: boolean;
 }
 
 export interface HistoryPage {
   samples: Sample[];
-  next_cursor?: string | null;
+  next_cursor: string | null;
 }
 
 export interface StatusSnapshot {
@@ -61,7 +68,7 @@ export type GroupMode = "status" | "group";
 export type HistoryFilter = "all" | "failures";
 export type AgentStatus = "online" | "offline" | "never_seen";
 export type AgentFilter = "all" | AgentStatus;
-export type ConnectionState = "live" | "paused" | "stale" | "disconnected" | "unauthorized";
+export type ConnectionState = "connecting" | "live" | "paused" | "stale" | "disconnected" | "unauthorized";
 export type Tone = "ok" | "warn" | "bad";
 
 export const POLL_INTERVAL_MS = 5_000;
@@ -94,7 +101,7 @@ export function kindLabel(kind: string): string {
 export function outcomeLabel(sample?: Sample | null): string {
   if (!sample) return "Pending";
   if (sample.outcome === "skipped") return "Skipped";
-  return sample.outcome === "up" ? "Up" : sample.outcome === "down" ? "Down" : "Error";
+  return sample.outcome === "up" ? "Up" : "Down";
 }
 
 export function checkOutcomeLabel(check: CheckInfo, inStartupGrace = false): string {
@@ -113,18 +120,132 @@ export function checkOutcomeTone(check: CheckInfo): Tone {
 }
 
 const REASON_LABELS: Record<FailureReason, string> = {
-  job_failed: "Job failed", missing_report: "Missing report", stale_success: "Stale success",
-  dns: "DNS", connect: "Connect", tls: "TLS", timeout: "Timed out",
-  unexpected_response: "Unexpected response", error: "Error",
+  job_failed: "Job failed",
+  missing_report: "Missing report",
+  stale_success: "Stale success",
+  dns: "DNS",
+  connect: "Connect",
+  tls: "TLS",
+  timeout: "Timed out",
+  unexpected_response: "Unexpected response",
+  error: "Error",
 };
 
+function isReason(value: unknown): value is FailureReason {
+  return typeof value === "string" && Object.hasOwn(REASON_LABELS, value);
+}
+
 export function reasonLabel(reason?: string | null): string {
-  if (!reason) return "";
-  return Object.hasOwn(REASON_LABELS, reason) ? REASON_LABELS[reason as FailureReason] : reason;
+  return isReason(reason) ? REASON_LABELS[reason] : (reason ?? "");
+}
+
+export function record(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+export function identity(value: unknown): value is string {
+  return typeof value === "string" && /^[a-z0-9_-]+$/.test(value);
+}
+
+export function cursor(value: unknown): value is string | null {
+  return value === null || (typeof value === "string" && value.length > 0 && !/[\uD800-\uDFFF]/u.test(value));
+}
+
+export function nonnegative(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+}
+
+export function statusCode(value: unknown): value is number {
+  return nonnegative(value) && value >= 100 && value <= 999;
+}
+
+export function timestamp(value: unknown): value is number {
+  return typeof value === "number" && Number.isInteger(value) && Math.abs(value) <= 8.64e15;
+}
+
+function nullableTimestamp(value: unknown) {
+  return value === null || timestamp(value);
+}
+
+function nullableString(value: unknown) {
+  return value === null || typeof value === "string";
+}
+
+function isSample(value: unknown): value is Sample {
+  if (
+    !record(value) ||
+    typeof value.source !== "string" ||
+    !timestamp(value.checked_at_ms) ||
+    !nonnegative(value.duration_ms) ||
+    (value.status_code !== null && !statusCode(value.status_code)) ||
+    !nullableTimestamp(value.tls_expires_at_ms)
+  )
+    return false;
+  if (value.outcome === "skipped") return value.reason === null && nullableString(value.detail);
+  return value.outcome === "up"
+    ? value.reason === null && value.detail === null
+    : value.outcome === "down" && isReason(value.reason) && nullableString(value.detail);
+}
+
+function isCheck(value: unknown): value is CheckInfo {
+  return (
+    record(value) &&
+    identity(value.id) &&
+    (value.kind === "http" || value.kind === "tcp" || value.kind === "reported") &&
+    typeof value.name === "string" &&
+    value.name.length > 0 &&
+    typeof value.stale === "boolean" &&
+    nullableString(value.group) &&
+    nullableString(value.link) &&
+    (value.latest === null || isSample(value.latest))
+  );
+}
+
+export function isDetail(value: unknown): value is CheckDetail {
+  return (
+    record(value) &&
+    isCheck(value) &&
+    nonnegative(value.interval_ms) &&
+    value.interval_ms >= 1000 &&
+    nonnegative(value.timeout_ms) &&
+    (value.kind !== "http"
+      ? value.follow_redirects === null && value.expected_status === null
+      : typeof value.follow_redirects === "boolean" &&
+        (value.expected_status === null ||
+          (Array.isArray(value.expected_status) &&
+            value.expected_status.length > 0 &&
+            value.expected_status.every((code) => statusCode(code) && code <= 599) &&
+            new Set(value.expected_status).size === value.expected_status.length)))
+  );
+}
+
+export function isHistory(value: unknown): value is HistoryPage {
+  return record(value) && Array.isArray(value.samples) && value.samples.every(isSample) && cursor(value.next_cursor);
+}
+
+export function isStatus(value: unknown): value is StatusSnapshot {
+  return (
+    record(value) &&
+    timestamp(value.captured_at_ms) &&
+    record(value.server) &&
+    timestamp(value.server.started_at_ms) &&
+    nonnegative(value.server.uptime_ms) &&
+    nonnegative(value.server.startup_grace_ms) &&
+    typeof value.server.in_startup_grace === "boolean" &&
+    Array.isArray(value.checks) &&
+    value.checks.every(isCheck) &&
+    Array.isArray(value.agents) &&
+    value.agents.every(
+      (a: unknown) =>
+        record(a) && identity(a.name) && typeof a.online === "boolean" && nullableTimestamp(a.last_contact_ms),
+    )
+  );
 }
 
 export const GROUP_TITLES: Record<StatusGroup, string> = {
-  attention: "Needs attention", pending: "Pending", up: "Healthy",
+  attention: "Needs attention",
+  pending: "Pending",
+  up: "Healthy",
 };
 
 export function agentStatus(agent: AgentInfo): AgentStatus {
@@ -156,9 +277,7 @@ function groupKey(label: string): string {
   return label ? "group:" + label : UNGROUPED_KEY;
 }
 
-export function configuredGroups(
-  checks: readonly CheckInfo[],
-): { key: string; label: string; count: number }[] {
+export function configuredGroups(checks: readonly CheckInfo[]): { key: string; label: string; count: number }[] {
   const counts = new Map<string, number>();
   let ungrouped = 0;
   for (const check of checks) {
@@ -183,7 +302,7 @@ export function filterChecks(
   const out: CheckInfo[] = [];
   for (const check of checks) {
     if (needle) {
-      const hay = `${check.id}\n${check.name ?? ""}\n${check.group ?? ""}`.toLowerCase();
+      const hay = `${check.id}\n${check.name}\n${check.group ?? ""}`.toLowerCase();
       if (!hay.includes(needle)) continue;
     }
     if (statusFilter !== "all" && checkGroup(check) !== statusFilter) continue;
@@ -199,11 +318,7 @@ export function filterAndGroupChecks(
   filter: CheckFilter,
   groupFilter = "all",
 ): Record<StatusGroup, CheckInfo[]> {
-  const grouped: Record<StatusGroup, CheckInfo[]> = {
-    attention: [],
-    pending: [],
-    up: [],
-  };
+  const grouped: Record<StatusGroup, CheckInfo[]> = { attention: [], pending: [], up: [] };
   for (const check of filterChecks(checks, query, filter, groupFilter)) {
     grouped[checkGroup(check)].push(check);
   }
@@ -216,7 +331,10 @@ export function groupChecksByConfiguredGroup(
   statusFilter: CheckFilter,
   groupFilter = "all",
 ): { key: string; label: string; checks: CheckInfo[]; attention: number; pending: number; up: number }[] {
-  const buckets = new Map<string, { label: string; checks: CheckInfo[]; attention: number; pending: number; up: number }>();
+  const buckets = new Map<
+    string,
+    { label: string; checks: CheckInfo[]; attention: number; pending: number; up: number }
+  >();
   for (const check of filterChecks(checks, query, statusFilter, groupFilter)) {
     const trimmed = check.group?.trim() ?? "";
     const key = groupKey(trimmed);
@@ -245,11 +363,7 @@ export function groupChecksByConfiguredGroup(
   });
 }
 
-export function filterAgents(
-  agents: readonly AgentInfo[],
-  query: string,
-  filter: AgentFilter,
-): AgentInfo[] {
+export function filterAgents(agents: readonly AgentInfo[], query: string, filter: AgentFilter): AgentInfo[] {
   const needle = query.trim().toLowerCase();
   return agents.filter((agent) => {
     if (needle && !agent.name.toLowerCase().includes(needle)) return false;
@@ -284,43 +398,23 @@ export interface UptimeClock {
   frozenUptimeMs?: number;
 }
 
-export function syncUptimeClock(
-  prev: UptimeClock | undefined,
-  server: ServerInfo,
-  nowMs: number,
-): UptimeClock {
+export function syncUptimeClock(prev: UptimeClock | undefined, server: ServerInfo, nowMs: number): UptimeClock {
   if (!prev || prev.startedAtMs !== server.started_at_ms) {
-    return {
-      startedAtMs: server.started_at_ms,
-      baseUptimeMs: server.uptime_ms,
-      syncedAtMs: nowMs,
-    };
+    return { startedAtMs: server.started_at_ms, baseUptimeMs: server.uptime_ms, syncedAtMs: nowMs };
   }
   const projected = prev.baseUptimeMs + Math.max(0, nowMs - prev.syncedAtMs);
   // Avoid minor (<1.5s) backward jumps from poll latency while keeping server truth on larger drift.
-  const baseUptimeMs = projected > server.uptime_ms && projected - server.uptime_ms < 1500
-    ? projected
-    : server.uptime_ms;
-  return {
-    startedAtMs: server.started_at_ms,
-    baseUptimeMs,
-    syncedAtMs: nowMs,
-  };
+  const baseUptimeMs =
+    projected > server.uptime_ms && projected - server.uptime_ms < 1500 ? projected : server.uptime_ms;
+  return { startedAtMs: server.started_at_ms, baseUptimeMs, syncedAtMs: nowMs };
 }
 
 export function freezeUptimeClock(clock: UptimeClock, nowMs: number): UptimeClock {
   if (clock.frozenUptimeMs !== undefined) return clock;
-  return {
-    ...clock,
-    frozenUptimeMs: clock.baseUptimeMs + Math.max(0, nowMs - clock.syncedAtMs),
-  };
+  return { ...clock, frozenUptimeMs: clock.baseUptimeMs + Math.max(0, nowMs - clock.syncedAtMs) };
 }
 
-export function currentUptimeMs(
-  clock: UptimeClock,
-  conn: ConnectionState,
-  nowMs: number,
-): number {
+export function currentUptimeMs(clock: UptimeClock, conn: ConnectionState, nowMs: number): number {
   if (conn !== "live" || clock.frozenUptimeMs !== undefined) {
     return clock.frozenUptimeMs ?? clock.baseUptimeMs;
   }
@@ -334,15 +428,15 @@ export function nextBackoffMs(failures: number): number {
 
 export function deriveConnectionState(params: {
   paused: boolean;
-  conn: ConnectionState;
-  lastOkMs: number;
+  conn: "connecting" | "live" | "disconnected" | "unauthorized";
+  sinceMs: number;
   nowMs: number;
 }): ConnectionState {
   if (params.conn === "unauthorized") return "unauthorized";
   if (params.paused) return "paused";
   if (params.conn === "disconnected") return "disconnected";
-  if (params.nowMs - params.lastOkMs > STALE_AFTER_MS) return "stale";
-  return "live";
+  if (params.nowMs - params.sinceMs > STALE_AFTER_MS) return "stale";
+  return params.conn;
 }
 
 export function selectStatusMessage(
@@ -350,20 +444,16 @@ export function selectStatusMessage(
   failures: number,
 ): { label: string; tone: Tone; banner?: string } {
   switch (state) {
+    case "connecting":
+      return { label: "Connecting", tone: "warn" };
     case "live":
       return { label: "Live", tone: "ok" };
     case "paused":
-      return {
-        label: "Paused",
-        tone: "warn",
-        banner: failures ? "Refresh failed. Select Refresh to retry." : undefined,
-      };
+      return failures
+        ? { label: "Paused", tone: "warn", banner: "Refresh failed. Select Refresh to retry." }
+        : { label: "Paused", tone: "warn" };
     case "stale":
-      return {
-        label: "Stale",
-        tone: "warn",
-        banner: "Data may be stale; waiting for the next successful refresh.",
-      };
+      return { label: "Stale", tone: "warn", banner: "Data may be stale; waiting for the next successful refresh." };
     case "disconnected":
       return {
         label: "Disconnected",
@@ -396,30 +486,19 @@ export function formatRelativeAge(timestampMs: number, nowMs: number): string {
   return `${Math.floor(diff / 86_400_000)}d ago`;
 }
 
-export function formatTlsExpiry(
-  expiresAtMs: number,
-  nowMs: number,
-): { iso: string; summary: string; tone: Tone } {
+export function formatTlsExpiry(expiresAtMs: number, nowMs: number): { iso: string; summary: string; tone: Tone } {
   const iso = formatUtcTimestamp(expiresAtMs);
   const diff = expiresAtMs - nowMs;
   const dayMs = 86_400_000;
   if (diff <= 0) {
     const days = Math.floor(Math.abs(diff) / dayMs);
-    return {
-      iso,
-      summary: days > 0 ? `Expired ${days}d ago` : "Expired",
-      tone: "bad",
-    };
+    return { iso, summary: days > 0 ? `Expired ${days}d ago` : "Expired", tone: "bad" };
   }
   const days = Math.floor(diff / dayMs);
   if (days < 1) {
     return { iso, summary: "Expires in <1d", tone: "warn" };
   }
-  return {
-    iso,
-    summary: `${days}d remaining`,
-    tone: days <= 14 ? "warn" : "ok",
-  };
+  return { iso, summary: `${days}d remaining`, tone: days <= 14 ? "warn" : "ok" };
 }
 
 export function formatExpectedStatus(codes?: readonly number[] | null): string {
@@ -427,10 +506,7 @@ export function formatExpectedStatus(codes?: readonly number[] | null): string {
   return [...codes].sort((a, b) => a - b).join(", ");
 }
 
-export function mergeHistorySamples(
-  latestPage: readonly Sample[],
-  olderSamples: readonly Sample[],
-): Sample[] {
+export function mergeHistorySamples(latestPage: readonly Sample[], olderSamples: readonly Sample[]): Sample[] {
   const seen = new Set<string>();
   const merged: Sample[] = [];
   for (const list of [latestPage, olderSamples]) {
@@ -446,14 +522,17 @@ export function mergeHistorySamples(
 }
 
 export function summarizeSamples(samples: readonly Sample[]) {
-  const chronological: Sample[] = [];
+  // history arrives in descending row order, so reverse before the stable timestamp sort
+  const chronological = samples
+    .filter((s) => s.outcome !== "skipped")
+    .reverse()
+    .sort((a, b) => a.checked_at_ms - b.checked_at_ms);
+  const latest = chronological.at(-1);
   let up = 0;
   const durations: number[] = [];
-  const reasons = new Map<string, number>();
+  const reasons = new Map<FailureReason, number>();
 
-  for (const sample of samples) {
-    if (sample.outcome === "skipped") continue;
-    chronological.push(sample);
+  for (const sample of chronological) {
     if (sample.outcome === "up") up++;
     durations.push(Math.max(0, sample.duration_ms));
     if (sample.reason) {
@@ -461,14 +540,13 @@ export function summarizeSamples(samples: readonly Sample[]) {
     }
   }
 
-  // history arrives in descending row order, so reverse before the stable timestamp sort
-  chronological.reverse().sort((a, b) => a.checked_at_ms - b.checked_at_ms);
-  const latest = chronological.at(-1);
   durations.sort((a, b) => a - b);
   const n = durations.length;
-  const medianMs = !n ? null : n % 2 === 1
-    ? durations[(n - 1) / 2]
-    : Math.round((durations[n / 2 - 1] + durations[n / 2]) / 2);
+  const medianMs = !n
+    ? null
+    : n % 2 === 1
+      ? durations[(n - 1) / 2]!
+      : Math.round((durations[n / 2 - 1]! + durations[n / 2]!) / 2);
   const p95Ms = durations[Math.ceil(0.95 * n) - 1];
   const reasonCounts = Array.from(reasons.entries())
     .map(([reason, count]) => ({ reason, label: reasonLabel(reason) || reason, count }))
@@ -480,7 +558,7 @@ export function summarizeSamples(samples: readonly Sample[]) {
     up,
     down: n - up,
     availabilityPct: n ? (up / n) * 100 : null,
-    spanMs: latest ? latest.checked_at_ms - chronological[0].checked_at_ms : 0,
+    spanMs: latest ? latest.checked_at_ms - chronological[0]!.checked_at_ms : 0,
     latestMs: latest?.duration_ms ?? null,
     minMs: durations[0] ?? null,
     medianMs,
@@ -507,13 +585,10 @@ export interface AvailabilitySlot {
   total: number;
   up: number;
   tone: Tone;
-  sample?: Sample;
+  sample: Sample | undefined;
 }
 
-export function buildAvailabilitySlots(
-  samples: readonly Sample[],
-  maxSlots = 60,
-): AvailabilitySlot[] {
+export function buildAvailabilitySlots(samples: readonly Sample[], maxSlots = 60): AvailabilitySlot[] {
   if (samples.length === 0 || maxSlots <= 0) return [];
   maxSlots = Math.min(maxSlots, samples.length);
   const slots: AvailabilitySlot[] = [];
@@ -523,11 +598,11 @@ export function buildAvailabilitySlots(
     const end = Math.floor(((i + 1) * n) / maxSlots);
     let up = 0;
     for (let j = start; j < end; j++) {
-      if (samples[j].outcome === "up") up++;
+      if (samples[j]!.outcome === "up") up++;
     }
     slots.push({
-      startMs: samples[start].checked_at_ms,
-      endMs: samples[end - 1].checked_at_ms,
+      startMs: samples[start]!.checked_at_ms,
+      endMs: samples[end - 1]!.checked_at_ms,
       sample: end - start === 1 ? samples[start] : undefined,
       total: end - start,
       up,
@@ -571,14 +646,10 @@ export function buildLatencySeries(
   });
 
   const linePath = points.map((p, i) => `${i === 0 ? "M" : "L"}${p.x} ${p.y}`).join(" ");
-  const areaPath = points.length >= 2
-    ? `${linePath} L${points[points.length - 1].x} ${baseline} L${points[0].x} ${baseline} Z`
-    : "";
+  const areaPath =
+    points.length >= 2 ? `${linePath} L${points[points.length - 1]!.x} ${baseline} L${points[0]!.x} ${baseline} Z` : "";
   const midVal = Math.round(maxY / 2);
-  const yTicks = [maxY, midVal, 0].map((value) => ({
-    value,
-    y: round1(pad.top + plotH - (value / maxY) * plotH),
-  }));
+  const yTicks = [maxY, midVal, 0].map((value) => ({ value, y: round1(pad.top + plotH - (value / maxY) * plotH) }));
 
   return { yTicks, points, linePath, areaPath, startMs, endMs };
 }
