@@ -7,6 +7,7 @@ on:
     branches: [main]
     paths:
       - .github/workflows/ci.yml
+      - nix/test.nix
       - flake.lock
       - flake.nix
       - lisette.toml
@@ -52,7 +53,7 @@ jobs:
           persist-credentials: false
 
       - name: Set up mise
-        uses: jdx/mise-action@ea69a564b0fc6275e517b0f8e00bb1c5cb3cbedd # v5.6.1
+        uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
         with:
           version: "2026.12.9"
           cache: false
@@ -113,16 +114,38 @@ jobs:
           extra_nix_config: |
             substituters = https://cache.nixos.org/
 
-      - name: Cache Nix build inputs
-        id: nix-inputs
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ runner.temp }}/vigilo-nix-inputs.nar
-          key: vigilo-nix-inputs-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('flake.lock', 'flake.nix', 'lisette.toml', '.mise/config.toml', 'nix/package.nix') }}
+      - name: Identify Nix build inputs
+        id: inputs
+        run: |
+          nix eval --raw .#vigilo --apply '
+            p: builtins.concatStringsSep "\n" [ p.goModules.outPath p.goBuildCache.outPath p.lisette.outPath ] + "\n"
+          ' | sort > "$RUNNER_TEMP/inputs"
+          echo "digest=$(sha256sum < "$RUNNER_TEMP/inputs" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
 
-      - name: Import cached Nix build inputs
-        if: ${{ steps.nix-inputs.outputs.cache-hit == 'true' }}
-        run: nix-store --import < "$RUNNER_TEMP/vigilo-nix-inputs.nar"
+      - name: Restore Nix build inputs
+        id: cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/vigilo-nix-inputs
+          key: vigilo-nix-inputs-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.inputs.outputs.digest }}
+
+      - name: Import Nix build inputs
+        id: import
+        env:
+          HIT: ${{ steps.cache.outputs.cache-hit }}
+        run: |
+          status=miss
+          if [[ $HIT == true ]]; then
+            if (cd "$RUNNER_TEMP/vigilo-nix-inputs" && sha256sum -c inputs.sha256 &&
+                nix-store --import < inputs.nar | sort | cmp - "$RUNNER_TEMP/inputs"); then
+              status=hit
+            else
+              echo "::warning::Unusable Nix archive"
+              status=invalid
+            fi
+          fi
+          echo "status=$status" >> "$GITHUB_OUTPUT"
+          echo "Dependency cache $status" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Require KVM
         run: test -r /dev/kvm && test -w /dev/kvm
@@ -131,8 +154,18 @@ jobs:
         run: nix flake check --print-build-logs
 
       - name: Export Nix build inputs
-        if: ${{ steps.nix-inputs.outputs.cache-hit != 'true' }}
+        id: export
+        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.import.outputs.status == 'miss' }}
         run: |
-          paths=$(nix build --no-link --print-out-paths .#vigilo.goModules .#vigilo.goBuildCache .#vigilo.lisette)
-          mapfile -t inputs <<< "$paths"
-          nix-store --export "${inputs[@]}" > "$RUNNER_TEMP/vigilo-nix-inputs.nar"
+          mapfile -t inputs < "$RUNNER_TEMP/inputs"
+          mkdir -p "$RUNNER_TEMP/vigilo-nix-inputs"
+          cd "$RUNNER_TEMP/vigilo-nix-inputs"
+          nix-store --export "${inputs[@]}" > inputs.nar
+          sha256sum inputs.nar > inputs.sha256
+
+      - name: Seed Nix build inputs from main
+        if: ${{ steps.export.outcome == 'success' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/vigilo-nix-inputs
+          key: ${{ steps.cache.outputs.cache-primary-key }}

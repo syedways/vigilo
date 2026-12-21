@@ -82,11 +82,19 @@ in
           serviceConfig.Type = "oneshot";
           script = "true";
         };
+        # allow five timer firings and the explicit restart in ten seconds.
+        vigilo-deliver-backup.startLimitBurst = 6;
         "backup@" = {
           serviceConfig.Type = "oneshot";
           script = ''
             echo "$INVOCATION_ID" > "/run/$1-id"
-            sleep 2
+            # opening the fifo blocks until both instances are running.
+            if [ "$1" = east ]; then
+              echo ready > /run/backup-ready
+            else
+              read -r ready < /run/backup-ready
+              test "$ready" = ready
+            fi
           '';
           scriptArgs = "%i";
         };
@@ -129,7 +137,7 @@ in
         tokenFile = "/run/vigilo-reporter";
         serverUrl = "http://127.0.0.1:8080";
         inherit (plan.reporters.backup) jobs;
-        retryInterval = "6s";
+        retryInterval = "2s";
       };
       server = {
         enable = true;
@@ -316,6 +324,7 @@ in
         timeout=timeout,
     )
     queue = "/var/lib/vigilo-reports-backup"
+    machine.succeed("systemctl start --no-block timed interrupted", timeout=timeout)
     machine.fail("systemctl start trial", timeout=timeout)
     assert unit_property("trial", "ExecMainStatus") == "23"
     machine.succeed(f"test -e {queue}/cleaned", timeout=timeout)
@@ -323,9 +332,13 @@ in
     assert len(local) == 2 and local[0]["run_id"] == local[1]["run_id"]
     assert local[0]["observed_at_ms"] == local[1]["observed_at_ms"]
     machine.fail(f"systemctl restart {sender}", timeout=timeout)
-    machine.succeed("systemctl start backup@east backup@west skipped", timeout=timeout)
+    machine.succeed(
+        "mkfifo /run/backup-ready",
+        "systemctl start backup@east backup@west skipped",
+        timeout=timeout,
+    )
     for name in ("timed", "interrupted"):
-        machine.fail(f"systemctl start {name}", timeout=timeout)
+        machine.wait_until_succeeds(f"systemctl is-failed {name}", timeout=timeout)
     machine.succeed(f"systemctl start {server}", timeout=timeout)
     machine.wait_for_open_port(8080, addr="127.0.0.1", timeout=timeout)
     read_source = "${lib.getExe pkgs.curl} -fsS -u admin:test-admin-password http://127.0.0.1:8080/api/v1/sources/backup"
