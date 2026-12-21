@@ -1,0 +1,265 @@
+import "go:context"
+import "go:os"
+import "go:path/filepath"
+
+import "agent"
+
+fn local_check() -> Job {
+  let base = expected_job("volume", Some(1000), Some(1500))
+  Job {
+    collector: "mount",
+    policy: IncidentPolicy { recovery_threshold: 2, ..base.policy },
+    ..base,
+  }
+}
+
+fn observed_mount(run_id: string, offset: int64, outcome: string) -> Job {
+  let data = match outcome {
+    "healthy" => agent.ReportData.Mount { reason: "mounted", stage: "mount" },
+    "unavailable" => agent.ReportData.Unavailable {
+      kind: "mount",
+      problem: agent.Unavailable.Timeout,
+    },
+    _ => agent.ReportData.Mount { reason: "not_mounted", stage: "mount" },
+  }
+  let job = local_check()
+  let report = agent.Report {
+    source: job.source,
+    check: job.id,
+    run_id,
+    observed_at_ms: START_MS + offset,
+    data,
+  }
+  Job { results: [report], ..job }
+}
+
+#[test]
+fn local_failures_and_recovery_survive_concurrent_delivery_and_restart() -> Result<(), error> {
+  let dir = os.MkdirTemp("", "vigilo-local-")?
+  defer {
+    let _ = os.RemoveAll(dir)
+  }
+  let ctx = context.Background()
+  let path = filepath.Join(dir, "state.db")
+  let job = local_check()
+  let mut first = open(path)?
+  register_checks(first, ctx, owners_for([job]), START_MS)?
+  let failure = observed_mount("a", 100, "unhealthy")
+  let retry = Channel.buffered<Result<bool, error>>(1)
+  task {
+    retry.send(process_jobs(first, ctx, [failure], START_MS + 100))
+  }
+  let _ = process_jobs(first, ctx, [failure], START_MS + 100)?
+  let assert Some(Ok(_)) = retry.receive()
+  let pending = read_check_incident_state(first, ctx, job.id)?
+  let assert IncidentPhase.Pending = pending.phase
+  assert pending.last_reason == Some("local_unhealthy")
+  assert pending.consecutive_failures == 1
+  let timeout = observed_mount("b", 200, "unavailable")
+  let _ = process_jobs(first, ctx, [timeout], START_MS + 200)?
+  let opened = read_check_incident_state(first, ctx, job.id)?
+  let assert IncidentPhase.Firing { .. } = opened.phase
+  assert opened.last_reason == Some("local_unavailable")
+  assert opened.last_detail.map_or(false, |d| d.contains("timeout"))
+  let late = observed_mount("late", 150, "healthy")
+  let _ = process_jobs(first, ctx, [late], START_MS + 300)?
+  let state = read_job_state(first, ctx, job.id, job.source)?
+  assert state.latest == timeout.results.get(0)
+  assert state.last_success_at_ms == None
+  let freshness = state.freshness(job.deadlines, START_MS + 300)
+  assert freshness.report_due_at_ms == Some(START_MS + 1200)
+  assert freshness.success_due_at_ms == Some(START_MS + 1500)
+  let one = observed_mount("c", 400, "healthy")
+  let conflict = observed_mount("b", 200, "healthy")
+  assert process_jobs(first, ctx, same_check([one, conflict]), START_MS + 400).is_err()
+  let unchanged = read_check_incident_state(first, ctx, job.id)?
+  assert unchanged == opened
+  let _ = process_jobs(first, ctx, [one], START_MS + 400)?
+  first.Close()?
+  let mut db = open(path)?
+  defer db.Close()
+  register_checks(db, ctx, owners_for([job]), START_MS + 500)?
+  let _ = process_jobs(db, ctx, [one], START_MS + 500)?
+  let once = read_check_incident_state(db, ctx, job.id)?
+  assert once.consecutive_successes == 1
+  let tie = observed_mount("d", 400, "unavailable")
+  let _ = process_jobs(db, ctx, [tie], START_MS + 600)?
+  let reset = read_check_incident_state(db, ctx, job.id)?
+  assert reset.consecutive_successes == 0
+  assert reset.last_success_at_ms == None
+  let healthy = [
+    observed_mount("e", 700, "healthy"),
+    observed_mount("f", 800, "healthy"),
+  ]
+  let _ = process_jobs(db, ctx, same_check(healthy), START_MS + 800)?
+  let final_state = read_check_incident_state(db, ctx, job.id)?
+  let assert IncidentPhase.Recovered(_) = final_state.phase
+  assert final_state.last_success_at_ms == Some(START_MS + 800)
+  let mut count = 0
+  db.QueryRow("SELECT count(*) FROM check_results").Scan(&count)?
+  assert count == 7
+  Ok(())
+}
+
+#[test]
+fn local_deadlines_and_backlog_count_only_fresh_recovery() -> Result<(), error> {
+  let (connection, cleanup) = test_database()?
+  let mut db = connection
+  defer cleanup()
+  let ctx = context.Background()
+  let job = local_check()
+  register_checks(db, ctx, owners_for([job]), START_MS)?
+  let _ = process_jobs(db, ctx, [job], START_MS)?
+  let assert [] = due_jobs(db, ctx, START_MS + 999)?
+  let assert ["volume"] = due_jobs(db, ctx, START_MS + 1000)?
+  // simulate restarting after several missed periods and flushing a backlog.
+  let batch = same_check([
+    observed_mount("old", 900, "healthy"),
+    observed_mount("expired", 2000, "healthy"),
+    observed_mount("fresh", 2999, "healthy"),
+  ])
+  let _ = process_jobs(db, ctx, batch, START_MS + 3000)?
+  let opened = read_check_incident_state(db, ctx, job.id)?
+  let assert IncidentPhase.Firing { .. } = opened.phase
+  assert opened.last_reason == Some("missing_report")
+  assert opened.consecutive_successes == 1
+  let _ = process_jobs(
+    db,
+    ctx,
+    [observed_mount("again", 3100, "healthy")],
+    START_MS + 3100,
+  )?
+  let closed = read_check_incident_state(db, ctx, job.id)?
+  let assert IncidentPhase.Recovered(_) = closed.phase
+  let _ = process_jobs(
+    db,
+    ctx,
+    [observed_mount("timeout", 4000, "unavailable")],
+    START_MS + 4000,
+  )?
+  let assert [] = due_jobs(db, ctx, START_MS + 4599)?
+  let assert ["volume"] = due_jobs(db, ctx, START_MS + 4600)?
+  let _ = process_jobs(db, ctx, [job], START_MS + 4600)?
+  let stale = read_check_incident_state(db, ctx, job.id)?
+  let assert IncidentPhase.Firing { .. } = stale.phase
+  assert stale.last_reason == Some("stale_success")
+  assert stale.last_success_at_ms == Some(START_MS + 3100)
+  let _ = process_jobs(db, ctx, [job], START_MS + 5000)?
+  let missing = read_check_incident_state(db, ctx, job.id)?
+  assert missing.last_reason == Some("missing_report")
+  Ok(())
+}
+
+#[test]
+fn local_retention_expires_history_and_fingerprints_but_preserves_jobs() -> Result<(), error> {
+  let (connection, cleanup) = test_database()?
+  let mut db = connection
+  defer cleanup()
+  let ctx = context.Background()
+  let job = local_check()
+  let backup = expected_job("backup", Some(1000), None)
+  register_checks(db, ctx, owners_for([job, backup]), START_MS)?
+  let old = observed_mount("a", 0, "unhealthy")
+  let done = completed_job(backup, "a", START_MS, "success")
+  let _ = process_jobs(db, ctx, [old, done], START_MS)?
+  let boundary = START_MS + 604800000
+  let mut count = 0
+  let _ = process_jobs(db, ctx, [old], boundary)?
+  db.QueryRow("SELECT COUNT(*) FROM reporting_runs").Scan(&count)?
+  assert count == 2
+  let conflict = observed_mount("a", 0, "healthy")
+  assert process_jobs(db, ctx, [conflict], boundary).is_err()
+  let before = read_job_state(db, ctx, job.id, job.source)?
+  let pending = read_check_incident_state(db, ctx, job.id)?
+  let _ = process_jobs(db, ctx, [conflict], boundary + 1)?
+  let after = read_job_state(db, ctx, job.id, job.source)?
+  let unchanged = read_check_incident_state(db, ctx, job.id)?
+  assert before == after && pending == unchanged
+  db.QueryRow("SELECT COUNT(*) FROM reporting_runs").Scan(&count)?
+  assert count == 1
+  db.QueryRow("SELECT COUNT(*) FROM check_results").Scan(&count)?
+  assert count == 0
+  let changed = completed_job(backup, "a", START_MS, "failure")
+  assert process_jobs(db, ctx, [changed], boundary + 1).is_err()
+  Ok(())
+}
+
+#[test]
+fn local_reactivation_restarts_freshness_without_reassigning_ownership() -> Result<(), error> {
+  let (connection, cleanup) = test_database()?
+  let mut db = connection
+  defer cleanup()
+  let ctx = context.Background()
+  let job = local_check()
+  register_checks(db, ctx, owners_for([job]), START_MS)?
+  let _ = process_jobs(
+    db,
+    ctx,
+    [observed_mount("bad", 10, "unhealthy")],
+    START_MS + 10,
+  )?
+  register_checks(db, ctx, owners_for([]), START_MS + 20)?
+  let assert [] = due_jobs(db, ctx, START_MS + 3000)?
+  for changed in [
+    Job { collector: "file", ..job },
+    Job { collector: "", ..job },
+    Job { source: "other", ..job },
+  ] {
+    assert register_checks(db, ctx, owners_for([changed]), START_MS + 3000).is_err()
+  }
+  register_checks(db, ctx, owners_for([job]), START_MS + 3000)?
+  let _ = process_jobs(
+    db,
+    ctx,
+    [observed_mount("offline", 2999, "unhealthy")],
+    START_MS + 3000,
+  )?
+  let state = read_job_state(db, ctx, job.id, job.source)?
+  assert state.latest.is_none()
+  let idle = read_check_incident_state(db, ctx, job.id)?
+  let assert IncidentPhase.Unknown = idle.phase
+  let assert [] = due_jobs(db, ctx, START_MS + 3999)?
+  let assert ["volume"] = due_jobs(db, ctx, START_MS + 4000)?
+  Ok(())
+}
+
+#[test]
+fn a_fresh_local_failure_between_deadlines_proves_contact() -> Result<(), error> {
+  let (connection, cleanup) = test_database()?
+  let mut db = connection
+  defer cleanup()
+  let ctx = context.Background()
+  let job = local_check()
+  register_checks(db, ctx, owners_for([job]), START_MS)?
+  let timeout = observed_mount("timeout", 1200, "unavailable")
+  let _ = process_jobs(db, ctx, [timeout], START_MS + 1600)?
+  let state = read_job_state(db, ctx, job.id, job.source)?
+  assert !state.overdue.missing && state.overdue.stale
+  let assert Some(sample) = state.sample(job.source)
+  assert sample.reason == Some("local_unavailable")
+  assert state.last_success_at_ms == None
+  let _ = process_jobs(db, ctx, [job], START_MS + 2200)?
+  let missing = read_job_state(db, ctx, job.id, job.source)?
+  let assert Some(absent) = missing.sample(job.source)
+  assert absent.reason == Some("missing_report")
+  let _ = process_jobs(
+    db,
+    ctx,
+    [observed_mount("first", 2300, "healthy")],
+    START_MS + 2300,
+  )?
+  register_checks(db, ctx, owners_for([]), START_MS + 2350)?
+  register_checks(db, ctx, owners_for([job]), START_MS + 5000)?
+  let _ = process_jobs(
+    db,
+    ctx,
+    [observed_mount("second", 5100, "healthy")],
+    START_MS + 5100,
+  )?
+  let recovering = read_check_incident_state(db, ctx, job.id)?
+  let assert IncidentPhase.Firing { incident_id, .. } = recovering.phase
+  assert recovering.consecutive_successes == 1
+  let assert Some(incident) = incident_by_id(db, ctx, incident_id)?
+  assert incident.consecutive_successes == 1
+  Ok(())
+}

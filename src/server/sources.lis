@@ -25,8 +25,9 @@ struct Reports {
 
 #[json]
 struct ExpectedCheck {
+  collector: Option<string>,
   id: string,
-  latest: Option<agent.JobResult>,
+  latest: Option<agent.Report>,
   last_success_at_ms: Option<int64>,
   report_due_at_ms: Option<int64>,
   success_due_at_ms: Option<int64>,
@@ -83,13 +84,14 @@ fn reporting_jobs(
   let mut jobs = Map.new<string, storage.Job>()
   let silence = runner.silence
   for (id, check) in checks {
-    let Probe.Reported { source, deadlines } = check.probe else {
+    let Probe.Reported { source, deadlines, collector } = check.probe else {
       continue
     }
     let group = check.group
     jobs[id] = storage.Job {
       id,
       source,
+      collector,
       deadlines,
       policy: check.policy(),
       dispatch: (runner.dispatch)(id, check),
@@ -145,7 +147,7 @@ impl Sources {
       let Some(check) = self.checks.get(name) else {
         continue
       }
-      let Probe.Reported { deadlines, .. } = check.probe else {
+      let Probe.Reported { deadlines, collector, .. } = check.probe else {
         continue
       }
       let state = registered_job(states, name)?
@@ -156,9 +158,11 @@ impl Sources {
         ))
       }
       let freshness = state.freshness(deadlines, now)
+      let kind = if collector == "" { None } else { Some(collector) }
       checks = checks.append(
         ExpectedCheck {
           id: name,
+          collector: kind,
           latest: state.latest,
           last_success_at_ms: state.last_success_at_ms,
           report_due_at_ms: freshness.report_due_at_ms,
@@ -260,6 +264,10 @@ fn serve_results(
         next
       },
     }
+    if result.data.collector() != jobs[index].collector {
+      http.Error(response, "forbidden", http.StatusForbidden)
+      return
+    }
     if result.observed_at_ms > now {
       http.Error(response, "future observation", http.StatusBadRequest)
       return
@@ -291,7 +299,7 @@ const SOURCES_CONTENT = "{{define \"content\"}}
 <table>
 <thead><tr><th scope='col'>Check</th><th scope='col'>Latest run</th><th scope='col'>Outcome</th><th scope='col'>Evidence</th><th scope='col'>Observed</th><th scope='col'>Last success</th><th scope='col'>Report due</th><th scope='col'>Success due</th></tr></thead>
 <tbody>{{range .Checks}}
-<tr><th scope='row'><a href='/checks?check={{.Id}}'>{{.Id}}</a></th><td>{{.Run}}</td><td>{{.Outcome}}</td><td>{{.Evidence}}</td><td>{{template \"stamp\" .Observed}}</td><td>{{template \"stamp\" .Success}}</td><td>{{if .Missing}}Missing · {{end}}{{template \"stamp\" .ReportDue}}</td><td>{{if .Stale}}Stale · {{end}}{{template \"stamp\" .SuccessDue}}</td></tr>
+<tr><th scope='row'><a href='/checks?check={{.Id}}'>{{.Id}}</a>{{if .Collector}} · {{.Collector}}{{end}}</th><td>{{.Run}}</td><td>{{.Outcome}}</td><td>{{.Evidence}}</td><td>{{template \"stamp\" .Observed}}</td><td>{{template \"stamp\" .Success}}</td><td>{{if .Missing}}Missing · {{end}}{{template \"stamp\" .ReportDue}}</td><td>{{if .Stale}}Stale · {{end}}{{template \"stamp\" .SuccessDue}}</td></tr>
 {{end}}</tbody></table></div>
 {{else}}<p>No expected checks.</p>{{end}}
 {{else}}<p>No sources configured.</p>{{end}}
@@ -309,6 +317,7 @@ pub struct SourceRow {
 }
 
 pub struct JobRow {
+  pub collector: string,
   pub id: string,
   pub run: string,
   pub outcome: string,
@@ -324,6 +333,7 @@ pub struct JobRow {
 fn job_row(check: ExpectedCheck) -> JobRow {
   let mut row = JobRow {
     id: check.id,
+    collector: check.collector.unwrap_or(""),
     outcome: "No current result",
     success: check.last_success_at_ms.map_or("", format_utc_timestamp),
     report_due: check.report_due_at_ms.map_or("", format_utc_timestamp),
@@ -334,12 +344,10 @@ fn job_row(check: ExpectedCheck) -> JobRow {
   }
   if let Some(result) = check.latest {
     row.run = result.run_id
-    row.outcome = result.outcome
+    let (outcome, _) = result.data.status()
+    row.outcome = outcome
     row.observed = format_utc_timestamp(result.observed_at_ms)
-    row.evidence = result.stage
-    if let Some(status) = result.exit_status {
-      row.evidence = f"{result.stage} exit {status}"
-    }
+    row.evidence = result.data.evidence()
   }
   row
 }

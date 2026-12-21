@@ -51,7 +51,7 @@ fn disk_database_configures_every_connection() -> Result<(), error> {
       ("foreign_keys", 1),
       ("busy_timeout", 5000),
       ("wal_autocheckpoint", 1000),
-      ("user_version", 6),
+      ("user_version", 7),
     ] {
       let mut actual = 0
       db.QueryRow(f"PRAGMA {pragma}").Scan(&actual)?
@@ -332,18 +332,18 @@ fn version_five_history_keeps_probe_ownership_after_upgrade() -> Result<(), erro
   let assert [sample] = history_page(db, ctx, recent("web"))?.items
   assert sample.status_code == Some(200)
   assert sample.result.is_none()
-  let mut owners = Map.new<string, string>()
-  owners["web"] = "remote"
+  let mut owners = Map.new<string, Registration>()
+  owners["web"] = Registration { source: "remote", .. }
   assert register_checks(db, ctx, owners, 10).is_err()
-  owners["web"] = SERVER_SOURCE
-  owners["backup"] = "remote"
+  owners["web"] = Registration { source: SERVER_SOURCE, .. }
+  owners["backup"] = Registration { source: "remote", .. }
   register_checks(db, ctx, owners, 10)?
   db.Close()?
   let mut again = open(path)?
   defer again.Close()
-  owners["backup"] = SERVER_SOURCE
+  owners["backup"] = Registration { source: SERVER_SOURCE, .. }
   assert register_checks(again, ctx, owners, 20).is_err()
-  owners["backup"] = "remote"
+  owners["backup"] = Registration { source: "remote", .. }
   register_checks(again, ctx, owners, 20)?
   Ok(())
 }

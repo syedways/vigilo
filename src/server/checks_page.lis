@@ -186,6 +186,8 @@ fn outcome_label(outcome: string) -> string {
 
 fn reason_label(reason: Option<string>) -> string {
   match reason {
+    Some("local_unhealthy") => "Local check failed",
+    Some("local_unavailable") => "Collector unavailable",
     Some("job_failed") => "Job failed",
     Some("missing_report") => "Missing report",
     Some("stale_success") => "Stale success",

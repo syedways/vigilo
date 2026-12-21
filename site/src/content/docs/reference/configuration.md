@@ -271,6 +271,31 @@ receipt with the original observation and success times. **Checks** shows
 the history, including explicit failures, skipped work and deadline events.
 Restart the server after changing expected checks or deadlines.
 
+### Expect local observations
+
+Register a [local check](/reference/local-checks/) with its collector type.
+The source decides what to inspect. Keep filesystem paths and unit names off
+the server. Give each source, collector and check combination a permanent
+ID. To change the source or collector, assign a new ID.
+
+```toml
+[server.checks.volume]
+kind = "reported"
+source = "storage"
+collector = "mount"
+interval = "2m"
+report_within = "5m"
+failure_threshold = 3
+recovery_threshold = 2
+```
+
+Register the `storage` source separately. In this example, three consecutive
+unhealthy or unavailable reports open an incident. Two fresh healthy results
+recover it. An unavailable collector can still report on time. Five minutes
+without a report fires immediately. See the
+[local reporting protocol](/reference/agent-protocol/#local-observations)
+for evidence, retries and retention.
+
 ## Read-only access
 
 Create a separate token for each client that needs to read monitoring data.
@@ -510,7 +535,8 @@ or underscores.
 | `server.max_concurrent_probes` | `16` | Integer from `1` to `1024` bounding concurrent active probes. |
 | `server.checks.<name>.kind` | Inferred from target | `"http"`, `"tcp"` or `"reported"`. Optional when only `url` or `address` is set. |
 | `server.checks.<name>.source` | Required for reported checks | Registered source ID. Reported checks exclude probe targets, timeouts and HTTP settings. |
-| `server.checks.<name>.report_within` | None | Maximum silence since the last observation. Set this or `success_within` or both. Each must be at least the expected interval. |
+| `server.checks.<name>.collector` | Omit for jobs | For reported local checks choose `systemd`, `file` or `mount`. |
+| `server.checks.<name>.report_within` | Required for local checks | Maximum silence since the last observation. Jobs require this or `success_within` or both. Each must be at least the expected interval. |
 | `server.checks.<name>.success_within` | None | Maximum age of a successful observation. |
 | `server.checks.<name>.url` | Required for HTTP checks | HTTP or HTTPS URL without credentials or a fragment. |
 | `server.checks.<name>.address` | Required for TCP checks | `host:port` target with port from `1` to `65535`; wrap IPv6 hosts in brackets, such as `"[::1]:22"`. |

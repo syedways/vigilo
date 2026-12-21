@@ -1,0 +1,131 @@
+import "go:encoding/json"
+
+#[json]
+pub struct LocalResult<T> {
+  pub source: string,
+  pub check: string,
+  pub run_id: string,
+  pub observed_at_ms: int64,
+  pub collector: string,
+  pub outcome: string,
+  pub reason: string,
+  pub evidence: Option<T>,
+}
+
+pub struct Report {
+  pub source: string,
+  pub check: string,
+  pub run_id: string,
+  pub observed_at_ms: int64,
+  pub data: ReportData,
+}
+
+pub enum ReportData {
+  Job { outcome: string, stage: string, exit_status: Option<int> },
+  Systemd { health: Health, unit: UnitEvidence },
+  File { reason: string, modified_at_ms: Option<int64> },
+  Mount { reason: string, stage: string },
+  Unavailable { kind: string, problem: Unavailable },
+}
+
+pub enum Verdict {
+  Success,
+  Failure,
+  Skipped,
+}
+
+impl ReportData {
+  pub fn collector(self) -> string {
+    match self {
+      ReportData.Job { .. } => "",
+      ReportData.Systemd { .. } => "systemd",
+      ReportData.File { .. } => "file",
+      ReportData.Mount { .. } => "mount",
+      ReportData.Unavailable { kind, .. } => kind,
+    }
+  }
+
+  pub fn status(self) -> (string, string) {
+    match self {
+      ReportData.Job { outcome, .. } => (outcome, ""),
+      ReportData.Systemd { health, .. } => health.status(),
+      ReportData.File { reason, .. } | ReportData.Mount { reason, .. } => {
+        (filesystem_outcome(reason), reason)
+      },
+      ReportData.Unavailable { problem, .. } => Health
+        .Unavailable(problem)
+        .status(),
+    }
+  }
+
+  pub fn verdict(self) -> Verdict {
+    match self.status() {
+      ("success" | "healthy", _) => Verdict.Success,
+      ("skipped", _) => Verdict.Skipped,
+      _ => Verdict.Failure,
+    }
+  }
+
+  pub fn evidence(self) -> string {
+    let (_, reason) = self.status()
+    match self {
+      ReportData.Job { stage, exit_status, .. } => exit_status.map_or(
+        stage,
+        |code| f"{stage} exit {code}",
+      ),
+      ReportData.Systemd { unit, .. } => {
+        let state = f"{reason} · {unit.load_state} · {unit.active_state}"
+        if unit.result == "" { state } else { f"{state} · {unit.result}" }
+      },
+      ReportData.File { modified_at_ms, .. } => modified_at_ms.map_or(
+        reason,
+        |at| f"{reason} · modified {at} ms",
+      ),
+      ReportData.Mount { stage, .. } => f"{stage} · {reason}",
+      ReportData.Unavailable { .. } => reason,
+    }
+  }
+}
+
+impl Report {
+  fn local<T>(self, evidence: Option<T>) -> LocalResult<T> {
+    let (outcome, reason) = self.data.status()
+    LocalResult {
+      source: self.source,
+      check: self.check,
+      run_id: self.run_id,
+      observed_at_ms: self.observed_at_ms,
+      collector: self.data.collector(),
+      outcome,
+      reason,
+      evidence,
+    }
+  }
+
+  #[allow(non_snake_case_function)]
+  pub fn MarshalJSON(self) -> Result<Slice<byte>, error> {
+    match self.data {
+      ReportData.Job { outcome, stage, exit_status } => json.Marshal(
+        JobResult {
+          source: self.source,
+          check: self.check,
+          run_id: self.run_id,
+          observed_at_ms: self.observed_at_ms,
+          outcome,
+          stage,
+          exit_status,
+        },
+      ),
+      ReportData.Systemd { unit, .. } => json.Marshal(self.local(Some(unit))),
+      ReportData.File { modified_at_ms, .. } => json.Marshal(self.local(Some(
+        FilesystemEvidence { stage: "file", modified_at_ms },
+      ))),
+      ReportData.Mount { stage, .. } => json.Marshal(self.local(Some(
+        FilesystemEvidence { stage, modified_at_ms: None },
+      ))),
+      ReportData.Unavailable { .. } => json.Marshal(self.local<UnitEvidence>(
+        None,
+      )),
+    }
+  }
+}

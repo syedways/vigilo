@@ -281,7 +281,7 @@ pub enum ProbeKind {
 }
 
 pub enum Probe {
-  Reported { source: string, deadlines: storage.Deadlines },
+  Reported { source: string, collector: string, deadlines: storage.Deadlines },
   Http { url: string, expected_status: Option<Slice<int>>, follow_redirects: bool },
   Tcp { address: string },
 }
@@ -298,6 +298,7 @@ pub struct Check {
 }
 
 pub struct CheckSpec {
+  pub collector: Option<string>,
   pub source: Option<string>,
   pub report_within: Option<string>,
   pub success_within: Option<string>,
@@ -399,9 +400,9 @@ pub fn parse_check(
     }
     (parse_reported(spec, interval)?, 0 as time.Duration)
   } else {
-    if spec.source.is_some() || spec.report_within.is_some() || spec.success_within.is_some() {
+    if spec.collector.is_some() || spec.source.is_some() || spec.report_within.is_some() || spec.success_within.is_some() {
       return Err(errors.New(
-        "only reported checks accept source and freshness settings",
+        "only reported checks accept source, collector and freshness settings",
       ))
     }
     let timeout_rule = DurationRule {
@@ -542,12 +543,21 @@ fn parse_reported(
       "reported checks require report_within or success_within",
     ))
   }
+  if let Some(kind) = spec.collector {
+    let "file" | "systemd" | "mount" = kind else {
+      return Err(errors.New("expected collector systemd, file or mount"))
+    }
+    if spec.report_within.is_none() {
+      return Err(errors.New("local checks require report_within"))
+    }
+  }
+  let collector = spec.collector.unwrap_or("")
   let deadline = DurationRule { minimum: interval, .. }
   let deadlines = storage.Deadlines {
     report_ms: deadline.optional_ms(spec.report_within, "report_within")?,
     success_ms: deadline.optional_ms(spec.success_within, "success_within")?,
   }
-  Ok(Probe.Reported { source, deadlines })
+  Ok(Probe.Reported { source, deadlines, collector })
 }
 
 fn parse_probe(spec: CheckSpec) -> Result<Probe, error> {

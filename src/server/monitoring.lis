@@ -125,7 +125,7 @@ impl History {
     samples: CheckSamples,
     now: time.Time,
   ) -> Result<(Option<storage.Sample>, bool), error> {
-    if let Probe.Reported { source, deadlines } = check.probe {
+    if let Probe.Reported { source, deadlines, .. } = check.probe {
       let state = registered_job(samples.jobs, id)?
       let freshness = state.freshness(deadlines, now.UnixMilli())
       return Ok((state.sample(source), freshness.missing || freshness.stale))

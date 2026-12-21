@@ -21,28 +21,30 @@ fn expected_job(
   }
 }
 
-fn owners_for(jobs: Slice<Job>) -> Map<string, string> {
-  let mut owners = Map.new<string, string>()
+fn owners_for(jobs: Slice<Job>) -> Map<string, Registration> {
+  let mut owners = Map.new<string, Registration>()
   for job in jobs {
-    owners[job.id] = job.source
+    owners[job.id] = Registration {
+      source: job.source,
+      collector: job.collector,
+    }
   }
   owners
 }
 
 fn completed_job(job: Job, run_id: string, at: int64, outcome: string) -> Job {
-  let result = agent.JobResult {
+  let result = agent.Report {
     source: job.source,
     check: job.id,
     run_id,
     observed_at_ms: at,
-    outcome,
-    ..,
+    data: agent.ReportData.Job { outcome, stage: "", exit_status: None },
   }
   Job { results: [result], ..job }
 }
 
 fn same_check(runs: Slice<Job>) -> Slice<Job> {
-  let mut results = Slice.new<agent.JobResult>()
+  let mut results = Slice.new<agent.Report>()
   for run in runs {
     results = results.append(run.results...)
   }

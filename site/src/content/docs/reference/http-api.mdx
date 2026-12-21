@@ -67,12 +67,15 @@ identities in ascending ASCII order and return empty arrays when unconfigured.
   gives the probe settings, metadata, stale status, and latest result for one check.
 - [Sources](/api/operations/listsources/) lists reporting identities.
   [Source details](/api/operations/getsource/) shows expected checks, the
-  latest accepted job outcomes and deadlines. Compare `last_report_at_ms`
+  latest accepted job or local observations and deadlines. Compare `last_report_at_ms`
   (server receipt) with `observed_at_ms` (source completion) to identify
   delayed delivery. A history sample's `result` contains the original
   [reported result](/reference/agent-protocol/#named-results). The server
   sets `result` to null for probes and generated deadline failures.
-  A skipped job has sample outcome `skipped` and a null failure reason.
+  A local check reports its `collector`, `outcome`, `reason` and sanitized
+  `evidence`. In history and incidents, `local_unavailable` means collection
+  failed, `local_unhealthy` means the expectation failed, and `missing_report`
+  means the source missed the reporting deadline. A skipped job has sample outcome `skipped` and a null failure reason.
   **Checks** includes it in history and excludes it from availability
   and the **Failures only** filter.
 - [Agents](/api/operations/listagents/) lists registered agents, including ones

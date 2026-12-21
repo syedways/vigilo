@@ -11,6 +11,7 @@ import (
 	"reflect"
 	"strings"
 
+	"vigilo/agent"
 	"vigilo/server"
 	"vigilo/storage"
 )
@@ -50,37 +51,50 @@ func schema(t reflect.Type) object {
 		return object{"type": "boolean"}
 	case reflect.Int:
 		return object{"type": "integer"}
+	case reflect.Uint64:
+		return object{"type": "integer", "minimum": 0}
 	case reflect.Int64:
 		return object{"type": "integer", "format": "int64"}
 	case reflect.Slice:
 		return object{"type": "array", "items": schema(t.Elem())}
 	case reflect.Struct:
-		name := schemaName(t)
-		ref := object{"$ref": "#/components/schemas/" + name}
-		if _, exists := schemas[name]; exists {
-			return ref
+		if t == reflect.TypeFor[agent.Report]() {
+			return object{"oneOf": []object{
+				schema(reflect.TypeFor[agent.JobResult]()),
+				namedSchema("SystemdResult", reflect.TypeFor[agent.LocalResult[agent.UnitEvidence]]()),
+				namedSchema("FileResult", reflect.TypeFor[agent.LocalResult[agent.FilesystemEvidence]]()),
+				namedSchema("MountResult", reflect.TypeFor[agent.LocalResult[agent.FilesystemEvidence]]()),
+			}}
 		}
-		props := object{}
-		required := []string{}
-		schemas[name] = object{"type": "object", "properties": props, "additionalProperties": false}
-		for field := range t.Fields() {
-			key, option, _ := strings.Cut(field.Tag.Get("json"), ",")
-			if key == "-" {
-				continue
-			}
-			if !field.IsExported() || key == "" || (option != "" && option != "omitempty" && option != "omitzero") || props[key] != nil {
-				panic("unsupported JSON field " + name + "." + field.Name)
-			}
-			if option == "" {
-				required = append(required, key)
-			}
-			props[key] = schema(field.Type)
-		}
-		schemas[name].(object)["required"] = required
-		return ref
+		return namedSchema(schemaName(t), t)
 	default:
 		panic("unsupported JSON type " + t.String())
 	}
+}
+
+func namedSchema(name string, t reflect.Type) object {
+	ref := object{"$ref": "#/components/schemas/" + name}
+	if _, exists := schemas[name]; exists {
+		return ref
+	}
+	props := object{}
+	required := []string{}
+	schemas[name] = object{"type": "object", "properties": props, "additionalProperties": false}
+	for field := range t.Fields() {
+		key, option, _ := strings.Cut(field.Tag.Get("json"), ",")
+		if key == "-" {
+			continue
+		}
+		if !field.IsExported() || key == "" || (option != "" && option != "omitempty" && option != "omitzero") || props[key] != nil {
+			panic("unsupported JSON field " + name + "." + field.Name)
+		}
+		if option == "" {
+			required = append(required, key)
+		}
+		props[key] = schema(field.Type)
+	}
+	schemas[name].(object)["required"] = required
+	return ref
 }
 
 func constrain(model, field string, rules object) {
@@ -98,6 +112,29 @@ func constrainValue(model, field string, rules object) {
 	maps.Copy(target, rules)
 }
 
+func localSchema(name, collector string, healthy, unhealthy []string) {
+	constrain(name, "collector", object{"description": "Registered local collector.", "const": collector})
+	constrain(name, "outcome", object{"description": "The observed health or collector availability.", "enum": []string{"healthy", "unhealthy", "unavailable"}})
+	constrain(name, "reason", object{"description": "Collector-specific reason for the outcome."})
+	constrain(name, "evidence", object{"description": "Sanitized observations, or null when the collector is unavailable."})
+	evidence := object{"type": "object"}
+	switch collector {
+	case "file":
+		evidence["properties"] = object{"stage": object{"const": "file"}}
+	case "mount":
+		evidence["properties"] = object{"stage": object{"enum": []string{"mount", "sentinel", "access"}}}
+		evidence["additionalProperties"] = false
+	}
+	variant := func(outcome string, reasons []string, data object) object {
+		return object{"type": "object", "properties": object{"outcome": object{"const": outcome}, "reason": object{"enum": reasons}, "evidence": data}}
+	}
+	schemas[name].(object)["oneOf"] = []object{
+		variant("healthy", healthy, evidence),
+		variant("unhealthy", unhealthy, evidence),
+		variant("unavailable", []string{"query_failed", "invalid_evidence", "timeout"}, object{"type": "null"}),
+	}
+}
+
 type operation struct {
 	id          string
 	tag         string
@@ -113,7 +150,7 @@ func content(description string, shape, example object) object {
 }
 
 func document() object {
-	source := object{"id": "storage", "last_report_at_ms": nil, "checks": []object{{"id": "backup", "latest": nil, "last_success_at_ms": nil, "report_due_at_ms": 1700028800000, "success_due_at_ms": nil, "missing": false, "stale": false}}}
+	source := object{"id": "storage", "last_report_at_ms": nil, "checks": []object{{"id": "backup", "collector": nil, "latest": nil, "last_success_at_ms": nil, "report_due_at_ms": 1700028800000, "success_due_at_ms": nil, "missing": false, "stale": false}}}
 	actionCounts := storage.IncidentActionSummary{Sent: 1}
 	actionSummary := object{"incident_id": 1, "counts": actionCounts}
 	agent := object{"name": "web", "last_contact_ms": nil, "online": false}
@@ -307,6 +344,11 @@ func document() object {
 		"SourceList":              "Reporting registrations ordered by source ID.",
 		"SourceInfo":              "One reporting identity and its allowed checks.",
 		"ExpectedCheck":           "A registered expectation with separate deadlines for silence and success.",
+		"SystemdResult":           "An observation of a local systemd service or timer.",
+		"FileResult":              "An observation of file presence, absence or freshness.",
+		"MountResult":             "An observation of a mount, its sentinel or write access.",
+		"UnitEvidence":            "Sanitized systemd state. Loaded services include service type and startup time.",
+		"FilesystemEvidence":      "The stage of a filesystem check, with modification time for a regular file.",
 		"JobResult":               "A typed job outcome recorded by its source.",
 		"AutomationInfo":          "A recorded failure-only automation execution and its outcome.",
 		"AutomationList":          "One page of automation executions and a cursor to load older records.",
@@ -359,7 +401,7 @@ func document() object {
 	constrainValue("CheckDetail", "reminder_interval_ms", object{"minimum": 1000})
 	constrain("CheckDetail", "depends_on", object{"description": "Sorted IDs of upstream checks whose firing incidents suppress notifications for this check.", "items": identity})
 	for _, name := range []string{"Sample", "SampleSummary", "IncidentInfo", "IncidentTransitionInfo", "CheckIncidentInfo"} {
-		constrainValue(name, "reason", object{"enum": []string{"dns", "connect", "tls", "timeout", "unexpected_response", "error", "job_failed", "missing_report", "stale_success"}})
+		constrainValue(name, "reason", object{"enum": []string{"dns", "connect", "tls", "timeout", "unexpected_response", "error", "job_failed", "local_unhealthy", "local_unavailable", "missing_report", "stale_success"}})
 		constrainValue(name, "status_code", object{"minimum": 100, "maximum": 999})
 		if name != "SampleSummary" {
 			constrainValue(name, "detail", object{"minLength": 1, "maxLength": storage.MaxDetailBytes})
@@ -449,10 +491,24 @@ func document() object {
 	constrain("ExpectedCheck", "success_due_at_ms", object{"description": "Deadline for a successful result in Unix milliseconds, or null if disabled."})
 	constrain("ExpectedCheck", "missing", object{"description": "The reporting deadline has arrived without a new report."})
 	constrain("ExpectedCheck", "stale", object{"description": "The success deadline has arrived without a fresh success."})
-	constrain("JobResult", "source", object{"description": "Source that reported this result.", "pattern": "^[a-z0-9_-]+$", "maxLength": 128})
-	constrain("JobResult", "check", object{"description": "Configured check ID.", "pattern": "^[a-z0-9_-]+$", "maxLength": 128})
-	constrain("JobResult", "run_id", object{"description": "Stable execution ID reused on retry.", "pattern": "^[a-zA-Z0-9._-]+$", "maxLength": 128})
-	constrain("JobResult", "observed_at_ms", object{"description": "Original observation time in Unix milliseconds.", "minimum": 1})
+	constrain("ExpectedCheck", "collector", object{"description": "Registered collector, or null for a job."})
+	constrainValue("ExpectedCheck", "collector", object{"enum": []string{"file", "mount", "systemd"}})
+	for _, name := range []string{"JobResult", "SystemdResult", "FileResult", "MountResult"} {
+		constrain(name, "source", object{"description": "Source that reported this result.", "pattern": "^[a-z0-9_-]+$", "maxLength": 128})
+		constrain(name, "check", object{"description": "Configured check ID.", "pattern": "^[a-z0-9_-]+$", "maxLength": 128})
+		constrain(name, "run_id", object{"description": "Stable execution ID reused on retry.", "pattern": "^[a-zA-Z0-9._-]+$", "maxLength": 128})
+		constrain(name, "observed_at_ms", object{"description": "Original observation time in Unix milliseconds.", "minimum": 1})
+	}
+	localSchema("SystemdResult", "systemd", []string{"active", "completed", "idle"}, []string{"missing", "not_loaded", "failed", "wrong_type", "never_started", "unexpected_state"})
+	localSchema("FileResult", "file", []string{"present", "absent"}, []string{"missing", "wrong_type", "unsafe_path", "unexpected_entry", "stale"})
+	localSchema("MountResult", "mount", []string{"mounted"}, []string{"missing", "wrong_type", "unsafe_path", "not_mounted", "wrong_fs_type", "wrong_source", "not_writable"})
+	constrain("FilesystemEvidence", "stage", object{"description": "Stage that produced the observation.", "enum": []string{"file", "mount", "sentinel", "access"}})
+	constrain("FilesystemEvidence", "modified_at_ms", object{"description": "Modification time in Unix milliseconds for a present or stale file."})
+	constrain("UnitEvidence", "load_state", object{"description": "LoadState from the local system manager.", "enum": []string{"loaded", "not-found", "bad-setting", "error", "masked", "merged", "stub"}})
+	constrain("UnitEvidence", "active_state", object{"description": "ActiveState from the local system manager.", "enum": []string{"active", "inactive", "failed", "activating", "deactivating", "reloading", "refreshing", "maintenance"}})
+	constrain("UnitEvidence", "service_type", object{"description": "Service type for a loaded service.", "enum": []string{"simple", "forking", "oneshot", "dbus", "notify", "notify-reload", "idle", "exec"}})
+	constrain("UnitEvidence", "result", object{"description": "Systemd result for a loaded unit.", "enum": []string{"success", "resources", "start-limit-hit", "protocol", "timeout", "exit-code", "signal", "core-dump", "watchdog", "oom-kill", "exec-condition"}})
+	constrain("UnitEvidence", "start_monotonic_us", object{"description": "Main process start time in microseconds on the host monotonic clock."})
 	constrain("JobResult", "outcome", object{"description": "Source-reported completion state.", "enum": []string{"success", "failure", "skipped"}})
 	constrain("JobResult", "stage", object{"description": "Short stage identifier.", "pattern": "^[a-z0-9_-]+$", "maxLength": 64})
 	constrain("JobResult", "exit_status", object{"description": "Numeric exit status when available."})
@@ -460,7 +516,7 @@ func document() object {
 	constrain("Sample", "result", object{"description": "Original reported result, or null for probes and generated deadline failures."})
 	for _, name := range []string{"Sample", "SampleSummary"} {
 		constrain(name, "source", object{"description": "Identity of the source that recorded this observation.", "minLength": 1})
-		constrain(name, "checked_at_ms", object{"description": "Unix time in milliseconds when a probe started, a reported job completed, or the server detected a missed deadline."})
+		constrain(name, "checked_at_ms", object{"description": "Unix time in milliseconds when a probe started, a source recorded a result, or the server detected a missed deadline."})
 		constrain(name, "outcome", object{"description": "Whether the observation succeeded (`up`), failed (`down`), or was skipped.", "enum": []string{"up", "down", "skipped"}})
 		constrain(name, "reason", object{"description": "Structured failure category when `outcome` is `down`, otherwise `null`."})
 		constrain(name, "status_code", object{"description": "The HTTP status code the target returned, or `null` when unavailable."})
@@ -469,9 +525,9 @@ func document() object {
 	constrain("AgentInfo", "name", identity)
 	constrain("AgentInfo", "name", object{"description": "Registered agent name."})
 	constrain("Sample", "tls_expires_at_ms", object{"description": "Earliest verified TLS certificate expiration in Unix milliseconds, or `null` when unverified or not HTTPS."})
-	constrain("Sample", "detail", object{"description": "Bounded diagnostic message for failed or skipped observations, or `null` when absent."})
+	constrain("Sample", "detail", object{"description": "Bounded diagnostic message for local, failed or skipped observations, or `null` when absent."})
 	constrain("ServerInfo", "uptime_ms", object{"description": "How long the server has been running, in milliseconds. The dashboard shows whole seconds.", "minimum": 0})
-	constrain("CheckDetail", "interval_ms", object{"description": "Configured probe interval or expected interval between reported job runs, in milliseconds.", "minimum": 1000})
+	constrain("CheckDetail", "interval_ms", object{"description": "Configured probe interval or expected interval between reported results, in milliseconds.", "minimum": 1000})
 	constrain("CheckDetail", "timeout_ms", object{"description": "Maximum probe duration in milliseconds, or zero for a reported check.", "minimum": 0})
 	constrain("CheckDetail", "expected_status", object{"description": "Sorted list of accepted HTTP status codes, or `null` for the default 2xx range, TCP checks and reported checks."})
 	constrainValue("CheckDetail", "expected_status", object{"minItems": 1, "uniqueItems": true, "items": object{"type": "integer", "minimum": 100, "maximum": 599}})

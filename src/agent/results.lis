@@ -23,7 +23,7 @@ pub struct JobResult {
   pub exit_status: Option<int>,
 }
 
-pub fn validate_result(result: JobResult) -> Result<(), error> {
+fn validate_identity(result: JobResult) -> Result<(), error> {
   validate_source(result.source)?
   if !valid_report_id(result.check) {
     return Err(errors.New("invalid reported check"))
@@ -35,6 +35,11 @@ pub fn validate_result(result: JobResult) -> Result<(), error> {
   if result.observed_at_ms <= 0 {
     return Err(errors.New("invalid observation time"))
   }
+  Ok(())
+}
+
+pub fn validate_result(result: JobResult) -> Result<(), error> {
+  validate_identity(result)?
   let "success" | "failure" | "skipped" = result.outcome else {
     return Err(errors.New("expected success, failure or skipped"))
   }
@@ -50,19 +55,94 @@ pub fn validate_result(result: JobResult) -> Result<(), error> {
 }
 
 // go's struct decoder accepts duplicate keys and case-insensitive matches.
-// read the exact wire keys so evidence outside the contract never reaches storage.
-fn read_result(decoder: mut Ref<json.Decoder>) -> Result<JobResult, error> {
-  let invalid = errors.New("invalid job result field")
+// consume each key once and reject unrecognized fields at both levels.
+fn fields(
+  decoder: mut Ref<json.Decoder>,
+  read: fn(string) -> Result<(), error>,
+) -> Result<(), error> {
+  let invalid = errors.New("invalid result field")
   let opening = decoder.Token()?
   if assert_type<json.Delim>(opening) != Some('{' as json.Delim) {
     return Err(invalid)
   }
   let mut seen = Map.new<string, bool>()
-  let mut result = JobResult { .. }
   while decoder.More() {
     let name = assert_type<string>(decoder.Token()?).ok_or(invalid)?
     if seen.get(name).is_some() { return Err(invalid) }
     seen[name] = true
+    read(name)?
+  }
+  let _ = decoder.Token()?
+  Ok(())
+}
+
+fn local_data(
+  collector: string,
+  outcome: string,
+  reason: string,
+  raw: json.RawMessage,
+) -> Result<ReportData, error> {
+  let invalid = errors.New("invalid collector evidence")
+  let "systemd" | "file" | "mount" = collector else {
+    return Err(invalid)
+  }
+  if outcome == "unavailable" {
+    if raw as string != "null" { return Err(invalid) }
+    let problem = match reason {
+      "timeout" => Unavailable.Timeout,
+      "invalid_evidence" => Unavailable.InvalidEvidence,
+      "query_failed" => Unavailable.QueryFailed,
+      _ => return Err(invalid),
+    }
+    return Ok(ReportData.Unavailable { kind: collector, problem })
+  }
+  let mut decoder = json.NewDecoder(bytes.NewReader(raw))
+  if collector == "systemd" {
+    let mut unit = UnitEvidence { .. }
+    fields(decoder, |key| {
+      match key {
+        "load_state" => decoder.Decode(&unit.load_state)?,
+        "active_state" => decoder.Decode(&unit.active_state)?,
+        "service_type" => {
+          decoder.Decode(&unit.service_type)?
+          if unit.service_type.is_empty() { return Err(invalid) }
+        },
+        "result" => {
+          decoder.Decode(&unit.result)?
+          if unit.result.is_empty() { return Err(invalid) }
+        },
+        "start_monotonic_us" => {
+          decoder.Decode(&unit.start_monotonic_us)?
+          if unit.start_monotonic_us.is_none() { return Err(invalid) }
+        },
+        _ => return Err(invalid),
+      }
+      Ok(())
+    })?
+    return unit_result(unit, outcome, reason).ok_or(invalid)
+  }
+  let mut evidence = FilesystemEvidence { .. }
+  fields(decoder, |key| {
+    match key {
+      "stage" => decoder.Decode(&evidence.stage)?,
+      "modified_at_ms" => {
+        decoder.Decode(&evidence.modified_at_ms)?
+        if evidence.modified_at_ms.is_none() { return Err(invalid) }
+      },
+      _ => return Err(invalid),
+    }
+    Ok(())
+  })?
+  filesystem_result(collector, outcome, reason, evidence).ok_or(invalid)
+}
+
+fn read_result(decoder: mut Ref<json.Decoder>) -> Result<Report, error> {
+  let invalid = errors.New("invalid reported result")
+  let mut result = JobResult { .. }
+  let mut collector = ""
+  let mut reason = ""
+  let mut evidence = zero<json.RawMessage>()
+  fields(decoder, |name| {
     match name {
       "source" => decoder.Decode(&result.source)?,
       "check" => decoder.Decode(&result.check)?,
@@ -77,23 +157,54 @@ fn read_result(decoder: mut Ref<json.Decoder>) -> Result<JobResult, error> {
         decoder.Decode(&result.exit_status)?
         if result.exit_status.is_none() { return Err(invalid) }
       },
+      "collector" => {
+        decoder.Decode(&collector)?
+        if collector.is_empty() { return Err(invalid) }
+      },
+      "reason" => {
+        decoder.Decode(&reason)?
+        if reason.is_empty() { return Err(invalid) }
+      },
+      "evidence" => decoder.Decode(&evidence)?,
       _ => return Err(invalid),
     }
+    Ok(())
+  })?
+  let JobResult {
+    source,
+    check,
+    run_id,
+    observed_at_ms,
+    outcome,
+    stage,
+    exit_status,
+  } = result
+  let data = if collector == "" {
+    if reason != "" || evidence as string != "" { return Err(invalid) }
+    validate_result(result)?
+    ReportData.Job { outcome, stage, exit_status }
+  } else {
+    if stage != "" || exit_status.is_some() { return Err(invalid) }
+    validate_identity(result)?
+    local_data(collector, outcome, reason, evidence)?
   }
-  let _ = decoder.Token()?
-  validate_result(result)?
-  Ok(result)
+  Ok(Report { source, check, run_id, observed_at_ms, data })
 }
 
-pub fn decode_results(contents: Slice<byte>) -> Result<Slice<JobResult>, error> {
+pub fn stored_report(contents: Slice<byte>) -> Result<Report, error> {
+  let mut decoder = json.NewDecoder(bytes.NewReader(contents))
+  read_result(decoder)
+}
+
+pub fn decode_results(contents: Slice<byte>) -> Result<Slice<Report>, error> {
   if contents.length() > MAX_RESULTS_BYTES || !json.Valid(contents) {
-    return Err(errors.New("expected a JSON job result or batch up to 64 KiB"))
+    return Err(errors.New("expected a JSON result or batch up to 64 KiB"))
   }
   let data = bytes.TrimSpace(contents)
   let mut decoder = json.NewDecoder(bytes.NewReader(data))
   if data[0] != '[' as byte { return Ok([read_result(decoder)?]) }
   let _ = decoder.Token()?
-  let mut results = Slice.new<JobResult>()
+  let mut results = Slice.new<Report>()
   let mut seen = Map.new<(string, string), bool>()
   while decoder.More() {
     if results.length() == MAX_RESULTS {

@@ -1,5 +1,7 @@
 export type ProbeKind = "http" | "tcp" | "reported";
 export type FailureReason =
+  | "local_unavailable"
+  | "local_unhealthy"
   | "job_failed"
   | "missing_report"
   | "stale_success"
@@ -14,9 +16,7 @@ type SampleSummary = { source: string; checked_at_ms: number; duration_ms: numbe
   { outcome: "skipped" | "up"; reason: null } | { outcome: "down"; reason: FailureReason }
 );
 
-export type Sample = SampleSummary & { tls_expires_at_ms: number | null } & (
-    { outcome: "up"; detail: null } | { outcome: "skipped" | "down"; detail: string | null }
-  );
+export type Sample = SampleSummary & { tls_expires_at_ms: number | null; detail: string | null };
 
 export interface CheckInfo<T = SampleSummary> {
   id: string;
@@ -114,7 +114,13 @@ export function checkOutcomeTone(check: CheckInfo): Tone {
   return check.stale ? "warn" : "ok";
 }
 
-const REPORTED_REASONS = { job_failed: "Job failed", missing_report: "Missing report", stale_success: "Stale success" };
+const REPORTED_REASONS = {
+  local_unavailable: "Collector unavailable",
+  local_unhealthy: "Local check failed",
+  job_failed: "Job failed",
+  missing_report: "Missing report",
+  stale_success: "Stale success",
+};
 
 const REASON_LABELS: Record<FailureReason, string> = {
   ...REPORTED_REASONS,
@@ -227,15 +233,25 @@ function isSummary(value: unknown): value is SampleSummary {
 
 function isSample(value: unknown): value is Sample {
   if (!record(value)) return false;
-  const { detail, tls_expires_at_ms } = value;
-  return (
-    isSummary(value) &&
-    (tls_expires_at_ms === null ||
-      (timestamp(tls_expires_at_ms) &&
-        value.source === "server" &&
-        (value.status_code !== null || value.reason === "error"))) &&
-    (value.outcome === "up" ? detail === null : isDiagnostic(detail))
-  );
+  const { detail, result, reason, source, tls_expires_at_ms } = value;
+  if (!isSummary(value) || !isDiagnostic(detail)) return false;
+  if (
+    tls_expires_at_ms !== null &&
+    !(timestamp(tls_expires_at_ms) && source === "server" && (value.status_code !== null || reason === "error"))
+  )
+    return false;
+  if (reason === "local_unavailable" || reason === "local_unhealthy" || (value.outcome === "up" && detail !== null)) {
+    return (
+      source !== "server" &&
+      record(result) &&
+      result.source === source &&
+      result.observed_at_ms === value.checked_at_ms &&
+      (result.collector === "systemd" || result.collector === "file" || result.collector === "mount") &&
+      detail !== null &&
+      result.outcome === (reason === null ? "healthy" : reason === "local_unavailable" ? "unavailable" : "unhealthy")
+    );
+  }
+  return true;
 }
 
 // undefined means a new ID. null means a reported check awaiting its first source.

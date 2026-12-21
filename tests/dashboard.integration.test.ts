@@ -1465,7 +1465,7 @@ describe("Interactive dashboard", () => {
     await checkOverviewBudget(JSON.stringify(statusSnapshot), JSON.stringify(firing));
   });
 
-  it("budgets a live refresh for 23 probes, 23 reported checks and six agents", async () => {
+  it.each(["jobs", "mixed"])("budgets a live refresh for 23 probes, 23 reported checks (%s) and six agents", async workload => {
     await using fixture = await mkdtempDisposable(fixturePrefix);
     const dbPath = join(fixture.path, "state.db");
     const now = Date.now();
@@ -1497,10 +1497,21 @@ describe("Interactive dashboard", () => {
       };
       const source = hosts[i % hosts.length];
       const check = `producer-${number}-internal`;
-      checks[check] = { group: "Hosts", kind: "reported", source, interval: "2m", report_within: "5m", failure_threshold: 1 };
+      const common = { source, check, run_id: crypto.randomUUID(), observed_at_ms: now - i * 1000 };
+      const expected = { group: "Hosts", kind: "reported", source, interval: "2m", report_within: "5m", failure_threshold: 1 };
+      if (workload === "jobs" || i >= 12) {
+        checks[check] = expected;
+        return { ...common, stage: "copy", outcome: i < 2 ? "failure" : "success", exit_status: i < 2 ? 23 : 0 };
+      }
+      const collector = ["mount", "systemd", "file"][i % 3];
+      checks[check] = { ...expected, collector };
+      const local = { ...common, collector, outcome: "healthy" };
+      if (i === 0) return { ...local, outcome: "unavailable", reason: "timeout", evidence: null };
+      if (collector === "mount") return { ...local, reason: "mounted", evidence: { stage: "mount" } };
+      if (collector === "file") return { ...local, reason: "present", evidence: { stage: "file", modified_at_ms: now - 30_000 } };
       return {
-        source, check, run_id: crypto.randomUUID(), observed_at_ms: now - i * 1000, stage: "copy",
-        outcome: i < 2 ? "failure" : "success", exit_status: i < 2 ? 23 : 0,
+        ...local, outcome: i === 1 ? "unhealthy" : "healthy", reason: i === 1 ? "failed" : "active",
+        evidence: { load_state: "loaded", active_state: i === 1 ? "failed" : "active", result: i === 1 ? "resources" : "success" },
       };
     });
     const config = await writeConfig(fixture.path, {
@@ -1543,7 +1554,9 @@ describe("Interactive dashboard", () => {
       expect(summary.agents.filter(agent => agent.online)).toHaveLength(6);
       expect(summary.checks).toEqual(full.checks.map(({ latest: { detail, result, tls_expires_at_ms, ...latest }, ...check }) => ({ ...check, latest })));
       const firing = await request(address, overviewPath);
-      expect(JSON.parse(firing.body).incidents.map(item => item.reason)).toEqual(["job_failed", "job_failed"]);
+      expect(JSON.parse(firing.body).incidents.map(item => item.reason)).toEqual(
+        workload === "jobs" ? ["job_failed", "job_failed"] : ["local_unhealthy", "local_unavailable"],
+      );
       await checkOverviewBudget(status.body, firing.body);
     });
   });

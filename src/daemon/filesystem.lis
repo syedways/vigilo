@@ -12,6 +12,8 @@ import "go:strings"
 import "go:syscall"
 import "go:time"
 
+import "agent"
+
 enum Requirement {
   Present(Option<time.Duration>),
   Absent,
@@ -81,20 +83,13 @@ fn parse_filesystem(
 }
 
 #[json]
-struct FilesystemEvidence {
-  stage: string,
-  #[json(omitempty)]
-  modified_at_ms: Option<int64>,
-}
-
-#[json]
 struct FilesystemResult {
   check: string,
   expectation: string,
   observed_at_ms: int64,
   outcome: string,
   reason: string,
-  evidence: Option<FilesystemEvidence>,
+  evidence: Option<agent.FilesystemEvidence>,
 }
 
 fn unavailable(reason: string) -> FilesystemResult {
@@ -112,15 +107,11 @@ fn observed_at(
   modified_at_ms: Option<int64>,
   now: time.Time,
 ) -> FilesystemResult {
-  let outcome = match reason {
-    "present" | "absent" | "mounted" => "healthy",
-    _ => "unhealthy",
-  }
   FilesystemResult {
     observed_at_ms: now.UnixMilli(),
-    outcome,
+    outcome: agent.filesystem_outcome(reason),
     reason,
-    evidence: Some(FilesystemEvidence { stage, modified_at_ms }),
+    evidence: Some(agent.FilesystemEvidence { stage, modified_at_ms }),
     ..,
   }
 }

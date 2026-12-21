@@ -24,7 +24,7 @@ pub struct Sample {
   pub status_code: Option<int>,
   pub tls_expires_at_ms: Option<int64>,
   pub detail: Option<string>,
-  pub result: Option<agent.JobResult>,
+  pub result: Option<agent.Report>,
 }
 
 pub fn record(
@@ -79,10 +79,18 @@ fn commit_history(
   tx: mut Ref<sql.Tx>,
   ctx: context.Context,
 ) -> Result<(), error> {
+  commit_history_at(tx, ctx, retention_cutoff(time.Now().UnixMilli()))
+}
+
+fn commit_history_at(
+  tx: mut Ref<sql.Tx>,
+  ctx: context.Context,
+  cutoff: int64,
+) -> Result<(), error> {
   let _ = tx.ExecContext(
     ctx,
     "DELETE FROM check_results WHERE checked_at_ms < ?",
-    retention_cutoff(),
+    cutoff,
   )?
   tx.Commit()
 }
@@ -122,7 +130,10 @@ pub fn history_page(
      FROM check_results"
   let filters = [
     condition("check_name = ?", Some(request.name)),
-    condition("checked_at_ms >= ?", Some(retention_cutoff())),
+    condition(
+      "checked_at_ms >= ?",
+      Some(retention_cutoff(time.Now().UnixMilli())),
+    ),
     condition("id < ?", request.before),
   ]
   read_page(db, ctx, base, filters, request.limit, scan_sample)
@@ -224,27 +235,18 @@ fn scan_sample(row: mut RowScanner) -> Result<(int64, Sample), error> {
   Ok((id, sample))
 }
 
-fn encode_result(
-  result: Option<agent.JobResult>,
-) -> Result<Option<string>, error> {
+fn encode_result(result: Option<agent.Report>) -> Result<Option<string>, error> {
   let Some(job) = result else {
     return Ok(None)
   }
   Ok(Some(json.Marshal(job)? as string))
 }
 
-fn decode_result(
-  raw: sql.Null<string>,
-) -> Result<Option<agent.JobResult>, error> {
+fn decode_result(raw: sql.Null<string>) -> Result<Option<agent.Report>, error> {
   if !raw.Valid { return Ok(None) }
-  let mut job = agent.JobResult { .. }
-  json.Unmarshal(raw.V.bytes(), &job)?
-  Ok(Some(job))
+  Ok(Some(agent.stored_report(raw.V.bytes())?))
 }
 
-fn retention_cutoff() -> int64 {
-  time
-    .Now()
-    .Add((-RETENTION_DAYS * 24) as time.Duration * time.Hour)
-    .UnixMilli()
+fn retention_cutoff(now: int64) -> int64 {
+  now - ((RETENTION_DAYS * 24) as time.Duration * time.Hour).Milliseconds()
 }

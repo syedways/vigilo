@@ -104,7 +104,7 @@ fn migrate(db: mut Ref<sql.DB>) -> Result<(), error> {
       create_incidents_schema(tx)?
     },
     3 => create_incidents_schema(tx)?,
-    4 | 5 | 6 => (),
+    4 | 5 | 6 | 7 => (),
     _ if version < 0 => {
       return Err(errors.New("invalid database schema version"))
     },
@@ -171,7 +171,28 @@ fn migrate(db: mut Ref<sql.DB>) -> Result<(), error> {
       "CREATE INDEX reporting_successes ON reporting_runs(check_name,succeeded_at_ms)
        WHERE succeeded_at_ms IS NOT NULL",
     )?
-    let _ = tx.Exec("PRAGMA user_version = 6")?
+  }
+  if version < 7 {
+    if version == 6 {
+      create_history_schema(tx, "check_results_v7")?
+      let _ = tx.Exec(
+        "INSERT INTO check_results_v7 SELECT * FROM check_results",
+      )?
+      let _ = tx.Exec("DROP TABLE check_results")?
+      let _ = tx.Exec("ALTER TABLE check_results_v7 RENAME TO check_results")?
+      create_history_indexes(tx)?
+    }
+    let _ = tx.Exec(
+      "ALTER TABLE check_registrations ADD COLUMN collector TEXT NOT NULL DEFAULT ''",
+    )?
+    let _ = tx.Exec(
+      "ALTER TABLE check_registrations ADD COLUMN paused INTEGER NOT NULL DEFAULT 0",
+    )?
+    let _ = tx.Exec("ALTER TABLE reporting_runs ADD COLUMN local_at_ms INTEGER")?
+    let _ = tx.Exec(
+      "CREATE INDEX local_retention ON reporting_runs(local_at_ms) WHERE local_at_ms IS NOT NULL",
+    )?
+    let _ = tx.Exec("PRAGMA user_version = 7")?
   }
   tx.Commit()
 }
@@ -365,13 +386,13 @@ fn create_history_schema(
       result TEXT,
       reason TEXT CHECK(
         (outcome IN ('up', 'skipped') AND reason IS NULL) OR
-        (outcome = 'down' AND reason IN ('dns', 'connect', 'tls', 'timeout', 'unexpected_response', 'error', 'job_failed', 'missing_report', 'stale_success'))
+        (outcome = 'down' AND reason IN ('dns', 'connect', 'tls', 'timeout', 'unexpected_response', 'error', 'job_failed', 'local_unhealthy', 'local_unavailable', 'missing_report', 'stale_success'))
       ),
       status_code INTEGER CHECK(status_code IS NULL OR status_code BETWEEN 100 AND 999),
       tls_expires_at_ms INTEGER,
       detail TEXT CHECK(
-        (outcome = 'up' AND detail IS NULL) OR
-        (outcome IN ('down', 'skipped') AND (detail IS NULL OR (length(detail) > 0 AND length(CAST(detail AS BLOB)) <= 256)))
+        detail IS NULL OR ((outcome != 'up' OR (source != 'server' AND result IS NOT NULL))
+          AND length(detail) > 0 AND length(CAST(detail AS BLOB)) <= 256)
       )
     )",
   )?
