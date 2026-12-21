@@ -293,6 +293,7 @@ const SOURCES_CONTENT = "{{define \"content\"}}
 <h1>Sources</h1>
 <div data-vigilo-sources>
 {{range .Sources}}
+<section data-source='{{.Id}}'>
 <h2>{{.Id}}</h2>
 <p>Last report {{if .Received}}{{template \"stamp\" .Received}}{{else}}Never seen{{end}}</p>
 {{if .Checks}}
@@ -303,6 +304,7 @@ const SOURCES_CONTENT = "{{define \"content\"}}
 <tr data-check-id='{{.Id}}'><th scope='row'><a href='/checks?check={{.Id}}'>{{.Id}}</a>{{if .Collector}} · {{.Collector}}{{end}}</th><td>{{.Run}}</td><td>{{.Outcome}}</td><td>{{.Evidence}}</td><td>{{template \"stamp\" .Observed}}</td><td>{{template \"stamp\" .Success}}</td><td>{{if .Missing}}Missing · {{end}}{{template \"stamp\" .ReportDue}}</td><td>{{if .Stale}}Stale · {{end}}{{template \"stamp\" .SuccessDue}}</td></tr>
 {{end}}</tbody></table></div>
 {{else}}<p>No expected checks.</p>{{end}}
+</section>
 {{else}}<p>No sources configured.</p>{{end}}
 </div>
 {{end}}"

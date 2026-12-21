@@ -1946,6 +1946,12 @@ describe("Interactive dashboard", () => {
       const cells = () => [...ui.main.querySelectorAll("tbody tr")].map(row =>
         [...row.querySelectorAll("th, td")].map(cell => cell.querySelector("time")?.getAttribute("datetime") ?? cell.textContent));
       const ssr = cells();
+      const tables = () => [...ui.main.querySelectorAll(".table-scroll")];
+      const initial = tables();
+      initial[1].querySelector("a")!.focus();
+      const focused = document.activeElement!.textContent;
+      initial[0].scrollLeft = 120;
+      initial[1].scrollLeft = 240;
       const requests: unknown[] = [];
       const handle = initSources(document, async (path, options) => {
         requests.push([path, options?.credentials]);
@@ -1956,6 +1962,8 @@ describe("Interactive dashboard", () => {
         expect(requests).toEqual([["/api/v1/sources", "same-origin"]]);
         expect(ui.live.textContent).toContain("Live");
         expect(cells()).toEqual(ssr);
+        expect(document.activeElement?.textContent).toBe(focused);
+        expect(tables().map(table => table.scrollLeft)).toEqual([120, 240, 0, 0, 0, 0]);
         expect(ssr).toHaveLength(reports.length);
         for (const report of reports) {
           const link = ui.main.querySelector(`a[href="/checks?check=${report.check}"]`)!;

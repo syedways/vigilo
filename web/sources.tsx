@@ -207,11 +207,11 @@ export function initSources(doc: Document = document, fetchFn: typeof fetch = fe
       if (left) scroll.set(section.dataset.source!, left);
     }
     host.replaceChildren(...groups);
+    restore();
     for (const [id, left] of scroll) {
       const table = host.querySelector(`[data-source="${id}"] .table-scroll`);
       if (table) table.scrollLeft = left;
     }
-    restore();
   }
 
   const toolbar = (
