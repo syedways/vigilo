@@ -461,7 +461,8 @@ describe("Interactive dashboard", () => {
       }
       mismatch = {};
       check = { ...check, latest: null, stale: false };
-      history = [{ ...latest, outcome: "up", reason: null, detail: null, result: { ...result, outcome: "success" } }];
+      history = [{ ...latest, checked_at_ms: now - 1, outcome: "up", reason: null, detail: null,
+        result: { ...result, observed_at_ms: now - 1, run_id: "previous", outcome: "success" } }];
       await handle.refresh();
       const pending = harness.main.querySelector(".check-detail")!;
       expect(pending.querySelector(".detail-badges")?.textContent).toContain("Pending");
@@ -526,6 +527,10 @@ describe("Interactive dashboard", () => {
         reason: "absent", evidence: { stage: "file" } } };
       const badPages = [
         [local], [other], [sample, other], [probe], [foreign], [{ ...local, result: { ...local.result, check: "other" } }],
+        [sample, { ...sample, checked_at_ms: 1, result: { ...result, observed_at_ms: 1 } }],
+        [sample, { ...sample, result: { ...result, stage: "backup" } }],
+        [sample, { ...sample, result: { ...result, exit_status: 0 } }],
+        Array(101).fill(sample),
         [{ ...sample, duration_ms: 500 }],
         ...invalidDiagnostics.map(detail => [{ ...sample, outcome: "skipped", result: { ...result, outcome: "skipped" }, detail }]),
       ];
@@ -625,7 +630,17 @@ describe("Interactive dashboard", () => {
         samples = [deadline, latest === mount ? file : mount];
         await rejected();
       }
+      latest = mount;
+      const missing = { ...mount, outcome: "down", reason: "local_unhealthy", detail: "mount · missing · run abc",
+        result: { ...mount.result, outcome: "unhealthy", reason: "missing" } };
+      samples = [missing];
+      await rejected();
       latest = deadline;
+      samples = [file, { ...missing, detail: "file · missing · run abc",
+        result: { ...missing.result, collector: "file", evidence: { stage: "file" } } }];
+      await rejected();
+      samples = [mount, missing];
+      await rejected();
       samples = [deadline, job, file];
       await rejected();
       samples = [deadline];
@@ -633,7 +648,7 @@ describe("Interactive dashboard", () => {
       expect(ui.live.textContent).toContain("Live");
       const more = () => ui.main.querySelector<HTMLButtonElement>(".history-actions button")!;
       // a deadline leaves the collector unknown until the first valid result, even on an older page.
-      for (older of [[job, file], [file, mount], ...malformed.map(row => [row])]) {
+      for (older of [[job, file], [file, mount], [mount, missing], ...malformed.map(row => [row])]) {
         more().click();
         await Bun.sleep(0);
         expect(ui.main.querySelectorAll("[data-vigilo-history] tbody tr")).toHaveLength(1);
@@ -653,6 +668,95 @@ describe("Interactive dashboard", () => {
       await handle.refresh();
       expect(ui.live.textContent).toContain("Live");
       expect(ui.main.querySelector(".check-detail")?.textContent).toContain("mount · mounted");
+    } finally {
+      handle.destroy();
+      ui.restoreGlobal();
+    }
+  });
+
+  it("validates retries across concurrent history pages and polls before replacing or merging rows", async () => {
+    const ui = createDomHarness("checks", "http://127.0.0.1:8080/checks?check=log");
+    const file = (run_id: string, observed_at_ms: number, modified_at_ms = 1) => ({
+      ...sampleDefaults, source: "host", checked_at_ms: observed_at_ms, duration_ms: 0, outcome: "up",
+      detail: "file · present · run " + run_id, result: {
+        check: "log", source: "host", run_id, observed_at_ms, outcome: "healthy", collector: "file",
+        reason: "present", evidence: { stage: "file", modified_at_ms },
+      },
+    });
+    const first = file("a", 4);
+    const afterRetention = 8 * 86_400_000;
+    const retry = { ...first, result: Object.fromEntries(Object.entries({
+      ...first.result, evidence: { modified_at_ms: 1, stage: "file" },
+    }).reverse()) };
+    const check = { id: "log", name: "Log", kind: "reported", group: null, link: null, stale: false };
+    let latest = first;
+    let samples: unknown[] = [first, retry, file("b", 4)];
+    let refresh: Promise<Response> | undefined;
+    let page = Promise.withResolvers<Response>();
+    const cursors: string[] = [];
+    const handle = initChecks(document, async input => {
+      if (input === statusPath) return jsonResponse({
+        captured_at_ms: latest.checked_at_ms + server.uptime_ms, server: { ...server, started_at_ms: latest.checked_at_ms },
+        checks: [{ ...check, latest }], agents: [],
+      });
+      if (input === "/api/v1/checks/log") return jsonResponse({
+        ...check, latest, interval_ms: 1000, timeout_ms: 0, expected_status: null, follow_redirects: null,
+      });
+      const cursor = new URL(String(input), window.location.href).searchParams.get("cursor");
+      if (!cursor) return refresh ?? jsonResponse({ samples, next_cursor: "next" });
+      cursors.push(cursor);
+      return page.promise;
+    })!;
+    const rows = () => ui.main.querySelectorAll("[data-vigilo-history] tbody tr").length;
+    const more = () => ui.main.querySelector<HTMLButtonElement>(".history-actions button")!.click();
+    try {
+      await handle.refresh();
+      expect(ui.live.textContent).toContain("Live");
+      expect(rows()).toBe(2);
+
+      // the poll finishes first. the requested page must agree with both snapshots.
+      more();
+      latest = file("a", afterRetention);
+      samples = [latest];
+      await handle.refresh();
+      expect(ui.live.textContent).toContain("Live");
+      page.resolve(jsonResponse({ samples: [file("a", 4, 2)], next_cursor: null }));
+      await Bun.sleep(0);
+      expect(rows()).toBe(1);
+      page = Promise.withResolvers<Response>();
+      more();
+      latest = file("c", afterRetention + 1);
+      samples = [latest];
+      await handle.refresh();
+      page.resolve(jsonResponse({ samples: [file("c", afterRetention + 1, 2)], next_cursor: null }));
+      await Bun.sleep(0);
+      expect(rows()).toBe(1);
+
+      // the page finishes first. a bad poll cannot overwrite the paged panel or advance its cursor.
+      page = Promise.withResolvers<Response>();
+      more();
+      const pending = Promise.withResolvers<Response>();
+      refresh = pending.promise;
+      const poll = handle.refresh();
+      page.resolve(jsonResponse({ samples: [first], next_cursor: "older" }));
+      await Bun.sleep(0);
+      expect(rows()).toBe(2);
+      const panel = ui.main.querySelector(".check-detail")!;
+      pending.resolve(jsonResponse({ samples: [file("a", 4, 2)], next_cursor: null }));
+      await poll;
+      expect(ui.live.textContent).toContain("Disconnected");
+      expect(ui.main.querySelector(".check-detail")).toBe(panel);
+      refresh = undefined;
+      samples = [latest, retry];
+      await handle.refresh();
+      expect(ui.live.textContent).toContain("Live");
+      expect(rows()).toBe(2);
+      page = Promise.withResolvers<Response>();
+      more();
+      page.resolve(jsonResponse({ samples: [retry, file("d", 3)], next_cursor: null }));
+      await Bun.sleep(0);
+      expect(rows()).toBe(3);
+      expect(cursors).toEqual(["next", "next", "next", "older"]);
     } finally {
       handle.destroy();
       ui.restoreGlobal();

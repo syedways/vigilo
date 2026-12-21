@@ -17,10 +17,11 @@ type SampleSummary = { source: string; checked_at_ms: number; duration_ms: numbe
 );
 
 type Collector = "systemd" | "file" | "mount";
+type ReportResult = { run_id: string; observed_at_ms: number; collector?: Collector };
 export type Sample = SampleSummary & {
   tls_expires_at_ms: number | null;
   detail: string | null;
-  result: { collector?: Collector } | null;
+  result: ReportResult | null;
 };
 
 export interface CheckInfo<T = SampleSummary> {
@@ -410,11 +411,32 @@ export function inventoryKinds(
   return next;
 }
 
-export function checkKind(known: ReportKind | undefined, latest: Sample | null, history: Sample[]) {
-  // probes and generated deadlines have no result. preserve any previous binding.
-  if (latest?.result) known = mergeKind(known, latest.result.collector ?? "job");
-  for (const sample of history) {
-    if (sample.result) known = mergeKind(known, sample.result.collector ?? "job");
+// a local run id can be reused at a new observation time after retention. job ids are permanent.
+function runKey(result: ReportResult) {
+  return result.collector ? result.run_id + ":" + result.observed_at_ms : result.run_id;
+}
+
+function sameResult(a: unknown, b: unknown): boolean {
+  return (
+    a === b ||
+    (record(a) &&
+      record(b) &&
+      Object.keys(a).length === Object.keys(b).length &&
+      Object.entries(a).every(([key, value]) => sameResult(value, b[key])))
+  );
+}
+
+// compare every available result for this check and source before deduplicating or dropping old rows.
+export function checkReports(known: ReportKind | undefined, samples: readonly (Sample | null)[]) {
+  const runs = new Map<string, ReportResult>();
+  for (const sample of samples) {
+    const result = sample?.result;
+    if (!result) continue;
+    known = mergeKind(known, result.collector ?? "job");
+    const key = runKey(result);
+    const previous = runs.get(key);
+    if (previous && !sameResult(previous, result)) throw new Error("Conflicting run");
+    runs.set(key, result);
   }
   return known;
 }
@@ -488,6 +510,7 @@ export function historyFor(id: string) {
   return (value: unknown): value is HistoryPage =>
     record(value) &&
     Array.isArray(value.samples) &&
+    value.samples.length <= 100 &&
     value.samples.every((sample) => isSample(sample, id)) &&
     cursor(value.next_cursor);
 }
@@ -772,14 +795,17 @@ export function formatExpectedStatus(codes?: readonly number[] | null): string {
   return [...codes].sort((a, b) => a - b).join(", ");
 }
 
-export function mergeHistorySamples(latestPage: readonly Sample[], olderSamples: readonly Sample[]): Sample[] {
+export function mergeHistorySamples(...pages: (readonly Sample[])[]): Sample[] {
   const seen = new Set<string>();
   const merged: Sample[] = [];
-  for (const list of [latestPage, olderSamples]) {
+  for (const list of pages) {
     for (const sample of list) {
-      const key = JSON.stringify(sample);
-      if (seen.has(key)) continue;
-      seen.add(key);
+      // only reported runs have an identity within a single page.
+      if (sample.result || pages.length > 1) {
+        const key = sample.result ? runKey(sample.result) : JSON.stringify(sample);
+        if (seen.has(key)) continue;
+        seen.add(key);
+      }
       merged.push(sample);
       if (merged.length >= MAX_HISTORY_SAMPLES) return merged;
     }

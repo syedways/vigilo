@@ -10,7 +10,7 @@ import {
   type CheckDetail,
   type ReportKind,
   inventoryKinds,
-  checkKind,
+  checkReports,
   type HistoryFilter,
   MAX_HISTORY_SAMPLES,
   type Sample,
@@ -27,6 +27,10 @@ import {
 type Selection =
   | { kind: "pending"; id: string }
   | { kind: "latest" | "paged"; id: string; detail: CheckDetail; samples: Sample[]; cursor: string | null };
+
+function evidence(selection: Selection) {
+  return selection.kind === "pending" ? [] : [selection.detail.latest, ...selection.samples];
+}
 
 const DETAIL_FOCUS_SELECTORS = [
   ".avail-bar",
@@ -177,9 +181,12 @@ export function initChecks(doc: Document = document, fetchFn: typeof fetch = fet
       const current = state.selection;
       if (current.kind === "pending") return;
       const source = checkSource(current.detail, sources.get(current.id), older.samples);
-      const kind = checkKind(kinds.get(current.id), current.detail.latest, older.samples);
-      const loaded = current === previous ? previous.samples : mergeHistorySamples(current.samples, previous.samples);
-      const samples = mergeHistorySamples(loaded, older.samples);
+      const kind = checkReports(kinds.get(current.id), [
+        ...evidence(current),
+        ...(current === previous ? [] : evidence(previous)),
+        ...older.samples,
+      ]);
+      const samples = mergeHistorySamples(current.samples, current === previous ? [] : previous.samples, older.samples);
       const cursor = samples.length >= MAX_HISTORY_SAMPLES ? null : older.next_cursor;
       sources.set(current.id, source);
       if (kind) kinds.set(current.id, kind);
@@ -238,13 +245,23 @@ export function initChecks(doc: Document = document, fetchFn: typeof fetch = fet
         )
           throw new Error("Invalid check");
         next.set(detail.id, checkSource(detail, next.get(detail.id), history.samples));
-        const kind = checkKind(nextKinds.get(detail.id) ?? kinds.get(detail.id), detail.latest, history.samples);
-        if (kind) nextKinds.set(detail.id, kind);
         const current = state.selection;
+        const kind = checkReports(nextKinds.get(detail.id) ?? kinds.get(detail.id), [
+          detail.latest,
+          ...history.samples,
+          ...evidence(current),
+        ]);
+        if (kind) nextKinds.set(detail.id, kind);
         state.selection =
           current.kind === "paged"
             ? { ...current, detail, samples: mergeHistorySamples(history.samples, current.samples) }
-            : { kind: "latest", id: detail.id, detail, samples: history.samples, cursor: history.next_cursor };
+            : {
+                kind: "latest",
+                id: detail.id,
+                detail,
+                samples: mergeHistorySamples(history.samples),
+                cursor: history.next_cursor,
+              };
       }
 
       // registrations survive removal. commit only this poll's validated bindings.
