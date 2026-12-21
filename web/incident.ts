@@ -62,6 +62,7 @@ export function validateOverview(inventory: CheckInfo[], firing: Decoded<typeof 
     new Set(incidents.map((item) => item.check_id)).size !== incidents.length ||
     incidents.some(
       (item, index) =>
+        !identity(item.source) ||
         item.state !== "firing" ||
         item.recovered_at_ms !== null ||
         item.check_name !== (inventory.find((check) => check.id === item.check_id)?.name ?? item.check_id) ||

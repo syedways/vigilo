@@ -28,6 +28,7 @@ import {
   checkDisplayName,
   checkOutcomeLabel,
   checkOutcomeTone,
+  checkSource,
   configuredGroups,
   currentUptimeMs,
   probeDuration,
@@ -240,6 +241,7 @@ export function initDashboard(doc: Document = document, fetchFn: typeof fetch = 
     incidents: [],
   };
 
+  let sources = new Map<string, string | undefined>();
   let paging: AbortController | undefined;
   let destroyed = false;
   let uptimeEl: Element | undefined;
@@ -606,9 +608,11 @@ export function initDashboard(doc: Document = document, fetchFn: typeof fetch = 
       // a poll can advance the first page while its cursor is in flight
       const current = state.selection;
       if (current.kind === "pending") return;
+      const source = checkSource(current.detail, sources.get(current.id), older.samples);
       const loaded = current === previous ? previous.samples : mergeHistorySamples(current.samples, previous.samples);
       const samples = mergeHistorySamples(loaded, older.samples);
-      const cursor = samples.length >= MAX_HISTORY_SAMPLES ? null : (older.next_cursor ?? null);
+      const cursor = samples.length >= MAX_HISTORY_SAMPLES ? null : older.next_cursor;
+      sources.set(current.id, source);
       state.selection = { ...current, kind: "paged", samples, cursor };
     } catch {
       if (signal.aborted) return;
@@ -663,26 +667,37 @@ export function initDashboard(doc: Document = document, fetchFn: typeof fetch = 
       const first = page === "checks" ? status.checks[0]?.id : undefined;
       const result = requested ?? (first ? await loadCheck(first) : undefined);
       signal.throwIfAborted();
-      if (result) {
-        const [detail] = result;
-        const check = status.checks.find((item) => item.id === detail.id);
-        if (!check || check.kind !== detail.kind || check.name !== detail.name) throw new Error("Invalid check");
-      }
-
-      const now = Date.now();
-      if (firing) state.incidents = firing.incidents;
-      state.server = status.server;
-      state.uptimeClock = syncUptimeClock(state.uptimeClock, status.server, now);
-      state.checks = status.checks;
-      state.agents = status.agents;
+      const next = new Map(
+        status.checks.map((item) => {
+          const incident = firing?.incidents.find((entry) => entry.check_id === item.id);
+          return [item.id, checkSource(item, sources.get(item.id), incident ? [incident] : [])];
+        }),
+      );
       if (result) {
         const [detail, history] = result;
+        const check = status.checks.find((item) => item.id === detail.id);
+        if (
+          !check ||
+          check.kind !== detail.kind ||
+          check.name !== detail.name ||
+          check.group !== detail.group ||
+          check.link !== detail.link
+        )
+          throw new Error("Invalid check");
+        next.set(detail.id, checkSource(detail, next.get(detail.id), history.samples));
         const current = state.selection;
         state.selection =
           current.kind === "paged"
             ? { ...current, detail, samples: mergeHistorySamples(history.samples, current.samples) }
-            : { kind: "latest", id: detail.id, detail, samples: history.samples, cursor: history.next_cursor ?? null };
+            : { kind: "latest", id: detail.id, detail, samples: history.samples, cursor: history.next_cursor };
       }
+
+      sources = next;
+      if (firing) state.incidents = firing.incidents;
+      state.server = status.server;
+      state.uptimeClock = syncUptimeClock(state.uptimeClock, status.server, Date.now());
+      state.checks = status.checks;
+      state.agents = status.agents;
       updateView();
     },
   });

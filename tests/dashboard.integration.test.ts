@@ -155,6 +155,34 @@ describe("Interactive dashboard", () => {
       { ...summary, reason: "timeout" }, { ...summary, outcome: "down" },
       { ...summary, outcome: "down", reason: "unknown" }, { ...summary, status_code: 1000 },
     ]) expect(isStatus({ ...status, checks: [{ ...tcp, latest }] })).toBe(false);
+    // a retained HTTP sample can be latest after the probe changes to TCP.
+    const http = { ...sample, status_code: 200, tls_expires_at_ms: 42 };
+    expect(isDetail({ ...tcp, latest: http })).toBe(true);
+    expect(history(http)).toBe(true);
+    const job = { ...sample, source: "host", duration_ms: 0 };
+    const reported = { ...tcp, kind: "reported", timeout_ms: 0 };
+    expect(isDetail({ ...tcp, timeout_ms: 0 })).toBe(false);
+    expect(isDetail({ ...reported, latest: job, timeout_ms: 1 })).toBe(false);
+    expect(isDetail({ ...reported, latest: { ...job, source: "server" } })).toBe(false);
+    expect(isDetail({ ...tcp, latest: job })).toBe(false);
+    for (const [check, latest] of [
+      [reported, { ...job, duration_ms: 500 }],
+      [reported, { ...job, status_code: 503 }],
+      [reported, { ...job, outcome: "down", reason: "tls" }],
+      [tcp, { ...sample, outcome: "skipped" }],
+      [tcp, { ...sample, outcome: "down", reason: "job_failed" }],
+      [tcp, { ...sample, outcome: "down", reason: "missing_report" }],
+      [tcp, { ...sample, outcome: "down", reason: "stale_success" }],
+      [tcp, { ...sample, outcome: "down", reason: "timeout", status_code: 503 }],
+      [tcp, { ...sample, outcome: "down", reason: "unexpected_response" }],
+    ] as const) {
+      expect(isStatus({ ...status, checks: [{ ...check, latest }] })).toBe(false);
+      expect(isDetail({ ...check, latest })).toBe(false);
+      expect(history(latest)).toBe(false);
+    }
+    for (const latest of [job, sample]) {
+      expect(history({ ...latest, tls_expires_at_ms: 42 })).toBe(false);
+    }
     const unseen = { name: "host", online: false, last_contact_ms: null };
     expect(isStatus({ ...status, agents: [unseen, unseen] })).toBe(false);
     expect(isStatus({ ...status, agents: [{ ...unseen, online: true }] })).toBe(false);
@@ -183,13 +211,13 @@ describe("Interactive dashboard", () => {
     const latest = { ...sampleDefaults, source: "storage", checked_at_ms: now, duration_ms: 0, outcome: "down", reason: "job_failed" };
     let check: CheckDetail = { id: "backup", name: "backup", group: null, link: null, kind: "reported", stale: true, latest, interval_ms: 60000, timeout_ms: 0, expected_status: null, follow_redirects: null };
     let history = [latest];
-    let mismatch = false;
+    let mismatch: Record<string, unknown> = {};
     const handle = initDashboard(document, async (input) => {
       const path = new URL(String(input), window.location.href).pathname;
       if (String(input) === statusPath) return jsonResponse({
         captured_at_ms: now, server: { ...server, started_at_ms: now, uptime_ms: 0 }, checks: [check], agents: [],
       });
-      if (path === "/api/v1/checks/backup") return jsonResponse(mismatch ? { ...check, name: "other" } : check);
+      if (path === "/api/v1/checks/backup") return jsonResponse({ ...check, ...mismatch });
       if (path === "/api/v1/checks/backup/history") return jsonResponse({ samples: history, next_cursor: null });
       return new Response(null, { status: 404 });
     });
@@ -205,11 +233,15 @@ describe("Interactive dashboard", () => {
       expect(panel.querySelector("tbody")?.textContent).not.toContain("0 ms");
       expect(harness.main.querySelector('tr[data-check-id="backup"]')?.textContent).not.toContain("0 ms");
 
-      mismatch = true;
-      await handle.refresh();
-      expect(harness.main.querySelector(".check-detail")).toBe(panel);
-      expect(harness.live.textContent).toContain("Disconnected");
-      mismatch = false;
+      for (mismatch of [
+        { name: "other" }, { kind: "tcp", latest: null, timeout_ms: 1 }, { group: "other" }, { link: "https://other.example/" },
+        { latest: { ...latest, source: "other" } }, { latest: { ...latest, duration_ms: 500 } },
+      ]) {
+        await handle.refresh();
+        expect(harness.main.querySelector(".check-detail")).toBe(panel);
+        expect(harness.live.textContent).toContain("Disconnected");
+      }
+      mismatch = {};
       check = { ...check, latest: null, stale: false };
       history = [{ ...latest, outcome: "up", reason: null }];
       await handle.refresh();
@@ -235,6 +267,77 @@ describe("Interactive dashboard", () => {
     } finally {
       handle.destroy();
       harness.restoreGlobal();
+    }
+  });
+
+  it("binds history to the selected source before fallback, refresh and pagination", async () => {
+    const ui = createDomHarness("checks");
+    const sample = { ...sampleDefaults, source: "storage", checked_at_ms: 1, duration_ms: 0, outcome: "up" };
+    const other = { ...sample, source: "remote", checked_at_ms: 2, outcome: "down", reason: "job_failed" };
+    const probe = { ...sample, source: "server" };
+    const detail = {
+      id: "db", name: "DB", kind: "tcp", group: null, link: null, stale: false, latest: null,
+      interval_ms: 1000, timeout_ms: 100, expected_status: null, follow_redirects: null,
+    };
+    let latest: unknown = null;
+    let samples = [other];
+    let older = [other];
+    const handle = initDashboard(document, async input => {
+      if (input === statusPath) return jsonResponse({ captured_at_ms: 10, server, checks: [{ ...detail, latest }], agents: [] });
+      if (input === "/api/v1/checks/db") return jsonResponse(detail);
+      return jsonResponse(String(input).includes("cursor=") ? { samples: older, next_cursor: null } : { samples, next_cursor: "next" });
+    })!;
+    try {
+      await handle.refresh();
+      expect(ui.live.textContent).toContain("Disconnected");
+      expect(ui.main.textContent).not.toContain("Job failed");
+      detail.kind = "reported";
+      detail.timeout_ms = 0;
+      samples = [sample];
+      await handle.refresh();
+      expect(ui.live.textContent).toContain("Live");
+      const panel = ui.main.querySelector(".check-detail")!;
+      expect(panel.textContent).toContain("Pending");
+      expect(panel.querySelector("tbody")?.textContent).toContain("Up");
+      const badPages = [[other], [sample, other], [probe], [{ ...sample, duration_ms: 500 }]];
+      for (const page of badPages) {
+        samples = page;
+        await handle.refresh();
+        expect(ui.live.textContent).toContain("Disconnected");
+        expect(ui.main.querySelector(".check-detail")).toBe(panel);
+      }
+      samples = [];
+      await handle.refresh();
+      expect(ui.live.textContent).toContain("Live");
+      const emptyPanel = ui.main.querySelector(".check-detail")!;
+      for (latest of [other, { ...sample, status_code: 503 }, { ...sample, outcome: "down", reason: "tls" }]) {
+        await handle.refresh();
+        expect(ui.live.textContent).toContain("Disconnected");
+        expect(ui.main.querySelector(".check-detail")).toBe(emptyPanel);
+      }
+      latest = null;
+      samples = [sample];
+      await handle.refresh();
+      const loadMore = () => ui.main.querySelector<HTMLButtonElement>(".history-actions button");
+      for (const page of badPages) {
+        older = page;
+        loadMore()!.click();
+        await Bun.sleep(0);
+        expect(ui.main.querySelectorAll("[data-vigilo-history] tr")).toHaveLength(2);
+        expect(loadMore()?.getAttribute("aria-disabled")).toBe("false");
+      }
+      older = [{ ...sample, checked_at_ms: 0 }];
+      loadMore()!.click();
+      await Bun.sleep(0);
+      expect(ui.main.querySelectorAll("[data-vigilo-history] tr")).toHaveLength(3);
+      samples = [other];
+      await handle.refresh();
+      expect(ui.live.textContent).toContain("Disconnected");
+      expect(ui.main.querySelectorAll("[data-vigilo-history] tr")).toHaveLength(3);
+      expect(ui.main.textContent).not.toContain("Job failed");
+    } finally {
+      handle.destroy();
+      ui.restoreGlobal();
     }
   });
 
@@ -858,7 +961,7 @@ describe("Interactive dashboard", () => {
       groups()[0]!.open = true;
       groups()[0]!.querySelector("summary")!.focus();
       checks = [{ ...healthy[0], latest: { ...up, outcome: "down", reason: "timeout" } }, ...healthy.slice(1)];
-      incidents = [{ ...incident, check_id: "probe-0", check_name: "Probe 0", reason: "timeout" }];
+      incidents = [{ ...incident, check_id: "probe-0", source: "server", check_name: "Probe 0", reason: "timeout" }];
       await handle.refresh();
       expect(groups()[0]!.open).toBe(true);
       expect(groups()[1]!.open).toBe(false);
@@ -883,10 +986,10 @@ describe("Interactive dashboard", () => {
 
       checks = [
         { ...healthy[0], latest: null },
-        { ...healthy[1], kind: "reported", stale: true, latest: null },
-        { ...healthy[2], kind: "reported", stale: true, latest: { ...up, source: "host", duration_ms: 0 } },
+        { ...healthy[1], id: "job-1", kind: "reported", stale: true, latest: null },
+        { ...healthy[2], id: "job-2", kind: "reported", stale: true, latest: { ...up, source: "host", duration_ms: 0 } },
       ];
-      incidents = [incident, { ...incident, id: 3, check_id: "probe-2", check_name: "Probe 2", reason: "stale_success" },
+      incidents = [incident, { ...incident, id: 3, check_id: "job-2", check_name: "Probe 2", reason: "stale_success" },
         { ...incident, id: 2, check_id: "removed", check_name: "removed" }];
       checks.push({ ...healthy[3], id: "backup", name: "Backup", kind: "reported", stale: true, latest: null });
       await handle.refresh();
@@ -954,6 +1057,9 @@ describe("Interactive dashboard", () => {
       const lastUpdate = ui.live.querySelector("time");
       for (const invalid of [
         { incidents: [{ ...incident, opened_at_ms: "bad" }] },
+        { incidents: [{ ...incident, source: "" }] },
+        { incidents: [{ ...incident, source: "server" }] },
+        { incidents: [{ ...incident, source: "remote" }] },
         { incidents: [{ ...incident, state: "recovered" }] },
         { incidents: [{ ...incident, recovered_at_ms: 1000 }] },
         { incidents: [{ ...incident, check_id: "other" }] },
@@ -1383,7 +1489,7 @@ describe("Interactive dashboard", () => {
         name: "Public API",
         kind: "http",
         group: "Web",
-        link: "https://api.example/",
+        link: null,
         interval_ms: 15_000,
         timeout_ms: 5_000,
         expected_status: [200, 204],

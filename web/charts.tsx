@@ -47,7 +47,7 @@ function HistoryTable({
           <td>{time(sample.checked_at_ms)}</td>
           <td>{outcomeLabel(sample)}</td>
           <td>{reasonLabel(sample.reason) || "—"}</td>
-          <td>{sample.status_code != null ? String(sample.status_code) : "—"}</td>
+          <td>{sample.status_code ?? "—"}</td>
           <td>{time(sample.tls_expires_at_ms)}</td>
           <td>{probeDuration(sample) ?? "—"}</td>
           <td>{sample.detail || "—"}</td>
@@ -129,7 +129,7 @@ function ChartCard({
   );
 }
 
-function DetailRow({ label, children }: { label: string; children?: Child }) {
+function detailRow(label: string, ...children: Child[]) {
   return (
     <div>
       <dt>{label}</dt>
@@ -141,7 +141,7 @@ function DetailRow({ label, children }: { label: string; children?: Child }) {
 function AvailabilityStrip({ stats }: { stats: SampleStats }) {
   const slots = buildAvailabilitySlots(stats.chronological);
   const pctLabel = stats.availabilityPct != null ? `${stats.availabilityPct.toFixed(1)}%` : "—";
-  const countLabel = stats.total > 0 ? `${stats.up}/${stats.total} up` : "No samples";
+  const countLabel = `${stats.up}/${stats.total} up`;
   const windowLabel = stats.spanMs > 0 ? `Over ${formatDurationMs(stats.spanMs)}` : "Loaded samples";
 
   if (slots.length === 0) {
@@ -306,14 +306,7 @@ function buildDiagnostics(
   let tone = "warn";
   if (latest?.outcome === "down") {
     tone = "bad";
-    const reason = reasonLabel(latest.reason);
-    const head = [
-      outcomeLabel(latest),
-      reason ? `(${reason})` : null,
-      latest.status_code != null ? `HTTP ${latest.status_code}` : null,
-    ]
-      .filter(Boolean)
-      .join(" ");
+    const head = `Down (${reasonLabel(latest.reason)})` + (latest.status_code ? ` HTTP ${latest.status_code}` : "");
     const message = detail?.latest?.detail;
     messages.push(message ? `${head}: ${message}` : head);
   }
@@ -366,7 +359,7 @@ export function CheckDetailPanel({
 
   const displayName = checkDisplayName(source);
   const extUrl = safeHttpUrl(source.link);
-  const latest = source.latest ?? null;
+  const latest = source.latest;
   const outcomeText = checkOutcomeLabel(source, inStartupGrace);
   const outcomeTone = checkOutcomeTone(source);
 
@@ -415,18 +408,19 @@ export function CheckDetailPanel({
       <dl class="detail-grid">
         {detail ? (
           <>
-            <DetailRow label="Interval">{formatDurationMs(detail.interval_ms)}</DetailRow>
-            {detail.kind !== "reported" && <DetailRow label="Timeout">{formatDurationMs(detail.timeout_ms)}</DetailRow>}
-            {detail.kind === "http" ? (
+            {detailRow("Interval", formatDurationMs(detail.interval_ms))}
+            {detail.kind !== "reported" && detailRow("Timeout", formatDurationMs(detail.timeout_ms))}
+            {detail.kind === "http" && (
               <>
-                <DetailRow label="Expected status">{formatExpectedStatus(detail.expected_status)}</DetailRow>
-                <DetailRow label="Follow redirects">{detail.follow_redirects ? "Yes" : "No"}</DetailRow>
+                {detailRow("Expected status", formatExpectedStatus(detail.expected_status))}
+                {detailRow("Follow redirects", detail.follow_redirects ? "Yes" : "No")}
               </>
-            ) : null}
+            )}
           </>
         ) : null}
-        <DetailRow label="Latest check">
-          {latest ? (
+        {detailRow(
+          "Latest check",
+          latest ? (
             <>
               {time(latest.checked_at_ms)}
               {" ("}
@@ -435,19 +429,20 @@ export function CheckDetailPanel({
             </>
           ) : (
             "—"
-          )}
-        </DetailRow>
-        {source.kind !== "reported" && <DetailRow label="Duration">{probeDuration(latest) ?? "—"}</DetailRow>}
-        {latest?.status_code != null ? <DetailRow label="HTTP status">{String(latest.status_code)}</DetailRow> : null}
-        {tls ? (
-          <DetailRow label="TLS expiry">
-            {time(tls.expiresAtMs)}{" "}
+          ),
+        )}
+        {source.kind !== "reported" && detailRow("Duration", probeDuration(latest) ?? "—")}
+        {latest?.status_code != null && detailRow("HTTP status", latest.status_code)}
+        {tls &&
+          detailRow(
+            "TLS expiry",
+            time(tls.expiresAtMs),
+            " ",
             <span class="pill" data-tone={tls.tone}>
               {tls.summary}
-            </span>
-          </DetailRow>
-        ) : null}
-        <DetailRow label="Source">{latest?.source ?? "—"}</DetailRow>
+            </span>,
+          )}
+        {detailRow("Source", latest?.source ?? "—")}
       </dl>
 
       <div class="charts-grid">

@@ -74,7 +74,6 @@ export const STATUS_GROUP_ORDER: readonly StatusGroup[] = ["attention", "pending
 export const UNGROUPED_KEY = "__ungrouped__";
 export const UNGROUPED_LABEL = "Ungrouped";
 export const MAX_HISTORY_SAMPLES = 500;
-const STATUS_PRIORITY: Record<StatusGroup, number> = { attention: 0, pending: 1, up: 2 };
 
 export function checkGroup(check: CheckInfo): StatusGroup {
   if (check.stale) return "attention";
@@ -115,10 +114,10 @@ export function checkOutcomeTone(check: CheckInfo): Tone {
   return check.stale ? "warn" : "ok";
 }
 
+const REPORTED_REASONS = { job_failed: "Job failed", missing_report: "Missing report", stale_success: "Stale success" };
+
 const REASON_LABELS: Record<FailureReason, string> = {
-  job_failed: "Job failed",
-  missing_report: "Missing report",
-  stale_success: "Stale success",
+  ...REPORTED_REASONS,
   dns: "DNS",
   connect: "Connect",
   tls: "TLS",
@@ -159,25 +158,28 @@ export function timestamp(value: unknown): value is number {
   return typeof value === "number" && Number.isInteger(value) && Math.abs(value) <= 8.64e15;
 }
 
-function nullableTimestamp(value: unknown) {
-  return value === null || timestamp(value);
-}
-
 function nullableString(value: unknown) {
   return value === null || typeof value === "string";
 }
 
 function isSummary(value: unknown): value is SampleSummary {
-  return (
-    record(value) &&
-    identity(value.source) &&
-    timestamp(value.checked_at_ms) &&
-    nonnegative(value.duration_ms) &&
-    (value.status_code === null || statusCode(value.status_code)) &&
-    (value.outcome === "down"
-      ? isReason(value.reason)
-      : (value.outcome === "up" || value.outcome === "skipped") && value.reason === null)
-  );
+  if (!record(value) || !identity(value.source) || !timestamp(value.checked_at_ms)) return false;
+  const { outcome, reason, status_code, duration_ms } = value;
+  const reported = value.source !== "server";
+  if (
+    reported
+      ? duration_ms !== 0 || status_code !== null
+      : !nonnegative(duration_ms) || (status_code !== null && !statusCode(status_code))
+  )
+    return false;
+  if (outcome === "down") {
+    return (
+      isReason(reason) &&
+      Object.hasOwn(REPORTED_REASONS, reason) === reported &&
+      (reason === "unexpected_response") === (status_code !== null)
+    );
+  }
+  return reason === null && (outcome === "up" || (reported && outcome === "skipped"));
 }
 
 function isSample(value: unknown): value is Sample {
@@ -185,9 +187,25 @@ function isSample(value: unknown): value is Sample {
   const { detail, tls_expires_at_ms } = value;
   return (
     isSummary(value) &&
-    nullableTimestamp(tls_expires_at_ms) &&
+    (tls_expires_at_ms === null ||
+      (timestamp(tls_expires_at_ms) &&
+        value.source === "server" &&
+        (value.status_code !== null || value.reason === "error"))) &&
     (value.outcome === "up" ? detail === null : nullableString(detail))
   );
+}
+
+// a check keeps its source even without a current observation or when switching between HTTP and TCP.
+export function checkSource(check: CheckInfo, known: string | undefined, evidence: readonly { source: string }[] = []) {
+  const source = known ?? (check.kind === "reported" ? (check.latest?.source ?? evidence[0]?.source) : "server");
+  if (
+    source &&
+    ((check.kind === "reported") !== (source !== "server") ||
+      (check.latest && check.latest.source !== source) ||
+      evidence.some((item) => item.source !== source))
+  )
+    throw new Error("Invalid check source");
+  return source;
 }
 
 function isCheck(value: unknown, valid = isSummary): value is CheckInfo {
@@ -212,6 +230,7 @@ export function isDetail(value: unknown): value is CheckDetail {
     nonnegative(value.interval_ms) &&
     value.interval_ms >= 1000 &&
     nonnegative(value.timeout_ms) &&
+    (value.timeout_ms === 0) === (value.kind === "reported") &&
     (value.kind !== "http"
       ? value.follow_redirects === null && value.expected_status === null
       : typeof value.follow_redirects === "boolean" &&
@@ -293,17 +312,12 @@ export function filterChecks(
   groupFilter = "all",
 ): CheckInfo[] {
   const needle = query.trim().toLowerCase();
-  const out: CheckInfo[] = [];
-  for (const check of checks) {
-    if (needle) {
-      const hay = `${check.id}\n${check.name}\n${check.group ?? ""}`.toLowerCase();
-      if (!hay.includes(needle)) continue;
-    }
-    if (statusFilter !== "all" && checkGroup(check) !== statusFilter) continue;
-    if (groupFilter !== "all" && groupKey(check.group?.trim() ?? "") !== groupFilter) continue;
-    out.push(check);
-  }
-  return out;
+  return checks.filter(
+    (check) =>
+      (!needle || `${check.id}\n${check.name}\n${check.group ?? ""}`.toLowerCase().includes(needle)) &&
+      (statusFilter === "all" || checkGroup(check) === statusFilter) &&
+      (groupFilter === "all" || groupKey(check.group?.trim() ?? "") === groupFilter),
+  );
 }
 
 export function filterAndGroupChecks(
@@ -327,12 +341,11 @@ export function groupChecksByConfiguredGroup(
 ): { key: string; label: string; checks: CheckInfo[]; attention: number; pending: number; up: number }[] {
   const groups = configuredBuckets(filterChecks(checks, query, statusFilter, groupFilter));
   for (const bucket of groups) {
-    bucket.checks.sort((a, b) => {
-      const pa = STATUS_PRIORITY[checkGroup(a)];
-      const pb = STATUS_PRIORITY[checkGroup(b)];
-      if (pa !== pb) return pa - pb;
-      return compareText(checkDisplayName(a), checkDisplayName(b));
-    });
+    bucket.checks.sort(
+      (a, b) =>
+        STATUS_GROUP_ORDER.indexOf(checkGroup(a)) - STATUS_GROUP_ORDER.indexOf(checkGroup(b)) ||
+        compareText(checkDisplayName(a), checkDisplayName(b)),
+    );
   }
   return groups;
 }
@@ -340,7 +353,7 @@ export function groupChecksByConfiguredGroup(
 function configuredBuckets(checks: readonly CheckInfo[]) {
   const buckets = new Map<
     string,
-    { label: string; checks: CheckInfo[]; attention: number; pending: number; up: number }
+    { key: string; label: string; checks: CheckInfo[]; attention: number; pending: number; up: number }
   >();
   for (const check of checks) {
     const trimmed = check.group?.trim() ?? "";
@@ -348,18 +361,17 @@ function configuredBuckets(checks: readonly CheckInfo[]) {
     const label = trimmed || UNGROUPED_LABEL;
     let bucket = buckets.get(key);
     if (!bucket) {
-      bucket = { label, checks: [], attention: 0, pending: 0, up: 0 };
+      bucket = { key, label, checks: [], attention: 0, pending: 0, up: 0 };
       buckets.set(key, bucket);
     }
     bucket.checks.push(check);
     bucket[checkGroup(check)]++;
   }
-  const entries = Array.from(buckets.entries()).sort(([ka, a], [kb, b]) => {
-    if (ka === UNGROUPED_KEY) return 1;
-    if (kb === UNGROUPED_KEY) return -1;
+  return [...buckets.values()].sort((a, b) => {
+    if (a.key === UNGROUPED_KEY) return 1;
+    if (b.key === UNGROUPED_KEY) return -1;
     return compareText(a.label, b.label);
   });
-  return entries.map(([key, bucket]) => ({ key, ...bucket }));
 }
 
 export function filterAgents(agents: readonly AgentInfo[], query: string, filter: AgentFilter): AgentInfo[] {
@@ -461,8 +473,7 @@ export function selectStatusMessage(
 export function formatDurationMs(ms: number): string {
   const safe = Math.max(0, Math.round(ms));
   if (safe < 1000) return `${safe} ms`;
-  if (safe % 1000 === 0) return formatUptime(safe);
-  if (safe < 60_000) return `${(safe / 1000).toFixed(1)}s`;
+  if (safe < 60_000 && safe % 1000) return `${(safe / 1000).toFixed(1)}s`;
   return formatUptime(safe);
 }
 
@@ -480,16 +491,11 @@ export function formatTlsExpiry(
   nowMs: number,
 ): { expiresAtMs: number; summary: string; tone: Tone } {
   const diff = expiresAtMs - nowMs;
-  const dayMs = 86_400_000;
+  const days = Math.floor(Math.abs(diff) / 86_400_000);
   if (diff <= 0) {
-    const days = Math.floor(Math.abs(diff) / dayMs);
-    return { expiresAtMs, summary: days > 0 ? `Expired ${days}d ago` : "Expired", tone: "bad" };
+    return { expiresAtMs, summary: days ? `Expired ${days}d ago` : "Expired", tone: "bad" };
   }
-  const days = Math.floor(diff / dayMs);
-  if (days < 1) {
-    return { expiresAtMs, summary: "Expires in <1d", tone: "warn" };
-  }
-  return { expiresAtMs, summary: `${days}d remaining`, tone: days <= 14 ? "warn" : "ok" };
+  return { expiresAtMs, summary: days ? `${days}d remaining` : "Expires in <1d", tone: days <= 14 ? "warn" : "ok" };
 }
 
 export function formatExpectedStatus(codes?: readonly number[] | null): string {
