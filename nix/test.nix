@@ -229,6 +229,41 @@ in
         machine.wait_for_unit(unit, timeout=timeout)
     machine.wait_for_open_port(8080, addr="127.0.0.1", timeout=timeout)
 
+    with subtest("offline file and mount checks as an unprivileged user"):
+        def check_storage(args: str, outcome: str, reason: str) -> None:
+            status, stdout = machine.execute(
+                "runuser -u vigilo-agent -- ${lib.getExe nodes.machine.services.vigilo.server.package}"
+                f" check {args} 2>/dev/null",
+                timeout=timeout,
+            )
+            assert status == (0 if outcome == "healthy" else 1), (args, status, stdout)
+            result = json.loads(stdout)
+            assert result["outcome"] == outcome and result["reason"] == reason, result
+            assert "private" not in stdout, result
+            if outcome == "unavailable":
+                assert result["evidence"] is None, result
+
+        machine.succeed("mkdir -p -m 777 /mnt/private /mnt/bind")
+        check_storage("mount --writable /mnt/private", "unhealthy", "not_mounted")
+        machine.succeed("mount -t tmpfs -o mode=0755 'private disk' /mnt/private")
+        check_storage("mount --writable /mnt/private", "unhealthy", "not_writable")
+        check_storage("mount --fs-type nfs4 /mnt/private", "unhealthy", "wrong_fs_type")
+        check_storage("mount --mount-source private /mnt/private", "unhealthy", "wrong_source")
+        check_storage("mount --sentinel ready /mnt/private", "unhealthy", "missing")
+        machine.succeed("touch /mnt/private/ready && ln -s ready /mnt/private/link")
+        check_storage("mount --sentinel link /mnt/private", "unhealthy", "unsafe_path")
+        machine.succeed("chmod 700 /mnt/private")
+        check_storage("file --expect absent /mnt/private/ready", "unavailable", "query_failed")
+        machine.succeed("chmod 777 /mnt/private && mount --bind /mnt/private /mnt/bind")
+        check_storage("file --expect present /mnt/private/ready", "healthy", "present")
+        check_storage(
+            "mount --fs-type tmpfs --mount-source 'private disk' --sentinel ready --writable /mnt/bind",
+            "healthy",
+            "mounted",
+        )
+        machine.succeed("umount /mnt/bind && umount /mnt/private")
+        check_storage("mount --writable /mnt/private", "unhealthy", "not_mounted")
+
     # retry the initial heartbeat with the server listening.
     machine.succeed(f"systemctl restart {agent}", timeout=timeout)
     pid = unit_property(agent, "MainPID")

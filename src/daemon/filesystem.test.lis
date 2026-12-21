@@ -1,0 +1,43 @@
+import "go:time"
+
+#[test]
+fn modification_deadline_is_inclusive() {
+  let modified = time.Unix(23, 456)
+  let deadline = modified.Add(time.Hour)
+  let fresh = file_health(modified, deadline, Some(time.Hour))
+  assert fresh.reason == "present"
+  assert fresh.observed_at_ms == deadline.UnixMilli()
+  assert file_health(modified, deadline.Add(1), Some(time.Hour)).reason ==
+  "stale"
+}
+
+#[test]
+fn mount_identity_uses_the_visible_mount_id_and_decodes_fields_once() {
+  let row = "42 3 0:7 /sub /with\\040space rw shared:5 - fuse\\011type a\\134040b\\012 rw"
+  let assert Some(mount) = mounted_at(
+    "7 1 0:8 / /with\\040space rw - ext4 other rw\n" + row,
+    42,
+  )
+  assert mount.path == "/with space"
+  assert mount.fs_type == "fuse\ttype"
+  assert mount.source == "a\\040b\n"
+  for invalid in [
+    "",
+    row + "\n" + row,
+    "42 3 0:7 / /mnt rw - ext4 source",
+    "42 3 x:y / /mnt rw - ext4 source rw",
+    "42 3 0:7 / /mnt rw ext4 source rw",
+    "42 3 0:7 / /mnt rw - ext4 source\\12 rw",
+    "42 3 0:7 / /mnt rw - ext4 source\\777 rw",
+  ] {
+    assert mounted_at(invalid, 42).is_none()
+  }
+}
+
+#[test]
+fn stalled_worker_is_terminated_at_the_deadline() {
+  let result = isolated_observation("sleep", ["30"], 25 * time.Millisecond)
+  assert result.outcome == "unavailable"
+  assert result.reason == "timeout"
+  assert result.evidence.is_none()
+}
