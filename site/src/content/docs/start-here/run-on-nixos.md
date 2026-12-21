@@ -246,6 +246,40 @@ per source, including runners. The helper rejects duplicate IDs across
 checks, runners and jobs. Keep secrets out of collector settings because
 the generated TOML is readable in the Nix store.
 
+### Inspect the collection plan
+
+Expose `collectionSummary = plan.summary;` in your flake outputs to review
+the intended checks and units before deployment.
+
+```sh
+nix eval --json .#collectionSummary
+nix eval --json .#collectionSummary.nas.checks.nas-storage
+```
+
+The second command shows the mount check from the example above.
+
+```json
+{ "type": "mount", "interval": "120s", "report_within": "300s" }
+```
+
+Each source lists its `checks` by stable ID, with the collector type or
+`job`, interval and configured deadlines (`report_within`, `success_within`
+or both). Jobs include the bound service and generated handler template.
+Runner checks include the guest name, runner unit and expected state.
+`maintenance` maps paused guest names to units without creating checks.
+Excluded guests are absent.
+
+Compare `units.delivery` and `units.collection` with systemd on the source.
+Every configured reporter gets a delivery service and timer. Only sources
+with local checks or runners get a collection service and timer.
+
+The summary omits collector settings, guest configurations, paths,
+credentials and server addresses. Keep IDs and unit names safe to share.
+Use plain duration strings for jobs. The summary rejects malformed
+duration syntax and strings with Nix store dependencies. The server
+still validates the timing rules. Notification routes and server policy
+are outside the collection plan.
+
 ### Timing and delivery
 
 `vigilo-collect-nas.timer` starts the first run two minutes after boot

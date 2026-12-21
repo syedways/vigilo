@@ -14,6 +14,7 @@ let
   cfg = config.services.vigilo.reporters;
   inherit (import ./job-types.nix lib)
     jobUnit
+    reporterNames
     dropInDir
     validId
     validSource
@@ -58,15 +59,12 @@ let
       };
     };
   };
-  prefix = source: builtins.substring 0 16 (builtins.hashString "sha256" source);
-  account = source: "vigilo-r-${prefix source}";
-  delivery = source: "vigilo-deliver-${source}";
+  account = source: (reporterNames source).account;
   units =
     source: sender:
     let
+      inherit (reporterNames source) delivery collect record;
       user = account source;
-      name = delivery source;
-      collect = "vigilo-collect-${source}";
       configFile = checkedConfig collect sender {
         collect = {
           inherit source;
@@ -115,7 +113,7 @@ let
         check: unit:
         let
           # systemd omits MONITOR_* when a handler has two incoming trigger edges.
-          handler = "vigilo-record-${prefix source}-${check}";
+          handler = record check;
         in
         {
           # a standalone instance unit would shadow the job's template.
@@ -143,8 +141,8 @@ let
     lib.mkMerge (
       [
         {
-          timers.${name} = timer sender.retryInterval;
-          services.${name} = {
+          timers.${delivery} = timer sender.retryInterval;
+          services.${delivery} = {
             description = "Deliver queued Vigilo results for ${source}";
             # the retry timer and successful collections both trigger this oneshot.
             startLimitIntervalSec = lib.mkDefault 0;
@@ -169,7 +167,7 @@ let
             # the timer already waits the configured interval after each run.
             startLimitIntervalSec = lib.mkDefault 0;
             path = [ config.systemd.package ];
-            onSuccess = [ "${name}.service" ];
+            onSuccess = [ "${delivery}.service" ];
             # filesystem masking or binding a checked path would change the observation.
             serviceConfig = (if needsFilesystem then common else protected) // {
               PrivateNetwork = true;

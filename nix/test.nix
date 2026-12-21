@@ -63,6 +63,22 @@ in
       {
         assertion =
           let
+            installed = name: config.systemd.units ? ${name};
+            timers = units: installed units.service && installed units.timer;
+            inherit (plan.summary) hypervisor backup;
+          in
+          timers hypervisor.units.collection
+          && timers hypervisor.units.delivery
+          && timers backup.units.delivery
+          && !(backup.units ? collection)
+          && !installed "vigilo-collect-backup.timer"
+          && !installed "vigilo-collect-backup.service"
+          && lib.all (job: installed job.handler) (builtins.attrValues backup.checks);
+        message = "Collection summary must match the installed reporter units";
+      }
+      {
+        assertion =
+          let
             reporter = options.services.vigilo.reporters.type.getSubOptions [ ];
             accepts = reporter.jobs.type.nestedTypes.elemType.check;
             fits = unit: accepts unit && !accepts "${unit}x";
