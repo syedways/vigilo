@@ -10,11 +10,14 @@ lisette = { version = "0.13.2", version_prefix = "lisette-v" }
 watchexec = "latest"
 
 # formatting/linting
-hk = "2.16.0"
-jactionlint = "2.7.1"
+hk = "2.18.0"
+arbitre = "3.1.0"
 gitleaks = "latest"
 pkl = "0.33.1"
 taplo = "0.10.0"
+
+[tool_alias]
+arbitre = "packslip:github.com/jdx/arbitre"
 
 [settings]
 lockfile = true
