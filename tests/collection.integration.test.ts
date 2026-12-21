@@ -136,7 +136,9 @@ exec ${Bun.which("sleep")} 20
         const status = await readFile(`/proc/${pid}/status`, "utf8");
         if (/^State:\s+Z/m.test(status)) return true;
       } catch (error) {
-        if ((error as NodeJS.ErrnoException).code === "ENOENT") return true;
+        // the process can disappear before open or between open and read.
+        const { code } = error as NodeJS.ErrnoException;
+        if (code === "ENOENT" || code === "ESRCH") return true;
         throw error;
       }
     }, "systemctl cleanup", 1_500);
