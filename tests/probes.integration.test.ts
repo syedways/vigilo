@@ -63,9 +63,6 @@ it("verifies 20 HTTP/TLS and 3 TCP probe expectations across restart", async () 
 
   const tcpA = Bun.listen({ hostname: "127.0.0.1", port: 0, socket: { data() {} } });
   const tcpB = Bun.listen({ hostname: "127.0.0.1", port: 0, socket: { data() {} } });
-  const closedProbe = Bun.listen({ hostname: "127.0.0.1", port: 0, socket: { data() {} } });
-  const closedPort = closedProbe.port;
-  closedProbe.stop(true);
 
   try {
     const readerToken = randomBytes(32).toString("hex");
@@ -132,7 +129,7 @@ it("verifies 20 HTTP/TLS and 3 TCP probe expectations across restart", async () 
     const tcpTargets = [
       { id: "tcp_a", port: tcpA.port, outcome: "up" as const, reason: null },
       { id: "tcp_b", port: tcpB.port, outcome: "up" as const, reason: null },
-      { id: "tcp_closed", port: closedPort, outcome: "down" as const, reason: "connect" },
+      { id: "tcp_closed", port: 1, outcome: "down" as const, reason: "connect" },
     ];
     for (const target of tcpTargets) {
       const name = `Check ${target.id}`;

@@ -300,9 +300,6 @@ describe("Server integration", () => {
   it("probes IPv4 and IPv6 TCP listeners and classifies connection refused", async () => {
     await using fixture = await mkdtempDisposable(fixturePrefix);
     using v4 = Bun.listen({ hostname: "127.0.0.1", port: 0, socket: { data() {} } });
-    const closed = Bun.listen({ hostname: "127.0.0.1", port: 0, socket: { data() {} } });
-    const closedPort = closed.port;
-    closed.stop(true);
 
     let v6: ReturnType<typeof Bun.listen> | undefined;
     try {
@@ -314,7 +311,7 @@ describe("Server integration", () => {
     try {
       const checks: Record<string, unknown> = {
         tcp_v4: { address: `127.0.0.1:${v4.port}`, interval: "1h" },
-        tcp_closed: { address: `127.0.0.1:${closedPort}`, interval: "1h" },
+        tcp_closed: { address: "127.0.0.1:1", interval: "1h" },
       };
       if (v6) {
         checks.tcp_v6 = { address: `[::1]:${v6.port}`, interval: "1h" };
