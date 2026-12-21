@@ -193,7 +193,7 @@ assert !(decoded.jobs.checks.jobs-success ? report_within);
 assert decoded.jobs.checks.jobs-success.success_within == "2h.5s";
 assert rejectsDuration "https://private.invalid";
 assert rejectsDuration "/run/private";
-assert rejectsDuration "${pkgs.hello}";
+assert rejectsDuration (builtins.appendContext "1h" (builtins.getContext "${pkgs.hello}"));
 assert current.reporters.host.checks.host-data == mount;
 assert current.reporters.host.jobs.host-copy == "copy";
 assert current.reporters.host.intervalSec == 120;
