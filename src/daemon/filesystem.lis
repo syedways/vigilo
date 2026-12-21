@@ -237,12 +237,14 @@ fn mounted_at(data: string, id: uint64) -> Option<Mount> {
     for number in [parent, major, minor] {
       let _ = strconv.ParseUint(number, 10, 32).ok()?
     }
-    if !filepath.IsAbs(root) || !filepath.IsAbs(point) || flags == "" || options == "" {
+    let mount_root = decode_mount(root)?
+    let path = decode_mount(point)?
+    if !filepath.IsAbs(mount_root) || !filepath.IsAbs(path) || flags == "" || options == "" {
       return None
     }
     found = Some(
       Mount {
-        path: decode_mount(point)?,
+        path,
         fs_type: decode_mount(fs_type)?,
         source: decode_mount(source)?,
       },
