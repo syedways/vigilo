@@ -16,6 +16,26 @@ fn check_command() -> Command {
     desc: "Run an offline health check",
     action: Action.Group([
       Command {
+        name: "file",
+        desc: "Check a local regular file",
+        action: Action.Run {
+          args_usage: "--expect present|absent [--max-age 24h] PATH",
+          details: "Use an absolute path without symlinks. Only present accepts a positive maximum age.
+Print JSON and exit zero only when healthy.",
+          handler: |args| check_filesystem("file", args),
+        },
+      },
+      Command {
+        name: "mount",
+        desc: "Check an exact Linux mountpoint",
+        action: Action.Run {
+          args_usage: "[--fs-type TYPE] [--mount-source SOURCE] [--sentinel FILE] [--writable] PATH",
+          details: "Use an absolute directory and a relative regular-file sentinel without symlinks.
+Check write and search access as the current user. Print JSON and exit zero only when healthy.",
+          handler: |args| check_filesystem("mount", args),
+        },
+      },
+      Command {
         name: "systemd",
         desc: "Check a local system service or timer",
         action: Action.Run {
