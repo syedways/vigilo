@@ -8,7 +8,8 @@
 }:
 let
   manifest = builtins.fromTOML (builtins.readFile ../lisette.toml);
-  compilerVersion = (builtins.fromTOML (builtins.readFile ../.mise/config.toml)).tools.lisette.version;
+  compilerVersion =
+    (builtins.fromTOML (builtins.readFile ../.mise/config.toml)).tools.lisette.version;
   source = lib.fileset.toSource {
     root = ../.;
     fileset = lib.fileset.unions [
@@ -144,7 +145,12 @@ let
         -target linux/amd64 github.com/pelletier/go-toml/v2 >/dev/null
     '';
     installPhase = ''
-      tar -C "$GOCACHE" -cf - . | ${lib.getExe zstd} -q -o "$out"
+      # go v1 action records end in a fixed-width nanosecond timestamp.
+      stamp=$(printf '%20d' 0)
+      sed -Ei "s/ [ 0-9]{20}$/ $stamp/" "$GOCACHE"/*/*-a
+      rm -f "$GOCACHE/trim.txt"
+      tar -C "$GOCACHE" --sort=name --mtime=@1 --owner=0 --group=0 --numeric-owner -cf - . |
+        ${lib.getExe zstd} -q -o "$out"
     '';
   };
 in
