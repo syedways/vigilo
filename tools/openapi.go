@@ -344,12 +344,12 @@ func document() object {
 	for _, name := range []string{"CheckDetail", "CheckInfo", "CheckOverview"} {
 		constrain(name, "id", identity)
 		constrain(name, "id", object{"description": "Configured check ID."})
-		constrain(name, "name", object{"description": "Display label for the check. Defaults to the check ID.", "minLength": 1, "maxLength": server.MaxNameBytes})
+		constrain(name, "name", object{"description": "Display label for the check. Defaults to the full check ID.", "minLength": 1})
 		constrain(name, "kind", object{"description": "Configured check kind.", "enum": []string{"http", "tcp", "reported"}})
 		constrain(name, "group", object{"description": "Optional group label for organizing checks, or `null` when unset."})
 		constrainValue(name, "group", object{"minLength": 1, "maxLength": server.MaxGroupBytes})
-		constrain(name, "link", object{"description": "Optional HTTP or HTTPS reference link for the target, or `null` when unset."})
-		constrainValue(name, "link", object{"minLength": 1, "maxLength": server.MaxLinkBytes})
+		constrain(name, "link", object{"description": "HTTP or HTTPS reference link, or `null` when unset. Percent-encoding can make the URL longer than the configured value."})
+		constrainValue(name, "link", object{"minLength": 1})
 		constrain(name, "stale", object{"description": "Whether a scheduled probe is overdue or a reporting deadline has expired."})
 		constrain(name, "latest", object{"description": "The newest retained probe sample or the current reported check state, including any applicable deadline failure. Pending checks return `null`."})
 	}

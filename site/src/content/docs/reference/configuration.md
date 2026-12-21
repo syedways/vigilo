@@ -514,9 +514,9 @@ or underscores.
 | `server.checks.<name>.success_within` | None | Maximum age of a successful observation. |
 | `server.checks.<name>.url` | Required for HTTP checks | HTTP or HTTPS URL without credentials or a fragment. |
 | `server.checks.<name>.address` | Required for TCP checks | `host:port` target with port from `1` to `65535`; wrap IPv6 hosts in brackets, such as `"[::1]:22"`. |
-| `server.checks.<name>.name` | Check key (`<name>`) | Optional non-empty display label up to 128 bytes. Vigilo uses it in the ntfy title, so ASCII control characters other than horizontal tabs are invalid. |
-| `server.checks.<name>.group` | None | Optional non-empty single-line group label up to 64 bytes. |
-| `server.checks.<name>.link` | None | Optional HTTP or HTTPS reference URL without credentials up to 2,048 bytes. |
+| `server.checks.<name>.name` | Check key (`<name>`) | Optional non-empty display label. The 128-byte limit applies only to an explicit label after trimming whitespace. Vigilo uses it in the ntfy title, so ASCII control characters other than horizontal tabs are invalid. |
+| `server.checks.<name>.group` | None | Optional non-empty single-line group label up to 64 bytes after trimming whitespace. |
+| `server.checks.<name>.link` | None | Optional HTTP or HTTPS reference URL without credentials, up to 2,048 bytes before Vigilo applies URL escaping. |
 | `server.checks.<name>.interval` | `"1m"` | Duration of at least `"1s"`, such as `"30s"` or `"5m"`. |
 | `server.checks.<name>.timeout` | `"5s"` | Per-probe timeout duration of at least `"1ms"`, such as `"750ms"` or `"5s"`. |
 | `server.checks.<name>.expected_status` | Any 2xx (HTTP only) | Non-empty list of unique HTTP status codes from `100` to `599`. |

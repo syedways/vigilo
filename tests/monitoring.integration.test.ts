@@ -29,6 +29,34 @@ it("keeps incident evidence constraints aligned with samples and configuration l
   expect(schemas.SilenceInfo.properties.reason.anyOf).toContainEqual({ type: "string", minLength: 1, maxLength: 256 });
 });
 
+it("accepts default probe names and escaped links longer than the configuration limits", async () => {
+  await using fixture = await mkdtempDisposable(fixturePrefix);
+  const id = "a".repeat(129);
+  const link = "https://example.com/" + "é".repeat(400);
+  const group = "g".repeat(64);
+  const config = await writeConfig(fixture.path, {
+    auth: "none",
+    startup_grace: "1h",
+    storage: { path: join(fixture.path, "state.db") },
+    checks: { [id]: { address: "127.0.0.1:80", link, group: ` ${group} ` } },
+  });
+  await checkServer(config, "SIGTERM", async (address) => {
+    const schemas = spec.components.schemas;
+    for (const [route, schema] of [
+      ["/status?view=summary", schemas.StatusSummary],
+      ["/status", schemas.StatusSnapshot],
+      ["/checks", schemas.CheckList],
+      ["/checks/" + id, schemas.CheckDetail],
+    ] as const) {
+      const response = await request(address, "/api/v1" + route);
+      expect(response.status, route).toBe(200);
+      const body = JSON.parse(response.body);
+      validate(schema, body);
+      expect(body.checks ? body.checks[0] : body).toMatchObject({ id, name: id, group, link: encodeURI(link) });
+    }
+  });
+}, testTimeoutMs);
+
 it("reads monitoring data through the published contract across inserts and restarts", async () => {
   await using fixture = await mkdtempDisposable(fixturePrefix);
   const dir = fixture.path;
