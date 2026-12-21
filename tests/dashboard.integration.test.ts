@@ -126,6 +126,70 @@ describe("Interactive dashboard", () => {
   const sampleDefaults = { reason: null, detail: null, status_code: null, tls_expires_at_ms: null };
   const server = { started_at_ms: 0, uptime_ms: 10, startup_grace_ms: 100, in_startup_grace: true };
 
+  it("requires strictly increasing ASCII check IDs and agent names", () => {
+    const status = { captured_at_ms: 10, server, checks: [], agents: [] };
+    for (const [ids, valid] of [
+      [[], true], [["-", "0", "_", "a", "aa", "z"], true], [["a", "a"], false], [["z", "a"], false],
+    ] as const) {
+      const checks = ids.map(id => ({ id, name: "DB", kind: "tcp", group: null, link: null, stale: false, latest: null }));
+      const agents = ids.map(name => ({ name, online: false, last_contact_ms: null }));
+      expect(isStatus({ ...status, checks })).toBe(valid);
+      expect(isStatus({ ...status, agents })).toBe(valid);
+    }
+  });
+
+  it("checks startup grace and heartbeat ages at millisecond boundaries", () => {
+    const status = { captured_at_ms: 2000, server, checks: [], agents: [] };
+    for (const [uptime_ms, startup_grace_ms] of [[60_000, 10_000], [10_000, 60_000], [10, 10], [0, 0]] as const) {
+      for (const in_startup_grace of [true, false]) {
+        const info = { started_at_ms: 0, uptime_ms, startup_grace_ms, in_startup_grace };
+        expect(isStatus({ ...status, server: info })).toBe(
+          uptime_ms === startup_grace_ms || in_startup_grace === (uptime_ms < startup_grace_ms),
+        );
+      }
+    }
+    // uptime uses the monotonic clock even when the wall clock moved backward.
+    expect(isStatus({ ...status, server: { ...server, started_at_ms: 3000 } })).toBe(true);
+    for (const [last_contact_ms, online, valid] of [
+      [2001, true, false], [2001, false, true], [2000, true, true], [2000, false, true],
+      [1999, true, true], [1999, false, false], [1001, false, false], [1000, false, true], [1000, true, true],
+    ] as const) {
+      expect(isStatus({ ...status, agents: [{ name: "host", last_contact_ms, online }] })).toBe(valid);
+    }
+  });
+
+  it("waits for an ordered inventory before choosing the first check", async () => {
+    const ui = createDomHarness("checks");
+    const first = { id: "a", name: "First", kind: "tcp", group: null, link: null, stale: false, latest: null };
+    const checks = [{ ...first, id: "z", name: "Last" }, first];
+    let info = server;
+    const requests: string[] = [];
+    const handle = initDashboard(document, async input => {
+      if (input === statusPath) return jsonResponse({ captured_at_ms: 10, server: info, checks, agents: [] });
+      requests.push(String(input));
+      return jsonResponse(input === "/api/v1/checks/a"
+        ? { ...first, interval_ms: 1000, timeout_ms: 100, expected_status: null, follow_redirects: null }
+        : { samples: [], next_cursor: null });
+    })!;
+    try {
+      await handle.refresh();
+      expect(requests).toEqual([]);
+      expect(ui.live.textContent).toContain("Disconnected");
+      checks.reverse();
+      await handle.refresh();
+      expect(ui.live.textContent).toContain("Live");
+      const panel = ui.main.querySelector(".check-detail")!;
+      expect(panel.querySelector("h2")?.textContent).toBe("First");
+      info = { ...server, in_startup_grace: false };
+      await handle.refresh();
+      expect(ui.live.textContent).toContain("Disconnected");
+      expect(ui.main.querySelector(".check-detail")).toBe(panel);
+    } finally {
+      handle.destroy();
+      ui.restoreGlobal();
+    }
+  });
+
   it("rejects incompatible API payloads before rendering", () => {
     const sample = { ...sampleDefaults, source: "server", checked_at_ms: 1, duration_ms: 2, outcome: "up" };
     const history = (item: unknown) => isHistory({ samples: [item], next_cursor: null });
@@ -213,7 +277,8 @@ describe("Interactive dashboard", () => {
       expect(history({ ...latest, tls_expires_at_ms: 42 })).toBe(false);
     }
     const unseen = { name: "host", online: false, last_contact_ms: null };
-    expect(isStatus({ ...status, agents: [unseen, unseen] })).toBe(false);
+    expect(isStatus({ ...status, agents: [{ ...unseen, name: "a".repeat(1013) }] })).toBe(true);
+    expect(isStatus({ ...status, agents: [{ ...unseen, name: "a".repeat(1014) }] })).toBe(false);
     expect(isStatus({ ...status, agents: [{ ...unseen, online: true }] })).toBe(false);
     for (const id of ["", "Bad", "../api", "\ud800"]) {
       const check = { ...tcp, id };
@@ -981,7 +1046,7 @@ describe("Interactive dashboard", () => {
     const ui = createDomHarness("overview");
     const up = { ...sampleDefaults, source: "server", checked_at_ms: 1000, duration_ms: 20, outcome: "up" };
     const healthy = Array.from({ length: 46 }, (_, i) => ({
-      id: "probe-" + i, name: "Probe " + i, kind: "tcp", group: i % 2 ? "Hosts" : null,
+      id: "probe-" + String(i).padStart(2, "0"), name: "Probe " + i, kind: "tcp", group: i % 2 ? "Hosts" : null,
       link: null, stale: false, latest: up,
     }));
     let checks: unknown[] = healthy;
@@ -997,13 +1062,13 @@ describe("Interactive dashboard", () => {
       groups()[0]!.open = true;
       groups()[0]!.querySelector("summary")!.focus();
       checks = [{ ...healthy[0], latest: { ...up, outcome: "down", reason: "timeout" } }, ...healthy.slice(1)];
-      incidents = [{ ...incident, check_id: "probe-0", source: "server", check_name: "Probe 0", reason: "timeout" }];
+      incidents = [{ ...incident, check_id: "probe-00", source: "server", check_name: "Probe 0", reason: "timeout" }];
       await handle.refresh();
       expect(groups()[0]!.open).toBe(true);
       expect(groups()[1]!.open).toBe(false);
       expect(document.activeElement).toBe(groups()[0]!.querySelector("summary"));
       const failed = ui.main.querySelector('[data-group="attention"] a')!;
-      expect(failed.getAttribute("href")).toBe("/checks?check=probe-0");
+      expect(failed.getAttribute("href")).toBe("/checks?check=probe-00");
       const timeline = ui.main.querySelector("article a")!;
       expect(timeline.getAttribute("href")).toBe("/incidents?incident=4");
       expect(timeline.textContent).toContain("Probe 0");
@@ -1018,16 +1083,16 @@ describe("Interactive dashboard", () => {
       await handle.refresh();
       expect(ui.main.querySelector("article")).toBeNull();
       expect(ui.main.querySelector('[data-group="attention"]')).toBeNull();
-      expect(document.activeElement).toBe(ui.main.querySelector('details[open] [data-check-id="probe-0"] a'));
+      expect(document.activeElement).toBe(ui.main.querySelector('details[open] [data-check-id="probe-00"] a'));
 
       checks = [
-        { ...healthy[0], latest: null },
+        { ...healthy[3], id: "backup", name: "Backup", kind: "reported", stale: true, latest: null },
         { ...healthy[1], id: "job-1", kind: "reported", stale: true, latest: null },
         { ...healthy[2], id: "job-2", kind: "reported", stale: true, latest: { ...up, source: "host", duration_ms: 0 } },
+        { ...healthy[0], latest: null },
       ];
       incidents = [incident, { ...incident, id: 3, check_id: "job-2", check_name: "Probe 2", reason: "stale_success" },
         { ...incident, id: 2, check_id: "removed", check_name: "removed" }];
-      checks.push({ ...healthy[3], id: "backup", name: "Backup", kind: "reported", stale: true, latest: null });
       await handle.refresh();
       expect(ui.main.querySelectorAll("article")).toHaveLength(3);
       expect(ui.main.textContent).toContain("Missing report");
@@ -1173,7 +1238,7 @@ describe("Interactive dashboard", () => {
     const [other, third, fourth] = ["Other", "Third", "Fourth"].map((name, index) => ({
       ...incident, id: 3 - index, check_id: name.toLowerCase(), check_name: name,
     }));
-    const checks = [backup, ...[other, third, fourth].map(item => ({ ...backup, id: item.check_id, name: item.check_name }))];
+    const checks = [backup, ...[fourth, other, third].map(item => ({ ...backup, id: item.check_id, name: item.check_name }))];
     let page: unknown = { incidents: [incident], next_cursor: null };
     const handle = initDashboard(document, async path => jsonResponse(path === overviewPath ? page : status))!;
     try {
@@ -1439,9 +1504,9 @@ describe("Interactive dashboard", () => {
       { id: "db", name: "Primary DB", kind: "tcp", group: "Storage", link: null, stale: false, latest: { ...sampleDefaults, source: "server", checked_at_ms: now, duration_ms: 45, outcome: "down", reason: "connect", detail: "connection refused" } },
       { id: "queue", name: "queue", kind: "http", group: null, link: null, stale: false, latest: null },
     ];
-    let agentsPayload: AgentInfo[] = [
-      { name: "nuc", last_contact_ms: now, online: true },
+    const agentsPayload: AgentInfo[] = [
       { name: "backup", last_contact_ms: null, online: false },
+      { name: "nuc", last_contact_ms: now, online: true },
     ];
     let mode: "ok" | "fail" | "unauth" | "malformed" = "ok";
 

@@ -248,22 +248,21 @@ function isCheck(value: unknown, valid = isSummary): value is CheckInfo {
 }
 
 export function isDetail(value: unknown): value is CheckDetail {
+  if (!record(value)) return false;
+  const { interval_ms, timeout_ms, follow_redirects, expected_status } = value;
   return (
-    record(value) &&
     isCheck(value, isSample) &&
-    duration(value.interval_ms) &&
-    value.interval_ms >= 1000 &&
-    duration(value.timeout_ms) &&
-    (value.timeout_ms === 0) === (value.kind === "reported") &&
+    duration(interval_ms) &&
+    interval_ms >= 1000 &&
+    duration(timeout_ms) &&
+    (timeout_ms === 0) === (value.kind === "reported") &&
     (value.kind !== "http"
-      ? value.follow_redirects === null && value.expected_status === null
-      : typeof value.follow_redirects === "boolean" &&
-        (value.expected_status === null ||
-          (Array.isArray(value.expected_status) &&
-            value.expected_status.length > 0 &&
-            value.expected_status.every(
-              (code, index, codes) => expectedCode(code) && (!index || codes[index - 1] < code),
-            ))))
+      ? follow_redirects === null && expected_status === null
+      : typeof follow_redirects === "boolean" &&
+        (expected_status === null ||
+          (Array.isArray(expected_status) &&
+            expected_status.length > 0 &&
+            expected_status.every((code, index, codes) => expectedCode(code) && (!index || codes[index - 1] < code)))))
   );
 }
 
@@ -271,27 +270,48 @@ export function isHistory(value: unknown): value is HistoryPage {
   return record(value) && Array.isArray(value.samples) && value.samples.every(isSample) && cursor(value.next_cursor);
 }
 
+function ordered<T>(rows: unknown, valid: (value: unknown) => value is T, key: (row: T) => string): rows is T[] {
+  if (!Array.isArray(rows)) return false;
+  let previous = "";
+  for (const row of rows) {
+    if (!valid(row)) return false;
+    const current = key(row);
+    if (current <= previous) return false;
+    previous = current;
+  }
+  return true;
+}
+
+function isAgent(value: unknown, capturedAt: number): value is AgentInfo {
+  if (!record(value)) return false;
+  const { name, online, last_contact_ms } = value;
+  // a compact heartbeat reserves 11 of its 1024 bytes for JSON.
+  if (!identity(name) || name.length > 1024 - 11 || typeof online !== "boolean") return false;
+  if (last_contact_ms === null) return !online;
+  if (!timestamp(last_contact_ms)) return false;
+  const age = capturedAt - last_contact_ms;
+  // equal milliseconds can hide a clock rollback. the shortest offline threshold is one second.
+  return online ? age >= 0 : age <= 0 || age >= 1000;
+}
+
 export function isStatus(value: unknown): value is StatusSnapshot {
+  if (!record(value) || !record(value.server)) return false;
+  const { captured_at_ms, checks, agents } = value;
+  const { started_at_ms, uptime_ms, startup_grace_ms, in_startup_grace } = value.server;
   return (
-    record(value) &&
-    timestamp(value.captured_at_ms) &&
-    record(value.server) &&
-    timestamp(value.server.started_at_ms) &&
-    duration(value.server.uptime_ms) &&
-    duration(value.server.startup_grace_ms) &&
-    typeof value.server.in_startup_grace === "boolean" &&
-    Array.isArray(value.checks) &&
-    value.checks.every((check) => isCheck(check)) &&
-    new Set(value.checks.map((check) => check.id)).size === value.checks.length &&
-    Array.isArray(value.agents) &&
-    value.agents.every(
-      (a: unknown): a is AgentInfo =>
-        record(a) &&
-        identity(a.name) &&
-        typeof a.online === "boolean" &&
-        (a.last_contact_ms === null ? !a.online : timestamp(a.last_contact_ms)),
-    ) &&
-    new Set(value.agents.map((agent) => agent.name)).size === value.agents.length
+    timestamp(captured_at_ms) &&
+    timestamp(started_at_ms) &&
+    duration(uptime_ms) &&
+    duration(startup_grace_ms) &&
+    typeof in_startup_grace === "boolean" &&
+    // the server compares durations before truncating them to milliseconds.
+    (in_startup_grace ? uptime_ms <= startup_grace_ms : uptime_ms >= startup_grace_ms) &&
+    ordered(checks, isCheck, (check) => check.id) &&
+    ordered(
+      agents,
+      (item) => isAgent(item, captured_at_ms),
+      (agent) => agent.name,
+    )
   );
 }
 
