@@ -44,7 +44,7 @@ fn missing_units_still_require_valid_properties() {
 }
 
 #[test]
-fn oneshot_requires_a_loaded_oneshot_in_a_settled_state() {
+fn service_health_depends_on_expectation_and_observed_state() {
   let service = UnitEvidence {
     load_state: "loaded",
     active_state: "inactive",
@@ -52,18 +52,36 @@ fn oneshot_requires_a_loaded_oneshot_in_a_settled_state() {
     result: "success",
     start_monotonic_us: Some(42),
   }
-  for (unit, expected) in [
-    (UnitEvidence { load_state: "masked", ..service }, Health.NotLoaded),
-    (UnitEvidence { service_type: "simple", ..service }, Health.WrongType),
+  let active = UnitEvidence { active_state: "active", ..service }
+  for (expectation, unit, expected) in [
+    (Expectation.OnDemand, active, Health.Active),
     (
+      Expectation.OnDemand,
+      UnitEvidence { result: "exit-code", ..service },
+      Health.UnexpectedState,
+    ),
+    (Expectation.Oneshot, active, Health.Completed),
+    (
+      Expectation.Oneshot,
+      UnitEvidence { load_state: "masked", ..service },
+      Health.NotLoaded,
+    ),
+    (
+      Expectation.Oneshot,
+      UnitEvidence { service_type: "simple", ..service },
+      Health.WrongType,
+    ),
+    (
+      Expectation.Oneshot,
       UnitEvidence { active_state: "activating", ..service },
       Health.UnexpectedState,
     ),
     (
+      Expectation.Oneshot,
       UnitEvidence { active_state: "deactivating", ..service },
       Health.UnexpectedState,
     ),
   ] {
-    assert unit_health(Expectation.Oneshot, unit) == expected
+    assert unit_health(expectation, unit) == expected
   }
 }
