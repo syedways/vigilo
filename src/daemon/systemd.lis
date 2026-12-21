@@ -1,0 +1,289 @@
+import "go:bytes"
+import "go:context"
+import "go:encoding/json"
+import "go:errors"
+import "go:fmt"
+import "go:os/exec"
+import "go:strconv"
+import "go:strings"
+import "go:time"
+
+import "ascii"
+
+fn check_command() -> Command {
+  Command {
+    name: "check",
+    desc: "Run an offline health check",
+    action: Action.Group([
+      Command {
+        name: "systemd",
+        desc: "Check a local system service or timer",
+        action: Action.Run {
+          args_usage: "--expect active|oneshot|on-demand UNIT",
+          details: "Print JSON and exit zero only when healthy. Timers require active.
+Use oneshot for a successful run or on-demand to allow an idle service.",
+          handler: check_systemd,
+        },
+      },
+    ]),
+  }
+}
+
+enum Expectation {
+  Active,
+  Oneshot,
+  OnDemand,
+}
+
+#[json]
+struct UnitEvidence {
+  load_state: string,
+  active_state: string,
+  #[json(omitempty)]
+  service_type: string,
+  #[json(omitempty)]
+  result: string,
+  #[json(omitempty)]
+  start_monotonic_us: Option<uint64>,
+}
+
+enum Unavailable {
+  Timeout,
+  QueryFailed,
+  InvalidEvidence,
+}
+
+enum Health {
+  Active,
+  Idle,
+  Completed,
+  Missing,
+  NotLoaded,
+  Failed,
+  WrongType,
+  NeverStarted,
+  UnexpectedState,
+  Unavailable(Unavailable),
+}
+
+fn unit_health(expectation: Expectation, evidence: UnitEvidence) -> Health {
+  if evidence.load_state == "not-found" { return Health.Missing }
+  if evidence.load_state != "loaded" { return Health.NotLoaded }
+  if evidence.active_state == "failed" { return Health.Failed }
+  match (expectation, evidence.active_state) {
+    (Expectation.Active | Expectation.OnDemand, "active") => Health.Active,
+    (Expectation.OnDemand, "inactive") if evidence.result == "success" => Health.Idle,
+    (Expectation.Oneshot, _) if evidence.service_type != "oneshot" => Health.WrongType,
+    (Expectation.Oneshot, "inactive" | "active") => {
+      if evidence.result != "success" { return Health.Failed }
+      if evidence.start_monotonic_us.unwrap_or(0) == 0 {
+        return Health.NeverStarted
+      }
+      Health.Completed
+    },
+    _ => Health.UnexpectedState,
+  }
+}
+
+fn parse_unit(output: string, service: bool) -> Option<UnitEvidence> {
+  let mut fields = Map.new<string, string>()
+  for line in strings.SplitSeq(strings.TrimSuffix(output, "\n"), "\n") {
+    let (name, value, found) = strings.Cut(line, "=")
+    if !found || fields.get(name).is_some() { return None }
+    let "LoadState" |
+    "ActiveState" |
+    "Type" |
+    "Result" |
+    "ExecMainStartTimestampMonotonic" = name else {
+      return None
+    }
+    fields[name] = value
+  }
+  let load_state = fields.get("LoadState")?
+  let active_state = fields.get("ActiveState")?
+  let "loaded" |
+  "not-found" |
+  "bad-setting" |
+  "error" |
+  "masked" |
+  "merged" |
+  "stub" = load_state else {
+    return None
+  }
+  let "active" |
+  "inactive" |
+  "failed" |
+  "activating" |
+  "deactivating" |
+  "reloading" |
+  "refreshing" |
+  "maintenance" = active_state else {
+    return None
+  }
+  let result = fields.get("Result").unwrap_or("")
+  if load_state != "loaded" {
+    return Some(UnitEvidence { load_state, active_state, .. })
+  }
+  let "success" |
+  "resources" |
+  "protocol" |
+  "timeout" |
+  "exit-code" |
+  "signal" |
+  "core-dump" |
+  "watchdog" |
+  "start-limit-hit" |
+  "oom-kill" |
+  "exec-condition" |
+  "skipped" = result else {
+    return None
+  }
+  if !service {
+    return Some(UnitEvidence { load_state, active_state, result, .. })
+  }
+  let service_type = fields.get("Type")?
+  let "simple" |
+  "forking" |
+  "oneshot" |
+  "dbus" |
+  "notify" |
+  "notify-reload" |
+  "idle" |
+  "exec" = service_type else {
+    return None
+  }
+  let start = fields.get("ExecMainStartTimestampMonotonic")?
+  let Ok(value) = strconv.ParseUint(start, 10, 64) else {
+    return None
+  }
+  Some(
+    UnitEvidence {
+      load_state,
+      active_state,
+      result,
+      service_type,
+      start_monotonic_us: Some(value),
+    },
+  )
+}
+
+struct UnitOutput { buffer: mut Ref<bytes.Buffer> }
+
+impl UnitOutput {
+  #[allow(non_snake_case_function)]
+  pub fn Write(
+    self: mut Ref<UnitOutput>,
+    data: Slice<byte>,
+  ) -> Partial<int, error> {
+    if self.buffer.Len() + data.length() > 4096 {
+      return Partial.Err(errors.New("systemctl output too large"))
+    }
+    self.buffer.Write(data)
+  }
+}
+
+fn observe_unit(unit: string) -> Result<UnitEvidence, Unavailable> {
+  let (ctx, cancel) = context.WithTimeout(context.Background(), 3 * time.Second)
+  defer cancel()
+  let mut command = exec.CommandContext(
+    ctx,
+    "systemctl",
+    "--system",
+    "--no-pager",
+    "--no-ask-password",
+    "show",
+    "--property=LoadState,ActiveState,Type,Result,ExecMainStartTimestampMonotonic",
+    "--",
+    unit,
+  )
+  command.Env = ["LC_ALL=C"]
+  command.WaitDelay = 100 * time.Millisecond
+  let mut buffer = bytes.Buffer { .. }
+  let mut output = UnitOutput { buffer: &buffer }
+  command.Stdout = Some(&output)
+  let status = command.Run()
+  if ctx.Err().is_some() { return Err(Unavailable.Timeout) }
+  let parsed = parse_unit(buffer.String(), strings.HasSuffix(unit, ".service"))
+  if let Err(_) = status {
+    if let (Some(state), Some(evidence)) = (command.ProcessState, parsed) {
+      if state.ExitCode() == 4 && evidence.load_state == "not-found" {
+        return Ok(evidence)
+      }
+    }
+    return Err(Unavailable.QueryFailed)
+  }
+  parsed.ok_or(Unavailable.InvalidEvidence)
+}
+
+#[json]
+struct UnitCheck {
+  unit: string,
+  expectation: string,
+  observed_at_ms: int64,
+  outcome: string,
+  reason: string,
+  evidence: Option<UnitEvidence>,
+}
+
+fn check_systemd(args: Slice<string>) -> Result<(), error> {
+  let ["--expect", expectation, unit] = args else {
+    return Err(errors.New("expected --expect active|oneshot|on-demand UNIT"))
+  }
+  let expected = match expectation {
+    "active" => Expectation.Active,
+    "oneshot" => Expectation.Oneshot,
+    "on-demand" => Expectation.OnDemand,
+    _ => return Err(errors.New("invalid expectation")),
+  }
+  let name = match strings.CutSuffix(unit, ".service") {
+    Some(name) => name,
+    None if expectation == "active" => strings
+      .CutSuffix(unit, ".timer")
+      .unwrap_or(""),
+    None => "",
+  }
+  if name.is_empty() || unit.length() > 255 || !ascii.only_alnum(name, "-_.:@") || strings.HasPrefix(
+    name,
+    "@",
+  ) || strings.HasSuffix(name, "@") {
+    return Err(errors.New("expected one service or active timer unit name"))
+  }
+  let observation = observe_unit(unit)
+  let health = match observation {
+    Ok(data) => unit_health(expected, data),
+    Err(problem) => Health.Unavailable(problem),
+  }
+  let (outcome, reason) = match health {
+    Health.Active => ("healthy", "active"),
+    Health.Idle => ("healthy", "idle"),
+    Health.Completed => ("healthy", "completed"),
+    Health.Missing => ("unhealthy", "missing"),
+    Health.NotLoaded => ("unhealthy", "not_loaded"),
+    Health.Failed => ("unhealthy", "failed"),
+    Health.WrongType => ("unhealthy", "wrong_type"),
+    Health.NeverStarted => ("unhealthy", "never_started"),
+    Health.UnexpectedState => ("unhealthy", "unexpected_state"),
+    Health.Unavailable(Unavailable.Timeout) => ("unavailable", "timeout"),
+    Health.Unavailable(Unavailable.QueryFailed) => (
+      "unavailable",
+      "query_failed",
+    ),
+    Health.Unavailable(Unavailable.InvalidEvidence) => (
+      "unavailable",
+      "invalid_evidence",
+    ),
+  }
+  let data = json.Marshal(
+    UnitCheck {
+      unit,
+      expectation,
+      observed_at_ms: time.Now().UnixMilli(),
+      outcome,
+      reason,
+      evidence: observation.ok(),
+    },
+  )?
+  let _ = fmt.Println(data as string)?
+  if outcome != "healthy" { return Err(errors.New(reason)) }
+  Ok(())
+}
