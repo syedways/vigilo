@@ -10,6 +10,17 @@ let
 in
 {
   inherit jobUnit dropInDir;
+  reporterNames =
+    source:
+    let
+      prefix = builtins.substring 0 16 (builtins.hashString "sha256" source);
+    in
+    {
+      account = "vigilo-r-${prefix}";
+      delivery = "vigilo-deliver-${source}";
+      collect = "vigilo-collect-${source}";
+      record = check: "vigilo-record-${prefix}-${check}";
+    };
   validId = id.check;
   validSource = source: id.check source && source != "server";
 }

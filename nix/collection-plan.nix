@@ -5,7 +5,18 @@
 }:
 { sources }:
 let
-  inherit (import ./job-types.nix lib) validId;
+  inherit (import ./job-types.nix lib) validId reporterNames;
+
+  # job durations remain unchecked strings until server configuration validation.
+  duration =
+    field: value:
+    if
+      builtins.hasContext value
+      || builtins.match "[+-]?(0|(([0-9]+([.][0-9]*)?|[.][0-9]+)(h|m|s|ms|us|µs|μs|ns))+)" value == null
+    then
+      throw "Invalid job duration in collection summary: ${field}"
+    else
+      value;
 
   runner =
     source: name: guest:
@@ -18,6 +29,10 @@ let
     in
     {
       id = if validId id then id else "runner-${builtins.hashString "sha256" key}";
+      runner = {
+        inherit name;
+        inherit (guest) expected unit;
+      };
       settings = {
         collector = "systemd";
         inherit (guest) unit;
@@ -62,6 +77,7 @@ let
         else
           {
             inherit id settings;
+            runner = entry.runner or null;
             check = {
               kind = "reported";
               inherit source;
@@ -86,6 +102,9 @@ let
     else
       {
         inherit intervalSec jobs;
+        maintenance = lib.mapAttrs (_: guest: guest.unit) (
+          removeAttrs inventory.guests (builtins.attrNames enabled)
+        );
         local = map project entries;
       };
 
@@ -104,6 +123,48 @@ if duplicates != [ ] then
   throw "Duplicate Vigilo check IDs: ${lib.concatStringsSep ", " duplicates}"
 else
   {
+    summary = lib.mapAttrs (
+      source: plan:
+      let
+        inherit (reporterNames source) delivery collect record;
+        scheduled = name: {
+          service = "${name}.service";
+          timer = "${name}.timer";
+        };
+        local =
+          entry:
+          lib.nameValuePair entry.id (
+            {
+              type = entry.check.collector;
+              inherit (entry.check) interval report_within;
+            }
+            // lib.optionalAttrs (entry.runner != null) { inherit (entry) runner; }
+          );
+        job =
+          id: unit:
+          {
+            type = "job";
+            service = "${unit}.service";
+            handler = "${record id}@.service";
+          }
+          // lib.mapAttrs duration (
+            builtins.intersectAttrs {
+              interval = null;
+              report_within = null;
+              success_within = null;
+            } jobPlan.checks.${id}
+          );
+      in
+      {
+        inherit (plan) maintenance;
+        checks =
+          builtins.listToAttrs (map local plan.local) // lib.mapAttrs job jobPlan.reporters.${source}.jobs;
+        units = {
+          delivery = scheduled delivery;
+        }
+        // lib.optionalAttrs (plan.local != [ ]) { collection = scheduled collect; };
+      }
+    ) bySource;
     checks = jobPlan.checks // lib.mapAttrs (_: entries: (builtins.head entries).check) byId;
     reporters = lib.mapAttrs (
       source: reporter:

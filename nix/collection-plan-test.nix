@@ -46,6 +46,50 @@ let
     }).reporters.${source}.checks;
   id = source: guest: builtins.head (builtins.attrNames (runners source guest));
   longest = lib.strings.replicate 239 "a";
+  summary = builtins.fromJSON (builtins.toJSON added.summary);
+  other = mkCollectionPlan {
+    sources = {
+      empty = { };
+      local = {
+        intervalSec = 5;
+        reportWithinSec = 45;
+        checks.private = {
+          id = "custom";
+          collector = "file";
+          path = throw "private collector setting evaluated";
+          package = pkgs.hello;
+          tokenFile = "/run/private";
+          serverUrl = "https://private.invalid";
+        };
+        vms.${longest} = { };
+      };
+      jobs.jobs = {
+        both = job // {
+          id = "custom-job";
+          successWithin = "2h30m";
+        };
+        success = {
+          unit = "sync@disk";
+          interval = "+1.5h";
+          successWithin = "2h.5s";
+        };
+      };
+    };
+  };
+  encoded = builtins.toJSON other.summary;
+  decoded = builtins.fromJSON encoded;
+  rejectsDuration =
+    value:
+    let
+      invalid = plan {
+        jobs.copy = job // {
+          interval = value;
+        };
+      };
+    in
+    invalid.checks.host-copy.interval == value
+    && invalid.reporters.host.jobs.host-copy == "copy"
+    && !(builtins.tryEval (builtins.toJSON invalid.summary)).success;
   rejects =
     sources:
     let
@@ -75,6 +119,81 @@ assert
     interval = "120s";
     report_within = "300s";
   };
+assert
+  summary.host == {
+    checks = {
+      host-copy = {
+        type = "job";
+        service = "copy.service";
+        handler = "vigilo-record-4740ae6347b0172c-host-copy@.service";
+        interval = "1h";
+        report_within = "2h";
+      };
+      host-data = {
+        type = "mount";
+        interval = "120s";
+        report_within = "300s";
+      };
+      host-runner-app = {
+        type = "systemd";
+        interval = "120s";
+        report_within = "300s";
+        runner = {
+          name = "app";
+          unit = "microvm@app.service";
+          expected = "expected-running";
+        };
+      };
+      host-runner-spare = {
+        type = "systemd";
+        interval = "120s";
+        report_within = "300s";
+        runner = {
+          name = "spare";
+          unit = "microvm@spare.service";
+          expected = "stopped-by-design";
+        };
+      };
+    };
+    maintenance.hold = "microvm@hold.service";
+    units = {
+      collection = {
+        service = "vigilo-collect-host.service";
+        timer = "vigilo-collect-host.timer";
+      };
+      delivery = {
+        service = "vigilo-deliver-host.service";
+        timer = "vigilo-deliver-host.timer";
+      };
+    };
+  };
+assert stopped.summary.host.checks.host-runner-app.runner.expected == "stopped-by-design";
+assert
+  decoded.empty == {
+    checks = { };
+    maintenance = { };
+    units.delivery = {
+      service = "vigilo-deliver-empty.service";
+      timer = "vigilo-deliver-empty.timer";
+    };
+  };
+assert !builtins.hasContext encoded && !lib.hasInfix "private" encoded;
+assert
+  decoded.local.checks.custom == {
+    type = "file";
+    interval = "5s";
+    report_within = "45s";
+  };
+assert decoded.local.checks.${id "local" longest}.runner.name == longest;
+assert builtins.attrNames decoded.jobs.units == [ "delivery" ];
+assert decoded.jobs.checks.jobs-success.interval == "+1.5h";
+assert decoded.jobs.checks.custom-job.report_within == "2h";
+assert decoded.jobs.checks.custom-job.success_within == "2h30m";
+assert !(decoded.jobs.checks.jobs-success ? report_within);
+assert decoded.jobs.checks.jobs-success.success_within == "2h.5s";
+assert rejectsDuration "https://private.invalid";
+assert rejectsDuration "/run/private";
+assert rejectsDuration "${pkgs.hello}";
 assert current.reporters.host.checks.host-data == mount;
 assert current.reporters.host.jobs.host-copy == "copy";
 assert current.reporters.host.intervalSec == 120;
