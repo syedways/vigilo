@@ -10,29 +10,25 @@ export type FailureReason =
   | "unexpected_response"
   | "error";
 
-export type Sample = {
-  source: string;
-  checked_at_ms: number;
-  duration_ms: number;
-  status_code: number | null;
-  tls_expires_at_ms: number | null;
-} & (
-  | { outcome: "skipped"; reason: null; detail: string | null }
-  | { outcome: "up"; reason: null; detail: null }
-  | { outcome: "down"; reason: FailureReason; detail: string | null }
+type SampleSummary = { source: string; checked_at_ms: number; duration_ms: number; status_code: number | null } & (
+  { outcome: "skipped" | "up"; reason: null } | { outcome: "down"; reason: FailureReason }
 );
 
-export interface CheckInfo {
+export type Sample = SampleSummary & { tls_expires_at_ms: number | null } & (
+    { outcome: "up"; detail: null } | { outcome: "skipped" | "down"; detail: string | null }
+  );
+
+export interface CheckInfo<T = SampleSummary> {
   id: string;
   name: string;
   kind: ProbeKind;
   group: string | null;
   link: string | null;
   stale: boolean;
-  latest: Sample | null;
+  latest: T | null;
 }
 
-export type CheckDetail = CheckInfo & { interval_ms: number; timeout_ms: number } & (
+export type CheckDetail = CheckInfo<Sample> & { interval_ms: number; timeout_ms: number } & (
     | { kind: "http"; expected_status: number[] | null; follow_redirects: boolean }
     | { kind: "tcp" | "reported"; expected_status: null; follow_redirects: null }
   );
@@ -90,7 +86,7 @@ export function checkDisplayName(check: CheckInfo): string {
   return check.name || check.id;
 }
 
-export function probeDuration(sample?: Sample | null): string | null {
+export function probeDuration(sample?: SampleSummary | null): string | null {
   return sample?.source === "server" ? `${sample.duration_ms} ms` : null;
 }
 
@@ -98,7 +94,7 @@ export function kindLabel(kind: string): string {
   return kind.toUpperCase();
 }
 
-export function outcomeLabel(sample?: Sample | null): string {
+export function outcomeLabel(sample?: SampleSummary | null): string {
   if (!sample) return "Pending";
   if (sample.outcome === "skipped") return "Skipped";
   return sample.outcome === "up" ? "Up" : "Down";
@@ -171,23 +167,30 @@ function nullableString(value: unknown) {
   return value === null || typeof value === "string";
 }
 
-function isSample(value: unknown): value is Sample {
-  if (
-    !record(value) ||
-    typeof value.source !== "string" ||
-    !timestamp(value.checked_at_ms) ||
-    !nonnegative(value.duration_ms) ||
-    (value.status_code !== null && !statusCode(value.status_code)) ||
-    !nullableTimestamp(value.tls_expires_at_ms)
-  )
-    return false;
-  if (value.outcome === "skipped") return value.reason === null && nullableString(value.detail);
-  return value.outcome === "up"
-    ? value.reason === null && value.detail === null
-    : value.outcome === "down" && isReason(value.reason) && nullableString(value.detail);
+function isSummary(value: unknown): value is SampleSummary {
+  return (
+    record(value) &&
+    identity(value.source) &&
+    timestamp(value.checked_at_ms) &&
+    nonnegative(value.duration_ms) &&
+    (value.status_code === null || statusCode(value.status_code)) &&
+    (value.outcome === "down"
+      ? isReason(value.reason)
+      : (value.outcome === "up" || value.outcome === "skipped") && value.reason === null)
+  );
 }
 
-function isCheck(value: unknown): value is CheckInfo {
+function isSample(value: unknown): value is Sample {
+  if (!record(value)) return false;
+  const { detail, tls_expires_at_ms } = value;
+  return (
+    isSummary(value) &&
+    nullableTimestamp(tls_expires_at_ms) &&
+    (value.outcome === "up" ? detail === null : nullableString(detail))
+  );
+}
+
+function isCheck(value: unknown, valid = isSummary): value is CheckInfo {
   return (
     record(value) &&
     identity(value.id) &&
@@ -197,14 +200,15 @@ function isCheck(value: unknown): value is CheckInfo {
     typeof value.stale === "boolean" &&
     nullableString(value.group) &&
     nullableString(value.link) &&
-    (value.latest === null || isSample(value.latest))
+    (value.latest === null ||
+      (valid(value.latest) && (value.kind === "reported") === (value.latest.source !== "server")))
   );
 }
 
 export function isDetail(value: unknown): value is CheckDetail {
   return (
     record(value) &&
-    isCheck(value) &&
+    isCheck(value, isSample) &&
     nonnegative(value.interval_ms) &&
     value.interval_ms >= 1000 &&
     nonnegative(value.timeout_ms) &&
@@ -233,12 +237,17 @@ export function isStatus(value: unknown): value is StatusSnapshot {
     nonnegative(value.server.startup_grace_ms) &&
     typeof value.server.in_startup_grace === "boolean" &&
     Array.isArray(value.checks) &&
-    value.checks.every(isCheck) &&
+    value.checks.every((check) => isCheck(check)) &&
+    new Set(value.checks.map((check) => check.id)).size === value.checks.length &&
     Array.isArray(value.agents) &&
     value.agents.every(
-      (a: unknown) =>
-        record(a) && identity(a.name) && typeof a.online === "boolean" && nullableTimestamp(a.last_contact_ms),
-    )
+      (a: unknown): a is AgentInfo =>
+        record(a) &&
+        identity(a.name) &&
+        typeof a.online === "boolean" &&
+        (a.last_contact_ms === null ? !a.online : timestamp(a.last_contact_ms)),
+    ) &&
+    new Set(value.agents.map((agent) => agent.name)).size === value.agents.length
   );
 }
 

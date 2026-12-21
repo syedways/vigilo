@@ -1182,6 +1182,83 @@
         ],
         "type": "object"
       },
+      "CheckOverview": {
+        "additionalProperties": false,
+        "description": "A check with its current status for polling.",
+        "properties": {
+          "group": {
+            "anyOf": [
+              {
+                "maxLength": 64,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Optional group label for organizing checks, or `null` when unset."
+          },
+          "id": {
+            "description": "Configured check ID.",
+            "pattern": "^[a-z0-9_-]+$",
+            "type": "string"
+          },
+          "kind": {
+            "description": "Configured check kind.",
+            "enum": [
+              "http",
+              "tcp",
+              "reported"
+            ],
+            "type": "string"
+          },
+          "latest": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SampleSummary"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The newest retained probe sample or the current reported check state, including any applicable deadline failure. Pending checks return `null`."
+          },
+          "link": {
+            "anyOf": [
+              {
+                "maxLength": 2048,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Optional HTTP or HTTPS reference link for the target, or `null` when unset."
+          },
+          "name": {
+            "description": "Display label for the check. Defaults to the check ID.",
+            "maxLength": 128,
+            "minLength": 1,
+            "type": "string"
+          },
+          "stale": {
+            "description": "Whether a scheduled probe is overdue or a reporting deadline has expired.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "kind",
+          "group",
+          "link",
+          "stale",
+          "latest"
+        ],
+        "type": "object"
+      },
       "ErrorBody": {
         "additionalProperties": false,
         "description": "Response body for a failed monitoring request.",
@@ -2476,6 +2553,81 @@
         ],
         "type": "object"
       },
+      "SampleSummary": {
+        "additionalProperties": false,
+        "description": "An observation without detailed evidence.",
+        "properties": {
+          "checked_at_ms": {
+            "description": "Unix time in milliseconds when a probe started, a reported job completed, or the server detected a missed deadline.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "duration_ms": {
+            "description": "Probe duration in milliseconds, or zero for reported checks and deadline failures.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "outcome": {
+            "description": "Whether the observation succeeded (`up`), failed (`down`), or was skipped.",
+            "enum": [
+              "up",
+              "down",
+              "skipped"
+            ],
+            "type": "string"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "enum": [
+                  "dns",
+                  "connect",
+                  "tls",
+                  "timeout",
+                  "unexpected_response",
+                  "error",
+                  "job_failed",
+                  "missing_report",
+                  "stale_success"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Structured failure category when `outcome` is `down`, otherwise `null`."
+          },
+          "source": {
+            "description": "Identity of the source that recorded this observation.",
+            "minLength": 1,
+            "type": "string"
+          },
+          "status_code": {
+            "anyOf": [
+              {
+                "maximum": 999,
+                "minimum": 100,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The HTTP status code the target returned, or `null` when unavailable."
+          }
+        },
+        "required": [
+          "source",
+          "checked_at_ms",
+          "duration_ms",
+          "outcome",
+          "reason",
+          "status_code"
+        ],
+        "type": "object"
+      },
       "ServerInfo": {
         "additionalProperties": false,
         "description": "Start time and elapsed uptime of the current Vigilo process.",
@@ -2780,6 +2932,42 @@
                 "uptime_ms": 90001
               }
             ]
+          }
+        },
+        "required": [
+          "captured_at_ms",
+          "server",
+          "checks",
+          "agents"
+        ],
+        "type": "object"
+      },
+      "StatusSummary": {
+        "additionalProperties": false,
+        "description": "A timestamped snapshot with compact check observations.",
+        "properties": {
+          "agents": {
+            "description": "All registered agents in ascending name order, evaluated at `captured_at_ms`.",
+            "items": {
+              "$ref": "#/components/schemas/AgentInfo"
+            },
+            "type": "array"
+          },
+          "captured_at_ms": {
+            "description": "Unix timestamp in milliseconds when Vigilo evaluated this snapshot.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "checks": {
+            "description": "All configured checks in ascending ID order, evaluated at `captured_at_ms`.",
+            "items": {
+              "$ref": "#/components/schemas/CheckOverview"
+            },
+            "type": "array"
+          },
+          "server": {
+            "$ref": "#/components/schemas/ServerInfo",
+            "description": "Server process uptime and startup grace status at `captured_at_ms`."
           }
         },
         "required": [
@@ -4310,9 +4498,21 @@
     },
     "/api/v1/status": {
       "get": {
-        "description": "Get server uptime, all configured checks, and all registered agents evaluated against a single timestamp for comparing monitors.",
+        "description": "Get server uptime, all configured checks, and all registered agents evaluated against a single timestamp for comparing monitors. Use `view=summary` to omit `result`, `detail` and `tls_expires_at_ms` from each latest observation.",
         "operationId": "getStatus",
-        "parameters": [],
+        "parameters": [
+          {
+            "description": "Request a compact snapshot for polling. Omit for full observations.",
+            "in": "query",
+            "name": "view",
+            "schema": {
+              "enum": [
+                "summary"
+              ],
+              "type": "string"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "content": {
@@ -4345,7 +4545,14 @@
                   }
                 },
                 "schema": {
-                  "$ref": "#/components/schemas/StatusSnapshot"
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/StatusSnapshot"
+                    },
+                    {
+                      "$ref": "#/components/schemas/StatusSummary"
+                    }
+                  ]
                 }
               }
             },

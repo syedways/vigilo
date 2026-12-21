@@ -517,13 +517,15 @@ export function initDashboard(doc: Document = document, fetchFn: typeof fetch = 
     const renderDetail = () => {
       const selected = state.selection.kind === "pending" ? undefined : state.selection;
       const samples = selected?.samples ?? [];
-      const check = selected?.detail ?? state.checks.find((c) => c.id === state.selection.id);
-      // reported jobs can have historical runs without a current result.
-      const source =
+      const check = selected?.detail;
+      // reported checks can have historical runs without a current result.
+      const detail =
         check && check.kind !== "reported" && !check.latest && samples[0] ? { ...check, latest: samples[0] } : check;
+      const source = detail ?? state.checks.find((c) => c.id === state.selection.id);
       const now = Date.now();
       const latest = source?.latest;
-      const tls = latest?.tls_expires_at_ms;
+      const expiry = detail?.latest?.tls_expires_at_ms;
+      const tls = expiry != null ? formatTlsExpiry(expiry, now) : null;
       const signature = JSON.stringify([
         source,
         state.selection.kind,
@@ -531,7 +533,7 @@ export function initDashboard(doc: Document = document, fetchFn: typeof fetch = 
         selected?.cursor,
         Boolean(paging),
         state.server?.in_startup_grace,
-        tls && formatTlsExpiry(tls, now),
+        tls,
       ]);
       const age = detailHost.querySelector(".sample-age");
       if (signature === previous) {
@@ -545,7 +547,8 @@ export function initDashboard(doc: Document = document, fetchFn: typeof fetch = 
       detailHost.replaceChildren(
         <CheckDetailPanel
           source={source}
-          detail={selected?.detail}
+          detail={detail}
+          tls={tls}
           inStartupGrace={Boolean(state.server?.in_startup_grace)}
           samples={samples}
           historyFilter={state.historyFilter}
@@ -651,7 +654,7 @@ export function initDashboard(doc: Document = document, fetchFn: typeof fetch = 
       }
 
       const [status, requested, firing] = await Promise.all([
-        load("/api/v1/status", isStatus),
+        load("/api/v1/status?view=summary", isStatus),
         target ? loadCheck(target) : undefined,
         page === "overview" ? load("/api/v1/incidents?state=firing&limit=3", isIncidents) : undefined,
       ]);
@@ -660,6 +663,11 @@ export function initDashboard(doc: Document = document, fetchFn: typeof fetch = 
       const first = page === "checks" ? status.checks[0]?.id : undefined;
       const result = requested ?? (first ? await loadCheck(first) : undefined);
       signal.throwIfAborted();
+      if (result) {
+        const [detail] = result;
+        const check = status.checks.find((item) => item.id === detail.id);
+        if (!check || check.kind !== detail.kind || check.name !== detail.name) throw new Error("Invalid check");
+      }
 
       const now = Date.now();
       if (firing) state.incidents = firing.incidents;

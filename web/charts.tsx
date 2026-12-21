@@ -296,7 +296,12 @@ function LatencyChart({ stats }: { stats: SampleStats }) {
   );
 }
 
-function buildDiagnostics(source: CheckInfo, latest: Sample | null, tls: ReturnType<typeof formatTlsExpiry> | null) {
+function buildDiagnostics(
+  source: CheckInfo,
+  detail: CheckDetail | undefined,
+  tls: ReturnType<typeof formatTlsExpiry> | null,
+) {
+  const latest = source.latest;
   const messages: string[] = [];
   let tone = "warn";
   if (latest?.outcome === "down") {
@@ -309,7 +314,8 @@ function buildDiagnostics(source: CheckInfo, latest: Sample | null, tls: ReturnT
     ]
       .filter(Boolean)
       .join(" ");
-    messages.push(latest.detail ? `${head}: ${latest.detail}` : head);
+    const message = detail?.latest?.detail;
+    messages.push(message ? `${head}: ${message}` : head);
   }
   if (source.stale) {
     messages.push(
@@ -328,6 +334,7 @@ function buildDiagnostics(source: CheckInfo, latest: Sample | null, tls: ReturnT
 export function CheckDetailPanel({
   source,
   detail,
+  tls,
   inStartupGrace,
   samples,
   historyFilter,
@@ -339,6 +346,7 @@ export function CheckDetailPanel({
 }: {
   source: CheckInfo | undefined;
   detail: CheckDetail | undefined;
+  tls: ReturnType<typeof formatTlsExpiry> | null;
   inStartupGrace: boolean;
   samples: readonly Sample[];
   historyFilter: HistoryFilter;
@@ -361,9 +369,8 @@ export function CheckDetailPanel({
   const latest = source.latest ?? null;
   const outcomeText = checkOutcomeLabel(source, inStartupGrace);
   const outcomeTone = checkOutcomeTone(source);
-  const tls = latest?.tls_expires_at_ms != null ? formatTlsExpiry(latest.tls_expires_at_ms, nowMs) : null;
 
-  const { messages, tone } = buildDiagnostics(source, latest, tls);
+  const { messages, tone } = buildDiagnostics(source, detail, tls);
   const stats = summarizeSamples(samples);
   function history(filter: HistoryFilter) {
     const failures = filter === "failures" && samples.length > 0;

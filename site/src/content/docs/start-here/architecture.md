@@ -56,7 +56,7 @@ uptime reports, or [list open and recovered incidents](/api/operations/listincid
 Your tools can read the same results as the dashboard without parsing HTML
 or accessing SQLite.
 
-Use `/api/v1/status` for a summary, `/api/v1/checks/{id}` for one check,
+Use `/api/v1/status?view=summary` for polling, `/api/v1/checks/{id}` for one check,
 and `/api/v1/checks/{id}/history` for past results. See the
 [API reference](/api/) for all endpoints.
 

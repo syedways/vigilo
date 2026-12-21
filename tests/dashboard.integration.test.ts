@@ -1,7 +1,11 @@
 // @vitest-environment happy-dom
 import { describe, expect, it } from "bun:test";
+import { Database } from "bun:sqlite";
 import { gzipSync } from "node:zlib";
-import spec from "../site/public/openapi.json";
+import { mkdtempDisposable } from "node:fs/promises";
+import { join } from "node:path";
+import { checkServer, fixturePrefix, request, writeConfig } from "./fixtures";
+import { spec, validate } from "./openapi";
 
 import { initIncidents } from "../web/incidents";
 import { axisTime, dateFormats, localTime } from "../web/time";
@@ -17,6 +21,7 @@ import {
   MAX_BACKOFF_MS,
   POLL_INTERVAL_MS,
   STALE_AFTER_MS,
+  type Sample,
   type ServerInfo,
   type StatusSnapshot,
   UNGROUPED_KEY,
@@ -117,6 +122,7 @@ function createDomHarness(initialPage: "overview" | "checks" | "agents" | "incid
 }
 
 describe("Interactive dashboard", () => {
+  const statusPath = "/api/v1/status?view=summary";
   const sampleDefaults = { reason: null, detail: null, status_code: null, tls_expires_at_ms: null };
   const server = { started_at_ms: 0, uptime_ms: 10, startup_grace_ms: 100, in_startup_grace: true };
 
@@ -138,6 +144,20 @@ describe("Interactive dashboard", () => {
       expect(isDetail({ ...tcp, kind: "http", expected_status, follow_redirects: false })).toBe(false);
     }
     expect(isStatus(status)).toBe(true);
+    const { detail, tls_expires_at_ms, ...summary } = sample;
+    const compact = { ...tcp, latest: summary };
+    expect(isStatus({ ...status, checks: [compact] })).toBe(true);
+    expect(isDetail(compact)).toBe(false);
+    expect(history(summary)).toBe(false);
+    for (const latest of [
+      { ...summary, source: "host" }, { ...summary, source: "" },
+      { ...summary, checked_at_ms: null }, { ...summary, duration_ms: -1 },
+      { ...summary, reason: "timeout" }, { ...summary, outcome: "down" },
+      { ...summary, outcome: "down", reason: "unknown" }, { ...summary, status_code: 1000 },
+    ]) expect(isStatus({ ...status, checks: [{ ...tcp, latest }] })).toBe(false);
+    const unseen = { name: "host", online: false, last_contact_ms: null };
+    expect(isStatus({ ...status, agents: [unseen, unseen] })).toBe(false);
+    expect(isStatus({ ...status, agents: [{ ...unseen, online: true }] })).toBe(false);
     for (const id of ["", "Bad", "../api", "\ud800"]) {
       const check = { ...tcp, id };
       expect(isStatus({ ...status, checks: [check] })).toBe(false);
@@ -163,12 +183,13 @@ describe("Interactive dashboard", () => {
     const latest = { ...sampleDefaults, source: "storage", checked_at_ms: now, duration_ms: 0, outcome: "down", reason: "job_failed" };
     let check: CheckDetail = { id: "backup", name: "backup", group: null, link: null, kind: "reported", stale: true, latest, interval_ms: 60000, timeout_ms: 0, expected_status: null, follow_redirects: null };
     let history = [latest];
+    let mismatch = false;
     const handle = initDashboard(document, async (input) => {
       const path = new URL(String(input), window.location.href).pathname;
-      if (path === "/api/v1/status") return jsonResponse({
+      if (String(input) === statusPath) return jsonResponse({
         captured_at_ms: now, server: { ...server, started_at_ms: now, uptime_ms: 0 }, checks: [check], agents: [],
       });
-      if (path === "/api/v1/checks/backup") return jsonResponse(check);
+      if (path === "/api/v1/checks/backup") return jsonResponse(mismatch ? { ...check, name: "other" } : check);
       if (path === "/api/v1/checks/backup/history") return jsonResponse({ samples: history, next_cursor: null });
       return new Response(null, { status: 404 });
     });
@@ -184,6 +205,11 @@ describe("Interactive dashboard", () => {
       expect(panel.querySelector("tbody")?.textContent).not.toContain("0 ms");
       expect(harness.main.querySelector('tr[data-check-id="backup"]')?.textContent).not.toContain("0 ms");
 
+      mismatch = true;
+      await handle.refresh();
+      expect(harness.main.querySelector(".check-detail")).toBe(panel);
+      expect(harness.live.textContent).toContain("Disconnected");
+      mismatch = false;
       check = { ...check, latest: null, stale: false };
       history = [{ ...latest, outcome: "up", reason: null }];
       await handle.refresh();
@@ -858,7 +884,7 @@ describe("Interactive dashboard", () => {
       checks = [
         { ...healthy[0], latest: null },
         { ...healthy[1], kind: "reported", stale: true, latest: null },
-        { ...healthy[2], kind: "reported", stale: true },
+        { ...healthy[2], kind: "reported", stale: true, latest: { ...up, source: "host", duration_ms: 0 } },
       ];
       incidents = [incident, { ...incident, id: 3, check_id: "probe-2", check_name: "Probe 2", reason: "stale_success" },
         { ...incident, id: 2, check_id: "removed", check_name: "removed" }];
@@ -958,7 +984,7 @@ describe("Interactive dashboard", () => {
     }
   });
 
-  for (const deniedPath of [overviewPath, "/api/v1/status"]) {
+  for (const deniedPath of [overviewPath, statusPath]) {
     it("clears overview evidence on delayed denial from " + deniedPath, async () => {
       const ui = createDomHarness("overview");
       const status = { captured_at_ms: 3000, checks: [backup], agents: [], server };
@@ -991,9 +1017,9 @@ describe("Interactive dashboard", () => {
     });
   }
 
-  it("enforces pilot workload refresh traffic and DOM element budgets", async () => {
+  it("enforces refresh traffic and DOM budgets for 46 active probes", async () => {
     const now = 1797382800000;
-    const checks: CheckInfo[] = Array.from({ length: 46 }, (_, idx) => {
+    const checks: CheckInfo<Sample>[] = Array.from({ length: 46 }, (_, idx) => {
       const isTcp = idx % 8 === 0;
       const isDown = idx === 1 || idx === 8;
       const id = idx < 23 ? `probe-${String(idx + 1).padStart(2, "0")}-internal` : `producer-${String(idx - 22).padStart(2, "0")}-internal`;
@@ -1043,7 +1069,91 @@ describe("Interactive dashboard", () => {
       })),
       next_cursor: null,
     };
-    const payloads = [JSON.stringify(statusSnapshot), JSON.stringify(firing)];
+    await checkOverviewBudget(JSON.stringify(statusSnapshot), JSON.stringify(firing));
+  });
+
+  it("budgets a live refresh for 23 probes, 23 reported checks and six agents", async () => {
+    await using fixture = await mkdtempDisposable(fixturePrefix);
+    const dbPath = join(fixture.path, "state.db");
+    const now = Date.now();
+    const hosts = Array.from({ length: 6 }, (_, index) => `host-${index + 1}`);
+    const tokens = Object.fromEntries(hosts.map((host, i) => [host, {
+      agent: (20 + i).toString().repeat(32),
+      source: (10 + i).toString().repeat(32),
+    }]));
+    const agents: Record<string, { token_file: string }> = {};
+    const sources: Record<string, { token_file: string }> = {};
+    for (const host of hosts) {
+      const token_file = join(fixture.path, host);
+      await Bun.write(token_file, tokens[host].source);
+      sources[host] = { token_file };
+      const agentFile = join(fixture.path, host + "-agent");
+      await Bun.write(agentFile, tokens[host].agent);
+      agents[host] = { token_file: agentFile };
+    }
+
+    const checks: Record<string, object> = {};
+    const reports = Array.from({ length: 23 }, (_, i) => {
+      const number = String(i + 1).padStart(2, "0");
+      const probe = `probe-${number}-internal`;
+      checks[probe] = {
+        ...(i < 20 ? { url: `https://service-${number}.internal/` } : { address: "127.0.0.1:1" }),
+        group: "Web", name: i % 3 === 0 ? `Service ${number}` : probe,
+        ...(i % 5 === 0 ? { link: `https://service-${number}.internal/` } : {}),
+        interval: "30s",
+      };
+      const source = hosts[i % hosts.length];
+      const check = `producer-${number}-internal`;
+      checks[check] = { group: "Hosts", kind: "reported", source, interval: "2m", report_within: "5m", failure_threshold: 1 };
+      return {
+        source, check, run_id: crypto.randomUUID(), observed_at_ms: now - i * 1000, stage: "copy",
+        outcome: i < 2 ? "failure" : "success", exit_status: i < 2 ? 23 : 0,
+      };
+    });
+    const config = await writeConfig(fixture.path, {
+      auth: "none", startup_grace: "1h", storage: { path: dbPath }, checks, agents, sources,
+    });
+    await checkServer(config, "SIGTERM", async address => {
+      window.happyDOM.setURL(address);
+      // seed fixed probe results during startup grace so full and compact snapshots see identical samples.
+      using db = new Database(dbPath, { create: false });
+      const insert = db.prepare(`INSERT INTO check_results
+        (check_name, source, checked_at_ms, duration_ms, outcome, status_code, tls_expires_at_ms)
+        VALUES (?, 'server', ?, ?, 'up', ?, ?)`);
+      const probes = Object.keys(checks).filter(id => id.startsWith("probe-"));
+      expect(probes).toHaveLength(23);
+      for (const [i, id] of probes.entries()) {
+        insert.run(id, now - i * 1000, 15 + i, i < 20 ? 200 : null, i < 20 ? now + 60 * 86_400_000 : null);
+      }
+      for (const host of hosts) {
+        const heartbeat = await request(address, "/api/v1/report/heartbeat", {
+          method: "POST", headers: { authorization: "Bearer " + tokens[host].agent },
+          body: JSON.stringify({ name: host }),
+        });
+        expect(heartbeat.status, heartbeat.body).toBe(204);
+        const res = await request(address, "/api/v1/report/results", {
+          method: "POST", headers: { authorization: "Bearer " + tokens[host].source },
+          body: JSON.stringify(reports.filter(report => report.source === host)),
+        });
+        expect(res.status, res.body).toBe(204);
+      }
+      const full = JSON.parse((await request(address, "/api/v1/status")).body);
+      validate(spec.components.schemas.StatusSnapshot, full);
+      expect(full.checks.filter(check => check.latest.result)).toHaveLength(23);
+      const status = await request(address, statusPath);
+      const summary = JSON.parse(status.body);
+      validate(spec.components.schemas.StatusSummary, summary);
+      expect(summary.agents).toEqual(full.agents);
+      expect(summary.agents.filter(agent => agent.online)).toHaveLength(6);
+      expect(summary.checks).toEqual(full.checks.map(({ latest: { detail, result, tls_expires_at_ms, ...latest }, ...check }) => ({ ...check, latest })));
+      const firing = await request(address, overviewPath);
+      expect(JSON.parse(firing.body).incidents.map(item => item.reason)).toEqual(["job_failed", "job_failed"]);
+      await checkOverviewBudget(status.body, firing.body);
+    });
+  });
+
+  async function checkOverviewBudget(statusJson: string, firingJson: string) {
+    const payloads = [statusJson, firingJson];
     const pollBytes = payloads.reduce((total, body) => total + Buffer.byteLength(body), 0);
     const pollGzipBytes = payloads.reduce((total, body) => total + gzipSync(body, { level: 9 }).length, 0);
     expect(pollBytes).toBeLessThanOrEqual(16 * 1024);
@@ -1053,15 +1163,18 @@ describe("Interactive dashboard", () => {
     expect(pollGzipBytes * pollsPerMin).toBeLessThanOrEqual(20 * 1024);
 
     const harness = createDomHarness("overview");
+    const paths: string[] = [];
+    const handle = initDashboard(document, async (input) => {
+      const path = String(input);
+      paths.push(path);
+      if (path === overviewPath) return new Response(firingJson);
+      if (path === statusPath) return new Response(statusJson);
+      return new Response("not found", { status: 404 });
+    })!;
     try {
-      const handle = initDashboard(document, async (input) => {
-        const path = String(input);
-        if (path === overviewPath) return jsonResponse(firing);
-        if (path === "/api/v1/status") return jsonResponse(statusSnapshot);
-        return new Response("not found", { status: 404 });
-      });
-      expect(handle).toBeDefined();
-      await handle!.refresh();
+      paths.length = 0;
+      await handle.refresh();
+      expect(paths.sort()).toEqual([overviewPath, statusPath]);
       const elementCount = harness.root.querySelectorAll("*").length;
       expect(elementCount).toBeLessThanOrEqual(1000);
       expect(harness.main.querySelectorAll("tr[data-check-id]").length).toBe(46);
@@ -1071,11 +1184,11 @@ describe("Interactive dashboard", () => {
       expect(harness.root.querySelectorAll("*").length).toBeLessThanOrEqual(1000);
       expect(harness.main.querySelectorAll("section[data-config-group]").length).toBe(2);
       expect(harness.main.querySelectorAll("tr[data-check-id]").length).toBe(46);
-      handle!.destroy();
     } finally {
+      handle.destroy();
       harness.restoreGlobal();
     }
-  });
+  }
 
   it("handles grouping, search, filters, focus preservation, stale, backoff, and 401 halt", async () => {
     const now = 1797382800000;
@@ -1096,8 +1209,7 @@ describe("Interactive dashboard", () => {
         if (input === overviewPath) return jsonResponse(emptyIncidents);
         if (mode === "unauth") return new Response("unauthorized", { status: 401 });
         if (mode === "fail") return new Response("unavailable", { status: 503 });
-        const path = String(input);
-        if (path === "/api/v1/status") {
+        if (String(input) === statusPath) {
           return jsonResponse({
             captured_at_ms: now,
             server: { started_at_ms: now - 65_000, uptime_ms: 65_000, startup_grace_ms: 0, in_startup_grace: false },
@@ -1360,13 +1472,13 @@ describe("Interactive dashboard", () => {
         if (denyPoll) return new Response(null, { status: 403 });
         const reqUrl = new URL(String(input), "http://127.0.0.1");
         const path = reqUrl.pathname;
-        if (path === "/api/v1/status") {
+        if (String(input) === statusPath) {
           return jsonResponse({
             captured_at_ms: now,
             server: { started_at_ms: now - 65_000, uptime_ms: 65_000, startup_grace_ms: 0, in_startup_grace: false },
             // extra fields on a summary cannot establish a valid check detail
             checks: checksPayload.map(check => check.id === "db"
-              ? { ...check, kind: "http", interval_ms: 1000, timeout_ms: 200, follow_redirects: false, expected_status: [204] } : check),
+              ? { ...check, interval_ms: 1000, timeout_ms: 200, follow_redirects: false, expected_status: [204] } : check),
             agents: agentsPayload,
           });
         }

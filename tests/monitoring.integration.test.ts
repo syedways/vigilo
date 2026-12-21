@@ -81,7 +81,10 @@ it("reads monitoring data through the published contract across inserts and rest
     await read("/status", 401, "GET", "cd".repeat(32));
     await read("/status", 401, "GET", "invalid");
     await read("/status", 405, "POST");
-    await read("/status?filter=x", 400);
+    await read("/status?view=summary", 401, "GET", "ef".repeat(32));
+    for (const query of ["filter=x", "view=", "view=full", "view=summary&extra=x", "view=summary&view=summary", "view=%ZZ"]) {
+      await read("/status?" + query, 400);
+    }
     await read("/agents/unknown", 404);
     await read("/sources/unknown", 404);
     await read("/sources", 401, "GET", "ef".repeat(32));
@@ -119,6 +122,7 @@ it("reads monitoring data through the published contract across inserts and rest
       { id: "web", name: "web", kind: "tcp", group: null, link: null, stale: false, latest: null },
     ]);
     expect(pendingSnapshot.agents).toEqual([unseen]);
+    expect((await read("/status?view=summary")).checks).toEqual(pendingSnapshot.checks);
     const now = Date.now();
     const insert = db.prepare("INSERT INTO check_results(check_name,source,checked_at_ms,duration_ms,outcome,status_code) VALUES ('api','server',?,?, 'up',200)");
     insert.run(now - 3 * 3600_000, 5);
@@ -205,6 +209,8 @@ it("reads monitoring data through the published contract across inserts and rest
     const failure = await request(address, "/api/v1/agents", { headers });
     expect(failure.status).toBe(503);
     validate(spec.components.responses.unavailable.content["application/json"].schema, JSON.parse(failure.body));
+    expect((await request(address, "/api/v1/status?view=bad", { headers })).status).toBe(400);
+    expect((await request(address, "/api/v1/status?view=summary", { headers })).status).toBe(503);
     const statusFailure = await request(address, "/api/v1/status", { headers });
     expect(statusFailure.status).toBe(503);
     validate(spec.components.responses.unavailable.content["application/json"].schema, JSON.parse(statusFailure.body));

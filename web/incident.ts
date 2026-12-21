@@ -54,11 +54,9 @@ export function incidentTitle(item: Incident) {
 }
 
 export function validateOverview(inventory: CheckInfo[], firing: Decoded<typeof isIncidents>) {
-  const checks = new Map(inventory.map((check) => [check.id, check.name]));
   const { incidents, next_cursor } = firing;
   // a removed check can still have a stored incident under its id.
   if (
-    checks.size !== inventory.length ||
     incidents.length > 3 ||
     (next_cursor && incidents.length !== 3) ||
     new Set(incidents.map((item) => item.check_id)).size !== incidents.length ||
@@ -66,7 +64,7 @@ export function validateOverview(inventory: CheckInfo[], firing: Decoded<typeof 
       (item, index) =>
         item.state !== "firing" ||
         item.recovered_at_ms !== null ||
-        item.check_name !== (checks.get(item.check_id) ?? item.check_id) ||
+        item.check_name !== (inventory.find((check) => check.id === item.check_id)?.name ?? item.check_id) ||
         (index > 0 && incidents[index - 1]!.id <= item.id),
     )
   )

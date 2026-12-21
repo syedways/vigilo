@@ -24,14 +24,24 @@ struct ServerInfo {
 }
 
 #[json]
-struct CheckInfo {
+struct SampleSummary {
+  source: string,
+  checked_at_ms: int64,
+  duration_ms: int64,
+  outcome: string,
+  reason: Option<string>,
+  status_code: Option<int>,
+}
+
+#[json]
+struct CheckInfo<T> {
   id: string,
   name: string,
   kind: string,
   group: Option<string>,
   link: Option<string>,
   stale: bool,
-  latest: Option<storage.Sample>,
+  latest: Option<T>,
 }
 
 #[json]
@@ -54,7 +64,7 @@ struct CheckDetail {
 }
 
 #[json]
-struct CheckList { checks: Slice<CheckInfo> }
+struct CheckList { checks: Slice<CheckInfo<storage.Sample>> }
 
 #[json]
 struct AgentInfo { name: string, last_contact_ms: Option<int64>, online: bool }
@@ -63,10 +73,10 @@ struct AgentInfo { name: string, last_contact_ms: Option<int64>, online: bool }
 struct AgentList { agents: Slice<AgentInfo> }
 
 #[json]
-struct StatusSnapshot {
+struct StatusSnapshot<T> {
   captured_at_ms: int64,
   server: ServerInfo,
-  checks: Slice<CheckInfo>,
+  checks: Slice<CheckInfo<T>>,
   agents: Slice<AgentInfo>,
 }
 
@@ -279,7 +289,7 @@ pub fn read_routes() -> Slice<ReadRoute> {
     .map(|operation| {
       let (path, scope, allows_query) = match operation {
         Read.Server => ("/api/v1/server", ReadScope.Monitoring, false),
-        Read.Status => ("/api/v1/status", ReadScope.Monitoring, false),
+        Read.Status => ("/api/v1/status", ReadScope.Monitoring, true),
         Read.Checks => ("/api/v1/checks", ReadScope.Monitoring, false),
         Read.Check => ("/api/v1/checks/{id}", ReadScope.Monitoring, false),
         Read.History => (
@@ -455,19 +465,30 @@ fn monitoring_read(
     },
     Read.Server => Ok(server_info(handler.overview, clock())),
     Read.Status => {
+      let summary = query != ""
+      if summary {
+        let params = parse_params(query)?
+        if params.length() != 1 || params.get("view") != Some("summary") {
+          return Err(ApiError.Invalid)
+        }
+      }
       let samples = check_samples(handler.history, ctx)?
       let contacts = agent_contacts(handler.agents, ctx)?
       // a heartbeat can land during the reads. evaluate all rows at one time afterward.
       let now = clock()
       let server = server_info(handler.overview, now)
-      let checks = check_list(handler.history, samples, now)?
       let agents = agent_list(handler.agents, contacts, now)
       let captured_at_ms = now.UnixMilli()
+      if summary {
+        let checks = check_list(handler.history, samples, now, sample_summary)?
+        return Ok(StatusSnapshot { captured_at_ms, server, checks, agents })
+      }
+      let checks = check_list(handler.history, samples, now, |s| s)?
       Ok(StatusSnapshot { captured_at_ms, server, checks, agents })
     },
     Read.Checks => {
       let samples = check_samples(handler.history, ctx)?
-      let checks = check_list(handler.history, samples, clock())?
+      let checks = check_list(handler.history, samples, clock(), |s| s)?
       Ok(CheckList { checks })
     },
     Read.Check => {
@@ -627,11 +648,23 @@ fn check_samples(
   history.load(ctx, history.check_ids, None).map_err(storage_unavailable)
 }
 
-fn check_list(
+fn sample_summary(sample: storage.Sample) -> SampleSummary {
+  SampleSummary {
+    source: sample.source,
+    checked_at_ms: sample.checked_at_ms,
+    duration_ms: sample.duration_ms,
+    outcome: sample.outcome,
+    reason: sample.reason,
+    status_code: sample.status_code,
+  }
+}
+
+fn check_list<T>(
   history_opt: Option<History>,
   samples: CheckSamples,
   now: time.Time,
-) -> Result<Slice<CheckInfo>, ApiError> {
+  project: fn(storage.Sample) -> T,
+) -> Result<Slice<CheckInfo<T>>, ApiError> {
   let Some(history) = history_opt else {
     return Ok([])
   }
@@ -643,7 +676,7 @@ fn check_list(
     group: status.group,
     link: status.link,
     stale: status.stale,
-    latest: status.latest,
+    latest: status.latest.map(project),
   }))
 }
 

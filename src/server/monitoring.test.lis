@@ -233,8 +233,14 @@ fn sources_share_one_snapshot_and_keep_empty_registrations() -> Result<(), error
   let ctx = context.Background()
   let now = time.UnixMilli(200)
   let assert Ok(samples) = check_samples(Some(history), ctx)
-  let assert Ok(api) = check_list(Some(history), samples, now)
-  assert api.length() == 3
+  let assert Ok(api) = check_list(Some(history), samples, now, |s| s)
+  let assert Ok(summary) = check_list(
+    Some(history),
+    samples,
+    now,
+    sample_summary,
+  )
+  assert api.length() == 3 && summary.length() == 3
   assert queries == 1
   queries = 0
   let page = check_snapshot(history, ctx, "a", || now)?
@@ -280,7 +286,9 @@ fn monitoring_evaluates_contacts_received_during_reads_at_one_time() -> Result<(
       req,
       || now,
     )
-    let agents = if let Some(snapshot) = assert_type<StatusSnapshot>(body) {
+    let agents = if let Some(snapshot) = assert_type<StatusSnapshot<storage.Sample>>(
+      body,
+    ) {
       assert snapshot.captured_at_ms == contact.UnixMilli()
       assert snapshot.server.uptime_ms == 1000
       snapshot.agents
