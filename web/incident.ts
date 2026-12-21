@@ -2,6 +2,8 @@ import {
   type CheckInfo,
   identity,
   reportId,
+  isCheckName,
+  isDiagnostic,
   isFailure,
   matchesSource,
   cursor,
@@ -9,6 +11,7 @@ import {
   timestamp,
   nonnegative,
   statusCode,
+  nonemptyText,
 } from "./model";
 
 type Guard<T> = (value: unknown) => value is T;
@@ -37,16 +40,16 @@ export const maybeText = nullable(text);
 export const maybeStatus = nullable(statusCode);
 export const maybeTime = nullable(timestamp);
 export const evidenceFields = {
-  source: text,
-  reason: maybeText,
+  source: reportId,
+  reason: nullable(nonemptyText),
   status_code: maybeStatus,
-  detail: maybeText,
-  suppressed_by: maybeText,
-  silenced_by: maybeText,
+  detail: isDiagnostic,
+  suppressed_by: nullable(identity),
+  silenced_by: nullable(identity),
   consecutive_failures: nonnegative,
   consecutive_successes: nonnegative,
 };
-export const isIncident = shape({
+const incident = shape({
   ...evidenceFields,
   id: positive,
   check_id: identity,
@@ -58,8 +61,11 @@ export const isIncident = shape({
   last_evidence_at_ms: timestamp,
   next_reminder_at_ms: maybeTime,
 });
+export type Incident = Decoded<typeof incident>;
+export function isIncident(value: unknown): value is Incident {
+  return incident(value) && isCheckName(value.check_name, value.check_id);
+}
 export const isIncidents = shape({ incidents: list(isIncident), next_cursor: cursor });
-export type Incident = Decoded<typeof isIncident>;
 export function incidentTitle(item: Incident) {
   return "#" + item.id + " · " + item.check_name;
 }
@@ -78,7 +84,6 @@ export function overviewSources(
     sources.size !== incidents.length ||
     incidents.some(
       (item, index) =>
-        !reportId(item.source) ||
         (item.source !== "server" && !reportId(item.check_id)) ||
         !isFailure(item.source, item.reason, item.status_code) ||
         !matchesSource(known.get(item.check_id), item.source) ||

@@ -146,8 +146,38 @@ export function reportId(value: unknown): value is string {
   return identity(value) && value.length <= 128;
 }
 
+export function nonemptyText(value: unknown): value is string {
+  return typeof value === "string" && value.length > 0 && !/[\0\uD800-\uDFFF]/u.test(value);
+}
+
 export function cursor(value: unknown): value is string | null {
-  return value === null || (typeof value === "string" && value.length > 0 && !/[\uD800-\uDFFF]/u.test(value));
+  return value === null || nonemptyText(value);
+}
+
+const utf8 = new TextEncoder();
+
+function boundedText(value: unknown, bytes: number): value is string {
+  return nonemptyText(value) && value.length <= bytes && utf8.encode(value).length <= bytes;
+}
+
+export function isDiagnostic(value: unknown): value is string | null {
+  return value === null || boundedText(value, 256);
+}
+
+function label(value: unknown, bytes: number): value is string {
+  // match Go's strings.TrimSpace, which preserves U+FEFF and trims U+0085.
+  return boundedText(value, bytes) && !/^\p{White_Space}|\p{White_Space}$|[\r\n]/u.test(value);
+}
+
+function printable(value: string, allowTab = false) {
+  for (const char of value) {
+    if (char === "\x7f" || (char < " " && !(allowTab && char === "\t"))) return false;
+  }
+  return true;
+}
+
+export function isCheckName(value: unknown, id: string): value is string {
+  return value === id || (label(value, 128) && printable(value, true));
 }
 
 export function nonnegative(value: unknown): value is number {
@@ -169,10 +199,6 @@ function duration(value: unknown): value is number {
 
 export function timestamp(value: unknown): value is number {
   return typeof value === "number" && Number.isInteger(value) && Math.abs(value) <= 8.64e15;
-}
-
-function nullableString(value: unknown) {
-  return value === null || typeof value === "string";
 }
 
 export function isFailure(source: string, reason: unknown, status: unknown) {
@@ -208,7 +234,7 @@ function isSample(value: unknown): value is Sample {
       (timestamp(tls_expires_at_ms) &&
         value.source === "server" &&
         (value.status_code !== null || value.reason === "error"))) &&
-    (value.outcome === "up" ? detail === null : nullableString(detail))
+    (value.outcome === "up" ? detail === null : isDiagnostic(detail))
   );
 }
 
@@ -232,18 +258,15 @@ export function checkSource(check: CheckInfo, known: string | null | undefined, 
 }
 
 function isCheck(value: unknown, valid = isSummary): value is CheckInfo {
+  if (!record(value)) return false;
+  const { id, kind, name, group, link, latest } = value;
   return (
-    record(value) &&
-    (value.kind === "reported"
-      ? reportId(value.id)
-      : (value.kind === "http" || value.kind === "tcp") && identity(value.id)) &&
-    typeof value.name === "string" &&
-    value.name.length > 0 &&
+    ((kind === "reported" && reportId(id)) || ((kind === "http" || kind === "tcp") && identity(id))) &&
+    isCheckName(name, id) &&
     typeof value.stale === "boolean" &&
-    nullableString(value.group) &&
-    nullableString(value.link) &&
-    (value.latest === null ||
-      (valid(value.latest) && (value.kind === "reported") === (value.latest.source !== "server")))
+    (group === null || label(group, 64)) &&
+    (link === null || safeHttpUrl(link) !== null) &&
+    (latest === null || (valid(latest) && (kind === "reported") === (latest.source !== "server")))
   );
 }
 
@@ -332,17 +355,20 @@ export const AGENT_STATUS: Record<AgentStatus, { label: string; tone: Tone }> = 
   never_seen: { label: "Never seen", tone: "warn" },
 };
 
-export function safeHttpUrl(raw?: string | null): string | null {
-  if (!raw) return null;
-  const trimmed = raw.trim();
-  return /^https?:\/\//i.test(trimmed) ? trimmed : null;
+export function safeHttpUrl(raw: unknown): string | null {
+  // check the authority without reparsing Go's escaped links as browser URLs.
+  return nonemptyText(raw) &&
+    /^https?:\/\/(?:\[[^\s@/?#\\]+\]|[^\s@/?#:\\[]+)(?::\d*)?(?:[/?#]|$)/.test(raw) &&
+    printable(raw)
+    ? raw
+    : null;
 }
 
 function compareText(a: string, b: string): number {
   return a.localeCompare(b, undefined, { sensitivity: "base" }) || a.localeCompare(b);
 }
 
-function groupKey(label: string): string {
+function groupKey(label: string | null): string {
   return label ? "group:" + label : UNGROUPED_KEY;
 }
 
@@ -361,7 +387,7 @@ export function filterChecks(
     (check) =>
       (!needle || `${check.id}\n${check.name}\n${check.group ?? ""}`.toLowerCase().includes(needle)) &&
       (statusFilter === "all" || checkGroup(check) === statusFilter) &&
-      (groupFilter === "all" || groupKey(check.group?.trim() ?? "") === groupFilter),
+      (groupFilter === "all" || groupKey(check.group) === groupFilter),
   );
 }
 
@@ -401,9 +427,8 @@ function configuredBuckets(checks: readonly CheckInfo[]) {
     { key: string; label: string; checks: CheckInfo[]; attention: number; pending: number; up: number }
   >();
   for (const check of checks) {
-    const trimmed = check.group?.trim() ?? "";
-    const key = groupKey(trimmed);
-    const label = trimmed || UNGROUPED_LABEL;
+    const key = groupKey(check.group);
+    const label = check.group ?? UNGROUPED_LABEL;
     let bucket = buckets.get(key);
     if (!bucket) {
       bucket = { key, label, checks: [], attention: 0, pending: 0, up: 0 };

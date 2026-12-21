@@ -125,6 +125,7 @@ describe("Interactive dashboard", () => {
   const statusPath = "/api/v1/status?view=summary";
   const sampleDefaults = { reason: null, detail: null, status_code: null, tls_expires_at_ms: null };
   const server = { started_at_ms: 0, uptime_ms: 10, startup_grace_ms: 100, in_startup_grace: true };
+  const invalidDiagnostics = ["", "x".repeat(257), "é".repeat(128) + "x", "\ud800", "\0"];
 
   it("requires strictly increasing ASCII check IDs and agent names", () => {
     const status = { captured_at_ms: 10, server, checks: [], agents: [] };
@@ -184,6 +185,78 @@ describe("Interactive dashboard", () => {
       await handle.refresh();
       expect(ui.live.textContent).toContain("Disconnected");
       expect(ui.main.querySelector(".check-detail")).toBe(panel);
+    } finally {
+      handle.destroy();
+      ui.restoreGlobal();
+    }
+  });
+
+  it("validates labels and links in both summaries and details", () => {
+    const id = "a".repeat(129);
+    const probe = { id, name: id, group: null, link: null, kind: "tcp", stale: false, latest: null,
+      interval_ms: 1000, timeout_ms: 2, expected_status: null, follow_redirects: null };
+    const boundary = { name: "é".repeat(64), group: "😀".repeat(16), link: "https://example.com/" + "%C3%A9".repeat(400) };
+    for (const [fields, valid] of [
+      [{}, true], [boundary, true],
+      [{ name: "a\tb", group: "\uFEFF", link: "http://[fe80::1%25eth0]:80/path@host?q=a b" }, true],
+      [{ group: "" }, false], [{ group: "g".repeat(65) }, false], [{ group: boundary.group + "x" }, false],
+      [{ group: "\u0085" }, false], [{ group: " g" }, false], [{ group: "g\nh" }, false],
+      [{ name: " " }, false], [{ name: "a\u0001b" }, false], [{ name: boundary.name + "x" }, false],
+      [{ link: "" }, false], [{ link: "https:///missing" }, false], [{ link: "https://user@host" }, false],
+      [{ link: "javascript:alert(1)" }, false],
+    ] as const) {
+      const check = { ...probe, ...fields };
+      expect(isStatus({ captured_at_ms: 10, server, checks: [check], agents: [] })).toBe(valid);
+      expect(isDetail(check)).toBe(valid);
+    }
+    // U+FEFF is a valid group distinct from an unset group.
+    expect(configuredGroups([{ ...probe, group: "\uFEFF" }, probe])).toHaveLength(2);
+  });
+
+  it("keeps the focused group and detail when a refresh has malformed metadata or evidence", async () => {
+    const ui = createDomHarness("checks");
+    const latest = { source: "server", checked_at_ms: 1, duration_ms: 2, outcome: "down", reason: "timeout", status_code: null };
+    const probe = { id: "db", name: "DB", kind: "tcp", group: "Hosts", link: null, stale: false, latest };
+    let metadata = {};
+    let detail = "";
+    const handle = initDashboard(document, async input => {
+      const check = { ...probe, ...metadata };
+      if (input === statusPath) return jsonResponse({ captured_at_ms: 10, server, checks: [check], agents: [] });
+      if (input === "/api/v1/checks/db") return jsonResponse({
+        ...check, latest: { ...latest, tls_expires_at_ms: null, result: null, detail },
+        interval_ms: 1000, timeout_ms: 100, expected_status: null, follow_redirects: null,
+      });
+      return jsonResponse({ samples: [], next_cursor: null });
+    })!;
+    try {
+      await handle.refresh();
+      expect(ui.live.textContent).toContain("Disconnected");
+      expect(ui.main.textContent).toContain("No results yet.");
+      detail = "é".repeat(128);
+      await handle.refresh();
+      expect(ui.live.textContent).toContain("Live");
+      const panel = ui.main.querySelector(".check-detail")!;
+      expect(panel.textContent).toContain(detail);
+      const select = ui.main.querySelector<HTMLSelectElement>("#check-group-filter")!;
+      select.value = "group:Hosts";
+      select.dispatchEvent(new Event("change"));
+      select.focus();
+      for ([metadata, detail] of [
+        [{ group: "" }, "timeout"], [{ group: "g".repeat(65) }, "timeout"], [{ link: "" }, "timeout"],
+        ...invalidDiagnostics.map(message => [{}, message] as const),
+      ] as const) {
+        await handle.refresh();
+        expect(ui.live.textContent).toContain("Disconnected");
+        expect(ui.main.querySelector(".check-detail")).toBe(panel);
+        expect(select.hidden).toBe(false);
+        expect(document.activeElement).toBe(select);
+        expect(select.value).toBe("group:Hosts");
+      }
+      metadata = { group: null };
+      detail = "probe timed out";
+      await handle.refresh();
+      expect(ui.live.textContent).toContain("Live");
+      expect(select.hidden).toBe(true);
     } finally {
       handle.destroy();
       ui.restoreGlobal();
@@ -394,7 +467,10 @@ describe("Interactive dashboard", () => {
       const panel = ui.main.querySelector(".check-detail")!;
       expect(panel.textContent).toContain("Pending");
       expect(panel.querySelector("tbody")?.textContent).toContain("Up");
-      const badPages = [[other], [sample, other], [probe], [{ ...sample, duration_ms: 500 }]];
+      const badPages = [
+        [other], [sample, other], [probe], [{ ...sample, duration_ms: 500 }],
+        ...invalidDiagnostics.map(detail => [{ ...sample, outcome: "skipped", detail }]),
+      ];
       for (const page of badPages) {
         samples = page;
         await handle.refresh();
@@ -455,18 +531,27 @@ describe("Interactive dashboard", () => {
     const host = ui.main.querySelector("[data-vigilo-incidents]")!;
     host.textContent = "Last known incidents";
     const unexpected: string[] = [];
+    const invalid = [
+      { opened_at_ms: "now" }, { check_name: "" }, { check_name: "x".repeat(129) },
+      { suppressed_by: " " }, { silenced_by: "" }, { source: "" }, { reason: "" }, { detail: "" },
+    ];
+    let fields = invalid[0];
     const live = initIncidents(document, async (path) => {
       if (String(path) === "/api/v1/incidents?state=firing") {
-        return jsonResponse({ incidents: [{ ...incidentFields, id: 1, state: "firing", check_name: "bad", opened_at_ms: "now", last_evidence_at_ms: 1 }], next_cursor: null });
+        return jsonResponse({ incidents: [{
+          ...incidentFields, id: 1, state: "firing", check_name: "Backup", opened_at_ms: 1, last_evidence_at_ms: 1, ...fields,
+        }], next_cursor: null });
       }
       if (String(path) !== "/api/v1/silences") unexpected.push(String(path));
       return jsonResponse({ silences: [] });
     })!;
     try {
-      await live.refresh();
-      expect(unexpected).toEqual([]);
-      expect(host.textContent).toBe("Last known incidents");
-      expect(ui.live.textContent).toContain("Disconnected");
+      for (fields of invalid) {
+        await live.refresh();
+        expect(unexpected).toEqual([]);
+        expect(host.textContent).toBe("Last known incidents");
+        expect(ui.live.textContent).toContain("Disconnected");
+      }
     } finally {
       live.destroy();
       ui.restoreGlobal();
@@ -1249,6 +1334,7 @@ describe("Interactive dashboard", () => {
       const probe = { ...removed, source: "server" };
       for (const invalid of [
         { incidents: [{ ...incident, reason: null }] },
+        ...invalidDiagnostics.map(detail => ({ incidents: [{ ...incident, detail }] })),
         { incidents: [{ ...incident, reason: "tls" }] },
         { incidents: [{ ...incident, status_code: 503 }] },
         { incidents: [{ ...removed, reason: "future_code" }] },
