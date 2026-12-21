@@ -17,7 +17,7 @@ let
       lab.jobs.snapshot = removeAttrs snapshot [ "reportWithin" ];
       lab.jobs.archive = removeAttrs snapshot [ "successWithin" ] // {
         id = "offsite";
-        unit = "backup@west";
+        unit = "watch@nginx.service";
       };
     };
   };
@@ -58,7 +58,7 @@ assert
     nas.jobs.nas-snapshot = "nightly-backup";
     lab.jobs = {
       lab-snapshot = "nightly-backup";
-      offsite = "backup@west";
+      offsite = "watch@nginx.service";
     };
   };
 assert plan.checks.lab-snapshot.source == "lab" && !(plan.checks.lab-snapshot ? report_within);
@@ -85,7 +85,6 @@ assert lib.all (override: rejects { nas.jobs.snapshot = snapshot // override; })
   { id = "bad/id"; }
   { unit = "backup@"; }
   { unit = "backup-"; }
-  { unit = "backup.service"; }
   { interval = 6; }
   { successWithin = null; }
 ];

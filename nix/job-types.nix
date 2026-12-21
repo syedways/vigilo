@@ -6,9 +6,7 @@ let
     lib.types.strMatching "[a-zA-Z0-9_.:-]+@[a-zA-Z0-9_.@:-]+"
   );
   dropInDir = unit: "${unit}.service.d";
-  jobUnit = lib.types.addCheck concreteUnit (
-    unit: !lib.hasSuffix ".service" unit && builtins.stringLength (dropInDir unit) <= 255
-  );
+  jobUnit = lib.types.addCheck concreteUnit (unit: builtins.stringLength (dropInDir unit) <= 255);
 in
 {
   inherit jobUnit dropInDir;
