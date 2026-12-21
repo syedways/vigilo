@@ -264,6 +264,9 @@ in
             "healthy",
             "mounted",
         )
+        machine.succeed("mount -o remount,bind,ro /mnt/bind")
+        check_storage("mount --writable /mnt/bind", "unhealthy", "not_writable")
+        check_storage("mount --writable /mnt/private", "healthy", "mounted")
         machine.succeed("umount /mnt/bind && umount /mnt/private")
         check_storage("mount --writable /mnt/private", "unhealthy", "not_mounted")
 

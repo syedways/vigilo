@@ -201,7 +201,7 @@ fn observe_filesystem(kind: string, check: FilesystemCheck) -> FilesystemResult 
 struct Mount { path: string, fs_type: string, source: string }
 
 fn decode_mount(value: string) -> Option<string> {
-  if value == "" { return None }
+  if value == "" || strings.ContainsAny(value, "\t\0") { return None }
   let mut rest = value
   let mut decoded = ""
   loop {
@@ -219,6 +219,11 @@ fn decode_mount(value: string) -> Option<string> {
     decoded += prefix + character
     rest = tail.bytes()[3..] as string
   }
+}
+
+fn has_mount_mode(options: string) -> bool {
+  let (mode, _, _) = strings.Cut(options, ",")
+  mode == "ro" || mode == "rw"
 }
 
 fn mounted_at(data: string, id: uint64) -> Option<Mount> {
@@ -242,9 +247,9 @@ fn mounted_at(data: string, id: uint64) -> Option<Mount> {
     }
     let mount_root = decode_mount(root)?
     let path = decode_mount(point)?
-    if !filepath.IsAbs(mount_root) || !filepath.IsAbs(path) || flags == "" || options == "" {
-      return None
-    }
+    if !filepath.IsAbs(mount_root) || !filepath.IsAbs(path) { return None }
+    // bind mounts can have a different mode from the underlying superblock.
+    if !has_mount_mode(flags) || !has_mount_mode(options) { return None }
     found = Some(
       Mount {
         path,

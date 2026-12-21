@@ -27,6 +27,13 @@ fn mount_identity_uses_the_visible_mount_id_and_decodes_fields_once() {
     "",
     row + "\n" + row,
     "42 3 0:7 / /mnt rw - ext4 source",
+    "42 x 0:7 / /mnt rw - ext4 disk rw",
+    "42 3 0:7 relative /mnt rw - ext4 disk rw",
+    "42 3 0:7 / relative rw - ext4 disk rw",
+    "42 3 0:7 / /mnt rw -  disk rw",
+    "42 3 0:7 / /mnt rw - ext4  rw",
+    "42 3 0:7 / /mnt rw - ext4 bad\tsource rw",
+    "42 3 0:7 / /mnt rw - ext4 bad\0source rw",
     "42 3 x:y / /mnt rw - ext4 source rw",
     "42 3 0:7 / /mnt rw ext4 source rw",
     "42 3 0:7 /bad\\777 /mnt rw - ext4 disk rw",
@@ -36,6 +43,22 @@ fn mount_identity_uses_the_visible_mount_id_and_decodes_fields_once() {
     "42 3 0:7 / /mnt rw - ext4 source\\777 rw",
   ] {
     assert mounted_at(invalid, 42).is_none()
+  }
+}
+
+#[test]
+fn mount_and_superblock_require_independent_access_modes() {
+  for (flags, options) in [
+    ("ro,nosuid", "rw,filesystem-option=1"),
+    ("rw", "ro"),
+    ("ro", "ro,extra"),
+  ] {
+    let row = f"42 3 0:7 / /mnt {flags} future:1 - ext4 disk {options}"
+    assert mounted_at(row, 42).is_some()
+  }
+  for invalid in ["", "garbage", "rwx", "ro=1", "nosuid,rw"] {
+    assert mounted_at(f"42 3 0:7 / /mnt {invalid} - ext4 disk rw", 42).is_none()
+    assert mounted_at(f"42 3 0:7 / /mnt rw - ext4 disk {invalid}", 42).is_none()
   }
 }
 
