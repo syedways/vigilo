@@ -35,9 +35,9 @@ const INCIDENTS_CONTENT = "{{define \"content\"}}
             <th scope='col'>Check</th>
             <th scope='col'>State</th>
             <th scope='col'>Reason</th>
-            <th scope='col'>Opened (UTC)</th>
-            <th scope='col'>Last success (UTC)</th>
-            <th scope='col'>Next reminder (UTC)</th>
+            <th scope='col'>Opened</th>
+            <th scope='col'>Last success</th>
+            <th scope='col'>Next reminder</th>
             <th scope='col'>Notifications and automations</th>
             <th scope='col'>Notes</th>
           </tr>
@@ -49,9 +49,9 @@ const INCIDENTS_CONTENT = "{{define \"content\"}}
             <td>{{.CheckName}}</td>
             <td>{{.State}}</td>
             <td>{{if .Reason}}{{.Reason}}{{else}}&mdash;{{end}}</td>
-            <td><time datetime='{{.OpenedAt}}'>{{.OpenedAt}}</time></td>
-            <td>{{if .LastSuccessAt}}<time datetime='{{.LastSuccessAt}}'>{{.LastSuccessAt}}</time>{{else}}&mdash;{{end}}</td>
-            <td>{{if .NextReminderAt}}<time datetime='{{.NextReminderAt}}'>{{.NextReminderAt}}</time>{{else}}&mdash;{{end}}</td>
+            <td>{{template \"stamp\" .OpenedAt}}</td>
+            <td>{{template \"stamp\" .LastSuccessAt}}</td>
+            <td>{{template \"stamp\" .NextReminderAt}}</td>
             <td>{{if .ActionSummary}}{{.ActionSummary}}{{else}}&mdash;{{end}}</td>
             <td>{{if .Notes}}{{.Notes}}{{else}}&mdash;{{end}}</td>
           </tr>
@@ -72,7 +72,7 @@ const INCIDENTS_CONTENT = "{{define \"content\"}}
       <table>
         <thead>
           <tr>
-            <th scope='col'>Time (UTC)</th>
+            <th scope='col'>Time</th>
             <th scope='col'>Transition</th>
             <th scope='col'>Failures</th>
             <th scope='col'>Successes</th>
@@ -84,7 +84,7 @@ const INCIDENTS_CONTENT = "{{define \"content\"}}
         <tbody>
           {{range .Transitions}}
           <tr>
-            <td><time datetime='{{.OccurredAt}}'>{{.OccurredAt}}</time></td>
+            <td>{{template \"stamp\" .OccurredAt}}</td>
             <td>{{.Transition}}</td>
             <td>{{.Failures}}</td>
             <td>{{.Successes}}</td>
@@ -131,7 +131,7 @@ const INCIDENTS_CONTENT = "{{define \"content\"}}
                     <thead>
                       <tr>
                         <th scope='col'>Attempt</th>
-                        <th scope='col'>Time (UTC)</th>
+                        <th scope='col'>Time</th>
                         <th scope='col'>Duration</th>
                         <th scope='col'>Outcome</th>
                         <th scope='col'>HTTP status</th>
@@ -142,7 +142,7 @@ const INCIDENTS_CONTENT = "{{define \"content\"}}
                       {{range .AttemptRows}}
                       <tr>
                         <td>#{{.Number}}</td>
-                        <td><time datetime='{{.AttemptedAt}}'>{{.AttemptedAt}}</time></td>
+                        <td>{{template \"stamp\" .AttemptedAt}}</td>
                         <td>{{.Duration}}</td>
                         <td>{{.Outcome}}</td>
                         <td>{{if .StatusCode}}{{.StatusCode}}{{else}}&mdash;{{end}}</td>
@@ -207,7 +207,7 @@ const INCIDENTS_CONTENT = "{{define \"content\"}}
         <tr>
           <th scope='col'>Silence</th>
           <th scope='col'>Scope</th>
-          <th scope='col'>Window (UTC)</th>
+          <th scope='col'>Window</th>
           <th scope='col'>Status</th>
           <th scope='col'>Reason</th>
         </tr>
@@ -217,7 +217,7 @@ const INCIDENTS_CONTENT = "{{define \"content\"}}
         <tr>
           <th scope='row'>{{.Id}}</th>
           <td>{{.Scope}}</td>
-          <td>{{.Window}}</td>
+          <td>{{if .StartsAt}}{{template \"stamp\" .StartsAt}} to {{else}}Until {{end}}{{template \"stamp\" .EndsAt}}</td>
           <td>{{.Status}}</td>
           <td>{{if .Reason}}{{.Reason}}{{else}}&mdash;{{end}}</td>
         </tr>
@@ -313,7 +313,8 @@ pub struct AutomationSummary {
 pub struct SilenceSummary {
   pub id: string,
   pub scope: string,
-  pub window: string,
+  pub starts_at: string,
+  pub ends_at: string,
   pub status: string,
   pub reason: string,
 }
@@ -727,7 +728,8 @@ fn silence_summary(item: SilenceInfo) -> SilenceSummary {
   SilenceSummary {
     id: item.id,
     scope: silence_scope_label(item),
-    window: silence_window_label(item),
+    starts_at: item.starts_at_ms.map_or("", format_utc_timestamp),
+    ends_at: format_utc_timestamp(item.ends_at_ms),
     status: silence_status_label(item),
     reason: item.reason.unwrap_or(""),
   }
@@ -766,14 +768,6 @@ fn silence_scope_label(item: SilenceInfo) -> string {
     parts = parts.append(f"groups: {strings.Join(item.groups, ", ")}")
   }
   if parts.is_empty() { "All checks" } else { strings.Join(parts, "; ") }
-}
-
-fn silence_window_label(item: SilenceInfo) -> string {
-  let ends = format_utc_timestamp(item.ends_at_ms)
-  item.starts_at_ms.map_or_else(
-    || f"Until {ends}",
-    |start| f"{format_utc_timestamp(start)} to {ends}",
-  )
 }
 
 fn silence_status_label(item: SilenceInfo) -> string {

@@ -38,7 +38,7 @@ const CHECKS_CONTENT = "{{define \"content\"}}
       <table>
         <thead>
           <tr>
-            <th scope='col'>Time (UTC)</th>
+            <th scope='col'>Time</th>
             <th scope='col'>Result</th>
             <th scope='col'>Reason</th>
             <th scope='col'>HTTP status</th>
@@ -50,11 +50,11 @@ const CHECKS_CONTENT = "{{define \"content\"}}
         <tbody>
           {{range .Samples}}
           <tr>
-            <td><time datetime='{{.CheckedAt}}'>{{.CheckedAt}}</time></td>
+            <td>{{template \"stamp\" .CheckedAt}}</td>
             <td>{{.Outcome}}</td>
             <td>{{if .Reason}}{{.Reason}}{{else}}&mdash;{{end}}</td>
             <td>{{if .StatusCode}}{{.StatusCode}}{{else}}&mdash;{{end}}</td>
-            <td>{{if .TlsExpiresAt}}<time datetime='{{.TlsExpiresAt}}'>{{.TlsExpiresAt}}</time>{{else}}&mdash;{{end}}</td>
+            <td>{{template \"stamp\" .TlsExpiresAt}}</td>
             <td>{{.Duration}}</td>
             <td>{{if .Detail}}{{.Detail}}{{else}}&mdash;{{end}}</td>
           </tr>
@@ -165,10 +165,6 @@ fn check_outcome_label(check: CheckStatus, in_startup_grace: bool) -> string {
     None => "Pending",
   }
   if check.stale { f"{base} (Stale)" } else { base }
-}
-
-fn format_utc_timestamp(timestamp_ms: int64) -> string {
-  time.UnixMilli(timestamp_ms).UTC().Format(time.RFC3339)
 }
 
 fn kind_label(kind: ProbeKind) -> string {

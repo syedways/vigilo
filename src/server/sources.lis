@@ -285,13 +285,13 @@ const SOURCES_CONTENT = "{{define \"content\"}}
 <h1>Sources</h1>
 {{range .Sources}}
 <h2>{{.Id}}</h2>
-<p>Last report (UTC) {{.Received}}</p>
+<p>Last report {{if .Received}}{{template \"stamp\" .Received}}{{else}}Never seen{{end}}</p>
 {{if .Checks}}
 <div class='table-scroll'>
 <table>
-<thead><tr><th scope='col'>Check</th><th scope='col'>Latest run</th><th scope='col'>Outcome</th><th scope='col'>Evidence</th><th scope='col'>Observed (UTC)</th><th scope='col'>Last success (UTC)</th><th scope='col'>Report due (UTC)</th><th scope='col'>Success due (UTC)</th></tr></thead>
+<thead><tr><th scope='col'>Check</th><th scope='col'>Latest run</th><th scope='col'>Outcome</th><th scope='col'>Evidence</th><th scope='col'>Observed</th><th scope='col'>Last success</th><th scope='col'>Report due</th><th scope='col'>Success due</th></tr></thead>
 <tbody>{{range .Checks}}
-<tr><th scope='row'><a href='/checks?check={{.Id}}'>{{.Id}}</a></th><td>{{.Run}}</td><td>{{.Outcome}}</td><td>{{.Evidence}}</td><td>{{.Observed}}</td><td>{{.Success}}</td><td>{{if .Missing}}Missing · {{end}}{{.ReportDue}}</td><td>{{if .Stale}}Stale · {{end}}{{.SuccessDue}}</td></tr>
+<tr><th scope='row'><a href='/checks?check={{.Id}}'>{{.Id}}</a></th><td>{{.Run}}</td><td>{{.Outcome}}</td><td>{{.Evidence}}</td><td>{{template \"stamp\" .Observed}}</td><td>{{template \"stamp\" .Success}}</td><td>{{if .Missing}}Missing · {{end}}{{template \"stamp\" .ReportDue}}</td><td>{{if .Stale}}Stale · {{end}}{{template \"stamp\" .SuccessDue}}</td></tr>
 {{end}}</tbody></table></div>
 {{else}}<p>No expected checks.</p>{{end}}
 {{else}}<p>No sources configured.</p>{{end}}
@@ -325,9 +325,9 @@ fn job_row(check: ExpectedCheck) -> JobRow {
   let mut row = JobRow {
     id: check.id,
     outcome: "No current result",
-    success: check.last_success_at_ms.map_or("—", format_utc_timestamp),
-    report_due: check.report_due_at_ms.map_or("—", format_utc_timestamp),
-    success_due: check.success_due_at_ms.map_or("—", format_utc_timestamp),
+    success: check.last_success_at_ms.map_or("", format_utc_timestamp),
+    report_due: check.report_due_at_ms.map_or("", format_utc_timestamp),
+    success_due: check.success_due_at_ms.map_or("", format_utc_timestamp),
     missing: check.missing,
     stale: check.stale,
     ..,
@@ -355,10 +355,7 @@ fn serve_sources(
   }
   let sources = list.sources.map(|source| SourceRow {
     id: source.id,
-    received: source.last_report_at_ms.map_or(
-      "Never seen",
-      format_utc_timestamp,
-    ),
+    received: source.last_report_at_ms.map_or("", format_utc_timestamp),
     checks: source.checks.map(job_row),
   })
   render_page(

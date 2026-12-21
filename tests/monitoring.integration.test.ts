@@ -69,7 +69,7 @@ it("reads monitoring data through the published contract across inserts and rest
     expect(server.in_startup_grace).toBe(false);
     start = server.started_at_ms;
     const overview = (await request(address, "/", admin)).body;
-    expect(overview).toContain(new Date(start).toISOString().split(".")[0] + "Z");
+    expect(overview).toContain(new Date(start).toISOString());
     const after = await read("/server");
     const seconds = Number(/<dd>(\d+)s<\/dd>/.exec(overview)![1]);
     expect(seconds).toBeGreaterThanOrEqual(Math.floor(server.uptime_ms / 1000));

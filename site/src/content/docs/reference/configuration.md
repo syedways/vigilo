@@ -201,7 +201,7 @@ If you change the token, restart both services.
 
 The agent sends a [heartbeat](/reference/agent-protocol/) immediately and every
 30 seconds after that by default. Each attempt times out after five seconds. Open
-**Agents** to see when the server last heard from each machine (in UTC).
+**Agents** to see when the server last heard from each machine in your browser’s time zone.
 
 Set `heartbeat_interval = "2m"` under `[agent]` for a slower machine and
 `offline_after = "5m"` under its server registration. Both durations must

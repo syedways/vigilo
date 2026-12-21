@@ -50,6 +50,10 @@ it("authorizes entire batches and exposes original evidence through sources, che
     const page = await request(address, "/sources", admin);
     expect(page.body).toContain("run-a");
     expect(page.body).toContain("copy exit 23");
+    for (const ms of [source.last_report_at_ms, now, source.checks[0].report_due_at_ms]) {
+      const iso = new Date(ms).toISOString();
+      expect(page.body).toContain(`<time datetime='${iso}'>${iso} UTC</time>`);
+    }
     const sample = (await read("/checks/backup")).latest;
     expect(sample.result).toEqual(result);
     const historyPage = await request(address, "/checks?check=backup", admin);

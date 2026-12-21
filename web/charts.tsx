@@ -1,6 +1,7 @@
 /** @jsxRuntime classic */
 /** @jsx h */
 /** @jsxFrag Fragment */
+import { axisTime, localTime, time } from "./time";
 import { DataTable, ToggleGroup } from "./controls";
 import { type Child, Fragment, h } from "./dom";
 import {
@@ -18,7 +19,6 @@ import {
   formatExpectedStatus,
   formatRelativeAge,
   formatTlsExpiry,
-  formatUtcTimestamp,
   kindLabel,
   outcomeLabel,
   probeDuration,
@@ -28,7 +28,7 @@ import {
   summarizeSamples,
 } from "./model";
 
-const READOUT_HINT = "Hover or use the left and right arrow keys to inspect samples.";
+const READOUT_HINT = "Tap, hover or use the left and right arrow keys to inspect samples.";
 
 type SampleStats = ReturnType<typeof summarizeSamples>;
 
@@ -41,38 +41,32 @@ function HistoryTable({
 }) {
   if (samples.length === 0) return <p>{emptyText}</p>;
   return (
-    <DataTable columns={["Time (UTC)", "Result", "Reason", "HTTP status", "TLS expiry", "Duration", "Detail"]}>
-      {samples.map((sample) => {
-        const stamp = formatUtcTimestamp(sample.checked_at_ms);
-        const tlsStamp = sample.tls_expires_at_ms != null ? formatUtcTimestamp(sample.tls_expires_at_ms) : null;
-        return (
-          <tr>
-            <td>
-              <time datetime={stamp}>{stamp}</time>
-            </td>
-            <td>{outcomeLabel(sample)}</td>
-            <td>{reasonLabel(sample.reason) || "—"}</td>
-            <td>{sample.status_code != null ? String(sample.status_code) : "—"}</td>
-            <td>{tlsStamp ? <time datetime={tlsStamp}>{tlsStamp}</time> : "—"}</td>
-            <td>{probeDuration(sample) ?? "—"}</td>
-            <td>{sample.detail || "—"}</td>
-          </tr>
-        );
-      })}
+    <DataTable columns={["Time", "Result", "Reason", "HTTP status", "TLS expiry", "Duration", "Detail"]}>
+      {samples.map((sample) => (
+        <tr>
+          <td>{time(sample.checked_at_ms)}</td>
+          <td>{outcomeLabel(sample)}</td>
+          <td>{reasonLabel(sample.reason) || "—"}</td>
+          <td>{sample.status_code != null ? String(sample.status_code) : "—"}</td>
+          <td>{time(sample.tls_expires_at_ms)}</td>
+          <td>{probeDuration(sample) ?? "—"}</td>
+          <td>{sample.detail || "—"}</td>
+        </tr>
+      ))}
     </DataTable>
   );
 }
 
 function formatSlotSummary(slot: AvailabilitySlot): string {
   if (slot.sample) return formatSampleSummary(slot.sample);
-  const range = `${formatUtcTimestamp(slot.startMs)} to ${formatUtcTimestamp(slot.endMs)}`;
+  const range = `${localTime(slot.startMs)} to ${localTime(slot.endMs)}`;
   return `${range} — ${slot.up}/${slot.total} up`;
 }
 
 function formatSampleSummary(sample: Sample): string {
   const reason = reasonLabel(sample.reason);
   const parts = [
-    formatUtcTimestamp(sample.checked_at_ms),
+    localTime(sample.checked_at_ms),
     outcomeLabel(sample),
     probeDuration(sample),
     sample.status_code != null ? `HTTP ${sample.status_code}` : null,
@@ -88,6 +82,7 @@ function inspectPoint(index: number, summary: string, readout: Element) {
   return {
     tabindex: index === 0 ? "0" : "-1",
     "aria-label": summary,
+    onClick: show,
     onMouseEnter: show,
     onFocus: show,
     onKeyDown(event: KeyboardEvent & { currentTarget: SVGElement }) {
@@ -274,11 +269,11 @@ function LatencyChart({ stats }: { stats: SampleStats }) {
           );
         })}
         <text class="chart-axis" x={pad.left} y={height - 6} text-anchor="start">
-          {formatUtcTimestamp(series.startMs)}
+          {axisTime(series.startMs)}
         </text>
         {series.endMs !== series.startMs ? (
           <text class="chart-axis" x={width - pad.right} y={height - 6} text-anchor="end">
-            {formatUtcTimestamp(series.endMs)}
+            {axisTime(series.endMs)}
           </text>
         ) : null}
       </svg>
@@ -325,7 +320,7 @@ function buildDiagnostics(source: CheckInfo, latest: Sample | null, tls: ReturnT
   }
   if (tls && tls.tone !== "ok") {
     if (tls.tone === "bad") tone = "bad";
-    messages.push(`TLS certificate: ${tls.summary} (${tls.iso}).`);
+    messages.push(`TLS certificate: ${tls.summary} (${localTime(tls.expiresAtMs)}).`);
   }
   return { messages, tone };
 }
@@ -426,9 +421,7 @@ export function CheckDetailPanel({
         <DetailRow label="Latest check">
           {latest ? (
             <>
-              <time datetime={formatUtcTimestamp(latest.checked_at_ms)}>
-                {formatUtcTimestamp(latest.checked_at_ms)}
-              </time>
+              {time(latest.checked_at_ms)}
               {" ("}
               <span class="sample-age">{formatRelativeAge(latest.checked_at_ms, nowMs)}</span>
               {")"}
@@ -441,7 +434,7 @@ export function CheckDetailPanel({
         {latest?.status_code != null ? <DetailRow label="HTTP status">{String(latest.status_code)}</DetailRow> : null}
         {tls ? (
           <DetailRow label="TLS expiry">
-            <time datetime={tls.iso}>{tls.iso}</time>{" "}
+            {time(tls.expiresAtMs)}{" "}
             <span class="pill" data-tone={tls.tone}>
               {tls.summary}
             </span>

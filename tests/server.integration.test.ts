@@ -69,7 +69,7 @@ describe("Server integration", () => {
           expect(response.headers.get("content-type")).toBe("text/html; charset=utf-8");
           expect(response.body).toContain("<h1>Server overview</h1>");
           expect(response.body).toContain("<dt>Uptime</dt>");
-          expect(response.body).toMatch(/datetime='\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ'/);
+          expect(response.body).toMatch(/datetime='\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z'/);
         }
       }
     });
@@ -273,8 +273,8 @@ describe("Server integration", () => {
         expect(sample.status_code).toBe(200);
         expect(sample.tls_expires_at_ms).toBeGreaterThan(Date.now());
         const page = (await request(address, "/checks?check=https_site")).body;
-        const expiryIso = new Date(sample.tls_expires_at_ms).toISOString().split(".")[0] + "Z";
-        expect(page).toContain(`<time datetime='${expiryIso}'>${expiryIso}</time>`);
+        const expiryIso = new Date(sample.tls_expires_at_ms).toISOString();
+        expect(page).toContain(`<time datetime='${expiryIso}'>${expiryIso} UTC</time>`);
       },
       undefined,
       { SSL_CERT_FILE: certPath },

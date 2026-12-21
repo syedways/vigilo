@@ -1,5 +1,6 @@
 /** @jsxRuntime classic */
 /** @jsx h */
+import { localizeTimes, time } from "./time";
 import { CheckDetailPanel } from "./charts";
 import { DataTable, ToggleGroup } from "./controls";
 import { startLive } from "./live";
@@ -34,7 +35,6 @@ import {
   formatUptime,
   formatRelativeAge,
   formatTlsExpiry,
-  formatUtcTimestamp,
   freezeUptimeClock,
   groupChecksByConfiguredGroup,
   GROUP_TITLES,
@@ -161,7 +161,6 @@ function setupAgents(main: HTMLElement, doc: Document, state: DashboardState) {
     }
     const rows = filtered.map((agent) => {
       const status = AGENT_STATUS[agentStatus(agent)];
-      const stamp = agent.last_contact_ms == null ? null : formatUtcTimestamp(agent.last_contact_ms);
       return (
         <tr data-agent-name={agent.name} tabindex="-1">
           <th scope="row">{agent.name}</th>
@@ -170,11 +169,11 @@ function setupAgents(main: HTMLElement, doc: Document, state: DashboardState) {
               {status.label}
             </span>
           </td>
-          <td>{stamp ? <time datetime={stamp}>{stamp}</time> : "—"}</td>
+          <td>{time(agent.last_contact_ms)}</td>
         </tr>
       );
     });
-    agentsHost.replaceChildren(<DataTable columns={["Machine", "Status", "Last contact (UTC)"]}>{rows}</DataTable>);
+    agentsHost.replaceChildren(<DataTable columns={["Machine", "Status", "Last contact"]}>{rows}</DataTable>);
     restore();
   };
 
@@ -213,6 +212,7 @@ export interface DashboardHandle {
 export function initDashboard(doc: Document = document, fetchFn: typeof fetch = fetch): DashboardHandle | undefined {
   const main = doc.querySelector<HTMLElement>("main[data-vigilo-page]");
   if (!main) return undefined;
+  localizeTimes(main);
   const page = main.getAttribute("data-vigilo-page");
   if (page !== "overview" && page !== "checks" && page !== "agents") return undefined;
 
@@ -441,17 +441,10 @@ export function initDashboard(doc: Document = document, fetchFn: typeof fetch = 
     );
 
     const initialTime = footerMeta?.querySelector("time");
-    const footerTimeEl = (
-      <time datetime={initialTime?.getAttribute("datetime") || undefined}>{initialTime?.textContent ?? "—"}</time>
-    );
-    footerMeta?.replaceChildren(<p>Server started {footerTimeEl} (UTC)</p>);
+    footerMeta?.replaceChildren(<p>Server started {initialTime ?? "—"}</p>);
 
     return () => {
-      if (state.server && footerMeta) {
-        const started = formatUtcTimestamp(state.server.started_at_ms);
-        footerTimeEl.setAttribute("datetime", started);
-        footerTimeEl.textContent = started;
-      }
+      if (state.server) footerMeta?.replaceChildren(<p>Server started {time(state.server.started_at_ms)}</p>);
       const counts = summarizeCounts(state.checks, state.agents);
       attentionEl.textContent = String(counts.attention);
       pendingEl.textContent = String(counts.pending);

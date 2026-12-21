@@ -265,10 +265,6 @@ export function safeHttpUrl(raw?: string | null): string | null {
   return /^https?:\/\//i.test(trimmed) ? trimmed : null;
 }
 
-export function formatUtcTimestamp(ms: number): string {
-  return new Date(ms).toISOString().replace(/\.\d{3}Z$/, "Z");
-}
-
 function compareText(a: string, b: string): number {
   return a.localeCompare(b, undefined, { sensitivity: "base" }) || a.localeCompare(b);
 }
@@ -486,19 +482,21 @@ export function formatRelativeAge(timestampMs: number, nowMs: number): string {
   return `${Math.floor(diff / 86_400_000)}d ago`;
 }
 
-export function formatTlsExpiry(expiresAtMs: number, nowMs: number): { iso: string; summary: string; tone: Tone } {
-  const iso = formatUtcTimestamp(expiresAtMs);
+export function formatTlsExpiry(
+  expiresAtMs: number,
+  nowMs: number,
+): { expiresAtMs: number; summary: string; tone: Tone } {
   const diff = expiresAtMs - nowMs;
   const dayMs = 86_400_000;
   if (diff <= 0) {
     const days = Math.floor(Math.abs(diff) / dayMs);
-    return { iso, summary: days > 0 ? `Expired ${days}d ago` : "Expired", tone: "bad" };
+    return { expiresAtMs, summary: days > 0 ? `Expired ${days}d ago` : "Expired", tone: "bad" };
   }
   const days = Math.floor(diff / dayMs);
   if (days < 1) {
-    return { iso, summary: "Expires in <1d", tone: "warn" };
+    return { expiresAtMs, summary: "Expires in <1d", tone: "warn" };
   }
-  return { iso, summary: `${days}d remaining`, tone: days <= 14 ? "warn" : "ok" };
+  return { expiresAtMs, summary: `${days}d remaining`, tone: days <= 14 ? "warn" : "ok" };
 }
 
 export function formatExpectedStatus(codes?: readonly number[] | null): string {

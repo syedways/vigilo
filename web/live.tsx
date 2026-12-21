@@ -1,13 +1,8 @@
 /** @jsxRuntime classic */
 /** @jsx h */
+import { time } from "./time";
 import { h } from "./dom";
-import {
-  type ConnectionState,
-  deriveConnectionState,
-  formatUtcTimestamp,
-  nextBackoffMs,
-  selectStatusMessage,
-} from "./model";
+import { type ConnectionState, deriveConnectionState, nextBackoffMs, selectStatusMessage } from "./model";
 
 type Connection = { kind: "connecting" | "live" | "unauthorized" } | { kind: "disconnected"; failures: number };
 export type Load = <T>(path: string, valid: (body: unknown) => body is T) => Promise<T>;
@@ -77,9 +72,6 @@ export function startLive(doc: Document, fetchFn: typeof fetch, view: LiveView) 
     const info = selectStatusMessage(eff, failures());
     pillEl.textContent = info.label;
     pillEl.setAttribute("data-tone", info.tone);
-    if (lastOkMs !== undefined) {
-      updatedEl.textContent = `Updated ${formatUtcTimestamp(lastOkMs)}`;
-    }
     pauseBtn.textContent = paused ? "Resume" : "Pause";
     pauseBtn.setAttribute("aria-pressed", String(paused));
 
@@ -141,6 +133,7 @@ export function startLive(doc: Document, fetchFn: typeof fetch, view: LiveView) 
       if (controller.signal.aborted) return;
       conn = { kind: "live" };
       lastOkMs = Date.now();
+      updatedEl.replaceChildren("Updated ", time(lastOkMs));
     } catch {
       if (controller.signal.aborted) return;
       conn = { kind: "disconnected", failures: failures() + 1 };

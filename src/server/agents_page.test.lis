@@ -19,7 +19,7 @@ fn agent_status_uses_the_registered_boundary() {
   let boundary = contact.Add(window)
   let online = agent_row("web", Some(contact), boundary, window)
   assert online.status == "Online"
-  assert online.contact == "2026-11-22T20:02:03Z"
+  assert online.contact == "2026-11-22T20:02:03.000Z"
   let offline = agent_row(
     "web",
     Some(contact),
