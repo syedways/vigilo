@@ -334,3 +334,94 @@ it("keeps local evidence scoped, typed and distinct from missed reports", async 
     }
   });
 });
+
+it("uses the same job and collector evidence variants for ingestion, monitoring and dashboard reads", async () => {
+  await using fixture = await mkdtempDisposable(fixturePrefix);
+  const dir = fixture.path;
+  const token = "ab".repeat(32);
+  await Bun.write(join(dir, "token"), token);
+  const expected = { kind: "reported", source: "host", interval: "1m", report_within: "5m" };
+  const config = await writeConfig(dir, {
+    auth: "none", storage: { path: join(dir, "db") },
+    sources: { host: { token_file: join(dir, "token") } },
+    checks: {
+      job: expected,
+      mount: { ...expected, collector: "mount" },
+      file: { ...expected, collector: "file" },
+      systemd: { ...expected, collector: "systemd" },
+    },
+  });
+  const job = { outcome: "failure", stage: "copy", exit_status: 0 };
+  const ready = { load_state: "loaded", active_state: "active", result: "success" };
+  const idle = { ...ready, active_state: "inactive", service_type: "simple", start_monotonic_us: 0 };
+  const completed = { ...idle, service_type: "oneshot", start_monotonic_us: 1 };
+  const timer = { collector: "systemd", outcome: "healthy", reason: "active", evidence: ready };
+  const service = { ...timer, reason: "completed", evidence: completed };
+  const never = { ...service, outcome: "unhealthy", reason: "never_started", evidence: { ...completed, start_monotonic_us: 0 } };
+  const mount = { collector: "mount", outcome: "healthy", reason: "mounted", evidence: { stage: "mount" } };
+  const missing = { ...mount, outcome: "unhealthy", reason: "missing", evidence: { stage: "sentinel" } };
+  const file = { collector: "file", outcome: "healthy", reason: "present", evidence: { stage: "file", modified_at_ms: 1 } };
+  const unavailable = { ...file, outcome: "unavailable", reason: "query_failed", evidence: null };
+  const valid = [
+    job, { outcome: "success" }, { outcome: "skipped", exit_status: 255 },
+    timer, service, never, { ...timer, reason: "idle", evidence: idle },
+    { ...never, reason: "wrong_type", evidence: idle },
+    { ...never, reason: "failed", evidence: { ...completed, result: "exit-code" } },
+    { ...never, reason: "failed", evidence: { ...ready, active_state: "failed" } },
+    { ...never, reason: "missing", evidence: { load_state: "not-found", active_state: "inactive" } },
+    { ...never, reason: "not_loaded", evidence: { load_state: "masked", active_state: "inactive" } },
+    { ...never, reason: "unexpected_state", evidence: { ...ready, active_state: "activating" } },
+    mount, missing, { ...missing, reason: "not_writable", evidence: { stage: "access" } },
+    file, { ...file, reason: "absent", evidence: { stage: "file" } },
+    { ...file, reason: "stale", outcome: "unhealthy" }, unavailable,
+  ];
+  const invalid = [
+    ...[null, -1, 256, 3.5, "0"].map(exit_status => ({ ...job, exit_status })),
+    ...[null, "", "Stage", "a".repeat(65), 0].map(stage => ({ ...job, stage })),
+    { ...job, extra: "input" }, { ...job, collector: "file" }, { ...job, reason: "missing" },
+    { ...timer, evidence: { ...ready, service_type: "simple" } },
+    { ...timer, evidence: { ...ready, start_monotonic_us: 0 } },
+    { ...timer, evidence: { ...ready, result: "exit-code" } },
+    { ...timer, evidence: { ...ready, unit: "private" } },
+    { ...timer, reason: "idle", evidence: { ...ready, active_state: "inactive" } },
+    { ...never, evidence: ready }, { ...never, evidence: completed }, { ...never, evidence: idle },
+    { ...never, reason: "not_loaded", evidence: { ...ready, load_state: "masked" } },
+    { ...never, reason: "missing", evidence: { load_state: "not-found", active_state: "unknown" } },
+    { ...service, evidence: { ...ready, active_state: "activating" } },
+    { ...service, evidence: { ...completed, active_state: "activating" } },
+    ...[0, -1, null, 1.5, "1"].map(start_monotonic_us => ({ ...service, evidence: { ...completed, start_monotonic_us } })),
+    ...["simple", "invalid", "", null].map(service_type => ({ ...service, evidence: { ...completed, service_type } })),
+    { ...mount, evidence: { stage: "access" } }, { ...mount, evidence: { stage: "sentinel" } },
+    { ...mount, evidence: { ...mount.evidence, modified_at_ms: 1 } },
+    { ...missing, reason: "wrong_source" }, { ...missing, reason: "not_writable" },
+    { ...file, evidence: { stage: "file" } }, { ...file, evidence: { ...file.evidence, modified_at_ms: null } },
+    { ...file, evidence: { ...file.evidence, path: "/private" } },
+    { ...file, reason: "absent" }, { ...file, stage: "copy" },
+    { ...unavailable, evidence: {} }, { ...unavailable, reason: "missing" },
+  ];
+  await checkServer(config, "SIGTERM", async address => {
+    let id = 0;
+    for (const [accepted, cases] of [[true, valid], [false, invalid]] as const) {
+      for (const fields of cases) {
+        const check = "collector" in fields ? fields.collector : "job";
+        const result = { source: "host", check, run_id: "r" + ++id, observed_at_ms: Date.now(), ...fields };
+        const response = await request(address, "/api/v1/report/results", {
+          method: "POST", headers: { authorization: "Bearer " + token }, body: JSON.stringify(result),
+        });
+        expect(response.status, JSON.stringify(result)).toBe(accepted ? 204 : 400);
+        validate(spec.components.schemas.Sample.properties.result, result, accepted);
+        const outcome = fields.outcome === "skipped" ? "skipped" :
+          ["success", "healthy"].includes(fields.outcome) ? "up" : "down";
+        const sample = {
+          source: "host", checked_at_ms: result.observed_at_ms, duration_ms: 0, tls_expires_at_ms: null,
+          outcome, status_code: null, result, detail: fields.outcome === "success" ? null : "run " + result.run_id,
+          reason: outcome !== "down" ? null : check === "job" ? "job_failed" : "local_" + fields.outcome,
+        };
+        const detail = { kind: "reported", id: check, name: check, latest: sample, group: null, link: null, stale: false,
+          timeout_ms: 0, interval_ms: 60000, follow_redirects: null, expected_status: null };
+        expect(isDetail(detail), JSON.stringify(result)).toBe(accepted);
+        expect(historyFor(check)({ samples: [sample], next_cursor: null }), JSON.stringify(result)).toBe(accepted);
+      }
+    }
+  });
+});

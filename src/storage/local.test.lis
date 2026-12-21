@@ -195,7 +195,11 @@ fn local_reactivation_restarts_freshness_without_reassigning_ownership() -> Resu
   let _ = process_jobs(
     db,
     ctx,
-    [observed_mount("bad", 10, "unhealthy")],
+    same_check([
+      observed_mount("a", 3, "healthy"),
+      observed_mount("b", 5, "healthy"),
+      observed_mount("bad", 10, "unhealthy"),
+    ]),
     START_MS + 10,
   )?
   register_checks(db, ctx, owners_for([]), START_MS + 20)?
@@ -216,6 +220,8 @@ fn local_reactivation_restarts_freshness_without_reassigning_ownership() -> Resu
   )?
   let state = read_job_state(db, ctx, job.id, job.source)?
   assert state.latest.is_none()
+  assert state.previous_success_at_ms.is_none()
+  assert state.last_success_at_ms.is_none()
   let idle = read_check_incident_state(db, ctx, job.id)?
   let assert IncidentPhase.Unknown = idle.phase
   let assert [] = due_jobs(db, ctx, START_MS + 3999)?
@@ -309,5 +315,81 @@ fn reactivation_keeps_open_incidents_but_resets_recovery() -> Result<(), error> 
   assert recovering.consecutive_successes == 1
   let assert Some(incident) = incident_by_id(db, ctx, incident_id)?
   assert incident.consecutive_successes == 1
+  Ok(())
+}
+
+const DAY_MS: int64 = 86400000
+
+fn infrequent_mount(id: string, day: int64, outcome: string) -> Job {
+  Job {
+    deadlines: Deadlines {
+      report_ms: Some(20 * DAY_MS),
+      success_ms: Some(9 * DAY_MS),
+    },
+    ..observed_mount(id, day * DAY_MS, outcome),
+  }
+}
+
+#[test]
+fn local_ties_keep_the_previous_success_beyond_retention(
+  t: TestContext,
+) -> Result<(), error> {
+  let success = infrequent_mount("success", 10, "healthy")
+  let failure = infrequent_mount("failure", 10, "unhealthy")
+  for first in [[success, failure], [failure, success]] {
+    check_retained_success(t, same_check(first), [])?
+    check_retained_success(t, [first[0]], [first[1]])?
+  }
+  Ok(())
+}
+
+fn check_retained_success(
+  t: TestContext,
+  before: Slice<Job>,
+  after: Slice<Job>,
+) -> Result<(), error> {
+  let dir = os.MkdirTemp("", "vigilo-ties-")?
+  defer {
+    let _ = os.RemoveAll(dir)
+  }
+  let ctx = context.Background()
+  let path = filepath.Join(dir, "state.db")
+  let mut first = open(path)?
+  defer first.Close()
+  let prior = infrequent_mount("prior", 2, "healthy")
+  let job = Job { results: [], ..prior }
+  register_checks(first, ctx, owners_for([job]), START_MS)?
+  let _ = process_jobs(first, ctx, [prior], START_MS + 2 * DAY_MS)?
+  let boundary = START_MS + 9 * DAY_MS
+  let _ = process_jobs(first, ctx, [job], boundary)?
+  let mut count = 0
+  first.QueryRow("SELECT COUNT(*) FROM reporting_runs").Scan(&count)?
+  assert count == 1
+  let _ = process_jobs(first, ctx, [job], boundary + 1)?
+  first.QueryRow("SELECT COUNT(*) FROM reporting_runs").Scan(&count)?
+  assert count == 0
+  let now = START_MS + 10 * DAY_MS
+  let _ = process_jobs(first, ctx, before, now)?
+  first.Close()?
+  let mut db = open(path)?
+  defer db.Close()
+  register_checks(db, ctx, owners_for([job]), now)?
+  // a delayed older observation must not become the fallback for the current tie.
+  let _ = process_jobs(db, ctx, [infrequent_mount("older", 7, "healthy")], now)?
+  let _ = process_jobs(db, ctx, after, now)?
+  let state = read_job_state(db, ctx, job.id, job.source)?
+  assert state.last_success_at_ms == Some(START_MS + 2 * DAY_MS)
+  assert !state.overdue.stale
+  let incident = read_check_incident_state(db, ctx, job.id)?
+  let assert IncidentPhase.Pending = incident.phase
+  assert incident.consecutive_failures == 1
+  assert incident.last_success_at_ms == state.last_success_at_ms
+  let due = START_MS + 11 * DAY_MS
+  let assert [] = due_jobs(db, ctx, due - 1)?
+  let assert ["volume"] = due_jobs(db, ctx, due)?
+  let _ = process_jobs(db, ctx, [job], due)?
+  let fired = read_check_incident_state(db, ctx, job.id)?
+  let assert IncidentPhase.Firing { .. } = fired.phase
+  assert fired.last_reason == Some("stale_success")
   Ok(())
 }

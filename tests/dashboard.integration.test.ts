@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { checkServer, fixturePrefix, request, writeConfig } from "./fixtures";
 import { spec, validate } from "./openapi";
 
+import { initChecks } from "../web/checks";
 import { initAgents } from "../web/agents";
 import { initIncidents } from "../web/incidents";
 import { axisTime, dateFormats, localTime } from "../web/time";
@@ -166,7 +167,7 @@ describe("Interactive dashboard", () => {
     const checks = [{ ...first, id: "z", name: "Last" }, first];
     let info = server;
     const requests: string[] = [];
-    const handle = initDashboard(document, async input => {
+    const handle = initChecks(document, async input => {
       if (input === statusPath) return jsonResponse({ captured_at_ms: 10, server: info, checks, agents: [] });
       requests.push(String(input));
       return jsonResponse(input === "/api/v1/checks/a"
@@ -220,7 +221,7 @@ describe("Interactive dashboard", () => {
     const probe = { id: "db", name: "DB", kind: "tcp", group: "Hosts", link: null, stale: false, latest };
     let metadata = {};
     let detail = "";
-    const handle = initDashboard(document, async input => {
+    const handle = initChecks(document, async input => {
       const check = { ...probe, ...metadata };
       if (input === statusPath) return jsonResponse({ captured_at_ms: 10, server, checks: [check], agents: [] });
       if (input === "/api/v1/checks/db") return jsonResponse({
@@ -378,7 +379,7 @@ describe("Interactive dashboard", () => {
   it("preserves agent filters and focus, rejects invalid refreshes and stops on lost access", async () => {
     const ui = createDomHarness("agents");
     const online = { name: "storage", last_contact_ms: 1, online: true };
-    let agents = [online, { name: "backup", last_contact_ms: 2, online: false }];
+    let agents = [{ name: "backup", last_contact_ms: null, online: false }, online];
     let denied = false;
     let calls = 0;
     const handle = initAgents(document, async (path, options) => {
@@ -429,7 +430,7 @@ describe("Interactive dashboard", () => {
     let check: CheckDetail = { id: "backup", name: "backup", group: null, link: null, kind: "reported", stale: true, latest, interval_ms: 60000, timeout_ms: 0, expected_status: null, follow_redirects: null };
     let history = [latest];
     let mismatch: Record<string, unknown> = {};
-    const handle = initDashboard(document, async (input) => {
+    const handle = initChecks(document, async (input) => {
       const path = new URL(String(input), window.location.href).pathname;
       if (String(input) === statusPath) return jsonResponse({
         captured_at_ms: now, server: { ...server, started_at_ms: now, uptime_ms: 0 }, checks: [check], agents: [],
@@ -503,7 +504,7 @@ describe("Interactive dashboard", () => {
     let configured = true;
     let samples = [other];
     let older = [other];
-    const handle = initDashboard(document, async input => {
+    const handle = initChecks(document, async input => {
       if (input === statusPath) return jsonResponse({ captured_at_ms: 10, server, checks: configured ? [{ ...detail, latest }] : [], agents: [] });
       if (input === "/api/v1/checks/db") return jsonResponse(detail);
       return jsonResponse(String(input).includes("cursor=") ? { samples: older, next_cursor: null } : { samples, next_cursor: "next" });
@@ -524,7 +525,7 @@ describe("Interactive dashboard", () => {
       const local = { ...sample, detail: "file · absent · run 2", result: { ...result, collector: "file", outcome: "healthy",
         reason: "absent", evidence: { stage: "file" } } };
       const badPages = [
-        [other], [sample, other], [probe], [foreign], [{ ...local, result: { ...local.result, check: "other" } }],
+        [local], [other], [sample, other], [probe], [foreign], [{ ...local, result: { ...local.result, check: "other" } }],
         [{ ...sample, duration_ms: 500 }],
         ...invalidDiagnostics.map(detail => [{ ...sample, outcome: "skipped", result: { ...result, outcome: "skipped" }, detail }]),
       ];
@@ -538,7 +539,7 @@ describe("Interactive dashboard", () => {
       await handle.refresh();
       expect(ui.live.textContent).toContain("Live");
       const emptyPanel = ui.main.querySelector(".check-detail")!;
-      for (latest of [other, { ...sample, status_code: 503 }, { ...sample, outcome: "down", reason: "tls" }]) {
+      for (latest of [other, { ...sample, outcome: "down", reason: "local_unhealthy" }, { ...sample, status_code: 503 }, { ...sample, outcome: "down", reason: "tls" }]) {
         await handle.refresh();
         expect(ui.live.textContent).toContain("Disconnected");
         expect(ui.main.querySelector(".check-detail")).toBe(emptyPanel);
@@ -569,6 +570,89 @@ describe("Interactive dashboard", () => {
       expect(ui.live.textContent).toContain("Disconnected");
       expect(ui.main.querySelectorAll("[data-vigilo-history] tr")).toHaveLength(3);
       expect(ui.main.textContent).not.toContain("Job failed");
+    } finally {
+      handle.destroy();
+      ui.restoreGlobal();
+    }
+  });
+
+  it("binds collector or job evidence only after a complete valid check and history refresh", async () => {
+    const ui = createDomHarness("checks", "http://127.0.0.1:8080/checks?check=volume");
+    const check = { id: "volume", name: "Volume", kind: "reported", group: null, link: null, stale: false };
+    const deadline = { ...sampleDefaults, source: "host", checked_at_ms: 5, duration_ms: 0, outcome: "down", reason: "missing_report" };
+    const result = { source: "host", check: "volume", run_id: "abc", observed_at_ms: 4 };
+    const job = { ...deadline, checked_at_ms: 4, outcome: "up", reason: null, result: { ...result, outcome: "success" } };
+    const mount = { ...job, detail: "mount · mounted · run abc", result: {
+      ...result, collector: "mount", outcome: "healthy", reason: "mounted", evidence: { stage: "mount" },
+    } };
+    const file = { ...job, detail: "file · absent · run abc", result: {
+      ...result, collector: "file", outcome: "healthy", reason: "absent", evidence: { stage: "file" },
+    } };
+    const malformed = [
+      { ...file, result: { ...file.result, evidence: { stage: "file", path: "/private" } } },
+      { ...mount, result: { ...mount.result, extra: "private" } },
+      { ...mount, result: { ...mount.result, evidence: { stage: "access" } } },
+      { ...mount, result: { ...mount.result, collector: "systemd", reason: "completed",
+        evidence: { load_state: "loaded", active_state: "activating", result: "success" } } },
+      { ...job, result: { ...job.result, stage: "not an id" } },
+      { ...job, result: { ...job.result, exit_status: 256 } },
+    ];
+    let latest: unknown = deadline;
+    let samples: unknown[] = [deadline];
+    let older: unknown[] = [];
+    let summary = deadline;
+    const handle = initChecks(document, async input => {
+      if (input === statusPath) return jsonResponse({ captured_at_ms: 10, server, checks: [{ ...check, latest: summary }], agents: [] });
+      if (input === "/api/v1/checks/volume") return jsonResponse({
+        ...check, latest, interval_ms: 1000, timeout_ms: 0, expected_status: null, follow_redirects: null,
+      });
+      return jsonResponse(String(input).includes("cursor=") ? { samples: older, next_cursor: null } : { samples, next_cursor: "next" });
+    })!;
+    const rejected = async () => {
+      const panel = ui.main.querySelector(".check-detail")!;
+      await handle.refresh();
+      expect(ui.live.textContent).toContain("Disconnected");
+      expect(ui.main.querySelector(".check-detail")).toBe(panel);
+    };
+    try {
+      await handle.refresh();
+      expect(ui.live.textContent).toContain("Live");
+      for (const bad of malformed) {
+        latest = bad;
+        await rejected();
+      }
+      for (latest of [job, file, mount]) {
+        samples = [deadline, latest === mount ? file : mount];
+        await rejected();
+      }
+      latest = deadline;
+      samples = [deadline, job, file];
+      await rejected();
+      samples = [deadline];
+      await handle.refresh();
+      expect(ui.live.textContent).toContain("Live");
+      const more = () => ui.main.querySelector<HTMLButtonElement>(".history-actions button")!;
+      // a deadline leaves the collector unknown until the first valid result, even on an older page.
+      for (older of [[job, file], [file, mount], ...malformed.map(row => [row])]) {
+        more().click();
+        await Bun.sleep(0);
+        expect(ui.main.querySelectorAll("[data-vigilo-history] tbody tr")).toHaveLength(1);
+      }
+      older = [mount];
+      more().click();
+      await Bun.sleep(0);
+      expect(ui.main.querySelectorAll("[data-vigilo-history] tbody tr")).toHaveLength(2);
+      for (latest of [job, file]) await rejected();
+      latest = null;
+      for (samples of [[job], [file]]) await rejected();
+      samples = [];
+      summary = { ...deadline, reason: "job_failed" };
+      await rejected();
+      summary = { ...deadline, reason: "local_unavailable" };
+      latest = mount;
+      await handle.refresh();
+      expect(ui.live.textContent).toContain("Live");
+      expect(ui.main.querySelector(".check-detail")?.textContent).toContain("mount · mounted");
     } finally {
       handle.destroy();
       ui.restoreGlobal();
@@ -1306,9 +1390,15 @@ describe("Interactive dashboard", () => {
       expect(ui.main.querySelector("article")!.textContent).toContain("Job failed");
       expect(ui.main.querySelector('[data-check-id="backup"]')!.textContent).toContain("Up");
 
+      checks = [{ ...backup, latest: { ...up, outcome: "down", reason: "local_unhealthy" } }];
+      await handle.refresh();
+      expect(ui.live.textContent).toContain("Disconnected");
+      expect(ui.main.querySelector('[data-check-id="backup"]')!.textContent).toContain("Up");
+
       // removal changes the displayed name but cannot transfer an open incident.
       checks = [];
       for (const invalid of [
+        { ...incident, check_name: "backup", reason: "local_unavailable" },
         { ...incident, check_name: "backup", source: "remote" },
         { ...incident, check_name: "pending", check_id: "pending", source: "server", reason: "timeout" },
       ]) {
@@ -1934,7 +2024,7 @@ describe("Interactive dashboard", () => {
 
       let denyPoll = false;
       let pendingPage = false;
-      const handle = initDashboard(document, async (input, options) => {
+      const handle = initChecks(document, async (input, options) => {
         if (denyPoll) return new Response(null, { status: 403 });
         const reqUrl = new URL(String(input), "http://127.0.0.1");
         const path = reqUrl.pathname;

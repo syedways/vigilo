@@ -105,6 +105,7 @@ outputs = [
   "assets/dist/agents.js",
   "assets/dist/app.css",
   "assets/dist/app.js",
+  "assets/dist/checks.js",
   "assets/dist/incidents.js",
 ]
 run = "bun run tools/build-web.ts"

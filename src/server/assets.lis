@@ -19,7 +19,7 @@ fn load_asset(path: string, content_type: string) -> Result<Asset, error> {
 fn load_assets() -> Result<Assets, error> {
   let mut by_path = Map.new<string, Asset>()
   let mut version = ""
-  for file in ["app.css", "app.js", "agents.js", "incidents.js"] {
+  for file in ["app.css", "app.js", "agents.js", "checks.js", "incidents.js"] {
     let content_type = if file == "app.css" {
       "text/css; charset=utf-8"
     } else {

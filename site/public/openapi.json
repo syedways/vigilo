@@ -1403,6 +1403,9 @@
                     "const": "file"
                   }
                 },
+                "required": [
+                  "modified_at_ms"
+                ],
                 "type": "object"
               },
               "outcome": {
@@ -1410,7 +1413,30 @@
               },
               "reason": {
                 "enum": [
-                  "present",
+                  "present"
+                ]
+              }
+            },
+            "type": "object"
+          },
+          {
+            "properties": {
+              "evidence": {
+                "additionalProperties": false,
+                "properties": {
+                  "stage": {
+                    "enum": [
+                      "file"
+                    ]
+                  }
+                },
+                "type": "object"
+              },
+              "outcome": {
+                "const": "healthy"
+              },
+              "reason": {
+                "enum": [
                   "absent"
                 ]
               }
@@ -1425,6 +1451,33 @@
                     "const": "file"
                   }
                 },
+                "required": [
+                  "modified_at_ms"
+                ],
+                "type": "object"
+              },
+              "outcome": {
+                "const": "unhealthy"
+              },
+              "reason": {
+                "enum": [
+                  "stale"
+                ]
+              }
+            },
+            "type": "object"
+          },
+          {
+            "properties": {
+              "evidence": {
+                "additionalProperties": false,
+                "properties": {
+                  "stage": {
+                    "enum": [
+                      "file"
+                    ]
+                  }
+                },
                 "type": "object"
               },
               "outcome": {
@@ -1435,8 +1488,7 @@
                   "missing",
                   "wrong_type",
                   "unsafe_path",
-                  "unexpected_entry",
-                  "stale"
+                  "unexpected_entry"
                 ]
               }
             },
@@ -1512,6 +1564,9 @@
           "source": {
             "description": "Source that reported this result.",
             "maxLength": 128,
+            "not": {
+              "const": "server"
+            },
             "pattern": "^[a-z0-9_-]+$",
             "type": "string"
           }
@@ -1533,16 +1588,11 @@
         "description": "The stage of a filesystem check, with modification time for a regular file.",
         "properties": {
           "modified_at_ms": {
-            "anyOf": [
-              {
-                "format": "int64",
-                "type": "integer"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "description": "Modification time in Unix milliseconds for a present or stale file."
+            "description": "Modification time in Unix milliseconds for a present or stale file. A stale file was modified at or before the observation time.",
+            "format": "int64",
+            "maximum": 9223372036854775807,
+            "minimum": -9223372036854775808,
+            "type": "integer"
           },
           "stage": {
             "description": "Stage that produced the observation.",
@@ -2135,17 +2185,10 @@
             "type": "string"
           },
           "exit_status": {
-            "anyOf": [
-              {
-                "maximum": 255,
-                "minimum": 0,
-                "type": "integer"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "description": "Numeric exit status when available."
+            "description": "Numeric exit status when available.",
+            "maximum": 255,
+            "minimum": 0,
+            "type": "integer"
           },
           "observed_at_ms": {
             "description": "Original observation time in Unix milliseconds.",
@@ -2171,6 +2214,9 @@
           "source": {
             "description": "Source that reported this result.",
             "maxLength": 128,
+            "not": {
+              "const": "server"
+            },
             "pattern": "^[a-z0-9_-]+$",
             "type": "string"
           },
@@ -2201,9 +2247,7 @@
                 "properties": {
                   "stage": {
                     "enum": [
-                      "mount",
-                      "sentinel",
-                      "access"
+                      "mount"
                     ]
                   }
                 },
@@ -2228,8 +2272,7 @@
                   "stage": {
                     "enum": [
                       "mount",
-                      "sentinel",
-                      "access"
+                      "sentinel"
                     ]
                   }
                 },
@@ -2242,10 +2285,56 @@
                 "enum": [
                   "missing",
                   "wrong_type",
-                  "unsafe_path",
+                  "unsafe_path"
+                ]
+              }
+            },
+            "type": "object"
+          },
+          {
+            "properties": {
+              "evidence": {
+                "additionalProperties": false,
+                "properties": {
+                  "stage": {
+                    "enum": [
+                      "mount"
+                    ]
+                  }
+                },
+                "type": "object"
+              },
+              "outcome": {
+                "const": "unhealthy"
+              },
+              "reason": {
+                "enum": [
                   "not_mounted",
                   "wrong_fs_type",
-                  "wrong_source",
+                  "wrong_source"
+                ]
+              }
+            },
+            "type": "object"
+          },
+          {
+            "properties": {
+              "evidence": {
+                "additionalProperties": false,
+                "properties": {
+                  "stage": {
+                    "enum": [
+                      "access"
+                    ]
+                  }
+                },
+                "type": "object"
+              },
+              "outcome": {
+                "const": "unhealthy"
+              },
+              "reason": {
+                "enum": [
                   "not_writable"
                 ]
               }
@@ -2322,6 +2411,9 @@
           "source": {
             "description": "Source that reported this result.",
             "maxLength": 128,
+            "not": {
+              "const": "server"
+            },
             "pattern": "^[a-z0-9_-]+$",
             "type": "string"
           }
@@ -3351,6 +3443,14 @@
           {
             "properties": {
               "evidence": {
+                "properties": {
+                  "active_state": {
+                    "const": "active"
+                  },
+                  "load_state": {
+                    "const": "loaded"
+                  }
+                },
                 "type": "object"
               },
               "outcome": {
@@ -3358,8 +3458,36 @@
               },
               "reason": {
                 "enum": [
-                  "active",
-                  "completed",
+                  "active"
+                ]
+              }
+            },
+            "type": "object"
+          },
+          {
+            "properties": {
+              "evidence": {
+                "properties": {
+                  "active_state": {
+                    "const": "inactive"
+                  },
+                  "load_state": {
+                    "const": "loaded"
+                  },
+                  "result": {
+                    "const": "success"
+                  }
+                },
+                "required": [
+                  "service_type"
+                ],
+                "type": "object"
+              },
+              "outcome": {
+                "const": "healthy"
+              },
+              "reason": {
+                "enum": [
                   "idle"
                 ]
               }
@@ -3369,6 +3497,51 @@
           {
             "properties": {
               "evidence": {
+                "properties": {
+                  "active_state": {
+                    "enum": [
+                      "active",
+                      "inactive"
+                    ]
+                  },
+                  "load_state": {
+                    "const": "loaded"
+                  },
+                  "result": {
+                    "const": "success"
+                  },
+                  "service_type": {
+                    "const": "oneshot"
+                  },
+                  "start_monotonic_us": {
+                    "minimum": 1,
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "service_type"
+                ],
+                "type": "object"
+              },
+              "outcome": {
+                "const": "healthy"
+              },
+              "reason": {
+                "enum": [
+                  "completed"
+                ]
+              }
+            },
+            "type": "object"
+          },
+          {
+            "properties": {
+              "evidence": {
+                "properties": {
+                  "load_state": {
+                    "const": "not-found"
+                  }
+                },
                 "type": "object"
               },
               "outcome": {
@@ -3376,11 +3549,201 @@
               },
               "reason": {
                 "enum": [
-                  "missing",
-                  "not_loaded",
-                  "failed",
-                  "wrong_type",
-                  "never_started",
+                  "missing"
+                ]
+              }
+            },
+            "type": "object"
+          },
+          {
+            "properties": {
+              "evidence": {
+                "properties": {
+                  "load_state": {
+                    "enum": [
+                      "bad-setting",
+                      "error",
+                      "masked",
+                      "merged",
+                      "stub"
+                    ]
+                  }
+                },
+                "type": "object"
+              },
+              "outcome": {
+                "const": "unhealthy"
+              },
+              "reason": {
+                "enum": [
+                  "not_loaded"
+                ]
+              }
+            },
+            "type": "object"
+          },
+          {
+            "properties": {
+              "evidence": {
+                "properties": {
+                  "active_state": {
+                    "const": "failed"
+                  },
+                  "load_state": {
+                    "const": "loaded"
+                  }
+                },
+                "type": "object"
+              },
+              "outcome": {
+                "const": "unhealthy"
+              },
+              "reason": {
+                "enum": [
+                  "failed"
+                ]
+              }
+            },
+            "type": "object"
+          },
+          {
+            "properties": {
+              "evidence": {
+                "properties": {
+                  "active_state": {
+                    "enum": [
+                      "active",
+                      "inactive"
+                    ]
+                  },
+                  "load_state": {
+                    "const": "loaded"
+                  },
+                  "result": {
+                    "not": {
+                      "const": "success"
+                    },
+                    "type": "string"
+                  },
+                  "service_type": {
+                    "const": "oneshot"
+                  }
+                },
+                "required": [
+                  "service_type"
+                ],
+                "type": "object"
+              },
+              "outcome": {
+                "const": "unhealthy"
+              },
+              "reason": {
+                "enum": [
+                  "failed"
+                ]
+              }
+            },
+            "type": "object"
+          },
+          {
+            "properties": {
+              "evidence": {
+                "properties": {
+                  "active_state": {
+                    "not": {
+                      "const": "failed"
+                    },
+                    "type": "string"
+                  },
+                  "load_state": {
+                    "const": "loaded"
+                  },
+                  "service_type": {
+                    "not": {
+                      "const": "oneshot"
+                    },
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "service_type"
+                ],
+                "type": "object"
+              },
+              "outcome": {
+                "const": "unhealthy"
+              },
+              "reason": {
+                "enum": [
+                  "wrong_type"
+                ]
+              }
+            },
+            "type": "object"
+          },
+          {
+            "properties": {
+              "evidence": {
+                "properties": {
+                  "active_state": {
+                    "enum": [
+                      "active",
+                      "inactive"
+                    ]
+                  },
+                  "load_state": {
+                    "const": "loaded"
+                  },
+                  "result": {
+                    "const": "success"
+                  },
+                  "service_type": {
+                    "const": "oneshot"
+                  },
+                  "start_monotonic_us": {
+                    "const": 0
+                  }
+                },
+                "required": [
+                  "service_type"
+                ],
+                "type": "object"
+              },
+              "outcome": {
+                "const": "unhealthy"
+              },
+              "reason": {
+                "enum": [
+                  "never_started"
+                ]
+              }
+            },
+            "type": "object"
+          },
+          {
+            "properties": {
+              "evidence": {
+                "properties": {
+                  "active_state": {
+                    "not": {
+                      "enum": [
+                        "active",
+                        "failed"
+                      ]
+                    },
+                    "type": "string"
+                  },
+                  "load_state": {
+                    "const": "loaded"
+                  }
+                },
+                "type": "object"
+              },
+              "outcome": {
+                "const": "unhealthy"
+              },
+              "reason": {
+                "enum": [
                   "unexpected_state"
                 ]
               }
@@ -3457,6 +3820,9 @@
           "source": {
             "description": "Source that reported this result.",
             "maxLength": 128,
+            "not": {
+              "const": "server"
+            },
             "pattern": "^[a-z0-9_-]+$",
             "type": "string"
           }
@@ -3528,6 +3894,58 @@
       "UnitEvidence": {
         "additionalProperties": false,
         "description": "Sanitized systemd state. Loaded services include service type and startup time.",
+        "oneOf": [
+          {
+            "additionalProperties": false,
+            "properties": {
+              "active_state": {
+                "type": "string"
+              },
+              "load_state": {
+                "not": {
+                  "const": "loaded"
+                },
+                "type": "string"
+              }
+            },
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "active_state": {
+                "type": "string"
+              },
+              "load_state": {
+                "const": "loaded"
+              },
+              "result": {
+                "enum": [
+                  "success",
+                  "resources",
+                  "start-limit-hit"
+                ]
+              }
+            },
+            "required": [
+              "result"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "load_state": {
+                "const": "loaded"
+              }
+            },
+            "required": [
+              "service_type",
+              "result",
+              "start_monotonic_us"
+            ],
+            "type": "object"
+          }
+        ],
         "properties": {
           "active_state": {
             "description": "ActiveState from the local system manager.",
@@ -3588,16 +4006,10 @@
             "type": "string"
           },
           "start_monotonic_us": {
-            "anyOf": [
-              {
-                "minimum": 0,
-                "type": "integer"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "description": "Main process start time in microseconds on the host monotonic clock."
+            "description": "Main process start time in microseconds on the host monotonic clock.",
+            "maximum": 18446744073709551615,
+            "minimum": 0,
+            "type": "integer"
           }
         },
         "required": [

@@ -12,13 +12,13 @@ export const operations = Object.entries(spec.paths).map(([path, { get }]) => ({
   get,
 }));
 
-export function validate(schema: object, value: unknown) {
+export function validate(schema: object, value: unknown, accepted = true) {
   let check = validators.get(schema);
   if (!check) {
     check = ajv.compile({ ...schema, components: spec.components });
     validators.set(schema, check);
   }
-  expect(check(value), JSON.stringify(check.errors)).toBe(true);
+  expect(check(value), JSON.stringify(check.errors)).toBe(accepted);
 }
 
 export function reader(authorization: string) {

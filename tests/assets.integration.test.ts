@@ -14,7 +14,7 @@ describe("Embedded dashboard assets", () => {
     expect(built.exitCode).toBe(0);
 
     const sizes = new Map<string, { raw: number; gzip: number }>();
-    const scripts = ["app.js", "agents.js", "incidents.js"];
+    const scripts = ["app.js", "agents.js", "checks.js", "incidents.js"];
     for (const file of [...scripts, "app.css"]) {
       const checkedIn = await readFile(join("assets/dist", file));
       const rebuilt = await readFile(join(scratch.path, file));
@@ -126,12 +126,16 @@ describe("Embedded dashboard assets", () => {
       expect(agentsPage.status).toBe(200);
       expect(agentsPage.body).toContain("data-vigilo-page='agents'");
       expect(agentsPage.body).toContain("Never seen");
-      expect(agentsPage.body).toContain("/assets/agents.js?v=" + jsMatch![1]);
-      expect(agentsPage.body).not.toContain("/assets/app.js");
-      expect((await request(address, "/assets/agents.js", { headers: readerHeaders })).status).toBe(401);
-      const agentsScript = await request(address, "/assets/agents.js", { headers: adminHeaders });
-      expect(agentsScript.status).toBe(200);
-      expect(agentsScript.body).toBe(await readFile("assets/dist/agents.js", "utf8"));
+      const checksPage = await request(address, "/checks?check=downcheck", { headers: adminHeaders });
+      for (const [page, name] of [[agentsPage, "agents"], [checksPage, "checks"]] as const) {
+        const path = "/assets/" + name + ".js";
+        expect(page.body).toContain(path + "?v=" + jsMatch![1]);
+        expect(page.body).not.toContain("/assets/app.js");
+        expect((await request(address, path, { headers: readerHeaders })).status).toBe(401);
+        const script = await request(address, path, { headers: adminHeaders });
+        expect(script.status).toBe(200);
+        expect(script.body).toBe(await readFile("assets/dist/" + name + ".js", "utf8"));
+      }
     });
   }, testTimeoutMs);
 });

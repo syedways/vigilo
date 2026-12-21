@@ -91,7 +91,12 @@ func namedSchema(name string, t reflect.Type) object {
 		if option == "" {
 			required = append(required, key)
 		}
-		props[key] = schema(field.Type)
+		shape := schema(field.Type)
+		if variants, nullable := shape["anyOf"].([]object); option != "" && nullable {
+			// omitted options never encode as an explicit null
+			shape = variants[0]
+		}
+		props[key] = shape
 	}
 	schemas[name].(object)["required"] = required
 	return ref
@@ -112,27 +117,85 @@ func constrainValue(model, field string, rules object) {
 	maps.Copy(target, rules)
 }
 
-func localSchema(name, collector string, healthy, unhealthy []string) {
+func evidence(properties object, required ...string) object {
+	shape := object{"type": "object", "properties": properties}
+	if len(required) != 0 {
+		shape["required"] = required
+	}
+	return shape
+}
+
+func closedEvidence(properties object, required ...string) object {
+	shape := evidence(properties, required...)
+	shape["additionalProperties"] = false
+	return shape
+}
+
+func observation(outcome string, data object, reasons ...string) object {
+	return object{"type": "object", "properties": object{
+		"outcome":  object{"const": outcome},
+		"reason":   object{"enum": reasons},
+		"evidence": data,
+	}}
+}
+
+func localSchema(name, collector string, variants ...object) {
 	constrain(name, "collector", object{"description": "Registered local collector.", "const": collector})
 	constrain(name, "outcome", object{"description": "The observed health or collector availability.", "enum": []string{"healthy", "unhealthy", "unavailable"}})
 	constrain(name, "reason", object{"description": "Collector-specific reason for the outcome."})
 	constrain(name, "evidence", object{"description": "Sanitized observations, or null when the collector is unavailable."})
-	evidence := object{"type": "object"}
-	switch collector {
-	case "file":
-		evidence["properties"] = object{"stage": object{"const": "file"}}
-	case "mount":
-		evidence["properties"] = object{"stage": object{"enum": []string{"mount", "sentinel", "access"}}}
-		evidence["additionalProperties"] = false
+	schemas[name].(object)["oneOf"] = append(variants,
+		observation("unavailable", object{"type": "null"}, "query_failed", "invalid_evidence", "timeout"))
+}
+
+func filesystemSchemas() {
+	const file = "file"
+	timed := evidence(object{"stage": object{"const": file}}, "modified_at_ms")
+	at := func(stages ...string) object {
+		return closedEvidence(object{"stage": object{"enum": stages}})
 	}
-	variant := func(outcome string, reasons []string, data object) object {
-		return object{"type": "object", "properties": object{"outcome": object{"const": outcome}, "reason": object{"enum": reasons}, "evidence": data}}
+	localSchema("FileResult", file,
+		observation("healthy", timed, "present"),
+		observation("healthy", at(file), "absent"),
+		observation("unhealthy", timed, "stale"),
+		observation("unhealthy", at(file), "missing", "wrong_type", "unsafe_path", "unexpected_entry"))
+	localSchema("MountResult", "mount",
+		observation("healthy", at("mount"), "mounted"),
+		observation("unhealthy", at("mount", "sentinel"), "missing", "wrong_type", "unsafe_path"),
+		observation("unhealthy", at("mount"), "not_mounted", "wrong_fs_type", "wrong_source"),
+		observation("unhealthy", at("access"), "not_writable"))
+}
+
+func systemdSchema() {
+	loaded := object{"const": "loaded"}
+	oneshot := object{"const": "oneshot"}
+	success := object{"const": "success"}
+	steady := object{"enum": []string{"active", "inactive"}}
+	notLoaded := []string{"bad-setting", "error", "masked", "merged", "stub"}
+	// absent units have no type, result or start time. only services have type and start.
+	schemas["UnitEvidence"].(object)["oneOf"] = []object{
+		closedEvidence(object{"load_state": object{"type": "string", "not": loaded}, "active_state": object{"type": "string"}}),
+		closedEvidence(object{"load_state": loaded, "active_state": object{"type": "string"}, "result": object{"enum": []string{"success", "resources", "start-limit-hit"}}}, "result"),
+		evidence(object{"load_state": loaded}, "service_type", "result", "start_monotonic_us"),
 	}
-	schemas[name].(object)["oneOf"] = []object{
-		variant("healthy", healthy, evidence),
-		variant("unhealthy", unhealthy, evidence),
-		variant("unavailable", []string{"query_failed", "invalid_evidence", "timeout"}, object{"type": "null"}),
+	unit := func(fields object, required ...string) object {
+		fields["load_state"] = loaded
+		return evidence(fields, required...)
 	}
+	finished := func(start object) object {
+		return unit(object{"service_type": oneshot, "active_state": steady, "result": success, "start_monotonic_us": start}, "service_type")
+	}
+	localSchema("SystemdResult", "systemd",
+		observation("healthy", unit(object{"active_state": object{"const": "active"}}), "active"),
+		observation("healthy", unit(object{"active_state": object{"const": "inactive"}, "result": success}, "service_type"), "idle"),
+		observation("healthy", finished(object{"type": "integer", "minimum": 1}), "completed"),
+		observation("unhealthy", evidence(object{"load_state": object{"const": "not-found"}}), "missing"),
+		observation("unhealthy", evidence(object{"load_state": object{"enum": notLoaded}}), "not_loaded"),
+		observation("unhealthy", unit(object{"active_state": object{"const": "failed"}}), "failed"),
+		observation("unhealthy", unit(object{"active_state": steady, "service_type": oneshot, "result": object{"type": "string", "not": success}}, "service_type"), "failed"),
+		observation("unhealthy", unit(object{"active_state": object{"type": "string", "not": object{"const": "failed"}}, "service_type": object{"type": "string", "not": oneshot}}, "service_type"), "wrong_type"),
+		observation("unhealthy", finished(object{"const": 0}), "never_started"),
+		observation("unhealthy", unit(object{"active_state": object{"type": "string", "not": object{"enum": []string{"active", "failed"}}}}), "unexpected_state"))
 }
 
 type operation struct {
@@ -494,21 +557,20 @@ func document() object {
 	constrain("ExpectedCheck", "collector", object{"description": "Registered collector, or null for a job."})
 	constrainValue("ExpectedCheck", "collector", object{"enum": []string{"file", "mount", "systemd"}})
 	for _, name := range []string{"JobResult", "SystemdResult", "FileResult", "MountResult"} {
-		constrain(name, "source", object{"description": "Source that reported this result.", "pattern": "^[a-z0-9_-]+$", "maxLength": 128})
+		constrain(name, "source", object{"description": "Source that reported this result.", "not": object{"const": "server"}, "pattern": "^[a-z0-9_-]+$", "maxLength": 128})
 		constrain(name, "check", object{"description": "Configured check ID.", "pattern": "^[a-z0-9_-]+$", "maxLength": 128})
 		constrain(name, "run_id", object{"description": "Stable execution ID reused on retry.", "pattern": "^[a-zA-Z0-9._-]+$", "maxLength": 128})
 		constrain(name, "observed_at_ms", object{"description": "Original observation time in Unix milliseconds.", "minimum": 1})
 	}
-	localSchema("SystemdResult", "systemd", []string{"active", "completed", "idle"}, []string{"missing", "not_loaded", "failed", "wrong_type", "never_started", "unexpected_state"})
-	localSchema("FileResult", "file", []string{"present", "absent"}, []string{"missing", "wrong_type", "unsafe_path", "unexpected_entry", "stale"})
-	localSchema("MountResult", "mount", []string{"mounted"}, []string{"missing", "wrong_type", "unsafe_path", "not_mounted", "wrong_fs_type", "wrong_source", "not_writable"})
+	systemdSchema()
+	filesystemSchemas()
 	constrain("FilesystemEvidence", "stage", object{"description": "Stage that produced the observation.", "enum": []string{"file", "mount", "sentinel", "access"}})
-	constrain("FilesystemEvidence", "modified_at_ms", object{"description": "Modification time in Unix milliseconds for a present or stale file."})
+	constrain("FilesystemEvidence", "modified_at_ms", object{"description": "Modification time in Unix milliseconds for a present or stale file. A stale file was modified at or before the observation time.", "minimum": int64(-1 << 63), "maximum": int64(1<<63 - 1)})
 	constrain("UnitEvidence", "load_state", object{"description": "LoadState from the local system manager.", "enum": []string{"loaded", "not-found", "bad-setting", "error", "masked", "merged", "stub"}})
 	constrain("UnitEvidence", "active_state", object{"description": "ActiveState from the local system manager.", "enum": []string{"active", "inactive", "failed", "activating", "deactivating", "reloading", "refreshing", "maintenance"}})
 	constrain("UnitEvidence", "service_type", object{"description": "Service type for a loaded service.", "enum": []string{"simple", "forking", "oneshot", "dbus", "notify", "notify-reload", "idle", "exec"}})
 	constrain("UnitEvidence", "result", object{"description": "Systemd result for a loaded unit.", "enum": []string{"success", "resources", "start-limit-hit", "protocol", "timeout", "exit-code", "signal", "core-dump", "watchdog", "oom-kill", "exec-condition"}})
-	constrain("UnitEvidence", "start_monotonic_us", object{"description": "Main process start time in microseconds on the host monotonic clock."})
+	constrain("UnitEvidence", "start_monotonic_us", object{"description": "Main process start time in microseconds on the host monotonic clock.", "maximum": ^uint64(0)})
 	constrain("JobResult", "outcome", object{"description": "Source-reported completion state.", "enum": []string{"success", "failure", "skipped"}})
 	constrain("JobResult", "stage", object{"description": "Short stage identifier.", "pattern": "^[a-z0-9_-]+$", "maxLength": 64})
 	constrain("JobResult", "exit_status", object{"description": "Numeric exit status when available."})

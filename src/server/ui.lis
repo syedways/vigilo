@@ -95,7 +95,7 @@ fn parse_page(
   asset_version: string,
 ) -> Result<Ref<template.Template>, error> {
   let script = match page_id {
-    "agents" | "incidents" => page_id,
+    "agents" | "checks" | "incidents" => page_id,
     _ => "app",
   }
   let shell = strings
