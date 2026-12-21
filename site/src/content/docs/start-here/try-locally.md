@@ -43,10 +43,21 @@ vigilo server "$demo/vigilo.toml"
 
 ## Verify the result
 
-1. Open <http://127.0.0.1:8080/> and find `homepage` in **Overview**.
-2. Select **Checks**, then **homepage**. Expect **up** with HTTP `200`.
+1. Open <http://127.0.0.1:8080/>. In **Overview**, look for `homepage` under
+   **Needs attention** while the first result is pending.
+2. Expand **Ungrouped** under **Healthy groups** and select **homepage**.
+   Expect **Up** with HTTP `200`. Without JavaScript, open **Checks** instead.
 3. After the next check, compare the response times in the history. The
    demo sets `interval = "30s"`. Reload the page if JavaScript is disabled.
+
+If the check fails, look under **Needs attention**. Stale checks and
+overdue reports also appear there. **Open incidents** shows the three
+most recent firing incidents. Select one to open its timeline. Search and
+filters apply to checks only.
+
+The overview refreshes every five seconds. If the connection drops,
+**Updated** still shows the last successful refresh. Use **Refresh** to
+retry immediately.
 
 Vigilo uses your browser’s language and time zone for dashboard timestamps.
 The offset distinguishes repeated times when daylight saving time ends.

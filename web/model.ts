@@ -274,18 +274,7 @@ function groupKey(label: string): string {
 }
 
 export function configuredGroups(checks: readonly CheckInfo[]): { key: string; label: string; count: number }[] {
-  const counts = new Map<string, number>();
-  let ungrouped = 0;
-  for (const check of checks) {
-    const group = check.group?.trim();
-    if (group) counts.set(group, (counts.get(group) ?? 0) + 1);
-    else ungrouped++;
-  }
-  const named = Array.from(counts.entries())
-    .sort(([a], [b]) => compareText(a, b))
-    .map(([label, count]) => ({ key: groupKey(label), label, count }));
-  if (ungrouped > 0) named.push({ key: UNGROUPED_KEY, label: UNGROUPED_LABEL, count: ungrouped });
-  return named;
+  return configuredBuckets(checks).map(({ key, label, checks: members }) => ({ key, label, count: members.length }));
 }
 
 export function filterChecks(
@@ -327,11 +316,24 @@ export function groupChecksByConfiguredGroup(
   statusFilter: CheckFilter,
   groupFilter = "all",
 ): { key: string; label: string; checks: CheckInfo[]; attention: number; pending: number; up: number }[] {
+  const groups = configuredBuckets(filterChecks(checks, query, statusFilter, groupFilter));
+  for (const bucket of groups) {
+    bucket.checks.sort((a, b) => {
+      const pa = STATUS_PRIORITY[checkGroup(a)];
+      const pb = STATUS_PRIORITY[checkGroup(b)];
+      if (pa !== pb) return pa - pb;
+      return compareText(checkDisplayName(a), checkDisplayName(b));
+    });
+  }
+  return groups;
+}
+
+function configuredBuckets(checks: readonly CheckInfo[]) {
   const buckets = new Map<
     string,
     { label: string; checks: CheckInfo[]; attention: number; pending: number; up: number }
   >();
-  for (const check of filterChecks(checks, query, statusFilter, groupFilter)) {
+  for (const check of checks) {
     const trimmed = check.group?.trim() ?? "";
     const key = groupKey(trimmed);
     const label = trimmed || UNGROUPED_LABEL;
@@ -348,15 +350,7 @@ export function groupChecksByConfiguredGroup(
     if (kb === UNGROUPED_KEY) return -1;
     return compareText(a.label, b.label);
   });
-  return entries.map(([key, bucket]) => {
-    bucket.checks.sort((a, b) => {
-      const pa = STATUS_PRIORITY[checkGroup(a)];
-      const pb = STATUS_PRIORITY[checkGroup(b)];
-      if (pa !== pb) return pa - pb;
-      return compareText(checkDisplayName(a), checkDisplayName(b));
-    });
-    return { key, ...bucket };
-  });
+  return entries.map(([key, bucket]) => ({ key, ...bucket }));
 }
 
 export function filterAgents(agents: readonly AgentInfo[], query: string, filter: AgentFilter): AgentInfo[] {

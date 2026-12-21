@@ -786,10 +786,13 @@ describe("Interactive dashboard", () => {
     });
   }
 
+  const overviewPath = "/api/v1/incidents?state=firing&limit=3";
+  const emptyIncidents = { incidents: [], next_cursor: null };
+
   it("keeps a pending first poll in the connecting state until it succeeds", async () => {
     const ui = createDomHarness("overview");
     const first = Promise.withResolvers<Response>();
-    const handle = initDashboard(document, () => first.promise)!;
+    const handle = initDashboard(document, async path => path === overviewPath ? jsonResponse(emptyIncidents) : first.promise)!;
     try {
       // visibility runs the same status tick as the one-second timer
       ui.setVisibility("hidden");
@@ -804,6 +807,132 @@ describe("Interactive dashboard", () => {
       ui.restoreGlobal();
     }
   });
+
+  const incident = {
+    ...incidentFields, id: 4, check_name: "Backup", state: "firing", reason: "missing_report",
+    opened_at_ms: 1000, last_evidence_at_ms: 2000,
+  };
+
+  it("moves a failure out of a collapsed group, keeps focus on recovery and distinguishes stale and pending checks", async () => {
+    const ui = createDomHarness("overview");
+    const up = { ...sampleDefaults, source: "server", checked_at_ms: 1000, duration_ms: 20, outcome: "up" };
+    const healthy = Array.from({ length: 46 }, (_, i) => ({
+      id: "probe-" + i, name: "Probe " + i, kind: "tcp", group: i % 2 ? "Hosts" : null,
+      link: null, stale: false, latest: up,
+    }));
+    let checks: unknown[] = healthy;
+    let incidents: unknown[] = [];
+    const handle = initDashboard(document, async path => jsonResponse(path === overviewPath
+      ? { incidents, next_cursor: null }
+      : { captured_at_ms: 3000, server, checks, agents: [] }))!;
+    try {
+      await handle.refresh();
+      const groups = () => ui.main.querySelectorAll("details");
+      expect(Array.from(groups(), d => d.querySelector("summary")!.textContent)).toEqual(["Hosts (23)", "Ungrouped (23)"]);
+      expect(ui.main.querySelector("details[open]")).toBeNull();
+      groups()[0]!.open = true;
+      groups()[0]!.querySelector("summary")!.focus();
+      checks = [{ ...healthy[0], latest: { ...up, outcome: "down", reason: "timeout" } }, ...healthy.slice(1)];
+      incidents = [{ ...incident, check_id: "probe-0", check_name: "Probe 0", reason: "timeout" }];
+      await handle.refresh();
+      expect(groups()[0]!.open).toBe(true);
+      expect(groups()[1]!.open).toBe(false);
+      expect(document.activeElement).toBe(groups()[0]!.querySelector("summary"));
+      const failed = ui.main.querySelector('[data-group="attention"] a')!;
+      expect(failed.getAttribute("href")).toBe("/checks?check=probe-0");
+      const timeline = ui.main.querySelector("article a")!;
+      expect(timeline.getAttribute("href")).toBe("/incidents?incident=4");
+      expect(timeline.textContent).toContain("Probe 0");
+      expect(ui.main.querySelector("article")!.textContent).toContain("Timed out");
+      expect(ui.main.querySelector("article time")!.textContent).toBe(localTime(1000));
+      timeline.focus();
+      await handle.refresh();
+      expect(document.activeElement).toBe(ui.main.querySelector("article a"));
+      ui.main.querySelector('[data-group="attention"] a')!.focus();
+      checks = healthy;
+      incidents = [];
+      await handle.refresh();
+      expect(ui.main.querySelector("article")).toBeNull();
+      expect(ui.main.querySelector('[data-group="attention"]')).toBeNull();
+      expect(document.activeElement).toBe(ui.main.querySelector('details[open] [data-check-id="probe-0"] a'));
+
+      checks = [
+        { ...healthy[0], latest: null },
+        { ...healthy[1], kind: "reported", stale: true, latest: null },
+        { ...healthy[2], kind: "reported", stale: true },
+      ];
+      incidents = [incident, { ...incident, id: 3, check_id: "probe-2", check_name: "Probe 2", reason: "stale_success" },
+        { ...incident, id: 2, check_id: "removed", check_name: "removed" }];
+      checks.push({ ...healthy[3], id: "backup", name: "Backup", kind: "reported", stale: true, latest: null });
+      await handle.refresh();
+      expect(ui.main.querySelectorAll("article")).toHaveLength(3);
+      expect(ui.main.textContent).toContain("Missing report");
+      expect(ui.main.textContent).toContain("Stale success");
+      expect(ui.main.querySelectorAll('[data-group="attention"] tbody tr')).toHaveLength(4);
+      expect(ui.main.querySelector('[data-group="attention"] tbody tr:last-child')!.textContent).toContain("Startup grace");
+      ui.main.querySelector("article a")!.focus();
+      incidents = [];
+      checks = [];
+      await handle.refresh();
+      expect(document.activeElement).toBe(ui.main.querySelector("#open-incidents a"));
+      expect(ui.main.textContent).toContain("No checks configured.");
+      expect(ui.main.textContent).toContain("No open incidents.");
+    } finally {
+      handle.destroy();
+      ui.restoreGlobal();
+    }
+  });
+
+  for (const deniedPath of [overviewPath, "/api/v1/status"]) {
+    it("rejects inconsistent overview data and clears evidence on delayed denial from " + deniedPath, async () => {
+      const ui = createDomHarness("overview");
+      const check = { id: "backup", name: "Backup", kind: "reported", group: null, link: null, stale: true, latest: null };
+      const status = { captured_at_ms: 3000, checks: [check], agents: [], server };
+      let incidents: unknown[] = [incident];
+      let deny = false;
+      let calls = 0;
+      const denied = Promise.withResolvers<Response>();
+      const handle = initDashboard(document, async path => {
+        calls++;
+        if (deny) return path === deniedPath ? denied.promise : new Response(null, { status: 503 });
+        return jsonResponse(path === overviewPath ? { incidents, next_cursor: null } : status);
+      })!;
+      try {
+        await handle.refresh();
+        const lastGood = ui.main.textContent;
+        const lastUpdate = ui.live.querySelector("time");
+        status.checks.push({ ...check, id: "other", name: "Other" });
+        for (const invalid of [
+          [{ ...incident, opened_at_ms: "bad" }], [{ ...incident, state: "recovered" }],
+          [{ ...incident, recovered_at_ms: 1000 }], [{ ...incident, check_id: "other" }],
+          [incident, { ...incident, id: 1 }], [incident, { ...incident, check_id: "other", check_name: "Other" }],
+        ]) {
+          incidents = invalid;
+          await handle.refresh();
+          expect(ui.live.textContent).toContain("Disconnected");
+          expect(ui.live.querySelector("time")).toBe(lastUpdate);
+          expect(ui.main.textContent).toBe(lastGood);
+        }
+        incidents = [incident];
+        await handle.refresh();
+        expect(ui.main.textContent).toContain("Other");
+        deny = true;
+        const refresh = handle.refresh();
+        await Bun.sleep(0);
+        denied.resolve(new Response(null, { status: deniedPath === overviewPath ? 403 : 401 }));
+        await refresh;
+        await Bun.sleep(0);
+        expect(ui.live.textContent).toContain("Auth required");
+        expect(ui.main.textContent).not.toContain("Backup");
+        const before = calls;
+        await handle.refresh();
+        expect(calls).toBe(before);
+      } finally {
+        handle.destroy();
+        ui.restoreGlobal();
+      }
+    });
+  }
 
   it("enforces pilot workload refresh traffic and DOM element budgets", async () => {
     const now = 1797382800000;
@@ -826,6 +955,7 @@ describe("Interactive dashboard", () => {
           reason: idx === 1 ? "unexpected_response" : idx === 8 ? "timeout" : null,
           status_code: isTcp || idx === 8 ? null : (idx === 1 ? 503 : 200),
           tls_expires_at_ms: isTcp ? null : now + 60 * 86_400_000,
+          result: null,
           detail: idx === 1 ? "expected 200, got 503" : idx === 8 ? "context deadline exceeded" : null,
         },
       };
@@ -848,9 +978,17 @@ describe("Interactive dashboard", () => {
       checks,
       agents,
     };
-    const statusPayload = JSON.stringify(statusSnapshot);
-    const pollBytes = Buffer.byteLength(statusPayload);
-    const pollGzipBytes = gzipSync(statusPayload, { level: 9 }).length;
+    const firing = {
+      incidents: checks.filter(check => check.latest?.outcome === "down").map((check, i) => ({
+        ...incidentFields, id: 2 - i, state: "firing", check_id: check.id, check_name: check.name,
+        source: "server", reason: check.latest!.reason, status_code: check.latest!.status_code,
+        detail: check.latest!.detail, opened_at_ms: now - 60000, last_evidence_at_ms: check.latest!.checked_at_ms,
+      })),
+      next_cursor: null,
+    };
+    const payloads = [JSON.stringify(statusSnapshot), JSON.stringify(firing)];
+    const pollBytes = payloads.reduce((total, body) => total + Buffer.byteLength(body), 0);
+    const pollGzipBytes = payloads.reduce((total, body) => total + gzipSync(body, { level: 9 }).length, 0);
     expect(pollBytes).toBeLessThanOrEqual(16 * 1024);
     expect(POLL_INTERVAL_MS).toBe(5_000);
     const pollsPerMin = 60_000 / POLL_INTERVAL_MS;
@@ -861,6 +999,7 @@ describe("Interactive dashboard", () => {
     try {
       const handle = initDashboard(document, async (input) => {
         const path = String(input);
+        if (path === overviewPath) return jsonResponse(firing);
         if (path === "/api/v1/status") return jsonResponse(statusSnapshot);
         return new Response("not found", { status: 404 });
       });
@@ -897,6 +1036,7 @@ describe("Interactive dashboard", () => {
     const harness = createDomHarness("overview");
     try {
       const handle = initDashboard(document, async (input) => {
+        if (input === overviewPath) return jsonResponse(emptyIncidents);
         if (mode === "unauth") return new Response("unauthorized", { status: 401 });
         if (mode === "fail") return new Response("unavailable", { status: 503 });
         const path = String(input);
@@ -913,7 +1053,7 @@ describe("Interactive dashboard", () => {
 
       await handle.refresh();
       const groups = Array.from(harness.main.querySelectorAll("section.group"));
-      expect(groups.map((g) => g.getAttribute("data-group"))).toEqual(["attention", "pending", "up"]);
+      expect(groups.map((g) => g.getAttribute("data-group"))).toEqual(["attention", "up"]);
       expect(harness.main.querySelectorAll("dl").length).toBe(0);
       expect(harness.main.querySelector("[data-vigilo-server-meta]")?.textContent).toContain("Server started ");
       const dbRow = harness.main.querySelector('tr[data-check-id="db"]')!;
@@ -950,7 +1090,7 @@ describe("Interactive dashboard", () => {
       await handle.refresh();
       expect(document.activeElement?.textContent).toBe("Public API");
       expect(harness.main.querySelector('tr[data-check-id="api"] th')?.textContent).toBe("Public API");
-      expect(harness.main.querySelectorAll('section[data-group="attention"] tr[data-check-id]').length).toBe(2);
+      expect(harness.main.querySelectorAll('section[data-group="attention"] tr[data-check-id]').length).toBe(3);
 
       // Search matches ID, display name, and group.
       const search = harness.main.querySelector("#check-search")!;
@@ -959,6 +1099,11 @@ describe("Interactive dashboard", () => {
       expect(Array.from(harness.main.querySelectorAll("tr[data-check-id]")).map((r) => r.getAttribute("data-check-id"))).toEqual([
         "db",
       ]);
+      search.focus();
+      search.setSelectionRange(1, 4);
+      await handle.refresh();
+      expect(document.activeElement).toBe(search);
+      expect([search.selectionStart, search.selectionEnd]).toEqual([1, 4]);
       search.value = "que";
       search.dispatchEvent(new Event("input"));
       expect(Array.from(harness.main.querySelectorAll("tr[data-check-id]")).map((r) => r.getAttribute("data-check-id"))).toEqual([
