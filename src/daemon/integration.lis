@@ -4,7 +4,6 @@ import "go:io"
 import "go:os"
 import "go:strconv"
 
-import "agent"
 import "integration"
 
 fn integration_command() -> Command {
@@ -32,7 +31,7 @@ fn fixture(path: string) -> Result<Slice<byte>, error> {
   defer {
     let _ = file.Close()
   }
-  let limit = agent.MAX_RESULTS_BYTES as int64 + 1
+  let limit = integration.MAX_MESSAGE_BYTES as int64 + 1
   match io.ReadAll(io.LimitReader(file, limit)) {
     Partial.Ok(contents) => Ok(contents),
     Partial.Err(_) | Partial.Both(_, _) => Err(failure),

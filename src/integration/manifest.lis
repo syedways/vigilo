@@ -1,8 +1,6 @@
 import "go:encoding/json"
 import "go:errors"
 
-import "agent"
-
 pub enum Mode {
   Json,
   ExitStatus,
@@ -65,7 +63,7 @@ pub fn parse_manifest(contents: Slice<byte>) -> Result<Manifest, error> {
   let [namespace, local] = name.split(".") else {
     return Err(errors.New("expected a namespaced integration ID"))
   }
-  if !agent.valid_report_id(namespace) || !agent.valid_report_id(local) {
+  if !valid_id(namespace) || !valid_id(local) {
     return Err(errors.New("invalid integration ID"))
   }
   let versions = object(fields["protocol"], ["min", "max"])?

@@ -1,7 +1,5 @@
 import "go:strings"
 
-import "agent"
-
 const VALID_MANIFEST = "{
   \"id\":\"example.sensor\", \"mode\":\"json\",
   \"protocol\":{\"min\":1,\"max\":2}, \"credentials\":[\"access\"],
@@ -124,8 +122,23 @@ fn requires_complete_request_and_response() -> Result<(), error> {
   Ok(())
 }
 
+#[test]
+fn validates_protocol_ids() -> Result<(), error> {
+  let manifest = parse_manifest(VALID_MANIFEST.bytes())?
+  let longest = strings.Repeat("a", 128)
+  for valid in ["a0-_", longest] {
+    let request = strings.Replace(REQUEST, "worker", valid, 1)
+    manifest.validate_request(request.bytes())?
+  }
+  for invalid in ["", "A", "unit.name", "ñ", longest + "a"] {
+    let request = strings.Replace(REQUEST, "worker", invalid, 1)
+    assert manifest.validate_request(request.bytes()).is_err()
+  }
+  Ok(())
+}
+
 fn padded(value: string) -> string {
-  value + strings.Repeat(" ", agent.MAX_RESULTS_BYTES - value.length())
+  value + strings.Repeat(" ", 65536 - value.length())
 }
 
 #[test]
