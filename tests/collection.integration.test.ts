@@ -1,6 +1,6 @@
 import { Database } from "bun:sqlite";
 import { expect, it } from "bun:test";
-import { mkdtempDisposable, readdir, readFile, writeFile } from "node:fs/promises";
+import { mkdtempDisposable, readdir, readFile, utimes, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import {
   binary, checkServer, fixturePrefix, request, runVigilo, tcpClient,
@@ -10,7 +10,11 @@ import {
 it("runs only checks declared for the selected source and prints replayable evidence offline", async () => {
   await using fixture = await mkdtempDisposable(fixturePrefix);
   const dir = fixture.path;
+  const snapshot = join(dir, "private-snapshot");
+  await writeFile(snapshot, "private");
+  await utimes(snapshot, 123, 123);
   const checks = {
+    snapshot: { collector: "file", expect: "present", path: snapshot, max_age: "24h" },
     marker: { collector: "file", expect: "absent", path: join(dir, "private") },
     volume: { collector: "mount", path: "/proc", mount_source: "private" },
     service: { collector: "systemd", unit: "private.service", expect: "active" },
@@ -32,8 +36,12 @@ it("runs only checks declared for the selected source and prints replayable evid
   const { stdout, stderr } = runVigilo([...collect, "--config", file], 0, "invalid stdin");
   expect(stdout + stderr).not.toContain("private");
   const batch = JSON.parse(stdout);
-  expect(batch).toHaveLength(3);
+  expect(batch).toHaveLength(4);
   expect(batch).toEqual(expect.arrayContaining([
+    expect.objectContaining({
+      check: "snapshot", outcome: "unhealthy", reason: "stale",
+      evidence: { stage: "file", modified_at_ms: 123000 },
+    }),
     expect.objectContaining({ check: "marker", outcome: "healthy", reason: "absent", evidence: { stage: "file" } }),
     expect.objectContaining({ check: "volume", outcome: "unhealthy", reason: "wrong_source", evidence: { stage: "mount" } }),
     expect.objectContaining({ check: "service", outcome: "unavailable", reason: "query_failed", evidence: null }),

@@ -67,6 +67,7 @@ fn observe_local(collector: config.Collector) -> (int64, agent.ReportData) {
           result.outcome,
           result.reason,
           evidence,
+          result.observed_at_ms,
         ),
         None => agent.unavailable_result(kind, result.reason),
       }
