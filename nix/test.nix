@@ -1,4 +1,8 @@
-{ module, requireKvm, mkJobPlan }:
+{
+  module,
+  requireKvm,
+  mkJobPlan,
+}:
 { lib, pkgs, ... }:
 let
   jobs = {
@@ -82,8 +86,8 @@ in
           serviceConfig.Type = "oneshot";
           script = "true";
         };
-        # allow five timer firings and the explicit restart in ten seconds.
-        vigilo-deliver-backup.startLimitBurst = 6;
+        # allow ten timer firings and the explicit restart in ten seconds.
+        vigilo-deliver-backup.startLimitBurst = 11;
         "backup@" = {
           serviceConfig.Type = "oneshot";
           script = ''
@@ -137,7 +141,7 @@ in
         tokenFile = "/run/vigilo-reporter";
         serverUrl = "http://127.0.0.1:8080";
         inherit (plan.reporters.backup) jobs;
-        retryInterval = "2s";
+        retryInterval = "1s";
       };
       server = {
         enable = true;
@@ -309,22 +313,24 @@ in
     machine.succeed(f"systemctl stop {server}", timeout=timeout)
     check_unit(agent, "active", "healthy", "active")
     check_unit(server, "active", "unhealthy", "unexpected_state")
+    machine.fail("systemctl start upload", timeout=timeout)
+    check_unit("upload.service", "oneshot", "unhealthy", "failed")
+    assert unit_property("upload", "ExecMainStatus") == "23"
+    machine.succeed("test -e /run/job-cleaned", timeout=timeout)
+    # exercise the offline checks while the timeout and delivery timer run.
+    machine.succeed("systemctl start --no-block timed", timeout=timeout)
     check_unit("offline.timer", "active", "healthy", "active")
     check_unit("offline.service", "on-demand", "healthy", "idle")
     check_unit("offline.service", "oneshot", "unhealthy", "never_started")
     machine.succeed("systemctl start offline.service", timeout=timeout)
     check_unit("offline.service", "oneshot", "healthy", "completed")
     check_unit("absent.service", "active", "unhealthy", "missing")
-    machine.fail("systemctl start upload", timeout=timeout)
-    check_unit("upload.service", "oneshot", "unhealthy", "failed")
-    assert unit_property("upload", "ExecMainStatus") == "23"
-    machine.succeed("test -e /run/job-cleaned", timeout=timeout)
     machine.wait_until_succeeds(
         f"systemctl is-failed {sender} && test -s /var/lib/vigilo-reports-backup/queue.db",
         timeout=timeout,
     )
     queue = "/var/lib/vigilo-reports-backup"
-    machine.succeed("systemctl start --no-block timed interrupted", timeout=timeout)
+    machine.succeed("systemctl start --no-block interrupted", timeout=timeout)
     machine.fail("systemctl start trial", timeout=timeout)
     assert unit_property("trial", "ExecMainStatus") == "23"
     machine.succeed(f"test -e {queue}/cleaned", timeout=timeout)
