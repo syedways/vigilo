@@ -51,7 +51,9 @@ fn help_lists_immediate_commands_and_keeps_lookup_order_on_leaves() {
   let assert Ok(Some(root)) = run("vigilo", ["--help"])
   assert root.contains("  config  Manage configuration")
   assert root.contains("  server  Start the Vigilo server")
-  assert !root.contains("  check ")
+  assert root.contains("  check  Run an offline health check")
+  assert !root.contains("Validate a configuration file")
+  assert !root.contains("  systemd ")
   assert !root.contains("VIGILO_CONFIG_PATH")
   assert root.contains("vigilo <command> --help")
 

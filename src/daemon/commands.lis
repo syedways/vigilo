@@ -13,6 +13,7 @@ fn root_commands() -> Slice<Command> {
     config_command(),
     server_command(),
     agent_command(),
+    check_command(),
     report_command(),
     collect_command(),
   ]

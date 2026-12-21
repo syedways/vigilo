@@ -1,0 +1,87 @@
+import "go:bytes"
+import "go:strings"
+
+#[test]
+fn oversized_output_discards_a_valid_missing_unit_prefix() {
+  let mut buffer = bytes.Buffer { .. }
+  let mut output = UnitOutput { buffer: &buffer }
+  let prefix = "LoadState=not-found\nActiveState=inactive\n"
+  let assert Partial.Ok(_) = output.Write(prefix.bytes())
+  let suffix = strings.Repeat("x", 4097 - prefix.length())
+  let assert Partial.Err(_) = output.Write(suffix.bytes())
+  assert buffer.Len() == 0
+}
+
+#[test]
+fn timers_reject_service_properties_and_results() {
+  let timer = "LoadState=loaded\nActiveState=active\nResult=success"
+  let assert Some(evidence) = parse_unit(timer, false)
+  assert unit_health(Expectation.Active, evidence) == Health.Active
+  for field in ["Type=simple", "Type=", "ExecMainStartTimestampMonotonic=0"] {
+    assert parse_unit(f"{timer}\n{field}", false).is_none()
+  }
+  assert parse_unit(
+    "LoadState=loaded\nActiveState=active\nResult=exit-code",
+    false,
+  ).is_none()
+}
+
+#[test]
+fn missing_units_still_require_valid_properties() {
+  let missing = "LoadState=not-found\nActiveState=inactive"
+  let assert Some(evidence) = parse_unit(
+    f"{missing}\nType=\nResult=success\nExecMainStartTimestampMonotonic=0",
+    true,
+  )
+  assert unit_health(Expectation.Active, evidence) == Health.Missing
+  for field in [
+    "Type=unknown",
+    "Result=unknown",
+    "ExecMainStartTimestampMonotonic=-1",
+  ] {
+    assert parse_unit(f"{missing}\n{field}", true).is_none()
+  }
+}
+
+#[test]
+fn service_health_depends_on_expectation_and_observed_state() {
+  let service = UnitEvidence {
+    load_state: "loaded",
+    active_state: "inactive",
+    service_type: "oneshot",
+    result: "success",
+    start_monotonic_us: Some(42),
+  }
+  let active = UnitEvidence { active_state: "active", ..service }
+  for (expectation, unit, expected) in [
+    (Expectation.OnDemand, active, Health.Active),
+    (
+      Expectation.OnDemand,
+      UnitEvidence { result: "exit-code", ..service },
+      Health.UnexpectedState,
+    ),
+    (Expectation.Oneshot, active, Health.Completed),
+    (
+      Expectation.Oneshot,
+      UnitEvidence { load_state: "masked", ..service },
+      Health.NotLoaded,
+    ),
+    (
+      Expectation.Oneshot,
+      UnitEvidence { service_type: "simple", ..service },
+      Health.WrongType,
+    ),
+    (
+      Expectation.Oneshot,
+      UnitEvidence { active_state: "activating", ..service },
+      Health.UnexpectedState,
+    ),
+    (
+      Expectation.Oneshot,
+      UnitEvidence { active_state: "deactivating", ..service },
+      Health.UnexpectedState,
+    ),
+  ] {
+    assert unit_health(expectation, unit) == expected
+  }
+}
