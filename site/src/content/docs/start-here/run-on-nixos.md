@@ -117,6 +117,8 @@ and schedules to you. The checks inherit server incident defaults.
 Source names, job names and check IDs use 1–128 lowercase ASCII letters,
 digits, underscores or hyphens. The source name `server` is reserved.
 Check IDs default to `<source>-<job>` and must be unique across the plan.
+The helper rejects the check ID `_type` because the NixOS module system
+reserves that key in the reporter's `jobs` map.
 Set `id` on the job to resolve a collision or keep an existing check ID
 on the same source. Set `interval` and at least one of `reportWithin` and
 `successWithin`. The server configuration build validates each deadline

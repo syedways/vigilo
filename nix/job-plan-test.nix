@@ -83,6 +83,10 @@ assert rejects {
 };
 assert lib.all (override: rejects { nas.jobs.snapshot = snapshot // override; }) [
   { id = "bad/id"; }
+  {
+    id = "_type";
+    unit = "merge";
+  }
   { unit = "backup@"; }
   { unit = "backup-"; }
   { interval = 6; }

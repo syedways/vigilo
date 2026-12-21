@@ -21,6 +21,8 @@ let
     in
     if !validId name || !validId id then
       throw "Invalid Vigilo job name or check ID at ${path}"
+    else if id == "_type" then
+      throw "NixOS reserves _type in reporter jobs. Choose a different check ID at ${path}.id"
     else if !jobUnit.check unit then
       throw "Expected a concrete service name without .service at ${path}.unit"
     else if
