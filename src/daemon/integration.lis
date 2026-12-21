@@ -1,0 +1,89 @@
+import "go:errors"
+import "go:flag"
+import "go:io"
+import "go:os"
+import "go:strconv"
+
+import "agent"
+import "integration"
+
+fn integration_command() -> Command {
+  Command {
+    name: "integration",
+    desc: "Check external collector contracts",
+    action: Action.Group([
+      Command {
+        name: "check",
+        desc: "Validate a collector manifest and optional saved results offline",
+        action: Action.Run {
+          args_usage: "--manifest PATH [--request PATH --response PATH | --exit-status N]",
+          details: "Read JSON files of up to 64 KiB without launching a collector or sending results.
+Use --exit-status only for a confirmed normal exit. Valid unhealthy results pass validation.",
+          handler: integration_check,
+        },
+      },
+    ]),
+  }
+}
+
+fn fixture(path: string) -> Result<Slice<byte>, error> {
+  let failure = errors.New("cannot read fixture")
+  let file = os.Open(path).map_err(|_| failure)?
+  defer {
+    let _ = file.Close()
+  }
+  let limit = agent.MAX_RESULTS_BYTES as int64 + 1
+  match io.ReadAll(io.LimitReader(file, limit)) {
+    Partial.Ok(contents) => Ok(contents),
+    Partial.Err(_) | Partial.Both(_, _) => Err(failure),
+  }
+}
+
+fn integration_check(args: Slice<string>) -> Result<(), error> {
+  let mut flags = flag.NewFlagSet("integration check", flag.ContinueOnError)
+  flags.SetOutput(io.Discard)
+  let mut values = Map.new<string, string>()
+  let invalid = errors.New(
+    "expected --manifest and optionally --request and --response together or --exit-status",
+  )
+  for name in ["manifest", "request", "response", "exit-status"] {
+    flags.Func(name, "", |value| {
+      if value == "" || values.get(name).is_some() { return Err(invalid) }
+      values[name] = value
+      Ok(())
+    })
+  }
+  flags.Parse(args).map_err(|_| invalid)?
+  if flags.NArg() != 0 { return Err(invalid) }
+  let path = values.get("manifest").ok_or(invalid)?
+  let manifest = integration.parse_manifest(fixture(path)?).wrap_err("manifest")?
+  let observations = match (
+    values.get("request"),
+    values.get("response"),
+    values.get("exit-status"),
+  ) {
+    (None, None, None) => return output("valid manifest", Ok(())),
+    (Some(request), Some(response), None) => {
+      manifest.validate_request(fixture(request)?).wrap_err("request")?
+      manifest.response(fixture(response)?).wrap_err("response")?
+    },
+    (None, None, Some(status)) => {
+      let code = strconv
+        .ParseUint(status, 10, 8)
+        .map_err(|_| errors.New("invalid exit status"))?
+      manifest.exit_status(code as int)?
+    },
+    _ => return Err(invalid),
+  }
+  let mut counts = Map.new<string, int>()
+  for observation in observations {
+    counts[observation.status()] += 1
+  }
+  let healthy = counts["healthy"]
+  let unhealthy = counts["unhealthy"]
+  let unavailable = counts["unavailable"]
+  output(
+    f"valid results: {healthy} healthy, {unhealthy} unhealthy, {unavailable} unavailable",
+    Ok(()),
+  )
+}

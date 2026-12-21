@@ -1,0 +1,6 @@
+{
+  "protocol": 1,
+  "instance": "sample",
+  "settings": { "message": "sample" },
+  "outputs": ["size"]
+}

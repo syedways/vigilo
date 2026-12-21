@@ -1,0 +1,26 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://vigilo.syed.page/integration/v1/request.json",
+  "title": "Vigilo collector request",
+  "$defs": {"id": {"type": "string", "pattern": "^[a-z0-9_-]{1,128}$"}},
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["protocol", "instance", "settings", "outputs"],
+  "properties": {
+    "protocol": {"const": 1},
+    "instance": {"$ref": "#/$defs/id"},
+    "settings": {
+      "type": "object",
+      "maxProperties": 64,
+      "propertyNames": {"$ref": "#/$defs/id"},
+      "additionalProperties": {"type": "string"}
+    },
+    "outputs": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 64,
+      "uniqueItems": true,
+      "items": {"$ref": "#/$defs/id"}
+    }
+  }
+}

@@ -1,0 +1,103 @@
+import Ajv2020 from "ajv/dist/2020";
+import { expect, it } from "bun:test";
+import { mkdtempDisposable } from "node:fs/promises";
+import { join } from "node:path";
+import { fixturePrefix, runVigilo } from "./fixtures";
+
+const examples = join(import.meta.dir, "../examples/integrations");
+const python = join(examples, "python");
+const bash = join(examples, "bash");
+const manifest = (dir: string) => join(dir, "manifest.json");
+const request = join(python, "request.json");
+const response = join(python, "response.json");
+const check = (path: string, args: string[] = [], code = 0) =>
+  runVigilo(["integration", "check", "--manifest", path, ...args], code);
+const pair = (input: string, output: string) => ["--request", input, "--response", output];
+
+it("publishes schemas for both examples and rejects malformed documents", async () => {
+  const ajv = new Ajv2020();
+  const schema = async (name: string) => ajv.compile(await Bun.file(
+    join(import.meta.dir, "../site/public/integration/v1", name + ".json"),
+  ).json());
+  const validManifest = await schema("manifest");
+  const validRequest = await schema("request");
+  const validResponse = await schema("response");
+  const collector = await Bun.file(manifest(python)).json();
+  const input = await Bun.file(request).json();
+  const output = await Bun.file(response).json();
+  expect(validManifest(collector)).toBe(true);
+  expect(validManifest(await Bun.file(manifest(bash)).json())).toBe(true);
+  expect(validManifest({ ...collector, mode: "exit-status" })).toBe(false);
+  expect(validManifest({ ...collector, credentials: ["slot", "slot"] })).toBe(false);
+  expect(validRequest(input)).toBe(true);
+  expect(validRequest({ ...input, protocol: 2 })).toBe(false);
+  expect(validResponse(output)).toBe(true);
+  expect(validResponse({ ...output, stdout: "" })).toBe(false);
+  expect(validResponse({ ...output, results: { size: { state: "healthy" } } })).toBe(false);
+  expect(validResponse({ ...output, results: { size: { state: "unavailable" } } })).toBe(true);
+});
+
+it("validates saved evidence independently of the check's health", () => {
+  expect(runVigilo(["integration", "check", "--help"]).stdout).toContain("--manifest");
+  for (const dir of [bash, python]) expect(check(manifest(dir)).stdout).toBe("valid manifest\n");
+  const valid = "valid results: 1 healthy, 0 unhealthy, 0 unavailable\n";
+  expect(check(manifest(python), pair(request, response)).stdout).toBe(valid);
+  expect(check(manifest(bash), ["--exit-status", "0"]).stdout).toBe(valid);
+  for (const status of ["1", "2", "255"]) {
+    expect(check(manifest(bash), ["--exit-status", status]).stdout).toContain("1 unhealthy");
+  }
+  expect(check(manifest(python), pair(request, join(python, "out-of-range.json")), 1).stderr)
+    .toContain("outside declared bounds");
+});
+
+it("rejects ambiguous flags, mismatched modes and out-of-range statuses", () => {
+  for (const extra of [
+    ["--request", request], ["--response", response], ["--exit-status", "0"],
+    [...pair(request, response), "--exit-status", "0"], ["--manifest", manifest(bash)],
+    ["--response", "", "--request", request], ["--run", "private"], ["private"],
+  ]) {
+    const result = check(manifest(python), extra, 1);
+    expect(result.stdout).toBe("");
+    expect(result.stderr).not.toContain("private");
+  }
+  check(manifest(bash), pair(request, response), 1);
+  for (const status of ["", "-1", "256", "2.5", "private"]) {
+    expect(check(manifest(bash), ["--exit-status", status], 1).stderr).not.toContain("private");
+  }
+  expect(check("private/missing", [], 1).stderr).not.toContain("private");
+});
+
+it("counts exactly 64 outputs without echoing any fixture data", async () => {
+  await using fixture = await mkdtempDisposable(fixturePrefix);
+  const path = manifest(fixture.path);
+  const input = join(fixture.path, "request");
+  const output = join(fixture.path, "response");
+  const args = pair(input, output);
+  const names = Array.from({ length: 64 }, (_, i) => "private_" + i);
+  const entries = (value: unknown) => Object.fromEntries(names.map(name => [name, value]));
+  const writeManifest = () => Bun.write(path, JSON.stringify({
+    id: "private.example", protocol: { min: 1, max: 1 }, mode: "json",
+    credentials: ["private_slot"], outputs: entries({ measurements: {} }),
+  }));
+  await writeManifest();
+  await Bun.write(input, JSON.stringify({ protocol: 1, instance: "private", outputs: names,
+    settings: { key: "private setting" } }));
+  const body = JSON.stringify({ protocol: 1, results: entries({ state: "unavailable", reason: "private" }) });
+  await Bun.write(output, body);
+  expect(check(path, args)).toEqual({
+    stdout: "valid results: 0 healthy, 0 unhealthy, 64 unavailable\n", stderr: "",
+  });
+  for (const invalid of [
+    body.padEnd(65537), body.replace("private_63", "private_64"),
+    body.replace("private_63", "private_62"), body.replace("unavailable", "private state"),
+    body.replace('"private"', "123456789e999"), "123456789e999", new Uint8Array([0xFF]),
+  ]) {
+    await Bun.write(output, invalid);
+    const failed = check(path, args, 1);
+    expect(failed.stdout).toBe("");
+    expect(failed.stderr).not.toMatch(/private|123456789/);
+  }
+  names.push("excess");
+  await writeManifest();
+  check(path, [], 1);
+});

@@ -16,6 +16,7 @@ fn root_commands() -> Slice<Command> {
     check_command(),
     report_command(),
     collect_command(),
+    integration_command(),
   ]
 }
 
