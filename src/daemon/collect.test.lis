@@ -1,0 +1,37 @@
+import "agent"
+
+#[test]
+fn invalid_observation_time_rejects_the_whole_local_batch() {
+  let valid = agent.Report {
+    source: "host",
+    check: "marker",
+    run_id: "run",
+    observed_at_ms: 1,
+    data: agent.ReportData.File { reason: "absent", modified_at_ms: None },
+  }
+  for data in [
+    valid.data,
+    agent.ReportData.Mount { stage: "mount", reason: "mounted" },
+    agent.ReportData.Systemd {
+      health: agent.Health.Active,
+      unit: agent.UnitEvidence {
+        load_state: "loaded",
+        active_state: "active",
+        result: "success",
+        ..,
+      },
+    },
+    agent.ReportData.Unavailable {
+      kind: "systemd",
+      problem: agent.Unavailable.Timeout,
+    },
+  ] {
+    for observed_at_ms in [-1 as int64, 0, 1] {
+      let done = Channel.buffered<agent.Report>(2)
+      done.send(valid)
+      done.send(agent.Report { check: "other", observed_at_ms, data, ..valid })
+      done.close()
+      assert local_batch(done).is_ok() == (observed_at_ms > 0)
+    }
+  }
+}

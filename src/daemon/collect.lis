@@ -20,13 +20,14 @@ fn collect_local(
     return Err(errors.New("collect.source must match --source"))
   }
   let run_id = rand.Text()
+  let slots = Channel.buffered<()>(MAX_LOCAL_WORKERS)
   let pending = Channel.new<(string, config.Collector)>()
   let done = Channel.buffered<agent.Report>(checks.length())
   let mut workers = sync.WaitGroup { .. }
   for _ in 0..min(MAX_LOCAL_WORKERS, checks.length()) {
     workers.Go(|| {
       for (check, collector) in pending {
-        let (observed_at_ms, data) = observe_local(collector)
+        let (observed_at_ms, data) = observe_local(slots, collector)
         done.send(agent.Report { source, check, run_id, observed_at_ms, data })
       }
     })
@@ -37,17 +38,27 @@ fn collect_local(
   pending.close()
   workers.Wait()
   done.close()
-  let mut batch = Slice.new<agent.Report>().reserve(checks.length())
+  local_batch(done)
+}
+
+fn local_batch(
+  done: Channel<agent.Report>,
+) -> Result<Slice<agent.Report>, error> {
+  let mut batch = Slice.new<agent.Report>().reserve(done.length())
   for item in done {
+    agent.validate_observation_time(item.observed_at_ms)?
     batch = batch.append(item)
   }
   Ok(batch)
 }
 
-fn observe_local(collector: config.Collector) -> (int64, agent.ReportData) {
+fn observe_local(
+  slots: Channel<()>,
+  collector: config.Collector,
+) -> (int64, agent.ReportData) {
   match collector {
     config.Collector.Systemd { unit, expected } => {
-      let data = match observe_unit(unit) {
+      let data = match observe_unit(slots, unit) {
         Ok(evidence) => agent.ReportData.Systemd {
           unit: evidence,
           health: agent.unit_health(expected, evidence),
@@ -60,7 +71,7 @@ fn observe_local(collector: config.Collector) -> (int64, agent.ReportData) {
       (time.Now().UnixMilli(), data)
     },
     config.Collector.Filesystem { kind, args } => {
-      let result = run_filesystem(kind, args)
+      let result = run_filesystem(slots, kind, args)
       let data = match result.evidence {
         Some(evidence) => agent.filesystem_result(
           kind,

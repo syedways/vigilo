@@ -97,7 +97,10 @@ impl UnitOutput {
   }
 }
 
-fn observe_unit(unit: string) -> Result<agent.UnitEvidence, agent.Unavailable> {
+fn observe_unit(
+  slots: Channel<()>,
+  unit: string,
+) -> Result<agent.UnitEvidence, agent.Unavailable> {
   let args = [
     "--system",
     "--no-pager",
@@ -108,7 +111,7 @@ fn observe_unit(unit: string) -> Result<agent.UnitEvidence, agent.Unavailable> {
     unit,
   ]
   let service = strings.HasSuffix(unit, ".service")
-  let result = run_worker("systemctl", args, CHECK_TIMEOUT, |command| {
+  let result = run_worker(slots, "systemctl", args, CHECK_TIMEOUT, |command| {
     query_unit(command, service)
   })
   result.unwrap_or(Err(agent.Unavailable.Timeout))
@@ -151,7 +154,7 @@ fn check_systemd(args: Slice<string>) -> Result<(), error> {
     return Err(errors.New("expected --expect active|oneshot|on-demand UNIT"))
   }
   let expected = agent.parse_unit_expectation(unit, expectation)?
-  let observation = observe_unit(unit)
+  let observation = observe_unit(Channel.buffered<()>(1), unit)
   let health = match observation {
     Ok(data) => agent.unit_health(expected, data),
     Err(problem) => agent.Health.Unavailable(problem),

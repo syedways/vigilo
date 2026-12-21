@@ -71,8 +71,15 @@ vigilo collect --config /etc/vigilo/collect.toml --source nas
 ```
 
 The command runs up to eight checks concurrently, giving each three seconds
-from the start of its turn. Results share a fresh run ID and retain their
-individual observation times. Match them by check ID in the JSON array.
+from the start of its turn. A timed-out check keeps its slot until cleanup
+finishes. If all slots stay occupied for a check's entire turn, that check
+reports `timeout` without starting a process.
+
+Results share a fresh run ID and retain their individual observation times.
+Match them by check ID in the JSON array. If any `observed_at_ms` is zero
+or negative, Vigilo rejects the entire batch before printing or queueing it.
+Correct the host clock and run the command again.
+
 An unhealthy or unavailable result is valid evidence and exits successfully.
 Use [`vigilo check`](/reference/local-checks/) for a local prerequisite that
 must exit with a failure status. Neither command takes corrective action.

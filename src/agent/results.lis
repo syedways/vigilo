@@ -32,9 +32,11 @@ fn validate_identity(result: JobResult) -> Result<(), error> {
   if run.is_empty() || run.length() > 128 || !ascii.only_alnum(run, "-_.") {
     return Err(errors.New("invalid run ID"))
   }
-  if result.observed_at_ms <= 0 {
-    return Err(errors.New("invalid observation time"))
-  }
+  validate_observation_time(result.observed_at_ms)
+}
+
+pub fn validate_observation_time(observed_at_ms: int64) -> Result<(), error> {
+  if observed_at_ms <= 0 { return Err(errors.New("invalid observation time")) }
   Ok(())
 }
 

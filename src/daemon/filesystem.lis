@@ -252,11 +252,13 @@ fn filesystem_worker(
 }
 
 fn isolated_observation(
+  slots: Channel<()>,
   executable: string,
   args: Slice<string>,
   limit: time.Duration,
 ) -> FilesystemResult {
   let Some(completion) = run_worker(
+    slots,
     executable,
     args,
     limit,
@@ -274,9 +276,13 @@ fn isolated_observation(
   result
 }
 
-fn run_filesystem(kind: string, args: Slice<string>) -> FilesystemResult {
+fn run_filesystem(
+  slots: Channel<()>,
+  kind: string,
+  args: Slice<string>,
+) -> FilesystemResult {
   let worker_args = ["__filesystem", kind].append(args...)
-  isolated_observation("/proc/self/exe", worker_args, CHECK_TIMEOUT)
+  isolated_observation(slots, "/proc/self/exe", worker_args, CHECK_TIMEOUT)
 }
 
 fn check_filesystem(kind: string, args: Slice<string>) -> Result<(), error> {
@@ -286,7 +292,7 @@ fn check_filesystem(kind: string, args: Slice<string>) -> Result<(), error> {
     agent.Requirement.Present(_) => "present",
     agent.Requirement.Mounted(_) => "mounted",
   }
-  let result = run_filesystem(kind, args)
+  let result = run_filesystem(Channel.buffered<()>(1), kind, args)
   let data = json.Marshal(
     FilesystemResult { check: kind, expectation, ..result },
   )?

@@ -12,6 +12,7 @@ fn worker_result<T>(completion: T, remaining: time.Duration) -> Option<T> {
 }
 
 fn run_worker<T>(
+  slots: Channel<()>,
   executable: string,
   args: Slice<string>,
   limit: time.Duration,
@@ -20,8 +21,21 @@ fn run_worker<T>(
   let deadline = time.Now().Add(limit)
   let (ctx, cancel) = context.WithDeadline(context.Background(), deadline)
   defer cancel()
+  let acquired = select {
+    match ctx.Done().receive() {
+      None => false,
+      Some(_) => false,
+    },
+    slots.send(()) => true,
+  }
+  if !acquired { return None }
   let done = Channel.buffered<T>(1)
   task {
+    // the caller can time out before startup or reaping returns.
+    defer {
+      let _ = slots.receive()
+    }
+    if time.Until(deadline) <= 0 { return }
     // linux delivers the parent death signal when the creating thread exits.
     runtime.LockOSThread()
     defer runtime.UnlockOSThread()
@@ -31,7 +45,6 @@ fn run_worker<T>(
     command.SysProcAttr = Some(&attributes)
     done.send(run(command))
   }
-  // startup and reaping may both stall in the kernel, even after cancellation.
   select {
     match ctx.Done().receive() {
       None => None,
