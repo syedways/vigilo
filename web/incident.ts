@@ -1,4 +1,14 @@
-import { type CheckInfo, identity, cursor, record, timestamp, nonnegative, statusCode } from "./model";
+import {
+  type CheckInfo,
+  identity,
+  isFailure,
+  matchesSource,
+  cursor,
+  record,
+  timestamp,
+  nonnegative,
+  statusCode,
+} from "./model";
 
 type Guard<T> = (value: unknown) => value is T;
 export type Decoded<G> = G extends Guard<infer T> ? T : never;
@@ -53,16 +63,23 @@ export function incidentTitle(item: Incident) {
   return "#" + item.id + " · " + item.check_name;
 }
 
-export function validateOverview(inventory: CheckInfo[], firing: Decoded<typeof isIncidents>) {
+export function overviewSources(
+  inventory: CheckInfo[],
+  firing: Decoded<typeof isIncidents>,
+  known: ReadonlyMap<string, string | null>,
+) {
   const { incidents, next_cursor } = firing;
-  // a removed check can still have a stored incident under its id.
+  // even a removed check can have a stored incident under its id.
+  const sources = new Map<string, string | null>(incidents.map((item) => [item.check_id, item.source]));
   if (
     incidents.length > 3 ||
     (next_cursor && incidents.length !== 3) ||
-    new Set(incidents.map((item) => item.check_id)).size !== incidents.length ||
+    sources.size !== incidents.length ||
     incidents.some(
       (item, index) =>
         !identity(item.source) ||
+        !isFailure(item.source, item.reason, item.status_code) ||
+        !matchesSource(known.get(item.check_id), item.source) ||
         item.state !== "firing" ||
         item.recovered_at_ms !== null ||
         item.check_name !== (inventory.find((check) => check.id === item.check_id)?.name ?? item.check_id) ||
@@ -70,4 +87,5 @@ export function validateOverview(inventory: CheckInfo[], firing: Decoded<typeof 
     )
   )
     throw new Error("Invalid firing incidents");
+  return sources;
 }

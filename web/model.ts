@@ -162,24 +162,25 @@ function nullableString(value: unknown) {
   return value === null || typeof value === "string";
 }
 
+export function isFailure(source: string, reason: unknown, status: unknown) {
+  return (
+    isReason(reason) &&
+    Object.hasOwn(REPORTED_REASONS, reason) === (source !== "server") &&
+    (reason === "unexpected_response" ? statusCode(status) : status === null)
+  );
+}
+
 function isSummary(value: unknown): value is SampleSummary {
   if (!record(value) || !identity(value.source) || !timestamp(value.checked_at_ms)) return false;
   const { outcome, reason, status_code, duration_ms } = value;
   const reported = value.source !== "server";
-  if (
-    reported
-      ? duration_ms !== 0 || status_code !== null
-      : !nonnegative(duration_ms) || (status_code !== null && !statusCode(status_code))
-  )
-    return false;
-  if (outcome === "down") {
-    return (
-      isReason(reason) &&
-      Object.hasOwn(REPORTED_REASONS, reason) === reported &&
-      (reason === "unexpected_response") === (status_code !== null)
-    );
-  }
-  return reason === null && (outcome === "up" || (reported && outcome === "skipped"));
+  if (reported ? duration_ms !== 0 : !nonnegative(duration_ms)) return false;
+  if (outcome === "down") return isFailure(value.source, reason, status_code);
+  return (
+    reason === null &&
+    (outcome === "up" || (reported && outcome === "skipped")) &&
+    (status_code === null || (!reported && statusCode(status_code)))
+  );
 }
 
 function isSample(value: unknown): value is Sample {
@@ -195,14 +196,20 @@ function isSample(value: unknown): value is Sample {
   );
 }
 
-// a check keeps its source even without a current observation or when switching between HTTP and TCP.
-export function checkSource(check: CheckInfo, known: string | undefined, evidence: readonly { source: string }[] = []) {
-  const source = known ?? (check.kind === "reported" ? (check.latest?.source ?? evidence[0]?.source) : "server");
+// undefined means a new ID. null means a reported check awaiting its first source.
+export function matchesSource(known: string | null | undefined, source: string) {
+  return known === undefined || (known === null ? source !== "server" : known === source);
+}
+
+export function checkSource(check: CheckInfo, known: string | null | undefined, samples: readonly Sample[] = []) {
+  // HTTP and TCP probes share a source even when the probe kind changes.
+  const reported = check.kind === "reported";
+  const source = reported ? (check.latest?.source ?? samples[0]?.source ?? known ?? null) : "server";
   if (
     source &&
-    ((check.kind === "reported") !== (source !== "server") ||
-      (check.latest && check.latest.source !== source) ||
-      evidence.some((item) => item.source !== source))
+    ((reported && source === "server") ||
+      !matchesSource(known, source) ||
+      samples.some((sample) => sample.source !== source))
   )
     throw new Error("Invalid check source");
   return source;

@@ -1042,6 +1042,48 @@ describe("Interactive dashboard", () => {
 
   const backup = { id: "backup", name: "Backup", kind: "reported", group: null, link: null, stale: true, latest: null };
 
+  it("validates firing evidence before learning a pending check's source", async () => {
+    const ui = createDomHarness("overview");
+    let checks: unknown[] = [backup];
+    let incidents: unknown[] = [{ ...incident, source: "remote", reason: "unexpected_response", status_code: 503 }];
+    const handle = initDashboard(document, async path => jsonResponse(path === overviewPath
+      ? { incidents, next_cursor: null }
+      : { captured_at_ms: 3000, checks, agents: [], server }))!;
+    try {
+      await handle.refresh();
+      expect(ui.live.textContent).toContain("Disconnected");
+      expect(ui.main.querySelector("article")).toBeNull();
+
+      // the first success can arrive before the recovery threshold is reached.
+      const up = { ...sampleDefaults, source: "host", duration_ms: 0, outcome: "up", checked_at_ms: 2000 };
+      checks = [{ ...backup, stale: false, latest: up }, { ...backup, id: "pending", name: "Pending" }];
+      incidents = [{ ...incident, reason: "job_failed", consecutive_successes: 1, consecutive_failures: 0, last_success_at_ms: 2000 }];
+      await handle.refresh();
+      expect(ui.live.textContent).toContain("Live");
+      expect(ui.main.querySelector("article")!.textContent).toContain("Job failed");
+      expect(ui.main.querySelector('[data-check-id="backup"]')!.textContent).toContain("Up");
+
+      // removal changes the displayed name but cannot transfer an open incident.
+      checks = [];
+      for (const invalid of [
+        { ...incident, check_name: "backup", source: "remote" },
+        { ...incident, check_name: "pending", check_id: "pending", source: "server", reason: "timeout" },
+      ]) {
+        incidents = [invalid];
+        await handle.refresh();
+        expect(ui.live.textContent).toContain("Disconnected");
+        expect(ui.main.querySelector("article")!.textContent).toContain("Job failed");
+      }
+      incidents = [{ ...incident, check_name: "backup" }];
+      await handle.refresh();
+      expect(ui.live.textContent).toContain("Live");
+      expect(ui.main.querySelector("article")!.textContent).toContain("Missing report");
+    } finally {
+      handle.destroy();
+      ui.restoreGlobal();
+    }
+  });
+
   it("keeps the last valid overview when either inventory or incident relationships are invalid", async () => {
     const ui = createDomHarness("overview");
     const status = { captured_at_ms: 3000, checks: [backup], agents: [], server };
@@ -1055,7 +1097,16 @@ describe("Interactive dashboard", () => {
       await handle.refresh();
       const lastGood = ui.main.textContent;
       const lastUpdate = ui.live.querySelector("time");
+      const removed = { ...incident, check_id: "removed", check_name: "removed" };
+      const probe = { ...removed, source: "server" };
       for (const invalid of [
+        { incidents: [{ ...incident, reason: null }] },
+        { incidents: [{ ...incident, reason: "tls" }] },
+        { incidents: [{ ...incident, status_code: 503 }] },
+        { incidents: [{ ...removed, reason: "future_code" }] },
+        { incidents: [{ ...probe, reason: "job_failed" }], checks: [{ ...backup, id: "removed", name: "removed", kind: "tcp" }] },
+        { incidents: [{ ...probe, reason: "timeout", status_code: 503 }] },
+        { incidents: [{ ...probe, reason: "unexpected_response" }] },
         { incidents: [{ ...incident, opened_at_ms: "bad" }] },
         { incidents: [{ ...incident, source: "" }] },
         { incidents: [{ ...incident, source: "server" }] },

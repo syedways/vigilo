@@ -3,7 +3,7 @@
 import { localizeTimes, time } from "./time";
 import { CheckDetailPanel } from "./charts";
 import { DataTable, ToggleGroup } from "./controls";
-import { type Incident, isIncidents, incidentTitle, validateOverview } from "./incident";
+import { type Incident, isIncidents, incidentTitle, overviewSources } from "./incident";
 import { startLive } from "./live";
 import { h } from "./dom";
 import {
@@ -130,11 +130,6 @@ function FilterToolbar<T extends string>(props: {
   );
 }
 
-function renderCheckTable(rows: Element[]) {
-  const columns = ["Check", "Group", "Kind", "Latest result", "Reason", "HTTP status", "Duration"];
-  return <DataTable columns={columns}>{rows}</DataTable>;
-}
-
 function mountPage(main: HTMLElement, ...nodes: Element[]) {
   const anchor = main.querySelector(".table-scroll") ?? main.querySelector("p");
   if (anchor) anchor.replaceWith(...nodes);
@@ -241,7 +236,7 @@ export function initDashboard(doc: Document = document, fetchFn: typeof fetch = 
     incidents: [],
   };
 
-  let sources = new Map<string, string | undefined>();
+  let sources = new Map<string, string | null>();
   let paging: AbortController | undefined;
   let destroyed = false;
   let uptimeEl: Element | undefined;
@@ -304,6 +299,11 @@ export function initDashboard(doc: Document = document, fetchFn: typeof fetch = 
     );
   }
 
+  function renderCheckTable(checks: CheckInfo[]) {
+    const columns = ["Check", "Group", "Kind", "Latest result", "Reason", "HTTP status", "Duration"];
+    return <DataTable columns={columns}>{checks.map(checkRow)}</DataTable>;
+  }
+
   const expanded = new Set<string>();
   function healthyGroups(items: CheckInfo[]) {
     return (
@@ -314,7 +314,7 @@ export function initDashboard(doc: Document = document, fetchFn: typeof fetch = 
             <summary data-focus={group.key}>
               {group.label} ({group.checks.length})
             </summary>
-            {renderCheckTable(group.checks.map(checkRow))}
+            {renderCheckTable(group.checks)}
           </details>
         ))}
       </section>
@@ -346,7 +346,7 @@ export function initDashboard(doc: Document = document, fetchFn: typeof fetch = 
             <h2>
               {group.label} <span class="group-summary">{`(${group.checks.length}${notes ? ` · ${notes}` : ""})`}</span>
             </h2>
-            {renderCheckTable(group.checks.map(checkRow))}
+            {renderCheckTable(group.checks)}
           </section>
         );
       });
@@ -365,7 +365,7 @@ export function initDashboard(doc: Document = document, fetchFn: typeof fetch = 
         return [
           <section class="group" data-group={group}>
             <h2>{`${title} (${items.length})`}</h2>
-            {renderCheckTable(items.map(checkRow))}
+            {renderCheckTable(items)}
           </section>,
         ];
       });
@@ -381,7 +381,8 @@ export function initDashboard(doc: Document = document, fetchFn: typeof fetch = 
     restore();
   }
 
-  function makeCheckToolbar(onChange: () => void) {
+  function makeCheckToolbar(host: Element) {
+    const onChange = () => renderCheckGroups(host);
     const groupSelectEl = doc.createElement("select");
     groupSelectEl.id = "check-group-filter";
     groupSelectEl.setAttribute("aria-label", "Filter checks by configured group");
@@ -432,12 +433,7 @@ export function initDashboard(doc: Document = document, fetchFn: typeof fetch = 
         placeholder="Filter checks by name, ID, or group"
         label="Search checks"
         groupLabel="Filter checks by status"
-        options={[
-          ["all", "All"],
-          ["attention", "Needs attention"],
-          ["pending", "Pending"],
-          ["up", "Healthy"],
-        ]}
+        options={[["all", "All"], ...STATUS_GROUP_ORDER.map((key): [CheckFilter, string] => [key, GROUP_TITLES[key]])]}
         initialFilter={state.checkFilter}
         extra={extraControls}
         onSearch={(q) => {
@@ -459,7 +455,7 @@ export function initDashboard(doc: Document = document, fetchFn: typeof fetch = 
     const incidentsHost = <div data-vigilo-incidents="" />;
     const agentsEl = <a href="/agents" />;
     uptimeEl = <span />;
-    const toolbar = makeCheckToolbar(() => renderCheckGroups(groupsHost));
+    const toolbar = makeCheckToolbar(groupsHost);
     const overview = (
       <div class="overview">
         <section>
@@ -487,7 +483,7 @@ export function initDashboard(doc: Document = document, fetchFn: typeof fetch = 
               {incidentTitle(item)}
             </a>
             <strong>
-              {reasonLabel(item.reason) || "Firing"}
+              {reasonLabel(item.reason)}
               {item.status_code && " HTTP " + item.status_code}
             </strong>
             <span>Opened {time(item.opened_at_ms)}</span>
@@ -505,7 +501,7 @@ export function initDashboard(doc: Document = document, fetchFn: typeof fetch = 
   const setupChecks = () => {
     const detailHost = <div data-vigilo-detail="" />;
     const groupsHost = <div data-vigilo-groups="" />;
-    const toolbar = makeCheckToolbar(() => renderCheckGroups(groupsHost));
+    const toolbar = makeCheckToolbar(groupsHost);
     const historyHeading = Array.from(main.querySelectorAll("h2")).find((h) =>
       h.textContent.startsWith("History for "),
     );
@@ -663,16 +659,13 @@ export function initDashboard(doc: Document = document, fetchFn: typeof fetch = 
         page === "overview" ? load("/api/v1/incidents?state=firing&limit=3", isIncidents) : undefined,
       ]);
       signal.throwIfAborted();
-      if (firing) validateOverview(status.checks, firing);
       const first = page === "checks" ? status.checks[0]?.id : undefined;
       const result = requested ?? (first ? await loadCheck(first) : undefined);
       signal.throwIfAborted();
-      const next = new Map(
-        status.checks.map((item) => {
-          const incident = firing?.incidents.find((entry) => entry.check_id === item.id);
-          return [item.id, checkSource(item, sources.get(item.id), incident ? [incident] : [])];
-        }),
-      );
+      const next = firing ? overviewSources(status.checks, firing, sources) : new Map<string, string | null>();
+      for (const check of status.checks) {
+        next.set(check.id, checkSource(check, next.get(check.id) ?? sources.get(check.id)));
+      }
       if (result) {
         const [detail, history] = result;
         const check = status.checks.find((item) => item.id === detail.id);
