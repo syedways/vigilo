@@ -169,13 +169,22 @@ fn journal_failed_write_never_grants_release(
   )?
   let assert Err(commit) = release(db, "one", authorized)
   assert commit.Error().contains("FOREIGN KEY")
+  let assert Attempt { launch: Launch.Ready { .. }, terminal: None, .. } = get(
+    db,
+    "one",
+  )?
+  let _ = db.Exec("DROP TRIGGER fail_commit")?
+  let assert Outcome.Refused = finish(db, "one", Outcome.Refused, 1600)?
   db.Close()?
   let mut restarted = open(path)?
   defer restarted.Close()
-  let assert Attempt { launch: Launch.Ready { .. }, terminal: None, .. } = get(
-    restarted,
-    "one",
-  )?
+  let assert Attempt {
+    launch: Launch.Ready { .. },
+    terminal: Some(
+      Terminal { outcome: Outcome.Refused, cleanup: Cleanup.Pending },
+    ),
+    ..,
+  } = get(restarted, "one")?
   Ok(())
 }
 
