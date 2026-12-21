@@ -140,7 +140,12 @@ describe("Interactive dashboard", () => {
     const status = { captured_at_ms: 10, server, checks: [tcp], agents: [] };
     expect(isDetail(tcp)).toBe(true);
     expect(isDetail({ ...tcp, timeout_ms: -1 })).toBe(false);
-    for (const expected_status of [[], [99], [600], [200, 200]]) {
+    const maxDuration = 9_223_372_036_854;
+    expect(isDetail({ ...tcp, interval_ms: maxDuration, timeout_ms: maxDuration })).toBe(true);
+    expect(isDetail({ ...tcp, interval_ms: maxDuration + 1 })).toBe(false);
+    expect(isDetail({ ...tcp, timeout_ms: maxDuration + 1 })).toBe(false);
+    expect(history({ ...sample, duration_ms: maxDuration })).toBe(true);
+    for (const expected_status of [[], [99], [600], [200, 200], [204, 200]]) {
       expect(isDetail({ ...tcp, kind: "http", expected_status, follow_redirects: false })).toBe(false);
     }
     expect(isStatus(status)).toBe(true);
@@ -155,18 +160,42 @@ describe("Interactive dashboard", () => {
       { ...summary, reason: "timeout" }, { ...summary, outcome: "down" },
       { ...summary, outcome: "down", reason: "unknown" }, { ...summary, status_code: 1000 },
     ]) expect(isStatus({ ...status, checks: [{ ...tcp, latest }] })).toBe(false);
+    // an HTTP code can be recorded even when it cannot be configured as a success.
+    for (const [status_code, accepted, recorded] of [
+      [99, false, false], [100, true, true], [599, true, true], [600, false, true],
+      [999, false, true], [1000, false, false], [200.5, false, false],
+    ] as const) {
+      for (const [latest, valid] of [
+        [{ ...sample, status_code }, accepted],
+        [{ ...sample, status_code, outcome: "down", reason: "unexpected_response" }, recorded],
+      ] as const) {
+        expect(isStatus({ ...status, checks: [{ ...tcp, latest }] })).toBe(valid);
+        expect(isDetail({ ...tcp, latest })).toBe(valid);
+        expect(history(latest)).toBe(valid);
+      }
+    }
     // a retained HTTP sample can be latest after the probe changes to TCP.
     const http = { ...sample, status_code: 200, tls_expires_at_ms: 42 };
     expect(isDetail({ ...tcp, latest: http })).toBe(true);
     expect(history(http)).toBe(true);
     const job = { ...sample, source: "host", duration_ms: 0 };
     const reported = { ...tcp, kind: "reported", timeout_ms: 0 };
+    const maxId = "a".repeat(128);
+    const tooLong = maxId + "a";
+    expect(isDetail({ ...reported, id: maxId, latest: { ...job, source: maxId } })).toBe(true);
+    expect(isDetail({ ...reported, id: tooLong, latest: null })).toBe(false);
+    expect(isStatus({ ...status, checks: [{ ...reported, id: tooLong, latest: null }] })).toBe(false);
+    expect(isDetail({ ...tcp, id: tooLong })).toBe(true);
     expect(isDetail({ ...tcp, timeout_ms: 0 })).toBe(false);
     expect(isDetail({ ...reported, latest: job, timeout_ms: 1 })).toBe(false);
     expect(isDetail({ ...reported, latest: { ...job, source: "server" } })).toBe(false);
     expect(isDetail({ ...tcp, latest: job })).toBe(false);
     for (const [check, latest] of [
+      [reported, { ...job, source: tooLong }],
+      [reported, { ...job, checked_at_ms: 0 }],
       [reported, { ...job, duration_ms: 500 }],
+      [tcp, { ...sample, duration_ms: 0.5 }],
+      [tcp, { ...sample, duration_ms: maxDuration + 1 }],
       [reported, { ...job, status_code: 503 }],
       [reported, { ...job, outcome: "down", reason: "tls" }],
       [tcp, { ...sample, outcome: "skipped" }],
@@ -272,7 +301,7 @@ describe("Interactive dashboard", () => {
 
   it("binds history to the selected source before fallback, refresh and pagination", async () => {
     const ui = createDomHarness("checks");
-    const sample = { ...sampleDefaults, source: "storage", checked_at_ms: 1, duration_ms: 0, outcome: "up" };
+    const sample = { ...sampleDefaults, source: "storage", checked_at_ms: 2, duration_ms: 0, outcome: "up" };
     const other = { ...sample, source: "remote", checked_at_ms: 2, outcome: "down", reason: "job_failed" };
     const probe = { ...sample, source: "server" };
     const detail = {
@@ -280,10 +309,11 @@ describe("Interactive dashboard", () => {
       interval_ms: 1000, timeout_ms: 100, expected_status: null, follow_redirects: null,
     };
     let latest: unknown = null;
+    let configured = true;
     let samples = [other];
     let older = [other];
     const handle = initDashboard(document, async input => {
-      if (input === statusPath) return jsonResponse({ captured_at_ms: 10, server, checks: [{ ...detail, latest }], agents: [] });
+      if (input === statusPath) return jsonResponse({ captured_at_ms: 10, server, checks: configured ? [{ ...detail, latest }] : [], agents: [] });
       if (input === "/api/v1/checks/db") return jsonResponse(detail);
       return jsonResponse(String(input).includes("cursor=") ? { samples: older, next_cursor: null } : { samples, next_cursor: "next" });
     })!;
@@ -326,10 +356,16 @@ describe("Interactive dashboard", () => {
         expect(ui.main.querySelectorAll("[data-vigilo-history] tr")).toHaveLength(2);
         expect(loadMore()?.getAttribute("aria-disabled")).toBe("false");
       }
-      older = [{ ...sample, checked_at_ms: 0 }];
+      older = [{ ...sample, checked_at_ms: 1 }];
       loadMore()!.click();
       await Bun.sleep(0);
       expect(ui.main.querySelectorAll("[data-vigilo-history] tr")).toHaveLength(3);
+      // a stale detail read cannot replace the selected check after inventory removal.
+      configured = false;
+      await handle.refresh();
+      expect(ui.live.textContent).toContain("Disconnected");
+      expect(ui.main.querySelectorAll("[data-vigilo-history] tr")).toHaveLength(3);
+      configured = true;
       samples = [other];
       await handle.refresh();
       expect(ui.live.textContent).toContain("Disconnected");
@@ -1084,6 +1120,53 @@ describe("Interactive dashboard", () => {
     }
   });
 
+  it("remembers pending, observed and removed check owners across a gap in both lists", async () => {
+    const ui = createDomHarness("overview");
+    const up = { ...sampleDefaults, source: "host", checked_at_ms: 1000, duration_ms: 0, outcome: "up" };
+    const other = { ...up, source: "other" };
+    const known = { ...backup, id: "known", name: "Known", latest: up, stale: false };
+    const removed = { ...incident, check_id: "removed", check_name: "removed" };
+    let checks: unknown[] = [backup, known];
+    let incidents: unknown[] = [removed];
+    const handle = initDashboard(document, async path => jsonResponse(path === overviewPath
+      ? { incidents, next_cursor: incidents.length === 3 ? "older" : null }
+      : { captured_at_ms: 3000, checks, agents: [], server }))!;
+    try {
+      await handle.refresh();
+      expect(ui.live.textContent).toContain("Live");
+      checks = [];
+      incidents = [7, 6, 5].map(id => ({ ...incident, id, check_id: "job-" + id, check_name: "job-" + id }));
+      await handle.refresh();
+      expect(ui.live.textContent).toContain("Live");
+      expect(ui.main.textContent).not.toContain("removed");
+      const before = ui.main.textContent;
+      for (const invalid of [
+        { checks: [{ ...backup, kind: "tcp" }], incidents: [] },
+        { checks: [], incidents: [{ ...removed, source: "other" }] },
+        { checks: [{ ...backup, latest: other }, { ...known, latest: other }], incidents: [] },
+      ]) {
+        checks = invalid.checks;
+        incidents = invalid.incidents;
+        await handle.refresh();
+        expect(ui.live.textContent).toContain("Disconnected");
+        expect(ui.main.textContent).toBe(before);
+      }
+      checks = [backup, { ...known, latest: null }];
+      incidents = [removed];
+      await handle.refresh();
+      expect(ui.live.textContent).toContain("Live");
+      expect(ui.main.querySelector("article")!.textContent).toContain("removed");
+      // the failed poll must not have bound the pending check to the other source.
+      checks = [{ ...backup, latest: up }, known];
+      await handle.refresh();
+      expect(ui.live.textContent).toContain("Live");
+      expect(ui.main.querySelector('[data-check-id="backup"]')!.textContent).toContain("Up");
+    } finally {
+      handle.destroy();
+      ui.restoreGlobal();
+    }
+  });
+
   it("keeps the last valid overview when either inventory or incident relationships are invalid", async () => {
     const ui = createDomHarness("overview");
     const status = { captured_at_ms: 3000, checks: [backup], agents: [], server };
@@ -1104,6 +1187,8 @@ describe("Interactive dashboard", () => {
         { incidents: [{ ...incident, reason: "tls" }] },
         { incidents: [{ ...incident, status_code: 503 }] },
         { incidents: [{ ...removed, reason: "future_code" }] },
+        { incidents: [{ ...removed, source: "x".repeat(129) }] },
+        { incidents: [{ ...removed, check_id: "x".repeat(129), check_name: "x".repeat(129) }] },
         { incidents: [{ ...probe, reason: "job_failed" }], checks: [{ ...backup, id: "removed", name: "removed", kind: "tcp" }] },
         { incidents: [{ ...probe, reason: "timeout", status_code: 503 }] },
         { incidents: [{ ...probe, reason: "unexpected_response" }] },

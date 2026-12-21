@@ -1,6 +1,7 @@
 import {
   type CheckInfo,
   identity,
+  reportId,
   isFailure,
   matchesSource,
   cursor,
@@ -77,7 +78,8 @@ export function overviewSources(
     sources.size !== incidents.length ||
     incidents.some(
       (item, index) =>
-        !identity(item.source) ||
+        !reportId(item.source) ||
+        (item.source !== "server" && !reportId(item.check_id)) ||
         !isFailure(item.source, item.reason, item.status_code) ||
         !matchesSource(known.get(item.check_id), item.source) ||
         item.state !== "firing" ||

@@ -142,6 +142,10 @@ export function identity(value: unknown): value is string {
   return typeof value === "string" && /^[a-z0-9_-]+$/.test(value);
 }
 
+export function reportId(value: unknown): value is string {
+  return identity(value) && value.length <= 128;
+}
+
 export function cursor(value: unknown): value is string | null {
   return value === null || (typeof value === "string" && value.length > 0 && !/[\uD800-\uDFFF]/u.test(value));
 }
@@ -152,6 +156,15 @@ export function nonnegative(value: unknown): value is number {
 
 export function statusCode(value: unknown): value is number {
   return nonnegative(value) && value >= 100 && value <= 999;
+}
+
+function expectedCode(value: unknown): value is number {
+  return statusCode(value) && value <= 599;
+}
+
+function duration(value: unknown): value is number {
+  // maximum time.Duration converted from nanoseconds to milliseconds.
+  return nonnegative(value) && value <= 9_223_372_036_854;
 }
 
 export function timestamp(value: unknown): value is number {
@@ -171,15 +184,18 @@ export function isFailure(source: string, reason: unknown, status: unknown) {
 }
 
 function isSummary(value: unknown): value is SampleSummary {
-  if (!record(value) || !identity(value.source) || !timestamp(value.checked_at_ms)) return false;
+  if (!record(value) || !reportId(value.source) || !timestamp(value.checked_at_ms)) return false;
   const { outcome, reason, status_code, duration_ms } = value;
   const reported = value.source !== "server";
-  if (reported ? duration_ms !== 0 : !nonnegative(duration_ms)) return false;
+  if (reported) {
+    if (duration_ms !== 0 || (value.checked_at_ms <= 0 && reason !== "missing_report" && reason !== "stale_success"))
+      return false;
+  } else if (!duration(duration_ms)) return false;
   if (outcome === "down") return isFailure(value.source, reason, status_code);
   return (
     reason === null &&
     (outcome === "up" || (reported && outcome === "skipped")) &&
-    (status_code === null || (!reported && statusCode(status_code)))
+    (status_code === null || (!reported && expectedCode(status_code)))
   );
 }
 
@@ -218,8 +234,9 @@ export function checkSource(check: CheckInfo, known: string | null | undefined, 
 function isCheck(value: unknown, valid = isSummary): value is CheckInfo {
   return (
     record(value) &&
-    identity(value.id) &&
-    (value.kind === "http" || value.kind === "tcp" || value.kind === "reported") &&
+    (value.kind === "reported"
+      ? reportId(value.id)
+      : (value.kind === "http" || value.kind === "tcp") && identity(value.id)) &&
     typeof value.name === "string" &&
     value.name.length > 0 &&
     typeof value.stale === "boolean" &&
@@ -234,9 +251,9 @@ export function isDetail(value: unknown): value is CheckDetail {
   return (
     record(value) &&
     isCheck(value, isSample) &&
-    nonnegative(value.interval_ms) &&
+    duration(value.interval_ms) &&
     value.interval_ms >= 1000 &&
-    nonnegative(value.timeout_ms) &&
+    duration(value.timeout_ms) &&
     (value.timeout_ms === 0) === (value.kind === "reported") &&
     (value.kind !== "http"
       ? value.follow_redirects === null && value.expected_status === null
@@ -244,8 +261,9 @@ export function isDetail(value: unknown): value is CheckDetail {
         (value.expected_status === null ||
           (Array.isArray(value.expected_status) &&
             value.expected_status.length > 0 &&
-            value.expected_status.every((code) => statusCode(code) && code <= 599) &&
-            new Set(value.expected_status).size === value.expected_status.length)))
+            value.expected_status.every(
+              (code, index, codes) => expectedCode(code) && (!index || codes[index - 1] < code),
+            ))))
   );
 }
 
@@ -259,8 +277,8 @@ export function isStatus(value: unknown): value is StatusSnapshot {
     timestamp(value.captured_at_ms) &&
     record(value.server) &&
     timestamp(value.server.started_at_ms) &&
-    nonnegative(value.server.uptime_ms) &&
-    nonnegative(value.server.startup_grace_ms) &&
+    duration(value.server.uptime_ms) &&
+    duration(value.server.startup_grace_ms) &&
     typeof value.server.in_startup_grace === "boolean" &&
     Array.isArray(value.checks) &&
     value.checks.every((check) => isCheck(check)) &&
@@ -406,27 +424,27 @@ export interface UptimeClock {
   frozenUptimeMs?: number;
 }
 
+function projectedUptime(clock: UptimeClock, nowMs: number) {
+  return clock.baseUptimeMs + Math.max(0, nowMs - clock.syncedAtMs);
+}
+
 export function syncUptimeClock(prev: UptimeClock | undefined, server: ServerInfo, nowMs: number): UptimeClock {
-  if (!prev || prev.startedAtMs !== server.started_at_ms) {
-    return { startedAtMs: server.started_at_ms, baseUptimeMs: server.uptime_ms, syncedAtMs: nowMs };
+  let baseUptimeMs = server.uptime_ms;
+  if (prev?.startedAtMs === server.started_at_ms) {
+    // avoid small backward jumps caused by poll latency.
+    const projected = projectedUptime(prev, nowMs);
+    if (projected > baseUptimeMs && projected - baseUptimeMs < 1500) baseUptimeMs = projected;
   }
-  const projected = prev.baseUptimeMs + Math.max(0, nowMs - prev.syncedAtMs);
-  // Avoid minor (<1.5s) backward jumps from poll latency while keeping server truth on larger drift.
-  const baseUptimeMs =
-    projected > server.uptime_ms && projected - server.uptime_ms < 1500 ? projected : server.uptime_ms;
   return { startedAtMs: server.started_at_ms, baseUptimeMs, syncedAtMs: nowMs };
 }
 
 export function freezeUptimeClock(clock: UptimeClock, nowMs: number): UptimeClock {
   if (clock.frozenUptimeMs !== undefined) return clock;
-  return { ...clock, frozenUptimeMs: clock.baseUptimeMs + Math.max(0, nowMs - clock.syncedAtMs) };
+  return { ...clock, frozenUptimeMs: projectedUptime(clock, nowMs) };
 }
 
 export function currentUptimeMs(clock: UptimeClock, conn: ConnectionState, nowMs: number): number {
-  if (conn !== "live" || clock.frozenUptimeMs !== undefined) {
-    return clock.frozenUptimeMs ?? clock.baseUptimeMs;
-  }
-  return clock.baseUptimeMs + Math.max(0, nowMs - clock.syncedAtMs);
+  return clock.frozenUptimeMs ?? (conn === "live" ? projectedUptime(clock, nowMs) : clock.baseUptimeMs);
 }
 
 export function nextBackoffMs(failures: number): number {
@@ -538,7 +556,7 @@ export function summarizeSamples(samples: readonly Sample[]) {
 
   for (const sample of chronological) {
     if (sample.outcome === "up") up++;
-    durations.push(Math.max(0, sample.duration_ms));
+    durations.push(sample.duration_ms);
     if (sample.reason) {
       reasons.set(sample.reason, (reasons.get(sample.reason) ?? 0) + 1);
     }
@@ -552,8 +570,8 @@ export function summarizeSamples(samples: readonly Sample[]) {
       ? durations[(n - 1) / 2]!
       : Math.round((durations[n / 2 - 1]! + durations[n / 2]!) / 2);
   const p95Ms = durations[Math.ceil(0.95 * n) - 1];
-  const reasonCounts = Array.from(reasons.entries())
-    .map(([reason, count]) => ({ reason, label: reasonLabel(reason) || reason, count }))
+  const reasonCounts = [...reasons]
+    .map(([reason, count]) => ({ reason, label: reasonLabel(reason), count }))
     .sort((a, b) => b.count - a.count || a.label.localeCompare(b.label));
 
   return {
@@ -574,13 +592,10 @@ export function summarizeSamples(samples: readonly Sample[]) {
 
 export function niceScaleMax(maxValue: number): number {
   if (!(maxValue > 0)) return 10;
-  const exp = Math.floor(Math.log10(maxValue));
-  const mag = 10 ** exp;
+  const mag = 10 ** Math.floor(Math.log10(maxValue));
   const norm = maxValue / mag;
-  for (const step of [1, 2, 2.5, 5, 10]) {
-    if (norm <= step) return Math.max(10, Math.ceil(step * mag));
-  }
-  return Math.max(10, Math.ceil(10 * mag));
+  const step = [1, 2, 2.5, 5].find((n) => norm <= n) ?? 10;
+  return Math.max(10, Math.ceil(step * mag));
 }
 
 export interface AvailabilitySlot {
@@ -635,25 +650,17 @@ export function buildLatencySeries(
   const endMs = samples.at(-1)?.checked_at_ms ?? 0;
   const span = endMs - startMs;
 
+  const y = (value: number) => round1(pad.top + plotH - (value / maxY) * plotH);
   const points = samples.map((sample, idx) => {
-    let x: number;
-    if (samples.length === 1) {
-      x = pad.left + plotW / 2;
-    } else if (span <= 0) {
-      x = pad.left + (idx / (samples.length - 1)) * plotW;
-    } else {
-      x = pad.left + ((sample.checked_at_ms - startMs) / span) * plotW;
-    }
-    const clamped = Math.max(0, sample.duration_ms);
-    const y = pad.top + plotH - (clamped / maxY) * plotH;
-    return { x: round1(x), y: round1(y), sample };
+    const fraction =
+      samples.length === 1 ? 0.5 : span > 0 ? (sample.checked_at_ms - startMs) / span : idx / (samples.length - 1);
+    return { x: round1(pad.left + fraction * plotW), y: y(sample.duration_ms), sample };
   });
 
   const linePath = points.map((p, i) => `${i === 0 ? "M" : "L"}${p.x} ${p.y}`).join(" ");
   const areaPath =
     points.length >= 2 ? `${linePath} L${points[points.length - 1]!.x} ${baseline} L${points[0]!.x} ${baseline} Z` : "";
-  const midVal = Math.round(maxY / 2);
-  const yTicks = [maxY, midVal, 0].map((value) => ({ value, y: round1(pad.top + plotH - (value / maxY) * plotH) }));
+  const yTicks = [maxY, Math.round(maxY / 2), 0].map((value) => ({ value, y: y(value) }));
 
   return { yTicks, points, linePath, areaPath, startMs, endMs };
 }

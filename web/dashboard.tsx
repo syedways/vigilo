@@ -236,7 +236,7 @@ export function initDashboard(doc: Document = document, fetchFn: typeof fetch = 
     incidents: [],
   };
 
-  let sources = new Map<string, string | null>();
+  const sources = new Map<string, string | null>();
   let paging: AbortController | undefined;
   let destroyed = false;
   let uptimeEl: Element | undefined;
@@ -630,6 +630,7 @@ export function initDashboard(doc: Document = document, fetchFn: typeof fetch = 
         uptimeEl.textContent = formatUptime(currentUptimeMs(state.uptimeClock, eff, nowMs));
     },
     unauthorized() {
+      sources.clear();
       paging?.abort();
       paging = undefined;
       if (page === "overview") {
@@ -685,7 +686,8 @@ export function initDashboard(doc: Document = document, fetchFn: typeof fetch = 
             : { kind: "latest", id: detail.id, detail, samples: history.samples, cursor: history.next_cursor };
       }
 
-      sources = next;
+      // registrations survive removal. commit only this poll's validated bindings.
+      for (const [id, source] of next) sources.set(id, source);
       if (firing) state.incidents = firing.incidents;
       state.server = status.server;
       state.uptimeClock = syncUptimeClock(state.uptimeClock, status.server, Date.now());
@@ -700,6 +702,7 @@ export function initDashboard(doc: Document = document, fetchFn: typeof fetch = 
     refresh: live.refresh,
     destroy() {
       destroyed = true;
+      sources.clear();
       paging?.abort();
       live.destroy();
       doc.defaultView?.removeEventListener("popstate", onPopState);
