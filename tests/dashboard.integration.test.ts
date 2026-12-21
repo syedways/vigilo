@@ -8,6 +8,7 @@ import { checkServer, fixturePrefix, request, writeConfig } from "./fixtures";
 import { spec, validate } from "./openapi";
 
 import { initChecks } from "../web/checks";
+import { initSources, isSources } from "../web/sources";
 import { initAgents } from "../web/agents";
 import { initIncidents } from "../web/incidents";
 import { axisTime, dateFormats, localTime } from "../web/time";
@@ -66,20 +67,132 @@ it("formats local midnight and distinguishes the repeated hour by offset", () =>
   expect(dateFormats("en", "invalid").full(midnight)).toBe("2026-11-01T04:00:00.000Z UTC");
 });
 
-it("enhances Sources without polling or changing the instant", () => {
-  const iso = "2026-11-01T05:30:00.123Z";
-  const ui = createDomHarness("sources");
-  ui.main.innerHTML = `<time datetime="${iso}">${iso} UTC</time>`;
-  let called = false;
-  try {
-    expect(initDashboard(document, async () => { called = true; return new Response(); })).toBeUndefined();
-    expect(called).toBe(false);
-    const stamp = document.querySelector("time")!;
-    expect(stamp.textContent).toBe(localTime(Date.parse(iso)));
-    expect(stamp.getAttribute("datetime")).toBe(iso);
-  } finally {
-    ui.restoreGlobal();
-  }
+describe("Live Sources", () => {
+  const latest = { source: "nas", check: "backup", run_id: "run-1", outcome: "failure", stage: "copy", exit_status: 23, observed_at_ms: 1000 };
+  const backup = { id: "backup", collector: null, latest, last_success_at_ms: 900,
+    report_due_at_ms: 2000, success_due_at_ms: 3000, missing: true, stale: true };
+  const nas = { id: "nas", last_report_at_ms: 1500, checks: [backup] };
+  const unused = { id: "unused", last_report_at_ms: null, checks: [] };
+
+  it("validates the entire ordered snapshot, including contact, ownership, evidence and independent deadlines", () => {
+    const valid = (change: object) => isSources({ sources: [{ ...nas, checks: [{ ...backup, ...change }] }] });
+    expect(valid({})).toBe(true);
+    expect(valid({ latest: null, last_success_at_ms: null })).toBe(true);
+    expect(valid({ report_due_at_ms: null, missing: false })).toBe(true);
+    const delayed = { source: "nas", check: "backup", run_id: "file-1", observed_at_ms: 1000,
+      collector: "file", outcome: "healthy", reason: "present",
+      evidence: { stage: "file", modified_at_ms: 800 } };
+    expect(valid({ latest: delayed, collector: "file", report_due_at_ms: 4000, missing: false })).toBe(true);
+    for (const change of [
+      { id: "a" }, { latest: null }, { collector: "file" }, { extra: true },
+      { missing: null }, { report_due_at_ms: null }, { success_due_at_ms: null },
+      { report_due_at_ms: 1000 }, { success_due_at_ms: 900 }, { last_success_at_ms: 1000 },
+      { last_success_at_ms: 1001 }, { success_due_at_ms: 1e16 }, { missing: false },
+      { report_due_at_ms: null, success_due_at_ms: null, missing: false, stale: false },
+      { latest: delayed, collector: "file", report_due_at_ms: null, missing: false },
+      { latest: { ...delayed, reason: "missing" }, collector: "file" },
+      ...[{ source: "other" }, { observed_at_ms: 1501 }, { run_id: "" }, { outcome: "healthy" },
+        { exit_status: 256 }, { stage: "X" }, { evidence: {} }].map(patch => ({ latest: { ...latest, ...patch } })),
+    ]) expect(valid(change), JSON.stringify(change)).toBe(false);
+    for (const sources of [
+      [unused, nas], [nas, nas], [{ ...nas, last_report_at_ms: null }], [{ ...unused, last_report_at_ms: 1 }],
+      [{ ...unused, id: "server" }], [{ ...nas, checks: [backup, backup] }],
+      [nas, { ...unused, checks: [{ ...backup, latest: null, last_success_at_ms: null }] }],
+    ]) expect(isSources({ sources })).toBe(false);
+  });
+
+  it("filters overdue checks independently of the outcome and restores focus if a row disappears", async () => {
+    const ui = createDomHarness("sources");
+    ui.main.innerHTML = "<div data-vigilo-sources></div>";
+    const skipped = { ...backup, id: "skip", latest: { ...latest, check: "skip", outcome: "skipped" },
+      missing: false, report_due_at_ms: 4000 };
+    const waiting = { ...backup, id: "wait", latest: null, last_success_at_ms: null, stale: false, success_due_at_ms: null };
+    const checks = [backup, skipped, waiting];
+    const handle = initSources(document, async () => jsonResponse({ sources: [{ ...nas, checks }] }))!;
+    try {
+      await Bun.sleep(0);
+      for (const [label, ids] of [
+        ["Failures", ["backup"]], ["Missing reports", ["backup", "wait"]],
+        ["Stale successes", ["backup", "skip"]], ["All", ["backup", "skip", "wait"]],
+      ] as const) {
+        [...ui.main.querySelectorAll("button")].find(button => button.textContent === label)!.click();
+        expect([...ui.main.querySelectorAll("a")].map(link => link.textContent)).toEqual(ids);
+      }
+      ui.main.querySelector("a")!.focus();
+      checks.shift();
+      await handle.refresh();
+      expect(document.activeElement?.id).toBe("source-search");
+    } finally {
+      handle.destroy();
+      ui.restoreGlobal();
+    }
+  });
+
+  it.each([401, 403])("keeps SSR and live filters through failed refreshes, then clears access on %i", async denied => {
+    const ui = createDomHarness("sources");
+    const iso = "2026-11-01T05:30:00.123Z";
+    ui.main.innerHTML = `<div data-vigilo-sources><time datetime="${iso}">${iso} UTC</time>private</div>`;
+    let response = jsonResponse({}, 503);
+    let polls = 0;
+    const handle = initSources(document, async () => { polls++; return response; })!;
+    const click = (name: string) => [...document.querySelectorAll("button")].find(b => b.textContent === name)!.click();
+    try {
+      await Bun.sleep(0);
+      expect(ui.main.querySelector("time")!.textContent).toBe(localTime(Date.parse(iso)));
+      expect(ui.main.querySelector("time")!.getAttribute("datetime")).toBe(iso);
+      expect(ui.live.textContent).toContain("Disconnected");
+      if (denied === 401) {
+        response = jsonResponse({ sources: [] });
+        await handle.refresh();
+        expect(ui.main.textContent).toContain("No sources configured.");
+        response = jsonResponse({ sources: [nas, unused] });
+        await handle.refresh();
+        expect(ui.main.textContent).toContain("No expected checks.");
+        const search = ui.main.querySelector("input")!;
+        search.value = "BaCK";
+        search.dispatchEvent(new Event("input"));
+        expect(ui.main.textContent).not.toContain("unused");
+        for (const name of ["Missing reports", "Stale successes", "Failures"]) {
+          click(name);
+          expect(ui.main.textContent).toContain("copy exit 23");
+        }
+        const link = ui.main.querySelector("a")!;
+        link.focus();
+        response = jsonResponse({ sources: [unused, nas] });
+        await handle.refresh();
+        expect(document.activeElement).toBe(link);
+        expect(ui.live.textContent).toContain("Disconnected");
+        response = jsonResponse({ sources: [nas, unused] });
+        await handle.refresh();
+        expect(ui.live.textContent).toContain("Live");
+        expect(document.activeElement?.textContent).toBe("backup");
+        expect(search.value).toBe("BaCK");
+        expect(ui.main.querySelector('[aria-pressed=true]')?.textContent).toBe("Failures");
+        click("Pause");
+        response = jsonResponse({ sources: [unused] });
+        click("Refresh");
+        await Bun.sleep(0);
+        expect(ui.main.textContent).toContain("No sources match");
+        expect(ui.live.textContent).toContain("Resume");
+        response = jsonResponse({ sources: [nas] });
+        click("Resume");
+        await Bun.sleep(0);
+        expect(ui.main.textContent).toContain("copy exit 23");
+      }
+      response = jsonResponse({}, denied);
+      await handle.refresh();
+      expect(ui.live.textContent).toContain("Auth required");
+      const count = polls;
+      ui.setVisibility("hidden");
+      ui.setVisibility("visible");
+      await handle.refresh();
+      expect(polls).toBe(count);
+      expect(ui.main.textContent).toBe("");
+    } finally {
+      handle.destroy();
+      ui.restoreGlobal();
+    }
+  });
 });
 
 function jsonResponse(body: unknown, status = 200): Response {
@@ -1821,6 +1934,54 @@ describe("Interactive dashboard", () => {
         workload === "jobs" ? ["job_failed", "job_failed"] : ["local_unhealthy", "local_unavailable"],
       );
       await checkOverviewBudget(status.body, firing.body);
+
+      const ui = createDomHarness("sources", address);
+      const snapshot = await request(address, "/api/v1/sources");
+      const bytes = Buffer.byteLength(snapshot.body);
+      const compressed = gzipSync(snapshot.body, { level: 9 }).length;
+      expect(bytes).toBeLessThanOrEqual(16 * 1024);
+      expect(compressed).toBeLessThanOrEqual(2 * 1024);
+      const page = await request(address, "/sources");
+      ui.main.innerHTML = /<main[^>]*>([\s\S]*)<\/main>/.exec(page.body)![1];
+      const cells = () => [...ui.main.querySelectorAll("tbody tr")].map(row =>
+        [...row.querySelectorAll("th, td")].map(cell => cell.querySelector("time")?.getAttribute("datetime") ?? cell.textContent));
+      const ssr = cells();
+      const tables = () => [...ui.main.querySelectorAll(".table-scroll")];
+      const initial = tables();
+      initial[1].querySelector("a")!.focus();
+      const focused = document.activeElement!.textContent;
+      initial[0].scrollLeft = 120;
+      initial[1].scrollLeft = 240;
+      const requests: unknown[] = [];
+      const handle = initSources(document, async (path, options) => {
+        requests.push([path, options?.credentials]);
+        return new Response(snapshot.body);
+      })!;
+      try {
+        await Bun.sleep(0);
+        expect(requests).toEqual([["/api/v1/sources", "same-origin"]]);
+        expect(ui.live.textContent).toContain("Live");
+        expect(cells()).toEqual(ssr);
+        expect(document.activeElement?.textContent).toBe(focused);
+        expect(tables().map(table => table.scrollLeft)).toEqual([120, 240, 0, 0, 0, 0]);
+        expect(ssr).toHaveLength(reports.length);
+        for (const report of reports) {
+          const link = ui.main.querySelector(`a[href="/checks?check=${report.check}"]`)!;
+          expect(link.closest("tr")!.textContent).toContain(report.run_id);
+          expect(link.closest("section")!.querySelector("h2")!.textContent).toBe(report.source);
+        }
+        const search = ui.main.querySelector("input")!;
+        search.value = "HOST-1";
+        search.dispatchEvent(new Event("input"));
+        expect(cells()).toHaveLength(4);
+        search.value = "";
+        search.dispatchEvent(new Event("input"));
+        ui.main.querySelectorAll("button")[1]!.click();
+        expect(cells().map(row => row[2])).toEqual(workload === "jobs" ? ["failure", "failure"] : ["unavailable", "unhealthy"]);
+      } finally {
+        handle.destroy();
+        ui.restoreGlobal();
+      }
     });
   });
 

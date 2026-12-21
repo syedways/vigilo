@@ -97,5 +97,27 @@ the matching server expectations.
 For a scheduled job, [register a source and an expected result](/reference/configuration/#register-a-reporting-source).
 You can [report completion from systemd](/docs/run-on-nixos/#monitor-a-scheduled-job)
 or [submit results directly](/reference/reporting-cli/) without a resident agent.
-Open **Sources** to compare the last result with its deadline and **Incidents**
-to investigate failures or a missing report.
+
+## Find a failed or overdue check
+
+Open **Sources** and search by source or check ID. Matching ignores case.
+Choose a filter to narrow the results within each source.
+
+- **Failures** shows a job that failed, a local check that found an
+  unhealthy target, or a collector that could not get a result
+  (`unavailable`). Compare the run ID and evidence with the producer's log.
+- **Missing reports** shows checks past **Report due**. Compare the source's
+  **Last report** (when the server received a delivery) with **Observed**
+  (when the check ran). Another check or a delayed delivery can account
+  for recent contact.
+- **Stale successes** shows checks past **Success due**. A job that keeps
+  failing can report on time and still miss this deadline. A check can
+  appear under more than one filter.
+
+Select a check ID for its history. Choose **All** and clear the search to
+see every source, including those without expected checks.
+
+Sources refreshes every five seconds from the [sources API](/api/operations/listsources/).
+Use **Pause** to hold a result while you investigate, **Refresh** to check
+once and **Resume** to restart automatic updates. If disconnected, check
+**Updated** for the last successful refresh.

@@ -14,7 +14,7 @@ describe("Embedded dashboard assets", () => {
     expect(built.exitCode).toBe(0);
 
     const sizes = new Map<string, { raw: number; gzip: number }>();
-    const scripts = ["app.js", "agents.js", "checks.js", "incidents.js"];
+    const scripts = ["app.js", "agents.js", "sources.js", "checks.js", "incidents.js"];
     for (const file of [...scripts, "app.css"]) {
       const checkedIn = await readFile(join("assets/dist", file));
       const rebuilt = await readFile(join(scratch.path, file));
@@ -127,7 +127,9 @@ describe("Embedded dashboard assets", () => {
       expect(agentsPage.body).toContain("data-vigilo-page='agents'");
       expect(agentsPage.body).toContain("Never seen");
       const checksPage = await request(address, "/checks?check=downcheck", { headers: adminHeaders });
-      for (const [page, name] of [[agentsPage, "agents"], [checksPage, "checks"]] as const) {
+      const sourcesPage = await request(address, "/sources", { headers: adminHeaders });
+      expect(sourcesPage.body).toContain("No sources configured.");
+      for (const [page, name] of [[agentsPage, "agents"], [checksPage, "checks"], [sourcesPage, "sources"]] as const) {
         const path = "/assets/" + name + ".js";
         expect(page.body).toContain(path + "?v=" + jsMatch![1]);
         expect(page.body).not.toContain("/assets/app.js");

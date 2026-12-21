@@ -2,6 +2,7 @@ import { expect, it } from "bun:test";
 import { mkdtempDisposable } from "node:fs/promises";
 import { join } from "node:path";
 import { checkServer, fixturePrefix, request, writeConfig } from "./fixtures";
+import { isSources } from "../web/sources";
 import { historyFor, isDetail } from "../web/model";
 import { reader, spec, validate } from "./openapi";
 
@@ -129,6 +130,7 @@ it("explains a failed job, overdue backup and never-seen sender through recovery
     expect(await submit(remote, upload)).toBe(403);
     expect(await submit(storage, [upload, overdue])).toBe(204);
     const { sources } = await read("/sources");
+    expect(isSources({ sources })).toBe(true);
     expect(sources).toHaveLength(2);
     expect(sources[0].id).toBe("remote");
     expect(sources[1]).toEqual(await read("/sources/storage"));
@@ -149,6 +151,7 @@ it("explains a failed job, overdue backup and never-seen sender through recovery
     const received = await read("/sources/remote");
     expect(received.last_report_at_ms).toBeGreaterThan(0);
     expect(received.checks[0].latest).toBeNull();
+    expect(isSources(await read("/sources"))).toBe(true);
     const sourcesPage = await request(address, "/sources");
     expect(sourcesPage.body).toContain("No current result");
     expect(sourcesPage.body).not.toContain("Never seen");
