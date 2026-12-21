@@ -1,6 +1,6 @@
-amends "package://github.com/jdx/hk/releases/download/v2.16.0/hk@2.16.0#/Config.pkl"
+amends "package://github.com/jdx/hk/releases/download/v2.18.0/hk@2.18.0#/Config.pkl"
 
-import "package://github.com/jdx/hk/releases/download/v2.16.0/hk@2.16.0#/Builtins.pkl"
+import "package://github.com/jdx/hk/releases/download/v2.18.0/hk@2.18.0#/Builtins.pkl"
 
 exclude = List("target/**")
 
@@ -44,7 +44,7 @@ local linters = new Mapping<String, Step> {
     depends = List("taplo-format", "mise")
   }
   ["pkl-format"] = Builtins.pkl_format
-  ["jactionlint"] = Builtins.jactionlint
+  ["arbitre"] = Builtins.arbitre
   ["pkl"] = (Builtins.pkl) {
     depends = List("pkl-format")
   }
