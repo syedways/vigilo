@@ -89,6 +89,26 @@ impl Freshness {
     Some(DeadlineFailure { reason, at_ms })
   }
 
+  // both overdue clocks limit recovery, even when only one explains the outage.
+  fn local_cutoff(self, previous: Option<int64>) -> Option<int64> {
+    let mut cutoff = previous
+    for (overdue, due) in [
+      (self.missing, self.report_due_at_ms),
+      (self.stale, self.success_due_at_ms),
+    ] {
+      if let (true, Some(at)) = (overdue, due) {
+        cutoff = Some(max(at, cutoff.unwrap_or(at)))
+      }
+    }
+    cutoff
+  }
+
+  // while success is overdue, a delayed report can still restore contact.
+  fn delayed_local_contact(self, at: int64, registered_at_ms: int64) -> bool {
+    self.stale && at >= registered_at_ms &&
+    self.report_due_at_ms.map_or(false, |due| !self.missing || at > due)
+  }
+
   fn next(self, now: int64, reminder: Option<int64>) -> Option<int64> {
     let mut next = reminder
     for due in [self.report_due_at_ms, self.success_due_at_ms] {
@@ -645,6 +665,11 @@ fn process_job(
       let before = evaluate_deadlines(tx, ctx, evaluation, state, [])?
       state = before.state
       prior = Some(before)
+    } else if local {
+      // a changed duration can move a deadline without changing its overdue flag.
+      state.ignore_through_ms = before_batch.local_cutoff(
+        state.ignore_through_ms,
+      )
     }
     state.received_at_ms = Some(max(
       received,
@@ -667,15 +692,12 @@ fn process_job(
     // resolve ties for sources even when the deadline supersedes the observation.
     let tied = state.latest.map(|last| last.observed_at_ms) == Some(at)
     if late && !tied {
-      // a missed success deadline does not stop the independent report clock.
-      if job.deadlines.report_ms.is_none() || state.deadline.is_none() {
-        continue
-      }
       if local {
-        if at < state.registered_at_ms || (before_batch.missing &&
-        before_batch.report_due_at_ms.map_or(false, |due| at <= due)) {
+        if !before_batch.delayed_local_contact(at, state.registered_at_ms) {
           continue
         }
+      } else if job.deadlines.report_ms.is_none() || state.deadline.is_none() {
+        continue
       } else if let Some(DeadlineFailure { reason: "missing_report", at_ms }) = state.deadline {
         if at <= at_ms { continue }
       }
@@ -758,22 +780,12 @@ fn evaluate_deadlines(
   let freshness = state.freshness(job.deadlines, now)
   let expired = freshness.Overdue.since(state.overdue)
   state.overdue = freshness.Overdue
-  // a delayed local report can clear one deadline without a new incident event.
-  if job.collector != "" { state.deadline = freshness.local_deadline() }
-  // both deadlines advance the cutoff, even when a missing report already explains the outage.
-  if expired.missing || expired.stale {
-    let mut cutoff = now
-    if job.collector != "" {
-      // a server restart can discover the deadline after new local observations were queued.
-      cutoff = state.ignore_through_ms.unwrap_or(0)
-      if expired.missing {
-        cutoff = max(cutoff, freshness.report_due_at_ms.unwrap_or(now))
-      }
-      if expired.stale {
-        cutoff = max(cutoff, freshness.success_due_at_ms.unwrap_or(now))
-      }
-    }
-    state.ignore_through_ms = Some(cutoff)
+  if job.collector != "" {
+    // update the displayed deadline and the next batch's cutoff even without a new failure.
+    state.deadline = freshness.local_deadline()
+    state.ignore_through_ms = freshness.local_cutoff(state.ignore_through_ms)
+  } else if expired.missing || expired.stale {
+    state.ignore_through_ms = Some(now)
   }
   let mut current = read_check_incident_state(tx, ctx, job.id)?
   let reason = if freshness.missing && !expired.missing {

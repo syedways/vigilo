@@ -225,6 +225,7 @@ fn local_reactivation_restarts_freshness_without_reassigning_ownership() -> Resu
   let state = read_job_state(db, ctx, job.id, job.source)?
   assert state.latest.is_none()
   assert state.last_success_at_ms.is_none()
+  assert state.ignore_through_ms == Some(START_MS + 2999)
   let idle = read_check_incident_state(db, ctx, job.id)?
   let assert IncidentPhase.Unknown = idle.phase
   let assert [] = due_jobs(db, ctx, START_MS + 3999)?
@@ -543,5 +544,167 @@ fn pruning_preserves_only_eligible_successes_until_reactivation() -> Result<(), 
   )?
   let resumed = read_job_state(db, ctx, job.id, job.source)?
   assert resumed.last_success_at_ms.is_none()
+  Ok(())
+}
+
+fn local_deadlines(report_ms: int64, success_ms: Option<int64>) -> Job {
+  let base = local_check()
+  Job {
+    deadlines: Deadlines { report_ms: Some(report_ms), success_ms },
+    policy: IncidentPolicy { recovery_threshold: 1, ..base.policy },
+    ..base,
+  }
+}
+
+fn local_success(job: Job, offset: int64) -> Job {
+  let run = observed_mount(f"ok-{offset}", offset, "healthy")
+  Job { results: run.results, ..job }
+}
+
+#[test]
+fn overdue_local_clocks_advance_at_batch_boundaries(
+  t: TestContext,
+) -> Result<(), error> {
+  for (job, cutoff, reason) in [
+    (local_deadlines(1000, None), 2100 as int64, "missing_report"),
+    (local_deadlines(5000, Some(1000)), 2100, "stale_success"),
+    (local_deadlines(1000, Some(1050)), 2150, "stale_success"),
+    (local_deadlines(1050, Some(1000)), 2150, "missing_report"),
+  ] {
+    verify_local_cutoff(t, job, cutoff, reason)?
+  }
+  Ok(())
+}
+
+fn verify_local_cutoff(
+  t: TestContext,
+  job: Job,
+  cutoff: int64,
+  remaining: string,
+) -> Result<(), error> {
+  let (connection, cleanup) = test_database()?
+  let mut db = connection
+  defer cleanup()
+  let ctx = context.Background()
+  register_checks(db, ctx, owners_for([job]), START_MS)?
+  let now = START_MS + 2200
+  let expired = local_success(job, 1100)
+  let _ = process_jobs(db, ctx, [expired], now)?
+  let opened = read_check_incident_state(db, ctx, job.id)?
+  let assert IncidentPhase.Firing { .. } = opened.phase
+  assert opened.consecutive_failures == 1
+  let moved = read_job_state(db, ctx, job.id, job.source)?
+  assert moved.ignore_through_ms == Some(START_MS + cutoff)
+  let assert Some(missed) = moved.sample(job.source)
+  // missing contact can hide a later missed success deadline.
+  if job.deadlines.report_ms == Some(1000 as int64) {
+    assert missed.reason == Some("missing_report")
+    assert missed.checked_at_ms == START_MS + 2100
+  }
+  for at in [2000 as int64, cutoff - 1, cutoff] {
+    let _ = process_jobs(db, ctx, [local_success(job, at)], now + 1)?
+    let current = read_check_incident_state(db, ctx, job.id)?
+    assert current == opened
+  }
+  let state = read_job_state(db, ctx, job.id, job.source)?
+  assert state.last_success_at_ms == Some(START_MS + 1100)
+  let assert Some(sample) = state.sample(job.source)
+  assert sample.reason == Some(remaining)
+  assert sample.checked_at_ms == START_MS + cutoff
+  let latest: int64 = if remaining == "missing_report" { 1100 } else { cutoff }
+  assert state.latest.map(|r| r.observed_at_ms) == Some(START_MS + latest)
+  let _ = process_jobs(db, ctx, [local_success(job, cutoff + 1)], now + 2)?
+  let closed = read_check_incident_state(db, ctx, job.id)?
+  let assert IncidentPhase.Recovered(_) = closed.phase
+  assert closed.last_success_at_ms == Some(START_MS + cutoff + 1)
+  let mut count = 0
+  db
+    .QueryRow("SELECT COUNT(*) FROM check_results WHERE result IS NULL")
+    .Scan(&count)?
+  assert count == 1
+  Ok(())
+}
+
+#[test]
+fn a_single_backlog_uses_one_local_cutoff() -> Result<(), error> {
+  let (connection, cleanup) = test_database()?
+  let mut db = connection
+  defer cleanup()
+  let ctx = context.Background()
+  let job = local_deadlines(1000, None)
+  register_checks(db, ctx, owners_for([job]), START_MS)?
+  let backlog = same_check([local_success(job, 1100), local_success(job, 2100)])
+  let _ = process_jobs(db, ctx, backlog, START_MS + 2200)?
+  let current = read_check_incident_state(db, ctx, job.id)?
+  let assert IncidentPhase.Recovered(_) = current.phase
+  assert current.last_success_at_ms == Some(START_MS + 2100)
+  let state = read_job_state(db, ctx, job.id, job.source)?
+  assert state.ignore_through_ms == Some(START_MS + 1000)
+  assert state.deadline.is_none()
+  Ok(())
+}
+
+#[test]
+fn local_cutoffs_survive_overdue_duration_changes_on_restart(
+  t: TestContext,
+) -> Result<(), error> {
+  let short = local_deadlines(1000, None)
+  let long = local_deadlines(2000, None)
+  let both = local_deadlines(1000, Some(1000))
+  let stale = local_deadlines(5000, Some(2000))
+  for (initial, changed, remaining) in [
+    (short, long, Some("missing_report")),
+    (long, short, Some("missing_report")),
+    (long, local_deadlines(5000, None), None),
+    (local_deadlines(5000, Some(1000)), stale, Some("stale_success")),
+    (both, local_deadlines(1000, Some(2000)), Some("stale_success")),
+    (both, stale, Some("stale_success")),
+  ] {
+    for scan in [false, true] {
+      verify_changed_local_deadline(t, initial, changed, remaining, scan)?
+    }
+  }
+  Ok(())
+}
+
+fn verify_changed_local_deadline(
+  t: TestContext,
+  initial: Job,
+  changed: Job,
+  remaining: Option<string>,
+  scan: bool,
+) -> Result<(), error> {
+  let dir = os.MkdirTemp("", "vigilo-local-deadlines-")?
+  defer {
+    let _ = os.RemoveAll(dir)
+  }
+  let ctx = context.Background()
+  let path = filepath.Join(dir, "state.db")
+  let now = START_MS + 2200
+  let mut first = open(path)?
+  register_checks(first, ctx, owners_for([initial]), START_MS)?
+  let _ = process_jobs(first, ctx, [initial], now)?
+  let opened = read_check_incident_state(first, ctx, initial.id)?
+  first.Close()?
+  let mut db = open(path)?
+  defer db.Close()
+  register_checks(db, ctx, owners_for([changed]), now + 1)?
+  if scan { let _ = process_jobs(db, ctx, [changed], now + 1)? }
+  let at_due = local_success(changed, 2000)
+  let _ = process_jobs(db, ctx, [at_due], now + 2)?
+  let state = read_job_state(db, ctx, changed.id, changed.source)?
+  assert state.ignore_through_ms == Some(START_MS + 2000)
+  assert state.last_success_at_ms.is_none()
+  assert state.overdue.reason() == remaining
+  if remaining == Some("stale_success") {
+    assert state.latest == at_due.results.get(0)
+  } else {
+    assert state.latest.is_none()
+  }
+  let current = read_check_incident_state(db, ctx, changed.id)?
+  assert current == opened
+  let _ = process_jobs(db, ctx, [local_success(changed, 2001)], now + 3)?
+  let closed = read_check_incident_state(db, ctx, changed.id)?
+  let assert IncidentPhase.Recovered(_) = closed.phase
   Ok(())
 }

@@ -140,9 +140,19 @@ or changing health. The latest state, check binding and incident records
 persist separately. The server also retains the time of the most recent
 eligible success outside that window in case a newer success loses a tie.
 
-When the server detects a missed deadline after restarting, local observations
-from after that deadline can still count toward recovery if they remain fresh
-on arrival. A result at the exact deadline cannot reverse the missed deadline.
+Vigilo checks local deadlines before and after each batch. To count toward
+recovery, a healthy observation must be fresh on arrival and strictly later
+than every missed report or success deadline. This also applies when the
+server detects a missed deadline after restarting. All observations in one
+batch use the same deadlines from the start of that batch.
+
+For example, suppose a check starts at 10:00 with a one-minute report deadline
+and no success deadline. Two healthy observations from 10:01:10 and 10:02:10
+arrive together at 10:02:20. Only the second is fresh and can count toward
+recovery. If the first arrives in a separate request at 10:02:20, it moves
+the missed deadline to 10:02:10. The second observation now falls exactly
+on that deadline. Recovery requires a later observation.
+
 A delayed report can restore contact while success remains overdue. In this
 case a healthy result leaves `stale_success` on the check until a fresh success
 arrives. An unhealthy or unavailable result shows its own failure. The check
