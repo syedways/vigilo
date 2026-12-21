@@ -1,0 +1,21 @@
+# hk excludes target from file selection, but the scanner walks the whole tree.
+prefilter = '''attributes.path matches "(^|/)([.]git|target)/"'''
+
+# ignore only the known fixtures, type annotation and credential file path.
+filter = '''
+let path = attributes.path;
+let value = finding.secret;
+(finding.rule_id == "generic-credential-uri" &&
+  path == "./src/config/parse.test.lis" && value in ["example-secret", "secret"]) ||
+(finding.rule_id == "generic-password" && (
+  (path == "./tests/agent.integration.test.ts" && value == "agent-test-admin-password") ||
+  (path == "./tests/assets.integration.test.ts" && value == "dashboard-admin-secret") ||
+  (path == "./tests/server.integration.test.ts" && value == "integration-test-password") ||
+  (path == "./src/server/auth.test.lis" && value == " pebbles:lantern:fen ") ||
+  (path == "./src/server/auth.lis" && value == "Slice<byte>") ||
+  (path == "./site/src/content/docs/reference/configuration.md" && value == "/run/secrets/vigilo-admin")
+))
+'''
+
+[extend]
+useDefault = true

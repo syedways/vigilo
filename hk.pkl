@@ -7,17 +7,11 @@ exclude = List("target/**")
 local linters = new Mapping<String, Step> {
   ["check-merge-conflict"] = Builtins.check_merge_conflict
   ["detect-private-key"] = Builtins.detect_private_key
-  ["gitleaks"] = (Builtins.gitleaks) {
-    // gitleaks scans the whole tree, including files excluded by hk.
-    env {
-      ["GITLEAKS_CONFIG_TOML"] =
-        """
-        [extend]
-        useDefault = true
-
-        [[allowlists]]
-        paths = ['''(^|/)target/''']
-        """
+  ["betterleaks"] {
+    // scan the whole tree even when hk selects only staged files.
+    check = new CommandSpec {
+      command = "betterleaks fs --config=.betterleaks.toml --redact --no-banner ."
+      effect = "read"
     }
   }
   ["check-added-large-files"] = Builtins.check_added_large_files
