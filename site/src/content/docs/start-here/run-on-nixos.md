@@ -355,9 +355,12 @@ SHA-256 digest of the JSON pair `[source, guest]`. Find the binding under
 `plan.reporters.hypervisor.checks`. Changing autostart changes the
 expectation and keeps the same ID.
 
-Before removing or pausing a guest, stop its source timer, finish any
+Before removing or pausing a guest, stop the source's collection timer, finish any
 active collection and flush the source queue while the old server still
 accepts every check in each batch. Apply the new plan on both machines.
+If the source still has local checks, start `vigilo-collect-<source>.timer`
+and verify that it is active with `systemctl is-active`.
+
 Maintenance keeps the guest in the inventory but omits its collection and
 server expectation, so no missing report fires during the pause. Exclusion
 also omits the inventory entry. When resuming, register the expectation
