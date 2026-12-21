@@ -80,6 +80,17 @@ in
       "f /run/vigilo-admin-test 0600 root root - test-admin-password"
       "f /run/vigilo-token-%%n 0600 root root - 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
     ];
+    environment.etc."vigilo-stalled.toml".text = ''
+      [collect]
+      source = "machine"
+      [collect.checks.volume]
+      collector = "mount"
+      path = "/"
+      [collect.checks.service]
+      collector = "systemd"
+      unit = "vigilo-server.service"
+      expect = "active"
+    '';
     systemd.timers.offline = {
       wantedBy = [ "timers.target" ];
       timerConfig.OnBootSec = "24h";
@@ -302,23 +313,38 @@ in
     with subtest("a stalled mount check ends on timeout or parent death"):
         # hold the real worker in a mountinfo read inside a private mount namespace.
         machine.succeed(
-            "mkdir -p /run/stalled/self && mkfifo /run/stalled/self/mountinfo"
+            "mkdir -p /run/stalled/self /run/stalled/1 && mkfifo /run/stalled/self/mountinfo"
             " && ln -s ${lib.getExe nodes.machine.services.vigilo.server.package} /run/stalled/self/exe"
         )
-        for cancel in (False, True):
+        for command, expected in (
+            ("check mount /", 1),
+            ("check mount /", 137),
+            ("collect --source machine --config /etc/vigilo-stalled.toml", 0),
+        ):
             status, stdout = machine.execute(
-                "unshare --mount sh -c 'mount --bind /run/stalled /proc && exec /proc/self/exe check mount /' "
+                # keep pid 1 visible to systemctl during its chroot check.
+                "unshare --mount sh -c 'mount --bind /proc/1 /run/stalled/1 && "
+                f"mount --rbind /run/stalled /proc && exec /proc/self/exe {command}' "
                 "2>/dev/null & parent=$!; "
                 "exec 3>/run/stalled/self/mountinfo; "
-                "worker=$(cat /proc/$parent/task/*/children); "
-                "kill -STOP $worker && echo $worker >/run/worker-pid || exit 2; "
-                + ("kill -KILL $parent; " if cancel else "")
+                "while true; do kill -0 $parent || exit 2; "
+                "for pid in $(cat /proc/$parent/task/*/children); do "
+                "grep -aq __filesystem /proc/$pid/cmdline 2>/dev/null || continue; "
+                "kill -STOP $pid && echo $pid >/run/worker-pid || exit 2; break 2; "
+                "done; sleep 0.02; done; "
+                + ("kill -KILL $parent; " if expected == 137 else "")
                 + "wait $parent",
                 timeout=timedelta(seconds=8),
             )
-            assert status == (137 if cancel else 1), (status, stdout)
-            if not cancel:
+            assert status == expected, (status, stdout)
+            if expected == 1:
                 assert json.loads(stdout)["reason"] == "timeout", stdout
+            if expected == 0:
+                batch = {item["check"]: item for item in json.loads(stdout)}
+                assert batch["volume"]["outcome"] == "unavailable", batch
+                assert batch["volume"]["reason"] == "timeout", batch
+                assert batch["service"]["reason"] == "active", batch
+                assert batch["service"]["observed_at_ms"] < batch["volume"]["observed_at_ms"], batch
             machine.wait_until_succeeds(
                 "test ! -e /proc/$(cat /run/worker-pid)", timeout=timedelta(seconds=3)
             )

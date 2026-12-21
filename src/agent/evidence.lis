@@ -177,7 +177,17 @@ pub fn filesystem_outcome(reason: string) -> string {
   }
 }
 
-fn filesystem_result(
+pub fn unavailable_result(kind: string, reason: string) -> Option<ReportData> {
+  let problem = match reason {
+    "timeout" => Unavailable.Timeout,
+    "invalid_evidence" => Unavailable.InvalidEvidence,
+    "query_failed" => Unavailable.QueryFailed,
+    _ => return None,
+  }
+  Some(ReportData.Unavailable { kind, problem })
+}
+
+pub fn filesystem_result(
   collector: string,
   outcome: string,
   reason: string,

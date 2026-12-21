@@ -89,13 +89,7 @@ fn local_data(
   }
   if outcome == "unavailable" {
     if raw as string != "null" { return Err(invalid) }
-    let problem = match reason {
-      "timeout" => Unavailable.Timeout,
-      "invalid_evidence" => Unavailable.InvalidEvidence,
-      "query_failed" => Unavailable.QueryFailed,
-      _ => return Err(invalid),
-    }
-    return Ok(ReportData.Unavailable { kind: collector, problem })
+    return unavailable_result(collector, reason).ok_or(invalid)
   }
   let mut decoder = json.NewDecoder(bytes.NewReader(raw))
   if collector == "systemd" {

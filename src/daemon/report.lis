@@ -35,10 +35,11 @@ Set --run-id ID and --observed-at-ms MS to preserve an earlier observation.
 fn collect_command() -> Command {
   Command {
     name: "collect",
-    desc: "Read job results from stdin or retry pending deliveries",
+    desc: "Run local checks, read results or retry pending deliveries",
     action: Action.Run {
-      args_usage: "--source ID [--flush [--retry-exhausted]] [options]",
-      details: f"Read a single JSON result or an array of up to 64 results (64 KiB).
+      args_usage: "--source ID [--config PATH | --flush [--retry-exhausted]] [options]",
+      details: f"Read a JSON result or up to 64 results (64 KiB) from stdin by default.
+Use --config PATH to run the declared local checks once without reading stdin.
 Use --flush to deliver queued results without reading stdin.
 {DELIVERY_HELP}",
       handler: collect,
@@ -54,7 +55,7 @@ struct Options {
   destination: Option<Destination>,
 }
 
-fn delivery_flag(
+fn nonempty_flag(
   flags: mut Ref<flag.FlagSet>,
   name: string,
   usage: string,
@@ -74,10 +75,10 @@ fn options(
 ) -> Result<Options, error> {
   flags.SetOutput(io.Discard)
   let source = flags.String("source", "", "source ID")
-  let queue = delivery_flag(flags, "queue", "path to local queue")
-  let server = delivery_flag(flags, "server-url", "reporting origin")
-  let file = delivery_flag(flags, "token-file", "token path")
-  let credential = delivery_flag(
+  let queue = nonempty_flag(flags, "queue", "path to local queue")
+  let server = nonempty_flag(flags, "server-url", "reporting origin")
+  let file = nonempty_flag(flags, "token-file", "token path")
+  let credential = nonempty_flag(
     flags,
     "token-credential",
     "systemd credential name",
@@ -171,6 +172,7 @@ fn completion(
 
 fn collect(args: Slice<string>) -> Result<(), error> {
   let mut flags = flag.NewFlagSet("collect", flag.ContinueOnError)
+  let path = nonempty_flag(flags, "config", "path to local checks")
   let flush = flags.Bool("flush", false, "send queued results")
   let retry = flags.Bool(
     "retry-exhausted",
@@ -179,23 +181,34 @@ fn collect(args: Slice<string>) -> Result<(), error> {
   )
   let opts = options(flags, args)?
   if flush.* {
+    if path.*.is_some() {
+      return Err(errors.New("--config and --flush are mutually exclusive"))
+    }
     if opts.destination.is_none() {
       return Err(errors.New("--flush requires delivery options"))
     }
     return deliver(opts, None, retry.*)
   }
   if retry.* { return Err(errors.New("--retry-exhausted requires --flush")) }
+  let results = match path.* {
+    Some(file) => collect_local(file, opts.source)?,
+    None => read_results(opts.source)?,
+  }
+  let data = json.Marshal(results)?
+  deliver(opts, Some(data as string), false)
+}
+
+fn read_results(source: string) -> Result<Slice<agent.Report>, error> {
   let limit = agent.MAX_RESULTS_BYTES as int64 + 1
   let contents = match io.ReadAll(io.LimitReader(os.Stdin, limit)) {
     Partial.Ok(contents) => contents,
     Partial.Err(err) | Partial.Both(_, err) => return Err(err),
   }
   let results = agent.decode_results(contents)?
-  if results.any(|item| item.source != opts.source) {
+  if results.any(|item| item.source != source) {
     return Err(errors.New("all results must belong to --source"))
   }
-  let data = json.Marshal(results)?
-  deliver(opts, Some(data as string), false)
+  Ok(results)
 }
 
 fn deliver(

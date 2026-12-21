@@ -8,6 +8,8 @@ without a Vigilo server, agent, configuration or credentials. It prints one
 JSON object on stdout and exits with status 0 for `healthy` or 1 for
 `unhealthy` and `unavailable`. Invalid arguments exit with status 1 and a
 diagnostic on stderr without printing JSON. No check sends or queues a report.
+Use [`vigilo collect --config`](/reference/reporting-cli/#run-local-checks)
+to run these checks together and optionally queue or deliver the results.
 
 ## Files
 

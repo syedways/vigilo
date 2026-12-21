@@ -249,7 +249,9 @@ writable = true
 `vigilo config check /etc/vigilo/collect.toml` validates the declaration
 without querying a unit, inspecting a path or loading a reporting token.
 The [offline checks](/reference/local-checks/) describe the expectations
-and how each option affects the result.
+and how each option affects the result. Follow the
+[reporting CLI example](/reference/reporting-cli/#run-local-checks) to run
+these checks and register matching expectations on the server.
 
 | `collector` | Required fields | Optional fields |
 | --- | --- | --- |

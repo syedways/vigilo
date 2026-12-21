@@ -1,0 +1,84 @@
+import "go:crypto/rand"
+import "go:errors"
+import "go:sync"
+import "go:time"
+
+import "agent"
+import "config"
+
+const MAX_LOCAL_WORKERS = 8
+
+fn collect_local(
+  path: string,
+  source: string,
+) -> Result<Slice<agent.Report>, error> {
+  let loaded = config.load(path)?
+  let config.Config.Collect { source: owner, checks } = loaded else {
+    return Err(errors.New("--config requires a collect section"))
+  }
+  if owner != source {
+    return Err(errors.New("collect.source must match --source"))
+  }
+  let run_id = rand.Text()
+  let pending = Channel.new<(string, config.Collector)>()
+  let done = Channel.buffered<agent.Report>(checks.length())
+  let mut workers = sync.WaitGroup { .. }
+  for _ in 0..min(MAX_LOCAL_WORKERS, checks.length()) {
+    workers.Go(|| {
+      for (check, collector) in pending {
+        let (observed_at_ms, data) = observe_local(collector)
+        done.send(agent.Report { source, check, run_id, observed_at_ms, data })
+      }
+    })
+  }
+  for (check, collector) in checks {
+    pending.send((check, collector))
+  }
+  pending.close()
+  workers.Wait()
+  done.close()
+  let mut batch = Slice.new<agent.Report>().reserve(checks.length())
+  for item in done {
+    batch = batch.append(item)
+  }
+  Ok(batch)
+}
+
+fn observe_local(collector: config.Collector) -> (int64, agent.ReportData) {
+  match collector {
+    config.Collector.Systemd { unit, expected } => {
+      let data = match observe_unit(unit) {
+        Ok(evidence) => agent.ReportData.Systemd {
+          unit: evidence,
+          health: agent.unit_health(expected, evidence),
+        },
+        Err(problem) => agent.ReportData.Unavailable {
+          kind: "systemd",
+          problem,
+        },
+      }
+      (time.Now().UnixMilli(), data)
+    },
+    config.Collector.Filesystem { kind, args } => {
+      let result = run_filesystem(kind, args)
+      let data = match result.evidence {
+        Some(evidence) => agent.filesystem_result(
+          kind,
+          result.outcome,
+          result.reason,
+          evidence,
+        ),
+        None => agent.unavailable_result(kind, result.reason),
+      }
+      (
+        result.observed_at_ms,
+        data.unwrap_or(
+          agent.ReportData.Unavailable {
+            kind,
+            problem: agent.Unavailable.InvalidEvidence,
+          },
+        ),
+      )
+    },
+  }
+}

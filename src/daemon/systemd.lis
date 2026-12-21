@@ -1,5 +1,4 @@
 import "go:bytes"
-import "go:context"
 import "go:encoding/json"
 import "go:errors"
 import "go:fmt"
@@ -99,11 +98,7 @@ impl UnitOutput {
 }
 
 fn observe_unit(unit: string) -> Result<agent.UnitEvidence, agent.Unavailable> {
-  let (ctx, cancel) = context.WithTimeout(context.Background(), 3 * time.Second)
-  defer cancel()
-  let mut command = exec.CommandContext(
-    ctx,
-    "systemctl",
+  let args = [
     "--system",
     "--no-pager",
     "--no-ask-password",
@@ -111,15 +106,25 @@ fn observe_unit(unit: string) -> Result<agent.UnitEvidence, agent.Unavailable> {
     "--property=LoadState,ActiveState,Type,Result,ExecMainStartTimestampMonotonic",
     "--",
     unit,
-  )
+  ]
+  let service = strings.HasSuffix(unit, ".service")
+  let result = run_worker("systemctl", args, CHECK_TIMEOUT, |command| {
+    query_unit(command, service)
+  })
+  result.unwrap_or(Err(agent.Unavailable.Timeout))
+}
+
+fn query_unit(
+  command: mut Ref<exec.Cmd>,
+  service: bool,
+) -> Result<agent.UnitEvidence, agent.Unavailable> {
   command.Env = ["LC_ALL=C"]
   command.WaitDelay = 100 * time.Millisecond
   let mut buffer = bytes.Buffer { .. }
   let mut output = UnitOutput { buffer: &buffer }
   command.Stdout = Some(&output)
   let status = command.Run()
-  if ctx.Err().is_some() { return Err(agent.Unavailable.Timeout) }
-  let parsed = parse_unit(buffer.String(), strings.HasSuffix(unit, ".service"))
+  let parsed = parse_unit(buffer.String(), service)
   if let Err(_) = status {
     if let (Some(state), Some(evidence)) = (command.ProcessState, parsed) {
       if state.ExitCode() == 4 && evidence.load_state == "not-found" {

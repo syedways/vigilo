@@ -1,15 +1,11 @@
-import "go:context"
 import "go:encoding/json"
 import "go:errors"
 import "go:fmt"
 import "go:golang.org/x/sys/unix"
 import "go:os"
-import "go:os/exec"
 import "go:path/filepath"
-import "go:runtime"
 import "go:strconv"
 import "go:strings"
-import "go:syscall"
 import "go:time"
 
 import "agent"
@@ -255,12 +251,19 @@ fn filesystem_worker(
   Ok(Some(data as string))
 }
 
-fn worker_result(
-  completion: Result<Slice<byte>, error>,
-  remaining: time.Duration,
+fn isolated_observation(
+  executable: string,
+  args: Slice<string>,
+  limit: time.Duration,
 ) -> FilesystemResult {
-  // both channels may be ready when the parent resumes.
-  if remaining <= 0 { return unavailable("timeout") }
+  let Some(completion) = run_worker(
+    executable,
+    args,
+    limit,
+    |command| command.Output(),
+  ) else {
+    return unavailable("timeout")
+  }
   let Ok(output) = completion else {
     return unavailable("query_failed")
   }
@@ -271,36 +274,9 @@ fn worker_result(
   result
 }
 
-fn isolated_observation(
-  executable: string,
-  args: Slice<string>,
-  limit: time.Duration,
-) -> FilesystemResult {
-  let deadline = time.Now().Add(limit)
-  let (ctx, cancel) = context.WithDeadline(context.Background(), deadline)
-  defer cancel()
-  let done = Channel.buffered<Result<Slice<byte>, error>>(1)
-  task {
-    // linux delivers the parent death signal when the creating thread exits.
-    runtime.LockOSThread()
-    defer runtime.UnlockOSThread()
-    let mut command = exec.CommandContext(ctx, executable, args...)
-    command.Env = []
-    let mut attributes = syscall.SysProcAttr { Pdeathsig: syscall.SIGKILL, .. }
-    command.SysProcAttr = Some(&attributes)
-    done.send(command.Output())
-  }
-  // startup and reaping may both stall in the kernel, even after cancellation.
-  select {
-    match ctx.Done().receive() {
-      None => unavailable("timeout"),
-      Some(_) => unavailable("timeout"),
-    },
-    match done.receive() {
-      None => unavailable("query_failed"),
-      Some(completion) => worker_result(completion, time.Until(deadline)),
-    },
-  }
+fn run_filesystem(kind: string, args: Slice<string>) -> FilesystemResult {
+  let worker_args = ["__filesystem", kind].append(args...)
+  isolated_observation("/proc/self/exe", worker_args, CHECK_TIMEOUT)
 }
 
 fn check_filesystem(kind: string, args: Slice<string>) -> Result<(), error> {
@@ -310,12 +286,7 @@ fn check_filesystem(kind: string, args: Slice<string>) -> Result<(), error> {
     agent.Requirement.Present(_) => "present",
     agent.Requirement.Mounted(_) => "mounted",
   }
-  let worker_args = ["__filesystem", kind].append(args...)
-  let result = isolated_observation(
-    "/proc/self/exe",
-    worker_args,
-    3 * time.Second,
-  )
+  let result = run_filesystem(kind, args)
   let data = json.Marshal(
     FilesystemResult { check: kind, expectation, ..result },
   )?
