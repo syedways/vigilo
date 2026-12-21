@@ -28,7 +28,7 @@ pub struct Reporting {
   pub token: secret.Source,
 }
 
-fn valid_report_id(id: string) -> bool {
+pub fn valid_report_id(id: string) -> bool {
   !id.is_empty() && id.length() <= 128 && ascii.only_lower_alnum(id, "-_")
 }
 

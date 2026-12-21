@@ -1,0 +1,106 @@
+import "go:strings"
+import "go:time"
+
+import "agent"
+
+#[test]
+fn collection_uses_offline_check_requirements() -> Result<(), error> {
+  let contents = "[collect]
+source = 'nas'
+[collect.checks.storage]
+collector = 'mount'
+path = '/mnt/data'
+fs_type = 'nfs4'
+mount_source = 'volume:/data'
+sentinel = 'ready'
+writable = true
+[collect.checks.snapshot]
+collector = 'file'
+path = '/mnt/data/last'
+expect = 'present'
+max_age = '12h'
+[collect.checks.scrub]
+collector = 'systemd'
+unit = 'scrub.service'
+expect = 'on-demand'"
+  let assert Config.Collect { source, checks } = parse(contents.bytes())?
+  assert source == "nas"
+  let assert Some(Collector.Systemd { unit, expected }) = checks.get("scrub")
+  assert unit == "scrub.service"
+  assert expected == agent.Expectation.OnDemand
+  let assert Some(Collector.Filesystem { kind, args }) = checks.get("storage")
+  let mount = agent.parse_filesystem(kind, args)?
+  assert mount.path == "/mnt/data"
+  let assert agent.Requirement.Mounted(options) = mount.requirement
+  assert options ==
+  agent.MountOptions {
+    fs_type: "nfs4",
+    source: "volume:/data",
+    sentinel: "ready",
+    writable: true,
+  }
+  let assert Some(Collector.Filesystem { kind: file, args: file_args }) = checks.get(
+    "snapshot",
+  )
+  let check = agent.parse_filesystem(file, file_args)?
+  assert check.path == "/mnt/data/last"
+  assert check.requirement == agent.Requirement.Present(Some(12 * time.Hour))
+  Ok(())
+}
+
+#[test]
+fn collection_requires_one_source_and_one_batch_of_checks() {
+  let header = "[collect]\nsource = 'nas'\n"
+  let check = "collector = 'file'\npath = '/x'\nexpect = 'absent'\n"
+  let valid = f"{header}[collect.checks.ok]\n{check}"
+  for invalid in [
+    header,
+    f"{valid}[agent]\nname = 'box'",
+    valid + minimal_server(),
+    f"{header}token_file = '/private'\n[collect.checks.x]\n{check}",
+    f"[collect.checks.x]\n{check}",
+    f"[collect]\nsource = 'server'\n[collect.checks.x]\n{check}",
+    f"{header}[collect.checks.'bad.id']\n{check}",
+    f"{header}[collect.checks.'{strings.Repeat("x", 129)}']\n{check}",
+    f"{valid}[collect.checks.ok]\n{check}",
+  ] {
+    assert parse(invalid.bytes()).is_err()
+  }
+  let mut full = header
+  for index in 0..agent.MAX_RESULTS {
+    full += f"[collect.checks.file{index}]\n{check}"
+  }
+  assert parse(full.bytes()).is_ok()
+  assert parse(f"{full}[collect.checks.extra]\n{check}".bytes()).is_err()
+}
+
+#[test]
+fn local_fields_are_specific_to_the_collector() {
+  let unit = "collector = 'systemd'\nunit = 'x.service'\nexpect = 'active'"
+  let mount = "collector = 'mount'\npath = '/private'"
+  let file = "collector = 'file'\npath = '/private'\nexpect = 'absent'"
+  for invalid in [
+    "",
+    "collector = 'other'",
+    "collector = 'systemd'\nunit = 'x.service'",
+    "collector = 'systemd'\nunit = 'x.timer'\nexpect = 'oneshot'",
+    f"{unit}\npath = '/private'",
+    f"{file}\nunit = 'x.service'",
+    f"{file}\nwritable = false",
+    f"{file}\nmax_age = '1h'",
+    f"{file}\nunknown = true",
+    "collector = 'file'\nexpect = 'present'\npath = 'private'",
+    "collector = 'file'\nexpect = 'present'\npath = \"/private\\u0000\"",
+    f"{mount}\nexpect = 'present'",
+    f"{mount}\nwritable = 'true'",
+    f"{mount}\nfs_type = ''",
+    f"{mount}\nsentinel = '../private'",
+    f"{mount}\nmount_source = 10",
+    f"{mount}\n[collect.checks.x.extra]",
+  ] {
+    let assert Err(problem) = parse(
+      f"[collect]\nsource = 'nas'\n[collect.checks.x]\n{invalid}".bytes(),
+    )
+    assert !problem.Error().contains("private")
+  }
+}

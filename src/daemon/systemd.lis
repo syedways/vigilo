@@ -9,7 +9,6 @@ import "go:strings"
 import "go:time"
 
 import "agent"
-import "ascii"
 
 fn check_command() -> Command {
   Command {
@@ -146,25 +145,7 @@ fn check_systemd(args: Slice<string>) -> Result<(), error> {
   let ["--expect", expectation, unit] = args else {
     return Err(errors.New("expected --expect active|oneshot|on-demand UNIT"))
   }
-  let expected = match expectation {
-    "active" => agent.Expectation.Active,
-    "oneshot" => agent.Expectation.Oneshot,
-    "on-demand" => agent.Expectation.OnDemand,
-    _ => return Err(errors.New("invalid expectation")),
-  }
-  let name = match strings.CutSuffix(unit, ".service") {
-    Some(name) => name,
-    None if expected == agent.Expectation.Active => strings
-      .CutSuffix(unit, ".timer")
-      .unwrap_or(""),
-    None => "",
-  }
-  if name.is_empty() || unit.length() > 255 || !ascii.only_alnum(name, "-_.:@") || strings.HasPrefix(
-    name,
-    "@",
-  ) || strings.HasSuffix(name, "@") {
-    return Err(errors.New("expected one service or active timer unit name"))
-  }
+  let expected = agent.parse_unit_expectation(unit, expectation)?
   let observation = observe_unit(unit)
   let health = match observation {
     Ok(data) => agent.unit_health(expected, data),

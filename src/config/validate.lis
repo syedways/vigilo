@@ -10,6 +10,12 @@ fn validate_config(
   input: SectionsInput,
   fields: Fields,
 ) -> Result<Config, error> {
+  if fields.get("collect").is_some() {
+    if fields.length() != 1 {
+      return Err(errors.New("use a separate file for collect"))
+    }
+    return validate_collection(input.collect)
+  }
   let server_settings = match fields.get("server") {
     Some(value) => {
       let table = require_table(value, "server must be a table")?
@@ -29,7 +35,9 @@ fn validate_config(
     ),
     (Some(settings), None) => Ok(Config.Server(settings)),
     (None, Some(settings)) => Ok(Config.Agent(settings)),
-    (None, None) => Err(errors.New("config requires a server or agent section")),
+    (None, None) => Err(errors.New(
+      "config requires a server, agent or collect section",
+    )),
   }
 }
 

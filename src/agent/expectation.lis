@@ -1,5 +1,36 @@
+import "go:errors"
+import "go:strings"
+
+import "ascii"
+
 pub enum Expectation {
   Active,
   Oneshot,
   OnDemand,
+}
+
+pub fn parse_unit_expectation(
+  unit: string,
+  expectation: string,
+) -> Result<Expectation, error> {
+  let expected = match expectation {
+    "active" => Expectation.Active,
+    "oneshot" => Expectation.Oneshot,
+    "on-demand" => Expectation.OnDemand,
+    _ => return Err(errors.New("invalid expectation")),
+  }
+  let name = match strings.CutSuffix(unit, ".service") {
+    Some(name) => name,
+    None if expected == Expectation.Active => strings
+      .CutSuffix(unit, ".timer")
+      .unwrap_or(""),
+    None => "",
+  }
+  if name.is_empty() || unit.length() > 255 || !ascii.only_alnum(name, "-_.:@") || strings.HasPrefix(
+    name,
+    "@",
+  ) || strings.HasSuffix(name, "@") {
+    return Err(errors.New("expected one service or active timer unit name"))
+  }
+  Ok(expected)
 }

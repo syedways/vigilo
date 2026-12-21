@@ -8,7 +8,7 @@ pub const RESULTS_PATH = "/api/v1/report/results"
 
 pub const MAX_RESULTS_BYTES = 65536
 
-const MAX_RESULTS = 64
+pub const MAX_RESULTS = 64
 
 #[json]
 pub struct JobResult {
