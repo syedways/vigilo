@@ -126,12 +126,19 @@ A `present` file can have a later modification time.
 
 All three outcomes advance the report clock when current. Only healthy
 observations count toward the success deadline. Send observations in time
-order. A previous observation can enter history without replacing a newer
-one. If observations share a timestamp, failure takes precedence. Repeated
-deliveries never count twice. The server keeps seven days of local history
-and retry fingerprints by observation time. It acknowledges older observations
-without recording them or changing health. The latest state, check binding
-and incident records persist separately.
+order. A late healthy observation that predates the latest result enters
+history without advancing the success deadline or counting toward recovery.
+
+If observations share a timestamp, failure takes precedence, even across
+requests. A tied failure invalidates the success at that time and breaks an
+unfinished recovery streak. Later successes still count. A completed recovery
+stands. Repeated deliveries never count twice.
+
+The server keeps seven days of local history and retry fingerprints by
+observation time. It acknowledges older observations without recording them
+or changing health. The latest state, check binding and incident records
+persist separately. The server also retains the time of the most recent
+eligible success outside that window in case a newer success loses a tie.
 
 When the server detects a missed deadline after restarting, local observations
 from after that deadline can still count toward recovery if they remain fresh

@@ -2883,7 +2883,7 @@
         "description": "The outcome of one check observation, including timing, failure classification, HTTP status, verified TLS expiry, and bounded diagnostics.",
         "properties": {
           "checked_at_ms": {
-            "description": "Unix time in milliseconds when a probe started, a source recorded a result, or the server detected a missed deadline.",
+            "description": "Unix time in milliseconds when a probe started or a source recorded a result. For missed deadlines, the current state of a local check uses the due time. History and job checks use the time the server detected the missed deadline.",
             "format": "int64",
             "type": "integer"
           },
@@ -3012,7 +3012,7 @@
         "description": "An observation without detailed evidence.",
         "properties": {
           "checked_at_ms": {
-            "description": "Unix time in milliseconds when a probe started, a source recorded a result, or the server detected a missed deadline.",
+            "description": "Unix time in milliseconds when a probe started or a source recorded a result. For missed deadlines, the current state of a local check uses the due time. History and job checks use the time the server detected the missed deadline.",
             "format": "int64",
             "type": "integer"
           },

@@ -578,7 +578,7 @@ func document() object {
 	constrain("Sample", "result", object{"description": "Original reported result, or null for probes and generated deadline failures."})
 	for _, name := range []string{"Sample", "SampleSummary"} {
 		constrain(name, "source", object{"description": "Identity of the source that recorded this observation.", "minLength": 1})
-		constrain(name, "checked_at_ms", object{"description": "Unix time in milliseconds when a probe started, a source recorded a result, or the server detected a missed deadline."})
+		constrain(name, "checked_at_ms", object{"description": "Unix time in milliseconds when a probe started or a source recorded a result. For missed deadlines, the current state of a local check uses the due time. History and job checks use the time the server detected the missed deadline."})
 		constrain(name, "outcome", object{"description": "Whether the observation succeeded (`up`), failed (`down`), or was skipped.", "enum": []string{"up", "down", "skipped"}})
 		constrain(name, "reason", object{"description": "Structured failure category when `outcome` is `down`, otherwise `null`."})
 		constrain(name, "status_code", object{"description": "The HTTP status code the target returned, or `null` when unavailable."})

@@ -42,7 +42,6 @@ pub struct JobState {
   pub latest: Option<agent.Report>,
   pub pending_before_success: int,
   pub last_success_at_ms: Option<int64>,
-  pub previous_success_at_ms: Option<int64>,
   pub overdue: Overdue,
   pub deadline: Option<DeadlineFailure>,
   pub ignore_through_ms: Option<int64>,
@@ -182,7 +181,7 @@ fn deadline_sample(source: string, reason: string, now: int64) -> Sample {
   }
 }
 
-const SELECT_JOBS = "SELECT check_name, registered_at_ms, processed_at_ms, received_at_ms, last_success_at_ms, previous_success_at_ms, latest, pending_before_success, missing, stale, deadline_at_ms, deadline_reason, ignore_through_ms
+const SELECT_JOBS = "SELECT check_name, registered_at_ms, processed_at_ms, received_at_ms, last_success_at_ms, latest, pending_before_success, missing, stale, deadline_at_ms, deadline_reason, ignore_through_ms
     FROM check_registrations"
 
 fn select_job() -> string {
@@ -195,7 +194,6 @@ fn scan_job(row: mut RowScanner) -> Result<JobState, error> {
   let mut processed_at_ms: int64 = 0
   let mut received: sql.Null<int64> = sql.Null { .. }
   let mut success: sql.Null<int64> = sql.Null { .. }
-  let mut previous: sql.Null<int64> = sql.Null { .. }
   let mut latest: sql.Null<string> = sql.Null { .. }
   let mut pending_before_success = 0
   let mut missing = false
@@ -209,7 +207,6 @@ fn scan_job(row: mut RowScanner) -> Result<JobState, error> {
     &processed_at_ms,
     &received,
     &success,
-    &previous,
     &latest,
     &pending_before_success,
     &missing,
@@ -225,7 +222,6 @@ fn scan_job(row: mut RowScanner) -> Result<JobState, error> {
       processed_at_ms,
       received_at_ms: from_sql_null(received),
       last_success_at_ms: from_sql_null(success),
-      previous_success_at_ms: from_sql_null(previous),
       latest: decode_result(latest)?,
       pending_before_success,
       overdue: Overdue { missing, stale },
@@ -292,10 +288,17 @@ fn resume_local(
   let _ = tx.ExecContext(
     ctx,
     "UPDATE check_registrations SET paused=0,registered_at_ms=?,received_at_ms=NULL,latest=NULL,
-      last_success_at_ms=NULL,previous_success_at_ms=NULL,pending_before_success=0,missing=0,stale=0,deadline_at_ms=NULL,
+      last_success_at_ms=NULL,archived_success_at_ms=NULL,pending_before_success=0,missing=0,stale=0,deadline_at_ms=NULL,
       deadline_reason=NULL,ignore_through_ms=? WHERE check_name=?",
     now,
     now - 1,
+    id,
+  )?
+  // keep retry fingerprints but discard eligibility from the previous registration.
+  let _ = tx.ExecContext(
+    ctx,
+    "UPDATE reporting_runs SET failed_at_ms=NULL, succeeded_at_ms=NULL, credited=0
+     WHERE check_name=? AND (failed_at_ms IS NOT NULL OR succeeded_at_ms IS NOT NULL)",
     id,
   )?
   let _ = tx.ExecContext(
@@ -440,7 +443,7 @@ fn record_success(
 }
 
 // a tie in an earlier request breaks the streak only if that success contributed.
-fn credit_after_tie(
+fn revoke_success(
   tx: mut Ref<sql.Tx>,
   ctx: context.Context,
   failure: agent.Report,
@@ -461,6 +464,14 @@ fn credit_after_tie(
       failure.observed_at_ms,
     )
     .Scan(&remaining)?
+  // revoke all runs at the disputed time, including successes with no recovery credit.
+  let _ = tx.ExecContext(
+    ctx,
+    "UPDATE reporting_runs SET succeeded_at_ms=NULL, credited=0
+     WHERE check_name=? AND succeeded_at_ms=?",
+    failure.check,
+    failure.observed_at_ms,
+  )?
   Ok(from_sql_null(remaining))
 }
 
@@ -469,14 +480,17 @@ fn untied_success(
   ctx: context.Context,
   id: string,
 ) -> Result<Option<int64>, error> {
+  // older job records can retain the timestamps of both sides of a disputed success.
   let mut success: sql.Null<int64> = sql.Null { .. }
   tx
     .QueryRowContext(
       ctx,
-      "SELECT MAX(s.succeeded_at_ms) FROM reporting_runs s
-       WHERE s.check_name=? AND s.succeeded_at_ms IS NOT NULL
-       AND NOT EXISTS(SELECT 1 FROM reporting_runs f
-         WHERE f.check_name=s.check_name AND f.failed_at_ms=s.succeeded_at_ms)",
+      "SELECT COALESCE((
+         SELECT MAX(s.succeeded_at_ms) FROM reporting_runs s
+         WHERE s.check_name=?1 AND s.succeeded_at_ms IS NOT NULL
+         AND NOT EXISTS(SELECT 1 FROM reporting_runs f
+           WHERE f.check_name=s.check_name AND f.failed_at_ms=s.succeeded_at_ms)
+       ), archived_success_at_ms) FROM check_registrations WHERE check_name=?1",
       id,
     )
     .Scan(&success)?
@@ -539,6 +553,22 @@ pub fn process_jobs(
   let mut tx = db.BeginTx(ctx, None)?
   defer tx.Rollback()
   let cutoff = retention_cutoff(now)
+  // remember the newest eligible success leaving retention. advance every affected
+  // check's writer time so a waiting request cannot replay any pruned run.
+  let _ = tx.ExecContext(
+    ctx,
+    "UPDATE check_registrations AS c
+     SET processed_at_ms=MAX(c.processed_at_ms, ?),
+         archived_success_at_ms=COALESCE(expired.at_ms, c.archived_success_at_ms)
+     FROM (
+       SELECT check_name, MAX(succeeded_at_ms) AS at_ms
+       FROM reporting_runs INDEXED BY local_retention
+       WHERE local_at_ms < ? GROUP BY check_name
+     ) AS expired
+     WHERE c.check_name=expired.check_name",
+    now,
+    cutoff,
+  )?
   let _ = tx.ExecContext(
     ctx,
     "DELETE FROM reporting_runs WHERE local_at_ms < ?",
@@ -583,11 +613,11 @@ fn process_job(
   for result in results {
     if local && result.observed_at_ms < cutoff { continue }
     if let Some(encoded) = new_run(tx, ctx, result)? {
-      if !local && result.data.verdict() == agent.Verdict.Failure && state.last_success_at_ms.map_or(
+      if result.data.verdict() == agent.Verdict.Failure && state.last_success_at_ms.map_or(
         false,
         |at| at >= result.observed_at_ms,
       ) {
-        if let Some(count) = credit_after_tie(tx, ctx, result)? {
+        if let Some(count) = revoke_success(tx, ctx, result)? {
           evidence = evidence.append(JobEvidence.LimitRecovery(count))
         }
       }
@@ -623,17 +653,9 @@ fn process_job(
   }
   if accepted.any(
     |(result, _)| result.data.verdict() == agent.Verdict.Failure &&
-    Some(result.observed_at_ms) == state.last_success_at_ms &&
-    (!local ||
-    state.latest.map(|last| last.observed_at_ms) == state.last_success_at_ms),
+    Some(result.observed_at_ms) == state.last_success_at_ms,
   ) {
-    if local {
-      // only the latest local observation can lose a tie. the prior success may outlive run retention.
-      state.last_success_at_ms = state.previous_success_at_ms
-      state.previous_success_at_ms = None
-    } else {
-      state.last_success_at_ms = untied_success(tx, ctx, job.id)?
-    }
+    state.last_success_at_ms = untied_success(tx, ctx, job.id)?
   }
   let mut latest = None
   for (result, encoded) in accepted {
@@ -660,7 +682,7 @@ fn process_job(
     }
     let advances = state.latest.map_or(true, |last| supersedes(result, last))
     if local && !advances { continue }
-    // a delayed success can advance the success clock without changing health.
+    // only jobs can advance the success clock with an older observation.
     if !late && result.data.verdict() == agent.Verdict.Success {
       let mut candidate = state
       if advances { candidate.latest = Some(result) }
@@ -670,12 +692,7 @@ fn process_job(
       ))
       let freshness = candidate.freshness(job.deadlines, now)
       let credited = advances && !freshness.missing && !freshness.stale
-      let eligible = if local {
-        candidate.previous_success_at_ms = state.last_success_at_ms
-        !has_failure(tx, ctx, result)?
-      } else {
-        record_success(tx, ctx, result, credited)?
-      }
+      let eligible = record_success(tx, ctx, result, credited)?
       if !eligible { continue }
       state = candidate
       if !advances { continue }
@@ -877,12 +894,11 @@ fn save_job(
 ) -> Result<(), error> {
   let _ = tx.ExecContext(
     ctx,
-    "UPDATE check_registrations SET processed_at_ms=?, received_at_ms=?, last_success_at_ms=?, previous_success_at_ms=?, latest=COALESCE(?,latest),
+    "UPDATE check_registrations SET processed_at_ms=?, received_at_ms=?, last_success_at_ms=?, latest=COALESCE(?,latest),
      pending_before_success=?, missing=?, stale=?, deadline_at_ms=?, deadline_reason=?, ignore_through_ms=?, next_due_ms=? WHERE check_name=?",
     state.processed_at_ms,
     to_sql_null(state.received_at_ms),
     to_sql_null(state.last_success_at_ms),
-    to_sql_null(state.previous_success_at_ms),
     to_sql_null(latest),
     state.pending_before_success,
     state.overdue.missing,

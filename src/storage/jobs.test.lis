@@ -719,6 +719,23 @@ fn expired_success_breaks_pending_failures_without_recovery_credit() -> Result<(
   Ok(())
 }
 
+fn tied_reports(job: Job, offset: int64) -> (Job, Job) {
+  let success = f"ok-{offset}"
+  let failure = f"bad-{offset}"
+  if job.collector == "" {
+    let at = START_MS + offset
+    return (
+      completed_job(job, success, at, "success"),
+      completed_job(job, failure, at, "failure"),
+    )
+  }
+  let mount = |id, outcome| {
+    let result = observed_mount(id, offset, outcome).results[0]
+    Job { results: [agent.Report { check: job.id, ..result }], ..job }
+  }
+  (mount(success, "healthy"), mount(failure, "unhealthy"))
+}
+
 #[test]
 fn ties_after_expiry_correct_reports_without_repeating_failures() -> Result<(), error> {
   let (connection, cleanup) = test_database()?
@@ -728,13 +745,12 @@ fn ties_after_expiry_correct_reports_without_repeating_failures() -> Result<(), 
 
   let report = expected_job("report", Some(1000), None)
   let success = expected_job("success", None, Some(1000))
-  let jobs = [report, success]
+  let jobs = [report, success, local_check()]
   register_checks(db, ctx, owners_for(jobs), START_MS)?
   let at = START_MS + 100
   let due = at + 1000
   for job in jobs {
-    let ok = completed_job(job, "ok", at, "success")
-    let bad = completed_job(job, "bad", at, "failure")
+    let (ok, bad) = tied_reports(job, 100)
     let _ = process_jobs(db, ctx, [ok], at)?
     let _ = process_jobs(db, ctx, [job], due)?
     let before = read_job_state(db, ctx, job.id, job.source)?

@@ -171,10 +171,14 @@ fn local_retention_expires_history_and_fingerprints_but_preserves_jobs() -> Resu
   assert process_jobs(db, ctx, [conflict], boundary).is_err()
   let before = read_job_state(db, ctx, job.id, job.source)?
   let pending = read_check_incident_state(db, ctx, job.id)?
+  // a different check's writer can prune the failed run while an older request waits.
+  let _ = process_jobs(db, ctx, [done], boundary + 1)?
+  let _ = process_jobs(db, ctx, [conflict], boundary)?
   let _ = process_jobs(db, ctx, [conflict], boundary + 1)?
   let after = read_job_state(db, ctx, job.id, job.source)?
   let unchanged = read_check_incident_state(db, ctx, job.id)?
-  assert before == after && pending == unchanged
+  assert after == JobState { processed_at_ms: boundary + 1, ..before }
+  assert pending == unchanged
   db.QueryRow("SELECT COUNT(*) FROM reporting_runs").Scan(&count)?
   assert count == 1
   db.QueryRow("SELECT COUNT(*) FROM check_results").Scan(&count)?
@@ -220,7 +224,6 @@ fn local_reactivation_restarts_freshness_without_reassigning_ownership() -> Resu
   )?
   let state = read_job_state(db, ctx, job.id, job.source)?
   assert state.latest.is_none()
-  assert state.previous_success_at_ms.is_none()
   assert state.last_success_at_ms.is_none()
   let idle = read_check_incident_state(db, ctx, job.id)?
   let assert IncidentPhase.Unknown = idle.phase
@@ -358,14 +361,21 @@ fn check_retained_success(
   defer first.Close()
   let prior = infrequent_mount("prior", 2, "healthy")
   let job = Job { results: [], ..prior }
-  register_checks(first, ctx, owners_for([job]), START_MS)?
+  let other = expected_job("backup", Some(20 * DAY_MS), None)
+  register_checks(first, ctx, owners_for([job, other]), START_MS)?
   let _ = process_jobs(first, ctx, [prior], START_MS + 2 * DAY_MS)?
   let boundary = START_MS + 9 * DAY_MS
   let _ = process_jobs(first, ctx, [job], boundary)?
   let mut count = 0
   first.QueryRow("SELECT COUNT(*) FROM reporting_runs").Scan(&count)?
   assert count == 1
-  let _ = process_jobs(first, ctx, [job], boundary + 1)?
+  let _ = process_jobs(first, ctx, [other], boundary + 1)?
+  // a delayed writer cannot dispute the archived success or change its receipt time.
+  let pruned = read_job_state(first, ctx, job.id, job.source)?
+  let disputed = infrequent_mount("late", 2, "unhealthy")
+  let _ = process_jobs(first, ctx, [disputed], boundary)?
+  let unchanged = read_job_state(first, ctx, job.id, job.source)?
+  assert unchanged == pruned
   first.QueryRow("SELECT COUNT(*) FROM reporting_runs").Scan(&count)?
   assert count == 0
   let now = START_MS + 10 * DAY_MS
@@ -391,5 +401,147 @@ fn check_retained_success(
   let fired = read_check_incident_state(db, ctx, job.id)?
   let assert IncidentPhase.Firing { .. } = fired.phase
   assert fired.last_reason == Some("stale_success")
+  Ok(())
+}
+
+#[test]
+fn disputed_local_success_breaks_only_unfinished_recovery() -> Result<(), error> {
+  let dir = os.MkdirTemp("", "vigilo-recovery-")?
+  defer {
+    let _ = os.RemoveAll(dir)
+  }
+  let ctx = context.Background()
+  let path = filepath.Join(dir, "state.db")
+  let base = local_check()
+  let policy = IncidentPolicy { recovery_threshold: 3, ..base.policy }
+  let job = Job { policy, ..base }
+  let run = |id, at, outcome| Job { policy, ..observed_mount(id, at, outcome) }
+  let mut first = open(path)?
+  register_checks(first, ctx, owners_for([job]), START_MS)?
+  let opening = same_check([
+    run("a", 1, "unhealthy"),
+    run("b", 2, "unhealthy"),
+    run("first", 3, "healthy"),
+    run("second", 4, "healthy"),
+  ])
+  let _ = process_jobs(first, ctx, opening, START_MS + 4)?
+  first.Close()?
+  let mut db = open(path)?
+  defer db.Close()
+  register_checks(db, ctx, owners_for([job]), START_MS + 5)?
+  let dispute = run("dispute", 3, "unavailable")
+  let _ = process_jobs(db, ctx, [dispute], START_MS + 5)?
+  let _ = process_jobs(db, ctx, [dispute], START_MS + 5)?
+  let current = read_check_incident_state(db, ctx, job.id)?
+  let assert IncidentPhase.Firing { incident_id, .. } = current.phase
+  assert current.consecutive_successes == 1
+  assert current.last_success_at_ms == Some(START_MS + 4)
+  let assert Some(opened) = incident_by_id(db, ctx, incident_id)?
+  assert opened.consecutive_successes == 1
+  let _ = process_jobs(db, ctx, [run("third", 6, "healthy")], START_MS + 6)?
+  let pending = read_check_incident_state(db, ctx, job.id)?
+  assert pending.phase == current.phase
+  assert pending.consecutive_successes == 2
+  let _ = process_jobs(db, ctx, [run("fourth", 7, "healthy")], START_MS + 7)?
+  let recovered = read_check_incident_state(db, ctx, job.id)?
+  let assert IncidentPhase.Recovered(_) = recovered.phase
+  let closed = incident_by_id(db, ctx, incident_id)?
+  let _ = process_jobs(db, ctx, [run("old", 6, "unhealthy")], START_MS + 8)?
+  let final_state = read_check_incident_state(db, ctx, job.id)?
+  assert final_state == recovered
+  let unchanged = incident_by_id(db, ctx, incident_id)?
+  assert unchanged == closed
+  Ok(())
+}
+
+#[test]
+fn disputed_success_cannot_extend_freshness_behind_a_newer_failure() -> Result<(), error> {
+  let (connection, cleanup) = test_database()?
+  let mut db = connection
+  defer cleanup()
+  let ctx = context.Background()
+  for local in [true, false] {
+    for order in ["both", "reverse", "older"] {
+      let id = f"check-{local}-{order}"
+      let job = if local {
+        Job { id, ..local_check() }
+      } else {
+        expected_job(id, Some(1000), Some(1500))
+      }
+      register_checks(db, ctx, owners_for([job]), START_MS)?
+      let (one, earlier) = tied_reports(job, 1)
+      let (two, later) = tied_reports(job, 2)
+      let runs = match order {
+        "both" => [one, two, earlier, later],
+        "reverse" => [one, two, later, earlier],
+        _ => [one, later, earlier],
+      }
+      for item in runs {
+        let _ = process_jobs(db, ctx, [item], START_MS + 3)?
+      }
+      let state = read_job_state(db, ctx, id, job.source)?
+      assert state.latest == later.results.get(0)
+      assert state.last_success_at_ms.is_none()
+      assert state.freshness(job.deadlines, START_MS + 3).success_due_at_ms ==
+      Some(START_MS + 1500)
+      let current = read_check_incident_state(db, ctx, id)?
+      assert current.last_success_at_ms.is_none()
+    }
+  }
+  Ok(())
+}
+
+#[test]
+fn pruning_preserves_only_eligible_successes_until_reactivation() -> Result<(), error> {
+  let (connection, cleanup) = test_database()?
+  let mut db = connection
+  defer cleanup()
+  let ctx = context.Background()
+  let prior = infrequent_mount("prior", 2, "healthy")
+  let job = Job { results: [], ..prior }
+  // a local queue can predate initial registration.
+  register_checks(db, ctx, owners_for([job]), START_MS + 4 * DAY_MS)?
+  let _ = process_jobs(
+    db,
+    ctx,
+    same_check([
+      prior,
+      infrequent_mount("a", 3, "healthy"),
+      infrequent_mount("b", 8, "healthy"),
+    ]),
+    START_MS + 8 * DAY_MS,
+  )?
+  let now = START_MS + 10 * DAY_MS
+  let _ = process_jobs(
+    db,
+    ctx,
+    [infrequent_mount("failure-a", 3, "unhealthy")],
+    now,
+  )?
+  let _ = process_jobs(
+    db,
+    ctx,
+    [infrequent_mount("failure-b", 8, "unhealthy")],
+    now + 1,
+  )?
+  let state = read_job_state(db, ctx, job.id, job.source)?
+  assert state.last_success_at_ms == Some(START_MS + 2 * DAY_MS)
+  let _ = process_jobs(db, ctx, [infrequent_mount("c", 10, "healthy")], now + 2)?
+  register_checks(db, ctx, owners_for([]), now + 3)?
+  register_checks(db, ctx, owners_for([job]), now + 4)?
+  let _ = process_jobs(
+    db,
+    ctx,
+    [infrequent_mount("d", 11, "healthy")],
+    now + DAY_MS,
+  )?
+  let _ = process_jobs(
+    db,
+    ctx,
+    [infrequent_mount("failure-d", 11, "unhealthy")],
+    now + DAY_MS,
+  )?
+  let resumed = read_job_state(db, ctx, job.id, job.source)?
+  assert resumed.last_success_at_ms.is_none()
   Ok(())
 }
