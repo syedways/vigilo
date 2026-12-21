@@ -208,6 +208,7 @@ fn decode_mount(value: string) -> Option<string> {
     if tail.length() < 3 { return None }
     let character = match tail.bytes()[..3] as string {
       "040" => " ",
+      "043" => "#",
       "011" => "\t",
       "012" => "\n",
       "134" => "\\",
@@ -318,12 +319,27 @@ fn filesystem_worker(
   Ok(Some(data as string))
 }
 
+fn worker_result(
+  success: bool,
+  output: Slice<byte>,
+  remaining: time.Duration,
+) -> FilesystemResult {
+  // both channels may be ready when the parent resumes.
+  if remaining <= 0 { return unavailable("timeout") }
+  if !success { return unavailable("query_failed") }
+  let mut result = FilesystemResult { .. }
+  if json.Unmarshal(output, &result).is_err() {
+    return unavailable("invalid_evidence")
+  }
+  result
+}
+
 fn isolated_observation(
   executable: string,
   args: Slice<string>,
   limit: time.Duration,
 ) -> FilesystemResult {
-  let deadline = time.After(limit)
+  let deadline = time.Now().Add(limit)
   let mut command = exec.Command(executable, args...)
   command.Env = []
   let mut output = bytes.Buffer { .. }
@@ -338,7 +354,7 @@ fn isolated_observation(
     done.send(command.Wait().is_ok())
   }
   select {
-    match deadline.receive() {
+    match time.After(time.Until(deadline)).receive() {
       None => unavailable("query_failed"),
       Some(_) => {
         let _ = process.Kill()
@@ -347,14 +363,11 @@ fn isolated_observation(
     },
     match done.receive() {
       None => unavailable("query_failed"),
-      Some(success) => {
-        if !success { return unavailable("query_failed") }
-        let mut result = FilesystemResult { .. }
-        if json.Unmarshal(output.Bytes(), &result).is_err() {
-          return unavailable("invalid_evidence")
-        }
-        result
-      },
+      Some(success) => worker_result(
+        success,
+        output.Bytes(),
+        time.Until(deadline),
+      ),
     },
   }
 }

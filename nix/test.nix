@@ -245,7 +245,7 @@ in
 
         machine.succeed("mkdir -p -m 777 /mnt/private /mnt/bind")
         check_storage("mount --writable /mnt/private", "unhealthy", "not_mounted")
-        machine.succeed("mount -t tmpfs -o mode=0755 'private disk' /mnt/private")
+        machine.succeed("mount -t tmpfs -o mode=0755 'private disk#1' /mnt/private")
         check_storage("mount --writable /mnt/private", "unhealthy", "not_writable")
         check_storage("mount --fs-type nfs4 /mnt/private", "unhealthy", "wrong_fs_type")
         check_storage("mount --mount-source private /mnt/private", "unhealthy", "wrong_source")
@@ -260,7 +260,7 @@ in
         machine.succeed("chmod 777 /mnt/private && mount --bind /mnt/private /mnt/bind")
         check_storage("file --expect present /mnt/private/ready", "healthy", "present")
         check_storage(
-            "mount --fs-type tmpfs --mount-source 'private disk' --sentinel ready --writable /mnt/bind",
+            "mount --fs-type tmpfs --mount-source 'private disk#1' --sentinel ready --writable /mnt/bind",
             "healthy",
             "mounted",
         )
