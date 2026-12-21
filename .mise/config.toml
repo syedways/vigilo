@@ -102,6 +102,7 @@ run = ["bun fmt --check", "bun lint --max-warnings 0 ."]
 description = "Build embedded dashboard JS and CSS assets"
 sources = ["web/**/*.css", "web/**/*.ts", "web/**/*.tsx", "tools/build-web.ts"]
 outputs = [
+  "assets/dist/agents.js",
   "assets/dist/app.css",
   "assets/dist/app.js",
   "assets/dist/incidents.js",

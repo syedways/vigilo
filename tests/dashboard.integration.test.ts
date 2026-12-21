@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { checkServer, fixturePrefix, request, writeConfig } from "./fixtures";
 import { spec, validate } from "./openapi";
 
+import { initAgents } from "../web/agents";
 import { initIncidents } from "../web/incidents";
 import { axisTime, dateFormats, localTime } from "../web/time";
 import { initDashboard } from "../web/dashboard";
@@ -15,7 +16,7 @@ import {
   type CheckDetail,
   type CheckInfo,
   type HistoryPage,
-  isHistory,
+  historyFor,
   isDetail,
   isStatus,
   MAX_BACKOFF_MS,
@@ -123,7 +124,7 @@ function createDomHarness(initialPage: "overview" | "checks" | "agents" | "incid
 
 describe("Interactive dashboard", () => {
   const statusPath = "/api/v1/status?view=summary";
-  const sampleDefaults = { reason: null, detail: null, status_code: null, tls_expires_at_ms: null };
+  const sampleDefaults = { result: null, reason: null, detail: null, status_code: null, tls_expires_at_ms: null };
   const server = { started_at_ms: 0, uptime_ms: 10, startup_grace_ms: 100, in_startup_grace: true };
   const invalidDiagnostics = ["", "x".repeat(257), "é".repeat(128) + "x", "\ud800", "\0"];
 
@@ -265,7 +266,7 @@ describe("Interactive dashboard", () => {
 
   it("rejects incompatible API payloads before rendering", () => {
     const sample = { ...sampleDefaults, source: "server", checked_at_ms: 1, duration_ms: 2, outcome: "up" };
-    const history = (item: unknown) => isHistory({ samples: [item], next_cursor: null });
+    const history = (item: unknown) => historyFor("db")({ samples: [item], next_cursor: null });
     expect(history(sample)).toBe(true);
     expect(history({ ...sample, duration_ms: -1 })).toBe(false);
     expect(history({ ...sample, status_code: 1000 })).toBe(false);
@@ -315,11 +316,13 @@ describe("Interactive dashboard", () => {
     const http = { ...sample, status_code: 200, tls_expires_at_ms: 42 };
     expect(isDetail({ ...tcp, latest: http })).toBe(true);
     expect(history(http)).toBe(true);
-    const job = { ...sample, source: "host", duration_ms: 0 };
+    const result = { check: "db", source: "host", run_id: "1", observed_at_ms: 1, outcome: "success" };
+    const job = { ...sample, source: "host", duration_ms: 0, result };
     const reported = { ...tcp, kind: "reported", timeout_ms: 0 };
     const maxId = "a".repeat(128);
     const tooLong = maxId + "a";
-    expect(isDetail({ ...reported, id: maxId, latest: { ...job, source: maxId } })).toBe(true);
+    const longest = { ...job, source: maxId, result: { ...result, check: maxId, source: maxId } };
+    expect(isDetail({ ...reported, id: maxId, latest: longest })).toBe(true);
     expect(isDetail({ ...reported, id: tooLong, latest: null })).toBe(false);
     expect(isStatus({ ...status, checks: [{ ...reported, id: tooLong, latest: null }] })).toBe(false);
     expect(isDetail({ ...tcp, id: tooLong })).toBe(true);
@@ -360,7 +363,7 @@ describe("Interactive dashboard", () => {
       expect(isStatus({ ...status, agents: [{ name: id, last_contact_ms: null, online: false }] })).toBe(false);
     }
     for (const next_cursor of ["", "\ud800"]) {
-      expect(isHistory({ samples: [sample], next_cursor })).toBe(false);
+      expect(historyFor("db")({ samples: [sample], next_cursor })).toBe(false);
     }
     for (const key of ["stale", "latest", "group", "link", "name"]) {
       const incomplete = { ...tcp };
@@ -372,10 +375,57 @@ describe("Interactive dashboard", () => {
     expect(isStatus({ ...status, agents: [{ name: "nuc", last_contact_ms: null, online: "true" }] })).toBe(false);
   });
 
+  it("preserves agent filters and focus, rejects invalid refreshes and stops on lost access", async () => {
+    const ui = createDomHarness("agents");
+    const online = { name: "storage", last_contact_ms: 1, online: true };
+    let agents = [online, { name: "backup", last_contact_ms: 2, online: false }];
+    let denied = false;
+    let calls = 0;
+    const handle = initAgents(document, async (path, options) => {
+      expect(path).toBe(statusPath);
+      expect(options?.credentials).toBe("same-origin");
+      calls++;
+      return denied ? new Response(null, { status: 403 }) : jsonResponse({ captured_at_ms: 3, checks: [], agents, server });
+    })!;
+    try {
+      await handle.refresh();
+      expect(ui.main.querySelectorAll("tbody tr")).toHaveLength(2);
+      const row = () => ui.main.querySelector<HTMLElement>('[data-agent-name="storage"]')!;
+      const search = ui.main.querySelector<HTMLInputElement>("#agent-search")!;
+      search.value = "sto";
+      search.dispatchEvent(new Event("input"));
+      expect(ui.main.querySelectorAll("tbody tr")).toHaveLength(1);
+      row().focus();
+      await handle.refresh();
+      expect(document.activeElement).toBe(row());
+      expect(search.value).toBe("sto");
+      agents = [online, online];
+      await handle.refresh();
+      expect(ui.live.textContent).toContain("Disconnected");
+      expect(document.activeElement).toBe(row());
+      agents = [];
+      await handle.refresh();
+      expect(document.activeElement).toBe(search);
+      agents = [online];
+      await handle.refresh();
+      expect(row()).not.toBeNull();
+      denied = true;
+      await handle.refresh();
+      expect(ui.main.textContent).not.toContain("storage");
+      const stopped = calls;
+      await handle.refresh();
+      expect(calls).toBe(stopped);
+    } finally {
+      handle.destroy();
+      ui.restoreGlobal();
+    }
+  });
+
   it("distinguishes an overdue success from a missing report and omits probe timing", async () => {
     const harness = createDomHarness("checks", "http://127.0.0.1:8080/checks?check=backup");
     const now = Date.now();
-    const latest = { ...sampleDefaults, source: "storage", checked_at_ms: now, duration_ms: 0, outcome: "down", reason: "job_failed" };
+    const result = { source: "storage", check: "backup", observed_at_ms: now, run_id: "1", outcome: "failure" };
+    const latest = { ...sampleDefaults, result, detail: "run 1", source: "storage", checked_at_ms: now, duration_ms: 0, outcome: "down", reason: "job_failed" };
     let check: CheckDetail = { id: "backup", name: "backup", group: null, link: null, kind: "reported", stale: true, latest, interval_ms: 60000, timeout_ms: 0, expected_status: null, follow_redirects: null };
     let history = [latest];
     let mismatch: Record<string, unknown> = {};
@@ -410,14 +460,15 @@ describe("Interactive dashboard", () => {
       }
       mismatch = {};
       check = { ...check, latest: null, stale: false };
-      history = [{ ...latest, outcome: "up", reason: null }];
+      history = [{ ...latest, outcome: "up", reason: null, detail: null, result: { ...result, outcome: "success" } }];
       await handle.refresh();
       const pending = harness.main.querySelector(".check-detail")!;
       expect(pending.querySelector(".detail-badges")?.textContent).toContain("Pending");
       expect(pending.querySelector(".sample-age")).toBeNull();
       expect(pending.querySelector("tbody")?.textContent).toContain("Up");
 
-      const skipped = { ...latest, outcome: "skipped", reason: null, detail: "run 2", checked_at_ms: now + 1 };
+      const skipped = { ...latest, outcome: "skipped", reason: null, detail: "run 2", checked_at_ms: now + 1,
+        result: { ...result, outcome: "skipped", run_id: "2", observed_at_ms: now + 1 } };
       check = { ...check, latest: skipped };
       history = [skipped, ...history];
       await handle.refresh();
@@ -439,9 +490,11 @@ describe("Interactive dashboard", () => {
 
   it("binds history to the selected source before fallback, refresh and pagination", async () => {
     const ui = createDomHarness("checks");
-    const sample = { ...sampleDefaults, source: "storage", checked_at_ms: 2, duration_ms: 0, outcome: "up" };
-    const other = { ...sample, source: "remote", checked_at_ms: 2, outcome: "down", reason: "job_failed" };
-    const probe = { ...sample, source: "server" };
+    const result = { check: "db", source: "storage", run_id: "2", observed_at_ms: 2, outcome: "success" };
+    const sample = { ...sampleDefaults, source: "storage", result, checked_at_ms: 2, duration_ms: 0, outcome: "up" };
+    const other = { ...sample, source: "remote", outcome: "down", reason: "job_failed", detail: "run 2",
+      result: { ...result, source: "remote", outcome: "failure" } };
+    const probe = { ...sample, source: "server", result: null };
     const detail = {
       id: "db", name: "DB", kind: "tcp", group: null, link: null, stale: false, latest: null,
       interval_ms: 1000, timeout_ms: 100, expected_status: null, follow_redirects: null,
@@ -467,9 +520,13 @@ describe("Interactive dashboard", () => {
       const panel = ui.main.querySelector(".check-detail")!;
       expect(panel.textContent).toContain("Pending");
       expect(panel.querySelector("tbody")?.textContent).toContain("Up");
+      const foreign = { ...sample, result: { ...result, check: "other" } };
+      const local = { ...sample, detail: "file · absent · run 2", result: { ...result, collector: "file", outcome: "healthy",
+        reason: "absent", evidence: { stage: "file" } } };
       const badPages = [
-        [other], [sample, other], [probe], [{ ...sample, duration_ms: 500 }],
-        ...invalidDiagnostics.map(detail => [{ ...sample, outcome: "skipped", detail }]),
+        [other], [sample, other], [probe], [foreign], [{ ...local, result: { ...local.result, check: "other" } }],
+        [{ ...sample, duration_ms: 500 }],
+        ...invalidDiagnostics.map(detail => [{ ...sample, outcome: "skipped", result: { ...result, outcome: "skipped" }, detail }]),
       ];
       for (const page of badPages) {
         samples = page;
@@ -497,7 +554,7 @@ describe("Interactive dashboard", () => {
         expect(ui.main.querySelectorAll("[data-vigilo-history] tr")).toHaveLength(2);
         expect(loadMore()?.getAttribute("aria-disabled")).toBe("false");
       }
-      older = [{ ...sample, checked_at_ms: 1 }];
+      older = [{ ...sample, checked_at_ms: 1, result: { ...result, observed_at_ms: 1, run_id: "1" } }];
       loadMore()!.click();
       await Bun.sleep(0);
       expect(ui.main.querySelectorAll("[data-vigilo-history] tr")).toHaveLength(3);

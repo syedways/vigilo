@@ -145,3 +145,17 @@ fn local_results_require_exact_evidence_for_the_outcome_and_collector() -> Resul
   }
   Ok(())
 }
+
+#[test]
+fn a_stale_file_cannot_be_modified_after_observation() {
+  let fields = "\"source\":\"host\",\"check\":\"marker\",\"run_id\":\"run\",\"observed_at_ms\":42,\"collector\":\"file\""
+  for (outcome, reason, modified, valid) in [
+    ("unhealthy", "stale", 41, true),
+    ("unhealthy", "stale", 42, true),
+    ("unhealthy", "stale", 43, false),
+    ("healthy", "present", 43, true),
+  ] {
+    let raw = f"{{{fields},\"outcome\":\"{outcome}\",\"reason\":\"{reason}\",\"evidence\":{{\"stage\":\"file\",\"modified_at_ms\":{modified}}}}}"
+    assert decode_results(raw.bytes()).is_ok() == valid
+  }
+}

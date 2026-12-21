@@ -2,12 +2,11 @@
 /** @jsx h */
 import { localizeTimes, time } from "./time";
 import { CheckDetailPanel } from "./charts";
-import { DataTable, ToggleGroup } from "./controls";
+import { DataTable, FilterToolbar, ToggleGroup, mountPage } from "./controls";
 import { type Incident, isIncidents, incidentTitle, overviewSources } from "./incident";
 import { startLive } from "./live";
 import { h } from "./dom";
 import {
-  type AgentFilter,
   type AgentInfo,
   type CheckDetail,
   type CheckFilter,
@@ -19,12 +18,10 @@ import {
   type Sample,
   type ServerInfo,
   isDetail,
-  isHistory,
+  historyFor,
   isStatus,
   UNGROUPED_KEY,
   type UptimeClock,
-  agentStatus,
-  AGENT_STATUS,
   checkDisplayName,
   checkOutcomeLabel,
   checkOutcomeTone,
@@ -32,7 +29,6 @@ import {
   configuredGroups,
   currentUptimeMs,
   probeDuration,
-  filterAgents,
   filterAndGroupChecks,
   formatUptime,
   formatRelativeAge,
@@ -47,8 +43,6 @@ import {
   syncUptimeClock,
 } from "./model";
 
-export type PageKind = "overview" | "checks" | "agents";
-
 type Selection =
   | { kind: "pending"; id: string }
   | { kind: "latest" | "paged"; id: string; detail: CheckDetail; samples: Sample[]; cursor: string | null };
@@ -60,7 +54,6 @@ interface DashboardState {
   groupFilter: string;
   groupMode: GroupMode;
   historyFilter: HistoryFilter;
-  agentFilter: AgentFilter;
   server?: ServerInfo;
   uptimeClock?: UptimeClock;
   checks: CheckInfo[];
@@ -90,50 +83,7 @@ function focusRestorer(doc: Document, root: Element, fallback = "#check-search")
       (target ?? current?.querySelector("a") ?? doc.querySelector<HTMLElement>(fallback))?.focus();
     };
   }
-  const agent = row?.getAttribute("data-agent-name");
-  return () => {
-    if (agent) root.querySelector<HTMLElement>(`tr[data-agent-name="${CSS.escape(agent)}"]`)?.focus();
-  };
-}
-
-function FilterToolbar<T extends string>(props: {
-  id: string;
-  placeholder: string;
-  label: string;
-  groupLabel: string;
-  options: readonly [T, string][];
-  initialFilter: T;
-  onSearch: (query: string) => void;
-  onFilter: (next: T) => void;
-  extra?: JSX.Element | JSX.Element[];
-}) {
-  return (
-    <div class="toolbar">
-      <label class="sr-only" for={props.id}>
-        {props.label}
-      </label>
-      <input
-        id={props.id}
-        type="search"
-        placeholder={props.placeholder}
-        autocomplete="off"
-        onInput={(e: Event & { currentTarget: HTMLInputElement }) => props.onSearch(e.currentTarget.value)}
-      />
-      {props.extra}
-      <ToggleGroup
-        label={props.groupLabel}
-        options={props.options}
-        selected={props.initialFilter}
-        onChange={props.onFilter}
-      />
-    </div>
-  );
-}
-
-function mountPage(main: HTMLElement, ...nodes: Element[]) {
-  const anchor = main.querySelector(".table-scroll") ?? main.querySelector("p");
-  if (anchor) anchor.replaceWith(...nodes);
-  else main.append(...nodes);
+  return () => {};
 }
 
 const DETAIL_FOCUS_SELECTORS = [
@@ -154,62 +104,6 @@ function detailFocus(host: Element, active: Element | null) {
   }
 }
 
-function setupAgents(main: HTMLElement, doc: Document, state: DashboardState) {
-  const agentsHost = <div data-vigilo-agents="" />;
-  const renderAgents = () => {
-    const restore = focusRestorer(doc, agentsHost);
-    const filtered = filterAgents(state.agents, state.query, state.agentFilter);
-    if (filtered.length === 0) {
-      agentsHost.replaceChildren(
-        <p>{state.agents.length === 0 ? "No agents configured." : "No agents match the active filter."}</p>,
-      );
-      return;
-    }
-    const rows = filtered.map((agent) => {
-      const status = AGENT_STATUS[agentStatus(agent)];
-      return (
-        <tr data-agent-name={agent.name} tabindex="-1">
-          <th scope="row">{agent.name}</th>
-          <td>
-            <span class="pill" data-tone={status.tone}>
-              {status.label}
-            </span>
-          </td>
-          <td>{time(agent.last_contact_ms)}</td>
-        </tr>
-      );
-    });
-    agentsHost.replaceChildren(<DataTable columns={["Machine", "Status", "Last contact"]}>{rows}</DataTable>);
-    restore();
-  };
-
-  const toolbar = (
-    <FilterToolbar
-      id="agent-search"
-      placeholder="Filter agents by name"
-      label="Search agents"
-      groupLabel="Filter agents by status"
-      options={[
-        ["all", "All"],
-        ["online", "Online"],
-        ["offline", "Offline"],
-        ["never_seen", "Never seen"],
-      ]}
-      initialFilter={state.agentFilter}
-      onSearch={(q) => {
-        state.query = q;
-        renderAgents();
-      }}
-      onFilter={(next) => {
-        state.agentFilter = next;
-        renderAgents();
-      }}
-    />
-  );
-  mountPage(main, toolbar, agentsHost);
-  return renderAgents;
-}
-
 export interface DashboardHandle {
   refresh(): Promise<void>;
   destroy(): void;
@@ -220,7 +114,7 @@ export function initDashboard(doc: Document = document, fetchFn: typeof fetch = 
   if (!main) return undefined;
   localizeTimes(main);
   const page = main.getAttribute("data-vigilo-page");
-  if (page !== "overview" && page !== "checks" && page !== "agents") return undefined;
+  if (page !== "overview" && page !== "checks") return undefined;
 
   const url = new URL(doc.defaultView?.location.href ?? "http://localhost/");
   const state: DashboardState = {
@@ -230,7 +124,6 @@ export function initDashboard(doc: Document = document, fetchFn: typeof fetch = 
     groupFilter: "all",
     groupMode: "status",
     historyFilter: "all",
-    agentFilter: "all",
     checks: [],
     agents: [],
     incidents: [],
@@ -588,8 +481,7 @@ export function initDashboard(doc: Document = document, fetchFn: typeof fetch = 
     };
   };
 
-  const updateView =
-    page === "overview" ? setupOverview() : page === "checks" ? setupChecks() : setupAgents(main, doc, state);
+  const updateView = page === "overview" ? setupOverview() : setupChecks();
 
   async function loadMoreHistory() {
     const previous = state.selection;
@@ -599,7 +491,10 @@ export function initDashboard(doc: Document = document, fetchFn: typeof fetch = 
     updateView();
     try {
       const path = `/api/v1/checks/${encodeURIComponent(previous.id)}/history?limit=100`;
-      const older = await live.loader(signal)(path + "&cursor=" + encodeURIComponent(previous.cursor), isHistory);
+      const older = await live.loader(signal)(
+        path + "&cursor=" + encodeURIComponent(previous.cursor),
+        historyFor(previous.id),
+      );
       signal.throwIfAborted();
       // a poll can advance the first page while its cursor is in flight
       const current = state.selection;
@@ -650,7 +545,7 @@ export function initDashboard(doc: Document = document, fetchFn: typeof fetch = 
         const path = `/api/v1/checks/${encodeURIComponent(id)}`;
         return Promise.all([
           load(path, (body): body is CheckDetail => isDetail(body) && body.id === id),
-          load(path + "/history?limit=100", isHistory),
+          load(path + "/history?limit=100", historyFor(id)),
         ]);
       }
 

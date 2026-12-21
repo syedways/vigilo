@@ -2,7 +2,7 @@ import { expect, it } from "bun:test";
 import { mkdtempDisposable } from "node:fs/promises";
 import { join } from "node:path";
 import { checkServer, fixturePrefix, request, writeConfig } from "./fixtures";
-import { isDetail, isHistory } from "../web/model";
+import { historyFor, isDetail } from "../web/model";
 import { reader, spec, validate } from "./openapi";
 
 it("authorizes entire batches and exposes original evidence through sources, checks and incidents", async () => {
@@ -263,6 +263,8 @@ it("keeps local evidence scoped, typed and distinct from missed reports", async 
     expect(await post({ ...volume, check: "backup" })).toBe(403);
     expect(await post({ ...marker, evidence: { ...marker.evidence, path: "/private" } })).toBe(400);
     expect(await post({ ...runner, outcome: "healthy", reason: "active" })).toBe(400);
+    expect(await post([runner, { ...marker, outcome: "unhealthy", reason: "stale",
+      evidence: { stage: "file", modified_at_ms: now + 1 } }])).toBe(400);
     expect(await post({ ...volume, evidence: { stage: "mount", mount_source: "private" } })).toBe(400);
     expect(await post({ ...runner, observed_at_ms: now - 8 * 86_400_000 })).toBe(204);
     expect((await read(address, "/sources/host")).last_report_at_ms).toBeNull();
@@ -287,10 +289,36 @@ it("keeps local evidence scoped, typed and distinct from missed reports", async 
       expect(detail.latest.result).toEqual(result);
       expect(history.samples).toEqual([detail.latest]);
       expect(isDetail(detail)).toBe(true);
-      expect(isHistory(history)).toBe(true);
-      const mismatched = { ...detail.latest, result: { ...result, source: "other" } };
-      expect(isDetail({ ...detail, latest: mismatched })).toBe(false);
-      expect(isHistory({ ...history, samples: [mismatched] })).toBe(false);
+      const validHistory = historyFor(result.check);
+      expect(validHistory(history)).toBe(true);
+      const reject = (latest: unknown) => {
+        expect(isDetail({ ...detail, latest })).toBe(false);
+        expect(validHistory({ ...history, samples: [latest] })).toBe(false);
+      };
+      for (const change of [
+        { source: "other" }, { check: "other" }, { observed_at_ms: now - 1 }, { run_id: "" },
+        { collector: "job" }, { collector: undefined }, { outcome: "success" }, { reason: "invalid" },
+        { evidence: result === volume ? { stage: "mount" } : null }, { evidence: {} }, { stage: "copy" },
+      ]) reject({ ...detail.latest, result: { ...result, ...change } });
+      for (const change of [
+        { detail: null }, { result: null }, { result: { ...backup, check: result.check } },
+        { outcome: "skipped", reason: null }, { outcome: "down", reason: "job_failed" },
+        { outcome: "down", reason: "missing_report", detail: null },
+        { outcome: "down", reason: "stale_success", detail: null },
+        { detail: null, result: { ...result, source: "other", observed_at_ms: now - 1 } },
+        { detail: null, source: "server", outcome: "up", reason: null },
+      ]) reject({ ...detail.latest, ...change });
+      if (result === runner) {
+        reject({ ...detail.latest, result: { ...runner, reason: "missing", evidence: { stage: "file" } } });
+        reject({ ...detail.latest, result: { ...runner, evidence: { ...runner.evidence, active_state: "active", result: "success" } } });
+        reject({ ...detail.latest, reason: "local_unavailable" });
+      } else if (result === marker) {
+        reject({ ...detail.latest, result: { ...marker, evidence: { stage: "file" } } });
+        reject({ ...detail.latest, outcome: "down", reason: "local_unhealthy" });
+      } else {
+        reject({ ...detail.latest, result: { ...volume, reason: "not_mounted" } });
+        reject({ ...detail.latest, reason: "local_unhealthy" });
+      }
       expect((await request(address, "/checks?check=" + result.check)).body).toContain(detail.latest.detail);
     }
     const { incidents } = await read(address, "/incidents");

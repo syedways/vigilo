@@ -79,6 +79,16 @@ impl Overdue {
 }
 
 impl Freshness {
+  fn local_deadline(self) -> Option<DeadlineFailure> {
+    let reason = self.Overdue.reason()?
+    let at_ms = if self.missing {
+      self.report_due_at_ms?
+    } else {
+      self.success_due_at_ms?
+    }
+    Some(DeadlineFailure { reason, at_ms })
+  }
+
   fn next(self, now: int64, reminder: Option<int64>) -> Option<int64> {
     let mut next = reminder
     for due in [self.report_due_at_ms, self.success_due_at_ms] {
@@ -722,6 +732,8 @@ fn evaluate_deadlines(
   let freshness = state.freshness(job.deadlines, now)
   let expired = freshness.Overdue.since(state.overdue)
   state.overdue = freshness.Overdue
+  // a delayed local report can clear one deadline without a new incident event.
+  if job.collector != "" { state.deadline = freshness.local_deadline() }
   // both deadlines advance the cutoff, even when a missing report already explains the outage.
   if expired.missing || expired.stale {
     let mut cutoff = now
@@ -799,7 +811,9 @@ fn evaluate_deadlines(
   if let Some(failure) = reason {
     let sample = deadline_sample(job.source, failure, now)
     insert_sample(tx, ctx, job.id, sample)?
-    state.deadline = Some(DeadlineFailure { at_ms: now, reason: failure })
+    if job.collector == "" {
+      state.deadline = Some(DeadlineFailure { at_ms: now, reason: failure })
+    }
     current.last_success_at_ms = state.last_success_at_ms
     let obs = Observation {
       check_name: job.id,

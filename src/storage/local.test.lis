@@ -224,24 +224,72 @@ fn local_reactivation_restarts_freshness_without_reassigning_ownership() -> Resu
 }
 
 #[test]
-fn a_fresh_local_failure_between_deadlines_proves_contact() -> Result<(), error> {
+fn delayed_local_contact_projects_only_the_remaining_deadline(
+  t: TestContext,
+) -> Result<(), error> {
+  for scanned in [false, true] {
+    for outcome in ["healthy", "unavailable"] {
+      verify_delayed_contact(t, scanned, outcome)?
+    }
+  }
+  Ok(())
+}
+
+fn verify_delayed_contact(
+  t: TestContext,
+  scanned: bool,
+  outcome: string,
+) -> Result<(), error> {
+  let ctx = context.Background()
+  let job = local_check()
+  let now = START_MS + 1600
+  let (connection, cleanup) = test_database()?
+  let mut db = connection
+  defer cleanup()
+  register_checks(db, ctx, owners_for([job]), START_MS)?
+  if scanned {
+    let _ = process_jobs(db, ctx, [job], START_MS + 1000)?
+    let _ = process_jobs(db, ctx, [job], START_MS + 1500)?
+  }
+  let contact = observed_mount("delayed", 1200, outcome)
+  let _ = process_jobs(db, ctx, [contact], now)?
+  let state = read_job_state(db, ctx, job.id, job.source)?
+  let freshness = state.freshness(job.deadlines, now)
+  assert !freshness.missing && freshness.stale
+  assert state.last_success_at_ms == None
+  let assert Some(sample) = state.sample(job.source)
+  if outcome == "healthy" {
+    assert sample.reason == Some("stale_success")
+    assert sample.checked_at_ms == START_MS + 1500
+    assert sample.result.is_none()
+  } else {
+    assert sample.reason == Some("local_unavailable")
+    assert sample.checked_at_ms == START_MS + 1200
+    assert sample.result == contact.results.get(0)
+  }
+  let incident = read_check_incident_state(db, ctx, job.id)?
+  let assert IncidentPhase.Firing { .. } = incident.phase
+  assert incident.last_reason == Some("missing_report")
+  assert incident.consecutive_failures == 1
+  assert incident.consecutive_successes == 0
+  let assert ["volume"] = due_jobs(db, ctx, START_MS + 2200)?
+  let _ = process_jobs(db, ctx, [job], START_MS + 2200)?
+  let missing = read_job_state(db, ctx, job.id, job.source)?
+  let assert Some(absent) = missing.sample(job.source)
+  assert absent.reason == Some("missing_report")
+  assert absent.checked_at_ms == START_MS + 2200
+  Ok(())
+}
+
+#[test]
+fn reactivation_keeps_open_incidents_but_resets_recovery() -> Result<(), error> {
   let (connection, cleanup) = test_database()?
   let mut db = connection
   defer cleanup()
   let ctx = context.Background()
   let job = local_check()
   register_checks(db, ctx, owners_for([job]), START_MS)?
-  let timeout = observed_mount("timeout", 1200, "unavailable")
-  let _ = process_jobs(db, ctx, [timeout], START_MS + 1600)?
-  let state = read_job_state(db, ctx, job.id, job.source)?
-  assert !state.overdue.missing && state.overdue.stale
-  let assert Some(sample) = state.sample(job.source)
-  assert sample.reason == Some("local_unavailable")
-  assert state.last_success_at_ms == None
   let _ = process_jobs(db, ctx, [job], START_MS + 2200)?
-  let missing = read_job_state(db, ctx, job.id, job.source)?
-  let assert Some(absent) = missing.sample(job.source)
-  assert absent.reason == Some("missing_report")
   let _ = process_jobs(
     db,
     ctx,

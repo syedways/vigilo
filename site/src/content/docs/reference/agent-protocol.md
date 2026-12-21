@@ -101,6 +101,8 @@ the collector's `outcome`, `reason` and `evidence` from the local result.
 Omit unit names, expectations, paths, mount sources, command output, job
 fields and credentials. Each result must match its collector's vocabulary
 and evidence shape. Unknown, repeated or inconsistent fields fail the batch.
+A `stale` file must have a `modified_at_ms` at or before `observed_at_ms`.
+A `present` file can have a later modification time.
 
 ```json
 {
@@ -134,6 +136,11 @@ and incident records persist separately.
 When the server detects a missed deadline after restarting, local observations
 from after that deadline can still count toward recovery if they remain fresh
 on arrival. A result at the exact deadline cannot reverse the missed deadline.
+A delayed report can restore contact while success remains overdue. In this
+case a healthy result leaves `stale_success` on the check until a fresh success
+arrives. An unhealthy or unavailable result shows its own failure. The check
+shows the due time of the current missed deadline. History and incidents
+retain the time the server detected the failure.
 
 Before removing a local check, stop collecting it and drain its queue.
 An unregistered check causes the server to reject its entire batch. Removing

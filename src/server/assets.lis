@@ -17,19 +17,19 @@ fn load_asset(path: string, content_type: string) -> Result<Asset, error> {
 }
 
 fn load_assets() -> Result<Assets, error> {
-  let js = load_asset("dist/app.js", "text/javascript; charset=utf-8")?
-  let incidents = load_asset(
-    "dist/incidents.js",
-    "text/javascript; charset=utf-8",
-  )?
-  let css = load_asset("dist/app.css", "text/css; charset=utf-8")?
-  let combined = sha256
-    .Sum256(f"{js.etag}:{incidents.etag}:{css.etag}".bytes())
-    .to_slice()
   let mut by_path = Map.new<string, Asset>()
-  by_path["/assets/app.js"] = js
-  by_path["/assets/incidents.js"] = incidents
-  by_path["/assets/app.css"] = css
+  let mut version = ""
+  for file in ["app.css", "app.js", "agents.js", "incidents.js"] {
+    let content_type = if file == "app.css" {
+      "text/css; charset=utf-8"
+    } else {
+      "text/javascript; charset=utf-8"
+    }
+    let asset = load_asset(f"dist/{file}", content_type)?
+    by_path[f"/assets/{file}"] = asset
+    version = f"{version}:{asset.etag}"
+  }
+  let combined = sha256.Sum256(version.bytes()).to_slice()
   Ok(Assets { by_path, version: hex.EncodeToString(combined[..6]) })
 }
 

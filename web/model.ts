@@ -231,27 +231,103 @@ function isSummary(value: unknown): value is SampleSummary {
   );
 }
 
-function isSample(value: unknown): value is Sample {
+function isSample(value: unknown, id: string): value is Sample {
   if (!record(value)) return false;
   const { detail, result, reason, source, tls_expires_at_ms } = value;
   if (!isSummary(value) || !isDiagnostic(detail)) return false;
-  if (
-    tls_expires_at_ms !== null &&
-    !(timestamp(tls_expires_at_ms) && source === "server" && (value.status_code !== null || reason === "error"))
-  )
-    return false;
-  if (reason === "local_unavailable" || reason === "local_unhealthy" || (value.outcome === "up" && detail !== null)) {
+  if (source === "server") {
     return (
-      source !== "server" &&
-      record(result) &&
-      result.source === source &&
-      result.observed_at_ms === value.checked_at_ms &&
-      (result.collector === "systemd" || result.collector === "file" || result.collector === "mount") &&
-      detail !== null &&
-      result.outcome === (reason === null ? "healthy" : reason === "local_unavailable" ? "unavailable" : "unhealthy")
+      result === null &&
+      (value.outcome !== "up" || detail === null) &&
+      (tls_expires_at_ms === null ||
+        (timestamp(tls_expires_at_ms) && (value.status_code !== null || reason === "error")))
     );
   }
-  return true;
+  if (tls_expires_at_ms !== null) return false;
+  if (reason === "missing_report" || reason === "stale_success") return result === null && detail === null;
+  if (
+    !record(result) ||
+    result.source !== source ||
+    result.check !== id ||
+    result.observed_at_ms !== value.checked_at_ms ||
+    typeof result.run_id !== "string" ||
+    !/^[a-zA-Z0-9_.-]{1,128}$/.test(result.run_id)
+  )
+    return false;
+  const { outcome, collector, reason: cause, evidence } = result;
+  if (collector === undefined) {
+    return (
+      evidence === undefined &&
+      cause === undefined &&
+      (reason === "job_failed"
+        ? outcome === "failure"
+        : value.outcome === "skipped"
+          ? outcome === "skipped"
+          : value.outcome === "up" && outcome === "success" && detail === null)
+    );
+  }
+  if (
+    !detail ||
+    result.stage !== undefined ||
+    result.exit_status !== undefined ||
+    !identity(cause) ||
+    (collector !== "systemd" && collector !== "file" && collector !== "mount")
+  )
+    return false;
+  if (outcome === "unavailable")
+    return (
+      reason === "local_unavailable" &&
+      evidence === null &&
+      ["timeout", "query_failed", "invalid_evidence"].includes(cause)
+    );
+  if (
+    !record(evidence) ||
+    (outcome === "healthy" ? value.outcome !== "up" : outcome !== "unhealthy" || reason !== "local_unhealthy")
+  )
+    return false;
+  return matchesEvidence(collector, outcome === "healthy", cause, evidence, value.checked_at_ms);
+}
+
+function matchesEvidence(
+  collector: "systemd" | "file" | "mount",
+  healthy: boolean,
+  cause: string,
+  evidence: Record<string, unknown>,
+  at: number,
+) {
+  const { stage, modified_at_ms } = evidence;
+  switch (collector) {
+    case "systemd": {
+      const { load_state, active_state, result: status } = evidence;
+      if (!identity(load_state) || !identity(active_state) || stage !== undefined) return false;
+      if (load_state !== "loaded")
+        return !healthy && status === undefined && cause === (load_state === "not-found" ? "missing" : "not_loaded");
+      if (!identity(status)) return false;
+      if (active_state === "failed") return !healthy && cause === "failed";
+      if (healthy)
+        return cause === "active"
+          ? active_state === "active"
+          : status === "success" && (cause === "idle" ? active_state === "inactive" : cause === "completed");
+      if (cause === "failed") return evidence.service_type === "oneshot" && status !== "success";
+      return /^(wrong_type|never_started|unexpected_state)$/.test(cause);
+    }
+    case "file":
+      return (
+        stage === "file" &&
+        (healthy ? /^(present|absent)$/ : /^(missing|stale|unexpected_entry|wrong_type|unsafe_path)$/).test(cause) &&
+        (cause === "present" || cause === "stale"
+          ? typeof modified_at_ms === "number" &&
+            Number.isInteger(modified_at_ms) &&
+            (cause !== "stale" || modified_at_ms <= at)
+          : modified_at_ms === undefined)
+      );
+    case "mount":
+      if (modified_at_ms !== undefined) return false;
+      if (healthy) return stage === "mount" && cause === "mounted";
+      if (stage === "access") return cause === "not_writable";
+      if (/^(missing|wrong_type|unsafe_path)$/.test(cause)) return stage === "mount" || stage === "sentinel";
+      return stage === "mount" && /^(not_mounted|wrong_source|wrong_fs_type)$/.test(cause);
+  }
 }
 
 // undefined means a new ID. null means a reported check awaiting its first source.
@@ -273,7 +349,10 @@ export function checkSource(check: CheckInfo, known: string | null | undefined, 
   return source;
 }
 
-function isCheck(value: unknown, valid = isSummary): value is CheckInfo {
+function isCheck(
+  value: unknown,
+  valid: (sample: unknown, id: string) => sample is SampleSummary = isSummary,
+): value is CheckInfo {
   if (!record(value)) return false;
   const { id, kind, name, group, link, latest } = value;
   return (
@@ -282,7 +361,7 @@ function isCheck(value: unknown, valid = isSummary): value is CheckInfo {
     typeof value.stale === "boolean" &&
     (group === null || label(group, 64)) &&
     (link === null || safeHttpUrl(link) !== null) &&
-    (latest === null || (valid(latest) && (kind === "reported") === (latest.source !== "server")))
+    (latest === null || (valid(latest, id) && (kind === "reported") === (latest.source !== "server")))
   );
 }
 
@@ -305,8 +384,12 @@ export function isDetail(value: unknown): value is CheckDetail {
   );
 }
 
-export function isHistory(value: unknown): value is HistoryPage {
-  return record(value) && Array.isArray(value.samples) && value.samples.every(isSample) && cursor(value.next_cursor);
+export function historyFor(id: string) {
+  return (value: unknown): value is HistoryPage =>
+    record(value) &&
+    Array.isArray(value.samples) &&
+    value.samples.every((sample) => isSample(sample, id)) &&
+    cursor(value.next_cursor);
 }
 
 function ordered<T>(rows: unknown, valid: (value: unknown) => value is T, key: (row: T) => string): rows is T[] {

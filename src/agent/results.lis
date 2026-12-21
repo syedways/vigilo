@@ -81,6 +81,7 @@ fn local_data(
   outcome: string,
   reason: string,
   raw: json.RawMessage,
+  observed_at_ms: int64,
 ) -> Result<ReportData, error> {
   let invalid = errors.New("invalid collector evidence")
   let "systemd" | "file" | "mount" = collector else {
@@ -133,7 +134,9 @@ fn local_data(
     }
     Ok(())
   })?
-  filesystem_result(collector, outcome, reason, evidence).ok_or(invalid)
+  filesystem_result(collector, outcome, reason, evidence, observed_at_ms).ok_or(
+    invalid,
+  )
 }
 
 fn read_result(decoder: mut Ref<json.Decoder>) -> Result<Report, error> {
@@ -186,7 +189,7 @@ fn read_result(decoder: mut Ref<json.Decoder>) -> Result<Report, error> {
   } else {
     if stage != "" || exit_status.is_some() { return Err(invalid) }
     validate_identity(result)?
-    local_data(collector, outcome, reason, evidence)?
+    local_data(collector, outcome, reason, evidence, observed_at_ms)?
   }
   Ok(Report { source, check, run_id, observed_at_ms, data })
 }

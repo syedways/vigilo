@@ -182,10 +182,15 @@ fn filesystem_result(
   outcome: string,
   reason: string,
   evidence: FilesystemEvidence,
+  observed_at_ms: int64,
 ) -> Option<ReportData> {
   let FilesystemEvidence { stage, modified_at_ms } = evidence
   let valid = match (collector, stage, reason) {
-    ("file", "file", "present" | "stale") => modified_at_ms.is_some(),
+    ("file", "file", "present") => modified_at_ms.is_some(),
+    ("file", "file", "stale") => modified_at_ms.map_or(
+      false,
+      |at| at <= observed_at_ms,
+    ),
     (
       "file",
       "file",
