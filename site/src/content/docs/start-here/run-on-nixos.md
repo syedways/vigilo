@@ -77,6 +77,60 @@ Register a [reporting source](/reference/configuration/#register-a-reporting-sou
 and its expected checks before connecting the job host. Provision a separate
 64-character hex token at the same root-only path on both machines.
 
+### Share a job declaration
+
+If you configure both machines in one flake, define the job once with
+`vigilo.lib.mkJobPlan`. Pass the same `plan` to both NixOS configurations,
+for example through `specialArgs`.
+
+```nix title="Shared flake binding"
+plan = vigilo.lib.mkJobPlan {
+  sources.nas.jobs.snapshot = {
+    unit = "nightly-backup";
+    interval = "6h";
+    reportWithin = "8h";
+    successWithin = "24h";
+  };
+};
+```
+
+```nix title="Server configuration"
+services.vigilo.server = {
+  sources.nas.tokenFile = "/run/secrets/vigilo-nas";
+  settings.checks = plan.checks;
+};
+```
+
+```nix title="Job host configuration"
+services.vigilo.reporters.nas = {
+  serverUrl = "https://vigilo.example.com";
+  tokenFile = "/run/secrets/vigilo-nas";
+  jobs = plan.reporters.nas.jobs;
+};
+```
+
+This binds `nightly-backup.service` to the reported check `nas-snapshot`.
+Add another entry under `sources.nas.jobs` to monitor another service on
+that host. The helper leaves source registration, credentials, addresses
+and schedules to you. The checks inherit server incident defaults.
+
+Source names, job names and check IDs use 1–128 lowercase ASCII letters,
+digits, underscores or hyphens. The source name `server` is reserved.
+Check IDs default to `<source>-<job>` and must be unique across the plan.
+The helper rejects the check ID `_type` because the NixOS module system
+reserves that key in the reporter's `jobs` map.
+Set `id` on the job to resolve a collision or keep an existing check ID
+on the same source. Set `interval` and at least one of `reportWithin` and
+`successWithin`. The server configuration build validates each deadline
+against the expected interval.
+
+### Configure each machine directly
+
+You can keep hand-written checks and bindings alongside the generated ones.
+Use separate NixOS modules with distinct check IDs so NixOS merges them.
+For example, to monitor the same job without the helper and customize
+its incident thresholds, use these settings instead.
+
 ```nix title="Server configuration"
 services.vigilo.server = {
   sources.nas.tokenFile = "/run/secrets/vigilo-nas";
@@ -93,10 +147,11 @@ services.vigilo.server = {
 ```
 
 On the job host, map the check ID to an existing oneshot service name.
-Omit `.service` and use at most 245 characters so the `.service.d` directory
-name fits the filesystem limit. For example, use `nightly-backup` for
+Omit only the final `.service` suffix and use at most 245 characters so the
+`.service.d` directory name fits the filesystem limit. Use `nightly-backup` for
 `nightly-backup.service`. For a template, give each instance its own check ID
-and use the full instance name, such as `backup@east`. Vigilo rejects bare
+and keep the full instance name. For example, use `watch@nginx.service`
+for `watch@nginx.service.service`. Vigilo rejects bare
 templates like `backup@` and service prefixes like `backup-`. Their drop-ins
 can match several services, causing systemd to omit completion metadata.
 

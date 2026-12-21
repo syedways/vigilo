@@ -1,4 +1,4 @@
-{ module, requireKvm }:
+{ module, requireKvm, mkJobPlan }:
 { lib, pkgs, ... }:
 let
   jobs = {
@@ -19,6 +19,14 @@ let
   bindings = lib.mapAttrs (name: _: name) jobs // {
     snapshot = "backup@east";
     replica = "backup@west";
+  };
+  plan = mkJobPlan {
+    sources.backup.jobs = lib.mapAttrs (id: unit: {
+      inherit id unit;
+      interval = "6h";
+      reportWithin = "8h";
+      successWithin = "24h";
+    }) bindings;
   };
   tokenFile = "/run/vigilo-token-%n";
 in
@@ -120,7 +128,7 @@ in
       reporters.backup = {
         tokenFile = "/run/vigilo-reporter";
         serverUrl = "http://127.0.0.1:8080";
-        jobs = bindings;
+        inherit (plan.reporters.backup) jobs;
         retryInterval = "6s";
       };
       server = {
@@ -163,23 +171,15 @@ in
             group = "core";
           };
         }
-        //
-          lib.mapAttrs
-            (_: _: {
-              kind = "reported";
-              source = "backup";
-              interval = "6h";
-              report_within = "8h";
-              success_within = "24h";
-              failure_threshold = 1;
-            })
-            (
-              bindings
-              // {
-                local_copy = { };
-                remote_copy = { };
-              }
-            );
+        // plan.checks
+        // lib.genAttrs [ "local_copy" "remote_copy" ] (_: {
+          kind = "reported";
+          source = "backup";
+          interval = "6h";
+          report_within = "8h";
+          success_within = "24h";
+          failure_threshold = 1;
+        });
         sources.backup.tokenFile = "/run/vigilo-reporter";
         sources.disabled = {
           tokenFile = "/run/missing";
