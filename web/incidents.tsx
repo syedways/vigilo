@@ -1,19 +1,10 @@
 /** @jsxRuntime classic */
 /** @jsx h */
 /** @jsxFrag Fragment */
+import { localizeTimes, time } from "./time";
 import { Fragment, h } from "./dom";
 import { type Load, startLive } from "./live";
-import {
-  identity,
-  cursor,
-  formatDurationMs,
-  formatUtcTimestamp,
-  reasonLabel,
-  record,
-  timestamp,
-  nonnegative,
-  statusCode,
-} from "./model";
+import { identity, cursor, formatDurationMs, reasonLabel, record, timestamp, nonnegative, statusCode } from "./model";
 
 type Guard<T> = (value: unknown) => value is T;
 type Decoded<G> = G extends Guard<infer T> ? T : never;
@@ -153,11 +144,6 @@ function query(fields: Record<string, string | number | null>) {
     if (value) params.set(key, String(value));
   }
   return params.size ? "?" + params.toString() : "";
-}
-
-function time(ms: number) {
-  const iso = formatUtcTimestamp(ms);
-  return <time datetime={iso}>{iso}</time>;
 }
 
 function label(value: string) {
@@ -364,6 +350,7 @@ export function initIncidents(doc: Document = document, fetchFn: typeof fetch = 
   const win = doc.defaultView;
   if (!win || !main || !host || !form || !checkInput || !stateInput) return;
 
+  localizeTimes(main);
   let params = new URL(win.location.href).searchParams;
   let pinned = Number(host.getAttribute("data-vigilo-incidents"));
   let signature = "";

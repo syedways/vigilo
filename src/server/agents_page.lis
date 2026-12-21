@@ -7,9 +7,9 @@ const AGENTS_CONTENT = "{{define \"content\"}}
 {{if .Agents}}
 <div class='table-scroll'>
 <table>
-  <thead><tr><th scope='col'>Machine</th><th scope='col'>Status</th><th scope='col'>Last contact (UTC)</th></tr></thead>
+  <thead><tr><th scope='col'>Machine</th><th scope='col'>Status</th><th scope='col'>Last contact</th></tr></thead>
   <tbody>{{range .Agents}}
-    <tr><th scope='row'>{{.Name}}</th><td>{{.Status}}</td><td>{{if .Contact}}<time datetime='{{.Contact}}'>{{.Contact}}</time>{{else}}&mdash;{{end}}</td></tr>
+    <tr><th scope='row'>{{.Name}}</th><td>{{.Status}}</td><td>{{template \"stamp\" .Contact}}</td></tr>
   {{end}}</tbody>
 </table>
 </div>
@@ -41,7 +41,7 @@ fn agent_row(
   } else {
     "Offline"
   }
-  AgentRow { name, status, contact: last.UTC().Format(time.RFC3339) }
+  AgentRow { name, status, contact: format_utc_timestamp(last.UnixMilli()) }
 }
 
 fn serve_agents(

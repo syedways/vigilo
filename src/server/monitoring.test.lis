@@ -130,7 +130,7 @@ fn check_snapshot_reuses_selected_history_and_keeps_pending_checks() -> Result<(
   assert rendered.checks[1].link == "https://status.example/web"
   assert rendered.checks[1].outcome == "Startup grace"
   assert rendered.samples[0].status_code == "200"
-  assert rendered.samples[0].tls_expires_at == "2027-01-15T08:00:00Z"
+  assert rendered.samples[0].tls_expires_at == "2027-01-15T08:00:00.000Z"
   assert rendered.samples[1].reason == "Timed out"
   assert rendered.samples[1].detail == "probe timed out"
   Ok(())

@@ -48,6 +48,11 @@ vigilo server "$demo/vigilo.toml"
 3. After the next check, compare the response times in the history. The
    demo sets `interval = "30s"`. Reload the page if JavaScript is disabled.
 
+Vigilo uses your browser’s language and time zone for dashboard timestamps.
+The offset distinguishes repeated times when daylight saving time ends.
+Tap a chart point or focus the chart and use the arrow keys to inspect a
+sample. Without JavaScript, the dashboard labels times in UTC.
+
 If the result is **down** with HTTP `301` or `302`, use the final URL in
 the configuration and restart the server. Vigilo skips redirects by default.
 

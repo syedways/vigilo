@@ -72,7 +72,8 @@ With `failure_threshold = 3`, `recovery_threshold = 2`, and a `30s` interval:
 Open **Incidents**, enter the exact check ID (for example, `host_ssh`) and
 choose **Apply filters**. Select an incident to see the evidence at each
 transition in chronological order. Copy the incident link to share the
-selection with another admin. Times are in UTC.
+selection with another admin. Each browser shows local times. Compare the UTC
+offsets when two people see different times for the same event.
 
 Expand a notification’s attempt count to see each request and its outcome.
 Compare any suppression reason with the upstream check and maintenance windows.

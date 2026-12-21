@@ -29,6 +29,7 @@ const PAGE = "<!doctype html>
 <div class='banner' hidden data-vigilo-banner></div>
 <main id='main-content' tabindex='-1' data-vigilo-page='__PAGE_ID__'>{{template \"content\" .}}</main>
 </html>
+{{define \"stamp\"}}{{if .}}<time datetime='{{.}}'>{{.}} UTC</time>{{else}}&mdash;{{end}}{{end}}
 "
 
 const OVERVIEW_CONTENT = "{{define \"content\"}}
@@ -36,8 +37,8 @@ const OVERVIEW_CONTENT = "{{define \"content\"}}
 <div data-vigilo-overview></div>
 <footer class='server-meta' data-vigilo-server-meta>
   <dl>
-    <dt>Started (UTC)</dt>
-    <dd><time datetime='{{.StartedAt}}'>{{.StartedAt}}</time></dd>
+    <dt>Started</dt>
+    <dd>{{template \"stamp\" .StartedAt}}</dd>
     <dt>Uptime</dt>
     <dd>{{.Uptime}}</dd>
   </dl>
@@ -78,10 +79,14 @@ fn serve_overview(overview: Overview, response: http.ResponseWriter) {
     response,
     OverviewPage {
       title: "Overview",
-      started_at: snapshot.started_at.UTC().Format(time.RFC3339),
+      started_at: format_utc_timestamp(snapshot.started_at.UnixMilli()),
       uptime: snapshot.uptime.Truncate(time.Second).String(),
     },
   )
+}
+
+fn format_utc_timestamp(timestamp_ms: int64) -> string {
+  time.UnixMilli(timestamp_ms).UTC().Format("2006-01-02T15:04:05.000Z")
 }
 
 fn parse_page(

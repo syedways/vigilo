@@ -4,6 +4,7 @@ import { gzipSync } from "node:zlib";
 import spec from "../site/public/openapi.json";
 
 import { initIncidents } from "../web/incidents";
+import { axisTime, dateFormats, localTime } from "../web/time";
 import { initDashboard } from "../web/dashboard";
 import {
   type AgentInfo,
@@ -47,6 +48,34 @@ import {
   syncUptimeClock,
 } from "../web/model";
 
+it("formats local midnight and distinguishes the repeated hour by offset", () => {
+  const ny = dateFormats("en-US", "America/New_York");
+  const tokyo = dateFormats("en-GB", "Asia/Tokyo");
+  const midnight = Date.parse("2026-11-01T04:00:00Z");
+  expect(ny.axis(midnight - 1000)).toContain("10/31");
+  expect(ny.axis(midnight)).toContain("11/1");
+  expect(tokyo.full(midnight)).toContain("13:00:00 GMT+9");
+  expect(ny.full(midnight + 5_400_000)).toContain("1:30:00 AM GMT-4");
+  expect(ny.full(midnight + 9_000_000)).toContain("1:30:00 AM GMT-5");
+  expect(dateFormats("en", "invalid").full(midnight)).toBe("2026-11-01T04:00:00.000Z UTC");
+});
+
+it("enhances Sources without polling or changing the instant", () => {
+  const iso = "2026-11-01T05:30:00.123Z";
+  const ui = createDomHarness("sources");
+  ui.main.innerHTML = `<time datetime="${iso}">${iso} UTC</time>`;
+  let called = false;
+  try {
+    expect(initDashboard(document, async () => { called = true; return new Response(); })).toBeUndefined();
+    expect(called).toBe(false);
+    const stamp = document.querySelector("time")!;
+    expect(stamp.textContent).toBe(localTime(Date.parse(iso)));
+    expect(stamp.getAttribute("datetime")).toBe(iso);
+  } finally {
+    ui.restoreGlobal();
+  }
+});
+
 function jsonResponse(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
     status,
@@ -54,7 +83,7 @@ function jsonResponse(body: unknown, status = 200): Response {
   });
 }
 
-function createDomHarness(initialPage: "overview" | "checks" | "agents" | "incidents", href = "http://127.0.0.1:8080/") {
+function createDomHarness(initialPage: "overview" | "checks" | "agents" | "incidents" | "sources", href = "http://127.0.0.1:8080/") {
   window.happyDOM.setURL(href);
   document.body.innerHTML = `
     <div data-vigilo-live></div><div data-vigilo-announce></div><div data-vigilo-banner hidden></div>
@@ -335,8 +364,9 @@ describe("Interactive dashboard", () => {
       for (const part of ["Dry-run mode", "future_code", "private evidence", "2 failed, 1 automation ok",
         "Suppressed by router", "Silenced by deploy", "Planned window", "Next reminder",
         "uncertain", "suppressed", "dry_run", "succeeded"]) expect(text).toContain(part);
-      expect(text).toContain("1970-01-01T00:00:00Z to ");
-      expect(text).toContain("Until 2026-12-16T01:00:00Z");
+      expect(text).toContain(localTime(0) + " to ");
+      expect(text).toContain("Until " + localTime(now));
+      expect(ui.main.querySelector(".timeline time")?.textContent).toBe(localTime(now - 500));
       expect(text.indexOf("Unknown → Pending")).toBeLessThan(text.indexOf("Pending → Firing"));
       expect(ui.main.querySelector("script")).toBeNull();
 
@@ -356,6 +386,8 @@ describe("Interactive dashboard", () => {
       await Bun.sleep(0);
       expect(document.activeElement).toBe(ui.main.querySelector("#attempts-7"));
       expect(ui.main.textContent).toContain("#1 interrupted");
+      const attemptTime = ui.main.querySelector(`time[datetime="${new Date(now + 100).toISOString()}"]`);
+      expect(attemptTime?.textContent).toBe(localTime(now + 100));
       expect(ui.main.textContent.match(/HTTP 502/g)).toHaveLength(1);
       expect(requests.slice(beforeExpand)).toEqual(["/api/v1/notifications/7/attempts"]);
       expect(ui.main.querySelector("#incident-3")).toBeNull();
@@ -582,8 +614,8 @@ describe("Interactive dashboard", () => {
       try {
         await Bun.sleep(0);
         expect(reads).toBe(2);
-        expect(ui.main.textContent).toContain("Next reminder 1970-01-01T00:00:03Z");
-        expect(ui.main.textContent).not.toContain("Next reminder 1970-01-01T00:00:02Z");
+        expect(ui.main.textContent).toContain("Next reminder " + localTime(3000));
+        expect(ui.main.textContent).not.toContain("Next reminder " + localTime(2000));
         await live.refresh();
         expect(reads).toBe(3);
         expect(ui.live.textContent).toContain("Live");
@@ -893,11 +925,15 @@ describe("Interactive dashboard", () => {
       const apiRow = harness.main.querySelector('tr[data-check-id="api"]')!;
       expect(apiRow.children[0].textContent).toBe("Public API (Link)");
 
+      const lastUpdate = harness.live.querySelector("time")!;
+      expect(lastUpdate.textContent).toBe(localTime(Date.parse(lastUpdate.getAttribute("datetime")!)));
+      expect(harness.main.querySelector("footer time")?.textContent).toBe(localTime(now - 65_000));
       const lastGood = harness.main.textContent;
       mode = "malformed";
       await handle.refresh();
       expect(harness.live.textContent).toContain("Disconnected");
       expect(harness.main.textContent).toBe(lastGood);
+      expect(harness.live.querySelector("time")).toBe(lastUpdate);
       mode = "ok";
 
       // keep the external target focused until it disappears on the next update
@@ -1166,7 +1202,13 @@ describe("Interactive dashboard", () => {
 
       firstBar.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight" }));
       expect(document.activeElement).toBe(firstBar.nextElementSibling);
+      const readout = detailSection.querySelector(".chart-readout")!;
+      expect(readout.textContent).toContain(localTime(now));
+      firstBar.dispatchEvent(new MouseEvent("click"));
+      expect(readout.textContent).toContain(localTime(now - 15_000));
+      expect(detailSection.querySelector(".detail-grid")?.textContent).toContain(localTime(now + 5 * 86_400_000));
       const latencySvg = detailSection.querySelector("svg.chart-svg")!;
+      expect(latencySvg.textContent).toContain(axisTime(now));
       expect(latencySvg.querySelector("title")?.textContent).toContain("2 samples");
       expect(latencySvg.querySelectorAll("circle.chart-point").length).toBe(1);
       expect(latencySvg.querySelectorAll("rect.chart-point").length).toBe(1);
@@ -1178,12 +1220,12 @@ describe("Interactive dashboard", () => {
       expect(historyHeading?.textContent).toBe("History for Public API");
       const historyWrap = checksHarness.main.querySelector("[data-vigilo-history]")!;
       const headers = Array.from(historyWrap.querySelectorAll("thead th")).map((th) => th.textContent);
-      expect(headers).toEqual(["Time (UTC)", "Result", "Reason", "HTTP status", "TLS expiry", "Duration", "Detail"]);
+      expect(headers).toEqual(["Time", "Result", "Reason", "HTTP status", "TLS expiry", "Duration", "Detail"]);
       const rowCells = Array.from(historyWrap.querySelectorAll("tbody td")).map((td) => td.textContent);
       expect(rowCells[1]).toBe("Down");
       expect(rowCells[2]).toBe("Unexpected response");
       expect(rowCells[3]).toBe("503");
-      expect(rowCells[4]).toMatch(/^\d{4}-\d{2}-\d{2}T/);
+      expect(rowCells[4]).toBe(localTime(now + 5 * 86_400_000));
       expect(rowCells[5]).toBe("42 ms");
       expect(rowCells[6]).toBe("expected 200, got 503");
 
