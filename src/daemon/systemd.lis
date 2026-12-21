@@ -87,73 +87,71 @@ fn unit_health(expectation: Expectation, evidence: UnitEvidence) -> Health {
 
 fn parse_unit(output: string, service: bool) -> Option<UnitEvidence> {
   let mut fields = Map.new<string, string>()
+  let mut start_monotonic_us = None
   for line in strings.SplitSeq(strings.TrimSuffix(output, "\n"), "\n") {
     let (name, value, found) = strings.Cut(line, "=")
     if !found || fields.get(name).is_some() { return None }
-    let "LoadState" |
-    "ActiveState" |
-    "Type" |
-    "Result" |
-    "ExecMainStartTimestampMonotonic" = name else {
-      return None
+    match (name, value) {
+      (
+        "LoadState",
+        "loaded" |
+        "not-found" |
+        "bad-setting" |
+        "error" |
+        "masked" |
+        "merged" |
+        "stub",
+      ) => (),
+      (
+        "ActiveState",
+        "active" |
+        "inactive" |
+        "failed" |
+        "activating" |
+        "deactivating" |
+        "reloading" |
+        "refreshing" |
+        "maintenance",
+      ) => (),
+      ("Result", "success" | "resources" | "start-limit-hit") => (),
+      (
+        "Result",
+        "protocol" |
+        "timeout" |
+        "exit-code" |
+        "signal" |
+        "core-dump" |
+        "watchdog" |
+        "oom-kill" |
+        "exec-condition",
+      ) if service => (),
+      (
+        "Type",
+        "" |
+        "simple" |
+        "forking" |
+        "oneshot" |
+        "dbus" |
+        "notify" |
+        "notify-reload" |
+        "idle" |
+        "exec",
+      ) if service => (),
+      ("ExecMainStartTimestampMonotonic", _) if service => {
+        start_monotonic_us = Some(strconv.ParseUint(value, 10, 64).ok()?)
+      },
+      _ => return None,
     }
     fields[name] = value
   }
   let load_state = fields.get("LoadState")?
   let active_state = fields.get("ActiveState")?
-  let "loaded" |
-  "not-found" |
-  "bad-setting" |
-  "error" |
-  "masked" |
-  "merged" |
-  "stub" = load_state else {
-    return None
-  }
-  let "active" |
-  "inactive" |
-  "failed" |
-  "activating" |
-  "deactivating" |
-  "reloading" |
-  "refreshing" |
-  "maintenance" = active_state else {
-    return None
-  }
-  let result = fields.get("Result").unwrap_or("")
   if load_state != "loaded" {
     return Some(UnitEvidence { load_state, active_state, .. })
   }
-  let "success" |
-  "resources" |
-  "protocol" |
-  "timeout" |
-  "exit-code" |
-  "signal" |
-  "core-dump" |
-  "watchdog" |
-  "start-limit-hit" |
-  "oom-kill" |
-  "exec-condition" |
-  "skipped" = result else {
-    return None
-  }
-  if !service {
-    return Some(UnitEvidence { load_state, active_state, result, .. })
-  }
-  let service_type = fields.get("Type")?
-  let "simple" |
-  "forking" |
-  "oneshot" |
-  "dbus" |
-  "notify" |
-  "notify-reload" |
-  "idle" |
-  "exec" = service_type else {
-    return None
-  }
-  let start = fields.get("ExecMainStartTimestampMonotonic")?
-  let Ok(value) = strconv.ParseUint(start, 10, 64) else {
+  let result = fields.get("Result")?
+  let service_type = fields.get("Type").unwrap_or("")
+  if service && (service_type.is_empty() || start_monotonic_us.is_none()) {
     return None
   }
   Some(
@@ -162,7 +160,7 @@ fn parse_unit(output: string, service: bool) -> Option<UnitEvidence> {
       active_state,
       result,
       service_type,
-      start_monotonic_us: Some(value),
+      start_monotonic_us,
     },
   )
 }
@@ -176,6 +174,8 @@ impl UnitOutput {
     data: Slice<byte>,
   ) -> Partial<int, error> {
     if self.buffer.Len() + data.length() > 4096 {
+      // a nonzero exit can hide the copy error. discard any valid prefix.
+      self.buffer.Reset()
       return Partial.Err(errors.New("systemctl output too large"))
     }
     self.buffer.Write(data)
@@ -237,7 +237,7 @@ fn check_systemd(args: Slice<string>) -> Result<(), error> {
   }
   let name = match strings.CutSuffix(unit, ".service") {
     Some(name) => name,
-    None if expectation == "active" => strings
+    None if expected == Expectation.Active => strings
       .CutSuffix(unit, ".timer")
       .unwrap_or(""),
     None => "",

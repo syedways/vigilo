@@ -51,6 +51,10 @@ ${body}
     await check(`echo '${invalid}'`, "unavailable", "invalid_evidence");
   }
   await check(`echo '${"a".repeat(4097)}'`, "unavailable", "query_failed");
+  await check(`echo 'LoadState=not-found\nActiveState=inactive'
+${Bun.which("sleep")} 0.2
+printf '%04095d\n' 0
+exit 4`, "unavailable", "query_failed");
   await check(`exec ${Bun.which("sleep")} 15`, "unavailable", "timeout");
 }, testTimeoutMs);
 
