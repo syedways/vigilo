@@ -8,13 +8,12 @@
 }:
 let
   cfg = config.services.vigilo.reporters;
-  id = lib.types.strMatching "[a-z0-9_-]{1,128}";
-  # drop-ins for backup- and backup@ would also match other services.
-  concreteUnit = lib.types.either
-    (lib.types.strMatching "[a-zA-Z0-9_.:-]*[a-zA-Z0-9_.:]")
-    (lib.types.strMatching "[a-zA-Z0-9_.:-]+@[a-zA-Z0-9_.@:-]+");
-  dropInDir = unit: "${unit}.service.d";
-  jobUnit = lib.types.addCheck concreteUnit (unit: builtins.stringLength (dropInDir unit) <= 255);
+  inherit (import ./job-types.nix lib)
+    jobUnit
+    dropInDir
+    validId
+    validSource
+    ;
   reporter = lib.types.submodule {
     options = {
       serverUrl = lib.mkOption {
@@ -148,8 +147,7 @@ in
   };
   config = {
     assertions = lib.mapAttrsToList (source: sender: {
-      assertion =
-        id.check source && source != "server" && lib.all id.check (builtins.attrNames sender.jobs);
+      assertion = validSource source && lib.all validId (builtins.attrNames sender.jobs);
       message = "Vigilo reporters require valid source and check IDs";
     }) cfg;
     users.users = lib.mapAttrs' (

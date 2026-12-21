@@ -10,11 +10,12 @@
       pkgs = import nixpkgs { inherit system; };
       vigilo = pkgs.callPackage ./nix/package.nix { };
       module = import ./nix/module.nix { defaultPackage = vigilo; };
+      mkJobPlan = import ./nix/job-plan.nix nixpkgs.lib;
       mkVmTest =
         requireKvm:
         pkgs.testers.runNixOSTest (
           import ./nix/test.nix {
-            inherit module requireKvm;
+            inherit module requireKvm mkJobPlan;
           }
         );
     in
@@ -26,9 +27,14 @@
 
       formatter.${system} = pkgs.nixfmt;
 
+      lib = { inherit mkJobPlan; };
+
       nixosModules.default = module;
 
-      checks.${system}.nixos = mkVmTest true;
+      checks.${system} = {
+        nixos = mkVmTest true;
+        job-plan = import ./nix/job-plan-test.nix { inherit pkgs vigilo mkJobPlan; };
+      };
 
       legacyPackages.${system}.nixos-emulated = mkVmTest false;
     };
