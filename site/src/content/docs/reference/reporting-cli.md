@@ -1,11 +1,11 @@
 ---
 title: Reporting CLI
-description: Record job outcomes locally and deliver the same evidence after an outage.
+description: Collect local checks and job outcomes and retry delivery after an outage.
 ---
 
-Use `vigilo report` after a job finishes. Use `vigilo collect` to read one or
-more existing results or retry a queue. Both commands work without a running
-agent. They never launch the job.
+Use `vigilo report` after a job finishes. Use `vigilo collect` to run declared
+local checks, read existing results or retry a queue. Both commands work
+without a running agent. They never launch the job.
 
 ## Record one outcome
 
@@ -41,6 +41,91 @@ invocation ID when available unless you specify a run ID. If
 `MONITOR_SERVICE_RESULT` is present and nonempty, Vigilo uses the monitored
 unit's `MONITOR_*` variables together. Otherwise it reads `SERVICE_RESULT`,
 `EXIT_CODE`, `EXIT_STATUS` and `INVOCATION_ID`.
+
+## Run local checks
+
+Use `--config PATH` to run all [declared checks](/reference/configuration/#define-local-checks)
+once. `--source` must match the source in the file. This mode ignores standard
+input and cannot be combined with `--flush` or `--retry-exhausted`.
+
+For example, check that a snapshot marker is a regular file updated within
+the last 12 hours. Save this configuration on the reporting machine.
+
+```toml title="/etc/vigilo/collect.toml"
+[collect]
+source = "nas"
+
+[collect.checks.snapshot]
+collector = "file"
+path = "/srv/data/last-snapshot"
+expect = "present"
+max_age = "12h"
+```
+
+Run as the user whose access you want to test. Check the paths and mount
+namespace visible to that user when scheduling under a service manager.
+
+```sh
+vigilo config check /etc/vigilo/collect.toml
+vigilo collect --config /etc/vigilo/collect.toml --source nas
+```
+
+The command runs up to eight checks concurrently, giving each three seconds
+from the start of its turn. A timed-out check keeps its slot until cleanup
+finishes. If all slots stay occupied for a check's entire turn, that check
+reports `timeout` without starting a process.
+
+Results share a fresh run ID and retain their individual observation times.
+Match them by check ID in the JSON array. If any `observed_at_ms` is zero
+or negative, Vigilo rejects the entire batch before printing or queueing it.
+Correct the host clock and run the command again.
+
+An unhealthy or unavailable result is valid evidence and exits successfully.
+Use [`vigilo check`](/reference/local-checks/) for a local prerequisite that
+must exit with a failure status. Neither command takes corrective action.
+
+### Deliver the observations
+
+On the server, [register the source](/reference/configuration/#register-a-reporting-source)
+and specify the expected check ID, source and collector. Add the following
+to the server configuration, validate it and restart the server.
+
+```toml
+[server.sources.nas]
+token_file = "/run/secrets/vigilo-nas"
+
+[server.checks.snapshot]
+kind = "reported"
+source = "nas"
+collector = "file"
+interval = "2m"
+report_within = "5m"
+```
+
+On the reporting machine, schedule this command every two minutes. Use an
+existing private state directory. The command stores the batch in the
+[queue](#queue-and-retry) without needing a credential or a working network.
+
+```sh
+vigilo collect --config /etc/vigilo/collect.toml --source nas \
+  --queue /var/lib/vigilo-nas/results.db
+```
+
+Schedule delivery separately, for example once a minute. Use the same queue
+and reporting token as configured for the source. Replace the HTTPS origin
+with your server's address.
+
+```sh
+vigilo collect --flush --source nas --queue /var/lib/vigilo-nas/results.db \
+  --server-url https://monitor.example.org --token-file /run/secrets/vigilo-nas
+```
+
+In **Sources**, compare the observed time, run ID and reason with the original
+output. A missing file and a missing report are separate conditions. Five
+minutes without a report opens an incident immediately. Retrying a batch
+preserves the original evidence without counting a check twice.
+Before removing or renaming a check, stop collection and drain the queue
+while the server still accepts that check ID.
 
 ## Collect several outcomes
 

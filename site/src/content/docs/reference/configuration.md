@@ -214,6 +214,54 @@ of a heartbeat updates machine contact. Job results are independent.
 | **Online** | The server received a check-in within the configured window, including the boundary. |
 | **Offline** | The last check-in is older than the window (default 90 seconds). |
 
+## Define local checks
+
+Use a separate file on the machine that observes the checks. Give it one
+source ID and between 1 and 64 check IDs. Use up to 128 lowercase ASCII
+letters, digits, hyphens or underscores per ID. The source ID `server` is
+reserved. Leave server and agent settings, credentials and delivery options
+out of this file.
+
+```toml title="/etc/vigilo/collect.toml"
+[collect]
+source = "nas"
+
+[collect.checks.scrub]
+collector = "systemd"
+unit = "scrub.service"
+expect = "on-demand"
+
+[collect.checks.snapshot]
+collector = "file"
+path = "/srv/data/last-snapshot"
+expect = "present"
+max_age = "12h"
+
+[collect.checks.storage]
+collector = "mount"
+path = "/srv/data"
+fs_type = "nfs4"
+mount_source = "volume:/data"
+sentinel = ".ready"
+writable = true
+```
+
+`vigilo config check /etc/vigilo/collect.toml` validates the declaration
+without querying a unit, inspecting a path or loading a reporting token.
+The [offline checks](/reference/local-checks/) describe the expectations
+and how each option affects the result.
+
+The [reporting CLI example](/reference/reporting-cli/#run-local-checks)
+registers only `snapshot`. For delivery, [register each local check ID](#expect-local-observations)
+on the server with the same `source` and `collector`. If any registration
+is missing or mismatched, the server rejects the entire batch with HTTP 403.
+
+| `collector` | Required fields | Optional fields |
+| --- | --- | --- |
+| `systemd` | `unit`, `expect` (`active`, `oneshot` or `on-demand`) | None |
+| `file` | `path`, `expect` (`present` or `absent`) | `max_age` for `present` only |
+| `mount` | `path` | `fs_type`, `mount_source`, `sentinel`, `writable` (defaults to `false`) |
+
 ## Register a reporting source
 
 Generate a separate 32-byte hex token for each source, as for an agent.

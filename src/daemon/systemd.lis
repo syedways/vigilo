@@ -1,5 +1,4 @@
 import "go:bytes"
-import "go:context"
 import "go:encoding/json"
 import "go:errors"
 import "go:fmt"
@@ -9,7 +8,6 @@ import "go:strings"
 import "go:time"
 
 import "agent"
-import "ascii"
 
 fn check_command() -> Command {
   Command {
@@ -99,12 +97,11 @@ impl UnitOutput {
   }
 }
 
-fn observe_unit(unit: string) -> Result<agent.UnitEvidence, agent.Unavailable> {
-  let (ctx, cancel) = context.WithTimeout(context.Background(), 3 * time.Second)
-  defer cancel()
-  let mut command = exec.CommandContext(
-    ctx,
-    "systemctl",
+fn observe_unit(
+  slots: Channel<()>,
+  unit: string,
+) -> Result<agent.UnitEvidence, agent.Unavailable> {
+  let args = [
     "--system",
     "--no-pager",
     "--no-ask-password",
@@ -112,15 +109,25 @@ fn observe_unit(unit: string) -> Result<agent.UnitEvidence, agent.Unavailable> {
     "--property=LoadState,ActiveState,Type,Result,ExecMainStartTimestampMonotonic",
     "--",
     unit,
-  )
+  ]
+  let service = strings.HasSuffix(unit, ".service")
+  let result = run_worker(slots, "systemctl", args, CHECK_TIMEOUT, |command| {
+    query_unit(command, service)
+  })
+  result.unwrap_or(Err(agent.Unavailable.Timeout))
+}
+
+fn query_unit(
+  command: mut Ref<exec.Cmd>,
+  service: bool,
+) -> Result<agent.UnitEvidence, agent.Unavailable> {
   command.Env = ["LC_ALL=C"]
   command.WaitDelay = 100 * time.Millisecond
   let mut buffer = bytes.Buffer { .. }
   let mut output = UnitOutput { buffer: &buffer }
   command.Stdout = Some(&output)
   let status = command.Run()
-  if ctx.Err().is_some() { return Err(agent.Unavailable.Timeout) }
-  let parsed = parse_unit(buffer.String(), strings.HasSuffix(unit, ".service"))
+  let parsed = parse_unit(buffer.String(), service)
   if let Err(_) = status {
     if let (Some(state), Some(evidence)) = (command.ProcessState, parsed) {
       if state.ExitCode() == 4 && evidence.load_state == "not-found" {
@@ -146,26 +153,8 @@ fn check_systemd(args: Slice<string>) -> Result<(), error> {
   let ["--expect", expectation, unit] = args else {
     return Err(errors.New("expected --expect active|oneshot|on-demand UNIT"))
   }
-  let expected = match expectation {
-    "active" => agent.Expectation.Active,
-    "oneshot" => agent.Expectation.Oneshot,
-    "on-demand" => agent.Expectation.OnDemand,
-    _ => return Err(errors.New("invalid expectation")),
-  }
-  let name = match strings.CutSuffix(unit, ".service") {
-    Some(name) => name,
-    None if expected == agent.Expectation.Active => strings
-      .CutSuffix(unit, ".timer")
-      .unwrap_or(""),
-    None => "",
-  }
-  if name.is_empty() || unit.length() > 255 || !ascii.only_alnum(name, "-_.:@") || strings.HasPrefix(
-    name,
-    "@",
-  ) || strings.HasSuffix(name, "@") {
-    return Err(errors.New("expected one service or active timer unit name"))
-  }
-  let observation = observe_unit(unit)
+  let expected = agent.parse_unit_expectation(unit, expectation)?
+  let observation = observe_unit(Channel.buffered<()>(1), unit)
   let health = match observation {
     Ok(data) => agent.unit_health(expected, data),
     Err(problem) => agent.Health.Unavailable(problem),

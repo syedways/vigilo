@@ -88,7 +88,9 @@ fn shared_configs_reject_invalid_sections() {
 #[test]
 fn rejects_missing_sections_and_legacy_roles() {
   let assert Err(missing) = parse("".bytes())
-  assert missing.Error().contains("config requires a server or agent section")
+  assert missing
+    .Error()
+    .contains("config requires a server, agent or collect section")
   for contents in [
     "role = \"server\"\n[admin]\nusername = \"admin\"\npassword_file = \"/missing/password\"\n",
     "role = \"agent\"\n[machine]\nname = \"web-01\"\n",

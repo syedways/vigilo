@@ -1,0 +1,69 @@
+import "go:errors"
+import "go:strings"
+
+import "agent"
+
+#[toml]
+struct CollectInput { source: string, checks: Map<string, Fields> }
+
+pub enum Collector {
+  Systemd { unit: string, expected: agent.Expectation },
+  Filesystem { kind: string, args: Slice<string> },
+}
+
+fn validate_collection(input: CollectInput) -> Result<Config, error> {
+  agent.validate_source(input.source)?
+  if input.checks.is_empty() || input.checks.length() > agent.MAX_RESULTS {
+    return Err(errors.New(f"expected 1 to {agent.MAX_RESULTS} local checks"))
+  }
+  let mut checks = Map.new<string, Collector>()
+  for (id, fields) in input.checks {
+    if !agent.valid_report_id(id) {
+      return Err(errors.New("invalid local check ID"))
+    }
+    checks[id] = validate_collector(fields).wrap_err(f"collect.checks.{id}")?
+  }
+  Ok(Config.Collect { source: input.source, checks })
+}
+
+fn validate_collector(fields: Fields) -> Result<Collector, error> {
+  let text = |key: string| -> Result<string, error> {
+    let Some(value) = fields.get(key).and_then(|raw| assert_type<string>(raw)) else {
+      return Err(errors.New(f"expected a string for {key}"))
+    }
+    if value.is_empty() || strings.ContainsRune(value, '\0') {
+      return Err(errors.New(f"{key} must be nonempty without NUL"))
+    }
+    Ok(value)
+  }
+  let kind = text("collector")?
+  let invalid = errors.New("invalid collector settings")
+  if kind == "systemd" {
+    let unit = text("unit")?
+    let expected = agent.parse_unit_expectation(unit, text("expect")?)?
+    if fields.length() != 3 { return Err(invalid) }
+    return Ok(Collector.Systemd { unit, expected })
+  }
+  let "file" | "mount" = kind else {
+    return Err(invalid)
+  }
+  let mut args = Slice.new<string>()
+  for (key, value) in fields {
+    match (kind, key) {
+      (_, "collector" | "path") => (),
+      ("file", "expect" | "max_age") |
+      ("mount", "fs_type" | "mount_source" | "sentinel") => {
+        let flag = "--" + strings.ReplaceAll(key, "_", "-")
+        args = args.append(flag, text(key)?)
+      },
+      ("mount", "writable") => {
+        let writable = assert_type<bool>(value).ok_or(invalid)?
+        if writable { args = args.append("--writable") }
+      },
+      _ => return Err(invalid),
+    }
+  }
+  args = args.append(text("path")?)
+  let _ = agent.parse_filesystem(kind, args)?
+  Ok(Collector.Filesystem { kind, args })
+}

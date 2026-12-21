@@ -1,0 +1,58 @@
+import "go:context"
+import "go:os/exec"
+import "go:runtime"
+import "go:syscall"
+import "go:time"
+
+const CHECK_TIMEOUT: time.Duration = 3 * time.Second
+
+fn worker_result<T>(completion: T, remaining: time.Duration) -> Option<T> {
+  // both channels may be ready when the parent resumes.
+  if remaining <= 0 { None } else { Some(completion) }
+}
+
+fn run_worker<T>(
+  slots: Channel<()>,
+  executable: string,
+  args: Slice<string>,
+  limit: time.Duration,
+  run: fn(mut Ref<exec.Cmd>) -> T,
+) -> Option<T> {
+  let deadline = time.Now().Add(limit)
+  let (ctx, cancel) = context.WithDeadline(context.Background(), deadline)
+  defer cancel()
+  let acquired = select {
+    match ctx.Done().receive() {
+      None => false,
+      Some(_) => false,
+    },
+    slots.send(()) => true,
+  }
+  if !acquired { return None }
+  let done = Channel.buffered<T>(1)
+  task {
+    // the caller can time out before startup or reaping returns.
+    defer {
+      let _ = slots.receive()
+    }
+    if time.Until(deadline) <= 0 { return }
+    // linux delivers the parent death signal when the creating thread exits.
+    runtime.LockOSThread()
+    defer runtime.UnlockOSThread()
+    let mut command = exec.CommandContext(ctx, executable, args...)
+    command.Env = []
+    let mut attributes = syscall.SysProcAttr { Pdeathsig: syscall.SIGKILL, .. }
+    command.SysProcAttr = Some(&attributes)
+    done.send(run(command))
+  }
+  select {
+    match ctx.Done().receive() {
+      None => None,
+      Some(_) => None,
+    },
+    match done.receive() {
+      None => None,
+      Some(completion) => worker_result(completion, time.Until(deadline)),
+    },
+  }
+}

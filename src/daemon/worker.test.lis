@@ -1,0 +1,63 @@
+import "go:time"
+
+#[test]
+fn worker_completion_must_beat_the_timeout() {
+  for success in [true, false] {
+    assert worker_result(success, 1) == Some(success)
+    assert worker_result(success, 0).is_none()
+    assert worker_result(success, -1).is_none()
+  }
+}
+
+#[test]
+fn stalled_workers_hold_slots_until_cleanup() {
+  let slots = Channel.buffered<()>(MAX_LOCAL_WORKERS)
+  let started = Channel.buffered<()>(MAX_LOCAL_WORKERS + 1)
+  let release = Channel.buffered<()>(MAX_LOCAL_WORKERS)
+  defer release.close()
+  let finished = Channel.buffered<Option<bool>>(MAX_LOCAL_WORKERS)
+  for _ in 0..MAX_LOCAL_WORKERS {
+    task {
+      let result = run_worker(slots, "/proc/self/exe", [], time.Second, |_| {
+        started.send(())
+        // a blocked startup or wait can outlive cancellation.
+        let _ = release.receive()
+        true
+      })
+      finished.send(result)
+    }
+  }
+  for _ in 0..MAX_LOCAL_WORKERS {
+    let assert Some(None) = finished.receive()
+  }
+  assert started.length() == MAX_LOCAL_WORKERS
+  assert slots.length() == MAX_LOCAL_WORKERS
+  let waiting = time.Now()
+  let limit = 25 * time.Millisecond
+  let ninth = run_worker(slots, "/proc/self/exe", [], limit, |_| {
+    started.send(())
+    true
+  })
+  assert ninth.is_none()
+  assert time.Since(waiting) >= limit
+  assert started.length() == MAX_LOCAL_WORKERS
+
+  // a single free slot lets an unrelated check finish immediately.
+  release.send(())
+  assert run_worker(slots, "/proc/self/exe", [], time.Second, |_| true) ==
+  Some(true)
+  for _ in 1..MAX_LOCAL_WORKERS {
+    release.send(())
+  }
+  let deadline = time.After(time.Second)
+  for _ in 0..MAX_LOCAL_WORKERS {
+    let acquired = select {
+      slots.send(()) => true,
+      match deadline.receive() {
+        None => false,
+        Some(_) => false,
+      },
+    }
+    assert acquired
+  }
+}

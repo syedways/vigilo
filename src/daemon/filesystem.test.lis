@@ -1,5 +1,3 @@
-import "go:encoding/json"
-import "go:errors"
 import "go:time"
 
 #[test]
@@ -63,22 +61,14 @@ fn mount_and_superblock_require_independent_access_modes() {
 }
 
 #[test]
-fn worker_completion_must_beat_the_timeout() -> Result<(), error> {
-  let result = observed_at("mount", "mounted", None, time.Unix(1, 0))
-  let data = json.Marshal(result)?
-  let failure = Err(errors.New("worker failed"))
-  assert worker_result(Ok(data), 1).reason == "mounted"
-  assert worker_result(failure, 1).reason == "query_failed"
-  assert worker_result(Ok(data), 0).reason == "timeout"
-  assert worker_result(Ok(data), -1).reason == "timeout"
-  assert worker_result(failure, -1).reason == "timeout"
-  Ok(())
-}
-
-#[test]
 fn stalled_worker_is_terminated_at_the_deadline() {
   let started = time.Now()
-  let result = isolated_observation("sleep", ["30"], 25 * time.Millisecond)
+  let result = isolated_observation(
+    Channel.buffered<()>(1),
+    "sleep",
+    ["30"],
+    25 * time.Millisecond,
+  )
   assert time.Since(started) < 2 * time.Second
   assert result.outcome == "unavailable"
   assert result.reason == "timeout"
@@ -87,7 +77,9 @@ fn stalled_worker_is_terminated_at_the_deadline() {
 
 #[test]
 fn startup_failure_only_counts_before_the_deadline() {
+  let slots = Channel.buffered<()>(1)
   let invalid = "/dev/null/vigilo"
-  assert isolated_observation(invalid, [], time.Second).reason == "query_failed"
-  assert isolated_observation(invalid, [], 0).reason == "timeout"
+  assert isolated_observation(slots, invalid, [], time.Second).reason ==
+  "query_failed"
+  assert isolated_observation(slots, invalid, [], 0).reason == "timeout"
 }
