@@ -99,9 +99,23 @@ jobs:
           key: ${{ steps.go-cache.outputs.cache-primary-key }}
 
   nixos:
-    name: NixOS VM tests
+    name: ${{ matrix.backend == 'container' && 'NixOS container tests' || 'NixOS VM tests' }}
     runs-on: ubuntu-26.04
     timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        # compare both backends on the trial branch.
+        backend: >-
+          ${{ fromJSON(github.event_name == 'pull_request'
+            && github.event.pull_request.head.repo.full_name == github.repository
+            && github.event.pull_request.head.ref == 'agent/nixos-ci'
+            && '["kvm","container"]' || '["kvm"]') }}
+    env:
+      CONTAINER_CONFIG: |
+        extra-experimental-features = auto-allocate-uids cgroups
+        auto-allocate-uids = true
+        extra-system-features = uid-range
     steps:
       - name: Check out the repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -113,6 +127,7 @@ jobs:
         with:
           extra_nix_config: |
             substituters = https://cache.nixos.org/
+            ${{ matrix.backend == 'container' && env.CONTAINER_CONFIG || '' }}
 
       - name: Identify Nix build inputs
         id: inputs
@@ -148,10 +163,16 @@ jobs:
           echo "Dependency cache $status" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Require KVM
+        if: ${{ matrix.backend == 'kvm' }}
         run: test -r /dev/kvm && test -w /dev/kvm
 
       - name: Run Nix flake checks
+        if: ${{ matrix.backend == 'kvm' }}
         run: nix flake check --print-build-logs
+
+      - name: Run NixOS container and job plan checks
+        if: ${{ matrix.backend == 'container' }}
+        run: nix build --no-link --print-build-logs .#nixos-container .#checks.x86_64-linux.job-plan
 
       - name: Export Nix build inputs
         id: export
