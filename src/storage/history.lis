@@ -1,6 +1,7 @@
 import "go:context"
 import "go:database/sql"
 import "go:encoding/json"
+import "go:strings"
 import "go:time"
 
 import "agent"
@@ -107,40 +108,77 @@ pub fn recent(name: string) -> HistoryQuery {
   HistoryQuery { name, limit: HISTORY_LIMIT, before: None }
 }
 
-pub struct Page {
-  pub samples: Slice<Sample>,
+pub struct Page<T> {
+  pub items: Slice<T>,
   pub next_before: Option<int64>,
 }
 
 pub fn history_page(
-  db: mut Ref<sql.DB>,
+  db: Reader,
   ctx: context.Context,
   request: HistoryQuery,
-) -> Result<Page, error> {
-  let HistoryQuery { name, limit, before } = request
-  let boundary = before.map_or("", |_| " AND id < ?")
+) -> Result<Page<Sample>, error> {
   let base = "SELECT id, source, checked_at_ms, duration_ms, outcome, reason, status_code, tls_expires_at_ms, detail, result
-     FROM check_results
-     WHERE check_name = ? AND checked_at_ms >= ?"
-  let query = f"{base}{boundary} ORDER BY id DESC LIMIT ?"
-  let cutoff = retention_cutoff()
-  let mut rows = match before {
-    Some(id) => db.QueryContext(ctx, query, name, cutoff, id, limit + 1)?,
-    None => db.QueryContext(ctx, query, name, cutoff, limit + 1)?,
-  }
-  let (samples, next_before) = collect_page(rows, limit, scan_sample)?
-  Ok(Page { samples, next_before })
+     FROM check_results"
+  let filters = [
+    condition("check_name = ?", Some(request.name)),
+    condition("checked_at_ms >= ?", Some(retention_cutoff())),
+    condition("id < ?", request.before),
+  ]
+  read_page(db, ctx, base, filters, request.limit, scan_sample)
+}
+
+// method names must match database/sql.DB.
+pub interface Reader {
+  #[allow(non_snake_case_function)]
+  fn QueryContext(
+    ctx: context.Context,
+    query: string,
+    args: VarArgs<Unknown>,
+  ) -> Result<mut Ref<sql.Rows>, error>
+  #[allow(non_snake_case_function)]
+  fn QueryRowContext(
+    ctx: context.Context,
+    query: string,
+    args: VarArgs<Unknown>,
+  ) -> mut Ref<sql.Row>
 }
 
 interface RowScanner {
   fn Scan(dest: VarArgs<mut Unknown>) -> Result<(), error>
 }
 
-fn collect_page<T: Zeroable>(
-  rows: mut Ref<sql.Rows>,
+type Filter = Option<(string, Unknown)>
+
+// only fixed SQL fragments belong here. each predicate binds one value.
+fn condition<T>(predicate: string, value: Option<T>) -> Filter {
+  value.map(|v| (predicate, v as Unknown))
+}
+
+fn read_page<T: Zeroable>(
+  db: Reader,
+  ctx: context.Context,
+  base: string,
+  filters: Slice<Filter>,
   limit: int,
   scan: fn(mut RowScanner) -> Result<(int64, T), error>,
-) -> Result<(Slice<T>, Option<int64>), error> {
+) -> Result<Page<T>, error> {
+  let mut clauses: Slice<string> = []
+  let mut args: Slice<Unknown> = []
+  for filter in filters {
+    if let Some((predicate, value)) = filter {
+      clauses = clauses.append(predicate)
+      args = args.append(value)
+    }
+  }
+  let suffix = if clauses.is_empty() {
+    ""
+  } else {
+    f" WHERE {strings.Join(clauses, " AND ")}"
+  }
+  let query = f"{base}{suffix} ORDER BY id DESC LIMIT ?"
+  args = args.append(limit + 1)
+  let mut rows = db.QueryContext(ctx, query, args...)?
   defer rows.Close()
   let mut items = Slice.make<T>(0)
   let mut last_id: int64 = 0
@@ -155,7 +193,7 @@ fn collect_page<T: Zeroable>(
     items = items.append(item)
   }
   if let Some(err) = rows.Err() { return Err(err) }
-  Ok((items, next_before))
+  Ok(Page { items, next_before })
 }
 
 fn scan_sample(row: mut RowScanner) -> Result<(int64, Sample), error> {

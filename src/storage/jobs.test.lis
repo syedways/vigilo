@@ -327,12 +327,8 @@ fn queued_failure_uses_the_silence_at_the_effective_transition_time() -> Result<
   let assert IncidentPhase.Firing { .. } = current.phase
   assert current.last_transition_at_ms == Some(start)
   assert current.silenced_by == Some("maintenance")
-  let page = read_notification_page(
-    db,
-    ctx,
-    NotificationQuery { limit: 10, .. },
-  )?
-  let assert [NotificationRecord { suppression_reason: Some("silence"), .. }] = page.notifications
+  let page = read_notification_page(db, ctx, ActionQuery { limit: 10, .. })?
+  let assert [NotificationRecord { suppression_reason: Some("silence"), .. }] = page.items
   Ok(())
 }
 

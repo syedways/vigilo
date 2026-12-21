@@ -309,14 +309,18 @@ fn classify_probe_error(err: error) -> (FailureReason, string) {
   errors
     .AsType<RedirectPolicyError>(err)
     .map(|redirect| (FailureReason.Error, redirect.Error()))
-    .or_else(|| classify_dns_or_timeout(err))
+    .or_else(|| transport_error(err))
+    .unwrap_or((FailureReason.Error, "probe request failed"))
+}
+
+fn transport_error(err: error) -> Option<(FailureReason, string)> {
+  classify_dns_or_timeout(err)
     .or_else(|| {
       classify_tls_error(err).map(|detail| (FailureReason.Tls, detail))
     })
     .or_else(|| {
       classify_connect_error(err).map(|detail| (FailureReason.Connect, detail))
     })
-    .unwrap_or((FailureReason.Error, "probe request failed"))
 }
 
 fn match_error<E: error>(err: error, detail: string) -> Option<string> {

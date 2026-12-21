@@ -1,4 +1,5 @@
 import "go:context"
+import "go:database/sql"
 import "go:time"
 
 import "storage"
@@ -29,28 +30,19 @@ fn agent_online(
   age >= 0 && age <= offline_after
 }
 
-struct Incidents {
-  page: fn(context.Context, storage.IncidentQuery) -> Result<storage.IncidentPage, error>,
-  by_id: fn(context.Context, int64) -> Result<Option<storage.IncidentRecord>, error>,
-  transitions: fn(context.Context, storage.TransitionQuery) -> Result<storage.TransitionPage, error>,
-  check_state: fn(context.Context, string) -> Result<storage.CheckIncidentState, error>,
-  checks: Map<string, Check>,
-}
+struct Records { db: storage.Reader, checks: Map<string, Check> }
 
-struct Actions {
-  notifications: fn(context.Context, storage.NotificationQuery) -> Result<storage.NotificationPage, error>,
-  notification_by_id: fn(context.Context, int64) -> Result<Option<storage.NotificationRecord>, error>,
-  attempts: fn(context.Context, storage.AttemptQuery) -> Result<storage.AttemptPage, error>,
-  attempts_for_notifications: fn(context.Context, Slice<int64>) -> Result<Map<int64, Slice<storage.NotificationAttemptRecord>>, error>,
-  automations: fn(context.Context, storage.AutomationQuery) -> Result<storage.AutomationPage, error>,
-  automation_by_id: fn(context.Context, int64) -> Result<Option<storage.AutomationRecord>, error>,
-  summaries: fn(context.Context, Slice<int64>) -> Result<Map<int64, storage.IncidentActionSummary>, error>,
-  checks: Map<string, Check>,
+interface Database {
+  embed storage.Reader
+  #[allow(non_snake_case_function)]
+  fn BeginTx(
+    ctx: context.Context,
+    options: Option<Ref<sql.TxOptions>>,
+  ) -> Result<mut Ref<sql.Tx>, error>
 }
 
 struct History {
-  states: fn(context.Context, Slice<string>) -> Result<Map<string, storage.JobState>, error>,
-  page: fn(context.Context, storage.HistoryQuery) -> Result<storage.Page, error>,
+  db: Database,
   checks: Map<string, Check>,
   check_ids: Slice<string>,
   started_at: time.Time,
@@ -65,6 +57,32 @@ struct CheckSamples {
 }
 
 impl History {
+  fn statuses(
+    self,
+    loaded: CheckSamples,
+    now: time.Time,
+  ) -> Result<Slice<CheckStatus>, error> {
+    let mut checks = Slice.new<CheckStatus>().reserve(self.check_ids.length())
+    for id in self.check_ids {
+      let Some(check) = self.checks.get(id) else {
+        continue
+      }
+      let (latest, stale) = self.current(id, check, loaded, now)?
+      checks = checks.append(
+        CheckStatus {
+          id,
+          name: check.name,
+          kind: check_kind(check),
+          group: check.group,
+          link: check.link,
+          stale,
+          latest,
+        },
+      )
+    }
+    Ok(checks)
+  }
+
   fn load(
     self,
     ctx: context.Context,
@@ -95,7 +113,7 @@ impl History {
     let jobs = if reported.is_empty() {
       Map.new<string, storage.JobState>()
     } else {
-      (self.states)(ctx, reported)?
+      storage.read_job_states(self.db, ctx, reported)?
     }
     Ok(CheckSamples { probes, jobs, selected: samples })
   }
@@ -164,7 +182,7 @@ fn check_history(
   ctx: context.Context,
   name: string,
 ) -> Result<Slice<storage.Sample>, error> {
-  Ok((history.page)(ctx, storage.recent(name))?.samples)
+  Ok(storage.history_page(history.db, ctx, storage.recent(name))?.items)
 }
 
 fn latest_sample(
@@ -173,7 +191,7 @@ fn latest_sample(
   name: string,
 ) -> Result<Option<storage.Sample>, error> {
   let query = storage.HistoryQuery { name, limit: 1, before: None }
-  Ok((history.page)(ctx, query)?.samples.get(0))
+  Ok(storage.history_page(history.db, ctx, query)?.items.get(0))
 }
 
 fn check_snapshot(
@@ -191,24 +209,7 @@ fn check_snapshot(
   let now = clock()
   let in_startup_grace = history.in_startup_grace(now)
   let samples = loaded.selected
-  let mut checks = Slice.new<CheckStatus>().reserve(names.length())
-  for check_id in names {
-    let Some(check) = history.checks.get(check_id) else {
-      continue
-    }
-    let (latest, stale) = history.current(check_id, check, loaded, now)?
-    checks = checks.append(
-      CheckStatus {
-        id: check_id,
-        name: check.name,
-        kind: check_kind(check),
-        group: check.group,
-        link: check.link,
-        stale,
-        latest,
-      },
-    )
-  }
+  let checks = history.statuses(loaded, now)?
   Ok(
     CheckSnapshot { checks, selected, selected_name, in_startup_grace, samples },
   )

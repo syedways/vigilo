@@ -104,7 +104,7 @@ fn serve_checks(
   request: Ref<http.Request>,
   name: string,
 ) {
-  let Some(history) = history else {
+  let Some(history) = history.filter(|h| !h.checks.is_empty()) else {
     render_page(page, response, ChecksPage { title: "Checks", .. })
     return
   }

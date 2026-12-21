@@ -3,6 +3,7 @@ import "go:database/sql"
 import "go:errors"
 import "go:strings"
 
+#[iterate]
 pub enum EventKind {
   #[default]
   Open,
@@ -21,14 +22,13 @@ impl EventKind {
 }
 
 pub fn parse_event_kind(raw: string) -> Result<EventKind, error> {
-  match raw {
-    "open" => Ok(EventKind.Open),
-    "recover" => Ok(EventKind.Recover),
-    "reminder" => Ok(EventKind.Reminder),
-    _ => Err(errors.New(f"invalid event kind {raw}")),
-  }
+  EventKind
+    .variants()
+    .find(|v| v.as_str() == raw)
+    .ok_or_else(|| errors.New(f"invalid event kind {raw}"))
 }
 
+#[iterate]
 pub enum NotificationStatus {
   #[default]
   Pending,
@@ -53,16 +53,13 @@ impl NotificationStatus {
 pub fn parse_notification_status(
   raw: string,
 ) -> Result<NotificationStatus, error> {
-  match raw {
-    "pending" => Ok(NotificationStatus.Pending),
-    "sent" => Ok(NotificationStatus.Sent),
-    "failed" => Ok(NotificationStatus.Failed),
-    "dry_run" => Ok(NotificationStatus.DryRun),
-    "suppressed" => Ok(NotificationStatus.Suppressed),
-    _ => Err(errors.New(f"invalid notification status {raw}")),
-  }
+  NotificationStatus
+    .variants()
+    .find(|v| v.as_str() == raw)
+    .ok_or_else(|| errors.New(f"invalid notification status {raw}"))
 }
 
+#[iterate]
 pub enum AttemptResultKind {
   #[default]
   Sent,
@@ -83,15 +80,13 @@ impl AttemptResultKind {
 }
 
 pub fn parse_attempt_outcome(raw: string) -> Result<AttemptResultKind, error> {
-  match raw {
-    "sent" => Ok(AttemptResultKind.Sent),
-    "interrupted" => Ok(AttemptResultKind.Interrupted),
-    "retryable_error" => Ok(AttemptResultKind.RetryableError),
-    "permanent_error" => Ok(AttemptResultKind.PermanentError),
-    _ => Err(errors.New(f"invalid attempt outcome {raw}")),
-  }
+  AttemptResultKind
+    .variants()
+    .find(|v| v.as_str() == raw)
+    .ok_or_else(|| errors.New(f"invalid attempt outcome {raw}"))
 }
 
+#[iterate]
 pub enum AutomationStatus {
   #[default]
   Pending,
@@ -120,17 +115,10 @@ impl AutomationStatus {
 }
 
 pub fn parse_automation_status(raw: string) -> Result<AutomationStatus, error> {
-  match raw {
-    "pending" => Ok(AutomationStatus.Pending),
-    "in_flight" => Ok(AutomationStatus.InFlight),
-    "succeeded" => Ok(AutomationStatus.Succeeded),
-    "failed" => Ok(AutomationStatus.Failed),
-    "uncertain" => Ok(AutomationStatus.Uncertain),
-    "dry_run" => Ok(AutomationStatus.DryRun),
-    "suppressed" => Ok(AutomationStatus.Suppressed),
-    "abandoned" => Ok(AutomationStatus.Abandoned),
-    _ => Err(errors.New(f"invalid automation status {raw}")),
-  }
+  AutomationStatus
+    .variants()
+    .find(|v| v.as_str() == raw)
+    .ok_or_else(|| errors.New(f"invalid automation status {raw}"))
 }
 
 pub struct NotificationRule {
@@ -290,43 +278,19 @@ pub struct AutomationOutcome {
   pub duration_ms: int64,
 }
 
-pub struct NotificationQuery {
+pub struct ActionQuery<S> {
   pub incident_id: Option<int64>,
   pub check_name: Option<string>,
-  pub destination: Option<string>,
-  pub status: Option<NotificationStatus>,
+  pub target_name: Option<string>,
+  pub status: Option<S>,
   pub limit: int,
   pub before: Option<int64>,
-}
-
-pub struct NotificationPage {
-  pub notifications: Slice<NotificationRecord>,
-  pub next_before: Option<int64>,
 }
 
 pub struct AttemptQuery {
   pub notification_id: int64,
   pub limit: int,
   pub before: Option<int64>,
-}
-
-pub struct AttemptPage {
-  pub attempts: Slice<NotificationAttemptRecord>,
-  pub next_before: Option<int64>,
-}
-
-pub struct AutomationQuery {
-  pub incident_id: Option<int64>,
-  pub check_name: Option<string>,
-  pub automation_name: Option<string>,
-  pub status: Option<AutomationStatus>,
-  pub limit: int,
-  pub before: Option<int64>,
-}
-
-pub struct AutomationPage {
-  pub automations: Slice<AutomationRecord>,
-  pub next_before: Option<int64>,
 }
 
 #[json]
@@ -1077,7 +1041,7 @@ pub fn complete_automation_execution(
 }
 
 pub fn notification_by_id(
-  db: mut Ref<sql.DB>,
+  db: Reader,
   ctx: context.Context,
   id: int64,
 ) -> Result<Option<NotificationRecord>, error> {
@@ -1090,79 +1054,42 @@ pub fn notification_by_id(
   }
 }
 
-fn build_filtered_page_query(
-  base_sql: string,
-  clauses: Slice<string>,
-  args: Slice<Unknown>,
-  limit: int,
-) -> (string, Slice<Unknown>) {
-  let filter = if clauses.is_empty() {
-    ""
-  } else {
-    f" WHERE {strings.Join(clauses, " AND ")}"
-  }
-  let query_args = args.append(limit + 1)
-  (f"{base_sql}{filter} ORDER BY id DESC LIMIT ?", query_args)
+interface ActionStatus {
+  fn as_str() -> string
 }
 
-fn build_action_page_query(
-  base_sql: string,
-  incident_id: Option<int64>,
-  check_name: Option<string>,
-  target_col: string,
-  target_val: Option<string>,
-  status: Option<string>,
-  before: Option<int64>,
-  limit: int,
-) -> (string, Slice<Unknown>) {
-  let mut clauses: Slice<string> = []
-  let mut args: Slice<Unknown> = []
-  if let Some(id) = incident_id {
-    clauses = clauses.append("incident_id = ?")
-    args = args.append(id)
-  }
-  if let Some(name) = check_name {
-    clauses = clauses.append("check_name = ?")
-    args = args.append(name)
-  }
-  if let Some(val) = target_val {
-    clauses = clauses.append(f"{target_col} = ?")
-    args = args.append(val)
-  }
-  if let Some(st) = status {
-    clauses = clauses.append("status = ?")
-    args = args.append(st)
-  }
-  if let Some(cursor) = before {
-    clauses = clauses.append("id < ?")
-    args = args.append(cursor)
-  }
-  build_filtered_page_query(base_sql, clauses, args, limit)
+fn action_filters<S: ActionStatus>(
+  request: ActionQuery<S>,
+  target: string,
+) -> Slice<Filter> {
+  [
+    condition("incident_id = ?", request.incident_id),
+    condition("check_name = ?", request.check_name),
+    condition(target, request.target_name),
+    condition("status = ?", request.status.map(|status| status.as_str())),
+    condition("id < ?", request.before),
+  ]
 }
 
 pub fn read_notification_page(
-  db: mut Ref<sql.DB>,
+  db: Reader,
   ctx: context.Context,
-  request: NotificationQuery,
-) -> Result<NotificationPage, error> {
-  let (query, query_args) = build_action_page_query(
+  request: ActionQuery<NotificationStatus>,
+) -> Result<Page<NotificationRecord>, error> {
+  let filters = action_filters(request, "destination = ?")
+  read_page(
+    db,
+    ctx,
     SELECT_NOTIFICATION_FIELDS,
-    request.incident_id,
-    request.check_name,
-    "destination",
-    request.destination,
-    request.status.map(|s| s.as_str()),
-    request.before,
-    request.limit,
-  )
-  let mut rows = db.QueryContext(ctx, query, query_args...)?
-  let (notifications, next_before) = collect_page(
-    rows,
+    filters,
     request.limit,
     scan_notification,
-  )?
-  Ok(NotificationPage { notifications, next_before })
+  )
 }
+
+const SELECT_ATTEMPT_FIELDS = "SELECT id, notification_id, attempt_number, attempted_at_ms, duration_ms,
+     outcome, status_code, error_code, detail
+     FROM notification_attempts"
 
 fn scan_attempt(
   row: mut RowScanner,
@@ -1191,38 +1118,33 @@ fn scan_attempt(
 }
 
 pub fn read_notification_attempts_page(
-  db: mut Ref<sql.DB>,
+  db: Reader,
   ctx: context.Context,
   request: AttemptQuery,
-) -> Result<AttemptPage, error> {
-  let id = request.notification_id
-  let limit = request.limit
-  let cap = limit + 1
-  let boundary = request.before.map_or("", |_| " AND id < ?")
-  let base = "SELECT id, notification_id, attempt_number, attempted_at_ms, duration_ms,
-     outcome, status_code, error_code, detail
-     FROM notification_attempts
-     WHERE notification_id = ?"
-  let query = f"{base}{boundary} ORDER BY id DESC LIMIT ?"
-  let mut rows = match request.before {
-    Some(before) => db.QueryContext(ctx, query, id, before, cap)?,
-    None => db.QueryContext(ctx, query, id, cap)?,
-  }
-  let (attempts, next_before) = collect_page(rows, limit, scan_attempt)?
-  Ok(AttemptPage { attempts, next_before })
+) -> Result<Page<NotificationAttemptRecord>, error> {
+  let filters = [
+    condition("notification_id = ?", Some(request.notification_id)),
+    condition("id < ?", request.before),
+  ]
+  read_page(
+    db,
+    ctx,
+    SELECT_ATTEMPT_FIELDS,
+    filters,
+    request.limit,
+    scan_attempt,
+  )
 }
 
 pub fn attempts_for_notifications(
-  db: mut Ref<sql.DB>,
+  db: Reader,
   ctx: context.Context,
   notification_ids: Slice<int64>,
 ) -> Result<Map<int64, Slice<NotificationAttemptRecord>>, error> {
   let mut out = Map.new<int64, Slice<NotificationAttemptRecord>>()
   if notification_ids.is_empty() { return Ok(out) }
   let (placeholders, args) = in_clause(notification_ids)
-  let query = f"SELECT id, notification_id, attempt_number, attempted_at_ms, duration_ms,
-       outcome, status_code, error_code, detail
-     FROM notification_attempts
+  let query = f"{SELECT_ATTEMPT_FIELDS}
      WHERE notification_id IN ({placeholders})
      ORDER BY notification_id ASC, id DESC"
   let mut rows = db.QueryContext(ctx, query, args...)?
@@ -1238,7 +1160,7 @@ pub fn attempts_for_notifications(
 }
 
 pub fn automation_by_id(
-  db: mut Ref<sql.DB>,
+  db: Reader,
   ctx: context.Context,
   id: int64,
 ) -> Result<Option<AutomationRecord>, error> {
@@ -1252,27 +1174,19 @@ pub fn automation_by_id(
 }
 
 pub fn read_automation_page(
-  db: mut Ref<sql.DB>,
+  db: Reader,
   ctx: context.Context,
-  request: AutomationQuery,
-) -> Result<AutomationPage, error> {
-  let (query, query_args) = build_action_page_query(
+  request: ActionQuery<AutomationStatus>,
+) -> Result<Page<AutomationRecord>, error> {
+  let filters = action_filters(request, "automation_name = ?")
+  read_page(
+    db,
+    ctx,
     SELECT_AUTOMATION_FIELDS,
-    request.incident_id,
-    request.check_name,
-    "automation_name",
-    request.automation_name,
-    request.status.map(|s| s.as_str()),
-    request.before,
-    request.limit,
-  )
-  let mut rows = db.QueryContext(ctx, query, query_args...)?
-  let (automations, next_before) = collect_page(
-    rows,
+    filters,
     request.limit,
     scan_automation,
-  )?
-  Ok(AutomationPage { automations, next_before })
+  )
 }
 
 fn in_clause(ids: Slice<int64>) -> (string, Slice<Unknown>) {
@@ -1281,7 +1195,7 @@ fn in_clause(ids: Slice<int64>) -> (string, Slice<Unknown>) {
 }
 
 pub fn action_summaries_for_incidents(
-  db: mut Ref<sql.DB>,
+  db: Reader,
   ctx: context.Context,
   ids: Slice<int64>,
 ) -> Result<Map<int64, IncidentActionSummary>, error> {

@@ -25,7 +25,7 @@ struct ServerInput {
   auth: string,
   storage: StorageInput,
   admin: AdminInput,
-  tls: TlsInput,
+  tls: server.TlsFiles,
   startup_grace: string,
   max_concurrent_probes: int,
   incidents: IncidentsInput,
@@ -128,9 +128,6 @@ struct SilenceInput {
 }
 
 #[toml]
-struct TlsInput { certificate_file: string, key_file: string }
-
-#[toml]
 struct StorageInput { path: string }
 
 #[toml]
@@ -175,13 +172,9 @@ struct ReaderInput {
   revoked: bool,
 }
 
-struct DecodedConfig { input: SectionsInput, fields: Map<string, Unknown> }
+type Fields = Map<string, Unknown>
 
 fn parse(contents: Slice<byte>) -> Result<Config, error> {
-  validate_config(decode_toml(contents)?)
-}
-
-fn decode_toml(contents: Slice<byte>) -> Result<DecodedConfig, error> {
   // keep exact key spelling and distinguish missing secret selectors and check fields from empty ones.
   let mut fields = Map.new<string, Unknown>()
   toml
@@ -205,7 +198,7 @@ fn decode_toml(contents: Slice<byte>) -> Result<DecodedConfig, error> {
     .Decode(&input)
     .map_err(decode_error)
     .wrap_err("decode config sections")?
-  Ok(DecodedConfig { input, fields })
+  validate_config(input, fields)
 }
 
 fn decode_error(err: error) -> error {
@@ -219,14 +212,12 @@ fn decode_error(err: error) -> error {
   errors.New("invalid TOML value")
 }
 
-fn validate_keys(fields: Map<string, Unknown>) -> Result<(), error> {
+fn validate_keys(fields: Fields) -> Result<(), error> {
   for (key, value) in fields {
     if key != strings.ToLower(key) {
       return Err(errors.New("config keys must be lowercase"))
     }
-    if let Some(table) = assert_type<Map<string, Unknown>>(value) {
-      validate_keys(table)?
-    }
+    if let Some(table) = assert_type<Fields>(value) { validate_keys(table)? }
   }
   Ok(())
 }

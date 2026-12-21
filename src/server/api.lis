@@ -9,6 +9,12 @@ import "go:time"
 
 import "storage"
 
+const INCIDENTS_CURSOR = "incidents:list"
+
+const NOTIFICATIONS_CURSOR = "notifications:list"
+
+const AUTOMATIONS_CURSOR = "automations:list"
+
 #[json]
 struct ServerInfo {
   started_at_ms: int64,
@@ -236,6 +242,7 @@ struct Failure { code: string, message: string }
 #[json]
 struct ErrorBody { error: Failure }
 
+#[iterate]
 pub enum Read {
   Server,
   Status,
@@ -262,79 +269,74 @@ pub enum Read {
 pub struct ReadRoute {
   pub path: string,
   pub operation: Read,
+  scope: ReadScope,
+  allows_query: bool,
 }
 
 pub fn read_routes() -> Slice<ReadRoute> {
-  [
-    ReadRoute { path: "/api/v1/server", operation: Read.Server },
-    ReadRoute { path: "/api/v1/status", operation: Read.Status },
-    ReadRoute { path: "/api/v1/checks", operation: Read.Checks },
-    ReadRoute { path: "/api/v1/checks/{id}", operation: Read.Check },
-    ReadRoute { path: "/api/v1/checks/{id}/history", operation: Read.History },
-    ReadRoute {
-      path: "/api/v1/checks/{id}/incident",
-      operation: Read.CheckIncident,
-    },
-    ReadRoute { path: "/api/v1/incidents", operation: Read.Incidents },
-    ReadRoute { path: "/api/v1/incidents/{id}", operation: Read.Incident },
-    ReadRoute {
-      path: "/api/v1/incidents/{id}/transitions",
-      operation: Read.IncidentTransitions,
-    },
-    ReadRoute { path: "/api/v1/silences", operation: Read.Silences },
-    ReadRoute {
-      path: "/api/v1/action-summaries",
-      operation: Read.ActionSummaries,
-    },
-    ReadRoute { path: "/api/v1/notifications", operation: Read.Notifications },
-    ReadRoute {
-      path: "/api/v1/notifications/{id}",
-      operation: Read.Notification,
-    },
-    ReadRoute {
-      path: "/api/v1/notifications/{id}/attempts",
-      operation: Read.NotificationAttempts,
-    },
-    ReadRoute { path: "/api/v1/automations", operation: Read.Automations },
-    ReadRoute { path: "/api/v1/automations/{id}", operation: Read.Automation },
-    ReadRoute { path: "/api/v1/sources", operation: Read.Sources },
-    ReadRoute { path: "/api/v1/sources/{id}", operation: Read.Source },
-    ReadRoute { path: "/api/v1/agents", operation: Read.Agents },
-    ReadRoute { path: "/api/v1/agents/{name}", operation: Read.Agent },
-  ]
-}
-
-fn required_scope(operation: Read) -> ReadScope {
-  match operation {
-    Read.ActionSummaries |
-    Read.Notifications |
-    Read.Notification |
-    Read.NotificationAttempts |
-    Read.Automations |
-    Read.Automation => ReadScope.Actions,
-    Read.Incidents |
-    Read.Incident |
-    Read.IncidentTransitions |
-    Read.CheckIncident |
-    Read.Silences => ReadScope.Incidents,
-    Read.Server |
-    Read.Status |
-    Read.Checks |
-    Read.Check |
-    Read.History |
-    Read.Sources |
-    Read.Source |
-    Read.Agents |
-    Read.Agent => ReadScope.Monitoring,
-  }
+  Read
+    .variants()
+    .map(|operation| {
+      let (path, scope, allows_query) = match operation {
+        Read.Server => ("/api/v1/server", ReadScope.Monitoring, false),
+        Read.Status => ("/api/v1/status", ReadScope.Monitoring, false),
+        Read.Checks => ("/api/v1/checks", ReadScope.Monitoring, false),
+        Read.Check => ("/api/v1/checks/{id}", ReadScope.Monitoring, false),
+        Read.History => (
+          "/api/v1/checks/{id}/history",
+          ReadScope.Monitoring,
+          true,
+        ),
+        Read.CheckIncident => (
+          "/api/v1/checks/{id}/incident",
+          ReadScope.Incidents,
+          false,
+        ),
+        Read.Incidents => ("/api/v1/incidents", ReadScope.Incidents, true),
+        Read.Incident => ("/api/v1/incidents/{id}", ReadScope.Incidents, false),
+        Read.IncidentTransitions => (
+          "/api/v1/incidents/{id}/transitions",
+          ReadScope.Incidents,
+          true,
+        ),
+        Read.Silences => ("/api/v1/silences", ReadScope.Incidents, false),
+        Read.ActionSummaries => (
+          "/api/v1/action-summaries",
+          ReadScope.Actions,
+          true,
+        ),
+        Read.Notifications => ("/api/v1/notifications", ReadScope.Actions, true),
+        Read.Notification => (
+          "/api/v1/notifications/{id}",
+          ReadScope.Actions,
+          false,
+        ),
+        Read.NotificationAttempts => (
+          "/api/v1/notifications/{id}/attempts",
+          ReadScope.Actions,
+          true,
+        ),
+        Read.Automations => ("/api/v1/automations", ReadScope.Actions, true),
+        Read.Automation => (
+          "/api/v1/automations/{id}",
+          ReadScope.Actions,
+          false,
+        ),
+        Read.Sources => ("/api/v1/sources", ReadScope.Monitoring, false),
+        Read.Source => ("/api/v1/sources/{id}", ReadScope.Monitoring, false),
+        Read.Agents => ("/api/v1/agents", ReadScope.Monitoring, false),
+        Read.Agent => ("/api/v1/agents/{name}", ReadScope.Monitoring, false),
+      }
+      ReadRoute { path, operation, scope, allows_query }
+    })
 }
 
 // monitoring reads have at most one identity segment.
-fn read_route(path: string) -> Option<(Read, string)> {
+fn read_route(path: string) -> Option<(ReadRoute, string)> {
   for route in read_routes() {
     let (prefix, rest, parameter) = strings.Cut(route.path, "{")
     if !parameter {
-      if route.path == path { return Some((route.operation, "")) }
+      if route.path == path { return Some((route, "")) }
       continue
     }
     let (_, suffix, _) = strings.Cut(rest, "}")
@@ -344,9 +346,7 @@ fn read_route(path: string) -> Option<(Read, string)> {
     let Some(key) = strings.CutSuffix(tail, suffix) else {
       continue
     }
-    if !key.is_empty() && !key.contains("/") {
-      return Some((route.operation, key))
-    }
+    if !key.is_empty() && !key.contains("/") { return Some((route, key)) }
   }
   None
 }
@@ -389,12 +389,12 @@ fn api_error(response: http.ResponseWriter, reason: ApiError) {
 
 fn serve_monitoring(
   handler: Handler,
+  access: AccessSnapshot,
   response: http.ResponseWriter,
   request: Ref<http.Request>,
   path: string,
   query: string,
 ) {
-  let access = (handler.access)()
   let admin_ok = permits(access.auth, request)
   let grant = if admin_ok {
     None
@@ -414,37 +414,24 @@ fn serve_monitoring(
     api_error(response, ApiError.Method)
     return
   }
-  let Some((operation, key)) = read_route(path) else {
+  let Some((route, key)) = read_route(path) else {
     api_error(response, ApiError.Missing)
     return
   }
   if let Some(reader) = grant {
-    if !reader.has_scope(required_scope(operation)) {
+    if !reader.has_scope(route.scope) {
       api_error(response, ApiError.Forbidden)
       return
     }
   }
-  let req = ReadRequest { operation, key, query }
+  let req = ReadRequest { route, key, query }
   match monitoring_read(handler, access, request.Context(), req, time.Now) {
     Ok(body) => api_json(response, http.StatusOK, body),
     Err(reason) => api_error(response, reason),
   }
 }
 
-struct ReadRequest { operation: Read, key: string, query: string }
-
-fn allows_query(operation: Read) -> bool {
-  match operation {
-    Read.History |
-    Read.Incidents |
-    Read.IncidentTransitions |
-    Read.ActionSummaries |
-    Read.Notifications |
-    Read.NotificationAttempts |
-    Read.Automations => true,
-    _ => false,
-  }
-}
+struct ReadRequest { route: ReadRoute, key: string, query: string }
 
 fn storage_unavailable(_err: error) -> ApiError {
   ApiError.Unavailable
@@ -457,9 +444,10 @@ fn monitoring_read(
   req: ReadRequest,
   clock: fn() -> time.Time,
 ) -> Result<Unknown, ApiError> {
-  let ReadRequest { operation, key, query } = req
-  if query != "" && !allows_query(operation) { return Err(ApiError.Invalid) }
-  match operation {
+  let ReadRequest { route, key, query } = req
+  if query != "" && !route.allows_query { return Err(ApiError.Invalid) }
+  let records = handler.history.map(|h| Records { db: h.db, checks: h.checks })
+  match route.operation {
     Read.History => {
       let history = handler.history.ok_or(ApiError.Missing)?
       if history.checks.get(key).is_none() { return Err(ApiError.Missing) }
@@ -517,43 +505,76 @@ fn monitoring_read(
         },
       )
     },
-    Read.Incidents => Ok(list_incidents(handler.incidents, ctx, query)?),
+    Read.Incidents => Ok(list_incidents(records, ctx, parse_incidents(query)?)?),
     Read.Incident => {
       let id = parse_positive_id(key)?
-      let incidents = handler.incidents.ok_or(ApiError.Missing)?
+      let incidents = records.ok_or(ApiError.Missing)?
       let record = get_incident(incidents, ctx, id)?
       Ok(incident_info(record, incidents.checks))
     },
     Read.IncidentTransitions => {
       let id = parse_positive_id(key)?
-      let request = transition_query(id, query)?
-      let incidents = handler.incidents.ok_or(ApiError.Missing)?
+      let cursor_key = transition_key(id)
+      let (limit, before) = parse_page_query(
+        query,
+        cursor_key,
+        storage.INCIDENTS_LIMIT,
+      )?
+      let request = storage.TransitionQuery { incident_id: id, limit, before }
+      let incidents = records.ok_or(ApiError.Missing)?
       let _ = get_incident(incidents, ctx, id)?
       Ok(list_incident_transitions(incidents, ctx, request)?)
     },
     Read.CheckIncident => {
-      let incidents = handler.incidents.ok_or(ApiError.Missing)?
+      let incidents = records.ok_or(ApiError.Missing)?
       let check = incidents.checks.get(key).ok_or(ApiError.Missing)?
-      let state = (incidents.check_state)(ctx, key).map_err(storage_unavailable)?
+      let state = storage
+        .read_check_incident_state(incidents.db, ctx, key)
+        .map_err(storage_unavailable)?
       Ok(check_incident_info(check, state))
     },
     Read.Silences => Ok(list_silences(access.silences, clock().UnixMilli())),
-    Read.ActionSummaries => Ok(list_action_summaries(handler, ctx, query)?),
-    Read.Notifications => Ok(list_notifications(handler, ctx, query)?),
+    Read.ActionSummaries => Ok(
+      list_action_summaries(records, handler.dry_run, ctx, query)?,
+    ),
+    Read.Notifications => Ok(
+      list_notifications(
+        records,
+        handler.dry_run,
+        ctx,
+        parse_action_list_params(
+          query,
+          NOTIFICATIONS_CURSOR,
+          "destination",
+          storage.parse_notification_status,
+        )?,
+      )?,
+    ),
     Read.Notification => {
       let id = parse_positive_id(key)?
-      let actions = handler.actions.ok_or(ApiError.Missing)?
+      let actions = records.ok_or(ApiError.Missing)?
       let record = get_notification(actions, ctx, id)?
       Ok(notification_info(record, actions.checks))
     },
     Read.NotificationAttempts => {
       let id = parse_positive_id(key)?
-      Ok(list_notification_attempts(handler.actions, ctx, id, query)?)
+      Ok(list_notification_attempts(records, ctx, id, query)?)
     },
-    Read.Automations => Ok(list_automations(handler.actions, ctx, query)?),
+    Read.Automations => Ok(
+      list_automations(
+        records,
+        ctx,
+        parse_action_list_params(
+          query,
+          AUTOMATIONS_CURSOR,
+          "automation",
+          storage.parse_automation_status,
+        )?,
+      )?,
+    ),
     Read.Automation => {
       let id = parse_positive_id(key)?
-      let actions = handler.actions.ok_or(ApiError.Missing)?
+      let actions = records.ok_or(ApiError.Missing)?
       let record = get_automation(actions, ctx, id)?
       Ok(automation_info(record, actions.checks))
     },
@@ -614,26 +635,16 @@ fn check_list(
   let Some(history) = history_opt else {
     return Ok([])
   }
-  let ids = history.check_ids
-  let mut checks = Slice.make<CheckInfo>(0).reserve(ids.length())
-  for id in ids {
-    let check = history.checks.get(id).ok_or(ApiError.Missing)?
-    let (latest, stale) = history
-      .current(id, check, samples, now)
-      .map_err(storage_unavailable)?
-    checks = checks.append(
-      CheckInfo {
-        id,
-        name: check.name,
-        kind: probe_kind_code(check_kind(check)),
-        group: check.group,
-        link: check.link,
-        stale,
-        latest,
-      },
-    )
-  }
-  Ok(checks)
+  let statuses = history.statuses(samples, now).map_err(storage_unavailable)?
+  Ok(statuses.map(|status| CheckInfo {
+    id: status.id,
+    name: status.name,
+    kind: probe_kind_code(status.kind),
+    group: status.group,
+    link: status.link,
+    stale: status.stale,
+    latest: status.latest,
+  }))
 }
 
 fn agent_contacts(
@@ -760,16 +771,12 @@ fn list_silences(silences: Slice<Silence>, now_ms: int64) -> SilenceList {
   SilenceList { silences: items }
 }
 
-fn list_incidents(
-  incidents_opt: Option<Incidents>,
-  ctx: context.Context,
-  query: string,
-) -> Result<IncidentList, ApiError> {
+fn parse_incidents(query: string) -> Result<storage.IncidentQuery, ApiError> {
   let mut request = storage.IncidentQuery { limit: storage.INCIDENTS_LIMIT, .. }
   for (key, value) in parse_params(query)? {
     match key {
       "limit" => request.limit = parse_limit(value, storage.INCIDENTS_LIMIT)?,
-      "cursor" => request.before = Some(parse_cursor("incidents:list", value)?),
+      "cursor" => request.before = Some(parse_cursor(INCIDENTS_CURSOR, value)?),
       "state" => match value {
         "firing" | "recovered" => request.state = Some(value),
         _ => return Err(ApiError.Invalid),
@@ -781,21 +788,33 @@ fn list_incidents(
       _ => return Err(ApiError.Invalid),
     }
   }
+  Ok(request)
+}
+
+fn list_incidents(
+  incidents_opt: Option<Records>,
+  ctx: context.Context,
+  request: storage.IncidentQuery,
+) -> Result<IncidentList, ApiError> {
   let Some(incidents) = incidents_opt else {
     return Ok(IncidentList { incidents: [], next_cursor: None })
   }
-  let page = (incidents.page)(ctx, request).map_err(storage_unavailable)?
-  let items = page.incidents.map(|rec| incident_info(rec, incidents.checks))
-  let next_cursor = page.next_before.map(|n| cursor_for("incidents:list", n))
+  let page = storage
+    .read_incident_page(incidents.db, ctx, request)
+    .map_err(storage_unavailable)?
+  let items = page.items.map(|rec| incident_info(rec, incidents.checks))
+  let next_cursor = page.next_before.map(|n| cursor_for(INCIDENTS_CURSOR, n))
   Ok(IncidentList { incidents: items, next_cursor })
 }
 
 fn get_incident(
-  incidents: Incidents,
+  incidents: Records,
   ctx: context.Context,
   id: int64,
 ) -> Result<storage.IncidentRecord, ApiError> {
-  let record = (incidents.by_id)(ctx, id).map_err(storage_unavailable)?
+  let record = storage
+    .incident_by_id(incidents.db, ctx, id)
+    .map_err(storage_unavailable)?
   record.ok_or(ApiError.Missing)
 }
 
@@ -803,26 +822,18 @@ fn transition_key(id: int64) -> string {
   f"incident:{id}"
 }
 
-fn transition_query(
-  id: int64,
-  query: string,
-) -> Result<storage.TransitionQuery, ApiError> {
-  let key = transition_key(id)
-  let (limit, before) = parse_page_query(query, key, storage.INCIDENTS_LIMIT)?
-  Ok(storage.TransitionQuery { incident_id: id, limit, before })
-}
-
 fn list_incident_transitions(
-  incidents: Incidents,
+  incidents: Records,
   ctx: context.Context,
   request: storage.TransitionQuery,
 ) -> Result<TransitionPage, ApiError> {
-  let page = (incidents.transitions)(ctx, request).map_err(storage_unavailable)?
-  let transitions = page.transitions.map(transition_info)
-  let next_cursor = page.next_before.map(|n| cursor_for(
-    transition_key(request.incident_id),
-    n,
-  ))
+  let id = request.incident_id
+  let key = transition_key(id)
+  let page = storage
+    .incident_transitions_page(incidents.db, ctx, request)
+    .map_err(storage_unavailable)?
+  let transitions = page.items.map(transition_info)
+  let next_cursor = page.next_before.map(|n| cursor_for(key, n))
   Ok(TransitionPage { transitions, next_cursor })
 }
 
@@ -895,22 +906,13 @@ fn automation_info(
   }
 }
 
-struct ActionListParams<S> {
-  incident_id: Option<int64>,
-  check_name: Option<string>,
-  target_name: Option<string>,
-  status: Option<S>,
-  limit: int,
-  before: Option<int64>,
-}
-
 fn parse_action_list_params<S>(
   query: string,
   cursor_key: string,
   target_param: string,
   parse_status: fn(string) -> Result<S, error>,
-) -> Result<ActionListParams<S>, ApiError> {
-  let mut out: ActionListParams<S> = ActionListParams {
+) -> Result<storage.ActionQuery<S>, ApiError> {
+  let mut out: storage.ActionQuery<S> = storage.ActionQuery {
     limit: storage.INCIDENTS_LIMIT,
     ..,
   }
@@ -948,20 +950,21 @@ struct ActionSummaryInfo {
 struct ActionSummaryList { dry_run: bool, summaries: Slice<ActionSummaryInfo> }
 
 fn action_summaries(
-  actions_opt: Option<Actions>,
+  actions_opt: Option<Records>,
   ctx: context.Context,
   ids: Slice<int64>,
 ) -> Result<Map<int64, storage.IncidentActionSummary>, ApiError> {
   match actions_opt {
-    Some(actions) if !ids.is_empty() => (actions.summaries)(ctx, ids).map_err(
-      storage_unavailable,
-    ),
+    Some(actions) if !ids.is_empty() => storage
+      .action_summaries_for_incidents(actions.db, ctx, ids)
+      .map_err(storage_unavailable),
     _ => Ok(Map.new()),
   }
 }
 
 fn list_action_summaries(
-  handler: Handler,
+  records: Option<Records>,
+  dry_run: bool,
   ctx: context.Context,
   query: string,
 ) -> Result<ActionSummaryList, ApiError> {
@@ -980,55 +983,35 @@ fn list_action_summaries(
       ids = ids.append(id)
     }
   }
-  let totals = action_summaries(handler.actions, ctx, ids)?
+  let totals = action_summaries(records, ctx, ids)?
   let summaries = ids.map(|incident_id| ActionSummaryInfo {
     incident_id,
     counts: totals
       .get(incident_id)
       .unwrap_or(storage.IncidentActionSummary { .. }),
   })
-  Ok(ActionSummaryList { dry_run: handler.dry_run, summaries })
+  Ok(ActionSummaryList { dry_run, summaries })
 }
 
 fn list_notifications(
-  handler: Handler,
+  records: Option<Records>,
+  dry_run: bool,
   ctx: context.Context,
-  query: string,
+  request: storage.ActionQuery<storage.NotificationStatus>,
 ) -> Result<NotificationList, ApiError> {
-  let key = "notifications:list"
-  let params = parse_action_list_params(
-    query,
-    key,
-    "destination",
-    storage.parse_notification_status,
-  )?
-  let request = storage.NotificationQuery {
-    incident_id: params.incident_id,
-    check_name: params.check_name,
-    destination: params.target_name,
-    status: params.status,
-    limit: params.limit,
-    before: params.before,
-  }
-  let Some(actions) = handler.actions else {
+  let key = NOTIFICATIONS_CURSOR
+  let Some(actions) = records else {
     return Ok(
-      NotificationList {
-        dry_run: handler.dry_run,
-        notifications: [],
-        next_cursor: None,
-      },
+      NotificationList { dry_run, notifications: [], next_cursor: None },
     )
   }
-  let page = (actions.notifications)(ctx, request).map_err(
-    |_| ApiError.Unavailable,
-  )?
-  let items = page.notifications.map(|rec| notification_info(
-    rec,
-    actions.checks,
-  ))
+  let page = storage
+    .read_notification_page(actions.db, ctx, request)
+    .map_err(storage_unavailable)?
+  let items = page.items.map(|rec| notification_info(rec, actions.checks))
   Ok(
     NotificationList {
-      dry_run: handler.dry_run,
+      dry_run,
       notifications: items,
       next_cursor: page.next_before.map(|n| cursor_for(key, n)),
     },
@@ -1036,17 +1019,17 @@ fn list_notifications(
 }
 
 fn get_notification(
-  actions: Actions,
+  actions: Records,
   ctx: context.Context,
   id: int64,
 ) -> Result<storage.NotificationRecord, ApiError> {
-  (actions.notification_by_id)(ctx, id).map_err(|_| ApiError.Unavailable)?.ok_or(
+  storage.notification_by_id(actions.db, ctx, id).map_err(storage_unavailable)?.ok_or(
     ApiError.Missing,
   )
 }
 
 fn list_notification_attempts(
-  actions_opt: Option<Actions>,
+  actions_opt: Option<Records>,
   ctx: context.Context,
   id: int64,
   query: string,
@@ -1056,42 +1039,30 @@ fn list_notification_attempts(
   let request = storage.AttemptQuery { notification_id: id, limit, before }
   let actions = actions_opt.ok_or(ApiError.Missing)?
   let _ = get_notification(actions, ctx, id)?
-  let page = (actions.attempts)(ctx, request).map_err(|_| ApiError.Unavailable)?
+  let page = storage
+    .read_notification_attempts_page(actions.db, ctx, request)
+    .map_err(storage_unavailable)?
   Ok(
     NotificationAttemptList {
-      attempts: page.attempts.map(attempt_info),
+      attempts: page.items.map(attempt_info),
       next_cursor: page.next_before.map(|n| cursor_for(key, n)),
     },
   )
 }
 
 fn list_automations(
-  actions_opt: Option<Actions>,
+  actions_opt: Option<Records>,
   ctx: context.Context,
-  query: string,
+  request: storage.ActionQuery<storage.AutomationStatus>,
 ) -> Result<AutomationList, ApiError> {
-  let key = "automations:list"
-  let params = parse_action_list_params(
-    query,
-    key,
-    "automation",
-    storage.parse_automation_status,
-  )?
-  let request = storage.AutomationQuery {
-    incident_id: params.incident_id,
-    check_name: params.check_name,
-    automation_name: params.target_name,
-    status: params.status,
-    limit: params.limit,
-    before: params.before,
-  }
+  let key = AUTOMATIONS_CURSOR
   let Some(actions) = actions_opt else {
     return Ok(AutomationList { automations: [], next_cursor: None })
   }
-  let page = (actions.automations)(ctx, request).map_err(
-    |_| ApiError.Unavailable,
-  )?
-  let items = page.automations.map(|rec| automation_info(rec, actions.checks))
+  let page = storage
+    .read_automation_page(actions.db, ctx, request)
+    .map_err(storage_unavailable)?
+  let items = page.items.map(|rec| automation_info(rec, actions.checks))
   Ok(
     AutomationList {
       automations: items,
@@ -1101,11 +1072,11 @@ fn list_automations(
 }
 
 fn get_automation(
-  actions: Actions,
+  actions: Records,
   ctx: context.Context,
   id: int64,
 ) -> Result<storage.AutomationRecord, ApiError> {
-  (actions.automation_by_id)(ctx, id).map_err(|_| ApiError.Unavailable)?.ok_or(
+  storage.automation_by_id(actions.db, ctx, id).map_err(storage_unavailable)?.ok_or(
     ApiError.Missing,
   )
 }
@@ -1180,7 +1151,9 @@ fn read_history(
 ) -> Result<HistoryPage, ApiError> {
   let (limit, before) = parse_page_query(query, id, storage.HISTORY_LIMIT)?
   let request = storage.HistoryQuery { name: id, limit, before }
-  let page = (history.page)(ctx, request).map_err(storage_unavailable)?
+  let page = storage
+    .history_page(history.db, ctx, request)
+    .map_err(storage_unavailable)?
   let next_cursor = page.next_before.map(|n| cursor_for(id, n))
-  Ok(HistoryPage { samples: page.samples, next_cursor })
+  Ok(HistoryPage { samples: page.items, next_cursor })
 }

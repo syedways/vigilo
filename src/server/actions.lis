@@ -31,7 +31,6 @@ struct ResolvedHttpTarget {
 }
 
 struct ResolvedNtfy {
-  fingerprint: string,
   base_url: string,
   topic: string,
   token: Option<string>,
@@ -41,32 +40,17 @@ struct ResolvedNtfy {
 }
 
 struct ResolvedWebhook {
-  fingerprint: string,
   target: ResolvedHttpTarget,
   method: string,
   headers: Map<string, string>,
 }
 
-enum ResolvedNotification {
+enum ResolvedTarget {
   Ntfy(ResolvedNtfy),
   Webhook(ResolvedWebhook),
 }
 
-impl ResolvedNotification {
-  fn fingerprint(self) -> string {
-    match self {
-      ResolvedNotification.Ntfy(ntfy) => ntfy.fingerprint,
-      ResolvedNotification.Webhook(hook) => hook.fingerprint,
-    }
-  }
-
-  fn timeout(self) -> time.Duration {
-    match self {
-      ResolvedNotification.Ntfy(ntfy) => ntfy.timeout,
-      ResolvedNotification.Webhook(hook) => hook.target.timeout,
-    }
-  }
-}
+struct ResolvedNotification { fingerprint: string, target: ResolvedTarget }
 
 struct ActionRuntime {
   settings: ActionSettings,
@@ -161,7 +145,7 @@ fn load_action_runtime(
 ) -> Result<ActionRuntime, error> {
   let mut notifications = Map.new<string, ResolvedNotification>()
   for (id, cfg) in settings.notifications {
-    let resolved = match cfg.target {
+    let (fingerprint, target) = match cfg.target {
       NotificationTarget.Ntfy { base_url, topic, token, priority, click_url } => {
         let topic_val = secret
           .read_ntfy_topic(topic, credentials_dir)
@@ -182,17 +166,15 @@ fn load_action_runtime(
           base_url,
           topic_val,
         ])
-        ResolvedNotification.Ntfy(
-          ResolvedNtfy {
-            fingerprint,
-            base_url,
-            topic: topic_val,
-            token: token_val,
-            priority,
-            click_url,
-            timeout: cfg.timeout,
-          },
-        )
+        let ntfy = ResolvedNtfy {
+          base_url,
+          topic: topic_val,
+          token: token_val,
+          priority,
+          click_url,
+          timeout: cfg.timeout,
+        }
+        (fingerprint, ResolvedTarget.Ntfy(ntfy))
       },
       NotificationTarget.Webhook {
         url: target_url,
@@ -227,12 +209,11 @@ fn load_action_runtime(
           }
         }
         let fingerprint = fingerprint_parts(parts)
-        ResolvedNotification.Webhook(
-          ResolvedWebhook { fingerprint, target, method, headers },
-        )
+        let hook = ResolvedWebhook { target, method, headers }
+        (fingerprint, ResolvedTarget.Webhook(hook))
       },
     }
-    notifications[id] = resolved
+    notifications[id] = ResolvedNotification { fingerprint, target }
   }
 
   let mut automations = Map.new<string, ResolvedHttpTarget>()
@@ -267,7 +248,7 @@ fn load_action_runtime(
 fn runtime_fingerprints(runtime: ActionRuntime) -> Map<string, string> {
   let mut out = Map.new<string, string>()
   for (id, dest) in runtime.notifications {
-    out[id] = dest.fingerprint()
+    out[id] = dest.fingerprint
   }
   out
 }
@@ -280,18 +261,18 @@ fn dispatch_plan_for_check(
 ) -> storage.DispatchPlan {
   let mut notifications: Slice<storage.NotificationRule> = []
   for id in runtime.notification_ids {
-    let Some(cfg) = settings.notifications.get(id) else {
+    let (Some(cfg), Some(dest)) = (
+      settings.notifications.get(id),
+      runtime.notifications.get(id),
+    ) else {
       continue
     }
     if !cfg.matches(check_id, check.group) { continue }
-    let fingerprint = runtime.notifications
-      .get(id)
-      .map_or("", |dest| dest.fingerprint())
     notifications = notifications.append(
       storage.NotificationRule {
         destination: id,
         destination_kind: cfg.kind(),
-        destination_fingerprint: fingerprint,
+        destination_fingerprint: dest.fingerprint,
         events: cfg.events,
         cooldown_ms: cfg.cooldown.Milliseconds(),
         max_attempts: runtime.settings.max_attempts,
@@ -530,48 +511,41 @@ fn send_http_request(
   Ok(response.StatusCode)
 }
 
+fn transport_failure(
+  reason: FailureReason,
+  detail: string,
+) -> storage.RequestFailure {
+  let code = failure_reason_code(reason)
+  storage.RequestFailure.Transport { code, detail }
+}
+
 fn classify_notification_error(err: error) -> storage.RequestFailure {
-  if let Some((reason, detail)) = classify_dns_or_timeout(err) {
-    let code = if reason == FailureReason.Timeout { "timeout" } else { "dns" }
-    return storage.RequestFailure.Transport { code, detail }
+  match transport_error(err) {
+    Some((reason, detail)) => transport_failure(reason, detail),
+    None => request_failure("notification request failed"),
   }
-  if let Some(detail) = classify_tls_error(err) {
-    return storage.RequestFailure.Transport { code: "tls", detail }
-  }
-  if let Some(detail) = classify_connect_error(err) {
-    return storage.RequestFailure.Transport { code: "connect", detail }
-  }
-  request_failure("notification request failed")
 }
 
 fn classify_automation_error(err: error) -> storage.AutomationResult {
-  if let Some((reason, detail)) = classify_dns_or_timeout(err) {
-    if errors.AsType<Ref<net.DNSError>>(err).is_some() {
-      let code = if reason == FailureReason.Dns { "dns" } else { "timeout" }
-      return storage.AutomationResult.Failed(
-        storage.RequestFailure.Transport { code, detail },
-      )
-    }
-    return storage.AutomationResult.Uncertain {
-      code: "timeout",
-      detail: "automation timed out; outcome uncertain",
-    }
-  }
-  if let Some(detail) = classify_tls_error(err) {
-    return storage.AutomationResult.Failed(
-      storage.RequestFailure.Transport { code: "tls", detail },
-    )
-  }
-  if errors.Is(err, syscall.ECONNRESET) {
-    return storage.AutomationResult.Uncertain {
-      code: "connect",
-      detail: "connection reset; outcome uncertain",
-    }
-  }
-  if let Some(detail) = classify_connect_error(err) {
-    return storage.AutomationResult.Failed(
-      storage.RequestFailure.Transport { code: "connect", detail },
-    )
+  match transport_error(err) {
+    Some((FailureReason.Timeout, _)) if errors
+      .AsType<Ref<net.DNSError>>(err)
+      .is_none() => {
+      return storage.AutomationResult.Uncertain {
+        code: "timeout",
+        detail: "automation timed out; outcome uncertain",
+      }
+    },
+    Some((FailureReason.Connect, _)) if errors.Is(err, syscall.ECONNRESET) => {
+      return storage.AutomationResult.Uncertain {
+        code: "connect",
+        detail: "connection reset; outcome uncertain",
+      }
+    },
+    Some((reason, detail)) => return storage.AutomationResult.Failed(
+      transport_failure(reason, detail),
+    ),
+    None => (),
   }
   let detail = if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
     "connection interrupted; outcome uncertain"
@@ -900,7 +874,7 @@ impl ActionWorker {
       )
       return
     }
-    if dest.fingerprint() != notif.destination_fingerprint {
+    if dest.fingerprint != notif.destination_fingerprint {
       self.fail_notification(notif, now_ms, "destination configuration changed")
       return
     }
@@ -908,18 +882,15 @@ impl ActionWorker {
       .get(notif.check_name)
       .map_or(notif.check_name, |c| c.name)
     let started = time.Now()
-    let req_res = match dest {
-      ResolvedNotification.Ntfy(ntfy) => build_ntfy_request(
-        self.ctx,
-        ntfy,
-        notif,
-        check_name,
+    let ctx = self.ctx
+    let (timeout, req_res) = match dest.target {
+      ResolvedTarget.Ntfy(ntfy) => (
+        ntfy.timeout,
+        build_ntfy_request(ctx, ntfy, notif, check_name),
       ),
-      ResolvedNotification.Webhook(hook) => build_webhook_request(
-        self.ctx,
-        hook,
-        notif,
-        check_name,
+      ResolvedTarget.Webhook(hook) => (
+        hook.target.timeout,
+        build_webhook_request(ctx, hook, notif, check_name),
       ),
     }
     let result = match req_res {
@@ -928,7 +899,7 @@ impl ActionWorker {
       )),
       Ok(req) => {
         let mut http_req = req
-        let res = send_http_request(dest.timeout(), http_req)
+        let res = send_http_request(timeout, http_req)
         if let Err(err) = res {
           if self.ctx.Err().is_some() && errors.Is(err, context.Canceled) {
             // startup reconciles interrupted requests and their cooldown waiters.

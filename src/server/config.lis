@@ -633,6 +633,7 @@ fn validate_tcp_address(address: string) -> Result<string, error> {
   Ok(net.JoinHostPort(host, port_text))
 }
 
+#[toml]
 pub struct TlsFiles {
   pub certificate_file: string,
   pub key_file: string,
@@ -768,6 +769,11 @@ fn parse_depends_on(
   sort_unique(items, f"check {id} depends_on")
 }
 
+enum Visit {
+  Active,
+  Complete,
+}
+
 pub fn validate_check_dependencies(
   checks: Map<string, Check>,
 ) -> Result<(), error> {
@@ -782,7 +788,7 @@ pub fn validate_check_dependencies(
       }
     }
   }
-  let mut state = Map.new<string, int>()
+  let mut state = Map.new<string, Visit>()
   for id in ids {
     visit_dependency(id, checks, state)?
   }
@@ -792,20 +798,22 @@ pub fn validate_check_dependencies(
 fn visit_dependency(
   id: string,
   checks: Map<string, Check>,
-  state: mut Map<string, int>,
+  state: mut Map<string, Visit>,
 ) -> Result<(), error> {
   match state.get(id) {
-    Some(2) => return Ok(()),
-    Some(1) => return Err(errors.New(f"check dependency cycle involving {id}")),
-    _ => (),
+    Some(Visit.Complete) => return Ok(()),
+    Some(Visit.Active) => return Err(errors.New(
+      f"check dependency cycle involving {id}",
+    )),
+    None => (),
   }
-  state[id] = 1
+  state[id] = Visit.Active
   if let Some(check) = checks.get(id) {
     for dep in check.depends_on {
       visit_dependency(dep, checks, state)?
     }
   }
-  state[id] = 2
+  state[id] = Visit.Complete
   Ok(())
 }
 
