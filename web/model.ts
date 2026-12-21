@@ -426,6 +426,13 @@ function sameResult(a: unknown, b: unknown): boolean {
   );
 }
 
+function addRun(runs: Map<string, ReportResult>, key: string, result: ReportResult) {
+  const previous = runs.get(key);
+  if (previous) return sameResult(previous, result);
+  runs.set(key, result);
+  return true;
+}
+
 // compare every available result for this check and source before deduplicating or dropping old rows.
 export function checkReports(known: ReportKind | undefined, samples: readonly (Sample | null)[]) {
   const runs = new Map<string, ReportResult>();
@@ -433,10 +440,7 @@ export function checkReports(known: ReportKind | undefined, samples: readonly (S
     const result = sample?.result;
     if (!result) continue;
     known = mergeKind(known, result.collector ?? "job");
-    const key = runKey(result);
-    const previous = runs.get(key);
-    if (previous && !sameResult(previous, result)) throw new Error("Conflicting run");
-    runs.set(key, result);
+    if (!addRun(runs, runKey(result), result)) throw new Error("Conflicting run");
   }
   return known;
 }
@@ -507,12 +511,19 @@ export function isDetail(value: unknown): value is CheckDetail {
 }
 
 export function historyFor(id: string) {
-  return (value: unknown): value is HistoryPage =>
-    record(value) &&
-    Array.isArray(value.samples) &&
-    value.samples.length <= 100 &&
-    value.samples.every((sample) => isSample(sample, id)) &&
-    cursor(value.next_cursor);
+  return (value: unknown): value is HistoryPage => {
+    // a single page cannot span a run id's expiration and reuse.
+    const runs = new Map<string, ReportResult>();
+    return (
+      record(value) &&
+      Array.isArray(value.samples) &&
+      value.samples.length <= 100 &&
+      value.samples.every(
+        (sample) => isSample(sample, id) && (!sample.result || addRun(runs, sample.result.run_id, sample.result)),
+      ) &&
+      cursor(value.next_cursor)
+    );
+  };
 }
 
 function ordered<T>(rows: unknown, valid: (value: unknown) => value is T, key: (row: T) => string): rows is T[] {

@@ -641,6 +641,9 @@ describe("Interactive dashboard", () => {
       await rejected();
       samples = [mount, missing];
       await rejected();
+      const conflictingTimes = [file, { ...file, checked_at_ms: 3, result: { ...file.result, observed_at_ms: 3 } }];
+      samples = conflictingTimes;
+      await rejected();
       samples = [deadline, job, file];
       await rejected();
       samples = [deadline];
@@ -648,7 +651,7 @@ describe("Interactive dashboard", () => {
       expect(ui.live.textContent).toContain("Live");
       const more = () => ui.main.querySelector<HTMLButtonElement>(".history-actions button")!;
       // a deadline leaves the collector unknown until the first valid result, even on an older page.
-      for (older of [[job, file], [file, mount], [mount, missing], ...malformed.map(row => [row])]) {
+      for (older of [[job, file], [file, mount], [mount, missing], conflictingTimes, ...malformed.map(row => [row])]) {
         more().click();
         await Bun.sleep(0);
         expect(ui.main.querySelectorAll("[data-vigilo-history] tbody tr")).toHaveLength(1);
@@ -690,7 +693,7 @@ describe("Interactive dashboard", () => {
     }).reverse()) };
     const check = { id: "log", name: "Log", kind: "reported", group: null, link: null, stale: false };
     let latest = first;
-    let samples: unknown[] = [first, retry, file("b", 4)];
+    let samples: unknown[] = [first, file("a", 3)];
     let refresh: Promise<Response> | undefined;
     let page = Promise.withResolvers<Response>();
     const cursors: string[] = [];
@@ -710,6 +713,15 @@ describe("Interactive dashboard", () => {
     const rows = () => ui.main.querySelectorAll("[data-vigilo-history] tbody tr").length;
     const more = () => ui.main.querySelector<HTMLButtonElement>(".history-actions button")!.click();
     try {
+      await handle.refresh();
+      expect(ui.live.textContent).toContain("Disconnected");
+      expect(rows()).toBe(0);
+      const valid = historyFor("log");
+      expect(valid({ samples, next_cursor: null })).toBe(false);
+      expect(valid({ samples: [first, file("a", 4, 2)], next_cursor: null })).toBe(false);
+      expect(valid({ samples: [file("a", afterRetention)], next_cursor: null })).toBe(true);
+      samples = [first, retry, file("b", 4)];
+      expect(valid({ samples, next_cursor: null })).toBe(true);
       await handle.refresh();
       expect(ui.live.textContent).toContain("Live");
       expect(rows()).toBe(2);
