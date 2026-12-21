@@ -3,7 +3,7 @@ import { describe, expect, it } from "bun:test";
 import { chmod, mkdtempDisposable } from "node:fs/promises";
 import { join } from "node:path";
 
-import { certificate, waitFor, checkServer, fixturePrefix, readinessLine, request, runVigilo, testTimeoutMs, writeConfig, writeToml } from "./fixtures";
+import { certificate, waitFor, checkServer, fixturePrefix, tcpClient, readinessLine, request, runVigilo, testTimeoutMs, writeConfig, writeToml } from "./fixtures";
 
 describe("Server integration", () => {
   it("advertises the server command syntax", () => {
@@ -301,6 +301,7 @@ describe("Server integration", () => {
     await using fixture = await mkdtempDisposable(fixturePrefix);
     using v4 = Bun.listen({ hostname: "127.0.0.1", port: 0, socket: { data() {} } });
 
+    using client = await tcpClient(v4.port);
     let v6: ReturnType<typeof Bun.listen> | undefined;
     try {
       v6 = Bun.listen({ hostname: "::1", port: 0, socket: { data() {} } });
@@ -311,7 +312,7 @@ describe("Server integration", () => {
     try {
       const checks: Record<string, unknown> = {
         tcp_v4: { address: `127.0.0.1:${v4.port}`, interval: "1h" },
-        tcp_closed: { address: "127.0.0.1:1", interval: "1h" },
+        tcp_closed: { address: `127.0.0.1:${client.localPort}`, interval: "1h" },
       };
       if (v6) {
         checks.tcp_v6 = { address: `[::1]:${v6.port}`, interval: "1h" };

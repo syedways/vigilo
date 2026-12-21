@@ -126,6 +126,11 @@ export async function reporter(dir: string) {
   };
 }
 
+// keep the client port bound without listening so parallel workers cannot reuse it
+export function tcpClient(port: number) {
+  return Bun.connect({ hostname: "127.0.0.1", port, socket: { data() {} } });
+}
+
 export async function certificate(dir: string) {
   const goRoot = (await $`go env GOROOT`.text()).trim();
   const generator = join(goRoot, "src/crypto/tls/generate_cert.go");

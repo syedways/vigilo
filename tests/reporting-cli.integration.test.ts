@@ -3,7 +3,7 @@ import { expect, it } from "bun:test";
 import { randomBytes } from "node:crypto";
 import { mkdtempDisposable, stat } from "node:fs/promises";
 import { join } from "node:path";
-import { binary, checkServer, fixturePrefix, request, runVigilo, testTimeoutMs, writeConfig } from "./fixtures";
+import { binary, checkServer, fixturePrefix, tcpClient, request, runVigilo, testTimeoutMs, writeConfig } from "./fixtures";
 
 it("parses observation times as positive decimal milliseconds", () => {
   const report = ["report", "--source", "nas", "--check", "backup", "--outcome", "success", "--observed-at-ms"];
@@ -42,9 +42,9 @@ it("preserves local observations through offline delivery, rotation and replay",
   }
   const remote = [...local, "--token-file", tokenFile, "--server-url"];
   await Bun.write(tokenFile, token);
-  const closed = Bun.listen({ hostname: "127.0.0.1", port: 0, socket: { data() {} } });
-  const unavailable = `http://127.0.0.1:${closed.port}`;
-  closed.stop();
+  using listener = Bun.listen({ hostname: "127.0.0.1", port: 0, socket: { data() {} } });
+  using client = await tcpClient(listener.port);
+  const unavailable = `http://127.0.0.1:${client.localPort}`;
   const failed = runVigilo([...remote, unavailable], 1, input);
   expect(JSON.parse(failed.stdout)).toEqual(results);
   expect(failed.stderr).toContain("retained for retry");

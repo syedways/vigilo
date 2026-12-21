@@ -4,7 +4,7 @@ import { mkdtempDisposable } from "node:fs/promises";
 import { join } from "node:path";
 
 import { spec, validate } from "./openapi";
-import { certificate, waitFor, checkServer, fixturePrefix, request, writeToml } from "./fixtures";
+import { certificate, waitFor, checkServer, fixturePrefix, tcpClient, request, writeToml } from "./fixtures";
 
 type CheckExpectation = {
   id: string;
@@ -65,6 +65,7 @@ it("verifies 20 HTTP/TLS and 3 TCP probe expectations across restart", async () 
   const tcpB = Bun.listen({ hostname: "127.0.0.1", port: 0, socket: { data() {} } });
 
   try {
+    using client = await tcpClient(tcpA.port);
     const readerToken = randomBytes(32).toString("hex");
     const adminPassword = randomBytes(16).toString("hex");
     await Bun.write(join(dir, "reader"), readerToken);
@@ -129,7 +130,7 @@ it("verifies 20 HTTP/TLS and 3 TCP probe expectations across restart", async () 
     const tcpTargets = [
       { id: "tcp_a", port: tcpA.port, outcome: "up" as const, reason: null },
       { id: "tcp_b", port: tcpB.port, outcome: "up" as const, reason: null },
-      { id: "tcp_closed", port: 1, outcome: "down" as const, reason: "connect" },
+      { id: "tcp_closed", port: client.localPort, outcome: "down" as const, reason: "connect" },
     ];
     for (const target of tcpTargets) {
       const name = `Check ${target.id}`;
