@@ -27,7 +27,7 @@ fn credential(name: string) -> Result<Slice<byte>, error> {
     (stat.Mode as int) == (unix.S_IFREG | 0o400),
     "credential identity",
   )?
-  bounded(file, MESSAGE_LIMIT)
+  bounded(file, 65536)
 }
 
 impl Plan {
@@ -49,7 +49,7 @@ impl Plan {
       os.Mkdir(root + "/" + dir, 0o755)?
     }
     os.Symlink("/tmp", root + "/scratch")?
-    os.Symlink(read("/etc/check-bin")?, root + "/bin")?
+    os.Symlink(self.bin, root + "/bin")?
     require(
       self.closure.all(|p| strings.HasPrefix(p, "/nix/store/")),
       "invalid runtime",
@@ -59,8 +59,21 @@ impl Plan {
       os.WriteFile(root + "/grant/key", key, 0o400)?
       os.Chown(root + "/grant/key", self.gate.uid, self.gate.uid)?
     }
+    if self.network.is_some() {
+      os.WriteFile(
+        root + "/grant/receiver.pem",
+        os.ReadFile("/run/receiver.pem")?,
+        0o444,
+      )?
+    }
     let flags = (unix.MS_NOSUID | unix.MS_NODEV | unix.MS_NOEXEC) as uintptr
-    unix.Mount("tmpfs", root + "/tmp", "tmpfs", flags, "size=1M,mode=1777")?
+    unix.Mount(
+      "tmpfs",
+      root + "/tmp",
+      "tmpfs",
+      flags,
+      f"size={self.limits.scratch},mode=1777",
+    )?
     Ok(())
   }
 }
@@ -76,7 +89,7 @@ fn absent(path: string) -> bool {
   }
 }
 
-pub fn clean(root: string, unit: string) -> Result<(), error> {
+fn clean(root: string, unit: string) -> Result<(), error> {
   let until = time.Now().Add(5 * time.Second)
   loop {
     if let Ok(None) = observe(unit) { break }
@@ -98,9 +111,10 @@ impl Plan {
   fn verify(self, proc: string, group: string) -> Result<(), error> {
     let cgroup = "/sys/fs/cgroup" + group
     for (file, expected) in [
-      ("/cpu.max", "50000 100000"),
-      ("/memory.max", "134217728"),
-      ("/pids.max", "16"),
+      ("/cpu.max", f"{self.limits.cpu_us} 100000"),
+      ("/memory.max", f"{self.limits.memory}"),
+      ("/memory.swap.max", "0"),
+      ("/pids.max", f"{self.limits.pids}"),
     ] {
       require(read(cgroup + file)? == expected, "cgroup " + file)?
     }
@@ -116,7 +130,38 @@ impl Plan {
         "network namespace",
       )?
     }
+    require(!same_file(proc + "/root/dev", "/dev")?, "private devices")?
     let root = proc + "/root"
+    let mounts = strings.Split(read(proc + "/mountinfo")?, "\n")
+    let points = [
+      "/",
+      "/helper",
+      "/proc",
+      "/dev",
+      "/dev/pts",
+      "/dev/shm",
+      "/dev/mqueue",
+      "/dev/hugepages",
+      "/sys",
+      "/tmp",
+      "/run",
+      "/root",
+    ]
+    for line in mounts {
+      let [_, _, _, _, point, flags, ..] = strings.Fields(line) else {
+        return Err(errors.New("mount evidence"))
+      }
+      require(
+        points.contains(point) || self.closure.contains(point),
+        "undeclared mount",
+      )?
+      if strings.HasPrefix(flags, "rw,") {
+        require(
+          ["/tmp", "/proc", "/dev/pts"].contains(point),
+          "unexpected writable mount",
+        )?
+      }
+    }
     require(same_file(root, self.root)?, "private root")?
     require(same_file(proc + "/exe", os.Executable()?)?, "root or executable")?
     let mut st = unix.Statfs_t { .. }
@@ -127,7 +172,7 @@ impl Plan {
     unix.Statfs(root + "/tmp", &st)?
     require(
       st.Type == unix.TMPFS_MAGIC as int64 &&
-      st.Blocks * st.Bsize as uint64 == 1048576,
+      st.Blocks * st.Bsize as uint64 == self.limits.scratch as uint64,
       "scratch quota",
     )?
     require(same_file(root + "/tmp", self.root + "/tmp")?, "scratch limit")?

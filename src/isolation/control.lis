@@ -9,7 +9,7 @@ import "go:strings"
 import "go:syscall"
 import "go:time"
 
-const MESSAGE_LIMIT = 65536
+import "integration"
 
 const CONTROL_LIMIT = 256
 
@@ -77,7 +77,7 @@ impl Stream {
     self.local.SetReadDeadline(deadline)?
     let output = Channel.buffered<Result<Slice<byte>, error>>(1)
     task {
-      let result = bounded(self.local, MESSAGE_LIMIT)
+      let result = bounded(self.local, integration.MAX_MESSAGE_BYTES)
       if result.is_err() { let _ = self.local.Close() }
       output.send(result)
     }
@@ -94,6 +94,7 @@ pub struct Gate {
   pub uid: int,
   pub argv: Slice<string>,
   pub fault: string,
+  pub network: bool,
 }
 
 fn record(kind: string, gate: Gate, invocation: string) -> string {
@@ -121,6 +122,8 @@ pub fn helper(encoded: string) -> Result<(), error> {
     return Err(errors.New("gate encoding"))
   }
   json.Unmarshal(payload, &gate)?
+  require(gate.uid > 0 && !gate.argv.is_empty(), "invalid plan")?
+  require(boottime_ms()? < gate.until_ms, "expired")?
   let invocation = os.Getenv("INVOCATION_ID")
   require(
     os.Getenv("LISTEN_PID") == strconv.Itoa(os.Getpid()) &&
@@ -147,6 +150,13 @@ pub fn helper(encoded: string) -> Result<(), error> {
     unix.Access("/dev/hugepages", unix.W_OK as uint32).is_err() &&
     unix.Access("/run", unix.W_OK as uint32).is_err(),
     "private devices",
+  )?
+  let socket = unix.Socket(unix.AF_INET, unix.SOCK_STREAM, 0)
+  if let Ok(fd) = socket { unix.Close(fd)? }
+  require(socket.is_ok() == gate.network, "socket privileges")?
+  require(
+    unix.Socket(unix.AF_UNIX, unix.SOCK_STREAM, 0).is_err(),
+    "local sockets",
   )?
   let expected = record("ready", gate, invocation)
   let message = match gate.fault {

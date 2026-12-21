@@ -76,6 +76,12 @@ fn network_intact(name: string, expected: string) -> bool {
 
 fn drop_network(name: string) -> Result<(), error> {
   if absent("/run/netns/" + name) { return Ok(()) }
+  // a retained socket can outlive the namespace path. remove the link
+  // from inside the owned namespace before dropping the final name.
+  let links = ip(["-n", name, "-o", "link", "show"])?
+  if links.contains(": eth0@") {
+    let _ = ip(["-n", name, "link", "delete", "eth0"])?
+  }
   let _ = ip(["netns", "delete", name])?
   require(absent("/run/netns/" + name), "namespace retained")
 }

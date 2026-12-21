@@ -1,6 +1,7 @@
 {
   lib,
   stdenvNoCC,
+  stdenv,
   fetchurl,
   go_1_27,
   bun,
@@ -182,6 +183,8 @@ stdenvNoCC.mkDerivation (_finalAttrs: {
   dontConfigure = true;
   nativeBuildInputs = [
     lisette
+    # bindgen type-checks native packages with cgo enabled. the application remains static.
+    stdenv.cc
     go_1_27
     dashboardBun
   ];

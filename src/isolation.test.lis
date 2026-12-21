@@ -6,7 +6,14 @@ import "isolation"
 
 #[test]
 fn private_control_descriptors_required() -> Result<(), error> {
-  let gate = isolation.Gate { uid: 1201, run: "test", revision: "a", .. }
+  let gate = isolation.Gate {
+    uid: 1201,
+    run: "test",
+    revision: "a",
+    argv: ["/absent"],
+    until_ms: isolation.boottime_ms()? + 30000,
+    ..,
+  }
   let payload = json.Marshal(gate)?
   assert isolation
     .helper(base64.RawStdEncoding.EncodeToString(payload))

@@ -7,6 +7,8 @@ import "go:os"
 import "go:strconv"
 import "go:time"
 
+import "integration"
+
 const BUS = "org.freedesktop.systemd1"
 
 const MANAGER = "org.freedesktop.systemd1.Manager."
@@ -53,19 +55,30 @@ fn property(name: string, value: Unknown) -> Property {
   Property { name, data: dbus.MakeVariant(value) }
 }
 
-pub struct Plan {
-  pub gate: Gate,
-  pub credential: Option<string>,
-  pub root: string,
-  pub closure: Slice<string>,
-  pub input: Slice<byte>,
-  pub network: Option<Destination>,
-  pub deadline: time.Time,
+struct Limits { memory: int, cpu_us: int, pids: int, scratch: int }
+
+// the fixture resolves only collector tasks. no host devices are allowed.
+struct Plan {
+  task_id: string,
+  manifest: integration.Manifest,
+  gate: Gate,
+  credential: Option<string>,
+  root: string,
+  bin: string,
+  closure: Slice<string>,
+  input: Slice<byte>,
+  network: Option<Destination>,
+  deadline: time.Time,
+  limits: Limits,
+}
+
+fn unit_name(run: string) -> string {
+  f"vigilo-{run}.service"
 }
 
 impl Plan {
-  pub fn unit(self) -> string {
-    f"vigilo-{self.gate.run}.service"
+  fn unit(self) -> string {
+    unit_name(self.gate.run)
   }
 
   fn properties(
@@ -75,18 +88,31 @@ impl Plan {
     stdout: Stream,
     stderr: Stream,
   ) -> Result<Slice<Property>, error> {
-    let user = strconv.Itoa(self.gate.uid)
+    let user = if self.gate.fault == "user" {
+      "1204"
+    } else {
+      strconv.Itoa(self.gate.uid)
+    }
     let helper_path = "/helper"
-    let mounts = self.closure
+    let mut mounts = self.closure
       .map(|path| Mount { source: path, target: path, .. })
       .append(Mount { source: os.Executable()?, target: helper_path, .. })
+    if self.gate.fault == "undeclared" {
+      mounts = mounts.append(
+        Mount { source: "/run/reporting-token", target: "/etc/unrelated", .. },
+      )
+    }
     let encoded = base64.RawStdEncoding.EncodeToString(json.Marshal(self.gate)?)
     let command = Command {
       program: helper_path,
       argv: [helper_path, "helper", encoded],
       ignore_failure: false,
     }
-    let memory = if self.gate.fault == "limits" { 268435456 } else { 134217728 }
+    let memory = self.limits.memory
+    let maximum = if self.gate.fault == "limits" { 2 * memory } else { memory }
+    let capabilities = if self.gate.fault == "privileges" { 8192 } else { 0 }
+    let remaining = time.Until(self.deadline).Microseconds()
+    require(remaining > 0, "expired")?
     let mut properties = [
       property("AddRef", true),
       property("CollectMode", "inactive-or-failed"),
@@ -98,13 +124,13 @@ impl Plan {
       property("Restart", "no"),
       property("KillMode", "control-group"),
       property("OOMPolicy", "kill"),
-      property("RuntimeMaxUSec", 30000000 as uint64),
+      property("RuntimeMaxUSec", remaining as uint64),
       property("TimeoutStopUSec", 1000000 as uint64),
-      property("CPUQuotaPerSecUSec", 500000 as uint64),
+      property("CPUQuotaPerSecUSec", (self.limits.cpu_us * 10) as uint64),
       property("MemorySwapMax", 0 as uint64),
-      property("MemoryMax", memory as uint64),
-      property("TasksMax", 16 as uint64),
-      property("CapabilityBoundingSet", 0 as uint64),
+      property("MemoryMax", maximum as uint64),
+      property("TasksMax", self.limits.pids as uint64),
+      property("CapabilityBoundingSet", capabilities as uint64),
       property("RestrictNamespaces", 0 as uint64),
       property(
         "RestrictAddressFamilies",
@@ -114,7 +140,7 @@ impl Plan {
       property("LimitCORE", 0 as uint64),
       property("SystemCallArchitectures", ["native"]),
       property("SystemCallErrorNumber", 1 as int32),
-      property("PrivateDevices", true),
+      property("PrivateDevices", self.gate.fault != "device"),
       property("PrivateIPC", true),
       property("ProtectProc", "invisible"),
       property("ProcSubset", "pid"),
@@ -126,7 +152,8 @@ impl Plan {
         "+/dev/mqueue",
         "-+/dev/hugepages",
         "+/sys",
-        "-+/run/systemd",
+        "+/run",
+        "-+/root",
       ]),
       property("ReadWritePaths", ["+/tmp"]),
       property("BindReadOnlyPaths", mounts),
@@ -140,6 +167,9 @@ impl Plan {
         Descriptor { fd: dbus.UnixFD(release.fd() as int32), name: "release" },
       ]),
     ]
+    if self.gate.fault == "extra-mount" {
+      properties = properties.append(property("ReadWritePaths", ["+/grant"]))
+    }
     let mut deny = ["io_uring_setup"]
     if self.network.is_none() { deny = deny.append("socket", "socketpair") }
     properties = properties.append(property(

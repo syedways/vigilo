@@ -1,0 +1,19 @@
+import "go:fmt"
+import "go:os"
+import "go:syscall"
+
+import "isolation"
+
+// this is the entry point only in the test derivation.
+fn main() {
+  if let ["helper", encoded] = os.Args[1..] {
+    let _ = isolation.helper(encoded)
+    // never turn a failed exec into a normal status observation.
+    let _ = syscall.Kill(os.Getpid(), syscall.SIGKILL)
+    return
+  }
+  if isolation.fixture(os.Args[1..]).is_err() {
+    fmt.Fprintln(os.Stderr, "fixture failed")
+    os.Exit(1)
+  }
+}

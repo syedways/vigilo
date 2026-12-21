@@ -6,13 +6,7 @@ import "go:strconv"
 import "go:strings"
 import "go:time"
 
-pub struct Identity {
-  pub boot: string,
-  pub invocation: string,
-  pub cgroup: string,
-  pub pid: int,
-  pub start: int64,
-}
+import "execution"
 
 fn invocation(unit: dbus.BusObject) -> Result<string, error> {
   let bytes = field<Slice<byte>>(attributes(unit, UNIT)?, "InvocationID")?
@@ -20,7 +14,10 @@ fn invocation(unit: dbus.BusObject) -> Result<string, error> {
   Ok(hex.EncodeToString(bytes))
 }
 
-fn identity(unit: dbus.BusObject, name: string) -> Result<Identity, error> {
+fn identity(
+  unit: dbus.BusObject,
+  name: string,
+) -> Result<execution.Runtime, error> {
   let pid = field<uint32>(attributes(unit, SERVICE)?, "MainPID")? as int
   require(pid > 1, "missing pid")?
   let proc = f"/proc/{pid}"
@@ -32,7 +29,7 @@ fn identity(unit: dbus.BusObject, name: string) -> Result<Identity, error> {
   let fields = strings.Fields(stat.bytes()[end + 2..] as string)
   require(fields.length() > 19, "process start")?
   Ok(
-    Identity {
+    execution.Runtime {
       boot: read("/proc/sys/kernel/random/boot_id")?,
       invocation: invocation(unit)?,
       cgroup,
@@ -58,7 +55,7 @@ pub struct Evidence {
 
 fn wait(
   unit: dbus.BusObject,
-  id: Identity,
+  id: execution.Runtime,
   deadline: time.Time,
   canceled: fn() -> Result<bool, error>,
 ) -> Result<Exit, error> {
@@ -89,11 +86,23 @@ fn wait(
   Ok(reason)
 }
 
-pub fn observe(name: string) -> Result<Option<Identity>, error> {
+pub fn observe(name: string) -> Result<Option<execution.Runtime>, error> {
   let mut bus = dbus.ConnectSystemBus()?
   defer bus.Close()
   match service(bus, name) {
-    Ok(unit) => Ok(Some(identity(unit, name)?)),
+    Ok(unit) => {
+      let info = attributes(unit, UNIT)?
+      let state = field<string>(info, "ActiveState")?
+      if state == "inactive" || state == "failed" {
+        let pid = field<uint32>(attributes(unit, SERVICE)?, "MainPID")?
+        require(
+          pid == 0 && absent("/sys/fs/cgroup/system.slice/" + name),
+          "unit not quiescent",
+        )?
+        return Ok(None)
+      }
+      Ok(Some(identity(unit, name)?))
+    },
     Err(err) => {
       let Some(reason) = assert_type<dbus.Error>(err) else {
         return Err(err)
@@ -110,7 +119,7 @@ pub fn observe(name: string) -> Result<Option<Identity>, error> {
 
 // pin the kernel object before rechecking the identity. a recycled pid or
 // service name cannot redirect the write to a different cgroup.
-pub fn stop(name: string, expected: Identity) -> Result<(), error> {
+pub fn stop(name: string, expected: execution.Runtime) -> Result<(), error> {
   require(expected.cgroup == "/system.slice/" + name, "unexpected cgroup")?
   let path = "/sys/fs/cgroup" + expected.cgroup
   let file = os.OpenFile(path + "/cgroup.kill", os.O_WRONLY, 0)?
@@ -130,13 +139,14 @@ fn empty(name: string) -> Result<(), error> {
 }
 
 impl Plan {
-  pub fn launch(
+  fn launch(
     self,
-    permit: fn(Identity) -> Result<bool, error>,
+    permit: fn(execution.Runtime, fn() -> Result<(), error>) -> Result<bool, error>,
     running: fn() -> Result<bool, error>,
     canceled: fn() -> Result<bool, error>,
   ) -> Result<Evidence, error> {
     self.prepare()?
+    if self.gate.fault == "setup" { os.Exit(77) }
     let mut bus = dbus.ConnectSystemBus()?
     defer bus.Close()
     let ready = stream()?
@@ -166,12 +176,20 @@ impl Plan {
         data as string == record("ready", self.gate, id.invocation),
         "readiness",
       )?
-      restricted(strconv.Itoa(id.pid), self.gate.uid)?
-      self.verify(f"/proc/{id.pid}", id.cgroup)?
-      require(identity(unit, name)? == id, "process changed")?
-      require(network_intact(name, expected), "network policy changed")?
-      require(boottime_ms()? < self.gate.until_ms, "expired")?
-      require(permit(id)?, "release refused")?
+      if self.gate.fault == "missing-rules" {
+        let _ = nft(name, ["delete", "table", "inet", "grant"])?
+      }
+      let verify = || -> Result<(), error> {
+        restricted(strconv.Itoa(id.pid), self.gate.uid)?
+        self.verify(f"/proc/{id.pid}", id.cgroup)?
+        require(network_intact(name, expected), "network policy changed")?
+        require(identity(unit, name)? == id, "process changed")?
+        require(boottime_ms()? < self.gate.until_ms, "expired")
+      }
+      verify()?
+      require(permit(id, verify)?, "release refused")?
+      // commit can block. verify again before writing the permission.
+      verify()?
       send(release.local, record("release", self.gate, id.invocation))?
       unix.Shutdown(release.local.Fd() as int, unix.SHUT_WR)?
       let active = running()?
