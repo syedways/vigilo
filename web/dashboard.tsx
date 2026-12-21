@@ -3,7 +3,7 @@
 import { localizeTimes, time } from "./time";
 import { CheckDetailPanel } from "./charts";
 import { DataTable, ToggleGroup } from "./controls";
-import { type Incident, isIncidents, incidentTitle, validateOverview } from "./incident";
+import { type Incident, isIncidents, incidentTitle, overviewSources } from "./incident";
 import { startLive } from "./live";
 import { h } from "./dom";
 import {
@@ -28,6 +28,7 @@ import {
   checkDisplayName,
   checkOutcomeLabel,
   checkOutcomeTone,
+  checkSource,
   configuredGroups,
   currentUptimeMs,
   probeDuration,
@@ -127,11 +128,6 @@ function FilterToolbar<T extends string>(props: {
       />
     </div>
   );
-}
-
-function renderCheckTable(rows: Element[]) {
-  const columns = ["Check", "Group", "Kind", "Latest result", "Reason", "HTTP status", "Duration"];
-  return <DataTable columns={columns}>{rows}</DataTable>;
 }
 
 function mountPage(main: HTMLElement, ...nodes: Element[]) {
@@ -240,6 +236,7 @@ export function initDashboard(doc: Document = document, fetchFn: typeof fetch = 
     incidents: [],
   };
 
+  const sources = new Map<string, string | null>();
   let paging: AbortController | undefined;
   let destroyed = false;
   let uptimeEl: Element | undefined;
@@ -302,6 +299,11 @@ export function initDashboard(doc: Document = document, fetchFn: typeof fetch = 
     );
   }
 
+  function renderCheckTable(checks: CheckInfo[]) {
+    const columns = ["Check", "Group", "Kind", "Latest result", "Reason", "HTTP status", "Duration"];
+    return <DataTable columns={columns}>{checks.map(checkRow)}</DataTable>;
+  }
+
   const expanded = new Set<string>();
   function healthyGroups(items: CheckInfo[]) {
     return (
@@ -312,7 +314,7 @@ export function initDashboard(doc: Document = document, fetchFn: typeof fetch = 
             <summary data-focus={group.key}>
               {group.label} ({group.checks.length})
             </summary>
-            {renderCheckTable(group.checks.map(checkRow))}
+            {renderCheckTable(group.checks)}
           </details>
         ))}
       </section>
@@ -344,7 +346,7 @@ export function initDashboard(doc: Document = document, fetchFn: typeof fetch = 
             <h2>
               {group.label} <span class="group-summary">{`(${group.checks.length}${notes ? ` · ${notes}` : ""})`}</span>
             </h2>
-            {renderCheckTable(group.checks.map(checkRow))}
+            {renderCheckTable(group.checks)}
           </section>
         );
       });
@@ -363,7 +365,7 @@ export function initDashboard(doc: Document = document, fetchFn: typeof fetch = 
         return [
           <section class="group" data-group={group}>
             <h2>{`${title} (${items.length})`}</h2>
-            {renderCheckTable(items.map(checkRow))}
+            {renderCheckTable(items)}
           </section>,
         ];
       });
@@ -379,7 +381,8 @@ export function initDashboard(doc: Document = document, fetchFn: typeof fetch = 
     restore();
   }
 
-  function makeCheckToolbar(onChange: () => void) {
+  function makeCheckToolbar(host: Element) {
+    const onChange = () => renderCheckGroups(host);
     const groupSelectEl = doc.createElement("select");
     groupSelectEl.id = "check-group-filter";
     groupSelectEl.setAttribute("aria-label", "Filter checks by configured group");
@@ -430,12 +433,7 @@ export function initDashboard(doc: Document = document, fetchFn: typeof fetch = 
         placeholder="Filter checks by name, ID, or group"
         label="Search checks"
         groupLabel="Filter checks by status"
-        options={[
-          ["all", "All"],
-          ["attention", "Needs attention"],
-          ["pending", "Pending"],
-          ["up", "Healthy"],
-        ]}
+        options={[["all", "All"], ...STATUS_GROUP_ORDER.map((key): [CheckFilter, string] => [key, GROUP_TITLES[key]])]}
         initialFilter={state.checkFilter}
         extra={extraControls}
         onSearch={(q) => {
@@ -457,7 +455,7 @@ export function initDashboard(doc: Document = document, fetchFn: typeof fetch = 
     const incidentsHost = <div data-vigilo-incidents="" />;
     const agentsEl = <a href="/agents" />;
     uptimeEl = <span />;
-    const toolbar = makeCheckToolbar(() => renderCheckGroups(groupsHost));
+    const toolbar = makeCheckToolbar(groupsHost);
     const overview = (
       <div class="overview">
         <section>
@@ -485,7 +483,7 @@ export function initDashboard(doc: Document = document, fetchFn: typeof fetch = 
               {incidentTitle(item)}
             </a>
             <strong>
-              {reasonLabel(item.reason) || "Firing"}
+              {reasonLabel(item.reason)}
               {item.status_code && " HTTP " + item.status_code}
             </strong>
             <span>Opened {time(item.opened_at_ms)}</span>
@@ -503,7 +501,7 @@ export function initDashboard(doc: Document = document, fetchFn: typeof fetch = 
   const setupChecks = () => {
     const detailHost = <div data-vigilo-detail="" />;
     const groupsHost = <div data-vigilo-groups="" />;
-    const toolbar = makeCheckToolbar(() => renderCheckGroups(groupsHost));
+    const toolbar = makeCheckToolbar(groupsHost);
     const historyHeading = Array.from(main.querySelectorAll("h2")).find((h) =>
       h.textContent.startsWith("History for "),
     );
@@ -517,13 +515,15 @@ export function initDashboard(doc: Document = document, fetchFn: typeof fetch = 
     const renderDetail = () => {
       const selected = state.selection.kind === "pending" ? undefined : state.selection;
       const samples = selected?.samples ?? [];
-      const check = selected?.detail ?? state.checks.find((c) => c.id === state.selection.id);
-      // reported jobs can have historical runs without a current result.
-      const source =
+      const check = selected?.detail;
+      // reported checks can have historical runs without a current result.
+      const detail =
         check && check.kind !== "reported" && !check.latest && samples[0] ? { ...check, latest: samples[0] } : check;
+      const source = detail ?? state.checks.find((c) => c.id === state.selection.id);
       const now = Date.now();
       const latest = source?.latest;
-      const tls = latest?.tls_expires_at_ms;
+      const expiry = detail?.latest?.tls_expires_at_ms;
+      const tls = expiry != null ? formatTlsExpiry(expiry, now) : null;
       const signature = JSON.stringify([
         source,
         state.selection.kind,
@@ -531,7 +531,7 @@ export function initDashboard(doc: Document = document, fetchFn: typeof fetch = 
         selected?.cursor,
         Boolean(paging),
         state.server?.in_startup_grace,
-        tls && formatTlsExpiry(tls, now),
+        tls,
       ]);
       const age = detailHost.querySelector(".sample-age");
       if (signature === previous) {
@@ -545,7 +545,8 @@ export function initDashboard(doc: Document = document, fetchFn: typeof fetch = 
       detailHost.replaceChildren(
         <CheckDetailPanel
           source={source}
-          detail={selected?.detail}
+          detail={detail}
+          tls={tls}
           inStartupGrace={Boolean(state.server?.in_startup_grace)}
           samples={samples}
           historyFilter={state.historyFilter}
@@ -603,9 +604,11 @@ export function initDashboard(doc: Document = document, fetchFn: typeof fetch = 
       // a poll can advance the first page while its cursor is in flight
       const current = state.selection;
       if (current.kind === "pending") return;
+      const source = checkSource(current.detail, sources.get(current.id), older.samples);
       const loaded = current === previous ? previous.samples : mergeHistorySamples(current.samples, previous.samples);
       const samples = mergeHistorySamples(loaded, older.samples);
-      const cursor = samples.length >= MAX_HISTORY_SAMPLES ? null : (older.next_cursor ?? null);
+      const cursor = samples.length >= MAX_HISTORY_SAMPLES ? null : older.next_cursor;
+      sources.set(current.id, source);
       state.selection = { ...current, kind: "paged", samples, cursor };
     } catch {
       if (signal.aborted) return;
@@ -627,6 +630,7 @@ export function initDashboard(doc: Document = document, fetchFn: typeof fetch = 
         uptimeEl.textContent = formatUptime(currentUptimeMs(state.uptimeClock, eff, nowMs));
     },
     unauthorized() {
+      sources.clear();
       paging?.abort();
       paging = undefined;
       if (page === "overview") {
@@ -651,30 +655,44 @@ export function initDashboard(doc: Document = document, fetchFn: typeof fetch = 
       }
 
       const [status, requested, firing] = await Promise.all([
-        load("/api/v1/status", isStatus),
+        load("/api/v1/status?view=summary", isStatus),
         target ? loadCheck(target) : undefined,
         page === "overview" ? load("/api/v1/incidents?state=firing&limit=3", isIncidents) : undefined,
       ]);
       signal.throwIfAborted();
-      if (firing) validateOverview(status.checks, firing);
       const first = page === "checks" ? status.checks[0]?.id : undefined;
       const result = requested ?? (first ? await loadCheck(first) : undefined);
       signal.throwIfAborted();
-
-      const now = Date.now();
-      if (firing) state.incidents = firing.incidents;
-      state.server = status.server;
-      state.uptimeClock = syncUptimeClock(state.uptimeClock, status.server, now);
-      state.checks = status.checks;
-      state.agents = status.agents;
+      const next = firing ? overviewSources(status.checks, firing, sources) : new Map<string, string | null>();
+      for (const check of status.checks) {
+        next.set(check.id, checkSource(check, next.get(check.id) ?? sources.get(check.id)));
+      }
       if (result) {
         const [detail, history] = result;
+        const check = status.checks.find((item) => item.id === detail.id);
+        if (
+          !check ||
+          check.kind !== detail.kind ||
+          check.name !== detail.name ||
+          check.group !== detail.group ||
+          check.link !== detail.link
+        )
+          throw new Error("Invalid check");
+        next.set(detail.id, checkSource(detail, next.get(detail.id), history.samples));
         const current = state.selection;
         state.selection =
           current.kind === "paged"
             ? { ...current, detail, samples: mergeHistorySamples(history.samples, current.samples) }
-            : { kind: "latest", id: detail.id, detail, samples: history.samples, cursor: history.next_cursor ?? null };
+            : { kind: "latest", id: detail.id, detail, samples: history.samples, cursor: history.next_cursor };
       }
+
+      // registrations survive removal. commit only this poll's validated bindings.
+      for (const [id, source] of next) sources.set(id, source);
+      if (firing) state.incidents = firing.incidents;
+      state.server = status.server;
+      state.uptimeClock = syncUptimeClock(state.uptimeClock, status.server, Date.now());
+      state.checks = status.checks;
+      state.agents = status.agents;
       updateView();
     },
   });
@@ -684,6 +702,7 @@ export function initDashboard(doc: Document = document, fetchFn: typeof fetch = 
     refresh: live.refresh,
     destroy() {
       destroyed = true;
+      sources.clear();
       paging?.abort();
       live.destroy();
       doc.defaultView?.removeEventListener("popstate", onPopState);

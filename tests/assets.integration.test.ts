@@ -108,7 +108,7 @@ describe("Embedded dashboard assets", () => {
       expect(stale.body).toBe(jsRes.body);
 
       // API/UI parity against live /api/v1/status, /api/v1/checks/{id}, and /history data.
-      const statusApi: unknown = JSON.parse((await request(address, "/api/v1/status", { headers: adminHeaders })).body);
+      const statusApi: unknown = JSON.parse((await request(address, "/api/v1/status?view=summary", { headers: adminHeaders })).body);
       if (!isStatus(statusApi)) throw new Error("Invalid dashboard StatusSnapshot");
       expect(statusApi.checks.map(check => check.id)).toEqual(["downcheck"]);
       expect(statusApi.agents).toEqual([{ name: "nuc", last_contact_ms: null, online: false }]);

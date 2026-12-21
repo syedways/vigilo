@@ -1,4 +1,18 @@
-import { type CheckInfo, identity, cursor, record, timestamp, nonnegative, statusCode } from "./model";
+import {
+  type CheckInfo,
+  identity,
+  reportId,
+  isCheckName,
+  isDiagnostic,
+  isFailure,
+  matchesSource,
+  cursor,
+  record,
+  timestamp,
+  nonnegative,
+  statusCode,
+  nonemptyText,
+} from "./model";
 
 type Guard<T> = (value: unknown) => value is T;
 export type Decoded<G> = G extends Guard<infer T> ? T : never;
@@ -26,16 +40,16 @@ export const maybeText = nullable(text);
 export const maybeStatus = nullable(statusCode);
 export const maybeTime = nullable(timestamp);
 export const evidenceFields = {
-  source: text,
-  reason: maybeText,
+  source: reportId,
+  reason: nullable(nonemptyText),
   status_code: maybeStatus,
-  detail: maybeText,
-  suppressed_by: maybeText,
-  silenced_by: maybeText,
+  detail: isDiagnostic,
+  suppressed_by: nullable(identity),
+  silenced_by: nullable(identity),
   consecutive_failures: nonnegative,
   consecutive_successes: nonnegative,
 };
-export const isIncident = shape({
+const incident = shape({
   ...evidenceFields,
   id: positive,
   check_id: identity,
@@ -47,28 +61,38 @@ export const isIncident = shape({
   last_evidence_at_ms: timestamp,
   next_reminder_at_ms: maybeTime,
 });
+export type Incident = Decoded<typeof incident>;
+export function isIncident(value: unknown): value is Incident {
+  return incident(value) && isCheckName(value.check_name, value.check_id);
+}
 export const isIncidents = shape({ incidents: list(isIncident), next_cursor: cursor });
-export type Incident = Decoded<typeof isIncident>;
 export function incidentTitle(item: Incident) {
   return "#" + item.id + " · " + item.check_name;
 }
 
-export function validateOverview(inventory: CheckInfo[], firing: Decoded<typeof isIncidents>) {
-  const checks = new Map(inventory.map((check) => [check.id, check.name]));
+export function overviewSources(
+  inventory: CheckInfo[],
+  firing: Decoded<typeof isIncidents>,
+  known: ReadonlyMap<string, string | null>,
+) {
   const { incidents, next_cursor } = firing;
-  // a removed check can still have a stored incident under its id.
+  // even a removed check can have a stored incident under its id.
+  const sources = new Map<string, string | null>(incidents.map((item) => [item.check_id, item.source]));
   if (
-    checks.size !== inventory.length ||
     incidents.length > 3 ||
     (next_cursor && incidents.length !== 3) ||
-    new Set(incidents.map((item) => item.check_id)).size !== incidents.length ||
+    sources.size !== incidents.length ||
     incidents.some(
       (item, index) =>
+        (item.source !== "server" && !reportId(item.check_id)) ||
+        !isFailure(item.source, item.reason, item.status_code) ||
+        !matchesSource(known.get(item.check_id), item.source) ||
         item.state !== "firing" ||
         item.recovered_at_ms !== null ||
-        item.check_name !== (checks.get(item.check_id) ?? item.check_id) ||
+        item.check_name !== (inventory.find((check) => check.id === item.check_id)?.name ?? item.check_id) ||
         (index > 0 && incidents[index - 1]!.id <= item.id),
     )
   )
     throw new Error("Invalid firing incidents");
+  return sources;
 }

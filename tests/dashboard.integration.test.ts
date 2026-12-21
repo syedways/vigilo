@@ -1,7 +1,11 @@
 // @vitest-environment happy-dom
 import { describe, expect, it } from "bun:test";
+import { Database } from "bun:sqlite";
 import { gzipSync } from "node:zlib";
-import spec from "../site/public/openapi.json";
+import { mkdtempDisposable } from "node:fs/promises";
+import { join } from "node:path";
+import { checkServer, fixturePrefix, request, writeConfig } from "./fixtures";
+import { spec, validate } from "./openapi";
 
 import { initIncidents } from "../web/incidents";
 import { axisTime, dateFormats, localTime } from "../web/time";
@@ -17,6 +21,7 @@ import {
   MAX_BACKOFF_MS,
   POLL_INTERVAL_MS,
   STALE_AFTER_MS,
+  type Sample,
   type ServerInfo,
   type StatusSnapshot,
   UNGROUPED_KEY,
@@ -117,8 +122,146 @@ function createDomHarness(initialPage: "overview" | "checks" | "agents" | "incid
 }
 
 describe("Interactive dashboard", () => {
+  const statusPath = "/api/v1/status?view=summary";
   const sampleDefaults = { reason: null, detail: null, status_code: null, tls_expires_at_ms: null };
   const server = { started_at_ms: 0, uptime_ms: 10, startup_grace_ms: 100, in_startup_grace: true };
+  const invalidDiagnostics = ["", "x".repeat(257), "é".repeat(128) + "x", "\ud800", "\0"];
+
+  it("requires strictly increasing ASCII check IDs and agent names", () => {
+    const status = { captured_at_ms: 10, server, checks: [], agents: [] };
+    for (const [ids, valid] of [
+      [[], true], [["-", "0", "_", "a", "aa", "z"], true], [["a", "a"], false], [["z", "a"], false],
+    ] as const) {
+      const checks = ids.map(id => ({ id, name: "DB", kind: "tcp", group: null, link: null, stale: false, latest: null }));
+      const agents = ids.map(name => ({ name, online: false, last_contact_ms: null }));
+      expect(isStatus({ ...status, checks })).toBe(valid);
+      expect(isStatus({ ...status, agents })).toBe(valid);
+    }
+  });
+
+  it("checks startup grace and heartbeat ages at millisecond boundaries", () => {
+    const status = { captured_at_ms: 2000, server, checks: [], agents: [] };
+    for (const [uptime_ms, startup_grace_ms] of [[60_000, 10_000], [10_000, 60_000], [10, 10], [0, 0]] as const) {
+      for (const in_startup_grace of [true, false]) {
+        const info = { started_at_ms: 0, uptime_ms, startup_grace_ms, in_startup_grace };
+        expect(isStatus({ ...status, server: info })).toBe(
+          uptime_ms === startup_grace_ms || in_startup_grace === (uptime_ms < startup_grace_ms),
+        );
+      }
+    }
+    // uptime uses the monotonic clock even when the wall clock moved backward.
+    expect(isStatus({ ...status, server: { ...server, started_at_ms: 3000 } })).toBe(true);
+    for (const [last_contact_ms, online, valid] of [
+      [2001, true, false], [2001, false, true], [2000, true, true], [2000, false, true],
+      [1999, true, true], [1999, false, false], [1001, false, false], [1000, false, true], [1000, true, true],
+    ] as const) {
+      expect(isStatus({ ...status, agents: [{ name: "host", last_contact_ms, online }] })).toBe(valid);
+    }
+  });
+
+  it("waits for an ordered inventory before choosing the first check", async () => {
+    const ui = createDomHarness("checks");
+    const first = { id: "a", name: "First", kind: "tcp", group: null, link: null, stale: false, latest: null };
+    const checks = [{ ...first, id: "z", name: "Last" }, first];
+    let info = server;
+    const requests: string[] = [];
+    const handle = initDashboard(document, async input => {
+      if (input === statusPath) return jsonResponse({ captured_at_ms: 10, server: info, checks, agents: [] });
+      requests.push(String(input));
+      return jsonResponse(input === "/api/v1/checks/a"
+        ? { ...first, interval_ms: 1000, timeout_ms: 100, expected_status: null, follow_redirects: null }
+        : { samples: [], next_cursor: null });
+    })!;
+    try {
+      await handle.refresh();
+      expect(requests).toEqual([]);
+      expect(ui.live.textContent).toContain("Disconnected");
+      checks.reverse();
+      await handle.refresh();
+      expect(ui.live.textContent).toContain("Live");
+      const panel = ui.main.querySelector(".check-detail")!;
+      expect(panel.querySelector("h2")?.textContent).toBe("First");
+      info = { ...server, in_startup_grace: false };
+      await handle.refresh();
+      expect(ui.live.textContent).toContain("Disconnected");
+      expect(ui.main.querySelector(".check-detail")).toBe(panel);
+    } finally {
+      handle.destroy();
+      ui.restoreGlobal();
+    }
+  });
+
+  it("validates labels and links in both summaries and details", () => {
+    const id = "a".repeat(129);
+    const probe = { id, name: id, group: null, link: null, kind: "tcp", stale: false, latest: null,
+      interval_ms: 1000, timeout_ms: 2, expected_status: null, follow_redirects: null };
+    const boundary = { name: "é".repeat(64), group: "😀".repeat(16), link: "https://example.com/" + "%C3%A9".repeat(400) };
+    for (const [fields, valid] of [
+      [{}, true], [boundary, true],
+      [{ name: "a\tb", group: "\uFEFF", link: "http://[fe80::1%25eth0]:80/path@host?q=a b" }, true],
+      [{ group: "" }, false], [{ group: "g".repeat(65) }, false], [{ group: boundary.group + "x" }, false],
+      [{ group: "\u0085" }, false], [{ group: " g" }, false], [{ group: "g\nh" }, false],
+      [{ name: " " }, false], [{ name: "a\u0001b" }, false], [{ name: boundary.name + "x" }, false],
+      [{ link: "" }, false], [{ link: "https:///missing" }, false], [{ link: "https://user@host" }, false],
+      [{ link: "javascript:alert(1)" }, false],
+    ] as const) {
+      const check = { ...probe, ...fields };
+      expect(isStatus({ captured_at_ms: 10, server, checks: [check], agents: [] })).toBe(valid);
+      expect(isDetail(check)).toBe(valid);
+    }
+    // U+FEFF is a valid group distinct from an unset group.
+    expect(configuredGroups([{ ...probe, group: "\uFEFF" }, probe])).toHaveLength(2);
+  });
+
+  it("keeps the focused group and detail when a refresh has malformed metadata or evidence", async () => {
+    const ui = createDomHarness("checks");
+    const latest = { source: "server", checked_at_ms: 1, duration_ms: 2, outcome: "down", reason: "timeout", status_code: null };
+    const probe = { id: "db", name: "DB", kind: "tcp", group: "Hosts", link: null, stale: false, latest };
+    let metadata = {};
+    let detail = "";
+    const handle = initDashboard(document, async input => {
+      const check = { ...probe, ...metadata };
+      if (input === statusPath) return jsonResponse({ captured_at_ms: 10, server, checks: [check], agents: [] });
+      if (input === "/api/v1/checks/db") return jsonResponse({
+        ...check, latest: { ...latest, tls_expires_at_ms: null, result: null, detail },
+        interval_ms: 1000, timeout_ms: 100, expected_status: null, follow_redirects: null,
+      });
+      return jsonResponse({ samples: [], next_cursor: null });
+    })!;
+    try {
+      await handle.refresh();
+      expect(ui.live.textContent).toContain("Disconnected");
+      expect(ui.main.textContent).toContain("No results yet.");
+      detail = "é".repeat(128);
+      await handle.refresh();
+      expect(ui.live.textContent).toContain("Live");
+      const panel = ui.main.querySelector(".check-detail")!;
+      expect(panel.textContent).toContain(detail);
+      const select = ui.main.querySelector<HTMLSelectElement>("#check-group-filter")!;
+      select.value = "group:Hosts";
+      select.dispatchEvent(new Event("change"));
+      select.focus();
+      for ([metadata, detail] of [
+        [{ group: "" }, "timeout"], [{ group: "g".repeat(65) }, "timeout"], [{ link: "" }, "timeout"],
+        ...invalidDiagnostics.map(message => [{}, message] as const),
+      ] as const) {
+        await handle.refresh();
+        expect(ui.live.textContent).toContain("Disconnected");
+        expect(ui.main.querySelector(".check-detail")).toBe(panel);
+        expect(select.hidden).toBe(false);
+        expect(document.activeElement).toBe(select);
+        expect(select.value).toBe("group:Hosts");
+      }
+      metadata = { group: null };
+      detail = "probe timed out";
+      await handle.refresh();
+      expect(ui.live.textContent).toContain("Live");
+      expect(select.hidden).toBe(true);
+    } finally {
+      handle.destroy();
+      ui.restoreGlobal();
+    }
+  });
 
   it("rejects incompatible API payloads before rendering", () => {
     const sample = { ...sampleDefaults, source: "server", checked_at_ms: 1, duration_ms: 2, outcome: "up" };
@@ -134,10 +277,82 @@ describe("Interactive dashboard", () => {
     const status = { captured_at_ms: 10, server, checks: [tcp], agents: [] };
     expect(isDetail(tcp)).toBe(true);
     expect(isDetail({ ...tcp, timeout_ms: -1 })).toBe(false);
-    for (const expected_status of [[], [99], [600], [200, 200]]) {
+    const maxDuration = 9_223_372_036_854;
+    expect(isDetail({ ...tcp, interval_ms: maxDuration, timeout_ms: maxDuration })).toBe(true);
+    expect(isDetail({ ...tcp, interval_ms: maxDuration + 1 })).toBe(false);
+    expect(isDetail({ ...tcp, timeout_ms: maxDuration + 1 })).toBe(false);
+    expect(history({ ...sample, duration_ms: maxDuration })).toBe(true);
+    for (const expected_status of [[], [99], [600], [200, 200], [204, 200]]) {
       expect(isDetail({ ...tcp, kind: "http", expected_status, follow_redirects: false })).toBe(false);
     }
     expect(isStatus(status)).toBe(true);
+    const { detail, tls_expires_at_ms, ...summary } = sample;
+    const compact = { ...tcp, latest: summary };
+    expect(isStatus({ ...status, checks: [compact] })).toBe(true);
+    expect(isDetail(compact)).toBe(false);
+    expect(history(summary)).toBe(false);
+    for (const latest of [
+      { ...summary, source: "host" }, { ...summary, source: "" },
+      { ...summary, checked_at_ms: null }, { ...summary, duration_ms: -1 },
+      { ...summary, reason: "timeout" }, { ...summary, outcome: "down" },
+      { ...summary, outcome: "down", reason: "unknown" }, { ...summary, status_code: 1000 },
+    ]) expect(isStatus({ ...status, checks: [{ ...tcp, latest }] })).toBe(false);
+    // an HTTP code can be recorded even when it cannot be configured as a success.
+    for (const [status_code, accepted, recorded] of [
+      [99, false, false], [100, true, true], [599, true, true], [600, false, true],
+      [999, false, true], [1000, false, false], [200.5, false, false],
+    ] as const) {
+      for (const [latest, valid] of [
+        [{ ...sample, status_code }, accepted],
+        [{ ...sample, status_code, outcome: "down", reason: "unexpected_response" }, recorded],
+      ] as const) {
+        expect(isStatus({ ...status, checks: [{ ...tcp, latest }] })).toBe(valid);
+        expect(isDetail({ ...tcp, latest })).toBe(valid);
+        expect(history(latest)).toBe(valid);
+      }
+    }
+    // a retained HTTP sample can be latest after the probe changes to TCP.
+    const http = { ...sample, status_code: 200, tls_expires_at_ms: 42 };
+    expect(isDetail({ ...tcp, latest: http })).toBe(true);
+    expect(history(http)).toBe(true);
+    const job = { ...sample, source: "host", duration_ms: 0 };
+    const reported = { ...tcp, kind: "reported", timeout_ms: 0 };
+    const maxId = "a".repeat(128);
+    const tooLong = maxId + "a";
+    expect(isDetail({ ...reported, id: maxId, latest: { ...job, source: maxId } })).toBe(true);
+    expect(isDetail({ ...reported, id: tooLong, latest: null })).toBe(false);
+    expect(isStatus({ ...status, checks: [{ ...reported, id: tooLong, latest: null }] })).toBe(false);
+    expect(isDetail({ ...tcp, id: tooLong })).toBe(true);
+    expect(isDetail({ ...tcp, timeout_ms: 0 })).toBe(false);
+    expect(isDetail({ ...reported, latest: job, timeout_ms: 1 })).toBe(false);
+    expect(isDetail({ ...reported, latest: { ...job, source: "server" } })).toBe(false);
+    expect(isDetail({ ...tcp, latest: job })).toBe(false);
+    for (const [check, latest] of [
+      [reported, { ...job, source: tooLong }],
+      [reported, { ...job, checked_at_ms: 0 }],
+      [reported, { ...job, duration_ms: 500 }],
+      [tcp, { ...sample, duration_ms: 0.5 }],
+      [tcp, { ...sample, duration_ms: maxDuration + 1 }],
+      [reported, { ...job, status_code: 503 }],
+      [reported, { ...job, outcome: "down", reason: "tls" }],
+      [tcp, { ...sample, outcome: "skipped" }],
+      [tcp, { ...sample, outcome: "down", reason: "job_failed" }],
+      [tcp, { ...sample, outcome: "down", reason: "missing_report" }],
+      [tcp, { ...sample, outcome: "down", reason: "stale_success" }],
+      [tcp, { ...sample, outcome: "down", reason: "timeout", status_code: 503 }],
+      [tcp, { ...sample, outcome: "down", reason: "unexpected_response" }],
+    ] as const) {
+      expect(isStatus({ ...status, checks: [{ ...check, latest }] })).toBe(false);
+      expect(isDetail({ ...check, latest })).toBe(false);
+      expect(history(latest)).toBe(false);
+    }
+    for (const latest of [job, sample]) {
+      expect(history({ ...latest, tls_expires_at_ms: 42 })).toBe(false);
+    }
+    const unseen = { name: "host", online: false, last_contact_ms: null };
+    expect(isStatus({ ...status, agents: [{ ...unseen, name: "a".repeat(1013) }] })).toBe(true);
+    expect(isStatus({ ...status, agents: [{ ...unseen, name: "a".repeat(1014) }] })).toBe(false);
+    expect(isStatus({ ...status, agents: [{ ...unseen, online: true }] })).toBe(false);
     for (const id of ["", "Bad", "../api", "\ud800"]) {
       const check = { ...tcp, id };
       expect(isStatus({ ...status, checks: [check] })).toBe(false);
@@ -163,12 +378,13 @@ describe("Interactive dashboard", () => {
     const latest = { ...sampleDefaults, source: "storage", checked_at_ms: now, duration_ms: 0, outcome: "down", reason: "job_failed" };
     let check: CheckDetail = { id: "backup", name: "backup", group: null, link: null, kind: "reported", stale: true, latest, interval_ms: 60000, timeout_ms: 0, expected_status: null, follow_redirects: null };
     let history = [latest];
+    let mismatch: Record<string, unknown> = {};
     const handle = initDashboard(document, async (input) => {
       const path = new URL(String(input), window.location.href).pathname;
-      if (path === "/api/v1/status") return jsonResponse({
+      if (String(input) === statusPath) return jsonResponse({
         captured_at_ms: now, server: { ...server, started_at_ms: now, uptime_ms: 0 }, checks: [check], agents: [],
       });
-      if (path === "/api/v1/checks/backup") return jsonResponse(check);
+      if (path === "/api/v1/checks/backup") return jsonResponse({ ...check, ...mismatch });
       if (path === "/api/v1/checks/backup/history") return jsonResponse({ samples: history, next_cursor: null });
       return new Response(null, { status: 404 });
     });
@@ -184,6 +400,15 @@ describe("Interactive dashboard", () => {
       expect(panel.querySelector("tbody")?.textContent).not.toContain("0 ms");
       expect(harness.main.querySelector('tr[data-check-id="backup"]')?.textContent).not.toContain("0 ms");
 
+      for (mismatch of [
+        { name: "other" }, { kind: "tcp", latest: null, timeout_ms: 1 }, { group: "other" }, { link: "https://other.example/" },
+        { latest: { ...latest, source: "other" } }, { latest: { ...latest, duration_ms: 500 } },
+      ]) {
+        await handle.refresh();
+        expect(harness.main.querySelector(".check-detail")).toBe(panel);
+        expect(harness.live.textContent).toContain("Disconnected");
+      }
+      mismatch = {};
       check = { ...check, latest: null, stale: false };
       history = [{ ...latest, outcome: "up", reason: null }];
       await handle.refresh();
@@ -212,6 +437,87 @@ describe("Interactive dashboard", () => {
     }
   });
 
+  it("binds history to the selected source before fallback, refresh and pagination", async () => {
+    const ui = createDomHarness("checks");
+    const sample = { ...sampleDefaults, source: "storage", checked_at_ms: 2, duration_ms: 0, outcome: "up" };
+    const other = { ...sample, source: "remote", checked_at_ms: 2, outcome: "down", reason: "job_failed" };
+    const probe = { ...sample, source: "server" };
+    const detail = {
+      id: "db", name: "DB", kind: "tcp", group: null, link: null, stale: false, latest: null,
+      interval_ms: 1000, timeout_ms: 100, expected_status: null, follow_redirects: null,
+    };
+    let latest: unknown = null;
+    let configured = true;
+    let samples = [other];
+    let older = [other];
+    const handle = initDashboard(document, async input => {
+      if (input === statusPath) return jsonResponse({ captured_at_ms: 10, server, checks: configured ? [{ ...detail, latest }] : [], agents: [] });
+      if (input === "/api/v1/checks/db") return jsonResponse(detail);
+      return jsonResponse(String(input).includes("cursor=") ? { samples: older, next_cursor: null } : { samples, next_cursor: "next" });
+    })!;
+    try {
+      await handle.refresh();
+      expect(ui.live.textContent).toContain("Disconnected");
+      expect(ui.main.textContent).not.toContain("Job failed");
+      detail.kind = "reported";
+      detail.timeout_ms = 0;
+      samples = [sample];
+      await handle.refresh();
+      expect(ui.live.textContent).toContain("Live");
+      const panel = ui.main.querySelector(".check-detail")!;
+      expect(panel.textContent).toContain("Pending");
+      expect(panel.querySelector("tbody")?.textContent).toContain("Up");
+      const badPages = [
+        [other], [sample, other], [probe], [{ ...sample, duration_ms: 500 }],
+        ...invalidDiagnostics.map(detail => [{ ...sample, outcome: "skipped", detail }]),
+      ];
+      for (const page of badPages) {
+        samples = page;
+        await handle.refresh();
+        expect(ui.live.textContent).toContain("Disconnected");
+        expect(ui.main.querySelector(".check-detail")).toBe(panel);
+      }
+      samples = [];
+      await handle.refresh();
+      expect(ui.live.textContent).toContain("Live");
+      const emptyPanel = ui.main.querySelector(".check-detail")!;
+      for (latest of [other, { ...sample, status_code: 503 }, { ...sample, outcome: "down", reason: "tls" }]) {
+        await handle.refresh();
+        expect(ui.live.textContent).toContain("Disconnected");
+        expect(ui.main.querySelector(".check-detail")).toBe(emptyPanel);
+      }
+      latest = null;
+      samples = [sample];
+      await handle.refresh();
+      const loadMore = () => ui.main.querySelector<HTMLButtonElement>(".history-actions button");
+      for (const page of badPages) {
+        older = page;
+        loadMore()!.click();
+        await Bun.sleep(0);
+        expect(ui.main.querySelectorAll("[data-vigilo-history] tr")).toHaveLength(2);
+        expect(loadMore()?.getAttribute("aria-disabled")).toBe("false");
+      }
+      older = [{ ...sample, checked_at_ms: 1 }];
+      loadMore()!.click();
+      await Bun.sleep(0);
+      expect(ui.main.querySelectorAll("[data-vigilo-history] tr")).toHaveLength(3);
+      // a stale detail read cannot replace the selected check after inventory removal.
+      configured = false;
+      await handle.refresh();
+      expect(ui.live.textContent).toContain("Disconnected");
+      expect(ui.main.querySelectorAll("[data-vigilo-history] tr")).toHaveLength(3);
+      configured = true;
+      samples = [other];
+      await handle.refresh();
+      expect(ui.live.textContent).toContain("Disconnected");
+      expect(ui.main.querySelectorAll("[data-vigilo-history] tr")).toHaveLength(3);
+      expect(ui.main.textContent).not.toContain("Job failed");
+    } finally {
+      handle.destroy();
+      ui.restoreGlobal();
+    }
+  });
+
   const zeroCounts = Object.fromEntries(spec.components.schemas.IncidentActionSummary.required.map(key => [key, 0]));
   const evidenceFields = { source: "host", reason: null, status_code: null, detail: null, suppressed_by: null, silenced_by: null, consecutive_failures: 1, consecutive_successes: 0 };
   const incidentFields = { ...evidenceFields, check_id: "backup", recovered_at_ms: null, last_success_at_ms: null, next_reminder_at_ms: null };
@@ -225,18 +531,27 @@ describe("Interactive dashboard", () => {
     const host = ui.main.querySelector("[data-vigilo-incidents]")!;
     host.textContent = "Last known incidents";
     const unexpected: string[] = [];
+    const invalid = [
+      { opened_at_ms: "now" }, { check_name: "" }, { check_name: "x".repeat(129) },
+      { suppressed_by: " " }, { silenced_by: "" }, { source: "" }, { reason: "" }, { detail: "" },
+    ];
+    let fields = invalid[0];
     const live = initIncidents(document, async (path) => {
       if (String(path) === "/api/v1/incidents?state=firing") {
-        return jsonResponse({ incidents: [{ ...incidentFields, id: 1, state: "firing", check_name: "bad", opened_at_ms: "now", last_evidence_at_ms: 1 }], next_cursor: null });
+        return jsonResponse({ incidents: [{
+          ...incidentFields, id: 1, state: "firing", check_name: "Backup", opened_at_ms: 1, last_evidence_at_ms: 1, ...fields,
+        }], next_cursor: null });
       }
       if (String(path) !== "/api/v1/silences") unexpected.push(String(path));
       return jsonResponse({ silences: [] });
     })!;
     try {
-      await live.refresh();
-      expect(unexpected).toEqual([]);
-      expect(host.textContent).toBe("Last known incidents");
-      expect(ui.live.textContent).toContain("Disconnected");
+      for (fields of invalid) {
+        await live.refresh();
+        expect(unexpected).toEqual([]);
+        expect(host.textContent).toBe("Last known incidents");
+        expect(ui.live.textContent).toContain("Disconnected");
+      }
     } finally {
       live.destroy();
       ui.restoreGlobal();
@@ -816,7 +1131,7 @@ describe("Interactive dashboard", () => {
     const ui = createDomHarness("overview");
     const up = { ...sampleDefaults, source: "server", checked_at_ms: 1000, duration_ms: 20, outcome: "up" };
     const healthy = Array.from({ length: 46 }, (_, i) => ({
-      id: "probe-" + i, name: "Probe " + i, kind: "tcp", group: i % 2 ? "Hosts" : null,
+      id: "probe-" + String(i).padStart(2, "0"), name: "Probe " + i, kind: "tcp", group: i % 2 ? "Hosts" : null,
       link: null, stale: false, latest: up,
     }));
     let checks: unknown[] = healthy;
@@ -832,13 +1147,13 @@ describe("Interactive dashboard", () => {
       groups()[0]!.open = true;
       groups()[0]!.querySelector("summary")!.focus();
       checks = [{ ...healthy[0], latest: { ...up, outcome: "down", reason: "timeout" } }, ...healthy.slice(1)];
-      incidents = [{ ...incident, check_id: "probe-0", check_name: "Probe 0", reason: "timeout" }];
+      incidents = [{ ...incident, check_id: "probe-00", source: "server", check_name: "Probe 0", reason: "timeout" }];
       await handle.refresh();
       expect(groups()[0]!.open).toBe(true);
       expect(groups()[1]!.open).toBe(false);
       expect(document.activeElement).toBe(groups()[0]!.querySelector("summary"));
       const failed = ui.main.querySelector('[data-group="attention"] a')!;
-      expect(failed.getAttribute("href")).toBe("/checks?check=probe-0");
+      expect(failed.getAttribute("href")).toBe("/checks?check=probe-00");
       const timeline = ui.main.querySelector("article a")!;
       expect(timeline.getAttribute("href")).toBe("/incidents?incident=4");
       expect(timeline.textContent).toContain("Probe 0");
@@ -853,16 +1168,16 @@ describe("Interactive dashboard", () => {
       await handle.refresh();
       expect(ui.main.querySelector("article")).toBeNull();
       expect(ui.main.querySelector('[data-group="attention"]')).toBeNull();
-      expect(document.activeElement).toBe(ui.main.querySelector('details[open] [data-check-id="probe-0"] a'));
+      expect(document.activeElement).toBe(ui.main.querySelector('details[open] [data-check-id="probe-00"] a'));
 
       checks = [
+        { ...healthy[3], id: "backup", name: "Backup", kind: "reported", stale: true, latest: null },
+        { ...healthy[1], id: "job-1", kind: "reported", stale: true, latest: null },
+        { ...healthy[2], id: "job-2", kind: "reported", stale: true, latest: { ...up, source: "host", duration_ms: 0 } },
         { ...healthy[0], latest: null },
-        { ...healthy[1], kind: "reported", stale: true, latest: null },
-        { ...healthy[2], kind: "reported", stale: true },
       ];
-      incidents = [incident, { ...incident, id: 3, check_id: "probe-2", check_name: "Probe 2", reason: "stale_success" },
+      incidents = [incident, { ...incident, id: 3, check_id: "job-2", check_name: "Probe 2", reason: "stale_success" },
         { ...incident, id: 2, check_id: "removed", check_name: "removed" }];
-      checks.push({ ...healthy[3], id: "backup", name: "Backup", kind: "reported", stale: true, latest: null });
       await handle.refresh();
       expect(ui.main.querySelectorAll("article")).toHaveLength(3);
       expect(ui.main.textContent).toContain("Missing report");
@@ -913,21 +1228,125 @@ describe("Interactive dashboard", () => {
 
   const backup = { id: "backup", name: "Backup", kind: "reported", group: null, link: null, stale: true, latest: null };
 
+  it("validates firing evidence before learning a pending check's source", async () => {
+    const ui = createDomHarness("overview");
+    let checks: unknown[] = [backup];
+    let incidents: unknown[] = [{ ...incident, source: "remote", reason: "unexpected_response", status_code: 503 }];
+    const handle = initDashboard(document, async path => jsonResponse(path === overviewPath
+      ? { incidents, next_cursor: null }
+      : { captured_at_ms: 3000, checks, agents: [], server }))!;
+    try {
+      await handle.refresh();
+      expect(ui.live.textContent).toContain("Disconnected");
+      expect(ui.main.querySelector("article")).toBeNull();
+
+      // the first success can arrive before the recovery threshold is reached.
+      const up = { ...sampleDefaults, source: "host", duration_ms: 0, outcome: "up", checked_at_ms: 2000 };
+      checks = [{ ...backup, stale: false, latest: up }, { ...backup, id: "pending", name: "Pending" }];
+      incidents = [{ ...incident, reason: "job_failed", consecutive_successes: 1, consecutive_failures: 0, last_success_at_ms: 2000 }];
+      await handle.refresh();
+      expect(ui.live.textContent).toContain("Live");
+      expect(ui.main.querySelector("article")!.textContent).toContain("Job failed");
+      expect(ui.main.querySelector('[data-check-id="backup"]')!.textContent).toContain("Up");
+
+      // removal changes the displayed name but cannot transfer an open incident.
+      checks = [];
+      for (const invalid of [
+        { ...incident, check_name: "backup", source: "remote" },
+        { ...incident, check_name: "pending", check_id: "pending", source: "server", reason: "timeout" },
+      ]) {
+        incidents = [invalid];
+        await handle.refresh();
+        expect(ui.live.textContent).toContain("Disconnected");
+        expect(ui.main.querySelector("article")!.textContent).toContain("Job failed");
+      }
+      incidents = [{ ...incident, check_name: "backup" }];
+      await handle.refresh();
+      expect(ui.live.textContent).toContain("Live");
+      expect(ui.main.querySelector("article")!.textContent).toContain("Missing report");
+    } finally {
+      handle.destroy();
+      ui.restoreGlobal();
+    }
+  });
+
+  it("remembers pending, observed and removed check owners across a gap in both lists", async () => {
+    const ui = createDomHarness("overview");
+    const up = { ...sampleDefaults, source: "host", checked_at_ms: 1000, duration_ms: 0, outcome: "up" };
+    const other = { ...up, source: "other" };
+    const known = { ...backup, id: "known", name: "Known", latest: up, stale: false };
+    const removed = { ...incident, check_id: "removed", check_name: "removed" };
+    let checks: unknown[] = [backup, known];
+    let incidents: unknown[] = [removed];
+    const handle = initDashboard(document, async path => jsonResponse(path === overviewPath
+      ? { incidents, next_cursor: incidents.length === 3 ? "older" : null }
+      : { captured_at_ms: 3000, checks, agents: [], server }))!;
+    try {
+      await handle.refresh();
+      expect(ui.live.textContent).toContain("Live");
+      checks = [];
+      incidents = [7, 6, 5].map(id => ({ ...incident, id, check_id: "job-" + id, check_name: "job-" + id }));
+      await handle.refresh();
+      expect(ui.live.textContent).toContain("Live");
+      expect(ui.main.textContent).not.toContain("removed");
+      const before = ui.main.textContent;
+      for (const invalid of [
+        { checks: [{ ...backup, kind: "tcp" }], incidents: [] },
+        { checks: [], incidents: [{ ...removed, source: "other" }] },
+        { checks: [{ ...backup, latest: other }, { ...known, latest: other }], incidents: [] },
+      ]) {
+        checks = invalid.checks;
+        incidents = invalid.incidents;
+        await handle.refresh();
+        expect(ui.live.textContent).toContain("Disconnected");
+        expect(ui.main.textContent).toBe(before);
+      }
+      checks = [backup, { ...known, latest: null }];
+      incidents = [removed];
+      await handle.refresh();
+      expect(ui.live.textContent).toContain("Live");
+      expect(ui.main.querySelector("article")!.textContent).toContain("removed");
+      // the failed poll must not have bound the pending check to the other source.
+      checks = [{ ...backup, latest: up }, known];
+      await handle.refresh();
+      expect(ui.live.textContent).toContain("Live");
+      expect(ui.main.querySelector('[data-check-id="backup"]')!.textContent).toContain("Up");
+    } finally {
+      handle.destroy();
+      ui.restoreGlobal();
+    }
+  });
+
   it("keeps the last valid overview when either inventory or incident relationships are invalid", async () => {
     const ui = createDomHarness("overview");
     const status = { captured_at_ms: 3000, checks: [backup], agents: [], server };
     const [other, third, fourth] = ["Other", "Third", "Fourth"].map((name, index) => ({
       ...incident, id: 3 - index, check_id: name.toLowerCase(), check_name: name,
     }));
-    const checks = [backup, ...[other, third, fourth].map(item => ({ ...backup, id: item.check_id, name: item.check_name }))];
+    const checks = [backup, ...[fourth, other, third].map(item => ({ ...backup, id: item.check_id, name: item.check_name }))];
     let page: unknown = { incidents: [incident], next_cursor: null };
     const handle = initDashboard(document, async path => jsonResponse(path === overviewPath ? page : status))!;
     try {
       await handle.refresh();
       const lastGood = ui.main.textContent;
       const lastUpdate = ui.live.querySelector("time");
+      const removed = { ...incident, check_id: "removed", check_name: "removed" };
+      const probe = { ...removed, source: "server" };
       for (const invalid of [
+        { incidents: [{ ...incident, reason: null }] },
+        ...invalidDiagnostics.map(detail => ({ incidents: [{ ...incident, detail }] })),
+        { incidents: [{ ...incident, reason: "tls" }] },
+        { incidents: [{ ...incident, status_code: 503 }] },
+        { incidents: [{ ...removed, reason: "future_code" }] },
+        { incidents: [{ ...removed, source: "x".repeat(129) }] },
+        { incidents: [{ ...removed, check_id: "x".repeat(129), check_name: "x".repeat(129) }] },
+        { incidents: [{ ...probe, reason: "job_failed" }], checks: [{ ...backup, id: "removed", name: "removed", kind: "tcp" }] },
+        { incidents: [{ ...probe, reason: "timeout", status_code: 503 }] },
+        { incidents: [{ ...probe, reason: "unexpected_response" }] },
         { incidents: [{ ...incident, opened_at_ms: "bad" }] },
+        { incidents: [{ ...incident, source: "" }] },
+        { incidents: [{ ...incident, source: "server" }] },
+        { incidents: [{ ...incident, source: "remote" }] },
         { incidents: [{ ...incident, state: "recovered" }] },
         { incidents: [{ ...incident, recovered_at_ms: 1000 }] },
         { incidents: [{ ...incident, check_id: "other" }] },
@@ -958,7 +1377,7 @@ describe("Interactive dashboard", () => {
     }
   });
 
-  for (const deniedPath of [overviewPath, "/api/v1/status"]) {
+  for (const deniedPath of [overviewPath, statusPath]) {
     it("clears overview evidence on delayed denial from " + deniedPath, async () => {
       const ui = createDomHarness("overview");
       const status = { captured_at_ms: 3000, checks: [backup], agents: [], server };
@@ -991,9 +1410,9 @@ describe("Interactive dashboard", () => {
     });
   }
 
-  it("enforces pilot workload refresh traffic and DOM element budgets", async () => {
+  it("enforces refresh traffic and DOM budgets for 46 active probes", async () => {
     const now = 1797382800000;
-    const checks: CheckInfo[] = Array.from({ length: 46 }, (_, idx) => {
+    const checks: CheckInfo<Sample>[] = Array.from({ length: 46 }, (_, idx) => {
       const isTcp = idx % 8 === 0;
       const isDown = idx === 1 || idx === 8;
       const id = idx < 23 ? `probe-${String(idx + 1).padStart(2, "0")}-internal` : `producer-${String(idx - 22).padStart(2, "0")}-internal`;
@@ -1043,7 +1462,94 @@ describe("Interactive dashboard", () => {
       })),
       next_cursor: null,
     };
-    const payloads = [JSON.stringify(statusSnapshot), JSON.stringify(firing)];
+    await checkOverviewBudget(JSON.stringify(statusSnapshot), JSON.stringify(firing));
+  });
+
+  it("budgets a live refresh for 23 probes, 23 reported checks and six agents", async () => {
+    await using fixture = await mkdtempDisposable(fixturePrefix);
+    const dbPath = join(fixture.path, "state.db");
+    const now = Date.now();
+    const hosts = Array.from({ length: 6 }, (_, index) => `host-${index + 1}`);
+    const tokens = Object.fromEntries(hosts.map((host, i) => [host, {
+      agent: (20 + i).toString().repeat(32),
+      source: (10 + i).toString().repeat(32),
+    }]));
+    const agents: Record<string, { token_file: string }> = {};
+    const sources: Record<string, { token_file: string }> = {};
+    for (const host of hosts) {
+      const token_file = join(fixture.path, host);
+      await Bun.write(token_file, tokens[host].source);
+      sources[host] = { token_file };
+      const agentFile = join(fixture.path, host + "-agent");
+      await Bun.write(agentFile, tokens[host].agent);
+      agents[host] = { token_file: agentFile };
+    }
+
+    const checks: Record<string, object> = {};
+    const reports = Array.from({ length: 23 }, (_, i) => {
+      const number = String(i + 1).padStart(2, "0");
+      const probe = `probe-${number}-internal`;
+      checks[probe] = {
+        ...(i < 20 ? { url: `https://service-${number}.internal/` } : { address: "127.0.0.1:1" }),
+        group: "Web", name: i % 3 === 0 ? `Service ${number}` : probe,
+        ...(i % 5 === 0 ? { link: `https://service-${number}.internal/` } : {}),
+        interval: "30s",
+      };
+      const source = hosts[i % hosts.length];
+      const check = `producer-${number}-internal`;
+      checks[check] = { group: "Hosts", kind: "reported", source, interval: "2m", report_within: "5m", failure_threshold: 1 };
+      return {
+        source, check, run_id: crypto.randomUUID(), observed_at_ms: now - i * 1000, stage: "copy",
+        outcome: i < 2 ? "failure" : "success", exit_status: i < 2 ? 23 : 0,
+      };
+    });
+    const config = await writeConfig(fixture.path, {
+      auth: "none", startup_grace: "1h", storage: { path: dbPath }, checks, agents, sources,
+    });
+    await checkServer(config, "SIGTERM", async address => {
+      window.happyDOM.setURL(address);
+      // startup grace pauses probes, but the server can still hold the write lock.
+      using db = new Database(dbPath, { create: false });
+      db.run("PRAGMA busy_timeout=2000");
+      const insert = db.prepare(`INSERT INTO check_results
+        (check_name, source, checked_at_ms, duration_ms, outcome, status_code, tls_expires_at_ms)
+        VALUES (?, 'server', ?, ?, 'up', ?, ?)`);
+      const probes = Object.keys(checks).filter(id => id.startsWith("probe-"));
+      expect(probes).toHaveLength(23);
+      db.transaction(() => {
+        for (const [i, id] of probes.entries()) {
+          insert.run(id, now - i * 1000, 15 + i, i < 20 ? 200 : null, i < 20 ? now + 60 * 86_400_000 : null);
+        }
+      }).immediate();
+      for (const host of hosts) {
+        const heartbeat = await request(address, "/api/v1/report/heartbeat", {
+          method: "POST", headers: { authorization: "Bearer " + tokens[host].agent },
+          body: JSON.stringify({ name: host }),
+        });
+        expect(heartbeat.status, heartbeat.body).toBe(204);
+        const res = await request(address, "/api/v1/report/results", {
+          method: "POST", headers: { authorization: "Bearer " + tokens[host].source },
+          body: JSON.stringify(reports.filter(report => report.source === host)),
+        });
+        expect(res.status, res.body).toBe(204);
+      }
+      const full = JSON.parse((await request(address, "/api/v1/status")).body);
+      validate(spec.components.schemas.StatusSnapshot, full);
+      expect(full.checks.filter(check => check.latest.result)).toHaveLength(23);
+      const status = await request(address, statusPath);
+      const summary = JSON.parse(status.body);
+      validate(spec.components.schemas.StatusSummary, summary);
+      expect(summary.agents).toEqual(full.agents);
+      expect(summary.agents.filter(agent => agent.online)).toHaveLength(6);
+      expect(summary.checks).toEqual(full.checks.map(({ latest: { detail, result, tls_expires_at_ms, ...latest }, ...check }) => ({ ...check, latest })));
+      const firing = await request(address, overviewPath);
+      expect(JSON.parse(firing.body).incidents.map(item => item.reason)).toEqual(["job_failed", "job_failed"]);
+      await checkOverviewBudget(status.body, firing.body);
+    });
+  });
+
+  async function checkOverviewBudget(statusJson: string, firingJson: string) {
+    const payloads = [statusJson, firingJson];
     const pollBytes = payloads.reduce((total, body) => total + Buffer.byteLength(body), 0);
     const pollGzipBytes = payloads.reduce((total, body) => total + gzipSync(body, { level: 9 }).length, 0);
     expect(pollBytes).toBeLessThanOrEqual(16 * 1024);
@@ -1053,15 +1559,18 @@ describe("Interactive dashboard", () => {
     expect(pollGzipBytes * pollsPerMin).toBeLessThanOrEqual(20 * 1024);
 
     const harness = createDomHarness("overview");
+    const paths: string[] = [];
+    const handle = initDashboard(document, async (input) => {
+      const path = String(input);
+      paths.push(path);
+      if (path === overviewPath) return new Response(firingJson);
+      if (path === statusPath) return new Response(statusJson);
+      return new Response("not found", { status: 404 });
+    })!;
     try {
-      const handle = initDashboard(document, async (input) => {
-        const path = String(input);
-        if (path === overviewPath) return jsonResponse(firing);
-        if (path === "/api/v1/status") return jsonResponse(statusSnapshot);
-        return new Response("not found", { status: 404 });
-      });
-      expect(handle).toBeDefined();
-      await handle!.refresh();
+      paths.length = 0;
+      await handle.refresh();
+      expect(paths.sort()).toEqual([overviewPath, statusPath]);
       const elementCount = harness.root.querySelectorAll("*").length;
       expect(elementCount).toBeLessThanOrEqual(1000);
       expect(harness.main.querySelectorAll("tr[data-check-id]").length).toBe(46);
@@ -1071,11 +1580,11 @@ describe("Interactive dashboard", () => {
       expect(harness.root.querySelectorAll("*").length).toBeLessThanOrEqual(1000);
       expect(harness.main.querySelectorAll("section[data-config-group]").length).toBe(2);
       expect(harness.main.querySelectorAll("tr[data-check-id]").length).toBe(46);
-      handle!.destroy();
     } finally {
+      handle.destroy();
       harness.restoreGlobal();
     }
-  });
+  }
 
   it("handles grouping, search, filters, focus preservation, stale, backoff, and 401 halt", async () => {
     const now = 1797382800000;
@@ -1084,9 +1593,9 @@ describe("Interactive dashboard", () => {
       { id: "db", name: "Primary DB", kind: "tcp", group: "Storage", link: null, stale: false, latest: { ...sampleDefaults, source: "server", checked_at_ms: now, duration_ms: 45, outcome: "down", reason: "connect", detail: "connection refused" } },
       { id: "queue", name: "queue", kind: "http", group: null, link: null, stale: false, latest: null },
     ];
-    let agentsPayload: AgentInfo[] = [
-      { name: "nuc", last_contact_ms: now, online: true },
+    const agentsPayload: AgentInfo[] = [
       { name: "backup", last_contact_ms: null, online: false },
+      { name: "nuc", last_contact_ms: now, online: true },
     ];
     let mode: "ok" | "fail" | "unauth" | "malformed" = "ok";
 
@@ -1096,8 +1605,7 @@ describe("Interactive dashboard", () => {
         if (input === overviewPath) return jsonResponse(emptyIncidents);
         if (mode === "unauth") return new Response("unauthorized", { status: 401 });
         if (mode === "fail") return new Response("unavailable", { status: 503 });
-        const path = String(input);
-        if (path === "/api/v1/status") {
+        if (String(input) === statusPath) {
           return jsonResponse({
             captured_at_ms: now,
             server: { started_at_ms: now - 65_000, uptime_ms: 65_000, startup_grace_ms: 0, in_startup_grace: false },
@@ -1271,7 +1779,7 @@ describe("Interactive dashboard", () => {
         name: "Public API",
         kind: "http",
         group: "Web",
-        link: "https://api.example/",
+        link: null,
         interval_ms: 15_000,
         timeout_ms: 5_000,
         expected_status: [200, 204],
@@ -1360,13 +1868,13 @@ describe("Interactive dashboard", () => {
         if (denyPoll) return new Response(null, { status: 403 });
         const reqUrl = new URL(String(input), "http://127.0.0.1");
         const path = reqUrl.pathname;
-        if (path === "/api/v1/status") {
+        if (String(input) === statusPath) {
           return jsonResponse({
             captured_at_ms: now,
             server: { started_at_ms: now - 65_000, uptime_ms: 65_000, startup_grace_ms: 0, in_startup_grace: false },
             // extra fields on a summary cannot establish a valid check detail
             checks: checksPayload.map(check => check.id === "db"
-              ? { ...check, kind: "http", interval_ms: 1000, timeout_ms: 200, follow_redirects: false, expected_status: [204] } : check),
+              ? { ...check, interval_ms: 1000, timeout_ms: 200, follow_redirects: false, expected_status: [204] } : check),
             agents: agentsPayload,
           });
         }

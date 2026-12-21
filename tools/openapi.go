@@ -19,6 +19,21 @@ type object = map[string]any
 
 var schemas = object{}
 
+// give each wire projection a stable name independent of Go type arguments
+func schemaName(t reflect.Type) string {
+	switch t {
+	case reflect.TypeFor[server.CheckInfo[storage.Sample]]():
+		return "CheckInfo"
+	case reflect.TypeFor[server.CheckInfo[server.SampleSummary]]():
+		return "CheckOverview"
+	case reflect.TypeFor[server.StatusSnapshot[storage.Sample]]():
+		return "StatusSnapshot"
+	case reflect.TypeFor[server.StatusSnapshot[server.SampleSummary]]():
+		return "StatusSummary"
+	}
+	return t.Name()
+}
+
 // Follow JSON tags on the emitted types. Fail on unfamiliar wire types.
 func schema(t reflect.Type) object {
 	if t.PkgPath() == "github.com/ivov/lisette/prelude" && strings.HasPrefix(t.Name(), "Option[") {
@@ -40,7 +55,7 @@ func schema(t reflect.Type) object {
 	case reflect.Slice:
 		return object{"type": "array", "items": schema(t.Elem())}
 	case reflect.Struct:
-		name := t.Name()
+		name := schemaName(t)
 		ref := object{"$ref": "#/components/schemas/" + name}
 		if _, exists := schemas[name]; exists {
 			return ref
@@ -117,8 +132,8 @@ func document() object {
 			"See when Vigilo started and how long it has been running. Uptime resets each time the server restarts. The dashboard shows both values in whole seconds.",
 			"Start time and uptime in milliseconds.", server.ServerInfo{}, serverInfo},
 		server.ReadStatus: {"getStatus", "Server", "Get status snapshot",
-			"Get server uptime, all configured checks, and all registered agents evaluated against a single timestamp for comparing monitors.",
-			"Timestamped snapshot of server, check, and agent status.", server.StatusSnapshot{}, object{"captured_at_ms": 1700000090123, "server": serverInfo, "checks": []object{check}, "agents": []object{agent}}},
+			"Get server uptime, all configured checks, and all registered agents evaluated against a single timestamp for comparing monitors. Use `view=summary` to omit `result`, `detail` and `tls_expires_at_ms` from each latest observation.",
+			"Timestamped snapshot of server, check, and agent status.", server.StatusSnapshot[storage.Sample]{}, object{"captured_at_ms": 1700000090123, "server": serverInfo, "checks": []object{check}, "agents": []object{agent}}},
 		server.ReadChecks: {"listChecks", "Checks", "List checks",
 			"See the latest result for each check. Vigilo lists checks by ID in ascending ASCII order. If no checks are configured, the list is empty.\n\nA pending check has no current observation and returns `null` for `latest`. Reported checks keep their current state independently of sample history.",
 			"Configured checks and their latest results.", server.CheckList{}, object{"checks": []object{check}}},
@@ -219,6 +234,8 @@ func document() object {
 			params = append(params, object{"in": "path", "name": key, "description": description, "required": true, "schema": paramSchema, "example": paramExample})
 		}
 		switch tag {
+		case server.ReadStatus:
+			params = append(params, object{"name": "view", "in": "query", "description": "Request a compact snapshot for polling. Omit for full observations.", "schema": object{"type": "string", "enum": []string{"summary"}}})
 		case server.ReadHistory:
 			params = append(params,
 				object{"name": "limit", "in": "query", "description": "Choose how many results to return per page.", "example": 1, "schema": object{"type": "integer", "minimum": 1, "maximum": storage.HistoryLimit, "default": storage.HistoryLimit}},
@@ -264,8 +281,12 @@ func document() object {
 		}
 		bodyType := reflect.TypeOf(op.body)
 		shape := schema(bodyType)
+		if tag == server.ReadStatus {
+			// both views match empty inventories and pending checks
+			shape = object{"anyOf": []object{shape, schema(reflect.TypeFor[server.StatusSnapshot[server.SampleSummary]]())}}
+		}
 		for name, example := range op.example {
-			constrain(bodyType.Name(), name, object{"examples": []any{example}})
+			constrain(schemaName(bodyType), name, object{"examples": []any{example}})
 		}
 		responses := object{"200": content(op.response, shape, op.example)}
 		for _, reason := range []server.ApiErrorTag{server.ApiErrorInvalid, server.ApiErrorUnauthorized, server.ApiErrorForbidden, server.ApiErrorMissing, server.ApiErrorMethod, server.ApiErrorUnavailable} {
@@ -294,6 +315,9 @@ func document() object {
 		"CheckDetail":             "A check's configuration, incident policy and current observation.",
 		"CheckIncidentInfo":       "Current incident state machine status for one check.",
 		"CheckInfo":               "A summary of one check and its current observation.",
+		"CheckOverview":           "A check with its current status for polling.",
+		"SampleSummary":           "An observation without detailed evidence.",
+		"StatusSummary":           "A timestamped snapshot with compact check observations.",
 		"CheckList":               "Configured checks in ascending ASCII order by ID.",
 		"NotificationAttemptInfo": "One attempt to send an incident notification.",
 		"NotificationAttemptList": "One page of notification attempts and a cursor to load older records.",
@@ -317,15 +341,15 @@ func document() object {
 	} {
 		schemas[name].(object)["description"] = description
 	}
-	for _, name := range []string{"CheckDetail", "CheckInfo"} {
+	for _, name := range []string{"CheckDetail", "CheckInfo", "CheckOverview"} {
 		constrain(name, "id", identity)
 		constrain(name, "id", object{"description": "Configured check ID."})
-		constrain(name, "name", object{"description": "Display label for the check. Defaults to the check ID.", "minLength": 1, "maxLength": server.MaxNameBytes})
+		constrain(name, "name", object{"description": "Display label for the check. Defaults to the full check ID.", "minLength": 1})
 		constrain(name, "kind", object{"description": "Configured check kind.", "enum": []string{"http", "tcp", "reported"}})
 		constrain(name, "group", object{"description": "Optional group label for organizing checks, or `null` when unset."})
 		constrainValue(name, "group", object{"minLength": 1, "maxLength": server.MaxGroupBytes})
-		constrain(name, "link", object{"description": "Optional HTTP or HTTPS reference link for the target, or `null` when unset."})
-		constrainValue(name, "link", object{"minLength": 1, "maxLength": server.MaxLinkBytes})
+		constrain(name, "link", object{"description": "HTTP or HTTPS reference link, or `null` when unset. Percent-encoding can make the URL longer than the configured value."})
+		constrainValue(name, "link", object{"minLength": 1})
 		constrain(name, "stale", object{"description": "Whether a scheduled probe is overdue or a reporting deadline has expired."})
 		constrain(name, "latest", object{"description": "The newest retained probe sample or the current reported check state, including any applicable deadline failure. Pending checks return `null`."})
 	}
@@ -334,10 +358,12 @@ func document() object {
 	constrain("CheckDetail", "reminder_interval_ms", object{"description": "Configured repeat reminder interval in milliseconds, or `null` when disabled."})
 	constrainValue("CheckDetail", "reminder_interval_ms", object{"minimum": 1000})
 	constrain("CheckDetail", "depends_on", object{"description": "Sorted IDs of upstream checks whose firing incidents suppress notifications for this check.", "items": identity})
-	for _, name := range []string{"Sample", "IncidentInfo", "IncidentTransitionInfo", "CheckIncidentInfo"} {
+	for _, name := range []string{"Sample", "SampleSummary", "IncidentInfo", "IncidentTransitionInfo", "CheckIncidentInfo"} {
 		constrainValue(name, "reason", object{"enum": []string{"dns", "connect", "tls", "timeout", "unexpected_response", "error", "job_failed", "missing_report", "stale_success"}})
 		constrainValue(name, "status_code", object{"minimum": 100, "maximum": 999})
-		constrainValue(name, "detail", object{"minLength": 1, "maxLength": storage.MaxDetailBytes})
+		if name != "SampleSummary" {
+			constrainValue(name, "detail", object{"minLength": 1, "maxLength": storage.MaxDetailBytes})
+		}
 	}
 	for _, name := range []string{"IncidentInfo", "IncidentTransitionInfo", "CheckIncidentInfo"} {
 		constrain(name, "check_id", identity)
@@ -403,10 +429,12 @@ func document() object {
 	constrain("ServerInfo", "started_at_ms", object{"description": "Server process start time in Unix milliseconds."})
 	constrain("ServerInfo", "startup_grace_ms", object{"description": "Configured startup grace period before active probes begin, in milliseconds.", "minimum": 0})
 	constrain("ServerInfo", "in_startup_grace", object{"description": "Whether the server is currently inside its configured startup grace period."})
-	constrain("StatusSnapshot", "captured_at_ms", object{"description": "Unix timestamp in milliseconds when Vigilo evaluated this snapshot."})
-	constrain("StatusSnapshot", "server", object{"description": "Server process uptime and startup grace status at `captured_at_ms`."})
-	constrain("StatusSnapshot", "checks", object{"description": "All configured checks in ascending ID order, evaluated at `captured_at_ms`."})
-	constrain("StatusSnapshot", "agents", object{"description": "All registered agents in ascending name order, evaluated at `captured_at_ms`."})
+	for _, name := range []string{"StatusSnapshot", "StatusSummary"} {
+		constrain(name, "captured_at_ms", object{"description": "Unix timestamp in milliseconds when Vigilo evaluated this snapshot."})
+		constrain(name, "server", object{"description": "Server process uptime and startup grace status at `captured_at_ms`."})
+		constrain(name, "checks", object{"description": "All configured checks in ascending ID order, evaluated at `captured_at_ms`."})
+		constrain(name, "agents", object{"description": "All registered agents in ascending name order, evaluated at `captured_at_ms`."})
+	}
 	constrain("HistoryPage", "samples", object{"description": "Vigilo lists the last result it saved first, even when timestamps match."})
 	constrain("SourceList", "sources", object{"description": "All registered sources in ascending ID order."})
 	constrain("SourceInfo", "id", identity)
@@ -430,16 +458,18 @@ func document() object {
 	constrain("JobResult", "exit_status", object{"description": "Numeric exit status when available."})
 	constrainValue("JobResult", "exit_status", object{"minimum": 0, "maximum": 255})
 	constrain("Sample", "result", object{"description": "Original reported result, or null for probes and generated deadline failures."})
-	constrain("Sample", "source", object{"description": "Identity of the source that recorded this observation.", "minLength": 1})
-	constrain("Sample", "checked_at_ms", object{"description": "Unix time in milliseconds when a probe started, a reported job completed, or the server detected a missed deadline."})
+	for _, name := range []string{"Sample", "SampleSummary"} {
+		constrain(name, "source", object{"description": "Identity of the source that recorded this observation.", "minLength": 1})
+		constrain(name, "checked_at_ms", object{"description": "Unix time in milliseconds when a probe started, a reported job completed, or the server detected a missed deadline."})
+		constrain(name, "outcome", object{"description": "Whether the observation succeeded (`up`), failed (`down`), or was skipped.", "enum": []string{"up", "down", "skipped"}})
+		constrain(name, "reason", object{"description": "Structured failure category when `outcome` is `down`, otherwise `null`."})
+		constrain(name, "status_code", object{"description": "The HTTP status code the target returned, or `null` when unavailable."})
+		constrain(name, "duration_ms", object{"description": "Probe duration in milliseconds, or zero for reported checks and deadline failures.", "minimum": 0})
+	}
 	constrain("AgentInfo", "name", identity)
 	constrain("AgentInfo", "name", object{"description": "Registered agent name."})
-	constrain("Sample", "outcome", object{"description": "Whether the observation succeeded (`up`), failed (`down`), or was skipped.", "enum": []string{"up", "down", "skipped"}})
-	constrain("Sample", "reason", object{"description": "Structured failure category when `outcome` is `down`, otherwise `null`."})
-	constrain("Sample", "status_code", object{"description": "The HTTP status code the target returned, or `null` when unavailable."})
 	constrain("Sample", "tls_expires_at_ms", object{"description": "Earliest verified TLS certificate expiration in Unix milliseconds, or `null` when unverified or not HTTPS."})
 	constrain("Sample", "detail", object{"description": "Bounded diagnostic message for failed or skipped observations, or `null` when absent."})
-	constrain("Sample", "duration_ms", object{"description": "Probe duration in milliseconds, or zero for reported checks and deadline failures.", "minimum": 0})
 	constrain("ServerInfo", "uptime_ms", object{"description": "How long the server has been running, in milliseconds. The dashboard shows whole seconds.", "minimum": 0})
 	constrain("CheckDetail", "interval_ms", object{"description": "Configured probe interval or expected interval between reported job runs, in milliseconds.", "minimum": 1000})
 	constrain("CheckDetail", "timeout_ms", object{"description": "Maximum probe duration in milliseconds, or zero for a reported check.", "minimum": 0})

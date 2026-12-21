@@ -8,8 +8,21 @@
 }:
 let
   manifest = builtins.fromTOML (builtins.readFile ../lisette.toml);
-  compilerVersion =
-    (builtins.fromTOML (builtins.readFile ../.mise/config.toml)).tools.lisette.version;
+  tools = (builtins.fromTOML (builtins.readFile ../.mise/config.toml)).tools;
+  compilerVersion = tools.lisette.version;
+  # the asset budgets depend on the bundler used by the dashboard tests.
+  bunRelease =
+    lib.findFirst (entry: entry.version == tools.bun)
+      (throw "missing Bun ${tools.bun} in .mise/mise.lock")
+      (builtins.fromTOML (builtins.readFile ../.mise/mise.lock)).tools.bun;
+  bunArchive = bunRelease."platforms.linux-x64-baseline";
+  dashboardBun = bun.overrideAttrs {
+    inherit (bunRelease) version;
+    src = fetchurl {
+      inherit (bunArchive) url;
+      hash = bunArchive.checksum;
+    };
+  };
   source = lib.fileset.toSource {
     root = ../.;
     fileset = lib.fileset.unions [
@@ -169,7 +182,7 @@ stdenvNoCC.mkDerivation (_finalAttrs: {
   nativeBuildInputs = [
     lisette
     go_1_27
-    bun
+    dashboardBun
   ];
   CGO_ENABLED = "0";
   GOTOOLCHAIN = "local";
@@ -183,6 +196,7 @@ stdenvNoCC.mkDerivation (_finalAttrs: {
   '';
   buildPhase = ''
     runHook preBuild
+    test "$(bun --version)" = "${tools.bun}"
     bun run tools/build-web.ts
     lis emit
     (cd target && go build -trimpath -buildvcs=false -ldflags=-s -o vigilo .)

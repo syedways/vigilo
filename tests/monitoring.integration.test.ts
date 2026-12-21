@@ -29,6 +29,34 @@ it("keeps incident evidence constraints aligned with samples and configuration l
   expect(schemas.SilenceInfo.properties.reason.anyOf).toContainEqual({ type: "string", minLength: 1, maxLength: 256 });
 });
 
+it("accepts default probe names and escaped links longer than the configuration limits", async () => {
+  await using fixture = await mkdtempDisposable(fixturePrefix);
+  const id = "a".repeat(129);
+  const link = "https://example.com/" + "é".repeat(400);
+  const group = "g".repeat(64);
+  const config = await writeConfig(fixture.path, {
+    auth: "none",
+    startup_grace: "1h",
+    storage: { path: join(fixture.path, "state.db") },
+    checks: { [id]: { address: "127.0.0.1:80", link, group: ` ${group} ` } },
+  });
+  await checkServer(config, "SIGTERM", async (address) => {
+    const schemas = spec.components.schemas;
+    for (const [route, schema] of [
+      ["/status?view=summary", schemas.StatusSummary],
+      ["/status", schemas.StatusSnapshot],
+      ["/checks", schemas.CheckList],
+      ["/checks/" + id, schemas.CheckDetail],
+    ] as const) {
+      const response = await request(address, "/api/v1" + route);
+      expect(response.status, route).toBe(200);
+      const body = JSON.parse(response.body);
+      validate(schema, body);
+      expect(body.checks ? body.checks[0] : body).toMatchObject({ id, name: id, group, link: encodeURI(link) });
+    }
+  });
+}, testTimeoutMs);
+
 it("reads monitoring data through the published contract across inserts and restarts", async () => {
   await using fixture = await mkdtempDisposable(fixturePrefix);
   const dir = fixture.path;
@@ -81,7 +109,10 @@ it("reads monitoring data through the published contract across inserts and rest
     await read("/status", 401, "GET", "cd".repeat(32));
     await read("/status", 401, "GET", "invalid");
     await read("/status", 405, "POST");
-    await read("/status?filter=x", 400);
+    await read("/status?view=summary", 401, "GET", "ef".repeat(32));
+    for (const query of ["filter=x", "view=", "view=full", "view=summary&extra=x", "view=summary&view=summary", "view=%ZZ"]) {
+      await read("/status?" + query, 400);
+    }
     await read("/agents/unknown", 404);
     await read("/sources/unknown", 404);
     await read("/sources", 401, "GET", "ef".repeat(32));
@@ -119,6 +150,7 @@ it("reads monitoring data through the published contract across inserts and rest
       { id: "web", name: "web", kind: "tcp", group: null, link: null, stale: false, latest: null },
     ]);
     expect(pendingSnapshot.agents).toEqual([unseen]);
+    expect((await read("/status?view=summary")).checks).toEqual(pendingSnapshot.checks);
     const now = Date.now();
     const insert = db.prepare("INSERT INTO check_results(check_name,source,checked_at_ms,duration_ms,outcome,status_code) VALUES ('api','server',?,?, 'up',200)");
     insert.run(now - 3 * 3600_000, 5);
@@ -205,6 +237,8 @@ it("reads monitoring data through the published contract across inserts and rest
     const failure = await request(address, "/api/v1/agents", { headers });
     expect(failure.status).toBe(503);
     validate(spec.components.responses.unavailable.content["application/json"].schema, JSON.parse(failure.body));
+    expect((await request(address, "/api/v1/status?view=bad", { headers })).status).toBe(400);
+    expect((await request(address, "/api/v1/status?view=summary", { headers })).status).toBe(503);
     const statusFailure = await request(address, "/api/v1/status", { headers });
     expect(statusFailure.status).toBe(503);
     validate(spec.components.responses.unavailable.content["application/json"].schema, JSON.parse(statusFailure.body));
