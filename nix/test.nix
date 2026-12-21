@@ -1,4 +1,4 @@
-{ module, requireKvm, mkJobPlan }:
+{ module, requireKvm, mkJobPlan, mkGuestPlan }:
 { lib, pkgs, ... }:
 let
   jobs = {
@@ -27,6 +27,15 @@ let
       reportWithin = "8h";
       successWithin = "24h";
     }) bindings;
+  };
+  guestPlan = mkGuestPlan {
+    source = "hypervisor";
+    vms = {
+      running.autostart = true;
+      stopped.autostart = false;
+      broken.autostart = false;
+    };
+    overrides.broken = "include";
   };
   tokenFile = "/run/vigilo-token-%n";
 in
@@ -81,6 +90,13 @@ in
         offline = {
           serviceConfig.Type = "oneshot";
           script = "true";
+        };
+        "microvm@" = {
+          serviceConfig = {
+            Type = "oneshot";
+            RemainAfterExit = true;
+            ExecStart = "${pkgs.coreutils}/bin/test %i != broken";
+          };
         };
         "backup@" = {
           serviceConfig.Type = "oneshot";
@@ -372,6 +388,18 @@ in
     machine.succeed("systemctl start offline.service", timeout=timeout)
     check_unit("offline.service", "oneshot", "healthy", "completed")
     check_unit("absent.service", "active", "unhealthy", "missing")
+    guests = json.loads('${builtins.toJSON guestPlan.guests}')
+    machine.succeed("systemctl start microvm@running.service", timeout=timeout)
+    machine.fail("systemctl start microvm@broken.service", timeout=timeout)
+    expectations = {"expected-running": "active", "stopped-by-design": "on-demand"}
+    for name, outcome, reason in (
+        ("running", "healthy", "active"),
+        ("stopped", "healthy", "idle"),
+        ("broken", "unhealthy", "failed"),
+    ):
+        guest = guests[name]
+        check_unit(guest["unit"], expectations[guest["expected"]], outcome, reason)
+
     machine.fail("systemctl start upload", timeout=timeout)
     check_unit("upload.service", "oneshot", "unhealthy", "failed")
     assert unit_property("upload", "ExecMainStatus") == "23"

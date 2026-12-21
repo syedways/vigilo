@@ -188,6 +188,46 @@ of mapping the job to a handler. Also use the CLI for services that remain
 active or produce several independent outcomes.
 See [Monitor a systemd job](/guides/job-completion/) for standalone units.
 
+## Inspect microvm.nix runners
+
+On the hypervisor, pass the evaluated host declarations to
+`vigilo.lib.mkGuestPlan`. The helper reads only guest names and boolean
+`autostart` values. It needs no microvm.nix input of its own.
+
+```nix
+plan = vigilo.lib.mkGuestPlan {
+  source = "hypervisor";
+  vms = config.microvm.vms;
+  overrides = {
+    archive = "include";
+    experimental = "exclude";
+    maintenance-vm = "maintenance";
+  };
+};
+```
+
+Use the same source naming rules as for [jobs](#share-a-job-declaration).
+Guest names accept 1–239 ASCII letters, digits and `-_.:`. Only declared
+guests can have overrides.
+
+The result contains `source` and
+`guests` keyed by name. For example, `plan.guests.archive` evaluates to
+`{ unit = "microvm@archive.service"; expected = "expected-running"; }`.
+You can export the plan as a flake output named `guestPlan` and inspect it
+with `nix eval --json .#guestPlan`.
+
+| Declaration | Expected state | [Offline check](/reference/local-checks/) |
+| --- | --- | --- |
+| Autostart enabled or omitted, or override `include` | `expected-running` | `--expect active` |
+| Autostart disabled | `stopped-by-design` | `--expect on-demand` accepts idle or running and flags failure |
+| Override `maintenance` | `maintenance` | Skip the check |
+| Override `exclude` | Omitted from the plan | Skip the check |
+
+Overrides take precedence over autostart. For example, check the archive runner
+on the host with `vigilo check systemd --expect active microvm@archive.service`.
+A running unit tells you nothing about the health of services inside the guest.
+The plan schedules no checks and sends no reports.
+
 ## Give an API client read access
 
 Generate a separate token for each client and provision a protected file on
