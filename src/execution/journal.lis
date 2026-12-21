@@ -9,7 +9,9 @@ const APPLICATION_ID = 0x56494758
 const MAX_ACTIVE = 8
 
 pub fn open(path: string) -> Result<mut Ref<sql.DB>, error> {
-  storage.open_database(path, initialize)
+  // sync the directory after deleting the rollback journal. a power loss
+  // immediately after release must never restore a pre-release record.
+  storage.open_database(path, storage.Synchronous.Extra, initialize)
 }
 
 fn initialize(db: mut Ref<sql.DB>) -> Result<(), error> {

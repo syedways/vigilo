@@ -48,6 +48,24 @@ fn prepare(
 }
 
 #[test]
+fn journal_syncs_directory_changes_on_every_connection() -> Result<(), error> {
+  let (path, cleanup) = journal_path()?
+  defer cleanup()
+  let mut db = open(path)?
+  defer db.Close()
+  for _ in 0..2 {
+    let mut mode = ""
+    let mut synchronous = 0
+    db.QueryRow("PRAGMA journal_mode").Scan(&mode)?
+    db.QueryRow("PRAGMA synchronous").Scan(&synchronous)?
+    assert mode == "delete"
+    assert synchronous == 3
+    db.SetMaxIdleConns(0)
+  }
+  Ok(())
+}
+
+#[test]
 fn journal_reserves_one_slot_per_task_and_eight_total() -> Result<(), error> {
   let (path, cleanup) = journal_path()?
   defer cleanup()

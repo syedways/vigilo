@@ -309,7 +309,7 @@ fn version_five_history_keeps_probe_ownership_after_upgrade() -> Result<(), erro
     let _ = os.RemoveAll(dir)
   }
   let path = filepath.Join(dir, "state.db")
-  let mut old = connect(path)?
+  let mut old = connect(path, Synchronous.Full)?
   defer old.Close()
   let mut tx = old.Begin()?
   create_incidents_schema(tx)?
@@ -356,7 +356,7 @@ fn version_six_history_preserves_reports_and_run_identity() -> Result<(), error>
     let _ = os.RemoveAll(dir)
   }
   let path = filepath.Join(dir, "state.db")
-  let mut old = connect(path)?
+  let mut old = connect(path, Synchronous.Full)?
   defer old.Close()
   let mut tx = old.Begin()?
   let now = time.Now().UnixMilli()

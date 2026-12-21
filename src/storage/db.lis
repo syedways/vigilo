@@ -9,14 +9,20 @@ import "go:runtime"
 import "go:strings"
 
 pub fn open(path: string) -> Result<mut Ref<sql.DB>, error> {
-  open_database(path, initialize)
+  open_database(path, Synchronous.Full, initialize)
+}
+
+pub enum Synchronous {
+  Full,
+  Extra,
 }
 
 pub fn open_database(
   path: string,
+  synchronous: Synchronous,
   setup: fn(mut Ref<sql.DB>) -> Result<(), error>,
 ) -> Result<mut Ref<sql.DB>, error> {
-  let mut db = connect(path)?
+  let mut db = connect(path, synchronous)?
   if let Err(err) = setup(db) {
     let _ = db.Close()
     return Err(err)
@@ -24,16 +30,23 @@ pub fn open_database(
   Ok(db)
 }
 
-fn connect(path: string) -> Result<mut Ref<sql.DB>, error> {
+fn connect(
+  path: string,
+  synchronous: Synchronous,
+) -> Result<mut Ref<sql.DB>, error> {
   if !filepath.IsAbs(path) || strings.ContainsRune(path, '\0') {
     return Err(errors.New("database path must be absolute and contain no NUL"))
   }
   prepare_database(path)?
+  let sync_pragma = match synchronous {
+    Synchronous.Full => "_pragma=synchronous(FULL)",
+    Synchronous.Extra => "_pragma=synchronous(EXTRA)",
+  }
   let options = strings.Join(
     [
       "mode=rw",
       "_pragma=trusted_schema(OFF)",
-      "_pragma=synchronous(FULL)",
+      sync_pragma,
       "_pragma=foreign_keys(ON)",
       "_pragma=busy_timeout(5000)",
       "_pragma=wal_autocheckpoint(1000)",

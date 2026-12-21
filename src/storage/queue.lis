@@ -15,7 +15,7 @@ pub fn open_queue(
   path: string,
   source: string,
 ) -> Result<mut Ref<sql.DB>, error> {
-  open_database(path, |db| bind_queue(db, source))
+  open_database(path, Synchronous.Full, |db| bind_queue(db, source))
 }
 
 fn bind_queue(db: mut Ref<sql.DB>, source: string) -> Result<(), error> {
