@@ -20,10 +20,9 @@ import {
 } from "./model";
 
 export function initDashboard(doc: Document = document, fetchFn: typeof fetch = fetch) {
-  const main = doc.querySelector<HTMLElement>("main[data-vigilo-page]");
+  const main = doc.querySelector<HTMLElement>('main[data-vigilo-page="overview"]');
   if (!main) return;
   localizeTimes(main);
-  if (main.getAttribute("data-vigilo-page") !== "overview") return;
 
   const state: Inventory & { agents: AgentInfo[]; incidents: Incident[] } = { checks: [], agents: [], incidents: [] };
   const sources = new Map<string, string | null>();

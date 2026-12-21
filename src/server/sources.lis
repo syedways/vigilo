@@ -291,6 +291,7 @@ fn serve_results(
 
 const SOURCES_CONTENT = "{{define \"content\"}}
 <h1>Sources</h1>
+<div data-vigilo-sources>
 {{range .Sources}}
 <h2>{{.Id}}</h2>
 <p>Last report {{if .Received}}{{template \"stamp\" .Received}}{{else}}Never seen{{end}}</p>
@@ -299,10 +300,11 @@ const SOURCES_CONTENT = "{{define \"content\"}}
 <table>
 <thead><tr><th scope='col'>Check</th><th scope='col'>Latest run</th><th scope='col'>Outcome</th><th scope='col'>Evidence</th><th scope='col'>Observed</th><th scope='col'>Last success</th><th scope='col'>Report due</th><th scope='col'>Success due</th></tr></thead>
 <tbody>{{range .Checks}}
-<tr><th scope='row'><a href='/checks?check={{.Id}}'>{{.Id}}</a>{{if .Collector}} · {{.Collector}}{{end}}</th><td>{{.Run}}</td><td>{{.Outcome}}</td><td>{{.Evidence}}</td><td>{{template \"stamp\" .Observed}}</td><td>{{template \"stamp\" .Success}}</td><td>{{if .Missing}}Missing · {{end}}{{template \"stamp\" .ReportDue}}</td><td>{{if .Stale}}Stale · {{end}}{{template \"stamp\" .SuccessDue}}</td></tr>
+<tr data-check-id='{{.Id}}'><th scope='row'><a href='/checks?check={{.Id}}'>{{.Id}}</a>{{if .Collector}} · {{.Collector}}{{end}}</th><td>{{.Run}}</td><td>{{.Outcome}}</td><td>{{.Evidence}}</td><td>{{template \"stamp\" .Observed}}</td><td>{{template \"stamp\" .Success}}</td><td>{{if .Missing}}Missing · {{end}}{{template \"stamp\" .ReportDue}}</td><td>{{if .Stale}}Stale · {{end}}{{template \"stamp\" .SuccessDue}}</td></tr>
 {{end}}</tbody></table></div>
 {{else}}<p>No expected checks.</p>{{end}}
 {{else}}<p>No sources configured.</p>{{end}}
+</div>
 {{end}}"
 
 pub struct SourcesPage {

@@ -16,7 +16,7 @@ type SampleSummary = { source: string; checked_at_ms: number; duration_ms: numbe
   { outcome: "skipped" | "up"; reason: null } | { outcome: "down"; reason: FailureReason }
 );
 
-type Collector = "systemd" | "file" | "mount";
+export type Collector = "systemd" | "file" | "mount";
 type ReportResult = { run_id: string; observed_at_ms: number; collector?: Collector };
 export type Sample = SampleSummary & {
   tls_expires_at_ms: number | null;
@@ -241,7 +241,7 @@ const reportFields = ["check", "source", "run_id", "observed_at_ms", "outcome"];
 const jobFields = [...reportFields, "stage", "exit_status"];
 const localFields = [...reportFields, "collector", "reason", "evidence"];
 
-function onlyFields(value: Record<string, unknown>, fields: string[]) {
+export function onlyFields(value: Record<string, unknown>, fields: string[]) {
   return Object.keys(value).every((key) => fields.includes(key));
 }
 
@@ -259,11 +259,44 @@ function isSample(value: unknown, id: string): value is Sample {
   }
   if (tls_expires_at_ms !== null) return false;
   if (reason === "missing_report" || reason === "stale_success") return result === null && detail === null;
+  if (!isReport(result, value.source, id) || result.observed_at_ms !== value.checked_at_ms) return false;
+  switch (result.outcome) {
+    case "success":
+      return value.outcome === "up" && detail === null;
+    case "skipped":
+      return value.outcome === "skipped" && detail !== null;
+    case "failure":
+      return reason === "job_failed" && detail !== null;
+    case "healthy":
+      return value.outcome === "up" && detail !== null;
+    case "unhealthy":
+      return reason === "local_unhealthy" && detail !== null;
+    case "unavailable":
+      return reason === "local_unavailable" && detail !== null;
+  }
+}
+
+export type Report = ReportResult & { source: string; check: string } & (
+    | { collector?: undefined; outcome: "success" | "failure" | "skipped"; stage?: string; exit_status?: number }
+    | {
+        collector: Collector;
+        outcome: "healthy" | "unhealthy" | "unavailable";
+        reason: string;
+        evidence: Record<string, string | number> | null;
+      }
+  );
+
+export function isCollector(value: unknown): value is Collector {
+  return value === "systemd" || value === "file" || value === "mount";
+}
+
+export function isReport(result: unknown, source: string, id: string): result is Report {
   if (
     !record(result) ||
     result.source !== source ||
     result.check !== id ||
-    result.observed_at_ms !== value.checked_at_ms ||
+    !timestamp(result.observed_at_ms) ||
+    result.observed_at_ms <= 0 ||
     typeof result.run_id !== "string" ||
     !/^[a-zA-Z0-9_.-]{1,128}$/.test(result.run_id)
   )
@@ -277,31 +310,16 @@ function isSample(value: unknown, id: string): value is Sample {
       (exit_status !== undefined && (!nonnegative(exit_status) || exit_status > 255))
     )
       return false;
-    if (value.outcome === "up") return detail === null && outcome === "success";
-    return (
-      detail !== null &&
-      (value.outcome === "skipped" ? outcome === "skipped" : reason === "job_failed" && outcome === "failure")
-    );
+    return outcome === "success" || outcome === "failure" || outcome === "skipped";
   }
-  if (
-    !onlyFields(result, localFields) ||
-    !detail ||
-    !identity(cause) ||
-    (collector !== "systemd" && collector !== "file" && collector !== "mount")
-  )
-    return false;
+  if (!onlyFields(result, localFields) || !identity(cause) || !isCollector(collector)) return false;
   if (outcome === "unavailable")
-    return (
-      reason === "local_unavailable" &&
-      evidence === null &&
-      ["timeout", "query_failed", "invalid_evidence"].includes(cause)
-    );
-  if (
-    !record(evidence) ||
-    (outcome === "healthy" ? value.outcome !== "up" : outcome !== "unhealthy" || reason !== "local_unhealthy")
-  )
-    return false;
-  return matchesEvidence(collector, outcome === "healthy", cause, evidence, value.checked_at_ms);
+    return evidence === null && ["timeout", "query_failed", "invalid_evidence"].includes(cause);
+  return (
+    record(evidence) &&
+    (outcome === "healthy" || outcome === "unhealthy") &&
+    matchesEvidence(collector, outcome === "healthy", cause, evidence, result.observed_at_ms)
+  );
 }
 
 function matchesUnit(healthy: boolean, cause: string, unit: Record<string, unknown>) {
@@ -526,7 +544,7 @@ export function historyFor(id: string) {
   };
 }
 
-function ordered<T>(rows: unknown, valid: (value: unknown) => value is T, key: (row: T) => string): rows is T[] {
+export function ordered<T>(rows: unknown, valid: (value: unknown) => value is T, key: (row: T) => string): rows is T[] {
   if (!Array.isArray(rows)) return false;
   let previous = "";
   for (const row of rows) {

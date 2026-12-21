@@ -413,7 +413,7 @@ in
     assert "/assets/agents.js?v=" in response, response
     assert "/assets/app.css?v=" in response, response
 
-    for asset in ("agents.js", "app.js", "checks.js", "incidents.js", "app.css"):
+    for asset in ("agents.js", "sources.js", "app.js", "checks.js", "incidents.js", "app.css"):
         unauth = machine.succeed(
             f"${lib.getExe pkgs.curl} -sS -o /dev/null -w '%{{http_code}}' http://127.0.0.1:8080/assets/{asset}",
             timeout=timeout,
@@ -623,6 +623,7 @@ in
     assert any(i["check_id"] == "remote_copy" and i["reason"] == "job_failed" for i in firing)
     assert all(i["check_id"] != "local_copy" for i in firing)
     page = machine.succeed(read_source.replace("/api/v1/sources/backup", "/sources"), timeout=timeout)
+    assert "/assets/sources.js?v=" in page and "data-vigilo-sources" in page
     assert local[0]["run_id"] in page and "upload exit 23" in page
     mount = f"nsenter -t {pid} -m --"
     machine.succeed(
