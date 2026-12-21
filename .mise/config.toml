@@ -12,7 +12,7 @@ watchexec = "latest"
 # formatting/linting
 hk = "2.18.0"
 arbitre = "3.1.0"
-gitleaks = "latest"
+betterleaks = "2.0.3"
 pkl = "0.33.1"
 taplo = "0.10.0"
 
