@@ -208,7 +208,9 @@ plan = vigilo.lib.mkGuestPlan {
 
 Use the same source naming rules as for [jobs](#share-a-job-declaration).
 Guest names accept 1–239 ASCII letters, digits and `-_.:`. Only declared
-guests can have overrides.
+guests can have overrides. If a guest is named `outPath` or `__toString`,
+rename it or set its override to `"exclude"`. Nix treats those names specially
+when converting the guest list to JSON.
 
 The result contains `source` and
 `guests` keyed by name. For example, `plan.guests.archive` evaluates to

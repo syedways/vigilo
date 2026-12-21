@@ -19,6 +19,15 @@ let
     vms = base;
   };
   rejects = args: !(builtins.tryEval (mkGuestPlan (defaults // args))).success;
+  reserved = [
+    "outPath"
+    "__toString"
+  ];
+  retained = mkGuestPlan {
+    inherit source;
+    vms = added // pkgs.lib.genAttrs reserved (_: { });
+    overrides = pkgs.lib.genAttrs reserved (_: "exclude");
+  };
   longest = pkgs.lib.strings.replicate 239 "a";
 in
 assert plan base == { archive = running; };
@@ -56,6 +65,26 @@ assert
       };
     };
   };
+assert builtins.all (
+  name:
+  let
+    rejected =
+      overrides:
+      rejects {
+        inherit overrides;
+        vms = base // {
+          ${name}.autostart = false;
+        };
+      };
+  in
+  rejected { } && rejected { ${name} = "include"; } && rejected { ${name} = "maintenance"; }
+) reserved;
+assert
+  retained == {
+    inherit source;
+    guests = plan added;
+  };
+assert builtins.fromJSON (builtins.toJSON retained) == retained;
 assert (plan { ${longest} = { }; }).${longest}.expected == "expected-running";
 assert rejects { source = "server"; };
 assert rejects { source = "bad.id"; };

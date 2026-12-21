@@ -30,6 +30,8 @@ let
       throw "Expected include, exclude or maintenance at overrides.${name}"
     else if override == "exclude" then
       null
+    else if name == "outPath" || name == "__toString" then
+      throw "Nix reserves ${name} during JSON conversion. Rename or exclude this guest."
     else
       {
         inherit unit;
