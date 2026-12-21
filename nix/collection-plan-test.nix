@@ -78,18 +78,16 @@ let
   };
   encoded = builtins.toJSON other.summary;
   decoded = builtins.fromJSON encoded;
-  rejectsDuration =
-    value:
+  withContext = value: builtins.appendContext value (builtins.getContext "${pkgs.hello}");
+  rejectsSummary =
+    spec:
     let
-      invalid = plan {
-        jobs.copy = job // {
-          interval = value;
-        };
-      };
+      result = plan spec;
     in
-    invalid.checks.host-copy.interval == value
-    && invalid.reporters.host.jobs.host-copy == "copy"
-    && !(builtins.tryEval (builtins.toJSON invalid.summary)).success;
+    builtins.deepSeq result.checks (
+      builtins.deepSeq result.reporters (!(builtins.tryEval (builtins.toJSON result.summary)).success)
+    );
+  rejectsJobSummary = fields: rejectsSummary { jobs.copy = job // fields; };
   rejects =
     sources:
     let
@@ -191,9 +189,17 @@ assert decoded.jobs.checks.custom-job.report_within == "2h";
 assert decoded.jobs.checks.custom-job.success_within == "2h30m";
 assert !(decoded.jobs.checks.jobs-success ? report_within);
 assert decoded.jobs.checks.jobs-success.success_within == "2h.5s";
-assert rejectsDuration "https://private.invalid";
-assert rejectsDuration "/run/private";
-assert rejectsDuration (builtins.appendContext "1h" (builtins.getContext "${pkgs.hello}"));
+assert rejectsJobSummary { interval = "https://private.invalid"; };
+assert rejectsJobSummary { interval = "/run/private"; };
+assert rejectsJobSummary { interval = withContext "1h"; };
+assert rejectsJobSummary { reportWithin = withContext "2h"; };
+assert rejectsJobSummary { successWithin = withContext "3h"; };
+assert rejectsJobSummary { unit = withContext "copy"; };
+assert rejectsSummary {
+  checks.data = mount // {
+    collector = withContext "mount";
+  };
+};
 assert current.reporters.host.checks.host-data == mount;
 assert current.reporters.host.jobs.host-copy == "copy";
 assert current.reporters.host.intervalSec == 120;

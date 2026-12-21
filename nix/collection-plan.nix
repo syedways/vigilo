@@ -7,16 +7,22 @@
 let
   inherit (import ./job-types.nix lib) validId reporterNames;
 
+  plain =
+    value:
+    if builtins.hasContext value then
+      throw "Collection summary strings must not depend on store paths"
+    else
+      value;
+
   # job durations remain unchecked strings until server configuration validation.
   duration =
     field: value:
     if
-      builtins.hasContext value
-      || builtins.match "[+-]?(0|(([0-9]+([.][0-9]*)?|[.][0-9]+)(h|m|s|ms|us|µs|μs|ns))+)" value == null
+      builtins.match "[+-]?(0|(([0-9]+([.][0-9]*)?|[.][0-9]+)(h|m|s|ms|us|µs|μs|ns))+)" value == null
     then
       throw "Invalid job duration in collection summary: ${field}"
     else
-      value;
+      plain value;
 
   runner =
     source: name: guest:
@@ -135,7 +141,7 @@ else
           entry:
           lib.nameValuePair entry.id (
             {
-              type = entry.check.collector;
+              type = plain entry.check.collector;
               inherit (entry.check) interval report_within;
             }
             // lib.optionalAttrs (entry.runner != null) { inherit (entry) runner; }
@@ -144,7 +150,7 @@ else
           id: unit:
           {
             type = "job";
-            service = "${unit}.service";
+            service = "${plain unit}.service";
             handler = "${record id}@.service";
           }
           // lib.mapAttrs duration (
