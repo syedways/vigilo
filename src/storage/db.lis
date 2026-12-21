@@ -9,8 +9,15 @@ import "go:runtime"
 import "go:strings"
 
 pub fn open(path: string) -> Result<mut Ref<sql.DB>, error> {
+  open_database(path, initialize)
+}
+
+pub fn open_database(
+  path: string,
+  setup: fn(mut Ref<sql.DB>) -> Result<(), error>,
+) -> Result<mut Ref<sql.DB>, error> {
   let mut db = connect(path)?
-  if let Err(err) = initialize(db) {
+  if let Err(err) = setup(db) {
     let _ = db.Close()
     return Err(err)
   }
@@ -85,6 +92,7 @@ fn migrate(db: mut Ref<sql.DB>) -> Result<(), error> {
   if marker == QUEUE_APPLICATION_ID {
     return Err(errors.New("server storage cannot use a reporting queue"))
   }
+  if marker != 0 { return Err(errors.New("expected a server database")) }
   let mut version = 0
   tx.QueryRow("PRAGMA user_version").Scan(&version)?
   match version {

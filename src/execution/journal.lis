@@ -1,0 +1,318 @@
+import "go:database/sql"
+import "go:errors"
+
+import "storage"
+
+// sqlite application id for the private execution journal (vigx).
+const APPLICATION_ID = 0x56494758
+
+const MAX_ACTIVE = 8
+
+pub fn open(path: string) -> Result<mut Ref<sql.DB>, error> {
+  storage.open_database(path, initialize)
+}
+
+fn initialize(db: mut Ref<sql.DB>) -> Result<(), error> {
+  let mut tx = db.Begin()?
+  defer tx.Rollback()
+  let mut marker = 0
+  let mut version = 0
+  let mut empty = false
+  tx
+    .QueryRow(
+      "SELECT application_id, user_version, NOT EXISTS(SELECT 1 FROM sqlite_schema)
+     FROM pragma_application_id, pragma_user_version",
+    )
+    .Scan(&marker, &version, &empty)?
+  if marker == 0 && version == 0 && empty {
+    let _ = tx.Exec(f"PRAGMA application_id = {APPLICATION_ID}")?
+    let _ = tx.Exec("PRAGMA user_version = 1")?
+    let _ = tx.Exec(
+      "CREATE TABLE attempts (
+        run TEXT PRIMARY KEY,
+        task_id TEXT NOT NULL,
+        trigger_id TEXT NOT NULL,
+        revision TEXT NOT NULL,
+        unit TEXT NOT NULL UNIQUE,
+        deadline_ms INTEGER NOT NULL,
+        launch TEXT NOT NULL DEFAULT 'reserved',
+        boot TEXT NOT NULL DEFAULT '',
+        invocation TEXT NOT NULL DEFAULT '',
+        cgroup TEXT NOT NULL DEFAULT '',
+        pid INTEGER NOT NULL DEFAULT 0,
+        start INTEGER NOT NULL DEFAULT 0,
+        outcome TEXT NOT NULL DEFAULT '',
+        code INTEGER NOT NULL DEFAULT 0,
+        cleanup TEXT NOT NULL DEFAULT 'pending',
+        UNIQUE (task_id, trigger_id),
+        CHECK (launch IN ('reserved', 'ready', 'released', 'running')),
+        CHECK (cleanup IN ('pending', 'quarantined', 'cleaned')),
+        CHECK (cleanup = 'pending' OR outcome != '')
+      ) STRICT",
+    )?
+    let _ = tx.Exec(
+      "CREATE UNIQUE INDEX active_task ON attempts(task_id) WHERE cleanup != 'cleaned'",
+    )?
+  } else if marker != APPLICATION_ID || version != 1 || empty {
+    return Err(errors.New("expected an execution journal"))
+  }
+  tx.Commit()
+}
+
+// keep run, unit and trigger identities after cleanup. only capacity is reusable.
+pub fn reserve(
+  db: mut Ref<sql.DB>,
+  request: Request,
+  now_ms: int64,
+) -> Result<bool, error> {
+  if !request.valid() { return Err(errors.New("invalid execution identity")) }
+  if now_ms >= request.deadline_ms { return Ok(false) }
+  let result = db.Exec(
+    "INSERT INTO attempts(run, task_id, trigger_id, revision, unit, deadline_ms)
+     SELECT ?, ?, ?, ?, ?, ?
+     WHERE (SELECT count(*) FROM attempts WHERE cleanup != 'cleaned') < ?
+     ON CONFLICT DO NOTHING",
+    request.run,
+    request.task_id,
+    request.trigger,
+    request.revision,
+    request.unit,
+    request.deadline_ms,
+    MAX_ACTIVE,
+  )?
+  Ok(result.RowsAffected()? == 1)
+}
+
+pub fn ready(
+  db: mut Ref<sql.DB>,
+  run: string,
+  runtime: Runtime,
+) -> Result<bool, error> {
+  if !runtime.complete() {
+    return Err(errors.New("incomplete execution identity"))
+  }
+  let result = db.Exec(
+    "UPDATE attempts SET launch = 'ready', boot = ?, invocation = ?, cgroup = ?, pid = ?, start = ?
+     WHERE run = ? AND launch = 'reserved' AND outcome = ''",
+    runtime.boot,
+    runtime.invocation,
+    runtime.cgroup,
+    runtime.pid,
+    runtime.start,
+    run,
+  )?
+  Ok(result.RowsAffected()? == 1)
+}
+
+// evaluate the current policy under the same writer lock as cancellation.
+// only a true return authorizes a single write to the waiting helper.
+pub fn release(
+  db: mut Ref<sql.DB>,
+  run: string,
+  policy: fn() -> Policy,
+) -> Result<bool, error> {
+  transition(db, run, |attempt| {
+    let Attempt { launch: Launch.Ready { .. }, terminal: None, .. } = attempt else {
+      return Ok((Change.Ignore, false))
+    }
+    if let Some(reason) = attempt.request.refusal(policy()) {
+      return Ok((Change.Stop(reason, Cleanup.Pending), false))
+    }
+    Ok((Change.Release, true))
+  })
+}
+
+pub fn running(db: mut Ref<sql.DB>, run: string) -> Result<bool, error> {
+  let result = db.Exec(
+    "UPDATE attempts SET launch = 'running'
+     WHERE run = ? AND launch = 'released' AND outcome = ''",
+    run,
+  )?
+  Ok(result.RowsAffected()? == 1)
+}
+
+// the caller must use the returned outcome even if the process just exited zero.
+pub fn finish(
+  db: mut Ref<sql.DB>,
+  run: string,
+  cause: Outcome,
+  now_ms: int64,
+) -> Result<Outcome, error> {
+  transition(db, run, |attempt| {
+    if let Some(previous) = attempt.terminal {
+      return Ok((Change.Ignore, previous.outcome))
+    }
+    let outcome = attempt.completion(cause, now_ms)?
+    Ok((Change.Stop(outcome, Cleanup.Pending), outcome))
+  })
+}
+
+// only reconcile abandoned attempts. recheck identity at the point of stopping,
+// never signal a pid alone, and confirm all grants are gone before cleaned().
+pub fn reconcile(
+  db: mut Ref<sql.DB>,
+  run: string,
+  observed: Observed,
+) -> Result<Recovery, error> {
+  transition(db, run, |attempt| {
+    let outcome = match attempt.terminal {
+      Some(Terminal { cleanup: Cleanup.Cleaned, .. }) => return Err(errors.New(
+        "already cleaned",
+      )),
+      Some(previous) => previous.outcome,
+      None => attempt.launch.interrupted(),
+    }
+    let action = attempt.launch.recovery(observed)
+    let cleanup = match action {
+      Recovery.Quarantine => Cleanup.Quarantined,
+      Recovery.Stop | Recovery.Cleanup => Cleanup.Pending,
+    }
+    Ok((Change.Stop(outcome, cleanup), action))
+  })
+}
+
+pub fn cleaned(db: mut Ref<sql.DB>, run: string) -> Result<(), error> {
+  let result = db.Exec(
+    "UPDATE attempts SET cleanup = 'cleaned'
+     WHERE run = ? AND outcome != '' AND cleanup != 'quarantined'",
+    run,
+  )?
+  let changed = result.RowsAffected()?
+  if changed == 0 { return Err(errors.New("execution cannot be cleaned")) }
+  Ok(())
+}
+
+enum Change {
+  Ignore,
+  Release,
+  Stop(Outcome, Cleanup),
+}
+
+// begin immediate serializes decisions across connections. never expose an
+// effect until its commit succeeds, including permission to stop an orphan.
+fn transition<T>(
+  db: mut Ref<sql.DB>,
+  run: string,
+  decide: fn(Attempt) -> Result<(Change, T), error>,
+) -> Result<T, error> {
+  let mut tx = db.Begin()?
+  defer tx.Rollback()
+  let attempt = scan(tx.QueryRow(f"{SELECT_ATTEMPT} WHERE run = ?", run))?
+  let (change, result) = decide(attempt)?
+  let written = match change {
+    Change.Ignore => return Ok(result),
+    Change.Release => {
+      tx.Exec("UPDATE attempts SET launch = 'released' WHERE run = ?", run)?
+    },
+    Change.Stop(outcome, cleanup) => {
+      let (tag, code) = encode(outcome)
+      let status = match cleanup {
+        Cleanup.Pending => "pending",
+        Cleanup.Quarantined => "quarantined",
+        Cleanup.Cleaned => "cleaned",
+      }
+      tx.Exec(
+        "UPDATE attempts SET outcome = ?, code = ?, cleanup = ? WHERE run = ?",
+        tag,
+        code,
+        status,
+        run,
+      )?
+    },
+  }
+  let count = written.RowsAffected()?
+  if count != 1 {
+    return Err(errors.New("execution transition was not recorded"))
+  }
+  tx.Commit()?
+  Ok(result)
+}
+
+fn encode(outcome: Outcome) -> (string, int) {
+  match outcome {
+    Outcome.Refused => ("refused", 0),
+    Outcome.Failed => ("failed", 0),
+    Outcome.Canceled => ("canceled", 0),
+    Outcome.Timeout => ("timeout", 0),
+    Outcome.Oom => ("oom", 0),
+    Outcome.Uncertain => ("uncertain", 0),
+    Outcome.Signal(number) => ("signal", number),
+    Outcome.Exited(code, true) => ("exit", code),
+    Outcome.Exited(code, false) => ("invalid", code),
+  }
+}
+
+const SELECT_ATTEMPT = "SELECT run, task_id, trigger_id, revision, unit, deadline_ms,
+  launch, boot, invocation, cgroup, pid, start, outcome, code, cleanup FROM attempts"
+
+pub fn get(db: mut Ref<sql.DB>, run: string) -> Result<Attempt, error> {
+  scan(db.QueryRow(f"{SELECT_ATTEMPT} WHERE run = ?", run))
+}
+
+pub fn pending(db: mut Ref<sql.DB>) -> Result<Slice<Attempt>, error> {
+  let mut rows = db.Query(
+    f"{SELECT_ATTEMPT} WHERE cleanup != 'cleaned' ORDER BY task_id",
+  )?
+  defer rows.Close()
+  let mut attempts = Slice.new<Attempt>()
+  while rows.Next() {
+    attempts = attempts.append(scan(rows)?)
+  }
+  if let Some(err) = rows.Err() { return Err(err) }
+  Ok(attempts)
+}
+
+fn scan(row: mut storage.RowScanner) -> Result<Attempt, error> {
+  let mut request = Request { .. }
+  let mut phase = ""
+  let mut runtime = Runtime { .. }
+  let mut tag = ""
+  let mut code = 0
+  let mut status = ""
+  row.Scan(
+    &request.run,
+    &request.task_id,
+    &request.trigger,
+    &request.revision,
+    &request.unit,
+    &request.deadline_ms,
+    &phase,
+    &runtime.boot,
+    &runtime.invocation,
+    &runtime.cgroup,
+    &runtime.pid,
+    &runtime.start,
+    &tag,
+    &code,
+    &status,
+  )?
+  let launch = match phase {
+    "reserved" => Launch.Reserved,
+    _ if !runtime.complete() => return Err(errors.New(
+      "incomplete journal runtime",
+    )),
+    "ready" => Launch.Ready { runtime },
+    "released" => Launch.Released { runtime },
+    "running" => Launch.Running { runtime },
+    _ => return Err(errors.New("invalid journal phase")),
+  }
+  let cleanup = match status {
+    "pending" => Cleanup.Pending,
+    "quarantined" => Cleanup.Quarantined,
+    "cleaned" => Cleanup.Cleaned,
+    _ => return Err(errors.New("invalid journal cleanup")),
+  }
+  let outcome = match tag {
+    "" => return Ok(Attempt { request, launch, terminal: None }),
+    "refused" => Outcome.Refused,
+    "failed" => Outcome.Failed,
+    "canceled" => Outcome.Canceled,
+    "timeout" => Outcome.Timeout,
+    "oom" => Outcome.Oom,
+    "uncertain" => Outcome.Uncertain,
+    "signal" => Outcome.Signal(code),
+    "exit" | "invalid" => Outcome.Exited(code, tag == "exit"),
+    _ => return Err(errors.New("invalid journal outcome")),
+  }
+  Ok(Attempt { request, launch, terminal: Some(Terminal { outcome, cleanup }) })
+}

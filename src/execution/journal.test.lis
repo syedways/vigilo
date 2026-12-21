@@ -1,0 +1,281 @@
+import "go:database/sql"
+import "go:os"
+import "go:path/filepath"
+
+fn journal_path() -> Result<(string, fn()), error> {
+  let dir = os.MkdirTemp("", "vigilo-execution-")?
+  Ok((
+    filepath.Join(dir, "attempts.db"),
+    || {
+      let _ = os.RemoveAll(dir)
+    },
+  ))
+}
+
+fn request(run: string) -> Request {
+  Request {
+    run,
+    task_id: "volume",
+    trigger: f"schedule:{run}",
+    revision: "v1",
+    unit: f"job-{run}.service",
+    deadline_ms: 2000,
+  }
+}
+
+fn helper() -> Runtime {
+  Runtime {
+    boot: "boot",
+    invocation: "instance",
+    cgroup: "/job",
+    pid: 23,
+    start: 17,
+  }
+}
+
+fn authorized() -> Policy {
+  Policy { authorized: true, eligible: true, revision: "v1", now_ms: 1500 }
+}
+
+fn prepare(
+  t: TestContext,
+  db: mut Ref<sql.DB>,
+  run: string,
+) -> Result<(), error> {
+  let assert Ok(true) = reserve(db, request(run), 1000)
+  let assert Ok(true) = ready(db, run, helper())
+  Ok(())
+}
+
+#[test]
+fn journal_reserves_one_slot_per_task_and_eight_total() -> Result<(), error> {
+  let (path, cleanup) = journal_path()?
+  defer cleanup()
+  let mut first = open(path)?
+  defer first.Close()
+  let mut second = open(path)?
+  defer second.Close()
+  let original = request("one")
+  assert reserve(first, Request { run: "", ..original }, 1000).is_err()
+  let assert Ok(false) = reserve(first, original, 2000)
+  let assert [] = pending(second)?
+  let assert Ok(true) = reserve(first, original, 1000)
+  let next = Request {
+    trigger: "manual:two",
+    deadline_ms: 9000,
+    ..request("two"),
+  }
+  let assert Ok(false) = reserve(second, next, 2001)
+  assert cleaned(second, "one").is_err()
+  let assert Outcome.Timeout = finish(first, "one", Outcome.Canceled, 2001)?
+  let assert Ok(false) = reserve(second, next, 2002)
+  cleaned(first, "one")?
+  for replay in [
+    Request { run: original.run, ..next },
+    Request { trigger: original.trigger, ..next },
+    Request { unit: original.unit, ..next },
+  ] {
+    let assert Ok(false) = reserve(second, replay, 2002)
+  }
+  let assert Ok(true) = reserve(second, next, 2002)
+  for index in 1..7 {
+    let id = f"sibling-{index}"
+    let assert Ok(true) = reserve(
+      first,
+      Request { task_id: id, ..request(id) },
+      1000,
+    )
+  }
+  // two independent connections race for the last slot.
+  let contender = |id| Request { task_id: id, ..request(id) }
+  let racing = Channel.buffered<Result<bool, error>>(1)
+  task {
+    racing.send(reserve(second, contender("last"), 1000))
+  }
+  let won = reserve(first, contender("other"), 1000)?
+  let assert Some(Ok(other_won)) = racing.receive()
+  assert won != other_won
+  let active = pending(first)?
+  assert active.length() == 8
+  let assert Ok(false) = reserve(first, contender("extra"), 1000)
+  Ok(())
+}
+
+#[test]
+fn journal_release_requires_readiness_and_current_permission(
+  t: TestContext,
+) -> Result<(), error> {
+  let (path, cleanup) = journal_path()?
+  defer cleanup()
+  let mut db = open(path)?
+  defer db.Close()
+  let assert Ok(true) = reserve(db, request("one"), 1000)
+  let assert Ok(false) = release(db, "one", authorized)
+  let assert Ok(false) = running(db, "one")
+  assert finish(db, "one", Outcome.Exited(0, true), 1000).is_err()
+  let identity = helper()
+  for missing in [
+    Runtime { boot: "", ..identity },
+    Runtime { invocation: "", ..identity },
+    Runtime { cgroup: "", ..identity },
+    Runtime { pid: 0, ..identity },
+    Runtime { start: 0, ..identity },
+  ] {
+    assert ready(db, "one", missing).is_err()
+  }
+  let assert Outcome.Canceled = finish(db, "one", Outcome.Canceled, 1001)?
+  let assert Ok(false) = ready(db, "one", identity)
+  cleaned(db, "one")?
+  let policy = authorized()
+  for (run, current, expected) in [
+    ("stale", Policy { revision: "v2", ..policy }, Outcome.Refused),
+    ("revoked", Policy { authorized: false, ..policy }, Outcome.Refused),
+    ("ineligible", Policy { eligible: false, ..policy }, Outcome.Refused),
+    ("expired", Policy { now_ms: 2000, ..policy }, Outcome.Timeout),
+  ] {
+    prepare(t, db, run)?
+    let assert Ok(false) = ready(db, run, Runtime { pid: 99, ..identity })
+    let assert Ok(false) = release(db, run, || current)
+    let assert Ok(false) = release(db, run, authorized)
+    let assert Ok(false) = running(db, run)
+    let attempt = get(db, run)?
+    assert attempt.launch == Launch.Ready { runtime: identity }
+    let assert Some(terminal) = attempt.terminal
+    assert terminal.outcome == expected
+    cleaned(db, run)?
+  }
+  Ok(())
+}
+
+#[test]
+fn journal_failed_write_never_grants_release(
+  t: TestContext,
+) -> Result<(), error> {
+  let (path, cleanup) = journal_path()?
+  defer cleanup()
+  let mut db = open(path)?
+  prepare(t, db, "one")?
+  let _ = db.Exec(
+    "CREATE TEMP TRIGGER skip_release BEFORE UPDATE ON attempts BEGIN SELECT RAISE(IGNORE); END",
+  )?
+  assert release(db, "one", authorized).is_err()
+  let _ = db.Exec("DROP TRIGGER skip_release")?
+  // defer a constraint error until commit, after the release update succeeds.
+  let _ = db.Exec(
+    "CREATE TABLE fault (run TEXT REFERENCES attempts(run) DEFERRABLE INITIALLY DEFERRED)",
+  )?
+  let _ = db.Exec(
+    "CREATE TRIGGER fail_commit AFTER UPDATE ON attempts BEGIN INSERT INTO fault VALUES ('missing'); END",
+  )?
+  let assert Err(commit) = release(db, "one", authorized)
+  assert commit.Error().contains("FOREIGN KEY")
+  db.Close()?
+  let mut restarted = open(path)?
+  defer restarted.Close()
+  let assert Attempt { launch: Launch.Ready { .. }, terminal: None, .. } = get(
+    restarted,
+    "one",
+  )?
+  Ok(())
+}
+
+#[test]
+fn journal_serializes_release_cancellation_and_completion(
+  t: TestContext,
+) -> Result<(), error> {
+  let (path, cleanup) = journal_path()?
+  defer cleanup()
+  let mut db = open(path)?
+  defer db.Close()
+  let mut other = open(path)?
+  defer other.Close()
+  prepare(t, db, "canceled")?
+  let assert Outcome.Canceled = finish(
+    other,
+    "canceled",
+    Outcome.Canceled,
+    1100,
+  )?
+  let assert Ok(false) = release(db, "canceled", authorized)
+  cleaned(db, "canceled")?
+  prepare(t, db, "released")?
+  let canceled = Channel.buffered<Result<Outcome, error>>(1)
+  let cancel_during_release = || {
+    task {
+      canceled.send(finish(other, "released", Outcome.Canceled, 1600))
+    }
+    authorized()
+  }
+  let assert Ok(true) = release(db, "released", cancel_during_release)
+  let assert Some(Ok(Outcome.Canceled)) = canceled.receive()
+  let assert Ok(false) = running(db, "released")
+  let assert Ok(false) = release(db, "released", authorized)
+  let assert Outcome.Canceled = finish(
+    db,
+    "released",
+    Outcome.Exited(0, true),
+    2100,
+  )?
+  cleaned(db, "released")?
+  prepare(t, db, "race")?
+  let granted = Channel.buffered<Result<bool, error>>(1)
+  task {
+    granted.send(release(other, "race", authorized))
+  }
+  let local = release(db, "race", authorized)?
+  let assert Some(Ok(remote)) = granted.receive()
+  assert local != remote
+  let assert Ok(true) = running(db, "race")
+  assert finish(db, "race", Outcome.Refused, 1600).is_err()
+  assert finish(db, "race", Outcome.Exited(256, true), 1700).is_err()
+  assert finish(db, "race", Outcome.Signal(0), 1800).is_err()
+  let result = Channel.buffered<Result<Outcome, error>>(1)
+  task {
+    result.send(finish(other, "race", Outcome.Signal(9), 1900))
+  }
+  let winner = finish(db, "race", Outcome.Canceled, 1900)?
+  let assert Some(Ok(late)) = result.receive()
+  assert winner == late
+  let assert Outcome.Signal(9) | Outcome.Canceled = winner
+  Ok(())
+}
+
+#[test]
+fn journal_preserves_the_first_stop_cause_and_result_validity(
+  t: TestContext,
+) -> Result<(), error> {
+  let (path, cleanup) = journal_path()?
+  defer cleanup()
+  let mut db = open(path)?
+  defer db.Close()
+  for (id, cause) in [
+    ("healthy", Outcome.Exited(0, true)),
+    ("unhealthy", Outcome.Exited(255, true)),
+    ("invalid", Outcome.Exited(0, false)),
+    ("failure", Outcome.Failed),
+    ("signal", Outcome.Signal(15)),
+    ("memory", Outcome.Oom),
+    ("lost", Outcome.Uncertain),
+    ("timeout", Outcome.Timeout),
+  ] {
+    prepare(t, db, id)?
+    let assert Ok(true) = release(db, id, authorized)
+    let assert Ok(true) = running(db, id)
+    let recorded = finish(db, id, cause, 1999)?
+    assert recorded == cause
+    let late = finish(db, id, Outcome.Canceled, 2001)?
+    assert late == cause
+    cleaned(db, id)?
+  }
+  prepare(t, db, "missing")?
+  let assert Ok(true) = release(db, "missing", authorized)
+  let assert Outcome.Uncertain = finish(db, "missing", Outcome.Uncertain, 2001)?
+  cleaned(db, "missing")?
+  for (id, time) in [("boundary", 2000 as int64), ("late", 2001)] {
+    prepare(t, db, id)?
+    let assert Ok(true) = release(db, id, authorized)
+    let assert Outcome.Timeout = finish(db, id, Outcome.Exited(0, true), time)?
+    cleaned(db, id)?
+  }
+  Ok(())
+}
