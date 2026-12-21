@@ -2,6 +2,7 @@
   module,
   requireKvm,
   mkJobPlan,
+  mkGuestPlan,
 }:
 { lib, pkgs, ... }:
 let
@@ -31,6 +32,15 @@ let
       reportWithin = "8h";
       successWithin = "24h";
     }) bindings;
+  };
+  guestPlan = mkGuestPlan {
+    source = "hypervisor";
+    vms = {
+      running.autostart = true;
+      stopped.autostart = false;
+      broken.autostart = false;
+    };
+    overrides.broken = "include";
   };
   tokenFile = "/run/vigilo-token-%n";
 in
@@ -85,6 +95,13 @@ in
         offline = {
           serviceConfig.Type = "oneshot";
           script = "true";
+        };
+        "microvm@" = {
+          serviceConfig = {
+            Type = "oneshot";
+            RemainAfterExit = true;
+            ExecStart = "${pkgs.coreutils}/bin/test %i != broken";
+          };
         };
         # allow ten timer firings and the explicit restart in ten seconds.
         vigilo-deliver-backup.startLimitBurst = 11;
@@ -241,6 +258,71 @@ in
         machine.wait_for_unit(unit, timeout=timeout)
     machine.wait_for_open_port(8080, addr="127.0.0.1", timeout=timeout)
 
+    with subtest("offline file and mount checks as an unprivileged user"):
+        def check_storage(args: str, outcome: str, reason: str) -> None:
+            status, stdout = machine.execute(
+                "runuser -u vigilo-agent -- ${lib.getExe nodes.machine.services.vigilo.server.package}"
+                f" check {args} 2>/dev/null",
+                timeout=timeout,
+            )
+            assert status == (0 if outcome == "healthy" else 1), (args, status, stdout)
+            result = json.loads(stdout)
+            assert result["outcome"] == outcome and result["reason"] == reason, result
+            assert "private" not in stdout, result
+            if outcome == "unavailable":
+                assert result["evidence"] is None, result
+
+        machine.succeed("mkdir -p -m 777 /mnt/private /mnt/bind")
+        check_storage("mount --writable /mnt/private", "unhealthy", "not_mounted")
+        machine.succeed("mount -t tmpfs -o mode=0755 'private disk#1' /mnt/private")
+        check_storage("mount --writable /mnt/private", "unhealthy", "not_writable")
+        check_storage("mount --fs-type nfs4 /mnt/private", "unhealthy", "wrong_fs_type")
+        check_storage("mount --mount-source private /mnt/private", "unhealthy", "wrong_source")
+        check_storage("mount --sentinel ready /mnt/private", "unhealthy", "missing")
+        machine.succeed("touch /mnt/private/ready && ln -s ready /mnt/private/link")
+        check_storage("mount --sentinel link /mnt/private", "unhealthy", "unsafe_path")
+        machine.succeed("touch /mnt/other && mount --bind /mnt/other /mnt/private/ready")
+        check_storage("mount --sentinel ready /mnt/private", "unhealthy", "unsafe_path")
+        machine.succeed("umount /mnt/private/ready")
+        machine.succeed("chmod 700 /mnt/private")
+        check_storage("file --expect absent /mnt/private/ready", "unavailable", "query_failed")
+        machine.succeed("chmod 777 /mnt/private && mount --bind /mnt/private /mnt/bind")
+        check_storage("file --expect present /mnt/private/ready", "healthy", "present")
+        check_storage(
+            "mount --fs-type tmpfs --mount-source 'private disk#1' --sentinel ready --writable /mnt/bind",
+            "healthy",
+            "mounted",
+        )
+        machine.succeed("mount -o remount,bind,ro /mnt/bind")
+        check_storage("mount --writable /mnt/bind", "unhealthy", "not_writable")
+        check_storage("mount --writable /mnt/private", "healthy", "mounted")
+        machine.succeed("umount /mnt/bind && umount /mnt/private")
+        check_storage("mount --writable /mnt/private", "unhealthy", "not_mounted")
+
+    with subtest("a stalled mount check ends on timeout or parent death"):
+        # hold the real worker in a mountinfo read inside a private mount namespace.
+        machine.succeed(
+            "mkdir -p /run/stalled/self && mkfifo /run/stalled/self/mountinfo"
+            " && ln -s ${lib.getExe nodes.machine.services.vigilo.server.package} /run/stalled/self/exe"
+        )
+        for cancel in (False, True):
+            status, stdout = machine.execute(
+                "unshare --mount sh -c 'mount --bind /run/stalled /proc && exec /proc/self/exe check mount /' "
+                "2>/dev/null & parent=$!; "
+                "exec 3>/run/stalled/self/mountinfo; "
+                "worker=$(cat /proc/$parent/task/*/children); "
+                "kill -STOP $worker && echo $worker >/run/worker-pid || exit 2; "
+                + ("kill -KILL $parent; " if cancel else "")
+                + "wait $parent",
+                timeout=timedelta(seconds=8),
+            )
+            assert status == (137 if cancel else 1), (status, stdout)
+            if not cancel:
+                assert json.loads(stdout)["reason"] == "timeout", stdout
+            machine.wait_until_succeeds(
+                "test ! -e /proc/$(cat /run/worker-pid)", timeout=timedelta(seconds=3)
+            )
+
     # retry the initial heartbeat with the server listening.
     machine.succeed(f"systemctl restart {agent}", timeout=timeout)
     pid = unit_property(agent, "MainPID")
@@ -325,6 +407,18 @@ in
     machine.succeed("systemctl start offline.service", timeout=timeout)
     check_unit("offline.service", "oneshot", "healthy", "completed")
     check_unit("absent.service", "active", "unhealthy", "missing")
+    guests = json.loads('${builtins.toJSON guestPlan.guests}')
+    machine.succeed("systemctl start microvm@running.service", timeout=timeout)
+    machine.fail("systemctl start microvm@broken.service", timeout=timeout)
+    expectations = {"expected-running": "active", "stopped-by-design": "on-demand"}
+    for name, outcome, reason in (
+        ("running", "healthy", "active"),
+        ("stopped", "healthy", "idle"),
+        ("broken", "unhealthy", "failed"),
+    ):
+        guest = guests[name]
+        check_unit(guest["unit"], expectations[guest["expected"]], outcome, reason)
+
     machine.wait_until_succeeds(
         f"systemctl is-failed {sender} && test -s /var/lib/vigilo-reports-backup/queue.db",
         timeout=timeout,

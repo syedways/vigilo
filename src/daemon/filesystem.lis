@@ -1,0 +1,396 @@
+import "go:context"
+import "go:encoding/json"
+import "go:errors"
+import "go:fmt"
+import "go:golang.org/x/sys/unix"
+import "go:os"
+import "go:os/exec"
+import "go:path/filepath"
+import "go:runtime"
+import "go:strconv"
+import "go:strings"
+import "go:syscall"
+import "go:time"
+
+enum Requirement {
+  Present(Option<time.Duration>),
+  Absent,
+  Mounted(MountOptions),
+}
+
+struct MountOptions {
+  fs_type: string,
+  source: string,
+  sentinel: string,
+  writable: bool,
+}
+
+struct FilesystemCheck { path: string, requirement: Requirement }
+
+fn parse_filesystem(
+  kind: string,
+  args: Slice<string>,
+) -> Result<FilesystemCheck, error> {
+  let invalid = errors.New("invalid filesystem check arguments")
+  let mut options = MountOptions { .. }
+  let mut expectation = ""
+  let mut age = None
+  let mut rest = args
+  while rest.length() > 1 {
+    match rest {
+      ["--writable", ..tail] if kind == "mount" && !options.writable => {
+        options.writable = true
+        rest = tail
+      },
+      [flag, value, ..tail] if value != "" => {
+        match (kind, flag) {
+          ("file", "--expect") if expectation == "" => expectation = value,
+          ("file", "--max-age") if age.is_none() => {
+            let duration = time.ParseDuration(value).map_err(|_| invalid)?
+            if duration <= 0 { return Err(invalid) }
+            age = Some(duration)
+          },
+          ("mount", "--fs-type") if options.fs_type == "" => options.fs_type = value,
+          ("mount", "--mount-source") if options.source == "" => options.source = value,
+          ("mount", "--sentinel") if options.sentinel == "" => {
+            if !filepath.IsLocal(value) || filepath.Clean(value) != value || value == "." {
+              return Err(invalid)
+            }
+            options.sentinel = value
+          },
+          _ => return Err(invalid),
+        }
+        rest = tail
+      },
+      _ => return Err(invalid),
+    }
+  }
+  let [path] = rest else {
+    return Err(invalid)
+  }
+  if !filepath.IsAbs(path) || filepath.Clean(path) != path {
+    return Err(invalid)
+  }
+  let requirement = match (kind, expectation) {
+    ("file", "present") => Requirement.Present(age),
+    ("file", "absent") if age.is_none() => Requirement.Absent,
+    ("mount", _) => Requirement.Mounted(options),
+    _ => return Err(invalid),
+  }
+  Ok(FilesystemCheck { path, requirement })
+}
+
+#[json]
+struct FilesystemEvidence {
+  stage: string,
+  #[json(omitempty)]
+  modified_at_ms: Option<int64>,
+}
+
+#[json]
+struct FilesystemResult {
+  check: string,
+  expectation: string,
+  observed_at_ms: int64,
+  outcome: string,
+  reason: string,
+  evidence: Option<FilesystemEvidence>,
+}
+
+fn unavailable(reason: string) -> FilesystemResult {
+  FilesystemResult {
+    observed_at_ms: time.Now().UnixMilli(),
+    outcome: "unavailable",
+    reason,
+    ..,
+  }
+}
+
+fn observed_at(
+  stage: string,
+  reason: string,
+  modified_at_ms: Option<int64>,
+  now: time.Time,
+) -> FilesystemResult {
+  let outcome = match reason {
+    "present" | "absent" | "mounted" => "healthy",
+    _ => "unhealthy",
+  }
+  FilesystemResult {
+    observed_at_ms: now.UnixMilli(),
+    outcome,
+    reason,
+    evidence: Some(FilesystemEvidence { stage, modified_at_ms }),
+    ..,
+  }
+}
+
+fn observed(stage: string, reason: string) -> FilesystemResult {
+  observed_at(stage, reason, None, time.Now())
+}
+
+fn open_path(parent: int, path: string, resolve: int) -> Result<int, error> {
+  let mut how = unix.OpenHow {
+    Flags: (unix.O_PATH | unix.O_CLOEXEC) as uint64,
+    Resolve: (unix.RESOLVE_NO_SYMLINKS | resolve) as uint64,
+    ..,
+  }
+  unix.Openat2(parent, path, &how)
+}
+
+fn path_error(stage: string, err: error) -> FilesystemResult {
+  if errors.Is(err, unix.ENOENT) { return observed(stage, "missing") }
+  if errors.Is(err, unix.ENOTDIR) { return observed(stage, "wrong_type") }
+  if errors.Is(err, unix.ELOOP) || errors.Is(err, unix.EXDEV) {
+    return observed(stage, "unsafe_path")
+  }
+  unavailable("query_failed")
+}
+
+fn file_health(
+  modified: time.Time,
+  now: time.Time,
+  age: Option<time.Duration>,
+) -> FilesystemResult {
+  let stale = age.map_or(false, |limit| now.After(modified.Add(limit)))
+  let reason = if stale { "stale" } else { "present" }
+  observed_at("file", reason, Some(modified.UnixMilli()), now)
+}
+
+fn observe_filesystem(kind: string, check: FilesystemCheck) -> FilesystemResult {
+  let fd = match open_path(unix.AT_FDCWD, check.path, 0) {
+    Ok(fd) => fd,
+    Err(err) => {
+      if check.requirement == Requirement.Absent && errors.Is(err, unix.ENOENT) {
+        return observed(kind, "absent")
+      }
+      return path_error(kind, err)
+    },
+  }
+  defer {
+    let _ = unix.Close(fd)
+  }
+  let mut stat = unix.Statx_t { .. }
+  let mask = match check.requirement {
+    Requirement.Absent => return observed(kind, "unexpected_entry"),
+    Requirement.Present(_) => unix.STATX_TYPE | unix.STATX_MTIME,
+    Requirement.Mounted(_) => unix.STATX_TYPE | unix.STATX_MNT_ID,
+  }
+  if unix.Statx(fd, "", unix.AT_EMPTY_PATH, mask, &stat).is_err() {
+    return unavailable("query_failed")
+  }
+  if stat.Mask & (mask as uint32) != mask as uint32 {
+    return unavailable("invalid_evidence")
+  }
+  let mode = (stat.Mode as int) & unix.S_IFMT
+  match check.requirement {
+    Requirement.Present(age) if mode == unix.S_IFREG => {
+      let modified = time.Unix(stat.Mtime.Sec, stat.Mtime.Nsec as int64)
+      file_health(modified, time.Now(), age)
+    },
+    Requirement.Mounted(options) if mode == unix.S_IFDIR => observe_mount(
+      fd,
+      stat.Mnt_id,
+      check.path,
+      options,
+    ),
+    _ => observed(kind, "wrong_type"),
+  }
+}
+
+struct Mount { path: string, fs_type: string, source: string }
+
+fn decode_mount(value: string) -> Option<string> {
+  if value == "" || strings.ContainsAny(value, "\t\0") { return None }
+  let mut rest = value
+  let mut decoded = ""
+  loop {
+    let (prefix, tail, escaped) = strings.Cut(rest, "\\")
+    if !escaped { return Some(decoded + prefix) }
+    if tail.length() < 3 { return None }
+    let character = match tail.bytes()[..3] as string {
+      "040" => " ",
+      "043" => "#",
+      "011" => "\t",
+      "012" => "\n",
+      "134" => "\\",
+      _ => return None,
+    }
+    decoded += prefix + character
+    rest = tail.bytes()[3..] as string
+  }
+}
+
+fn has_mount_mode(options: string) -> bool {
+  let (mode, _, _) = strings.Cut(options, ",")
+  mode == "ro" || mode == "rw"
+}
+
+fn mounted_at(data: string, id: uint64) -> Option<Mount> {
+  let prefix = strconv.FormatUint(id, 10) + " "
+  let mut found = None
+  for line in strings.SplitSeq(data, "\n") {
+    if !strings.HasPrefix(line, prefix) { continue }
+    let (before, after, separated) = strings.Cut(line, " - ")
+    if found.is_some() || !separated { return None }
+    let [_, parent, device, root, point, flags, ..] = strings.Split(before, " ") else {
+      return None
+    }
+    let [fs_type, source, options] = strings.Split(after, " ") else {
+      return None
+    }
+    let [major, minor] = strings.Split(device, ":") else {
+      return None
+    }
+    for number in [parent, major, minor] {
+      let _ = strconv.ParseUint(number, 10, 32).ok()?
+    }
+    let mount_root = decode_mount(root)?
+    let path = decode_mount(point)?
+    if !filepath.IsAbs(mount_root) || !filepath.IsAbs(path) { return None }
+    // bind mounts can have a different mode from the underlying superblock.
+    if !has_mount_mode(flags) || !has_mount_mode(options) { return None }
+    found = Some(
+      Mount {
+        path,
+        fs_type: decode_mount(fs_type)?,
+        source: decode_mount(source)?,
+      },
+    )
+  }
+  found
+}
+
+fn observe_mount(
+  fd: int,
+  id: uint64,
+  path: string,
+  options: MountOptions,
+) -> FilesystemResult {
+  let Ok(data) = os.ReadFile("/proc/self/mountinfo") else {
+    return unavailable("query_failed")
+  }
+  let Some(mount) = mounted_at(data as string, id) else {
+    return unavailable("invalid_evidence")
+  }
+  if mount.path != path { return observed("mount", "not_mounted") }
+  if options.fs_type != "" && options.fs_type != mount.fs_type {
+    return observed("mount", "wrong_fs_type")
+  }
+  if options.source != "" && options.source != mount.source {
+    return observed("mount", "wrong_source")
+  }
+  if options.sentinel != "" {
+    let entry = match open_path(
+      fd,
+      options.sentinel,
+      unix.RESOLVE_BENEATH | unix.RESOLVE_NO_XDEV,
+    ) {
+      Ok(entry) => entry,
+      Err(err) => return path_error("sentinel", err),
+    }
+    defer {
+      let _ = unix.Close(entry)
+    }
+    let mut stat = unix.Stat_t { .. }
+    if unix.Fstat(entry, &stat).is_err() { return unavailable("query_failed") }
+    if (stat.Mode as int) & unix.S_IFMT != unix.S_IFREG {
+      return observed("sentinel", "wrong_type")
+    }
+  }
+  if options.writable {
+    if let Err(err) = unix.Faccessat2(
+      fd,
+      "",
+      (unix.W_OK | unix.X_OK) as uint32,
+      unix.AT_EMPTY_PATH | unix.AT_EACCESS,
+    ) {
+      if errors.Is(err, unix.EACCES) || errors.Is(err, unix.EROFS) || errors.Is(
+        err,
+        unix.EPERM,
+      ) {
+        return observed("access", "not_writable")
+      }
+      return unavailable("query_failed")
+    }
+  }
+  observed("mount", "mounted")
+}
+
+fn filesystem_worker(
+  kind: string,
+  args: Slice<string>,
+) -> Result<Option<string>, error> {
+  let check = parse_filesystem(kind, args)?
+  let data = json.Marshal(observe_filesystem(kind, check))?
+  Ok(Some(data as string))
+}
+
+fn worker_result(
+  completion: Result<Slice<byte>, error>,
+  remaining: time.Duration,
+) -> FilesystemResult {
+  // both channels may be ready when the parent resumes.
+  if remaining <= 0 { return unavailable("timeout") }
+  let Ok(output) = completion else {
+    return unavailable("query_failed")
+  }
+  let mut result = FilesystemResult { .. }
+  if json.Unmarshal(output, &result).is_err() {
+    return unavailable("invalid_evidence")
+  }
+  result
+}
+
+fn isolated_observation(
+  executable: string,
+  args: Slice<string>,
+  limit: time.Duration,
+) -> FilesystemResult {
+  let deadline = time.Now().Add(limit)
+  let (ctx, cancel) = context.WithDeadline(context.Background(), deadline)
+  defer cancel()
+  let done = Channel.buffered<Result<Slice<byte>, error>>(1)
+  task {
+    // linux delivers the parent death signal when the creating thread exits.
+    runtime.LockOSThread()
+    defer runtime.UnlockOSThread()
+    let mut command = exec.CommandContext(ctx, executable, args...)
+    command.Env = []
+    let mut attributes = syscall.SysProcAttr { Pdeathsig: syscall.SIGKILL, .. }
+    command.SysProcAttr = Some(&attributes)
+    done.send(command.Output())
+  }
+  // startup and reaping may both stall in the kernel, even after cancellation.
+  select {
+    match ctx.Done().receive() {
+      None => unavailable("timeout"),
+      Some(_) => unavailable("timeout"),
+    },
+    match done.receive() {
+      None => unavailable("query_failed"),
+      Some(completion) => worker_result(completion, time.Until(deadline)),
+    },
+  }
+}
+
+fn check_filesystem(kind: string, args: Slice<string>) -> Result<(), error> {
+  let check = parse_filesystem(kind, args)?
+  let expectation = match check.requirement {
+    Requirement.Absent => "absent",
+    Requirement.Present(_) => "present",
+    Requirement.Mounted(_) => "mounted",
+  }
+  let worker_args = ["__filesystem", kind].append(args...)
+  let result = isolated_observation(
+    "/proc/self/exe",
+    worker_args,
+    3 * time.Second,
+  )
+  let data = json.Marshal(
+    FilesystemResult { check: kind, expectation, ..result },
+  )?
+  let _ = fmt.Println(data as string)?
+  if result.outcome != "healthy" { return Err(errors.New(result.reason)) }
+  Ok(())
+}

@@ -4,7 +4,7 @@ import { mkdtempDisposable, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { gzipSync } from "node:zlib";
 
-import { isDetail, isHistory, isStatus, summarizeCounts } from "../web/model";
+import { isDetail, isHistory, isStatus } from "../web/model";
 import { checkServer, fixturePrefix, request, testTimeoutMs, writeConfig } from "./fixtures";
 
 describe("Embedded dashboard assets", () => {
@@ -110,10 +110,8 @@ describe("Embedded dashboard assets", () => {
       // API/UI parity against live /api/v1/status, /api/v1/checks/{id}, and /history data.
       const statusApi: unknown = JSON.parse((await request(address, "/api/v1/status", { headers: adminHeaders })).body);
       if (!isStatus(statusApi)) throw new Error("Invalid dashboard StatusSnapshot");
-      const counts = summarizeCounts(statusApi.checks, statusApi.agents);
-      expect(counts.attention + counts.pending + counts.up).toBe(1);
-      expect(counts.onlineAgents).toBe(0);
-      expect(counts.totalAgents).toBe(1);
+      expect(statusApi.checks.map(check => check.id)).toEqual(["downcheck"]);
+      expect(statusApi.agents).toEqual([{ name: "nuc", last_contact_ms: null, online: false }]);
       const checkDetailApi: unknown = JSON.parse((await request(address, "/api/v1/checks/downcheck", { headers: adminHeaders })).body);
       if (!isDetail(checkDetailApi)) throw new Error("Invalid dashboard CheckDetail");
       expect(checkDetailApi.id).toBe("downcheck");
