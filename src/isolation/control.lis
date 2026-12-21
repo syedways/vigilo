@@ -1,0 +1,185 @@
+import "go:encoding/base64"
+import "go:encoding/json"
+import "go:errors"
+import "go:golang.org/x/sys/unix"
+import "go:io"
+import "go:os"
+import "go:strconv"
+import "go:strings"
+import "go:syscall"
+import "go:time"
+
+const MESSAGE_LIMIT = 65536
+
+const CONTROL_LIMIT = 256
+
+pub fn boottime_ms() -> Result<int64, error> {
+  let mut ts = unix.Timespec { .. }
+  unix.ClockGettime(unix.CLOCK_BOOTTIME as int32, &ts)?
+  Ok(unix.TimespecToNsec(ts) / 1000000)
+}
+
+fn read(path: string) -> Result<string, error> {
+  Ok(strings.TrimSpace(os.ReadFile(path)? as string))
+}
+
+fn require(ok: bool, name: string) -> Result<(), error> {
+  if !ok { return Err(errors.New(name)) }
+  Ok(())
+}
+
+fn bounded(source: io.Reader, limit: int) -> Result<Slice<byte>, error> {
+  match io.ReadAll(io.LimitReader(source, (limit + 1) as int64)) {
+    Partial.Ok(contents) if contents.length() <= limit => Ok(contents),
+    Partial.Ok(_) => Err(errors.New("excess output")),
+    Partial.Err(err) | Partial.Both(_, err) => Err(err),
+  }
+}
+
+// keep both ends until the cgroup is empty. systemd holds additional copies,
+// so close the write half explicitly before reading to eof.
+struct Stream { local: mut Ref<os.File>, remote: mut Ref<os.File> }
+
+fn stream() -> Result<Stream, error> {
+  let pair = unix.Socketpair(
+    unix.AF_UNIX,
+    unix.SOCK_STREAM | unix.SOCK_CLOEXEC,
+    0,
+  )?
+  let remote = os
+    .NewFile(pair[1] as uintptr, "unit")
+    .ok_or_else(|| errors.New("missing descriptor"))?
+  if let Err(err) = unix.SetNonblock(pair[0], true) {
+    let _ = unix.Close(pair[0])
+    let _ = remote.Close()
+    return Err(err)
+  }
+  let local = os
+    .NewFile(pair[0] as uintptr, "launcher")
+    .ok_or_else(|| errors.New("missing descriptor"))?
+  Ok(Stream { local, remote })
+}
+
+impl Stream {
+  fn close(self) {
+    let _ = self.local.Close()
+    let _ = self.remote.Close()
+  }
+
+  fn fd(self) -> int {
+    self.remote.Fd() as int
+  }
+
+  fn capture(
+    self,
+    deadline: time.Time,
+  ) -> Result<Channel<Result<Slice<byte>, error>>, error> {
+    self.local.SetReadDeadline(deadline)?
+    let output = Channel.buffered<Result<Slice<byte>, error>>(1)
+    task {
+      let result = bounded(self.local, MESSAGE_LIMIT)
+      if result.is_err() { let _ = self.local.Close() }
+      output.send(result)
+    }
+    Ok(output)
+  }
+}
+
+// only the trusted launcher constructs this argv. never include secret values.
+#[json]
+pub struct Gate {
+  pub run: string,
+  pub revision: string,
+  pub until_ms: int64,
+  pub uid: int,
+  pub argv: Slice<string>,
+  pub fault: string,
+}
+
+fn record(kind: string, gate: Gate, invocation: string) -> string {
+  f"{kind} 1 {gate.run} {gate.revision} {invocation}\n"
+}
+
+fn restricted(pid: string, uid: int) -> Result<(), error> {
+  let status = read(f"/proc/{pid}/status")?
+  for line in [
+    f"Uid:\t{uid}\t{uid}\t{uid}\t{uid}",
+    f"Gid:\t{uid}\t{uid}\t{uid}\t{uid}",
+    "CapEff:\t0000000000000000",
+    "CapBnd:\t0000000000000000",
+    "NoNewPrivs:\t1",
+    "Seccomp:\t2",
+  ] {
+    require(status.contains(line + "\n"), "process restrictions")?
+  }
+  Ok(())
+}
+
+pub fn helper(encoded: string) -> Result<(), error> {
+  let mut gate = Gate { .. }
+  let Partial.Ok(payload) = base64.RawStdEncoding.DecodeString(encoded) else {
+    return Err(errors.New("gate encoding"))
+  }
+  json.Unmarshal(payload, &gate)?
+  let invocation = os.Getenv("INVOCATION_ID")
+  require(
+    os.Getenv("LISTEN_PID") == strconv.Itoa(os.Getpid()) &&
+    os.Getenv("LISTEN_FDS") == "2" &&
+    os.Getenv("LISTEN_FDNAMES") == "ready:release" &&
+    invocation.length() == 32,
+    "control descriptors",
+  )?
+  let ready = os
+    .NewFile(3, "ready")
+    .ok_or_else(|| errors.New("missing descriptor"))?
+  let release = os
+    .NewFile(4, "release")
+    .ok_or_else(|| errors.New("missing descriptor"))?
+  restricted("self", gate.uid)?
+  require(
+    unix.Access("/dev/shm", unix.W_OK as uint32).is_err() &&
+    unix.Access("/tmp", unix.W_OK as uint32).is_ok() &&
+    unix.Access("/", unix.W_OK as uint32).is_err(),
+    "writable mounts",
+  )?
+  require(
+    unix.Access("/dev/mqueue", unix.W_OK as uint32).is_err() &&
+    unix.Access("/dev/hugepages", unix.W_OK as uint32).is_err() &&
+    unix.Access("/run", unix.W_OK as uint32).is_err(),
+    "private devices",
+  )?
+  let expected = record("ready", gate, invocation)
+  let message = match gate.fault {
+    "silent" => {
+      let _ = bounded(release, CONTROL_LIMIT)
+      return Err(errors.New("silence"))
+    },
+    "empty" => "",
+    "malformed" => "ready",
+    "oversize" => strings.Repeat("x", CONTROL_LIMIT + 1),
+    "duplicate" => expected + expected,
+    "version" => strings.Replace(expected, "ready 1", "ready 2", 1),
+    "stale" => record("ready", gate, "old"),
+    _ => expected,
+  }
+  send(ready, message)?
+  unix.Shutdown(3, unix.SHUT_WR)?
+  ready.Close()?
+  let decision = bounded(release, CONTROL_LIMIT)? as string
+  release.Close()?
+  require(decision == record("release", gate, invocation), "permission")?
+  require(boottime_ms()? < gate.until_ms, "deadline")?
+  syscall.Exec(gate.argv[0], gate.argv, [
+    "PATH=/bin",
+    "HOME=/tmp",
+    "TMPDIR=/tmp",
+    "LANG=C",
+  ])
+}
+
+fn send(file: Ref<os.File>, message: string) -> Result<(), error> {
+  match file.WriteString(message) {
+    Partial.Ok(n) => require(n == message.length(), "truncated control"),
+    Partial.Err(err) | Partial.Both(_, err) => Err(err),
+  }
+}

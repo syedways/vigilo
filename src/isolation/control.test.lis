@@ -1,0 +1,26 @@
+import "go:golang.org/x/sys/unix"
+import "go:strings"
+import "go:time"
+
+#[test]
+fn control_channel_requires_eof_and_rejects_overflow(
+  t: TestContext,
+) -> Result<(), error> {
+  for size in [0, CONTROL_LIMIT, CONTROL_LIMIT + 1] {
+    check_size(t, size)?
+  }
+  Ok(())
+}
+
+fn check_size(t: TestContext, size: int) -> Result<(), error> {
+  let endpoint = stream()?
+  defer endpoint.close()
+  endpoint.local.SetReadDeadline(time.Now().Add(time.Second))?
+  let data = strings.Repeat("a", size)
+  send(endpoint.remote, data)?
+  unix.Shutdown(endpoint.fd(), unix.SHUT_WR)?
+  let result = bounded(endpoint.local, CONTROL_LIMIT)
+  assert result.is_ok() == (size <= CONTROL_LIMIT)
+  if let Ok(bytes) = result { assert bytes as string == data }
+  Ok(())
+}

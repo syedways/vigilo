@@ -1,0 +1,149 @@
+import "go:errors"
+import "go:golang.org/x/sys/unix"
+import "go:os"
+import "go:strings"
+import "go:time"
+
+// trusted deployment supplies a private directory. never let a grant follow
+// a link or bind alias, even if the name changes during resolution.
+fn credential(name: string) -> Result<Slice<byte>, error> {
+  let directory = os.Open("/run/vigilo-grants")?
+  defer directory.Close()
+  let mut how = unix.OpenHow {
+    Flags: (unix.O_RDONLY | unix.O_CLOEXEC | unix.O_NONBLOCK | unix.O_NOCTTY) as uint64,
+    Resolve: (unix.RESOLVE_BENEATH | unix.RESOLVE_NO_XDEV |
+    unix.RESOLVE_NO_SYMLINKS) as uint64,
+    ..,
+  }
+  let fd = unix.Openat2(directory.Fd() as int, name, &how)?
+  let file = os
+    .NewFile(fd as uintptr, "grant")
+    .ok_or_else(|| errors.New("missing grant"))?
+  defer file.Close()
+  let mut stat = unix.Stat_t { .. }
+  unix.Fstat(fd, &stat)?
+  require(
+    stat.Uid == 0 && stat.Nlink == 1 &&
+    (stat.Mode as int) == (unix.S_IFREG | 0o400),
+    "credential identity",
+  )?
+  bounded(file, MESSAGE_LIMIT)
+}
+
+impl Plan {
+  fn prepare(self) -> Result<(), error> {
+    require(read("/proc/sys/vm/panic_on_oom")? == "0", "incompatible host")?
+    let root = self.root
+    os.Mkdir(root, 0o755)?
+    for dir in [
+      "etc",
+      "tmp",
+      "dev",
+      "sys",
+      "run",
+      "proc",
+      "grant",
+      "nix",
+      "nix/store",
+    ] {
+      os.Mkdir(root + "/" + dir, 0o755)?
+    }
+    os.Symlink("/tmp", root + "/scratch")?
+    os.Symlink(read("/etc/check-bin")?, root + "/bin")?
+    require(
+      self.closure.all(|p| strings.HasPrefix(p, "/nix/store/")),
+      "invalid runtime",
+    )?
+    if let Some(name) = self.credential {
+      let key = credential(name)?
+      os.WriteFile(root + "/grant/key", key, 0o400)?
+      os.Chown(root + "/grant/key", self.gate.uid, self.gate.uid)?
+    }
+    let flags = (unix.MS_NOSUID | unix.MS_NODEV | unix.MS_NOEXEC) as uintptr
+    unix.Mount("tmpfs", root + "/tmp", "tmpfs", flags, "size=1M,mode=1777")?
+    Ok(())
+  }
+}
+
+fn same_file(a: string, b: string) -> Result<bool, error> {
+  Ok(os.SameFile(os.Stat(a)?, os.Stat(b)?))
+}
+
+fn absent(path: string) -> bool {
+  match os.Lstat(path) {
+    Err(err) => os.IsNotExist(err),
+    Ok(_) => false,
+  }
+}
+
+pub fn clean(root: string, unit: string) -> Result<(), error> {
+  let until = time.Now().Add(5 * time.Second)
+  loop {
+    if let Ok(None) = observe(unit) { break }
+    require(time.Until(until) > 0, "unit retained")?
+    time.Sleep(50 * time.Millisecond)
+  }
+  drop_network(unit)?
+  if absent(root) { return Ok(()) }
+  if let Err(err) = unix.Unmount(root + "/tmp", 0) {
+    if !errors.Is(err, unix.EINVAL) && !errors.Is(err, unix.ENOENT) {
+      return Err(err)
+    }
+  }
+  os.RemoveAll(root)?
+  require(absent(root), "root retained")
+}
+
+impl Plan {
+  fn verify(self, proc: string, group: string) -> Result<(), error> {
+    let cgroup = "/sys/fs/cgroup" + group
+    for (file, expected) in [
+      ("/cpu.max", "50000 100000"),
+      ("/memory.max", "134217728"),
+      ("/pids.max", "16"),
+    ] {
+      require(read(cgroup + file)? == expected, "cgroup " + file)?
+    }
+    require(read("/proc/sys/vm/panic_on_oom")? == "0", "host oom policy")?
+    require(
+      !same_file(proc + "/ns/mnt", "/proc/self/ns/mnt")?,
+      "mount namespace",
+    )?
+    require(!same_file(proc + "/ns/net", "/proc/self/ns/net")?, "namespaces")?
+    if self.network.is_some() {
+      require(
+        same_file(proc + "/ns/net", "/run/netns/" + self.unit())?,
+        "network namespace",
+      )?
+    }
+    let root = proc + "/root"
+    require(same_file(root, self.root)?, "private root")?
+    require(same_file(proc + "/exe", os.Executable()?)?, "root or executable")?
+    let mut st = unix.Statfs_t { .. }
+    for path in ["/", "/grant", "/helper"] {
+      unix.Statfs(root + path, &st)?
+      require(st.Flags as int & unix.ST_RDONLY != 0, "mount flags")?
+    }
+    unix.Statfs(root + "/tmp", &st)?
+    require(
+      st.Type == unix.TMPFS_MAGIC as int64 &&
+      st.Blocks * st.Bsize as uint64 == 1048576,
+      "scratch quota",
+    )?
+    require(same_file(root + "/tmp", self.root + "/tmp")?, "scratch limit")?
+    if self.credential.is_some() {
+      require(
+        same_file(root + "/grant/key", self.root + "/grant/key")?,
+        "credential mount",
+      )?
+    } else {
+      require(absent(root + "/grant/key"), "unexpected credential")?
+    }
+    for path in self.closure {
+      require(same_file(root + path, path)?, "runtime mount")?
+      unix.Statfs(root + path, &st)?
+      require(st.Flags as int & unix.ST_RDONLY != 0, "runtime permissions")?
+    }
+    Ok(())
+  }
+}

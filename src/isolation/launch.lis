@@ -1,0 +1,202 @@
+import "go:encoding/hex"
+import "go:github.com/godbus/dbus/v5"
+import "go:golang.org/x/sys/unix"
+import "go:os"
+import "go:strconv"
+import "go:strings"
+import "go:time"
+
+pub struct Identity {
+  pub boot: string,
+  pub invocation: string,
+  pub cgroup: string,
+  pub pid: int,
+  pub start: int64,
+}
+
+fn invocation(unit: dbus.BusObject) -> Result<string, error> {
+  let bytes = field<Slice<byte>>(attributes(unit, UNIT)?, "InvocationID")?
+  require(bytes.length() == 16, "invocation")?
+  Ok(hex.EncodeToString(bytes))
+}
+
+fn identity(unit: dbus.BusObject, name: string) -> Result<Identity, error> {
+  let pid = field<uint32>(attributes(unit, SERVICE)?, "MainPID")? as int
+  require(pid > 1, "missing pid")?
+  let proc = f"/proc/{pid}"
+  let cgroup = "/system.slice/" + name
+  require(read(proc + "/cgroup")? == "0::" + cgroup, "cgroup identity")?
+  let stat = read(proc + "/stat")?
+  let end = strings.LastIndex(stat, ") ").unwrap_or(-1)
+  require(end > 0, "process name")?
+  let fields = strings.Fields(stat.bytes()[end + 2..] as string)
+  require(fields.length() > 19, "process start")?
+  Ok(
+    Identity {
+      boot: read("/proc/sys/kernel/random/boot_id")?,
+      invocation: invocation(unit)?,
+      cgroup,
+      pid,
+      start: strconv.ParseInt(fields[19], 10, 64)?,
+    },
+  )
+}
+
+pub enum Exit {
+  Normal(int),
+  Signal(int),
+  Timeout,
+  Oom,
+  Canceled,
+  Failed,
+}
+
+pub struct Evidence {
+  pub reason: Exit,
+  pub response: Option<Slice<byte>>,
+}
+
+fn wait(
+  unit: dbus.BusObject,
+  id: Identity,
+  deadline: time.Time,
+  canceled: fn() -> Result<bool, error>,
+) -> Result<Exit, error> {
+  loop {
+    let info = attributes(unit, UNIT)?
+    require(
+      hex.EncodeToString(field<Slice<byte>>(info, "InvocationID")?) ==
+      id.invocation,
+      "unit changed",
+    )?
+    let cancel = canceled()?
+    if cancel { return Ok(Exit.Canceled) }
+    if time.Until(deadline) <= 0 { return Ok(Exit.Timeout) }
+    let state = field<string>(info, "ActiveState")?
+    if state == "inactive" || state == "failed" { break }
+    time.Sleep(100 * time.Millisecond)
+  }
+  let result = attributes(unit, SERVICE)?
+  let code = field<int32>(result, "ExecMainCode")?
+  let status = field<int32>(result, "ExecMainStatus")? as int
+  let reason = match (field<string>(result, "Result")?, code) {
+    ("oom-kill", _) => Exit.Oom,
+    ("timeout", _) => Exit.Timeout,
+    ("success" | "exit-code", 1) => Exit.Normal(status),
+    ("signal" | "core-dump", 2 | 3) => Exit.Signal(status),
+    _ => Exit.Failed,
+  }
+  Ok(reason)
+}
+
+pub fn observe(name: string) -> Result<Option<Identity>, error> {
+  let mut bus = dbus.ConnectSystemBus()?
+  defer bus.Close()
+  match service(bus, name) {
+    Ok(unit) => Ok(Some(identity(unit, name)?)),
+    Err(err) => {
+      let Some(reason) = assert_type<dbus.Error>(err) else {
+        return Err(err)
+      }
+      if reason.Name != BUS + ".NoSuchUnit" || !absent(
+        "/sys/fs/cgroup/system.slice/" + name,
+      ) {
+        return Err(err)
+      }
+      Ok(None)
+    },
+  }
+}
+
+// pin the kernel object before rechecking the identity. a recycled pid or
+// service name cannot redirect the write to a different cgroup.
+pub fn stop(name: string, expected: Identity) -> Result<(), error> {
+  require(expected.cgroup == "/system.slice/" + name, "unexpected cgroup")?
+  let path = "/sys/fs/cgroup" + expected.cgroup
+  let file = os.OpenFile(path + "/cgroup.kill", os.O_WRONLY, 0)?
+  defer file.Close()
+  require(observe(name)? == Some(expected), "identity changed")?
+  send(file, "1")?
+  empty(name)
+}
+
+fn empty(name: string) -> Result<(), error> {
+  let until = time.Now().Add(5 * time.Second)
+  loop {
+    if absent("/sys/fs/cgroup/system.slice/" + name) { return Ok(()) }
+    require(time.Until(until) > 0, "stop timeout")?
+    time.Sleep(50 * time.Millisecond)
+  }
+}
+
+impl Plan {
+  pub fn launch(
+    self,
+    permit: fn(Identity) -> Result<bool, error>,
+    running: fn() -> Result<bool, error>,
+    canceled: fn() -> Result<bool, error>,
+  ) -> Result<Evidence, error> {
+    self.prepare()?
+    let mut bus = dbus.ConnectSystemBus()?
+    defer bus.Close()
+    let ready = stream()?
+    defer ready.close()
+    let release = stream()?
+    defer release.close()
+    let stdout = stream()?
+    defer stdout.close()
+    let stderr = stream()?
+    defer stderr.close()
+    let name = self.unit()
+    let expected = match self.network {
+      Some(target) => setup_network(name, target)?,
+      None => "",
+    }
+    let output = stdout.capture(self.deadline)?
+    let diagnostics = stderr.capture(self.deadline)?
+    start(bus, name, self.properties(ready, release, stdout, stderr)?)?
+    let unit = service(bus, name)?
+    let mut observed = None
+    let launched: Result<Exit, error> = try {
+      ready.local.SetReadDeadline(time.Now().Add(6 * time.Second))?
+      let data = bounded(ready.local, CONTROL_LIMIT)?
+      let id = identity(unit, name)?
+      observed = Some(id)
+      require(
+        data as string == record("ready", self.gate, id.invocation),
+        "readiness",
+      )?
+      restricted(strconv.Itoa(id.pid), self.gate.uid)?
+      self.verify(f"/proc/{id.pid}", id.cgroup)?
+      require(identity(unit, name)? == id, "process changed")?
+      require(network_intact(name, expected), "network policy changed")?
+      require(boottime_ms()? < self.gate.until_ms, "expired")?
+      require(permit(id)?, "release refused")?
+      send(release.local, record("release", self.gate, id.invocation))?
+      unix.Shutdown(release.local.Fd() as int, unix.SHUT_WR)?
+      let active = running()?
+      if active {
+        wait(unit, id, self.deadline, || {
+          if !network_intact(name, expected) { return Ok(true) }
+          canceled()
+        })?
+      } else {
+        Exit.Canceled
+      }
+    }
+    let _ = release.local.Close()
+    if let Some(runtime) = observed {
+      if !absent("/sys/fs/cgroup" + runtime.cgroup) {
+        let _ = stop(name, runtime)
+      }
+    }
+    empty(name)?
+    unix.Shutdown(stdout.fd(), unix.SHUT_WR)?
+    unix.Shutdown(stderr.fd(), unix.SHUT_WR)?
+    let response = output.receive().and_then(|r| r.ok())
+    let log = diagnostics.receive().and_then(|r| r.ok())
+    let reason = launched?
+    if log.is_none() { return Ok(Evidence { reason, response: None }) }
+    Ok(Evidence { reason, response })
+  }
+}

@@ -89,6 +89,7 @@ let
       _ "net/http"
       _ "testing"
 
+      _ "github.com/godbus/dbus/v5"
       _ "github.com/ivov/lisette/prelude"
       _ "github.com/ivov/lisette/prelude/testkit"
       _ "github.com/pelletier/go-toml/v2"
@@ -113,7 +114,7 @@ let
     dontFixup = true;
     outputHashMode = "recursive";
     outputHashAlgo = "sha256";
-    outputHash = "sha256-srRoHxVmIAuYGucPgUSrOdlq973VjNubjoyT6Sximb0=";
+    outputHash = "sha256-9hP6tsf0fascY60rfmACVEOH31tzJX9u7nT+1i4PLdw=";
     buildPhase = ''
       ${goEnv}
       export GOPROXY=https://proxy.golang.org

@@ -1,0 +1,29 @@
+import "go:encoding/base64"
+import "go:encoding/json"
+import "go:github.com/godbus/dbus/v5"
+
+import "isolation"
+
+#[test]
+fn private_control_descriptors_required() -> Result<(), error> {
+  let gate = isolation.Gate { uid: 1201, run: "test", revision: "a", .. }
+  let payload = json.Marshal(gate)?
+  assert isolation
+    .helper(base64.RawStdEncoding.EncodeToString(payload))
+    .is_err()
+  Ok(())
+}
+
+#[test]
+fn transient_service_wire_types() {
+  assert dbus
+    .SignatureOf(
+      Slice.new<isolation.Property>(),
+      Slice.new<isolation.Auxiliary>(),
+    )
+    .String() ==
+  "a(sv)a(sa(sv))"
+  assert dbus.SignatureOf(Slice.new<isolation.Descriptor>()).String() == "a(hs)"
+  assert dbus.SignatureOf(Slice.new<isolation.Mount>()).String() == "a(ssbt)"
+  assert dbus.SignatureOf(Slice.new<isolation.Command>()).String() == "a(sasb)"
+}

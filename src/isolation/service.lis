@@ -1,0 +1,221 @@
+import "go:context"
+import "go:encoding/base64"
+import "go:encoding/json"
+import "go:errors"
+import "go:github.com/godbus/dbus/v5"
+import "go:os"
+import "go:strconv"
+import "go:time"
+
+const BUS = "org.freedesktop.systemd1"
+
+const MANAGER = "org.freedesktop.systemd1.Manager."
+
+const SERVICE = "org.freedesktop.systemd1.Service"
+
+const UNIT = "org.freedesktop.systemd1.Unit"
+
+// dbus structures use positional fields and exact integer widths.
+pub struct Property {
+  pub name: string,
+  pub data: dbus.Variant,
+}
+
+pub struct Auxiliary {
+  pub name: string,
+  pub properties: Slice<Property>,
+}
+
+pub struct Command {
+  pub program: string,
+  pub argv: Slice<string>,
+  pub ignore_failure: bool,
+}
+
+pub struct Mount {
+  pub source: string,
+  pub target: string,
+  pub optional: bool,
+  pub flags: uint64,
+}
+
+pub struct Descriptor {
+  pub fd: dbus.UnixFD,
+  pub name: string,
+}
+
+pub struct Filter {
+  pub allow: bool,
+  pub names: Slice<string>,
+}
+
+fn property(name: string, value: Unknown) -> Property {
+  Property { name, data: dbus.MakeVariant(value) }
+}
+
+pub struct Plan {
+  pub gate: Gate,
+  pub credential: Option<string>,
+  pub root: string,
+  pub closure: Slice<string>,
+  pub input: Slice<byte>,
+  pub network: Option<Destination>,
+  pub deadline: time.Time,
+}
+
+impl Plan {
+  pub fn unit(self) -> string {
+    f"vigilo-{self.gate.run}.service"
+  }
+
+  fn properties(
+    self,
+    ready: Stream,
+    release: Stream,
+    stdout: Stream,
+    stderr: Stream,
+  ) -> Result<Slice<Property>, error> {
+    let user = strconv.Itoa(self.gate.uid)
+    let helper_path = "/helper"
+    let mounts = self.closure
+      .map(|path| Mount { source: path, target: path, .. })
+      .append(Mount { source: os.Executable()?, target: helper_path, .. })
+    let encoded = base64.RawStdEncoding.EncodeToString(json.Marshal(self.gate)?)
+    let command = Command {
+      program: helper_path,
+      argv: [helper_path, "helper", encoded],
+      ignore_failure: false,
+    }
+    let memory = if self.gate.fault == "limits" { 268435456 } else { 134217728 }
+    let mut properties = [
+      property("AddRef", true),
+      property("CollectMode", "inactive-or-failed"),
+      property("Type", "exec"),
+      property("ExecStart", [command]),
+      property("RootDirectory", self.root),
+      property("User", user),
+      property("Group", user),
+      property("Restart", "no"),
+      property("KillMode", "control-group"),
+      property("OOMPolicy", "kill"),
+      property("RuntimeMaxUSec", 30000000 as uint64),
+      property("TimeoutStopUSec", 1000000 as uint64),
+      property("CPUQuotaPerSecUSec", 500000 as uint64),
+      property("MemorySwapMax", 0 as uint64),
+      property("MemoryMax", memory as uint64),
+      property("TasksMax", 16 as uint64),
+      property("CapabilityBoundingSet", 0 as uint64),
+      property("RestrictNamespaces", 0 as uint64),
+      property(
+        "RestrictAddressFamilies",
+        Filter { allow: true, names: ["AF_INET"] },
+      ),
+      property("NoNewPrivileges", true),
+      property("LimitCORE", 0 as uint64),
+      property("SystemCallArchitectures", ["native"]),
+      property("SystemCallErrorNumber", 1 as int32),
+      property("PrivateDevices", true),
+      property("PrivateIPC", true),
+      property("ProtectProc", "invisible"),
+      property("ProcSubset", "pid"),
+      property("ProtectSystem", "strict"),
+      property("ProtectKernelTunables", true),
+      property("ProtectControlGroups", true),
+      property("InaccessiblePaths", [
+        "+/dev/shm",
+        "+/dev/mqueue",
+        "-+/dev/hugepages",
+        "+/sys",
+        "-+/run/systemd",
+      ]),
+      property("ReadWritePaths", ["+/tmp"]),
+      property("BindReadOnlyPaths", mounts),
+      property(
+        "StandardOutputFileDescriptor",
+        dbus.UnixFD(stdout.fd() as int32),
+      ),
+      property("StandardErrorFileDescriptor", dbus.UnixFD(stderr.fd() as int32)),
+      property("ExtraFileDescriptors", [
+        Descriptor { fd: dbus.UnixFD(ready.fd() as int32), name: "ready" },
+        Descriptor { fd: dbus.UnixFD(release.fd() as int32), name: "release" },
+      ]),
+    ]
+    let mut deny = ["io_uring_setup"]
+    if self.network.is_none() { deny = deny.append("socket", "socketpair") }
+    properties = properties.append(property(
+      "SystemCallFilter",
+      Filter { allow: false, names: deny },
+    ))
+    if !self.input.is_empty() {
+      properties = properties.append(property("StandardInputData", self.input))
+    }
+    let network = self.network.map_or_else(
+      || property("PrivateNetwork", true),
+      |_| property("NetworkNamespacePath", "/run/netns/" + self.unit()),
+    )
+    Ok(properties.append(network))
+  }
+}
+
+fn manager(
+  bus: Ref<dbus.Conn>,
+  method: string,
+  args: Slice<Unknown>,
+) -> Result<mut Ref<dbus.Call>, error> {
+  let object = bus.Object(BUS, dbus.ObjectPath("/org/freedesktop/systemd1"))
+  let (ctx, cancel) = context.WithTimeout(context.Background(), 5 * time.Second)
+  defer cancel()
+  object
+    .CallWithContext(ctx, MANAGER + method, dbus.Flags(0), args...)
+    .ok_or_else(|| errors.New("manager unreachable"))
+}
+
+fn start(
+  bus: Ref<dbus.Conn>,
+  name: string,
+  properties: Slice<Property>,
+) -> Result<(), error> {
+  let mut path = dbus.ObjectPath("")
+  manager(bus, "StartTransientUnit", [
+      name,
+      "fail",
+      properties,
+      Slice.new<Auxiliary>(),
+    ])?.Store(
+    &path,
+  )
+}
+
+fn service(bus: Ref<dbus.Conn>, name: string) -> Result<dbus.BusObject, error> {
+  let mut path = dbus.ObjectPath("")
+  manager(bus, "GetUnit", [name])?.Store(&path)?
+  Ok(bus.Object(BUS, path))
+}
+
+fn attributes(
+  unit: dbus.BusObject,
+  iface: string,
+) -> Result<Map<string, dbus.Variant>, error> {
+  let (ctx, cancel) = context.WithTimeout(context.Background(), 5 * time.Second)
+  defer cancel()
+  let mut values = Map.new<string, dbus.Variant>()
+  let call = unit
+    .CallWithContext(
+      ctx,
+      "org.freedesktop.DBus.Properties.GetAll",
+      dbus.Flags(0),
+      iface,
+    )
+    .ok_or_else(|| errors.New("unit unreachable"))?
+  call.Store(&values)?
+  Ok(values)
+}
+
+fn field<T: Zeroable>(
+  properties: Map<string, dbus.Variant>,
+  key: string,
+) -> Result<T, error> {
+  let mut value = zero<T>()
+  properties.get(key).ok_or_else(|| errors.New("missing " + key))?.Store(&value)?
+  Ok(value)
+}
