@@ -373,12 +373,9 @@ fn reconciler_and_recovery_silence_prevent_unexpected_sends() -> Result<(), erro
     observation("open_only_chk", 7000, "down", policy, open_only_plan),
   )?
   assert oo_opened.enqueued_work
-  let oo_notifs = read_notification_page(
-    db,
-    ctx,
-    ActionQuery { check_name: Some("open_only_chk"), limit: 10, .. },
-  )?
-  let assert [NotificationRecord { id: oo_id, .. }] = oo_notifs.items
+  let assert Some(oo_claim) = claim_due_notification(db, ctx, 7010)?
+  assert oo_claim.check_name == "open_only_chk"
+  let oo_id = oo_claim.id
 
   let oo_recovered = record_observation(
     db,
@@ -399,7 +396,7 @@ fn reconciler_and_recovery_silence_prevent_unexpected_sends() -> Result<(), erro
     },
   ] = oo_after.items
 
-  record_notification_attempt(db, ctx, sent_attempt(oo_id, 8010, 12))?
+  record_notification_attempt(db, ctx, sent_attempt(oo_id, 7010, 1012))?
   // if the in-flight attempt actually succeeded over HTTP, status reflects sent rather than suppressed.
   let assert Some(oo_synced) = notification_by_id(db, ctx, oo_id)?
   assert oo_synced.status == NotificationStatus.Sent
@@ -413,29 +410,24 @@ fn reconciler_and_recovery_silence_prevent_unexpected_sends() -> Result<(), erro
   )
 
   // new outage on a check supersedes any pending recovery for an earlier incident of that check.
-  for (chk, base_ts) in [("flap_chk", 9000 as int64), ("other_chk", 9500)] {
+  let open_and_recover = |name: string, at: int64| -> Result<(), error> {
     let _ = record_observation(
       db,
       ctx,
-      observation(chk, base_ts, "down", policy, plan),
+      observation(name, at, "down", policy, plan),
     )?
-    let open_page = read_notification_page(
-      db,
-      ctx,
-      ActionQuery { check_name: Some(chk), limit: 10, .. },
-    )?
-    let assert [flap_opening] = open_page.items
-    record_notification_attempt(
-      db,
-      ctx,
-      sent_attempt(flap_opening.id, base_ts + 5, 5),
-    )?
+    let assert Some(claim) = claim_due_notification(db, ctx, at + 5)?
+    assert claim.check_name == name
+    assert claim.event_kind == EventKind.Open
+    record_notification_attempt(db, ctx, sent_attempt(claim.id, at + 5, 5))?
     let _ = record_observation(
       db,
       ctx,
-      observation(chk, base_ts + 100, "up", policy, plan),
+      observation(name, at + 100, "up", policy, plan),
     )?
+    Ok(())
   }
+  open_and_recover("flap_chk", 9000)?
   let flap_before = read_notification_page(
     db,
     ctx,
@@ -450,12 +442,16 @@ fn reconciler_and_recovery_silence_prevent_unexpected_sends() -> Result<(), erro
     },
     ..,
   ] = flap_before.items
-
+  let assert Some(recovery) = claim_due_notification(db, ctx, 9200)?
+  assert recovery.id == old_rec_id
   record_notification_attempt(
     db,
     ctx,
     retry_attempt(old_rec_id, 1, 9200, 10, 12000),
   )?
+  let wake_at = next_pending_wakeup_ms(db, ctx)?
+  assert wake_at == Some(12000 as int64)
+  open_and_recover("other_chk", 9500)?
   let flap_reopen = record_observation(
     db,
     ctx,
