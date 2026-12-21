@@ -1,6 +1,5 @@
 {
   module,
-  requireKvm,
   mkJobPlan,
 }:
 { lib, pkgs, ... }:
@@ -36,8 +35,7 @@ let
 in
 {
   name = "vigilo";
-  requiredFeatures.kvm = requireKvm;
-  nodes.machine = { config, options, ... }: {
+  defaults = { config, options, ... }: {
     assertions = [
       {
         assertion =
@@ -56,7 +54,6 @@ in
     imports = [ module ];
     system.stateVersion = "26.11";
     documentation.enable = false;
-    virtualisation.cores = 2;
     environment.systemPackages = [ pkgs.util-linux ];
     systemd.tmpfiles.rules = [
       "f /run/vigilo-reporter 0600 root root - bebebebebebebebebebebebebebebebebebebebebebebebebebebebebebebebe"
@@ -213,7 +210,7 @@ in
       };
     };
   };
-  testScript = { nodes, ... }: ''
+  testScript = { nodes, containers, ... }: ''
     import json
     from datetime import timedelta
 
@@ -227,7 +224,9 @@ in
 
     def check_unit(unit: str, expectation: str, outcome: str, reason: str) -> None:
         status, stdout = machine.execute(
-            f"${lib.getExe nodes.machine.services.vigilo.server.package} check systemd"
+            f"${
+              lib.getExe (nodes.machine or containers.machine).services.vigilo.server.package
+            } check systemd"
             f" --expect {expectation} {unit} 2>/dev/null",
             timeout=timeout,
         )
