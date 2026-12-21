@@ -58,6 +58,14 @@ fn facts(
   }
 }
 
+fn wait_for_resume(plan: Plan) -> Result<(), error> {
+  while absent(plan.root + "/resume") {
+    require(time.Until(plan.deadline) > 0, "fixture timeout")?
+    time.Sleep(50 * time.Millisecond)
+  }
+  Ok(())
+}
+
 fn invoke(
   db: mut Ref<sql.DB>,
   name: string,
@@ -161,10 +169,7 @@ fn invoke(
     }
     if scenario == "expired" { time.Sleep(time.Until(deadline)) }
     if scenario == "replace" || scenario == "changed" {
-      while absent(plan.root + "/resume") {
-        require(time.Until(deadline) > 0, "fixture timeout")?
-        time.Sleep(50 * time.Millisecond)
-      }
+      wait_for_resume(plan)?
       verify()?
     }
     let revision = if scenario == "revised" { "r2" } else { gate.revision }
@@ -175,6 +180,7 @@ fn invoke(
       now_ms: now(),
     })?
     if scenario == "committed" { os.Exit(77) }
+    if released && scenario == "changed-after-commit" { wait_for_resume(plan)? }
     Ok(released)
   }
   let result = plan.launch(

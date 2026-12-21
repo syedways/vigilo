@@ -89,6 +89,20 @@ def completed(process, *lines):
     assert process.returncode == 0 and output.splitlines() == list(lines), output
 
 
+def change_limit(scenario, phase, outcome):
+    process = background(scenario)
+    wait_for(lambda: (row := attempt(scenario)) is not None and row["launch"] == phase)
+    row = attempt(scenario)
+    limit = Path("/sys/fs/cgroup") / row["cgroup"].lstrip("/") / "pids.max"
+    assert limit.read_text().strip() == "16"
+    limit.write_text("32")
+    assert limit.read_text().strip() == "32"
+    (roots / row["run"] / "resume").touch()
+    completed(process, "started false")
+    cleaned(scenario, outcome)
+    assert attempt(scenario)["launch"] == phase
+
+
 def recover_after(trigger):
     command(launcher, "recover")
     command(launcher, "recover")
@@ -102,6 +116,8 @@ def crash(phase):
     assert result.returncode == 77, phase
     row = attempt(phase)
     marker = roots / row["run"] / "tmp" / "started"
+    if phase in ("committed", "sent", "orphan"):
+        assert row["launch"] == "released"
     if phase in ("setup", "lost", "committed"):
         wait_for(
             lambda: not (Path("/sys/fs/cgroup/system.slice") / row["unit"]).exists()
@@ -224,15 +240,9 @@ completed(blocked, "started true", "probe healthy")
 cleaned("replace", "exit")
 saved.replace(key)
 
-changed = background("changed")
-wait_for(
-    lambda: (ready := attempt("changed")) is not None and ready["launch"] == "ready"
-)
-row = attempt("changed")
-(Path("/sys/fs/cgroup") / row["cgroup"].lstrip("/") / "pids.max").write_text("32")
-(roots / row["run"] / "resume").touch()
-completed(changed, "started false")
-cleaned("changed", "refused")
+# the same drift blocks permission on both sides of the durable decision.
+change_limit("changed", "ready", "refused")
+change_limit("changed-after-commit", "released", "uncertain")
 
 # hold both collectors open together, with distinct scratch and credentials.
 held = {name: background("hold", name, "hold-" + name) for name in ("probe", "sibling")}
@@ -338,6 +348,7 @@ except FileNotFoundError:
 completed(revoked, "started true")
 assert requests == [False, True, False, True]
 cleaned("revoke", "canceled")
+assert attempt("revoke")["launch"] == "running"
 wait_for(lambda: not Path("/sys/class/net/vigilo-peer").exists())
 
 for phase, outcome in (
