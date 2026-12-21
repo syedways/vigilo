@@ -146,6 +146,8 @@ let
           timers.${name} = timer sender.retryInterval;
           services.${name} = {
             description = "Deliver queued Vigilo results for ${source}";
+            # the retry timer and successful collections both trigger this oneshot.
+            startLimitIntervalSec = lib.mkDefault 0;
             after = [ "network.target" ];
             serviceConfig = protected // {
               LoadCredential = [ (credential "vigilo-token" sender.tokenFile) ];
@@ -164,6 +166,8 @@ let
           timers.${collect} = timer "${toString sender.intervalSec}s";
           services.${collect} = {
             description = "Collect local Vigilo observations for ${source}";
+            # the timer already waits the configured interval after each run.
+            startLimitIntervalSec = lib.mkDefault 0;
             path = [ config.systemd.package ];
             onSuccess = [ "${name}.service" ];
             # filesystem masking or binding a checked path would change the observation.

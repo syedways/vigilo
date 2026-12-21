@@ -32,7 +32,7 @@ let
       successWithin = "24h";
     }) bindings;
     sources.hypervisor = {
-      intervalSec = 5;
+      intervalSec = 1;
       reportWithinSec = 20;
       checks.data = {
         collector = "mount";
@@ -139,11 +139,6 @@ in
             ExecStart = "${pkgs.coreutils}/bin/test ! -e /run/fail-%i";
           };
         };
-        # allow ten timer firings and the explicit restart in ten seconds.
-        vigilo-deliver-backup.startLimitBurst = 11;
-        # the test also starts the generated oneshots manually.
-        vigilo-collect-hypervisor.startLimitBurst = 20;
-        vigilo-deliver-hypervisor.startLimitBurst = 40;
         "backup@" = {
           serviceConfig.Type = "oneshot";
           script = ''
@@ -195,6 +190,7 @@ in
     services.vigilo = {
       reporters.hypervisor = plan.reporters.hypervisor // {
         tokenFile = "/run/vigilo-host";
+        retryInterval = "1s";
         serverUrl = "http://127.0.0.1:8080";
       };
       reporters.backup = {
@@ -469,11 +465,19 @@ in
             return [i for i in json.loads(response)["incidents"] if i["check_id"] == runner]
 
         machine.wait_for_unit(f"{collector}.timer", timeout=timeout)
+        machine.wait_for_unit(f"{delivery}.timer", timeout=timeout)
+        # exercise both timers beyond systemd's default burst of five starts.
         machine.wait_until_succeeds(
-            f"{read_host} | ${lib.getExe pkgs.jq} -e 'all(.checks[]; .latest.outcome == \"healthy\")'",
+            f"{api}checks/{runner}/history?limit=6 | ${lib.getExe pkgs.jq} -e "
+            "'(.samples | length == 6) and all(.samples[]; .result.outcome == \"healthy\")'",
             timeout=timeout,
         )
         machine.succeed(f"systemctl stop {collector}.timer {delivery}.timer", timeout=timeout)
+        # stopping timers leaves already started oneshots running. collection can start delivery.
+        for unit in (collector, delivery):
+            machine.wait_until_succeeds(
+                f'test "$(systemctl show -P ActiveState {unit})" = inactive', timeout=timeout
+            )
         assert "LoadCredential=" not in machine.succeed(f"systemctl cat {collector}", timeout=timeout)
         user = unit_property(collector, "User")
         assert user == unit_property(delivery, "User")
