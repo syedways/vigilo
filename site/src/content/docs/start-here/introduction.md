@@ -90,6 +90,10 @@ To monitor additional targets, give each [check](/reference/configuration/#monit
 a unique name under `services.vigilo.server.settings.checks`. To track whether
 a machine has checked in, [connect an agent](/docs/run-on-nixos/#connect-an-agent).
 
+To check a unit, file, mount or MicroVM runner, [schedule local checks](/docs/run-on-nixos/#schedule-local-checks)
+on the host. One shared declaration generates the collection timer and
+the matching server expectations.
+
 For a scheduled job, [register a source and an expected result](/reference/configuration/#register-a-reporting-source).
 You can [report completion from systemd](/docs/run-on-nixos/#monitor-a-scheduled-job)
 or [submit results directly](/reference/reporting-cli/) without a resident agent.

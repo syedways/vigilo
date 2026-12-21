@@ -1,4 +1,8 @@
-{ defaultPackage, credential }:
+{
+  defaultPackage,
+  credential,
+  checkedConfig,
+}:
 {
   config,
   lib,
@@ -29,6 +33,16 @@ let
         default = "1min";
         description = "systemd time between attempts to flush pending results";
       };
+      intervalSec = lib.mkOption {
+        type = lib.types.ints.positive;
+        default = 120;
+        description = "seconds between local collection runs";
+      };
+      checks = lib.mkOption {
+        type = lib.types.attrsOf (pkgs.formats.toml { }).type;
+        default = { };
+        description = "source-local TOML collector settings by reported check ID";
+      };
       jobs = lib.mkOption {
         type = lib.types.attrsOf jobUnit;
         default = { };
@@ -40,7 +54,7 @@ let
       package = lib.mkOption {
         type = lib.types.package;
         default = defaultPackage;
-        description = "Vigilo package used by the completion and delivery services";
+        description = "Vigilo package used by the reporting services";
       };
     };
   };
@@ -52,6 +66,14 @@ let
     let
       user = account source;
       name = delivery source;
+      collect = "vigilo-collect-${source}";
+      configFile = checkedConfig collect sender {
+        collect = {
+          inherit source;
+          inherit (sender) checks;
+        };
+      };
+      needsFilesystem = lib.any (check: check.collector != "systemd") (builtins.attrValues sender.checks);
       state = "vigilo-reports-${source}";
       common = {
         Type = "oneshot";
@@ -60,12 +82,22 @@ let
         StateDirectory = state;
         StateDirectoryMode = "0700";
         UMask = "0077";
+        NoNewPrivileges = true;
+        CapabilityBoundingSet = "";
+      };
+      protected = common // {
         ProtectSystem = "strict";
         ProtectHome = true;
         PrivateTmp = true;
         PrivateDevices = true;
-        NoNewPrivileges = true;
-        CapabilityBoundingSet = "";
+      };
+      timer = interval: {
+        wantedBy = [ "timers.target" ];
+        timerConfig = {
+          OnBootSec = interval;
+          OnUnitInactiveSec = interval;
+          AccuracySec = "1s";
+        };
       };
       command =
         args:
@@ -96,7 +128,7 @@ let
           ];
           services."${handler}@" = {
             description = "Record completion of ${unit} for ${source}";
-            serviceConfig = common // {
+            serviceConfig = protected // {
               PrivateNetwork = true;
               ExecStart = command [
                 "report"
@@ -111,18 +143,13 @@ let
     lib.mkMerge (
       [
         {
-          timers.${name} = {
-            wantedBy = [ "timers.target" ];
-            timerConfig = {
-              OnBootSec = sender.retryInterval;
-              OnUnitInactiveSec = sender.retryInterval;
-              AccuracySec = "1s";
-            };
-          };
+          timers.${name} = timer sender.retryInterval;
           services.${name} = {
             description = "Deliver queued Vigilo results for ${source}";
+            # the retry timer and successful collections both trigger this oneshot.
+            startLimitIntervalSec = lib.mkDefault 0;
             after = [ "network.target" ];
-            serviceConfig = common // {
+            serviceConfig = protected // {
               LoadCredential = [ (credential "vigilo-token" sender.tokenFile) ];
               ExecStart = command [
                 "collect"
@@ -135,6 +162,25 @@ let
             };
           };
         }
+        (lib.mkIf (sender.checks != { }) {
+          timers.${collect} = timer "${toString sender.intervalSec}s";
+          services.${collect} = {
+            description = "Collect local Vigilo observations for ${source}";
+            # the timer already waits the configured interval after each run.
+            startLimitIntervalSec = lib.mkDefault 0;
+            path = [ config.systemd.package ];
+            onSuccess = [ "${name}.service" ];
+            # filesystem masking or binding a checked path would change the observation.
+            serviceConfig = (if needsFilesystem then common else protected) // {
+              PrivateNetwork = true;
+              ExecStart = command [
+                "collect"
+                "--config"
+                configFile
+              ];
+            };
+          };
+        })
       ]
       ++ lib.mapAttrsToList job sender.jobs
     );
@@ -143,12 +189,15 @@ in
   options.services.vigilo.reporters = lib.mkOption {
     type = lib.types.attrsOf reporter;
     default = { };
-    description = "one-shot job reporters by registered source ID";
+    description = "one-shot job and local check reporters by registered source ID";
   };
   config = {
     assertions = lib.mapAttrsToList (source: sender: {
-      assertion = validSource source && lib.all validId (builtins.attrNames sender.jobs);
-      message = "Vigilo reporters require valid source and check IDs";
+      assertion =
+        validSource source
+        && lib.all validId (builtins.attrNames sender.jobs)
+        && builtins.intersectAttrs sender.jobs sender.checks == { };
+      message = "Vigilo reporters require valid source IDs and distinct job and local check IDs";
     }) cfg;
     users.users = lib.mapAttrs' (
       source: _:
