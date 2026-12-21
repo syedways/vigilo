@@ -4,7 +4,7 @@ import { mkdtempDisposable, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { gzipSync } from "node:zlib";
 
-import { isDetail, isHistory, isStatus } from "../web/model";
+import { historyFor, isDetail, isStatus } from "../web/model";
 import { checkServer, fixturePrefix, request, testTimeoutMs, writeConfig } from "./fixtures";
 
 describe("Embedded dashboard assets", () => {
@@ -14,13 +14,14 @@ describe("Embedded dashboard assets", () => {
     expect(built.exitCode).toBe(0);
 
     const sizes = new Map<string, { raw: number; gzip: number }>();
-    for (const file of ["app.js", "incidents.js", "app.css"]) {
+    const scripts = ["app.js", "agents.js", "checks.js", "incidents.js"];
+    for (const file of [...scripts, "app.css"]) {
       const checkedIn = await readFile(join("assets/dist", file));
       const rebuilt = await readFile(join(scratch.path, file));
       expect(Buffer.compare(checkedIn, rebuilt), `${file} drifted from web/ sources`).toBe(0);
       sizes.set(file, { raw: checkedIn.length, gzip: gzipSync(checkedIn, { level: 9 }).length });
     }
-    for (const script of ["app.js", "incidents.js"]) {
+    for (const script of scripts) {
       expect(sizes.get(script)!.raw + sizes.get("app.css")!.raw).toBeLessThanOrEqual(40 * 1024);
       expect(sizes.get(script)!.gzip + sizes.get("app.css")!.gzip).toBeLessThanOrEqual(15 * 1024);
     }
@@ -118,13 +119,23 @@ describe("Embedded dashboard assets", () => {
       expect(checkDetailApi.kind).toBe("http");
       expect(checkDetailApi.interval_ms).toBe(3_600_000);
       const historyApi: unknown = JSON.parse((await request(address, "/api/v1/checks/downcheck/history?limit=100", { headers: adminHeaders })).body);
-      if (!isHistory(historyApi)) throw new Error("Invalid dashboard HistoryPage");
+      if (!historyFor("downcheck")(historyApi)) throw new Error("Invalid dashboard HistoryPage");
       expect(Array.isArray(historyApi.samples)).toBe(true);
 
       const agentsPage = await request(address, "/agents", { headers: adminHeaders });
       expect(agentsPage.status).toBe(200);
       expect(agentsPage.body).toContain("data-vigilo-page='agents'");
       expect(agentsPage.body).toContain("Never seen");
+      const checksPage = await request(address, "/checks?check=downcheck", { headers: adminHeaders });
+      for (const [page, name] of [[agentsPage, "agents"], [checksPage, "checks"]] as const) {
+        const path = "/assets/" + name + ".js";
+        expect(page.body).toContain(path + "?v=" + jsMatch![1]);
+        expect(page.body).not.toContain("/assets/app.js");
+        expect((await request(address, path, { headers: readerHeaders })).status).toBe(401);
+        const script = await request(address, path, { headers: adminHeaders });
+        expect(script.status).toBe(200);
+        expect(script.body).toBe(await readFile("assets/dist/" + name + ".js", "utf8"));
+      }
     });
   }, testTimeoutMs);
 });

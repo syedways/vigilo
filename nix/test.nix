@@ -339,10 +339,10 @@ in
     )
     assert response.rstrip().endswith("\n200"), response
     assert ">vm-agent</th><td>Online</td>" in response, response
-    assert "/assets/app.js?v=" in response, response
+    assert "/assets/agents.js?v=" in response, response
     assert "/assets/app.css?v=" in response, response
 
-    for asset in ("app.js", "app.css"):
+    for asset in ("agents.js", "app.js", "checks.js", "incidents.js", "app.css"):
         unauth = machine.succeed(
             f"${lib.getExe pkgs.curl} -sS -o /dev/null -w '%{{http_code}}' http://127.0.0.1:8080/assets/{asset}",
             timeout=timeout,

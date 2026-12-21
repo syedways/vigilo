@@ -725,7 +725,7 @@
             "type": "string"
           },
           "interval_ms": {
-            "description": "Configured probe interval or expected interval between reported job runs, in milliseconds.",
+            "description": "Configured probe interval or expected interval between reported results, in milliseconds.",
             "examples": [
               30000
             ],
@@ -982,6 +982,8 @@
                   "unexpected_response",
                   "error",
                   "job_failed",
+                  "local_unhealthy",
+                  "local_unavailable",
                   "missing_report",
                   "stale_success"
                 ],
@@ -1270,6 +1272,22 @@
         "additionalProperties": false,
         "description": "A registered expectation with separate deadlines for silence and success.",
         "properties": {
+          "collector": {
+            "anyOf": [
+              {
+                "enum": [
+                  "file",
+                  "mount",
+                  "systemd"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Registered collector, or null for a job."
+          },
           "id": {
             "description": "Configured check ID.",
             "pattern": "^[a-z0-9_-]+$",
@@ -1290,7 +1308,20 @@
           "latest": {
             "anyOf": [
               {
-                "$ref": "#/components/schemas/JobResult"
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/JobResult"
+                  },
+                  {
+                    "$ref": "#/components/schemas/SystemdResult"
+                  },
+                  {
+                    "$ref": "#/components/schemas/FileResult"
+                  },
+                  {
+                    "$ref": "#/components/schemas/MountResult"
+                  }
+                ]
               },
               {
                 "type": "null"
@@ -1332,6 +1363,7 @@
           }
         },
         "required": [
+          "collector",
           "id",
           "latest",
           "last_success_at_ms",
@@ -1356,6 +1388,225 @@
         "required": [
           "code",
           "message"
+        ],
+        "type": "object"
+      },
+      "FileResult": {
+        "additionalProperties": false,
+        "description": "An observation of file presence, absence or freshness.",
+        "oneOf": [
+          {
+            "properties": {
+              "evidence": {
+                "properties": {
+                  "stage": {
+                    "const": "file"
+                  }
+                },
+                "required": [
+                  "modified_at_ms"
+                ],
+                "type": "object"
+              },
+              "outcome": {
+                "const": "healthy"
+              },
+              "reason": {
+                "enum": [
+                  "present"
+                ]
+              }
+            },
+            "type": "object"
+          },
+          {
+            "properties": {
+              "evidence": {
+                "additionalProperties": false,
+                "properties": {
+                  "stage": {
+                    "enum": [
+                      "file"
+                    ]
+                  }
+                },
+                "type": "object"
+              },
+              "outcome": {
+                "const": "healthy"
+              },
+              "reason": {
+                "enum": [
+                  "absent"
+                ]
+              }
+            },
+            "type": "object"
+          },
+          {
+            "properties": {
+              "evidence": {
+                "properties": {
+                  "stage": {
+                    "const": "file"
+                  }
+                },
+                "required": [
+                  "modified_at_ms"
+                ],
+                "type": "object"
+              },
+              "outcome": {
+                "const": "unhealthy"
+              },
+              "reason": {
+                "enum": [
+                  "stale"
+                ]
+              }
+            },
+            "type": "object"
+          },
+          {
+            "properties": {
+              "evidence": {
+                "additionalProperties": false,
+                "properties": {
+                  "stage": {
+                    "enum": [
+                      "file"
+                    ]
+                  }
+                },
+                "type": "object"
+              },
+              "outcome": {
+                "const": "unhealthy"
+              },
+              "reason": {
+                "enum": [
+                  "missing",
+                  "wrong_type",
+                  "unsafe_path",
+                  "unexpected_entry"
+                ]
+              }
+            },
+            "type": "object"
+          },
+          {
+            "properties": {
+              "evidence": {
+                "type": "null"
+              },
+              "outcome": {
+                "const": "unavailable"
+              },
+              "reason": {
+                "enum": [
+                  "query_failed",
+                  "invalid_evidence",
+                  "timeout"
+                ]
+              }
+            },
+            "type": "object"
+          }
+        ],
+        "properties": {
+          "check": {
+            "description": "Configured check ID.",
+            "maxLength": 128,
+            "pattern": "^[a-z0-9_-]+$",
+            "type": "string"
+          },
+          "collector": {
+            "const": "file",
+            "description": "Registered local collector.",
+            "type": "string"
+          },
+          "evidence": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/FilesystemEvidence"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Sanitized observations, or null when the collector is unavailable."
+          },
+          "observed_at_ms": {
+            "description": "Original observation time in Unix milliseconds.",
+            "format": "int64",
+            "minimum": 1,
+            "type": "integer"
+          },
+          "outcome": {
+            "description": "The observed health or collector availability.",
+            "enum": [
+              "healthy",
+              "unhealthy",
+              "unavailable"
+            ],
+            "type": "string"
+          },
+          "reason": {
+            "description": "Collector-specific reason for the outcome.",
+            "type": "string"
+          },
+          "run_id": {
+            "description": "Stable execution ID reused on retry.",
+            "maxLength": 128,
+            "pattern": "^[a-zA-Z0-9._-]+$",
+            "type": "string"
+          },
+          "source": {
+            "description": "Source that reported this result.",
+            "maxLength": 128,
+            "not": {
+              "const": "server"
+            },
+            "pattern": "^[a-z0-9_-]+$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "source",
+          "check",
+          "run_id",
+          "observed_at_ms",
+          "collector",
+          "outcome",
+          "reason",
+          "evidence"
+        ],
+        "type": "object"
+      },
+      "FilesystemEvidence": {
+        "additionalProperties": false,
+        "description": "The stage of a filesystem check, with modification time for a regular file.",
+        "properties": {
+          "modified_at_ms": {
+            "description": "Modification time in Unix milliseconds for a present or stale file. A stale file was modified at or before the observation time.",
+            "format": "int64",
+            "maximum": 9223372036854775807,
+            "minimum": -9223372036854775808,
+            "type": "integer"
+          },
+          "stage": {
+            "description": "Stage that produced the observation.",
+            "enum": [
+              "file",
+              "mount",
+              "sentinel",
+              "access"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "stage"
         ],
         "type": "object"
       },
@@ -1593,6 +1844,8 @@
                   "unexpected_response",
                   "error",
                   "job_failed",
+                  "local_unhealthy",
+                  "local_unavailable",
                   "missing_report",
                   "stale_success"
                 ],
@@ -1839,6 +2092,8 @@
                   "unexpected_response",
                   "error",
                   "job_failed",
+                  "local_unhealthy",
+                  "local_unavailable",
                   "missing_report",
                   "stale_success"
                 ],
@@ -1930,17 +2185,10 @@
             "type": "string"
           },
           "exit_status": {
-            "anyOf": [
-              {
-                "maximum": 255,
-                "minimum": 0,
-                "type": "integer"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "description": "Numeric exit status when available."
+            "description": "Numeric exit status when available.",
+            "maximum": 255,
+            "minimum": 0,
+            "type": "integer"
           },
           "observed_at_ms": {
             "description": "Original observation time in Unix milliseconds.",
@@ -1966,6 +2214,9 @@
           "source": {
             "description": "Source that reported this result.",
             "maxLength": 128,
+            "not": {
+              "const": "server"
+            },
             "pattern": "^[a-z0-9_-]+$",
             "type": "string"
           },
@@ -1982,6 +2233,200 @@
           "run_id",
           "observed_at_ms",
           "outcome"
+        ],
+        "type": "object"
+      },
+      "MountResult": {
+        "additionalProperties": false,
+        "description": "An observation of a mount, its sentinel or write access.",
+        "oneOf": [
+          {
+            "properties": {
+              "evidence": {
+                "additionalProperties": false,
+                "properties": {
+                  "stage": {
+                    "enum": [
+                      "mount"
+                    ]
+                  }
+                },
+                "type": "object"
+              },
+              "outcome": {
+                "const": "healthy"
+              },
+              "reason": {
+                "enum": [
+                  "mounted"
+                ]
+              }
+            },
+            "type": "object"
+          },
+          {
+            "properties": {
+              "evidence": {
+                "additionalProperties": false,
+                "properties": {
+                  "stage": {
+                    "enum": [
+                      "mount",
+                      "sentinel"
+                    ]
+                  }
+                },
+                "type": "object"
+              },
+              "outcome": {
+                "const": "unhealthy"
+              },
+              "reason": {
+                "enum": [
+                  "missing",
+                  "wrong_type",
+                  "unsafe_path"
+                ]
+              }
+            },
+            "type": "object"
+          },
+          {
+            "properties": {
+              "evidence": {
+                "additionalProperties": false,
+                "properties": {
+                  "stage": {
+                    "enum": [
+                      "mount"
+                    ]
+                  }
+                },
+                "type": "object"
+              },
+              "outcome": {
+                "const": "unhealthy"
+              },
+              "reason": {
+                "enum": [
+                  "not_mounted",
+                  "wrong_fs_type",
+                  "wrong_source"
+                ]
+              }
+            },
+            "type": "object"
+          },
+          {
+            "properties": {
+              "evidence": {
+                "additionalProperties": false,
+                "properties": {
+                  "stage": {
+                    "enum": [
+                      "access"
+                    ]
+                  }
+                },
+                "type": "object"
+              },
+              "outcome": {
+                "const": "unhealthy"
+              },
+              "reason": {
+                "enum": [
+                  "not_writable"
+                ]
+              }
+            },
+            "type": "object"
+          },
+          {
+            "properties": {
+              "evidence": {
+                "type": "null"
+              },
+              "outcome": {
+                "const": "unavailable"
+              },
+              "reason": {
+                "enum": [
+                  "query_failed",
+                  "invalid_evidence",
+                  "timeout"
+                ]
+              }
+            },
+            "type": "object"
+          }
+        ],
+        "properties": {
+          "check": {
+            "description": "Configured check ID.",
+            "maxLength": 128,
+            "pattern": "^[a-z0-9_-]+$",
+            "type": "string"
+          },
+          "collector": {
+            "const": "mount",
+            "description": "Registered local collector.",
+            "type": "string"
+          },
+          "evidence": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/FilesystemEvidence"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Sanitized observations, or null when the collector is unavailable."
+          },
+          "observed_at_ms": {
+            "description": "Original observation time in Unix milliseconds.",
+            "format": "int64",
+            "minimum": 1,
+            "type": "integer"
+          },
+          "outcome": {
+            "description": "The observed health or collector availability.",
+            "enum": [
+              "healthy",
+              "unhealthy",
+              "unavailable"
+            ],
+            "type": "string"
+          },
+          "reason": {
+            "description": "Collector-specific reason for the outcome.",
+            "type": "string"
+          },
+          "run_id": {
+            "description": "Stable execution ID reused on retry.",
+            "maxLength": 128,
+            "pattern": "^[a-zA-Z0-9._-]+$",
+            "type": "string"
+          },
+          "source": {
+            "description": "Source that reported this result.",
+            "maxLength": 128,
+            "not": {
+              "const": "server"
+            },
+            "pattern": "^[a-z0-9_-]+$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "source",
+          "check",
+          "run_id",
+          "observed_at_ms",
+          "collector",
+          "outcome",
+          "reason",
+          "evidence"
         ],
         "type": "object"
       },
@@ -2438,7 +2883,7 @@
         "description": "The outcome of one check observation, including timing, failure classification, HTTP status, verified TLS expiry, and bounded diagnostics.",
         "properties": {
           "checked_at_ms": {
-            "description": "Unix time in milliseconds when a probe started, a reported job completed, or the server detected a missed deadline.",
+            "description": "Unix time in milliseconds when a probe started or a source recorded a result. For missed deadlines, the current state of a local check uses the due time. History and job checks use the time the server detected the missed deadline.",
             "format": "int64",
             "type": "integer"
           },
@@ -2453,7 +2898,7 @@
                 "type": "null"
               }
             ],
-            "description": "Bounded diagnostic message for failed or skipped observations, or `null` when absent."
+            "description": "Bounded diagnostic message for local, failed or skipped observations, or `null` when absent."
           },
           "duration_ms": {
             "description": "Probe duration in milliseconds, or zero for reported checks and deadline failures.",
@@ -2481,6 +2926,8 @@
                   "unexpected_response",
                   "error",
                   "job_failed",
+                  "local_unhealthy",
+                  "local_unavailable",
                   "missing_report",
                   "stale_success"
                 ],
@@ -2495,7 +2942,20 @@
           "result": {
             "anyOf": [
               {
-                "$ref": "#/components/schemas/JobResult"
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/JobResult"
+                  },
+                  {
+                    "$ref": "#/components/schemas/SystemdResult"
+                  },
+                  {
+                    "$ref": "#/components/schemas/FileResult"
+                  },
+                  {
+                    "$ref": "#/components/schemas/MountResult"
+                  }
+                ]
               },
               {
                 "type": "null"
@@ -2552,7 +3012,7 @@
         "description": "An observation without detailed evidence.",
         "properties": {
           "checked_at_ms": {
-            "description": "Unix time in milliseconds when a probe started, a reported job completed, or the server detected a missed deadline.",
+            "description": "Unix time in milliseconds when a probe started or a source recorded a result. For missed deadlines, the current state of a local check uses the due time. History and job checks use the time the server detected the missed deadline.",
             "format": "int64",
             "type": "integer"
           },
@@ -2582,6 +3042,8 @@
                   "unexpected_response",
                   "error",
                   "job_failed",
+                  "local_unhealthy",
+                  "local_unavailable",
                   "missing_report",
                   "stale_success"
                 ],
@@ -2785,6 +3247,7 @@
             "examples": [
               [
                 {
+                  "collector": null,
                   "id": "backup",
                   "last_success_at_ms": null,
                   "latest": null,
@@ -2842,6 +3305,7 @@
                 {
                   "checks": [
                     {
+                      "collector": null,
                       "id": "backup",
                       "last_success_at_ms": null,
                       "latest": null,
@@ -2972,6 +3436,409 @@
         ],
         "type": "object"
       },
+      "SystemdResult": {
+        "additionalProperties": false,
+        "description": "An observation of a local systemd service or timer.",
+        "oneOf": [
+          {
+            "properties": {
+              "evidence": {
+                "properties": {
+                  "active_state": {
+                    "const": "active"
+                  },
+                  "load_state": {
+                    "const": "loaded"
+                  }
+                },
+                "type": "object"
+              },
+              "outcome": {
+                "const": "healthy"
+              },
+              "reason": {
+                "enum": [
+                  "active"
+                ]
+              }
+            },
+            "type": "object"
+          },
+          {
+            "properties": {
+              "evidence": {
+                "properties": {
+                  "active_state": {
+                    "const": "inactive"
+                  },
+                  "load_state": {
+                    "const": "loaded"
+                  },
+                  "result": {
+                    "const": "success"
+                  }
+                },
+                "required": [
+                  "service_type"
+                ],
+                "type": "object"
+              },
+              "outcome": {
+                "const": "healthy"
+              },
+              "reason": {
+                "enum": [
+                  "idle"
+                ]
+              }
+            },
+            "type": "object"
+          },
+          {
+            "properties": {
+              "evidence": {
+                "properties": {
+                  "active_state": {
+                    "enum": [
+                      "active",
+                      "inactive"
+                    ]
+                  },
+                  "load_state": {
+                    "const": "loaded"
+                  },
+                  "result": {
+                    "const": "success"
+                  },
+                  "service_type": {
+                    "const": "oneshot"
+                  },
+                  "start_monotonic_us": {
+                    "minimum": 1,
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "service_type"
+                ],
+                "type": "object"
+              },
+              "outcome": {
+                "const": "healthy"
+              },
+              "reason": {
+                "enum": [
+                  "completed"
+                ]
+              }
+            },
+            "type": "object"
+          },
+          {
+            "properties": {
+              "evidence": {
+                "properties": {
+                  "load_state": {
+                    "const": "not-found"
+                  }
+                },
+                "type": "object"
+              },
+              "outcome": {
+                "const": "unhealthy"
+              },
+              "reason": {
+                "enum": [
+                  "missing"
+                ]
+              }
+            },
+            "type": "object"
+          },
+          {
+            "properties": {
+              "evidence": {
+                "properties": {
+                  "load_state": {
+                    "enum": [
+                      "bad-setting",
+                      "error",
+                      "masked",
+                      "merged",
+                      "stub"
+                    ]
+                  }
+                },
+                "type": "object"
+              },
+              "outcome": {
+                "const": "unhealthy"
+              },
+              "reason": {
+                "enum": [
+                  "not_loaded"
+                ]
+              }
+            },
+            "type": "object"
+          },
+          {
+            "properties": {
+              "evidence": {
+                "properties": {
+                  "active_state": {
+                    "const": "failed"
+                  },
+                  "load_state": {
+                    "const": "loaded"
+                  }
+                },
+                "type": "object"
+              },
+              "outcome": {
+                "const": "unhealthy"
+              },
+              "reason": {
+                "enum": [
+                  "failed"
+                ]
+              }
+            },
+            "type": "object"
+          },
+          {
+            "properties": {
+              "evidence": {
+                "properties": {
+                  "active_state": {
+                    "enum": [
+                      "active",
+                      "inactive"
+                    ]
+                  },
+                  "load_state": {
+                    "const": "loaded"
+                  },
+                  "result": {
+                    "not": {
+                      "const": "success"
+                    },
+                    "type": "string"
+                  },
+                  "service_type": {
+                    "const": "oneshot"
+                  }
+                },
+                "required": [
+                  "service_type"
+                ],
+                "type": "object"
+              },
+              "outcome": {
+                "const": "unhealthy"
+              },
+              "reason": {
+                "enum": [
+                  "failed"
+                ]
+              }
+            },
+            "type": "object"
+          },
+          {
+            "properties": {
+              "evidence": {
+                "properties": {
+                  "active_state": {
+                    "not": {
+                      "const": "failed"
+                    },
+                    "type": "string"
+                  },
+                  "load_state": {
+                    "const": "loaded"
+                  },
+                  "service_type": {
+                    "not": {
+                      "const": "oneshot"
+                    },
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "service_type"
+                ],
+                "type": "object"
+              },
+              "outcome": {
+                "const": "unhealthy"
+              },
+              "reason": {
+                "enum": [
+                  "wrong_type"
+                ]
+              }
+            },
+            "type": "object"
+          },
+          {
+            "properties": {
+              "evidence": {
+                "properties": {
+                  "active_state": {
+                    "enum": [
+                      "active",
+                      "inactive"
+                    ]
+                  },
+                  "load_state": {
+                    "const": "loaded"
+                  },
+                  "result": {
+                    "const": "success"
+                  },
+                  "service_type": {
+                    "const": "oneshot"
+                  },
+                  "start_monotonic_us": {
+                    "const": 0
+                  }
+                },
+                "required": [
+                  "service_type"
+                ],
+                "type": "object"
+              },
+              "outcome": {
+                "const": "unhealthy"
+              },
+              "reason": {
+                "enum": [
+                  "never_started"
+                ]
+              }
+            },
+            "type": "object"
+          },
+          {
+            "properties": {
+              "evidence": {
+                "properties": {
+                  "active_state": {
+                    "not": {
+                      "enum": [
+                        "active",
+                        "failed"
+                      ]
+                    },
+                    "type": "string"
+                  },
+                  "load_state": {
+                    "const": "loaded"
+                  }
+                },
+                "type": "object"
+              },
+              "outcome": {
+                "const": "unhealthy"
+              },
+              "reason": {
+                "enum": [
+                  "unexpected_state"
+                ]
+              }
+            },
+            "type": "object"
+          },
+          {
+            "properties": {
+              "evidence": {
+                "type": "null"
+              },
+              "outcome": {
+                "const": "unavailable"
+              },
+              "reason": {
+                "enum": [
+                  "query_failed",
+                  "invalid_evidence",
+                  "timeout"
+                ]
+              }
+            },
+            "type": "object"
+          }
+        ],
+        "properties": {
+          "check": {
+            "description": "Configured check ID.",
+            "maxLength": 128,
+            "pattern": "^[a-z0-9_-]+$",
+            "type": "string"
+          },
+          "collector": {
+            "const": "systemd",
+            "description": "Registered local collector.",
+            "type": "string"
+          },
+          "evidence": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/UnitEvidence"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Sanitized observations, or null when the collector is unavailable."
+          },
+          "observed_at_ms": {
+            "description": "Original observation time in Unix milliseconds.",
+            "format": "int64",
+            "minimum": 1,
+            "type": "integer"
+          },
+          "outcome": {
+            "description": "The observed health or collector availability.",
+            "enum": [
+              "healthy",
+              "unhealthy",
+              "unavailable"
+            ],
+            "type": "string"
+          },
+          "reason": {
+            "description": "Collector-specific reason for the outcome.",
+            "type": "string"
+          },
+          "run_id": {
+            "description": "Stable execution ID reused on retry.",
+            "maxLength": 128,
+            "pattern": "^[a-zA-Z0-9._-]+$",
+            "type": "string"
+          },
+          "source": {
+            "description": "Source that reported this result.",
+            "maxLength": 128,
+            "not": {
+              "const": "server"
+            },
+            "pattern": "^[a-z0-9_-]+$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "source",
+          "check",
+          "run_id",
+          "observed_at_ms",
+          "collector",
+          "outcome",
+          "reason",
+          "evidence"
+        ],
+        "type": "object"
+      },
       "TransitionPage": {
         "additionalProperties": false,
         "description": "One page of incident transitions and a cursor to load older transitions.",
@@ -3021,6 +3888,133 @@
         "required": [
           "transitions",
           "next_cursor"
+        ],
+        "type": "object"
+      },
+      "UnitEvidence": {
+        "additionalProperties": false,
+        "description": "Sanitized systemd state. Loaded services include service type and startup time.",
+        "oneOf": [
+          {
+            "additionalProperties": false,
+            "properties": {
+              "active_state": {
+                "type": "string"
+              },
+              "load_state": {
+                "not": {
+                  "const": "loaded"
+                },
+                "type": "string"
+              }
+            },
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "active_state": {
+                "type": "string"
+              },
+              "load_state": {
+                "const": "loaded"
+              },
+              "result": {
+                "enum": [
+                  "success",
+                  "resources",
+                  "start-limit-hit"
+                ]
+              }
+            },
+            "required": [
+              "result"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "load_state": {
+                "const": "loaded"
+              }
+            },
+            "required": [
+              "service_type",
+              "result",
+              "start_monotonic_us"
+            ],
+            "type": "object"
+          }
+        ],
+        "properties": {
+          "active_state": {
+            "description": "ActiveState from the local system manager.",
+            "enum": [
+              "active",
+              "inactive",
+              "failed",
+              "activating",
+              "deactivating",
+              "reloading",
+              "refreshing",
+              "maintenance"
+            ],
+            "type": "string"
+          },
+          "load_state": {
+            "description": "LoadState from the local system manager.",
+            "enum": [
+              "loaded",
+              "not-found",
+              "bad-setting",
+              "error",
+              "masked",
+              "merged",
+              "stub"
+            ],
+            "type": "string"
+          },
+          "result": {
+            "description": "Systemd result for a loaded unit.",
+            "enum": [
+              "success",
+              "resources",
+              "start-limit-hit",
+              "protocol",
+              "timeout",
+              "exit-code",
+              "signal",
+              "core-dump",
+              "watchdog",
+              "oom-kill",
+              "exec-condition"
+            ],
+            "type": "string"
+          },
+          "service_type": {
+            "description": "Service type for a loaded service.",
+            "enum": [
+              "simple",
+              "forking",
+              "oneshot",
+              "dbus",
+              "notify",
+              "notify-reload",
+              "idle",
+              "exec"
+            ],
+            "type": "string"
+          },
+          "start_monotonic_us": {
+            "description": "Main process start time in microseconds on the host monotonic clock.",
+            "maximum": 18446744073709551615,
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "load_state",
+          "active_state"
         ],
         "type": "object"
       }
@@ -4379,6 +5373,7 @@
                     {
                       "checks": [
                         {
+                          "collector": null,
                           "id": "backup",
                           "last_success_at_ms": null,
                           "latest": null,
@@ -4446,6 +5441,7 @@
                 "example": {
                   "checks": [
                     {
+                      "collector": null,
                       "id": "backup",
                       "last_success_at_ms": null,
                       "latest": null,

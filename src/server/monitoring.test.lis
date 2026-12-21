@@ -175,7 +175,10 @@ fn sources_share_one_snapshot_and_keep_empty_registrations() -> Result<(), error
   let mut checks = Map.new<string, Check>()
   for (id, source) in [("a", "storage"), ("b", "remote"), ("c", "storage")] {
     let deadlines = storage.Deadlines { report_ms: Some(1000), .. }
-    checks[id] = Check { probe: Probe.Reported { source, deadlines }, .. }
+    checks[id] = Check {
+      probe: Probe.Reported { source, deadlines, collector: "" },
+      ..,
+    }
   }
   let mut reads = 0
   let sources = Sources {
@@ -217,10 +220,10 @@ fn sources_share_one_snapshot_and_keep_empty_registrations() -> Result<(), error
   }
   let mut db = storage.open(filepath.Join(dir, "state.db"))?
   defer db.Close()
-  let mut owners = Map.new<string, string>()
-  owners["a"] = "storage"
-  owners["b"] = "remote"
-  owners["c"] = "storage"
+  let mut owners = Map.new<string, storage.Registration>()
+  owners["a"] = storage.Registration { source: "storage", .. }
+  owners["b"] = storage.Registration { source: "remote", .. }
+  owners["c"] = storage.Registration { source: "storage", .. }
   storage.register_checks(db, context.Background(), owners, 100)?
   let mut queries = 0
   let counted = CountedDatabase {

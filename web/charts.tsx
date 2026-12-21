@@ -28,7 +28,9 @@ import {
   summarizeSamples,
 } from "./model";
 
-const READOUT_HINT = "Tap, hover or use the left and right arrow keys to inspect samples.";
+function chartReadout() {
+  return <div class="chart-readout">Tap, hover or use the left and right arrow keys to inspect samples.</div>;
+}
 
 type SampleStats = ReturnType<typeof summarizeSamples>;
 
@@ -139,6 +141,7 @@ function detailRow(label: string, ...children: Child[]) {
 }
 
 function AvailabilityStrip({ stats }: { stats: SampleStats }) {
+  const chart = { label: "Availability history", title: "Availability" };
   const slots = buildAvailabilitySlots(stats.chronological);
   const pctLabel = stats.availabilityPct != null ? `${stats.availabilityPct.toFixed(1)}%` : "—";
   const countLabel = `${stats.up}/${stats.total} up`;
@@ -146,7 +149,7 @@ function AvailabilityStrip({ stats }: { stats: SampleStats }) {
 
   if (slots.length === 0) {
     return (
-      <ChartCard label="Availability history" title="Availability" sub="Loaded samples" kpi="—">
+      <ChartCard {...chart} sub="Loaded samples" kpi="—">
         <p class="chart-empty">No availability samples yet.</p>
       </ChartCard>
     );
@@ -158,9 +161,9 @@ function AvailabilityStrip({ stats }: { stats: SampleStats }) {
   const step = width / slots.length;
   const barW = Math.max(2, round1(step - gap));
 
-  const readout = <div class="chart-readout">{READOUT_HINT}</div>;
+  const readout = chartReadout();
   return (
-    <ChartCard label="Availability history" title="Availability" sub={`${countLabel} · ${windowLabel}`} kpi={pctLabel}>
+    <ChartCard {...chart} sub={`${countLabel} · ${windowLabel}`} kpi={pctLabel}>
       {readout}
       <svg
         class="avail-svg"
@@ -196,6 +199,7 @@ function AvailabilityStrip({ stats }: { stats: SampleStats }) {
 }
 
 function LatencyChart({ stats }: { stats: SampleStats }) {
+  const chart = { label: "Latency chart", title: "Latency" };
   const width = 600;
   const height = 170;
   const pad = { top: 14, right: 12, bottom: 26, left: 48 };
@@ -203,19 +207,16 @@ function LatencyChart({ stats }: { stats: SampleStats }) {
 
   if (series.points.length === 0) {
     return (
-      <ChartCard label="Latency chart" title="Latency" sub="Response time (ms)" kpi="—">
+      <ChartCard {...chart} sub="Response time (ms)" kpi="—">
         <p class="chart-empty">No samples recorded yet.</p>
       </ChartCard>
     );
   }
 
-  const readout = <div class="chart-readout">{READOUT_HINT}</div>;
+  const latency = `Minimum ${stats.minMs} ms · Median ${stats.medianMs} ms · 95th percentile ${stats.p95Ms} ms · Maximum ${stats.maxMs} ms`;
+  const readout = chartReadout();
   return (
-    <ChartCard
-      label="Latency chart"
-      title="Latency"
-      sub={`Min ${stats.minMs} ms · Median ${stats.medianMs} ms · p95 ${stats.p95Ms} ms · Max ${stats.maxMs} ms`}
-      kpi={`${stats.latestMs ?? 0} ms`}>
+    <ChartCard {...chart} sub={latency} kpi={`${stats.latestMs ?? 0} ms`}>
       {readout}
       <svg
         class="chart-svg"
@@ -224,11 +225,7 @@ function LatencyChart({ stats }: { stats: SampleStats }) {
         aria-labelledby="latency-title"
         aria-describedby="latency-desc">
         <title id="latency-title">{`Response latency across ${stats.total} samples`}</title>
-        <desc id="latency-desc">
-          {`Minimum ${stats.minMs} ms, median ${stats.medianMs} ms, ` +
-            `95th percentile ${stats.p95Ms} ms, maximum ${stats.maxMs} ms. ` +
-            "Circles represent passing checks and squares represent failures."}
-        </desc>
+        <desc id="latency-desc">{latency}. Circles represent passing checks and squares represent failures.</desc>
         {series.yTicks.map((tick) => (
           <>
             <line class="chart-grid" x1={pad.left} y1={tick.y} x2={width - pad.right} y2={tick.y} />

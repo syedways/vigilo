@@ -99,6 +99,7 @@ struct AutomationInput {
 
 #[toml]
 struct CheckInput {
+  collector: string,
   source: string,
   report_within: string,
   success_within: string,

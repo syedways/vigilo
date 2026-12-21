@@ -8,6 +8,7 @@ import "go:strconv"
 import "go:strings"
 import "go:time"
 
+import "agent"
 import "ascii"
 
 fn check_command() -> Command {
@@ -49,125 +50,21 @@ Use oneshot for a successful run or on-demand to allow an idle service.",
   }
 }
 
-enum Expectation {
-  Active,
-  Oneshot,
-  OnDemand,
-}
-
-#[json]
-struct UnitEvidence {
-  load_state: string,
-  active_state: string,
-  #[json(omitempty)]
-  service_type: string,
-  #[json(omitempty)]
-  result: string,
-  #[json(omitempty)]
-  start_monotonic_us: Option<uint64>,
-}
-
-enum Unavailable {
-  Timeout,
-  QueryFailed,
-  InvalidEvidence,
-}
-
-enum Health {
-  Active,
-  Idle,
-  Completed,
-  Missing,
-  NotLoaded,
-  Failed,
-  WrongType,
-  NeverStarted,
-  UnexpectedState,
-  Unavailable(Unavailable),
-}
-
-fn unit_health(expectation: Expectation, evidence: UnitEvidence) -> Health {
-  if evidence.load_state == "not-found" { return Health.Missing }
-  if evidence.load_state != "loaded" { return Health.NotLoaded }
-  if evidence.active_state == "failed" { return Health.Failed }
-  match (expectation, evidence.active_state) {
-    (Expectation.Active | Expectation.OnDemand, "active") => Health.Active,
-    (Expectation.OnDemand, "inactive") if evidence.result == "success" => Health.Idle,
-    (Expectation.Oneshot, _) if evidence.service_type != "oneshot" => Health.WrongType,
-    (Expectation.Oneshot, "inactive" | "active") => {
-      if evidence.result != "success" { return Health.Failed }
-      if evidence.start_monotonic_us.unwrap_or(0) == 0 {
-        return Health.NeverStarted
-      }
-      Health.Completed
-    },
-    _ => Health.UnexpectedState,
-  }
-}
-
-fn parse_unit(output: string, service: bool) -> Option<UnitEvidence> {
+fn parse_unit(output: string, service: bool) -> Option<agent.UnitEvidence> {
   let mut fields = Map.new<string, string>()
   let mut start_monotonic_us = None
   for line in strings.SplitSeq(strings.TrimSuffix(output, "\n"), "\n") {
     let (name, value, found) = strings.Cut(line, "=")
     if !found || fields.get(name).is_some() { return None }
-    match (name, value) {
-      (
-        "LoadState",
-        "loaded" |
-        "not-found" |
-        "bad-setting" |
-        "error" |
-        "masked" |
-        "merged" |
-        "stub",
-      ) => (),
-      (
-        "ActiveState",
-        "active" |
-        "inactive" |
-        "failed" |
-        "activating" |
-        "deactivating" |
-        "reloading" |
-        "refreshing" |
-        "maintenance",
-      ) => (),
-      ("Result", "success" | "resources" | "start-limit-hit") => (),
-      (
-        "Result",
-        "protocol" |
-        "timeout" |
-        "exit-code" |
-        "signal" |
-        "core-dump" |
-        "watchdog" |
-        "oom-kill" |
-        "exec-condition",
-      ) if service => (),
-      (
-        "Type",
-        "" |
-        "simple" |
-        "forking" |
-        "oneshot" |
-        "dbus" |
-        "notify" |
-        "notify-reload" |
-        "idle" |
-        "exec",
-      ) if service => (),
-      ("ExecMainStartTimestampMonotonic", _) if service => {
-        start_monotonic_us = Some(strconv.ParseUint(value, 10, 64).ok()?)
-      },
-      _ => return None,
-    }
+    if name == "ExecMainStartTimestampMonotonic" && service {
+      start_monotonic_us = Some(strconv.ParseUint(value, 10, 64).ok()?)
+    } else if !agent.valid_unit_property(name, value, service) { return None }
     fields[name] = value
   }
   let load_state = fields.get("LoadState")?
   let active_state = fields.get("ActiveState")?
   if load_state != "loaded" {
-    return Some(UnitEvidence { load_state, active_state, .. })
+    return Some(agent.UnitEvidence { load_state, active_state, .. })
   }
   let result = fields.get("Result")?
   let service_type = fields.get("Type").unwrap_or("")
@@ -175,7 +72,7 @@ fn parse_unit(output: string, service: bool) -> Option<UnitEvidence> {
     return None
   }
   Some(
-    UnitEvidence {
+    agent.UnitEvidence {
       load_state,
       active_state,
       result,
@@ -202,7 +99,7 @@ impl UnitOutput {
   }
 }
 
-fn observe_unit(unit: string) -> Result<UnitEvidence, Unavailable> {
+fn observe_unit(unit: string) -> Result<agent.UnitEvidence, agent.Unavailable> {
   let (ctx, cancel) = context.WithTimeout(context.Background(), 3 * time.Second)
   defer cancel()
   let mut command = exec.CommandContext(
@@ -222,7 +119,7 @@ fn observe_unit(unit: string) -> Result<UnitEvidence, Unavailable> {
   let mut output = UnitOutput { buffer: &buffer }
   command.Stdout = Some(&output)
   let status = command.Run()
-  if ctx.Err().is_some() { return Err(Unavailable.Timeout) }
+  if ctx.Err().is_some() { return Err(agent.Unavailable.Timeout) }
   let parsed = parse_unit(buffer.String(), strings.HasSuffix(unit, ".service"))
   if let Err(_) = status {
     if let (Some(state), Some(evidence)) = (command.ProcessState, parsed) {
@@ -230,9 +127,9 @@ fn observe_unit(unit: string) -> Result<UnitEvidence, Unavailable> {
         return Ok(evidence)
       }
     }
-    return Err(Unavailable.QueryFailed)
+    return Err(agent.Unavailable.QueryFailed)
   }
-  parsed.ok_or(Unavailable.InvalidEvidence)
+  parsed.ok_or(agent.Unavailable.InvalidEvidence)
 }
 
 #[json]
@@ -242,7 +139,7 @@ struct UnitCheck {
   observed_at_ms: int64,
   outcome: string,
   reason: string,
-  evidence: Option<UnitEvidence>,
+  evidence: Option<agent.UnitEvidence>,
 }
 
 fn check_systemd(args: Slice<string>) -> Result<(), error> {
@@ -250,14 +147,14 @@ fn check_systemd(args: Slice<string>) -> Result<(), error> {
     return Err(errors.New("expected --expect active|oneshot|on-demand UNIT"))
   }
   let expected = match expectation {
-    "active" => Expectation.Active,
-    "oneshot" => Expectation.Oneshot,
-    "on-demand" => Expectation.OnDemand,
+    "active" => agent.Expectation.Active,
+    "oneshot" => agent.Expectation.Oneshot,
+    "on-demand" => agent.Expectation.OnDemand,
     _ => return Err(errors.New("invalid expectation")),
   }
   let name = match strings.CutSuffix(unit, ".service") {
     Some(name) => name,
-    None if expected == Expectation.Active => strings
+    None if expected == agent.Expectation.Active => strings
       .CutSuffix(unit, ".timer")
       .unwrap_or(""),
     None => "",
@@ -270,29 +167,10 @@ fn check_systemd(args: Slice<string>) -> Result<(), error> {
   }
   let observation = observe_unit(unit)
   let health = match observation {
-    Ok(data) => unit_health(expected, data),
-    Err(problem) => Health.Unavailable(problem),
+    Ok(data) => agent.unit_health(expected, data),
+    Err(problem) => agent.Health.Unavailable(problem),
   }
-  let (outcome, reason) = match health {
-    Health.Active => ("healthy", "active"),
-    Health.Idle => ("healthy", "idle"),
-    Health.Completed => ("healthy", "completed"),
-    Health.Missing => ("unhealthy", "missing"),
-    Health.NotLoaded => ("unhealthy", "not_loaded"),
-    Health.Failed => ("unhealthy", "failed"),
-    Health.WrongType => ("unhealthy", "wrong_type"),
-    Health.NeverStarted => ("unhealthy", "never_started"),
-    Health.UnexpectedState => ("unhealthy", "unexpected_state"),
-    Health.Unavailable(Unavailable.Timeout) => ("unavailable", "timeout"),
-    Health.Unavailable(Unavailable.QueryFailed) => (
-      "unavailable",
-      "query_failed",
-    ),
-    Health.Unavailable(Unavailable.InvalidEvidence) => (
-      "unavailable",
-      "invalid_evidence",
-    ),
-  }
+  let (outcome, reason) = health.status()
   let data = json.Marshal(
     UnitCheck {
       unit,

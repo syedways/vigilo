@@ -69,9 +69,9 @@ is overdue, even if the run was skipped or failed.
 
 For one check and observation time, a failure takes precedence over a
 success, and a success takes precedence over a skip. Within one batch the
-outcome that takes precedence is independent of delivery order. All runs
-enter history, but at most one success counts toward recovery for that
-timestamp.
+outcome that takes precedence is independent of delivery order. History shows
+all runs within the seven-day window, but at most one success counts toward
+recovery for that timestamp.
 Across separate requests, a failure at the latest observation time wins
 and counts toward the failure threshold. If a success at that time
 cleared pending failures, the server restores them before counting the
@@ -85,19 +85,101 @@ at that time, even if a newer run was skipped. Successes after the tie
 still count. A failure cannot undo an already committed recovery or
 recall its notifications.
 
-The seven-day limit applies to sample history. Vigilo keeps each check’s
+For jobs the seven-day limit applies to sample history. Vigilo keeps each check’s
 source binding and latest state, even after you remove the check from
 configuration. To recognize retries and resolve ties, it also keeps one
 record per distinct check and run ID indefinitely. Each record stores
 the IDs, a digest of the result and, when applicable, a failure or success
 timestamp. Plan for database growth with the number of distinct runs.
 
+### Local observations
+
+A [local check](/reference/local-checks/) uses the same endpoint, authorization,
+batch limits, source, check ID, run ID and observation time as a job. Set
+`collector` to the registered `systemd`, `file` or `mount` value. Include only
+the collector's `outcome`, `reason` and `evidence` from the local result.
+Omit unit names, expectations, paths, mount sources, command output, job
+fields and credentials. Each result must match its collector's vocabulary
+and evidence shape. Unknown, repeated or inconsistent fields fail the batch.
+A `stale` file must have a `modified_at_ms` at or before `observed_at_ms`.
+A `present` file can have a later modification time.
+
+```json
+{
+  "source": "storage",
+  "check": "volume",
+  "run_id": "sample-42",
+  "observed_at_ms": 1797600000000,
+  "collector": "mount",
+  "outcome": "unhealthy",
+  "reason": "missing",
+  "evidence": { "stage": "sentinel" }
+}
+```
+
+| Result | Effect on health and freshness |
+| --- | --- |
+| `healthy` | Advances the success clock and counts toward recovery. |
+| `unhealthy` | Counts toward the failure threshold. |
+| `unavailable` | Counts toward failure with a distinct reason. Use null evidence and `query_failed`, `invalid_evidence` or `timeout`. |
+| No timely report | Fires immediately when the reporting deadline expires, including before the first observation. |
+
+All three outcomes advance the report clock when current. Only healthy
+observations count toward the success deadline. Send observations in time
+order. A healthy observation that predates the latest result can still enter
+history. It does not advance the success deadline or count toward recovery.
+
+If observations share a timestamp, failure takes precedence, even across
+requests. A tied failure invalidates the success at that time and breaks an
+unfinished recovery streak. Later successes still count. A completed recovery
+stands. Repeated deliveries never count twice.
+
+For local observations, the seven-day window for history and retry detection
+starts at `observed_at_ms`. The server acknowledges older observations without
+recording them or using them to update health.
+
+Vigilo deletes expired history rows and local retry fingerprints when it
+accepts a batch of named results or evaluates deadlines for a reported
+check. Saving a probe result also clears expired history rows. Until those
+writes occur, expired rows can remain in SQLite, even after you remove a check.
+
+The latest state, check binding and incident records persist separately.
+The server also retains the time of the most recent eligible success before
+the cutoff in case a newer success loses a tie.
+
+Vigilo checks local deadlines before and after each batch. To count toward
+recovery, a healthy observation must be fresh on arrival and strictly later
+than every missed report or success deadline. This also applies when the
+server detects a missed deadline after restarting. All observations in one
+batch use the same deadlines from the start of that batch.
+
+For example, suppose a check starts at 10:00 with a one-minute report deadline
+and no success deadline. Two healthy observations from 10:01:10 and 10:02:10
+arrive together at 10:02:20. Only the second is fresh and can count toward
+recovery. If the first arrives in a separate request at 10:02:20, it moves
+the missed deadline to 10:02:10. The second observation now falls exactly
+on that deadline. Recovery requires a later observation.
+
+A delayed report can restore contact while success remains overdue. In this
+case a healthy result leaves `stale_success` on the check until a fresh success
+arrives. An unhealthy or unavailable result shows its own failure. The check
+shows the due time of the current missed deadline. History and incidents
+retain the time the server detected the failure.
+
+Before removing a local check, stop collecting it and drain its queue.
+An unregistered check causes the server to reject its entire batch. Removing
+it from the server stops deadline checks without closing an open incident.
+Restoring it with the same source and collector restarts the deadlines and
+requires fresh results to confirm recovery.
+
+### Result responses
+
 | Status | Meaning |
 | --- | --- |
 | `204` | Accepted or already recorded. |
 | `400` | Invalid fields, future time, invalid batch or conflicting run ID. |
 | `401` | Missing, invalid or revoked source token. |
-| `403` | The source or check is outside the token's allowed set. |
+| `403` | The source, check or collector is outside the token's allowed set. |
 | `405` | Use POST. |
 | `413` | Request exceeds 64 KiB. |
 | `503` | Storage unavailable. Retry the original results. |

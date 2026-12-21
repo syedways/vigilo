@@ -187,6 +187,7 @@ fn validate_checks(
   for (name, check) in inputs {
     let entry = server_entry(fields, "checks", name)?
     let spec = server.CheckSpec {
+      collector: present(entry, "collector", check.collector),
       source: present(entry, "source", check.source),
       report_within: present(entry, "report_within", check.report_within),
       success_within: present(entry, "success_within", check.success_within),

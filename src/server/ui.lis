@@ -94,7 +94,10 @@ fn parse_page(
   page_id: string,
   asset_version: string,
 ) -> Result<Ref<template.Template>, error> {
-  let script = if page_id == "incidents" { "incidents" } else { "app" }
+  let script = match page_id {
+    "agents" | "checks" | "incidents" => page_id,
+    _ => "app",
+  }
   let shell = strings
     .NewReplacer(
       "__SCRIPT__",

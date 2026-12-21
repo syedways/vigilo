@@ -1,6 +1,8 @@
 import "go:bytes"
 import "go:strings"
 
+import "agent"
+
 #[test]
 fn oversized_output_discards_a_valid_missing_unit_prefix() {
   let mut buffer = bytes.Buffer { .. }
@@ -16,7 +18,8 @@ fn oversized_output_discards_a_valid_missing_unit_prefix() {
 fn timers_reject_service_properties_and_results() {
   let timer = "LoadState=loaded\nActiveState=active\nResult=success"
   let assert Some(evidence) = parse_unit(timer, false)
-  assert unit_health(Expectation.Active, evidence) == Health.Active
+  assert agent.unit_health(agent.Expectation.Active, evidence) ==
+  agent.Health.Active
   for field in ["Type=simple", "Type=", "ExecMainStartTimestampMonotonic=0"] {
     assert parse_unit(f"{timer}\n{field}", false).is_none()
   }
@@ -33,7 +36,8 @@ fn missing_units_still_require_valid_properties() {
     f"{missing}\nType=\nResult=success\nExecMainStartTimestampMonotonic=0",
     true,
   )
-  assert unit_health(Expectation.Active, evidence) == Health.Missing
+  assert agent.unit_health(agent.Expectation.Active, evidence) ==
+  agent.Health.Missing
   for field in [
     "Type=unknown",
     "Result=unknown",
@@ -45,43 +49,43 @@ fn missing_units_still_require_valid_properties() {
 
 #[test]
 fn service_health_depends_on_expectation_and_observed_state() {
-  let service = UnitEvidence {
+  let service = agent.UnitEvidence {
     load_state: "loaded",
     active_state: "inactive",
     service_type: "oneshot",
     result: "success",
     start_monotonic_us: Some(42),
   }
-  let active = UnitEvidence { active_state: "active", ..service }
+  let active = agent.UnitEvidence { active_state: "active", ..service }
   for (expectation, unit, expected) in [
-    (Expectation.OnDemand, active, Health.Active),
+    (agent.Expectation.OnDemand, active, agent.Health.Active),
     (
-      Expectation.OnDemand,
-      UnitEvidence { result: "exit-code", ..service },
-      Health.UnexpectedState,
+      agent.Expectation.OnDemand,
+      agent.UnitEvidence { result: "exit-code", ..service },
+      agent.Health.UnexpectedState,
     ),
-    (Expectation.Oneshot, active, Health.Completed),
+    (agent.Expectation.Oneshot, active, agent.Health.Completed),
     (
-      Expectation.Oneshot,
-      UnitEvidence { load_state: "masked", ..service },
-      Health.NotLoaded,
-    ),
-    (
-      Expectation.Oneshot,
-      UnitEvidence { service_type: "simple", ..service },
-      Health.WrongType,
+      agent.Expectation.Oneshot,
+      agent.UnitEvidence { load_state: "masked", ..service },
+      agent.Health.NotLoaded,
     ),
     (
-      Expectation.Oneshot,
-      UnitEvidence { active_state: "activating", ..service },
-      Health.UnexpectedState,
+      agent.Expectation.Oneshot,
+      agent.UnitEvidence { service_type: "simple", ..service },
+      agent.Health.WrongType,
     ),
     (
-      Expectation.Oneshot,
-      UnitEvidence { active_state: "deactivating", ..service },
-      Health.UnexpectedState,
+      agent.Expectation.Oneshot,
+      agent.UnitEvidence { active_state: "activating", ..service },
+      agent.Health.UnexpectedState,
+    ),
+    (
+      agent.Expectation.Oneshot,
+      agent.UnitEvidence { active_state: "deactivating", ..service },
+      agent.Health.UnexpectedState,
     ),
   ] {
-    assert unit_health(expectation, unit) == expected
+    assert agent.unit_health(expectation, unit) == expected
   }
 }

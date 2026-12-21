@@ -1,0 +1,215 @@
+#[json]
+pub struct UnitEvidence {
+  pub load_state: string,
+  pub active_state: string,
+  #[json(omitempty)]
+  pub service_type: string,
+  #[json(omitempty)]
+  pub result: string,
+  #[json(omitempty)]
+  pub start_monotonic_us: Option<uint64>,
+}
+
+pub enum Unavailable {
+  Timeout,
+  QueryFailed,
+  InvalidEvidence,
+}
+
+pub enum Health {
+  Active,
+  Idle,
+  Completed,
+  Missing,
+  NotLoaded,
+  Failed,
+  WrongType,
+  NeverStarted,
+  UnexpectedState,
+  Unavailable(Unavailable),
+}
+
+pub fn unit_health(expectation: Expectation, evidence: UnitEvidence) -> Health {
+  if evidence.load_state == "not-found" { return Health.Missing }
+  if evidence.load_state != "loaded" { return Health.NotLoaded }
+  if evidence.active_state == "failed" { return Health.Failed }
+  match (expectation, evidence.active_state) {
+    (Expectation.Active | Expectation.OnDemand, "active") => Health.Active,
+    (Expectation.OnDemand, "inactive") if evidence.result == "success" => Health.Idle,
+    (Expectation.Oneshot, _) if evidence.service_type != "oneshot" => Health.WrongType,
+    (Expectation.Oneshot, "inactive" | "active") => {
+      if evidence.result != "success" { return Health.Failed }
+      if evidence.start_monotonic_us.unwrap_or(0) == 0 {
+        return Health.NeverStarted
+      }
+      Health.Completed
+    },
+    _ => Health.UnexpectedState,
+  }
+}
+
+pub fn valid_unit_property(name: string, value: string, service: bool) -> bool {
+  match (name, value) {
+    (
+      "LoadState",
+      "loaded" |
+      "not-found" |
+      "bad-setting" |
+      "error" |
+      "masked" |
+      "merged" |
+      "stub",
+    ) => true,
+    (
+      "ActiveState",
+      "active" |
+      "inactive" |
+      "failed" |
+      "activating" |
+      "deactivating" |
+      "reloading" |
+      "refreshing" |
+      "maintenance",
+    ) => true,
+    ("Result", "success" | "resources" | "start-limit-hit") => true,
+    (
+      "Result",
+      "protocol" |
+      "timeout" |
+      "exit-code" |
+      "signal" |
+      "core-dump" |
+      "watchdog" |
+      "oom-kill" |
+      "exec-condition",
+    ) if service => true,
+    (
+      "Type",
+      "" |
+      "simple" |
+      "forking" |
+      "oneshot" |
+      "dbus" |
+      "notify" |
+      "notify-reload" |
+      "idle" |
+      "exec",
+    ) if service => true,
+    _ => false,
+  }
+}
+
+impl Health {
+  pub fn status(self) -> (string, string) {
+    match self {
+      Health.Active => ("healthy", "active"),
+      Health.Idle => ("healthy", "idle"),
+      Health.Completed => ("healthy", "completed"),
+      Health.Missing => ("unhealthy", "missing"),
+      Health.NotLoaded => ("unhealthy", "not_loaded"),
+      Health.Failed => ("unhealthy", "failed"),
+      Health.WrongType => ("unhealthy", "wrong_type"),
+      Health.NeverStarted => ("unhealthy", "never_started"),
+      Health.UnexpectedState => ("unhealthy", "unexpected_state"),
+      Health.Unavailable(Unavailable.Timeout) => ("unavailable", "timeout"),
+      Health.Unavailable(Unavailable.QueryFailed) => (
+        "unavailable",
+        "query_failed",
+      ),
+      Health.Unavailable(Unavailable.InvalidEvidence) => (
+        "unavailable",
+        "invalid_evidence",
+      ),
+    }
+  }
+}
+
+#[json]
+pub struct FilesystemEvidence {
+  pub stage: string,
+  #[json(omitempty)]
+  pub modified_at_ms: Option<int64>,
+}
+
+// only accept a combination that the local collector can actually return.
+// the source chooses the expectation and keeps the unit name private.
+fn unit_result(
+  unit: UnitEvidence,
+  outcome: string,
+  reason: string,
+) -> Option<ReportData> {
+  let service = unit.service_type != ""
+  if !valid_unit_property("LoadState", unit.load_state, service) || !valid_unit_property(
+    "ActiveState",
+    unit.active_state,
+    service,
+  ) {
+    return None
+  }
+  if unit.load_state == "loaded" {
+    if !valid_unit_property("Result", unit.result, service) || service != unit.start_monotonic_us.is_some() {
+      return None
+    }
+    if service && !valid_unit_property("Type", unit.service_type, service) {
+      return None
+    }
+  } else if service || unit.start_monotonic_us.is_some() || unit.result != "" {
+    return None
+  }
+  for expected in [
+    Expectation.Active,
+    Expectation.OnDemand,
+    Expectation.Oneshot,
+  ] {
+    if !service && expected != Expectation.Active { break }
+    let health = unit_health(expected, unit)
+    if health.status() == (outcome, reason) {
+      return Some(ReportData.Systemd { health, unit })
+    }
+  }
+  None
+}
+
+pub fn filesystem_outcome(reason: string) -> string {
+  match reason {
+    "present" | "absent" | "mounted" => "healthy",
+    _ => "unhealthy",
+  }
+}
+
+fn filesystem_result(
+  collector: string,
+  outcome: string,
+  reason: string,
+  evidence: FilesystemEvidence,
+  observed_at_ms: int64,
+) -> Option<ReportData> {
+  let FilesystemEvidence { stage, modified_at_ms } = evidence
+  let valid = match (collector, stage, reason) {
+    ("file", "file", "present") => modified_at_ms.is_some(),
+    ("file", "file", "stale") => modified_at_ms.map_or(
+      false,
+      |at| at <= observed_at_ms,
+    ),
+    (
+      "file",
+      "file",
+      "absent" | "unexpected_entry" | "missing" | "wrong_type" | "unsafe_path",
+    ) |
+    ("mount", "mount" | "sentinel", "missing" | "wrong_type" | "unsafe_path") |
+    (
+      "mount",
+      "mount",
+      "mounted" | "not_mounted" | "wrong_fs_type" | "wrong_source",
+    ) |
+    ("mount", "access", "not_writable") => modified_at_ms.is_none(),
+    _ => false,
+  }
+  if !valid { return None }
+  let data = if collector == "file" {
+    ReportData.File { reason, modified_at_ms }
+  } else {
+    ReportData.Mount { reason, stage }
+  }
+  if data.status() == (outcome, reason) { Some(data) } else { None }
+}

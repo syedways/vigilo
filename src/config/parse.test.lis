@@ -689,11 +689,26 @@ fn reported_checks_validate_source_deadlines_and_probe_fields() {
   let expected = f"{base}\nsource = 'storage'\nreport_within = '5m'"
   let assert Ok(Config.Server(settings)) = parse(expected.bytes())
   let assert Some(sample) = settings.checks.get("sample")
-  let assert server.Probe.Reported { source, deadlines } = sample.probe
+  let assert server.Probe.Reported { source, deadlines, .. } = sample.probe
   assert source == "storage"
   assert sample.timeout == 0
   assert deadlines.report_ms == Some(300000 as int64)
   assert deadlines.success_ms == None
+  for kind in ["systemd", "file", "mount"] {
+    let assert Ok(Config.Server(local)) = parse(
+      f"{expected}\ncollector = '{kind}'".bytes(),
+    )
+    let assert Some(check) = local.checks.get("sample")
+    let assert server.Probe.Reported { collector, .. } = check.probe
+    assert collector == kind
+  }
+  assert parse(f"{expected}\ncollector = 'unknown'".bytes()).is_err()
+  assert parse(
+    f"{base}\nsource='storage'\nsuccess_within='5m'\ncollector='file'".bytes(),
+  ).is_err()
+  assert parse(
+    "[server]\nauth='none'\n[server.checks.web]\nurl='https://example.org'\ncollector='mount'".bytes(),
+  ).is_err()
   for extra in [
     "source = 'storage'",
     "source = 'storage'\nsuccess_within = '1m'",

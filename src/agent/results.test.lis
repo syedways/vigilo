@@ -7,15 +7,17 @@ const SAMPLE = "{\"source\":\"storage\",\"check\":\"backup\",\"run_id\":\"run-1\
 fn result_round_trip() -> Result<(), error> {
   let results = decode_results(SAMPLE.bytes())?
   let assert [result] = results
-  assert result.exit_status == Some(0)
-  validate_result(JobResult { exit_status: Some(255), ..result })?
+  let assert ReportData.Job { exit_status: Some(0), .. } = result.data
   let encoded = json.Marshal(result)?
   assert (encoded as string) == SAMPLE
-  let bare = JobResult { stage: "", exit_status: None, ..result }
+  let bare = Report {
+    data: ReportData.Job { outcome: "failure", stage: "", exit_status: None },
+    ..result,
+  }
   let body = json.Marshal([bare])?
   assert !(body as string).contains("exit_status")
   let assert [decoded] = decode_results(body)?
-  assert decoded.exit_status == None
+  assert decoded == bare
   Ok(())
 }
 
@@ -59,7 +61,9 @@ fn batch_size_limit() {
 
 #[test]
 fn rejects_invalid_job_fields() -> Result<(), error> {
-  let assert [valid] = decode_results(SAMPLE.bytes())?
+  let mut valid = JobResult { .. }
+  json.Unmarshal(SAMPLE.bytes(), &valid)?
+  validate_result(JobResult { exit_status: Some(255), ..valid })?
   for invalid in [
     JobResult { source: "server", ..valid },
     JobResult { source: "Invalid", ..valid },
@@ -76,4 +80,82 @@ fn rejects_invalid_job_fields() -> Result<(), error> {
     assert validate_result(invalid).is_err()
   }
   Ok(())
+}
+
+#[test]
+fn local_results_require_exact_evidence_for_the_outcome_and_collector() -> Result<(), error> {
+  let fields = "\"source\":\"host\",\"check\":\"sample\",\"run_id\":\"run\",\"observed_at_ms\":42"
+  let unavailable = "\"outcome\":\"unavailable\",\"reason\":\"query_failed\",\"evidence\":null"
+  let active = "\"outcome\":\"healthy\",\"reason\":\"active\",\"evidence\":{\"load_state\":\"loaded\",\"active_state\":\"active\",\"result\":\"success\"}"
+  let file = "\"outcome\":\"healthy\",\"reason\":\"present\",\"evidence\":{\"stage\":\"file\",\"modified_at_ms\":0}"
+  let mount = "\"outcome\":\"unhealthy\",\"reason\":\"missing\",\"evidence\":{\"stage\":\"sentinel\"}"
+  for (kind, payload) in [
+    ("systemd", active),
+    ("file", file),
+    ("mount", mount),
+    ("systemd", unavailable),
+    ("file", unavailable),
+    ("mount", unavailable),
+  ] {
+    let raw = f"{{{fields},\"collector\":\"{kind}\",{payload}}}"
+    let assert [report] = decode_results(raw.bytes())?
+    assert report.data.collector() == kind
+    let encoded = json.Marshal(report)?
+    assert encoded as string == raw
+    for extra in [
+      "\"stage\":\"backup\"",
+      "\"exit_status\":0",
+      "\"collector\":\"file\"",
+      "\"unit\":\"secret\"",
+    ] {
+      let invalid = f"{{{fields},\"collector\":\"{kind}\",{payload},{extra}}}"
+      assert decode_results(invalid.bytes()).is_err()
+    }
+  }
+  for (kind, payload) in [
+    ("job", unavailable),
+    ("mount", file),
+    ("file", mount),
+    ("file", active),
+    ("systemd", mount),
+    ("systemd", strings.Replace(active, "active_state", "Active_State", 1)),
+    ("systemd", strings.Replace(active, "active_state", "load_state", 1)),
+    ("systemd", strings.Replace(active, "success", "private", 1)),
+    ("systemd", strings.Replace(active, "healthy", "unhealthy", 1)),
+    (
+      "systemd",
+      strings.Replace(
+        active,
+        "\"active_state\":\"active\"",
+        "\"active_state\":\"failed\"",
+        1,
+      ),
+    ),
+    ("systemd", strings.Replace(active, "success", "exit-code", 1)),
+    ("file", strings.Replace(file, ":0}", ":null}", 1)),
+    ("file", strings.Replace(file, "present", "absent", 1)),
+    ("mount", strings.Replace(mount, "sentinel", "access", 1)),
+    ("mount", strings.Replace(mount, "stage", "path\":\"/secret\",\"stage", 1)),
+    ("mount", strings.Replace(mount, "stage", "stage\":\"file\",\"stage", 1)),
+    ("mount", strings.Replace(unavailable, "null", "{}", 1)),
+    ("file", strings.Replace(unavailable, "query_failed", "missing", 1)),
+  ] {
+    let raw = f"{{{fields},\"collector\":\"{kind}\",{payload}}}"
+    assert decode_results(raw.bytes()).is_err()
+  }
+  Ok(())
+}
+
+#[test]
+fn a_stale_file_cannot_be_modified_after_observation() {
+  let fields = "\"source\":\"host\",\"check\":\"marker\",\"run_id\":\"run\",\"observed_at_ms\":42,\"collector\":\"file\""
+  for (outcome, reason, modified, valid) in [
+    ("unhealthy", "stale", 41, true),
+    ("unhealthy", "stale", 42, true),
+    ("unhealthy", "stale", 43, false),
+    ("healthy", "present", 43, true),
+  ] {
+    let raw = f"{{{fields},\"outcome\":\"{outcome}\",\"reason\":\"{reason}\",\"evidence\":{{\"stage\":\"file\",\"modified_at_ms\":{modified}}}}}"
+    assert decode_results(raw.bytes()).is_ok() == valid
+  }
 }

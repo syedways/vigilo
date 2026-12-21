@@ -331,6 +331,7 @@ fn scheduler_stagger_pacing_and_semaphore_behave_deterministically() {
   }
   checks["backup"] = Check {
     probe: Probe.Reported {
+      collector: "",
       source: "backup",
       deadlines: storage.Deadlines { .. },
     },

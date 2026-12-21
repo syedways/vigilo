@@ -11,14 +11,20 @@ pub struct Deadlines {
   pub success_ms: Option<int64>,
 }
 
+pub struct Registration {
+  pub source: string,
+  pub collector: string,
+}
+
 pub struct Job {
+  pub collector: string,
   pub id: string,
   pub source: string,
   pub deadlines: Deadlines,
   pub policy: IncidentPolicy,
   pub dispatch: DispatchPlan,
   pub silence: fn(int64) -> Option<string>,
-  pub results: Slice<agent.JobResult>,
+  pub results: Slice<agent.Report>,
 }
 
 struct JobEvaluation {
@@ -33,7 +39,7 @@ pub struct JobState {
   pub registered_at_ms: int64,
   pub processed_at_ms: int64,
   pub received_at_ms: Option<int64>,
-  pub latest: Option<agent.JobResult>,
+  pub latest: Option<agent.Report>,
   pub pending_before_success: int,
   pub last_success_at_ms: Option<int64>,
   pub overdue: Overdue,
@@ -73,6 +79,36 @@ impl Overdue {
 }
 
 impl Freshness {
+  fn local_deadline(self) -> Option<DeadlineFailure> {
+    let reason = self.Overdue.reason()?
+    let at_ms = if self.missing {
+      self.report_due_at_ms?
+    } else {
+      self.success_due_at_ms?
+    }
+    Some(DeadlineFailure { reason, at_ms })
+  }
+
+  // both overdue clocks limit recovery, even when only one explains the outage.
+  fn local_cutoff(self, previous: Option<int64>) -> Option<int64> {
+    let mut cutoff = previous
+    for (overdue, due) in [
+      (self.missing, self.report_due_at_ms),
+      (self.stale, self.success_due_at_ms),
+    ] {
+      if let (true, Some(at)) = (overdue, due) {
+        cutoff = Some(max(at, cutoff.unwrap_or(at)))
+      }
+    }
+    cutoff
+  }
+
+  // while success is overdue, a delayed report can still restore contact.
+  fn delayed_local_contact(self, at: int64, registered_at_ms: int64) -> bool {
+    self.stale && at >= registered_at_ms &&
+    self.report_due_at_ms.map_or(false, |due| !self.missing || at > due)
+  }
+
   fn next(self, now: int64, reminder: Option<int64>) -> Option<int64> {
     let mut next = reminder
     for due in [self.report_due_at_ms, self.success_due_at_ms] {
@@ -106,18 +142,18 @@ impl JobState {
   pub fn sample(self, source: string) -> Option<Sample> {
     if self.overdue.missing || self.overdue.stale {
       let DeadlineFailure { at_ms, reason } = self.deadline?
-      if self.latest.map_or(
-        true,
-        |last| last.observed_at_ms <= at_ms || last.outcome == "success",
-      ) {
-        return Some(deadline_sample(source, reason, at_ms))
-      }
+      let show_deadline = self.latest.map_or(true, |last| {
+        if last.data.verdict() == agent.Verdict.Success { return true }
+        if last.data.collector() != "" { return self.overdue.missing }
+        last.observed_at_ms <= at_ms
+      })
+      if show_deadline { return Some(deadline_sample(source, reason, at_ms)) }
     }
     self.latest.map(job_sample)
   }
 }
 
-fn job_sample(result: agent.JobResult) -> Sample {
+fn job_sample(result: agent.Report) -> Sample {
   let mut sample = Sample {
     source: result.source,
     checked_at_ms: result.observed_at_ms,
@@ -125,19 +161,32 @@ fn job_sample(result: agent.JobResult) -> Sample {
     result: Some(result),
     ..,
   }
-  if result.outcome != "success" {
-    if result.outcome == "skipped" {
-      sample.outcome = "skipped"
-    } else {
+  match result.data {
+    agent.ReportData.Job { outcome, stage, exit_status } => {
+      if outcome == "success" { return sample }
       sample.outcome = "down"
-      sample.reason = Some("job_failed")
-    }
-    let mut detail = f"run {result.run_id}"
-    if !result.stage.is_empty() { detail = f"{detail}, stage {result.stage}" }
-    if let Some(status) = result.exit_status {
-      detail = f"{detail}, exit {status}"
-    }
-    sample.detail = Some(detail)
+      if outcome == "skipped" {
+        sample.outcome = "skipped"
+      } else {
+        sample.reason = Some("job_failed")
+      }
+      let mut detail = f"run {result.run_id}"
+      if !stage.is_empty() { detail = f"{detail}, stage {stage}" }
+      if let Some(status) = exit_status { detail = f"{detail}, exit {status}" }
+      sample.detail = Some(detail)
+    },
+    local => {
+      sample.detail = Some(
+        f"{local.collector()} · {local.evidence()} · run {result.run_id}",
+      )
+      if local.verdict() == agent.Verdict.Success { return sample }
+      sample.outcome = "down"
+      let reason = match local {
+        agent.ReportData.Unavailable { .. } => "local_unavailable",
+        _ => "local_unhealthy",
+      }
+      sample.reason = Some(reason)
+    },
   }
   sample
 }
@@ -208,42 +257,87 @@ fn scan_job(row: mut RowScanner) -> Result<JobState, error> {
 pub fn register_checks(
   db: mut Ref<sql.DB>,
   ctx: context.Context,
-  owners: Map<string, string>,
+  owners: Map<string, Registration>,
   now: int64,
 ) -> Result<(), error> {
   let mut tx = db.BeginTx(ctx, None)?
   defer tx.Rollback()
-  for (id, source) in owners {
+  for (id, owner) in owners {
     let inserted = tx.ExecContext(
       ctx,
-      "INSERT INTO check_registrations(check_name,source,registered_at_ms) VALUES(?,?,?)
+      "INSERT INTO check_registrations(check_name,source,collector,registered_at_ms) VALUES(?,?,?,?)
        ON CONFLICT(check_name) DO NOTHING",
       id,
-      source,
+      owner.source,
+      owner.collector,
       now,
     )?
     let count = inserted.RowsAffected()?
     if count == 0 {
-      let mut found = 0
+      let mut paused = false
       tx
         .QueryRowContext(
           ctx,
-          "SELECT 1 FROM check_registrations WHERE check_name=? AND source=?",
+          "SELECT paused FROM check_registrations WHERE check_name=? AND source=? AND collector=?",
           id,
-          source,
+          owner.source,
+          owner.collector,
         )
-        .Scan(&found)
-        .wrap_err(f"check {id} cannot change source")?
+        .Scan(&paused)
+        .wrap_err(f"check {id} cannot change source or collector")?
+      if paused { resume_local(tx, ctx, id, now)? }
     }
   }
-  // preserve ownership and run history when a check is no longer configured.
+  // retain ownership and run history. local checks restart their clocks after maintenance.
   let _ = tx.ExecContext(
     ctx,
-    "UPDATE check_registrations SET next_due_ms = NULL
-     WHERE next_due_ms IS NOT NULL AND check_name NOT IN (SELECT key FROM json_each(?))",
+    "UPDATE check_registrations SET next_due_ms = NULL, paused = (collector != '')
+     WHERE NOT paused AND (next_due_ms IS NOT NULL OR collector != '')
+       AND check_name NOT IN (SELECT key FROM json_each(?))",
     json.Marshal(owners)? as string,
   )?
   tx.Commit()
+}
+
+fn resume_local(
+  tx: mut Ref<sql.Tx>,
+  ctx: context.Context,
+  id: string,
+  now: int64,
+) -> Result<(), error> {
+  let _ = tx.ExecContext(
+    ctx,
+    "UPDATE check_registrations SET paused=0,registered_at_ms=?,received_at_ms=NULL,latest=NULL,
+      last_success_at_ms=NULL,archived_success_at_ms=NULL,pending_before_success=0,missing=0,stale=0,deadline_at_ms=NULL,
+      deadline_reason=NULL,ignore_through_ms=? WHERE check_name=?",
+    now,
+    now - 1,
+    id,
+  )?
+  // keep retry fingerprints but discard eligibility from the previous registration.
+  let _ = tx.ExecContext(
+    ctx,
+    "UPDATE reporting_runs SET failed_at_ms=NULL, succeeded_at_ms=NULL, credited=0
+     WHERE check_name=? AND (failed_at_ms IS NOT NULL OR succeeded_at_ms IS NOT NULL)",
+    id,
+  )?
+  let _ = tx.ExecContext(
+    ctx,
+    "DELETE FROM check_incident_state WHERE check_name=? AND state='pending'",
+    id,
+  )?
+  // an open incident still requires fresh evidence for recovery.
+  let _ = tx.ExecContext(
+    ctx,
+    "UPDATE check_incident_state SET consecutive_successes=0, next_reminder_at_ms=NULL WHERE check_name=? AND state='firing'",
+    id,
+  )?
+  let _ = tx.ExecContext(
+    ctx,
+    "UPDATE incidents SET consecutive_successes=0,next_reminder_at_ms=NULL WHERE check_name=? AND state='firing'",
+    id,
+  )?
+  Ok(())
 }
 
 fn read_job_state(
@@ -307,23 +401,29 @@ impl RunConflict {
 fn new_run(
   tx: mut Ref<sql.Tx>,
   ctx: context.Context,
-  result: agent.JobResult,
+  result: agent.Report,
 ) -> Result<Option<string>, error> {
   let encoded = json.Marshal(result)?
   let digest = sha256.Sum256(encoded).to_slice()
-  let failed_at = if result.outcome == "failure" {
+  let failed_at = if result.data.verdict() == agent.Verdict.Failure {
+    Some(result.observed_at_ms)
+  } else {
+    None
+  }
+  let local_at = if result.data.collector() != "" {
     Some(result.observed_at_ms)
   } else {
     None
   }
   let inserted = tx.ExecContext(
     ctx,
-    "INSERT INTO reporting_runs(check_name,run_id,digest,failed_at_ms) VALUES(?,?,?,?)
+    "INSERT INTO reporting_runs(check_name,run_id,digest,failed_at_ms,local_at_ms) VALUES(?,?,?,?,?)
      ON CONFLICT(check_name,run_id) DO NOTHING",
     result.check,
     result.run_id,
     digest,
     to_sql_null(failed_at),
+    to_sql_null(local_at),
   )?
   let count = inserted.RowsAffected()?
   if count == 1 { return Ok(Some(encoded as string)) }
@@ -344,7 +444,7 @@ fn new_run(
 fn record_success(
   tx: mut Ref<sql.Tx>,
   ctx: context.Context,
-  result: agent.JobResult,
+  result: agent.Report,
   credited: bool,
 ) -> Result<bool, error> {
   let updated = tx.ExecContext(
@@ -363,10 +463,10 @@ fn record_success(
 }
 
 // a tie in an earlier request breaks the streak only if that success contributed.
-fn credit_after_tie(
+fn revoke_success(
   tx: mut Ref<sql.Tx>,
   ctx: context.Context,
-  failure: agent.JobResult,
+  failure: agent.Report,
 ) -> Result<Option<int>, error> {
   let mut remaining: sql.Null<int> = sql.Null { .. }
   tx
@@ -384,6 +484,14 @@ fn credit_after_tie(
       failure.observed_at_ms,
     )
     .Scan(&remaining)?
+  // revoke all runs at the disputed time, including successes with no recovery credit.
+  let _ = tx.ExecContext(
+    ctx,
+    "UPDATE reporting_runs SET succeeded_at_ms=NULL, credited=0
+     WHERE check_name=? AND succeeded_at_ms=?",
+    failure.check,
+    failure.observed_at_ms,
+  )?
   Ok(from_sql_null(remaining))
 }
 
@@ -392,14 +500,17 @@ fn untied_success(
   ctx: context.Context,
   id: string,
 ) -> Result<Option<int64>, error> {
+  // older job records can retain the timestamps of both sides of a disputed success.
   let mut success: sql.Null<int64> = sql.Null { .. }
   tx
     .QueryRowContext(
       ctx,
-      "SELECT MAX(s.succeeded_at_ms) FROM reporting_runs s
-       WHERE s.check_name=? AND s.succeeded_at_ms IS NOT NULL
-       AND NOT EXISTS(SELECT 1 FROM reporting_runs f
-         WHERE f.check_name=s.check_name AND f.failed_at_ms=s.succeeded_at_ms)",
+      "SELECT COALESCE((
+         SELECT MAX(s.succeeded_at_ms) FROM reporting_runs s
+         WHERE s.check_name=?1 AND s.succeeded_at_ms IS NOT NULL
+         AND NOT EXISTS(SELECT 1 FROM reporting_runs f
+           WHERE f.check_name=s.check_name AND f.failed_at_ms=s.succeeded_at_ms)
+       ), archived_success_at_ms) FROM check_registrations WHERE check_name=?1",
       id,
     )
     .Scan(&success)?
@@ -409,7 +520,7 @@ fn untied_success(
 fn has_failure(
   tx: mut Ref<sql.Tx>,
   ctx: context.Context,
-  result: agent.JobResult,
+  result: agent.Report,
 ) -> Result<bool, error> {
   let mut found = false
   tx
@@ -461,12 +572,34 @@ pub fn process_jobs(
   let batches = ordered_jobs(jobs)
   let mut tx = db.BeginTx(ctx, None)?
   defer tx.Rollback()
+  let cutoff = retention_cutoff(now)
+  // remember the newest eligible success leaving retention. advance every affected
+  // check's writer time so a waiting request cannot replay any pruned run.
+  let _ = tx.ExecContext(
+    ctx,
+    "UPDATE check_registrations AS c
+     SET processed_at_ms=MAX(c.processed_at_ms, ?),
+         archived_success_at_ms=COALESCE(expired.at_ms, c.archived_success_at_ms)
+     FROM (
+       SELECT check_name, MAX(succeeded_at_ms) AS at_ms
+       FROM reporting_runs INDEXED BY local_retention
+       WHERE local_at_ms < ? GROUP BY check_name
+     ) AS expired
+     WHERE c.check_name=expired.check_name",
+    now,
+    cutoff,
+  )?
+  let _ = tx.ExecContext(
+    ctx,
+    "DELETE FROM reporting_runs WHERE local_at_ms < ?",
+    cutoff,
+  )?
   let mut wake = false
   for batch in batches {
     let enqueued = process_job(tx, ctx, batch, now)?
     if enqueued { wake = true }
   }
-  commit_history(tx, ctx)?
+  commit_history_at(tx, ctx, cutoff)?
   Ok(wake)
 }
 
@@ -492,16 +625,19 @@ fn process_job(
   let mut prior: Option<JobDecision> = None
   // record all new runs before resolving ties, including failures from earlier batches.
   let mut accepted = Slice
-    .new<(agent.JobResult, string)>()
+    .new<(agent.Report, string)>()
     .reserve(results.length())
   let mut evidence = Slice.new<JobEvidence>()
+  let local = job.collector != ""
+  let cutoff = retention_cutoff(now)
   for result in results {
+    if local && result.observed_at_ms < cutoff { continue }
     if let Some(encoded) = new_run(tx, ctx, result)? {
-      if result.outcome == "failure" && state.last_success_at_ms.map_or(
+      if result.data.verdict() == agent.Verdict.Failure && state.last_success_at_ms.map_or(
         false,
         |at| at >= result.observed_at_ms,
       ) {
-        if let Some(count) = credit_after_tie(tx, ctx, result)? {
+        if let Some(count) = revoke_success(tx, ctx, result)? {
           evidence = evidence.append(JobEvidence.LimitRecovery(count))
         }
       }
@@ -523,11 +659,17 @@ fn process_job(
     silenced_by: (job.silence)(now),
     dependency,
   }
+  let before_batch = state.freshness(job.deadlines, now)
   if !results.is_empty() {
-    if state.freshness(job.deadlines, now).Overdue != state.overdue {
+    if before_batch.Overdue != state.overdue {
       let before = evaluate_deadlines(tx, ctx, evaluation, state, [])?
       state = before.state
       prior = Some(before)
+    } else if local {
+      // a changed duration can move a deadline without changing its overdue flag.
+      state.ignore_through_ms = before_batch.local_cutoff(
+        state.ignore_through_ms,
+      )
     }
     state.received_at_ms = Some(max(
       received,
@@ -535,7 +677,7 @@ fn process_job(
     ))
   }
   if accepted.any(
-    |(result, _)| result.outcome == "failure" &&
+    |(result, _)| result.data.verdict() == agent.Verdict.Failure &&
     Some(result.observed_at_ms) == state.last_success_at_ms,
   ) {
     state.last_success_at_ms = untied_success(tx, ctx, job.id)?
@@ -546,19 +688,24 @@ fn process_job(
     insert_history_row(tx, ctx, job.id, sample, Some(encoded))?
     let at = result.observed_at_ms
     // delivery order cannot rewind the latest observation or undo a newer deadline failure.
-    let late = state.ignore_through_ms.map_or(false, |cutoff| at <= cutoff)
+    let late = state.ignore_through_ms.map_or(false, |limit| at <= limit)
     // resolve ties for sources even when the deadline supersedes the observation.
     let tied = state.latest.map(|last| last.observed_at_ms) == Some(at)
     if late && !tied {
-      // a missed success deadline does not stop the independent report clock.
-      if job.deadlines.report_ms.is_none() { continue }
-      if let Some(DeadlineFailure { reason: "missing_report", at_ms }) = state.deadline {
+      if local {
+        if !before_batch.delayed_local_contact(at, state.registered_at_ms) {
+          continue
+        }
+      } else if job.deadlines.report_ms.is_none() || state.deadline.is_none() {
+        continue
+      } else if let Some(DeadlineFailure { reason: "missing_report", at_ms }) = state.deadline {
         if at <= at_ms { continue }
       }
     }
     let advances = state.latest.map_or(true, |last| supersedes(result, last))
-    // a delayed success can advance the success clock without changing health.
-    if !late && result.outcome == "success" {
+    if local && !advances { continue }
+    // only jobs can advance the success clock with an older observation.
+    if !late && result.data.verdict() == agent.Verdict.Success {
       let mut candidate = state
       if advances { candidate.latest = Some(result) }
       candidate.last_success_at_ms = Some(max(
@@ -578,7 +725,7 @@ fn process_job(
       }
     } else {
       if !advances { continue }
-      if result.outcome != "failure" {
+      if result.data.verdict() != agent.Verdict.Failure {
         let failed = has_failure(tx, ctx, result)?
         if failed { continue }
       }
@@ -589,7 +736,7 @@ fn process_job(
       }
       state.latest = Some(result)
       latest = Some(encoded)
-      if late || result.outcome == "skipped" { continue }
+      if late || result.data.verdict() == agent.Verdict.Skipped { continue }
     }
     evidence = evidence.append(JobEvidence.Observation(sample))
   }
@@ -608,13 +755,13 @@ fn process_job(
   Ok(wake || decision.wake)
 }
 
-fn supersedes(result: agent.JobResult, last: agent.JobResult) -> bool {
+fn supersedes(result: agent.Report, last: agent.Report) -> bool {
   if result.observed_at_ms != last.observed_at_ms {
     return result.observed_at_ms > last.observed_at_ms
   }
-  match result.outcome {
-    "failure" => last.outcome != "failure",
-    "success" => last.outcome == "skipped",
+  match result.data.verdict() {
+    agent.Verdict.Failure => last.data.verdict() != agent.Verdict.Failure,
+    agent.Verdict.Success => last.data.verdict() == agent.Verdict.Skipped,
     _ => false,
   }
 }
@@ -633,8 +780,13 @@ fn evaluate_deadlines(
   let freshness = state.freshness(job.deadlines, now)
   let expired = freshness.Overdue.since(state.overdue)
   state.overdue = freshness.Overdue
-  // both deadlines advance the cutoff, even when a missing report already explains the outage.
-  if expired.missing || expired.stale { state.ignore_through_ms = Some(now) }
+  if job.collector != "" {
+    // update the displayed deadline and the next batch's cutoff even without a new failure.
+    state.deadline = freshness.local_deadline()
+    state.ignore_through_ms = freshness.local_cutoff(state.ignore_through_ms)
+  } else if expired.missing || expired.stale {
+    state.ignore_through_ms = Some(now)
+  }
   let mut current = read_check_incident_state(tx, ctx, job.id)?
   let reason = if freshness.missing && !expired.missing {
     None
@@ -697,7 +849,9 @@ fn evaluate_deadlines(
   if let Some(failure) = reason {
     let sample = deadline_sample(job.source, failure, now)
     insert_sample(tx, ctx, job.id, sample)?
-    state.deadline = Some(DeadlineFailure { at_ms: now, reason: failure })
+    if job.collector == "" {
+      state.deadline = Some(DeadlineFailure { at_ms: now, reason: failure })
+    }
     current.last_success_at_ms = state.last_success_at_ms
     let obs = Observation {
       check_name: job.id,

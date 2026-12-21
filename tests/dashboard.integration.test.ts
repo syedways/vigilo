@@ -7,6 +7,8 @@ import { join } from "node:path";
 import { checkServer, fixturePrefix, request, writeConfig } from "./fixtures";
 import { spec, validate } from "./openapi";
 
+import { initChecks } from "../web/checks";
+import { initAgents } from "../web/agents";
 import { initIncidents } from "../web/incidents";
 import { axisTime, dateFormats, localTime } from "../web/time";
 import { initDashboard } from "../web/dashboard";
@@ -15,7 +17,7 @@ import {
   type CheckDetail,
   type CheckInfo,
   type HistoryPage,
-  isHistory,
+  historyFor,
   isDetail,
   isStatus,
   MAX_BACKOFF_MS,
@@ -123,7 +125,7 @@ function createDomHarness(initialPage: "overview" | "checks" | "agents" | "incid
 
 describe("Interactive dashboard", () => {
   const statusPath = "/api/v1/status?view=summary";
-  const sampleDefaults = { reason: null, detail: null, status_code: null, tls_expires_at_ms: null };
+  const sampleDefaults = { result: null, reason: null, detail: null, status_code: null, tls_expires_at_ms: null };
   const server = { started_at_ms: 0, uptime_ms: 10, startup_grace_ms: 100, in_startup_grace: true };
   const invalidDiagnostics = ["", "x".repeat(257), "é".repeat(128) + "x", "\ud800", "\0"];
 
@@ -165,7 +167,7 @@ describe("Interactive dashboard", () => {
     const checks = [{ ...first, id: "z", name: "Last" }, first];
     let info = server;
     const requests: string[] = [];
-    const handle = initDashboard(document, async input => {
+    const handle = initChecks(document, async input => {
       if (input === statusPath) return jsonResponse({ captured_at_ms: 10, server: info, checks, agents: [] });
       requests.push(String(input));
       return jsonResponse(input === "/api/v1/checks/a"
@@ -219,7 +221,7 @@ describe("Interactive dashboard", () => {
     const probe = { id: "db", name: "DB", kind: "tcp", group: "Hosts", link: null, stale: false, latest };
     let metadata = {};
     let detail = "";
-    const handle = initDashboard(document, async input => {
+    const handle = initChecks(document, async input => {
       const check = { ...probe, ...metadata };
       if (input === statusPath) return jsonResponse({ captured_at_ms: 10, server, checks: [check], agents: [] });
       if (input === "/api/v1/checks/db") return jsonResponse({
@@ -265,7 +267,7 @@ describe("Interactive dashboard", () => {
 
   it("rejects incompatible API payloads before rendering", () => {
     const sample = { ...sampleDefaults, source: "server", checked_at_ms: 1, duration_ms: 2, outcome: "up" };
-    const history = (item: unknown) => isHistory({ samples: [item], next_cursor: null });
+    const history = (item: unknown) => historyFor("db")({ samples: [item], next_cursor: null });
     expect(history(sample)).toBe(true);
     expect(history({ ...sample, duration_ms: -1 })).toBe(false);
     expect(history({ ...sample, status_code: 1000 })).toBe(false);
@@ -315,11 +317,13 @@ describe("Interactive dashboard", () => {
     const http = { ...sample, status_code: 200, tls_expires_at_ms: 42 };
     expect(isDetail({ ...tcp, latest: http })).toBe(true);
     expect(history(http)).toBe(true);
-    const job = { ...sample, source: "host", duration_ms: 0 };
+    const result = { check: "db", source: "host", run_id: "1", observed_at_ms: 1, outcome: "success" };
+    const job = { ...sample, source: "host", duration_ms: 0, result };
     const reported = { ...tcp, kind: "reported", timeout_ms: 0 };
     const maxId = "a".repeat(128);
     const tooLong = maxId + "a";
-    expect(isDetail({ ...reported, id: maxId, latest: { ...job, source: maxId } })).toBe(true);
+    const longest = { ...job, source: maxId, result: { ...result, check: maxId, source: maxId } };
+    expect(isDetail({ ...reported, id: maxId, latest: longest })).toBe(true);
     expect(isDetail({ ...reported, id: tooLong, latest: null })).toBe(false);
     expect(isStatus({ ...status, checks: [{ ...reported, id: tooLong, latest: null }] })).toBe(false);
     expect(isDetail({ ...tcp, id: tooLong })).toBe(true);
@@ -360,7 +364,7 @@ describe("Interactive dashboard", () => {
       expect(isStatus({ ...status, agents: [{ name: id, last_contact_ms: null, online: false }] })).toBe(false);
     }
     for (const next_cursor of ["", "\ud800"]) {
-      expect(isHistory({ samples: [sample], next_cursor })).toBe(false);
+      expect(historyFor("db")({ samples: [sample], next_cursor })).toBe(false);
     }
     for (const key of ["stale", "latest", "group", "link", "name"]) {
       const incomplete = { ...tcp };
@@ -372,14 +376,61 @@ describe("Interactive dashboard", () => {
     expect(isStatus({ ...status, agents: [{ name: "nuc", last_contact_ms: null, online: "true" }] })).toBe(false);
   });
 
+  it("preserves agent filters and focus, rejects invalid refreshes and stops on lost access", async () => {
+    const ui = createDomHarness("agents");
+    const online = { name: "storage", last_contact_ms: 1, online: true };
+    let agents = [{ name: "backup", last_contact_ms: null, online: false }, online];
+    let denied = false;
+    let calls = 0;
+    const handle = initAgents(document, async (path, options) => {
+      expect(path).toBe(statusPath);
+      expect(options?.credentials).toBe("same-origin");
+      calls++;
+      return denied ? new Response(null, { status: 403 }) : jsonResponse({ captured_at_ms: 3, checks: [], agents, server });
+    })!;
+    try {
+      await handle.refresh();
+      expect(ui.main.querySelectorAll("tbody tr")).toHaveLength(2);
+      const row = () => ui.main.querySelector<HTMLElement>('[data-agent-name="storage"]')!;
+      const search = ui.main.querySelector<HTMLInputElement>("#agent-search")!;
+      search.value = "sto";
+      search.dispatchEvent(new Event("input"));
+      expect(ui.main.querySelectorAll("tbody tr")).toHaveLength(1);
+      row().focus();
+      await handle.refresh();
+      expect(document.activeElement).toBe(row());
+      expect(search.value).toBe("sto");
+      agents = [online, online];
+      await handle.refresh();
+      expect(ui.live.textContent).toContain("Disconnected");
+      expect(document.activeElement).toBe(row());
+      agents = [];
+      await handle.refresh();
+      expect(document.activeElement).toBe(search);
+      agents = [online];
+      await handle.refresh();
+      expect(row()).not.toBeNull();
+      denied = true;
+      await handle.refresh();
+      expect(ui.main.textContent).not.toContain("storage");
+      const stopped = calls;
+      await handle.refresh();
+      expect(calls).toBe(stopped);
+    } finally {
+      handle.destroy();
+      ui.restoreGlobal();
+    }
+  });
+
   it("distinguishes an overdue success from a missing report and omits probe timing", async () => {
     const harness = createDomHarness("checks", "http://127.0.0.1:8080/checks?check=backup");
     const now = Date.now();
-    const latest = { ...sampleDefaults, source: "storage", checked_at_ms: now, duration_ms: 0, outcome: "down", reason: "job_failed" };
+    const result = { source: "storage", check: "backup", observed_at_ms: now, run_id: "1", outcome: "failure" };
+    const latest = { ...sampleDefaults, result, detail: "run 1", source: "storage", checked_at_ms: now, duration_ms: 0, outcome: "down", reason: "job_failed" };
     let check: CheckDetail = { id: "backup", name: "backup", group: null, link: null, kind: "reported", stale: true, latest, interval_ms: 60000, timeout_ms: 0, expected_status: null, follow_redirects: null };
     let history = [latest];
     let mismatch: Record<string, unknown> = {};
-    const handle = initDashboard(document, async (input) => {
+    const handle = initChecks(document, async (input) => {
       const path = new URL(String(input), window.location.href).pathname;
       if (String(input) === statusPath) return jsonResponse({
         captured_at_ms: now, server: { ...server, started_at_ms: now, uptime_ms: 0 }, checks: [check], agents: [],
@@ -410,14 +461,16 @@ describe("Interactive dashboard", () => {
       }
       mismatch = {};
       check = { ...check, latest: null, stale: false };
-      history = [{ ...latest, outcome: "up", reason: null }];
+      history = [{ ...latest, checked_at_ms: now - 1, outcome: "up", reason: null, detail: null,
+        result: { ...result, observed_at_ms: now - 1, run_id: "previous", outcome: "success" } }];
       await handle.refresh();
       const pending = harness.main.querySelector(".check-detail")!;
       expect(pending.querySelector(".detail-badges")?.textContent).toContain("Pending");
       expect(pending.querySelector(".sample-age")).toBeNull();
       expect(pending.querySelector("tbody")?.textContent).toContain("Up");
 
-      const skipped = { ...latest, outcome: "skipped", reason: null, detail: "run 2", checked_at_ms: now + 1 };
+      const skipped = { ...latest, outcome: "skipped", reason: null, detail: "run 2", checked_at_ms: now + 1,
+        result: { ...result, outcome: "skipped", run_id: "2", observed_at_ms: now + 1 } };
       check = { ...check, latest: skipped };
       history = [skipped, ...history];
       await handle.refresh();
@@ -439,9 +492,11 @@ describe("Interactive dashboard", () => {
 
   it("binds history to the selected source before fallback, refresh and pagination", async () => {
     const ui = createDomHarness("checks");
-    const sample = { ...sampleDefaults, source: "storage", checked_at_ms: 2, duration_ms: 0, outcome: "up" };
-    const other = { ...sample, source: "remote", checked_at_ms: 2, outcome: "down", reason: "job_failed" };
-    const probe = { ...sample, source: "server" };
+    const result = { check: "db", source: "storage", run_id: "2", observed_at_ms: 2, outcome: "success" };
+    const sample = { ...sampleDefaults, source: "storage", result, checked_at_ms: 2, duration_ms: 0, outcome: "up" };
+    const other = { ...sample, source: "remote", outcome: "down", reason: "job_failed", detail: "run 2",
+      result: { ...result, source: "remote", outcome: "failure" } };
+    const probe = { ...sample, source: "server", result: null };
     const detail = {
       id: "db", name: "DB", kind: "tcp", group: null, link: null, stale: false, latest: null,
       interval_ms: 1000, timeout_ms: 100, expected_status: null, follow_redirects: null,
@@ -450,7 +505,7 @@ describe("Interactive dashboard", () => {
     let configured = true;
     let samples = [other];
     let older = [other];
-    const handle = initDashboard(document, async input => {
+    const handle = initChecks(document, async input => {
       if (input === statusPath) return jsonResponse({ captured_at_ms: 10, server, checks: configured ? [{ ...detail, latest }] : [], agents: [] });
       if (input === "/api/v1/checks/db") return jsonResponse(detail);
       return jsonResponse(String(input).includes("cursor=") ? { samples: older, next_cursor: null } : { samples, next_cursor: "next" });
@@ -467,9 +522,17 @@ describe("Interactive dashboard", () => {
       const panel = ui.main.querySelector(".check-detail")!;
       expect(panel.textContent).toContain("Pending");
       expect(panel.querySelector("tbody")?.textContent).toContain("Up");
+      const foreign = { ...sample, result: { ...result, check: "other" } };
+      const local = { ...sample, detail: "file · absent · run 2", result: { ...result, collector: "file", outcome: "healthy",
+        reason: "absent", evidence: { stage: "file" } } };
       const badPages = [
-        [other], [sample, other], [probe], [{ ...sample, duration_ms: 500 }],
-        ...invalidDiagnostics.map(detail => [{ ...sample, outcome: "skipped", detail }]),
+        [local], [other], [sample, other], [probe], [foreign], [{ ...local, result: { ...local.result, check: "other" } }],
+        [sample, { ...sample, checked_at_ms: 1, result: { ...result, observed_at_ms: 1 } }],
+        [sample, { ...sample, result: { ...result, stage: "backup" } }],
+        [sample, { ...sample, result: { ...result, exit_status: 0 } }],
+        Array(101).fill(sample),
+        [{ ...sample, duration_ms: 500 }],
+        ...invalidDiagnostics.map(detail => [{ ...sample, outcome: "skipped", result: { ...result, outcome: "skipped" }, detail }]),
       ];
       for (const page of badPages) {
         samples = page;
@@ -481,7 +544,7 @@ describe("Interactive dashboard", () => {
       await handle.refresh();
       expect(ui.live.textContent).toContain("Live");
       const emptyPanel = ui.main.querySelector(".check-detail")!;
-      for (latest of [other, { ...sample, status_code: 503 }, { ...sample, outcome: "down", reason: "tls" }]) {
+      for (latest of [other, { ...sample, outcome: "down", reason: "local_unhealthy" }, { ...sample, status_code: 503 }, { ...sample, outcome: "down", reason: "tls" }]) {
         await handle.refresh();
         expect(ui.live.textContent).toContain("Disconnected");
         expect(ui.main.querySelector(".check-detail")).toBe(emptyPanel);
@@ -497,7 +560,7 @@ describe("Interactive dashboard", () => {
         expect(ui.main.querySelectorAll("[data-vigilo-history] tr")).toHaveLength(2);
         expect(loadMore()?.getAttribute("aria-disabled")).toBe("false");
       }
-      older = [{ ...sample, checked_at_ms: 1 }];
+      older = [{ ...sample, checked_at_ms: 1, result: { ...result, observed_at_ms: 1, run_id: "1" } }];
       loadMore()!.click();
       await Bun.sleep(0);
       expect(ui.main.querySelectorAll("[data-vigilo-history] tr")).toHaveLength(3);
@@ -512,6 +575,200 @@ describe("Interactive dashboard", () => {
       expect(ui.live.textContent).toContain("Disconnected");
       expect(ui.main.querySelectorAll("[data-vigilo-history] tr")).toHaveLength(3);
       expect(ui.main.textContent).not.toContain("Job failed");
+    } finally {
+      handle.destroy();
+      ui.restoreGlobal();
+    }
+  });
+
+  it("binds collector or job evidence only after a complete valid check and history refresh", async () => {
+    const ui = createDomHarness("checks", "http://127.0.0.1:8080/checks?check=volume");
+    const check = { id: "volume", name: "Volume", kind: "reported", group: null, link: null, stale: false };
+    const deadline = { ...sampleDefaults, source: "host", checked_at_ms: 5, duration_ms: 0, outcome: "down", reason: "missing_report" };
+    const result = { source: "host", check: "volume", run_id: "abc", observed_at_ms: 4 };
+    const job = { ...deadline, checked_at_ms: 4, outcome: "up", reason: null, result: { ...result, outcome: "success" } };
+    const mount = { ...job, detail: "mount · mounted · run abc", result: {
+      ...result, collector: "mount", outcome: "healthy", reason: "mounted", evidence: { stage: "mount" },
+    } };
+    const file = { ...job, detail: "file · absent · run abc", result: {
+      ...result, collector: "file", outcome: "healthy", reason: "absent", evidence: { stage: "file" },
+    } };
+    const malformed = [
+      { ...file, result: { ...file.result, evidence: { stage: "file", path: "/private" } } },
+      { ...mount, result: { ...mount.result, extra: "private" } },
+      { ...mount, result: { ...mount.result, evidence: { stage: "access" } } },
+      { ...mount, result: { ...mount.result, collector: "systemd", reason: "completed",
+        evidence: { load_state: "loaded", active_state: "activating", result: "success" } } },
+      { ...job, result: { ...job.result, stage: "not an id" } },
+      { ...job, result: { ...job.result, exit_status: 256 } },
+    ];
+    let latest: unknown = deadline;
+    let samples: unknown[] = [deadline];
+    let older: unknown[] = [];
+    let summary = deadline;
+    const handle = initChecks(document, async input => {
+      if (input === statusPath) return jsonResponse({ captured_at_ms: 10, server, checks: [{ ...check, latest: summary }], agents: [] });
+      if (input === "/api/v1/checks/volume") return jsonResponse({
+        ...check, latest, interval_ms: 1000, timeout_ms: 0, expected_status: null, follow_redirects: null,
+      });
+      return jsonResponse(String(input).includes("cursor=") ? { samples: older, next_cursor: null } : { samples, next_cursor: "next" });
+    })!;
+    const rejected = async () => {
+      const panel = ui.main.querySelector(".check-detail")!;
+      await handle.refresh();
+      expect(ui.live.textContent).toContain("Disconnected");
+      expect(ui.main.querySelector(".check-detail")).toBe(panel);
+    };
+    try {
+      await handle.refresh();
+      expect(ui.live.textContent).toContain("Live");
+      for (const bad of malformed) {
+        latest = bad;
+        await rejected();
+      }
+      for (latest of [job, file, mount]) {
+        samples = [deadline, latest === mount ? file : mount];
+        await rejected();
+      }
+      latest = mount;
+      const missing = { ...mount, outcome: "down", reason: "local_unhealthy", detail: "mount · missing · run abc",
+        result: { ...mount.result, outcome: "unhealthy", reason: "missing" } };
+      samples = [missing];
+      await rejected();
+      latest = deadline;
+      samples = [file, { ...missing, detail: "file · missing · run abc",
+        result: { ...missing.result, collector: "file", evidence: { stage: "file" } } }];
+      await rejected();
+      samples = [mount, missing];
+      await rejected();
+      const conflictingTimes = [file, { ...file, checked_at_ms: 3, result: { ...file.result, observed_at_ms: 3 } }];
+      samples = conflictingTimes;
+      await rejected();
+      samples = [deadline, job, file];
+      await rejected();
+      samples = [deadline];
+      await handle.refresh();
+      expect(ui.live.textContent).toContain("Live");
+      const more = () => ui.main.querySelector<HTMLButtonElement>(".history-actions button")!;
+      // a deadline leaves the collector unknown until the first valid result, even on an older page.
+      for (older of [[job, file], [file, mount], [mount, missing], conflictingTimes, ...malformed.map(row => [row])]) {
+        more().click();
+        await Bun.sleep(0);
+        expect(ui.main.querySelectorAll("[data-vigilo-history] tbody tr")).toHaveLength(1);
+      }
+      older = [mount];
+      more().click();
+      await Bun.sleep(0);
+      expect(ui.main.querySelectorAll("[data-vigilo-history] tbody tr")).toHaveLength(2);
+      for (latest of [job, file]) await rejected();
+      latest = null;
+      for (samples of [[job], [file]]) await rejected();
+      samples = [];
+      summary = { ...deadline, reason: "job_failed" };
+      await rejected();
+      summary = { ...deadline, reason: "local_unavailable" };
+      latest = mount;
+      await handle.refresh();
+      expect(ui.live.textContent).toContain("Live");
+      expect(ui.main.querySelector(".check-detail")?.textContent).toContain("mount · mounted");
+    } finally {
+      handle.destroy();
+      ui.restoreGlobal();
+    }
+  });
+
+  it("validates retries across concurrent history pages and polls before replacing or merging rows", async () => {
+    const ui = createDomHarness("checks", "http://127.0.0.1:8080/checks?check=log");
+    const file = (run_id: string, observed_at_ms: number, modified_at_ms = 1) => ({
+      ...sampleDefaults, source: "host", checked_at_ms: observed_at_ms, duration_ms: 0, outcome: "up",
+      detail: "file · present · run " + run_id, result: {
+        check: "log", source: "host", run_id, observed_at_ms, outcome: "healthy", collector: "file",
+        reason: "present", evidence: { stage: "file", modified_at_ms },
+      },
+    });
+    const first = file("a", 4);
+    const afterRetention = 8 * 86_400_000;
+    const retry = { ...first, result: Object.fromEntries(Object.entries({
+      ...first.result, evidence: { modified_at_ms: 1, stage: "file" },
+    }).reverse()) };
+    const check = { id: "log", name: "Log", kind: "reported", group: null, link: null, stale: false };
+    let latest = first;
+    let samples: unknown[] = [first, file("a", 3)];
+    let refresh: Promise<Response> | undefined;
+    let page = Promise.withResolvers<Response>();
+    const cursors: string[] = [];
+    const handle = initChecks(document, async input => {
+      if (input === statusPath) return jsonResponse({
+        captured_at_ms: latest.checked_at_ms + server.uptime_ms, server: { ...server, started_at_ms: latest.checked_at_ms },
+        checks: [{ ...check, latest }], agents: [],
+      });
+      if (input === "/api/v1/checks/log") return jsonResponse({
+        ...check, latest, interval_ms: 1000, timeout_ms: 0, expected_status: null, follow_redirects: null,
+      });
+      const cursor = new URL(String(input), window.location.href).searchParams.get("cursor");
+      if (!cursor) return refresh ?? jsonResponse({ samples, next_cursor: "next" });
+      cursors.push(cursor);
+      return page.promise;
+    })!;
+    const rows = () => ui.main.querySelectorAll("[data-vigilo-history] tbody tr").length;
+    const more = () => ui.main.querySelector<HTMLButtonElement>(".history-actions button")!.click();
+    try {
+      await handle.refresh();
+      expect(ui.live.textContent).toContain("Disconnected");
+      expect(rows()).toBe(0);
+      const valid = historyFor("log");
+      expect(valid({ samples, next_cursor: null })).toBe(false);
+      expect(valid({ samples: [first, file("a", 4, 2)], next_cursor: null })).toBe(false);
+      expect(valid({ samples: [file("a", afterRetention)], next_cursor: null })).toBe(true);
+      samples = [first, retry, file("b", 4)];
+      expect(valid({ samples, next_cursor: null })).toBe(true);
+      await handle.refresh();
+      expect(ui.live.textContent).toContain("Live");
+      expect(rows()).toBe(2);
+
+      // the poll finishes first. the requested page must agree with both snapshots.
+      more();
+      latest = file("a", afterRetention);
+      samples = [latest];
+      await handle.refresh();
+      expect(ui.live.textContent).toContain("Live");
+      page.resolve(jsonResponse({ samples: [file("a", 4, 2)], next_cursor: null }));
+      await Bun.sleep(0);
+      expect(rows()).toBe(1);
+      page = Promise.withResolvers<Response>();
+      more();
+      latest = file("c", afterRetention + 1);
+      samples = [latest];
+      await handle.refresh();
+      page.resolve(jsonResponse({ samples: [file("c", afterRetention + 1, 2)], next_cursor: null }));
+      await Bun.sleep(0);
+      expect(rows()).toBe(1);
+
+      // the page finishes first. a bad poll cannot overwrite the paged panel or advance its cursor.
+      page = Promise.withResolvers<Response>();
+      more();
+      const pending = Promise.withResolvers<Response>();
+      refresh = pending.promise;
+      const poll = handle.refresh();
+      page.resolve(jsonResponse({ samples: [first], next_cursor: "older" }));
+      await Bun.sleep(0);
+      expect(rows()).toBe(2);
+      const panel = ui.main.querySelector(".check-detail")!;
+      pending.resolve(jsonResponse({ samples: [file("a", 4, 2)], next_cursor: null }));
+      await poll;
+      expect(ui.live.textContent).toContain("Disconnected");
+      expect(ui.main.querySelector(".check-detail")).toBe(panel);
+      refresh = undefined;
+      samples = [latest, retry];
+      await handle.refresh();
+      expect(ui.live.textContent).toContain("Live");
+      expect(rows()).toBe(2);
+      page = Promise.withResolvers<Response>();
+      more();
+      page.resolve(jsonResponse({ samples: [retry, file("d", 3)], next_cursor: null }));
+      await Bun.sleep(0);
+      expect(rows()).toBe(3);
+      expect(cursors).toEqual(["next", "next", "next", "older"]);
     } finally {
       handle.destroy();
       ui.restoreGlobal();
@@ -1249,9 +1506,15 @@ describe("Interactive dashboard", () => {
       expect(ui.main.querySelector("article")!.textContent).toContain("Job failed");
       expect(ui.main.querySelector('[data-check-id="backup"]')!.textContent).toContain("Up");
 
+      checks = [{ ...backup, latest: { ...up, outcome: "down", reason: "local_unhealthy" } }];
+      await handle.refresh();
+      expect(ui.live.textContent).toContain("Disconnected");
+      expect(ui.main.querySelector('[data-check-id="backup"]')!.textContent).toContain("Up");
+
       // removal changes the displayed name but cannot transfer an open incident.
       checks = [];
       for (const invalid of [
+        { ...incident, check_name: "backup", reason: "local_unavailable" },
         { ...incident, check_name: "backup", source: "remote" },
         { ...incident, check_name: "pending", check_id: "pending", source: "server", reason: "timeout" },
       ]) {
@@ -1465,7 +1728,7 @@ describe("Interactive dashboard", () => {
     await checkOverviewBudget(JSON.stringify(statusSnapshot), JSON.stringify(firing));
   });
 
-  it("budgets a live refresh for 23 probes, 23 reported checks and six agents", async () => {
+  it.each(["jobs", "mixed"])("budgets a live refresh for 23 probes, 23 reported checks (%s) and six agents", async workload => {
     await using fixture = await mkdtempDisposable(fixturePrefix);
     const dbPath = join(fixture.path, "state.db");
     const now = Date.now();
@@ -1497,10 +1760,21 @@ describe("Interactive dashboard", () => {
       };
       const source = hosts[i % hosts.length];
       const check = `producer-${number}-internal`;
-      checks[check] = { group: "Hosts", kind: "reported", source, interval: "2m", report_within: "5m", failure_threshold: 1 };
+      const common = { source, check, run_id: crypto.randomUUID(), observed_at_ms: now - i * 1000 };
+      const expected = { group: "Hosts", kind: "reported", source, interval: "2m", report_within: "5m", failure_threshold: 1 };
+      if (workload === "jobs" || i >= 12) {
+        checks[check] = expected;
+        return { ...common, stage: "copy", outcome: i < 2 ? "failure" : "success", exit_status: i < 2 ? 23 : 0 };
+      }
+      const collector = ["mount", "systemd", "file"][i % 3];
+      checks[check] = { ...expected, collector };
+      const local = { ...common, collector, outcome: "healthy" };
+      if (i === 0) return { ...local, outcome: "unavailable", reason: "timeout", evidence: null };
+      if (collector === "mount") return { ...local, reason: "mounted", evidence: { stage: "mount" } };
+      if (collector === "file") return { ...local, reason: "present", evidence: { stage: "file", modified_at_ms: now - 30_000 } };
       return {
-        source, check, run_id: crypto.randomUUID(), observed_at_ms: now - i * 1000, stage: "copy",
-        outcome: i < 2 ? "failure" : "success", exit_status: i < 2 ? 23 : 0,
+        ...local, outcome: i === 1 ? "unhealthy" : "healthy", reason: i === 1 ? "failed" : "active",
+        evidence: { load_state: "loaded", active_state: i === 1 ? "failed" : "active", result: i === 1 ? "resources" : "success" },
       };
     });
     const config = await writeConfig(fixture.path, {
@@ -1543,7 +1817,9 @@ describe("Interactive dashboard", () => {
       expect(summary.agents.filter(agent => agent.online)).toHaveLength(6);
       expect(summary.checks).toEqual(full.checks.map(({ latest: { detail, result, tls_expires_at_ms, ...latest }, ...check }) => ({ ...check, latest })));
       const firing = await request(address, overviewPath);
-      expect(JSON.parse(firing.body).incidents.map(item => item.reason)).toEqual(["job_failed", "job_failed"]);
+      expect(JSON.parse(firing.body).incidents.map(item => item.reason)).toEqual(
+        workload === "jobs" ? ["job_failed", "job_failed"] : ["local_unhealthy", "local_unavailable"],
+      );
       await checkOverviewBudget(status.body, firing.body);
     });
   });
@@ -1864,7 +2140,7 @@ describe("Interactive dashboard", () => {
 
       let denyPoll = false;
       let pendingPage = false;
-      const handle = initDashboard(document, async (input, options) => {
+      const handle = initChecks(document, async (input, options) => {
         if (denyPoll) return new Response(null, { status: 403 });
         const reqUrl = new URL(String(input), "http://127.0.0.1");
         const path = reqUrl.pathname;
