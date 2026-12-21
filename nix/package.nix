@@ -71,6 +71,11 @@ let
     package dependencies
 
     import (
+      _ "embed"
+      _ "html/template"
+      _ "net/http"
+      _ "testing"
+
       _ "github.com/ivov/lisette/prelude"
       _ "github.com/ivov/lisette/prelude/testkit"
       _ "github.com/pelletier/go-toml/v2"
@@ -140,7 +145,8 @@ let
       install -m644 ${goMod} go.mod
       cp ${goImports} imports.go
       go mod tidy
-      go build -trimpath ./...
+      # warm both compilation and vet for the package checks.
+      go test -trimpath ./...
       go run github.com/ivov/lisette/bindgen@v${compilerVersion} pkg \
         -target linux/amd64 github.com/pelletier/go-toml/v2 >/dev/null
     '';
