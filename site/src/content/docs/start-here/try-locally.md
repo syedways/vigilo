@@ -44,7 +44,7 @@ vigilo server "$demo/vigilo.toml"
 ## Verify the result
 
 1. Open <http://127.0.0.1:8080/>. In **Overview**, look for `homepage` under
-   **Needs attention** while the first result is pending.
+   **Needs attention or pending** until the first result arrives.
 2. Expand **Ungrouped** under **Healthy groups** and select **homepage**.
    Expect **Up** with HTTP `200`. Without JavaScript, open **Checks** instead.
 3. After the next check, compare the response times in the history. The

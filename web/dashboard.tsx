@@ -67,14 +67,15 @@ interface DashboardState {
   incidents: Incident[];
 }
 
-function focusRestorer(doc: Document, root: Element): () => void {
+function focusRestorer(doc: Document, root: Element, fallback = "#check-search"): () => void {
   const active = doc.activeElement;
   if (!active || !root.contains(active)) return () => {};
   const key = active.getAttribute("data-focus");
   if (key)
     return () => {
       const match = root.querySelector<HTMLElement>(`[data-focus="${CSS.escape(key)}"]`);
-      (match ?? doc.querySelector<HTMLElement>("#open-incidents a"))?.focus({ preventScroll: true });
+      if (match) match.focus({ preventScroll: true });
+      else doc.querySelector<HTMLElement>(fallback)?.focus();
     };
   const row = active.closest("tr");
   const check = row?.getAttribute("data-check-id");
@@ -85,7 +86,7 @@ function focusRestorer(doc: Document, root: Element): () => void {
       const group = current?.closest("details");
       if (group) group.open = true;
       const target = external ? current?.querySelector<HTMLAnchorElement>("[data-check-ext] a") : null;
-      (target ?? current?.querySelector("a") ?? doc.getElementById("check-search"))?.focus();
+      (target ?? current?.querySelector("a") ?? doc.querySelector<HTMLElement>(fallback))?.focus();
     };
   }
   const agent = row?.getAttribute("data-agent-name");
@@ -349,7 +350,8 @@ export function initDashboard(doc: Document = document, fetchFn: typeof fetch = 
       });
     } else {
       const grouped = filterAndGroupChecks(...filters);
-      if (page === "overview") {
+      const combined = page === "overview" && grouped.pending.length > 0;
+      if (combined) {
         grouped.attention = grouped.attention.concat(grouped.pending);
         grouped.pending = [];
       }
@@ -357,9 +359,10 @@ export function initDashboard(doc: Document = document, fetchFn: typeof fetch = 
         const items = grouped[group];
         if (items.length === 0) return [];
         if (page === "overview" && group === "up") return [healthyGroups(items)];
+        const title = combined ? "Needs attention or pending" : GROUP_TITLES[group];
         return [
           <section class="group" data-group={group}>
-            <h2>{`${GROUP_TITLES[group]} (${items.length})`}</h2>
+            <h2>{`${title} (${items.length})`}</h2>
             {renderCheckTable(items.map(checkRow))}
           </section>,
         ];
@@ -381,7 +384,6 @@ export function initDashboard(doc: Document = document, fetchFn: typeof fetch = 
     groupSelectEl.id = "check-group-filter";
     groupSelectEl.setAttribute("aria-label", "Filter checks by configured group");
     groupSelectEl.hidden = true;
-    groupSelectEl.append(<option value="all">All groups</option>);
     groupSelectEl.addEventListener("change", () => {
       state.groupFilter = groupSelectEl.value || "all";
       onChange();
@@ -391,9 +393,9 @@ export function initDashboard(doc: Document = document, fetchFn: typeof fetch = 
     syncGroupSelect = () => {
       const groups = configuredGroups(state.checks);
       const hasNamed = groups.some((g) => g.key !== UNGROUPED_KEY);
+      if (!hasNamed && doc.activeElement === groupSelectEl) doc.getElementById("check-search")?.focus();
       groupSelectEl.hidden = !hasNamed;
-      if (!hasNamed) state.groupFilter = "all";
-      if (state.groupFilter !== "all" && !groups.some((g) => g.key === state.groupFilter)) {
+      if (state.groupFilter !== "all" && (!hasNamed || !groups.some((g) => g.key === state.groupFilter))) {
         state.groupFilter = "all";
       }
       const sig = JSON.stringify([groups, state.groupFilter]);
@@ -475,7 +477,7 @@ export function initDashboard(doc: Document = document, fetchFn: typeof fetch = 
 
     return () => {
       if (!overview.isConnected) mount.replaceChildren(overview);
-      const restore = focusRestorer(doc, incidentsHost);
+      const restore = focusRestorer(doc, incidentsHost, "#open-incidents a");
       incidentsHost.replaceChildren(
         ...state.incidents.map((item) => (
           <article class="event history-header">

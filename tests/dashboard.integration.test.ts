@@ -869,6 +869,7 @@ describe("Interactive dashboard", () => {
       expect(ui.main.textContent).toContain("Missing report");
       expect(ui.main.textContent).toContain("Stale success");
       expect(ui.main.querySelectorAll('[data-group="attention"] tbody tr')).toHaveLength(4);
+      expect(ui.main.querySelector('[data-group="attention"] h2')!.textContent).toBe("Needs attention or pending (4)");
       expect(ui.main.querySelector('[data-group="attention"] tbody tr:last-child')!.textContent).toContain("Startup grace");
       ui.main.querySelector("article a")!.focus();
       incidents = [];
@@ -877,6 +878,34 @@ describe("Interactive dashboard", () => {
       expect(document.activeElement).toBe(ui.main.querySelector("#open-incidents a"));
       expect(ui.main.textContent).toContain("No checks configured.");
       expect(ui.main.textContent).toContain("No open incidents.");
+    } finally {
+      handle.destroy();
+      ui.restoreGlobal();
+    }
+  });
+
+  it("moves focus to search when the focused group or selector disappears", async () => {
+    const ui = createDomHarness("overview");
+    const sample = { ...sampleDefaults, source: "server", checked_at_ms: 1000, duration_ms: 20 };
+    const check: CheckInfo = {
+      id: "db", name: "DB", kind: "tcp", group: "Hosts", link: null, stale: false, latest: { ...sample, outcome: "up" },
+    };
+    const status = { captured_at_ms: 3000, server, checks: [check], agents: [] };
+    const handle = initDashboard(document, async path => jsonResponse(path === overviewPath ? emptyIncidents : status))!;
+    try {
+      await handle.refresh();
+      const search = ui.main.querySelector("#check-search")!;
+      const select = ui.main.querySelector<HTMLSelectElement>("#check-group-filter")!;
+      ui.main.querySelector("summary")!.focus();
+      check.latest = { ...sample, outcome: "down", reason: "timeout" };
+      await handle.refresh();
+      expect(ui.main.querySelector("summary")).toBeNull();
+      expect(document.activeElement).toBe(search);
+      select.focus();
+      check.group = null;
+      await handle.refresh();
+      expect(select.hidden).toBe(true);
+      expect(document.activeElement).toBe(search);
     } finally {
       handle.destroy();
       ui.restoreGlobal();
