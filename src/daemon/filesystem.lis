@@ -1,4 +1,4 @@
-import "go:bytes"
+import "go:context"
 import "go:encoding/json"
 import "go:errors"
 import "go:fmt"
@@ -6,8 +6,10 @@ import "go:golang.org/x/sys/unix"
 import "go:os"
 import "go:os/exec"
 import "go:path/filepath"
+import "go:runtime"
 import "go:strconv"
 import "go:strings"
+import "go:syscall"
 import "go:time"
 
 enum Requirement {
@@ -320,13 +322,14 @@ fn filesystem_worker(
 }
 
 fn worker_result(
-  success: bool,
-  output: Slice<byte>,
+  completion: Result<Slice<byte>, error>,
   remaining: time.Duration,
 ) -> FilesystemResult {
   // both channels may be ready when the parent resumes.
   if remaining <= 0 { return unavailable("timeout") }
-  if !success { return unavailable("query_failed") }
+  let Ok(output) = completion else {
+    return unavailable("query_failed")
+  }
   let mut result = FilesystemResult { .. }
   if json.Unmarshal(output, &result).is_err() {
     return unavailable("invalid_evidence")
@@ -340,34 +343,28 @@ fn isolated_observation(
   limit: time.Duration,
 ) -> FilesystemResult {
   let deadline = time.Now().Add(limit)
-  let mut command = exec.Command(executable, args...)
-  command.Env = []
-  let mut output = bytes.Buffer { .. }
-  command.Stdout = Some(&output)
-  if command.Start().is_err() { return unavailable("query_failed") }
-  let Some(process) = command.Process else {
-    return unavailable("query_failed")
-  }
-  // a task in uninterruptible kernel sleep may outlive SIGKILL.
-  let done = Channel.buffered<bool>(1)
+  let (ctx, cancel) = context.WithDeadline(context.Background(), deadline)
+  defer cancel()
+  let done = Channel.buffered<Result<Slice<byte>, error>>(1)
   task {
-    done.send(command.Wait().is_ok())
+    // linux delivers the parent death signal when the creating thread exits.
+    runtime.LockOSThread()
+    defer runtime.UnlockOSThread()
+    let mut command = exec.CommandContext(ctx, executable, args...)
+    command.Env = []
+    let mut attributes = syscall.SysProcAttr { Pdeathsig: syscall.SIGKILL, .. }
+    command.SysProcAttr = Some(&attributes)
+    done.send(command.Output())
   }
+  // startup and reaping may both stall in the kernel, even after cancellation.
   select {
-    match time.After(time.Until(deadline)).receive() {
-      None => unavailable("query_failed"),
-      Some(_) => {
-        let _ = process.Kill()
-        unavailable("timeout")
-      },
+    match ctx.Done().receive() {
+      None => unavailable("timeout"),
+      Some(_) => unavailable("timeout"),
     },
     match done.receive() {
       None => unavailable("query_failed"),
-      Some(success) => worker_result(
-        success,
-        output.Bytes(),
-        time.Until(deadline),
-      ),
+      Some(completion) => worker_result(completion, time.Until(deadline)),
     },
   }
 }

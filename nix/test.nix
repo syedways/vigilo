@@ -267,6 +267,30 @@ in
         machine.succeed("umount /mnt/bind && umount /mnt/private")
         check_storage("mount --writable /mnt/private", "unhealthy", "not_mounted")
 
+    with subtest("a stalled mount check ends on timeout or parent death"):
+        # hold the real worker in a mountinfo read inside a private mount namespace.
+        machine.succeed(
+            "mkdir -p /run/stalled/self && mkfifo /run/stalled/self/mountinfo"
+            " && ln -s ${lib.getExe nodes.machine.services.vigilo.server.package} /run/stalled/self/exe"
+        )
+        for cancel in (False, True):
+            status, stdout = machine.execute(
+                "unshare --mount sh -c 'mount --bind /run/stalled /proc && exec /proc/self/exe check mount /' "
+                "2>/dev/null & parent=$!; "
+                "exec 3>/run/stalled/self/mountinfo; "
+                "worker=$(cat /proc/$parent/task/*/children); "
+                "kill -STOP $worker && echo $worker >/run/worker-pid || exit 2; "
+                + ("kill -KILL $parent; " if cancel else "")
+                + "wait $parent",
+                timeout=timedelta(seconds=8),
+            )
+            assert status == (137 if cancel else 1), (status, stdout)
+            if not cancel:
+                assert json.loads(stdout)["reason"] == "timeout", stdout
+            machine.wait_until_succeeds(
+                "test ! -e /proc/$(cat /run/worker-pid)", timeout=timedelta(seconds=3)
+            )
+
     # retry the initial heartbeat with the server listening.
     machine.succeed(f"systemctl restart {agent}", timeout=timeout)
     pid = unit_property(agent, "MainPID")
