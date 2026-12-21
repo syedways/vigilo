@@ -69,9 +69,9 @@ is overdue, even if the run was skipped or failed.
 
 For one check and observation time, a failure takes precedence over a
 success, and a success takes precedence over a skip. Within one batch the
-outcome that takes precedence is independent of delivery order. All runs
-enter history, but at most one success counts toward recovery for that
-timestamp.
+outcome that takes precedence is independent of delivery order. History shows
+all runs within the seven-day window, but at most one success counts toward
+recovery for that timestamp.
 Across separate requests, a failure at the latest observation time wins
 and counts toward the failure threshold. If a success at that time
 cleared pending failures, the server restores them before counting the
@@ -126,19 +126,26 @@ A `present` file can have a later modification time.
 
 All three outcomes advance the report clock when current. Only healthy
 observations count toward the success deadline. Send observations in time
-order. A late healthy observation that predates the latest result enters
-history without advancing the success deadline or counting toward recovery.
+order. A healthy observation that predates the latest result can still enter
+history. It does not advance the success deadline or count toward recovery.
 
 If observations share a timestamp, failure takes precedence, even across
 requests. A tied failure invalidates the success at that time and breaks an
 unfinished recovery streak. Later successes still count. A completed recovery
 stands. Repeated deliveries never count twice.
 
-The server keeps seven days of local history and retry fingerprints by
-observation time. It acknowledges older observations without recording them
-or changing health. The latest state, check binding and incident records
-persist separately. The server also retains the time of the most recent
-eligible success outside that window in case a newer success loses a tie.
+For local observations, the seven-day window for history and retry detection
+starts at `observed_at_ms`. The server acknowledges older observations without
+recording them or using them to update health.
+
+Vigilo deletes expired history rows and local retry fingerprints when it
+accepts a batch of named results or evaluates deadlines for a reported
+check. Saving a probe result also clears expired history rows. Until those
+writes occur, expired rows can remain in SQLite, even after you remove a check.
+
+The latest state, check binding and incident records persist separately.
+The server also retains the time of the most recent eligible success before
+the cutoff in case a newer success loses a tie.
 
 Vigilo checks local deadlines before and after each batch. To count toward
 recovery, a healthy observation must be fresh on arrival and strictly later
