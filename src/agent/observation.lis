@@ -22,10 +22,37 @@ pub struct Report {
 
 pub enum ReportData {
   Job { outcome: string, stage: string, exit_status: Option<int> },
+  Script(ScriptResult),
   Systemd { health: Health, unit: UnitEvidence },
   File { reason: string, modified_at_ms: Option<int64> },
   Mount { reason: string, stage: string },
   Unavailable { kind: string, problem: Unavailable },
+}
+
+pub enum ScriptResult {
+  Passed,
+  Failed,
+  Unobserved,
+  Refused,
+  Timeout,
+  InvalidEvidence,
+  Interrupted,
+  Uncertain,
+}
+
+impl ScriptResult {
+  pub fn status(self) -> (string, string) {
+    match self {
+      ScriptResult.Passed => ("healthy", "passed"),
+      ScriptResult.Failed => ("unhealthy", "failed"),
+      ScriptResult.Unobserved => ("unavailable", "unobserved"),
+      ScriptResult.Refused => ("unavailable", "refused"),
+      ScriptResult.Timeout => ("unavailable", "timeout"),
+      ScriptResult.InvalidEvidence => ("unavailable", "invalid_evidence"),
+      ScriptResult.Interrupted => ("unavailable", "interrupted"),
+      ScriptResult.Uncertain => ("unavailable", "uncertain"),
+    }
+  }
 }
 
 pub enum Verdict {
@@ -38,6 +65,7 @@ impl ReportData {
   pub fn collector(self) -> string {
     match self {
       ReportData.Job { .. } => "",
+      ReportData.Script(_) => "script",
       ReportData.Systemd { .. } => "systemd",
       ReportData.File { .. } => "file",
       ReportData.Mount { .. } => "mount",
@@ -48,6 +76,7 @@ impl ReportData {
   pub fn status(self) -> (string, string) {
     match self {
       ReportData.Job { outcome, .. } => (outcome, ""),
+      ReportData.Script(result) => result.status(),
       ReportData.Systemd { health, .. } => health.status(),
       ReportData.File { reason, .. } | ReportData.Mount { reason, .. } => {
         (filesystem_outcome(reason), reason)
@@ -82,7 +111,7 @@ impl ReportData {
         |at| f"{reason} · modified {at} ms",
       ),
       ReportData.Mount { stage, .. } => f"{stage} · {reason}",
-      ReportData.Unavailable { .. } => reason,
+      ReportData.Script(_) | ReportData.Unavailable { .. } => reason,
     }
   }
 }
@@ -123,9 +152,9 @@ impl Report {
       ReportData.Mount { stage, .. } => json.Marshal(self.local(Some(
         FilesystemEvidence { stage, modified_at_ms: None },
       ))),
-      ReportData.Unavailable { .. } => json.Marshal(self.local<UnitEvidence>(
-        None,
-      )),
+      ReportData.Script(_) | ReportData.Unavailable { .. } => json.Marshal(
+        self.local<UnitEvidence>(None),
+      ),
     }
   }
 }

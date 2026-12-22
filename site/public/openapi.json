@@ -1278,7 +1278,8 @@
                 "enum": [
                   "file",
                   "mount",
-                  "systemd"
+                  "systemd",
+                  "script"
                 ],
                 "type": "string"
               },
@@ -1311,6 +1312,9 @@
                 "oneOf": [
                   {
                     "$ref": "#/components/schemas/JobResult"
+                  },
+                  {
+                    "$ref": "#/components/schemas/ScriptResult"
                   },
                   {
                     "$ref": "#/components/schemas/SystemdResult"
@@ -2947,6 +2951,9 @@
                     "$ref": "#/components/schemas/JobResult"
                   },
                   {
+                    "$ref": "#/components/schemas/ScriptResult"
+                  },
+                  {
                     "$ref": "#/components/schemas/SystemdResult"
                   },
                   {
@@ -3081,6 +3088,127 @@
           "outcome",
           "reason",
           "status_code"
+        ],
+        "type": "object"
+      },
+      "ScriptResult": {
+        "additionalProperties": false,
+        "description": "Aggregate health of an isolated script. Individual outputs remain local.",
+        "oneOf": [
+          {
+            "properties": {
+              "evidence": {
+                "type": "null"
+              },
+              "outcome": {
+                "const": "healthy"
+              },
+              "reason": {
+                "enum": [
+                  "passed"
+                ]
+              }
+            },
+            "type": "object"
+          },
+          {
+            "properties": {
+              "evidence": {
+                "type": "null"
+              },
+              "outcome": {
+                "const": "unhealthy"
+              },
+              "reason": {
+                "enum": [
+                  "failed"
+                ]
+              }
+            },
+            "type": "object"
+          },
+          {
+            "properties": {
+              "evidence": {
+                "type": "null"
+              },
+              "outcome": {
+                "const": "unavailable"
+              },
+              "reason": {
+                "enum": [
+                  "unobserved",
+                  "refused",
+                  "timeout",
+                  "invalid_evidence",
+                  "uncertain",
+                  "interrupted"
+                ]
+              }
+            },
+            "type": "object"
+          }
+        ],
+        "properties": {
+          "check": {
+            "description": "Configured check ID.",
+            "maxLength": 128,
+            "pattern": "^[a-z0-9_-]+$",
+            "type": "string"
+          },
+          "collector": {
+            "const": "script",
+            "description": "Registered local collector.",
+            "type": "string"
+          },
+          "evidence": {
+            "description": "Individual outputs remain on the source.",
+            "type": "null"
+          },
+          "observed_at_ms": {
+            "description": "Original observation time in Unix milliseconds.",
+            "format": "int64",
+            "minimum": 1,
+            "type": "integer"
+          },
+          "outcome": {
+            "description": "The observed health or collector availability.",
+            "enum": [
+              "healthy",
+              "unhealthy",
+              "unavailable"
+            ],
+            "type": "string"
+          },
+          "reason": {
+            "description": "Collector-specific reason for the outcome.",
+            "type": "string"
+          },
+          "run_id": {
+            "description": "Stable execution ID reused on retry.",
+            "maxLength": 128,
+            "pattern": "^[a-zA-Z0-9._-]+$",
+            "type": "string"
+          },
+          "source": {
+            "description": "Source that reported this result.",
+            "maxLength": 128,
+            "not": {
+              "const": "server"
+            },
+            "pattern": "^[a-z0-9_-]+$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "source",
+          "check",
+          "run_id",
+          "observed_at_ms",
+          "collector",
+          "outcome",
+          "reason",
+          "evidence"
         ],
         "type": "object"
       },

@@ -16,7 +16,8 @@ type SampleSummary = { source: string; checked_at_ms: number; duration_ms: numbe
   { outcome: "skipped" | "up"; reason: null } | { outcome: "down"; reason: FailureReason }
 );
 
-export type Collector = "systemd" | "file" | "mount";
+const collectors = ["systemd", "file", "mount", "script"] as const;
+export type Collector = (typeof collectors)[number];
 type ReportResult = { run_id: string; observed_at_ms: number; collector?: Collector };
 export type Sample = SampleSummary & {
   tls_expires_at_ms: number | null;
@@ -278,8 +279,9 @@ function isSample(value: unknown, id: string): value is Sample {
 
 export type Report = ReportResult & { source: string; check: string } & (
     | { collector?: undefined; outcome: "success" | "failure" | "skipped"; stage?: string; exit_status?: number }
+    | { collector: "script"; evidence: null; reason: string; outcome: "healthy" | "unhealthy" | "unavailable" }
     | {
-        collector: Collector;
+        collector: Exclude<Collector, "script">;
         outcome: "healthy" | "unhealthy" | "unavailable";
         reason: string;
         evidence: Record<string, string | number> | null;
@@ -287,7 +289,7 @@ export type Report = ReportResult & { source: string; check: string } & (
   );
 
 export function isCollector(value: unknown): value is Collector {
-  return value === "systemd" || value === "file" || value === "mount";
+  return (collectors as readonly unknown[]).includes(value);
 }
 
 export function isReport(result: unknown, source: string, id: string): result is Report {
@@ -314,12 +316,17 @@ export function isReport(result: unknown, source: string, id: string): result is
   }
   if (!onlyFields(result, localFields) || !identity(cause) || !isCollector(collector)) return false;
   if (outcome === "unavailable")
-    return evidence === null && ["timeout", "query_failed", "invalid_evidence"].includes(cause);
-  return (
-    record(evidence) &&
-    (outcome === "healthy" || outcome === "unhealthy") &&
-    matchesEvidence(collector, outcome === "healthy", cause, evidence, result.observed_at_ms)
-  );
+    return (
+      evidence === null &&
+      (cause === "timeout" ||
+        cause === "invalid_evidence" ||
+        (collector === "script"
+          ? /^(unobserved|refused|interrupted|uncertain)$/.test(cause)
+          : cause === "query_failed"))
+    );
+  if (outcome !== "healthy" && outcome !== "unhealthy") return false;
+  if (collector === "script") return evidence === null && cause === (outcome === "healthy" ? "passed" : "failed");
+  return record(evidence) && matchesEvidence(collector, outcome === "healthy", cause, evidence, result.observed_at_ms);
 }
 
 function matchesUnit(healthy: boolean, cause: string, unit: Record<string, unknown>) {
@@ -368,7 +375,7 @@ function matchesUnit(healthy: boolean, cause: string, unit: Record<string, unkno
 }
 
 function matchesEvidence(
-  collector: Collector,
+  collector: Exclude<Collector, "script">,
   healthy: boolean,
   cause: string,
   evidence: Record<string, unknown>,

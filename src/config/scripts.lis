@@ -25,6 +25,7 @@ struct LocalInput {
   name: string,
   group: string,
   link: string,
+  report_within: string,
   command: Slice<string>,
   read_only_paths: Slice<string>,
   interval: string,

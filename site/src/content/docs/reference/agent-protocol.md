@@ -96,7 +96,7 @@ timestamp. Plan for database growth with the number of distinct runs.
 
 A [local check](/reference/local-checks/) uses the same endpoint, authorization,
 batch limits, source, check ID, run ID and observation time as a job. Set
-`collector` to the registered `systemd`, `file` or `mount` value. Include only
+`collector` to the registered `systemd`, `file`, `mount` or `script` value. Include only
 the collector's `outcome`, `reason` and `evidence` from the local result.
 Omit unit names, expectations, paths, mount sources, command output, job
 fields and credentials. Each result must match its collector's vocabulary
@@ -121,8 +121,19 @@ A `present` file can have a later modification time.
 | --- | --- |
 | `healthy` | Advances the success clock and counts toward recovery. |
 | `unhealthy` | Counts toward the failure threshold. |
-| `unavailable` | Counts toward failure with a distinct reason. Use null evidence and `query_failed`, `invalid_evidence` or `timeout`. |
+| `unavailable` | Counts toward failure with a distinct reason. Native checks use null evidence and `query_failed`, `invalid_evidence` or `timeout`. |
 | No timely report | Fires immediately when the reporting deadline expires, including before the first observation. |
+
+A `script` report carries one result for the entire run. The monitoring
+API returns the same fields in history and source details. Always set
+`evidence` to `null`. Never send output names, readings, script text,
+paths or stdout. Use the original observation time and run ID on retries.
+
+| Outcome | Allowed reasons |
+| --- | --- |
+| `healthy` | `passed` when all outputs are healthy |
+| `unhealthy` | `failed` on a normal unhealthy result with no unavailable output |
+| `unavailable` | `unobserved` for unavailable outputs, `refused` when launch is denied, `timeout`, `invalid_evidence`, `interrupted` for a known interruption or `uncertain` when execution cannot be confirmed |
 
 All three outcomes advance the report clock when current. Only healthy
 observations count toward the success deadline. Send observations in time

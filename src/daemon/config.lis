@@ -118,24 +118,25 @@ fn effective(check: server.Check) -> EffectiveCheck {
 
 fn config_show(args: Slice<string>) -> Result<(), error> {
   let mut summary = Map.new<string, EffectiveCheck>()
-  let checks = match config.load(config_path(args)?)? {
+  let loaded = config.load(config_path(args)?)?
+  let checks = match loaded {
     config.Config.Server(settings) | config.Config.Both { server: settings, .. } => settings.checks,
-    config.Config.Local(plan) => {
-      for (_, script) in plan.scripts {
-        summary[script.report_id] = EffectiveCheck {
-          kind: "script",
-          source: plan.source,
-          interval_ms: script.interval.Milliseconds(),
-          timeout_ms: script.timeout.Milliseconds(),
-          ..,
-        }
-      }
-      plan.checks
-    },
+    config.Config.Local(plan) => plan.checks,
     _ => return Err(errors.New("expected a server or local source declaration")),
   }
   for (id, check) in checks {
     summary[id] = effective(check)
+  }
+  if let config.Config.Local(plan) = loaded {
+    for (_, script) in plan.scripts {
+      let id = script.report_id
+      if let Some(check) = summary.get(id) {
+        summary[id] = EffectiveCheck {
+          timeout_ms: script.timeout.Milliseconds(),
+          ..check,
+        }
+      }
+    }
   }
   let _ = fmt.Fprintln(os.Stdout, json.Marshal(summary)? as string)?
   Ok(())

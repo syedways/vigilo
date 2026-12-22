@@ -61,6 +61,7 @@ func schema(t reflect.Type) object {
 		if t == reflect.TypeFor[agent.Report]() {
 			return object{"oneOf": []object{
 				schema(reflect.TypeFor[agent.JobResult]()),
+				namedSchema("ScriptResult", reflect.TypeFor[agent.LocalResult[agent.UnitEvidence]]()),
 				namedSchema("SystemdResult", reflect.TypeFor[agent.LocalResult[agent.UnitEvidence]]()),
 				namedSchema("FileResult", reflect.TypeFor[agent.LocalResult[agent.FilesystemEvidence]]()),
 				namedSchema("MountResult", reflect.TypeFor[agent.LocalResult[agent.FilesystemEvidence]]()),
@@ -144,6 +145,12 @@ func localSchema(name, collector string, variants ...object) {
 	constrain(name, "outcome", object{"description": "The observed health or collector availability.", "enum": []string{"healthy", "unhealthy", "unavailable"}})
 	constrain(name, "reason", object{"description": "Collector-specific reason for the outcome."})
 	constrain(name, "evidence", object{"description": "Sanitized observations, or null when the collector is unavailable."})
+	if collector == "script" {
+		properties := schemas[name].(object)["properties"].(object)
+		properties["evidence"] = object{"type": "null", "description": "Individual outputs remain on the source."}
+		schemas[name].(object)["oneOf"] = variants
+		return
+	}
 	schemas[name].(object)["oneOf"] = append(variants,
 		observation("unavailable", object{"type": "null"}, "query_failed", "invalid_evidence", "timeout"))
 }
@@ -407,6 +414,7 @@ func document() object {
 		"SourceList":              "Reporting registrations ordered by source ID.",
 		"SourceInfo":              "One reporting identity and its allowed checks.",
 		"ExpectedCheck":           "A registered expectation with separate deadlines for silence and success.",
+		"ScriptResult":            "Aggregate health of an isolated script. Individual outputs remain local.",
 		"SystemdResult":           "An observation of a local systemd service or timer.",
 		"FileResult":              "An observation of file presence, absence or freshness.",
 		"MountResult":             "An observation of a mount, its sentinel or write access.",
@@ -555,13 +563,17 @@ func document() object {
 	constrain("ExpectedCheck", "missing", object{"description": "The reporting deadline has arrived without a new report."})
 	constrain("ExpectedCheck", "stale", object{"description": "The success deadline has arrived without a fresh success."})
 	constrain("ExpectedCheck", "collector", object{"description": "Registered collector, or null for a job."})
-	constrainValue("ExpectedCheck", "collector", object{"enum": []string{"file", "mount", "systemd"}})
-	for _, name := range []string{"JobResult", "SystemdResult", "FileResult", "MountResult"} {
+	constrainValue("ExpectedCheck", "collector", object{"enum": []string{"file", "mount", "systemd", "script"}})
+	for _, name := range []string{"JobResult", "ScriptResult", "SystemdResult", "FileResult", "MountResult"} {
 		constrain(name, "source", object{"description": "Source that reported this result.", "not": object{"const": "server"}, "pattern": "^[a-z0-9_-]+$", "maxLength": 128})
 		constrain(name, "check", object{"description": "Configured check ID.", "pattern": "^[a-z0-9_-]+$", "maxLength": 128})
 		constrain(name, "run_id", object{"description": "Stable execution ID reused on retry.", "pattern": "^[a-zA-Z0-9._-]+$", "maxLength": 128})
 		constrain(name, "observed_at_ms", object{"description": "Original observation time in Unix milliseconds.", "minimum": 1})
 	}
+	localSchema("ScriptResult", "script",
+		observation("healthy", object{"type": "null"}, "passed"),
+		observation("unhealthy", object{"type": "null"}, "failed"),
+		observation("unavailable", object{"type": "null"}, "unobserved", "refused", "timeout", "invalid_evidence", "uncertain", "interrupted"))
 	systemdSchema()
 	filesystemSchemas()
 	constrain("FilesystemEvidence", "stage", object{"description": "Stage that produced the observation.", "enum": []string{"file", "mount", "sentinel", "access"}})
