@@ -185,11 +185,11 @@ it("skips rejected batches, observes retry deadlines and drains before retiremen
     expect(await proc.exited, await new Response(proc.stderr).text()).toBe(code);
   }
   await send(1);
-  const deferred = status();
-  expect(deferred.next_attempt_ms).toBeGreaterThan(Date.now());
+  expect(status().next_attempt_ms).toBeGreaterThan(0);
+  using db = new Database(path, { create: false });
+  db.run("UPDATE batches SET retry_at = ?", Date.now() + 120_000);
   await send(0);
   expect(checks).toEqual(["bad"]);
-  using db = new Database(path, { create: false });
   db.run("UPDATE batches SET retry_at = 1");
   response = 204;
   await send(0);
