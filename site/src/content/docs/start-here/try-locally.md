@@ -67,8 +67,9 @@ curl --fail 'http://127.0.0.1:8080/api/v1/checks/homepage/history?limit=1'
 
 ## Stop the demo
 
-Press Ctrl+C in the server terminal. If you used a Nix shell, run `exit` to leave it.
-Vigilo removes the temporary database on a normal shutdown.
+Press Ctrl+C in the server terminal.
+Vigilo removes the temporary database on a normal shutdown. If you used a Nix shell,
+keep it open for the next section or run `exit` to finish here.
 
 ## Start monitoring websites
 

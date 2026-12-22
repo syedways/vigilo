@@ -644,7 +644,7 @@ describe("Interactive dashboard", () => {
       await handle.refresh();
       expect(ui.live.textContent).toContain("Disconnected");
       expect(ui.main.textContent).not.toContain("Job failed");
-      Object.assign(detail, reportedPolicy, { source: "storage" });
+      Object.assign(detail, reportedPolicy, { source: "storage", report_within_ms: null, success_within_ms: 60900 });
       detail.kind = "reported";
       detail.timeout_ms = 0;
       samples = [sample];
@@ -652,6 +652,7 @@ describe("Interactive dashboard", () => {
       expect(ui.live.textContent).toContain("Live");
       const panel = ui.main.querySelector(".check-detail")!;
       expect(panel.textContent).toContain("Pending");
+      expect(panel.textContent).toContain("60.9s");
       expect(panel.querySelector("tbody")?.textContent).toContain("Up");
       const foreign = { ...sample, result: { ...result, check: "other" } };
       const local = { ...sample, detail: "file · absent · run 2", result: { ...result, collector: "file", outcome: "healthy",
@@ -737,10 +738,11 @@ describe("Interactive dashboard", () => {
     let samples: unknown[] = [deadline];
     let older: unknown[] = [];
     let summary = deadline;
+    let report: number | null = reportedPolicy.report_within_ms;
     const handle = initChecks(document, async input => {
       if (input === statusPath) return jsonResponse({ captured_at_ms: 10, server, checks: [{ ...check, latest: summary }], agents: [] });
       if (input === "/api/v1/checks/volume") return jsonResponse({
-        ...check, latest, ...reportedPolicy, interval_ms: 1000, timeout_ms: 0, expected_status: null, follow_redirects: null,
+        ...check, latest, ...reportedPolicy, report_within_ms: report, success_within_ms: 60000, interval_ms: 1000, timeout_ms: 0, expected_status: null, follow_redirects: null,
       });
       return jsonResponse(String(input).includes("cursor=") ? { samples: older, next_cursor: null } : { samples, next_cursor: "next" });
     })!;
@@ -787,7 +789,18 @@ describe("Interactive dashboard", () => {
         await Bun.sleep(0);
         expect(ui.main.querySelectorAll("[data-vigilo-history] tbody tr")).toHaveLength(1);
       }
+      report = null;
+      await handle.refresh();
+      expect(ui.live.textContent).toContain("Live");
       older = [mount];
+      more().click();
+      await Bun.sleep(0);
+      expect(ui.main.querySelectorAll("[data-vigilo-history] tbody tr")).toHaveLength(1);
+      samples = [mount];
+      await rejected();
+      samples = [deadline];
+      report = reportedPolicy.report_within_ms;
+      await handle.refresh();
       more().click();
       await Bun.sleep(0);
       expect(ui.main.querySelectorAll("[data-vigilo-history] tbody tr")).toHaveLength(2);

@@ -18,7 +18,6 @@ import {
   matchesSource,
   historyFor,
   isStatus,
-  checkSource,
   inventorySources,
   formatRelativeAge,
   formatTlsExpiry,
@@ -179,15 +178,13 @@ export function initChecks(doc: Document = document, fetchFn: typeof fetch = fet
       // a poll can advance the first page while its cursor is in flight
       const current = state.selection;
       if (current.kind === "pending") return;
-      const source = checkSource(current.detail, sources.get(current.id), older.samples);
-      const kind = checkReports(kinds.get(current.id), [
+      const kind = checkReports(current.detail, kinds.get(current.id), [
         ...evidence(current),
         ...(current === previous ? [] : evidence(previous)),
         ...older.samples,
       ]);
       const samples = mergeHistorySamples(current.samples, current === previous ? [] : previous.samples, older.samples);
       const cursor = samples.length >= MAX_HISTORY_SAMPLES ? null : older.next_cursor;
-      sources.set(current.id, source);
       if (kind) kinds.set(current.id, kind);
       state.selection = { ...current, kind: "paged", samples, cursor };
     } catch {
@@ -245,9 +242,9 @@ export function initChecks(doc: Document = document, fetchFn: typeof fetch = fet
           !matchesSource(next.get(detail.id), detail.source)
         )
           throw new Error("Invalid check");
-        next.set(detail.id, checkSource(detail, detail.source, history.samples));
+        next.set(detail.id, detail.source);
         const current = state.selection;
-        const kind = checkReports(nextKinds.get(detail.id) ?? kinds.get(detail.id), [
+        const kind = checkReports(detail, nextKinds.get(detail.id) ?? kinds.get(detail.id), [
           detail.latest,
           ...history.samples,
           ...evidence(current),

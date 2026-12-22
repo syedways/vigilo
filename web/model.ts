@@ -469,14 +469,16 @@ function addRun(runs: Map<string, ReportResult>, key: string, result: ReportResu
 }
 
 // compare every available result for this check and source before deduplicating or dropping old rows.
-export function checkReports(known: ReportKind | undefined, samples: readonly (Sample | null)[]) {
+export function checkReports(detail: CheckDetail, known: ReportKind | undefined, samples: readonly (Sample | null)[]) {
   const runs = new Map<string, ReportResult>();
   for (const sample of samples) {
+    if (sample && sample.source !== detail.source) throw new Error("Invalid check source");
     const result = sample?.result;
     if (!result) continue;
     known = mergeKind(known, result.collector ?? "job");
     if (!addRun(runs, runKey(result), result)) throw new Error("Conflicting run");
   }
+  if (known && known !== "job" && !detail.report_within_ms) throw new Error("Invalid report kind");
   return known;
 }
 
@@ -485,16 +487,11 @@ export function matchesSource(known: string | null | undefined, source: string) 
   return known === undefined || (known === null ? source !== "server" : known === source);
 }
 
-export function checkSource(check: CheckInfo, known: string | null | undefined, samples: readonly Sample[] = []) {
+function checkSource(check: CheckInfo, known: string | null | undefined) {
   // HTTP and TCP probes share a source even when the probe kind changes.
   const reported = check.kind === "reported";
-  const source = reported ? (check.latest?.source ?? samples[0]?.source ?? known ?? null) : "server";
-  if (
-    source &&
-    ((reported && source === "server") ||
-      !matchesSource(known, source) ||
-      samples.some((sample) => sample.source !== source))
-  )
+  const source = reported ? (check.latest?.source ?? known ?? null) : "server";
+  if (source && ((reported && source === "server") || !matchesSource(known, source)))
     throw new Error("Invalid check source");
   return source;
 }
@@ -838,7 +835,7 @@ export function selectStatusMessage(
 export function formatDurationMs(ms: number): string {
   const safe = Math.max(0, Math.round(ms));
   if (safe < 1000) return `${safe} ms`;
-  if (safe < 60_000 && safe % 1000) return `${(safe / 1000).toFixed(1)}s`;
+  if (safe % 1000) return `${safe / 1000}s`;
   return formatUptime(safe);
 }
 
