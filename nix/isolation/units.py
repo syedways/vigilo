@@ -148,6 +148,14 @@ pin = ["/etc/release", "check", "install", "portable"]
 call(*pin)
 result = subprocess.run(["/etc/release", "check", "run", "portable"], timeout=20)
 assert result.returncode == 2
+# a retargeted credential must never appear as a staged program
+token_alias = Path("/run/portable-token")
+token_alias.symlink_to(credential)
+plan.write_text(connected.replace(str(credential), str(token_alias)))
+call(*pin)
+token_alias.unlink()
+token_alias.symlink_to(probe)
+assert subprocess.run(["/etc/release", "check", "run", "portable"], timeout=20).returncode == 2
 plan.write_text(connected)
 call(*pin)
 changes = json.loads(call(*command, "--apply", str(plan)))
@@ -160,8 +168,11 @@ for replacement in [connected.replace('id = "machine"', 'id = "new"'), local]:
     plan.write_text(replacement)
     call(*pin)
     service = timer.removesuffix(".timer") + ".service"
+    logs = ("journalctl", "-u", service, "--no-pager")
+    previous = call(*logs).count("stale check timer")
     assert subprocess.run(["systemctl", "start", service], timeout=20).returncode != 0
-    assert "stale check timer" in call("journalctl", "-u", service, "--no-pager")
+    call("journalctl", "--sync")
+    assert call(*logs).count("stale check timer") == previous + 1
 assert received.empty()
 receiver.shutdown()
 if original.is_symlink():

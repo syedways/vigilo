@@ -10,7 +10,6 @@ import "go:time"
 import "ascii"
 import "config"
 import "execution"
-import "secret"
 
 const INSTALLED = "/etc/vigilo/checks"
 
@@ -134,10 +133,7 @@ fn plan_for(
     network: false,
     fault: "",
   }
-  let report_token = match plan.delivery {
-    Some(config.Delivery { token: secret.Source.File(file), .. }) => Some(file),
-    _ => None,
-  }
+  let report_token = reporting_file(plan)?
   let destination = if (store_path(path) && plan.explicit_source) || plan.delivery.is_some() {
     Some(execution.Destination { source: plan.source, check: script.report_id })
   } else {

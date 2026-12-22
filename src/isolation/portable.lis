@@ -21,7 +21,7 @@ enum Programs {
 
 struct Snapshot {
   revision: string,
-  declaration: Slice<byte>,
+  plan: config.Plan,
   files: Map<string, Slice<byte>>,
 }
 
@@ -34,7 +34,11 @@ fn trusted_dir(path: string) -> Result<(), error> {
   )
 }
 
-fn installed_file(path: string, limit: int) -> Result<Slice<byte>, error> {
+fn installed_file(
+  path: string,
+  limit: int,
+  token: Option<string>,
+) -> Result<Slice<byte>, error> {
   let fd = unix.Open(path, unix.O_PATH | unix.O_NOFOLLOW | unix.O_CLOEXEC, 0)?
   defer {
     let _ = unix.Close(fd)
@@ -48,6 +52,7 @@ fn installed_file(path: string, limit: int) -> Result<Slice<byte>, error> {
     info.Size <= limit as int64,
     "expected a protected runtime file",
   )?
+  exclude_token(token, info)?
   let file = os.Open(f"/proc/self/fd/{fd}")?
   defer file.Close()
   bounded(file, limit)
@@ -66,7 +71,11 @@ fn snapshot(path: string, uid: int, gid: int) -> Result<Snapshot, error> {
   trusted_dir(path)?
   let dir = path + "/bin"
   trusted_dir(dir)?
-  let declaration = installed_file(path + "/check.toml", 65536)?
+  let declaration = installed_file(path + "/check.toml", 65536, None)?
+  let config.Config.Local(plan) = config.parse(declaration)? else {
+    return Err(errors.New("expected a check declaration"))
+  }
+  let token = reporting_file(plan)?
   let mut identity = f"{path} {uid} {gid} {checksum(declaration)}\n"
   let mut files = Map.new<string, Slice<byte>>()
   let mut left = 16 * 1024 * 1024
@@ -84,12 +93,12 @@ fn snapshot(path: string, uid: int, gid: int) -> Result<Snapshot, error> {
       ascii.only_alnum(name, "._+-") && !name.starts_with("."),
       "unexpected program name",
     )?
-    let data = installed_file(dir + "/" + name, left)?
+    let data = installed_file(dir + "/" + name, left, token)?
     left -= data.length()
     identity += f"{name} {checksum(data)}\n"
     files[name] = data
   }
-  Ok(Snapshot { revision: checksum(identity.bytes()), declaration, files })
+  Ok(Snapshot { revision: checksum(identity.bytes()), plan, files })
 }
 
 fn pin_path(name: string) -> string {
@@ -103,7 +112,7 @@ fn pinned(
   gid: int,
 ) -> Result<Snapshot, error> {
   let bundle = snapshot(path, uid, gid)?
-  let pin = installed_file(pin_path(name), 64)?
+  let pin = installed_file(pin_path(name), 64, None)?
   require(
     bundle.revision == pin as string,
     "deployment changed, repeat check install",
@@ -112,24 +121,11 @@ fn pinned(
 }
 
 fn portable_check(name: string, bundle: Snapshot) -> Result<config.Plan, error> {
-  let config.Config.Local(plan) = config.parse(bundle.declaration)? else {
-    return Err(errors.New("expected a check declaration"))
-  }
+  let plan = bundle.plan
   let Some(script) = plan.scripts.get(name) else {
     return Err(errors.New("check missing"))
   }
   require(script.manifest.credentials.is_empty(), "credential grants disabled")?
-  if let Some(connection) = plan.delivery {
-    let secret.Source.File(path) = connection.token else {
-      return Err(errors.New("expected reporting token file"))
-    }
-    require(
-      plan.explicit_source && filepath.IsAbs(path) &&
-      filepath.Clean(path) == path &&
-      !path.starts_with(INSTALLED + "/"),
-      "expected a separate reporting account and file",
-    )?
-  }
   let program = script.command[0]
   require(
     plan.scripts.length() == 1 && plan.jobs.is_empty() && plan.native.is_empty() &&
@@ -209,4 +205,20 @@ pub fn installed_plan(
   let (uid, gid) = account(name, dir)?
   let bundle = pinned(name, dir, uid, gid)?
   Ok((portable_check(name, bundle)?, bundle.revision))
+}
+
+fn reporting_file(plan: config.Plan) -> Result<Option<string>, error> {
+  if let Some(connection) = plan.delivery {
+    let secret.Source.File(path) = connection.token else {
+      return Err(errors.New("expected reporting token file"))
+    }
+    require(
+      plan.explicit_source && filepath.IsAbs(path) &&
+      filepath.Clean(path) == path &&
+      !path.starts_with(INSTALLED + "/"),
+      "expected a separate reporting account and file",
+    )?
+    return Ok(Some(path))
+  }
+  Ok(None)
 }

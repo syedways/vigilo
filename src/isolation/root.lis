@@ -236,6 +236,19 @@ fn stage(
     stat.Nlink == 1 && (stat.Mode as int & unix.S_IFMT) == unix.S_IFREG,
     "unsafe file",
   )?
+  exclude_token(report_token, stat)?
+  let file = os.Open(f"/proc/self/fd/{fd}")?
+  defer file.Close()
+  let data = bounded(file, 1048576)?
+  os.MkdirAll(filepath.Dir(root + path), 0o755)?
+  os.WriteFile(root + path, data, 0o400)?
+  os.Chown(root + path, gate.uid, gate.gid)
+}
+
+fn exclude_token(
+  report_token: Option<string>,
+  stat: unix.Stat_t,
+) -> Result<(), error> {
   if let Some(token) = report_token {
     let mut private = unix.Stat_t { .. }
     unix.Stat(token, &private)?
@@ -244,10 +257,5 @@ fn stage(
       "reporting token is not an input",
     )?
   }
-  let file = os.Open(f"/proc/self/fd/{fd}")?
-  defer file.Close()
-  let data = bounded(file, 1048576)?
-  os.MkdirAll(filepath.Dir(root + path), 0o755)?
-  os.WriteFile(root + path, data, 0o400)?
-  os.Chown(root + path, gate.uid, gate.gid)
+  Ok(())
 }
