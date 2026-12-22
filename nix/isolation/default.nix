@@ -135,6 +135,7 @@ in
   testScript = ''
     machine.start()
     machine.wait_for_unit("multi-user.target")
+    machine.succeed("mkdir -p /usr/bin && ln -s $(command -v systemd-sysusers) /usr/bin/systemd-sysusers")
     print(machine.succeed("python -u /etc/units.py"))
     print(machine.succeed("python -u /etc/isolation.py"))
     machine.crash()

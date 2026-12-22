@@ -27,13 +27,15 @@ fn prefix(source: string) -> string {
   "vigilo-" + (digest(source).bytes()[..16] as string) + "-"
 }
 
+pub struct UnitSet { token: string, files: Map<string, string> }
+
 // only the delivery service runs with access to the reporting credential.
 // a template instance preserves systemd's completion metadata for each job.
 pub fn render(
   plan: config.Plan,
   binary: string,
   path: string,
-) -> Result<Map<string, string>, error> {
+) -> Result<UnitSet, error> {
   let Some(connection) = plan.delivery else {
     return Err(errors.New("configure the reporting server and token file first"))
   }
@@ -125,5 +127,5 @@ ExecStart={binary} report --systemd --check {check} {queue}
   files["timers.target.d/" + base + "timers.conf"] = "[Unit]\nWants=" +
   strings.Join(timers, " ") +
   "\n"
-  Ok(files)
+  Ok(UnitSet { token, files })
 }

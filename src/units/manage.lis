@@ -180,7 +180,7 @@ fn publish(
 pub fn reconcile(
   root: string,
   source: string,
-  files: Map<string, string>,
+  units: UnitSet,
   apply: bool,
 ) -> Result<Slice<Change>, error> {
   if !safe_path(root) || root == "/" {
@@ -191,9 +191,18 @@ pub fn reconcile(
   let lock = os.Open(root)?
   defer lock.Close()
   unix.Flock(lock.Fd() as int, unix.LOCK_EX | unix.LOCK_NB)?
+  let files = units.files
   let edits = inspect(root, source, files)?
   let mut changes = edits.map(|edit| edit.change)
   if root == "/etc/systemd/system" {
+    // systemd recursively imports a directory supplied to LoadCredential.
+    let mut token = unix.Stat_t { .. }
+    unix.Stat(units.token, &token)?
+    if token.Uid != 0 || token.Mode as int & (unix.S_IFMT | 0o077) != unix.S_IFREG {
+      return Err(errors.New(
+        "expected a private regular token file owned by root",
+      ))
+    }
     let account = reporter(source)
     if let Err(err) = user.Lookup(account) {
       if assert_type<user.UnknownUserError>(err).is_none() { return Err(err) }
