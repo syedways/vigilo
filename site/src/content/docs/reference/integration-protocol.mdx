@@ -24,6 +24,10 @@ vigilo check file --expect present --max-age 24h /data/backup/index
 For a job that already knows its outcome, use the
 [reporting CLI](/reference/reporting-cli/) when the job finishes.
 
+For a custom condition, [schedule a script on NixOS](/docs/run-on-nixos/#schedule-a-script)
+to run it on the host. Use the commands below to validate declarations and
+test results offline.
+
 ## Check a script by exit status
 
 To check that the backup index is nonempty, use a Bash script and a

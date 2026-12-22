@@ -42,6 +42,12 @@ invocation ID when available unless you specify a run ID. If
 unit's `MONITOR_*` variables together. Otherwise it reads `SERVICE_RESULT`,
 `EXIT_CODE`, `EXIT_STATUS` and `INVOCATION_ID`.
 
+For an [isolated script](/docs/run-on-nixos/#schedule-a-script), bind the
+reporter to `vigilo-check-<id>` in the NixOS `jobs` map. A normal supervisor
+exit of 0 means healthy, 1 unhealthy and 2 unavailable. The last two both
+produce a job failure with the corresponding `exit_status`. The report
+covers the whole check and excludes per-output states and measurements.
+
 ## Run local checks
 
 Use `--config PATH` to run all [declared checks](/reference/configuration/#define-local-checks)

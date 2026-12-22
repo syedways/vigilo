@@ -66,6 +66,13 @@ in
     assertions = [
       {
         assertion =
+          !(config.systemd.services ? vigilo-recover-checks)
+          && !lib.any (lib.hasPrefix "vigilo-check-") (builtins.attrNames config.systemd.timers)
+          && !lib.any (lib.hasPrefix "vigilo-c-") (builtins.attrNames config.users.users);
+        message = "Built-in checks and job reporting must leave script execution disabled";
+      }
+      {
+        assertion =
           let
             installed = name: config.systemd.units ? ${name};
             timers = units: installed units.service && installed units.timer;

@@ -14,8 +14,14 @@ to run these checks together and optionally queue or deliver the results.
 
 ## Installed scripts
 
-`vigilo check run` requires a provisioned NixOS check deployment.
-Run an installed check by name as root.
+After you [schedule a script on NixOS](/docs/run-on-nixos/#schedule-a-script),
+you can run the installed check manually as root. This bypasses the
+supervisor service's reporting hook. With the `vigilo` flake input in
+scope, add the CLI to your system path and rebuild.
+
+```nix
+environment.systemPackages = [ vigilo.packages.x86_64-linux.default ];
+```
 
 ```sh
 sudo vigilo check run nonempty
