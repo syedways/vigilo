@@ -19,11 +19,7 @@ type SampleSummary = { source: string; checked_at_ms: number; duration_ms: numbe
 const collectors = ["systemd", "file", "mount", "script"] as const;
 export type Collector = (typeof collectors)[number];
 type ReportResult = { run_id: string; observed_at_ms: number; collector?: Collector };
-export type Sample = SampleSummary & {
-  tls_expires_at_ms: number | null;
-  detail: string | null;
-  result: ReportResult | null;
-};
+export type Sample = SampleSummary & { tls_expires_at_ms: number | null; detail: string | null; result: Report | null };
 
 export interface CheckInfo<T = SampleSummary> {
   id: string;
@@ -568,6 +564,15 @@ function threshold(value: unknown) {
   return nonnegative(value) && value > 0 && value <= 1000;
 }
 
+// Only compare evidence from the runner's own response. Service detail and status refresh separately.
+function observedRunnerState(unit: Record<string, string | number> | null) {
+  if (!unit?.service_type || unit.active_state === "maintenance") return "unavailable";
+  if (unit.active_state === "active") return "running";
+  if (unit.active_state === "inactive") return "stopped";
+  if (unit.active_state === "failed") return "failed";
+  return "transitioning";
+}
+
 function validGuest(guest: unknown, check: CheckInfo<Sample>, source: string) {
   if (guest === null) return true;
   if (!record(guest)) return false;
@@ -594,7 +599,10 @@ function validGuest(guest: unknown, check: CheckInfo<Sample>, source: string) {
     source === guest.source &&
     (state !== "missing" || check.stale) &&
     (check.latest !== null || observed === null) &&
-    (!result || (result.collector === "systemd" && result.observed_at_ms === observed))
+    (!result ||
+      (result.collector === "systemd" &&
+        result.observed_at_ms === observed &&
+        (state === "missing" || state === observedRunnerState(result.evidence))))
   );
 }
 

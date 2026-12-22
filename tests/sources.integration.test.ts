@@ -260,6 +260,14 @@ it("links probes to current runner evidence independently of probe results and d
         expect(detail.guest).toEqual({ ...link, state, observed_at_ms });
         expect(detail.depends_on).toEqual([]);
         if (id !== "runner") expect(detail.latest).toBeNull();
+        else if (detail.latest?.result && state !== "missing") {
+          for (const other of ["running", "failed", "stopped", "transitioning", "unavailable"]) {
+            const response = { ...detail, guest: { ...detail.guest, state: other } };
+            expect(isDetail(response)).toBe(state === other);
+          }
+          const missing = { ...detail.guest, state: "missing" };
+          expect(isDetail({ ...detail, stale: true, guest: missing })).toBe(true);
+        }
       }
     };
     expect((await read(address, "/checks/idle")).guest.services).toEqual([]);
@@ -301,6 +309,14 @@ it("links probes to current runner evidence independently of probe results and d
     await verify("transitioning", observed + 3);
     await post(observed + 4, "unhealthy", "failed", { ...active, active_state: "failed", result: "exit-code" });
     await verify("failed", observed + 4);
+    for (const [i, [outcome, reason, evidence]] of ([
+      ["unhealthy", "unexpected_state", { ...active, active_state: "maintenance" }],
+      ["unhealthy", "missing", { load_state: "not-found", active_state: "inactive" }],
+      ["healthy", "active", { load_state: "loaded", active_state: "active", result: "success" }],
+    ] as const).entries()) {
+      await post(observed + 5 + i, outcome, reason, evidence);
+      await verify("unavailable", observed + 5 + i);
+    }
     expect(JSON.stringify(await read(address, "/status?view=summary"))).not.toContain("App.1");
   });
 });

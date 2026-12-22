@@ -109,6 +109,12 @@ in `evidence`. Each is an optional integer from 0 to 9007199254740991.
 Omit unavailable counters. Timers and unloaded units cannot include them.
 The monitoring API preserves the values in source and check results.
 
+Upgrade the server before upgrading systemd collectors. Collectors send
+available counters automatically. A server that does not recognize them
+rejects the entire batch. After upgrading the server, [retry rejected
+batches](/reference/reporting-cli/#resolve-delivery-errors) with
+`collect --flush --retry-exhausted`.
+
 ```json
 {
   "source": "storage",
