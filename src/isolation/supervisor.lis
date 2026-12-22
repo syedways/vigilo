@@ -210,7 +210,7 @@ fn supervise(
   ))?
   execution.cleaned(db, run).map_err(|_| journal_error)?
   match completion {
-    Completion.Observed(entries) => Ok(summary(entries)),
+    Completion.Observed(_, status) => Ok(status),
     Completion.Stopped(outcome) => Err(failure(outcome)),
   }
 }

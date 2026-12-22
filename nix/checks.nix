@@ -164,11 +164,29 @@ in
         inherit (config.services.vigilo) server agent;
         registered = builtins.attrValues server.sources ++ builtins.attrValues server.readers;
         actions = builtins.attrValues server.notifications ++ builtins.attrValues server.automations;
+        settingsFiles =
+          value:
+          if builtins.isList value then
+            lib.concatMap settingsFiles value
+          else if builtins.isAttrs value && !lib.isDerivation value then
+            lib.concatLists (
+              lib.mapAttrsToList (
+                key: field:
+                if lib.hasSuffix "_file" key && (builtins.isString field || builtins.isPath field) then
+                  [ (toString field) ]
+                else
+                  settingsFiles field
+              ) value
+            )
+          else
+            [ ];
         # include inactive credentials so staging a rotation never grants access.
         secrets = [
           server.admin.passwordFile
           agent.tokenFile
         ]
+        ++ settingsFiles server.settings
+        ++ settingsFiles agent.settings
         ++ (map (entry: entry.tokenFile) (
           builtins.attrValues reporters ++ builtins.attrValues server.agents
         ))

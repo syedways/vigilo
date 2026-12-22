@@ -162,7 +162,7 @@ fn invoke(
   execution.cleaned(db, run)?
   if silent { require(waited, "helper never waited")? }
   fmt.Println("started", marker)
-  if let Completion.Observed(entries) = completion {
+  if let Completion.Observed(entries, _) = completion {
     if name == "python" {
       let expected = script.manifest.response(
         os.ReadFile("/etc/python/response.json")?,

@@ -53,6 +53,9 @@ let
         services.vigilo = {
           inherit checks;
           reporters.nas = plan.reporters.nas // reporter;
+          agent.settings.token_file = "/data/agent";
+          server.settings.admin.password_file = "/data/admin";
+          server.settings.notifications.notice.header_secrets.auth.value_file = "/data/header";
           server.sources.other = {
             tokenFile = "/data/current";
             previousTokenFile = "/data/previous";
@@ -100,6 +103,9 @@ in
             [
               "/data/current"
               "/data/previous"
+              "/data/admin"
+              "/data/header"
+              "/data/agent"
             ];
         message = "Local scripts must not read either server reporting credential";
       }

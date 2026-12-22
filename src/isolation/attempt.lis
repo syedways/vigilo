@@ -81,7 +81,7 @@ fn facts(
 }
 
 enum Completion {
-  Observed(Slice<integration.Observation>),
+  Observed(Slice<integration.Observation>, Summary),
   Stopped(execution.Outcome),
 }
 
@@ -91,8 +91,11 @@ fn complete(
   plan: Plan,
   result: Result<Evidence, error>,
 ) -> Result<Completion, error> {
-  let observations = result.ok().and_then(|e| facts(plan.manifest, e).ok())
-  let observed = observations.map(|entries| match summary(entries).status {
+  let observations = result
+    .ok()
+    .and_then(|e| facts(plan.manifest, e).ok())
+    .map(|entries| (entries, summary(entries)))
+  let observed = observations.map(|pair| match pair.1.status {
     "healthy" => agent.ScriptResult.Passed,
     "unhealthy" => agent.ScriptResult.Failed,
     _ => agent.ScriptResult.Unobserved,
@@ -115,8 +118,8 @@ fn complete(
     )
   })?
   match (outcome, observations) {
-    (execution.Outcome.Exited(_, true), Some(entries)) => Ok(
-      Completion.Observed(entries),
+    (execution.Outcome.Exited(_, true), Some((entries, status))) => Ok(
+      Completion.Observed(entries, status),
     ),
     _ => Ok(Completion.Stopped(outcome)),
   }
