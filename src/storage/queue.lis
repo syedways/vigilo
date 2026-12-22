@@ -15,6 +15,25 @@ const MAX_BATCHES = 256
 
 const MAX_ATTEMPTS = 32
 
+const LEASE_MS: int64 = 15000
+
+const MAX_RETRY_MS: int64 = 300000
+
+// a backwards clock step can strand work behind a deadline further away
+// than the largest allowed delay. persist one bounded wait, even on restart.
+fn bound_waits(db: mut Ref<sql.DB>, now: int64) -> Result<(), error> {
+  let _ = db.Exec(
+    "UPDATE batches SET
+    lease_until = MIN(lease_until,?1),
+    retry_at = CASE WHEN retry_at > ?2 THEN ?3 ELSE retry_at END
+    WHERE lease_until > ?1 OR retry_at > ?2",
+    now + LEASE_MS,
+    now + MAX_RETRY_MS,
+    now + retry_delay_ms(0),
+  )?
+  Ok(())
+}
+
 // a queue is private to one source, even when it is empty.
 pub fn open_queue(
   path: string,
@@ -122,6 +141,7 @@ pub fn queue_status(
   db: mut Ref<sql.DB>,
   pause: Option<bool>,
 ) -> Result<QueueSummary, error> {
+  bound_waits(db, time.Now().UnixMilli())?
   let mut tx = db.Begin()?
   defer tx.Rollback()
   if let Some(value) = pause {
@@ -201,7 +221,7 @@ fn claim(
     }
     return Ok(None)
   }
-  item.lease = now + 15000
+  item.lease = now + LEASE_MS
   // a clock correction can repeat a lease expiry. identify each claim independently.
   tx
     .QueryRow(
@@ -227,7 +247,7 @@ fn retry_delay_ms(failures: int) -> int64 {
   for _ in 0..min(failures, 6) {
     delay *= 2
   }
-  min(delay, 300000)
+  min(delay, MAX_RETRY_MS)
 }
 
 impl Delivery {
@@ -301,6 +321,8 @@ pub fn flush_queue(
   mode: FlushMode,
   send: fn(string) -> Result<(), error>,
 ) -> Result<(), error> {
+  if let Some(err) = ctx.Err() { return Err(err) }
+  bound_waits(db, time.Now().UnixMilli())?
   if mode == FlushMode.RetryExhausted {
     let mut tx = db.BeginTx(ctx, None)?
     defer tx.Rollback()

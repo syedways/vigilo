@@ -92,6 +92,17 @@ it("preserves local observations through offline delivery, rotation and replay",
     runVigilo([...flush, "--due-only"]);
     expect(JSON.parse(runVigilo([...local, "--status"]).stdout).queued).toBe(0);
 
+    // a reused run id with different evidence is irrecoverable
+    const conflict = join(fixture.path, "conflict.db");
+    const isolated = ["collect", "--source", source, "--queue", conflict];
+    const corrected = JSON.stringify([{ ...results[0], observed_at_ms: observed + 1 }]);
+    runVigilo(isolated, 0, corrected);
+    runVigilo(isolated, 0, input);
+    expect(runVigilo([...isolated, "--flush", "--token-file", tokenFile, "--server-url", address], 1).stderr).toContain("rejected");
+    expect(JSON.parse(runVigilo([...isolated, "--quiesce"]).stdout)).toMatchObject({
+      queued: 1, rejected: 1, last_rejection_http: 400, drained: false,
+    });
+
     // Fill the queue with two ready batches and 254 exhausted ones.
     using db = new Database(queue, { create: false });
     db.run("INSERT INTO batches(payload) VALUES (?), (?)", input, input);

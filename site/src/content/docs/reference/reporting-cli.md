@@ -222,6 +222,17 @@ once `--status` shows `drained: true` (quiesced and empty). Keep the database
 and incident history. A check ID stays bound to its source and collector.
 Use `--resume` before restarting any remaining producers or rolling back.
 
+A conflicting run ID cannot be fixed by retrying the same payload. If the
+only remaining batches are irrecoverable, keep the source quiesced. Check
+that `queued` equals `rejected` and verify each rejected run against server
+history. Keep any unresolved expectation active. Stop delivery and all
+writers before archiving the entire queue and sidecars together in private
+storage. Retain this evidence with the incident records. Never reuse a run
+ID for different evidence. Initialize a fresh queue at the configured path
+by running a flush as its owner, quiesce it and confirm it is drained.
+Only retire expectations once all evidence has been reconciled. Resume
+the new queue before restarting any remaining producers and delivery.
+
 The queue schema changed. Before upgrading, stop producers, flush with the
 previous release and retain the old file. Use a fresh path for the new queue.
 For a fixed path on NixOS or systemd, stop all writers and delivery after

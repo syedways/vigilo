@@ -310,3 +310,32 @@ fn retrying_a_rejection_cannot_overtake_a_live_claim() -> Result<(), error> {
   assert !called && info.queued == 1 && info.rejected == 1
   Ok(())
 }
+
+#[test]
+fn correcting_a_fast_clock_bounds_abandoned_leases_and_backoff() -> Result<(), error> {
+  let dir = os.MkdirTemp("", "vigilo-clock-")?
+  defer {
+    let _ = os.RemoveAll(dir)
+  }
+  let path = filepath.Join(dir, "queue.db")
+  let mut db = open_queue(path, "nas")?
+  enqueue(db, "batch")?
+  let assert Some(first) = claim(db, 86401000, true)?
+  db.Close()?
+  let mut restarted = open_queue(path, "nas")?
+  defer restarted.Close()
+  bound_waits(restarted, 1000)?
+  bound_waits(restarted, 2000)?
+  assert claim(restarted, 15999, true).is_err()
+  let assert Some(retry) = claim(restarted, 16000, true)?
+  assert retry.generation > first.generation
+  assert first.finish(restarted, QueueCompletion.Sent).is_err()
+  let failed = QueueCompletion.Failed(errors.New("offline"), 86416000)
+  let _ = retry.finish(restarted, failed)
+  bound_waits(restarted, 16000)?
+  bound_waits(restarted, 17000)?
+  let assert None = claim(restarted, 20999, true)?
+  let assert Some(last) = claim(restarted, 21000, true)?
+  assert last.failures == 1
+  last.finish(restarted, QueueCompletion.Sent)
+}
