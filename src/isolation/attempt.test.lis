@@ -1,0 +1,135 @@
+import "go:context"
+import "go:errors"
+import "go:os"
+import "go:time"
+
+import "execution"
+import "integration"
+
+#[test]
+fn elapsed_time_cannot_be_restored_by_a_clock_step() {
+  let end = time.UnixMilli(2000)
+  let before = time.UnixMilli(1900)
+  let active = DecisionTime { at_ms: 1900, verified: true }
+  let expired = DecisionTime { at_ms: 2000, verified: true }
+  assert decision_time(end, 5000, before, Some(4999)) == active
+  assert decision_time(end, 5000, before, Some(5000)) == expired
+  assert decision_time(end, 5000, before, Some(5001)) == expired
+  assert decision_time(end, 5000, end, Some(4999)) == expired
+  assert decision_time(end, 5000, end, None) == expired
+  assert decision_time(end, 5000, before, None).checked().is_err()
+}
+
+#[test]
+fn reservation_diagnostics_use_the_original_deadline_check() -> Result<(), error> {
+  let dir = os.MkdirTemp("", "vigilo-admission-")?
+  defer {
+    let _ = os.RemoveAll(dir)
+  }
+  let mut db = execution.open(dir + "/attempts.db")?
+  defer db.Close()
+  let request = execution.Request {
+    run: "one",
+    task_id: "check",
+    trigger: "tick",
+    revision: "v1",
+    unit: "one.service",
+    deadline_ms: 2000,
+  }
+  let mut samples = 0
+  let assert Err(expired) = reserve(db, request, || {
+    samples += 1
+    Ok(2000)
+  })
+  assert samples == 1
+  assert expired.Error() == "check timed out"
+  let assert Err(clock) = reserve(db, request, || Err(errors.New("clock failed")))
+  assert clock.Error() == "cannot reserve check"
+  reserve(db, request, || Ok(1999))?
+  let assert Err(busy) = reserve(db, request, || Ok(1999))
+  assert busy.Error() == "duplicate trigger or no available check slot"
+  let assert Err(late_replay) = reserve(db, request, || Ok(2000))
+  assert late_replay.Error() == "check timed out"
+  db.Close()?
+  let assert Err(closed) = reserve(db, request, || Ok(1999))
+  assert closed.Error() == "cannot reserve check"
+  Ok(())
+}
+
+#[test]
+fn elapsed_deadline_applies_to_evidence_and_cancellation() -> Result<(), error> {
+  let dir = os.MkdirTemp("", "vigilo-deadline-")?
+  defer {
+    let _ = os.RemoveAll(dir)
+  }
+  let mut db = execution.open(dir + "/attempts.db")?
+  defer db.Close()
+  let manifest = integration.exit_manifest("check")?
+  let runtime = execution.Runtime {
+    boot: "boot",
+    invocation: "invocation",
+    cgroup: "/check",
+    pid: 23,
+    start: 5,
+  }
+  let policy = execution.Policy {
+    revision: "v1",
+    authorized: true,
+    eligibility: execution.Eligibility.Eligible,
+    now_ms: 1000,
+  }
+  // the wall deadline remains well ahead, but the boot deadline has passed.
+  let deadline = time.Now().Add(time.Hour)
+  for (run, expected) in [
+    ("release", execution.Outcome.Timeout),
+    ("exit", execution.Outcome.Timeout),
+    ("cancel", execution.Outcome.Timeout),
+    ("lost", execution.Outcome.Uncertain),
+    ("prior", execution.Outcome.Canceled),
+  ] {
+    let plan = Plan {
+      task_id: "check",
+      manifest,
+      deadline,
+      gate: Gate { run, revision: "v1", until_ms: 0, .. },
+      ..,
+    }
+    let request = plan.request(run)
+    let assert Err(expired) = reserve(db, request, || plan.sample().checked())
+    assert expired.Error() == "check timed out"
+    let assert Ok(true) = execution.reserve(db, request, 900)
+    let assert Ok(true) = execution.ready(db, run, runtime)
+    if run == "release" {
+      let assert Ok(false) = execution.release(db, run, || plan.policy(
+        true,
+        policy.eligibility,
+        policy.revision,
+      ))
+    } else {
+      let assert Ok(true) = execution.release(db, run, || policy)
+      let assert Ok(true) = execution.running(db, run)
+    }
+    if run == "prior" {
+      let _ = execution.finish(db, run, execution.Outcome.Canceled, 1100)?
+    }
+    if run == "cancel" { plan.cancel(db)? }
+    if run == "release" || run == "cancel" {
+      let assert Some(stopped) = execution.get(db, run)?.terminal
+      assert stopped.outcome == expected
+    }
+    let result = if run == "lost" || run == "release" {
+      Err(errors.New("lost"))
+    } else {
+      Ok(Evidence { reason: Exit.Normal(0), response: Some([]) })
+    }
+    let assert Completion.Stopped(outcome) = complete(
+      context.Background(),
+      db,
+      plan,
+      result,
+    )?
+    assert outcome == expected
+    execution.cleaned(db, run)?
+  }
+  Ok(())
+}

@@ -1,0 +1,87 @@
+import "go:context"
+import "go:os/exec"
+import "go:strings"
+import "go:time"
+
+// the vm profile supports one point-to-point network grant. there is no
+// default route, host loopback, ipv6 socket or resolver. attach the peer
+// only after installing both the grant and an independent outer limit.
+pub struct Destination {
+  pub ip: string,
+  pub port: int,
+}
+
+fn ip(args: Slice<string>) -> Result<string, error> {
+  let (ctx, cancel) = context.WithTimeout(context.Background(), 5 * time.Second)
+  defer cancel()
+  let mut command = exec.CommandContext(
+    ctx,
+    "/run/current-system/sw/bin/ip",
+    args...,
+  )
+  Ok(command.Output()? as string)
+}
+
+fn nft(name: string, args: Slice<string>) -> Result<string, error> {
+  ip(["netns", "exec", name, "/run/current-system/sw/bin/nft"].append(args...))
+}
+
+fn policy(name: string) -> Result<string, error> {
+  nft(name, ["--numeric", "list", "ruleset"])
+}
+
+fn setup_network(name: string, target: Destination) -> Result<string, error> {
+  require(
+    target.ip == "192.0.2.1" && target.port > 0 && target.port <= 65535,
+    "unsupported address",
+  )?
+  let _ = ip(["netns", "add", name])?
+  for (table, priority) in [("guard", -10), ("grant", 0)] {
+    let _ = nft(name, [
+      f"table inet {table} {{ chain out {{ type filter hook output priority {priority}; policy drop; ip daddr {target.ip} tcp dport {target.port} accept; reject; }}; }}",
+    ])?
+  }
+  let expected = policy(name)?
+  require(
+    strings.Count(expected, "policy drop") == 2 &&
+    strings.Count(
+      expected,
+      f"ip daddr {target.ip} tcp dport {target.port} accept",
+    ) ==
+    2,
+    "network policy",
+  )?
+  let _ = ip([
+    "link",
+    "add",
+    "vigilo-peer",
+    "type",
+    "veth",
+    "peer",
+    "name",
+    "eth0",
+    "netns",
+    name,
+  ])?
+  let _ = ip(["address", "add", target.ip + "/29", "dev", "vigilo-peer"])?
+  let _ = ip(["link", "set", "vigilo-peer", "up"])?
+  let _ = ip(["-n", name, "address", "add", "192.0.2.2/29", "dev", "eth0"])?
+  let _ = ip(["-n", name, "link", "set", "eth0", "up"])?
+  Ok(expected)
+}
+
+fn network_intact(name: string, expected: string) -> bool {
+  expected.is_empty() || policy(name).ok() == Some(expected)
+}
+
+fn drop_network(name: string) -> Result<(), error> {
+  if absent("/run/netns/" + name) { return Ok(()) }
+  // a retained socket can outlive the namespace path. remove the link
+  // from inside the owned namespace before dropping the final name.
+  let links = ip(["-n", name, "-o", "link", "show"])?
+  if links.contains(": eth0@") {
+    let _ = ip(["-n", name, "link", "delete", "eth0"])?
+  }
+  let _ = ip(["netns", "delete", name])?
+  require(absent("/run/netns/" + name), "namespace retained")
+}

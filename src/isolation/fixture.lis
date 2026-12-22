@@ -1,0 +1,199 @@
+import "go:context"
+import "go:database/sql"
+import "go:errors"
+import "go:fmt"
+import "go:golang.org/x/sys/unix"
+import "go:os"
+import "go:reflect"
+import "go:strings"
+import "go:time"
+
+import "config"
+import "execution"
+import "integration"
+
+const ROOT = "/run/vigilo-launch/"
+
+fn wait_for_resume(plan: Plan) -> Result<(), error> {
+  while absent(plan.root + "/resume") {
+    require(time.Until(plan.deadline) > 0, "fixture timeout")?
+    time.Sleep(50 * time.Millisecond)
+  }
+  Ok(())
+}
+
+fn invoke(
+  db: mut Ref<sql.DB>,
+  name: string,
+  scenario: string,
+  trigger: string,
+) -> Result<(), error> {
+  let (uid, profile, script) = match name {
+    "bash" | "python" => {
+      let (uid, key) = if name == "bash" {
+        (1201, "nonempty")
+      } else {
+        (1202, "sample")
+      }
+      let config.Config.Checks(checks) = config.load(f"/etc/{name}/checks.toml")? else {
+        return Err(errors.New("missing check"))
+      }
+      let script = checks.get(key).ok_or_else(|| errors.New("missing task"))?
+      let command = match (name, scenario) {
+        ("python", "malformed-json") => ["/bin/bash", "-c", "printf '{'"],
+        ("python", "missing-json") => ["/bin/bash", "-c", "exit 0"],
+        ("python", "failed-json") => ["/bin/bash", "-c", "collector && exit 23"],
+        _ => script.command,
+      }
+      (uid, name, config.Script { command, ..script })
+    },
+    "probe" | "sibling" => {
+      let uid = if name == "probe" { 1203 } else { 1204 }
+      let command = ["/bin/python3", "-I", "/bin/probe.py", scenario]
+      let contract = integration.parse_manifest(
+        os.ReadFile("/etc/probe/manifest.json")?,
+      )?
+      (uid, "probe", config.Script { command, manifest: contract, .. })
+    },
+    _ => return Err(errors.New("unknown task")),
+  }
+  let run = strings.ReplaceAll(read("/proc/sys/kernel/random/uuid")?, "-", "")
+  let timeout = match scenario {
+    "short-silent" => 1,
+    "timeout" | "expired" | "late" | "orphan" => 5,
+    _ => 30,
+  }
+  let deadline = time.Now().Add((timeout as time.Duration) * time.Second)
+  let until_ms = boottime_ms()? + (timeout * 1000) as int64
+  let credential = match (profile, script.manifest.credentials) {
+    ("probe", ["key"]) => Some(name),
+    ("python" | "bash", []) => None,
+    _ => return Err(errors.New("unsupported credential grant")),
+  }
+  let network = match (name, scenario) {
+    ("probe", "network" | "revoke" | "missing-rules") => Some(
+      Destination { ip: "192.0.2.1", port: 8443 },
+    ),
+    _ => None,
+  }
+  let gate = Gate {
+    run,
+    uid,
+    gid: uid,
+    argv: script.command,
+    revision: "r1",
+    until_ms,
+    fault: scenario,
+    network: network.is_some(),
+  }
+  let plan = Plan {
+    task_id: name,
+    manifest: script.manifest,
+    gate,
+    limits: limits(),
+    deployment: None,
+    paths: script.read_only_paths,
+    credential,
+    network,
+    root: ROOT + run,
+    bin: read(f"/etc/runtime/{profile}/bin")?,
+    closure: strings.Fields(read(f"/etc/runtime/{profile}/closure")?),
+    input: script.request,
+    deadline,
+  }
+  let request = plan.request(trigger)
+  reserve(db, request, || plan.sample().checked())?
+  let permit = |id: execution.Runtime, verify: fn() -> Result<(), error>| -> Result<bool, error> {
+    require(execution.ready(db, run, id)?, "ready")?
+    if scenario == "lost" { os.Exit(77) }
+    if scenario == "cancel" { plan.cancel(db)? }
+    if scenario == "expired" { time.Sleep(time.Until(deadline)) }
+    if scenario == "replace" || scenario == "changed" {
+      wait_for_resume(plan)?
+      verify()?
+    }
+    let revision = if scenario == "revised" { "r2" } else { gate.revision }
+    let eligibility = if scenario == "ineligible" {
+      execution.Eligibility.Ineligible
+    } else {
+      execution.Eligibility.Eligible
+    }
+    let released = execution.release(db, run, || plan.policy(
+      scenario != "revoked",
+      eligibility,
+      revision,
+    ))?
+    if scenario == "committed" { os.Exit(77) }
+    if released && scenario == "changed-after-commit" { wait_for_resume(plan)? }
+    Ok(released)
+  }
+  let result = plan.launch(
+    permit,
+    || {
+      if scenario == "sent" || scenario == "orphan" { os.Exit(77) }
+      execution.running(db, run)
+    },
+    || {
+      if scenario == "cancel-running" && !absent(plan.root + "/tmp/children") {
+        plan.cancel(db)?
+      }
+      Ok(execution.get(db, run)?.terminal.is_some())
+    },
+  )
+  if scenario == "late" { time.Sleep(time.Until(deadline)) }
+  let ctx = if scenario == "cancel-complete" {
+    let Ok(Evidence { reason: Exit.Normal(0), response: Some(_) }) = result else {
+      return Err(errors.New("expected successful exit"))
+    }
+    let (stopped, cancel) = context.WithCancel(context.Background())
+    cancel()
+    stopped
+  } else {
+    context.Background()
+  }
+  let completion = complete(ctx, db, plan, result)?
+  let marker = !absent(plan.root + "/tmp/started")
+  let silent = scenario == "short-silent" || scenario == "silent"
+  let waited = silent && !absent(plan.root + "/tmp/waiting")
+  if scenario == "interrupted" { os.Exit(77) }
+  clean(plan.root, request.unit, network.is_some())?
+  execution.cleaned(db, run)?
+  if silent { require(waited, "helper never waited")? }
+  fmt.Println("started", marker)
+  if let Completion.Observed(entries) = completion {
+    if name == "python" {
+      let expected = script.manifest.response(
+        os.ReadFile("/etc/python/response.json")?,
+      )?
+      require(reflect.DeepEqual(entries, expected), "fixture differs")?
+    }
+    for entry in entries {
+      fmt.Println(entry.key, entry.status())
+    }
+  }
+  Ok(())
+}
+
+pub fn fixture(args: Slice<string>) -> Result<(), error> {
+  // supervisors share the journal. recovery exclusively owns abandoned runs.
+  let directory = os.Open("/var/lib/vigilo-vm")?
+  defer directory.Close()
+  let lock = match args {
+    ["recover"] => unix.LOCK_EX,
+    _ => unix.LOCK_SH,
+  }
+  unix.Flock(directory.Fd() as int, lock | unix.LOCK_NB)?
+  let mut db = execution.open("/var/lib/vigilo-vm/attempts.db")?
+  defer db.Close()
+  match args {
+    ["run", name, scenario, trigger] => invoke(db, name, scenario, trigger),
+    ["recover"] => {
+      let mut complete = true
+      for pending in execution.pending(db)? {
+        if inspect(ROOT, db, pending.request).is_err() { complete = false }
+      }
+      require(complete, "recovery incomplete")
+    },
+    _ => Err(errors.New("unsupported command")),
+  }
+}

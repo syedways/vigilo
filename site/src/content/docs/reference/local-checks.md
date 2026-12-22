@@ -1,15 +1,76 @@
 ---
 title: Local checks
-description: Check files, mounts and systemd units offline and read the results as JSON.
+description: Check files, mounts, systemd units and installed scripts offline.
 ---
 
-Run `vigilo check` on the host you want to inspect. Each command works
-without a Vigilo server, agent, configuration or credentials. It prints one
-JSON object on stdout and exits with status 0 for `healthy` or 1 for
-`unhealthy` and `unavailable`. Invalid arguments exit with status 1 and a
-diagnostic on stderr without printing JSON. No check sends or queues a report.
+Run `vigilo check` on the host you want to inspect. Each check prints one JSON
+object on stdout. No check needs a Vigilo server or sends or queues a report.
+
+The file, mount and systemd checks require no configuration. They exit
+with status 0 for `healthy` or 1 for `unhealthy` and `unavailable`.
+Invalid arguments exit 1 and print a diagnostic on stderr without JSON.
 Use [`vigilo collect --config`](/reference/reporting-cli/#run-local-checks)
 to run these checks together and optionally queue or deliver the results.
+
+## Installed scripts
+
+`vigilo check run` requires a provisioned NixOS check deployment.
+Run an installed check by name as root.
+
+```sh
+sudo vigilo check run nonempty
+```
+
+The name selects a deployed check under `/etc/vigilo/checks/`. The command
+accepts no program, arguments or configuration path. To test a definition
+or validate saved results without starting it, use `vigilo integration check`.
+
+A successful run of a simple exit-status check prints this result.
+
+```json
+{"status":"healthy","outputs":{"nonempty":"healthy"}}
+```
+
+| Exit | Status | Meaning |
+| --- | --- | --- |
+| 0 | `healthy` | All declared outputs are healthy. |
+| 1 | `unhealthy` | At least one output is unhealthy and none are unavailable. |
+| 2 | `unavailable` | An output is unavailable, the check could not run safely, or the result was invalid. |
+
+A normal nonzero exit from an exit-status check means unhealthy. A structured
+check must exit zero and return all requested outputs. When execution fails,
+the command returns an empty `outputs` object and a diagnostic on stderr.
+It never prints the script's raw stdout or stderr.
+
+### Isolation and file inputs
+
+Each check runs as its own unprivileged account in a transient systemd service
+with a read-only Nix runtime and a fresh private root. It shares the host
+kernel. Install only code and dependencies you trust. The task has no network
+access, host devices or credential grants. Keep secrets out of its arguments
+and settings.
+
+`read_only_paths` grants access to the contents of up to 16 regular files,
+each at most 1 MiB. The launcher copies each approved file into the private root
+at the same absolute path. It refuses symlinks, hard links, overlapping paths
+and mount crossings, including bind mounts and separate filesystems below
+`/`. The script can read every byte you grant. It cannot browse the host
+directory containing the file.
+
+The check has half a CPU, 128 MiB of memory, 16 tasks and 1 MiB of writable
+space shared by `/tmp` and `/scratch`. Each output stream is limited to 64 KiB.
+The configured timeout includes setup. A second run of the same check cannot
+overlap the first. Up to eight checks can hold slots on one host.
+
+### Interrupted runs
+
+The launcher records attempts under `/var/lib/vigilo-checks/` and stages files
+under `/run/vigilo-checks/`. Both directories must be private to root. Each
+invocation checks for abandoned runs before starting. To retry cleanup manually,
+run `sudo vigilo check recover`. It skips live supervisors, stops abandoned
+services only after verifying their identity, and exits 2 if cleanup remains
+incomplete. A mismatched service holds its slot until it can be safely
+reconciled. An uncertain run is never replayed.
 
 ## Files
 

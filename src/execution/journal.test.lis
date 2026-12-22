@@ -34,7 +34,12 @@ fn helper() -> Runtime {
 }
 
 fn authorized() -> Policy {
-  Policy { authorized: true, eligible: true, revision: "v1", now_ms: 1500 }
+  Policy {
+    authorized: true,
+    eligibility: Eligibility.Eligible,
+    revision: "v1",
+    now_ms: 1500,
+  }
 }
 
 fn prepare(
@@ -148,7 +153,21 @@ fn journal_release_requires_readiness_and_current_permission(
   for (run, current, expected) in [
     ("stale", Policy { revision: "v2", ..policy }, Outcome.Refused),
     ("revoked", Policy { authorized: false, ..policy }, Outcome.Refused),
-    ("ineligible", Policy { eligible: false, ..policy }, Outcome.Refused),
+    (
+      "ineligible",
+      Policy { eligibility: Eligibility.Ineligible, ..policy },
+      Outcome.Refused,
+    ),
+    (
+      "canceled",
+      Policy { eligibility: Eligibility.Canceled, ..policy },
+      Outcome.Canceled,
+    ),
+    (
+      "late",
+      Policy { now_ms: 2000, eligibility: Eligibility.Canceled, ..policy },
+      Outcome.Timeout,
+    ),
     ("expired", Policy { now_ms: 2000, ..policy }, Outcome.Timeout),
   ] {
     prepare(t, db, run)?
@@ -290,7 +309,12 @@ fn journal_preserves_the_first_stop_cause_and_result_validity(
     let assert Ok(true) = running(db, id)
     let recorded = finish(db, id, cause, 1999)?
     assert recorded == cause
-    let late = finish(db, id, Outcome.Canceled, 2001)?
+    let mut consulted = false
+    let late = finish_with(db, id, |_| {
+      consulted = true
+      (Outcome.Canceled, 2001)
+    })?
+    assert !consulted
     assert late == cause
     cleaned(db, id)?
   }

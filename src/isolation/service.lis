@@ -1,0 +1,260 @@
+import "go:context"
+import "go:encoding/base64"
+import "go:encoding/json"
+import "go:errors"
+import "go:github.com/godbus/dbus/v5"
+import "go:golang.org/x/sys/unix"
+import "go:os"
+import "go:strconv"
+import "go:time"
+
+import "integration"
+
+const BUS = "org.freedesktop.systemd1"
+
+const MANAGER = "org.freedesktop.systemd1.Manager."
+
+const SERVICE = "org.freedesktop.systemd1.Service"
+
+const UNIT = "org.freedesktop.systemd1.Unit"
+
+// dbus structures use positional fields and exact integer widths.
+pub struct Property {
+  pub name: string,
+  pub data: dbus.Variant,
+}
+
+pub struct Auxiliary {
+  pub name: string,
+  pub properties: Slice<Property>,
+}
+
+pub struct Command {
+  pub program: string,
+  pub argv: Slice<string>,
+  pub ignore_failure: bool,
+}
+
+pub struct Mount {
+  pub source: string,
+  pub target: string,
+  pub optional: bool,
+  pub flags: uint64,
+}
+
+pub struct Descriptor {
+  pub fd: dbus.UnixFD,
+  pub name: string,
+}
+
+pub struct Filter {
+  pub allow: bool,
+  pub names: Slice<string>,
+}
+
+fn property(name: string, value: Unknown) -> Property {
+  Property { name, data: dbus.MakeVariant(value) }
+}
+
+struct Limits { memory: int, cpu_us: int, pids: int, scratch: int }
+
+// each plan has a fresh run identity and fixed collector inputs.
+struct Plan {
+  task_id: string,
+  deployment: Option<string>,
+  paths: Slice<string>,
+  manifest: integration.Manifest,
+  gate: Gate,
+  credential: Option<string>,
+  root: string,
+  bin: string,
+  closure: Slice<string>,
+  input: Slice<byte>,
+  network: Option<Destination>,
+  deadline: time.Time,
+  limits: Limits,
+}
+
+fn unit_name(run: string) -> string {
+  f"vigilo-{run}.service"
+}
+
+impl Plan {
+  fn unit(self) -> string {
+    unit_name(self.gate.run)
+  }
+
+  fn properties(
+    self,
+    ready: Stream,
+    release: Stream,
+    stdout: Stream,
+    stderr: Stream,
+  ) -> Result<Slice<Property>, error> {
+    let user = if self.gate.fault == "user" {
+      "1204"
+    } else {
+      strconv.Itoa(self.gate.uid)
+    }
+    let helper_path = "/helper"
+    let mut mounts = self.closure
+      .map(|path| Mount { source: path, target: path, .. })
+      .append(Mount { source: os.Executable()?, target: helper_path, .. })
+    if self.gate.fault == "undeclared" {
+      mounts = mounts.append(
+        Mount { source: "/run/reporting-token", target: "/etc/unrelated", .. },
+      )
+    }
+    let encoded = base64.RawStdEncoding.EncodeToString(json.Marshal(self.gate)?)
+    let command = Command {
+      program: helper_path,
+      argv: [helper_path, "helper", encoded],
+      ignore_failure: false,
+    }
+    let memory = self.limits.memory
+    let maximum = if self.gate.fault == "limits" { 2 * memory } else { memory }
+    let capabilities = if self.gate.fault == "privileges" { 8192 } else { 0 }
+    let denial = if self.gate.fault == "socket-error" {
+      unix.EMFILE
+    } else {
+      unix.EPERM
+    }
+    require(self.in_time()?, "expired")?
+    let remaining = time.Until(self.deadline).Microseconds()
+    require(remaining > 0, "expired")?
+    let mut properties = [
+      property("AddRef", true),
+      property("CollectMode", "inactive-or-failed"),
+      property("Type", "exec"),
+      property("ExecStart", [command]),
+      property("RootDirectory", self.root),
+      property("User", user),
+      property("Group", strconv.Itoa(self.gate.gid)),
+      property("Restart", "no"),
+      property("KillMode", "control-group"),
+      property("OOMPolicy", "kill"),
+      property("RuntimeMaxUSec", remaining as uint64),
+      property("TimeoutStopUSec", 1000000 as uint64),
+      property("CPUQuotaPerSecUSec", (self.limits.cpu_us * 10) as uint64),
+      property("MemorySwapMax", 0 as uint64),
+      property("MemoryMax", maximum as uint64),
+      property("TasksMax", self.limits.pids as uint64),
+      property("CapabilityBoundingSet", capabilities as uint64),
+      property("RestrictNamespaces", 0 as uint64),
+      property(
+        "RestrictAddressFamilies",
+        Filter { allow: true, names: ["AF_INET"] },
+      ),
+      property("NoNewPrivileges", true),
+      property("LimitCORE", 0 as uint64),
+      property("SystemCallArchitectures", ["native"]),
+      property("SystemCallErrorNumber", denial as int32),
+      property("PrivateDevices", self.gate.fault != "device"),
+      property("PrivateIPC", true),
+      property("ProtectProc", "invisible"),
+      property("ProcSubset", "pid"),
+      property("ProtectSystem", "strict"),
+      property("ProtectKernelTunables", true),
+      property("ProtectControlGroups", true),
+      property("InaccessiblePaths", [
+        "+/dev/shm",
+        "+/dev/mqueue",
+        "-+/dev/hugepages",
+        "+/sys",
+        "+/run",
+        "-+/root",
+      ]),
+      property("ReadWritePaths", ["+/tmp"]),
+      property("BindReadOnlyPaths", mounts),
+      property(
+        "StandardOutputFileDescriptor",
+        dbus.UnixFD(stdout.fd() as int32),
+      ),
+      property("StandardErrorFileDescriptor", dbus.UnixFD(stderr.fd() as int32)),
+      property("ExtraFileDescriptors", [
+        Descriptor { fd: dbus.UnixFD(ready.fd() as int32), name: "ready" },
+        Descriptor { fd: dbus.UnixFD(release.fd() as int32), name: "release" },
+      ]),
+    ]
+    if self.gate.fault == "extra-mount" {
+      properties = properties.append(property("ReadWritePaths", ["+/grant"]))
+    }
+    let mut deny = ["io_uring_setup"]
+    if self.network.is_none() { deny = deny.append("socket", "socketpair") }
+    properties = properties.append(property(
+      "SystemCallFilter",
+      Filter { allow: false, names: deny },
+    ))
+    if !self.input.is_empty() {
+      properties = properties.append(property("StandardInputData", self.input))
+    }
+    let network = self.network.map_or_else(
+      || property("PrivateNetwork", true),
+      |_| property("NetworkNamespacePath", "/run/netns/" + self.unit()),
+    )
+    Ok(properties.append(network))
+  }
+}
+
+fn manager(
+  bus: Ref<dbus.Conn>,
+  method: string,
+  args: Slice<Unknown>,
+) -> Result<mut Ref<dbus.Call>, error> {
+  let object = bus.Object(BUS, dbus.ObjectPath("/org/freedesktop/systemd1"))
+  let (ctx, cancel) = context.WithTimeout(context.Background(), 5 * time.Second)
+  defer cancel()
+  object
+    .CallWithContext(ctx, MANAGER + method, dbus.Flags(0), args...)
+    .ok_or_else(|| errors.New("manager unreachable"))
+}
+
+fn start(
+  bus: Ref<dbus.Conn>,
+  name: string,
+  properties: Slice<Property>,
+) -> Result<(), error> {
+  let mut path = dbus.ObjectPath("")
+  manager(bus, "StartTransientUnit", [
+      name,
+      "fail",
+      properties,
+      Slice.new<Auxiliary>(),
+    ])?.Store(
+    &path,
+  )
+}
+
+fn service(bus: Ref<dbus.Conn>, name: string) -> Result<dbus.BusObject, error> {
+  let mut path = dbus.ObjectPath("")
+  manager(bus, "GetUnit", [name])?.Store(&path)?
+  Ok(bus.Object(BUS, path))
+}
+
+fn attributes(
+  unit: dbus.BusObject,
+  iface: string,
+) -> Result<Map<string, dbus.Variant>, error> {
+  let (ctx, cancel) = context.WithTimeout(context.Background(), 5 * time.Second)
+  defer cancel()
+  let mut values = Map.new<string, dbus.Variant>()
+  let call = unit
+    .CallWithContext(
+      ctx,
+      "org.freedesktop.DBus.Properties.GetAll",
+      dbus.Flags(0),
+      iface,
+    )
+    .ok_or_else(|| errors.New("unit unreachable"))?
+  call.Store(&values)?
+  Ok(values)
+}
+
+fn field<T: Zeroable>(
+  properties: Map<string, dbus.Variant>,
+  key: string,
+) -> Result<T, error> {
+  let mut value = zero<T>()
+  properties.get(key).ok_or_else(|| errors.New("missing " + key))?.Store(&value)?
+  Ok(value)
+}

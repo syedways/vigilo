@@ -61,15 +61,32 @@ fn initialize(db: mut Ref<sql.DB>) -> Result<(), error> {
   tx.Commit()
 }
 
+pub enum Reservation {
+  Reserved,
+  Expired,
+  Busy,
+}
+
 // keep run, unit and trigger identities after cleanup. only capacity is reusable.
 pub fn reserve(
   db: mut Ref<sql.DB>,
   request: Request,
   now_ms: int64,
 ) -> Result<bool, error> {
+  Ok(reserve_with(db, request, || Ok(now_ms))? == Reservation.Reserved)
+}
+
+pub fn reserve_with(
+  db: mut Ref<sql.DB>,
+  request: Request,
+  now: fn() -> Result<int64, error>,
+) -> Result<Reservation, error> {
   if !request.valid() { return Err(errors.New("invalid execution identity")) }
-  if now_ms >= request.deadline_ms { return Ok(false) }
-  let result = db.Exec(
+  let mut tx = db.Begin()?
+  defer tx.Rollback()
+  let now_ms = now()?
+  if now_ms >= request.deadline_ms { return Ok(Reservation.Expired) }
+  let result = tx.Exec(
     "INSERT INTO attempts(run, task_id, trigger_id, revision, unit, deadline_ms)
      SELECT ?, ?, ?, ?, ?, ?
      WHERE (SELECT count(*) FROM attempts WHERE cleanup != 'cleaned') < ?
@@ -82,7 +99,10 @@ pub fn reserve(
     request.deadline_ms,
     MAX_ACTIVE,
   )?
-  Ok(result.RowsAffected()? == 1)
+  let count = result.RowsAffected()?
+  if count != 1 { return Ok(Reservation.Busy) }
+  tx.Commit()?
+  Ok(Reservation.Reserved)
 }
 
 pub fn ready(
@@ -140,10 +160,21 @@ pub fn finish(
   cause: Outcome,
   now_ms: int64,
 ) -> Result<Outcome, error> {
+  finish_with(db, run, |_| (cause, now_ms))
+}
+
+// read live cancellation and time only after acquiring the writer lock.
+// callers collect and validate process evidence outside the transaction.
+pub fn finish_with(
+  db: mut Ref<sql.DB>,
+  run: string,
+  decide: fn(Launch) -> (Outcome, int64),
+) -> Result<Outcome, error> {
   transition(db, run, |attempt| {
     if let Some(previous) = attempt.terminal {
       return Ok((Change.Ignore, previous.outcome))
     }
+    let (cause, now_ms) = decide(attempt.launch)
     let outcome = attempt.completion(cause, now_ms)?
     Ok((Change.Stop(outcome, Cleanup.Pending), outcome))
   })

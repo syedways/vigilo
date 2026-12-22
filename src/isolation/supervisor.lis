@@ -1,0 +1,202 @@
+import "go:context"
+import "go:database/sql"
+import "go:errors"
+import "go:golang.org/x/sys/unix"
+import "go:os"
+import "go:strconv"
+
+import "ascii"
+import "config"
+import "execution"
+import "integration"
+
+const STATE = "/var/lib/vigilo-checks"
+
+fn journal() -> Result<mut Ref<sql.DB>, error> {
+  require(os.Geteuid() == 0, "requires root")?
+  for directory in [STATE, "/run/vigilo-checks"] {
+    let mut stat = unix.Stat_t { .. }
+    unix.Lstat(directory, &stat)?
+    require(
+      stat.Uid == 0 && stat.Mode as int == (unix.S_IFDIR | 0o700),
+      "private directory",
+    )?
+  }
+  execution.open(STATE + "/attempts.db")
+}
+
+// the lock is owned by this supervisor only. closing it after cleanup or
+// losing the process lets another supervisor reconcile its abandoned slot.
+fn acquire(name: string) -> Result<Option<mut Ref<os.File>>, error> {
+  require(config.valid_check_id(name), "invalid task ID")?
+  let mut lock = os.OpenFile(
+    STATE + "/" + name + ".lock",
+    os.O_RDWR | os.O_CREATE | unix.O_NOFOLLOW,
+    0o600,
+  )?
+  if let Err(err) = unix.Flock(lock.Fd() as int, unix.LOCK_EX | unix.LOCK_NB) {
+    lock.Close()?
+    if errors.Is(err, unix.EWOULDBLOCK) { return Ok(None) }
+    return Err(err)
+  }
+  Ok(Some(lock))
+}
+
+fn reconcile(
+  db: mut Ref<sql.DB>,
+  request: execution.Request,
+) -> Result<(), error> {
+  let Some(lock) = acquire(request.task_id)? else {
+    return Ok(())
+  }
+  defer lock.Close()
+  // the supervisor may have finished since the pending query.
+  let latest = execution.get(db, request.run)?
+  if let Some(execution.Terminal { cleanup: execution.Cleanup.Cleaned, .. }) = latest.terminal {
+    return Ok(())
+  }
+  inspect(RUNTIME, db, request)
+}
+
+fn sweep(db: mut Ref<sql.DB>) -> Result<bool, error> {
+  let mut complete = true
+  for attempt in execution.pending(db)? {
+    if reconcile(db, attempt.request).is_err() { complete = false }
+  }
+  Ok(complete)
+}
+
+pub fn recover_installed() -> Result<(), error> {
+  let mut db = journal()?
+  defer db.Close()
+  require(sweep(db)?, "recovery incomplete")
+}
+
+fn trigger(run: string) -> string {
+  let invocation = os.Getenv("INVOCATION_ID")
+  if os.Getenv("SYSTEMD_EXEC_PID") == strconv.Itoa(os.Getpid()) && invocation.length() == 32 && ascii.only_lower_alnum(
+    invocation,
+    "",
+  ) {
+    return invocation
+  }
+  run
+}
+
+#[json]
+pub struct Summary {
+  pub status: string,
+  pub outputs: Map<string, string>,
+}
+
+fn summary(entries: Slice<integration.Observation>) -> Summary {
+  let mut outputs = Map.new<string, string>()
+  let mut status = if entries.is_empty() { "unavailable" } else { "healthy" }
+  for entry in entries {
+    let state = entry.status()
+    outputs[entry.key] = state
+    if state == "unavailable" || (state == "unhealthy" && status == "healthy") {
+      status = state
+    }
+  }
+  Summary { status, outputs }
+}
+
+fn failure(outcome: execution.Outcome) -> error {
+  let message = match outcome {
+    execution.Outcome.Canceled => "check canceled",
+    execution.Outcome.Timeout => "check timed out",
+    execution.Outcome.Oom => "check exceeded the memory limit",
+    execution.Outcome.Signal(_) => "check terminated by signal",
+    execution.Outcome.Uncertain => "execution uncertain, no result accepted",
+    execution.Outcome.Refused => "launch refused, check inputs and isolation settings",
+    execution.Outcome.Exited(_, _) => "missing or invalid check results",
+    execution.Outcome.Failed => "service failed",
+  }
+  errors.New(message)
+}
+
+fn reserve(
+  db: mut Ref<sql.DB>,
+  request: execution.Request,
+  now: fn() -> Result<int64, error>,
+) -> Result<(), error> {
+  match execution.reserve_with(db, request, now) {
+    Ok(execution.Reservation.Reserved) => Ok(()),
+    Ok(execution.Reservation.Expired) => Err(failure(execution.Outcome.Timeout)),
+    Ok(execution.Reservation.Busy) => Err(errors.New(
+      "duplicate trigger or no available check slot",
+    )),
+    Err(_) => Err(errors.New("cannot reserve check")),
+  }
+}
+
+fn supervise(
+  ctx: context.Context,
+  db: mut Ref<sql.DB>,
+  plan: Plan,
+) -> Result<Summary, error> {
+  let run = plan.gate.run
+  let request = plan.request(trigger(run))
+  let Some(directory) = plan.deployment else {
+    return Err(errors.New("missing deployment"))
+  }
+  reserve(db, request, || plan.sample().checked())?
+  let canceled = || -> Result<bool, error> {
+    if ctx.Err().is_some() {
+      plan.cancel(db)?
+      return Ok(true)
+    }
+    Ok(false)
+  }
+  let result = plan.launch(
+    |id, _| {
+      require(execution.ready(db, run, id)?, "cannot record readiness")?
+      execution.release(db, run, || {
+        let authorized = current(plan.task_id, directory, plan.gate)
+        let eligibility = if ctx.Err().is_some() {
+          execution.Eligibility.Canceled
+        } else {
+          execution.Eligibility.Eligible
+        }
+        plan.policy(authorized, eligibility, plan.gate.revision)
+      })
+    },
+    || execution.running(db, run),
+    canceled,
+  )
+  let journal_error = errors.New("cannot finalize check, run check recover")
+  let completion = complete(ctx, db, plan, result).map_err(|_| journal_error)?
+  clean(plan.root, request.unit, false).map_err(|_| errors.New(
+    "cleanup pending, run check recover",
+  ))?
+  execution.cleaned(db, run).map_err(|_| journal_error)?
+  match completion {
+    Completion.Observed(entries) => Ok(summary(entries)),
+    Completion.Stopped(outcome) => Err(failure(outcome)),
+  }
+}
+
+pub fn run_installed(
+  ctx: context.Context,
+  name: string,
+) -> Result<Summary, error> {
+  require(config.valid_check_id(name), "invalid check name")?
+  require(os.Geteuid() == 0, "installed checks require root")?
+  let plan = plan_for(name).map_err(|_| errors.New(
+    "check not installed or invalid deployment",
+  ))?
+  let mut db = journal().map_err(|_| errors.New(
+    "cannot open journal, check the private state and runtime directories",
+  ))?
+  defer db.Close()
+  // each quarantined slot remains occupied. other tasks may still progress.
+  let _ = sweep(db).map_err(|_| errors.New("cannot inspect pending checks"))?
+  let Some(lock) = acquire(name).map_err(|_| errors.New(
+    "cannot acquire check lock",
+  ))? else {
+    return Err(errors.New("check is already running"))
+  }
+  defer lock.Close()
+  supervise(ctx, db, plan)
+}

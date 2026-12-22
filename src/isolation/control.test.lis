@@ -1,0 +1,71 @@
+import "go:golang.org/x/sys/unix"
+import "go:strings"
+import "go:time"
+
+#[test]
+fn readiness_uses_only_the_remaining_check_budget() {
+  let now = time.Unix(100, 0)
+  let limit = now.Add(6 * time.Second)
+  for remaining in [-time.Second, 0, time.Second, 6 * time.Second] {
+    let deadline = now.Add(remaining)
+    assert readiness_deadline(now, deadline).Equal(deadline)
+  }
+  assert readiness_deadline(now, now.Add(30 * time.Second)).Equal(limit)
+}
+
+#[test]
+fn control_channel_requires_eof_and_rejects_overflow(
+  t: TestContext,
+) -> Result<(), error> {
+  for size in [0, CONTROL_LIMIT, CONTROL_LIMIT + 1] {
+    check_size(t, size)?
+  }
+  Ok(())
+}
+
+fn check_size(t: TestContext, size: int) -> Result<(), error> {
+  let endpoint = stream()?
+  defer endpoint.close()
+  endpoint.local.SetReadDeadline(time.Now().Add(time.Second))?
+  let data = strings.Repeat("a", size)
+  send(endpoint.remote, data)?
+  unix.Shutdown(endpoint.fd(), unix.SHUT_WR)?
+  let result = bounded(endpoint.local, CONTROL_LIMIT)
+  assert result.is_ok() == (size <= CONTROL_LIMIT)
+  if let Ok(bytes) = result { assert bytes as string == data }
+  Ok(())
+}
+
+#[test]
+fn resource_exhaustion_does_not_prove_socket_denial() -> Result<(), error> {
+  for expected in [unix.EPERM, unix.EAFNOSUPPORT] {
+    denied_socket(Err(expected), expected)?
+    assert denied_socket(Err(unix.EMFILE), expected).is_err()
+    assert denied_socket(Err(unix.ENOMEM), expected).is_err()
+  }
+  assert denied_socket(Err(unix.EPERM), unix.EAFNOSUPPORT).is_err()
+  assert denied_socket(Err(unix.EAFNOSUPPORT), unix.EPERM).is_err()
+  Ok(())
+}
+
+#[test]
+fn permission_requires_one_complete_matching_release() -> Result<(), error> {
+  let gate = Gate { run: "this", revision: "r1", .. }
+  let valid = "release 1 this r1 current\n"
+  permission(strings.NewReader(valid), gate, "current")?
+  for message in [
+    "",
+    "release",
+    "release 1 this r1 current",
+    "ready 1 this r1 current\n",
+    "release 2 this r1 current\n",
+    "release 1 other r1 current\n",
+    "release 1 this r2 current\n",
+    "release 1 this r1 old\n",
+    valid + valid,
+    valid + strings.Repeat("x", CONTROL_LIMIT),
+  ] {
+    assert permission(strings.NewReader(message), gate, "current").is_err()
+  }
+  Ok(())
+}

@@ -1,0 +1,19 @@
+import "go:errors"
+
+#[test]
+fn installed_check_accepts_only_a_name() -> Result<(), error> {
+  let assert Ok(Some(help)) = run("vigilo", ["check", "run", "--help"])
+  assert help.contains("vigilo check run NAME")
+  for args in [
+    ["check", "run"],
+    ["check", "run", "../escape"],
+    ["check", "run", "backup", "/bin/sh"],
+    ["check", "run", "--config", "checks.toml"],
+    ["check", "recover", "backup"],
+  ] {
+    let assert Err(err) = run("vigilo", args)
+    let assert Some(failure) = errors.AsType<CheckFailure>(err)
+    assert failure.code == 2
+  }
+  Ok(())
+}

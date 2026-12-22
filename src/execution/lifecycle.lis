@@ -21,9 +21,15 @@ pub struct Runtime {
   pub start: int64,
 }
 
+pub enum Eligibility {
+  Ineligible,
+  Eligible,
+  Canceled,
+}
+
 pub struct Policy {
   pub authorized: bool,
-  pub eligible: bool,
+  pub eligibility: Eligibility,
   pub revision: string,
   pub now_ms: int64,
 }
@@ -87,7 +93,12 @@ impl Request {
 
   fn refusal(self, policy: Policy) -> Option<Outcome> {
     if policy.now_ms >= self.deadline_ms { return Some(Outcome.Timeout) }
-    if !policy.authorized || !policy.eligible || policy.revision != self.revision {
+    match policy.eligibility {
+      Eligibility.Canceled => return Some(Outcome.Canceled),
+      Eligibility.Ineligible => return Some(Outcome.Refused),
+      Eligibility.Eligible => (),
+    }
+    if !policy.authorized || policy.revision != self.revision {
       return Some(Outcome.Refused)
     }
     None
@@ -104,7 +115,7 @@ impl Runtime {
 }
 
 impl Launch {
-  fn interrupted(self) -> Outcome {
+  pub fn interrupted(self) -> Outcome {
     match self {
       Launch.Reserved | Launch.Ready { .. } => Outcome.Refused,
       Launch.Released { .. } | Launch.Running { .. } => Outcome.Uncertain,
