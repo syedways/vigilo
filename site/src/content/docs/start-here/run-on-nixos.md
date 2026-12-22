@@ -360,6 +360,10 @@ are occupied, the next check returns `unavailable` without starting its
 script. Using different intervals for long-running checks can reduce
 contention, though runs can still overlap.
 
+Monitor disk usage on the host, especially with short intervals. The
+launcher keeps run IDs after cleanup to prevent replay, so
+`/var/lib/vigilo-checks/attempts.db` grows over time.
+
 ### What the check can access
 
 Script execution is off until you add a check. The module validates and
