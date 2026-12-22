@@ -78,6 +78,13 @@ fn current(
   Ok(Some(body))
 }
 
+fn entries(path: string) -> Result<Slice<string>, error> {
+  match os.ReadDir(path) {
+    Partial.Ok(items) => Ok(items.map(|item| item.Name())),
+    Partial.Err(err) | Partial.Both(_, err) => Err(err),
+  }
+}
+
 fn inspect(
   root: string,
   source: string,
@@ -91,14 +98,19 @@ fn inspect(
     names[name] = true
   }
   let base = prefix(source)
-  for pattern in [
-    base + "*.service",
-    base + "*.timer",
-    "*.service.d/" + base + "*.conf",
-    "timers.target.d/" + base + "*.conf",
-  ] {
-    for path in filepath.Glob(root + "/" + pattern)? {
-      names[strings.TrimPrefix(path, root + "/")] = true
+  for name in entries(root)? {
+    if name.starts_with(base) && (strings.HasSuffix(name, ".service") ||
+    strings.HasSuffix(name, ".timer")) {
+      names[name] = true
+    }
+    if name == "timers.target.d" || strings.HasSuffix(name, ".service.d") {
+      let dir = root + "/" + name
+      directory(dir)?
+      for child in entries(dir)? {
+        if child.starts_with(base) && strings.HasSuffix(child, ".conf") {
+          names[name + "/" + child] = true
+        }
+      }
     }
   }
   let mut changes = Slice.new<Edit>()

@@ -108,7 +108,9 @@ ExecStart={binary} collect {queue} --config %d/source.toml
 OnSuccess={record}@success.service
 OnFailure={record}@failure.service
 "
-    files[record + "@.service"] = f"{service}{protected}PrivateNetwork=yes
+    files[record + "@.service"] = f"[Unit]
+OnSuccess={delivery}.service
+{service}{protected}PrivateNetwork=yes
 ExecStart={binary} report --systemd --check {check} {queue}
 "
   }

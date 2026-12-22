@@ -74,7 +74,8 @@ hyphens and plus signs.
 Start the listed `.timer` units with `sudo systemctl start` for the current
 boot. A drop-in on `timers.target` starts them on subsequent boots. Leave
 job scheduling to the job owner. Each job gets a drop-in to record success
-and failure. Only the delivery service loads the reporting token. The
+and failure. A successful recording triggers delivery immediately. A minute
+timer retries pending delivery. Only the delivery service loads the reporting token. The
 collector uses the same unprivileged account and sees the host filesystem.
 Check that it can access the files you monitor. Staging in another directory
 skips account creation.

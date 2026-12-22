@@ -58,9 +58,12 @@ it("refuses symlinked drop-ins, ambiguous paths and missing source grants", asyn
   await using outside = await mkdtempDisposable(fixturePrefix);
   await symlink(outside.path, join(dir.path, "backup.service.d"));
   const apply = ["config", "systemd", "--directory", dir.path, "--apply"];
-  runVigilo([...apply, example], 1);
+  expect(runVigilo([...apply, example], 1).stderr).toContain("trusted unit directory");
+  const other = join(dir.path, "other.toml");
+  await writeFile(other, (await readFile(example, "utf8")).replace("backup.service", "new.service"));
+  expect(runVigilo([...apply, other], 1).stderr).toContain("trusted unit directory");
   expect(await readdir(outside.path)).toEqual([]);
-  expect(await readdir(dir.path)).toEqual(["backup.service.d"]);
+  expect((await readdir(dir.path)).sort()).toEqual(["backup.service.d", "other.toml"]);
   const bad = join(dir.path, "bad.toml");
   const config = await readFile(example, "utf8");
   for (const [text, diagnostic] of [

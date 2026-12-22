@@ -1,8 +1,10 @@
 import hashlib
 import json
-import sqlite3
+import queue
+import secrets
+import threading
+from http.server import BaseHTTPRequestHandler, HTTPServer
 import subprocess
-import time
 from pathlib import Path
 
 
@@ -43,16 +45,35 @@ if socket.exists():
 else:
     print("Varlink manager unavailable")
 
+received = queue.Queue()
+token = secrets.token_hex(32)
+credential = Path("/run/unit-report-token")
+credential.write_text(token)
+credential.chmod(0o600)
+
+
+class Receiver(BaseHTTPRequestHandler):
+    def do_POST(self):
+        assert self.headers["Authorization"] == f"Bearer {token}"
+        data = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        self.send_response(204)
+        self.end_headers()
+        for observation in data if isinstance(data, list) else [data]:
+            received.put(observation)
+
+
+receiver = HTTPServer(("127.0.0.1", 0), Receiver)
+threading.Thread(target=receiver.serve_forever, daemon=True).start()
 root = Path("/run/systemd/system")
 config = Path("/run/machine.toml")
-config.write_text("""[source]
+config.write_text(f"""[source]
 id = "machine"
-server_url = "http://127.0.0.1:1"
-token_file = "/run/no-report-token"
+server_url = "http://127.0.0.1:{receiver.server_port}"
+token_file = "{credential}"
 [jobs.complete]
 unit = "work.service"
-interval = "1h"
-report_within = "2h"
+interval = "10s"
+report_within = "30s"
 [checks.marker]
 file = "/tmp/host-marker"
 """)
@@ -67,24 +88,22 @@ assert len(preview) == 7
 assert json.loads(call(*command, "--apply", str(config))) == preview
 assert json.loads(call(*command, "--apply", str(config))) == []
 call("systemctl", "daemon-reload")
+def delivered(check, outcome):
+    item = received.get(timeout=15)
+    assert item["check"] == "machine-" + check and item["outcome"] == outcome, item
+    # wait for the flush to finish before triggering another transition
+    deliver = next(item["path"] for item in preview if item["path"].endswith("-deliver.service"))
+    call("systemctl", "start", deliver)
+    return item
+
+
 call("systemctl", "start", job.name)
+delivered("complete", "success")
+job.write_text("[Service]\nType=oneshot\nExecStart=/bin/sh -c 'exit 1'\n")
+call("systemctl", "daemon-reload")
+assert subprocess.run(["systemctl", "start", job.name], timeout=15).returncode != 0
+delivered("complete", "failure")
 collect = next(item["path"] for item in preview if item["path"].endswith("-collect.service"))
 call("systemctl", "start", collect)
-queue = Path("/var/lib/vigilo-reports-machine/queue.db")
-for _ in range(100):
-    if queue.exists():
-        with sqlite3.connect(f"file:{queue}?mode=ro", uri=True) as db:
-            results = {
-                item["check"]: item
-                for row in db.execute("SELECT payload FROM batches")
-                for payload in [json.loads(row[0])]
-                for item in (payload if isinstance(payload, list) else [payload])
-            }
-        if len(results) == 2:
-            break
-    time.sleep(0.1)
-else:
-    raise AssertionError("missing completion or local observation")
-assert results["machine-complete"]["outcome"] == "success"
-assert results["machine-marker"]["collector"] == "file"
-assert results["machine-marker"]["outcome"] == "healthy"
+assert delivered("marker", "healthy")["collector"] == "file"
+receiver.shutdown()
