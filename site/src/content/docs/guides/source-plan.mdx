@@ -52,7 +52,9 @@ events. Exporting expectations does not install a timer or job hook.
 
 ## Manage systemd files on Linux
 
-For jobs and built-in checks, install the release binary in a stable location.
+For jobs and built-in checks, install the release binary where the reporter
+can execute it, such as `/usr/local/bin/vigilo`. The recorder and delivery
+services hide home directories and use private temporary directories.
 Save the example at `/etc/vigilo/source.toml` with an absolute `token_file`.
 Keep the configuration and binary under administrator control. The token
 file on the reporting host must resolve to a root-owned regular file with
