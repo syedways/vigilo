@@ -67,6 +67,12 @@ it("formats local midnight and distinguishes the repeated hour by offset", () =>
   expect(dateFormats("en", "invalid").full(midnight)).toBe("2026-11-01T04:00:00.000Z UTC");
 });
 
+const policy = {
+  source: "server", report_within_ms: null, success_within_ms: null,
+  failure_threshold: 3, recovery_threshold: 2, reminder_interval_ms: null, depends_on: [] as string[],
+};
+const reportedPolicy = { ...policy, source: "host", report_within_ms: 180000 };
+
 describe("Live Sources", () => {
   const latest = { source: "nas", check: "backup", run_id: "run-1", outcome: "failure", stage: "copy", exit_status: 23, observed_at_ms: 1000 };
   const backup = { id: "backup", collector: null, latest, last_success_at_ms: 900,
@@ -212,7 +218,7 @@ function createDomHarness(initialPage: "overview" | "checks" | "agents" | "incid
         : initialPage === "incidents"
         ? '<form><input name="check"><select name="state"><option value=""></option><option>recovered</option><option>firing</option></select></form><div data-vigilo-incidents></div>'
         : '<div class="table-scroll"></div>'}
-      ${initialPage === "checks" ? "<h2>History for </h2><p>No results yet.</p>" : ""}
+      ${initialPage === "checks" ? "<section data-check-settings><h2>History for </h2><p>No results yet.</p></section>" : ""}
     </main>`;
   return {
     root: document.body,
@@ -284,7 +290,7 @@ describe("Interactive dashboard", () => {
       if (input === statusPath) return jsonResponse({ captured_at_ms: 10, server: info, checks, agents: [] });
       requests.push(String(input));
       return jsonResponse(input === "/api/v1/checks/a"
-        ? { ...first, interval_ms: 1000, timeout_ms: 100, expected_status: null, follow_redirects: null }
+        ? { ...first, ...policy, interval_ms: 1000, timeout_ms: 100, expected_status: null, follow_redirects: null }
         : { samples: [], next_cursor: null });
     })!;
     try {
@@ -309,7 +315,7 @@ describe("Interactive dashboard", () => {
   it("validates labels and links in both summaries and details", () => {
     const id = "a".repeat(129);
     const probe = { id, name: id, group: null, link: null, kind: "tcp", stale: false, latest: null,
-      interval_ms: 1000, timeout_ms: 2, expected_status: null, follow_redirects: null };
+      ...policy, interval_ms: 1000, timeout_ms: 2, expected_status: null, follow_redirects: null };
     const boundary = { name: "é".repeat(64), group: "😀".repeat(16), link: "https://example.com/" + "%C3%A9".repeat(400) };
     for (const [fields, valid] of [
       [{}, true], [boundary, true],
@@ -339,7 +345,7 @@ describe("Interactive dashboard", () => {
       if (input === statusPath) return jsonResponse({ captured_at_ms: 10, server, checks: [check], agents: [] });
       if (input === "/api/v1/checks/db") return jsonResponse({
         ...check, latest: { ...latest, tls_expires_at_ms: null, result: null, detail },
-        interval_ms: 1000, timeout_ms: 100, expected_status: null, follow_redirects: null,
+        ...policy, interval_ms: 1000, timeout_ms: 100, expected_status: null, follow_redirects: null,
       });
       return jsonResponse({ samples: [], next_cursor: null });
     })!;
@@ -388,9 +394,14 @@ describe("Interactive dashboard", () => {
     expect(history({ ...sample, reason: "timeout" })).toBe(false);
     expect(history({ ...sample, outcome: "down", reason: "unknown" })).toBe(false);
     const tcp = { id: "db", name: "DB", group: null, link: null, kind: "tcp", stale: true, latest: sample,
-      interval_ms: 1000, timeout_ms: 2, expected_status: null, follow_redirects: null };
+      ...policy, interval_ms: 1000, timeout_ms: 2, expected_status: null, follow_redirects: null };
     const status = { captured_at_ms: 10, server, checks: [tcp], agents: [] };
     expect(isDetail(tcp)).toBe(true);
+    for (const invalid of [
+      { failure_threshold: 1001 }, { recovery_threshold: 0 }, { reminder_interval_ms: 999 },
+      { depends_on: ["db"] }, { depends_on: ["abc", "abc"] }, { depends_on: ["z", "a"] },
+      { source: "host" }, { report_within_ms: 1000 }, { success_within_ms: 1000 },
+    ]) expect(isDetail({ ...tcp, ...invalid })).toBe(false);
     expect(isDetail({ ...tcp, timeout_ms: -1 })).toBe(false);
     const maxDuration = 9_223_372_036_854;
     expect(isDetail({ ...tcp, interval_ms: maxDuration, timeout_ms: maxDuration })).toBe(true);
@@ -432,16 +443,19 @@ describe("Interactive dashboard", () => {
     expect(history(http)).toBe(true);
     const result = { check: "db", source: "host", run_id: "1", observed_at_ms: 1, outcome: "success" };
     const job = { ...sample, source: "host", duration_ms: 0, result };
-    const reported = { ...tcp, kind: "reported", timeout_ms: 0 };
+    const reported = { ...tcp, ...reportedPolicy, kind: "reported", timeout_ms: 0 };
     const maxId = "a".repeat(128);
     const tooLong = maxId + "a";
     const longest = { ...job, source: maxId, result: { ...result, check: maxId, source: maxId } };
-    expect(isDetail({ ...reported, id: maxId, latest: longest })).toBe(true);
+    expect(isDetail({ ...reported, source: maxId, id: maxId, latest: longest })).toBe(true);
     expect(isDetail({ ...reported, id: tooLong, latest: null })).toBe(false);
     expect(isStatus({ ...status, checks: [{ ...reported, id: tooLong, latest: null }] })).toBe(false);
     expect(isDetail({ ...tcp, id: tooLong })).toBe(true);
     expect(isDetail({ ...tcp, timeout_ms: 0 })).toBe(false);
     expect(isDetail({ ...reported, latest: job, timeout_ms: 1 })).toBe(false);
+    expect(isDetail({ ...reported, report_within_ms: null })).toBe(false);
+    expect(isDetail({ ...reported, report_within_ms: 999 })).toBe(false);
+    expect(isDetail({ ...reported, success_within_ms: 999 })).toBe(false);
     expect(isDetail({ ...reported, latest: { ...job, source: "server" } })).toBe(false);
     expect(isDetail({ ...tcp, latest: job })).toBe(false);
     for (const [check, latest] of [
@@ -540,7 +554,7 @@ describe("Interactive dashboard", () => {
     const now = Date.now();
     const result = { source: "storage", check: "backup", observed_at_ms: now, run_id: "1", outcome: "failure" };
     const latest = { ...sampleDefaults, result, detail: "run 1", source: "storage", checked_at_ms: now, duration_ms: 0, outcome: "down", reason: "job_failed" };
-    let check: CheckDetail = { id: "backup", name: "backup", group: null, link: null, kind: "reported", stale: true, latest, interval_ms: 60000, timeout_ms: 0, expected_status: null, follow_redirects: null };
+    let check: CheckDetail = { id: "backup", name: "backup", group: null, link: null, kind: "reported", stale: true, latest, ...reportedPolicy, source: "storage", interval_ms: 60000, timeout_ms: 0, expected_status: null, follow_redirects: null };
     let history = [latest];
     let mismatch: Record<string, unknown> = {};
     const handle = initChecks(document, async (input) => {
@@ -558,6 +572,9 @@ describe("Interactive dashboard", () => {
       expect(panel.querySelector(".diag-callout")?.textContent).toContain("Job failed");
       expect(panel.querySelector(".diag-callout")?.textContent).toContain("report or success deadline");
       expect(panel.textContent).not.toContain("No recent result");
+      for (const label of ["Failure threshold3","Recovery threshold2","Report within3m","RemindersOff"]) {
+        expect(panel.textContent).toContain(label);
+      }
       expect(panel.querySelector("svg.chart-svg")).toBeNull();
       expect(panel.querySelector("svg.avail-svg")).not.toBeNull();
       expect(panel.querySelector(".detail-grid")?.textContent).not.toContain("Duration");
@@ -565,7 +582,7 @@ describe("Interactive dashboard", () => {
       expect(harness.main.querySelector('tr[data-check-id="backup"]')?.textContent).not.toContain("0 ms");
 
       for (mismatch of [
-        { name: "other" }, { kind: "tcp", latest: null, timeout_ms: 1 }, { group: "other" }, { link: "https://other.example/" },
+        { source: "other" }, { depends_on: ["unknown"] }, { name: "other" }, { kind: "tcp", latest: null, timeout_ms: 1 }, { group: "other" }, { link: "https://other.example/" },
         { latest: { ...latest, source: "other" } }, { latest: { ...latest, duration_ms: 500 } },
       ]) {
         await handle.refresh();
@@ -612,7 +629,7 @@ describe("Interactive dashboard", () => {
     const probe = { ...sample, source: "server", result: null };
     const detail = {
       id: "db", name: "DB", kind: "tcp", group: null, link: null, stale: false, latest: null,
-      interval_ms: 1000, timeout_ms: 100, expected_status: null, follow_redirects: null,
+      ...policy, interval_ms: 1000, timeout_ms: 100, expected_status: null, follow_redirects: null,
     };
     let latest: unknown = null;
     let configured = true;
@@ -627,6 +644,7 @@ describe("Interactive dashboard", () => {
       await handle.refresh();
       expect(ui.live.textContent).toContain("Disconnected");
       expect(ui.main.textContent).not.toContain("Job failed");
+      Object.assign(detail, reportedPolicy, { source: "storage", report_within_ms: null, success_within_ms: 60900 });
       detail.kind = "reported";
       detail.timeout_ms = 0;
       samples = [sample];
@@ -634,6 +652,7 @@ describe("Interactive dashboard", () => {
       expect(ui.live.textContent).toContain("Live");
       const panel = ui.main.querySelector(".check-detail")!;
       expect(panel.textContent).toContain("Pending");
+      expect(panel.textContent).toContain("60.9s");
       expect(panel.querySelector("tbody")?.textContent).toContain("Up");
       const foreign = { ...sample, result: { ...result, check: "other" } };
       const local = { ...sample, detail: "file · absent · run 2", result: { ...result, collector: "file", outcome: "healthy",
@@ -719,10 +738,11 @@ describe("Interactive dashboard", () => {
     let samples: unknown[] = [deadline];
     let older: unknown[] = [];
     let summary = deadline;
+    let report: number | null = reportedPolicy.report_within_ms;
     const handle = initChecks(document, async input => {
       if (input === statusPath) return jsonResponse({ captured_at_ms: 10, server, checks: [{ ...check, latest: summary }], agents: [] });
       if (input === "/api/v1/checks/volume") return jsonResponse({
-        ...check, latest, interval_ms: 1000, timeout_ms: 0, expected_status: null, follow_redirects: null,
+        ...check, latest, ...reportedPolicy, report_within_ms: report, success_within_ms: 60000, interval_ms: 1000, timeout_ms: 0, expected_status: null, follow_redirects: null,
       });
       return jsonResponse(String(input).includes("cursor=") ? { samples: older, next_cursor: null } : { samples, next_cursor: "next" });
     })!;
@@ -769,7 +789,18 @@ describe("Interactive dashboard", () => {
         await Bun.sleep(0);
         expect(ui.main.querySelectorAll("[data-vigilo-history] tbody tr")).toHaveLength(1);
       }
+      report = null;
+      await handle.refresh();
+      expect(ui.live.textContent).toContain("Live");
       older = [mount];
+      more().click();
+      await Bun.sleep(0);
+      expect(ui.main.querySelectorAll("[data-vigilo-history] tbody tr")).toHaveLength(1);
+      samples = [mount];
+      await rejected();
+      samples = [deadline];
+      report = reportedPolicy.report_within_ms;
+      await handle.refresh();
       more().click();
       await Bun.sleep(0);
       expect(ui.main.querySelectorAll("[data-vigilo-history] tbody tr")).toHaveLength(2);
@@ -816,7 +847,7 @@ describe("Interactive dashboard", () => {
         checks: [{ ...check, latest }], agents: [],
       });
       if (input === "/api/v1/checks/log") return jsonResponse({
-        ...check, latest, interval_ms: 1000, timeout_ms: 0, expected_status: null, follow_redirects: null,
+        ...check, latest, ...reportedPolicy, interval_ms: 1000, timeout_ms: 0, expected_status: null, follow_redirects: null,
       });
       const cursor = new URL(String(input), window.location.href).searchParams.get("cursor");
       if (!cursor) return refresh ?? jsonResponse({ samples, next_cursor: "next" });
@@ -2217,7 +2248,7 @@ describe("Interactive dashboard", () => {
         kind: "http",
         group: "Web",
         link: null,
-        interval_ms: 15_000,
+        ...policy, interval_ms: 15_000,
         timeout_ms: 5_000,
         expected_status: [200, 204],
         follow_redirects: false,
@@ -2239,7 +2270,7 @@ describe("Interactive dashboard", () => {
         kind: "tcp",
         group: "Storage",
         link: null,
-        interval_ms: 30_000,
+        ...policy, interval_ms: 30_000,
         timeout_ms: 2_000,
         expected_status: null,
         follow_redirects: null,
@@ -2311,7 +2342,7 @@ describe("Interactive dashboard", () => {
             server: { started_at_ms: now - 65_000, uptime_ms: 65_000, startup_grace_ms: 0, in_startup_grace: false },
             // extra fields on a summary cannot establish a valid check detail
             checks: checksPayload.map(check => check.id === "db"
-              ? { ...check, interval_ms: 1000, timeout_ms: 200, follow_redirects: false, expected_status: [204] } : check),
+              ? { ...check, ...policy, interval_ms: 1000, timeout_ms: 200, follow_redirects: false, expected_status: [204] } : check),
             agents: agentsPayload,
           });
         }

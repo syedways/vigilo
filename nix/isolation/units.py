@@ -167,6 +167,10 @@ call(*pin)
 changes = json.loads(call(*command, "--apply", str(plan)))
 timer = next(item["path"] for item in changes if item["path"].endswith("-check-portable.timer"))
 call("systemctl", "daemon-reload")
+# the first script run must not depend on the earlier job and native queues
+state = Path("/var/lib/vigilo-reports-machine")
+state.rename(state.with_name("previous-machine-reports"))
+assert not state.exists()
 call("systemctl", "start", timer)
 assert delivered("portable", "healthy")["collector"] == "script"
 call("systemctl", "stop", timer)

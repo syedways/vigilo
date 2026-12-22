@@ -53,7 +53,53 @@ export function focusRestorer(doc: Document, root: Element, fallback = "#check-s
   return () => {};
 }
 
-export function inventory(doc: Document, state: Inventory, select?: (id: string) => void) {
+// only the overview collapses healthy groups and combines pending checks
+export function overviewGroups() {
+  const expanded = new Set<string>();
+  function healthy(items: CheckInfo[], renderCheckTable: (items: CheckInfo[]) => Element) {
+    return (
+      <section class="group" data-group="up">
+        <h2>Healthy groups</h2>
+        {groupChecksByConfiguredGroup(items, "", "all").map((group) => (
+          <details data-config-group={group.key} open={expanded.has(group.key)}>
+            <summary data-focus={group.key}>
+              {group.label} ({group.checks.length})
+            </summary>
+            {renderCheckTable(group.checks)}
+          </details>
+        ))}
+      </section>
+    );
+  }
+
+  function remember(host: Element) {
+    for (const details of host.querySelectorAll<HTMLDetailsElement>("details[data-config-group]")) {
+      const key = details.dataset.configGroup!;
+      if (details.open) expanded.add(key);
+      else expanded.delete(key);
+    }
+  }
+  function prepare(grouped: ReturnType<typeof filterAndGroupChecks>) {
+    const combined = grouped.pending.length > 0;
+    if (combined) {
+      grouped.attention = grouped.attention.concat(grouped.pending);
+      grouped.pending = [];
+    }
+    return combined;
+  }
+  return { healthy, remember, prepare };
+}
+
+export function inventory(
+  doc: Document,
+  state: Inventory,
+  {
+    select,
+    overview,
+  }:
+    | { select: (id: string) => void; overview?: never }
+    | { overview: ReturnType<typeof overviewGroups>; select?: never },
+) {
   let query = "";
   let checkFilter: CheckFilter = "all";
   let groupFilter = "all";
@@ -110,29 +156,8 @@ export function inventory(doc: Document, state: Inventory, select?: (id: string)
     return <DataTable columns={columns}>{checks.map(checkRow)}</DataTable>;
   }
 
-  const expanded = new Set<string>();
-  function healthyGroups(items: CheckInfo[]) {
-    return (
-      <section class="group" data-group="up">
-        <h2>Healthy groups</h2>
-        {groupChecksByConfiguredGroup(items, "", "all").map((group) => (
-          <details data-config-group={group.key} open={expanded.has(group.key)}>
-            <summary data-focus={group.key}>
-              {group.label} ({group.checks.length})
-            </summary>
-            {renderCheckTable(group.checks)}
-          </details>
-        ))}
-      </section>
-    );
-  }
-
   function renderCheckGroups() {
-    for (const details of host.querySelectorAll<HTMLDetailsElement>("details[data-config-group]")) {
-      const key = details.dataset.configGroup!;
-      if (details.open) expanded.add(key);
-      else expanded.delete(key);
-    }
+    overview?.remember(host);
     syncGroupSelect();
     const restore = focusRestorer(doc, host);
     let sections: Element[];
@@ -158,15 +183,11 @@ export function inventory(doc: Document, state: Inventory, select?: (id: string)
       });
     } else {
       const grouped = filterAndGroupChecks(...filters);
-      const combined = !select && grouped.pending.length > 0;
-      if (combined) {
-        grouped.attention = grouped.attention.concat(grouped.pending);
-        grouped.pending = [];
-      }
+      const combined = overview?.prepare(grouped);
       sections = STATUS_GROUP_ORDER.flatMap((group) => {
         const items = grouped[group];
         if (items.length === 0) return [];
-        if (!select && group === "up") return [healthyGroups(items)];
+        if (overview && group === "up") return [overview.healthy(items, renderCheckTable)];
         const title = combined ? "Needs attention or pending" : GROUP_TITLES[group];
         return [
           <section class="group" data-group={group}>

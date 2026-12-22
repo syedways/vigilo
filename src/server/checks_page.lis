@@ -1,6 +1,7 @@
 import "go:html/template"
 import "go:net/http"
 import "go:strconv"
+import "go:strings"
 import "go:time"
 
 import "storage"
@@ -32,6 +33,11 @@ const CHECKS_CONTENT = "{{define \"content\"}}
       </tbody>
     </table>
   </div>
+  <section data-check-settings>
+  <h2>Settings for {{.SelectedName}}</h2>
+  <dl class='detail-grid'>
+    {{range .Settings}}<div><dt>{{.Label}}</dt><dd>{{.Value}}</dd></div>{{end}}
+  </dl>
   <h2>History for {{.SelectedName}}</h2>
   {{if .Samples}}
     <div class='table-scroll'>
@@ -65,6 +71,7 @@ const CHECKS_CONTENT = "{{define \"content\"}}
   {{else}}
     <p>No results yet.</p>
   {{end}}
+  </section>
 {{else}}
   <p>No checks configured.</p>
 {{end}}
@@ -75,7 +82,56 @@ pub struct ChecksPage {
   pub checks: Slice<CheckSummary>,
   pub selected: string,
   pub selected_name: string,
+  pub settings: Slice<CheckSetting>,
   pub samples: Slice<CheckReading>,
+}
+
+pub struct CheckSetting {
+  pub label: string,
+  pub value: string,
+}
+
+fn policy_rows(settings: CheckDetail) -> Slice<CheckSetting> {
+  let mut rows = Slice.new<CheckSetting>()
+  let add = |label: string, value: string| {
+    rows = rows.append(CheckSetting { label, value })
+  }
+  let duration = |ms: int64| {
+    if ms % 3600000 == 0 {
+      f"{ms / 3600000}h"
+    } else if ms % 60000 == 0 {
+      f"{ms / 60000}m"
+    } else {
+      ((ms as time.Duration) * time.Millisecond).String()
+    }
+  }
+  add("Source", settings.source)
+  add("Interval", duration(settings.interval_ms))
+  if settings.timeout_ms > 0 { add("Timeout", duration(settings.timeout_ms)) }
+  if let Some(report) = settings.report_within_ms {
+    add("Report within", duration(report))
+  }
+  if let Some(success) = settings.success_within_ms {
+    add("Success within", duration(success))
+  }
+  if let Some(redirects) = settings.follow_redirects {
+    add(
+      "Expected status",
+      settings.expected_status.map_or("2xx", |codes| strings.Join(
+        codes.map(strconv.Itoa),
+        ", ",
+      )),
+    )
+    let follow = if redirects { "Yes" } else { "No" }
+    add("Follow redirects", follow)
+  }
+  add("Failure threshold", strconv.Itoa(settings.failure_threshold))
+  add("Recovery threshold", strconv.Itoa(settings.recovery_threshold))
+  add("Reminders", settings.reminder_interval_ms.map_or("Off", duration))
+  if !settings.depends_on.is_empty() {
+    add("Depends on", strings.Join(settings.depends_on, ", "))
+  }
+  rows
 }
 
 pub struct CheckSummary {
@@ -153,7 +209,8 @@ fn checks_page(snapshot: CheckSnapshot) -> ChecksPage {
     title: "Checks",
     checks,
     selected: snapshot.selected,
-    selected_name: snapshot.selected_name,
+    selected_name: snapshot.settings.name,
+    settings: policy_rows(snapshot.settings),
     samples: readings,
   }
 }

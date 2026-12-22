@@ -185,7 +185,7 @@ combine the starts and lose the second report. To capture every attempt, use
 the [reporting CLI](/reference/reporting-cli/) after each run's cleanup instead
 of mapping the job to a handler. Also use the CLI for services that remain
 active or produce several independent outcomes.
-See [Monitor a systemd job](/guides/job-completion/) for standalone units.
+See [Monitor a systemd job](/guides/job-completion/) to generate units on another Linux host.
 
 ## Schedule local checks
 

@@ -102,7 +102,7 @@ fn check_snapshot_reuses_selected_history_and_keeps_pending_checks() -> Result<(
   let snapshot = check_snapshot(history, context.Background(), "", || now)?
   assert reads == 2
   assert snapshot.selected == "api"
-  assert snapshot.selected_name == "API Health"
+  assert snapshot.settings.name == "API Health"
   assert snapshot.in_startup_grace
   assert snapshot.samples.length() == 2
   assert snapshot.checks.length() == 2

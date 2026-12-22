@@ -246,7 +246,7 @@ func document() object {
 			"Configured checks and their latest results.", server.CheckList{}, object{"checks": []object{check}}},
 		server.ReadCheck: {"getCheck", "Checks", "Get a check",
 			"See the check settings and current observation. Vigilo keeps the target URL or address private.\n\nFor probes, `latest` is the newest retained sample. For reported checks, it can remain available after history expires or show a missed deadline despite newer deliveries. If the ID doesn’t match a configured check, Vigilo returns `404`.",
-			"Check settings and latest result.", server.CheckDetail{}, object{"id": "api", "name": "api", "kind": "http", "group": nil, "link": nil, "interval_ms": 30000, "timeout_ms": 5000, "expected_status": nil, "follow_redirects": false, "failure_threshold": 3, "recovery_threshold": 2, "reminder_interval_ms": nil, "depends_on": []string{}, "stale": false, "latest": nil}},
+			"Check settings and latest result.", server.CheckDetail{}, object{"id": "api", "name": "api", "kind": "http", "group": nil, "link": nil, "source": "server", "report_within_ms": nil, "success_within_ms": nil, "interval_ms": 30000, "timeout_ms": 5000, "expected_status": nil, "follow_redirects": false, "failure_threshold": 3, "recovery_threshold": 2, "reminder_interval_ms": nil, "depends_on": []string{}, "stale": false, "latest": nil}},
 		server.ReadHistory: {"getCheckHistory", "Checks", "Get check history",
 			fmt.Sprintf("Browse up to %d results per page. Vigilo shows the results it saved most recently first, even when two checks started at the same time.\n\nTo load older results, copy `next_cursor` into the `cursor` parameter for the same check. Stop when `next_cursor` is `null`. Refresh the first page to see new results. Older results may expire between requests.\n\nIf no results remain, `samples` is empty and `next_cursor` is `null`. An unknown check ID returns `404`.", storage.HistoryLimit),
 			"The check results for this page and a cursor to the next page.", server.HistoryPage{}, object{"samples": []object{sample}, "next_cursor": nil}},
@@ -601,6 +601,12 @@ func document() object {
 	constrain("Sample", "tls_expires_at_ms", object{"description": "Earliest verified TLS certificate expiration in Unix milliseconds, or `null` when unverified or not HTTPS."})
 	constrain("Sample", "detail", object{"description": "Bounded diagnostic message for local, failed or skipped observations, or `null` when absent."})
 	constrain("ServerInfo", "uptime_ms", object{"description": "How long the server has been running, in milliseconds. The dashboard shows whole seconds.", "minimum": 0})
+	constrain("CheckDetail", "source", object{"description": "The assigned reporting source, or server for HTTP and TCP probes.", "pattern": "^[a-z0-9_-]+$", "maxLength": 128})
+	constrain("CheckDetail", "report_within_ms", object{"description": "Maximum interval between reports in milliseconds, or null when disabled."})
+	constrain("CheckDetail", "success_within_ms", object{"description": "Maximum interval between successes in milliseconds, or null when disabled."})
+	for _, field := range []string{"report_within_ms", "success_within_ms"} {
+		constrainValue("CheckDetail", field, object{"minimum": 1000})
+	}
 	constrain("CheckDetail", "interval_ms", object{"description": "Configured probe interval or expected interval between reported results, in milliseconds.", "minimum": 1000})
 	constrain("CheckDetail", "timeout_ms", object{"description": "Maximum probe duration in milliseconds, or zero for a reported check.", "minimum": 0})
 	constrain("CheckDetail", "expected_status", object{"description": "Sorted list of accepted HTTP status codes, or `null` for the default 2xx range, TCP checks and reported checks."})

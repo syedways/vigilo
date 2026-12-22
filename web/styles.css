@@ -7,14 +7,14 @@
   background: light-dark(#f7f8f5, #151b17);
   --line: light-dark(#ced8cd, #3a483b);
   --border: 1px solid var(--line);
-  --surface: light-dark(#ffffff, #1d251f);
+  --surface: light-dark(#fff, #1d251f);
   --muted: light-dark(#526053, #a8b5a8);
   --accent: light-dark(#23593c, #a4d7b2);
   --accent-fg: light-dark(#ffffff, #102016);
   --ok-bg: light-dark(#e3f2e8, #1b3826);
-  --ok-fg: light-dark(#184e2e, #8ee0ad);
-  --warn-fg: light-dark(#6c4c07, #f0c96a);
-  --bad-fg: light-dark(#8a1f1f, #f69b9b);
+  --ok: light-dark(#184e2e, #8ee0ad);
+  --warn: light-dark(#6c4c07, #f0c96a);
+  --bad: light-dark(#8a1f1f, #f69b9b);
 }
 
 *,
@@ -152,15 +152,15 @@ dd {
 }
 .pill[data-tone="ok"] {
   background: var(--ok-bg);
-  color: var(--ok-fg);
+  color: var(--ok);
 }
-:is(.pill, .banner, .diag-callout)[data-tone="warn"] {
+[data-tone="warn"]:not(svg *) {
   background: light-dark(#f6eed6, #3c3118);
-  color: var(--warn-fg);
+  color: var(--warn);
 }
-:is(.pill, .banner, .diag-callout)[data-tone="bad"] {
+[data-tone="bad"]:not(svg *) {
   background: light-dark(#f8e1e1, #441c1c);
-  color: var(--bad-fg);
+  color: var(--bad);
 }
 
 .banner {
@@ -169,6 +169,7 @@ dd {
   border-radius: 0.5rem;
 }
 
+.chart-empty,
 .card-label,
 .detail-id,
 .chart-sub,
@@ -340,8 +341,6 @@ svg :focus-visible {
 }
 .chart-empty {
   margin: 0.65rem 0 0;
-  font-size: 0.875rem;
-  color: var(--muted);
 }
 .avail-svg,
 .chart-svg {
@@ -350,12 +349,8 @@ svg :focus-visible {
   height: auto;
   overflow: visible;
 }
-.avail-bar {
-  fill: var(--muted);
-}
 .chart-grid {
   stroke: var(--line);
-  stroke-width: 1;
 }
 .chart-axis {
   fill: var(--muted);
@@ -373,13 +368,13 @@ svg :focus-visible {
   opacity: 0.65;
 }
 svg [data-tone="ok"] {
-  fill: var(--ok-fg);
+  fill: var(--ok);
 }
 svg [data-tone="warn"] {
-  fill: var(--warn-fg);
+  fill: var(--warn);
 }
 svg [data-tone="bad"] {
-  fill: var(--bad-fg);
+  fill: var(--bad);
 }
 .chart-alt {
   margin: 0.6rem 0 0;

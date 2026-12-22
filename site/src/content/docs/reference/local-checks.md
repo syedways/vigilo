@@ -140,6 +140,21 @@ services only after verifying their identity and retries pending reports.
 It exits 2 if cleanup or a queue write fails. A mismatched service holds its slot until it can be safely
 reconciled. An uncertain run is never replayed.
 
+### Upgrade the execution journal
+
+Scheduled reporting uses version 2 of the execution journal. If the host
+has a version 1 journal from a manual deployment, stop new runs and wait
+for all supervisors to exit. Run `sudo vigilo check recover` with the old
+binary. If recovery fails or a service remains unresolved, keep the old
+deployment in place and investigate before upgrading.
+
+With all writers stopped, archive `/var/lib/vigilo-checks/attempts.db`
+and its SQLite sidecars together in private storage. Keep the old binary
+and declarations with the archive. The new binary creates a fresh journal.
+Treat the [reporting queue](/reference/reporting-cli/#diagnose-a-missing-report)
+separately. Before rolling back, recover and drain the new deployment first.
+Keep each journal with the binary that created it.
+
 ## Files
 
 ```sh
