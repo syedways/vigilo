@@ -21,8 +21,14 @@ const MAX_RETRY_MS: int64 = 300000
 
 // a backwards clock step can strand work behind a deadline further away
 // than the largest allowed delay. persist one bounded wait, even on restart.
-fn bound_waits(db: mut Ref<sql.DB>, now: int64) -> Result<(), error> {
-  let _ = db.Exec(
+// sample time only after acquiring the immediate transaction so concurrent
+// observers cannot mistake a newly committed deadline for clock skew.
+fn bound_waits(
+  tx: mut Ref<sql.Tx>,
+  clock: fn() -> int64,
+) -> Result<int64, error> {
+  let now = clock()
+  let _ = tx.Exec(
     "UPDATE batches SET
     lease_until = MIN(lease_until,?1),
     retry_at = CASE WHEN retry_at > ?2 THEN ?3 ELSE retry_at END
@@ -31,7 +37,11 @@ fn bound_waits(db: mut Ref<sql.DB>, now: int64) -> Result<(), error> {
     now + MAX_RETRY_MS,
     now + retry_delay_ms(0),
   )?
-  Ok(())
+  Ok(now)
+}
+
+fn now_ms() -> int64 {
+  time.Now().UnixMilli()
 }
 
 // a queue is private to one source, even when it is empty.
@@ -141,9 +151,9 @@ pub fn queue_status(
   db: mut Ref<sql.DB>,
   pause: Option<bool>,
 ) -> Result<QueueSummary, error> {
-  bound_waits(db, time.Now().UnixMilli())?
   let mut tx = db.Begin()?
   defer tx.Rollback()
+  let _ = bound_waits(tx, now_ms)?
   if let Some(value) = pause {
     let _ = tx.Exec("UPDATE reporter SET quiesced=?", value)?
   }
@@ -184,11 +194,12 @@ struct Delivery {
 // once the lease expires, with the original run ID and timestamp.
 fn claim(
   db: mut Ref<sql.DB>,
-  now: int64,
+  clock: fn() -> int64,
   due_only: bool,
 ) -> Result<Option<Delivery>, error> {
   let mut tx = db.Begin()?
   defer tx.Rollback()
+  let now = bound_waits(tx, clock)?
   let mut item = Delivery { .. }
   let row = tx.QueryRow(
     "SELECT id, payload, failures, lease_until, retry_at FROM batches
@@ -204,6 +215,7 @@ fn claim(
   ) {
     if !errors.Is(err, sql.ErrNoRows) { return Err(err) }
   } else if item.lease > now {
+    tx.Commit()?
     return Err(errors.New("queued delivery already in progress"))
   }
   if item.id == 0 || (due_only && item.retry_at > now) {
@@ -214,6 +226,7 @@ fn claim(
         MAX_ATTEMPTS,
       )
       .Scan(&count)?
+    tx.Commit()?
     if count > 0 {
       return Err(errors.New(
         f"{count} queued batches rejected or exhausted retries, inspect collect --status",
@@ -322,18 +335,21 @@ pub fn flush_queue(
   send: fn(string) -> Result<(), error>,
 ) -> Result<(), error> {
   if let Some(err) = ctx.Err() { return Err(err) }
-  bound_waits(db, time.Now().UnixMilli())?
   if mode == FlushMode.RetryExhausted {
     let mut tx = db.BeginTx(ctx, None)?
     defer tx.Rollback()
+    let now = bound_waits(tx, now_ms)?
     let mut active = false
     tx
       .QueryRow(
         "SELECT EXISTS (SELECT 1 FROM batches WHERE lease_until > ?)",
-        time.Now().UnixMilli(),
+        now,
       )
       .Scan(&active)?
-    if active { return Err(errors.New("queued delivery already in progress")) }
+    if active {
+      tx.Commit()?
+      return Err(errors.New("queued delivery already in progress"))
+    }
     let _ = tx.ExecContext(
       ctx,
       "UPDATE batches SET failures = 0, rejected = 0, retry_at = 0 WHERE failures >= ? OR rejected != 0",
@@ -343,7 +359,7 @@ pub fn flush_queue(
   }
   loop {
     if let Some(err) = ctx.Err() { return Err(err) }
-    let Some(item) = claim(db, time.Now().UnixMilli(), mode == FlushMode.Due)? else {
+    let Some(item) = claim(db, now_ms, mode == FlushMode.Due)? else {
       return Ok(())
     }
     // waiting for the writer can consume the rest of the flush deadline.

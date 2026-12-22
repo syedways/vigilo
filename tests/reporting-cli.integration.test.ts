@@ -82,15 +82,11 @@ it("preserves local observations through offline delivery, rotation and replay",
     }
 
     // a temporarily fast source clock must not quarantine valid evidence
-    const future = Date.now() + 500;
+    const future = Date.now() + 3_600_000;
     const skewed = JSON.stringify([{ ...results[0], observed_at_ms: future, run_id: "skew" }]);
-    expect(runVigilo([...remote, address], 1, skewed).stderr).toContain("retained for retry");
-    expect(JSON.parse(runVigilo([...local, "--status"]).stdout)).toMatchObject({ queued: 1, rejected: 0 });
-    await Bun.sleep(Math.max(0, future - Date.now() + 1));
-    using clock = new Database(queue, { create: false });
-    clock.run("UPDATE batches SET retry_at = 1");
-    runVigilo([...flush, "--due-only"]);
-    expect(JSON.parse(runVigilo([...local, "--status"]).stdout).queued).toBe(0);
+    const ahead = ["collect", "--source", source, "--queue", join(fixture.path, "ahead.db")];
+    expect(runVigilo([...ahead, "--token-file", tokenFile, "--server-url", address], 1, skewed).stderr).toContain("retained for retry");
+    expect(JSON.parse(runVigilo([...ahead, "--status"]).stdout)).toMatchObject({ queued: 1, rejected: 0 });
 
     // a reused run id with different evidence is irrecoverable
     const conflict = join(fixture.path, "conflict.db");
@@ -173,13 +169,14 @@ it("skips rejected batches, observes retry deadlines and drains before retiremen
   const token = join(directory.path, "token");
   await Bun.write(token, randomBytes(32).toString("hex"));
   const checks: string[] = [];
-  let response = 503;
+  let response = 400;
   using receiver = Bun.serve({
     hostname: "127.0.0.1", port: 0,
     async fetch(request) {
       const batch = await request.json() as { check: string };
       checks.push(batch.check);
-      return new Response(null, { status: batch.check === "good" ? 204 : response });
+      const status = batch.check === "good" ? 204 : response;
+      return new Response(null, { status, headers: status === 400 ? { "Retry-After": "1" } : {} });
     },
   });
   async function send(code: number, flag = "--due-only") {

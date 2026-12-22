@@ -14,15 +14,15 @@ fn queue_persists_fifo_and_recovers_abandoned_claims() -> Result<(), error> {
   let mut db = open_queue(path, "nas")?
   enqueue(db, "first")?
   enqueue(db, "second")?
-  let assert Ok(Some(first)) = claim(db, 1000, false)
+  let assert Ok(Some(first)) = claim(db, || 1000, false)
   assert first.payload == "first"
   db.Close()?
   let assert Err(mismatch) = open_queue(path, "other")
   assert mismatch.Error().contains("another source")
   let mut reopened = open_queue(path, "nas")?
   defer reopened.Close()
-  let assert Err(_) = claim(reopened, first.lease - 1, false)
-  let assert Ok(Some(retried)) = claim(reopened, first.lease, false)
+  let assert Err(_) = claim(reopened, || first.lease - 1, false)
+  let assert Ok(Some(retried)) = claim(reopened, || first.lease, false)
   assert first.id == retried.id
   assert retried.generation > first.generation
   let mut delivered = Slice.new<string>()
@@ -93,7 +93,7 @@ fn canceled_flush_preserves_the_next_batch_final_attempt() -> Result<(), error> 
   }
   let assert Err(err) = flush_queue(db, ctx, FlushMode.Pending, send)
   assert errors.Is(err, context.Canceled)
-  let assert Some(next) = claim(db, 1000, false)?
+  let assert Some(next) = claim(db, || 1000, false)?
   assert next.payload == "next"
   assert next.failures == MAX_ATTEMPTS - 1
   Ok(())
@@ -124,7 +124,7 @@ fn late_completions_report_superseded_claims() -> Result<(), error> {
     }
     let assert Err(err) = flush_queue(db, ctx, mode, paused)
     assert err.Error().contains("superseded")
-    let assert None = claim(db, 1000, false)?
+    let assert None = claim(db, || 1000, false)?
   }
   Ok(())
 }
@@ -147,18 +147,18 @@ fn clock_rollback_cannot_restore_a_superseded_claim() -> Result<(), error> {
     QueueCompletion.Canceled(context.Canceled),
   ] {
     enqueue(db, "batch")?
-    let assert Some(first) = claim(db, 1000, false)?
-    let assert Some(second) = claim(other, first.lease, false)?
+    let assert Some(first) = claim(db, || 1000, false)?
+    let assert Some(second) = claim(other, || first.lease, false)?
     let assert Err(retry) = second.finish(other, failed)
     assert retry.Error().contains("retained")
     // after a clock correction the next claim can have the original expiry.
-    let assert Some(current) = claim(other, 1000, false)?
+    let assert Some(current) = claim(other, || 1000, false)?
     assert current.lease == first.lease
     assert current.failures == 1
     let assert Err(err) = first.finish(db, completion)
     assert err.Error().contains("superseded")
-    let assert Err(_) = claim(db, current.lease - 1, false)
-    let assert Some(next) = claim(other, current.lease, false)?
+    let assert Err(_) = claim(db, || current.lease - 1, false)
+    let assert Some(next) = claim(other, || current.lease, false)?
     assert next.payload == "batch"
     assert next.failures == 1
     next.finish(other, QueueCompletion.Sent)?
@@ -180,7 +180,7 @@ fn server_and_queue_require_separate_files() -> Result<(), error> {
   assert queue_err.Error().contains("queue")
   let mut reopened = open_queue(queue_path, "nas")?
   defer reopened.Close()
-  let assert Some(batch) = claim(reopened, 1000, false)?
+  let assert Some(batch) = claim(reopened, || 1000, false)?
   assert batch.payload == "pending"
   let mut server_tables = 0
   reopened
@@ -214,7 +214,7 @@ fn retry_deadlines_rejections_and_quiescence_survive_restart() -> Result<(), err
   let mut db = open_queue(path, "nas")?
   enqueue(db, "bad")?
   enqueue(db, "good")?
-  let assert Some(first) = claim(db, 1000, true)?
+  let assert Some(first) = claim(db, || 1000, true)?
   assert first
     .finish(db, QueueCompletion.Failed(errors.New("offline"), 1250))
     .is_err()
@@ -226,11 +226,11 @@ fn retry_deadlines_rejections_and_quiescence_survive_restart() -> Result<(), err
   let mut next = existing_queue(path, "nas")?
   defer next.Close()
   assert enqueue(next, "late").is_err()
-  let assert None = claim(next, 6249, true)?
-  let assert Some(second) = claim(next, 6250, true)?
+  let assert None = claim(next, || 6249, true)?
+  let assert Some(second) = claim(next, || 6250, true)?
   assert second.payload == "bad"
   second.finish(next, QueueCompletion.Rejected(409))?
-  let assert Some(last) = claim(next, 6251, true)?
+  let assert Some(last) = claim(next, || 6251, true)?
   assert last.payload == "good"
   last.finish(next, QueueCompletion.Sent)?
   let held = queue_status(next, None)?
@@ -259,14 +259,14 @@ fn a_deferred_head_cannot_hide_batches_needing_intervention() -> Result<(), erro
   ] {
     enqueue(db, "held")?
     let _ = db.Exec("UPDATE batches SET failures=?", MAX_ATTEMPTS - 1)?
-    let assert Some(held) = claim(db, 1000, true)?
+    let assert Some(held) = claim(db, || 1000, true)?
     let _ = held.finish(db, completion)
     enqueue(db, "next")?
-    let assert Some(next) = claim(db, 1000, true)?
+    let assert Some(next) = claim(db, || 1000, true)?
     let _ = next.finish(db, QueueCompletion.Failed(errors.New("offline"), 1000))
-    let assert Err(reason) = claim(db, 5999, true)
+    let assert Err(reason) = claim(db, || 5999, true)
     assert reason.Error().contains("exhausted")
-    let assert Some(ready) = claim(db, 6000, true)?
+    let assert Some(ready) = claim(db, || 6000, true)?
     assert ready.payload == "next"
     ready.finish(db, QueueCompletion.Sent)?
     flush_queue(db, context.Background(), FlushMode.RetryExhausted, |_| Ok(()))?
@@ -287,7 +287,7 @@ fn retrying_a_rejection_cannot_overtake_a_live_claim() -> Result<(), error> {
   defer other.Close()
   enqueue(db, "held")?
   enqueue(db, "sending")?
-  let assert Some(held) = claim(db, 1000, true)?
+  let assert Some(held) = claim(db, || 1000, true)?
   held.finish(db, QueueCompletion.Rejected(409))?
   let ctx = context.Background()
   let mut called = false
@@ -320,22 +320,46 @@ fn correcting_a_fast_clock_bounds_abandoned_leases_and_backoff() -> Result<(), e
   let path = filepath.Join(dir, "queue.db")
   let mut db = open_queue(path, "nas")?
   enqueue(db, "batch")?
-  let assert Some(first) = claim(db, 86401000, true)?
+  let assert Some(first) = claim(db, || 86401000, true)?
   db.Close()?
   let mut restarted = open_queue(path, "nas")?
   defer restarted.Close()
-  bound_waits(restarted, 1000)?
-  bound_waits(restarted, 2000)?
-  assert claim(restarted, 15999, true).is_err()
-  let assert Some(retry) = claim(restarted, 16000, true)?
+  assert claim(restarted, || 1000, true).is_err()
+  assert claim(restarted, || 2000, true).is_err()
+  assert claim(restarted, || 15999, true).is_err()
+  let assert Some(retry) = claim(restarted, || 16000, true)?
   assert retry.generation > first.generation
   assert first.finish(restarted, QueueCompletion.Sent).is_err()
   let failed = QueueCompletion.Failed(errors.New("offline"), 86416000)
   let _ = retry.finish(restarted, failed)
-  bound_waits(restarted, 16000)?
-  bound_waits(restarted, 17000)?
-  let assert None = claim(restarted, 20999, true)?
-  let assert Some(last) = claim(restarted, 21000, true)?
+  let assert None = claim(restarted, || 16000, true)?
+  let assert None = claim(restarted, || 17000, true)?
+  let assert None = claim(restarted, || 20999, true)?
+  let assert Some(last) = claim(restarted, || 21000, true)?
   assert last.failures == 1
   last.finish(restarted, QueueCompletion.Sent)
+}
+
+#[test]
+fn queue_deadlines_use_the_clock_under_the_writer_lock() -> Result<(), error> {
+  let dir = os.MkdirTemp("", "vigilo-claim-clock-")?
+  defer {
+    let _ = os.RemoveAll(dir)
+  }
+  let path = filepath.Join(dir, "queue.db")
+  let mut db = open_queue(path, "nas")?
+  defer db.Close()
+  let mut writer = open_queue(path, "nas")?
+  defer writer.Close()
+  enqueue(writer, "batch")?
+  let _ = writer.Exec("PRAGMA busy_timeout=0")?
+  let _ = writer.Exec("UPDATE batches SET failures=7, retry_at=300001")?
+  let clock = || -> int64 {
+    assert writer.Exec("UPDATE batches SET retry_at=0").is_err()
+    1
+  }
+  let assert None = claim(db, clock, true)?
+  let assert None = claim(db, || 300000, true)?
+  let assert Some(item) = claim(db, || 300001, true)?
+  item.finish(db, QueueCompletion.Sent)
 }
