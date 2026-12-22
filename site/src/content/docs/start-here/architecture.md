@@ -26,7 +26,10 @@ check-ins have stopped. The cause could be the machine, the agent, or the
 network. **Online** confirms recent contact but tells you nothing about
 whether a scheduled backup succeeded.
 
-Use `/healthz` to check whether the monitoring server itself responds.
+Use `/healthz` to check whether the monitoring server responds and
+[`/readyz`](/reference/http-api/#server-health) to check whether it can
+record results and keep up with scheduled work. Both can succeed during
+an outage of a service you monitor.
 
 ## When a failure becomes an incident
 

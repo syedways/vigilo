@@ -166,11 +166,19 @@ pub fn run_with_reload(
       signal_wake(wake)
     }
   }
+  let mut progress = Progress { deadlines: Map.new(), .. }
+  handler.progress = Some(|now| progress.snapshot(now, dry_run))
   let runner = CheckRunner {
     ctx: checks_ctx,
     slots: Channel.buffered<()>(max_concurrent),
     record: |c, obs| {
       let outcome = storage.record_observation(db, c, obs)?
+      if let Some(check) = checks.get(obs.check_name) {
+        progress.expect_probe(
+          obs.check_name,
+          time.Now().Add(check.interval).Add(check.timeout),
+        )
+      }
       if outcome.enqueued_work { wake_actions() }
       Ok(outcome)
     },
@@ -199,6 +207,7 @@ pub fn run_with_reload(
       ctx: checks_ctx,
       jobs: reporting_jobs(checks, runner),
       due: |c, now| storage.due_jobs(db, c, now),
+      evaluated: |now| progress.evaluated_at(now),
       save: |c, jobs, now| {
         let wake = storage.process_jobs(db, c, jobs, now)?
         if wake { wake_actions() }
@@ -215,8 +224,15 @@ pub fn run_with_reload(
     }
     if let Probe.Reported { .. } = check.probe { continue }
     let delay = grace + staggers.get(name).unwrap_or(0)
+    progress.expect_probe(name, time.Now().Add(delay).Add(check.timeout))
     probe_workers.Go(|| runner.run(name, check, delay))
   }
+  progress.refresh(checks_ctx, db)
+  probe_workers.Go(|| {
+    while wait_delay(checks_ctx, MONITOR_INTERVAL) {
+      progress.refresh(checks_ctx, db)
+    }
+  })
   handler.history = Some(
     History {
       db,
@@ -361,6 +377,7 @@ struct Handler {
   overview: Overview,
   checks_page: Ref<template.Template>,
   history: Option<History>,
+  progress: Option<fn(time.Time) -> Readiness>,
   incidents_page: Ref<template.Template>,
   dry_run: bool,
   sources: Option<Sources>,
@@ -453,7 +470,10 @@ impl Handler {
       serve_monitoring(self, access, response, request, url.Path, url.RawQuery)
       return
     }
-    if url.Path != "/healthz" && !permits(access.auth, request) {
+    if url.Path != "/healthz" && url.Path != "/readyz" && !permits(
+      access.auth,
+      request,
+    ) {
       response
         .Header()
         .Add("WWW-Authenticate", "Basic realm=\"Vigilo\", charset=\"UTF-8\"")
@@ -492,8 +512,13 @@ impl Handler {
           serve_agents(self.agents_page, self.agents, response, request)
         }
       },
-      "/healthz" => {
+      "/healthz" | "/readyz" => {
         if allow_method(response, request.Method, "GET") {
+          response.Header().Set("Cache-Control", "no-store")
+          if url.Path == "/readyz" && !self.readiness(time.Now()).ready {
+            http.Error(response, "not ready", http.StatusServiceUnavailable)
+            return
+          }
           response.Header().Set("Content-Type", "text/plain; charset=utf-8")
           let _ = fmt.Fprintln(response, "ok")
         }

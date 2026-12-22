@@ -277,6 +277,14 @@ fn success_clock_can_advance_behind_a_newer_skip() -> Result<(), error> {
   let before = due_jobs(db, ctx, START_MS + 45999)?
   assert before.is_empty()
   let assert ["daily"] = due_jobs(db, ctx, START_MS + 46000)?
+  let due = START_MS + 46000
+  let on_time = sample_monitor(db, ctx, due + 15000, due)?
+  assert on_time.overdue_reports == 0
+  let late = sample_monitor(db, ctx, due + 15001, due + 1)?
+  assert late.overdue_reports == 1
+  let _ = process_jobs(db, ctx, [job], due + 15001)?
+  let evaluated = sample_monitor(db, ctx, due + 15002, due + 2)?
+  assert evaluated.overdue_reports == 0
   Ok(())
 }
 

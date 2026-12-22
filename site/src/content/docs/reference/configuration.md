@@ -96,6 +96,19 @@ If you configure checks or register agents, create the parent directory for
 `server.storage.path` and restrict read and write access to the server's service
 user.
 
+Vigilo upgrades the server database to schema 8 on startup to support
+[readiness checks](/reference/http-api/#server-health). Before upgrading, stop the server
+and save a consistent backup of the database, including any remaining
+SQLite WAL, with the matching binary and configuration. Keep the backup
+private. Older binaries reject the upgraded database.
+
+To roll back, stop the new server and preserve its state separately. Restore
+the saved database and matching files together in a clean directory.
+Reconcile missed reports and pending actions before restarting. Deliveries
+made since the backup can otherwise repeat. Rehearse on a disposable copy
+with `server.actions.dry_run = true`. Starting in dry-run mode closes pending
+notifications, so keep the original backup intact.
+
 ## Validate the file
 
 A command-line path takes precedence over `VIGILO_CONFIG_PATH`.

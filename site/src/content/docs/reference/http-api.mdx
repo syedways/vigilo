@@ -24,7 +24,8 @@ Readers default to the `monitoring` scope for server, status, check history,
 check configuration, source and agent reads. Grant `incidents` to read incidents,
 transitions, per-check incident state and silences, and `actions` to read
 notifications, notification attempts and automation executions. A valid token without
-the required scope gets `403`.
+the required scope gets `403`. Only an administrator using HTTP Basic can
+read [monitor readiness diagnostics](#server-health).
 
 Browser pages require admin
 credentials. With `auth = "none"`, any client that can reach the loopback
@@ -191,6 +192,38 @@ its possible responses in the [reference](/api/).
 
 ## Server health
 
-`GET /healthz` returns `200` and the text `ok` when the server is responding.
-It is available without credentials and indicates the server can answer
-requests. Use the monitoring reads above to inspect individual check results.
+Both probes accept unauthenticated GET requests. A successful response is
+`200` with the text `ok`. Neither request waits for a database connection.
+
+| Path | What it checks |
+| --- | --- |
+| `/healthz` | The HTTP server can respond. |
+| `/readyz` | Vigilo can write to storage and is keeping up with scheduled probes and report deadlines. If Vigilo falls behind or cannot write, it returns `503` with the text `not ready`. |
+
+For details, request `GET /api/v1/readiness` with admin credentials. This
+endpoint returns `200` even when `ready` is false. It rejects reader tokens
+of every scope and returns `403` when `auth = "none"`. Check these fields
+when investigating a `503`.
+
+- With a database, Vigilo commits a write to one reusable row
+  at startup and waits five seconds between checks. A failed check sets
+  `storage` to `failed`. A successful sample more than 15 seconds old
+  becomes `stale`. Check write access, free space and competing writers.
+  A server running without a database reports `unused` and stays ready.
+- `overdue_probes` lists HTTP and TCP probes that missed
+  their next result at sampling. Vigilo allows the startup delay and stagger
+  for the first run, then one interval from each committed result. Each run
+  also gets its configured timeout and 15 seconds of scheduling tolerance.
+  A recorded failure counts as progress.
+- `evaluation_overdue` means the deadline evaluator
+  has gone more than 15 seconds without a successful pass. `overdue_reports`
+  counts deadlines still awaiting processing after 15 seconds. A missing
+  report that Vigilo has processed does not affect readiness.
+
+The `actions` object shows the backlog and the last recorded notification
+attempt across all destinations. A delivery failure alone leaves Vigilo
+ready. Use the [monitoring endpoint reference](/api/) to investigate specific
+notification attempts. When a storage check fails, `actions` and
+`overdue_reports` are null. Check `sampled_at_ms` before relying on a
+stale sample. An independent observer is still needed to detect loss of the
+whole server or its network.

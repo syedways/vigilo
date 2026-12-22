@@ -236,10 +236,18 @@ func document() object {
 	notification := object{"id": 1, "event_id": "incident:1:open:alerts", "incident_id": 1, "transition_id": 2, "check_id": "api", "check_name": "api", "destination": "alerts", "destination_kind": "ntfy", "event_kind": "open", "status": "sent", "suppression_reason": nil, "attempt_count": 1, "max_attempts": 5, "created_at_ms": 1700000060000, "next_attempt_at_ms": nil, "completed_at_ms": 1700000060045, "last_status_code": 200, "last_error": nil}
 	attempt := object{"id": 1, "notification_id": 1, "attempt_number": 1, "attempted_at_ms": 1700000060010, "duration_ms": 35, "outcome": "sent", "status_code": 200, "error_code": nil, "detail": nil}
 	automation := object{"id": 1, "event_id": "automation:1:wake", "incident_id": 1, "transition_id": 2, "check_id": "api", "check_name": "api", "automation": "wake", "kind": "http_get", "status": "succeeded", "suppression_reason": nil, "created_at_ms": 1700000060000, "attempted_at_ms": 1700000060005, "completed_at_ms": 1700000060020, "duration_ms": 15, "status_code": 200, "error_code": nil, "detail": nil}
+	actionHealth := object{"pending_notifications": 1, "pending_automations": 0, "last_attempt_at_ms": 1700000090000, "last_attempt_outcome": "retryable_error"}
 	operations := map[server.ReadTag]operation{
 		server.ReadServer: {"getServer", "Server", "Get server uptime",
 			"See when Vigilo started and how long it has been running. Uptime resets each time the server restarts. The dashboard shows both values in whole seconds.",
 			"Start time and uptime in milliseconds.", server.ServerInfo{}, serverInfo},
+		server.ReadReadiness: {"getReadiness", "Server", "Inspect monitor readiness",
+			"Requires admin credentials, even on loopback. Inspect storage writes, active probe scheduling, reported check evaluation and action delivery. A monitored outage or provider error alone does not affect readiness. For an unauthenticated pass or fail response use GET /readyz.",
+			"Current diagnostics, including when the monitor is unready.", server.Readiness{}, object{
+				"ready": false, "captured_at_ms": 1700000100000, "storage": "writable", "sampled_at_ms": 1700000099000,
+				"active_probes": 3, "overdue_probes": []string{"api"}, "last_evaluation_at_ms": 1700000099500, "evaluation_overdue": false,
+				"overdue_reports": 0, "dry_run": false, "actions": actionHealth,
+			}},
 		server.ReadStatus: {"getStatus", "Server", "Get status snapshot",
 			"Get server uptime, all configured checks, and all registered agents evaluated against a single timestamp for comparing monitors. Use `view=summary` to omit `result`, `detail` and `tls_expires_at_ms` from each latest observation.",
 			"Timestamped snapshot of server, check, and agent status.", server.StatusSnapshot[storage.Sample]{}, object{"captured_at_ms": 1700000090123, "server": serverInfo, "checks": []object{check}, "agents": []object{agent}}},
@@ -399,7 +407,7 @@ func document() object {
 		}
 		responses := object{"200": content(op.response, shape, op.example)}
 		for _, reason := range []server.ApiErrorTag{server.ApiErrorInvalid, server.ApiErrorUnauthorized, server.ApiErrorForbidden, server.ApiErrorMissing, server.ApiErrorMethod, server.ApiErrorUnavailable} {
-			if reason == server.ApiErrorMissing && !detail || reason == server.ApiErrorUnavailable && (tag == server.ReadServer || tag == server.ReadSilences) {
+			if reason == server.ApiErrorMissing && !detail || reason == server.ApiErrorUnavailable && (tag == server.ReadServer || tag == server.ReadReadiness || tag == server.ReadSilences) {
 				continue
 			}
 			status, code, message := server.ErrorDetails(server.ApiError{Tag: reason})
@@ -407,7 +415,11 @@ func document() object {
 			failures[code] = content(message, object{"allOf": []object{schema(reflect.TypeFor[server.ErrorBody]()), {"const": example}}}, example)
 			responses[fmt.Sprint(status)] = object{"$ref": "#/components/responses/" + code}
 		}
-		paths[route.Path] = object{"get": object{"operationId": op.id, "tags": []string{op.tag}, "summary": op.summary, "description": op.description, "parameters": params, "responses": responses}}
+		get := object{"operationId": op.id, "tags": []string{op.tag}, "summary": op.summary, "description": op.description, "parameters": params, "responses": responses}
+		if route.ReaderScope.IsNone() {
+			get["security"] = []object{{"admin": []string{}}}
+		}
+		paths[route.Path] = object{"get": get}
 	}
 	if len(operations) != 0 {
 		panic("documentation for unregistered reads")
@@ -450,6 +462,8 @@ func document() object {
 		"NotificationList":        "One page of notifications and a cursor to load older records.",
 		"Sample":                  "The outcome of one check observation, including timing, failure classification, HTTP status, verified TLS expiry, and bounded diagnostics.",
 		"ServerInfo":              "Start time and elapsed uptime of the current Vigilo process.",
+		"Readiness":               "Monitor progress and the most recent storage check.",
+		"ActionHealth":            "Action backlog and latest recorded notification attempt across destinations.",
 		"SilenceInfo":             "A configured maintenance silence window and evaluation status.",
 		"SilenceList":             "Configured maintenance silences in ascending ID order.",
 		"StatusSnapshot":          "Timestamped status snapshot of server uptime, configured checks, and registered agents.",
@@ -550,6 +564,26 @@ func document() object {
 	constrain("AgentInfo", "online", object{"description": "Vigilo marks the agent online if it last reported within its configured offline threshold (default 90 seconds), inclusive. It uses the full timestamp before rounding to milliseconds."})
 	constrain("CheckList", "checks", object{"description": "All configured checks in ascending ID order, including pending checks."})
 	constrain("AgentList", "agents", object{"description": "All registered agents in ascending name order, including those never seen."})
+	constrain("Readiness", "ready", object{"description": "Whether GET /readyz would succeed at capture time."})
+	constrain("Readiness", "captured_at_ms", object{"description": "Request snapshot time in Unix milliseconds."})
+	constrain("Readiness", "storage", object{"description": "Unused without a database, failed after a write or sampling error, stale after 15 seconds without a fresh sample, or writable.", "enum": []string{"unused", "failed", "stale", "writable"}})
+	constrain("Readiness", "sampled_at_ms", object{"description": "Start of the most recent completed storage check, or null without a database."})
+	constrain("Readiness", "active_probes", object{"description": "Number of scheduled HTTP and TCP probes.", "minimum": 0})
+	constrain("Readiness", "overdue_probes", object{"description": "Sorted IDs of active probes missing a committed result beyond their scheduling allowance."})
+	constrain("Readiness", "last_evaluation_at_ms", object{"description": "Last successful evaluation of reported check deadlines, or null without reported checks."})
+	constrain("Readiness", "evaluation_overdue", object{"description": "Whether reported check evaluation has stalled for more than 15 seconds."})
+	constrain("Readiness", "overdue_reports", object{"description": "Report deadlines left unprocessed for more than 15 seconds at sampling, or null without a sample."})
+	constrainValue("Readiness", "overdue_reports", object{"minimum": 0})
+	constrain("Readiness", "dry_run", object{"description": "Whether the server simulates actions."})
+	constrain("Readiness", "actions", object{"description": "Action diagnostics at sampling, or null without a sample."})
+	schemas["ActionHealth"].(object)["examples"] = []any{actionHealth}
+	for field, example := range actionHealth {
+		constrain("ActionHealth", field, object{"examples": []any{example}})
+	}
+	constrain("ActionHealth", "pending_notifications", object{"description": "Pending notifications, including retries and claimed work.", "minimum": 0})
+	constrain("ActionHealth", "pending_automations", object{"description": "Pending and in-flight automation executions.", "minimum": 0})
+	constrain("ActionHealth", "last_attempt_at_ms", object{"description": "Start time of the last recorded notification attempt, or null before the first attempt."})
+	constrain("ActionHealth", "last_attempt_outcome", object{"description": "Result of that attempt, or null before the first attempt."})
 	constrain("ServerInfo", "started_at_ms", object{"description": "Server process start time in Unix milliseconds."})
 	constrain("ServerInfo", "startup_grace_ms", object{"description": "Configured startup grace period before active probes begin, in milliseconds.", "minimum": 0})
 	constrain("ServerInfo", "in_startup_grace", object{"description": "Whether the server is currently inside its configured startup grace period."})
@@ -657,7 +691,9 @@ func document() object {
 	constrain("NotificationAttemptInfo", "attempt_number", object{"description": "1-based attempt number for this notification.", "minimum": 1})
 	constrain("NotificationAttemptInfo", "attempted_at_ms", object{"description": "Attempt start timestamp in Unix milliseconds."})
 	constrain("NotificationAttemptInfo", "duration_ms", object{"description": "Attempt duration in milliseconds, or zero when interrupted before the outcome was saved.", "minimum": 0})
-	constrain("NotificationAttemptInfo", "outcome", object{"description": "Outcome classification for this attempt.", "enum": []string{"sent", "retryable_error", "permanent_error", "interrupted"}})
+	attemptOutcomes := []string{"sent", "retryable_error", "permanent_error", "interrupted"}
+	constrain("NotificationAttemptInfo", "outcome", object{"description": "Outcome classification for this attempt.", "enum": attemptOutcomes})
+	constrainValue("ActionHealth", "last_attempt_outcome", object{"enum": attemptOutcomes})
 	constrain("NotificationAttemptInfo", "status_code", object{"description": "HTTP response status code, or `null`."})
 	constrainValue("NotificationAttemptInfo", "status_code", object{"minimum": 100, "maximum": 999})
 	constrain("NotificationAttemptInfo", "error_code", object{"description": "Sanitized error category, or `null` when sent."})
@@ -696,10 +732,10 @@ func document() object {
 	constrain("AutomationList", "next_cursor", object{"description": "Cursor for older automation executions, or `null` at the end."})
 	return object{
 		"openapi": "3.1.0",
-		"info":    object{"title": "Vigilo monitoring reads", "version": "1.0.0-pre", "description": "Use the monitoring API to check server uptime, review check results, inspect incidents, silences, notifications, notification attempts, and automation executions, and see when agents last reported. This API is in preview. Agent reporting has its own version.\n\nIf your server uses password authentication, send either a scoped read-only bearer token (`monitoring`, `incidents`, `actions`) or your admin credentials with HTTP Basic authentication. Use only one per request. If you’ve disabled authentication on a trusted loopback address, omit the Authorization header.\n\nTimestamps count milliseconds since January 1, 1970 at midnight UTC. Each endpoint accepts only the query parameters listed on its page. Specify each parameter once."},
+		"info":    object{"title": "Vigilo monitoring reads", "version": "1.0.0-pre", "description": "Use the monitoring API to check server uptime, review check results, inspect incidents, silences, notifications, notification attempts, and automation executions, and see when agents last reported. This API is in preview. Agent reporting has its own version.\n\nIf your server uses password authentication, send either a scoped read-only bearer token (`monitoring`, `incidents`, `actions`) or your admin credentials with HTTP Basic authentication. Use only one per request. If you’ve disabled authentication on a trusted loopback address, omit the Authorization header. The readiness diagnostics endpoint requires HTTP Basic admin credentials and is unavailable when authentication is disabled.\n\nTimestamps count milliseconds since January 1, 1970 at midnight UTC. Each endpoint accepts only the query parameters listed on its page. Specify each parameter once."},
 		"servers": []object{{"url": "/", "description": "Use your Vigilo server's origin."}},
 		"tags": []object{
-			{"name": "Server", "description": "See when Vigilo started, how long it has been running, and capture a timestamped status snapshot."},
+			{"name": "Server", "description": "Inspect monitor readiness, check uptime and capture a timestamped status snapshot."},
 			{"name": "Checks", "description": "Review the latest results or browse a check’s history."},
 			{"name": "Incidents", "description": "Inspect incidents, state transitions, and per-check incident status."},
 			{"name": "Actions", "description": "Inspect incident notifications, notification attempts, and automation outcomes."},

@@ -21,6 +21,7 @@ struct Reports {
   jobs: Map<string, storage.Job>,
   save: fn(context.Context, Slice<storage.Job>, int64) -> Result<(), error>,
   due: fn(context.Context, int64) -> Result<Slice<string>, error>,
+  evaluated: fn(time.Time),
 }
 
 #[json]
@@ -121,7 +122,9 @@ impl Reports {
     for id in ids {
       if let Some(job) = self.jobs.get(id) { jobs = jobs.append(job) }
     }
-    (self.save)(self.ctx, jobs, now)
+    (self.save)(self.ctx, jobs, now)?
+    (self.evaluated)(time.Now())
+    Ok(())
   }
 }
 

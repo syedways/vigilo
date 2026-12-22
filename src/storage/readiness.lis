@@ -1,0 +1,66 @@
+import "go:context"
+import "go:database/sql"
+
+#[json]
+pub struct ActionHealth {
+  pub pending_notifications: int,
+  pub pending_automations: int,
+  pub last_attempt_at_ms: Option<int64>,
+  pub last_attempt_outcome: Option<string>,
+}
+
+pub struct MonitorSample {
+  pub overdue_reports: int,
+  pub actions: ActionHealth,
+}
+
+// commit a real main-database write even when the monitor has no work due.
+pub fn sample_monitor(
+  db: mut Ref<sql.DB>,
+  ctx: context.Context,
+  now_ms: int64,
+  overdue_before_ms: int64,
+) -> Result<MonitorSample, error> {
+  let mut tx = db.BeginTx(ctx, None)?
+  defer tx.Rollback()
+  let _ = tx.ExecContext(
+    ctx,
+    "INSERT INTO monitor_write VALUES (1, ?)
+     ON CONFLICT(id) DO UPDATE SET checked_at_ms = excluded.checked_at_ms",
+    now_ms,
+  )?
+  let mut overdue_reports = 0
+  let mut pending_notifications = 0
+  let mut pending_automations = 0
+  let mut at: sql.Null<int64> = sql.Null { .. }
+  let mut outcome: sql.Null<string> = sql.Null { .. }
+  tx
+    .QueryRowContext(
+      ctx,
+      "SELECT (SELECT COUNT(*) FROM check_registrations WHERE next_due_ms < ?),
+            (SELECT COUNT(*) FROM notifications WHERE status = 'pending'),
+            (SELECT COUNT(*) FROM automation_executions WHERE status IN ('pending','in_flight')),
+            (SELECT attempted_at_ms FROM notification_attempts ORDER BY id DESC LIMIT 1),
+            (SELECT outcome FROM notification_attempts ORDER BY id DESC LIMIT 1)",
+      overdue_before_ms,
+    )
+    .Scan(
+      &overdue_reports,
+      &pending_notifications,
+      &pending_automations,
+      &at,
+      &outcome,
+    )?
+  tx.Commit()?
+  Ok(
+    MonitorSample {
+      overdue_reports,
+      actions: ActionHealth {
+        pending_notifications,
+        pending_automations,
+        last_attempt_at_ms: from_sql_null(at),
+        last_attempt_outcome: from_sql_null(outcome),
+      },
+    },
+  )
+}

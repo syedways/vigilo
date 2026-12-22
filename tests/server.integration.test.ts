@@ -3,7 +3,7 @@ import { describe, expect, it } from "bun:test";
 import { chmod, mkdtempDisposable } from "node:fs/promises";
 import { join } from "node:path";
 
-import { certificate, waitFor, checkServer, fixturePrefix, tcpClient, readinessLine, request, runVigilo, testTimeoutMs, writeConfig, writeToml } from "./fixtures";
+import { certificate, waitFor, checkServer, fixturePrefix, tcpClient, readinessLine, reporter, request, runVigilo, testTimeoutMs, writeConfig, writeToml } from "./fixtures";
 
 describe("Server integration", () => {
   it("advertises the server command syntax", () => {
@@ -30,6 +30,13 @@ describe("Server integration", () => {
       const health = await request(address, "/healthz");
       expect(health.status).toBe(200);
       expect(health.body).toBe("ok\n");
+      const ready = await request(address, "/readyz");
+      expect(ready.status).toBe(200);
+      expect(ready.body).toBe("ok\n");
+      expect(ready.headers.get("cache-control")).toBe("no-store");
+      expect((await request(address, "/readyz", { method: "POST" })).status).toBe(405);
+      expect((await request(address, "/readyz", { headers: { host: "example.com" } })).status).toBe(403);
+      expect((await request(address, "/api/v1/readiness")).status).toBe(403);
 
       const post = await request(address, "/healthz", { method: "POST" });
       expect(post.status).toBe(405);
@@ -50,6 +57,13 @@ describe("Server integration", () => {
 
     await checkServer(configPath, "SIGTERM", async (address) => {
       expect((await request(address, "/healthz")).status).toBe(200);
+      expect((await request(address, "/readyz")).status).toBe(200);
+      expect((await request(address, "/api/v1/readiness")).status).toBe(401);
+      const credentials = { authorization: "Basic " + btoa("admin:" + password) };
+      const diagnostics = await request(address, "/api/v1/readiness", { headers: credentials });
+      expect(JSON.parse(diagnostics.body)).toMatchObject({
+        ready: true, storage: "unused", actions: null, sampled_at_ms: null, overdue_probes: [],
+      });
 
       const cases = [
         { name: "no credentials", supplied: undefined, status: 401 },
@@ -104,6 +118,54 @@ describe("Server integration", () => {
     });
     expect(await Bun.file(dbPath).exists()).toBe(false);
   }, testTimeoutMs);
+
+  it("distinguishes a provider failure from blocked writes and recovers without restarting HTTP", async () => {
+    await using fixture = await mkdtempDisposable(fixturePrefix);
+    const path = join(fixture.path, "state.db");
+    const password = join(fixture.path, "password");
+    await Bun.write(password, "password");
+    const { sources, check, report } = await reporter(fixture.path);
+    using provider = Bun.serve({
+      hostname: "127.0.0.1", port: 0,
+      fetch: () => new Response("provider refused this request", { status: 400 }),
+    });
+    const config = await writeConfig(fixture.path, {
+      admin: { username: "admin", password_file: password },
+      storage: { path },
+      sources,
+      checks: { backup: check },
+      notifications: { hook: { kind: "webhook", method: "POST", url: provider.url.href } },
+    });
+    await checkServer(config, "SIGTERM", async (address) => {
+      const headers = { authorization: "Basic " + btoa("admin:password") };
+      const status = async () => JSON.parse((await request(address, "/api/v1/readiness", { headers })).body);
+      const readiness = async (expected: number) => waitFor(async () => {
+        const response = await request(address, "/readyz");
+        return response.status === expected ? response.body : undefined;
+      }, "readiness " + expected, 15_000);
+      using db = new Database(path, { create: false });
+      db.run("PRAGMA busy_timeout = 2000");
+      await report(address, "backup", "failure", "failure", "failure");
+      const failed = await waitFor(async () => {
+        const current = await status();
+        return current.actions?.last_attempt_outcome === "permanent_error" ? current : undefined;
+      }, "recorded provider failure");
+      expect(failed.ready).toBe(true);
+      expect(await readiness(200)).toBe("ok\n");
+      db.run("BEGIN IMMEDIATE");
+      try {
+        expect(await readiness(503)).toBe("not ready\n");
+        expect((await request(address, "/healthz")).status).toBe(200);
+        expect(await status()).toMatchObject({ ready: false, storage: "failed", actions: null });
+      } finally {
+        db.run("ROLLBACK");
+      }
+      expect(await readiness(200)).toBe("ok\n");
+      const recovered = await status();
+      expect(recovered).toMatchObject({ ready: true, storage: "writable", evaluation_overdue: false });
+      expect(recovered.last_evaluation_at_ms).toBeGreaterThan(failed.last_evaluation_at_ms);
+    }, 3 * testTimeoutMs);
+  }, 3 * testTimeoutMs);
 
   it("keeps authenticated HTTP check history across a restart", async () => {
     await using fixture = await mkdtempDisposable(fixturePrefix);
@@ -193,7 +255,7 @@ describe("Server integration", () => {
     const dbPath = join(fixture.path, "checks.db");
     {
       using database = new Database(dbPath);
-      database.run("PRAGMA user_version = 8");
+      database.run("PRAGMA user_version = 9");
     }
     await chmod(dbPath, 0o600);
     const configPath = await writeConfig(fixture.path, {
@@ -207,7 +269,7 @@ describe("Server integration", () => {
     expect(stdout).not.toMatch(readinessLine);
 
     using database = new Database(dbPath, { readonly: true });
-    expect(database.query("PRAGMA user_version").get()).toEqual({ user_version: 8 });
+    expect(database.query("PRAGMA user_version").get()).toEqual({ user_version: 9 });
     expect(database.query("PRAGMA journal_mode").get()).toEqual({ journal_mode: "delete" });
     expect(database.query("SELECT name FROM sqlite_schema WHERE type = 'table'").all()).toEqual([]);
   }, testTimeoutMs);

@@ -93,6 +93,18 @@ it("reads monitoring data through the published contract across inserts and rest
       readValidated(address, route, status, { authorization: "Bearer " + bearer }, method);
 
     const server = await read("/server");
+    await read("/readiness", 403);
+    await read("/readiness", 401, "GET", "cd".repeat(32));
+    await read("/readiness", 401, "GET", "ef".repeat(32));
+    await readValidated(address, "/readiness?extra=1", 400, admin.headers);
+    await readValidated(address, "/readiness", 405, admin.headers, "POST");
+    expect(spec.paths["/api/v1/readiness"].get.security).toEqual([{ admin: [] }]);
+    const progress = await readValidated(address, "/readiness", 200, admin.headers);
+    expect(progress).toMatchObject({
+      ready: true, storage: "writable", active_probes: 2, overdue_probes: [],
+      last_evaluation_at_ms: null, evaluation_overdue: false, overdue_reports: 0,
+      actions: { pending_notifications: 0, pending_automations: 0, last_attempt_outcome: null },
+    });
     expect(server.startup_grace_ms).toBe(0);
     expect(server.in_startup_grace).toBe(false);
     start = server.started_at_ms;

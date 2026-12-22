@@ -11,7 +11,8 @@ it("checks monitoring reads against OpenAPI with Schemathesis", async () => {
   await Bun.write(join(dir, "reader"), token);
   await Bun.write(join(dir, "source"), randomBytes(32).toString("hex"));
   await Bun.write(join(dir, "agent"), randomBytes(32).toString("hex"));
-  await Bun.write(join(dir, "admin"), randomBytes(24).toString("hex"));
+  const password = randomBytes(24).toString("hex");
+  await Bun.write(join(dir, "admin"), password);
   await Bun.write(join(dir, "ntfy-topic"), "schemathesis-alerts");
   await Bun.write(join(dir, "wake-token"), "schemathesis-automation-secret");
   using receiver = Bun.serve({
@@ -74,15 +75,24 @@ it("checks monitoring reads against OpenAPI with Schemathesis", async () => {
       return incident.status === 200 && notifReady && actReady ? true : undefined;
     }, "contract examples with completed actions");
     const spec = join(import.meta.dir, "../site/public/openapi.json");
-    const child = Bun.spawn([
-      "st", "run", spec, "--url", address,
-      "--header", "Authorization: Bearer " + token,
-      "--phases", "examples,coverage", "--mode", "positive",
-      "--checks", "not_a_server_error,status_code_conformance,content_type_conformance,response_schema_conformance",
-      "--generation-deterministic", "--no-color",
-    ], { cwd: dir, timeout: 45000, stdout: "pipe", stderr: "pipe", env: { PATH: process.env.PATH, HOME: dir } });
-    const [code, out, err] = await Promise.all([child.exited, child.stdout.text(), child.stderr.text()]);
-    if (code === 0) console.log(out.replaceAll(token, "[reader]"));
-    expect(code, (out + err).replaceAll(token, "[reader]")).toBe(0);
+    const diagnostics = "/api/v1/readiness";
+    expect((await request(address, diagnostics, { headers })).status).toBe(403);
+    const basic = btoa("admin:" + password);
+    for (const [filter, authorization] of [
+      ["--exclude-path", headers.authorization],
+      ["--include-path", "Basic " + basic],
+    ]) {
+      const child = Bun.spawn([
+        "st", "run", spec, "--url", address, filter, diagnostics,
+        "--header", "Authorization: " + authorization,
+        "--phases", "examples,coverage", "--mode", "positive",
+        "--checks", "not_a_server_error,status_code_conformance,content_type_conformance,response_schema_conformance",
+        "--generation-deterministic", "--no-color",
+      ], { cwd: dir, timeout: 45000, stdout: "pipe", stderr: "pipe", env: { PATH: process.env.PATH, HOME: dir } });
+      const [code, out, err] = await Promise.all([child.exited, child.stdout.text(), child.stderr.text()]);
+      const output = (out + err).replaceAll(token, "[reader]").replaceAll(basic, "[admin]").replaceAll(password, "[password]");
+      expect(code, output).toBe(0);
+      console.log(output);
+    }
   }, 50000);
 }, 55000);
