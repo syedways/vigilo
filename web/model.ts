@@ -573,7 +573,7 @@ function observedRunnerState(unit: Record<string, string | number> | null) {
   return "transitioning";
 }
 
-function validGuest(guest: unknown, check: CheckInfo<Sample>, source: string) {
+function validGuest(guest: unknown, check: CheckInfo<Sample>, source: string, hasSuccessDeadline: boolean) {
   if (guest === null) return true;
   if (!record(guest)) return false;
   const { name, runner, services, expected, state, observed_at_ms: observed } = guest;
@@ -597,7 +597,7 @@ function validGuest(guest: unknown, check: CheckInfo<Sample>, source: string) {
   return (
     runner === check.id &&
     source === guest.source &&
-    (state !== "missing" || check.stale) &&
+    (state === "missing" ? check.stale : !check.stale || hasSuccessDeadline) &&
     (check.latest !== null || observed === null) &&
     (!result ||
       (result.collector === "systemd" &&
@@ -630,7 +630,7 @@ export function isDetail(value: unknown): value is CheckDetail {
     (timeout_ms === 0) === reported &&
     reportId(source) &&
     (source !== "server") === reported &&
-    validGuest(value.guest, value, source) &&
+    validGuest(value.guest, value, source, success !== null) &&
     (!reported || value.guest === null || report !== null) &&
     (!value.latest || value.latest.source === source) &&
     (report !== null || success !== null) === reported &&

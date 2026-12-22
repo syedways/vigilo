@@ -259,14 +259,24 @@ it("links probes to current runner evidence independently of probe results and d
         expect(isDetail(detail)).toBe(true);
         expect(detail.guest).toEqual({ ...link, state, observed_at_ms });
         expect(detail.depends_on).toEqual([]);
-        if (id !== "runner") expect(detail.latest).toBeNull();
-        else if (detail.latest?.result && state !== "missing") {
+        if (id !== "runner") {
+          expect(detail.latest).toBeNull();
+          expect(isDetail({ ...detail, stale: !detail.stale })).toBe(true);
+          continue;
+        }
+        // Only a separate success deadline can make a runner stale without missing host evidence.
+        const missing = { ...detail.guest, state: "missing" };
+        for (const success_within_ms of [null, detail.interval_ms]) {
+          const runner = { ...detail, success_within_ms };
+          expect(isDetail({ ...runner, stale: false, guest: missing })).toBe(false);
+          expect(isDetail({ ...runner, stale: true, guest: missing })).toBe(true);
+          expect(isDetail({ ...runner, stale: true })).toBe(state === "missing" || success_within_ms !== null);
+        }
+        if (detail.latest?.result && state !== "missing") {
           for (const other of ["running", "failed", "stopped", "transitioning", "unavailable"]) {
             const response = { ...detail, guest: { ...detail.guest, state: other } };
             expect(isDetail(response)).toBe(state === other);
           }
-          const missing = { ...detail.guest, state: "missing" };
-          expect(isDetail({ ...detail, stale: true, guest: missing })).toBe(true);
         }
       }
     };
