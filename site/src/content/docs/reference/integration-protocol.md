@@ -108,6 +108,10 @@ vigilo integration request --config python/checks.toml |
   vigilo integration check --config python/checks.toml --response -
 ```
 
+Test a complete response with every declared measurement. Even if the
+request fits and each map has at most 64 entries, the full JSON response
+can exceed the 64 KiB limit, which includes whitespace.
+
 Use `--response PATH` to check saved output. The validator checks the JSON
 alone. Also check the pipeline's exit status to detect a failed program
 that still printed valid JSON.
