@@ -529,7 +529,11 @@ in
         machine.wait_until_succeeds(f"systemctl is-failed {delivery}", timeout=timeout)
         machine.succeed(f"systemctl start {server}", timeout=timeout)
         machine.wait_for_open_port(8080, addr="127.0.0.1", timeout=timeout)
-        machine.succeed(f"systemctl start {delivery}", timeout=timeout)
+        machine.wait_until_succeeds(
+            f"systemctl start {delivery} && {api}checks/{runner}/history?limit=4 | ${lib.getExe pkgs.jq} -e "
+            "'(.samples | length == 4) and all(.samples[]; .result.reason == \"failed\")'",
+            timeout=timeout,
+        )
         history = json.loads(machine.succeed(api + f"checks/{runner}/history", timeout=timeout))
         assert [s["result"]["reason"] for s in history["samples"][:4]] == ["failed"] * 4
         machine.succeed("rm /run/fail-broken", "systemctl start microvm@broken.service", timeout=timeout)
@@ -568,11 +572,15 @@ in
     machine.succeed("systemctl start offline.service", timeout=timeout)
     check_unit("offline.service", "oneshot", "healthy", "completed")
     check_unit("absent.service", "active", "unhealthy", "missing")
-    machine.wait_until_succeeds(
-        f"systemctl is-failed {sender} && test -s /var/lib/vigilo-reports-backup/queue.db",
-        timeout=timeout,
-    )
     queue = "/var/lib/vigilo-reports-backup"
+    reporter = unit_property(sender, "User")
+    status = (
+        f"runuser -u {reporter} -- ${lib.getExe nodes.machine.services.vigilo.server.package}"
+        f" collect --status --source backup --queue {queue}/queue.db"
+    )
+    machine.wait_until_succeeds(
+        f"{status} | ${lib.getExe pkgs.jq} -e '.queued > 0 and .next_attempt_ms > 0'", timeout=timeout
+    )
     machine.succeed("systemctl start --no-block interrupted", timeout=timeout)
     machine.fail("systemctl start trial", timeout=timeout)
     assert unit_property("trial", "ExecMainStatus") == "23"
@@ -580,7 +588,8 @@ in
     local = json.loads(machine.succeed(f"cat {queue}/evidence.json", timeout=timeout))
     assert len(local) == 2 and local[0]["run_id"] == local[1]["run_id"]
     assert local[0]["observed_at_ms"] == local[1]["observed_at_ms"]
-    machine.fail(f"systemctl restart {sender}", timeout=timeout)
+    held = json.loads(machine.succeed(status, timeout=timeout))
+    assert held["queued"] >= 2 and not held["rejected"], held
     machine.succeed(
         "mkfifo /run/backup-ready",
         "systemctl start backup@east backup@west skipped",

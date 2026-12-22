@@ -238,7 +238,9 @@ the job's original exit status and check the reporter's errors separately.
   failure or temporary rejection, retry delays start at five seconds and
   double up to five minutes. Delivery resumes on the first eligible timer
   tick. A manual flush without that flag can retry immediately.
-- HTTP 400, 409, 413 and 422 isolate the rejected batch and allow later
+- A future observation returns HTTP 400 with `Retry-After: 1`. Vigilo
+  retries automatically after backoff. Check the clocks on both machines.
+- Other HTTP 400 responses and HTTP 409, 413 and 422 isolate the rejected batch and allow later
   batches through. They remain queued until explicitly retried. Other
   errors retain the head batch and stop the flush. A crash
   during delivery can leave a claim active for 15 seconds. Retry the same

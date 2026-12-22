@@ -269,6 +269,7 @@ fn serve_results(
       return
     }
     if result.observed_at_ms > now {
+      response.Header().Set("Retry-After", "1")
       http.Error(response, "future observation", http.StatusBadRequest)
       return
     }

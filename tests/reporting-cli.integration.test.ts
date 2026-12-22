@@ -81,6 +81,17 @@ it("preserves local observations through offline delivery, rotation and replay",
       expect(samples[0].result).toEqual(result);
     }
 
+    // a temporarily fast source clock must not quarantine valid evidence
+    const future = Date.now() + 500;
+    const skewed = JSON.stringify([{ ...results[0], observed_at_ms: future, run_id: "skew" }]);
+    expect(runVigilo([...remote, address], 1, skewed).stderr).toContain("retained for retry");
+    expect(JSON.parse(runVigilo([...local, "--status"]).stdout)).toMatchObject({ queued: 1, rejected: 0 });
+    await Bun.sleep(Math.max(0, future - Date.now() + 1));
+    using clock = new Database(queue, { create: false });
+    clock.run("UPDATE batches SET retry_at = 1");
+    runVigilo([...flush, "--due-only"]);
+    expect(JSON.parse(runVigilo([...local, "--status"]).stdout).queued).toBe(0);
+
     // Fill the queue with two ready batches and 254 exhausted ones.
     using db = new Database(queue, { create: false });
     db.run("INSERT INTO batches(payload) VALUES (?), (?)", input, input);
