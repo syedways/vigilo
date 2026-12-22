@@ -2,6 +2,8 @@ import "go:errors"
 import "go:golang.org/x/sys/unix"
 import "go:maps"
 import "go:os"
+import "go:os/exec"
+import "go:os/user"
 import "go:path/filepath"
 import "go:slices"
 import "go:strings"
@@ -10,6 +12,27 @@ import "go:strings"
 pub struct Change {
   pub action: string,
   pub path: string,
+}
+
+struct Edit { change: Change, previous: Option<string> }
+
+// a sticky ancestor such as /tmp protects the next trusted directory
+// against replacement by another user. never follow a parent symlink.
+fn ancestors(root: string) -> Result<(), error> {
+  let mut current_path = ""
+  for part in strings.SplitSeq(strings.TrimPrefix(filepath.Dir(root), "/"), "/") {
+    current_path += "/" + part
+    let mut info = unix.Stat_t { .. }
+    unix.Lstat(current_path, &info)?
+    let mode = info.Mode as int
+    if (info.Uid != 0 && info.Uid as int != os.Geteuid()) || (mode & unix.S_IFMT) != unix.S_IFDIR || (mode &
+    0o022 !=
+    0 &&
+    mode & unix.S_ISVTX == 0) {
+      return Err(errors.New("untrusted unit directory ancestor"))
+    }
+  }
+  Ok(())
 }
 
 fn directory(path: string) -> Result<(), error> {
@@ -59,14 +82,15 @@ fn inspect(
   root: string,
   source: string,
   files: Map<string, string>,
-) -> Result<Slice<Change>, error> {
+) -> Result<Slice<Edit>, error> {
   let mut names = Map.new<string, bool>()
   for (name, _) in files {
     names[name] = true
   }
   let base = prefix(source)
   for pattern in [
-    base + "*",
+    base + "*.service",
+    base + "*.timer",
     "*.service.d/" + base + "*.conf",
     "timers.target.d/" + base + "*.conf",
   ] {
@@ -74,7 +98,7 @@ fn inspect(
       names[strings.TrimPrefix(path, root + "/")] = true
     }
   }
-  let mut changes = Slice.new<Change>()
+  let mut changes = Slice.new<Edit>()
   for name in slices.Sorted(maps.Keys(names)) {
     let old = current(root, source, name)?
     let wanted = files.get(name)
@@ -84,12 +108,28 @@ fn inspect(
       (Some(previous), Some(next)) if previous != next => "update",
       _ => continue,
     }
-    changes = changes.append(Change { action, path: name })
+    changes = changes.append(
+      Edit { change: Change { action, path: name }, previous: old },
+    )
   }
   Ok(changes)
 }
 
-fn publish(path: string, data: string, create: bool) -> Result<(), error> {
+fn unchanged(root: string, source: string, edit: Edit) -> Result<(), error> {
+  let actual = current(root, source, edit.change.path)?
+  if actual != edit.previous {
+    return Err(errors.New("unit changed during installation"))
+  }
+  Ok(())
+}
+
+fn publish(
+  root: string,
+  source: string,
+  edit: Edit,
+  data: string,
+) -> Result<(), error> {
+  let path = root + "/" + edit.change.path
   let dir = filepath.Dir(path)
   if let Err(err) = os.Mkdir(dir, 0o755) {
     if !os.IsExist(err) { return Err(err) }
@@ -107,7 +147,8 @@ fn publish(path: string, data: string, create: bool) -> Result<(), error> {
   }
   tmp.Chmod(0o644)?
   tmp.Sync()?
-  if create {
+  unchanged(root, source, edit)?
+  if edit.previous.is_none() {
     return unix.Renameat2(
       unix.AT_FDCWD,
       name,
@@ -130,25 +171,45 @@ pub fn reconcile(
   if !safe_path(root) || root == "/" {
     return Err(errors.New("expected an absolute unit directory"))
   }
-  let resolved = filepath.EvalSymlinks(root)?
-  if resolved != root {
-    return Err(errors.New("unit directory must not follow symlinks"))
-  }
+  ancestors(root)?
   directory(root)?
   let lock = os.Open(root)?
   defer lock.Close()
   unix.Flock(lock.Fd() as int, unix.LOCK_EX | unix.LOCK_NB)?
-  let changes = inspect(root, source, files)?
+  let edits = inspect(root, source, files)?
+  let mut changes = edits.map(|edit| edit.change)
+  if root == "/etc/systemd/system" {
+    let account = reporter(source)
+    if user.Lookup(account).is_err() {
+      changes = changes.append(Change { action: "create-user", path: account })
+      if apply {
+        let mut create = exec.Command(
+          "/usr/bin/systemd-sysusers",
+          "--inline",
+          f"u {account} -",
+        )
+        create.Env = []
+        create.Run()?
+      }
+    }
+    if apply {
+      let owner = user.Lookup(account)?
+      let login = user.LookupId(owner.Uid)?
+      let group = user.LookupGroupId(owner.Gid)?
+      if owner.Uid == "0" || owner.Gid == "0" || login.Username != account || group.Name != account {
+        return Err(errors.New("invalid reporter identity"))
+      }
+    }
+  }
   if apply {
-    for change in changes {
-      let path = root + "/" + change.path
-      match files.get(change.path) {
-        None => os.Remove(path)?,
-        Some(body) => publish(
-          path,
-          contents(source, change.path, body),
-          change.action == "create",
-        )?,
+    for edit in edits {
+      let name = edit.change.path
+      match files.get(name) {
+        None => {
+          unchanged(root, source, edit)?
+          os.Remove(root + "/" + name)?
+        },
+        Some(body) => publish(root, source, edit, contents(source, name, body))?,
       }
     }
   }

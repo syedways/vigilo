@@ -1,3 +1,4 @@
+import hashlib
 import json
 import sqlite3
 import subprocess
@@ -53,8 +54,11 @@ unit = "work.service"
 interval = "1h"
 report_within = "2h"
 [checks.marker]
-file = "/etc/os-release"
+file = "/tmp/host-marker"
 """)
+Path("/tmp/host-marker").write_text("ready")
+account = "vigilo-r-" + hashlib.sha256(b"machine").hexdigest()[:16]
+call("systemd-sysusers", "--inline", f"u {account} -")
 job = root / "work.service"
 job.write_text("[Service]\nType=oneshot\nExecStart=/bin/sh -c 'exit 0'\n")
 command = ("/etc/release", "config", "systemd", "--directory", str(root))
@@ -83,3 +87,4 @@ else:
     raise AssertionError("missing completion or local observation")
 assert results["machine-complete"]["outcome"] == "success"
 assert results["machine-marker"]["collector"] == "file"
+assert results["machine-marker"]["outcome"] == "healthy"

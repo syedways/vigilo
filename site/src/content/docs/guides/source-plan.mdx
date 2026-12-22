@@ -63,8 +63,9 @@ sudo vigilo config systemd --apply /etc/vigilo/source.toml
 sudo systemctl daemon-reload
 ```
 
-The first command prints only the file names and planned changes. The
-second writes them in `/etc/systemd/system`. To inspect the actual unit
+The first command lists planned file and account changes. The second
+uses `/usr/bin/systemd-sysusers` to create a dedicated reporter account
+if needed and writes units in `/etc/systemd/system`. To inspect the actual unit
 contents in a private staging directory, pass `--directory /absolute/path`
 before the configuration path. Create that directory first. Use absolute
 paths containing only ASCII letters, digits, slashes, dots, underscores,
@@ -74,8 +75,9 @@ Start the listed `.timer` units with `sudo systemctl start` for the current
 boot. A drop-in on `timers.target` starts them on subsequent boots. Leave
 job scheduling to the job owner. Each job gets a drop-in to record success
 and failure. Only the delivery service loads the reporting token. The
-collector runs under a systemd dynamic user. Check that the files you
-monitor are accessible from its service environment.
+collector uses the same unprivileged account and sees the host filesystem.
+Check that it can access the files you monitor. Staging in another directory
+skips account creation.
 
 Repeat the preview after installation. An empty array means the files
 match. Vigilo refuses to overwrite modified or unowned files. Applying a

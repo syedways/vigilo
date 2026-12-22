@@ -1,5 +1,5 @@
 import { expect, it } from "bun:test";
-import { mkdtempDisposable, readFile, readdir, stat, symlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtempDisposable, readFile, readdir, stat, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { fixturePrefix, runVigilo } from "./fixtures";
 
@@ -22,6 +22,10 @@ it("previews, installs and reconciles only owned systemd resources", async () =>
   const unit = (suffix: string) => join(dir.path, preview.find(row => row.path.endsWith(suffix))!.path);
   const delivery = unit("deliver.service");
   const installed = await stat(delivery);
+  const overrides = delivery + ".d";
+  await mkdir(overrides);
+  await writeFile(join(overrides, "local.conf"), "# administrator override");
+  expect(await readFile(unit("collect.service"), "utf8")).not.toMatch(/PrivateTmp|DynamicUser|ProtectSystem/);
   expect(changes(true)).toEqual([]);
   expect((await stat(delivery)).ino).toBe(installed.ino);
   expect(await readFile(delivery, "utf8")).toContain("LoadCredential=token:/run/secrets/vigilo-nas");
@@ -41,6 +45,7 @@ it("previews, installs and reconciles only owned systemd resources", async () =>
   expect(updated.filter(row => row.action === "update")).toHaveLength(2);
   expect(changes()).toEqual([]);
   expect(await readFile(local, "utf8")).toBe("# local edit");
+  expect(await readFile(join(overrides, "local.conf"), "utf8")).toBe("# administrator override");
   await writeFile(delivery, "# edited");
   await writeFile(source, config);
   expect(runVigilo([...args, "--apply", source], 1).stderr).toContain("modified unit");

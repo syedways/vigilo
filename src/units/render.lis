@@ -19,6 +19,10 @@ fn safe_path(value: string) -> bool {
   ascii.only_alnum(value, "/._+-")
 }
 
+fn reporter(source: string) -> string {
+  "vigilo-r-" + (digest(source).bytes()[..16] as string)
+}
+
 fn prefix(source: string) -> string {
   "vigilo-" + (digest(source).bytes()[..16] as string) + "-"
 }
@@ -47,12 +51,11 @@ pub fn render(
   }
   let source = plan.source
   let base = prefix(source)
-  let account = "vigilo-r-" + (digest(source).bytes()[..16] as string)
+  let account = reporter(source)
   let state = f"vigilo-reports-{source}"
   let queue = f"--source {source} --queue /var/lib/{state}/queue.db"
   let service = f"[Service]
 Type=oneshot
-DynamicUser=yes
 User={account}
 Group={account}
 StateDirectory={state}
