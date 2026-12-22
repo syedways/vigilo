@@ -144,12 +144,20 @@ in
     machine.fail(f"{launcher} run unknown")
     machine.fail(f"{launcher} run ../ready")
 
-    # the timer alone triggers both runs, including delivery through the reporter
+    # the timer must keep scheduling after both kinds of failure
     reported(0)
     machine.succeed("""echo '{"ready":false}' > ${status}""")
     reported(1)
+    # a denied host input prevents observation, even if its contents would pass
+    machine.succeed("""echo '{"ready":true}' > /data/moved""", "ln -sf /data/moved ${status}")
+    reported(2)
+    machine.succeed("mv -Tf /data/moved ${status}")
+    reported(0)
     machine.succeed(f"systemctl stop {unit}.timer")
-    machine.fail(f"journalctl -u {unit}.service | grep -E 'private-output|private-error'")
+    journal = machine.succeed(f"journalctl -b -u {unit}.service -o cat")
+    assert '"status":"unavailable"' in journal
+    assert "private-output" not in journal and "private-error" not in journal
+
     accounts = []
     for name in ("nonempty", "standalone", "packaged", "direct"):
         output = "size" if name == "packaged" else name
@@ -161,12 +169,9 @@ in
     code, result = machine.execute(f"{launcher} run invalid")
     assert code == 2 and json.loads(result)["status"] == "unavailable", (code, result)
 
-    # a denied host input prevents observation, even if its contents would pass
-    machine.succeed("""echo '{"ready":true}' > /data/moved""", "ln -sf /data/moved ${status}")
-    machine.fail(f"systemctl start {unit}")
-    reported(2)
-    machine.succeed("mv -Tf /data/moved ${status}")
-    machine.succeed(f"systemctl start {unit}")
-    reported(0)
+    # manually start the documented check with a readable but empty index
+    machine.succeed("truncate -s 0 ${index}")
+    machine.fail("systemctl start vigilo-check-nonempty.service")
+    machine.succeed("systemctl show -p ExecMainStatus --value vigilo-check-nonempty.service | grep -x 1")
   '';
 }
