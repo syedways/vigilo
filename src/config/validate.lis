@@ -132,6 +132,7 @@ fn validate_server(
     silences,
     notifications,
     automations,
+    heartbeat: validate_heartbeat(input.heartbeat, fields)?,
     agents: validate_agents(input.agents, fields)?,
     sources: validate_sources(input.sources, fields)?,
     readers,
@@ -145,6 +146,43 @@ fn validate_server(
   }
   server.validate_endpoint(settings)?
   Ok(settings)
+}
+
+fn validate_heartbeat(
+  input: HeartbeatInput,
+  fields: Fields,
+) -> Result<Option<server.Heartbeat>, error> {
+  let Some(value) = fields.get("heartbeat") else {
+    return Ok(None)
+  }
+  let table = require_table(value, "server.heartbeat must be a table")?
+  let _ = agent
+    .reporting_url(input.server_url)
+    .map_err(|err| {
+      errors.New(err.message("server.heartbeat.server_url"))
+    })?
+  agent.validate_source(input.source).wrap_err("server.heartbeat.source")?
+  if !agent.valid_report_id(input.check) {
+    return Err(errors.New("invalid server.heartbeat.check"))
+  }
+  let rule = server.DurationRule {
+    fallback: 30 * time.Second,
+    minimum: server.MONITOR_INTERVAL,
+    ..,
+  }
+  let interval = rule.parse(
+    present(table, "interval", input.interval),
+    "server.heartbeat.interval",
+  )?
+  Ok(Some(
+    server.Heartbeat {
+      server_url: input.server_url,
+      source: input.source,
+      check: input.check,
+      token: select_source(table, "token", "server.heartbeat.token")?,
+      interval,
+    },
+  ))
 }
 
 fn validate_action_settings(

@@ -1,0 +1,58 @@
+import "go:context"
+import "go:encoding/json"
+import "go:fmt"
+import "go:os"
+import "go:time"
+
+import "agent"
+import "secret"
+
+pub struct Heartbeat {
+  pub server_url: string,
+  pub source: string,
+  pub check: string,
+  pub token: secret.Source,
+  pub interval: time.Duration,
+}
+
+impl Readiness {
+  // never turn a cached sample into new evidence of progress.
+  fn heartbeat_at(self, last_attempt: int64) -> Option<int64> {
+    let Some(at) = self.sampled_at_ms else {
+      return None
+    }
+    if self.ready && at > last_attempt { Some(at) } else { None }
+  }
+}
+
+impl Heartbeat {
+  fn run(
+    self,
+    ctx: context.Context,
+    snapshot: fn() -> Readiness,
+    send: fn(context.Context, string) -> Result<(), error>,
+  ) {
+    let mut last_attempt: int64 = 0
+    while ctx.Err().is_none() {
+      if let Some(at) = snapshot().heartbeat_at(last_attempt) {
+        last_attempt = at
+        let result = agent.JobResult {
+          source: self.source,
+          check: self.check,
+          run_id: f"progress-{at}",
+          observed_at_ms: at,
+          outcome: "success",
+          ..,
+        }
+        let sent = json
+          .Marshal(result)
+          .and_then(|body| send(ctx, body as string))
+        if let Err(err) = sent {
+          if ctx.Err().is_some() { return }
+          let _ = fmt.Fprintln(os.Stderr, f"server heartbeat: {err}")
+        }
+      }
+      if !wait_delay(ctx, self.interval) { return }
+    }
+  }
+}

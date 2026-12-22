@@ -119,12 +119,105 @@ describe("Server integration", () => {
     expect(await Bun.file(dbPath).exists()).toBe(false);
   }, testTimeoutMs);
 
+  it("refuses to send any active local credential to the observer", async () => {
+    await using fixture = await mkdtempDisposable(fixturePrefix);
+    const dir = fixture.path;
+    const token_file = join(dir, "outbound");
+    const local = join(dir, "local");
+    const other = join(dir, "other");
+    await Bun.write(token_file, "ab".repeat(32));
+    await Bun.write(local, "AB".repeat(32));
+    await Bun.write(other, "cd".repeat(32));
+    const current = { token_file: local };
+    const rotated = { token_file: other, previous_token_file: local };
+    for (const grants of [
+      { readers: { ops: current } }, { readers: { ops: rotated } },
+      { sources: { data: current } }, { sources: { data: rotated } },
+      { agents: { vm: current } },
+      { auth: "password", admin: { username: "admin", password_file: local } },
+    ]) {
+      const path = await writeConfig(dir, {
+        auth: "none", ...grants,
+        heartbeat: { server_url: "https://observer.example", source: "primary", check: "progress", token_file },
+      });
+      runVigilo(["config", "check", path]);
+      const { stderr, stdout } = runVigilo(["server", path], 1);
+      expect(stdout).not.toMatch(readinessLine);
+      expect(stderr).toMatch(/server heartbeat must use a distinct reporting token|admin password must differ/);
+      expect(stderr).not.toMatch(/[a-f0-9]{64}/i);
+    }
+  }, testTimeoutMs);
+
+  it("lets a second server notify on a missing heartbeat and recover after restart", async () => {
+    await using fixture = await mkdtempDisposable(fixturePrefix);
+    const dir = fixture.path;
+    const token_file = join(dir, "token");
+    const password_file = join(dir, "admin");
+    await Bun.write(password_file, "password");
+    await Bun.write(token_file, "ab".repeat(32));
+    const events: (string | null)[] = [];
+    using sink = Bun.serve({
+      hostname: "127.0.0.1", port: 0,
+      fetch(req) {
+        events.push(req.headers.get("x-vigilo-event-id"));
+        return new Response(null, { status: 204 });
+      },
+    });
+    const observer = await writeConfig(dir, {
+      auth: "none", storage: { path: join(dir, "observer.db") },
+      sources: { primary: { token_file } },
+      checks: { progress: {
+        kind: "reported", source: "primary", interval: "5s", report_within: "6s",
+        failure_threshold: 1, recovery_threshold: 1, reminder_interval: "6h",
+      } },
+      notifications: { hook: { kind: "webhook", method: "POST", url: sink.url.href } },
+    });
+    await checkServer(observer, "SIGTERM", async server_url => {
+      const primary = await writeToml(dir, "primary.toml", { server: {
+        listen: "127.0.0.1:0", admin: { username: "admin", password_file },
+        storage: { path: join(dir, "primary.db") },
+        actions: { dry_run: true },
+        heartbeat: { server_url, token_file, source: "primary", check: "progress", interval: "5s" },
+      } });
+      await checkServer(primary, "SIGTERM", async address => {
+        const latest = await waitFor(async () => {
+          const res = await request(server_url, "/api/v1/sources/primary");
+          return JSON.parse(res.body).checks[0].latest ?? undefined;
+        }, "first progress report");
+        const headers = { authorization: "Basic " + btoa("admin:password") };
+        const diagnostics = await request(address, "/api/v1/readiness", { headers });
+        expect(diagnostics.status).toBe(200);
+        const { sampled_at_ms } = JSON.parse(diagnostics.body);
+        expect(latest).toEqual({
+          source: "primary", check: "progress", outcome: "success",
+          observed_at_ms: sampled_at_ms, run_id: "progress-" + sampled_at_ms,
+        });
+        expect(events).toEqual([]);
+      });
+      await waitFor(async () => events[0], "observer outage notification", 12_000);
+      await checkServer(primary, "SIGTERM", async () => {
+        await waitFor(async () => events[1], "observer recovery notification");
+        expect(events).toEqual(["incident:1:open:hook", "incident:1:recover:hook"]);
+      });
+    }, 2 * testTimeoutMs);
+  }, 2 * testTimeoutMs);
+
   it("distinguishes a provider failure from blocked writes and recovers without restarting HTTP", async () => {
     await using fixture = await mkdtempDisposable(fixturePrefix);
     const path = join(fixture.path, "state.db");
     const password = join(fixture.path, "password");
     await Bun.write(password, "password");
     const { sources, check, report } = await reporter(fixture.path);
+    const token_file = join(fixture.path, "observer-token");
+    await Bun.write(token_file, "cd".repeat(32));
+    const samples: number[] = [];
+    using observer = Bun.serve({
+      hostname: "127.0.0.1", port: 0,
+      async fetch(req) {
+        samples.push((await req.json()).observed_at_ms);
+        return new Response(null, { status: samples.length === 1 ? 503 : 204 });
+      },
+    });
     using provider = Bun.serve({
       hostname: "127.0.0.1", port: 0,
       fetch: () => new Response("provider refused this request", { status: 400 }),
@@ -132,6 +225,7 @@ describe("Server integration", () => {
     const config = await writeConfig(fixture.path, {
       admin: { username: "admin", password_file: password },
       storage: { path },
+      heartbeat: { server_url: observer.url.href, source: "primary", check: "progress", token_file, interval: "5s" },
       sources,
       checks: { backup: check },
       notifications: { hook: { kind: "webhook", method: "POST", url: provider.url.href } },
@@ -151,12 +245,21 @@ describe("Server integration", () => {
         return current.actions?.last_attempt_outcome === "permanent_error" ? current : undefined;
       }, "recorded provider failure");
       expect(failed.ready).toBe(true);
+      const sample = await waitFor(async () => samples[1], "fresh report after failed delivery", 15_000);
+      expect(sample).toBeGreaterThan(samples[0]);
       expect(await readiness(200)).toBe("ok\n");
       db.run("BEGIN IMMEDIATE");
       try {
         expect(await readiness(503)).toBe("not ready\n");
         expect((await request(address, "/healthz")).status).toBe(200);
-        expect(await status()).toMatchObject({ ready: false, storage: "failed", actions: null });
+        const blocked = await status();
+        expect(blocked).toMatchObject({ ready: false, storage: "failed", actions: null });
+        const attempts = samples.length;
+        await waitFor(async () => {
+          const next = await status();
+          return next.sampled_at_ms > blocked.sampled_at_ms ? next : undefined;
+        }, "second failed storage sample", 12_000);
+        expect(samples).toHaveLength(attempts);
       } finally {
         db.run("ROLLBACK");
       }
@@ -164,8 +267,9 @@ describe("Server integration", () => {
       const recovered = await status();
       expect(recovered).toMatchObject({ ready: true, storage: "writable", evaluation_overdue: false });
       expect(recovered.last_evaluation_at_ms).toBeGreaterThan(failed.last_evaluation_at_ms);
-    }, 3 * testTimeoutMs);
-  }, 3 * testTimeoutMs);
+      await waitFor(async () => samples.find(at => at >= recovered.sampled_at_ms), "resumed progress");
+    }, 5 * testTimeoutMs);
+  }, 5 * testTimeoutMs);
 
   it("keeps authenticated HTTP check history across a restart", async () => {
     await using fixture = await mkdtempDisposable(fixturePrefix);

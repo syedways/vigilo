@@ -15,10 +15,41 @@ fn server_defaults_and_secret_source() {
   let assert Ok(Config.Server(settings)) = parse(minimal_server().bytes())
   assert settings.listen == "127.0.0.1:8080"
   assert settings.tls.is_none()
+  assert settings.heartbeat.is_none()
   assert settings.storage_path == "/var/lib/vigilo/vigilo.db"
   let assert server.AuthConfig.Password { username, source } = settings.auth
   assert username == "admin"
   assert source == secrets.Source.File("/missing/password")
+}
+
+#[test]
+fn server_heartbeat_requires_a_safe_origin_and_a_dedicated_report() {
+  let config = minimal_server() +
+  "[server.heartbeat]
+server_url = \"https://observer.example\"
+source = \"primary\"
+check = \"progress\"
+token_credential = \"observer\"
+"
+  let assert Ok(Config.Server(settings)) = parse(config.bytes())
+  let assert Some(target) = settings.heartbeat
+  assert target.token == secrets.Source.Credential("observer")
+  assert target.interval == 30 * time.Second
+  for (key, replacement) in [
+    ("https://observer.example", "http://observer.example"),
+    ("https://observer.example", "https://observer.example:0"),
+    ("https://observer.example", "https://observer.example/?secret"),
+    ("primary", "server"),
+    ("progress", ""),
+    ("token_credential = \"observer\"", ""),
+    ("observer\"", "invalid/name\""),
+  ] {
+    let invalid = strings.ReplaceAll(config, key, replacement)
+    assert parse(invalid.bytes()).is_err()
+  }
+  for extra in ["interval = \"4999ms\"", "token_file = \"/token\""] {
+    assert parse((config + extra).bytes()).is_err()
+  }
 }
 
 #[test]

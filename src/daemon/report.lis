@@ -270,7 +270,9 @@ fn deliver(
     15 * time.Second,
   )
   defer cancel()
-  let sender = agent.result_sender(ctx, dest.server, dest.token)
+  let sender = agent
+    .result_sender(dest.server, dest.token, os.Getenv("CREDENTIALS_DIRECTORY"))
+    .map(|delivery| |body| (delivery.send)(ctx, body))
   if let Some(body) = waiting {
     // make room and save before sending any more queued batches.
     let drained = sender.and_then(|send| storage.flush_queue(

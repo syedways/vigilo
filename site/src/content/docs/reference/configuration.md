@@ -92,7 +92,7 @@ built-in authentication is disabled.
 
 ### Server storage
 
-If you configure checks or register agents, create the parent directory for
+If you configure checks, register agents or enable a server heartbeat, create the parent directory for
 `server.storage.path` and restrict read and write access to the server's service
 user.
 
@@ -105,9 +105,13 @@ private. Older binaries reject the upgraded database.
 To roll back, stop the new server and preserve its state separately. Restore
 the saved database and matching files together in a clean directory.
 Reconcile missed reports and pending actions before restarting. Deliveries
-made since the backup can otherwise repeat. Rehearse on a disposable copy
-with `server.actions.dry_run = true`. Starting in dry-run mode closes pending
-notifications, so keep the original backup intact.
+made since the backup can otherwise repeat.
+
+Rehearse on a disposable copy with `server.actions.dry_run = true`. Before
+starting the copy, remove `[server.heartbeat]` or point it at an isolated
+observer with a separate test token. Otherwise the copy can conceal a
+primary outage or resolve a real incident. Starting in dry-run mode closes
+pending notifications, so keep the original backup intact.
 
 ## Validate the file
 
@@ -172,6 +176,20 @@ them stale. It records no samples during this period. Vigilo staggers the
 first probes, limits concurrent probes to `server.max_concurrent_probes`,
 and marks overdue checks as stale. As it records new results, it removes
 samples older than seven days.
+
+## Report server progress
+
+Configure `[server.heartbeat]` to [monitor Vigilo from another network](/guides/monitor-vigilo/).
+By default no report is sent. When enabled, Vigilo opens its database even
+without local checks. It checks readiness at startup and waits one interval
+after each attempt or skipped send. Each new ready sample can produce at most
+one report. The request times out after five seconds and never follows
+redirects. Reports run independently of `server.actions.dry_run`.
+
+Use a dedicated token. Vigilo rejects startup or access reload if this token
+matches the local admin password or any active agent, reader or reporting
+token, including previous tokens. Restart the primary to load a replacement
+heartbeat token.
 
 ## Set up agent reporting
 
@@ -437,7 +455,7 @@ See [Using the HTTP API](/reference/http-api/) for an example client.
 Send `SIGHUP` to the server to reread admin credentials, reader grants, agent
 tokens, source credentials and maintenance silences together. A failed reload preserves the last
 working settings. Changing the listen address, TLS paths, authentication mode,
-`server.storage.path`, agent names or offline thresholds, source names, action settings, notifications or
+`server.storage.path`, heartbeat settings, agent names or offline thresholds, source names, action settings, notifications or
 automations causes the server to reject the reload.
 Restart for these changes, new certificates, probe settings or changes to
 systemd credentials that the service manager supplies at startup.
@@ -617,9 +635,12 @@ results were never saved become `uncertain`.
 
 ### Dry-run mode
 
-With `dry_run = true`, checks continue to run. Vigilo records intended
-notifications and automations without contacting their destinations. Starting
-in this mode also closes pending notifications as `dry_run`. Switching back
+With `dry_run = true`, Vigilo records intended notifications and automations
+without contacting their destinations. Checks and configured
+[server heartbeats](#report-server-progress) continue. Before starting a
+test copy, disconnect it from the production observer.
+
+Starting in this mode also closes pending notifications as `dry_run`. Switching back
 to live mode never retries those records. If Vigilo already attempted an
 opening in live mode, that attempt still qualifies the destination for a
 later live recovery. A purely simulated opening neither qualifies for a
@@ -643,6 +664,12 @@ or underscores.
 | `server.tls.certificate_file` | None | Absolute path to the PEM certificate chain. Required if `server.tls` is present. |
 | `server.tls.key_file` | None | Absolute path to the matching PEM private key. Required if `server.tls` is present. |
 | `server.storage.path` | `"/var/lib/vigilo/vigilo.db"` | Absolute SQLite database path for check history, agent contacts, incident state, transitions and action history. |
+| `server.heartbeat.server_url` | Required when enabled | Observer HTTPS origin, or HTTP on a loopback IP. |
+| `server.heartbeat.source` | Required when enabled | Registered reporting source on the observer. |
+| `server.heartbeat.check` | Required when enabled | Reported job ID bound to that source. |
+| `server.heartbeat.token_file` | None | Absolute path to the source token. Choose exactly one token selector. |
+| `server.heartbeat.token_credential` | None | systemd credential name for the source token. Restart after rotating it. |
+| `server.heartbeat.interval` | `"30s"` | Duration of at least five seconds. Leave room for sampling and delivery before the observer’s deadline. |
 | `server.startup_grace` | `"0s"` | Non-negative duration to wait after server start before probes and staleness start, such as `"10s"`. |
 | `server.max_concurrent_probes` | `16` | Integer from `1` to `1024` bounding concurrent active probes. |
 | `server.checks.<name>.kind` | Inferred from target | `"http"`, `"tcp"` or `"reported"`. Optional when only `url` or `address` is set. |
@@ -672,7 +699,7 @@ or underscores.
 | `server.silences.<id>.checks` | `[]` | Check IDs to silence. |
 | `server.silences.<id>.groups` | `[]` | Group names to silence. |
 | `server.silences.<id>.reason` | None | Explanation visible to incident readers. |
-| `server.actions.dry_run` | `false` | Record intended notifications and automations without making network requests. |
+| `server.actions.dry_run` | `false` | Record notifications and automations without contacting action destinations. Server heartbeats continue. |
 | `server.actions.max_attempts` | `5` | Maximum attempts per notification, including the initial request and interrupted attempts, from `1` to `20`. |
 | `server.actions.initial_backoff` | `"2s"` | Initial retry backoff duration, from `"100ms"` to `"1h"`. |
 | `server.actions.max_backoff` | `"1m"` | Maximum retry delay up to `"24h"`. Defaults to `initial_backoff` if that exceeds one minute. |
