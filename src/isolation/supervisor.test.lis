@@ -3,6 +3,35 @@ import "go:encoding/json"
 import "integration"
 
 #[test]
+fn only_consistent_normal_exits_can_supply_observations() {
+  assert exit_reason("success", 1, 0) == Exit.Normal(0)
+  for status in [1, 15, 255] {
+    assert exit_reason("exit-code", 1, status) == Exit.Normal(status)
+  }
+  for status in [-1, 0, 256] {
+    assert exit_reason("exit-code", 1, status) == Exit.Failed
+  }
+  assert exit_reason("success", 1, 1) == Exit.Failed
+  assert exit_reason("success", 0, 0) == Exit.Failed
+  assert exit_reason("protocol", 1, 0) == Exit.Failed
+  assert exit_reason("signal", 1, 15) == Exit.Failed
+}
+
+#[test]
+fn wait_status_preserves_signals_and_specific_stop_causes() {
+  for status in [1, 2, 13, 15] {
+    assert exit_reason("success", 2, status) == Exit.Signal(status)
+  }
+  assert exit_reason("signal", 2, 64) == Exit.Signal(64)
+  assert exit_reason("core-dump", 3, 11) == Exit.Signal(11)
+  assert exit_reason("signal", 2, 0) == Exit.Failed
+  assert exit_reason("signal", 2, 65) == Exit.Failed
+  assert exit_reason("timeout", 2, 15) == Exit.Timeout
+  assert exit_reason("timeout", 1, 0) == Exit.Timeout
+  assert exit_reason("oom-kill", 2, 9) == Exit.Oom
+}
+
+#[test]
 fn isolated_check_summary_reports_only_output_statuses() -> Result<(), error> {
   let measurements = Map.new<string, integration.Measurement>()
   let healthy = integration.Observation {

@@ -1,3 +1,4 @@
+import "go:context"
 import "go:database/sql"
 import "go:errors"
 import "go:time"
@@ -55,34 +56,42 @@ fn facts(
   }
 }
 
-fn classify(
+enum Completion {
+  Observed(Slice<integration.Observation>),
+  Stopped(execution.Outcome),
+}
+
+fn complete(
+  ctx: context.Context,
   db: mut Ref<sql.DB>,
   plan: Plan,
   result: Result<Evidence, error>,
-) -> Result<(execution.Outcome, Option<Slice<integration.Observation>>), error> {
-  let run = plan.gate.run
+) -> Result<Completion, error> {
   let observations = result.ok().and_then(|e| facts(plan.manifest, e).ok())
-  let reason = match result {
-    Err(_) => {
-      let attempt = execution.get(db, run)?
-      match attempt.launch {
-        execution.Launch.Reserved | execution.Launch.Ready { .. } => execution.Outcome.Refused,
-        _ => execution.Outcome.Uncertain,
-      }
-    },
-    Ok(evidence) => match evidence.reason {
-      Exit.Normal(code) => execution.Outcome.Exited(
-        code,
-        observations.is_some(),
-      ),
-      Exit.Timeout => execution.Outcome.Timeout,
-      Exit.Canceled => execution.Outcome.Canceled,
-      Exit.Oom => execution.Outcome.Oom,
-      Exit.Signal(number) => execution.Outcome.Signal(number),
-      Exit.Failed => execution.Outcome.Failed,
-    },
+  let outcome = execution.finish_with(db, plan.gate.run, |launch| {
+    let reason = result.map_or_else(
+      |_| launch.interrupted(),
+      |evidence| match evidence.reason {
+        Exit.Normal(_) if ctx.Err().is_some() => execution.Outcome.Canceled,
+        Exit.Normal(code) => execution.Outcome.Exited(
+          code,
+          observations.is_some(),
+        ),
+        Exit.Timeout => execution.Outcome.Timeout,
+        Exit.Canceled => execution.Outcome.Canceled,
+        Exit.Oom => execution.Outcome.Oom,
+        Exit.Signal(number) => execution.Outcome.Signal(number),
+        Exit.Failed => execution.Outcome.Failed,
+      },
+    )
+    (reason, now())
+  })?
+  match (outcome, observations) {
+    (execution.Outcome.Exited(_, true), Some(entries)) => Ok(
+      Completion.Observed(entries),
+    ),
+    _ => Ok(Completion.Stopped(outcome)),
   }
-  Ok((reason, observations))
 }
 
 impl Plan {

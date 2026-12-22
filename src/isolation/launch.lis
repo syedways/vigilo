@@ -76,14 +76,21 @@ fn wait(
   let result = attributes(unit, SERVICE)?
   let code = field<int32>(result, "ExecMainCode")?
   let status = field<int32>(result, "ExecMainStatus")? as int
-  let reason = match (field<string>(result, "Result")?, code) {
-    ("oom-kill", _) => Exit.Oom,
-    ("timeout", _) => Exit.Timeout,
-    ("success" | "exit-code", 1) => Exit.Normal(status),
-    ("signal" | "core-dump", 2 | 3) => Exit.Signal(status),
+  Ok(exit_reason(field<string>(result, "Result")?, code, status))
+}
+
+fn exit_reason(result: string, code: int32, status: int) -> Exit {
+  // exec services can treat sigterm as success. require both the service
+  // result and cld_exited for a normal exit. cld_killed and cld_dumped
+  // carry a linux signal number, even when the service reports success.
+  match (result, code, status) {
+    ("oom-kill", _, _) => Exit.Oom,
+    ("timeout", _, _) => Exit.Timeout,
+    (_, 2 | 3, n) if n > 0 && n <= 64 => Exit.Signal(n),
+    ("success", 1, 0) => Exit.Normal(0),
+    ("exit-code", 1, n) if n > 0 && n <= 255 => Exit.Normal(n),
     _ => Exit.Failed,
   }
-  Ok(reason)
 }
 
 pub fn observe(name: string) -> Result<Option<execution.Runtime>, error> {

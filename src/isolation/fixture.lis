@@ -1,3 +1,4 @@
+import "go:context"
 import "go:database/sql"
 import "go:errors"
 import "go:fmt"
@@ -113,9 +114,14 @@ fn invoke(
       verify()?
     }
     let revision = if scenario == "revised" { "r2" } else { gate.revision }
+    let eligibility = if scenario == "ineligible" {
+      execution.Eligibility.Ineligible
+    } else {
+      execution.Eligibility.Eligible
+    }
     let released = execution.release(db, run, || execution.Policy {
       authorized: scenario != "revoked",
-      eligible: scenario != "ineligible",
+      eligibility,
       revision,
       now_ms: now(),
     })?
@@ -136,21 +142,24 @@ fn invoke(
       Ok(execution.get(db, run)?.terminal.is_some())
     },
   )
-  let (reason, observations) = classify(db, plan, result)?
   if scenario == "late" { time.Sleep(time.Until(deadline)) }
-  if scenario == "cancel-complete" {
-    let _ = execution.finish(db, run, execution.Outcome.Canceled, now())?
+  let ctx = if scenario == "cancel-complete" {
+    let Ok(Evidence { reason: Exit.Normal(0), response: Some(_) }) = result else {
+      return Err(errors.New("expected successful exit"))
+    }
+    let (stopped, cancel) = context.WithCancel(context.Background())
+    cancel()
+    stopped
+  } else {
+    context.Background()
   }
-  let outcome = execution.finish(db, run, reason, now())?
+  let completion = complete(ctx, db, plan, result)?
   let marker = !absent(plan.root + "/tmp/started")
   if scenario == "interrupted" { os.Exit(77) }
   clean(plan.root, request.unit, network.is_some())?
   execution.cleaned(db, run)?
   fmt.Println("started", marker)
-  if let (execution.Outcome.Exited(_, true), Some(entries)) = (
-    outcome,
-    observations,
-  ) {
+  if let Completion.Observed(entries) = completion {
     if name == "python" {
       let expected = script.manifest.response(
         os.ReadFile("/etc/python/response.json")?,

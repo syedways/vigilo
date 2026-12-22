@@ -140,10 +140,21 @@ pub fn finish(
   cause: Outcome,
   now_ms: int64,
 ) -> Result<Outcome, error> {
+  finish_with(db, run, |_| (cause, now_ms))
+}
+
+// read live cancellation and time only after acquiring the writer lock.
+// callers collect and validate process evidence outside the transaction.
+pub fn finish_with(
+  db: mut Ref<sql.DB>,
+  run: string,
+  decide: fn(Launch) -> (Outcome, int64),
+) -> Result<Outcome, error> {
   transition(db, run, |attempt| {
     if let Some(previous) = attempt.terminal {
       return Ok((Change.Ignore, previous.outcome))
     }
+    let (cause, now_ms) = decide(attempt.launch)
     let outcome = attempt.completion(cause, now_ms)?
     Ok((Change.Stop(outcome, Cleanup.Pending), outcome))
   })

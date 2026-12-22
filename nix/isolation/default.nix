@@ -53,7 +53,14 @@ let
   '';
   block = pkgs.writeText "blocking.toml" ''
     [checks.block]
-    command = ["/bin/python3", "-I", "-c", "import time; print('private-canary'); time.sleep(90)"]
+    command = ["/bin/python3", "-I", "-c", """
+    import time
+    from pathlib import Path
+    print('private-canary')
+    Path('/tmp/ready').touch()
+    while not Path('/tmp/finish').exists():
+        time.sleep(0.05)
+    """]
     timeout = "45s"
   '';
   accounts = {

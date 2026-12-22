@@ -56,11 +56,29 @@ def start():
     until = time.monotonic() + 20
     while time.monotonic() < until:
         row = last()
-        if row and row["launch"] == "running" and row["outcome"] == "":
+        if (
+            row
+            and row["launch"] == "running"
+            and row["outcome"] == ""
+            and (runtime / row["run"] / "tmp/ready").exists()
+        ):
             return proc
         assert proc.poll() is None, proc.communicate()
         time.sleep(0.05)
     raise AssertionError("check did not start")
+
+
+def stopped(proc, outcome, code=0):
+    out, err = proc.communicate(timeout=15)
+    assert proc.returncode == 2 and b"private-canary" not in out + err, (out, err)
+    assert json.loads(out) == {"status": "unavailable", "outputs": {}}
+    row = last()
+    assert (row["outcome"], row["code"], row["cleanup"]) == (
+        outcome,
+        code,
+        "cleaned",
+    ), dict(row)
+    assert not list(runtime.iterdir())
 
 
 denied = subprocess.run(
@@ -117,11 +135,38 @@ recover()
 run("sample", 0, "size")
 assert live.poll() is None
 live.terminate()
-out, err = live.communicate(timeout=15)
-assert live.returncode == 2 and b"private-canary" not in out + err
-assert json.loads(out) == {"status": "unavailable", "outputs": {}}
-assert last()["outcome"] == "canceled"
-assert not list(runtime.iterdir())
+stopped(live, "canceled")
+
+# sigterm sent to the task is a signal even if systemd considers it clean.
+live = start()
+subprocess.run(["systemctl", "kill", "--signal=TERM", last()["unit"]], check=True)
+stopped(live, "signal", 15)
+
+# let the task exit zero while the supervisor cannot commit its result.
+# the launcher holds a reference to the unit until it has drained the output.
+live = start()
+row = last()
+with sqlite3.connect(state / "attempts.db") as writer:
+    writer.execute("BEGIN IMMEDIATE")
+    (runtime / row["run"] / "tmp/finish").touch()
+    until = time.monotonic() + 4
+    while True:
+        state_query = subprocess.run(
+            ["systemctl", "show", "--property=LoadState", "--value", row["unit"]],
+            check=False,
+            text=True,
+            capture_output=True,
+            timeout=3,
+        )
+        if state_query.stdout.strip() == "not-found":
+            break
+        assert time.monotonic() < until, state_query
+        time.sleep(0.05)
+    assert live.poll() is None
+    live.terminate()
+    # allow the supervisor's signal handler to run while the writer still waits.
+    time.sleep(0.1)
+stopped(live, "canceled")
 
 for automatic in (True, False):
     abandoned = start()

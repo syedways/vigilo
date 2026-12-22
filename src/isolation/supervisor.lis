@@ -140,36 +140,34 @@ fn supervise(
   let result = plan.launch(
     |id, _| {
       require(execution.ready(db, run, id)?, "cannot record readiness")?
-      let stopped = canceled()?
-      if stopped { return Ok(false) }
-      execution.release(db, run, || execution.Policy {
-        authorized: current(plan.task_id, directory, plan.gate),
-        eligible: ctx.Err().is_none(),
-        revision: plan.gate.revision,
-        now_ms: now(),
+      execution.release(db, run, || {
+        let authorized = current(plan.task_id, directory, plan.gate)
+        let eligibility = if ctx.Err().is_some() {
+          execution.Eligibility.Canceled
+        } else {
+          execution.Eligibility.Eligible
+        }
+        execution.Policy {
+          authorized,
+          eligibility,
+          revision: plan.gate.revision,
+          now_ms: now(),
+        }
       })
     },
     || execution.running(db, run),
     canceled,
   )
   let journal_error = errors.New("cannot finalize check, run check recover")
-  let (reason, observations) = classify(db, plan, result).map_err(
-    |_| journal_error,
-  )?
-  let outcome = execution
-    .finish(db, run, reason, now())
-    .map_err(|_| journal_error)?
+  let completion = complete(ctx, db, plan, result).map_err(|_| journal_error)?
   clean(plan.root, request.unit, false).map_err(|_| errors.New(
     "cleanup pending, run check recover",
   ))?
   execution.cleaned(db, run).map_err(|_| journal_error)?
-  if let (execution.Outcome.Exited(_, true), Some(entries)) = (
-    outcome,
-    observations,
-  ) {
-    return Ok(summary(entries))
+  match completion {
+    Completion.Observed(entries) => Ok(summary(entries)),
+    Completion.Stopped(outcome) => Err(failure(outcome)),
   }
-  Err(failure(outcome))
 }
 
 pub fn run_installed(
