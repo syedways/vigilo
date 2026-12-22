@@ -244,3 +244,32 @@ fn retry_deadlines_rejections_and_quiescence_survive_restart() -> Result<(), err
   assert !resumed.quiesced
   enqueue(next, "new")
 }
+
+#[test]
+fn a_deferred_head_cannot_hide_batches_needing_intervention() -> Result<(), error> {
+  let dir = os.MkdirTemp("", "vigilo-held-")?
+  defer {
+    let _ = os.RemoveAll(dir)
+  }
+  let mut db = open_queue(filepath.Join(dir, "queue.db"), "nas")?
+  defer db.Close()
+  for completion in [
+    QueueCompletion.Rejected(409),
+    QueueCompletion.Failed(errors.New("offline"), 1000),
+  ] {
+    enqueue(db, "held")?
+    let _ = db.Exec("UPDATE batches SET failures=?", MAX_ATTEMPTS - 1)?
+    let assert Some(held) = claim(db, 1000, true)?
+    let _ = held.finish(db, completion)
+    enqueue(db, "next")?
+    let assert Some(next) = claim(db, 1000, true)?
+    let _ = next.finish(db, QueueCompletion.Failed(errors.New("offline"), 1000))
+    let assert Err(reason) = claim(db, 5999, true)
+    assert reason.Error().contains("exhausted")
+    let assert Some(ready) = claim(db, 6000, true)?
+    assert ready.payload == "next"
+    ready.finish(db, QueueCompletion.Sent)?
+    flush_queue(db, context.Background(), FlushMode.RetryExhausted, |_| Ok(()))?
+  }
+  Ok(())
+}

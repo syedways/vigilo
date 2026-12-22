@@ -121,7 +121,7 @@ and reporting token as configured for the source. Replace the HTTPS origin
 with your server's address.
 
 ```sh
-vigilo collect --flush --source nas --queue /var/lib/vigilo-nas/results.db \
+vigilo collect --flush --due-only --source nas --queue /var/lib/vigilo-nas/results.db \
   --server-url https://monitor.example.org --token-file /run/secrets/vigilo-nas
 ```
 
@@ -173,7 +173,7 @@ the server. Run the following command from a timer to retry pending deliveries
 without reading standard input.
 
 ```sh
-vigilo collect --source nas --flush \
+vigilo collect --source nas --flush --due-only \
   --queue /var/lib/vigilo-nas/results.db \
   --server-url https://monitor.example.org \
   --token-file /run/secrets/vigilo-nas
@@ -224,6 +224,9 @@ Use `--resume` before restarting any remaining producers or rolling back.
 
 The queue schema changed. Before upgrading, stop producers, flush with the
 previous release and retain the old file. Use a fresh path for the new queue.
+For a fixed path on NixOS or systemd, stop all writers and delivery after
+draining. Move the old database and any SQLite sidecars together into a
+private archive. Let the new release initialize the configured path.
 
 ## Resolve delivery errors
 

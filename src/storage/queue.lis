@@ -187,8 +187,17 @@ fn claim(
     &item.retry_at,
   ) {
     if !errors.Is(err, sql.ErrNoRows) { return Err(err) }
+  } else if item.lease > now {
+    return Err(errors.New("queued delivery already in progress"))
+  }
+  if item.id == 0 || (due_only && item.retry_at > now) {
     let mut count = 0
-    tx.QueryRow("SELECT COUNT(*) FROM batches").Scan(&count)?
+    tx
+      .QueryRow(
+        "SELECT COUNT(*) FROM batches WHERE rejected != 0 OR failures >= ?",
+        MAX_ATTEMPTS,
+      )
+      .Scan(&count)?
     if count > 0 {
       return Err(errors.New(
         f"{count} queued batches rejected or exhausted retries, inspect collect --status",
@@ -196,10 +205,6 @@ fn claim(
     }
     return Ok(None)
   }
-  if item.lease > now {
-    return Err(errors.New("queued delivery already in progress"))
-  }
-  if due_only && item.retry_at > now { return Ok(None) }
   item.lease = now + 15000
   // a clock correction can repeat a lease expiry. identify each claim independently.
   tx
