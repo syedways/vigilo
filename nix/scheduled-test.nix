@@ -63,7 +63,10 @@ in
       checks = {
         ready = {
           interval = "15s";
-          runtimeInputs = [ pkgs.jq ];
+          runtimeInputs = [
+            pkgs.jq
+            pkgs.coreutils
+          ];
           readOnlyPaths = [ status ];
           script = ''
             [[ $EUID != 0 && -r ${status} && ! -w ${status} ]]
@@ -71,6 +74,10 @@ in
             [[ ! -e /run/current-system && ! -e /var/lib/vigilo-checks ]]
             echo private-output
             echo private-error >&2
+            if jq -e '.block' ${status}; then
+              : > /tmp/blocked
+              exec sleep 30
+            fi
             jq -e '.ready' ${status}
           '';
         };
@@ -126,10 +133,11 @@ in
     source = "${lib.getExe pkgs.curl} -fsS -u admin:test-admin-password http://127.0.0.1:8080/api/v1/sources/nas"
     jq = "${lib.getExe pkgs.jq}"
 
-    def reported(code: int) -> None:
+    def reported(code: int | None) -> str:
         outcome = "success" if code == 0 else "failure"
-        expected = f'.checks[0].latest | .outcome == "{outcome}" and .exit_status == {code}'
-        machine.wait_until_succeeds(f"{source} | {jq} -e '{expected}'", timeout=timeout)
+        evidence = '.stage == "signal"' if code is None else f'.exit_status == {code}'
+        expected = f'.checks[0].latest | select(.outcome == "{outcome}" and {evidence}) | .run_id'
+        return machine.wait_until_succeeds(f"{source} | {jq} -er '{expected}'", timeout=timeout).strip()
 
     machine.start()
     machine.wait_for_unit("multi-user.target")
@@ -152,8 +160,36 @@ in
     machine.succeed("""echo '{"ready":true}' > /data/moved""", "ln -sf /data/moved ${status}")
     reported(2)
     machine.succeed("mv -Tf /data/moved ${status}")
-    reported(0)
+    before = reported(0)
+
+    # interrupt only the timer's supervisor after the script starts
+    machine.succeed("""echo '{"block":true}' > ${status}""")
+    db = "${lib.getExe pkgs.sqlite} -readonly /var/lib/vigilo-checks/attempts.db"
+    running = (
+        "SELECT run, unit, trigger_id FROM attempts "
+        "WHERE task_id='ready' AND launch='running' AND cleanup='pending'"
+    )
+    row = machine.wait_until_succeeds(
+        f'test -f /run/vigilo-checks/*/tmp/blocked && {db} "{running}" | grep .', timeout=timeout
+    )
+    run, transient, trigger = row.strip().split("|")
+    machine.succeed(
+        f"systemctl is-active {transient}",
+        f"systemctl kill --kill-whom=main --signal=KILL {unit}.service",
+        """echo '{"ready":true}' > ${status}""",
+    )
+    assert reported(None) == trigger
+
+    # the next timer invocation must reconcile the orphan before admitting another run
+    assert reported(0) not in (before, trigger)
     machine.succeed(f"systemctl stop {unit}.timer")
+    result = machine.succeed(f"""{db} "SELECT outcome, cleanup FROM attempts WHERE run='{run}'" """)
+    assert result.strip() == "uncertain|cleaned", result
+    machine.succeed(
+        f"test ! -e /run/vigilo-checks/{run}",
+        f"test ! -e /sys/fs/cgroup/system.slice/{transient}",
+        f"systemctl show -p LoadState --value {transient} | grep -x not-found",
+    )
     journal = machine.succeed(f"journalctl -b -u {unit}.service -o cat")
     assert '"status":"unavailable"' in journal
     assert "private-output" not in journal and "private-error" not in journal
