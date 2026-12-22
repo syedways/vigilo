@@ -3,6 +3,16 @@ title: Script checks and collectors
 description: Define a check by command, test a script offline, or publish a reusable collector.
 ---
 
+import { Code } from '@astrojs/starlight/components';
+import script from '../../../examples/integrations/bash/check.sh?raw';
+import bashConfig from '../../../examples/integrations/bash/checks.toml?raw';
+import collector from '../../../examples/integrations/python/check.py?raw';
+import pythonConfig from '../../../examples/integrations/python/checks.toml?raw';
+import packaging from '../../../examples/integrations/python/default.nix?raw';
+import manifest from '../../../examples/integrations/python/manifest.json?raw';
+import request from '../../../examples/integrations/python/request.json?raw';
+import response from '../../../examples/integrations/python/response.json?raw';
+
 Start with a [built-in check](/reference/local-checks/) for file freshness,
 mounts or systemd units. For example, check whether a backup index exists and
 was updated in the past day.
@@ -16,18 +26,21 @@ For a job that already knows its outcome, use the
 
 ## Check a script by exit status
 
-When you need a different condition, give the program a name and an argument
-list in a separate file. A script that already checks the backup needs only
-its command.
+To check that the backup index is nonempty, use a Bash script and a
+declaration. Save each file at the path shown, or work from
+[`site/src/examples/integrations`](https://github.com/syedways/vigilo/tree/main/site/src/examples/integrations)
+in the matching checkout.
 
-```toml title="checks.toml"
-[checks.backup]
-command = ["/bin/check-backup", "--verify"]
-```
+<Code code={script} lang="bash" title="bash/check.sh" />
+
+<Code code={bashConfig} lang="toml" title="bash/checks.toml" />
+
+The command uses paths inside the check's runtime. Grant read access
+to the index separately. Validate the declaration and try two exit codes.
 
 ```sh
-vigilo config check checks.toml
-vigilo integration check --config checks.toml --exit-status 0
+vigilo config check bash/checks.toml
+vigilo integration check --config bash/checks.toml --exit-status 0
 vigilo integration check --exit-status 2
 ```
 
@@ -44,18 +57,8 @@ Invalid input or a read error exits with status 1.
 
 ### Declare inputs and timing
 
-For example, the [Bash check](https://github.com/syedways/vigilo/tree/main/examples/integrations/bash)
-uses `[[ -s "$1" ]]` to test that the backup index is nonempty. The
-interpreter and script belong to the check's runtime. Declare the index
-as a separate input.
-
-```toml title="checks.toml"
-[checks.nonempty]
-command = ["/bin/bash", "/bin/check.sh", "/data/backup/index"]
-read_only_paths = ["/data/backup/index"]
-interval = "5m"
-timeout = "10s"
-```
+The example uses the default interval and timeout. To change them,
+set `interval` and `timeout` in `[checks.nonempty]` beside `command`.
 
 - Use 1–64 lowercase ASCII letters, digits, hyphens or underscores for each
   check name, starting with a letter or digit. With multiple checks in one
@@ -82,21 +85,22 @@ This selects the JSON protocol. Each output has a table of measurements.
 Use `outputs.ready = {}` for a state alone. The example below declares one
 output named `size` with a measurement named `length`.
 
-```toml title="checks.toml"
-[checks.sample]
-command = ["/bin/collector"]
-settings.message = "sample"
-outputs.size.length = { type = "integer", unit = "bytes", min = 0, max = 65536 }
-```
+<Code code={pythonConfig} lang="toml" title="python/checks.toml" />
 
 Vigilo uses the check name as the instance, includes every output in sorted
 order and generates the request. Optional `settings` values are strings.
 **Keep secrets out of settings and arguments.** The request command writes
 the settings to standard output.
 
-From [the examples directory](https://github.com/syedways/vigilo/tree/main/examples/integrations),
-build the Python example with its own `six` dependency. The script counts
-the UTF-8 bytes in the message and marks an empty message unhealthy.
+The Python script counts the UTF-8 bytes in the message and marks an
+empty message unhealthy.
+
+<Code code={collector} lang="python" title="python/check.py" />
+
+Build the [example package](#package-a-collector) with its own `six`
+dependency. If copying files, save `python/default.nix` and
+`python/manifest.json` from the sections below before running the pipeline.
+
 This Bash pipeline invokes the example program directly on your machine.
 Use only trusted test programs and synthetic inputs.
 
@@ -119,14 +123,14 @@ that still printed valid JSON.
 ## Package a collector
 
 A reusable package can ship a manifest declaring its own output contract.
-The [Python package](https://github.com/syedways/vigilo/tree/main/examples/integrations/python)
-exposes `collector.check` when imported as `collector` in Nix. It includes
-the command, runtime dependency, sample settings and output declarations
-derived from its manifest. The operator can use that declaration directly.
+The example package exposes `collector.check` when imported as `collector`
+in Nix. It includes the command, runtime dependency, sample settings
+and output declarations derived from its manifest.
 
-As a package author, validate the manifest on its own or supply a saved
-request and response together. Replace `response.json` with
-`out-of-range.json` to check that the invalid length fails validation.
+<Code code={packaging} lang="nix" title="python/default.nix" />
+
+As a package author, validate the [manifest](#manifest) on its own or
+supply a saved [request](#request) and [response](#response) together.
 
 ```sh
 vigilo integration check --manifest python/manifest.json
@@ -152,6 +156,8 @@ relationships across documents.
 
 ### [Manifest](/integration/v1/manifest.json)
 
+<Code code={manifest} lang="json" title="python/manifest.json" />
+
 `id` is a namespace and name separated by a period. `protocol.min` and
 `protocol.max` are inclusive positive versions and must include 1.
 `credentials` lists required slot IDs only. Supplying a credential grants the
@@ -175,10 +181,14 @@ may translate a signal into a number in the same range.
 
 ### [Request](/integration/v1/request.json)
 
+<Code code={request} lang="json" title="python/request.json" />
+
 Send `protocol` 1, a local `instance` ID, a `settings` map of IDs to strings
 and an `outputs` list naming each declared output exactly once.
 
 ### [Response](/integration/v1/response.json)
+
+<Code code={response} lang="json" title="python/response.json" />
 
 Return `protocol` 1 and a `results` map covering exactly those outputs.
 Each result may include a short `reason` ID. For a `state` of `healthy`

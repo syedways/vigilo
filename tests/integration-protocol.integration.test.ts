@@ -4,7 +4,7 @@ import { mkdtempDisposable } from "node:fs/promises";
 import { join } from "node:path";
 import { fixturePrefix, runVigilo } from "./fixtures";
 
-const examples = join(import.meta.dir, "../examples/integrations");
+const examples = join(import.meta.dir, "../site/src/examples/integrations");
 const python = join(examples, "python");
 const bash = join(examples, "bash");
 const manifest = (dir: string) => join(dir, "manifest.json");
@@ -72,7 +72,11 @@ it("generates matching requests and validates piped and saved results", async ()
   expect(JSON.parse(generated.stdout)).toEqual(await Bun.file(request).json());
   expect(check(manifest(python)).stdout).toBe("valid manifest\n");
   expect(check(manifest(python), pair(request, response)).stdout).toBe(healthy);
-  const invalid = join(python, "out-of-range.json");
+  await using fixture = await mkdtempDisposable(fixturePrefix);
+  const invalid = join(fixture.path, "out-of-range.json");
+  const result = await Bun.file(response).json();
+  result.results.size.measurements.length = -1;
+  await Bun.write(invalid, JSON.stringify(result));
   for (const source of [config, ["--manifest", manifest(python), "--request", request]]) {
     const args = [...offline, ...source, "--response"];
     expect(runVigilo([...args, response]).stdout).toBe(healthy);
