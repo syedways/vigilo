@@ -66,7 +66,7 @@ def check(scenario, expected="exit", code=0, *, name="probe", trigger=None):
     marker = (
         name in ("probe", "sibling")
         and expected != "refused"
-        and scenario not in ("cancel", "expired")
+        and scenario not in ("cancel", "expired", "short-silent")
     )
     lines = [f"started {str(marker).lower()}"]
     if expected == "exit":
@@ -195,12 +195,20 @@ for fault in (
     "extra-mount",
     "undeclared",
     "privileges",
-    "socket-error",
     "revoked",
     "ineligible",
     "revised",
 ):
     check(fault, "refused")
+# a silent helper has a one-second budget. an explicit setup failure
+# should return promptly even with the normal thirty-second task budget.
+for scenario, expected in (("short-silent", "timeout"), ("socket-error", "refused")):
+    started = time.monotonic()
+    check(scenario, expected)
+    elapsed = time.monotonic() - started
+    assert elapsed < 4, (scenario, elapsed)
+    print(scenario, f"completed in {elapsed:.2f}s")
+    assert attempt(scenario)["launch"] == "reserved"
 check("cancel", "canceled")
 check("expired", "timeout")
 

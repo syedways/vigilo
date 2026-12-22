@@ -59,6 +59,7 @@ fn invoke(
   }
   let run = strings.ReplaceAll(read("/proc/sys/kernel/random/uuid")?, "-", "")
   let timeout = match scenario {
+    "short-silent" => 1,
     "timeout" | "expired" | "late" | "orphan" => 5,
     _ => 30,
   }
@@ -155,9 +156,12 @@ fn invoke(
   }
   let completion = complete(ctx, db, plan, result)?
   let marker = !absent(plan.root + "/tmp/started")
+  let silent = scenario == "short-silent" || scenario == "silent"
+  let waited = silent && !absent(plan.root + "/tmp/waiting")
   if scenario == "interrupted" { os.Exit(77) }
   clean(plan.root, request.unit, network.is_some())?
   execution.cleaned(db, run)?
+  if silent { require(waited, "helper never waited")? }
   fmt.Println("started", marker)
   if let Completion.Observed(entries) = completion {
     if name == "python" {

@@ -3,6 +3,17 @@ import "go:strings"
 import "go:time"
 
 #[test]
+fn readiness_uses_only_the_remaining_check_budget() {
+  let now = time.Unix(100, 0)
+  let limit = now.Add(6 * time.Second)
+  for remaining in [-time.Second, 0, time.Second, 6 * time.Second] {
+    let deadline = now.Add(remaining)
+    assert readiness_deadline(now, deadline).Equal(deadline)
+  }
+  assert readiness_deadline(now, now.Add(30 * time.Second)).Equal(limit)
+}
+
+#[test]
 fn control_channel_requires_eof_and_rejects_overflow(
   t: TestContext,
 ) -> Result<(), error> {

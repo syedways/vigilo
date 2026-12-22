@@ -36,8 +36,13 @@ fn bounded(source: io.Reader, limit: int) -> Result<Slice<byte>, error> {
   }
 }
 
-// keep both ends until the cgroup is empty. systemd holds additional copies,
-// so close the write half explicitly before reading to eof.
+fn readiness_deadline(now: time.Time, deadline: time.Time) -> time.Time {
+  let limit = now.Add(6 * time.Second)
+  if deadline.Before(limit) { deadline } else { limit }
+}
+
+// retain output peers until the cgroup is empty. systemd holds additional
+// copies, so close the write half explicitly before reading to eof.
 struct Stream { local: mut Ref<os.File>, remote: mut Ref<os.File> }
 
 fn stream() -> Result<Stream, error> {
@@ -195,6 +200,29 @@ fn run_helper(encoded: string, fixture: bool) -> Result<(), error> {
   let release = os
     .NewFile(4, "release")
     .ok_or_else(|| errors.New("missing descriptor"))?
+  // signal eof even if the helper rejects the environment before writing.
+  let announced = announce(gate, invocation, ready, release)
+  unix.Shutdown(3, unix.SHUT_WR)?
+  ready.Close()?
+  announced?
+  let decision = permission(release, gate, invocation)
+  release.Close()?
+  decision?
+  require(boottime_ms()? < gate.until_ms, "deadline")?
+  syscall.Exec(gate.argv[0], gate.argv, [
+    "PATH=/bin",
+    "HOME=/tmp",
+    "TMPDIR=/tmp",
+    "LANG=C",
+  ])
+}
+
+fn announce(
+  gate: Gate,
+  invocation: string,
+  ready: Ref<os.File>,
+  release: Ref<os.File>,
+) -> Result<(), error> {
   restricted("self", gate.uid, gate.gid)?
   unix.Access("/tmp", unix.W_OK as uint32)?
   for path in ["/", "/dev/shm", "/dev/mqueue", "/dev/hugepages", "/run"] {
@@ -213,7 +241,8 @@ fn run_helper(encoded: string, fixture: bool) -> Result<(), error> {
   denied_socket(unix.Socket(unix.AF_UNIX, unix.SOCK_STREAM, 0), local_denial)?
   let expected = record("ready", gate, invocation)
   let message = match gate.fault {
-    "silent" => {
+    "silent" | "short-silent" => {
+      os.WriteFile("/tmp/waiting", [], 0o600)?
       let _ = bounded(release, CONTROL_LIMIT)
       return Err(errors.New("silence"))
     },
@@ -225,19 +254,7 @@ fn run_helper(encoded: string, fixture: bool) -> Result<(), error> {
     "stale" => record("ready", gate, "old"),
     _ => expected,
   }
-  send(ready, message)?
-  unix.Shutdown(3, unix.SHUT_WR)?
-  ready.Close()?
-  let decision = permission(release, gate, invocation)
-  release.Close()?
-  decision?
-  require(boottime_ms()? < gate.until_ms, "deadline")?
-  syscall.Exec(gate.argv[0], gate.argv, [
-    "PATH=/bin",
-    "HOME=/tmp",
-    "TMPDIR=/tmp",
-    "LANG=C",
-  ])
+  send(ready, message)
 }
 
 fn send(file: Ref<os.File>, message: string) -> Result<(), error> {

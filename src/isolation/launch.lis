@@ -60,6 +60,7 @@ fn wait(
   canceled: fn() -> Result<bool, error>,
 ) -> Result<Exit, error> {
   loop {
+    if time.Until(deadline) <= 0 { return Ok(Exit.Timeout) }
     let info = attributes(unit, UNIT)?
     require(
       hex.EncodeToString(field<Slice<byte>>(info, "InvocationID")?) ==
@@ -68,10 +69,11 @@ fn wait(
     )?
     let cancel = canceled()?
     if cancel { return Ok(Exit.Canceled) }
-    if time.Until(deadline) <= 0 { return Ok(Exit.Timeout) }
+    let remaining = time.Until(deadline)
+    if remaining <= 0 { return Ok(Exit.Timeout) }
     let state = field<string>(info, "ActiveState")?
     if state == "inactive" || state == "failed" { break }
-    time.Sleep(100 * time.Millisecond)
+    time.Sleep(min(remaining, 100 * time.Millisecond))
   }
   let result = attributes(unit, SERVICE)?
   let code = field<int32>(result, "ExecMainCode")?
@@ -171,12 +173,17 @@ impl Plan {
     }
     let output = stdout.capture(self.deadline)?
     let diagnostics = stderr.capture(self.deadline)?
+    release.local.SetWriteDeadline(self.deadline)?
     start(bus, name, self.properties(ready, release, stdout, stderr)?)?
     let unit = service(bus, name)?
     let mut observed = None
     let launched: Result<Exit, error> = try {
-      ready.local.SetReadDeadline(time.Now().Add(6 * time.Second))?
+      // systemd has received both control descriptors. drop our extra copies.
+      ready.remote.Close()?
+      release.remote.Close()?
+      ready.local.SetReadDeadline(readiness_deadline(time.Now(), self.deadline))?
       let data = bounded(ready.local, CONTROL_LIMIT)?
+      ready.local.Close()?
       let id = identity(unit, name)?
       observed = Some(id)
       require(
