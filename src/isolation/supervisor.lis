@@ -73,13 +73,16 @@ fn sweep(db: mut Ref<sql.DB>) -> Result<bool, error> {
 }
 
 pub fn recover_installed() -> Result<(), error> {
-  let mut db = journal()?
+  let failure = errors.New(
+    "recovery incomplete, check privileges and orphaned services",
+  )
+  let mut db = journal().map_err(|_| failure)?
   defer db.Close()
-  let complete = sweep(db)?
+  let complete = sweep(db).map_err(|_| failure)?
   let forwarded = drain(db)
-  execution.compact(db, 128)?
-  forwarded?
-  require(complete, "recovery incomplete")
+  execution.compact(db, 128).map_err(|_| failure)?
+  if !complete { return Err(failure) }
+  forwarded
 }
 
 fn trigger(run: string) -> string {

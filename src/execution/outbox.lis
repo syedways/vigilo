@@ -68,7 +68,7 @@ pub fn forward(
   let mut blocked = Map.new<string, bool>()
   let mut cursor = ""
   db.QueryRow("SELECT source FROM rotation").Scan(&cursor)?
-  let initial = cursor
+  let mut first = true
   for _ in 0..16 {
     if ctx.Err().is_some() { break }
     let mut rows = db.Query(
@@ -92,15 +92,17 @@ pub fn forward(
     rows.Close()?
     if let Some(err) = rows.Err() { return Err(err) }
     if !found { break }
+    if first {
+      // rotate the first turn even if a later queue runs out of time.
+      let _ = db.Exec("UPDATE rotation SET source = ?", source)?
+      first = false
+    }
     cursor = source
     if send(source, payload).is_err() {
       blocked[source] = true
       continue
     }
     let _ = db.Exec("DELETE FROM outbox WHERE run = ?", run)?
-  }
-  if cursor != initial {
-    let _ = db.Exec("UPDATE rotation SET source = ?", cursor)?
   }
   if ctx.Err().is_some() || !blocked.is_empty() {
     return Err(errors.New("script reports pending"))

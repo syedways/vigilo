@@ -87,7 +87,13 @@ in
             a = bound;
             b = bound;
           } { }
-          && conflicts { a = bound; } { jobs.ready = "backup"; };
+          && conflicts { a = bound; } { jobs.ready = "backup"; }
+          && conflicts {
+            local = {
+              script = "true";
+              readOnlyPaths = [ "/data/report-token" ];
+            };
+          } { tokenFile = "/data/./report-token"; };
         message = "Direct bindings cannot shadow another script or job";
       }
       {
@@ -199,6 +205,8 @@ in
     # a blocked reporter must not replace its check's result or a sibling's
     machine.succeed("mkdir /var/lib/vigilo-reports-other/queue.db", "systemctl start vigilo-check-blocked")
     machine.succeed("journalctl -u vigilo-check-blocked | grep 'script reports pending'")
+    code, diagnostic = machine.execute(f"{launcher} recover 2>&1")
+    assert code == 2 and "cannot queue script report" in diagnostic, diagnostic
     # the timer must keep scheduling after both kinds of failure
     reported("healthy", "passed")
     machine.succeed("""echo '{"ready":false}' > ${status}""")

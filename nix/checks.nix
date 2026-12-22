@@ -160,9 +160,17 @@ in
     assertions =
       let
         reporters = config.services.vigilo.reporters;
+        normalize = path: toString (/. + path);
+        tokens = lib.mapAttrsToList (_: reporter: normalize reporter.tokenFile) reporters;
         bindings = lib.filterAttrs (_: cfg: cfg.report != null) checks;
       in
       [
+        {
+          assertion = lib.all (cfg: lib.all (path: !(lib.elem (normalize path) tokens)) cfg.readOnlyPaths) (
+            builtins.attrValues checks
+          );
+          message = "Vigilo script checks cannot read a reporting token";
+        }
         {
           assertion = lib.allUnique (lib.mapAttrsToList (_: cfg: cfg.report) bindings);
           message = "Vigilo script checks require unique reporting destinations";

@@ -119,3 +119,37 @@ fn stalled_reporters_cannot_starve_later_sources_after_restart() -> Result<(), e
   assert get(reopened, "blocked-1").is_ok()
   Ok(())
 }
+
+#[test]
+fn a_queue_interrupted_mid_pass_gets_the_next_fresh_budget() -> Result<(), error> {
+  let (path, cleanup) = journal_path()?
+  defer cleanup()
+  let mut db = open(path)?
+  defer db.Close()
+  for source in ["a", "b"] {
+    let run = Request { trigger: source, ..request(source) }
+    let target = Destination { source, check: "status" }
+    let assert Ok(Reservation.Reserved) = reserve_with(
+      db,
+      run,
+      Some(target),
+      || Ok(1000),
+    )
+    let _ = finish(db, source, Outcome.Refused, 1100)?
+    cleaned(db, source)?
+  }
+  let (ctx, cancel) = context.WithCancel(context.Background())
+  defer cancel()
+  let mut order = ""
+  let _ = forward(ctx, db, |source, _| {
+    order += source
+    if source == "b" { cancel() }
+    Err(errors.New("busy"))
+  })
+  let _ = forward(context.Background(), db, |source, _| {
+    order += source
+    Ok(())
+  })
+  assert order == "abba"
+  Ok(())
+}
