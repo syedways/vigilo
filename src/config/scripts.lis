@@ -43,6 +43,7 @@ struct MeasurementInput {
 }
 
 pub struct Script {
+  pub report_id: string,
   pub command: Slice<string>,
   pub read_only_paths: Slice<string>,
   pub interval: time.Duration,
@@ -116,6 +117,7 @@ fn script_duration(
 
 fn validate_script(
   id: string,
+  report_id: string,
   input: LocalInput,
   fields: Fields,
 ) -> Result<Script, error> {
@@ -157,5 +159,15 @@ fn validate_script(
     }
     integration.structured(id, settings, declared)?
   }
-  Ok(Script { command, read_only_paths, interval, timeout, manifest, request })
+  Ok(
+    Script {
+      report_id,
+      command,
+      read_only_paths,
+      interval,
+      timeout,
+      manifest,
+      request,
+    },
+  )
 }

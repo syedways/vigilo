@@ -130,12 +130,8 @@ fn local_plan(input: SectionsInput, fields: Fields) -> Result<Plan, error> {
       if key != "id" && !policy_keys().contains(key) { local[key] = value }
     }
     if kind == "command" {
-      if policy_keys().any(|key| entry.get(key).is_some()) || entry
-        .get("id")
-        .is_some() {
-        return Err(errors.New(
-          "standalone scripts use their local name and no server policy",
-        ))
+      if policy_keys().any(|key| entry.get(key).is_some()) {
+        return Err(errors.New("standalone scripts have no server policy"))
       }
       if !valid_check_id(name) || [
           "expect",
@@ -149,7 +145,7 @@ fn local_plan(input: SectionsInput, fields: Fields) -> Result<Plan, error> {
       ) {
         return Err(errors.New("invalid script name or settings"))
       }
-      scripts[name] = validate_script(name, check, local).wrap_err(
+      scripts[name] = validate_script(name, id, check, local).wrap_err(
         f"checks.{name}",
       )?
       continue

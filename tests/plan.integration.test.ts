@@ -84,3 +84,19 @@ it("resolves dependencies only when the server has the complete inventory", asyn
   await Bun.write(file, server + "\n[server.checks.gateway]\nurl = 'https://example.org'\n");
   runVigilo(["config", "check", file]);
 });
+
+it("keeps local script names independent of the reported identity", async () => {
+  await using fixture = await mkdtempDisposable(fixturePrefix);
+  const file = join(fixture.path, "checks.toml");
+  const name = "a".repeat(64);
+  const id = "b".repeat(128);
+  const script = `[checks.${name}]\ncommand = ['/bin/check']\n`;
+  await Bun.write(file, script);
+  expect(Object.keys(show(file))).toEqual(["local-" + name]);
+  await Bun.write(file, script + `id = '${id}'\n`);
+  expect(Object.keys(show(file))).toEqual([id]);
+  runVigilo(["integration", "check", "--config", file, "--check", name]);
+  runVigilo(["integration", "check", "--config", file, "--check", id], 1);
+  await Bun.write(file, script + `id = '${id}b'\n`);
+  runVigilo(["config", "check", file], 1);
+});

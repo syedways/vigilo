@@ -14,6 +14,16 @@ let
       inherit (example) checks;
     };
   };
+  long = lib.strings.replicate 64 "a";
+  names = mkPlan {
+    sources.local.checks = {
+      ${long}.script = "true";
+      index = {
+        script = "true";
+        id = lib.strings.replicate 128 "b";
+      };
+    };
+  };
   local = mkPlan {
     sources.host = {
       checks.index = {
@@ -32,6 +42,17 @@ assert reporter.checks.nas-nginx.expect == "active";
 assert reporter.checks.nas-snapshot.expect == "present";
 assert reporter.checks.nas-snapshot.max_age == "12h";
 assert reporter.jobs.nas-backup == "backup";
+assert names.scripts.local ? ${long} && names.scripts.local ? index;
+assert names.summary.local.checks ? ${"local-" + long};
+assert names.summary.local.checks ? ${lib.strings.replicate 128 "b"};
+assert rejects { checks._index.script = "true"; };
+assert rejects { checks.${long + "a"}.script = "true"; };
+assert rejects {
+  checks.index = {
+    script = "true";
+    id = lib.strings.replicate 129 "b";
+  };
+};
 assert local.sources == { };
 assert local.summary.host.checks.host-index.type == "script";
 assert !(lib.hasInfix "private" (builtins.toJSON local.summary));

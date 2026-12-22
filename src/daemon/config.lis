@@ -121,8 +121,8 @@ fn config_show(args: Slice<string>) -> Result<(), error> {
   let checks = match config.load(config_path(args)?)? {
     config.Config.Server(settings) | config.Config.Both { server: settings, .. } => settings.checks,
     config.Config.Local(plan) => {
-      for (name, script) in plan.scripts {
-        summary[f"{plan.source}-{name}"] = EffectiveCheck {
+      for (_, script) in plan.scripts {
+        summary[script.report_id] = EffectiveCheck {
           kind: "script",
           source: plan.source,
           interval_ms: script.interval.Milliseconds(),

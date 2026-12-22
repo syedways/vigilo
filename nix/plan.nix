@@ -139,11 +139,13 @@ let
         if
           (fields ? script) == (fields ? command)
           || removeAttrs fields allowed != { }
-          || builtins.match "[a-z0-9][a-z0-9_-]{0,63}" id == null
+          || builtins.match "[a-z0-9][a-z0-9_-]{0,63}" name == null
+          || !validId id
+          || id == "_type"
         then
           throw "Invalid script check ${name}"
         else
-          { inherit id fields; };
+          { inherit name id fields; };
       overridesFor = name: value: lib.nameValuePair (value.id or "${source}-${name}") (policy value);
     in
     if spec ? serverUrl != spec ? tokenFile then
@@ -181,7 +183,8 @@ else
       source: reporter: reporter // compiled.${source}.connection
     ) plan.reporters;
     scripts = lib.mapAttrs (
-      _: value: builtins.listToAttrs (map (entry: lib.nameValuePair entry.id entry.fields) value.scripts)
+      _: value:
+      builtins.listToAttrs (map (entry: lib.nameValuePair entry.name entry.fields) value.scripts)
     ) compiled;
     summary = lib.mapAttrs (
       source: summary:
