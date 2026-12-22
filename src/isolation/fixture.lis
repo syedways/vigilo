@@ -102,13 +102,14 @@ fn invoke(
     deadline,
   }
   let request = plan.request(trigger)
-  require(execution.reserve(db, request, now())?, "reservation")?
+  require(
+    execution.reserve_with(db, request, || plan.sample().checked())?,
+    "reservation",
+  )?
   let permit = |id: execution.Runtime, verify: fn() -> Result<(), error>| -> Result<bool, error> {
     require(execution.ready(db, run, id)?, "ready")?
     if scenario == "lost" { os.Exit(77) }
-    if scenario == "cancel" {
-      let _ = execution.finish(db, run, execution.Outcome.Canceled, now())?
-    }
+    if scenario == "cancel" { plan.cancel(db)? }
     if scenario == "expired" { time.Sleep(time.Until(deadline)) }
     if scenario == "replace" || scenario == "changed" {
       wait_for_resume(plan)?
@@ -120,12 +121,11 @@ fn invoke(
     } else {
       execution.Eligibility.Eligible
     }
-    let released = execution.release(db, run, || execution.Policy {
-      authorized: scenario != "revoked",
+    let released = execution.release(db, run, || plan.policy(
+      scenario != "revoked",
       eligibility,
       revision,
-      now_ms: now(),
-    })?
+    ))?
     if scenario == "committed" { os.Exit(77) }
     if released && scenario == "changed-after-commit" { wait_for_resume(plan)? }
     Ok(released)
@@ -138,7 +138,7 @@ fn invoke(
     },
     || {
       if scenario == "cancel-running" && !absent(plan.root + "/tmp/children") {
-        let _ = execution.finish(db, run, execution.Outcome.Canceled, now())?
+        plan.cancel(db)?
       }
       Ok(execution.get(db, run)?.terminal.is_some())
     },

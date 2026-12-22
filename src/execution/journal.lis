@@ -67,9 +67,20 @@ pub fn reserve(
   request: Request,
   now_ms: int64,
 ) -> Result<bool, error> {
+  reserve_with(db, request, || Ok(now_ms))
+}
+
+pub fn reserve_with(
+  db: mut Ref<sql.DB>,
+  request: Request,
+  now: fn() -> Result<int64, error>,
+) -> Result<bool, error> {
   if !request.valid() { return Err(errors.New("invalid execution identity")) }
+  let mut tx = db.Begin()?
+  defer tx.Rollback()
+  let now_ms = now()?
   if now_ms >= request.deadline_ms { return Ok(false) }
-  let result = db.Exec(
+  let result = tx.Exec(
     "INSERT INTO attempts(run, task_id, trigger_id, revision, unit, deadline_ms)
      SELECT ?, ?, ?, ?, ?, ?
      WHERE (SELECT count(*) FROM attempts WHERE cleanup != 'cleaned') < ?
@@ -82,7 +93,10 @@ pub fn reserve(
     request.deadline_ms,
     MAX_ACTIVE,
   )?
-  Ok(result.RowsAffected()? == 1)
+  let count = result.RowsAffected()?
+  if count != 1 { return Ok(false) }
+  tx.Commit()?
+  Ok(true)
 }
 
 pub fn ready(

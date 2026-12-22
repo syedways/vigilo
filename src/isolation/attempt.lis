@@ -7,8 +7,31 @@ import "ascii"
 import "execution"
 import "integration"
 
-fn now() -> int64 {
-  time.Now().UnixMilli()
+// the journal compares this value to its wall deadline. reaching either
+// elapsed limit counts as reaching that same cutoff, even after a clock step.
+// boot time includes suspend, unlike the process monotonic clock.
+struct DecisionTime { at_ms: int64, verified: bool }
+
+fn decision_time(
+  deadline: time.Time,
+  until_ms: int64,
+  at: time.Time,
+  boot: Option<int64>,
+) -> DecisionTime {
+  let at_ms = at.UnixMilli()
+  let cutoff = deadline.UnixMilli()
+  let elapsed = boot.map_or(false, |ms| ms >= until_ms)
+  if at_ms >= cutoff || !at.Before(deadline) || elapsed {
+    return DecisionTime { at_ms: cutoff, verified: true }
+  }
+  DecisionTime { at_ms, verified: boot.is_some() }
+}
+
+impl DecisionTime {
+  fn checked(self) -> Result<int64, error> {
+    require(self.verified, "boot time unavailable")?
+    Ok(self.at_ms)
+  }
 }
 
 fn inspect(
@@ -68,8 +91,8 @@ fn complete(
   result: Result<Evidence, error>,
 ) -> Result<Completion, error> {
   let observations = result.ok().and_then(|e| facts(plan.manifest, e).ok())
-  let outcome = execution.finish_with(db, plan.gate.run, |launch| {
-    let reason = result.map_or_else(
+  let outcome = plan.finish(db, |launch| {
+    result.map_or_else(
       |_| launch.interrupted(),
       |evidence| match evidence.reason {
         Exit.Normal(_) if ctx.Err().is_some() => execution.Outcome.Canceled,
@@ -84,7 +107,6 @@ fn complete(
         Exit.Failed => execution.Outcome.Failed,
       },
     )
-    (reason, now())
   })?
   match (outcome, observations) {
     (execution.Outcome.Exited(_, true), Some(entries)) => Ok(
@@ -95,6 +117,52 @@ fn complete(
 }
 
 impl Plan {
+  fn sample(self) -> DecisionTime {
+    decision_time(
+      self.deadline,
+      self.gate.until_ms,
+      time.Now(),
+      boottime_ms().ok(),
+    )
+  }
+
+  fn in_time(self) -> Result<bool, error> {
+    Ok(self.sample().checked()? < self.deadline.UnixMilli())
+  }
+
+  fn policy(
+    self,
+    authorized: bool,
+    eligibility: execution.Eligibility,
+    revision: string,
+  ) -> execution.Policy {
+    let sample = self.sample()
+    execution.Policy {
+      authorized: authorized && sample.verified,
+      eligibility,
+      revision,
+      now_ms: sample.at_ms,
+    }
+  }
+
+  fn cancel(self, db: mut Ref<sql.DB>) -> Result<(), error> {
+    let _ = self.finish(db, |_| execution.Outcome.Canceled)?
+    Ok(())
+  }
+
+  fn finish(
+    self,
+    db: mut Ref<sql.DB>,
+    decide: fn(execution.Launch) -> execution.Outcome,
+  ) -> Result<execution.Outcome, error> {
+    execution.finish_with(db, self.gate.run, |launch| {
+      let cause = decide(launch)
+      let sample = self.sample()
+      let outcome = if sample.verified { cause } else { launch.interrupted() }
+      (outcome, sample.at_ms)
+    })
+  }
+
   fn request(self, trigger: string) -> execution.Request {
     execution.Request {
       run: self.gate.run,

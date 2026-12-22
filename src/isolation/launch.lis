@@ -56,11 +56,12 @@ pub struct Evidence {
 fn wait(
   unit: dbus.BusObject,
   id: execution.Runtime,
-  deadline: time.Time,
+  plan: Plan,
   canceled: fn() -> Result<bool, error>,
 ) -> Result<Exit, error> {
   loop {
-    if time.Until(deadline) <= 0 { return Ok(Exit.Timeout) }
+    let timely = plan.in_time()?
+    if !timely { return Ok(Exit.Timeout) }
     let info = attributes(unit, UNIT)?
     require(
       hex.EncodeToString(field<Slice<byte>>(info, "InvocationID")?) ==
@@ -69,7 +70,7 @@ fn wait(
     )?
     let cancel = canceled()?
     if cancel { return Ok(Exit.Canceled) }
-    let remaining = time.Until(deadline)
+    let remaining = time.Until(plan.deadline)
     if remaining <= 0 { return Ok(Exit.Timeout) }
     let state = field<string>(info, "ActiveState")?
     if state == "inactive" || state == "failed" { break }
@@ -154,6 +155,7 @@ impl Plan {
     running: fn() -> Result<bool, error>,
     canceled: fn() -> Result<bool, error>,
   ) -> Result<Evidence, error> {
+    require(self.in_time()?, "expired")?
     self.prepare()?
     if self.gate.fault == "setup" { os.Exit(77) }
     let mut bus = dbus.ConnectSystemBus()?
@@ -198,7 +200,7 @@ impl Plan {
         self.verify(f"/proc/{id.pid}", id.cgroup)?
         require(network_intact(name, expected), "network policy changed")?
         require(identity(unit, name)? == id, "process changed")?
-        require(boottime_ms()? < self.gate.until_ms, "expired")
+        require(self.in_time()?, "expired")
       }
       verify()?
       require(permit(id, verify)?, "release refused")?
@@ -209,7 +211,7 @@ impl Plan {
       unix.Shutdown(release.local.Fd() as int, unix.SHUT_WR)?
       let active = running()?
       if active {
-        wait(unit, id, self.deadline, || {
+        wait(unit, id, self, || {
           if !network_intact(name, expected) { return Ok(true) }
           canceled()
         })?

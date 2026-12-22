@@ -127,12 +127,12 @@ fn supervise(
     return Err(errors.New("missing deployment"))
   }
   let reserved = execution
-    .reserve(db, request, now())
+    .reserve_with(db, request, || plan.sample().checked())
     .map_err(|_| errors.New("cannot reserve check"))?
   require(reserved, "duplicate trigger or no available check slot")?
   let canceled = || -> Result<bool, error> {
     if ctx.Err().is_some() {
-      let _ = execution.finish(db, run, execution.Outcome.Canceled, now())?
+      plan.cancel(db)?
       return Ok(true)
     }
     Ok(false)
@@ -147,12 +147,7 @@ fn supervise(
         } else {
           execution.Eligibility.Eligible
         }
-        execution.Policy {
-          authorized,
-          eligibility,
-          revision: plan.gate.revision,
-          now_ms: now(),
-        }
+        plan.policy(authorized, eligibility, plan.gate.revision)
       })
     },
     || execution.running(db, run),

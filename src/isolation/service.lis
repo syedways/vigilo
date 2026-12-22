@@ -119,6 +119,7 @@ impl Plan {
     } else {
       unix.EPERM
     }
+    require(self.in_time()?, "expired")?
     let remaining = time.Until(self.deadline).Microseconds()
     require(remaining > 0, "expired")?
     let mut properties = [
