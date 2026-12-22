@@ -113,6 +113,7 @@ fn validate_server(
   let incidents = validate_incident_defaults(input.incidents, fields)?
   let actions = validate_action_settings(input.actions, fields)?
   let checks = validate_checks(input.checks, fields, incidents)?
+  server.validate_check_dependencies(checks)?
   let silences = validate_silences(input.silences, fields, checks)?
   let context = ActionValidation { fields, actions, checks }
   let notifications = validate_notifications(input.notifications, context)?
@@ -238,7 +239,6 @@ fn validate_checks(
     }
     checks[name] = server.parse_check(name, spec, defaults)?
   }
-  server.validate_check_dependencies(checks)?
   Ok(checks)
 }
 

@@ -124,7 +124,7 @@ let
         name: value:
         let
           id = value.id or "${source}-${name}";
-          fields = localSettings value;
+          fields = removeAttrs value [ "id" ];
           allowed = [
             "command"
             "script"

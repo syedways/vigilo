@@ -38,6 +38,10 @@ assert !(lib.hasInfix "private" (builtins.toJSON local.summary));
 assert !(lib.hasInfix "/srv" (builtins.toJSON example.checks));
 assert local.checks.host-runner-app.collector == "systemd";
 assert rejects {
+  checks.x.script = "true";
+  checks.x.failureThreshold = 2;
+};
+assert rejects {
   checks.x = {
     command = [ "/bin/x" ];
     script = "x";

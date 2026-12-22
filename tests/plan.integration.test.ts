@@ -72,3 +72,15 @@ it("rejects ambiguous declarations and invalid schedules without reading secrets
     expect(result.stderr).not.toContain("private");
   }
 });
+
+it("resolves dependencies only when the server has the complete inventory", async () => {
+  await using fixture = await mkdtempDisposable(fixturePrefix);
+  const file = join(fixture.path, "plan.toml");
+  await Bun.write(file, "[checks.x]\nfile = '/data/private'\ndepends_on = ['gateway']\n");
+  const exported = runVigilo(["config", "export", file]).stdout;
+  const server = exported.replace("[server]", "[server]\nauth = 'none'\nsources.local.token_file = '/run/absent'");
+  await Bun.write(file, server);
+  expect(runVigilo(["config", "check", file], 1).stderr).toContain("unknown check gateway");
+  await Bun.write(file, server + "\n[server.checks.gateway]\nurl = 'https://example.org'\n");
+  runVigilo(["config", "check", file]);
+});
