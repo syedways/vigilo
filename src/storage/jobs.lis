@@ -181,9 +181,11 @@ fn job_sample(result: agent.Report) -> Sample {
       )
       if local.verdict() == agent.Verdict.Success { return sample }
       sample.outcome = "down"
-      let reason = match local {
-        agent.ReportData.Unavailable { .. } => "local_unavailable",
-        _ => "local_unhealthy",
+      let (outcome, _) = local.status()
+      let reason = if outcome == "unavailable" {
+        "local_unavailable"
+      } else {
+        "local_unhealthy"
       }
       sample.reason = Some(reason)
     },

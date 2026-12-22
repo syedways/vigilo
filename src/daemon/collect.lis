@@ -22,7 +22,7 @@ fn collect_local(
     _ => return Err(errors.New("--config requires local collectors")),
   }
   if owner != source {
-    return Err(errors.New("collect.source must match --source"))
+    return Err(errors.New("configured source must match --source"))
   }
   let run_id = rand.Text()
   let slots = Channel.buffered<()>(MAX_LOCAL_WORKERS)

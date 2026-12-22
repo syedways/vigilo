@@ -131,9 +131,6 @@ fn local_plan(input: SectionsInput, fields: Fields) -> Result<Plan, error> {
       if key != "id" && !policy_keys().contains(key) { local[key] = value }
     }
     if kind == "command" {
-      if policy_keys().any(|key| entry.get(key).is_some()) {
-        return Err(errors.New("standalone scripts have no server policy"))
-      }
       if !valid_check_id(name) || [
           "expect",
           "max_age",
@@ -146,9 +143,25 @@ fn local_plan(input: SectionsInput, fields: Fields) -> Result<Plan, error> {
       ) {
         return Err(errors.New("invalid script name or settings"))
       }
-      scripts[name] = validate_script(name, id, check, local).wrap_err(
+      let script = validate_script(name, id, check, local).wrap_err(
         f"checks.{name}",
       )?
+      let period = script.interval.Milliseconds() / 1000
+      let limit = present(entry, "report_within", check.report_within)
+      let within = script_duration(limit, 0)?
+      if limit.is_some() && within <= script.interval {
+        return Err(errors.New("script report_within must exceed interval"))
+      }
+      let mut reported = expectation(entry, source)
+      reported["collector"] = "script"
+      reported["interval"] = f"{period}s"
+      reported["report_within"] = if limit.is_some() {
+        f"{within.Milliseconds() / 1000}s"
+      } else {
+        f"{period * 3}s"
+      }
+      expectations[id] = reported
+      scripts[name] = script
       continue
     }
     local.delete(kind)

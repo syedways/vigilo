@@ -86,6 +86,22 @@ fn local_data(
   observed_at_ms: int64,
 ) -> Result<ReportData, error> {
   let invalid = errors.New("invalid collector evidence")
+  if collector == "script" {
+    if raw as string != "null" { return Err(invalid) }
+    let result = match reason {
+      "passed" => ScriptResult.Passed,
+      "failed" => ScriptResult.Failed,
+      "unobserved" => ScriptResult.Unobserved,
+      "refused" => ScriptResult.Refused,
+      "timeout" => ScriptResult.Timeout,
+      "invalid_evidence" => ScriptResult.InvalidEvidence,
+      "interrupted" => ScriptResult.Interrupted,
+      "uncertain" => ScriptResult.Uncertain,
+      _ => return Err(invalid),
+    }
+    if result.status() != (outcome, reason) { return Err(invalid) }
+    return Ok(ReportData.Script(result))
+  }
   let "systemd" | "file" | "mount" = collector else {
     return Err(invalid)
   }

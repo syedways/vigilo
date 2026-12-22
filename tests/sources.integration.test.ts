@@ -244,6 +244,7 @@ it("keeps local evidence scoped, typed and distinct from missed reports", async 
       volume: { ...expected, collector: "mount" },
       marker: { ...expected, collector: "file" },
       runner: { ...expected, collector: "systemd" },
+      verify: { ...expected, collector: "script" },
     },
   });
   await checkServer(config, "SIGTERM", async (address) => {
@@ -271,15 +272,20 @@ it("keeps local evidence scoped, typed and distinct from missed reports", async 
     expect(await post({ ...volume, evidence: { stage: "mount", mount_source: "private" } })).toBe(400);
     expect(await post({ ...runner, observed_at_ms: now - 8 * 86_400_000 })).toBe(204);
     expect((await read(address, "/sources/host")).last_report_at_ms).toBeNull();
-    const batch = [backup, marker, runner, volume];
+    const verify = { ...common, check: "verify", collector: "script", outcome: "unavailable", reason: "uncertain", evidence: null };
+    expect(await post(verify, other)).toBe(403);
+    expect(await post({ ...verify, check: "backup" })).toBe(403);
+    expect(await post({ ...backup, check: "verify" })).toBe(403);
+    const batch = [backup, marker, runner, verify, volume];
     expect(await post(batch)).toBe(204);
     expect(await post(batch)).toBe(204);
     const source = await read(address, "/sources/host");
     expect(source.checks.map((item: { latest: unknown }) => item.latest)).toEqual(batch);
-    expect(source.checks.map((item: { collector: string | null }) => item.collector)).toEqual([null, "file", "systemd", "mount"]);
+    expect(source.checks.map((item: { collector: string | null }) => item.collector)).toEqual([null, "file", "systemd", "script", "mount"]);
     expect(source.checks[3]).toMatchObject({ missing: false, last_success_at_ms: null, report_due_at_ms: now + 300_000 });
     const page = (await request(address, "/sources")).body;
     expect(page).toContain("exit-code");
+    expect(page).toContain("uncertain");
     expect(page).toContain("unavailable");
     expect(page).not.toContain("private");
     const status = await read(address, "/status?view=summary");
@@ -301,7 +307,7 @@ it("keeps local evidence scoped, typed and distinct from missed reports", async 
       for (const change of [
         { source: "other" }, { check: "other" }, { observed_at_ms: now - 1 }, { run_id: "" },
         { collector: "job" }, { collector: undefined }, { outcome: "success" }, { reason: "invalid" },
-        { evidence: result === volume ? { stage: "mount" } : null }, { evidence: {} }, { stage: "copy" },
+        { evidence: result.evidence === null ? { stage: "mount" } : null }, { evidence: {} }, { stage: "copy" },
       ]) reject({ ...detail.latest, result: { ...result, ...change } });
       for (const change of [
         { detail: null }, { result: null }, { result: { ...backup, check: result.check } },
@@ -325,15 +331,15 @@ it("keeps local evidence scoped, typed and distinct from missed reports", async 
       expect((await request(address, "/checks?check=" + result.check)).body).toContain(detail.latest.detail);
     }
     const { incidents } = await read(address, "/incidents");
-    expect(incidents).toHaveLength(2);
+    expect(incidents).toHaveLength(3);
     for (const incident of incidents) {
-      const timeout = incident.check_id === "volume";
-      expect(incident.reason).toBe(timeout ? "local_unavailable" : "local_unhealthy");
-      expect(incident.detail).toContain(timeout ? "timeout" : "exit-code");
+      const unavailable = incident.check_id !== "runner";
+      expect(incident.reason).toBe(unavailable ? "local_unavailable" : "local_unhealthy");
+      expect(incident.detail).toContain(incident.check_id === "verify" ? "uncertain" : unavailable ? "timeout" : "exit-code");
       const timeline = await read(address, "/incidents/" + incident.id + "/transitions");
       expect(timeline.transitions[0].detail).toBe(incident.detail);
       const page = await request(address, "/incidents?incident=" + incident.id);
-      expect(page.body).toContain(timeout ? "Collector unavailable" : "Local check failed");
+      expect(page.body).toContain(unavailable ? "Collector unavailable" : "Local check failed");
     }
   });
 });
@@ -352,6 +358,7 @@ it("uses the same job and collector evidence variants for ingestion, monitoring 
       mount: { ...expected, collector: "mount" },
       file: { ...expected, collector: "file" },
       systemd: { ...expected, collector: "systemd" },
+      script: { ...expected, collector: "script" },
     },
   });
   const job = { outcome: "failure", stage: "copy", exit_status: 0 };
@@ -365,8 +372,13 @@ it("uses the same job and collector evidence variants for ingestion, monitoring 
   const missing = { ...mount, outcome: "unhealthy", reason: "missing", evidence: { stage: "sentinel" } };
   const file = { collector: "file", outcome: "healthy", reason: "present", evidence: { stage: "file", modified_at_ms: 1 } };
   const unavailable = { ...file, outcome: "unavailable", reason: "query_failed", evidence: null };
+  const script = { collector: "script", outcome: "healthy", reason: "passed", evidence: null };
   const valid = [
     job, { outcome: "success" }, { outcome: "skipped", exit_status: 255 },
+    script, { ...script, outcome: "unhealthy", reason: "failed" },
+    ...["refused", "unobserved", "timeout", "invalid_evidence", "interrupted", "uncertain"].map(reason => ({
+      ...script, outcome: "unavailable", reason,
+    })),
     timer, service, never, { ...timer, reason: "idle", evidence: idle },
     { ...never, reason: "wrong_type", evidence: idle },
     { ...never, reason: "failed", evidence: { ...completed, result: "exit-code" } },
@@ -381,6 +393,9 @@ it("uses the same job and collector evidence variants for ingestion, monitoring 
   const invalid = [
     ...[null, -1, 256, 3.5, "0"].map(exit_status => ({ ...job, exit_status })),
     ...[null, "", "Stage", "a".repeat(65), 0].map(stage => ({ ...job, stage })),
+    { ...script, evidence: {} }, { ...script, evidence: { stdout: "private" } },
+    { ...script, reason: "failed" }, { ...script, reason: "timeout" }, { ...script, outcome: "unhealthy" },
+    { ...unavailable, collector: "script" }, { ...unavailable, reason: "uncertain" },
     { ...job, extra: "input" }, { ...job, collector: "file" }, { ...job, reason: "missing" },
     { ...timer, evidence: { ...ready, service_type: "simple" } },
     { ...timer, evidence: { ...ready, start_monotonic_us: 0 } },

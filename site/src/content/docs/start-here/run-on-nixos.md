@@ -265,8 +265,9 @@ The summary omits collector settings, guest configurations, paths,
 credentials and server addresses. Keep IDs and unit names safe to share.
 Use plain duration strings for jobs. The summary rejects malformed
 duration syntax and strings with Nix store dependencies. The server
-still validates the timing rules. Notification routes and server policy
-are outside the collection plan.
+still validates the timing rules. With `mkPlan`, `plan.checks` carries per-check policy
+overrides. The redacted `plan.summary` omits them. Configure notification
+routes on the server.
 
 ### Timing and delivery
 

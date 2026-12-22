@@ -124,7 +124,9 @@ let
         name: value:
         let
           id = value.id or "${source}-${name}";
-          fields = removeAttrs value [ "id" ];
+          fields = removeAttrs (localSettings value) [ "reportWithin" ];
+          period = seconds (fields.interval or "5m");
+          within = if value ? reportWithin then seconds value.reportWithin else period * 3;
           allowed = [
             "command"
             "script"
@@ -140,12 +142,23 @@ let
           (fields ? script) == (fields ? command)
           || removeAttrs fields allowed != { }
           || builtins.match "[a-z0-9][a-z0-9_-]{0,63}" name == null
+          || within <= period
+          || within > 9223372036
           || !validId id
           || id == "_type"
         then
           throw "Invalid script check ${name}"
         else
-          { inherit name id fields; };
+          {
+            inherit name id fields;
+            check = {
+              inherit source;
+              collector = "script";
+              kind = "reported";
+              interval = "${toString period}s";
+              report_within = "${toString within}s";
+            };
+          };
       overridesFor = name: value: lib.nameValuePair (value.id or "${source}-${name}") (policy value);
     in
     if spec ? serverUrl != spec ? tokenFile then
@@ -163,14 +176,15 @@ let
           jobs = lib.mapAttrs (_: job) jobs;
         };
         scripts = lib.mapAttrsToList script scripts;
-        policy = lib.mapAttrs' overridesFor builtinsOnly // lib.mapAttrs' overridesFor jobs;
+        policy = lib.mapAttrs' overridesFor checks // lib.mapAttrs' overridesFor jobs;
       };
   compiled = lib.mapAttrs compile sources;
   plan = mkCollectionPlan { sources = lib.mapAttrs (_: value: value.collection) compiled; };
   policies = lib.foldl' (acc: value: acc // value.policy) { } (builtins.attrValues compiled);
-  scriptIds = lib.concatMap (value: map (entry: entry.id) value.scripts) (
-    builtins.attrValues compiled
-  );
+  scripts = lib.concatMap (value: value.scripts) (builtins.attrValues compiled);
+  scriptIds = map (entry: entry.id) scripts;
+  expectations =
+    plan.checks // builtins.listToAttrs (map (entry: lib.nameValuePair entry.id entry.check) scripts);
   connected = lib.filterAttrs (_: value: value.connection != { }) compiled;
   reporters = lib.filterAttrs (
     source: sender: connected ? ${source} || sender.jobs != { } || sender.checks != { }
@@ -180,7 +194,7 @@ if !(lib.allUnique (builtins.attrNames plan.checks ++ scriptIds)) then
   throw "Duplicate Vigilo check IDs"
 else
   {
-    checks = lib.mapAttrs (id: check: check // (policies.${id} or { })) plan.checks;
+    checks = lib.mapAttrs (id: check: check // (policies.${id} or { })) expectations;
     sources = lib.mapAttrs (_: value: { inherit (value.connection) tokenFile; }) connected;
     reporters = lib.mapAttrs (source: reporter: reporter // compiled.${source}.connection) reporters;
     scripts = lib.mapAttrs (
@@ -199,7 +213,7 @@ else
               entry:
               lib.nameValuePair entry.id {
                 type = "script";
-                interval = "${toString (seconds (entry.fields.interval or "5m"))}s";
+                inherit (entry.check) interval report_within;
               }
             ) compiled.${source}.scripts
           );

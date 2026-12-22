@@ -91,5 +91,9 @@ inspect generated units and include MicroVM runners.
   The local summary assumes server defaults. Inspect the server
   configuration with `vigilo config show` for the applied values.
 - For a [script](/reference/integration-protocol/) use `command` and
-  explicit file grants. Script validation is local. Keep commands and
-  settings out of server configuration.
+  explicit file grants. The exported expectation uses `collector = "script"`.
+  The default reporting deadline is three script intervals. Set
+  `report_within` or `reportWithin` to override it. Keep the deadline
+  longer than the interval. Only the [aggregate outcome](/reference/agent-protocol/)
+  leaves the machine. Keep the local name for manual invocation even
+  when you set an explicit reporting ID.

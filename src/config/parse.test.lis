@@ -696,7 +696,7 @@ fn reported_checks_validate_source_deadlines_and_probe_fields() {
   assert sample.timeout == 0
   assert deadlines.report_ms == Some(300000 as int64)
   assert deadlines.success_ms == None
-  for kind in ["systemd", "file", "mount"] {
+  for kind in ["systemd", "file", "mount", "script"] {
     let assert Ok(Config.Server(local)) = parse(
       f"{expected}\ncollector = '{kind}'".bytes(),
     )

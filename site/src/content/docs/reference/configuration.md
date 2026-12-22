@@ -604,7 +604,7 @@ or underscores.
 | `server.max_concurrent_probes` | `16` | Integer from `1` to `1024` bounding concurrent active probes. |
 | `server.checks.<name>.kind` | Inferred from target | `"http"`, `"tcp"` or `"reported"`. Optional when only `url` or `address` is set. |
 | `server.checks.<name>.source` | Required for reported checks | Registered source ID. Reported checks exclude probe targets, timeouts and HTTP settings. |
-| `server.checks.<name>.collector` | Omit for jobs | For reported local checks choose `systemd`, `file` or `mount`. |
+| `server.checks.<name>.collector` | Omit for jobs | For reported local checks choose `systemd`, `file`, `mount` or `script`. |
 | `server.checks.<name>.report_within` | Required for local checks | Maximum silence since the last observation. Jobs require this or `success_within` or both. Each must be at least the expected interval. |
 | `server.checks.<name>.success_within` | None | Maximum age of a successful observation. |
 | `server.checks.<name>.url` | Required for HTTP checks | HTTP or HTTPS URL without credentials or a fragment. |

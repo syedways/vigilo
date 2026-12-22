@@ -27,6 +27,7 @@ let
   local = mkPlan {
     sources.host = {
       checks.index = {
+        failureThreshold = 2;
         script = throw "private script evaluated";
         readOnlyPaths = [ "/private" ];
       };
@@ -59,9 +60,12 @@ assert local.summary.host.checks.host-index.type == "script";
 assert !(lib.hasInfix "private" (builtins.toJSON local.summary));
 assert !(lib.hasInfix "/srv" (builtins.toJSON example.checks));
 assert local.checks.host-runner-app.collector == "systemd";
+assert local.checks.host-index.failure_threshold == 2;
+assert local.checks.host-index.collector == "script";
+assert local.checks.host-index.report_within == "900s";
 assert rejects {
   checks.x.script = "true";
-  checks.x.failureThreshold = 2;
+  checks.x.reportWithin = "5m";
 };
 assert rejects {
   checks.x = {

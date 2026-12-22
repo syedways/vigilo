@@ -36,14 +36,21 @@ file = "${file}"
 id = "pinned"
 [checks.index]
 command = ["/bin/check-private"]
+failure_threshold = 2
+report_within = "20m"
 read_only_paths = ["/data/private"]
 `);
   const checks = show(file);
   expect(checks.pinned.interval_ms).toBe(60000);
-  expect(checks["box-index"].type).toBe("script");
+  expect(checks["box-index"]).toMatchObject({
+    type: "script", timeout_ms: 10000, report_within_ms: 1200000, failure_threshold: 2,
+  });
+  const exported = runVigilo(["config", "export", file]).stdout;
+  expect(exported).toContain("collector = 'script'");
+  expect(exported).not.toMatch(/private|command|read_only_paths/);
   expect(JSON.stringify(checks)).not.toContain("private");
   const collect = ["collect", "--config", file, "--source"];
-  runVigilo([...collect, "other"], 1);
+  expect(runVigilo([...collect, "other"], 1).stderr).toContain("configured source must match --source");
   const results = JSON.parse(runVigilo([...collect, "box"]).stdout);
   expect(results).toMatchObject([{ check: "pinned", outcome: "healthy", source: "box" }]);
 });
@@ -53,6 +60,7 @@ it("rejects ambiguous declarations and invalid schedules without reading secrets
   const file = join(fixture.path, "invalid.toml");
   const service = "[checks.web]\nservice = 'web.service'\n";
   for (const bad of [
+    "[checks.x]\ncommand = ['/bin/check']\nreport_within = '5m'",
     service + "mount = '/private'",
     service + "command = ['/private']",
     service + "max_age = '10m'",

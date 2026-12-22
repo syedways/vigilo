@@ -544,8 +544,8 @@ fn parse_reported(
     ))
   }
   if let Some(kind) = spec.collector {
-    let "file" | "systemd" | "mount" = kind else {
-      return Err(errors.New("expected collector systemd, file or mount"))
+    let "file" | "systemd" | "mount" | "script" = kind else {
+      return Err(errors.New("expected collector systemd, file, mount or script"))
     }
     if spec.report_within.is_none() {
       return Err(errors.New("local checks require report_within"))
