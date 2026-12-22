@@ -1,10 +1,13 @@
 import "go:encoding/json"
 import "go:errors"
+import "go:flag"
 import "go:fmt"
 import "go:os"
+import "go:path/filepath"
 
 import "config"
 import "server"
+import "units"
 
 fn config_command() -> Command {
   Command {
@@ -27,6 +30,15 @@ fn config_command() -> Command {
           args_usage: "[path]",
           details: config_lookup_help(),
           handler: config_show,
+        },
+      },
+      Command {
+        name: "systemd",
+        desc: "Preview or install systemd units for a local source",
+        action: Action.Run {
+          args_usage: "[--directory DIR] [--apply] [path]",
+          details: "Print file changes as JSON. Only --apply writes files. No service is started.",
+          handler: systemd_units,
         },
       },
       Command {
@@ -140,4 +152,19 @@ fn config_show(args: Slice<string>) -> Result<(), error> {
   }
   let _ = fmt.Fprintln(os.Stdout, json.Marshal(summary)? as string)?
   Ok(())
+}
+
+fn systemd_units(args: Slice<string>) -> Result<(), error> {
+  let mut flags = flag.NewFlagSet("systemd", flag.ContinueOnError)
+  let root = flags.String("directory", "/etc/systemd/system", "unit directory")
+  let apply = flags.Bool("apply", false, "apply changes")
+  flags.Parse(args)?
+  let path = filepath.Abs(config_path(flags.Args())?)?
+  let config.Config.Local(plan) = config.load(path)? else {
+    return Err(errors.New("expected a local source declaration"))
+  }
+  let files = units.render(plan, os.Executable()?, path)?
+  let changes = units.reconcile(root.*, plan.source, files, apply.*)?
+  let data = json.Marshal(changes)?
+  output(data as string, Ok(()))
 }

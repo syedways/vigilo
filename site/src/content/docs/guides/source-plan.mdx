@@ -50,6 +50,46 @@ not make a manual collection send results. See the [reporting
 CLI](/reference/reporting-cli/) for queueing, delivery and completion
 events. Exporting expectations does not install a timer or job hook.
 
+## Manage systemd files on Linux
+
+For jobs and built-in checks, install the release binary in a stable location.
+Save the example at `/etc/vigilo/source.toml` with an absolute `token_file`.
+Keep the configuration and binary under administrator control. Preview the
+changes before applying them.
+
+```sh
+sudo vigilo config systemd /etc/vigilo/source.toml
+sudo vigilo config systemd --apply /etc/vigilo/source.toml
+sudo systemctl daemon-reload
+```
+
+The first command prints only the file names and planned changes. The
+second writes them in `/etc/systemd/system`. To inspect the actual unit
+contents in a private staging directory, pass `--directory /absolute/path`
+before the configuration path. Create that directory first. Use absolute
+paths containing only ASCII letters, digits, slashes, dots, underscores,
+hyphens and plus signs.
+
+Start the listed `.timer` units with `sudo systemctl start` for the current
+boot. A drop-in on `timers.target` starts them on subsequent boots. Leave
+job scheduling to the job owner. Each job gets a drop-in to record success
+and failure. Only the delivery service loads the reporting token. The
+collector runs under a systemd dynamic user. Check that the files you
+monitor are accessible from its service environment.
+
+Repeat the preview after installation. An empty array means the files
+match. Vigilo refuses to overwrite modified or unowned files. Applying a
+changed plan can remove obsolete units owned by the same source. Pause
+affected timers, wait for jobs to finish and drain the queue first. Each
+file is replaced atomically. If an installation is interrupted, review the
+preview and rerun the command before reloading systemd. The command leaves
+running services, history and server expectations untouched.
+
+The isolation VM checks the service manager's Varlink interface, including
+live unit identity when available. Vigilo keeps the tested D-Bus launcher
+for transient services. Starting an isolated check requires both named
+control descriptors, output capture and validation of the running unit.
+
 ## Generate both configurations on NixOS
 
 <Code code={shared} lang="nix" title="source.nix" />

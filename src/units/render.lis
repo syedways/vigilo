@@ -1,0 +1,116 @@
+import "go:crypto/sha256"
+import "go:encoding/hex"
+import "go:errors"
+import "go:maps"
+import "go:path/filepath"
+import "go:slices"
+import "go:strings"
+
+import "ascii"
+import "config"
+import "secret"
+
+fn digest(value: string) -> string {
+  hex.EncodeToString(sha256.Sum256(value.bytes()).to_slice())
+}
+
+fn safe_path(value: string) -> bool {
+  filepath.IsAbs(value) && filepath.Clean(value) == value &&
+  ascii.only_alnum(value, "/._+-")
+}
+
+fn prefix(source: string) -> string {
+  "vigilo-" + (digest(source).bytes()[..16] as string) + "-"
+}
+
+// only the delivery service runs with access to the reporting credential.
+// a template instance preserves systemd's completion metadata for each job.
+pub fn render(
+  plan: config.Plan,
+  binary: string,
+  path: string,
+) -> Result<Map<string, string>, error> {
+  let Some(connection) = plan.delivery else {
+    return Err(errors.New("configure the reporting server and token file first"))
+  }
+  let secret.Source.File(token) = connection.token else {
+    return Err(errors.New("systemd installation requires a token file"))
+  }
+  if !safe_path(token) || !safe_path(path) || !safe_path(binary) || !ascii.only_alnum(
+    connection.origin,
+    ":/[]-._",
+  ) {
+    return Err(errors.New("unsafe systemd path or origin"))
+  }
+  if !plan.scripts.is_empty() {
+    return Err(errors.New("scripts require an installed isolated runtime"))
+  }
+  let source = plan.source
+  let base = prefix(source)
+  let account = "vigilo-r-" + (digest(source).bytes()[..16] as string)
+  let state = f"vigilo-reports-{source}"
+  let queue = f"--source {source} --queue /var/lib/{state}/queue.db"
+  let service = f"[Service]
+Type=oneshot
+DynamicUser=yes
+User={account}
+Group={account}
+StateDirectory={state}
+StateDirectoryMode=0700
+UMask=0077
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+"
+  let protected = "ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+"
+  let mut files = Map.new<string, string>()
+  let mut timers = Slice.new<string>()
+  let timer = |id: string, period: string| {
+    timers = timers.append(id + ".timer")
+    files[id + ".timer"] = f"[Timer]
+OnBootSec={period}
+OnUnitInactiveSec={period}
+AccuracySec=1s
+"
+  }
+  let delivery = base + "deliver"
+  files[delivery + ".service"] = f"[Unit]
+After=network.target
+StartLimitIntervalSec=0
+{service}{protected}LoadCredential=token:{token}
+ExecStart={binary} collect --flush {queue} --server-url {connection.origin} --token-credential token
+"
+  timer(delivery, "1min")
+  if !plan.native.is_empty() {
+    let collect = base + "collect"
+    files[collect + ".service"] = f"[Unit]
+StartLimitIntervalSec=0
+OnSuccess={delivery}.service
+{service}PrivateNetwork=yes
+LoadCredential=source.toml:{path}
+ExecStart={binary} collect {queue} --config %d/source.toml
+"
+    let ids = slices.Sorted(maps.Keys(plan.native))
+    let Some(check) = plan.checks.get(ids[0]) else {
+      return Err(errors.New("missing collection schedule"))
+    }
+    timer(collect, f"{check.interval.Milliseconds()}ms")
+  }
+  for (check, unit) in plan.jobs {
+    let record = base + "record-" + check
+    files[unit + ".d/" + record + ".conf"] = f"[Unit]
+OnSuccess={record}@success.service
+OnFailure={record}@failure.service
+"
+    files[record + "@.service"] = f"{service}{protected}PrivateNetwork=yes
+ExecStart={binary} report --systemd --check {check} {queue}
+"
+  }
+  files["timers.target.d/" + base + "timers.conf"] = "[Unit]\nWants=" +
+  strings.Join(timers, " ") +
+  "\n"
+  Ok(files)
+}

@@ -1,0 +1,156 @@
+import "go:errors"
+import "go:golang.org/x/sys/unix"
+import "go:maps"
+import "go:os"
+import "go:path/filepath"
+import "go:slices"
+import "go:strings"
+
+#[json]
+pub struct Change {
+  pub action: string,
+  pub path: string,
+}
+
+fn directory(path: string) -> Result<(), error> {
+  let mut stat = unix.Stat_t { .. }
+  unix.Lstat(path, &stat)?
+  if stat.Uid as int != os.Geteuid() || (stat.Mode as int &
+  (unix.S_IFMT | 0o022)) != unix.S_IFDIR {
+    return Err(errors.New("expected a trusted unit directory"))
+  }
+  Ok(())
+}
+
+fn contents(source: string, name: string, body: string) -> string {
+  f"# managed by vigilo {source} {name} {digest(body)}\n{body}"
+}
+
+fn current(
+  root: string,
+  source: string,
+  name: string,
+) -> Result<Option<string>, error> {
+  let path = root + "/" + name
+  let dir = filepath.Dir(path)
+  if dir != root {
+    if let Err(err) = directory(dir) {
+      if errors.Is(err, unix.ENOENT) { return Ok(None) }
+      return Err(err)
+    }
+  }
+  let mut stat = unix.Stat_t { .. }
+  if let Err(err) = unix.Lstat(path, &stat) {
+    if errors.Is(err, unix.ENOENT) { return Ok(None) }
+    return Err(err)
+  }
+  let conflict = errors.New(f"unmanaged or modified unit: {name}")
+  if stat.Uid as int != os.Geteuid() || stat.Nlink != 1 || stat.Size > 65536 || (stat.Mode as int &
+  (unix.S_IFMT | 0o022)) != unix.S_IFREG {
+    return Err(conflict)
+  }
+  let data = os.ReadFile(path)? as string
+  let (_, body, found) = strings.Cut(data, "\n")
+  if !found || data != contents(source, name, body) { return Err(conflict) }
+  Ok(Some(body))
+}
+
+fn inspect(
+  root: string,
+  source: string,
+  files: Map<string, string>,
+) -> Result<Slice<Change>, error> {
+  let mut names = Map.new<string, bool>()
+  for (name, _) in files {
+    names[name] = true
+  }
+  let base = prefix(source)
+  for pattern in [
+    base + "*",
+    "*.service.d/" + base + "*.conf",
+    "timers.target.d/" + base + "*.conf",
+  ] {
+    for path in filepath.Glob(root + "/" + pattern)? {
+      names[strings.TrimPrefix(path, root + "/")] = true
+    }
+  }
+  let mut changes = Slice.new<Change>()
+  for name in slices.Sorted(maps.Keys(names)) {
+    let old = current(root, source, name)?
+    let wanted = files.get(name)
+    let action = match (old, wanted) {
+      (None, Some(_)) => "create",
+      (Some(_), None) => "remove",
+      (Some(previous), Some(next)) if previous != next => "update",
+      _ => continue,
+    }
+    changes = changes.append(Change { action, path: name })
+  }
+  Ok(changes)
+}
+
+fn publish(path: string, data: string, create: bool) -> Result<(), error> {
+  let dir = filepath.Dir(path)
+  if let Err(err) = os.Mkdir(dir, 0o755) {
+    if !os.IsExist(err) { return Err(err) }
+  }
+  directory(dir)?
+  let tmp = os.CreateTemp(dir, ".vigilo-")?
+  let name = tmp.Name()
+  defer {
+    let _ = os.Remove(name)
+  }
+  defer tmp.Close()
+  match tmp.WriteString(data) {
+    Partial.Ok(_) => (),
+    Partial.Both(_, err) | Partial.Err(err) => return Err(err),
+  }
+  tmp.Chmod(0o644)?
+  tmp.Sync()?
+  if create {
+    return unix.Renameat2(
+      unix.AT_FDCWD,
+      name,
+      unix.AT_FDCWD,
+      path,
+      unix.RENAME_NOREPLACE as uint,
+    )
+  }
+  os.Rename(name, path)
+}
+
+// check the complete set for conflicts before mutating any unit. serialize
+// concurrent installers and replace individual files atomically.
+pub fn reconcile(
+  root: string,
+  source: string,
+  files: Map<string, string>,
+  apply: bool,
+) -> Result<Slice<Change>, error> {
+  if !safe_path(root) || root == "/" {
+    return Err(errors.New("expected an absolute unit directory"))
+  }
+  let resolved = filepath.EvalSymlinks(root)?
+  if resolved != root {
+    return Err(errors.New("unit directory must not follow symlinks"))
+  }
+  directory(root)?
+  let lock = os.Open(root)?
+  defer lock.Close()
+  unix.Flock(lock.Fd() as int, unix.LOCK_EX | unix.LOCK_NB)?
+  let changes = inspect(root, source, files)?
+  if apply {
+    for change in changes {
+      let path = root + "/" + change.path
+      match files.get(change.path) {
+        None => os.Remove(path)?,
+        Some(body) => publish(
+          path,
+          contents(source, change.path, body),
+          change.action == "create",
+        )?,
+      }
+    }
+  }
+  Ok(changes)
+}
