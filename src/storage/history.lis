@@ -155,7 +155,8 @@ pub interface Reader {
   ) -> mut Ref<sql.Row>
 }
 
-interface RowScanner {
+pub interface RowScanner {
+  #[allow(non_snake_case_function)]
   fn Scan(dest: VarArgs<mut Unknown>) -> Result<(), error>
 }
 

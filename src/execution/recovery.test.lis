@@ -1,0 +1,180 @@
+import "go:database/sql"
+
+enum Crash {
+  Reserved,
+  Allocated,
+  Ready,
+  Committed,
+  Sent,
+  Running,
+  Unrecorded,
+  Completed,
+  Stopped,
+  Cleaned,
+}
+
+// the fake helper cannot start until the launcher sends the committed grant.
+fn crash(
+  t: TestContext,
+  db: mut Ref<sql.DB>,
+  after: Crash,
+  send: fn(),
+) -> Result<Observed, error> {
+  let assert Ok(true) = reserve(db, request("old"), 1000)
+  if after == Crash.Reserved { return Ok(Observed.Absent) }
+  let live = Observed.Live(helper())
+  if after == Crash.Allocated { return Ok(live) }
+  let assert Ok(true) = ready(db, "old", helper())
+  if after == Crash.Ready { return Ok(live) }
+  let assert Ok(true) = release(db, "old", authorized)
+  if after == Crash.Committed { return Ok(live) }
+  send()
+  if after == Crash.Sent { return Ok(live) }
+  let assert Ok(true) = running(db, "old")
+  if after == Crash.Running { return Ok(live) }
+  if after == Crash.Unrecorded { return Ok(Observed.Absent) }
+  let assert Outcome.Exited(1, true) = finish(
+    db,
+    "old",
+    Outcome.Exited(1, true),
+    1800,
+  )?
+  if after == Crash.Completed { return Ok(live) }
+  if after == Crash.Cleaned { cleaned(db, "old")? }
+  Ok(Observed.Absent)
+}
+
+#[test]
+fn journal_recovers_each_interruption_without_replay(
+  t: TestContext,
+) -> Result<(), error> {
+  let completed = Outcome.Exited(1, true)
+  for (after, expected, starts) in [
+    (Crash.Reserved, Outcome.Refused, 0),
+    (Crash.Allocated, Outcome.Refused, 0),
+    (Crash.Ready, Outcome.Refused, 0),
+    (Crash.Committed, Outcome.Uncertain, 0),
+    (Crash.Sent, Outcome.Uncertain, 1),
+    (Crash.Running, Outcome.Uncertain, 1),
+    (Crash.Unrecorded, Outcome.Uncertain, 1),
+    (Crash.Completed, completed, 1),
+    (Crash.Stopped, completed, 1),
+    (Crash.Cleaned, completed, 1),
+  ] {
+    recover_after(t, after, expected, starts)?
+  }
+  Ok(())
+}
+
+fn recover_after(
+  t: TestContext,
+  after: Crash,
+  expected: Outcome,
+  expected_starts: int,
+) -> Result<(), error> {
+  let (path, cleanup) = journal_path()?
+  defer cleanup()
+  let mut db = open(path)?
+  let mut starts = 0
+  let send = || {
+    starts += 1
+  }
+  let observed = crash(t, db, after, send)?
+  db.Close()?
+  let mut recovery = open(path)?
+  let next = Request { deadline_ms: 5000, ..request("next") }
+  if after == Crash.Cleaned {
+    let assert [] = pending(recovery)?
+    assert reconcile(recovery, "old", observed).is_err()
+  } else {
+    let assert [orphan] = pending(recovery)?
+    assert orphan.request == request("old")
+    let assert Ok(false) = reserve(recovery, next, 3000)
+    let decision = reconcile(recovery, "old", observed)?
+    match after {
+      Crash.Reserved | Crash.Unrecorded | Crash.Stopped => {
+        assert decision == Recovery.Cleanup
+      },
+      Crash.Allocated => {
+        // no verified identity was recorded, even if the name matches.
+        assert decision == Recovery.Quarantine
+        assert cleaned(recovery, "old").is_err()
+      },
+      _ => {
+        assert decision == Recovery.Stop
+      },
+    }
+    let granted = release(recovery, "old", authorized)?
+    if granted { send() }
+    let assert Ok(false) = reserve(recovery, next, 3001)
+  }
+  // crash again after the unit disappears, before recording cleanup.
+  recovery.Close()?
+  let mut restarted = open(path)?
+  if after != Crash.Cleaned {
+    let assert Recovery.Cleanup = reconcile(restarted, "old", Observed.Absent)?
+    let assert Ok(false) = reserve(restarted, next, 3002)
+  }
+  cleaned(restarted, "old")?
+  let replay = Request { trigger: request("old").trigger, ..next }
+  let assert Ok(false) = reserve(restarted, replay, 3003)
+  let assert Ok(true) = reserve(restarted, next, 3003)
+  let assert Ok(true) = ready(restarted, next.run, helper())
+  let final_outcome = finish(restarted, "old", Outcome.Exited(0, true), 3004)?
+  assert final_outcome == expected
+  let granted = release(restarted, "old", authorized)?
+  if granted { send() }
+  let assert Ok(false) = running(restarted, "old")
+  let assert [active] = pending(restarted)?
+  assert active.request == next
+  assert active.terminal.is_none()
+  let assert Some(saved) = get(restarted, "old")?.terminal
+  assert saved == Terminal { outcome: expected, cleanup: Cleanup.Cleaned }
+  assert starts == expected_starts
+  restarted.Close()
+}
+
+#[test]
+fn journal_quarantines_reused_or_unverifiable_instances(
+  t: TestContext,
+) -> Result<(), error> {
+  let (path, cleanup) = journal_path()?
+  defer cleanup()
+  let mut db = open(path)?
+  prepare(t, db, "old")?
+  let assert Ok(true) = release(db, "old", authorized)
+  db.Close()?
+  let identity = helper()
+  let mut recovery = open(path)?
+  for observed in [
+    Observed.Unknown,
+    Observed.Live(Runtime { boot: "rebooted", ..identity }),
+    Observed.Live(Runtime { invocation: "reused", ..identity }),
+    Observed.Live(Runtime { cgroup: "/new", ..identity }),
+    Observed.Live(Runtime { pid: 24, ..identity }),
+    Observed.Live(Runtime { start: 18, ..identity }),
+  ] {
+    let assert Recovery.Quarantine = reconcile(recovery, "old", observed)?
+    assert cleaned(recovery, "old").is_err()
+    let assert Ok(false) = reserve(recovery, request("new"), 1600)
+    let assert Outcome.Uncertain = finish(recovery, "old", Outcome.Oom, 1800)?
+  }
+  recovery.Close()?
+  let mut restarted = open(path)?
+  defer restarted.Close()
+  let assert [orphan] = pending(restarted)?
+  let assert Some(
+    Terminal { outcome: Outcome.Uncertain, cleanup: Cleanup.Quarantined },
+  ) = orphan.terminal
+  let assert Recovery.Stop = reconcile(
+    restarted,
+    "old",
+    Observed.Live(identity),
+  )?
+  let assert Recovery.Quarantine = reconcile(restarted, "old", Observed.Unknown)?
+  assert cleaned(restarted, "old").is_err()
+  let assert Recovery.Cleanup = reconcile(restarted, "old", Observed.Absent)?
+  cleaned(restarted, "old")?
+  let assert Ok(true) = reserve(restarted, request("new"), 1900)
+  Ok(())
+}

@@ -1,0 +1,151 @@
+import "go:errors"
+
+import "ascii"
+
+// trigger identifies one occurrence within a task, across restarts and retries.
+// keep only opaque identities here, never the program, arguments or credentials.
+pub struct Request {
+  pub run: string,
+  pub task_id: string,
+  pub trigger: string,
+  pub revision: string,
+  pub unit: string,
+  pub deadline_ms: int64,
+}
+
+pub struct Runtime {
+  pub boot: string,
+  pub invocation: string,
+  pub cgroup: string,
+  pub pid: int,
+  pub start: int64,
+}
+
+pub struct Policy {
+  pub authorized: bool,
+  pub eligible: bool,
+  pub revision: string,
+  pub now_ms: int64,
+}
+
+// keep the furthest launch step even after stopping. once permission is
+// committed, a crash cannot distinguish a lost write from an executed task.
+pub enum Launch {
+  Reserved,
+  Ready { runtime: Runtime },
+  Released { runtime: Runtime },
+  Running { runtime: Runtime },
+}
+
+pub enum Outcome {
+  Refused,
+  Failed,
+  Canceled,
+  Timeout,
+  Signal(int),
+  Oom,
+  Uncertain,
+  // the evidence can be valid even for an unhealthy observation.
+  Exited(int, bool),
+}
+
+pub enum Cleanup {
+  Pending,
+  Quarantined,
+  Cleaned,
+}
+
+pub struct Terminal {
+  pub outcome: Outcome,
+  pub cleanup: Cleanup,
+}
+
+pub struct Attempt {
+  pub request: Request,
+  pub launch: Launch,
+  pub terminal: Option<Terminal>,
+}
+
+pub enum Observed {
+  Absent,
+  Live(Runtime),
+  Unknown,
+}
+
+pub enum Recovery {
+  Stop,
+  Cleanup,
+  Quarantine,
+}
+
+impl Request {
+  fn valid(self) -> bool {
+    [self.run, self.task_id, self.trigger, self.revision, self.unit].all(|id| {
+      !id.is_empty() && id.length() <= 255 && ascii.only_alnum(id, "-._:/@+")
+    })
+  }
+
+  fn refusal(self, policy: Policy) -> Option<Outcome> {
+    if policy.now_ms >= self.deadline_ms { return Some(Outcome.Timeout) }
+    if !policy.authorized || !policy.eligible || policy.revision != self.revision {
+      return Some(Outcome.Refused)
+    }
+    None
+  }
+}
+
+impl Runtime {
+  fn complete(self) -> bool {
+    !self.boot.is_empty() && !self.invocation.is_empty() &&
+    !self.cgroup.is_empty() &&
+    self.pid > 0 &&
+    self.start > 0
+  }
+}
+
+impl Launch {
+  fn interrupted(self) -> Outcome {
+    match self {
+      Launch.Reserved | Launch.Ready { .. } => Outcome.Refused,
+      Launch.Released { .. } | Launch.Running { .. } => Outcome.Uncertain,
+    }
+  }
+
+  fn recovery(self, observed: Observed) -> Recovery {
+    match (self, observed) {
+      (_, Observed.Absent) => Recovery.Cleanup,
+      (
+        Launch.Ready { runtime } |
+        Launch.Released { runtime } |
+        Launch.Running { runtime },
+        Observed.Live(actual),
+      ) if actual == runtime => Recovery.Stop,
+      _ => Recovery.Quarantine,
+    }
+  }
+}
+
+impl Attempt {
+  fn completion(self, cause: Outcome, now_ms: int64) -> Result<Outcome, error> {
+    match (self.launch, cause) {
+      // a late observation cannot prove what happened during a supervision gap.
+      (Launch.Released { .. } | Launch.Running { .. }, Outcome.Uncertain) => Ok(
+        cause,
+      ),
+      _ if now_ms >= self.request.deadline_ms => Ok(Outcome.Timeout),
+      (_, Outcome.Canceled | Outcome.Timeout | Outcome.Failed) => Ok(cause),
+      (Launch.Reserved | Launch.Ready { .. }, Outcome.Refused) => Ok(cause),
+      (Launch.Reserved | Launch.Ready { .. }, _) => Err(errors.New(
+        "execution was not released",
+      )),
+      (_, Outcome.Refused) => Err(errors.New("execution already released")),
+      (_, Outcome.Exited(code, _)) if code < 0 || code > 255 => Err(errors.New(
+        "invalid exit status",
+      )),
+      (_, Outcome.Signal(number)) if number <= 0 => Err(errors.New(
+        "invalid signal",
+      )),
+      (_, Outcome.Exited(_, _) | Outcome.Signal(_) | Outcome.Oom) => Ok(cause),
+    }
+  }
+}

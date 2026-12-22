@@ -1,0 +1,27 @@
+import "go:os"
+import "go:path/filepath"
+
+import "execution"
+import "storage"
+
+#[test]
+fn journal_is_distinct_from_server_and_queue() -> Result<(), error> {
+  let dir = os.MkdirTemp("", "vigilo-journal-")?
+  defer {
+    let _ = os.RemoveAll(dir)
+  }
+  let path = filepath.Join(dir, "attempts.db")
+  let mut journal = execution.open(path)?
+  journal.Close()?
+  assert storage.open(path).is_err()
+  assert storage.open_queue(path, "source").is_err()
+  let server_path = filepath.Join(dir, "server.db")
+  let mut server = storage.open(server_path)?
+  server.Close()?
+  assert execution.open(server_path).is_err()
+  let queue_path = filepath.Join(dir, "queue.db")
+  let mut queue = storage.open_queue(queue_path, "source")?
+  queue.Close()?
+  assert execution.open(queue_path).is_err()
+  Ok(())
+}
