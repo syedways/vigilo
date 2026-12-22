@@ -25,6 +25,7 @@ it("previews, installs and reconciles only owned systemd resources", async () =>
   expect(runVigilo([...args, "--apply", source], 1).stderr).toContain("cannot target a managed service");
   await writeFile(source, config);
   const installed = await stat(delivery);
+  expect(await readFile(unit("@.service"), "utf8")).toContain("StartLimitIntervalSec=0");
   const overrides = delivery + ".d";
   await mkdir(overrides);
   await writeFile(join(overrides, "local.conf"), "# administrator override");

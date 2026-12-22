@@ -116,6 +116,7 @@ OnSuccess={record}@success.service
 OnFailure={record}@failure.service
 "
     files[record + "@.service"] = f"[Unit]
+StartLimitIntervalSec=0
 OnSuccess={delivery}.service
 {service}{protected}PrivateNetwork=yes
 ExecStart={binary} report --systemd --check {check} {queue}
