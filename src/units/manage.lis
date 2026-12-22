@@ -1,0 +1,242 @@
+import "go:errors"
+import "go:golang.org/x/sys/unix"
+import "go:maps"
+import "go:os"
+import "go:os/exec"
+import "go:os/user"
+import "go:path/filepath"
+import "go:slices"
+import "go:strings"
+
+#[json]
+pub struct Change {
+  pub action: string,
+  pub path: string,
+}
+
+struct Edit { change: Change, previous: Option<string> }
+
+// a sticky ancestor such as /tmp protects the next trusted directory
+// against replacement by another user. never follow a parent symlink.
+fn ancestors(root: string) -> Result<(), error> {
+  let mut current_path = ""
+  for part in strings.SplitSeq(strings.TrimPrefix(filepath.Dir(root), "/"), "/") {
+    current_path += "/" + part
+    let mut info = unix.Stat_t { .. }
+    unix.Lstat(current_path, &info)?
+    let mode = info.Mode as int
+    if (info.Uid != 0 && info.Uid as int != os.Geteuid()) || (mode & unix.S_IFMT) != unix.S_IFDIR || (mode &
+    0o022 !=
+    0 &&
+    mode & unix.S_ISVTX == 0) {
+      return Err(errors.New("untrusted unit directory ancestor"))
+    }
+  }
+  Ok(())
+}
+
+fn directory(path: string) -> Result<(), error> {
+  let mut stat = unix.Stat_t { .. }
+  unix.Lstat(path, &stat)?
+  if stat.Uid as int != os.Geteuid() || (stat.Mode as int &
+  (unix.S_IFMT | 0o022)) != unix.S_IFDIR {
+    return Err(errors.New("expected a trusted unit directory"))
+  }
+  Ok(())
+}
+
+fn contents(source: string, name: string, body: string) -> string {
+  f"# managed by vigilo {source} {name} {digest(body)}\n{body}"
+}
+
+fn current(
+  root: string,
+  source: string,
+  name: string,
+) -> Result<Option<string>, error> {
+  let path = root + "/" + name
+  let dir = filepath.Dir(path)
+  if dir != root {
+    if let Err(err) = directory(dir) {
+      if errors.Is(err, unix.ENOENT) { return Ok(None) }
+      return Err(err)
+    }
+  }
+  let mut stat = unix.Stat_t { .. }
+  if let Err(err) = unix.Lstat(path, &stat) {
+    if errors.Is(err, unix.ENOENT) { return Ok(None) }
+    return Err(err)
+  }
+  let conflict = errors.New(f"unmanaged or modified unit: {name}")
+  if stat.Uid as int != os.Geteuid() || stat.Nlink != 1 || stat.Size > 65536 || (stat.Mode as int &
+  (unix.S_IFMT | 0o022)) != unix.S_IFREG {
+    return Err(conflict)
+  }
+  let data = os.ReadFile(path)? as string
+  let (_, body, found) = strings.Cut(data, "\n")
+  if !found || data != contents(source, name, body) { return Err(conflict) }
+  Ok(Some(body))
+}
+
+fn entries(path: string) -> Result<Slice<string>, error> {
+  match os.ReadDir(path) {
+    Partial.Ok(items) => Ok(items.map(|item| item.Name())),
+    Partial.Err(err) | Partial.Both(_, err) => Err(err),
+  }
+}
+
+fn inspect(
+  root: string,
+  source: string,
+  files: Map<string, string>,
+) -> Result<Slice<Edit>, error> {
+  let mut names = Map.new<string, bool>()
+  for (name, body) in files {
+    if contents(source, name, body).length() > 65536 {
+      return Err(errors.New(f"generated unit too large: {name}"))
+    }
+    names[name] = true
+  }
+  let base = prefix(source)
+  for name in entries(root)? {
+    if name.starts_with(base) && (strings.HasSuffix(name, ".service") ||
+    strings.HasSuffix(name, ".timer")) {
+      names[name] = true
+    }
+    if name == "timers.target.d" || strings.HasSuffix(name, ".service.d") {
+      let dir = root + "/" + name
+      directory(dir)?
+      for child in entries(dir)? {
+        if child.starts_with(base) && strings.HasSuffix(child, ".conf") {
+          names[name + "/" + child] = true
+        }
+      }
+    }
+  }
+  let mut changes = Slice.new<Edit>()
+  for name in slices.Sorted(maps.Keys(names)) {
+    let old = current(root, source, name)?
+    let wanted = files.get(name)
+    let action = match (old, wanted) {
+      (None, Some(_)) => "create",
+      (Some(_), None) => "remove",
+      (Some(previous), Some(next)) if previous != next => "update",
+      _ => continue,
+    }
+    changes = changes.append(
+      Edit { change: Change { action, path: name }, previous: old },
+    )
+  }
+  Ok(changes)
+}
+
+fn unchanged(root: string, source: string, edit: Edit) -> Result<(), error> {
+  let actual = current(root, source, edit.change.path)?
+  if actual != edit.previous {
+    return Err(errors.New("unit changed during installation"))
+  }
+  Ok(())
+}
+
+fn publish(
+  root: string,
+  source: string,
+  edit: Edit,
+  data: string,
+) -> Result<(), error> {
+  let path = root + "/" + edit.change.path
+  let dir = filepath.Dir(path)
+  if let Err(err) = os.Mkdir(dir, 0o755) {
+    if !os.IsExist(err) { return Err(err) }
+  }
+  directory(dir)?
+  let tmp = os.CreateTemp(dir, ".vigilo-")?
+  let name = tmp.Name()
+  defer {
+    let _ = os.Remove(name)
+  }
+  defer tmp.Close()
+  match tmp.WriteString(data) {
+    Partial.Ok(_) => (),
+    Partial.Both(_, err) | Partial.Err(err) => return Err(err),
+  }
+  tmp.Chmod(0o644)?
+  tmp.Sync()?
+  unchanged(root, source, edit)?
+  if edit.previous.is_none() {
+    return unix.Renameat2(
+      unix.AT_FDCWD,
+      name,
+      unix.AT_FDCWD,
+      path,
+      unix.RENAME_NOREPLACE as uint,
+    )
+  }
+  os.Rename(name, path)
+}
+
+// check the complete set for conflicts before mutating any unit. serialize
+// concurrent installers and replace individual files atomically.
+pub fn reconcile(
+  root: string,
+  source: string,
+  units: UnitSet,
+  apply: bool,
+) -> Result<Slice<Change>, error> {
+  if !safe_path(root) || root == "/" {
+    return Err(errors.New("expected an absolute unit directory"))
+  }
+  ancestors(root)?
+  directory(root)?
+  let lock = os.Open(root)?
+  defer lock.Close()
+  unix.Flock(lock.Fd() as int, unix.LOCK_EX | unix.LOCK_NB)?
+  let files = units.files
+  let edits = inspect(root, source, files)?
+  let mut changes = edits.map(|edit| edit.change)
+  if root == "/etc/systemd/system" {
+    // systemd recursively imports a directory supplied to LoadCredential.
+    let mut token = unix.Stat_t { .. }
+    unix.Stat(units.token, &token)?
+    if token.Uid != 0 || token.Mode as int & (unix.S_IFMT | 0o077) != unix.S_IFREG {
+      return Err(errors.New(
+        "expected a private regular token file owned by root",
+      ))
+    }
+    let account = reporter(source)
+    if let Err(err) = user.Lookup(account) {
+      if assert_type<user.UnknownUserError>(err).is_none() { return Err(err) }
+      changes = changes.append(Change { action: "create-user", path: account })
+      if apply {
+        let mut create = exec.Command(
+          "/usr/bin/systemd-sysusers",
+          "--inline",
+          f"u {account} -",
+        )
+        create.Env = []
+        create.Run()?
+      } else {
+        return Ok(changes)
+      }
+    }
+    let owner = user.Lookup(account)?
+    let login = user.LookupId(owner.Uid)?
+    let group = user.LookupGroupId(owner.Gid)?
+    if owner.Uid == "0" || owner.Gid == "0" || login.Username != account || group.Name != account {
+      return Err(errors.New("invalid reporter identity"))
+    }
+  }
+  if apply {
+    for edit in edits {
+      let name = edit.change.path
+      match files.get(name) {
+        None => {
+          unchanged(root, source, edit)?
+          os.Remove(root + "/" + name)?
+        },
+        Some(body) => publish(root, source, edit, contents(source, name, body))?,
+      }
+    }
+  }
+  Ok(changes)
+}
