@@ -56,3 +56,14 @@ fn check_recover(args: Slice<string>) -> Result<(), error> {
   if !args.is_empty() { return Err(check_unavailable("expected no arguments")) }
   isolation.recover_installed().map_err(|err| check_unavailable(err.Error()))
 }
+
+fn check_install(args: Slice<string>) -> Result<(), error> {
+  let [name] = args else {
+    return Err(check_unavailable("expected one installed check name"))
+  }
+  isolation
+    .install(name)
+    .map_err(|_| check_unavailable(
+      "cannot pin check, verify account, permissions and runtime",
+    ))
+}

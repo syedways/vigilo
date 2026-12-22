@@ -2,6 +2,7 @@
 
 import json
 import os
+import shutil
 import sqlite3
 import subprocess
 import time
@@ -181,3 +182,32 @@ for automatic in (True, False):
     assert (row["outcome"], row["cleanup"]) == ("uncertain", "cleaned")
     assert not (Path("/sys/fs/cgroup/system.slice") / row["unit"]).exists()
     assert not list(runtime.iterdir())
+
+# use only ordinary files and a static interpreter inside the private root
+
+bundle = installed / "portable"
+programs = bundle / "bin"
+programs.mkdir(parents=True)
+shutil.copyfile("/etc/static-sh", programs / "sh")
+script = programs / "probe"
+script.write_text("#!/bin/sh\n[ ! -e /nix ] && [ ! -e /etc/vigilo ] && [ -s /data/backup/index ]\n")
+declaration = bundle / "check.toml"
+declaration.write_text("""[checks.portable]
+command = ["/bin/probe"]
+read_only_paths = ["/data/backup/index"]
+""")
+index.write_text("private-canary")
+pin = [release, "check", "install", "portable"]
+run("portable", 2)
+subprocess.run(pin, check=True, timeout=10)
+run("portable", 0, "portable")
+script.write_text("#!/bin/sh\nexit 1\n")
+run("portable", 2)
+subprocess.run(pin, check=True, timeout=10)
+run("portable", 1, "portable")
+declaration.write_text(declaration.read_text() + "interval = '3m'\n")
+run("portable", 2)
+script.unlink()
+script.symlink_to("/etc/static-sh")
+assert subprocess.run(pin, timeout=10).returncode == 2
+run("portable", 2)

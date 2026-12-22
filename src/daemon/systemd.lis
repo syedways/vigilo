@@ -15,11 +15,20 @@ fn check_command() -> Command {
     desc: "Run or recover a local health check",
     action: Action.Group([
       Command {
+        name: "install",
+        desc: "Pin an administrator-installed portable check",
+        action: Action.Run {
+          args_usage: "NAME",
+          details: "Requires root. Pin check.toml and the flat bin directory under /etc/vigilo/checks/NAME.",
+          handler: check_install,
+        },
+      },
+      Command {
         name: "run",
         desc: "Run an installed isolated check",
         action: Action.Run {
           args_usage: "NAME",
-          details: "Requires a local NixOS check deployment and root. Print output statuses as JSON.
+          details: "Requires an installed check and root. Print output statuses as JSON.
 Exit 0 for healthy, 1 for unhealthy, or 2 for unavailable or failed checks.",
           handler: |args| check_run(args, false),
         },

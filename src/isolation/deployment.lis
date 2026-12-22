@@ -1,7 +1,6 @@
 import "go:crypto/sha256"
 import "go:encoding/hex"
 import "go:errors"
-import "go:golang.org/x/sys/unix"
 import "go:os/user"
 import "go:path/filepath"
 import "go:strconv"
@@ -30,15 +29,13 @@ fn deployment(name: string) -> Result<string, error> {
   require(config.valid_check_id(name), "invalid check name")?
   // the selection of a store path must also be under administrator control.
   for parent in ["/etc", "/etc/vigilo", INSTALLED] {
-    let mut stat = unix.Stat_t { .. }
-    unix.Lstat(parent, &stat)?
-    require(
-      stat.Uid == 0 &&
-      (stat.Mode as int & (unix.S_IFMT | 0o022)) == unix.S_IFDIR,
-      "untrusted configuration directory",
-    )?
+    trusted_dir(parent)?
   }
   let path = filepath.EvalSymlinks(INSTALLED + "/" + name)?
+  if path == INSTALLED + "/" + name {
+    trusted_dir(path)?
+    return Ok(path)
+  }
   require(store_path(path), "expected an installed store directory")?
   for file in ["account", "bin", "closure", "check.toml"] {
     let resolved = filepath.EvalSymlinks(path + "/" + file)?
@@ -47,10 +44,16 @@ fn deployment(name: string) -> Result<string, error> {
   Ok(path)
 }
 
-fn account(name: string, path: string) -> Result<(int, int), error> {
+fn check_user(name: string) -> string {
   let digest = sha256.Sum256(name.bytes()).to_slice()
-  let expected = "vigilo-c-" + hex.EncodeToString(digest[..10])
-  require(read(path + "/account")? == expected, "wrong account")?
+  "vigilo-c-" + hex.EncodeToString(digest[..10])
+}
+
+fn account(name: string, path: string) -> Result<(int, int), error> {
+  let expected = check_user(name)
+  if store_path(path) {
+    require(read(path + "/account")? == expected, "wrong account")?
+  }
   account_ids(expected)
 }
 
@@ -66,7 +69,12 @@ fn account_ids(expected: string) -> Result<(int, int), error> {
 
 fn current(name: string, path: string, gate: Gate) -> bool {
   deployment(name).ok() == Some(path) &&
-  account(name, path).ok() == Some((gate.uid, gate.gid))
+  account(name, path).ok() == Some((gate.uid, gate.gid)) &&
+  (store_path(path) ||
+  pinned(name, path, gate.uid, gate.gid).map_or(
+    false,
+    |bundle| bundle.revision == gate.revision,
+  ))
 }
 
 fn plan_for(
@@ -74,24 +82,40 @@ fn plan_for(
 ) -> Result<(Plan, Option<execution.Destination>), error> {
   let path = deployment(name)?
   let (uid, gid) = account(name, path)?
-  let config.Config.Local(plan) = config.load(path + "/check.toml")? else {
-    return Err(errors.New("no checks"))
+  let (plan, programs, closure, revision) = if store_path(path) {
+    let config.Config.Local(local) = config.load(path + "/check.toml")? else {
+      return Err(errors.New("no checks"))
+    }
+    require(local.delivery.is_none(), "unexpected delivery credentials")?
+    let closure = strings.Fields(read(path + "/closure")?)
+    let bin = read(path + "/bin")?
+    require(
+      closure.all(store_path) && filepath.Base(bin) == "bin" &&
+      filepath.Clean(bin) == bin &&
+      closure.contains(filepath.Dir(bin)),
+      "invalid runtime",
+    )?
+    (
+      local,
+      Programs.Store(bin),
+      closure,
+      filepath.Base(path).bytes()[..32] as string,
+    )
+  } else {
+    let bundle = pinned(name, path, uid, gid)?
+    (
+      portable_check(name, bundle)?,
+      Programs.Portable(bundle.files),
+      [],
+      bundle.revision,
+    )
   }
   require(
-    plan.scripts.length() == 1 && plan.jobs.is_empty() && plan.native.is_empty() &&
-    plan.delivery.is_none(),
+    plan.scripts.length() == 1 && plan.jobs.is_empty() && plan.native.is_empty(),
     "expected one check",
   )?
   let script = plan.scripts.get(name).ok_or_else(|| errors.New("check missing"))?
   require(script.manifest.credentials.is_empty(), "credential grants disabled")?
-  let closure = strings.Fields(read(path + "/closure")?)
-  let bin = read(path + "/bin")?
-  require(
-    closure.all(store_path) && filepath.Base(bin) == "bin" &&
-    filepath.Clean(bin) == bin &&
-    closure.contains(filepath.Dir(bin)),
-    "invalid runtime",
-  )?
   let program = script.command[0]
   require(
     program.starts_with("/bin/") ||
@@ -101,7 +125,7 @@ fn plan_for(
   let run = strings.ReplaceAll(read("/proc/sys/kernel/random/uuid")?, "-", "")
   let gate = Gate {
     run,
-    revision: filepath.Base(path).bytes()[..32] as string,
+    revision,
     until_ms: boottime_ms()? + script.timeout.Milliseconds(),
     uid,
     gid,
@@ -109,7 +133,7 @@ fn plan_for(
     network: false,
     fault: "",
   }
-  let destination = if plan.explicit_source {
+  let destination = if (store_path(path) && plan.explicit_source) || plan.delivery.is_some() {
     Some(execution.Destination { source: plan.source, check: script.report_id })
   } else {
     None
@@ -123,7 +147,7 @@ fn plan_for(
       gate,
       credential: None,
       root: RUNTIME + run,
-      bin,
+      programs,
       closure,
       input: script.request,
       network: None,

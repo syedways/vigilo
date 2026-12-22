@@ -182,3 +182,22 @@ fn rejects_invalid_inline_measurements() {
     assert parse((SIMPLE_CHECK + spec).bytes()).is_err()
   }
 }
+
+#[test]
+fn a_script_cannot_read_its_reporting_token() {
+  let text = "[source]
+id = 'nas'
+server_url = 'https://monitor.example.org'
+token_file = '/data/token'
+[checks.example]
+command = ['/bin/check']
+read_only_paths = ['/data/token']"
+  assert parse(text.bytes()).is_err()
+  assert parse(strings
+    .ReplaceAll(
+      text,
+      "token_file = '/data/token'",
+      "token_file = '/other/token'",
+    )
+    .bytes()).is_ok()
+}

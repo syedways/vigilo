@@ -98,7 +98,7 @@ fn invoke(
     credential,
     network,
     root: ROOT + run,
-    bin: read(f"/etc/runtime/{profile}/bin")?,
+    programs: Programs.Store(read(f"/etc/runtime/{profile}/bin")?),
     closure: strings.Fields(read(f"/etc/runtime/{profile}/closure")?),
     input: script.request,
     deadline,

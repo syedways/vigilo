@@ -42,21 +42,23 @@ impl Plan {
     }
     let root = self.root
     os.Mkdir(root, 0o755)?
-    for dir in [
-      "etc",
-      "tmp",
-      "dev",
-      "sys",
-      "run",
-      "proc",
-      "grant",
-      "nix",
-      "nix/store",
-    ] {
+    for dir in ["etc", "tmp", "dev", "sys", "run", "proc", "grant"] {
       os.Mkdir(root + "/" + dir, 0o755)?
     }
     os.Symlink("/tmp", root + "/scratch")?
-    os.Symlink(self.bin, root + "/bin")?
+    match self.programs {
+      Programs.Store(bin) => {
+        os.Mkdir(root + "/nix", 0o755)?
+        os.Mkdir(root + "/nix/store", 0o755)?
+        os.Symlink(bin, root + "/bin")?
+      },
+      Programs.Portable(files) => {
+        os.Mkdir(root + "/bin", 0o755)?
+        for (name, data) in files {
+          os.WriteFile(root + "/bin/" + name, data, 0o555)?
+        }
+      },
+    }
     require(
       self.closure.all(|p| strings.HasPrefix(p, "/nix/store/")),
       "invalid runtime",

@@ -68,6 +68,7 @@ let
     "${account "sample"}" = 1206;
     "${account "block"}" = 1207;
     "${account "broken"}" = 1208;
+    "${account "portable"}" = 1209;
     check-bash = 1201;
     check-python = 1202;
     check-probe = 1203;
@@ -109,6 +110,7 @@ in
       "runtime/bash".source = runtimes.bash;
       "runtime/python".source = runtimes.python;
       "runtime/probe".source = runtimes.probe;
+      "static-sh".source = "${pkgs.busybox-sandbox-shell}/bin/sh";
       "installed.py".source = ./installed.py;
       "units.py".source = ./units.py;
       "vigilo/checks/nonempty".source = install "nonempty" runtimes.bash (examples + "/bash/checks.toml");

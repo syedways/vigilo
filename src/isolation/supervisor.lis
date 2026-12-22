@@ -16,6 +16,9 @@ const STATE = "/var/lib/vigilo-checks"
 
 fn journal() -> Result<mut Ref<sql.DB>, error> {
   require(os.Geteuid() == 0, "requires root")?
+  if let Err(err) = os.Mkdir("/run/vigilo-checks", 0o700) {
+    if !os.IsExist(err) { return Err(err) }
+  }
   for directory in [STATE, "/run/vigilo-checks"] {
     let mut stat = unix.Stat_t { .. }
     unix.Lstat(directory, &stat)?

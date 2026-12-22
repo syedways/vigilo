@@ -1,5 +1,6 @@
 import "go:errors"
 import "go:github.com/pelletier/go-toml/v2"
+import "go:path/filepath"
 import "go:strings"
 import "go:time"
 
@@ -147,6 +148,11 @@ fn local_plan(input: SectionsInput, fields: Fields) -> Result<Plan, error> {
       let script = validate_script(name, id, check, local).wrap_err(
         f"checks.{name}",
       )?
+      if let Some(Delivery { token: secret.Source.File(path), .. }) = delivery {
+        if script.read_only_paths.any(|file| overlap(file, filepath.Clean(path))) {
+          return Err(errors.New("reporting token cannot be a check input"))
+        }
+      }
       let period = script.interval.Milliseconds() / 1000
       let limit = present(entry, "report_within", check.report_within)
       let within = script_duration(limit, 0)?

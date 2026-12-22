@@ -67,7 +67,7 @@ struct Plan {
   gate: Gate,
   credential: Option<string>,
   root: string,
-  bin: string,
+  programs: Programs,
   closure: Slice<string>,
   input: Slice<byte>,
   network: Option<Destination>,

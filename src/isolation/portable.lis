@@ -1,0 +1,208 @@
+import "go:crypto/sha256"
+import "go:encoding/hex"
+import "go:errors"
+import "go:golang.org/x/sys/unix"
+import "go:os"
+import "go:os/exec"
+import "go:os/user"
+import "go:path/filepath"
+import "go:runtime"
+import "go:strings"
+
+import "ascii"
+import "config"
+import "execution"
+import "secret"
+
+enum Programs {
+  Store(string),
+  Portable(Map<string, Slice<byte>>),
+}
+
+struct Snapshot {
+  revision: string,
+  declaration: Slice<byte>,
+  files: Map<string, Slice<byte>>,
+}
+
+fn trusted_dir(path: string) -> Result<(), error> {
+  let mut stat = unix.Stat_t { .. }
+  unix.Lstat(path, &stat)?
+  require(
+    stat.Uid == 0 && (stat.Mode as int & (unix.S_IFMT | 0o022)) == unix.S_IFDIR,
+    "untrusted check directory",
+  )
+}
+
+fn installed_file(path: string, limit: int) -> Result<Slice<byte>, error> {
+  let fd = unix.Open(path, unix.O_PATH | unix.O_NOFOLLOW | unix.O_CLOEXEC, 0)?
+  defer {
+    let _ = unix.Close(fd)
+  }
+  let mut info = unix.Stat_t { .. }
+  unix.Fstat(fd, &info)?
+  require(
+    info.Uid == 0 && info.Nlink == 1 &&
+    (info.Mode as int & (unix.S_IFMT | 0o022)) == unix.S_IFREG &&
+    info.Size > 0 &&
+    info.Size <= limit as int64,
+    "expected a protected runtime file",
+  )?
+  let file = os.Open(f"/proc/self/fd/{fd}")?
+  defer file.Close()
+  bounded(file, limit)
+}
+
+fn checksum(data: Slice<byte>) -> string {
+  hex.EncodeToString(sha256.Sum256(data).to_slice())
+}
+
+// hash the same bytes that will be staged. never resolve programs on PATH.
+fn snapshot(path: string, uid: int, gid: int) -> Result<Snapshot, error> {
+  require(
+    runtime.GOOS == "linux" && runtime.GOARCH == "amd64",
+    "unsupported system",
+  )?
+  trusted_dir(path)?
+  let dir = path + "/bin"
+  trusted_dir(dir)?
+  let declaration = installed_file(path + "/check.toml", 65536)?
+  let mut identity = f"{path} {uid} {gid} {checksum(declaration)}\n"
+  let mut files = Map.new<string, Slice<byte>>()
+  let mut left = 16 * 1024 * 1024
+  let entries = match os.ReadDir(dir) {
+    Partial.Ok(items) => items,
+    Partial.Err(err) | Partial.Both(_, err) => return Err(err),
+  }
+  require(
+    entries.length() > 0 && entries.length() <= 32,
+    "expected 1 to 32 runtime files",
+  )?
+  for entry in entries {
+    let name = entry.Name()
+    require(
+      ascii.only_alnum(name, "._+-") && !name.starts_with("."),
+      "unexpected program name",
+    )?
+    let data = installed_file(dir + "/" + name, left)?
+    left -= data.length()
+    identity += f"{name} {checksum(data)}\n"
+    files[name] = data
+  }
+  Ok(Snapshot { revision: checksum(identity.bytes()), declaration, files })
+}
+
+fn pin_path(name: string) -> string {
+  STATE + "/" + name + ".pin"
+}
+
+fn pinned(
+  name: string,
+  path: string,
+  uid: int,
+  gid: int,
+) -> Result<Snapshot, error> {
+  let bundle = snapshot(path, uid, gid)?
+  let pin = installed_file(pin_path(name), 64)?
+  require(
+    bundle.revision == pin as string,
+    "deployment changed, repeat check install",
+  )?
+  Ok(bundle)
+}
+
+fn portable_check(name: string, bundle: Snapshot) -> Result<config.Plan, error> {
+  let config.Config.Local(plan) = config.parse(bundle.declaration)? else {
+    return Err(errors.New("expected a check declaration"))
+  }
+  let Some(script) = plan.scripts.get(name) else {
+    return Err(errors.New("check missing"))
+  }
+  require(script.manifest.credentials.is_empty(), "credential grants disabled")?
+  if let Some(connection) = plan.delivery {
+    let secret.Source.File(path) = connection.token else {
+      return Err(errors.New("expected reporting token file"))
+    }
+    require(
+      plan.explicit_source && filepath.IsAbs(path) &&
+      filepath.Clean(path) == path &&
+      !path.starts_with(INSTALLED + "/"),
+      "expected a separate reporting account and file",
+    )?
+  }
+  let program = script.command[0]
+  require(
+    plan.scripts.length() == 1 && plan.jobs.is_empty() && plan.native.is_empty() &&
+    filepath.Dir(program) == "/bin" &&
+    bundle.files.get(filepath.Base(program)).is_some(),
+    "expected one check with a packaged program",
+  )?
+  Ok(plan)
+}
+
+pub fn install(name: string) -> Result<(), error> {
+  require(
+    os.Geteuid() == 0 && config.valid_check_id(name),
+    "expected root and one local check name",
+  )?
+  let path = deployment(name)?
+  require(path == INSTALLED + "/" + name, "expected a portable check directory")?
+  let _ = portable_check(name, snapshot(path, 0, 0)?)?
+  for parent in ["/var", "/var/lib", "/run"] {
+    trusted_dir(parent)?
+  }
+  for dir in [STATE, strings.TrimSuffix(RUNTIME, "/")] {
+    if let Err(err) = os.Mkdir(dir, 0o700) {
+      if !os.IsExist(err) { return Err(err) }
+    }
+    trusted_dir(dir)?
+    let info = os.Lstat(dir)?
+    require(info.Mode().Perm() == 0o700, "private directory required")?
+  }
+  let Some(lock) = acquire(name)? else {
+    return Err(errors.New("check in progress"))
+  }
+  defer lock.Close()
+  let mut db = journal()?
+  defer db.Close()
+  require(
+    !execution.pending(db)?.any(|attempt| attempt.request.task_id == name),
+    "cleanup pending",
+  )?
+  let expected = check_user(name)
+  if let Err(err) = user.Lookup(expected) {
+    if assert_type<user.UnknownUserError>(err).is_none() { return Err(err) }
+    let mut create = exec.Command(
+      "/usr/bin/systemd-sysusers",
+      "--inline",
+      f"u {expected} -",
+    )
+    create.Env = []
+    create.Run()?
+  }
+  let (uid, gid) = account_ids(expected)?
+  let bundle = snapshot(path, uid, gid)?
+  let _ = portable_check(name, bundle)?
+  let temp = os.CreateTemp(STATE, ".install-")?
+  defer temp.Close()
+  defer {
+    let _ = os.Remove(temp.Name())
+  }
+  match temp.WriteString(bundle.revision) {
+    Partial.Ok(_) => (),
+    Partial.Both(_, err) | Partial.Err(err) => return Err(err),
+  }
+  temp.Sync()?
+  os.Rename(temp.Name(), pin_path(name))
+}
+
+pub fn installed_plan(name: string, path: string) -> Result<config.Plan, error> {
+  require(
+    path == INSTALLED + "/" + name + "/check.toml",
+    "expected an installed isolated runtime",
+  )?
+  let dir = deployment(name)?
+  require(dir == INSTALLED + "/" + name, "expected a portable deployment")?
+  let (uid, gid) = account(name, dir)?
+  portable_check(name, pinned(name, dir, uid, gid)?)
+}

@@ -7,6 +7,7 @@ import "go:path/filepath"
 import "go:strings"
 
 import "config"
+import "isolation"
 import "server"
 import "units"
 
@@ -168,8 +169,12 @@ fn systemd_units(args: Slice<string>) -> Result<(), error> {
   let config.Config.Local(plan) = config.load(path)? else {
     return Err(errors.New("expected a local source declaration"))
   }
-  let files = units.render(plan, os.Executable()?, path)?
-  let changes = units.reconcile(root.*, plan.source, files, apply.*)?
+  let mut checked = plan
+  for (name, _) in plan.scripts {
+    checked = isolation.installed_plan(name, path)?
+  }
+  let files = units.render(checked, os.Executable()?, path)?
+  let changes = units.reconcile(root.*, checked.source, files, apply.*)?
   let data = json.Marshal(changes)?
   output(data as string, Ok(()))
 }

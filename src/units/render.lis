@@ -48,9 +48,6 @@ pub fn render(
   ) {
     return Err(errors.New("unsafe systemd path or origin"))
   }
-  if !plan.scripts.is_empty() {
-    return Err(errors.New("scripts require an installed isolated runtime"))
-  }
   let source = plan.source
   let base = prefix(source)
   let account = reporter(source)
@@ -89,6 +86,30 @@ StartLimitIntervalSec=0
 ExecStart={binary} collect --flush {queue} --server-url {connection.origin} --token-credential token
 "
   timer(delivery, "1min")
+  for (name, script) in plan.scripts {
+    let supervise = base + "check-" + name
+    files[supervise + ".service"] = f"[Unit]
+StartLimitIntervalSec=0
+Wants={delivery}.service
+After={delivery}.service
+OnSuccess={delivery}.service
+OnFailure={delivery}.service
+
+[Service]
+Type=oneshot
+UMask=0077
+NoNewPrivileges=yes
+RuntimeDirectory=vigilo-checks
+RuntimeDirectoryMode=0700
+RuntimeDirectoryPreserve=yes
+ExecStart={binary} check schedule {name}
+ExecStopPost=-{binary} check recover
+"
+    timer(supervise, f"{script.interval.Milliseconds()}ms")
+    let key = supervise + ".timer"
+    files[key] = files.get(key).unwrap_or("") +
+    "RandomizedDelaySec=2s\nFixedRandomDelay=yes\n"
+  }
   if !plan.native.is_empty() {
     let collect = base + "collect"
     files[collect + ".service"] = f"[Unit]
