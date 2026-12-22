@@ -273,3 +273,40 @@ fn a_deferred_head_cannot_hide_batches_needing_intervention() -> Result<(), erro
   }
   Ok(())
 }
+
+#[test]
+fn retrying_a_rejection_cannot_overtake_a_live_claim() -> Result<(), error> {
+  let dir = os.MkdirTemp("", "vigilo-retry-lease-")?
+  defer {
+    let _ = os.RemoveAll(dir)
+  }
+  let path = filepath.Join(dir, "queue.db")
+  let mut db = open_queue(path, "nas")?
+  defer db.Close()
+  let mut other = open_queue(path, "nas")?
+  defer other.Close()
+  enqueue(db, "held")?
+  enqueue(db, "sending")?
+  let assert Some(held) = claim(db, 1000, true)?
+  held.finish(db, QueueCompletion.Rejected(409))?
+  let ctx = context.Background()
+  let mut called = false
+  let attempt = |body: string| -> Result<(), error> {
+    assert body == "sending"
+    let assert Err(err) = flush_queue(
+      other,
+      ctx,
+      FlushMode.RetryExhausted,
+      |_| {
+        called = true
+        Ok(())
+      },
+    )
+    assert err.Error().contains("already in progress")
+    Ok(())
+  }
+  flush_queue(db, ctx, FlushMode.One, attempt)?
+  let info = queue_status(db, None)?
+  assert !called && info.queued == 1 && info.rejected == 1
+  Ok(())
+}

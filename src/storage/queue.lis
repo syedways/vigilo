@@ -6,8 +6,10 @@ import "go:time"
 
 import "agent"
 
-// sqlite application id for a vigilo queue (vigq).
-const QUEUE_APPLICATION_ID = 0x56494751
+// separate application ids keep an older writer out of a quiesced queue.
+const QUEUE_APPLICATION_ID = 0x56475132
+
+const OLD_QUEUE_ID = 0x56494751
 
 const MAX_BATCHES = 256
 
@@ -61,19 +63,13 @@ fn bind_queue(
     )",
     )?
   } else {
-    if marker != QUEUE_APPLICATION_ID {
-      return Err(errors.New("expected a reporting queue database"))
-    }
-    let mut ready = false
-    tx
-      .QueryRow(
-        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('reporter') WHERE name='quiesced')",
-      )
-      .Scan(&ready)?
-    if !ready {
+    if marker == OLD_QUEUE_ID {
       return Err(errors.New(
         "old reporting queue, drain with the previous release and use a fresh path",
       ))
+    }
+    if marker != QUEUE_APPLICATION_ID {
+      return Err(errors.New("expected a reporting queue database"))
     }
     let mut owner = ""
     tx.QueryRow("SELECT source FROM reporter").Scan(&owner)?
@@ -306,11 +302,22 @@ pub fn flush_queue(
   send: fn(string) -> Result<(), error>,
 ) -> Result<(), error> {
   if mode == FlushMode.RetryExhausted {
-    let _ = db.ExecContext(
+    let mut tx = db.BeginTx(ctx, None)?
+    defer tx.Rollback()
+    let mut active = false
+    tx
+      .QueryRow(
+        "SELECT EXISTS (SELECT 1 FROM batches WHERE lease_until > ?)",
+        time.Now().UnixMilli(),
+      )
+      .Scan(&active)?
+    if active { return Err(errors.New("queued delivery already in progress")) }
+    let _ = tx.ExecContext(
       ctx,
       "UPDATE batches SET failures = 0, rejected = 0, retry_at = 0 WHERE failures >= ? OR rejected != 0",
       MAX_ATTEMPTS,
     )?
+    tx.Commit()?
   }
   loop {
     if let Some(err) = ctx.Err() { return Err(err) }
