@@ -80,11 +80,12 @@ impl Progress {
 
   fn snapshot(
     self: mut Ref<Progress>,
-    now: time.Time,
+    clock: fn() -> time.Time,
     dry_run: bool,
   ) -> Readiness {
     self.mu.Lock()
     defer self.mu.Unlock()
+    let now = clock()
     let evaluation_overdue = self.evaluated.map_or(
       false,
       |at| now.Sub(at) > PROGRESS_GRACE,
@@ -115,11 +116,11 @@ impl Progress {
 }
 
 impl Handler {
-  fn readiness(self, now: time.Time) -> Readiness {
-    if let Some(progress) = self.progress { return progress(now) }
+  fn readiness(self, clock: fn() -> time.Time) -> Readiness {
+    if let Some(progress) = self.progress { return progress(clock) }
     Readiness {
       ready: true,
-      captured_at_ms: now.UnixMilli(),
+      captured_at_ms: clock().UnixMilli(),
       storage: "unused",
       overdue_probes: [],
       dry_run: self.dry_run,

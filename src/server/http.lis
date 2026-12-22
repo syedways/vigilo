@@ -167,7 +167,7 @@ pub fn run_with_reload(
     }
   }
   let mut progress = Progress { deadlines: Map.new(), .. }
-  handler.progress = Some(|now| progress.snapshot(now, dry_run))
+  handler.progress = Some(|clock| progress.snapshot(clock, dry_run))
   let runner = CheckRunner {
     ctx: checks_ctx,
     slots: Channel.buffered<()>(max_concurrent),
@@ -377,7 +377,7 @@ struct Handler {
   overview: Overview,
   checks_page: Ref<template.Template>,
   history: Option<History>,
-  progress: Option<fn(time.Time) -> Readiness>,
+  progress: Option<fn(fn() -> time.Time) -> Readiness>,
   incidents_page: Ref<template.Template>,
   dry_run: bool,
   sources: Option<Sources>,
@@ -515,7 +515,7 @@ impl Handler {
       "/healthz" | "/readyz" => {
         if allow_method(response, request.Method, "GET") {
           response.Header().Set("Cache-Control", "no-store")
-          if url.Path == "/readyz" && !self.readiness(time.Now()).ready {
+          if url.Path == "/readyz" && !self.readiness(time.Now).ready {
             http.Error(response, "not ready", http.StatusServiceUnavailable)
             return
           }

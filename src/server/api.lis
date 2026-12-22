@@ -522,7 +522,7 @@ fn monitoring_read(
       Ok(read_history(history, ctx, key, query)?)
     },
     Read.Server => Ok(server_info(handler.overview, clock())),
-    Read.Readiness => Ok(handler.readiness(clock())),
+    Read.Readiness => Ok(handler.readiness(clock)),
     Read.Status => {
       let summary = query != ""
       if summary {
