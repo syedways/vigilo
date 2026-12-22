@@ -183,3 +183,28 @@ fn draining_the_journal_reports_remaining_work() -> Result<(), error> {
   assert count == 17
   Ok(())
 }
+
+#[test]
+fn full_outbox_preserves_the_unadmitted_trigger_and_other_sources() -> Result<(), error> {
+  let (path, cleanup) = journal_path()?
+  defer cleanup()
+  let mut db = open(path)?
+  defer db.Close()
+  let admit = |source: string, id: string| {
+    let run = Request { task_id: source, trigger: id, ..request(id) }
+    let target = Destination { source, check: "status" }
+    reserve_with(db, run, Some(target), || Ok(1000))
+  }
+  for i in 0..256 {
+    let id = f"run-{i}"
+    let assert Ok(Reservation.Reserved) = admit("nas", id)
+    let _ = finish(db, id, Outcome.Refused, 1100)?
+    cleaned(db, id)?
+  }
+  let assert Ok(Reservation.OutboxFull) = admit("nas", "retry")
+  assert get(db, "retry").is_err()
+  let assert Ok(Reservation.Reserved) = admit("other", "other")
+  let _ = forward(context.Background(), db, |_, _| Ok(()))
+  let assert Ok(Reservation.Reserved) = admit("nas", "retry")
+  Ok(())
+}

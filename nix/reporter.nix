@@ -152,6 +152,7 @@ let
               ExecStart = command [
                 "collect"
                 "--flush"
+                "--due-only"
                 "--server-url"
                 sender.serverUrl
                 "--token-credential"

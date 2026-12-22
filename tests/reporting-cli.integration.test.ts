@@ -135,3 +135,56 @@ it("preserves local observations through offline delivery, rotation and replay",
     expect(pending.all()).toEqual([{ payload: next }, { payload: last }]);
   });
 }, testTimeoutMs);
+
+it("skips rejected batches, observes retry deadlines and drains before retirement", async () => {
+  await using directory = await mkdtempDisposable(fixturePrefix);
+  const path = join(directory.path, "queue.db");
+  const args = ["collect", "--source", "nas", "--queue", path];
+  const status = (flag = "--status") => JSON.parse(runVigilo([...args, flag]).stdout);
+  runVigilo([...args, "--status"], 1);
+  expect(await Bun.file(path).exists()).toBe(false);
+  const save = (check: string, code = 0) => runVigilo([
+    "report", "--source", "nas", "--queue", path, "--check", check, "--outcome", "success",
+  ], code);
+  save("bad");
+  save("good");
+  const token = join(directory.path, "token");
+  await Bun.write(token, randomBytes(32).toString("hex"));
+  const checks: string[] = [];
+  let response = 503;
+  using receiver = Bun.serve({
+    hostname: "127.0.0.1", port: 0,
+    async fetch(request) {
+      const batch = await request.json() as { check: string };
+      checks.push(batch.check);
+      return new Response(null, { status: batch.check === "good" ? 204 : response });
+    },
+  });
+  async function send(code: number, flag = "--due-only") {
+    const proc = Bun.spawn([binary, ...args, "--flush", flag, "--server-url", receiver.url.origin, "--token-file", token],
+      { env: {}, stderr: "pipe", timeout: 8000 });
+    expect(await proc.exited, await new Response(proc.stderr).text()).toBe(code);
+  }
+  await send(1);
+  const deferred = status();
+  expect(deferred.next_attempt_ms).toBeGreaterThan(Date.now());
+  await send(0);
+  expect(checks).toEqual(["bad"]);
+  using db = new Database(path, { create: false });
+  db.run("UPDATE batches SET retry_at = 1");
+  response = 204;
+  await send(0);
+  expect(checks).toEqual(["bad", "bad", "good"]);
+  expect(status("--quiesce")).toMatchObject({ capacity: 256, queued: 0, drained: true, quiesced: true });
+  expect(save("late", 1).stderr).toContain("quiesced");
+  expect(status("--resume").quiesced).toBe(false);
+  save("bad");
+  save("good");
+  response = 409;
+  await send(1);
+  expect(status("--quiesce")).toMatchObject({ queued: 1, rejected: 1, last_rejection_http: 409, drained: false });
+  expect(checks.at(-1)).toBe("good");
+  response = 204;
+  await send(0, "--retry-exhausted");
+  expect(status().drained).toBe(true);
+}, testTimeoutMs);

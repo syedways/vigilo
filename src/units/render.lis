@@ -87,7 +87,7 @@ After=network.target
 StartLimitIntervalSec=0
 {service}Type={delivery_type}
 {protected}LoadCredential=token:{token}
-ExecStart={binary} collect --flush {queue} --server-url {connection.origin} --token-credential token
+ExecStart={binary} collect --flush --due-only {queue} --server-url {connection.origin} --token-credential token
 "
   timer(delivery, "1min")
   for (name, script) in plan.scripts {
