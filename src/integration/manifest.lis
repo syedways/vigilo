@@ -1,5 +1,6 @@
 import "go:encoding/json"
 import "go:errors"
+import "go:math"
 
 pub enum Mode {
   Json,
@@ -18,11 +19,19 @@ enum Kind {
   Number,
 }
 
-struct MeasurementSpec { kind: Kind, unit: string, min: float64, max: float64 }
+pub struct MeasurementSpec {
+  kind: Kind,
+  unit: string,
+  min: float64,
+  max: float64,
+}
 
 // all integers in this range survive a round trip through binary64.
 fn integer(raw: json.RawMessage) -> Result<int64, error> {
-  let value = decode<int64>(raw)?
+  safe_integer(decode<int64>(raw)?)
+}
+
+fn safe_integer(value: int64) -> Result<int64, error> {
   if value < -9007199254740991 || value > 9007199254740991 {
     return Err(errors.New("integer outside safe range"))
   }
@@ -36,19 +45,40 @@ impl Kind {
       Kind.Number => decode<float64>(raw),
     }
   }
+
+  fn bound(self, raw: Unknown) -> Result<float64, error> {
+    if let Some(bytes) = assert_type<json.RawMessage>(raw) {
+      return self.read(bytes)
+    }
+    if let Some(n) = assert_type<int64>(raw) {
+      if self == Kind.Integer { let _ = safe_integer(n)? }
+      return Ok(n as float64)
+    }
+    if let Some(n) = assert_type<float64>(raw) {
+      if self == Kind.Number && !math.IsNaN(n) && !math.IsInf(n, 0) {
+        return Ok(n)
+      }
+    }
+    Err(errors.New("invalid measurement bound"))
+  }
 }
 
-fn measurement_spec(raw: json.RawMessage) -> Result<MeasurementSpec, error> {
-  let fields = object(raw, ["type", "unit", "min", "max"])?
-  let kind = match decode<string>(fields["type"])? {
+pub fn new_measurement(
+  name: string,
+  unit: string,
+  lower: Unknown,
+  upper: Unknown,
+) -> Result<MeasurementSpec, error> {
+  let kind = match name {
     "integer" => Kind.Integer,
     "number" => Kind.Number,
     _ => return Err(errors.New("invalid measurement type")),
   }
-  let min = kind.read(fields["min"])?
-  let max = kind.read(fields["max"])?
+  if !valid_id(unit) { return Err(errors.New("invalid measurement unit")) }
+  let min = kind.bound(lower)?
+  let max = kind.bound(upper)?
   if min > max { return Err(errors.New("inverted measurement bounds")) }
-  Ok(MeasurementSpec { kind, unit: id(fields["unit"])?, min, max })
+  Ok(MeasurementSpec { kind, unit, min, max })
 }
 
 pub fn parse_manifest(contents: Slice<byte>) -> Result<Manifest, error> {
@@ -94,7 +124,13 @@ pub fn parse_manifest(contents: Slice<byte>) -> Result<Manifest, error> {
     }
     let mut specs = Map.new<string, MeasurementSpec>()
     for (metric, spec) in measurements {
-      specs[metric] = measurement_spec(spec)?
+      let definition = object(spec, ["type", "unit", "min", "max"])?
+      specs[metric] = new_measurement(
+        decode<string>(definition["type"])?,
+        decode<string>(definition["unit"])?,
+        definition["min"],
+        definition["max"],
+      )?
     }
     outputs[key] = specs
   }

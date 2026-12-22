@@ -1,0 +1,184 @@
+import "go:strings"
+import "go:time"
+
+import "integration"
+
+const SIMPLE_CHECK = "[checks.backup]\ncommand = ['/bin/check']\n"
+
+#[test]
+fn scripts_default_to_the_named_exit_status() -> Result<(), error> {
+  let assert Config.Checks(checks) = parse(SIMPLE_CHECK.bytes())?
+  let assert Some(script) = checks.get("backup")
+  assert script.interval == 5 * time.Minute
+  assert script.timeout == 10 * time.Second
+  assert script.request.is_empty() && script.read_only_paths.is_empty()
+  assert script.manifest.mode == integration.Mode.ExitStatus
+  let assert [observation] = script.manifest.exit_status(2)?
+  assert observation.key == "backup" && observation.status() == "unhealthy"
+  Ok(())
+}
+
+#[test]
+fn structured_checks_generate_complete_requests() -> Result<(), error> {
+  let contents = "[checks.worker-1]
+command = ['/path/to/tool', 'two words', '$HOME', '*.txt']
+interval = '1h'
+timeout = '12s'
+read_only_paths = ['/srv/log', '/srv/logs/index']
+settings.pool = 'render'
+outputs.ready = {}
+outputs.load.count = { type = 'integer', unit = 'jobs', min = 0, max = 100 }
+outputs.load.ratio = { type = 'number', unit = 'fraction', min = 0, max = 0.75 }"
+  let assert Config.Checks(checks) = parse(contents.bytes())?
+  let assert Some(script) = checks.get("worker-1")
+  let assert ["/path/to/tool", "two words", "$HOME", "*.txt"] = script.command
+  let assert ["/srv/log", "/srv/logs/index"] = script.read_only_paths
+  assert script.interval == time.Hour && script.timeout == 12 * time.Second
+  let manifest = script.manifest
+  assert manifest.mode == integration.Mode.Json &&
+  manifest.credentials.is_empty()
+  manifest.validate_request(script.request)?
+  assert script.request as string ==
+  "{\"protocol\":1,\"instance\":\"worker-1\",\"settings\":{\"pool\":\"render\"},\"outputs\":[\"load\",\"ready\"]}"
+  let response = "{\"protocol\":1,\"results\":{
+    \"ready\":{\"state\":\"unavailable\"},
+    \"load\":{\"state\":\"healthy\",\"measurements\":{\"count\":1,\"ratio\":0.75}}
+  }}"
+  let assert [load, ready] = manifest.response(response.bytes())?
+  assert load.status() == "healthy" && ready.status() == "unavailable"
+  assert manifest
+    .response(strings.Replace(response, "0.75", "0.76", 1).bytes())
+    .is_err()
+  Ok(())
+}
+
+#[test]
+fn script_files_require_valid_unique_declarations() {
+  assert valid_check_id(strings.Repeat("a", 64))
+  for name in [
+    "",
+    "_bad",
+    "-bad",
+    "Bad",
+    "a.b",
+    "a/b",
+    "a b",
+    strings.Repeat("a", 65),
+  ] {
+    assert !valid_check_id(name)
+  }
+  for invalid in [
+    "[checks]",
+    "[checks.backup]",
+    "[checks.'bad.name']\ncommand = ['/ok']",
+    SIMPLE_CHECK + SIMPLE_CHECK,
+    SIMPLE_CHECK + minimal_server(),
+    SIMPLE_CHECK + "[agent]\nname = 'box'",
+    SIMPLE_CHECK + "[collect]\nsource = 'box'",
+    SIMPLE_CHECK + "source = 'box'",
+    SIMPLE_CHECK + "manifest = 'private'",
+    SIMPLE_CHECK + "settings = {}",
+    SIMPLE_CHECK + "outputs = {}",
+    SIMPLE_CHECK + "outputs.ready = {}\nsettings.port = 1",
+    SIMPLE_CHECK + "outputs.'invalid.id' = {}",
+    SIMPLE_CHECK + "outputs.ok = {}\nsettings.'bad.id' = 'name'",
+    SIMPLE_CHECK + "outputs.ok = {}\nsettings.big = '" +
+    strings.Repeat("x", 65536) +
+    "'",
+    SIMPLE_CHECK + "read_only_paths = ['/bin/check']",
+  ] {
+    assert parse(invalid.bytes()).is_err()
+  }
+  for args in [
+    "[]",
+    "'/program'",
+    "['']",
+    "['/']",
+    "['tool']",
+    "['/a/../tool']",
+    "['/bin/check', 123]",
+    "[\"/path\", \"bad\\u0000arg\"]",
+  ] {
+    assert parse(f"[checks.a]\ncommand = {args}".bytes()).is_err()
+  }
+}
+
+#[test]
+fn script_schedule_uses_canonical_positive_durations() {
+  for raw in [
+    "",
+    "-1s",
+    "+1s",
+    "0s",
+    "00m",
+    "01h",
+    "1.5s",
+    "1s2m",
+    "10",
+    "1ms",
+    "1d",
+    "s",
+    "5ms",
+    " 1h",
+    "9999999999999h",
+  ] {
+    for key in ["interval", "timeout"] {
+      assert parse(f"{SIMPLE_CHECK}{key} = '{raw}'".bytes()).is_err()
+    }
+  }
+  assert parse((SIMPLE_CHECK + "timeout = '6m'").bytes()).is_err()
+  assert parse((SIMPLE_CHECK + "interval = '1s'\ntimeout = '1s'").bytes()).is_ok()
+}
+
+#[test]
+fn inputs_are_disjoint_clean_file_paths() {
+  for invalid in [
+    ["/"],
+    ["relative"],
+    ["/data/../other"],
+    ["/data/file/"],
+    ["/data//file"],
+    ["/data/\0bad"],
+    ["/data/x", "/data/x"],
+    ["/data", "/data/x"],
+    ["/data/x", "/data"],
+    ["/run/private"],
+    ["/etc/password"],
+    ["/helper"],
+    ["/var/lib"],
+    ["/var/lib/vigilo/queue.db"],
+    ["/var/lib/vigilo-checks/attempts.db"],
+  ] {
+    assert validate_read_only_paths(invalid).is_err()
+  }
+  let mut paths = Slice.new<string>()
+  for index in 0..16 {
+    paths = paths.append(f"/data/file{index}")
+  }
+  assert validate_read_only_paths(paths).is_ok()
+  assert validate_read_only_paths(paths.append("/data/extra")).is_err()
+}
+
+#[test]
+fn rejects_invalid_inline_measurements() {
+  let valid = "outputs.size.length = { type = 'integer', unit = 'bytes', min = 0, max = 10 }"
+  for (before, after) in [
+    ("length", "'bad.id'"),
+    ("integer", "string"),
+    ("bytes", "bad unit"),
+    ("min = 0,", ""),
+    ("min = 0", "min = 11"),
+    ("min = 0", "min = '0'"),
+    ("min = 0", "min = 0.5"),
+    ("max = 10", "max = 9007199254740992"),
+    ("max = 10", "max = 10, extra = 'bad'"),
+  ] {
+    assert parse(
+      (SIMPLE_CHECK + strings.Replace(valid, before, after, 1)).bytes(),
+    ).is_err()
+  }
+  for value in ["nan", "inf", "-inf"] {
+    let spec = f"outputs.a.b = {{ type = 'number', unit = 'bytes', min = 0, max = {value} }}"
+    assert parse((SIMPLE_CHECK + spec).bytes()).is_err()
+  }
+}

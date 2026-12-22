@@ -12,7 +12,7 @@ const VALID_MANIFEST = "{
   }
 }"
 
-const REQUEST = "{\"protocol\":1,\"instance\":\"worker\",\"settings\":{\"name\":\"example\"},\"outputs\":[\"sensor\",\"load\"]}"
+const VALID_REQUEST = "{\"protocol\":1,\"instance\":\"worker\",\"settings\":{\"name\":\"example\"},\"outputs\":[\"sensor\",\"load\"]}"
 
 const RESPONSE = "{\"protocol\":1,\"results\":{
   \"sensor\":{\"state\":\"unavailable\",\"reason\":\"permission_denied\"},
@@ -25,7 +25,7 @@ fn reads_typed_observations_by_declared_key() -> Result<(), error> {
   assert manifest.mode == Mode.Json
   assert manifest.id == "example.sensor"
   let assert ["access"] = manifest.credentials
-  manifest.validate_request(REQUEST.bytes())?
+  manifest.validate_request(VALID_REQUEST.bytes())?
   let assert [load, sensor] = manifest.response(RESPONSE.bytes())?
   assert load.key == "load" && load.reason.is_none()
   let assert Evidence.Unhealthy(values) = load.evidence
@@ -82,7 +82,7 @@ fn requires_complete_request_and_response() -> Result<(), error> {
     ("\"example\"", "{\"a\":1}"),
     ("\"example\"", "null"),
   ] {
-    let raw = strings.Replace(REQUEST, before, after, 1)
+    let raw = strings.Replace(VALID_REQUEST, before, after, 1)
     assert manifest.validate_request(raw.bytes()).is_err()
   }
   for (before, after) in [
@@ -116,7 +116,7 @@ fn requires_complete_request_and_response() -> Result<(), error> {
   }
   for suffix in ["{}", "null", "tail"] {
     assert parse_manifest((VALID_MANIFEST + suffix).bytes()).is_err()
-    assert manifest.validate_request((REQUEST + suffix).bytes()).is_err()
+    assert manifest.validate_request((VALID_REQUEST + suffix).bytes()).is_err()
     assert manifest.response((RESPONSE + suffix).bytes()).is_err()
   }
   Ok(())
@@ -127,11 +127,11 @@ fn validates_protocol_ids() -> Result<(), error> {
   let manifest = parse_manifest(VALID_MANIFEST.bytes())?
   let longest = strings.Repeat("a", 128)
   for valid in ["a0-_", longest] {
-    let request = strings.Replace(REQUEST, "worker", valid, 1)
+    let request = strings.Replace(VALID_REQUEST, "worker", valid, 1)
     manifest.validate_request(request.bytes())?
   }
   for invalid in ["", "A", "unit.name", "ñ", longest + "a"] {
-    let request = strings.Replace(REQUEST, "worker", invalid, 1)
+    let request = strings.Replace(VALID_REQUEST, "worker", invalid, 1)
     assert manifest.validate_request(request.bytes()).is_err()
   }
   Ok(())
@@ -144,10 +144,12 @@ fn padded(value: string) -> string {
 #[test]
 fn accepts_the_exact_message_limit() -> Result<(), error> {
   let manifest = parse_manifest(padded(VALID_MANIFEST).bytes())?
-  manifest.validate_request(padded(REQUEST).bytes())?
+  manifest.validate_request(padded(VALID_REQUEST).bytes())?
   let _ = manifest.response(padded(RESPONSE).bytes())?
   assert parse_manifest((padded(VALID_MANIFEST) + " ").bytes()).is_err()
-  assert manifest.validate_request((padded(REQUEST) + " ").bytes()).is_err()
+  assert manifest
+    .validate_request((padded(VALID_REQUEST) + " ").bytes())
+    .is_err()
   assert manifest.response((padded(RESPONSE) + " ").bytes()).is_err()
   Ok(())
 }

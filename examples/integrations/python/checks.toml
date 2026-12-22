@@ -1,0 +1,4 @@
+[checks.sample]
+command = ["/bin/collector"]
+settings.message = "sample"
+outputs.size.length = { type = "integer", unit = "bytes", min = 0, max = 65536 }

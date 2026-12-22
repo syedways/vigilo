@@ -262,6 +262,23 @@ is missing or mismatched, the server rejects the entire batch with HTTP 403.
 | `file` | `path`, `expect` (`present` or `absent`) | `max_age` for `present` only |
 | `mount` | `path` | `fs_type`, `mount_source`, `sentinel`, `writable` (defaults to `false`) |
 
+## Define a script check
+
+When a built-in check cannot express the condition, give the program a
+name in a separate TOML file. A normal exit of 0 means healthy and 1–255
+means unhealthy.
+
+```toml title="checks.toml"
+[checks.backup]
+command = ["/bin/check-backup"]
+```
+
+Validate it with `vigilo config check checks.toml`. This reads the
+declaration without launching the program or inspecting its inputs.
+See [script checks](/reference/integration-protocol/) for file inputs,
+timing, structured results and offline testing. Keep these declarations
+separate from `[server]`, `[agent]` and `[collect]`.
+
 ## Register a reporting source
 
 Generate a separate 32-byte hex token for each source, as for an agent.

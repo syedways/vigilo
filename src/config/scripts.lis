@@ -1,0 +1,160 @@
+import "go:errors"
+import "go:path/filepath"
+import "go:strings"
+import "go:time"
+
+import "ascii"
+import "integration"
+
+#[toml]
+struct ScriptInput {
+  command: Slice<string>,
+  read_only_paths: Slice<string>,
+  interval: string,
+  timeout: string,
+  settings: Map<string, string>,
+  outputs: Map<string, Map<string, MeasurementInput>>,
+}
+
+#[toml]
+struct MeasurementInput {
+  #[toml("type")]
+  kind: string,
+  unit: string,
+  min: Unknown,
+  max: Unknown,
+}
+
+pub struct Script {
+  pub command: Slice<string>,
+  pub read_only_paths: Slice<string>,
+  pub interval: time.Duration,
+  pub timeout: time.Duration,
+  pub manifest: integration.Manifest,
+  pub request: Slice<byte>,
+}
+
+pub fn valid_check_id(id: string) -> bool {
+  !id.is_empty() && id.length() <= 64 && !id.starts_with("-") &&
+  !id.starts_with("_") &&
+  ascii.only_lower_alnum(id, "-_")
+}
+
+fn absolute_file(path: string) -> bool {
+  filepath.IsAbs(path) && path != "/" && filepath.Clean(path) == path &&
+  !strings.ContainsAny(path, "\r\n\0")
+}
+
+fn overlap(a: string, b: string) -> bool {
+  a == b || a.starts_with(b + "/") || b.starts_with(a + "/")
+}
+
+pub fn validate_read_only_paths(paths: Slice<string>) -> Result<(), error> {
+  if paths.length() > 16 {
+    return Err(errors.New("at most 16 read-only files allowed"))
+  }
+  let reserved = [
+    "/bin",
+    "/dev",
+    "/etc",
+    "/helper",
+    "/nix",
+    "/proc",
+    "/root",
+    "/run",
+    "/scratch",
+    "/sys",
+    "/tmp",
+    "/grant",
+    "/var/lib/vigilo-checks",
+    "/var/lib/vigilo",
+  ]
+  for (index, path) in paths.enumerate() {
+    if !absolute_file(path) {
+      return Err(errors.New("expected a clean absolute file path"))
+    }
+    if reserved.any(|entry| overlap(entry, path)) || paths[..index].any(
+      |entry| overlap(entry, path),
+    ) {
+      return Err(errors.New("overlapping or reserved read-only path"))
+    }
+  }
+  Ok(())
+}
+
+fn script_duration(
+  raw: Option<string>,
+  fallback: time.Duration,
+) -> Result<time.Duration, error> {
+  let Some(text) = raw else {
+    return Ok(fallback)
+  }
+  let invalid = errors.New("expected a positive integer followed by s, m or h")
+  let unit = strings.TrimLeft(text, "0123456789")
+  if text.starts_with("0") || !["s", "m", "h"].contains(unit) {
+    return Err(invalid)
+  }
+  time.ParseDuration(text).map_err(|_| invalid)
+}
+
+fn validate_scripts(
+  inputs: Map<string, ScriptInput>,
+  fields: Fields,
+) -> Result<Config, error> {
+  if inputs.is_empty() {
+    return Err(errors.New("expected at least one script check"))
+  }
+  let mut checks = Map.new<string, Script>()
+  for (id, input) in inputs {
+    if !valid_check_id(id) { return Err(errors.New("invalid script check ID")) }
+    let table = require_table_field(fields, id, "expected a script check table")?
+    checks[id] = validate_script(id, input, table).wrap_err(f"checks.{id}")?
+  }
+  Ok(Config.Checks(checks))
+}
+
+fn validate_script(
+  id: string,
+  input: ScriptInput,
+  fields: Fields,
+) -> Result<Script, error> {
+  let ScriptInput { command, read_only_paths, settings, outputs, .. } = input
+  if command.is_empty() || !absolute_file(command[0]) || command.any(
+    |arg| strings.ContainsRune(arg, '\0'),
+  ) {
+    return Err(errors.New(
+      "command needs a clean absolute program path and arguments without NUL",
+    ))
+  }
+  validate_read_only_paths(read_only_paths)?
+  if read_only_paths.any(|path| overlap(path, command[0])) {
+    return Err(errors.New("input overlaps command"))
+  }
+  let cadence = present(fields, "interval", input.interval)
+  let limit = present(fields, "timeout", input.timeout)
+  let interval = script_duration(cadence, 5 * time.Minute).wrap_err("interval")?
+  let timeout = script_duration(limit, 10 * time.Second).wrap_err("timeout")?
+  if timeout > interval { return Err(errors.New("timeout exceeds interval")) }
+  let (manifest, request) = if fields.get("outputs").is_none() {
+    if fields.get("settings").is_some() {
+      return Err(errors.New("settings require outputs"))
+    }
+    (integration.exit_manifest(id)?, [])
+  } else {
+    let mut declared = Map.new<string, Map<string, integration.MeasurementSpec>>()
+    for (key, measurements) in outputs {
+      let mut specs = Map.new<string, integration.MeasurementSpec>()
+      for (name, spec) in measurements {
+        specs[name] = integration.new_measurement(
+          spec.kind,
+          spec.unit,
+          spec.min,
+          spec.max,
+        )?
+      }
+      declared[key] = specs
+    }
+    integration.structured(id, settings, declared)?
+  }
+  Ok(Script { command, read_only_paths, interval, timeout, manifest, request })
+}

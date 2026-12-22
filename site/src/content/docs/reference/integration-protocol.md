@@ -1,60 +1,137 @@
 ---
-title: Integration protocol
-description: Validate a one-shot collector and its saved results offline.
+title: Script checks and collectors
+description: Define a check by command, test a script offline, or publish a reusable collector.
 ---
 
-Use `vigilo integration check` to test a collector independently of a server,
-reporting source or running agent. It reads only the files you specify. It
-never executes the collector, resolves credentials or sends results. The
-release binary supports offline validation only.
+Start with a [built-in check](/reference/local-checks/) for file freshness,
+mounts or systemd units. For example, check whether a backup index exists and
+was updated in the past day.
 
-## Check fixtures
+```sh
+vigilo check file --expect present --max-age 24h /data/backup/index
+```
+
+For a job that already knows its outcome, use the
+[reporting CLI](/reference/reporting-cli/) when the job finishes.
+
+## Check a script by exit status
+
+When you need a different condition, give the program a name and an argument
+list in a separate file. A script that already checks the backup needs only
+its command.
+
+```toml title="checks.toml"
+[checks.backup]
+command = ["/bin/check-backup", "--verify"]
+```
+
+```sh
+vigilo config check checks.toml
+vigilo integration check --config checks.toml --exit-status 0
+vigilo integration check --exit-status 2
+```
+
+A **normal exit** of 0 means healthy. Statuses 1–255 mean unhealthy. The
+output key is the check name. You can try a known status without a config
+file. Only supply a status from a confirmed normal exit. A shell can turn a
+signal or launch failure into a number in the same range.
+
+Both validation commands work offline. They never run the program, inspect
+declared inputs, resolve credentials or send results. They exit successfully
+for valid declarations or evidence, including unhealthy and unavailable
+results. `integration check` prints only a confirmation or counts by state.
+Invalid input or a read error exits with status 1.
+
+### Declare inputs and timing
+
+For example, the [Bash check](https://github.com/syedways/vigilo/tree/main/examples/integrations/bash)
+uses `[[ -s "$1" ]]` to test that the backup index is nonempty. The
+interpreter and script belong to the check's runtime. Declare the index
+as a separate input.
+
+```toml title="checks.toml"
+[checks.nonempty]
+command = ["/bin/bash", "/bin/check.sh", "/data/backup/index"]
+read_only_paths = ["/data/backup/index"]
+interval = "5m"
+timeout = "10s"
+```
+
+- Use 1–64 lowercase ASCII letters, digits, hyphens or underscores for each
+  check name, starting with a letter or digit. With multiple checks in one
+  file, pass `--check NAME` to either integration command.
+- Use a clean absolute path for the program. Each following string is a
+  literal argument. Vigilo performs no shell expansion.
+- `interval` defaults to `5m` and `timeout` to `10s`. Use a positive integer
+  without leading zeros and one unit, `s`, `m` or `h`. The timeout must fit
+  within the interval.
+- `read_only_paths` defaults to an empty list. Declare up to 16 individual
+  files. Use clean absolute paths without repeated separators, trailing
+  slashes, `.` or `..` components. Inputs cannot duplicate or contain one
+  another or overlap the program or a reserved location.
+
+Reserved locations include `/bin`, `/dev`, `/etc`, `/grant`, `/helper`,
+`/nix`, `/proc`, `/root`, `/run`, `/scratch`, `/sys`, `/tmp`,
+`/var/lib/vigilo` and `/var/lib/vigilo-checks`. Validation checks the path
+spelling only. It cannot establish whether a file exists or is safe to grant.
+
+## Return structured results
+
+Declare `outputs` when a script returns several observations or measurements.
+This selects the JSON protocol. Each output has a table of measurements.
+Use `outputs.ready = {}` for a state alone. The example below declares one
+output named `size` with a measurement named `length`.
+
+```toml title="checks.toml"
+[checks.sample]
+command = ["/bin/collector"]
+settings.message = "sample"
+outputs.size.length = { type = "integer", unit = "bytes", min = 0, max = 65536 }
+```
+
+Vigilo uses the check name as the instance, includes every output in sorted
+order and generates the request. Optional `settings` values are strings.
+**Keep secrets out of settings and arguments.** The request command writes
+the settings to standard output.
 
 From [the examples directory](https://github.com/syedways/vigilo/tree/main/examples/integrations),
-check the Bash manifest and two normal exit statuses.
+build the Python example with its own `six` dependency. The script counts
+the UTF-8 bytes in the message and marks an empty message unhealthy.
+This Bash pipeline invokes the example program directly on your machine.
+Use only trusted test programs and synthetic inputs.
 
-```sh
-vigilo integration check --manifest bash/manifest.json
-vigilo integration check --manifest bash/manifest.json --exit-status 0
-vigilo integration check --manifest bash/manifest.json --exit-status 2
+```bash
+nix-build -E 'with import <nixpkgs> {}; callPackage ./python {}'
+set -o pipefail
+vigilo integration request --config python/checks.toml |
+  result/bin/collector |
+  vigilo integration check --config python/checks.toml --response -
 ```
 
-The check exits successfully for **valid evidence**, including unhealthy and
-unavailable observations. It prints a manifest confirmation or counts by
-state and omits identifiers, settings, reasons and measurements. Invalid input
-or a read error exits with status 1. Use synthetic fixtures without secrets.
+Use `--response PATH` to check saved output. The validator checks the JSON
+alone. Also check the pipeline's exit status to detect a failed program
+that still printed valid JSON.
 
-The Bash example tests whether a file is nonempty. To capture its actual
-exit status, run it separately with a file of your choice.
+## Package a collector
 
-```sh
-code=0
-bash bash/check.sh bash/manifest.json || code=$?
-case "$code" in
-  0|1) vigilo integration check --manifest bash/manifest.json --exit-status "$code" ;;
-  *) echo "Unexpected termination" >&2 ;;
-esac
-```
+A reusable package can ship a manifest declaring its own output contract.
+The [Python package](https://github.com/syedways/vigilo/tree/main/examples/integrations/python)
+exposes `collector.check` when imported as `collector` in Nix. It includes
+the command, runtime dependency, sample settings and output declarations
+derived from its manifest. The operator can use that declaration directly.
 
-For a JSON collector supply both files. Repeat with
-`python/out-of-range.json` as the response to see a validation failure.
+As a package author, validate the manifest on its own or supply a saved
+request and response together. Replace `response.json` with
+`out-of-range.json` to check that the invalid length fails validation.
 
 ```sh
+vigilo integration check --manifest python/manifest.json
 vigilo integration check --manifest python/manifest.json \
   --request python/request.json --response python/response.json
 ```
 
-To produce a fresh response, use Python 3 with `six` installed or build
-the standalone package with Nix. It counts the UTF-8 bytes in the request’s
-`message` setting and marks an empty message unhealthy. Neither example
-requires rebuilding Vigilo.
-
-```sh
-nix-build -E 'with import <nixpkgs> {}; callPackage ./python {}'
-result/bin/collector < python/request.json > actual.json &&
-  vigilo integration check --manifest python/manifest.json \
-    --request python/request.json --response actual.json
-```
+For a package declaring `exit-status`, use `--manifest PATH --exit-status N`.
+Choose one source of declarations, either `--manifest` or `--config`.
 
 ## Protocol 1
 
@@ -107,4 +184,3 @@ without `measurements` when the collector cannot observe that output.
 A missing key invalidates the entire response.
 
 The operator owns the source, check mapping, timing and reporting credentials.
-For existing producers see the [reporting CLI](/reference/reporting-cli/).
