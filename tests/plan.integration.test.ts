@@ -63,6 +63,7 @@ it("rejects ambiguous declarations and invalid schedules without reading secrets
     "[source]\nid = 'server'\n" + service,
     "[source]\ntoken_file = '/private'\n" + service,
     "[source]\nserver_url = 'http://remote'\ntoken_file = '/private'\n" + service,
+    "[jobs.x]\nunit = 'backup@east@.service'\ninterval = '1h'\nreport_within = '2h'",
     "[jobs.x]\nunit = 'x@.service'\ninterval = '1h'\nreport_within = '2h'",
     "[jobs.x]\nunit = 'x.service'\ninterval = '2h'\nreport_within = '1h'",
     "[jobs.x]\nunit = 'x.service'\ninterval = '2h'",

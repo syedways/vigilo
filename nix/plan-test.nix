@@ -81,6 +81,13 @@ assert rejects {
 };
 assert rejects {
   jobs.test = {
+    unit = "backup@east@.service";
+    interval = "1h";
+    reportWithin = "2h";
+  };
+};
+assert rejects {
+  jobs.test = {
     unit = "test";
     interval = "1h";
     reportWithin = "2h";

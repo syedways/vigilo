@@ -44,7 +44,7 @@ pub struct Plan {
   pub jobs: Map<string, string>,
   pub native: Map<string, Collector>,
   pub scripts: Map<string, Script>,
-  expectations: Map<string, Fields>,
+  expectations: Fields,
   pub checks: Map<string, server.Check>,
 }
 
@@ -84,7 +84,7 @@ fn local_plan(input: SectionsInput, fields: Fields) -> Result<Plan, error> {
   let mut jobs = Map.new<string, string>()
   let mut native = Map.new<string, Collector>()
   let mut scripts = Map.new<string, Script>()
-  let mut expectations = Map.new<string, Fields>()
+  let mut expectations = Map.new<string, Unknown>()
   let mut ids = Map.new<string, bool>()
   let identity = |section: string, name: string, override_id: string| -> Result<(string, Fields), error> {
     let table = require_table_field(fields, section, "expected declarations")?
@@ -173,11 +173,7 @@ fn local_plan(input: SectionsInput, fields: Fields) -> Result<Plan, error> {
     return Err(errors.New("too many native checks"))
   }
   let mut normalized = Map.new<string, Unknown>()
-  let mut projected = Map.new<string, Unknown>()
-  for (id, expected) in expectations {
-    projected[id] = expected
-  }
-  normalized["checks"] = projected
+  normalized["checks"] = expectations
   let mut projection = ServerInput { .. }
   toml.Unmarshal(toml.Marshal(normalized)?, &projection)?
   let defaults = server.parse_incident_defaults(server.IncidentSpec { .. })?
