@@ -14,10 +14,15 @@ it("previews, installs and reconciles only owned systemd resources", async () =>
   const args = ["config", "systemd", "--directory", dir.path];
   const changes = (apply = false): Change[] =>
     JSON.parse(runVigilo([...args, ...(apply ? ["--apply"] : []), source]).stdout);
+  await using alias = await mkdtempDisposable(fixturePrefix);
+  await mkdir(join(alias.path, "nested"));
+  await writeFile(join(alias.path, "source.toml"), config.replace('"nas"', '"other"'));
+  await symlink(join(alias.path, "nested"), join(dir.path, "current"));
+  expect(runVigilo([...args, "--apply", dir.path + "/current/../source.toml"], 1).stderr).toContain("parent traversal");
   const preview = changes();
   expect(preview).toHaveLength(7);
   expect(JSON.stringify(preview)).not.toMatch(/secrets|example\.org|--token|ExecStart/);
-  expect(await readdir(dir.path)).toEqual(["source.toml"]);
+  expect((await readdir(dir.path)).sort()).toEqual(["current", "source.toml"]);
   expect(changes(true)).toEqual(preview);
   const unit = (suffix: string) => join(dir.path, preview.find(row => row.path.endsWith(suffix))!.path);
   const delivery = unit("deliver.service");

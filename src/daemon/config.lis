@@ -4,6 +4,7 @@ import "go:flag"
 import "go:fmt"
 import "go:os"
 import "go:path/filepath"
+import "go:strings"
 
 import "config"
 import "server"
@@ -159,7 +160,11 @@ fn systemd_units(args: Slice<string>) -> Result<(), error> {
   let root = flags.String("directory", "/etc/systemd/system", "unit directory")
   let apply = flags.Bool("apply", false, "apply changes")
   flags.Parse(args)?
-  let path = filepath.Abs(config_path(flags.Args())?)?
+  let argument = config_path(flags.Args())?
+  if strings.Split(argument, "/").contains("..") {
+    return Err(errors.New("parent traversal in configuration path"))
+  }
+  let path = filepath.Abs(argument)?
   let config.Config.Local(plan) = config.load(path)? else {
     return Err(errors.New("expected a local source declaration"))
   }
