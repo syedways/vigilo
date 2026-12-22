@@ -1188,7 +1188,11 @@ fn valid_header_value(value: string) -> bool {
 
 fn reserved_transport_header(lower: string) -> bool {
   match lower {
-    "host" | "content-length" | "transfer-encoding" | "x-vigilo-event-id" => true,
+    "host" |
+    "content-length" |
+    "transfer-encoding" |
+    "x-vigilo-event-id" |
+    "x-vigilo-test" => true,
     _ => false,
   }
 }

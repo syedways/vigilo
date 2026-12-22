@@ -641,7 +641,7 @@ or underscores.
 | `server.notifications.<id>.click_url` | None | Optional HTTP or HTTPS dashboard URL without credentials, a query string or a fragment. Vigilo sets the path to `/incidents` when empty or `/` and appends `?incident=<id>`. |
 | `server.notifications.<id>.url` | Required for `webhook` | HTTP or HTTPS URL without credentials or a fragment. |
 | `server.notifications.<id>.method` | Required for `webhook` | Explicit HTTP method: `"GET"`, `"POST"`, or `"PUT"`. |
-| `server.notifications.<id>.headers` | `{}` | Optional single-line non-secret HTTP headers. Rejects `authorization`, `cookie`, `set-cookie`, `host`, `content-length`, `transfer-encoding`, and `x-vigilo-event-id`. |
+| `server.notifications.<id>.headers` | `{}` | Optional single-line non-secret HTTP headers. Rejects `authorization`, `cookie`, `set-cookie`, `host`, `content-length`, `transfer-encoding`, `x-vigilo-event-id`, and `x-vigilo-test`. |
 | `server.notifications.<id>.header_secrets.<k>` | `{}` | Secret HTTP header table with `value_file` or `value_credential` and optional printable ASCII `prefix`. |
 | `server.notifications.<id>.query_secrets.<k>` | `{}` | Secret query parameter table with `value_file` or `value_credential`. Keys cannot collide with `url` query parameters. |
 | `server.notifications.<id>.checks` | `[]` | Check IDs to match. Omitting both `checks` and `groups` matches every check. |
@@ -694,3 +694,47 @@ To start an agent, supply `server_url` and choose one token source. A section wi
 only `name` passes `vigilo config check`, but the agent won't start.
 Each token is 64 hexadecimal characters with an optional final newline
 (LF or CRLF).
+
+## Issue and rotate a bearer token
+
+Use separate files for every reader and reporting source. Run these commands
+as the account that owns a private directory. `create` writes a random
+32-byte token as hexadecimal text with mode 0600 and never prints it.
+
+```sh
+mkdir -m 700 tokens
+vigilo token create tokens/nas
+```
+
+Configure the absolute path as `token_file`. Provide a separate protected
+copy to the reporting host. To change credentials without interrupting reports,
+keep the running server on the old credential while preparing the overlap.
+
+```sh
+vigilo token rotate tokens/nas
+```
+
+Rotation saves the old credential at `tokens/nas.previous` before replacing
+`tokens/nas`. It refuses to replace an existing previous generation. Set
+`previous_token_file` to the absolute path of that saved file, keep
+`token_file` pointing to the new value and reload the server. Verify both
+credentials, switch clients and verify delivery before removing
+`previous_token_file` and reloading again. Retire the old file only after
+confirming the old token is denied. If rotation is interrupted, check both
+files privately before retrying. The same procedure works for readers.
+
+## Test a notification
+
+Run the local CLI with permission to read the configuration and the selected
+destination's secrets. Test against a disposable receiver first.
+
+```sh
+vigilo notification test team /etc/vigilo/vigilo.toml
+```
+
+With `server.actions.dry_run` enabled the command sends nothing. Otherwise
+it sends one request with `X-Vigilo-Test: true` and a unique event ID. A
+POST or PUT webhook receives `event = "test"` and `event_id`. A GET has no body.
+The ntfy title is `[TEST] Vigilo`. The command never triggers automations,
+creates incidents, reads history or schedules retries. A reader token
+with the `actions` scope only grants access to monitoring reads.
