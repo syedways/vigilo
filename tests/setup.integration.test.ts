@@ -40,10 +40,16 @@ it("creates a private server and rotates bearer tokens with one protected overla
   runVigilo(["init", path, url], 1);
   const token = join(path, "source.token");
   const previous = token + ".previous";
+  const alias = join(path, "jump");
+  await symlink(dir.path, alias);
+  runVigilo(["init", join(alias, "unexpected"), url], 1);
+  expect(await readdir(dir.path)).toEqual(["server"]);
   const create = runVigilo(["token", "create", token]);
   const before = await readFile(token, "utf8");
   expect(before.trim()).toMatch(/^[0-9a-f]{64}$/);
   runVigilo(["token", "create", token], 1);
+  runVigilo(["token", "rotate", alias + "/../source.token"], 1);
+  expect(await readFile(token, "utf8")).toBe(before);
   const rotate = runVigilo(["token", "rotate", token]);
   const after = await readFile(token, "utf8");
   expect(after).not.toBe(before);
@@ -70,7 +76,8 @@ it("tests only the selected notification, honors dry-run and never schedules act
       messages.push(path);
       expect(req.headers.get("x-vigilo-test")).toBe("true");
       expect(req.headers.get("x-vigilo-event-id")).toStartWith("test-");
-      if (path === "/hook") expect(await req.json()).toMatchObject({ event: "test" });
+      if (req.method === "GET") expect(await req.text()).toBe("");
+      else if (path === "/hook" || req.method === "PUT") expect(await req.json()).toMatchObject({ event: "test" });
       else expect(req.headers.get("title")).toBe("[TEST] Vigilo");
       return new Response(null, { status });
     },
@@ -84,21 +91,33 @@ it("tests only the selected notification, honors dry-run and never schedules act
     checks: { api: { url: origin } },
     notifications: {
       hook: { kind: "webhook", url: origin + "/hook", method: "POST" },
+      put: { kind: "webhook", url: origin + "/put", method: "PUT" },
+      get: { kind: "webhook", url: origin + "/get", method: "GET" },
       phone: { kind: "ntfy", base_url: origin + "/ntfy", topic_file: topic },
     },
     automations: { wake: { kind: "http_get", checks: ["api"], url: origin + "/wake" } },
   });
+  for (const extra of [
+    { headers: { "x-vigilo-test": "true" } },
+    { header_secrets: { "x-vigilo-test": { value_file: topic } } },
+  ]) {
+    const bad = await writeConfig(dir.path, {
+      auth: "none", storage: { path: store },
+      notifications: { hook: { kind: "webhook", url: origin, method: "POST", ...extra } },
+    });
+    expect(runVigilo(["config", "check", bad], 1).stderr.toLowerCase()).toContain("header");
+  }
   const file = await setup(true);
   const args = (id: string) => ["notification", "test", id, file];
   expect(runVigilo(args("hook")).stdout).toContain("dry run");
   runVigilo(args("wake"), 1);
   expect(messages).toEqual([]);
   await setup(false);
-  for (const id of ["hook", "phone", "hook"]) {
+  for (const id of ["hook", "put", "get", "phone", "hook"]) {
     const proc = Bun.spawn([binary, ...args(id)], { env: {}, stderr: "pipe", timeout: 5000 });
     expect(await proc.exited, await proc.stderr.text()).toBe(status === 204 ? 0 : 1);
     if (id === "phone") status = 503;
   }
-  expect(messages).toEqual(["/hook", "/ntfy/sample", "/hook"]);
+  expect(messages).toEqual(["/hook", "/put", "/get", "/ntfy/sample", "/hook"]);
   expect(await Bun.file(store).exists()).toBe(false);
 });

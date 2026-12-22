@@ -641,7 +641,7 @@ or underscores.
 | `server.notifications.<id>.click_url` | None | Optional HTTP or HTTPS dashboard URL without credentials, a query string or a fragment. Vigilo sets the path to `/incidents` when empty or `/` and appends `?incident=<id>`. |
 | `server.notifications.<id>.url` | Required for `webhook` | HTTP or HTTPS URL without credentials or a fragment. |
 | `server.notifications.<id>.method` | Required for `webhook` | Explicit HTTP method: `"GET"`, `"POST"`, or `"PUT"`. |
-| `server.notifications.<id>.headers` | `{}` | Optional single-line non-secret HTTP headers. Rejects `authorization`, `cookie`, `set-cookie`, `host`, `content-length`, `transfer-encoding`, and `x-vigilo-event-id`. |
+| `server.notifications.<id>.headers` | `{}` | Optional single-line non-secret HTTP headers. Rejects `authorization`, `cookie`, `set-cookie`, `host`, `content-length`, `transfer-encoding`, `x-vigilo-event-id`, and `x-vigilo-test`. |
 | `server.notifications.<id>.header_secrets.<k>` | `{}` | Secret HTTP header table with `value_file` or `value_credential` and optional printable ASCII `prefix`. |
 | `server.notifications.<id>.query_secrets.<k>` | `{}` | Secret query parameter table with `value_file` or `value_credential`. Keys cannot collide with `url` query parameters. |
 | `server.notifications.<id>.checks` | `[]` | Check IDs to match. Omitting both `checks` and `groups` matches every check. |
@@ -734,7 +734,7 @@ vigilo notification test team /etc/vigilo/vigilo.toml
 
 With `server.actions.dry_run` enabled the command sends nothing. Otherwise
 it sends one request with `X-Vigilo-Test: true` and a unique event ID. A
-POST webhook receives `event = "test"` and `event_id`. A GET has no body.
+POST or PUT webhook receives `event = "test"` and `event_id`. A GET has no body.
 The ntfy title is `[TEST] Vigilo`. The command never triggers automations,
 creates incidents, reads history or schedules retries. A reader token
 with the `actions` scope only grants access to monitoring reads.

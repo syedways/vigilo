@@ -10,6 +10,7 @@ import "go:os"
 import "go:os/signal"
 import "go:path/filepath"
 import "go:strconv"
+import "go:strings"
 import "go:syscall"
 
 import "config"
@@ -158,11 +159,15 @@ fn initialize(args: Slice<string>) -> Result<(), error> {
     return Err(errors.New("expected a new directory and at least one URL"))
   }
   if urls.is_empty() { return Err(errors.New("expected at least one URL")) }
-  let dir = filepath.Abs(directory)?
+  let dir = setup_path(directory)?
   let data = starter(dir, "127.0.0.1:8080", urls, false)?
   let _ = config.parse(data)?
-  os.Mkdir(dir, 0o700)?
-  let parent = private_directory(dir)?
+  let container = open_directory(unix.AT_FDCWD, filepath.Dir(dir))?
+  defer container.Close()
+  let fd = container.Fd() as int
+  let name = filepath.Base(dir)
+  unix.Mkdirat(fd, name, 0o700)?
+  let parent = private_directory(fd, name)?
   defer parent.Close()
   let base = f"/proc/self/fd/{parent.Fd()}"
   write_private(base, "admin.password", (rand.Text() + "\n").bytes(), false)?
@@ -171,16 +176,29 @@ fn initialize(args: Slice<string>) -> Result<(), error> {
   output(filepath.Join(dir, "vigilo.toml"), Ok(()))
 }
 
-fn private_directory(dir: string) -> Result<mut Ref<os.File>, error> {
+fn setup_path(path: string) -> Result<string, error> {
+  if path.is_empty() || strings.Split(path, "/").contains("..") {
+    return Err(errors.New("expected a path without parent traversal"))
+  }
+  filepath.Abs(path)
+}
+
+fn open_directory(base: int, dir: string) -> Result<mut Ref<os.File>, error> {
   let mut how = unix.OpenHow {
     Flags: (unix.O_RDONLY | unix.O_DIRECTORY | unix.O_CLOEXEC) as uint64,
     Resolve: unix.RESOLVE_NO_SYMLINKS as uint64,
     ..,
   }
-  let fd = unix.Openat2(unix.AT_FDCWD, dir, &how)?
+  let fd = unix.Openat2(base, dir, &how)?
   let mut file = os
     .NewFile(fd as uintptr, dir)
     .ok_or_else(|| errors.New("missing directory"))?
+  Ok(file)
+}
+
+fn private_directory(base: int, dir: string) -> Result<mut Ref<os.File>, error> {
+  let mut file = open_directory(base, dir)?
+  let fd = file.Fd() as int
   let mut stat = unix.Stat_t { .. }
   if let Err(err) = unix
     .Fstat(fd, &stat)
@@ -226,8 +244,8 @@ fn issue_token(args: Slice<string>, rotate: bool) -> Result<(), error> {
   let [file] = args else {
     return Err(errors.New("expected one token path"))
   }
-  let path = filepath.Abs(file)?
-  let parent = private_directory(filepath.Dir(path))?
+  let path = setup_path(file)?
+  let parent = private_directory(unix.AT_FDCWD, filepath.Dir(path))?
   defer parent.Close()
   let dir = f"/proc/self/fd/{parent.Fd()}"
   let name = filepath.Base(path)
