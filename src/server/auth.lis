@@ -60,6 +60,7 @@ fn new_access_store(
 fn load_access(
   settings: Config,
   dir: string,
+  outbound: Option<Array<byte, 32>>,
 ) -> Result<(Slice<string>, AccessSnapshot), error> {
   let (names, agent_tokens) = load_tokens(settings.agents, "agent", dir)?
   let readers = load_readers(settings.readers, dir)?
@@ -69,7 +70,14 @@ fn load_access(
       return Err(errors.New("sources and agents must use distinct tokens"))
     }
   }
-  let auth = load_auth(settings.auth, dir, readers, agent_tokens, source_tokens)?
+  let auth = load_auth(
+    settings.auth,
+    dir,
+    readers,
+    agent_tokens,
+    source_tokens,
+    outbound,
+  )?
   let silences = slices.SortedFunc(maps.Values(settings.silences), |a, b| {
     cmp.Compare(a.id, b.id)
   })
@@ -184,12 +192,19 @@ fn load_auth(
   readers: ReaderTokens,
   agents: Tokens,
   sources: Tokens,
+  outbound: Option<Array<byte, 32>>,
 ) -> Result<Auth, error> {
   let is_reporter = |id| agents.get(id).is_some() || sources.get(id).is_some()
   for (digest, _) in readers {
     if is_reporter(digest) {
       return Err(errors.New("readers and reporters must use distinct tokens"))
     }
+  }
+  let inbound = |id| readers.get(id).is_some() || is_reporter(id)
+  if outbound.map_or(false, inbound) {
+    return Err(errors.New(
+      "server heartbeat must use a distinct reporting token",
+    ))
   }
   match config {
     AuthConfig.Disabled => Ok(Auth.Disabled),
@@ -202,7 +217,7 @@ fn load_auth(
       }
       if let Ok(token) = secret.decode_token(password as string) {
         let id = secret.digest_token(token)
-        if readers.get(id).is_some() || is_reporter(id) {
+        if inbound(id) || outbound == Some(id) {
           return Err(errors.New("admin password must differ from bearer tokens"))
         }
       }

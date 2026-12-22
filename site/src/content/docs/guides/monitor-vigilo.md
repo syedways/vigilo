@@ -54,6 +54,11 @@ During a continuing outage, the observer schedules a reminder every six
 hours. Deduplicate retries by `X-Vigilo-Event-Id` at the gateway. One new
 success observed after detection recovers the incident.
 
+Allow space on the observer for [job records](/reference/agent-protocol/#named-results).
+At 30 seconds per heartbeat, one primary can add about 1.05 million records
+per year. Sample history expires after seven days. The observer keeps a
+record for each distinct run indefinitely to recognize retries.
+
 ## Enable the primary heartbeat
 
 Add this table on the primary. Use the observer’s origin and the source

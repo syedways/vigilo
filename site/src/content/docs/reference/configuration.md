@@ -182,6 +182,11 @@ after each attempt or skipped send. Each new ready sample can produce at most
 one report. The request times out after five seconds and never follows
 redirects. Reports run independently of `server.actions.dry_run`.
 
+Use a dedicated token. Vigilo rejects startup or access reload if this token
+matches the local admin password or any active agent, reader or reporting
+token, including previous tokens. Restart the primary to load a replacement
+heartbeat token.
+
 ## Set up agent reporting
 
 Run the Vigilo agent on each machine that should check in. Generate a

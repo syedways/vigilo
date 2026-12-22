@@ -119,6 +119,35 @@ describe("Server integration", () => {
     expect(await Bun.file(dbPath).exists()).toBe(false);
   }, testTimeoutMs);
 
+  it("refuses to send any active local credential to the observer", async () => {
+    await using fixture = await mkdtempDisposable(fixturePrefix);
+    const dir = fixture.path;
+    const token_file = join(dir, "outbound");
+    const local = join(dir, "local");
+    const other = join(dir, "other");
+    await Bun.write(token_file, "ab".repeat(32));
+    await Bun.write(local, "AB".repeat(32));
+    await Bun.write(other, "cd".repeat(32));
+    const current = { token_file: local };
+    const rotated = { token_file: other, previous_token_file: local };
+    for (const grants of [
+      { readers: { ops: current } }, { readers: { ops: rotated } },
+      { sources: { data: current } }, { sources: { data: rotated } },
+      { agents: { vm: current } },
+      { auth: "password", admin: { username: "admin", password_file: local } },
+    ]) {
+      const path = await writeConfig(dir, {
+        auth: "none", ...grants,
+        heartbeat: { server_url: "https://observer.example", source: "primary", check: "progress", token_file },
+      });
+      runVigilo(["config", "check", path]);
+      const { stderr, stdout } = runVigilo(["server", path], 1);
+      expect(stdout).not.toMatch(readinessLine);
+      expect(stderr).toMatch(/server heartbeat must use a distinct reporting token|admin password must differ/);
+      expect(stderr).not.toMatch(/[a-f0-9]{64}/i);
+    }
+  }, testTimeoutMs);
+
   it("lets a second server notify on a missing heartbeat and recover after restart", async () => {
     await using fixture = await mkdtempDisposable(fixturePrefix);
     const dir = fixture.path;

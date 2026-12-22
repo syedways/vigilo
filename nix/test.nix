@@ -185,6 +185,18 @@ in
       "f /run/vigilo-admin-test 0600 root root - test-admin-password"
       "f /run/vigilo-token-%%n 0600 root root - 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
     ];
+    environment.etc."observer.toml".text = ''
+      [server]
+      auth = "none"
+      listen = "127.0.0.1:8081"
+      storage.path = "/run/observer/state.db"
+      sources.monitor.token_credential = "primary"
+      [server.checks.progress]
+      kind = "reported"
+      source = "monitor"
+      interval = "5s"
+      report_within = "5m"
+    '';
     environment.etc."vigilo-stalled.toml".text = ''
       [collect]
       source = "machine"
@@ -208,6 +220,15 @@ in
         } job
       ) jobs
       // {
+        observer = {
+          wantedBy = [ "multi-user.target" ];
+          serviceConfig = {
+            DynamicUser = true;
+            RuntimeDirectory = "observer";
+            LoadCredential = "primary:/run/vigilo-observer";
+            ExecStart = "${lib.getExe config.services.vigilo.server.package} server /etc/observer.toml";
+          };
+        };
         offline = {
           serviceConfig.Type = "oneshot";
           script = "true";
@@ -286,10 +307,9 @@ in
           };
         };
         settings.actions.dry_run = true;
-        # loop back to exercise both ends of the reporting protocol in one VM.
         heartbeat.tokenFile = "/run/vigilo-observer";
         settings.heartbeat = {
-          server_url = "http://127.0.0.1:8080";
+          server_url = "http://127.0.0.1:8081";
           source = "monitor";
           check = "progress";
           interval = "5s";
@@ -306,12 +326,6 @@ in
           querySecrets.token.file = "/run/vigilo-wake-token";
         };
         settings.checks = {
-          progress = {
-            kind = "reported";
-            source = "monitor";
-            interval = "5s";
-            report_within = "5m";
-          };
           local = {
             url = "http://127.0.0.1:8080/healthz";
             name = "Local health";
@@ -333,7 +347,6 @@ in
           failure_threshold = 1;
         });
         sources = plan.sources // {
-          monitor.tokenFile = "/run/vigilo-observer";
           disabled = {
             tokenFile = "/run/missing";
             revoked = true;
@@ -557,8 +570,7 @@ in
         assert actions_denied == "403", (denied_path, actions_denied)
     with subtest("server reports progress with a dedicated systemd credential"):
         machine.wait_until_succeeds(
-            "${lib.getExe pkgs.curl} -fsS -u admin:test-admin-password"
-            " http://127.0.0.1:8080/api/v1/sources/monitor | grep -E '\"last_report_at_ms\":[0-9]+'",
+            "${lib.getExe pkgs.curl} -fsS http://127.0.0.1:8081/api/v1/sources/monitor | grep -E '\"last_report_at_ms\":[0-9]+'",
             timeout=timeout,
         )
     with subtest("scheduled runner observations survive a delivery outage"):
