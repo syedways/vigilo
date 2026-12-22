@@ -190,6 +190,8 @@ let
     default = { };
     description = "failure-only automations with credentials loaded via systemd";
   };
+  heartbeatToken = cfg.server.heartbeat.tokenFile;
+  serverHeartbeat = cfg.server.settings.heartbeat or { };
   passwordFile = cfg.server.admin.passwordFile;
   serverAdmin = cfg.server.settings.admin or { };
   loadTokens =
@@ -312,6 +314,11 @@ let
         password_credential = "vigilo-admin-password";
       };
     }
+    // lib.optionalAttrs (heartbeatToken != null) {
+      heartbeat = serverHeartbeat // {
+        token_credential = "vigilo-heartbeat-token";
+      };
+    }
     // lib.optionalAttrs (cfg.server.readers != { }) {
       readers = serverReaders // managedReaders;
     }
@@ -407,6 +414,7 @@ in
         example = "/run/secrets/vigilo-admin-password";
         description = "absolute runtime secret path loaded as a systemd credential; restart server after rotation";
       };
+      heartbeat.tokenFile = optionalSetting absPath "absolute runtime reporting token path for the independent observer";
       agents = registrations "registered agents whose tokens are loaded as systemd credentials";
       readers = tokenRegistrations true;
       sources = tokenRegistrations false;
@@ -433,6 +441,12 @@ in
           assertion =
             passwordFile == null || (!(serverAdmin ? password_file) && !(serverAdmin ? password_credential));
           message = "services.vigilo.server.admin.passwordFile conflicts with settings.admin password selectors";
+        }
+        {
+          assertion =
+            heartbeatToken == null
+            || (!(serverHeartbeat ? token_file) && !(serverHeartbeat ? token_credential));
+          message = "services.vigilo.server.heartbeat.tokenFile conflicts with settings.heartbeat token selectors";
         }
       ]
       ++ lib.mapAttrsToList (name: _: {
@@ -461,6 +475,7 @@ in
         StateDirectoryMode = "0700";
         LoadCredential =
           lib.optional (passwordFile != null) (credential "vigilo-admin-password" passwordFile)
+          ++ lib.optional (heartbeatToken != null) (credential "vigilo-heartbeat-token" heartbeatToken)
           ++ lib.mapAttrsToList (
             name: agent: credential "vigilo-agent-${name}" agent.tokenFile
           ) cfg.server.agents

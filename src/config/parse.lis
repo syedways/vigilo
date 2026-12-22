@@ -39,6 +39,7 @@ struct ServerInput {
   max_concurrent_probes: int,
   incidents: IncidentsInput,
   actions: ActionInput,
+  heartbeat: HeartbeatInput,
   checks: Map<string, CheckInput>,
   silences: Map<string, SilenceInput>,
   notifications: Map<string, NotificationInput>,
@@ -46,6 +47,16 @@ struct ServerInput {
   readers: Map<string, ReaderInput>,
   agents: Map<string, TokenInput>,
   sources: Map<string, SourceInput>,
+}
+
+#[toml]
+struct HeartbeatInput {
+  server_url: string,
+  source: string,
+  check: string,
+  token_file: string,
+  token_credential: string,
+  interval: string,
 }
 
 #[toml]

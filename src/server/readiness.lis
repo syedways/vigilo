@@ -6,7 +6,7 @@ import "go:time"
 
 import "storage"
 
-const MONITOR_INTERVAL: time.Duration = 5 * time.Second
+pub const MONITOR_INTERVAL: time.Duration = 5 * time.Second
 
 const PROGRESS_GRACE: time.Duration = 3 * MONITOR_INTERVAL
 

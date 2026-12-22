@@ -172,6 +172,7 @@ in
       }
     ];
     systemd.tmpfiles.rules = [
+      "f /run/vigilo-observer 0600 root root - ${lib.concatStrings (lib.replicate 32 "ac")}"
       "f /run/vigilo-host 0600 root root - bcbcbcbcbcbcbcbcbcbcbcbcbcbcbcbcbcbcbcbcbcbcbcbcbcbcbcbcbcbcbcbc"
       "f /run/vigilo-reporter 0600 root root - bebebebebebebebebebebebebebebebebebebebebebebebebebebebebebebebe"
       "f /run/vigilo-reader 0600 root root - abababababababababababababababababababababababababababababababab"
@@ -285,6 +286,14 @@ in
           };
         };
         settings.actions.dry_run = true;
+        # loop back to exercise both ends of the reporting protocol in one VM.
+        heartbeat.tokenFile = "/run/vigilo-observer";
+        settings.heartbeat = {
+          server_url = "http://127.0.0.1:8080";
+          source = "monitor";
+          check = "progress";
+          interval = "5s";
+        };
         notifications.alerts = {
           kind = "ntfy";
           baseUrl = "http://127.0.0.1:9";
@@ -297,6 +306,12 @@ in
           querySecrets.token.file = "/run/vigilo-wake-token";
         };
         settings.checks = {
+          progress = {
+            kind = "reported";
+            source = "monitor";
+            interval = "5s";
+            report_within = "5m";
+          };
           local = {
             url = "http://127.0.0.1:8080/healthz";
             name = "Local health";
@@ -318,6 +333,7 @@ in
           failure_threshold = 1;
         });
         sources = plan.sources // {
+          monitor.tokenFile = "/run/vigilo-observer";
           disabled = {
             tokenFile = "/run/missing";
             revoked = true;
@@ -539,6 +555,12 @@ in
             timeout=timeout,
         ).strip()
         assert actions_denied == "403", (denied_path, actions_denied)
+    with subtest("server reports progress with a dedicated systemd credential"):
+        machine.wait_until_succeeds(
+            "${lib.getExe pkgs.curl} -fsS -u admin:test-admin-password"
+            " http://127.0.0.1:8080/api/v1/sources/monitor | grep -E '\"last_report_at_ms\":[0-9]+'",
+            timeout=timeout,
+        )
     with subtest("scheduled runner observations survive a delivery outage"):
         collector = "vigilo-collect-hypervisor"
         delivery = "vigilo-deliver-hypervisor"

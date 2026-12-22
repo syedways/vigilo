@@ -35,6 +35,15 @@ pub fn run_with_reload(
   validate_endpoint(settings)?
   let (names, initial_access) = load_access(settings, credentials_dir)?
   let action_runtime = load_action_runtime(settings, credentials_dir)?
+  let heartbeat = match settings.heartbeat {
+    Some(target) => {
+      let send = agent
+        .result_sender(target.server_url, target.token, credentials_dir)
+        .wrap_err("load server heartbeat")?
+      Some((target, send))
+    },
+    None => None,
+  }
   let (get_access, set_access) = new_access_store(initial_access)
   let tls_settings = match settings.tls {
     Some(files) => {
@@ -75,7 +84,7 @@ pub fn run_with_reload(
   let checks = settings.checks
   handler.dry_run = action_runtime.settings.dry_run
   let source_names = slices.Sorted(maps.Keys(settings.sources))
-  if checks.is_empty() && names.is_empty() && settings.notifications.is_empty() && settings.automations.is_empty() {
+  if heartbeat.is_none() && checks.is_empty() && names.is_empty() && settings.notifications.is_empty() && settings.automations.is_empty() {
     match os.Lstat(settings.storage_path) {
       Ok(_) => (),
       Err(err) if errors.Is(err, fs.ErrNotExist) => {
@@ -233,6 +242,10 @@ pub fn run_with_reload(
       progress.refresh(checks_ctx, db)
     }
   })
+  if let Some((target, send)) = heartbeat {
+    let snapshot = || progress.snapshot(time.Now, dry_run)
+    probe_workers.Go(|| target.run(checks_ctx, snapshot, send))
+  }
   handler.history = Some(
     History {
       db,
@@ -298,6 +311,9 @@ fn validate_reload(initial: Config, next: Config) -> Result<(), error> {
   }
   if !maps.EqualFunc(initial.sources, next.sources, |_, _| true) {
     return Err(errors.New("source membership changes require a restart"))
+  }
+  if initial.heartbeat != next.heartbeat {
+    return Err(errors.New("server heartbeat changes require a restart"))
   }
   if !equal_action_config(initial, next) {
     return Err(errors.New(

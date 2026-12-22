@@ -27,19 +27,13 @@ pub fn run(
       f"agent.heartbeat_interval must be at least {MIN_HEARTBEAT_INTERVAL}",
     ))
   }
-  let send = sender(
-    ctx,
-    endpoint,
-    reporting.token,
-    credentials_dir,
-    "heartbeat",
-  )?
+  let send = sender(endpoint, reporting.token, credentials_dir, "heartbeat")?
   let ticker = time.NewTicker(reporting.heartbeat_interval)
   defer ticker.Stop()
   let body = f"{{\"name\":\"{settings.machine_name}\"}}"
   let mut ready = false
   loop {
-    let result = send(body)
+    let result = send(ctx, body)
     if ctx.Err().is_some() { return Ok(()) }
     if let Err(err) = result {
       let _ = fmt.Fprintln(os.Stderr, f"agent: {err}")
@@ -61,21 +55,20 @@ pub fn run(
 }
 
 pub fn result_sender(
-  ctx: context.Context,
   origin: string,
   source: secret.Source,
-) -> Result<fn(string) -> Result<(), error>, error> {
+  credentials_dir: string,
+) -> Result<fn(context.Context, string) -> Result<(), error>, error> {
   let url = endpoint(origin, RESULTS_PATH)?
-  sender(ctx, url, source, os.Getenv("CREDENTIALS_DIRECTORY"), "results")
+  sender(url, source, credentials_dir, "results")
 }
 
 fn sender(
-  ctx: context.Context,
   url: string,
   source: secret.Source,
   credentials_dir: string,
   kind: string,
-) -> Result<fn(string) -> Result<(), error>, error> {
+) -> Result<fn(context.Context, string) -> Result<(), error>, error> {
   let token = hex.EncodeToString(secret.read_token(source, credentials_dir)?)
   let mut transport = http.Transport {
     DisableKeepAlives: true,
@@ -88,7 +81,7 @@ fn sender(
     CheckRedirect: Some(|_, _| Err(http.ErrUseLastResponse)),
     ..,
   }
-  Ok(|body| report(ctx, &client, url, token, kind, body))
+  Ok(|ctx, body| report(ctx, &client, url, token, kind, body))
 }
 
 // a corrected batch or server decision is needed before retrying these results.

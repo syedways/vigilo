@@ -250,6 +250,7 @@ pub struct Config {
   pub max_concurrent_probes: int,
   pub incidents: IncidentSettings,
   pub actions: ActionSettings,
+  pub heartbeat: Option<Heartbeat>,
   pub readers: Map<string, ReaderConfig>,
   pub agents: Map<string, AgentRegistration>,
   pub sources: Map<string, SourceConfig>,

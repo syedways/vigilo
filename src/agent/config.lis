@@ -58,12 +58,16 @@ pub enum ReportingUrlError {
 
 impl ReportingUrlError {
   pub fn Error(self) -> string {
+    self.message("agent.server_url")
+  }
+
+  pub fn message(self, field: string) -> string {
     match self {
       ReportingUrlError.InvalidOrigin => {
-        "agent.server_url must be an HTTPS origin or a loopback HTTP origin"
+        f"{field} must be an HTTPS origin or a loopback HTTP origin"
       },
       ReportingUrlError.InvalidPort => {
-        "agent.server_url port must be between 1 and 65535"
+        f"{field} port must be between 1 and 65535"
       },
     }
   }

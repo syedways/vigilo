@@ -206,6 +206,9 @@ fn reload_requires_the_running_endpoint_storage_and_agent_names() {
   candidate = initial
   candidate.actions.dry_run = true
   assert validate_reload(initial, candidate).is_err()
+  candidate = initial
+  candidate.heartbeat = Some(Heartbeat { token: source, .. })
+  assert validate_reload(initial, candidate).is_err()
 }
 
 #[test]
