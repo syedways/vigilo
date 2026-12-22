@@ -1,0 +1,95 @@
+---
+title: Monitor a machine
+description: Declare jobs, services, files and mounts once, then inspect the server expectations and source settings.
+---
+
+import { Code } from '@astrojs/starlight/components';
+import standalone from '../../../examples/source.toml?raw';
+import shared from '../../../examples/source.nix?raw';
+
+To check a service on the current machine, save this file and run the
+collector. The command prints the result locally. It needs no agent or
+credential.
+
+```toml title="source.toml"
+[checks.nginx]
+service = "nginx.service"
+```
+
+```sh
+vigilo collect --source local --config source.toml
+```
+
+## Describe a source
+
+Give the machine a stable ID before registering it on a server.
+The names `server` and `_type` are reserved. In this
+example the existing backup job runs every six hours. Vigilo expects its
+completion within eight hours. The other checks run together when you
+invoke the collector.
+
+<Code code={standalone} lang="toml" title="source.toml" />
+
+```sh
+vigilo config check source.toml
+vigilo config show source.toml
+vigilo config export source.toml
+vigilo collect --source nas --config source.toml
+```
+
+Validation and inspection leave secrets and inputs unopened. The JSON
+summary shows intervals and deadlines in milliseconds. The TOML export
+contains server check tables. Merge these with your server settings and
+[register the source](/reference/configuration/#register-a-reporting-source)
+before reporting. The server decides which checks to accept. Keep local
+file names, unit bindings and execution grants on the machine.
+
+Omit both `server_url` and `token_file` for local use. A systemd credential
+can replace the file with `token_credential`. Declaring a connection does
+not make a manual collection send results. See the [reporting
+CLI](/reference/reporting-cli/) for queueing, delivery and completion
+events. Exporting expectations does not install a timer or job hook.
+
+## Generate both configurations on NixOS
+
+<Code code={shared} lang="nix" title="source.nix" />
+
+Evaluate `plan = import ./source.nix { inherit vigilo; };` in your flake.
+The source and server can use the same protected file location on
+different machines. Provision the matching value outside the Nix store.
+
+```nix title="Server"
+services.vigilo.server = {
+  inherit (plan) sources;
+  settings.checks = plan.checks;
+};
+```
+
+```nix title="Source"
+services.vigilo.reporters.nas = plan.reporters.nas;
+```
+
+Use [the NixOS guide](/docs/run-on-nixos/#schedule-local-checks) to
+inspect generated units and include MicroVM runners.
+
+## Defaults and overrides
+
+- The source defaults to `local`. Check IDs default to the source and
+  name joined by a hyphen. Use `id` to preserve an existing binding.
+- Choose one of `service`, `mount` or `file` for a native check. Services
+  default to active and files to present. See the [collector
+  options](/reference/configuration/#define-local-checks) for other
+  expectations. Use `maxAge`, `fsType` and `mountSource` in Nix.
+- Set `interval` and `report_within` on the source for native checks.
+  Defaults are `2m` and `5m`. Use a positive integer followed by `s`, `m`
+  or `h`. Leave time for collection and delivery.
+- Each job needs a concrete service, an interval and at least one of
+  `report_within` and `success_within`. Use `reportWithin` and
+  `successWithin` in Nix. Only the job owner schedules the work.
+- Checks inherit server policy. Use `failure_threshold`,
+  `recovery_threshold` and `reminder_interval` for individual overrides.
+  The local summary assumes server defaults. Inspect the server
+  configuration with `vigilo config show` for the applied values.
+- For a [script](/reference/integration-protocol/) use `command` and
+  explicit file grants. Script validation is local. Keep commands and
+  settings out of server configuration.

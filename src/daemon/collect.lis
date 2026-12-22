@@ -13,8 +13,13 @@ fn collect_local(
   source: string,
 ) -> Result<Slice<agent.Report>, error> {
   let loaded = config.load(path)?
-  let config.Config.Collect { source: owner, checks } = loaded else {
-    return Err(errors.New("--config requires a collect section"))
+  let (owner, checks) = match loaded {
+    config.Config.Collect { source, checks } => (source, checks),
+    config.Config.Local(plan) if !plan.native.is_empty() => (
+      plan.source,
+      plan.native,
+    ),
+    _ => return Err(errors.New("--config requires local collectors")),
   }
   if owner != source {
     return Err(errors.New("collect.source must match --source"))

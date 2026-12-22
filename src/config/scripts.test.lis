@@ -7,8 +7,8 @@ const SIMPLE_CHECK = "[checks.backup]\ncommand = ['/bin/check']\n"
 
 #[test]
 fn scripts_default_to_the_named_exit_status() -> Result<(), error> {
-  let assert Config.Checks(checks) = parse(SIMPLE_CHECK.bytes())?
-  let assert Some(script) = checks.get("backup")
+  let assert Config.Local(plan) = parse(SIMPLE_CHECK.bytes())?
+  let assert Some(script) = plan.scripts.get("backup")
   assert script.interval == 5 * time.Minute
   assert script.timeout == 10 * time.Second
   assert script.request.is_empty() && script.read_only_paths.is_empty()
@@ -29,8 +29,8 @@ settings.pool = 'render'
 outputs.ready = {}
 outputs.load.count = { type = 'integer', unit = 'jobs', min = 0, max = 100 }
 outputs.load.ratio = { type = 'number', unit = 'fraction', min = 0, max = 0.75 }"
-  let assert Config.Checks(checks) = parse(contents.bytes())?
-  let assert Some(script) = checks.get("worker-1")
+  let assert Config.Local(plan) = parse(contents.bytes())?
+  let assert Some(script) = plan.scripts.get("worker-1")
   let assert ["/path/to/tool", "two words", "$HOME", "*.txt"] = script.command
   let assert ["/srv/log", "/srv/logs/index"] = script.read_only_paths
   assert script.interval == time.Hour && script.timeout == 12 * time.Second

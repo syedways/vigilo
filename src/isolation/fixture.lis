@@ -35,10 +35,12 @@ fn invoke(
       } else {
         (1202, "sample")
       }
-      let config.Config.Checks(checks) = config.load(f"/etc/{name}/checks.toml")? else {
+      let config.Config.Local(plan) = config.load(f"/etc/{name}/checks.toml")? else {
         return Err(errors.New("missing check"))
       }
-      let script = checks.get(key).ok_or_else(|| errors.New("missing task"))?
+      let script = plan.scripts
+        .get(key)
+        .ok_or_else(|| errors.New("missing task"))?
       let command = match (name, scenario) {
         ("python", "malformed-json") => ["/bin/bash", "-c", "printf '{'"],
         ("python", "missing-json") => ["/bin/bash", "-c", "exit 0"],

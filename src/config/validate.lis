@@ -10,14 +10,11 @@ fn validate_config(
   input: SectionsInput,
   fields: Fields,
 ) -> Result<Config, error> {
-  if let Some(value) = fields.get("checks") {
-    if fields.length() != 1 {
-      return Err(errors.New("use a separate file for script checks"))
+  if ["source", "checks", "jobs"].any(|key| fields.get(key).is_some()) {
+    if ["server", "agent", "collect"].any(|key| fields.get(key).is_some()) {
+      return Err(errors.New("use a separate file for local declarations"))
     }
-    return validate_scripts(
-      input.checks,
-      require_table(value, "checks must be a table")?,
-    )
+    return local_plan(input, fields).map(Config.Local)
   }
   if fields.get("collect").is_some() {
     if fields.length() != 1 {
@@ -116,6 +113,7 @@ fn validate_server(
   let incidents = validate_incident_defaults(input.incidents, fields)?
   let actions = validate_action_settings(input.actions, fields)?
   let checks = validate_checks(input.checks, fields, incidents)?
+  server.validate_check_dependencies(checks)?
   let silences = validate_silences(input.silences, fields, checks)?
   let context = ActionValidation { fields, actions, checks }
   let notifications = validate_notifications(input.notifications, context)?
@@ -241,7 +239,6 @@ fn validate_checks(
     }
     checks[name] = server.parse_check(name, spec, defaults)?
   }
-  server.validate_check_dependencies(checks)?
   Ok(checks)
 }
 

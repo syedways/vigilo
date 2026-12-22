@@ -67,11 +67,15 @@ fn current(name: string, path: string, gate: Gate) -> bool {
 fn plan_for(name: string) -> Result<Plan, error> {
   let path = deployment(name)?
   let (uid, gid) = account(name, path)?
-  let config.Config.Checks(checks) = config.load(path + "/check.toml")? else {
+  let config.Config.Local(plan) = config.load(path + "/check.toml")? else {
     return Err(errors.New("no checks"))
   }
-  require(checks.length() == 1, "expected one check")?
-  let script = checks.get(name).ok_or_else(|| errors.New("check missing"))?
+  require(
+    plan.scripts.length() == 1 && plan.jobs.is_empty() && plan.native.is_empty() &&
+    plan.delivery.is_none(),
+    "expected one check",
+  )?
+  let script = plan.scripts.get(name).ok_or_else(|| errors.New("check missing"))?
   require(script.manifest.credentials.is_empty(), "credential grants disabled")?
   let closure = strings.Fields(read(path + "/closure")?)
   let bin = read(path + "/bin")?
