@@ -5,17 +5,25 @@ import { binary, checkProcess, fixturePrefix, readinessLine, request, runVigilo,
 
 it("runs a disposable loopback demo and removes its state after shutdown", async () => {
   await using dir = await mkdtempDisposable(fixturePrefix);
-  const socket = Bun.listen({ hostname: "127.0.0.1", port: 0, socket: { data() {} } });
-  const port = String(socket.port);
-  socket.stop();
-  await checkProcess("demo", port, readinessLine, "SIGTERM", async address => {
-    expect(address).toBe("http://127.0.0.1:" + port);
-    expect((await request(address, "/")).status).toBe(200);
-    await waitFor(async () => {
-      const page = await request(address, "/api/v1/checks/homepage/history");
-      return JSON.parse(page.body).samples[0]?.status_code === 200 || undefined;
-    }, "demo observation");
-  }, 10000, { TMPDIR: dir.path });
+  for (let attempt = 1; ; attempt++) {
+    const socket = Bun.listen({ hostname: "127.0.0.1", port: 0, socket: { data() {} } });
+    const port = String(socket.port);
+    socket.stop();
+    try {
+      await checkProcess("demo", port, readinessLine, "SIGTERM", async address => {
+        expect(address).toBe("http://127.0.0.1:" + port);
+        expect((await request(address, "/")).status).toBe(200);
+        await waitFor(async () => {
+          const page = await request(address, "/api/v1/checks/homepage/history");
+          return JSON.parse(page.body).samples[0]?.status_code === 200 || undefined;
+        }, "demo observation");
+      }, 10000, { TMPDIR: dir.path });
+      break;
+    } catch (error) {
+      if (attempt >= 3 || !(error instanceof Error) ||
+        !/^demo did not announce readiness[\s\S]*address already in use/.test(error.message)) throw error;
+    }
+  }
   expect(await readdir(dir.path)).toEqual([]);
 }, 12000);
 
