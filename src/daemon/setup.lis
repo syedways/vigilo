@@ -244,11 +244,14 @@ fn issue_token(args: Slice<string>, rotate: bool) -> Result<(), error> {
   let [file] = args else {
     return Err(errors.New("expected one token path"))
   }
+  let (_, name) = filepath.Split(file)
+  if name.is_empty() || name == "." {
+    return Err(errors.New("expected a token filename"))
+  }
   let path = setup_path(file)?
   let parent = private_directory(unix.AT_FDCWD, filepath.Dir(path))?
   defer parent.Close()
   let dir = f"/proc/self/fd/{parent.Fd()}"
-  let name = filepath.Base(path)
   let mut data = Slice.make<byte>(32)
   let _ = rand.Read(data)?
   if rotate {

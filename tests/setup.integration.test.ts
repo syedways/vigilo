@@ -56,7 +56,10 @@ it("creates a private server and rotates bearer tokens with one protected overla
   const before = await readFile(token, "utf8");
   expect(before.trim()).toMatch(/^[0-9a-f]{64}$/);
   runVigilo(["token", "create", token], 1);
-  runVigilo(["token", "rotate", alias + "/../source.token"], 1);
+  for (const invalid of [alias + "/../source.token", token + "/", token + "/."]) {
+    runVigilo(["token", "rotate", invalid], 1);
+    expect(await Bun.file(previous).exists()).toBe(false);
+  }
   expect(await readFile(token, "utf8")).toBe(before);
   const rotate = runVigilo(["token", "rotate", token]);
   const after = await readFile(token, "utf8");
