@@ -207,8 +207,13 @@ in
       };
     }
     // lib.mapAttrs' (
-      id: _:
+      id: cfg:
+      let
+        deliver = lib.optional (cfg.report != null) "vigilo-deliver-${cfg.report.source}.service";
+      in
       lib.nameValuePair (unit id) {
+        onSuccess = deliver;
+        onFailure = deliver;
         description = "Supervise Vigilo check ${id}";
         serviceConfig =
           supervisor [

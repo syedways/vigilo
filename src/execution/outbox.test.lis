@@ -1,3 +1,4 @@
+import "go:context"
 import "go:errors"
 
 import "agent"
@@ -27,7 +28,7 @@ fn scheduled_reports_survive_recovery_and_compaction() -> Result<(), error> {
   )
   cleaned(db, first.run)?
   let mut frozen = ""
-  let blocked = forward(db, |_, payload| {
+  let blocked = forward(context.Background(), db, |_, payload| {
     frozen = payload
     Err(errors.New("queue full"))
   })
@@ -42,7 +43,7 @@ fn scheduled_reports_survive_recovery_and_compaction() -> Result<(), error> {
   let mut reopened = open(path)?
   defer reopened.Close()
   let mut delivered = ""
-  forward(reopened, |_, payload| {
+  forward(context.Background(), reopened, |_, payload| {
     delivered = payload
     Ok(())
   })?
@@ -71,7 +72,7 @@ fn scheduled_reports_survive_recovery_and_compaction() -> Result<(), error> {
     Observed.Absent,
   )
   cleaned(reopened, next.run)?
-  forward(reopened, |_, payload| {
+  forward(context.Background(), reopened, |_, payload| {
     delivered = payload
     Ok(())
   })?
@@ -106,12 +107,12 @@ fn stalled_reporters_cannot_starve_later_sources_after_restart() -> Result<(), e
     sent = true
     Ok(())
   }
-  assert forward(db, send).is_err()
+  assert forward(context.Background(), db, send).is_err()
   assert !sent
   db.Close()?
   let mut reopened = open(path)?
   defer reopened.Close()
-  assert forward(reopened, send).is_err()
+  assert forward(context.Background(), reopened, send).is_err()
   assert sent
   compact(reopened, 0)?
   assert get(reopened, "working").is_err()

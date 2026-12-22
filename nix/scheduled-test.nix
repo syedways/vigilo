@@ -154,9 +154,7 @@ in
         tokenFile = "/run/absent-token";
         retryInterval = "1h";
       };
-      reporters.nas = plan.reporters.nas // {
-        retryInterval = "2s";
-      };
+      reporters.nas = plan.reporters.nas;
       server = {
         enable = true;
         admin.passwordFile = "/run/test-admin";
@@ -170,7 +168,7 @@ in
     import json
     from datetime import timedelta
 
-    timeout = timedelta(seconds=90)
+    timeout = timedelta(seconds=40)
     launcher = "${lib.getExe vigilo} check"
     unit = "vigilo-check-ready"
     source = "${lib.getExe pkgs.curl} -fsS -u admin:test-admin-password http://127.0.0.1:8080/api/v1/sources/nas"

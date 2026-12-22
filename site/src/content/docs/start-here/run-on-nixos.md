@@ -451,6 +451,8 @@ services.vigilo.server.settings.checks = plan.checks;
 
 Look for `nas-nonempty` in **Sources**. Only delivery reads the token.
 The supervisor records a single healthy, unhealthy or unavailable result.
+Both successful and failed runs trigger delivery. The delivery timer
+continues retrying during an outage.
 A delivered failure still satisfies the reporting deadline. A refused
 launch and an uncertain execution have distinct reasons. A missing
 observation can trigger a missed deadline.
@@ -458,7 +460,8 @@ observation can trigger a missed deadline.
 If the queue fills, fix delivery and run `sudo vigilo check recover`.
 The journal holds up to 256 pending reports per source. Once full it
 refuses new connected runs until there is space. Recovery retries up to
-16 results per pass using the original run IDs and observation times.
+16 results per pass with a one-second forwarding budget. Retries use
+the original run IDs and observation times.
 
 To retire the check, stop `vigilo-check-nonempty.timer`, let any active run
 finish and drain the reporting queue before removing the declarations on

@@ -1,3 +1,4 @@
+import "go:context"
 import "go:database/sql"
 import "go:errors"
 import "go:time"
@@ -60,6 +61,7 @@ fn record(
 // offer one result per source at a time. a full queue cannot hold up other
 // sources. a crash after acceptance can only repeat the same observation.
 pub fn forward(
+  ctx: context.Context,
   db: mut Ref<sql.DB>,
   send: fn(string, string) -> Result<(), error>,
 ) -> Result<(), error> {
@@ -68,6 +70,7 @@ pub fn forward(
   db.QueryRow("SELECT source FROM rotation").Scan(&cursor)?
   let initial = cursor
   for _ in 0..16 {
+    if ctx.Err().is_some() { break }
     let mut rows = db.Query(
       "SELECT run, source, payload FROM outbox WHERE payload != '' ORDER BY source <= ?, source, rowid",
       cursor,
@@ -99,7 +102,9 @@ pub fn forward(
   if cursor != initial {
     let _ = db.Exec("UPDATE rotation SET source = ?", cursor)?
   }
-  if !blocked.is_empty() { return Err(errors.New("script reports pending")) }
+  if ctx.Err().is_some() || !blocked.is_empty() {
+    return Err(errors.New("script reports pending"))
+  }
   Ok(())
 }
 

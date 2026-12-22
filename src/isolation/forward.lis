@@ -14,12 +14,14 @@ import "execution"
 
 // the supervisor never opens a reporter-owned database as root. pass only the
 // validated observation to a credential-free copy of this binary.
-fn enqueue(source: string, payload: string) -> Result<(), error> {
+fn enqueue(
+  ctx: context.Context,
+  source: string,
+  payload: string,
+) -> Result<(), error> {
   agent.validate_source(source)?
   let digest = sha256.Sum256(source.bytes()).to_slice()
   let (uid, gid) = account_ids("vigilo-r-" + hex.EncodeToString(digest[..8]))?
-  let (ctx, cancel) = context.WithTimeout(context.Background(), 8 * time.Second)
-  defer cancel()
   let mut child = exec.CommandContext(
     ctx,
     os.Executable()?,
@@ -50,7 +52,10 @@ fn drain(db: mut Ref<sql.DB>) -> Result<(), error> {
     return Ok(())
   }
   defer lock.Close()
+  // bound the whole pass, including a reporter blocked on its queue lock.
+  let (ctx, cancel) = context.WithTimeout(context.Background(), time.Second)
+  defer cancel()
   execution
-    .forward(db, enqueue)
+    .forward(ctx, db, |source, payload| enqueue(ctx, source, payload))
     .map_err(|_| errors.New("cannot queue script report, run check recover"))
 }
