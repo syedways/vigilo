@@ -1,20 +1,36 @@
 ---
 title: Getting started
 slug: docs/introduction
-description: Deploy Vigilo on NixOS and verify your first HTTP check.
+description: Monitor your first website with the Vigilo binary or the NixOS module.
 sidebar:
   order: 1
 ---
 
-Set up Vigilo on NixOS to check a website every minute and keep its history
-across reboots. The server makes the HTTP requests directly. You can review
-results in the dashboard or query them from your own tools through the
-[HTTP API](/reference/http-api/).
+Use [the local demo](/docs/try-locally/) to explore the dashboard with
+one command. To monitor your own sites, give Vigilo one URL per website.
+The server makes the requests and keeps the results in SQLite.
 
-You'll need a flake-based NixOS configuration on `x86_64-linux`.
-For a temporary setup, [try Vigilo locally with Nix](/docs/try-locally/).
+## Start with the binary
 
-## Add the flake input
+With Vigilo on your path, replace the example URL and run these commands
+from a directory where you want to keep your configuration.
+
+```sh
+vigilo init monitor https://example.com/
+vigilo server monitor/vigilo.toml
+```
+
+Open <http://127.0.0.1:8080/> and sign in as `admin` using the password
+in `monitor/admin.password`. Keep this file private. Open **Checks** to see
+the first result. To monitor services or scheduled jobs on another machine,
+[describe a source](/guides/source-plan/).
+
+## Deploy on NixOS
+
+The following steps assume a flake-based NixOS configuration on
+`x86_64-linux`.
+
+### Add the flake input
 
 In your existing `flake.nix`, add `vigilo` to the inputs and the arguments
 to `outputs`. Include `vigilo.nixosModules.default` in your server's
@@ -38,7 +54,7 @@ to `outputs`. Include `vigilo.nixosModules.default` in your server's
 }
 ```
 
-## Enable the server
+### Enable the server
 
 Save your admin password (at least six characters) in
 `/run/secrets/vigilo-admin`. Keep the file outside the Nix store, owned by
@@ -57,7 +73,7 @@ When the service starts, systemd passes the password to Vigilo through
 `LoadCredential`. The server listens on `127.0.0.1:8080` and keeps its
 SQLite database in `/var/lib/vigilo`.
 
-## Add your first HTTP check
+### Add your first HTTP check
 
 Replace `https://example.com/` with the URL you want to monitor. The check
 appears as `homepage` in the dashboard.
@@ -69,7 +85,7 @@ services.vigilo.server.settings.checks.homepage = {
 };
 ```
 
-## Deploy and verify
+### Deploy and verify
 
 From your flake directory, apply the configuration. Replace `my-host` with
 your host's name in `nixosConfigurations`. The module validates the generated

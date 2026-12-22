@@ -38,7 +38,14 @@ it("authorizes entire batches and exposes original evidence through sources, che
     expect(await post({ ...result, observed_at_ms: now + 60_000 })).toBe(400);
     expect(await post({ ...result, stderr: "unexpected" })).toBe(400);
     expect(await post("x".repeat(65536))).toBe(413);
-    expect((await read("/checks/backup")).latest).toBeNull();
+    const pending = await read("/checks/backup");
+    expect(pending).toMatchObject({ source: "storage", report_within_ms: 8 * 3600000,
+      success_within_ms: null, latest: null, failure_threshold: 1, recovery_threshold: 1 });
+    expect(isDetail(pending)).toBe(true);
+    const fallback = (await request(address, "/checks?check=backup", admin)).body;
+    for (const setting of ["Source</dt><dd>storage", "Report within</dt><dd>8h", "Failure threshold</dt><dd>1", "Interval</dt><dd>6h"]) {
+      expect(fallback).toContain(setting);
+    }
     expect((await read("/server")).in_startup_grace).toBe(true);
     expect((await request(address, "/checks?check=backup", admin)).body).toContain("<td>Pending</td>");
     expect((await request(address, "/sources", admin)).body).toContain("Never seen");
@@ -439,6 +446,8 @@ it("uses the same job and collector evidence variants for ingestion, monitoring 
           reason: outcome !== "down" ? null : check === "job" ? "job_failed" : "local_" + fields.outcome,
         };
         const detail = { kind: "reported", id: check, name: check, latest: sample, group: null, link: null, stale: false,
+          source: "host", report_within_ms: 120000, success_within_ms: null, failure_threshold: 3,
+          recovery_threshold: 2, reminder_interval_ms: null, depends_on: [],
           timeout_ms: 0, interval_ms: 60000, follow_redirects: null, expected_status: null };
         expect(isDetail(detail), JSON.stringify(result)).toBe(accepted);
         expect(historyFor(check)({ samples: [sample], next_cursor: null }), JSON.stringify(result)).toBe(accepted);

@@ -31,6 +31,23 @@ credentials. With `auth = "none"`, any client that can reach the loopback
 listener can read monitoring data and open browser pages. Keep the listener
 private. In either mode, heartbeats require the registered agent token and named results require a separate source token.
 
+## Investigate an incident
+
+1. In **Checks**, select the check and compare its history with its effective
+   policy. [Check details](/api/operations/getcheck/) include the source,
+   interval, thresholds, reminder interval and upstream dependencies.
+   A failing dependency can suppress a notification.
+2. For a reported check, compare `report_within_ms` and `success_within_ms`
+   with the **Report due** and **Success due** timestamps in
+   [Sources](/api/operations/listsources/). The first pair gives the configured
+   windows. The timestamps show when evidence is due. A recent failure can
+   satisfy the reporting deadline while a success remains overdue.
+3. In **Incidents**, follow the timeline and check delivery attempts.
+   With the `actions` scope, list [notifications](/api/operations/listnotifications/)
+   and use the notification ID to retrieve its
+   [attempts](/api/operations/listnotificationattempts/). This scope grants
+   read access only. It cannot trigger a delivery or run an automation.
+
 ## Example client
 
 The client prints one JSON object per line for the server, each check,

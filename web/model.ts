@@ -35,7 +35,17 @@ export interface CheckInfo<T = SampleSummary> {
   latest: T | null;
 }
 
-export type CheckDetail = CheckInfo<Sample> & { interval_ms: number; timeout_ms: number } & (
+export type CheckDetail = CheckInfo<Sample> & {
+  source: string;
+  interval_ms: number;
+  timeout_ms: number;
+  report_within_ms: number | null;
+  success_within_ms: number | null;
+  failure_threshold: number;
+  recovery_threshold: number;
+  reminder_interval_ms: number | null;
+  depends_on: string[];
+} & (
     | { kind: "http"; expected_status: number[] | null; follow_redirects: boolean }
     | { kind: "tcp" | "reported"; expected_status: null; follow_redirects: null }
   );
@@ -516,15 +526,42 @@ function isCheck(
   );
 }
 
+function threshold(value: unknown) {
+  return nonnegative(value) && value > 0 && value <= 1000;
+}
+
 export function isDetail(value: unknown): value is CheckDetail {
   if (!record(value)) return false;
-  const { interval_ms, timeout_ms, follow_redirects, expected_status } = value;
+  const {
+    source,
+    interval_ms,
+    timeout_ms,
+    follow_redirects,
+    expected_status,
+    report_within_ms: report,
+    success_within_ms: success,
+    failure_threshold,
+    recovery_threshold,
+    reminder_interval_ms: reminder,
+    depends_on,
+  } = value;
+  const reported = value.kind === "reported";
   return (
     isCheck(value, isSample) &&
     duration(interval_ms) &&
     interval_ms >= 1000 &&
     duration(timeout_ms) &&
-    (timeout_ms === 0) === (value.kind === "reported") &&
+    (timeout_ms === 0) === reported &&
+    reportId(source) &&
+    (source !== "server") === reported &&
+    (!value.latest || value.latest.source === source) &&
+    (report !== null || success !== null) === reported &&
+    [report, success].every((ms) => ms === null || (duration(ms) && ms >= interval_ms)) &&
+    threshold(failure_threshold) &&
+    threshold(recovery_threshold) &&
+    (reminder === null || (duration(reminder) && reminder >= 1000)) &&
+    ordered(depends_on, identity, (id) => id) &&
+    !depends_on.includes(value.id) &&
     (value.kind !== "http"
       ? follow_redirects === null && expected_status === null
       : typeof follow_redirects === "boolean" &&
@@ -827,8 +864,7 @@ export function formatTlsExpiry(
 }
 
 export function formatExpectedStatus(codes?: readonly number[] | null): string {
-  if (!codes || codes.length === 0) return "2xx (default)";
-  return [...codes].sort((a, b) => a - b).join(", ");
+  return codes?.length ? codes.toSorted((a, b) => a - b).join(", ") : "2xx (default)";
 }
 
 export function mergeHistorySamples(...pages: (readonly Sample[])[]): Sample[] {

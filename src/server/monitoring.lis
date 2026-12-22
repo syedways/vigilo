@@ -1,5 +1,6 @@
 import "go:context"
 import "go:database/sql"
+import "go:errors"
 import "go:time"
 
 import "storage"
@@ -155,7 +156,7 @@ struct CheckStatus {
 struct CheckSnapshot {
   checks: Slice<CheckStatus>,
   selected: string,
-  selected_name: string,
+  settings: CheckDetail,
   in_startup_grace: bool,
   samples: Slice<storage.Sample>,
 }
@@ -202,15 +203,14 @@ fn check_snapshot(
 ) -> Result<CheckSnapshot, error> {
   let names = history.check_ids
   let selected = if name == "" { names.get(0).unwrap_or("") } else { name }
-  let selected_name = history.checks
+  let check = history.checks
     .get(selected)
-    .map_or(selected, |check| check.name)
+    .ok_or_else(|| errors.New("unknown check"))?
+  let settings = check_settings(selected, check)
   let loaded = history.load(ctx, names, Some(selected))?
   let now = clock()
   let in_startup_grace = history.in_startup_grace(now)
   let samples = loaded.selected
   let checks = history.statuses(loaded, now)?
-  Ok(
-    CheckSnapshot { checks, selected, selected_name, in_startup_grace, samples },
-  )
+  Ok(CheckSnapshot { checks, selected, settings, in_startup_grace, samples })
 }

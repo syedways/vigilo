@@ -2,7 +2,7 @@
 /** @jsx h */
 import { localizeTimes, time } from "./time";
 import { type Incident, isIncidents, incidentTitle, overviewSources } from "./incident";
-import { focusRestorer, inventory, type Inventory } from "./inventory";
+import { focusRestorer, inventory, overviewGroups, type Inventory } from "./inventory";
 import { startLive } from "./live";
 import { h } from "./dom";
 import {
@@ -28,7 +28,7 @@ export function initDashboard(doc: Document = document, fetchFn: typeof fetch = 
   const sources = new Map<string, string | null>();
   const kinds = new Map<string, ReportKind>();
   let uptimeClock: UptimeClock | undefined;
-  const groups = inventory(doc, state);
+  const groups = inventory(doc, state, { overview: overviewGroups() });
   const mount = main.querySelector<HTMLElement>("[data-vigilo-overview]") ?? main;
   const footerMeta = main.querySelector<HTMLElement>("[data-vigilo-server-meta]");
 

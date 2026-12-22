@@ -10,24 +10,24 @@ handler records its completion locally. A timer sends queued results, so the
 backup can finish cleanup and return its own exit status during an outage.
 The backup needs no reporting token or additional permissions.
 
-Use a service that returns to inactive or failed after each run. This example
-assumes systemd 251 or later, Vigilo installed at `/usr/local/bin/vigilo`
-and a dedicated unprivileged system account named `vigilo-nas` on the job host.
+Use systemd 251 or later and a service that becomes inactive or failed
+after each run. Keep the existing backup schedule and cleanup commands.
 
 ## Register the expected job
 
-Add these sections to the server's existing configuration. Give the server and
-job host the same [reporting token](/reference/configuration/#register-a-reporting-source)
-at `/run/secrets/vigilo-nas`. Only the server needs to read it directly.
-On the job host, keep the file readable only by root.
+Save this file on the job host. Replace the server URL. The explicit ID
+keeps an existing `backup` check’s history. For a new check you can omit
+`id` under `jobs.backup` to use the default `nas-backup`.
 
-```toml title="/etc/vigilo/vigilo.toml"
-[server.sources.nas]
+```toml title="/etc/vigilo/source.toml"
+[source]
+id = "nas"
+server_url = "https://monitor.example.org"
 token_file = "/run/secrets/vigilo-nas"
 
-[server.checks.backup]
-kind = "reported"
-source = "nas"
+[jobs.backup]
+id = "backup"
+unit = "backup.service"
 interval = "6h"
 report_within = "8h"
 success_within = "24h"
@@ -35,95 +35,47 @@ failure_threshold = 1
 recovery_threshold = 1
 ```
 
-Validate with `vigilo config check`, restart the server and look for
-`backup` under **Sources**. An explicit failure opens an incident immediately.
-Vigilo also checks for eight hours without a report and 24 hours without a
-success. These deadlines start at registration, even if the first run never
-arrives. Keep the existing backup schedule.
+Run `vigilo config export /etc/vigilo/source.toml`. Merge the exported check
+into the server configuration and [register the source](/reference/configuration/#register-a-reporting-source).
+Provide the same token on both machines. On the job host, keep it readable
+only by root. Validate the server configuration with `vigilo config check`,
+restart the server and look for `backup` under **Sources**.
+
+An explicit failure opens an incident immediately. Vigilo also checks for
+eight hours without a report and 24 hours without a success. The deadlines
+start at registration, even if the first run never arrives.
 
 ## Record completion on the job host
 
-Create a drop-in alongside the existing service. Leave its start, stop and
-cleanup commands unchanged.
+Install the binary at a stable, administrator-controlled path. Preview the
+[managed files](/guides/source-plan/#manage-systemd-files-on-linux) and
+confirm that the plan includes a drop-in for `backup.service`. If you already
+record this job, drain the old queue and remove the old hooks before
+enabling the new ones.
 
-```ini title="/etc/systemd/system/backup.service.d/vigilo.conf"
-[Unit]
-OnSuccess=vigilo-backup@success.service
-OnFailure=vigilo-backup@failure.service
+```sh
+sudo vigilo config systemd /etc/vigilo/source.toml
+sudo vigilo config systemd --apply /etc/vigilo/source.toml
+sudo systemctl daemon-reload
 ```
 
-Use distinct handler instances for each trigger and dedicate this template to
-the backup job. Multiple triggers targeting the same instance can prevent
-systemd from passing the [monitored unit's metadata](https://www.freedesktop.org/software/systemd/man/latest/systemd.exec.html#MONITOR_SERVICE_RESULT).
-Both instances read the actual result from the environment.
-
-If two runs trigger the same handler while it is still running, systemd can
-combine the starts and lose the second report. To capture every rapid retry,
-use the [reporting CLI](/reference/reporting-cli/) inside the job after each
-run's cleanup instead of these handlers. Preserve the job's exit status.
-
-```ini title="/etc/systemd/system/vigilo-backup@.service"
-[Unit]
-Description=Record backup completion for Vigilo
-
-[Service]
-Type=oneshot
-User=vigilo-nas
-StateDirectory=vigilo-nas
-StateDirectoryMode=0700
-UMask=0077
-NoNewPrivileges=yes
-ProtectSystem=strict
-RestrictAddressFamilies=AF_UNIX
-ExecStart=/usr/local/bin/vigilo report --systemd --source nas --check backup --queue /var/lib/vigilo-nas/results.db
-```
-
-The handler stores the observed time and invocation ID once. The stage records
-the service result, including `exit-code`, `timeout` or `signal`. An
-`exec-condition` result records skipped work. If systemd skips starting the
-service entirely, for example because a unit condition fails, a completion
-handler may never run. The missing-report deadline covers that case.
+The generated drop-in starts a recorder on success or failure. If two
+runs trigger the same handler while it is still running, systemd can
+combine the starts and lose the second report. For rapid retries, record
+each run with the [reporting CLI](/reference/reporting-cli/) after cleanup
+and preserve the job’s exit status.
 
 ## Deliver queued results
 
-Set the HTTPS origin to your server. Only this delivery unit receives the
-credential. Both units use the same account and persistent state directory.
-
-```ini title="/etc/systemd/system/vigilo-nas-send.service"
-[Unit]
-Description=Send queued Vigilo results for nas
-
-[Service]
-Type=oneshot
-User=vigilo-nas
-StateDirectory=vigilo-nas
-StateDirectoryMode=0700
-UMask=0077
-NoNewPrivileges=yes
-ProtectSystem=strict
-LoadCredential=report-token:/run/secrets/vigilo-nas
-ExecStart=/usr/local/bin/vigilo collect --flush --source nas --queue /var/lib/vigilo-nas/results.db --server-url https://monitor.example.org --token-credential report-token
-```
-
-```ini title="/etc/systemd/system/vigilo-nas-send.timer"
-[Unit]
-Description=Retry Vigilo delivery for nas
-
-[Timer]
-OnBootSec=1min
-OnUnitInactiveSec=1min
-AccuracySec=5s
-
-[Install]
-WantedBy=timers.target
-```
-
-Reload the unit files and enable the delivery timer.
+Start the delivery timer shown in your preview. For source `nas`, run
 
 ```sh
-sudo systemctl daemon-reload
-sudo systemctl enable --now vigilo-nas-send.timer
+sudo systemctl start vigilo-047de0f543c7e359-deliver.timer
 ```
+
+The recorder triggers delivery immediately. The timer retries pending
+batches and starts automatically on subsequent boots. Only the delivery
+service loads the token.
 
 ## Verify the next scheduled run
 
@@ -132,10 +84,10 @@ run ID, observation time and outcome in **Sources**. Check the delivery unit
 separately if the result is missing.
 
 ```sh
-journalctl -u 'vigilo-backup@*.service' -u vigilo-nas-send.service
+journalctl -u 'vigilo-047de0f543c7e359-record-backup@*.service' -u vigilo-047de0f543c7e359-deliver.service
 ```
 
-Starting `vigilo-nas-send.service` manually retries delivery without starting
+Starting `vigilo-047de0f543c7e359-deliver.service` manually checks for eligible deliveries without starting
 the backup. The [reporting CLI](/reference/reporting-cli/#resolve-delivery-errors)
 explains capacity errors and how to retry an exhausted batch.
 

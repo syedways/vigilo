@@ -51,6 +51,9 @@ struct CheckDetail {
   kind: string,
   group: Option<string>,
   link: Option<string>,
+  source: string,
+  report_within_ms: Option<int64>,
+  success_within_ms: Option<int64>,
   interval_ms: int64,
   timeout_ms: int64,
   expected_status: Option<Slice<int>>,
@@ -61,6 +64,38 @@ struct CheckDetail {
   depends_on: Slice<string>,
   stale: bool,
   latest: Option<storage.Sample>,
+}
+
+fn check_settings(id: string, check: Check) -> CheckDetail {
+  let common = CheckDetail {
+    id,
+    name: check.name,
+    kind: probe_kind_code(check_kind(check)),
+    group: check.group,
+    link: check.link,
+    source: storage.SERVER_SOURCE,
+    interval_ms: check.interval.Milliseconds(),
+    timeout_ms: check.timeout.Milliseconds(),
+    failure_threshold: check.incident.failure_threshold,
+    recovery_threshold: check.incident.recovery_threshold,
+    reminder_interval_ms: check.incident.reminder_interval_ms(),
+    depends_on: check.depends_on,
+    ..,
+  }
+  match check.probe {
+    Probe.Http { expected_status, follow_redirects, .. } => CheckDetail {
+      expected_status,
+      follow_redirects: Some(follow_redirects),
+      ..common,
+    },
+    Probe.Reported { source, deadlines, .. } => CheckDetail {
+      source,
+      report_within_ms: deadlines.report_ms,
+      success_within_ms: deadlines.success_ms,
+      ..common,
+    },
+    Probe.Tcp { .. } => common,
+  }
 }
 
 #[json]
@@ -499,32 +534,7 @@ fn monitoring_read(
       let (latest, stale) = history
         .current(id, check, samples, clock())
         .map_err(storage_unavailable)?
-      let (expected_status, follow_redirects) = match check.probe {
-        Probe.Http { expected_status, follow_redirects, .. } => (
-          expected_status,
-          Some(follow_redirects),
-        ),
-        Probe.Tcp { .. } | Probe.Reported { .. } => (None, None),
-      }
-      Ok(
-        CheckDetail {
-          id,
-          name: check.name,
-          kind: probe_kind_code(check_kind(check)),
-          group: check.group,
-          link: check.link,
-          interval_ms: check.interval.Milliseconds(),
-          timeout_ms: check.timeout.Milliseconds(),
-          expected_status,
-          follow_redirects,
-          failure_threshold: check.incident.failure_threshold,
-          recovery_threshold: check.incident.recovery_threshold,
-          reminder_interval_ms: check.incident.reminder_interval_ms(),
-          depends_on: check.depends_on,
-          stale,
-          latest,
-        },
-      )
+      Ok(CheckDetail { stale, latest, ..check_settings(id, check) })
     },
     Read.Incidents => Ok(list_incidents(records, ctx, parse_incidents(query)?)?),
     Read.Incident => {

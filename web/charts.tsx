@@ -29,7 +29,7 @@ import {
 } from "./model";
 
 function chartReadout() {
-  return <div class="chart-readout">Tap, hover or use the left and right arrow keys to inspect samples.</div>;
+  return <div class="chart-readout">Tap, hover or use arrow keys to inspect samples.</div>;
 }
 
 type SampleStats = ReturnType<typeof summarizeSamples>;
@@ -46,13 +46,17 @@ function HistoryTable({
     <DataTable columns={["Time", "Result", "Reason", "HTTP status", "TLS expiry", "Duration", "Detail"]}>
       {samples.map((sample) => (
         <tr>
-          <td>{time(sample.checked_at_ms)}</td>
-          <td>{outcomeLabel(sample)}</td>
-          <td>{reasonLabel(sample.reason) || "—"}</td>
-          <td>{sample.status_code ?? "—"}</td>
-          <td>{time(sample.tls_expires_at_ms)}</td>
-          <td>{probeDuration(sample) ?? "—"}</td>
-          <td>{sample.detail || "—"}</td>
+          {[
+            time(sample.checked_at_ms),
+            outcomeLabel(sample),
+            reasonLabel(sample.reason) || "—",
+            sample.status_code ?? "—",
+            time(sample.tls_expires_at_ms),
+            probeDuration(sample) ?? "—",
+            sample.detail || "—",
+          ].map((cell) => (
+            <td>{cell}</td>
+          ))}
         </tr>
       ))}
     </DataTable>
@@ -286,7 +290,7 @@ function LatencyChart({ stats }: { stats: SampleStats }) {
       ) : null}
       <p class="chart-alt">
         <a class="history-jump" href="#check-history-table">
-          Jump to sample history table
+          Jump to sample history
         </a>
       </p>
     </ChartCard>
@@ -407,6 +411,15 @@ export function CheckDetailPanel({
           <>
             {detailRow("Interval", formatDurationMs(detail.interval_ms))}
             {detail.kind !== "reported" && detailRow("Timeout", formatDurationMs(detail.timeout_ms))}
+            {detail.report_within_ms && detailRow("Report within", formatDurationMs(detail.report_within_ms))}
+            {detail.success_within_ms && detailRow("Success within", formatDurationMs(detail.success_within_ms))}
+            {detailRow("Failure threshold", detail.failure_threshold)}
+            {detailRow("Recovery threshold", detail.recovery_threshold)}
+            {detailRow(
+              "Reminders",
+              detail.reminder_interval_ms ? formatDurationMs(detail.reminder_interval_ms) : "Off",
+            )}
+            {detail.depends_on.length > 0 && detailRow("Depends on", detail.depends_on.join(", "))}
             {detail.kind === "http" && (
               <>
                 {detailRow("Expected status", formatExpectedStatus(detail.expected_status))}
@@ -439,7 +452,7 @@ export function CheckDetailPanel({
               {tls.summary}
             </span>,
           )}
-        {detailRow("Source", latest?.source ?? "—")}
+        {detailRow("Source", detail?.source ?? latest?.source ?? "—")}
       </dl>
 
       <div class="charts-grid">

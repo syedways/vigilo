@@ -15,6 +15,7 @@ import {
   MAX_HISTORY_SAMPLES,
   type Sample,
   isDetail,
+  matchesSource,
   historyFor,
   isStatus,
   checkSource,
@@ -78,13 +79,11 @@ export function initChecks(doc: Document = document, fetchFn: typeof fetch = fet
     void live?.refresh();
   }
 
-  const groups = inventory(doc, state, (id) => selectCheck(id, true));
+  const groups = inventory(doc, state, { select: (id) => selectCheck(id, true) });
   const detailHost = <div data-vigilo-detail="" />;
 
-  const historyHeading = Array.from(main.querySelectorAll("h2")).find((h) => h.textContent.startsWith("History for "));
-  const historyNext = historyHeading?.nextElementSibling ?? null;
-  if (historyHeading) detailHost.append(historyHeading);
-  if (historyNext) detailHost.append(historyNext);
+  const initial = main.querySelector("[data-check-settings]");
+  if (initial) detailHost.append(initial);
   mountPage(main, detailHost, groups.toolbar, groups.host);
 
   let lastSignature = "";
@@ -241,10 +240,12 @@ export function initChecks(doc: Document = document, fetchFn: typeof fetch = fet
           check.kind !== detail.kind ||
           check.name !== detail.name ||
           check.group !== detail.group ||
-          check.link !== detail.link
+          check.link !== detail.link ||
+          detail.depends_on.some((id) => !next.has(id)) ||
+          !matchesSource(next.get(detail.id), detail.source)
         )
           throw new Error("Invalid check");
-        next.set(detail.id, checkSource(detail, next.get(detail.id), history.samples));
+        next.set(detail.id, checkSource(detail, detail.source, history.samples));
         const current = state.selection;
         const kind = checkReports(nextKinds.get(detail.id) ?? kinds.get(detail.id), [
           detail.latest,

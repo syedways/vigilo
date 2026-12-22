@@ -807,12 +807,53 @@
               null
             ]
           },
+          "report_within_ms": {
+            "anyOf": [
+              {
+                "format": "int64",
+                "minimum": 1000,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Maximum interval between reports in milliseconds, or null when disabled.",
+            "examples": [
+              null
+            ]
+          },
+          "source": {
+            "description": "The assigned reporting source, or server for HTTP and TCP probes.",
+            "examples": [
+              "server"
+            ],
+            "maxLength": 128,
+            "pattern": "^[a-z0-9_-]+$",
+            "type": "string"
+          },
           "stale": {
             "description": "Whether a scheduled probe is overdue or a reporting deadline has expired.",
             "examples": [
               false
             ],
             "type": "boolean"
+          },
+          "success_within_ms": {
+            "anyOf": [
+              {
+                "format": "int64",
+                "minimum": 1000,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Maximum interval between successes in milliseconds, or null when disabled.",
+            "examples": [
+              null
+            ]
           },
           "timeout_ms": {
             "description": "Maximum probe duration in milliseconds, or zero for a reported check.",
@@ -830,6 +871,9 @@
           "kind",
           "group",
           "link",
+          "source",
+          "report_within_ms",
+          "success_within_ms",
           "interval_ms",
           "timeout_ms",
           "expected_status",
@@ -4632,7 +4676,10 @@
                   "name": "api",
                   "recovery_threshold": 2,
                   "reminder_interval_ms": null,
+                  "report_within_ms": null,
+                  "source": "server",
                   "stale": false,
+                  "success_within_ms": null,
                   "timeout_ms": 5000
                 },
                 "schema": {
