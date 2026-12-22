@@ -426,11 +426,15 @@ services.vigilo.reporters.nas.jobs.nonempty = "vigilo-check-nonempty";
 ```
 
 Use a name without a trailing hyphen for a check you bind to a job.
-The reporter records one job outcome per service completion. Only delivery
-loads the token. The server receives success for exit 0 and failure for
-exit 1 (unhealthy) or 2 (unavailable). Individual output states stay local.
-A failed run still satisfies the reporting deadline. A timer that stops
-producing results can trigger a missing report.
+The reporter records the outcome of the whole check. Only delivery loads
+the token. The server receives success for exit 0 and failure for exit 1
+(unhealthy) or 2 (unavailable). Individual output states stay local.
+
+A delivered failure still satisfies the reporting deadline. If a quick
+retry or manual restart triggers the same handler while it's running,
+[systemd can combine the starts](#configure-each-machine-directly) and
+lose the second report. A timer that stops producing results can trigger
+a missing report.
 
 To retire the check, stop `vigilo-check-nonempty.timer`, let any active run
 finish and drain the reporting queue before removing the declarations on

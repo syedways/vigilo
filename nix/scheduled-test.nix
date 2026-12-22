@@ -134,7 +134,11 @@ in
     machine.start()
     machine.wait_for_unit("multi-user.target")
     machine.wait_for_unit(f"{unit}.timer")
-    machine.succeed("systemctl show -p Result --value vigilo-recover-checks | grep -x success")
+    recovery = "vigilo-recover-checks.service"
+    machine.succeed(
+        f"test $(systemctl show -p ExecMainStartTimestampMonotonic --value {recovery}) -gt 0",
+        f"systemctl show -p Result --value {recovery} | grep -x success",
+    )
     machine.succeed("test $(stat -c %a /var/lib/vigilo-checks) = 700")
     machine.fail(f"systemctl cat {unit}.service | grep LoadCredential")
     machine.fail(f"{launcher} run unknown")
