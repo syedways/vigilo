@@ -600,8 +600,10 @@ in
     machine.succeed(f"systemctl start {server}", timeout=timeout)
     machine.wait_for_open_port(8080, addr="127.0.0.1", timeout=timeout)
     read_source = "${lib.getExe pkgs.curl} -fsS -u admin:test-admin-password http://127.0.0.1:8080/api/v1/sources/backup"
+    # delivery can enter a five-minute backoff just before the server restarts
     machine.wait_until_succeeds(
-        f"{read_source} | ${lib.getExe pkgs.jq} -e 'all(.checks[]; .latest != null)'", timeout=timeout
+        f"{read_source} | ${lib.getExe pkgs.jq} -e 'all(.checks[]; .latest != null)'",
+        timeout=timedelta(minutes=5) + timeout,
     )
     actual = json.loads(machine.succeed(read_source, timeout=timeout))
     results = {job["id"]: job["latest"] for job in actual["checks"]}
