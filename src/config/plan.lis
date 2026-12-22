@@ -56,6 +56,7 @@ fn local_plan(input: SectionsInput, fields: Fields) -> Result<Plan, error> {
   let settings = input.source
   let source = present(source_table, "id", settings.id).unwrap_or("local")
   agent.validate_source(source)?
+  if source == "_type" { return Err(errors.New("reserved source ID")) }
   let delivery = if ["server_url", "token_file", "token_credential"].any(
     |key| source_table.get(key).is_some(),
   ) {

@@ -59,6 +59,7 @@ it("rejects ambiguous declarations and invalid schedules without reading secrets
     service + "failure_threshold = 0",
     service + "id = 'local-copy'\n[checks.copy]\nfile = '/x'",
     "[source]\ninterval = '5m'\n" + service,
+    "[source]\nid = '_type'\n" + service,
     "[source]\nid = 'server'\n" + service,
     "[source]\ntoken_file = '/private'\n" + service,
     "[source]\nserver_url = 'http://remote'\ntoken_file = '/private'\n" + service,

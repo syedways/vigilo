@@ -42,6 +42,7 @@ assert reporter.checks.nas-nginx.expect == "active";
 assert reporter.checks.nas-snapshot.expect == "present";
 assert reporter.checks.nas-snapshot.max_age == "12h";
 assert reporter.jobs.nas-backup == "backup";
+assert names.reporters == { } && names.summary.local.units == { };
 assert names.scripts.local ? ${long} && names.scripts.local ? index;
 assert names.summary.local.checks ? ${"local-" + long};
 assert names.summary.local.checks ? ${lib.strings.replicate 128 "b"};

@@ -172,6 +172,9 @@ let
     builtins.attrValues compiled
   );
   connected = lib.filterAttrs (_: value: value.connection != { }) compiled;
+  reporters = lib.filterAttrs (
+    source: sender: connected ? ${source} || sender.jobs != { } || sender.checks != { }
+  ) plan.reporters;
 in
 if !(lib.allUnique (builtins.attrNames plan.checks ++ scriptIds)) then
   throw "Duplicate Vigilo check IDs"
@@ -179,9 +182,7 @@ else
   {
     checks = lib.mapAttrs (id: check: check // (policies.${id} or { })) plan.checks;
     sources = lib.mapAttrs (_: value: { inherit (value.connection) tokenFile; }) connected;
-    reporters = lib.mapAttrs (
-      source: reporter: reporter // compiled.${source}.connection
-    ) plan.reporters;
+    reporters = lib.mapAttrs (source: reporter: reporter // compiled.${source}.connection) reporters;
     scripts = lib.mapAttrs (
       _: value:
       builtins.listToAttrs (map (entry: lib.nameValuePair entry.name entry.fields) value.scripts)
@@ -190,6 +191,7 @@ else
       source: summary:
       summary
       // {
+        units = if reporters ? ${source} then summary.units else { };
         checks =
           summary.checks
           // builtins.listToAttrs (
