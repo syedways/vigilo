@@ -102,10 +102,7 @@ fn invoke(
     deadline,
   }
   let request = plan.request(trigger)
-  require(
-    execution.reserve_with(db, request, || plan.sample().checked())?,
-    "reservation",
-  )?
+  reserve(db, request, || plan.sample().checked())?
   let permit = |id: execution.Runtime, verify: fn() -> Result<(), error>| -> Result<bool, error> {
     require(execution.ready(db, run, id)?, "ready")?
     if scenario == "lost" { os.Exit(77) }

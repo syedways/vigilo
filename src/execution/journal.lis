@@ -61,25 +61,31 @@ fn initialize(db: mut Ref<sql.DB>) -> Result<(), error> {
   tx.Commit()
 }
 
+pub enum Reservation {
+  Reserved,
+  Expired,
+  Busy,
+}
+
 // keep run, unit and trigger identities after cleanup. only capacity is reusable.
 pub fn reserve(
   db: mut Ref<sql.DB>,
   request: Request,
   now_ms: int64,
 ) -> Result<bool, error> {
-  reserve_with(db, request, || Ok(now_ms))
+  Ok(reserve_with(db, request, || Ok(now_ms))? == Reservation.Reserved)
 }
 
 pub fn reserve_with(
   db: mut Ref<sql.DB>,
   request: Request,
   now: fn() -> Result<int64, error>,
-) -> Result<bool, error> {
+) -> Result<Reservation, error> {
   if !request.valid() { return Err(errors.New("invalid execution identity")) }
   let mut tx = db.Begin()?
   defer tx.Rollback()
   let now_ms = now()?
-  if now_ms >= request.deadline_ms { return Ok(false) }
+  if now_ms >= request.deadline_ms { return Ok(Reservation.Expired) }
   let result = tx.Exec(
     "INSERT INTO attempts(run, task_id, trigger_id, revision, unit, deadline_ms)
      SELECT ?, ?, ?, ?, ?, ?
@@ -94,9 +100,9 @@ pub fn reserve_with(
     MAX_ACTIVE,
   )?
   let count = result.RowsAffected()?
-  if count != 1 { return Ok(false) }
+  if count != 1 { return Ok(Reservation.Busy) }
   tx.Commit()?
-  Ok(true)
+  Ok(Reservation.Reserved)
 }
 
 pub fn ready(

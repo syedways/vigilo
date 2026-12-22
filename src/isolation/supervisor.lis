@@ -116,6 +116,21 @@ fn failure(outcome: execution.Outcome) -> error {
   errors.New(message)
 }
 
+fn reserve(
+  db: mut Ref<sql.DB>,
+  request: execution.Request,
+  now: fn() -> Result<int64, error>,
+) -> Result<(), error> {
+  match execution.reserve_with(db, request, now) {
+    Ok(execution.Reservation.Reserved) => Ok(()),
+    Ok(execution.Reservation.Expired) => Err(failure(execution.Outcome.Timeout)),
+    Ok(execution.Reservation.Busy) => Err(errors.New(
+      "duplicate trigger or no available check slot",
+    )),
+    Err(_) => Err(errors.New("cannot reserve check")),
+  }
+}
+
 fn supervise(
   ctx: context.Context,
   db: mut Ref<sql.DB>,
@@ -126,10 +141,7 @@ fn supervise(
   let Some(directory) = plan.deployment else {
     return Err(errors.New("missing deployment"))
   }
-  let reserved = execution
-    .reserve_with(db, request, || plan.sample().checked())
-    .map_err(|_| errors.New("cannot reserve check"))?
-  require(reserved, "duplicate trigger or no available check slot")?
+  reserve(db, request, || plan.sample().checked())?
   let canceled = || -> Result<bool, error> {
     if ctx.Err().is_some() {
       plan.cancel(db)?
