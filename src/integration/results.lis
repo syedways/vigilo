@@ -1,0 +1,149 @@
+import "go:encoding/json"
+import "go:errors"
+import "go:maps"
+import "go:slices"
+
+pub struct Observation {
+  pub key: string,
+  pub reason: Option<string>,
+  pub evidence: Evidence,
+}
+
+pub enum Evidence {
+  Healthy(Map<string, Measurement>),
+  Unhealthy(Map<string, Measurement>),
+  Unavailable,
+}
+
+pub enum Measurement {
+  Integer { value: int64, unit: string },
+  Number { value: float64, unit: string },
+}
+
+impl Observation {
+  pub fn status(self) -> string {
+    match self.evidence {
+      Evidence.Healthy(_) => "healthy",
+      Evidence.Unhealthy(_) => "unhealthy",
+      Evidence.Unavailable => "unavailable",
+    }
+  }
+}
+
+impl MeasurementSpec {
+  fn measure(self, raw: json.RawMessage) -> Result<Measurement, error> {
+    let value = self.kind.read(raw)?
+    if value < self.min || value > self.max {
+      return Err(errors.New("measurement outside declared bounds"))
+    }
+    let unit = self.unit
+    match self.kind {
+      Kind.Integer => Ok(Measurement.Integer { value: value as int64, unit }),
+      Kind.Number => Ok(Measurement.Number { value, unit }),
+    }
+  }
+}
+
+fn observation(
+  key: string,
+  specs: Map<string, MeasurementSpec>,
+  raw: json.RawMessage,
+) -> Result<Observation, error> {
+  let result = object(raw, ["state", "reason", "measurements"])?
+  let reason = match result.get("reason") {
+    Some(code) => Some(id(code)?),
+    None => None,
+  }
+  let state = decode<string>(result["state"])?
+  if state == "unavailable" {
+    if result.get("measurements").is_some() {
+      return Err(errors.New("unavailable result cannot include measurements"))
+    }
+    return Ok(Observation { key, reason, evidence: Evidence.Unavailable })
+  }
+  let readings = object(result["measurements"], [])?
+  let mismatch = errors.New("measurements must match declarations")
+  if readings.length() != specs.length() { return Err(mismatch) }
+  let mut values = Map.new<string, Measurement>()
+  for (name, reading) in readings {
+    let spec = specs.get(name).ok_or(mismatch)?
+    values[name] = spec.measure(reading)?
+  }
+  let evidence = match state {
+    "healthy" => Evidence.Healthy(values),
+    "unhealthy" => Evidence.Unhealthy(values),
+    _ => return Err(errors.New("invalid result state")),
+  }
+  Ok(Observation { key, reason, evidence })
+}
+
+impl Manifest {
+  fn json_message(
+    self,
+    data: Slice<byte>,
+    fields: Slice<string>,
+  ) -> Result<Map<string, json.RawMessage>, error> {
+    if self.mode != Mode.Json {
+      return Err(errors.New("expected a json collector"))
+    }
+    let body = message(data, fields)?
+    let version = integer(body["protocol"])?
+    if version != 1 { return Err(errors.New("unsupported protocol")) }
+    Ok(body)
+  }
+
+  pub fn validate_request(self, contents: Slice<byte>) -> Result<(), error> {
+    let request = self.json_message(contents, [
+      "protocol",
+      "instance",
+      "settings",
+      "outputs",
+    ])?
+    let _ = id(request["instance"])?
+    for (_, setting) in object(request["settings"], [])? {
+      let _ = decode<string>(setting)?
+    }
+    let names = ids(request["outputs"])?
+    let declared = self.outputs
+    if names.length() != declared.length() || names.any(|key| declared
+      .get(key)
+      .is_none()) {
+      return Err(errors.New("request outputs must match declarations"))
+    }
+    Ok(())
+  }
+
+  pub fn response(
+    self,
+    contents: Slice<byte>,
+  ) -> Result<Slice<Observation>, error> {
+    let response = self.json_message(contents, ["protocol", "results"])?
+    let results = object(response["results"], [])?
+    let mismatch = errors.New("results must match declarations")
+    if results.length() != self.outputs.length() { return Err(mismatch) }
+    let mut observations = Slice.new<Observation>().reserve(results.length())
+    for key in slices.Sorted(maps.Keys(results)) {
+      let specs = self.outputs.get(key).ok_or(mismatch)?
+      observations = observations.append(observation(key, specs, results[key])?)
+    }
+    Ok(observations)
+  }
+
+  pub fn exit_status(self, code: int) -> Result<Slice<Observation>, error> {
+    if self.mode != Mode.ExitStatus || code < 0 || code > 255 {
+      return Err(errors.New(
+        "expected a normal exit status between 0 and 255 for an exit-status collector",
+      ))
+    }
+    let [key] = slices.Collect(maps.Keys(self.outputs)) else {
+      return Err(errors.New("missing exit-status output"))
+    }
+    let values = Map.new<string, Measurement>()
+    let evidence = if code == 0 {
+      Evidence.Healthy(values)
+    } else {
+      Evidence.Unhealthy(values)
+    }
+    Ok([Observation { key, reason: None, evidence }])
+  }
+}

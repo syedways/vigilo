@@ -1,0 +1,155 @@
+import "go:strings"
+
+const VALID_MANIFEST = "{
+  \"id\":\"example.sensor\", \"mode\":\"json\",
+  \"protocol\":{\"min\":1,\"max\":2}, \"credentials\":[\"access\"],
+  \"outputs\":{
+    \"load\":{\"measurements\":{
+      \"jobs\":{\"type\":\"integer\",\"unit\":\"count\",\"min\":0,\"max\":5},
+      \"cpu\":{\"type\":\"number\",\"unit\":\"percent\",\"min\":0.5,\"max\":100}
+    }},
+    \"sensor\":{\"measurements\":{}}
+  }
+}"
+
+const VALID_REQUEST = "{\"protocol\":1,\"instance\":\"worker\",\"settings\":{\"name\":\"example\"},\"outputs\":[\"sensor\",\"load\"]}"
+
+const RESPONSE = "{\"protocol\":1,\"results\":{
+  \"sensor\":{\"state\":\"unavailable\",\"reason\":\"permission_denied\"},
+  \"load\":{\"state\":\"unhealthy\",\"measurements\":{\"jobs\":5,\"cpu\":0.5}}
+}}"
+
+#[test]
+fn reads_typed_observations_by_declared_key() -> Result<(), error> {
+  let manifest = parse_manifest(VALID_MANIFEST.bytes())?
+  assert manifest.mode == Mode.Json
+  assert manifest.id == "example.sensor"
+  let assert ["access"] = manifest.credentials
+  manifest.validate_request(VALID_REQUEST.bytes())?
+  let assert [load, sensor] = manifest.response(RESPONSE.bytes())?
+  assert load.key == "load" && load.reason.is_none()
+  let assert Evidence.Unhealthy(values) = load.evidence
+  let assert Some(Measurement.Integer { value: 5, unit: "count" }) = values.get(
+    "jobs",
+  )
+  let assert Some(Measurement.Number { value, unit: "percent" }) = values.get(
+    "cpu",
+  )
+  assert value > 0.499 && value < 0.501
+  assert sensor.key == "sensor" && sensor.reason == Some("permission_denied")
+  let assert Evidence.Unavailable = sensor.evidence
+  assert manifest.exit_status(0).is_err()
+  Ok(())
+}
+
+#[test]
+fn rejects_ambiguous_and_unsupported_declarations() {
+  for (before, after) in [
+    ("example.sensor", "sensor"),
+    ("example.sensor", "example..sensor"),
+    ("json", "exit-status"),
+    ("json", "unknown"),
+    ("\"min\":1", "\"min\":2"),
+    ("\"max\":2", "\"max\":0"),
+    ("\"access\"", "\"access\",\"access\""),
+    ("[\"access\"]", "null"),
+    ("credentials", "Credentials"),
+    ("access", "/run/key"),
+    ("integer", "string"),
+    ("count", ""),
+    ("\"max\":5", "\"max\":-1"),
+    ("\"max\":5", "\"max\":9007199254740992"),
+    ("\"max\":5", "\"max\":5,\"max\":5"),
+    ("\"min\":0.5", "\"min\":null"),
+    ("\"min\":0.5", "\"min\":1e400"),
+  ] {
+    let raw = strings.Replace(VALID_MANIFEST, before, after, 1)
+    assert parse_manifest(raw.bytes()).is_err()
+  }
+}
+
+#[test]
+fn requires_complete_request_and_response() -> Result<(), error> {
+  let manifest = parse_manifest(VALID_MANIFEST.bytes())?
+  for (before, after) in [
+    ("1", "2"),
+    ("instance", "source"),
+    ("worker", "outside/instance"),
+    ("load", "unknown"),
+    ("load", "sensor"),
+    (",\"load\"", ""),
+    ("\"name\":\"example\"", "\"name\":\"a\",\"n\\u0061me\":\"b\""),
+    ("\"example\"", "{\"a\":1}"),
+    ("\"example\"", "null"),
+  ] {
+    let raw = strings.Replace(VALID_REQUEST, before, after, 1)
+    assert manifest.validate_request(raw.bytes()).is_err()
+  }
+  for (before, after) in [
+    ("1", "2"),
+    ("sensor", "other"),
+    ("sensor", "load"),
+    ("unavailable", "healthy"),
+    ("unhealthy", "unavailable"),
+    ("unhealthy", "invalid"),
+    ("permission_denied", "raw text"),
+    ("state", "State"),
+    ("reason", "unknown"),
+    ("jobs", "other"),
+    ("jobs", "cpu"),
+    ("5,", "6,"),
+    ("5,", "1.5,"),
+    ("5,", "null,"),
+    ("5,", "\"5\","),
+    ("0.5", "0.499"),
+    ("0.5", "1e400"),
+    ("0.5", "false"),
+    (",\"cpu\":0.5", ""),
+    ("\"jobs\":5", "\"jobs\":4,\"jobs\":5"),
+    (
+      "\"sensor\":{\"state\":\"unavailable\",\"reason\":\"permission_denied\"},",
+      "",
+    ),
+  ] {
+    let raw = strings.Replace(RESPONSE, before, after, 1)
+    assert manifest.response(raw.bytes()).is_err()
+  }
+  for suffix in ["{}", "null", "tail"] {
+    assert parse_manifest((VALID_MANIFEST + suffix).bytes()).is_err()
+    assert manifest.validate_request((VALID_REQUEST + suffix).bytes()).is_err()
+    assert manifest.response((RESPONSE + suffix).bytes()).is_err()
+  }
+  Ok(())
+}
+
+#[test]
+fn validates_protocol_ids() -> Result<(), error> {
+  let manifest = parse_manifest(VALID_MANIFEST.bytes())?
+  let longest = strings.Repeat("a", 128)
+  for valid in ["a0-_", longest] {
+    let request = strings.Replace(VALID_REQUEST, "worker", valid, 1)
+    manifest.validate_request(request.bytes())?
+  }
+  for invalid in ["", "A", "unit.name", "ñ", longest + "a"] {
+    let request = strings.Replace(VALID_REQUEST, "worker", invalid, 1)
+    assert manifest.validate_request(request.bytes()).is_err()
+  }
+  Ok(())
+}
+
+fn padded(value: string) -> string {
+  value + strings.Repeat(" ", 65536 - value.length())
+}
+
+#[test]
+fn accepts_the_exact_message_limit() -> Result<(), error> {
+  let manifest = parse_manifest(padded(VALID_MANIFEST).bytes())?
+  manifest.validate_request(padded(VALID_REQUEST).bytes())?
+  let _ = manifest.response(padded(RESPONSE).bytes())?
+  assert parse_manifest((padded(VALID_MANIFEST) + " ").bytes()).is_err()
+  assert manifest
+    .validate_request((padded(VALID_REQUEST) + " ").bytes())
+    .is_err()
+  assert manifest.response((padded(RESPONSE) + " ").bytes()).is_err()
+  Ok(())
+}

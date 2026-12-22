@@ -1,0 +1,138 @@
+import "go:encoding/json"
+import "go:errors"
+import "go:math"
+
+pub enum Mode {
+  Json,
+  ExitStatus,
+}
+
+pub struct Manifest {
+  pub id: string,
+  pub mode: Mode,
+  pub credentials: Slice<string>,
+  outputs: Map<string, Map<string, MeasurementSpec>>,
+}
+
+enum Kind {
+  Integer,
+  Number,
+}
+
+pub struct MeasurementSpec {
+  kind: Kind,
+  unit: string,
+  min: float64,
+  max: float64,
+}
+
+// all integers in this range survive a round trip through binary64.
+fn integer(raw: json.RawMessage) -> Result<int64, error> {
+  safe_integer(decode<int64>(raw)?)
+}
+
+fn safe_integer(value: int64) -> Result<int64, error> {
+  if value < -9007199254740991 || value > 9007199254740991 {
+    return Err(errors.New("integer outside safe range"))
+  }
+  Ok(value)
+}
+
+impl Kind {
+  fn read(self, raw: json.RawMessage) -> Result<float64, error> {
+    match self {
+      Kind.Integer => Ok(integer(raw)? as float64),
+      Kind.Number => decode<float64>(raw),
+    }
+  }
+
+  fn bound(self, raw: Unknown) -> Result<float64, error> {
+    if let Some(bytes) = assert_type<json.RawMessage>(raw) {
+      return self.read(bytes)
+    }
+    if let Some(n) = assert_type<int64>(raw) {
+      if self == Kind.Integer { let _ = safe_integer(n)? }
+      return Ok(n as float64)
+    }
+    if let Some(n) = assert_type<float64>(raw) {
+      if self == Kind.Number && !math.IsNaN(n) && !math.IsInf(n, 0) {
+        return Ok(n)
+      }
+    }
+    Err(errors.New("invalid measurement bound"))
+  }
+}
+
+pub fn new_measurement(
+  name: string,
+  unit: string,
+  lower: Unknown,
+  upper: Unknown,
+) -> Result<MeasurementSpec, error> {
+  let kind = match name {
+    "integer" => Kind.Integer,
+    "number" => Kind.Number,
+    _ => return Err(errors.New("invalid measurement type")),
+  }
+  if !valid_id(unit) { return Err(errors.New("invalid measurement unit")) }
+  let min = kind.bound(lower)?
+  let max = kind.bound(upper)?
+  if min > max { return Err(errors.New("inverted measurement bounds")) }
+  Ok(MeasurementSpec { kind, unit, min, max })
+}
+
+pub fn parse_manifest(contents: Slice<byte>) -> Result<Manifest, error> {
+  let fields = message(contents, [
+    "id",
+    "protocol",
+    "mode",
+    "credentials",
+    "outputs",
+  ])?
+  let name = decode<string>(fields["id"])?
+  let [namespace, local] = name.split(".") else {
+    return Err(errors.New("expected a namespaced integration ID"))
+  }
+  if !valid_id(namespace) || !valid_id(local) {
+    return Err(errors.New("invalid integration ID"))
+  }
+  let versions = object(fields["protocol"], ["min", "max"])?
+  let min = integer(versions["min"])?
+  let max = integer(versions["max"])?
+  if min != 1 || max < 1 {
+    return Err(errors.New("manifest must support protocol 1"))
+  }
+  let mode = match decode<string>(fields["mode"])? {
+    "json" => Mode.Json,
+    "exit-status" => Mode.ExitStatus,
+    _ => return Err(errors.New("invalid result mode")),
+  }
+  let credentials = ids(fields["credentials"])?
+  let declared = object(fields["outputs"], [])?
+  if declared.is_empty() {
+    return Err(errors.New("missing output declarations"))
+  }
+  let mut outputs = Map.new<string, Map<string, MeasurementSpec>>()
+  for (key, output) in declared {
+    let declaration = object(output, ["measurements"])?
+    let measurements = object(declaration["measurements"], [])?
+    if mode == Mode.ExitStatus && (declared.length() != 1 ||
+    !measurements.is_empty()) {
+      return Err(errors.New(
+        "exit-status requires one output without measurements",
+      ))
+    }
+    let mut specs = Map.new<string, MeasurementSpec>()
+    for (metric, spec) in measurements {
+      let definition = object(spec, ["type", "unit", "min", "max"])?
+      specs[metric] = new_measurement(
+        decode<string>(definition["type"])?,
+        decode<string>(definition["unit"])?,
+        definition["min"],
+        definition["max"],
+      )?
+    }
+    outputs[key] = specs
+  }
+  Ok(Manifest { id: name, mode, credentials, outputs })
+}

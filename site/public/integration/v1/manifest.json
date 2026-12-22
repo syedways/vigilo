@@ -1,0 +1,88 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://vigilo.syed.page/integration/v1/manifest.json",
+  "title": "Vigilo collector manifest",
+  "$defs": {
+    "id": {"type": "string", "pattern": "^[a-z0-9_-]{1,128}$"},
+    "integer": {
+      "type": "integer",
+      "minimum": -9007199254740991,
+      "maximum": 9007199254740991
+    },
+    "measurement": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "unit", "min", "max"],
+      "properties": {
+        "type": {"enum": ["integer", "number"]},
+        "unit": {"$ref": "#/$defs/id"},
+        "min": {"type": "number"},
+        "max": {"type": "number"}
+      },
+      "if": {"properties": {"type": {"const": "integer"}}},
+      "then": {
+        "properties": {
+          "min": {"$ref": "#/$defs/integer"},
+          "max": {"$ref": "#/$defs/integer"}
+        }
+      }
+    }
+  },
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["id", "protocol", "mode", "credentials", "outputs"],
+  "properties": {
+    "id": {
+      "type": "string",
+      "pattern": "^[a-z0-9_-]{1,128}\\.[a-z0-9_-]{1,128}$"
+    },
+    "protocol": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["min", "max"],
+      "properties": {
+        "min": {"const": 1},
+        "max": {"type": "integer", "minimum": 1, "maximum": 9007199254740991}
+      }
+    },
+    "mode": {"enum": ["json", "exit-status"]},
+    "credentials": {
+      "type": "array",
+      "maxItems": 64,
+      "uniqueItems": true,
+      "items": {"$ref": "#/$defs/id"}
+    },
+    "outputs": {
+      "type": "object",
+      "minProperties": 1,
+      "maxProperties": 64,
+      "propertyNames": {"$ref": "#/$defs/id"},
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["measurements"],
+        "properties": {
+          "measurements": {
+            "type": "object",
+            "maxProperties": 64,
+            "propertyNames": {"$ref": "#/$defs/id"},
+            "additionalProperties": {"$ref": "#/$defs/measurement"}
+          }
+        }
+      }
+    }
+  },
+  "if": {"properties": {"mode": {"const": "exit-status"}}},
+  "then": {
+    "properties": {
+      "outputs": {
+        "type": "object",
+        "maxProperties": 1,
+        "additionalProperties": {
+          "type": "object",
+          "properties": {"measurements": {"type": "object", "maxProperties": 0}}
+        }
+      }
+    }
+  }
+}

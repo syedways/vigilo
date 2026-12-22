@@ -1,0 +1,36 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://vigilo.syed.page/integration/v1/response.json",
+  "title": "Vigilo collector response",
+  "$defs": {"id": {"type": "string", "pattern": "^[a-z0-9_-]{1,128}$"}},
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["protocol", "results"],
+  "properties": {
+    "protocol": {"const": 1},
+    "results": {
+      "type": "object",
+      "minProperties": 1,
+      "maxProperties": 64,
+      "propertyNames": {"$ref": "#/$defs/id"},
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["state"],
+        "properties": {
+          "state": {"enum": ["healthy", "unhealthy", "unavailable"]},
+          "reason": {"$ref": "#/$defs/id"},
+          "measurements": {
+            "type": "object",
+            "maxProperties": 64,
+            "propertyNames": {"$ref": "#/$defs/id"},
+            "additionalProperties": {"type": "number"}
+          }
+        },
+        "if": {"properties": {"state": {"const": "unavailable"}}},
+        "then": {"properties": {"measurements": false}},
+        "else": {"required": ["measurements"]}
+      }
+    }
+  }
+}

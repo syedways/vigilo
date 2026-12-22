@@ -11,6 +11,7 @@ const DEFAULT_LISTEN = "127.0.0.1:8080"
 const DEFAULT_STORAGE_PATH = "/var/lib/vigilo/vigilo.db"
 
 pub enum Config {
+  Checks(Map<string, Script>),
   Collect { source: string, checks: Map<string, Collector> },
   Server(server.Config),
   Agent(agent.Config),
@@ -22,6 +23,7 @@ struct SectionsInput {
   server: ServerInput,
   agent: AgentInput,
   collect: CollectInput,
+  checks: Map<string, ScriptInput>,
 }
 
 #[toml]

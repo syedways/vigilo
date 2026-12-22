@@ -1,0 +1,179 @@
+import "go:errors"
+import "go:flag"
+import "go:fmt"
+import "go:io"
+import "go:os"
+import "go:strconv"
+
+import "config"
+import "integration"
+
+fn integration_command() -> Command {
+  Command {
+    name: "integration",
+    desc: "Test script checks and packaged collectors offline",
+    action: Action.Group([
+      Command {
+        name: "check",
+        desc: "Validate a script check or saved collector evidence",
+        action: Action.Run {
+          args_usage: "[--config PATH [--check ID]] [--exit-status N | --response PATH]",
+          details: "Use --exit-status for a confirmed normal exit, or --response - to read JSON from stdin.
+Valid unhealthy results pass validation. This command never executes the program.
+Package authors can use --manifest PATH [--request PATH --response PATH | --exit-status N].",
+          handler: integration_check,
+        },
+      },
+      Command {
+        name: "request",
+        desc: "Print a structured check's JSON request for testing",
+        action: Action.Run {
+          args_usage: "--config PATH [--check ID]",
+          details: "Includes the check's settings. Keep secrets out of settings.
+Select --check when the file defines more than one check.",
+          handler: integration_request,
+        },
+      },
+    ]),
+  }
+}
+
+fn read_message(reader: io.Reader) -> Result<Slice<byte>, error> {
+  let limit = integration.MAX_MESSAGE_BYTES as int64 + 1
+  match io.ReadAll(io.LimitReader(reader, limit)) {
+    Partial.Ok(contents) => Ok(contents),
+    Partial.Err(_) | Partial.Both(_, _) => Err(errors.New("cannot read fixture")),
+  }
+}
+
+fn fixture(path: string) -> Result<Slice<byte>, error> {
+  let file = os.Open(path).map_err(|_| errors.New("cannot read fixture"))?
+  defer {
+    let _ = file.Close()
+  }
+  read_message(file)
+}
+
+fn integration_flags(
+  args: Slice<string>,
+  names: Slice<string>,
+) -> Result<Map<string, string>, error> {
+  let mut flags = flag.NewFlagSet("integration", flag.ContinueOnError)
+  flags.SetOutput(io.Discard)
+  let mut values = Map.new<string, string>()
+  let invalid = errors.New("invalid or repeated integration option")
+  for name in names {
+    flags.Func(name, "", |value| {
+      if value == "" || values.get(name).is_some() { return Err(invalid) }
+      values[name] = value
+      Ok(())
+    })
+  }
+  flags.Parse(args).map_err(|_| invalid)?
+  if flags.NArg() != 0 { return Err(invalid) }
+  Ok(values)
+}
+
+fn script_check(
+  path: string,
+  selected: Option<string>,
+) -> Result<config.Script, error> {
+  let loaded = config
+    .load(path)
+    .map_err(|_| errors.New(
+      "cannot load checks, run vigilo config check for details",
+    ))?
+  let config.Config.Checks(checks) = loaded else {
+    return Err(errors.New("expected a script checks file"))
+  }
+  if let Some(name) = selected {
+    return checks.get(name).ok_or_else(|| errors.New("unknown check"))
+  }
+  for (_, check) in checks {
+    if checks.length() == 1 { return Ok(check) }
+  }
+  Err(errors.New("select one check with --check"))
+}
+
+fn integration_request(args: Slice<string>) -> Result<(), error> {
+  let values = integration_flags(args, ["config", "check"])?
+  let path = values.get("config").ok_or_else(|| errors.New("expected --config"))?
+  let script = script_check(path, values.get("check"))?
+  if script.manifest.mode != integration.Mode.Json {
+    return Err(errors.New("only structured checks accept a request"))
+  }
+  let _ = fmt.Fprint(os.Stdout, script.request as string)?
+  Ok(())
+}
+
+fn integration_check(args: Slice<string>) -> Result<(), error> {
+  let values = integration_flags(args, [
+    "config",
+    "check",
+    "manifest",
+    "request",
+    "response",
+    "exit-status",
+  ])?
+  let invalid = errors.New(
+    "choose a script check, a package manifest or a normal exit status",
+  )
+  let status = values.get("exit-status")
+  let response = values.get("response")
+  if response.is_some() && status.is_some() { return Err(invalid) }
+  let request = values.get("request")
+  let manifest = match (
+    values.get("config"),
+    values.get("manifest"),
+    values.get("check"),
+  ) {
+    (Some(path), None, name) if request.is_none() => {
+      let script = script_check(path, name)?
+      if status.is_none() && response.is_none() {
+        return output("valid check", Ok(()))
+      }
+      script.manifest
+    },
+    (None, Some(path), None) if request.is_some() == response.is_some() => {
+      let packaged = integration
+        .parse_manifest(fixture(path)?)
+        .wrap_err("manifest")?
+      if let Some(input) = request {
+        packaged.validate_request(fixture(input)?).wrap_err("request")?
+      } else if status.is_none() { return output("valid manifest", Ok(())) }
+      packaged
+    },
+    (None, None, None) if status.is_some() && request.is_none() => integration.exit_manifest(
+      "check",
+    )?,
+    _ => return Err(invalid),
+  }
+  let observations = match (status, response) {
+    (Some(raw), None) => {
+      let code = strconv
+        .ParseUint(raw, 10, 8)
+        .map_err(|_| errors.New("invalid exit status"))?
+      manifest.exit_status(code as int)?
+    },
+    (None, Some(path)) if manifest.mode == integration.Mode.Json => {
+      let bytes = if path == "-" {
+        read_message(os.Stdin)?
+      } else {
+        fixture(path)?
+      }
+      manifest.response(bytes).wrap_err("response")?
+    },
+    _ => return Err(invalid),
+  }
+  let mut counts = Map.new<string, int>()
+  for observation in observations {
+    counts[observation.status()] += 1
+  }
+  let healthy = counts["healthy"]
+  let unhealthy = counts["unhealthy"]
+  let unavailable = counts["unavailable"]
+  output(
+    f"valid results: {healthy} healthy, {unhealthy} unhealthy, {unavailable} unavailable",
+    Ok(()),
+  )
+}

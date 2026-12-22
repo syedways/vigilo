@@ -16,7 +16,9 @@ fn extract_server_config(
     config.Config.Server(settings) | config.Config.Both { server: settings, .. } => Ok(
       settings,
     ),
-    config.Config.Agent(_) | config.Config.Collect { .. } => Err(errors.New(
+    config.Config.Agent(_) |
+    config.Config.Collect { .. } |
+    config.Config.Checks(_) => Err(errors.New(
       f"validate config {path}: requires a server section",
     )),
   }
@@ -36,9 +38,11 @@ fn agent_command() -> Command {
   role_command("agent", "Start the Vigilo agent", |ctx, loaded, path, creds| {
     let settings = match loaded {
       config.Config.Agent(settings) | config.Config.Both { agent: settings, .. } => settings,
-      config.Config.Server(_) | config.Config.Collect { .. } => return Err(
-        errors.New(f"validate config {path}: requires an agent section"),
-      ),
+      config.Config.Server(_) |
+      config.Config.Collect { .. } |
+      config.Config.Checks(_) => return Err(errors.New(
+        f"validate config {path}: requires an agent section",
+      )),
     }
     agent.run(ctx, settings, creds)
   })

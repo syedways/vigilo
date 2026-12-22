@@ -1,0 +1,72 @@
+import "go:encoding/json"
+import "go:errors"
+import "go:maps"
+import "go:slices"
+
+#[json]
+struct Request {
+  protocol: int,
+  instance: string,
+  settings: Map<string, string>,
+  outputs: Slice<string>,
+}
+
+pub fn exit_manifest(key: string) -> Result<Manifest, error> {
+  if !valid_id(key) { return Err(errors.New("invalid output ID")) }
+  let outputs = Map.from([(key, Map.new<string, MeasurementSpec>())])
+  Ok(
+    Manifest {
+      id: "local." + key,
+      mode: Mode.ExitStatus,
+      credentials: [],
+      outputs,
+    },
+  )
+}
+
+fn check_ids<T>(entries: Map<string, T>) -> Result<(), error> {
+  if entries.length() > MAX_ENTRIES { return Err(errors.New("too many IDs")) }
+  for (key, _) in entries {
+    if !valid_id(key) { return Err(errors.New("invalid ID")) }
+  }
+  Ok(())
+}
+
+pub fn structured(
+  instance: string,
+  settings: Map<string, string>,
+  outputs: Map<string, Map<string, MeasurementSpec>>,
+) -> Result<(Manifest, Slice<byte>), error> {
+  if !valid_id(instance) { return Err(errors.New("invalid instance ID")) }
+  if outputs.is_empty() {
+    return Err(errors.New("missing output declarations"))
+  }
+  check_ids(outputs)?
+  for (_, specs) in outputs {
+    check_ids(specs)?
+  }
+  check_ids(settings)?
+  let values = if settings.is_empty() {
+    Map.new<string, string>()
+  } else {
+    settings
+  }
+  let request = json.Marshal(
+    Request {
+      protocol: 1,
+      instance,
+      settings: values,
+      outputs: slices.Sorted(maps.Keys(outputs)),
+    },
+  )?
+  if request.length() > MAX_MESSAGE_BYTES {
+    return Err(errors.New("generated request exceeds 64 KiB"))
+  }
+  let manifest = Manifest {
+    id: "local." + instance,
+    mode: Mode.Json,
+    credentials: [],
+    outputs,
+  }
+  Ok((manifest, request))
+}

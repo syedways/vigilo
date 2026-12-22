@@ -1,0 +1,81 @@
+import "go:bytes"
+import "go:encoding/json"
+import "go:errors"
+import "go:unicode/utf8"
+
+import "ascii"
+
+pub const MAX_MESSAGE_BYTES = 65536
+
+const MAX_ENTRIES = 64
+
+fn valid_id(value: string) -> bool {
+  !value.is_empty() && value.length() <= 128 &&
+  ascii.only_lower_alnum(value, "-_")
+}
+
+fn message(
+  data: Slice<byte>,
+  fields: Slice<string>,
+) -> Result<Map<string, json.RawMessage>, error> {
+  if data.length() > MAX_MESSAGE_BYTES || !utf8.Valid(data) || !json.Valid(data) {
+    return Err(errors.New("expected one UTF-8 JSON object up to 64 KiB"))
+  }
+  object(data, fields)
+}
+
+// read keys before decoding values so neither duplicate names nor case-insensitive
+// matches can override a declaration. an empty field list denotes an id map.
+fn object(
+  data: Slice<byte>,
+  fields: Slice<string>,
+) -> Result<Map<string, json.RawMessage>, error> {
+  let mut decoder = json.NewDecoder(bytes.NewReader(data))
+  let invalid = errors.New("expected an object")
+  let opening = decoder.Token().map_err(|_| invalid)?
+  if assert_type<json.Delim>(opening) != Some('{' as json.Delim) {
+    return Err(invalid)
+  }
+  let mut entries = Map.new<string, json.RawMessage>()
+  while decoder.More() {
+    let key = assert_type<string>(decoder.Token()?).ok_or(invalid)?
+    if entries.get(key).is_some() { return Err(errors.New("duplicate field")) }
+    if fields.is_empty() {
+      if entries.length() == MAX_ENTRIES || !valid_id(key) {
+        return Err(errors.New("expected at most 64 valid IDs"))
+      }
+    } else if !fields.contains(key) { return Err(errors.New("unknown field")) }
+    let mut raw = zero<json.RawMessage>()
+    decoder.Decode(&raw)?
+    if raw as string == "null" { return Err(errors.New("unexpected null")) }
+    entries[key] = raw
+  }
+  Ok(entries)
+}
+
+fn decode<T: Zeroable>(raw: json.RawMessage) -> Result<T, error> {
+  let mut value = zero<T>()
+  json
+    .Unmarshal(raw, &value)
+    .map_err(|_| errors.New("missing or invalid field"))?
+  Ok(value)
+}
+
+fn id(raw: json.RawMessage) -> Result<string, error> {
+  let value = decode<string>(raw)?
+  if !valid_id(value) { return Err(errors.New("invalid ID")) }
+  Ok(value)
+}
+
+fn ids(raw: json.RawMessage) -> Result<Slice<string>, error> {
+  let names = decode<Slice<string>>(raw)?
+  if names.length() > MAX_ENTRIES { return Err(errors.New("too many IDs")) }
+  let mut seen = Map.new<string, bool>()
+  for name in names {
+    if !valid_id(name) || seen[name] {
+      return Err(errors.New("invalid or duplicate ID"))
+    }
+    seen[name] = true
+  }
+  Ok(names)
+}

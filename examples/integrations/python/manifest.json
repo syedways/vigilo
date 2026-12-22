@@ -1,0 +1,13 @@
+{
+  "id": "example.size",
+  "protocol": { "min": 1, "max": 1 },
+  "mode": "json",
+  "credentials": [],
+  "outputs": {
+    "size": {
+      "measurements": {
+        "length": { "type": "integer", "unit": "bytes", "min": 0, "max": 65536 }
+      }
+    }
+  }
+}
