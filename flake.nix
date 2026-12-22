@@ -24,7 +24,16 @@
         requireKvm: pkgs.testers.runNixOSTest (import ./nix/isolation { inherit vigilo requireKvm; });
       mkScheduledTest =
         requireKvm:
-        pkgs.testers.runNixOSTest (import ./nix/scheduled-test.nix { inherit module vigilo requireKvm; });
+        pkgs.testers.runNixOSTest (
+          import ./nix/scheduled-test.nix {
+            inherit
+              module
+              vigilo
+              requireKvm
+              mkPlan
+              ;
+          }
+        );
       mkVmTest =
         requireKvm:
         pkgs.testers.runNixOSTest (

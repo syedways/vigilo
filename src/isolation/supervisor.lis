@@ -4,6 +4,7 @@ import "go:errors"
 import "go:golang.org/x/sys/unix"
 import "go:os"
 import "go:strconv"
+import "go:time"
 
 import "ascii"
 import "config"
@@ -29,8 +30,12 @@ fn journal() -> Result<mut Ref<sql.DB>, error> {
 // losing the process lets another supervisor reconcile its abandoned slot.
 fn acquire(name: string) -> Result<Option<mut Ref<os.File>>, error> {
   require(config.valid_check_id(name), "invalid task ID")?
+  acquire_file(STATE + "/" + name + ".lock")
+}
+
+fn acquire_file(path: string) -> Result<Option<mut Ref<os.File>>, error> {
   let mut lock = os.OpenFile(
-    STATE + "/" + name + ".lock",
+    path,
     os.O_RDWR | os.O_CREATE | unix.O_NOFOLLOW,
     0o600,
   )?
@@ -69,7 +74,10 @@ fn sweep(db: mut Ref<sql.DB>) -> Result<bool, error> {
 pub fn recover_installed() -> Result<(), error> {
   let mut db = journal()?
   defer db.Close()
-  require(sweep(db)?, "recovery incomplete")
+  let complete = sweep(db)?
+  drain(db)?
+  execution.compact(db, 128)?
+  require(complete, "recovery incomplete")
 }
 
 fn trigger(run: string) -> string {
@@ -116,18 +124,42 @@ fn failure(outcome: execution.Outcome) -> error {
   errors.New(message)
 }
 
+enum Admission {
+  Manual,
+  Scheduled(context.Context, Option<execution.Destination>),
+}
+
 fn reserve(
   db: mut Ref<sql.DB>,
   request: execution.Request,
+  admission: Admission,
   now: fn() -> Result<int64, error>,
 ) -> Result<(), error> {
-  match execution.reserve_with(db, request, now) {
-    Ok(execution.Reservation.Reserved) => Ok(()),
-    Ok(execution.Reservation.Expired) => Err(failure(execution.Outcome.Timeout)),
-    Ok(execution.Reservation.Busy) => Err(errors.New(
-      "duplicate trigger or no available check slot",
-    )),
-    Err(_) => Err(errors.New("cannot reserve check")),
+  let destination = match admission {
+    Admission.Manual => None,
+    Admission.Scheduled(_, target) => target,
+  }
+  let until = time.Now().Add(5 * time.Second)
+  loop {
+    match execution.reserve_with(db, request, destination, now) {
+      Ok(execution.Reservation.Reserved) => return Ok(()),
+      Ok(execution.Reservation.Expired) => return Err(failure(
+        execution.Outcome.Timeout,
+      )),
+      Ok(execution.Reservation.OutboxFull) => return Err(errors.New(
+        "script outbox full, run check recover",
+      )),
+      Ok(execution.Reservation.Busy) => {
+        if let Admission.Scheduled(ctx, _) = admission {
+          if ctx.Err().is_none() && time.Now().Before(until) {
+            time.Sleep(100 * time.Millisecond)
+            continue
+          }
+        }
+        return Err(errors.New("duplicate trigger or no available check slot"))
+      },
+      Err(_) => return Err(errors.New("cannot reserve check")),
+    }
   }
 }
 
@@ -135,13 +167,14 @@ fn supervise(
   ctx: context.Context,
   db: mut Ref<sql.DB>,
   plan: Plan,
+  admission: Admission,
 ) -> Result<Summary, error> {
   let run = plan.gate.run
   let request = plan.request(trigger(run))
   let Some(directory) = plan.deployment else {
     return Err(errors.New("missing deployment"))
   }
-  reserve(db, request, || plan.sample().checked())?
+  reserve(db, request, admission, || plan.sample().checked())?
   let canceled = || -> Result<bool, error> {
     if ctx.Err().is_some() {
       plan.cancel(db)?
@@ -180,12 +213,10 @@ fn supervise(
 pub fn run_installed(
   ctx: context.Context,
   name: string,
+  scheduled: bool,
 ) -> Result<Summary, error> {
   require(config.valid_check_id(name), "invalid check name")?
   require(os.Geteuid() == 0, "installed checks require root")?
-  let plan = plan_for(name).map_err(|_| errors.New(
-    "check not installed or invalid deployment",
-  ))?
   let mut db = journal().map_err(|_| errors.New(
     "cannot open journal, check the private state and runtime directories",
   ))?
@@ -198,5 +229,16 @@ pub fn run_installed(
     return Err(errors.New("check is already running"))
   }
   defer lock.Close()
-  supervise(ctx, db, plan)
+  let (plan, binding) = plan_for(name).map_err(|_| errors.New(
+    "check not installed or invalid deployment",
+  ))?
+  let admission = if scheduled {
+    Admission.Scheduled(ctx, binding)
+  } else {
+    Admission.Manual
+  }
+  let result = supervise(ctx, db, plan, admission)
+  if scheduled && binding.is_some() { drain(db)? }
+  execution.compact(db, 128)?
+  result
 }

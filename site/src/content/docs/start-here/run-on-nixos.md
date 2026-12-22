@@ -353,16 +353,16 @@ The timer waits five minutes after boot and after each run. Set
 must fit within the interval. Use a positive whole number and one of
 `s`, `m` or `h` for either setting.
 
-Timers with matching intervals schedule their first run for the same
-time after boot. Manual and scheduled script checks share eight slots
-per host. Each run holds its slot until cleanup finishes. If all eight
-are occupied, the next check returns `unavailable` without starting its
-script. Using different intervals for long-running checks can reduce
-contention, though runs can still overlap.
+The timer adds a stable delay of up to two seconds to spread starts.
+Manual and scheduled script checks share eight slots per host. Each run
+holds its slot until cleanup finishes. Scheduled checks wait up to five
+seconds for capacity within the execution timeout. A busy host
+can still refuse a run. Check the unit journal for the reason.
 
-Monitor disk usage on the host, especially with short intervals. The
-launcher keeps run IDs after cleanup to prevent replay, so
-`/var/lib/vigilo-checks/attempts.db` grows over time.
+The launcher keeps the latest 128 settled attempts in full, compacting
+older ones into replay records. Uncertain, quarantined and pending runs
+retain their details. Monitor disk usage under `/var/lib/vigilo-checks/`
+since the replay records grow over time.
 
 ### What the check can access
 
@@ -418,34 +418,47 @@ services.vigilo.checks.sample =
 
 ### Report the result to a server
 
-To see the example in **Sources**, [register a reporting source](#monitor-a-scheduled-job)
-named `nas` on the server and add a job binding on the check host. Configure
-the source's `tokenFile` on both hosts and its `serverUrl` on the check host
-as shown in [Configure each machine directly](#configure-each-machine-directly).
+For a connected check, put the declaration in a [source plan](/guides/source-plan/).
+This example sets a ten-minute deadline for a five-minute script.
 
-```nix title="Server"
-services.vigilo.server.settings.checks.nonempty = {
-  kind = "reported";
-  source = "nas";
-  interval = "5m";
-  report_within = "10m";
-};
+```nix title="plan.nix"
+{ vigilo }:
+vigilo.lib.mkPlan {
+  sources.nas = {
+    serverUrl = "https://monitor.example.org";
+    tokenFile = "/run/secrets/vigilo-nas";
+    checks.nonempty = {
+      script = "[[ -s /data/backup/index ]]";
+      readOnlyPaths = [ "/data/backup/index" ];
+      reportWithin = "10m";
+    };
+  };
+}
 ```
+
+On the check host, use the generated declaration in place of the local
+example. Install the token at the configured path on each host.
 
 ```nix title="Check host"
-services.vigilo.reporters.nas.jobs.nonempty = "vigilo-check-nonempty";
+services.vigilo.checks = plan.scripts.nas;
+services.vigilo.reporters.nas = plan.reporters.nas;
 ```
 
-Use a name without a trailing hyphen for a check you bind to a job.
-The reporter records the outcome of the whole check. Only delivery loads
-the token. The server receives success for exit 0 and failure for exit 1
-(unhealthy) or 2 (unavailable). Individual output states stay local.
+```nix title="Server"
+services.vigilo.server.sources = plan.sources;
+services.vigilo.server.settings.checks = plan.checks;
+```
 
-A delivered failure still satisfies the reporting deadline. If a quick
-retry or manual restart triggers the same handler while it's running,
-[systemd can combine the starts](#configure-each-machine-directly) and
-lose the second report. A timer that stops producing results can trigger
-a missing report.
+Look for `nas-nonempty` in **Sources**. Only delivery reads the token.
+The supervisor records a single healthy, unhealthy or unavailable result.
+A delivered failure still satisfies the reporting deadline. A refused
+launch and an uncertain execution have distinct reasons. A missing
+observation can trigger a missed deadline.
+
+If the queue fills, fix delivery and run `sudo vigilo check recover`.
+The journal holds up to 256 pending reports per source. Once full it
+refuses new connected runs until there is space. Recovery retries up to
+16 results per pass using the original run IDs and observation times.
 
 To retire the check, stop `vigilo-check-nonempty.timer`, let any active run
 finish and drain the reporting queue before removing the declarations on

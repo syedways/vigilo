@@ -13,6 +13,18 @@ let
     # allow importing a standalone [checks.id] table directly with builtins.fromTOML
     imports = [ (lib.mkAliasOptionModule [ "read_only_paths" ] [ "readOnlyPaths" ]) ];
     options = {
+      report = mkOption {
+        type = types.nullOr (
+          types.submodule {
+            options = {
+              source = mkOption { type = types.nonEmptyStr; };
+              id = mkOption { type = types.nonEmptyStr; };
+            };
+          }
+        );
+        default = null;
+        description = "Source and check ID for scheduled observations. Omit for local checks.";
+      };
       script = mkOption {
         type = types.nullOr types.nonEmptyStr;
         default = null;
@@ -80,18 +92,22 @@ let
         '';
       };
       closure = pkgs.closureInfo { rootPaths = [ runtime ]; };
-      file = checkedConfig "check-${id}" { package = defaultPackage; } {
-        checks.${id} = lib.filterAttrs (_: v: v != null) {
-          inherit command;
-          inherit (cfg)
-            interval
-            timeout
-            settings
-            outputs
-            ;
-          read_only_paths = cfg.readOnlyPaths;
-        };
-      };
+      file = checkedConfig "check-${id}" { package = defaultPackage; } (
+        {
+          checks.${id} = lib.filterAttrs (_: v: v != null) {
+            inherit command;
+            id = if cfg.report == null then null else cfg.report.id;
+            inherit (cfg)
+              interval
+              timeout
+              settings
+              outputs
+              ;
+            read_only_paths = cfg.readOnlyPaths;
+          };
+        }
+        // lib.optionalAttrs (cfg.report != null) { source.id = cfg.report.source; }
+      );
     in
     assert lib.assertMsg (
       scripted != (cfg.command != null)
@@ -141,6 +157,11 @@ in
     description = "Opt-in isolated script checks, indexed by local check ID.";
   };
   config = lib.mkIf (checks != { }) {
+    assertions = lib.mapAttrsToList (id: cfg: {
+      assertion =
+        cfg.report == null || builtins.hasAttr cfg.report.source config.services.vigilo.reporters;
+      message = "services.vigilo.checks.${id}.report needs a configured reporter";
+    }) checks;
     users.users = lib.mapAttrs' (
       id: _:
       lib.nameValuePair (account id) {
@@ -171,10 +192,14 @@ in
       id: _:
       lib.nameValuePair (unit id) {
         description = "Supervise Vigilo check ${id}";
-        serviceConfig = supervisor [
-          "run"
-          id
-        ];
+        serviceConfig =
+          supervisor [
+            "schedule"
+            id
+          ]
+          // {
+            ExecStopPost = "-" + (supervisor [ "recover" ]).ExecStart;
+          };
         after = [ "vigilo-recover-checks.service" ];
         startLimitIntervalSec = 0;
       }
@@ -187,6 +212,8 @@ in
           OnBootSec = cfg.interval;
           OnUnitInactiveSec = cfg.interval;
           AccuracySec = "1s";
+          RandomizedDelaySec = "2s";
+          FixedRandomDelay = true;
         };
       }
     ) checks;

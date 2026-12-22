@@ -10,6 +10,7 @@ import "go:time"
 
 import "ascii"
 import "config"
+import "execution"
 
 const INSTALLED = "/etc/vigilo/checks"
 
@@ -50,6 +51,10 @@ fn account(name: string, path: string) -> Result<(int, int), error> {
   let digest = sha256.Sum256(name.bytes()).to_slice()
   let expected = "vigilo-c-" + hex.EncodeToString(digest[..10])
   require(read(path + "/account")? == expected, "wrong account")?
+  account_ids(expected)
+}
+
+fn account_ids(expected: string) -> Result<(int, int), error> {
   let owner = user.Lookup(expected)?
   let uid = strconv.Atoi(owner.Uid)?
   let gid = strconv.Atoi(owner.Gid)?
@@ -64,7 +69,9 @@ fn current(name: string, path: string, gate: Gate) -> bool {
   account(name, path).ok() == Some((gate.uid, gate.gid))
 }
 
-fn plan_for(name: string) -> Result<Plan, error> {
+fn plan_for(
+  name: string,
+) -> Result<(Plan, Option<execution.Destination>), error> {
   let path = deployment(name)?
   let (uid, gid) = account(name, path)?
   let config.Config.Local(plan) = config.load(path + "/check.toml")? else {
@@ -102,7 +109,12 @@ fn plan_for(name: string) -> Result<Plan, error> {
     network: false,
     fault: "",
   }
-  Ok(
+  let destination = if plan.explicit_source {
+    Some(execution.Destination { source: plan.source, check: script.report_id })
+  } else {
+    None
+  }
+  Ok((
     Plan {
       task_id: name,
       deployment: Some(path),
@@ -118,5 +130,6 @@ fn plan_for(name: string) -> Result<Plan, error> {
       deadline: time.Now().Add(script.timeout),
       limits: limits(),
     },
-  )
+    destination,
+  ))
 }

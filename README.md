@@ -24,8 +24,8 @@ services.vigilo.checks.nonempty = {
 };
 ```
 
-Script checks run offline under separate accounts and can report completion
-through systemd.
+Script checks run offline under separate accounts. Connect a source to
+queue one health result per scheduled run.
 
 See [Using the HTTP API](https://vigilo.syed.page/reference/http-api/)
 to read monitoring results from your own tools.

@@ -45,10 +45,11 @@ fn connect(
   let options = strings.Join(
     [
       "mode=rw",
+      // set the busy handler before any pragma that may read the database.
+      "_pragma=busy_timeout(5000)",
       "_pragma=trusted_schema(OFF)",
       sync_pragma,
       "_pragma=foreign_keys(ON)",
-      "_pragma=busy_timeout(5000)",
       "_pragma=wal_autocheckpoint(1000)",
       "_txlock=immediate",
     ],

@@ -21,7 +21,7 @@ fn check_unavailable(message: string) -> error {
   CheckFailure { code: 2, message }
 }
 
-fn check_run(args: Slice<string>) -> Result<(), error> {
+fn check_run(args: Slice<string>, scheduled: bool) -> Result<(), error> {
   let [name] = args else {
     return Err(check_unavailable("expected one installed check name"))
   }
@@ -31,7 +31,7 @@ fn check_run(args: Slice<string>) -> Result<(), error> {
     syscall.SIGTERM,
   )
   defer stop()
-  let result = isolation.run_installed(ctx, name)
+  let result = isolation.run_installed(ctx, name, scheduled)
   let summary = result.unwrap_or_else(|_| isolation.Summary {
     status: "unavailable",
     outputs: Map.new<string, string>(),

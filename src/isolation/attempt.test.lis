@@ -37,21 +37,25 @@ fn reservation_diagnostics_use_the_original_deadline_check() -> Result<(), error
     deadline_ms: 2000,
   }
   let mut samples = 0
-  let assert Err(expired) = reserve(db, request, || {
+  let assert Err(expired) = reserve(db, request, Admission.Manual, || {
     samples += 1
     Ok(2000)
   })
   assert samples == 1
   assert expired.Error() == "check timed out"
-  let assert Err(clock) = reserve(db, request, || Err(errors.New("clock failed")))
+  let assert Err(clock) = reserve(db, request, Admission.Manual, || Err(
+    errors.New("clock failed"),
+  ))
   assert clock.Error() == "cannot reserve check"
-  reserve(db, request, || Ok(1999))?
-  let assert Err(busy) = reserve(db, request, || Ok(1999))
+  reserve(db, request, Admission.Manual, || Ok(1999))?
+  let assert Err(busy) = reserve(db, request, Admission.Manual, || Ok(1999))
   assert busy.Error() == "duplicate trigger or no available check slot"
-  let assert Err(late_replay) = reserve(db, request, || Ok(2000))
+  let assert Err(late_replay) = reserve(db, request, Admission.Manual, || Ok(
+    2000,
+  ))
   assert late_replay.Error() == "check timed out"
   db.Close()?
-  let assert Err(closed) = reserve(db, request, || Ok(1999))
+  let assert Err(closed) = reserve(db, request, Admission.Manual, || Ok(1999))
   assert closed.Error() == "cannot reserve check"
   Ok(())
 }
@@ -95,7 +99,9 @@ fn elapsed_deadline_applies_to_evidence_and_cancellation() -> Result<(), error> 
       ..,
     }
     let request = plan.request(run)
-    let assert Err(expired) = reserve(db, request, || plan.sample().checked())
+    let assert Err(expired) = reserve(db, request, Admission.Manual, || plan
+      .sample()
+      .checked())
     assert expired.Error() == "check timed out"
     let assert Ok(true) = execution.reserve(db, request, 900)
     let assert Ok(true) = execution.ready(db, run, runtime)

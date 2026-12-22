@@ -1,0 +1,116 @@
+import "go:database/sql"
+import "go:errors"
+import "go:time"
+
+import "agent"
+
+pub struct Destination {
+  pub source: string,
+  pub check: string,
+}
+
+fn verdict(
+  outcome: Outcome,
+  observed: Option<agent.ScriptResult>,
+) -> agent.ScriptResult {
+  match outcome {
+    Outcome.Exited(_, true) => observed.unwrap_or(
+      agent.ScriptResult.InvalidEvidence,
+    ),
+    Outcome.Exited(_, false) => agent.ScriptResult.InvalidEvidence,
+    Outcome.Refused => agent.ScriptResult.Refused,
+    Outcome.Uncertain => agent.ScriptResult.Uncertain,
+    Outcome.Timeout => agent.ScriptResult.Timeout,
+    Outcome.Canceled | Outcome.Signal(_) | Outcome.Oom | Outcome.Failed => agent.ScriptResult.Interrupted,
+  }
+}
+
+// freeze the public result in the same commit as the first terminal decision.
+// recovery and delivery never infer health from a supervisor's exit code.
+fn record(
+  tx: mut Ref<sql.Tx>,
+  request: Request,
+  outcome: Outcome,
+  observed: Option<agent.ScriptResult>,
+) -> Result<(), error> {
+  let mut source = ""
+  let mut check = ""
+  if let Err(err) = tx
+    .QueryRow("SELECT source, check_id FROM outbox WHERE run = ?", request.run)
+    .Scan(&source, &check) {
+    if errors.Is(err, sql.ErrNoRows) { return Ok(()) }
+    return Err(err)
+  }
+  let report = agent.Report {
+    source,
+    check,
+    run_id: request.trigger,
+    observed_at_ms: time.Now().UnixMilli(),
+    data: agent.ReportData.Script(verdict(outcome, observed)),
+  }
+  let payload = report.MarshalJSON()?
+  let _ = tx.Exec(
+    "UPDATE outbox SET payload = ? WHERE run = ?",
+    payload as string,
+    request.run,
+  )?
+  Ok(())
+}
+
+// offer one result per source at a time. a full queue cannot hold up other
+// sources. a crash after acceptance can only repeat the same observation.
+pub fn forward(
+  db: mut Ref<sql.DB>,
+  send: fn(string, string) -> Result<(), error>,
+) -> Result<(), error> {
+  let mut blocked = Map.new<string, bool>()
+  for _ in 0..16 {
+    let mut rows = db.Query(
+      "SELECT run, source, payload FROM outbox WHERE payload != '' ORDER BY rowid",
+    )?
+    let mut run = ""
+    let mut source = ""
+    let mut payload = ""
+    let mut found = false
+    while rows.Next() {
+      if let Err(err) = rows.Scan(&run, &source, &payload) {
+        let _ = rows.Close()
+        return Err(err)
+      }
+      if blocked.get(source).is_none() {
+        found = true
+        break
+      }
+    }
+    rows.Close()?
+    if let Some(err) = rows.Err() { return Err(err) }
+    if !found { break }
+    if send(source, payload).is_err() {
+      blocked[source] = true
+      continue
+    }
+    let _ = db.Exec("DELETE FROM outbox WHERE run = ?", run)?
+  }
+  if !blocked.is_empty() { return Err(errors.New("script reports pending")) }
+  Ok(())
+}
+
+// retain the three reservation keys permanently. never compact an unsettled
+// launch, a quarantined execution or an undelivered result.
+pub fn compact(db: mut Ref<sql.DB>, keep: int) -> Result<(), error> {
+  let mut tx = db.Begin()?
+  defer tx.Rollback()
+  let moved = tx.Exec(
+    "INSERT INTO retired SELECT run, unit, task_id, trigger_id FROM attempts
+     WHERE cleanup = 'cleaned' AND outcome != 'uncertain' AND run NOT IN (SELECT run FROM outbox)
+     ORDER BY rowid DESC LIMIT 128 OFFSET ?",
+    keep,
+  )?
+  let count = moved.RowsAffected()?
+  if count > 0 {
+    let _ = tx.Exec(
+      "DELETE FROM attempts WHERE EXISTS (SELECT 1 FROM retired WHERE retired.run = attempts.run)",
+    )?
+  }
+  tx.Commit()
+}

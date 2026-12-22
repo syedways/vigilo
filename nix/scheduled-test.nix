@@ -1,14 +1,44 @@
 {
   module,
+  mkPlan,
   vigilo,
   requireKvm,
 }:
 { pkgs, lib, ... }:
 let
-  collector = pkgs.callPackage ../examples/integrations/python { };
+  collector = pkgs.callPackage ../site/src/examples/integrations/python { };
   tokenFile = "/run/report-token";
   status = "/data/status.json";
   index = "/data/backup/index";
+  plan = mkPlan {
+    sources.nas = {
+      inherit tokenFile;
+      serverUrl = "http://127.0.0.1:8080";
+      checks.ready = {
+        id = "ready";
+        failureThreshold = 1;
+        reportWithin = "2m";
+        interval = "15s";
+        runtimeInputs = [
+          pkgs.jq
+          pkgs.coreutils
+        ];
+        readOnlyPaths = [ status ];
+        script = ''
+          [[ $EUID != 0 && -r ${status} && ! -w ${status} ]]
+          [[ ! -e /data/other && ! -e /bin/collector && ! -e ${tokenFile} ]]
+          [[ ! -e /run/current-system && ! -e /var/lib/vigilo-checks ]]
+          echo private-output
+          echo private-error >&2
+          if jq -e '.block' ${status}; then
+            : > /tmp/blocked
+            exec sleep 30
+          fi
+          jq -e '.ready' ${status}
+        '';
+      };
+    };
+  };
   standalone = builtins.fromTOML ''
     [checks.standalone]
     command = ["/bin/test", "-s", "${index}"]
@@ -61,26 +91,7 @@ in
     ];
     services.vigilo = {
       checks = {
-        ready = {
-          interval = "15s";
-          runtimeInputs = [
-            pkgs.jq
-            pkgs.coreutils
-          ];
-          readOnlyPaths = [ status ];
-          script = ''
-            [[ $EUID != 0 && -r ${status} && ! -w ${status} ]]
-            [[ ! -e /data/other && ! -e /bin/collector && ! -e ${tokenFile} ]]
-            [[ ! -e /run/current-system && ! -e /var/lib/vigilo-checks ]]
-            echo private-output
-            echo private-error >&2
-            if jq -e '.block' ${status}; then
-              : > /tmp/blocked
-              exec sleep 30
-            fi
-            jq -e '.ready' ${status}
-          '';
-        };
+        ready = plan.scripts.nas.ready;
         nonempty = {
           script = "[[ -s /data/backup/index ]]";
           readOnlyPaths = [ index ];
@@ -102,24 +113,15 @@ in
           script = "echo invalid-json";
         };
       };
-      reporters.nas = {
-        inherit tokenFile;
-        serverUrl = "http://127.0.0.1:8080";
-        jobs.ready = "vigilo-check-ready";
+      reporters.nas = plan.reporters.nas // {
         retryInterval = "2s";
       };
       server = {
         enable = true;
         admin.passwordFile = "/run/test-admin";
         settings.admin.username = "admin";
-        sources.nas = { inherit tokenFile; };
-        settings.checks.ready = {
-          kind = "reported";
-          source = "nas";
-          interval = "15s";
-          report_within = "2m";
-          failure_threshold = 1;
-        };
+        inherit (plan) sources;
+        settings.checks = plan.checks;
       };
     };
   };
@@ -133,10 +135,11 @@ in
     source = "${lib.getExe pkgs.curl} -fsS -u admin:test-admin-password http://127.0.0.1:8080/api/v1/sources/nas"
     jq = "${lib.getExe pkgs.jq}"
 
-    def reported(code: int | None) -> str:
-        outcome = "success" if code == 0 else "failure"
-        evidence = '.stage == "signal"' if code is None else f'.exit_status == {code}'
-        expected = f'.checks[0].latest | select(.outcome == "{outcome}" and {evidence}) | .run_id'
+    def reported(outcome: str, reason: str) -> str:
+        expected = (
+            f'.checks[0].latest | select(.outcome == "{outcome}" and .reason == "{reason}" '
+            'and .collector == "script" and .evidence == null) | .run_id'
+        )
         return machine.wait_until_succeeds(f"{source} | {jq} -er '{expected}'", timeout=timeout).strip()
 
     machine.start()
@@ -149,18 +152,20 @@ in
     )
     machine.succeed("test $(stat -c %a /var/lib/vigilo-checks) = 700")
     machine.fail(f"systemctl cat {unit}.service | grep LoadCredential")
+    machine.fail("systemctl cat vigilo-collect-nas.service")
+    machine.fail(f"systemctl cat {unit}.service | grep vigilo-record")
     machine.fail(f"{launcher} run unknown")
     machine.fail(f"{launcher} run ../ready")
 
     # the timer must keep scheduling after both kinds of failure
-    reported(0)
+    reported("healthy", "passed")
     machine.succeed("""echo '{"ready":false}' > ${status}""")
-    reported(1)
+    reported("unhealthy", "failed")
     # a denied host input prevents observation, even if its contents would pass
     machine.succeed("""echo '{"ready":true}' > /data/moved""", "ln -sf /data/moved ${status}")
-    reported(2)
+    reported("unavailable", "refused")
     machine.succeed("mv -Tf /data/moved ${status}")
-    before = reported(0)
+    before = reported("healthy", "passed")
 
     # interrupt only the timer's supervisor after the script starts
     machine.succeed("""echo '{"block":true}' > ${status}""")
@@ -178,10 +183,10 @@ in
         f"systemctl kill --kill-whom=main --signal=KILL {unit}.service",
         """echo '{"ready":true}' > ${status}""",
     )
-    assert reported(None) == trigger
+    assert reported("unavailable", "uncertain") == trigger
 
-    # the next timer invocation must reconcile the orphan before admitting another run
-    assert reported(0) not in (before, trigger)
+    # recovery must reconcile the orphan before admitting another run
+    assert reported("healthy", "passed") not in (before, trigger)
     machine.succeed(f"systemctl stop {unit}.timer")
     result = machine.succeed(f"""{db} "SELECT outcome, cleanup FROM attempts WHERE run='{run}'" """)
     assert result.strip() == "uncertain|cleaned", result
@@ -194,8 +199,11 @@ in
     assert '"status":"unavailable"' in journal
     assert "private-output" not in journal and "private-error" not in journal
 
+    # simultaneous timers use independent execution identities and shared slots
+    siblings = ["nonempty", "standalone", "packaged", "direct"]
+    machine.succeed("systemctl start " + " ".join(f"vigilo-check-{name}.service" for name in siblings))
     accounts = []
-    for name in ("nonempty", "standalone", "packaged", "direct"):
+    for name in siblings:
         output = "size" if name == "packaged" else name
         result = json.loads(machine.succeed(f"{launcher} run {name}"))
         assert result == {"status": "healthy", "outputs": {output: "healthy"}}, result

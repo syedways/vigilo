@@ -1,0 +1,56 @@
+import "go:context"
+import "go:crypto/sha256"
+import "go:database/sql"
+import "go:encoding/hex"
+import "go:errors"
+import "go:os"
+import "go:os/exec"
+import "go:strings"
+import "go:syscall"
+import "go:time"
+
+import "agent"
+import "execution"
+
+// the supervisor never opens a reporter-owned database as root. pass only the
+// validated observation to a credential-free copy of this binary.
+fn enqueue(source: string, payload: string) -> Result<(), error> {
+  agent.validate_source(source)?
+  let digest = sha256.Sum256(source.bytes()).to_slice()
+  let (uid, gid) = account_ids("vigilo-r-" + hex.EncodeToString(digest[..8]))?
+  let (ctx, cancel) = context.WithTimeout(context.Background(), 8 * time.Second)
+  defer cancel()
+  let mut child = exec.CommandContext(
+    ctx,
+    os.Executable()?,
+    "collect",
+    "--source",
+    source,
+    "--queue",
+    f"/var/lib/vigilo-reports-{source}/queue.db",
+  )
+  child.Env = []
+  child.Dir = "/"
+  child.Stdin = Some(strings.NewReader(payload))
+  let mut credentials = syscall.Credential {
+    Uid: uid as uint32,
+    Gid: gid as uint32,
+    ..,
+  }
+  let mut attributes = syscall.SysProcAttr {
+    Credential: Some(&credentials),
+    ..,
+  }
+  child.SysProcAttr = Some(&attributes)
+  child.Run()
+}
+
+fn drain(db: mut Ref<sql.DB>) -> Result<(), error> {
+  let Some(lock) = acquire_file(STATE + "/.outbox.lock")? else {
+    return Ok(())
+  }
+  defer lock.Close()
+  execution
+    .forward(db, enqueue)
+    .map_err(|_| errors.New("cannot queue script report, run check recover"))
+}

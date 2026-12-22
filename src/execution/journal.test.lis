@@ -310,7 +310,7 @@ fn journal_preserves_the_first_stop_cause_and_result_validity(
     let recorded = finish(db, id, cause, 1999)?
     assert recorded == cause
     let mut consulted = false
-    let late = finish_with(db, id, |_| {
+    let late = finish_with(db, id, None, |_| {
       consulted = true
       (Outcome.Canceled, 2001)
     })?
