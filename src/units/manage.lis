@@ -84,7 +84,10 @@ fn inspect(
   files: Map<string, string>,
 ) -> Result<Slice<Edit>, error> {
   let mut names = Map.new<string, bool>()
-  for (name, _) in files {
+  for (name, body) in files {
+    if contents(source, name, body).length() > 65536 {
+      return Err(errors.New(f"generated unit too large: {name}"))
+    }
     names[name] = true
   }
   let base = prefix(source)
@@ -180,7 +183,8 @@ pub fn reconcile(
   let mut changes = edits.map(|edit| edit.change)
   if root == "/etc/systemd/system" {
     let account = reporter(source)
-    if user.Lookup(account).is_err() {
+    if let Err(err) = user.Lookup(account) {
+      if assert_type<user.UnknownUserError>(err).is_none() { return Err(err) }
       changes = changes.append(Change { action: "create-user", path: account })
       if apply {
         let mut create = exec.Command(
@@ -190,15 +194,15 @@ pub fn reconcile(
         )
         create.Env = []
         create.Run()?
+      } else {
+        return Ok(changes)
       }
     }
-    if apply {
-      let owner = user.Lookup(account)?
-      let login = user.LookupId(owner.Uid)?
-      let group = user.LookupGroupId(owner.Gid)?
-      if owner.Uid == "0" || owner.Gid == "0" || login.Username != account || group.Name != account {
-        return Err(errors.New("invalid reporter identity"))
-      }
+    let owner = user.Lookup(account)?
+    let login = user.LookupId(owner.Uid)?
+    let group = user.LookupGroupId(owner.Gid)?
+    if owner.Uid == "0" || owner.Gid == "0" || login.Username != account || group.Name != account {
+      return Err(errors.New("invalid reporter identity"))
     }
   }
   if apply {

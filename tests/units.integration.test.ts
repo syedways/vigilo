@@ -63,12 +63,15 @@ it("refuses symlinked drop-ins, ambiguous paths and missing source grants", asyn
   expect(await readdir(dir.path)).toEqual(["backup.service.d"]);
   const bad = join(dir.path, "bad.toml");
   const config = await readFile(example, "utf8");
-  for (const text of [
-    config.replace("/run/secrets", "/run/%n"),
-    config.slice(config.indexOf("[checks.nginx]")),
-    config + '\n[checks.script]\ncommand = ["/bin/true"]\n',
-  ]) {
+  for (const [text, diagnostic] of [
+    [config.replace("/run/secrets", "/run/%n"), "unsafe systemd"],
+    [config.slice(config.indexOf("[checks.nginx]")), "reporting server"],
+    [config + '\n[checks.script]\ncommand = ["/bin/true"]\n', "installed isolated runtime"],
+    [config.replace("monitor", "a".repeat(65500)), "unit too large"],
+  ] as const) {
     await writeFile(bad, text);
-    runVigilo([...apply, bad], 1);
+    const result = runVigilo(["config", "systemd", "--directory", outside.path, "--apply", bad], 1);
+    expect(result.stderr).toContain(diagnostic);
+    expect(await readdir(outside.path)).toEqual([]);
   }
 });
