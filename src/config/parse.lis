@@ -184,7 +184,7 @@ struct ReaderInput {
 
 type Fields = Map<string, Unknown>
 
-fn parse(contents: Slice<byte>) -> Result<Config, error> {
+pub fn parse(contents: Slice<byte>) -> Result<Config, error> {
   // keep exact key spelling and distinguish missing secret selectors and check fields from empty ones.
   let mut fields = Map.new<string, Unknown>()
   toml

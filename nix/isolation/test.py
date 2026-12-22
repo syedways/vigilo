@@ -176,6 +176,7 @@ check("incompatible", "refused")
 assert Path("/proc/sys/vm/panic_on_oom").read_text().strip() == "2"
 command("sysctl", "-w", "vm.panic_on_oom=0")
 subprocess.run(["python", "-u", "/etc/installed.py"], timeout=120, check=True)
+subprocess.run(["python", "-u", "/etc/units.py"], timeout=120, check=True)
 check("bash", name="bash")
 check("python", name="python")
 check("malformed-json", "invalid", name="python")

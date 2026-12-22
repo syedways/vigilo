@@ -13,6 +13,59 @@ Invalid arguments exit 1 and print a diagnostic on stderr without JSON.
 Use [`vigilo collect --config`](/reference/reporting-cli/#run-local-checks)
 to run these checks together and optionally queue or deliver the results.
 
+## Install a standalone script
+
+On x86_64 Linux with systemd, install the release binary at a stable,
+administrator-controlled path. Use a statically linked program or supply
+a static interpreter along with the script. The private root has no host
+libraries, shell or Nix store. For example, save this script as `probe`.
+
+```sh
+#!/bin/sh
+[ -s /data/backup/index ]
+```
+
+Save this declaration as `check.toml`.
+
+```toml
+[checks.nonempty]
+command = ["/bin/probe"]
+read_only_paths = ["/data/backup/index"]
+```
+
+Install a trusted static shell as `sh`. Check that it provides the `[`
+builtin. As root, copy the files and approve this deployment.
+
+```sh
+dir=/etc/vigilo/checks/nonempty
+install -d -m 0755 "$dir/bin"
+install -m 0644 check.toml "$dir/check.toml"
+install -m 0755 probe "$dir/bin/probe"
+install -m 0755 /path/to/static-sh "$dir/bin/sh"
+vigilo check install nonempty
+vigilo check run nonempty
+```
+
+Each directory from `/etc` down and each file must be owned by root
+and protected against group and other writes. Use regular files without
+links. The flat `bin` directory accepts 1–32 files totaling at most 16 MiB.
+The declaration is limited to 64 KiB. Keep credentials outside the
+deployment. The installer uses `/usr/bin/systemd-sysusers` if the check
+account is missing. The pin binds its numeric user and group, the directory,
+declaration and packaged programs. A change blocks execution until an
+administrator checks the files and repeats installation. Missing isolation
+controls also block execution. Keep the pin and journal in
+`/var/lib/vigilo-checks` private.
+
+For scheduled reporting, include a [source connection](/guides/source-plan/)
+with an explicit ID and token file before pinning. Give this single-check
+deployment a dedicated source ID. Reconciliation replaces units owned by
+the same source. Use the installed `check.toml` path with
+[`vigilo config systemd`](/guides/source-plan/#manage-systemd-files-on-linux)
+to preview and install the timer. After changing the plan, pin again and
+reconcile before restarting timers. Without a connection, use the manual
+command above.
+
 ## Installed scripts
 
 After you [schedule a script on NixOS](/docs/run-on-nixos/#schedule-a-script),
@@ -52,7 +105,7 @@ It never prints the script's raw stdout or stderr.
 ### Isolation and file inputs
 
 Each check runs as its own unprivileged account in a transient systemd service
-with a read-only Nix runtime and a fresh private root. It shares the host
+with a read-only runtime and a fresh private root. It shares the host
 kernel. Install only code and dependencies you trust. The task has no network
 access, host devices or credential grants. Keep secrets out of its arguments
 and settings.

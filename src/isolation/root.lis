@@ -42,27 +42,29 @@ impl Plan {
     }
     let root = self.root
     os.Mkdir(root, 0o755)?
-    for dir in [
-      "etc",
-      "tmp",
-      "dev",
-      "sys",
-      "run",
-      "proc",
-      "grant",
-      "nix",
-      "nix/store",
-    ] {
+    for dir in ["etc", "tmp", "dev", "sys", "run", "proc", "grant"] {
       os.Mkdir(root + "/" + dir, 0o755)?
     }
     os.Symlink("/tmp", root + "/scratch")?
-    os.Symlink(self.bin, root + "/bin")?
+    match self.programs {
+      Programs.Store(bin) => {
+        os.Mkdir(root + "/nix", 0o755)?
+        os.Mkdir(root + "/nix/store", 0o755)?
+        os.Symlink(bin, root + "/bin")?
+      },
+      Programs.Portable(files) => {
+        os.Mkdir(root + "/bin", 0o755)?
+        for (name, data) in files {
+          os.WriteFile(root + "/bin/" + name, data, 0o555)?
+        }
+      },
+    }
     require(
       self.closure.all(|p| strings.HasPrefix(p, "/nix/store/")),
       "invalid runtime",
     )?
     for path in self.paths {
-      stage(root, path, self.gate)?
+      stage(root, path, self.gate, self.report_token)?
     }
     if let Some(name) = self.credential {
       let key = credential(name)?
@@ -213,7 +215,12 @@ impl Plan {
 
 // resolve the host object once without opening devices or following aliases.
 // copy the pinned regular file into the private root before starting the unit.
-fn stage(root: string, path: string, gate: Gate) -> Result<(), error> {
+fn stage(
+  root: string,
+  path: string,
+  gate: Gate,
+  report_token: Option<string>,
+) -> Result<(), error> {
   let mut how = unix.OpenHow {
     Flags: (unix.O_PATH | unix.O_CLOEXEC) as uint64,
     Resolve: (unix.RESOLVE_NO_XDEV | unix.RESOLVE_NO_SYMLINKS) as uint64,
@@ -229,10 +236,26 @@ fn stage(root: string, path: string, gate: Gate) -> Result<(), error> {
     stat.Nlink == 1 && (stat.Mode as int & unix.S_IFMT) == unix.S_IFREG,
     "unsafe file",
   )?
+  exclude_token(report_token, stat)?
   let file = os.Open(f"/proc/self/fd/{fd}")?
   defer file.Close()
   let data = bounded(file, 1048576)?
   os.MkdirAll(filepath.Dir(root + path), 0o755)?
   os.WriteFile(root + path, data, 0o400)?
   os.Chown(root + path, gate.uid, gate.gid)
+}
+
+fn exclude_token(
+  report_token: Option<string>,
+  stat: unix.Stat_t,
+) -> Result<(), error> {
+  if let Some(token) = report_token {
+    let mut private = unix.Stat_t { .. }
+    unix.Stat(token, &private)?
+    require(
+      private.Dev != stat.Dev || private.Ino != stat.Ino,
+      "reporting token is not an input",
+    )?
+  }
+  Ok(())
 }

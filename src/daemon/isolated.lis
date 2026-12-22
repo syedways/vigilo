@@ -22,8 +22,10 @@ fn check_unavailable(message: string) -> error {
 }
 
 fn check_run(args: Slice<string>, scheduled: bool) -> Result<(), error> {
-  let [name] = args else {
-    return Err(check_unavailable("expected one installed check name"))
+  let (name, revision) = match args {
+    [id] => (id, None),
+    [id, "--revision", pin] if scheduled => (id, Some(pin)),
+    _ => return Err(check_unavailable("expected one installed check name")),
   }
   let (ctx, stop) = signal.NotifyContext(
     context.Background(),
@@ -31,7 +33,7 @@ fn check_run(args: Slice<string>, scheduled: bool) -> Result<(), error> {
     syscall.SIGTERM,
   )
   defer stop()
-  let result = isolation.run_installed(ctx, name, scheduled)
+  let result = isolation.run_installed(ctx, name, scheduled, revision)
   let summary = result.unwrap_or_else(|_| isolation.Summary {
     status: "unavailable",
     outputs: Map.new<string, string>(),
@@ -55,4 +57,15 @@ fn check_run(args: Slice<string>, scheduled: bool) -> Result<(), error> {
 fn check_recover(args: Slice<string>) -> Result<(), error> {
   if !args.is_empty() { return Err(check_unavailable("expected no arguments")) }
   isolation.recover_installed().map_err(|err| check_unavailable(err.Error()))
+}
+
+fn check_install(args: Slice<string>) -> Result<(), error> {
+  let [name] = args else {
+    return Err(check_unavailable("expected one installed check name"))
+  }
+  isolation
+    .install(name)
+    .map_err(|_| check_unavailable(
+      "cannot pin check, verify account, permissions and runtime",
+    ))
 }

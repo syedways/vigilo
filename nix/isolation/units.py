@@ -48,6 +48,9 @@ else:
     print("Varlink manager unavailable")
 
 received = queue.Queue()
+reply = threading.Event()
+reply.set()
+waiting = threading.Event()
 token = secrets.token_hex(32)
 credential = Path("/run/unit-report-token")
 credential.write_text(token)
@@ -58,6 +61,9 @@ class Receiver(BaseHTTPRequestHandler):
     def do_POST(self):
         assert self.headers["Authorization"] == f"Bearer {token}"
         data = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        if not reply.is_set():
+            waiting.set()
+            assert reply.wait(timeout=12)
         self.send_response(204)
         self.end_headers()
         for observation in data if isinstance(data, list) else [data]:
@@ -130,6 +136,67 @@ assert len(timers) == 2
 call("systemctl", "start", *timers)
 assert delivered("marker", "healthy")["collector"] == "file"
 call("systemctl", "stop", *timers)
+# a connected portable timer must run only the approved deployment
+bundle = Path("/etc/vigilo/checks/portable")
+probe = bundle / "bin/probe"
+probe.write_text("#!/bin/sh\n[ ! -e /nix ] && [ ! -e /run/unit-report-token ] && [ -s /data/backup/index ]\n")
+plan = bundle / "check.toml"
+local = """[checks.portable]
+command = ["/bin/probe"]
+interval = "15s"
+read_only_paths = ["/data/backup/index"]
+"""
+connected = config.read_text().split("[jobs.")[0] + local
+alias = Path("/run/portable-alias")
+alias.symlink_to("/data/backup")
+plan.write_text(connected.replace(str(credential), str(alias / "index")))
+pin = ["/etc/release", "check", "install", "portable"]
+call(*pin)
+result = subprocess.run(["/etc/release", "check", "run", "portable"], timeout=20)
+assert result.returncode == 2
+# a retargeted credential must never appear as a staged program
+token_alias = Path("/run/portable-token")
+token_alias.symlink_to(credential)
+plan.write_text(connected.replace(str(credential), str(token_alias)))
+call(*pin)
+token_alias.unlink()
+token_alias.symlink_to(probe)
+assert subprocess.run(["/etc/release", "check", "run", "portable"], timeout=20).returncode == 2
+plan.write_text(connected)
+call(*pin)
+changes = json.loads(call(*command, "--apply", str(plan)))
+timer = next(item["path"] for item in changes if item["path"].endswith("-check-portable.timer"))
+call("systemctl", "daemon-reload")
+call("systemctl", "start", timer)
+assert delivered("portable", "healthy")["collector"] == "script"
+call("systemctl", "stop", timer)
+# the supervisor must complete another observation while delivery is blocked
+service = timer.removesuffix(".timer") + ".service"
+reply.clear()
+try:
+    call("systemctl", "start", service)
+    assert waiting.wait(timeout=10)
+    call("systemctl", "start", service)
+    count = call(
+        "runuser", "-u", account, "--", "python", "-c",
+        "import sqlite3; db = sqlite3.connect('file:/var/lib/vigilo-reports-machine/queue.db?mode=ro', uri=True); "
+        "print(db.execute('SELECT count(*) FROM batches').fetchone()[0])",
+    )
+    assert count == "2", count
+finally:
+    reply.set()
+first = delivered("portable", "healthy")
+second = delivered("portable", "healthy")
+assert first["run_id"] != second["run_id"]
+for replacement in [connected.replace('id = "machine"', 'id = "new"'), local]:
+    plan.write_text(replacement)
+    call(*pin)
+    logs = ("journalctl", "-u", service, "--no-pager")
+    previous = call(*logs).count("stale check timer")
+    assert subprocess.run(["systemctl", "start", service], timeout=20).returncode != 0
+    call("journalctl", "--sync")
+    assert call(*logs).count("stale check timer") == previous + 1
+assert received.empty()
 receiver.shutdown()
 if original.is_symlink():
     root.rename(root.with_name("system-installed"))

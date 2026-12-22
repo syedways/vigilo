@@ -92,6 +92,7 @@ fn elapsed_deadline_applies_to_evidence_and_cancellation() -> Result<(), error> 
     ("prior", execution.Outcome.Canceled),
   ] {
     let plan = Plan {
+      programs: Programs.Store("/bin"),
       task_id: "check",
       manifest,
       deadline,

@@ -109,6 +109,7 @@ in
       "runtime/bash".source = runtimes.bash;
       "runtime/python".source = runtimes.python;
       "runtime/probe".source = runtimes.probe;
+      "static-sh".source = "${pkgs.busybox-sandbox-shell}/bin/sh";
       "installed.py".source = ./installed.py;
       "units.py".source = ./units.py;
       "vigilo/checks/nonempty".source = install "nonempty" runtimes.bash (examples + "/bash/checks.toml");
@@ -136,7 +137,6 @@ in
     machine.start()
     machine.wait_for_unit("multi-user.target")
     machine.succeed("mkdir -p /usr/bin && ln -s $(command -v systemd-sysusers) /usr/bin/systemd-sysusers")
-    print(machine.succeed("python -u /etc/units.py"))
     print(machine.succeed("python -u /etc/isolation.py"))
     machine.crash()
     machine.start()

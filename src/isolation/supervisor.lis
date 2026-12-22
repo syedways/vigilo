@@ -16,6 +16,9 @@ const STATE = "/var/lib/vigilo-checks"
 
 fn journal() -> Result<mut Ref<sql.DB>, error> {
   require(os.Geteuid() == 0, "requires root")?
+  if let Err(err) = os.Mkdir("/run/vigilo-checks", 0o700) {
+    if !os.IsExist(err) { return Err(err) }
+  }
   for directory in [STATE, "/run/vigilo-checks"] {
     let mut stat = unix.Stat_t { .. }
     unix.Lstat(directory, &stat)?
@@ -219,12 +222,20 @@ pub fn run_installed(
   ctx: context.Context,
   name: string,
   scheduled: bool,
+  revision: Option<string>,
 ) -> Result<Summary, error> {
   require(config.valid_check_id(name), "invalid check name")?
   require(os.Geteuid() == 0, "installed checks require root")?
   let (plan, binding) = plan_for(name).map_err(|_| errors.New(
     "check not installed or invalid deployment",
   ))?
+  if scheduled {
+    let expected = match plan.programs {
+      Programs.Portable(_) => Some(plan.gate.revision),
+      Programs.Store(_) => None,
+    }
+    require(expected == revision, "stale check timer, reconcile managed units")?
+  }
   let mut db = journal().map_err(|_| errors.New(
     "cannot open journal, check the private state and runtime directories",
   ))?
