@@ -120,20 +120,18 @@ fn pinned(
   Ok(bundle)
 }
 
-fn portable_check(name: string, bundle: Snapshot) -> Result<config.Plan, error> {
-  let plan = bundle.plan
-  let Some(script) = plan.scripts.get(name) else {
-    return Err(errors.New("check missing"))
-  }
-  require(script.manifest.credentials.is_empty(), "credential grants disabled")?
+fn portable_check(
+  name: string,
+  bundle: Snapshot,
+) -> Result<config.Script, error> {
+  let script = named_script(name, bundle.plan)?
   let program = script.command[0]
   require(
-    plan.scripts.length() == 1 && plan.jobs.is_empty() && plan.native.is_empty() &&
     filepath.Dir(program) == "/bin" &&
     bundle.files.get(filepath.Base(program)).is_some(),
-    "expected one check with a packaged program",
+    "expected a packaged program",
   )?
-  Ok(plan)
+  Ok(script)
 }
 
 pub fn install(name: string) -> Result<(), error> {
@@ -204,7 +202,8 @@ pub fn installed_plan(
   require(dir == INSTALLED + "/" + name, "expected a portable deployment")?
   let (uid, gid) = account(name, dir)?
   let bundle = pinned(name, dir, uid, gid)?
-  Ok((portable_check(name, bundle)?, bundle.revision))
+  let _ = portable_check(name, bundle)?
+  Ok((bundle.plan, bundle.revision))
 }
 
 fn reporting_file(plan: config.Plan) -> Result<Option<string>, error> {

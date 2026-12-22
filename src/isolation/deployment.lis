@@ -77,12 +77,22 @@ fn current(name: string, path: string, gate: Gate) -> bool {
   ))
 }
 
+fn named_script(name: string, plan: config.Plan) -> Result<config.Script, error> {
+  require(
+    plan.scripts.length() == 1 && plan.jobs.is_empty() && plan.native.is_empty(),
+    "expected one check",
+  )?
+  let script = plan.scripts.get(name).ok_or_else(|| errors.New("check missing"))?
+  require(script.manifest.credentials.is_empty(), "credential grants disabled")?
+  Ok(script)
+}
+
 fn plan_for(
   name: string,
 ) -> Result<(Plan, Option<execution.Destination>), error> {
   let path = deployment(name)?
   let (uid, gid) = account(name, path)?
-  let (plan, programs, closure, revision) = if store_path(path) {
+  let (plan, script, programs, closure, revision) = if store_path(path) {
     let config.Config.Local(local) = config.load(path + "/check.toml")? else {
       return Err(errors.New("no checks"))
     }
@@ -95,8 +105,16 @@ fn plan_for(
       closure.contains(filepath.Dir(bin)),
       "invalid runtime",
     )?
+    let script = named_script(name, local)?
+    let program = script.command[0]
+    require(
+      program.starts_with("/bin/") ||
+      closure.any(|entry| program.starts_with(entry + "/")),
+      "program outside runtime",
+    )?
     (
       local,
+      script,
       Programs.Store(bin),
       closure,
       filepath.Base(path).bytes()[..32] as string,
@@ -104,24 +122,13 @@ fn plan_for(
   } else {
     let bundle = pinned(name, path, uid, gid)?
     (
+      bundle.plan,
       portable_check(name, bundle)?,
       Programs.Portable(bundle.files),
       [],
       bundle.revision,
     )
   }
-  require(
-    plan.scripts.length() == 1 && plan.jobs.is_empty() && plan.native.is_empty(),
-    "expected one check",
-  )?
-  let script = plan.scripts.get(name).ok_or_else(|| errors.New("check missing"))?
-  require(script.manifest.credentials.is_empty(), "credential grants disabled")?
-  let program = script.command[0]
-  require(
-    program.starts_with("/bin/") ||
-    closure.any(|entry| program.starts_with(entry + "/")),
-    "program outside runtime",
-  )?
   let run = strings.ReplaceAll(read("/proc/sys/kernel/random/uuid")?, "-", "")
   let gate = Gate {
     run,

@@ -68,7 +68,6 @@ let
     "${account "sample"}" = 1206;
     "${account "block"}" = 1207;
     "${account "broken"}" = 1208;
-    "${account "portable"}" = 1209;
     check-bash = 1201;
     check-python = 1202;
     check-probe = 1203;
