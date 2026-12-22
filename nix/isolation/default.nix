@@ -6,7 +6,7 @@ let
     pname = "vigilo-isolation-test";
     postPatch = "cp ${./main.lis} src/main.lis";
   };
-  examples = ../../examples/integrations;
+  examples = ../../site/src/examples/integrations;
   collector = pkgs.callPackage (examples + "/python") { };
   runtime =
     name: paths:
