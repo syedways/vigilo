@@ -58,9 +58,11 @@ fn property(name: string, value: Unknown) -> Property {
 
 struct Limits { memory: int, cpu_us: int, pids: int, scratch: int }
 
-// the fixture resolves only collector tasks. no host devices are allowed.
+// each plan has a fresh run identity and fixed collector inputs.
 struct Plan {
   task_id: string,
+  deployment: Option<string>,
+  paths: Slice<string>,
   manifest: integration.Manifest,
   gate: Gate,
   credential: Option<string>,
@@ -126,7 +128,7 @@ impl Plan {
       property("ExecStart", [command]),
       property("RootDirectory", self.root),
       property("User", user),
-      property("Group", user),
+      property("Group", strconv.Itoa(self.gate.gid)),
       property("Restart", "no"),
       property("KillMode", "control-group"),
       property("OOMPolicy", "kill"),

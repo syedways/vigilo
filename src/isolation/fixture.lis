@@ -7,56 +7,11 @@ import "go:reflect"
 import "go:strings"
 import "go:time"
 
-import "ascii"
+import "config"
 import "execution"
 import "integration"
 
 const ROOT = "/run/vigilo-launch/"
-
-fn now() -> int64 {
-  time.Now().UnixMilli()
-}
-
-fn inspect(db: mut Ref<sql.DB>, request: execution.Request) -> Result<(), error> {
-  require(
-    request.run.length() == 32 && ascii.only_lower_alnum(request.run, "") &&
-    request.unit == unit_name(request.run),
-    "invalid runtime reference",
-  )?
-  let observed = match observe(request.unit) {
-    Ok(None) => execution.Observed.Absent,
-    Ok(Some(runtime)) => execution.Observed.Live(runtime),
-    Err(_) => execution.Observed.Unknown,
-  }
-  let decision = execution.reconcile(db, request.run, observed)?
-  match (decision, observed) {
-    (execution.Recovery.Stop, execution.Observed.Live(runtime)) => stop(
-      request.unit,
-      runtime,
-    )?,
-    (execution.Recovery.Cleanup, _) => (),
-    _ => return Err(errors.New("quarantined")),
-  }
-  clean(ROOT + request.run, request.unit)?
-  execution.cleaned(db, request.run)
-}
-
-fn facts(
-  manifest: integration.Manifest,
-  evidence: Evidence,
-) -> Result<Slice<integration.Observation>, error> {
-  let Exit.Normal(status) = evidence.reason else {
-    return Err(errors.New("abnormal termination"))
-  }
-  let Some(response) = evidence.response else {
-    return Err(errors.New("incomplete output"))
-  }
-  match manifest.mode {
-    integration.Mode.Json if status == 0 => manifest.response(response),
-    integration.Mode.ExitStatus => manifest.exit_status(status),
-    _ => Err(errors.New("collector failed")),
-  }
-}
 
 fn wait_for_resume(plan: Plan) -> Result<(), error> {
   while absent(plan.root + "/resume") {
@@ -72,40 +27,34 @@ fn invoke(
   scenario: string,
   trigger: string,
 ) -> Result<(), error> {
-  let (uid, argv, profile) = match name {
-    "bash" => (1201, ["/bin/bash", "/bin/check.sh", "/bin/check.sh"], "bash"),
-    "python" if scenario == "malformed-json" => (
-      1202,
-      ["/bin/bash", "-c", "printf '{'"],
-      "python",
-    ),
-    "python" if scenario == "missing-json" => (
-      1202,
-      ["/bin/bash", "-c", "exit 0"],
-      "python",
-    ),
-    "python" if scenario == "failed-json" => (
-      1202,
-      ["/bin/bash", "-c", "collector && exit 23"],
-      "python",
-    ),
-    "python" => (1202, ["/bin/collector"], "python"),
+  let (uid, profile, script) = match name {
+    "bash" | "python" => {
+      let (uid, key) = if name == "bash" {
+        (1201, "nonempty")
+      } else {
+        (1202, "sample")
+      }
+      let config.Config.Checks(checks) = config.load(f"/etc/{name}/checks.toml")? else {
+        return Err(errors.New("missing check"))
+      }
+      let script = checks.get(key).ok_or_else(|| errors.New("missing task"))?
+      let command = match (name, scenario) {
+        ("python", "malformed-json") => ["/bin/bash", "-c", "printf '{'"],
+        ("python", "missing-json") => ["/bin/bash", "-c", "exit 0"],
+        ("python", "failed-json") => ["/bin/bash", "-c", "collector && exit 23"],
+        _ => script.command,
+      }
+      (uid, name, config.Script { command, ..script })
+    },
     "probe" | "sibling" => {
       let uid = if name == "probe" { 1203 } else { 1204 }
-      (uid, ["/bin/python3", "-I", "/bin/probe.py", scenario], "probe")
+      let command = ["/bin/python3", "-I", "/bin/probe.py", scenario]
+      let contract = integration.parse_manifest(
+        os.ReadFile("/etc/probe/manifest.json")?,
+      )?
+      (uid, "probe", config.Script { command, manifest: contract, .. })
     },
     _ => return Err(errors.New("unknown task")),
-  }
-  let manifest = integration.parse_manifest(
-    os.ReadFile(f"/etc/{profile}/manifest.json")?,
-  )?
-  let input = match manifest.mode {
-    integration.Mode.Json => {
-      let request = os.ReadFile(f"/etc/{profile}/request.json")?
-      manifest.validate_request(request)?
-      request
-    },
-    integration.Mode.ExitStatus => [],
   }
   let run = strings.ReplaceAll(read("/proc/sys/kernel/random/uuid")?, "-", "")
   let timeout = match scenario {
@@ -114,7 +63,7 @@ fn invoke(
   }
   let deadline = time.Now().Add((timeout as time.Duration) * time.Second)
   let until_ms = boottime_ms()? + (timeout * 1000) as int64
-  let credential = match (profile, manifest.credentials) {
+  let credential = match (profile, script.manifest.credentials) {
     ("probe", ["key"]) => Some(name),
     ("python" | "bash", []) => None,
     _ => return Err(errors.New("unsupported credential grant")),
@@ -128,7 +77,8 @@ fn invoke(
   let gate = Gate {
     run,
     uid,
-    argv,
+    gid: uid,
+    argv: script.command,
     revision: "r1",
     until_ms,
     fault: scenario,
@@ -136,30 +86,20 @@ fn invoke(
   }
   let plan = Plan {
     task_id: name,
-    manifest,
+    manifest: script.manifest,
     gate,
-    limits: Limits {
-      memory: 128 * 1024 * 1024,
-      cpu_us: 50000,
-      pids: 16,
-      scratch: 1024 * 1024,
-    },
+    limits: limits(),
+    deployment: None,
+    paths: script.read_only_paths,
     credential,
     network,
     root: ROOT + run,
     bin: read(f"/etc/runtime/{profile}/bin")?,
     closure: strings.Fields(read(f"/etc/runtime/{profile}/closure")?),
-    input,
+    input: script.request,
     deadline,
   }
-  let request = execution.Request {
-    run,
-    task_id: plan.task_id,
-    trigger,
-    revision: gate.revision,
-    unit: plan.unit(),
-    deadline_ms: deadline.UnixMilli(),
-  }
+  let request = plan.request(trigger)
   require(execution.reserve(db, request, now())?, "reservation")?
   let permit = |id: execution.Runtime, verify: fn() -> Result<(), error>| -> Result<bool, error> {
     require(execution.ready(db, run, id)?, "ready")?
@@ -196,27 +136,7 @@ fn invoke(
       Ok(execution.get(db, run)?.terminal.is_some())
     },
   )
-  let observations = result.ok().and_then(|e| facts(plan.manifest, e).ok())
-  let reason = match result {
-    Err(_) => {
-      let attempt = execution.get(db, run)?
-      match attempt.launch {
-        execution.Launch.Reserved | execution.Launch.Ready { .. } => execution.Outcome.Refused,
-        _ => execution.Outcome.Uncertain,
-      }
-    },
-    Ok(evidence) => match evidence.reason {
-      Exit.Normal(code) => execution.Outcome.Exited(
-        code,
-        observations.is_some(),
-      ),
-      Exit.Timeout => execution.Outcome.Timeout,
-      Exit.Canceled => execution.Outcome.Canceled,
-      Exit.Oom => execution.Outcome.Oom,
-      Exit.Signal(number) => execution.Outcome.Signal(number),
-      Exit.Failed => execution.Outcome.Failed,
-    },
-  }
+  let (reason, observations) = classify(db, plan, result)?
   if scenario == "late" { time.Sleep(time.Until(deadline)) }
   if scenario == "cancel-complete" {
     let _ = execution.finish(db, run, execution.Outcome.Canceled, now())?
@@ -224,7 +144,7 @@ fn invoke(
   let outcome = execution.finish(db, run, reason, now())?
   let marker = !absent(plan.root + "/tmp/started")
   if scenario == "interrupted" { os.Exit(77) }
-  clean(plan.root, request.unit)?
+  clean(plan.root, request.unit, network.is_some())?
   execution.cleaned(db, run)?
   fmt.Println("started", marker)
   if let (execution.Outcome.Exited(_, true), Some(entries)) = (
@@ -232,7 +152,7 @@ fn invoke(
     observations,
   ) {
     if name == "python" {
-      let expected = manifest.response(
+      let expected = script.manifest.response(
         os.ReadFile("/etc/python/response.json")?,
       )?
       require(reflect.DeepEqual(entries, expected), "fixture differs")?
@@ -260,7 +180,7 @@ pub fn fixture(args: Slice<string>) -> Result<(), error> {
     ["recover"] => {
       let mut complete = true
       for pending in execution.pending(db)? {
-        if inspect(db, pending.request).is_err() { complete = false }
+        if inspect(ROOT, db, pending.request).is_err() { complete = false }
       }
       require(complete, "recovery incomplete")
     },

@@ -1,7 +1,7 @@
 { vigilo, requireKvm }:
 { pkgs, lib, ... }:
 let
-  # only the test binary links the launcher or recognizes its entry points.
+  # only the test binary recognizes the fault-injection entry points.
   launcher = vigilo.overrideAttrs {
     pname = "vigilo-isolation-test";
     postPatch = "cp ${./main.lis} src/main.lis";
@@ -23,7 +23,44 @@ let
       ln -s "${closure}/store-paths" "$out/closure"
     '';
   script = file: pkgs.writeTextDir "bin/${baseNameOf file}" (builtins.readFile file);
+  runtimes = {
+    bash = runtime "bash" [
+      pkgs.bash
+      (script (examples + "/bash/check.sh"))
+    ];
+    python = runtime "python" [
+      pkgs.bash
+      collector
+    ];
+    probe = runtime "probe" [
+      pkgs.coreutils
+      pkgs.python3
+      (script ./probe.py)
+    ];
+  };
+  account = id: "vigilo-c-${builtins.substring 0 20 (builtins.hashString "sha256" id)}";
+  install =
+    id: environment: config:
+    pkgs.runCommand "installed-${id}" { } ''
+      mkdir "$out"
+      cp ${environment}/{bin,closure} "$out/"
+      cp ${config} "$out/check.toml"
+      echo "${account id}" >"$out/account"
+    '';
+  broken = pkgs.writeText "broken.toml" ''
+    [checks.broken]
+    command = ["/bin/check.sh"]
+  '';
+  block = pkgs.writeText "blocking.toml" ''
+    [checks.block]
+    command = ["/bin/python3", "-I", "-c", "import time; print('private-canary'); time.sleep(90)"]
+    timeout = "45s"
+  '';
   accounts = {
+    "${account "nonempty"}" = 1205;
+    "${account "sample"}" = 1206;
+    "${account "block"}" = 1207;
+    "${account "broken"}" = 1208;
     check-bash = 1201;
     check-python = 1202;
     check-probe = 1203;
@@ -44,7 +81,7 @@ in
       inherit uid group;
       isSystemUser = true;
     }) accounts;
-    users.groups = lib.mapAttrs (_: gid: { inherit gid; }) accounts;
+    users.groups = lib.mapAttrs (_: uid: { gid = if uid == 1205 then 1215 else uid; }) accounts;
     networking.firewall.allowedUDPPorts = [
       53
       8443
@@ -62,19 +99,14 @@ in
       pkgs.util-linux
     ];
     environment.etc = {
-      "runtime/bash".source = runtime "bash" [
-        pkgs.bash
-        (script (examples + "/bash/check.sh"))
-      ];
-      "runtime/python".source = runtime "python" [
-        pkgs.bash
-        collector
-      ];
-      "runtime/probe".source = runtime "probe" [
-        pkgs.coreutils
-        pkgs.python3
-        (script ./probe.py)
-      ];
+      "runtime/bash".source = runtimes.bash;
+      "runtime/python".source = runtimes.python;
+      "runtime/probe".source = runtimes.probe;
+      "installed.py".source = ./installed.py;
+      "vigilo/checks/nonempty".source = install "nonempty" runtimes.bash (examples + "/bash/checks.toml");
+      "vigilo/checks/sample".source = install "sample" runtimes.python (examples + "/python/checks.toml");
+      "vigilo/checks/block".source = install "block" runtimes.probe block;
+      "vigilo/checks/broken".source = install "broken" runtimes.bash broken;
       "bash".source = examples + "/bash";
       "python".source = examples + "/python";
       "probe/manifest.json".text = builtins.toJSON {

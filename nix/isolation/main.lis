@@ -7,7 +7,7 @@ import "isolation"
 // this is the entry point only in the test derivation.
 fn main() {
   if let ["helper", encoded] = os.Args[1..] {
-    let _ = isolation.helper(encoded)
+    let _ = isolation.fixture_helper(encoded)
     // never turn a failed exec into a normal status observation.
     let _ = syscall.Kill(os.Getpid(), syscall.SIGKILL)
     return

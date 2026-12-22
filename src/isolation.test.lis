@@ -9,6 +9,7 @@ import "isolation"
 fn private_control_descriptors_required() -> Result<(), error> {
   let gate = isolation.Gate {
     uid: 1201,
+    gid: 1201,
     run: "test",
     revision: "a",
     argv: ["/absent"],

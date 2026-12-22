@@ -180,7 +180,7 @@ impl Plan {
         let _ = nft(name, ["delete", "table", "inet", "grant"])?
       }
       let verify = || -> Result<(), error> {
-        restricted(strconv.Itoa(id.pid), self.gate.uid)?
+        restricted(strconv.Itoa(id.pid), self.gate.uid, self.gate.gid)?
         self.verify(f"/proc/{id.pid}", id.cgroup)?
         require(network_intact(name, expected), "network policy changed")?
         require(identity(unit, name)? == id, "process changed")?
@@ -190,6 +190,7 @@ impl Plan {
       require(permit(id, verify)?, "release refused")?
       // commit can block. verify again before writing the permission.
       verify()?
+      require(!canceled()?, "canceled")?
       send(release.local, record("release", self.gate, id.invocation))?
       unix.Shutdown(release.local.Fd() as int, unix.SHUT_WR)?
       let active = running()?

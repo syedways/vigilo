@@ -1,0 +1,118 @@
+import "go:crypto/sha256"
+import "go:encoding/hex"
+import "go:errors"
+import "go:golang.org/x/sys/unix"
+import "go:os/user"
+import "go:path/filepath"
+import "go:strconv"
+import "go:strings"
+import "go:time"
+
+import "ascii"
+import "config"
+
+const INSTALLED = "/etc/vigilo/checks"
+
+const RUNTIME = "/run/vigilo-checks/"
+
+fn store_path(path: string) -> bool {
+  let name = filepath.Base(path)
+  filepath.Dir(path) == "/nix/store" && filepath.Clean(path) == path &&
+  name.length() > 33 &&
+  name.bytes()[32] == '-' as byte &&
+  ascii.only_lower_alnum(name.bytes()[..32] as string, "") &&
+  ascii.only_alnum(name, "+-._?=")
+}
+
+// resolve the entire deployment once. nixos swaps the link on activation.
+fn deployment(name: string) -> Result<string, error> {
+  require(config.valid_check_id(name), "invalid check name")?
+  // the selection of a store path must also be under administrator control.
+  for parent in ["/etc", "/etc/vigilo", INSTALLED] {
+    let mut stat = unix.Stat_t { .. }
+    unix.Lstat(parent, &stat)?
+    require(
+      stat.Uid == 0 &&
+      (stat.Mode as int & (unix.S_IFMT | 0o022)) == unix.S_IFDIR,
+      "untrusted configuration directory",
+    )?
+  }
+  let path = filepath.EvalSymlinks(INSTALLED + "/" + name)?
+  require(store_path(path), "expected an installed store directory")?
+  for file in ["account", "bin", "closure", "check.toml"] {
+    let resolved = filepath.EvalSymlinks(path + "/" + file)?
+    require(resolved.starts_with("/nix/store/"), "mutable deployment")?
+  }
+  Ok(path)
+}
+
+fn account(name: string, path: string) -> Result<(int, int), error> {
+  let digest = sha256.Sum256(name.bytes()).to_slice()
+  let expected = "vigilo-c-" + hex.EncodeToString(digest[..10])
+  require(read(path + "/account")? == expected, "wrong account")?
+  let owner = user.Lookup(expected)?
+  let uid = strconv.Atoi(owner.Uid)?
+  let gid = strconv.Atoi(owner.Gid)?
+  require(uid > 0 && gid > 0, "privileged account")?
+  require(user.LookupId(owner.Uid)?.Username == expected, "shared identity")?
+  require(user.LookupGroupId(owner.Gid)?.Name == expected, "shared group")?
+  Ok((uid, gid))
+}
+
+fn current(name: string, path: string, gate: Gate) -> bool {
+  deployment(name).ok() == Some(path) &&
+  account(name, path).ok() == Some((gate.uid, gate.gid))
+}
+
+fn plan_for(name: string) -> Result<Plan, error> {
+  let path = deployment(name)?
+  let (uid, gid) = account(name, path)?
+  let config.Config.Checks(checks) = config.load(path + "/check.toml")? else {
+    return Err(errors.New("no checks"))
+  }
+  require(checks.length() == 1, "expected one check")?
+  let script = checks.get(name).ok_or_else(|| errors.New("check missing"))?
+  require(script.manifest.credentials.is_empty(), "credential grants disabled")?
+  let closure = strings.Fields(read(path + "/closure")?)
+  let bin = read(path + "/bin")?
+  require(
+    closure.all(store_path) && filepath.Base(bin) == "bin" &&
+    filepath.Clean(bin) == bin &&
+    closure.contains(filepath.Dir(bin)),
+    "invalid runtime",
+  )?
+  let program = script.command[0]
+  require(
+    program.starts_with("/bin/") ||
+    closure.any(|entry| program.starts_with(entry + "/")),
+    "program outside runtime",
+  )?
+  let run = strings.ReplaceAll(read("/proc/sys/kernel/random/uuid")?, "-", "")
+  let gate = Gate {
+    run,
+    revision: filepath.Base(path).bytes()[..32] as string,
+    until_ms: boottime_ms()? + script.timeout.Milliseconds(),
+    uid,
+    gid,
+    argv: script.command,
+    network: false,
+    fault: "",
+  }
+  Ok(
+    Plan {
+      task_id: name,
+      deployment: Some(path),
+      paths: script.read_only_paths,
+      manifest: script.manifest,
+      gate,
+      credential: None,
+      root: RUNTIME + run,
+      bin,
+      closure,
+      input: script.request,
+      network: None,
+      deadline: time.Now().Add(script.timeout),
+      limits: limits(),
+    },
+  )
+}

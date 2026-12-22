@@ -1,6 +1,7 @@
 import "go:errors"
 import "go:golang.org/x/sys/unix"
 import "go:os"
+import "go:path/filepath"
 import "go:strings"
 import "go:time"
 
@@ -33,6 +34,12 @@ fn credential(name: string) -> Result<Slice<byte>, error> {
 impl Plan {
   fn prepare(self) -> Result<(), error> {
     require(read("/proc/sys/vm/panic_on_oom")? == "0", "incompatible host")?
+    // only the staging tree needs traversal by the task. the service manager
+    // and interactive callers can both supply a restrictive umask.
+    let previous = unix.Umask(0o022)
+    defer {
+      let _ = unix.Umask(previous)
+    }
     let root = self.root
     os.Mkdir(root, 0o755)?
     for dir in [
@@ -54,10 +61,13 @@ impl Plan {
       self.closure.all(|p| strings.HasPrefix(p, "/nix/store/")),
       "invalid runtime",
     )?
+    for path in self.paths {
+      stage(root, path, self.gate)?
+    }
     if let Some(name) = self.credential {
       let key = credential(name)?
       os.WriteFile(root + "/grant/key", key, 0o400)?
-      os.Chown(root + "/grant/key", self.gate.uid, self.gate.uid)?
+      os.Chown(root + "/grant/key", self.gate.uid, self.gate.gid)?
     }
     if self.network.is_some() {
       os.WriteFile(
@@ -89,14 +99,14 @@ fn absent(path: string) -> bool {
   }
 }
 
-fn clean(root: string, unit: string) -> Result<(), error> {
+fn clean(root: string, unit: string, network: bool) -> Result<(), error> {
   let until = time.Now().Add(5 * time.Second)
   loop {
     if let Ok(None) = observe(unit) { break }
     require(time.Until(until) > 0, "unit retained")?
     time.Sleep(50 * time.Millisecond)
   }
-  drop_network(unit)?
+  if network { drop_network(unit)? }
   if absent(root) { return Ok(()) }
   if let Err(err) = unix.Unmount(root + "/tmp", 0) {
     if !errors.Is(err, unix.EINVAL) && !errors.Is(err, unix.ENOENT) {
@@ -184,6 +194,14 @@ impl Plan {
     } else {
       require(absent(root + "/grant/key"), "unexpected credential")?
     }
+    for path in self.paths {
+      require(same_file(root + path, self.root + path)?, "input identity")?
+      unix.Statfs(root + path, &st)?
+      require(st.Flags as int & unix.ST_RDONLY != 0, "input permissions")?
+    }
+    if let Some(directory) = self.deployment {
+      require(current(self.task_id, directory, self.gate), "deployment changed")?
+    }
     for path in self.closure {
       require(same_file(root + path, path)?, "runtime mount")?
       unix.Statfs(root + path, &st)?
@@ -191,4 +209,30 @@ impl Plan {
     }
     Ok(())
   }
+}
+
+// resolve the host object once without opening devices or following aliases.
+// copy the pinned regular file into the private root before starting the unit.
+fn stage(root: string, path: string, gate: Gate) -> Result<(), error> {
+  let mut how = unix.OpenHow {
+    Flags: (unix.O_PATH | unix.O_CLOEXEC) as uint64,
+    Resolve: (unix.RESOLVE_NO_XDEV | unix.RESOLVE_NO_SYMLINKS) as uint64,
+    ..,
+  }
+  let fd = unix.Openat2(unix.AT_FDCWD, path, &how)?
+  defer {
+    let _ = unix.Close(fd)
+  }
+  let mut stat = unix.Stat_t { .. }
+  unix.Fstat(fd, &stat)?
+  require(
+    stat.Nlink == 1 && (stat.Mode as int & unix.S_IFMT) == unix.S_IFREG,
+    "unsafe file",
+  )?
+  let file = os.Open(f"/proc/self/fd/{fd}")?
+  defer file.Close()
+  let data = bounded(file, 1048576)?
+  os.MkdirAll(filepath.Dir(root + path), 0o755)?
+  os.WriteFile(root + path, data, 0o400)?
+  os.Chown(root + path, gate.uid, gate.gid)
 }

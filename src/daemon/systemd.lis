@@ -15,6 +15,25 @@ fn check_command() -> Command {
     desc: "Run an offline health check",
     action: Action.Group([
       Command {
+        name: "run",
+        desc: "Run an installed isolated check",
+        action: Action.Run {
+          args_usage: "NAME",
+          details: "Requires a local NixOS check deployment and root. Print output statuses as JSON.
+Exit 0 for healthy, 1 for unhealthy, or 2 for unavailable or failed checks.",
+          handler: check_run,
+        },
+      },
+      Command {
+        name: "recover",
+        desc: "Reconcile abandoned isolated checks",
+        action: Action.Run {
+          args_usage: "",
+          details: "Requires root. Leave active checks alone and exit 2 if cleanup is incomplete.",
+          handler: check_recover,
+        },
+      },
+      Command {
         name: "file",
         desc: "Check a local regular file",
         action: Action.Run {

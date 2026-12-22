@@ -92,6 +92,7 @@ pub struct Gate {
   pub revision: string,
   pub until_ms: int64,
   pub uid: int,
+  pub gid: int,
   pub argv: Slice<string>,
   pub fault: string,
   pub network: bool,
@@ -101,11 +102,19 @@ fn record(kind: string, gate: Gate, invocation: string) -> string {
   f"{kind} 1 {gate.run} {gate.revision} {invocation}\n"
 }
 
-fn restricted(pid: string, uid: int) -> Result<(), error> {
+fn restricted(pid: string, uid: int, gid: int) -> Result<(), error> {
   let status = read(f"/proc/{pid}/status")?
+  for line in strings.SplitSeq(status, "\n") {
+    if let ["Groups:", ..groups] = strings.Fields(line) {
+      require(
+        groups.all(|group| group == strconv.Itoa(gid)),
+        "supplementary groups",
+      )?
+    }
+  }
   for line in [
     f"Uid:\t{uid}\t{uid}\t{uid}\t{uid}",
-    f"Gid:\t{uid}\t{uid}\t{uid}\t{uid}",
+    f"Gid:\t{gid}\t{gid}\t{gid}\t{gid}",
     "CapEff:\t0000000000000000",
     "CapBnd:\t0000000000000000",
     "NoNewPrivs:\t1",
@@ -149,12 +158,20 @@ fn permission(
 }
 
 pub fn helper(encoded: string) -> Result<(), error> {
+  run_helper(encoded, false)
+}
+
+pub fn fixture_helper(encoded: string) -> Result<(), error> {
+  run_helper(encoded, true)
+}
+
+fn run_helper(encoded: string, fixture: bool) -> Result<(), error> {
   let mut gate = Gate { .. }
   let Partial.Ok(payload) = base64.RawStdEncoding.DecodeString(encoded) else {
     return Err(errors.New("gate encoding"))
   }
   json.Unmarshal(payload, &gate)?
-  require(gate.uid > 0 && !gate.argv.is_empty(), "invalid plan")?
+  require(gate.uid > 0 && gate.gid > 0 && !gate.argv.is_empty(), "invalid plan")?
   require(boottime_ms()? < gate.until_ms, "expired")?
   let invocation = os.Getenv("INVOCATION_ID")
   require(
@@ -164,13 +181,21 @@ pub fn helper(encoded: string) -> Result<(), error> {
     invocation.length() == 32,
     "control descriptors",
   )?
+  if !fixture {
+    require(gate.fault.is_empty() && !gate.network, "unsupported gate")?
+    require(os.Executable()? == "/helper", "helper location")?
+    require(
+      read("/proc/self/cgroup")? == "0::/system.slice/" + unit_name(gate.run),
+      "helper unit",
+    )?
+  }
   let ready = os
     .NewFile(3, "ready")
     .ok_or_else(|| errors.New("missing descriptor"))?
   let release = os
     .NewFile(4, "release")
     .ok_or_else(|| errors.New("missing descriptor"))?
-  restricted("self", gate.uid)?
+  restricted("self", gate.uid, gate.gid)?
   unix.Access("/tmp", unix.W_OK as uint32)?
   for path in ["/", "/dev/shm", "/dev/mqueue", "/dev/hugepages", "/run"] {
     unwritable(path)?

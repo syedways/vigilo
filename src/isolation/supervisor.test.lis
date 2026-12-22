@@ -1,0 +1,48 @@
+import "go:encoding/json"
+
+import "integration"
+
+#[test]
+fn isolated_check_summary_reports_only_output_statuses() -> Result<(), error> {
+  let measurements = Map.new<string, integration.Measurement>()
+  let healthy = integration.Observation {
+    key: "first",
+    reason: None,
+    evidence: integration.Evidence.Healthy(measurements),
+  }
+  let unhealthy = integration.Observation {
+    key: "second",
+    reason: Some("private"),
+    evidence: integration.Evidence.Unhealthy(measurements),
+  }
+  let missing = integration.Observation {
+    key: "third",
+    reason: Some("missing"),
+    evidence: integration.Evidence.Unavailable,
+  }
+  assert summary([]).status == "unavailable"
+  assert summary([healthy]).status == "healthy"
+  assert summary([healthy, unhealthy]).status == "unhealthy"
+  assert summary([missing, unhealthy, healthy]).status == "unavailable"
+  let combined = summary([healthy, unhealthy, missing])
+  let bytes = json.Marshal(combined)?
+  assert bytes as string ==
+  "{\"status\":\"unavailable\",\"outputs\":{\"first\":\"healthy\",\"second\":\"unhealthy\",\"third\":\"unavailable\"}}"
+  Ok(())
+}
+
+#[test]
+fn deployment_requires_an_exact_store_path() {
+  let path = "/nix/store/11111111111111111111111111111111-runtime"
+  assert store_path(path)
+  for invalid in [
+    "/nix/store/",
+    "/etc",
+    "/nix/store/short",
+    path + "/bin",
+    path + "/../other",
+    path + "/",
+  ] {
+    assert !store_path(invalid)
+  }
+}

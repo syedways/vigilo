@@ -1,0 +1,108 @@
+import "go:database/sql"
+import "go:errors"
+import "go:time"
+
+import "ascii"
+import "execution"
+import "integration"
+
+fn now() -> int64 {
+  time.Now().UnixMilli()
+}
+
+fn inspect(
+  base: string,
+  db: mut Ref<sql.DB>,
+  request: execution.Request,
+) -> Result<(), error> {
+  require(
+    request.run.length() == 32 && ascii.only_lower_alnum(request.run, "") &&
+    request.unit == unit_name(request.run),
+    "invalid runtime reference",
+  )?
+  let observed = match observe(request.unit) {
+    Ok(None) => execution.Observed.Absent,
+    Ok(Some(runtime)) => execution.Observed.Live(runtime),
+    Err(_) => execution.Observed.Unknown,
+  }
+  let decision = execution.reconcile(db, request.run, observed)?
+  match (decision, observed) {
+    (execution.Recovery.Stop, execution.Observed.Live(runtime)) => stop(
+      request.unit,
+      runtime,
+    )?,
+    (execution.Recovery.Cleanup, _) => (),
+    _ => return Err(errors.New("quarantined")),
+  }
+  clean(base + request.run, request.unit, base == ROOT)?
+  execution.cleaned(db, request.run)
+}
+
+fn facts(
+  manifest: integration.Manifest,
+  evidence: Evidence,
+) -> Result<Slice<integration.Observation>, error> {
+  let Exit.Normal(status) = evidence.reason else {
+    return Err(errors.New("abnormal termination"))
+  }
+  let Some(response) = evidence.response else {
+    return Err(errors.New("incomplete output"))
+  }
+  match manifest.mode {
+    integration.Mode.Json if status == 0 => manifest.response(response),
+    integration.Mode.ExitStatus => manifest.exit_status(status),
+    _ => Err(errors.New("collector failed")),
+  }
+}
+
+fn classify(
+  db: mut Ref<sql.DB>,
+  plan: Plan,
+  result: Result<Evidence, error>,
+) -> Result<(execution.Outcome, Option<Slice<integration.Observation>>), error> {
+  let run = plan.gate.run
+  let observations = result.ok().and_then(|e| facts(plan.manifest, e).ok())
+  let reason = match result {
+    Err(_) => {
+      let attempt = execution.get(db, run)?
+      match attempt.launch {
+        execution.Launch.Reserved | execution.Launch.Ready { .. } => execution.Outcome.Refused,
+        _ => execution.Outcome.Uncertain,
+      }
+    },
+    Ok(evidence) => match evidence.reason {
+      Exit.Normal(code) => execution.Outcome.Exited(
+        code,
+        observations.is_some(),
+      ),
+      Exit.Timeout => execution.Outcome.Timeout,
+      Exit.Canceled => execution.Outcome.Canceled,
+      Exit.Oom => execution.Outcome.Oom,
+      Exit.Signal(number) => execution.Outcome.Signal(number),
+      Exit.Failed => execution.Outcome.Failed,
+    },
+  }
+  Ok((reason, observations))
+}
+
+impl Plan {
+  fn request(self, trigger: string) -> execution.Request {
+    execution.Request {
+      run: self.gate.run,
+      task_id: self.task_id,
+      trigger,
+      revision: self.gate.revision,
+      unit: self.unit(),
+      deadline_ms: self.deadline.UnixMilli(),
+    }
+  }
+}
+
+fn limits() -> Limits {
+  Limits {
+    memory: 128 * 1024 * 1024,
+    cpu_us: 50000,
+    pids: 16,
+    scratch: 1024 * 1024,
+  }
+}

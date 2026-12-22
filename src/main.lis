@@ -1,10 +1,19 @@
+import "go:errors"
 import "go:fmt"
 import "go:os"
 import "go:path/filepath"
+import "go:syscall"
 
 import "daemon"
+import "isolation"
 
 fn main() {
+  if let ["/helper", "helper", encoded] = os.Args {
+    let _ = isolation.helper(encoded)
+    // an exec failure must never look like a normal collector exit.
+    let _ = syscall.Kill(os.Getpid(), syscall.SIGKILL)
+    return
+  }
   let binary_name = filepath.Base(os.Args[0])
   let result = daemon.run(binary_name, os.Args[1..])
 
@@ -13,6 +22,9 @@ fn main() {
     Ok(None) => (),
     Err(err) => {
       fmt.Fprintln(os.Stderr, f"error: {err}")
+      if let Some(failure) = errors.AsType<daemon.CheckFailure>(err) {
+        os.Exit(failure.code)
+      }
       os.Exit(1)
     },
   }

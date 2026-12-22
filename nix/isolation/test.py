@@ -149,22 +149,14 @@ command(release, "helper", "invalid", success=False)
 assert not journal.exists()
 for name, flags in (
     ("bash", ["--exit-status", "0"]),
-    (
-        "python",
-        [
-            "--request",
-            "/etc/python/request.json",
-            "--response",
-            "/etc/python/response.json",
-        ],
-    ),
+    ("python", ["--response", "/etc/python/response.json"]),
 ):
     output = command(
         release,
         "integration",
         "check",
-        "--manifest",
-        f"/etc/{name}/manifest.json",
+        "--config",
+        f"/etc/{name}/checks.toml",
         *flags,
     )
     assert output.strip() == "valid results: 1 healthy, 0 unhealthy, 0 unavailable"
@@ -183,6 +175,7 @@ command("sysctl", "-w", "vm.panic_on_oom=2")
 check("incompatible", "refused")
 assert Path("/proc/sys/vm/panic_on_oom").read_text().strip() == "2"
 command("sysctl", "-w", "vm.panic_on_oom=0")
+subprocess.run(["python", "-u", "/etc/installed.py"], timeout=120, check=True)
 check("bash", name="bash")
 check("python", name="python")
 check("malformed-json", "invalid", name="python")
