@@ -353,6 +353,13 @@ The timer waits five minutes after boot and after each run. Set
 must fit within the interval. Use a positive whole number and one of
 `s`, `m` or `h` for either setting.
 
+Timers with matching intervals schedule their first run for the same
+time after boot. Manual and scheduled script checks share eight slots
+per host. Each run holds its slot until cleanup finishes. If all eight
+are occupied, the next check returns `unavailable` without starting its
+script. Using different intervals for long-running checks can reduce
+contention, though runs can still overlap.
+
 ### What the check can access
 
 Script execution is off until you add a check. The module validates and
