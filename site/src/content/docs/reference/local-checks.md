@@ -3,8 +3,9 @@ title: Local checks
 description: Check files, mounts, systemd units and installed scripts offline.
 ---
 
-Run `vigilo check` on the host you want to inspect. Each check prints one JSON
-object on stdout. No check needs a Vigilo server or sends or queues a report.
+Run `vigilo check` on the host you want to inspect. Manual checks print one
+JSON object on stdout and need no server. The scheduler can also queue a
+report for a connected source.
 
 The file, mount and systemd checks require no configuration. They exit
 with status 0 for `healthy` or 1 for `unhealthy` and `unavailable`.
@@ -14,8 +15,14 @@ to run these checks together and optionally queue or deliver the results.
 
 ## Installed scripts
 
-`vigilo check run` requires a provisioned NixOS check deployment.
-Run an installed check by name as root.
+After you [schedule a script on NixOS](/docs/run-on-nixos/#schedule-a-script),
+you can run the installed check manually as root. The manual command
+keeps the result local. With the `vigilo` flake input in
+scope, add the CLI to your system path and rebuild.
+
+```nix
+environment.systemPackages = [ vigilo.packages.x86_64-linux.default ];
+```
 
 ```sh
 sudo vigilo check run nonempty
@@ -62,14 +69,22 @@ space shared by `/tmp` and `/scratch`. Each output stream is limited to 64 KiB.
 The configured timeout includes setup. A second run of the same check cannot
 overlap the first. Up to eight checks can hold slots on one host.
 
+### Scheduled runs
+
+The NixOS timer uses `vigilo check schedule NAME`. It runs the same
+installed check and stores the aggregate outcome for its declared source.
+Use `vigilo check run NAME` for a local test without queuing a report.
+Only delivery reads the reporting token. If the local queue cannot accept
+the result, the journal keeps it for the next recovery attempt.
+
 ### Interrupted runs
 
 The launcher records attempts under `/var/lib/vigilo-checks/` and stages files
 under `/run/vigilo-checks/`. Both directories must be private to root. Each
 invocation checks for abandoned runs before starting. To retry cleanup manually,
 run `sudo vigilo check recover`. It skips live supervisors, stops abandoned
-services only after verifying their identity, and exits 2 if cleanup remains
-incomplete. A mismatched service holds its slot until it can be safely
+services only after verifying their identity and retries pending reports.
+It exits 2 if cleanup or a queue write fails. A mismatched service holds its slot until it can be safely
 reconciled. An uncertain run is never replayed.
 
 ## Files

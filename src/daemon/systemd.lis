@@ -12,7 +12,7 @@ import "agent"
 fn check_command() -> Command {
   Command {
     name: "check",
-    desc: "Run an offline health check",
+    desc: "Run or recover a local health check",
     action: Action.Group([
       Command {
         name: "run",
@@ -21,7 +21,16 @@ fn check_command() -> Command {
           args_usage: "NAME",
           details: "Requires a local NixOS check deployment and root. Print output statuses as JSON.
 Exit 0 for healthy, 1 for unhealthy, or 2 for unavailable or failed checks.",
-          handler: check_run,
+          handler: |args| check_run(args, false),
+        },
+      },
+      Command {
+        name: "schedule",
+        desc: "Run one scheduled check and queue its configured report",
+        action: Action.Run {
+          args_usage: "NAME",
+          details: "Requires root and an installed check. Unconnected checks stay local.",
+          handler: |args| check_run(args, true),
         },
       },
       Command {

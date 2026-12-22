@@ -3,6 +3,7 @@ import "go:database/sql"
 import "go:errors"
 import "go:time"
 
+import "agent"
 import "ascii"
 import "execution"
 import "integration"
@@ -80,7 +81,7 @@ fn facts(
 }
 
 enum Completion {
-  Observed(Slice<integration.Observation>),
+  Observed(Slice<integration.Observation>, Summary),
   Stopped(execution.Outcome),
 }
 
@@ -90,8 +91,16 @@ fn complete(
   plan: Plan,
   result: Result<Evidence, error>,
 ) -> Result<Completion, error> {
-  let observations = result.ok().and_then(|e| facts(plan.manifest, e).ok())
-  let outcome = plan.finish(db, |launch| {
+  let observations = result
+    .ok()
+    .and_then(|e| facts(plan.manifest, e).ok())
+    .map(|entries| (entries, summary(entries)))
+  let observed = observations.map(|pair| match pair.1.status {
+    "healthy" => agent.ScriptResult.Passed,
+    "unhealthy" => agent.ScriptResult.Failed,
+    _ => agent.ScriptResult.Unobserved,
+  })
+  let outcome = plan.finish(db, observed, |launch| {
     result.map_or_else(
       |_| launch.interrupted(),
       |evidence| match evidence.reason {
@@ -109,8 +118,8 @@ fn complete(
     )
   })?
   match (outcome, observations) {
-    (execution.Outcome.Exited(_, true), Some(entries)) => Ok(
-      Completion.Observed(entries),
+    (execution.Outcome.Exited(_, true), Some((entries, status))) => Ok(
+      Completion.Observed(entries, status),
     ),
     _ => Ok(Completion.Stopped(outcome)),
   }
@@ -146,16 +155,17 @@ impl Plan {
   }
 
   fn cancel(self, db: mut Ref<sql.DB>) -> Result<(), error> {
-    let _ = self.finish(db, |_| execution.Outcome.Canceled)?
+    let _ = self.finish(db, None, |_| execution.Outcome.Canceled)?
     Ok(())
   }
 
   fn finish(
     self,
     db: mut Ref<sql.DB>,
+    observed: Option<agent.ScriptResult>,
     decide: fn(execution.Launch) -> execution.Outcome,
   ) -> Result<execution.Outcome, error> {
-    execution.finish_with(db, self.gate.run, |launch| {
+    execution.finish_with(db, self.gate.run, observed, |launch| {
       let cause = decide(launch)
       let sample = self.sample()
       let outcome = if sample.verified { cause } else { launch.interrupted() }

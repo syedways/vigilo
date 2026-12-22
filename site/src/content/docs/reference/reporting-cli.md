@@ -42,6 +42,11 @@ invocation ID when available unless you specify a run ID. If
 unit's `MONITOR_*` variables together. Otherwise it reads `SERVICE_RESULT`,
 `EXIT_CODE`, `EXIT_STATUS` and `INVOCATION_ID`.
 
+For an [isolated script](/docs/run-on-nixos/#report-the-result-to-a-server),
+use the script's source binding. The scheduler queues a single `script`
+observation for each admitted run. Per-output states and measurements stay
+local. Reserve job bindings for existing systemd services.
+
 ## Run local checks
 
 Use `--config PATH` to run all [declared checks](/reference/configuration/#define-local-checks)

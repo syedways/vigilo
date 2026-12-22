@@ -104,7 +104,7 @@ fn invoke(
     deadline,
   }
   let request = plan.request(trigger)
-  reserve(db, request, || plan.sample().checked())?
+  reserve(db, request, Admission.Manual, || plan.sample().checked())?
   let permit = |id: execution.Runtime, verify: fn() -> Result<(), error>| -> Result<bool, error> {
     require(execution.ready(db, run, id)?, "ready")?
     if scenario == "lost" { os.Exit(77) }
@@ -162,7 +162,7 @@ fn invoke(
   execution.cleaned(db, run)?
   if silent { require(waited, "helper never waited")? }
   fmt.Println("started", marker)
-  if let Completion.Observed(entries) = completion {
+  if let Completion.Observed(entries, _) = completion {
     if name == "python" {
       let expected = script.manifest.response(
         os.ReadFile("/etc/python/response.json")?,

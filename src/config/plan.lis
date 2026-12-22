@@ -40,6 +40,7 @@ pub struct Delivery {
 
 pub struct Plan {
   pub source: string,
+  pub explicit_source: bool,
   pub delivery: Option<Delivery>,
   pub jobs: Map<string, string>,
   pub native: Map<string, Collector>,
@@ -191,7 +192,18 @@ fn local_plan(input: SectionsInput, fields: Fields) -> Result<Plan, error> {
   toml.Unmarshal(toml.Marshal(normalized)?, &projection)?
   let defaults = server.parse_incident_defaults(server.IncidentSpec { .. })?
   let checks = validate_checks(projection.checks, normalized, defaults)?
-  Ok(Plan { source, delivery, jobs, native, scripts, expectations, checks })
+  Ok(
+    Plan {
+      source,
+      explicit_source: source_table.get("id").is_some(),
+      delivery,
+      jobs,
+      native,
+      scripts,
+      expectations,
+      checks,
+    },
+  )
 }
 
 fn policy_keys() -> Slice<string> {

@@ -198,8 +198,21 @@ else
     sources = lib.mapAttrs (_: value: { inherit (value.connection) tokenFile; }) connected;
     reporters = lib.mapAttrs (source: reporter: reporter // compiled.${source}.connection) reporters;
     scripts = lib.mapAttrs (
-      _: value:
-      builtins.listToAttrs (map (entry: lib.nameValuePair entry.name entry.fields) value.scripts)
+      source: value:
+      builtins.listToAttrs (
+        map (
+          entry:
+          lib.nameValuePair entry.name (
+            entry.fields
+            // lib.optionalAttrs (connected ? ${source}) {
+              report = {
+                inherit source;
+                inherit (entry) id;
+              };
+            }
+          )
+        ) value.scripts
+      )
     ) compiled;
     summary = lib.mapAttrs (
       source: summary:

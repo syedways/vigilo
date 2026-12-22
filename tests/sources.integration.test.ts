@@ -283,15 +283,17 @@ it("keeps local evidence scoped, typed and distinct from missed reports", async 
     const source = await read(address, "/sources/host");
     expect(source.checks.map((item: { latest: unknown }) => item.latest)).toEqual(batch);
     expect(source.checks.map((item: { collector: string | null }) => item.collector)).toEqual([null, "file", "systemd", "script", "mount"]);
-    expect(source.checks[3]).toMatchObject({ missing: false, last_success_at_ms: null, report_due_at_ms: now + 300_000 });
     const page = (await request(address, "/sources")).body;
     expect(page).toContain("exit-code");
     expect(page).toContain("uncertain");
     expect(page).toContain("unavailable");
     expect(page).not.toContain("private");
     const status = await read(address, "/status?view=summary");
-    expect(status.checks[3].latest.reason).toBe("local_unavailable");
-    expect(status.checks[3].latest.result).toBeUndefined();
+    for (const index of [3, 4]) {
+      expect(source.checks[index]).toMatchObject({ missing: false, last_success_at_ms: null, report_due_at_ms: now + 300_000 });
+      expect(status.checks[index].latest.reason).toBe("local_unavailable");
+      expect(status.checks[index].latest.result).toBeUndefined();
+    }
     for (const result of locals) {
       const path = "/checks/" + result.check;
       const detail = await read(address, path);

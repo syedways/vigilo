@@ -10,6 +10,23 @@ in SQLite.
 [Get started on NixOS](https://vigilo.syed.page/docs/introduction/)
 or [try Vigilo locally](https://vigilo.syed.page/docs/try-locally/) in a temporary Nix shell.
 Both guides use Nix on `x86_64-linux`.
+
+Use [built-in checks](https://vigilo.syed.page/docs/run-on-nixos/#schedule-local-checks)
+for units, files and mounts. For custom conditions,
+[schedule a script](https://vigilo.syed.page/docs/run-on-nixos/#schedule-a-script)
+on the host and use its exit status. For example, test that a backup index
+is nonempty.
+
+```nix
+services.vigilo.checks.nonempty = {
+  script = "[[ -s /data/backup/index ]]";
+  readOnlyPaths = [ "/data/backup/index" ];
+};
+```
+
+Script checks run offline under separate accounts. Connect a source to
+queue one health result per scheduled run.
+
 See [Using the HTTP API](https://vigilo.syed.page/reference/http-api/)
 to read monitoring results from your own tools.
 

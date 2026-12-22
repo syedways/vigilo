@@ -22,6 +22,18 @@
       };
       mkIsolationTest =
         requireKvm: pkgs.testers.runNixOSTest (import ./nix/isolation { inherit vigilo requireKvm; });
+      mkScheduledTest =
+        requireKvm:
+        pkgs.testers.runNixOSTest (
+          import ./nix/scheduled-test.nix {
+            inherit
+              module
+              vigilo
+              requireKvm
+              mkPlan
+              ;
+          }
+        );
       mkVmTest =
         requireKvm:
         pkgs.testers.runNixOSTest (
@@ -46,6 +58,7 @@
         plan = import ./nix/plan-test.nix { inherit pkgs vigilo mkPlan; };
         nixos = mkVmTest true;
         isolation = mkIsolationTest true;
+        scheduled = mkScheduledTest true;
         collection-plan = import ./nix/collection-plan-test.nix { inherit pkgs vigilo mkCollectionPlan; };
         guest-plan = import ./nix/guest-plan-test.nix { inherit pkgs mkGuestPlan; };
         job-plan = import ./nix/job-plan-test.nix { inherit pkgs vigilo mkJobPlan; };
@@ -54,6 +67,7 @@
       legacyPackages.${system} = {
         nixos-emulated = mkVmTest false;
         isolation-emulated = mkIsolationTest false;
+        scheduled-emulated = mkScheduledTest false;
       };
     };
 }

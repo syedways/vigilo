@@ -1,6 +1,7 @@
 import "go:database/sql"
 import "go:errors"
 
+import "agent"
 import "storage"
 
 // sqlite application id for the private execution journal (vigx).
@@ -28,7 +29,7 @@ fn initialize(db: mut Ref<sql.DB>) -> Result<(), error> {
     .Scan(&marker, &version, &empty)?
   if marker == 0 && version == 0 && empty {
     let _ = tx.Exec(f"PRAGMA application_id = {APPLICATION_ID}")?
-    let _ = tx.Exec("PRAGMA user_version = 1")?
+    let _ = tx.Exec("PRAGMA user_version = 2")?
     let _ = tx.Exec(
       "CREATE TABLE attempts (
         run TEXT PRIMARY KEY,
@@ -55,7 +56,21 @@ fn initialize(db: mut Ref<sql.DB>) -> Result<(), error> {
     let _ = tx.Exec(
       "CREATE UNIQUE INDEX active_task ON attempts(task_id) WHERE cleanup != 'cleaned'",
     )?
-  } else if marker != APPLICATION_ID || version != 1 || empty {
+    let _ = tx.Exec(
+      "CREATE TABLE retired (
+        run TEXT PRIMARY KEY, unit TEXT NOT NULL UNIQUE,
+        task_id TEXT NOT NULL, trigger_id TEXT NOT NULL, UNIQUE(task_id, trigger_id)
+      ) STRICT",
+    )?
+    let _ = tx.Exec("CREATE TABLE rotation (source TEXT NOT NULL) STRICT")?
+    let _ = tx.Exec("INSERT INTO rotation VALUES ('')")?
+    let _ = tx.Exec(
+      "CREATE TABLE outbox (
+        run TEXT PRIMARY KEY REFERENCES attempts(run), source TEXT NOT NULL,
+        check_id TEXT NOT NULL, payload TEXT NOT NULL DEFAULT ''
+      ) STRICT",
+    )?
+  } else if marker != APPLICATION_ID || version != 2 || empty {
     return Err(errors.New("expected an execution journal"))
   }
   tx.Commit()
@@ -65,6 +80,7 @@ pub enum Reservation {
   Reserved,
   Expired,
   Busy,
+  OutboxFull,
 }
 
 // keep run, unit and trigger identities after cleanup. only capacity is reusable.
@@ -73,23 +89,39 @@ pub fn reserve(
   request: Request,
   now_ms: int64,
 ) -> Result<bool, error> {
-  Ok(reserve_with(db, request, || Ok(now_ms))? == Reservation.Reserved)
+  Ok(reserve_with(db, request, None, || Ok(now_ms))? == Reservation.Reserved)
 }
 
 pub fn reserve_with(
   db: mut Ref<sql.DB>,
   request: Request,
+  destination: Option<Destination>,
   now: fn() -> Result<int64, error>,
 ) -> Result<Reservation, error> {
   if !request.valid() { return Err(errors.New("invalid execution identity")) }
   let mut tx = db.Begin()?
   defer tx.Rollback()
+  if let Some(target) = destination {
+    agent.validate_source(target.source)?
+    if !agent.valid_report_id(target.check) {
+      return Err(errors.New("invalid check destination"))
+    }
+    let mut full = false
+    tx
+      .QueryRow(
+        "SELECT count(*) >= 256 FROM outbox WHERE source = ?",
+        target.source,
+      )
+      .Scan(&full)?
+    if full { return Ok(Reservation.OutboxFull) }
+  }
   let now_ms = now()?
   if now_ms >= request.deadline_ms { return Ok(Reservation.Expired) }
   let result = tx.Exec(
     "INSERT INTO attempts(run, task_id, trigger_id, revision, unit, deadline_ms)
      SELECT ?, ?, ?, ?, ?, ?
      WHERE (SELECT count(*) FROM attempts WHERE cleanup != 'cleaned') < ?
+       AND NOT EXISTS (SELECT 1 FROM retired WHERE run = ? OR unit = ? OR (task_id = ? AND trigger_id = ?))
      ON CONFLICT DO NOTHING",
     request.run,
     request.task_id,
@@ -98,9 +130,21 @@ pub fn reserve_with(
     request.unit,
     request.deadline_ms,
     MAX_ACTIVE,
+    request.run,
+    request.unit,
+    request.task_id,
+    request.trigger,
   )?
   let count = result.RowsAffected()?
   if count != 1 { return Ok(Reservation.Busy) }
+  if let Some(target) = destination {
+    let _ = tx.Exec(
+      "INSERT INTO outbox(run, source, check_id) VALUES (?, ?, ?)",
+      request.run,
+      target.source,
+      target.check,
+    )?
+  }
   tx.Commit()?
   Ok(Reservation.Reserved)
 }
@@ -138,7 +182,7 @@ pub fn release(
       return Ok((Change.Ignore, false))
     }
     if let Some(reason) = attempt.request.refusal(policy()) {
-      return Ok((Change.Stop(reason, Cleanup.Pending), false))
+      return Ok((Change.Stop(reason, Cleanup.Pending, None), false))
     }
     Ok((Change.Release, true))
   })
@@ -160,7 +204,7 @@ pub fn finish(
   cause: Outcome,
   now_ms: int64,
 ) -> Result<Outcome, error> {
-  finish_with(db, run, |_| (cause, now_ms))
+  finish_with(db, run, None, |_| (cause, now_ms))
 }
 
 // read live cancellation and time only after acquiring the writer lock.
@@ -168,6 +212,7 @@ pub fn finish(
 pub fn finish_with(
   db: mut Ref<sql.DB>,
   run: string,
+  observed: Option<agent.ScriptResult>,
   decide: fn(Launch) -> (Outcome, int64),
 ) -> Result<Outcome, error> {
   transition(db, run, |attempt| {
@@ -176,7 +221,7 @@ pub fn finish_with(
     }
     let (cause, now_ms) = decide(attempt.launch)
     let outcome = attempt.completion(cause, now_ms)?
-    Ok((Change.Stop(outcome, Cleanup.Pending), outcome))
+    Ok((Change.Stop(outcome, Cleanup.Pending, observed), outcome))
   })
 }
 
@@ -200,7 +245,7 @@ pub fn reconcile(
       Recovery.Quarantine => Cleanup.Quarantined,
       Recovery.Stop | Recovery.Cleanup => Cleanup.Pending,
     }
-    Ok((Change.Stop(outcome, cleanup), action))
+    Ok((Change.Stop(outcome, cleanup, None), action))
   })
 }
 
@@ -218,7 +263,7 @@ pub fn cleaned(db: mut Ref<sql.DB>, run: string) -> Result<(), error> {
 enum Change {
   Ignore,
   Release,
-  Stop(Outcome, Cleanup),
+  Stop(Outcome, Cleanup, Option<agent.ScriptResult>),
 }
 
 // begin immediate serializes decisions across connections. never expose an
@@ -237,7 +282,10 @@ fn transition<T>(
     Change.Release => {
       tx.Exec("UPDATE attempts SET launch = 'released' WHERE run = ?", run)?
     },
-    Change.Stop(outcome, cleanup) => {
+    Change.Stop(outcome, cleanup, observed) => {
+      if attempt.terminal.is_none() {
+        record(tx, attempt.request, outcome, observed)?
+      }
       let (tag, code) = encode(outcome)
       let status = match cleanup {
         Cleanup.Pending => "pending",

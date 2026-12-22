@@ -1,0 +1,185 @@
+import "go:context"
+import "go:errors"
+
+import "agent"
+
+#[test]
+fn scheduled_reports_survive_recovery_and_compaction() -> Result<(), error> {
+  let (path, cleanup) = journal_path()?
+  defer cleanup()
+  let mut db = open(path)?
+  let target = Destination { source: "nas", check: "status" }
+  let scheduled = |id: string| Request { trigger: id, ..request(id) }
+  let first = scheduled("first")
+  let assert Ok(Reservation.Reserved) = reserve_with(
+    db,
+    first,
+    Some(target),
+    || Ok(1000),
+  )
+  let assert Ok(true) = ready(db, first.run, helper())
+  let assert Ok(true) = release(db, first.run, authorized)
+  let assert Ok(true) = running(db, first.run)
+  let assert Ok(Outcome.Exited(1, true)) = finish_with(
+    db,
+    first.run,
+    Some(agent.ScriptResult.Failed),
+    |_| (Outcome.Exited(1, true), 1500),
+  )
+  cleaned(db, first.run)?
+  let mut frozen = ""
+  let blocked = forward(context.Background(), db, |_, payload| {
+    frozen = payload
+    Err(errors.New("queue full"))
+  })
+  assert blocked.is_err()
+  let decoded = agent.stored_report(frozen.bytes())?
+  assert decoded.source == "nas" && decoded.check == "status" &&
+  decoded.run_id == first.trigger
+  let assert agent.ReportData.Script(agent.ScriptResult.Failed) = decoded.data
+  compact(db, 0)?
+  assert get(db, first.run).is_ok()
+  db.Close()?
+  let mut reopened = open(path)?
+  defer reopened.Close()
+  let mut delivered = ""
+  forward(context.Background(), reopened, |_, payload| {
+    delivered = payload
+    Ok(())
+  })?
+  assert delivered == frozen
+  compact(reopened, 0)?
+  assert get(reopened, first.run).is_err()
+  let next = scheduled("next")
+  for replay in [
+    Request { run: first.run, ..next },
+    Request { trigger: first.trigger, ..next },
+    Request { unit: first.unit, ..next },
+  ] {
+    let assert Ok(false) = reserve(reopened, replay, 1000)
+  }
+  let assert Ok(Reservation.Reserved) = reserve_with(
+    reopened,
+    next,
+    Some(target),
+    || Ok(1000),
+  )
+  let assert Ok(true) = ready(reopened, next.run, helper())
+  let assert Ok(true) = release(reopened, next.run, authorized)
+  let assert Ok(Recovery.Cleanup) = reconcile(
+    reopened,
+    next.run,
+    Observed.Absent,
+  )
+  cleaned(reopened, next.run)?
+  forward(context.Background(), reopened, |_, payload| {
+    delivered = payload
+    Ok(())
+  })?
+  let recovered = agent.stored_report(delivered.bytes())?
+  let assert agent.ReportData.Script(agent.ScriptResult.Uncertain) = recovered.data
+  compact(reopened, 0)?
+  assert get(reopened, next.run).is_ok()
+  Ok(())
+}
+
+#[test]
+fn stalled_reporters_cannot_starve_later_sources_after_restart() -> Result<(), error> {
+  let (path, cleanup) = journal_path()?
+  defer cleanup()
+  let mut db = open(path)?
+  for i in 0..17 {
+    let source = if i == 16 { "working" } else { f"blocked-{i}" }
+    let run = Request { trigger: source, ..request(source) }
+    let target = Destination { source, check: "status" }
+    let assert Ok(Reservation.Reserved) = reserve_with(
+      db,
+      run,
+      Some(target),
+      || Ok(1000),
+    )
+    let _ = finish(db, source, Outcome.Refused, 1100)?
+    cleaned(db, source)?
+  }
+  let mut sent = false
+  let send = |source: string, _: string| -> Result<(), error> {
+    if source != "working" { return Err(errors.New("cannot write")) }
+    sent = true
+    Ok(())
+  }
+  assert forward(context.Background(), db, send).is_err()
+  assert !sent
+  db.Close()?
+  let mut reopened = open(path)?
+  defer reopened.Close()
+  assert forward(context.Background(), reopened, send).is_err()
+  assert sent
+  compact(reopened, 0)?
+  assert get(reopened, "working").is_err()
+  assert get(reopened, "blocked-1").is_ok()
+  Ok(())
+}
+
+#[test]
+fn a_queue_interrupted_mid_pass_gets_the_next_fresh_budget() -> Result<(), error> {
+  let (path, cleanup) = journal_path()?
+  defer cleanup()
+  let mut db = open(path)?
+  defer db.Close()
+  for source in ["a", "b"] {
+    let run = Request { trigger: source, ..request(source) }
+    let target = Destination { source, check: "status" }
+    let assert Ok(Reservation.Reserved) = reserve_with(
+      db,
+      run,
+      Some(target),
+      || Ok(1000),
+    )
+    let _ = finish(db, source, Outcome.Refused, 1100)?
+    cleaned(db, source)?
+  }
+  let (ctx, cancel) = context.WithCancel(context.Background())
+  defer cancel()
+  let mut order = ""
+  let _ = forward(ctx, db, |source, _| {
+    order += source
+    if source == "b" { cancel() }
+    Err(errors.New("busy"))
+  })
+  let _ = forward(context.Background(), db, |source, _| {
+    order += source
+    Ok(())
+  })
+  assert order == "abba"
+  Ok(())
+}
+
+#[test]
+fn draining_the_journal_reports_remaining_work() -> Result<(), error> {
+  let (path, cleanup) = journal_path()?
+  defer cleanup()
+  let mut db = open(path)?
+  defer db.Close()
+  let destination = Destination { source: "nas", check: "status" }
+  for i in 0..17 {
+    let run = Request { trigger: f"tick-{i}", ..request(f"run-{i}") }
+    let assert Ok(Reservation.Reserved) = reserve_with(
+      db,
+      run,
+      Some(destination),
+      || Ok(1000),
+    )
+    let _ = finish(db, run.run, Outcome.Refused, 1100)?
+    cleaned(db, run.run)?
+  }
+  let mut count = 0
+  let send = |_: string, _: string| -> Result<(), error> {
+    count += 1
+    Ok(())
+  }
+  assert forward(context.Background(), db, send).is_err()
+  assert count == 16
+  forward(context.Background(), db, send)?
+  assert count == 17
+  Ok(())
+}

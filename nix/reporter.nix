@@ -205,6 +205,16 @@ in
       }
     ) cfg;
     users.groups = lib.mapAttrs' (source: _: lib.nameValuePair (account source) { }) cfg;
-    systemd = lib.mkMerge (lib.mapAttrsToList units cfg);
+    systemd = lib.mkMerge (
+      (lib.mapAttrsToList units cfg)
+      ++ [
+        {
+          # a script can finish before the delivery timer starts for the first time
+          tmpfiles.rules = lib.mapAttrsToList (
+            source: _: "d /var/lib/vigilo-reports-${source} 0700 ${account source} ${account source} -"
+          ) cfg;
+        }
+      ]
+    );
   };
 }

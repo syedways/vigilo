@@ -92,7 +92,9 @@ a machine has checked in, [connect an agent](/docs/run-on-nixos/#connect-an-agen
 
 To check a unit, file, mount or MicroVM runner, [schedule local checks](/docs/run-on-nixos/#schedule-local-checks)
 on the host. One shared declaration generates the collection timer and
-the matching server expectations.
+the matching server expectations. For a custom condition such as a nonempty
+backup index, [schedule a script](/docs/run-on-nixos/#schedule-a-script).
+Start with a command and its exit status.
 
 For a scheduled job, [register a source and an expected result](/reference/configuration/#register-a-reporting-source).
 You can [report completion from systemd](/docs/run-on-nixos/#monitor-a-scheduled-job)
