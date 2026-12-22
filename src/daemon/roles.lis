@@ -18,7 +18,7 @@ fn extract_server_config(
     ),
     config.Config.Agent(_) |
     config.Config.Collect { .. } |
-    config.Config.Checks(_) => Err(errors.New(
+    config.Config.Local(_) => Err(errors.New(
       f"validate config {path}: requires a server section",
     )),
   }
@@ -40,7 +40,7 @@ fn agent_command() -> Command {
       config.Config.Agent(settings) | config.Config.Both { agent: settings, .. } => settings,
       config.Config.Server(_) |
       config.Config.Collect { .. } |
-      config.Config.Checks(_) => return Err(errors.New(
+      config.Config.Local(_) => return Err(errors.New(
         f"validate config {path}: requires an agent section",
       )),
     }

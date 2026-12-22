@@ -1,0 +1,203 @@
+{ lib, mkCollectionPlan }:
+{ sources }:
+let
+  inherit (import ./job-types.nix lib) validId;
+  seconds =
+    value:
+    let
+      parts = if builtins.isString value then builtins.match "([1-9][0-9]*)(s|m|h)" value else null;
+      scale = {
+        s = 1;
+        m = 60;
+        h = 3600;
+      };
+    in
+    if
+      parts == null || builtins.hasContext value || builtins.stringLength (builtins.head parts) > 10
+    then
+      throw "Expected a positive whole number of seconds, minutes or hours"
+    else
+      let
+        n = lib.toInt (builtins.head parts) * scale.${builtins.elemAt parts 1};
+      in
+      if n > 9223372036 then throw "Duration exceeds the supported range" else n;
+
+  policyNames = {
+    failureThreshold = "failure_threshold";
+    recoveryThreshold = "recovery_threshold";
+    reminderInterval = "reminder_interval";
+    dependsOn = "depends_on";
+    name = "name";
+    group = "group";
+    link = "link";
+  };
+  policy =
+    spec:
+    lib.mapAttrs' (key: lib.nameValuePair policyNames.${key}) (
+      builtins.intersectAttrs policyNames spec
+    );
+  localSettings = spec: removeAttrs spec ([ "id" ] ++ builtins.attrNames policyNames);
+
+  native =
+    spec:
+    let
+      fields = localSettings spec;
+      service =
+        {
+          service,
+          expect ? "active",
+        }:
+        {
+          collector = "systemd";
+          unit = service;
+          inherit expect;
+        };
+      file =
+        {
+          file,
+          expect ? "present",
+          maxAge ? null,
+        }@args:
+        {
+          collector = "file";
+          path = file;
+          inherit expect;
+        }
+        // lib.optionalAttrs (args ? maxAge) { max_age = maxAge; };
+      mount =
+        {
+          mount,
+          writable ? false,
+          sentinel ? null,
+          fsType ? null,
+          mountSource ? null,
+        }@args:
+        {
+          collector = "mount";
+          path = mount;
+        }
+        // lib.optionalAttrs (args ? writable) { inherit writable; }
+        // lib.optionalAttrs (args ? sentinel) { inherit sentinel; }
+        // lib.optionalAttrs (args ? fsType) { fs_type = fsType; }
+        // lib.optionalAttrs (args ? mountSource) { mount_source = mountSource; };
+    in
+    (
+      if fields ? service then
+        service fields
+      else if fields ? file then
+        file fields
+      else
+        mount fields
+    )
+    // builtins.intersectAttrs { id = null; } spec;
+
+  job =
+    spec:
+    let
+      fields = localSettings spec;
+    in
+    if !(lib.hasSuffix ".service" fields.unit) then
+      throw "Expected a complete job service name"
+    else
+      removeAttrs spec (builtins.attrNames policyNames)
+      // {
+        unit = lib.removeSuffix ".service" fields.unit;
+      };
+
+  compile =
+    source:
+    {
+      checks ? { },
+      jobs ? { },
+      interval ? "2m",
+      reportWithin ? "5m",
+      vms ? { },
+      overrides ? { },
+      serverUrl ? null,
+      tokenFile ? null,
+    }@spec:
+    let
+      scripted = _: value: value ? script || value ? command;
+      scripts = lib.filterAttrs scripted checks;
+      builtinsOnly = removeAttrs checks (builtins.attrNames scripts);
+      script =
+        name: value:
+        let
+          id = value.id or "${source}-${name}";
+          fields = localSettings value;
+          allowed = [
+            "command"
+            "script"
+            "runtimeInputs"
+            "readOnlyPaths"
+            "settings"
+            "outputs"
+            "interval"
+            "timeout"
+          ];
+        in
+        if
+          (fields ? script) == (fields ? command)
+          || removeAttrs fields allowed != { }
+          || builtins.match "[a-z0-9][a-z0-9_-]{0,63}" id == null
+        then
+          throw "Invalid script check ${name}"
+        else
+          { inherit id fields; };
+      overridesFor = name: value: lib.nameValuePair (value.id or "${source}-${name}") (policy value);
+    in
+    if spec ? serverUrl != spec ? tokenFile then
+      throw "Configure serverUrl and tokenFile together"
+    else if !(lib.all validId (builtins.attrNames checks)) then
+      throw "Invalid local check name"
+    else
+      {
+        connection = lib.optionalAttrs (spec ? serverUrl) { inherit serverUrl tokenFile; };
+        collection = {
+          inherit vms overrides;
+          intervalSec = seconds interval;
+          reportWithinSec = seconds reportWithin;
+          checks = lib.mapAttrs (_: native) builtinsOnly;
+          jobs = lib.mapAttrs (_: job) jobs;
+        };
+        scripts = lib.mapAttrsToList script scripts;
+        policy = lib.mapAttrs' overridesFor builtinsOnly // lib.mapAttrs' overridesFor jobs;
+      };
+  compiled = lib.mapAttrs compile sources;
+  plan = mkCollectionPlan { sources = lib.mapAttrs (_: value: value.collection) compiled; };
+  policies = lib.foldl' (acc: value: acc // value.policy) { } (builtins.attrValues compiled);
+  scriptIds = lib.concatMap (value: map (entry: entry.id) value.scripts) (
+    builtins.attrValues compiled
+  );
+  connected = lib.filterAttrs (_: value: value.connection != { }) compiled;
+in
+if !(lib.allUnique (builtins.attrNames plan.checks ++ scriptIds)) then
+  throw "Duplicate Vigilo check IDs"
+else
+  {
+    checks = lib.mapAttrs (id: check: check // (policies.${id} or { })) plan.checks;
+    sources = lib.mapAttrs (_: value: { inherit (value.connection) tokenFile; }) connected;
+    reporters = lib.mapAttrs (
+      source: reporter: reporter // compiled.${source}.connection
+    ) plan.reporters;
+    scripts = lib.mapAttrs (
+      _: value: builtins.listToAttrs (map (entry: lib.nameValuePair entry.id entry.fields) value.scripts)
+    ) compiled;
+    summary = lib.mapAttrs (
+      source: summary:
+      summary
+      // {
+        checks =
+          summary.checks
+          // builtins.listToAttrs (
+            map (
+              entry:
+              lib.nameValuePair entry.id {
+                type = "script";
+                interval = "${toString (seconds (entry.fields.interval or "5m"))}s";
+              }
+            ) compiled.${source}.scripts
+          );
+      }
+    ) plan.summary;
+  }

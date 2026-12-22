@@ -216,6 +216,10 @@ of a heartbeat updates machine contact. Job results are independent.
 
 ## Define local checks
 
+For jobs and checks on one machine, start with a
+[source declaration](/guides/source-plan/). The lower-level `[collect]`
+format below is the input to a single native collection batch.
+
 Use a separate file on the machine that observes the checks. Give it one
 source ID and between 1 and 64 check IDs. Use up to 128 lowercase ASCII
 letters, digits, hyphens or underscores per ID. The source ID `server` is

@@ -1,0 +1,20 @@
+[source]
+id = "nas"
+server_url = "https://monitor.example.org"
+token_file = "/run/secrets/vigilo-nas"
+
+[jobs.backup]
+unit = "backup.service"
+interval = "6h"
+report_within = "8h"
+
+[checks.nginx]
+service = "nginx.service"
+
+[checks.storage]
+mount = "/srv/data"
+
+[checks.snapshot]
+file = "/srv/data/last-snapshot"
+max_age = "12h"
+failure_threshold = 2

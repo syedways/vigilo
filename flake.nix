@@ -16,13 +16,17 @@
         inherit (nixpkgs) lib;
         inherit mkJobPlan mkGuestPlan;
       };
+      mkPlan = import ./nix/plan.nix {
+        inherit (nixpkgs) lib;
+        inherit mkCollectionPlan;
+      };
       mkIsolationTest =
         requireKvm: pkgs.testers.runNixOSTest (import ./nix/isolation { inherit vigilo requireKvm; });
       mkVmTest =
         requireKvm:
         pkgs.testers.runNixOSTest (
           import ./nix/test.nix {
-            inherit module requireKvm mkCollectionPlan;
+            inherit module requireKvm mkPlan;
           }
         );
     in
@@ -34,11 +38,12 @@
 
       formatter.${system} = pkgs.nixfmt;
 
-      lib = { inherit mkJobPlan mkGuestPlan mkCollectionPlan; };
+      lib = { inherit mkPlan; };
 
       nixosModules.default = module;
 
       checks.${system} = {
+        plan = import ./nix/plan-test.nix { inherit pkgs vigilo mkPlan; };
         nixos = mkVmTest true;
         isolation = mkIsolationTest true;
         collection-plan = import ./nix/collection-plan-test.nix { inherit pkgs vigilo mkCollectionPlan; };

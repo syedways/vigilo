@@ -1,0 +1,219 @@
+import "go:errors"
+import "go:github.com/pelletier/go-toml/v2"
+import "go:strings"
+import "go:time"
+
+import "agent"
+import "secret"
+import "server"
+
+#[toml]
+struct LocalSource {
+  id: string,
+  interval: string,
+  report_within: string,
+  server_url: string,
+  token_file: string,
+  token_credential: string,
+}
+
+#[toml]
+struct JobInput {
+  id: string,
+  unit: string,
+  interval: string,
+  report_within: string,
+  success_within: string,
+  failure_threshold: int,
+  recovery_threshold: int,
+  reminder_interval: string,
+  depends_on: Slice<string>,
+  name: string,
+  group: string,
+  link: string,
+}
+
+pub struct Delivery {
+  pub origin: string,
+  pub token: secret.Source,
+}
+
+pub struct Plan {
+  pub source: string,
+  pub delivery: Option<Delivery>,
+  pub jobs: Map<string, string>,
+  pub native: Map<string, Collector>,
+  pub scripts: Map<string, Script>,
+  expectations: Map<string, Fields>,
+  pub checks: Map<string, server.Check>,
+}
+
+fn local_plan(input: SectionsInput, fields: Fields) -> Result<Plan, error> {
+  let source_table = match fields.get("source") {
+    Some(value) => require_table(value, "source must be a table")?,
+    None => Map.new<string, Unknown>(),
+  }
+  let settings = input.source
+  let source = present(source_table, "id", settings.id).unwrap_or("local")
+  agent.validate_source(source)?
+  let delivery = if ["server_url", "token_file", "token_credential"].any(
+    |key| source_table.get(key).is_some(),
+  ) {
+    let _ = agent.reporting_url(settings.server_url)?
+    let token = select_source(source_table, "token", "source.token")?
+    Some(Delivery { origin: settings.server_url, token })
+  } else {
+    None
+  }
+  let interval = script_duration(
+    present(source_table, "interval", settings.interval),
+    2 * time.Minute,
+  )?
+  let deadline = script_duration(
+    present(source_table, "report_within", settings.report_within),
+    5 * time.Minute,
+  )?
+  if deadline <= interval {
+    return Err(errors.New("source.report_within must exceed interval"))
+  }
+  if input.checks.is_empty() && input.jobs.is_empty() {
+    return Err(errors.New("expected at least one check or job"))
+  }
+
+  let mut jobs = Map.new<string, string>()
+  let mut native = Map.new<string, Collector>()
+  let mut scripts = Map.new<string, Script>()
+  let mut expectations = Map.new<string, Fields>()
+  let mut ids = Map.new<string, bool>()
+  let identity = |section: string, name: string, override_id: string| -> Result<(string, Fields), error> {
+    let table = require_table_field(fields, section, "expected declarations")?
+    let entry = require_table_field(
+      table,
+      name,
+      f"expected a table for {section}.{name}",
+    )?
+    let id = present(entry, "id", override_id).unwrap_or(f"{source}-{name}")
+    if !agent.valid_report_id(name) || !agent.valid_report_id(id) || id == "_type" {
+      return Err(errors.New("invalid local name or check ID"))
+    }
+    if ids.get(id).is_some() {
+      return Err(errors.New(f"duplicate check ID {id}"))
+    }
+    ids[id] = true
+    Ok((id, entry))
+  }
+  for (name, job) in input.jobs {
+    let (id, entry) = identity("jobs", name, job.id)?
+    let _ = agent.parse_unit_expectation(job.unit, "oneshot")?
+    let unit = strings.TrimSuffix(job.unit, ".service")
+    if job.unit.length() > 253 || (!unit.contains("@") && unit.ends_with("-")) {
+      return Err(errors.New("job requires one concrete service"))
+    }
+    jobs[id] = job.unit
+    let mut expected = expectation(entry, source)
+    expected["interval"] = job.interval
+    for key in ["report_within", "success_within"] {
+      if let Some(value) = entry.get(key) { expected[key] = value }
+    }
+    expectations[id] = expected
+  }
+  for (name, check) in input.checks {
+    let (id, entry) = identity("checks", name, check.id)?
+    let kinds = ["service", "file", "mount", "command"].filter(|key| entry
+      .get(key)
+      .is_some())
+    let [kind] = kinds else {
+      return Err(errors.New("select one of service, file, mount or command"))
+    }
+    let mut local = Map.new<string, Unknown>()
+    for (key, value) in entry {
+      if key != "id" && !policy_keys().contains(key) { local[key] = value }
+    }
+    if kind == "command" {
+      if policy_keys().any(|key| entry.get(key).is_some()) || entry
+        .get("id")
+        .is_some() {
+        return Err(errors.New(
+          "standalone scripts use their local name and no server policy",
+        ))
+      }
+      if !valid_check_id(name) || [
+          "expect",
+          "max_age",
+          "fs_type",
+          "mount_source",
+          "sentinel",
+          "writable",
+        ].any(
+        |key| local.get(key).is_some(),
+      ) {
+        return Err(errors.New("invalid script name or settings"))
+      }
+      scripts[name] = validate_script(name, check, local).wrap_err(
+        f"checks.{name}",
+      )?
+      continue
+    }
+    local.delete(kind)
+    let collector = if kind == "service" { "systemd" } else { kind }
+    local["collector"] = collector
+    if kind == "service" {
+      local["unit"] = check.service
+    } else {
+      local["path"] = if kind == "file" { check.file } else { check.mount }
+    }
+    if kind != "mount" && local.get("expect").is_none() {
+      local["expect"] = if kind == "service" { "active" } else { "present" }
+    }
+    native[id] = validate_collector(local).wrap_err(f"checks.{name}")?
+    let mut expected = expectation(entry, source)
+    expected["collector"] = collector
+    expected["interval"] = f"{interval.Milliseconds() / 1000}s"
+    expected["report_within"] = f"{deadline.Milliseconds() / 1000}s"
+    expectations[id] = expected
+  }
+  if native.length() > agent.MAX_RESULTS {
+    return Err(errors.New("too many native checks"))
+  }
+  let mut normalized = Map.new<string, Unknown>()
+  let mut projected = Map.new<string, Unknown>()
+  for (id, expected) in expectations {
+    projected[id] = expected
+  }
+  normalized["checks"] = projected
+  let mut projection = ServerInput { .. }
+  toml.Unmarshal(toml.Marshal(normalized)?, &projection)?
+  let defaults = server.parse_incident_defaults(server.IncidentSpec { .. })?
+  let checks = validate_checks(projection.checks, normalized, defaults)?
+  Ok(Plan { source, delivery, jobs, native, scripts, expectations, checks })
+}
+
+fn policy_keys() -> Slice<string> {
+  [
+    "name",
+    "group",
+    "link",
+    "depends_on",
+    "failure_threshold",
+    "recovery_threshold",
+    "reminder_interval",
+  ]
+}
+
+fn expectation(entry: Fields, source: string) -> mut Fields {
+  let mut fields = Map.new<string, Unknown>()
+  fields["kind"] = "reported"
+  fields["source"] = source
+  for key in policy_keys() {
+    if let Some(value) = entry.get(key) { fields[key] = value }
+  }
+  fields
+}
+
+pub fn export_plan(plan: Plan) -> Result<Slice<byte>, error> {
+  let mut section = Map.new<string, Unknown>()
+  section["checks"] = plan.expectations
+  let mut root = Map.new<string, Unknown>()
+  root["server"] = section
+  toml.Marshal(root)
+}

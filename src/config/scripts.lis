@@ -7,7 +7,24 @@ import "ascii"
 import "integration"
 
 #[toml]
-struct ScriptInput {
+struct LocalInput {
+  id: string,
+  service: string,
+  file: string,
+  mount: string,
+  expect: string,
+  max_age: string,
+  fs_type: string,
+  mount_source: string,
+  sentinel: string,
+  writable: bool,
+  failure_threshold: int,
+  recovery_threshold: int,
+  reminder_interval: string,
+  depends_on: Slice<string>,
+  name: string,
+  group: string,
+  link: string,
   command: Slice<string>,
   read_only_paths: Slice<string>,
   interval: string,
@@ -97,28 +114,12 @@ fn script_duration(
   time.ParseDuration(text).map_err(|_| invalid)
 }
 
-fn validate_scripts(
-  inputs: Map<string, ScriptInput>,
-  fields: Fields,
-) -> Result<Config, error> {
-  if inputs.is_empty() {
-    return Err(errors.New("expected at least one script check"))
-  }
-  let mut checks = Map.new<string, Script>()
-  for (id, input) in inputs {
-    if !valid_check_id(id) { return Err(errors.New("invalid script check ID")) }
-    let table = require_table_field(fields, id, "expected a script check table")?
-    checks[id] = validate_script(id, input, table).wrap_err(f"checks.{id}")?
-  }
-  Ok(Config.Checks(checks))
-}
-
 fn validate_script(
   id: string,
-  input: ScriptInput,
+  input: LocalInput,
   fields: Fields,
 ) -> Result<Script, error> {
-  let ScriptInput { command, read_only_paths, settings, outputs, .. } = input
+  let LocalInput { command, read_only_paths, settings, outputs, .. } = input
   if command.is_empty() || !absolute_file(command[0]) || command.any(
     |arg| strings.ContainsRune(arg, '\0'),
   ) {

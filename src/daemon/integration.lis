@@ -83,14 +83,14 @@ fn script_check(
     .map_err(|_| errors.New(
       "cannot load checks, run vigilo config check for details",
     ))?
-  let config.Config.Checks(checks) = loaded else {
+  let config.Config.Local(plan) = loaded else {
     return Err(errors.New("expected a script checks file"))
   }
   if let Some(name) = selected {
-    return checks.get(name).ok_or_else(|| errors.New("unknown check"))
+    return plan.scripts.get(name).ok_or_else(|| errors.New("unknown check"))
   }
-  for (_, check) in checks {
-    if checks.length() == 1 { return Ok(check) }
+  for (_, check) in plan.scripts {
+    if plan.scripts.length() == 1 { return Ok(check) }
   }
   Err(errors.New("select one check with --check"))
 }

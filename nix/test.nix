@@ -1,7 +1,7 @@
 {
   module,
   requireKvm,
-  mkCollectionPlan,
+  mkPlan,
 }:
 { lib, pkgs, ... }:
 let
@@ -24,19 +24,23 @@ let
     snapshot = "backup@east";
     replica = "backup@west";
   };
-  plan = mkCollectionPlan {
+  plan = mkPlan {
+    sources.backup.tokenFile = "/run/vigilo-reporter";
+    sources.backup.serverUrl = "http://127.0.0.1:8080";
     sources.backup.jobs = lib.mapAttrs (id: unit: {
-      inherit id unit;
+      inherit id;
+      unit = "${unit}.service";
       interval = "6h";
       reportWithin = "8h";
       successWithin = "24h";
     }) bindings;
     sources.hypervisor = {
-      intervalSec = 1;
-      reportWithinSec = 20;
+      tokenFile = "/run/vigilo-host";
+      serverUrl = "http://127.0.0.1:8080";
+      interval = "1s";
+      reportWithin = "20s";
       checks.data = {
-        collector = "mount";
-        path = "/mnt/data";
+        mount = "/mnt/data";
         writable = true;
       };
       vms = {
@@ -204,17 +208,7 @@ in
         };
       };
     services.vigilo = {
-      reporters.hypervisor = plan.reporters.hypervisor // {
-        tokenFile = "/run/vigilo-host";
-        retryInterval = "1s";
-        serverUrl = "http://127.0.0.1:8080";
-      };
-      reporters.backup = {
-        tokenFile = "/run/vigilo-reporter";
-        serverUrl = "http://127.0.0.1:8080";
-        inherit (plan.reporters.backup) jobs;
-        retryInterval = "1s";
-      };
+      reporters = lib.mapAttrs (_: sender: sender // { retryInterval = "1s"; }) plan.reporters;
       server = {
         enable = true;
         admin.passwordFile = "/run/vigilo-admin-test";
@@ -264,11 +258,11 @@ in
           success_within = "24h";
           failure_threshold = 1;
         });
-        sources.hypervisor.tokenFile = "/run/vigilo-host";
-        sources.backup.tokenFile = "/run/vigilo-reporter";
-        sources.disabled = {
-          tokenFile = "/run/missing";
-          revoked = true;
+        sources = plan.sources // {
+          disabled = {
+            tokenFile = "/run/missing";
+            revoked = true;
+          };
         };
         agents.vm-agent = {
           inherit tokenFile;

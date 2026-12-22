@@ -1,6 +1,10 @@
+import "go:encoding/json"
 import "go:errors"
+import "go:fmt"
+import "go:os"
 
 import "config"
+import "server"
 
 fn config_command() -> Command {
   Command {
@@ -14,6 +18,24 @@ fn config_command() -> Command {
           args_usage: "[path]",
           details: config_lookup_help(),
           handler: config_check,
+        },
+      },
+      Command {
+        name: "show",
+        desc: "Show effective checks without addresses, commands or credentials",
+        action: Action.Run {
+          args_usage: "[path]",
+          details: config_lookup_help(),
+          handler: config_show,
+        },
+      },
+      Command {
+        name: "export",
+        desc: "Print the server checks for a local declaration as TOML",
+        action: Action.Run {
+          args_usage: "[path]",
+          details: config_lookup_help(),
+          handler: config_export,
         },
       },
     ]),
@@ -35,5 +57,86 @@ fn config_path(args: Slice<string>) -> Result<string, error> {
 fn config_check(args: Slice<string>) -> Result<(), error> {
   let path = config_path(args)?
   let _ = config.load(path)?
+  Ok(())
+}
+
+fn config_export(args: Slice<string>) -> Result<(), error> {
+  let config.Config.Local(plan) = config.load(config_path(args)?)? else {
+    return Err(errors.New("expected a local source declaration"))
+  }
+  let _ = fmt.Fprint(os.Stdout, config.export_plan(plan)? as string)?
+  Ok(())
+}
+
+#[json]
+struct EffectiveCheck {
+  #[json("type")]
+  kind: string,
+  source: string,
+  interval_ms: int64,
+  #[json(omitempty)]
+  timeout_ms: int64,
+  #[json(omitempty)]
+  report_within_ms: Option<int64>,
+  #[json(omitempty)]
+  success_within_ms: Option<int64>,
+  #[json(omitempty)]
+  failure_threshold: int,
+  #[json(omitempty)]
+  recovery_threshold: int,
+  #[json(omitempty)]
+  reminder_interval_ms: Option<int64>,
+}
+
+fn effective(check: server.Check) -> EffectiveCheck {
+  let common = EffectiveCheck {
+    interval_ms: check.interval.Milliseconds(),
+    timeout_ms: check.timeout.Milliseconds(),
+    failure_threshold: check.incident.failure_threshold,
+    recovery_threshold: check.incident.recovery_threshold,
+    reminder_interval_ms: check.incident.reminder_interval_ms(),
+    ..,
+  }
+  match check.probe {
+    server.Probe.Reported { source, collector, deadlines } => {
+      let kind = if collector.is_empty() { "job" } else { collector }
+      EffectiveCheck {
+        kind,
+        source,
+        report_within_ms: deadlines.report_ms,
+        success_within_ms: deadlines.success_ms,
+        ..common,
+      }
+    },
+    _ => EffectiveCheck {
+      kind: server.probe_kind_code(server.check_kind(check)),
+      source: "server",
+      ..common,
+    },
+  }
+}
+
+fn config_show(args: Slice<string>) -> Result<(), error> {
+  let mut summary = Map.new<string, EffectiveCheck>()
+  let checks = match config.load(config_path(args)?)? {
+    config.Config.Server(settings) | config.Config.Both { server: settings, .. } => settings.checks,
+    config.Config.Local(plan) => {
+      for (name, script) in plan.scripts {
+        summary[f"{plan.source}-{name}"] = EffectiveCheck {
+          kind: "script",
+          source: plan.source,
+          interval_ms: script.interval.Milliseconds(),
+          timeout_ms: script.timeout.Milliseconds(),
+          ..,
+        }
+      }
+      plan.checks
+    },
+    _ => return Err(errors.New("expected a server or local source declaration")),
+  }
+  for (id, check) in checks {
+    summary[id] = effective(check)
+  }
+  let _ = fmt.Fprintln(os.Stdout, json.Marshal(summary)? as string)?
   Ok(())
 }

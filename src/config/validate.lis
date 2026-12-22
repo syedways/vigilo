@@ -10,14 +10,11 @@ fn validate_config(
   input: SectionsInput,
   fields: Fields,
 ) -> Result<Config, error> {
-  if let Some(value) = fields.get("checks") {
-    if fields.length() != 1 {
-      return Err(errors.New("use a separate file for script checks"))
+  if ["source", "checks", "jobs"].any(|key| fields.get(key).is_some()) {
+    if ["server", "agent", "collect"].any(|key| fields.get(key).is_some()) {
+      return Err(errors.New("use a separate file for local declarations"))
     }
-    return validate_scripts(
-      input.checks,
-      require_table(value, "checks must be a table")?,
-    )
+    return local_plan(input, fields).map(Config.Local)
   }
   if fields.get("collect").is_some() {
     if fields.length() != 1 {

@@ -80,13 +80,15 @@ and its expected checks before connecting the job host. Provision a separate
 ### Share a job declaration
 
 If you configure both machines in one flake, define the job once with
-`vigilo.lib.mkJobPlan`. Pass the same `plan` to both NixOS configurations,
+`vigilo.lib.mkPlan`. Pass the same `plan` to both NixOS configurations,
 for example through `specialArgs`.
 
 ```nix title="Shared flake binding"
-plan = vigilo.lib.mkJobPlan {
+plan = vigilo.lib.mkPlan {
+  sources.nas.serverUrl = "https://vigilo.example.com";
+  sources.nas.tokenFile = "/run/secrets/vigilo-nas";
   sources.nas.jobs.snapshot = {
-    unit = "nightly-backup";
+    unit = "nightly-backup.service";
     interval = "6h";
     reportWithin = "8h";
     successWithin = "24h";
@@ -96,23 +98,20 @@ plan = vigilo.lib.mkJobPlan {
 
 ```nix title="Server configuration"
 services.vigilo.server = {
-  sources.nas.tokenFile = "/run/secrets/vigilo-nas";
+  inherit (plan) sources;
   settings.checks = plan.checks;
 };
 ```
 
 ```nix title="Job host configuration"
-services.vigilo.reporters.nas = {
-  serverUrl = "https://vigilo.example.com";
-  tokenFile = "/run/secrets/vigilo-nas";
-  jobs = plan.reporters.nas.jobs;
-};
+services.vigilo.reporters.nas = plan.reporters.nas;
 ```
 
 This binds `nightly-backup.service` to the reported check `nas-snapshot`.
 Add another entry under `sources.nas.jobs` to monitor another service on
-that host. The helper leaves source registration, credentials, addresses
-and schedules to you. The checks inherit server incident defaults.
+that host. The job keeps its existing schedule. The checks inherit server
+incident defaults. Override `failureThreshold`, `recoveryThreshold`,
+`reminderInterval` or `dependsOn` on an individual job or check.
 
 Source names, job names and check IDs use 1–128 lowercase ASCII letters,
 digits, underscores or hyphens. The source name `server` is reserved.
@@ -190,33 +189,25 @@ See [Monitor a systemd job](/guides/job-completion/) for standalone units.
 
 ## Schedule local checks
 
-Use `vigilo.lib.mkCollectionPlan` to generate both ends of a local check.
-Pass the server only `plan.checks` and give each host its own entry from
-`plan.reporters`. You can also include [job bindings](#share-a-job-declaration)
-under the same source. No resident agent is required.
+Use `vigilo.lib.mkPlan` to generate both ends of a local check.
+Use the [shared job and check example](/guides/source-plan/) as your
+starting point. To extend the job example above, add these fields inside
+the same `mkPlan` call. No resident agent is required.
 
-```nix title="Shared flake binding"
-plan = vigilo.lib.mkCollectionPlan {
-  sources.nas = {
-    checks = {
-      scrub = {
-        collector = "systemd";
-        unit = "scrub.service";
-        expect = "on-demand";
-      };
-      snapshot = {
-        collector = "file";
-        path = "/srv/data/last-snapshot";
-        expect = "present";
-        max_age = "12h";
-      };
-      storage = {
-        collector = "mount";
-        path = "/srv/data";
-        sentinel = ".ready";
-        writable = true;
-      };
-    };
+```nix
+sources.nas.checks = {
+  scrub = {
+    service = "scrub.service";
+    expect = "on-demand";
+  };
+  last-snapshot = {
+    file = "/srv/data/last-snapshot";
+    maxAge = "12h";
+  };
+  storage = {
+    mount = "/srv/data";
+    sentinel = ".ready";
+    writable = true;
   };
 };
 ```
@@ -226,16 +217,13 @@ on the two machines as a protected file outside the Nix store.
 
 ```nix title="Server configuration"
 services.vigilo.server = {
-  sources.nas.tokenFile = "/run/secrets/vigilo-nas";
+  inherit (plan) sources;
   settings.checks = plan.checks;
 };
 ```
 
 ```nix title="Source configuration"
-services.vigilo.reporters.nas = plan.reporters.nas // {
-  serverUrl = "https://vigilo.example.com";
-  tokenFile = "/run/secrets/vigilo-nas";
-};
+services.vigilo.reporters.nas = plan.reporters.nas;
 ```
 
 Both generated configurations pass through `vigilo config check` at build
@@ -289,9 +277,9 @@ Only delivery loads the credential. If the server is unavailable, the
 [delivery timer](#configure-each-machine-directly) retries the same source queue.
 
 The server expects a report within five minutes, even before the first
-observation. To change the schedule, set `intervalSec` (default 120) and
-`reportWithinSec` (default 300) on `sources.nas`. Use positive whole
-seconds and leave time beyond the interval for timer accuracy, checks,
+observation. To change the schedule, set `interval` (default `2m`) and
+`reportWithin` (default `5m`) on `sources.nas`. Use whole seconds, minutes
+or hours and leave time beyond the interval for timer accuracy, checks,
 delivery and retries. A fresh unavailable result counts as a failure and
 satisfies the report deadline. A missed deadline fires immediately.
 
@@ -326,14 +314,13 @@ service identity can change the result.
 ## Inspect microvm.nix runners
 
 On the hypervisor, pass the evaluated host declarations to
-`vigilo.lib.mkGuestPlan`. The helper reads only guest names and boolean
+`vigilo.lib.mkPlan`. The helper reads only guest names and boolean
 `autostart` values. It needs no microvm.nix input of its own.
 
 ```nix
-plan = vigilo.lib.mkGuestPlan {
-  source = "hypervisor";
-  vms = config.microvm.vms;
-  overrides = {
+plan = vigilo.lib.mkPlan {
+  sources.hypervisor.vms = config.microvm.vms;
+  sources.hypervisor.overrides = {
     archive = "include";
     experimental = "exclude";
     maintenance-vm = "maintenance";
@@ -347,11 +334,9 @@ guests can have overrides. If a guest is named `outPath` or `__toString`,
 rename it or set its override to `"exclude"`. Nix treats those names specially
 when converting the guest list to JSON.
 
-The result contains `source` and
-`guests` keyed by name. For example, `plan.guests.archive` evaluates to
-`{ unit = "microvm@archive.service"; expected = "expected-running"; }`.
-You can export the plan as a flake output named `guestPlan` and inspect it
-with `nix eval --json .#guestPlan`.
+Inspect `plan.summary.hypervisor.checks`. For example, the `runner` field
+of `hypervisor-runner-archive` includes the guest name,
+`unit = "microvm@archive.service"` and `expected = "expected-running"`.
 
 | Declaration | Expected state | [Offline check](/reference/local-checks/) |
 | --- | --- | --- |
@@ -367,15 +352,16 @@ Reading the guest plan alone schedules no checks.
 
 ### Monitor runners from the host
 
-Pass the same guest declarations and overrides to `mkCollectionPlan`.
-It calls `mkGuestPlan` for the source and adds a systemd check for every
+The plan adds a systemd check for every
 enabled runner. Use the [server and source settings](#schedule-local-checks)
 above with `hypervisor` in place of `nas`. The host needs no per-guest
 publisher. Leave out `vms` on machines without microvm.nix.
 
 ```nix
-plan = vigilo.lib.mkCollectionPlan {
+plan = vigilo.lib.mkPlan {
   sources.hypervisor = {
+    serverUrl = "https://vigilo.example.com";
+    tokenFile = "/run/secrets/vigilo-hypervisor";
     vms = config.microvm.vms;
     overrides.archive = "maintenance";
   };
