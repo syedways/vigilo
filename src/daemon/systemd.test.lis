@@ -55,6 +55,7 @@ fn service_health_depends_on_expectation_and_observed_state() {
     service_type: "oneshot",
     result: "success",
     start_monotonic_us: Some(42),
+    ..,
   }
   let active = agent.UnitEvidence { active_state: "active", ..service }
   for (expectation, unit, expected) in [

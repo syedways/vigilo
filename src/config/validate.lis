@@ -199,8 +199,10 @@ fn validate_checks(
   defaults: server.IncidentSettings,
 ) -> Result<Map<string, server.Check>, error> {
   let mut checks = Map.new<string, server.Check>()
+  let mut guests = Map.new<string, server.GuestSpec>()
   for (name, check) in inputs {
     let entry = server_entry(fields, "checks", name)?
+    if entry.get("guest").is_some() { guests[name] = check.guest }
     let spec = server.CheckSpec {
       collector: present(entry, "collector", check.collector),
       source: present(entry, "source", check.source),
@@ -239,6 +241,7 @@ fn validate_checks(
     }
     checks[name] = server.parse_check(name, spec, defaults)?
   }
+  server.link_guests(checks, guests)?
   Ok(checks)
 }
 

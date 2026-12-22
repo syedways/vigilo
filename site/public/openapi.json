@@ -716,6 +716,20 @@
               null
             ]
           },
+          "guest": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/GuestInfo"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Shared by a guest runner and its service probes. Null for unrelated checks. Compare the runner state with each probe's own result.",
+            "examples": [
+              null
+            ]
+          },
           "id": {
             "description": "Configured check ID.",
             "examples": [
@@ -866,6 +880,7 @@
           }
         },
         "required": [
+          "guest",
           "id",
           "name",
           "kind",
@@ -1655,6 +1670,82 @@
         },
         "required": [
           "stage"
+        ],
+        "type": "object"
+      },
+      "GuestInfo": {
+        "additionalProperties": false,
+        "description": "The configured guest, its host observation and its independent HTTP or TCP checks.",
+        "properties": {
+          "expected": {
+            "description": "Configured runner expectation.",
+            "enum": [
+              "expected-running",
+              "stopped-by-design"
+            ],
+            "type": "string"
+          },
+          "name": {
+            "description": "Guest name on this host.",
+            "maxLength": 239,
+            "pattern": "^[a-zA-Z0-9_.:-]+$",
+            "type": "string"
+          },
+          "observed_at_ms": {
+            "anyOf": [
+              {
+                "format": "int64",
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Last runner observation in Unix milliseconds, even when overdue. Null before the first report."
+          },
+          "runner": {
+            "description": "Reported systemd check ID.",
+            "maxLength": 128,
+            "pattern": "^[a-z0-9_-]+$",
+            "type": "string"
+          },
+          "services": {
+            "description": "Sorted service probe IDs. Empty for guests stopped by design.",
+            "items": {
+              "pattern": "^[a-z0-9_-]+$",
+              "type": "string"
+            },
+            "type": "array",
+            "uniqueItems": true
+          },
+          "source": {
+            "description": "Reporting host ID.",
+            "maxLength": 128,
+            "pattern": "^[a-z0-9_-]+$",
+            "type": "string"
+          },
+          "state": {
+            "description": "Runner state only. Pending means no report yet. Missing means the host missed its report deadline. Unavailable means no usable runner evidence.",
+            "enum": [
+              "pending",
+              "missing",
+              "unavailable",
+              "running",
+              "stopped",
+              "failed",
+              "transitioning"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "expected",
+          "source",
+          "runner",
+          "services",
+          "state",
+          "observed_at_ms"
         ],
         "type": "object"
       },
@@ -4133,6 +4224,12 @@
             ],
             "type": "string"
           },
+          "cpu_usage_ms": {
+            "description": "Cumulative host CPU time for this service cgroup in whole milliseconds, when available.",
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "type": "integer"
+          },
           "load_state": {
             "description": "LoadState from the local system manager.",
             "enum": [
@@ -4145,6 +4242,12 @@
               "stub"
             ],
             "type": "string"
+          },
+          "memory_current_bytes": {
+            "description": "Current host memory charged to the service cgroup in bytes, when available.",
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "type": "integer"
           },
           "result": {
             "description": "Systemd result for a loaded unit.",
@@ -4668,6 +4771,7 @@
                   "failure_threshold": 3,
                   "follow_redirects": false,
                   "group": null,
+                  "guest": null,
                   "id": "api",
                   "interval_ms": 30000,
                   "kind": "http",

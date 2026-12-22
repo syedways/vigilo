@@ -22,8 +22,10 @@ describe("Embedded dashboard assets", () => {
       sizes.set(file, { raw: checkedIn.length, gzip: gzipSync(checkedIn, { level: 9 }).length });
     }
     for (const script of scripts) {
-      expect(sizes.get(script)!.raw + sizes.get("app.css")!.raw).toBeLessThanOrEqual(40 * 1024);
-      expect(sizes.get(script)!.gzip + sizes.get("app.css")!.gzip).toBeLessThanOrEqual(15 * 1024);
+      // checks also renders history charts and validates linked guest observations.
+      const [rawKiB, gzipKiB] = script === "checks.js" ? [42, 16] : [40, 15];
+      expect(sizes.get(script)!.raw + sizes.get("app.css")!.raw).toBeLessThanOrEqual(rawKiB * 1024);
+      expect(sizes.get(script)!.gzip + sizes.get("app.css")!.gzip).toBeLessThanOrEqual(gzipKiB * 1024);
     }
 
     const css = await readFile("web/styles.css", "utf8");

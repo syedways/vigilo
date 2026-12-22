@@ -721,3 +721,39 @@ fn reported_checks_validate_source_deadlines_and_probe_fields() {
     assert parse(f"{base}\n{extra}".bytes()).is_err()
   }
 }
+
+#[test]
+fn guest_services_require_a_unique_runner_and_independent_probes() {
+  let base = "[server]
+  auth = 'none'
+  [server.sources.host]
+  token_credential = 'host'
+  [server.checks.web]
+  url = 'https://example.org'
+  [server.checks.ssh]
+  address = '127.0.0.1:22'"
+  let reported = "kind = 'reported'
+  source = 'host'
+  report_within = '5m'"
+  let runner = f"{reported}\ncollector = 'systemd'"
+  let config = f"{base}\n[server.checks.runner]\n{runner}"
+  let guest = "guest.name = 'App.1'
+  guest.expected = 'expected-running'"
+  let linked = f"{config}\n{guest}\nguest.services = ['web', 'ssh']"
+  assert parse(linked.bytes()).is_ok()
+  for invalid in [
+    f"{base}\n{guest}",
+    f"{base}\n[server.checks.runner]\n{reported}\ncollector = 'file'\n{guest}",
+    f"{config}\nguest.name = 'app'",
+    f"{config}\nguest.name = 'a/b'\nguest.expected = 'expected-running'",
+    f"{config}\nguest.name = 'app'\nguest.expected = 'maintenance'",
+    f"{config}\nguest.name = 'app'\nguest.expected = 'stopped-by-design'\nguest.services = ['web']",
+    f"{config}\n{guest}\nguest.services = ['absent']",
+    f"{config}\n{guest}\nguest.services = ['runner']",
+    f"{config}\n{guest}\nguest.services = ['web', 'web']",
+    f"{linked}\n[server.checks.other]\n{runner}\n{guest}",
+    f"{linked}\n[server.checks.other]\n{runner}\nguest.name = 'other'\nguest.expected = 'expected-running'\nguest.services = ['web']",
+  ] {
+    assert parse(invalid.bytes()).is_err()
+  }
+}

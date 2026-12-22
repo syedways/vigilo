@@ -68,6 +68,7 @@ it("formats local midnight and distinguishes the repeated hour by offset", () =>
 });
 
 const policy = {
+  guest: null,
   source: "server", report_within_ms: null, success_within_ms: null,
   failure_threshold: 3, recovery_threshold: 2, reminder_interval_ms: null, depends_on: [] as string[],
 };
@@ -332,6 +333,51 @@ describe("Interactive dashboard", () => {
     }
     // U+FEFF is a valid group distinct from an unset group.
     expect(configuredGroups([{ ...probe, group: "\uFEFF" }, probe])).toHaveLength(2);
+  });
+
+  it("keeps the runner link focused and rejects inconsistent guests before rendering", async () => {
+    const ui = createDomHarness("checks", "http://127.0.0.1:8080/checks?check=web");
+    const latest = { source: "server", checked_at_ms: 2, duration_ms: 1, outcome: "down", reason: "connect", status_code: null };
+    const web = { id: "web", name: "Website", kind: "tcp", group: null, link: null, stale: false, latest };
+    const runner = { ...web, id: "runner", name: "Runner", kind: "reported", latest: null };
+    const guest = { runner: "runner", source: "host", expected: "expected-running", name: "App.1",
+      services: ["web"], state: "running", observed_at_ms: 1 };
+    let patch = {};
+    const handle = initChecks(document, async input => {
+      if (input === statusPath) return jsonResponse({ captured_at_ms: 10, server, checks: [runner, web], agents: [] });
+      if (input === "/api/v1/checks/web") return jsonResponse({
+        ...web, ...policy, guest: { ...guest, ...patch }, interval_ms: 1000, timeout_ms: 100,
+        expected_status: null, follow_redirects: null, latest: { ...latest, tls_expires_at_ms: null, result: null, detail: "refused" },
+      });
+      return jsonResponse({ samples: [], next_cursor: null });
+    })!;
+    const panel = () => ui.main.querySelector(".guest-details")!;
+    const link = () => panel().querySelector<HTMLAnchorElement>("a")!;
+    try {
+      await handle.refresh();
+      expect(panel().textContent).toContain("Guest App.1 on host");
+      expect(panel().textContent).toContain("runner · running");
+      expect(panel().textContent).toContain("Website · Down");
+      expect(link().getAttribute("href")).toBe("/checks?check=runner");
+      link().focus();
+      patch = { state: "missing" };
+      await handle.refresh();
+      expect(panel().textContent).toContain("missing host evidence");
+      expect(document.activeElement).toBe(link());
+      const current = panel();
+      for (patch of [
+        { runner: "absent" }, { runner: "web" }, { source: "other" }, { name: "../guest" }, { services: ["unknown", "web"] },
+        { services: [] }, { services: ["web", "web"] }, { services: ["runner", "web"] }, { expected: "stopped-by-design" },
+        { state: "pending" }, { state: "unknown" }, { observed_at_ms: null },
+      ]) {
+        await handle.refresh();
+        expect(ui.live.textContent).toContain("Disconnected");
+        expect(panel()).toBe(current);
+      }
+    } finally {
+      handle.destroy();
+      ui.restoreGlobal();
+    }
   });
 
   it("keeps the focused group and detail when a refresh has malformed metadata or evidence", async () => {

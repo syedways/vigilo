@@ -124,6 +124,14 @@ fn local_data(
           decoder.Decode(&unit.result)?
           if unit.result.is_empty() { return Err(invalid) }
         },
+        "cpu_usage_ms" => {
+          decoder.Decode(&unit.cpu_usage_ms)?
+          if unit.cpu_usage_ms.is_none() { return Err(invalid) }
+        },
+        "memory_current_bytes" => {
+          decoder.Decode(&unit.memory_current_bytes)?
+          if unit.memory_current_bytes.is_none() { return Err(invalid) }
+        },
         "start_monotonic_us" => {
           decoder.Decode(&unit.start_monotonic_us)?
           if unit.start_monotonic_us.is_none() { return Err(invalid) }

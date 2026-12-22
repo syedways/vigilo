@@ -278,7 +278,11 @@ For example, an active timer might return the following result.
 
 `observed_at_ms` is the observation time in Unix milliseconds. Loaded services
 also include `service_type` and `start_monotonic_us`, the main process start
-time in microseconds on the host's monotonic clock.
+time in microseconds on the host's monotonic clock. When systemd exposes
+service cgroup accounting, the same query returns cumulative CPU time
+as `cpu_usage_ms` and current memory as `memory_current_bytes`. Missing
+counters are omitted. Zero is a measurement. Neither counter changes the
+health decision. For a VM runner these are host-side measurements.
 
 | Outcome | Exit status | Reasons |
 | --- | --- | --- |

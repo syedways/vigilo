@@ -108,6 +108,7 @@ struct AutomationInput {
 
 #[toml]
 struct CheckInput {
+  guest: server.GuestSpec,
   collector: string,
   source: string,
   report_within: string,

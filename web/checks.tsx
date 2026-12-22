@@ -8,6 +8,7 @@ import { startLive } from "./live";
 import { h } from "./dom";
 import {
   type CheckDetail,
+  bindGuest,
   type ReportKind,
   inventoryKinds,
   checkReports,
@@ -38,6 +39,7 @@ const DETAIL_FOCUS_SELECTORS = [
   "summary",
   ".history-jump",
   ".detail-badges a",
+  ".guest-details a",
   ".history-header button",
   ".history-actions button",
 ];
@@ -99,7 +101,12 @@ export function initChecks(doc: Document = document, fetchFn: typeof fetch = fet
     const latest = source?.latest;
     const expiry = detail?.latest?.tls_expires_at_ms;
     const tls = expiry != null ? formatTlsExpiry(expiry, now) : null;
+    const ids = new Set(detail?.guest?.services);
+    const services = ids.size
+      ? state.checks.filter((item) => ids.has(item.id)).map((item) => (item.id === detail?.id ? detail : item))
+      : [];
     const signature = JSON.stringify([
+      services,
       source,
       state.selection.kind,
       samples,
@@ -121,6 +128,7 @@ export function initChecks(doc: Document = document, fetchFn: typeof fetch = fet
       <CheckDetailPanel
         source={source}
         detail={detail}
+        services={services}
         tls={tls}
         inStartupGrace={Boolean(state.server?.in_startup_grace)}
         samples={samples}
@@ -243,6 +251,7 @@ export function initChecks(doc: Document = document, fetchFn: typeof fetch = fet
         )
           throw new Error("Invalid check");
         next.set(detail.id, detail.source);
+        bindGuest(detail.guest, next, nextKinds, kinds);
         const current = state.selection;
         const kind = checkReports(detail, nextKinds.get(detail.id) ?? kinds.get(detail.id), [
           detail.latest,

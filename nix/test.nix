@@ -50,10 +50,56 @@ let
         paused = { };
         excluded = { };
       };
+      guestProbes = {
+        broken.web = {
+          address = "127.0.0.1:9";
+          interval = "2s";
+        };
+        stopped.quiet.address = "127.0.0.1:9";
+        paused.suspended.address = "127.0.0.1:9";
+      };
       overrides = {
         broken = "include";
         paused = "maintenance";
         excluded = "exclude";
+      };
+    };
+  };
+  # exercise both projections of the same guest inventory without a microvm.nix input.
+  inventory =
+    guests:
+    let
+      projected = mkPlan {
+        sources.host = {
+          checks.base.service = "vigilo-server.service";
+          vms = guests;
+          guestProbes = lib.mapAttrs (_: vm: vm.probes) guests;
+        };
+      };
+      inherit (pkgs.formats.toml { }) generate;
+    in
+    {
+      server = generate "server.toml" {
+        server = {
+          auth = "none";
+          sources.host.token_credential = "test";
+          inherit (projected) checks;
+        };
+      };
+      host = generate "host.toml" {
+        collect = {
+          source = "host";
+          inherit (projected.reporters.host) checks;
+        };
+      };
+    };
+  app.probes.homepage.url = "http://127.0.0.1:8080/healthz";
+  inventories = {
+    plain = inventory { };
+    running = inventory { inherit app; };
+    stopped = inventory {
+      app = app // {
+        autostart = false;
       };
     };
   };
@@ -106,6 +152,12 @@ in
     documentation.enable = false;
     virtualisation.cores = 2;
     environment.systemPackages = [ pkgs.util-linux ];
+    environment.etc."vigilo-fixtures".source = pkgs.linkFarm "guest-plans" (
+      lib.concatMapAttrs (name: files: {
+        "${name}-host.toml" = files.host;
+        "${name}-server.toml" = files.server;
+      }) inventories
+    );
     systemd.targets.multi-user.wants = [
       "microvm@running.service"
       "microvm@broken.service"
@@ -289,6 +341,7 @@ in
   };
   testScript = { nodes, ... }: ''
     import json
+    import tomllib
     from datetime import timedelta
 
     server, agent = "vigilo-server.service", "vigilo-agent.service"
@@ -314,6 +367,30 @@ in
     for unit in (server, agent):
         machine.wait_for_unit(unit, timeout=timeout)
     machine.wait_for_open_port(8080, addr="127.0.0.1", timeout=timeout)
+
+    with subtest("loaded service accounting reaches local evidence"):
+        usage = json.loads(machine.succeed(
+            f"${lib.getExe nodes.machine.services.vigilo.server.package} check systemd --expect active {server}",
+            timeout=timeout,
+        ))["evidence"]
+        assert usage["cpu_usage_ms"] >= 0 and usage["memory_current_bytes"] > 0, usage
+
+    with subtest("adding, stopping and removing a guest changes both configurations"):
+        binary = "${lib.getExe nodes.machine.services.vigilo.server.package}"
+        for mode, expected in (("plain", None), ("running", "active"), ("stopped", "on-demand"), ("plain", None)):
+            host = f"/etc/vigilo-fixtures/{mode}-host.toml"
+            machine.succeed(f"{binary} config check {host}", timeout=timeout)
+            inventory = json.loads(machine.succeed(
+                f"{binary} config show /etc/vigilo-fixtures/{mode}-server.toml", timeout=timeout
+            ))
+            assert ("host-runner-app" in inventory) == bool(expected)
+            assert ("homepage" in inventory) == (mode == "running")
+            settings = tomllib.loads(machine.succeed(f"cat {host}", timeout=timeout))["collect"]["checks"]
+            assert ("host-runner-app" in settings) == bool(expected)
+            if expected:
+                assert settings["host-runner-app"]["unit"] == "microvm@app.service"
+                assert settings["host-runner-app"]["expect"] == expected
+            assert "homepage" not in settings
 
     with subtest("offline file and mount checks as an unprivileged user"):
         def check_storage(args: str, outcome: str, reason: str) -> None:
@@ -469,6 +546,9 @@ in
         api = "${lib.getExe pkgs.curl} -fsS -u admin:test-admin-password http://127.0.0.1:8080/api/v1/"
         read_host = api + "sources/hypervisor"
 
+        def detail(check: str) -> dict:
+            return json.loads(machine.succeed(api + "checks/" + check, timeout=timeout))
+
         def observations() -> dict:
             host = json.loads(machine.succeed(read_host, timeout=timeout))
             return {item["id"]: item["latest"] for item in host["checks"]}
@@ -506,6 +586,15 @@ in
             runner: "active",
             "hypervisor-data": "mounted",
         }, observed
+        web = detail("web")
+        assert web["latest"]["reason"] == "connect", web
+        assert web["guest"] == detail(runner)["guest"]
+        assert web["guest"]["state"] == "running" and web["guest"]["services"] == ["web"]
+        idle = detail("hypervisor-runner-stopped")
+        assert idle["guest"]["state"] == "stopped" and idle["latest"]["outcome"] == "up"
+        assert idle["guest"]["services"] == []
+        for absent in ("quiet", "suspended"):
+            machine.fail(api + "checks/" + absent, timeout=timeout)
         machine.succeed("chmod 0555 /mnt/data", timeout=timeout)
         assert collect()["hypervisor-data"]["reason"] == "not_writable"
         machine.succeed("chmod 1777 /mnt/data", "touch /run/fail-broken", timeout=timeout)
@@ -522,6 +611,7 @@ in
             assert collect()[runner]["reason"] == "failed"
             assert not incidents_for_runner()
         assert collect()[runner]["reason"] == "failed"
+        assert detail("web")["guest"]["state"] == "failed"
         opening, = incidents_for_runner()
         assert opening["reason"] == "local_unhealthy", opening
 
@@ -549,6 +639,7 @@ in
             timeout=timeout,
         )
         machine.succeed("systemctl is-active microvm@broken.service", timeout=timeout)
+        assert detail("web")["guest"]["state"] == "missing"
         collect()
         assert incidents_for_runner()
         collect()

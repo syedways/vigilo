@@ -138,6 +138,33 @@ impl History {
     Ok((latest, check_stale(check, latest, first_due, now)))
   }
 
+  fn detail(
+    self,
+    id: string,
+    check: Check,
+    samples: CheckSamples,
+    now: time.Time,
+  ) -> Result<CheckDetail, error> {
+    let (latest, stale) = self.current(id, check, samples, now)?
+    let guest = if let Some(link) = check.guest {
+      let host = registered_job(samples.jobs, link.runner)?
+      Some(
+        GuestInfo {
+          name: link.name,
+          expected: link.expected,
+          source: link.source,
+          runner: link.runner,
+          services: link.services,
+          state: runner_state(host, link.deadlines, now.UnixMilli()),
+          observed_at_ms: host.latest.map(|report| report.observed_at_ms),
+        },
+      )
+    } else {
+      None
+    }
+    Ok(CheckDetail { guest, latest, stale, ..check_settings(id, check) })
+  }
+
   fn in_startup_grace(self, now: time.Time) -> bool {
     server_snapshot(self.started_at, self.startup_grace, now).in_startup_grace
   }
@@ -206,10 +233,10 @@ fn check_snapshot(
   let check = history.checks
     .get(selected)
     .ok_or_else(|| errors.New("unknown check"))?
-  let settings = check_settings(selected, check)
   let loaded = history.load(ctx, names, Some(selected))?
   let now = clock()
   let in_startup_grace = history.in_startup_grace(now)
+  let settings = history.detail(selected, check, loaded, now)?
   let samples = loaded.selected
   let checks = history.statuses(loaded, now)?
   Ok(CheckSnapshot { checks, selected, settings, in_startup_grace, samples })

@@ -34,6 +34,26 @@ let
       vms.app.config = throw "guest evaluated";
     };
   };
+  guestPlan =
+    guests: overrides:
+    mkPlan {
+      sources.host = {
+        inherit overrides;
+        vms = lib.mapAttrs (_: vm: { inherit (vm) autostart; }) guests;
+        guestProbes = lib.mapAttrs (_: vm: vm.probes) guests;
+      };
+    };
+  app = {
+    autostart = true;
+    probes.web.url = "https://private.example.org";
+    probes.ssh.address = "127.0.0.1:22";
+  };
+  running = guestPlan { inherit app; } { };
+  stopped = guestPlan {
+    app = app // {
+      autostart = false;
+    };
+  } { };
   rejects =
     spec: !(builtins.tryEval (builtins.deepSeq (mkPlan { sources.host = spec; }) true)).success;
 in
@@ -54,6 +74,33 @@ assert rejects {
     script = "true";
     id = lib.strings.replicate 129 "b";
   };
+};
+assert
+  running.checks.host-runner-app.guest.services == [
+    "ssh"
+    "web"
+  ];
+assert running.checks.web == app.probes.web;
+assert running.checks.ssh == app.probes.ssh;
+assert !(lib.hasInfix "private" (builtins.toJSON running.summary));
+assert builtins.attrNames running.reporters.host.checks == [ "host-runner-app" ];
+assert builtins.attrNames stopped.checks == [ "host-runner-app" ];
+assert stopped.checks.host-runner-app.guest.services == [ ];
+assert stopped.reporters.host.checks.host-runner-app.expect == "on-demand";
+assert (guestPlan { } { }).checks == { };
+assert (guestPlan { } { }).reporters == { };
+assert (guestPlan { inherit app; } { app = "maintenance"; }).checks == { };
+assert (guestPlan { inherit app; } { app = "exclude"; }).checks == { };
+assert rejects { guestProbes.app = app.probes; };
+assert rejects {
+  vms.app = { };
+  guestProbes.app.host-runner-app = app.probes.web;
+};
+assert rejects {
+  vms.app = { };
+  vms.second = { };
+  guestProbes.app = app.probes;
+  guestProbes.second = app.probes;
 };
 assert local.sources == { };
 assert local.summary.host.checks.host-index.type == "script";
