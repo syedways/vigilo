@@ -17,7 +17,9 @@ after each run. Keep the existing backup schedule and cleanup commands.
 
 Save this file on the job host. Replace the server URL. The explicit ID
 keeps an existing `backup` check’s history. For a new check you can omit
-`id` under `jobs.backup` to use the default `nas-backup`.
+`id` under `jobs.backup` to use the default `nas-backup`. In that case,
+look for `nas-backup` in **Sources** and use `record-nas-backup@*.service`
+in place of `record-backup@*.service` in the journal command below.
 
 ```toml title="/etc/vigilo/source.toml"
 [source]
