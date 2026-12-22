@@ -153,3 +153,33 @@ fn a_queue_interrupted_mid_pass_gets_the_next_fresh_budget() -> Result<(), error
   assert order == "abba"
   Ok(())
 }
+
+#[test]
+fn draining_the_journal_reports_remaining_work() -> Result<(), error> {
+  let (path, cleanup) = journal_path()?
+  defer cleanup()
+  let mut db = open(path)?
+  defer db.Close()
+  let destination = Destination { source: "nas", check: "status" }
+  for i in 0..17 {
+    let run = Request { trigger: f"tick-{i}", ..request(f"run-{i}") }
+    let assert Ok(Reservation.Reserved) = reserve_with(
+      db,
+      run,
+      Some(destination),
+      || Ok(1000),
+    )
+    let _ = finish(db, run.run, Outcome.Refused, 1100)?
+    cleaned(db, run.run)?
+  }
+  let mut count = 0
+  let send = |_: string, _: string| -> Result<(), error> {
+    count += 1
+    Ok(())
+  }
+  assert forward(context.Background(), db, send).is_err()
+  assert count == 16
+  forward(context.Background(), db, send)?
+  assert count == 17
+  Ok(())
+}

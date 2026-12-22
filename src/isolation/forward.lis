@@ -49,7 +49,9 @@ fn enqueue(
 
 fn drain(db: mut Ref<sql.DB>) -> Result<(), error> {
   let Some(lock) = acquire_file(STATE + "/.outbox.lock")? else {
-    return Ok(())
+    return Err(errors.New(
+      "script report forwarding in progress, retry check recover",
+    ))
   }
   defer lock.Close()
   // bound the whole pass, including a reporter blocked on its queue lock.

@@ -161,7 +161,30 @@ in
       let
         reporters = config.services.vigilo.reporters;
         normalize = path: toString (/. + path);
-        tokens = lib.mapAttrsToList (_: reporter: normalize reporter.tokenFile) reporters;
+        inherit (config.services.vigilo) server agent;
+        registered = builtins.attrValues server.sources ++ builtins.attrValues server.readers;
+        actions = builtins.attrValues server.notifications ++ builtins.attrValues server.automations;
+        # include inactive credentials so staging a rotation never grants access.
+        secrets = [
+          server.admin.passwordFile
+          agent.tokenFile
+        ]
+        ++ (map (entry: entry.tokenFile) (
+          builtins.attrValues reporters ++ builtins.attrValues server.agents
+        ))
+        ++ lib.concatMap (entry: [
+          entry.tokenFile
+          entry.previousTokenFile
+        ]) registered
+        ++ lib.concatMap (entry: [
+          entry.topicFile
+          entry.tokenFile
+        ]) (builtins.attrValues server.notifications)
+        ++ lib.concatMap (
+          entry:
+          map (v: v.file) (builtins.attrValues entry.headerSecrets ++ builtins.attrValues entry.querySecrets)
+        ) actions;
+        tokens = map normalize (builtins.filter (path: path != null) secrets);
         bindings = lib.filterAttrs (_: cfg: cfg.report != null) checks;
       in
       [
@@ -169,7 +192,7 @@ in
           assertion = lib.all (cfg: lib.all (path: !(lib.elem (normalize path) tokens)) cfg.readOnlyPaths) (
             builtins.attrValues checks
           );
-          message = "Vigilo script checks cannot read a reporting token";
+          message = "Vigilo script checks cannot read managed credentials";
         }
         {
           assertion = lib.allUnique (lib.mapAttrsToList (_: cfg: cfg.report) bindings);

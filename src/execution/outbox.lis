@@ -104,9 +104,11 @@ pub fn forward(
     }
     let _ = db.Exec("DELETE FROM outbox WHERE run = ?", run)?
   }
-  if ctx.Err().is_some() || !blocked.is_empty() {
-    return Err(errors.New("script reports pending"))
-  }
+  let mut pending = false
+  db
+    .QueryRow("SELECT EXISTS(SELECT 1 FROM outbox WHERE payload != '')")
+    .Scan(&pending)?
+  if pending { return Err(errors.New("script reports pending")) }
   Ok(())
 }
 

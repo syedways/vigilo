@@ -53,6 +53,10 @@ let
         services.vigilo = {
           inherit checks;
           reporters.nas = plan.reporters.nas // reporter;
+          server.sources.other = {
+            tokenFile = "/data/current";
+            previousTokenFile = "/data/previous";
+          };
         };
       };
     in
@@ -81,6 +85,24 @@ in
   nodes.machine = {
     imports = [ module ];
     assertions = [
+      {
+        assertion =
+          lib.all
+            (
+              path:
+              conflicts {
+                local = {
+                  script = "true";
+                  readOnlyPaths = [ path ];
+                };
+              } { }
+            )
+            [
+              "/data/current"
+              "/data/previous"
+            ];
+        message = "Local scripts must not read either server reporting credential";
+      }
       {
         assertion =
           conflicts {

@@ -464,8 +464,10 @@ refuses new connected runs until there is space. Recovery retries up to
 the original run IDs and observation times.
 
 To retire the check, stop `vigilo-check-nonempty.timer`, let any active run
-finish and drain the reporting queue before removing the declarations on
-both hosts.
+finish and repeat `sudo vigilo check recover` until it succeeds. Check
+the source queue and flush delivery before removing the declarations on
+both hosts. Keep the reporter account and credentials until both drains
+finish.
 
 ## Inspect microvm.nix runners
 
