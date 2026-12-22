@@ -157,11 +157,29 @@ in
     description = "Opt-in isolated script checks, indexed by local check ID.";
   };
   config = lib.mkIf (checks != { }) {
-    assertions = lib.mapAttrsToList (id: cfg: {
-      assertion =
-        cfg.report == null || builtins.hasAttr cfg.report.source config.services.vigilo.reporters;
-      message = "services.vigilo.checks.${id}.report needs a configured reporter";
-    }) checks;
+    assertions =
+      let
+        reporters = config.services.vigilo.reporters;
+        bindings = lib.filterAttrs (_: cfg: cfg.report != null) checks;
+      in
+      [
+        {
+          assertion = lib.allUnique (lib.mapAttrsToList (_: cfg: cfg.report) bindings);
+          message = "Vigilo script checks require unique reporting destinations";
+        }
+      ]
+      ++ lib.mapAttrsToList (
+        id: cfg:
+        let
+          inherit (cfg.report) source;
+          reporter = reporters.${source};
+        in
+        {
+          assertion =
+            reporters ? ${source} && !(reporter.jobs ? ${cfg.report.id} || reporter.checks ? ${cfg.report.id});
+          message = "services.vigilo.checks.${id}.report needs a configured reporter and distinct ID";
+        }
+      ) bindings;
     users.users = lib.mapAttrs' (
       id: _:
       lib.nameValuePair (account id) {

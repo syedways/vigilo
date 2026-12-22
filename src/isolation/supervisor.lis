@@ -1,6 +1,7 @@
 import "go:context"
 import "go:database/sql"
 import "go:errors"
+import "go:fmt"
 import "go:golang.org/x/sys/unix"
 import "go:os"
 import "go:strconv"
@@ -75,8 +76,9 @@ pub fn recover_installed() -> Result<(), error> {
   let mut db = journal()?
   defer db.Close()
   let complete = sweep(db)?
-  drain(db)?
+  let forwarded = drain(db)
   execution.compact(db, 128)?
+  forwarded?
   require(complete, "recovery incomplete")
 }
 
@@ -217,6 +219,9 @@ pub fn run_installed(
 ) -> Result<Summary, error> {
   require(config.valid_check_id(name), "invalid check name")?
   require(os.Geteuid() == 0, "installed checks require root")?
+  let (plan, binding) = plan_for(name).map_err(|_| errors.New(
+    "check not installed or invalid deployment",
+  ))?
   let mut db = journal().map_err(|_| errors.New(
     "cannot open journal, check the private state and runtime directories",
   ))?
@@ -229,16 +234,20 @@ pub fn run_installed(
     return Err(errors.New("check is already running"))
   }
   defer lock.Close()
-  let (plan, binding) = plan_for(name).map_err(|_| errors.New(
-    "check not installed or invalid deployment",
-  ))?
   let admission = if scheduled {
     Admission.Scheduled(ctx, binding)
   } else {
     Admission.Manual
   }
   let result = supervise(ctx, db, plan, admission)
-  if scheduled && binding.is_some() { drain(db)? }
-  execution.compact(db, 128)?
+  if scheduled && binding.is_some() && drain(db).is_err() {
+    let _ = fmt.Fprintln(os.Stderr, "script reports pending, run check recover")
+  }
+  if execution.compact(db, 128).is_err() {
+    let _ = fmt.Fprintln(
+      os.Stderr,
+      "journal compaction pending, run check recover",
+    )
+  }
   result
 }

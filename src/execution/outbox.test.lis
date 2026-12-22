@@ -81,3 +81,40 @@ fn scheduled_reports_survive_recovery_and_compaction() -> Result<(), error> {
   assert get(reopened, next.run).is_ok()
   Ok(())
 }
+
+#[test]
+fn stalled_reporters_cannot_starve_later_sources_after_restart() -> Result<(), error> {
+  let (path, cleanup) = journal_path()?
+  defer cleanup()
+  let mut db = open(path)?
+  for i in 0..17 {
+    let source = if i == 16 { "working" } else { f"blocked-{i}" }
+    let run = Request { trigger: source, ..request(source) }
+    let target = Destination { source, check: "status" }
+    let assert Ok(Reservation.Reserved) = reserve_with(
+      db,
+      run,
+      Some(target),
+      || Ok(1000),
+    )
+    let _ = finish(db, source, Outcome.Refused, 1100)?
+    cleaned(db, source)?
+  }
+  let mut sent = false
+  let send = |source: string, _: string| -> Result<(), error> {
+    if source != "working" { return Err(errors.New("cannot write")) }
+    sent = true
+    Ok(())
+  }
+  assert forward(db, send).is_err()
+  assert !sent
+  db.Close()?
+  let mut reopened = open(path)?
+  defer reopened.Close()
+  assert forward(reopened, send).is_err()
+  assert sent
+  compact(reopened, 0)?
+  assert get(reopened, "working").is_err()
+  assert get(reopened, "blocked-1").is_ok()
+  Ok(())
+}

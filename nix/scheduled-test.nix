@@ -44,6 +44,26 @@ let
     command = ["/bin/test", "-s", "${index}"]
     read_only_paths = ["${index}"]
   '';
+  conflicts =
+    checks: reporter:
+    let
+      host = pkgs.nixos {
+        imports = [ module ];
+        system.stateVersion = "26.11";
+        services.vigilo = {
+          inherit checks;
+          reporters.nas = plan.reporters.nas // reporter;
+        };
+      };
+    in
+    lib.any (
+      a:
+      !a.assertion
+      && (
+        lib.hasPrefix "Vigilo script checks" a.message || lib.hasPrefix "services.vigilo.checks." a.message
+      )
+    ) host.config.assertions;
+  bound = plan.scripts.nas.ready;
   rejects =
     id: cfg:
     let
@@ -61,6 +81,15 @@ in
   nodes.machine = {
     imports = [ module ];
     assertions = [
+      {
+        assertion =
+          conflicts {
+            a = bound;
+            b = bound;
+          } { }
+          && conflicts { a = bound; } { jobs.ready = "backup"; };
+        message = "Direct bindings cannot shadow another script or job";
+      }
       {
         assertion =
           rejects "../other" { script = "true"; }
@@ -92,6 +121,13 @@ in
     services.vigilo = {
       checks = {
         ready = plan.scripts.nas.ready;
+        blocked = {
+          script = "true";
+          report = {
+            source = "other";
+            id = "blocked";
+          };
+        };
         nonempty = {
           script = "[[ -s /data/backup/index ]]";
           readOnlyPaths = [ index ];
@@ -112,6 +148,11 @@ in
           outputs.status = { };
           script = "echo invalid-json";
         };
+      };
+      reporters.other = {
+        serverUrl = "http://127.0.0.1:1";
+        tokenFile = "/run/absent-token";
+        retryInterval = "1h";
       };
       reporters.nas = plan.reporters.nas // {
         retryInterval = "2s";
@@ -157,6 +198,9 @@ in
     machine.fail(f"{launcher} run unknown")
     machine.fail(f"{launcher} run ../ready")
 
+    # a blocked reporter must not replace its check's result or a sibling's
+    machine.succeed("mkdir /var/lib/vigilo-reports-other/queue.db", "systemctl start vigilo-check-blocked")
+    machine.succeed("journalctl -u vigilo-check-blocked | grep 'script reports pending'")
     # the timer must keep scheduling after both kinds of failure
     reported("healthy", "passed")
     machine.succeed("""echo '{"ready":false}' > ${status}""")
@@ -166,6 +210,7 @@ in
     reported("unavailable", "refused")
     machine.succeed("mv -Tf /data/moved ${status}")
     before = reported("healthy", "passed")
+    machine.succeed("rmdir /var/lib/vigilo-reports-other/queue.db", f"{launcher} recover")
 
     # interrupt only the timer's supervisor after the script starts
     machine.succeed("""echo '{"block":true}' > ${status}""")

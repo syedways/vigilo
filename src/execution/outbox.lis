@@ -64,9 +64,13 @@ pub fn forward(
   send: fn(string, string) -> Result<(), error>,
 ) -> Result<(), error> {
   let mut blocked = Map.new<string, bool>()
+  let mut cursor = ""
+  db.QueryRow("SELECT source FROM rotation").Scan(&cursor)?
+  let initial = cursor
   for _ in 0..16 {
     let mut rows = db.Query(
-      "SELECT run, source, payload FROM outbox WHERE payload != '' ORDER BY rowid",
+      "SELECT run, source, payload FROM outbox WHERE payload != '' ORDER BY source <= ?, source, rowid",
+      cursor,
     )?
     let mut run = ""
     let mut source = ""
@@ -85,11 +89,15 @@ pub fn forward(
     rows.Close()?
     if let Some(err) = rows.Err() { return Err(err) }
     if !found { break }
+    cursor = source
     if send(source, payload).is_err() {
       blocked[source] = true
       continue
     }
     let _ = db.Exec("DELETE FROM outbox WHERE run = ?", run)?
+  }
+  if cursor != initial {
+    let _ = db.Exec("UPDATE rotation SET source = ?", cursor)?
   }
   if !blocked.is_empty() { return Err(errors.New("script reports pending")) }
   Ok(())

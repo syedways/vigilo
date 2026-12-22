@@ -412,7 +412,7 @@ scope, try the bundled Python collector.
 
 ```nix
 services.vigilo.checks.sample =
-  let collector = pkgs.callPackage "${vigilo}/examples/integrations/python" { };
+  let collector = pkgs.callPackage "${vigilo}/site/src/examples/integrations/python" { };
   in collector.check;
 ```
 
