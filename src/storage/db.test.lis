@@ -26,6 +26,31 @@ fn test_database() -> Result<(mut Ref<sql.DB>, fn()), error> {
 }
 
 #[test]
+fn version_seven_gains_a_single_durable_monitor_row() -> Result<(), error> {
+  let (connection, cleanup) = test_database()?
+  let mut db = connection
+  defer cleanup()
+  let ctx = context.Background()
+  let _ = db.Exec("DROP TABLE monitor_write; PRAGMA user_version = 7")?
+  migrate(db)?
+  let _ = sample_monitor(db, ctx, 20000, 5000)?
+  migrate(db)?
+  let _ = sample_monitor(db, ctx, 25000, 10000)?
+  let mut count = 0
+  let mut latest: int64 = 0
+  db
+    .QueryRow("SELECT COUNT(*), MAX(checked_at_ms) FROM monitor_write")
+    .Scan(&count, &latest)?
+  assert count == 1
+  assert latest == 25000
+  let _ = db.Exec("PRAGMA query_only = ON")?
+  assert sample_monitor(db, ctx, 30000, 15000).is_err()
+  let _ = db.Exec("PRAGMA query_only = OFF")?
+  let _ = sample_monitor(db, ctx, 35000, 20000)?
+  Ok(())
+}
+
+#[test]
 fn disk_database_configures_every_connection() -> Result<(), error> {
   let dir = os.MkdirTemp("", "vigilo-db-")?
   defer {
@@ -52,7 +77,7 @@ fn disk_database_configures_every_connection() -> Result<(), error> {
       ("foreign_keys", 1),
       ("busy_timeout", 5000),
       ("wal_autocheckpoint", 1000),
-      ("user_version", 7),
+      ("user_version", 8),
     ] {
       let mut actual = 0
       db.QueryRow(f"PRAGMA {pragma}").Scan(&actual)?

@@ -126,7 +126,7 @@ fn migrate(db: mut Ref<sql.DB>) -> Result<(), error> {
       create_incidents_schema(tx)?
     },
     3 => create_incidents_schema(tx)?,
-    4 | 5 | 6 | 7 => (),
+    4 | 5 | 6 | 7 | 8 => (),
     _ if version < 0 => {
       return Err(errors.New("invalid database schema version"))
     },
@@ -217,7 +217,15 @@ fn migrate(db: mut Ref<sql.DB>) -> Result<(), error> {
     let _ = tx.Exec(
       "CREATE INDEX local_retention ON reporting_runs(local_at_ms) WHERE local_at_ms IS NOT NULL",
     )?
-    let _ = tx.Exec("PRAGMA user_version = 7")?
+  }
+  if version < 8 {
+    let _ = tx.Exec(
+      "CREATE TABLE monitor_write (
+        id INTEGER PRIMARY KEY CHECK(id = 1),
+        checked_at_ms INTEGER NOT NULL
+      )",
+    )?
+    let _ = tx.Exec("PRAGMA user_version = 8")?
   }
   tx.Commit()
 }

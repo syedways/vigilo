@@ -302,6 +302,7 @@ struct ErrorBody { error: Failure }
 #[iterate]
 pub enum Read {
   Server,
+  Readiness,
   Status,
   Checks,
   Check,
@@ -326,7 +327,7 @@ pub enum Read {
 pub struct ReadRoute {
   pub path: string,
   pub operation: Read,
-  scope: ReadScope,
+  pub reader_scope: Option<ReadScope>,
   allows_query: bool,
 }
 
@@ -336,6 +337,12 @@ pub fn read_routes() -> Slice<ReadRoute> {
     .map(|operation| {
       let (path, scope, allows_query) = match operation {
         Read.Server => ("/api/v1/server", ReadScope.Monitoring, false),
+        Read.Readiness => return ReadRoute {
+          path: "/api/v1/readiness",
+          operation,
+          reader_scope: None,
+          allows_query: false,
+        },
         Read.Status => ("/api/v1/status", ReadScope.Monitoring, true),
         Read.Checks => ("/api/v1/checks", ReadScope.Monitoring, false),
         Read.Check => ("/api/v1/checks/{id}", ReadScope.Monitoring, false),
@@ -384,7 +391,7 @@ pub fn read_routes() -> Slice<ReadRoute> {
         Read.Agents => ("/api/v1/agents", ReadScope.Monitoring, false),
         Read.Agent => ("/api/v1/agents/{name}", ReadScope.Monitoring, false),
       }
-      ReadRoute { path, operation, scope, allows_query }
+      ReadRoute { path, operation, reader_scope: Some(scope), allows_query }
     })
 }
 
@@ -475,11 +482,15 @@ fn serve_monitoring(
     api_error(response, ApiError.Missing)
     return
   }
-  if let Some(reader) = grant {
-    if !reader.has_scope(route.scope) {
-      api_error(response, ApiError.Forbidden)
-      return
-    }
+  let permitted = match (route.reader_scope, access.auth) {
+    (Some(scope), _) => admin_ok ||
+    grant.map_or(false, |reader| reader.has_scope(scope)),
+    (None, Auth.Password { .. }) => admin_ok,
+    (None, Auth.Disabled) => false,
+  }
+  if !permitted {
+    api_error(response, ApiError.Forbidden)
+    return
   }
   let req = ReadRequest { route, key, query }
   match monitoring_read(handler, access, request.Context(), req, time.Now) {
@@ -511,6 +522,7 @@ fn monitoring_read(
       Ok(read_history(history, ctx, key, query)?)
     },
     Read.Server => Ok(server_info(handler.overview, clock())),
+    Read.Readiness => Ok(handler.readiness(clock)),
     Read.Status => {
       let summary = query != ""
       if summary {

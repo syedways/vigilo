@@ -1,0 +1,130 @@
+import "go:context"
+import "go:database/sql"
+import "go:slices"
+import "go:sync"
+import "go:time"
+
+import "storage"
+
+const MONITOR_INTERVAL: time.Duration = 5 * time.Second
+
+const PROGRESS_GRACE: time.Duration = 3 * MONITOR_INTERVAL
+
+#[json]
+struct Readiness {
+  ready: bool,
+  captured_at_ms: int64,
+  storage: string,
+  sampled_at_ms: Option<int64>,
+  active_probes: int,
+  overdue_probes: Slice<string>,
+  last_evaluation_at_ms: Option<int64>,
+  evaluation_overdue: bool,
+  overdue_reports: Option<int>,
+  dry_run: bool,
+  actions: Option<storage.ActionHealth>,
+}
+
+struct Progress {
+  mu: sync.Mutex,
+  deadlines: mut Map<string, time.Time>,
+  overdue_probes: Slice<string>,
+  evaluated: Option<time.Time>,
+  sampled: time.Time,
+  sample: Option<storage.MonitorSample>,
+}
+
+impl Progress {
+  fn expect_probe(self: mut Ref<Progress>, id: string, due: time.Time) {
+    self.mu.Lock()
+    defer self.mu.Unlock()
+    self.deadlines[id] = due.Add(PROGRESS_GRACE)
+  }
+
+  fn evaluated_at(self: mut Ref<Progress>, now: time.Time) {
+    self.mu.Lock()
+    defer self.mu.Unlock()
+    self.evaluated = Some(now)
+  }
+
+  fn refresh(self: mut Ref<Progress>, ctx: context.Context, db: mut Ref<sql.DB>) {
+    let now = time.Now()
+    let (bounded, cancel) = context.WithTimeout(ctx, MONITOR_INTERVAL)
+    defer cancel()
+    let sample = storage.sample_monitor(
+      db,
+      bounded,
+      now.UnixMilli(),
+      now.Add(-PROGRESS_GRACE).UnixMilli(),
+    )
+    self.publish(now, sample.ok())
+  }
+
+  // scan once per sample. public requests only read the published list.
+  fn publish(
+    self: mut Ref<Progress>,
+    now: time.Time,
+    sample: Option<storage.MonitorSample>,
+  ) {
+    self.mu.Lock()
+    defer self.mu.Unlock()
+    let mut overdue_probes = Slice.new<string>()
+    for (id, deadline) in self.deadlines {
+      if now.After(deadline) { overdue_probes = overdue_probes.append(id) }
+    }
+    slices.Sort(overdue_probes)
+    self.overdue_probes = overdue_probes
+    self.sampled = now
+    self.sample = sample
+  }
+
+  fn snapshot(
+    self: mut Ref<Progress>,
+    clock: fn() -> time.Time,
+    dry_run: bool,
+  ) -> Readiness {
+    self.mu.Lock()
+    defer self.mu.Unlock()
+    let now = clock()
+    let evaluation_overdue = self.evaluated.map_or(
+      false,
+      |at| now.Sub(at) > PROGRESS_GRACE,
+    )
+    let state = match self.sample {
+      None => "failed",
+      Some(_) if now.Sub(self.sampled) > PROGRESS_GRACE => "stale",
+      Some(_) => "writable",
+    }
+    let overdue_reports = self.sample.map(|s| s.overdue_reports)
+    let ready = state == "writable" && self.overdue_probes.is_empty() &&
+    !evaluation_overdue &&
+    overdue_reports == Some(0)
+    Readiness {
+      ready,
+      captured_at_ms: now.UnixMilli(),
+      storage: state,
+      sampled_at_ms: Some(self.sampled.UnixMilli()),
+      active_probes: self.deadlines.length(),
+      overdue_probes: self.overdue_probes,
+      last_evaluation_at_ms: self.evaluated.map(|at| at.UnixMilli()),
+      evaluation_overdue,
+      overdue_reports,
+      dry_run,
+      actions: self.sample.map(|s| s.actions),
+    }
+  }
+}
+
+impl Handler {
+  fn readiness(self, clock: fn() -> time.Time) -> Readiness {
+    if let Some(progress) = self.progress { return progress(clock) }
+    Readiness {
+      ready: true,
+      captured_at_ms: clock().UnixMilli(),
+      storage: "unused",
+      overdue_probes: [],
+      dry_run: self.dry_run,
+      ..,
+    }
+  }
+}

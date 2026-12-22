@@ -542,6 +542,11 @@ fn recovery_abandons_only_queued_automations_and_cooldown_preserves_retries() ->
   let assert Some(first) = claim_due_notification(db, ctx, 2000)?
   let retry = retry_attempt(first.id, 1, 2000, 10, 4010)
   record_notification_attempt(db, ctx, retry)?
+  let health = sample_monitor(db, ctx, 2010, 0)?
+  assert health.actions.pending_notifications == 1
+  assert health.actions.pending_automations == 2
+  assert health.actions.last_attempt_at_ms == Some(2000 as int64)
+  assert health.actions.last_attempt_outcome == Some("retryable_error")
   let early = Observation { sample: test_sample(3000, "down"), ..obs }
   let result = record_observation(db, ctx, early)?
   assert !result.enqueued_work

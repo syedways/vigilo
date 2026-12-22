@@ -171,6 +171,78 @@
       }
     },
     "schemas": {
+      "ActionHealth": {
+        "additionalProperties": false,
+        "description": "Action backlog and latest recorded notification attempt across destinations.",
+        "examples": [
+          {
+            "last_attempt_at_ms": 1700000090000,
+            "last_attempt_outcome": "retryable_error",
+            "pending_automations": 0,
+            "pending_notifications": 1
+          }
+        ],
+        "properties": {
+          "last_attempt_at_ms": {
+            "anyOf": [
+              {
+                "format": "int64",
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Start time of the last recorded notification attempt, or null before the first attempt.",
+            "examples": [
+              1700000090000
+            ]
+          },
+          "last_attempt_outcome": {
+            "anyOf": [
+              {
+                "enum": [
+                  "sent",
+                  "retryable_error",
+                  "permanent_error",
+                  "interrupted"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Result of that attempt, or null before the first attempt.",
+            "examples": [
+              "retryable_error"
+            ]
+          },
+          "pending_automations": {
+            "description": "Pending and in-flight automation executions.",
+            "examples": [
+              0
+            ],
+            "minimum": 0,
+            "type": "integer"
+          },
+          "pending_notifications": {
+            "description": "Pending notifications, including retries and claimed work.",
+            "examples": [
+              1
+            ],
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "pending_notifications",
+          "pending_automations",
+          "last_attempt_at_ms",
+          "last_attempt_outcome"
+        ],
+        "type": "object"
+      },
       "ActionSummaryInfo": {
         "additionalProperties": false,
         "description": "Action counts for an incident.",
@@ -3017,6 +3089,152 @@
         ],
         "type": "object"
       },
+      "Readiness": {
+        "additionalProperties": false,
+        "description": "Monitor progress and the most recent storage check.",
+        "properties": {
+          "actions": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ActionHealth"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Action diagnostics at sampling, or null without a sample.",
+            "examples": [
+              {
+                "last_attempt_at_ms": 1700000090000,
+                "last_attempt_outcome": "retryable_error",
+                "pending_automations": 0,
+                "pending_notifications": 1
+              }
+            ]
+          },
+          "active_probes": {
+            "description": "Number of scheduled HTTP and TCP probes.",
+            "examples": [
+              3
+            ],
+            "minimum": 0,
+            "type": "integer"
+          },
+          "captured_at_ms": {
+            "description": "Request snapshot time in Unix milliseconds.",
+            "examples": [
+              1700000100000
+            ],
+            "format": "int64",
+            "type": "integer"
+          },
+          "dry_run": {
+            "description": "Whether the server simulates actions.",
+            "examples": [
+              false
+            ],
+            "type": "boolean"
+          },
+          "evaluation_overdue": {
+            "description": "Whether reported check evaluation has stalled for more than 15 seconds.",
+            "examples": [
+              false
+            ],
+            "type": "boolean"
+          },
+          "last_evaluation_at_ms": {
+            "anyOf": [
+              {
+                "format": "int64",
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Last successful evaluation of reported check deadlines, or null without reported checks.",
+            "examples": [
+              1700000099500
+            ]
+          },
+          "overdue_probes": {
+            "description": "Sorted IDs of active probes missing a committed result beyond their scheduling allowance.",
+            "examples": [
+              [
+                "api"
+              ]
+            ],
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "overdue_reports": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Report deadlines left unprocessed for more than 15 seconds at sampling, or null without a sample.",
+            "examples": [
+              0
+            ]
+          },
+          "ready": {
+            "description": "Whether GET /readyz would succeed at capture time.",
+            "examples": [
+              false
+            ],
+            "type": "boolean"
+          },
+          "sampled_at_ms": {
+            "anyOf": [
+              {
+                "format": "int64",
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Start of the most recent completed storage check, or null without a database.",
+            "examples": [
+              1700000099000
+            ]
+          },
+          "storage": {
+            "description": "Unused without a database, failed after a write or sampling error, stale after 15 seconds without a fresh sample, or writable.",
+            "enum": [
+              "unused",
+              "failed",
+              "stale",
+              "writable"
+            ],
+            "examples": [
+              "writable"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "ready",
+          "captured_at_ms",
+          "storage",
+          "sampled_at_ms",
+          "active_probes",
+          "overdue_probes",
+          "last_evaluation_at_ms",
+          "evaluation_overdue",
+          "overdue_reports",
+          "dry_run",
+          "actions"
+        ],
+        "type": "object"
+      },
       "Sample": {
         "additionalProperties": false,
         "description": "The outcome of one check observation, including timing, failure classification, HTTP status, verified TLS expiry, and bounded diagnostics.",
@@ -4308,7 +4526,7 @@
     }
   },
   "info": {
-    "description": "Use the monitoring API to check server uptime, review check results, inspect incidents, silences, notifications, notification attempts, and automation executions, and see when agents last reported. This API is in preview. Agent reporting has its own version.\n\nIf your server uses password authentication, send either a scoped read-only bearer token (`monitoring`, `incidents`, `actions`) or your admin credentials with HTTP Basic authentication. Use only one per request. If you’ve disabled authentication on a trusted loopback address, omit the Authorization header.\n\nTimestamps count milliseconds since January 1, 1970 at midnight UTC. Each endpoint accepts only the query parameters listed on its page. Specify each parameter once.",
+    "description": "Use the monitoring API to check server uptime, review check results, inspect incidents, silences, notifications, notification attempts, and automation executions, and see when agents last reported. This API is in preview. Agent reporting has its own version.\n\nIf your server uses password authentication, send either a scoped read-only bearer token (`monitoring`, `incidents`, `actions`) or your admin credentials with HTTP Basic authentication. Use only one per request. If you’ve disabled authentication on a trusted loopback address, omit the Authorization header. The readiness diagnostics endpoint requires HTTP Basic admin credentials and is unavailable when authentication is disabled.\n\nTimestamps count milliseconds since January 1, 1970 at midnight UTC. Each endpoint accepts only the query parameters listed on its page. Specify each parameter once.",
     "title": "Vigilo monitoring reads",
     "version": "1.0.0-pre"
   },
@@ -5546,6 +5764,66 @@
         ]
       }
     },
+    "/api/v1/readiness": {
+      "get": {
+        "description": "Requires admin credentials, even on loopback. Inspect storage writes, active probe scheduling, reported check evaluation and action delivery. A monitored outage or provider error alone does not affect readiness. For an unauthenticated pass or fail response use GET /readyz.",
+        "operationId": "getReadiness",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "actions": {
+                    "last_attempt_at_ms": 1700000090000,
+                    "last_attempt_outcome": "retryable_error",
+                    "pending_automations": 0,
+                    "pending_notifications": 1
+                  },
+                  "active_probes": 3,
+                  "captured_at_ms": 1700000100000,
+                  "dry_run": false,
+                  "evaluation_overdue": false,
+                  "last_evaluation_at_ms": 1700000099500,
+                  "overdue_probes": [
+                    "api"
+                  ],
+                  "overdue_reports": 0,
+                  "ready": false,
+                  "sampled_at_ms": 1700000099000,
+                  "storage": "writable"
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/Readiness"
+                }
+              }
+            },
+            "description": "Current diagnostics, including when the monitor is unready."
+          },
+          "400": {
+            "$ref": "#/components/responses/invalid_request"
+          },
+          "401": {
+            "$ref": "#/components/responses/unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/forbidden"
+          },
+          "405": {
+            "$ref": "#/components/responses/method_not_allowed"
+          }
+        },
+        "security": [
+          {
+            "admin": []
+          }
+        ],
+        "summary": "Inspect monitor readiness",
+        "tags": [
+          "Server"
+        ]
+      }
+    },
     "/api/v1/server": {
       "get": {
         "description": "See when Vigilo started and how long it has been running. Uptime resets each time the server restarts. The dashboard shows both values in whole seconds.",
@@ -5866,7 +6144,7 @@
   ],
   "tags": [
     {
-      "description": "See when Vigilo started, how long it has been running, and capture a timestamped status snapshot.",
+      "description": "Inspect monitor readiness, check uptime and capture a timestamped status snapshot.",
       "name": "Server"
     },
     {

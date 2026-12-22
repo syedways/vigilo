@@ -1,0 +1,118 @@
+import "go:context"
+import "go:net/http"
+import "go:net/http/httptest"
+import "go:time"
+
+import "storage"
+
+#[test]
+fn readiness_captures_time_after_a_concurrent_recovery() -> Result<(), error> {
+  let start = time.UnixMilli(100000)
+  let recovered = start.Add(time.Minute)
+  let mut now = start
+  let mut progress = Progress { deadlines: Map.new(), .. }
+  progress.publish(start, None)
+  let mut handler = new_handler(Auth.Disabled)?
+  handler.progress = Some(|clock| {
+    now = recovered
+    progress.publish(now, Some(storage.MonitorSample { .. }))
+    progress.evaluated_at(now)
+    progress.snapshot(clock, false)
+  })
+  let assert Some(route) = read_routes().find(|r| r.operation == Read.Readiness)
+  let mut reads = 0
+  let assert Ok(body) = monitoring_read(
+    handler,
+    (handler.access)(),
+    context.Background(),
+    ReadRequest { route, .. },
+    || {
+      reads += 1
+      now
+    },
+  )
+  let assert Some(status) = assert_type<Readiness>(body)
+  assert reads == 1 && status.ready
+  assert status.captured_at_ms == recovered.UnixMilli()
+  assert status.sampled_at_ms == Some(status.captured_at_ms)
+  assert status.last_evaluation_at_ms == Some(status.captured_at_ms)
+  Ok(())
+}
+
+#[test]
+fn stalled_probes_fail_readiness_while_http_and_other_probes_continue() -> Result<(), error> {
+  let now = time.UnixMilli(100000)
+  let mut progress = Progress { deadlines: Map.new(), .. }
+  let sample = Some(storage.MonitorSample { .. })
+  let delayed = now.Add(time.Hour)
+  progress.expect_probe("later", delayed)
+  progress.expect_probe("web", now)
+  progress.expect_probe("api", now)
+  let deadline = now.Add(PROGRESS_GRACE)
+  progress.publish(deadline, sample)
+  assert progress.snapshot(|| deadline, false).ready
+  let late = deadline.Add(time.Millisecond)
+  progress.expect_probe("active", late)
+  progress.publish(late, sample)
+  let status = progress.snapshot(|| late, false)
+  assert !status.ready
+  let assert ["api", "web"] = status.overdue_probes
+  assert status.active_probes == 4
+  let mut handler = new_handler(
+    Auth.Password { username: "admin", key: [], digest: [] },
+  )?
+  handler.progress = Some(|_| progress.snapshot(|| late, false))
+  for (path, code) in [
+    ("/healthz", http.StatusOK),
+    ("/readyz", http.StatusServiceUnavailable),
+  ] {
+    let mut req = httptest.NewRequest("GET", path, None)
+    let mut res = httptest.NewRecorder()
+    handler.ServeHTTP(res, req)
+    assert res.Code == code
+  }
+  progress.expect_probe("api", late)
+  progress.expect_probe("web", late)
+  progress.publish(late, sample)
+  assert handler.readiness(|| late).ready
+  Ok(())
+}
+
+#[test]
+fn evaluation_and_storage_must_progress_even_without_new_reports() {
+  let start = time.UnixMilli(100000)
+  let mut progress = Progress { deadlines: Map.new(), .. }
+  let sample = Some(storage.MonitorSample { .. })
+  progress.publish(start, sample)
+  progress.evaluated_at(start)
+  let deadline = start.Add(PROGRESS_GRACE)
+  assert progress.snapshot(|| deadline, true).ready
+  let late = deadline.Add(time.Millisecond)
+  let stale = progress.snapshot(|| late, true)
+  assert !stale.ready && stale.storage == "stale"
+  progress.publish(late, sample)
+  let stalled = progress.snapshot(|| late, true)
+  assert !stalled.ready && stalled.evaluation_overdue
+  progress.evaluated_at(late)
+  progress.publish(late, Some(storage.MonitorSample { overdue_reports: 1, .. }))
+  assert !progress.snapshot(|| late, true).ready
+  progress.publish(
+    late,
+    Some(
+      storage.MonitorSample {
+        actions: storage.ActionHealth {
+          pending_notifications: 1,
+          last_attempt_at_ms: Some(start.UnixMilli()),
+          last_attempt_outcome: Some("retryable_error"),
+          ..,
+        },
+        ..,
+      },
+    ),
+  )
+  let recovered = progress.snapshot(|| late, false)
+  assert recovered.ready && !recovered.evaluation_overdue
+  assert recovered.last_evaluation_at_ms == Some(late.UnixMilli())
+  let assert Some(actions) = recovered.actions
+  assert actions.last_attempt_outcome == Some("retryable_error")
+}
