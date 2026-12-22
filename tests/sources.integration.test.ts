@@ -276,7 +276,8 @@ it("keeps local evidence scoped, typed and distinct from missed reports", async 
     expect(await post(verify, other)).toBe(403);
     expect(await post({ ...verify, check: "backup" })).toBe(403);
     expect(await post({ ...backup, check: "verify" })).toBe(403);
-    const batch = [backup, marker, runner, verify, volume];
+    const locals = [marker, runner, verify, volume];
+    const batch = [backup, ...locals];
     expect(await post(batch)).toBe(204);
     expect(await post(batch)).toBe(204);
     const source = await read(address, "/sources/host");
@@ -291,7 +292,7 @@ it("keeps local evidence scoped, typed and distinct from missed reports", async 
     const status = await read(address, "/status?view=summary");
     expect(status.checks[3].latest.reason).toBe("local_unavailable");
     expect(status.checks[3].latest.result).toBeUndefined();
-    for (const result of batch.slice(1)) {
+    for (const result of locals) {
       const path = "/checks/" + result.check;
       const detail = await read(address, path);
       const history = await read(address, path + "/history");
