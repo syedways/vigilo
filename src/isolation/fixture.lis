@@ -89,6 +89,7 @@ fn invoke(
     network: network.is_some(),
   }
   let plan = Plan {
+    report_token: None,
     task_id: name,
     manifest: script.manifest,
     gate,

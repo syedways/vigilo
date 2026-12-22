@@ -211,3 +211,4 @@ script.unlink()
 script.symlink_to("/etc/static-sh")
 assert subprocess.run(pin, timeout=10).returncode == 2
 run("portable", 2)
+script.unlink()

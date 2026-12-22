@@ -35,6 +35,7 @@ pub fn render(
   plan: config.Plan,
   binary: string,
   path: string,
+  revision: Option<string>,
 ) -> Result<UnitSet, error> {
   let Some(connection) = plan.delivery else {
     return Err(errors.New("configure the reporting server and token file first"))
@@ -87,6 +88,7 @@ ExecStart={binary} collect --flush {queue} --server-url {connection.origin} --to
 "
   timer(delivery, "1min")
   for (name, script) in plan.scripts {
+    let pin = revision.ok_or_else(|| errors.New("expected a pinned deployment"))?
     let supervise = base + "check-" + name
     files[supervise + ".service"] = f"[Unit]
 StartLimitIntervalSec=0
@@ -102,7 +104,7 @@ NoNewPrivileges=yes
 RuntimeDirectory=vigilo-checks
 RuntimeDirectoryMode=0700
 RuntimeDirectoryPreserve=yes
-ExecStart={binary} check schedule {name}
+ExecStart={binary} check schedule {name} --revision {pin}
 ExecStopPost=-{binary} check recover
 "
     timer(supervise, f"{script.interval.Milliseconds()}ms")

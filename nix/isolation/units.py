@@ -130,6 +130,39 @@ assert len(timers) == 2
 call("systemctl", "start", *timers)
 assert delivered("marker", "healthy")["collector"] == "file"
 call("systemctl", "stop", *timers)
+# a connected portable timer must run only the approved deployment
+bundle = Path("/etc/vigilo/checks/portable")
+probe = bundle / "bin/probe"
+probe.write_text("#!/bin/sh\n[ ! -e /nix ] && [ ! -e /run/unit-report-token ] && [ -s /data/backup/index ]\n")
+plan = bundle / "check.toml"
+local = """[checks.portable]
+command = ["/bin/probe"]
+interval = "15s"
+read_only_paths = ["/data/backup/index"]
+"""
+connected = config.read_text().split("[jobs.")[0] + local
+alias = Path("/run/portable-alias")
+alias.symlink_to("/data/backup")
+plan.write_text(connected.replace(str(credential), str(alias / "index")))
+pin = ["/etc/release", "check", "install", "portable"]
+call(*pin)
+result = subprocess.run(["/etc/release", "check", "run", "portable"], timeout=20)
+assert result.returncode == 2
+plan.write_text(connected)
+call(*pin)
+changes = json.loads(call(*command, "--apply", str(plan)))
+timer = next(item["path"] for item in changes if item["path"].endswith("-check-portable.timer"))
+call("systemctl", "daemon-reload")
+call("systemctl", "start", timer)
+assert delivered("portable", "healthy")["collector"] == "script"
+call("systemctl", "stop", timer)
+for replacement in [connected.replace('id = "machine"', 'id = "new"'), local]:
+    plan.write_text(replacement)
+    call(*pin)
+    service = timer.removesuffix(".timer") + ".service"
+    assert subprocess.run(["systemctl", "start", service], timeout=20).returncode != 0
+    assert "stale check timer" in call("journalctl", "-u", service, "--no-pager")
+assert received.empty()
 receiver.shutdown()
 if original.is_symlink():
     root.rename(root.with_name("system-installed"))

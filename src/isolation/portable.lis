@@ -196,7 +196,10 @@ pub fn install(name: string) -> Result<(), error> {
   os.Rename(temp.Name(), pin_path(name))
 }
 
-pub fn installed_plan(name: string, path: string) -> Result<config.Plan, error> {
+pub fn installed_plan(
+  name: string,
+  path: string,
+) -> Result<(config.Plan, string), error> {
   require(
     path == INSTALLED + "/" + name + "/check.toml",
     "expected an installed isolated runtime",
@@ -204,5 +207,6 @@ pub fn installed_plan(name: string, path: string) -> Result<config.Plan, error> 
   let dir = deployment(name)?
   require(dir == INSTALLED + "/" + name, "expected a portable deployment")?
   let (uid, gid) = account(name, dir)?
-  portable_check(name, pinned(name, dir, uid, gid)?)
+  let bundle = pinned(name, dir, uid, gid)?
+  Ok((portable_check(name, bundle)?, bundle.revision))
 }

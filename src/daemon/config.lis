@@ -169,11 +169,17 @@ fn systemd_units(args: Slice<string>) -> Result<(), error> {
   let config.Config.Local(plan) = config.load(path)? else {
     return Err(errors.New("expected a local source declaration"))
   }
-  let mut checked = plan
-  for (name, _) in plan.scripts {
-    checked = isolation.installed_plan(name, path)?
+  let (checked, revision) = if plan.scripts.is_empty() {
+    (plan, None)
+  } else {
+    let name = filepath.Base(filepath.Dir(path))
+    if plan.scripts.get(name).is_none() {
+      return Err(errors.New("expected an installed isolated runtime"))
+    }
+    let (local, pin) = isolation.installed_plan(name, path)?
+    (local, Some(pin))
   }
-  let files = units.render(checked, os.Executable()?, path)?
+  let files = units.render(checked, os.Executable()?, path, revision)?
   let changes = units.reconcile(root.*, checked.source, files, apply.*)?
   let data = json.Marshal(changes)?
   output(data as string, Ok(()))

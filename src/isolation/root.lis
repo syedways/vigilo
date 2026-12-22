@@ -64,7 +64,7 @@ impl Plan {
       "invalid runtime",
     )?
     for path in self.paths {
-      stage(root, path, self.gate)?
+      stage(root, path, self.gate, self.report_token)?
     }
     if let Some(name) = self.credential {
       let key = credential(name)?
@@ -215,7 +215,12 @@ impl Plan {
 
 // resolve the host object once without opening devices or following aliases.
 // copy the pinned regular file into the private root before starting the unit.
-fn stage(root: string, path: string, gate: Gate) -> Result<(), error> {
+fn stage(
+  root: string,
+  path: string,
+  gate: Gate,
+  report_token: Option<string>,
+) -> Result<(), error> {
   let mut how = unix.OpenHow {
     Flags: (unix.O_PATH | unix.O_CLOEXEC) as uint64,
     Resolve: (unix.RESOLVE_NO_XDEV | unix.RESOLVE_NO_SYMLINKS) as uint64,
@@ -231,6 +236,14 @@ fn stage(root: string, path: string, gate: Gate) -> Result<(), error> {
     stat.Nlink == 1 && (stat.Mode as int & unix.S_IFMT) == unix.S_IFREG,
     "unsafe file",
   )?
+  if let Some(token) = report_token {
+    let mut private = unix.Stat_t { .. }
+    unix.Stat(token, &private)?
+    require(
+      private.Dev != stat.Dev || private.Ino != stat.Ino,
+      "reporting token is not an input",
+    )?
+  }
   let file = os.Open(f"/proc/self/fd/{fd}")?
   defer file.Close()
   let data = bounded(file, 1048576)?
