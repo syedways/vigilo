@@ -54,8 +54,12 @@ events. Exporting expectations does not install a timer or job hook.
 
 For jobs and built-in checks, install the release binary in a stable location.
 Save the example at `/etc/vigilo/source.toml` with an absolute `token_file`.
-Keep the configuration and binary under administrator control. Preview the
-changes before applying them.
+Keep the configuration and binary under administrator control. The token
+file on the reporting host must be readable only by root. Job hooks require
+systemd 251 or later and services that become inactive or failed on completion.
+Rapid completions can coalesce. See [job completion](/guides/job-completion/)
+for details. Avoid the managed service namespace `vigilo-<16-character-id>-`.
+Preview the changes before applying them.
 
 ```sh
 sudo vigilo config systemd /etc/vigilo/source.toml

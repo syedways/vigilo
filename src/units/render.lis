@@ -103,6 +103,13 @@ ExecStart={binary} collect {queue} --config %d/source.toml
     timer(collect, f"{check.interval.Milliseconds()}ms")
   }
   for (check, unit) in plan.jobs {
+    // monitoring a generated recorder or sender would recursively report delivery.
+    if unit.starts_with("vigilo-") {
+      let (id, _, found) = strings.Cut(strings.TrimPrefix(unit, "vigilo-"), "-")
+      if found && id.length() == 16 && ascii.only_lower_alnum(id, "") {
+        return Err(errors.New("job cannot target a managed service"))
+      }
+    }
     let record = base + "record-" + check
     files[unit + ".d/" + record + ".conf"] = f"[Unit]
 OnSuccess={record}@success.service

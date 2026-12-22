@@ -21,6 +21,9 @@ it("previews, installs and reconciles only owned systemd resources", async () =>
   expect(changes(true)).toEqual(preview);
   const unit = (suffix: string) => join(dir.path, preview.find(row => row.path.endsWith(suffix))!.path);
   const delivery = unit("deliver.service");
+  await writeFile(source, config.replace("backup.service", delivery.split("/").at(-1)!));
+  expect(runVigilo([...args, "--apply", source], 1).stderr).toContain("cannot target a managed service");
+  await writeFile(source, config);
   const installed = await stat(delivery);
   const overrides = delivery + ".d";
   await mkdir(overrides);
