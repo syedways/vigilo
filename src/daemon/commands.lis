@@ -10,6 +10,10 @@ enum Action {
 
 fn root_commands() -> Slice<Command> {
   [
+    demo_command(),
+    init_command(),
+    token_command(),
+    notification_command(),
     config_command(),
     server_command(),
     agent_command(),

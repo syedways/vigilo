@@ -1,5 +1,6 @@
 import "go:bytes"
 import "go:context"
+import "go:crypto/rand"
 import "go:crypto/sha256"
 import "go:database/sql"
 import "go:encoding/hex"
@@ -139,81 +140,89 @@ fn fingerprint_parts(parts: Slice<string>) -> string {
   hex.EncodeToString(digest.to_slice())
 }
 
+fn resolve_notification(
+  id: string,
+  cfg: NotificationConfig,
+  credentials_dir: string,
+) -> Result<ResolvedNotification, error> {
+  let (fingerprint, target) = match cfg.target {
+    NotificationTarget.Ntfy { base_url, topic, token, priority, click_url } => {
+      let topic_val = secret
+        .read_ntfy_topic(topic, credentials_dir)
+        .wrap_err(f"load topic for notification {id}")?
+      let token_val = match token {
+        Some(source) => Some(
+          read_header_secret(
+            source,
+            credentials_dir,
+            f"notification {id} token",
+          )?,
+        ),
+        None => None,
+      }
+      let fingerprint = fingerprint_parts([
+        "vigilo:dest:v1",
+        "ntfy",
+        base_url,
+        topic_val,
+      ])
+      let ntfy = ResolvedNtfy {
+        base_url,
+        topic: topic_val,
+        token: token_val,
+        priority,
+        click_url,
+        timeout: cfg.timeout,
+      }
+      (fingerprint, ResolvedTarget.Ntfy(ntfy))
+    },
+    NotificationTarget.Webhook {
+      url: target_url,
+      method,
+      headers,
+      header_secrets,
+      query_secrets,
+    } => {
+      let target = load_http_target(
+        target_url,
+        header_secrets,
+        query_secrets,
+        cfg.timeout,
+        credentials_dir,
+        f"notification {id}",
+      )?
+      let mut parts: Slice<string> = [
+        "vigilo:dest:v1",
+        "webhook",
+        method,
+        target_url,
+      ]
+      for (kind, entries) in [
+        ("query", target.query_secrets),
+        ("header", headers),
+        ("secret", target.header_secrets),
+      ] {
+        for key in slices.Sorted(maps.Keys(entries)) {
+          parts = parts.append(kind)
+          parts = parts.append(key)
+          parts = parts.append(entries.get(key).unwrap_or(""))
+        }
+      }
+      let fingerprint = fingerprint_parts(parts)
+      let hook = ResolvedWebhook { target, method, headers }
+      (fingerprint, ResolvedTarget.Webhook(hook))
+    },
+  }
+  Ok(ResolvedNotification { fingerprint, target })
+}
+
 fn load_action_runtime(
   settings: Config,
   credentials_dir: string,
 ) -> Result<ActionRuntime, error> {
   let mut notifications = Map.new<string, ResolvedNotification>()
   for (id, cfg) in settings.notifications {
-    let (fingerprint, target) = match cfg.target {
-      NotificationTarget.Ntfy { base_url, topic, token, priority, click_url } => {
-        let topic_val = secret
-          .read_ntfy_topic(topic, credentials_dir)
-          .wrap_err(f"load topic for notification {id}")?
-        let token_val = match token {
-          Some(source) => Some(
-            read_header_secret(
-              source,
-              credentials_dir,
-              f"notification {id} token",
-            )?,
-          ),
-          None => None,
-        }
-        let fingerprint = fingerprint_parts([
-          "vigilo:dest:v1",
-          "ntfy",
-          base_url,
-          topic_val,
-        ])
-        let ntfy = ResolvedNtfy {
-          base_url,
-          topic: topic_val,
-          token: token_val,
-          priority,
-          click_url,
-          timeout: cfg.timeout,
-        }
-        (fingerprint, ResolvedTarget.Ntfy(ntfy))
-      },
-      NotificationTarget.Webhook {
-        url: target_url,
-        method,
-        headers,
-        header_secrets,
-        query_secrets,
-      } => {
-        let target = load_http_target(
-          target_url,
-          header_secrets,
-          query_secrets,
-          cfg.timeout,
-          credentials_dir,
-          f"notification {id}",
-        )?
-        let mut parts: Slice<string> = [
-          "vigilo:dest:v1",
-          "webhook",
-          method,
-          target_url,
-        ]
-        for (kind, entries) in [
-          ("query", target.query_secrets),
-          ("header", headers),
-          ("secret", target.header_secrets),
-        ] {
-          for key in slices.Sorted(maps.Keys(entries)) {
-            parts = parts.append(kind)
-            parts = parts.append(key)
-            parts = parts.append(entries.get(key).unwrap_or(""))
-          }
-        }
-        let fingerprint = fingerprint_parts(parts)
-        let hook = ResolvedWebhook { target, method, headers }
-        (fingerprint, ResolvedTarget.Webhook(hook))
-      },
-    }
-    notifications[id] = ResolvedNotification { fingerprint, target }
+    notifications[id] = resolve_notification(id, cfg, credentials_dir)?
   }
 
   let mut automations = Map.new<string, ResolvedHttpTarget>()
@@ -404,28 +413,46 @@ fn build_ntfy_request(
   notif: storage.NotificationRecord,
   check_name: string,
 ) -> Result<mut Ref<http.Request>, error> {
+  let (tag, emoji) = ntfy_event_labels(notif.event_kind)
+  let link = dest.click_url.and_then(|base| ntfy_click_url(
+    base,
+    notif.incident_id,
+  ))
+  ntfy_request(
+    ctx,
+    dest,
+    notif.event_id,
+    format_ntfy_body(notif, check_name),
+    f"[{tag}] {check_name}",
+    emoji,
+    link,
+  )
+}
+
+fn ntfy_request(
+  ctx: context.Context,
+  dest: ResolvedNtfy,
+  event_id: string,
+  message: string,
+  title: string,
+  emoji: string,
+  link: Option<string>,
+) -> Result<mut Ref<http.Request>, error> {
   let endpoint = f"{dest.base_url}/{dest.topic}"
-  let message = format_ntfy_body(notif, check_name)
   let mut req = http.NewRequestWithContext(
     ctx,
     "POST",
     endpoint,
     Some(strings.NewReader(message)),
   )?
-  let (tag_label, emoji) = ntfy_event_labels(notif.event_kind)
   if let Some(header_map) = req.Header {
     let mut h = header_map
     h.Set("Content-Type", "text/plain; charset=utf-8")
-    h.Set("Title", f"[{tag_label}] {check_name}")
+    h.Set("Title", title)
     h.Set("Priority", strconv.Itoa(dest.priority))
     h.Set("Tags", emoji)
-    h.Set("X-Vigilo-Event-Id", notif.event_id)
-    if let Some(click) = dest.click_url.and_then(|base| ntfy_click_url(
-      base,
-      notif.incident_id,
-    )) {
-      h.Set("Click", click)
-    }
+    h.Set("X-Vigilo-Event-Id", event_id)
+    if let Some(click) = link { h.Set("Click", click) }
     if let Some(token) = dest.token {
       h.Set("Authorization", f"Bearer {token}")
     }
@@ -439,7 +466,6 @@ fn build_webhook_request(
   notif: storage.NotificationRecord,
   check_name: string,
 ) -> Result<mut Ref<http.Request>, error> {
-  let target_url = build_target_url(dest.target.url, dest.target.query_secrets)?
   let body: Option<io.Reader> = if dest.method == "GET" {
     None
   } else {
@@ -465,13 +491,18 @@ fn build_webhook_request(
     let encoded = json.Marshal(payload)?
     Some(bytes.NewReader(encoded))
   }
+  webhook_request(ctx, dest, notif.event_id, body)
+}
+
+fn webhook_request(
+  ctx: context.Context,
+  dest: ResolvedWebhook,
+  event_id: string,
+  body: Option<io.Reader>,
+) -> Result<mut Ref<http.Request>, error> {
+  let target_url = build_target_url(dest.target.url, dest.target.query_secrets)?
   let mut req = http.NewRequestWithContext(ctx, dest.method, target_url, body)?
-  set_request_headers(
-    req,
-    dest.headers,
-    dest.target.header_secrets,
-    notif.event_id,
-  )
+  set_request_headers(req, dest.headers, dest.target.header_secrets, event_id)
   if dest.method != "GET" {
     if let Some(header_map) = req.Header {
       let mut h = header_map
@@ -928,4 +959,53 @@ impl ActionWorker {
       },
     ))
   }
+}
+
+pub fn test_notification(
+  settings: Config,
+  credentials_dir: string,
+  id: string,
+) -> Result<string, error> {
+  let Some(cfg) = settings.notifications.get(id) else {
+    return Err(errors.New("unknown notification"))
+  }
+  if settings.actions.dry_run { return Ok("dry run, no notification sent") }
+  let dest = resolve_notification(id, cfg, credentials_dir)?
+  let ctx = context.Background()
+  let event = "test-" + rand.Text()
+  let request = match dest.target {
+    ResolvedTarget.Ntfy(ntfy) => ntfy_request(
+      ctx,
+      ntfy,
+      event,
+      "Synthetic notification",
+      "[TEST] Vigilo",
+      "test_tube",
+      None,
+    ),
+    ResolvedTarget.Webhook(hook) => {
+      let mut data = Map.new<string, string>()
+      data["event"] = "test"
+      data["event_id"] = event
+      let body: Option<io.Reader> = if hook.method == "GET" {
+        None
+      } else {
+        Some(bytes.NewReader(json.Marshal(data)?))
+      }
+      webhook_request(ctx, hook, event, body)
+    },
+  }
+  let mut req = request.map_err(|_| errors.New("invalid notification request"))?
+  let Some(headers) = req.Header else {
+    return Err(errors.New("missing notification headers"))
+  }
+  let mut h = headers
+  h.Set("X-Vigilo-Test", "true")
+  let status = send_http_request(cfg.timeout, req).map_err(|_| errors.New(
+    "notification request failed",
+  ))?
+  if status < 200 || status >= 300 {
+    return Err(errors.New(f"notification returned HTTP {status}"))
+  }
+  Ok(f"test notification returned HTTP {status}")
 }

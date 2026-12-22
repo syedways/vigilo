@@ -32,7 +32,7 @@ export function checkServer(
 }
 
 export async function checkProcess(
-  role: "server" | "agent",
+  role: "server" | "agent" | "demo",
   configPath: string,
   readyLine: RegExp,
   signal: "SIGTERM" | "SIGINT",

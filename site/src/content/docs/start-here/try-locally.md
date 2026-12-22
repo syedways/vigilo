@@ -6,9 +6,8 @@ sidebar:
   order: 3
 ---
 
-Check `example.com` from a temporary Nix shell. You'll need Nix on
-`x86_64-linux` with flakes and the Nix CLI enabled. You'll also need `curl`
-for the API request.
+Run a temporary server that checks its own dashboard. Use an installed release binary or start a Nix shell on x86_64 Linux.
+The API example uses `curl`.
 
 ```sh
 nix shell github:syedways/vigilo
@@ -24,22 +23,11 @@ This demo skips the password prompt. Anyone who can connect to
 :::
 
 ```sh
-demo=$(mktemp -d)
-cat > "$demo/vigilo.toml" <<EOF
-[server]
-auth = "none"
-
-[server.storage]
-path = "$demo/vigilo.db"
-
-[server.checks.homepage]
-url = "https://example.com/"
-interval = "30s"
-EOF
-
-vigilo config check "$demo/vigilo.toml"
-vigilo server "$demo/vigilo.toml"
+vigilo demo
 ```
+
+The server listens on the loopback interface and makes no external requests.
+To use another port, run `vigilo demo 8081` and change the URLs below.
 
 ## Verify the result
 
@@ -80,8 +68,24 @@ curl --fail 'http://127.0.0.1:8080/api/v1/checks/homepage/history?limit=1'
 ## Stop the demo
 
 Press Ctrl+C in the server terminal, then run `exit` to leave the Nix shell.
-The configuration and database stay in `$demo` until you or your system
-remove them.
+Vigilo removes the temporary database on a normal shutdown.
+
+## Start monitoring websites
+
+Create a new private directory with one URL per site. The command generates
+stable check IDs from each URL and writes a password for the `admin` account
+to `monitor/admin.password`. Keep that file private. The command refuses to
+replace an existing directory.
+
+```sh
+vigilo init monitor https://example.com/ https://example.org/
+vigilo config show monitor/vigilo.toml
+vigilo server monitor/vigilo.toml
+```
+
+Sign in at <http://127.0.0.1:8080/>. The configuration and database stay
+in `monitor` across restarts. To monitor jobs or local resources, follow
+[Monitor a machine](/guides/source-plan/).
 
 To keep monitoring after a reboot, [set up the server on NixOS](/docs/introduction/).
 To use the API with a reader token, follow [Using the HTTP API](/reference/http-api/).

@@ -1,0 +1,255 @@
+import "go:context"
+import "go:crypto/rand"
+import "go:crypto/sha256"
+import "go:encoding/hex"
+import "go:errors"
+import "go:fmt"
+import "go:github.com/pelletier/go-toml/v2"
+import "go:golang.org/x/sys/unix"
+import "go:os"
+import "go:os/signal"
+import "go:path/filepath"
+import "go:strconv"
+import "go:syscall"
+
+import "config"
+import "secret"
+import "server"
+
+fn demo_command() -> Command {
+  Command {
+    name: "demo",
+    desc: "Monitor a temporary loopback dashboard",
+    action: Action.Run {
+      args_usage: "[PORT]",
+      details: "Anyone on this machine can read the demo. Stop with Ctrl+C to remove temporary state.",
+      handler: demo,
+    },
+  }
+}
+
+fn init_command() -> Command {
+  Command {
+    name: "init",
+    desc: "Initialize a private server directory",
+    action: Action.Run {
+      args_usage: "DIRECTORY URL [URL ...]",
+      details: "Create a new directory with vigilo.toml and an admin password file.",
+      handler: initialize,
+    },
+  }
+}
+
+fn token_command() -> Command {
+  let command = |name: string, desc: string| Command {
+    name,
+    desc,
+    action: Action.Run {
+      args_usage: "PATH",
+      details: "Use a private directory. Rotation saves PATH.previous and refuses to overwrite an earlier generation.",
+      handler: |args| issue_token(args, name == "rotate"),
+    },
+  }
+  Command {
+    name: "token",
+    desc: "Manage reader and source token files",
+    action: Action.Group([
+      command("create", "Write a new bearer token without printing it"),
+      command("rotate", "Replace a token while preserving the previous value"),
+    ]),
+  }
+}
+
+fn notification_command() -> Command {
+  Command {
+    name: "notification",
+    desc: "Check a notification destination",
+    action: Action.Group([
+      Command {
+        name: "test",
+        desc: "Send one synthetic notification unless dry-run is enabled",
+        action: Action.Run {
+          args_usage: "NAME [path]",
+          details: "Read local server settings. Never run automations or record an incident.",
+          handler: |args| {
+            let [name, ..paths] = args else {
+              return Err(errors.New("expected a notification name"))
+            }
+            let path = config_path(paths)?
+            let settings = extract_server_config(config.load(path)?, path)?
+            let result = server.test_notification(
+              settings,
+              os.Getenv("CREDENTIALS_DIRECTORY"),
+              name,
+            )?
+            output(result, Ok(()))
+          },
+        },
+      },
+    ]),
+  }
+}
+
+fn starter(
+  dir: string,
+  listen: string,
+  urls: Slice<string>,
+  temporary: bool,
+) -> Result<Slice<byte>, error> {
+  let mut settings = Map.new<string, Unknown>()
+  settings["listen"] = listen
+  let mut db = Map.new<string, string>()
+  db["path"] = filepath.Join(dir, "vigilo.db")
+  settings["storage"] = db
+  if temporary {
+    settings["auth"] = "none"
+  } else {
+    let mut admin = Map.new<string, string>()
+    admin["username"] = "admin"
+    admin["password_file"] = filepath.Join(dir, "admin.password")
+    settings["admin"] = admin
+  }
+  let mut checks = Map.new<string, Unknown>()
+  for url in urls {
+    let hash = sha256.Sum256(url.bytes()).to_slice()
+    let id = if temporary {
+      "homepage"
+    } else {
+      "site-" + hex.EncodeToString(hash[..8])
+    }
+    if checks.get(id).is_some() { return Err(errors.New("duplicate URL")) }
+    let mut check = Map.new<string, string>()
+    check["url"] = url
+    check["interval"] = "30s"
+    checks[id] = check
+  }
+  settings["checks"] = checks
+  let mut root = Map.new<string, Unknown>()
+  root["server"] = settings
+  toml.Marshal(root)
+}
+
+fn demo(args: Slice<string>) -> Result<(), error> {
+  let port = match args {
+    [] => 8080,
+    [value] => strconv.Atoi(value)?,
+    _ => return Err(errors.New("expected at most one port")),
+  }
+  if port < 1 || port > 65535 { return Err(errors.New("invalid demo port")) }
+  let listen = f"127.0.0.1:{port}"
+  let dir = os.MkdirTemp("", "vigilo-demo-")?
+  defer {
+    let _ = os.RemoveAll(dir)
+  }
+  let content = starter(dir, listen, [f"http://{listen}/"], true)?
+  let settings = extract_server_config(config.parse(content)?, "demo")?
+  let (ctx, stop) = signal.NotifyContext(
+    context.Background(),
+    os.Interrupt,
+    syscall.SIGTERM,
+  )
+  defer stop()
+  let _ = fmt.Fprintln(os.Stderr, "demo is readable by anyone on this machine")?
+  server.run(ctx, settings, "")
+}
+
+fn initialize(args: Slice<string>) -> Result<(), error> {
+  let [directory, ..urls] = args else {
+    return Err(errors.New("expected a new directory and at least one URL"))
+  }
+  if urls.is_empty() { return Err(errors.New("expected at least one URL")) }
+  let dir = filepath.Abs(directory)?
+  let data = starter(dir, "127.0.0.1:8080", urls, false)?
+  let _ = config.parse(data)?
+  os.Mkdir(dir, 0o700)?
+  let parent = private_directory(dir)?
+  defer parent.Close()
+  let base = f"/proc/self/fd/{parent.Fd()}"
+  write_private(base, "admin.password", (rand.Text() + "\n").bytes(), false)?
+  write_private(base, "vigilo.toml", data, false)?
+  parent.Sync()?
+  output(filepath.Join(dir, "vigilo.toml"), Ok(()))
+}
+
+fn private_directory(dir: string) -> Result<mut Ref<os.File>, error> {
+  let mut how = unix.OpenHow {
+    Flags: (unix.O_RDONLY | unix.O_DIRECTORY | unix.O_CLOEXEC) as uint64,
+    Resolve: unix.RESOLVE_NO_SYMLINKS as uint64,
+    ..,
+  }
+  let fd = unix.Openat2(unix.AT_FDCWD, dir, &how)?
+  let mut file = os
+    .NewFile(fd as uintptr, dir)
+    .ok_or_else(|| errors.New("missing directory"))?
+  let mut stat = unix.Stat_t { .. }
+  if let Err(err) = unix
+    .Fstat(fd, &stat)
+    .and_then(|_| unix.Flock(fd, unix.LOCK_EX | unix.LOCK_NB)) {
+    let _ = file.Close()
+    return Err(err)
+  }
+  if stat.Uid as int != os.Geteuid() || stat.Mode as int & 0o077 != 0 {
+    let _ = file.Close()
+    return Err(errors.New("expected a private directory owned by this account"))
+  }
+  Ok(file)
+}
+
+fn write_private(
+  dir: string,
+  name: string,
+  data: Slice<byte>,
+  replace: bool,
+) -> Result<(), error> {
+  let file = os.CreateTemp(dir, ".vigilo-")?
+  defer file.Close()
+  let path = file.Name()
+  defer {
+    let _ = os.Remove(path)
+  }
+  match file.Write(data) {
+    Partial.Ok(_) => (),
+    Partial.Both(_, err) | Partial.Err(err) => return Err(err),
+  }
+  file.Sync()?
+  let flags = if replace { 0 } else { unix.RENAME_NOREPLACE }
+  unix.Renameat2(
+    unix.AT_FDCWD,
+    path,
+    unix.AT_FDCWD,
+    filepath.Join(dir, name),
+    flags as uint,
+  )
+}
+
+fn issue_token(args: Slice<string>, rotate: bool) -> Result<(), error> {
+  let [file] = args else {
+    return Err(errors.New("expected one token path"))
+  }
+  let path = filepath.Abs(file)?
+  let parent = private_directory(filepath.Dir(path))?
+  defer parent.Close()
+  let dir = f"/proc/self/fd/{parent.Fd()}"
+  let name = filepath.Base(path)
+  let mut data = Slice.make<byte>(32)
+  let _ = rand.Read(data)?
+  if rotate {
+    let current = filepath.Join(dir, name)
+    let mut stat = unix.Stat_t { .. }
+    unix.Lstat(current, &stat)?
+    if stat.Uid as int != os.Geteuid() || stat.Nlink != 1 || (stat.Mode as int &
+    (unix.S_IFMT | 0o077)) != unix.S_IFREG {
+      return Err(errors.New("expected a private token file"))
+    }
+    let old = secret.read_token(secret.Source.File(current), "")?
+    write_private(
+      dir,
+      name + ".previous",
+      (hex.EncodeToString(old) + "\n").bytes(),
+      false,
+    )?
+    parent.Sync()?
+  }
+  write_private(dir, name, (hex.EncodeToString(data) + "\n").bytes(), rotate)?
+  parent.Sync()
+}
