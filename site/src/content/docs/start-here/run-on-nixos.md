@@ -598,16 +598,18 @@ under `services.vigilo.server.settings` or `services.vigilo.agent.settings`.
 For an example, see [Add your first HTTP check](/docs/introduction/#add-your-first-http-check).
 
 Put secret file paths under `services.vigilo` using the module options
-`server.admin.passwordFile`, `server.agents.<name>.tokenFile`,
+`server.admin.passwordFile`, `server.heartbeat.tokenFile`, `server.agents.<name>.tokenFile`,
 `server.sources.<id>.tokenFile`, `server.readers.<name>.tokenFile`, `server.notifications.<name>.topicFile` /
 `tokenFile` / `headerSecrets` / `querySecrets`, `server.automations.<name>.headerSecrets` /
 `querySecrets`, and `agent.tokenFile`. The module passes these secrets through
 systemd credentials. A matching entry in `settings` causes the NixOS build to fail.
 
 Use `services.vigilo.server.settings.actions.dry_run = true;` to record
-notifications and automations without sending requests. Configure the
-destinations under `services.vigilo.server.notifications` and
-`services.vigilo.server.automations`.
+notifications and automations without contacting the destinations under
+`services.vigilo.server.notifications` and `services.vigilo.server.automations`.
+[Server heartbeats](/guides/monitor-vigilo/) continue in dry-run mode.
+Before starting a test copy, omit both `server.settings.heartbeat` and
+`server.heartbeat.tokenFile` or use a separate observer and test token.
 
 See [Send ntfy notifications](/guides/ntfy-notifications/) and
 [Pair notifications with an automation](/guides/incident-automations/) for working

@@ -105,9 +105,13 @@ private. Older binaries reject the upgraded database.
 To roll back, stop the new server and preserve its state separately. Restore
 the saved database and matching files together in a clean directory.
 Reconcile missed reports and pending actions before restarting. Deliveries
-made since the backup can otherwise repeat. Rehearse on a disposable copy
-with `server.actions.dry_run = true`. Starting in dry-run mode closes pending
-notifications, so keep the original backup intact.
+made since the backup can otherwise repeat.
+
+Rehearse on a disposable copy with `server.actions.dry_run = true`. Before
+starting the copy, remove `[server.heartbeat]` or point it at an isolated
+observer with a separate test token. Otherwise the copy can conceal a
+primary outage or resolve a real incident. Starting in dry-run mode closes
+pending notifications, so keep the original backup intact.
 
 ## Validate the file
 
@@ -631,9 +635,12 @@ results were never saved become `uncertain`.
 
 ### Dry-run mode
 
-With `dry_run = true`, checks continue to run. Vigilo records intended
-notifications and automations without contacting their destinations. Starting
-in this mode also closes pending notifications as `dry_run`. Switching back
+With `dry_run = true`, Vigilo records intended notifications and automations
+without contacting their destinations. Checks and configured
+[server heartbeats](#report-server-progress) continue. Before starting a
+test copy, disconnect it from the production observer.
+
+Starting in this mode also closes pending notifications as `dry_run`. Switching back
 to live mode never retries those records. If Vigilo already attempted an
 opening in live mode, that attempt still qualifies the destination for a
 later live recovery. A purely simulated opening neither qualifies for a
@@ -692,7 +699,7 @@ or underscores.
 | `server.silences.<id>.checks` | `[]` | Check IDs to silence. |
 | `server.silences.<id>.groups` | `[]` | Group names to silence. |
 | `server.silences.<id>.reason` | None | Explanation visible to incident readers. |
-| `server.actions.dry_run` | `false` | Record intended notifications and automations without making network requests. |
+| `server.actions.dry_run` | `false` | Record notifications and automations without contacting action destinations. Server heartbeats continue. |
 | `server.actions.max_attempts` | `5` | Maximum attempts per notification, including the initial request and interrupted attempts, from `1` to `20`. |
 | `server.actions.initial_backoff` | `"2s"` | Initial retry backoff duration, from `"100ms"` to `"1h"`. |
 | `server.actions.max_backoff` | `"1m"` | Maximum retry delay up to `"24h"`. Defaults to `initial_backoff` if that exceeds one minute. |
