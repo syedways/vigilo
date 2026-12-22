@@ -48,6 +48,9 @@ else:
     print("Varlink manager unavailable")
 
 received = queue.Queue()
+reply = threading.Event()
+reply.set()
+waiting = threading.Event()
 token = secrets.token_hex(32)
 credential = Path("/run/unit-report-token")
 credential.write_text(token)
@@ -58,6 +61,9 @@ class Receiver(BaseHTTPRequestHandler):
     def do_POST(self):
         assert self.headers["Authorization"] == f"Bearer {token}"
         data = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        if not reply.is_set():
+            waiting.set()
+            assert reply.wait(timeout=12)
         self.send_response(204)
         self.end_headers()
         for observation in data if isinstance(data, list) else [data]:
@@ -164,10 +170,27 @@ call("systemctl", "daemon-reload")
 call("systemctl", "start", timer)
 assert delivered("portable", "healthy")["collector"] == "script"
 call("systemctl", "stop", timer)
+# the supervisor must complete another observation while delivery is blocked
+service = timer.removesuffix(".timer") + ".service"
+reply.clear()
+try:
+    call("systemctl", "start", service)
+    assert waiting.wait(timeout=10)
+    call("systemctl", "start", service)
+    count = call(
+        "runuser", "-u", account, "--", "python", "-c",
+        "import sqlite3; db = sqlite3.connect('file:/var/lib/vigilo-reports-machine/queue.db?mode=ro', uri=True); "
+        "print(db.execute('SELECT count(*) FROM batches').fetchone()[0])",
+    )
+    assert count == "2", count
+finally:
+    reply.set()
+first = delivered("portable", "healthy")
+second = delivered("portable", "healthy")
+assert first["run_id"] != second["run_id"]
 for replacement in [connected.replace('id = "machine"', 'id = "new"'), local]:
     plan.write_text(replacement)
     call(*pin)
-    service = timer.removesuffix(".timer") + ".service"
     logs = ("journalctl", "-u", service, "--no-pager")
     previous = call(*logs).count("stale check timer")
     assert subprocess.run(["systemctl", "start", service], timeout=20).returncode != 0

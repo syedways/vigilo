@@ -55,7 +55,6 @@ pub fn render(
   let state = f"vigilo-reports-{source}"
   let queue = f"--source {source} --queue /var/lib/{state}/queue.db"
   let service = f"[Service]
-Type=oneshot
 User={account}
 Group={account}
 StateDirectory={state}
@@ -79,11 +78,15 @@ OnUnitInactiveSec={period}
 AccuracySec=1s
 "
   }
+  // a scheduled script needs the reporter's state directory before its first
+  // run. type=exec waits for that setup without waiting for a network reply.
+  let delivery_type = if plan.scripts.is_empty() { "oneshot" } else { "exec" }
   let delivery = base + "deliver"
   files[delivery + ".service"] = f"[Unit]
 After=network.target
 StartLimitIntervalSec=0
-{service}{protected}LoadCredential=token:{token}
+{service}Type={delivery_type}
+{protected}LoadCredential=token:{token}
 ExecStart={binary} collect --flush {queue} --server-url {connection.origin} --token-credential token
 "
   timer(delivery, "1min")
@@ -117,7 +120,8 @@ ExecStopPost=-{binary} check recover
     files[collect + ".service"] = f"[Unit]
 StartLimitIntervalSec=0
 OnSuccess={delivery}.service
-{service}PrivateNetwork=yes
+{service}Type=oneshot
+PrivateNetwork=yes
 LoadCredential=source.toml:{path}
 ExecStart={binary} collect {queue} --config %d/source.toml
 "
@@ -143,7 +147,8 @@ OnFailure={record}@failure.service
     files[record + "@.service"] = f"[Unit]
 StartLimitIntervalSec=0
 OnSuccess={delivery}.service
-{service}{protected}PrivateNetwork=yes
+{service}Type=oneshot
+{protected}PrivateNetwork=yes
 ExecStart={binary} report --systemd --check {check} {queue}
 "
   }
