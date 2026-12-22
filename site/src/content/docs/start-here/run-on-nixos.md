@@ -545,6 +545,38 @@ also omits the inventory entry. When resuming, register the expectation
 first. An already open incident still needs fresh healthy observations
 to recover.
 
+### Link guest services
+
+Use `guestProbes` on the hypervisor source to link a guest to HTTP or TCP
+checks. Each key under the guest name is a unique server check ID. Use the
+same settings as under `server.settings.checks`. For example, given an
+`app` guest, add these settings to the [runner plan](#monitor-runners-from-the-host).
+
+```nix
+sources.hypervisor.guestProbes.app = {
+  homepage.url = "https://app.example.org/health";
+  ssh.address = "app.example.org:22";
+};
+```
+
+The server runs these probes through `plan.checks`. Avoid declaring them
+again on the server. Only the host collects runner state. The summary
+lists the service IDs under `runner.services` and leaves out the probe
+destinations. You can derive both `vms` and `guestProbes` from the same
+inventory so removing a guest removes its bindings too. An unknown guest
+name is an error.
+
+Turning off autostart omits both probes and keeps the on-demand runner
+check. An `include` override restores both probes. Maintenance and
+exclusion omit the runner and its probes. Follow the drain and resume
+steps above when changing the inventory.
+
+In **Checks**, open **homepage**. Compare the service result with the
+runner state and observation time. Select the runner to see its history
+or follow a service link to inspect a different probe. See
+[guest status in the API](/reference/http-api/#compare-a-guest-and-its-services)
+for the meaning of each state.
+
 ## Give an API client read access
 
 Generate a separate token for each client and provision a protected file on

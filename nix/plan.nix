@@ -112,6 +112,7 @@ let
       interval ? "2m",
       reportWithin ? "5m",
       vms ? { },
+      guestProbes ? { },
       overrides ? { },
       serverUrl ? null,
       tokenFile ? null,
@@ -169,7 +170,7 @@ let
       {
         connection = lib.optionalAttrs (spec ? serverUrl) { inherit serverUrl tokenFile; };
         collection = {
-          inherit vms overrides;
+          inherit vms overrides guestProbes;
           intervalSec = seconds interval;
           reportWithinSec = seconds reportWithin;
           checks = lib.mapAttrs (_: native) builtinsOnly;

@@ -328,6 +328,7 @@ function buildDiagnostics(
 export function CheckDetailPanel({
   source,
   detail,
+  services,
   tls,
   inStartupGrace,
   samples,
@@ -340,6 +341,7 @@ export function CheckDetailPanel({
 }: {
   source: CheckInfo | undefined;
   detail: CheckDetail | undefined;
+  services: CheckInfo[];
   tls: ReturnType<typeof formatTlsExpiry> | null;
   inStartupGrace: boolean;
   samples: readonly Sample[];
@@ -358,6 +360,7 @@ export function CheckDetailPanel({
     );
   }
 
+  const guest = detail?.guest;
   const displayName = checkDisplayName(source);
   const extUrl = safeHttpUrl(source.link);
   const latest = source.latest;
@@ -406,6 +409,29 @@ export function CheckDetailPanel({
         </div>
       ) : null}
 
+      {guest && (
+        <section class="guest-details">
+          <h3>{`Guest ${guest.name} on ${guest.source}`}</h3>
+          <dl class="detail-grid">
+            {detailRow(
+              "Runner",
+              <a href={`/checks?check=${guest.runner}`}>{guest.runner}</a>,
+              " · ",
+              guest.state === "missing" ? "missing host evidence" : guest.state,
+            )}
+            {detailRow("Expectation", guest.expected.replaceAll("-", " "))}
+            {detailRow("Last host observation", time(guest.observed_at_ms))}
+            {services.map((service) =>
+              detailRow(
+                "Service",
+                <a href={`/checks?check=${service.id}`}>{service.name}</a>,
+                " · ",
+                checkOutcomeLabel(service, inStartupGrace),
+              ),
+            )}
+          </dl>
+        </section>
+      )}
       <dl class="detail-grid">
         {detail ? (
           <>

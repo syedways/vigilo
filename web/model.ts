@@ -35,7 +35,19 @@ export interface CheckInfo<T = SampleSummary> {
   latest: T | null;
 }
 
+const runnerStates = ["pending", "missing", "unavailable", "running", "stopped", "failed", "transitioning"] as const;
+interface GuestInfo {
+  name: string;
+  source: string;
+  runner: string;
+  services: string[];
+  expected: "expected-running" | "stopped-by-design";
+  state: (typeof runnerStates)[number];
+  observed_at_ms: number | null;
+}
+
 export type CheckDetail = CheckInfo<Sample> & {
+  guest: GuestInfo | null;
   source: string;
   interval_ms: number;
   timeout_ms: number;
@@ -356,7 +368,16 @@ function matchesUnit(healthy: boolean, cause: string, unit: Record<string, unkno
   if (!identity(result)) return false;
   if (service) {
     if (
-      !onlyFields(unit, ["load_state", "active_state", "result", "service_type", "start_monotonic_us"]) ||
+      !onlyFields(unit, [
+        "load_state",
+        "active_state",
+        "result",
+        "service_type",
+        "start_monotonic_us",
+        "cpu_usage_ms",
+        "memory_current_bytes",
+      ]) ||
+      [unit.cpu_usage_ms, unit.memory_current_bytes].some((value) => value !== undefined && !nonnegative(value)) ||
       !identity(service_type) ||
       !/^(simple|forking|oneshot|dbus|notify|notify-reload|idle|exec)$/.test(service_type) ||
       typeof start_monotonic_us !== "number" ||
@@ -446,6 +467,24 @@ export function inventoryKinds(
   return next;
 }
 
+export function bindGuest(
+  guest: GuestInfo | null,
+  sources: Map<string, string | null>,
+  kinds: Map<string, ReportKind>,
+  known: ReadonlyMap<string, ReportKind>,
+) {
+  if (!guest) return;
+  const { runner, source, services } = guest;
+  if (
+    !sources.has(runner) ||
+    !matchesSource(sources.get(runner), source) ||
+    services.some((id) => sources.get(id) !== "server")
+  )
+    throw new Error("Invalid guest checks");
+  kinds.set(runner, mergeKind(kinds.get(runner) ?? known.get(runner), "systemd"));
+  sources.set(runner, source);
+}
+
 // a local run id can be reused at a new observation time after retention. job ids are permanent.
 function runKey(result: ReportResult) {
   return result.collector ? result.run_id + ":" + result.observed_at_ms : result.run_id;
@@ -507,6 +546,8 @@ export function inventorySources(
   return next;
 }
 
+function isCheck(value: unknown, valid: typeof isSample): value is CheckInfo<Sample>;
+function isCheck(value: unknown): value is CheckInfo;
 function isCheck(
   value: unknown,
   valid: (sample: unknown, id: string) => sample is SampleSummary = isSummary,
@@ -525,6 +566,36 @@ function isCheck(
 
 function threshold(value: unknown) {
   return nonnegative(value) && value > 0 && value <= 1000;
+}
+
+function validGuest(guest: unknown, check: CheckInfo<Sample>, source: string) {
+  if (guest === null) return true;
+  if (!record(guest)) return false;
+  const { name, runner, services, expected, state, observed_at_ms: observed } = guest;
+  if (
+    typeof name !== "string" ||
+    !/^[a-zA-Z0-9_.:-]{1,239}$/.test(name) ||
+    !reportId(guest.source) ||
+    guest.source === "server" ||
+    !reportId(runner) ||
+    !ordered(services, identity, (id) => id) ||
+    services.includes(runner) ||
+    !(expected === "expected-running" || (expected === "stopped-by-design" && !services.length)) ||
+    !runnerStates.some((item) => item === state) ||
+    (observed === null
+      ? state !== "pending" && state !== "missing"
+      : !timestamp(observed) || observed <= 0 || state === "pending")
+  )
+    return false;
+  if (check.kind !== "reported") return services.includes(check.id);
+  const result = check.latest?.result;
+  return (
+    runner === check.id &&
+    source === guest.source &&
+    (state !== "missing" || check.stale) &&
+    (check.latest !== null || observed === null) &&
+    (!result || (result.collector === "systemd" && result.observed_at_ms === observed))
+  );
 }
 
 export function isDetail(value: unknown): value is CheckDetail {
@@ -551,6 +622,8 @@ export function isDetail(value: unknown): value is CheckDetail {
     (timeout_ms === 0) === reported &&
     reportId(source) &&
     (source !== "server") === reported &&
+    validGuest(value.guest, value, source) &&
+    (!reported || value.guest === null || report !== null) &&
     (!value.latest || value.latest.source === source) &&
     (report !== null || success !== null) === reported &&
     [report, success].every((ms) => ms === null || (duration(ms) && ms >= interval_ms)) &&

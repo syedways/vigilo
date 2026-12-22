@@ -118,7 +118,16 @@ function evidence(report: Report) {
   if (!data) return reason;
   switch (report.collector) {
     case "systemd":
-      return [reason, data.load_state, data.active_state, data.result].filter(Boolean).join(" · ");
+      return [
+        reason,
+        data.load_state,
+        data.active_state,
+        data.result,
+        data.cpu_usage_ms !== undefined && `CPU ${data.cpu_usage_ms} ms`,
+        data.memory_current_bytes !== undefined && `memory ${data.memory_current_bytes} B`,
+      ]
+        .filter(Boolean)
+        .join(" · ");
     case "file":
       return data.modified_at_ms === undefined ? reason : `${reason} · modified ${data.modified_at_ms} ms`;
     case "mount":

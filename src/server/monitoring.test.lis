@@ -305,3 +305,11 @@ fn monitoring_evaluates_contacts_received_during_reads_at_one_time() -> Result<(
   }
   Ok(())
 }
+
+#[test]
+fn first_missing_runner_report_is_due_at_the_deadline() {
+  let deadlines = storage.Deadlines { report_ms: Some(5000), .. }
+  let state = storage.JobState { registered_at_ms: 1000, .. }
+  assert runner_state(state, deadlines, 5999) == "pending"
+  assert runner_state(state, deadlines, 6000) == "missing"
+}

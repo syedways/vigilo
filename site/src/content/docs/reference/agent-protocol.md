@@ -104,6 +104,11 @@ and evidence shape. Unknown, repeated or inconsistent fields fail the batch.
 A `stale` file must have a `modified_at_ms` at or before `observed_at_ms`.
 A `present` file can have a later modification time.
 
+Loaded systemd services can include `cpu_usage_ms` and `memory_current_bytes`
+in `evidence`. Each is an optional integer from 0 to 9007199254740991.
+Omit unavailable counters. Timers and unloaded units cannot include them.
+The monitoring API preserves the values in source and check results.
+
 ```json
 {
   "source": "storage",

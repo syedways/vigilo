@@ -116,6 +116,10 @@ For a scheduled job, [register a source and an expected result](/reference/confi
 You can [report completion from systemd](/docs/run-on-nixos/#monitor-a-scheduled-job)
 or [submit results directly](/reference/reporting-cli/) without a resident agent.
 
+For a guest with a web or TCP service, [link its probes to the runner](/docs/run-on-nixos/#link-guest-services).
+Open either check to compare the service result with the host observation.
+The guest needs no agent for these checks.
+
 ## Find a failed or overdue check
 
 Open **Sources** and search by source or check ID. Matching ignores case.

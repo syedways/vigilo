@@ -25,9 +25,10 @@ let
       plain value;
 
   runner =
-    source: name: guest:
+    source: guestProbes: name: guest:
     let
       id = "${source}-runner-${name}";
+      probes = if guest.expected == "expected-running" then guestProbes.${name} or { } else { };
       key = builtins.toJSON [
         source
         name
@@ -35,7 +36,9 @@ let
     in
     {
       id = if validId id then id else "runner-${builtins.hashString "sha256" key}";
+      inherit probes;
       runner = {
+        services = builtins.attrNames probes;
         inherit name;
         inherit (guest) expected unit;
       };
@@ -52,19 +55,22 @@ let
       checks ? { },
       jobs ? { },
       vms ? { },
+      guestProbes ? { },
       overrides ? { },
       intervalSec ? 120,
       reportWithinSec ? 300,
     }:
     let
       inventory = mkGuestPlan { inherit source vms overrides; };
+      unknown = builtins.attrNames (removeAttrs guestProbes (builtins.attrNames vms));
       enabled = lib.filterAttrs (_: guest: guest.expected != "maintenance") inventory.guests;
+      runners = lib.mapAttrsToList (runner source guestProbes) enabled;
       entries =
         lib.mapAttrsToList (name: check: {
           id = check.id or "${source}-${name}";
           settings = removeAttrs check [ "id" ];
         }) checks
-        ++ lib.mapAttrsToList (runner source) enabled;
+        ++ runners;
       project =
         entry:
         let
@@ -90,10 +96,17 @@ let
               inherit (settings) collector;
               interval = "${toString intervalSec}s";
               report_within = "${toString reportWithinSec}s";
+            }
+            // lib.optionalAttrs (entry ? runner) {
+              guest = {
+                inherit (entry.runner) name expected services;
+              };
             };
           };
     in
-    if source == "_type" then
+    if unknown != [ ] then
+      throw "Probes for undeclared Vigilo guests on ${source}: ${lib.concatStringsSep ", " unknown}"
+    else if source == "_type" then
       throw "NixOS reserves _type in Vigilo reporters"
     else if
       !lib.all lib.types.ints.positive.check [
@@ -108,6 +121,16 @@ let
     else
       {
         inherit intervalSec jobs;
+        probes = lib.concatMap (
+          entry:
+          lib.mapAttrsToList (
+            id: check:
+            if !validId id || id == "_type" then
+              throw "Invalid Vigilo guest probe ID on ${source}"
+            else
+              { inherit id check; }
+          ) entry.probes
+        ) runners;
         maintenance = lib.mapAttrs (_: guest: guest.unit) (
           removeAttrs inventory.guests (builtins.attrNames enabled)
         );
@@ -119,7 +142,7 @@ let
     sources = lib.mapAttrs (_: plan: { inherit (plan) jobs; }) bySource;
   };
   byId = builtins.groupBy (entry: entry.id) (
-    lib.concatMap (plan: plan.local) (builtins.attrValues bySource)
+    lib.concatMap (plan: plan.local ++ plan.probes) (builtins.attrValues bySource)
   );
   duplicates = builtins.attrNames (
     lib.filterAttrs (id: entries: builtins.length entries > 1 || jobPlan.checks ? ${id}) byId

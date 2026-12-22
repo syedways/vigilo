@@ -13,7 +13,7 @@ it("checks just one unit locally and bounds systemctl output and runtime", async
   await using fixture = await mkdtempDisposable(fixturePrefix);
   const unit = "copy@east.service";
   const args = ["--system", "--no-pager", "--no-ask-password", "show",
-    "--property=LoadState,ActiveState,Type,Result,ExecMainStartTimestampMonotonic", "--", unit];
+    "--property=LoadState,ActiveState,Type,Result,ExecMainStartTimestampMonotonic,CPUUsageNSec,MemoryCurrent", "--", unit];
   async function check(body: string, outcome: string, reason: string) {
     await writeFile(join(fixture.path, "systemctl"), `#!/bin/sh
 [ "$*" = "${args.join(" ")}" ] && [ "$#" = "${args.length}" ] || exit 2
@@ -40,6 +40,10 @@ ${body}
     load_state: "loaded", active_state: "inactive", service_type: "oneshot",
     result: "success", start_monotonic_us: 42,
   });
+  const usage = await check(`echo '${service}\nCPUUsageNSec=12999999\nMemoryCurrent=0'`, "healthy", "completed");
+  expect(usage).toEqual({ ...evidence, cpu_usage_ms: 12, memory_current_bytes: 0 });
+  const absent = await check(`echo '${service}\nCPUUsageNSec=18446744073709551615\nMemoryCurrent=[not set]'`, "healthy", "completed");
+  expect(absent).toEqual(evidence);
   await check(`echo '${service.replace("success", "exit-code")}'`, "unhealthy", "failed");
   await check("echo 'LoadState=not-found\nActiveState=inactive\nType='; exit 4", "unhealthy", "missing");
   await check(`echo '${service}'; echo 'Permission denied: private' >&2; exit 1`, "unavailable", "query_failed");

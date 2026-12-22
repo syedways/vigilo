@@ -48,6 +48,31 @@ private. In either mode, heartbeats require the registered agent token and named
    [attempts](/api/operations/listnotificationattempts/). This scope grants
    read access only. It cannot trigger a delivery or run an automation.
 
+## Compare a guest and its services
+
+Open **Checks** or read `GET /api/v1/checks/{id}` with the `monitoring` scope.
+A [configured runner](/reference/configuration/#link-a-guest-to-service-checks)
+and its service probes share a `guest` object. Other checks return `guest: null`.
+Use `guest.source` and `guest.name` together to identify the guest.
+`guest.runner` and the sorted IDs in `guest.services` refer to checks.
+Match them to [status](/api/operations/getstatus/) for each result and stale
+flag. Linking checks leaves thresholds and notification dependencies unchanged.
+
+| Runner state | What the host evidence shows |
+| --- | --- |
+| `pending` | The first report is still due. |
+| `missing` | The report deadline passed. The last observation may be old or absent. |
+| `unavailable` | A report arrived without usable runner state, for example after a failed systemd query. |
+| `stopped` | The loaded runner is inactive. For `stopped-by-design`, a clean stop is healthy. |
+| `failed` | The runner unit failed. Open the runner check to inspect its result. |
+| `transitioning` | The unit is starting, stopping, reloading or refreshing. |
+| `running` | The runner is active. A service with a fresh `connect` failure is still unreachable from the server. |
+
+`guest.observed_at_ms` is the last observation time on the host, or null
+before the first report. A delayed delivery or agent heartbeat cannot
+refresh it. Runner state says nothing about guest disk space or application
+health. Inspect the service's own `latest` result for HTTP or TCP evidence.
+
 ## Example client
 
 The client prints one JSON object per line for the server, each check,

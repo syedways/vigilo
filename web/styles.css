@@ -471,6 +471,8 @@ svg [data-tone="bad"] {
   }
 }
 
+[data-check-settings],
+.check-detail,
 [data-vigilo-incidents] {
   overflow-wrap: anywhere;
 }

@@ -45,7 +45,19 @@ struct CheckInfo<T> {
 }
 
 #[json]
+struct GuestInfo {
+  name: string,
+  expected: string,
+  source: string,
+  runner: string,
+  services: Slice<string>,
+  state: string,
+  observed_at_ms: Option<int64>,
+}
+
+#[json]
 struct CheckDetail {
+  guest: Option<GuestInfo>,
   id: string,
   name: string,
   kind: string,
@@ -530,11 +542,14 @@ fn monitoring_read(
       let id = key
       let history = handler.history.ok_or(ApiError.Missing)?
       let check = history.checks.get(id).ok_or(ApiError.Missing)?
-      let samples = history.load(ctx, [id], None).map_err(storage_unavailable)?
-      let (latest, stale) = history
-        .current(id, check, samples, clock())
-        .map_err(storage_unavailable)?
-      Ok(CheckDetail { stale, latest, ..check_settings(id, check) })
+      let mut ids = [id]
+      if let Some(guest) = check.guest {
+        if guest.runner != id { ids = ids.append(guest.runner) }
+      }
+      let samples = history.load(ctx, ids, None).map_err(storage_unavailable)?
+      Ok(
+        history.detail(id, check, samples, clock()).map_err(storage_unavailable)?,
+      )
     },
     Read.Incidents => Ok(list_incidents(records, ctx, parse_incidents(query)?)?),
     Read.Incident => {

@@ -34,6 +34,17 @@ const CHECKS_CONTENT = "{{define \"content\"}}
     </table>
   </div>
   <section data-check-settings>
+  {{if .Guest.Runner}}
+  {{with .Guest}}
+  <h2>Guest {{.Name}} on {{.Source}}</h2>
+  <dl class='detail-grid'>
+    <div><dt>Runner</dt><dd><a href='/checks?check={{.Runner}}'>{{.Runner}}</a> · {{if eq .State \"missing\"}}missing host evidence{{else}}{{.State}}{{end}}</dd></div>
+    <div><dt>Expectation</dt><dd>{{.Expected}}</dd></div>
+    <div><dt>Last host observation</dt><dd>{{template \"stamp\" .Observed}}</dd></div>
+    {{range .Services}}<div><dt>Service</dt><dd><a href='/checks?check={{.Id}}'>{{.Name}}</a> · {{.Outcome}}</dd></div>{{end}}
+  </dl>
+  {{end}}
+  {{end}}
   <h2>Settings for {{.SelectedName}}</h2>
   <dl class='detail-grid'>
     {{range .Settings}}<div><dt>{{.Label}}</dt><dd>{{.Value}}</dd></div>{{end}}
@@ -82,8 +93,19 @@ pub struct ChecksPage {
   pub checks: Slice<CheckSummary>,
   pub selected: string,
   pub selected_name: string,
+  pub guest: GuestRow,
   pub settings: Slice<CheckSetting>,
   pub samples: Slice<CheckReading>,
+}
+
+pub struct GuestRow {
+  pub name: string,
+  pub source: string,
+  pub runner: string,
+  pub expected: string,
+  pub state: string,
+  pub observed: string,
+  pub services: Slice<CheckSummary>,
 }
 
 pub struct CheckSetting {
@@ -210,6 +232,15 @@ fn checks_page(snapshot: CheckSnapshot) -> ChecksPage {
     checks,
     selected: snapshot.selected,
     selected_name: snapshot.settings.name,
+    guest: snapshot.settings.guest.map_or(GuestRow { .. }, |guest| GuestRow {
+      name: guest.name,
+      source: guest.source,
+      runner: guest.runner,
+      state: guest.state,
+      expected: strings.ReplaceAll(guest.expected, "-", " "),
+      observed: guest.observed_at_ms.map_or("", format_utc_timestamp),
+      services: checks.filter(|c| guest.services.contains(c.id)),
+    }),
     settings: policy_rows(snapshot.settings),
     samples: readings,
   }

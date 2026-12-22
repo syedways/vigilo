@@ -286,7 +286,24 @@ pub enum Probe {
   Tcp { address: string },
 }
 
+#[toml]
+pub struct GuestSpec {
+  pub name: string,
+  pub expected: string,
+  pub services: Slice<string>,
+}
+
+pub struct Guest {
+  name: string,
+  expected: string,
+  source: string,
+  runner: string,
+  services: Slice<string>,
+  deadlines: storage.Deadlines,
+}
+
 pub struct Check {
+  pub guest: Option<Ref<Guest>>,
   pub probe: Probe,
   pub name: string,
   pub group: Option<string>,
@@ -422,7 +439,17 @@ pub fn parse_check(
   let incident = parse_incident_settings(inc_spec, prefix, defaults)?
   let depends_on = parse_depends_on(id, spec.depends_on)?
   Ok(
-    Check { probe, name, group, link, interval, timeout, incident, depends_on },
+    Check {
+      probe,
+      name,
+      group,
+      link,
+      interval,
+      timeout,
+      incident,
+      depends_on,
+      guest: None,
+    },
   )
 }
 
@@ -777,6 +804,62 @@ fn parse_depends_on(
     }
   }
   sort_unique(items, f"check {id} depends_on")
+}
+
+// resolve both directions once, after all check IDs are known.
+pub fn link_guests(
+  checks: mut Map<string, Check>,
+  specs: Map<string, GuestSpec>,
+) -> Result<(), error> {
+  let mut hosts = Map.new<string, string>()
+  for (runner, spec) in specs {
+    let Some(check) = checks.get(runner) else {
+      return Err(errors.New(f"unknown runner {runner}"))
+    }
+    let Probe.Reported { source, collector: "systemd", deadlines } = check.probe else {
+      return Err(errors.New(
+        f"check {runner} requires a reported systemd collector for guest",
+      ))
+    }
+    let GuestSpec { name, expected, .. } = spec
+    if name.is_empty() || name.length() > 239 || !ascii.only_alnum(name, "_.:-") {
+      return Err(errors.New(f"invalid guest name on check {runner}"))
+    }
+    if expected != "expected-running" && expected != "stopped-by-design" {
+      return Err(errors.New(f"invalid guest expectation on check {runner}"))
+    }
+    if expected == "stopped-by-design" && !spec.services.is_empty() {
+      return Err(errors.New(
+        f"guest stopped by design cannot have service probes on check {runner}",
+      ))
+    }
+    let key = f"{source}/{name}"
+    if let Some(other) = hosts.get(key) {
+      return Err(errors.New(
+        f"guest {key} has multiple runners {runner} and {other}",
+      ))
+    }
+    hosts[key] = runner
+    let services = if spec.services.is_empty() {
+      []
+    } else {
+      sort_unique(spec.services, f"check {runner} guest services")?
+    }
+    let guest = Guest { name, expected, source, runner, services, deadlines }
+    checks[runner] = Check { guest: Some(&guest), ..check }
+    for id in services {
+      let Some(service) = checks.get(id) else {
+        return Err(errors.New(f"unknown guest service {id} on check {runner}"))
+      }
+      if check_kind(service) == ProbeKind.Reported || service.guest.is_some() {
+        return Err(errors.New(
+          f"guest service {id} must be an HTTP or TCP probe on a single guest",
+        ))
+      }
+      checks[id] = Check { guest: Some(&guest), ..service }
+    }
+  }
+  Ok(())
 }
 
 enum Visit {

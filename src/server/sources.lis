@@ -134,6 +134,30 @@ fn registered_job(
     .ok_or_else(|| fmt.Errorf("missing registration for %s", name))
 }
 
+fn runner_state(
+  state: storage.JobState,
+  deadlines: storage.Deadlines,
+  now: int64,
+) -> string {
+  if state.freshness(deadlines, now).missing { return "missing" }
+  let Some(report) = state.latest else {
+    return "pending"
+  }
+  let agent.ReportData.Systemd { unit, .. } = report.data else {
+    return "unavailable"
+  }
+  if unit.load_state != "loaded" || unit.service_type.is_empty() {
+    return "unavailable"
+  }
+  match unit.active_state {
+    "active" => "running",
+    "inactive" => "stopped",
+    "failed" => "failed",
+    "activating" | "deactivating" | "reloading" | "refreshing" => "transitioning",
+    _ => "unavailable",
+  }
+}
+
 impl Sources {
   fn info(
     self,
@@ -353,6 +377,14 @@ fn job_row(check: ExpectedCheck) -> JobRow {
     row.outcome = outcome
     row.observed = format_utc_timestamp(result.observed_at_ms)
     row.evidence = result.data.evidence()
+    if let agent.ReportData.Systemd { unit, .. } = result.data {
+      if let Some(ms) = unit.cpu_usage_ms {
+        row.evidence = f"{row.evidence} · CPU {ms} ms"
+      }
+      if let Some(bytes) = unit.memory_current_bytes {
+        row.evidence = f"{row.evidence} · memory {bytes} B"
+      }
+    }
   }
   row
 }

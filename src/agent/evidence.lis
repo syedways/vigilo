@@ -1,3 +1,6 @@
+// keep counters exactly representable by JSON clients.
+pub const MAX_COUNTER: uint64 = 9007199254740991
+
 #[json]
 pub struct UnitEvidence {
   pub load_state: string,
@@ -8,6 +11,10 @@ pub struct UnitEvidence {
   pub result: string,
   #[json(omitempty)]
   pub start_monotonic_us: Option<uint64>,
+  #[json(omitempty)]
+  pub cpu_usage_ms: Option<uint64>,
+  #[json(omitempty)]
+  pub memory_current_bytes: Option<uint64>,
 }
 
 pub enum Unavailable {
@@ -139,6 +146,11 @@ fn unit_result(
   reason: string,
 ) -> Option<ReportData> {
   let service = unit.service_type != ""
+  for counter in [unit.cpu_usage_ms, unit.memory_current_bytes] {
+    if let Some(value) = counter {
+      if !service || value > MAX_COUNTER { return None }
+    }
+  }
   if !valid_unit_property("LoadState", unit.load_state, service) || !valid_unit_property(
     "ActiveState",
     unit.active_state,

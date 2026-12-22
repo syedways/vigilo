@@ -85,15 +85,35 @@ Use oneshot for a successful run or on-demand to allow an idle service.",
   }
 }
 
+// systemd can omit accounting data or return an unset marker.
+fn unit_counter(raw: string) -> Option<uint64> {
+  if raw == "18446744073709551615" { return None }
+  strconv.ParseUint(raw, 10, 64).ok()
+}
+
 fn parse_unit(output: string, service: bool) -> Option<agent.UnitEvidence> {
   let mut fields = Map.new<string, string>()
   let mut start_monotonic_us = None
+  let mut cpu_usage_ms = None
+  let mut memory_current_bytes = None
   for line in strings.SplitSeq(strings.TrimSuffix(output, "\n"), "\n") {
     let (name, value, found) = strings.Cut(line, "=")
     if !found || fields.get(name).is_some() { return None }
-    if name == "ExecMainStartTimestampMonotonic" && service {
-      start_monotonic_us = Some(strconv.ParseUint(value, 10, 64).ok()?)
-    } else if !agent.valid_unit_property(name, value, service) { return None }
+    match name {
+      "ExecMainStartTimestampMonotonic" if service => {
+        start_monotonic_us = Some(strconv.ParseUint(value, 10, 64).ok()?)
+      },
+      "CPUUsageNSec" if service => {
+        cpu_usage_ms = unit_counter(value).map(|ns| ns / 1000000)
+      },
+      "MemoryCurrent" if service => {
+        memory_current_bytes = unit_counter(value).filter(
+          |size| size <= agent.MAX_COUNTER,
+        )
+      },
+      _ if !agent.valid_unit_property(name, value, service) => return None,
+      _ => (),
+    }
     fields[name] = value
   }
   let load_state = fields.get("LoadState")?
@@ -113,6 +133,8 @@ fn parse_unit(output: string, service: bool) -> Option<agent.UnitEvidence> {
       result,
       service_type,
       start_monotonic_us,
+      cpu_usage_ms,
+      memory_current_bytes,
     },
   )
 }
@@ -143,7 +165,7 @@ fn observe_unit(
     "--no-pager",
     "--no-ask-password",
     "show",
-    "--property=LoadState,ActiveState,Type,Result,ExecMainStartTimestampMonotonic",
+    "--property=LoadState,ActiveState,Type,Result,ExecMainStartTimestampMonotonic,CPUUsageNSec,MemoryCurrent",
     "--",
     unit,
   ]

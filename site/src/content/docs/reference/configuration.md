@@ -365,6 +365,36 @@ without a report fires immediately. See the
 [local reporting protocol](/reference/agent-protocol/#local-observations)
 for evidence, retries and retention.
 
+### Link a guest to service checks
+
+On a reported systemd check, set `guest.name` to the guest name on this
+source. Use 1–239 ASCII letters, digits or `-_.:`. Only one runner per
+source may claim a given name. List the IDs of existing HTTP or TCP checks
+in `guest.services`. A service can belong to one runner. The order of the
+declarations does not matter.
+
+```toml
+[server.checks.app_runner]
+kind = "reported"
+source = "host"
+collector = "systemd"
+interval = "2m"
+report_within = "5m"
+guest.name = "app"
+guest.expected = "expected-running"
+guest.services = ["homepage"]
+
+[server.checks.homepage]
+url = "https://app.example.org/health"
+```
+
+[Register the host source](#register-a-reporting-source) and collect
+`app_runner` on that host with `expect = "active"`. For a guest that can
+stay idle, use `guest.expected = "stopped-by-design"` and `expect = "on-demand"`.
+Omit the service probes and the list of IDs in that case. Leaving a
+standalone probe configured continues to schedule it. Restart the server
+after changing these bindings.
+
 ## Read-only access
 
 Create a separate token for each client that needs to read monitoring data.
@@ -604,6 +634,7 @@ or underscores.
 | `server.max_concurrent_probes` | `16` | Integer from `1` to `1024` bounding concurrent active probes. |
 | `server.checks.<name>.kind` | Inferred from target | `"http"`, `"tcp"` or `"reported"`. Optional when only `url` or `address` is set. |
 | `server.checks.<name>.source` | Required for reported checks | Registered source ID. Reported checks exclude probe targets, timeouts and HTTP settings. |
+| `server.checks.<name>.guest` | None | [Guest name, expectation and service IDs](#link-a-guest-to-service-checks) for a reported systemd runner. |
 | `server.checks.<name>.collector` | Omit for jobs | For reported local checks choose `systemd`, `file`, `mount` or `script`. |
 | `server.checks.<name>.report_within` | Required for local checks | Maximum silence since the last observation. Jobs require this or `success_within` or both. Each must be at least the expected interval. |
 | `server.checks.<name>.success_within` | None | Maximum age of a successful observation. |

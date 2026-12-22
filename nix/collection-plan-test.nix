@@ -138,6 +138,7 @@ assert
         report_within = "300s";
         runner = {
           name = "app";
+          services = [ ];
           unit = "microvm@app.service";
           expected = "expected-running";
         };
@@ -148,6 +149,7 @@ assert
         report_within = "300s";
         runner = {
           name = "spare";
+          services = [ ];
           unit = "microvm@spare.service";
           expected = "stopped-by-design";
         };
@@ -222,7 +224,13 @@ assert
     unit = "microvm@app.service";
     expect = "active";
   };
-assert added.checks.host-runner-app == stopped.checks.host-runner-app;
+assert
+  added.checks.host-runner-app.guest == {
+    name = "app";
+    expected = "expected-running";
+    services = [ ];
+  };
+assert stopped.checks.host-runner-app.guest.expected == "stopped-by-design";
 assert stopped.reporters.host.checks.host-runner-app.expect == "on-demand";
 assert (plan { checks.data = mount; }).checks == { inherit (current.checks) host-data; };
 assert

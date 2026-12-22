@@ -235,6 +235,76 @@ it("lists a registered source without checks or a storage directory", async () =
   });
 });
 
+it("links probes to current runner evidence independently of probe results and delivery order", async () => {
+  await using fixture = await mkdtempDisposable(fixturePrefix);
+  const token = "ab".repeat(32);
+  const token_file = join(fixture.path, "host");
+  await Bun.write(token_file, token);
+  const host = { kind: "reported", source: "host", collector: "systemd", report_within: "5m" };
+  const config = await writeConfig(fixture.path, {
+    auth: "none", storage: { path: join(fixture.path, "db") }, startup_grace: "1h",
+    sources: { host: { token_file } },
+    checks: {
+      runner: { ...host, guest: { name: "App.1", expected: "expected-running", services: ["web", "ssh"] } },
+      idle: { ...host, guest: { name: "Idle", expected: "stopped-by-design" } },
+      web: { url: "http://127.0.0.1:8080/private" }, ssh: { address: "127.0.0.1:22" },
+    },
+  });
+  await checkServer(config, "SIGTERM", async address => {
+    const { read } = reader("");
+    const link = { runner: "runner", source: "host", name: "App.1", expected: "expected-running", services: ["ssh", "web"] };
+    const verify = async (state: string, observed_at_ms: number | null) => {
+      for (const id of ["runner", "web", "ssh"]) {
+        const detail = await read(address, "/checks/" + id);
+        expect(isDetail(detail)).toBe(true);
+        expect(detail.guest).toEqual({ ...link, state, observed_at_ms });
+        expect(detail.depends_on).toEqual([]);
+        if (id !== "runner") expect(detail.latest).toBeNull();
+      }
+    };
+    expect((await read(address, "/checks/idle")).guest.services).toEqual([]);
+    await verify("pending", null);
+    const observed = Date.now() - 100;
+    const active = { load_state: "loaded", active_state: "active", service_type: "simple", result: "success", start_monotonic_us: 1,
+      cpu_usage_ms: 0, memory_current_bytes: 4096 };
+    const post = async (at: number, outcome: string, reason: string, evidence: object | null) => {
+      const result = { check: "runner", source: "host", collector: "systemd", run_id: "r" + at,
+        observed_at_ms: at, outcome, reason, evidence };
+      const response = await request(address, "/api/v1/report/results", {
+        method: "POST", headers: { authorization: "Bearer " + token }, body: JSON.stringify(result),
+      });
+      expect(response.status).toBe(204);
+    };
+    const old = observed - 360_000;
+    await post(old, "healthy", "active", active);
+    await post(old, "healthy", "active", active);
+    await verify("missing", old);
+    await post(observed, "healthy", "active", active);
+    await verify("running", observed);
+    const detail = await read(address, "/checks/runner");
+    for (const patch of [{ latest: null }, { guest: { ...detail.guest, state: "missing" } },
+      { guest: { ...detail.guest, observed_at_ms: observed - 1 } }]) {
+      expect(isDetail({ ...detail, ...patch })).toBe(false);
+    }
+    expect((await request(address, "/sources")).body).toContain("CPU 0 ms · memory 4096 B");
+    await post(observed + 1, "unhealthy", "unexpected_state", { ...active, active_state: "inactive" });
+    await post(observed, "healthy", "active", active);
+    await verify("stopped", observed + 1);
+    const page = (await request(address, "/checks?check=web")).body;
+    expect(page).toContain("Guest App.1 on host");
+    expect(page).toContain("runner</a> · stopped");
+    expect(page).toContain("ssh</a> · Startup grace");
+    expect(page).not.toContain("/private");
+    await post(observed + 2, "unavailable", "timeout", null);
+    await verify("unavailable", observed + 2);
+    await post(observed + 3, "unhealthy", "unexpected_state", { ...active, active_state: "activating" });
+    await verify("transitioning", observed + 3);
+    await post(observed + 4, "unhealthy", "failed", { ...active, active_state: "failed", result: "exit-code" });
+    await verify("failed", observed + 4);
+    expect(JSON.stringify(await read(address, "/status?view=summary"))).not.toContain("App.1");
+  });
+});
+
 it("keeps local evidence scoped, typed and distinct from missed reports", async () => {
   await using fixture = await mkdtempDisposable(fixturePrefix);
   const dir = fixture.path;
@@ -390,6 +460,7 @@ it("uses the same job and collector evidence variants for ingestion, monitoring 
       ...script, outcome: "unavailable", reason,
     })),
     timer, service, never, { ...timer, reason: "idle", evidence: idle },
+    { ...service, evidence: { ...completed, cpu_usage_ms: 0, memory_current_bytes: 4096 } },
     { ...never, reason: "wrong_type", evidence: idle },
     { ...never, reason: "failed", evidence: { ...completed, result: "exit-code" } },
     { ...never, reason: "failed", evidence: { ...ready, active_state: "failed" } },
@@ -411,6 +482,9 @@ it("uses the same job and collector evidence variants for ingestion, monitoring 
     { ...timer, evidence: { ...ready, start_monotonic_us: 0 } },
     { ...timer, evidence: { ...ready, result: "exit-code" } },
     { ...timer, evidence: { ...ready, unit: "private" } },
+    { ...timer, evidence: { ...ready, memory_current_bytes: 1 } },
+    ...["cpu_usage_ms", "memory_current_bytes"].flatMap(key => [null, "0", -1, 1.5, 2 ** 53].map(value =>
+      ({ ...service, evidence: { ...completed, [key]: value } }))),
     { ...timer, reason: "idle", evidence: { ...ready, active_state: "inactive" } },
     { ...never, evidence: ready }, { ...never, evidence: completed }, { ...never, evidence: idle },
     { ...never, reason: "not_loaded", evidence: { ...ready, load_state: "masked" } },
@@ -447,7 +521,7 @@ it("uses the same job and collector evidence variants for ingestion, monitoring 
         };
         const detail = { kind: "reported", id: check, name: check, latest: sample, group: null, link: null, stale: false,
           source: "host", report_within_ms: 120000, success_within_ms: null, failure_threshold: 3,
-          recovery_threshold: 2, reminder_interval_ms: null, depends_on: [],
+          guest: null, recovery_threshold: 2, reminder_interval_ms: null, depends_on: [],
           timeout_ms: 0, interval_ms: 60000, follow_redirects: null, expected_status: null };
         expect(isDetail(detail), JSON.stringify(result)).toBe(accepted);
         expect(historyFor(check)({ samples: [sample], next_cursor: null }), JSON.stringify(result)).toBe(accepted);
