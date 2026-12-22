@@ -1,24 +1,70 @@
 import "go:context"
 import "go:database/sql"
 import "go:errors"
+import "go:os"
 import "go:time"
 
-// sqlite application id for a vigilo queue (vigq).
-const QUEUE_APPLICATION_ID = 0x56494751
+import "agent"
+
+// separate application ids keep an older writer out of a quiesced queue.
+const QUEUE_APPLICATION_ID = 0x56475132
+
+const OLD_QUEUE_ID = 0x56494751
 
 const MAX_BATCHES = 256
 
 const MAX_ATTEMPTS = 32
+
+const LEASE_MS: int64 = 15000
+
+const MAX_RETRY_MS: int64 = 300000
+
+// a backwards clock step can strand work behind a deadline further away
+// than the largest allowed delay. persist one bounded wait, even on restart.
+// sample time only after acquiring the immediate transaction so concurrent
+// observers cannot mistake a newly committed deadline for clock skew.
+fn bound_waits(
+  tx: mut Ref<sql.Tx>,
+  clock: fn() -> int64,
+) -> Result<int64, error> {
+  let now = clock()
+  let _ = tx.Exec(
+    "UPDATE batches SET
+    lease_until = MIN(lease_until,?1),
+    retry_at = CASE WHEN retry_at > ?2 THEN ?3 ELSE retry_at END
+    WHERE lease_until > ?1 OR retry_at > ?2",
+    now + LEASE_MS,
+    now + MAX_RETRY_MS,
+    now + retry_delay_ms(0),
+  )?
+  Ok(now)
+}
+
+fn now_ms() -> int64 {
+  time.Now().UnixMilli()
+}
 
 // a queue is private to one source, even when it is empty.
 pub fn open_queue(
   path: string,
   source: string,
 ) -> Result<mut Ref<sql.DB>, error> {
-  open_database(path, Synchronous.Full, |db| bind_queue(db, source))
+  open_database(path, Synchronous.Full, |db| bind_queue(db, source, true))
 }
 
-fn bind_queue(db: mut Ref<sql.DB>, source: string) -> Result<(), error> {
+pub fn existing_queue(
+  path: string,
+  source: string,
+) -> Result<mut Ref<sql.DB>, error> {
+  let _ = os.Stat(path)?
+  open_database(path, Synchronous.Full, |db| bind_queue(db, source, false))
+}
+
+fn bind_queue(
+  db: mut Ref<sql.DB>,
+  source: string,
+  create: bool,
+) -> Result<(), error> {
   let mut tx = db.Begin()?
   defer tx.Rollback()
   let mut marker = 0
@@ -28,20 +74,29 @@ fn bind_queue(db: mut Ref<sql.DB>, source: string) -> Result<(), error> {
       "SELECT application_id, NOT EXISTS(SELECT 1 FROM sqlite_schema) FROM pragma_application_id",
     )
     .Scan(&marker, &empty)?
-  if marker == 0 && empty {
+  if create && marker == 0 && empty {
     let _ = tx.Exec(f"PRAGMA application_id = {QUEUE_APPLICATION_ID}")?
-    let _ = tx.Exec("CREATE TABLE reporter (source TEXT PRIMARY KEY)")?
-    let _ = tx.Exec("INSERT INTO reporter VALUES (?)", source)?
+    let _ = tx.Exec(
+      "CREATE TABLE reporter (source TEXT PRIMARY KEY, quiesced INTEGER NOT NULL DEFAULT 0)",
+    )?
+    let _ = tx.Exec("INSERT INTO reporter(source) VALUES (?)", source)?
     let _ = tx.Exec(
       "CREATE TABLE batches (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       payload TEXT NOT NULL CHECK (length(payload) BETWEEN 1 AND 65536),
       failures INTEGER NOT NULL DEFAULT 0,
       generation INTEGER NOT NULL DEFAULT 0,
+      retry_at INTEGER NOT NULL DEFAULT 0,
+      rejected INTEGER NOT NULL DEFAULT 0,
       lease_until INTEGER NOT NULL DEFAULT 0
     )",
     )?
   } else {
+    if marker == OLD_QUEUE_ID {
+      return Err(errors.New(
+        "old reporting queue, drain with the previous release and use a fresh path",
+      ))
+    }
     if marker != QUEUE_APPLICATION_ID {
       return Err(errors.New("expected a reporting queue database"))
     }
@@ -64,13 +119,66 @@ impl QueueFull {
 
 pub fn enqueue(db: mut Ref<sql.DB>, payload: string) -> Result<(), error> {
   let inserted = db.Exec(
-    "INSERT INTO batches(payload) SELECT ? WHERE (SELECT COUNT(*) FROM batches) < ?",
+    "INSERT INTO batches(payload) SELECT ? FROM reporter WHERE NOT quiesced AND (SELECT COUNT(*) FROM batches) < ?",
     payload,
     MAX_BATCHES,
   )?
   let rows = inserted.RowsAffected()?
-  if rows == 0 { return Err(QueueFull {}) }
+  if rows == 0 {
+    let mut paused = false
+    db.QueryRow("SELECT quiesced FROM reporter").Scan(&paused)?
+    if paused {
+      return Err(errors.New("queue quiesced, new evidence was not saved"))
+    }
+    return Err(QueueFull {})
+  }
   Ok(())
+}
+
+#[json]
+pub struct QueueSummary {
+  pub capacity: int,
+  pub queued: int,
+  pub exhausted: int,
+  pub rejected: int,
+  pub last_rejection_http: int,
+  pub next_attempt_ms: int64,
+  pub quiesced: bool,
+  pub drained: bool,
+}
+
+pub fn queue_status(
+  db: mut Ref<sql.DB>,
+  pause: Option<bool>,
+) -> Result<QueueSummary, error> {
+  let mut tx = db.Begin()?
+  defer tx.Rollback()
+  let _ = bound_waits(tx, now_ms)?
+  if let Some(value) = pause {
+    let _ = tx.Exec("UPDATE reporter SET quiesced=?", value)?
+  }
+  let mut info = QueueSummary { capacity: MAX_BATCHES, .. }
+  tx
+    .QueryRow(
+      "SELECT quiesced, (SELECT COUNT(*) FROM batches),
+    (SELECT COUNT(*) FROM batches WHERE failures>=?1 AND rejected=0),
+    (SELECT COUNT(*) FROM batches WHERE rejected!=0),
+    COALESCE((SELECT rejected FROM batches WHERE rejected!=0 ORDER BY id DESC LIMIT 1),0),
+    COALESCE((SELECT MAX(lease_until,retry_at) FROM batches WHERE failures<?1 AND rejected=0 ORDER BY id LIMIT 1),0)
+    FROM reporter",
+      MAX_ATTEMPTS,
+    )
+    .Scan(
+      &info.quiesced,
+      &info.queued,
+      &info.exhausted,
+      &info.rejected,
+      &info.last_rejection_http,
+      &info.next_attempt_ms,
+    )?
+  info.drained = info.quiesced && info.queued == 0
+  tx.Commit()?
+  Ok(info)
 }
 
 struct Delivery {
@@ -79,17 +187,23 @@ struct Delivery {
   failures: int,
   generation: int64,
   lease: int64,
+  retry_at: int64,
 }
 
 // only the head can be claimed. a crash before acknowledgement allows replay
 // once the lease expires, with the original run ID and timestamp.
-fn claim(db: mut Ref<sql.DB>, now: int64) -> Result<Option<Delivery>, error> {
+fn claim(
+  db: mut Ref<sql.DB>,
+  clock: fn() -> int64,
+  due_only: bool,
+) -> Result<Option<Delivery>, error> {
   let mut tx = db.Begin()?
   defer tx.Rollback()
+  let now = bound_waits(tx, clock)?
   let mut item = Delivery { .. }
   let row = tx.QueryRow(
-    "SELECT id, payload, failures, lease_until FROM batches
-    WHERE failures < ? ORDER BY id LIMIT 1",
+    "SELECT id, payload, failures, lease_until, retry_at FROM batches
+    WHERE failures < ? AND rejected=0 ORDER BY id LIMIT 1",
     MAX_ATTEMPTS,
   )
   if let Err(err) = row.Scan(
@@ -97,19 +211,30 @@ fn claim(db: mut Ref<sql.DB>, now: int64) -> Result<Option<Delivery>, error> {
     &item.payload,
     &item.failures,
     &item.lease,
+    &item.retry_at,
   ) {
     if !errors.Is(err, sql.ErrNoRows) { return Err(err) }
+  } else if item.lease > now {
+    tx.Commit()?
+    return Err(errors.New("queued delivery already in progress"))
+  }
+  if item.id == 0 || (due_only && item.retry_at > now) {
     let mut count = 0
-    tx.QueryRow("SELECT COUNT(*) FROM batches").Scan(&count)?
+    tx
+      .QueryRow(
+        "SELECT COUNT(*) FROM batches WHERE rejected != 0 OR failures >= ?",
+        MAX_ATTEMPTS,
+      )
+      .Scan(&count)?
+    tx.Commit()?
     if count > 0 {
-      return Err(errors.New(f"{count} queued batches exhausted retries"))
+      return Err(errors.New(
+        f"{count} queued batches rejected or exhausted retries, inspect collect --status",
+      ))
     }
     return Ok(None)
   }
-  if item.lease > now {
-    return Err(errors.New("queued delivery already in progress"))
-  }
-  item.lease = now + 15000
+  item.lease = now + LEASE_MS
   // a clock correction can repeat a lease expiry. identify each claim independently.
   tx
     .QueryRow(
@@ -125,8 +250,17 @@ fn claim(db: mut Ref<sql.DB>, now: int64) -> Result<Option<Delivery>, error> {
 
 enum QueueCompletion {
   Sent,
-  Failed(error),
+  Failed(error, int64),
+  Rejected(int),
   Canceled(error),
+}
+
+fn retry_delay_ms(failures: int) -> int64 {
+  let mut delay: int64 = 5000
+  for _ in 0..min(failures, 6) {
+    delay *= 2
+  }
+  min(delay, MAX_RETRY_MS)
 }
 
 impl Delivery {
@@ -135,27 +269,47 @@ impl Delivery {
     db: mut Ref<sql.DB>,
     completion: QueueCompletion,
   ) -> Result<(), error> {
-    let statement = match completion {
-      QueueCompletion.Sent => "DELETE FROM batches WHERE id = ? AND generation = ?",
-      QueueCompletion.Failed(_) => "UPDATE batches SET lease_until = 0, failures = failures + 1
+    let changed = match completion {
+      QueueCompletion.Sent => db.Exec(
+        "DELETE FROM batches WHERE id = ? AND generation = ?",
+        self.id,
+        self.generation,
+      ),
+      QueueCompletion.Failed(_, at) => db.Exec(
+        "UPDATE batches SET lease_until = 0, failures = failures + 1, retry_at = ?
         WHERE id = ? AND generation = ?",
-      QueueCompletion.Canceled(_) => "UPDATE batches SET lease_until = 0 WHERE id = ? AND generation = ?",
-    }
-    let changed = db.Exec(statement, self.id, self.generation)?
+        at + retry_delay_ms(self.failures),
+        self.id,
+        self.generation,
+      ),
+      QueueCompletion.Rejected(status) => db.Exec(
+        "UPDATE batches SET lease_until=0, rejected=? WHERE id=? AND generation=?",
+        status,
+        self.id,
+        self.generation,
+      ),
+      QueueCompletion.Canceled(_) => db.Exec(
+        "UPDATE batches SET lease_until = 0 WHERE id = ? AND generation = ?",
+        self.id,
+        self.generation,
+      ),
+    }?
     let rows = changed.RowsAffected()?
     if rows == 0 {
       let message = f"batch {self.id} claim superseded"
       return match completion {
-        QueueCompletion.Sent => Err(errors.New(message)),
-        QueueCompletion.Failed(err) | QueueCompletion.Canceled(err) => {
+        QueueCompletion.Sent | QueueCompletion.Rejected(_) => Err(errors.New(
+          message,
+        )),
+        QueueCompletion.Failed(err, _) | QueueCompletion.Canceled(err) => {
           Err(err).wrap_err(message)
         },
       }
     }
     match completion {
-      QueueCompletion.Sent => Ok(()),
+      QueueCompletion.Sent | QueueCompletion.Rejected(_) => Ok(()),
       QueueCompletion.Canceled(err) => Err(err),
-      QueueCompletion.Failed(err) => {
+      QueueCompletion.Failed(err, _) => {
         let status = if self.failures + 1 >= MAX_ATTEMPTS {
           "exhausted retries"
         } else {
@@ -169,6 +323,7 @@ impl Delivery {
 
 pub enum FlushMode {
   One,
+  Due,
   Pending,
   RetryExhausted,
 }
@@ -179,16 +334,32 @@ pub fn flush_queue(
   mode: FlushMode,
   send: fn(string) -> Result<(), error>,
 ) -> Result<(), error> {
+  if let Some(err) = ctx.Err() { return Err(err) }
   if mode == FlushMode.RetryExhausted {
-    let _ = db.ExecContext(
+    let mut tx = db.BeginTx(ctx, None)?
+    defer tx.Rollback()
+    let now = bound_waits(tx, now_ms)?
+    let mut active = false
+    tx
+      .QueryRow(
+        "SELECT EXISTS (SELECT 1 FROM batches WHERE lease_until > ?)",
+        now,
+      )
+      .Scan(&active)?
+    if active {
+      tx.Commit()?
+      return Err(errors.New("queued delivery already in progress"))
+    }
+    let _ = tx.ExecContext(
       ctx,
-      "UPDATE batches SET failures = 0 WHERE failures >= ?",
+      "UPDATE batches SET failures = 0, rejected = 0, retry_at = 0 WHERE failures >= ? OR rejected != 0",
       MAX_ATTEMPTS,
     )?
+    tx.Commit()?
   }
   loop {
     if let Some(err) = ctx.Err() { return Err(err) }
-    let Some(item) = claim(db, time.Now().UnixMilli())? else {
+    let Some(item) = claim(db, now_ms, mode == FlushMode.Due)? else {
       return Ok(())
     }
     // waiting for the writer can consume the rest of the flush deadline.
@@ -197,9 +368,19 @@ pub fn flush_queue(
     }
     let completion = match send(item.payload) {
       Ok(()) => QueueCompletion.Sent,
-      Err(err) => QueueCompletion.Failed(err),
+      Err(err) => {
+        if let Some(reason) = assert_type<agent.Rejection>(err) {
+          QueueCompletion.Rejected(reason.status)
+        } else if let Some(canceled) = ctx.Err() {
+          QueueCompletion.Canceled(canceled)
+        } else {
+          QueueCompletion.Failed(err, time.Now().UnixMilli())
+        }
+      },
     }
     item.finish(db, completion)?
-    if mode == FlushMode.One { return Ok(()) }
+    if mode == FlushMode.One {
+      if let QueueCompletion.Sent = completion { return Ok(()) }
+    }
   }
 }

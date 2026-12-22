@@ -37,10 +37,12 @@ fn collect_command() -> Command {
     name: "collect",
     desc: "Run local checks, read results or retry pending deliveries",
     action: Action.Run {
-      args_usage: "--source ID [--config PATH | --flush [--retry-exhausted]] [options]",
+      args_usage: "--source ID [--config PATH | --status | --quiesce | --resume | --flush [--retry-exhausted | --due-only]] [options]",
       details: f"Read a JSON result or up to 64 results (64 KiB) from stdin by default.
 Use --config PATH to run the declared local checks once without reading stdin.
-Use --flush to deliver queued results without reading stdin.
+Use --flush to deliver queued results without reading stdin. Timers use --due-only.
+Use --status with --queue to inspect capacity. --quiesce stops enqueueing and
+--resume allows new observations after maintenance.
 {DELIVERY_HELP}",
       handler: collect,
     },
@@ -142,7 +144,7 @@ fn report(args: Slice<string>) -> Result<(), error> {
   if result.run_id == "" { result.run_id = rand.Text() }
   agent.validate_result(result)?
   let data = json.Marshal(result)?
-  deliver(opts, Some(data as string), false)
+  deliver(opts, Some(data as string), storage.FlushMode.Pending)
 }
 
 fn completion(
@@ -173,6 +175,10 @@ fn completion(
 fn collect(args: Slice<string>) -> Result<(), error> {
   let mut flags = flag.NewFlagSet("collect", flag.ContinueOnError)
   let path = nonempty_flag(flags, "config", "path to local checks")
+  let status = flags.Bool("status", false, "inspect the queue")
+  let pause = flags.Bool("quiesce", false, "stop accepting new batches")
+  let resume = flags.Bool("resume", false, "allow new batches")
+  let due = flags.Bool("due-only", false, "honor automatic retry backoff")
   let flush = flags.Bool("flush", false, "send queued results")
   let retry = flags.Bool(
     "retry-exhausted",
@@ -180,6 +186,26 @@ fn collect(args: Slice<string>) -> Result<(), error> {
     "reset exhausted retry counters",
   )
   let opts = options(flags, args)?
+  if status.* || pause.* || resume.* {
+    let Some(queue) = opts.queue else {
+      return Err(errors.New("expected --queue"))
+    }
+    if [status.*, pause.*, resume.*].filter(|enabled| enabled).length() != 1 || path.*.is_some() || opts.destination.is_some() || flush.* || retry.* || due.* {
+      return Err(errors.New(
+        "choose one queue operation without delivery or collection options",
+      ))
+    }
+    let mut db = storage.existing_queue(queue, opts.source)?
+    defer db.Close()
+    let change = if status.* { None } else { Some(pause.*) }
+    let summary = storage.queue_status(db, change)?
+    return output(json.Marshal(summary)? as string, Ok(()))
+  }
+  if due.* && (!flush.* || retry.*) {
+    return Err(errors.New(
+      "--due-only requires --flush without --retry-exhausted",
+    ))
+  }
   if flush.* {
     if path.*.is_some() {
       return Err(errors.New("--config and --flush are mutually exclusive"))
@@ -187,7 +213,10 @@ fn collect(args: Slice<string>) -> Result<(), error> {
     if opts.destination.is_none() {
       return Err(errors.New("--flush requires delivery options"))
     }
-    return deliver(opts, None, retry.*)
+    let mode = if retry.* {
+      storage.FlushMode.RetryExhausted
+    } else if due.* { storage.FlushMode.Due } else { storage.FlushMode.Pending }
+    return deliver(opts, None, mode)
   }
   if retry.* { return Err(errors.New("--retry-exhausted requires --flush")) }
   let results = match path.* {
@@ -195,7 +224,7 @@ fn collect(args: Slice<string>) -> Result<(), error> {
     None => read_results(opts.source)?,
   }
   let data = json.Marshal(results)?
-  deliver(opts, Some(data as string), false)
+  deliver(opts, Some(data as string), storage.FlushMode.Pending)
 }
 
 fn read_results(source: string) -> Result<Slice<agent.Report>, error> {
@@ -214,7 +243,7 @@ fn read_results(source: string) -> Result<Slice<agent.Report>, error> {
 fn deliver(
   opts: Options,
   payload: Option<string>,
-  retry: bool,
+  mode: storage.FlushMode,
 ) -> Result<(), error> {
   let Some(path) = opts.queue else {
     if let Some(body) = payload { return output(body, Ok(())) }
@@ -251,11 +280,6 @@ fn deliver(
       send,
     ))
     output(body, retry_enqueue(db, body, drained))?
-  }
-  let mode = if retry {
-    storage.FlushMode.RetryExhausted
-  } else {
-    storage.FlushMode.Pending
   }
   storage.flush_queue(db, ctx, mode, sender?)
 }

@@ -103,7 +103,7 @@ fn migrate(db: mut Ref<sql.DB>) -> Result<(), error> {
   defer tx.Rollback()
   let mut marker = 0
   tx.QueryRow("PRAGMA application_id").Scan(&marker)?
-  if marker == QUEUE_APPLICATION_ID {
+  if marker == QUEUE_APPLICATION_ID || marker == OLD_QUEUE_ID {
     return Err(errors.New("server storage cannot use a reporting queue"))
   }
   if marker != 0 { return Err(errors.New("expected a server database")) }

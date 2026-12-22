@@ -91,6 +91,17 @@ fn sender(
   Ok(|body| report(ctx, &client, url, token, kind, body))
 }
 
+// a corrected batch or server decision is needed before retrying these results.
+pub struct Rejection {
+  pub status: int,
+}
+
+impl Rejection {
+  pub fn Error(self) -> string {
+    f"results returned HTTP {self.status}"
+  }
+}
+
 fn report(
   ctx: context.Context,
   client: Ref<http.Client>,
@@ -113,6 +124,13 @@ fn report(
     .map_err(|err| errors.Unwrap(err).unwrap_or(err))
     .wrap_err(f"{kind} request failed")?
   if let Some(body) = response.Body { let _ = body.Close() }
+  let deferred = response.StatusCode == 400 &&
+  response.Header.map_or(false, |fields| fields.Get("Retry-After") == "1")
+  if kind == "results" && !deferred && [400, 409, 413, 422].contains(
+    response.StatusCode,
+  ) {
+    return Err(Rejection { status: response.StatusCode })
+  }
   if response.StatusCode != http.StatusNoContent {
     return Err(errors.New(f"{kind} returned HTTP {response.StatusCode}"))
   }

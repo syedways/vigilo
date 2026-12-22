@@ -188,7 +188,7 @@ requires fresh results to confirm recovery.
 | Status | Meaning |
 | --- | --- |
 | `204` | Accepted or already recorded. |
-| `400` | Invalid fields, future time, invalid batch or conflicting run ID. |
+| `400` | Invalid fields, invalid batch or conflicting run ID. A future timestamp adds `Retry-After: 1` so the sender can retry after the server clock catches up. |
 | `401` | Missing, invalid or revoked source token. |
 | `403` | The source, check or collector is outside the token's allowed set. |
 | `405` | Use POST. |

@@ -121,7 +121,7 @@ and reporting token as configured for the source. Replace the HTTPS origin
 with your server's address.
 
 ```sh
-vigilo collect --flush --source nas --queue /var/lib/vigilo-nas/results.db \
+vigilo collect --flush --due-only --source nas --queue /var/lib/vigilo-nas/results.db \
   --server-url https://monitor.example.org --token-file /run/secrets/vigilo-nas
 ```
 
@@ -173,7 +173,7 @@ the server. Run the following command from a timer to retry pending deliveries
 without reading standard input.
 
 ```sh
-vigilo collect --source nas --flush \
+vigilo collect --source nas --flush --due-only \
   --queue /var/lib/vigilo-nas/results.db \
   --server-url https://monitor.example.org \
   --token-file /run/secrets/vigilo-nas
@@ -195,13 +195,65 @@ Use a token file with an absolute path or `--token-credential NAME` for a
 systemd credential. Each invocation reads the current token. Neither the
 token nor its location is written to the queue.
 
+## Diagnose a missing report
+
+Inspect the queue as its owner. This command needs no credential or network.
+A missing or mismatched queue is an error. Use the queue path configured
+for this source.
+
+```sh
+vigilo collect --status --source nas --queue /var/lib/vigilo-nas/results.db
+```
+
+Compare `queued` to `capacity`. Look for exhausted or rejected batches and
+the HTTP status of the most recent rejected batch. `next_attempt_ms` is the
+Unix time in milliseconds when the head becomes eligible again. Zero means
+no delay or no eligible batch. If the queue is empty and the server still
+shows a missing result, check the job, collector or supervisor journal.
+For scripts run `sudo vigilo check recover` to finish forwarding durable
+results. Check the source and deadline in the Sources view.
+
+Before retiring an expectation, stop its producers and wait for running jobs.
+For scripts, run recovery until the journal is drained. Then run the command
+above with `--quiesce` in place of `--status`. This freezes new writes for the
+whole source, including after a restart. Keep delivery enabled. Flush and
+resolve any rejected or exhausted batches. Only remove the server expectation
+once `--status` shows `drained: true` (quiesced and empty). Keep the database
+and incident history. A check ID stays bound to its source and collector.
+Use `--resume` before restarting any remaining producers or rolling back.
+
+A conflicting run ID cannot be fixed by retrying the same payload. If the
+only remaining batches are irrecoverable, keep the source quiesced. Check
+that `queued` equals `rejected` and verify each rejected run against server
+history. Keep any unresolved expectation active. Stop delivery and all
+writers before archiving the entire queue and sidecars together in private
+storage. Retain this evidence with the incident records. Never reuse a run
+ID for different evidence. Initialize a fresh queue at the configured path
+by running a flush as its owner, quiesce it and confirm it is drained.
+Only retire expectations once all evidence has been reconciled. Resume
+the new queue before restarting any remaining producers and delivery.
+
+The queue schema changed. Before upgrading, stop producers, flush with the
+previous release and retain the old file. Use a fresh path for the new queue.
+For a fixed path on NixOS or systemd, stop all writers and delivery after
+draining. Move the old database and any SQLite sidecars together into a
+private archive. Let the new release initialize the configured path.
+
 ## Resolve delivery errors
 
 A nonzero exit status indicates a CLI or delivery error. A successfully
 recorded failure outcome returns zero. Run reporting after cleanup, preserve
 the job's original exit status and check the reporter's errors separately.
 
-- A failed request leaves the batch queued and stops that flush. A crash
+- Automatic timers pass `--due-only` with `--flush`. After a transport
+  failure or temporary rejection, retry delays start at five seconds and
+  double up to five minutes. Delivery resumes on the first eligible timer
+  tick. A manual flush without that flag can retry immediately.
+- A future observation returns HTTP 400 with `Retry-After: 1`. Vigilo
+  retries automatically after backoff. Check the clocks on both machines.
+- Other HTTP 400 responses and HTTP 409, 413 and 422 isolate the rejected batch and allow later
+  batches through. They remain queued until explicitly retried. Other
+  errors retain the head batch and stop the flush. A crash
   during delivery can leave a claim active for 15 seconds. Retry the same
   queue after the claim expires. The original run IDs and timestamps let the
   server recognize a replay even if the acknowledgement was lost. A
@@ -212,8 +264,8 @@ the job's original exit status and check the reporter's errors separately.
 - After 32 failed requests for a batch, automatic retries skip it. The queue
   retains it and reports an error until resolved. Correct the destination,
   source grants or credentials, then add `--retry-exhausted` to `collect
-  --flush` to reset the exhausted batches.
-- The queue holds at most 256 batches, including exhausted ones. If it
+  --flush` to retry exhausted and rejected batches.
+- The queue holds at most 256 batches, including rejected and exhausted ones. If it
   fills up and delivery is configured, Vigilo tries to deliver one batch,
   save the new result and then resume delivery. If the queue stays full,
   the command prints the new result and reports an error. Save that JSON
