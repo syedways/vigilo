@@ -57,6 +57,7 @@
               "recovery"
             ]
           );
+          capacity = run (import ./nix/capacity.nix { inherit vigilo; });
         };
     in
     {

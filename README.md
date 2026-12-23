@@ -67,6 +67,9 @@ Run `mise run verify` before submitting changes. After changing monitoring
 routes or response types, run `mise run openapi` first and review the
 generated `site/public/openapi.json`.
 
+Run `nix build -L --no-link .#capacity-emulated` to measure resource use and
+test full-disk recovery in a disposable VM.
+
 ### Preview the docs
 
 Run `mise run docs:preview` and open <http://localhost:8787/>. The Markdown source
