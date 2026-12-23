@@ -196,8 +196,18 @@ function actionStatus(item: Action) {
   );
 }
 
+// Reject all inconsistent reads at the same boundary. startLive keeps the
+// last validated view and reports a failed refresh without exposing payloads.
+function invalidSnapshot(): never {
+  throw new Error("Inconsistent incident snapshot");
+}
+
 function requireUniqueIds(ids: (number | string)[]) {
-  if (new Set(ids).size !== ids.length) throw new Error("Duplicate ID in page");
+  if (new Set(ids).size !== ids.length) invalidSnapshot();
+}
+
+function identityOf(n: Notification) {
+  return [n.incident_id, n.destination, n.destination_kind, n.event_kind, n.created_at_ms, n.max_attempts].join(":");
 }
 
 function parentKey(item: Incident) {
@@ -205,27 +215,25 @@ function parentKey(item: Incident) {
 }
 
 function requireSameIncident(key: string, item: Incident) {
-  if (key !== parentKey(item)) throw new Error("Incident identity changed");
+  if (key !== parentKey(item)) invalidSnapshot();
 }
 
 async function readDetail(load: Load, selected: number, params: URLSearchParams, visible: Map<number, Incident>) {
   const path = "/api/v1/incidents/" + selected;
   const item = visible.get(selected) ?? (await load(path, isIncident));
-  if (item.id !== selected) throw new Error("Incident ID mismatch");
+  if (item.id !== selected) invalidSnapshot();
   const [transitions, notifications, automations] = await Promise.all([
     load(path + "/transitions" + query({ cursor: params.get("transition_cursor") }), isTransitions),
     load("/api/v1/notifications" + query({ incident: selected, cursor: params.get("notif_cursor") }), isNotifications),
     load("/api/v1/automations" + query({ incident: selected, cursor: params.get("automation_cursor") }), isAutomations),
   ]);
   if (notifications.notifications.some((n) => n.attempt_count > n.max_attempts || n.max_attempts > 20))
-    throw new Error("Invalid retry budget");
+    invalidSnapshot();
   requireUniqueIds(automations.automations.map((row) => row.automation));
-  if (transitions.transitions.some((step) => step.source !== item.source))
-    throw new Error("Transition source mismatch");
+  if (transitions.transitions.some((step) => step.source !== item.source)) invalidSnapshot();
   for (const rows of [transitions.transitions, notifications.notifications, automations.automations]) {
     requireUniqueIds(rows.map((row) => row.id));
-    if (rows.some((row) => row.incident_id !== selected || row.check_id !== item.check_id))
-      throw new Error("Incident ID mismatch");
+    if (rows.some((row) => row.incident_id !== selected || row.check_id !== item.check_id)) invalidSnapshot();
   }
   return { item, transitions, notifications, automations };
 }
@@ -238,7 +246,7 @@ async function incidentLists(load: Load, params: URLSearchParams) {
     const data = await load("/api/v1/incidents" + query({ state: filter, check, cursor }), isIncidents);
     requireUniqueIds(data.incidents.map((row) => row.id));
     if (data.incidents.some((item) => (filter && item.state !== filter) || (check && item.check_id !== check)))
-      throw new Error("Incident does not match filters");
+      invalidSnapshot();
     return { ...data, filter };
   };
   if (state || cursor) return [await page(state)];
@@ -318,7 +326,7 @@ async function snapshot(load: Load, params: URLSearchParams, pinned: number, hos
       selected ? readDetail(load, selected, params, visible) : undefined,
     ]);
     if (summary.summaries.length !== ids.length || summary.summaries.some((row, i) => row.incident_id !== ids[i])) {
-      throw new Error("Incident summary ID mismatch");
+      invalidSnapshot();
     }
     if (detail && visible.has(detail.item.id)) {
       const counts = summary.summaries.find((row) => row.incident_id === detail.item.id)?.counts;
@@ -342,6 +350,10 @@ async function snapshot(load: Load, params: URLSearchParams, pinned: number, hos
     if (detail && (await incidentChanged(load, detail))) continue;
     // A numerically identical incident can belong to another check after a
     // database change. Validate list and off-list parents before reusing evidence.
+    for (const n of detail?.notifications.notifications ?? []) {
+      const prior = host.querySelector<HTMLElement>(`[data-owner="notification:${n.id}"]`)?.dataset.notification;
+      if (prior && prior !== identityOf(n)) invalidSnapshot();
+    }
     if (detail) visible.set(detail.item.id, detail.item);
     for (const node of host.querySelectorAll<HTMLElement>("[data-parent]")) {
       const key = node.dataset.parent!;
@@ -350,7 +362,7 @@ async function snapshot(load: Load, params: URLSearchParams, pinned: number, hos
     }
     return { lists, summary, detail, silences: silences.silences };
   }
-  throw new Error("Inconsistent incident history");
+  return invalidSnapshot();
 }
 
 export function initIncidents(doc: Document = document, fetchFn: typeof fetch = fetch) {
@@ -369,8 +381,22 @@ export function initIncidents(doc: Document = document, fetchFn: typeof fetch = 
   let focusAfterNavigation = params.has("incident") ? "incident-detail" : "";
   const expanded = new Map<number, { count: number; controller: AbortController; panel: Element }>();
 
-  function identityOf(n: Notification) {
-    return [n.incident_id, n.destination, n.destination_kind, n.event_kind, n.created_at_ms, n.max_attempts].join(":");
+  let blocked = false;
+  function blockAttempts(value: boolean) {
+    if (blocked === value) return;
+    blocked = value;
+    for (const button of host!.querySelectorAll("button[id^=attempts-],button[id^=retry-]"))
+      button.setAttribute("aria-disabled", String(value));
+    if (!value) return;
+    for (const entry of expanded.values()) {
+      const loading = entry.panel.querySelector("[role=status]:not([data-attempt-error])");
+      if (!loading) continue;
+      entry.controller.abort();
+      loading.textContent = "Refresh to retry.";
+      // A matching snapshot must restart an interrupted read even if unchanged.
+      entry.count = 0;
+      signature = "";
+    }
   }
 
   function closeAttempts(visible: Notification[] = []) {
@@ -437,7 +463,7 @@ export function initIncidents(doc: Document = document, fetchFn: typeof fetch = 
           type="button"
           id={"retry-" + n.id}
           onClick={() => {
-            if (controller.signal.aborted) return;
+            if (blocked || controller.signal.aborted) return;
             doc.getElementById("attempts-" + n.id)?.focus({ preventScroll: true });
             void loadAttempts(n, panel);
           }}>
@@ -467,6 +493,7 @@ export function initIncidents(doc: Document = document, fetchFn: typeof fetch = 
     if (initial || (entry && entry.count !== n.attempt_count)) void loadAttempts(n, panel);
     const action = <span>{entry || initial ? "Hide" : "Show"}</span>;
     const toggle = (event: MouseEvent & { currentTarget: Element }) => {
+      if (blocked) return;
       const open = expanded.get(n.id);
       if (open) {
         open.controller.abort();
@@ -849,18 +876,19 @@ export function initIncidents(doc: Document = document, fetchFn: typeof fetch = 
     async update(load, signal) {
       if (retry.isConnected) retry.replaceWith(loading);
       pending = signal;
-      const data = await snapshot(load, params, pinned, host).finally(() => {
-        if (pending === signal) pending = undefined;
-      });
+      const data = await snapshot(load, params, pinned, host)
+        .catch((error: unknown) => {
+          if (!signal.aborted) blockAttempts(true);
+          throw error;
+        })
+        .finally(() => {
+          if (pending === signal) pending = undefined;
+        });
       if (signal.aborted) return;
+      blockAttempts(false);
       const next = JSON.stringify([params.toString(), data]);
       // A manual refresh while paused has no live tick, even when the payload is unchanged.
       if (signature === next && !focusAfterNavigation) return updateDuration(Date.now());
-      // Reject identity drift before moving an open server table or a live panel.
-      for (const n of data.detail?.notifications.notifications ?? []) {
-        const prior = host.querySelector<HTMLElement>(`[data-owner="notification:${n.id}"]`)?.dataset.notification;
-        if (prior && prior !== identityOf(n)) throw new Error("Notification identity changed");
-      }
       pinned = data.detail?.item.id ?? 0;
       closeAttempts(data.detail?.notifications.notifications);
       render(data);
