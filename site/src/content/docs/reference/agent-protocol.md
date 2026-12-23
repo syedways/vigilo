@@ -160,10 +160,16 @@ For local observations, the seven-day window for history and retry detection
 starts at `observed_at_ms`. The server acknowledges older observations without
 recording them or using them to update health.
 
-Vigilo deletes expired history rows and local retry fingerprints when it
-accepts a batch of named results or evaluates deadlines for a reported
-check. Saving a probe result also clears expired history rows. Until those
-writes occur, expired rows can remain in SQLite, even after you remove a check.
+Expired samples disappear from history immediately. SQLite cleanup runs in
+batches, oldest first. Saving a probe result, accepting a batch of named
+results or evaluating a reported check’s deadlines removes up to 4,096
+expired samples per transaction. The last two operations also remove up to
+256 expired local retry fingerprints. If a new observation reuses an expired
+run ID, Vigilo also clears that check’s old fingerprint in the same transaction.
+
+After a long outage, cleanup can take many writes. A restart resumes from the
+remaining rows. Without further writes of the relevant kind, expired rows can
+remain on disk even after you remove a check.
 
 The latest state, check binding and incident records persist separately.
 The server also retains the time of the most recent eligible success before

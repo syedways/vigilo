@@ -14,6 +14,8 @@ pub const MAX_DETAIL_BYTES = 256
 
 const RETENTION_DAYS = 7
 
+const HISTORY_PRUNE_LIMIT = 4096
+
 #[json]
 pub struct Sample {
   pub source: string,
@@ -89,8 +91,12 @@ fn commit_history_at(
 ) -> Result<(), error> {
   let _ = tx.ExecContext(
     ctx,
-    "DELETE FROM check_results WHERE checked_at_ms < ?",
+    "DELETE FROM check_results WHERE id IN (
+       SELECT id FROM check_results WHERE checked_at_ms < ?
+       ORDER BY checked_at_ms, id LIMIT ?
+     )",
     cutoff,
+    HISTORY_PRUNE_LIMIT,
   )?
   tx.Commit()
 }

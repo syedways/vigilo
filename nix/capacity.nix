@@ -24,10 +24,10 @@
     machine.wait_for_file(disk)
     machine.succeed(f"mkfs.ext4 -m 0 {disk} && mkdir /state && mount {disk} /state")
     machine.succeed("mkdir /state/test && chown nobody /state/test")
-    report = machine.succeed(
-        "cd /state/test && runuser -u nobody -- ${pkgs.python3}/bin/python3 -u ${./capacity.py}",
-        timeout=timedelta(minutes=15),
-    )
-    print(report)
+    drill = "cd /state/test && runuser -u nobody -- ${pkgs.python3}/bin/python3 -u ${./capacity.py}"
+    print(machine.succeed(drill, timeout=timedelta(minutes=15)))
+    # expire the whole week without rewriting the fixture or its indexes.
+    machine.succeed("date -s '+8 days'")
+    print(machine.succeed(drill + " --downtime", timeout=timedelta(minutes=15)))
   '';
 }

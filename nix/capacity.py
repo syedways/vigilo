@@ -7,8 +7,10 @@ import json
 import math
 import os
 import shutil
+import signal
 import sqlite3
 import subprocess
+import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, contextmanager
@@ -62,7 +64,7 @@ def wait_for(predicate):
 
 
 @contextmanager
-def server(path=DB):
+def server(path=DB, *, crash=False):
     configure(path)
     with subprocess.Popen(
         ["vigilo", "server", "server.toml"], stdout=subprocess.DEVNULL
@@ -79,9 +81,12 @@ def server(path=DB):
             wait_for(ready)
             yield proc
         finally:
-            proc.terminate()
+            if crash:
+                proc.kill()
+            else:
+                proc.terminate()
             status = proc.wait(timeout=30)
-            assert status == 0, status
+            assert status == (-signal.SIGKILL if crash else 0), status
 
 
 def configure(path):
@@ -324,6 +329,72 @@ def full_disk(db):
     return cleanup
 
 
+def downtime():
+    cutoff = now() - HOURS * 3600000
+    result = {"peak_wal_bytes": 0, "min_free_bytes": shutil.disk_usage(".").free}
+
+    def measure():
+        wal = Path("monitor.db-wal").stat().st_size
+        free = shutil.disk_usage(".").free
+        result["peak_wal_bytes"] = max(result["peak_wal_bytes"], wal)
+        result["min_free_bytes"] = min(result["min_free_bytes"], free)
+
+    def backlog(db):
+        return db.execute(
+            """SELECT (SELECT count(*) FROM check_results WHERE checked_at_ms < ?),
+                      (SELECT count(*) FROM reporting_runs WHERE local_at_ms < ?)""",
+            (cutoff, cutoff),
+        ).fetchone()
+
+    with closing(sqlite3.connect(DB)) as db:
+        before = backlog(db)
+        assert before[0] > 490000 and before[1] > 39000, before
+        result["expired_history_and_runs"] = before
+
+    retry = observation(LOCAL[0], now(), "after-downtime")
+    start = time.monotonic()
+    with server(crash=True):
+        result["startup_ms"] = elapsed(start)
+        assert request("/readyz", "") == b"ok\n"
+        request("/api/v1/readiness", "Bearer " + READER, expected=403)
+        # deadline evaluation at startup adds one new failure.
+        deadlines = read(f"checks/{LOCAL[0]}/history")["samples"]
+        assert [sample["reason"] for sample in deadlines] == ["missing_report"]
+        submit(retry)
+        measure()
+        with closing(sqlite3.connect(DB)) as db:
+            pending = backlog(db)
+            assert all(0 < left < total for left, total in zip(pending, before)), pending
+            result["before_crash"] = pending
+    # reopen with the release binary first, leaving its WAL in place.
+    assert Path("monitor.db-wal").stat().st_size > 0
+    start = time.monotonic()
+    with server(), closing(sqlite3.connect(DB)) as db:
+        result["restart_ms"] = elapsed(start)
+        measure()
+        assert read(f"checks/{LOCAL[0]}/history")["samples"][0]["result"] == retry
+        # duplicate reports exercise cleanup without adding new evidence.
+        for attempts in range(1, 201):
+            submit(retry)
+            measure()
+            if attempts % 10 == 0 and backlog(db) == (0, 0):
+                break
+        else:
+            raise AssertionError(backlog(db))
+        result["replays"] = attempts
+        result["restart_and_drain_ms"] = elapsed(start)
+        samples = read(f"checks/{LOCAL[0]}/history")["samples"]
+        assert samples[0]["result"] == retry and samples[1:] == deadlines
+        assert db.execute("SELECT run_id FROM reporting_runs").fetchall() == [
+            ("after-downtime",)
+        ]
+        assert db.execute("PRAGMA integrity_check").fetchall() == [("ok",)]
+        assert not db.execute("PRAGMA foreign_key_check").fetchall()
+        assert read("readiness")["ready"]
+    print(json.dumps({"downtime": result}, indent=2))
+    assert result["peak_wal_bytes"] <= 16 * MIB, result
+
+
 def check_budgets(result):
     # indexes are in the database. the backup includes committed pages still in the WAL.
     database = max(
@@ -347,6 +418,8 @@ def main():
     ):
         raise RuntimeError("requires the disposable state disk and enabled assertions")
     os.umask(0o077)
+    if sys.argv[1:] == ["--downtime"]:
+        return downtime()
     with open("other-state", "xb") as file:
         os.posix_fallocate(file.fileno(), 0, 128 * MIB)
     # let the release binary migrate the empty database and register all checks.
@@ -381,6 +454,7 @@ def main():
     # restore into a fresh path so sidecars from the later generation cannot follow.
     shutil.copyfile("backup.db", "restored.db")
     with server(Path("restored.db")), closing(sqlite3.connect("restored.db")) as db:
+        result["free_with_restore_bytes"] = shutil.disk_usage(".").free
         assert db.execute("PRAGMA integrity_check").fetchall() == [("ok",)]
         assert not db.execute("PRAGMA foreign_key_check").fetchall()
         assert db.execute(

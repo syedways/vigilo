@@ -708,3 +708,47 @@ fn verify_changed_local_deadline(
   let assert IncidentPhase.Recovered(_) = closed.phase
   Ok(())
 }
+
+#[test]
+fn local_retention_bounds_work_and_preserves_reused_success_across_batches() -> Result<(), error> {
+  let (connection, cleanup) = test_database()?
+  let mut db = connection
+  defer cleanup()
+  let ctx = context.Background()
+  let prior = infrequent_mount("reuse", 2, "healthy")
+  register_checks(db, ctx, owners_for([prior]), START_MS)?
+  let _ = process_jobs(db, ctx, [prior], START_MS + 2 * DAY_MS)?
+  // split a single older timestamp across three batches.
+  let total = LOCAL_PRUNE_LIMIT * 2 + 1
+  let _ = db.Exec(
+    "WITH RECURSIVE ids(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM ids WHERE i < ?)
+     INSERT INTO reporting_runs(check_name,run_id,digest,succeeded_at_ms,local_at_ms)
+     SELECT 'volume', i, x'00', ?2, ?2 FROM ids",
+    total,
+    START_MS,
+  )?
+  let now = START_MS + 10 * DAY_MS
+  let fresh = infrequent_mount("reuse", 10, "healthy")
+  let conflict = infrequent_mount("reuse", 10, "unhealthy")
+  // a rejected batch rolls back both the sweep and the targeted replacement.
+  assert process_jobs(db, ctx, same_check([fresh, conflict]), now).is_err()
+  let mut count = 0
+  db.QueryRow("SELECT COUNT(*) FROM reporting_runs").Scan(&count)?
+  assert count == total + 1
+  let _ = process_jobs(db, ctx, [fresh], now)?
+  db.QueryRow("SELECT COUNT(*) FROM reporting_runs").Scan(&count)?
+  assert count == total + 1 - LOCAL_PRUNE_LIMIT
+  // the archived success is newer than the remaining expired rows.
+  let tie = infrequent_mount("failure", 10, "unhealthy")
+  let _ = process_jobs(db, ctx, [tie], now)?
+  let state = read_job_state(db, ctx, prior.id, prior.source)?
+  assert state.last_success_at_ms == Some(START_MS + 2 * DAY_MS)
+  db.QueryRow("SELECT COUNT(*) FROM reporting_runs").Scan(&count)?
+  assert count == 3
+  let _ = process_jobs(db, ctx, [fresh], now)?
+  db.QueryRow("SELECT COUNT(*) FROM reporting_runs").Scan(&count)?
+  assert count == 2
+  let unchanged = read_job_state(db, ctx, prior.id, prior.source)?
+  assert unchanged == state
+  Ok(())
+}

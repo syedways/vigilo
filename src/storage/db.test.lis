@@ -461,3 +461,67 @@ fn version_six_history_preserves_reports_and_run_identity() -> Result<(), error>
   assert ids == "42,55"
   Ok(())
 }
+
+#[test]
+fn history_retention_hides_the_backlog_and_prunes_oldest_first() -> Result<(), error> {
+  let (connection, cleanup) = test_database()?
+  let mut db = connection
+  defer cleanup()
+  let ctx = context.Background()
+  let _ = db.Exec(
+    "WITH RECURSIVE ids(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM ids WHERE i < ?)
+     INSERT INTO check_results(check_name,source,checked_at_ms,duration_ms,outcome)
+     SELECT 'web','server',-i,0,'up' FROM ids",
+    HISTORY_PRUNE_LIMIT + 1,
+  )?
+  let sample = Sample {
+    source: SERVER_SOURCE,
+    checked_at_ms: time.Now().UnixMilli(),
+    outcome: "up",
+    ..,
+  }
+  record(db, ctx, "web", sample)?
+  let mut count = 0
+  let mut oldest: int64 = 0
+  db
+    .QueryRow("SELECT COUNT(*), MIN(checked_at_ms) FROM check_results")
+    .Scan(&count, &oldest)?
+  assert count == 2 && oldest == -1
+  let assert [visible] = history_page(db, ctx, recent("web"))?.items
+  assert visible == sample
+  record(db, ctx, "web", sample)?
+  db
+    .QueryRow("SELECT COUNT(*) FROM check_results WHERE checked_at_ms < 0")
+    .Scan(&count)?
+  assert count == 0
+  Ok(())
+}
+
+#[test]
+fn local_retention_uses_indexed_keys_without_scanning_job_history() -> Result<(), error> {
+  let (connection, cleanup) = test_database()?
+  let mut db = connection
+  defer cleanup()
+  let mut rows = db.Query(
+    f"EXPLAIN QUERY PLAN {PRUNE_LOCAL_RUNS}",
+    START_MS,
+    LOCAL_PRUNE_LIMIT,
+  )?
+  defer rows.Close()
+  let mut keyed = false
+  let mut indexed = false
+  while rows.Next() {
+    let mut id = 0
+    let mut parent = 0
+    let mut unused = 0
+    let mut detail = ""
+    rows.Scan(&id, &parent, &unused, &detail)?
+    assert !detail.contains("SCAN reporting_runs")
+    assert !detail.contains("TEMP B-TREE")
+    if detail.contains("USING PRIMARY KEY") { keyed = true }
+    if detail.contains("INDEX local_retention") { indexed = true }
+  }
+  if let Some(err) = rows.Err() { return Err(err) }
+  assert keyed && indexed
+  Ok(())
+}
