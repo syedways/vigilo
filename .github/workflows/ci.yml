@@ -98,7 +98,11 @@ jobs:
           key: ${{ steps.go-cache.outputs.cache-primary-key }}
 
   nixos:
-    name: ${{ github.event_name == 'pull_request' && 'NixOS VM tests' || 'Seed Nix build inputs' }}
+    name: ${{ matrix.check }}
+    strategy:
+      fail-fast: false
+      matrix:
+        check: ${{ fromJSON(github.event_name == 'pull_request' && '["Nix package tests","NixOS VM tests","NixOS isolation"]' || '["Seed Nix build inputs"]') }}
     runs-on: ubuntu-26.04
     timeout-minutes: 30
     steps:
@@ -146,11 +150,33 @@ jobs:
           fi
           echo "Dependency cache $status" >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Run Nix flake checks with KVM
+      - name: Validate flake outputs
+        if: ${{ matrix.check == 'Nix package tests' }}
+        run: nix flake check --no-build
+
+      - name: Build flake checks
         if: ${{ github.event_name == 'pull_request' }}
+        env:
+          CHECK: ${{ matrix.check }}
         run: |
-          [[ -r /dev/kvm && -w /dev/kvm ]]
-          nix flake check --print-build-logs
+          checks=()
+          # new checks run with the package unless assigned to a VM job.
+          names=$(nix eval --json .#checks.x86_64-linux --apply builtins.attrNames | jq -er '.[]')
+          while IFS= read -r name; do
+            case "$name" in
+              nixos|scheduled) job='NixOS VM tests' ;;
+              isolation) job='NixOS isolation' ;;
+              *) job='Nix package tests' ;;
+            esac
+            if [[ $job == "$CHECK" ]]; then
+              checks+=(".#checks.x86_64-linux.$name")
+            fi
+          done <<< "$names"
+          (( ${#checks[@]} > 0 ))
+          if [[ $CHECK == NixOS* ]]; then
+            [[ -r /dev/kvm && -w /dev/kvm ]]
+          fi
+          nix build --no-link --print-build-logs "${checks[@]}"
 
       - name: Export Nix build inputs
         id: export

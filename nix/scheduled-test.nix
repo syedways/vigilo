@@ -2,7 +2,6 @@
   module,
   mkPlan,
   vigilo,
-  requireKvm,
 }:
 { pkgs, lib, ... }:
 let
@@ -18,7 +17,8 @@ let
         id = "ready";
         failureThreshold = 1;
         reportWithin = "2m";
-        interval = "15s";
+        interval = "4s";
+        timeout = "4s";
         runtimeInputs = [
           pkgs.jq
           pkgs.coreutils
@@ -84,7 +84,6 @@ let
 in
 {
   name = "vigilo-scheduled-checks";
-  requiredFeatures.kvm = requireKvm;
   nodes.machine = {
     imports = [ module ];
     assertions = [
