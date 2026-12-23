@@ -324,6 +324,20 @@ def full_disk(db):
     return cleanup
 
 
+def check_budgets(result):
+    # indexes are in the database. the backup includes committed pages still in the WAL.
+    database = max(
+        result["day_7_bytes"]["database"],
+        result["live_bytes"]["database"],
+        result["backup_bytes"],
+    )
+    rss = result["peak_rss_kib"]
+    free = result["free_with_backup_bytes"]
+    assert database <= 100 * MIB, f"database is {database} bytes, maximum 100 MiB"
+    assert rss <= 64 * 1024, f"peak server RSS is {rss} KiB, maximum 64 MiB"
+    assert free >= 128 * MIB, f"{free} bytes free after backup, minimum 128 MiB"
+
+
 def main():
     if (
         Path.cwd() != Path("/state/test")
@@ -377,6 +391,7 @@ def main():
         assert read("incidents")["incidents"][0]["state"] == "firing"
         assert read("notifications")["notifications"][0]["status"] == "pending"
     print(json.dumps(result, indent=2))
+    check_budgets(result)
 
 
 if __name__ == "__main__":
