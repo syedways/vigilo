@@ -68,7 +68,9 @@ routes or response types, run `mise run openapi` first and review the
 generated `site/public/openapi.json`.
 
 Run `nix build -L --no-link .#capacity-emulated` to measure resource use and
-test full-disk recovery in a disposable VM.
+test full-disk recovery in a disposable VM. The drill also advances the guest
+clock by eight days, interrupts cleanup and measures WAL size and free space
+as the server resumes and drains the backlog.
 
 ### Preview the docs
 

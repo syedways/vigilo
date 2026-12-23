@@ -400,10 +400,71 @@ impl RunConflict {
   }
 }
 
+const LOCAL_PRUNE_LIMIT = 256
+
+// a limit directly inside IN can make SQLite scan every run, including jobs.
+const PRUNE_LOCAL_RUNS = "WITH expired AS (
+  SELECT check_name, run_id FROM reporting_runs INDEXED BY local_retention
+  WHERE local_at_ms < ? ORDER BY local_at_ms, check_name, run_id LIMIT ?
+)
+DELETE FROM reporting_runs WHERE (check_name, run_id) IN expired
+RETURNING check_name, succeeded_at_ms"
+
+// expire the oldest fingerprints, or just the key a new observation needs.
+// returning the deleted rows keeps the archive and writer clocks in sync even
+// when a batch splits a timestamp or a run ID is reused out of order.
+fn prune_local_runs(
+  tx: mut Ref<sql.Tx>,
+  ctx: context.Context,
+  now: int64,
+  key: Option<(string, string)>,
+) -> Result<bool, error> {
+  let cutoff = retention_cutoff(now)
+  let mut rows = match key {
+    None => tx.QueryContext(ctx, PRUNE_LOCAL_RUNS, cutoff, LOCAL_PRUNE_LIMIT)?,
+    Some((name, run)) => tx.QueryContext(
+      ctx,
+      "DELETE FROM reporting_runs WHERE check_name=? AND run_id=? AND local_at_ms < ?
+       RETURNING check_name, succeeded_at_ms",
+      name,
+      run,
+      cutoff,
+    )?,
+  }
+  defer rows.Close()
+  let mut expired = Map.new<string, Option<int64>>()
+  while rows.Next() {
+    let mut name = ""
+    let mut success: sql.Null<int64> = sql.Null { .. }
+    rows.Scan(&name, &success)?
+    let prior = expired.get(name).unwrap_or(None)
+    expired[name] = if success.Valid {
+      Some(max(success.V, prior.unwrap_or(success.V)))
+    } else {
+      prior
+    }
+  }
+  if let Some(err) = rows.Err() { return Err(err) }
+  for (name, success) in expired {
+    let _ = tx.ExecContext(
+      ctx,
+      "UPDATE check_registrations SET processed_at_ms=MAX(processed_at_ms, ?1),
+         archived_success_at_ms=CASE WHEN archived_success_at_ms > ?2 OR ?2 IS NULL
+           THEN archived_success_at_ms ELSE ?2 END
+       WHERE check_name=?3",
+      now,
+      to_sql_null(success),
+      name,
+    )?
+  }
+  Ok(!expired.is_empty())
+}
+
 fn new_run(
   tx: mut Ref<sql.Tx>,
   ctx: context.Context,
   result: agent.Report,
+  now: int64,
 ) -> Result<Option<string>, error> {
   let encoded = json.Marshal(result)?
   let digest = sha256.Sum256(encoded).to_slice()
@@ -417,7 +478,7 @@ fn new_run(
   } else {
     None
   }
-  let inserted = tx.ExecContext(
+  let insert = || tx.ExecContext(
     ctx,
     "INSERT INTO reporting_runs(check_name,run_id,digest,failed_at_ms,local_at_ms) VALUES(?,?,?,?,?)
      ON CONFLICT(check_name,run_id) DO NOTHING",
@@ -426,8 +487,8 @@ fn new_run(
     digest,
     to_sql_null(failed_at),
     to_sql_null(local_at),
-  )?
-  let count = inserted.RowsAffected()?
+  )
+  let count = insert()?.RowsAffected()?
   if count == 1 { return Ok(Some(encoded as string)) }
   let mut previous = Slice.new<byte>()
   tx
@@ -438,8 +499,20 @@ fn new_run(
       result.run_id,
     )
     .Scan(&previous)?
-  if !bytes.Equal(digest, previous) { return Err(RunConflict {}) }
-  Ok(None)
+  if bytes.Equal(digest, previous) { return Ok(None) }
+  if local_at.is_some() {
+    let expired = prune_local_runs(
+      tx,
+      ctx,
+      now,
+      Some((result.check, result.run_id)),
+    )?
+    if expired {
+      let _ = insert()?
+      return Ok(Some(encoded as string))
+    }
+  }
+  Err(RunConflict {})
 }
 
 // only eligible successes can become the fallback when a later request breaks a tie.
@@ -507,12 +580,12 @@ fn untied_success(
   tx
     .QueryRowContext(
       ctx,
-      "SELECT COALESCE((
-         SELECT MAX(s.succeeded_at_ms) FROM reporting_runs s
+      "SELECT MAX(at_ms) FROM (
+         SELECT MAX(s.succeeded_at_ms) AS at_ms FROM reporting_runs s
          WHERE s.check_name=?1 AND s.succeeded_at_ms IS NOT NULL
          AND NOT EXISTS(SELECT 1 FROM reporting_runs f
            WHERE f.check_name=s.check_name AND f.failed_at_ms=s.succeeded_at_ms)
-       ), archived_success_at_ms) FROM check_registrations WHERE check_name=?1",
+       UNION ALL SELECT archived_success_at_ms FROM check_registrations WHERE check_name=?1)",
       id,
     )
     .Scan(&success)?
@@ -575,27 +648,7 @@ pub fn process_jobs(
   let mut tx = db.BeginTx(ctx, None)?
   defer tx.Rollback()
   let cutoff = retention_cutoff(now)
-  // remember the newest eligible success leaving retention. advance every affected
-  // check's writer time so a waiting request cannot replay any pruned run.
-  let _ = tx.ExecContext(
-    ctx,
-    "UPDATE check_registrations AS c
-     SET processed_at_ms=MAX(c.processed_at_ms, ?),
-         archived_success_at_ms=COALESCE(expired.at_ms, c.archived_success_at_ms)
-     FROM (
-       SELECT check_name, MAX(succeeded_at_ms) AS at_ms
-       FROM reporting_runs INDEXED BY local_retention
-       WHERE local_at_ms < ? GROUP BY check_name
-     ) AS expired
-     WHERE c.check_name=expired.check_name",
-    now,
-    cutoff,
-  )?
-  let _ = tx.ExecContext(
-    ctx,
-    "DELETE FROM reporting_runs WHERE local_at_ms < ?",
-    cutoff,
-  )?
+  let _ = prune_local_runs(tx, ctx, now, None)?
   let mut wake = false
   for batch in batches {
     let enqueued = process_job(tx, ctx, batch, now)?
@@ -634,7 +687,7 @@ fn process_job(
   let cutoff = retention_cutoff(now)
   for result in results {
     if local && result.observed_at_ms < cutoff { continue }
-    if let Some(encoded) = new_run(tx, ctx, result)? {
+    if let Some(encoded) = new_run(tx, ctx, result, now)? {
       if result.data.verdict() == agent.Verdict.Failure && state.last_success_at_ms.map_or(
         false,
         |at| at >= result.observed_at_ms,

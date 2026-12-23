@@ -102,6 +102,11 @@ and save a consistent backup of the database, including any remaining
 SQLite WAL, with the matching binary and configuration. Keep the backup
 private. Older binaries reject the upgraded database.
 
+Budget disk space for the working database, its WAL, the saved backup and
+a fresh restore alongside the upgraded database. After a long outage,
+[cleanup runs in batches](/reference/agent-protocol/#local-observations).
+SQLite can reuse freed pages without shrinking the database file.
+
 To roll back, stop the new server and preserve its state separately. Restore
 the saved database and matching files together in a clean directory.
 Reconcile missed reports and pending actions before restarting. Deliveries
@@ -174,8 +179,8 @@ with a size limit and a `reason` (`dns`, `connect`, `tls`, `timeout`,
 Vigilo waits for `server.startup_grace` before running checks or marking
 them stale. It records no samples during this period. Vigilo staggers the
 first probes, limits concurrent probes to `server.max_concurrent_probes`,
-and marks overdue checks as stale. As it records new results, it removes
-samples older than seven days.
+and marks overdue checks as stale. History excludes samples older than
+seven days. Vigilo deletes expired samples in batches as it records new results.
 
 ## Report server progress
 
