@@ -22,15 +22,17 @@ export function statusFilter<T extends string>(params: URLSearchParams, options:
 // Keep the full snapshot available for filtering and keyboard focus on refresh.
 export function limitList(list: Element, expanded: Set<string>, key: string, newestLast = false) {
   if (list.children.length <= 10) return;
-  if (list.tagName === "TBODY") list.prepend(...list.querySelectorAll("[data-attention]"));
   const rows = Array.from(list.children);
   const extra = newestLast ? rows.slice(0, -10) : rows.slice(10);
   const button = (
     <button type="button" class="show-more" id={"more-" + encodeURIComponent(key)} data-focus={"more:" + key} />
   );
-  const hiddenAlerts = extra.filter((item) => item.hasAttribute("data-attention")).length;
+
   function update() {
     const open = expanded.has(key);
+    const hiddenAlerts = extra.filter(
+      (item) => item.hasAttribute("data-attention") || item.querySelector("[data-attempt-error]"),
+    ).length;
     for (const item of extra) item.toggleAttribute("hidden", !open);
     button.textContent = open
       ? "Show less"
@@ -39,6 +41,7 @@ export function limitList(list: Element, expanded: Set<string>, key: string, new
         : "Show more";
     button.setAttribute("aria-expanded", String(open));
   }
+  list.addEventListener("attemptstatus", update);
   button.addEventListener("click", () => {
     if (expanded.has(key)) expanded.delete(key);
     else expanded.add(key);

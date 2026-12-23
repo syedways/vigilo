@@ -8,9 +8,14 @@ export { render };
 export function Stamp({ ms }: { ms: number | null }) {
   if (ms === null) return "—";
   return (
-    <time dateTime={new Date(ms).toISOString()} title={localTime(ms)} data-relative={ms}>
-      {relativeTime(ms)}
-    </time>
+    <details class="stamp">
+      <summary>
+        <time dateTime={new Date(ms).toISOString()} title={localTime(ms)} data-relative={ms}>
+          {relativeTime(ms)}
+        </time>
+      </summary>
+      <small>{localTime(ms)}</small>
+    </details>
   );
 }
 

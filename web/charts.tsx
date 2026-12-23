@@ -48,7 +48,7 @@ function HistoryTable({
       focus="samples"
       columns={["Time", "Result", "Reason", "HTTP status", "TLS expiry", "Duration", "Detail"]}>
       {samples.map((sample) => (
-        <tr>
+        <tr data-attention={sample.outcome === "down"}>
           {[
             time(sample.checked_at_ms),
             outcomeLabel(sample),

@@ -1,5 +1,6 @@
 /** @jsxRuntime classic */
 /** @jsx h */
+import { rememberSelection } from "./selection";
 import { localTime, localizeTimes, relative } from "./time";
 import { type Incident, isIncidents, incidentTitle, overviewSources } from "./incident";
 import { focusRestorer, inventory, type Inventory } from "./inventory";
@@ -117,16 +118,12 @@ export function initDashboard(doc: Document = document, fetchFn: typeof fetch = 
     agentNotes.textContent = offline || never ? `${offline} offline, ${never} never seen` : "All connected";
     onlineCount.setAttribute("data-tone", offline || never ? "warn" : "ok");
   }
-  const updateView = (more: boolean) => {
-    if (!overview.isConnected) mount.replaceChildren(overview);
+  let renderedIncidents: Incident[] = [];
+  function renderIncidents() {
+    if (JSON.stringify(renderedIncidents) === JSON.stringify(state.incidents)) return;
+    renderedIncidents = state.incidents;
+    const selection = rememberSelection(incidentsHost);
     const restore = focusRestorer(doc, incidentsHost);
-    const section = incidentsHost.closest("section")!;
-    if (
-      (!state.incidents.length && section.contains(doc.activeElement)) ||
-      (!state.agents.length && doc.activeElement === agentsEl)
-    )
-      doc.getElementById("check-search")?.focus();
-    section.hidden = !state.incidents.length;
     incidentsHost.replaceChildren(
       ...state.incidents.map((item) => (
         <article class="event history-header">
@@ -142,6 +139,18 @@ export function initDashboard(doc: Document = document, fetchFn: typeof fetch = 
       )),
     );
     restore();
+    selection?.();
+  }
+  const updateView = (more: boolean) => {
+    if (!overview.isConnected) mount.replaceChildren(overview);
+    const section = incidentsHost.closest("section")!;
+    if (
+      (!state.incidents.length && section.contains(doc.activeElement)) ||
+      (!state.agents.length && doc.activeElement === agentsEl)
+    )
+      doc.getElementById("check-search")?.focus();
+    section.hidden = !state.incidents.length;
+    renderIncidents();
     footerMeta?.remove();
     if (state.server) uptimeEl.setAttribute("title", "Started " + localTime(state.server.started_at_ms));
     agentsEl.toggleAttribute("hidden", !state.agents.length);
@@ -161,6 +170,7 @@ export function initDashboard(doc: Document = document, fetchFn: typeof fetch = 
     unauthorized() {
       sources.clear();
       kinds.clear();
+      renderedIncidents = [];
       state.incidents = [];
       state.checks = [];
       state.agents = [];

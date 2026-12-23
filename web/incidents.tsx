@@ -1,6 +1,7 @@
 /** @jsxRuntime classic */
 /** @jsx h */
 /** @jsxFrag Fragment */
+import { rememberSelection } from "./selection";
 import { localizeTimes, relative, time } from "./time";
 import { limitList } from "./controls";
 import { Fragment, h } from "./dom";
@@ -346,6 +347,7 @@ export function initIncidents(doc: Document = document, fetchFn: typeof fetch = 
     const status = <p role="status">Loading attempts…</p>;
     panel.querySelector("[role=status]")?.remove();
     panel.append(status);
+    panel.dispatchEvent(new Event("attemptstatus", { bubbles: true }));
     try {
       // the retry budget caps attempts at 20, within a single page.
       if (!live) return;
@@ -386,7 +388,9 @@ export function initIncidents(doc: Document = document, fetchFn: typeof fetch = 
           </span>
         </button>
       );
+      status.setAttribute("data-attempt-error", "");
       status.replaceChildren("Could not load attempts. ", retry);
+      panel.dispatchEvent(new Event("attemptstatus", { bubbles: true }));
     }
   }
 
@@ -498,7 +502,7 @@ export function initIncidents(doc: Document = document, fetchFn: typeof fetch = 
           </span>
         </div>
         <p class="detail-id">
-          <a href={"/checks?check=" + encodeURIComponent(item.check_id)}>
+          <a id={"incident-check-" + item.id} href={"/checks?check=" + encodeURIComponent(item.check_id)}>
             Check <code>{item.check_id}</code>
           </a>{" "}
           <span>Source {item.source}</span>
@@ -633,6 +637,7 @@ export function initIncidents(doc: Document = document, fetchFn: typeof fetch = 
         .map((row) => row.incident_id),
     );
     const active = doc.activeElement;
+    const selection = rememberSelection(host);
     const focusId = active && host.contains(active) ? active.getAttribute("id") : null;
     // Retain only disclosures that were visible before this poll. Respect “Show less”.
     const visible = new Set(
@@ -738,6 +743,7 @@ export function initIncidents(doc: Document = document, fetchFn: typeof fetch = 
         host.querySelector<HTMLElement>("#" + CSS.escape(focusId)) ?? host.querySelector<HTMLElement>("#incident-list");
       target?.focus({ preventScroll: true });
     }
+    selection?.();
     focusAfterNavigation = "";
   };
 

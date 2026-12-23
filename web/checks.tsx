@@ -1,5 +1,6 @@
 /** @jsxRuntime classic */
 /** @jsx h */
+import { rememberSelection } from "./selection";
 import { localizeTimes } from "./time";
 import { chartFocus, CheckDetailPanel, historyKey } from "./charts";
 import { mountPage, setFilter, viewParams } from "./controls";
@@ -109,6 +110,7 @@ export function initChecks(doc: Document = document, fetchFn: typeof fetch = fet
     ]);
     if (signature === lastSignature) return;
     const sameCheck = renderedCheck === state.selection.id;
+    const selection = sameCheck ? rememberSelection(detailHost) : undefined;
     const open = sameCheck ? detailHost.querySelectorAll("details[open]") : [];
     const scroll = sameCheck && (initial ?? detailHost).querySelector(".table-scroll")?.scrollLeft;
     const active = doc.activeElement;
@@ -140,6 +142,7 @@ export function initChecks(doc: Document = document, fetchFn: typeof fetch = fet
     const table = detailHost.querySelector(".table-scroll");
     if (scroll && table) table.scrollLeft = scroll;
     if (restore) restore();
+    selection?.();
   };
 
   const updateView = () => {

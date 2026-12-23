@@ -1,5 +1,6 @@
 /** @jsxRuntime classic */
 /** @jsx h */
+import { followRow } from "./selection";
 import { localTime, relativeTime } from "./time";
 import { h } from "./dom";
 import { type ConnectionState, deriveConnectionState, nextBackoffMs, selectStatusMessage } from "./model";
@@ -165,6 +166,8 @@ export function startLive(doc: Document, fetchFn: typeof fetch, view: LiveView) 
   };
   doc.defaultView?.addEventListener("popstate", pop);
   doc.addEventListener("visibilitychange", onVisibility);
+  doc.addEventListener("click", followRow);
+  doc.addEventListener("auxclick", followRow);
   const tickTimer = setInterval(syncStatusUi, 1000);
 
   if (doc.visibilityState !== "hidden") void poll();
@@ -180,6 +183,8 @@ export function startLive(doc: Document, fetchFn: typeof fetch, view: LiveView) 
       clearInterval(tickTimer);
       doc.defaultView?.removeEventListener("popstate", pop);
       doc.removeEventListener("visibilitychange", onVisibility);
+      doc.removeEventListener("click", followRow);
+      doc.removeEventListener("auxclick", followRow);
     },
   };
 }

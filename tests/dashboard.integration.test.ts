@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { checkServer, fixturePrefix, request, writeConfig } from "./fixtures";
 import { spec, validate } from "./openapi";
 
+import { isIncident } from "../web/incident";
 import { initChecks } from "../web/checks";
 import { initSources, isSources } from "../web/sources";
 import { initAgents } from "../web/agents";
@@ -134,6 +135,11 @@ describe("Live Sources", () => {
       expect(row().querySelector("th")?.textContent).toContain("Missing report");
       expect(row().querySelector("th")?.textContent).toContain("Success overdue");
       expect(row().querySelectorAll("td:nth-last-child(-n+2) time")).toHaveLength(2);
+      const stamp=row().querySelector<HTMLDetailsElement>("td:last-child details")!;
+      stamp.open=true;
+      await live.refresh();
+      expect(row().querySelector("td:last-child details[open]")).toBe(stamp);
+      expect(stamp.querySelector("small")?.textContent).toBe(localTime(3000));
       ui.triggerPopState("/sources?q=absent#main-content");
       expect(ui.main.querySelector<HTMLInputElement>("#source-search")!.value).toBe("absent");
       expect(row()).toBeNull();
@@ -404,12 +410,12 @@ describe("Interactive dashboard", () => {
       }
       if (choice === "collapse") toggle().click();
       else ui.triggerPopState("/checks?check=a&history=failures");
-      expect(toggle().textContent).toBe("Show more");
+      expect(toggle().textContent).toBe("Show more (1 needs attention)");
       release();
       await Bun.sleep(0);
       expect(ui.main.querySelectorAll("[data-vigilo-history] tbody tr")).toHaveLength(12);
       expect(ui.main.querySelectorAll("[data-vigilo-history] tbody tr:not([hidden])")).toHaveLength(10);
-      expect(toggle().textContent).toBe("Show more");
+      expect(toggle().textContent).toBe("Show more (2 need attention)");
       if (choice === "filter") ui.triggerPopState("/checks?check=a");
       else toggle().click();
       expect(toggle().textContent).toBe("Show less");
@@ -419,7 +425,7 @@ describe("Interactive dashboard", () => {
       else toggle().click();
       expect(display()).not.toBe("none");
       await Bun.sleep(0);
-      expect(toggle().textContent).toBe("Show more");
+      expect(toggle().textContent).toBe("Show more (2 need attention)");
       expect(display()).not.toBe("none");
       expect(ui.main.querySelector(".history-actions [role=alert]")?.textContent).toContain("Could not load older results.");
       expect(ui.main.querySelector(".history-actions button")?.textContent).toBe("Retry");
@@ -1263,13 +1269,21 @@ describe("Interactive dashboard", () => {
   const notification = { ...action, event_kind: "open", destination: "alerts", destination_kind: "ntfy", last_status_code: null, last_error: null, next_attempt_at_ms: null };
   const automation = { ...action, ...result, kind: "http_get", attempted_at_ms: null };
 
+  it("requires incident recovery times to agree with state",()=>{
+    const row={...incidentFields, id:1,check_name:"Backup",opened_at_ms:1,last_evidence_at_ms:2};
+    for(const state of ["firing","recovered"]) {
+      expect(isIncident({...row,state,recovered_at_ms:null})).toBe(state==="firing");
+      expect(isIncident({...row,state,recovered_at_ms:2})).toBe(state==="recovered");
+    }
+  });
+
   it("keeps server content when an incident response is malformed", async () => {
     const ui = createDomHarness("incidents", "http://localhost/incidents?state=firing&check=backup");
     const host = ui.main.querySelector("[data-vigilo-incidents]")!;
     host.textContent = "Last known incidents";
     const unexpected: string[] = [];
     const invalid = [
-      { state: "recovered", recovered_at_ms: 1 }, { check_id: "other" },
+      { recovered_at_ms: 2 }, { state: "recovered", recovered_at_ms: 1 }, { check_id: "other" },
       { opened_at_ms: "now" }, { check_name: "" }, { check_name: "x".repeat(129) },
       { suppressed_by: " " }, { silenced_by: "" }, { source: "" }, { reason: "" }, { detail: "" },
     ];
@@ -1331,7 +1345,7 @@ describe("Interactive dashboard", () => {
               recoveredDuringRead = true;
               return jsonResponse({ incidents: [{ ...incident, id: 4 }, incident], next_cursor: null });
             }
-            const recovered = { ...incident, id: 4, state: "recovered" };
+            const recovered = { ...incident, id: 4, state: "recovered", recovered_at_ms: now };
             return jsonResponse({ incidents: recoveredDuringRead ? [recovered] : [], next_cursor: null });
           }
           const id = q.get("cursor") ? 1 : newest;
@@ -1736,7 +1750,7 @@ describe("Interactive dashboard", () => {
             return jsonResponse({ next_cursor: null, incidents: [] });
           case "/api/v1/incidents/4":
             return jsonResponse({ ...incidentFields, id: 4, check_name: "Backup", opened_at_ms: 1000, last_evidence_at_ms: 2000,
-              state: recovered ? "recovered" : "firing" });
+              state: recovered ? "recovered" : "firing", recovered_at_ms: recovered ? 2000 : null });
           case "/api/v1/automations":
             recovered = cause === "recovery";
             return jsonResponse({ next_cursor: null, automations: [{
@@ -2018,6 +2032,9 @@ describe("Interactive dashboard", () => {
       incidents[0]!.check_name = "Updated";
       await live.refresh();
       expect(host.querySelector("#attempts-7")?.closest("[hidden]")).not.toBeNull();
+      expect(toggle().textContent).toContain("needs attention");
+      toggle().click();
+      expect(host.querySelector("#retry-7")?.closest("[hidden]")).toBeNull();
     } finally {
       live.destroy();
       ui.restoreGlobal();

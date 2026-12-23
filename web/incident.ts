@@ -63,7 +63,11 @@ const incident = shape({
 });
 export type Incident = Decoded<typeof incident>;
 export function isIncident(value: unknown): value is Incident {
-  return incident(value) && isCheckName(value.check_name, value.check_id);
+  return (
+    incident(value) &&
+    isCheckName(value.check_name, value.check_id) &&
+    (value.state === "recovered") === (value.recovered_at_ms !== null)
+  );
 }
 export const isIncidents = shape({ incidents: list(isIncident), next_cursor: cursor });
 export function incidentTitle(item: Incident) {

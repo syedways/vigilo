@@ -188,15 +188,23 @@ td {
 thead {
   color: var(--muted);
 }
-tr,
-.event {
-  position: relative;
+tr:has(th > a),
+.event:has(> .history-header > a),
+.event:has(> a) {
+  cursor: pointer;
 }
-tr > th > a:first-child::after,
-.event a::after {
-  content: "";
-  position: absolute;
-  inset: 0;
+td,
+th,
+.event {
+  user-select: text;
+}
+td .stamp summary {
+  padding: 0;
+  font-size: inherit;
+}
+.stamp small {
+  display: block;
+  overflow-wrap: anywhere;
 }
 [data-check-ext] a,
 th > a + a {
