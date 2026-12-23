@@ -38,7 +38,7 @@ let
       tokenFile = "/run/vigilo-host";
       serverUrl = "http://127.0.0.1:8080";
       interval = "1s";
-      reportWithin = "20s";
+      reportWithin = if requireKvm then "8s" else "20s";
       checks.data = {
         mount = "/mnt/data";
         writable = true;
@@ -107,7 +107,6 @@ let
 in
 {
   name = "vigilo";
-  requiredFeatures.kvm = requireKvm;
   nodes.machine = { config, options, ... }: {
     assertions = [
       {

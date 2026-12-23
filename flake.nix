@@ -20,27 +20,44 @@
         inherit (nixpkgs) lib;
         inherit mkCollectionPlan;
       };
-      mkIsolationTest =
-        requireKvm: pkgs.testers.runNixOSTest (import ./nix/isolation { inherit vigilo requireKvm; });
-      mkScheduledTest =
+      # only the test binary recognizes the fault-injection entry points.
+      launcher = vigilo.overrideAttrs {
+        pname = "vigilo-isolation-test";
+        postPatch = "cp ${./nix/isolation/main.lis} src/main.lis";
+      };
+      vmTests =
         requireKvm:
-        pkgs.testers.runNixOSTest (
-          import ./nix/scheduled-test.nix {
-            inherit
-              module
-              vigilo
-              requireKvm
-              mkPlan
-              ;
-          }
-        );
-      mkVmTest =
-        requireKvm:
-        pkgs.testers.runNixOSTest (
-          import ./nix/test.nix {
-            inherit module requireKvm mkPlan;
-          }
-        );
+        let
+          run =
+            test:
+            pkgs.testers.runNixOSTest {
+              imports = [ test ];
+              requiredFeatures.kvm = requireKvm;
+              # all endpoints live inside the guest. avoid waiting for a DHCP lease at boot.
+              defaults.networking.useDHCP = false;
+            };
+          isolation = suite: run (import ./nix/isolation { inherit vigilo launcher suite; });
+        in
+        {
+          nixos = run (import ./nix/test.nix { inherit module mkPlan requireKvm; });
+          scheduled = run (
+            import ./nix/scheduled-test.nix {
+              inherit
+                module
+                vigilo
+                mkPlan
+                requireKvm
+                ;
+            }
+          );
+          isolation = pkgs.linkFarmFromDrvs "vigilo-isolation" (
+            map isolation [
+              "admission"
+              "execution"
+              "recovery"
+            ]
+          );
+        };
     in
     {
       packages.${system} = {
@@ -54,20 +71,17 @@
 
       nixosModules.default = module;
 
-      checks.${system} = {
+      checks.${system} = vmTests true // {
+        unit = vigilo.tests.unit;
+        launcher-unit = launcher.tests.unit;
         plan = import ./nix/plan-test.nix { inherit pkgs vigilo mkPlan; };
-        nixos = mkVmTest true;
-        isolation = mkIsolationTest true;
-        scheduled = mkScheduledTest true;
         collection-plan = import ./nix/collection-plan-test.nix { inherit pkgs vigilo mkCollectionPlan; };
         guest-plan = import ./nix/guest-plan-test.nix { inherit pkgs mkGuestPlan; };
         job-plan = import ./nix/job-plan-test.nix { inherit pkgs vigilo mkJobPlan; };
       };
 
-      legacyPackages.${system} = {
-        nixos-emulated = mkVmTest false;
-        isolation-emulated = mkIsolationTest false;
-        scheduled-emulated = mkScheduledTest false;
-      };
+      legacyPackages.${system} = nixpkgs.lib.mapAttrs' (
+        name: test: nixpkgs.lib.nameValuePair "${name}-emulated" test
+      ) (vmTests false);
     };
 }

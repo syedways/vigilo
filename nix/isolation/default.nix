@@ -1,11 +1,10 @@
-{ vigilo, requireKvm }:
+{
+  vigilo,
+  launcher,
+  suite,
+}:
 { pkgs, lib, ... }:
 let
-  # only the test binary recognizes the fault-injection entry points.
-  launcher = vigilo.overrideAttrs {
-    pname = "vigilo-isolation-test";
-    postPatch = "cp ${./main.lis} src/main.lis";
-  };
   examples = ../../site/src/examples/integrations;
   collector = pkgs.callPackage (examples + "/python") { };
   runtime =
@@ -75,8 +74,7 @@ let
   };
 in
 {
-  name = "vigilo-isolation";
-  requiredFeatures.kvm = requireKvm;
+  name = "vigilo-${suite}";
   nodes.machine = {
     system.stateVersion = "26.11";
     documentation.enable = false;
@@ -97,7 +95,6 @@ in
       8443
       8444
     ];
-    networking.dhcpcd.denyInterfaces = [ "vigilo-peer" ];
     environment.systemPackages = [
       pkgs.python3
       pkgs.iproute2
@@ -110,8 +107,6 @@ in
       "runtime/python".source = runtimes.python;
       "runtime/probe".source = runtimes.probe;
       "static-sh".source = "${pkgs.busybox-sandbox-shell}/bin/sh";
-      "installed.py".source = ./installed.py;
-      "units.py".source = ./units.py;
       "vigilo/checks/nonempty".source = install "nonempty" runtimes.bash (examples + "/bash/checks.toml");
       "vigilo/checks/sample".source = install "sample" runtimes.python (examples + "/python/checks.toml");
       "vigilo/checks/block".source = install "block" runtimes.probe block;
@@ -130,17 +125,19 @@ in
       };
       "launcher".source = "${launcher}/bin/vigilo";
       "release".source = "${vigilo}/bin/vigilo";
-      "isolation.py".source = ./test.py;
+      "isolation".source = ./.;
     };
   };
   testScript = ''
     machine.start()
     machine.wait_for_unit("multi-user.target")
     machine.succeed("mkdir -p /usr/bin && ln -s $(command -v systemd-sysusers) /usr/bin/systemd-sysusers")
-    print(machine.succeed("python -u /etc/isolation.py"))
+    print(machine.succeed("python -u /etc/isolation/${suite}.py"))
+  ''
+  + lib.optionalString (suite == "recovery") ''
     machine.crash()
     machine.start()
     machine.wait_for_unit("multi-user.target")
-    print(machine.succeed("python -u /etc/isolation.py after-reboot"))
+    print(machine.succeed("python -u /etc/isolation/recovery.py after-reboot"))
   '';
 }

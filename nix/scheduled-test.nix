@@ -18,7 +18,9 @@ let
         id = "ready";
         failureThreshold = 1;
         reportWithin = "2m";
-        interval = "15s";
+        # software emulation needs more time for the real service and its supervisor.
+        interval = if requireKvm then "4s" else "15s";
+        timeout = if requireKvm then "4s" else "10s";
         runtimeInputs = [
           pkgs.jq
           pkgs.coreutils
@@ -84,7 +86,6 @@ let
 in
 {
   name = "vigilo-scheduled-checks";
-  requiredFeatures.kvm = requireKvm;
   nodes.machine = {
     imports = [ module ];
     assertions = [

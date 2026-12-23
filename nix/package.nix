@@ -175,7 +175,7 @@ let
     '';
   };
 in
-stdenvNoCC.mkDerivation (_finalAttrs: {
+stdenvNoCC.mkDerivation (finalAttrs: {
   pname = "vigilo";
   version = manifest.project.version;
   src = source;
@@ -209,8 +209,6 @@ stdenvNoCC.mkDerivation (_finalAttrs: {
   doCheck = true;
   checkPhase = ''
     runHook preCheck
-    # match the build flags so go can reuse compiled dependencies.
-    lis test --go-flags "-trimpath"
     go version -m target/vigilo | grep -q 'CGO_ENABLED=0'
     runHook postCheck
   '';
@@ -219,7 +217,21 @@ stdenvNoCC.mkDerivation (_finalAttrs: {
     install -Dm755 target/vigilo "$out/bin/vigilo"
     runHook postInstall
   '';
-  passthru = { inherit lisette goModules goBuildCache; };
+  passthru = {
+    inherit lisette goModules goBuildCache;
+    # let the VMs boot while the same sources and patches run through lis test.
+    tests.unit = finalAttrs.finalPackage.overrideAttrs {
+      pname = "${finalAttrs.pname}-unit";
+      buildPhase = ''
+        runHook preBuild
+        bun run tools/build-web.ts
+        lis test --go-flags "-trimpath"
+        runHook postBuild
+      '';
+      doCheck = false;
+      installPhase = "touch $out";
+    };
+  };
   meta = {
     description = "lightweight self-hosted monitoring daemon";
     homepage = "https://github.com/syedways/vigilo";
