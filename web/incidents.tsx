@@ -375,6 +375,11 @@ export function initIncidents(doc: Document = document, fetchFn: typeof fetch = 
     expanded.get(n.id)?.controller.abort();
     const controller = new AbortController();
     expanded.set(n.id, { count: n.attempt_count, controller, panel });
+    // Both server and live tables identify rows by notification and attempt number.
+    // A shorter snapshot must take effect even if the new request fails.
+    for (const row of panel.querySelectorAll<HTMLElement>("tr[data-owner]")) {
+      if (Number(row.dataset.owner!.split(":")[2]) > n.attempt_count) row.remove();
+    }
     const status = <p role="status">Loading attempts…</p>;
     panel.querySelector("[role=status]")?.remove();
     panel.append(status);
@@ -579,8 +584,10 @@ export function initIncidents(doc: Document = document, fetchFn: typeof fetch = 
             <dd data-field="last_evidence">{time(item.last_evidence_at_ms)}</dd>
           </div>
         </dl>
-        <p>{counters(item)}</p>
-        {evidence(item)}
+        <div data-owner={"diagnostic:" + item.id + ":" + item.last_evidence_at_ms}>
+          <p>{counters(item)}</p>
+          {evidence(item)}
+        </div>
         {(transitions.transitions.length > 0 || params.has("transition_cursor")) && (
           <>
             <h3 id="transitions" tabindex="-1">
@@ -632,7 +639,9 @@ export function initIncidents(doc: Document = document, fetchFn: typeof fetch = 
                       <span>{label(n.event_kind)}</span> {actionStatus(n)}
                     </div>
                     {n.next_attempt_at_ms != null && <div>Next attempt {time(n.next_attempt_at_ms)}</div>}
-                    {httpResult(n.last_status_code, n.last_error)}
+                    <div data-owner={"result:" + n.id + ":" + n.attempt_count}>
+                      {httpResult(n.last_status_code, n.last_error)}
+                    </div>
                     {attemptHistory(n)}
                   </article>
                 );
@@ -728,7 +737,7 @@ export function initIncidents(doc: Document = document, fetchFn: typeof fetch = 
                             </span>
                           )}
                         </div>
-                        <div>
+                        <div data-owner={"evidence:" + i.id + ":" + i.last_evidence_at_ms}>
                           <span data-field="reason">{reasonLabel(i.reason)}</span>
                           {notes(i)}
                           <div>{labels.get(i.id)}</div>

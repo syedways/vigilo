@@ -922,16 +922,18 @@ export function sampleKey(sample: Sample) {
 }
 
 export function mergeHistorySamples(...pages: (readonly Sample[])[]): Sample[] {
-  const seen = new Set<string>();
+  const seen = new Map<string, number>();
   const merged: Sample[] = [];
   for (const list of pages) {
+    // Refreshes overlap. Keep the largest observed multiplicity of a probe,
+    // but a reported run is always one observation.
+    const counts = new Map<string, number>();
     for (const sample of list) {
-      // only reported runs have an identity within a single page.
-      if (sample.result || pages.length > 1) {
-        const key = sampleKey(sample);
-        if (seen.has(key)) continue;
-        seen.add(key);
-      }
+      const key = sampleKey(sample);
+      const count = sample.result ? 1 : (counts.get(key) ?? 0) + 1;
+      counts.set(key, count);
+      if (count <= (seen.get(key) ?? 0)) continue;
+      seen.set(key, count);
       merged.push(sample);
       if (merged.length >= MAX_HISTORY_SAMPLES) return merged;
     }

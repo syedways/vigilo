@@ -838,7 +838,7 @@ describe("Interactive dashboard", () => {
   it("prioritizes newly offline agents and flags additional exceptions", async () => {
     const ui = createDomHarness("agents");
     const agents: AgentInfo[] = Array.from({ length: 11 }, (_, i) => ({ name: "host-" + (10 + i), last_contact_ms: 1, online: true }));
-    const live = initAgents(document, async () => jsonResponse({ captured_at_ms: 3, checks: [], agents, server }))!;
+    const live = initAgents(document, async () => jsonResponse({ captured_at_ms: 2001, checks: [], agents, server }))!;
     try {
       await live.refresh();
       const last = () => ui.main.querySelector<HTMLElement>('[data-agent-name="host-20"]')!;
@@ -849,6 +849,8 @@ describe("Interactive dashboard", () => {
       expect(document.activeElement).toBe(stamp);
       agents[9].online = false;
       await live.refresh();
+      expect(ui.live.textContent).toContain("Live");
+      expect(ui.main.querySelector("[data-agent-name]")?.getAttribute("data-agent-name")).toBe("host-19");
       expect(document.activeElement).toBe(stamp);
       agents[9].online = true;
       agents[10] = { name: "host-20", online: false, last_contact_ms: null };
@@ -2195,6 +2197,50 @@ describe("Interactive dashboard", () => {
     opened_at_ms: 1000, last_evidence_at_ms: 2000,
   };
 
+  it.each(["list", "detail", "notification"])("does not carry repeated %s text to later evidence", async kind => {
+    const ui = createDomHarness("incidents", "http://localhost/incidents?incident=4");
+    const row = { ...incident, detail: "Repeated error" };
+    let count = 1;
+    const live = initIncidents(document, async input => {
+      const url = new URL(String(input), window.location.href);
+      switch (url.pathname) {
+        case "/api/v1/incidents":
+          return jsonResponse({ incidents: url.searchParams.get("state") === "firing" ? [row] : [], next_cursor: null });
+        case "/api/v1/action-summaries":
+          return jsonResponse({ dry_run: false, summaries: [{ incident_id: 4, counts: { ...zeroCounts, failed: 1 } }] });
+        case "/api/v1/notifications":
+          return jsonResponse({ next_cursor: null, notifications: [{ ...notification, incident_id: 4, id: 7,
+            status: "failed", attempt_count: count, max_attempts: 2, created_at_ms: 2000, last_error: "Repeated error" }] });
+        default: return jsonResponse({ [url.pathname.split("/").at(-1)!]: [], next_cursor: null });
+      }
+    })!;
+    const selection = document.getSelection()!;
+    try {
+      await live.refresh();
+      const selector = kind === "list" ? '[data-owner="incident:4"] [data-field="reason"]'
+        : kind === "detail" ? '[data-owner="detail:4"] [data-field="detail"]' : '[data-owner="notification:7"] [data-field="detail"]';
+      const range = document.createRange();
+      range.selectNodeContents(ui.main.querySelector(selector)!);
+      selection.removeAllRanges();
+      selection.addRange(range);
+      const text = selection.toString();
+      expect(text).toBeTruthy();
+      row.check_name = "Renamed";
+      await live.refresh();
+      expect(selection.toString()).toBe(text);
+      if (kind === "notification") count++;
+      else row.last_evidence_at_ms++;
+      await live.refresh();
+      expect(ui.live.textContent).toContain("Live");
+      expect(ui.main.querySelector(selector)?.textContent).toBe(text);
+      expect(selection.toString()).toBe("");
+    } finally {
+      selection.removeAllRanges();
+      live.destroy();
+      ui.restoreGlobal();
+    }
+  });
+
   it("refreshes paused duration and retains only visible expanded timestamps", async () => {
     const ui = createDomHarness("incidents", "http://localhost/incidents?incident=4");
     const rows = Array.from({ length: 11 }, (_, i) => ({ ...incident, id: i + 4 }));
@@ -2278,7 +2324,7 @@ describe("Interactive dashboard", () => {
     "preserves %s during takeover and flags exceptions beyond the first ten rows", async selector => {
     const ui = createDomHarness("incidents", "http://localhost/incidents?incident=4");
     const host = ui.main.querySelector("[data-vigilo-incidents]")!;
-    host.innerHTML = '<article data-owner="notification:7" data-notification="4:alerts:ntfy:open:2000"><details open><summary id="attempts-7" tabindex="0">1/2</summary><table><tr><td>Server attempt</td></tr></table></details></article>';
+    host.innerHTML = '<article data-owner="notification:7" data-notification="4:alerts:ntfy:open:2000"><details open><summary id="attempts-7" tabindex="0">1/2</summary><table><tr data-owner="attempt:7:2"><td>Obsolete attempt</td></tr><tr data-owner="attempt:7:1"><td>Server attempt</td></tr></table></details></article>';
     let destination = "alerts";
     let failAttempts = true;
     let firstCount = 1;
@@ -2318,6 +2364,7 @@ describe("Interactive dashboard", () => {
           if (failAttempts) return jsonResponse({}, 503);
           return jsonResponse({ attempts: [
             { ...result, notification_id: 7, attempt_number: 1, attempted_at_ms: 1000, outcome: "interrupted" },
+            { ...result, notification_id: 7, attempt_number: 2, attempted_at_ms: 2000, outcome: "interrupted" },
           ] });
         case "/api/v1/automations":
           return jsonResponse({ next_cursor: null, automations: incidents.map((_, i) => ({
@@ -2334,6 +2381,7 @@ describe("Interactive dashboard", () => {
       await Bun.sleep(0);
       expect(host.textContent).toContain("Server attempt");
       expect(host.textContent).toContain("Could not load attempts");
+      expect(host.textContent).not.toContain("Obsolete attempt");
       const retry = () => host.querySelector<HTMLButtonElement>("#retry-7")!;
       destination = "reassigned";
       await live.refresh();
@@ -2369,7 +2417,23 @@ describe("Interactive dashboard", () => {
       await Bun.sleep(0);
       expect(host.querySelector('[data-owner="attempt:7:1"] td:nth-child(4)')?.textContent).toBe("interrupted");
       expect(host.textContent).not.toContain("Server attempt");
+      firstCount = 2;
+      await live.refresh();
+      await Bun.sleep(0);
+      const second = () => host.querySelector('[data-owner="attempt:7:2"]');
+      expect(second()).not.toBeNull();
+      const rollback = Promise.withResolvers<void>();
+      pending = rollback.promise;
       failAttempts = true;
+      firstCount = 1;
+      await live.refresh();
+      expect(second()).toBeNull();
+      rollback.resolve();
+      await Bun.sleep(0);
+      pending = undefined;
+      expect(second()).toBeNull();
+      expect(host.querySelector('[data-owner="attempt:7:1"]')).not.toBeNull();
+      expect(retry()).not.toBeNull();
       for (const key of ["incidents-firing", "notifications", "automations"]) {
         const button = host.querySelector<HTMLButtonElement>("#more-" + key)!;
         expect(button.textContent).toContain("1 needs attention");
@@ -3448,17 +3512,20 @@ describe("Interactive dashboard", () => {
       expect(document.activeElement?.getAttribute("aria-disabled")).toBe("false");
       expect(checksHarness.main.querySelector(".history-actions [role=alert]")?.textContent).toContain("Could not load older results.");
       expect(checksHarness.main.querySelectorAll("[data-vigilo-history] tbody tr")).toHaveLength(2);
+      // Identical anonymous probes can straddle the cursor. Keep both, even
+      // after a poll overlaps the first page or shifts the duplicate off it.
+      apiHistoryPage2.samples.unshift({ ...apiHistoryPage1.samples[1]! });
       apiHistoryPage1.next_cursor = "retry";
       await handle.refresh();
       checksHarness.main.querySelector(".history-actions button")!.click();
       await new Promise((r) => setTimeout(r, 0));
-      expect(checksHarness.main.querySelectorAll("[data-vigilo-history] tbody tr").length).toBe(3);
+      expect(checksHarness.main.querySelectorAll("[data-vigilo-history] tbody tr").length).toBe(4);
       expect(checksHarness.main.querySelector(".history-actions button")).toBeNull();
       expect(checksHarness.main.textContent).not.toContain("Could not load older results.");
       expect(document.activeElement).toBe(checksHarness.main.querySelector(".history-section"));
 
       await handle.refresh();
-      expect(checksHarness.main.querySelectorAll("[data-vigilo-history] tbody tr").length).toBe(3);
+      expect(checksHarness.main.querySelectorAll("[data-vigilo-history] tbody tr").length).toBe(4);
 
       // History filter: Failures only.
       const histBtns = Array.from(checksHarness.main.querySelectorAll(".history-header button"));
@@ -3467,7 +3534,7 @@ describe("Interactive dashboard", () => {
       expect(window.location.search).toContain("history=failures");
       expect(checksHarness.main.querySelector('tr[data-check-id="db"] a')?.getAttribute("href")).toContain("history=failures");
       Array.from(checksHarness.main.querySelectorAll(".history-header button")).find((b) => b.textContent.startsWith("All"))!.click();
-      expect(checksHarness.main.querySelectorAll("[data-vigilo-history] tbody tr").length).toBe(3);
+      expect(checksHarness.main.querySelectorAll("[data-vigilo-history] tbody tr").length).toBe(4);
 
       const breakdown = checksHarness.main.querySelector("details.chart-alt")!;
       breakdown.open = true;
@@ -3477,7 +3544,7 @@ describe("Interactive dashboard", () => {
       apiHistoryPage1.samples.pop();
       apiHistoryPage1.samples.unshift({ ...apiHistoryPage1.samples[0], checked_at_ms: now + 15000 });
       await handle.refresh();
-      expect(checksHarness.main.querySelectorAll("[data-vigilo-history] tbody tr")).toHaveLength(4);
+      expect(checksHarness.main.querySelectorAll("[data-vigilo-history] tbody tr")).toHaveLength(5);
       expect(checksHarness.main.querySelector("details.chart-alt")?.open).toBe(true);
       expect(document.activeElement).toBe(checksHarness.main.querySelector(".history-header button"));
       expect(checksHarness.main.querySelectorAll('.chart-point[tabindex="0"]')).toHaveLength(1);
@@ -3637,6 +3704,12 @@ describe("Interactive dashboard", () => {
       ],
     );
     expect(merged.length).toBe(2);
+    const probes = [merged[0], merged[0]];
+    for (const pages of [[probes, merged], [merged, probes], [probes, probes, merged]]) {
+      const all = mergeHistorySamples(...pages);
+      expect(all.length).toBe(3);
+      expect(summarizeSamples(all).availabilityPct).toBeCloseTo(200 / 3);
+    }
     expect(summarizeSamples([])).toMatchObject({ total: 0, medianMs: null, availabilityPct: null });
     const tied = summarizeSamples([{ ...merged[0], duration_ms: 42 }, merged[0]]);
     expect(tied.latestMs).toBe(42);

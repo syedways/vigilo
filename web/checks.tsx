@@ -186,7 +186,9 @@ export function initChecks(doc: Document = document, fetchFn: typeof fetch = fet
         ...(current === previous ? [] : evidence(previous)),
         ...older.samples,
       ]);
-      const samples = mergeHistorySamples(current.samples, current === previous ? [] : previous.samples, older.samples);
+      // The cursor extends the page that issued it. Only a concurrent refresh can overlap it.
+      const extended = [...previous.samples, ...older.samples];
+      const samples = mergeHistorySamples(current === previous ? [] : current.samples, extended);
       const cursor = samples.length >= MAX_HISTORY_SAMPLES ? null : older.next_cursor;
       if (kind) kinds.set(current.id, kind);
       state.selection = { ...current, kind: "paged", samples, cursor };

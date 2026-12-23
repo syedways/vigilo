@@ -48,7 +48,7 @@ const INCIDENTS_CONTENT = "{{define \"content\"}}
             <th scope='row'><a id='incident-{{.Id}}' href='{{.Href}}'{{if eq .Id $.Selected}} aria-current='true'{{end}}>#{{.Id}}</a></th>
             <td>{{.CheckName}}</td>
             <td>{{.State}}</td>
-            <td data-field='reason'>{{if .Reason}}{{.Reason}}{{else}}&mdash;{{end}}</td>
+            <td data-owner='evidence:{{.Id}}:{{.EvidenceAt}}' data-field='reason'>{{if .Reason}}{{.Reason}}{{else}}&mdash;{{end}}</td>
             <td>{{template \"stamp\" .OpenedAt}}</td>
             <td>{{template \"stamp\" .LastSuccessAt}}</td>
             <td>{{template \"stamp\" .NextReminderAt}}</td>
@@ -162,7 +162,7 @@ const INCIDENTS_CONTENT = "{{define \"content\"}}
               {{end}}
             </td>
             <td>{{if .LastStatus}}{{.LastStatus}}{{else}}&mdash;{{end}}</td>
-            <td data-field='detail'>{{if .Detail}}{{.Detail}}{{else}}&mdash;{{end}}</td>
+            <td data-owner='result:{{.Id}}:{{.AttemptCount}}' data-field='detail'>{{if .Detail}}{{.Detail}}{{else}}&mdash;{{end}}</td>
           </tr>
           {{end}}
         </tbody>
@@ -272,6 +272,7 @@ pub struct IncidentSummary {
   pub check_name: string,
   pub state: string,
   pub reason: string,
+  pub evidence_at: int64,
   pub opened_at: string,
   pub last_success_at: string,
   pub next_reminder_at: string,
@@ -306,6 +307,7 @@ pub struct NotificationSummary {
   pub kind: string,
   pub event: string,
   pub status: string,
+  pub attempt_count: int,
   pub attempts: string,
   pub last_status: string,
   pub detail: string,
@@ -403,6 +405,7 @@ fn incident_summary(
     check_name: item.check_name,
     state: state_label(item.state),
     reason: reason_label(item.reason),
+    evidence_at: item.last_evidence_at_ms,
     opened_at: format_utc_timestamp(item.opened_at_ms),
     last_success_at: item.last_success_at_ms.map_or("", format_utc_timestamp),
     next_reminder_at: item.next_reminder_at_ms.map_or("", format_utc_timestamp),
@@ -724,6 +727,7 @@ fn notification_summary(
       item.status,
       |reason| f"{item.status} ({reason})",
     ),
+    attempt_count: item.attempt_count,
     attempts: f"{item.attempt_count}/{item.max_attempts}",
     last_status: item.last_status_code.map_or("", strconv.Itoa),
     detail: item.last_error.unwrap_or(""),

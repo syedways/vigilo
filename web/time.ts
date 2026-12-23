@@ -1,3 +1,5 @@
+import { h } from "./dom";
+
 export function dateFormats(locale?: string, timeZone?: string) {
   try {
     const parts: Intl.DateTimeFormatOptions = {
@@ -24,7 +26,6 @@ const relativeFormat = new Intl.RelativeTimeFormat("en");
 export function relativeTime(ms: number, now = Date.now()) {
   const delta = ms - now;
   const distance = Math.abs(delta);
-  if (distance < 1000) return "now";
   for (const [unit, size] of [
     ["day", 86400000],
     ["hour", 3600000],
@@ -37,20 +38,11 @@ export function relativeTime(ms: number, now = Date.now()) {
 }
 
 export function relative(ms: number, id: string) {
-  const toggle = document.createElement("details");
-  toggle.className = "stamp";
-  toggle.dataset.field = id;
-  const summary = document.createElement("summary");
-  summary.id = id;
   const stamp = time(ms);
   stamp.title = stamp.textContent;
   stamp.dataset.relative = String(ms);
   stamp.textContent = relativeTime(ms);
-  const exact = document.createElement("small");
-  exact.textContent = stamp.title;
-  summary.append(stamp);
-  toggle.append(summary, exact);
-  return toggle;
+  return h("details", { class: "stamp", "data-field": id }, h("summary", { id }, stamp), h("small", null, stamp.title));
 }
 
 export function time(ms: number): HTMLTimeElement;
