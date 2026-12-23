@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { describe, expect, it } from "bun:test";
+import { describe, expect, it, setSystemTime } from "bun:test";
 import { Database } from "bun:sqlite";
 import { gzipSync } from "node:zlib";
 import { mkdtempDisposable } from "node:fs/promises";
@@ -2061,6 +2061,85 @@ describe("Interactive dashboard", () => {
     ...incidentFields, id: 4, check_name: "Backup", state: "firing", reason: "missing_report",
     opened_at_ms: 1000, last_evidence_at_ms: 2000,
   };
+
+  it("refreshes paused duration and retains only visible expanded timestamps", async () => {
+    const ui = createDomHarness("incidents", "http://localhost/incidents?incident=4");
+    const rows = Array.from({ length: 11 }, (_, i) => ({ ...incident, id: i + 4 }));
+    setSystemTime(11_000);
+    const live = initIncidents(document, async input => {
+      const url = new URL(String(input), window.location.href);
+      switch (url.pathname) {
+        case "/api/v1/incidents":
+          return jsonResponse({ incidents: url.searchParams.get("state") === "firing" ? rows : [], next_cursor: null });
+        case "/api/v1/action-summaries":
+          return jsonResponse({ dry_run: false, summaries: rows.map(({ id }) => ({ incident_id: id, counts: zeroCounts })) });
+        default:
+          return jsonResponse({ [url.pathname.split("/").at(-1)!]: [], next_cursor: null });
+      }
+    })!;
+    try {
+      await live.refresh();
+      const duration = () => ui.main.querySelector("[data-opened]")?.textContent;
+      expect(duration()).toBe("10s");
+      ui.live.querySelector<HTMLButtonElement>("[aria-pressed]")!.click();
+      setSystemTime(191_000);
+      expect(duration()).toBe("10s");
+      await live.refresh();
+      expect(duration()).toBe("3m10s");
+      const opened = () => ui.main.querySelector<HTMLButtonElement>("#opened-13")!;
+      opened().click();
+      ui.main.querySelector<HTMLInputElement>("[name=check]")!.focus();
+      rows.unshift(rows.pop()!);
+      await live.refresh();
+      expect(opened().getAttribute("aria-expanded")).toBe("true");
+      expect(opened().closest("[hidden]")).toBeNull();
+      ui.main.querySelector<HTMLButtonElement>("#more-incidents-firing")!.click();
+      rows[0].check_name = "New name";
+      await live.refresh();
+      expect(opened().closest("[hidden]")).not.toBeNull();
+    } finally {
+      setSystemTime();
+      live.destroy();
+      ui.restoreGlobal();
+    }
+  });
+
+  it.each(["checks", "overview"] as const)("keeps selected names with visible checks across %s status changes", async page => {
+    const ui = createDomHarness(page, "http://localhost/" + (page === "checks" ? page : ""));
+    const up = { ...sampleDefaults, source: "server", checked_at_ms: 1000, duration_ms: 20, outcome: "up" };
+    const down = { ...up, outcome: "down", reason: "timeout" };
+    const check = { id: "a", name: "Shared name", kind: "tcp", group: null, link: null, stale: false, latest: down };
+    const other = { ...check, id: "b", latest: up };
+    const live = (page === "overview" ? initDashboard : initChecks)(document, async path => jsonResponse(path === overviewPath
+      ? { incidents: [], next_cursor: null }
+      : { captured_at_ms: 3000, server, checks: [check, other], agents: [] }))!;
+    const selection = document.getSelection()!;
+    try {
+      await live.refresh();
+      const group = ui.main.querySelector("details");
+      if (group) group.open = true;
+      const link = () => ui.main.querySelector('[data-check-id="a"] a')!;
+      const range = document.createRange();
+      range.selectNodeContents(link());
+      selection.removeAllRanges();
+      selection.addRange(range);
+      for (const latest of [up, down]) {
+        check.latest = latest;
+        await live.refresh();
+        expect(selection.toString()).toBe("Shared name");
+        expect(link().contains(selection.anchorNode)).toBe(true);
+      }
+      if (group) group.open = false;
+      else check.name = "Changed";
+      check.latest = up;
+      await live.refresh();
+      expect(selection.toString()).toBe("");
+    } finally {
+      selection.removeAllRanges();
+      live.destroy();
+      ui.restoreGlobal();
+    }
+  });
 
   it.each(["#attempts-7", "#incident-4", "#older-firing", "[name=check]"])(
     "preserves %s during takeover and flags exceptions beyond the first ten rows", async selector => {

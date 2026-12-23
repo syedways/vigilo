@@ -1,7 +1,7 @@
 /** @jsxRuntime automatic */
 /** @jsxImportSource preact */
 import { Table, Stamp, render as draw } from "./tables";
-import { focusRestorer } from "./inventory";
+import { rememberInventory } from "./inventory";
 import { localizeTimes } from "./time";
 import { listFilters, mountPage } from "./controls";
 import { startLive } from "./live";
@@ -16,12 +16,17 @@ export function initAgents(doc: Document = document, fetchFn: typeof fetch = fet
   const agentsHost = doc.createElement("div");
   agentsHost.dataset.vigiloAgents = "";
   const renderAgents = () => {
-    const restore = focusRestorer(doc, agentsHost, "#agent-search");
+    const restore = rememberInventory(doc, agentsHost, "#agent-search");
     const filtered = filterAgents(agents, state.query, state.filter);
     const row = (agent: AgentInfo, hidden: boolean) => {
       const status = AGENT_STATUS[agentStatus(agent)];
       return (
-        <tr key={agent.name} data-agent-name={agent.name} hidden={hidden} tabIndex={-1}>
+        <tr
+          key={agent.name}
+          data-agent-name={agent.name}
+          data-owner={"agent:" + agent.name}
+          hidden={hidden}
+          tabIndex={-1}>
           <th scope="row">{agent.name}</th>
           <td>
             <span class="pill" data-tone={status.tone}>

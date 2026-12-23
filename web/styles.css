@@ -449,7 +449,6 @@ button[aria-pressed="true"] {
   color: var(--accent);
 }
 button[aria-pressed="true"] {
-  text-decoration: none;
   background: color-mix(in srgb, var(--accent) 12%, var(--surface));
 }
 h1 {

@@ -30,7 +30,7 @@ export function rememberSelection(root: Element) {
           el.closest("td")?.cellIndex === column &&
           el.textContent === text &&
           el.closest("[data-owner]") === item &&
-          !el.closest("[hidden]"),
+          !el.closest("[hidden], details:not([open]) > :not(summary)"),
       );
       return matches.length === 1 ? matches[0] : undefined;
     }
@@ -57,16 +57,27 @@ export function rememberSelection(root: Element) {
   }
   const start = endpoint(range.startContainer, range.startOffset);
   const end = endpoint(range.endContainer, range.endOffset);
+  if (!start || !end) return;
   return () => {
-    const a = start?.(),
-      b = end?.();
-    if (!a || !b) return;
+    const a = start(),
+      b = end();
+    if (!a || !b) {
+      selection.removeAllRanges();
+      return;
+    }
     const next = root.ownerDocument.createRange();
     next.setStart(a.node, a.offset);
     next.setEnd(b.node, b.offset);
-    if (next.toString() !== selected) return;
+    if (
+      range.startContainer === a.node &&
+      range.startOffset === a.offset &&
+      range.endContainer === b.node &&
+      range.endOffset === b.offset &&
+      range.toString() === selected
+    )
+      return;
     selection.removeAllRanges();
-    selection.addRange(next);
+    if (next.toString() === selected) selection.addRange(next);
   };
 }
 

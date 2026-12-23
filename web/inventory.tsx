@@ -2,6 +2,7 @@
 /** @jsx h */
 import { setFilter, statusFilter, viewParams, FilterToolbar, ToggleGroup } from "./controls";
 import { h } from "./dom";
+import { rememberSelection } from "./selection";
 import { renderGroups } from "./groups";
 import {
   type CheckFilter,
@@ -67,6 +68,15 @@ export function focusRestorer(doc: Document, root: Element, fallback = "#check-s
   };
 }
 
+export function rememberInventory(doc: Document, host: Element, fallback?: string) {
+  const restoreFocus = focusRestorer(doc, host, fallback);
+  const restoreSelection = rememberSelection(host);
+  return () => {
+    restoreFocus();
+    restoreSelection?.();
+  };
+}
+
 export function inventory(doc: Document, state: Inventory, select?: (id: string, href: string) => void) {
   let sort: SortOrder;
   const expanded = new Set<string>();
@@ -91,7 +101,7 @@ export function inventory(doc: Document, state: Inventory, select?: (id: string,
       for (const link of doc.querySelectorAll<HTMLAnchorElement>(".guest-details a"))
         link.href = checkHref(link.dataset.check!);
     }
-    const restore = focusRestorer(doc, host);
+    const restore = rememberInventory(doc, host);
     renderGroups(host, state, expanded, renderCheckGroups, checkHref, select, {
       query,
       status: checkFilter,

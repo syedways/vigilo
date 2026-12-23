@@ -2,7 +2,7 @@
 /** @jsxImportSource preact */
 import { Table, Stamp, render as draw } from "./tables";
 import { listFilters } from "./controls";
-import { focusRestorer } from "./inventory";
+import { rememberInventory } from "./inventory";
 import { startLive } from "./live";
 import {
   type Collector,
@@ -148,7 +148,7 @@ function needsAttention(check: ExpectedCheck) {
 function checkRow(check: ExpectedCheck, hidden: boolean) {
   const { id, latest, collector } = check;
   return (
-    <tr key={id} data-check-id={id} hidden={hidden}>
+    <tr key={id} data-check-id={id} data-owner={"check:" + id} hidden={hidden}>
       <th scope="row">
         <a href={`/checks?check=${encodeURIComponent(id)}`}>{id}</a>
         <span> {collector ?? "Job"}</span>
@@ -183,7 +183,7 @@ export function initSources(doc: Document = document, fetchFn: typeof fetch = fe
   const expanded = new Set<string>();
   function render() {
     if (!sources || !host) return;
-    const restore = focusRestorer(doc, host, "#source-search");
+    const restore = rememberInventory(doc, host, "#source-search");
     const groups = [];
     const { query, filter } = state;
     const search = query.trim().toLowerCase();

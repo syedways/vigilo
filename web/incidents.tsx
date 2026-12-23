@@ -658,7 +658,11 @@ export function initIncidents(doc: Document = document, fetchFn: typeof fetch = 
     const focusId = active && host.contains(active) ? active.getAttribute("id") : null;
     // Retain only disclosures that were visible before this poll. Respect “Show less”.
     const visible = new Set(
-      Array.from(host.querySelectorAll("details[open] > summary, [aria-expanded=true][id^=attempts-], [aria-current]"))
+      Array.from(
+        host.querySelectorAll(
+          "details[open] > summary, [aria-expanded=true][id^=attempts-], .time-toggle[aria-expanded=true], [aria-current]",
+        ),
+      )
         .filter((node) => !node.closest("[hidden]"))
         .map((node) => node.id),
     );
@@ -769,11 +773,17 @@ export function initIncidents(doc: Document = document, fetchFn: typeof fetch = 
     focusAfterNavigation = "";
   };
 
+  const updateDuration = (now: number) => {
+    const duration = host.querySelector<HTMLElement>("[data-opened]");
+    if (!duration) return;
+    const value = elapsed(Number(duration.dataset.opened), now);
+    if (duration.textContent !== value) duration.textContent = value;
+  };
+
   const live = startLive(doc, fetchFn, {
     popstate: () => navigate(),
     tick(state, now) {
-      const duration = host.querySelector<HTMLElement>("[data-opened]");
-      if (duration && state === "live") duration.textContent = elapsed(Number(duration.dataset.opened), now);
+      if (state === "live") updateDuration(now);
       if (loading.isConnected && (!pending || pending.aborted)) loading.replaceWith(retry);
     },
     unauthorized() {
@@ -789,7 +799,8 @@ export function initIncidents(doc: Document = document, fetchFn: typeof fetch = 
       });
       if (signal.aborted) return;
       const next = JSON.stringify([params.toString(), data]);
-      if (signature === next && !focusAfterNavigation) return;
+      // A manual refresh while paused has no live tick, even when the payload is unchanged.
+      if (signature === next && !focusAfterNavigation) return updateDuration(Date.now());
       pinned = data.detail?.item.id ?? 0;
       closeAttempts(data.detail?.notifications.notifications);
       render(data);
