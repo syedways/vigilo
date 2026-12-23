@@ -46,27 +46,27 @@ function HistoryTable({
 }) {
   if (samples.length === 0) return <p>{emptyText}</p>;
   return (
-    <DataTable
-      focus="samples"
-      columns={["Time", "Result", "Reason", "HTTP status", "TLS expiry", "Duration", "Detail"]}>
-      {samples.map((sample) => (
-        <tr
-          data-owner={["sample", check, sample.source, sample.checked_at_ms, sample.result?.run_id].join(":")}
-          data-attention={sample.outcome === "down"}>
-          {[
-            time(sample.checked_at_ms),
-            outcomeLabel(sample),
-            reasonLabel(sample.reason) || "—",
-            sample.status_code ?? "—",
-            time(sample.tls_expires_at_ms),
-            probeDuration(sample) ?? "—",
-            sample.detail || "—",
-          ].map((cell) => (
-            <td>{cell}</td>
-          ))}
-        </tr>
-      ))}
-    </DataTable>
+    <div class="table-scroll" data-focus="samples" tabindex="0">
+      <DataTable columns={["Time", "Result", "Reason", "HTTP status", "TLS expiry", "Duration", "Detail"]}>
+        {samples.map((sample) => (
+          <tr
+            data-owner={["sample", check, sample.source, sample.checked_at_ms, sample.result?.run_id].join(":")}
+            data-attention={sample.outcome === "down"}>
+            {[
+              time(sample.checked_at_ms),
+              outcomeLabel(sample),
+              reasonLabel(sample.reason) || "—",
+              sample.status_code ?? "—",
+              time(sample.tls_expires_at_ms),
+              probeDuration(sample) ?? "—",
+              sample.detail || "—",
+            ].map((cell) => (
+              <td>{cell}</td>
+            ))}
+          </tr>
+        ))}
+      </DataTable>
+    </div>
   );
 }
 

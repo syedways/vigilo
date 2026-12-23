@@ -322,6 +322,7 @@ svg [data-tone="bad"] {
   min-width: 62rem;
   table-layout: fixed;
 }
+[id^="history-"] table,
 [data-focus="samples"] table {
   min-width: 48rem;
 }

@@ -1411,7 +1411,7 @@ describe("Interactive dashboard", () => {
   const zeroCounts = Object.fromEntries(spec.components.schemas.IncidentActionSummary.required.map(key => [key, 0]));
   const evidenceFields = { source: "host", reason: null, status_code: null, detail: null, suppressed_by: null, silenced_by: null, consecutive_failures: 1, consecutive_successes: 0 };
   const incidentFields = { ...evidenceFields, check_id: "backup", recovered_at_ms: null, last_success_at_ms: null, next_reminder_at_ms: null };
-  const action = { suppression_reason: null, completed_at_ms: null };
+  const action = { check_id: "backup", suppression_reason: null, completed_at_ms: null };
   const result = { duration_ms: null, status_code: null, error_code: null, detail: null };
   const notification = { ...action, event_kind: "open", destination: "alerts", destination_kind: "ntfy", last_status_code: null, last_error: null, next_attempt_at_ms: null };
   const automation = { id: 1, ...action, ...result, kind: "http_get", attempted_at_ms: null };
@@ -1644,7 +1644,7 @@ describe("Interactive dashboard", () => {
           if (q.has("cursor")) return jsonResponse({ notifications: [], next_cursor: null });
           return jsonResponse({
             notifications: Array(duplicate === "notifications" ? 2 : 1).fill({
-              ...notification, incident_id: wrongOwner ? 99 : Number(q.get("incident")), id: 7, destination: "alerts", destination_kind: "ntfy", event_kind: "open",
+              ...notification, check_id: conflict === "notificationCheck" ? "other" : incident.check_id, incident_id: wrongOwner ? 99 : Number(q.get("incident")), id: 7, destination: "alerts", destination_kind: "ntfy", event_kind: "open",
               attempt_count: 2, max_attempts: 3, status: "failed", created_at_ms: now,
             }),
             next_cursor: duplicate === "notifications" ? null : "n/1",
@@ -1656,21 +1656,21 @@ describe("Interactive dashboard", () => {
             return jsonResponse({}, 403);
           }
           if (mode !== 200) return jsonResponse({}, mode);
-          return jsonResponse({ attempts: [
-            { ...result, notification_id: wrongOwner ? 99 : 7, attempt_number: 3, attempted_at_ms: now + 200, outcome: "newer-attempt", duration_ms: 10 },
-            { ...result, notification_id: wrongOwner ? 99 : 7, attempt_number: 2, attempted_at_ms: now + 100, outcome: "failed", status_code: 502, detail: "HTTP 502", duration_ms: 15 },
-            { ...result, notification_id: wrongOwner ? 99 : 7, attempt_number: 1, attempted_at_ms: now, outcome: "interrupted", duration_ms: 0 },
+          return jsonResponse({ next_cursor: null, attempts: [
+            { ...result, id: 8, notification_id: wrongOwner ? 99 : 7, attempt_number: 3, attempted_at_ms: now + 200, outcome: "sent", detail: "newer-attempt", duration_ms: 10 },
+            { ...result, id: 2, notification_id: wrongOwner ? 99 : 7, attempt_number: 2, attempted_at_ms: now + 100, outcome: "retryable_error", status_code: 502, detail: "HTTP 502", duration_ms: 15 },
+            { ...result, id: 1, notification_id: wrongOwner ? 99 : 7, attempt_number: 1, attempted_at_ms: now, outcome: "interrupted", duration_ms: 0 },
           ] });
         case "/api/v1/automations":
           return jsonResponse({
             automations: ["succeeded", "failed", "uncertain", "suppressed", "dry_run"].map((status,i) => ({
-              ...automation, id: i+1, incident_id: Number(q.get("incident")), automation: conflict === "automation" ? "wake" : "wake-" + status, kind: "http_get", status, created_at_ms: now,
+              ...automation, check_id: conflict === "automationCheck" ? "other" : incident.check_id, id: i+1, incident_id: Number(q.get("incident")), automation: conflict === "automation" ? "wake" : "wake-" + status, kind: "http_get", status, created_at_ms: now,
             })),
             next_cursor: "a+1",
           });
         default:
           if (pathname.endsWith("/transitions")) return jsonResponse({ next_cursor: null, transitions: [
-            { ...incident, id: 100, source: conflict === "transition" ? "other" : incident.source, incident_id: Number(pathname.split("/")[4]), occurred_at_ms: now, from_state: "pending", to_state: "firing" },
+            { ...incident, id: 100, check_id: conflict === "transitionCheck" ? "other" : incident.check_id, source: conflict === "transition" ? "other" : incident.source, incident_id: Number(pathname.split("/")[4]), occurred_at_ms: now, from_state: "pending", to_state: "firing" },
             { ...incident, id: 99, incident_id: Number(pathname.split("/")[4]), occurred_at_ms: now - 500, from_state: "unknown", to_state: "pending" },
             ...Array.from({ length: olderTransitions ? 9 : 0 }, (_, i) => ({
               ...incident, id: 98-i, incident_id: 2, occurred_at_ms: now - 1000 - i, from_state: "unknown", to_state: "pending",
@@ -1708,7 +1708,7 @@ describe("Interactive dashboard", () => {
       const original = ui.main.textContent;
       expect(original.match(/2 failed/g)).toHaveLength(2);
       const detail = ui.main.querySelector("#incident-detail")!;
-      for (conflict of ["automation", "silence", "transition", "check", "source", "opened"]) {
+      for (conflict of ["transitionCheck", "notificationCheck", "automationCheck", "automation", "silence", "transition", "check", "source", "opened"]) {
         await live.refresh();
         expect(ui.live.textContent, conflict).toContain("Disconnected");
         expect(ui.main.querySelector("#incident-detail")).toBe(detail);
@@ -1950,7 +1950,7 @@ describe("Interactive dashboard", () => {
             return jsonResponse({ ...row, state: "recovered", recovered_at_ms: 2000 });
           case "/api/v1/incidents/4/transitions":
             return jsonResponse({ next_cursor: null, transitions: evidence === "transition" ? [
-              { ...evidenceFields, id: 1, incident_id: 4, from_state: "firing", to_state: "recovered", occurred_at_ms: 2000 },
+              { ...evidenceFields, check_id: "backup", id: 1, incident_id: 4, from_state: "firing", to_state: "recovered", occurred_at_ms: 2000 },
             ] : [] });
           case "/api/v1/notifications":
             return jsonResponse({ next_cursor: null, notifications: evidence === "notification" || evidence === "superseded opening" ? [{
@@ -2360,11 +2360,11 @@ describe("Interactive dashboard", () => {
     "preserves %s during takeover and flags exceptions beyond the first ten rows", async selector => {
     const ui = createDomHarness("incidents", "http://localhost/incidents?incident=4");
     const host = ui.main.querySelector("[data-vigilo-incidents]")!;
-    host.innerHTML = '<article data-owner="notification:7" data-notification="4:alerts:ntfy:open:2000:2"><details open><summary id="attempts-7" tabindex="0">1/2</summary><table><tr data-owner="attempt:7:2"><td>Obsolete attempt</td></tr><tr data-owner="attempt:7:1"><td>Server attempt</td></tr></table></details></article>';
+    host.innerHTML = '<article data-owner="notification:7" data-notification="4:alerts:ntfy:open:2000:2"><details open><summary id="attempts-7" tabindex="0">1/2</summary><div id="history-7" class="table-scroll" tabindex="0"><table><tr data-owner="attempt:7:2"><td>Obsolete attempt</td></tr><tr data-owner="attempt:7:1"><td>Server attempt</td></tr></table></div></details></article>';
     let destination = "alerts";
     let failAttempts = true;
     let firstCount = 1;
-    let newerAttempt = 2;
+    let malformed = "";
     let pending: Promise<void> | undefined;
     let attemptRequests = 0;
     host.insertAdjacentHTML("beforeend", '<a id="incident-4" href="?incident=4">4</a><a id="older-firing" href="?cursor=old">Older</a>');
@@ -2399,10 +2399,18 @@ describe("Interactive dashboard", () => {
           attemptRequests++;
           if (pending) await pending;
           if (failAttempts) return jsonResponse({}, 503);
-          return jsonResponse({ attempts: [
-            { ...result, notification_id: 7, attempt_number: 1, attempted_at_ms: 1000, outcome: "interrupted" },
-            { ...result, notification_id: 7, attempt_number: newerAttempt, attempted_at_ms: 2000, outcome: "interrupted" },
-          ] });
+          const attempts = [
+            { ...result, id: 3, duration_ms: 0, notification_id: 7, attempt_number: 2, attempted_at_ms: 2000, outcome: "interrupted" },
+            { ...result, id: 1, duration_ms: 0, notification_id: 7, attempt_number: 1, attempted_at_ms: 1000, outcome: "interrupted" },
+          ];
+          switch (malformed) {
+            case "duplicate": attempts[0]!.id = 1; break;
+            case "ascending": attempts[1]!.id = 4; break;
+            case "numbers": attempts[0]!.attempt_number = 1; attempts[1]!.attempt_number = 2; break;
+            case "gap": attempts[0]!.attempt_number = 3; break;
+            case "outcome": attempts[0]!.outcome = "unknown"; break;
+          }
+          return jsonResponse({ attempts, next_cursor: malformed === "cursor" ? "more" : null });
         case "/api/v1/automations":
           return jsonResponse({ next_cursor: null, automations: incidents.map((_, i) => ({
             ...automation, id: i+1, incident_id: 4, automation: "wake-" + i, created_at_ms: 2000,
@@ -2448,12 +2456,13 @@ describe("Interactive dashboard", () => {
       expect(host.textContent).toContain("Server attempt");
       expect(host.textContent).toContain("Could not load attempts");
       failAttempts = false;
-      newerAttempt = 3;
-      retry().click();
-      await Bun.sleep(0);
-      expect(host.textContent).toContain("Could not load attempts");
-      expect(host.textContent).toContain("Server attempt");
-      newerAttempt = 2;
+      for (malformed of ["duplicate", "ascending", "numbers", "gap", "outcome", "cursor"]) {
+        retry().click();
+        await Bun.sleep(0);
+        expect(host.textContent, malformed).toContain("Could not load attempts");
+        expect(host.textContent, malformed).toContain("Server attempt");
+      }
+      malformed = "";
       retry().click();
       await Bun.sleep(0);
       expect(host.querySelector('[data-owner="attempt:7:1"] td:nth-child(4)')?.textContent).toBe("interrupted");
@@ -2469,9 +2478,16 @@ describe("Interactive dashboard", () => {
       await Bun.sleep(0);
       expect(host.querySelector('[data-owner="attempt:7:1"] td:nth-child(4)')?.textContent).toBe("interrupted");
       expect(host.textContent).not.toContain("Server attempt");
+      const scroller = host.querySelector('[data-owner="attempt:7:1"]')!.closest<HTMLElement>(".table-scroll")!;
+      expect(scroller.tabIndex).toBe(0);
+      scroller.focus();
+      scroller.scrollLeft = 121;
       firstCount = 2;
       await live.refresh();
       await Bun.sleep(0);
+      expect(document.activeElement).toBe(scroller);
+      expect(scroller.scrollLeft).toBe(121);
+      expect(scroller.querySelector("tbody tr")?.getAttribute("data-owner")).toBe("attempt:7:1");
       const second = () => host.querySelector('[data-owner="attempt:7:2"]');
       expect(second()).not.toBeNull();
       const rollback = Promise.withResolvers<void>();

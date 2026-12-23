@@ -131,6 +131,7 @@ const INCIDENTS_CONTENT = "{{define \"content\"}}
               {{if .AttemptRows}}
                 <details>
                   <summary id='attempts-{{.Id}}'>{{.Attempts}}</summary>
+                  <div id='history-{{.Id}}' class='table-scroll' role='region' aria-labelledby='attempts-{{.Id}}' tabindex='0'>
                   <table>
                     <thead>
                       <tr>
@@ -145,17 +146,18 @@ const INCIDENTS_CONTENT = "{{define \"content\"}}
                     <tbody>
                       {{$notification := .Id}}
                       {{range .AttemptRows}}
-                      <tr data-owner='attempt:{{$notification}}:{{.Number}}'>
+                      <tr data-owner='attempt:{{$notification}}:{{.Number}}' data-version='{{.Id}}'>
                         <td>#{{.Number}}</td>
                         <td>{{template \"stamp\" .AttemptedAt}}</td>
                         <td>{{.Duration}}</td>
-                        <td>{{.Outcome}}</td>
+                        <td>{{.Outcome}}{{if .ErrorCode}}<small> {{.ErrorCode}}</small>{{end}}</td>
                         <td>{{if .StatusCode}}{{.StatusCode}}{{else}}&mdash;{{end}}</td>
                         <td>{{if .Detail}}{{.Detail}}{{else}}&mdash;{{end}}</td>
                       </tr>
                       {{end}}
                     </tbody>
                   </table>
+                  </div>
                 </details>
               {{else}}
                 {{.Attempts}}
@@ -292,10 +294,12 @@ pub struct TransitionSummary {
 }
 
 pub struct AttemptSummary {
+  pub id: int64,
   pub number: int,
   pub attempted_at: string,
   pub duration: string,
   pub outcome: string,
+  pub error_code: string,
   pub status_code: string,
   pub detail: string,
 }
@@ -708,10 +712,12 @@ fn notification_summary(
   let mut attempt_rows = raw_attempts.map(|row| {
     let att = attempt_info(row)
     AttemptSummary {
+      id: att.id,
       number: att.attempt_number,
       attempted_at: format_utc_timestamp(att.attempted_at_ms),
       duration: f"{att.duration_ms}ms",
       outcome: att.outcome,
+      error_code: att.detail.map_or("", |_| att.error_code.unwrap_or("")),
       status_code: att.status_code.map_or("", strconv.Itoa),
       detail: action_detail_label(att.error_code, att.detail),
     }

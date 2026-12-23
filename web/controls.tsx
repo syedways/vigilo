@@ -89,20 +89,18 @@ export function ToggleGroup<T extends string>(props: {
   );
 }
 
-export function DataTable({ columns, children, focus }: { columns: string[]; children?: Child; focus?: string }) {
+export function DataTable({ columns, children }: { columns: string[]; children?: Child }) {
   return (
-    <div class="table-scroll" data-focus={focus} tabindex={focus && 0}>
-      <table>
-        <thead>
-          <tr>
-            {columns.map((title) => (
-              <th scope="col">{title}</th>
-            ))}
-          </tr>
-        </thead>
-        <tbody>{children}</tbody>
-      </table>
-    </div>
+    <table>
+      <thead>
+        <tr>
+          {columns.map((title) => (
+            <th scope="col">{title}</th>
+          ))}
+        </tr>
+      </thead>
+      <tbody>{children}</tbody>
+    </table>
   );
 }
 

@@ -29,10 +29,10 @@ function elapsed(start: number, end: number) {
 }
 
 const bool = (value: unknown) => typeof value === "boolean";
+const related = { id: positive, check_id: identity, incident_id: positive };
 const isTransition = shape({
-  id: positive,
+  ...related,
   ...evidenceFields,
-  incident_id: positive,
   occurred_at_ms: timestamp,
   from_state: text,
   to_state: text,
@@ -45,13 +45,15 @@ const resultFields = {
 };
 const isAttempt = shape({
   ...resultFields,
+  id: positive,
+  duration_ms: nonnegative,
   notification_id: positive,
   attempt_number: positive,
   attempted_at_ms: timestamp,
-  outcome: text,
+  outcome: (v): v is string => text(v) && ["sent", "retryable_error", "permanent_error", "interrupted"].includes(v),
 });
 const actionFields = {
-  incident_id: positive,
+  ...related,
   status: text,
   suppression_reason: maybeText,
   created_at_ms: timestamp,
@@ -59,7 +61,6 @@ const actionFields = {
 };
 const isNotification = shape({
   ...actionFields,
-  id: positive,
   event_kind: text,
   destination: text,
   destination_kind: text,
@@ -70,7 +71,6 @@ const isNotification = shape({
   next_attempt_at_ms: maybeTime,
 });
 const isAutomation = shape({
-  id: positive,
   ...actionFields,
   ...resultFields,
   automation: text,
@@ -107,7 +107,7 @@ const isSummaries = shape({ dry_run: bool, summaries: list(shape({ incident_id: 
 const isTransitions = shape({ transitions: list(isTransition), next_cursor: cursor });
 const isNotifications = shape({ notifications: list(isNotification), next_cursor: cursor });
 const isAutomations = shape({ automations: list(isAutomation), next_cursor: cursor });
-const isAttempts = shape({ attempts: list(isAttempt) });
+const isAttempts = shape({ attempts: list(isAttempt), next_cursor: (v) => v === null });
 const isSilences = shape({ silences: list(isSilence) });
 type Notification = Decoded<typeof isNotification>;
 type Evidence = Incident | Decoded<typeof isTransition>;
@@ -216,14 +216,13 @@ async function readDetail(load: Load, selected: number, params: URLSearchParams,
   ]);
   if (notifications.notifications.some((n) => n.attempt_count > n.max_attempts || n.max_attempts > 20))
     throw new Error("Invalid retry budget");
-  requireUniqueIds(notifications.notifications.map((row) => row.id));
   requireUniqueIds(automations.automations.map((row) => row.automation));
-  requireUniqueIds(automations.automations.map((row) => row.id));
-  requireUniqueIds(transitions.transitions.map((row) => row.id));
   if (transitions.transitions.some((step) => step.source !== item.source))
     throw new Error("Transition source mismatch");
   for (const rows of [transitions.transitions, notifications.notifications, automations.automations]) {
-    if (rows.some((row) => row.incident_id !== selected)) throw new Error("Incident ID mismatch");
+    requireUniqueIds(rows.map((row) => row.id));
+    if (rows.some((row) => row.incident_id !== selected || row.check_id !== item.check_id))
+      throw new Error("Incident ID mismatch");
   }
   return { item, transitions, notifications, automations };
 }
@@ -392,19 +391,23 @@ export function initIncidents(doc: Document = document, fetchFn: typeof fetch = 
       const load = live.loader(controller.signal);
       const page = await load("/api/v1/notifications/" + n.id + "/attempts", isAttempts);
       if (controller.signal.aborted) return;
-      requireUniqueIds(page.attempts.map((a) => a.attempt_number));
-      if (page.attempts.some((a) => a.notification_id !== n.id || a.attempt_number > n.max_attempts))
-        throw new Error("Invalid attempt");
-      const rows = page.attempts.filter((a) => a.attempt_number <= n.attempt_count);
-      if (rows.length !== n.attempt_count) throw new Error("Incomplete attempts");
+      const rows = page.attempts.toReversed();
+      if (
+        rows.length < n.attempt_count ||
+        rows.length > n.max_attempts ||
+        rows.some(
+          (a, i) => a.notification_id !== n.id || a.attempt_number !== i + 1 || (i > 0 && a.id <= rows[i - 1]!.id),
+        )
+      )
+        throw new Error("Invalid attempts");
       const selection = rememberSelection(panel);
       panel.replaceChildren(
         <DataTable columns={["Attempt", "Time", "Duration", "Outcome", "HTTP status", "Detail"]}>
-          {rows.toReversed().map((a) => (
-            <tr data-owner={"attempt:" + n.id + ":" + a.attempt_number}>
-              <td>#{a.attempt_number}</td>
+          {rows.slice(0, n.attempt_count).map((a) => (
+            <tr data-owner={"attempt:" + n.id + ":" + a.attempt_number} data-version={a.id}>
+              <td>{"#" + a.attempt_number}</td>
               <td>{time(a.attempted_at_ms)}</td>
-              <td>{a.duration_ms === null ? "—" : a.duration_ms + "ms"}</td>
+              <td>{a.duration_ms + "ms"}</td>
               <td>
                 {a.outcome}
                 {a.detail && a.error_code && <small> {a.error_code}</small>}
@@ -443,14 +446,15 @@ export function initIncidents(doc: Document = document, fetchFn: typeof fetch = 
   function attemptHistory(n: Notification) {
     const count = n.attempt_count + " of " + n.max_attempts + " attempts";
     if (!n.attempt_count) return <div>{count}</div>;
-    if (!expanded.has(n.id)) {
-      const summary = host?.querySelector("details[open] > #attempts-" + n.id);
-      if (summary) void loadAttempts(n, <div class="table-scroll">{summary.nextElementSibling}</div>);
-    }
+    // Keep the scroller through first takeover and later table replacements.
     const entry = expanded.get(n.id);
-    const panel = entry?.panel ?? <div />;
-    if (entry && entry.count !== n.attempt_count) void loadAttempts(n, panel);
-    const action = <span>{entry ? "Hide" : "Show"}</span>;
+    const id = "attempts-" + n.id;
+    const initial = host?.querySelector("details[open] > #" + id)?.nextElementSibling;
+    const panel = entry?.panel ?? initial ?? (
+      <div id={"history-" + n.id} class="table-scroll" role="region" aria-labelledby={id} tabindex="0" hidden />
+    );
+    if (initial || (entry && entry.count !== n.attempt_count)) void loadAttempts(n, panel);
+    const action = <span>{entry || initial ? "Hide" : "Show"}</span>;
     const toggle = (event: MouseEvent & { currentTarget: Element }) => {
       const open = expanded.get(n.id);
       if (open) {
@@ -460,12 +464,13 @@ export function initIncidents(doc: Document = document, fetchFn: typeof fetch = 
       } else {
         void loadAttempts(n, panel);
       }
+      panel.toggleAttribute("hidden", !!open);
       event.currentTarget.setAttribute("aria-expanded", String(!open));
       action.textContent = open ? "Show" : "Hide";
     };
     return (
       <div>
-        <button type="button" id={"attempts-" + n.id} aria-expanded={String(!!entry)} onClick={toggle}>
+        <button type="button" id={id} aria-expanded={String(!!(entry || initial))} onClick={toggle}>
           {action} {count}
           <span class="sr-only">
             {" "}
@@ -693,6 +698,8 @@ export function initIncidents(doc: Document = document, fetchFn: typeof fetch = 
     );
     const active = doc.activeElement;
     const restore = rememberView(host, "#incident-list");
+    // Browsers reset scroll offsets when the open panels are reparented.
+    const offsets = Array.from(host.querySelectorAll("[id^=history-]"), (el) => [el, el.scrollLeft] as const);
     const focusId = active && host.contains(active) ? active.getAttribute("id") : null;
     // Retain only disclosures that were visible before this poll. Respect “Show less”.
     const visible = new Set(
@@ -793,6 +800,7 @@ export function initIncidents(doc: Document = document, fetchFn: typeof fetch = 
       const key = list.dataset.list!;
       limitList(list, expandedLists, key, key === "transitions", visible);
     }
+    for (const [el, x] of offsets) el.scrollLeft = x;
     const retry =
       focusId?.startsWith("retry-") && !doc.getElementById(focusId)
         ? doc.getElementById("attempts-" + focusId.slice(6))
