@@ -1,11 +1,11 @@
 /** @jsxRuntime classic */
 /** @jsx h */
 /** @jsxFrag Fragment */
-import { localizeTimes, time } from "./time";
+import { localizeTimes, relative, time } from "./time";
 import { limitList } from "./controls";
 import { Fragment, h } from "./dom";
 import { type Load, startLive } from "./live";
-import { cursor, formatDurationMs, reasonLabel, record, nonnegative, identity, timestamp } from "./model";
+import { cursor, formatUptime, formatDurationMs, reasonLabel, record, nonnegative, identity, timestamp } from "./model";
 import {
   type Incident,
   incidentTitle,
@@ -498,12 +498,21 @@ export function initIncidents(doc: Document = document, fetchFn: typeof fetch = 
           </span>
         </div>
         <p class="detail-id">
-          {item.check_id !== item.check_name && <code>{item.check_id}</code>} <span>Source {item.source}</span>
+          <a href={"/checks?check=" + encodeURIComponent(item.check_id)}>
+            Check <code>{item.check_id}</code>
+          </a>{" "}
+          <span>Source {item.source}</span>
         </p>
         <dl class="detail-grid">
           <div>
             <dt>Opened</dt>
             <dd>{time(item.opened_at_ms)}</dd>
+          </div>
+          <div>
+            <dt>Duration</dt>
+            <dd data-opened={item.recovered_at_ms === null ? item.opened_at_ms : null}>
+              {formatUptime((item.recovered_at_ms ?? Date.now()) - item.opened_at_ms)}
+            </dd>
           </div>
           {item.last_success_at_ms != null && (
             <div>
@@ -674,13 +683,10 @@ export function initIncidents(doc: Document = document, fetchFn: typeof fetch = 
                           <div>{labels.get(i.id)}</div>
                         </div>
                         <div class="card-label">
-                          {pinned !== i.id && (
-                            <>
-                              <span>Opened {time(i.opened_at_ms)}</span>
-                              {i.next_reminder_at_ms != null && (
-                                <span>Next reminder {time(i.next_reminder_at_ms)}</span>
-                              )}
-                            </>
+                          <span>Opened {relative(i.opened_at_ms)}</span>
+                          {i.recovered_at_ms != null && <span>Recovered {relative(i.recovered_at_ms)}</span>}
+                          {i.next_reminder_at_ms != null && (
+                            <span>Next reminder {relative(i.next_reminder_at_ms)}</span>
                           )}
                         </div>
                       </article>
@@ -737,7 +743,9 @@ export function initIncidents(doc: Document = document, fetchFn: typeof fetch = 
 
   const live = startLive(doc, fetchFn, {
     popstate: () => navigate(),
-    tick() {
+    tick(state, now) {
+      const duration = host.querySelector<HTMLElement>("[data-opened]");
+      if (duration && state === "live") duration.textContent = formatUptime(now - Number(duration.dataset.opened));
       if (loading.isConnected && (!pending || pending.aborted)) loading.replaceWith(retry);
     },
     unauthorized() {

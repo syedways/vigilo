@@ -1,11 +1,13 @@
 /** @jsxRuntime classic */
 /** @jsx h */
-import { localTime, localizeTimes, time } from "./time";
+import { localTime, localizeTimes, relative } from "./time";
 import { type Incident, isIncidents, incidentTitle, overviewSources } from "./incident";
-import { focusRestorer, inventory, overviewGroups, type Inventory } from "./inventory";
+import { focusRestorer, inventory, type Inventory } from "./inventory";
 import { startLive } from "./live";
 import { h } from "./dom";
 import {
+  checkGroup,
+  agentStatus,
   type AgentInfo,
   type ReportKind,
   inventoryKinds,
@@ -28,19 +30,52 @@ export function initDashboard(doc: Document = document, fetchFn: typeof fetch = 
   const sources = new Map<string, string | null>();
   const kinds = new Map<string, ReportKind>();
   let uptimeClock: UptimeClock | undefined;
-  const groups = inventory(doc, state, { overview: overviewGroups() });
+  const groups = inventory(doc, state);
   const mount = main.querySelector<HTMLElement>("[data-vigilo-overview]") ?? main;
   const footerMeta = main.querySelector<HTMLElement>("[data-vigilo-server-meta]");
 
   const incidentsHost = <div data-vigilo-incidents="" />;
-  const agentsEl = <a href="/agents" />;
+  const checkCount = <strong />;
+  const issues = <a href="/checks?status=attention" />;
+  const pendingLink = <a href="/checks?status=pending" />;
+  const allHealthy = <span>All checks healthy</span>;
+  const incidentsCount = <strong />;
+  const onlineCount = <strong />;
+  const agentNotes = <span />;
+  const agentsEl = (
+    <a href="/agents">
+      <span>Agents online</span>
+      {onlineCount}
+      {agentNotes}
+    </a>
+  );
+  const health = doc.createElement("progress");
+  health.setAttribute("aria-label", "Healthy checks");
   const uptimeEl = <span />;
 
   const overview = (
     <div class="overview">
+      <div class="metrics">
+        <div>
+          <a href="/checks?status=up">Healthy checks</a>
+          {checkCount}
+          {health}
+          <span>
+            {allHealthy}
+            {issues}
+            {pendingLink}
+          </span>
+        </div>
+        <a href="/incidents?state=firing">
+          <span>Open incidents</span>
+          {incidentsCount}
+          <span>View open incidents</span>
+        </a>
+        {agentsEl}
+      </div>
       <section class="open-incidents">
         <div id="open-incidents" class="history-header">
-          <h2>Open incidents</h2>
+          <h2>Latest open incidents</h2>
           <a href="/incidents?state=firing">View all</a>
         </div>
         {incidentsHost}
@@ -48,13 +83,41 @@ export function initDashboard(doc: Document = document, fetchFn: typeof fetch = 
       {groups.toolbar}
       {groups.host}
       <div class="server-meta">
-        {agentsEl}
         <span>Server uptime {uptimeEl}</span>
       </div>
     </div>
   );
 
-  const updateView = () => {
+  function updateSummary(more: boolean) {
+    const { checks, agents, incidents } = state;
+    const healthy = checks.filter((c) => checkGroup(c) === "up").length;
+    const pending = checks.filter((c) => checkGroup(c) === "pending").length;
+    const stale = checks.filter((c) => c.stale).length;
+    const skipped = checks.filter((c) => c.latest?.outcome === "skipped").length;
+    const failed = checks.filter((c) => c.latest?.outcome === "down").length;
+    checkCount.textContent = checks.length ? `${healthy} / ${checks.length}` : "No checks";
+    health.hidden = !checks.length;
+    health.max = checks.length || 1;
+    health.value = healthy;
+    const issueText = [failed && failed + " failed", stale && stale + " stale", skipped && skipped + " skipped"]
+      .filter(Boolean)
+      .join(", ");
+    if ((doc.activeElement === issues && !issueText) || (doc.activeElement === pendingLink && !pending))
+      doc.getElementById("check-search")?.focus();
+    allHealthy.toggleAttribute("hidden", !checks.length || healthy !== checks.length);
+    issues.toggleAttribute("hidden", !issueText);
+    issues.textContent = issueText;
+    pendingLink.toggleAttribute("hidden", !pending);
+    pendingLink.textContent = pending ? pending + " pending" : "";
+    incidentsCount.textContent = more ? "More than " + incidents.length : String(incidents.length);
+    incidentsCount.setAttribute("data-tone", incidents.length ? "bad" : "ok");
+    const offline = agents.filter((a) => agentStatus(a) === "offline").length;
+    const never = agents.filter((a) => agentStatus(a) === "never_seen").length;
+    onlineCount.textContent = `${agents.length - offline - never} / ${agents.length}`;
+    agentNotes.textContent = offline || never ? `${offline} offline, ${never} never seen` : "All connected";
+    onlineCount.setAttribute("data-tone", offline || never ? "warn" : "ok");
+  }
+  const updateView = (more: boolean) => {
     if (!overview.isConnected) mount.replaceChildren(overview);
     const restore = focusRestorer(doc, incidentsHost);
     const section = incidentsHost.closest("section")!;
@@ -74,7 +137,7 @@ export function initDashboard(doc: Document = document, fetchFn: typeof fetch = 
             {reasonLabel(item.reason)}
             {item.status_code && " HTTP " + item.status_code}
           </strong>
-          <span>Opened {time(item.opened_at_ms)}</span>
+          <span>Opened {relative(item.opened_at_ms)}</span>
         </article>
       )),
     );
@@ -82,7 +145,7 @@ export function initDashboard(doc: Document = document, fetchFn: typeof fetch = 
     footerMeta?.remove();
     if (state.server) uptimeEl.setAttribute("title", "Started " + localTime(state.server.started_at_ms));
     agentsEl.toggleAttribute("hidden", !state.agents.length);
-    agentsEl.textContent = `Agents online ${state.agents.filter((agent) => agent.online).length}/${state.agents.length}`;
+    updateSummary(more);
     groups.render();
   };
 
@@ -119,7 +182,7 @@ export function initDashboard(doc: Document = document, fetchFn: typeof fetch = 
       uptimeClock = syncUptimeClock(uptimeClock, status.server, Date.now());
       state.checks = status.checks;
       state.agents = status.agents;
-      updateView();
+      updateView(Boolean(firing.next_cursor));
     },
   });
 }

@@ -16,6 +16,7 @@ import {
   checkOutcomeLabel,
   checkOutcomeTone,
   formatDurationMs,
+  formatUptime,
   formatExpectedStatus,
   formatTlsExpiry,
   kindLabel,
@@ -138,9 +139,10 @@ function ChartCard({ title, sub, kpi, children }: { title: string; sub: string; 
   return (
     <figure>
       <div class="history-header">
-        <h3 title={sub}>{title}</h3>
+        <h3>{title}</h3>
         <strong>{kpi}</strong>
       </div>
+      <p class="chart-summary">{sub}</p>
       {children}
     </figure>
   );
@@ -158,8 +160,11 @@ function detailRow(label: string, ...children: Child[]) {
 function AvailabilityStrip({ stats }: { stats: SampleStats }) {
   const slots = buildAvailabilitySlots(stats.chronological);
   const pctLabel = `${stats.availabilityPct!.toFixed(1)}%`;
-  const countLabel = `${stats.up}/${stats.total} up`;
-  const windowLabel = stats.spanMs > 0 ? " over " + formatDurationMs(stats.spanMs) : "";
+  const countLabel = `${stats.up} of ${stats.total} passed`;
+  const windowLabel =
+    stats.spanMs > 0
+      ? " over " + (stats.spanMs < 60000 ? formatDurationMs(stats.spanMs) : formatUptime(stats.spanMs))
+      : " at one observation time";
 
   const width = 600;
   const height = 40;
@@ -169,9 +174,9 @@ function AvailabilityStrip({ stats }: { stats: SampleStats }) {
 
   const readout = chartReadout();
   return (
-    <ChartCard title="Availability" sub={countLabel + windowLabel} kpi={pctLabel}>
+    <ChartCard title="Sample pass rate" sub={countLabel + windowLabel} kpi={pctLabel}>
       <svg class="avail-svg" viewBox={`0 0 ${width} ${height}`} role="group" aria-labelledby="availability">
-        <title id="availability">{`Availability: ${pctLabel} (${countLabel})`}</title>
+        <title id="availability">{`Sample pass rate: ${pctLabel} (${countLabel})`}</title>
         <desc>{`${stats.up} passing and ${stats.down} failing samples. Short bars failed. Medium bars are mixed.`}</desc>
         {slots.map((slot, idx) => {
           const x = round1(idx * step + gap / 2);
@@ -204,10 +209,16 @@ function LatencyChart({ stats }: { stats: SampleStats }) {
   const pad = { top: 14, right: 12, bottom: 26, left: 40 + 9 * String(stats.maxMs).length };
   const series = buildLatencySeries(stats.chronological, width, height, pad);
 
-  const latency = `Minimum ${stats.minMs} ms, median ${stats.medianMs} ms, 95th percentile ${stats.p95Ms} ms, maximum ${stats.maxMs} ms`;
+  const successes = summarizeSamples(stats.chronological.filter((s) => s.outcome === "up"));
+  const latency = successes.total
+    ? `Successful probes · median ${successes.medianMs} ms · p95 ${successes.p95Ms} ms`
+    : "No successful probes";
   const readout = chartReadout();
   return (
-    <ChartCard title="Latency" sub={latency} kpi={`${stats.latestMs ?? 0} ms`}>
+    <ChartCard
+      title="Probe durations"
+      sub={latency}
+      kpi={stats.down ? `${stats.down} failed` : `${stats.total} passed`}>
       <svg class="chart-svg" viewBox={`0 0 ${width} ${height}`} role="group" aria-labelledby="latency">
         <title id="latency">{`Latency for ${stats.total} samples`}</title>
         <desc>{latency}. Outlined squares show failures.</desc>
@@ -436,6 +447,10 @@ export function CheckDetailPanel({
         {detail && detailRow("Source", detail.source)}
       </dl>
 
+      {detail && !samples.length && <p>No observations yet.</p>}
+      {samples.length > stats.total && (
+        <p>{samples.length - stats.total} skipped. Skipped results are excluded from the pass rate.</p>
+      )}
       {stats.total > 0 && (
         <div class="charts-grid">
           <AvailabilityStrip stats={stats} />

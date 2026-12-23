@@ -1,6 +1,6 @@
 /** @jsxRuntime classic */
 /** @jsx h */
-import { localTime } from "./time";
+import { localTime, relativeTime } from "./time";
 import { h } from "./dom";
 import { type ConnectionState, deriveConnectionState, nextBackoffMs, selectStatusMessage } from "./model";
 
@@ -26,6 +26,9 @@ export function startLive(doc: Document, fetchFn: typeof fetch, view: LiveView) 
   let lastOkMs: number | undefined;
   const failures = () => (conn.kind === "disconnected" ? conn.failures : 0);
   const pillEl = <span class="pill">Connecting</span>;
+  const freshness = doc.createElement("span");
+  freshness.className = "freshness";
+  freshness.hidden = true;
   const pauseBtn = (
     <button
       type="button"
@@ -45,6 +48,7 @@ export function startLive(doc: Document, fetchFn: typeof fetch, view: LiveView) 
   );
   liveHost.replaceChildren(
     pillEl,
+    freshness,
     pauseBtn,
     <button type="button" onClick={() => void poll(true)}>
       Refresh
@@ -65,6 +69,16 @@ export function startLive(doc: Document, fetchFn: typeof fetch, view: LiveView) 
     const eff = deriveConnectionState({ paused, conn: conn.kind, sinceMs: lastOkMs ?? connectedAt, nowMs });
     view.tick?.(eff, nowMs);
     const info = selectStatusMessage(eff, failures());
+    if (lastOkMs !== undefined && conn.kind !== "unauthorized") {
+      freshness.hidden = false;
+      const age = "Updated " + relativeTime(lastOkMs, nowMs);
+      if (freshness.textContent !== age) freshness.textContent = age;
+      freshness.setAttribute("title", localTime(lastOkMs));
+    } else freshness.hidden = true;
+    for (const node of doc.querySelectorAll<HTMLElement>("time[data-relative]")) {
+      const label = relativeTime(Number(node.dataset.relative), nowMs);
+      if (node.firstChild && node.textContent !== label) node.firstChild.nodeValue = label;
+    }
     pillEl.textContent = info.label;
     pillEl.setAttribute("data-tone", info.tone);
     pauseBtn.textContent = paused ? "Resume" : "Pause";

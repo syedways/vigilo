@@ -22,7 +22,7 @@
   box-sizing: border-box;
 }
 body {
-  max-width: 76rem;
+  max-width: 86rem;
   margin: auto;
   padding: 0 1.25rem 2.5rem;
 }
@@ -58,7 +58,7 @@ header,
 }
 header {
   gap: 0.75rem 1.5rem;
-  padding-block: 0.75rem;
+  padding-block: 1rem;
   border-bottom: var(--border);
 }
 .brand-nav > a {
@@ -81,14 +81,6 @@ a {
   outline-offset: 2px;
 }
 
-h1 {
-  margin: 1rem 0 0.75rem;
-  font-size: clamp(1.75rem, 4vw, 2.5rem);
-}
-h2 {
-  margin: 1.5rem 0 0.65rem;
-  font-size: 1.125rem;
-}
 dl,
 table {
   font-variant-numeric: tabular-nums;
@@ -98,9 +90,6 @@ dd {
 }
 .live-bar button {
   min-width: 5rem;
-}
-.live-bar .pill {
-  min-width: 8.5rem;
 }
 .pill:not([data-tone="ok"]) {
   padding: 0.1rem 0.25rem;
@@ -198,9 +187,6 @@ td {
 }
 thead {
   color: var(--muted);
-}
-tbody tr:nth-child(odd) {
-  background: var(--surface);
 }
 tr,
 .event {
@@ -317,10 +303,11 @@ svg [data-tone="bad"] {
 }
 .timeline {
   padding-left: 1.25rem;
-  list-style: square;
+  border-inline-start: 2px solid var(--line);
+  list-style: none;
 }
 .timeline li {
-  padding: 0.3rem;
+  padding: 0.5rem 0;
 }
 [data-vigilo-sources] table {
   min-width: 62rem;
@@ -436,4 +423,183 @@ svg [data-tone="bad"] {
 }
 .detail-id span {
   margin-inline-start: 0.5rem;
+}
+
+.brand-nav {
+  gap: 1rem 1.75rem;
+}
+.brand-nav > a {
+  color: var(--accent);
+  font-size: 1.25rem;
+  letter-spacing: -0.03em;
+}
+nav a {
+  padding-block: 0.4rem;
+}
+nav [aria-current],
+button[aria-pressed="true"] {
+  color: var(--accent);
+}
+button[aria-pressed="true"] {
+  text-decoration: none;
+  background: color-mix(in srgb, var(--accent) 12%, var(--surface));
+}
+h1 {
+  font-size: clamp(1.55rem, 3vw, 2.1rem);
+  letter-spacing: -0.025em;
+  margin: 1.35rem 0 1rem;
+}
+.metrics {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 15rem), 1fr));
+  gap: 1rem;
+  margin: 1rem 0 1.4rem;
+}
+.metrics > *,
+.open-incidents,
+.check-detail,
+[data-vigilo-sources] section,
+.group,
+[data-vigilo-agents] .table-scroll,
+#incident-list section {
+  background: var(--surface);
+  border: var(--border);
+  border-radius: 0.8rem;
+  padding: clamp(0.75rem, 1.7vw, 1.25rem);
+  margin-block: 1rem;
+  min-width: 0;
+}
+.metrics > * {
+  display: flex;
+  flex-direction: column;
+  align-items: start;
+  justify-content: flex-start;
+  gap: 0.35rem;
+  color: inherit;
+  text-decoration: none;
+  margin: 0;
+}
+.metrics > a:hover span:first-child {
+  text-decoration: underline;
+}
+.metrics strong {
+  font-size: 1.7rem;
+  line-height: 1.3;
+  letter-spacing: -0.02em;
+  font-variant-numeric: tabular-nums;
+}
+.metrics strong[data-tone] {
+  background: none;
+}
+.metrics strong[data-tone="ok"],
+.pill[data-tone="ok"] {
+  color: var(--ok);
+}
+.metrics span:last-child,
+.group-health,
+.chart-summary,
+.result-count,
+.freshness {
+  font-size: 0.875rem;
+  color: var(--muted);
+}
+.metrics span a:not([hidden]) + a,
+.group-health {
+  margin-inline-start: 0.7rem;
+}
+.metrics progress {
+  width: 100%;
+  height: 0.55rem;
+  accent-color: var(--ok);
+}
+.group h2,
+[data-vigilo-sources] h2,
+#incident-list h2 {
+  margin-top: 0;
+}
+.group details + details,
+.event + .event {
+  border-top: var(--border);
+}
+thead {
+  background: color-mix(in srgb, var(--accent) 7%, var(--surface));
+  font-size: 0.85rem;
+}
+tbody tr + tr {
+  border-top: var(--border);
+}
+td,
+th {
+  vertical-align: top;
+}
+.pill {
+  display: inline-block;
+  border-radius: 0.35rem;
+}
+.pill[data-tone="ok"] {
+  background: color-mix(in srgb, var(--ok) 10%, var(--surface));
+  padding: 0.1rem 0.35rem;
+}
+figure {
+  background: color-mix(in srgb, var(--accent) 4%, var(--surface));
+  padding: 1rem;
+  border-radius: 0.6rem;
+}
+.chart-summary {
+  margin-bottom: 0.8rem;
+}
+.live-bar {
+  font-size: 0.875rem;
+}
+@media (max-width: 760px) {
+  .metrics {
+    gap: 0.6rem;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .overview .metrics > div:first-child {
+    grid-column: 1/-1;
+  }
+  .metrics strong {
+    font-size: 1.3rem;
+  }
+  .metrics > * {
+    font-size: 0.9rem;
+  }
+  .live-bar {
+    width: 100%;
+    display: grid;
+    grid-template-columns: 1fr auto auto;
+  }
+  .live-bar .pill {
+    grid-column: 1;
+    grid-row: 1;
+    justify-self: start;
+  }
+  .live-bar button {
+    grid-row: 1/3;
+  }
+  .freshness {
+    grid-column: 1;
+    grid-row: 2;
+    font-size: 0.75rem;
+  }
+  .toolbar {
+    align-items: stretch;
+  }
+  [data-vigilo-groups] tbody tr {
+    padding-block: 0.4rem;
+  }
+  [data-vigilo-agents] .metrics {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+  [data-vigilo-agents] .metrics > * {
+    padding: 0.55rem;
+  }
+  .filter-group {
+    flex-wrap: wrap;
+  }
+  .live-bar .pill {
+    max-width: 100%;
+    overflow-wrap: anywhere;
+  }
 }

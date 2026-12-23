@@ -229,7 +229,19 @@ fn check_snapshot(
   clock: fn() -> time.Time,
 ) -> Result<CheckSnapshot, error> {
   let names = history.check_ids
-  let selected = if name == "" { names.get(0).unwrap_or("") } else { name }
+  if name == "" {
+    let loaded = history.load(ctx, names, None)?
+    let now = clock()
+    let checks = history.statuses(loaded, now)?
+    return Ok(
+      CheckSnapshot {
+        checks,
+        in_startup_grace: history.in_startup_grace(now),
+        ..,
+      },
+    )
+  }
+  let selected = name
   let check = history.checks
     .get(selected)
     .ok_or_else(|| errors.New("unknown check"))?

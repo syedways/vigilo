@@ -24,12 +24,17 @@ let
       hash = bunArchive.checksum;
     };
   };
+  preactVersion = (builtins.fromJSON (builtins.readFile ../web/package.json)).dependencies.preact;
+  preact = fetchurl {
+    url = "https://registry.npmjs.org/preact/-/preact-${preactVersion}.tgz";
+    hash = "sha512-wVrk8JgYg6prRFvdGssPI+ZDFNKc5sAlihtovQ/9ZiLYgqctQMGCzlXuPUeYuAO7WwjTPLhvsrD+xMrHZqdKfg==";
+  };
   source = lib.fileset.toSource {
     root = ../.;
     fileset = lib.fileset.unions [
       ../lisette.toml
       ../src
-      ../web
+      (lib.fileset.difference ../web (lib.fileset.maybeMissing ../web/node_modules))
       ../tools/build-web.ts
       ../assets/go.mod
       ../assets/assets.go
@@ -194,6 +199,8 @@ stdenvNoCC.mkDerivation (finalAttrs: {
   GOPROXY = "file://${goModules}";
   GOSUMDB = "off";
   preBuild = goEnv + ''
+    mkdir -p web/node_modules/preact
+    tar -xzf ${preact} --strip-components=1 -C web/node_modules/preact
     mkdir -p "$GOCACHE"
     # refresh timestamps so go keeps entries from older seed archives.
     ${lib.getExe zstd} -dc ${goBuildCache} | tar -xmf - -C "$GOCACHE"

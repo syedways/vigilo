@@ -11,7 +11,7 @@ import { initChecks } from "../web/checks";
 import { initSources, isSources } from "../web/sources";
 import { initAgents } from "../web/agents";
 import { initIncidents } from "../web/incidents";
-import { axisTime, dateFormats, localTime } from "../web/time";
+import { axisTime, dateFormats, localTime, relativeTime } from "../web/time";
 import { initDashboard } from "../web/dashboard";
 import {
   type AgentInfo,
@@ -37,13 +37,13 @@ import {
   currentUptimeMs,
   deriveConnectionState,
   filterAgents,
-  filterAndGroupChecks,
+  inventoryRows,
   formatDurationMs,
   formatExpectedStatus,
   formatTlsExpiry,
   formatUptime,
   freezeUptimeClock,
-  groupChecksByConfiguredGroup,
+  filterChecks,
   kindLabel,
   mergeHistorySamples,
   nextBackoffMs,
@@ -284,6 +284,13 @@ function createDomHarness(initialPage: "overview" | "checks" | "agents" | "incid
   };
 }
 
+it("keeps relative times directional at unit boundaries",()=>{
+  expect(relativeTime(0,7200000)).toBe("2 hours ago");
+  expect(relativeTime(900000,0)).toBe("in 15 minutes");
+  expect(relativeTime(1,1001)).toBe("1 second ago");
+  expect(relativeTime(99,99)).toBe("now");
+});
+
 describe("Interactive dashboard", () => {
   const statusPath = "/api/v1/status?view=summary";
   const sampleDefaults = { result: null, reason: null, detail: null, status_code: null, tls_expires_at_ms: null };
@@ -456,7 +463,7 @@ describe("Interactive dashboard", () => {
     }
   });
 
-  it("waits for an ordered inventory before choosing the first check", async () => {
+  it("shows the inventory until an explicit selection and preserves the URL on Back", async () => {
     const ui = createDomHarness("checks", "http://127.0.0.1:8080/checks?group=group%3AWeb");
     ui.main.querySelector(".table-scroll")!.innerHTML = '<table><tbody><tr data-check-id="a"><th><a href="?check=a">First</a> <a data-check-ext href="https://example.com">Open target</a></th></tr></tbody></table>';
     const first = { id: "a", name: "First", kind: "tcp", group: "Web", link: "https://example.com", stale: false, latest: null };
@@ -486,19 +493,35 @@ describe("Interactive dashboard", () => {
       ui.triggerPopState("/checks?group=group%3AWeb#check-search");
       expect(ui.main.querySelector("#check-search")).toBe(search);
       expect(ui.live.textContent).toContain("Live");
+      expect(ui.main.querySelector(".check-detail")).toBeNull();
+      expect(requests).toEqual([]);
+      const currentLink = ui.main.querySelector<HTMLAnchorElement>("tr[data-check-id] a")!;
+      const sort=ui.main.querySelector<HTMLSelectElement>('[aria-label^="Sort checks"]')!;
+      sort.value="name";
+      sort.dispatchEvent(new Event("change"));
+      checks[1].name="Updated";
+      await handle.refresh();
+      expect(ui.main.querySelector("tr[data-check-id] a")).toBe(currentLink);
+      expect(ui.main.textContent).toContain("Updated");
+      currentLink.click();
+      await Bun.sleep(0);
       const panel = ui.main.querySelector(".check-detail")!;
       expect(panel.querySelector("h2")?.textContent).toBe("First");
-      const before = [requests.length, history.length];
-      const currentLink = ui.main.querySelector<HTMLAnchorElement>("tr[data-check-id] a")!;
-      currentLink.click();
       expect(window.location.href).toBe(currentLink.href);
-      expect(window.location.search).toBe("?group=group%3AWeb&check=a");
+      expect(window.location.search).toBe("?group=group%3AWeb&sort=name&check=a");
       expect(document.activeElement).toBe(ui.main.querySelector("[data-vigilo-detail]"));
+      const before = [requests.length, history.length];
+      currentLink.click();
       expect([requests.length, history.length]).toEqual(before);
       info = { ...server, in_startup_grace: false };
       await handle.refresh();
       expect(ui.live.textContent).toContain("Disconnected");
       expect(ui.main.querySelector(".check-detail")).toBe(panel);
+      info=server;
+      ui.triggerPopState("/checks?sort=name");
+      await Bun.sleep(0);
+      expect(ui.main.querySelector(".check-detail")).toBeNull();
+      expect(ui.main.querySelector<HTMLSelectElement>('[aria-label^="Sort checks"]')!.value).toBe("name");
     } finally {
       handle.destroy();
       ui.restoreGlobal();
@@ -582,7 +605,7 @@ describe("Interactive dashboard", () => {
   });
 
   it("keeps the focused group and detail when a refresh has malformed metadata or evidence", async () => {
-    const ui = createDomHarness("checks");
+    const ui = createDomHarness("checks","http://localhost/checks?check=db");
     const latest = { source: "server", checked_at_ms: 1, duration_ms: 2, outcome: "down", reason: "timeout", status_code: null };
     const probe = { id: "db", name: "DB", kind: "tcp", group: "Hosts", link: null, stale: false, latest };
     let metadata = {};
@@ -913,7 +936,7 @@ describe("Interactive dashboard", () => {
       expect(updated.querySelector(".detail-badges")?.textContent).toContain("Skipped");
       expect(updated.querySelector(".diag-callout")).toBeNull();
       expect(updated.querySelector("tbody")?.textContent).toContain("Skipped");
-      expect(updated.querySelector("svg.avail-svg")?.textContent).toContain("100.0% (1/1 up)");
+      expect(updated.querySelector("svg.avail-svg")?.textContent).toContain("100.0% (1 of 1 passed)");
       const failures = Array.from(updated.querySelectorAll("button")).find((b) => b.textContent.startsWith("Failures only"))!;
       expect(failures.textContent).toBe("Failures only");
       failures.click();
@@ -931,7 +954,7 @@ describe("Interactive dashboard", () => {
   });
 
   it("binds history to the selected source before fallback, refresh and pagination", async () => {
-    const ui = createDomHarness("checks");
+    const ui = createDomHarness("checks","http://localhost/checks?check=db");
     const result = { check: "db", source: "storage", run_id: "2", observed_at_ms: 2, outcome: "success" };
     const sample = { ...sampleDefaults, source: "storage", result, checked_at_ms: 2, duration_ms: 0, outcome: "up" };
     const other = { ...sample, source: "remote", outcome: "down", reason: "job_failed", detail: "run 2",
@@ -2044,7 +2067,7 @@ describe("Interactive dashboard", () => {
       expect(ui.main.querySelector<HTMLInputElement>("#check-search")!.value).toBe("absent");
       expect(groups()).toHaveLength(0);
       ui.triggerPopState("/");
-      expect(Array.from(groups(), d => d.querySelector("summary")!.textContent)).toEqual(["Hosts", "Ungrouped"]);
+      expect(Array.from(groups(), d => d.querySelector("summary")!.textContent)).toEqual(["Hosts 23 of 23 healthy", "Ungrouped 23 of 23 healthy"]);
       expect(ui.main.querySelector("details[open]")).toBeNull();
       groups()[0]!.open = true;
       groups()[0]!.querySelector("summary")!.focus();
@@ -2065,7 +2088,11 @@ describe("Interactive dashboard", () => {
       expect(timeline.getAttribute("href")).toBe("/incidents?incident=4");
       expect(timeline.textContent).toContain("Probe 0");
       expect(ui.main.querySelector("article")!.textContent).toContain("Timed out");
-      expect(ui.main.querySelector("article time")!.textContent).toBe(localTime(1000));
+      expect(ui.main.querySelector("article time")!.title).toBe(localTime(1000));
+      expect(groups()[1]!.querySelector("summary")!.textContent).toContain("22 of 23 healthy");
+      ui.triggerPopState("/?status=up");
+      expect(ui.main.querySelector('[data-config-group="__ungrouped__"] .group-health')?.textContent).toBe("22 of 23 healthy");
+      ui.triggerPopState("/");
       timeline.focus();
       await handle.refresh();
       expect(document.activeElement).toBe(ui.main.querySelector("article a"));
@@ -2087,11 +2114,17 @@ describe("Interactive dashboard", () => {
         { ...incident, id: 2, check_id: "removed", check_name: "removed" }];
       await handle.refresh();
       expect(ui.main.querySelectorAll("article")).toHaveLength(3);
+      const count = ui.main.querySelector(".metrics a[href*=firing] strong")!;
+      expect(count.textContent).toBe("3");
+      const warning=ui.main.querySelector<HTMLAnchorElement>(".metrics a[href*=attention]")!;
+      warning.focus();
+      await handle.refresh();
+      expect(document.activeElement).toBe(warning);
       expect(ui.main.textContent).toContain("Missing report");
       expect(ui.main.textContent).toContain("Success overdue");
-      expect(ui.main.querySelectorAll('[data-group="attention"] tbody tr')).toHaveLength(4);
-      expect(ui.main.querySelector('[data-group="attention"] h2')!.textContent).toBe("Needs attention or pending");
-      expect(ui.main.querySelector('[data-group="attention"] tbody tr:last-child')!.textContent).toContain("Startup grace");
+      expect(ui.main.querySelectorAll('[data-group="attention"] tbody tr')).toHaveLength(3);
+      expect(ui.main.querySelectorAll('[data-group="pending"] tbody tr')).toHaveLength(1);
+      expect(ui.main.querySelector('[data-group="pending"] tbody tr:last-child')!.textContent).toContain("Startup grace");
       ui.main.querySelector("article a")!.focus();
       incidents = [];
       checks = [];
@@ -2284,6 +2317,7 @@ describe("Interactive dashboard", () => {
         "#4 Backup", "#3 Other", "#2 Third",
       ]);
       expect(ui.main.textContent).toContain("Fourth");
+      expect(ui.main.querySelector(".metrics a[href*=firing] strong")?.textContent).toBe("More than 3");
     } finally {
       handle.destroy();
       ui.restoreGlobal();
@@ -2604,10 +2638,10 @@ describe("Interactive dashboard", () => {
 
       await handle.refresh();
       const groups = Array.from(harness.main.querySelectorAll("section.group"));
-      expect(groups.map((g) => g.getAttribute("data-group"))).toEqual(["attention", "up"]);
+      expect(groups.map((g) => g.getAttribute("data-group"))).toEqual(["attention", "pending", "up"]);
       expect(harness.main.querySelectorAll("dl").length).toBe(0);
       expect(harness.main.querySelector(".server-meta")?.textContent).toContain("Server uptime");
-      expect(harness.main.querySelector('a[href="/agents"]')?.textContent).toBe("Agents online 1/2");
+      expect(harness.main.querySelector('a[href="/agents"] strong')?.textContent).toBe("1 / 2");
       const dbRow = harness.main.querySelector('tr[data-check-id="db"]')!;
       expect(dbRow.children[0].textContent).toBe("Primary DB");
       expect(dbRow.children[1].textContent).toBe("Storage");
@@ -2642,7 +2676,7 @@ describe("Interactive dashboard", () => {
       await handle.refresh();
       expect(document.activeElement?.textContent).toBe("Public API");
       expect(harness.main.querySelector('tr[data-check-id="api"] th')?.textContent).toBe("Public API");
-      expect(harness.main.querySelectorAll('section[data-group="attention"] tr[data-check-id]').length).toBe(3);
+      expect(harness.main.querySelectorAll('section[data-group="attention"] tr[data-check-id]').length).toBe(2);
 
       // Search matches ID, display name, and group.
       const search = harness.main.querySelector("#check-search")!;
@@ -2669,7 +2703,8 @@ describe("Interactive dashboard", () => {
       healthyBtn.click();
       expect(healthyBtn.getAttribute("aria-pressed")).toBe("true");
       expect(window.location.search).toBe("?status=up");
-      expect(harness.main.querySelector("p")?.textContent).toBe("No checks match the active filter.");
+      expect(harness.main.querySelector(".result-count")?.textContent).toBe("0 of 3 checks");
+      expect(harness.main.querySelector("p:not(.result-count)")?.textContent).toBe("No checks match the active filter.");
       const allBtn = filterBtns.find((b) => b.textContent === "All")!;
       allBtn.click();
 
@@ -2895,7 +2930,7 @@ describe("Interactive dashboard", () => {
       await handle.refresh();
       expect(document.activeElement).toBe(scroller());
       expect(scroller().scrollLeft).toBe(60);
-      expect(checksHarness.main.querySelector(".charts-grid h3")?.getAttribute("title")).toBe("1/2 up");
+      expect(checksHarness.main.querySelector(".charts-grid .chart-summary")?.textContent).toBe("1 of 2 passed at one observation time");
       apiHistoryPage1.samples[1]!.checked_at_ms = now - 15_000;
       const olderSample = apiHistoryPage1.samples[1]!;
       const duration = olderSample.duration_ms;
@@ -3091,15 +3126,15 @@ describe("Interactive dashboard", () => {
     expect(safeHttpUrl("javascript:alert(1)")).toBeNull();
     expect(safeHttpUrl("  ")).toBeNull();
     expect(configuredGroups(checksPayload).map((g) => g.key)).toEqual(["group:Storage", "group:Web", UNGROUPED_KEY]);
-    expect(groupChecksByConfiguredGroup(checksPayload, "", "all").map((g) => g.label)).toEqual([
+    expect(configuredGroups(checksPayload).map((g) => g.label)).toEqual([
       "Storage",
       "Web",
       "Ungrouped",
     ]);
     const reserved = ["all", "__ungrouped__", null].map((group) => ({ ...checksPayload[0], group }));
-    expect(groupChecksByConfiguredGroup(reserved, "", "all")).toHaveLength(3);
+    expect(configuredGroups(reserved)).toHaveLength(3);
     for (const { key } of configuredGroups(reserved)) {
-      expect(groupChecksByConfiguredGroup(reserved, "", "all", key)[0].checks).toHaveLength(1);
+      expect(filterChecks(reserved, "", "all", key)).toHaveLength(1);
     }
     expect(formatDurationMs(500)).toBe("500 ms");
     expect(formatDurationMs(15_000)).toBe("15s");
@@ -3140,7 +3175,10 @@ describe("Interactive dashboard", () => {
     const series = buildLatencySeries(backdated, 600, 170, { top: 14, right: 12, bottom: 26, left: 48 });
     expect(series.points.map((p) => p.x)).toEqual([48, 318, 588]);
     expect(series.linePath).toStartWith("M");
-    expect(series.linePath.split(" L")).toHaveLength(3);
+    expect(series.linePath.split(" L")).toHaveLength(2);
+    const gap = buildLatencySeries([merged[0],merged[1],merged[0]],600,170,{top:14,right:12,bottom:26,left:48});
+    expect(gap.linePath.match(/M/g)).toHaveLength(2);
+    expect(gap.linePath).not.toContain("L");
     const singleSeries = buildLatencySeries([merged[0]], 600, 170, { top: 14, right: 12, bottom: 26, left: 48 });
     expect(singleSeries.points.length).toBe(1);
     expect(singleSeries.points[0].x).toBe(318);
@@ -3181,6 +3219,7 @@ describe("Interactive dashboard", () => {
     expect(deriveConnectionState({ paused: false, conn: "live", sinceMs: 1000, nowMs: 1000 + STALE_AFTER_MS + 1 })).toBe("stale");
     expect(selectStatusMessage("stale", 0).banner).toContain("fresh data");
     expect(filterAgents(agentsPayload, "nuc", "online").map((a) => a.name)).toEqual(["nuc"]);
-    expect(filterAndGroupChecks(checksPayload, "", "all").attention.length).toBe(2);
+    expect(filterChecks(checksPayload, "", "attention")).toHaveLength(2);
+    expect(inventoryRows(checksPayload, "", "all", "all", "duration").map(c=>c.id)).toEqual(["api","db","queue"]);
   });
 });

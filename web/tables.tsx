@@ -1,0 +1,75 @@
+/** @jsxRuntime automatic */
+/** @jsxImportSource preact */
+import { render, type ComponentChildren } from "preact";
+import { localTime, relativeTime } from "./time";
+
+export { render };
+
+export function Stamp({ ms }: { ms: number | null }) {
+  if (ms === null) return "—";
+  return (
+    <time dateTime={new Date(ms).toISOString()} title={localTime(ms)} data-relative={ms}>
+      {relativeTime(ms)}
+    </time>
+  );
+}
+
+export function Table<T>({
+  columns,
+  rows,
+  id,
+  expanded,
+  attention,
+  row,
+  refresh,
+  focus,
+}: {
+  columns: string[];
+  rows: T[];
+  id: string;
+  expanded: Set<string>;
+  attention: (item: T) => boolean;
+  row: (item: T, hidden: boolean) => ComponentChildren;
+  refresh: () => void;
+  focus?: string;
+}) {
+  const open = expanded.has(id);
+  const extra = rows.slice(10).filter(attention).length;
+  return (
+    <>
+      <div class="table-scroll" data-focus={focus} tabIndex={focus ? 0 : undefined}>
+        <table>
+          <thead>
+            <tr>
+              {columns.map((column) => (
+                <th scope="col" key={column}>
+                  {column}
+                </th>
+              ))}
+            </tr>
+          </thead>
+          <tbody>{rows.map((item, index) => row(item, !open && index >= 10))}</tbody>
+        </table>
+      </div>
+      {rows.length > 10 && (
+        <button
+          class="show-more"
+          type="button"
+          id={"more-" + encodeURIComponent(id)}
+          data-focus={"more:" + id}
+          aria-expanded={open}
+          onClick={() => {
+            if (open) expanded.delete(id);
+            else expanded.add(id);
+            refresh();
+          }}>
+          {open
+            ? "Show less"
+            : extra
+              ? `Show more (${extra} ${extra === 1 ? "needs" : "need"} attention)`
+              : "Show more"}
+        </button>
+      )}
+    </>
+  );
+}

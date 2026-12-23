@@ -44,8 +44,11 @@ export function initChecks(doc: Document = document, fetchFn: typeof fetch = fet
   };
   const sources = new Map<string, string | null>();
   const kinds = new Map<string, ReportKind>();
-  let paging: AbortController | undefined;
-  let pageFailed = false;
+  let page: "ready" | "failed" | AbortController = "ready";
+  function cancelPage() {
+    if (typeof page !== "string") page.abort();
+    page = "ready";
+  }
   let destroyed = false;
 
   function selectCheck(id: string, href?: string) {
@@ -55,16 +58,15 @@ export function initChecks(doc: Document = document, fetchFn: typeof fetch = fet
       detailHost.focus();
       return;
     }
-    paging?.abort();
-    paging = undefined;
-    pageFailed = false;
+    cancelPage();
     state.selection = { kind: "pending", id };
     if (mounted) updateView();
     if (href) detailHost.focus();
+    else if (!id && mounted) doc.getElementById("check-search")?.focus();
     void live?.refresh();
   }
 
-  const groups = inventory(doc, state, { select: selectCheck });
+  const groups = inventory(doc, state, selectCheck);
   const detailHost = doc.createElement("div");
   detailHost.dataset.vigiloDetail = "";
   detailHost.tabIndex = -1;
@@ -82,6 +84,7 @@ export function initChecks(doc: Document = document, fetchFn: typeof fetch = fet
     const detail =
       check && check.kind !== "reported" && !check.latest && samples[0] ? { ...check, latest: samples[0] } : check;
     const source = detail ?? state.checks.find((c) => c.id === state.selection.id);
+    detailHost.hidden = !state.selection.id;
     const now = Date.now();
     const expiry = detail?.latest?.tls_expires_at_ms;
     const tls = expiry != null ? formatTlsExpiry(expiry, now) : null;
@@ -89,20 +92,18 @@ export function initChecks(doc: Document = document, fetchFn: typeof fetch = fet
     const services = ids.size
       ? state.checks.filter((item) => ids.has(item.id)).map((item) => (item.id === detail?.id ? detail : item))
       : [];
-    const page =
+    const pageState =
       selected?.cursor && samples.length < MAX_HISTORY_SAMPLES
-        ? paging
-          ? "loading"
-          : pageFailed
-            ? "failed"
-            : "ready"
+        ? typeof page === "string"
+          ? page
+          : "loading"
         : undefined;
     const signature = JSON.stringify([
       services,
       source,
       state.selection.kind,
       samples,
-      page,
+      pageState,
       state.server?.in_startup_grace,
       tls,
     ]);
@@ -122,7 +123,7 @@ export function initChecks(doc: Document = document, fetchFn: typeof fetch = fet
         inStartupGrace={Boolean(state.server?.in_startup_grace)}
         samples={samples}
         historyFilter={state.historyFilter}
-        page={page}
+        page={pageState}
         onHistoryFilter={(next) => {
           setFilter(doc, "history", next === "all" ? "" : next);
           state.historyFilter = next;
@@ -146,8 +147,13 @@ export function initChecks(doc: Document = document, fetchFn: typeof fetch = fet
     if (!mounted) {
       mountPage(main, detailHost, groups.toolbar, groups.host);
       mounted = true;
-      main.querySelector("h1")?.after(<a href="#check-search">Find a check</a>);
+      main.querySelector("h1")?.after(
+        <a href="#check-search" data-find-check="">
+          Find a check
+        </a>,
+      );
     }
+    main.querySelector("[data-find-check]")?.toggleAttribute("hidden", !state.selection.id);
     renderDetail();
     initial?.remove();
     initial = null;
@@ -157,12 +163,11 @@ export function initChecks(doc: Document = document, fetchFn: typeof fetch = fet
 
   async function loadMoreHistory() {
     const previous = state.selection;
-    if (!live || destroyed || paging || previous.kind === "pending" || !previous.cursor) return;
+    if (!live || destroyed || typeof page !== "string" || previous.kind === "pending" || !previous.cursor) return;
     // Opening older results applies to this filter. Later choices survive the response.
     expanded.add(historyKey(previous.id, state.historyFilter));
-    pageFailed = false;
-    paging = new AbortController();
-    const { signal } = paging;
+    page = new AbortController();
+    const { signal } = page;
     updateView();
     try {
       const path = `/api/v1/checks/${encodeURIComponent(previous.id)}/history?limit=100`;
@@ -183,17 +188,17 @@ export function initChecks(doc: Document = document, fetchFn: typeof fetch = fet
       const cursor = samples.length >= MAX_HISTORY_SAMPLES ? null : older.next_cursor;
       if (kind) kinds.set(current.id, kind);
       state.selection = { ...current, kind: "paged", samples, cursor };
+      page = "ready";
     } catch {
       if (signal.aborted) return;
-      pageFailed = true;
+      page = "failed";
     }
-    paging = undefined;
     updateView();
   }
 
   const onPopState = () => {
     const next = viewParams(doc);
-    const nextCheck = next.get("check") || state.checks[0]?.id || "";
+    const nextCheck = next.get("check") ?? "";
     if (!groups.restoreFilters()) return;
     state.historyFilter = next.get("history") === "failures" ? "failures" : "all";
     lastSignature = "";
@@ -206,8 +211,7 @@ export function initChecks(doc: Document = document, fetchFn: typeof fetch = fet
     unauthorized() {
       sources.clear();
       kinds.clear();
-      paging?.abort();
-      paging = undefined;
+      cancelPage();
       main.replaceChildren(<h1>Checks</h1>);
     },
     async update(load, signal) {
@@ -220,13 +224,10 @@ export function initChecks(doc: Document = document, fetchFn: typeof fetch = fet
         ]);
       }
 
-      const [status, requested] = await Promise.all([
+      const [status, result] = await Promise.all([
         load("/api/v1/status?view=summary", isStatus),
         target ? loadCheck(target) : undefined,
       ]);
-      signal.throwIfAborted();
-      const first = status.checks[0]?.id;
-      const result = requested ?? (first ? await loadCheck(first) : undefined);
       signal.throwIfAborted();
       const next = inventorySources(status.checks, sources);
       const nextKinds = inventoryKinds(status.checks, kinds);
@@ -279,7 +280,7 @@ export function initChecks(doc: Document = document, fetchFn: typeof fetch = fet
       destroyed = true;
       sources.clear();
       kinds.clear();
-      paging?.abort();
+      cancelPage();
       live.destroy();
     },
   };

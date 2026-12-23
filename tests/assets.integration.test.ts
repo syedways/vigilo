@@ -21,9 +21,14 @@ describe("Embedded dashboard assets", () => {
       expect(Buffer.compare(checkedIn, rebuilt), `${file} drifted from web/ sources`).toBe(0);
       sizes.set(file, { raw: checkedIn.length, gzip: gzipSync(checkedIn, { level: 9 }).length });
     }
+    // Includes the shared stylesheet and the renderer used on each page.
+    const budgets = new Map([
+      ["checks.js", [66, 25]], ["app.js", [46, 18]], ["sources.js", [42, 16]],
+      ["agents.js", [38, 15]], ["incidents.js", [38, 15]],
+    ]);
+    expect([...sizes.values()].reduce((sum, file) => sum + file.raw, 0)).toBeLessThanOrEqual(185 * 1024);
     for (const script of scripts) {
-      // checks also renders history charts and validates linked guest observations.
-      const [rawKiB, gzipKiB] = script === "checks.js" ? [42, 16] : [40, 15];
+      const [rawKiB, gzipKiB] = budgets.get(script)!;
       expect(sizes.get(script)!.raw + sizes.get("app.css")!.raw).toBeLessThanOrEqual(rawKiB * 1024);
       expect(sizes.get(script)!.gzip + sizes.get("app.css")!.gzip).toBeLessThanOrEqual(gzipKiB * 1024);
     }

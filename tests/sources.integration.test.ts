@@ -143,7 +143,7 @@ it("explains a failed job, overdue backup and never-seen sender through recovery
     expect(sources[1]).toEqual(await read("/sources/storage"));
     expect(sources[1].checks.map((check: { latest: unknown }) => check.latest)).toEqual([overdue, upload]);
     const beforeFailure = await request(address, "/sources");
-    expect(beforeFailure.body).toContain("snapshot</a><div data-tone='warn'>Missing report</div></th><td>success</td>");
+    expect(beforeFailure.body).toContain("snapshot</a><span> Job</span><div data-tone='warn'>Missing report</div></th><td>success</td>");
     const tied = { ...overdue, run_id: "disputed", outcome: "failure" };
     expect(await submit(storage, tied)).toBe(204);
     expect((await read("/sources/storage")).checks[0].latest).toEqual(tied);
@@ -306,7 +306,7 @@ it("links probes to current runner evidence independently of probe results and d
       { guest: { ...detail.guest, observed_at_ms: observed - 1 } }]) {
       expect(isDetail({ ...detail, ...patch })).toBe(false);
     }
-    expect((await request(address, "/sources")).body).toContain("CPU 0 ms memory 4096 B");
+    expect((await request(address, "/sources")).body).toContain("CPU time 0 ms memory 4096 B");
     await post(observed + 1, "unhealthy", "unexpected_state", { ...active, active_state: "inactive" });
     await post(observed, "healthy", "active", active);
     await verify("stopped", observed + 1);

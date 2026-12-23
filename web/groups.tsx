@@ -1,0 +1,148 @@
+/** @jsxRuntime automatic */
+/** @jsxImportSource preact */
+import { Table, render } from "./tables";
+import { type Inventory } from "./inventory";
+import {
+  type CheckInfo,
+  type CheckFilter,
+  type GroupMode,
+  STATUS_GROUP_ORDER,
+  checkDisplayName,
+  checkGroup,
+  checkOutcomeLabel,
+  checkOutcomeTone,
+  configuredGroups,
+  probeDuration,
+  inventoryRows,
+  type SortOrder,
+  GROUP_TITLES,
+  kindLabel,
+  reasonLabel,
+  safeHttpUrl,
+} from "./model";
+
+type Select = (id: string, href: string) => void;
+export function renderGroups(
+  host: Element,
+  state: Inventory,
+  expanded: Set<string>,
+  refresh: () => void,
+  href: (id: string) => string,
+  select: Select | undefined,
+  filters: { query: string; status: CheckFilter; group: string; mode: GroupMode; sort: SortOrder },
+) {
+  const { query, status, group, mode, sort } = filters;
+  const visible = inventoryRows(state.checks, query, status, group, sort);
+  const attention = (check: CheckInfo) => checkGroup(check) === "attention";
+  function row(check: CheckInfo, hidden: boolean) {
+    const ext = safeHttpUrl(check.link);
+    const target = href(check.id);
+    const latest = check.latest;
+    return (
+      <tr key={check.id} data-check-id={check.id} hidden={hidden}>
+        <th scope="row">
+          <a
+            href={target}
+            aria-current={check.id === state.selection?.id ? "true" : undefined}
+            onClick={(e) => {
+              if (!select || e.button || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+              e.preventDefault();
+              select(check.id, target);
+            }}>
+            {checkDisplayName(check)}
+          </a>
+          {ext && (
+            <span data-check-ext="">
+              {" "}
+              <a href={ext} rel="noopener noreferrer">
+                Open target
+              </a>
+            </span>
+          )}
+        </th>
+        <td>{check.group || "—"}</td>
+        <td>{kindLabel(check.kind)}</td>
+        <td>
+          <span class="pill" data-tone={checkOutcomeTone(check)}>
+            {checkOutcomeLabel(check, state.server?.in_startup_grace)}
+          </span>
+        </td>
+        <td>
+          {reasonLabel(latest?.reason) ||
+            (check.stale && check.kind === "reported" ? "Report or success overdue" : "—")}
+        </td>
+        <td>{latest?.status_code ?? "—"}</td>
+        <td>{probeDuration(latest) ?? "—"}</td>
+      </tr>
+    );
+  }
+  function table(rows: CheckInfo[], id: string) {
+    return (
+      <Table
+        columns={["Check", "Group", "Kind", "Latest result", "Reason", "HTTP status", "Duration"]}
+        {...{ rows, id, expanded, attention, row, refresh }}
+      />
+    );
+  }
+  const members = new Map(configuredGroups(state.checks).map((g) => [g.key, g.checks]));
+
+  function counts(key: string) {
+    const all = members.get(key)!;
+    const healthy = all.filter((c) => checkGroup(c) === "up").length;
+    return (
+      <span class="group-health">
+        {healthy} of {all.length} healthy
+      </span>
+    );
+  }
+  const content =
+    mode === "group"
+      ? configuredGroups(visible).map((g) => (
+          <section key={g.key} class="group" data-config-group={g.key}>
+            <div class="history-header">
+              <h2>{g.label}</h2>
+              {counts(g.key)}
+            </div>
+            {table(g.checks, g.key)}
+          </section>
+        ))
+      : STATUS_GROUP_ORDER.map((key) => {
+          const items = visible.filter((c) => checkGroup(c) === key);
+          if (!items.length) return null;
+          if (!select && key === "up")
+            return (
+              <section class="group" data-group="up" key={key}>
+                <h2>Healthy checks by group</h2>
+                {configuredGroups(items).map((g) => (
+                  <details key={g.key} data-config-group={g.key}>
+                    <summary data-focus={g.key}>
+                      {g.label} {counts(g.key)}
+                    </summary>
+                    {table(g.checks, g.key)}
+                  </details>
+                ))}
+              </section>
+            );
+          return (
+            <section class="group" data-group={key} key={key}>
+              <h2>{GROUP_TITLES[key]}</h2>
+              {table(items, "status:" + key)}
+            </section>
+          );
+        });
+  render(
+    <>
+      {state.checks.length > 0 && (
+        <p class="result-count" role="status">
+          {visible.length} of {state.checks.length} checks
+        </p>
+      )}
+      {visible.length ? (
+        content
+      ) : (
+        <p>{state.checks.length ? "No checks match the active filter." : "No checks configured."}</p>
+      )}
+    </>,
+    host,
+  );
+}

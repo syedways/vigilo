@@ -1,7 +1,7 @@
-/** @jsxRuntime classic */
-/** @jsx h */
-import { limitList, listFilters, DataTable } from "./controls";
-import { h } from "./dom";
+/** @jsxRuntime automatic */
+/** @jsxImportSource preact */
+import { Table, Stamp, render as draw } from "./tables";
+import { listFilters } from "./controls";
 import { focusRestorer } from "./inventory";
 import { startLive } from "./live";
 import {
@@ -15,7 +15,7 @@ import {
   reportId,
   timestamp,
 } from "./model";
-import { localizeTimes, time } from "./time";
+import { localizeTimes } from "./time";
 
 interface ExpectedCheck {
   id: string;
@@ -109,6 +109,11 @@ export function isSources(value: unknown): value is { sources: Source[] } {
   return ordered(value.sources, source, (row) => row.id);
 }
 
+function measurement(value: number, scale: number, unit: string, larger: string) {
+  const exact = `${value} ${unit}`;
+  return value < scale ? exact : `${Math.floor(value / scale)} ${larger} (${exact})`;
+}
+
 function evidence(report: Report) {
   if (!report.collector)
     return [report.stage, report.exit_status === undefined ? null : `exit ${report.exit_status}`]
@@ -123,8 +128,9 @@ function evidence(report: Report) {
         data.load_state,
         data.active_state,
         data.result,
-        data.cpu_usage_ms !== undefined && `CPU ${data.cpu_usage_ms} ms`,
-        data.memory_current_bytes !== undefined && `memory ${data.memory_current_bytes} B`,
+        data.cpu_usage_ms !== undefined && `CPU time ${measurement(Number(data.cpu_usage_ms), 1000, "ms", "s")}`,
+        data.memory_current_bytes !== undefined &&
+          `memory ${measurement(Number(data.memory_current_bytes), 1048576, "B", "MiB")}`,
       ]
         .filter(Boolean)
         .join(" ");
@@ -135,23 +141,27 @@ function evidence(report: Report) {
   }
 }
 
-function checkRow(check: ExpectedCheck) {
+function needsAttention(check: ExpectedCheck) {
+  return check.missing || check.stale || matches(check, "failures");
+}
+
+function checkRow(check: ExpectedCheck, hidden: boolean) {
   const { id, latest, collector } = check;
   return (
-    <tr data-check-id={id} data-attention={check.missing || check.stale || matches(check, "failures")}>
+    <tr key={id} data-check-id={id} hidden={hidden}>
       <th scope="row">
         <a href={`/checks?check=${encodeURIComponent(id)}`}>{id}</a>
-        {collector && <span> {collector}</span>}
+        <span> {collector ?? "Job"}</span>
         {check.missing && <div data-tone="warn">Missing report</div>}
         {check.stale && <div data-tone="warn">Success overdue</div>}
       </th>
       <td>{latest?.outcome ?? "No current result"}</td>
       <td>{latest?.run_id}</td>
       <td>{latest && evidence(latest)}</td>
-      <td>{time(latest?.observed_at_ms ?? null)}</td>
-      <td>{time(check.last_success_at_ms)}</td>
-      <td>{time(check.report_due_at_ms)}</td>
-      <td>{time(check.success_due_at_ms)}</td>
+      <td>{<Stamp ms={latest?.observed_at_ms ?? null} />}</td>
+      <td>{<Stamp ms={check.last_success_at_ms} />}</td>
+      <td>{<Stamp ms={check.report_due_at_ms} />}</td>
+      <td>{<Stamp ms={check.success_due_at_ms} />}</td>
     </tr>
   );
 }
@@ -168,6 +178,7 @@ export function initSources(doc: Document = document, fetchFn: typeof fetch = fe
   const host = doc.querySelector<HTMLElement>("[data-vigilo-sources]");
   if (!host) return;
   localizeTimes(host);
+  let mounted = false;
   let sources: Source[] | undefined;
   const expanded = new Set<string>();
   function render() {
@@ -181,11 +192,19 @@ export function initSources(doc: Document = document, fetchFn: typeof fetch = fe
       const rows = source.checks.filter((check) => (match || check.id.includes(search)) && matches(check, filter));
       if (!rows.length && (source.checks.length || !match || filter !== "all")) continue;
       groups.push(
-        <section data-source={source.id}>
+        <section key={source.id} data-source={source.id}>
           <h2>{source.id}</h2>
-          <p>Last report {source.last_report_at_ms === null ? "Never seen" : time(source.last_report_at_ms)}</p>
+          <p>
+            Last delivery {source.last_report_at_ms === null ? "Never seen" : <Stamp ms={source.last_report_at_ms} />}
+          </p>
           {rows.length ? (
-            <DataTable
+            <Table
+              id={source.id}
+              rows={rows.sort((a, b) => Number(needsAttention(b)) - Number(needsAttention(a)))}
+              attention={needsAttention}
+              row={checkRow}
+              expanded={expanded}
+              refresh={render}
               focus={"source:" + source.id}
               columns={[
                 "Check",
@@ -196,9 +215,8 @@ export function initSources(doc: Document = document, fetchFn: typeof fetch = fe
                 "Last success",
                 "Report due",
                 "Success due",
-              ]}>
-              {rows.map(checkRow)}
-            </DataTable>
+              ]}
+            />
           ) : null}
         </section>,
       );
@@ -210,10 +228,11 @@ export function initSources(doc: Document = document, fetchFn: typeof fetch = fe
       const left = section.querySelector(".table-scroll")?.scrollLeft;
       if (left) scroll.set(section.dataset.source!, left);
     }
-    host.replaceChildren(...groups);
-    for (const table of host.querySelectorAll("tbody")) {
-      limitList(table, expanded, table.closest("section")!.dataset.source!);
+    if (!mounted) {
+      host.replaceChildren();
+      mounted = true;
     }
+    draw(groups, host);
     restore();
     for (const [id, left] of scroll) {
       const table = host.querySelector(`[data-source="${id}"] .table-scroll`);

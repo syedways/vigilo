@@ -324,13 +324,13 @@ const SOURCES_CONTENT = "{{define \"content\"}}
 {{range .Sources}}
 <section data-source='{{.Id}}'>
 <h2>{{.Id}}</h2>
-<p>Last report {{if .Received}}{{template \"stamp\" .Received}}{{else}}Never seen{{end}}</p>
+<p>Last delivery {{if .Received}}{{template \"stamp\" .Received}}{{else}}Never seen{{end}}</p>
 {{if .Checks}}
 <div class='table-scroll' tabindex='0' data-focus='source:{{.Id}}'>
 <table>
 <thead><tr><th scope='col'>Check</th><th scope='col'>Outcome</th><th scope='col'>Latest run</th><th scope='col'>Evidence</th><th scope='col'>Observed</th><th scope='col'>Last success</th><th scope='col'>Report due</th><th scope='col'>Success due</th></tr></thead>
 <tbody>{{range .Checks}}
-<tr data-check-id='{{.Id}}'><th scope='row'><a href='/checks?check={{.Id}}'>{{.Id}}</a>{{if .Collector}}<span> {{.Collector}}</span>{{end}}{{if .Missing}}<div data-tone='warn'>Missing report</div>{{end}}{{if .Stale}}<div data-tone='warn'>Success overdue</div>{{end}}</th><td>{{.Outcome}}</td><td>{{.Run}}</td><td>{{.Evidence}}</td><td>{{template \"stamp\" .Observed}}</td><td>{{template \"stamp\" .Success}}</td><td>{{template \"stamp\" .ReportDue}}</td><td>{{template \"stamp\" .SuccessDue}}</td></tr>
+<tr data-check-id='{{.Id}}'><th scope='row'><a href='/checks?check={{.Id}}'>{{.Id}}</a><span> {{if .Collector}}{{.Collector}}{{else}}Job{{end}}</span>{{if .Missing}}<div data-tone='warn'>Missing report</div>{{end}}{{if .Stale}}<div data-tone='warn'>Success overdue</div>{{end}}</th><td>{{.Outcome}}</td><td>{{.Run}}</td><td>{{.Evidence}}</td><td>{{template \"stamp\" .Observed}}</td><td>{{template \"stamp\" .Success}}</td><td>{{template \"stamp\" .ReportDue}}</td><td>{{template \"stamp\" .SuccessDue}}</td></tr>
 {{end}}</tbody></table></div>
 {{end}}
 </section>
@@ -383,10 +383,20 @@ fn job_row(check: ExpectedCheck) -> JobRow {
     row.evidence = strings.ReplaceAll(result.data.evidence(), " · ", " ")
     if let agent.ReportData.Systemd { unit, .. } = result.data {
       if let Some(ms) = unit.cpu_usage_ms {
-        row.evidence = f"{row.evidence} CPU {ms} ms"
+        let value = if ms < 1000 {
+          f"{ms} ms"
+        } else {
+          f"{ms / 1000} s ({ms} ms)"
+        }
+        row.evidence = f"{row.evidence} CPU time {value}"
       }
       if let Some(bytes) = unit.memory_current_bytes {
-        row.evidence = f"{row.evidence} memory {bytes} B"
+        let value = if bytes < 1048576 {
+          f"{bytes} B"
+        } else {
+          f"{bytes / 1048576} MiB ({bytes} B)"
+        }
+        row.evidence = f"{row.evidence} memory {value}"
       }
     }
   }

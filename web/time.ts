@@ -19,6 +19,34 @@ export function dateFormats(locale?: string, timeZone?: string) {
 
 export const { axis: axisTime, full: localTime } = dateFormats();
 
+const relativeFormat = new Intl.RelativeTimeFormat("en");
+
+export function relativeTime(ms: number, now = Date.now()) {
+  const delta = ms - now;
+  const distance = Math.abs(delta);
+  if (distance < 1000) return "now";
+  for (const [unit, size] of [
+    ["day", 86400000],
+    ["hour", 3600000],
+    ["minute", 60000],
+    ["second", 1000],
+  ] as const) {
+    if (distance >= size) return relativeFormat.format(Math.trunc(delta / size), unit);
+  }
+  return "now";
+}
+
+export function relative(ms: number) {
+  const node = time(ms);
+
+  node.title = node.textContent;
+  node.dataset.relative = String(ms);
+  node.textContent = relativeTime(ms);
+  return node;
+}
+
+export function time(ms: number): HTMLTimeElement;
+export function time(ms: number | null): HTMLTimeElement | string;
 export function time(ms: number | null) {
   if (ms === null) return "—";
   const element = document.createElement("time");

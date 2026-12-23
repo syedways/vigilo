@@ -760,34 +760,27 @@ export function filterChecks(
   );
 }
 
-export function filterAndGroupChecks(
-  checks: readonly CheckInfo[],
-  query: string,
-  filter: CheckFilter,
-  groupFilter = "all",
-): Record<StatusGroup, CheckInfo[]> {
-  const grouped: Record<StatusGroup, CheckInfo[]> = { attention: [], pending: [], up: [] };
-  for (const check of filterChecks(checks, query, filter, groupFilter)) {
-    grouped[checkGroup(check)].push(check);
-  }
-  return grouped;
+export type SortOrder = "id" | "name" | "duration";
+export function sortOrder(value: string | null): SortOrder {
+  return value === "name" || value === "duration" ? value : "id";
 }
 
-export function groupChecksByConfiguredGroup(
+export function inventoryRows(
   checks: readonly CheckInfo[],
   query: string,
-  statusFilter: CheckFilter,
-  groupFilter = "all",
-): { key: string; label: string; checks: CheckInfo[] }[] {
-  const groups = configuredGroups(filterChecks(checks, query, statusFilter, groupFilter));
-  for (const bucket of groups) {
-    bucket.checks.sort(
-      (a, b) =>
-        STATUS_GROUP_ORDER.indexOf(checkGroup(a)) - STATUS_GROUP_ORDER.indexOf(checkGroup(b)) ||
-        compareText(checkDisplayName(a), checkDisplayName(b)),
-    );
-  }
-  return groups;
+  status: CheckFilter,
+  group: string,
+  sort: SortOrder,
+) {
+  const duration = (check: CheckInfo) => (check.latest?.source === "server" ? check.latest.duration_ms : -1);
+  return filterChecks(checks, query, status, group).sort((a, b) => {
+    const priority = STATUS_GROUP_ORDER.indexOf(checkGroup(a)) - STATUS_GROUP_ORDER.indexOf(checkGroup(b));
+    if (priority) return priority;
+    if (sort === "name") return compareText(checkDisplayName(a), checkDisplayName(b));
+    if (sort === "duration") return duration(b) - duration(a);
+    // the validated inventory already has ascending check IDs
+    return 0;
+  });
 }
 
 export function configuredGroups(checks: readonly CheckInfo[]) {
@@ -1059,7 +1052,12 @@ export function buildLatencySeries(
     return { x: round1(pad.left + fraction * plotW), y: y(sample.duration_ms), sample };
   });
 
-  const linePath = points.map((p, i) => `${i === 0 ? "M" : "L"}${p.x} ${p.y}`).join(" ");
+  const linePath = points
+    .map((p, i) =>
+      p.sample.outcome === "up" ? `${points[i - 1]?.sample.outcome === "up" ? "L" : "M"}${p.x} ${p.y}` : "",
+    )
+    .join(" ")
+    .trim();
   const yTicks = [maxY, Math.round(maxY / 2), 0].map((value) => ({ value, y: y(value) }));
 
   return { yTicks, points, linePath, startMs, endMs };

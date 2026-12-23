@@ -18,6 +18,7 @@ const CHECKS_CONTENT = "{{define \"content\"}}
           <th scope='col'>Group</th>
           <th scope='col'>Kind</th>
           <th scope='col'>Latest result</th>
+          <th scope='col'>Duration</th>
         </tr>
       </thead>
       <tbody>
@@ -29,11 +30,13 @@ const CHECKS_CONTENT = "{{define \"content\"}}
           <td>{{if .Group}}{{.Group}}{{else}}&mdash;{{end}}</td>
           <td>{{.Kind}}</td>
           <td>{{.Outcome}}</td>
+          <td>{{.Duration}}</td>
         </tr>
         {{end}}
       </tbody>
     </table>
   </div>
+  {{if .Selected}}
   <section data-check-settings='{{.Selected}}'>
   {{if .Guest.Runner}}
   {{with .Guest}}
@@ -82,6 +85,7 @@ const CHECKS_CONTENT = "{{define \"content\"}}
     </div>
   {{end}}
   </section>
+  {{end}}
 {{else}}
   <p>No checks configured.</p>
 {{end}}
@@ -164,6 +168,7 @@ pub struct CheckSummary {
   pub group: string,
   pub link: string,
   pub outcome: string,
+  pub duration: string,
 }
 
 pub struct CheckReading {
@@ -214,7 +219,7 @@ fn probe_duration(sample: storage.Sample) -> string {
 fn check_href(id: string, params: url.Values) -> string {
   let mut query = url.Values(Map.new())
   query.Set("check", id)
-  for key in ["by", "group", "history", "q", "status"] {
+  for key in ["by", "group", "history", "q", "sort", "status"] {
     let value = params.Get(key)
     if value != "" { query.Set(key, value) }
   }
@@ -230,6 +235,14 @@ fn checks_page(snapshot: CheckSnapshot, params: url.Values) -> ChecksPage {
     group: check.group.unwrap_or(""),
     link: check.link.unwrap_or(""),
     outcome: check_outcome_label(check, snapshot.in_startup_grace),
+    duration: check.latest.map_or(
+      "—",
+      |latest| if latest.source == storage.SERVER_SOURCE {
+        f"{latest.duration_ms} ms"
+      } else {
+        "—"
+      },
+    ),
   })
   let readings = snapshot.samples.map(|sample| CheckReading {
     checked_at: format_utc_timestamp(sample.checked_at_ms),
