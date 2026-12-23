@@ -69,7 +69,9 @@ generated `site/public/openapi.json`.
 
 ### Measure storage and recovery
 
-On x86-64 Linux, run the opt-in capacity test in a disposable NixOS VM.
+On pull requests, the **NixOS VM tests** job builds the capacity check
+alongside the server and scheduled checks. Each runs in a separate VM.
+Run the capacity check on its own locally with Nix on x86-64 Linux.
 
 ```sh
 nix build -L --no-link .#capacity-emulated

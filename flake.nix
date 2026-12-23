@@ -57,8 +57,6 @@
               "recovery"
             ]
           );
-        }
-        // nixpkgs.lib.optionalAttrs (!requireKvm) {
           capacity = run (import ./nix/capacity.nix { inherit vigilo; });
         };
     in
