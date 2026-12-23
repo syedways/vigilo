@@ -919,6 +919,31 @@ describe("Interactive dashboard", () => {
     }
   });
 
+  it("searches for retained incident checks without fetching removed detail", async () => {
+    const ui = createDomHarness("checks", "http://localhost/checks?q=backup");
+    const check = { id: "backup", name: "Backup", kind: "tcp", group: null, link: null, stale: false, latest: null };
+    const other = { ...check, id: "other", name: "Other" };
+    const requests: string[] = [];
+    let checks = [check, other];
+    const live = initChecks(document, async path => {
+      requests.push(String(path));
+      return jsonResponse({ captured_at_ms: 10, server, checks, agents: [] });
+    })!;
+    try {
+      for (checks of [[check, other], [other], []]) {
+        await live.refresh();
+        expect(ui.live.textContent).toContain("Live");
+        expect(ui.main.querySelector<HTMLInputElement>("#check-search")?.value).toBe("backup");
+        expect(ui.main.querySelectorAll("tr[data-check-id]")).toHaveLength(Number(checks.includes(check)));
+        expect(ui.main.querySelector(".check-detail")).toBeNull();
+      }
+      expect([...new Set(requests)]).toEqual([statusPath]);
+    } finally {
+      live.destroy();
+      ui.restoreGlobal();
+    }
+  });
+
   it.each(["reported", "tcp"])("scopes empty history to the loaded page for %s checks", async kind => {
     const ui = createDomHarness("checks", "http://localhost/checks?check=db");
     const reported = kind === "reported";
@@ -1446,6 +1471,7 @@ describe("Interactive dashboard", () => {
       opened_at_ms: now, next_reminder_at_ms: now + 60_000, last_evidence_at_ms: now,
       reason: "future_code", detail: "<script>private evidence</script>", suppressed_by: "router", silenced_by: "deploy",
     };
+    let conflict = "";
     let omitFailure = false;
     let summaryIds: string[] | undefined;
     let duplicate: "incidents" | "notifications" | undefined;
@@ -1472,7 +1498,12 @@ describe("Interactive dashboard", () => {
               recoveredDuringRead = true;
               return jsonResponse({ incidents: [{ ...incident, id: 4 }, incident], next_cursor: null });
             }
-            const recovered = { ...incident, id: 4, state: "recovered", recovered_at_ms: now };
+            const recovered = {
+              ...incident, id: 4, state: "recovered", recovered_at_ms: now,
+              check_id: conflict === "check" ? "other" : incident.check_id,
+              source: conflict === "source" ? "other" : incident.source,
+              opened_at_ms: conflict === "opened" ? now - 1000 : now,
+            };
             return jsonResponse({ incidents: recoveredDuringRead ? [recovered] : [], next_cursor: null });
           }
           const id = q.get("cursor") ? 1 : newest;
@@ -1494,7 +1525,7 @@ describe("Interactive dashboard", () => {
         case "/api/v1/silences":
           return jsonResponse({ next_cursor: null, silences: [
             { expired: false, id: "deploy", reason: "Planned window", checks: ["backup"], groups: [], starts_at_ms: 0, ends_at_ms: now, active: true },
-            { expired: false, reason: null, id: "other", checks: [], groups: [], starts_at_ms: null, ends_at_ms: now, active: true },
+            { expired: false, reason: null, id: conflict === "silence" ? "deploy" : "other", checks: [], groups: [], starts_at_ms: null, ends_at_ms: now, active: true },
           ] });
         case "/api/v1/incidents/2":
           return jsonResponse(incident);
@@ -1522,13 +1553,13 @@ describe("Interactive dashboard", () => {
         case "/api/v1/automations":
           return jsonResponse({
             automations: ["succeeded", "failed", "uncertain", "suppressed", "dry_run"].map(status => ({
-              ...automation, incident_id: Number(q.get("incident")), automation: "wake", kind: "http_get", status, created_at_ms: now,
+              ...automation, incident_id: Number(q.get("incident")), automation: conflict === "automation" ? "wake" : "wake-" + status, kind: "http_get", status, created_at_ms: now,
             })),
             next_cursor: "a+1",
           });
         default:
           if (pathname.endsWith("/transitions")) return jsonResponse({ next_cursor: null, transitions: [
-            { ...incident, incident_id: Number(pathname.split("/")[4]), occurred_at_ms: now, from_state: "pending", to_state: "firing" },
+            { ...incident, source: conflict === "transition" ? "other" : incident.source, incident_id: Number(pathname.split("/")[4]), occurred_at_ms: now, from_state: "pending", to_state: "firing" },
             { ...incident, incident_id: Number(pathname.split("/")[4]), occurred_at_ms: now - 500, from_state: "unknown", to_state: "pending" },
             ...Array.from({ length: olderTransitions ? 9 : 0 }, (_, i) => ({
               ...incident, incident_id: 2, occurred_at_ms: now - 1000 - i, from_state: "unknown", to_state: "pending",
@@ -1565,6 +1596,17 @@ describe("Interactive dashboard", () => {
       await live.refresh();
       const original = ui.main.textContent;
       expect(original.match(/2 failed/g)).toHaveLength(2);
+      const detail = ui.main.querySelector("#incident-detail")!;
+      for (conflict of ["automation", "silence", "transition", "check", "source", "opened"]) {
+        await live.refresh();
+        expect(ui.live.textContent, conflict).toContain("Disconnected");
+        expect(ui.main.querySelector("#incident-detail")).toBe(detail);
+        expect(ui.main.textContent).toBe(original);
+      }
+      conflict = "";
+      await live.refresh();
+      expect(ui.live.textContent).toContain("Live");
+      expect(ui.main.querySelector("#incident-check-2")?.getAttribute("href")).toBe("/checks?q=backup");
       omitFailure = true;
       await live.refresh();
       expect(ui.live.textContent).toContain("Disconnected");

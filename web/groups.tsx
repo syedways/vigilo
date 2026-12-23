@@ -25,6 +25,7 @@ type Select = (id: string, href: string) => void;
 export function renderGroups(
   host: Element,
   state: Inventory,
+  groups: ReturnType<typeof configuredGroups>,
   expanded: Set<string>,
   refresh: () => void,
   href: (id: string) => string,
@@ -84,7 +85,7 @@ export function renderGroups(
       />
     );
   }
-  const members = new Map(configuredGroups(state.checks).map((g) => [g.key, g.checks]));
+  const members = new Map(groups.map((g) => [g.key, g.checks]));
 
   function counts(key: string) {
     const all = members.get(key)!;

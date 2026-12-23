@@ -189,8 +189,13 @@ function actionStatus(item: Action) {
   );
 }
 
-function requireUniqueIds(rows: { id: number }[]) {
-  if (new Set(rows.map((row) => row.id)).size !== rows.length) throw new Error("Duplicate ID in page");
+function requireUniqueIds(ids: (number | string)[]) {
+  if (new Set(ids).size !== ids.length) throw new Error("Duplicate ID in page");
+}
+
+function requireSameIncident(a: Incident, b: Incident) {
+  if (a.id !== b.id || a.check_id !== b.check_id || a.source !== b.source || a.opened_at_ms !== b.opened_at_ms)
+    throw new Error("Incident identity changed");
 }
 
 async function readDetail(load: Load, selected: number, params: URLSearchParams, visible: Map<number, Incident>) {
@@ -202,7 +207,10 @@ async function readDetail(load: Load, selected: number, params: URLSearchParams,
     load("/api/v1/notifications" + query({ incident: selected, cursor: params.get("notif_cursor") }), isNotifications),
     load("/api/v1/automations" + query({ incident: selected, cursor: params.get("automation_cursor") }), isAutomations),
   ]);
-  requireUniqueIds(notifications.notifications);
+  requireUniqueIds(notifications.notifications.map((row) => row.id));
+  requireUniqueIds(automations.automations.map((row) => row.automation));
+  if (transitions.transitions.some((step) => step.source !== item.source))
+    throw new Error("Transition source mismatch");
   for (const rows of [transitions.transitions, notifications.notifications, automations.automations]) {
     if (rows.some((row) => row.incident_id !== selected)) throw new Error("Incident ID mismatch");
   }
@@ -215,7 +223,7 @@ async function incidentLists(load: Load, params: URLSearchParams) {
   const check = params.get("check");
   const page = async (filter: string | null) => {
     const data = await load("/api/v1/incidents" + query({ state: filter, check, cursor }), isIncidents);
-    requireUniqueIds(data.incidents);
+    requireUniqueIds(data.incidents.map((row) => row.id));
     if (data.incidents.some((item) => (filter && item.state !== filter) || (check && item.check_id !== check)))
       throw new Error("Incident does not match filters");
     return { ...data, filter };
@@ -225,8 +233,13 @@ async function incidentLists(load: Load, params: URLSearchParams) {
   // read firing first so a recovery can appear twice but cannot fall between the reads.
   const firing = await page("firing");
   const recovered = await page("recovered");
-  const ids = new Set(recovered.incidents.map((item) => item.id));
-  firing.incidents = firing.incidents.filter((item) => !ids.has(item.id));
+  const recoveries = new Map(recovered.incidents.map((item) => [item.id, item]));
+  firing.incidents = firing.incidents.filter((item) => {
+    const recovery = recoveries.get(item.id);
+    if (!recovery) return true;
+    requireSameIncident(item, recovery);
+    return false;
+  });
   return [firing, recovered];
 }
 
@@ -272,7 +285,7 @@ async function incidentChanged(load: Load, detail: Awaited<ReturnType<typeof rea
     notifications.notifications.some((n) => n.suppression_reason === "superseded");
   if (!dispatched && !canceled) return false;
   const current = await load("/api/v1/incidents/" + item.id, isIncident);
-  if (current.id !== item.id) throw new Error("Incident ID mismatch");
+  requireSameIncident(item, current);
   return current.state !== item.state || current.next_reminder_at_ms !== due;
 }
 
@@ -280,6 +293,7 @@ async function snapshot(load: Load, params: URLSearchParams, pinned: number) {
   // recovery or action completion can commit between the list and history reads.
   for (let attempt = 0; attempt < 2; attempt++) {
     const [lists, silences] = await Promise.all([incidentLists(load, params), load("/api/v1/silences", isSilences)]);
+    requireUniqueIds(silences.silences.map((row) => row.id));
     const visible = new Map<number, Incident>();
     for (const list of lists) {
       for (const item of list.incidents) visible.set(item.id, item);
@@ -358,10 +372,10 @@ export function initIncidents(doc: Document = document, fetchFn: typeof fetch = 
       const load = live.loader(controller.signal);
       const page = await load("/api/v1/notifications/" + n.id + "/attempts", isAttempts);
       if (controller.signal.aborted) return;
+      requireUniqueIds(page.attempts.map((a) => a.attempt_number));
       if (page.attempts.some((a) => a.notification_id !== n.id)) throw new Error("Notification ID mismatch");
       const rows = page.attempts.filter((a) => a.attempt_number <= n.attempt_count);
-      if (rows.length !== n.attempt_count || new Set(rows.map((a) => a.attempt_number)).size !== rows.length)
-        throw new Error("Incomplete attempts");
+      if (rows.length !== n.attempt_count) throw new Error("Incomplete attempts");
       const selection = rememberSelection(panel);
       panel.replaceChildren(
         <ol class="timeline">
@@ -508,8 +522,8 @@ export function initIncidents(doc: Document = document, fetchFn: typeof fetch = 
           </span>
         </div>
         <p class="detail-id">
-          <a id={"incident-check-" + item.id} href={"/checks?check=" + encodeURIComponent(item.check_id)}>
-            Check <code>{item.check_id}</code>
+          <a id={"incident-check-" + item.id} href={"/checks?q=" + encodeURIComponent(item.check_id)}>
+            Find check <code>{item.check_id}</code>
           </a>{" "}
           <span>Source {item.source}</span>
         </p>
@@ -626,7 +640,7 @@ export function initIncidents(doc: Document = document, fetchFn: typeof fetch = 
             <div data-list="automations">
               {automations.automations.map((a) => (
                 <article
-                  data-owner={JSON.stringify(["automation", a.incident_id, a.automation, a.created_at_ms])}
+                  data-owner={JSON.stringify(["automation", a.incident_id, a.automation])}
                   class="event"
                   data-attention={["failed", "uncertain", "abandoned"].includes(a.status)}>
                   <strong>{a.automation}</strong> <span>{label(a.kind)}</span> {actionStatus(a)}

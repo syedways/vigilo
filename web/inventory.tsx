@@ -84,7 +84,7 @@ export function inventory(doc: Document, state: Inventory, select?: (id: string,
   let checkFilter: CheckFilter;
   let groupFilter: string;
   let groupMode: GroupMode;
-  let syncGroupSelect = () => {};
+  let syncGroupSelect: (groups: ReturnType<typeof configuredGroups>) => void;
   const host = <div data-vigilo-groups="" />;
 
   let renderedSearch: string | undefined;
@@ -94,7 +94,8 @@ export function inventory(doc: Document, state: Inventory, select?: (id: string,
     return `/checks?${search}`;
   }
   function renderCheckGroups() {
-    syncGroupSelect();
+    const groups = configuredGroups(state.checks);
+    syncGroupSelect(groups);
     renderedSearch = doc.defaultView?.location.search;
     search = select ? viewParams(doc) : new URLSearchParams();
     if (select) {
@@ -102,7 +103,7 @@ export function inventory(doc: Document, state: Inventory, select?: (id: string,
         link.href = checkHref(link.dataset.check!);
     }
     const restore = rememberInventory(doc, host);
-    renderGroups(host, state, expanded, renderCheckGroups, checkHref, select, {
+    renderGroups(host, state, groups, expanded, renderCheckGroups, checkHref, select, {
       query,
       status: checkFilter,
       group: groupFilter,
@@ -130,8 +131,7 @@ export function inventory(doc: Document, state: Inventory, select?: (id: string,
     });
     let lastGroupSig = "";
 
-    syncGroupSelect = () => {
-      const groups = configuredGroups(state.checks);
+    syncGroupSelect = (groups) => {
       const hasNamed = groups.some((g) => g.key !== UNGROUPED_KEY);
       if (!hasNamed && doc.activeElement === groupSelectEl) doc.getElementById("check-search")?.focus();
       groupSelectEl.hidden = !hasNamed;
