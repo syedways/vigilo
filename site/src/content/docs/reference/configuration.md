@@ -548,7 +548,9 @@ are empty, it matches every check. Automations always require explicit check IDs
 By default, notifications cover openings and recoveries. To receive reminders,
 set a reminder interval and include `"reminder"` in `on`. The first interval
 starts at opening. A late evaluation processes one due reminder and waits
-a full interval before the next. Retries follow their own backoff.
+a full interval before the next. An upgrade preserves an existing deadline,
+so the first reminder after upgrading can arrive sooner. Delivery retries
+follow their own backoff.
 
 An active maintenance silence or firing dependency suppresses both types of action,
 including recovery. A recovery-only subscription works independently of the

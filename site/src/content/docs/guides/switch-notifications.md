@@ -69,6 +69,12 @@ disk and memory headroom with both monitors running. Save the previous
 generation, configuration and a [consistent database backup](/reference/configuration/#server-storage)
 before an upgrade.
 
+Give each route you may need to withdraw separately its own notification
+ID and explicit `checks` list. Two IDs can use the same receiver. Check for
+overlap with group rules and destinations that match every check. If
+several alerts share one ID, switch them together or wait for pending
+deliveries to finish before splitting the rule.
+
 Wait for a quiet window. Reconcile pending failures, firing incidents,
 outstanding deliveries and queued reports first. Promotion never resends
 simulated rows, but an ongoing outage can still generate a **new reminder**.
@@ -78,17 +84,19 @@ recovery.
 Keep someone watching both monitors during the switch. Disable the previous
 route and confirm that its retries have stopped. Enable only the approved
 routes in Vigilo's configuration and remove any unapproved automations
-before turning off dry-run mode. Restart
-and verify the active mode, readiness and a controlled opening and recovery
-at the intended destination. Check the previous receiver for duplicates.
+before turning off dry-run mode. Restart and verify the active mode and
+readiness. Confirm a controlled opening and recovery at the intended
+destination. Check the previous receiver for duplicates.
 
 ## Roll back
 
 If delivery fails or coverage differs, stop Vigilo's delivery for the
 affected route first. Keep its current database. To withdraw the whole
 trial, restart in dry-run mode to close pending retries. If Vigilo owns
-other alerts, remove just the affected destination and restart. Check
-that its pending notifications have failed and other routes remain live.
+other alerts, remove the dedicated notification ID and restart. Changing
+only `checks`, `groups` or `on` leaves pending retries eligible. Check that
+the removed destination's pending notifications have failed and other
+routes remain live.
 
 Reconcile in-flight requests and tell the previous owner about any open
 outages. Restore the previous route and verify it with a new alert.

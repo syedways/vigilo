@@ -120,19 +120,19 @@ fn pure_state_machine_handles_flapping_thresholds_reminders_and_recovery() {
   let assert Some("maint") = confirming.silenced_by
   let assert Some("timeout") = confirming.last_reason
 
-  // a reminder before the deadline is quiet. missed intervals advance the deadline past now.
+  // an early sample is quiet. a late reminder starts a full interval.
   let (early, early_change) = step(confirming, timeout_sample(16999))
   let assert Change.Unchanged = early_change
   let assert IncidentPhase.Firing { next_reminder_at_ms: Some(17000), .. } = early.phase
   let due_input = EvaluationInput {
-    sample: timeout_sample(27000),
+    sample: timeout_sample(26999),
     ..open_input,
   }
   let (due, due_change) = ready(early, due_input)
   let assert Change.Reminder = due_change
   let assert IncidentPhase.Firing {
     incident_id: 1,
-    next_reminder_at_ms: Some(37000),
+    next_reminder_at_ms: Some(36999),
   } = due.phase
   let assert Some(7000) = due.last_transition_at_ms
 

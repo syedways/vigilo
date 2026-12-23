@@ -753,6 +753,51 @@ fn cooldown_observation(check_name: string) -> Observation {
 }
 
 #[test]
+fn withdrawing_one_destination_preserves_other_retries_to_the_same_receiver() -> Result<(), error> {
+  let (connection, cleanup) = test_database()?
+  let mut db = connection
+  defer cleanup()
+  let ctx = context.Background()
+  for name in ["trial", "stable"] {
+    let base = cooldown_observation(name)
+    let assert [rule] = base.dispatch.notifications
+    let obs = Observation {
+      dispatch: DispatchPlan {
+        notifications: [NotificationRule { destination: name, ..rule }],
+        ..,
+      },
+      ..base,
+    }
+    let _ = record_observation(db, ctx, obs)?
+    let assert Some(opening) = claim_due_notification(db, ctx, 1000)?
+    record_notification_attempt(
+      db,
+      ctx,
+      retry_attempt(opening.id, 1, 1000, 1, 5000),
+    )?
+  }
+  let mut targets = Map.new<string, string>()
+  targets["stable"] = "fp"
+  reconcile_actions_on_startup(db, ctx, 2000, false, targets)?
+  let page = read_notification_page(db, ctx, ActionQuery { limit: 2, .. })?
+  let assert [stable, trial] = page.items
+  assert trial.destination == "trial"
+  assert trial.status == NotificationStatus.Failed
+  assert trial.next_attempt_at_ms.is_none()
+  let assert None = claim_due_notification(db, ctx, 4999)?
+  let assert Some(retry) = claim_due_notification(db, ctx, 5000)?
+  assert retry.id == stable.id
+  assert retry.destination == "stable"
+  let sent = AttemptOutcome {
+    attempt_number: 2,
+    ..sent_attempt(retry.id, 5000, 1),
+  }
+  record_notification_attempt(db, ctx, sent)?
+  let assert None = claim_due_notification(db, ctx, 6000)?
+  Ok(())
+}
+
+#[test]
 fn earlier_success_takes_precedence_over_superseded_in_flight_cooldown() -> Result<(), error> {
   let (connection, cleanup) = test_database()?
   let mut db = connection

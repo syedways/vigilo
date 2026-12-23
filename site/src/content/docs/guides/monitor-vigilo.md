@@ -52,8 +52,9 @@ prefix = "Bearer "
 The five minutes start at registration if no report ever arrives, then at
 each observation time. The first expired deadline opens the incident.
 During a continuing outage, the observer waits six hours between reminder
-events, even after a delayed check. Deduplicate retries by `X-Vigilo-Event-Id` at the gateway. One new
-success observed after detection recovers the incident.
+events, even after a delayed check. Deduplicate retries by
+`X-Vigilo-Event-Id` at the gateway. One new success observed after
+detection recovers the incident.
 
 Allow space on the observer for [job records](/reference/agent-protocol/#named-results).
 At 30 seconds per heartbeat, one primary can add about 1.05 million records
