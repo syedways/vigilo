@@ -53,6 +53,7 @@ export function initDashboard(doc: Document = document, fetchFn: typeof fetch = 
   const health = doc.createElement("progress");
   health.setAttribute("aria-label", "Healthy checks");
   const uptimeEl = <span />;
+  const started = <span />;
 
   const overview = (
     <div class="overview">
@@ -85,6 +86,7 @@ export function initDashboard(doc: Document = document, fetchFn: typeof fetch = 
       {groups.host}
       <div class="server-meta">
         <span>Server uptime {uptimeEl}</span>
+        {started}
       </div>
     </div>
   );
@@ -126,7 +128,7 @@ export function initDashboard(doc: Document = document, fetchFn: typeof fetch = 
     const restore = focusRestorer(doc, incidentsHost);
     incidentsHost.replaceChildren(
       ...state.incidents.map((item) => (
-        <article class="event history-header">
+        <article class="event history-header" data-owner={"open:" + item.id}>
           <a data-focus={item.id} href={`/incidents?incident=${item.id}`}>
             {incidentTitle(item)}
           </a>
@@ -134,7 +136,7 @@ export function initDashboard(doc: Document = document, fetchFn: typeof fetch = 
             {reasonLabel(item.reason)}
             {item.status_code && " HTTP " + item.status_code}
           </strong>
-          <span>Opened {relative(item.opened_at_ms)}</span>
+          <span>Opened {relative(item.opened_at_ms, "opened-" + item.id)}</span>
         </article>
       )),
     );
@@ -152,7 +154,10 @@ export function initDashboard(doc: Document = document, fetchFn: typeof fetch = 
     section.hidden = !state.incidents.length;
     renderIncidents();
     footerMeta?.remove();
-    if (state.server) uptimeEl.setAttribute("title", "Started " + localTime(state.server.started_at_ms));
+    if (state.server) {
+      started.textContent = "Started " + localTime(state.server.started_at_ms);
+      uptimeEl.setAttribute("title", started.textContent);
+    }
     agentsEl.toggleAttribute("hidden", !state.agents.length);
     updateSummary(more);
     groups.render();

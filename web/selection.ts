@@ -1,4 +1,7 @@
-// Retain a selection only while its original evidence can be identified.
+import { evidenceKeys } from "./dom";
+
+// Preserve only exact text inside the same evidence item. A repeated reason alone
+// does not identify an incident, and a history row may move on every refresh.
 export function rememberSelection(root: Element) {
   const selection = root.ownerDocument.getSelection();
   if (
@@ -11,23 +14,37 @@ export function rememberSelection(root: Element) {
   const range = selection.getRangeAt(0);
   const selected = range.toString();
   if (!selected) return;
-  // Match the entire local passage, even when history prepends a newer row.
-  // Never highlight a different row just because a diagnostic is repeated.
   function endpoint(node: Node, offset: number) {
     const parent = node instanceof Element ? node : node.parentElement;
-    const scope = parent?.closest("tr,li,article,.diag-callout,dd,p,h2,strong,summary") ?? parent;
-    if (!scope || !root.contains(scope)) return;
-    const text = scope.textContent;
-    const tag = scope.tagName;
+    const owner = parent?.closest<HTMLElement>("[data-owner]");
+    if (!owner || !parent || !root.contains(owner)) return;
+    const key = owner.dataset.owner!;
+    const sample = evidenceKeys.get(owner);
+    const text = parent.textContent;
+    const tag = parent.tagName;
+    const column = parent.closest("td")?.cellIndex;
+    function field(item: Element) {
+      const matches = [item, ...item.querySelectorAll(tag)].filter(
+        (el) =>
+          el.tagName === tag &&
+          el.closest("td")?.cellIndex === column &&
+          el.textContent === text &&
+          el.closest("[data-owner]") === item &&
+          !el.closest("[hidden]"),
+      );
+      return matches.length === 1 ? matches[0] : undefined;
+    }
+    if (field(owner) !== parent) return;
     const prefix = root.ownerDocument.createRange();
-    prefix.selectNodeContents(scope);
+    prefix.selectNodeContents(parent);
     prefix.setEnd(node, offset);
     const index = prefix.toString().length;
     return () => {
-      const matches = Array.from(root.querySelectorAll(tag)).filter(
-        (el) => el.textContent === text && !el.closest("[hidden]"),
+      const items = Array.from(root.querySelectorAll('[data-owner="' + CSS.escape(key) + '"]')).filter(
+        (el) => !el.closest("[hidden]") && evidenceKeys.get(el) === sample,
       );
-      const target = matches.length === 1 ? matches[0] : undefined;
+      if (items.length !== 1) return;
+      const target = field(items[0]!);
       if (!target) return;
       let remaining = index;
       const walker = root.ownerDocument.createTreeWalker(target, NodeFilter.SHOW_TEXT);
@@ -36,7 +53,6 @@ export function rememberSelection(root: Element) {
         if (remaining <= length) return { node: walker.currentNode, offset: remaining };
         remaining -= length;
       }
-      return;
     };
   }
   const start = endpoint(range.startContainer, range.startOffset);
@@ -60,7 +76,7 @@ export function followRow(e: MouseEvent) {
     e.defaultPrevented ||
     e.button > 1 ||
     !(e.target instanceof Element) ||
-    e.target.closest("a,button,input,select,summary")
+    e.target.closest("a,button,input,select,summary,.stamp")
   )
     return;
   const row = e.target.closest("tr,article.event");

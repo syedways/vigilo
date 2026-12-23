@@ -37,7 +37,7 @@ type SampleStats = ReturnType<typeof summarizeSamples>;
 
 function HistoryTable({
   samples,
-  emptyText = "No results yet.",
+  emptyText = "No results in the loaded history.",
 }: {
   samples: readonly Sample[];
   emptyText?: string | undefined;
@@ -48,7 +48,7 @@ function HistoryTable({
       focus="samples"
       columns={["Time", "Result", "Reason", "HTTP status", "TLS expiry", "Duration", "Detail"]}>
       {samples.map((sample) => (
-        <tr data-attention={sample.outcome === "down"}>
+        <tr evidenceKey={sampleKey(sample)} data-attention={sample.outcome === "down"}>
           {[
             time(sample.checked_at_ms),
             outcomeLabel(sample),
@@ -356,7 +356,7 @@ export function CheckDetailPanel({
   const table = <div data-vigilo-history="" />;
   history(historyFilter);
   return (
-    <section class="check-detail" aria-label="Check details">
+    <section data-owner={"check:" + source.id} class="check-detail" aria-label="Check details">
       <div class="detail-header">
         <div>
           <h2>{displayName}</h2>
@@ -447,7 +447,7 @@ export function CheckDetailPanel({
         {detail && detailRow("Source", detail.source)}
       </dl>
 
-      {detail && !samples.length && <p>No observations yet.</p>}
+      {detail && !samples.length && !page && <p>No results in the loaded history.</p>}
       {samples.length > stats.total && (
         <p>{samples.length - stats.total} skipped. Skipped results are excluded from the pass rate.</p>
       )}

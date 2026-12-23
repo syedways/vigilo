@@ -24,6 +24,10 @@ import {
   evidenceFields,
 } from "./incident";
 
+function elapsed(start: number, end: number) {
+  return end < start ? "Unavailable (clock difference)" : formatUptime(end - start);
+}
+
 const bool = (value: unknown) => typeof value === "boolean";
 const isTransition = shape({
   ...evidenceFields,
@@ -358,10 +362,11 @@ export function initIncidents(doc: Document = document, fetchFn: typeof fetch = 
       const rows = page.attempts.filter((a) => a.attempt_number <= n.attempt_count);
       if (rows.length !== n.attempt_count || new Set(rows.map((a) => a.attempt_number)).size !== rows.length)
         throw new Error("Incomplete attempts");
+      const selection = rememberSelection(panel);
       panel.replaceChildren(
         <ol class="timeline">
           {rows.toReversed().map((a) => (
-            <li>
+            <li data-owner={"attempt:" + n.id + ":" + a.attempt_number}>
               <strong>
                 #{a.attempt_number} {a.outcome}
               </strong>{" "}
@@ -371,6 +376,7 @@ export function initIncidents(doc: Document = document, fetchFn: typeof fetch = 
           ))}
         </ol>,
       );
+      selection?.();
     } catch {
       if (controller.signal.aborted) return;
       const retry = (
@@ -492,7 +498,7 @@ export function initIncidents(doc: Document = document, fetchFn: typeof fetch = 
   function historyRows(detail: NonNullable<Awaited<ReturnType<typeof snapshot>>["detail"]>) {
     const { item, transitions, notifications, automations } = detail;
     return (
-      <section class="check-detail" aria-labelledby="incident-detail">
+      <section data-owner={"detail:" + item.id} class="check-detail" aria-labelledby="incident-detail">
         <div class="detail-header">
           <h2 id="incident-detail" tabindex="-1">
             #{item.id} {item.check_name}
@@ -515,7 +521,7 @@ export function initIncidents(doc: Document = document, fetchFn: typeof fetch = 
           <div>
             <dt>Duration</dt>
             <dd data-opened={item.recovered_at_ms === null ? item.opened_at_ms : null}>
-              {formatUptime((item.recovered_at_ms ?? Date.now()) - item.opened_at_ms)}
+              {elapsed(item.opened_at_ms, item.recovered_at_ms ?? Date.now())}
             </dd>
           </div>
           {item.last_success_at_ms != null && (
@@ -552,7 +558,14 @@ export function initIncidents(doc: Document = document, fetchFn: typeof fetch = 
             {transitions.transitions.length ? (
               <ol class="timeline" data-list="transitions">
                 {transitions.transitions.toReversed().map((step) => (
-                  <li>
+                  <li
+                    data-owner={JSON.stringify([
+                      "transition",
+                      step.incident_id,
+                      step.occurred_at_ms,
+                      step.from_state,
+                      step.to_state,
+                    ])}>
                     <strong>
                       {label(step.from_state)} → {label(step.to_state)}
                     </strong>{" "}
@@ -583,6 +596,7 @@ export function initIncidents(doc: Document = document, fetchFn: typeof fetch = 
                 return (
                   <article
                     class="event"
+                    data-owner={"notification:" + n.id}
                     data-attention={
                       n.status === "failed" ||
                       (n.attempt_count > 0 && (n.status === "pending" || n.status === "in_flight"))
@@ -611,7 +625,10 @@ export function initIncidents(doc: Document = document, fetchFn: typeof fetch = 
             )}
             <div data-list="automations">
               {automations.automations.map((a) => (
-                <article class="event" data-attention={["failed", "uncertain", "abandoned"].includes(a.status)}>
+                <article
+                  data-owner={JSON.stringify(["automation", a.incident_id, a.automation, a.created_at_ms])}
+                  class="event"
+                  data-attention={["failed", "uncertain", "abandoned"].includes(a.status)}>
                   <strong>{a.automation}</strong> <span>{label(a.kind)}</span> {actionStatus(a)}
                   {a.attempted_at_ms != null && <div>Attempted {time(a.attempted_at_ms)}</div>}
                   {result(a)}
@@ -667,7 +684,10 @@ export function initIncidents(doc: Document = document, fetchFn: typeof fetch = 
                   {filter && <h2>{label(title)}</h2>}
                   <div data-list={"incidents-" + filter}>
                     {incidents.map((i) => (
-                      <article class="event" data-attention={i.state === "firing" || attention.has(i.id)}>
+                      <article
+                        data-owner={"incident:" + i.id}
+                        class="event"
+                        data-attention={i.state === "firing" || attention.has(i.id)}>
                         <div class="history-header">
                           {link(
                             query({ state, check, cursor, incident: i.id }),
@@ -688,10 +708,12 @@ export function initIncidents(doc: Document = document, fetchFn: typeof fetch = 
                           <div>{labels.get(i.id)}</div>
                         </div>
                         <div class="card-label">
-                          <span>Opened {relative(i.opened_at_ms)}</span>
-                          {i.recovered_at_ms != null && <span>Recovered {relative(i.recovered_at_ms)}</span>}
+                          <span>Opened {relative(i.opened_at_ms, "opened-" + i.id)}</span>
+                          {i.recovered_at_ms != null && (
+                            <span>Recovered {relative(i.recovered_at_ms, "recovered-" + i.id)}</span>
+                          )}
                           {i.next_reminder_at_ms != null && (
-                            <span>Next reminder {relative(i.next_reminder_at_ms)}</span>
+                            <span>Next reminder {relative(i.next_reminder_at_ms, "next_reminder-" + i.id)}</span>
                           )}
                         </div>
                       </article>
@@ -712,7 +734,7 @@ export function initIncidents(doc: Document = document, fetchFn: typeof fetch = 
         {silences.length > 0 && <h2>Maintenance silences</h2>}
         <div data-list="silences">
           {silences.map((s) => (
-            <article class="event">
+            <article class="event" data-owner={"silence:" + s.id}>
               <strong>
                 {s.id} {s.active ? "Active" : s.expired ? "Expired" : "Scheduled"}
               </strong>
@@ -751,7 +773,7 @@ export function initIncidents(doc: Document = document, fetchFn: typeof fetch = 
     popstate: () => navigate(),
     tick(state, now) {
       const duration = host.querySelector<HTMLElement>("[data-opened]");
-      if (duration && state === "live") duration.textContent = formatUptime(now - Number(duration.dataset.opened));
+      if (duration && state === "live") duration.textContent = elapsed(Number(duration.dataset.opened), now);
       if (loading.isConnected && (!pending || pending.aborted)) loading.replaceWith(retry);
     },
     unauthorized() {

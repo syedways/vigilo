@@ -1,3 +1,5 @@
+// Scope browser selections to a sample without copying its evidence into attributes.
+export const evidenceKeys = new WeakMap<Element, string>();
 export type Child = Node | string | number | boolean | null | undefined | Child[];
 
 export function Fragment({ children }: { children?: Child[] }) {
@@ -33,7 +35,10 @@ export function h(
   if (props) {
     for (const [key, value] of Object.entries(props)) {
       if (key === "children" || value == null || value === false) continue;
-      if (key.startsWith("on") && typeof value === "function") {
+      if (key === "evidenceKey" && typeof value === "string") {
+        evidenceKeys.set(node, value);
+        node.setAttribute("data-owner", "sample");
+      } else if (key.startsWith("on") && typeof value === "function") {
         node.addEventListener(key.slice(2).toLowerCase(), value);
       } else if (value === true) {
         node.setAttribute(key, key.startsWith("aria-") ? "true" : "");

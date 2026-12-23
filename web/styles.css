@@ -611,3 +611,23 @@ figure {
     overflow-wrap: anywhere;
   }
 }
+
+.time-toggle,
+.freshness summary {
+  font: inherit;
+  color: inherit;
+  padding: 0;
+  text-decoration: underline dotted;
+  text-underline-offset: 0.15em;
+  background: none;
+  border: 0;
+  text-align: left;
+}
+.time-toggle small,
+.freshness small {
+  display: block;
+  overflow-wrap: anywhere;
+}
+.freshness {
+  max-width: 12rem;
+}

@@ -235,14 +235,7 @@ fn checks_page(snapshot: CheckSnapshot, params: url.Values) -> ChecksPage {
     group: check.group.unwrap_or(""),
     link: check.link.unwrap_or(""),
     outcome: check_outcome_label(check, snapshot.in_startup_grace),
-    duration: check.latest.map_or(
-      "—",
-      |latest| if latest.source == storage.SERVER_SOURCE {
-        f"{latest.duration_ms} ms"
-      } else {
-        "—"
-      },
-    ),
+    duration: check.latest.map_or("—", probe_duration),
   })
   let readings = snapshot.samples.map(|sample| CheckReading {
     checked_at: format_utc_timestamp(sample.checked_at_ms),

@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { checkServer, fixturePrefix, request, writeConfig } from "./fixtures";
 import { spec, validate } from "./openapi";
 
+import { rememberSelection } from "../web/selection";
 import { isIncident } from "../web/incident";
 import { initChecks } from "../web/checks";
 import { initSources, isSources } from "../web/sources";
@@ -136,11 +137,31 @@ describe("Live Sources", () => {
       expect(row().querySelector("th")?.textContent).toContain("Success overdue");
       expect(row().querySelectorAll("td:nth-last-child(-n+2) time")).toHaveLength(2);
       const stamp=row().querySelector<HTMLDetailsElement>("td:last-child details")!;
-      stamp.open=true;
+      stamp.open = true;
+      const summary = stamp.querySelector("summary")!;
+      summary.focus();
       await live.refresh();
+      expect(document.activeElement).toBe(summary);
       expect(row().querySelector("td:last-child details[open]")).toBe(stamp);
       expect(stamp.querySelector("small")?.textContent).toBe(localTime(3000));
+      const delivery = ui.main.querySelector<HTMLElement>("section > div .stamp summary")!;
+      delivery.focus();
+      await live.refresh();
+      expect(document.activeElement).toBe(delivery);
+      summary.focus();
+      last = { ...quiet[0], id: "backup" };
+      await live.refresh();
+      expect(row().hidden).toBe(true);
+      expect(document.activeElement).toBe(ui.main.querySelector(".show-more"));
+      last = backup;
+      await live.refresh();
+      row().querySelector("summary")!.focus();
+      last = { ...backup, latest: null, last_success_at_ms: null };
+      await live.refresh();
+      expect(document.activeElement).toBe(row().querySelector("a"));
+      delivery.focus();
       ui.triggerPopState("/sources?q=absent#main-content");
+      expect(document.activeElement?.id).toBe("source-search");
       expect(ui.main.querySelector<HTMLInputElement>("#source-search")!.value).toBe("absent");
       expect(row()).toBeNull();
       ui.triggerPopState("/sources");
@@ -201,7 +222,7 @@ describe("Live Sources", () => {
         expect(ui.main.textContent).toContain("No sources configured.");
         response = jsonResponse({ sources: [nas, unused] });
         await handle.refresh();
-        expect(ui.main.querySelectorAll("section[data-source]:not(:has(table)) p")).toHaveLength(1);
+        expect(ui.main.querySelectorAll("section[data-source]:not(:has(table))")).toHaveLength(1);
         const search = ui.main.querySelector("input")!;
         search.value = "BaCK";
         search.dispatchEvent(new Event("input"));
@@ -787,9 +808,24 @@ describe("Interactive dashboard", () => {
       await live.refresh();
       const last = () => ui.main.querySelector<HTMLElement>('[data-agent-name="host-20"]')!;
       expect(last().hidden).toBe(true);
+      const stamp = ui.main.querySelector<HTMLElement>('[data-agent-name="host-19"] summary')!;
+      stamp.focus();
+      await live.refresh();
+      expect(document.activeElement).toBe(stamp);
+      agents[9].online = false;
+      await live.refresh();
+      expect(document.activeElement).toBe(stamp);
+      agents[9].online = true;
       agents[10] = { name: "host-20", online: false, last_contact_ms: null };
       await live.refresh();
+      expect(stamp.closest("tr")!.hidden).toBe(true);
+      expect(document.activeElement).toBe(ui.main.querySelector(".show-more"));
+      const first = ui.main.querySelector<HTMLElement>('[data-agent-name="host-10"]')!;
+      first.querySelector("summary")!.focus();
+      agents[0] = { name: "host-10", online: false, last_contact_ms: null };
+      await live.refresh();
       expect(last().hidden).toBe(false);
+      expect(document.activeElement).toBe(first);
       for (const agent of agents) Object.assign(agent, { online: false, last_contact_ms: null });
       await live.refresh();
       expect(ui.main.querySelector(".show-more")?.textContent).toContain("attention");
@@ -879,6 +915,37 @@ describe("Interactive dashboard", () => {
       expect(calls).toBe(stopped);
     } finally {
       handle.destroy();
+      ui.restoreGlobal();
+    }
+  });
+
+  it.each(["reported", "tcp"])("scopes empty history to the loaded page for %s checks", async kind => {
+    const ui = createDomHarness("checks", "http://localhost/checks?check=db");
+    const reported = kind === "reported";
+    const latest = { ...sampleDefaults, source: reported ? "host" : "server", checked_at_ms: 2,
+      duration_ms: reported ? 0 : 12, outcome: "up",
+      result: reported ? { check: "db", source: "host", run_id: "a", observed_at_ms: 2, outcome: "success" } : null };
+    const check = { id: "db", name: "Database", kind, group: null, link: null, stale: false, latest };
+    let samples: unknown[] = [];
+    const live = initChecks(document, async input => {
+      if (input === statusPath) return jsonResponse({ captured_at_ms: 10, server, checks: [check], agents: [] });
+      if (input === "/api/v1/checks/db") return jsonResponse({
+        ...check, ...(reported ? reportedPolicy : policy), interval_ms: 1000, timeout_ms: reported ? 0 : 100,
+        expected_status: null, follow_redirects: null,
+      });
+      return jsonResponse({ samples, next_cursor: null });
+    })!;
+    try {
+      for (samples of [[], [latest], []]) {
+        await live.refresh();
+        expect(ui.live.textContent).toContain("Live");
+        const panel = ui.main.querySelector(".check-detail")!;
+        expect(panel.textContent).toContain("Latest check");
+        expect(panel.textContent).not.toContain("No observations yet");
+        expect(panel.textContent.includes("No results in the loaded history.")).toBe(!samples.length);
+      }
+    } finally {
+      live.destroy();
       ui.restoreGlobal();
     }
   });
@@ -1269,6 +1336,66 @@ describe("Interactive dashboard", () => {
   const notification = { ...action, event_kind: "open", destination: "alerts", destination_kind: "ntfy", last_status_code: null, last_error: null, next_attempt_at_ms: null };
   const automation = { ...action, ...result, kind: "http_get", attempted_at_ms: null };
 
+  it("keeps selected text with its visible evidence owner through replacement", () => {
+    const ui = createDomHarness("incidents");
+    const selection = document.getSelection()!;
+    const row = (id: number, hidden = false) =>
+      `<article data-owner="incident:${id}" ${hidden ? "hidden" : ""}><p>Repeated message</p></article>`;
+    try {
+      for (const next of [row(2) + row(1), row(2), row(1, true) + row(2)]) {
+        ui.main.innerHTML = row(1) + row(2);
+        const range = document.createRange();
+        const text = ui.main.querySelector("p")!.firstChild!;
+        range.setStart(text, 9);
+        range.setEnd(text, 16);
+        selection.removeAllRanges();
+        selection.addRange(range);
+        const restore = rememberSelection(ui.main);
+        selection.removeAllRanges();
+        ui.main.innerHTML = next;
+        restore?.();
+        if (next.endsWith(row(1))) {
+          expect(selection.toString()).toBe("message");
+          expect(selection.anchorNode?.parentElement?.closest("article")?.dataset.owner).toBe("incident:1");
+        } else expect(selection.isCollapsed).toBe(true);
+      }
+    } finally {
+      selection.removeAllRanges();
+      ui.restoreGlobal();
+    }
+  });
+
+  it("shows clock differences for open and recovered incidents without clamping to zero", async () => {
+    const ui = createDomHarness("incidents", "http://localhost/incidents?incident=1");
+    const future = Date.now() + 60_000;
+    const item = { ...incidentFields, id: 1, check_name: "Backup", opened_at_ms: future, last_evidence_at_ms: future };
+    let recovered = false;
+    const live = initIncidents(document, async input => {
+      const url = new URL(String(input), window.location.href);
+      const state = recovered ? "recovered" : "firing";
+      const row = { ...item, state, recovered_at_ms: recovered ? future - 1000 : null };
+      switch (url.pathname) {
+        case "/api/v1/incidents":
+          return jsonResponse({ incidents: url.searchParams.get("state") === state ? [row] : [], next_cursor: null });
+        case "/api/v1/action-summaries":
+          return jsonResponse({ dry_run: false, summaries: [{ incident_id: 1, counts: zeroCounts }] });
+        default:
+          return jsonResponse({ [url.pathname.split("/").at(-1)!]: [], next_cursor: null });
+      }
+    })!;
+    try {
+      for (recovered of [false, true]) {
+        await live.refresh();
+        expect(ui.live.textContent).toContain("Live");
+        expect(ui.main.querySelector(".check-detail")?.textContent).toContain("Unavailable (clock difference)");
+        expect(!!ui.main.querySelector("[data-opened]")).toBe(!recovered);
+      }
+    } finally {
+      live.destroy();
+      ui.restoreGlobal();
+    }
+  });
+
   it("requires incident recovery times to agree with state",()=>{
     const row={...incidentFields, id:1,check_name:"Backup",opened_at_ms:1,last_evidence_at_ms:2};
     for(const state of ["firing","recovered"]) {
@@ -1417,6 +1544,16 @@ describe("Interactive dashboard", () => {
       expect(requests).toHaveLength(7);
       expect(requests).toContain("/api/v1/action-summaries?incidents=2%2C4");
       expect(ui.main.querySelectorAll("#incident-4")).toHaveLength(1);
+      const opened = () => ui.main.querySelector<HTMLButtonElement>("#opened-2")!;
+      opened().focus();
+      opened().click();
+      expect(opened().querySelector("small")?.hidden).toBe(false);
+      expect(opened().querySelector("small")?.textContent).toBe(localTime(now));
+      expect(ui.main.querySelector("#opened-4")?.getAttribute("aria-expanded")).toBe("false");
+      await live.refresh();
+      expect(opened().getAttribute("aria-expanded")).toBe("true");
+      expect(document.activeElement).toBe(opened());
+      opened().click();
       expect(ui.main.querySelector("#incident-detail")?.textContent).toStartWith("#2 ");
       expect(ui.main.querySelector("#notifications")?.textContent).toBe("Notifications");
       olderTransitions = true;

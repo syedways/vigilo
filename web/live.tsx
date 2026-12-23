@@ -27,7 +27,10 @@ export function startLive(doc: Document, fetchFn: typeof fetch, view: LiveView) 
   let lastOkMs: number | undefined;
   const failures = () => (conn.kind === "disconnected" ? conn.failures : 0);
   const pillEl = <span class="pill">Connecting</span>;
-  const freshness = doc.createElement("span");
+  const freshness = doc.createElement("details");
+  const ageLabel = doc.createElement("summary");
+  const updated = doc.createElement("small");
+  freshness.append(ageLabel, updated);
   freshness.className = "freshness";
   freshness.hidden = true;
   const pauseBtn = (
@@ -73,8 +76,10 @@ export function startLive(doc: Document, fetchFn: typeof fetch, view: LiveView) 
     if (lastOkMs !== undefined && conn.kind !== "unauthorized") {
       freshness.hidden = false;
       const age = "Updated " + relativeTime(lastOkMs, nowMs);
-      if (freshness.textContent !== age) freshness.textContent = age;
-      freshness.setAttribute("title", localTime(lastOkMs));
+      if (ageLabel.textContent !== age) ageLabel.textContent = age;
+      const exact = localTime(lastOkMs);
+      if (updated.textContent !== exact) updated.textContent = exact;
+      freshness.title = exact;
     } else freshness.hidden = true;
     for (const node of doc.querySelectorAll<HTMLElement>("time[data-relative]")) {
       const label = relativeTime(Number(node.dataset.relative), nowMs);

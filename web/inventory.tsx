@@ -27,19 +27,40 @@ export function focusRestorer(doc: Document, root: Element, fallback = "#check-s
   if (!active || !root.contains(active)) return () => {};
   const key = active.getAttribute("data-focus");
   const check = active.closest("tr")?.getAttribute("data-check-id");
+  const agent = active.closest("tr")?.getAttribute("data-agent-name");
+  const stamp = active.closest(".stamp");
+  const column = stamp?.closest("td")?.cellIndex;
   const external = active.closest("[data-check-ext]");
   return () => {
+    if (active.isConnected && !active.closest("[hidden]") && !active.closest("details:not([open]) [data-check-id]")) {
+      if (active instanceof HTMLElement && active !== doc.activeElement) active.focus({ preventScroll: true });
+      return;
+    }
     let match;
     if (key) {
       match = root.querySelector<HTMLElement>(`[data-focus="${CSS.escape(key)}"]`);
-    } else if (check) {
-      const row = root.querySelector<HTMLElement>(`tr[data-check-id="${CSS.escape(check)}"]`);
-      if (row?.hidden)
-        row.closest(".table-scroll")?.parentElement?.querySelector<HTMLButtonElement>(".show-more")?.click();
+    } else if (check || agent) {
+      const row = root.querySelector<HTMLTableRowElement>(
+        agent ? `tr[data-agent-name="${CSS.escape(agent)}"]` : `tr[data-check-id="${CSS.escape(check!)}"]`,
+      );
+      if (row?.hidden) {
+        const more = row.closest(".table-scroll")?.nextElementSibling;
+        if (more instanceof HTMLButtonElement) {
+          if (stamp) {
+            more.focus({ preventScroll: true });
+            return;
+          }
+          more.click();
+        }
+      }
       const group = row?.closest("details");
       if (group) group.open = true;
-      match = (external && row?.querySelector<HTMLAnchorElement>("[data-check-ext] a")) || row?.querySelector("a");
-    } else return;
+      match =
+        (column !== undefined ? row?.cells[column]?.querySelector("summary") : null) ??
+        (agent
+          ? row
+          : (external && row?.querySelector<HTMLAnchorElement>("[data-check-ext] a")) || row?.querySelector("a"));
+    } else if (!stamp) return;
     if (match && match !== doc.activeElement) match.focus({ preventScroll: true });
     if (!match || doc.activeElement !== match)
       (doc.querySelector<HTMLElement>(fallback) ?? root.closest<HTMLElement>("[tabindex]"))?.focus();

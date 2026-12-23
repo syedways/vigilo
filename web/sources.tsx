@@ -194,9 +194,9 @@ export function initSources(doc: Document = document, fetchFn: typeof fetch = fe
       groups.push(
         <section key={source.id} data-source={source.id}>
           <h2>{source.id}</h2>
-          <p>
+          <div>
             Last delivery {source.last_report_at_ms === null ? "Never seen" : <Stamp ms={source.last_report_at_ms} />}
-          </p>
+          </div>
           {rows.length ? (
             <Table
               id={source.id}

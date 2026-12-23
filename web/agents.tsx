@@ -1,6 +1,7 @@
 /** @jsxRuntime automatic */
 /** @jsxImportSource preact */
 import { Table, Stamp, render as draw } from "./tables";
+import { focusRestorer } from "./inventory";
 import { localizeTimes } from "./time";
 import { listFilters, mountPage } from "./controls";
 import { startLive } from "./live";
@@ -15,8 +16,7 @@ export function initAgents(doc: Document = document, fetchFn: typeof fetch = fet
   const agentsHost = doc.createElement("div");
   agentsHost.dataset.vigiloAgents = "";
   const renderAgents = () => {
-    const active = doc.activeElement?.closest("tr")?.getAttribute("data-agent-name");
-    const more = doc.activeElement?.id === "more-agents";
+    const restore = focusRestorer(doc, agentsHost, "#agent-search");
     const filtered = filterAgents(agents, state.query, state.filter);
     const row = (agent: AgentInfo, hidden: boolean) => {
       const status = AGENT_STATUS[agentStatus(agent)];
@@ -66,12 +66,7 @@ export function initAgents(doc: Document = document, fetchFn: typeof fetch = fet
       </>,
       agentsHost,
     );
-    if (more) (doc.getElementById("more-agents") ?? doc.getElementById("agent-search"))?.focus({ preventScroll: true });
-    if (active) {
-      const current = agentsHost.querySelector<HTMLElement>(`tr[data-agent-name="${CSS.escape(active)}"]`);
-      if (current?.hidden) doc.getElementById("more-agents")?.click();
-      (current ?? doc.getElementById("agent-search"))?.focus({ preventScroll: true });
-    }
+    restore();
   };
 
   const { state, toolbar, popstate } = listFilters<AgentFilter>(
