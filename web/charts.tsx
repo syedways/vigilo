@@ -86,6 +86,7 @@ function formatSampleSummary(sample: Sample): string {
 
 // Keep sample identities out of the DOM. A mixed bar follows its first failure.
 const points = new WeakMap<Element, string[]>();
+const keyboard = new WeakMap<Element, string>();
 
 function bindPoint(point: Element, samples: readonly Sample[]) {
   points.set(point, samples.toSorted((a, b) => Number(a.outcome === "up") - Number(b.outcome === "up")).map(sampleKey));
@@ -117,10 +118,10 @@ export function chartFocus(active: Element | null, host: HTMLElement) {
   if (!keys) return;
   return () => {
     const items = Array.from(host.querySelectorAll<SVGElement>("." + active.getAttribute("class")));
-    const key = keys[0]!;
+    const key = keyboard.get(active) ?? keys[0]!;
     const item = items.find((node) => points.get(node)?.includes(key));
     if (item) {
-      points.set(item, [key]);
+      keyboard.set(item, key);
       items[0]!.tabIndex = -1;
       item.tabIndex = 0;
     }
@@ -380,7 +381,7 @@ export function CheckDetailPanel({
   const table = <div data-vigilo-history="" />;
   history(historyFilter);
   return (
-    <section data-owner={"check:" + source.id} class="check-detail" aria-label="Check details">
+    <section data-owner={"detail:" + source.id} class="check-detail" aria-label="Check details">
       <div class="detail-header">
         <div>
           <h2>{displayName}</h2>

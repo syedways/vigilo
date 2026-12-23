@@ -3,7 +3,7 @@
 /** @jsxFrag Fragment */
 import { rememberSelection, rememberView } from "./selection";
 import { localizeTimes, relative, time } from "./time";
-import { limitList } from "./controls";
+import { DataTable, limitList } from "./controls";
 import { Fragment, h } from "./dom";
 import { type Load, startLive } from "./live";
 import { cursor, formatUptime, formatDurationMs, reasonLabel, record, nonnegative, identity, timestamp } from "./model";
@@ -378,17 +378,21 @@ export function initIncidents(doc: Document = document, fetchFn: typeof fetch = 
       if (rows.length !== n.attempt_count) throw new Error("Incomplete attempts");
       const selection = rememberSelection(panel);
       panel.replaceChildren(
-        <ol class="timeline">
+        <DataTable columns={["Attempt", "Time", "Duration", "Outcome", "HTTP status", "Detail"]}>
           {rows.toReversed().map((a) => (
-            <li data-owner={"attempt:" + n.id + ":" + a.attempt_number}>
-              <strong>
-                #{a.attempt_number} {a.outcome}
-              </strong>{" "}
-              {time(a.attempted_at_ms)}
-              <div>{result(a)}</div>
-            </li>
+            <tr data-owner={"attempt:" + n.id + ":" + a.attempt_number}>
+              <td>#{a.attempt_number}</td>
+              <td>{time(a.attempted_at_ms)}</td>
+              <td>{a.duration_ms === null ? "—" : a.duration_ms + "ms"}</td>
+              <td>{a.outcome}</td>
+              <td>{a.status_code ?? "—"}</td>
+              <td>
+                {a.detail ?? a.error_code ?? "—"}
+                {a.detail && a.error_code && <small> {a.error_code}</small>}
+              </td>
+            </tr>
           ))}
-        </ol>,
+        </DataTable>,
       );
       selection?.();
     } catch {

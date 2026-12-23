@@ -144,6 +144,15 @@ describe("Live Sources", () => {
       expect(document.activeElement).toBe(summary);
       expect(row().querySelector("td:last-child details[open]")).toBe(stamp);
       expect(stamp.querySelector("small")?.textContent).toBe(localTime(3000));
+      const heading = ui.main.querySelector("section h2")!;
+      const range = document.createRange();
+      range.selectNodeContents(heading);
+      const selection = document.getSelection()!;
+      selection.removeAllRanges();
+      selection.addRange(range);
+      await live.refresh();
+      expect(selection.toString()).toBe("nas");
+      selection.removeAllRanges();
       const delivery = ui.main.querySelector<HTMLElement>("section > div .stamp summary")!;
       delivery.focus();
       await live.refresh();
@@ -1677,7 +1686,7 @@ describe("Interactive dashboard", () => {
       attempts.click();
       await Bun.sleep(0);
       expect(document.activeElement).toBe(ui.main.querySelector("#attempts-7"));
-      expect(ui.main.textContent).toContain("#1 interrupted");
+      expect(ui.main.querySelector('[data-owner="attempt:7:1"] td:nth-child(4)')?.textContent).toBe("interrupted");
       const attemptTime = ui.main.querySelector(`time[datetime="${new Date(now + 100).toISOString()}"]`);
       expect(attemptTime?.textContent).toBe(localTime(now + 100));
       expect(ui.main.textContent.match(/HTTP 502/g)).toHaveLength(1);
@@ -1690,11 +1699,11 @@ describe("Interactive dashboard", () => {
       expect(requests).toHaveLength(beforeExpand + 1);
       expect(ui.main.querySelector("#incident-detail")?.textContent).toStartWith("#2 ");
       expect(ui.main.querySelector("#notifications")?.textContent).toBe("Notifications");
-      expect(ui.main.textContent).toContain("#1 interrupted");
+      expect(ui.main.querySelector('[data-owner="attempt:7:1"] td:nth-child(4)')?.textContent).toBe("interrupted");
       mode = 503;
       attempts.click();
       expect(requests).toHaveLength(beforeExpand + 1);
-      expect(ui.main.textContent).not.toContain("#1 interrupted");
+      expect(ui.main.querySelector('[data-owner="attempt:7:1"]')).toBeNull();
       expect(attempts.getAttribute("aria-expanded")).toBe("false");
       attempts.click();
       await Bun.sleep(0);
@@ -1705,7 +1714,7 @@ describe("Interactive dashboard", () => {
       attempts.click();
       await Bun.sleep(0);
       expect(ui.main.querySelector("#retry-7")?.textContent).toContain("Retry loading attempts");
-      expect(ui.main.textContent).not.toContain("#1 interrupted");
+      expect(ui.main.querySelector('[data-owner="attempt:7:1"]')).toBeNull();
       attempts.click();
       wrongOwner = false;
       attempts.click();
@@ -1714,7 +1723,7 @@ describe("Interactive dashboard", () => {
       await Bun.sleep(0);
       expect(ui.main.querySelector("#incident-detail")?.textContent).toStartWith("#2 ");
       expect(ui.main.querySelector("#notifications")?.textContent).toBe("Notifications");
-      expect(ui.main.textContent).toContain("#1 interrupted");
+      expect(ui.main.querySelector('[data-owner="attempt:7:1"] td:nth-child(4)')?.textContent).toBe("interrupted");
       expect(ui.main.querySelector("#incident-3")).not.toBeNull();
       summaryIds = [];
       await live.refresh();
@@ -1729,7 +1738,7 @@ describe("Interactive dashboard", () => {
         expect(ui.live.textContent).toContain("Disconnected");
         expect(document.activeElement).toBe(refreshedAttempts);
         expect(refreshedAttempts.getAttribute("aria-expanded")).toBe("true");
-        expect(ui.main.textContent).toContain("#1 interrupted");
+        expect(ui.main.querySelector('[data-owner="attempt:7:1"] td:nth-child(4)')?.textContent).toBe("interrupted");
       }
       duplicate = undefined;
       await live.refresh();
@@ -2288,7 +2297,7 @@ describe("Interactive dashboard", () => {
       failAttempts = false;
       retry().click();
       await Bun.sleep(0);
-      expect(host.textContent).toContain("#1 interrupted");
+      expect(host.querySelector('[data-owner="attempt:7:1"] td:nth-child(4)')?.textContent).toBe("interrupted");
       expect(host.textContent).not.toContain("Server attempt");
       expect(retry()).toBeNull();
       const attempts = host.querySelector<HTMLButtonElement>("#attempts-7")!;
@@ -2299,7 +2308,7 @@ describe("Interactive dashboard", () => {
       attempts.click();
       expect(attempts.textContent).toContain("Hide 1 of 2 attempts for alerts");
       await Bun.sleep(0);
-      expect(host.textContent).toContain("#1 interrupted");
+      expect(host.querySelector('[data-owner="attempt:7:1"] td:nth-child(4)')?.textContent).toBe("interrupted");
       expect(host.textContent).not.toContain("Server attempt");
       failAttempts = true;
       for (const key of ["incidents-firing", "notifications", "automations"]) {
@@ -2323,7 +2332,7 @@ describe("Interactive dashboard", () => {
       shifted = true;
       await live.refresh();
       await Bun.sleep(0);
-      expect(host.textContent).toContain("#1 interrupted");
+      expect(host.querySelector('[data-owner="attempt:7:1"] td:nth-child(4)')?.textContent).toBe("interrupted");
       expect(host.textContent).toContain("Could not load attempts");
       expect(host.querySelector("#attempts-7")?.getAttribute("aria-expanded")).toBe("true");
       expect(host.querySelector("#attempts-7")?.closest("[hidden]")).toBeNull();
@@ -3415,6 +3424,27 @@ describe("Interactive dashboard", () => {
       expect(checksHarness.main.querySelectorAll("tr[data-check-id]")).toHaveLength(1);
       // Rolling history changes both latency indices and availability bucket boundaries.
       const success = { ...apiHistoryPage1.samples[0]!, outcome: "up" as const, reason: null, status_code: 200, detail: null };
+      // Follow keyboard and pointer samples independently as two buckets merge and split.
+      const slots = () => checksHarness.main.querySelectorAll<SVGElement>(".avail-bar");
+      const slotReadout = () => checksHarness.main.querySelector(".avail-svg + .chart-readout")?.textContent;
+      const resize = async (length: number) => {
+        apiHistoryPage1.samples = Array.from({ length }, (_, i) => ({
+          ...success, checked_at_ms: now - (100 - length + i) * 1000,
+        }));
+        await handle.refresh();
+      };
+      await resize(60);
+      slots()[29].focus();
+      const focused = slots()[29].getAttribute("aria-label");
+      slots()[30].dispatchEvent(new MouseEvent("mouseenter"));
+      const hovered = slots()[30].getAttribute("aria-label");
+      expect(slotReadout()).toBe(hovered);
+      await resize(62);
+      expect(slotReadout()).toContain("2 of 2 up");
+      await resize(63);
+      expect(document.activeElement?.getAttribute("aria-label")).toBe(focused);
+      expect(slotReadout()).toBe(hovered);
+
       apiHistoryPage1.samples = Array.from({ length: 100 }, (_, i) => ({
         ...(i === 49 ? currentSample : success), checked_at_ms: now - i * 1000,
       }));

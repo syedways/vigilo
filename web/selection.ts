@@ -6,7 +6,7 @@ function uniqueOwner(root: Element, owner: HTMLElement) {
   const key = owner.dataset.owner!;
   const sample = evidenceKeys.get(owner);
   return () => {
-    const matches = Array.from(root.querySelectorAll('[data-owner="' + CSS.escape(key) + '"]')).filter(
+    const matches = [...root.querySelectorAll('[data-owner="' + CSS.escape(key) + '"]')].filter(
       (item) => evidenceKeys.get(item) === sample,
     );
     return matches.length === 1 ? matches[0] : undefined;
@@ -51,7 +51,7 @@ export function rememberSelection(root: Element) {
       );
       return matches.length === 1 ? matches[0] : undefined;
     }
-    if (resolve() !== parent) return;
+    if (resolve() !== parent) return () => undefined;
     // Preserve an element boundary or the exact text child. Walking through
     // concatenated text could land on a hidden label or a neighbouring field.
     const child = node === parent ? -1 : Array.from<Node>(parent.childNodes).indexOf(node);
@@ -66,9 +66,11 @@ export function rememberSelection(root: Element) {
   if (!selected) return;
   const start = endpoint(range.startContainer, range.startOffset);
   const end = endpoint(range.endContainer, range.endOffset);
+  // Leave unowned native text alone. A replaced node loses its range naturally.
+  if (!start || !end) return;
   return () => {
-    const a = start?.(),
-      b = end?.();
+    const a = start(),
+      b = end();
     if (a && b) {
       const next = doc.createRange();
       next.setStart(a.node, a.offset);
@@ -77,17 +79,12 @@ export function rememberSelection(root: Element) {
         if (
           selection.rangeCount &&
           selection.getRangeAt(0) === range &&
-          range.startContainer === a.node &&
-          range.startOffset === a.offset &&
-          range.endContainer === b.node &&
-          range.endOffset === b.offset
+          !range.compareBoundaryPoints(Range.START_TO_START, next) &&
+          !range.compareBoundaryPoints(Range.END_TO_END, next)
         )
           return;
-        if (backward) selection.setBaseAndExtent(b.node, b.offset, a.node, a.offset);
-        else {
-          selection.removeAllRanges();
-          selection.addRange(next);
-        }
+        const [anchor, focus] = backward ? [b, a] : [a, b];
+        selection.setBaseAndExtent(anchor.node, anchor.offset, focus.node, focus.offset);
         return;
       }
     }
@@ -107,8 +104,8 @@ export function rememberView(root: Element, fallback = "#check-search") {
   const open = Array.from(root.querySelectorAll("details[open] > summary[id]"), (n) => n.id);
   return (focus?: () => void) => {
     for (const name of open) {
-      const details = doc.getElementById(name)?.closest("details");
-      if (details && root.contains(details)) details.open = true;
+      const details = root.querySelector("#" + CSS.escape(name))?.closest("details");
+      if (details) details.open = true;
     }
     if (focus) focus();
     else if (active) {
@@ -117,10 +114,9 @@ export function rememberView(root: Element, fallback = "#check-search") {
         : key
           ? root.querySelector<HTMLElement>(`[data-focus="${CSS.escape(key)}"]`)
           : id
-            ? doc.getElementById(id)
+            ? root.querySelector<HTMLElement>("#" + CSS.escape(id))
             : null;
-      if (target && root.contains(target) && !target.closest(hidden) && target !== doc.activeElement)
-        target.focus({ preventScroll: true });
+      if (target && !target.closest(hidden) && target !== doc.activeElement) target.focus({ preventScroll: true });
       if (!target || target !== doc.activeElement || target.closest(hidden))
         (doc.querySelector<HTMLElement>(fallback) ?? root.closest<HTMLElement>("[tabindex]"))?.focus();
     }

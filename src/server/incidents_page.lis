@@ -143,8 +143,9 @@ const INCIDENTS_CONTENT = "{{define \"content\"}}
                       </tr>
                     </thead>
                     <tbody>
+                      {{$notification := .Id}}
                       {{range .AttemptRows}}
-                      <tr>
+                      <tr data-owner='attempt:{{$notification}}:{{.Number}}'>
                         <td>#{{.Number}}</td>
                         <td>{{template \"stamp\" .AttemptedAt}}</td>
                         <td>{{.Duration}}</td>

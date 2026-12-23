@@ -77,9 +77,6 @@ export function startLive(doc: Document, fetchFn: typeof fetch, view: LiveView) 
       freshness.hidden = false;
       const age = "Updated " + relativeTime(lastOkMs, nowMs);
       if (ageLabel.textContent !== age) ageLabel.textContent = age;
-      const exact = localTime(lastOkMs);
-      if (updated.textContent !== exact) updated.textContent = exact;
-      freshness.title = exact;
     } else freshness.hidden = true;
     for (const node of doc.querySelectorAll<HTMLElement>("time[data-relative]")) {
       const label = relativeTime(Number(node.dataset.relative), nowMs);
@@ -148,7 +145,8 @@ export function startLive(doc: Document, fetchFn: typeof fetch, view: LiveView) 
       if (controller.signal.aborted) return;
       conn = { kind: "live" };
       lastOkMs = Date.now();
-      pillEl.setAttribute("title", "Updated " + localTime(lastOkMs));
+      updated.textContent = localTime(lastOkMs);
+      pillEl.setAttribute("title", "Updated " + updated.textContent);
     } catch {
       if (controller.signal.aborted) return;
       conn = { kind: "disconnected", failures: failures() + 1 };

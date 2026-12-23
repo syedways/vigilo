@@ -615,13 +615,9 @@ figure {
 .stamp summary,
 .freshness summary {
   font: inherit;
-  color: inherit;
   padding: 0;
   text-decoration: underline dotted;
   text-underline-offset: 0.15em;
-  background: none;
-  border: 0;
-  text-align: left;
 }
 .freshness {
   max-width: 12rem;

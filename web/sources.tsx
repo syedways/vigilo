@@ -193,7 +193,7 @@ export function initSources(doc: Document = document, fetchFn: typeof fetch = fe
       if (!rows.length && (source.checks.length || !match || filter !== "all")) continue;
       groups.push(
         <section key={source.id} data-source={source.id}>
-          <h2>{source.id}</h2>
+          <h2 data-owner={"source:" + source.id}>{source.id}</h2>
           <div data-owner={"delivery:" + source.id}>
             Last delivery {source.last_report_at_ms === null ? "Never seen" : <Stamp ms={source.last_report_at_ms} />}
           </div>

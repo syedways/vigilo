@@ -915,7 +915,9 @@ it.each(["success", "failure", "restart"] as const)(
         expect((await opening(address, 1)).status).toBe("sent");
         const html = (await request(address, "/incidents?incident=1")).body;
         expect(html).toContain("<details>");
-        expect(html).toMatch(/<summary id='attempts-\d+'>1\/3<\/summary>/);
+        const attempts = /<summary id='attempts-(\d+)'>1\/3<\/summary>/.exec(html);
+        expect(attempts).not.toBeNull();
+        expect(html).toContain("data-owner='attempt:" + attempts![1] + ":1'");
         expect(html).toContain("<td>#1</td>");
         expect(html).toContain("<td>200</td>");
       }, 25_000);

@@ -102,7 +102,7 @@ export function renderGroups(
       ? configuredGroups(visible).map((g) => (
           <section key={g.key} class="group" data-config-group={g.key}>
             <div class="history-header">
-              <h2>{g.label}</h2>
+              <h2 data-owner={g.key}>{g.label}</h2>
               {counts(g.key)}
             </div>
             {table(g.checks, g.key)}
@@ -118,7 +118,7 @@ export function renderGroups(
                 {configuredGroups(items).map((g) => (
                   <details key={g.key} data-config-group={g.key}>
                     <summary data-focus={g.key}>
-                      {g.label} {counts(g.key)}
+                      <span data-owner={g.key}>{g.label}</span> {counts(g.key)}
                     </summary>
                     {table(g.checks, g.key)}
                   </details>
