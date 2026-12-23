@@ -144,13 +144,13 @@ const REPORTED_REASONS = {
   local_unhealthy: "Local check failed",
   job_failed: "Job failed",
   missing_report: "Missing report",
-  stale_success: "Stale success",
+  stale_success: "Success overdue",
 };
 
 const REASON_LABELS: Record<FailureReason, string> = {
   ...REPORTED_REASONS,
   dns: "DNS",
-  connect: "Connect",
+  connect: "Connection failed",
   tls: "TLS",
   timeout: "Timed out",
   unexpected_response: "Unexpected response",
@@ -745,10 +745,6 @@ function groupKey(label: string | null): string {
   return label ? "group:" + label : UNGROUPED_KEY;
 }
 
-export function configuredGroups(checks: readonly CheckInfo[]): { key: string; label: string; count: number }[] {
-  return configuredBuckets(checks).map(({ key, label, checks: members }) => ({ key, label, count: members.length }));
-}
-
 export function filterChecks(
   checks: readonly CheckInfo[],
   query: string,
@@ -782,8 +778,8 @@ export function groupChecksByConfiguredGroup(
   query: string,
   statusFilter: CheckFilter,
   groupFilter = "all",
-): { key: string; label: string; checks: CheckInfo[]; attention: number; pending: number; up: number }[] {
-  const groups = configuredBuckets(filterChecks(checks, query, statusFilter, groupFilter));
+): { key: string; label: string; checks: CheckInfo[] }[] {
+  const groups = configuredGroups(filterChecks(checks, query, statusFilter, groupFilter));
   for (const bucket of groups) {
     bucket.checks.sort(
       (a, b) =>
@@ -794,21 +790,17 @@ export function groupChecksByConfiguredGroup(
   return groups;
 }
 
-function configuredBuckets(checks: readonly CheckInfo[]) {
-  const buckets = new Map<
-    string,
-    { key: string; label: string; checks: CheckInfo[]; attention: number; pending: number; up: number }
-  >();
+export function configuredGroups(checks: readonly CheckInfo[]) {
+  const buckets = new Map<string, { key: string; label: string; checks: CheckInfo[] }>();
   for (const check of checks) {
     const key = groupKey(check.group);
     const label = check.group ?? UNGROUPED_LABEL;
     let bucket = buckets.get(key);
     if (!bucket) {
-      bucket = { key, label, checks: [], attention: 0, pending: 0, up: 0 };
+      bucket = { key, label, checks: [] };
       buckets.set(key, bucket);
     }
     bucket.checks.push(check);
-    bucket[checkGroup(check)]++;
   }
   return [...buckets.values()].sort((a, b) => {
     if (a.key === UNGROUPED_KEY) return 1;
@@ -897,7 +889,7 @@ export function selectStatusMessage(
         ? { label: "Paused", tone: "warn", banner: "Refresh failed. Select Refresh to retry." }
         : { label: "Paused", tone: "warn" };
     case "stale":
-      return { label: "Stale", tone: "warn", banner: "Data may be stale; waiting for the next successful refresh." };
+      return { label: "Stale", tone: "warn", banner: "Waiting for fresh data." };
     case "disconnected":
       return {
         label: "Disconnected",
@@ -905,11 +897,7 @@ export function selectStatusMessage(
         banner: `Connection lost (retry #${failures}). Showing last known state.`,
       };
     case "unauthorized":
-      return {
-        label: "Auth required",
-        tone: "bad",
-        banner: "Authentication required or credentials changed. Reload to sign in.",
-      };
+      return { label: "Sign in required", tone: "bad", banner: "Reload to sign in." };
   }
 }
 
@@ -918,15 +906,6 @@ export function formatDurationMs(ms: number): string {
   if (safe < 1000) return `${safe} ms`;
   if (safe % 1000) return `${safe / 1000}s`;
   return formatUptime(safe);
-}
-
-export function formatRelativeAge(timestampMs: number, nowMs: number): string {
-  const diff = Math.max(0, nowMs - timestampMs);
-  if (diff < 5_000) return "just now";
-  if (diff < 60_000) return `${Math.floor(diff / 1000)}s ago`;
-  if (diff < 3_600_000) return `${Math.floor(diff / 60_000)}m ago`;
-  if (diff < 86_400_000) return `${Math.floor(diff / 3_600_000)}h ago`;
-  return `${Math.floor(diff / 86_400_000)}d ago`;
 }
 
 export function formatTlsExpiry(
@@ -945,6 +924,10 @@ export function formatExpectedStatus(codes?: readonly number[] | null): string {
   return codes?.length ? codes.toSorted((a, b) => a - b).join(", ") : "2xx (default)";
 }
 
+export function sampleKey(sample: Sample) {
+  return sample.result ? runKey(sample.result) : JSON.stringify(sample);
+}
+
 export function mergeHistorySamples(...pages: (readonly Sample[])[]): Sample[] {
   const seen = new Set<string>();
   const merged: Sample[] = [];
@@ -952,7 +935,7 @@ export function mergeHistorySamples(...pages: (readonly Sample[])[]): Sample[] {
     for (const sample of list) {
       // only reported runs have an identity within a single page.
       if (sample.result || pages.length > 1) {
-        const key = sample.result ? runKey(sample.result) : JSON.stringify(sample);
+        const key = sampleKey(sample);
         if (seen.has(key)) continue;
         seen.add(key);
       }
@@ -1024,7 +1007,7 @@ export interface AvailabilitySlot {
   total: number;
   up: number;
   tone: Tone;
-  sample: Sample | undefined;
+  samples: readonly Sample[];
 }
 
 export function buildAvailabilitySlots(samples: readonly Sample[], maxSlots = 60): AvailabilitySlot[] {
@@ -1042,7 +1025,7 @@ export function buildAvailabilitySlots(samples: readonly Sample[], maxSlots = 60
     slots.push({
       startMs: samples[start]!.checked_at_ms,
       endMs: samples[end - 1]!.checked_at_ms,
-      sample: end - start === 1 ? samples[start] : undefined,
+      samples: samples.slice(start, end),
       total: end - start,
       up,
       tone: up === end - start ? "ok" : up === 0 ? "bad" : "warn",
@@ -1063,7 +1046,6 @@ export function buildLatencySeries(
 ) {
   const plotW = Math.max(1, width - pad.left - pad.right);
   const plotH = Math.max(1, height - pad.top - pad.bottom);
-  const baseline = round1(pad.top + plotH);
 
   const maxY = niceScaleMax(Math.max(...samples.map((s) => s.duration_ms)));
   const startMs = samples[0]?.checked_at_ms ?? 0;
@@ -1078,9 +1060,7 @@ export function buildLatencySeries(
   });
 
   const linePath = points.map((p, i) => `${i === 0 ? "M" : "L"}${p.x} ${p.y}`).join(" ");
-  const areaPath =
-    points.length >= 2 ? `${linePath} L${points[points.length - 1]!.x} ${baseline} L${points[0]!.x} ${baseline} Z` : "";
   const yTicks = [maxY, Math.round(maxY / 2), 0].map((value) => ({ value, y: y(value) }));
 
-  return { yTicks, points, linePath, areaPath, startMs, endMs };
+  return { yTicks, points, linePath, startMs, endMs };
 }

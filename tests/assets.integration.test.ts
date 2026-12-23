@@ -33,7 +33,7 @@ describe("Embedded dashboard assets", () => {
     expect(css).toContain(":focus-visible");
     expect(css).toContain(".skip-link");
     expect(css).toContain("@media (max-width: 600px)");
-    expect(css).toContain("prefers-reduced-motion");
+    expect(css).not.toMatch(/(?:animation|transition)(?:-[a-z-]+)?\s*:/);
   }, testTimeoutMs);
 
   it("serves embedded assets behind admin auth with ETag/304 and agrees with /api/v1/*", async () => {

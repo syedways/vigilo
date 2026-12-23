@@ -1,6 +1,6 @@
 /** @jsxRuntime classic */
 /** @jsx h */
-import { time } from "./time";
+import { localTime } from "./time";
 import { h } from "./dom";
 import { type ConnectionState, deriveConnectionState, nextBackoffMs, selectStatusMessage } from "./model";
 
@@ -8,6 +8,7 @@ type Connection = { kind: "connecting" | "live" | "unauthorized" } | { kind: "di
 export type Load = <T>(path: string, valid: (body: unknown) => body is T) => Promise<T>;
 
 interface LiveView {
+  popstate?(): void;
   update(load: Load, signal: AbortSignal): Promise<void>;
   unauthorized(): void;
   tick?(state: ConnectionState, nowMs: number): void;
@@ -25,11 +26,6 @@ export function startLive(doc: Document, fetchFn: typeof fetch, view: LiveView) 
   let lastOkMs: number | undefined;
   const failures = () => (conn.kind === "disconnected" ? conn.failures : 0);
   const pillEl = <span class="pill">Connecting</span>;
-  const updatedEl = (
-    <span class="live-meta" aria-label="Last updated">
-      Waiting for data
-    </span>
-  );
   const pauseBtn = (
     <button
       type="button"
@@ -49,7 +45,6 @@ export function startLive(doc: Document, fetchFn: typeof fetch, view: LiveView) 
   );
   liveHost.replaceChildren(
     pillEl,
-    updatedEl,
     pauseBtn,
     <button type="button" onClick={() => void poll(true)}>
       Refresh
@@ -133,7 +128,7 @@ export function startLive(doc: Document, fetchFn: typeof fetch, view: LiveView) 
       if (controller.signal.aborted) return;
       conn = { kind: "live" };
       lastOkMs = Date.now();
-      updatedEl.replaceChildren("Updated ", time(lastOkMs));
+      pillEl.setAttribute("title", "Updated " + localTime(lastOkMs));
     } catch {
       if (controller.signal.aborted) return;
       conn = { kind: "disconnected", failures: failures() + 1 };
@@ -151,6 +146,10 @@ export function startLive(doc: Document, fetchFn: typeof fetch, view: LiveView) 
       void poll();
     }
   };
+  const pop = () => {
+    if (conn.kind !== "unauthorized") view.popstate?.();
+  };
+  doc.defaultView?.addEventListener("popstate", pop);
   doc.addEventListener("visibilitychange", onVisibility);
   const tickTimer = setInterval(syncStatusUi, 1000);
 
@@ -165,6 +164,7 @@ export function startLive(doc: Document, fetchFn: typeof fetch, view: LiveView) 
       inflight?.abort();
       clearTimer();
       clearInterval(tickTimer);
+      doc.defaultView?.removeEventListener("popstate", pop);
       doc.removeEventListener("visibilitychange", onVisibility);
     },
   };

@@ -142,6 +142,8 @@ it("explains a failed job, overdue backup and never-seen sender through recovery
     expect(sources[0].id).toBe("remote");
     expect(sources[1]).toEqual(await read("/sources/storage"));
     expect(sources[1].checks.map((check: { latest: unknown }) => check.latest)).toEqual([overdue, upload]);
+    const beforeFailure = await request(address, "/sources");
+    expect(beforeFailure.body).toContain("snapshot</a><div data-tone='warn'>Missing report</div></th><td>success</td>");
     const tied = { ...overdue, run_id: "disputed", outcome: "failure" };
     expect(await submit(storage, tied)).toBe(204);
     expect((await read("/sources/storage")).checks[0].latest).toEqual(tied);
@@ -227,7 +229,7 @@ it("lists a registered source without checks or a storage directory", async () =
     const source = { id: "backup", last_report_at_ms: null, checks: [] };
     expect(JSON.parse((await request(address, "/api/v1/sources")).body)).toEqual({ sources: [source] });
     expect(JSON.parse((await request(address, "/api/v1/sources/backup")).body)).toEqual(source);
-    expect((await request(address, "/sources")).body).toContain("No expected checks.");
+    expect((await request(address, "/sources")).body).toContain("<h2>backup</h2>");
     const result = { source: "backup", check: "copy", run_id: "a", observed_at_ms: Date.now(), outcome: "success" };
     expect((await request(address, "/api/v1/report/results", {
       method: "POST", headers: { authorization: "Bearer " + token }, body: JSON.stringify(result),
@@ -304,14 +306,20 @@ it("links probes to current runner evidence independently of probe results and d
       { guest: { ...detail.guest, observed_at_ms: observed - 1 } }]) {
       expect(isDetail({ ...detail, ...patch })).toBe(false);
     }
-    expect((await request(address, "/sources")).body).toContain("CPU 0 ms · memory 4096 B");
+    expect((await request(address, "/sources")).body).toContain("CPU 0 ms memory 4096 B");
     await post(observed + 1, "unhealthy", "unexpected_state", { ...active, active_state: "inactive" });
     await post(observed, "healthy", "active", active);
     await verify("stopped", observed + 1);
     const page = (await request(address, "/checks?check=web")).body;
     expect(page).toContain("Guest App.1 on host");
-    expect(page).toContain("runner</a> · stopped");
-    expect(page).toContain("ssh</a> · Startup grace");
+    const filtered = (await request(address, "/checks?check=web&by=group&q=web+site&history=failures&status=up&group=group%3AWeb")).body;
+    for (const id of ["runner", "ssh"]) {
+      const href = "/checks?by=group&amp;check=" + id + "&amp;group=group%3AWeb&amp;history=failures&amp;q=web&#43;site&amp;status=up";
+      expect(filtered).toContain("data-focus='guest:" + id + "' href='" + href + "'");
+      expect(filtered).toContain("<a href='" + href + "'");
+    }
+    expect(page).toContain("runner</a> stopped");
+    expect(page).toContain("ssh</a> Startup grace");
     expect(page).not.toContain("/private");
     await post(observed + 2, "unavailable", "timeout", null);
     await verify("unavailable", observed + 2);

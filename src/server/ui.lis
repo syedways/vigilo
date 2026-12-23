@@ -8,7 +8,7 @@ const PAGE = "<!doctype html>
 <html lang='en'>
 <meta charset='utf-8'>
 <meta name='viewport' content='width=device-width, initial-scale=1'>
-<title>{{.Title}} | Vigilo</title>
+<title>{{.Title}} (Vigilo)</title>
 <link rel='stylesheet' href='/assets/app.css?v=__ASSET_VERSION__'>
 <script type='module' src='/assets/__SCRIPT__.js?v=__ASSET_VERSION__'></script>
 <a class='skip-link' href='#main-content'>Skip to main content</a>
@@ -34,7 +34,9 @@ const PAGE = "<!doctype html>
 
 const OVERVIEW_CONTENT = "{{define \"content\"}}
 <h1>Server overview</h1>
-<div data-vigilo-overview></div>
+<div data-vigilo-overview>
+  <div class='skeleton' role='status' aria-label='Loading checks'><div></div><div></div><div></div></div>
+</div>
 <footer class='server-meta' data-vigilo-server-meta>
   <dl>
     <dt>Started</dt>

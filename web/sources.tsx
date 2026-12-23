@@ -1,6 +1,6 @@
 /** @jsxRuntime classic */
 /** @jsx h */
-import { DataTable, FilterToolbar } from "./controls";
+import { limitList, listFilters, DataTable } from "./controls";
 import { h } from "./dom";
 import { focusRestorer } from "./inventory";
 import { startLive } from "./live";
@@ -127,35 +127,31 @@ function evidence(report: Report) {
         data.memory_current_bytes !== undefined && `memory ${data.memory_current_bytes} B`,
       ]
         .filter(Boolean)
-        .join(" · ");
+        .join(" ");
     case "file":
-      return data.modified_at_ms === undefined ? reason : `${reason} · modified ${data.modified_at_ms} ms`;
+      return data.modified_at_ms === undefined ? reason : `${reason} modified ${data.modified_at_ms} ms`;
     case "mount":
-      return [data.stage, reason].join(" · ");
+      return [data.stage, reason].join(" ");
   }
 }
 
 function checkRow(check: ExpectedCheck) {
   const { id, latest, collector } = check;
   return (
-    <tr data-check-id={id}>
+    <tr data-check-id={id} data-attention={check.missing || check.stale || matches(check, "failures")}>
       <th scope="row">
         <a href={`/checks?check=${encodeURIComponent(id)}`}>{id}</a>
-        {collector && ` · ${collector}`}
+        {collector && <span> {collector}</span>}
+        {check.missing && <div data-tone="warn">Missing report</div>}
+        {check.stale && <div data-tone="warn">Success overdue</div>}
       </th>
-      <td>{latest?.run_id}</td>
       <td>{latest?.outcome ?? "No current result"}</td>
+      <td>{latest?.run_id}</td>
       <td>{latest && evidence(latest)}</td>
       <td>{time(latest?.observed_at_ms ?? null)}</td>
       <td>{time(check.last_success_at_ms)}</td>
-      <td>
-        {check.missing && "Missing · "}
-        {time(check.report_due_at_ms)}
-      </td>
-      <td>
-        {check.stale && "Stale · "}
-        {time(check.success_due_at_ms)}
-      </td>
+      <td>{time(check.report_due_at_ms)}</td>
+      <td>{time(check.success_due_at_ms)}</td>
     </tr>
   );
 }
@@ -173,16 +169,16 @@ export function initSources(doc: Document = document, fetchFn: typeof fetch = fe
   if (!host) return;
   localizeTimes(host);
   let sources: Source[] | undefined;
-  let query = "";
-  let filter: Filter = "all";
-
+  const expanded = new Set<string>();
   function render() {
     if (!sources || !host) return;
     const restore = focusRestorer(doc, host, "#source-search");
     const groups = [];
+    const { query, filter } = state;
+    const search = query.trim().toLowerCase();
     for (const source of sources) {
-      const match = source.id.includes(query);
-      const rows = source.checks.filter((check) => (match || check.id.includes(query)) && matches(check, filter));
+      const match = source.id.includes(search);
+      const rows = source.checks.filter((check) => (match || check.id.includes(search)) && matches(check, filter));
       if (!rows.length && (source.checks.length || !match || filter !== "all")) continue;
       groups.push(
         <section data-source={source.id}>
@@ -190,10 +186,11 @@ export function initSources(doc: Document = document, fetchFn: typeof fetch = fe
           <p>Last report {source.last_report_at_ms === null ? "Never seen" : time(source.last_report_at_ms)}</p>
           {rows.length ? (
             <DataTable
+              focus={"source:" + source.id}
               columns={[
                 "Check",
-                "Latest run",
                 "Outcome",
+                "Latest run",
                 "Evidence",
                 "Observed",
                 "Last success",
@@ -202,9 +199,7 @@ export function initSources(doc: Document = document, fetchFn: typeof fetch = fe
               ]}>
               {rows.map(checkRow)}
             </DataTable>
-          ) : (
-            <p>No expected checks.</p>
-          )}
+          ) : null}
         </section>,
       );
     }
@@ -216,6 +211,9 @@ export function initSources(doc: Document = document, fetchFn: typeof fetch = fe
       if (left) scroll.set(section.dataset.source!, left);
     }
     host.replaceChildren(...groups);
+    for (const table of host.querySelectorAll("tbody")) {
+      limitList(table, expanded, table.closest("section")!.dataset.source!);
+    }
     restore();
     for (const [id, left] of scroll) {
       const table = host.querySelector(`[data-source="${id}"] .table-scroll`);
@@ -223,30 +221,24 @@ export function initSources(doc: Document = document, fetchFn: typeof fetch = fe
     }
   }
 
-  const toolbar = (
-    <FilterToolbar<Filter>
-      id="source-search"
-      label="Search sources and checks"
-      placeholder="Filter by source or check ID"
-      groupLabel="Filter reported checks"
-      initialFilter={filter}
-      options={[
+  const { state, toolbar, popstate } = listFilters<Filter>(
+    doc,
+    {
+      id: "source-search",
+      label: "Search sources and checks",
+      placeholder: "Filter by source or check ID",
+      groupLabel: "Filter reported checks",
+      options: [
         ["all", "All"],
         ["failures", "Failures"],
         ["missing", "Missing reports"],
-        ["stale", "Stale successes"],
-      ]}
-      onSearch={(text) => {
-        query = text.trim().toLowerCase();
-        render();
-      }}
-      onFilter={(next) => {
-        filter = next;
-        render();
-      }}
-    />
+        ["stale", "Overdue successes"],
+      ],
+    },
+    render,
   );
   return startLive(doc, fetchFn, {
+    popstate,
     async update(load, signal) {
       const body = await load("/api/v1/sources", isSources);
       signal.throwIfAborted();

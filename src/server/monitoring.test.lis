@@ -1,5 +1,6 @@
 import "go:context"
 import "go:database/sql"
+import "go:net/url"
 import "go:os"
 import "go:path/filepath"
 import "go:time"
@@ -120,7 +121,7 @@ fn check_snapshot_reuses_selected_history_and_keeps_pending_checks() -> Result<(
   assert !second.stale
   assert second.latest.is_none()
 
-  let rendered = checks_page(snapshot)
+  let rendered = checks_page(snapshot, url.Values(Map.new()))
   assert rendered.selected_name == "API Health"
   assert rendered.checks[0].kind == "HTTP"
   assert rendered.checks[0].group == ""

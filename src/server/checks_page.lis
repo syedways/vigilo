@@ -1,5 +1,6 @@
 import "go:html/template"
 import "go:net/http"
+import "go:net/url"
 import "go:strconv"
 import "go:strings"
 import "go:time"
@@ -21,9 +22,9 @@ const CHECKS_CONTENT = "{{define \"content\"}}
       </thead>
       <tbody>
         {{range .Checks}}
-        <tr>
+        <tr data-check-id='{{.Id}}'>
           <th scope='row'>
-            <a href='/checks?check={{.Id}}'{{if eq .Id $.Selected}} aria-current='true'{{end}}>{{.Name}}</a>{{if .Link}} (<a href='{{.Link}}' rel='noopener noreferrer'>Link</a>){{end}}
+            <a href='{{.Href}}'{{if eq .Id $.Selected}} aria-current='true'{{end}}>{{.Name}}</a>{{if .Link}} <a data-check-ext href='{{.Link}}' rel='noopener noreferrer'>Open target</a>{{end}}
           </th>
           <td>{{if .Group}}{{.Group}}{{else}}&mdash;{{end}}</td>
           <td>{{.Kind}}</td>
@@ -33,15 +34,15 @@ const CHECKS_CONTENT = "{{define \"content\"}}
       </tbody>
     </table>
   </div>
-  <section data-check-settings>
+  <section data-check-settings='{{.Selected}}'>
   {{if .Guest.Runner}}
   {{with .Guest}}
   <h2>Guest {{.Name}} on {{.Source}}</h2>
   <dl class='detail-grid'>
-    <div><dt>Runner</dt><dd><a href='/checks?check={{.Runner}}'>{{.Runner}}</a> · {{if eq .State \"missing\"}}missing host evidence{{else}}{{.State}}{{end}}</dd></div>
+    <div><dt>Runner</dt><dd><a data-focus='guest:{{.Runner}}' href='{{.RunnerHref}}'>{{.Runner}}</a> {{if eq .State \"missing\"}}missing host evidence{{else}}{{.State}}{{end}}</dd></div>
     <div><dt>Expectation</dt><dd>{{.Expected}}</dd></div>
     <div><dt>Last host observation</dt><dd>{{template \"stamp\" .Observed}}</dd></div>
-    {{range .Services}}<div><dt>Service</dt><dd><a href='/checks?check={{.Id}}'>{{.Name}}</a> · {{.Outcome}}</dd></div>{{end}}
+    {{range .Services}}<div><dt>Service</dt><dd><a data-focus='guest:{{.Id}}' href='{{.Href}}'>{{.Name}}</a> {{.Outcome}}</dd></div>{{end}}
   </dl>
   {{end}}
   {{end}}
@@ -49,9 +50,9 @@ const CHECKS_CONTENT = "{{define \"content\"}}
   <dl class='detail-grid'>
     {{range .Settings}}<div><dt>{{.Label}}</dt><dd>{{.Value}}</dd></div>{{end}}
   </dl>
-  <h2>History for {{.SelectedName}}</h2>
   {{if .Samples}}
-    <div class='table-scroll'>
+  <h2>History for {{.SelectedName}}</h2>
+    <div class='table-scroll' data-focus='samples' tabindex='0'>
       <table>
         <thead>
           <tr>
@@ -79,8 +80,6 @@ const CHECKS_CONTENT = "{{define \"content\"}}
         </tbody>
       </table>
     </div>
-  {{else}}
-    <p>No results yet.</p>
   {{end}}
   </section>
 {{else}}
@@ -102,6 +101,7 @@ pub struct GuestRow {
   pub name: string,
   pub source: string,
   pub runner: string,
+  pub runner_href: string,
   pub expected: string,
   pub state: string,
   pub observed: string,
@@ -157,6 +157,7 @@ fn policy_rows(settings: CheckDetail) -> Slice<CheckSetting> {
 }
 
 pub struct CheckSummary {
+  pub href: string,
   pub id: string,
   pub name: string,
   pub kind: string,
@@ -180,8 +181,9 @@ fn serve_checks(
   history: Option<History>,
   response: http.ResponseWriter,
   request: Ref<http.Request>,
-  name: string,
+  params: url.Values,
 ) {
+  let name = params.Get("check")
   let Some(history) = history.filter(|h| !h.checks.is_empty()) else {
     render_page(page, response, ChecksPage { title: "Checks", .. })
     return
@@ -198,7 +200,7 @@ fn serve_checks(
     )
     return
   }
-  render_page(page, response, checks_page(data))
+  render_page(page, response, checks_page(data, params))
 }
 
 fn probe_duration(sample: storage.Sample) -> string {
@@ -209,8 +211,19 @@ fn probe_duration(sample: storage.Sample) -> string {
   }
 }
 
-fn checks_page(snapshot: CheckSnapshot) -> ChecksPage {
+fn check_href(id: string, params: url.Values) -> string {
+  let mut query = url.Values(Map.new())
+  query.Set("check", id)
+  for key in ["by", "group", "history", "q", "status"] {
+    let value = params.Get(key)
+    if value != "" { query.Set(key, value) }
+  }
+  f"/checks?{query.Encode()}"
+}
+
+fn checks_page(snapshot: CheckSnapshot, params: url.Values) -> ChecksPage {
   let checks = snapshot.checks.map(|check| CheckSummary {
+    href: check_href(check.id, params),
     id: check.id,
     name: check.name,
     kind: kind_label(check.kind),
@@ -236,6 +249,7 @@ fn checks_page(snapshot: CheckSnapshot) -> ChecksPage {
       name: guest.name,
       source: guest.source,
       runner: guest.runner,
+      runner_href: check_href(guest.runner, params),
       state: guest.state,
       expected: strings.ReplaceAll(guest.expected, "-", " "),
       observed: guest.observed_at_ms.map_or("", format_utc_timestamp),
@@ -278,9 +292,9 @@ fn reason_label(reason: Option<string>) -> string {
     Some("local_unavailable") => "Collector unavailable",
     Some("job_failed") => "Job failed",
     Some("missing_report") => "Missing report",
-    Some("stale_success") => "Stale success",
+    Some("stale_success") => "Success overdue",
     Some("dns") => "DNS",
-    Some("connect") => "Connect",
+    Some("connect") => "Connection failed",
     Some("tls") => "TLS",
     Some("timeout") => "Timed out",
     Some("unexpected_response") => "Unexpected response",

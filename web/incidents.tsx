@@ -2,6 +2,7 @@
 /** @jsx h */
 /** @jsxFrag Fragment */
 import { localizeTimes, time } from "./time";
+import { limitList } from "./controls";
 import { Fragment, h } from "./dom";
 import { type Load, startLive } from "./live";
 import { cursor, formatDurationMs, reasonLabel, record, nonnegative, identity, timestamp } from "./model";
@@ -115,19 +116,14 @@ function query(fields: Record<string, string | number | null>) {
 }
 
 function label(value: string) {
+  if (value === "firing") return "Open";
   return value.charAt(0).toUpperCase() + value.slice(1).replaceAll("_", " ");
 }
 
 function counters(item: Evidence) {
   const failures = item.consecutive_failures;
   const successes = item.consecutive_successes;
-  return (
-    failures +
-    (failures === 1 ? " failure" : " failures") +
-    " · " +
-    successes +
-    (successes === 1 ? " success" : " successes")
-  );
+  return `${failures} ${failures === 1 ? "failure" : "failures"} and ${successes} ${successes === 1 ? "success" : "successes"}`;
 }
 
 function notes(item: Evidence) {
@@ -162,7 +158,7 @@ function countsLabel(counts: Record<string, number>) {
 
 function httpResult(status: number | null, detail: string | null) {
   const code = status && "HTTP " + status;
-  return [code, detail !== code && detail].filter(Boolean).join(" · ");
+  return [code, detail !== code && detail].filter(Boolean).join(" ");
 }
 
 function result(item: Result) {
@@ -172,20 +168,24 @@ function result(item: Result) {
     httpResult(item.status_code, item.detail),
   ]
     .filter(Boolean)
-    .join(" · ");
+    .join(" ");
 }
 
 function actionStatus(item: Action) {
   return (
     <>
-      <strong>{item.status}</strong>
-      {item.suppression_reason && " (" + item.suppression_reason + ")"}
+      <strong>{label(item.status)}</strong>
+      {item.suppression_reason && " (" + label(item.suppression_reason) + ")"}
       <div class="card-label">
         Created {time(item.created_at_ms)}
-        {item.completed_at_ms != null && <> · Completed {time(item.completed_at_ms)}</>}
+        {item.completed_at_ms != null && <> Completed {time(item.completed_at_ms)}</>}
       </div>
     </>
   );
+}
+
+function requireUniqueIds(rows: { id: number }[]) {
+  if (new Set(rows.map((row) => row.id)).size !== rows.length) throw new Error("Duplicate ID in page");
 }
 
 async function readDetail(load: Load, selected: number, params: URLSearchParams, visible: Map<number, Incident>) {
@@ -197,6 +197,7 @@ async function readDetail(load: Load, selected: number, params: URLSearchParams,
     load("/api/v1/notifications" + query({ incident: selected, cursor: params.get("notif_cursor") }), isNotifications),
     load("/api/v1/automations" + query({ incident: selected, cursor: params.get("automation_cursor") }), isAutomations),
   ]);
+  requireUniqueIds(notifications.notifications);
   for (const rows of [transitions.transitions, notifications.notifications, automations.automations]) {
     if (rows.some((row) => row.incident_id !== selected)) throw new Error("Incident ID mismatch");
   }
@@ -207,10 +208,13 @@ async function incidentLists(load: Load, params: URLSearchParams) {
   const cursor = params.get("cursor");
   const state = params.get("state");
   const check = params.get("check");
-  const page = async (filter: string | null) => ({
-    ...(await load("/api/v1/incidents" + query({ state: filter, check, cursor }), isIncidents)),
-    filter,
-  });
+  const page = async (filter: string | null) => {
+    const data = await load("/api/v1/incidents" + query({ state: filter, check, cursor }), isIncidents);
+    requireUniqueIds(data.incidents);
+    if (data.incidents.some((item) => (filter && item.state !== filter) || (check && item.check_id !== check)))
+      throw new Error("Incident does not match filters");
+    return { ...data, filter };
+  };
   if (state || cursor) return [await page(state)];
 
   // read firing first so a recovery can appear twice but cannot fall between the reads.
@@ -339,7 +343,9 @@ export function initIncidents(doc: Document = document, fetchFn: typeof fetch = 
     expanded.get(n.id)?.controller.abort();
     const controller = new AbortController();
     expanded.set(n.id, { count: n.attempt_count, controller, panel });
-    panel.textContent = "Loading attempts…";
+    const status = <p role="status">Loading attempts…</p>;
+    panel.querySelector("[role=status]")?.remove();
+    panel.append(status);
     try {
       // the retry budget caps attempts at 20, within a single page.
       if (!live) return;
@@ -348,6 +354,8 @@ export function initIncidents(doc: Document = document, fetchFn: typeof fetch = 
       if (controller.signal.aborted) return;
       if (page.attempts.some((a) => a.notification_id !== n.id)) throw new Error("Notification ID mismatch");
       const rows = page.attempts.filter((a) => a.attempt_number <= n.attempt_count);
+      if (rows.length !== n.attempt_count || new Set(rows.map((a) => a.attempt_number)).size !== rows.length)
+        throw new Error("Incomplete attempts");
       panel.replaceChildren(
         <ol class="timeline">
           {rows.toReversed().map((a) => (
@@ -355,23 +363,44 @@ export function initIncidents(doc: Document = document, fetchFn: typeof fetch = 
               <strong>
                 #{a.attempt_number} {a.outcome}
               </strong>{" "}
-              · {time(a.attempted_at_ms)}
+              {time(a.attempted_at_ms)}
               <div>{result(a)}</div>
             </li>
           ))}
         </ol>,
       );
     } catch {
-      if (!controller.signal.aborted) panel.textContent = "Could not load attempts. Close and reopen to retry.";
+      if (controller.signal.aborted) return;
+      const retry = (
+        <button
+          type="button"
+          id={"retry-" + n.id}
+          onClick={() => {
+            doc.getElementById("attempts-" + n.id)?.focus({ preventScroll: true });
+            void loadAttempts(n, panel);
+          }}>
+          Retry loading attempts
+          <span class="sr-only">
+            {" "}
+            for {n.destination} on {label(n.event_kind)}
+          </span>
+        </button>
+      );
+      status.replaceChildren("Could not load attempts. ", retry);
     }
   }
 
   function attemptHistory(n: Notification) {
     const count = n.attempt_count + " of " + n.max_attempts + " attempts";
     if (!n.attempt_count) return <div>{count}</div>;
+    if (!expanded.has(n.id)) {
+      const summary = host?.querySelector("details[open] > #attempts-" + n.id);
+      if (summary) void loadAttempts(n, <div class="table-scroll">{summary.nextElementSibling}</div>);
+    }
     const entry = expanded.get(n.id);
     const panel = entry?.panel ?? <div />;
     if (entry && entry.count !== n.attempt_count) void loadAttempts(n, panel);
+    const action = <span>{entry ? "Hide" : "Show"}</span>;
     const toggle = (event: MouseEvent & { currentTarget: Element }) => {
       const open = expanded.get(n.id);
       if (open) {
@@ -382,21 +411,31 @@ export function initIncidents(doc: Document = document, fetchFn: typeof fetch = 
         void loadAttempts(n, panel);
       }
       event.currentTarget.setAttribute("aria-expanded", String(!open));
+      action.textContent = open ? "Show" : "Hide";
     };
     return (
       <div>
-        <button
-          type="button"
-          id={"attempts-" + n.id}
-          aria-expanded={String(!!entry)}
-          aria-label={n.destination + " " + n.event_kind + " · " + count}
-          onClick={toggle}>
-          {count}
+        <button type="button" id={"attempts-" + n.id} aria-expanded={String(!!entry)} onClick={toggle}>
+          {action} {count}
+          <span class="sr-only">
+            {" "}
+            for {n.destination} on {label(n.event_kind)}
+          </span>
         </button>
         {panel}
       </div>
     );
   }
+
+  const loading = (
+    <div class="skeleton" role="status" aria-label="Loading incidents">
+      <div />
+      <div />
+      <div />
+    </div>
+  );
+  const retry = <p role="status">Select Refresh to retry.</p>;
+  let pending: AbortSignal | undefined;
 
   const navigate = (target?: string, focus = "incident-list") => {
     if (target) win.history.pushState(null, "", target);
@@ -407,7 +446,7 @@ export function initIncidents(doc: Document = document, fetchFn: typeof fetch = 
     stateInput.value = params.get("state") ?? "";
     pinned = 0;
     signature = "";
-    host.replaceChildren(<p role="status">Waiting for incidents. Select Refresh to retry.</p>);
+    host.replaceChildren(loading);
     closeAttempts();
     focusAfterNavigation = focus;
     void live?.refresh();
@@ -452,14 +491,14 @@ export function initIncidents(doc: Document = document, fetchFn: typeof fetch = 
       <section class="check-detail" aria-labelledby="incident-detail">
         <div class="detail-header">
           <h2 id="incident-detail" tabindex="-1">
-            #{item.id} · {item.check_name}
+            #{item.id} {item.check_name}
           </h2>
           <span class="pill" data-tone={item.state === "firing" ? "bad" : "ok"}>
             {label(item.state)}
           </span>
         </div>
         <p class="detail-id">
-          {item.check_id} · {item.source}
+          {item.check_id !== item.check_name && <code>{item.check_id}</code>} <span>Source {item.source}</span>
         </p>
         <dl class="detail-grid">
           <div>
@@ -491,78 +530,115 @@ export function initIncidents(doc: Document = document, fetchFn: typeof fetch = 
         </dl>
         <p>{counters(item)}</p>
         {evidence(item)}
-        <h3 id="transitions" tabindex="-1">
-          Transitions for #{item.id}
-        </h3>
-        {pager("transitions", "transition_cursor", transitions.next_cursor)}
-        {transitions.transitions.length ? (
-          <ol class="timeline">
-            {transitions.transitions.toReversed().map((step) => (
-              <li>
-                <strong>
-                  {label(step.from_state)} → {label(step.to_state)}
-                </strong>{" "}
-                · {time(step.occurred_at_ms)}
-                <div>
-                  {counters(step)} · {step.source}
-                </div>
-                {evidence(step)}
-              </li>
-            ))}
-          </ol>
-        ) : (
-          <p>No {params.get("transition_cursor") && "older "}transitions recorded.</p>
+        {(transitions.transitions.length > 0 || params.has("transition_cursor")) && (
+          <>
+            <h3 id="transitions" tabindex="-1">
+              Transitions
+            </h3>
+            {pager("transitions", "transition_cursor", transitions.next_cursor)}
+            {transitions.transitions.length ? (
+              <ol class="timeline" data-list="transitions">
+                {transitions.transitions.toReversed().map((step) => (
+                  <li>
+                    <strong>
+                      {label(step.from_state)} → {label(step.to_state)}
+                    </strong>{" "}
+                    {time(step.occurred_at_ms)}
+                    <div>
+                      {counters(step)} <span>{step.source}</span>
+                    </div>
+                    {evidence(step)}
+                  </li>
+                ))}
+              </ol>
+            ) : (
+              <p>No {params.get("transition_cursor") && "older "}transitions recorded.</p>
+            )}
+          </>
         )}
-        <h3 id="notifications" tabindex="-1">
-          Notifications for #{item.id}
-        </h3>
-        {pager("notifications", "notif_cursor", notifications.next_cursor)}
-        {!notifications.notifications.length && (
-          <p>No {params.get("notif_cursor") && "older "}notifications recorded.</p>
+        {(notifications.notifications.length > 0 || params.has("notif_cursor")) && (
+          <>
+            <h3 id="notifications" tabindex="-1">
+              Notifications
+            </h3>
+            {pager("notifications", "notif_cursor", notifications.next_cursor)}
+            {!notifications.notifications.length && (
+              <p>No {params.get("notif_cursor") && "older "}notifications recorded.</p>
+            )}
+            <div data-list="notifications">
+              {notifications.notifications.map((n) => {
+                return (
+                  <article
+                    class="event"
+                    data-attention={
+                      n.status === "failed" ||
+                      (n.attempt_count > 0 && (n.status === "pending" || n.status === "in_flight"))
+                    }>
+                    <div>
+                      <strong>{n.destination}</strong> <span>{label(n.destination_kind)}</span>{" "}
+                      <span>{label(n.event_kind)}</span> {actionStatus(n)}
+                    </div>
+                    {n.next_attempt_at_ms != null && <div>Next attempt {time(n.next_attempt_at_ms)}</div>}
+                    {httpResult(n.last_status_code, n.last_error)}
+                    {attemptHistory(n)}
+                  </article>
+                );
+              })}
+            </div>
+          </>
         )}
-        {notifications.notifications.map((n) => {
-          return (
-            <article class="event">
-              <div>
-                <strong>{n.destination}</strong> · {n.destination_kind} · {n.event_kind} · {actionStatus(n)}
-              </div>
-              {n.next_attempt_at_ms != null && <div>Next attempt {time(n.next_attempt_at_ms)}</div>}
-              {httpResult(n.last_status_code, n.last_error)}
-              {attemptHistory(n)}
-            </article>
-          );
-        })}
-        <h3 id="automations" tabindex="-1">
-          Automations for #{item.id}
-        </h3>
-        {pager("automations", "automation_cursor", automations.next_cursor)}
-        {!automations.automations.length && (
-          <p>No {params.get("automation_cursor") && "older "}automations recorded.</p>
+        {(automations.automations.length > 0 || params.has("automation_cursor")) && (
+          <>
+            <h3 id="automations" tabindex="-1">
+              Automations
+            </h3>
+            {pager("automations", "automation_cursor", automations.next_cursor)}
+            {!automations.automations.length && (
+              <p>No {params.get("automation_cursor") && "older "}automations recorded.</p>
+            )}
+            <div data-list="automations">
+              {automations.automations.map((a) => (
+                <article class="event" data-attention={["failed", "uncertain", "abandoned"].includes(a.status)}>
+                  <strong>{a.automation}</strong> <span>{label(a.kind)}</span> {actionStatus(a)}
+                  {a.attempted_at_ms != null && <div>Attempted {time(a.attempted_at_ms)}</div>}
+                  {result(a)}
+                </article>
+              ))}
+            </div>
+          </>
         )}
-        {automations.automations.map((a) => (
-          <article class="event">
-            <strong>{a.automation}</strong> · {a.kind} · {actionStatus(a)}
-            {a.attempted_at_ms != null && <div>Attempted {time(a.attempted_at_ms)}</div>}
-            {result(a)}
-          </article>
-        ))}
       </section>
     );
   }
 
+  const expandedLists = new Set<string>();
   const render = (data: Awaited<ReturnType<typeof snapshot>>) => {
     const { lists, detail, summary, silences } = data;
     const check = params.get("check");
     const state = params.get("state");
     const cursor = params.get("cursor");
     const labels = new Map(summary.summaries.map((row) => [row.incident_id, countsLabel(row.counts)]));
+    const attention = new Set(
+      summary.summaries
+        .filter(({ counts: c }) => c.failed || c.automation_failed || c.automation_uncertain || c.automation_abandoned)
+        .map((row) => row.incident_id),
+    );
     const active = doc.activeElement;
     const focusId = active && host.contains(active) ? active.getAttribute("id") : null;
+    // Retain only disclosures that were visible before this poll. Respect “Show less”.
+    const visible = new Set(
+      Array.from(host.querySelectorAll("details[open] > summary, [aria-expanded=true][id^=attempts-], [aria-current]"))
+        .filter((node) => !node.closest("[hidden]"))
+        .map((node) => node.id),
+    );
+    if (focusId) visible.add(focusId);
+    if (focusAfterNavigation) visible.add("incident-" + pinned);
+    if (active && active !== doc.body) focusAfterNavigation = "";
     host.replaceChildren(
       <>
         {summary.dry_run && (
           <p class="diag-callout" data-tone="warn">
-            <strong>Dry-run mode</strong> · Intended notifications and automations are recorded without network sends.
+            <strong>Dry-run mode</strong> Notifications and automations are recorded only.
           </p>
         )}
         <div id="incident-list" tabindex="-1">
@@ -570,82 +646,111 @@ export function initIncidents(doc: Document = document, fetchFn: typeof fetch = 
           {!labels.size &&
             (detail ? <p>No incidents on this page.</p> : <p>No {cursor && "older "}incidents recorded.</p>)}
           {lists.map(({ filter, incidents, next_cursor }) => {
-            const title = filter ? filter + " incidents" : "incidents";
+            const title = filter ? label(filter).toLowerCase() + " incidents" : "incidents";
             return (
               (incidents.length > 0 || next_cursor) && (
                 <section>
-                  <h2>
-                    {label(title)} <span class="group-summary">({incidents.length})</span>
-                  </h2>
-                  {incidents.map((i) => (
-                    <article class="event">
-                      <div class="history-header">
-                        {link(
-                          query({ state, check, cursor, incident: i.id }),
-                          incidentTitle(i),
-                          "incident-" + i.id,
-                          "incident-detail",
-                          pinned === i.id,
-                        )}
-                        <span class="pill" data-tone={i.state === "firing" ? "bad" : "ok"}>
-                          {label(i.state)}
-                        </span>
-                      </div>
-                      <div class="card-label">
-                        {i.check_id} · Opened {time(i.opened_at_ms)}
-                        {i.last_success_at_ms != null && <> · Last success {time(i.last_success_at_ms)}</>}
-                        {i.next_reminder_at_ms != null && <> · Next reminder {time(i.next_reminder_at_ms)}</>}
-                      </div>
-                      {reasonLabel(i.reason)}
-                      {notes(i)}
-                      <div>{labels.get(i.id)}</div>
-                    </article>
-                  ))}
+                  {filter && <h2>{label(title)}</h2>}
+                  <div data-list={"incidents-" + filter}>
+                    {incidents.map((i) => (
+                      <article class="event" data-attention={i.state === "firing" || attention.has(i.id)}>
+                        <div class="history-header">
+                          {link(
+                            query({ state, check, cursor, incident: i.id }),
+                            incidentTitle(i),
+                            "incident-" + i.id,
+                            "incident-detail",
+                            pinned === i.id,
+                          )}
+                          {!filter && (
+                            <span class="pill" data-tone={i.state === "firing" ? "bad" : "ok"}>
+                              {label(i.state)}
+                            </span>
+                          )}
+                        </div>
+                        <div>
+                          {reasonLabel(i.reason)}
+                          {notes(i)}
+                          <div>{labels.get(i.id)}</div>
+                        </div>
+                        <div class="card-label">
+                          {pinned !== i.id && (
+                            <>
+                              <span>Opened {time(i.opened_at_ms)}</span>
+                              {i.next_reminder_at_ms != null && (
+                                <span>Next reminder {time(i.next_reminder_at_ms)}</span>
+                              )}
+                            </>
+                          )}
+                        </div>
+                      </article>
+                    ))}
+                  </div>
                   {next_cursor &&
-                    link(query({ state: filter, check, cursor: next_cursor }), "Older " + title, "older-" + filter)}
+                    link(
+                      query({ state: filter, check, cursor: next_cursor }),
+                      "Older " + title,
+                      "older-" + (filter ?? ""),
+                    )}
                 </section>
               )
             );
           })}
         </div>
         {detail && historyRows(detail)}
-        <h2>Maintenance silences</h2>
-        {!silences.length && <p>No maintenance silences configured.</p>}
-        {silences.map((s) => (
-          <article class="event">
-            <strong>
-              {s.id} · {s.active ? "Active" : s.expired ? "Expired" : "Scheduled"}
-            </strong>
-            <div>
-              {s.starts_at_ms != null ? <>{time(s.starts_at_ms)} to </> : "Until "}
-              {time(s.ends_at_ms)}
-            </div>
-            {!s.checks.length && !s.groups.length && "All checks"}
-            {s.checks.length > 0 && <div>Checks · {s.checks.join(", ")}</div>}
-            {s.groups.length > 0 && <div>Groups · {s.groups.join(", ")}</div>}
-            {s.reason && <div>{s.reason}</div>}
-          </article>
-        ))}
+        {silences.length > 0 && <h2>Maintenance silences</h2>}
+        <div data-list="silences">
+          {silences.map((s) => (
+            <article class="event">
+              <strong>
+                {s.id} {s.active ? "Active" : s.expired ? "Expired" : "Scheduled"}
+              </strong>
+              <div>
+                {s.starts_at_ms != null ? <>{time(s.starts_at_ms)} to </> : "Until "}
+                {time(s.ends_at_ms)}
+              </div>
+              {!s.checks.length && !s.groups.length && "All checks"}
+              {s.checks.length > 0 && <div>Checks {s.checks.join(", ")}</div>}
+              {s.groups.length > 0 && <div>Groups {s.groups.join(", ")}</div>}
+              {s.reason && <div>{s.reason}</div>}
+            </article>
+          ))}
+        </div>
       </>,
     );
+    for (const list of host.querySelectorAll<HTMLElement>("[data-list]")) {
+      const key = list.dataset.list!;
+      limitList(list, expandedLists, key, key === "transitions");
+      if (Array.from(list.querySelectorAll("[hidden] [id]")).some((node) => visible.has(node.id))) {
+        list.parentElement?.querySelector<HTMLButtonElement>("#more-" + key)?.click();
+      }
+    }
     if (focusAfterNavigation) {
       host.querySelector<HTMLElement>("#" + focusAfterNavigation)?.focus();
     } else if (focusId) {
       const target =
-        host.querySelector<HTMLElement>("#" + focusId) ?? host.querySelector<HTMLElement>("#incident-list");
+        host.querySelector<HTMLElement>("#" + CSS.escape(focusId)) ?? host.querySelector<HTMLElement>("#incident-list");
       target?.focus({ preventScroll: true });
     }
     focusAfterNavigation = "";
   };
 
   const live = startLive(doc, fetchFn, {
+    popstate: () => navigate(),
+    tick() {
+      if (loading.isConnected && (!pending || pending.aborted)) loading.replaceWith(retry);
+    },
     unauthorized() {
       closeAttempts();
       signature = "";
       main.replaceChildren(<h1>Incidents</h1>);
     },
     async update(load, signal) {
-      const data = await snapshot(load, params, pinned);
+      if (retry.isConnected) retry.replaceWith(loading);
+      pending = signal;
+      const data = await snapshot(load, params, pinned).finally(() => {
+        if (pending === signal) pending = undefined;
+      });
       if (signal.aborted) return;
       const next = JSON.stringify([params.toString(), data]);
       if (signature === next && !focusAfterNavigation) return;
@@ -660,16 +765,13 @@ export function initIncidents(doc: Document = document, fetchFn: typeof fetch = 
     e.preventDefault();
     navigate("/incidents" + query({ state: stateInput.value, check: checkInput.value }));
   };
-  const pop = () => navigate();
   form.addEventListener("submit", submit);
-  win.addEventListener("popstate", pop);
   return {
     refresh: live.refresh,
     destroy() {
       closeAttempts();
       live.destroy();
       form.removeEventListener("submit", submit);
-      win.removeEventListener("popstate", pop);
     },
   };
 }

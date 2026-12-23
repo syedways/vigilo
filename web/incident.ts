@@ -67,7 +67,7 @@ export function isIncident(value: unknown): value is Incident {
 }
 export const isIncidents = shape({ incidents: list(isIncident), next_cursor: cursor });
 export function incidentTitle(item: Incident) {
-  return "#" + item.id + " · " + item.check_name;
+  return "#" + item.id + " " + item.check_name;
 }
 
 export function overviewSources(

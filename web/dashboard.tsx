@@ -1,6 +1,6 @@
 /** @jsxRuntime classic */
 /** @jsx h */
-import { localizeTimes, time } from "./time";
+import { localTime, localizeTimes, time } from "./time";
 import { type Incident, isIncidents, incidentTitle, overviewSources } from "./incident";
 import { focusRestorer, inventory, overviewGroups, type Inventory } from "./inventory";
 import { startLive } from "./live";
@@ -38,24 +38,32 @@ export function initDashboard(doc: Document = document, fetchFn: typeof fetch = 
 
   const overview = (
     <div class="overview">
-      <section>
+      <section class="open-incidents">
         <div id="open-incidents" class="history-header">
           <h2>Open incidents</h2>
-          <a href="/incidents?state=firing">All open incidents</a>
+          <a href="/incidents?state=firing">View all</a>
         </div>
         {incidentsHost}
       </section>
       {groups.toolbar}
       {groups.host}
-      <p>
-        {agentsEl} · Server uptime {uptimeEl}
-      </p>
+      <div class="server-meta">
+        {agentsEl}
+        <span>Server uptime {uptimeEl}</span>
+      </div>
     </div>
   );
 
   const updateView = () => {
     if (!overview.isConnected) mount.replaceChildren(overview);
-    const restore = focusRestorer(doc, incidentsHost, "#open-incidents a");
+    const restore = focusRestorer(doc, incidentsHost);
+    const section = incidentsHost.closest("section")!;
+    if (
+      (!state.incidents.length && section.contains(doc.activeElement)) ||
+      (!state.agents.length && doc.activeElement === agentsEl)
+    )
+      doc.getElementById("check-search")?.focus();
+    section.hidden = !state.incidents.length;
     incidentsHost.replaceChildren(
       ...state.incidents.map((item) => (
         <article class="event history-header">
@@ -70,14 +78,18 @@ export function initDashboard(doc: Document = document, fetchFn: typeof fetch = 
         </article>
       )),
     );
-    if (!state.incidents.length) incidentsHost.textContent = "No open incidents.";
     restore();
-    if (state.server) footerMeta?.replaceChildren(<p>Server started {time(state.server.started_at_ms)}</p>);
+    footerMeta?.remove();
+    if (state.server) uptimeEl.setAttribute("title", "Started " + localTime(state.server.started_at_ms));
+    agentsEl.toggleAttribute("hidden", !state.agents.length);
     agentsEl.textContent = `Agents online ${state.agents.filter((agent) => agent.online).length}/${state.agents.length}`;
     groups.render();
   };
 
   return startLive(doc, fetchFn, {
+    popstate() {
+      if (groups.restoreFilters() && overview.isConnected) groups.render();
+    },
     tick(eff, nowMs) {
       if (!uptimeClock) return;
       if (eff !== "live") uptimeClock = freezeUptimeClock(uptimeClock, nowMs);
@@ -89,7 +101,6 @@ export function initDashboard(doc: Document = document, fetchFn: typeof fetch = 
       state.incidents = [];
       state.checks = [];
       state.agents = [];
-      updateView();
       main.replaceChildren();
     },
     async update(load, signal) {

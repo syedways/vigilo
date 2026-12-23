@@ -15,15 +15,15 @@ const INCIDENTS_CONTENT = "{{define \"content\"}}
   <input name='check' type='search' aria-label='Filter by exact check ID' placeholder='Filter by exact check ID' pattern='[a-z0-9_\\-]+' value='{{.Check}}'>
   <select name='state' aria-label='Filter by incident state'>
     <option value=''>All states</option>
-    <option value='firing'{{if eq .State \"firing\"}} selected{{end}}>Firing</option>
+    <option value='firing'{{if eq .State \"firing\"}} selected{{end}}>Open</option>
     <option value='recovered'{{if eq .State \"recovered\"}} selected{{end}}>Recovered</option>
   </select>
   <button type='submit'>Apply filters</button>
-  <a href='/incidents'>Reset</a>
+  <a href='/incidents'>Clear filters</a>
 </form>
 <div data-vigilo-incidents='{{.Selected}}'>
-{{if .DryRun}}<p><strong>Dry-run mode:</strong> intended notifications and automations are recorded without network sends.</p>{{end}}
-{{if .LatestHref}}<p><a href='{{.LatestHref}}'>Latest incidents</a></p>{{end}}
+{{if .DryRun}}<p><strong>Dry-run mode</strong> Notifications and automations are recorded only.</p>{{end}}
+{{if .LatestHref}}<p><a id='latest' href='{{.LatestHref}}'>Latest incidents</a></p>{{end}}
 {{if .Sections}}
   {{range .Sections}}
     <h2>{{.Heading}}</h2>
@@ -45,7 +45,7 @@ const INCIDENTS_CONTENT = "{{define \"content\"}}
         <tbody>
           {{range .Items}}
           <tr>
-            <th scope='row'><a href='{{.Href}}'{{if eq .Id $.Selected}} aria-current='true'{{end}}>#{{.Id}}</a></th>
+            <th scope='row'><a id='incident-{{.Id}}' href='{{.Href}}'{{if eq .Id $.Selected}} aria-current='true'{{end}}>#{{.Id}}</a></th>
             <td>{{.CheckName}}</td>
             <td>{{.State}}</td>
             <td>{{if .Reason}}{{.Reason}}{{else}}&mdash;{{end}}</td>
@@ -59,14 +59,16 @@ const INCIDENTS_CONTENT = "{{define \"content\"}}
         </tbody>
       </table>
     </div>
-    {{if .NextHref}}<p><a href='{{.NextHref}}'>{{.NextLabel}}</a></p>{{end}}
+    {{if .NextHref}}<p><a id='older-{{.Filter}}' href='{{.NextHref}}'>{{.NextLabel}}</a></p>{{end}}
   {{end}}
 {{else}}
   <p>{{if .SelectedLabel}}No incidents on this page.{{else}}No {{if .LatestHref}}older {{end}}incidents recorded.{{end}}</p>
 {{end}}
 {{if .Selected}}
-  <h2>Transitions for #{{.Selected}}{{if .SelectedLabel}} · {{.SelectedLabel}}{{end}}</h2>
-  {{if .TransitionResetHref}}<p><a href='{{.TransitionResetHref}}'>Latest transitions</a></p>{{end}}
+  <h2>#{{.Selected}}{{if .SelectedLabel}} {{.SelectedLabel}}{{end}}</h2>
+  {{if or .Transitions .TransitionResetHref}}
+  <h3>Transitions</h3>
+  {{if .TransitionResetHref}}<p><a id='latest-transitions' href='{{.TransitionResetHref}}'>Latest transitions</a></p>{{end}}
   {{if .Transitions}}
     <div class='table-scroll'>
       <table>
@@ -99,9 +101,11 @@ const INCIDENTS_CONTENT = "{{define \"content\"}}
   {{else}}
     <p>No {{if .TransitionResetHref}}older {{end}}transitions recorded.</p>
   {{end}}
-  {{if .TransitionNextHref}}<p><a href='{{.TransitionNextHref}}'>Older transitions</a></p>{{end}}
-  <h2>Notifications for #{{.Selected}}</h2>
-  {{if .NotifResetHref}}<p><a href='{{.NotifResetHref}}'>Latest notifications</a></p>{{end}}
+  {{if .TransitionNextHref}}<p><a id='older-transitions' href='{{.TransitionNextHref}}'>Older transitions</a></p>{{end}}
+  {{end}}
+  {{if or .Notifications .NotifResetHref}}
+  <h3>Notifications</h3>
+  {{if .NotifResetHref}}<p><a id='latest-notifications' href='{{.NotifResetHref}}'>Latest notifications</a></p>{{end}}
   {{if .Notifications}}
     <div class='table-scroll'>
       <table>
@@ -126,7 +130,7 @@ const INCIDENTS_CONTENT = "{{define \"content\"}}
             <td>
               {{if .AttemptRows}}
                 <details>
-                  <summary>{{.Attempts}}</summary>
+                  <summary id='attempts-{{.Id}}'>{{.Attempts}}</summary>
                   <table>
                     <thead>
                       <tr>
@@ -163,12 +167,14 @@ const INCIDENTS_CONTENT = "{{define \"content\"}}
         </tbody>
       </table>
     </div>
-    {{if .NotifNextHref}}<p><a href='{{.NotifNextHref}}'>Older notifications</a></p>{{end}}
+    {{if .NotifNextHref}}<p><a id='older-notifications' href='{{.NotifNextHref}}'>Older notifications</a></p>{{end}}
   {{else}}
     <p>No {{if .NotifResetHref}}older {{end}}notifications recorded.</p>
   {{end}}
-  <h2>Automations for #{{.Selected}}</h2>
-  {{if .AutomationResetHref}}<p><a href='{{.AutomationResetHref}}'>Latest automations</a></p>{{end}}
+  {{end}}
+  {{if or .Automations .AutomationResetHref}}
+  <h3>Automations</h3>
+  {{if .AutomationResetHref}}<p><a id='latest-automations' href='{{.AutomationResetHref}}'>Latest automations</a></p>{{end}}
   {{if .Automations}}
     <div class='table-scroll'>
       <table>
@@ -194,13 +200,14 @@ const INCIDENTS_CONTENT = "{{define \"content\"}}
         </tbody>
       </table>
     </div>
-    {{if .AutomationNextHref}}<p><a href='{{.AutomationNextHref}}'>Older automations</a></p>{{end}}
+    {{if .AutomationNextHref}}<p><a id='older-automations' href='{{.AutomationNextHref}}'>Older automations</a></p>{{end}}
   {{else}}
     <p>No {{if .AutomationResetHref}}older {{end}}automations recorded.</p>
   {{end}}
+  {{end}}
 {{end}}
-<h2>Maintenance silences</h2>
 {{if .Silences}}
+<h2>Maintenance silences</h2>
   <div class='table-scroll'>
     <table>
       <thead>
@@ -225,8 +232,6 @@ const INCIDENTS_CONTENT = "{{define \"content\"}}
       </tbody>
     </table>
   </div>
-{{else}}
-  <p>No maintenance silences configured.</p>
 {{end}}
 </div>
 {{end}}"
@@ -253,6 +258,7 @@ pub struct IncidentsPage {
 }
 
 pub struct IncidentSection {
+  pub filter: string,
   pub heading: string,
   pub items: Slice<IncidentSummary>,
   pub next_href: string,
@@ -292,6 +298,7 @@ pub struct AttemptSummary {
 }
 
 pub struct NotificationSummary {
+  pub id: int64,
   pub destination: string,
   pub kind: string,
   pub event: string,
@@ -352,7 +359,7 @@ fn build_page_href(q: PageQueryState) -> string {
 
 fn section_labels(state: string) -> (string, string) {
   match state {
-    "firing" => ("Firing incidents", "Older firing incidents"),
+    "firing" => ("Open incidents", "Older open incidents"),
     "recovered" => ("Recovered incidents", "Older recovered incidents"),
     _ => ("Incidents", "Older incidents"),
   }
@@ -414,7 +421,13 @@ fn incident_section(
     PageQueryState { state: section_state, cursor: next, ..base },
   ))
   let (heading, next_label) = section_labels(section_state)
-  IncidentSection { heading, items, next_href, next_label }
+  IncidentSection {
+    filter: section_state,
+    heading,
+    items,
+    next_href,
+    next_label,
+  }
 }
 
 fn page_before(key: string, cursor: string) -> Result<Option<int64>, ApiError> {
@@ -565,7 +578,7 @@ fn incidents_page(
       get_incident(records, ctx, selected)?,
       records.checks,
     )
-    f"{item.check_name} · {state_label(item.state)}"
+    f"{item.check_name} {state_label(item.state)}"
   }
   let base_nav = PageQueryState { incident: selected, ..nav }
   let history_page = list_incident_transitions(records, ctx, request)?
@@ -671,7 +684,7 @@ fn action_detail_label(reason: Option<string>, detail: Option<string>) -> string
 fn transition_summary(item: IncidentTransitionInfo) -> TransitionSummary {
   TransitionSummary {
     occurred_at: format_utc_timestamp(item.occurred_at_ms),
-    transition: f"{state_label(item.from_state)} -> {state_label(item.to_state)}",
+    transition: f"{state_label(item.from_state)} → {state_label(item.to_state)}",
     failures: item.consecutive_failures,
     successes: item.consecutive_successes,
     reason: reason_label(item.reason),
@@ -697,6 +710,7 @@ fn notification_summary(
   })
   slices.Reverse(attempt_rows)
   NotificationSummary {
+    id: item.id,
     destination: item.destination,
     kind: item.destination_kind,
     event: item.event_kind,
@@ -739,7 +753,7 @@ fn state_label(state: string) -> string {
   match state {
     "unknown" => "Unknown",
     "pending" => "Pending",
-    "firing" => "Firing",
+    "firing" => "Open",
     "recovered" => "Recovered",
     other => other,
   }

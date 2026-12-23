@@ -1,6 +1,6 @@
 /** @jsxRuntime classic */
 /** @jsx h */
-import { DataTable, FilterToolbar, ToggleGroup } from "./controls";
+import { limitList, setFilter, statusFilter, viewParams, DataTable, FilterToolbar, ToggleGroup } from "./controls";
 import { h } from "./dom";
 import {
   type CheckFilter,
@@ -10,6 +10,7 @@ import {
   STATUS_GROUP_ORDER,
   UNGROUPED_KEY,
   checkDisplayName,
+  checkGroup,
   checkOutcomeLabel,
   checkOutcomeTone,
   configuredGroups,
@@ -32,25 +33,24 @@ export function focusRestorer(doc: Document, root: Element, fallback = "#check-s
   const active = doc.activeElement;
   if (!active || !root.contains(active)) return () => {};
   const key = active.getAttribute("data-focus");
-  if (key)
-    return () => {
-      const match = root.querySelector<HTMLElement>(`[data-focus="${CSS.escape(key)}"]`);
-      if (match) match.focus({ preventScroll: true });
-      else doc.querySelector<HTMLElement>(fallback)?.focus();
-    };
-  const row = active.closest("tr");
-  const check = row?.getAttribute("data-check-id");
-  if (check) {
-    const external = active.closest("[data-check-ext]") !== null;
-    return () => {
-      const current = root.querySelector(`tr[data-check-id="${CSS.escape(check)}"]`);
-      const group = current?.closest("details");
+  const check = active.closest("tr")?.getAttribute("data-check-id");
+  const external = active.closest("[data-check-ext]");
+  return () => {
+    let match;
+    if (key) {
+      match = root.querySelector<HTMLElement>(`[data-focus="${CSS.escape(key)}"]`);
+    } else if (check) {
+      const row = root.querySelector<HTMLElement>(`tr[data-check-id="${CSS.escape(check)}"]`);
+      if (row?.hidden)
+        row.closest(".table-scroll")?.parentElement?.querySelector<HTMLButtonElement>(".show-more")?.click();
+      const group = row?.closest("details");
       if (group) group.open = true;
-      const target = external ? current?.querySelector<HTMLAnchorElement>("[data-check-ext] a") : null;
-      (target ?? current?.querySelector("a") ?? doc.querySelector<HTMLElement>(fallback))?.focus();
-    };
-  }
-  return () => {};
+      match = (external && row?.querySelector<HTMLAnchorElement>("[data-check-ext] a")) || row?.querySelector("a");
+    } else return;
+    if (match) match.focus({ preventScroll: true });
+    if (!match || doc.activeElement !== match)
+      (doc.querySelector<HTMLElement>(fallback) ?? root.closest<HTMLElement>("[tabindex]"))?.focus();
+  };
 }
 
 // only the overview collapses healthy groups and combines pending checks
@@ -62,9 +62,7 @@ export function overviewGroups() {
         <h2>Healthy groups</h2>
         {groupChecksByConfiguredGroup(items, "", "all").map((group) => (
           <details data-config-group={group.key} open={expanded.has(group.key)}>
-            <summary data-focus={group.key}>
-              {group.label} ({group.checks.length})
-            </summary>
+            <summary data-focus={group.key}>{group.label}</summary>
             {renderCheckTable(group.checks)}
           </details>
         ))}
@@ -97,40 +95,47 @@ export function inventory(
     select,
     overview,
   }:
-    | { select: (id: string) => void; overview?: never }
+    | { select: (id: string, href: string) => void; overview?: never }
     | { overview: ReturnType<typeof overviewGroups>; select?: never },
 ) {
-  let query = "";
-  let checkFilter: CheckFilter = "all";
-  let groupFilter = "all";
-  let groupMode: GroupMode = "status";
+  const expanded = new Set<string>();
+  let query: string;
+  let checkFilter: CheckFilter;
+  let groupFilter: string;
+  let groupMode: GroupMode;
   let syncGroupSelect = () => {};
   const host = <div data-vigilo-groups="" />;
 
+  let renderedSearch: string | undefined;
+  let search: URLSearchParams;
+  function checkHref(id: string) {
+    search.set("check", id);
+    return `/checks?${search}`;
+  }
   function checkRow(check: CheckInfo): Element {
     const ext = safeHttpUrl(check.link);
     const current = check.id === state.selection?.id;
     const latest = check.latest;
+    const href = checkHref(check.id);
     return (
-      <tr data-check-id={check.id}>
+      <tr data-check-id={check.id} data-attention={checkGroup(check) === "attention"}>
         <th scope="row">
           <a
-            href={`/checks?check=${encodeURIComponent(check.id)}`}
+            href={href}
             aria-current={current ? "true" : null}
             onClick={(e: MouseEvent) => {
               if (!select || e.button || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
               e.preventDefault();
-              select(check.id);
+              select(check.id, href);
             }}>
             {checkDisplayName(check)}
           </a>
           {ext && (
             <span data-check-ext="">
-              {" ("}
+              {" "}
               <a href={ext} rel="noopener noreferrer">
-                Link
+                Open target
               </a>
-              {")"}
             </span>
           )}
         </th>
@@ -159,6 +164,12 @@ export function inventory(
   function renderCheckGroups() {
     overview?.remember(host);
     syncGroupSelect();
+    renderedSearch = doc.defaultView?.location.search;
+    search = select ? viewParams(doc) : new URLSearchParams();
+    if (select) {
+      for (const link of doc.querySelectorAll<HTMLAnchorElement>(".guest-details a"))
+        link.href = checkHref(link.dataset.check!);
+    }
     const restore = focusRestorer(doc, host);
     let sections: Element[];
 
@@ -166,17 +177,9 @@ export function inventory(
     if (groupMode === "group") {
       const grouped = groupChecksByConfiguredGroup(...filters);
       sections = grouped.map((group) => {
-        const notes = [
-          group.attention > 0 ? `${group.attention} needs attention` : null,
-          group.pending > 0 ? `${group.pending} pending` : null,
-        ]
-          .filter(Boolean)
-          .join(", ");
         return (
           <section class="group" data-config-group={group.key}>
-            <h2>
-              {group.label} <span class="group-summary">{`(${group.checks.length}${notes ? ` · ${notes}` : ""})`}</span>
-            </h2>
+            <h2>{group.label}</h2>
             {renderCheckTable(group.checks)}
           </section>
         );
@@ -191,7 +194,7 @@ export function inventory(
         const title = combined ? "Needs attention or pending" : GROUP_TITLES[group];
         return [
           <section class="group" data-group={group}>
-            <h2>{`${title} (${items.length})`}</h2>
+            <h2>{title}</h2>
             {renderCheckTable(items)}
           </section>,
         ];
@@ -205,16 +208,27 @@ export function inventory(
     } else {
       host.replaceChildren(...sections);
     }
+    for (const table of host.querySelectorAll("tbody")) {
+      const group = table.closest<HTMLElement>("[data-group], [data-config-group]")!;
+      limitList(table, expanded, group.dataset.configGroup ?? "status:" + group.dataset.group);
+    }
     restore();
   }
 
   function makeCheckToolbar() {
+    renderedSearch = doc.defaultView?.location.search;
+    const params = viewParams(doc);
+    query = params.get("q") ?? "";
+    checkFilter = statusFilter(params, STATUS_GROUP_ORDER);
+    groupFilter = params.get("group") || "all";
+    groupMode = params.get("by") === "group" ? "group" : "status";
     const groupSelectEl = doc.createElement("select");
     groupSelectEl.id = "check-group-filter";
     groupSelectEl.setAttribute("aria-label", "Filter checks by configured group");
     groupSelectEl.hidden = true;
     groupSelectEl.addEventListener("change", () => {
       groupFilter = groupSelectEl.value || "all";
+      setFilter(doc, "group", groupFilter === "all" ? "" : groupFilter);
       renderCheckGroups();
     });
     let lastGroupSig = "";
@@ -226,13 +240,14 @@ export function inventory(
       groupSelectEl.hidden = !hasNamed;
       if (groupFilter !== "all" && (!hasNamed || !groups.some((g) => g.key === groupFilter))) {
         groupFilter = "all";
+        setFilter(doc, "group", "");
       }
-      const sig = JSON.stringify([groups, groupFilter]);
+      const sig = JSON.stringify([groups.map((g) => g.key), groupFilter]);
       if (sig === lastGroupSig) return;
       lastGroupSig = sig;
       groupSelectEl.replaceChildren(
         <option value="all">All groups</option>,
-        ...groups.map((g) => <option value={g.key}>{`${g.label} (${g.count})`}</option>),
+        ...groups.map((g) => <option value={g.key}>{g.label}</option>),
       );
       groupSelectEl.value = groupFilter;
     };
@@ -247,6 +262,7 @@ export function inventory(
         ]}
         selected={groupMode}
         onChange={(mode) => {
+          setFilter(doc, "by", mode === "group" ? mode : "");
           groupMode = mode;
           renderCheckGroups();
         }}
@@ -260,13 +276,16 @@ export function inventory(
         label="Search checks"
         groupLabel="Filter checks by status"
         options={[["all", "All"], ...STATUS_GROUP_ORDER.map((key): [CheckFilter, string] => [key, GROUP_TITLES[key]])]}
+        search={query}
         initialFilter={checkFilter}
         extra={extraControls}
         onSearch={(q) => {
+          setFilter(doc, "q", q);
           query = q;
           renderCheckGroups();
         }}
         onFilter={(next) => {
+          setFilter(doc, "status", next === "all" ? "" : next);
           checkFilter = next;
           renderCheckGroups();
         }}
@@ -274,5 +293,11 @@ export function inventory(
     );
   }
 
-  return { host, toolbar: makeCheckToolbar(), render: renderCheckGroups };
+  const toolbar = makeCheckToolbar();
+  function restoreFilters() {
+    if (renderedSearch === doc.defaultView?.location.search) return false;
+    toolbar.replaceChildren(...makeCheckToolbar().childNodes);
+    return true;
+  }
+  return { host, toolbar, render: renderCheckGroups, restoreFilters };
 }
