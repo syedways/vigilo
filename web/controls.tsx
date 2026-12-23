@@ -20,10 +20,21 @@ export function statusFilter<T extends string>(params: URLSearchParams, options:
 }
 
 // Keep the full snapshot available for filtering and keyboard focus on refresh.
-export function limitList(list: Element, expanded: Set<string>, key: string, newestLast = false) {
+export function limitList(
+  list: Element,
+  expanded: Set<string>,
+  key: string,
+  newestLast = false,
+  keepVisible?: ReadonlySet<string>,
+) {
   if (list.children.length <= 10) return;
   const rows = Array.from(list.children);
   const extra = newestLast ? rows.slice(0, -10) : rows.slice(10);
+  if (
+    keepVisible &&
+    extra.some((item) => Array.from(item.querySelectorAll("[id]")).some((node) => keepVisible.has(node.id)))
+  )
+    expanded.add(key);
   const button = (
     <button type="button" class="show-more" id={"more-" + encodeURIComponent(key)} data-focus={"more:" + key} />
   );

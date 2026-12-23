@@ -1,9 +1,23 @@
 import { evidenceKeys } from "./dom";
 
-// Preserve only exact text inside the same evidence item. A repeated reason alone
-// does not identify an incident, and a history row may move on every refresh.
+const hidden = "[hidden],.sr-only,details:not([open]) > :not(summary)";
+
+function uniqueOwner(root: Element, owner: HTMLElement) {
+  const key = owner.dataset.owner!;
+  const sample = evidenceKeys.get(owner);
+  return () => {
+    const matches = Array.from(root.querySelectorAll('[data-owner="' + CSS.escape(key) + '"]')).filter(
+      (item) => evidenceKeys.get(item) === sample,
+    );
+    return matches.length === 1 ? matches[0] : undefined;
+  };
+}
+
+// Resolve both endpoints against the same visible fields, even when the browser
+// keeps a native range alive in a reused row. Never guess among duplicate owners.
 export function rememberSelection(root: Element) {
-  const selection = root.ownerDocument.getSelection();
+  const doc = root.ownerDocument;
+  const selection = doc.getSelection();
   if (
     !selection ||
     selection.isCollapsed ||
@@ -13,71 +27,104 @@ export function rememberSelection(root: Element) {
     return;
   const range = selection.getRangeAt(0);
   const selected = range.toString();
-  if (!selected) return;
+  const backward = selection.anchorNode === range.endContainer && selection.anchorOffset === range.endOffset;
+
   function endpoint(node: Node, offset: number) {
     const parent = node instanceof Element ? node : node.parentElement;
     const owner = parent?.closest<HTMLElement>("[data-owner]");
     if (!owner || !parent || !root.contains(owner)) return;
-    const key = owner.dataset.owner!;
-    const sample = evidenceKeys.get(owner);
-    const text = parent.textContent;
+    const locate = uniqueOwner(root, owner);
     const tag = parent.tagName;
-    const column = parent.closest("td")?.cellIndex;
-    function field(item: Element) {
+    const text = parent.textContent;
+    const role = (el: Element) => el.closest<HTMLElement>("[data-field]")?.dataset.field ?? el.closest("td")?.cellIndex;
+    const field = role(parent);
+    function resolve() {
+      const item = locate();
+      if (!item) return;
       const matches = [item, ...item.querySelectorAll(tag)].filter(
         (el) =>
           el.tagName === tag &&
-          el.closest("td")?.cellIndex === column &&
-          el.textContent === text &&
+          role(el) === field &&
           el.closest("[data-owner]") === item &&
-          !el.closest("[hidden], details:not([open]) > :not(summary)"),
+          !el.closest(hidden) &&
+          el.textContent === text,
       );
       return matches.length === 1 ? matches[0] : undefined;
     }
-    if (field(owner) !== parent) return;
-    const prefix = root.ownerDocument.createRange();
-    prefix.selectNodeContents(parent);
-    prefix.setEnd(node, offset);
-    const index = prefix.toString().length;
+    if (resolve() !== parent) return;
+    // Preserve an element boundary or the exact text child. Walking through
+    // concatenated text could land on a hidden label or a neighbouring field.
+    const child = node === parent ? -1 : Array.from<Node>(parent.childNodes).indexOf(node);
+    const value = node.nodeValue;
     return () => {
-      const items = Array.from(root.querySelectorAll('[data-owner="' + CSS.escape(key) + '"]')).filter(
-        (el) => !el.closest("[hidden]") && evidenceKeys.get(el) === sample,
-      );
-      if (items.length !== 1) return;
-      const target = field(items[0]!);
-      if (!target) return;
-      let remaining = index;
-      const walker = root.ownerDocument.createTreeWalker(target, NodeFilter.SHOW_TEXT);
-      while (walker.nextNode()) {
-        const length = walker.currentNode.textContent?.length ?? 0;
-        if (remaining <= length) return { node: walker.currentNode, offset: remaining };
-        remaining -= length;
-      }
+      const target = resolve();
+      const next = child < 0 ? target : target?.childNodes[child];
+      if (next && next.nodeValue === value && offset <= (value?.length ?? next.childNodes.length))
+        return { node: next, offset };
     };
   }
+  if (!selected) return;
   const start = endpoint(range.startContainer, range.startOffset);
   const end = endpoint(range.endContainer, range.endOffset);
-  if (!start || !end) return;
   return () => {
-    const a = start(),
-      b = end();
-    if (!a || !b) {
-      selection.removeAllRanges();
-      return;
+    const a = start?.(),
+      b = end?.();
+    if (a && b) {
+      const next = doc.createRange();
+      next.setStart(a.node, a.offset);
+      next.setEnd(b.node, b.offset);
+      if (next.toString() === selected) {
+        if (
+          selection.rangeCount &&
+          selection.getRangeAt(0) === range &&
+          range.startContainer === a.node &&
+          range.startOffset === a.offset &&
+          range.endContainer === b.node &&
+          range.endOffset === b.offset
+        )
+          return;
+        if (backward) selection.setBaseAndExtent(b.node, b.offset, a.node, a.offset);
+        else {
+          selection.removeAllRanges();
+          selection.addRange(next);
+        }
+        return;
+      }
     }
-    const next = root.ownerDocument.createRange();
-    next.setStart(a.node, a.offset);
-    next.setEnd(b.node, b.offset);
-    if (
-      range.startContainer === a.node &&
-      range.startOffset === a.offset &&
-      range.endContainer === b.node &&
-      range.endOffset === b.offset &&
-      range.toString() === selected
-    )
-      return;
     selection.removeAllRanges();
-    if (next.toString() === selected) selection.addRange(next);
+  };
+}
+
+// Capture immediately before a synchronous replacement. The caller settles list
+// visibility first and can supply its own navigation or chart focus decision.
+export function rememberView(root: Element, fallback = "#check-search") {
+  const doc = root.ownerDocument;
+  const selection = rememberSelection(root);
+  const active =
+    doc.activeElement instanceof HTMLElement && root.contains(doc.activeElement) ? doc.activeElement : null;
+  const key = active?.dataset.focus;
+  const id = active?.id;
+  const open = Array.from(root.querySelectorAll("details[open] > summary[id]"), (n) => n.id);
+  return (focus?: () => void) => {
+    for (const name of open) {
+      const details = doc.getElementById(name)?.closest("details");
+      if (details && root.contains(details)) details.open = true;
+    }
+    if (focus) focus();
+    else if (active) {
+      const target = active.isConnected
+        ? active
+        : key
+          ? root.querySelector<HTMLElement>(`[data-focus="${CSS.escape(key)}"]`)
+          : id
+            ? doc.getElementById(id)
+            : null;
+      if (target && root.contains(target) && !target.closest(hidden) && target !== doc.activeElement)
+        target.focus({ preventScroll: true });
+      if (!target || target !== doc.activeElement || target.closest(hidden))
+        (doc.querySelector<HTMLElement>(fallback) ?? root.closest<HTMLElement>("[tabindex]"))?.focus();
+    }
+    selection?.();
   };
 }
 

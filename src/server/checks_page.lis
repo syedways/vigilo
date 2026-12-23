@@ -23,9 +23,9 @@ const CHECKS_CONTENT = "{{define \"content\"}}
       </thead>
       <tbody>
         {{range .Checks}}
-        <tr data-check-id='{{.Id}}'>
+        <tr data-check-id='{{.Id}}' data-owner='check:{{.Id}}'>
           <th scope='row'>
-            <a href='{{.Href}}'{{if eq .Id $.Selected}} aria-current='true'{{end}}>{{.Name}}</a>{{if .Link}} <a data-check-ext href='{{.Link}}' rel='noopener noreferrer'>Open target</a>{{end}}
+            <a href='{{.Href}}'{{if eq .Id $.Selected}} aria-current='true'{{end}}>{{.Name}}</a>{{if .Link}} <a data-field='target' data-check-ext href='{{.Link}}' rel='noopener noreferrer'>Open target</a>{{end}}
           </th>
           <td>{{if .Group}}{{.Group}}{{else}}&mdash;{{end}}</td>
           <td>{{.Kind}}</td>

@@ -16,7 +16,7 @@ export function initAgents(doc: Document = document, fetchFn: typeof fetch = fet
   const agentsHost = doc.createElement("div");
   agentsHost.dataset.vigiloAgents = "";
   const renderAgents = () => {
-    const restore = rememberInventory(doc, agentsHost, "#agent-search");
+    const { restore } = rememberInventory(doc, agentsHost, "#agent-search");
     const filtered = filterAgents(agents, state.query, state.filter);
     const row = (agent: AgentInfo, hidden: boolean) => {
       const status = AGENT_STATUS[agentStatus(agent)];
@@ -96,12 +96,14 @@ export function initAgents(doc: Document = document, fetchFn: typeof fetch = fet
     async update(load, signal) {
       const status = await load("/api/v1/status?view=summary", isStatus);
       signal.throwIfAborted();
+      const previous = !mounted && rememberInventory(doc, main, "#agent-search");
       if (!mounted) {
         mountPage(main, toolbar, agentsHost);
         mounted = true;
       }
       agents = status.agents;
       renderAgents();
+      if (previous) previous.restore();
     },
     unauthorized() {
       agents = [];

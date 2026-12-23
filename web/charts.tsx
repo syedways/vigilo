@@ -92,6 +92,26 @@ function bindPoint(point: Element, samples: readonly Sample[]) {
   return point;
 }
 
+// The last inspected point can differ from the keyboard focus after touch or hover.
+const inspected = new WeakMap<Element, string>();
+
+export function rememberInspection(host: HTMLElement) {
+  const keys = Array.from(host.querySelectorAll(".chart-readout"), (el) => inspected.get(el));
+  return () => {
+    host.querySelectorAll(".chart-readout").forEach((readout, i) => {
+      const key = keys[i];
+      if (!key) return;
+      const point = Array.from(readout.previousElementSibling!.querySelectorAll("[aria-label]")).find((node) =>
+        points.get(node)?.includes(key),
+      );
+      if (point) {
+        readout.textContent = point.getAttribute("aria-label");
+        inspected.set(readout, key);
+      }
+    });
+  };
+}
+
 export function chartFocus(active: Element | null, host: HTMLElement) {
   const keys = active && points.get(active);
   if (!keys) return;
@@ -109,7 +129,9 @@ export function chartFocus(active: Element | null, host: HTMLElement) {
 }
 
 function inspectPoint(index: number, summary: string, readout: Element) {
-  const show = () => {
+  const show = (event: Event) => {
+    const key = event.currentTarget instanceof Element && points.get(event.currentTarget)?.[0];
+    if (key) inspected.set(readout, key);
     readout.textContent = summary;
   };
   return {
@@ -152,7 +174,7 @@ function detailRow(label: string, ...children: Child[]) {
   return (
     <div>
       <dt>{label}</dt>
-      <dd>{children}</dd>
+      <dd data-field={label}>{children}</dd>
     </div>
   );
 }
@@ -259,7 +281,9 @@ function LatencyChart({ stats }: { stats: SampleStats }) {
       {readout}
       {stats.reasonCounts.length > 0 ? (
         <details class="chart-alt">
-          <summary data-focus="breakdown">Failure breakdown</summary>
+          <summary id="breakdown" data-focus="breakdown">
+            Failure breakdown
+          </summary>
           <ul>
             {stats.reasonCounts.map((item) => (
               <li>{`${item.label}: ${item.count}`}</li>
@@ -273,7 +297,7 @@ function LatencyChart({ stats }: { stats: SampleStats }) {
 
 function guestLink(id: string, name = id) {
   return (
-    <a data-focus={"guest:" + id} data-check={id} href={`/checks?check=${id}`}>
+    <a data-field={"guest:" + id} data-focus={"guest:" + id} data-check={id} href={`/checks?check=${id}`}>
       {name}
     </a>
   );
@@ -409,7 +433,9 @@ export function CheckDetailPanel({
       )}
       {detail && (
         <details class="settings">
-          <summary data-focus="settings">Check settings</summary>
+          <summary id="settings" data-focus="settings">
+            Check settings
+          </summary>
           <dl class="detail-grid">
             {detailRow("Interval", formatDurationMs(detail.interval_ms))}
             {detail.kind !== "reported" && detailRow("Timeout", formatDurationMs(detail.timeout_ms))}

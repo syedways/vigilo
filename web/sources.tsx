@@ -183,7 +183,7 @@ export function initSources(doc: Document = document, fetchFn: typeof fetch = fe
   const expanded = new Set<string>();
   function render() {
     if (!sources || !host) return;
-    const restore = rememberInventory(doc, host, "#source-search");
+    const { restore } = rememberInventory(doc, host, "#source-search");
     const groups = [];
     const { query, filter } = state;
     const search = query.trim().toLowerCase();
@@ -194,7 +194,7 @@ export function initSources(doc: Document = document, fetchFn: typeof fetch = fe
       groups.push(
         <section key={source.id} data-source={source.id}>
           <h2>{source.id}</h2>
-          <div>
+          <div data-owner={"delivery:" + source.id}>
             Last delivery {source.last_report_at_ms === null ? "Never seen" : <Stamp ms={source.last_report_at_ms} />}
           </div>
           {rows.length ? (

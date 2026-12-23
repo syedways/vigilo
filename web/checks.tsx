@@ -1,10 +1,10 @@
 /** @jsxRuntime classic */
 /** @jsx h */
-import { rememberSelection } from "./selection";
+import { rememberView } from "./selection";
 import { localizeTimes } from "./time";
-import { chartFocus, CheckDetailPanel, historyKey } from "./charts";
+import { chartFocus, CheckDetailPanel, historyKey, rememberInspection } from "./charts";
 import { mountPage, setFilter, viewParams } from "./controls";
-import { focusRestorer, inventory, type Inventory } from "./inventory";
+import { rememberInventory, inventory, type Inventory } from "./inventory";
 import { startLive } from "./live";
 import { h } from "./dom";
 import {
@@ -110,11 +110,11 @@ export function initChecks(doc: Document = document, fetchFn: typeof fetch = fet
     ]);
     if (signature === lastSignature) return;
     const sameCheck = renderedCheck === state.selection.id;
-    const selection = sameCheck ? rememberSelection(detailHost) : undefined;
-    const open = sameCheck ? detailHost.querySelectorAll("details[open]") : [];
+    const restore = sameCheck && rememberView(detailHost, ".history-section");
     const scroll = sameCheck && (initial ?? detailHost).querySelector(".table-scroll")?.scrollLeft;
     const active = doc.activeElement;
-    const restore = sameCheck && (chartFocus(active, detailHost) ?? focusRestorer(doc, detailHost, ".history-section"));
+    const focus = chartFocus(active, detailHost);
+    const inspection = sameCheck && rememberInspection(detailHost);
     detailHost.replaceChildren(
       <CheckDetailPanel
         expanded={expanded}
@@ -138,15 +138,14 @@ export function initChecks(doc: Document = document, fetchFn: typeof fetch = fet
     );
     lastSignature = signature;
     renderedCheck = state.selection.id;
-    for (const previous of open) detailHost.querySelector("." + previous.className)?.setAttribute("open", "");
     const table = detailHost.querySelector(".table-scroll");
     if (scroll && table) table.scrollLeft = scroll;
-    if (restore) restore();
-    selection?.();
+    if (restore) restore(focus);
+    if (inspection) inspection();
   };
 
   const updateView = () => {
-    const restore = !mounted && focusRestorer(doc, main);
+    const previous = !mounted && rememberInventory(doc, main);
     if (!mounted) {
       mountPage(main, detailHost, groups.toolbar, groups.host);
       mounted = true;
@@ -160,8 +159,8 @@ export function initChecks(doc: Document = document, fetchFn: typeof fetch = fet
     renderDetail();
     initial?.remove();
     initial = null;
-    groups.render();
-    if (restore) restore();
+    groups.render((previous && previous.check) || "");
+    if (previous) previous.restore();
   };
 
   async function loadMoreHistory() {

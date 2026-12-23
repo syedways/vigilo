@@ -30,7 +30,7 @@ export function renderGroups(
   refresh: () => void,
   href: (id: string) => string,
   select: Select | undefined,
-  filters: { query: string; status: CheckFilter; group: string; mode: GroupMode; sort: SortOrder },
+  filters: { focused: string; query: string; status: CheckFilter; group: string; mode: GroupMode; sort: SortOrder },
 ) {
   const { query, status, group, mode, sort } = filters;
   const visible = inventoryRows(state.checks, query, status, group, sort);
@@ -53,7 +53,7 @@ export function renderGroups(
             {checkDisplayName(check)}
           </a>
           {ext && (
-            <span data-check-ext="">
+            <span data-field="target" data-check-ext="">
               {" "}
               <a href={ext} rel="noopener noreferrer">
                 Open target
@@ -78,6 +78,7 @@ export function renderGroups(
     );
   }
   function table(rows: CheckInfo[], id: string) {
+    if (filters.focused && rows.findIndex((check) => check.id === filters.focused) >= 10) expanded.add(id);
     return (
       <Table
         columns={["Check", "Group", "Kind", "Latest result", "Reason", "HTTP status", "Duration"]}

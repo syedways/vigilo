@@ -1,9 +1,9 @@
 /** @jsxRuntime classic */
 /** @jsx h */
-import { rememberSelection } from "./selection";
+import { rememberView } from "./selection";
 import { localTime, localizeTimes, relative } from "./time";
 import { type Incident, isIncidents, incidentTitle, overviewSources } from "./incident";
-import { focusRestorer, inventory, type Inventory } from "./inventory";
+import { inventory, type Inventory } from "./inventory";
 import { startLive } from "./live";
 import { h } from "./dom";
 import {
@@ -124,8 +124,7 @@ export function initDashboard(doc: Document = document, fetchFn: typeof fetch = 
   function renderIncidents() {
     if (JSON.stringify(renderedIncidents) === JSON.stringify(state.incidents)) return;
     renderedIncidents = state.incidents;
-    const selection = rememberSelection(incidentsHost);
-    const restore = focusRestorer(doc, incidentsHost);
+    const restore = rememberView(incidentsHost);
     incidentsHost.replaceChildren(
       ...state.incidents.map((item) => (
         <article class="event history-header" data-owner={"open:" + item.id}>
@@ -136,12 +135,11 @@ export function initDashboard(doc: Document = document, fetchFn: typeof fetch = 
             {reasonLabel(item.reason)}
             {item.status_code && " HTTP " + item.status_code}
           </strong>
-          <span>Opened {relative(item.opened_at_ms, "opened-" + item.id)}</span>
+          <div>Opened {relative(item.opened_at_ms, "opened-" + item.id)}</div>
         </article>
       )),
     );
     restore();
-    selection?.();
   }
   const updateView = (more: boolean) => {
     if (!overview.isConnected) mount.replaceChildren(overview);

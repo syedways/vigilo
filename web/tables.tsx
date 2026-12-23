@@ -63,9 +63,12 @@ export function Table<T>({
           id={"more-" + encodeURIComponent(id)}
           data-focus={"more:" + id}
           aria-expanded={open}
-          onClick={() => {
-            if (open) expanded.delete(id);
-            else expanded.add(id);
+          onClick={(event) => {
+            if (open) {
+              if (event.currentTarget.previousElementSibling?.contains(document.activeElement))
+                event.currentTarget.focus({ preventScroll: true });
+              expanded.delete(id);
+            } else expanded.add(id);
             refresh();
           }}>
           {open

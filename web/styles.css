@@ -198,11 +198,12 @@ th,
 .event {
   user-select: text;
 }
-td .stamp summary {
-  padding: 0;
-  font-size: inherit;
+.stamp {
+  display: inline-block;
+  max-width: 100%;
 }
-.stamp small {
+.stamp small,
+.freshness small {
   display: block;
   overflow-wrap: anywhere;
 }
@@ -611,7 +612,7 @@ figure {
   }
 }
 
-.time-toggle,
+.stamp summary,
 .freshness summary {
   font: inherit;
   color: inherit;
@@ -621,11 +622,6 @@ figure {
   background: none;
   border: 0;
   text-align: left;
-}
-.time-toggle small,
-.freshness small {
-  display: block;
-  overflow-wrap: anywhere;
 }
 .freshness {
   max-width: 12rem;

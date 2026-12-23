@@ -1,7 +1,7 @@
 /** @jsxRuntime classic */
 /** @jsx h */
 /** @jsxFrag Fragment */
-import { rememberSelection } from "./selection";
+import { rememberSelection, rememberView } from "./selection";
 import { localizeTimes, relative, time } from "./time";
 import { limitList } from "./controls";
 import { Fragment, h } from "./dom";
@@ -530,7 +530,7 @@ export function initIncidents(doc: Document = document, fetchFn: typeof fetch = 
         <dl class="detail-grid">
           <div>
             <dt>Opened</dt>
-            <dd>{time(item.opened_at_ms)}</dd>
+            <dd data-field="opened">{time(item.opened_at_ms)}</dd>
           </div>
           <div>
             <dt>Duration</dt>
@@ -541,24 +541,24 @@ export function initIncidents(doc: Document = document, fetchFn: typeof fetch = 
           {item.last_success_at_ms != null && (
             <div>
               <dt>Last success</dt>
-              <dd>{time(item.last_success_at_ms)}</dd>
+              <dd data-field="last_success">{time(item.last_success_at_ms)}</dd>
             </div>
           )}
           {item.next_reminder_at_ms != null && (
             <div>
               <dt>Next reminder</dt>
-              <dd>{time(item.next_reminder_at_ms)}</dd>
+              <dd data-field="next_reminder">{time(item.next_reminder_at_ms)}</dd>
             </div>
           )}
           {item.recovered_at_ms != null && (
             <div>
               <dt>Recovered</dt>
-              <dd>{time(item.recovered_at_ms)}</dd>
+              <dd data-field="recovered">{time(item.recovered_at_ms)}</dd>
             </div>
           )}
           <div>
             <dt>Last evidence</dt>
-            <dd>{time(item.last_evidence_at_ms)}</dd>
+            <dd data-field="last_evidence">{time(item.last_evidence_at_ms)}</dd>
           </div>
         </dl>
         <p>{counters(item)}</p>
@@ -668,15 +668,11 @@ export function initIncidents(doc: Document = document, fetchFn: typeof fetch = 
         .map((row) => row.incident_id),
     );
     const active = doc.activeElement;
-    const selection = rememberSelection(host);
+    const restore = rememberView(host, "#incident-list");
     const focusId = active && host.contains(active) ? active.getAttribute("id") : null;
     // Retain only disclosures that were visible before this poll. Respect “Show less”.
     const visible = new Set(
-      Array.from(
-        host.querySelectorAll(
-          "details[open] > summary, [aria-expanded=true][id^=attempts-], .time-toggle[aria-expanded=true], [aria-current]",
-        ),
-      )
+      Array.from(host.querySelectorAll("details[open] > summary, [aria-expanded=true][id^=attempts-], [aria-current]"))
         .filter((node) => !node.closest("[hidden]"))
         .map((node) => node.id),
     );
@@ -726,12 +722,12 @@ export function initIncidents(doc: Document = document, fetchFn: typeof fetch = 
                           <div>{labels.get(i.id)}</div>
                         </div>
                         <div class="card-label">
-                          <span>Opened {relative(i.opened_at_ms, "opened-" + i.id)}</span>
+                          <div>Opened {relative(i.opened_at_ms, "opened-" + i.id)}</div>
                           {i.recovered_at_ms != null && (
-                            <span>Recovered {relative(i.recovered_at_ms, "recovered-" + i.id)}</span>
+                            <div>Recovered {relative(i.recovered_at_ms, "recovered-" + i.id)}</div>
                           )}
                           {i.next_reminder_at_ms != null && (
-                            <span>Next reminder {relative(i.next_reminder_at_ms, "next_reminder-" + i.id)}</span>
+                            <div>Next reminder {relative(i.next_reminder_at_ms, "next_reminder-" + i.id)}</div>
                           )}
                         </div>
                       </article>
@@ -771,19 +767,19 @@ export function initIncidents(doc: Document = document, fetchFn: typeof fetch = 
     );
     for (const list of host.querySelectorAll<HTMLElement>("[data-list]")) {
       const key = list.dataset.list!;
-      limitList(list, expandedLists, key, key === "transitions");
-      if (Array.from(list.querySelectorAll("[hidden] [id]")).some((node) => visible.has(node.id))) {
-        list.parentElement?.querySelector<HTMLButtonElement>("#more-" + key)?.click();
-      }
+      limitList(list, expandedLists, key, key === "transitions", visible);
     }
-    if (focusAfterNavigation) {
-      host.querySelector<HTMLElement>("#" + focusAfterNavigation)?.focus();
-    } else if (focusId) {
-      const target =
-        host.querySelector<HTMLElement>("#" + CSS.escape(focusId)) ?? host.querySelector<HTMLElement>("#incident-list");
-      target?.focus({ preventScroll: true });
-    }
-    selection?.();
+    const retry =
+      focusId?.startsWith("retry-") && !doc.getElementById(focusId)
+        ? doc.getElementById("attempts-" + focusId.slice(6))
+        : null;
+    restore(
+      focusAfterNavigation
+        ? () => doc.getElementById(focusAfterNavigation)?.focus()
+        : retry
+          ? () => retry.focus({ preventScroll: true })
+          : undefined,
+    );
     focusAfterNavigation = "";
   };
 

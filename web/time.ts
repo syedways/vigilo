@@ -37,24 +37,19 @@ export function relativeTime(ms: number, now = Date.now()) {
 }
 
 export function relative(ms: number, id: string) {
-  const toggle = document.createElement("button");
-  toggle.type = "button";
-  toggle.id = id;
-  toggle.className = "time-toggle";
-  toggle.dataset.focus = id;
+  const toggle = document.createElement("details");
+  toggle.className = "stamp";
+  toggle.dataset.field = id;
+  const summary = document.createElement("summary");
+  summary.id = id;
   const stamp = time(ms);
   stamp.title = stamp.textContent;
   stamp.dataset.relative = String(ms);
   stamp.textContent = relativeTime(ms);
   const exact = document.createElement("small");
   exact.textContent = stamp.title;
-  toggle.append(stamp, exact);
-  function setOpen(open: boolean) {
-    toggle.setAttribute("aria-expanded", String(open));
-    exact.hidden = !open;
-  }
-  setOpen(document.getElementById(id)?.getAttribute("aria-expanded") === "true");
-  toggle.addEventListener("click", () => setOpen(exact.hidden === true));
+  summary.append(stamp);
+  toggle.append(summary, exact);
   return toggle;
 }
 
