@@ -200,9 +200,12 @@ function requireUniqueIds(ids: (number | string)[]) {
   if (new Set(ids).size !== ids.length) throw new Error("Duplicate ID in page");
 }
 
-function requireSameIncident(a: Incident, b: Incident) {
-  if (a.id !== b.id || a.check_id !== b.check_id || a.source !== b.source || a.opened_at_ms !== b.opened_at_ms)
-    throw new Error("Incident identity changed");
+function parentKey(item: Incident) {
+  return [item.id, item.check_id, item.source, item.opened_at_ms].join(":");
+}
+
+function requireSameIncident(key: string, item: Incident) {
+  if (key !== parentKey(item)) throw new Error("Incident identity changed");
 }
 
 async function readDetail(load: Load, selected: number, params: URLSearchParams, visible: Map<number, Incident>) {
@@ -247,7 +250,7 @@ async function incidentLists(load: Load, params: URLSearchParams) {
   firing.incidents = firing.incidents.filter((item) => {
     const recovery = recoveries.get(item.id);
     if (!recovery) return true;
-    requireSameIncident(item, recovery);
+    requireSameIncident(parentKey(item), recovery);
     return false;
   });
   return [firing, recovered];
@@ -295,11 +298,11 @@ async function incidentChanged(load: Load, detail: Awaited<ReturnType<typeof rea
     notifications.notifications.some((n) => n.suppression_reason === "superseded");
   if (!dispatched && !canceled) return false;
   const current = await load("/api/v1/incidents/" + item.id, isIncident);
-  requireSameIncident(item, current);
+  requireSameIncident(parentKey(item), current);
   return current.state !== item.state || current.next_reminder_at_ms !== due;
 }
 
-async function snapshot(load: Load, params: URLSearchParams, pinned: number) {
+async function snapshot(load: Load, params: URLSearchParams, pinned: number, host: Element) {
   // recovery or action completion can commit between the list and history reads.
   for (let attempt = 0; attempt < 2; attempt++) {
     const [lists, silences] = await Promise.all([incidentLists(load, params), load("/api/v1/silences", isSilences)]);
@@ -315,7 +318,7 @@ async function snapshot(load: Load, params: URLSearchParams, pinned: number) {
       selected ? readDetail(load, selected, params, visible) : undefined,
     ]);
     if (summary.summaries.length !== ids.length || summary.summaries.some((row, i) => row.incident_id !== ids[i])) {
-      throw new Error("Incident summaries do not match the requested IDs");
+      throw new Error("Incident summary ID mismatch");
     }
     if (detail && visible.has(detail.item.id)) {
       const counts = summary.summaries.find((row) => row.incident_id === detail.item.id)?.counts;
@@ -337,9 +340,17 @@ async function snapshot(load: Load, params: URLSearchParams, pinned: number) {
         continue;
     }
     if (detail && (await incidentChanged(load, detail))) continue;
+    // A numerically identical incident can belong to another check after a
+    // database change. Validate list and off-list parents before reusing evidence.
+    if (detail) visible.set(detail.item.id, detail.item);
+    for (const node of host.querySelectorAll<HTMLElement>("[data-parent]")) {
+      const key = node.dataset.parent!;
+      const current = visible.get(Number(key.split(":")[0]));
+      if (current) requireSameIncident(key, current);
+    }
     return { lists, summary, detail, silences: silences.silences };
   }
-  throw new Error("Incident changed while loading history");
+  throw new Error("Inconsistent incident history");
 }
 
 export function initIncidents(doc: Document = document, fetchFn: typeof fetch = fetch) {
@@ -543,7 +554,11 @@ export function initIncidents(doc: Document = document, fetchFn: typeof fetch = 
   function historyRows(detail: NonNullable<Awaited<ReturnType<typeof snapshot>>["detail"]>) {
     const { item, transitions, notifications, automations } = detail;
     return (
-      <section data-owner={"detail:" + item.id} class="check-detail" aria-labelledby="incident-detail">
+      <section
+        data-parent={parentKey(item)}
+        data-owner={"detail:" + item.id}
+        class="check-detail"
+        aria-labelledby="incident-detail">
         <div class="detail-header">
           <h2 id="incident-detail" tabindex="-1">
             #{item.id} {item.check_name}
@@ -638,10 +653,7 @@ export function initIncidents(doc: Document = document, fetchFn: typeof fetch = 
                     class="event"
                     data-owner={"notification:" + n.id}
                     data-notification={identityOf(n)}
-                    data-attention={
-                      n.status === "failed" ||
-                      (n.attempt_count > 0 && (n.status === "pending" || n.status === "in_flight"))
-                    }>
+                    data-attention={n.status === "failed" || (n.attempt_count > 0 && n.status !== "sent")}>
                     <div>
                       <strong>{n.destination}</strong> <span>{label(n.destination_kind)}</span>{" "}
                       <span>{label(n.event_kind)}</span> {actionStatus(n)}
@@ -731,6 +743,7 @@ export function initIncidents(doc: Document = document, fetchFn: typeof fetch = 
                     {incidents.map((i) => (
                       <article
                         data-owner={"incident:" + i.id}
+                        data-parent={parentKey(i)}
                         class="event"
                         data-attention={i.state === "firing" || attention.has(i.id)}>
                         <div class="history-header">
@@ -836,7 +849,7 @@ export function initIncidents(doc: Document = document, fetchFn: typeof fetch = 
     async update(load, signal) {
       if (retry.isConnected) retry.replaceWith(loading);
       pending = signal;
-      const data = await snapshot(load, params, pinned).finally(() => {
+      const data = await snapshot(load, params, pinned, host).finally(() => {
         if (pending === signal) pending = undefined;
       });
       if (signal.aborted) return;

@@ -44,7 +44,7 @@ const INCIDENTS_CONTENT = "{{define \"content\"}}
         </thead>
         <tbody>
           {{range .Items}}
-          <tr data-owner='incident:{{.Id}}'>
+          <tr data-owner='incident:{{.Id}}' data-parent='{{.Parent}}'>
             <th scope='row'><a id='incident-{{.Id}}' href='{{.Href}}'{{if eq .Id $.Selected}} aria-current='true'{{end}}>#{{.Id}}</a></th>
             <td>{{.CheckName}}</td>
             <td>{{.State}}</td>
@@ -65,7 +65,7 @@ const INCIDENTS_CONTENT = "{{define \"content\"}}
   <p>{{if .SelectedLabel}}No incidents on this page.{{else}}No {{if .LatestHref}}older {{end}}incidents recorded.{{end}}</p>
 {{end}}
 {{if .Selected}}
-  <h2>#{{.Selected}}{{if .SelectedLabel}} {{.SelectedLabel}}{{end}}</h2>
+  <h2{{if .SelectedParent}} data-parent='{{.SelectedParent}}'{{end}}>#{{.Selected}}{{if .SelectedLabel}} {{.SelectedLabel}}{{end}}</h2>
   {{if or .Transitions .TransitionResetHref}}
   <h3>Transitions</h3>
   {{if .TransitionResetHref}}<p><a id='latest-transitions' href='{{.TransitionResetHref}}'>Latest transitions</a></p>{{end}}
@@ -246,6 +246,7 @@ pub struct IncidentsPage {
   pub dry_run: bool,
   pub selected: int64,
   pub selected_label: string,
+  pub selected_parent: string,
   pub latest_href: string,
   pub sections: Slice<IncidentSection>,
   pub transition_reset_href: string,
@@ -269,6 +270,7 @@ pub struct IncidentSection {
 }
 
 pub struct IncidentSummary {
+  pub parent: string,
   pub id: int64,
   pub href: string,
   pub check_name: string,
@@ -397,6 +399,10 @@ fn action_summary_label(summary: storage.IncidentActionSummary) -> string {
   strings.Join(parts, ", ")
 }
 
+fn incident_parent(item: IncidentInfo) -> string {
+  f"{item.id}:{item.check_id}:{item.source}:{item.opened_at_ms}"
+}
+
 fn incident_summary(
   item: IncidentInfo,
   href: string,
@@ -404,6 +410,7 @@ fn incident_summary(
 ) -> IncidentSummary {
   let action_summary = summaries.get(item.id).map_or("", action_summary_label)
   IncidentSummary {
+    parent: incident_parent(item),
     id: item.id,
     href,
     check_name: item.check_name,
@@ -582,6 +589,7 @@ fn incidents_page(
     limit: storage.INCIDENTS_LIMIT,
     before: page_before(transition_key(selected), transition_cursor)?,
   }
+  let mut selected_parent = ""
   let selected_label = if ids.contains(selected) {
     ""
   } else {
@@ -589,6 +597,7 @@ fn incidents_page(
       get_incident(records, ctx, selected)?,
       records.checks,
     )
+    selected_parent = incident_parent(item)
     f"{item.check_name} {state_label(item.state)}"
   }
   let base_nav = PageQueryState { incident: selected, ..nav }
@@ -641,6 +650,7 @@ fn incidents_page(
     IncidentsPage {
       selected,
       selected_label,
+      selected_parent,
       sections,
       transition_reset_href,
       transition_next_href,

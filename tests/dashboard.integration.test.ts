@@ -258,6 +258,9 @@ describe("Live Sources", () => {
         response = jsonResponse({ sources: [nas, unused] });
         await handle.refresh();
         expect(ui.main.querySelectorAll("section[data-source]:not(:has(table))")).toHaveLength(1);
+        const emptySource = ui.main.querySelector('[data-source="unused"]')!;
+        expect(emptySource.textContent).toContain("No expected checks.");
+        expect(emptySource.textContent).not.toContain("Last delivery");
         const search = ui.main.querySelector("input")!;
         search.value = "BaCK";
         search.dispatchEvent(new Event("input"));
@@ -2367,12 +2370,14 @@ describe("Interactive dashboard", () => {
     let malformed = "";
     let pending: Promise<void> | undefined;
     let attemptRequests = 0;
-    host.insertAdjacentHTML("beforeend", '<a id="incident-4" href="?incident=4">4</a><a id="older-firing" href="?cursor=old">Older</a>');
+    host.insertAdjacentHTML("beforeend", '<a id="incident-4" data-parent="4:backup:host:1000" href="?incident=4">4</a><a id="older-firing" href="?cursor=old">Older</a>');
     ui.main.querySelector<HTMLElement>(selector)!.focus();
     let shifted = false;
     let delivery = "failed";
     let attemptsMade = 1;
     const incidents = Array.from({ length: 11 }, (_, i) => ({ ...incident, id: i + 4 }));
+    const parent = incidents[0]!;
+    parent.check_id = "reassigned";
     const live = initIncidents(document, async path => {
       const { pathname, searchParams: q } = new URL(String(path), window.location.href);
       switch (pathname) {
@@ -2383,6 +2388,7 @@ describe("Interactive dashboard", () => {
             incident_id: id, counts: id === 4
               ? { ...zeroCounts, sent: delivery === "sent" ? 11 : 10, failed: Number(delivery === "failed"),
                   pending: Number(delivery === "pending" || delivery === "in_flight"),
+                  suppressed: Number(delivery === "suppressed"), dry_run: Number(delivery === "dry_run"),
                   automation_succeeded: 10, automation_uncertain: 1 }
               : zeroCounts,
           })) });
@@ -2390,7 +2396,7 @@ describe("Interactive dashboard", () => {
         case "/api/v1/incidents/4/transitions": return jsonResponse({ transitions: [], next_cursor: null });
         case "/api/v1/notifications":
           return jsonResponse({ next_cursor: null, notifications: incidents.map((_, i) => ({
-            ...notification, destination: (shifted ? i === 0 : i === 1) ? "pager" : destination, incident_id: 4, id: shifted ? (i === 10 ? 7 : 8 + i) : 7 + i, created_at_ms: 2000,
+            ...notification, check_id: parent.check_id, destination: (shifted ? i === 0 : i === 1) ? "pager" : destination, incident_id: 4, id: shifted ? (i === 10 ? 7 : 8 + i) : 7 + i, created_at_ms: 2000,
             attempt_count: shifted ? 2 : i === 0 ? firstCount : i < 10 ? 1 : attemptsMade, max_attempts: 2, status: i < 10 ? "sent" : delivery,
             last_status_code: i === 10 && delivery === "pending" && attemptsMade ? 503 : null,
             next_attempt_at_ms: i === 10 && delivery === "pending" ? 3000 : null,
@@ -2413,7 +2419,7 @@ describe("Interactive dashboard", () => {
           return jsonResponse({ attempts, next_cursor: malformed === "cursor" ? "more" : null });
         case "/api/v1/automations":
           return jsonResponse({ next_cursor: null, automations: incidents.map((_, i) => ({
-            ...automation, id: i+1, incident_id: 4, automation: "wake-" + i, created_at_ms: 2000,
+            ...automation, check_id: parent.check_id, id: i+1, incident_id: 4, automation: "wake-" + i, created_at_ms: 2000,
             status: i < 10 ? "succeeded" : "uncertain",
           })) });
         default: throw new Error("unexpected request " + path);
@@ -2421,6 +2427,12 @@ describe("Interactive dashboard", () => {
     })!;
     try {
       await live.refresh();
+      expect(ui.live.textContent).toContain("Disconnected");
+      expect(attemptRequests).toBe(0);
+      expect(host.textContent).toContain("Server attempt");
+      parent.check_id = incident.check_id;
+      await live.refresh();
+      expect(ui.live.textContent).toContain("Live");
       expect(document.activeElement).toBe(ui.main.querySelector(selector));
       expect(host.querySelector("#attempts-7")?.getAttribute("aria-expanded")).toBe("true");
       await Bun.sleep(0);
@@ -2435,6 +2447,15 @@ describe("Interactive dashboard", () => {
       expect(host.textContent).toContain("Server attempt");
       destination = "alerts";
       const samePanel = retry();
+      for (const changed of [{check_id: "other"}, {source: "remote"}, {opened_at_ms: 999}]) {
+        Object.assign(parent, changed);
+        await live.refresh();
+        expect(ui.live.textContent).toContain("Disconnected");
+        expect(retry()).toBe(samePanel);
+        Object.assign(parent, incident);
+        await live.refresh();
+        expect(ui.live.textContent).toContain("Live");
+      }
       firstCount = 3;
       await live.refresh();
       expect(ui.live.textContent).toContain("Disconnected");
@@ -2511,11 +2532,13 @@ describe("Interactive dashboard", () => {
       const toggle = () => host.querySelector<HTMLButtonElement>("#more-notifications")!;
       toggle().click();
       for (const [status, count, warning] of [
-        ["pending", 0, false], ["pending", 1, true], ["in_flight", 1, true], ["sent", 2, false],
+        ["failed", 0, true], ["pending", 0, false], ["pending", 1, true], ["in_flight", 1, true],
+        ["suppressed", 0, false], ["suppressed", 1, true], ["dry_run", 0, false], ["dry_run", 1, true], ["sent", 2, false],
       ] as const) {
         delivery = status;
         attemptsMade = count;
         await live.refresh();
+        expect(ui.live.textContent).toContain("Live");
         expect(toggle().textContent).toBe(warning ? "Show more (1 needs attention)" : "Show more");
       }
       const search = ui.main.querySelector<HTMLInputElement>("[name=check]")!;

@@ -16,9 +16,10 @@ interface LiveView {
 }
 
 export function startLive(doc: Document, fetchFn: typeof fetch, view: LiveView) {
-  const liveHost = doc.querySelector<HTMLElement>("[data-vigilo-live]");
-  const bannerHost = doc.querySelector<HTMLElement>("[data-vigilo-banner]");
-  const announceHost = doc.querySelector<HTMLElement>("[data-vigilo-announce]");
+  const host = (name: string) => doc.querySelector<HTMLElement>("[data-vigilo-" + name + "]");
+  const liveHost = host("live");
+  const bannerHost = host("banner");
+  const announceHost = host("announce");
   if (!liveHost || !bannerHost || !announceHost) return;
 
   let paused = false;
@@ -89,7 +90,7 @@ export function startLive(doc: Document, fetchFn: typeof fetch, view: LiveView) 
 
     const banner = info.banner ?? "";
     bannerHost.hidden = !banner;
-    if (banner) bannerHost.setAttribute("data-tone", info.tone);
+    if (banner) bannerHost.dataset.tone = info.tone;
     bannerHost.textContent = banner;
     if (lastBanner !== banner) {
       lastBanner = banner;

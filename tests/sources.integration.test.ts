@@ -232,7 +232,10 @@ it("lists a registered source without checks or a storage directory", async () =
     const source = { id: "backup", last_report_at_ms: null, checks: [] };
     expect(JSON.parse((await request(address, "/api/v1/sources")).body)).toEqual({ sources: [source] });
     expect(JSON.parse((await request(address, "/api/v1/sources/backup")).body)).toEqual(source);
-    expect((await request(address, "/sources")).body).toContain("<h2 data-owner='source:backup'>backup</h2>");
+    const page = (await request(address, "/sources")).body;
+    expect(page).toContain("<h2 data-owner='source:backup'>backup</h2>");
+    expect(page).toContain("No expected checks.");
+    expect(page).not.toContain("Never seen");
     const result = { source: "backup", check: "copy", run_id: "a", observed_at_ms: Date.now(), outcome: "success" };
     expect((await request(address, "/api/v1/report/results", {
       method: "POST", headers: { authorization: "Bearer " + token }, body: JSON.stringify(result),

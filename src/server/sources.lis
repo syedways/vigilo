@@ -324,15 +324,15 @@ const SOURCES_CONTENT = "{{define \"content\"}}
 {{range .Sources}}
 <section data-source='{{.Id}}'>
 <h2 data-owner='source:{{.Id}}'>{{.Id}}</h2>
-<p>Last delivery {{if .Received}}{{template \"stamp\" .Received}}{{else}}Never seen{{end}}</p>
 {{if .Checks}}
+<p>Last delivery {{if .Received}}{{template \"stamp\" .Received}}{{else}}Never seen{{end}}</p>
 <div class='table-scroll' tabindex='0' data-focus='source:{{.Id}}'>
 <table>
 <thead><tr><th scope='col'>Check</th><th scope='col'>Outcome</th><th scope='col'>Latest run</th><th scope='col'>Evidence</th><th scope='col'>Observed</th><th scope='col'>Last success</th><th scope='col'>Report due</th><th scope='col'>Success due</th></tr></thead>
 <tbody>{{$source := .Id}}{{range .Checks}}
 <tr data-check-id='{{.Id}}' data-owner='check:{{.Id}}'{{if .Run}} data-version='{{$source}}:{{.Run}}:{{.Observed}}'{{end}}><th scope='row'><a href='/checks?check={{.Id}}'>{{.Id}}</a><span> {{if .Collector}}{{.Collector}}{{else}}Job{{end}}</span>{{if .Missing}}<div data-tone='warn'>Missing report</div>{{end}}{{if .Stale}}<div data-tone='warn'>Success overdue</div>{{end}}</th><td>{{.Outcome}}</td><td>{{.Run}}</td><td>{{.Evidence}}</td><td>{{template \"stamp\" .Observed}}</td><td>{{template \"stamp\" .Success}}</td><td>{{template \"stamp\" .ReportDue}}</td><td>{{template \"stamp\" .SuccessDue}}</td></tr>
 {{end}}</tbody></table></div>
-{{end}}
+{{else}}<p>No expected checks.</p>{{end}}
 </section>
 {{else}}<p>No sources configured.</p>{{end}}
 </div>

@@ -199,30 +199,35 @@ export function initSources(doc: Document = document, fetchFn: typeof fetch = fe
       groups.push(
         <section key={source.id} data-source={source.id}>
           <h2 data-owner={"source:" + source.id}>{source.id}</h2>
-          <div data-owner={"delivery:" + source.id}>
-            Last delivery {source.last_report_at_ms === null ? "Never seen" : <Stamp ms={source.last_report_at_ms} />}
-          </div>
           {rows.length ? (
-            <Table
-              id={source.id}
-              rows={rows.sort((a, b) => Number(needsAttention(b)) - Number(needsAttention(a)))}
-              attention={needsAttention}
-              row={checkRow}
-              expanded={expanded}
-              refresh={render}
-              focus={"source:" + source.id}
-              columns={[
-                "Check",
-                "Outcome",
-                "Latest run",
-                "Evidence",
-                "Observed",
-                "Last success",
-                "Report due",
-                "Success due",
-              ]}
-            />
-          ) : null}
+            <>
+              <div data-owner={"delivery:" + source.id}>
+                Last delivery{" "}
+                {source.last_report_at_ms === null ? "Never seen" : <Stamp ms={source.last_report_at_ms} />}
+              </div>
+              <Table
+                id={source.id}
+                rows={rows.sort((a, b) => Number(needsAttention(b)) - Number(needsAttention(a)))}
+                attention={needsAttention}
+                row={checkRow}
+                expanded={expanded}
+                refresh={render}
+                focus={"source:" + source.id}
+                columns={[
+                  "Check",
+                  "Outcome",
+                  "Latest run",
+                  "Evidence",
+                  "Observed",
+                  "Last success",
+                  "Report due",
+                  "Success due",
+                ]}
+              />
+            </>
+          ) : (
+            <p>No expected checks.</p>
+          )}
         </section>,
       );
     }

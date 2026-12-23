@@ -275,6 +275,9 @@ fn incidents_page_renders_incidents_transitions_silences_and_404() -> Result<(),
   assert res.Code == http.StatusOK
   let body = res.Body.map_or("", |b| b.String())
   assert body.contains("Public API")
+  assert body.contains(
+    "data-owner='incident:4' data-parent='4:api:server:1000'",
+  )
   assert body.contains("Dry-run mode")
   assert body.contains(
     "1 pending, 99 failed, 1 dry run, 100 automation ok, 1 automation dry run",
@@ -382,7 +385,9 @@ fn incidents_page_renders_incidents_transitions_silences_and_404() -> Result<(),
   assert after.Code == http.StatusOK
   let recovered = after.Body.map_or("", |b| b.String())
   assert recovered.contains("No incidents on this page.")
-  assert recovered.contains("<h2>#4 Public API Recovered</h2>")
+  assert recovered.contains(
+    "<h2 data-parent='4:api:server:1000'>#4 Public API Recovered</h2>",
+  )
   assert recovered.contains("Open → Recovered")
   assert recovered.contains(">3/5</summary>")
   assert recovered.contains("<td>#3</td>")
