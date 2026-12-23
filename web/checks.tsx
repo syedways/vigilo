@@ -1,9 +1,10 @@
 /** @jsxRuntime classic */
 /** @jsx h */
+import { rememberView } from "./selection";
 import { localizeTimes } from "./time";
-import { CheckDetailPanel } from "./charts";
-import { mountPage } from "./controls";
-import { inventory, type Inventory } from "./inventory";
+import { chartFocus, CheckDetailPanel, historyKey, rememberInspection } from "./charts";
+import { mountPage, setFilter, viewParams } from "./controls";
+import { rememberInventory, inventory, type Inventory } from "./inventory";
 import { startLive } from "./live";
 import { h } from "./dom";
 import {
@@ -20,7 +21,6 @@ import {
   historyFor,
   isStatus,
   inventorySources,
-  formatRelativeAge,
   formatTlsExpiry,
   mergeHistorySamples,
 } from "./model";
@@ -33,62 +33,50 @@ function evidence(selection: Selection) {
   return selection.kind === "pending" ? [] : [selection.detail.latest, ...selection.samples];
 }
 
-const DETAIL_FOCUS_SELECTORS = [
-  ".avail-bar",
-  ".chart-point",
-  "summary",
-  ".history-jump",
-  ".detail-badges a",
-  ".guest-details a",
-  ".history-header button",
-  ".history-actions button",
-];
-
-function detailFocus(host: Element, active: Element | null) {
-  if (!active || !host.contains(active)) return;
-  for (const selector of DETAIL_FOCUS_SELECTORS) {
-    const index = Array.from(host.querySelectorAll(selector)).indexOf(active);
-    if (index >= 0) return { selector, index };
-  }
-}
-
 export function initChecks(doc: Document = document, fetchFn: typeof fetch = fetch) {
   const main = doc.querySelector<HTMLElement>('main[data-vigilo-page="checks"]');
   if (!main) return;
   localizeTimes(main);
-  const url = new URL(doc.defaultView?.location.href ?? "http://localhost/");
+  const params = viewParams(doc);
   const state: Inventory & { selection: Selection; historyFilter: HistoryFilter } = {
-    selection: { kind: "pending", id: url.searchParams.get("check") ?? "" },
-    historyFilter: "all",
+    selection: { kind: "pending", id: params.get("check") ?? "" },
+    historyFilter: params.get("history") === "failures" ? "failures" : "all",
     checks: [],
   };
   const sources = new Map<string, string | null>();
   const kinds = new Map<string, ReportKind>();
-  let paging: AbortController | undefined;
+  let page: "ready" | "failed" | AbortController = "ready";
+  function cancelPage() {
+    if (typeof page !== "string") page.abort();
+    page = "ready";
+  }
   let destroyed = false;
 
-  function selectCheck(id: string, pushHistory: boolean) {
-    if (!id || (state.selection.kind !== "pending" && state.selection.id === id)) return;
-    paging?.abort();
-    paging = undefined;
-    state.selection = { kind: "pending", id };
-    state.historyFilter = "all";
-    if (pushHistory) {
-      doc.defaultView?.history.pushState(null, "", `/checks?check=${encodeURIComponent(id)}`);
+  function selectCheck(id: string, href?: string) {
+    const current = state.selection.id === id;
+    if (href) doc.defaultView?.history[current ? "replaceState" : "pushState"](null, "", href);
+    if (current && state.selection.kind !== "pending") {
+      detailHost.focus();
+      return;
     }
-    updateView();
+    cancelPage();
+    state.selection = { kind: "pending", id };
+    if (mounted) updateView();
+    if (href) detailHost.focus();
+    else if (!id && mounted) doc.getElementById("check-search")?.focus();
     void live?.refresh();
   }
 
-  const groups = inventory(doc, state, { select: (id) => selectCheck(id, true) });
-  const detailHost = <div data-vigilo-detail="" />;
+  const groups = inventory(doc, state, selectCheck);
+  const detailHost = doc.createElement("div");
+  detailHost.dataset.vigiloDetail = "";
+  detailHost.tabIndex = -1;
 
-  const initial = main.querySelector("[data-check-settings]");
-  if (initial) detailHost.append(initial);
-  mountPage(main, detailHost, groups.toolbar, groups.host);
-
+  let mounted = false;
+  const expanded = new Set<string>();
   let lastSignature = "";
-  let renderedCheck = "";
+  let initial = main.querySelector<HTMLElement>("[data-check-settings]");
+  let renderedCheck = initial?.dataset.checkSettings;
   const renderDetail = () => {
     const selected = state.selection.kind === "pending" ? undefined : state.selection;
     const samples = selected?.samples ?? [];
@@ -97,35 +85,39 @@ export function initChecks(doc: Document = document, fetchFn: typeof fetch = fet
     const detail =
       check && check.kind !== "reported" && !check.latest && samples[0] ? { ...check, latest: samples[0] } : check;
     const source = detail ?? state.checks.find((c) => c.id === state.selection.id);
+    detailHost.hidden = !state.selection.id;
     const now = Date.now();
-    const latest = source?.latest;
     const expiry = detail?.latest?.tls_expires_at_ms;
     const tls = expiry != null ? formatTlsExpiry(expiry, now) : null;
     const ids = new Set(detail?.guest?.services);
     const services = ids.size
       ? state.checks.filter((item) => ids.has(item.id)).map((item) => (item.id === detail?.id ? detail : item))
       : [];
+    const pageState =
+      selected?.cursor && samples.length < MAX_HISTORY_SAMPLES
+        ? typeof page === "string"
+          ? page
+          : "loading"
+        : undefined;
     const signature = JSON.stringify([
       services,
       source,
       state.selection.kind,
       samples,
-      selected?.cursor,
-      Boolean(paging),
+      pageState,
       state.server?.in_startup_grace,
       tls,
     ]);
-    const age = detailHost.querySelector(".sample-age");
-    if (signature === lastSignature) {
-      if (age && latest) age.textContent = formatRelativeAge(latest.checked_at_ms, now);
-      return;
-    }
+    if (signature === lastSignature) return;
     const sameCheck = renderedCheck === state.selection.id;
-    const open = sameCheck && detailHost.querySelector("details")?.open;
-    const scroll = sameCheck && detailHost.querySelector(".table-scroll")?.scrollLeft;
-    const focus = sameCheck ? detailFocus(detailHost, doc.activeElement) : undefined;
+    const restore = sameCheck && rememberView(detailHost, ".history-section");
+    const scroll = sameCheck && (initial ?? detailHost).querySelector(".table-scroll")?.scrollLeft;
+    const active = doc.activeElement;
+    const focus = chartFocus(active, detailHost);
+    const inspection = sameCheck && rememberInspection(detailHost);
     detailHost.replaceChildren(
       <CheckDetailPanel
+        expanded={expanded}
         source={source}
         detail={detail}
         services={services}
@@ -133,11 +125,11 @@ export function initChecks(doc: Document = document, fetchFn: typeof fetch = fet
         inStartupGrace={Boolean(state.server?.in_startup_grace)}
         samples={samples}
         historyFilter={state.historyFilter}
-        hasMoreHistory={selected?.cursor != null && samples.length < MAX_HISTORY_SAMPLES}
-        loadingMoreHistory={Boolean(paging)}
-        nowMs={now}
+        page={pageState}
         onHistoryFilter={(next) => {
+          setFilter(doc, "history", next === "all" ? "" : next);
           state.historyFilter = next;
+          groups.render();
         }}
         onLoadMore={() => {
           void loadMoreHistory();
@@ -146,35 +138,38 @@ export function initChecks(doc: Document = document, fetchFn: typeof fetch = fet
     );
     lastSignature = signature;
     renderedCheck = state.selection.id;
-    const breakdown = detailHost.querySelector("details");
-    if (open && breakdown) breakdown.open = true;
     const table = detailHost.querySelector(".table-scroll");
     if (scroll && table) table.scrollLeft = scroll;
-    if (focus) {
-      const { selector, index } = focus;
-      const items = detailHost.querySelectorAll<HTMLElement>(selector);
-      const item = items[index] ?? items[items.length - 1];
-      if (item?.getAttribute("tabindex") != null) {
-        items[0]!.tabIndex = -1;
-        item.tabIndex = 0;
-      }
-      if (item) item.focus({ preventScroll: true });
-      else if (selector === ".history-actions button") {
-        detailHost.querySelector<HTMLElement>(".history-section")?.focus({ preventScroll: true });
-      }
-    }
+    if (restore) restore(focus);
+    if (inspection) inspection();
   };
 
   const updateView = () => {
+    const previous = !mounted && rememberInventory(doc, main);
+    if (!mounted) {
+      mountPage(main, detailHost, groups.toolbar, groups.host);
+      mounted = true;
+      main.querySelector("h1")?.after(
+        <a href="#check-search" data-find-check="">
+          Find a check
+        </a>,
+      );
+    }
+    main.querySelector("[data-find-check]")?.toggleAttribute("hidden", !state.selection.id);
     renderDetail();
-    groups.render();
+    initial?.remove();
+    initial = null;
+    groups.render((previous && previous.check) || "");
+    if (previous) previous.restore();
   };
 
   async function loadMoreHistory() {
     const previous = state.selection;
-    if (!live || destroyed || paging || previous.kind === "pending" || !previous.cursor) return;
-    paging = new AbortController();
-    const { signal } = paging;
+    if (!live || destroyed || typeof page !== "string" || previous.kind === "pending" || !previous.cursor) return;
+    // Opening older results applies to this filter. Later choices survive the response.
+    expanded.add(historyKey(previous.id, state.historyFilter));
+    page = new AbortController();
+    const { signal } = page;
     updateView();
     try {
       const path = `/api/v1/checks/${encodeURIComponent(previous.id)}/history?limit=100`;
@@ -191,31 +186,37 @@ export function initChecks(doc: Document = document, fetchFn: typeof fetch = fet
         ...(current === previous ? [] : evidence(previous)),
         ...older.samples,
       ]);
-      const samples = mergeHistorySamples(current.samples, current === previous ? [] : previous.samples, older.samples);
+      // The cursor extends the page that issued it. Only a concurrent refresh can overlap it.
+      const extended = [...previous.samples, ...older.samples];
+      const samples = mergeHistorySamples(current === previous ? [] : current.samples, extended);
       const cursor = samples.length >= MAX_HISTORY_SAMPLES ? null : older.next_cursor;
       if (kind) kinds.set(current.id, kind);
       state.selection = { ...current, kind: "paged", samples, cursor };
+      page = "ready";
     } catch {
       if (signal.aborted) return;
+      page = "failed";
     }
-    paging = undefined;
     updateView();
   }
 
   const onPopState = () => {
-    const nextUrl = new URL(doc.defaultView?.location.href ?? "http://localhost/");
-    const nextCheck = nextUrl.searchParams.get("check") || state.checks[0]?.id || "";
-    if (nextCheck) selectCheck(nextCheck, false);
+    const next = viewParams(doc);
+    const nextCheck = next.get("check") ?? "";
+    if (!groups.restoreFilters()) return;
+    state.historyFilter = next.get("history") === "failures" ? "failures" : "all";
+    lastSignature = "";
+    if (nextCheck !== state.selection.id) selectCheck(nextCheck);
+    else if (mounted) updateView();
   };
 
   const live = startLive(doc, fetchFn, {
+    popstate: onPopState,
     unauthorized() {
       sources.clear();
       kinds.clear();
-      paging?.abort();
-      paging = undefined;
-      if (state.selection.kind !== "pending") state.selection.cursor = null;
-      updateView();
+      cancelPage();
+      main.replaceChildren(<h1>Checks</h1>);
     },
     async update(load, signal) {
       const target = state.selection.id;
@@ -227,13 +228,10 @@ export function initChecks(doc: Document = document, fetchFn: typeof fetch = fet
         ]);
       }
 
-      const [status, requested] = await Promise.all([
+      const [status, result] = await Promise.all([
         load("/api/v1/status?view=summary", isStatus),
         target ? loadCheck(target) : undefined,
       ]);
-      signal.throwIfAborted();
-      const first = status.checks[0]?.id;
-      const result = requested ?? (first ? await loadCheck(first) : undefined);
       signal.throwIfAborted();
       const next = inventorySources(status.checks, sources);
       const nextKinds = inventoryKinds(status.checks, kinds);
@@ -280,16 +278,14 @@ export function initChecks(doc: Document = document, fetchFn: typeof fetch = fet
     },
   });
   if (!live) return;
-  doc.defaultView?.addEventListener("popstate", onPopState);
   return {
     refresh: live.refresh,
     destroy() {
       destroyed = true;
       sources.clear();
       kinds.clear();
-      paging?.abort();
+      cancelPage();
       live.destroy();
-      doc.defaultView?.removeEventListener("popstate", onPopState);
     },
   };
 }

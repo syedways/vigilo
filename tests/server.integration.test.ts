@@ -512,7 +512,7 @@ describe("Server integration", () => {
         }
         const page = (await request(address, "/checks?check=tcp_closed")).body;
         expect(page).toContain("<td>TCP</td>");
-        expect(page).toContain("<td>Connect</td>");
+        expect(page).toContain("<td>Connection failed</td>");
         expect(page).toContain("<td>connection refused</td>");
       });
     } finally {

@@ -1,8 +1,8 @@
-/** @jsxRuntime classic */
-/** @jsx h */
-import { DataTable, FilterToolbar } from "./controls";
-import { h } from "./dom";
-import { focusRestorer } from "./inventory";
+/** @jsxRuntime automatic */
+/** @jsxImportSource preact */
+import { Table, Stamp, render as draw } from "./tables";
+import { listFilters } from "./controls";
+import { rememberInventory } from "./inventory";
 import { startLive } from "./live";
 import {
   type Collector,
@@ -15,7 +15,7 @@ import {
   reportId,
   timestamp,
 } from "./model";
-import { localizeTimes, time } from "./time";
+import { localizeTimes } from "./time";
 
 interface ExpectedCheck {
   id: string;
@@ -109,6 +109,11 @@ export function isSources(value: unknown): value is { sources: Source[] } {
   return ordered(value.sources, source, (row) => row.id);
 }
 
+function measurement(value: number, scale: number, unit: string, larger: string) {
+  const exact = `${value} ${unit}`;
+  return value < scale ? exact : `${Math.floor(value / scale)} ${larger} (${exact})`;
+}
+
 function evidence(report: Report) {
   if (!report.collector)
     return [report.stage, report.exit_status === undefined ? null : `exit ${report.exit_status}`]
@@ -123,39 +128,45 @@ function evidence(report: Report) {
         data.load_state,
         data.active_state,
         data.result,
-        data.cpu_usage_ms !== undefined && `CPU ${data.cpu_usage_ms} ms`,
-        data.memory_current_bytes !== undefined && `memory ${data.memory_current_bytes} B`,
+        data.cpu_usage_ms !== undefined && `CPU time ${measurement(Number(data.cpu_usage_ms), 1000, "ms", "s")}`,
+        data.memory_current_bytes !== undefined &&
+          `memory ${measurement(Number(data.memory_current_bytes), 1048576, "B", "MiB")}`,
       ]
         .filter(Boolean)
-        .join(" · ");
+        .join(" ");
     case "file":
-      return data.modified_at_ms === undefined ? reason : `${reason} · modified ${data.modified_at_ms} ms`;
+      return data.modified_at_ms === undefined ? reason : `${reason} modified ${data.modified_at_ms} ms`;
     case "mount":
-      return [data.stage, reason].join(" · ");
+      return [data.stage, reason].join(" ");
   }
 }
 
-function checkRow(check: ExpectedCheck) {
+function needsAttention(check: ExpectedCheck) {
+  return check.missing || check.stale || matches(check, "failures");
+}
+
+function checkRow(check: ExpectedCheck, hidden: boolean) {
   const { id, latest, collector } = check;
   return (
-    <tr data-check-id={id}>
+    <tr
+      key={id}
+      data-check-id={id}
+      data-owner={"check:" + id}
+      data-version={latest && [latest.source, latest.run_id, new Date(latest.observed_at_ms).toISOString()].join(":")}
+      hidden={hidden}>
       <th scope="row">
         <a href={`/checks?check=${encodeURIComponent(id)}`}>{id}</a>
-        {collector && ` · ${collector}`}
+        <span> {collector ?? "Job"}</span>
+        {check.missing && <div data-tone="warn">Missing report</div>}
+        {check.stale && <div data-tone="warn">Success overdue</div>}
       </th>
-      <td>{latest?.run_id}</td>
       <td>{latest?.outcome ?? "No current result"}</td>
+      <td>{latest?.run_id}</td>
       <td>{latest && evidence(latest)}</td>
-      <td>{time(latest?.observed_at_ms ?? null)}</td>
-      <td>{time(check.last_success_at_ms)}</td>
-      <td>
-        {check.missing && "Missing · "}
-        {time(check.report_due_at_ms)}
-      </td>
-      <td>
-        {check.stale && "Stale · "}
-        {time(check.success_due_at_ms)}
-      </td>
+      <td>{<Stamp ms={latest?.observed_at_ms ?? null} />}</td>
+      <td>{<Stamp ms={check.last_success_at_ms} />}</td>
+      <td>{<Stamp ms={check.report_due_at_ms} />}</td>
+      <td>{<Stamp ms={check.success_due_at_ms} />}</td>
     </tr>
   );
 }
@@ -172,36 +183,48 @@ export function initSources(doc: Document = document, fetchFn: typeof fetch = fe
   const host = doc.querySelector<HTMLElement>("[data-vigilo-sources]");
   if (!host) return;
   localizeTimes(host);
+  let mounted = false;
   let sources: Source[] | undefined;
-  let query = "";
-  let filter: Filter = "all";
-
+  const expanded = new Set<string>();
   function render() {
     if (!sources || !host) return;
-    const restore = focusRestorer(doc, host, "#source-search");
+    const { restore } = rememberInventory(doc, host, "#source-search");
     const groups = [];
+    const { query, filter } = state;
+    const search = query.trim().toLowerCase();
     for (const source of sources) {
-      const match = source.id.includes(query);
-      const rows = source.checks.filter((check) => (match || check.id.includes(query)) && matches(check, filter));
+      const match = source.id.includes(search);
+      const rows = source.checks.filter((check) => (match || check.id.includes(search)) && matches(check, filter));
       if (!rows.length && (source.checks.length || !match || filter !== "all")) continue;
       groups.push(
-        <section data-source={source.id}>
-          <h2>{source.id}</h2>
-          <p>Last report {source.last_report_at_ms === null ? "Never seen" : time(source.last_report_at_ms)}</p>
+        <section key={source.id} data-source={source.id}>
+          <h2 data-owner={"source:" + source.id}>{source.id}</h2>
           {rows.length ? (
-            <DataTable
-              columns={[
-                "Check",
-                "Latest run",
-                "Outcome",
-                "Evidence",
-                "Observed",
-                "Last success",
-                "Report due",
-                "Success due",
-              ]}>
-              {rows.map(checkRow)}
-            </DataTable>
+            <>
+              <div data-owner={"delivery:" + source.id}>
+                Last delivery{" "}
+                {source.last_report_at_ms === null ? "Never seen" : <Stamp ms={source.last_report_at_ms} />}
+              </div>
+              <Table
+                id={source.id}
+                rows={rows.sort((a, b) => Number(needsAttention(b)) - Number(needsAttention(a)))}
+                attention={needsAttention}
+                row={checkRow}
+                expanded={expanded}
+                refresh={render}
+                focus={"source:" + source.id}
+                columns={[
+                  "Check",
+                  "Outcome",
+                  "Latest run",
+                  "Evidence",
+                  "Observed",
+                  "Last success",
+                  "Report due",
+                  "Success due",
+                ]}
+              />
+            </>
           ) : (
             <p>No expected checks.</p>
           )}
@@ -215,7 +238,11 @@ export function initSources(doc: Document = document, fetchFn: typeof fetch = fe
       const left = section.querySelector(".table-scroll")?.scrollLeft;
       if (left) scroll.set(section.dataset.source!, left);
     }
-    host.replaceChildren(...groups);
+    if (!mounted) {
+      host.replaceChildren();
+      mounted = true;
+    }
+    draw(groups, host);
     restore();
     for (const [id, left] of scroll) {
       const table = host.querySelector(`[data-source="${id}"] .table-scroll`);
@@ -223,30 +250,24 @@ export function initSources(doc: Document = document, fetchFn: typeof fetch = fe
     }
   }
 
-  const toolbar = (
-    <FilterToolbar<Filter>
-      id="source-search"
-      label="Search sources and checks"
-      placeholder="Filter by source or check ID"
-      groupLabel="Filter reported checks"
-      initialFilter={filter}
-      options={[
+  const { state, toolbar, popstate } = listFilters<Filter>(
+    doc,
+    {
+      id: "source-search",
+      label: "Search sources and checks",
+      placeholder: "Filter by source or check ID",
+      groupLabel: "Filter reported checks",
+      options: [
         ["all", "All"],
         ["failures", "Failures"],
         ["missing", "Missing reports"],
-        ["stale", "Stale successes"],
-      ]}
-      onSearch={(text) => {
-        query = text.trim().toLowerCase();
-        render();
-      }}
-      onFilter={(next) => {
-        filter = next;
-        render();
-      }}
-    />
+        ["stale", "Overdue successes"],
+      ],
+    },
+    render,
   );
   return startLive(doc, fetchFn, {
+    popstate,
     async update(load, signal) {
       const body = await load("/api/v1/sources", isSources);
       signal.throwIfAborted();

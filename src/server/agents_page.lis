@@ -7,9 +7,9 @@ const AGENTS_CONTENT = "{{define \"content\"}}
 {{if .Agents}}
 <div class='table-scroll'>
 <table>
-  <thead><tr><th scope='col'>Machine</th><th scope='col'>Status</th><th scope='col'>Last contact</th></tr></thead>
+  <thead><tr><th scope='col'>Agent</th><th scope='col'>Status</th><th scope='col'>Last contact</th></tr></thead>
   <tbody>{{range .Agents}}
-    <tr><th scope='row'>{{.Name}}</th><td>{{.Status}}</td><td>{{template \"stamp\" .Contact}}</td></tr>
+    <tr data-owner='agent:{{.Name}}'{{if .Contact}} data-version='{{.Contact}}'{{end}}><th scope='row'>{{.Name}}</th><td>{{.Status}}</td><td>{{template \"stamp\" .Contact}}</td></tr>
   {{end}}</tbody>
 </table>
 </div>

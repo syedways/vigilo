@@ -1,5 +1,6 @@
 import "go:context"
 import "go:database/sql"
+import "go:net/url"
 import "go:os"
 import "go:path/filepath"
 import "go:time"
@@ -99,7 +100,7 @@ fn check_snapshot_reuses_selected_history_and_keeps_pending_checks() -> Result<(
     VALUES ('api','server',4102444800000,5000,'down','timeout','probe timed out',NULL,NULL),
            ('api','server',4102444800000,7,'up',NULL,NULL,200,1800000000000)",
   )?
-  let snapshot = check_snapshot(history, context.Background(), "", || now)?
+  let snapshot = check_snapshot(history, context.Background(), "api", || now)?
   assert reads == 2
   assert snapshot.selected == "api"
   assert snapshot.settings.name == "API Health"
@@ -120,7 +121,7 @@ fn check_snapshot_reuses_selected_history_and_keeps_pending_checks() -> Result<(
   assert !second.stale
   assert second.latest.is_none()
 
-  let rendered = checks_page(snapshot)
+  let rendered = checks_page(snapshot, url.Values(Map.new()))
   assert rendered.selected_name == "API Health"
   assert rendered.checks[0].kind == "HTTP"
   assert rendered.checks[0].group == ""
@@ -133,6 +134,11 @@ fn check_snapshot_reuses_selected_history_and_keeps_pending_checks() -> Result<(
   assert rendered.samples[0].tls_expires_at == "2027-01-15T08:00:00.000Z"
   assert rendered.samples[1].reason == "Timed out"
   assert rendered.samples[1].detail == "probe timed out"
+  let inventory = check_snapshot(history, context.Background(), "", || now)?
+  assert inventory.selected == ""
+  assert inventory.checks.length() == 2
+  assert inventory.samples.is_empty()
+  assert inventory.checks[0].latest.is_some()
   Ok(())
 }
 

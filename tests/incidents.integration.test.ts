@@ -105,7 +105,7 @@ it("tracks incidents across flapping, restart, recovery, dependencies, silences,
     const html = await request(address, "/incidents", adminAuth);
     expect(html.status).toBe(200);
     expect(html.body).toContain("Original API");
-    expect(html.body).toContain("Firing");
+    expect(html.body).toContain("<td>Open</td>");
     expect(html.body).toContain("Planned window");
     expect(html.body).toContain("Retired window");
 
@@ -199,7 +199,7 @@ it("tracks incidents across flapping, restart, recovery, dependencies, silences,
     const html = await request(address, "/incidents", adminAuth);
     expect(html.status).toBe(200);
     expect(html.body).toContain("api");
-    expect(html.body).toContain("Firing");
+    expect(html.body).toContain("<td>Open</td>");
   });
 
   // Invalid storage paths fail startup instead of hiding persisted storage errors.

@@ -275,26 +275,30 @@ fn incidents_page_renders_incidents_transitions_silences_and_404() -> Result<(),
   assert res.Code == http.StatusOK
   let body = res.Body.map_or("", |b| b.String())
   assert body.contains("Public API")
-  assert body.contains("Dry-run mode:")
+  assert body.contains(
+    "data-owner='incident:4' data-parent='4:api:server:1000'",
+  )
+  assert body.contains("Dry-run mode")
   assert body.contains(
     "1 pending, 99 failed, 1 dry run, 100 automation ok, 1 automation dry run",
   )
-  assert body.contains("Notifications for #4")
+  assert body.contains("<h3>Notifications</h3>")
   assert body.contains("ntfy_alerts")
   assert body.contains("<details>")
-  assert body.contains("<summary>2/5</summary>")
+  assert body.contains("<summary id='attempts-")
+  assert body.contains(">2/5</summary>")
   let assert Some(first_attempt) = strings.Index(body, "<td>#1</td>")
   let assert Some(second_attempt) = strings.Index(body, "<td>#2</td>")
   assert first_attempt < second_attempt
   assert body.contains("503")
   assert body.contains("HTTP 503")
   assert body.contains("Older notifications")
-  assert body.contains("Automations for #4")
+  assert body.contains("<h3>Automations</h3>")
   assert body.contains("wake")
   assert body.contains("Older automations")
-  assert body.contains("Firing")
+  assert body.contains("Open")
   assert body.contains("Suppressed by gw; Silenced by maint")
-  assert body.contains("Pending -&gt; Firing")
+  assert body.contains("Pending → Open")
   assert body.contains("Maintenance window")
   assert body.contains("Expired")
 
@@ -371,19 +375,21 @@ fn incidents_page_renders_incidents_transitions_silences_and_404() -> Result<(),
   assert during.Code == http.StatusOK
   let pinned = during.Body.map_or("", |b| b.String())
   assert pinned.contains("1 pending, 99 failed, 1 dry run")
-  assert pinned.contains("<summary>2/5</summary>")
+  assert pinned.contains(">2/5</summary>")
   assert pinned.contains("<td>#2</td>")
   assert !pinned.contains("<td>#3</td>")
-  assert !pinned.contains("Firing -&gt; Recovered")
+  assert !pinned.contains("Open → Recovered")
   handler.history = Some(test_history(db))
   let mut after = httptest.NewRecorder()
   handler.ServeHTTP(after, filtered)
   assert after.Code == http.StatusOK
   let recovered = after.Body.map_or("", |b| b.String())
   assert recovered.contains("No incidents on this page.")
-  assert recovered.contains("Transitions for #4 · Public API · Recovered")
-  assert recovered.contains("Firing -&gt; Recovered")
-  assert recovered.contains("<summary>3/5</summary>")
+  assert recovered.contains(
+    "<h2 data-parent='4:api:server:1000'>#4 Public API Recovered</h2>",
+  )
+  assert recovered.contains("Open → Recovered")
+  assert recovered.contains(">3/5</summary>")
   assert recovered.contains("<td>#3</td>")
   Ok(())
 }
@@ -421,7 +427,7 @@ fn incidents_page_prioritizes_firing_and_paginates_older_incidents() -> Result<(
   handler.ServeHTTP(res, req)
   assert res.Code == http.StatusOK
   let body = res.Body.map_or("", |b| b.String())
-  let assert Some(firing_pos) = strings.Index(body, "Firing incidents")
+  let assert Some(firing_pos) = strings.Index(body, "Open incidents")
   let assert Some(recovered_pos) = strings.Index(body, "Recovered incidents")
   assert firing_pos < recovered_pos
   assert body.contains("href='/incidents?incident=1' aria-current='true'")

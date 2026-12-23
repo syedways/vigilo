@@ -15,15 +15,15 @@ const INCIDENTS_CONTENT = "{{define \"content\"}}
   <input name='check' type='search' aria-label='Filter by exact check ID' placeholder='Filter by exact check ID' pattern='[a-z0-9_\\-]+' value='{{.Check}}'>
   <select name='state' aria-label='Filter by incident state'>
     <option value=''>All states</option>
-    <option value='firing'{{if eq .State \"firing\"}} selected{{end}}>Firing</option>
+    <option value='firing'{{if eq .State \"firing\"}} selected{{end}}>Open</option>
     <option value='recovered'{{if eq .State \"recovered\"}} selected{{end}}>Recovered</option>
   </select>
   <button type='submit'>Apply filters</button>
-  <a href='/incidents'>Reset</a>
+  <a href='/incidents'>Clear filters</a>
 </form>
 <div data-vigilo-incidents='{{.Selected}}'>
-{{if .DryRun}}<p><strong>Dry-run mode:</strong> intended notifications and automations are recorded without network sends.</p>{{end}}
-{{if .LatestHref}}<p><a href='{{.LatestHref}}'>Latest incidents</a></p>{{end}}
+{{if .DryRun}}<p><strong>Dry-run mode</strong> Notifications and automations are recorded only.</p>{{end}}
+{{if .LatestHref}}<p><a id='latest' href='{{.LatestHref}}'>Latest incidents</a></p>{{end}}
 {{if .Sections}}
   {{range .Sections}}
     <h2>{{.Heading}}</h2>
@@ -44,11 +44,11 @@ const INCIDENTS_CONTENT = "{{define \"content\"}}
         </thead>
         <tbody>
           {{range .Items}}
-          <tr>
-            <th scope='row'><a href='{{.Href}}'{{if eq .Id $.Selected}} aria-current='true'{{end}}>#{{.Id}}</a></th>
+          <tr data-owner='incident:{{.Id}}' data-parent='{{.Parent}}'>
+            <th scope='row'><a id='incident-{{.Id}}' href='{{.Href}}'{{if eq .Id $.Selected}} aria-current='true'{{end}}>#{{.Id}}</a></th>
             <td>{{.CheckName}}</td>
             <td>{{.State}}</td>
-            <td>{{if .Reason}}{{.Reason}}{{else}}&mdash;{{end}}</td>
+            <td data-owner='evidence:{{.Id}}:{{.EvidenceAt}}' data-field='reason'>{{if .Reason}}{{.Reason}}{{else}}&mdash;{{end}}</td>
             <td>{{template \"stamp\" .OpenedAt}}</td>
             <td>{{template \"stamp\" .LastSuccessAt}}</td>
             <td>{{template \"stamp\" .NextReminderAt}}</td>
@@ -59,14 +59,16 @@ const INCIDENTS_CONTENT = "{{define \"content\"}}
         </tbody>
       </table>
     </div>
-    {{if .NextHref}}<p><a href='{{.NextHref}}'>{{.NextLabel}}</a></p>{{end}}
+    {{if .NextHref}}<p><a id='older-{{.Filter}}' href='{{.NextHref}}'>{{.NextLabel}}</a></p>{{end}}
   {{end}}
 {{else}}
   <p>{{if .SelectedLabel}}No incidents on this page.{{else}}No {{if .LatestHref}}older {{end}}incidents recorded.{{end}}</p>
 {{end}}
 {{if .Selected}}
-  <h2>Transitions for #{{.Selected}}{{if .SelectedLabel}} · {{.SelectedLabel}}{{end}}</h2>
-  {{if .TransitionResetHref}}<p><a href='{{.TransitionResetHref}}'>Latest transitions</a></p>{{end}}
+  <h2{{if .SelectedParent}} data-parent='{{.SelectedParent}}'{{end}}>#{{.Selected}}{{if .SelectedLabel}} {{.SelectedLabel}}{{end}}</h2>
+  {{if or .Transitions .TransitionResetHref}}
+  <h3>Transitions</h3>
+  {{if .TransitionResetHref}}<p><a id='latest-transitions' href='{{.TransitionResetHref}}'>Latest transitions</a></p>{{end}}
   {{if .Transitions}}
     <div class='table-scroll'>
       <table>
@@ -83,13 +85,13 @@ const INCIDENTS_CONTENT = "{{define \"content\"}}
         </thead>
         <tbody>
           {{range .Transitions}}
-          <tr>
+          <tr data-owner='transition:{{.Id}}'>
             <td>{{template \"stamp\" .OccurredAt}}</td>
             <td>{{.Transition}}</td>
             <td>{{.Failures}}</td>
             <td>{{.Successes}}</td>
-            <td>{{if .Reason}}{{.Reason}}{{else}}&mdash;{{end}}</td>
-            <td>{{if .Detail}}{{.Detail}}{{else}}&mdash;{{end}}</td>
+            <td data-field='reason'>{{if .Reason}}{{.Reason}}{{else}}&mdash;{{end}}</td>
+            <td data-field='detail'>{{if .Detail}}{{.Detail}}{{else}}&mdash;{{end}}</td>
             <td>{{if .Notes}}{{.Notes}}{{else}}&mdash;{{end}}</td>
           </tr>
           {{end}}
@@ -99,9 +101,11 @@ const INCIDENTS_CONTENT = "{{define \"content\"}}
   {{else}}
     <p>No {{if .TransitionResetHref}}older {{end}}transitions recorded.</p>
   {{end}}
-  {{if .TransitionNextHref}}<p><a href='{{.TransitionNextHref}}'>Older transitions</a></p>{{end}}
-  <h2>Notifications for #{{.Selected}}</h2>
-  {{if .NotifResetHref}}<p><a href='{{.NotifResetHref}}'>Latest notifications</a></p>{{end}}
+  {{if .TransitionNextHref}}<p><a id='older-transitions' href='{{.TransitionNextHref}}'>Older transitions</a></p>{{end}}
+  {{end}}
+  {{if or .Notifications .NotifResetHref}}
+  <h3>Notifications</h3>
+  {{if .NotifResetHref}}<p><a id='latest-notifications' href='{{.NotifResetHref}}'>Latest notifications</a></p>{{end}}
   {{if .Notifications}}
     <div class='table-scroll'>
       <table>
@@ -118,7 +122,7 @@ const INCIDENTS_CONTENT = "{{define \"content\"}}
         </thead>
         <tbody>
           {{range .Notifications}}
-          <tr>
+          <tr data-owner='notification:{{.Id}}' data-notification='{{.Identity}}'>
             <th scope='row'>{{.Destination}}</th>
             <td>{{.Kind}}</td>
             <td>{{.Event}}</td>
@@ -126,7 +130,8 @@ const INCIDENTS_CONTENT = "{{define \"content\"}}
             <td>
               {{if .AttemptRows}}
                 <details>
-                  <summary>{{.Attempts}}</summary>
+                  <summary id='attempts-{{.Id}}'>{{.Attempts}}</summary>
+                  <div id='history-{{.Id}}' class='table-scroll' role='region' aria-labelledby='attempts-{{.Id}}' tabindex='0'>
                   <table>
                     <thead>
                       <tr>
@@ -139,36 +144,40 @@ const INCIDENTS_CONTENT = "{{define \"content\"}}
                       </tr>
                     </thead>
                     <tbody>
+                      {{$notification := .Id}}
                       {{range .AttemptRows}}
-                      <tr>
+                      <tr data-owner='attempt:{{$notification}}:{{.Number}}' data-version='{{.Id}}'>
                         <td>#{{.Number}}</td>
                         <td>{{template \"stamp\" .AttemptedAt}}</td>
                         <td>{{.Duration}}</td>
-                        <td>{{.Outcome}}</td>
+                        <td>{{.Outcome}}{{if .ErrorCode}}<small> {{.ErrorCode}}</small>{{end}}</td>
                         <td>{{if .StatusCode}}{{.StatusCode}}{{else}}&mdash;{{end}}</td>
                         <td>{{if .Detail}}{{.Detail}}{{else}}&mdash;{{end}}</td>
                       </tr>
                       {{end}}
                     </tbody>
                   </table>
+                  </div>
                 </details>
               {{else}}
                 {{.Attempts}}
               {{end}}
             </td>
             <td>{{if .LastStatus}}{{.LastStatus}}{{else}}&mdash;{{end}}</td>
-            <td>{{if .Detail}}{{.Detail}}{{else}}&mdash;{{end}}</td>
+            <td data-owner='result:{{.Id}}:{{.AttemptCount}}' data-field='detail'>{{if .Detail}}{{.Detail}}{{else}}&mdash;{{end}}</td>
           </tr>
           {{end}}
         </tbody>
       </table>
     </div>
-    {{if .NotifNextHref}}<p><a href='{{.NotifNextHref}}'>Older notifications</a></p>{{end}}
+    {{if .NotifNextHref}}<p><a id='older-notifications' href='{{.NotifNextHref}}'>Older notifications</a></p>{{end}}
   {{else}}
     <p>No {{if .NotifResetHref}}older {{end}}notifications recorded.</p>
   {{end}}
-  <h2>Automations for #{{.Selected}}</h2>
-  {{if .AutomationResetHref}}<p><a href='{{.AutomationResetHref}}'>Latest automations</a></p>{{end}}
+  {{end}}
+  {{if or .Automations .AutomationResetHref}}
+  <h3>Automations</h3>
+  {{if .AutomationResetHref}}<p><a id='latest-automations' href='{{.AutomationResetHref}}'>Latest automations</a></p>{{end}}
   {{if .Automations}}
     <div class='table-scroll'>
       <table>
@@ -183,24 +192,25 @@ const INCIDENTS_CONTENT = "{{define \"content\"}}
         </thead>
         <tbody>
           {{range .Automations}}
-          <tr>
+          <tr data-owner='automation:{{.Id}}'>
             <th scope='row'>{{.Automation}}</th>
             <td>{{.Kind}}</td>
             <td>{{.Status}}</td>
             <td>{{if .StatusCode}}{{.StatusCode}}{{else}}&mdash;{{end}}</td>
-            <td>{{if .Detail}}{{.Detail}}{{else}}&mdash;{{end}}</td>
+            <td data-field='detail'>{{if .Detail}}{{.Detail}}{{else}}&mdash;{{end}}</td>
           </tr>
           {{end}}
         </tbody>
       </table>
     </div>
-    {{if .AutomationNextHref}}<p><a href='{{.AutomationNextHref}}'>Older automations</a></p>{{end}}
+    {{if .AutomationNextHref}}<p><a id='older-automations' href='{{.AutomationNextHref}}'>Older automations</a></p>{{end}}
   {{else}}
     <p>No {{if .AutomationResetHref}}older {{end}}automations recorded.</p>
   {{end}}
+  {{end}}
 {{end}}
-<h2>Maintenance silences</h2>
 {{if .Silences}}
+<h2>Maintenance silences</h2>
   <div class='table-scroll'>
     <table>
       <thead>
@@ -214,19 +224,17 @@ const INCIDENTS_CONTENT = "{{define \"content\"}}
       </thead>
       <tbody>
         {{range .Silences}}
-        <tr>
+        <tr data-owner='silence:{{.Id}}'>
           <th scope='row'>{{.Id}}</th>
           <td>{{.Scope}}</td>
           <td>{{if .StartsAt}}{{template \"stamp\" .StartsAt}} to {{else}}Until {{end}}{{template \"stamp\" .EndsAt}}</td>
           <td>{{.Status}}</td>
-          <td>{{if .Reason}}{{.Reason}}{{else}}&mdash;{{end}}</td>
+          <td data-field='reason'>{{if .Reason}}{{.Reason}}{{else}}&mdash;{{end}}</td>
         </tr>
         {{end}}
       </tbody>
     </table>
   </div>
-{{else}}
-  <p>No maintenance silences configured.</p>
 {{end}}
 </div>
 {{end}}"
@@ -238,6 +246,7 @@ pub struct IncidentsPage {
   pub dry_run: bool,
   pub selected: int64,
   pub selected_label: string,
+  pub selected_parent: string,
   pub latest_href: string,
   pub sections: Slice<IncidentSection>,
   pub transition_reset_href: string,
@@ -253,6 +262,7 @@ pub struct IncidentsPage {
 }
 
 pub struct IncidentSection {
+  pub filter: string,
   pub heading: string,
   pub items: Slice<IncidentSummary>,
   pub next_href: string,
@@ -260,11 +270,13 @@ pub struct IncidentSection {
 }
 
 pub struct IncidentSummary {
+  pub parent: string,
   pub id: int64,
   pub href: string,
   pub check_name: string,
   pub state: string,
   pub reason: string,
+  pub evidence_at: int64,
   pub opened_at: string,
   pub last_success_at: string,
   pub next_reminder_at: string,
@@ -273,6 +285,7 @@ pub struct IncidentSummary {
 }
 
 pub struct TransitionSummary {
+  pub id: int64,
   pub occurred_at: string,
   pub transition: string,
   pub failures: int,
@@ -283,19 +296,24 @@ pub struct TransitionSummary {
 }
 
 pub struct AttemptSummary {
+  pub id: int64,
   pub number: int,
   pub attempted_at: string,
   pub duration: string,
   pub outcome: string,
+  pub error_code: string,
   pub status_code: string,
   pub detail: string,
 }
 
 pub struct NotificationSummary {
+  pub identity: string,
+  pub id: int64,
   pub destination: string,
   pub kind: string,
   pub event: string,
   pub status: string,
+  pub attempt_count: int,
   pub attempts: string,
   pub last_status: string,
   pub detail: string,
@@ -303,6 +321,7 @@ pub struct NotificationSummary {
 }
 
 pub struct AutomationSummary {
+  pub id: int64,
   pub automation: string,
   pub kind: string,
   pub status: string,
@@ -352,7 +371,7 @@ fn build_page_href(q: PageQueryState) -> string {
 
 fn section_labels(state: string) -> (string, string) {
   match state {
-    "firing" => ("Firing incidents", "Older firing incidents"),
+    "firing" => ("Open incidents", "Older open incidents"),
     "recovered" => ("Recovered incidents", "Older recovered incidents"),
     _ => ("Incidents", "Older incidents"),
   }
@@ -380,6 +399,10 @@ fn action_summary_label(summary: storage.IncidentActionSummary) -> string {
   strings.Join(parts, ", ")
 }
 
+fn incident_parent(item: IncidentInfo) -> string {
+  f"{item.id}:{item.check_id}:{item.source}:{item.opened_at_ms}"
+}
+
 fn incident_summary(
   item: IncidentInfo,
   href: string,
@@ -387,11 +410,13 @@ fn incident_summary(
 ) -> IncidentSummary {
   let action_summary = summaries.get(item.id).map_or("", action_summary_label)
   IncidentSummary {
+    parent: incident_parent(item),
     id: item.id,
     href,
     check_name: item.check_name,
     state: state_label(item.state),
     reason: reason_label(item.reason),
+    evidence_at: item.last_evidence_at_ms,
     opened_at: format_utc_timestamp(item.opened_at_ms),
     last_success_at: item.last_success_at_ms.map_or("", format_utc_timestamp),
     next_reminder_at: item.next_reminder_at_ms.map_or("", format_utc_timestamp),
@@ -414,7 +439,13 @@ fn incident_section(
     PageQueryState { state: section_state, cursor: next, ..base },
   ))
   let (heading, next_label) = section_labels(section_state)
-  IncidentSection { heading, items, next_href, next_label }
+  IncidentSection {
+    filter: section_state,
+    heading,
+    items,
+    next_href,
+    next_label,
+  }
 }
 
 fn page_before(key: string, cursor: string) -> Result<Option<int64>, ApiError> {
@@ -558,6 +589,7 @@ fn incidents_page(
     limit: storage.INCIDENTS_LIMIT,
     before: page_before(transition_key(selected), transition_cursor)?,
   }
+  let mut selected_parent = ""
   let selected_label = if ids.contains(selected) {
     ""
   } else {
@@ -565,7 +597,8 @@ fn incidents_page(
       get_incident(records, ctx, selected)?,
       records.checks,
     )
-    f"{item.check_name} · {state_label(item.state)}"
+    selected_parent = incident_parent(item)
+    f"{item.check_name} {state_label(item.state)}"
   }
   let base_nav = PageQueryState { incident: selected, ..nav }
   let history_page = list_incident_transitions(records, ctx, request)?
@@ -617,6 +650,7 @@ fn incidents_page(
     IncidentsPage {
       selected,
       selected_label,
+      selected_parent,
       sections,
       transition_reset_href,
       transition_next_href,
@@ -670,8 +704,9 @@ fn action_detail_label(reason: Option<string>, detail: Option<string>) -> string
 
 fn transition_summary(item: IncidentTransitionInfo) -> TransitionSummary {
   TransitionSummary {
+    id: item.id,
     occurred_at: format_utc_timestamp(item.occurred_at_ms),
-    transition: f"{state_label(item.from_state)} -> {state_label(item.to_state)}",
+    transition: f"{state_label(item.from_state)} → {state_label(item.to_state)}",
     failures: item.consecutive_failures,
     successes: item.consecutive_successes,
     reason: reason_label(item.reason),
@@ -687,16 +722,20 @@ fn notification_summary(
   let mut attempt_rows = raw_attempts.map(|row| {
     let att = attempt_info(row)
     AttemptSummary {
+      id: att.id,
       number: att.attempt_number,
       attempted_at: format_utc_timestamp(att.attempted_at_ms),
       duration: f"{att.duration_ms}ms",
       outcome: att.outcome,
+      error_code: att.detail.map_or("", |_| att.error_code.unwrap_or("")),
       status_code: att.status_code.map_or("", strconv.Itoa),
       detail: action_detail_label(att.error_code, att.detail),
     }
   })
   slices.Reverse(attempt_rows)
   NotificationSummary {
+    identity: f"{item.incident_id}:{item.destination}:{item.destination_kind}:{item.event_kind}:{item.created_at_ms}:{item.max_attempts}",
+    id: item.id,
     destination: item.destination,
     kind: item.destination_kind,
     event: item.event_kind,
@@ -704,6 +743,7 @@ fn notification_summary(
       item.status,
       |reason| f"{item.status} ({reason})",
     ),
+    attempt_count: item.attempt_count,
     attempts: f"{item.attempt_count}/{item.max_attempts}",
     last_status: item.last_status_code.map_or("", strconv.Itoa),
     detail: item.last_error.unwrap_or(""),
@@ -713,6 +753,7 @@ fn notification_summary(
 
 fn automation_summary(item: AutomationInfo) -> AutomationSummary {
   AutomationSummary {
+    id: item.id,
     automation: item.automation,
     kind: item.kind,
     status: item.suppression_reason.map_or(
@@ -739,7 +780,7 @@ fn state_label(state: string) -> string {
   match state {
     "unknown" => "Unknown",
     "pending" => "Pending",
-    "firing" => "Firing",
+    "firing" => "Open",
     "recovered" => "Recovered",
     other => other,
   }

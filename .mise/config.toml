@@ -52,7 +52,14 @@ sources = ["src/**/*.lis", "lisette.toml"]
 outputs = []
 run = "lis run . --"
 
+[tasks."web:deps"]
+description = "Install the pinned dashboard renderer"
+sources = ["web/bun.lock", "web/package.json"]
+outputs = ["web/node_modules/preact/package.json"]
+run = "bun install --cwd web --frozen-lockfile --ignore-scripts"
+
 [tasks.dev]
+depends = ["web:deps"]
 description = "Watch and run vigilo with an optional config path"
 dir = "{{config_root}}"
 raw = true
@@ -88,19 +95,29 @@ exec watchexec --quiet --restart --stop-timeout 10s --wrap-process group \
 '''
 
 [tasks."dev:demo"]
+depends = ["web:deps"]
 description = "Run a populated local demo server with synthetic checks and agents"
 raw_args = true
 quiet = true
 run = "bun run tools/dev-demo.ts"
 
 [tasks."web:check"]
+depends = ["web:deps"]
 description = "Check dashboard formatting, types and lint rules"
 dir = "{{config_root}}/web"
 run = ["bun fmt --check", "bun lint --max-warnings 0 ."]
 
 [tasks."web:build"]
+depends = ["web:deps"]
 description = "Build embedded dashboard JS and CSS assets"
-sources = ["web/**/*.css", "web/**/*.ts", "web/**/*.tsx", "tools/build-web.ts"]
+sources = [
+  "web/**/*.css",
+  "web/**/*.ts",
+  "web/**/*.tsx",
+  "tools/build-web.ts",
+  "web/bun.lock",
+  "web/package.json",
+]
 outputs = [
   "assets/dist/agents.js",
   "assets/dist/app.css",
@@ -139,7 +156,7 @@ run = "go -C target run ../tools/openapi.go"
 
 [tasks."test:integration"]
 description = "Build Vigilo and run the server and agent integration tests"
-depends = ["build"]
+depends = ["build", "web:deps"]
 run = [
   "go -C target run ../tools/openapi.go -check",
   "bun install --cwd tests --frozen-lockfile --ignore-scripts",

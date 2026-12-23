@@ -2,6 +2,66 @@
 /** @jsx h */
 import { type Child, h } from "./dom";
 
+export function viewParams(doc: Document) {
+  return new URLSearchParams(doc.defaultView?.location.search);
+}
+
+export function setFilter(doc: Document, key: string, value: string) {
+  const win = doc.defaultView;
+  if (!win) return;
+  const url = new URL(win.location.href);
+  if (value) url.searchParams.set(key, value);
+  else url.searchParams.delete(key);
+  win.history.replaceState(win.history.state, "", url);
+}
+
+export function statusFilter<T extends string>(params: URLSearchParams, options: readonly T[]): T | "all" {
+  return options.find((key) => key === params.get("status")) ?? "all";
+}
+
+// Keep the full snapshot available for filtering and keyboard focus on refresh.
+export function limitList(
+  list: Element,
+  expanded: Set<string>,
+  key: string,
+  newestLast = false,
+  keepVisible?: ReadonlySet<string>,
+) {
+  if (list.children.length <= 10) return;
+  const rows = Array.from(list.children);
+  const extra = newestLast ? rows.slice(0, -10) : rows.slice(10);
+  if (
+    keepVisible &&
+    extra.some((item) => Array.from(item.querySelectorAll("[id]")).some((node) => keepVisible.has(node.id)))
+  )
+    expanded.add(key);
+  const button = (
+    <button type="button" class="show-more" id={"more-" + encodeURIComponent(key)} data-focus={"more:" + key} />
+  );
+
+  function update() {
+    const open = expanded.has(key);
+    const hiddenAlerts = extra.filter(
+      (item) => item.hasAttribute("data-attention") || item.querySelector("[data-attempt-error]"),
+    ).length;
+    for (const item of extra) item.toggleAttribute("hidden", !open);
+    button.textContent = open
+      ? "Show less"
+      : hiddenAlerts > 0
+        ? `Show more (${hiddenAlerts} ${hiddenAlerts === 1 ? "needs" : "need"} attention)`
+        : "Show more";
+    button.setAttribute("aria-expanded", String(open));
+  }
+  list.addEventListener("attemptstatus", update);
+  button.addEventListener("click", () => {
+    if (expanded.has(key)) expanded.delete(key);
+    else expanded.add(key);
+    update();
+  });
+  update();
+  (list.closest(".table-scroll") ?? list).after(button);
+}
+
 export function ToggleGroup<T extends string>(props: {
   label: string;
   options: readonly [T, string][];
@@ -11,6 +71,7 @@ export function ToggleGroup<T extends string>(props: {
   const buttons = props.options.map(([value, label]) => (
     <button
       type="button"
+      data-focus={value}
       aria-pressed={String(value === props.selected)}
       onClick={(event) => {
         const active = event.currentTarget;
@@ -30,18 +91,16 @@ export function ToggleGroup<T extends string>(props: {
 
 export function DataTable({ columns, children }: { columns: string[]; children?: Child }) {
   return (
-    <div class="table-scroll">
-      <table>
-        <thead>
-          <tr>
-            {columns.map((title) => (
-              <th scope="col">{title}</th>
-            ))}
-          </tr>
-        </thead>
-        <tbody>{children}</tbody>
-      </table>
-    </div>
+    <table>
+      <thead>
+        <tr>
+          {columns.map((title) => (
+            <th scope="col">{title}</th>
+          ))}
+        </tr>
+      </thead>
+      <tbody>{children}</tbody>
+    </table>
   );
 }
 
@@ -52,6 +111,7 @@ export function FilterToolbar<T extends string>(props: {
   groupLabel: string;
   options: readonly [T, string][];
   initialFilter: T;
+  search: string;
   onSearch: (query: string) => void;
   onFilter: (next: T) => void;
   extra?: JSX.Element | JSX.Element[];
@@ -64,6 +124,7 @@ export function FilterToolbar<T extends string>(props: {
       <input
         id={props.id}
         type="search"
+        value={props.search}
         placeholder={props.placeholder}
         autocomplete="off"
         onInput={(e: Event & { currentTarget: HTMLInputElement }) => props.onSearch(e.currentTarget.value)}
@@ -83,4 +144,45 @@ export function mountPage(main: HTMLElement, ...nodes: Element[]) {
   const anchor = main.querySelector(".table-scroll") ?? main.querySelector("p");
   if (anchor) anchor.replaceWith(...nodes);
   else main.append(...nodes);
+}
+
+export function listFilters<T extends string>(
+  doc: Document,
+  props: Pick<Parameters<typeof FilterToolbar<T>>[0], "id" | "label" | "placeholder" | "groupLabel" | "options">,
+  render: () => void,
+) {
+  function read() {
+    const params = viewParams(doc);
+    const filter = props.options.find(([key]) => key === params.get("status")) ?? props.options[0]!;
+    return { query: params.get("q") ?? "", filter: filter[0] };
+  }
+  const state = read();
+  function controls() {
+    return (
+      <FilterToolbar
+        {...props}
+        search={state.query}
+        initialFilter={state.filter}
+        onSearch={(value) => {
+          state.query = value;
+          setFilter(doc, "q", value);
+          render();
+        }}
+        onFilter={(value) => {
+          state.filter = value;
+          setFilter(doc, "status", value === "all" ? "" : value);
+          render();
+        }}
+      />
+    );
+  }
+  const toolbar = controls();
+  function popstate() {
+    const next = read();
+    if (next.query === state.query && next.filter === state.filter) return;
+    Object.assign(state, next);
+    toolbar.replaceChildren(...controls().childNodes);
+    if (toolbar.isConnected) render();
+  }
+  return { state, toolbar, popstate };
 }

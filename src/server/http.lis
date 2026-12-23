@@ -511,8 +511,13 @@ impl Handler {
       },
       "/checks" => {
         if allow_method(response, request.Method, "GET") {
-          let name = url.Query().Get("check")
-          serve_checks(self.checks_page, self.history, response, request, name)
+          serve_checks(
+            self.checks_page,
+            self.history,
+            response,
+            request,
+            url.Query(),
+          )
         }
       },
       "/incidents" => {

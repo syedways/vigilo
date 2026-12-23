@@ -203,8 +203,9 @@ it("delivers opening, recovery, and failure-only automations once across restart
     const html = await request(address, "/incidents", adminAuth);
     expect(html.status).toBe(200);
     expect(html.body).toContain("Notifications and automations");
-    expect(html.body).toContain("Notifications for #1");
-    expect(html.body).toContain("Automations for #1");
+    expect(html.body).toContain("<h2>#1</h2>");
+    expect(html.body).toContain("<h3>Notifications</h3>");
+    expect(html.body).toContain("<h3>Automations</h3>");
     for (const secretText of [ntfyTopic, hookSecret, wakeSecret, sensitiveBody]) {
       expect(html.body).not.toContain(secretText);
     }
@@ -378,7 +379,7 @@ it("retries transient errors, fails permanent errors, marks slow automations unc
     const incPageRes = await request(address, `/incidents?incident=${settled.ntfyRow.incident_id}`, adminAuth);
     expect(incPageRes.status).toBe(200);
     expect(incPageRes.body).toContain("<details>");
-    expect(incPageRes.body).toContain("<summary>3/4</summary>");
+    expect(incPageRes.body).toMatch(/<summary id='attempts-\d+'>3\/4<\/summary>/);
     expect(incPageRes.body).toContain("503");
     const notifsText = (await request(address, "/api/v1/notifications", actionsAuth)).body;
     const automationsText = (await request(address, "/api/v1/automations", actionsAuth)).body;
@@ -914,7 +915,9 @@ it.each(["success", "failure", "restart"] as const)(
         expect((await opening(address, 1)).status).toBe("sent");
         const html = (await request(address, "/incidents?incident=1")).body;
         expect(html).toContain("<details>");
-        expect(html).toContain("<summary>1/3</summary>");
+        const attempts = /<summary id='attempts-(\d+)'>1\/3<\/summary>/.exec(html);
+        expect(attempts).not.toBeNull();
+        expect(html).toContain("data-owner='attempt:" + attempts![1] + ":1'");
         expect(html).toContain("<td>#1</td>");
         expect(html).toContain("<td>200</td>");
       }, 25_000);
