@@ -374,6 +374,9 @@ export function CheckDetailPanel({
   const displayName = checkDisplayName(source);
   const extUrl = safeHttpUrl(source.link);
   const latest = source.latest;
+  const observation = {
+    "data-version": [latest?.source, latest?.checked_at_ms, detail?.latest?.result?.run_id].join(":"),
+  };
   const outcomeText = checkOutcomeLabel(source, inStartupGrace);
   const outcomeTone = checkOutcomeTone(source);
 
@@ -409,7 +412,7 @@ export function CheckDetailPanel({
           {displayName !== source.id ? <code class="detail-id">{source.id}</code> : null}
         </div>
         <div class="detail-badges">
-          <span class="pill" data-tone={outcomeTone}>
+          <span {...observation} class="pill" data-tone={outcomeTone}>
             {outcomeText}
           </span>
           <span>{kindLabel(source.kind)}</span>
@@ -423,12 +426,7 @@ export function CheckDetailPanel({
       </div>
 
       {messages.length > 0 ? (
-        <div
-          class="diag-callout"
-          data-tone={tone}
-          data-owner={["latest", source.id, latest?.source, latest?.checked_at_ms, detail?.latest?.result?.run_id].join(
-            ":",
-          )}>
+        <div class="diag-callout" data-tone={tone} {...observation}>
           {messages.map((msg) => (
             <p>{msg}</p>
           ))}
@@ -443,7 +441,9 @@ export function CheckDetailPanel({
               "Runner",
               guestLink(guest.runner),
               " ",
-              guest.state === "missing" ? "missing host evidence" : guest.state,
+              <span data-version={guest.runner + ":" + guest.observed_at_ms}>
+                {guest.state === "missing" ? "missing host evidence" : guest.state}
+              </span>,
             )}
             {detailRow("Expectation", guest.expected.replaceAll("-", " "))}
             {detailRow("Last host observation", time(guest.observed_at_ms))}
@@ -452,7 +452,9 @@ export function CheckDetailPanel({
                 "Service",
                 guestLink(service.id, service.name),
                 " ",
-                checkOutcomeLabel(service, inStartupGrace),
+                <span data-version={service.id + ":" + service.latest?.checked_at_ms}>
+                  {checkOutcomeLabel(service, inStartupGrace)}
+                </span>,
               ),
             )}
           </dl>
@@ -484,7 +486,7 @@ export function CheckDetailPanel({
           </dl>
         </details>
       )}
-      <dl class="detail-grid">
+      <dl class="detail-grid" {...observation}>
         {latest && detailRow("Latest check", time(latest.checked_at_ms))}
         {source.kind !== "reported" && separate && detailRow("Duration", probeDuration(latest))}
         {latest?.status_code != null && separate && detailRow("HTTP status", latest.status_code)}
@@ -497,7 +499,7 @@ export function CheckDetailPanel({
               {tls.summary}
             </span>,
           )}
-        {detail && detailRow("Source", detail.source)}
+        {detail && detailRow("Source", <span data-version="">{detail.source}</span>)}
       </dl>
 
       {detail && !samples.length && !page && <p>No results in the loaded history.</p>}

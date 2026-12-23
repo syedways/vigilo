@@ -47,7 +47,7 @@ it("authorizes entire batches and exposes original evidence through sources, che
       expect(fallback).toContain(setting);
     }
     expect((await read("/server")).in_startup_grace).toBe(true);
-    expect((await request(address, "/checks?check=backup", admin)).body).toContain("<td>Pending</td>");
+    expect((await request(address, "/checks?check=backup", admin)).body).toContain("<td data-version=''><span>Pending</span></td>");
     expect((await request(address, "/sources", admin)).body).toContain("Never seen");
     expect(await post(result)).toBe(204);
     expect(await post(result)).toBe(204);
@@ -68,6 +68,7 @@ it("authorizes entire batches and exposes original evidence through sources, che
     const historyPage = await request(address, "/checks?check=backup", admin);
     expect(historyPage.body).toContain("Job failed");
     expect(historyPage.body).not.toContain("<td>0 ms</td>");
+    expect(historyPage.body).not.toContain("data-field='duration'>0 ms</td>");
     expect((await read("/checks/backup/history")).samples).toEqual([sample]);
     const incident = (await read("/incidents")).incidents[0];
     expect(incident).toMatchObject({ state: "firing", reason: "job_failed", source: "storage" });
@@ -96,7 +97,9 @@ it("authorizes entire batches and exposes original evidence through sources, che
     validate(spec.paths["/api/v1/checks/{id}"].get.responses["200"].content["application/json"].schema, check);
     expect(check.latest).toMatchObject({ outcome: "skipped", reason: null, result: next });
     expect((await read("/checks/backup/history")).samples[0]).toEqual(check.latest);
-    expect((await request(address, "/checks?check=backup", admin)).body.match(/<td>Skipped<\/td>/g)).toHaveLength(3);
+    const skippedPage = (await request(address, "/checks?check=backup", admin)).body;
+    expect(skippedPage).toContain("<td data-version='" + check.latest.source + ":" + check.latest.checked_at_ms + "'><span>Skipped</span></td>");
+    expect(skippedPage.match(/<td>Skipped<\/td>/g)).toHaveLength(2);
   });
 });
 

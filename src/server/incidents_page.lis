@@ -718,7 +718,7 @@ fn notification_summary(
   })
   slices.Reverse(attempt_rows)
   NotificationSummary {
-    identity: f"{item.incident_id}:{item.destination}:{item.destination_kind}:{item.event_kind}:{item.created_at_ms}",
+    identity: f"{item.incident_id}:{item.destination}:{item.destination_kind}:{item.event_kind}:{item.created_at_ms}:{item.max_attempts}",
     id: item.id,
     destination: item.destination,
     kind: item.destination_kind,

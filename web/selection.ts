@@ -26,19 +26,22 @@ export function rememberSelection(root: Element) {
     const role = (el: Element) => el.closest<HTMLElement>("[data-field]")?.dataset.field ?? el.closest("td")?.cellIndex;
     const field = role(parent);
     const named = parent.hasAttribute("data-field");
-    const version = owner.dataset.version;
+    // Inventory labels are stable. Resolve the nearest observation at the
+    // selected field, so adjacent metadata can survive an evidence update.
+    const revision = (el: Element) => el.closest<HTMLElement>("th,[data-version]")?.dataset.version;
+    const version = revision(parent);
     const common = range.commonAncestorContainer;
     if (!owner.contains(common)) return () => undefined;
-    const metadata = parent.closest("th")?.contains(common);
     function resolve() {
       const owners = root.querySelectorAll<HTMLElement>(selector);
       const item = owners[0];
-      if (!item || owners.length !== 1 || (!metadata && item.dataset.version !== version)) return;
+      if (!item || owners.length !== 1) return;
       const candidates = named ? "[data-field]" : tag;
       const matches = [item, ...item.querySelectorAll(candidates)].filter(
         (el) =>
           (named || el.tagName === tag) &&
           role(el) === field &&
+          revision(el) === version &&
           el.closest("[data-owner]") === item &&
           !el.closest(hidden) &&
           el.textContent === text,
@@ -129,9 +132,7 @@ export function followRow(e: MouseEvent) {
     return;
   const row = e.target.closest("tr,article.event");
   if (!row) return;
-  const link = row.querySelector<HTMLAnchorElement>(
-    ":scope > th > a:first-child, :scope > a, :scope > .history-header > a",
-  );
+  const link = row.querySelector<HTMLAnchorElement>(":scope>th>a:first-child,:scope>a,:scope>.history-header>a");
   if (!link || row.ownerDocument.getSelection()?.toString()) return;
   if (e.button === 1 || e.ctrlKey || e.metaKey || e.shiftKey) {
     e.preventDefault();

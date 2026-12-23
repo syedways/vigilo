@@ -42,8 +42,7 @@ export function startLive(doc: Document, fetchFn: typeof fetch, view: LiveView) 
       onClick={() => {
         paused = !paused;
         if (paused) {
-          inflight?.abort();
-          clearTimer();
+          cancel();
         } else if (conn.kind !== "unauthorized") {
           void poll(true);
         }
@@ -99,13 +98,12 @@ export function startLive(doc: Document, fetchFn: typeof fetch, view: LiveView) 
   };
 
   function clearTimer() {
-    if (timer !== undefined) {
-      clearTimeout(timer);
-      timer = undefined;
-    }
+    clearTimeout(timer);
+    timer = undefined;
   }
 
-  const inactive = () => lifetime.aborted || doc.visibilityState === "hidden" || conn.kind === "unauthorized";
+  const hidden = () => doc.visibilityState === "hidden";
+  const inactive = () => lifetime.aborted || hidden() || conn.kind === "unauthorized";
 
   function scheduleNext() {
     clearTimer();
@@ -113,9 +111,13 @@ export function startLive(doc: Document, fetchFn: typeof fetch, view: LiveView) 
     timer = setTimeout(() => void poll(), nextBackoffMs(failures()));
   }
 
-  function stopUnauthorized() {
+  function cancel() {
     inflight?.abort();
     clearTimer();
+  }
+
+  function stopUnauthorized() {
+    cancel();
     conn = { kind: "unauthorized" };
     view.unauthorized();
     syncStatusUi();
@@ -138,20 +140,19 @@ export function startLive(doc: Document, fetchFn: typeof fetch, view: LiveView) 
   async function poll(force = false) {
     if (inactive()) return;
     if (!force && paused) return;
-    clearTimer();
-    inflight?.abort();
-    const controller = new AbortController();
-    inflight = controller;
+    cancel();
+    inflight = new AbortController();
+    const { signal } = inflight;
 
     try {
-      await view.update(loader(controller.signal), controller.signal);
-      if (controller.signal.aborted) return;
+      await view.update(loader(signal), signal);
+      if (signal.aborted) return;
       conn = { kind: "live" };
       lastOkMs = Date.now();
       updated.textContent = localTime(lastOkMs);
       pillEl.setAttribute("title", "Updated " + updated.textContent);
     } catch {
-      if (controller.signal.aborted) return;
+      if (signal.aborted) return;
       conn = { kind: "disconnected", failures: failures() + 1 };
     }
     syncStatusUi();
@@ -159,9 +160,8 @@ export function startLive(doc: Document, fetchFn: typeof fetch, view: LiveView) 
   }
 
   const onVisibility = () => {
-    if (doc.visibilityState === "hidden") {
-      inflight?.abort();
-      clearTimer();
+    if (hidden()) {
+      cancel();
     } else {
       syncStatusUi();
       void poll();
@@ -177,7 +177,7 @@ export function startLive(doc: Document, fetchFn: typeof fetch, view: LiveView) 
   doc.addEventListener("auxclick", followRow, options);
   const tickTimer = setInterval(syncStatusUi, 1000);
 
-  if (doc.visibilityState !== "hidden") void poll();
+  if (!hidden()) void poll();
   else syncStatusUi();
 
   return {
@@ -185,8 +185,7 @@ export function startLive(doc: Document, fetchFn: typeof fetch, view: LiveView) 
     refresh: () => poll(true),
     destroy() {
       lifecycle.abort();
-      inflight?.abort();
-      clearTimer();
+      cancel();
       clearInterval(tickTimer);
     },
   };

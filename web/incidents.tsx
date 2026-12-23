@@ -214,6 +214,8 @@ async function readDetail(load: Load, selected: number, params: URLSearchParams,
     load("/api/v1/notifications" + query({ incident: selected, cursor: params.get("notif_cursor") }), isNotifications),
     load("/api/v1/automations" + query({ incident: selected, cursor: params.get("automation_cursor") }), isAutomations),
   ]);
+  if (notifications.notifications.some((n) => n.attempt_count > n.max_attempts || n.max_attempts > 20))
+    throw new Error("Invalid retry budget");
   requireUniqueIds(notifications.notifications.map((row) => row.id));
   requireUniqueIds(automations.automations.map((row) => row.automation));
   requireUniqueIds(automations.automations.map((row) => row.id));
@@ -358,7 +360,7 @@ export function initIncidents(doc: Document = document, fetchFn: typeof fetch = 
   const expanded = new Map<number, { count: number; controller: AbortController; panel: Element }>();
 
   function identityOf(n: Notification) {
-    return [n.incident_id, n.destination, n.destination_kind, n.event_kind, n.created_at_ms].join(":");
+    return [n.incident_id, n.destination, n.destination_kind, n.event_kind, n.created_at_ms, n.max_attempts].join(":");
   }
 
   function closeAttempts(visible: Notification[] = []) {
@@ -391,7 +393,8 @@ export function initIncidents(doc: Document = document, fetchFn: typeof fetch = 
       const page = await load("/api/v1/notifications/" + n.id + "/attempts", isAttempts);
       if (controller.signal.aborted) return;
       requireUniqueIds(page.attempts.map((a) => a.attempt_number));
-      if (page.attempts.some((a) => a.notification_id !== n.id)) throw new Error("Notification ID mismatch");
+      if (page.attempts.some((a) => a.notification_id !== n.id || a.attempt_number > n.max_attempts))
+        throw new Error("Invalid attempt");
       const rows = page.attempts.filter((a) => a.attempt_number <= n.attempt_count);
       if (rows.length !== n.attempt_count) throw new Error("Incomplete attempts");
       const selection = rememberSelection(panel);

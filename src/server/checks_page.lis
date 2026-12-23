@@ -29,8 +29,8 @@ const CHECKS_CONTENT = "{{define \"content\"}}
           </th>
           <td>{{if .Group}}{{.Group}}{{else}}&mdash;{{end}}</td>
           <td>{{.Kind}}</td>
-          <td>{{.Outcome}}</td>
-          <td>{{.Duration}}</td>
+          <td data-version='{{.Version}}'><span>{{.Outcome}}</span></td>
+          <td data-version='{{.Version}}' data-field='duration'>{{.Duration}}</td>
         </tr>
         {{end}}
       </tbody>
@@ -161,6 +161,7 @@ fn policy_rows(settings: CheckDetail) -> Slice<CheckSetting> {
 }
 
 pub struct CheckSummary {
+  pub version: string,
   pub href: string,
   pub id: string,
   pub name: string,
@@ -231,6 +232,10 @@ fn check_href(id: string, params: url.Values) -> string {
 
 fn checks_page(snapshot: CheckSnapshot, params: url.Values) -> ChecksPage {
   let checks = snapshot.checks.map(|check| CheckSummary {
+    version: check.latest.map_or(
+      "",
+      |sample| f"{sample.source}:{sample.checked_at_ms}",
+    ),
     href: check_href(check.id, params),
     id: check.id,
     name: check.name,

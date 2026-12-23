@@ -617,11 +617,12 @@ describe("Interactive dashboard", () => {
     const latest = { source: "server", checked_at_ms: 2, duration_ms: 1, outcome: "down", reason: "connect", status_code: null };
     const web = { id: "web", name: "Website", kind: "tcp", group: null, link: null, stale: false, latest };
     const runner = { ...web, id: "runner", name: "Runner", kind: "reported", latest: null };
+    const dns = { ...web, id: "dns", name: "DNS" };
     const guest = { runner: "runner", source: "host", expected: "expected-running", name: "App.1",
       services: ["web"], state: "running", observed_at_ms: 1 };
     let patch = {};
     const handle = initChecks(document, async input => {
-      if (input === statusPath) return jsonResponse({ captured_at_ms: 10, server, checks: [runner, web], agents: [] });
+      if (input === statusPath) return jsonResponse({ captured_at_ms: 10, server, checks: [dns, runner, web], agents: [] });
       if (input === "/api/v1/checks/web") return jsonResponse({
         ...web, ...policy, guest: { ...guest, ...patch }, interval_ms: 1000, timeout_ms: 100,
         expected_status: null, follow_redirects: null, latest: { ...latest, tls_expires_at_ms: null, result: null, detail: "refused" },
@@ -639,6 +640,23 @@ describe("Interactive dashboard", () => {
       expect(panel().textContent).toContain("Guest App.1 on host");
       expect(panel().textContent).toContain("runner running");
       expect(panel().textContent).toContain("Website Down");
+      patch = { services: ["dns", "web"] };
+      await handle.refresh();
+      const selected = document.getSelection()!;
+      const range = document.createRange();
+      range.selectNodeContents(panel().querySelector('[data-check="dns"] + span')!);
+      selected.removeAllRanges();
+      selected.addRange(range);
+      expect(selected.toString()).toBe("Down");
+      patch = { services: ["dns", "web"], observed_at_ms: 2 };
+      await handle.refresh();
+      expect(selected.toString()).toBe("Down");
+      expect(panel().querySelector('[data-check="dns"] + span')!.contains(selected.anchorNode)).toBe(true);
+      patch = {};
+      await handle.refresh();
+      expect(panel().querySelector('[data-check="dns"]')).toBeNull();
+      expect(panel().textContent).toContain("Website Down");
+      expect(selected.toString()).toBe("");
       expect(link().getAttribute("href")).toBe("/checks?check=runner");
       const filter = ui.main.querySelector<HTMLInputElement>("#check-search")!;
       filter.value = "web site";
@@ -1627,7 +1645,7 @@ describe("Interactive dashboard", () => {
           return jsonResponse({
             notifications: Array(duplicate === "notifications" ? 2 : 1).fill({
               ...notification, incident_id: wrongOwner ? 99 : Number(q.get("incident")), id: 7, destination: "alerts", destination_kind: "ntfy", event_kind: "open",
-              attempt_count: 2, max_attempts: 2, status: "failed", created_at_ms: now,
+              attempt_count: 2, max_attempts: 3, status: "failed", created_at_ms: now,
             }),
             next_cursor: duplicate === "notifications" ? null : "n/1",
           });
@@ -2287,7 +2305,7 @@ describe("Interactive dashboard", () => {
     const ui = createDomHarness(page, "http://localhost/" + (page === "checks" ? page : ""));
     const up = { ...sampleDefaults, source: "server", checked_at_ms: 1000, duration_ms: 20, outcome: "up" };
     const down = { ...up, outcome: "down", reason: "timeout" };
-    const check = { id: "a", name: "Shared name", kind: "tcp", group: null, link: null, stale: false, latest: down };
+    const check = { id: "a", name: "Shared name", kind: "tcp", group: "Edge", link: null, stale: false, latest: down };
     const other = { ...check, id: "b", latest: up };
     const live = (page === "overview" ? initDashboard : initChecks)(document, async path => jsonResponse(path === overviewPath
       ? { incidents: [], next_cursor: null }
@@ -2308,6 +2326,24 @@ describe("Interactive dashboard", () => {
         expect(selection.toString()).toBe("Shared name");
         expect(link().contains(selection.anchorNode)).toBe(true);
       }
+      for (const index of [0, 1, 2, 3]) {
+        const cell = () => ui.main.querySelectorAll('[data-check-id="a"] td')[index]!;
+        const target = cell().firstElementChild ?? cell();
+        const field = document.createRange();
+        field.selectNodeContents(target);
+        selection.removeAllRanges();
+        selection.addRange(field);
+        const text = selection.toString();
+        expect(text).toBeTruthy();
+        down.checked_at_ms++;
+        await live.refresh();
+        expect(ui.live.textContent).toContain("Live");
+        expect(selection.toString()).toBe(index < 2 ? text : "");
+      }
+      selection.removeAllRanges();
+      const name = document.createRange();
+      name.selectNodeContents(link());
+      selection.addRange(name);
       if (group) group.open = false;
       else check.name = "Changed";
       check.latest = up;
@@ -2324,10 +2360,11 @@ describe("Interactive dashboard", () => {
     "preserves %s during takeover and flags exceptions beyond the first ten rows", async selector => {
     const ui = createDomHarness("incidents", "http://localhost/incidents?incident=4");
     const host = ui.main.querySelector("[data-vigilo-incidents]")!;
-    host.innerHTML = '<article data-owner="notification:7" data-notification="4:alerts:ntfy:open:2000"><details open><summary id="attempts-7" tabindex="0">1/2</summary><table><tr data-owner="attempt:7:2"><td>Obsolete attempt</td></tr><tr data-owner="attempt:7:1"><td>Server attempt</td></tr></table></details></article>';
+    host.innerHTML = '<article data-owner="notification:7" data-notification="4:alerts:ntfy:open:2000:2"><details open><summary id="attempts-7" tabindex="0">1/2</summary><table><tr data-owner="attempt:7:2"><td>Obsolete attempt</td></tr><tr data-owner="attempt:7:1"><td>Server attempt</td></tr></table></details></article>';
     let destination = "alerts";
     let failAttempts = true;
     let firstCount = 1;
+    let newerAttempt = 2;
     let pending: Promise<void> | undefined;
     let attemptRequests = 0;
     host.insertAdjacentHTML("beforeend", '<a id="incident-4" href="?incident=4">4</a><a id="older-firing" href="?cursor=old">Older</a>');
@@ -2364,7 +2401,7 @@ describe("Interactive dashboard", () => {
           if (failAttempts) return jsonResponse({}, 503);
           return jsonResponse({ attempts: [
             { ...result, notification_id: 7, attempt_number: 1, attempted_at_ms: 1000, outcome: "interrupted" },
-            { ...result, notification_id: 7, attempt_number: 2, attempted_at_ms: 2000, outcome: "interrupted" },
+            { ...result, notification_id: 7, attempt_number: newerAttempt, attempted_at_ms: 2000, outcome: "interrupted" },
           ] });
         case "/api/v1/automations":
           return jsonResponse({ next_cursor: null, automations: incidents.map((_, i) => ({
@@ -2389,6 +2426,15 @@ describe("Interactive dashboard", () => {
       expect(host.textContent).not.toContain("reassigned");
       expect(host.textContent).toContain("Server attempt");
       destination = "alerts";
+      const samePanel = retry();
+      firstCount = 3;
+      await live.refresh();
+      expect(ui.live.textContent).toContain("Disconnected");
+      expect(host.textContent).not.toContain("3 of 2");
+      expect(retry()).toBe(samePanel);
+      firstCount = 1;
+      await live.refresh();
+      expect(ui.live.textContent).toContain("Live");
       retry().focus();
       const before = attemptRequests;
       for (firstCount of [2, 1]) {
@@ -2402,6 +2448,12 @@ describe("Interactive dashboard", () => {
       expect(host.textContent).toContain("Server attempt");
       expect(host.textContent).toContain("Could not load attempts");
       failAttempts = false;
+      newerAttempt = 3;
+      retry().click();
+      await Bun.sleep(0);
+      expect(host.textContent).toContain("Could not load attempts");
+      expect(host.textContent).toContain("Server attempt");
+      newerAttempt = 2;
       retry().click();
       await Bun.sleep(0);
       expect(host.querySelector('[data-owner="attempt:7:1"] td:nth-child(4)')?.textContent).toBe("interrupted");
@@ -3457,6 +3509,25 @@ describe("Interactive dashboard", () => {
       const latest = checksHarness.main.querySelector(".check-detail > .detail-grid")!;
       expect(latest.textContent).toContain("HTTP status503");
       expect(latest.textContent).toContain("Duration42 ms");
+      const selection = document.getSelection()!;
+      for (const selector of [".detail-badges .pill", ".check-detail > .detail-grid dd", ".detail-header h2"]) {
+        const value = () => selector.endsWith("dd")
+          ? [...checksHarness.main.querySelectorAll(selector)].find(el => el.textContent === "503")!
+          : checksHarness.main.querySelector(selector)!;
+        const range = document.createRange();
+        range.selectNodeContents(value());
+        selection.removeAllRanges();
+        selection.addRange(range);
+        const text = selection.toString();
+        expect(text).toBeTruthy();
+        apiDetail.latest!.checked_at_ms++;
+        await handle.refresh();
+        expect(checksHarness.live.textContent).toContain("Live");
+        expect(value().textContent).toBe(text);
+        expect(selection.toString()).toBe(selector.endsWith("h2") ? text : "");
+      }
+      selection.removeAllRanges();
+      apiDetail.latest!.checked_at_ms = now;
       apiHistoryPage1.samples.unshift(currentSample);
       await handle.refresh();
       const detailSection = checksHarness.main.querySelector(".check-detail")!;

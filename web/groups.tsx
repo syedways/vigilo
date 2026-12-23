@@ -39,13 +39,9 @@ export function renderGroups(
     const ext = safeHttpUrl(check.link);
     const target = href(check.id);
     const latest = check.latest;
+    const observation = { "data-version": latest ? latest.source + ":" + latest.checked_at_ms : "" };
     return (
-      <tr
-        key={check.id}
-        data-check-id={check.id}
-        data-owner={"check:" + check.id}
-        data-version={latest?.checked_at_ms}
-        hidden={hidden}>
+      <tr key={check.id} data-check-id={check.id} data-owner={"check:" + check.id} hidden={hidden}>
         <th scope="row">
           <a
             href={target}
@@ -68,17 +64,19 @@ export function renderGroups(
         </th>
         <td>{check.group || "—"}</td>
         <td>{kindLabel(check.kind)}</td>
-        <td>
+        <td {...observation}>
           <span class="pill" data-tone={checkOutcomeTone(check)}>
             {checkOutcomeLabel(check, state.server?.in_startup_grace)}
           </span>
         </td>
-        <td>
+        <td {...observation}>
           {reasonLabel(latest?.reason) ||
             (check.stale && check.kind === "reported" ? "Report or success overdue" : "—")}
         </td>
-        <td>{latest?.status_code ?? "—"}</td>
-        <td>{probeDuration(latest) ?? "—"}</td>
+        <td {...observation}>{latest?.status_code ?? "—"}</td>
+        <td {...observation} data-field="duration">
+          {probeDuration(latest) ?? "—"}
+        </td>
       </tr>
     );
   }
