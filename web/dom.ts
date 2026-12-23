@@ -1,5 +1,3 @@
-// Scope browser selections to a sample without copying its evidence into attributes.
-export const evidenceKeys = new WeakMap<Element, string>();
 export type Child = Node | string | number | boolean | null | undefined | Child[];
 
 export function Fragment({ children }: { children?: Child[] }) {
@@ -9,7 +7,7 @@ export function Fragment({ children }: { children?: Child[] }) {
 }
 
 const SVG_NS = "http://www.w3.org/2000/svg";
-const SVG_TAGS = new Set(["svg", "g", "path", "polyline", "line", "rect", "circle", "text", "title", "desc"]);
+const SVG_TAGS = /^(svg|g|path|polyline|line|rect|circle|text|title|desc)$/;
 
 type Attribute = string | number | boolean | null | undefined;
 type Props = Record<string, Attribute | EventListener> | null;
@@ -29,16 +27,14 @@ export function h(
   ...children: Child[]
 ): Node {
   if (typeof tag === "function") {
-    return tag({ ...(props ?? {}), children });
+    return tag({ ...props, children });
   }
-  const node = SVG_TAGS.has(tag) ? document.createElementNS(SVG_NS, tag) : document.createElement(tag);
+  const node = SVG_TAGS.test(tag) ? document.createElementNS(SVG_NS, tag) : document.createElement(tag);
   if (props) {
-    for (const [key, value] of Object.entries(props)) {
+    for (const key in props) {
+      const value = props[key];
       if (key === "children" || value == null || value === false) continue;
-      if (key === "evidenceKey" && typeof value === "string") {
-        evidenceKeys.set(node, value);
-        node.setAttribute("data-owner", "sample");
-      } else if (key.startsWith("on") && typeof value === "function") {
+      if (key.startsWith("on") && typeof value === "function") {
         node.addEventListener(key.slice(2).toLowerCase(), value);
       } else if (value === true) {
         node.setAttribute(key, key.startsWith("aria-") ? "true" : "");

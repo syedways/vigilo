@@ -30,6 +30,7 @@ function elapsed(start: number, end: number) {
 
 const bool = (value: unknown) => typeof value === "boolean";
 const isTransition = shape({
+  id: positive,
   ...evidenceFields,
   incident_id: positive,
   occurred_at_ms: timestamp,
@@ -69,6 +70,7 @@ const isNotification = shape({
   next_attempt_at_ms: maybeTime,
 });
 const isAutomation = shape({
+  id: positive,
   ...actionFields,
   ...resultFields,
   automation: text,
@@ -143,9 +145,9 @@ function notes(item: Evidence) {
 function evidence(item: Evidence) {
   return (
     <>
-      <strong>{reasonLabel(item.reason)}</strong>
+      <strong data-field="reason">{reasonLabel(item.reason)}</strong>
       {item.status_code && " HTTP " + item.status_code}
-      {item.detail && <div>{item.detail}</div>}
+      {item.detail && <div data-field="detail">{item.detail}</div>}
       {notes(item)}
     </>
   );
@@ -163,17 +165,22 @@ function countsLabel(counts: Record<string, number>) {
 
 function httpResult(status: number | null, detail: string | null) {
   const code = status && "HTTP " + status;
-  return [code, detail !== code && detail].filter(Boolean).join(" ");
+  return (
+    <>
+      {code && code !== detail && code + " "}
+      {detail && <span data-field="detail">{detail}</span>}
+    </>
+  );
 }
 
 function result(item: Result) {
-  return [
-    item.duration_ms != null && formatDurationMs(item.duration_ms),
-    item.error_code,
-    httpResult(item.status_code, item.detail),
-  ]
-    .filter(Boolean)
-    .join(" ");
+  return (
+    <>
+      {item.duration_ms != null && formatDurationMs(item.duration_ms) + " "}
+      {item.detail && item.error_code && item.error_code + " "}
+      {httpResult(item.status_code, item.detail ?? item.error_code)}
+    </>
+  );
 }
 
 function actionStatus(item: Action) {
@@ -209,6 +216,8 @@ async function readDetail(load: Load, selected: number, params: URLSearchParams,
   ]);
   requireUniqueIds(notifications.notifications.map((row) => row.id));
   requireUniqueIds(automations.automations.map((row) => row.automation));
+  requireUniqueIds(automations.automations.map((row) => row.id));
+  requireUniqueIds(transitions.transitions.map((row) => row.id));
   if (transitions.transitions.some((step) => step.source !== item.source))
     throw new Error("Transition source mismatch");
   for (const rows of [transitions.transitions, notifications.notifications, automations.automations]) {
@@ -348,9 +357,13 @@ export function initIncidents(doc: Document = document, fetchFn: typeof fetch = 
   let focusAfterNavigation = params.has("incident") ? "incident-detail" : "";
   const expanded = new Map<number, { count: number; controller: AbortController; panel: Element }>();
 
+  function identityOf(n: Notification) {
+    return [n.incident_id, n.destination, n.destination_kind, n.event_kind, n.created_at_ms].join(":");
+  }
+
   function closeAttempts(visible: Notification[] = []) {
     if (!expanded.size) return;
-    const ids = new Set(visible.map((n) => n.id));
+    const ids = new Set(visible.filter((n) => n.attempt_count).map((n) => n.id));
     for (const [id, entry] of expanded) {
       if (ids.has(id)) continue;
       entry.controller.abort();
@@ -384,12 +397,12 @@ export function initIncidents(doc: Document = document, fetchFn: typeof fetch = 
               <td>#{a.attempt_number}</td>
               <td>{time(a.attempted_at_ms)}</td>
               <td>{a.duration_ms === null ? "—" : a.duration_ms + "ms"}</td>
-              <td>{a.outcome}</td>
-              <td>{a.status_code ?? "—"}</td>
               <td>
-                {a.detail ?? a.error_code ?? "—"}
+                {a.outcome}
                 {a.detail && a.error_code && <small> {a.error_code}</small>}
               </td>
+              <td>{a.status_code ?? "—"}</td>
+              <td>{a.detail ?? a.error_code ?? "—"}</td>
             </tr>
           ))}
         </DataTable>,
@@ -402,6 +415,7 @@ export function initIncidents(doc: Document = document, fetchFn: typeof fetch = 
           type="button"
           id={"retry-" + n.id}
           onClick={() => {
+            if (controller.signal.aborted) return;
             doc.getElementById("attempts-" + n.id)?.focus({ preventScroll: true });
             void loadAttempts(n, panel);
           }}>
@@ -576,14 +590,7 @@ export function initIncidents(doc: Document = document, fetchFn: typeof fetch = 
             {transitions.transitions.length ? (
               <ol class="timeline" data-list="transitions">
                 {transitions.transitions.toReversed().map((step) => (
-                  <li
-                    data-owner={JSON.stringify([
-                      "transition",
-                      step.incident_id,
-                      step.occurred_at_ms,
-                      step.from_state,
-                      step.to_state,
-                    ])}>
+                  <li data-owner={"transition:" + step.id}>
                     <strong>
                       {label(step.from_state)} → {label(step.to_state)}
                     </strong>{" "}
@@ -615,6 +622,7 @@ export function initIncidents(doc: Document = document, fetchFn: typeof fetch = 
                   <article
                     class="event"
                     data-owner={"notification:" + n.id}
+                    data-notification={identityOf(n)}
                     data-attention={
                       n.status === "failed" ||
                       (n.attempt_count > 0 && (n.status === "pending" || n.status === "in_flight"))
@@ -644,7 +652,7 @@ export function initIncidents(doc: Document = document, fetchFn: typeof fetch = 
             <div data-list="automations">
               {automations.automations.map((a) => (
                 <article
-                  data-owner={JSON.stringify(["automation", a.incident_id, a.automation])}
+                  data-owner={"automation:" + a.id}
                   class="event"
                   data-attention={["failed", "uncertain", "abandoned"].includes(a.status)}>
                   <strong>{a.automation}</strong> <span>{label(a.kind)}</span> {actionStatus(a)}
@@ -721,7 +729,7 @@ export function initIncidents(doc: Document = document, fetchFn: typeof fetch = 
                           )}
                         </div>
                         <div>
-                          {reasonLabel(i.reason)}
+                          <span data-field="reason">{reasonLabel(i.reason)}</span>
                           {notes(i)}
                           <div>{labels.get(i.id)}</div>
                         </div>
@@ -763,7 +771,7 @@ export function initIncidents(doc: Document = document, fetchFn: typeof fetch = 
               {!s.checks.length && !s.groups.length && "All checks"}
               {s.checks.length > 0 && <div>Checks {s.checks.join(", ")}</div>}
               {s.groups.length > 0 && <div>Groups {s.groups.join(", ")}</div>}
-              {s.reason && <div>{s.reason}</div>}
+              {s.reason && <div data-field="reason">{s.reason}</div>}
             </article>
           ))}
         </div>
@@ -815,6 +823,11 @@ export function initIncidents(doc: Document = document, fetchFn: typeof fetch = 
       const next = JSON.stringify([params.toString(), data]);
       // A manual refresh while paused has no live tick, even when the payload is unchanged.
       if (signature === next && !focusAfterNavigation) return updateDuration(Date.now());
+      // Reject identity drift before moving an open server table or a live panel.
+      for (const n of data.detail?.notifications.notifications ?? []) {
+        const prior = host.querySelector<HTMLElement>(`[data-owner="notification:${n.id}"]`)?.dataset.notification;
+        if (prior && prior !== identityOf(n)) throw new Error("Notification identity changed");
+      }
       pinned = data.detail?.item.id ?? 0;
       closeAttempts(data.detail?.notifications.notifications);
       render(data);

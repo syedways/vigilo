@@ -131,7 +131,7 @@ export function initDashboard(doc: Document = document, fetchFn: typeof fetch = 
           <a data-focus={item.id} href={`/incidents?incident=${item.id}`}>
             {incidentTitle(item)}
           </a>
-          <strong>
+          <strong data-owner={"evidence:" + item.id + ":" + item.last_evidence_at_ms}>
             {reasonLabel(item.reason)}
             {item.status_code && " HTTP " + item.status_code}
           </strong>

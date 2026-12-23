@@ -148,7 +148,12 @@ function needsAttention(check: ExpectedCheck) {
 function checkRow(check: ExpectedCheck, hidden: boolean) {
   const { id, latest, collector } = check;
   return (
-    <tr key={id} data-check-id={id} data-owner={"check:" + id} hidden={hidden}>
+    <tr
+      key={id}
+      data-check-id={id}
+      data-owner={"check:" + id}
+      data-version={latest && [latest.source, latest.run_id, new Date(latest.observed_at_ms).toISOString()].join(":")}
+      hidden={hidden}>
       <th scope="row">
         <a href={`/checks?check=${encodeURIComponent(id)}`}>{id}</a>
         <span> {collector ?? "Job"}</span>

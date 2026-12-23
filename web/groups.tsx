@@ -40,7 +40,12 @@ export function renderGroups(
     const target = href(check.id);
     const latest = check.latest;
     return (
-      <tr key={check.id} data-check-id={check.id} data-owner={"check:" + check.id} hidden={hidden}>
+      <tr
+        key={check.id}
+        data-check-id={check.id}
+        data-owner={"check:" + check.id}
+        data-version={latest?.checked_at_ms}
+        hidden={hidden}>
         <th scope="row">
           <a
             href={target}

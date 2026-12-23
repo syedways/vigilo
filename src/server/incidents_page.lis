@@ -44,11 +44,11 @@ const INCIDENTS_CONTENT = "{{define \"content\"}}
         </thead>
         <tbody>
           {{range .Items}}
-          <tr>
+          <tr data-owner='incident:{{.Id}}'>
             <th scope='row'><a id='incident-{{.Id}}' href='{{.Href}}'{{if eq .Id $.Selected}} aria-current='true'{{end}}>#{{.Id}}</a></th>
             <td>{{.CheckName}}</td>
             <td>{{.State}}</td>
-            <td>{{if .Reason}}{{.Reason}}{{else}}&mdash;{{end}}</td>
+            <td data-field='reason'>{{if .Reason}}{{.Reason}}{{else}}&mdash;{{end}}</td>
             <td>{{template \"stamp\" .OpenedAt}}</td>
             <td>{{template \"stamp\" .LastSuccessAt}}</td>
             <td>{{template \"stamp\" .NextReminderAt}}</td>
@@ -85,13 +85,13 @@ const INCIDENTS_CONTENT = "{{define \"content\"}}
         </thead>
         <tbody>
           {{range .Transitions}}
-          <tr>
+          <tr data-owner='transition:{{.Id}}'>
             <td>{{template \"stamp\" .OccurredAt}}</td>
             <td>{{.Transition}}</td>
             <td>{{.Failures}}</td>
             <td>{{.Successes}}</td>
-            <td>{{if .Reason}}{{.Reason}}{{else}}&mdash;{{end}}</td>
-            <td>{{if .Detail}}{{.Detail}}{{else}}&mdash;{{end}}</td>
+            <td data-field='reason'>{{if .Reason}}{{.Reason}}{{else}}&mdash;{{end}}</td>
+            <td data-field='detail'>{{if .Detail}}{{.Detail}}{{else}}&mdash;{{end}}</td>
             <td>{{if .Notes}}{{.Notes}}{{else}}&mdash;{{end}}</td>
           </tr>
           {{end}}
@@ -122,7 +122,7 @@ const INCIDENTS_CONTENT = "{{define \"content\"}}
         </thead>
         <tbody>
           {{range .Notifications}}
-          <tr>
+          <tr data-owner='notification:{{.Id}}' data-notification='{{.Identity}}'>
             <th scope='row'>{{.Destination}}</th>
             <td>{{.Kind}}</td>
             <td>{{.Event}}</td>
@@ -162,7 +162,7 @@ const INCIDENTS_CONTENT = "{{define \"content\"}}
               {{end}}
             </td>
             <td>{{if .LastStatus}}{{.LastStatus}}{{else}}&mdash;{{end}}</td>
-            <td>{{if .Detail}}{{.Detail}}{{else}}&mdash;{{end}}</td>
+            <td data-field='detail'>{{if .Detail}}{{.Detail}}{{else}}&mdash;{{end}}</td>
           </tr>
           {{end}}
         </tbody>
@@ -190,12 +190,12 @@ const INCIDENTS_CONTENT = "{{define \"content\"}}
         </thead>
         <tbody>
           {{range .Automations}}
-          <tr>
+          <tr data-owner='automation:{{.Id}}'>
             <th scope='row'>{{.Automation}}</th>
             <td>{{.Kind}}</td>
             <td>{{.Status}}</td>
             <td>{{if .StatusCode}}{{.StatusCode}}{{else}}&mdash;{{end}}</td>
-            <td>{{if .Detail}}{{.Detail}}{{else}}&mdash;{{end}}</td>
+            <td data-field='detail'>{{if .Detail}}{{.Detail}}{{else}}&mdash;{{end}}</td>
           </tr>
           {{end}}
         </tbody>
@@ -222,12 +222,12 @@ const INCIDENTS_CONTENT = "{{define \"content\"}}
       </thead>
       <tbody>
         {{range .Silences}}
-        <tr>
+        <tr data-owner='silence:{{.Id}}'>
           <th scope='row'>{{.Id}}</th>
           <td>{{.Scope}}</td>
           <td>{{if .StartsAt}}{{template \"stamp\" .StartsAt}} to {{else}}Until {{end}}{{template \"stamp\" .EndsAt}}</td>
           <td>{{.Status}}</td>
-          <td>{{if .Reason}}{{.Reason}}{{else}}&mdash;{{end}}</td>
+          <td data-field='reason'>{{if .Reason}}{{.Reason}}{{else}}&mdash;{{end}}</td>
         </tr>
         {{end}}
       </tbody>
@@ -280,6 +280,7 @@ pub struct IncidentSummary {
 }
 
 pub struct TransitionSummary {
+  pub id: int64,
   pub occurred_at: string,
   pub transition: string,
   pub failures: int,
@@ -299,6 +300,7 @@ pub struct AttemptSummary {
 }
 
 pub struct NotificationSummary {
+  pub identity: string,
   pub id: int64,
   pub destination: string,
   pub kind: string,
@@ -311,6 +313,7 @@ pub struct NotificationSummary {
 }
 
 pub struct AutomationSummary {
+  pub id: int64,
   pub automation: string,
   pub kind: string,
   pub status: string,
@@ -684,6 +687,7 @@ fn action_detail_label(reason: Option<string>, detail: Option<string>) -> string
 
 fn transition_summary(item: IncidentTransitionInfo) -> TransitionSummary {
   TransitionSummary {
+    id: item.id,
     occurred_at: format_utc_timestamp(item.occurred_at_ms),
     transition: f"{state_label(item.from_state)} → {state_label(item.to_state)}",
     failures: item.consecutive_failures,
@@ -711,6 +715,7 @@ fn notification_summary(
   })
   slices.Reverse(attempt_rows)
   NotificationSummary {
+    identity: f"{item.incident_id}:{item.destination}:{item.destination_kind}:{item.event_kind}:{item.created_at_ms}",
     id: item.id,
     destination: item.destination,
     kind: item.destination_kind,
@@ -728,6 +733,7 @@ fn notification_summary(
 
 fn automation_summary(item: AutomationInfo) -> AutomationSummary {
   AutomationSummary {
+    id: item.id,
     automation: item.automation,
     kind: item.kind,
     status: item.suppression_reason.map_or(

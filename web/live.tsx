@@ -19,7 +19,7 @@ export function startLive(doc: Document, fetchFn: typeof fetch, view: LiveView) 
   const liveHost = doc.querySelector<HTMLElement>("[data-vigilo-live]");
   const bannerHost = doc.querySelector<HTMLElement>("[data-vigilo-banner]");
   const announceHost = doc.querySelector<HTMLElement>("[data-vigilo-announce]");
-  if (!liveHost || !bannerHost || !announceHost) return undefined;
+  if (!liveHost || !bannerHost || !announceHost) return;
 
   let paused = false;
   let conn: Connection = { kind: "connecting" };
@@ -27,12 +27,14 @@ export function startLive(doc: Document, fetchFn: typeof fetch, view: LiveView) 
   let lastOkMs: number | undefined;
   const failures = () => (conn.kind === "disconnected" ? conn.failures : 0);
   const pillEl = <span class="pill">Connecting</span>;
-  const freshness = doc.createElement("details");
-  const ageLabel = doc.createElement("summary");
-  const updated = doc.createElement("small");
-  freshness.append(ageLabel, updated);
-  freshness.className = "freshness";
-  freshness.hidden = true;
+  const ageLabel = <summary />;
+  const updated = <small />;
+  const freshness = (
+    <details class="freshness" hidden>
+      {ageLabel}
+      {updated}
+    </details>
+  );
   const pauseBtn = (
     <button
       type="button"
@@ -62,22 +64,21 @@ export function startLive(doc: Document, fetchFn: typeof fetch, view: LiveView) 
   let timer: ReturnType<typeof setTimeout> | undefined;
   let inflight: AbortController | undefined;
   let lastBanner = "";
-  let destroyed = false;
-
-  const announce = (msg: string) => {
-    if (announceHost.textContent !== msg) announceHost.textContent = msg;
-  };
+  const lifecycle = new AbortController();
+  const { signal: lifetime } = lifecycle;
 
   const syncStatusUi = () => {
     const nowMs = Date.now();
     const eff = deriveConnectionState({ paused, conn: conn.kind, sinceMs: lastOkMs ?? connectedAt, nowMs });
     view.tick?.(eff, nowMs);
     const info = selectStatusMessage(eff, failures());
-    if (lastOkMs !== undefined && conn.kind !== "unauthorized") {
-      freshness.hidden = false;
-      const age = "Updated " + relativeTime(lastOkMs, nowMs);
+    const last = lastOkMs;
+    const show = last !== undefined && conn.kind !== "unauthorized";
+    freshness.toggleAttribute("hidden", !show);
+    if (show) {
+      const age = "Updated " + relativeTime(last, nowMs);
       if (ageLabel.textContent !== age) ageLabel.textContent = age;
-    } else freshness.hidden = true;
+    }
     for (const node of doc.querySelectorAll<HTMLElement>("time[data-relative]")) {
       const label = relativeTime(Number(node.dataset.relative), nowMs);
       if (node.firstChild && node.textContent !== label) node.firstChild.nodeValue = label;
@@ -93,7 +94,7 @@ export function startLive(doc: Document, fetchFn: typeof fetch, view: LiveView) 
     bannerHost.textContent = banner;
     if (lastBanner !== banner) {
       lastBanner = banner;
-      announce(banner || (paused ? "Live updates paused." : "Live updates resumed."));
+      announceHost.textContent = banner || (paused ? "Live updates paused." : "Live updates resumed.");
     }
   };
 
@@ -104,9 +105,11 @@ export function startLive(doc: Document, fetchFn: typeof fetch, view: LiveView) 
     }
   }
 
+  const inactive = () => lifetime.aborted || doc.visibilityState === "hidden" || conn.kind === "unauthorized";
+
   function scheduleNext() {
     clearTimer();
-    if (destroyed || paused || doc.visibilityState === "hidden" || conn.kind === "unauthorized") return;
+    if (paused || inactive()) return;
     timer = setTimeout(() => void poll(), nextBackoffMs(failures()));
   }
 
@@ -133,7 +136,7 @@ export function startLive(doc: Document, fetchFn: typeof fetch, view: LiveView) 
   }
 
   async function poll(force = false) {
-    if (destroyed || doc.visibilityState === "hidden" || conn.kind === "unauthorized") return;
+    if (inactive()) return;
     if (!force && paused) return;
     clearTimer();
     inflight?.abort();
@@ -167,10 +170,11 @@ export function startLive(doc: Document, fetchFn: typeof fetch, view: LiveView) 
   const pop = () => {
     if (conn.kind !== "unauthorized") view.popstate?.();
   };
-  doc.defaultView?.addEventListener("popstate", pop);
-  doc.addEventListener("visibilitychange", onVisibility);
-  doc.addEventListener("click", followRow);
-  doc.addEventListener("auxclick", followRow);
+  const options = { signal: lifetime };
+  doc.defaultView?.addEventListener("popstate", pop, options);
+  doc.addEventListener("visibilitychange", onVisibility, options);
+  doc.addEventListener("click", followRow, options);
+  doc.addEventListener("auxclick", followRow, options);
   const tickTimer = setInterval(syncStatusUi, 1000);
 
   if (doc.visibilityState !== "hidden") void poll();
@@ -180,14 +184,10 @@ export function startLive(doc: Document, fetchFn: typeof fetch, view: LiveView) 
     loader,
     refresh: () => poll(true),
     destroy() {
-      destroyed = true;
+      lifecycle.abort();
       inflight?.abort();
       clearTimer();
       clearInterval(tickTimer);
-      doc.defaultView?.removeEventListener("popstate", pop);
-      doc.removeEventListener("visibilitychange", onVisibility);
-      doc.removeEventListener("click", followRow);
-      doc.removeEventListener("auxclick", followRow);
     },
   };
 }

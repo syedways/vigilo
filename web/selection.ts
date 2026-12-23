@@ -1,17 +1,4 @@
-import { evidenceKeys } from "./dom";
-
 const hidden = "[hidden],.sr-only,details:not([open]) > :not(summary)";
-
-function uniqueOwner(root: Element, owner: HTMLElement) {
-  const key = owner.dataset.owner!;
-  const sample = evidenceKeys.get(owner);
-  return () => {
-    const matches = [...root.querySelectorAll('[data-owner="' + CSS.escape(key) + '"]')].filter(
-      (item) => evidenceKeys.get(item) === sample,
-    );
-    return matches.length === 1 ? matches[0] : undefined;
-  };
-}
 
 // Resolve both endpoints against the same visible fields, even when the browser
 // keeps a native range alive in a reused row. Never guess among duplicate owners.
@@ -33,17 +20,24 @@ export function rememberSelection(root: Element) {
     const parent = node instanceof Element ? node : node.parentElement;
     const owner = parent?.closest<HTMLElement>("[data-owner]");
     if (!owner || !parent || !root.contains(owner)) return;
-    const locate = uniqueOwner(root, owner);
+    const selector = '[data-owner="' + CSS.escape(owner.dataset.owner!) + '"]';
     const tag = parent.tagName;
     const text = parent.textContent;
     const role = (el: Element) => el.closest<HTMLElement>("[data-field]")?.dataset.field ?? el.closest("td")?.cellIndex;
     const field = role(parent);
+    const named = parent.hasAttribute("data-field");
+    const version = owner.dataset.version;
+    const common = range.commonAncestorContainer;
+    if (!owner.contains(common)) return () => undefined;
+    const metadata = parent.closest("th")?.contains(common);
     function resolve() {
-      const item = locate();
-      if (!item) return;
-      const matches = [item, ...item.querySelectorAll(tag)].filter(
+      const owners = root.querySelectorAll<HTMLElement>(selector);
+      const item = owners[0];
+      if (!item || owners.length !== 1 || (!metadata && item.dataset.version !== version)) return;
+      const candidates = named ? "[data-field]" : tag;
+      const matches = [item, ...item.querySelectorAll(candidates)].filter(
         (el) =>
-          el.tagName === tag &&
+          (named || el.tagName === tag) &&
           role(el) === field &&
           el.closest("[data-owner]") === item &&
           !el.closest(hidden) &&
@@ -76,14 +70,14 @@ export function rememberSelection(root: Element) {
       next.setStart(a.node, a.offset);
       next.setEnd(b.node, b.offset);
       if (next.toString() === selected) {
+        const [anchor, focus] = backward ? [b, a] : [a, b];
         if (
-          selection.rangeCount &&
-          selection.getRangeAt(0) === range &&
-          !range.compareBoundaryPoints(Range.START_TO_START, next) &&
-          !range.compareBoundaryPoints(Range.END_TO_END, next)
+          selection.anchorNode === anchor.node &&
+          selection.anchorOffset === anchor.offset &&
+          selection.focusNode === focus.node &&
+          selection.focusOffset === focus.offset
         )
           return;
-        const [anchor, focus] = backward ? [b, a] : [a, b];
         selection.setBaseAndExtent(anchor.node, anchor.offset, focus.node, focus.offset);
         return;
       }
@@ -97,8 +91,8 @@ export function rememberSelection(root: Element) {
 export function rememberView(root: Element, fallback = "#check-search") {
   const doc = root.ownerDocument;
   const selection = rememberSelection(root);
-  const active =
-    doc.activeElement instanceof HTMLElement && root.contains(doc.activeElement) ? doc.activeElement : null;
+  const current = doc.activeElement;
+  const active = current instanceof HTMLElement && root.contains(current) ? current : null;
   const key = active?.dataset.focus;
   const id = active?.id;
   const open = Array.from(root.querySelectorAll("details[open] > summary[id]"), (n) => n.id);

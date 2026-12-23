@@ -181,6 +181,32 @@ describe("Live Sources", () => {
     }
   });
 
+  it("separates source run evidence from stable check metadata", async () => {
+    const ui = createDomHarness("sources");
+    ui.main.innerHTML = "<div data-vigilo-sources></div>";
+    const current = { ...latest };
+    const live = initSources(document, async () => jsonResponse({ sources: [{ ...nas, checks: [{ ...backup, latest: current }] }] }))!;
+    const selection = document.getSelection()!;
+    try {
+      await live.refresh();
+      for (const selector of ["a", "td:nth-child(4)"]) {
+        const field = ui.main.querySelector(selector)!;
+        const range = document.createRange();
+        range.selectNodeContents(field);
+        selection.removeAllRanges();
+        selection.addRange(range);
+        expect(selection.toString()).toBe(selector === "a" ? "backup" : "copy exit 23");
+        current.run_id += "a";
+        await live.refresh();
+        expect(selection.toString()).toBe(selector === "a" ? "backup" : "");
+      }
+    } finally {
+      selection.removeAllRanges();
+      live.destroy();
+      ui.restoreGlobal();
+    }
+  });
+
   it("filters overdue checks independently of the outcome and restores focus if a row disappears", async () => {
     const ui = createDomHarness("sources");
     ui.main.innerHTML = "<div data-vigilo-sources></div>";
@@ -1368,7 +1394,7 @@ describe("Interactive dashboard", () => {
   const action = { suppression_reason: null, completed_at_ms: null };
   const result = { duration_ms: null, status_code: null, error_code: null, detail: null };
   const notification = { ...action, event_kind: "open", destination: "alerts", destination_kind: "ntfy", last_status_code: null, last_error: null, next_attempt_at_ms: null };
-  const automation = { ...action, ...result, kind: "http_get", attempted_at_ms: null };
+  const automation = { id: 1, ...action, ...result, kind: "http_get", attempted_at_ms: null };
 
   it("keeps selected text with its visible evidence owner through replacement", () => {
     const ui = createDomHarness("incidents");
@@ -1424,6 +1450,30 @@ describe("Interactive dashboard", () => {
           expect(selection.toString()).toBe("Open target");
           expect(ui.main.querySelector("a")!.contains(selection.anchorNode)).toBe(true);
         } else expect(selection.isCollapsed).toBe(true);
+      }
+    } finally {
+      selection.removeAllRanges();
+      ui.restoreGlobal();
+    }
+  });
+
+  it("keeps a nested field but does not rebind a range across different observations", () => {
+    const ui = createDomHarness("checks");
+    const selection = document.getSelection()!;
+    const rows = '<article data-owner="check:a"><span data-field="name"><a>API</a></span></article>' +
+      '<article data-owner="check:b" data-version="1">failure</article><article data-owner="check:c">last</article>';
+    try {
+      for (const across of [false, true]) {
+        ui.main.innerHTML = rows;
+        const range = document.createRange();
+        range.selectNodeContents(ui.main.querySelector("a")!);
+        if (across) range.setEnd(ui.main.lastElementChild!.firstChild!, 4);
+        selection.removeAllRanges();
+        selection.addRange(range);
+        const restore = rememberSelection(ui.main);
+        ui.main.innerHTML = rows.replace('version="1"', 'version="2"');
+        restore?.();
+        expect(selection.toString()).toBe(across ? "" : "API");
       }
     } finally {
       selection.removeAllRanges();
@@ -1593,17 +1643,17 @@ describe("Interactive dashboard", () => {
           ] });
         case "/api/v1/automations":
           return jsonResponse({
-            automations: ["succeeded", "failed", "uncertain", "suppressed", "dry_run"].map(status => ({
-              ...automation, incident_id: Number(q.get("incident")), automation: conflict === "automation" ? "wake" : "wake-" + status, kind: "http_get", status, created_at_ms: now,
+            automations: ["succeeded", "failed", "uncertain", "suppressed", "dry_run"].map((status,i) => ({
+              ...automation, id: i+1, incident_id: Number(q.get("incident")), automation: conflict === "automation" ? "wake" : "wake-" + status, kind: "http_get", status, created_at_ms: now,
             })),
             next_cursor: "a+1",
           });
         default:
           if (pathname.endsWith("/transitions")) return jsonResponse({ next_cursor: null, transitions: [
-            { ...incident, source: conflict === "transition" ? "other" : incident.source, incident_id: Number(pathname.split("/")[4]), occurred_at_ms: now, from_state: "pending", to_state: "firing" },
-            { ...incident, incident_id: Number(pathname.split("/")[4]), occurred_at_ms: now - 500, from_state: "unknown", to_state: "pending" },
+            { ...incident, id: 100, source: conflict === "transition" ? "other" : incident.source, incident_id: Number(pathname.split("/")[4]), occurred_at_ms: now, from_state: "pending", to_state: "firing" },
+            { ...incident, id: 99, incident_id: Number(pathname.split("/")[4]), occurred_at_ms: now - 500, from_state: "unknown", to_state: "pending" },
             ...Array.from({ length: olderTransitions ? 9 : 0 }, (_, i) => ({
-              ...incident, incident_id: 2, occurred_at_ms: now - 1000 - i, from_state: "unknown", to_state: "pending",
+              ...incident, id: 98-i, incident_id: 2, occurred_at_ms: now - 1000 - i, from_state: "unknown", to_state: "pending",
             })),
           ] });
           throw new Error("unexpected request " + path);
@@ -1880,7 +1930,7 @@ describe("Interactive dashboard", () => {
             return jsonResponse({ ...row, state: "recovered", recovered_at_ms: 2000 });
           case "/api/v1/incidents/4/transitions":
             return jsonResponse({ next_cursor: null, transitions: evidence === "transition" ? [
-              { ...evidenceFields, incident_id: 4, from_state: "firing", to_state: "recovered", occurred_at_ms: 2000 },
+              { ...evidenceFields, id: 1, incident_id: 4, from_state: "firing", to_state: "recovered", occurred_at_ms: 2000 },
             ] : [] });
           case "/api/v1/notifications":
             return jsonResponse({ next_cursor: null, notifications: evidence === "notification" || evidence === "superseded opening" ? [{
@@ -2228,9 +2278,11 @@ describe("Interactive dashboard", () => {
     "preserves %s during takeover and flags exceptions beyond the first ten rows", async selector => {
     const ui = createDomHarness("incidents", "http://localhost/incidents?incident=4");
     const host = ui.main.querySelector("[data-vigilo-incidents]")!;
-    host.innerHTML = '<details open><summary id="attempts-7" tabindex="0">1/2</summary><table><tr><td>Server attempt</td></tr></table></details>';
+    host.innerHTML = '<article data-owner="notification:7" data-notification="4:alerts:ntfy:open:2000"><details open><summary id="attempts-7" tabindex="0">1/2</summary><table><tr><td>Server attempt</td></tr></table></details></article>';
+    let destination = "alerts";
     let failAttempts = true;
     let firstCount = 1;
+    let pending: Promise<void> | undefined;
     let attemptRequests = 0;
     host.insertAdjacentHTML("beforeend", '<a id="incident-4" href="?incident=4">4</a><a id="older-firing" href="?cursor=old">Older</a>');
     ui.main.querySelector<HTMLElement>(selector)!.focus();
@@ -2255,20 +2307,21 @@ describe("Interactive dashboard", () => {
         case "/api/v1/incidents/4/transitions": return jsonResponse({ transitions: [], next_cursor: null });
         case "/api/v1/notifications":
           return jsonResponse({ next_cursor: null, notifications: incidents.map((_, i) => ({
-            ...notification, destination: i === 1 ? "pager" : "alerts", incident_id: 4, id: shifted ? (i === 10 ? 7 : 8 + i) : 7 + i, created_at_ms: 2000,
+            ...notification, destination: (shifted ? i === 0 : i === 1) ? "pager" : destination, incident_id: 4, id: shifted ? (i === 10 ? 7 : 8 + i) : 7 + i, created_at_ms: 2000,
             attempt_count: shifted ? 2 : i === 0 ? firstCount : i < 10 ? 1 : attemptsMade, max_attempts: 2, status: i < 10 ? "sent" : delivery,
             last_status_code: i === 10 && delivery === "pending" && attemptsMade ? 503 : null,
             next_attempt_at_ms: i === 10 && delivery === "pending" ? 3000 : null,
           })) });
         case "/api/v1/notifications/7/attempts":
           attemptRequests++;
+          if (pending) await pending;
           if (failAttempts) return jsonResponse({}, 503);
           return jsonResponse({ attempts: [
             { ...result, notification_id: 7, attempt_number: 1, attempted_at_ms: 1000, outcome: "interrupted" },
           ] });
         case "/api/v1/automations":
           return jsonResponse({ next_cursor: null, automations: incidents.map((_, i) => ({
-            ...automation, incident_id: 4, automation: "wake-" + i, created_at_ms: 2000,
+            ...automation, id: i+1, incident_id: 4, automation: "wake-" + i, created_at_ms: 2000,
             status: i < 10 ? "succeeded" : "uncertain",
           })) });
         default: throw new Error("unexpected request " + path);
@@ -2282,6 +2335,12 @@ describe("Interactive dashboard", () => {
       expect(host.textContent).toContain("Server attempt");
       expect(host.textContent).toContain("Could not load attempts");
       const retry = () => host.querySelector<HTMLButtonElement>("#retry-7")!;
+      destination = "reassigned";
+      await live.refresh();
+      expect(ui.live.textContent).toContain("Disconnected");
+      expect(host.textContent).not.toContain("reassigned");
+      expect(host.textContent).toContain("Server attempt");
+      destination = "alerts";
       retry().focus();
       const before = attemptRequests;
       for (firstCount of [2, 1]) {
@@ -2345,6 +2404,31 @@ describe("Interactive dashboard", () => {
       expect(toggle().textContent).toContain("needs attention");
       toggle().click();
       expect(host.querySelector("#retry-7")?.closest("[hidden]")).toBeNull();
+      const staleRetry = retry();
+      const delayed = Promise.withResolvers<void>();
+      pending = delayed.promise;
+      staleRetry.click();
+      await Bun.sleep(0);
+      const started = attemptRequests;
+      shifted = false;
+      destination = "reassigned";
+      await live.refresh();
+      expect(ui.live.textContent).toContain("Disconnected");
+      expect(host.textContent).toContain("interrupted");
+      destination = "alerts";
+      firstCount = 0;
+      await live.refresh();
+      expect(host.querySelector("#attempts-7")).toBeNull();
+      firstCount = 1;
+      await live.refresh();
+      staleRetry.click();
+      failAttempts = false;
+      delayed.resolve();
+      await Bun.sleep(0);
+      expect(host.querySelector("#attempts-7")?.getAttribute("aria-expanded")).toBe("false");
+      expect(host.querySelector('[data-owner="attempt:7:1"]')).toBeNull();
+      expect(retry()).toBeNull();
+      expect(attemptRequests).toBe(started);
     } finally {
       live.destroy();
       ui.restoreGlobal();
@@ -3444,6 +3528,13 @@ describe("Interactive dashboard", () => {
       await resize(63);
       expect(document.activeElement?.getAttribute("aria-label")).toBe(focused);
       expect(slotReadout()).toBe(hovered);
+      apiHistoryPage1.samples = [success, success];
+      await handle.refresh();
+      slots()[1].focus();
+      apiHistoryPage1.samples = [success];
+      await handle.refresh();
+      expect(document.activeElement).toBe(checksHarness.main.querySelector(".history-section"));
+      expect(slotReadout()).not.toBe(slots()[0].getAttribute("aria-label"));
 
       apiHistoryPage1.samples = Array.from({ length: 100 }, (_, i) => ({
         ...(i === 49 ? currentSample : success), checked_at_ms: now - i * 1000,

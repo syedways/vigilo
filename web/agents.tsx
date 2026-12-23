@@ -25,6 +25,7 @@ export function initAgents(doc: Document = document, fetchFn: typeof fetch = fet
           key={agent.name}
           data-agent-name={agent.name}
           data-owner={"agent:" + agent.name}
+          data-version={agent.last_contact_ms && new Date(agent.last_contact_ms).toISOString()}
           hidden={hidden}
           tabIndex={-1}>
           <th scope="row">{agent.name}</th>

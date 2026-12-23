@@ -70,7 +70,7 @@ const CHECKS_CONTENT = "{{define \"content\"}}
         </thead>
         <tbody>
           {{range .Samples}}
-          <tr>
+          <tr data-owner='sample:{{$.Selected}}:{{.Source}}:{{.At}}:{{.Run}}'>
             <td>{{template \"stamp\" .CheckedAt}}</td>
             <td>{{.Outcome}}</td>
             <td>{{if .Reason}}{{.Reason}}{{else}}&mdash;{{end}}</td>
@@ -172,6 +172,9 @@ pub struct CheckSummary {
 }
 
 pub struct CheckReading {
+  pub source: string,
+  pub at: int64,
+  pub run: string,
   pub checked_at: string,
   pub outcome: string,
   pub reason: string,
@@ -238,6 +241,9 @@ fn checks_page(snapshot: CheckSnapshot, params: url.Values) -> ChecksPage {
     duration: check.latest.map_or("—", probe_duration),
   })
   let readings = snapshot.samples.map(|sample| CheckReading {
+    source: sample.source,
+    at: sample.checked_at_ms,
+    run: sample.result.map_or("", |report| report.run_id),
     checked_at: format_utc_timestamp(sample.checked_at_ms),
     outcome: outcome_label(sample.outcome),
     reason: reason_label(sample.reason),

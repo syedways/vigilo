@@ -36,9 +36,11 @@ function chartReadout() {
 type SampleStats = ReturnType<typeof summarizeSamples>;
 
 function HistoryTable({
+  check,
   samples,
   emptyText = "No results in the loaded history.",
 }: {
+  check: string;
   samples: readonly Sample[];
   emptyText?: string | undefined;
 }) {
@@ -48,7 +50,9 @@ function HistoryTable({
       focus="samples"
       columns={["Time", "Result", "Reason", "HTTP status", "TLS expiry", "Duration", "Detail"]}>
       {samples.map((sample) => (
-        <tr evidenceKey={sampleKey(sample)} data-attention={sample.outcome === "down"}>
+        <tr
+          data-owner={["sample", check, sample.source, sample.checked_at_ms, sample.result?.run_id].join(":")}
+          data-attention={sample.outcome === "down"}>
           {[
             time(sample.checked_at_ms),
             outcomeLabel(sample),
@@ -93,18 +97,32 @@ function bindPoint(point: Element, samples: readonly Sample[]) {
   return point;
 }
 
+// Anonymous probes may be identical, including within one aggregated bar.
+function uniquePoint(chart: Element, key: string) {
+  let match: SVGElement | undefined;
+  for (const point of chart.querySelectorAll<SVGElement>("rect")) {
+    for (const sample of points.get(point) ?? []) {
+      if (sample !== key) continue;
+      if (match) return;
+      match = point;
+    }
+  }
+  return match;
+}
+
 // The last inspected point can differ from the keyboard focus after touch or hover.
 const inspected = new WeakMap<Element, string>();
 
 export function rememberInspection(host: HTMLElement) {
-  const keys = Array.from(host.querySelectorAll(".chart-readout"), (el) => inspected.get(el));
+  const keys = Array.from(host.querySelectorAll(".chart-readout"), (el) => {
+    const key = inspected.get(el);
+    return key && uniquePoint(el.previousElementSibling!, key) ? key : undefined;
+  });
   return () => {
     host.querySelectorAll(".chart-readout").forEach((readout, i) => {
       const key = keys[i];
       if (!key) return;
-      const point = Array.from(readout.previousElementSibling!.querySelectorAll("[aria-label]")).find((node) =>
-        points.get(node)?.includes(key),
-      );
+      const point = uniquePoint(readout.previousElementSibling!, key);
       if (point) {
         readout.textContent = point.getAttribute("aria-label");
         inspected.set(readout, key);
@@ -116,13 +134,15 @@ export function rememberInspection(host: HTMLElement) {
 export function chartFocus(active: Element | null, host: HTMLElement) {
   const keys = active && points.get(active);
   if (!keys) return;
+  const key = keyboard.get(active) ?? keys[0]!;
+  const unique = uniquePoint(active.parentElement!, key);
+  const selector = "." + active.getAttribute("class");
   return () => {
-    const items = Array.from(host.querySelectorAll<SVGElement>("." + active.getAttribute("class")));
-    const key = keyboard.get(active) ?? keys[0]!;
-    const item = items.find((node) => points.get(node)?.includes(key));
+    const first = host.querySelector<SVGElement>(selector);
+    const item = unique && first && uniquePoint(first.parentElement!, key);
     if (item) {
       keyboard.set(item, key);
-      items[0]!.tabIndex = -1;
+      first.tabIndex = -1;
       item.tabIndex = 0;
     }
     (item ?? host.querySelector<HTMLElement>(".history-section") ?? host).focus({ preventScroll: true });
@@ -369,6 +389,7 @@ export function CheckDetailPanel({
     const failures = filter === "failures" && samples.length > 0;
     const historyTable = (
       <HistoryTable
+        check={source!.id}
         samples={failures ? samples.filter((s) => s.outcome === "down") : samples}
         emptyText={failures ? "No failed samples in the loaded history." : undefined}
       />
@@ -402,7 +423,12 @@ export function CheckDetailPanel({
       </div>
 
       {messages.length > 0 ? (
-        <div class="diag-callout" data-tone={tone}>
+        <div
+          class="diag-callout"
+          data-tone={tone}
+          data-owner={["latest", source.id, latest?.source, latest?.checked_at_ms, detail?.latest?.result?.run_id].join(
+            ":",
+          )}>
           {messages.map((msg) => (
             <p>{msg}</p>
           ))}
