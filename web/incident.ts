@@ -74,10 +74,15 @@ export function incidentTitle(item: Incident) {
   return "#" + item.id + " " + item.check_name;
 }
 
+export function parentKey(item: Incident) {
+  return [item.id, item.check_id, item.source, item.opened_at_ms].join(":");
+}
+
 export function overviewSources(
   inventory: CheckInfo[],
   firing: Decoded<typeof isIncidents>,
   known: ReadonlyMap<string, string | null>,
+  previous: readonly Incident[],
 ) {
   const { incidents, next_cursor } = firing;
   // even a removed check can have a stored incident under its id.
@@ -88,6 +93,7 @@ export function overviewSources(
     sources.size !== incidents.length ||
     incidents.some(
       (item, index) =>
+        previous.some((old) => old.id === item.id && parentKey(old) !== parentKey(item)) ||
         (item.source !== "server" && !reportId(item.check_id)) ||
         !isFailure(item.source, item.reason, item.status_code) ||
         !matchesSource(known.get(item.check_id), item.source) ||

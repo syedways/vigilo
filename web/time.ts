@@ -50,7 +50,7 @@ export function time(ms: number | null): HTMLTimeElement | string;
 export function time(ms: number | null) {
   if (ms === null) return "—";
   const element = document.createElement("time");
-  element.setAttribute("datetime", new Date(ms).toISOString());
+  element.dateTime = new Date(ms).toISOString();
   element.textContent = localTime(ms);
   return element;
 }

@@ -113,17 +113,18 @@ export function initDashboard(doc: Document = document, fetchFn: typeof fetch = 
     pendingLink.toggleAttribute("hidden", !pending);
     pendingLink.textContent = pending ? pending + " pending" : "";
     incidentsCount.textContent = more ? "More than " + incidents.length : String(incidents.length);
-    incidentsCount.setAttribute("data-tone", incidents.length ? "bad" : "ok");
+    incidentsCount.dataset.tone = incidents.length ? "bad" : "ok";
     const offline = agents.filter((a) => agentStatus(a) === "offline").length;
     const never = agents.filter((a) => agentStatus(a) === "never_seen").length;
     onlineCount.textContent = `${agents.length - offline - never} / ${agents.length}`;
     agentNotes.textContent = offline || never ? `${offline} offline, ${never} never seen` : "All connected";
-    onlineCount.setAttribute("data-tone", offline || never ? "warn" : "ok");
+    onlineCount.dataset.tone = offline || never ? "warn" : "ok";
   }
-  let renderedIncidents: Incident[] = [];
+  let renderedIncidents = "";
   function renderIncidents() {
-    if (JSON.stringify(renderedIncidents) === JSON.stringify(state.incidents)) return;
-    renderedIncidents = state.incidents;
+    const next = JSON.stringify(state.incidents);
+    if (renderedIncidents === next) return;
+    renderedIncidents = next;
     const restore = rememberView(incidentsHost);
     incidentsHost.replaceChildren(
       ...state.incidents.map((item) => (
@@ -173,7 +174,7 @@ export function initDashboard(doc: Document = document, fetchFn: typeof fetch = 
     unauthorized() {
       sources.clear();
       kinds.clear();
-      renderedIncidents = [];
+      renderedIncidents = "";
       state.incidents = [];
       state.checks = [];
       state.agents = [];
@@ -185,7 +186,7 @@ export function initDashboard(doc: Document = document, fetchFn: typeof fetch = 
         load("/api/v1/incidents?state=firing&limit=3", isIncidents),
       ]);
       signal.throwIfAborted();
-      const incidents = overviewSources(status.checks, firing, sources);
+      const incidents = overviewSources(status.checks, firing, sources, state.incidents);
       const next = inventorySources(status.checks, sources, incidents);
       const nextKinds = inventoryKinds(status.checks, kinds, firing.incidents);
       for (const [id, source] of next) sources.set(id, source);

@@ -9,6 +9,7 @@ import { type Load, startLive } from "./live";
 import { cursor, formatUptime, formatDurationMs, reasonLabel, record, nonnegative, identity, timestamp } from "./model";
 import {
   type Incident,
+  parentKey,
   incidentTitle,
   isIncident,
   isIncidents,
@@ -208,10 +209,6 @@ function requireUniqueIds(ids: (number | string)[]) {
 
 function identityOf(n: Notification) {
   return [n.incident_id, n.destination, n.destination_kind, n.event_kind, n.created_at_ms, n.max_attempts].join(":");
-}
-
-function parentKey(item: Incident) {
-  return [item.id, item.check_id, item.source, item.opened_at_ms].join(":");
 }
 
 function requireSameIncident(key: string, item: Incident) {

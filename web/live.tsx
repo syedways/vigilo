@@ -84,7 +84,7 @@ export function startLive(doc: Document, fetchFn: typeof fetch, view: LiveView) 
       if (node.firstChild && node.textContent !== label) node.firstChild.nodeValue = label;
     }
     pillEl.textContent = info.label;
-    pillEl.setAttribute("data-tone", info.tone);
+    pillEl.dataset.tone = info.tone;
     pauseBtn.textContent = paused ? "Resume" : "Pause";
     pauseBtn.setAttribute("aria-pressed", String(paused));
 

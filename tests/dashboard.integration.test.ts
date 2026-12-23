@@ -2898,6 +2898,55 @@ describe("Interactive dashboard", () => {
     }
   });
 
+  it("binds Overview selection and timestamp disclosure to the original incident", async () => {
+    const ui = createDomHarness("overview");
+    const checks = [backup, { ...backup, id: "other" }];
+    let items = [incident];
+    const live = initDashboard(document, async path => jsonResponse(path === overviewPath
+      ? { incidents: items, next_cursor: null }
+      : { captured_at_ms: 3000, checks, agents: [], server }))!;
+    const selection = document.getSelection()!;
+    try {
+      await live.refresh();
+      const reason = () => ui.main.querySelector(".open-incidents article strong")!;
+      const opened = () => ui.main.querySelector<HTMLElement>("#opened-4")!;
+      opened().click();
+      opened().focus();
+      const range = document.createRange();
+      range.selectNodeContents(reason());
+      selection.removeAllRanges();
+      selection.addRange(range);
+      const text = selection.toString();
+      expect(text).toBeTruthy();
+      const other = { ...incident, check_id: "other" };
+      for (const changed of [other, { ...incident, opened_at_ms: 1001 }]) {
+        items = [changed];
+        await live.refresh();
+        expect(ui.live.textContent).toContain("Disconnected");
+        expect(selection.toString()).toBe(text);
+        expect(opened().closest("details")?.open).toBe(true);
+        expect(document.activeElement).toBe(opened());
+      }
+      items = [{ ...incident, consecutive_failures: 2 }];
+      await live.refresh();
+      expect(ui.live.textContent).toContain("Live");
+      expect(selection.toString()).toBe(text);
+      expect(opened().closest("details")?.open).toBe(true);
+      items = [];
+      await live.refresh();
+      expect(ui.main.querySelector("#opened-4")).toBeNull();
+      items = [other];
+      await live.refresh();
+      expect(ui.live.textContent).toContain("Live");
+      expect(opened().closest("details")?.open).toBe(false);
+      expect(selection.toString()).toBe("");
+    } finally {
+      selection.removeAllRanges();
+      live.destroy();
+      ui.restoreGlobal();
+    }
+  });
+
   it("keeps the last valid overview when either inventory or incident relationships are invalid", async () => {
     const ui = createDomHarness("overview");
     const status = { captured_at_ms: 3000, checks: [backup], agents: [], server };
