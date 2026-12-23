@@ -156,10 +156,8 @@ fn reminder_deadline(
   now: int64,
 ) -> (Option<int64>, bool) {
   match (interval, deadline) {
-    (Some(interval), Some(due)) if now >= due => {
-      let steps = (now - due) / interval + 1
-      (Some(due + steps * interval), true)
-    },
+    // a late reminder starts a full interval, even just before a missed boundary.
+    (Some(interval), Some(due)) if now >= due => (Some(now + interval), true),
     (Some(_), Some(due)) => (Some(due), false),
     (Some(interval), None) => (Some(now + interval), false),
     (None, _) => (None, false),

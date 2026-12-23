@@ -456,6 +456,85 @@ it("retries transient errors, fails permanent errors, marks slow automations unc
   }, 15_000);
 }, 50_000);
 
+it("hands delivery to one monitor at a time and rolls back a pending retry", async () => {
+  await using fixture = await mkdtempDisposable(fixturePrefix);
+  const deliveries: string[] = [];
+  let reject = false;
+  function receiver(name: string) {
+    return localReceiver(req => {
+      deliveries.push(name + " " + req.headers.get("x-vigilo-event-id"));
+      return new Response(null, { status: reject ? 503 : 204 });
+    });
+  }
+  using previous = receiver("previous");
+  using candidate = receiver("candidate");
+
+  async function monitor(name: string, port: number) {
+    const dir = join(fixture.path, name);
+    await mkdir(dir);
+    const { sources, check, report } = await reporter(dir);
+    return {
+      report,
+      config: (dry_run: boolean) => writeConfig(dir, {
+        auth: "none",
+        storage: { path: join(dir, "state.db") },
+        actions: { dry_run, initial_backoff: "30s" },
+        sources,
+        checks: { api: { ...check, failure_threshold: 1, recovery_threshold: 1 } },
+        notifications: { hook: { kind: "webhook", method: "POST", url: `http://127.0.0.1:${port}/` } },
+      }),
+    };
+  }
+  const old = await monitor("previous", previous.port);
+  const trial = await monitor("candidate", candidate.port);
+
+  // Start the silent monitor first, and stop the sender before changing ownership.
+  async function outage(sender: typeof old, silent: typeof old, incident: number) {
+    await checkServer(await silent.config(true), "SIGTERM", async shadow => {
+      await checkServer(await sender.config(false), "SIGTERM", async live => {
+        for (const outcome of ["failure", "success"] as const) {
+          await silent.report(shadow, "api", outcome);
+          await sender.report(live, "api", outcome);
+          const event = outcome === "failure" ? "open" : "recover";
+          const event_id = `incident:${incident}:${event}:hook`;
+          expect((await notifications(shadow))[0]).toMatchObject({ event_id, status: "dry_run", attempt_count: 0 });
+          const status = reject ? "pending" : "sent";
+          await waitFor(async () => {
+            const [row] = await notifications(live);
+            return row?.event_id === event_id && row.status === status && row.attempt_count === 1 ? true : undefined;
+          }, `${event_id} ${status}`);
+          if (reject) return; // stop during backoff, before recovery
+        }
+      });
+    });
+  }
+
+  await outage(old, trial, 1);
+  await outage(trial, old, 2);
+  reject = true;
+  await outage(trial, old, 3);
+  reject = false;
+  // Close the retry before returning ownership. Reconcile the outstanding outage silently.
+  for (const copy of [trial, old]) {
+    await checkServer(await copy.config(true), "SIGTERM", async address => {
+      expect((await notifications(address))[0]).toMatchObject({
+        event_id: "incident:3:open:hook", status: "dry_run", next_attempt_at_ms: null,
+        attempt_count: copy === trial ? 1 : 0,
+      });
+      await copy.report(address, "api", "success");
+    });
+  }
+  await outage(old, trial, 4);
+  await outage(trial, old, 5);
+  expect(deliveries).toEqual([
+    "previous incident:1:open:hook", "previous incident:1:recover:hook",
+    "candidate incident:2:open:hook", "candidate incident:2:recover:hook",
+    "candidate incident:3:open:hook",
+    "previous incident:4:open:hook", "previous incident:4:recover:hook",
+    "candidate incident:5:open:hook", "candidate incident:5:recover:hook",
+  ]);
+}, 30_000);
+
 it("prevents stale retries on recovery, dry-run restarts, silenced recoveries, and changed destinations", async () => {
   await using fixture = await mkdtempDisposable(fixturePrefix);
   const dir = fixture.path;

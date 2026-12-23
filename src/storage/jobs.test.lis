@@ -341,6 +341,86 @@ fn queued_failure_uses_the_silence_at_the_effective_transition_time() -> Result<
 }
 
 #[test]
+fn observer_spaces_late_reminders_and_retires_interrupted_delivery() -> Result<(), error> {
+  let (connection, cleanup) = test_database()?
+  let mut db = connection
+  defer cleanup()
+  let ctx = context.Background()
+  let timeout: int64 = 300000
+  let interval: int64 = 21600000
+  let base = expected_job("progress", Some(timeout), None)
+  let assert [rule] = cooldown_observation(base.id).dispatch.notifications
+  let job = Job {
+    policy: IncidentPolicy {
+      failure_threshold: 1,
+      reminder_interval_ms: Some(interval),
+      ..base.policy,
+    },
+    dispatch: DispatchPlan {
+      notifications: [
+        NotificationRule {
+          events: [EventKind.Open, EventKind.Reminder, EventKind.Recover],
+          cooldown_ms: 0,
+          ..rule,
+        },
+      ],
+      ..,
+    },
+    ..base,
+  }
+  register_checks(db, ctx, owners_for([job]), START_MS)?
+  let opened = START_MS + timeout
+  let _ = process_jobs(db, ctx, [job], opened - 1)?
+  let assert None = claim_due_notification(db, ctx, opened - 1)?
+  let _ = process_jobs(db, ctx, [job], opened)?
+  let assert Some(first) = claim_due_notification(db, ctx, opened)?
+  assert first.event_kind == EventKind.Open
+  record_notification_attempt(db, ctx, sent_attempt(first.id, opened, 1))?
+
+  // a delayed scan just before the next boundary must not send twice in a second.
+  let late = opened + 2 * interval - 1
+  let assert [] = due_jobs(db, ctx, opened + interval - 1)?
+  let assert ["progress"] = due_jobs(db, ctx, opened + interval)?
+  let _ = process_jobs(db, ctx, [job], late)?
+  let assert Some(reminder) = claim_due_notification(db, ctx, late)?
+  assert reminder.event_id == "incident:1:reminder:1:hook"
+  let next = late + interval
+  let assert [] = due_jobs(db, ctx, next - 1)?
+  let assert ["progress"] = due_jobs(db, ctx, next)?
+
+  // roll back while the receiver's response is unknown, then promote again.
+  let mut targets = Map.new<string, string>()
+  targets["hook"] = rule.destination_fingerprint
+  reconcile_actions_on_startup(db, ctx, late + 1, true, targets)?
+  reconcile_actions_on_startup(db, ctx, late + 2, false, targets)?
+  let assert Some(closed) = notification_by_id(db, ctx, reminder.id)?
+  assert closed.status == NotificationStatus.DryRun
+  assert closed.attempt_count == 1
+  assert closed.next_attempt_at_ms.is_none()
+  let assert None = claim_due_notification(db, ctx, next - 1)?
+  let _ = process_jobs(db, ctx, [job], next)?
+  let assert Some(fresh) = claim_due_notification(db, ctx, next)?
+  assert fresh.event_id == "incident:1:reminder:2:hook"
+  let retry = next + 30000
+  record_notification_attempt(
+    db,
+    ctx,
+    retry_attempt(fresh.id, 1, next, 1, retry),
+  )?
+  reconcile_actions_on_startup(db, ctx, next + 2, true, targets)?
+  reconcile_actions_on_startup(db, ctx, next + 3, false, targets)?
+  let assert None = claim_due_notification(db, ctx, retry + 1)?
+
+  let success = completed_job(job, "back", retry + 2, "success")
+  let _ = process_jobs(db, ctx, [success], retry + 2)?
+  let assert Some(recovery) = claim_due_notification(db, ctx, retry + 2)?
+  assert recovery.event_kind == EventKind.Recover
+  record_notification_attempt(db, ctx, sent_attempt(recovery.id, retry + 2, 1))?
+  let assert None = claim_due_notification(db, ctx, next + interval)?
+  Ok(())
+}
+
+#[test]
 fn reminders_reuse_the_latest_failure_evidence() -> Result<(), error> {
   let (connection, cleanup) = test_database()?
   let mut db = connection
