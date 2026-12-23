@@ -67,6 +67,27 @@ Run `mise run verify` before submitting changes. After changing monitoring
 routes or response types, run `mise run openapi` first and review the
 generated `site/public/openapi.json`.
 
+### Measure storage and recovery
+
+On x86-64 Linux, run the opt-in capacity test in a disposable NixOS VM.
+
+```sh
+nix build -L --no-link .#capacity-emulated
+```
+
+Add `--rebuild` for fresh measurements when the result is cached. The build
+log prints JSON with database and index sizes, write-ahead log (WAL) size,
+free space, peak server RSS and latency during concurrent reads and reports.
+Indexes are part of the database size. The five-minute summary measures a
+separate probe-only model. Vigilo keeps the original history.
+
+The guest has one CPU, 512 MiB of RAM and a 512 MiB ext4 disk with 128 MiB
+reserved for other state. It seeds seven days of 23 probes every 30 seconds
+and four script results per minute, then uses the packaged server to test
+reporting, a full disk, retention on retry and an online backup restore.
+The disk errors during this drill are expected. Use your own traffic,
+evidence sizes and other services to assess deployment headroom.
+
 ### Preview the docs
 
 Run `mise run docs:preview` and open <http://localhost:8787/>. The Markdown source
