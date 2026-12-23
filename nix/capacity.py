@@ -4,6 +4,7 @@ import base64
 import errno
 import hashlib
 import json
+import math
 import os
 import shutil
 import sqlite3
@@ -14,6 +15,7 @@ from contextlib import closing, contextmanager
 from http.client import HTTPConnection
 from pathlib import Path
 from tempfile import TemporaryFile
+from threading import Barrier
 
 DB = Path("monitor.db")
 PROBES = [f"endpoint-{n:02}" for n in range(23)]
@@ -224,34 +226,43 @@ def workload(db):
     submit(latest["result"])
     assert latest["detail"] == f"script · passed · run {latest['result']['run_id']}"
 
+    start_pair = Barrier(2, timeout=30)
+
     def timed_read(path, key):
+        start_pair.wait()
         start = time.monotonic()
         body = read(path)
-        duration = elapsed(start)
+        end = time.monotonic()
         assert body[key]
-        return duration
+        return start, end
 
     # start a dashboard request alongside each batch, even on a slow guest.
-    timings = {"four_reports": []}
     paths = [
         ("status?view=summary", "checks"),
         (f"checks/{PROBES[0]}/history", "samples"),
     ]
+    timings = {path: [] for path, _ in paths}
+    timings["four_reports"] = []
     with ThreadPoolExecutor(1) as pool:
         for i, (path, key) in enumerate(paths * 20):
             batch = [observation(check, now(), f"live-{i}") for check in LOCAL]
             reader = pool.submit(timed_read, path, key)
+            start_pair.wait()
             start = time.monotonic()
             submit(batch)
-            timings["four_reports"].append(elapsed(start))
-            timings.setdefault(path, []).append(reader.result())
+            end = time.monotonic()
+            read_start, read_end = reader.result()
+            if read_start < end and start < read_end:
+                timings["four_reports"].append(round((end - start) * 1000, 2))
+                timings[path].append(round((read_end - read_start) * 1000, 2))
+    assert all(timings.values()), "no overlapping requests for a dashboard endpoint"
     assert db.execute(
         "SELECT count(*) FROM reporting_runs WHERE run_id LIKE 'live-%'"
     ).fetchone() == (160,)
     return {
         key: {
-            "count": len(values),
-            "p95": sorted(values)[len(values) * 95 // 100 - 1],
+            "overlapping_requests": len(values),
+            "p95": sorted(values)[math.ceil(len(values) * 0.95) - 1],
             "maximum": max(values),
         }
         for key, values in timings.items()
@@ -296,7 +307,6 @@ def full_disk(db):
     start = time.monotonic()
     submit(retry)
     cleanup = elapsed(start)
-    submit(retry)
     assert counts() == (0, 1)
     assert db.execute(
         "SELECT count(*) FROM check_results WHERE checked_at_ms BETWEEN ? AND ?",
@@ -306,6 +316,9 @@ def full_disk(db):
     assert samples[0]["result"] == retry
     assert samples[0]["detail"] == "script · passed · run retry"
     assert sum(sample["result"] == retry for sample in samples) == 1
+    submit(retry)
+    assert counts() == (0, 1)
+    assert read(f"checks/{LOCAL[1]}/history")["samples"] == samples
     wait_for(lambda: read("readiness")["ready"])
     assert request("/readyz", "") == b"ok\n"
     return cleanup
