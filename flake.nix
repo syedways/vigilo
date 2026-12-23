@@ -39,8 +39,17 @@
           isolation = suite: run (import ./nix/isolation { inherit vigilo launcher suite; });
         in
         {
-          nixos = run (import ./nix/test.nix { inherit module mkPlan; });
-          scheduled = run (import ./nix/scheduled-test.nix { inherit module vigilo mkPlan; });
+          nixos = run (import ./nix/test.nix { inherit module mkPlan requireKvm; });
+          scheduled = run (
+            import ./nix/scheduled-test.nix {
+              inherit
+                module
+                vigilo
+                mkPlan
+                requireKvm
+                ;
+            }
+          );
           isolation = pkgs.linkFarmFromDrvs "vigilo-isolation" (
             map isolation [
               "admission"

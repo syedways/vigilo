@@ -1,5 +1,6 @@
 {
   module,
+  requireKvm,
   mkPlan,
 }:
 { lib, pkgs, ... }:
@@ -37,7 +38,7 @@ let
       tokenFile = "/run/vigilo-host";
       serverUrl = "http://127.0.0.1:8080";
       interval = "1s";
-      reportWithin = "8s";
+      reportWithin = if requireKvm then "8s" else "20s";
       checks.data = {
         mount = "/mnt/data";
         writable = true;

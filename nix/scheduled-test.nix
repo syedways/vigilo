@@ -2,6 +2,7 @@
   module,
   mkPlan,
   vigilo,
+  requireKvm,
 }:
 { pkgs, lib, ... }:
 let
@@ -17,8 +18,9 @@ let
         id = "ready";
         failureThreshold = 1;
         reportWithin = "2m";
-        interval = "4s";
-        timeout = "4s";
+        # software emulation needs more time for the real service and its supervisor.
+        interval = if requireKvm then "4s" else "15s";
+        timeout = if requireKvm then "4s" else "10s";
         runtimeInputs = [
           pkgs.jq
           pkgs.coreutils
