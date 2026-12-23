@@ -546,7 +546,11 @@ value_file = "/run/secrets/vigilo-automation-token"
 A notification matches any listed check **or** any listed group. If both lists
 are empty, it matches every check. Automations always require explicit check IDs.
 By default, notifications cover openings and recoveries. To receive reminders,
-set a reminder interval and include `"reminder"` in `on`.
+set a reminder interval and include `"reminder"` in `on`. The first interval
+starts at opening. A late evaluation processes one due reminder and waits
+a full interval before the next. An upgrade preserves an existing deadline,
+so the first reminder after upgrading can arrive sooner. Delivery retries
+follow their own backoff.
 
 An active maintenance silence or firing dependency suppresses both types of action,
 including recovery. A recovery-only subscription works independently of the
@@ -649,7 +653,10 @@ Starting in this mode also closes pending notifications as `dry_run`. Switching 
 to live mode never retries those records. If Vigilo already attempted an
 opening in live mode, that attempt still qualifies the destination for a
 later live recovery. A purely simulated opening neither qualifies for a
-live recovery nor blocks a live opening through cooldown.
+live recovery nor blocks a live opening through cooldown. An incident that
+is still firing can generate new reminders after promotion. See
+[Switch notification delivery to Vigilo](/guides/switch-notifications/)
+for a handoff and rollback drill.
 
 See [Send ntfy notifications](/guides/ntfy-notifications/) and
 [Pair notifications with an automation](/guides/incident-automations/) for
