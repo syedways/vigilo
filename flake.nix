@@ -58,6 +58,7 @@
             ]
           );
           capacity = run (import ./nix/capacity.nix { inherit vigilo; });
+          observer = run (import ./nix/observer.nix { inherit module vigilo; });
         };
     in
     {
