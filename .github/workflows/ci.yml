@@ -164,7 +164,7 @@ jobs:
           names=$(nix eval --json .#checks.x86_64-linux --apply builtins.attrNames | jq -er '.[]')
           while IFS= read -r name; do
             case "$name" in
-              nixos|scheduled|capacity) job='NixOS VM tests' ;;
+              nixos|scheduled|capacity|observer) job='NixOS VM tests' ;;
               isolation) job='NixOS isolation' ;;
               *) job='Nix package tests' ;;
             esac

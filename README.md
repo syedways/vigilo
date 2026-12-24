@@ -72,6 +72,10 @@ test full-disk recovery in a disposable VM. The drill also advances the guest
 clock by eight days, interrupts cleanup and measures WAL size and free space
 as the server resumes and drains the backlog.
 
+Run `nix build -L --no-link .#observer-emulated` to rehearse independent
+observer outage detection, reminders, recovery and dry-run promotion across two
+disposable VMs.
+
 ### Preview the docs
 
 Run `mise run docs:preview` and open <http://localhost:8787/>. The Markdown source

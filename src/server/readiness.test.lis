@@ -1,8 +1,12 @@
 import "go:context"
+import "go:encoding/json"
+import "go:errors"
 import "go:net/http"
 import "go:net/http/httptest"
 import "go:time"
 
+import "agent"
+import "secret"
 import "storage"
 
 #[test]
@@ -122,4 +126,76 @@ fn evaluation_and_storage_must_progress_even_without_new_reports() {
   assert recovered.last_evaluation_at_ms == Some(late.UnixMilli())
   let assert Some(actions) = recovered.actions
   assert actions.last_attempt_outcome == Some("retryable_error")
+}
+
+#[test]
+fn heartbeat_discards_failed_sends_and_pauses_while_unready() -> Result<(), error> {
+  let (ctx, cancel) = context.WithCancel(context.Background())
+  defer cancel()
+  let ready = |at: int64| Readiness {
+    ready: true,
+    storage: "writable",
+    sampled_at_ms: Some(at),
+    overdue_probes: [],
+    ..,
+  }
+  let snapshots: Slice<Readiness> = [
+    ready(1000),
+    ready(1000),
+    Readiness {
+      ready: false,
+      storage: "writable",
+      sampled_at_ms: Some(1500),
+      overdue_probes: ["local"],
+      ..,
+    },
+    Readiness {
+      ready: false,
+      storage: "failed",
+      sampled_at_ms: Some(1800),
+      overdue_probes: [],
+      ..,
+    },
+    ready(2000),
+    ready(2000),
+    ready(3000),
+  ]
+  let mut index = 0
+  let mut sent: Slice<agent.JobResult> = []
+  let target = Heartbeat {
+    server_url: "https://observer.example",
+    source: "primary",
+    check: "progress",
+    token: secret.Source.File("/unused"),
+    interval: time.Millisecond,
+  }
+  target.run(
+    ctx,
+    || {
+      if index >= snapshots.length() {
+        cancel()
+        return snapshots[snapshots.length() - 1]
+      }
+      let next = snapshots[index]
+      index += 1
+      next
+    },
+    |_, body| {
+      let mut result = agent.JobResult { .. }
+      json.Unmarshal(body.bytes(), &result)?
+      sent = sent.append(result)
+      if sent.length() == 2 { return Err(errors.New("observer unreachable")) }
+      if sent.length() == 3 { cancel() }
+      Ok(())
+    },
+  )
+  assert index == snapshots.length()
+  let assert ["progress-1000", "progress-2000", "progress-3000"] = sent.map(
+    |r| r.run_id,
+  )
+  let assert [1000, 2000, 3000] = sent.map(|r| r.observed_at_ms)
+  assert sent.all(
+    |r| r.source == "primary" && r.check == "progress" && r.outcome == "success",
+  )
+  Ok(())
 }
