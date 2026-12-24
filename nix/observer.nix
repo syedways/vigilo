@@ -81,6 +81,9 @@ let
     signal.signal(signal.SIGTERM, stop)
     server.serve_forever()
   '';
+  rehearsalExitScript = pkgs.writeShellScript "vigilo-rehearsal-exit" ''
+    printf '%s:%s:%s' "$SERVICE_RESULT" "$EXIT_CODE" "$EXIT_STATUS" > /run/rehearsal/exit-status
+  '';
   lockHolderScript = pkgs.writeScript "vigilo-lock-holder" ''
     #!${pkgs.python3}/bin/python3 -u
     import os
@@ -665,13 +668,14 @@ in
         inc3_after = api_get(observer, "https://127.0.0.1:8443", f"/api/v1/incidents/{inc3}")
         next_rem = inc3_after["next_reminder_at_ms"]
         assert next_rem is not None and next_rem >= opened_at + 43_200_000, inc3_after
+        # boot primary before approaching the next reminder deadline so cold boot cannot trigger reminder:2.
+        primary.start()
+        primary.wait_for_unit("vigilo-server.service", timeout=timeout)
+        primary.wait_for_open_port(8443, timeout=timeout)
         observer.succeed(f"date -s '@{(next_rem - 30_000) // 1000}'", timeout=timeout)
         time.sleep(2.5)
         assert len(observer_events()) == 6
 
-        primary.start()
-        primary.wait_for_unit("vigilo-server.service", timeout=timeout)
-        primary.wait_for_open_port(8443, timeout=timeout)
         sync_for_recovery()
         wait_until(lambda: len(observer_events()) == 7, "observer recovery after VM restart")
         assert_event(observer_events()[6], inc3, "recover")
@@ -701,7 +705,7 @@ in
             "primary samples post-outage timestamp before reconnect",
         )
         # wait past the 5s HTTP client timeout after sampled_at_ms advances so no disconnected attempt remains in flight.
-        time.sleep(6)
+        time.sleep(8)
         primary.unblock()
         wait_until(lambda: len(observer_events()) == 9, "observer recovery after reconnect")
         assert_event(observer_events()[8], inc4, "recover")
@@ -762,8 +766,10 @@ in
 
         def start_rehearsal(dry_run):
             write_rehearsal_config(dry_run)
+            observer.succeed("rm -f /run/rehearsal/exit-status", timeout=timeout)
             observer.succeed(
                 "systemd-run --unit=vigilo-rehearsal --service-type=simple "
+                "-p ExecStopPost=${rehearsalExitScript} "
                 "${lib.getExe vigilo} server /run/rehearsal/server.toml",
                 timeout=timeout,
             )
@@ -771,9 +777,8 @@ in
 
         def stop_rehearsal():
             observer.succeed("systemctl stop vigilo-rehearsal", timeout=timeout)
-            status = observer.succeed("systemctl show -P ExecMainStatus vigilo-rehearsal", timeout=timeout).strip()
-            assert status == "0", status
-            observer.succeed("systemctl reset-failed vigilo-rehearsal || true", timeout=timeout)
+            status = observer.succeed("cat /run/rehearsal/exit-status", timeout=timeout).strip()
+            assert status == "success:exited:0", status
 
         def rehearsal_api(path):
             code, body = curl_raw(observer, f"http://127.0.0.1:18082{path}")
@@ -831,12 +836,17 @@ in
         start_rehearsal(False)
         time.sleep(2)
         assert rehearsal_events() == []
+        notifs = rehearsal_api("/api/v1/notifications")["notifications"]
+        assert any(n["event_id"] == "incident:2:open:independent" and n["status"] == "dry_run" and n["attempt_count"] == 0 for n in notifs), notifs
         send_rehearsal_success(inc2_open, "reh-recover-2")
         wait_until(
             lambda: rehearsal_api("/api/v1/incidents/2")["state"] == "recovered",
             "rehearsal incident 2 recovers silently",
         )
         time.sleep(1)
+        notifs = rehearsal_api("/api/v1/notifications")["notifications"]
+        assert any(n["event_id"] == "incident:2:open:independent" and n["status"] == "dry_run" and n["attempt_count"] == 0 for n in notifs), notifs
+        assert not any(n["event_id"] == "incident:2:recover:independent" for n in notifs), notifs
         assert rehearsal_events() == []
 
         wait_until(

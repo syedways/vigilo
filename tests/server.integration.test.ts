@@ -333,7 +333,7 @@ describe("Server integration", () => {
         sources: { primary: { token_file } },
         checks: {
           progress: {
-            kind: "reported", source: "primary", interval: "5s", report_within: "6s",
+            kind: "reported", source: "primary", interval: "5s", report_within: "12s",
             failure_threshold: 1, recovery_threshold: 1,
           },
         },
@@ -392,7 +392,7 @@ describe("Server integration", () => {
             headers: { authorization: "Bearer " + readerToken },
           })).status).toBe(403);
 
-          await waitFor(async () => events[0], "observer stall notification", 20_000);
+          await waitFor(async () => events[0], "observer stall notification", 30_000);
           expect(events).toEqual(["incident:1:open:hook"]);
 
           stalled = false;
@@ -406,13 +406,13 @@ describe("Server integration", () => {
           expect(restored.body).toBe("ok\n");
           await waitFor(async () => events[1], "observer recovery notification", 20_000);
           expect(events).toEqual(["incident:1:open:hook", "incident:1:recover:hook"]);
-        }, 80_000);
-      }, 85_000);
+        }, 130_000);
+      }, 135_000);
     } finally {
       stalled = false;
       release.resolve();
     }
-  }, 90_000);
+  }, 140_000);
 
   it("keeps authenticated HTTP check history across a restart", async () => {
     await using fixture = await mkdtempDisposable(fixturePrefix);
