@@ -3,6 +3,7 @@ import "go:encoding/json"
 import "go:errors"
 import "go:net/http"
 import "go:net/http/httptest"
+import "go:strings"
 import "go:time"
 
 import "agent"
@@ -197,5 +198,129 @@ fn heartbeat_discards_failed_sends_and_pauses_while_unready() -> Result<(), erro
   assert sent.all(
     |r| r.source == "primary" && r.check == "progress" && r.outcome == "success",
   )
+  Ok(())
+}
+
+#[test]
+fn overview_ssr_exposes_monitor_diagnostics_only_to_admins() -> Result<(), error> {
+  let now = time.UnixMilli(1700000100000)
+  let sampled = now.Add(-time.Second)
+  let attempt = now.Add(-5 * time.Second)
+  let key = "0123456789abcdef0123456789abcdef".bytes()
+  let admin_auth = Auth.Password {
+    username: "admin",
+    key,
+    digest: password_digest(key, "secret-pass".bytes())?,
+  }
+
+  let mut current = Readiness {
+    ready: true,
+    captured_at_ms: now.UnixMilli(),
+    storage: "writable",
+    sampled_at_ms: Some(sampled.UnixMilli()),
+    active_probes: 2,
+    overdue_probes: [],
+    last_evaluation_at_ms: Some(sampled.UnixMilli()),
+    overdue_reports: Some(0),
+    actions: Some(storage.ActionHealth { .. }),
+    ..,
+  }
+
+  let mut admin_handler = new_handler(admin_auth)?
+  admin_handler.progress = Some(|_| current)
+
+  let get_overview = |h: Handler, with_admin: bool| {
+    let mut req = httptest.NewRequest("GET", "http://127.0.0.1:8080/", None)
+    if with_admin { req.SetBasicAuth("admin", "secret-pass") }
+    let mut res = httptest.NewRecorder()
+    h.ServeHTTP(res, req)
+    (res.Code, res.Body.map_or("", |b| b.String()))
+  }
+
+  // Unauthenticated admin request is rejected.
+  let (code, body) = get_overview(admin_handler, false)
+  assert code == http.StatusUnauthorized
+  assert !strings.Contains(body, "data-vigilo-monitor")
+
+  // Ready state renders collapsed disclosure with exact UTC timestamps.
+  let (code, body) = get_overview(admin_handler, true)
+  assert code == http.StatusOK
+  assert strings.Contains(body, "data-vigilo-monitor")
+  assert strings.Contains(body, "<details>")
+  assert !strings.Contains(body, "<details open>")
+  assert strings.Contains(body, ">Ready<")
+  assert strings.Contains(body, "Storage writable · 2 active probes")
+  assert strings.Contains(body, "0 notifications, 0 automations")
+  assert strings.Contains(body, "2023-11-14T22:14:59.000Z")
+
+  // Unready state opens disclosure, lists overdue probe links and unavailable fields.
+  current = Readiness {
+    captured_at_ms: now.UnixMilli(),
+    storage: "failed",
+    sampled_at_ms: Some(sampled.UnixMilli()),
+    active_probes: 3,
+    overdue_probes: ["api", "web"],
+    last_evaluation_at_ms: Some(sampled.UnixMilli()),
+    evaluation_overdue: true,
+    dry_run: true,
+    ..,
+  }
+  let (code, body) = get_overview(admin_handler, true)
+  assert code == http.StatusOK
+  assert strings.Contains(body, "<details open>")
+  assert strings.Contains(body, ">Not ready<")
+  assert strings.Contains(body, ">Dry run<")
+  assert strings.Contains(
+    body,
+    "Storage failed · 2 overdue probes · Report evaluation overdue",
+  )
+  assert strings.Contains(body, "href='/checks?check=api'")
+  assert strings.Contains(body, "href='/checks?check=web'")
+  assert strings.Contains(body, ">Unavailable<")
+
+  // Delivery failures and pending actions surface while remaining ready.
+  current = Readiness {
+    ready: true,
+    captured_at_ms: now.UnixMilli(),
+    storage: "writable",
+    sampled_at_ms: Some(sampled.UnixMilli()),
+    active_probes: 1,
+    overdue_probes: [],
+    overdue_reports: Some(0),
+    actions: Some(
+      storage.ActionHealth {
+        pending_notifications: 1,
+        pending_automations: 2,
+        last_attempt_at_ms: Some(attempt.UnixMilli()),
+        last_attempt_outcome: Some("retryable_error"),
+      },
+    ),
+    ..,
+  }
+  let (code, body) = get_overview(admin_handler, true)
+  assert code == http.StatusOK
+  assert strings.Contains(body, ">Ready<")
+  assert strings.Contains(body, "1 notification, 2 automations")
+  assert strings.Contains(body, ">Retryable error<")
+  assert strings.Contains(body, "href='/incidents'")
+  assert strings.Contains(
+    body,
+    "Storage writable · 1 active probe · 3 pending actions · Last delivery retryable error",
+  )
+
+  // Server without a database reports storage unused.
+  let unused_handler = new_handler(admin_auth)?
+  let (code, body) = get_overview(unused_handler, true)
+  assert code == http.StatusOK
+  assert strings.Contains(body, "Storage unused")
+  assert strings.Contains(body, ">Unused<")
+
+  // auth = "none" must omit protected monitor diagnostics in SSR.
+  let mut open_handler = new_handler(Auth.Disabled)?
+  open_handler.progress = Some(|_| current)
+  let (code, body) = get_overview(open_handler, false)
+  assert code == http.StatusOK
+  assert !strings.Contains(body, "data-vigilo-monitor")
+  assert !strings.Contains(body, "Retryable error")
   Ok(())
 }

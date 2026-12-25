@@ -91,11 +91,13 @@ services.vigilo.server = {
 
 Run `vigilo config check` with each TOML path and restart both servers.
 On the observer, open **Sources** and confirm that **primary** advances.
-The primary reports the time of the last successful
-[readiness sample](/reference/http-api/#server-health). A failed probe or
-notification delivery can coexist with a healthy monitor. Stalled work,
-failed writes and stale samples stop new reports. A failed send is logged
-and discarded. Recovery never flushes a backlog of old heartbeats.
+On the primary, signed-in admins can also inspect the same
+[readiness sample](/reference/http-api/#server-health) under **Monitor**
+on **Overview**. The primary reports the time of the last successful
+readiness sample. A failed probe or notification delivery can coexist with
+a healthy monitor. Stalled work, failed writes and stale samples stop new
+reports. A failed send is logged and discarded. Recovery never flushes a
+backlog of old heartbeats.
 
 :::caution[Use isolated receivers for drills]
 The heartbeat is an outbound report. It runs even when the primary has
