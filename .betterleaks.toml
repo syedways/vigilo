@@ -1,5 +1,5 @@
-# hk excludes target from file selection, but the scanner walks the whole tree.
-prefilter = '''attributes.path matches "(^|/)([.]git|target)/"'''
+# hk excludes target and .arbitre from file selection, but the scanner walks the whole tree.
+prefilter = '''attributes.path matches "(^|/)([.]git|[.]arbitre|target)/"'''
 
 # ignore only the known fixtures, type annotation and credential file path.
 filter = '''
