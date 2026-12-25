@@ -1,9 +1,39 @@
 import "go:context"
+import "go:database/sql"
 import "go:os"
 import "go:path/filepath"
 
 fn test_sample(ts: int64, outcome: string) -> Sample {
   if outcome == "down" { connection_failure(ts) } else { up_sample(ts) }
+}
+
+fn single_policy(reminder_interval_ms: Option<int64>) -> IncidentPolicy {
+  IncidentPolicy {
+    failure_threshold: 1,
+    recovery_threshold: 1,
+    reminder_interval_ms,
+    depends_on: [],
+  }
+}
+
+fn webhook_rule(
+  destination: string,
+  events: Slice<EventKind>,
+) -> NotificationRule {
+  NotificationRule {
+    destination,
+    destination_kind: "webhook",
+    destination_fingerprint: "fp",
+    events,
+    cooldown_ms: 0,
+    max_attempts: 3,
+  }
+}
+
+fn fingerprints(destination: string, fingerprint: string) -> Map<string, string> {
+  let mut map = Map.new<string, string>()
+  map[destination] = fingerprint
+  map
 }
 
 fn observation(
@@ -20,6 +50,47 @@ fn observation(
     dispatch,
     silenced_by: None,
   }
+}
+
+fn record_at(
+  db: mut Ref<sql.DB>,
+  obs: Observation,
+  ts: int64,
+  outcome: string,
+) -> Result<EvaluationOutcome, error> {
+  let sample = test_sample(ts, outcome)
+  record_observation(db, context.Background(), Observation { sample, ..obs })
+}
+
+fn notifications_page(
+  db: mut Ref<sql.DB>,
+  query: ActionQuery<NotificationStatus>,
+) -> Result<Slice<NotificationRecord>, error> {
+  Ok(read_notification_page(db, context.Background(), query)?.items)
+}
+
+fn check_notifications(
+  db: mut Ref<sql.DB>,
+  check_name: string,
+) -> Result<Slice<NotificationRecord>, error> {
+  notifications_page(
+    db,
+    ActionQuery { check_name: Some(check_name), limit: 10, .. },
+  )
+}
+
+fn latest_notifications(
+  db: mut Ref<sql.DB>,
+  limit: int,
+) -> Result<Slice<NotificationRecord>, error> {
+  notifications_page(db, ActionQuery { limit, .. })
+}
+
+fn automations_page(
+  db: mut Ref<sql.DB>,
+  query: ActionQuery<AutomationStatus>,
+) -> Result<Slice<AutomationRecord>, error> {
+  Ok(read_automation_page(db, context.Background(), query)?.items)
 }
 
 fn sent_attempt(
@@ -55,120 +126,99 @@ fn retry_attempt(
   }
 }
 
+fn cooldown_observation(check_name: string) -> Observation {
+  let rule = NotificationRule {
+    cooldown_ms: 10000,
+    ..webhook_rule("hook", [EventKind.Open]),
+  }
+  Observation {
+    check_name,
+    sample: test_sample(1000, "down"),
+    policy: single_policy(None),
+    dispatch: DispatchPlan { notifications: [rule], .. },
+    ..,
+  }
+}
+
 #[test]
 fn outbox_enqueues_suppresses_claims_and_reconciles_automations() -> Result<(), error> {
-  let (connection, cleanup) = test_database()?
-  let mut db = connection
-  defer cleanup()
+  let mut db = memory_database()?
+  defer db.Close()
   let ctx = context.Background()
 
-  let policy = IncidentPolicy {
-    failure_threshold: 1,
-    recovery_threshold: 1,
-    reminder_interval_ms: Some(10000),
-    depends_on: [],
+  let policy = single_policy(Some(10000))
+  let events = [EventKind.Open, EventKind.Recover, EventKind.Reminder]
+  let ntfy = NotificationRule {
+    destination_kind: "ntfy",
+    destination_fingerprint: "fp-ntfy-1",
+    cooldown_ms: 5000,
+    ..webhook_rule("ntfy", events),
   }
-  let plan = DispatchPlan {
-    dry_run: false,
-    notifications: [
-      NotificationRule {
-        destination: "ntfy",
-        destination_kind: "ntfy",
-        destination_fingerprint: "fp-ntfy-1",
-        events: [EventKind.Open, EventKind.Recover, EventKind.Reminder],
-        cooldown_ms: 5000,
-        max_attempts: 3,
-      },
-    ],
-    automations: [
-      AutomationRule { automation_name: "wake", automation_kind: "http_get" },
-    ],
+  let wake = AutomationRule {
+    automation_name: "wake",
+    automation_kind: "http_get",
   }
+  let plan = DispatchPlan { notifications: [ntfy], automations: [wake], .. }
 
   // silenced opening suppresses both notification and automation and skips recovery.
+  let base = observation("api", 1000, "down", policy, plan)
   let silenced = record_observation(
     db,
     ctx,
-    Observation {
-      check_name: "api",
-      sample: test_sample(1000, "down"),
-      policy,
-      silenced_by: Some("maint"),
-      dispatch: plan,
-    },
+    Observation { silenced_by: Some("maint"), ..base },
   )?
   assert !silenced.enqueued_work
-  let _ = record_observation(
-    db,
-    ctx,
-    observation("api", 2000, "up", policy, plan),
-  )?
-  let n_page_1 = read_notification_page(db, ctx, ActionQuery { limit: 10, .. })?
+  let _ = record_at(db, base, 2000, "up")?
   let assert [
     NotificationRecord {
       status: NotificationStatus.Suppressed,
       suppression_reason: Some("silence"),
       ..,
     },
-  ] = n_page_1.items
-  let a_page_1 = read_automation_page(db, ctx, ActionQuery { limit: 10, .. })?
+  ] = latest_notifications(db, 10)?
   let assert [
     AutomationRecord {
       status: AutomationStatus.Suppressed,
       suppression_reason: Some("silence"),
       ..,
     },
-  ] = a_page_1.items
+  ] = automations_page(db, ActionQuery { limit: 10, .. })?
 
   // live outage opens pending notification + automation, then reminder + recovery.
-  let opened = record_observation(
-    db,
-    ctx,
-    observation("api", 10000, "down", policy, plan),
-  )?
+  let opened = record_at(db, base, 10000, "down")?
   let assert IncidentPhase.Firing { incident_id: opened_id, .. } = opened.next_state.phase
   assert opened.enqueued_work
-  let reminder = record_observation(
-    db,
-    ctx,
-    observation("api", 20000, "down", policy, plan),
-  )?
+  let reminder = record_at(db, base, 20000, "down")?
   assert !reminder.enqueued_work
 
   let assert Some(claimed) = claim_pending_automation(db, ctx, 10050)?
   assert claimed.status == AutomationStatus.InFlight
   // second claim finds none while first is in flight.
-  let second_claim = claim_pending_automation(db, ctx, 10060)?
-  assert second_claim.is_none()
+  let assert None = claim_pending_automation(db, ctx, 10060)?
 
   // startup reconciler marks in-flight automation uncertain and abandons pending automations.
-  let _ = record_observation(
+  let _ = record_at(
     db,
-    ctx,
-    observation("web", 30000, "down", policy, plan),
+    Observation { check_name: "web", ..base },
+    30000,
+    "down",
   )?
-  let mut fps = Map.new<string, string>()
-  fps["ntfy"] = "fp-ntfy-1"
+  let fps = fingerprints("ntfy", "fp-ntfy-1")
   reconcile_actions_on_startup(db, ctx, 31000, false, fps)?
-  let inc2_automations = read_automation_page(
+  let assert [AutomationRecord { status: AutomationStatus.Uncertain, .. }] = automations_page(
     db,
-    ctx,
     ActionQuery { incident_id: Some(opened_id), limit: 10, .. },
   )?
-  let assert [AutomationRecord { status: AutomationStatus.Uncertain, .. }] = inc2_automations.items
-  let web_automations = read_automation_page(
+  let assert [AutomationRecord { status: AutomationStatus.Abandoned, .. }] = automations_page(
     db,
-    ctx,
     ActionQuery { check_name: Some("web"), limit: 10, .. },
   )?
-  let assert [AutomationRecord { status: AutomationStatus.Abandoned, .. }] = web_automations.items
 
   // due notifications can be claimed and recorded with attempt history.
   let assert Some(due) = claim_due_notification(db, ctx, 10000)?
   assert due.event_kind == EventKind.Open
   // in-flight notification cannot be claimed twice.
-  let duplicate_claim = claim_due_notification(db, ctx, 10000)?
-  assert duplicate_claim.is_none()
+  let assert None = claim_due_notification(db, ctx, 10000)?
   reconcile_actions_on_startup(db, ctx, 10005, false, fps)?
   let assert Some(due_reclaimed) = claim_due_notification(db, ctx, 10005)?
   assert due_reclaimed.id == due.id
@@ -192,17 +242,17 @@ fn outbox_enqueues_suppresses_claims_and_reconciles_automations() -> Result<(), 
   assert third.id == due.id
 
   // recovery supersedes pending open + carries immutable evidence on each row.
-  let recovered = record_observation(
-    db,
-    ctx,
-    observation("api", 40000, "up", policy, plan),
-  )?
+  let recovered = record_at(db, base, 40000, "up")?
   assert recovered.enqueued_work
-  let assert Some(refreshed_open) = notification_by_id(db, ctx, due.id)?
-  assert refreshed_open.status == NotificationStatus.Suppressed
-  assert refreshed_open.suppression_reason == Some("superseded")
-  assert refreshed_open.incident_state == "firing"
-  assert refreshed_open.opened_at_ms == 10000
+  let assert Some(
+    NotificationRecord {
+      status: NotificationStatus.Suppressed,
+      suppression_reason: Some("superseded"),
+      incident_state: "firing",
+      opened_at_ms: 10000,
+      ..,
+    },
+  ) = notification_by_id(db, ctx, due.id)?
 
   // late in-flight failed/retryable attempt records audit history without scheduling another retry.
   record_notification_attempt(
@@ -210,13 +260,17 @@ fn outbox_enqueues_suppresses_claims_and_reconciles_automations() -> Result<(), 
     ctx,
     retry_attempt(due.id, 3, 12010, 10, 42010),
   )?
-  let assert Some(still_superseded) = notification_by_id(db, ctx, due.id)?
-  assert still_superseded.status == NotificationStatus.Suppressed
-  assert still_superseded.suppression_reason == Some("superseded")
-  assert still_superseded.next_attempt_at_ms.is_none()
-  assert still_superseded.attempt_count == 3
-  assert still_superseded.last_status_code == Some(503)
-  assert still_superseded.last_error == Some("HTTP 503")
+  let assert Some(
+    NotificationRecord {
+      status: NotificationStatus.Suppressed,
+      suppression_reason: Some("superseded"),
+      next_attempt_at_ms: None,
+      attempt_count: 3,
+      last_status_code: Some(503),
+      last_error: Some("HTTP 503"),
+      ..,
+    },
+  ) = notification_by_id(db, ctx, due.id)?
   let superseded_attempts = read_notification_attempts_page(
     db,
     ctx,
@@ -224,11 +278,6 @@ fn outbox_enqueues_suppresses_claims_and_reconciles_automations() -> Result<(), 
   )?
   assert superseded_attempts.items.length() == 3
 
-  let inc_notifs = read_notification_page(
-    db,
-    ctx,
-    ActionQuery { incident_id: Some(opened_id), limit: 10, .. },
-  )?
   let assert [
     NotificationRecord {
       event_kind: EventKind.Recover,
@@ -238,7 +287,10 @@ fn outbox_enqueues_suppresses_claims_and_reconciles_automations() -> Result<(), 
       ..,
     },
     ..,
-  ] = inc_notifs.items
+  ] = notifications_page(
+    db,
+    ActionQuery { incident_id: Some(opened_id), limit: 10, .. },
+  )?
 
   let summaries = action_summaries_for_incidents(db, ctx, [opened_id])?
   let assert Some(summary) = summaries.get(opened_id)
@@ -250,37 +302,20 @@ fn outbox_enqueues_suppresses_claims_and_reconciles_automations() -> Result<(), 
 
 #[test]
 fn reconciler_and_recovery_silence_prevent_unexpected_sends() -> Result<(), error> {
-  let (connection, cleanup) = test_database()?
-  let mut db = connection
-  defer cleanup()
+  let mut db = memory_database()?
+  defer db.Close()
   let ctx = context.Background()
 
-  let policy = IncidentPolicy {
-    failure_threshold: 1,
-    recovery_threshold: 1,
-    reminder_interval_ms: None,
-    depends_on: [],
+  let policy = single_policy(None)
+  let ntfy = NotificationRule {
+    destination_kind: "ntfy",
+    destination_fingerprint: "fp-v1",
+    ..webhook_rule("ntfy", [EventKind.Open, EventKind.Recover]),
   }
-  let plan = DispatchPlan {
-    dry_run: false,
-    notifications: [
-      NotificationRule {
-        destination: "ntfy",
-        destination_kind: "ntfy",
-        destination_fingerprint: "fp-v1",
-        events: [EventKind.Open, EventKind.Recover],
-        cooldown_ms: 0,
-        max_attempts: 3,
-      },
-    ],
-    automations: [],
-  }
+  let plan = DispatchPlan { notifications: [ntfy], .. }
+  let base = observation("api", 1000, "down", policy, plan)
 
-  let opened = record_observation(
-    db,
-    ctx,
-    observation("api", 1000, "down", policy, plan),
-  )?
+  let opened = record_observation(db, ctx, base)?
   let assert IncidentPhase.Firing { incident_id: opened_id, .. } = opened.next_state.phase
   assert opened.enqueued_work
 
@@ -292,19 +327,12 @@ fn reconciler_and_recovery_silence_prevent_unexpected_sends() -> Result<(), erro
     db,
     ctx,
     Observation {
-      check_name: "api",
       sample: test_sample(2000, "up"),
-      policy,
       silenced_by: Some("maint"),
-      dispatch: plan,
+      ..base,
     },
   )?
   let assert IncidentPhase.Recovered(Some(_)) = recovered.next_state.phase
-  let notifs = read_notification_page(
-    db,
-    ctx,
-    ActionQuery { incident_id: Some(opened_id), limit: 10, .. },
-  )?
   let assert [
     NotificationRecord {
       event_kind: EventKind.Recover,
@@ -313,22 +341,15 @@ fn reconciler_and_recovery_silence_prevent_unexpected_sends() -> Result<(), erro
       ..,
     },
     ..,
-  ] = notifs.items
+  ] = notifications_page(
+    db,
+    ActionQuery { incident_id: Some(opened_id), limit: 10, .. },
+  )?
 
   // pending notifications created before a destination change fail reconciliation.
-  let _ = record_observation(
-    db,
-    ctx,
-    observation("web", 3000, "down", policy, plan),
-  )?
-  let mut changed_fps = Map.new<string, string>()
-  changed_fps["ntfy"] = "fp-v2"
+  let _ = record_at(db, Observation { check_name: "web", ..base }, 3000, "down")?
+  let changed_fps = fingerprints("ntfy", "fp-v2")
   reconcile_actions_on_startup(db, ctx, 4000, false, changed_fps)?
-  let web_notifs = read_notification_page(
-    db,
-    ctx,
-    ActionQuery { check_name: Some("web"), limit: 10, .. },
-  )?
   let assert [
     NotificationRecord {
       id: web_id,
@@ -336,73 +357,55 @@ fn reconciler_and_recovery_silence_prevent_unexpected_sends() -> Result<(), erro
       last_error: Some("destination configuration changed"),
       ..,
     },
-  ] = web_notifs.items
+  ] = check_notifications(db, "web")?
 
   // pending notifications created before entering dry_run convert to dry_run on startup.
-  let _ = record_observation(
-    db,
-    ctx,
-    observation("db", 5000, "down", policy, plan),
-  )?
+  let _ = record_at(db, Observation { check_name: "db", ..base }, 5000, "down")?
   reconcile_actions_on_startup(db, ctx, 6000, true, changed_fps)?
-  let db_notifs = read_notification_page(
+  let assert [NotificationRecord { status: NotificationStatus.DryRun, .. }] = check_notifications(
     db,
-    ctx,
-    ActionQuery { check_name: Some("db"), limit: 10, .. },
+    "db",
   )?
-  let assert [NotificationRecord { status: NotificationStatus.DryRun, .. }] = db_notifs.items
 
   // opening-only destination still supersedes on recovery, and late attempt #1 syncs audit counters.
-  let open_only_plan = DispatchPlan {
-    dry_run: false,
-    notifications: [
-      NotificationRule {
-        destination: "open-only",
-        destination_kind: "webhook",
-        destination_fingerprint: "fp-open-only",
-        events: [EventKind.Open],
-        max_attempts: 3,
-        ..,
-      },
-    ],
-    automations: [],
+  let open_only = NotificationRule {
+    destination_fingerprint: "fp-open-only",
+    ..webhook_rule("open-only", [EventKind.Open]),
   }
-  let oo_opened = record_observation(
-    db,
-    ctx,
-    observation("open_only_chk", 7000, "down", policy, open_only_plan),
-  )?
+  let oo_obs = observation(
+    "open_only_chk",
+    7000,
+    "down",
+    policy,
+    DispatchPlan { notifications: [open_only], .. },
+  )
+  let oo_opened = record_observation(db, ctx, oo_obs)?
   assert oo_opened.enqueued_work
   let assert Some(oo_claim) = claim_due_notification(db, ctx, 7010)?
   assert oo_claim.check_name == "open_only_chk"
   let oo_id = oo_claim.id
 
-  let oo_recovered = record_observation(
-    db,
-    ctx,
-    observation("open_only_chk", 8000, "up", policy, open_only_plan),
-  )?
+  let oo_recovered = record_at(db, oo_obs, 8000, "up")?
   assert !oo_recovered.enqueued_work
-  let oo_after = read_notification_page(
-    db,
-    ctx,
-    ActionQuery { check_name: Some("open_only_chk"), limit: 10, .. },
-  )?
   let assert [
     NotificationRecord {
       status: NotificationStatus.Suppressed,
       suppression_reason: Some("superseded"),
       ..,
     },
-  ] = oo_after.items
+  ] = check_notifications(db, "open_only_chk")?
 
   record_notification_attempt(db, ctx, sent_attempt(oo_id, 7010, 1012))?
   // if the in-flight attempt actually succeeded over HTTP, status reflects sent rather than suppressed.
-  let assert Some(oo_synced) = notification_by_id(db, ctx, oo_id)?
-  assert oo_synced.status == NotificationStatus.Sent
-  assert oo_synced.suppression_reason.is_none()
-  assert oo_synced.attempt_count == 1
-  assert oo_synced.last_status_code == Some(200)
+  let assert Some(
+    NotificationRecord {
+      status: NotificationStatus.Sent,
+      suppression_reason: None,
+      attempt_count: 1,
+      last_status_code: Some(200),
+      ..,
+    },
+  ) = notification_by_id(db, ctx, oo_id)?
 
   let grouped = attempts_for_notifications(db, ctx, [web_id, oo_id])?
   let assert Some([NotificationAttemptRecord { status_code: Some(200), .. }]) = grouped.get(
@@ -411,28 +414,15 @@ fn reconciler_and_recovery_silence_prevent_unexpected_sends() -> Result<(), erro
 
   // new outage on a check supersedes any pending recovery for an earlier incident of that check.
   let open_and_recover = |name: string, at: int64| -> Result<(), error> {
-    let _ = record_observation(
-      db,
-      ctx,
-      observation(name, at, "down", policy, plan),
-    )?
+    let obs = Observation { check_name: name, ..base }
+    let _ = record_at(db, obs, at, "down")?
     let assert Some(claim) = claim_due_notification(db, ctx, at + 5)?
-    assert claim.check_name == name
-    assert claim.event_kind == EventKind.Open
+    assert claim.check_name == name && claim.event_kind == EventKind.Open
     record_notification_attempt(db, ctx, sent_attempt(claim.id, at + 5, 5))?
-    let _ = record_observation(
-      db,
-      ctx,
-      observation(name, at + 100, "up", policy, plan),
-    )?
+    let _ = record_at(db, obs, at + 100, "up")?
     Ok(())
   }
   open_and_recover("flap_chk", 9000)?
-  let flap_before = read_notification_page(
-    db,
-    ctx,
-    ActionQuery { check_name: Some("flap_chk"), limit: 10, .. },
-  )?
   let assert [
     NotificationRecord {
       id: old_rec_id,
@@ -441,7 +431,7 @@ fn reconciler_and_recovery_silence_prevent_unexpected_sends() -> Result<(), erro
       ..,
     },
     ..,
-  ] = flap_before.items
+  ] = check_notifications(db, "flap_chk")?
   let assert Some(recovery) = claim_due_notification(db, ctx, 9200)?
   assert recovery.id == old_rec_id
   record_notification_attempt(
@@ -452,22 +442,22 @@ fn reconciler_and_recovery_silence_prevent_unexpected_sends() -> Result<(), erro
   let wake_at = next_pending_wakeup_ms(db, ctx)?
   assert wake_at == Some(12000 as int64)
   open_and_recover("other_chk", 9500)?
-  let flap_reopen = record_observation(
+  let flap_reopen = record_at(
     db,
-    ctx,
-    observation("flap_chk", 10000, "down", policy, plan),
+    Observation { check_name: "flap_chk", ..base },
+    10000,
+    "down",
   )?
   assert flap_reopen.enqueued_work
-  let assert Some(sup_rec) = notification_by_id(db, ctx, old_rec_id)?
-  assert sup_rec.status == NotificationStatus.Suppressed
-  assert sup_rec.suppression_reason == Some("superseded")
-  assert sup_rec.next_attempt_at_ms.is_none()
+  let assert Some(
+    NotificationRecord {
+      status: NotificationStatus.Suppressed,
+      suppression_reason: Some("superseded"),
+      next_attempt_at_ms: None,
+      ..,
+    },
+  ) = notification_by_id(db, ctx, old_rec_id)?
 
-  let flap_after = read_notification_page(
-    db,
-    ctx,
-    ActionQuery { check_name: Some("flap_chk"), limit: 10, .. },
-  )?
   let assert [
     NotificationRecord {
       event_kind: EventKind.Open,
@@ -475,12 +465,7 @@ fn reconciler_and_recovery_silence_prevent_unexpected_sends() -> Result<(), erro
       ..,
     },
     ..,
-  ] = flap_after.items
-  let other_after = read_notification_page(
-    db,
-    ctx,
-    ActionQuery { check_name: Some("other_chk"), limit: 10, .. },
-  )?
+  ] = check_notifications(db, "flap_chk")?
   let assert [
     NotificationRecord {
       event_kind: EventKind.Recover,
@@ -488,7 +473,7 @@ fn reconciler_and_recovery_silence_prevent_unexpected_sends() -> Result<(), erro
       ..,
     },
     ..,
-  ] = other_after.items
+  ] = check_notifications(db, "other_chk")?
   // drain every due row after the original retry deadline
   for _ in 0..2 {
     let assert Some(due) = claim_due_notification(db, ctx, 13000)?
@@ -501,55 +486,42 @@ fn reconciler_and_recovery_silence_prevent_unexpected_sends() -> Result<(), erro
 
 #[test]
 fn recovery_abandons_only_queued_automations_and_cooldown_preserves_retries() -> Result<(), error> {
-  let (connection, cleanup) = test_database()?
-  let mut db = connection
-  defer cleanup()
+  let mut db = memory_database()?
+  defer db.Close()
   let ctx = context.Background()
   let rule = NotificationRule {
-    destination: "alerts",
-    destination_kind: "webhook",
     destination_fingerprint: "test",
-    events: [EventKind.Reminder],
     cooldown_ms: 5000,
-    max_attempts: 3,
-    ..,
+    ..webhook_rule("alerts", [EventKind.Reminder]),
   }
   let wake = AutomationRule {
     automation_name: "wake",
     automation_kind: "http_get",
   }
   let other = AutomationRule { automation_name: "other", ..wake }
-  let obs = Observation {
-    check_name: "api",
-    sample: test_sample(1000, "down"),
-    policy: IncidentPolicy {
-      failure_threshold: 1,
-      recovery_threshold: 1,
-      reminder_interval_ms: Some(1000),
-      depends_on: [],
-    },
-    silenced_by: None,
-    dispatch: DispatchPlan {
-      dry_run: false,
-      notifications: [rule],
-      automations: [wake, other],
-    },
-  }
+  let obs = observation(
+    "api",
+    1000,
+    "down",
+    single_policy(Some(1000)),
+    DispatchPlan { notifications: [rule], automations: [wake, other], .. },
+  )
   let _ = record_observation(db, ctx, obs)?
   let assert Some(started) = claim_pending_automation(db, ctx, 1010)?
-  let reminder = Observation { sample: test_sample(2000, "down"), ..obs }
-  let _ = record_observation(db, ctx, reminder)?
+  let _ = record_at(db, obs, 2000, "down")?
   let assert Some(first) = claim_due_notification(db, ctx, 2000)?
-  let retry = retry_attempt(first.id, 1, 2000, 10, 4010)
-  record_notification_attempt(db, ctx, retry)?
+  record_notification_attempt(
+    db,
+    ctx,
+    retry_attempt(first.id, 1, 2000, 10, 4010),
+  )?
   let health = sample_monitor(db, ctx, 2010, 0)?
   assert health.actions.pending_notifications == 1
   assert health.actions.pending_automations == 2
   assert health.actions.last_attempt_at_ms == Some(2000 as int64)
   assert health.actions.last_attempt_outcome == Some("retryable_error")
-  let early = Observation { sample: test_sample(3000, "down"), ..obs }
-  let result = record_observation(db, ctx, early)?
-  assert !result.enqueued_work
+  let early = record_at(db, obs, 3000, "down")?
+  assert !early.enqueued_work
   let assert Some(due) = claim_due_notification(db, ctx, 4010)?
   assert due.id == first.id
   assert due.attempt_count == 1
@@ -560,17 +532,14 @@ fn recovery_abandons_only_queued_automations_and_cooldown_preserves_retries() ->
   assert firing.pending == 1
   assert firing.automation_pending == 2
   assert firing.automation_abandoned == 0
-  let recovered = Observation { sample: test_sample(4100, "up"), ..obs }
-  let _ = record_observation(db, ctx, recovered)?
+  let _ = record_at(db, obs, 4100, "up")?
   let after = action_summaries_for_incidents(db, ctx, ids)?
   let assert Some(closed) = after.get(started.incident_id)
   assert closed.pending == 0
   assert closed.suppressed == firing.suppressed + 1
   assert closed.automation_pending == 1
   assert closed.automation_abandoned == 1
-  let queued = claim_pending_automation(db, ctx, 4200)?
-  assert queued.is_none()
-  let page = read_automation_page(db, ctx, ActionQuery { limit: 2, .. })?
+  let assert None = claim_pending_automation(db, ctx, 4200)?
   let assert [
     AutomationRecord {
       status: AutomationStatus.Abandoned,
@@ -579,16 +548,15 @@ fn recovery_abandons_only_queued_automations_and_cooldown_preserves_retries() ->
       ..,
     },
     AutomationRecord { id, status: AutomationStatus.InFlight, .. },
-  ] = page.items
+  ] = automations_page(db, ActionQuery { limit: 2, .. })?
   assert id == started.id
 
   // cooldown honors an in-flight superseded opening in both completion orderings:
   let cd_plan = DispatchPlan {
-    dry_run: false,
     notifications: [
       NotificationRule { events: [EventKind.Open, EventKind.Reminder], ..rule },
     ],
-    automations: [],
+    ..,
   }
 
   // Ordering 1: response (200) is recorded before the second outage opens.
@@ -600,22 +568,9 @@ fn recovery_abandons_only_queued_automations_and_cooldown_preserves_retries() ->
   }
   let _ = record_observation(db, ctx, cd_obs)?
   let assert Some(cd_claimed1) = claim_due_notification(db, ctx, 11000)?
-  let _ = record_observation(
-    db,
-    ctx,
-    Observation { sample: test_sample(11100, "up"), ..cd_obs },
-  )?
+  let _ = record_at(db, cd_obs, 11100, "up")?
   record_notification_attempt(db, ctx, sent_attempt(cd_claimed1.id, 11120, 10))?
-  let _ = record_observation(
-    db,
-    ctx,
-    Observation { sample: test_sample(12000, "down"), ..cd_obs },
-  )?
-  let cd_page2 = read_notification_page(
-    db,
-    ctx,
-    ActionQuery { check_name: Some("cd_chk"), limit: 10, .. },
-  )?
+  let _ = record_at(db, cd_obs, 12000, "down")?
   let assert [
     NotificationRecord {
       event_kind: EventKind.Open,
@@ -624,7 +579,7 @@ fn recovery_abandons_only_queued_automations_and_cooldown_preserves_retries() ->
       ..,
     },
     ..,
-  ] = cd_page2.items
+  ] = check_notifications(db, "cd_chk")?
 
   // Ordering 2: second outage opens while first HTTP attempt is still in flight after supersession.
   let cd2_obs = Observation {
@@ -636,26 +591,17 @@ fn recovery_abandons_only_queued_automations_and_cooldown_preserves_retries() ->
   let _ = record_observation(db, ctx, cd2_obs)?
   let assert Some(cd2_claimed) = claim_due_notification(db, ctx, 15000)?
   // recovery supersedes cd2_claimed while HTTP is still in flight.
-  let _ = record_observation(
-    db,
-    ctx,
-    Observation { sample: test_sample(15100, "up"), ..cd2_obs },
-  )?
-  let assert Some(cd2_mid) = notification_by_id(db, ctx, cd2_claimed.id)?
-  assert cd2_mid.status == NotificationStatus.Suppressed
-  assert cd2_mid.suppression_reason == Some("superseded")
+  let _ = record_at(db, cd2_obs, 15100, "up")?
+  let assert Some(
+    NotificationRecord {
+      status: NotificationStatus.Suppressed,
+      suppression_reason: Some("superseded"),
+      ..,
+    },
+  ) = notification_by_id(db, ctx, cd2_claimed.id)?
   // the second outage waits for the superseded attempt to resolve.
-  let cd2_reopen = record_observation(
-    db,
-    ctx,
-    Observation { sample: test_sample(16000, "down"), ..cd2_obs },
-  )?
+  let cd2_reopen = record_at(db, cd2_obs, 16000, "down")?
   assert !cd2_reopen.enqueued_work
-  let cd2_page = read_notification_page(
-    db,
-    ctx,
-    ActionQuery { check_name: Some("cd2_chk"), limit: 10, .. },
-  )?
   let assert [
     NotificationRecord {
       id: waiter_id,
@@ -666,7 +612,7 @@ fn recovery_abandons_only_queued_automations_and_cooldown_preserves_retries() ->
       ..,
     },
     ..,
-  ] = cd2_page.items
+  ] = check_notifications(db, "cd2_chk")?
   let assert None = claim_due_notification(db, ctx, 16000)?
   // a late success confirms cooldown for the waiting opening.
   record_notification_attempt(
@@ -674,36 +620,38 @@ fn recovery_abandons_only_queued_automations_and_cooldown_preserves_retries() ->
     ctx,
     sent_attempt(cd2_claimed.id, 15000, 1500),
   )?
-  let assert Some(cd2_done) = notification_by_id(db, ctx, cd2_claimed.id)?
-  assert cd2_done.status == NotificationStatus.Sent
-  assert cd2_done.suppression_reason.is_none()
-  let assert Some(cd2_waiter) = notification_by_id(db, ctx, waiter_id)?
-  assert cd2_waiter.status == NotificationStatus.Suppressed
-  assert cd2_waiter.suppression_reason == Some("cooldown")
-  assert cd2_waiter.completed_at_ms == Some(16500 as int64)
+  let assert Some(
+    NotificationRecord {
+      status: NotificationStatus.Sent,
+      suppression_reason: None,
+      ..,
+    },
+  ) = notification_by_id(db, ctx, cd2_claimed.id)?
+  let assert Some(
+    NotificationRecord {
+      status: NotificationStatus.Suppressed,
+      suppression_reason: Some("cooldown"),
+      completed_at_ms: Some(16500),
+      ..,
+    },
+  ) = notification_by_id(db, ctx, waiter_id)?
   let assert None = claim_due_notification(db, ctx, 16500)?
   Ok(())
 }
 
 #[test]
 fn failed_superseded_opening_allows_next_outage_in_either_order() -> Result<(), error> {
-  let (connection, cleanup) = test_database()?
-  let mut db = connection
-  defer cleanup()
+  let mut db = memory_database()?
+  defer db.Close()
   let ctx = context.Background()
 
   for (check_name, failure_first) in [("early", true), ("late", false)] {
     let obs = cooldown_observation(check_name)
     let _ = record_observation(db, ctx, obs)?
     let assert Some(first) = claim_due_notification(db, ctx, 1000)?
-    let _ = record_observation(
-      db,
-      ctx,
-      Observation { sample: test_sample(2000, "up"), ..obs },
-    )?
-    let reopened = Observation { sample: test_sample(3000, "down"), ..obs }
+    let _ = record_at(db, obs, 2000, "up")?
     if !failure_first {
-      let outcome = record_observation(db, ctx, reopened)?
+      let outcome = record_at(db, obs, 3000, "down")?
       assert !outcome.enqueued_work
       let assert None = next_pending_wakeup_ms(db, ctx)?
     }
@@ -714,13 +662,17 @@ fn failed_superseded_opening_allows_next_outage_in_either_order() -> Result<(), 
       retry_attempt(first.id, 1, 1000, duration_ms, 4500),
     )?
     if failure_first {
-      let outcome = record_observation(db, ctx, reopened)?
+      let outcome = record_at(db, obs, 3000, "down")?
       assert outcome.enqueued_work
     }
-    let assert Some(obsolete) = notification_by_id(db, ctx, first.id)?
-    assert obsolete.status == NotificationStatus.Suppressed
-    assert obsolete.suppression_reason == Some("superseded")
-    assert obsolete.attempt_count == 1
+    let assert Some(
+      NotificationRecord {
+        status: NotificationStatus.Suppressed,
+        suppression_reason: Some("superseded"),
+        attempt_count: 1,
+        ..,
+      },
+    ) = notification_by_id(db, ctx, first.id)?
     let assert Some(next) = claim_due_notification(db, ctx, 3500)?
     assert next.incident_id != first.incident_id
     assert next.attempt_count == 0
@@ -729,34 +681,10 @@ fn failed_superseded_opening_allows_next_outage_in_either_order() -> Result<(), 
   Ok(())
 }
 
-fn cooldown_observation(check_name: string) -> Observation {
-  Observation {
-    check_name,
-    sample: test_sample(1000, "down"),
-    policy: IncidentPolicy { failure_threshold: 1, recovery_threshold: 1, .. },
-    dispatch: DispatchPlan {
-      notifications: [
-        NotificationRule {
-          destination: "hook",
-          destination_kind: "webhook",
-          destination_fingerprint: "fp",
-          events: [EventKind.Open],
-          cooldown_ms: 10000,
-          max_attempts: 3,
-          ..,
-        },
-      ],
-      ..,
-    },
-    ..,
-  }
-}
-
 #[test]
 fn withdrawing_one_destination_preserves_other_retries_to_the_same_receiver() -> Result<(), error> {
-  let (connection, cleanup) = test_database()?
-  let mut db = connection
-  defer cleanup()
+  let mut db = memory_database()?
+  defer db.Close()
   let ctx = context.Background()
   for name in ["trial", "stable"] {
     let base = cooldown_observation(name)
@@ -776,11 +704,14 @@ fn withdrawing_one_destination_preserves_other_retries_to_the_same_receiver() ->
       retry_attempt(opening.id, 1, 1000, 1, 5000),
     )?
   }
-  let mut targets = Map.new<string, string>()
-  targets["stable"] = "fp"
-  reconcile_actions_on_startup(db, ctx, 2000, false, targets)?
-  let page = read_notification_page(db, ctx, ActionQuery { limit: 2, .. })?
-  let assert [stable, trial] = page.items
+  reconcile_actions_on_startup(
+    db,
+    ctx,
+    2000,
+    false,
+    fingerprints("stable", "fp"),
+  )?
+  let assert [stable, trial] = latest_notifications(db, 2)?
   assert trial.destination == "trial"
   assert trial.status == NotificationStatus.Failed
   assert trial.next_attempt_at_ms.is_none()
@@ -799,15 +730,13 @@ fn withdrawing_one_destination_preserves_other_retries_to_the_same_receiver() ->
 
 #[test]
 fn earlier_success_takes_precedence_over_superseded_in_flight_cooldown() -> Result<(), error> {
-  let (connection, cleanup) = test_database()?
-  let mut db = connection
-  defer cleanup()
+  let mut db = memory_database()?
+  defer db.Close()
   let ctx = context.Background()
   let obs = cooldown_observation("api")
-  let assert [rule] = obs.dispatch.notifications
   let no_cooldown = Observation {
     dispatch: DispatchPlan {
-      notifications: [NotificationRule { cooldown_ms: 0, ..rule }],
+      notifications: [webhook_rule("hook", [EventKind.Open])],
       ..,
     },
     ..obs,
@@ -815,30 +744,13 @@ fn earlier_success_takes_precedence_over_superseded_in_flight_cooldown() -> Resu
   let _ = record_observation(db, ctx, no_cooldown)?
   let assert Some(first) = claim_due_notification(db, ctx, 1000)?
   record_notification_attempt(db, ctx, sent_attempt(first.id, 1000, 10))?
-  let _ = record_observation(
-    db,
-    ctx,
-    Observation { sample: test_sample(2000, "up"), ..no_cooldown },
-  )?
-  let _ = record_observation(
-    db,
-    ctx,
-    Observation { sample: test_sample(3000, "down"), ..no_cooldown },
-  )?
+  let _ = record_at(db, no_cooldown, 2000, "up")?
+  let _ = record_at(db, no_cooldown, 3000, "down")?
   let assert Some(second) = claim_due_notification(db, ctx, 3000)?
-  let _ = record_observation(
-    db,
-    ctx,
-    Observation { sample: test_sample(4000, "up"), ..no_cooldown },
-  )?
-  let _ = record_observation(
-    db,
-    ctx,
-    Observation { sample: test_sample(5000, "down"), ..obs },
-  )?
+  let _ = record_at(db, no_cooldown, 4000, "up")?
+  let _ = record_at(db, obs, 5000, "down")?
 
-  let page = read_notification_page(db, ctx, ActionQuery { limit: 3, .. })?
-  let assert [latest, superseded, sent] = page.items
+  let assert [latest, superseded, sent] = latest_notifications(db, 3)?
   assert latest.status == NotificationStatus.Suppressed
   assert latest.suppression_reason == Some("cooldown")
   assert superseded.id == second.id
@@ -852,6 +764,7 @@ fn earlier_success_takes_precedence_over_superseded_in_flight_cooldown() -> Resu
 fn cooldown_waiters_respect_restart_and_recovery(
   t: TestContext,
 ) -> Result<(), error> {
+  t.parallel()
   let dir = os.MkdirTemp("", "vigilo-cooldown-restart-")?
   defer {
     let _ = os.RemoveAll(dir)
@@ -883,42 +796,26 @@ fn check_cooldown_restart(
   expected: NotificationStatus,
 ) -> Result<(), error> {
   let ctx = context.Background()
-  let mut db = open(path)?
+  let mut db = fast_open(path)?
   let obs = cooldown_observation("api")
   let _ = record_observation(db, ctx, obs)?
   let assert Some(first) = claim_due_notification(db, ctx, 1000)?
-  let _ = record_observation(
-    db,
-    ctx,
-    Observation { sample: test_sample(2000, "up"), ..obs },
-  )?
-  let _ = record_observation(
-    db,
-    ctx,
-    Observation { sample: test_sample(3000, "down"), ..obs },
-  )?
-  if recovers {
-    let _ = record_observation(
-      db,
-      ctx,
-      Observation { sample: test_sample(3500, "up"), ..obs },
-    )?
-  }
+  let _ = record_at(db, obs, 2000, "up")?
+  let _ = record_at(db, obs, 3000, "down")?
+  if recovers { let _ = record_at(db, obs, 3500, "up")? }
   db.Close()?
 
-  let mut restarted = open(path)?
+  let mut restarted = fast_open(path)?
   defer restarted.Close()
-  let mut fingerprints = Map.new<string, string>()
-  fingerprints["hook"] = fingerprint
-  reconcile_actions_on_startup(restarted, ctx, 4000, dry_run, fingerprints)?
-  let page = read_notification_page(
+  reconcile_actions_on_startup(
     restarted,
     ctx,
-    ActionQuery { limit: 2, .. },
+    4000,
+    dry_run,
+    fingerprints("hook", fingerprint),
   )?
-  let assert [next, obsolete] = page.items
-  assert next.status == expected
-  assert next.attempt_count == 0
+  let assert [next, obsolete] = latest_notifications(restarted, 2)?
+  assert next.status == expected && next.attempt_count == 0
   assert obsolete.id == first.id
   assert obsolete.status == NotificationStatus.Suppressed
   assert obsolete.suppression_reason == Some("superseded")
@@ -937,32 +834,35 @@ fn check_cooldown_restart(
 
 #[test]
 fn interrupted_last_attempt_is_never_reissued() -> Result<(), error> {
-  let (connection, cleanup) = test_database()?
-  let mut db = connection
-  defer cleanup()
+  let mut db = memory_database()?
+  defer db.Close()
   let ctx = context.Background()
-  let base = cooldown_observation("api")
-  let assert [original] = base.dispatch.notifications
   let rule = NotificationRule {
-    events: [EventKind.Open, EventKind.Recover],
+    cooldown_ms: 10000,
     max_attempts: 1,
-    ..original,
+    ..webhook_rule("hook", [EventKind.Open, EventKind.Recover]),
   }
-  let obs = Observation {
-    dispatch: DispatchPlan { notifications: [rule], .. },
-    ..base,
-  }
+  let obs = observation(
+    "api",
+    1000,
+    "down",
+    single_policy(None),
+    DispatchPlan { notifications: [rule], .. },
+  )
   let _ = record_observation(db, ctx, obs)?
   let assert Some(claim) = claim_due_notification(db, ctx, 1010)?
-  let mut fps = Map.new<string, string>()
-  fps["hook"] = "fp"
+  let fps = fingerprints("hook", "fp")
   for now in [2000 as int64, 3000] {
     reconcile_actions_on_startup(db, ctx, now, false, fps)?
     let assert None = claim_due_notification(db, ctx, now)?
   }
-  let assert Some(row) = notification_by_id(db, ctx, claim.id)?
-  assert row.status == NotificationStatus.Failed
-  assert row.attempt_count == 1
+  let assert Some(
+    NotificationRecord {
+      status: NotificationStatus.Failed,
+      attempt_count: 1,
+      ..,
+    },
+  ) = notification_by_id(db, ctx, claim.id)?
   let history = read_notification_attempts_page(
     db,
     ctx,
@@ -971,11 +871,7 @@ fn interrupted_last_attempt_is_never_reissued() -> Result<(), error> {
   let assert [attempt] = history.items
   assert attempt.attempted_at_ms == 1010
   assert attempt.outcome == AttemptResultKind.Interrupted
-  let _ = record_observation(
-    db,
-    ctx,
-    Observation { sample: test_sample(4000, "up"), ..obs },
-  )?
+  let _ = record_at(db, obs, 4000, "up")?
   let assert Some(recovery) = claim_due_notification(db, ctx, 4000)?
   assert recovery.event_kind == EventKind.Recover
   Ok(())
@@ -983,26 +879,19 @@ fn interrupted_last_attempt_is_never_reissued() -> Result<(), error> {
 
 #[test]
 fn reminder_ids_include_suppressed_events_and_survive_restart() -> Result<(), error> {
-  let (connection, cleanup) = test_database()?
-  let mut db = connection
-  defer cleanup()
+  let mut db = memory_database()?
+  defer db.Close()
   let ctx = context.Background()
-  let base = cooldown_observation("api")
-  let assert [rule] = base.dispatch.notifications
-  let obs = Observation {
-    policy: IncidentPolicy { reminder_interval_ms: Some(1000), ..base.policy },
-    dispatch: DispatchPlan {
-      notifications: [
-        NotificationRule {
-          events: [EventKind.Reminder],
-          cooldown_ms: 0,
-          ..rule,
-        },
-      ],
-      ..base.dispatch,
+  let obs = observation(
+    "api",
+    1000,
+    "down",
+    single_policy(Some(1000)),
+    DispatchPlan {
+      notifications: [webhook_rule("hook", [EventKind.Reminder])],
+      ..,
     },
-    ..base,
-  }
+  )
   let _ = record_observation(db, ctx, obs)?
   let _ = record_observation(
     db,
@@ -1013,24 +902,13 @@ fn reminder_ids_include_suppressed_events_and_survive_restart() -> Result<(), er
       ..obs,
     },
   )?
-  let _ = record_observation(
-    db,
-    ctx,
-    Observation { sample: test_sample(3000, "down"), ..obs },
-  )?
+  let _ = record_at(db, obs, 3000, "down")?
   let assert Some(reminder) = claim_due_notification(db, ctx, 3000)?
   assert reminder.event_id == "incident:1:reminder:2:hook"
-  let mut fingerprints = Map.new<string, string>()
-  fingerprints["hook"] = "fp"
-  reconcile_actions_on_startup(db, ctx, 3100, false, fingerprints)?
+  reconcile_actions_on_startup(db, ctx, 3100, false, fingerprints("hook", "fp"))?
   let assert Some(retry) = claim_due_notification(db, ctx, 3100)?
-  assert retry.event_id == reminder.event_id
-  assert retry.attempt_count == 1
-  let _ = record_observation(
-    db,
-    ctx,
-    Observation { sample: test_sample(4000, "down"), ..obs },
-  )?
+  assert retry.event_id == reminder.event_id && retry.attempt_count == 1
+  let _ = record_at(db, obs, 4000, "down")?
   let assert Some(next) = claim_due_notification(db, ctx, 4000)?
   assert next.event_id == "incident:1:reminder:3:hook"
   Ok(())
@@ -1038,18 +916,19 @@ fn reminder_ids_include_suppressed_events_and_survive_restart() -> Result<(), er
 
 #[test]
 fn paired_recovery_skips_unclaimed_openings() -> Result<(), error> {
-  let (connection, cleanup) = test_database()?
-  let mut db = connection
-  defer cleanup()
+  let mut db = memory_database()?
+  defer db.Close()
   let ctx = context.Background()
-  let base = cooldown_observation("api")
-  let assert [rule] = base.dispatch.notifications
   let paired = NotificationRule {
-    events: [EventKind.Open, EventKind.Recover],
-    ..rule,
+    cooldown_ms: 10000,
+    ..webhook_rule("hook", [EventKind.Open, EventKind.Recover]),
   }
-  let obs = Observation {
-    dispatch: DispatchPlan {
+  let obs = observation(
+    "api",
+    1000,
+    "down",
+    single_policy(None),
+    DispatchPlan {
       notifications: [
         paired,
         NotificationRule { destination: "queued", ..paired },
@@ -1061,18 +940,12 @@ fn paired_recovery_skips_unclaimed_openings() -> Result<(), error> {
       ],
       ..,
     },
-    ..base,
-  }
+  )
   let _ = record_observation(db, ctx, obs)?
   let assert Some(first) = claim_due_notification(db, ctx, 1100)?
   assert first.destination == "hook"
-  let _ = record_observation(
-    db,
-    ctx,
-    Observation { sample: test_sample(2000, "up"), ..obs },
-  )?
+  let _ = record_at(db, obs, 2000, "up")?
   record_notification_attempt(db, ctx, sent_attempt(first.id, 1100, 1000))?
-  let page = read_notification_page(db, ctx, ActionQuery { limit: 10, .. })?
   let assert [
     NotificationRecord {
       destination: "independent",
@@ -1095,6 +968,6 @@ fn paired_recovery_skips_unclaimed_openings() -> Result<(), error> {
       status: NotificationStatus.Sent,
       ..,
     },
-  ] = page.items
+  ] = latest_notifications(db, 10)?
   Ok(())
 }

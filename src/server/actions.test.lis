@@ -1,6 +1,7 @@
 import "go:bytes"
 import "go:context"
 import "go:crypto/x509"
+import "go:database/sql"
 import "go:errors"
 import "go:io"
 import "go:net"
@@ -14,6 +15,96 @@ import "go:time"
 
 import "secret"
 import "storage"
+
+fn write_secret(
+  dir: string,
+  name: string,
+  value: string,
+) -> Result<string, error> {
+  let path = filepath.Join(dir, name)
+  os.WriteFile(path, f"{value}\n".bytes(), 0o600)?
+  Ok(path)
+}
+
+fn api_tcp_check() -> Check {
+  Check { name: "Public API", probe: Probe.Tcp { address: "127.0.0.1:80" }, .. }
+}
+
+fn ntfy_config(
+  id: string,
+  base_url: string,
+  topic_path: string,
+  checks: Slice<string>,
+  events: Slice<storage.EventKind>,
+) -> NotificationConfig {
+  NotificationConfig {
+    id,
+    target: NotificationTarget.Ntfy {
+      base_url,
+      topic: secret.Source.File(topic_path),
+      token: None,
+      priority: 3,
+      click_url: None,
+    },
+    checks,
+    groups: [],
+    events,
+    cooldown: 0,
+    timeout: 2 * time.Second,
+  }
+}
+
+fn ntfy_action_settings(
+  base_url: string,
+  topic_path: string,
+  check_ids: Slice<string>,
+  timeout: time.Duration,
+  automations: Map<string, AutomationConfig>,
+) -> Config {
+  let mut checks = Map.new<string, Check>()
+  for id in check_ids {
+    let name = if id == "api" { "Public API" } else { "Web" }
+    checks[id] = Check { name, ..api_tcp_check() }
+  }
+  let mut notifications = Map.new<string, NotificationConfig>()
+  notifications["alerts"] = NotificationConfig {
+    timeout,
+    ..ntfy_config("alerts", base_url, topic_path, check_ids, [
+      storage.EventKind.Open,
+    ]),
+  }
+  Config {
+    auth: AuthConfig.Disabled,
+    actions: default_action_settings(),
+    checks,
+    notifications,
+    automations,
+    ..,
+  }
+}
+
+fn test_action_worker(
+  queue: ActionQueue,
+  ctx: context.Context,
+  db: mut Ref<sql.DB>,
+  runtime: ActionRuntime,
+  should_fail: fn() -> bool,
+) -> mut ActionWorker {
+  let mut persist_db = db
+  ActionWorker {
+    queue,
+    ctx,
+    db,
+    runtime,
+    wake: Channel.buffered<()>(1),
+    persist_attempt: |save_ctx, outcome| {
+      if should_fail() { return Err(errors.New("database is locked")) }
+      persist_action(persist_db, save_ctx, outcome)
+    },
+    unsaved_attempt: None,
+    storage_backoff_ms: 0,
+  }
+}
 
 #[test]
 fn retry_backoff_and_click_url_behave_deterministically() {
@@ -49,18 +140,14 @@ fn action_and_automation_builders_and_error_classification_redact_secrets() -> R
   defer {
     let _ = os.RemoveAll(dir)
   }
-  let topic_path = filepath.Join(dir, "topic")
-  let ntfy_token_path = filepath.Join(dir, "ntfy-token")
-  let query_token_path = filepath.Join(dir, "query-token")
-  let header_token_path = filepath.Join(dir, "header-token")
   let secret_topic = "alerts-topic"
   let secret_ntfy_tok = "ntfy-tok"
   let secret_qtok = "query-tok"
   let secret_htok = "header-tok"
-  os.WriteFile(topic_path, f"{secret_topic}\n".bytes(), 0o600)?
-  os.WriteFile(ntfy_token_path, f"{secret_ntfy_tok}\n".bytes(), 0o600)?
-  os.WriteFile(query_token_path, f"{secret_qtok}\n".bytes(), 0o600)?
-  os.WriteFile(header_token_path, f"{secret_htok}\n".bytes(), 0o600)?
+  let topic_path = write_secret(dir, "topic", secret_topic)?
+  let ntfy_token_path = write_secret(dir, "ntfy-token", secret_ntfy_tok)?
+  let query_token_path = write_secret(dir, "query-token", secret_qtok)?
+  let header_token_path = write_secret(dir, "header-token", secret_htok)?
 
   let mut saw_ntfy_path = ""
   let mut saw_ntfy_auth = ""
@@ -256,7 +343,7 @@ fn action_and_automation_builders_and_error_classification_redact_secrets() -> R
   let assert Err(header_err) = load_action_runtime(settings, "")
   assert header_err.Error() ==
   "automation wake header secret authorization must be a valid HTTP field value"
-  os.WriteFile(header_token_path, f"{secret_htok}\n".bytes(), 0o600)?
+  let _ = write_secret(dir, "header-token", secret_htok)?
   os.WriteFile(ntfy_token_path, "private\x7fvalue".bytes(), 0o600)?
   let assert Err(token_err) = load_action_runtime(settings, "")
   assert token_err.Error() ==
@@ -381,7 +468,7 @@ fn worker_buffers_unsaved_attempts_with_backoff_instead_of_resending() -> Result
   defer {
     let _ = os.RemoveAll(dir)
   }
-  let mut db = storage.open(filepath.Join(dir, "state.db"))?
+  let mut db = open_test_db(dir)?
   defer db.Close()
   let ctx = context.Background()
 
@@ -394,31 +481,7 @@ fn worker_buffers_unsaved_attempts_with_backoff_instead_of_resending() -> Result
   )))
   defer receiver.Close()
 
-  let topic_path = filepath.Join(dir, "topic")
-  os.WriteFile(topic_path, "alerts-topic\n".bytes(), 0o600)?
-  let check = Check {
-    name: "Public API",
-    probe: Probe.Tcp { address: "127.0.0.1:80" },
-    ..,
-  }
-  let mut checks = Map.new<string, Check>()
-  checks["api"] = check
-  let mut notifications = Map.new<string, NotificationConfig>()
-  notifications["alerts"] = NotificationConfig {
-    id: "alerts",
-    target: NotificationTarget.Ntfy {
-      base_url: receiver.URL,
-      topic: secret.Source.File(topic_path),
-      token: None,
-      priority: 3,
-      click_url: None,
-    },
-    checks: ["api"],
-    groups: [],
-    events: [storage.EventKind.Open],
-    cooldown: 0,
-    timeout: 2 * time.Second,
-  }
+  let topic_path = write_secret(dir, "topic", "alerts-topic")?
   let mut automations = Map.new<string, AutomationConfig>()
   automations["wake"] = AutomationConfig {
     id: "wake",
@@ -428,35 +491,26 @@ fn worker_buffers_unsaved_attempts_with_backoff_instead_of_resending() -> Result
     timeout: 2 * time.Second,
     ..,
   }
-  let settings = Config {
-    auth: AuthConfig.Disabled,
-    actions: default_action_settings(),
-    checks,
-    notifications,
+  let settings = ntfy_action_settings(
+    receiver.URL,
+    topic_path,
+    ["api"],
+    2 * time.Second,
     automations,
-    ..,
-  }
+  )
   let runtime = load_action_runtime(settings, "")?
-  let plan = dispatch_plan_for_check(settings, runtime, "api", check)
-  let obs = opening("api", 1000, plan)
-  let recorded = storage.record_observation(db, ctx, obs)?
+  let plan = dispatch_plan_for_check(settings, runtime, "api", api_tcp_check())
+  let recorded = storage.record_observation(db, ctx, opening("api", 1000, plan))?
   assert recorded.enqueued_work
 
   let mut fail_writes = true
-  let mut persist_db = db
-  let mut worker = ActionWorker {
-    queue: ActionQueue.Automations,
+  let mut worker = test_action_worker(
+    ActionQueue.Automations,
     ctx,
     db,
     runtime,
-    wake: Channel.buffered<()>(1),
-    persist_attempt: |save_ctx, outcome| {
-      if fail_writes { return Err(errors.New("database is locked")) }
-      persist_action(persist_db, save_ctx, outcome)
-    },
-    unsaved_attempt: None,
-    storage_backoff_ms: 0,
-  }
+    || fail_writes,
+  )
 
   // a claim error must reach the retry loop even when no automation has been sent.
   let _ = db.Exec(
@@ -529,27 +583,17 @@ fn runtime_fingerprints_detect_resolved_secret_rotation_without_leaking() -> Res
   defer {
     let _ = os.RemoveAll(dir)
   }
-  let topic_path = filepath.Join(dir, "topic")
-  let q_path = filepath.Join(dir, "query-token")
-  os.WriteFile(topic_path, "first-topic\n".bytes(), 0o600)?
-  os.WriteFile(q_path, "route-alpha\n".bytes(), 0o600)?
+  let topic_path = write_secret(dir, "topic", "first-topic")?
+  let q_path = write_secret(dir, "query-token", "route-alpha")?
 
   let mut notifications = Map.new<string, NotificationConfig>()
-  notifications["alerts"] = NotificationConfig {
-    id: "alerts",
-    target: NotificationTarget.Ntfy {
-      base_url: "https://ntfy.example.test",
-      topic: secret.Source.File(topic_path),
-      token: None,
-      priority: 3,
-      click_url: None,
-    },
-    checks: ["api"],
-    groups: [],
-    events: [storage.EventKind.Open],
-    cooldown: 0,
-    timeout: 2 * time.Second,
-  }
+  notifications["alerts"] = ntfy_config(
+    "alerts",
+    "https://ntfy.example.test",
+    topic_path,
+    ["api"],
+    [storage.EventKind.Open],
+  )
   let mut qsecrets = Map.new<string, secret.Source>()
   qsecrets["route"] = secret.Source.File(q_path)
   notifications["hook"] = NotificationConfig {
@@ -575,8 +619,8 @@ fn runtime_fingerprints_detect_resolved_secret_rotation_without_leaking() -> Res
   }
 
   let fp1 = runtime_fingerprints(load_action_runtime(settings, "")?)
-  os.WriteFile(topic_path, "second-topic\n".bytes(), 0o600)?
-  os.WriteFile(q_path, "route-beta\n".bytes(), 0o600)?
+  let _ = write_secret(dir, "topic", "second-topic")?
+  let _ = write_secret(dir, "query-token", "route-beta")?
   let fp2 = runtime_fingerprints(load_action_runtime(settings, "")?)
 
   let ntfy1 = fp1.get("alerts").unwrap_or("")
@@ -610,10 +654,9 @@ fn mismatch_persists_and_canceled_action_consumes_one_attempt() -> Result<(), er
   defer {
     let _ = os.RemoveAll(dir)
   }
-  let mut db = storage.open(filepath.Join(dir, "state.db"))?
+  let mut db = open_test_db(dir)?
   defer db.Close()
-  let topic_path = filepath.Join(dir, "topic")
-  os.WriteFile(topic_path, "alerts-topic\n".bytes(), 0o600)?
+  let topic_path = write_secret(dir, "topic", "alerts-topic")?
 
   let (worker_ctx, cancel_worker) = context.WithCancel(context.Background())
   defer cancel_worker()
@@ -631,95 +674,46 @@ fn mismatch_persists_and_canceled_action_consumes_one_attempt() -> Result<(), er
     slow_receiver.Close()
   }
 
-  let check = Check {
-    name: "Public API",
-    probe: Probe.Tcp { address: "127.0.0.1:80" },
-    ..,
-  }
-  let mut checks = Map.new<string, Check>()
-  checks["api"] = check
-  checks["web"] = Check { name: "Web", ..check }
-  let mut notifications = Map.new<string, NotificationConfig>()
-  notifications["alerts"] = NotificationConfig {
-    id: "alerts",
-    target: NotificationTarget.Ntfy {
-      base_url: slow_receiver.URL,
-      topic: secret.Source.File(topic_path),
-      token: None,
-      priority: 3,
-      click_url: None,
-    },
-    checks: ["api", "web"],
-    groups: [],
-    events: [storage.EventKind.Open],
-    cooldown: 0,
-    timeout: 5 * time.Second,
-  }
-  let settings = Config {
-    auth: AuthConfig.Disabled,
-    actions: default_action_settings(),
-    checks,
-    notifications,
-    ..,
-  }
+  let check = api_tcp_check()
+  let settings = ntfy_action_settings(
+    slow_receiver.URL,
+    topic_path,
+    ["api", "web"],
+    5 * time.Second,
+    Map.new(),
+  )
   let runtime = load_action_runtime(settings, "")?
 
   // a destination mismatch also needs a durable outcome.
+  let ctx = context.Background()
   let plan = dispatch_plan_for_check(settings, runtime, "api", check)
-  let _ = storage.record_observation(
-    db,
-    context.Background(),
-    opening("api", 1000, plan),
-  )?
-  let assert Some(due) = storage.claim_due_notification(
-    db,
-    context.Background(),
-    1000,
-  )?
+  let _ = storage.record_observation(db, ctx, opening("api", 1000, plan))?
+  let assert Some(due) = storage.claim_due_notification(db, ctx, 1000)?
   let stale_notif = storage.NotificationRecord {
     destination_fingerprint: "stale-fingerprint",
     ..due,
   }
   let mut fail_writes = true
-  let mut persist_db = db
-  let mut worker = ActionWorker {
-    queue: ActionQueue.Notifications,
-    ctx: worker_ctx,
+  let mut worker = test_action_worker(
+    ActionQueue.Notifications,
+    worker_ctx,
     db,
     runtime,
-    wake: Channel.buffered<()>(1),
-    persist_attempt: |save_ctx, outcome| {
-      if fail_writes { return Err(errors.New("database is locked")) }
-      persist_action(persist_db, save_ctx, outcome)
-    },
-    unsaved_attempt: None,
-    storage_backoff_ms: 0,
-  }
+    || fail_writes,
+  )
   worker.send_notification(stale_notif)
   assert worker.unsaved_attempt.is_some()
   assert worker.flush_unsaved_attempt().is_err()
   fail_writes = false
   worker.flush_unsaved_attempt()?
-  let assert Some(failed_notif) = storage.notification_by_id(
-    db,
-    context.Background(),
-    due.id,
-  )?
+  let assert Some(failed_notif) = storage.notification_by_id(db, ctx, due.id)?
   assert failed_notif.status == storage.NotificationStatus.Failed
   assert failed_notif.last_error == Some("destination configuration changed")
 
   // shutdown leaves the reservation for startup reconciliation.
   let plan2 = dispatch_plan_for_check(settings, runtime, "web", check)
-  let _ = storage.record_observation(
-    db,
-    context.Background(),
-    opening("web", 2000, plan2),
-  )?
-  let assert Some(due2) = storage.claim_due_notification(
-    db,
-    context.Background(),
-    2000,
-  )?
+  let _ = storage.record_observation(db, ctx, opening("web", 2000, plan2))?
+  let assert Some(due2) = storage.claim_due_notification(db, ctx, 2000)?
   let done = Channel.buffered<()>(1)
   task {
     worker.send_notification(due2)
@@ -729,7 +723,6 @@ fn mismatch_persists_and_canceled_action_consumes_one_attempt() -> Result<(), er
   cancel_worker()
   assert wait_signal(done, 2 * time.Second)
   assert worker.unsaved_attempt.is_none()
-  let ctx = context.Background()
   let assert None = storage.claim_due_notification(db, ctx, 2000)?
   storage.reconcile_actions_on_startup(
     db,

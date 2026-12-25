@@ -8,6 +8,15 @@ import "go:time"
 import "secret"
 import "storage"
 
+fn open_test_db(dir: string) -> Result<mut Ref<sql.DB>, error> {
+  let mut db = storage.open(filepath.Join(dir, "state.db"))?
+  if let Err(err) = db.Exec("PRAGMA synchronous = OFF") {
+    let _ = db.Close()
+    return Err(err)
+  }
+  Ok(db)
+}
+
 struct CountedDatabase {
   embed Database,
   on_read: fn(),
@@ -78,7 +87,7 @@ fn check_snapshot_reuses_selected_history_and_keeps_pending_checks() -> Result<(
   defer {
     let _ = os.RemoveAll(dir)
   }
-  let mut db = storage.open(filepath.Join(dir, "state.db"))?
+  let mut db = open_test_db(dir)?
   defer db.Close()
   let mut reads = 0
   let history = History {
@@ -224,7 +233,7 @@ fn sources_share_one_snapshot_and_keep_empty_registrations() -> Result<(), error
   defer {
     let _ = os.RemoveAll(dir)
   }
-  let mut db = storage.open(filepath.Join(dir, "state.db"))?
+  let mut db = open_test_db(dir)?
   defer db.Close()
   let mut owners = Map.new<string, storage.Registration>()
   owners["a"] = storage.Registration { source: "storage", .. }

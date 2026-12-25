@@ -37,7 +37,10 @@ fn queue_persists_fifo_and_recovers_abandoned_claims() -> Result<(), error> {
 }
 
 #[test]
-fn queue_bounds_and_retains_exhausted_deliveries() -> Result<(), error> {
+fn queue_bounds_and_retains_exhausted_deliveries(
+  t: TestContext,
+) -> Result<(), error> {
+  t.parallel()
   let ctx = context.Background()
   let dir = os.MkdirTemp("", "vigilo-queue-")?
   defer {
