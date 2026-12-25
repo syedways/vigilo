@@ -678,7 +678,7 @@ or underscores.
 | `server.storage.path` | `"/var/lib/vigilo/vigilo.db"` | Absolute SQLite database path for check history, agent contacts, incident state, transitions and action history. |
 | `server.storage.busy_timeout` | `"5s"` | SQLite lock wait duration from `"1s"` to `"1m"`. |
 | `server.readiness.interval` | `"5s"` | Self-health refresh cadence from `"1s"` to `"1m"`. Also bounds the readiness storage probe and sets the minimum `server.heartbeat.interval`. |
-| `server.readiness.grace` | `3 × server.readiness.interval` (`"15s"`) | Grace window before probes, evaluations or readiness samples count as overdue or stale, from `server.readiness.interval` to `"1h"`. |
+| `server.readiness.grace` | `3 × server.readiness.interval` (`"15s"`) | Grace window before probes, evaluations or readiness samples count as overdue or stale, from `2 × server.readiness.interval` to `"1h"`. This leaves time for the storage probe and the delay between checks. |
 | `server.heartbeat.server_url` | Required when enabled | Observer HTTPS origin, or HTTP on a loopback IP. |
 | `server.heartbeat.source` | Required when enabled | Registered reporting source on the observer. |
 | `server.heartbeat.check` | Required when enabled | Reported job ID bound to that source. |

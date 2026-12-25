@@ -195,7 +195,8 @@ fn validate_readiness(
   )?
   let grace_rule = server.DurationRule {
     fallback: 3 * interval,
-    minimum: interval,
+    // allow a full storage probe in addition to the delay between samples.
+    minimum: 2 * interval,
     maximum: Some(time.Hour),
   }
   let grace = grace_rule.parse(

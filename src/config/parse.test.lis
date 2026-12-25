@@ -88,6 +88,9 @@ timeout = \"1s\"
   assert target.interval == time.Second
   assert target.timeout == time.Second
 
+  let minimum = strings.ReplaceAll(base, "grace = \"3s\"", "grace = \"2s\"")
+  assert parse(minimum.bytes()).is_ok()
+
   // grace defaults to 3x interval, and heartbeat default rises when interval > 30s.
   let wide = minimal_server() +
   "[server.readiness]
@@ -112,7 +115,8 @@ token_credential = \"observer\"
     "[server.storage]\nbusy_timeout = \"61s\"\n",
     "[server.readiness]\ninterval = \"999ms\"\n",
     "[server.readiness]\ninterval = \"61s\"\n",
-    "[server.readiness]\ninterval = \"2s\"\ngrace = \"1s\"\n",
+    "[server.readiness]\ninterval = \"1s\"\ngrace = \"1s\"\n",
+    "[server.readiness]\ninterval = \"1s\"\ngrace = \"1999ms\"\n",
     "[server.readiness]\ngrace = \"61m\"\n",
   ] {
     assert parse((minimal_server() + bad).bytes()).is_err()

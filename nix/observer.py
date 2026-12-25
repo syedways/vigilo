@@ -193,7 +193,10 @@ def check_readiness_access(ready_code, ready_body):
 def wait_readiness(mode, arg=None):
     threshold = int(arg) if arg is not None else None
 
+    first_evaluation = None
+
     def match_state():
+        nonlocal first_evaluation
         s = api_get("/api/v1/readiness")
         match mode:
             case "stalled":
@@ -231,7 +234,11 @@ def wait_readiness(mode, arg=None):
             case "sampled-after":
                 ok = s["sampled_at_ms"] > threshold
             case "evaluated-at":
-                ok = (s.get("last_evaluation_at_ms") or 0) >= threshold
+                # An evaluation finishing after the clock step may have started before it.
+                evaluated = s.get("last_evaluation_at_ms") or 0
+                if evaluated >= threshold and first_evaluation is None:
+                    first_evaluation = evaluated
+                ok = first_evaluation is not None and evaluated > first_evaluation
             case _:
                 raise ValueError(f"unknown mode: {mode}")
         return s if ok else None
@@ -278,6 +285,7 @@ def heartbeat_failures():
             "-o",
             "cat",
         ],
+        timeout=5,
         capture_output=True,
         text=True,
         check=True,

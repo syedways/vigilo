@@ -13,6 +13,10 @@ on:
       - .mise/config.toml
       - .mise/mise.lock
       - assets/go.mod
+      - assets/assets.go
+      - src/**
+      - tools/build-web.ts
+      - web/**
       - nix/package.nix
 
 permissions:
