@@ -5,6 +5,8 @@ import "go:strconv"
 import "go:strings"
 import "go:time"
 
+import "storage"
+
 const PAGE = "<!doctype html>
 <html lang='en'>
 <meta charset='utf-8'>
@@ -38,21 +40,11 @@ const OVERVIEW_CONTENT = "{{define \"content\"}}
 {{if .Monitor.Visible}}
 <section data-vigilo-monitor aria-label='Monitor diagnostics'>
   <details{{if not .Monitor.Ready}} open{{end}}>
-    <summary id='monitor-summary'><span class='monitor-heading'><span>Monitor</span> <span class='pill' data-tone='{{.Monitor.StatusTone}}'>{{.Monitor.Status}}</span>{{if .Monitor.DryRun}} <span class='pill' data-tone='warn'>Dry run</span>{{end}} <span class='monitor-summary'>{{.Monitor.Summary}}</span></span></summary>
+    <summary id='monitor-summary'><span class='monitor-heading'><span>Monitor</span> <span class='pill' data-tone='{{if .Monitor.Ready}}ok{{else}}bad{{end}}'>{{if .Monitor.Ready}}Ready{{else}}Not ready{{end}}</span>{{if .Monitor.DryRun}} <span class='pill' data-tone='warn'>Dry run</span>{{end}} <span class='monitor-summary'>{{.Monitor.Summary}}</span></span></summary>
     <div data-owner='monitor'>
-      <dl>
-        <div><dt>Storage</dt><dd data-field='storage'>{{if .Monitor.StorageTone}}<span class='pill' data-tone='{{.Monitor.StorageTone}}'>{{.Monitor.Storage}}</span>{{else}}{{.Monitor.Storage}}{{end}}</dd></div>
-        <div><dt>Last sample</dt><dd data-field='sampled'>{{template \"stamp\" .Monitor.SampledAt}}</dd></div>
-        <div><dt>Active probes</dt><dd data-field='active-probes'>{{.Monitor.ActiveProbes}}</dd></div>
-        <div><dt>Overdue probes</dt><dd data-field='overdue-probes'>{{if .Monitor.OverdueProbes}}<span class='pill' data-tone='bad'>{{.Monitor.OverdueProbesLabel}}</span> {{range $i, $id := .Monitor.OverdueProbes}}{{if $i}}, {{end}}<a data-focus='overdue:{{$id}}' href='/checks?check={{$id}}'>{{$id}}</a>{{end}}{{else}}None{{end}}</dd></div>
-        <div><dt>Report evaluation</dt><dd data-field='evaluation'>{{if .Monitor.EvaluationTone}}<span class='pill' data-tone='{{.Monitor.EvaluationTone}}'>{{.Monitor.Evaluation}}</span>{{else}}{{.Monitor.Evaluation}}{{end}}</dd></div>
-        <div><dt>Last evaluation</dt><dd data-field='last-evaluation'>{{template \"stamp\" .Monitor.LastEvaluationAt}}</dd></div>
-        <div><dt>Overdue reports</dt><dd data-field='overdue-reports'>{{if .Monitor.OverdueReportsTone}}<span class='pill' data-tone='{{.Monitor.OverdueReportsTone}}'>{{.Monitor.OverdueReports}}</span>{{else if .Monitor.OverdueReports}}{{.Monitor.OverdueReports}}{{else}}&mdash;{{end}}</dd></div>
-        <div><dt>Action mode</dt><dd data-field='action-mode'>{{if .Monitor.DryRun}}<span class='pill' data-tone='warn'>Dry run</span>{{else}}Live{{end}}</dd></div>
-        <div><dt>Pending actions</dt><dd data-field='pending-actions'>{{if .Monitor.PendingActionsTone}}<span class='pill' data-tone='{{.Monitor.PendingActionsTone}}'>{{.Monitor.PendingActions}}</span>{{else if .Monitor.PendingActions}}{{.Monitor.PendingActions}}{{else}}&mdash;{{end}}</dd></div>
-        <div><dt>Last delivery attempt</dt><dd data-field='last-attempt'>{{if .Monitor.LastAttemptAt}}{{if .Monitor.LastAttemptTone}}<span class='pill' data-tone='{{.Monitor.LastAttemptTone}}'>{{.Monitor.LastAttempt}}</span>{{else}}<span>{{.Monitor.LastAttempt}}</span>{{end}} {{template \"stamp\" .Monitor.LastAttemptAt}}{{else if .Monitor.LastAttemptTone}}<span class='pill' data-tone='{{.Monitor.LastAttemptTone}}'>{{.Monitor.LastAttempt}}</span>{{else if .Monitor.LastAttempt}}{{.Monitor.LastAttempt}}{{else}}&mdash;{{end}}</dd></div>
-        <div><dt>Captured</dt><dd data-field='captured'>{{template \"stamp\" .Monitor.CapturedAt}}</dd></div>
-      </dl>
+      <dl>{{range .Monitor.Fields}}
+        <div><dt>{{.Label}}</dt><dd data-field='{{.Field}}'>{{if .Tone}}<span class='pill' data-tone='{{.Tone}}'>{{.Text}}</span>{{else if .Text}}{{.Text}}{{end}}{{if .Probes}} {{range $i, $id := .Probes}}{{if $i}}, {{end}}<a data-focus='overdue:{{$id}}' href='/checks?check={{$id}}'>{{$id}}</a>{{end}}{{else if .Stamp}}{{if .Text}} {{end}}{{template \"stamp\" .Stamp}}{{else if not .Text}}&mdash;{{end}}</dd></div>
+      {{end}}</dl>
       {{if .Monitor.ShowIncidentsLink}}<p class='monitor-links'><a data-focus='monitor-incidents' href='/incidents'>View incidents and actions</a></p>{{end}}
     </div>
   </details>
@@ -83,30 +75,21 @@ impl Overview {
   }
 }
 
+pub struct MonitorField {
+  pub label: string,
+  pub field: string,
+  pub text: string,
+  pub tone: string,
+  pub stamp: string,
+  pub probes: Slice<string>,
+}
+
 pub struct MonitorView {
   pub visible: bool,
   pub ready: bool,
-  pub status: string,
-  pub status_tone: string,
   pub dry_run: bool,
   pub summary: string,
-  pub storage: string,
-  pub storage_tone: string,
-  pub sampled_at: string,
-  pub active_probes: int,
-  pub overdue_probes: Slice<string>,
-  pub overdue_probes_label: string,
-  pub evaluation: string,
-  pub evaluation_tone: string,
-  pub last_evaluation_at: string,
-  pub overdue_reports: string,
-  pub overdue_reports_tone: string,
-  pub pending_actions: string,
-  pub pending_actions_tone: string,
-  pub last_attempt: string,
-  pub last_attempt_tone: string,
-  pub last_attempt_at: string,
-  pub captured_at: string,
+  pub fields: Slice<MonitorField>,
   pub show_incidents_link: bool,
 }
 
@@ -121,7 +104,7 @@ fn count_word(count: int, singular: string, plural: string) -> string {
   if count == 1 { f"{count} {singular}" } else { f"{count} {plural}" }
 }
 
-fn format_attempt_outcome(outcome: string) -> (string, string) {
+fn attempt_outcome_label(outcome: string) -> (string, string) {
   match outcome {
     "sent" => ("Sent", ""),
     "retryable_error" => ("Retryable error", "warn"),
@@ -131,162 +114,174 @@ fn format_attempt_outcome(outcome: string) -> (string, string) {
   }
 }
 
-fn monitor_view(readiness: Readiness) -> MonitorView {
-  let (status, status_tone) = if readiness.ready {
-    ("Ready", "ok")
-  } else {
-    ("Not ready", "bad")
+fn monitor_field(
+  label: string,
+  field: string,
+  value: (string, string),
+) -> MonitorField {
+  let (text, tone) = value
+  MonitorField { label, field, text, tone, .. }
+}
+
+fn monitor_stamp(
+  label: string,
+  field: string,
+  at: Option<int64>,
+) -> MonitorField {
+  MonitorField { label, field, stamp: at.map_or("", format_utc_timestamp), .. }
+}
+
+fn monitor_summary(r: Readiness) -> string {
+  let mut parts = Slice.new<string>()
+  let push = |part: string| {
+    parts = parts.append(part)
   }
-  let (storage, storage_tone) = match readiness.storage {
+  match (r.ready, r.storage) {
+    (true, "unused") => push("Storage unused"),
+    (true, _) => {
+      push("Storage writable")
+      push(count_word(r.active_probes, "active probe", "active probes"))
+    },
+    (false, state) => {
+      if state == "failed" || state == "stale" { push(f"Storage {state}") }
+      if !r.overdue_probes.is_empty() {
+        push(count_word(
+          r.overdue_probes.length(),
+          "overdue probe",
+          "overdue probes",
+        ))
+      }
+      if r.evaluation_overdue { push("Report evaluation overdue") }
+      if let Some(n) = r.overdue_reports.filter(|n| n > 0) {
+        push(count_word(n, "overdue report", "overdue reports"))
+      }
+    },
+  }
+  if let Some(a) = r.actions {
+    let pending = a.pending_notifications + a.pending_automations
+    if pending > 0 {
+      push(count_word(pending, "pending action", "pending actions"))
+    }
+    if let Some(outcome) = a.last_attempt_outcome.filter(|o| o != "sent") {
+      let (label, _) = attempt_outcome_label(outcome)
+      push(f"Last delivery {strings.ToLower(label)}")
+    }
+  }
+  strings.Join(parts, " · ")
+}
+
+fn storage_status(state: string) -> (string, string) {
+  match state {
     "writable" => ("Writable", ""),
     "stale" => ("Stale", "bad"),
     "failed" => ("Failed", "bad"),
     "unused" => ("Unused", ""),
     other => (other, ""),
   }
-  let (evaluation, evaluation_tone) = if readiness.evaluation_overdue {
-    ("Overdue", "bad")
-  } else if readiness.last_evaluation_at_ms.is_some() {
-    ("On schedule", "")
+}
+
+fn evaluation_status(overdue: bool, at: Option<int64>) -> (string, string) {
+  match (overdue, at) {
+    (true, _) => ("Overdue", "bad"),
+    (false, Some(_)) => ("On schedule", ""),
+    (false, None) => ("Unused", ""),
+  }
+}
+
+fn overdue_probes_field(probes: Slice<string>) -> MonitorField {
+  if probes.is_empty() {
+    return monitor_field("Overdue probes", "overdue-probes", ("None", ""))
+  }
+  MonitorField {
+    label: "Overdue probes",
+    field: "overdue-probes",
+    text: f"{probes.length()} overdue",
+    tone: "bad",
+    probes,
+    ..,
+  }
+}
+
+fn last_attempt_field(
+  actions: Option<storage.ActionHealth>,
+  missing: (string, string),
+) -> MonitorField {
+  let Some(a) = actions else {
+    return monitor_field("Last delivery attempt", "last-attempt", missing)
+  }
+  let (Some(outcome), Some(at)) = (a.last_attempt_outcome, a.last_attempt_at_ms) else {
+    return monitor_field("Last delivery attempt", "last-attempt", ("None", ""))
+  }
+  let (text, tone) = attempt_outcome_label(outcome)
+  MonitorField {
+    label: "Last delivery attempt",
+    field: "last-attempt",
+    text,
+    tone,
+    stamp: format_utc_timestamp(at),
+    ..,
+  }
+}
+
+fn monitor_view(r: Readiness) -> MonitorView {
+  let missing = if r.storage == "failed" {
+    ("Unavailable", "warn")
   } else {
-    ("Unused", "")
+    ("", "")
   }
-  let (overdue_reports, overdue_reports_tone) = match readiness.overdue_reports {
-    Some(count) if count > 0 => (strconv.Itoa(count), "bad"),
-    Some(count) => (strconv.Itoa(count), ""),
-    None if readiness.storage == "failed" => ("Unavailable", "warn"),
-    None => ("", ""),
-  }
-  let mut pending_actions = ""
-  let mut pending_actions_tone = ""
-  let mut last_attempt = ""
-  let mut last_attempt_tone = ""
-  let mut last_attempt_at = ""
-  let mut show_incidents_link = false
-  match readiness.actions {
-    Some(actions) => {
-      let pending = actions.pending_notifications + actions.pending_automations
-      let n_label = count_word(
-        actions.pending_notifications,
-        "notification",
-        "notifications",
-      )
-      let a_label = count_word(
-        actions.pending_automations,
-        "automation",
-        "automations",
-      )
-      pending_actions = f"{n_label}, {a_label}"
-      if pending > 0 {
-        pending_actions_tone = "warn"
-        show_incidents_link = true
-      }
-      if let (Some(outcome), Some(at)) = (
-        actions.last_attempt_outcome,
-        actions.last_attempt_at_ms,
-      ) {
-        let (label, tone) = format_attempt_outcome(outcome)
-        last_attempt = label
-        last_attempt_tone = tone
-        last_attempt_at = format_utc_timestamp(at)
-        show_incidents_link = true
-      } else {
-        last_attempt = "None"
-      }
-    },
-    None if readiness.storage == "failed" => {
-      pending_actions = "Unavailable"
-      pending_actions_tone = "warn"
-      last_attempt = "Unavailable"
-      last_attempt_tone = "warn"
-    },
-    None => (),
-  }
-  let mut parts: Slice<string> = []
-  if !readiness.ready {
-    if readiness.storage == "failed" {
-      parts = parts.append("Storage failed")
-    } else if readiness.storage == "stale" {
-      parts = parts.append("Storage stale")
-    }
-    if !readiness.overdue_probes.is_empty() {
-      parts = parts.append(count_word(
-        readiness.overdue_probes.length(),
-        "overdue probe",
-        "overdue probes",
-      ))
-    }
-    if readiness.evaluation_overdue {
-      parts = parts.append("Report evaluation overdue")
-    }
-    if let Some(count) = readiness.overdue_reports {
-      if count > 0 {
-        parts = parts.append(count_word(
-          count,
-          "overdue report",
-          "overdue reports",
-        ))
-      }
-    }
-  } else if readiness.storage == "unused" {
-    parts = parts.append("Storage unused")
-  } else {
-    parts = parts.append("Storage writable")
-    parts = parts.append(count_word(
-      readiness.active_probes,
-      "active probe",
-      "active probes",
-    ))
-  }
-  if let Some(actions) = readiness.actions {
-    let pending = actions.pending_notifications + actions.pending_automations
-    if pending > 0 {
-      parts = parts.append(count_word(
-        pending,
-        "pending action",
-        "pending actions",
-      ))
-    }
-    if let Some(outcome) = actions.last_attempt_outcome {
-      if outcome != "sent" {
-        let (label, _) = format_attempt_outcome(outcome)
-        parts = parts.append(f"Last delivery {strings.ToLower(label)}")
-      }
-    }
-  }
-  let overdue_probes_label = if readiness.overdue_probes.is_empty() {
-    ""
-  } else {
-    f"{readiness.overdue_probes.length()} overdue"
-  }
+  let mode = if r.dry_run { ("Dry run", "warn") } else { ("Live", "") }
   MonitorView {
     visible: true,
-    ready: readiness.ready,
-    status,
-    status_tone,
-    dry_run: readiness.dry_run,
-    summary: strings.Join(parts, " · "),
-    storage,
-    storage_tone,
-    sampled_at: readiness.sampled_at_ms.map_or("", format_utc_timestamp),
-    active_probes: readiness.active_probes,
-    overdue_probes: readiness.overdue_probes,
-    overdue_probes_label,
-    evaluation,
-    evaluation_tone,
-    last_evaluation_at: readiness.last_evaluation_at_ms.map_or(
-      "",
-      format_utc_timestamp,
+    ready: r.ready,
+    dry_run: r.dry_run,
+    summary: monitor_summary(r),
+    fields: [
+      monitor_field("Storage", "storage", storage_status(r.storage)),
+      monitor_stamp("Last sample", "sampled", r.sampled_at_ms),
+      monitor_field("Active probes", "active-probes", (
+        strconv.Itoa(r.active_probes),
+        "",
+      )),
+      overdue_probes_field(r.overdue_probes),
+      monitor_field(
+        "Report evaluation",
+        "evaluation",
+        evaluation_status(r.evaluation_overdue, r.last_evaluation_at_ms),
+      ),
+      monitor_stamp(
+        "Last evaluation",
+        "last-evaluation",
+        r.last_evaluation_at_ms,
+      ),
+      monitor_field(
+        "Overdue reports",
+        "overdue-reports",
+        r.overdue_reports.map_or(missing, |n| (
+          strconv.Itoa(n),
+          if n > 0 { "bad" } else { "" },
+        )),
+      ),
+      monitor_field("Action mode", "action-mode", mode),
+      monitor_field(
+        "Pending actions",
+        "pending-actions",
+        r.actions.map_or(missing, |a| (
+          f"{count_word(a.pending_notifications, "notification", "notifications")}, {count_word(a.pending_automations, "automation", "automations")}",
+          if a.pending_notifications + a.pending_automations > 0 {
+            "warn"
+          } else {
+            ""
+          },
+        )),
+      ),
+      last_attempt_field(r.actions, missing),
+      monitor_stamp("Captured", "captured", Some(r.captured_at_ms)),
+    ],
+    show_incidents_link: r.actions.map_or(
+      false,
+      |a| a.pending_notifications + a.pending_automations > 0 ||
+      a.last_attempt_outcome.is_some(),
     ),
-    overdue_reports,
-    overdue_reports_tone,
-    pending_actions,
-    pending_actions_tone,
-    last_attempt,
-    last_attempt_tone,
-    last_attempt_at,
-    captured_at: format_utc_timestamp(readiness.captured_at_ms),
-    show_incidents_link,
   }
 }
 
