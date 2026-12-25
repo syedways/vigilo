@@ -29,13 +29,40 @@ let
     url = "https://registry.npmjs.org/preact/-/preact-${preactVersion}.tgz";
     hash = "sha512-wVrk8JgYg6prRFvdGssPI+ZDFNKc5sAlihtovQ/9ZiLYgqctQMGCzlXuPUeYuAO7WwjTPLhvsrD+xMrHZqdKfg==";
   };
+  webSource = lib.fileset.toSource {
+    root = ../.;
+    fileset = lib.fileset.unions [
+      (lib.fileset.difference ../web (lib.fileset.maybeMissing ../web/node_modules))
+      ../tools/build-web.ts
+    ];
+  };
+  webAssets = stdenvNoCC.mkDerivation {
+    pname = "vigilo-web-assets";
+    version = manifest.project.version;
+    src = webSource;
+    strictDeps = true;
+    dontConfigure = true;
+    nativeBuildInputs = [ dashboardBun ];
+    buildPhase = ''
+      runHook preBuild
+      test "$(bun --version)" = "${tools.bun}"
+      mkdir -p web/node_modules/preact
+      tar -xzf ${preact} --strip-components=1 -C web/node_modules/preact
+      bun run tools/build-web.ts
+      runHook postBuild
+    '';
+    installPhase = ''
+      runHook preInstall
+      mkdir -p "$out"
+      cp -r assets/dist "$out/dist"
+      runHook postInstall
+    '';
+  };
   source = lib.fileset.toSource {
     root = ../.;
     fileset = lib.fileset.unions [
       ../lisette.toml
       ../src
-      (lib.fileset.difference ../web (lib.fileset.maybeMissing ../web/node_modules))
-      ../tools/build-web.ts
       ../assets/go.mod
       ../assets/assets.go
     ];
@@ -191,24 +218,22 @@ stdenvNoCC.mkDerivation (finalAttrs: {
     # bindgen type-checks native packages with cgo enabled. the application remains static.
     stdenv.cc
     go_1_27
-    dashboardBun
   ];
   CGO_ENABLED = "0";
   GOTOOLCHAIN = "local";
   # emission also resolves modules, and Lisette clears GOFLAGS.
   GOPROXY = "file://${goModules}";
   GOSUMDB = "off";
+  assetsDir = webAssets;
   preBuild = goEnv + ''
-    mkdir -p web/node_modules/preact
-    tar -xzf ${preact} --strip-components=1 -C web/node_modules/preact
+    mkdir -p assets/dist
+    cp -r --no-preserve=mode "$assetsDir/dist/." assets/dist/
     mkdir -p "$GOCACHE"
     # refresh timestamps so go keeps entries from older seed archives.
     ${lib.getExe zstd} -dc ${goBuildCache} | tar -xmf - -C "$GOCACHE"
   '';
   buildPhase = ''
     runHook preBuild
-    test "$(bun --version)" = "${tools.bun}"
-    bun run tools/build-web.ts
     lis emit
     (cd target && go build -trimpath -buildvcs=false -ldflags=-s -o vigilo .)
     runHook postBuild
@@ -225,13 +250,17 @@ stdenvNoCC.mkDerivation (finalAttrs: {
     runHook postInstall
   '';
   passthru = {
-    inherit lisette goModules goBuildCache;
+    inherit
+      lisette
+      goModules
+      goBuildCache
+      webAssets
+      ;
     # let the VMs boot while the same sources and patches run through lis test.
     tests.unit = finalAttrs.finalPackage.overrideAttrs {
       pname = "${finalAttrs.pname}-unit";
       buildPhase = ''
         runHook preBuild
-        bun run tools/build-web.ts
         lis test --go-flags "-trimpath"
         runHook postBuild
       '';

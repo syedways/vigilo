@@ -4,9 +4,9 @@ import pwd
 import queue
 import secrets
 import shutil
+import subprocess
 import threading
 from http.server import BaseHTTPRequestHandler, HTTPServer
-import subprocess
 from pathlib import Path
 
 
@@ -103,7 +103,7 @@ credential.rename(secret)
 for target in [secret.parent, secret]:
     secret.chmod(0o644)
     credential.symlink_to(target)
-    result = subprocess.run([*command, "--apply", str(config)], capture_output=True, text=True)
+    result = subprocess.run([*command, "--apply", str(config)], check=False, capture_output=True, text=True)
     assert result.returncode != 0 and "private regular token file" in result.stderr, result
     assert account not in {entry.pw_name for entry in pwd.getpwall()}
     assert not list(root.glob("vigilo-*.timer"))
@@ -129,7 +129,7 @@ call("systemctl", "start", job.name)
 delivered("complete", "success")
 job.write_text("[Service]\nType=oneshot\nExecStart=/bin/sh -c 'exit 1'\n")
 call("systemctl", "daemon-reload")
-assert subprocess.run(["systemctl", "start", job.name], timeout=15).returncode != 0
+assert subprocess.run(["systemctl", "start", job.name], check=False, timeout=15).returncode != 0
 delivered("complete", "failure")
 timers = [item["path"] for item in preview if item["path"].endswith(".timer")]
 assert len(timers) == 2
@@ -152,7 +152,7 @@ alias.symlink_to("/data/backup")
 plan.write_text(connected.replace(str(credential), str(alias / "index")))
 pin = ["/etc/release", "check", "install", "portable"]
 call(*pin)
-result = subprocess.run(["/etc/release", "check", "run", "portable"], timeout=20)
+result = subprocess.run(["/etc/release", "check", "run", "portable"], check=False, timeout=20)
 assert result.returncode == 2
 # a retargeted credential must never appear as a staged program
 token_alias = Path("/run/portable-token")
@@ -161,7 +161,7 @@ plan.write_text(connected.replace(str(credential), str(token_alias)))
 call(*pin)
 token_alias.unlink()
 token_alias.symlink_to(probe)
-assert subprocess.run(["/etc/release", "check", "run", "portable"], timeout=20).returncode == 2
+assert subprocess.run(["/etc/release", "check", "run", "portable"], check=False, timeout=20).returncode == 2
 plan.write_text(connected)
 call(*pin)
 changes = json.loads(call(*command, "--apply", str(plan)))
@@ -197,7 +197,7 @@ for replacement in [connected.replace('id = "machine"', 'id = "new"'), local]:
     call(*pin)
     logs = ("journalctl", "-u", service, "--no-pager")
     previous = call(*logs).count("stale check timer")
-    assert subprocess.run(["systemctl", "start", service], timeout=20).returncode != 0
+    assert subprocess.run(["systemctl", "start", service], check=False, timeout=20).returncode != 0
     call("journalctl", "--sync")
     assert call(*logs).count("stale check timer") == previous + 1
 assert received.empty()

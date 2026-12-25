@@ -1,0 +1,156 @@
+{
+  pkgs,
+  module,
+  mkPlan,
+}:
+let
+  inherit (pkgs) lib;
+  plan = mkPlan {
+    sources.nas = {
+      tokenFile = "/run/report-token";
+      serverUrl = "http://127.0.0.1:8080";
+      checks.ready = {
+        id = "ready";
+        failureThreshold = 1;
+        reportWithin = "2m";
+        interval = "4s";
+        timeout = "4s";
+        script = "true";
+      };
+    };
+  };
+  stub =
+    { lib, ... }:
+    {
+      options = {
+        assertions = lib.mkOption {
+          type = lib.types.listOf lib.types.unspecified;
+          default = [ ];
+        };
+        users.users = lib.mkOption {
+          type = lib.types.attrsOf lib.types.unspecified;
+          default = { };
+        };
+        users.groups = lib.mkOption {
+          type = lib.types.attrsOf lib.types.unspecified;
+          default = { };
+        };
+        environment.etc = lib.mkOption {
+          type = lib.types.attrsOf lib.types.unspecified;
+          default = { };
+        };
+        systemd.packages = lib.mkOption {
+          type = lib.types.listOf lib.types.package;
+          default = [ ];
+        };
+        systemd.tmpfiles.rules = lib.mkOption {
+          type = lib.types.listOf lib.types.str;
+          default = [ ];
+        };
+        systemd.services = lib.mkOption {
+          type = lib.types.attrsOf lib.types.unspecified;
+          default = { };
+        };
+        systemd.timers = lib.mkOption {
+          type = lib.types.attrsOf lib.types.unspecified;
+          default = { };
+        };
+      };
+    };
+  eval =
+    cfg:
+    lib.evalModules {
+      specialArgs = {
+        inherit pkgs;
+        utils.escapeSystemdExecArgs = lib.escapeShellArgs;
+      };
+      modules = [
+        stub
+        module
+        cfg
+      ];
+    };
+  conflicts =
+    checks: reporter:
+    let
+      host = eval {
+        services.vigilo = {
+          inherit checks;
+          reporters.nas = plan.reporters.nas // reporter;
+          agent.settings.token_file = "/data/agent";
+          server.settings.admin.password_file = "/data/admin";
+          server.settings.notifications.notice.header_secrets.auth.value_file = "/data/header";
+          server.sources.other = {
+            tokenFile = "/data/current";
+            previousTokenFile = "/data/previous";
+          };
+        };
+      };
+    in
+    lib.any (
+      a:
+      !a.assertion
+      && (
+        lib.hasPrefix "Vigilo script checks" a.message || lib.hasPrefix "services.vigilo.checks." a.message
+      )
+    ) host.config.assertions;
+  bound = plan.scripts.nas.ready;
+  rejects =
+    id: cfg:
+    let
+      host = eval {
+        services.vigilo.checks.${id} = cfg;
+      };
+    in
+    !(builtins.tryEval host.config.environment.etc."vigilo/checks/${id}".source.drvPath).success;
+in
+assert lib.assertMsg (
+  !conflicts {
+    local = {
+      script = "true";
+      readOnlyPaths = [ "/data/safe" ];
+    };
+  } { }
+  && !rejects "valid" { script = "true"; }
+) "Valid script checks must pass module evaluation without conflicts";
+assert lib.assertMsg (lib.all
+  (
+    path:
+    conflicts {
+      local = {
+        script = "true";
+        readOnlyPaths = [ path ];
+      };
+    } { }
+  )
+  [
+    "/data/current"
+    "/data/previous"
+    "/data/admin"
+    "/data/header"
+    "/data/agent"
+  ]
+) "Local scripts must not read either server reporting credential";
+assert lib.assertMsg (
+  conflicts {
+    a = bound;
+    b = bound;
+  } { }
+  && conflicts { a = bound; } { jobs.ready = "backup"; }
+  && conflicts {
+    local = {
+      script = "true";
+      readOnlyPaths = [ "/data/report-token" ];
+    };
+  } { tokenFile = "/data/./report-token"; }
+) "Direct bindings cannot shadow another script or job";
+assert lib.assertMsg (
+  rejects "../other" { script = "true"; }
+  && rejects "both" {
+    script = "true";
+    command = [ "/bin/true" ];
+  }
+  && rejects "empty" { }
+  && rejects "host" { command = [ "/home/local/check" ]; }
+) "Script checks require valid names and exactly one script or packaged command";
+pkgs.runCommand "vigilo-module-checks" { } "touch $out"

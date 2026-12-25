@@ -39,6 +39,7 @@ local linters = new Mapping<String, Step> {
   }
   ["pkl-format"] = Builtins.pkl_format
   ["arbitre"] = Builtins.arbitre
+  ["ruff"] = Builtins.ruff
   ["pkl"] = (Builtins.pkl) {
     depends = List("pkl-format")
   }

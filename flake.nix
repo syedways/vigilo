@@ -20,9 +20,15 @@
         inherit (nixpkgs) lib;
         inherit mkCollectionPlan;
       };
-      # only the test binary recognizes the fault-injection entry points.
+      # only the test binary recognizes the fault-injection entry points,
+      # and it does not embed dashboard assets so web edits do not rebuild it.
+      stubAssets = pkgs.runCommand "vigilo-stub-assets" { } ''
+        mkdir -p "$out/dist"
+        touch "$out/dist"/{app.js,agents.js,sources.js,checks.js,incidents.js,app.css}
+      '';
       launcher = vigilo.overrideAttrs {
         pname = "vigilo-isolation-test";
+        assetsDir = stubAssets;
         postPatch = "cp ${./nix/isolation/main.lis} src/main.lis";
       };
       vmTests =
@@ -58,7 +64,7 @@
             ]
           );
           capacity = run (import ./nix/capacity.nix { inherit vigilo; });
-          observer = run (import ./nix/observer.nix { inherit module vigilo; });
+          observer = run (import ./nix/observer.nix { inherit module; });
         };
     in
     {
@@ -75,7 +81,18 @@
 
       checks.${system} = vmTests true // {
         unit = vigilo.tests.unit;
-        launcher-unit = launcher.tests.unit;
+        module-checks = import ./nix/checks-test.nix { inherit pkgs module mkPlan; };
+        nix-format =
+          let
+            nixSources = nixpkgs.lib.fileset.toSource {
+              root = ./.;
+              fileset = nixpkgs.lib.fileset.fileFilter (file: file.hasExt "nix") ./.;
+            };
+          in
+          pkgs.runCommand "vigilo-nix-format" { nativeBuildInputs = [ pkgs.nixfmt ]; } ''
+            find ${nixSources} -name '*.nix' -exec nixfmt --check {} +
+            touch "$out"
+          '';
         plan = import ./nix/plan-test.nix { inherit pkgs vigilo mkPlan; };
         collection-plan = import ./nix/collection-plan-test.nix { inherit pkgs vigilo mkCollectionPlan; };
         guest-plan = import ./nix/guest-plan-test.nix { inherit pkgs mkGuestPlan; };
