@@ -9,7 +9,7 @@ Type=oneshot
 Result=success
 ExecMainStartTimestampMonotonic=42`;
 
-it("checks just one unit locally and bounds systemctl output and runtime", async () => {
+it("checks just one unit locally and bounds systemctl output", async () => {
   await using fixture = await mkdtempDisposable(fixturePrefix);
   const unit = "copy@east.service";
   const args = ["--system", "--no-pager", "--no-ask-password", "show",

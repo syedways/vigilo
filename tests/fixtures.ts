@@ -143,7 +143,10 @@ async function generateCertificate() {
 }
 
 export async function certificate(dir: string) {
-  cachedCertificate ??= generateCertificate();
+  cachedCertificate ??= generateCertificate().catch((err) => {
+    cachedCertificate = undefined;
+    throw err;
+  });
   const { cert, key } = await cachedCertificate;
   const certPath = join(dir, "cert.pem");
   const keyPath = join(dir, "key.pem");

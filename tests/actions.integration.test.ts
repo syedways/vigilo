@@ -262,8 +262,7 @@ it("retries transient errors, fails permanent errors, marks slow automations unc
   await Bun.write(join(dir, "topic"), topic);
   await Bun.write(join(dir, "qtok"), querySecret);
 
-  let probeStatus = 503;
-  using target = localReceiver(() => new Response(null, { status: probeStatus }));
+  using target = localReceiver(() => new Response(null, { status: 503 }));
 
   const retryEventIds: (string | null)[] = [];
   let retryCalls = 0;

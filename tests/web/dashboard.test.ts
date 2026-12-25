@@ -465,8 +465,6 @@ describe("Interactive dashboard", () => {
     }
   });
 
-  const backup = { id: "backup", name: "Backup", kind: "reported", group: null, link: null, stale: true, latest: null };
-
   it("validates firing evidence before learning a pending check's source", async () => {
     const ui = createDomHarness("overview");
     let checks: unknown[] = [backup];
