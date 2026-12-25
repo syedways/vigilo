@@ -6,6 +6,7 @@ import os
 import signal
 import sqlite3
 import ssl
+import subprocess
 import sys
 import threading
 import time
@@ -229,6 +230,8 @@ def wait_readiness(mode, arg=None):
                 )
             case "sampled-after":
                 ok = s["sampled_at_ms"] > threshold
+            case "evaluated-at":
+                ok = (s.get("last_evaluation_at_ms") or 0) >= threshold
             case _:
                 raise ValueError(f"unknown mode: {mode}")
         return s if ok else None
@@ -263,6 +266,23 @@ def wait_heartbeat(after_ms=None):
         return at
 
     return wait_until(match, f"heartbeat after {cutoff}")
+
+
+def heartbeat_failures():
+    proc = subprocess.run(
+        [
+            "journalctl",
+            "-u",
+            "vigilo-server.service",
+            "--no-pager",
+            "-o",
+            "cat",
+        ],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    return sum(1 for line in proc.stdout.splitlines() if "server heartbeat:" in line)
 
 
 def main(args):
@@ -306,6 +326,15 @@ def main(args):
             print(json.dumps(wait_reachability(outcome, rest[0] if rest else None)))
         case ["wait-heartbeat", *rest]:
             print(json.dumps(wait_heartbeat(rest[0] if rest else None)))
+        case ["heartbeat-failures"]:
+            print(json.dumps(heartbeat_failures()))
+        case ["wait-heartbeat-failure", target]:
+            want = int(target)
+            count = wait_until(
+                lambda: n if (n := heartbeat_failures()) >= want else None,
+                f"{want} heartbeat failures",
+            )
+            print(json.dumps(count))
         case _:
             raise ValueError(f"unknown command: {args}")
 
