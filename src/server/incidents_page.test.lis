@@ -6,7 +6,6 @@ import "go:net/http"
 import "go:net/http/httptest"
 import "go:net/url"
 import "go:os"
-import "go:path/filepath"
 import "go:strings"
 import "go:time"
 
@@ -22,6 +21,101 @@ fn incident_link(body: string, label: string) -> Result<url.Values, error> {
     }
   }
   Err(errors.New(f"missing incident link for {label}"))
+}
+
+fn disabled_snapshot(silences: Slice<Silence>) -> AccessSnapshot {
+  AccessSnapshot {
+    auth: Auth.Disabled,
+    readers: Map.new(),
+    agent_tokens: Map.new(),
+    source_tokens: Map.new(),
+    silences,
+  }
+}
+
+fn get_page(handler: Handler, path: string) -> (int, string) {
+  let mut req = httptest.NewRequest("GET", path, None)
+  req.Host = "127.0.0.1:8080"
+  let mut res = httptest.NewRecorder()
+  handler.ServeHTTP(res, req)
+  (res.Code, res.Body.map_or("", |b| b.String()))
+}
+
+fn incidents_handler(
+  snapshot: AccessSnapshot,
+  db: mut Ref<sql.DB>,
+) -> Result<Handler, error> {
+  let mut handler = new_handler_with_access(|| snapshot, time.Now(), 0)?
+  handler.history = Some(test_history(db))
+  Ok(handler)
+}
+
+fn test_history(db: mut Ref<sql.DB>) -> History {
+  let mut checks = Map.new<string, Check>()
+  checks["api"] = Check {
+    name: "Public API",
+    probe: Probe.Tcp { address: "127.0.0.1:80" },
+    ..,
+  }
+  History {
+    db,
+    checks,
+    check_ids: ["api"],
+    started_at: time.UnixMilli(0),
+    startup_grace: 0,
+    staggers: Map.new(),
+  }
+}
+
+fn seed_incident_actions(db: mut Ref<sql.DB>) -> Result<(), error> {
+  let mut tx = db.Begin()?
+  defer tx.Rollback()
+  let _ = tx.Exec(
+    "INSERT INTO incidents (id,check_name,source,state,opened_at_ms,last_evidence_at_ms,consecutive_failures,consecutive_successes,suppressed_by,silenced_by)
+    VALUES (4,'api','server','firing',1000,2000,3,0,'gw','maint')",
+  )?
+  let _ = tx.Exec(
+    "INSERT INTO incident_transitions (incident_id,check_name,source,from_state,to_state,occurred_at_ms,consecutive_failures,consecutive_successes)
+    VALUES (4,'api','server','pending','firing',1000,3,0)",
+  )?
+  // one full page and an older row for each independent action cursor.
+  for id in 1..=storage.INCIDENTS_LIMIT + 1 {
+    let latest = id == storage.INCIDENTS_LIMIT + 1
+    let destination = if id == 1 { "older_dest" } else { "ntfy_alerts" }
+    let notification_status = if latest {
+      "pending"
+    } else if id == 2 { "dry_run" } else { "failed" }
+    let attempts = if latest { 2 } else { 0 }
+    let automation = if id == 1 { "older_wake" } else { "wake" }
+    let automation_status = if latest { "dry_run" } else { "succeeded" }
+    let _ = tx.Exec(
+      "INSERT INTO notifications
+      (id,event_id,incident_id,check_name,destination,destination_kind,destination_fingerprint,event_kind,status,
+       source,incident_state,opened_at_ms,consecutive_failures,consecutive_successes,attempt_count,max_attempts,created_at_ms)
+      VALUES (?,?,4,'api',?,'ntfy','fp','open',?,'server','firing',1000,3,0,?,5,1000)",
+      id,
+      f"notification-{id}",
+      destination,
+      notification_status,
+      attempts,
+    )?
+    let _ = tx.Exec(
+      "INSERT INTO automation_executions
+      (id,event_id,incident_id,check_name,automation_name,automation_kind,status,created_at_ms)
+      VALUES (?,?,4,'api',?,'http_get',?,1000)",
+      id,
+      f"automation-{id}",
+      automation,
+      automation_status,
+    )?
+  }
+  let _ = tx.Exec(
+    "INSERT INTO notification_attempts
+    (notification_id,attempt_number,attempted_at_ms,duration_ms,outcome,status_code,error_code,detail)
+    VALUES (?1,1,1000,25,'retryable_error',503,'http_status','HTTP 503'),(?1,2,2000,5,'retryable_error',503,'http_status','HTTP 503')",
+    storage.INCIDENTS_LIMIT + 1,
+  )?
+  tx.Commit()
 }
 
 #[test]
@@ -49,46 +143,19 @@ fn page_queries_round_trip_reserved_characters_and_omit_unset_fields() -> Result
   Ok(())
 }
 
-fn test_history(db: mut Ref<sql.DB>) -> History {
-  let mut checks = Map.new<string, Check>()
-  checks["api"] = Check {
-    name: "Public API",
-    probe: Probe.Tcp { address: "127.0.0.1:80" },
-    ..,
-  }
-  History {
-    db,
-    checks,
-    check_ids: ["api"],
-    started_at: time.UnixMilli(0),
-    startup_grace: 0,
-    staggers: Map.new(),
-  }
-}
-
 #[test]
 fn reader_scopes_enforce_403_and_allow_matching_scopes() -> Result<(), error> {
   let monitor_token = strings.Repeat("a", 64)
   let incident_token = strings.Repeat("b", 64)
   let action_token = strings.Repeat("c", 64)
-  let monitor_digest = secret.digest_token(secret.decode_token(monitor_token)?)
-  let incident_digest = secret.digest_token(
-    secret.decode_token(incident_token)?,
-  )
-  let action_digest = secret.digest_token(secret.decode_token(action_token)?)
-
   let mut readers = Map.new<Array<byte, 32>, ReaderGrant>()
-  readers[monitor_digest] = ReaderGrant {
-    name: "mon",
-    scopes: [ReadScope.Monitoring],
-  }
-  readers[incident_digest] = ReaderGrant {
-    name: "inc",
-    scopes: [ReadScope.Incidents],
-  }
-  readers[action_digest] = ReaderGrant {
-    name: "del",
-    scopes: [ReadScope.Actions],
+  for (token, name, scope) in [
+    (monitor_token, "mon", ReadScope.Monitoring),
+    (incident_token, "inc", ReadScope.Incidents),
+    (action_token, "del", ReadScope.Actions),
+  ] {
+    let digest = secret.digest_token(secret.decode_token(token)?)
+    readers[digest] = ReaderGrant { name, scopes: [scope] }
   }
   let silence = Silence {
     id: "maint",
@@ -101,18 +168,15 @@ fn reader_scopes_enforce_403_and_allow_matching_scopes() -> Result<(), error> {
   let snapshot = AccessSnapshot {
     auth: Auth.Password { username: "admin", key: [], digest: [] },
     readers,
-    agent_tokens: Map.new(),
-    source_tokens: Map.new(),
-    silences: [silence],
+    ..disabled_snapshot([silence]),
   }
-  let mut handler = new_handler_with_access(|| snapshot, time.Now(), 0)?
   let dir = os.MkdirTemp("", "vigilo-monitoring-")?
   defer {
     let _ = os.RemoveAll(dir)
   }
-  let mut db = storage.open(filepath.Join(dir, "state.db"))?
+  let mut db = open_test_db(dir)?
   defer db.Close()
-  handler.history = Some(test_history(db))
+  let handler = incidents_handler(snapshot, db)?
 
   for (token, path, expected) in [
     (monitor_token, "/api/v1/server", http.StatusOK),
@@ -206,74 +270,18 @@ fn incidents_page_renders_incidents_transitions_silences_and_404() -> Result<(),
     groups: [],
     reason: Some("Maintenance window"),
   }
-  let snapshot = AccessSnapshot {
-    auth: Auth.Disabled,
-    readers: Map.new(),
-    agent_tokens: Map.new(),
-    source_tokens: Map.new(),
-    silences: [silence],
-  }
-  let mut handler = new_handler_with_access(|| snapshot, time.Now(), 0)?
   let dir = os.MkdirTemp("", "vigilo-monitoring-")?
   defer {
     let _ = os.RemoveAll(dir)
   }
-  let mut db = storage.open(filepath.Join(dir, "state.db"))?
+  let mut db = open_test_db(dir)?
   defer db.Close()
-  handler.history = Some(test_history(db))
+  let mut handler = incidents_handler(disabled_snapshot([silence]), db)?
   handler.dry_run = true
-  let _ = db.Exec(
-    "INSERT INTO incidents (id,check_name,source,state,opened_at_ms,last_evidence_at_ms,consecutive_failures,consecutive_successes,suppressed_by,silenced_by)
-    VALUES (4,'api','server','firing',1000,2000,3,0,'gw','maint')",
-  )?
-  let _ = db.Exec(
-    "INSERT INTO incident_transitions (incident_id,check_name,source,from_state,to_state,occurred_at_ms,consecutive_failures,consecutive_successes)
-    VALUES (4,'api','server','pending','firing',1000,3,0)",
-  )?
-  // one full page and an older row for each independent action cursor.
-  for id in 1..=storage.INCIDENTS_LIMIT + 1 {
-    let latest = id == storage.INCIDENTS_LIMIT + 1
-    let destination = if id == 1 { "older_dest" } else { "ntfy_alerts" }
-    let notification_status = if latest {
-      "pending"
-    } else if id == 2 { "dry_run" } else { "failed" }
-    let attempts = if latest { 2 } else { 0 }
-    let automation = if id == 1 { "older_wake" } else { "wake" }
-    let automation_status = if latest { "dry_run" } else { "succeeded" }
-    let _ = db.Exec(
-      "INSERT INTO notifications
-      (id,event_id,incident_id,check_name,destination,destination_kind,destination_fingerprint,event_kind,status,
-       source,incident_state,opened_at_ms,consecutive_failures,consecutive_successes,attempt_count,max_attempts,created_at_ms)
-      VALUES (?,?,4,'api',?,'ntfy','fp','open',?,'server','firing',1000,3,0,?,5,1000)",
-      id,
-      f"notification-{id}",
-      destination,
-      notification_status,
-      attempts,
-    )?
-    let _ = db.Exec(
-      "INSERT INTO automation_executions
-      (id,event_id,incident_id,check_name,automation_name,automation_kind,status,created_at_ms)
-      VALUES (?,?,4,'api',?,'http_get',?,1000)",
-      id,
-      f"automation-{id}",
-      automation,
-      automation_status,
-    )?
-  }
-  let _ = db.Exec(
-    "INSERT INTO notification_attempts
-    (notification_id,attempt_number,attempted_at_ms,duration_ms,outcome,status_code,error_code,detail)
-    VALUES (?1,1,1000,25,'retryable_error',503,'http_status','HTTP 503'),(?1,2,2000,5,'retryable_error',503,'http_status','HTTP 503')",
-    storage.INCIDENTS_LIMIT + 1,
-  )?
+  seed_incident_actions(db)?
 
-  let mut req = httptest.NewRequest("GET", "/incidents", None)
-  req.Host = "127.0.0.1:8080"
-  let mut res = httptest.NewRecorder()
-  handler.ServeHTTP(res, req)
-  assert res.Code == http.StatusOK
-  let body = res.Body.map_or("", |b| b.String())
+  let (code, body) = get_page(handler, "/incidents")
+  assert code == http.StatusOK
   assert body.contains("Public API")
   assert body.contains(
     "data-owner='incident:4' data-parent='4:api:server:1000'",
@@ -304,16 +312,11 @@ fn incidents_page_renders_incidents_transitions_silences_and_404() -> Result<(),
 
   let n_cur = cursor_for("notifications:list", 2)
   let a_cur = cursor_for("automations:list", 3)
-  let mut page_req = httptest.NewRequest(
-    "GET",
+  let (page_code, page_body) = get_page(
+    handler,
     f"/incidents?incident=4&notif_cursor={n_cur}&automation_cursor={a_cur}",
-    None,
   )
-  page_req.Host = "127.0.0.1:8080"
-  let mut page_res = httptest.NewRecorder()
-  handler.ServeHTTP(page_res, page_req)
-  assert page_res.Code == http.StatusOK
-  let page_body = page_res.Body.map_or("", |b| b.String())
+  assert page_code == http.StatusOK
   assert page_body.contains("older_dest")
   let reset_notifications = incident_link(page_body, "Latest notifications")?
   assert reset_notifications.Get("incident") == "4"
@@ -335,12 +338,8 @@ fn incidents_page_renders_incidents_transitions_silences_and_404() -> Result<(),
       ..,
     },
   )
-  let mut empty_req = httptest.NewRequest("GET", empty_href, None)
-  empty_req.Host = "127.0.0.1:8080"
-  let mut empty_res = httptest.NewRecorder()
-  handler.ServeHTTP(empty_res, empty_req)
-  assert empty_res.Code == http.StatusOK
-  let empty_body = empty_res.Body.map_or("", |b| b.String())
+  let (empty_code, empty_body) = get_page(handler, empty_href)
+  assert empty_code == http.StatusOK
   assert empty_body.contains("No older notifications recorded.")
   let latest = incident_link(empty_body, "Latest notifications")?
   assert latest.Get("incident") == "4"
@@ -353,37 +352,25 @@ fn incidents_page_renders_incidents_transitions_silences_and_404() -> Result<(),
     "/incidents?incident=abc",
     "/incidents?incident=0",
   ] {
-    let mut bad_req = httptest.NewRequest("GET", bad, None)
-    bad_req.Host = "127.0.0.1:8080"
-    let mut bad_res = httptest.NewRecorder()
-    handler.ServeHTTP(bad_res, bad_req)
-    assert bad_res.Code == http.StatusNotFound
+    let (bad_code, _) = get_page(handler, bad)
+    assert bad_code == http.StatusNotFound
   }
-  let mut writer = storage.open(filepath.Join(dir, "state.db"))?
+  let mut writer = open_test_db(dir)?
   defer writer.Close()
   let mut history = test_history(db)
   history.db = RecoveringDatabase { Database: db, writer }
   handler.history = Some(history)
-  let mut filtered = httptest.NewRequest(
-    "GET",
-    "/incidents?state=firing&incident=4",
-    None,
-  )
-  filtered.Host = "127.0.0.1:8080"
-  let mut during = httptest.NewRecorder()
-  handler.ServeHTTP(during, filtered)
-  assert during.Code == http.StatusOK
-  let pinned = during.Body.map_or("", |b| b.String())
+  let filtered = "/incidents?state=firing&incident=4"
+  let (during_code, pinned) = get_page(handler, filtered)
+  assert during_code == http.StatusOK
   assert pinned.contains("1 pending, 99 failed, 1 dry run")
   assert pinned.contains(">2/5</summary>")
   assert pinned.contains("<td>#2</td>")
   assert !pinned.contains("<td>#3</td>")
   assert !pinned.contains("Open → Recovered")
   handler.history = Some(test_history(db))
-  let mut after = httptest.NewRecorder()
-  handler.ServeHTTP(after, filtered)
-  assert after.Code == http.StatusOK
-  let recovered = after.Body.map_or("", |b| b.String())
+  let (after_code, recovered) = get_page(handler, filtered)
+  assert after_code == http.StatusOK
   assert recovered.contains("No incidents on this page.")
   assert recovered.contains(
     "<h2 data-parent='4:api:server:1000'>#4 Public API Recovered</h2>",
@@ -396,21 +383,13 @@ fn incidents_page_renders_incidents_transitions_silences_and_404() -> Result<(),
 
 #[test]
 fn incidents_page_prioritizes_firing_and_paginates_older_incidents() -> Result<(), error> {
-  let snapshot = AccessSnapshot {
-    auth: Auth.Disabled,
-    readers: Map.new(),
-    agent_tokens: Map.new(),
-    source_tokens: Map.new(),
-    silences: [],
-  }
-  let mut handler = new_handler_with_access(|| snapshot, time.Now(), 0)?
   let dir = os.MkdirTemp("", "vigilo-monitoring-")?
   defer {
     let _ = os.RemoveAll(dir)
   }
-  let mut db = storage.open(filepath.Join(dir, "state.db"))?
+  let mut db = open_test_db(dir)?
   defer db.Close()
-  handler.history = Some(test_history(db))
+  let handler = incidents_handler(disabled_snapshot([]), db)?
   let _ = db.Exec(
     "INSERT INTO incidents (id,check_name,source,state,opened_at_ms,last_evidence_at_ms,consecutive_failures,consecutive_successes)
     VALUES (1,'api','server','firing',1000,1000,3,0)",
@@ -421,12 +400,8 @@ fn incidents_page_prioritizes_firing_and_paginates_older_incidents() -> Result<(
     SELECT n,'api','server','recovered',1000,2000,2000,0,2 FROM ids",
   )?
 
-  let mut req = httptest.NewRequest("GET", "/incidents", None)
-  req.Host = "127.0.0.1:8080"
-  let mut res = httptest.NewRecorder()
-  handler.ServeHTTP(res, req)
-  assert res.Code == http.StatusOK
-  let body = res.Body.map_or("", |b| b.String())
+  let (code, body) = get_page(handler, "/incidents")
+  assert code == http.StatusOK
   let assert Some(firing_pos) = strings.Index(body, "Open incidents")
   let assert Some(recovered_pos) = strings.Index(body, "Recovered incidents")
   assert firing_pos < recovered_pos
@@ -437,16 +412,11 @@ fn incidents_page_prioritizes_firing_and_paginates_older_incidents() -> Result<(
   assert body.contains(f"href='/incidents?cursor={cursor}&amp;state=recovered'")
   assert body.contains("Older recovered incidents")
 
-  let mut older_req = httptest.NewRequest(
-    "GET",
+  let (older_code, older_body) = get_page(
+    handler,
     f"/incidents?check=api&state=recovered&cursor={cursor}",
-    None,
   )
-  older_req.Host = "127.0.0.1:8080"
-  let mut older_res = httptest.NewRecorder()
-  handler.ServeHTTP(older_res, older_req)
-  assert older_res.Code == http.StatusOK
-  let older_body = older_res.Body.map_or("", |b| b.String())
+  assert older_code == http.StatusOK
   let latest = incident_link(older_body, "Latest incidents")?
   assert latest.Get("state") == "recovered"
   assert latest.Get("check") == "api"
@@ -464,11 +434,8 @@ fn incidents_page_prioritizes_firing_and_paginates_older_incidents() -> Result<(
     "/incidents?automation_cursor=zz",
     "/incidents?extra=1",
   ] {
-    let mut bad_req = httptest.NewRequest("GET", bad, None)
-    bad_req.Host = "127.0.0.1:8080"
-    let mut bad_res = httptest.NewRecorder()
-    handler.ServeHTTP(bad_res, bad_req)
-    assert bad_res.Code == http.StatusBadRequest
+    let (bad_code, _) = get_page(handler, bad)
+    assert bad_code == http.StatusBadRequest
   }
   Ok(())
 }

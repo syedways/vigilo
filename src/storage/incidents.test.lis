@@ -333,9 +333,8 @@ fn sqlite_incident_persistence_restart_dependencies_and_pagination() -> Result<(
 
 #[test]
 fn firing_row_without_incident_id_rejects_observation_atomically() -> Result<(), error> {
-  let (connection, cleanup) = test_database()?
-  let mut db = connection
-  defer cleanup()
+  let mut db = memory_database()?
+  defer db.Close()
 
   let ctx = context.Background()
   let now = time.Now().UnixMilli()

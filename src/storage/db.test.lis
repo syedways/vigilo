@@ -1,11 +1,45 @@
 import "go:context"
 import "go:crypto/sha256"
 import "go:database/sql"
+import "go:net/url"
 import "go:os"
 import "go:path/filepath"
 import "go:runtime"
 import "go:strings"
 import "go:time"
+
+fn open_fast_sqlite(dsn: string) -> Result<mut Ref<sql.DB>, error> {
+  let mut db = sql.Open("sqlite", dsn)?
+  db.SetMaxOpenConns(1)
+  db.SetMaxIdleConns(1)
+  if let Err(err) = migrate(db) {
+    let _ = db.Close()
+    return Err(err)
+  }
+  Ok(db)
+}
+
+fn memory_database() -> Result<mut Ref<sql.DB>, error> {
+  open_fast_sqlite(
+    "file::memory:?_pragma=busy_timeout(5000)&_pragma=trusted_schema(OFF)&_pragma=foreign_keys(ON)&_txlock=immediate",
+  )
+}
+
+fn fast_open(path: string) -> Result<mut Ref<sql.DB>, error> {
+  let options = strings.Join(
+    [
+      "mode=rwc",
+      "_pragma=busy_timeout(5000)",
+      "_pragma=trusted_schema(OFF)",
+      "_pragma=synchronous(OFF)",
+      "_pragma=foreign_keys(ON)",
+      "_txlock=immediate",
+    ],
+    "&",
+  )
+  let location = url.URL { Scheme: "file", Path: path, RawQuery: options, .. }
+  open_fast_sqlite(location.String())
+}
 
 fn test_database() -> Result<(mut Ref<sql.DB>, fn()), error> {
   let dir = os.MkdirTemp("", "vigilo-test-")?
@@ -463,7 +497,10 @@ fn version_six_history_preserves_reports_and_run_identity() -> Result<(), error>
 }
 
 #[test]
-fn history_retention_hides_the_backlog_and_prunes_oldest_first() -> Result<(), error> {
+fn history_retention_hides_the_backlog_and_prunes_oldest_first(
+  t: TestContext,
+) -> Result<(), error> {
+  t.parallel()
   let (connection, cleanup) = test_database()?
   let mut db = connection
   defer cleanup()

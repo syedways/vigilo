@@ -18,12 +18,18 @@ fn stalled_workers_hold_slots_until_cleanup() {
   let finished = Channel.buffered<Option<bool>>(MAX_LOCAL_WORKERS)
   for _ in 0..MAX_LOCAL_WORKERS {
     task {
-      let result = run_worker(slots, "/proc/self/exe", [], time.Second, |_| {
-        started.send(())
-        // a blocked startup or wait can outlive cancellation.
-        let _ = release.receive()
-        true
-      })
+      let result = run_worker(
+        slots,
+        "/proc/self/exe",
+        [],
+        100 * time.Millisecond,
+        |_| {
+          started.send(())
+          // a blocked startup or wait can outlive cancellation.
+          let _ = release.receive()
+          true
+        },
+      )
       finished.send(result)
     }
   }
