@@ -72,14 +72,19 @@ export function initDashboard(doc: Document = document, fetchFn: typeof fetch = 
   const footerMeta = main.querySelector<HTMLElement>("[data-vigilo-server-meta]");
   let monitorToggled = false;
   let renderedReadiness = "";
+  let renderedMonitorSummary = "";
 
-  const monitorSummary = <summary id="monitor-summary" onClick={() => (monitorToggled = true)} />;
+  const monitorSummary = <summary id="monitor-summary" />;
   const monitorBody = <div data-owner="monitor" />;
   const monitorDetails = doc.createElement("details");
   monitorDetails.append(monitorSummary, monitorBody);
   const monitorSection = main.querySelector<HTMLElement>("[data-vigilo-monitor]") ?? (
     <section data-vigilo-monitor="" aria-label="Monitor diagnostics" />
   );
+  const markMonitorToggled = (event: Event) => {
+    if (event.target instanceof Element && event.target.closest("#monitor-summary")) monitorToggled = true;
+  };
+  monitorSection.addEventListener("click", markMonitorToggled);
 
   const incidentsHost = <div data-vigilo-incidents="" />;
   const checkCount = <strong />;
@@ -141,8 +146,9 @@ export function initDashboard(doc: Document = document, fetchFn: typeof fetch = 
     state.readiness = next;
     if (!next) {
       renderedReadiness = "";
+      renderedMonitorSummary = "";
       if (monitorSection.contains(doc.activeElement)) {
-        doc.getElementById("check-search")?.focus();
+        (doc.getElementById("check-search") ?? main).focus();
       }
       monitorSection.remove();
       return;
@@ -164,21 +170,26 @@ export function initDashboard(doc: Document = document, fetchFn: typeof fetch = 
       monitorSection.replaceChildren(monitorDetails);
     }
     if (!next.ready && !monitorToggled) monitorDetails.open = true;
-    monitorSummary.replaceChildren(
-      <span class="monitor-heading">
-        <span>Monitor</span>{" "}
-        <span class="pill" data-tone={next.ready ? "ok" : "bad"}>
-          {next.ready ? "Ready" : "Not ready"}
-        </span>
-        {next.dry_run && [
-          " ",
-          <span class="pill" data-tone="warn">
-            Dry run
-          </span>,
-        ]}{" "}
-        <span class="monitor-summary">{readinessSummary(next)}</span>
-      </span>,
-    );
+    const summaryText = readinessSummary(next);
+    const nextSummary = JSON.stringify([next.ready, next.dry_run, summaryText]);
+    if (renderedMonitorSummary !== nextSummary || !monitorSummary.childNodes.length) {
+      renderedMonitorSummary = nextSummary;
+      monitorSummary.replaceChildren(
+        <span class="monitor-heading">
+          <span>Monitor</span>{" "}
+          <span class="pill" data-tone={next.ready ? "ok" : "bad"}>
+            {next.ready ? "Ready" : "Not ready"}
+          </span>
+          {next.dry_run && [
+            " ",
+            <span class="pill" data-tone="warn">
+              Dry run
+            </span>,
+          ]}{" "}
+          <span class="monitor-summary">{summaryText}</span>
+        </span>,
+      );
+    }
     const failed = next.storage === "failed";
     const pendingTotal = next.actions ? next.actions.pending_notifications + next.actions.pending_automations : 0;
     const showIncidentsLink = Boolean(next.actions && (pendingTotal > 0 || next.actions.last_attempt_outcome !== null));
@@ -347,6 +358,7 @@ export function initDashboard(doc: Document = document, fetchFn: typeof fetch = 
       kinds.clear();
       renderedIncidents = "";
       renderedReadiness = "";
+      renderedMonitorSummary = "";
       state.readiness = null;
       state.incidents = [];
       state.checks = [];

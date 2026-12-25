@@ -3461,6 +3461,19 @@ describe("Interactive dashboard", () => {
       expect(selection.toString()).toBe("Stale");
       expect(document.activeElement).toBe(ui.main.querySelector('[data-focus="overdue:api"]'));
 
+      // Preserve text selection inside the summary line across captured_at_ms-only refreshes.
+      const summaryText = ui.main.querySelector(".monitor-summary")!;
+      const summaryRange = document.createRange();
+      summaryRange.selectNodeContents(summaryText);
+      selection.removeAllRanges();
+      selection.addRange(summaryRange);
+      const selectedSummary = selection.toString();
+      expect(selectedSummary).toContain("Storage stale");
+      readiness = { ...readiness, captured_at_ms: 1700000112000 };
+      await handle.refresh();
+      expect(selection.toString()).toBe(selectedSummary);
+      apiLink.focus();
+
       // When the focused overdue probe recovers, focus moves safely to the monitor summary.
       readiness = {
         ...readiness,
@@ -3585,6 +3598,64 @@ describe("Interactive dashboard", () => {
     } finally {
       handle.destroy();
       ui.restoreGlobal();
+    }
+  });
+
+  it("respects pre-hydration SSR collapse when unready and moves focus to main on initial 403", async () => {
+    const ui = createDomHarness("overview");
+    ui.main.setAttribute("tabindex", "-1");
+    ui.main.insertAdjacentHTML(
+      "afterbegin",
+      `<section data-vigilo-monitor><details open><summary id="monitor-summary">Monitor Not ready</summary></details></section>`,
+    );
+    const status = { captured_at_ms: 3000, checks: [], agents: [], server };
+    let forbid = false;
+    const first = Promise.withResolvers<Response>();
+    let firstDone = false;
+    const handle = initDashboard(document, async path => {
+      if (path === overviewPath) return jsonResponse(emptyIncidents);
+      if (path === statusPath) return firstDone ? jsonResponse(status) : first.promise;
+      if (forbid) return forbidden();
+      return jsonResponse({
+        ready: false, captured_at_ms: 3000, storage: "failed", sampled_at_ms: 2900,
+        active_probes: 1, overdue_probes: [], last_evaluation_at_ms: null, evaluation_overdue: false,
+        overdue_reports: null, dry_run: false, actions: null,
+      });
+    })!;
+    try {
+      const ssrDetails = ui.main.querySelector<HTMLDetailsElement>("[data-vigilo-monitor] details")!;
+      const ssrSummary = ui.main.querySelector<HTMLElement>("#monitor-summary")!;
+      ssrSummary.click();
+      ssrDetails.open = false;
+      firstDone = true;
+      first.resolve(jsonResponse(status));
+      await handle.refresh();
+      expect(ui.main.querySelector<HTMLDetailsElement>("[data-vigilo-monitor] details")?.open).toBe(false);
+    } finally {
+      handle.destroy();
+      ui.restoreGlobal();
+    }
+
+    // Initial 403 while SSR monitor holds focus before overview mounts falls back to main.
+    const ui2 = createDomHarness("overview");
+    ui2.main.setAttribute("tabindex", "-1");
+    ui2.main.insertAdjacentHTML(
+      "afterbegin",
+      `<section data-vigilo-monitor><details><summary id="monitor-summary">Monitor Ready</summary></details></section>`,
+    );
+    ui2.main.querySelector<HTMLElement>("#monitor-summary")!.focus();
+    forbid = true;
+    const handle2 = initDashboard(document, async path => {
+      if (path === readinessPath) return forbidden();
+      return new Response("unavailable", { status: 503 });
+    })!;
+    try {
+      await handle2.refresh();
+      expect(ui2.main.querySelector("[data-vigilo-monitor]")).toBeNull();
+      expect(document.activeElement).toBe(ui2.main);
+    } finally {
+      handle2.destroy();
+      ui2.restoreGlobal();
     }
   });
 
