@@ -48,7 +48,7 @@ def read_events():
     return [json.loads(line) for line in EVENTS_PATH.read_text().splitlines() if line.strip()]
 
 
-def wait_until(predicate, label, limit=90):
+def wait_until(predicate, label, limit=80):
     deadline = time.monotonic() + limit
     last = None
     while time.monotonic() < deadline:

@@ -80,10 +80,11 @@ def check_credentials():
     assert code == 200 and ">vm-agent</th><td>Online</td>" in page, (code, page)
     assert "/assets/agents.js?v=" in page and "/assets/app.css?v=" in page, page
 
-    code, _ = get("/assets/app.js")
-    assert code == 401, code
-    code, body = get("/assets/app.js", ADMIN)
-    assert code == 200 and len(body) > 0, code
+    for asset in ("agents.js", "sources.js", "app.js", "checks.js", "incidents.js", "app.css"):
+        code, _ = get(f"/assets/{asset}")
+        assert code == 401, (asset, code)
+        code, body = get(f"/assets/{asset}", ADMIN)
+        assert code == 200 and len(body) > 0, (asset, code)
 
     reader = bearer("/run/vigilo-reader")
     assert get("/api/v1/checks/local/history", reader)[0] == 200

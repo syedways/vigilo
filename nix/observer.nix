@@ -409,7 +409,7 @@ in
         sync_for_recovery()
         run_helper(primary, "wait-readiness", "sampled-after", inc4_opened)
         # wait past the 5s HTTP client timeout after sampled_at_ms advances so no disconnected attempt remains in flight.
-        time.sleep(6)
+        time.sleep(7)
         primary.unblock()
         events = run_helper(observer, "wait-events", 9)
         assert_event(events[8], inc4, "recover")

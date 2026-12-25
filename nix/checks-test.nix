@@ -55,10 +55,6 @@ let
           type = lib.types.attrsOf lib.types.unspecified;
           default = { };
         };
-        systemd.units = lib.mkOption {
-          type = lib.types.attrsOf lib.types.unspecified;
-          default = { };
-        };
       };
     };
   eval =
@@ -108,6 +104,15 @@ let
     in
     !(builtins.tryEval host.config.environment.etc."vigilo/checks/${id}".source.drvPath).success;
 in
+assert lib.assertMsg (
+  !conflicts {
+    local = {
+      script = "true";
+      readOnlyPaths = [ "/data/safe" ];
+    };
+  } { }
+  && !rejects "valid" { script = "true"; }
+) "Valid script checks must pass module evaluation without conflicts";
 assert lib.assertMsg (lib.all
   (
     path:

@@ -19,8 +19,8 @@ let
         failureThreshold = 1;
         reportWithin = "2m";
         # software emulation needs more time for the real service and its supervisor.
-        interval = if requireKvm then "3s" else "15s";
-        timeout = if requireKvm then "3s" else "10s";
+        interval = if requireKvm then "4s" else "15s";
+        timeout = if requireKvm then "4s" else "10s";
         runtimeInputs = [
           pkgs.jq
           pkgs.coreutils
