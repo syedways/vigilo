@@ -160,6 +160,23 @@ backend = "pypi:schemathesis"
 specifiers = ["4.35.2"]
 uv = { path = "locks/pypi-schemathesis/4.35.2", digest = "sha256:36cb964f8208d63874f8538d96a0f56cb018fc8e33a8b608d7e9bb0401067dec" }
 
+[[tools.ruff]]
+version = "0.17.7"
+backend = "aqua:astral-sh/ruff"
+specifiers = ["0.17.7"]
+
+[tools.ruff."platforms.linux-x64"]
+checksum = "sha256:1dedddb9cf7cf14b1e15192a5b8fc916a0fcab9517ada3a1a861f9cbcdd3a3cf"
+url = "https://github.com/astral-sh/ruff/releases/download/0.17.7/ruff-x86_64-unknown-linux-gnu.tar.gz"
+url_api = "https://api.github.com/repos/astral-sh/ruff/releases/assets/861230388"
+provenance = "github-attestations"
+
+[tools.ruff."platforms.linux-x64-musl"]
+checksum = "sha256:f1be1196d663ca7cb4809fdb9fa1739987e6b4bde5a34b3b699d489199cdc212"
+url = "https://github.com/astral-sh/ruff/releases/download/0.17.7/ruff-x86_64-unknown-linux-musl.tar.gz"
+url_api = "https://api.github.com/repos/astral-sh/ruff/releases/assets/861230413"
+provenance = "github-attestations"
+
 [[tools.taplo]]
 version = "0.10.0"
 backend = "aqua:tamasfe/taplo"

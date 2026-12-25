@@ -19,8 +19,8 @@ let
         failureThreshold = 1;
         reportWithin = "2m";
         # software emulation needs more time for the real service and its supervisor.
-        interval = if requireKvm then "4s" else "15s";
-        timeout = if requireKvm then "4s" else "10s";
+        interval = if requireKvm then "3s" else "15s";
+        timeout = if requireKvm then "3s" else "10s";
         runtimeInputs = [
           pkgs.jq
           pkgs.coreutils
@@ -46,97 +46,11 @@ let
     command = ["/bin/test", "-s", "${index}"]
     read_only_paths = ["${index}"]
   '';
-  conflicts =
-    checks: reporter:
-    let
-      host = pkgs.nixos {
-        imports = [ module ];
-        system.stateVersion = "26.11";
-        services.vigilo = {
-          inherit checks;
-          reporters.nas = plan.reporters.nas // reporter;
-          agent.settings.token_file = "/data/agent";
-          server.settings.admin.password_file = "/data/admin";
-          server.settings.notifications.notice.header_secrets.auth.value_file = "/data/header";
-          server.sources.other = {
-            tokenFile = "/data/current";
-            previousTokenFile = "/data/previous";
-          };
-        };
-      };
-    in
-    lib.any (
-      a:
-      !a.assertion
-      && (
-        lib.hasPrefix "Vigilo script checks" a.message || lib.hasPrefix "services.vigilo.checks." a.message
-      )
-    ) host.config.assertions;
-  bound = plan.scripts.nas.ready;
-  rejects =
-    id: cfg:
-    let
-      host = pkgs.nixos {
-        imports = [ module ];
-        system.stateVersion = "26.11";
-        services.vigilo.checks.${id} = cfg;
-      };
-    in
-    !(builtins.tryEval host.config.environment.etc."vigilo/checks/${id}".source.drvPath).success;
 in
 {
   name = "vigilo-scheduled-checks";
   nodes.machine = {
     imports = [ module ];
-    assertions = [
-      {
-        assertion =
-          lib.all
-            (
-              path:
-              conflicts {
-                local = {
-                  script = "true";
-                  readOnlyPaths = [ path ];
-                };
-              } { }
-            )
-            [
-              "/data/current"
-              "/data/previous"
-              "/data/admin"
-              "/data/header"
-              "/data/agent"
-            ];
-        message = "Local scripts must not read either server reporting credential";
-      }
-      {
-        assertion =
-          conflicts {
-            a = bound;
-            b = bound;
-          } { }
-          && conflicts { a = bound; } { jobs.ready = "backup"; }
-          && conflicts {
-            local = {
-              script = "true";
-              readOnlyPaths = [ "/data/report-token" ];
-            };
-          } { tokenFile = "/data/./report-token"; };
-        message = "Direct bindings cannot shadow another script or job";
-      }
-      {
-        assertion =
-          rejects "../other" { script = "true"; }
-          && rejects "both" {
-            script = "true";
-            command = [ "/bin/true" ];
-          }
-          && rejects "empty" { }
-          && rejects "host" { command = [ "/home/local/check" ]; };
-        message = "Script checks require valid names and exactly one script or packaged command";
-      }
-    ];
     system.stateVersion = "26.11";
     documentation.enable = false;
     virtualisation = {

@@ -150,7 +150,10 @@ in
     system.stateVersion = "26.11";
     documentation.enable = false;
     virtualisation.cores = 2;
-    environment.systemPackages = [ pkgs.util-linux ];
+    environment.systemPackages = [
+      pkgs.python3
+      pkgs.util-linux
+    ];
     environment.etc."vigilo-fixtures".source = pkgs.linkFarm "guest-plans" (
       lib.concatMapAttrs (name: files: {
         "${name}-host.toml" = files.host;
@@ -421,45 +424,10 @@ in
             assert "homepage" not in settings
 
     with subtest("offline file and mount checks as an unprivileged user"):
-        def check_storage(args: str, outcome: str, reason: str) -> None:
-            status, stdout = machine.execute(
-                "runuser -u vigilo-agent -- ${lib.getExe nodes.machine.services.vigilo.server.package}"
-                f" check {args} 2>/dev/null",
-                timeout=timeout,
-            )
-            assert status == (0 if outcome == "healthy" else 1), (args, status, stdout)
-            result = json.loads(stdout)
-            assert result["outcome"] == outcome and result["reason"] == reason, result
-            assert "private" not in stdout, result
-            if outcome == "unavailable":
-                assert result["evidence"] is None, result
-
-        machine.succeed("mkdir -p -m 777 /mnt/private /mnt/bind")
-        check_storage("mount --writable /mnt/private", "unhealthy", "not_mounted")
-        machine.succeed("mount -t tmpfs -o mode=0755 'private disk#1' /mnt/private")
-        check_storage("mount --writable /mnt/private", "unhealthy", "not_writable")
-        check_storage("mount --fs-type nfs4 /mnt/private", "unhealthy", "wrong_fs_type")
-        check_storage("mount --mount-source private /mnt/private", "unhealthy", "wrong_source")
-        check_storage("mount --sentinel ready /mnt/private", "unhealthy", "missing")
-        machine.succeed("touch /mnt/private/ready && ln -s ready /mnt/private/link")
-        check_storage("mount --sentinel link /mnt/private", "unhealthy", "unsafe_path")
-        machine.succeed("touch /mnt/other && mount --bind /mnt/other /mnt/private/ready")
-        check_storage("mount --sentinel ready /mnt/private", "unhealthy", "unsafe_path")
-        machine.succeed("umount /mnt/private/ready")
-        machine.succeed("chmod 700 /mnt/private")
-        check_storage("file --expect absent /mnt/private/ready", "unavailable", "query_failed")
-        machine.succeed("chmod 777 /mnt/private && mount --bind /mnt/private /mnt/bind")
-        check_storage("file --expect present /mnt/private/ready", "healthy", "present")
-        check_storage(
-            "mount --fs-type tmpfs --mount-source 'private disk#1' --sentinel ready --writable /mnt/bind",
-            "healthy",
-            "mounted",
+        machine.succeed(
+            "${pkgs.python3}/bin/python3 -u ${./test.py} storage ${lib.getExe nodes.machine.services.vigilo.server.package}",
+            timeout=timeout,
         )
-        machine.succeed("mount -o remount,bind,ro /mnt/bind")
-        check_storage("mount --writable /mnt/bind", "unhealthy", "not_writable")
-        check_storage("mount --writable /mnt/private", "healthy", "mounted")
-        machine.succeed("umount /mnt/bind && umount /mnt/private")
-        check_storage("mount --writable /mnt/private", "unhealthy", "not_mounted")
 
     with subtest("a stalled mount check ends on timeout or parent death"):
         # hold the real worker in a mountinfo read inside a private mount namespace.
@@ -509,64 +477,7 @@ in
         " | grep -F 'agent: heartbeat acknowledged'",
         timeout=timeout,
     )
-    response = machine.succeed(
-        "${lib.getExe pkgs.curl} -fsS -u admin:test-admin-password"
-        " -w '\\n%{http_code}' http://127.0.0.1:8080/agents",
-        timeout=timeout,
-    )
-    assert response.rstrip().endswith("\n200"), response
-    assert ">vm-agent</th><td>Online</td>" in response, response
-    assert "/assets/agents.js?v=" in response, response
-    assert "/assets/app.css?v=" in response, response
-
-    for asset in ("agents.js", "sources.js", "app.js", "checks.js", "incidents.js", "app.css"):
-        unauth = machine.succeed(
-            f"${lib.getExe pkgs.curl} -sS -o /dev/null -w '%{{http_code}}' http://127.0.0.1:8080/assets/{asset}",
-            timeout=timeout,
-        ).strip()
-        assert unauth == "401", f"expected 401 for unauthenticated /assets/{asset}, got {unauth}"
-        asset_body = machine.succeed(
-            f"${lib.getExe pkgs.curl} -fsS -u admin:test-admin-password http://127.0.0.1:8080/assets/{asset}",
-            timeout=timeout,
-        )
-        assert len(asset_body) > 0, asset
-
-    machine.succeed(
-        "${lib.getExe pkgs.curl} -fsS -H \"Authorization: Bearer $(cat /run/vigilo-reader)\""
-        " http://127.0.0.1:8080/api/v1/checks/local/history",
-        timeout=timeout,
-    )
-    for token_path in ("/run/vigilo-reader", "/run/vigilo-ops-primary", "/run/vigilo-ops-prev", "/run/vigilo-ops-other"):
-        status = machine.succeed(
-            f"${lib.getExe pkgs.curl} -fsS -H \"Authorization: Bearer $(cat {token_path})\""
-            " http://127.0.0.1:8080/api/v1/status",
-            timeout=timeout,
-        )
-        for token in ('"captured_at_ms"', '"local"', '"local_tcp"', '"vm-agent"'):
-            assert token in status, (token_path, token, status)
-    for path, expected in (
-        ("/api/v1/notifications", '"notifications"'),
-        ("/api/v1/automations", '"automations"'),
-    ):
-        actions_resp = machine.succeed(
-            f"${lib.getExe pkgs.curl} -fsS -H \"Authorization: Bearer $(cat /run/vigilo-actions)\""
-            f" http://127.0.0.1:8080{path}",
-            timeout=timeout,
-        )
-        assert expected in actions_resp, (path, actions_resp)
-        denied = machine.succeed(
-            f"${lib.getExe pkgs.curl} -sS -o /dev/null -w '%{{http_code}}' -H \"Authorization: Bearer $(cat /run/vigilo-reader)\""
-            f" http://127.0.0.1:8080{path}",
-            timeout=timeout,
-        ).strip()
-        assert denied == "403", (path, denied)
-    for denied_path in ("/api/v1/status", "/api/v1/incidents"):
-        actions_denied = machine.succeed(
-            f"${lib.getExe pkgs.curl} -sS -o /dev/null -w '%{{http_code}}' -H \"Authorization: Bearer $(cat /run/vigilo-actions)\""
-            f" http://127.0.0.1:8080{denied_path}",
-            timeout=timeout,
-        ).strip()
-        assert actions_denied == "403", (denied_path, actions_denied)
+    machine.succeed("${pkgs.python3}/bin/python3 -u ${./test.py} credentials", timeout=timeout)
     with subtest("server reports progress with a dedicated systemd credential"):
         machine.wait_until_succeeds(
             "${lib.getExe pkgs.curl} -fsS http://127.0.0.1:8081/api/v1/sources/monitor | grep -E '\"last_report_at_ms\":[0-9]+'",
@@ -705,6 +616,8 @@ in
     machine.wait_until_succeeds(
         f"{status} | ${lib.getExe pkgs.jq} -e '.queued > 0 and .next_attempt_ms > 0'", timeout=timeout
     )
+    # pause retry timer while server stays down so backoff cannot climb to 5m.
+    machine.succeed(f"systemctl stop {sender}.timer", timeout=timeout)
     machine.succeed("systemctl start --no-block interrupted", timeout=timeout)
     machine.fail("systemctl start trial", timeout=timeout)
     assert unit_property("trial", "ExecMainStatus") == "23"
@@ -723,11 +636,11 @@ in
         machine.wait_until_succeeds(f"systemctl is-failed {name}", timeout=timeout)
     machine.succeed(f"systemctl start {server}", timeout=timeout)
     machine.wait_for_open_port(8080, addr="127.0.0.1", timeout=timeout)
+    machine.succeed(f"systemctl start {sender}.timer", timeout=timeout)
     read_source = "${lib.getExe pkgs.curl} -fsS -u admin:test-admin-password http://127.0.0.1:8080/api/v1/sources/backup"
-    # delivery can enter a five-minute backoff just before the server restarts
     machine.wait_until_succeeds(
         f"{read_source} | ${lib.getExe pkgs.jq} -e 'all(.checks[]; .latest != null)'",
-        timeout=timedelta(minutes=5) + timeout,
+        timeout=timeout,
     )
     actual = json.loads(machine.succeed(read_source, timeout=timeout))
     results = {job["id"]: job["latest"] for job in actual["checks"]}

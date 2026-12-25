@@ -1,0 +1,308 @@
+"""Guest daemons and fast local polling helpers for the observer VM test."""
+
+import base64
+import json
+import os
+import signal
+import sqlite3
+import ssl
+import sys
+import threading
+import time
+import urllib.error
+import urllib.request
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+ADMIN_AUTH = "Basic " + base64.b64encode(b"admin:test-admin-password").decode()
+BASE_URL = "https://127.0.0.1:8443"
+EVENTS_PATH = Path("/run/observer-events.jsonl")
+READERS = (
+    "/run/vigilo-reader-monitoring",
+    "/run/vigilo-reader-incidents",
+    "/run/vigilo-reader-actions",
+    "/run/vigilo-reader-all",
+)
+SSL_CTX = ssl.create_default_context()
+
+
+def request(url, *, method="GET", headers=None, data=None, timeout=5):
+    req = urllib.request.Request(url, data=data, headers=headers or {}, method=method)
+    ctx = SSL_CTX if url.startswith("https://") else None
+    try:
+        with urllib.request.urlopen(req, timeout=timeout, context=ctx) as resp:
+            return resp.status, resp.read().decode("utf-8")
+    except urllib.error.HTTPError as err:
+        return err.code, err.read().decode("utf-8")
+
+
+def api_get(path):
+    code, body = request(f"{BASE_URL}{path}", headers={"Authorization": ADMIN_AUTH})
+    assert code == 200, (path, code, body)
+    return json.loads(body)
+
+
+def read_events():
+    if not EVENTS_PATH.exists():
+        return []
+    return [json.loads(line) for line in EVENTS_PATH.read_text().splitlines() if line.strip()]
+
+
+def wait_until(predicate, label, limit=90):
+    deadline = time.monotonic() + limit
+    last = None
+    while time.monotonic() < deadline:
+        try:
+            value = predicate()
+            if value is not None and value is not False:
+                return value
+        except (AssertionError, OSError, urllib.error.URLError, json.JSONDecodeError) as exc:
+            last = exc
+        time.sleep(0.1)
+    raise AssertionError(f"timed out waiting for {label}: {last}")
+
+
+def run_receiver():
+    lock = threading.Lock()
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_POST(self):
+            if self.path != "/alert":
+                self.send_response(404)
+                self.end_headers()
+                return
+            length = int(self.headers.get("Content-Length", "0"))
+            raw = self.rfile.read(length) if length > 0 else b""
+            if self.headers.get("Authorization") != "Bearer observer-webhook-secret":
+                self.send_response(401)
+                self.end_headers()
+                return
+            record = {
+                "event_id": self.headers.get("X-Vigilo-Event-Id"),
+                "payload": json.loads(raw.decode()) if raw else None,
+            }
+            with lock, EVENTS_PATH.open("a", encoding="utf-8") as handle:
+                handle.write(json.dumps(record) + "\n")
+            self.send_response(204)
+            self.end_headers()
+
+        def log_message(self, format, *args):
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 9090), Handler)
+    server.daemon_threads = True
+    signal.signal(
+        signal.SIGTERM,
+        lambda *_: threading.Thread(target=server.shutdown, daemon=True).start(),
+    )
+    server.serve_forever()
+
+
+def run_lock_holder():
+    db = sqlite3.connect("/var/lib/vigilo/vigilo.db", isolation_level=None)
+    try:
+        db.execute("BEGIN IMMEDIATE")
+        Path("/tmp/lock-ready").touch()
+        while not os.path.exists("/tmp/lock-release"):
+            time.sleep(0.05)
+        db.execute("ROLLBACK")
+    finally:
+        db.close()
+
+
+def run_control():
+    lock = threading.Lock()
+    state = {"stalled": False, "provider_down": False}
+    release = threading.Event()
+    release.set()
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            if self.path == "/blocker":
+                with lock:
+                    wait = state["stalled"]
+                if wait:
+                    release.wait()
+                self.send_response(200)
+                self.send_header("Content-Type", "text/plain")
+                self.end_headers()
+                self.wfile.write(b"ok\n")
+                return
+            self.send_response(404)
+            self.end_headers()
+
+        def do_POST(self):
+            length = int(self.headers.get("Content-Length", "0"))
+            if length > 0:
+                self.rfile.read(length)
+            if self.path == "/control/stall":
+                with lock:
+                    state["stalled"] = True
+                    release.clear()
+                self.send_response(204)
+            elif self.path == "/control/release":
+                with lock:
+                    state["stalled"] = False
+                    release.set()
+                self.send_response(204)
+            elif self.path == "/control/fail-provider":
+                with lock:
+                    state["provider_down"] = True
+                self.send_response(204)
+            elif self.path == "/notify":
+                with lock:
+                    down = state["provider_down"]
+                self.send_response(503 if down else 204)
+            else:
+                self.send_response(404)
+            self.end_headers()
+
+        def log_message(self, format, *args):
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 9091), Handler)
+    server.daemon_threads = True
+
+    def stop(*_):
+        release.set()
+        threading.Thread(target=server.shutdown, daemon=True).start()
+
+    signal.signal(signal.SIGTERM, stop)
+    server.serve_forever()
+
+
+def check_readiness_access(ready_code, ready_body):
+    code, body = request(f"{BASE_URL}/healthz")
+    assert (code, body) == (200, "ok\n"), (code, body)
+    code, body = request(f"{BASE_URL}/readyz")
+    assert (code, body) == (ready_code, ready_body), (code, body)
+    code, body = request(f"{BASE_URL}/api/v1/readiness")
+    assert code == 401, (code, body)
+    for token_path in READERS:
+        token = Path(token_path).read_text().strip()
+        code, body = request(
+            f"{BASE_URL}/api/v1/readiness",
+            headers={"Authorization": f"Bearer {token}"},
+        )
+        assert code == 403, (token_path, code, body)
+    return api_get("/api/v1/readiness")
+
+
+def wait_readiness(mode, arg=None):
+    threshold = int(arg) if arg is not None else None
+
+    def match():
+        s = api_get("/api/v1/readiness")
+        if mode == "stalled":
+            ok = (
+                (not s["ready"])
+                and s["storage"] == "writable"
+                and s["overdue_probes"] == ["local"]
+                and s["active_probes"] == 2
+            )
+        elif mode == "stalled-next":
+            ok = (not s["ready"]) and s["sampled_at_ms"] > threshold
+        elif mode == "recovered":
+            ok = s["ready"] and s["storage"] == "writable" and s["overdue_probes"] == []
+        elif mode == "blocked":
+            ok = (
+                (not s["ready"])
+                and s["storage"] == "failed"
+                and s["actions"] is None
+                and s["overdue_reports"] is None
+            )
+        elif mode == "blocked-next":
+            ok = (not s["ready"]) and s["storage"] == "failed" and s["sampled_at_ms"] > threshold
+        elif mode == "provider-failed":
+            actions = s.get("actions")
+            ok = bool(
+                actions
+                and actions["pending_notifications"] == 1
+                and actions["last_attempt_outcome"] == "retryable_error"
+                and actions["last_attempt_at_ms"] is not None
+            )
+        elif mode == "sampled-after":
+            ok = s["sampled_at_ms"] > threshold
+        else:
+            raise ValueError(f"unknown mode: {mode}")
+        return s if ok else None
+
+    return wait_until(match, f"readiness {mode}")
+
+
+def wait_reachability(outcome, status_code=None):
+    expected_code = int(status_code) if status_code is not None else None
+
+    def match():
+        latest = api_get("/api/v1/checks/reachability")["latest"]
+        if not latest or latest["outcome"] != outcome:
+            return None
+        if expected_code is not None and latest.get("status_code") != expected_code:
+            return None
+        return latest
+
+    return wait_until(match, f"reachability {outcome}")
+
+
+def wait_heartbeat(after_ms=None):
+    cutoff = int(after_ms) if after_ms is not None else None
+
+    def match():
+        latest = api_get("/api/v1/sources/primary")["checks"][0]["latest"]
+        at = latest["observed_at_ms"] if latest else None
+        if at is None:
+            return None
+        if cutoff is not None and at <= cutoff:
+            return None
+        return at
+
+    return wait_until(match, f"heartbeat after {cutoff}")
+
+
+def main(args):
+    cmd = args[0]
+    if cmd == "receiver":
+        run_receiver()
+    elif cmd == "lock-holder":
+        run_lock_holder()
+    elif cmd == "control":
+        run_control()
+    elif cmd == "readiness-access":
+        print(json.dumps(check_readiness_access(int(args[1]), args[2])))
+    elif cmd == "get":
+        print(json.dumps(api_get(args[1])))
+    elif cmd == "post-result":
+        code, body = request(
+            f"{BASE_URL}/api/v1/report/results",
+            method="POST",
+            headers={
+                "Authorization": f"Bearer {args[1]}",
+                "Content-Type": "application/json",
+            },
+            data=args[2].encode("utf-8"),
+        )
+        assert code == 204, (code, body)
+    elif cmd == "control-post":
+        code, body = request(f"http://127.0.0.1:9091/control/{args[1]}", method="POST")
+        assert code == 204, (code, body)
+    elif cmd == "events":
+        print(json.dumps(read_events()))
+    elif cmd == "wait-events":
+        count = int(args[1])
+        events = wait_until(
+            lambda: ev if len(ev := read_events()) >= count else None,
+            f"{count} observer events",
+        )
+        print(json.dumps(events))
+    elif cmd == "wait-readiness":
+        print(json.dumps(wait_readiness(args[1], args[2] if len(args) > 2 else None)))
+    elif cmd == "wait-reachability":
+        print(json.dumps(wait_reachability(args[1], args[2] if len(args) > 2 else None)))
+    elif cmd == "wait-heartbeat":
+        print(json.dumps(wait_heartbeat(args[1] if len(args) > 1 else None)))
+    else:
+        raise ValueError(f"unknown command: {cmd}")
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])

@@ -14,6 +14,7 @@ hk = "2.18.0"
 arbitre = "3.1.0"
 betterleaks = "2.0.3"
 pkl = "0.33.1"
+ruff = "0.17.7"
 taplo = "0.10.0"
 
 [tool_alias]

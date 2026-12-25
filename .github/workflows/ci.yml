@@ -36,7 +36,7 @@ jobs:
         check: ${{ fromJSON(github.event_name == 'pull_request' && '["Lint","Test and build"]' || '["Seed Go caches"]') }}
     env:
       MISE_ENABLE_TOOLS: >-
-        ${{ matrix.check == 'Lint' && 'go,lisette,bun,hk,arbitre,betterleaks,pkl,taplo,vacuum'
+        ${{ matrix.check == 'Lint' && 'go,lisette,bun,hk,arbitre,betterleaks,pkl,ruff,taplo,vacuum'
           || matrix.check == 'Test and build' && 'go,lisette,bun,uv,pypi:schemathesis'
           || 'go,lisette' }}
       MISE_LOCKED: "1"
