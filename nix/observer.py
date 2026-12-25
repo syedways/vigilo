@@ -135,26 +135,27 @@ def run_control():
             length = int(self.headers.get("Content-Length", "0"))
             if length > 0:
                 self.rfile.read(length)
-            if self.path == "/control/stall":
-                with lock:
-                    state["stalled"] = True
-                    release.clear()
-                self.send_response(204)
-            elif self.path == "/control/release":
-                with lock:
-                    state["stalled"] = False
-                    release.set()
-                self.send_response(204)
-            elif self.path == "/control/fail-provider":
-                with lock:
-                    state["provider_down"] = True
-                self.send_response(204)
-            elif self.path == "/notify":
-                with lock:
-                    down = state["provider_down"]
-                self.send_response(503 if down else 204)
-            else:
-                self.send_response(404)
+            match self.path:
+                case "/control/stall":
+                    with lock:
+                        state["stalled"] = True
+                        release.clear()
+                    self.send_response(204)
+                case "/control/release":
+                    with lock:
+                        state["stalled"] = False
+                        release.set()
+                    self.send_response(204)
+                case "/control/fail-provider":
+                    with lock:
+                        state["provider_down"] = True
+                    self.send_response(204)
+                case "/notify":
+                    with lock:
+                        down = state["provider_down"]
+                    self.send_response(503 if down else 204)
+                case _:
+                    self.send_response(404)
             self.end_headers()
 
         def log_message(self, format, *args):
@@ -191,43 +192,48 @@ def check_readiness_access(ready_code, ready_body):
 def wait_readiness(mode, arg=None):
     threshold = int(arg) if arg is not None else None
 
-    def match():
+    def match_state():
         s = api_get("/api/v1/readiness")
-        if mode == "stalled":
-            ok = (
-                (not s["ready"])
-                and s["storage"] == "writable"
-                and s["overdue_probes"] == ["local"]
-                and s["active_probes"] == 2
-            )
-        elif mode == "stalled-next":
-            ok = (not s["ready"]) and s["sampled_at_ms"] > threshold
-        elif mode == "recovered":
-            ok = s["ready"] and s["storage"] == "writable" and s["overdue_probes"] == []
-        elif mode == "blocked":
-            ok = (
-                (not s["ready"])
-                and s["storage"] == "failed"
-                and s["actions"] is None
-                and s["overdue_reports"] is None
-            )
-        elif mode == "blocked-next":
-            ok = (not s["ready"]) and s["storage"] == "failed" and s["sampled_at_ms"] > threshold
-        elif mode == "provider-failed":
-            actions = s.get("actions")
-            ok = bool(
-                actions
-                and actions["pending_notifications"] == 1
-                and actions["last_attempt_outcome"] == "retryable_error"
-                and actions["last_attempt_at_ms"] is not None
-            )
-        elif mode == "sampled-after":
-            ok = s["sampled_at_ms"] > threshold
-        else:
-            raise ValueError(f"unknown mode: {mode}")
+        match mode:
+            case "stalled":
+                ok = (
+                    (not s["ready"])
+                    and s["storage"] == "writable"
+                    and s["overdue_probes"] == ["local"]
+                    and s["active_probes"] == 2
+                )
+            case "stalled-next":
+                ok = (not s["ready"]) and s["sampled_at_ms"] > threshold
+            case "recovered":
+                ok = s["ready"] and s["storage"] == "writable" and s["overdue_probes"] == []
+            case "blocked":
+                ok = (
+                    (not s["ready"])
+                    and s["storage"] == "failed"
+                    and s["actions"] is None
+                    and s["overdue_reports"] is None
+                )
+            case "blocked-next":
+                ok = (
+                    (not s["ready"])
+                    and s["storage"] == "failed"
+                    and s["sampled_at_ms"] > threshold
+                )
+            case "provider-failed":
+                actions = s.get("actions")
+                ok = bool(
+                    actions
+                    and actions["pending_notifications"] == 1
+                    and actions["last_attempt_outcome"] == "retryable_error"
+                    and actions["last_attempt_at_ms"] is not None
+                )
+            case "sampled-after":
+                ok = s["sampled_at_ms"] > threshold
+            case _:
+                raise ValueError(f"unknown mode: {mode}")
         return s if ok else None
 
-    return wait_until(match, f"readiness {mode}")
+    return wait_until(match_state, f"readiness {mode}")
 
 
 def wait_reachability(outcome, status_code=None):
@@ -260,48 +266,48 @@ def wait_heartbeat(after_ms=None):
 
 
 def main(args):
-    cmd = args[0]
-    if cmd == "receiver":
-        run_receiver()
-    elif cmd == "lock-holder":
-        run_lock_holder()
-    elif cmd == "control":
-        run_control()
-    elif cmd == "readiness-access":
-        print(json.dumps(check_readiness_access(int(args[1]), args[2])))
-    elif cmd == "get":
-        print(json.dumps(api_get(args[1])))
-    elif cmd == "post-result":
-        code, body = request(
-            f"{BASE_URL}/api/v1/report/results",
-            method="POST",
-            headers={
-                "Authorization": f"Bearer {args[1]}",
-                "Content-Type": "application/json",
-            },
-            data=args[2].encode("utf-8"),
-        )
-        assert code == 204, (code, body)
-    elif cmd == "control-post":
-        code, body = request(f"http://127.0.0.1:9091/control/{args[1]}", method="POST")
-        assert code == 204, (code, body)
-    elif cmd == "events":
-        print(json.dumps(read_events()))
-    elif cmd == "wait-events":
-        count = int(args[1])
-        events = wait_until(
-            lambda: ev if len(ev := read_events()) >= count else None,
-            f"{count} observer events",
-        )
-        print(json.dumps(events))
-    elif cmd == "wait-readiness":
-        print(json.dumps(wait_readiness(args[1], args[2] if len(args) > 2 else None)))
-    elif cmd == "wait-reachability":
-        print(json.dumps(wait_reachability(args[1], args[2] if len(args) > 2 else None)))
-    elif cmd == "wait-heartbeat":
-        print(json.dumps(wait_heartbeat(args[1] if len(args) > 1 else None)))
-    else:
-        raise ValueError(f"unknown command: {cmd}")
+    match args:
+        case ["receiver"]:
+            run_receiver()
+        case ["lock-holder"]:
+            run_lock_holder()
+        case ["control"]:
+            run_control()
+        case ["readiness-access", ready_code, ready_body]:
+            print(json.dumps(check_readiness_access(int(ready_code), ready_body)))
+        case ["get", path]:
+            print(json.dumps(api_get(path)))
+        case ["post-result", token, payload]:
+            code, body = request(
+                f"{BASE_URL}/api/v1/report/results",
+                method="POST",
+                headers={
+                    "Authorization": f"Bearer {token}",
+                    "Content-Type": "application/json",
+                },
+                data=payload.encode("utf-8"),
+            )
+            assert code == 204, (code, body)
+        case ["control-post", action]:
+            code, body = request(f"http://127.0.0.1:9091/control/{action}", method="POST")
+            assert code == 204, (code, body)
+        case ["events"]:
+            print(json.dumps(read_events()))
+        case ["wait-events", count]:
+            target = int(count)
+            events = wait_until(
+                lambda: ev if len(ev := read_events()) >= target else None,
+                f"{target} observer events",
+            )
+            print(json.dumps(events))
+        case ["wait-readiness", mode, *rest]:
+            print(json.dumps(wait_readiness(mode, rest[0] if rest else None)))
+        case ["wait-reachability", outcome, *rest]:
+            print(json.dumps(wait_reachability(outcome, rest[0] if rest else None)))
+        case ["wait-heartbeat", *rest]:
+            print(json.dumps(wait_heartbeat(rest[0] if rest else None)))
+        case _:
+            raise ValueError(f"unknown command: {args}")
 
 
 if __name__ == "__main__":

@@ -19,8 +19,8 @@ let
         failureThreshold = 1;
         reportWithin = "2m";
         # software emulation needs more time for the real service and its supervisor.
-        interval = if requireKvm then "4s" else "15s";
-        timeout = if requireKvm then "4s" else "10s";
+        interval = if requireKvm then "4s" else "20s";
+        timeout = if requireKvm then "4s" else "15s";
         runtimeInputs = [
           pkgs.jq
           pkgs.coreutils
@@ -117,7 +117,7 @@ in
     import json
     from datetime import timedelta
 
-    timeout = timedelta(seconds=40)
+    timeout = timedelta(seconds=${if requireKvm then "40" else "90"})
     launcher = "${lib.getExe vigilo} check"
     unit = "vigilo-check-ready"
     source = "${lib.getExe pkgs.curl} -fsS -u admin:test-admin-password http://127.0.0.1:8080/api/v1/sources/nas"

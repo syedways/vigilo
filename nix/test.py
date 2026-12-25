@@ -112,13 +112,13 @@ def check_credentials():
 
 
 def main(args):
-    cmd = args[0]
-    if cmd == "storage":
-        check_storage_suite(args[1])
-    elif cmd == "credentials":
-        check_credentials()
-    else:
-        raise ValueError(f"unknown command: {cmd}")
+    match args:
+        case ["storage", binary]:
+            check_storage_suite(binary)
+        case ["credentials"]:
+            check_credentials()
+        case _:
+            raise ValueError(f"unknown command: {args}")
 
 
 if __name__ == "__main__":
