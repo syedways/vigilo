@@ -434,7 +434,6 @@ fn disputed_local_success_breaks_only_unfinished_recovery() -> Result<(), error>
 fn disputed_success_cannot_extend_freshness_behind_a_newer_failure() -> Result<(), error> {
   let mut db = memory_database()?
   defer db.Close()
-  let ctx = context.Background()
   for local in [true, false] {
     for order in ["both", "reverse", "older"] {
       let id = f"check-{local}-{order}"
@@ -454,7 +453,7 @@ fn disputed_success_cannot_extend_freshness_behind_a_newer_failure() -> Result<(
       for item in runs {
         step_jobs(db, [item], START_MS + 3)?
       }
-      let state = read_job_state(db, ctx, id, job.source)?
+      let state = job_state(db, job)?
       assert state.latest == later.results.get(0)
       assert state.last_success_at_ms.is_none()
       assert state.freshness(job.deadlines, START_MS + 3).success_due_at_ms ==

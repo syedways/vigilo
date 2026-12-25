@@ -22,7 +22,7 @@ fn stalled_workers_hold_slots_until_cleanup() {
         slots,
         "/proc/self/exe",
         [],
-        100 * time.Millisecond,
+        250 * time.Millisecond,
         |_| {
           started.send(())
           // a blocked startup or wait can outlive cancellation.
@@ -33,10 +33,23 @@ fn stalled_workers_hold_slots_until_cleanup() {
       finished.send(result)
     }
   }
+  let start_deadline = time.After(time.Second)
+  for _ in 0..MAX_LOCAL_WORKERS {
+    let entered = select {
+      match started.receive() {
+        Some(()) => true,
+        None => false,
+      },
+      match start_deadline.receive() {
+        Some(_) => false,
+        None => false,
+      },
+    }
+    assert entered
+  }
   for _ in 0..MAX_LOCAL_WORKERS {
     let assert Some(None) = finished.receive()
   }
-  assert started.length() == MAX_LOCAL_WORKERS
   assert slots.length() == MAX_LOCAL_WORKERS
   let waiting = time.Now()
   let limit = 25 * time.Millisecond
@@ -46,7 +59,7 @@ fn stalled_workers_hold_slots_until_cleanup() {
   })
   assert ninth.is_none()
   assert time.Since(waiting) >= limit
-  assert started.length() == MAX_LOCAL_WORKERS
+  assert started.is_empty()
 
   // a single free slot lets an unrelated check finish immediately.
   release.send(())

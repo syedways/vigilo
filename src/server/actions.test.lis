@@ -199,6 +199,7 @@ fn action_and_automation_builders_and_error_classification_redact_secrets() -> R
   }
   let mut notifications = Map.new<string, NotificationConfig>()
   notifications["alerts"] = NotificationConfig {
+    id: "alerts",
     target: NotificationTarget.Ntfy {
       base_url: f"{receiver.URL}/ntfy",
       topic: secret.Source.File(topic_path),
@@ -206,10 +207,11 @@ fn action_and_automation_builders_and_error_classification_redact_secrets() -> R
       priority: 4,
       click_url: Some("https://vigilo.example.test"),
     },
-    ..ntfy_config("alerts", f"{receiver.URL}/ntfy", topic_path, [], [
-      storage.EventKind.Open,
-      storage.EventKind.Recover,
-    ]),
+    checks: [],
+    groups: [],
+    events: [storage.EventKind.Open, storage.EventKind.Recover],
+    cooldown: 0,
+    timeout: 2 * time.Second,
   }
   let mut hsecrets = Map.new<string, HeaderSecret>()
   hsecrets["authorization"] = HeaderSecret {

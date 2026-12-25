@@ -190,7 +190,7 @@ fn delayed_results_cannot_cancel_deadlines_or_newer_failures() -> Result<(), err
   step_jobs(db, [late], now)?
   let retry = check_state(db, "backup")?
   assert retry == missing
-  let late_state = read_job_state(db, ctx, "backup", "storage")?
+  let late_state = job_state(db, job)?
   assert late_state.freshness(job.deadlines, now).missing
   assert late_state.latest.is_none()
   let success = completed_job(job, "next", now, "success")
@@ -215,7 +215,7 @@ fn delayed_results_cannot_cancel_deadlines_or_newer_failures() -> Result<(), err
   let assert IncidentPhase.Firing { .. } = firing.phase
   assert firing.last_reason == Some("job_failed")
   assert firing.consecutive_failures == 2
-  let state = read_job_state(db, ctx, "backup", "storage")?
+  let state = job_state(db, job)?
   assert state.latest == again.results.get(0)
   let wrong = Job { source: "other", ..job }
   assert process_jobs(db, ctx, [wrong], now + 6).is_err()
@@ -224,7 +224,6 @@ fn delayed_results_cannot_cancel_deadlines_or_newer_failures() -> Result<(), err
 
 #[test]
 fn reports_after_expiry_update_evidence_without_repeating_deadlines() -> Result<(), error> {
-  let ctx = context.Background()
   let sample = expected_job("sample", Some(300000), None)
   let daily = expected_job("daily", None, Some(86400000))
   let stale = expected_job("old", Some(300000), None)
@@ -242,7 +241,7 @@ fn reports_after_expiry_update_evidence_without_repeating_deadlines() -> Result<
   let now = START_MS + 300001
   let skip = completed_job(sample, "skip", now, "skipped")
   step_jobs(db, [skip], now)?
-  let skipped = read_job_state(db, ctx, "sample", "storage")?
+  let skipped = job_state(db, sample)?
   assert !skipped.freshness(sample.deadlines, now).missing
   assert skipped.overdue.reason().is_none()
   let assert Some(Sample { outcome: "skipped", reason: None, .. }) = skipped.sample(
@@ -260,7 +259,7 @@ fn reports_after_expiry_update_evidence_without_repeating_deadlines() -> Result<
   let failed = check_state(db, "daily")?
   assert failed.last_reason == Some("job_failed")
   assert failed.consecutive_failures == 3
-  let state = read_job_state(db, ctx, "daily", "storage")?
+  let state = job_state(db, daily)?
   assert state.overdue.reason() == Some("stale_success")
   assert state.deadline.map(|d| d.at_ms) == Some(due)
   let assert Some(Sample { reason: Some("job_failed"), .. }) = state.sample(
@@ -275,7 +274,7 @@ fn reports_after_expiry_update_evidence_without_repeating_deadlines() -> Result<
   }
   assert still_firing ==
   CheckIncidentState { IncidentEvidence: expected, ..failed }
-  let expired = read_job_state(db, ctx, "daily", "storage")?
+  let expired = job_state(db, daily)?
   let assert Some(Sample { reason: Some("stale_success"), .. }) = expired.sample(
     "storage",
   )
@@ -286,7 +285,6 @@ fn reports_after_expiry_update_evidence_without_repeating_deadlines() -> Result<
 fn tied_results_prefer_failure_then_success_then_skip_in_either_order() -> Result<(), error> {
   let mut db = memory_database()?
   defer db.Close()
-  let ctx = context.Background()
   for id in ["success-first", "failure-first"] {
     let job = expected_job(id, Some(60000), None)
     register_jobs(db, [job], START_MS)?
@@ -303,7 +301,7 @@ fn tied_results_prefer_failure_then_success_then_skip_in_either_order() -> Resul
     let current = check_state(db, id)?
     assert current.phase == opened.phase
     assert current.consecutive_failures == 3
-    let state = read_job_state(db, ctx, id, job.source)?
+    let state = job_state(db, job)?
     assert state.latest == bad.results.get(0)
     assert state.last_success_at_ms.is_none()
 
@@ -319,7 +317,7 @@ fn tied_results_prefer_failure_then_success_then_skip_in_either_order() -> Resul
     let recovered = check_state(db, id)?
     let assert IncidentPhase.Recovered(_) = recovered.phase
     assert recovered.consecutive_successes == 1
-    let latest = read_job_state(db, ctx, id, job.source)?
+    let latest = job_state(db, job)?
     assert latest.latest == success.results.get(0)
   }
   Ok(())
@@ -535,7 +533,6 @@ fn reminders_run_before_freshness_expires_and_after_a_skip() -> Result<(), error
 fn a_backlog_with_a_fresh_completion_cannot_create_a_false_deadline() -> Result<(), error> {
   let mut db = memory_database()?
   defer db.Close()
-  let ctx = context.Background()
   for id in ["old-first", "new-first"] {
     let job = expected_job(id, Some(1000), Some(2000))
     register_jobs(db, [job], START_MS)?
@@ -543,7 +540,7 @@ fn a_backlog_with_a_fresh_completion_cannot_create_a_false_deadline() -> Result<
     let new = completed_job(job, "new", START_MS + 100, "success")
     let batch = if id == "old-first" { [old, new] } else { [new, old] }
     step_jobs(db, same_check(batch), START_MS + 200)?
-    let state = read_job_state(db, ctx, id, job.source)?
+    let state = job_state(db, job)?
     assert state.latest == new.results.get(0)
     assert state.last_success_at_ms == Some(START_MS + 100)
     assert state.deadline.is_none()
@@ -602,7 +599,6 @@ fn check_dependency_order(
 fn retried_failure_cannot_change_a_delayed_success_deadline() -> Result<(), error> {
   let mut db = memory_database()?
   defer db.Close()
-  let ctx = context.Background()
   for id in ["alone", "with-retry"] {
     let job = expected_job(id, None, Some(1000))
     register_jobs(db, [job], START_MS)?
@@ -613,7 +609,7 @@ fn retried_failure_cannot_change_a_delayed_success_deadline() -> Result<(), erro
     let success = completed_job(job, "delayed", at, "success")
     let batch = if id == "alone" { [success] } else { [failure, success] }
     step_jobs(db, same_check(batch), at + 2)?
-    let state = read_job_state(db, ctx, id, job.source)?
+    let state = job_state(db, job)?
     assert state.latest == skip.results.get(0)
     assert state.last_success_at_ms.is_none()
     step_jobs(db, [job], START_MS + 1000)?
@@ -727,7 +723,6 @@ fn changing_deadlines_on_restart_preserves_recorded_failure() -> Result<(), erro
 fn a_missed_success_deadline_does_not_discard_a_timely_report() -> Result<(), error> {
   let mut db = memory_database()?
   defer db.Close()
-  let ctx = context.Background()
   for id in ["timer-first", "request-first"] {
     let job = expected_job(id, Some(1000), Some(1000))
     register_jobs(db, [job], START_MS)?
@@ -742,7 +737,7 @@ fn a_missed_success_deadline_does_not_discard_a_timely_report() -> Result<(), er
     let assert [scheduled] = due_checks(db, START_MS + 2001)?
     assert scheduled == id
     step_jobs(db, [job], old_due)?
-    let state = read_job_state(db, ctx, id, job.source)?
+    let state = job_state(db, job)?
     assert state.latest == skip.results.get(0)
     assert state.overdue.stale && !state.overdue.missing
     let incident = check_state(db, id)?
@@ -859,7 +854,6 @@ fn tied_failure_restores_the_success_deadline_across_restart() -> Result<(), err
   defer {
     let _ = os.RemoveAll(dir)
   }
-  let ctx = context.Background()
   for id in ["success-first", "failure-first"] {
     let path = filepath.Join(dir, id)
     let job = expected_job(id, None, Some(1000))
@@ -875,7 +869,7 @@ fn tied_failure_restores_the_success_deadline_across_restart() -> Result<(), err
     let mut db = fast_open(path)?
     register_jobs(db, [job], at + 1)?
     step_jobs(db, [b], at + 1)?
-    let state = read_job_state(db, ctx, id, job.source)?
+    let state = job_state(db, job)?
     assert state.latest == bad.results.get(0)
     assert state.last_success_at_ms == Some(START_MS + 100)
     let current = check_state(db, id)?
