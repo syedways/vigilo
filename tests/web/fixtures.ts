@@ -1,0 +1,132 @@
+import { expect } from "bun:test";
+import { gzipSync } from "node:zlib";
+import { spec } from "../openapi";
+import { initDashboard } from "../../web/dashboard";
+import { POLL_INTERVAL_MS } from "../../web/model";
+import type { Readiness } from "../../web/readiness";
+
+export const policy = {
+  guest: null,
+  source: "server", report_within_ms: null, success_within_ms: null,
+  failure_threshold: 3, recovery_threshold: 2, reminder_interval_ms: null, depends_on: [] as string[],
+};
+export const reportedPolicy = { ...policy, source: "host", report_within_ms: 180000 };
+export const statusPath = "/api/v1/status?view=summary";
+export const overviewPath = "/api/v1/incidents?state=firing&limit=3";
+export const readinessPath = "/api/v1/readiness";
+export const sampleDefaults = { result: null, reason: null, detail: null, status_code: null, tls_expires_at_ms: null };
+export const server = { started_at_ms: 0, uptime_ms: 10, startup_grace_ms: 100, in_startup_grace: true };
+export const invalidDiagnostics = ["", "x".repeat(257), "é".repeat(128) + "x", "\ud800", "\0"];
+export const zeroCounts = Object.fromEntries(spec.components.schemas.IncidentActionSummary.required.map(key => [key, 0]));
+export const evidenceFields = { source: "host", reason: null, status_code: null, detail: null, suppressed_by: null, silenced_by: null, consecutive_failures: 1, consecutive_successes: 0 };
+export const incidentFields = { ...evidenceFields, check_id: "backup", recovered_at_ms: null, last_success_at_ms: null, next_reminder_at_ms: null };
+export const action = { check_id: "backup", suppression_reason: null, completed_at_ms: null };
+export const result = { duration_ms: null, status_code: null, error_code: null, detail: null };
+export const notification = { ...action, event_kind: "open", destination: "alerts", destination_kind: "ntfy", last_status_code: null, last_error: null, next_attempt_at_ms: null };
+export const automation = { id: 1, ...action, ...result, kind: "http_get", attempted_at_ms: null };
+export const forbidden = () => new Response("forbidden", { status: 403 });
+export const emptyIncidents = { incidents: [], next_cursor: null };
+export const incident = {
+  ...incidentFields, id: 4, check_name: "Backup", state: "firing", reason: "missing_report",
+  opened_at_ms: 1000, last_evidence_at_ms: 2000,
+};
+export const backup = { id: "backup", name: "Backup", kind: "reported", group: null, link: null, stale: true, latest: null };
+
+export function jsonResponse(body: unknown, status = 200): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { "content-type": "application/json" },
+  });
+}
+
+export function createDomHarness(initialPage: "overview" | "checks" | "agents" | "incidents" | "sources", href = "http://127.0.0.1:8080/") {
+  window.happyDOM.setURL(href);
+  document.body.innerHTML = `
+    <div data-vigilo-live></div><div data-vigilo-announce></div><div data-vigilo-banner hidden></div>
+    <main data-vigilo-page="${initialPage}">
+      ${initialPage === "overview"
+        ? '<div data-vigilo-overview></div><footer data-vigilo-server-meta><dl><dt>Uptime</dt><dd>0s</dd></dl></footer>'
+        : initialPage === "incidents"
+        ? '<form><input name="check"><select name="state"><option value=""></option><option>recovered</option><option>firing</option></select></form><div data-vigilo-incidents></div>'
+        : '<div class="table-scroll"></div>'}
+      ${initialPage === "checks" ? "<section data-check-settings><h2>History for </h2><p>No results yet.</p></section>" : ""}
+    </main>`;
+  return {
+    root: document.body,
+    main: document.querySelector("main")!,
+    live: document.querySelector<HTMLElement>("[data-vigilo-live]")!,
+    announce: document.querySelector<HTMLElement>("[data-vigilo-announce]")!,
+    banner: document.querySelector<HTMLElement>("[data-vigilo-banner]")!,
+    initialHistoryLength: history.length,
+    setVisibility(value: DocumentVisibilityState) {
+      Object.defineProperty(document, "visibilityState", { value, configurable: true });
+      document.dispatchEvent(new Event("visibilitychange"));
+    },
+    triggerPopState(nextHref: string) {
+      history.replaceState(null, "", nextHref);
+      window.dispatchEvent(new PopStateEvent("popstate"));
+    },
+    restoreGlobal() {
+      Reflect.deleteProperty(document, "visibilityState");
+      document.body.replaceChildren();
+    },
+  };
+}
+
+export async function checkOverviewBudget(statusJson: string, firingJson: string) {
+    const readinessJson = JSON.stringify({
+      ready: true,
+      captured_at_ms: 1797382800000,
+      storage: "writable",
+      sampled_at_ms: 1797382799000,
+      active_probes: 23,
+      overdue_probes: [],
+      last_evaluation_at_ms: 1797382799500,
+      evaluation_overdue: false,
+      overdue_reports: 0,
+      dry_run: false,
+      actions: {
+        pending_notifications: 0,
+        pending_automations: 0,
+        last_attempt_at_ms: 1797382700000,
+        last_attempt_outcome: "sent",
+      },
+    } satisfies Readiness);
+    const payloads = [statusJson, firingJson, readinessJson];
+    const pollBytes = payloads.reduce((total, body) => total + Buffer.byteLength(body), 0);
+    const pollGzipBytes = payloads.reduce((total, body) => total + gzipSync(body, { level: 9 }).length, 0);
+    expect(pollBytes).toBeLessThanOrEqual(16 * 1024);
+    expect(POLL_INTERVAL_MS).toBe(5_000);
+    const pollsPerMin = 60_000 / POLL_INTERVAL_MS;
+    expect(pollBytes * pollsPerMin).toBeLessThanOrEqual(192 * 1024);
+    expect(pollGzipBytes * pollsPerMin).toBeLessThanOrEqual(20 * 1024);
+
+    const harness = createDomHarness("overview");
+    const paths: string[] = [];
+    const handle = initDashboard(document, async (input) => {
+      const path = String(input);
+      paths.push(path);
+      if (path === overviewPath) return new Response(firingJson);
+      if (path === statusPath) return new Response(statusJson);
+      if (path === readinessPath) return new Response(readinessJson);
+      return new Response("not found", { status: 404 });
+    })!;
+    try {
+      paths.length = 0;
+      await handle.refresh();
+      expect(paths.sort()).toEqual([overviewPath, readinessPath, statusPath]);
+      const elementCount = harness.root.querySelectorAll("*").length;
+      expect(elementCount).toBeLessThanOrEqual(1000);
+      expect(harness.main.querySelectorAll("tr[data-check-id]").length).toBe(46);
+      expect(harness.main.querySelector("[data-vigilo-monitor]")?.textContent).toContain("Ready");
+
+      const byGroupBtn = Array.from(harness.main.querySelectorAll(".filter-group button")).find((b) => b.textContent === "By group")!;
+      byGroupBtn.click();
+      expect(harness.root.querySelectorAll("*").length).toBeLessThanOrEqual(1000);
+      expect(harness.main.querySelectorAll("section[data-config-group]").length).toBe(2);
+      expect(harness.main.querySelectorAll("tr[data-check-id]").length).toBe(46);
+    } finally {
+      handle.destroy();
+      harness.restoreGlobal();
+    }
+  }

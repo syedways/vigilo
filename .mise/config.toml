@@ -108,6 +108,14 @@ description = "Check dashboard formatting, types and lint rules"
 dir = "{{config_root}}/web"
 run = ["bun fmt --check", "bun lint --max-warnings 0 ."]
 
+[tasks."web:test"]
+depends = ["web:deps"]
+description = "Run dashboard frontend unit tests without building Vigilo"
+run = [
+  "bun install --cwd tests --frozen-lockfile --ignore-scripts",
+  "bun test --parallel=4 ./tests/web/*.test.ts",
+]
+
 [tasks."web:build"]
 depends = ["web:deps"]
 description = "Build embedded dashboard JS and CSS assets"
@@ -161,7 +169,7 @@ depends = ["build", "web:deps"]
 run = [
   "go -C target run ../tools/openapi.go -check",
   "bun install --cwd tests --frozen-lockfile --ignore-scripts",
-  "bun test --parallel=2 ./tests/*.integration.test.ts",
+  "bun test --parallel=4 ./tests/*.integration.test.ts",
 ]
 
 [tasks.sync]
@@ -169,8 +177,13 @@ description = "Reconcile dependencies with Go imports"
 run = "lis sync"
 
 [tasks.verify]
-description = "Run lint, Lisette tests, and application integration tests in sequence"
-run = [{ task = "lint" }, { task = "test" }, { task = "test:integration" }]
+description = "Run lint, Lisette tests, web unit tests, and application integration tests in sequence"
+run = [
+  { task = "lint" },
+  { task = "test" },
+  { task = "web:test" },
+  { task = "test:integration" },
+]
 
 [tasks.docs]
 description = "Run a docs package script"

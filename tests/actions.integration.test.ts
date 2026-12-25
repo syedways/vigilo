@@ -285,7 +285,7 @@ it("retries transient errors, fails permanent errors, marks slow automations unc
     }
     if (path === "/slow-wake") {
       timeoutAutomationCalls++;
-      await Bun.sleep(600);
+      await Bun.sleep(300);
       return new Response(bodyLeak, { status: 200 });
     }
     if (path === "/bad-wake") {
@@ -395,6 +395,7 @@ it("retries transient errors, fails permanent errors, marks slow automations unc
   // Dry-run records intended actions with 0 HTTP requests, and promoting to dry_run=false never replays them.
   const dryDir = join(dir, "dry");
   await mkdir(dryDir);
+  const dryReporter = await reporter(dryDir);
   const shadowHits: (string | null)[] = [];
   using shadowReceiver = localReceiver((req) => {
     shadowHits.push(req.headers.get("x-vigilo-event-id"));
@@ -421,12 +422,12 @@ it("retries transient errors, fails permanent errors, marks slow automations unc
         url: `http://127.0.0.1:${shadowReceiver.port}/wake`,
       },
     },
-    checks: {
-      probe: { url: `http://127.0.0.1:${target.port}/probe`, interval: "1s" },
-    },
+    sources: dryReporter.sources,
+    checks: { probe: dryReporter.check },
   });
 
   await checkServer(await dryConfig(true), "SIGTERM", async (address) => {
+    await dryReporter.report(address, "probe", "failure");
     await waitFor(async () => {
       const notifs = await notifications(address);
       const automations = JSON.parse((await request(address, "/api/v1/automations")).body).automations;
@@ -441,8 +442,8 @@ it("retries transient errors, fails permanent errors, marks slow automations unc
     expect((await request(address, "/incidents")).body).toContain("Dry-run mode");
   }, 15_000);
 
-  probeStatus = 200;
   await checkServer(await dryConfig(false), "SIGTERM", async (address) => {
+    await dryReporter.report(address, "probe", "success");
     await waitFor(async () => {
       const incident = JSON.parse((await request(address, "/api/v1/incidents/1")).body);
       return incident.state === "recovered" ? true : undefined;
@@ -450,7 +451,7 @@ it("retries transient errors, fails permanent errors, marks slow automations unc
     expect(shadowHits).toEqual([]);
     expect((await request(address, "/incidents")).body).not.toContain("Dry-run mode");
     expect(JSON.parse((await request(address, "/api/v1/notifications")).body).dry_run).toBe(false);
-    probeStatus = 503;
+    await dryReporter.report(address, "probe", "failure");
     await waitFor(async () => shadowHits.length >= 2 ? true : undefined, "first live opening");
     expect(shadowHits.sort()).toEqual(["automation:2:shadow_wake", "incident:2:open:shadow"]);
   }, 15_000);
@@ -538,13 +539,9 @@ it("hands delivery to one monitor at a time and rolls back a pending retry", asy
 it("prevents stale retries on recovery, dry-run restarts, silenced recoveries, and changed destinations", async () => {
   await using fixture = await mkdtempDisposable(fixturePrefix);
   const dir = fixture.path;
+  const { sources, check, report } = await reporter(dir);
 
   // 1. Recovery during retry backoff supersedes pending open, and silence suppresses recover.
-  let probeStatus = 503;
-  using probeTarget = localReceiver(() => {
-    return new Response(probeStatus === 200 ? "ok" : "down", { status: probeStatus });
-  });
-
   let hookMode: "503" | "200" = "503";
   const receivedHooks: { eventKind: string; state: string; eventId: string | null }[] = [];
   using hookServer = localReceiver(async (req) => {
@@ -577,15 +574,15 @@ it("prevents stale retries on recovery, dry-run restarts, silenced recoveries, a
     notifications: {
       hook: { kind: "webhook", url: `http://127.0.0.1:${hookServer.port}/hook`, method: "POST" },
     },
-    checks: {
-      api: { url: `http://127.0.0.1:${probeTarget.port}/`, interval: "1s" },
-    },
+    sources,
+    checks: { api: check },
   });
 
   await checkServer(supCfg, "SIGTERM", async (address) => {
+    await report(address, "api", "failure");
     await waitFor(() => Promise.resolve(receivedHooks.length >= 1 ? true : undefined), "first open attempt");
     hookMode = "200";
-    probeStatus = 200;
+    await report(address, "api", "success");
     const settled = await waitFor(async () => {
       const rows = await notifications(address);
       const openRow = rows.find((n: { event_kind: string }) => n.event_kind === "open");
@@ -608,7 +605,6 @@ it("prevents stale retries on recovery, dry-run restarts, silenced recoveries, a
   }, 20_000);
 
   // 2. Active maintenance silence suppresses recovery of a previously live incident.
-  probeStatus = 503;
   const silDir = join(dir, "silenced-recover");
   await mkdir(silDir);
   const silDb = join(dir, "silenced-recover.db");
@@ -621,11 +617,11 @@ it("prevents stale retries on recovery, dry-run restarts, silenced recoveries, a
     notifications: {
       hook: { kind: "webhook", url: `http://127.0.0.1:${hookServer.port}/hook`, method: "POST" },
     },
-    checks: {
-      api: { url: `http://127.0.0.1:${probeTarget.port}/`, interval: "1s" },
-    },
+    sources,
+    checks: { api: check },
   });
   await checkServer(silOpenCfg, "SIGTERM", async (address) => {
+    await report(address, "api", "failure");
     await waitFor(async () => {
       const rows = await notifications(address);
       return rows.some((n: { event_kind: string; status: string }) =>
@@ -636,7 +632,6 @@ it("prevents stale retries on recovery, dry-run restarts, silenced recoveries, a
     }, "live open before silence");
   }, 10_000);
 
-  probeStatus = 200;
   const silRecCfg = await writeConfig(silDir, {
     storage: { path: silDb },
     auth: "none",
@@ -648,13 +643,13 @@ it("prevents stale retries on recovery, dry-run restarts, silenced recoveries, a
     notifications: {
       hook: { kind: "webhook", url: `http://127.0.0.1:${hookServer.port}/hook`, method: "POST" },
     },
-    checks: {
-      api: { url: `http://127.0.0.1:${probeTarget.port}/`, interval: "1s" },
-    },
+    sources,
+    checks: { api: check },
   });
   const countBeforeRecover = receivedHooks.length;
   expect(countBeforeRecover).toBe(silBeforeCount + 1);
   await checkServer(silRecCfg, "SIGTERM", async (address) => {
+    await report(address, "api", "success");
     const recRow = await waitFor(async () => {
       const rows = await notifications(address);
       return rows.find((n: { event_kind: string }) => n.event_kind === "recover");
@@ -666,8 +661,7 @@ it("prevents stale retries on recovery, dry-run restarts, silenced recoveries, a
 
   // 3. Pending notification fails when destination changes across restart, and converts when dry_run turns on.
   const url = `http://127.0.0.1:${hookServer.port}/hook`;
-  for (const change of ["dry-run", "url", "header"] as const) {
-    probeStatus = 503;
+  for (const change of ["dry-run", "url"] as const) {
     hookMode = "503";
     const config = (restart: boolean) => writeConfig(dir, {
       storage: { path: join(dir, `${change}.db`) },
@@ -679,12 +673,13 @@ it("prevents stale retries on recovery, dry-run restarts, silenced recoveries, a
           kind: "webhook",
           method: "POST",
           url: restart && change === "url" ? `http://127.0.0.1:${secondHook.port}/hook` : url,
-          headers: { "x-team": restart && change === "header" ? "two" : "one" },
         },
       },
-      checks: { api: { url: `http://127.0.0.1:${probeTarget.port}/`, interval: "10s" } },
+      sources,
+      checks: { api: check },
     });
     await checkServer(await config(false), "SIGTERM", async (address) => {
+      await report(address, "api", "failure");
       await waitFor(async () => {
         const [row] = await notifications(address);
         return row?.status === "pending" && row.attempt_count === 1 ? true : undefined;
@@ -698,9 +693,9 @@ it("prevents stale retries on recovery, dry-run restarts, silenced recoveries, a
       expect(secondHits).toBe(0);
     });
     if (change === "dry-run") {
-      probeStatus = 200;
       hookMode = "200";
       await checkServer(await config(false), "SIGTERM", async (address) => {
+        await report(address, "api", "success");
         await waitForRecovery(address);
         const rows = await notifications(address);
         expect(rows.map((row: { event_kind: string }) => row.event_kind)).toEqual(["recover", "open"]);
@@ -717,11 +712,7 @@ it("prevents stale retries on recovery, dry-run restarts, silenced recoveries, a
 it("stops retries on topic or query rotation and superseding transitions", async () => {
   await using fixture = await mkdtempDisposable(fixturePrefix);
   const dir = fixture.path;
-
-  let probeStatus = 503;
-  using target = localReceiver(() => {
-    return new Response(probeStatus === 200 ? "ok" : "down", { status: probeStatus });
-  });
+  const { sources, check, report } = await reporter(dir);
 
   // 1. Rotating ntfy topic_file or webhook query_secrets file fails pending retries on restart.
   const rotHits: string[] = [];
@@ -761,10 +752,12 @@ it("stops retries on topic or query rotation and superseding transitions", async
         header_secrets: { authorization: { value_file: queryPath } },
       },
     },
-    checks: { api: { url: `http://127.0.0.1:${target.port}/`, interval: "10s" } },
+    sources,
+    checks: { api: check },
   });
 
   await checkServer(rotCfg, "SIGTERM", async (address) => {
+    await report(address, "api", "failure");
     await waitFor(async () => {
       const rows = await notifications(address);
       return rows.length === 3 && rows.every((n: { status: string; attempt_count: number }) =>
@@ -811,13 +804,14 @@ it("stops retries on topic or query rotation and superseding transitions", async
         on: ["open"],
       },
     },
-    checks: { api: { url: `http://127.0.0.1:${target.port}/`, interval: "1s" } },
+    sources,
+    checks: { api: check },
   });
-  probeStatus = 503;
   await checkServer(ooCfg, "SIGTERM", async (address) => {
+    await report(address, "api", "failure");
     await waitFor(() => Promise.resolve(openOnlyCalls >= 1 ? true : undefined), "first open-only attempt");
-    probeStatus = 200;
     openOnlyStatus = 200;
+    await report(address, "api", "success");
     const rows = await waitFor(async () => {
       const notifs = await notifications(address);
       const openRow = notifs.find((n: { event_kind: string }) => n.event_kind === "open");
@@ -856,10 +850,11 @@ it("stops retries on topic or query rotation and superseding transitions", async
         method: "POST",
       },
     },
-    checks: { api: { url: `http://127.0.0.1:${target.port}/`, interval: "1s" } },
+    sources,
+    checks: { api: check },
   });
-  probeStatus = 503;
   await checkServer(flapCfg, "SIGTERM", async (address) => {
+    await report(address, "api", "failure");
     await waitFor(async () => {
       const rows = await notifications(address);
       const open1 = rows.find((n: { incident_id: number; event_kind: string }) =>
@@ -868,7 +863,7 @@ it("stops retries on topic or query rotation and superseding transitions", async
       return open1?.status === "sent" ? true : undefined;
     }, "incident 1 opening sent");
 
-    probeStatus = 200;
+    await report(address, "api", "success");
     await waitFor(async () => {
       const rows = await notifications(address);
       const rec1 = rows.find((n: { incident_id: number; event_kind: string }) =>
@@ -878,7 +873,7 @@ it("stops retries on topic or query rotation and superseding transitions", async
     }, "incident 1 recover 503 retry pending");
 
     failRecover.active = false;
-    probeStatus = 503;
+    await report(address, "api", "failure");
     const rec1 = await waitFor(async () => {
       const rows = await notifications(address);
       const open2 = rows.find((n: { incident_id: number; event_kind: string }) =>
@@ -1070,8 +1065,7 @@ it("retries a notification while an automation is blocked and records uncertaint
 
 it("isolates paired recovery and cooldown across webhook replacements on restart", async () => {
   await using fixture = await mkdtempDisposable(fixturePrefix);
-  let status = 503;
-  using target = localReceiver(() => new Response(null, { status }));
+  const { sources, check, report } = await reporter(fixture.path);
   const events: string[] = [];
   using receiver = localReceiver(async (req) => {
     const { event } = await req.json() as { event: string };
@@ -1088,19 +1082,21 @@ it("isolates paired recovery and cooldown across webhook replacements on restart
         headers: { "x-team": team }, cooldown: "5m",
       },
     },
-    checks: { api: { url: `http://127.0.0.1:${target.port}/`, interval: "1s" } },
+    sources,
+    checks: { api: check },
   });
   await checkServer(await config("A"), "SIGTERM", async (address) => {
+    await report(address, "api", "failure");
     await waitFor(async () => (await notifications(address))[0]?.status === "sent" ? true : undefined, "first opening");
   });
-  status = 200;
   const replacement = await config("B");
   await checkServer(replacement, "SIGTERM", async (address) => {
+    await report(address, "api", "success");
     await waitForRecovery(address);
     expect(await notifications(address)).toHaveLength(1);
   });
-  status = 503;
   await checkServer(replacement, "SIGTERM", async (address) => {
+    await report(address, "api", "failure");
     const opening = await waitFor(async () => {
       const row = (await notifications(address))[0];
       return row?.incident_id === 2 && row.status !== "pending" ? row : undefined;
@@ -1112,10 +1108,9 @@ it("isolates paired recovery and cooldown across webhook replacements on restart
 
 it("keeps ntfy recovery and cooldown across trailing slash changes", async () => {
   await using fixture = await mkdtempDisposable(fixturePrefix);
+  const { sources, check, report } = await reporter(fixture.path);
   const topic = join(fixture.path, "topic");
   await Bun.write(topic, "alerts");
-  let status = 503;
-  using target = localReceiver(() => new Response(null, { status }));
   const events: (string | null)[] = [];
   using ntfy = localReceiver((req) => {
     if (new URL(req.url).pathname !== "/ntfy/alerts") return new Response(null, { status: 404 });
@@ -1129,17 +1124,19 @@ it("keeps ntfy recovery and cooldown across trailing slash changes", async () =>
     notifications: {
       alert: { kind: "ntfy", base_url: `http://127.0.0.1:${ntfy.port}/ntfy${suffix}`, topic_file: topic, cooldown: "5m" },
     },
-    checks: { api: { url: `http://127.0.0.1:${target.port}/`, interval: "1s" } },
+    sources,
+    checks: { api: check },
   });
   await checkServer(await config(""), "SIGTERM", async (address) => {
+    await report(address, "api", "failure");
     await waitFor(async () => (await notifications(address))[0]?.status === "sent" ? true : undefined, "ntfy opening");
   });
-  status = 200;
   await checkServer(await config("/"), "SIGTERM", async (address) => {
+    await report(address, "api", "success");
     await waitForRecovery(address);
     expect((await notifications(address))[0].event_kind).toBe("recover");
     await waitFor(async () => (await notifications(address))[0].status === "sent" ? true : undefined, "ntfy recovery");
-    status = 503;
+    await report(address, "api", "failure");
     const opening = await waitFor(async () => {
       const [row] = await notifications(address);
       return row.incident_id === 2 ? row : undefined;

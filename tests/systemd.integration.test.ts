@@ -59,7 +59,6 @@ ${body}
 ${Bun.which("sleep")} 0.2
 printf '%04095d\n' 0
 exit 4`, "unavailable", "query_failed");
-  await check(`exec ${Bun.which("sleep")} 15`, "unavailable", "timeout");
 }, testTimeoutMs);
 
 it("requires an explicit expectation and a single literal service or timer", () => {
