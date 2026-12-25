@@ -81,6 +81,7 @@ jobs:
         if: ${{ matrix.check == 'Test and build' }}
         run: |
           mise run test
+          mise run web:test
           mise run test:integration
 
       - name: Warm Go caches

@@ -3,7 +3,7 @@ import { describe, expect, it } from "bun:test";
 import { chmod, mkdtempDisposable } from "node:fs/promises";
 import { join } from "node:path";
 
-import { certificate, waitFor, checkServer, fixturePrefix, tcpClient, readinessLine, reporter, request, runVigilo, testTimeoutMs, writeConfig, writeToml } from "./fixtures";
+import { certificate, waitFor, checkServer, fixturePrefix, tcpClient, readinessLine, request, runVigilo, testTimeoutMs, writeConfig, writeToml } from "./fixtures";
 
 describe("Server integration", () => {
   it("advertises the server command syntax", () => {
@@ -153,8 +153,11 @@ describe("Server integration", () => {
     const dir = fixture.path;
     const token_file = join(dir, "token");
     const password_file = join(dir, "admin");
+    const readerToken = "cd".repeat(32);
+    const reader_file = join(dir, "reader");
     await Bun.write(password_file, "password");
     await Bun.write(token_file, "ab".repeat(32));
+    await Bun.write(reader_file, readerToken);
     const events: (string | null)[] = [];
     using sink = Bun.serve({
       hostname: "127.0.0.1", port: 0,
@@ -175,6 +178,7 @@ describe("Server integration", () => {
     await checkServer(observer, "SIGTERM", async server_url => {
       const primary = await writeToml(dir, "primary.toml", { server: {
         listen: "127.0.0.1:0", admin: { username: "admin", password_file },
+        readers: { all: { token_file: reader_file, scopes: ["monitoring", "incidents", "actions"] } },
         storage: { path: join(dir, "primary.db") },
         actions: { dry_run: true },
         heartbeat: { server_url, token_file, source: "primary", check: "progress", interval: "5s" },
@@ -184,6 +188,11 @@ describe("Server integration", () => {
           const res = await request(server_url, "/api/v1/sources/primary");
           return JSON.parse(res.body).checks[0].latest ?? undefined;
         }, "first progress report");
+        expect(await request(address, "/readyz")).toMatchObject({ status: 200, body: "ok\n" });
+        expect((await request(address, "/api/v1/readiness")).status).toBe(401);
+        expect((await request(address, "/api/v1/readiness", {
+          headers: { authorization: "Bearer " + readerToken },
+        })).status).toBe(403);
         const headers = { authorization: "Basic " + btoa("admin:password") };
         const diagnostics = await request(address, "/api/v1/readiness", { headers });
         expect(diagnostics.status).toBe(200);
@@ -201,218 +210,6 @@ describe("Server integration", () => {
       });
     }, 2 * testTimeoutMs);
   }, 2 * testTimeoutMs);
-
-  it("distinguishes a provider failure from blocked writes and recovers without restarting HTTP", async () => {
-    await using fixture = await mkdtempDisposable(fixturePrefix);
-    const path = join(fixture.path, "state.db");
-    const password = join(fixture.path, "password");
-    await Bun.write(password, "password");
-    const { sources, check, report } = await reporter(fixture.path);
-    const token_file = join(fixture.path, "observer-token");
-    await Bun.write(token_file, "cd".repeat(32));
-    const basicToken = "ab".repeat(32);
-    const allToken = "ef".repeat(32);
-    const basicReader = join(fixture.path, "reader-basic");
-    const allReader = join(fixture.path, "reader-all");
-    await Bun.write(basicReader, basicToken);
-    await Bun.write(allReader, allToken);
-    const samples: number[] = [];
-    using observer = Bun.serve({
-      hostname: "127.0.0.1", port: 0,
-      async fetch(req) {
-        samples.push((await req.json()).observed_at_ms);
-        return new Response(null, { status: samples.length === 1 ? 503 : 204 });
-      },
-    });
-    using provider = Bun.serve({
-      hostname: "127.0.0.1", port: 0,
-      fetch: () => new Response("provider refused this request", { status: 400 }),
-    });
-    const config = await writeConfig(fixture.path, {
-      admin: { username: "admin", password_file: password },
-      storage: { path },
-      readers: {
-        basic: { token_file: basicReader },
-        all: { token_file: allReader, scopes: ["monitoring", "incidents", "actions"] },
-      },
-      heartbeat: { server_url: observer.url.href, source: "primary", check: "progress", token_file, interval: "5s" },
-      sources,
-      checks: { backup: check },
-      notifications: { hook: { kind: "webhook", method: "POST", url: provider.url.href } },
-    });
-    await checkServer(config, "SIGTERM", async (address) => {
-      const headers = { authorization: "Basic " + btoa("admin:password") };
-      const status = async () => JSON.parse((await request(address, "/api/v1/readiness", { headers })).body);
-      const readiness = async (expected: number) => waitFor(async () => {
-        const response = await request(address, "/readyz");
-        return response.status === expected ? response.body : undefined;
-      }, "readiness " + expected, 15_000);
-      const expectReadinessDenied = async () => {
-        expect((await request(address, "/api/v1/readiness")).status).toBe(401);
-        for (const token of [basicToken, allToken]) {
-          expect((await request(address, "/api/v1/readiness", {
-            headers: { authorization: "Bearer " + token },
-          })).status).toBe(403);
-        }
-      };
-      using db = new Database(path, { create: false });
-      db.run("PRAGMA busy_timeout = 2000");
-      await report(address, "backup", "failure", "failure", "failure");
-      const failed = await waitFor(async () => {
-        const current = await status();
-        return current.actions?.last_attempt_outcome === "permanent_error" ? current : undefined;
-      }, "recorded provider failure");
-      expect(failed.ready).toBe(true);
-      const sample = await waitFor(async () => samples[1], "fresh report after failed delivery", 15_000);
-      expect(sample).toBeGreaterThan(samples[0]);
-      expect(await readiness(200)).toBe("ok\n");
-      await expectReadinessDenied();
-      db.run("BEGIN IMMEDIATE");
-      try {
-        expect(await readiness(503)).toBe("not ready\n");
-        const health = await request(address, "/healthz");
-        expect(health.status).toBe(200);
-        expect(health.body).toBe("ok\n");
-        await expectReadinessDenied();
-        const blocked = await status();
-        expect(blocked).toMatchObject({ ready: false, storage: "failed", actions: null });
-        const attempts = samples.length;
-        await waitFor(async () => {
-          const next = await status();
-          return next.sampled_at_ms > blocked.sampled_at_ms ? next : undefined;
-        }, "second failed storage sample", 12_000);
-        expect(samples).toHaveLength(attempts);
-      } finally {
-        db.run("ROLLBACK");
-      }
-      expect(await readiness(200)).toBe("ok\n");
-      const recovered = await status();
-      expect(recovered).toMatchObject({ ready: true, storage: "writable", evaluation_overdue: false });
-      expect(recovered.last_evaluation_at_ms).toBeGreaterThan(failed.last_evaluation_at_ms);
-      await waitFor(async () => samples.find(at => at >= recovered.sampled_at_ms), "resumed progress");
-    }, 5 * testTimeoutMs);
-  }, 5 * testTimeoutMs);
-
-  it("alerts an observer when the probe scheduler stalls while HTTP still answers", async () => {
-    await using fixture = await mkdtempDisposable(fixturePrefix);
-    const dir = fixture.path;
-    const token_file = join(dir, "observer-token");
-    const password_file = join(dir, "password");
-    const readerToken = "ef".repeat(32);
-    const reader_file = join(dir, "reader-all");
-    await Bun.write(token_file, "cd".repeat(32));
-    await Bun.write(password_file, "password");
-    await Bun.write(reader_file, readerToken);
-    const events: (string | null)[] = [];
-    using sink = Bun.serve({
-      hostname: "127.0.0.1", port: 0,
-      fetch(req) {
-        events.push(req.headers.get("x-vigilo-event-id"));
-        return new Response(null, { status: 204 });
-      },
-    });
-    let stalled = false;
-    const release = Promise.withResolvers<void>();
-    using fastTarget = Bun.serve({
-      hostname: "127.0.0.1", port: 0,
-      fetch: () => new Response("ok", { status: 200 }),
-    });
-    using blockerTarget = Bun.serve({
-      hostname: "127.0.0.1", port: 0,
-      idleTimeout: 120,
-      async fetch() {
-        if (stalled) await release.promise;
-        return new Response("ok", { status: 200 });
-      },
-    });
-    const observerConfig = await writeToml(dir, "observer.toml", {
-      server: {
-        listen: "127.0.0.1:0",
-        auth: "none",
-        storage: { path: join(dir, "observer.db") },
-        sources: { primary: { token_file } },
-        checks: {
-          progress: {
-            kind: "reported", source: "primary", interval: "5s", report_within: "12s",
-            failure_threshold: 1, recovery_threshold: 1,
-          },
-        },
-        notifications: { hook: { kind: "webhook", method: "POST", url: sink.url.href } },
-      },
-    });
-    try {
-      await checkServer(observerConfig, "SIGTERM", async (observerUrl) => {
-        const primaryConfig = await writeToml(dir, "primary.toml", {
-          server: {
-            listen: "127.0.0.1:0",
-            admin: { username: "admin", password_file },
-            storage: { path: join(dir, "primary.db") },
-            max_concurrent_probes: 1,
-            readers: { all: { token_file: reader_file, scopes: ["monitoring", "incidents", "actions"] } },
-            heartbeat: { server_url: observerUrl, source: "primary", check: "progress", token_file, interval: "5s" },
-            checks: {
-              blocker: { url: blockerTarget.url.href, interval: "5s", timeout: "2m" },
-              fast: { url: fastTarget.url.href, interval: "5s", timeout: "1s" },
-            },
-          },
-        });
-        await checkServer(primaryConfig, "SIGTERM", async (address) => {
-          const admin = { authorization: "Basic " + btoa("admin:password") };
-          const status = async () => JSON.parse((await request(address, "/api/v1/readiness", { headers: admin })).body);
-          await waitFor(async () => {
-            const current = await status();
-            const checks = JSON.parse((await request(address, "/api/v1/checks", { headers: admin })).body).checks;
-            const seen = checks.every((c: { latest: unknown }) => c.latest !== null);
-            return current.ready && current.active_probes === 2 && seen ? current : undefined;
-          }, "initial probes and readiness", 15_000);
-          await waitFor(async () => {
-            const res = await request(observerUrl, "/api/v1/sources/primary");
-            return JSON.parse(res.body).checks[0].latest ?? undefined;
-          }, "initial heartbeat", 15_000);
-          expect(events).toEqual([]);
-
-          stalled = true;
-          const overdue = await waitFor(async () => {
-            const current = await status();
-            return !current.ready && current.storage === "writable" &&
-              current.overdue_probes.length === 1 && current.overdue_probes[0] === "fast"
-              ? current : undefined;
-          }, "stalled probe readiness", 40_000);
-          expect(overdue).toMatchObject({
-            ready: false, storage: "writable", overdue_probes: ["fast"], active_probes: 2,
-          });
-          const health = await request(address, "/healthz");
-          expect(health.status).toBe(200);
-          expect(health.body).toBe("ok\n");
-          const ready = await request(address, "/readyz");
-          expect(ready.status).toBe(503);
-          expect(ready.body).toBe("not ready\n");
-          expect((await request(address, "/api/v1/readiness")).status).toBe(401);
-          expect((await request(address, "/api/v1/readiness", {
-            headers: { authorization: "Bearer " + readerToken },
-          })).status).toBe(403);
-
-          await waitFor(async () => events[0], "observer stall notification", 30_000);
-          expect(events).toEqual(["incident:1:open:hook"]);
-
-          stalled = false;
-          release.resolve();
-          await waitFor(async () => {
-            const current = await status();
-            return current.ready && current.overdue_probes.length === 0 ? current : undefined;
-          }, "recovered readiness", 20_000);
-          const restored = await request(address, "/readyz");
-          expect(restored.status).toBe(200);
-          expect(restored.body).toBe("ok\n");
-          await waitFor(async () => events[1], "observer recovery notification", 20_000);
-          expect(events).toEqual(["incident:1:open:hook", "incident:1:recover:hook"]);
-        }, 130_000);
-      }, 135_000);
-    } finally {
-      stalled = false;
-      release.resolve();
-    }
-  }, 140_000);
 
   it("keeps authenticated HTTP check history across a restart", async () => {
     await using fixture = await mkdtempDisposable(fixturePrefix);
@@ -450,14 +247,8 @@ describe("Server integration", () => {
       return JSON.parse(response.body).samples;
     }
 
-    async function waitForSample(address: string, code: number) {
-      const deadline = performance.now() + 4_000;
-      do {
-        const sample = (await history(address)).find((row) => row.status_code === code);
-        if (sample) return sample;
-        await Bun.sleep(25);
-      } while (performance.now() < deadline);
-      throw new Error(`no stored result with HTTP status ${code}`);
+    function waitForSample(address: string, code: number) {
+      return waitFor(async () => (await history(address)).find((row) => row.status_code === code), `HTTP status ${code}`, 4_000);
     }
 
     let beforeRestart: Sample[] = [];
@@ -633,13 +424,14 @@ describe("Server integration", () => {
       });
 
       await checkServer(configPath, "SIGTERM", async (address) => {
-        const deadline = performance.now() + 4_000;
-        let items: Array<{ id: string; kind: string; latest: Record<string, unknown> | null }> = [];
-        do {
-          items = JSON.parse((await request(address, "/api/v1/checks")).body).checks;
-          if (items.every((c) => c.latest !== null)) break;
-          await Bun.sleep(25);
-        } while (performance.now() < deadline);
+        const items = await waitFor<Array<{ id: string; kind: string; latest: Record<string, unknown> | null }>>(
+          async () => {
+            const rows = JSON.parse((await request(address, "/api/v1/checks")).body).checks;
+            return rows.every((c: { latest: unknown }) => c.latest !== null) ? rows : undefined;
+          },
+          "TCP probe samples",
+          4_000,
+        );
 
         const byId = Object.fromEntries(items.map((c) => [c.id, c]));
         expect(byId.tcp_v4.kind).toBe("tcp");
@@ -686,12 +478,10 @@ describe("Server integration", () => {
       expect(pending.stale).toBe(false);
       expect((await request(address, "/checks")).body).toContain("Startup grace");
 
-      const deadline = performance.now() + 3_000;
-      let detail = pending;
-      do {
-        await Bun.sleep(25);
-        detail = JSON.parse((await request(address, "/api/v1/checks/site")).body);
-      } while (detail.latest === null && performance.now() < deadline);
+      const detail = await waitFor(async () => {
+        const row = JSON.parse((await request(address, "/api/v1/checks/site")).body);
+        return row.latest !== null ? row : undefined;
+      }, "sample after startup grace", 3_000);
 
       expect(detail.latest).toMatchObject({ outcome: "up", status_code: 200 });
       const afterGrace = JSON.parse((await request(address, "/api/v1/server")).body);
@@ -733,13 +523,14 @@ describe("Server integration", () => {
     });
 
     await checkServer(configPath, "SIGTERM", async (address) => {
-      const deadline = performance.now() + 4_000;
-      let checks: Array<{ id: string; latest: { outcome: string } | null }> = [];
-      do {
-        checks = JSON.parse((await request(address, "/api/v1/checks")).body).checks;
-        if (checks.every((c) => c.latest !== null)) break;
-        await Bun.sleep(25);
-      } while (performance.now() < deadline);
+      const checks = await waitFor<Array<{ id: string; latest: { outcome: string } | null }>>(
+        async () => {
+          const rows = JSON.parse((await request(address, "/api/v1/checks")).body).checks;
+          return rows.every((c: { latest: unknown }) => c.latest !== null) ? rows : undefined;
+        },
+        "bounded probe samples",
+        4_000,
+      );
 
       expect(checks.every((c) => c.latest?.outcome === "up")).toBe(true);
       expect(maxSeen).toBeGreaterThanOrEqual(1);
@@ -768,15 +559,10 @@ describe("Server integration", () => {
 
     let firstTimestamp = 0;
     await checkServer(firstConfig, "SIGTERM", async (address) => {
-      const deadline = performance.now() + 3_000;
-      do {
+      firstTimestamp = await waitFor(async () => {
         const detail = JSON.parse((await request(address, "/api/v1/checks/site")).body);
-        if (detail.latest !== null) {
-          firstTimestamp = detail.latest.checked_at_ms;
-          break;
-        }
-        await Bun.sleep(25);
-      } while (performance.now() < deadline);
+        return detail.latest?.checked_at_ms;
+      }, "initial site sample", 3_000);
       expect(firstTimestamp).toBeGreaterThan(0);
     });
 

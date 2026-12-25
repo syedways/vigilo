@@ -1,6 +1,7 @@
 import { $ } from "bun";
 import { randomBytes } from "node:crypto";
 import { expect } from "bun:test";
+import { mkdtempDisposable } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -131,9 +132,24 @@ export function tcpClient(port: number) {
   return Bun.connect({ hostname: "127.0.0.1", port, socket: { data() {} } });
 }
 
+let cachedCertificate: Promise<{ cert: string; key: string }> | undefined;
+
+async function generateCertificate() {
+  await using dir = await mkdtempDisposable(fixturePrefix);
+  const certPath = join(dir.path, "cert.pem");
+  const keyPath = join(dir.path, "key.pem");
+  await $`openssl req -x509 -newkey ed25519 -nodes -days 1 -subj /CN=127.0.0.1 -addext subjectAltName=IP:127.0.0.1 -keyout ${keyPath} -out ${certPath}`.quiet();
+  return { cert: await Bun.file(certPath).text(), key: await Bun.file(keyPath).text() };
+}
+
 export async function certificate(dir: string) {
-  const goRoot = (await $`go env GOROOT`.text()).trim();
-  const generator = join(goRoot, "src/crypto/tls/generate_cert.go");
-  await $`CGO_ENABLED=0 go run ${generator} -host 127.0.0.1 -duration 24h -ed25519`.cwd(dir).quiet();
-  return { certPath: join(dir, "cert.pem"), keyPath: join(dir, "key.pem") };
+  cachedCertificate ??= generateCertificate().catch((err) => {
+    cachedCertificate = undefined;
+    throw err;
+  });
+  const { cert, key } = await cachedCertificate;
+  const certPath = join(dir, "cert.pem");
+  const keyPath = join(dir, "key.pem");
+  await Promise.all([Bun.write(certPath, cert), Bun.write(keyPath, key)]);
+  return { certPath, keyPath };
 }

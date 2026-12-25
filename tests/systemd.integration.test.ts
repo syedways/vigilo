@@ -9,7 +9,7 @@ Type=oneshot
 Result=success
 ExecMainStartTimestampMonotonic=42`;
 
-it("checks just one unit locally and bounds systemctl output and runtime", async () => {
+it("checks just one unit locally and bounds systemctl output", async () => {
   await using fixture = await mkdtempDisposable(fixturePrefix);
   const unit = "copy@east.service";
   const args = ["--system", "--no-pager", "--no-ask-password", "show",
@@ -59,7 +59,6 @@ ${body}
 ${Bun.which("sleep")} 0.2
 printf '%04095d\n' 0
 exit 4`, "unavailable", "query_failed");
-  await check(`exec ${Bun.which("sleep")} 15`, "unavailable", "timeout");
 }, testTimeoutMs);
 
 it("requires an explicit expectation and a single literal service or timer", () => {

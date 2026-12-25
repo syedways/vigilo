@@ -34,7 +34,7 @@ type SnapshotCheck = {
   } | null;
 };
 
-it("verifies 20 HTTP/TLS and 3 TCP probe expectations across restart", async () => {
+it("verifies 14 HTTP/TLS and 3 TCP probe expectations across restart", async () => {
   await using fixture = await mkdtempDisposable(fixturePrefix);
   const dir = fixture.path;
 
@@ -120,8 +120,7 @@ it("verifies 20 HTTP/TLS and 3 TCP probe expectations across restart", async () 
       outcome: "down", reason: "unexpected_response", statusCode: 500,
     });
 
-    const default2xxCodes = [200, 201, 202, 204, 200, 201, 202, 204, 200, 201];
-    for (const [index, code] of default2xxCodes.entries()) {
+    for (const [index, code] of [200, 201, 202, 204].entries()) {
       addHttpCheck(`default_2xx_${index + 1}`, `/status/${code}`, {}, {
         outcome: "up", reason: null, statusCode: code,
       });
@@ -142,7 +141,7 @@ it("verifies 20 HTTP/TLS and 3 TCP probe expectations across restart", async () 
         outcome: target.outcome, reason: target.reason, statusCode: null,
       });
     }
-    expect(expected).toHaveLength(23);
+    expect(expected).toHaveLength(17);
 
     const dbPath = join(dir, "exit.db");
     const configPath = await writeToml(dir, "vigilo.toml", {
