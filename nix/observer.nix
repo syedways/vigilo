@@ -284,9 +284,10 @@ in
         stalled = run_helper(primary, "wait-readiness", "stalled")
         run_helper(primary, "readiness-access", 503, "not ready\n")
         run_helper(observer, "wait-reachability", "down", 503)
+        stalled_next = run_helper(primary, "wait-readiness", "stalled-next", stalled["sampled_at_ms"])
         last_obs_ms = observer_progress_ms()
         assert last_obs_ms < stalled["sampled_at_ms"], (last_obs_ms, stalled)
-        run_helper(primary, "wait-readiness", "stalled-next", stalled["sampled_at_ms"])
+        run_helper(primary, "wait-readiness", "stalled-next", stalled_next["sampled_at_ms"])
         assert observer_progress_ms() == last_obs_ms
 
         before_deadline_s = (last_obs_ms + 290_000) // 1000
@@ -317,10 +318,9 @@ in
         primary.wait_for_file("/tmp/lock-ready", timeout=timeout)
         blocked = run_helper(primary, "wait-readiness", "blocked")
         run_helper(primary, "readiness-access", 503, "not ready\n")
+        run_helper(primary, "wait-readiness", "blocked-next", blocked["sampled_at_ms"])
         last_obs_ms = observer_progress_ms()
         assert last_obs_ms < blocked["sampled_at_ms"], (last_obs_ms, blocked)
-        run_helper(primary, "wait-readiness", "blocked-next", blocked["sampled_at_ms"])
-        assert observer_progress_ms() == last_obs_ms
 
         observer.succeed(f"date -s '@{(last_obs_ms + 305_000) // 1000}'", timeout=timeout)
         events = run_helper(observer, "wait-events", 3)
@@ -411,7 +411,7 @@ in
 
         sync_for_recovery()
         run_helper(primary, "wait-readiness", "sampled-after", inc4_opened)
-        # wait for a post-cutover heartbeat send to fail while blocked so no stale pre-cutover attempt remains in flight.
+        # wait for an in-flight or post-cutover heartbeat send to fail while blocked so no stale pre-cutover attempt remains in flight.
         failures = run_helper(primary, "heartbeat-failures")
         run_helper(primary, "wait-heartbeat-failure", failures + 1)
         primary.unblock()

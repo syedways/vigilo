@@ -49,7 +49,7 @@ def read_events():
     return [json.loads(line) for line in EVENTS_PATH.read_text().splitlines() if line.strip()]
 
 
-def wait_until(predicate, label, limit=80):
+def wait_until(predicate, label, limit=80, interval=0.1):
     deadline = time.monotonic() + limit
     last = None
     while time.monotonic() < deadline:
@@ -59,7 +59,7 @@ def wait_until(predicate, label, limit=80):
                 return value
         except (AssertionError, OSError, urllib.error.URLError, json.JSONDecodeError) as exc:
             last = exc
-        time.sleep(0.1)
+        time.sleep(interval)
     raise AssertionError(f"timed out waiting for {label}: {last}")
 
 
@@ -333,6 +333,7 @@ def main(args):
             count = wait_until(
                 lambda: n if (n := heartbeat_failures()) >= want else None,
                 f"{want} heartbeat failures",
+                interval=0.25,
             )
             print(json.dumps(count))
         case _:
