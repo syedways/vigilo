@@ -8,7 +8,24 @@ import "storage"
 
 pub const MONITOR_INTERVAL: time.Duration = 5 * time.Second
 
+pub const MIN_MONITOR_INTERVAL: time.Duration = time.Second
+
 const PROGRESS_GRACE: time.Duration = 3 * MONITOR_INTERVAL
+
+pub struct ReadinessSettings {
+  pub interval: time.Duration,
+  pub grace: time.Duration,
+}
+
+impl ReadinessSettings {
+  pub fn effective_interval(self) -> time.Duration {
+    if self.interval > 0 { self.interval } else { MONITOR_INTERVAL }
+  }
+
+  pub fn effective_grace(self) -> time.Duration {
+    if self.grace > 0 { self.grace } else { 3 * self.effective_interval() }
+  }
+}
 
 #[json]
 struct Readiness {
@@ -27,6 +44,8 @@ struct Readiness {
 
 struct Progress {
   mu: sync.Mutex,
+  interval: time.Duration,
+  grace: time.Duration,
   deadlines: mut Map<string, time.Time>,
   overdue_probes: Slice<string>,
   evaluated: Option<time.Time>,
@@ -35,10 +54,18 @@ struct Progress {
 }
 
 impl Progress {
+  fn effective_interval(self: mut Ref<Progress>) -> time.Duration {
+    if self.interval > 0 { self.interval } else { MONITOR_INTERVAL }
+  }
+
+  fn effective_grace(self: mut Ref<Progress>) -> time.Duration {
+    if self.grace > 0 { self.grace } else { 3 * self.effective_interval() }
+  }
+
   fn expect_probe(self: mut Ref<Progress>, id: string, due: time.Time) {
     self.mu.Lock()
     defer self.mu.Unlock()
-    self.deadlines[id] = due.Add(PROGRESS_GRACE)
+    self.deadlines[id] = due.Add(self.effective_grace())
   }
 
   fn evaluated_at(self: mut Ref<Progress>, now: time.Time) {
@@ -49,13 +76,15 @@ impl Progress {
 
   fn refresh(self: mut Ref<Progress>, ctx: context.Context, db: mut Ref<sql.DB>) {
     let now = time.Now()
-    let (bounded, cancel) = context.WithTimeout(ctx, MONITOR_INTERVAL)
+    let interval = self.effective_interval()
+    let grace = self.effective_grace()
+    let (bounded, cancel) = context.WithTimeout(ctx, interval)
     defer cancel()
     let sample = storage.sample_monitor(
       db,
       bounded,
       now.UnixMilli(),
-      now.Add(-PROGRESS_GRACE).UnixMilli(),
+      now.Add(-grace).UnixMilli(),
     )
     self.publish(now, sample.ok())
   }
@@ -86,13 +115,14 @@ impl Progress {
     self.mu.Lock()
     defer self.mu.Unlock()
     let now = clock()
+    let grace = self.effective_grace()
     let evaluation_overdue = self.evaluated.map_or(
       false,
-      |at| now.Sub(at) > PROGRESS_GRACE,
+      |at| now.Sub(at) > grace,
     )
     let state = match self.sample {
       None => "failed",
-      Some(_) if now.Sub(self.sampled) > PROGRESS_GRACE => "stale",
+      Some(_) if now.Sub(self.sampled) > grace => "stale",
       Some(_) => "writable",
     }
     let overdue_reports = self.sample.map(|s| s.overdue_reports)

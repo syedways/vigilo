@@ -80,6 +80,11 @@ in
         settings = {
           listen = "0.0.0.0:8443";
           admin.username = "admin";
+          storage.busy_timeout = "1s";
+          readiness = {
+            interval = "1s";
+            grace = "3s";
+          };
           tls = {
             certificate_file = "${certs}/observer.crt";
             key_file = "/run/vigilo-tls/server.key";
@@ -201,6 +206,11 @@ in
           admin.username = "admin";
           max_concurrent_probes = 1;
           actions.initial_backoff = "1h";
+          storage.busy_timeout = "1s";
+          readiness = {
+            interval = "1s";
+            grace = "3s";
+          };
           tls = {
             certificate_file = "${certs}/primary.crt";
             key_file = "/run/vigilo-tls/server.key";
@@ -209,7 +219,8 @@ in
             server_url = "https://observer:8443";
             source = "primary";
             check = "progress";
-            interval = "5s";
+            interval = "1s";
+            timeout = "1s";
           };
           checks = {
             blocker = {

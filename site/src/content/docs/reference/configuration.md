@@ -188,7 +188,7 @@ Configure `[server.heartbeat]` to [monitor Vigilo from another network](/guides/
 By default no report is sent. When enabled, Vigilo opens its database even
 without local checks. It checks readiness at startup and waits one interval
 after each attempt or skipped send. Each new ready sample can produce at most
-one report. The request times out after five seconds and never follows
+one report. The request times out after `server.heartbeat.timeout` (default five seconds) and never follows
 redirects. Reports run independently of `server.actions.dry_run`.
 
 Use a dedicated token. Vigilo rejects startup or access reload if this token
@@ -460,7 +460,7 @@ See [Using the HTTP API](/reference/http-api/) for an example client.
 Send `SIGHUP` to the server to reread admin credentials, reader grants, agent
 tokens, source credentials and maintenance silences together. A failed reload preserves the last
 working settings. Changing the listen address, TLS paths, authentication mode,
-`server.storage.path`, heartbeat settings, agent names or offline thresholds, source names, action settings, notifications or
+storage or readiness settings, heartbeat settings, agent names or offline thresholds, source names, action settings, notifications or
 automations causes the server to reject the reload.
 Restart for these changes, new certificates, probe settings or changes to
 systemd credentials that the service manager supplies at startup.
@@ -676,12 +676,16 @@ or underscores.
 | `server.tls.certificate_file` | None | Absolute path to the PEM certificate chain. Required if `server.tls` is present. |
 | `server.tls.key_file` | None | Absolute path to the matching PEM private key. Required if `server.tls` is present. |
 | `server.storage.path` | `"/var/lib/vigilo/vigilo.db"` | Absolute SQLite database path for check history, agent contacts, incident state, transitions and action history. |
+| `server.storage.busy_timeout` | `"5s"` | SQLite lock wait duration from `"1s"` to `"1m"`. |
+| `server.readiness.interval` | `"5s"` | Self-health refresh cadence from `"1s"` to `"1m"`. Also bounds the readiness storage probe and sets the minimum `server.heartbeat.interval`. |
+| `server.readiness.grace` | `3 × server.readiness.interval` (`"15s"`) | Grace window before probes, evaluations or readiness samples count as overdue or stale, from `server.readiness.interval` to `"1h"`. |
 | `server.heartbeat.server_url` | Required when enabled | Observer HTTPS origin, or HTTP on a loopback IP. |
 | `server.heartbeat.source` | Required when enabled | Registered reporting source on the observer. |
 | `server.heartbeat.check` | Required when enabled | Reported job ID bound to that source. |
 | `server.heartbeat.token_file` | None | Absolute path to the source token. Choose exactly one token selector. |
 | `server.heartbeat.token_credential` | None | systemd credential name for the source token. Restart after rotating it. |
-| `server.heartbeat.interval` | `"30s"` | Duration of at least five seconds. Leave room for sampling and delivery before the observer’s deadline. |
+| `server.heartbeat.interval` | `"30s"` (or `server.readiness.interval` if greater) | Duration of at least `server.readiness.interval` (`"5s"` by default). Leave room for sampling and delivery before the observer’s deadline. |
+| `server.heartbeat.timeout` | `"5s"` | Per-attempt HTTP request timeout for outbound server heartbeats, from `"1s"` to `"2m"`. |
 | `server.startup_grace` | `"0s"` | Non-negative duration to wait after server start before probes and staleness start, such as `"10s"`. |
 | `server.max_concurrent_probes` | `16` | Integer from `1` to `1024` bounding concurrent active probes. |
 | `server.checks.<name>.kind` | Inferred from target | `"http"`, `"tcp"` or `"reported"`. Optional when only `url` or `address` is set. |

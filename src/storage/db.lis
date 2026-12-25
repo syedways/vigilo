@@ -7,9 +7,21 @@ import "go:os"
 import "go:path/filepath"
 import "go:runtime"
 import "go:strings"
+import "go:time"
+
+pub const DEFAULT_BUSY_TIMEOUT: time.Duration = 5 * time.Second
+
+pub const MIN_BUSY_TIMEOUT: time.Duration = time.Second
 
 pub fn open(path: string) -> Result<mut Ref<sql.DB>, error> {
-  open_database(path, Synchronous.Full, initialize)
+  open_with_busy_timeout(path, DEFAULT_BUSY_TIMEOUT)
+}
+
+pub fn open_with_busy_timeout(
+  path: string,
+  busy_timeout: time.Duration,
+) -> Result<mut Ref<sql.DB>, error> {
+  open_database_with_timeout(path, Synchronous.Full, busy_timeout, initialize)
 }
 
 pub enum Synchronous {
@@ -22,7 +34,16 @@ pub fn open_database(
   synchronous: Synchronous,
   setup: fn(mut Ref<sql.DB>) -> Result<(), error>,
 ) -> Result<mut Ref<sql.DB>, error> {
-  let mut db = connect(path, synchronous)?
+  open_database_with_timeout(path, synchronous, DEFAULT_BUSY_TIMEOUT, setup)
+}
+
+fn open_database_with_timeout(
+  path: string,
+  synchronous: Synchronous,
+  busy_timeout: time.Duration,
+  setup: fn(mut Ref<sql.DB>) -> Result<(), error>,
+) -> Result<mut Ref<sql.DB>, error> {
+  let mut db = connect(path, synchronous, busy_timeout)?
   if let Err(err) = setup(db) {
     let _ = db.Close()
     return Err(err)
@@ -33,6 +54,7 @@ pub fn open_database(
 fn connect(
   path: string,
   synchronous: Synchronous,
+  busy_timeout: time.Duration,
 ) -> Result<mut Ref<sql.DB>, error> {
   if !filepath.IsAbs(path) || strings.ContainsRune(path, '\0') {
     return Err(errors.New("database path must be absolute and contain no NUL"))
@@ -42,11 +64,16 @@ fn connect(
     Synchronous.Full => "_pragma=synchronous(FULL)",
     Synchronous.Extra => "_pragma=synchronous(EXTRA)",
   }
+  let timeout = if busy_timeout > 0 {
+    busy_timeout
+  } else {
+    DEFAULT_BUSY_TIMEOUT
+  }
   let options = strings.Join(
     [
       "mode=rw",
       // set the busy handler before any pragma that may read the database.
-      "_pragma=busy_timeout(5000)",
+      f"_pragma=busy_timeout({timeout.Milliseconds()})",
       "_pragma=trusted_schema(OFF)",
       sync_pragma,
       "_pragma=foreign_keys(ON)",

@@ -13,6 +13,7 @@ pub struct Heartbeat {
   pub check: string,
   pub token: secret.Source,
   pub interval: time.Duration,
+  pub timeout: time.Duration,
 }
 
 impl Readiness {

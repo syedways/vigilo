@@ -169,6 +169,7 @@ fn heartbeat_discards_failed_sends_and_pauses_while_unready() -> Result<(), erro
     check: "progress",
     token: secret.Source.File("/unused"),
     interval: time.Millisecond,
+    timeout: 5 * time.Second,
   }
   target.run(
     ctx,
@@ -323,4 +324,79 @@ fn overview_ssr_exposes_monitor_diagnostics_only_to_admins() -> Result<(), error
   assert !strings.Contains(body, "data-vigilo-monitor")
   assert !strings.Contains(body, "Retryable error")
   Ok(())
+}
+
+#[test]
+fn custom_readiness_grace_and_reload_boundaries_apply() {
+  let start = time.UnixMilli(100000)
+  let mut progress = Progress {
+    deadlines: Map.new(),
+    interval: time.Second,
+    grace: 3 * time.Second,
+    ..,
+  }
+  let sample = Some(storage.MonitorSample { .. })
+  progress.expect_probe("api", start)
+  progress.publish(start, sample)
+  progress.evaluated_at(start)
+  let deadline = start.Add(3 * time.Second)
+  assert progress.snapshot(|| deadline, false).ready
+  let late = deadline.Add(time.Millisecond)
+  progress.publish(late, sample)
+  let status = progress.snapshot(|| late, false)
+  assert !status.ready && status.evaluation_overdue
+  let assert ["api"] = status.overdue_probes
+
+  let base = Config {
+    listen: "127.0.0.1:8080",
+    storage_path: "/var/lib/vigilo/vigilo.db",
+    storage_busy_timeout: 5 * time.Second,
+    auth: AuthConfig.Disabled,
+    readiness: ReadinessSettings {
+      interval: 5 * time.Second,
+      grace: 15 * time.Second,
+    },
+    heartbeat: Some(
+      Heartbeat {
+        server_url: "https://observer.example",
+        source: "primary",
+        check: "progress",
+        token: secret.Source.Credential("observer"),
+        interval: 5 * time.Second,
+        timeout: 5 * time.Second,
+      },
+    ),
+    ..,
+  }
+  assert validate_reload(base, base).is_ok()
+  assert validate_reload(
+    base,
+    Config { storage_busy_timeout: time.Second, ..base },
+  ).is_err()
+  assert validate_reload(
+    base,
+    Config {
+      readiness: ReadinessSettings {
+        interval: time.Second,
+        grace: 3 * time.Second,
+      },
+      ..base,
+    },
+  ).is_err()
+  assert validate_reload(
+    base,
+    Config {
+      heartbeat: Some(
+        Heartbeat {
+          server_url: "https://observer.example",
+          source: "primary",
+          check: "progress",
+          token: secret.Source.Credential("observer"),
+          interval: 5 * time.Second,
+          timeout: time.Second,
+        },
+      ),
+      ..base,
+    },
+  ).is_err()
 }

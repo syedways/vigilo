@@ -9,6 +9,8 @@ import "go:time"
 
 import "secret"
 
+pub const DEFAULT_REPORT_TIMEOUT: time.Duration = 5 * time.Second
+
 pub fn run(
   ctx: context.Context,
   settings: Config,
@@ -27,7 +29,13 @@ pub fn run(
       f"agent.heartbeat_interval must be at least {MIN_HEARTBEAT_INTERVAL}",
     ))
   }
-  let delivery = sender(endpoint, reporting.token, credentials_dir, "heartbeat")?
+  let delivery = sender(
+    endpoint,
+    reporting.token,
+    credentials_dir,
+    "heartbeat",
+    DEFAULT_REPORT_TIMEOUT,
+  )?
   let ticker = time.NewTicker(reporting.heartbeat_interval)
   defer ticker.Stop()
   let body = f"{{\"name\":\"{settings.machine_name}\"}}"
@@ -64,8 +72,22 @@ pub fn result_sender(
   source: secret.Source,
   credentials_dir: string,
 ) -> Result<ReportSender, error> {
+  result_sender_with_timeout(
+    origin,
+    source,
+    credentials_dir,
+    DEFAULT_REPORT_TIMEOUT,
+  )
+}
+
+pub fn result_sender_with_timeout(
+  origin: string,
+  source: secret.Source,
+  credentials_dir: string,
+  timeout: time.Duration,
+) -> Result<ReportSender, error> {
   let url = endpoint(origin, RESULTS_PATH)?
-  sender(url, source, credentials_dir, "results")
+  sender(url, source, credentials_dir, "results", timeout)
 }
 
 fn sender(
@@ -73,6 +95,7 @@ fn sender(
   source: secret.Source,
   credentials_dir: string,
   kind: string,
+  timeout: time.Duration,
 ) -> Result<ReportSender, error> {
   let raw = secret.read_token(source, credentials_dir)?
   let token = hex.EncodeToString(raw)
@@ -81,9 +104,14 @@ fn sender(
     ForceAttemptHTTP2: true,
     ..,
   }
+  let effective_timeout = if timeout > 0 {
+    timeout
+  } else {
+    DEFAULT_REPORT_TIMEOUT
+  }
   let client = http.Client {
     Transport: Some(&transport),
-    Timeout: 5 * time.Second,
+    Timeout: effective_timeout,
     CheckRedirect: Some(|_, _| Err(http.ErrUseLastResponse)),
     ..,
   }

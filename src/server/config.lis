@@ -244,10 +244,12 @@ pub struct SourceConfig {
 pub struct Config {
   pub listen: string,
   pub storage_path: string,
+  pub storage_busy_timeout: time.Duration,
   pub auth: AuthConfig,
   pub tls: Option<TlsFiles>,
   pub startup_grace: time.Duration,
   pub max_concurrent_probes: int,
+  pub readiness: ReadinessSettings,
   pub incidents: IncidentSettings,
   pub actions: ActionSettings,
   pub heartbeat: Option<Heartbeat>,

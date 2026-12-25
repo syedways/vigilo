@@ -35,6 +35,13 @@ token_credential = \"observer\"
   let assert Some(target) = settings.heartbeat
   assert target.token == secrets.Source.Credential("observer")
   assert target.interval == 30 * time.Second
+  assert target.timeout == 5 * time.Second
+  assert settings.storage_busy_timeout == 5 * time.Second
+  assert settings.readiness ==
+  server.ReadinessSettings {
+    interval: 5 * time.Second,
+    grace: 15 * time.Second,
+  }
   for (key, replacement) in [
     ("https://observer.example", "http://observer.example"),
     ("https://observer.example", "https://observer.example:0"),
@@ -47,8 +54,68 @@ token_credential = \"observer\"
     let invalid = strings.ReplaceAll(config, key, replacement)
     assert parse(invalid.bytes()).is_err()
   }
-  for extra in ["interval = \"4999ms\"", "token_file = \"/token\""] {
+  for extra in [
+    "interval = \"4999ms\"",
+    "timeout = \"999ms\"",
+    "timeout = \"2m1s\"",
+    "token_file = \"/token\"",
+  ] {
     assert parse((config + extra).bytes()).is_err()
+  }
+}
+
+#[test]
+fn server_readiness_storage_and_heartbeat_timings_validate_bounds() {
+  let base = minimal_server() +
+  "[server.storage]
+busy_timeout = \"1s\"
+[server.readiness]
+interval = \"1s\"
+grace = \"3s\"
+[server.heartbeat]
+server_url = \"https://observer.example\"
+source = \"primary\"
+check = \"progress\"
+token_credential = \"observer\"
+interval = \"1s\"
+timeout = \"1s\"
+"
+  let assert Ok(Config.Server(settings)) = parse(base.bytes())
+  assert settings.storage_busy_timeout == time.Second
+  assert settings.readiness ==
+  server.ReadinessSettings { interval: time.Second, grace: 3 * time.Second }
+  let assert Some(target) = settings.heartbeat
+  assert target.interval == time.Second
+  assert target.timeout == time.Second
+
+  // grace defaults to 3x interval, and heartbeat default rises when interval > 30s.
+  let wide = minimal_server() +
+  "[server.readiness]
+interval = \"45s\"
+[server.heartbeat]
+server_url = \"https://observer.example\"
+source = \"primary\"
+check = \"progress\"
+token_credential = \"observer\"
+"
+  let assert Ok(Config.Server(wide_settings)) = parse(wide.bytes())
+  assert wide_settings.readiness ==
+  server.ReadinessSettings {
+    interval: 45 * time.Second,
+    grace: 135 * time.Second,
+  }
+  let assert Some(wide_hb) = wide_settings.heartbeat
+  assert wide_hb.interval == 45 * time.Second
+
+  for bad in [
+    "[server.storage]\nbusy_timeout = \"999ms\"\n",
+    "[server.storage]\nbusy_timeout = \"61s\"\n",
+    "[server.readiness]\ninterval = \"999ms\"\n",
+    "[server.readiness]\ninterval = \"61s\"\n",
+    "[server.readiness]\ninterval = \"2s\"\ngrace = \"1s\"\n",
+    "[server.readiness]\ngrace = \"61m\"\n",
+  ] {
+    assert parse((minimal_server() + bad).bytes()).is_err()
   }
 }
 
