@@ -5,7 +5,17 @@ import { localTime, localizeTimes, relative } from "./time";
 import { type Incident, isIncidents, incidentTitle, overviewSources } from "./incident";
 import { inventory, type Inventory } from "./inventory";
 import { startLive } from "./live";
-import { h } from "./dom";
+import { type Child, h } from "./dom";
+import {
+  attemptOutcomeLabel,
+  attemptOutcomeTone,
+  isReadiness,
+  pendingActionsLabel,
+  type Readiness,
+  readinessSummary,
+  storageLabel,
+  storageTone,
+} from "./readiness";
 import {
   checkGroup,
   agentStatus,
@@ -20,20 +30,61 @@ import {
   reasonLabel,
   syncUptimeClock,
   inventorySources,
+  type Tone,
 } from "./model";
 
+function pill(text: string, tone?: Tone) {
+  return tone ? (
+    <span class="pill" data-tone={tone}>
+      {text}
+    </span>
+  ) : (
+    text
+  );
+}
+
+function row(label: string, field: string, value: Child) {
+  return (
+    <div>
+      <dt>{label}</dt>
+      <dd data-field={field}>{value}</dd>
+    </div>
+  );
+}
+
 export function initDashboard(doc: Document = document, fetchFn: typeof fetch = fetch) {
-  const main = doc.querySelector<HTMLElement>('main[data-vigilo-page="overview"]');
-  if (!main) return;
+  const mainEl = doc.querySelector<HTMLElement>('main[data-vigilo-page="overview"]');
+  if (!mainEl) return;
+  const main = mainEl;
   localizeTimes(main);
 
-  const state: Inventory & { agents: AgentInfo[]; incidents: Incident[] } = { checks: [], agents: [], incidents: [] };
+  const state: Inventory & { agents: AgentInfo[]; incidents: Incident[]; readiness: Readiness | null } = {
+    checks: [],
+    agents: [],
+    incidents: [],
+    readiness: null,
+  };
   const sources = new Map<string, string | null>();
   const kinds = new Map<string, ReportKind>();
   let uptimeClock: UptimeClock | undefined;
   const groups = inventory(doc, state);
   const mount = main.querySelector<HTMLElement>("[data-vigilo-overview]") ?? main;
   const footerMeta = main.querySelector<HTMLElement>("[data-vigilo-server-meta]");
+  let monitorToggled = false;
+  let renderedReadiness = "";
+  let renderedMonitorSummary = "";
+
+  const monitorSummary = <summary id="monitor-summary" />;
+  const monitorBody = <div data-owner="monitor" />;
+  const monitorDetails = doc.createElement("details");
+  monitorDetails.append(monitorSummary, monitorBody);
+  const monitorSection = main.querySelector<HTMLElement>("[data-vigilo-monitor]") ?? (
+    <section data-vigilo-monitor="" aria-label="Monitor diagnostics" />
+  );
+  const markMonitorToggled = (event: Event) => {
+    if (event.target instanceof Element && event.target.closest("#monitor-summary")) monitorToggled = true;
+  };
+  monitorSection.addEventListener("click", markMonitorToggled);
 
   const incidentsHost = <div data-vigilo-incidents="" />;
   const checkCount = <strong />;
@@ -90,6 +141,137 @@ export function initDashboard(doc: Document = document, fetchFn: typeof fetch = 
       </div>
     </div>
   );
+
+  function updateMonitor(next: Readiness | null) {
+    state.readiness = next;
+    if (!next) {
+      renderedReadiness = "";
+      renderedMonitorSummary = "";
+      if (monitorSection.contains(doc.activeElement)) {
+        (doc.getElementById("check-search") ?? main).focus();
+      }
+      monitorSection.remove();
+      return;
+    }
+    const serialized = JSON.stringify(next);
+    if (renderedReadiness === serialized && monitorSection.isConnected && monitorDetails.isConnected) return;
+    renderedReadiness = serialized;
+    if (!monitorSection.isConnected) {
+      if (mount !== main && mount.parentElement === main) {
+        main.insertBefore(monitorSection, mount);
+      } else {
+        main.prepend(monitorSection);
+      }
+    }
+    const restore = rememberView(monitorSection, "#monitor-summary");
+    if (!monitorDetails.isConnected) {
+      const ssrDetails = monitorSection.querySelector<HTMLDetailsElement>("details");
+      if (ssrDetails?.open) monitorDetails.open = true;
+      monitorSection.replaceChildren(monitorDetails);
+    }
+    if (!next.ready && !monitorToggled) monitorDetails.open = true;
+    const summaryText = readinessSummary(next);
+    const nextSummary = JSON.stringify([next.ready, next.dry_run, summaryText]);
+    if (renderedMonitorSummary !== nextSummary || !monitorSummary.childNodes.length) {
+      renderedMonitorSummary = nextSummary;
+      monitorSummary.replaceChildren(
+        <span class="monitor-heading">
+          <span>Monitor</span>{" "}
+          <span class="pill" data-tone={next.ready ? "ok" : "bad"}>
+            {next.ready ? "Ready" : "Not ready"}
+          </span>
+          {next.dry_run && [
+            " ",
+            <span class="pill" data-tone="warn">
+              Dry run
+            </span>,
+          ]}{" "}
+          <span class="monitor-summary">{summaryText}</span>
+        </span>,
+      );
+    }
+    const failed = next.storage === "failed";
+    const pendingTotal = next.actions ? next.actions.pending_notifications + next.actions.pending_automations : 0;
+    const showIncidentsLink = Boolean(next.actions && (pendingTotal > 0 || next.actions.last_attempt_outcome !== null));
+    const overdueProbeNodes = next.overdue_probes.length
+      ? [
+          <span class="pill" data-tone="bad">
+            {next.overdue_probes.length} overdue
+          </span>,
+          " ",
+          ...next.overdue_probes.flatMap((id, idx) => [
+            idx > 0 ? ", " : null,
+            <a data-focus={"overdue:" + id} href={"/checks?check=" + encodeURIComponent(id)}>
+              {id}
+            </a>,
+          ]),
+        ]
+      : ["None"];
+    const unavailable = () => (failed ? pill("Unavailable", "warn") : "—");
+    const lastAttempt = next.actions
+      ? next.actions.last_attempt_outcome && next.actions.last_attempt_at_ms !== null
+        ? [
+            pill(
+              attemptOutcomeLabel(next.actions.last_attempt_outcome),
+              attemptOutcomeTone(next.actions.last_attempt_outcome),
+            ),
+            " ",
+            relative(next.actions.last_attempt_at_ms, "monitor-attempt"),
+          ]
+        : "None"
+      : unavailable();
+    monitorBody.replaceChildren(
+      <dl>
+        {row("Storage", "storage", pill(storageLabel(next.storage), storageTone(next.storage)))}
+        {row(
+          "Last sample",
+          "sampled",
+          next.sampled_at_ms !== null ? relative(next.sampled_at_ms, "monitor-sampled") : "—",
+        )}
+        {row("Active probes", "active-probes", String(next.active_probes))}
+        {row("Overdue probes", "overdue-probes", overdueProbeNodes)}
+        {row(
+          "Report evaluation",
+          "evaluation",
+          next.evaluation_overdue
+            ? pill("Overdue", "bad")
+            : next.last_evaluation_at_ms !== null
+              ? "On schedule"
+              : "Unused",
+        )}
+        {row(
+          "Last evaluation",
+          "last-evaluation",
+          next.last_evaluation_at_ms !== null ? relative(next.last_evaluation_at_ms, "monitor-eval") : "—",
+        )}
+        {row(
+          "Overdue reports",
+          "overdue-reports",
+          next.overdue_reports !== null
+            ? pill(String(next.overdue_reports), next.overdue_reports > 0 ? "bad" : undefined)
+            : unavailable(),
+        )}
+        {row("Action mode", "action-mode", next.dry_run ? pill("Dry run", "warn") : "Live")}
+        {row(
+          "Pending actions",
+          "pending-actions",
+          next.actions ? pill(pendingActionsLabel(next.actions), pendingTotal > 0 ? "warn" : undefined) : unavailable(),
+        )}
+        {row("Last delivery attempt", "last-attempt", lastAttempt)}
+        {row("Captured", "captured", relative(next.captured_at_ms, "monitor-captured"))}
+      </dl>,
+      ...(showIncidentsLink
+        ? [
+            <p class="monitor-links">
+              <a data-focus="monitor-incidents" href="/incidents">
+                View incidents and actions
+              </a>
+            </p>,
+          ]
+        : []),
+    );
+    restore();
+  }
 
   function updateSummary(more: boolean) {
     const { checks, agents, incidents } = state;
@@ -175,17 +357,26 @@ export function initDashboard(doc: Document = document, fetchFn: typeof fetch = 
       sources.clear();
       kinds.clear();
       renderedIncidents = "";
+      renderedReadiness = "";
+      renderedMonitorSummary = "";
+      state.readiness = null;
       state.incidents = [];
       state.checks = [];
       state.agents = [];
       main.replaceChildren();
     },
     async update(load, signal) {
-      const [status, firing] = await Promise.all([
+      const [statusRes, firingRes, readinessRes] = await Promise.allSettled([
         load("/api/v1/status?view=summary", isStatus),
         load("/api/v1/incidents?state=firing&limit=3", isIncidents),
+        load("/api/v1/readiness", isReadiness, true),
       ]);
       signal.throwIfAborted();
+      if (readinessRes.status === "fulfilled") updateMonitor(readinessRes.value);
+      if (statusRes.status === "rejected") throw statusRes.reason;
+      if (firingRes.status === "rejected") throw firingRes.reason;
+      const status = statusRes.value;
+      const firing = firingRes.value;
       const incidents = overviewSources(status.checks, firing, sources, state.incidents);
       const next = inventorySources(status.checks, sources, incidents);
       const nextKinds = inventoryKinds(status.checks, kinds, firing.incidents);
@@ -197,6 +388,7 @@ export function initDashboard(doc: Document = document, fetchFn: typeof fetch = 
       state.checks = status.checks;
       state.agents = status.agents;
       updateView(Boolean(firing.next_cursor));
+      if (readinessRes.status === "rejected") throw readinessRes.reason;
     },
   });
 }

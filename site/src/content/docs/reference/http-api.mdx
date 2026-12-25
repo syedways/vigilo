@@ -200,10 +200,12 @@ Both probes accept unauthenticated GET requests. A successful response is
 | `/healthz` | The HTTP server can respond. |
 | `/readyz` | Vigilo can write to storage and is keeping up with scheduled probes and report deadlines. If Vigilo falls behind or cannot write, it returns `503` with the text `not ready`. |
 
-For details, request `GET /api/v1/readiness` with admin credentials. This
+For details, request `GET /api/v1/readiness` with admin credentials, or
+expand **Monitor** on **Overview** after signing in as an admin. This
 endpoint returns `200` even when `ready` is false. It rejects reader tokens
-of every scope and returns `403` when `auth = "none"`. Check these fields
-when investigating a `503`.
+of every scope and returns `403` when `auth = "none"`, and **Overview**
+omits monitor diagnostics when access is denied. Check these fields when
+investigating a `503`.
 
 - With a database, Vigilo commits a write to one reusable row
   at startup and waits five seconds between checks. A failed check sets

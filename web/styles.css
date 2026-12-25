@@ -45,7 +45,8 @@ nav,
 .detail-badges,
 .history-header,
 .server-meta,
-.card-label {
+.card-label,
+.monitor-heading {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -113,7 +114,8 @@ dd {
 .detail-id,
 .chart-readout,
 dt,
-.server-meta {
+.server-meta,
+.monitor-summary {
   font-size: 0.875rem;
   color: var(--muted);
 }
@@ -160,7 +162,9 @@ button[type="submit"] {
   border-color: transparent;
 }
 .show-more,
-.history-actions {
+.history-actions,
+[data-vigilo-monitor] dl,
+.monitor-links {
   margin-top: 0.75rem;
 }
 .history-section:has([aria-expanded="false"]) [data-page="ready"] {
@@ -465,6 +469,7 @@ h1 {
   margin: 1rem 0 1.4rem;
 }
 .metrics > *,
+[data-vigilo-monitor],
 .open-incidents,
 .check-detail,
 [data-vigilo-sources] section,
@@ -477,6 +482,17 @@ h1 {
   padding: clamp(0.75rem, 1.7vw, 1.25rem);
   margin-block: 1rem;
   min-width: 0;
+}
+[data-vigilo-monitor] > details > summary {
+  padding: 0;
+  color: inherit;
+  font-weight: 600;
+}
+.monitor-heading {
+  display: inline-flex;
+}
+.monitor-summary {
+  font-weight: 400;
 }
 .metrics > * {
   display: flex;

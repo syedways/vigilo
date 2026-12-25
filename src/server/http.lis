@@ -506,7 +506,11 @@ impl Handler {
     match url.Path {
       "/" => {
         if allow_method(response, request.Method, "GET") {
-          serve_overview(self.overview, response)
+          let readiness = match access.auth {
+            Auth.Password { .. } => Some(self.readiness(time.Now)),
+            Auth.Disabled => None,
+          }
+          serve_overview(self.overview, readiness, response)
         }
       },
       "/checks" => {

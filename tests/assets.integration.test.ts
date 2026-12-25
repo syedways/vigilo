@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { gzipSync } from "node:zlib";
 
 import { historyFor, isDetail, isStatus } from "../web/model";
+import { isReadiness } from "../web/readiness";
 import { checkServer, fixturePrefix, request, testTimeoutMs, writeConfig } from "./fixtures";
 
 describe("Embedded dashboard assets", () => {
@@ -23,10 +24,10 @@ describe("Embedded dashboard assets", () => {
     }
     // Includes the shared stylesheet and the renderer used on each page.
     const budgets = new Map([
-      ["checks.js", [66, 25]], ["app.js", [46, 18]], ["sources.js", [42, 16]],
+      ["checks.js", [66, 25]], ["app.js", [52, 20]], ["sources.js", [42, 16]],
       ["agents.js", [38, 15]], ["incidents.js", [38, 15]],
     ]);
-    expect([...sizes.values()].reduce((sum, file) => sum + file.raw, 0)).toBeLessThanOrEqual(185 * 1024);
+    expect([...sizes.values()].reduce((sum, file) => sum + file.raw, 0)).toBeLessThanOrEqual(192 * 1024);
     for (const script of scripts) {
       const [rawKiB, gzipKiB] = budgets.get(script)!;
       expect(sizes.get(script)!.raw + sizes.get("app.css")!.raw).toBeLessThanOrEqual(rawKiB * 1024);
@@ -72,6 +73,7 @@ describe("Embedded dashboard assets", () => {
       expect(overview.body).toContain("aria-current='page'");
       expect(overview.body).toContain("data-vigilo-page='overview'");
       expect(overview.body).toContain("data-vigilo-live");
+      expect(overview.body).toContain("data-vigilo-monitor");
       expect(overview.body).toContain("data-vigilo-overview");
 
       const cssMatch = /\/assets\/app\.css\?v=([0-9a-f]+)/.exec(overview.body);
@@ -128,6 +130,11 @@ describe("Embedded dashboard assets", () => {
       const historyApi: unknown = JSON.parse((await request(address, "/api/v1/checks/downcheck/history?limit=100", { headers: adminHeaders })).body);
       if (!historyFor("downcheck")(historyApi)) throw new Error("Invalid dashboard HistoryPage");
       expect(Array.isArray(historyApi.samples)).toBe(true);
+      const readinessApi: unknown = JSON.parse((await request(address, "/api/v1/readiness", { headers: adminHeaders })).body);
+      if (!isReadiness(readinessApi)) throw new Error("Invalid dashboard Readiness");
+      expect(readinessApi.ready).toBe(true);
+      expect(readinessApi.storage).toBe("writable");
+      expect(readinessApi.active_probes).toBe(1);
 
       const agentsPage = await request(address, "/agents", { headers: adminHeaders });
       expect(agentsPage.status).toBe(200);
