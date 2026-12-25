@@ -100,10 +100,7 @@ jobs:
 
       - name: Test and build
         if: ${{ matrix.check == 'Test and build' }}
-        run: |
-          mise run web:test
-          mise run test
-          mise run test:integration
+        run: mise run test:all
 
       - name: Warm Go caches
         id: warm

@@ -1,7 +1,7 @@
 import { expect, it } from "bun:test";
 import { mkdtempDisposable } from "node:fs/promises";
 import { join } from "node:path";
-import { checkServer, fixturePrefix, request, writeConfig } from "./fixtures";
+import { checkServer, fixturePrefix, request, waitFor, writeConfig } from "./fixtures";
 import { isSources } from "../web/sources";
 import { historyFor, isDetail } from "../web/model";
 import { reader, spec, validate } from "./openapi";
@@ -124,7 +124,7 @@ it("explains a failed job, overdue backup and never-seen sender through recovery
     checks: {
       upload: expected,
       snapshot: expected,
-      sender: { ...expected, source: "remote", interval: "1s", report_within: "3s", failure_threshold: 3 },
+      sender: { ...expected, source: "remote", interval: "1s", report_within: "2s", failure_threshold: 3 },
     },
     actions: { dry_run: true },
     notifications: { ops: { kind: "webhook", url: "http://127.0.0.1:9", method: "POST" } },
@@ -151,12 +151,10 @@ it("explains a failed job, overdue backup and never-seen sender through recovery
     expect(await submit(storage, tied)).toBe(204);
     expect((await read("/sources/storage")).checks[0].latest).toEqual(tied);
     expect((await read("/checks/snapshot")).latest.reason).toBe("missing_report");
-    for (let i = 0; i < 100; i++) {
-      if ((await read("/incidents?state=firing")).incidents.length === 3) break;
-      await Bun.sleep(50);
-    }
-    const { incidents } = await read("/incidents?state=firing");
-    expect(incidents).toHaveLength(3);
+    const incidents = await waitFor(async () => {
+      const { incidents } = await read("/incidents?state=firing");
+      return incidents.length === 3 ? incidents : undefined;
+    }, "failed upload, overdue snapshot and missing sender");
     expect((await read("/sources/remote")).last_report_at_ms).toBeNull();
     const late = { source: "remote", check: "sender", run_id: "late", observed_at_ms: now - 10_000, outcome: "success" };
     expect(await submit(remote, late)).toBe(204);
