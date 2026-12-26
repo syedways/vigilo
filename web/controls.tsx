@@ -54,8 +54,10 @@ export function limitList(
   }
   list.addEventListener("attemptstatus", update);
   button.addEventListener("click", () => {
-    if (expanded.has(key)) expanded.delete(key);
-    else expanded.add(key);
+    if (expanded.has(key)) {
+      if (list.contains(document.activeElement)) button.focus({ preventScroll: true });
+      expanded.delete(key);
+    } else expanded.add(key);
     update();
   });
   update();

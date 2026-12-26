@@ -3,7 +3,7 @@
 import { setFilter, statusFilter, viewParams, FilterToolbar, ToggleGroup } from "./controls";
 import { h } from "./dom";
 import { rememberView } from "./selection";
-import { renderGroups } from "./groups";
+import { groupRenderer } from "./groups";
 import {
   type CheckFilter,
   type CheckInfo,
@@ -50,7 +50,7 @@ export function rememberInventory(doc: Document, host: Element, fallback?: strin
 
 export function inventory(doc: Document, state: Inventory, select?: (id: string, href: string) => void) {
   let sort: SortOrder;
-  const expanded = new Set<string>();
+  const renderGroups = groupRenderer(state, checkHref, select);
   let query: string;
   let checkFilter: CheckFilter;
   let groupFilter: string;
@@ -74,7 +74,7 @@ export function inventory(doc: Document, state: Inventory, select?: (id: string,
         link.href = checkHref(link.dataset.check!);
     }
     const { check, restore } = rememberInventory(doc, host);
-    renderGroups(host, state, groups, expanded, renderCheckGroups, checkHref, select, {
+    renderGroups(host, groups, {
       focused: initial || check || "",
       query,
       status: checkFilter,

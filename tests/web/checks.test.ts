@@ -225,6 +225,43 @@ describe("Checks dashboard", () => {
     expect(ui.main.querySelector(".history-actions button")?.textContent).toBe("Retry");
   });
 
+  it("keeps a moved check visible past the inventory limit and preserves the group's scroll position", async () => {
+    using ui = createDomHarness("checks");
+    const failures = Array.from({ length: 12 }, (_, i) => ({ ...tcp("probe-" + (i + 10)), latest: timeout(5) }));
+    const pending: CheckInfo = tcp("probe-22");
+    const live = ui.start(async () => status([...failures, pending]));
+    await live.refresh();
+    const scroll = () => ui.get('[data-group="attention"] .table-scroll');
+    const toggle = () => ui.get<HTMLButtonElement>('[data-group="attention"] .show-more');
+    const first = ui.get('[data-check-id="probe-10"] a');
+    scroll().scrollLeft = 47;
+    const more = toggle();
+    expect(more.textContent).toBe("Show more (2 need attention)");
+    failures[11]!.latest = { ...timeout(6), duration_ms: 4 };
+    await live.refresh();
+    expect(toggle()).toBe(more);
+    more.click();
+    const updated = ui.get('[data-check-id="probe-21"]');
+    expect(updated.hidden).toBe(false);
+    expect(updated.textContent).toContain("4 ms");
+    more.click();
+    expect(updated.hidden).toBe(true);
+
+    const moved = () => ui.get('[data-check-id="probe-22"]');
+    ui.get("a", moved()).focus();
+    pending.latest = timeout(7);
+    await live.refresh();
+    expect(moved().hidden).toBe(false);
+    expect(document.activeElement).toBe(moved().querySelector("a"));
+    expect(scroll().scrollLeft).toBe(47);
+    expect(ui.get('[data-check-id="probe-10"] a')).toBe(first);
+    expect(toggle().textContent).toBe("Show less");
+    toggle().click();
+    expect(document.activeElement).toBe(toggle());
+    expect(moved().hidden).toBe(true);
+    expect(toggle().textContent).toBe("Show more (3 need attention)");
+  });
+
   it("switches pending checks on Back without replacing server evidence before validation", async () => {
     using ui = createDomHarness("checks", "http://localhost/checks?check=b&q=b");
     const checks = [tcp("a"), tcp("b")];
@@ -293,6 +330,7 @@ describe("Checks dashboard", () => {
     const panel = ui.get(".check-detail");
     expect(panel.querySelector("h2")?.textContent).toBe("First");
     expect(window.location.href).toBe(currentLink.href);
+    expect(currentLink.getAttribute("aria-current")).toBe("true");
     expect(window.location.search).toBe("?group=group%3AWeb&sort=name&check=a");
     expect(document.activeElement).toBe(ui.main.querySelector("[data-vigilo-detail]"));
     const before = [requests.length, history.length];
@@ -307,6 +345,7 @@ describe("Checks dashboard", () => {
     await nextTurn();
     expect(ui.main.querySelector(".check-detail")).toBeNull();
     expect(ui.get<HTMLSelectElement>('[aria-label^="Sort checks"]').value).toBe("name");
+    expect(currentLink.hasAttribute("aria-current")).toBe(false);
   });
 
   it("drops the selection and pending page only when the inventory and both reads confirm removal", async () => {
