@@ -263,6 +263,12 @@ describe("Checks dashboard", () => {
       tls_expires_at_ms: i ? null : checked_at_ms + 86_401_000,
     }));
     const check = { ...tcp("api"), kind: "http", latest: samples[0] };
+    const settings = ui.get("[data-check-settings]");
+    settings.dataset.checkSettings = "api";
+    settings.innerHTML = '<dl><div data-owner="trend:api:10000:"><dd>1d 1s · After gap</dd></div></dl>';
+    const gap = () => ui.get('[data-owner="trend:api:10000:"] dd').firstChild!;
+    const selected = document.getSelection()!;
+    selected.setBaseAndExtent(gap(), "1d 1s · ".length, gap(), "1d 1s · After gap".length);
     const live = ui.start(async path => {
       if (path === statusPath) return status([check], 10000);
       if (path.endsWith("/api")) return jsonResponse({
@@ -274,12 +280,13 @@ describe("Checks dashboard", () => {
     const trend = ui.get("[data-policy-trend]");
     expect(trend.querySelectorAll("time")).toHaveLength(5);
     expect(trend.textContent).toContain("1d 1s · After gap");
+    expect(selected.toString()).toBe("After gap");
+    expect(selected.anchorNode).toBe(gap());
     expect(trend.textContent).toContain("Unknown");
     expect(trend.querySelector("a")?.getAttribute("href")).toBe("/incidents?check=api");
-    document.getSelection()!.selectAllChildren(trend.querySelectorAll("dd").item(1));
+    selected.selectAllChildren(trend.querySelectorAll("dd").item(1));
     samples.unshift({ ...samples[0]!, checked_at_ms: 11000 });
     await live.refresh();
-    const selected = document.getSelection()!;
     expect(selected.toString()).toBe("Unknown");
     expect(selected.anchorNode).toBe(ui.get("[data-policy-trend]").querySelectorAll("dd").item(2));
   });

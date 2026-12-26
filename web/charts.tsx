@@ -463,10 +463,7 @@ function policyTrend(detail: CheckDetail, samples: readonly Sample[], contact?: 
             return (
               <div data-owner={["trend", detail.id, sample.checked_at_ms, sample.result?.run_id].join(":")}>
                 <dt>{time(sample.checked_at_ms)}</dt>
-                <dd>
-                  {signal(sample)}
-                  {gap && " · After gap"}
-                </dd>
+                <dd>{signal(sample) + (gap ? " · After gap" : "")}</dd>
               </div>
             );
           })}
