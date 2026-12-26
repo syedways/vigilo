@@ -22,18 +22,27 @@ impl ResourceWindow {
 
 pub struct ResourceReading {
   pub id: string,
-  current: Option<agent.Report>,
+  state: JobState,
   prior: Option<agent.Report>,
 }
 
 impl ResourceReading {
-  pub fn at(self, now: int64) -> (Option<agent.Report>, Option<agent.Report>) {
-    let Some(current) = self.current else {
+  pub fn at(
+    self,
+    now: int64,
+    deadlines: Deadlines,
+  ) -> (Option<agent.Report>, Option<agent.Report>) {
+    let Some(current) = self.state.latest else {
       return (None, None)
     }
     if current.observed_at_ms > now { return (None, None) }
     if let Some(previous) = self.prior {
-      if previous.observed_at_ms >= retention_cutoff(now) {
+      // A deadline may have just passed since the last background scan.
+      let cutoff = self.state.freshness(deadlines, now).local_cutoff(None)
+      if previous.observed_at_ms >= retention_cutoff(now) && cutoff.map_or(
+        true,
+        |at| previous.observed_at_ms > at,
+      ) {
         return (Some(current), Some(previous))
       }
     }
@@ -68,7 +77,8 @@ const RESOURCE_BUCKETS = "WITH RECURSIVE buckets(position,name,since,until) AS (
 // Registrations resolve ties and reset the current observation after a
 // pause. Keep that decision even after raw history expires. The indexed
 // predecessor cannot cross the contact cutoff. Apply time bounds after the read.
-const RESOURCE_LATEST = "SELECT names.value, job.latest, prior.result
+const RESOURCE_LATEST = "SELECT names.value, job.latest, prior.result,
+    coalesce(job.registered_at_ms, 0), job.last_success_at_ms
   FROM json_each(?1) AS names
   LEFT JOIN check_registrations AS job ON job.check_name = names.value
     AND NOT job.paused
@@ -87,13 +97,27 @@ pub fn latest_resources(
   names: Slice<string>,
 ) -> Result<Slice<ResourceReading>, error> {
   if names.is_empty() { return Ok([]) }
-  read_resource_pairs(
+  let mut name = ""
+  let mut current = zero<sql.Null<string>>()
+  let mut prior = zero<sql.Null<string>>()
+  let mut registered_at_ms: int64 = 0
+  let mut success = zero<sql.Null<int64>>()
+  read_resource_rows(
     db,
     ctx,
     RESOURCE_LATEST,
     [json.Marshal(names)? as string],
     names.length(),
-    |id, current, prior| ResourceReading { id, current, prior },
+    |row| {
+      row.Scan(&name, &current, &prior, &registered_at_ms, &success)?
+      let state = JobState {
+        registered_at_ms,
+        last_success_at_ms: from_sql_null(success),
+        latest: decode_result(current)?,
+        ..,
+      }
+      Ok(ResourceReading { id: name, state, prior: decode_result(prior)? })
+    },
   )
 }
 
@@ -106,37 +130,35 @@ pub fn resource_series<T>(
   project: fn(string, Option<agent.Report>, Option<agent.Report>) -> T,
 ) -> Result<Slice<T>, error> {
   let (step, count) = window.resolution()
-  read_resource_pairs(
+  let mut name = ""
+  let mut current = zero<sql.Null<string>>()
+  let mut prior = zero<sql.Null<string>>()
+  read_resource_rows(
     db,
     ctx,
     f"{RESOURCE_BUCKETS} {RESOURCE_PAIRS}",
     [check, now - step * (count as int64), step, count, retention_cutoff(now)],
     count,
-    project,
+    |row| {
+      row.Scan(&name, &current, &prior)?
+      Ok(project(name, decode_result(current)?, decode_result(prior)?))
+    },
   )
 }
 
-fn read_resource_pairs<T>(
+fn read_resource_rows<T>(
   db: Reader,
   ctx: context.Context,
   query: string,
   args: Slice<Unknown>,
   count: int,
-  project: fn(string, Option<agent.Report>, Option<agent.Report>) -> T,
+  scan: fn(mut RowScanner) -> Result<T, error>,
 ) -> Result<Slice<T>, error> {
   let mut rows = db.QueryContext(ctx, query, args...)?
   defer rows.Close()
   let mut items = Slice.new<T>().reserve(count)
-  let mut name = ""
-  let mut current = zero<sql.Null<string>>()
-  let mut prior = zero<sql.Null<string>>()
   while rows.Next() {
-    rows.Scan(&name, &current, &prior)?
-    items = items.append(project(
-      name,
-      decode_result(current)?,
-      decode_result(prior)?,
-    ))
+    items = items.append(scan(rows)?)
   }
   if let Some(err) = rows.Err() { return Err(err) }
   Ok(items)

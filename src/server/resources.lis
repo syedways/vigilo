@@ -46,7 +46,7 @@ struct ResourceHistory {
   series: Slice<ResourceSeries>,
 }
 
-struct ResourceTarget { info: ResourceInfo, report_ms: int64 }
+struct ResourceTarget { info: ResourceInfo, deadlines: storage.Deadlines }
 
 fn resource_target(id: string, check: Check) -> Option<ResourceTarget> {
   let Probe.Reported { source, collector, deadlines } = check.probe else {
@@ -68,7 +68,8 @@ fn resource_target(id: string, check: Check) -> Option<ResourceTarget> {
     measurements: [],
     ..,
   }
-  Some(ResourceTarget { info, report_ms: deadlines.report_ms? })
+  if deadlines.report_ms.is_none() { return None }
+  Some(ResourceTarget { info, deadlines })
 }
 
 fn raw_measurement(metric: string, value: int64) -> Measurement {
@@ -286,12 +287,13 @@ fn resource_list(
   let now = clock().UnixMilli()
   let resources = readings.map(|reading| {
     let target = targets[reading.id]
-    let (current, prior) = reading.at(now)
-    let point = resource_point(current, prior, target.report_ms)
+    let (current, prior) = reading.at(now, target.deadlines)
+    let report_ms = target.deadlines.report_ms.unwrap_or(0)
+    let point = resource_point(current, prior, report_ms)
     ResourceInfo {
       observed_at_ms: point.at,
       measurements: point.measurements,
-      stale: point.at.map_or(true, |at| now - at >= target.report_ms),
+      stale: point.at.map_or(true, |at| now - at >= report_ms),
       ..target.info,
     }
   })
@@ -353,7 +355,11 @@ fn resource_history(
       id,
       window,
       now,
-      |_, current, prior| resource_point(current, prior, target.report_ms),
+      |_, current, prior| resource_point(
+        current,
+        prior,
+        target.deadlines.report_ms.unwrap_or(0),
+      ),
     )
     .map_err(storage_unavailable)?
   let (step_ms, count) = window.resolution()

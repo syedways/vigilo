@@ -30,7 +30,7 @@ fn resource_reads_choose_bucket_ends_and_adjacent_evidence() -> Result<(), error
   let names = ["volume", "unknown"]
   let latest = latest_resources(db, ctx, names)?
   let list = latest.map(|reading| {
-    let (current, prior) = reading.at(now)
+    let (current, prior) = reading.at(now, local_check().deadlines)
     observation_ids(reading.id, current, prior)
   })
   let assert [("volume", "latest", "late"), ("unknown", "", "")] = list
@@ -51,7 +51,7 @@ fn resource_reads_choose_bucket_ends_and_adjacent_evidence() -> Result<(), error
       assert points[1] == ("volume", "", "")
     }
   }
-  let (current, prior) = latest[0].at(now + DAY_MS * 7 + 2)
+  let (current, prior) = latest[0].at(now + DAY_MS * 7 + 2, Deadlines { .. })
   assert observation_ids("volume", current, prior) == ("volume", "latest", "")
   let (canceled, cancel) = context.WithCancel(ctx)
   cancel()
@@ -71,7 +71,10 @@ fn current_resources_follow_contact_ties_and_registration_boundaries() -> Result
   defer db.Close()
   let read = |offset: int64| -> Result<(string, string, string), error> {
     let items = latest_resources(db, ctx, ["volume"])?
-    let (current, prior) = items[0].at(START_MS + offset)
+    let (current, prior) = items[0].at(
+      START_MS + offset,
+      local_check().deadlines,
+    )
     Ok(observation_ids(items[0].id, current, prior))
   }
   let failed = observed_mount("failure", 100, "unavailable")
@@ -107,6 +110,43 @@ fn current_resources_follow_contact_ties_and_registration_boundaries() -> Result
   )?
   assert points[59] == ("volume", "new", "early")
   Ok(())
+}
+
+#[test]
+fn current_resource_rates_expire_before_the_background_deadline_scan() -> Result<(), error> {
+  let ctx = context.Background()
+  let verify = |deadlines: Deadlines| -> Result<(), error> {
+    let check = Job { deadlines, ..local_check() }
+    let mut db = registered_db([check])?
+    defer db.Close()
+    let pair = same_check([
+      mount_run(check, "first", 100, "healthy"),
+      mount_run(check, "last", 500, "healthy"),
+    ])
+    let due = START_MS + 1500
+    step_jobs(db, pair, START_MS + 500)?
+    let read = |now: int64| -> Result<(string, string, string), error> {
+      let readings = latest_resources(db, ctx, ["volume"])?
+      let (current, prior) = readings[0].at(now, deadlines)
+      Ok(observation_ids("volume", current, prior))
+    }
+    let assert ("volume", "last", "first") = read(due - 1)?
+    let assert ("volume", "last", "") = read(due)?
+    step_jobs(db, [check], due)?
+    let assert ("volume", "last", "") = read(due)?
+    let points = resource_series(
+      db,
+      ctx,
+      "volume",
+      ResourceWindow.Hour,
+      due,
+      observation_ids,
+    )?
+    assert points[59] == ("volume", "last", "first")
+    Ok(())
+  }
+  verify(Deadlines { report_ms: Some(1000), success_ms: None })?
+  verify(Deadlines { report_ms: Some(2000), success_ms: Some(1000) })
 }
 
 #[test]
