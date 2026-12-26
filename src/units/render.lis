@@ -36,7 +36,8 @@ fn network_bindings(plan: config.Plan) -> string {
       if resource.kind == "network" { devices[resource.target] = true }
     }
   }
-  if devices.is_empty() { return "" }
+  // The source file can gain its first network check before reconciliation.
+  // An empty view keeps that check from reading the private loopback.
   let mut settings = "TemporaryFileSystem=/run/vigilo-network:ro,nosuid,nodev,noexec\n"
   for device in slices.Sorted(maps.Keys(devices)) {
     settings += f"BindReadOnlyPaths=-/sys/class/net/{device}:/run/vigilo-network/{device}:norbind\n"

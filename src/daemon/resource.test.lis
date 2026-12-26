@@ -77,6 +77,27 @@ fn device_identity_breaks_counter_continuity_on_reboot_reuse_and_interrupted_rea
 }
 
 #[test]
+fn missing_interface_binding_cannot_substitute_the_isolated_loopback() {
+  let view = unix.Statfs_t {
+    Type: unix.TMPFS_MAGIC as int64,
+    Flags: unix.ST_RDONLY as int64,
+    ..,
+  }
+  let read = |path: string| -> Option<string> {
+    match path {
+      "/sys/class/net/lo/ifindex" => Some("1"),
+      "/sys/class/net/lo/statistics/rx_bytes" |
+      "/sys/class/net/lo/statistics/tx_bytes" => Some("0"),
+      _ => None,
+    }
+  }
+  let lookup = |root| device_reading("network", "lo", root, BOOT, read)
+  assert lookup(network_root(&view)).is_none()
+  let ordinary = unix.Statfs_t { Flags: 0, ..view }
+  assert lookup(network_root(&ordinary)).is_some()
+}
+
+#[test]
 fn block_statistics_use_fixed_size_sectors_and_require_a_device_generation() {
   let stat = "42 0 14 80 51 9 9 777 2 400 390 3 0 0 0 0 0"
   let assert Some((7168, 4608)) = disk_bytes(stat)
@@ -98,14 +119,14 @@ fn block_statistics_use_fixed_size_sectors_and_require_a_device_generation() {
 #[test]
 fn missing_disabled_and_faulty_temperature_sensors_do_not_report_zero() {
   let mut status = "0"
-  let read = |path: string| -> Option<string> {
+  let read = |path: string| -> Result<string, error> {
     match path {
-      "/sys/class/thermal/thermal_zone0/temp" => Some("-20"),
+      "/sys/class/thermal/thermal_zone0/temp" => Ok("-20"),
       "/sys/class/hwmon/hwmon1/temp1_input" |
-      "/sys/class/hwmon/hwmon1/temp2_enable" => Some("0"),
-      "/sys/class/hwmon/hwmon1/temp1_fault" => Some(status),
-      "/sys/class/hwmon/hwmon1/temp2_input" => Some("42"),
-      _ => None,
+      "/sys/class/hwmon/hwmon1/temp2_enable" => Ok("0"),
+      "/sys/class/hwmon/hwmon1/temp1_fault" => Ok(status),
+      "/sys/class/hwmon/hwmon1/temp2_input" => Ok("42"),
+      _ => Err(unix.ENOENT),
     }
   }
   let assert Some(zone) = temperature_reading("thermal_zone0", read)
@@ -116,6 +137,26 @@ fn missing_disabled_and_faulty_temperature_sensors_do_not_report_zero() {
   assert temperature_reading("hwmon1/temp1_input", read).is_none()
   assert temperature_reading("hwmon1/temp2_input", read).is_none()
   assert temperature_reading("thermal_zone44", read).is_none()
+}
+
+#[test]
+fn temperature_status_files_are_optional_only_when_absent() {
+  let mut broken = ""
+  let read = |path: string| -> Result<string, error> {
+    if path == broken {
+      if path.ends_with("_fault") { return Err(unix.EIO) }
+      return Err(unix.EACCES)
+    }
+    if path.ends_with("_input") { return Ok("42000") }
+    Err(unix.ENOENT)
+  }
+  let sample = || temperature_reading("hwmon1/temp1_input", read)
+  let assert Some(sensor) = sample()
+  let assert Some(42000) = sensor.temperature_millicelsius
+  broken = "/sys/class/hwmon/hwmon1/temp1_fault"
+  assert sample().is_none()
+  broken = "/sys/class/hwmon/hwmon1/temp1_enable"
+  assert sample().is_none()
 }
 
 #[test]
@@ -188,4 +229,30 @@ fn qgroups_keep_unlimited_distinct_from_zero_and_skip_inconsistent_counts() {
   assert read_quota("/q", "0_6", read).is_none()
   state = "1"
   assert read_quota("/q", "0_5", read).is_none()
+}
+
+#[test]
+fn qgroups_discard_a_limit_cleared_or_invalidated_during_collection() {
+  for (changed, value) in [
+    ("/q/enabled", "0"),
+    ("/q/inconsistent", "1"),
+    ("/q/0_5/limit_flags", "0"),
+  ] {
+    let mut cleared = false
+    let read = |path: string| -> Option<string> {
+      if cleared && path == changed { return Some(value) }
+      match path {
+        "/q/enabled" | "/q/0_5/limit_flags" => Some("1"),
+        "/q/inconsistent" => Some("0"),
+        "/q/0_5/referenced" => Some("42"),
+        "/q/0_5/max_referenced" => {
+          cleared = true
+          Some("0")
+        },
+        _ => None,
+      }
+    }
+    assert read_quota("/q", "0_5", read).is_none()
+    assert cleared
+  }
 }

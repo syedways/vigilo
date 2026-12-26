@@ -1,3 +1,5 @@
+import "go:errors"
+import "go:golang.org/x/sys/unix"
 import "go:strconv"
 import "go:strings"
 
@@ -56,20 +58,20 @@ fn device_reading(
 
 fn temperature_reading(
   sensor: string,
-  read: fn(string) -> Option<string>,
+  read: fn(string) -> Result<string, error>,
 ) -> Option<agent.ResourceEvidence> {
   let path = if sensor.starts_with("hwmon") {
     let prefix = "/sys/class/hwmon/" + strings.TrimSuffix(sensor, "_input")
-    if read(prefix + "_fault").unwrap_or("0") != "0" || read(prefix + "_enable").unwrap_or(
-      "1",
-    ) != "1" {
-      return None
+    let healthy = |suffix: string, expected: string| match read(prefix + suffix) {
+      Ok(value) => value == expected,
+      Err(err) => errors.Is(err, unix.ENOENT),
     }
+    if !healthy("_fault", "0") || !healthy("_enable", "1") { return None }
     prefix + "_input"
   } else {
     f"/sys/class/thermal/{sensor}/temp"
   }
-  let value = strconv.ParseInt(read(path)?, 10, 32).ok()?
+  let value = strconv.ParseInt(read(path).ok()?, 10, 32).ok()?
   Some(
     agent.ResourceEvidence {
       scope: "temperature",
