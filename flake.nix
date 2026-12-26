@@ -43,7 +43,6 @@
               defaults = { lib, ... }: {
                 # Guests run prebuilt programs and never build or install packages.
                 nix.enable = false;
-                virtualisation.writableStore = false;
 
                 # All endpoints live inside the test network.
                 networking.useDHCP = false;
