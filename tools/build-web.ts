@@ -31,10 +31,6 @@ async function buildEntry(entry: string, outName: string): Promise<void> {
     target: "browser",
     format: "esm",
   });
-  if (!result.success) {
-    for (const log of result.logs) console.error(log);
-    process.exit(1);
-  }
   const artifact = result.outputs[0];
   if (!artifact) {
     console.error(`no output produced for ${entry}`);

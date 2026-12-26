@@ -200,13 +200,14 @@ try {
   await waitForServer(server, serverUrl);
 
   async function sendHeartbeat(name: keyof typeof tokens): Promise<void> {
-    await fetch(`${serverUrl}/api/v1/report/heartbeat`, {
+    const response = await fetch(`${serverUrl}/api/v1/report/heartbeat`, {
       method: "POST",
       signal,
       proxy: false,
       headers: { "content-type": "application/json", authorization: `Bearer ${tokens[name]}` },
       body: JSON.stringify({ name }),
     });
+    if (response.status !== 204) throw new Error(`${name} heartbeat failed with HTTP ${response.status}`);
   }
 
   await sendHeartbeat("dedi");
