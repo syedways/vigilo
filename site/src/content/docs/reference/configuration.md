@@ -568,7 +568,19 @@ simulated recovery.
 
 Vigilo sends `X-Vigilo-Event-Id` with every request. Use this stable ID to
 deduplicate retries at the receiver. A webhook configured with `GET` sends
-no body. Both `POST` and `PUT` send JSON like this opening event.
+no body and accepts a custom `content-type`. Both `POST` and `PUT` send JSON
+with `Content-Type: application/json`. For these methods, Vigilo rejects
+`content-type` in `headers` or `header_secrets`, even if the value is
+`application/json`. The same rules apply to `vigilo notification test`.
+
+**Before upgrading**, check `POST` and `PUT` webhooks for a `content-type`
+entry, including values read from files or credentials. Earlier versions
+accepted these entries but ignored them when sending requests. Let pending
+notifications for affected destinations finish before removing the entries.
+Removing a header changes the destination fingerprint and fails pending
+notifications at restart.
+
+Here is an example opening event.
 
 ```json
 {

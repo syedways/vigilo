@@ -283,28 +283,42 @@ fn incidents_page_renders_incidents_transitions_silences_and_404() -> Result<(),
   let (code, body) = get_page(handler, "/incidents")
   assert code == http.StatusOK
   assert body.contains("Public API")
-  assert body.contains(
-    "data-owner='incident:4' data-parent='4:api:server:1000'",
-  )
+  let row = |owner: string| {
+    let (_, start, found) = strings.Cut(body, f"<tr data-owner='{owner}'")
+    assert found
+    let (cells, _, closed) = strings.Cut(start, "</tr>")
+    assert closed
+    cells
+  }
+  let incident = row("incident:4")
+  assert incident.contains("data-parent='4:api:server:1000'")
+  assert incident.contains("<td>Open</td>")
   assert body.contains("Dry-run mode")
   assert body.contains(
     "1 pending, 99 failed, 1 dry run, 100 automation ok, 1 automation dry run",
   )
   assert body.contains("<h3>Notifications</h3>")
-  assert body.contains("ntfy_alerts")
+  let latest = storage.INCIDENTS_LIMIT + 1
+  let notification = row(f"notification:{latest}")
+  assert notification.contains(
+    "data-notification='4:ntfy_alerts:ntfy:open:1000:5'",
+  )
+  assert notification.contains("<th scope='row'>ntfy_alerts</th>")
   assert body.contains("<details>")
   assert body.contains("<summary id='attempts-")
   assert body.contains(">2/5</summary>")
   let assert Some(first_attempt) = strings.Index(body, "<td>#1</td>")
   let assert Some(second_attempt) = strings.Index(body, "<td>#2</td>")
   assert first_attempt < second_attempt
-  assert body.contains("503")
-  assert body.contains("HTTP 503")
+  for number in [1, 2] {
+    let attempt = row(f"attempt:{latest}:{number}")
+    assert attempt.contains("<td>503</td>")
+    assert attempt.contains("<td>HTTP 503</td>")
+  }
   assert body.contains("Older notifications")
   assert body.contains("<h3>Automations</h3>")
   assert body.contains("wake")
   assert body.contains("Older automations")
-  assert body.contains("Open")
   assert body.contains("Suppressed by gw; Silenced by maint")
   assert body.contains("Pending → Open")
   assert body.contains("Maintenance window")
