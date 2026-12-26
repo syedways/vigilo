@@ -138,18 +138,16 @@ it("reads monitoring data through the published contract across inserts and rest
     await waitUntil(() => results.all().length === 2, "both initial probes", 1_000);
     db.run("DELETE FROM check_results");
     expect(await read(history)).toEqual({ samples: [], next_cursor: null });
-    expect((await read("/checks")).checks).toEqual([
+    const pendingChecks = [
       { id: "api", name: "api", kind: "http", group: null, link: null, stale: false, latest: null },
       { id: "web", name: "web", kind: "tcp", group: null, link: null, stale: false, latest: null },
-    ]);
+    ];
+    expect((await read("/checks")).checks).toEqual(pendingChecks);
     expect((await request(address, "/checks", admin)).body).toContain("Pending");
     const pendingSnapshot = await read("/status");
     expect(pendingSnapshot.captured_at_ms).toBeGreaterThanOrEqual(start);
     expect(pendingSnapshot.server.started_at_ms).toBe(start);
-    expect(pendingSnapshot.checks).toEqual([
-      { id: "api", name: "api", kind: "http", group: null, link: null, stale: false, latest: null },
-      { id: "web", name: "web", kind: "tcp", group: null, link: null, stale: false, latest: null },
-    ]);
+    expect(pendingSnapshot.checks).toEqual(pendingChecks);
     expect(pendingSnapshot.agents).toEqual([unseen]);
     expect((await read("/status?view=summary")).checks).toEqual(pendingSnapshot.checks);
     const now = Date.now();

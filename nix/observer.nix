@@ -32,26 +32,31 @@ let
       '';
     };
   };
+  common = {
+    imports = [ module ];
+    system.stateVersion = "26.11";
+    documentation.enable = false;
+    virtualisation = {
+      cores = 1;
+      memorySize = 512;
+    };
+    security.pki.certificateFiles = [ "${certs}/ca.crt" ];
+    networking.firewall.allowedTCPPorts = [ 8443 ];
+    environment.systemPackages = [ pkgs.python3 ];
+    systemd.tmpfiles.rules = [
+      "f /run/vigilo-heartbeat-token 0600 root root - ${lib.concatStrings (lib.replicate 32 "ac")}"
+    ];
+  };
   helper = "${pkgs.python3}/bin/python3 -u ${./observer.py}";
 in
 {
   name = "vigilo-observer";
   nodes = {
     observer = {
-      imports = [ module ];
-      system.stateVersion = "26.11";
-      documentation.enable = false;
-      virtualisation = {
-        diskImage = null;
-        cores = 1;
-        memorySize = 512;
-      };
-      security.pki.certificateFiles = [ "${certs}/ca.crt" ];
-      networking.firewall.allowedTCPPorts = [ 8443 ];
-      environment.systemPackages = [ pkgs.python3 ];
+      imports = [ common ];
+      virtualisation.diskImage = null;
       systemd.tmpfiles.rules = [
         "f /run/vigilo-observer-admin 0600 root root - test-admin-password"
-        "f /run/vigilo-heartbeat-token 0600 root root - ${lib.concatStrings (lib.replicate 32 "ac")}"
         "f /run/vigilo-observer-webhook 0600 root root - observer-webhook-secret"
       ];
       systemd.services = {
@@ -128,19 +133,9 @@ in
     };
 
     primary = {
-      imports = [ module ];
-      system.stateVersion = "26.11";
-      documentation.enable = false;
-      virtualisation = {
-        cores = 1;
-        memorySize = 512;
-      };
-      security.pki.certificateFiles = [ "${certs}/ca.crt" ];
-      networking.firewall.allowedTCPPorts = [ 8443 ];
-      environment.systemPackages = [ pkgs.python3 ];
+      imports = [ common ];
       systemd.tmpfiles.rules = [
         "f /run/vigilo-primary-admin 0600 root root - test-admin-password"
-        "f /run/vigilo-heartbeat-token 0600 root root - ${lib.concatStrings (lib.replicate 32 "ac")}"
         "f /run/vigilo-source-host 0600 root root - ${lib.concatStrings (lib.replicate 32 "bc")}"
         "f /run/vigilo-reader-monitoring 0600 root root - ${lib.concatStrings (lib.replicate 32 "ab")}"
         "f /run/vigilo-reader-incidents 0600 root root - ${lib.concatStrings (lib.replicate 32 "cd")}"
@@ -422,8 +417,9 @@ in
         inc4_opened = run_helper(observer, "get", f"/api/v1/incidents/{inc4}")["opened_at_ms"]
 
         sync_for_recovery()
-        run_helper(primary, "wait-readiness", "sampled-after", inc4_opened)
-        # wait for an in-flight or post-cutover heartbeat send to fail while blocked so no stale pre-cutover attempt remains in flight.
+        cutover = run_helper(primary, "wait-readiness", "sampled-after", inc4_opened)["sampled_at_ms"]
+        # replace the cached sample, then let any in-flight send fail before reconnecting.
+        run_helper(primary, "wait-readiness", "sampled-after", cutover)
         failures = run_helper(primary, "heartbeat-failures")
         run_helper(primary, "wait-heartbeat-failure", failures + 1)
         run_helper(observer, "wait-reachability", "down")
@@ -433,11 +429,12 @@ in
         run_helper(observer, "wait-reachability", "up")
 
         history = run_helper(observer, "get", "/api/v1/checks/progress/history?limit=100")["samples"]
-        for sample in history:
-            result = sample.get("result")
-            if result is not None:
-                obs = result["observed_at_ms"]
-                assert not (last_obs_ms < obs < inc4_opened), (last_obs_ms, obs, inc4_opened)
+        observations = [
+            sample["result"]["observed_at_ms"] for sample in history if sample.get("result") is not None
+        ]
+        assert any(obs > cutover for obs in observations), (cutover, observations)
+        for obs in observations:
+            assert not (last_obs_ms < obs <= cutover), (last_obs_ms, obs, cutover)
 
         expected = [
             f"incident:{inc1}:open:independent",
@@ -450,6 +447,7 @@ in
             f"incident:{inc4}:open:independent",
             f"incident:{inc4}:recover:independent",
         ]
+        events = run_helper(observer, "events")
         assert [e["event_id"] for e in events] == expected, events
   '';
 }

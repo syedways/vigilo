@@ -69,7 +69,7 @@ let
     command = ["/bin/python3", "-I", "-c", """
     import time
     from pathlib import Path
-    print('private-canary')
+    print('private-canary', flush=True)
     Path('/tmp/ready').touch()
     while not Path('/tmp/finish').exists():
         time.sleep(0.05)

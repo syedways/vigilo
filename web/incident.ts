@@ -72,7 +72,6 @@ export function overviewSources(
         !isFailure(item.source, item.reason, item.status_code) ||
         !matchesSource(known.get(item.check_id), item.source) ||
         item.state !== "firing" ||
-        item.recovered_at_ms !== null ||
         item.check_name !== (inventory.find((check) => check.id === item.check_id)?.name ?? item.check_id) ||
         (index > 0 && incidents[index - 1]!.id <= item.id),
     )

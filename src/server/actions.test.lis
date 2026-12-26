@@ -35,7 +35,6 @@ fn ntfy_config(
   base_url: string,
   topic_path: string,
   checks: Slice<string>,
-  events: Slice<storage.EventKind>,
 ) -> NotificationConfig {
   NotificationConfig {
     id,
@@ -48,7 +47,7 @@ fn ntfy_config(
     },
     checks,
     groups: [],
-    events,
+    events: [storage.EventKind.Open],
     cooldown: 0,
     timeout: 2 * time.Second,
   }
@@ -69,9 +68,7 @@ fn ntfy_action_settings(
   let mut notifications = Map.new<string, NotificationConfig>()
   notifications["alerts"] = NotificationConfig {
     timeout,
-    ..ntfy_config("alerts", base_url, topic_path, check_ids, [
-      storage.EventKind.Open,
-    ]),
+    ..ntfy_config("alerts", base_url, topic_path, check_ids),
   }
   Config {
     auth: AuthConfig.Disabled,
@@ -187,16 +184,6 @@ fn action_and_automation_builders_and_error_classification_redact_secrets() -> R
   )))
   defer receiver.Close()
 
-  let mut checks = Map.new<string, Check>()
-  checks["api"] = Check {
-    name: "Public API",
-    probe: Probe.Http {
-      url: "https://target.example.test/",
-      expected_status: None,
-      follow_redirects: false,
-    },
-    ..,
-  }
   let mut notifications = Map.new<string, NotificationConfig>()
   notifications["alerts"] = NotificationConfig {
     id: "alerts",
@@ -234,7 +221,6 @@ fn action_and_automation_builders_and_error_classification_redact_secrets() -> R
   let settings = Config {
     auth: AuthConfig.Disabled,
     actions: default_action_settings(),
-    checks,
     notifications,
     automations,
     ..,
@@ -302,17 +288,7 @@ fn action_and_automation_builders_and_error_classification_redact_secrets() -> R
   assert hook_json.contains("\"event_id\":\"incident:3:open:alerts\"")
 
   let assert Some(automation) = runtime.automations.get("wake")
-  let exec = storage.AutomationRecord {
-    id: 2,
-    event_id: "automation:3:wake",
-    incident_id: 3,
-    check_name: "api",
-    automation_name: "wake",
-    automation_kind: "http_get",
-    status: storage.AutomationStatus.InFlight,
-    created_at_ms: 1000,
-    ..,
-  }
+  let exec = storage.AutomationRecord { event_id: "automation:3:wake", .. }
   let mut act_req = build_automation_request(ctx, automation, exec)?
   let assert storage.AutomationResult.Failed(storage.RequestFailure.Http(403)) = classify_automation_result(
     send_http_request(timeout, act_req),
@@ -472,10 +448,10 @@ fn worker_buffers_unsaved_attempts_with_backoff_instead_of_resending() -> Result
   defer db.Close()
   let ctx = context.Background()
 
-  let mut hits = 0
+  let hits = Channel.buffered<string>(4)
   let mut receiver = httptest.NewServer(Some(http.HandlerFunc(
-    |w: http.ResponseWriter, _: mut Ref<http.Request>| {
-      hits += 1
+    |w: http.ResponseWriter, r: mut Ref<http.Request>| {
+      let _ = hits.send(r.Header.map_or("", |h| h.Get("X-Vigilo-Event-Id")))
       w.WriteHeader(http.StatusOK)
     },
   )))
@@ -486,7 +462,7 @@ fn worker_buffers_unsaved_attempts_with_backoff_instead_of_resending() -> Result
   automations["wake"] = AutomationConfig {
     id: "wake",
     kind: "http_get",
-    checks: ["api"],
+    checks: ["api", "web"],
     url: receiver.URL,
     timeout: 2 * time.Second,
     ..,
@@ -494,14 +470,16 @@ fn worker_buffers_unsaved_attempts_with_backoff_instead_of_resending() -> Result
   let settings = ntfy_action_settings(
     receiver.URL,
     topic_path,
-    ["api"],
+    ["api", "web"],
     2 * time.Second,
     automations,
   )
   let runtime = load_action_runtime(settings, "")?
-  let plan = dispatch_plan_for_check(settings, runtime, "api", api_tcp_check())
-  let recorded = storage.record_observation(db, ctx, opening("api", 1000, plan))?
-  assert recorded.enqueued_work
+  for id in ["api", "web"] {
+    let plan = dispatch_plan_for_check(settings, runtime, id, api_tcp_check())
+    let recorded = storage.record_observation(db, ctx, opening(id, 1000, plan))?
+    assert recorded.enqueued_work
+  }
 
   let mut fail_writes = true
   let mut worker = test_action_worker(
@@ -517,54 +495,63 @@ fn worker_buffers_unsaved_attempts_with_backoff_instead_of_resending() -> Result
     "CREATE TEMP TRIGGER fail_claim BEFORE UPDATE ON automation_executions BEGIN SELECT RAISE(ABORT, 'locked'); END",
   )?
   assert worker.process_one().is_err()
-  assert hits == 0
+  assert hits.is_empty()
   assert worker.unsaved_attempt.is_none()
   let _ = db.Exec("DROP TRIGGER fail_claim")?
-  assert worker.process_one().is_err()
-  assert hits == 1
-  assert worker.unsaved_attempt.is_some()
-  worker.bump_storage_backoff()
-  assert worker.storage_backoff_ms == 200
 
-  // while persistence stays broken, worker pauses dispatch before sending again.
-  assert worker.flush_unsaved_attempt().is_err()
-  worker.bump_storage_backoff()
-  assert worker.storage_backoff_ms == 400
-  assert worker.process_one().is_err()
-  assert hits == 1
+  for queue in [ActionQueue.Automations, ActionQueue.Notifications] {
+    worker.queue = queue
+    worker.storage_backoff_ms = 0
+    fail_writes = true
+    assert worker.process_one().is_err()
+    assert hits.length() == 1
+    assert worker.unsaved_attempt.is_some()
+    worker.bump_storage_backoff()
+    assert worker.storage_backoff_ms == 200
 
-  fail_writes = false
-  worker.flush_unsaved_attempt()?
-  assert worker.unsaved_attempt.is_none()
-  let automations_page = storage.read_automation_page(
-    db,
-    ctx,
-    storage.ActionQuery { limit: 1, .. },
-  )?
-  let assert [
-    storage.AutomationRecord { status: storage.AutomationStatus.Succeeded, .. },
-  ] = automations_page.items
-  worker.queue = ActionQueue.Notifications
-  fail_writes = true
-  assert worker.process_one().is_err()
-  assert worker.process_one().is_err()
-  assert hits == 2
-  fail_writes = false
-  let assert Poll.Processed = worker.process_one()?
-  let assert Poll.Idle = worker.process_one()?
-  let page = storage.read_notification_page(
-    db,
-    ctx,
-    storage.ActionQuery { limit: 10, .. },
-  )?
-  let assert [
-    storage.NotificationRecord {
-      status: storage.NotificationStatus.Sent,
-      attempt_count: 1,
-      ..,
-    },
-  ] = page.items
-  assert hits == 2
+    // the second opening stays eligible while the first result cannot be saved.
+    assert worker.process_one().is_err()
+    assert hits.length() == 1
+    worker.bump_storage_backoff()
+    assert worker.storage_backoff_ms == 400
+
+    fail_writes = false
+    let assert Poll.Processed = worker.process_one()?
+    assert worker.unsaved_attempt.is_none()
+    assert hits.length() == 1
+    let assert Poll.Processed = worker.process_one()?
+    let assert Poll.Idle = worker.process_one()?
+    assert hits.length() == 2
+
+    let ids = match queue {
+      ActionQueue.Automations => {
+        let page = storage.read_automation_page(
+          db,
+          ctx,
+          storage.ActionQuery { limit: 2, .. },
+        )?
+        assert page.items.all(
+          |row| row.status == storage.AutomationStatus.Succeeded,
+        )
+        page.items.map(|row| row.event_id)
+      },
+      ActionQueue.Notifications => {
+        let page = storage.read_notification_page(
+          db,
+          ctx,
+          storage.ActionQuery { limit: 2, .. },
+        )?
+        assert page.items.all(
+          |row| row.status == storage.NotificationStatus.Sent &&
+          row.attempt_count == 1,
+        )
+        page.items.map(|row| row.event_id)
+      },
+    }
+    let assert [second, first] = ids
+    assert hits.receive() == Some(first)
+    assert hits.receive() == Some(second)
+  }
 
   signal_wake(worker.wake)
   assert worker.wait_for_wakeup(None)
@@ -592,7 +579,6 @@ fn runtime_fingerprints_detect_resolved_secret_rotation_without_leaking() -> Res
     "https://ntfy.example.test",
     topic_path,
     ["api"],
-    [storage.EventKind.Open],
   )
   let mut qsecrets = Map.new<string, secret.Source>()
   qsecrets["route"] = secret.Source.File(q_path)
@@ -623,14 +609,16 @@ fn runtime_fingerprints_detect_resolved_secret_rotation_without_leaking() -> Res
   let _ = write_secret(dir, "query-token", "route-beta")?
   let fp2 = runtime_fingerprints(load_action_runtime(settings, "")?)
 
-  let ntfy1 = fp1.get("alerts").unwrap_or("")
-  let ntfy2 = fp2.get("alerts").unwrap_or("")
-  assert !ntfy1.is_empty() && ntfy1 != ntfy2
+  let assert Some(ntfy1) = fp1.get("alerts")
+  let assert Some(ntfy2) = fp2.get("alerts")
+  assert !ntfy1.is_empty() && !ntfy2.is_empty()
+  assert ntfy1 != ntfy2
   assert !ntfy1.contains("first-topic") && !ntfy2.contains("second-topic")
 
-  let hook1 = fp1.get("hook").unwrap_or("")
-  let hook2 = fp2.get("hook").unwrap_or("")
-  assert !hook1.is_empty() && hook1 != hook2
+  let assert Some(hook1) = fp1.get("hook")
+  let assert Some(hook2) = fp2.get("hook")
+  assert !hook1.is_empty() && !hook2.is_empty()
+  assert hook1 != hook2
   assert !hook1.contains("route-alpha") && !hook2.contains("route-beta")
   Ok(())
 }

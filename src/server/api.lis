@@ -396,8 +396,11 @@ pub fn read_routes() -> Slice<ReadRoute> {
 }
 
 // monitoring reads have at most one identity segment.
-fn read_route(path: string) -> Option<(ReadRoute, string)> {
-  for route in read_routes() {
+fn read_route(
+  routes: Slice<ReadRoute>,
+  path: string,
+) -> Option<(ReadRoute, string)> {
+  for route in routes {
     let (prefix, rest, parameter) = strings.Cut(route.path, "{")
     if !parameter {
       if route.path == path { return Some((route, "")) }
@@ -478,7 +481,7 @@ fn serve_monitoring(
     api_error(response, ApiError.Method)
     return
   }
-  let Some((route, key)) = read_route(path) else {
+  let Some((route, key)) = read_route(handler.read_routes, path) else {
     api_error(response, ApiError.Missing)
     return
   }
@@ -705,16 +708,17 @@ fn check_list<T>(
   let Some(history) = history_opt else {
     return Ok([])
   }
-  let statuses = history.statuses(samples, now).map_err(storage_unavailable)?
-  Ok(statuses.map(|status| CheckInfo {
-    id: status.id,
-    name: status.name,
-    kind: probe_kind_code(status.kind),
-    group: status.group,
-    link: status.link,
-    stale: status.stale,
-    latest: status.latest.map(project),
-  }))
+  history
+    .map_statuses(samples, now, |status| CheckInfo {
+      id: status.id,
+      name: status.name,
+      kind: probe_kind_code(status.kind),
+      group: status.group,
+      link: status.link,
+      stale: status.stale,
+      latest: status.latest.map(project),
+    })
+    .map_err(storage_unavailable)
 }
 
 fn agent_contacts(

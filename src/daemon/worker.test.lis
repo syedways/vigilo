@@ -50,7 +50,7 @@ fn stalled_workers_hold_slots_until_cleanup() {
   for _ in 0..MAX_LOCAL_WORKERS {
     let assert Some(None) = finished.receive()
   }
-  assert slots.length() == MAX_LOCAL_WORKERS
+  assert slots.length() == 8
   let waiting = time.Now()
   let limit = 25 * time.Millisecond
   let ninth = run_worker(slots, "/proc/self/exe", [], limit, |_| {

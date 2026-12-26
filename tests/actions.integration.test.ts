@@ -22,6 +22,7 @@ type NotificationRow = {
   status: string;
   suppression_reason: string | null;
   attempt_count: number;
+  last_status_code: number | null;
 };
 
 type NotificationPage = { notifications: NotificationRow[] };
@@ -63,6 +64,13 @@ async function notifications(address: string): Promise<NotificationRow[]> {
 
 function waitForSent(address: string, label: string) {
   return waitUntil(async () => (await notifications(address))[0]?.status === "sent", label);
+}
+
+function waitForRetry(address: string, event: "open" | "recover") {
+  return waitUntil(async () => {
+    const row = (await notifications(address)).find(row => row.incident_id === 1 && row.event_kind === event);
+    return row?.status === "pending" && row.attempt_count === 1 && row.last_status_code === 503;
+  }, `incident 1 ${event} 503 retry pending`);
 }
 
 async function waitForRecovery(address: string) {
@@ -379,7 +387,8 @@ it("retries transient errors, fails permanent errors, and marks slow automations
     }, "retryable, permanent, suppressed, and uncertain outcomes");
 
     expect(retryEventIds).toHaveLength(3);
-    expect(new Set(retryEventIds).size).toBe(1);
+    expect(settled.ntfyRow.event_id).toBe(`incident:${settled.ntfyRow.incident_id}:open:flaky_ntfy`);
+    for (const id of retryEventIds) expect(id).toBe(settled.ntfyRow.event_id);
     expect(permCalls).toBe(1);
     expect(timeoutAutomationCalls).toBe(1);
     expect(forbiddenAutomationCalls).toBe(1);
@@ -558,7 +567,7 @@ it("supersedes an opening retry when the incident recovers", async () => {
 
   await checkServer(config, async (address) => {
     await report(address, "failure");
-    await waitUntil(() => deliveries.length > 0, "first open attempt");
+    await waitForRetry(address, "open");
     status = 200;
     await report(address, "success");
     const { open, recovery } = await waitFor(async () => {
@@ -711,7 +720,7 @@ it("supersedes pending open-only notifications on recovery", async () => {
   });
   await checkServer(config, async (address) => {
     await report(address, "failure");
-    await waitUntil(() => calls > 0, "first open-only attempt");
+    await waitForRetry(address, "open");
     status = 200;
     await report(address, "success");
     const rows = await waitFor(async () => {
@@ -747,10 +756,7 @@ it("supersedes a pending recovery retry when a new outage opens", async () => {
     );
 
     await report(address, "success");
-    await waitUntil(async () => {
-      const row = (await notifications(address)).find(recovery);
-      return row?.status === "pending" && row.attempt_count === 1;
-    }, "incident 1 recover 503 retry pending");
+    await waitForRetry(address, "recover");
 
     failRecovery = false;
     await report(address, "failure");

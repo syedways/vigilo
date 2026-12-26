@@ -54,8 +54,14 @@ fn rejects_ambiguous_or_incomplete_delivery_options() {
     ["collect", "--source", "host", "--retry-exhausted"],
     ["collect", "--source", "host", "--token-file", "/token"],
     ["collect", "--source", "host", "--server-url", "https://example.org"],
-    ["collect", "--source", "server", "--flush"],
   ] {
     let assert Err(_) = run("vigilo", args)
   }
+  let assert Err(err) = run("vigilo", [
+    "collect",
+    "--source",
+    "server",
+    "--flush",
+  ])
+  assert err.Error() == "vigilo collect: invalid reporting source"
 }

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "bun:test";
 import {
   type CheckDetail, type CheckInfo, type Sample, type StatusSnapshot, UNGROUPED_KEY,
-  checkDisplayName, checkOutcomeLabel, checkOutcomeTone, configuredGroups, filterAgents, filterChecks,
+  checkOutcomeLabel, checkOutcomeTone, configuredGroups, filterAgents, filterChecks,
   formatDurationMs, formatExpectedStatus, formatTlsExpiry, formatUptime, historyFor, inventoryRows,
   isDetail, isStatus, kindLabel, reasonLabel, safeHttpUrl,
 } from "../../web/model";
@@ -10,7 +10,7 @@ import {
   nextBackoffMs, selectStatusMessage, syncUptimeClock,
 } from "../../web/connection";
 import {
-  buildAvailabilitySlots, buildLatencySeries, mergeHistorySamples, niceScaleMax, summarizeSamples,
+  buildAvailabilitySlots, buildLatencySeries, latencyStats, mergeHistorySamples, niceScaleMax, summarizeSamples,
 } from "../../web/history";
 import { policy, reportedPolicy, sampleDefaults, server } from "./fixtures";
 import { api, inventory, now, queue } from "./inventory";
@@ -77,11 +77,21 @@ describe("Monitoring responses", () => {
     expect(isDetail({ ...tcp, interval_ms: maxDuration + 1 })).toBe(false);
     expect(isDetail({ ...tcp, timeout_ms: maxDuration + 1 })).toBe(false);
     expect(history({ ...sample, duration_ms: maxDuration })).toBe(true);
+    const http = { ...tcp, kind: "http", latest: { ...sample, status_code: 200 }, follow_redirects: false };
+    expect(isDetail({ ...http, expected_status: [200, 204] })).toBe(true);
     for (const expected_status of [[], [99], [600], [200, 200], [204, 200]]) {
-      expect(isDetail({ ...tcp, kind: "http", expected_status, follow_redirects: false })).toBe(false);
+      expect(isDetail({ ...http, expected_status })).toBe(false);
     }
     expect(isDetail({ ...tcp, timeout_ms: 0 })).toBe(false);
     expect(isDetail({ ...tcp, follow_redirects: true })).toBe(false);
+  });
+
+  it("accepts the check ID as the name and rejects an empty name", () => {
+    for (const [name, valid] of [[tcp.id, true], ["", false]] as const) {
+      const check = { ...tcp, name };
+      expect(isStatus({ ...snapshot, checks: [check] })).toBe(valid);
+      expect(isDetail(check)).toBe(valid);
+    }
   });
 
   it("accepts summaries for status and requires complete samples for details and history", () => {
@@ -204,12 +214,11 @@ describe("Inventory", () => {
     }
     expect(filterAgents(agents, "nuc", "online").map(agent => agent.name)).toEqual(["nuc"]);
     expect(filterChecks(checks, "", "attention")).toHaveLength(2);
+    expect(inventoryRows(checks, "", "all", "all", "name").map(c => c.id)).toEqual(["db", "api", "queue"]);
     expect(inventoryRows(checks, "", "all", "all", "duration").map(c => c.id)).toEqual(["api", "db", "queue"]);
   });
 
   it("labels pending and stale checks independently of their last outcome", () => {
-    expect(checkDisplayName({ ...api, name: "" })).toBe("api");
-    expect(checkDisplayName(api)).toBe("Public API");
     expect(checkOutcomeLabel(queue, true)).toBe("Startup grace");
     expect(checkOutcomeLabel({ ...queue, kind: "reported" }, true)).toBe("Pending");
     expect(checkOutcomeLabel(queue, false)).toBe("Pending");
@@ -231,7 +240,7 @@ describe("Inventory", () => {
     expect(formatDurationMs(15_000)).toBe("15s");
     expect(formatDurationMs(1_500)).toBe("1.5s");
     expect(formatExpectedStatus(null)).toBe("2xx (default)");
-    expect(formatExpectedStatus([405, 401])).toBe("401, 405");
+    expect(formatExpectedStatus([401, 405])).toBe("401, 405");
     expect(formatTlsExpiry(now + 5 * 86_400_000, now).tone).toBe("warn");
     expect(formatTlsExpiry(now - 2 * 86_400_000, now)).toMatchObject({ tone: "bad", summary: "Expired 2d ago" });
     expect(formatTlsExpiry(now + 30 * 86_400_000, now).tone).toBe("ok");
@@ -254,20 +263,20 @@ describe("History", () => {
   });
 
   it("summarizes ties, empty histories and mixed availability buckets", () => {
-    expect(summarizeSamples([])).toMatchObject({ total: 0, medianMs: null, availabilityPct: null });
+    expect(summarizeSamples([])).toMatchObject({ total: 0, availabilityPct: null });
+    expect(latencyStats([])).toBeNull();
     const tied = summarizeSamples([{ ...up, duration_ms: 42 }, up]);
-    expect(tied.latestMs).toBe(42);
+    expect(latencyStats(tied.chronological)).toEqual({ medianMs: 26, p95Ms: 42 });
     expect(tied.chronological.map((sample) => sample.duration_ms)).toEqual([10, 42]);
     const sampleStats = summarizeSamples([up, down]);
     expect(sampleStats.availabilityPct).toBe(50);
-    expect(sampleStats.medianMs).toBe(15);
-    expect(sampleStats.p95Ms).toBe(20);
+    expect(sampleStats.maxMs).toBe(20);
     expect(sampleStats.reasonCounts).toEqual([{ reason: "timeout", label: "Timed out", count: 1 }]);
     expect(buildAvailabilitySlots(sampleStats.chronological, 60).map((s) => s.tone)).toEqual(["bad", "ok"]);
     const alternating = Array.from({ length: 120 }, (_, i) => ({
       ...(i % 2 === 0 ? up : down), checked_at_ms: i * 1000, duration_ms: 10,
     }));
-    expect(buildAvailabilitySlots(alternating, 10).every(slot => slot.tone === "warn")).toBe(true);
+    expect(buildAvailabilitySlots(alternating, 10).map(slot => slot.tone)).toEqual(Array(10).fill("warn"));
     expect(buildAvailabilitySlots([], 10)).toEqual([]);
     expect(buildAvailabilitySlots(alternating, 0)).toEqual([]);
     const uneven = alternating.slice(0, 7);
@@ -280,13 +289,14 @@ describe("History", () => {
     expect(niceScaleMax(0)).toBe(10);
     expect(niceScaleMax(42)).toBe(50);
     expect(niceScaleMax(210)).toBe(250);
-    const plot = (samples: Sample[]) => buildLatencySeries(samples, 600, 170, { top: 14, right: 12, bottom: 26, left: 48 });
-    const backdated = summarizeSamples([{ ...up, checked_at_ms: 1500 }, up, down]).chronological;
-    const series = plot(backdated);
+    const plot = (samples: Sample[]) =>
+      buildLatencySeries(summarizeSamples(samples), 600, 170, { top: 14, right: 12, bottom: 26, left: 48 });
+    const series = plot([{ ...up, checked_at_ms: 1500 }, up, down]);
+    expect(series.yTicks[0]?.value).toBe(20);
     expect(series.points.map((p) => p.x)).toEqual([48, 318, 588]);
     expect(series.linePath).toStartWith("M");
     expect(series.linePath.split(" L")).toHaveLength(2);
-    const gap = plot([up, down, up]);
+    const gap = plot([up, down, { ...up, checked_at_ms: 500 }]);
     expect(gap.linePath.match(/M/g)).toHaveLength(2);
     expect(gap.linePath).not.toContain("L");
     expect(plot([up]).points.map(point => point.x)).toEqual([318]);

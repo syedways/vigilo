@@ -330,6 +330,36 @@ pub fn get(db: mut Ref<sql.DB>, run: string) -> Result<Attempt, error> {
   scan(db.QueryRow(f"{SELECT_ATTEMPT} WHERE run = ?", run))
 }
 
+// a supervisor can finish and compact a run between the pending snapshot
+// and recovery acquiring its task lock. only the same retired run is safe.
+pub fn cleanup_complete(
+  db: mut Ref<sql.DB>,
+  request: Request,
+) -> Result<bool, error> {
+  match get(db, request.run) {
+    Ok(latest) => {
+      if latest.request != request {
+        return Err(errors.New("execution identity changed"))
+      }
+      Ok(latest.terminal.map_or(false, |t| t.cleanup == Cleanup.Cleaned))
+    },
+    Err(err) if errors.Is(err, sql.ErrNoRows) => {
+      let mut retired = false
+      db
+        .QueryRow(
+          "SELECT 1 FROM retired WHERE run = ? AND task_id = ? AND unit = ? AND trigger_id = ?",
+          request.run,
+          request.task_id,
+          request.unit,
+          request.trigger,
+        )
+        .Scan(&retired)?
+      Ok(retired)
+    },
+    Err(err) => Err(err),
+  }
+}
+
 pub fn pending(db: mut Ref<sql.DB>) -> Result<Slice<Attempt>, error> {
   let mut rows = db.Query(
     f"{SELECT_ATTEMPT} WHERE cleanup != 'cleaned' ORDER BY task_id",

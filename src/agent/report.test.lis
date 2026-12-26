@@ -1,6 +1,5 @@
 import "go:context"
 import "go:errors"
-import "go:net"
 import "go:net/http"
 import "go:strings"
 import "go:time"
@@ -45,31 +44,23 @@ fn run_validates_reporting_before_reading_the_token() {
 }
 
 #[test]
-fn report_preserves_transport_error_without_leaking_token() -> Result<(), error> {
-  let listener = net.Listen("tcp", "127.0.0.1:0")?
-  let Some(addr) = listener.Addr() else {
-    return Ok(())
-  }
-  let address = addr.String()
-  listener.Close()?
-
-  let mut transport = http.Transport { DisableKeepAlives: true, .. }
-  let client = http.Client {
-    Transport: Some(&transport),
-    Timeout: time.Second,
-    ..,
-  }
+fn report_preserves_transport_error_without_leaking_endpoint_or_token() {
+  let (ctx, cancel) = context.WithCancel(context.Background())
+  cancel()
+  let client = http.Client { .. }
+  let endpoint = "http://127.0.0.1/api/v1/report/heartbeat"
   let sample = strings.Repeat("a", 64)
   let assert Err(err) = report(
-    context.Background(),
+    ctx,
     &client,
-    f"http://{address}/api/v1/report/heartbeat",
+    endpoint,
     sample,
     "heartbeat",
     "{\"name\":\"web\"}",
   )
+  assert errors.Is(err, context.Canceled)
   let message = err.Error()
   assert message.contains("heartbeat request failed:")
+  assert !message.contains(endpoint)
   assert !message.contains(sample)
-  Ok(())
 }

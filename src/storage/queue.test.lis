@@ -1,17 +1,20 @@
 import "go:context"
+import "go:database/sql"
 import "go:errors"
 import "go:os"
 import "go:path/filepath"
 
+fn memory_queue() -> Result<mut Ref<sql.DB>, error> {
+  open_fast_sqlite(MEMORY_DSN, |db| bind_queue(db, "nas", true))
+}
+
 #[test]
 fn queue_persists_fifo_and_recovers_abandoned_claims() -> Result<(), error> {
   let ctx = context.Background()
-  let dir = os.MkdirTemp("", "vigilo-queue-")?
-  defer {
-    let _ = os.RemoveAll(dir)
-  }
-  let path = filepath.Join(dir, "queue.db")
+  let (path, cleanup) = test_database_path("vigilo-queue-")?
+  defer cleanup()
   let mut db = open_queue(path, "nas")?
+  defer db.Close()
   enqueue(db, "first")?
   enqueue(db, "second")?
   let assert Ok(Some(first)) = claim(db, || 1000, false)
@@ -42,15 +45,14 @@ fn queue_bounds_and_retains_exhausted_deliveries(
 ) -> Result<(), error> {
   t.parallel()
   let ctx = context.Background()
-  let dir = os.MkdirTemp("", "vigilo-queue-")?
-  defer {
-    let _ = os.RemoveAll(dir)
-  }
-  let mut db = open_queue(filepath.Join(dir, "queue.db"), "nas")?
+  let mut db = memory_queue()?
   defer db.Close()
-  for index in 0..MAX_BATCHES {
-    enqueue(db, f"{index}")?
-  }
+  let _ = db.Exec(
+    "WITH RECURSIVE ids(i) AS (VALUES(0) UNION ALL SELECT i+1 FROM ids LIMIT ?)
+     INSERT INTO batches(payload) SELECT i FROM ids ORDER BY i",
+    MAX_BATCHES - 1,
+  )?
+  enqueue(db, "last")?
   let assert Err(full) = enqueue(db, "extra")
   assert errors.Is(full, QueueFull {})
   let offline = |_| Err(errors.New("offline"))
@@ -69,6 +71,7 @@ fn queue_bounds_and_retains_exhausted_deliveries(
   assert exhausted.Error().contains("exhausted")
   assert delivered.length() == MAX_BATCHES - 1
   assert delivered[0] == "1"
+  assert delivered[MAX_BATCHES - 2] == "last"
   flush_queue(db, ctx, FlushMode.RetryExhausted, send)?
   assert delivered[MAX_BATCHES - 1] == "0"
   Ok(())
@@ -76,11 +79,7 @@ fn queue_bounds_and_retains_exhausted_deliveries(
 
 #[test]
 fn canceled_flush_preserves_the_next_batch_final_attempt() -> Result<(), error> {
-  let dir = os.MkdirTemp("", "vigilo-canceled-")?
-  defer {
-    let _ = os.RemoveAll(dir)
-  }
-  let mut db = open_queue(filepath.Join(dir, "queue.db"), "nas")?
+  let mut db = memory_queue()?
   defer db.Close()
   enqueue(db, "first")?
   enqueue(db, "next")?
@@ -104,12 +103,9 @@ fn canceled_flush_preserves_the_next_batch_final_attempt() -> Result<(), error> 
 
 #[test]
 fn late_completions_report_superseded_claims() -> Result<(), error> {
-  let dir = os.MkdirTemp("", "vigilo-reclaimed-")?
-  defer {
-    let _ = os.RemoveAll(dir)
-  }
   let ctx = context.Background()
-  let path = filepath.Join(dir, "queue.db")
+  let (path, cleanup) = test_database_path("vigilo-reclaimed-")?
+  defer cleanup()
   let mut db = open_queue(path, "nas")?
   defer db.Close()
   let mut other = open_queue(path, "nas")?
@@ -134,11 +130,8 @@ fn late_completions_report_superseded_claims() -> Result<(), error> {
 
 #[test]
 fn clock_rollback_cannot_restore_a_superseded_claim() -> Result<(), error> {
-  let dir = os.MkdirTemp("", "vigilo-rollback-")?
-  defer {
-    let _ = os.RemoveAll(dir)
-  }
-  let path = filepath.Join(dir, "queue.db")
+  let (path, cleanup) = test_database_path("vigilo-rollback-")?
+  defer cleanup()
   let mut db = open_queue(path, "nas")?
   defer db.Close()
   let mut other = open_queue(path, "nas")?
@@ -208,13 +201,11 @@ fn server_and_queue_require_separate_files() -> Result<(), error> {
 
 #[test]
 fn retry_deadlines_rejections_and_quiescence_survive_restart() -> Result<(), error> {
-  let dir = os.MkdirTemp("", "vigilo-retry-")?
-  defer {
-    let _ = os.RemoveAll(dir)
-  }
-  let path = filepath.Join(dir, "queue.db")
+  let (path, cleanup) = test_database_path("vigilo-retry-")?
+  defer cleanup()
   assert existing_queue(path, "nas").is_err()
   let mut db = open_queue(path, "nas")?
+  defer db.Close()
   enqueue(db, "bad")?
   enqueue(db, "good")?
   let assert Some(first) = claim(db, || 1000, true)?
@@ -250,11 +241,7 @@ fn retry_deadlines_rejections_and_quiescence_survive_restart() -> Result<(), err
 
 #[test]
 fn a_deferred_head_cannot_hide_batches_needing_intervention() -> Result<(), error> {
-  let dir = os.MkdirTemp("", "vigilo-held-")?
-  defer {
-    let _ = os.RemoveAll(dir)
-  }
-  let mut db = open_queue(filepath.Join(dir, "queue.db"), "nas")?
+  let mut db = memory_queue()?
   defer db.Close()
   for completion in [
     QueueCompletion.Rejected(409),
@@ -279,11 +266,8 @@ fn a_deferred_head_cannot_hide_batches_needing_intervention() -> Result<(), erro
 
 #[test]
 fn retrying_a_rejection_cannot_overtake_a_live_claim() -> Result<(), error> {
-  let dir = os.MkdirTemp("", "vigilo-retry-lease-")?
-  defer {
-    let _ = os.RemoveAll(dir)
-  }
-  let path = filepath.Join(dir, "queue.db")
+  let (path, cleanup) = test_database_path("vigilo-retry-lease-")?
+  defer cleanup()
   let mut db = open_queue(path, "nas")?
   defer db.Close()
   let mut other = open_queue(path, "nas")?
@@ -316,12 +300,10 @@ fn retrying_a_rejection_cannot_overtake_a_live_claim() -> Result<(), error> {
 
 #[test]
 fn correcting_a_fast_clock_bounds_abandoned_leases_and_backoff() -> Result<(), error> {
-  let dir = os.MkdirTemp("", "vigilo-clock-")?
-  defer {
-    let _ = os.RemoveAll(dir)
-  }
-  let path = filepath.Join(dir, "queue.db")
+  let (path, cleanup) = test_database_path("vigilo-clock-")?
+  defer cleanup()
   let mut db = open_queue(path, "nas")?
+  defer db.Close()
   enqueue(db, "batch")?
   let assert Some(first) = claim(db, || 86401000, true)?
   db.Close()?
@@ -345,11 +327,8 @@ fn correcting_a_fast_clock_bounds_abandoned_leases_and_backoff() -> Result<(), e
 
 #[test]
 fn queue_deadlines_use_the_clock_under_the_writer_lock() -> Result<(), error> {
-  let dir = os.MkdirTemp("", "vigilo-claim-clock-")?
-  defer {
-    let _ = os.RemoveAll(dir)
-  }
-  let path = filepath.Join(dir, "queue.db")
+  let (path, cleanup) = test_database_path("vigilo-claim-clock-")?
+  defer cleanup()
   let mut db = open_queue(path, "nas")?
   defer db.Close()
   let mut writer = open_queue(path, "nas")?

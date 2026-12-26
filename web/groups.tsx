@@ -10,7 +10,6 @@ import {
   type CheckFilter,
   type GroupMode,
   STATUS_GROUP_ORDER,
-  checkDisplayName,
   checkGroup,
   checkOutcomeLabel,
   checkOutcomeTone,
@@ -98,10 +97,10 @@ export function renderGroups(
               e.preventDefault();
               select(check.id, target);
             }}>
-            <span>{checkDisplayName(check)}</span>
+            <span>{check.name}</span>
             <Icon path={checkIcons[check.kind]} />
           </a>
-          <button {...rowToggle(check.id, checkDisplayName(check))} />
+          <button {...rowToggle(check.id, check.name)} />
           {recent.limit > 0 && check.group && <small class="check-group">{check.group}</small>}
           {ext && (
             <span data-field="target" data-check-ext="">

@@ -43,7 +43,7 @@ struct Readiness {
 }
 
 struct Progress {
-  mu: sync.Mutex,
+  mu: mut Ref<sync.Mutex>,
   interval: time.Duration,
   grace: time.Duration,
   deadlines: mut Map<string, time.Time>,
@@ -53,19 +53,21 @@ struct Progress {
   sample: Option<storage.MonitorSample>,
 }
 
+fn new_progress(settings: ReadinessSettings) -> mut Ref<Progress> {
+  &Progress {
+    mu: &sync.Mutex { .. },
+    interval: settings.effective_interval(),
+    grace: settings.effective_grace(),
+    deadlines: Map.new(),
+    ..,
+  }
+}
+
 impl Progress {
-  fn effective_interval(self: mut Ref<Progress>) -> time.Duration {
-    if self.interval > 0 { self.interval } else { MONITOR_INTERVAL }
-  }
-
-  fn effective_grace(self: mut Ref<Progress>) -> time.Duration {
-    if self.grace > 0 { self.grace } else { 3 * self.effective_interval() }
-  }
-
   fn expect_probe(self: mut Ref<Progress>, id: string, due: time.Time) {
     self.mu.Lock()
     defer self.mu.Unlock()
-    self.deadlines[id] = due.Add(self.effective_grace())
+    self.deadlines[id] = due.Add(self.grace)
   }
 
   fn evaluated_at(self: mut Ref<Progress>, now: time.Time) {
@@ -76,15 +78,13 @@ impl Progress {
 
   fn refresh(self: mut Ref<Progress>, ctx: context.Context, db: mut Ref<sql.DB>) {
     let now = time.Now()
-    let interval = self.effective_interval()
-    let grace = self.effective_grace()
-    let (bounded, cancel) = context.WithTimeout(ctx, interval)
+    let (bounded, cancel) = context.WithTimeout(ctx, self.interval)
     defer cancel()
     let sample = storage.sample_monitor(
       db,
       bounded,
       now.UnixMilli(),
-      now.Add(-grace).UnixMilli(),
+      now.Add(-self.grace).UnixMilli(),
     )
     self.publish(now, sample.ok())
   }
@@ -115,14 +115,13 @@ impl Progress {
     self.mu.Lock()
     defer self.mu.Unlock()
     let now = clock()
-    let grace = self.effective_grace()
     let evaluation_overdue = self.evaluated.map_or(
       false,
-      |at| now.Sub(at) > grace,
+      |at| now.Sub(at) > self.grace,
     )
     let state = match self.sample {
       None => "failed",
-      Some(_) if now.Sub(self.sampled) > grace => "stale",
+      Some(_) if now.Sub(self.sampled) > self.grace => "stale",
       Some(_) => "writable",
     }
     let overdue_reports = self.sample.map(|s| s.overdue_reports)

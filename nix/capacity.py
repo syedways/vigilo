@@ -227,9 +227,13 @@ def aggregate(db):
 
 def workload(db):
     # round-trip one seeded result through the server's duplicate detection.
-    latest = read(f"checks/{LOCAL[0]}/history")["samples"][0]
-    submit(latest["result"])
+    history = f"checks/{LOCAL[0]}/history?limit=2"
+    samples = read(history)["samples"]
+    assert len(samples) == 2, samples
+    latest = samples[0]
     assert latest["detail"] == f"script · passed · run {latest['result']['run_id']}"
+    submit(latest["result"])
+    assert read(history)["samples"] == samples
 
     start_pair = Barrier(2, timeout=30)
 

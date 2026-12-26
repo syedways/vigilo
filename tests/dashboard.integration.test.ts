@@ -67,6 +67,7 @@ describe("Live dashboard integration", () => {
       auth: "none", startup_grace: "1h", storage: { path: dbPath }, checks, agents, sources,
     });
     await checkServer(config, async address => {
+      // happy-dom enforces same-origin requests during report setup, before hydration.
       window.happyDOM.setURL(address);
       using db = openServerDatabase(dbPath);
       const insert = db.prepare(`INSERT INTO check_results
@@ -138,7 +139,6 @@ describe("Live dashboard integration", () => {
       });
       await waitUntil(() => ui.live.textContent.includes("Live"), "sources refresh");
       expect(requests).toEqual([["/api/v1/sources", "same-origin"]]);
-      expect(ui.live.textContent).toContain("Live");
       expect(cells()).toEqual(ssr);
       expect(document.activeElement?.textContent).toBe(focused);
       expect(Array.from(tables(), table => table.scrollLeft)).toEqual([120, 240, 0, 0, 0, 0]);

@@ -206,10 +206,6 @@ fn deadline_sample(source: string, reason: string, now: int64) -> Sample {
 const SELECT_JOBS = "SELECT check_name, registered_at_ms, processed_at_ms, received_at_ms, last_success_at_ms, latest, pending_before_success, missing, stale, deadline_at_ms, deadline_reason, ignore_through_ms
     FROM check_registrations"
 
-fn select_job() -> string {
-  f"{SELECT_JOBS} WHERE check_name = ? AND source = ?"
-}
-
 fn scan_job(row: mut RowScanner) -> Result<JobState, error> {
   let mut check_name = ""
   let mut registered_at_ms: int64 = 0
@@ -348,7 +344,8 @@ fn read_job_state(
   id: string,
   source: string,
 ) -> Result<JobState, error> {
-  let mut row = db.QueryRowContext(ctx, select_job(), id, source)
+  let query = f"{SELECT_JOBS} WHERE check_name = ? AND source = ?"
+  let mut row = db.QueryRowContext(ctx, query, id, source)
   scan_job(row)
 }
 

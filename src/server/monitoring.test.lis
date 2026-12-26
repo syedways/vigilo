@@ -110,7 +110,8 @@ fn check_snapshot_reuses_selected_history_and_keeps_pending_checks() -> Result<(
     VALUES ('api','server',4102444800000,5000,'down','timeout','probe timed out',NULL,NULL),
            ('api','server',4102444800000,7,'up',NULL,NULL,200,1800000000000)",
   )?
-  let snapshot = check_snapshot(history, context.Background(), "api", || now)?
+  let ctx = context.Background()
+  let snapshot = check_snapshot(history, ctx, "api", || now)?
   assert reads == 2
   assert snapshot.selected == "api"
   assert snapshot.settings.name == "API Health"
@@ -144,11 +145,20 @@ fn check_snapshot_reuses_selected_history_and_keeps_pending_checks() -> Result<(
   assert rendered.samples[0].tls_expires_at == "2027-01-15T08:00:00.000Z"
   assert rendered.samples[1].reason == "Timed out"
   assert rendered.samples[1].detail == "probe timed out"
-  let inventory = check_snapshot(history, context.Background(), "", || now)?
+
+  reads = 0
+  let selected = history.load(ctx, ["api"], Some("api"))?
+  assert reads == 1
+  assert selected.probes.get("api") == first.latest
+
+  reads = 0
+  let inventory = check_snapshot(history, ctx, "", || now)?
+  assert reads == 1
   assert inventory.selected == ""
   assert inventory.checks.length() == 2
   assert inventory.samples.is_empty()
-  assert inventory.checks[0].latest.is_some()
+  assert inventory.checks[0].latest == first.latest
+  assert inventory.checks[1].latest.is_none()
   Ok(())
 }
 
@@ -174,7 +184,7 @@ fn check_stale_tracks_sample_age_and_startup_grace() {
   }
 
   let sample_time = time.UnixMilli(sample.checked_at_ms)
-  let max_age = check_stale_after(check)
+  let max_age = 65 * time.Second
   assert !check_stale(check, Some(sample), first_due, sample_time.Add(max_age))
   let stale_time = sample_time.Add(max_age + time.Millisecond)
   assert check_stale(check, Some(sample), first_due, stale_time)
@@ -248,7 +258,8 @@ fn sources_share_one_snapshot_and_keep_empty_registrations() -> Result<(), error
       queries += 1
     },
   }
-  let history = History { db: counted, checks, check_ids: ["a", "b", "c"], .. }
+  let order = ["b", "a", "c"]
+  let history = History { db: counted, checks, check_ids: order, .. }
   let ctx = context.Background()
   let now = time.UnixMilli(200)
   let assert Ok(samples) = check_samples(Some(history), ctx)
@@ -259,7 +270,17 @@ fn sources_share_one_snapshot_and_keep_empty_registrations() -> Result<(), error
     now,
     sample_summary,
   )
-  assert api.length() == 3 && summary.length() == 3
+  assert api.map(|item| item.id).equals(order)
+  assert summary.map(|item| item.id).equals(order)
+  let mut missing = samples.jobs.clone()
+  missing.delete("c")
+  let partial = CheckSamples { jobs: missing, ..samples }
+  let assert Err(ApiError.Unavailable) = check_list(
+    Some(history),
+    partial,
+    now,
+    sample_summary,
+  )
   assert queries == 1
   queries = 0
   let page = check_snapshot(history, ctx, "a", || now)?
@@ -294,9 +315,13 @@ fn monitoring_evaluates_contacts_received_during_reads_at_one_time() -> Result<(
     },
   )
   let ctx = context.Background()
-  for operation in [Read.Status, Read.Agents] {
+  for (path, operation) in [
+    ("/api/v1/status", Read.Status),
+    ("/api/v1/agents", Read.Agents),
+  ] {
     now = start
-    let assert Some(route) = read_routes().find(|r| r.operation == operation)
+    let assert Some((route, _)) = read_route(handler.read_routes, path)
+    assert route.operation == operation
     let req = ReadRequest { route, .. }
     let assert Ok(body) = monitoring_read(
       handler,
@@ -305,9 +330,10 @@ fn monitoring_evaluates_contacts_received_during_reads_at_one_time() -> Result<(
       req,
       || now,
     )
-    let agents = if let Some(snapshot) = assert_type<StatusSnapshot<storage.Sample>>(
-      body,
-    ) {
+    let agents = if operation == Read.Status {
+      let assert Some(snapshot) = assert_type<StatusSnapshot<storage.Sample>>(
+        body,
+      )
       assert snapshot.captured_at_ms == contact.UnixMilli()
       assert snapshot.server.uptime_ms == 1000
       snapshot.agents

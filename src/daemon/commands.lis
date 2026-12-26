@@ -53,17 +53,13 @@ fn dispatch(
     Action.Group(children) => dispatch(children, command_path, command_args),
     Action.Run { args_usage, details, handler } => {
       if let ["--help"] = command_args {
-        let syntax = command_syntax(command_path, args_usage)
+        let syntax = strings.TrimSpace(f"{command_path} {args_usage}")
         return Ok(Some(f"Usage: {syntax}\n\n{command.desc}\n\n{details}"))
       }
       handler(command_args).wrap_err(command_path)?
       Ok(None)
     },
   }
-}
-
-fn command_syntax(path: string, args_usage: string) -> string {
-  strings.TrimSpace(f"{path} {args_usage}")
 }
 
 fn group_help(commands: Slice<Command>, path: string) -> string {

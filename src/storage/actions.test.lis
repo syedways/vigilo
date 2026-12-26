@@ -407,10 +407,12 @@ fn reconciler_and_recovery_silence_prevent_unexpected_sends() -> Result<(), erro
     },
   ) = notification_by_id(db, ctx, oo_id)?
 
-  let grouped = attempts_for_notifications(db, ctx, [web_id, oo_id])?
-  let assert Some([NotificationAttemptRecord { status_code: Some(200), .. }]) = grouped.get(
-    oo_id,
-  )
+  let grouped = attempts_for_notifications(db, ctx, [opening.id, web_id, oo_id])?
+  assert grouped.get(web_id).is_none()
+  let assert Some([first]) = grouped.get(opening.id)
+  assert first.attempted_at_ms == 1100 && first.status_code == Some(200)
+  let assert Some([late]) = grouped.get(oo_id)
+  assert late.attempted_at_ms == 7010 && late.status_code == Some(200)
 
   // new outage on a check supersedes any pending recovery for an earlier incident of that check.
   let open_and_recover = |name: string, at: int64| -> Result<(), error> {

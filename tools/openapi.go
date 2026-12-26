@@ -310,6 +310,8 @@ func document() object {
 	paths := object{}
 	identity := object{"type": "string", "pattern": "^[a-z0-9_-]+$"}
 	cursor := object{"type": "string", "minLength": 1}
+	notificationStatuses := []string{"pending", "sent", "failed", "dry_run", "suppressed"}
+	automationStatuses := []string{"pending", "in_flight", "succeeded", "failed", "uncertain", "dry_run", "suppressed", "abandoned"}
 	for _, route := range server.ReadRoutes() {
 		tag := route.Operation.Tag
 		op, ok := operations[tag]
@@ -377,7 +379,7 @@ func document() object {
 				object{"name": "incident", "in": "query", "description": "Filter by numeric incident ID.", "schema": object{"type": "integer", "format": "int64", "minimum": 1}},
 				object{"name": "check", "in": "query", "description": "Filter by configured check ID.", "schema": identity},
 				object{"name": "destination", "in": "query", "description": "Filter by configured notification destination ID.", "schema": identity},
-				object{"name": "status", "in": "query", "description": "Filter by notification status.", "schema": object{"type": "string", "enum": []string{"pending", "sent", "failed", "dry_run", "suppressed"}}},
+				object{"name": "status", "in": "query", "description": "Filter by notification status.", "schema": object{"type": "string", "enum": notificationStatuses}},
 				object{"name": "limit", "in": "query", "description": "Choose how many notifications to return per page.", "example": 10, "schema": object{"type": "integer", "minimum": 1, "maximum": storage.IncidentsLimit, "default": storage.IncidentsLimit}},
 				object{"name": "cursor", "in": "query", "description": "Use `next_cursor` from a previous page to load older notifications.", "schema": cursor},
 			)
@@ -391,7 +393,7 @@ func document() object {
 				object{"name": "incident", "in": "query", "description": "Filter by numeric incident ID.", "schema": object{"type": "integer", "format": "int64", "minimum": 1}},
 				object{"name": "check", "in": "query", "description": "Filter by configured check ID.", "schema": identity},
 				object{"name": "automation", "in": "query", "description": "Filter by configured automation ID.", "schema": identity},
-				object{"name": "status", "in": "query", "description": "Filter by automation execution status.", "schema": object{"type": "string", "enum": []string{"pending", "in_flight", "succeeded", "failed", "uncertain", "dry_run", "suppressed", "abandoned"}}},
+				object{"name": "status", "in": "query", "description": "Filter by automation execution status.", "schema": object{"type": "string", "enum": automationStatuses}},
 				object{"name": "limit", "in": "query", "description": "Choose how many automation executions to return per page.", "example": 10, "schema": object{"type": "integer", "minimum": 1, "maximum": storage.IncidentsLimit, "default": storage.IncidentsLimit}},
 				object{"name": "cursor", "in": "query", "description": "Use `next_cursor` from a previous page to load older automation executions.", "schema": cursor},
 			)
@@ -564,15 +566,16 @@ func document() object {
 	constrain("AgentInfo", "online", object{"description": "Vigilo marks the agent online if it last reported within its configured offline threshold (default 90 seconds), inclusive. It uses the full timestamp before rounding to milliseconds."})
 	constrain("CheckList", "checks", object{"description": "All configured checks in ascending ID order, including pending checks."})
 	constrain("AgentList", "agents", object{"description": "All registered agents in ascending name order, including those never seen."})
+	const graceDefault = " The grace period defaults to three times `server.readiness.interval` (15 seconds with the default interval)."
 	constrain("Readiness", "ready", object{"description": "Whether GET /readyz would succeed at capture time."})
 	constrain("Readiness", "captured_at_ms", object{"description": "Request snapshot time in Unix milliseconds."})
-	constrain("Readiness", "storage", object{"description": "Unused without a database, failed after a write or sampling error, stale after 15 seconds without a fresh sample, or writable.", "enum": []string{"unused", "failed", "stale", "writable"}})
+	constrain("Readiness", "storage", object{"description": "Unused without a database, failed after a write or sampling error, stale when the last sample is older than `server.readiness.grace`, or writable." + graceDefault, "enum": []string{"unused", "failed", "stale", "writable"}})
 	constrain("Readiness", "sampled_at_ms", object{"description": "Start of the most recent completed storage check, or null without a database."})
 	constrain("Readiness", "active_probes", object{"description": "Number of scheduled HTTP and TCP probes.", "minimum": 0})
 	constrain("Readiness", "overdue_probes", object{"description": "Sorted IDs of active probes missing a committed result beyond their scheduling allowance."})
 	constrain("Readiness", "last_evaluation_at_ms", object{"description": "Last successful evaluation of reported check deadlines, or null without reported checks."})
-	constrain("Readiness", "evaluation_overdue", object{"description": "Whether reported check evaluation has stalled for more than 15 seconds."})
-	constrain("Readiness", "overdue_reports", object{"description": "Report deadlines left unprocessed for more than 15 seconds at sampling, or null without a sample."})
+	constrain("Readiness", "evaluation_overdue", object{"description": "Whether reported check evaluation has stalled for longer than `server.readiness.grace`." + graceDefault})
+	constrain("Readiness", "overdue_reports", object{"description": "Report deadlines left unprocessed for longer than `server.readiness.grace` at sampling, or null without a sample." + graceDefault})
 	constrainValue("Readiness", "overdue_reports", object{"minimum": 0})
 	constrain("Readiness", "dry_run", object{"description": "Whether the server simulates actions."})
 	constrain("Readiness", "actions", object{"description": "Action diagnostics at sampling, or null without a sample."})
@@ -670,7 +673,7 @@ func document() object {
 	constrain("NotificationInfo", "destination", object{"description": "Configured notification destination ID."})
 	constrain("NotificationInfo", "destination_kind", object{"description": "Notification transport kind (`ntfy` or `webhook`).", "enum": []string{"ntfy", "webhook"}})
 	constrain("NotificationInfo", "event_kind", object{"description": "Incident lifecycle event (`open`, `recover`, or `reminder`).", "enum": []string{"open", "recover", "reminder"}})
-	constrain("NotificationInfo", "status", object{"description": "Notification status.", "enum": []string{"pending", "sent", "failed", "dry_run", "suppressed"}})
+	constrain("NotificationInfo", "status", object{"description": "Notification status.", "enum": notificationStatuses})
 	constrain("NotificationInfo", "suppression_reason", object{"description": "Why the notification was suppressed, or `null`."})
 	constrainValue("NotificationInfo", "suppression_reason", object{"enum": []string{"dependency", "silence", "cooldown", "superseded"}})
 	constrain("NotificationInfo", "attempt_count", object{"description": "Recorded attempts, including interruptions reconciled at startup.", "minimum": 0})
@@ -714,7 +717,7 @@ func document() object {
 	constrain("AutomationInfo", "automation", identity)
 	constrain("AutomationInfo", "automation", object{"description": "Configured automation ID."})
 	constrain("AutomationInfo", "kind", object{"description": "Automation kind (`http_get`).", "enum": []string{"http_get"}})
-	constrain("AutomationInfo", "status", object{"description": "Automation execution outcome.", "enum": []string{"pending", "in_flight", "succeeded", "failed", "uncertain", "dry_run", "suppressed", "abandoned"}})
+	constrain("AutomationInfo", "status", object{"description": "Automation execution outcome.", "enum": automationStatuses})
 	constrain("AutomationInfo", "suppression_reason", object{"description": "Why the automation was suppressed, or `null`."})
 	constrainValue("AutomationInfo", "suppression_reason", object{"enum": []string{"dependency", "silence"}})
 	constrain("AutomationInfo", "created_at_ms", object{"description": "Unix timestamp in milliseconds when the automation was scheduled."})

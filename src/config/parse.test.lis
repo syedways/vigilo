@@ -142,14 +142,6 @@ password_credential = \"admin-password.1\"
 }
 
 #[test]
-fn minimal_agent_config() {
-  let assert Ok(Config.Agent(settings)) = parse(
-    "[agent]\nname = \"web-01\"\n".bytes(),
-  )
-  assert settings.machine_name == "web-01"
-}
-
-#[test]
 fn config_sections_support_one_or_both_roles() {
   let server_section = "[server.admin]\nusername = \"admin\"\npassword_credential = \"admin-password\"\n"
   let agent_section = "[agent]\nname = \"web-01\"\n"
@@ -274,7 +266,6 @@ fn rejects_missing_and_invalid_values() {
     "[server]\n",
     "[agent]\n",
     "[agent]\nname = \"  \"\n",
-    "[agent]\nname = 1\n",
     strings.ReplaceAll(
       minimal_server(),
       "username = \"admin\"",

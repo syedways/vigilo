@@ -59,11 +59,8 @@ fn reconcile(
     return Ok(())
   }
   defer lock.Close()
-  // the supervisor may have finished since the pending query.
-  let latest = execution.get(db, request.run)?
-  if let Some(execution.Terminal { cleanup: execution.Cleanup.Cleaned, .. }) = latest.terminal {
-    return Ok(())
-  }
+  let complete = execution.cleanup_complete(db, request)?
+  if complete { return Ok(()) }
   inspect(RUNTIME, db, request)
 }
 

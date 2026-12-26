@@ -54,9 +54,10 @@ wait_for(
     lambda: (ready := attempt("replace")) is not None and ready["launch"] == "ready"
 )
 root = roots / attempt("replace")["run"]
+command(launcher, "run", "probe", "ok", "overlap", success=False)
+assert attempt("overlap") is None
 key.rename(saved)
 key.symlink_to(grants / "sibling")
-command(launcher, "run", "probe", "ok", "overlap", success=False)
 command(launcher, "recover", success=False)
 check("sibling", name="sibling")
 (root / "resume").touch()

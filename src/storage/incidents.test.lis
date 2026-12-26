@@ -101,14 +101,11 @@ fn pure_state_machine_handles_flapping_thresholds_reminders_and_recovery() {
     from: IncidentPhase.Pending,
     next_reminder_at_ms,
   } = opening.phase
+  let assert Some(17000) = next_reminder_at_ms
   let open = CheckIncidentState {
     phase: IncidentPhase.Firing { incident_id: 1, next_reminder_at_ms },
     IncidentEvidence: opening.evidence,
   }
-  let assert IncidentPhase.Firing {
-    incident_id: 1,
-    next_reminder_at_ms: Some(17000),
-  } = open.phase
   let assert Some(7000) = open.last_transition_at_ms
   let assert Some("maint") = open.silenced_by
   state = open
@@ -172,12 +169,6 @@ fn sqlite_incident_persistence_restart_dependencies_and_pagination() -> Result<(
   let ctx = context.Background()
   let base = time.Now().UnixMilli()
 
-  let upstream_policy = IncidentPolicy {
-    failure_threshold: 1,
-    recovery_threshold: 1,
-    reminder_interval_ms: None,
-    depends_on: [],
-  }
   let child_policy = IncidentPolicy {
     failure_threshold: 2,
     recovery_threshold: 2,
@@ -191,7 +182,7 @@ fn sqlite_incident_persistence_restart_dependencies_and_pagination() -> Result<(
   let upstream = Observation {
     check_name: "upstream",
     sample: connection_failure(base),
-    policy: upstream_policy,
+    policy: single_policy(None),
     ..,
   }
   let opened = record(db, upstream)?
@@ -235,7 +226,10 @@ fn sqlite_incident_persistence_restart_dependencies_and_pagination() -> Result<(
   let mut reopened = open(db_path)?
   defer reopened.Close()
 
+  let missing = read_check_incident_state(reopened, ctx, "Child")?
+  assert missing == empty_check_state("Child")
   let state = read_check_incident_state(reopened, ctx, "child")?
+  assert state.check_name == "child"
   let assert IncidentPhase.Firing { incident_id: 2, .. } = state.phase
   assert state.consecutive_failures == 3
   let assert None = state.suppressed_by

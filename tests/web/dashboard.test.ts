@@ -267,7 +267,7 @@ describe("Overview", () => {
     for (const invalid of [
       { ...incident, check_name: "backup", reason: "local_unavailable" },
       { ...incident, check_name: "backup", source: "remote" },
-      { ...incident, check_name: "pending", check_id: "pending", source: "server", reason: "timeout" },
+      { ...incident, id: 5, check_name: "pending", check_id: "pending", source: "server", reason: "timeout" },
     ]) {
       incidents = [invalid];
       await live.refresh();
@@ -550,6 +550,7 @@ describe("Overview", () => {
     expect([search.selectionStart, search.selectionEnd]).toEqual([1, 4]);
     query("que");
     expect(rows()).toEqual(["queue"]);
+    expect(ui.get('tr[data-check-id="queue"] a').textContent).toBe("queue");
     query("");
 
     const buttons = Array.from(ui.main.querySelectorAll<HTMLButtonElement>(".filter-group button"));
@@ -580,7 +581,10 @@ describe("Overview", () => {
     expect(selectGroup("group:Storage")).toEqual(["db"]);
     expect(selectGroup(UNGROUPED_KEY)).toEqual(["queue"]);
     expect(selectGroup("all")).toEqual(["db", "api", "queue"]);
+    expect(window.location.search).toBe("?by=group");
     button("By status").click();
+    expect(button("By status").getAttribute("aria-pressed")).toBe("true");
+    expect(window.location.search).toBe("");
   });
 
   it("pauses and retries failed polls, resets backoff on success and stops after a 401", async () => {
@@ -599,9 +603,14 @@ describe("Overview", () => {
     await live.refresh();
     const pause = get("button", ui.live);
     const state = () => get(".pill", ui.live).textContent;
+    expect(ui.announce.textContent).toBe("");
     pause.click();
     expect(pause.getAttribute("aria-pressed")).toBe("true");
     expect(state()).toBe("Paused");
+    expect(ui.announce.textContent).toBe("Live updates paused.");
+    const message = ui.announce.firstChild;
+    ui.setVisibility("visible");
+    expect(ui.announce.firstChild).toBe(message);
     pause.click();
     expect(pause.getAttribute("aria-pressed")).toBe("false");
 
@@ -627,6 +636,9 @@ describe("Overview", () => {
     expect(ui.banner.textContent).toContain("Reload to sign in");
     status = 200;
     const before = requests;
+    pause.click();
+    await clickAndWait(pause);
+    expect(ui.announce.textContent).toBe("Reload to sign in.");
     await clickAndWait(get("button + button", ui.live));
     expect(state()).toBe("Sign in required");
     await live.refresh();

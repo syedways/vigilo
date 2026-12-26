@@ -93,15 +93,12 @@ let
 
   job =
     spec:
-    let
-      fields = localSettings spec;
-    in
-    if !(lib.hasSuffix ".service" fields.unit) || lib.hasSuffix "@.service" fields.unit then
+    if !(lib.hasSuffix ".service" spec.unit) || lib.hasSuffix "@.service" spec.unit then
       throw "Expected a complete job service name"
     else
       removeAttrs spec (builtins.attrNames policyNames)
       // {
-        unit = lib.removeSuffix ".service" fields.unit;
+        unit = lib.removeSuffix ".service" spec.unit;
       };
 
   compile =

@@ -48,6 +48,10 @@ fn agent_command() -> Command {
   })
 }
 
+fn shutdown_context() -> (context.Context, context.CancelFunc) {
+  signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+}
+
 fn role_command(
   name: string,
   desc: string,
@@ -62,11 +66,7 @@ fn role_command(
       handler: |args| {
         let path = config_path(args)?
         let loaded = config.load(path)?
-        let (ctx, stop) = signal.NotifyContext(
-          context.Background(),
-          os.Interrupt,
-          syscall.SIGTERM,
-        )
+        let (ctx, stop) = shutdown_context()
         defer stop()
         start(ctx, loaded, path, os.Getenv("CREDENTIALS_DIRECTORY"))
       },
