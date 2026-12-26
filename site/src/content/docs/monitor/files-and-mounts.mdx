@@ -8,6 +8,7 @@ disappears. Check the mount itself before relying on a file's age.
 
 ## Test the storage path
 
+On NixOS, [install the CLI](/start/nixos/#make-the-cli-available) for manual checks.
 On the machine that writes the backups, replace `/srv/data` with your
 mountpoint. Use an existing regular file on the volume as the sentinel.
 The backup should update `last-snapshot` only after a successful run.

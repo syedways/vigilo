@@ -145,8 +145,10 @@ outcome, even if the script defines [structured outputs](/reference/integration-
 
 If delivery stalls, [inspect the queue](/operate/queues/) and fix the
 cause. The execution journal can hold 256 pending reports per source.
-Once full, it refuses new connected runs. Run `sudo vigilo check recover`
-to forward up to 16 results per pass within a one-second budget.
+Once full, it refuses new connected runs. On NixOS, run
+`sudo systemctl start vigilo-recover-checks.service`. On standalone Linux,
+run `sudo vigilo check recover`. Each pass forwards up to 16 results
+within a one-second budget.
 Retries preserve the run IDs and observation times.
 
 Before removing the check, stop `vigilo-check-nonempty.timer` and wait

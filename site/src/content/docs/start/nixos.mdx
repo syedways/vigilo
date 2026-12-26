@@ -97,6 +97,24 @@ Sign in as `admin` and open **Checks** → **homepage**. Expect **Up** for
 a 2xx response. If you see a redirect, change the URL or set
 `follow_redirects = true;` inside `checks.homepage` and rebuild.
 
-To collect results from another machine, [connect an agent](/monitor/machines/)
-for heartbeats or [describe a source](/reference/source-plans/) for jobs
-and local checks.
+## Make the CLI available
+
+The module starts services using the full path to the binary. To use
+`vigilo` in a terminal too, add the package to `configuration.nix` and
+rebuild. Include `config` in the module arguments, as in `{ config, ... }:`.
+
+```nix
+environment.systemPackages = [ config.services.vigilo.server.package ];
+```
+
+## Connect another machine
+
+The SSH tunnel gives your workstation access. Other machines still need a
+reachable HTTPS address. [Configure TLS in Vigilo](/reference/server/#https-directly-from-vigilo)
+under `services.vigilo.server.settings` or point an HTTPS reverse proxy at
+the loopback listener. Allow connections from the reporting hosts to the
+chosen port. From each host, [check readiness](/operate/readiness/) using
+the HTTPS address before sending credentials.
+
+[Connect an agent](/monitor/machines/) for heartbeats or
+[describe a source](/reference/source-plans/) for jobs and local checks.

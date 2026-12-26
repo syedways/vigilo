@@ -30,7 +30,7 @@ import GuideIcon from "../../components/GuideIcon.astro";
 
     Follow the last five results for **Flaky edge**. The demo sends an HTTP request every 15 seconds.
 
-    1. **First failure** The site returns HTTP 503. Vigilo expected 200 and records a pending incident.
+    1. **First failure** The site returns HTTP 503. Vigilo expected a 2xx response. The incident is pending.
     2. **Third failure in a row** The incident opens. If you’ve set up notifications for this check, Vigilo queues an alert.
     3. **Two successful checks** The site returns HTTP 200 twice in a row. Vigilo marks the incident recovered and keeps the original error.
 

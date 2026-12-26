@@ -49,8 +49,10 @@ sudo journalctl -u vigilo-deliver-nas.service --since yesterday
 ```
 
 If the queue is empty, verify that the producer wrote to that same file.
-For a custom script, inspect the supervisor journal and run
-`sudo vigilo check recover` to finish forwarding durable results.
+For a [custom script](/monitor/scripts/#recover-or-retire-a-check), inspect
+the supervisor journal. To forward saved results, run
+`sudo systemctl start vigilo-recover-checks.service` on NixOS or
+`sudo vigilo check recover` on standalone Linux.
 
 ## Confirm recovery
 

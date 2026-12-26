@@ -8,6 +8,7 @@ and should finish within eight hours of the previous report. A separate
 handler records the outcome, so an outage on the Vigilo server won't
 change the backup's exit status.
 
+For a remote server, [set up HTTPS](/reference/server/#https-directly-from-vigilo) first.
 Use systemd 251 or later and a service that becomes inactive or failed
 after each run. Leave its timer, permissions and cleanup commands in place.
 If you already record this job, [drain the old queue](/operate/queues/)
@@ -109,6 +110,8 @@ services, so the module rejects them.
 Provision the token on both hosts and rebuild the server first.
 The recorder queues the result in `/var/lib/vigilo-reports-nas/queue.db`.
 The `vigilo-deliver-nas.timer` timer attempts delivery every minute.
+A job-only plan has no `vigilo-collect-nas.service`. The completion handler
+records each run.
 
 ## Verify the next run
 

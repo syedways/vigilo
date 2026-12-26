@@ -209,8 +209,8 @@ the HTTP status of the most recent rejected batch. `next_attempt_ms` is the
 Unix time in milliseconds when the head becomes eligible again. Zero means
 no delay or no eligible batch. If the queue is empty and the server still
 shows a missing result, check the job, collector or supervisor journal.
-For scripts, run `sudo vigilo check recover` to finish forwarding durable
-results. Check the source and deadline in **Sources**.
+For scripts, [recover any saved results](/monitor/scripts/#recover-or-retire-a-check).
+Check the source and deadline in **Sources**.
 
 ### Quiesce a source
 

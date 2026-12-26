@@ -436,6 +436,7 @@ pre.astro-code span {
 	overflow: hidden;
 }
 .nb-code-figure > pre.astro-code {
+	outline-offset: -2px;
 	margin: 0;
 	border: 0;
 	border-radius: 0;
@@ -502,17 +503,13 @@ pre.astro-code span {
 .nb-code-figure[data-nb-lang]:not(.nb-code-figure-titled):is(:hover, :has(.nb-code-copy:focus-visible))::before {
 	opacity: 0;
 }
-/* Keep a short line clear of the badge. On a phone a long line scrolls under
-   it whatever the padding, so the badge steps aside there. */
+/* Leave room for the copy button at the end of a scrolled command. */
 .nb-code-figure[data-nb-lang]:not(.nb-code-figure-titled) > pre.astro-code {
 	padding-right: 3.5rem;
 }
 @media (max-width: 639px) {
 	.nb-code-figure[data-nb-lang]:not(.nb-code-figure-titled)::before {
 		display: none;
-	}
-	.nb-code-figure[data-nb-lang]:not(.nb-code-figure-titled) > pre.astro-code {
-		padding-right: 1rem;
 	}
 }
 /* Hide plaintext/text "language" — it's noise. */

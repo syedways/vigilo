@@ -261,12 +261,8 @@ command above.
 
 After you [schedule a script on NixOS](/monitor/scripts/#schedule-on-nixos),
 you can run the installed check manually as root. The manual command
-keeps the result local. With the `vigilo` flake input in
-scope, add the CLI to your system path and rebuild.
-
-```nix
-environment.systemPackages = [ vigilo.packages.x86_64-linux.default ];
-```
+keeps the result local. [Install the CLI](/start/nixos/#make-the-cli-available)
+if it isn't on your path.
 
 ```sh
 sudo vigilo check run nonempty
@@ -326,7 +322,8 @@ the result, the journal keeps it for the next recovery attempt.
 The launcher records attempts under `/var/lib/vigilo-checks/` and stages files
 under `/run/vigilo-checks/`. Both directories must be private to root. Each
 invocation checks for abandoned runs before starting. To retry cleanup manually,
-run `sudo vigilo check recover`. It skips live supervisors, stops abandoned
+run `sudo vigilo check recover` or start `vigilo-recover-checks.service`
+on NixOS. Recovery skips live supervisors, stops abandoned
 services only after verifying their identity and retries pending reports.
 It exits 2 if cleanup or a queue write fails. A mismatched service holds its slot until it can be safely
 reconciled. An uncertain run is never replayed.

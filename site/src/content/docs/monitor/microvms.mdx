@@ -39,7 +39,8 @@ under `plan.summary.hypervisor`. An override takes precedence over
 | `maintenance` | Listed in `maintenance` | No check. |
 | `exclude` | Absent | No check. |
 
-For `archive`, confirm the runner unit on the hypervisor.
+With the [CLI installed](/start/nixos/#make-the-cli-available), confirm the
+runner unit for `archive` on the hypervisor.
 
 ```sh
 vigilo check systemd --expect active microvm@archive.service
