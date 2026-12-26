@@ -1,7 +1,7 @@
 {
   "$schema": "https://nimbus-docs.com/schema/nimbus.json",
   "version": "0.10.0",
-  "lastReviewedNimbusVersion": "0.21.0",
+  "lastReviewedNimbusVersion": "0.21.1",
   "templatesTag": "templates-v0.10.0",
   "variant": "empty",
   "registry": "https://nimbus-docs.com/registry",
@@ -82,32 +82,6 @@
         "src/components/ui/api-sidebar/api-nav-filter.client.ts",
         "src/components/ui/api-sidebar/index.ts",
         "src/components/ui/api-sidebar/method.ts"
-      ]
-    },
-    {
-      "slug": "popover",
-      "type": "registry:ui",
-      "version": "0.21.0",
-      "source": "https://nimbus-docs.com/registry",
-      "hash": "sha256:1e9c5da6177a5cd296f2fcd3be00b3ff25dca92eb5259bf5f9f938b9784c929d",
-      "files": [
-        "src/components/ui/popover/Popover.astro",
-        "src/components/ui/popover/PopoverContent.astro",
-        "src/components/ui/popover/PopoverTrigger.astro",
-        "src/components/ui/popover/index.ts",
-        "src/components/ui/popover/popover.client.ts"
-      ]
-    },
-    {
-      "slug": "version-switcher",
-      "type": "registry:ui",
-      "version": "0.21.0",
-      "source": "https://nimbus-docs.com/registry",
-      "hash": "sha256:b12bbdb26b876403cddd83472c7a75653041c1722e0a283cfae4b09afd3118d2",
-      "files": [
-        "src/components/ui/version-switcher/README.md",
-        "src/components/ui/version-switcher/VersionSwitcher.astro",
-        "src/components/ui/version-switcher/index.ts"
       ]
     }
   ]

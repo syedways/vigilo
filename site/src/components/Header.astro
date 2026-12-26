@@ -13,8 +13,6 @@ import { getCollectionUrl, getSidebarSections, stripBase, withBase } from "@clou
 interface Props {
   /** Astro collection id for the current page, forwarded from DocsLayout. */
   collection?: string;
-  /** Astro entry id for the current page, forwarded from DocsLayout. */
-  entryId?: string;
   /**
    * Whether the page has a sidebar to open. When `false`, the mobile
    * menu button is hidden — pages that opted out via `sidebar: false`
@@ -24,9 +22,6 @@ interface Props {
   sections?: SidebarSection[];
 }
 
-// `entryId` is part of Props as a forward-compat hook (the version-switcher
-// recipe reads it) but the base Header doesn't use it — leave it off the
-// destructure to avoid an unused-var warning.
 const { collection, showSidebar = true, sections: sectionsProp } = Astro.props;
 
 // Normalize trailing slash so isActive matches sidebar hrefs.
@@ -92,7 +87,6 @@ const resolveSectionHref = (href: string): string =>
     </div>
 
     <div class="flex items-center gap-2 shrink-0">
-      <slot name="actions" />
       {config.search !== false && <SearchTrigger />}
       {/* Without search, the reader's single-key switch lives here. */}
       {config.search === false && <ShortcutsToggle compact />}

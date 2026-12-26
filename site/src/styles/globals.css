@@ -412,14 +412,9 @@ pre.astro-code span {
 
 /* ---- Code blocks ---- */
 
-/* Code reads left to right in every language, so a code surface keeps its
-   title bar, copy button, badge and tabs in LTR order on an RTL page. A
-   diagram's flow is drawn left to right too. */
+/* Keep the code and its controls together on right-to-left pages. */
 .nb-code-figure,
-[data-slot="code-group"],
-[data-slot="package-managers"],
-[data-nb-api-coderail],
-.diagram-stage {
+[data-nb-api-coderail] {
 	direction: ltr;
 }
 

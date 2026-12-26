@@ -18,8 +18,7 @@
 /* Vertical rhythm — every direct child gets spacing by default.
    Components can override with their own margin utilities (my-4, mt-6, etc.)
    because :where() keeps specificity at (0,1,0) and utilities come later. */
-.docs-content > :where(:not(:first-child)),
-.docs-content :where([data-nb-tabs-content]) > :where(:not(:first-child)) {
+.docs-content > :where(:not(:first-child)) {
   margin-top: 1.25rem;
 }
 
@@ -105,8 +104,7 @@
   margin-top: 1.75rem;
 }
 
-.docs-content > :where(h2:not([class]), h3:not([class]), h4:not([class])) + *,
-.docs-content :where([data-nb-tabs-content]) > :where(h2:not([class]), h3:not([class]), h4:not([class])) + * {
+.docs-content > :where(h2:not([class]), h3:not([class]), h4:not([class])) + * {
   margin-top: 0.5rem;
 }
 
@@ -194,16 +192,6 @@
    their own colors via inline styles. */
 .docs-content .nb-code-figure {
   margin: 1.5rem 0;
-}
-
-/* Inside a step, code follows its title closely: the step already spaces
-   itself from its neighbours. */
-.docs-content :where([data-step] > div) > .nb-code-figure:first-child {
-  margin-top: 0.75rem;
-}
-
-.docs-content :where([data-step] > div) > .nb-code-figure:last-child {
-  margin-bottom: 0;
 }
 
 .docs-content pre.astro-code code {
@@ -350,7 +338,7 @@
   display: none;
 }
 
-/* Trailing chevron — label left, indicator right, matching Collapsible. */
+/* Trailing chevron for native disclosure controls. */
 .docs-content :where(details:not([class]):not(.file-tree *) > summary)::after {
   content: "";
   flex-shrink: 0;

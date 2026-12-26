@@ -19,7 +19,6 @@ import { Sidebar, SidebarFilter } from "@/components/ui/sidebar";
 import { TOC, MobileTOC } from "@/components/ui/toc";
 import { Breadcrumbs } from "@/components/ui/breadcrumbs";
 import { Pagination } from "@/components/ui/pagination";
-import { ImageZoom } from "@/components/ui/image-zoom";
 import { PageActions } from "@/components/ui/page-actions";
 import ConnectMcp from "@/components/ConnectMcp.astro";
 import { Badge } from "@/components/ui/badge";
@@ -99,7 +98,7 @@ const showToc = headings !== false && (hasToc || headings.length > 0);
 
 <BaseLayout title={title} description={description} noindex={noindex || draft} markdownUrl={markdownUrl} socialImage={socialImage} socialImageAlt={socialImageAlt} locale={locale} lastUpdated={lastUpdated} head={head} collection={collection} entryId={entryId}>
   <div class="flex flex-col min-h-screen">
-    {hasHeader ? <slot name="header" /> : <Header collection={collection} entryId={entryId} showSidebar={showSidebar} />}
+    {hasHeader ? <slot name="header" /> : <Header collection={collection} showSidebar={showSidebar} />}
 
     {isCustom ? (
       <main id="main-content" tabindex="-1" transition:name="nb-content" class="flex-1" {...pagefindAttrs}>
@@ -289,8 +288,6 @@ const showToc = headings !== false && (hasToc || headings.length > 0);
     )}
 
   </div>
-
-  <ImageZoom />
 
   {showSidebar && (
     /* Mobile sidebar — native <dialog> for free focus trap, escape, backdrop. */
