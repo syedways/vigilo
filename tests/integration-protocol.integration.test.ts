@@ -1,8 +1,7 @@
 import Ajv2020 from "ajv/dist/2020";
 import { expect, it } from "bun:test";
-import { mkdtempDisposable } from "node:fs/promises";
 import { join } from "node:path";
-import { fixturePrefix, runVigilo } from "./fixtures";
+import { temporaryDirectory, runVigilo } from "./fixtures";
 
 const examples = join(import.meta.dir, "../site/src/examples/integrations");
 const python = join(examples, "python");
@@ -43,7 +42,7 @@ const offline = ["integration", "check"];
 const generate = ["integration", "request"];
 
 it("checks a normal exit status with or without a checks file or package", async () => {
-  await using fixture = await mkdtempDisposable(fixturePrefix);
+  await using fixture = await temporaryDirectory();
   const saved = manifest(fixture.path);
   await Bun.write(saved, JSON.stringify({
     id: "example.nonempty", protocol: { min: 1, max: 1 }, mode: "exit-status",
@@ -72,7 +71,7 @@ it("generates matching requests and validates piped and saved results", async ()
   expect(JSON.parse(generated.stdout)).toEqual(await Bun.file(request).json());
   expect(check(manifest(python)).stdout).toBe("valid manifest\n");
   expect(check(manifest(python), pair(request, response)).stdout).toBe(healthy);
-  await using fixture = await mkdtempDisposable(fixturePrefix);
+  await using fixture = await temporaryDirectory();
   const invalid = join(fixture.path, "out-of-range.json");
   const result = await Bun.file(response).json();
   result.results.size.measurements.length = -1;
@@ -89,7 +88,7 @@ it("generates matching requests and validates piped and saved results", async ()
 });
 
 it("selects a check without executing programs, opening inputs or leaking settings", async () => {
-  await using fixture = await mkdtempDisposable(fixturePrefix);
+  await using fixture = await temporaryDirectory();
   const path = join(fixture.path, "checks.toml");
   const marker = join(fixture.path, "started");
   await Bun.write(path, [
@@ -138,7 +137,7 @@ it("rejects ambiguous flags and mismatched modes", () => {
 });
 
 it("counts exactly 64 outputs without echoing any fixture data", async () => {
-  await using fixture = await mkdtempDisposable(fixturePrefix);
+  await using fixture = await temporaryDirectory();
   const path = manifest(fixture.path);
   const input = join(fixture.path, "request");
   const output = join(fixture.path, "response");

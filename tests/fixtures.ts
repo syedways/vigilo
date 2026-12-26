@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 export const binary = process.env.VIGILO_TEST_BINARY ?? join(import.meta.dir, "../target/.lisette/bin/vigilo");
-export const fixturePrefix = join(tmpdir(), "vigilo-integration-");
+export const temporaryDirectory = () => mkdtempDisposable(join(tmpdir(), "vigilo-integration-"));
 export const testTimeoutMs = 12_000;
 const requestTimeoutMs = 2_000;
 export const readinessLine = /^server: listening on (https?:\/\/127\.0\.0\.1:\d+)\r?\n/m;
@@ -22,57 +22,69 @@ export function runVigilo(args: string[], expectedCode = 0, input?: string) {
   return { stdout: stdout.toString(), stderr: error };
 }
 
-export function checkServer(
-  configPath: string,
-  signal: "SIGTERM" | "SIGINT",
-  check?: (address: string, reload: () => void) => Promise<void>,
-  timeout: number = processOptions.timeout,
-  env?: Record<string, string>,
-) {
-  return checkProcess("server", configPath, readinessLine, signal, check, timeout, env);
+// drain both pipes while the child can still be writing
+export async function readProcess(child: Bun.ReadableSubprocess) {
+  const [exitCode, stdout, stderr] = await Promise.all([
+    child.exited,
+    new Response(child.stdout).text(),
+    new Response(child.stderr).text(),
+  ]);
+  return { exitCode, stdout, stderr };
+}
+
+type Check = (match: string, reload: () => void, stderr: () => string) => Promise<void>;
+
+function capture(stream: ReadableStream<Uint8Array<ArrayBuffer>>, onText?: (text: string) => void) {
+  let text = "";
+  const done = stream.pipeThrough(new TextDecoderStream()).pipeTo(new WritableStream<string>({
+    write(chunk) {
+      text += chunk;
+      onText?.(text);
+    },
+  }));
+  return { done, text: () => text };
+}
+
+interface ProcessOptions {
+  signal?: "SIGTERM" | "SIGINT";
+  timeout?: number;
+  env?: Record<string, string>;
+}
+
+export function checkServer(configPath: string, check: Check, options?: ProcessOptions) {
+  return checkProcess("server", configPath, readinessLine, check, options);
 }
 
 export async function checkProcess(
   role: "server" | "agent" | "demo",
   configPath: string,
   readyLine: RegExp,
-  signal: "SIGTERM" | "SIGINT",
-  check?: (match: string, reload: () => void) => Promise<void>,
-  timeout: number = processOptions.timeout,
-  env?: Record<string, string>,
+  check: Check,
+  { signal = "SIGTERM", ...options }: ProcessOptions = {},
 ) {
-  const child = Bun.spawn([binary, role, configPath], {
-    ...processOptions,
-    env: env ? { ...processOptions.env, ...env } : processOptions.env,
-    timeout,
-  });
-  const stderr = child.stderr.text();
+  const child = Bun.spawn([binary, role, configPath], { ...processOptions, ...options });
+  const stderr = capture(child.stderr);
   const ready = Promise.withResolvers<string>();
-  let output = "";
-  const stdout = child.stdout.pipeThrough(new TextDecoderStream()).pipeTo(
-    new WritableStream<string>({
-      write(chunk) {
-        output += chunk;
-        const address = readyLine.exec(output)?.[1];
-        if (address) ready.resolve(address);
-      },
-    }),
-  );
+  const stdout = capture(child.stdout, (output) => {
+    const match = readyLine.exec(output)?.[1];
+    if (match) ready.resolve(match);
+  });
   try {
-    const address = await Promise.race([ready.promise, stdout.then(() => undefined)]);
+    const address = await Promise.race([ready.promise, stdout.done]);
     if (!address) {
-      throw new Error(`${role} did not announce readiness\n${output}${await stderr}`);
+      await stderr.done;
+      throw new Error(`${role} did not announce readiness\n${stdout.text()}${stderr.text()}`);
     }
 
-    await check?.(address, () => child.kill("SIGHUP"));
+    await check(address, () => child.kill("SIGHUP"), stderr.text);
     child.kill(signal);
-    const exitCode = await child.exited;
-    expect(exitCode, `${role} exited on ${signal}: ${await stderr}`).toBe(0);
+    const [exitCode] = await Promise.all([child.exited, stderr.done]);
+    expect(exitCode, `${role} exited on ${signal}: ${stderr.text()}`).toBe(0);
   } finally {
     if (child.exitCode === null && child.signalCode === null) {
       child.kill("SIGKILL");
     }
-    await Promise.all([child.exited, stdout, stderr]);
+    await Promise.all([child.exited, stdout.done, stderr.done]);
   }
 }
 
@@ -86,7 +98,7 @@ export async function writeToml(dir: string, filename: string, config: Record<st
   return path;
 }
 
-export async function request(address: string, path: string, options?: RequestInit) {
+export async function request(address: string, path: string, options?: BunFetchRequestInit) {
   const response = await fetch(new URL(path, address), {
     ...options,
     proxy: false,
@@ -95,7 +107,23 @@ export async function request(address: string, path: string, options?: RequestIn
   return { status: response.status, headers: response.headers, body: await response.text() };
 }
 
-export async function waitFor<T>(read: () => Promise<T | undefined>, label: string, timeout = 8_000) {
+export async function tokenFile(dir: string, name: string, token: string) {
+  const token_file = join(dir, name);
+  await Bun.write(token_file, token);
+  return { token_file };
+}
+
+export function postResults(address: string, token: string, payload: unknown) {
+  return request(address, "/api/v1/report/results", {
+    method: "POST",
+    headers: { authorization: `Bearer ${token}` },
+    body: JSON.stringify(payload),
+  });
+}
+
+type Read<T> = () => T | Promise<T>;
+
+export async function waitFor<T>(read: Read<T | undefined>, label: string, timeout = 8_000) {
   const deadline = performance.now() + timeout;
   do {
     const value = await read();
@@ -105,26 +133,35 @@ export async function waitFor<T>(read: () => Promise<T | undefined>, label: stri
   throw new Error(`timed out waiting for ${label}`);
 }
 
+export async function waitUntil(test: Read<boolean>, label: string, timeout?: number) {
+  await waitFor(async () => (await test()) || undefined, label, timeout);
+}
+
 // submit ordered evidence without waiting for probe ticks
 export async function reporter(dir: string) {
   const token = randomBytes(32).toString("hex");
-  const token_file = join(dir, "runner-token");
-  await Bun.write(token_file, token);
   const source = "runner";
   let at = Date.now() - 60_000;
   return {
-    sources: { runner: { token_file } },
+    sources: { runner: await tokenFile(dir, "runner-token", token) },
     check: { kind: "reported", source, interval: "1h", report_within: "2h" },
     async report(address: string, check: string, ...outcomes: ("failure" | "success")[]) {
       const results = outcomes.map(outcome => ({
         source, check, outcome, observed_at_ms: ++at, run_id: String(at),
       }));
-      const res = await request(address, "/api/v1/report/results", {
-        method: "POST", headers: { authorization: "Bearer " + token }, body: JSON.stringify(results),
-      });
+      const res = await postResults(address, token, results);
       expect(res.status, res.body).toBe(204);
     },
   };
+}
+
+export async function waitForAbort(signal: AbortSignal) {
+  if (signal.aborted) return;
+  await new Promise<void>(resolve => signal.addEventListener("abort", () => resolve(), { once: true }));
+}
+
+export function tcpListener(hostname = "127.0.0.1") {
+  return Bun.listen({ hostname, port: 0, socket: { data() {} } });
 }
 
 // keep the client port bound without listening so parallel workers cannot reuse it
@@ -135,7 +172,7 @@ export function tcpClient(port: number) {
 let cachedCertificate: Promise<{ cert: string; key: string }> | undefined;
 
 async function generateCertificate() {
-  await using dir = await mkdtempDisposable(fixturePrefix);
+  await using dir = await temporaryDirectory();
   const certPath = join(dir.path, "cert.pem");
   const keyPath = join(dir.path, "key.pem");
   await $`openssl req -x509 -newkey ed25519 -nodes -days 1 -subj /CN=127.0.0.1 -addext subjectAltName=IP:127.0.0.1 -keyout ${keyPath} -out ${certPath}`.quiet();

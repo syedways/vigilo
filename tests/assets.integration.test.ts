@@ -1,38 +1,43 @@
 import { $ } from "bun";
 import { describe, expect, it } from "bun:test";
-import { mkdtempDisposable, readFile } from "node:fs/promises";
+import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { gzipSync } from "node:zlib";
 
 import { historyFor, isDetail, isStatus } from "../web/model";
 import { isReadiness } from "../web/readiness";
-import { checkServer, fixturePrefix, request, testTimeoutMs, writeConfig } from "./fixtures";
+import { checkServer, request, temporaryDirectory, testTimeoutMs, writeConfig } from "./fixtures";
 
 describe("Embedded dashboard assets", () => {
   it("matches checked-in assets to tools/build-web.ts and enforces size budgets", async () => {
-    await using scratch = await mkdtempDisposable(fixturePrefix);
+    await using scratch = await temporaryDirectory();
     const built = await $`bun run tools/build-web.ts --out-dir ${scratch.path}`.quiet();
     expect(built.exitCode).toBe(0);
 
-    const sizes = new Map<string, { raw: number; gzip: number }>();
-    const scripts = ["app.js", "agents.js", "sources.js", "checks.js", "incidents.js"];
-    for (const file of [...scripts, "app.css"]) {
+    async function measure(file: string) {
       const checkedIn = await readFile(join("assets/dist", file));
       const rebuilt = await readFile(join(scratch.path, file));
       expect(Buffer.compare(checkedIn, rebuilt), `${file} drifted from web/ sources`).toBe(0);
-      sizes.set(file, { raw: checkedIn.length, gzip: gzipSync(checkedIn, { level: 9 }).length });
+      return { raw: checkedIn.length, gzip: gzipSync(checkedIn, { level: 9 }).length };
     }
-    // Includes the shared stylesheet and the renderer used on each page.
-    const budgets = new Map([
-      ["checks.js", [66, 25]], ["app.js", [52, 20]], ["sources.js", [42, 16]],
-      ["agents.js", [38, 15]], ["incidents.js", [38, 15]],
-    ]);
-    expect([...sizes.values()].reduce((sum, file) => sum + file.raw, 0)).toBeLessThanOrEqual(192 * 1024);
-    for (const script of scripts) {
-      const [rawKiB, gzipKiB] = budgets.get(script)!;
-      expect(sizes.get(script)!.raw + sizes.get("app.css")!.raw).toBeLessThanOrEqual(rawKiB * 1024);
-      expect(sizes.get(script)!.gzip + sizes.get("app.css")!.gzip).toBeLessThanOrEqual(gzipKiB * 1024);
+
+    // each page includes the shared stylesheet, which counts once toward the total.
+    const budgets = {
+      "app.js": [52, 20],
+      "agents.js": [38, 15],
+      "sources.js": [42, 16],
+      "checks.js": [66, 25],
+      "incidents.js": [38, 15],
+    } as const;
+    const styles = await measure("app.css");
+    let total = styles.raw;
+    for (const [file, [rawKiB, gzipKiB]] of Object.entries(budgets)) {
+      const script = await measure(file);
+      total += script.raw;
+      expect(script.raw + styles.raw, file).toBeLessThanOrEqual(rawKiB * 1024);
+      expect(script.gzip + styles.gzip, file).toBeLessThanOrEqual(gzipKiB * 1024);
     }
+    expect(total).toBeLessThanOrEqual(192 * 1024);
 
     const css = await readFile("web/styles.css", "utf8");
     expect(css).toContain("color-scheme: light dark");
@@ -43,7 +48,7 @@ describe("Embedded dashboard assets", () => {
   }, testTimeoutMs);
 
   it("serves embedded assets behind admin auth with ETag/304 and agrees with /api/v1/*", async () => {
-    await using fixture = await mkdtempDisposable(fixturePrefix);
+    await using fixture = await temporaryDirectory();
     const dir = fixture.path;
     const password = "dashboard-admin-secret";
     const readerToken = "ab".repeat(32);
@@ -62,7 +67,7 @@ describe("Embedded dashboard assets", () => {
     const adminHeaders = { authorization: `Basic ${btoa(`admin:${password}`)}` };
     const readerHeaders = { authorization: `Bearer ${readerToken}` };
 
-    await checkServer(configPath, "SIGTERM", async (address) => {
+    await checkServer(configPath, async (address) => {
       expect((await request(address, "/assets/app.js")).status).toBe(401);
       expect((await request(address, "/assets/app.js", { headers: readerHeaders })).status).toBe(401);
       expect((await request(address, "/assets/app.css", { headers: readerHeaders })).status).toBe(401);
@@ -76,27 +81,26 @@ describe("Embedded dashboard assets", () => {
       expect(overview.body).toContain("data-vigilo-monitor");
       expect(overview.body).toContain("data-vigilo-overview");
 
-      const cssMatch = /\/assets\/app\.css\?v=([0-9a-f]+)/.exec(overview.body);
-      const jsMatch = /\/assets\/app\.js\?v=([0-9a-f]+)/.exec(overview.body);
-      expect(cssMatch).not.toBeNull();
-      expect(jsMatch).not.toBeNull();
-      expect(cssMatch![1]).toBe(jsMatch![1]);
+      const cssVersion = /\/assets\/app\.css\?v=([0-9a-f]+)/.exec(overview.body)?.[1];
+      const jsVersion = /\/assets\/app\.js\?v=([0-9a-f]+)/.exec(overview.body)?.[1];
+      expect(jsVersion).toBeDefined();
+      expect(cssVersion).toBe(jsVersion);
 
-      const jsRes = await request(address, `/assets/app.js?v=${jsMatch![1]}`, { headers: adminHeaders });
+      const jsRes = await request(address, `/assets/app.js?v=${jsVersion}`, { headers: adminHeaders });
       expect(jsRes.status).toBe(200);
       expect(jsRes.headers.get("content-type")).toBe("text/javascript; charset=utf-8");
       expect(jsRes.headers.get("cache-control")).toBe("private, no-cache");
-      const etag = jsRes.headers.get("etag");
+      const etag = jsRes.headers.get("etag") ?? "";
       expect(etag).toMatch(/^"sha256-[0-9a-f]{16}"$/);
 
       const asset = (headers: Record<string, string>) =>
         request(address, "/assets/app.js", { headers: { ...adminHeaders, ...headers } });
       const denied = await request(address, "/assets/app.js", {
-        headers: { ...readerHeaders, "if-none-match": etag!, range: "bytes=2-9" },
+        headers: { ...readerHeaders, "if-none-match": etag, range: "bytes=2-9" },
       });
       expect(denied.status).toBe(401);
       expect(denied.headers.has("etag")).toBe(false);
-      for (const validator of [etag!, `W/${etag}`, "*"]) {
+      for (const validator of [etag, `W/${etag}`, "*"]) {
         const cached = await asset({ "if-none-match": validator });
         expect(cached.status).toBe(304);
         expect(cached.headers.get("etag")).toBe(etag);
@@ -105,7 +109,7 @@ describe("Embedded dashboard assets", () => {
       expect((await asset({ "if-match": '"stale"' })).status).toBe(412);
 
       const size = Buffer.byteLength(jsRes.body);
-      const partial = await asset({ range: "bytes=2-9", "if-range": etag! });
+      const partial = await asset({ range: "bytes=2-9", "if-range": etag });
       expect(partial.status).toBe(206);
       expect(partial.headers.get("content-range")).toBe(`bytes 2-9/${size}`);
       expect(partial.headers.get("etag")).toBe(etag);
@@ -117,24 +121,23 @@ describe("Embedded dashboard assets", () => {
       expect(stale.status).toBe(200);
       expect(stale.body).toBe(jsRes.body);
 
-      // API/UI parity against live /api/v1/status, /api/v1/checks/{id}, and /history data.
-      const statusApi: unknown = JSON.parse((await request(address, "/api/v1/status?view=summary", { headers: adminHeaders })).body);
-      if (!isStatus(statusApi)) throw new Error("Invalid dashboard StatusSnapshot");
-      expect(statusApi.checks.map(check => check.id)).toEqual(["downcheck"]);
-      expect(statusApi.agents).toEqual([{ name: "nuc", last_contact_ms: null, online: false }]);
-      const checkDetailApi: unknown = JSON.parse((await request(address, "/api/v1/checks/downcheck", { headers: adminHeaders })).body);
-      if (!isDetail(checkDetailApi)) throw new Error("Invalid dashboard CheckDetail");
-      expect(checkDetailApi.id).toBe("downcheck");
-      expect(checkDetailApi.kind).toBe("http");
-      expect(checkDetailApi.interval_ms).toBe(3_600_000);
-      const historyApi: unknown = JSON.parse((await request(address, "/api/v1/checks/downcheck/history?limit=100", { headers: adminHeaders })).body);
-      if (!historyFor("downcheck")(historyApi)) throw new Error("Invalid dashboard HistoryPage");
-      expect(Array.isArray(historyApi.samples)).toBe(true);
-      const readinessApi: unknown = JSON.parse((await request(address, "/api/v1/readiness", { headers: adminHeaders })).body);
-      if (!isReadiness(readinessApi)) throw new Error("Invalid dashboard Readiness");
-      expect(readinessApi.ready).toBe(true);
-      expect(readinessApi.storage).toBe("writable");
-      expect(readinessApi.active_probes).toBe(1);
+      async function api<T>(path: string, valid: (body: unknown) => body is T) {
+        const res = await request(address, "/api/v1" + path, { headers: adminHeaders });
+        expect(res.status, path).toBe(200);
+        const body: unknown = JSON.parse(res.body);
+        if (!valid(body)) throw new Error(`Invalid dashboard response for ${path}`);
+        return body;
+      }
+
+      const status = await api("/status?view=summary", isStatus);
+      expect(status.checks.map(check => check.id)).toEqual(["downcheck"]);
+      expect(status.agents).toEqual([{ name: "nuc", last_contact_ms: null, online: false }]);
+      const detail = await api("/checks/downcheck", isDetail);
+      expect(detail).toMatchObject({ id: "downcheck", kind: "http", interval_ms: 3_600_000 });
+      const history = await api("/checks/downcheck/history?limit=100", historyFor("downcheck"));
+      expect(Array.isArray(history.samples)).toBe(true);
+      const readiness = await api("/readiness", isReadiness);
+      expect(readiness).toMatchObject({ ready: true, storage: "writable", active_probes: 1 });
 
       const agentsPage = await request(address, "/agents", { headers: adminHeaders });
       expect(agentsPage.status).toBe(200);
@@ -145,7 +148,7 @@ describe("Embedded dashboard assets", () => {
       expect(sourcesPage.body).toContain("No sources configured.");
       for (const [page, name] of [[agentsPage, "agents"], [checksPage, "checks"], [sourcesPage, "sources"]] as const) {
         const path = "/assets/" + name + ".js";
-        expect(page.body).toContain(path + "?v=" + jsMatch![1]);
+        expect(page.body).toContain(path + "?v=" + jsVersion);
         expect(page.body).not.toContain("/assets/app.js");
         expect((await request(address, path, { headers: readerHeaders })).status).toBe(401);
         const script = await request(address, path, { headers: adminHeaders });
