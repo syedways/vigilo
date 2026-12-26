@@ -708,16 +708,17 @@ fn check_list<T>(
   let Some(history) = history_opt else {
     return Ok([])
   }
-  let statuses = history.statuses(samples, now).map_err(storage_unavailable)?
-  Ok(statuses.map(|status| CheckInfo {
-    id: status.id,
-    name: status.name,
-    kind: probe_kind_code(status.kind),
-    group: status.group,
-    link: status.link,
-    stale: status.stale,
-    latest: status.latest.map(project),
-  }))
+  history
+    .map_statuses(samples, now, |status| CheckInfo {
+      id: status.id,
+      name: status.name,
+      kind: probe_kind_code(status.kind),
+      group: status.group,
+      link: status.link,
+      stale: status.stale,
+      latest: status.latest.map(project),
+    })
+    .map_err(storage_unavailable)
 }
 
 fn agent_contacts(

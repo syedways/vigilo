@@ -295,17 +295,19 @@ fn latest_samples_use_insertion_order_within_retention() -> Result<(), error> {
   defer db.Close()
   let ctx = context.Background()
   let _ = db.Exec(
-    "INSERT INTO check_results(check_name,source,checked_at_ms,duration_ms,outcome)
-     VALUES ('a','server',4102444800001,1,'up'),
-            ('b','server',4102444800000,2,'up'),
-            ('a','server',4102444800000,3,'up'),
-            ('a','server',0,4,'up'),
-            ('expired','server',0,5,'up')",
+    "INSERT INTO check_results(check_name,source,checked_at_ms,duration_ms,outcome,status_code)
+     VALUES ('a','server',4102444800001,1,'up',NULL),
+            ('b','server',4102444800000,2,'up',NULL),
+            ('a','server',4102444800000,3,'up',200),
+            ('a','server',0,4,'up',NULL),
+            ('expired','server',0,5,'up',NULL)",
   )?
   let latest = latest_samples(db, ctx, ["pending", "a", "expired", "b"])?
   assert latest.length() == 2
   assert latest["a"].duration_ms == 3
+  assert latest["a"].status_code == Some(200)
   assert latest["b"].duration_ms == 2
+  assert latest["b"].status_code.is_none()
   let single = latest_samples(db, ctx, ["a"])?
   assert single.get("a") == latest.get("a")
 
