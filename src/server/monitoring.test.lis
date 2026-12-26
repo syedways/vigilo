@@ -144,11 +144,14 @@ fn check_snapshot_reuses_selected_history_and_keeps_pending_checks() -> Result<(
   assert rendered.samples[0].tls_expires_at == "2027-01-15T08:00:00.000Z"
   assert rendered.samples[1].reason == "Timed out"
   assert rendered.samples[1].detail == "probe timed out"
+  reads = 0
   let inventory = check_snapshot(history, context.Background(), "", || now)?
+  assert reads == 1
   assert inventory.selected == ""
   assert inventory.checks.length() == 2
   assert inventory.samples.is_empty()
-  assert inventory.checks[0].latest.is_some()
+  assert inventory.checks[0].latest == first.latest
+  assert inventory.checks[1].latest.is_none()
   Ok(())
 }
 

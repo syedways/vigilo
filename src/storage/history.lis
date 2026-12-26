@@ -127,13 +127,14 @@ pub struct Page<T> {
   pub next_before: Option<int64>,
 }
 
+const SAMPLE_COLUMNS = "source, checked_at_ms, duration_ms, outcome, reason, status_code, tls_expires_at_ms, detail, result"
+
 pub fn history_page(
   db: Reader,
   ctx: context.Context,
   request: HistoryQuery,
 ) -> Result<Page<Sample>, error> {
-  let base = "SELECT id, source, checked_at_ms, duration_ms, outcome, reason, status_code, tls_expires_at_ms, detail, result
-     FROM check_results"
+  let base = f"SELECT id, {SAMPLE_COLUMNS} FROM check_results"
   let filters = [
     condition("check_name = ?", Some(request.name)),
     condition(
@@ -143,6 +144,42 @@ pub fn history_page(
     condition("id < ?", request.before),
   ]
   read_page(db, ctx, base, filters, request.limit, scan_sample)
+}
+
+// seek the newest retained row per name, even when the clock moved backwards.
+pub fn latest_samples(
+  db: Reader,
+  ctx: context.Context,
+  names: Slice<string>,
+) -> Result<mut Map<string, Sample>, error> {
+  let mut samples = Map.new<string, Sample>()
+  let (query, arg) = match names {
+    [] => return Ok(samples),
+    [name] => (
+      f"SELECT check_name, {SAMPLE_COLUMNS} FROM check_results
+        WHERE check_name = ? AND checked_at_ms >= ? ORDER BY id DESC LIMIT 1",
+      name,
+    ),
+    _ => (
+      f"SELECT check_name, {SAMPLE_COLUMNS}
+        FROM json_each(?) AS names
+        JOIN check_results AS sample ON sample.id = (
+          SELECT id FROM check_results
+          WHERE check_name = names.value AND checked_at_ms >= ?
+          ORDER BY id DESC LIMIT 1
+        )",
+      json.Marshal(names)? as string,
+    ),
+  }
+  let cutoff = retention_cutoff(time.Now().UnixMilli())
+  let mut rows = db.QueryContext(ctx, query, arg, cutoff)?
+  defer rows.Close()
+  while rows.Next() {
+    let (name, sample) = scan_sample<string>(rows)?
+    samples[name] = sample
+  }
+  if let Some(err) = rows.Err() { return Err(err) }
+  Ok(samples)
 }
 
 // method names must match database/sql.DB.
@@ -214,32 +251,49 @@ fn read_page<T: Zeroable>(
   Ok(Page { items, next_before })
 }
 
-fn scan_sample(row: mut RowScanner) -> Result<(int64, Sample), error> {
-  let mut id: int64 = 0
-  let mut sample = Sample { .. }
-  let mut reason: sql.Null<string> = sql.Null { .. }
-  let mut status_code: sql.Null<int> = sql.Null { .. }
-  let mut tls_expires_at_ms: sql.Null<int64> = sql.Null { .. }
-  let mut detail: sql.Null<string> = sql.Null { .. }
-  let mut result: sql.Null<string> = sql.Null { .. }
+// the first column is a history cursor or a check name.
+struct SampleRow<K> {
+  key: K,
+  source: string,
+  checked_at_ms: int64,
+  duration_ms: int64,
+  outcome: string,
+  reason: sql.Null<string>,
+  status_code: sql.Null<int>,
+  tls_expires_at_ms: sql.Null<int64>,
+  detail: sql.Null<string>,
+  result: sql.Null<string>,
+}
+
+fn scan_sample<K: Zeroable>(row: mut RowScanner) -> Result<(K, Sample), error> {
+  let mut data: SampleRow<K> = SampleRow { .. }
   row.Scan(
-    &id,
-    &sample.source,
-    &sample.checked_at_ms,
-    &sample.duration_ms,
-    &sample.outcome,
-    &reason,
-    &status_code,
-    &tls_expires_at_ms,
-    &detail,
-    &result,
+    &data.key,
+    &data.source,
+    &data.checked_at_ms,
+    &data.duration_ms,
+    &data.outcome,
+    &data.reason,
+    &data.status_code,
+    &data.tls_expires_at_ms,
+    &data.detail,
+    &data.result,
   )?
-  sample.result = decode_result(result)?
-  sample.reason = from_sql_null(reason)
-  sample.status_code = from_sql_null(status_code)
-  sample.tls_expires_at_ms = from_sql_null(tls_expires_at_ms)
-  sample.detail = from_sql_null(detail)
-  Ok((id, sample))
+  let result = decode_result(data.result)?
+  Ok((
+    data.key,
+    Sample {
+      source: data.source,
+      checked_at_ms: data.checked_at_ms,
+      duration_ms: data.duration_ms,
+      outcome: data.outcome,
+      reason: from_sql_null(data.reason),
+      status_code: from_sql_null(data.status_code),
+      tls_expires_at_ms: from_sql_null(data.tls_expires_at_ms),
+      detail: from_sql_null(data.detail),
+      result,
+    },
+  ))
 }
 
 fn encode_result(result: Option<agent.Report>) -> Result<Option<string>, error> {

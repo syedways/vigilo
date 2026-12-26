@@ -284,6 +284,36 @@ fn recent_history_is_bounded_and_expired_results_are_pruned() -> Result<(), erro
 }
 
 #[test]
+fn latest_samples_use_insertion_order_within_retention() -> Result<(), error> {
+  let mut db = memory_database()?
+  defer db.Close()
+  let ctx = context.Background()
+  let _ = db.Exec(
+    "INSERT INTO check_results(check_name,source,checked_at_ms,duration_ms,outcome)
+     VALUES ('a','server',4102444800001,1,'up'),
+            ('b','server',4102444800000,2,'up'),
+            ('a','server',4102444800000,3,'up'),
+            ('a','server',0,4,'up'),
+            ('expired','server',0,5,'up')",
+  )?
+  let latest = latest_samples(db, ctx, ["pending", "a", "expired", "b"])?
+  assert latest.length() == 2
+  assert latest["a"].duration_ms == 3
+  assert latest["b"].duration_ms == 2
+  let single = latest_samples(db, ctx, ["a"])?
+  assert single.get("a") == latest.get("a")
+
+  let (canceled, cancel) = context.WithCancel(ctx)
+  cancel()
+  assert latest_samples(db, canceled, ["a", "b"]).is_err()
+  let _ = db.Exec(
+    "UPDATE check_results SET result = 'invalid' WHERE check_name = 'b'",
+  )?
+  assert latest_samples(db, ctx, ["a", "b"]).is_err()
+  Ok(())
+}
+
+#[test]
 fn failed_migration_rolls_back_schema_and_version() -> Result<(), error> {
   let dir = os.MkdirTemp("", "vigilo-rollback-")?
   defer {

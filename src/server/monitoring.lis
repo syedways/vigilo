@@ -90,7 +90,8 @@ impl History {
     ids: Slice<string>,
     selected: Option<string>,
   ) -> Result<CheckSamples, error> {
-    let mut probes = Map.new<string, storage.Sample>()
+    let mut selected_probe = None
+    let mut native = Slice.new<string>()
     let mut reported = Slice.new<string>()
     let samples = match selected {
       Some(id) => check_history(self, ctx, id)?,
@@ -100,22 +101,17 @@ impl History {
       let Some(check) = self.checks.get(id) else {
         continue
       }
-      if let Probe.Reported { .. } = check.probe {
-        reported = reported.append(id)
-        continue
+      match check.probe {
+        Probe.Reported { .. } => reported = reported.append(id),
+        _ if selected == Some(id) => selected_probe = Some(id),
+        _ => native = native.append(id),
       }
-      let latest = if selected == Some(id) {
-        samples.get(0)
-      } else {
-        latest_sample(self, ctx, id)?
-      }
-      if let Some(sample) = latest { probes[id] = sample }
     }
-    let jobs = if reported.is_empty() {
-      Map.new<string, storage.JobState>()
-    } else {
-      storage.read_job_states(self.db, ctx, reported)?
+    let mut probes = storage.latest_samples(self.db, ctx, native)?
+    if let (Some(id), [sample, ..]) = (selected_probe, samples) {
+      probes[id] = sample
     }
+    let jobs = storage.read_job_states(self.db, ctx, reported)?
     Ok(CheckSamples { probes, jobs, selected: samples })
   }
 
@@ -211,15 +207,6 @@ fn check_history(
   name: string,
 ) -> Result<Slice<storage.Sample>, error> {
   Ok(storage.history_page(history.db, ctx, storage.recent(name))?.items)
-}
-
-fn latest_sample(
-  history: History,
-  ctx: context.Context,
-  name: string,
-) -> Result<Option<storage.Sample>, error> {
-  let query = storage.HistoryQuery { name, limit: 1, before: None }
-  Ok(storage.history_page(history.db, ctx, query)?.items.get(0))
 }
 
 fn check_snapshot(
