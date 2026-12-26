@@ -127,13 +127,15 @@ struct Mount { path: string, fs_type: string, source: string }
 
 fn decode_mount(value: string) -> Option<string> {
   if value == "" || strings.ContainsAny(value, "\t\0") { return None }
-  let mut rest = value
-  let mut decoded = ""
-  loop {
-    let (prefix, tail, escaped) = strings.Cut(rest, "\\")
-    if !escaped { return Some(decoded + prefix) }
-    if tail.length() < 3 { return None }
-    let character = match tail.bytes()[..3] as string {
+  let (prefix, tail, escaped) = strings.Cut(value, "\\")
+  if !escaped { return Some(value) }
+  let mut decoded = strings.Builder { .. }
+  decoded.Grow(value.length())
+  let _ = decoded.WriteString(prefix)
+  for part in strings.SplitSeq(tail, "\\") {
+    let bytes = part.bytes()
+    if bytes.length() < 3 { return None }
+    let character = match bytes[..3] as string {
       "040" => " ",
       "043" => "#",
       "011" => "\t",
@@ -141,9 +143,10 @@ fn decode_mount(value: string) -> Option<string> {
       "134" => "\\",
       _ => return None,
     }
-    decoded += prefix + character
-    rest = tail.bytes()[3..] as string
+    let _ = decoded.WriteString(character)
+    let _ = decoded.Write(bytes[3..])
   }
+  Some(decoded.String())
 }
 
 fn has_mount_mode(options: string) -> bool {

@@ -13,14 +13,14 @@ fn modification_deadline_is_inclusive() {
 
 #[test]
 fn mount_identity_uses_the_visible_mount_id_and_decodes_fields_once() {
-  let row = "42 3 0:7 /sub\\040dir /with\\040space rw shared:5 - fuse\\011type\\043 a\\134040b\\012\\043 rw"
+  let row = "42 3 0:7 /sub\\040dir /with\\040space rw shared:5 - fuse\\011type\\043 \\040café\\134040b\\012\\043 rw"
   let assert Some(mount) = mounted_at(
     "7 1 0:8 / /with\\040space rw - ext4 other rw\n" + row,
     42,
   )
   assert mount.path == "/with space"
   assert mount.fs_type == "fuse\ttype#"
-  assert mount.source == "a\\040b\n#"
+  assert mount.source == " café\\040b\n#"
   for invalid in [
     "",
     row + "\n" + row,
@@ -38,6 +38,7 @@ fn mount_identity_uses_the_visible_mount_id_and_decodes_fields_once() {
     "42 3 0:7 / /mnt\\777 rw - ext4 disk rw",
     "42 3 0:7 / /mnt rw - ext4\\777 disk rw",
     "42 3 0:7 / /mnt rw - ext4 source\\12 rw",
+    "42 3 0:7 / /mnt rw - ext4 source\\040\\ rw",
     "42 3 0:7 / /mnt rw - ext4 source\\777 rw",
   ] {
     assert mounted_at(invalid, 42).is_none()
