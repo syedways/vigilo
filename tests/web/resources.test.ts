@@ -195,6 +195,32 @@ describe("Resources", () => {
     expect(get('[data-focus="resource-check"]').getAttribute("href")).toBe("/checks?check=alpha");
   });
 
+  it.each(["slider", "table"])("keeps the default metric under %s inspection when a rate first appears", async (mode) => {
+    using ui = createDomHarness("resources", base+"?resource=alpha&window=1h");
+    const data = series();
+    const cpu = data.series[0]!;
+    data.series = [{ ...cpu, metric: "memory_pressure" }];
+    const handle = ui.start(async path => jsonResponse(path === "/api/v1/resources" ? list(host) : data));
+    await nextTurn();
+    const slider = () => get<HTMLInputElement>("#resource-sample");
+    const table = () => get<HTMLDetailsElement>(".resource-plot details");
+    if (mode === "slider") {
+      slider().value = "56";
+      slider().dispatchEvent(new Event("input"));
+    } else {
+      table().open = true;
+      table().dispatchEvent(new Event("toggle"));
+    }
+    data.series.push(cpu);
+    await handle.refresh();
+    expect(get(".resource-plot h3").textContent).toBe("Memory pressure");
+    if (mode === "slider") expect(slider().value).toBe("56");
+    else expect(table().open).toBe(true);
+    await clickAndWait(get('[data-focus="metric:cpu_utilization"]'));
+    expect(get(".resource-plot h3").textContent).toBe("CPU utilization");
+    expect(table().open).toBe(false);
+  });
+
   it("shows capacity, inodes, an exceeded quota, and mount mode without inventing unavailable history", async () => {
     using ui = createDomHarness("resources",base+"?resource=archive&window=1h");
     ui.start(async path => jsonResponse(path === "/api/v1/resources" ? list(volume) : {
@@ -257,6 +283,31 @@ describe("Resources", () => {
     await handle.refresh();
     expect(ui.main.childNodes).toHaveLength(0);
     expect(ui.banner.hidden).toBe(false);
+  });
+
+  it("keeps the next link connected while an earlier navigation finishes", async () => {
+    using ui = createDomHarness("resources",base+"?window=1h");
+    const first = Promise.withResolvers<Response>();
+    const started = Promise.withResolvers<void>();
+    ui.start(async path => {
+      if (path === "/api/v1/resources") return jsonResponse(list(host, guest));
+      if (path.includes("/alpha?")) { started.resolve(); return first.promise; }
+      return jsonResponse({...series(), id:"vm", scope:"guest", series:[]});
+    });
+    await nextTurn();
+    get('[data-focus="open:alpha"]').click();
+    await started.promise;
+    const next = get('[data-focus="open:vm"]');
+    next.dispatchEvent(new Event("pointerdown", { bubbles: true }));
+    first.resolve(jsonResponse(series()));
+    await nextTurn();
+    expect(next.isConnected).toBe(true);
+    next.dispatchEvent(new Event("pointerup", { bubbles: true }));
+    next.click();
+    await new Promise(window.requestAnimationFrame.bind(window));
+    await nextTurn();
+    expect(get("#resource-heading").textContent).toContain("Runner");
+    expect(document.querySelector(".resource-plot")).toBeNull();
   });
 
   it("discards out-of-order navigation completions and preserves guest-to-service links", async () => {

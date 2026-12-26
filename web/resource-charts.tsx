@@ -67,6 +67,20 @@ export function spark(series: Series) {
 }
 
 export type Inspection = { key: string; at: number; value: number | null };
+
+function chartKey(history: ResourceHistory, series: Series) {
+  return history.id + ":" + history.step_ms + ":" + series.metric;
+}
+
+function tableOpen(key: string) {
+  return document.getElementById("resource-values-" + key)?.closest("details")?.open;
+}
+
+export function inspecting(history: ResourceHistory, series: Series, previous?: Inspection) {
+  const key = chartKey(history, series);
+  return previous?.key === key || tableOpen(key);
+}
+
 export function historyChart(
   history: ResourceHistory,
   series: Series,
@@ -75,7 +89,7 @@ export function historyChart(
 ) {
   const { observed_at_ms: times, start_at_ms: start, step_ms: step } = history;
   const { values, unit, metric, count, minimum, maximum, mean } = series;
-  const key = history.id + ":" + step + ":" + metric;
+  const key = chartKey(history, series);
   const label = metrics[metric][0];
   // Missing readings have no sample to match. Keep their time in view as
   // the window slides, until it expires or a measurement fills the gap.
@@ -148,7 +162,7 @@ export function historyChart(
   }
   // A refresh needs the open table in the DOM before restoring selection,
   // keyboard focus and scroll. Keep closed tables lazy.
-  if (document.getElementById(summaryId)?.closest("details")?.open) {
+  if (tableOpen(key)) {
     alternative.open = true;
     fillTable();
   }

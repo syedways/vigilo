@@ -19,7 +19,7 @@ import {
   scopes,
   windows,
 } from "./resource-api";
-import { type Inspection, exactReading, historyChart, reading, spark } from "./resource-charts";
+import { type Inspection, exactReading, historyChart, inspecting, reading, spark } from "./resource-charts";
 
 const order = Object.keys(metrics).filter((key) => named(metrics, key));
 const sortOptions = {
@@ -129,7 +129,9 @@ function detailView(
   remember: (value?: Inspection) => void,
 ) {
   const series = order.flatMap((key) => data.series.filter((s) => s.metric === key));
-  const selected = series.find((s) => s.metric === request) ?? series[0];
+  // A new rate can appear before the metric already being inspected.
+  const selected =
+    series.find((s) => s.metric === request) ?? series.find((s) => inspecting(data, s, inspection)) ?? series[0];
   return (
     <section class="check-detail" data-owner={"detail:" + row.id}>
       <div class="history-header">
@@ -474,7 +476,7 @@ export function initResources(doc: Document = document, fetchFn: FetchPage = fet
           snapshot = view;
           bindings = next;
         };
-        if (pointer && !navigate) pending = apply;
+        if (pointer) pending = apply;
         else apply();
       } catch (error) {
         if (!signal.aborted && navigate) {
