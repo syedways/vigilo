@@ -68,7 +68,7 @@ const PAGE = "<!doctype html>
   <div class='footbar'>
     <a class='brand' href='/' aria-label='Vigilo home'><span class='sr-only'>Vigilo</span></a>
     <div>
-      <a href='__DOCS_URL__/' rel='noopener noreferrer'>Docs</a>
+      <a href='__DOCS_URL__/start/introduction/' rel='noopener noreferrer'>Docs</a>
       <a href='__DOCS_URL__/api/' rel='noopener noreferrer'>API reference</a>
       <a href='https://github.com/syedways/vigilo' rel='noopener noreferrer'>GitHub</a>
       <a href='#top'>Back to Top</a>
