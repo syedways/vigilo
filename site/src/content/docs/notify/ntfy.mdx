@@ -1,0 +1,87 @@
+---
+title: Send alerts to ntfy
+description: Subscribe to a topic and verify opening and recovery messages on a hosted or self-hosted ntfy server.
+aiGenerated: true
+---
+
+Use [ntfy](https://ntfy.sh/) to receive incident messages on a phone or
+in a browser. For access controls, use a server that restricts who can
+publish and subscribe.
+
+## Choose a topic
+
+Anyone who knows a public topic name can publish to it or subscribe.
+Use an unpredictable name and keep it private. Messages can contain
+check labels, incident IDs, failure details and HTTP status codes.
+
+On the server, generate a new topic in a private directory. This example
+assumes `/run/secrets` exists and the account running the command can write
+there. Keep a protected copy in your secret manager for the next boot.
+
+```sh
+umask 077
+openssl rand -hex 24 > /run/secrets/vigilo-ntfy-topic
+```
+
+Vigilo accepts ASCII letters, digits, hyphens and underscores and strips
+one trailing LF or CRLF. Read the file privately and subscribe to the
+exact topic in the ntfy app.
+
+## Configure the destination
+
+Replace `https://monitor.example.org` with your dashboard origin. Leave the
+path empty or use `/` so the notification opens the incident directly.
+Give the server account read access to the topic file.
+
+```toml
+[server.notifications.phone]
+kind = "ntfy"
+base_url = "https://ntfy.sh"
+topic_file = "/run/secrets/vigilo-ntfy-topic"
+priority = 4
+click_url = "https://monitor.example.org"
+on = ["open", "recover"]
+```
+
+For self-hosted ntfy, change `base_url`. If your server requires a bearer
+token, add `token_file = "/run/secrets/vigilo-ntfy-token"`. For systemd
+credentials, use `topic_credential` and `token_credential` instead of file
+paths.
+
+On NixOS, supply root-owned files with mode `0600`. The module passes them
+through systemd credentials. Use `tokenFile` for a bearer token.
+
+```nix
+services.vigilo.server.notifications.phone = {
+  kind = "ntfy";
+  baseUrl = "https://ntfy.sh";
+  topicFile = "/run/secrets/vigilo-ntfy-topic";
+  priority = 4;
+  clickUrl = "https://monitor.example.org";
+  on = [ "open" "recover" ];
+};
+```
+
+Priority defaults to 3 and ranges from 1 to 5. To receive
+[reminders](/concepts/incidents/), configure an interval and add
+`"reminder"` to `on`.
+
+## Verify receipt
+
+For standalone TOML, run `vigilo notification test phone /etc/vigilo/vigilo.toml`
+with your actual path. Expect **[TEST] Vigilo** on the subscribed device.
+Apply your configuration and restart the server.
+
+For an end-to-end test, use a separate topic and a disposable check
+with both thresholds set to 1. Stop the target. Confirm **Incidents**
+shows a sent notification and that your device received it. Follow the
+link to the incident. Restore the target and verify a recovery message.
+At a test receiver, compare the `Title`, `Priority`, `Click` and
+`X-Vigilo-Event-Id` headers. The two events have distinct IDs.
+
+## Rotate the topic
+
+On a live restart, Vigilo fails pending notifications if the topic or base
+URL changed. Let pending deliveries finish, subscribe clients to the new
+topic, then update the server’s secret and restart. Rotating only the
+ntfy bearer token preserves pending retries.

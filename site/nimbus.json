@@ -1,0 +1,88 @@
+{
+  "$schema": "https://nimbus-docs.com/schema/nimbus.json",
+  "version": "0.10.0",
+  "lastReviewedNimbusVersion": "0.21.1",
+  "templatesTag": "templates-v0.10.0",
+  "variant": "empty",
+  "registry": "https://nimbus-docs.com/registry",
+  "site": {
+    "template": "docs",
+    "api": {
+      "spec": "public/openapi.json"
+    }
+  },
+  "install": {
+    "root": "src",
+    "aliases": {
+      "@/*": "src/*"
+    }
+  },
+  "components": [
+    {
+      "slug": "api-code-rail",
+      "type": "registry:ui",
+      "version": "0.21.0",
+      "source": "https://nimbus-docs.com/registry",
+      "hash": "sha256:e8a8106063fcbcd899d35adea042639494c19aba64e7a320f6f0e52bde127be4",
+      "files": [
+        "src/components/ui/api-code-rail/ApiCodeRail.astro",
+        "src/components/ui/api-code-rail/code-rail.client.ts",
+        "src/components/ui/api-code-rail/code-rail.css",
+        "src/components/ui/api-code-rail/index.ts"
+      ]
+    },
+    {
+      "slug": "api-field-row",
+      "type": "registry:ui",
+      "version": "0.21.0",
+      "source": "https://nimbus-docs.com/registry",
+      "hash": "sha256:8c33225945d89bd808d46829a51ec7bc41c0a5752bb6cadd34d6f6c46ca6d711",
+      "files": [
+        "src/components/ui/api-field-row/ApiFieldList.astro",
+        "src/components/ui/api-field-row/ApiFieldRow.astro",
+        "src/components/ui/api-field-row/ApiUnionExplorer.astro",
+        "src/components/ui/api-field-row/api-field-row.client.ts",
+        "src/components/ui/api-field-row/field-list.css",
+        "src/components/ui/api-field-row/index.ts",
+        "src/components/ui/api-field-row/type-display.ts"
+      ]
+    },
+    {
+      "slug": "api-layout",
+      "type": "registry:ui",
+      "version": "0.21.0",
+      "source": "https://nimbus-docs.com/registry",
+      "hash": "sha256:1186c69047e3b6f485a37dcb37d6314c00826a6e05f58bcc299dfca1b903dc2d",
+      "files": [
+        "src/components/ui/api-layout/ApiBody.astro",
+        "src/components/ui/api-layout/ApiEndpointCard.astro",
+        "src/components/ui/api-layout/ApiHome.astro",
+        "src/components/ui/api-layout/ApiHomeChunk.astro",
+        "src/components/ui/api-layout/ApiLayout.astro",
+        "src/components/ui/api-layout/ApiOperationList.astro",
+        "src/components/ui/api-layout/ApiScalarType.astro",
+        "src/components/ui/api-layout/auth.ts",
+        "src/components/ui/api-layout/home.ts",
+        "src/components/ui/api-layout/index.ts",
+        "src/components/ui/api-layout/request-examples.client.ts",
+        "src/components/ui/api-layout/responses.client.ts"
+      ]
+    },
+    {
+      "slug": "api-sidebar",
+      "type": "registry:ui",
+      "version": "0.21.0",
+      "source": "https://nimbus-docs.com/registry",
+      "hash": "sha256:79c90373ceff15ae1c76d4d0a9fb0b7fd3a54a9c499982770dfb913e41b2617e",
+      "files": [
+        "src/components/ui/api-sidebar/ApiMethodChip.astro",
+        "src/components/ui/api-sidebar/ApiSidebar.astro",
+        "src/components/ui/api-sidebar/ApiSidebarItem.astro",
+        "src/components/ui/api-sidebar/ApiSidebarPanel.astro",
+        "src/components/ui/api-sidebar/api-nav-filter.client.ts",
+        "src/components/ui/api-sidebar/index.ts",
+        "src/components/ui/api-sidebar/method.ts"
+      ]
+    }
+  ]
+}

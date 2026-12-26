@@ -1,0 +1,25 @@
+---
+import type { ImageMetadata } from "astro";
+
+interface Props {
+  images: Record<"light" | "dark", { desktop: ImageMetadata; phone?: ImageMetadata }>;
+  alt: string;
+}
+
+const { images, alt } = Astro.props;
+---
+
+{Object.entries(images).map(([mode, { desktop, phone }]) => (
+  <picture data-theme={mode}>
+    {phone && <source media="(max-width: 40rem)" srcset={phone.src} width={phone.width} height={phone.height} />}
+    <img src={desktop.src} width={desktop.width} height={desktop.height} alt={alt} loading="lazy" />
+  </picture>
+))}
+
+<style>
+  :global(:root:not([data-mode="dark"])) [data-theme="dark"],
+  :global([data-mode="dark"]) [data-theme="light"] { display: none; }
+  picture { display: contents; }
+  source { display: none; }
+  img { width: auto; height: auto; max-width: 100%; max-height: 100%; border-radius: .75rem; }
+</style>

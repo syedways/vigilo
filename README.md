@@ -1,5 +1,5 @@
 <h1 align="center">
-  <img src="site/public/vigilo.svg" width="80" alt=""><br>
+  <img src="site/public/favicon.svg" width="80" alt=""><br>
   Vigilo
 </h1>
 
@@ -8,7 +8,7 @@
 <p align="center">
   <a href="#quick-start">Quick start</a> ·
   <a href="https://vigilo.syed.page/">Documentation</a> ·
-  <a href="https://vigilo.syed.page/reference/http-api/">HTTP API</a> ·
+  <a href="https://vigilo.syed.page/reference/monitoring-api/">HTTP API</a> ·
   <a href="CONTRIBUTING.md">Contributing</a> ·
   <a href="LICENSE">MIT License</a>
 </p>
@@ -32,10 +32,10 @@ to stop it and remove the temporary database.
 ## Features
 
 - Track availability and response times for HTTP endpoints and TCP ports.
-- See when agents last checked in and [monitor systemd services, files, and mounts](https://vigilo.syed.page/guides/source-plan/).
-- Find out when a [scheduled backup](https://vigilo.syed.page/guides/job-completion/) fails or misses its reporting deadline.
-- [Run a custom check](https://vigilo.syed.page/docs/run-on-nixos/#schedule-a-script) using a script’s exit status.
-- Follow incidents from failure to recovery and [send notifications](https://vigilo.syed.page/reference/configuration/#actions) via ntfy or webhooks.
+- See when agents last checked in and [monitor systemd services, files, and mounts](https://vigilo.syed.page/reference/source-plans/).
+- Find out when a [scheduled backup](https://vigilo.syed.page/monitor/jobs/) fails or misses its reporting deadline.
+- [Run a custom check](https://vigilo.syed.page/monitor/scripts/) using a script’s exit status.
+- Follow incidents from failure to recovery and [send notifications](https://vigilo.syed.page/reference/server/#actions) via ntfy or webhooks.
 
 The server and agent share one binary. The server includes the live dashboard
 and HTTP API, reads its configuration from TOML, and stores results in SQLite.
@@ -53,8 +53,8 @@ vigilo server monitor/vigilo.toml
 Open <http://127.0.0.1:8080/> and sign in as `admin` with the password in
 `monitor/admin.password`. Keep that file private.
 
-See the [local setup guide](https://vigilo.syed.page/docs/try-locally/)
-or [deploy on NixOS](https://vigilo.syed.page/docs/introduction/#deploy-on-nixos).
+See the [local setup guide](https://vigilo.syed.page/start/first-website/)
+or [deploy on NixOS](https://vigilo.syed.page/start/nixos/).
 
 ## Contributing
 

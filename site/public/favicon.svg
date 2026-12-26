@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="32" height="32" role="img" aria-label="Vigilo">
+  <style>@media (prefers-color-scheme: dark){.tower{fill:#d7efe1}}</style>
+  <g class="tower" fill="#0b3d30">
+    <path d="M8 0 13 2.6V3H12V6H13V7H3V6H4V3H3V2.6Z"/>
+    <path d="M2.5 6 4.5 10H3.6L5 13H0L1.4 10H.5ZM13.5 6 15.5 10H14.6L16 13H11L12.4 10H11.5Z"/>
+    <path d="M2 12 6.7 14 4.5 6H6L8 13 10 6H11.5L9.3 14 14 12V13.5L8 16 2 13.5Z"/>
+  </g>
+  <path fill="#ffc15b" d="M5 3H11V5H5Z"/>
+</svg>

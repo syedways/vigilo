@@ -1,0 +1,80 @@
+---
+title: Read the dashboard
+description: Locate failures, compare probe history, and tell an offline agent from an overdue result.
+aiGenerated: true
+---
+
+Start on **Overview**. Check **Updated** before reading the counts. When the
+page loses contact, the last data you saw can be older than the problem
+you’re investigating.
+
+| Question | Where to look |
+| --- | --- |
+| What needs attention now? | On **Overview**, choose **Needs attention**. Switch to **By group** to see whether failures cluster together. |
+| How long has a website been slow? | In **Checks**, select the website. Compare **Probe durations**, **Failure breakdown** and **History**. |
+| Did the outage trigger an alert? | Open the record in [Incidents](/operate/investigate/) and inspect the attempts. |
+| Did a job finish on time? | In **Sources**, compare **Observed**, **Last success** and the [two deadlines](/operate/missing-reports/). |
+| Is a machine still checking in? | In **Agents**, compare **Last contact** with the configured offline threshold. **Never seen** means the server has no contact on record. |
+
+An agent can be online while a job on that host has stopped reporting.
+A source can also report results without running an agent.
+
+## Narrow the list
+
+On **Overview**, **Needs attention** includes stale checks and overdue
+reports. Choose **By group** and expand a group to see its members.
+Checks with no group appear under **Ungrouped**. Search and filters
+affect the check list. **Latest open incidents** still shows the three
+most recent open incidents across all checks.
+
+In **Sources**, search by source or check ID. Matching ignores case.
+A check can appear under several filters.
+
+- **Failures** includes a failed job, an unhealthy local target or a
+  collector that couldn’t get a result (`unavailable`).
+- **Missing reports** shows checks past **Report due**. Compare the
+  source’s **Last delivery** with the check’s **Observed** time to
+  spot late arrivals.
+- **Overdue successes** shows checks past **Success due**.
+
+Select a check ID for its history. Choose **All** and clear the search
+to see every source, including those without expected checks.
+
+## Read a check’s history
+
+Open **Checks** and search by name, ID or group. If you already have a
+check open, **Find a check** jumps to the search box. Select a check to
+see its settings, latest result and recent samples.
+
+**Sample pass rate** is the percentage of loaded results that passed,
+excluding skipped runs. Check the timestamps for gaps. A high pass rate
+alone can’t tell you how long a site was available.
+Use **Show older results** to extend the history up to 500 samples.
+
+For HTTP and TCP checks, **Probe durations** shows failures as outlined
+squares. Only successful probes count toward the median and p95.
+Tap a point or use the left and right arrow keys to inspect samples.
+Choose **Failures only** to filter the history table without changing
+the charts.
+
+When a refresh confirms that the selected check was removed from the
+server configuration, its details close and its ID disappears from the
+URL. Vigilo keeps your search text. If the selected group no longer
+exists, the group filter resets. To see all checks, clear the search
+box and any remaining filters.
+
+## Hold a view while you investigate
+
+While the page is visible, the dashboard normally refreshes every five
+seconds. Choose **Pause** to hold the view, **Refresh** to update it once
+or **Resume** to follow changes. Screen readers announce when updates
+pause and resume.
+
+- **Stale** means more than 30 seconds have passed without a fresh update.
+- **Disconnected** shows the last known data while Vigilo retries. Choose
+  **Refresh** to try again now.
+- **Sign in required** clears the monitoring data and stops updates.
+  Reload the page to sign in again.
+
+Browser timestamps use local time. Compare the UTC offsets when sharing
+evidence. Without JavaScript, reload for fresh data and read timestamps in UTC.

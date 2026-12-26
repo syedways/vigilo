@@ -1,0 +1,159 @@
+---
+title: Systemd services and timers
+description: Check a unit on its host, collect its state every two minutes and verify the result in Vigilo.
+aiGenerated: true
+---
+
+Find out whether `nginx.service` is running, then keep a history of its
+state. Run everything on the machine that owns the unit. The example
+uses one host for both collection and the dashboard. You don't need an
+agent.
+
+## Check a unit once
+
+On Linux with systemd, use the `vigilo` binary. If you don't have it,
+run `nix shell github:syedways/vigilo` on x86-64 Linux with flakes enabled.
+This gives you the CLI for the current shell.
+
+Choose a running service from the first command. Replace `nginx.service`
+throughout if you choose another one. Use a full instance name such as
+`scrub@data.service` for a template.
+
+```sh
+systemctl list-units --type=service --state=running
+systemctl show nginx.service -p LoadState -p ActiveState -p Result
+vigilo check systemd --expect active nginx.service
+```
+
+For a loaded, active service, expect `"outcome":"healthy"` and
+`"reason":"active"`. The command only reads unit state. Try an unused
+name such as `vigilo-absent-example.service` to see `unhealthy` with
+reason `missing` without interrupting a service. Both `unhealthy` and
+`unavailable` exit with status 1. For `query_failed`, check that the
+same account can run `systemctl show` against the system manager.
+
+## Choose the expectation
+
+| What you want to know | Use | What can still go wrong |
+| --- | --- | --- |
+| Is a daemon running or a timer active? | `active` | An active `backup.timer` can trigger a failing backup. |
+| Did a `Type=oneshot` service start and finish successfully? | `oneshot` | Systemd can discard the start time when it unloads the unit. Expect `never_started` if there is no retained start time. |
+| Is an on-demand service running or idle after a successful result? | `on-demand` | An idle service can pass before its first run. |
+
+For a timer and its corresponding oneshot job, ask both questions
+separately. Use the third command for a service meant to sit idle.
+Replace these names with units on your machine.
+
+```sh
+vigilo check systemd --expect active backup.timer
+vigilo check systemd --expect oneshot backup.service
+vigilo check systemd --expect on-demand scrub.service
+```
+
+For an idle service, set `expect = "on-demand"` in its scheduled check
+too. To detect a job that has gone too long without succeeding,
+[track each completion](/monitor/jobs/).
+
+## Collect the result regularly
+
+The example uses `nas` as the source ID, `nginx` as the local check name
+and `nas-nginx` as the dashboard ID. You'll need administrator access.
+
+- **New installation** — Choose [NixOS](#on-nixos) or
+  [standalone Linux](#on-standalone-linux). Reserve loopback port 8080.
+- **Already reporting as `nas`** — [Extend the existing plan](#extend-an-existing-source)
+  to keep the checks you already have.
+
+### Extend an existing source
+
+<Render file="add-source" />
+
+### On NixOS
+
+<Render file="nixos-input" />
+
+<Render file="nixos-source" />
+
+Save the source beside `monitoring.nix`. A service defaults to `active`.
+
+```nix title="source.nix"
+{
+  serverUrl = "http://127.0.0.1:8080";
+  tokenFile = "/etc/vigilo/secrets/nas";
+  checks.nginx.service = "nginx.service";
+}
+```
+
+<Render file="nixos-apply" />
+
+Collect now and check that both timers are scheduled.
+
+```sh
+sudo systemctl start vigilo-collect-nas.service
+systemctl list-timers vigilo-collect-nas.timer vigilo-deliver-nas.timer
+```
+
+Continue at [Verify the result](#verify-the-result).
+
+### On standalone Linux
+
+<Render file="standalone-install" />
+
+<Render file="source-server" />
+
+Save the following plan with `sudo -e /etc/vigilo/source.toml`.
+
+```toml title="/etc/vigilo/source.toml"
+[source]
+id = "nas"
+server_url = "http://127.0.0.1:8080"
+token_file = "/etc/vigilo/secrets/nas"
+
+[checks.nginx]
+service = "nginx.service"
+```
+
+Set the path for the commands below in the same shell.
+
+```sh
+plan=/etc/vigilo/source.toml
+```
+
+<Render file="source-units" />
+
+Start the timers for this boot and collect once now. The installer adds
+the timers to `timers.target` for future boots. The name prefix comes
+from the source ID `nas`. If you change it, use the names in your preview.
+
+```sh
+sudo systemctl start vigilo-047de0f543c7e359-collect.timer vigilo-047de0f543c7e359-deliver.timer
+sudo systemctl start vigilo-047de0f543c7e359-collect.service
+```
+
+## Verify the result
+
+<Render file="source-sign-in" />
+
+In **Sources**, choose **All** and search for `nas-nginx`. Compare
+**Outcome** and **Evidence** with the manual check. Collection runs
+again two minutes after it finishes. Check that **Observed** advances
+and a new **Latest run** appears. Delivery starts after collection and
+retries eligible batches every minute. Five minutes without a fresh
+observation triggers **Missing report**.
+
+If **Outcome** is `unavailable`, inspect the collector's journal. It runs
+under a separate account. If there's **No current result**, check the
+delivery log too. Run the command for your installation.
+
+```sh title="NixOS"
+sudo journalctl -b -u vigilo-collect-nas -u vigilo-deliver-nas -n 30
+```
+
+```sh title="Standalone Linux"
+sudo journalctl -b -u vigilo-047de0f543c7e359-collect -u vigilo-047de0f543c7e359-deliver -n 30
+```
+
+For a credential error, confirm the server and delivery service load
+the same `nas` token. Restart `vigilo-server` after correcting its
+credentials, then repeat the collection command. Leave the timers
+running for continued monitoring.

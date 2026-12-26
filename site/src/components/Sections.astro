@@ -1,0 +1,32 @@
+---
+import { config } from "virtual:nimbus/config";
+import { getCollectionUrl, stripBase, withBase } from "@cloudflare/nimbus-docs/runtime";
+
+interface Props { drawer?: boolean }
+const { drawer } = Astro.props;
+const base = import.meta.env.BASE_URL;
+const path = stripBase(Astro.url.pathname, base);
+const api = await getCollectionUrl("api");
+const active = path.startsWith(api) ? api : path.startsWith("/guides/") ? "/guides/" : path === "/" || path === "/404" ? null : "/start/introduction/";
+const links = [
+  ["Docs", "/start/introduction/"],
+  ["Guides", "/guides/"],
+  ["API reference", api],
+];
+---
+<nav aria-label="Sections" class:list={["sections", { drawer }]}>
+  {links.map(([label, href]) => (
+    <a href={withBase(href, base)} aria-current={href === active ? "location" : undefined}>{label}</a>
+  ))}
+  {drawer && config.github && <a href={config.github}>GitHub</a>}
+</nav>
+
+<style>
+  .sections { display: flex; gap: clamp(1rem, 2.5vw, 2.375rem); }
+  a { -webkit-text-stroke: .32px; }
+  a:hover, [aria-current] { color: var(--nb-brand); -webkit-text-stroke: .66px; }
+  .drawer { flex-wrap: wrap; gap: .25rem 1rem; padding: .875rem 1rem; border-bottom: 1px solid var(--nb-border); }
+  .drawer a { padding-block: .375rem; font-size: .94rem; }
+  @media (max-width: 66.25rem) { .sections:not(.drawer) { gap: 1.375rem; } }
+  @media (max-width: 54.375rem) { .sections:not(.drawer) { display: none; } }
+</style>

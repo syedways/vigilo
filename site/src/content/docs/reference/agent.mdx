@@ -1,0 +1,64 @@
+---
+title: Agent configuration
+description: Match a machine name and heartbeat token to a server registration.
+aiGenerated: true
+---
+
+Run `vigilo agent [path]` on the monitored machine. The agent sends
+[heartbeats](/reference/agent-protocol/#agent-heartbeat) to track machine
+availability. [Jobs and local checks](/reference/source-plans/) use
+a separate reporting source.
+
+The agent reads `/etc/vigilo/vigilo.toml` unless you set
+`VIGILO_CONFIG_PATH` or pass a path on the command line. The command-line
+path takes precedence. On one host, the same file can hold `[server]` and
+`[agent]` sections.
+
+## Heartbeat settings
+
+| Key | Default | Accepted values |
+| --- | --- | --- |
+| `agent.name` | Required | Matches `server.agents.<name>` when reporting. |
+| `agent.heartbeat_interval` | `30s` | Time between heartbeats, at least one second. |
+| `agent.server_url` | None | HTTPS origin or HTTP origin with a literal loopback IP. |
+| `agent.token_file` | None | Absolute path to the machine's token file. |
+| `agent.token_credential` | None | systemd credential name for the machine's token. |
+
+To start an agent, supply `server_url` and choose one token source. A section with
+only `name` passes `vigilo config check`, but the agent won't start.
+Each token is 64 hexadecimal characters with an optional final newline
+(LF or CRLF).
+
+Use 1 to 1,013 lowercase ASCII letters, digits, hyphens or underscores
+for a reporting agent’s name. The agent uses the system certificate store.
+It sends the first heartbeat immediately. Each attempt times out after
+five seconds.
+
+## Registration and timing
+
+[Connect the agent](/monitor/machines/) with the same name and token on
+both hosts. Set `offline_after` in the [server registration](/reference/server/#agent-registrations)
+long enough to allow a missed heartbeat. For example, with
+`heartbeat_interval = "2m"`, set `offline_after = "5m"`.
+
+For an agent named `web-01` using systemd credentials, replace both
+`token_file` entries with
+`token_credential = "web-01-token"` and set
+`LoadCredential=web-01-token:/run/secrets/vigilo-web-01` in both units.
+
+Restart the server so it knows about the new machine, then start the agent.
+If you change the token, restart both services.
+
+On NixOS, set `name`, `server_url` and
+`heartbeat_interval` under `services.vigilo.agent.settings`. Set
+`services.vigilo.agent.tokenFile` separately. The module passes the file
+through systemd. On the server, set `tokenFile` and `offlineAfter` under
+`services.vigilo.server.agents.web-01`.
+
+Open **Agents** to see contact times in your browser’s time zone.
+
+| Status | Meaning |
+| --- | --- |
+| **Never seen** | The server hasn't received a check-in yet. |
+| **Online** | The server received a check-in within the configured window, including the boundary. |
+| **Offline** | The last check-in is older than the window (default 90 seconds). |

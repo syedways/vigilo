@@ -1,95 +1,132 @@
-.page:has(.vigilo-name) {
-  --vigilo-green: #70eca1;
-  --vigilo-wash: #263750;
-  --vigilo-tint: #1a2726;
-  background:
-    radial-gradient(ellipse at 78% 26%, var(--vigilo-wash), transparent 62%),
-    linear-gradient(155deg, var(--vigilo-tint), var(--sl-color-bg) 74%);
-}
+/* Fraunces is subset to the two homepage phrases “for Linux” and “to recovery”. */
+@font-face { font-family: "Fraunces"; src: url("../assets/fonts/Fraunces_400Regular_Italic.woff2") format("woff2"); font-weight: 400; font-style: italic; font-display: swap; }
 
-:root[data-theme="light"] .page:has(.vigilo-name) {
-  --vigilo-green: #18703e;
-  --vigilo-wash: #e3edf9;
-  --vigilo-tint: #eff7f3;
-}
-
-.vigilo-name,
-.vigilo-headline {
-  display: block;
-  letter-spacing: -0.04em;
-}
-
-.vigilo-name {
-  margin-block-end: 0.875rem;
-  color: var(--vigilo-green);
-  font-size: clamp(3.75rem, 9vw, 7rem);
-  line-height: 0.95;
-}
-
-.vigilo-headline {
-  font-size: clamp(2rem, 4.5vw, 3.625rem);
-  line-height: 1.05;
-  text-wrap: balance;
-}
-
-.hero:has(.vigilo-name) .tagline {
-  max-inline-size: 34ch;
-}
-
-.hero:has(.vigilo-name) > .hero-html {
-  display: grid;
-  place-items: center;
-  width: min(75%, 15rem);
-  aspect-ratio: 1;
-}
-
-.hero:has(.vigilo-name) > .hero-html img {
-  width: 84%;
-  height: auto;
-}
-
+/* The masthead shares the sky with the first screen. */
+.vigilo-home { isolation: isolate; }
 @media (min-width: 50rem) {
-  .hero:has(.vigilo-name) > .hero-html {
-    width: min(100%, 24rem);
-  }
+  .vigilo-home { --land: var(--hero-day); }
+  [data-mode="dark"] .vigilo-home { --land: var(--hero-night); }
 }
-
-.hero:has(.vigilo-name) {
-  padding-block: clamp(1rem, 5vw, 4rem);
+.vigilo-home::before {
+  content: "";
+  position: absolute;
+  inset: 0 0 auto;
+  height: calc(41.3rem + 2.6vw);
+  background: linear-gradient(var(--sky), transparent 28%), var(--land) center bottom / 100% 100% no-repeat, var(--sky);
+  z-index: -1;
+  pointer-events: none;
 }
-
-.vigilo-guides {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr));
-  gap: 1.5rem;
-}
-
-.vigilo-guides a {
+.vigilo-home .intro { text-align: center; padding: clamp(3.125rem, 4.1vw, 4.25rem) 1.125rem 0; }
+.vigilo-home h1 { font-size: clamp(4.1rem, 6.1vw, 5.6rem); line-height: 1; letter-spacing: -.057em; }
+.vigilo-home :is(h1, .story h2) em {
   display: block;
-  margin: 0;
-  padding-block: 1rem;
-  border-top: 1px solid var(--sl-color-gray-5);
-  color: var(--sl-color-gray-2);
-  text-decoration: none;
+  font: italic 400 1.085em/1 Fraunces, serif;
+  letter-spacing: -.05em;
+  color: var(--nb-brand);
 }
-
-.vigilo-guides strong {
-  display: flex;
+.vigilo-home .intro p { margin: 1.5rem auto 0; color: var(--ink-muted); line-height: 1.5; letter-spacing: -.02em; font-size: clamp(1.125rem,1.43vw,1.3rem); }
+.vigilo-home .intro nav { margin-top: 1.875rem; }
+.vigilo-home .intro nav, .vigilo-home .intro nav p { display: flex; flex-wrap: wrap; gap: .875rem; justify-content: center; }
+.vigilo-home .intro nav p { margin: 0; }
+.vigilo-home .intro a {
+  display: inline-flex;
+  justify-content: center;
+  align-items: center;
+  gap: .625rem;
+  border-radius: .5625rem;
+  padding: 0 1.4375rem;
+  min-height: 3.1875rem;
+  border: 1px solid color-mix(in srgb, var(--nb-muted-foreground) 38%, var(--nb-card));
+  box-shadow: 0 2px 3px #132b2111;
+  color: var(--nb-foreground);
+  background: var(--nb-background);
+  font-size: 1.05rem;
+  letter-spacing: -.023em;
+  -webkit-text-stroke: .44px;
+  transition: transform .16s, box-shadow .16s;
+}
+.vigilo-home .intro a + a svg { color: var(--nb-brand); }
+.vigilo-home .intro a:first-child {
+  background: linear-gradient(#156c50,#095740);
+  border-color: #07543b;
+  color: white;
+  box-shadow: inset 0 1px 0 #fff2, 0 2px 4px #0b37241a;
+}
+.vigilo-home .intro a:hover { transform: translateY(-2px); box-shadow: 0 5px 12px #0d342724; }
+[data-mode="dark"] .vigilo-home .intro a:first-child { background: #80dfb2; border-color: #92e3c1; color: #09251d; }
+.vigilo-home .story {
+  display: grid;
+  align-items: center;
+  grid-template-columns: 42% 50%;
   justify-content: space-between;
-  margin-block-end: 0.5rem;
-  color: var(--sl-color-white);
-  font-size: 1.125rem;
+  margin: 4.125rem auto 0;
+  border-top: 1px solid var(--nb-border);
+  padding-top: 5rem;
 }
+.vigilo-home .story h2 { font-size: clamp(2.6rem,3.8vw,3.5rem); line-height: 1.04; letter-spacing: -.055em; }
+.vigilo-home .story h2 em { font-size: 1.12em; }
+.vigilo-home .story p { margin: 1.75rem 0; font-size: 1.125rem; line-height: 1.57; max-width: 26.5625rem; color: var(--ink-muted); }
+.vigilo-home .story strong { font-family: var(--heading); }
+.vigilo-home .story p:last-child { margin: 0; font-size: 1rem; }
+.vigilo-home :is(.story,.guide-heading) a { color: var(--nb-brand); -webkit-text-stroke: .54px; }
+.vigilo-home :is(.story,.guide-heading) a:hover { text-decoration: underline; text-underline-offset: .25rem; }
+.vigilo-home .tasks { margin-top: 5.375rem; }
+.guide-heading { display: flex; justify-content: space-between; align-items: center; gap: 1.25rem; flex-wrap: wrap; }
+.guide-heading h2 { font-size: clamp(2.15rem,3.5vw,3.1rem); letter-spacing: -.055em; line-height: 1.12; }
+.vigilo-home .guide-grid { margin-top: 2.25rem; }
 
-.vigilo-guides strong::after {
-  content: "→" / "";
-  color: var(--vigilo-green);
+@media (min-width: 106.25rem) {
+  .vigilo-home::before { background-size: 100% 100%, 100% max(100%,45vw); background-position: center,center 51%; }
 }
-
-.vigilo-guides a:is(:hover, :focus-visible) {
-  border-color: var(--vigilo-green);
+@media (max-width: 75rem) {
+  .vigilo-home .intro { padding-top: 2.8125rem; }
+  .vigilo-home .intro p { margin-top: 1.125rem; }
+  .vigilo-home::before { height: 38.75rem; background-size: 100% 100%,100% 90%; }
+  .vigilo-home .story { grid-template-columns: 40% 55%; }
 }
-
-.vigilo-guides a:is(:hover, :focus-visible) strong {
-  color: var(--vigilo-green);
+@media (max-width: 66.25rem) {
+  .vigilo-home::before { height: 36.5625rem; background-size: 100% 100%,100% 78%; }
+  .vigilo-home .story { padding-top: 4.0625rem; margin-top: 3.375rem; grid-template-columns: 41% 54%; }
+  .vigilo-home .story p { font-size: 1.04rem; margin: 1.25rem 0; }
+  .vigilo-home .tasks { margin-top: 4rem; }
+}
+@media (max-width: 54.375rem) {
+  .vigilo-home::before { height: 34.75rem; background-size: 100% 100%,100% 61%; }
+  .vigilo-home .intro { padding-top: 2.25rem; }
+  .vigilo-home h1 { font-size: clamp(3rem,7.65vw,4rem); }
+  .vigilo-home .intro p { font-size: 1.045rem; }
+  .vigilo-home .story { max-width: 40.3125rem; grid-template-columns: 1fr; gap: 1.875rem; }
+  .vigilo-home .story p { max-width: none; }
+  .vigilo-home .story h2 em { display: inline; }
+}
+@media (max-width: 40.625rem) {
+  .vigilo-home::before { height: 25rem; background: var(--sky); }
+  .vigilo-home .intro { position: relative; isolation: isolate; background: var(--sky); padding: 2.3125rem 1.125rem 27vw; }
+  .vigilo-home .intro::before {
+    content: "";
+    position: absolute;
+    z-index: -1;
+    inset: auto 0 -38px;
+    height: calc(27vw + 72px);
+    background: linear-gradient(var(--sky),transparent 25%), var(--land) center bottom / 100% 100% no-repeat;
+  }
+  .vigilo-home h1 { font-size: clamp(2.7rem,9.15vw,3.5rem); max-width: 11.2ch; margin: auto; line-height: 1.03; text-wrap: balance; }
+  .vigilo-home .intro p { font-size: 1rem; max-width: 37ch; margin: 1.25rem auto 0; text-wrap: balance; }
+  .vigilo-home .intro p br { display: none; }
+  .vigilo-home .intro nav { margin-top: 1.375rem; }
+  .vigilo-home .intro nav, .vigilo-home .intro nav p { gap: .5625rem; }
+  .vigilo-home .intro a { font-size: .94rem; gap: .4375rem; padding-inline: .875rem; min-height: 2.9375rem; }
+  .vigilo-home .intro a svg { width: 1.125rem; }
+  .vigilo-home .story { margin-top: 2.25rem; padding-top: 2.625rem; }
+  .vigilo-home .story h2 { font-size: 2.38rem; }
+  .vigilo-home .story h2 em { display: block; line-height: 1.13; }
+  .vigilo-home .story > div { padding-inline: .3125rem; }
+  .vigilo-home .story p { font-size: 1rem; }
+  .vigilo-home .tasks { margin-top: 3.25rem; }
+  .guide-heading { gap: .5625rem; }
+  .vigilo-home .guide-grid { margin-top: 1.375rem; }
+}
+@media (max-width: 23rem) {
+  .vigilo-home .intro { padding-inline: .5625rem; }
+  .vigilo-home .intro a { padding-inline: .5625rem; font-size: .88rem; }
 }

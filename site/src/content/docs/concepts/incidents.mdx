@@ -1,0 +1,51 @@
+---
+title: Incidents and recovery
+description: How a failed check becomes an open incident, when it recovers and which events trigger delivery.
+aiGenerated: true
+---
+
+A check can be down before an incident opens. It can also be up while an
+incident is still open. The latest result describes one observation. The
+incident records a series of observations.
+
+## From failure to recovery
+
+Suppose the `homepage` check expects HTTP 200. It uses the default thresholds
+of three consecutive failures to open and two consecutive successes to recover.
+
+| Response | Latest result | Incident |
+| --- | --- | --- |
+| 503 | Down | Pending after one failure |
+| 503 | Down | Pending after two failures |
+| 503 | Down | Open |
+| 200 | Up | Still open after one success |
+| 200 | Up | Recovered |
+
+A success during **Pending** clears the failure count. A failure during
+recovery resets the success count. After recovery, another outage gets a
+new incident ID. The dashboard calls the active state **Open**. The API calls
+it `firing`.
+
+The server saves counts across restarts. It records the transition and
+queues matching [notifications](/notify/first-notification/) and
+[automations](/notify/automations/) in the same database transaction.
+
+## When one failure is enough
+
+Set `failure_threshold = 1` on a check to open on the first failure.
+For a daily backup, waiting for three failed runs could cost two days.
+A missed [reporting deadline](/concepts/deadlines/) opens an incident
+immediately, even when the threshold for reported failures is higher.
+
+## Why an open incident can be quiet
+
+A [maintenance silence](/notify/silences/) or an open dependency can suppress
+delivery while Vigilo continues to record results. A destination may also
+have its own event filter or cooldown. Inspect the
+[incident and delivery attempts](/operate/investigate/) before testing the receiver.
+
+To repeat an alert, set `reminder_interval` under `[server.incidents]` or on
+the check, and include `"reminder"` in the destination’s `on` list.
+The first interval starts at opening. If evaluation runs late, Vigilo
+processes one due reminder and waits another full interval. A retry of a
+failed delivery can arrive sooner.

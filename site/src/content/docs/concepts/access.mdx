@@ -1,0 +1,40 @@
+---
+title: Credentials and permissions
+description: Choose the credential for each connection and see which machine controls local execution.
+aiGenerated: true
+---
+
+A monitoring client reads results. A reporter supplies evidence. Keeping
+their credentials separate limits what a lost token can do.
+
+| Credential | Where it's used | What it permits |
+| --- | --- | --- |
+| Admin username and password | Browser or API client | Open the dashboard and read the monitoring API. |
+| Reader token | API client | Read the API within the assigned scopes. |
+| Agent token | Agent | Send heartbeats under one registered name. |
+| Source token | Job or delivery process | Submit results for checks assigned to one source. |
+
+Use a distinct credential for each registration. For a dashboard integration,
+start with the default reader scope, `monitoring`. Add `incidents` to read incident
+timelines and silences, or `actions` to inspect notifications, attempts and
+automation outcomes. All three scopes are read-only.
+[Configure a reader](/reference/monitoring-api/) or [rotate a token](/operate/credentials/).
+
+## Who decides what runs
+
+The operator of the source host installs scripts, grants access to inputs
+and schedules checks. A reporting token can't start a process there.
+For a [script check](/monitor/scripts/), give the script access only to
+the files it needs. Keep the token with the delivery process.
+
+The server operator chooses [notification destinations](/notify/first-notification/)
+and [automations](/notify/automations/). A report can affect an incident
+and trigger those configured actions. Treat the ability to report as
+sensitive even if the sender can't read the dashboard.
+
+## Where to put secrets
+
+Use protected files or systemd credentials. On NixOS, supply runtime paths
+through the module's credential options so secret values stay out of the Nix
+store. Use HTTPS between machines. With authentication disabled, anyone
+who can reach the loopback listener can read the dashboard and monitoring API.

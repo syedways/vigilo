@@ -1,0 +1,27 @@
+<article class="inner guide-index">
+  <div class="ridge">
+    <h1>Guides</h1>
+    <slot />
+  </div>
+  <div class="guide-grid">
+    <slot name="groups" />
+  </div>
+</article>
+<style>
+  .ridge { min-height: 10.75rem; padding: 1.375rem 2rem; margin-block: 2rem; }
+  .ridge::before { width: min(54%,31.56rem); background-size: 43.125rem auto; }
+  .ridge h1 { font-size: clamp(2.4rem,4vw,3.5rem); }
+  .ridge :global(p) { margin-top: .5rem; font-size: 1.08rem; color: var(--ink-muted); }
+  .guide-grid :global(h2) { margin-top: 3.375rem; font-size: 2rem; letter-spacing: -.055em; line-height: 1.12; margin-bottom: 1.25rem; }
+  @media (max-width: 54.375rem) {
+    .ridge { padding: 1.375rem; }
+    .ridge::before { background-size: 30rem auto; width: 41%; }
+  }
+  @media (max-width: 40.625rem) {
+    .ridge { min-height: 8.75rem; padding: 1rem; margin-block: 1.25rem; }
+    .ridge::before { background-size: 24.375rem auto; width: 39%; }
+    .ridge :global(p) { max-width: 66%; font-size: .95rem; }
+    .ridge h1 { font-size: 2rem; }
+    .guide-grid :global(h2) { margin-top: 2.125rem; font-size: 1.7rem; }
+  }
+</style>
