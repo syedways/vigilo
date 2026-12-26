@@ -16,7 +16,7 @@ it("matches all monitoring examples to their OpenAPI schemas", () => {
     const { example, schema } = response.content["application/json"];
     validate(schema, example);
   }
-});
+}, testTimeoutMs);
 
 it("enforces evidence and configuration limits in the published schemas", () => {
   const schemas = spec.components.schemas;
