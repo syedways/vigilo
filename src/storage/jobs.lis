@@ -162,7 +162,7 @@ fn job_sample(result: agent.Report) -> Sample {
     ..,
   }
   match result.data {
-    agent.ReportData.Job { outcome, stage, exit_status } => {
+    agent.ReportData.Job { outcome, stage, exit_status, .. } => {
       if outcome == "success" { return sample }
       sample.outcome = "down"
       if outcome == "skipped" {

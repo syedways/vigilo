@@ -42,7 +42,7 @@ up to 64 KiB total. Use HTTPS outside loopback. Send one source per request.
 
 ```json
 [
-  {"source":"nas","check":"backup","run_id":"2026-01-01.1","observed_at_ms":1767225600000,"outcome":"failure","stage":"copy","exit_status":23},
+  {"source":"nas","check":"backup","run_id":"2026-01-01.1","observed_at_ms":1767225600000,"outcome":"failure","stage":"copy","exit_status":23,"duration_ms":41203},
   {"source":"nas","check":"manifest","run_id":"2026-01-01.1","observed_at_ms":1767225600000,"outcome":"success"}
 ]
 ```
@@ -51,10 +51,19 @@ Register both checks to use this example. Use the original completion time
 in positive Unix milliseconds, never a future time. Choose `success`,
 `failure` or `skipped`. A run ID is 1 to 128 ASCII letters, digits, dots,
 hyphens or underscores. Reuse it for independent outcomes from one execution
-and retry the exact same object for each check. The only optional fields are
-`exit_status` (integer 0 to 255) and `stage` (1 to 64 lowercase ASCII letters,
-digits, hyphens or underscores). Use short public identifiers. Keep command
-lines, secrets and logs out of all fields.
+and retry the exact same object for each check. Job results accept three
+optional fields.
+
+- `exit_status` is an integer from 0 to 255.
+- `stage` is 1 to 64 lowercase ASCII letters, digits, hyphens or underscores.
+- `duration_ms` is elapsed job time in whole milliseconds, from 0 to
+  9,223,372,036,854. Omit it when unknown. Zero records a measured duration
+  under one millisecond. Explicit `null` is invalid.
+
+Use short public identifiers. Keep command lines, secrets and logs out of
+all fields. Duration is evidence only. It never changes the outcome or
+deadlines. Upgrade the server before sending job duration. Older versions
+reject unknown fields.
 
 ### Replay and ordering
 
