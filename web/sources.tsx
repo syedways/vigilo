@@ -120,6 +120,12 @@ function evidence(report: Report) {
       return data.modified_at_ms === undefined ? reason : `${reason} modified ${data.modified_at_ms} ms`;
     case "mount":
       return data.stage === "mount" ? reason : `${data.stage} ${reason}`;
+    case "host":
+    case "disk":
+    case "network":
+    case "filesystem":
+    case "temperature":
+      return reason;
   }
 }
 

@@ -4,7 +4,17 @@ type SampleSummary = { source: string; checked_at_ms: number; duration_ms: numbe
   { outcome: "skipped" | "up"; reason: null } | { outcome: "down"; reason: FailureReason }
 );
 
-const collectors = ["systemd", "file", "mount", "script"] as const;
+const collectors = [
+  "systemd",
+  "file",
+  "mount",
+  "script",
+  "host",
+  "disk",
+  "network",
+  "filesystem",
+  "temperature",
+] as const;
 export type Collector = (typeof collectors)[number];
 type ReportResult = { run_id: string; observed_at_ms: number; collector?: Collector };
 export type Sample = SampleSummary & { tls_expires_at_ms: number | null; detail: string | null; result: Report | null };
@@ -312,7 +322,7 @@ export type Report = ReportResult & { source: string; check: string } & (
         collector: Exclude<Collector, "script">;
         outcome: "healthy" | "unhealthy" | "unavailable";
         reason: string;
-        evidence: Record<string, string | number> | null;
+        evidence: Record<string, string | number | boolean> | null;
       }
   );
 
@@ -358,6 +368,67 @@ export function isReport(result: unknown, source: string, id: string): result is
   return record(evidence) && matchesEvidence(collector, outcome === "healthy", cause, evidence, result.observed_at_ms);
 }
 
+const resources = {
+  host: [
+    "cpu_busy_ticks",
+    "cpu_total_ticks",
+    "memory_total_bytes",
+    "memory_available_bytes",
+    "load_1_milli",
+    "load_5_milli",
+    "load_15_milli",
+  ],
+  disk: ["read_bytes", "write_bytes"],
+  network: ["received_bytes", "transmitted_bytes"],
+  filesystem: ["total_bytes", "available_bytes"],
+  temperature: ["temperature_millicelsius"],
+};
+
+const epoch = (value: unknown) => typeof value === "string" && /^[0-9a-f]{32}$/.test(value);
+
+function matchesResource(kind: keyof typeof resources, data: Record<string, unknown>): boolean {
+  const required = resources[kind];
+  if (kind === "temperature") {
+    const temperature = data.temperature_millicelsius;
+    return (
+      onlyFields(data, required) &&
+      typeof temperature === "number" &&
+      Number.isInteger(temperature) &&
+      temperature >= -273150 &&
+      temperature <= 1000000
+    );
+  }
+  if (!required.every((name) => nonnegative(data[name]))) return false;
+  if (kind === "filesystem") {
+    const { total_inodes, available_inodes, quota_used_bytes, quota_limit_bytes, read_only } = data;
+    return (
+      onlyFields(data, [
+        ...required,
+        "total_inodes",
+        "available_inodes",
+        "quota_used_bytes",
+        "quota_limit_bytes",
+        "read_only",
+      ]) &&
+      typeof read_only === "boolean" &&
+      Number(data.available_bytes) <= Number(data.total_bytes) &&
+      ((total_inodes === undefined && available_inodes === undefined) ||
+        (nonnegative(total_inodes) && nonnegative(available_inodes) && available_inodes <= total_inodes)) &&
+      (quota_used_bytes === undefined || nonnegative(quota_used_bytes)) &&
+      (quota_limit_bytes === undefined || (quota_used_bytes !== undefined && nonnegative(quota_limit_bytes)))
+    );
+  }
+  if (!epoch(data.epoch)) return false;
+  if (kind !== "host") return onlyFields(data, [...required, "epoch"]);
+  const pressure = data.memory_pressure_milli_percent;
+  return (
+    onlyFields(data, [...required, "epoch", "memory_pressure_milli_percent"]) &&
+    Number(data.cpu_busy_ticks) <= Number(data.cpu_total_ticks) &&
+    Number(data.memory_available_bytes) <= Number(data.memory_total_bytes) &&
+    (pressure === undefined || (nonnegative(pressure) && pressure <= 100000))
+  );
+}
+
 function matchesUnit(healthy: boolean, cause: string, unit: Record<string, unknown>) {
   const { load_state, active_state, result, service_type, start_monotonic_us } = unit;
   if (
@@ -382,8 +453,10 @@ function matchesUnit(healthy: boolean, cause: string, unit: Record<string, unkno
         "service_type",
         "start_monotonic_us",
         "cpu_usage_ms",
+        "epoch",
         "memory_current_bytes",
       ]) ||
+      (unit.epoch !== undefined && (unit.cpu_usage_ms === undefined || !epoch(unit.epoch))) ||
       [unit.cpu_usage_ms, unit.memory_current_bytes].some((value) => value !== undefined && !nonnegative(value)) ||
       !identity(service_type) ||
       !/^(simple|forking|oneshot|dbus|notify|notify-reload|idle|exec)$/.test(service_type) ||
@@ -441,6 +514,12 @@ function matchesEvidence(
       if (stage === "access") return cause === "not_writable";
       if (/^(missing|wrong_type|unsafe_path)$/.test(cause)) return stage === "mount" || stage === "sentinel";
       return stage === "mount" && /^(not_mounted|wrong_source|wrong_fs_type)$/.test(cause);
+    case "host":
+    case "disk":
+    case "network":
+    case "filesystem":
+    case "temperature":
+      return healthy && cause === "measured" && matchesResource(collector, evidence);
   }
 }
 
@@ -600,7 +679,7 @@ function threshold(value: unknown) {
 }
 
 // Only compare evidence from the runner's own response. Service detail and status refresh separately.
-function observedRunnerState(unit: Record<string, string | number> | null) {
+function observedRunnerState(unit: Record<string, unknown> | null) {
   if (!unit?.service_type || unit.active_state === "maintenance") return "unavailable";
   if (unit.active_state === "active") return "running";
   if (unit.active_state === "inactive") return "stopped";

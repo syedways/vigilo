@@ -9,6 +9,7 @@ import "go:strconv"
 import "go:strings"
 import "go:time"
 
+import "agent"
 import "ascii"
 import "secret"
 import "storage"
@@ -574,8 +575,9 @@ fn parse_reported(
     ))
   }
   if let Some(kind) = spec.collector {
-    let "file" | "systemd" | "mount" | "script" = kind else {
-      return Err(errors.New("expected collector systemd, file, mount or script"))
+    let local = ["file", "systemd", "mount", "script"]
+    if !local.contains(kind) && !agent.resource_collector(kind) {
+      return Err(errors.New("unknown reported collector"))
     }
     if spec.report_within.is_none() {
       return Err(errors.New("local checks require report_within"))

@@ -496,6 +496,8 @@ it("uses the same job and collector evidence variants for ingestion, monitoring 
       file: { ...hostCheck, collector: "file" },
       systemd: { ...hostCheck, collector: "systemd" },
       script: { ...hostCheck, collector: "script" },
+      ...Object.fromEntries(["host", "disk", "network", "filesystem", "temperature"]
+        .map(collector => [collector, { ...hostCheck, collector }])),
     },
   });
   const job = { outcome: "failure", stage: "copy", exit_status: 0 };
@@ -510,7 +512,19 @@ it("uses the same job and collector evidence variants for ingestion, monitoring 
   const file = { collector: "file", outcome: "healthy", reason: "present", evidence: { stage: "file", modified_at_ms: 1 } };
   const unavailable = { ...file, outcome: "unavailable", reason: "query_failed", evidence: null };
   const script = { collector: "script", outcome: "healthy", reason: "passed", evidence: null };
+  const epoch = "0123456789abcdef".repeat(2);
+  const disk = { collector: "disk", outcome: "healthy", reason: "measured", evidence: { epoch, read_bytes: 1, write_bytes: 2 } };
+  const host = { ...disk, collector: "host", evidence: { epoch, cpu_busy_ticks: 10, cpu_total_ticks: 12,
+    memory_total_bytes: 1024, memory_available_bytes: 512, load_1_milli: 0, load_5_milli: 1, load_15_milli: 2 } };
+  const filesystem = { ...disk, collector: "filesystem", evidence: { read_only: false, total_bytes: 2, available_bytes: 0 } };
   const valid = [
+    disk, host, { ...host, evidence: { ...host.evidence, memory_pressure_milli_percent: 100000 } },
+    filesystem, { ...filesystem, evidence: { ...filesystem.evidence, read_only: true, total_inodes: 10, available_inodes: 0,
+      quota_used_bytes: 21, quota_limit_bytes: 20 } },
+    { ...disk, collector: "network", evidence: { epoch, received_bytes: 0, transmitted_bytes: Number.MAX_SAFE_INTEGER } },
+    { ...disk, collector: "temperature", evidence: { temperature_millicelsius: -12000 } },
+    { ...unavailable, collector: "temperature" },
+    { ...service, evidence: { ...completed, cpu_usage_ms: 0, epoch } },
     job, { outcome: "success", duration_ms: 0 }, { outcome: "skipped", exit_status: 255, duration_ms: 9_223_372_036_854 },
     script, { ...script, outcome: "unhealthy", reason: "failed" },
     ...["refused", "unobserved", "timeout", "invalid_evidence", "interrupted", "uncertain"].map(reason => ({
@@ -529,6 +543,16 @@ it("uses the same job and collector evidence variants for ingestion, monitoring 
     { ...file, reason: "stale", outcome: "unhealthy" }, unavailable,
   ];
   const invalid = [
+    { ...disk, collector: "network" }, { ...disk, reason: "invalid_evidence" }, { ...disk, outcome: "unhealthy" },
+    { ...disk, evidence: { ...disk.evidence, epoch: "invalid" } },
+    { ...disk, evidence: { ...disk.evidence, read_bytes: 2 ** 53 } },
+    { ...disk, evidence: { ...disk.evidence, device: "private" } },
+    { ...host, evidence: { ...host.evidence, memory_pressure_milli_percent: 100001 } },
+    { ...filesystem, evidence: { ...filesystem.evidence, total_inodes: 2 } },
+    { ...filesystem, evidence: { ...filesystem.evidence, quota_limit_bytes: 42 } },
+    { ...filesystem, evidence: { ...filesystem.evidence, read_only: 0 } },
+    { ...disk, collector: "temperature", evidence: { temperature_millicelsius: -273151 } },
+    { ...service, evidence: { ...completed, epoch } },
     ...[null, -1, 256, 3.5, "0"].map(exit_status => ({ ...job, exit_status })),
     ...[null, -1, 9_223_372_036_855, 3.5, "0"].map(duration_ms => ({ ...job, duration_ms })),
     { ...script, duration_ms: 0 },

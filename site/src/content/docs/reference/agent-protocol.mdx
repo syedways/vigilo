@@ -117,7 +117,7 @@ timestamp. Plan for database growth with the number of distinct runs.
 
 A [local check](/reference/local-checks/) uses the same endpoint, authorization,
 batch limits, source, check ID, run ID and observation time as a job. Set
-`collector` to the registered `systemd`, `file`, `mount` or `script` value. Include only
+`collector` to the type registered for that check. Include only
 the collector's `outcome`, `reason` and `evidence` from the local result.
 Omit unit names, expectations, paths, mount sources, command output, job
 fields and credentials. Each result must match its collector's vocabulary
@@ -128,7 +128,10 @@ A `present` file can have a later modification time.
 Loaded systemd services can include `cpu_usage_ms` and `memory_current_bytes`
 in `evidence`. Each is an optional integer from 0 to 9007199254740991.
 Omit unavailable counters. Timers and unloaded units cannot include them.
-The monitoring API preserves the values in source and check results.
+With `cpu_usage_ms`, a source can also send a boot-specific
+[`epoch`](#resource-observations). A change in the epoch or the service's
+start time breaks the CPU counter series. The monitoring API preserves
+these fields in source and check results.
 
 Upgrade the server before upgrading systemd collectors. Collectors send
 available counters automatically. A server that does not recognize them
@@ -155,6 +158,41 @@ batches](/reference/reporting-cli/#resolve-delivery-errors) with
 | `unhealthy` | Counts toward the failure threshold. |
 | `unavailable` | Counts toward failure with a distinct reason. Native checks use null evidence and `query_failed`, `invalid_evidence` or `timeout`. |
 | No timely report | Fires immediately when the reporting deadline expires, including before the first observation. |
+
+### Resource observations
+
+Each [resource check](/reference/local-checks/#linux-resource-readings)
+identifies one resource on a source. Assign a new check ID when you replace
+the resource. The registered `collector` determines the fields in `evidence`.
+A successful read has outcome `healthy` and reason `measured`. An unavailable
+reading uses `null` evidence and a native failure reason. Omit optional
+fields when the sensor doesn't supply them. Zero is a measured value.
+
+| Collector | Required fields | Optional fields |
+| --- | --- | --- |
+| `host` | `epoch`, `cpu_busy_ticks`, `cpu_total_ticks`, `memory_total_bytes`, `memory_available_bytes`, `load_1_milli`, `load_5_milli`, `load_15_milli` | `memory_pressure_milli_percent` |
+| `disk` | `epoch`, `read_bytes`, `write_bytes` | None |
+| `network` | `epoch`, `received_bytes`, `transmitted_bytes` | None |
+| `filesystem` | `total_bytes`, `available_bytes`, `read_only` | `total_inodes` and `available_inodes` together, `quota_used_bytes`, `quota_limit_bytes` with usage |
+| `temperature` | `temperature_millicelsius` | None |
+
+Use nonnegative integers up to 9007199254740991 except for these fields.
+
+- `epoch` is an opaque string of 32 lowercase hexadecimal characters.
+  It identifies a counter series within a boot and device lifetime. Never
+  send the machine ID, boot ID, device name, sensor path or filesystem path.
+- `read_only` is a boolean describing the observed mount.
+- Temperature is a signed integer from −273150 to 1000000 in thousandths
+  of a degree Celsius.
+
+CPU counters are cumulative Linux clock ticks across all CPUs. Busy time
+excludes idle and I/O wait. Disk and network byte counts are cumulative.
+Compute rates only between ordered readings with the same epoch and
+nondecreasing counters. Load averages for one, five and fifteen minutes
+are in thousandths. Memory pressure is the ten-second `some` average in
+thousandths of a percent, from 0 to 100000. Available bytes and inodes
+cannot exceed their respective totals. Btrfs quotas report referenced
+bytes and an optional configured limit, independently of free space.
 
 ### Script evidence
 
