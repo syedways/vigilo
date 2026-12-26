@@ -54,6 +54,7 @@ in
     system.stateVersion = "26.11";
     documentation.enable = false;
     virtualisation = {
+      diskImage = null;
       cores = 2;
       memorySize = 2048;
     };

@@ -42,6 +42,7 @@ in
       system.stateVersion = "26.11";
       documentation.enable = false;
       virtualisation = {
+        diskImage = null;
         cores = 1;
         memorySize = 512;
       };
@@ -257,9 +258,11 @@ in
     HOST_TOKEN = "${lib.concatStrings (lib.replicate 32 "bc")}"
 
     def run_helper(node, *args):
-        cmd = HELPER + " " + " ".join(shlex.quote(str(a)) for a in args)
-        out = node.succeed(cmd, timeout=timeout).strip()
-        return json.loads(out) if out else None
+        payload = shlex.quote(json.dumps([str(arg) for arg in args]))
+        cmd = f"printf %s {payload} | ${lib.getExe pkgs.netcat-openbsd} -N -U /run/vigilo-drill.sock"
+        reply = json.loads(node.succeed(cmd, timeout=timeout))
+        assert "error" not in reply, reply.get("error")
+        return reply["result"]
 
     def observer_progress_ms():
         latest = run_helper(observer, "get", "/api/v1/sources/primary")["checks"][0]["latest"]
@@ -279,6 +282,7 @@ in
     for node in (observer, primary):
         node.wait_for_unit("vigilo-server.service", timeout=timeout)
         node.wait_for_open_port(8443, timeout=timeout)
+        node.wait_for_file("/run/vigilo-drill.sock", timeout=timeout)
 
     obs_now = int(observer.succeed("date +%s", timeout=timeout).strip())
     observer.succeed(f"date -s '@{obs_now + 2}'", timeout=timeout)
@@ -397,6 +401,7 @@ in
         primary.start()
         primary.wait_for_unit("vigilo-server.service", timeout=timeout)
         primary.wait_for_open_port(8443, timeout=timeout)
+        primary.wait_for_file("/run/vigilo-drill.sock", timeout=timeout)
         before_rem2_s = (next_rem - 30_000) // 1000
         observer.succeed(f"date -s '@{before_rem2_s}'", timeout=timeout)
         run_helper(observer, "wait-readiness", "evaluated-at", before_rem2_s * 1000)

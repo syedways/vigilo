@@ -138,8 +138,7 @@ jobs:
         with:
           extra_nix_config: |
             substituters = https://cache.nixos.org/
-            # Isolation builds three two-core guests under a single check.
-            max-jobs = ${{ matrix.check == 'NixOS isolation' && '2' || '4' }}
+            max-jobs = 4
             cores = 0
 
       - name: Identify Nix build inputs

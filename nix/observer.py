@@ -10,10 +10,12 @@ import subprocess
 import sys
 import threading
 import time
+import traceback
 import urllib.error
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from socketserver import StreamRequestHandler, UnixStreamServer
 
 ADMIN_AUTH = "Basic " + base64.b64encode(b"admin:test-admin-password").decode()
 BASE_URL = "https://127.0.0.1:8443"
@@ -293,18 +295,12 @@ def heartbeat_failures():
     return sum(1 for line in proc.stdout.splitlines() if "server heartbeat:" in line)
 
 
-def main(args):
+def query(args):
     match args:
-        case ["receiver"]:
-            run_receiver()
-        case ["lock-holder"]:
-            run_lock_holder()
-        case ["control"]:
-            run_control()
         case ["readiness-access", ready_code, ready_body]:
-            print(json.dumps(check_readiness_access(int(ready_code), ready_body)))
+            return check_readiness_access(int(ready_code), ready_body)
         case ["get", path]:
-            print(json.dumps(api_get(path)))
+            return api_get(path)
         case ["post-result", token, payload]:
             code, body = request(
                 f"{BASE_URL}/api/v1/report/results",
@@ -320,33 +316,65 @@ def main(args):
             code, body = request(f"http://127.0.0.1:9091/control/{action}", method="POST")
             assert code == 204, (code, body)
         case ["events"]:
-            print(json.dumps(read_events()))
+            return read_events()
         case ["wait-events", count]:
             target = int(count)
-            events = wait_until(
+            return wait_until(
                 lambda: ev if len(ev := read_events()) >= target else None,
                 f"{target} observer events",
             )
-            print(json.dumps(events))
         case ["wait-readiness", mode, *rest]:
-            print(json.dumps(wait_readiness(mode, rest[0] if rest else None)))
+            return wait_readiness(mode, rest[0] if rest else None)
         case ["wait-reachability", outcome, *rest]:
-            print(json.dumps(wait_reachability(outcome, rest[0] if rest else None)))
+            return wait_reachability(outcome, rest[0] if rest else None)
         case ["wait-heartbeat", *rest]:
-            print(json.dumps(wait_heartbeat(rest[0] if rest else None)))
+            return wait_heartbeat(rest[0] if rest else None)
         case ["heartbeat-failures"]:
-            print(json.dumps(heartbeat_failures()))
+            return heartbeat_failures()
         case ["wait-heartbeat-failure", target]:
             want = int(target)
-            count = wait_until(
+            return wait_until(
                 lambda: n if (n := heartbeat_failures()) >= want else None,
                 f"{want} heartbeat failures",
                 interval=0.25,
             )
-            print(json.dumps(count))
         case _:
             raise ValueError(f"unknown command: {args}")
 
 
+class QueryHandler(StreamRequestHandler):
+    def handle(self):
+        self.request.settimeout(5)
+        try:
+            reply = {"result": query(json.load(self.rfile))}
+        except (AssertionError, OSError, ValueError, subprocess.SubprocessError):
+            reply = {"error": traceback.format_exc()}
+        self.wfile.write(json.dumps(reply).encode())
+
+
+def serve(daemon):
+    # Reuse the guest's Python interpreter and TLS context for every driver query.
+    # Only root in this guest may query the authenticated APIs through this socket.
+    path = Path("/run/vigilo-drill.sock")
+    path.unlink(missing_ok=True)
+    os.umask(0o077)
+    with UnixStreamServer(str(path), QueryHandler) as queries:
+        worker = threading.Thread(target=queries.serve_forever, daemon=True)
+        worker.start()
+        try:
+            daemon()
+        finally:
+            queries.shutdown()
+            worker.join()
+
+
 if __name__ == "__main__":
-    main(sys.argv[1:])
+    match sys.argv[1:]:
+        case ["receiver"]:
+            serve(run_receiver)
+        case ["control"]:
+            serve(run_control)
+        case ["lock-holder"]:
+            run_lock_holder()
+        case _:
+            raise ValueError("unknown observer fixture")

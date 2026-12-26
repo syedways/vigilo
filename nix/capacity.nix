@@ -3,7 +3,10 @@
 {
   name = "vigilo-capacity";
   nodes.machine = {
+    # The state disk still needs ext4 tools with a tmpfs root.
+    boot.supportedFilesystems = [ "ext4" ];
     virtualisation = {
+      diskImage = null;
       cores = 1;
       memorySize = 512;
       emptyDiskImages = [
