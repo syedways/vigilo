@@ -227,16 +227,35 @@ describe("Checks dashboard", () => {
 
   it("keeps a moved check visible past the inventory limit and preserves the group's scroll position", async () => {
     using ui = createDomHarness("checks");
-    const failures = Array.from({ length: 12 }, (_, i) => ({ ...tcp("probe-" + (i + 10)), latest: timeout(5) }));
+    const failures = Array.from({ length: 12 }, (_, i) => ({
+      ...tcp("probe-" + (i + 10)), link: i === 0 ? "https://example.org/" : null, latest: timeout(5),
+    }));
     const pending: CheckInfo = tcp("probe-22");
     const live = ui.start(async () => status([...failures, pending]));
     await live.refresh();
     const scroll = () => ui.get('[data-group="attention"] .table-scroll');
     const toggle = () => ui.get<HTMLButtonElement>('[data-group="attention"] .show-more');
     const first = ui.get('[data-check-id="probe-10"] a');
+    const target = ui.get('[data-check-id="probe-10"] [data-check-ext] a');
+    const duration = () => ui.get('[data-check-id="probe-10"] [data-field="duration"]');
     scroll().scrollLeft = 47;
     const more = toggle();
     expect(more.textContent).toBe("Show more (2 need attention)");
+    ui.triggerPopState("/checks?sort=name");
+    // A native click must still land on the same link if a poll finishes
+    // between pointerdown and pointerup, including a modified click.
+    for (const [index, link] of [first, target].entries()) {
+      link.focus();
+      failures[0]!.latest = { ...timeout(6 + index), duration_ms: 3 + index };
+      await live.refresh();
+      expect(document.activeElement).toBe(link);
+      expect(ui.get('[data-check-id="probe-10"] a')).toBe(first);
+      expect(ui.get('[data-check-id="probe-10"] [data-check-ext] a')).toBe(target);
+      expect(first.getAttribute("href")).toBe("/checks?sort=name&check=probe-10");
+      expect(target.getAttribute("href")).toBe("https://example.org/");
+      expect(duration().textContent).toBe((3 + index) + " ms");
+      expect(duration().dataset.version).toBe("server:" + (6 + index));
+    }
     failures[11]!.latest = { ...timeout(6), duration_ms: 4 };
     await live.refresh();
     expect(toggle()).toBe(more);
@@ -248,11 +267,13 @@ describe("Checks dashboard", () => {
     expect(updated.hidden).toBe(true);
 
     const moved = () => ui.get('[data-check-id="probe-22"]');
+    const table = scroll();
     ui.get("a", moved()).focus();
     pending.latest = timeout(7);
     await live.refresh();
     expect(moved().hidden).toBe(false);
     expect(document.activeElement).toBe(moved().querySelector("a"));
+    expect(scroll()).toBe(table);
     expect(scroll().scrollLeft).toBe(47);
     expect(ui.get('[data-check-id="probe-10"] a')).toBe(first);
     expect(toggle().textContent).toBe("Show less");
@@ -260,6 +281,18 @@ describe("Checks dashboard", () => {
     expect(document.activeElement).toBe(toggle());
     expect(moved().hidden).toBe(true);
     expect(toggle().textContent).toBe("Show more (3 need attention)");
+
+    const removed = failures.splice(0, 3);
+    await live.refresh();
+    expect(ui.main.querySelector(".show-more")).toBeNull();
+    expect(moved().hidden).toBe(false);
+    expect(document.activeElement).toBe(ui.get("#check-search"));
+    failures.unshift(...removed);
+    await live.refresh();
+    expect(toggle().textContent).toBe("Show more (3 need attention)");
+    expect(moved().hidden).toBe(true);
+    toggle().click();
+    expect(moved().hidden).toBe(false);
   });
 
   it("switches pending checks on Back without replacing server evidence before validation", async () => {
