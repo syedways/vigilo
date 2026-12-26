@@ -71,11 +71,11 @@ export function Table<T>({
   return (
     <>
       <div class="table-scroll" data-focus={focus} tabIndex={focus ? 0 : undefined}>
-        <table>
+        <table class="records">
           <thead>
             <tr>
               {columns.map((column) => (
-                <th scope="col" key={column}>
+                <th scope="col" data-label={column} key={column}>
                   {column}
                 </th>
               ))}

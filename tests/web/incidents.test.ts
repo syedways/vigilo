@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { describe, expect, it, mock, onTestFinished, setSystemTime } from "bun:test";
 import { isIncident } from "../../web/incident";
-import { localTime } from "../../web/time";
+import { localTime, shortTime } from "../../web/time";
 import {
   automation,
   clickAndWait,
@@ -231,6 +231,9 @@ describe("Incidents dashboard", () => {
     expect(requests).toHaveLength(7);
     expect(requests).toContain("/api/v1/action-summaries?incidents=2%2C4");
     expect(ui.main.querySelectorAll("#incident-4")).toHaveLength(1);
+    const fields = () => ui.get<HTMLButtonElement>("#incident-fields-2");
+    fields().click();
+    expect(fields().getAttribute("aria-expanded")).toBe("true");
     const opened = () => ui.get("#opened-2");
     opened().focus();
     opened().click();
@@ -240,6 +243,7 @@ describe("Incidents dashboard", () => {
     await live.refresh();
     expect(opened().closest("details")?.open).toBe(true);
     expect(document.activeElement).toBe(opened());
+    expect(fields().getAttribute("aria-expanded")).toBe("true");
     opened().click();
     expectDetail(2);
 
@@ -286,9 +290,9 @@ describe("Incidents dashboard", () => {
     for (const part of ["Dry-run mode", "future_code", "private evidence", "2 failed, 1 automation ok",
       "Suppressed by router", "Silenced by deploy", "Planned window", "Next reminder",
       "Uncertain", "Suppressed", "Dry run", "Succeeded"]) expect(text).toContain(part);
-    expect(text).toContain(localTime(0) + " to ");
-    expect(text).toContain("Until " + localTime(now));
-    expect(ui.get(".timeline time").textContent).toBe(localTime(now - 500));
+    expect(text).toContain(shortTime(0) + " to ");
+    expect(text).toContain("Until " + shortTime(now));
+    expect(ui.get(".timeline time").textContent).toBe(shortTime(now - 500));
     expect(text.indexOf("Unknown → Pending")).toBeLessThan(text.indexOf("Pending → Open"));
     expect(ui.main.querySelector("script")).toBeNull();
   });
@@ -323,7 +327,7 @@ describe("Incidents dashboard", () => {
     expect(document.activeElement).toBe(ui.main.querySelector("#attempts-7"));
     expectInterruptedAttempt(ui.main);
     const attemptTime = ui.main.querySelector(`time[datetime="${new Date(now + 100).toISOString()}"]`);
-    expect(attemptTime?.textContent).toBe(localTime(now + 100));
+    expect(attemptTime?.textContent).toBe(shortTime(now + 100));
     expect(ui.main.textContent.match(/HTTP 502/g)).toHaveLength(1);
     expect(requests.slice(beforeExpand)).toEqual(["/api/v1/notifications/7/attempts"]);
     expect(ui.main.querySelector("#incident-3")).toBeNull();
@@ -557,8 +561,8 @@ describe("Incidents dashboard", () => {
     }));
     await nextTurn();
     expect(reads).toBe(2);
-    expect(ui.main.textContent).toContain("Next reminder" + localTime(3000));
-    expect(ui.main.textContent).not.toContain("Next reminder" + localTime(2000));
+    expect(ui.main.textContent).toContain("Next reminder" + shortTime(3000));
+    expect(ui.main.textContent).not.toContain("Next reminder" + shortTime(2000));
     await live.refresh();
     expect(reads).toBe(3);
     expect(ui.live.textContent).toContain("Live");

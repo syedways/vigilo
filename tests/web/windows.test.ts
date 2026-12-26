@@ -293,7 +293,7 @@ describe("Dashboard result windows", () => {
     expect(peak).toBe(3);
     choose(windowControl, 0);
     expect(ui.main.querySelector(".recent")).toBeNull();
-    expect(ui.main.querySelector('[data-label="HTTP"]')?.textContent).toBe("503");
+    expect(ui.main.querySelector('td[data-label="HTTP status"]')?.textContent).toBe("503");
   });
 
   it("ignores a late history after Pause and clears private content when an optional view loses access", async () => {
@@ -376,7 +376,8 @@ describe("Dashboard result windows", () => {
     expect(ui.main.querySelector(".recent svg")?.getAttribute("aria-label")).toBe("1 of 1 passed · 1 skipped");
     expect(ui.main.querySelector(".pass-rate")?.textContent).toBe("100%");
     expect(ui.main.querySelector(".spark")).toBeNull();
-    expect(ui.main.querySelector('[data-field="duration"]')?.textContent).toBe("—");
+    expect(ui.main.querySelector('[data-field="duration"]')).toBeNull();
+    expect(ui.main.querySelector('td[data-label="Source"]')?.textContent).toBe("storage");
     previous = job("storage", 1, true);
     choose(windowControl, 60);
     await nextTurn();

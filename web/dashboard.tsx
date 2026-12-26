@@ -1,7 +1,8 @@
 /** @jsxRuntime classic */
 /** @jsx h */
+import { rowToggle } from "./controls";
 import { rememberView } from "./selection";
-import { localTime, localizeTimes, relative } from "./time";
+import { localTime, localizeTimes, relative, shortTime } from "./time";
 import { type Incident, isIncidents, incidentTitle, overviewSources } from "./incident";
 import { inventory, type Inventory } from "./inventory";
 import { type FetchPage, startLive } from "./live";
@@ -293,15 +294,21 @@ export function initDashboard(doc: Document = document, fetchFn: FetchPage = fet
     const restore = rememberView(incidentsHost, groups.toolbar.hasAttribute("hidden") ? "main" : undefined);
     incidentsHost.replaceChildren(
       ...state.incidents.map((item) => (
-        <article class="event history-header" data-owner={"open:" + item.id}>
+        <article class="event incident-row" data-owner={"open:" + item.id}>
           <a data-focus={item.id} href={`/incidents?incident=${item.id}`}>
             {incidentTitle(item)}
           </a>
-          <strong data-owner={"evidence:" + item.id + ":" + item.last_evidence_at_ms}>
-            {reasonLabel(item.reason)}
+          <strong data-http={item.status_code} data-owner={"evidence:" + item.id + ":" + item.last_evidence_at_ms}>
+            <span>{reasonLabel(item.reason)}</span>
             {item.status_code && " HTTP " + item.status_code}
           </strong>
-          <div>Opened {relative(item.opened_at_ms, "opened-" + item.id)}</div>
+          <div class="card-label">
+            <div>Opened {relative(item.opened_at_ms, "opened-" + item.id)}</div>
+          </div>
+          <small>
+            Check {item.check_id} · Source {item.source}
+          </small>
+          <button {...rowToggle(String(item.id), incidentTitle(item))} />
         </article>
       )),
     );
@@ -319,8 +326,8 @@ export function initDashboard(doc: Document = document, fetchFn: FetchPage = fet
     renderIncidents();
     footerMeta?.remove();
     if (state.server) {
-      started.textContent = "Started " + localTime(state.server.started_at_ms);
-      uptimeEl.setAttribute("title", started.textContent);
+      started.textContent = "Started " + shortTime(state.server.started_at_ms);
+      uptimeEl.setAttribute("title", "Started " + localTime(state.server.started_at_ms));
     }
     agentsEl.toggleAttribute("hidden", !state.agents.length);
     updateSummary(more);

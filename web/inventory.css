@@ -70,13 +70,6 @@ dt {
   margin-inline-start: auto;
   font-size: 0.88rem;
 }
-.check-group,
-.check-reason {
-  display: block;
-  font-size: 0.82rem;
-  color: var(--soft);
-  margin-top: 0.2rem;
-}
 .recent {
   color: var(--soft);
   font-size: 0.85rem;
@@ -95,18 +88,15 @@ dt {
   line-height: 1.25;
 }
 .pass-rate small {
-  display: block;
   white-space: nowrap;
   font-size: 0.82rem;
   line-height: 1.2;
   color: var(--muted);
 }
 .spark {
-  display: inline-block;
-  width: min(45%, 4rem);
+  float: left;
+  width: 4rem;
   height: 22px;
-  vertical-align: middle;
-  margin-right: 0.45em;
   stroke: var(--bar);
   stroke-width: 1.7;
   fill: none;
@@ -131,8 +121,6 @@ dt {
 }
 [data-vigilo-monitor] summary {
   color: var(--ink);
-}
-[data-vigilo-monitor] summary {
   display: flex;
   align-items: baseline;
   gap: 0.5rem;
@@ -248,7 +236,7 @@ dt {
   margin: 0;
 }
 .group > h2,
-[data-vigilo-sources] h2 {
+[data-source] h2 {
   display: flex;
   gap: 0.65rem;
   align-items: center;
@@ -354,21 +342,128 @@ tr:has([aria-current]),
 #incident-list .event:has([aria-current]) {
   background: color-mix(in srgb, var(--brand) 8%, var(--panel));
 }
-tr:has(th > a) > :last-child {
-  position: relative;
-  padding-right: 1.55rem;
+/* Live tables share column tracks. A disclosure reveals the original cells, so
+   copying, links and exact timestamps still work regardless of available width. */
+.table-scroll {
+  container-type: inline-size;
 }
-tr:has(th > a) > :last-child::after,
-.event:has(a)::after {
-  content: "";
+.records {
+  display: grid;
+  /* The name gets the remaining space. Unused tracks collapse to zero. */
+  grid-template-columns: minmax(0, 1fr) repeat(7, max-content);
+}
+.records :is(thead, tbody, tr) {
+  display: grid;
+  grid-column: 1/-1;
+  grid-template-columns: subgrid;
+}
+.records tr {
+  position: relative;
+  padding-right: 2.125rem;
+  align-items: center;
+}
+.records thead tr {
+  background: var(--subtle);
+  border-radius: 0.4rem;
+}
+.records tbody tr {
+  min-height: 3.25rem;
+}
+.records tbody tr + tr {
+  border-top: var(--rule);
+}
+.records [data-label] {
+  height: auto;
+  min-width: 0;
+  padding: 0.48rem clamp(0.3rem, 1cqi, 0.7rem);
+  border: 0;
+  white-space: nowrap;
+}
+.records tbody [data-label],
+.group th a > span,
+[data-label="Agent"] > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.records :focus-visible {
+  outline-offset: -2px;
+}
+.records .pill {
+  white-space: nowrap;
+}
+.records .stamp[open] small {
+  white-space: normal;
+  max-width: 10rem;
+}
+.row-toggle {
   position: absolute;
-  height: 0.45rem;
-  width: 0.45rem;
-  border: solid var(--muted);
-  border-width: 1.5px 1.5px 0 0;
+  right: 0;
+  top: 50%;
+  translate: 0 -50%;
+  display: grid;
+  place-items: center;
+  width: 2.125rem;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+}
+.row-toggle:hover {
+  background: var(--ok-bg);
+}
+.row-toggle::before {
+  content: "";
+  width: 0.48rem;
+  height: 0.48rem;
+  border: solid currentColor;
+  border-width: 0 1.5px 1.5px 0;
   rotate: 45deg;
-  top: calc(50% - 0.2rem);
-  right: 0.7rem;
+  margin-bottom: 0.24rem;
+}
+.row-toggle[aria-expanded="true"]::before {
+  rotate: 225deg;
+  margin-block: 0.24rem 0;
+}
+.records tr:has(.row-toggle[aria-expanded="true"]) {
+  grid-template-columns: repeat(auto-fit, minmax(min(12.5rem, 100%), 1fr));
+  align-items: start;
+  padding-block: 0.5rem;
+  background: var(--subtle);
+  & > [data-label] {
+    display: block;
+    white-space: pre-wrap;
+    text-align: left;
+    overflow: visible;
+    grid-column: auto;
+    width: auto;
+    max-width: none;
+  }
+  & > [data-label]::before {
+    content: attr(data-label);
+    display: block;
+    font:
+      0.8rem/1.5 Inter,
+      sans-serif;
+    color: var(--soft);
+    margin-bottom: 0.25rem;
+  }
+  & :is(.check-group, .check-reason, .check-reason > span, [data-check-ext], .collector, [data-tone] span) {
+    display: inline;
+  }
+  & th:has([data-tone]) {
+    display: flex;
+    flex-wrap: wrap;
+    &::before {
+      flex-basis: 100%;
+    }
+  }
+  & .check-group::before {
+    content: " · ";
+  }
+  & .row-toggle {
+    top: 0.4rem;
+    translate: none;
+  }
 }
 .icon {
   flex: none;
@@ -380,88 +475,256 @@ tr:has(th > a) > :last-child::after,
 .group th > a:first-child {
   display: inline-flex;
   align-items: center;
+  vertical-align: middle;
   gap: 0.55rem;
   max-width: 100%;
 }
-[data-vigilo-agents] th .icon {
-  float: left;
-  margin: 0.1rem 0.6rem 0 0;
+[data-vigilo-agents] th[scope="row"] {
+  display: flex;
+  align-items: center;
+  gap: 0.55rem;
+  font-weight: 700;
 }
-.group table {
-  table-layout: fixed;
+[data-vigilo-agents] .records {
+  grid-template-columns: minmax(0, 1fr) minmax(7.5rem, 1fr) minmax(10rem, 1fr);
 }
-.group thead th:nth-child(1) {
-  width: 23%;
+.group [data-label="Source"] {
+  width: 16cqi;
 }
-.group thead th:nth-child(2) {
-  width: 13%;
+.group [data-label="Group"] {
+  width: 15cqi;
 }
-.group thead th:nth-child(3) {
-  width: 11%;
+.group [data-label="Reason"] {
+  width: max(10.6rem, 22cqi);
 }
-.group thead th:nth-child(4) {
-  width: 16%;
+.with-history [data-label="Recent results"] {
+  width: 27cqi;
 }
-.group thead th:nth-child(5) {
-  width: 17%;
-}
-.with-history thead th:nth-child(1) {
-  width: 20%;
-}
-.with-history thead th:nth-child(2) {
-  width: 9%;
-}
-.with-history thead th:nth-child(3) {
-  width: 18%;
-}
-.with-history thead th:nth-child(4) {
-  width: 29%;
-}
-.with-history thead th:nth-child(5) {
-  width: 9%;
-}
-.group td[data-label="Type"] {
-  font-size: 0.83rem;
+.group td[data-label="Type"],
+.collector {
+  font-size: 0.84rem;
   color: var(--muted);
 }
-.group td[data-label="HTTP"],
-[data-field="duration"] {
-  font: 0.88rem var(--mono);
-}
-.group td[data-tone] {
+.group td[data-tone],
+.records tr[data-attention] td[data-label="HTTP status"]:not([data-blank]) {
+  color: var(--bad);
   background: none;
   font-weight: 700;
 }
-[data-vigilo-sources] h2 + :not(.table-scroll) {
+.group [data-label="Duration"] {
+  text-align: right;
+}
+.check-group,
+.records [data-check-ext],
+.check-reason,
+.check-reason > span,
+.spark {
+  display: none;
+}
+.check-reason {
+  margin-left: 0.45rem;
+}
+.recent[colspan] {
+  grid-column: span 2;
+}
+[data-source] h2 + :not(.table-scroll) {
   color: var(--muted);
   margin-block: 0.5rem 1rem;
 }
-[data-vigilo-sources] th > span {
-  color: var(--soft);
-  font-size: 0.84rem;
+[data-source] .records tbody th {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
 }
-[data-vigilo-sources] th [data-tone] {
-  margin-top: 0.3rem;
-  padding: 0.22rem 0.45rem;
-  border-radius: 0.4rem;
+[data-source] th a {
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
-[data-vigilo-sources] td:nth-child(3),
-[data-vigilo-sources] td:nth-child(4) {
-  font: 0.83rem/1.5 var(--mono);
-  white-space: pre-wrap;
+[data-source] [data-tone="warn"] {
+  display: inline-block;
+  padding: 0.18rem 0.3rem;
+  border-radius: 0.35rem;
+  font-size: 0.8rem;
 }
-[data-vigilo-sources] table {
-  min-width: 62rem;
-  table-layout: fixed;
+[data-source] [data-tone="warn"] + [data-tone="warn"]::before {
+  content: " ";
 }
-[data-vigilo-sources] thead th:nth-child(4) {
-  width: 20%;
+[data-source] [data-label="Evidence"] {
+  width: 21cqi;
 }
-[data-vigilo-sources] thead th:first-child {
-  width: 15%;
+[data-source] [data-label="Latest run"] {
+  display: none;
 }
-[data-vigilo-agents] th[scope="row"] {
-  font-weight: 700;
+[id^="history-"] .records {
+  grid-template-columns: max-content minmax(0, 1fr) repeat(4, max-content);
+}
+.records [data-label="Detail"] {
+  width: 26cqi;
+}
+.records [data-label="Run ID"],
+[data-vigilo-history] [data-label="Evidence"] {
+  width: 16cqi;
+}
+.records td:is([data-label="Run ID"], [data-label="Latest run"], [data-label="Evidence"]) {
+  font: 0.84rem/1.5 var(--mono);
+}
+@container (width < 28rem) {
+  .records tr:has(.row-toggle[aria-expanded="true"]) {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    &
+      > :is(
+        [data-label="Recent results"],
+        [data-label="Latest run"],
+        [data-label="Run ID"],
+        [data-label="Evidence"],
+        [data-label="Detail"],
+        .outcome,
+        th
+      ) {
+      grid-column: 1/-1;
+    }
+  }
+}
+@container (width < 23rem) {
+  .records {
+    font-size: 0.86rem;
+  }
+  .records [data-label] {
+    padding-inline: 0.18rem;
+  }
+  .records .pill {
+    padding: 0.22rem 0.34rem;
+  }
+  [data-source] th:has([data-tone] + [data-tone]) [data-tone] span,
+  [data-source] .pill span span,
+  .records .icon,
+  [data-vigilo-agents] [data-label="Last contact"] {
+    display: none;
+  }
+  [data-vigilo-agents] .records {
+    grid-template-columns: minmax(0, 1fr) max-content;
+  }
+}
+@container (width < 20rem) {
+  [data-source] [data-tone="warn"] span,
+  [data-source] .collector,
+  .records .pill::before {
+    display: none;
+  }
+  .records tr {
+    padding-right: 1.65rem;
+  }
+  .row-toggle {
+    width: 1.65rem;
+  }
+  .records .recent[colspan],
+  .records [data-label="Pass rate"],
+  [data-vigilo-history] :is([data-label="Duration"], [data-label="HTTP status"]) {
+    display: none;
+  }
+  .recent[colspan] {
+    grid-column: auto;
+  }
+}
+@container (width < 26rem) {
+  .with-history :where(table:has([data-kind="reported"])) :is([data-label="Pass rate"], .recent[colspan]) {
+    display: none;
+  }
+}
+@container (width < 32rem) {
+  [data-vigilo-history] table:has([data-label="HTTP status"]) [data-label="Duration"],
+  :is(.group, [id^="history-"]) [data-label="HTTP status"],
+  .records [data-label="Source"],
+  .records [data-label="Evidence"] {
+    display: none;
+  }
+}
+@container (width < 36rem) {
+  :is(.group, [id^="history-"]) [data-label="Duration"],
+  .records [data-label="Observed"] {
+    display: none;
+  }
+}
+@container (width < 42rem) {
+  .records [data-label="Reason"],
+  .records [data-label="Recent results"]:not([colspan]) {
+    display: none;
+  }
+  .recent[colspan],
+  .pass-rate:has(small) {
+    max-width: 5.2rem;
+  }
+}
+@container (width >= 42rem) {
+  [data-vigilo-history] .records {
+    grid-template-columns: max-content max-content minmax(0, 1fr) repeat(4, max-content);
+  }
+}
+@container (width < 48rem) {
+  [data-source] th:has([data-tone]) .collector,
+  .records [data-label="Last success"] {
+    display: none;
+  }
+}
+@container (width < 50rem) {
+  .records [data-label="Group"],
+  .records [data-label="Detail"],
+  .records [data-label="Run ID"] {
+    display: none;
+  }
+}
+@container (width >= 50rem) {
+  .check-reason {
+    display: inline;
+  }
+  .with-history [data-label="Status"] {
+    max-width: 28cqi;
+  }
+}
+@container (width < 58rem) {
+  .with-history [data-label="Source"],
+  .records [data-label="TLS expiry"],
+  .records [data-label="Report due"],
+  .records [data-label="Success due"] {
+    display: none;
+  }
+}
+@container (width >= 58rem) {
+  .with-history [data-label="Duration"] {
+    width: 10.5rem;
+  }
+  .spark {
+    display: block;
+  }
+}
+@container (width >= 64rem) {
+  .group [data-label="Type"] {
+    width: 5rem;
+  }
+  .group [data-label="Status"] {
+    width: 8.5rem;
+  }
+  .with-history [data-label="Status"] {
+    width: 14rem;
+  }
+}
+/* Keep server-rendered tables readable until the live controls are available. */
+table:not(.records) td {
+  min-width: 6rem;
+}
+table:not(.records) :is(time, thead th),
+[data-source] table:not(.records) td:nth-child(2) {
+  white-space: nowrap;
+}
+[data-source] table:not(.records) {
+  min-width: 68rem;
+}
+table:not(.records) [data-field="detail"],
+[data-source] table:not(.records) :is(tbody th, td:nth-child(3), td:nth-child(4)) {
+  min-width: 10rem;
+}
+[data-source] > p > time {
+  display: inline-block;
 }
 main > .table-scroll table {
   min-width: 42rem;
@@ -479,33 +742,6 @@ main > .table-scroll table {
   }
   .toolbar input {
     flex-grow: 1;
-  }
-  .group table {
-    table-layout: auto;
-  }
-  .group thead th:nth-child(n) {
-    width: auto;
-  }
-  .recent {
-    width: 21%;
-  }
-  .spark {
-    display: none;
-  }
-  .group th,
-  .group td {
-    padding-inline: 0.5rem;
-  }
-}
-@media (min-width: 821px) and (max-width: 1050px) {
-  .with-history thead th:nth-child(5) {
-    min-width: 5.65rem;
-  }
-  .group td[data-label="Type"] {
-    min-width: 4.6rem;
-  }
-  .with-history [data-field="duration"] {
-    min-width: 6rem;
   }
 }
 @media (max-width: 820px) {
@@ -542,129 +778,8 @@ main > .table-scroll table {
   .metrics strong {
     font-size: 1.36rem;
   }
-  .group,
-  [data-vigilo-history],
-  [data-vigilo-agents],
-  [data-vigilo-sources] section[data-source]:has(td[data-label]) {
-    thead {
-      position: absolute;
-      width: 1px;
-      height: 1px;
-      overflow: hidden;
-      clip-path: inset(50%);
-    }
-    table,
-    tbody {
-      display: block;
-      min-width: 0;
-    }
-    tbody tr {
-      display: flex;
-      flex-wrap: wrap;
-      align-items: baseline;
-      gap: 0.45rem 0.85rem;
-      padding-block: 0.9rem;
-      position: relative;
-    }
-    tbody tr + tr {
-      border-top: var(--rule);
-    }
-    tbody td,
-    tbody th {
-      min-width: 0;
-      max-width: 100%;
-      border: 0;
-      padding: 0;
-      height: auto;
-    }
-    tbody th {
-      flex: 1 1 45%;
-    }
-    tbody td:empty {
-      display: none;
-    }
-    tbody tr:has(th > a) > :last-child {
-      position: static;
-      padding-right: 0;
-    }
-    tbody tr:has(th > a) {
-      padding-right: 1.2rem;
-    }
-    tbody tr:has(th > a) > :last-child::after {
-      right: 0.3rem;
-    }
-    td[data-label]:not([data-label="Time"], [data-label="Result"])::before {
-      content: attr(data-label) " ";
-      font:
-        0.82rem Inter,
-        sans-serif;
-      color: var(--soft);
-    }
-  }
-  .history-section [data-vigilo-history] tbody td {
-    width: auto;
-  }
-  [data-vigilo-history] td[data-blank] {
-    display: none;
-  }
-  [data-vigilo-history] td[data-label="Time"] {
-    flex: 1 1 55%;
-  }
-  [data-vigilo-history] td[data-label="Reason"],
-  [data-vigilo-history] td[data-label="Detail"] {
-    flex-basis: 100%;
-  }
-  .group .outcome {
-    order: -1;
-  }
-  .group tbody th {
-    order: -2;
-    flex-basis: 55%;
-  }
-  .group td[data-label="Group"] {
-    flex-basis: 100%;
-  }
-  /* Leave one cell and a gap beside the bars for the pass rate. */
-  .recent {
-    flex: 1 1 calc(100% - 8rem);
-  }
-  /* Swap the label in place while history refreshes. */
-  .pass-rate {
-    flex: 0 0 7rem;
-    text-align: right;
-  }
-  .pass-rate:has(small)::before {
-    display: none;
-  }
-  .pass-rate small {
-    display: inline;
-  }
-  .with-history tbody th {
-    flex-basis: 51%;
-  }
-  .with-history td.outcome {
-    flex: 1 0 40%;
-    text-align: right;
-  }
-  .with-history .recent,
-  .with-history .pass-rate {
-    order: 1;
-  }
-  .with-history [data-field="duration"] {
-    margin-left: auto;
-  }
-  .spark {
-    display: inline-block;
-    width: 2.9rem;
-  }
   .result-tools small {
     order: 1;
-    flex-basis: 100%;
-  }
-  [data-vigilo-agents] td:last-child {
-    flex-basis: 100%;
-  }
-  [data-vigilo-sources] tbody td {
     flex-basis: 100%;
   }
 }

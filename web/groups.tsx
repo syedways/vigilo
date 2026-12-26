@@ -1,5 +1,6 @@
 /** @jsxRuntime automatic */
 /** @jsxImportSource preact */
+import { rowToggle } from "./controls";
 import { checkIcons, Icon, Table, render } from "./tables";
 import { type Inventory } from "./inventory";
 import { RESULT_WINDOWS } from "./history";
@@ -26,14 +27,14 @@ import {
 function History({ trend }: { trend: Trend | null | undefined }) {
   if (!trend)
     return (
-      <td colSpan={2} class="recent">
+      <td colSpan={2} class="recent" data-label="Recent results">
         {trend === null ? "History unavailable" : "Awaiting history"}
       </td>
     );
   const label = trend.previous ? "Previous · " + trend.label : trend.label;
   return (
     <>
-      <td class="recent">
+      <td class="recent" data-label="Recent results">
         {trend.total ? (
           <svg
             role="img"
@@ -73,7 +74,7 @@ export function renderGroups(
   const groupClass = recent.limit ? "group with-history" : "group";
   const visible = inventoryRows(state.checks, query, status, group, sort);
   const attention = (check: CheckInfo) => checkGroup(check) === "attention";
-  function row(check: CheckInfo, hidden: boolean) {
+  function row(check: CheckInfo, hidden: boolean, reported: boolean, http: boolean) {
     const ext = safeHttpUrl(check.link);
     const target = href(check.id);
     const latest = check.latest;
@@ -82,8 +83,13 @@ export function renderGroups(
       reasonLabel(latest?.reason) || (check.stale && check.kind === "reported" ? "Report or success overdue" : "");
     const observation = { "data-version": latest ? latest.source + ":" + latest.checked_at_ms : "" };
     return (
-      <tr key={check.id} data-check-id={check.id} data-owner={"check:" + check.id} hidden={hidden}>
-        <th scope="row">
+      <tr
+        key={check.id}
+        data-kind={check.kind}
+        data-check-id={check.id}
+        data-owner={"check:" + check.id}
+        hidden={hidden}>
+        <th scope="row" data-label="Check">
           <a
             href={target}
             aria-current={check.id === state.selection?.id ? "true" : undefined}
@@ -92,9 +98,10 @@ export function renderGroups(
               e.preventDefault();
               select(check.id, target);
             }}>
-            {checkDisplayName(check)}
+            <span>{checkDisplayName(check)}</span>
             <Icon path={checkIcons[check.kind]} />
           </a>
+          <button {...rowToggle(check.id, checkDisplayName(check))} />
           {recent.limit > 0 && check.group && <small class="check-group">{check.group}</small>}
           {ext && (
             <span data-field="target" data-check-ext="">
@@ -107,13 +114,20 @@ export function renderGroups(
         </th>
         {!recent.limit && <td data-label="Group">{check.group || "—"}</td>}
         <td data-label="Type">{kindLabel(check.kind)}</td>
-        <td {...observation} class="outcome">
+        <td {...observation} class="outcome" data-label="Status">
           <span class="pill" data-tone={checkOutcomeTone(check)}>
             {checkOutcomeLabel(check, state.server?.in_startup_grace)}
           </span>
           {recent.limit > 0 && (
             <small class="check-reason">
-              {[reason, latest?.status_code && "HTTP " + latest.status_code].filter(Boolean).join(" · ")}
+              {latest?.status_code ? (
+                <>
+                  HTTP {latest.status_code}
+                  {reason && <span> · {reason}</span>}
+                </>
+              ) : (
+                reason
+              )}
             </small>
           )}
         </td>
@@ -124,35 +138,45 @@ export function renderGroups(
             <td {...observation} data-label="Reason">
               {reason || "—"}
             </td>
-            <td
-              {...observation}
-              data-label="HTTP"
-              data-tone={latest?.outcome === "down" && latest.status_code ? "bad" : undefined}>
-              {latest?.status_code ?? "—"}
-            </td>
+            {http && (
+              <td
+                {...observation}
+                data-label="HTTP status"
+                data-tone={latest?.outcome === "down" && latest.status_code ? "bad" : undefined}>
+                {latest?.status_code ?? "—"}
+              </td>
+            )}
           </>
         )}
-        <td {...observation} data-field="duration" data-label="Duration">
-          {trend?.line.includes("L") && (
-            <svg class="spark" aria-hidden="true" viewBox={`0 0 ${6 * trend.total} 22`} preserveAspectRatio="none">
-              <path d={trend.line} />
-            </svg>
-          )}
-          {probeDuration(latest) ?? "—"}
-        </td>
+        {reported ? (
+          <td {...observation} data-label="Source">
+            {latest?.source ?? "—"}
+          </td>
+        ) : (
+          <td {...observation} data-field="duration" data-label="Duration">
+            {trend?.line.includes("L") && (
+              <svg class="spark" aria-hidden="true" viewBox={`0 0 ${6 * trend.total} 22`} preserveAspectRatio="none">
+                <path d={trend.line} />
+              </svg>
+            )}
+            {probeDuration(latest) ?? "—"}
+          </td>
+        )}
       </tr>
     );
   }
   function table(rows: CheckInfo[], id: string) {
     if (filters.focused && rows.findIndex((check) => check.id === filters.focused) >= 10) expanded.add(id);
+    const reported = rows.every((check) => check.kind === "reported");
+    const http = rows.some((check) => check.kind === "http" || check.latest?.status_code != null);
+    const columns = recent.limit
+      ? ["Check", "Type", "Status", "Recent results", "Pass rate"]
+      : ["Check", "Group", "Type", "Status", "Reason", ...(http ? ["HTTP status"] : [])];
+    columns.push(reported ? "Source" : "Duration");
     return (
       <Table
-        columns={
-          recent.limit
-            ? ["Check", "Type", "Latest result", "Recent results", "Pass rate", "Duration"]
-            : ["Check", "Group", "Type", "Latest result", "Reason", "HTTP status", "Duration"]
-        }
-        {...{ rows, id, expanded, attention, row, refresh }}
+        {...{ columns, rows, id, expanded, attention, refresh }}
+        row={(check, hidden) => row(check, hidden, reported, http)}
       />
     );
   }

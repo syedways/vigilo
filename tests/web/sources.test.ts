@@ -1,18 +1,22 @@
 // @vitest-environment happy-dom
 import { describe, expect, it } from "bun:test";
 import { isSources } from "../../web/sources";
-import { dateFormats, localTime, relativeTime } from "../../web/time";
+import { dateFormats, localTime, relativeTime, shortTime } from "../../web/time";
 import { createDomHarness, jsonResponse, nextTurn } from "./fixtures";
 
 it("formats local midnight and distinguishes the repeated hour by offset", () => {
   const ny = dateFormats("en-US", "America/New_York");
   const tokyo = dateFormats("en-GB", "Asia/Tokyo");
   const midnight = Date.parse("2026-11-01T04:00:00Z");
-  expect(ny.axis(midnight - 1000)).toContain("10/31");
-  expect(ny.axis(midnight)).toContain("11/1");
+  expect(ny.axis(midnight - 1000)).toBe("Oct 31 · 23:59:59");
+  expect(ny.axis(midnight)).toBe("Nov 1 · 00:00:00");
+  expect(tokyo.dated(midnight)).toBe("1 Nov 2026 · 13:00:00");
+  const now = Date.now();
+  expect(shortTime(now)).toBe(dateFormats().axis(now));
+  expect(shortTime(0)).toBe(dateFormats().dated(0));
   expect(tokyo.full(midnight)).toContain("13:00:00 GMT+9");
-  expect(ny.full(midnight + 5_400_000)).toContain("1:30:00 AM GMT-4");
-  expect(ny.full(midnight + 9_000_000)).toContain("1:30:00 AM GMT-5");
+  expect(ny.full(midnight + 5_400_000)).toContain("01:30:00 GMT-4");
+  expect(ny.full(midnight + 9_000_000)).toContain("01:30:00 GMT-5");
   expect(dateFormats("en", "invalid").full(midnight)).toBe("2026-11-01T04:00:00.000Z UTC");
 });
 
@@ -172,7 +176,8 @@ describe("Live Sources", () => {
     const live = ui.start(async () => { polls++; return response; });
     const click = (name: string) => [...document.querySelectorAll("button")].find(b => b.textContent === name)!.click();
     await nextTurn();
-    expect(ui.get("time").textContent).toBe(localTime(Date.parse(iso)));
+    expect(ui.get("time").textContent).toBe(shortTime(Date.parse(iso)));
+    expect(ui.get("time").title).toBe(localTime(Date.parse(iso)));
     expect(ui.get("time").getAttribute("datetime")).toBe(iso);
     expect(ui.live.textContent).toContain("Disconnected");
     if (denied === 401) {

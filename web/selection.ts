@@ -100,18 +100,28 @@ export function rememberView(root: Element, fallback = "#check-search") {
   const active = current instanceof HTMLElement && root.contains(current) ? current : null;
   const key = active?.dataset.focus;
   const id = active?.id;
+  // A timestamp alone may not identify a probe. Never reopen a different row on refresh.
+  const field = (name: string) => {
+    const matches = root.querySelectorAll<HTMLElement>(`[data-focus="${CSS.escape(name)}"]`);
+    return matches.length === 1 ? matches[0] : undefined;
+  };
+  const expanded = Array.from(
+    root.querySelectorAll<HTMLElement>(".row-toggle[aria-expanded=true]"),
+    (b) => b.dataset.focus!,
+  ).filter(field);
   const open = Array.from(root.querySelectorAll("details[open] > summary[id]"), (n) => n.id);
   return (focus?: () => void) => {
     for (const name of open) {
       const details = root.querySelector("#" + CSS.escape(name))?.closest("details");
       if (details) details.open = true;
     }
+    for (const name of expanded) field(name)?.setAttribute("aria-expanded", "true");
     if (focus) focus();
     else if (active) {
       const target = active.isConnected
         ? active
         : key
-          ? root.querySelector<HTMLElement>(`[data-focus="${CSS.escape(key)}"]`)
+          ? field(key)
           : id
             ? root.querySelector<HTMLElement>("#" + CSS.escape(id))
             : null;

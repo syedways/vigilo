@@ -2,24 +2,33 @@ import { h } from "./dom";
 
 export function dateFormats(locale?: string, timeZone?: string) {
   try {
-    const parts: Intl.DateTimeFormatOptions = {
-      timeZone,
-      month: "numeric",
-      day: "numeric",
-      hour: "numeric",
-      minute: "2-digit",
-      second: "2-digit",
+    const format = (options: Intl.DateTimeFormatOptions) => {
+      const formatter = new Intl.DateTimeFormat(locale, { timeZone, ...options });
+      return (ms: number) => formatter.format(ms);
     };
-    const axis = new Intl.DateTimeFormat(locale, parts);
-    const full = new Intl.DateTimeFormat(locale, { ...parts, year: "numeric", timeZoneName: "shortOffset" });
-    return { axis: (ms: number) => axis.format(ms), full: (ms: number) => full.format(ms) };
+    const date = { month: "short", day: "numeric" } as const;
+    const clock = { hourCycle: "h23", hour: "2-digit", minute: "2-digit", second: "2-digit" } as const;
+    const day = format(date);
+    const dated = format({ ...date, year: "numeric" });
+    const hours = format(clock);
+    const zoned = format({ ...clock, timeZoneName: "shortOffset" });
+    return {
+      axis: (ms: number) => day(ms) + " · " + hours(ms),
+      dated: (ms: number) => dated(ms) + " · " + hours(ms),
+      full: (ms: number) => dated(ms) + " · " + zoned(ms),
+    };
   } catch {
     const utc = (ms: number) => new Date(ms).toISOString() + " UTC";
-    return { axis: utc, full: utc };
+    return { axis: utc, dated: utc, full: utc };
   }
 }
 
-export const { axis: axisTime, full: localTime } = dateFormats();
+const formats = dateFormats();
+export const { axis: axisTime, full: localTime } = formats;
+
+export function shortTime(ms: number) {
+  return new Date(ms).getFullYear() === new Date().getFullYear() ? axisTime(ms) : formats.dated(ms);
+}
 
 const relativeFormat = new Intl.RelativeTimeFormat("en");
 
@@ -39,7 +48,6 @@ export function relativeTime(ms: number, now = Date.now()) {
 
 export function relative(ms: number, id: string) {
   const stamp = time(ms);
-  stamp.title = stamp.textContent;
   stamp.dataset.relative = String(ms);
   stamp.textContent = relativeTime(ms);
   return h("details", { class: "stamp", "data-field": id }, h("summary", { id }, stamp), h("small", null, stamp.title));
@@ -51,13 +59,18 @@ export function time(ms: number | null) {
   if (ms === null) return "—";
   const element = document.createElement("time");
   element.dateTime = new Date(ms).toISOString();
-  element.textContent = localTime(ms);
+  formatTime(element, ms);
   return element;
+}
+
+function formatTime(element: HTMLTimeElement, ms: number) {
+  element.title = localTime(ms);
+  element.textContent = shortTime(ms);
 }
 
 export function localizeTimes(main: HTMLElement) {
   for (const element of main.querySelectorAll("time")) {
     const ms = Date.parse(element.getAttribute("datetime") ?? "");
-    if (Number.isFinite(ms)) element.textContent = localTime(ms);
+    if (Number.isFinite(ms)) formatTime(element, ms);
   }
 }

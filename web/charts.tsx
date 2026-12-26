@@ -2,7 +2,8 @@
 /** @jsx h */
 /** @jsxFrag Fragment */
 import { axisTime, localTime, time } from "./time";
-import { DataTable, limitList, ToggleGroup } from "./controls";
+import { rememberView } from "./selection";
+import { DataTable, limitList, rowToggle, ToggleGroup } from "./controls";
 import { type Child, Fragment, h } from "./dom";
 import {
   type CheckDetail,
@@ -61,37 +62,42 @@ function HistoryTable({
   return (
     <div class="table-scroll" data-focus="samples" tabindex="0">
       <DataTable columns={columns}>
-        {samples.map((sample) => (
-          <tr
-            data-owner={["sample", check.id, sample.source, sample.checked_at_ms, sample.result?.run_id].join(":")}
-            data-attention={sample.outcome === "down"}>
-            {[
-              time(sample.checked_at_ms),
-              <span
-                class="pill"
-                data-tone={sample.outcome === "up" ? "ok" : sample.outcome === "down" ? "bad" : "warn"}>
-                {outcomeLabel(sample)}
-              </span>,
-              reasonLabel(sample.reason) || "—",
-              ...(reported
-                ? [sample.result?.run_id ?? "—", (sample.result && reportEvidence(sample.result)) || "—"]
-                : [
-                    ...(http ? [sample.status_code ?? "—", time(sample.tls_expires_at_ms)] : []),
-                    probeDuration(sample) ?? "—",
-                  ]),
-              sample.detail || "—",
-            ].map((cell, index) => (
-              <td
-                data-label={columns[index]}
-                data-field={
-                  columns[index] === "Duration" ? "duration" : columns[index] === "Detail" ? "detail" : undefined
-                }
-                data-blank={cell === "—" && columns[index] !== "Duration"}>
-                {cell}
-              </td>
-            ))}
-          </tr>
-        ))}
+        {samples.map((sample) => {
+          const stamp = time(sample.checked_at_ms);
+          const owner = ["sample", check.id, sample.source, sample.checked_at_ms, sample.result?.run_id].join(":");
+          return (
+            <tr data-owner={owner} data-attention={sample.outcome === "down"}>
+              {[
+                <>
+                  {stamp}
+                  <button {...rowToggle(owner, stamp.title)} />
+                </>,
+                <span
+                  class="pill"
+                  data-tone={sample.outcome === "up" ? "ok" : sample.outcome === "down" ? "bad" : "warn"}>
+                  {outcomeLabel(sample)}
+                </span>,
+                reasonLabel(sample.reason) || "—",
+                ...(reported
+                  ? [sample.result?.run_id ?? "—", (sample.result && reportEvidence(sample.result)) || "—"]
+                  : [
+                      ...(http ? [sample.status_code ?? "—", time(sample.tls_expires_at_ms)] : []),
+                      probeDuration(sample) ?? "—",
+                    ]),
+                sample.detail || "—",
+              ].map((cell, index) => (
+                <td
+                  data-label={columns[index]}
+                  data-field={
+                    columns[index] === "Duration" ? "duration" : columns[index] === "Detail" ? "detail" : undefined
+                  }
+                  data-blank={cell === "—" && columns[index] !== "Duration"}>
+                  {cell}
+                </td>
+              ))}
+            </tr>
+          );
+        })}
       </DataTable>
     </div>
   );
@@ -181,14 +187,14 @@ export function chartFocus(active: Element | null, host: HTMLElement) {
 }
 
 function inspectPoint(index: number, summary: string, readout: Element) {
-  const show = (event: Event) => {
-    if (event.currentTarget instanceof Element) markInspection(readout, event.currentTarget);
+  const show = ({ currentTarget }: Event & { currentTarget: Element }) => {
+    if (!currentTarget.hasAttribute("data-inspected")) markInspection(readout, currentTarget);
   };
   return {
     tabindex: index === 0 ? "0" : "-1",
     "aria-label": summary,
     onClick: show,
-    onMouseEnter: show,
+    onPointerMove: show,
     onFocus: show,
     onKeyDown(event: KeyboardEvent & { currentTarget: SVGElement }) {
       const point = event.currentTarget;
@@ -491,9 +497,11 @@ export function CheckDetailPanel({
         emptyText={failures ? "No failed samples in the loaded history." : undefined}
       />
     );
+    const restore = rememberView(table);
     table.replaceChildren(historyTable);
     const body = table.querySelector("tbody");
     if (body) limitList(body, expanded, historyKey(source!.id, filter));
+    restore();
   }
 
   const table = <div data-vigilo-history="" />;

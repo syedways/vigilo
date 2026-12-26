@@ -34,14 +34,18 @@ export function rememberInventory(doc: Document, host: Element, fallback?: strin
   const owner = row && row.dataset.owner;
   const column = active?.closest("td")?.cellIndex;
   const external = active?.closest("[data-check-ext]");
-  const check = row && active.closest("a") && row.dataset.checkId;
+  const toggle = row && active.matches(".row-toggle");
+  const check = row && (toggle || active.closest("a")) && row.dataset.checkId;
   function focus() {
     const current = host.querySelector<HTMLTableRowElement>(`tr[data-owner="${CSS.escape(owner || "")}"]`);
     const group = current?.closest("details");
     if (group && check) group.open = true;
+    // The server renders the target link inline. Reveal it before restoring focus.
+    if (external) current?.querySelector(".row-toggle")?.setAttribute("aria-expanded", "true");
     const target = current?.hidden
       ? current.closest(".table-scroll")?.nextElementSibling
-      : (column !== undefined && current?.cells[column]?.querySelector("summary")) ||
+      : (toggle && current?.querySelector(".row-toggle")) ||
+        (column !== undefined && current?.cells[column]?.querySelector("summary")) ||
         (external && current?.querySelector("[data-check-ext] a")) ||
         current?.querySelector("a") ||
         current;

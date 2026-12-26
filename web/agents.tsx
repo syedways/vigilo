@@ -4,7 +4,7 @@ import { agentIcon, Icon, Table, Stamp, render as draw } from "./tables";
 import { rememberInventory } from "./inventory";
 import { localizeTimes } from "./time";
 import { countLabel, pageTitle } from "./shell";
-import { listFilters, mountPage } from "./controls";
+import { listFilters, mountPage, rowToggle } from "./controls";
 import { type FetchPage, startLive } from "./live";
 import {
   type AgentFilter,
@@ -39,11 +39,12 @@ export function initAgents(doc: Document = document, fetchFn: FetchPage = fetch)
           data-version={agent.last_contact_ms && new Date(agent.last_contact_ms).toISOString()}
           hidden={hidden}
           tabIndex={-1}>
-          <th scope="row">
-            {agent.name}
+          <th scope="row" data-label="Agent">
+            <span>{agent.name}</span>
             <Icon path={agentIcon} />
+            <button {...rowToggle(agent.name, agent.name)} />
           </th>
-          <td>
+          <td data-label="Status">
             <span class="pill" data-tone={status.tone}>
               {status.label}
             </span>

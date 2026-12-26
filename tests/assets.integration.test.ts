@@ -21,13 +21,14 @@ describe("Embedded dashboard assets", () => {
       return { raw: checkedIn.length, gzip: gzipSync(checkedIn, { level: 9 }).length };
     }
 
-    // each page includes the shared stylesheet, which counts once toward the total.
+    // Include the responsive tables, row disclosures and local timestamps on each page.
+    // The shared stylesheet counts once toward the total.
     const budgets = {
-      "app.js": [85, 29],
-      "agents.js": [59, 20],
-      "sources.js": [63, 21],
-      "checks.js": [94, 33],
-      "incidents.js": [62, 20],
+      "app.js": [88, 30],
+      "agents.js": [62, 21],
+      "sources.js": [66, 22],
+      "checks.js": [98, 34],
+      "incidents.js": [64, 20],
     } as const;
     const styles = await measure("app.css");
     let total = styles.raw;
@@ -37,7 +38,7 @@ describe("Embedded dashboard assets", () => {
       expect(script.raw + styles.raw, file).toBeLessThanOrEqual(rawKiB * 1024);
       expect(script.gzip + styles.gzip, file).toBeLessThanOrEqual(gzipKiB * 1024);
     }
-    expect(total).toBeLessThanOrEqual(240 * 1024);
+    expect(total).toBeLessThanOrEqual(248 * 1024);
 
     const css = (await Promise.all(["styles", "inventory", "details"].map(name => readFile(`web/${name}.css`, "utf8")))).join("\n");
     expect(css).toContain("color-scheme: light dark");

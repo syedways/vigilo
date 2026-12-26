@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { describe, expect, it } from "bun:test";
 import { formatTlsExpiry, type CheckDetail, type HistoryPage, type Sample } from "../../web/model";
-import { axisTime, localTime } from "../../web/time";
+import { axisTime, localTime, shortTime } from "../../web/time";
 import { clickAndWait, createDomHarness, forbidden, get, jsonResponse, nextTurn, policy, sampleDefaults, statusPath } from "./fixtures";
 import { api, db, inventory, now, queue } from "./inventory";
 
@@ -62,6 +62,25 @@ function startHistory(ui: ReturnType<typeof checksPage>) {
 }
 
 describe("Check history", () => {
+  it("restores an expanded sample after newer results arrive and never guesses between duplicates", async () => {
+    using ui = checksPage();
+    const { refresh, recent } = startHistory(ui);
+    await refresh();
+    const toggles = () => [...ui.main.querySelectorAll<HTMLButtonElement>("[data-vigilo-history] .row-toggle")];
+    const states = () => toggles().map(button => button.getAttribute("aria-expanded"));
+    toggles()[0]!.click();
+    toggles()[0]!.focus();
+    expect(states()).toEqual(["true", "false"]);
+    recent.samples.unshift(success);
+    await refresh();
+    expect(states()).toEqual(["false", "true", "false"]);
+    expect(document.activeElement).toBe(toggles()[1]!);
+    recent.samples.splice(1, 0, { ...failureSample });
+    await refresh();
+    expect(states()).toEqual(["false", "false", "false", "false"]);
+    expect(document.activeElement).not.toBe(toggles()[1]!);
+  });
+
   it("preserves scroll and focus through hydration and leaves room for large latency labels", async () => {
     using ui = checksPage();
     const settings = ui.get("[data-check-settings]");
@@ -169,8 +188,10 @@ describe("Check history", () => {
     const readout = get(".chart-readout", detailSection);
     expect(readout.textContent).toContain(localTime(now));
     firstBar.dispatchEvent(new MouseEvent("click"));
-    expect(readout.textContent).toContain(localTime(now - 15_000));
-    expect(detailSection.querySelector(".check-detail > .detail-grid")?.textContent).toContain(localTime(expires));
+    // Scrolling a tapped bar into view can put a different bar under a stationary mouse.
+    secondBar.dispatchEvent(new MouseEvent("mouseenter"));
+    expect(readout.textContent).toBe(chartLabel(firstBar));
+    expect(detailSection.querySelector(".check-detail > .detail-grid")?.textContent).toContain(shortTime(expires));
     const latencySvg = get<SVGSVGElement>("svg.chart-svg", detailSection);
     expect(latencySvg.textContent).toContain(axisTime(now));
     expect(latencySvg.querySelector("title")?.textContent).toContain("2 samples");
@@ -183,7 +204,7 @@ describe("Check history", () => {
     const cells = (selector: string) => Array.from(historyWrap.querySelectorAll(selector), cell => cell.textContent);
     expect(cells("thead th")).toEqual(["Time", "Result", "Reason", "HTTP status", "TLS expiry", "Duration", "Detail"]);
     expect(cells("tbody tr:first-child td").slice(1)).toEqual([
-      "Down", "Unexpected response", "503", localTime(expires), "42 ms", "expected 200, got 503",
+      "Down", "Unexpected response", "503", shortTime(expires), "42 ms", "expected 200, got 503",
     ]);
   });
 
@@ -269,7 +290,7 @@ describe("Check history", () => {
     await resize(60);
     slot(29).focus();
     const focused = chartLabel(slot(29));
-    slot(30).dispatchEvent(new MouseEvent("mouseenter"));
+    slot(30).dispatchEvent(new Event("pointermove"));
     const hovered = chartLabel(slot(30));
     expect(slotReadout()).toBe(hovered);
     await resize(62);

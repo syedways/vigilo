@@ -89,13 +89,29 @@ export function ToggleGroup<T extends string>(props: {
   );
 }
 
+// Both the DOM and Preact tables use the same in-row disclosure.
+export function rowToggle(owner: string, name: string) {
+  return {
+    type: "button",
+    class: "row-toggle",
+    "data-focus": "fields:" + owner,
+    "aria-expanded": "false",
+    "aria-label": "Details for " + name,
+    onClick: ({ currentTarget }: { currentTarget: Element }) => {
+      currentTarget.setAttribute("aria-expanded", String(currentTarget.getAttribute("aria-expanded") !== "true"));
+    },
+  } as const;
+}
+
 export function DataTable({ columns, children }: { columns: string[]; children?: Child }) {
   return (
-    <table>
+    <table class="records">
       <thead>
         <tr>
           {columns.map((title) => (
-            <th scope="col">{title}</th>
+            <th scope="col" data-label={title}>
+              {title}
+            </th>
           ))}
         </tr>
       </thead>

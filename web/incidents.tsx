@@ -1,10 +1,10 @@
 /** @jsxRuntime classic */
 /** @jsx h */
 /** @jsxFrag Fragment */
-import { rememberSelection, rememberView } from "./selection";
+import { rememberView } from "./selection";
 import { pageTitle } from "./shell";
 import { localizeTimes, relative, time } from "./time";
-import { DataTable, limitList } from "./controls";
+import { DataTable, limitList, rowToggle } from "./controls";
 import { Fragment, h } from "./dom";
 import { type FetchPage, startLive } from "./live";
 import { formatUptime, formatDurationMs, reasonLabel } from "./model";
@@ -106,8 +106,8 @@ function actionStatus(item: Action) {
       <strong>{label(item.status)}</strong>
       {item.suppression_reason && " (" + label(item.suppression_reason) + ")"}
       <div class="card-label">
-        Created {time(item.created_at_ms)}
-        {item.completed_at_ms != null && <> Completed {time(item.completed_at_ms)}</>}
+        <span>Created {time(item.created_at_ms)}</span>
+        {item.completed_at_ms != null && <span>Completed {time(item.completed_at_ms)}</span>}
       </div>
     </>
   );
@@ -191,25 +191,28 @@ export function initIncidents(doc: Document = document, fetchFn: FetchPage = fet
       if (!live) return;
       const rows = await readAttempts(live.loader(controller.signal), n);
       if (controller.signal.aborted) return;
-      const selection = rememberSelection(panel);
+      const restore = rememberView(panel, "#attempts-" + n.id);
       panel.replaceChildren(
         <DataTable columns={["Attempt", "Time", "Duration", "Outcome", "HTTP status", "Detail"]}>
           {rows.map((a) => (
             <tr data-owner={"attempt:" + n.id + ":" + a.attempt_number} data-version={a.id}>
-              <td>{"#" + a.attempt_number}</td>
-              <td>{time(a.attempted_at_ms)}</td>
-              <td>{a.duration_ms + "ms"}</td>
-              <td>
+              <td data-label="Attempt">
+                {"#" + a.attempt_number}
+                <button {...rowToggle("attempt:" + n.id + ":" + a.attempt_number, "attempt " + a.attempt_number)} />
+              </td>
+              <td data-label="Time">{time(a.attempted_at_ms)}</td>
+              <td data-label="Duration">{a.duration_ms + " ms"}</td>
+              <td data-label="Outcome">
                 {a.outcome}
                 {a.detail && a.error_code && <small> {a.error_code}</small>}
               </td>
-              <td>{a.status_code ?? "—"}</td>
-              <td>{a.detail ?? a.error_code ?? "—"}</td>
+              <td data-label="HTTP status">{a.status_code ?? "—"}</td>
+              <td data-label="Detail">{a.detail ?? a.error_code ?? "—"}</td>
             </tr>
           ))}
         </DataTable>,
       );
-      selection?.();
+      restore();
     } catch {
       if (controller.signal.aborted) return;
       const retry = (
@@ -485,7 +488,7 @@ export function initIncidents(doc: Document = document, fetchFn: FetchPage = fet
     const focusId = active && host.contains(active) ? active.getAttribute("id") : null;
     // Retain only disclosures that were visible before this poll. Respect “Show less”.
     const visible = new Set(
-      Array.from(host.querySelectorAll("details[open] > summary, [aria-expanded=true][id^=attempts-], [aria-current]"))
+      Array.from(host.querySelectorAll("details[open] > summary, [aria-expanded=true][id], [aria-current]"))
         .filter((node) => !node.closest("[hidden]"))
         .map((node) => node.id),
     );
@@ -522,7 +525,7 @@ export function initIncidents(doc: Document = document, fetchFn: FetchPage = fet
                       <article
                         data-owner={"incident:" + i.id}
                         data-parent={parentKey(i)}
-                        class="event"
+                        class="event incident-row"
                         data-attention={i.state === "firing" || actions.get(i.id)?.attention}>
                         <div class="history-header">
                           {link(
@@ -540,20 +543,33 @@ export function initIncidents(doc: Document = document, fetchFn: FetchPage = fet
                           {i.status_code && <code class="response">HTTP {i.status_code}</code>}
                           <span data-field="reason">{reasonLabel(i.reason)}</span>
                           {notes(i)}
-                          <div>{actions.get(i.id)?.label}</div>
+                          <span class="action-count" data-attention={actions.get(i.id)?.attention}>
+                            {actions.get(i.id)?.label}
+                          </span>
                         </div>
                         <div class="card-label">
-                          <div>Opened {relative(i.opened_at_ms, "opened-" + i.id)}</div>
+                          <div class={i.recovered_at_ms == null ? undefined : "also-opened"}>
+                            Opened {relative(i.opened_at_ms, "opened-" + i.id)}
+                          </div>
                           {i.recovered_at_ms != null && (
                             <div>Duration {elapsed(i.opened_at_ms, i.recovered_at_ms)}</div>
                           )}
                           {i.recovered_at_ms != null && (
-                            <div>Recovered {relative(i.recovered_at_ms, "recovered-" + i.id)}</div>
+                            <div>
+                              <span>Recovered </span>
+                              {relative(i.recovered_at_ms, "recovered-" + i.id)}
+                            </div>
                           )}
                           {i.next_reminder_at_ms != null && (
-                            <div>Next reminder {relative(i.next_reminder_at_ms, "next_reminder-" + i.id)}</div>
+                            <div class="reminder">
+                              Next reminder {relative(i.next_reminder_at_ms, "next_reminder-" + i.id)}
+                            </div>
                           )}
                         </div>
+                        <small>
+                          Check {i.check_id} · Source {i.source}
+                        </small>
+                        <button {...rowToggle(parentKey(i), incidentTitle(i))} id={"incident-fields-" + i.id} />
                       </article>
                     ))}
                   </div>

@@ -170,8 +170,11 @@ h2,
 h3 {
   font-size: clamp(1.27rem, 2vw, 1.54rem);
 }
-code,
 time {
+  font-variant-numeric: tabular-nums;
+  text-wrap: balance;
+}
+code {
   font: 0.92em var(--mono);
   letter-spacing: -0.025em;
 }
@@ -219,7 +222,7 @@ button[aria-disabled="true"] {
   opacity: 0.7;
   cursor: wait;
 }
-.history-section:has([aria-expanded="false"]) [data-page="ready"] {
+.history-section:has(.show-more[aria-expanded="false"]) [data-page="ready"] {
   display: none;
 }
 
@@ -376,7 +379,7 @@ nav a[aria-current] {
 .stamp small,
 .freshness small {
   display: block;
-  font-family: var(--mono);
+  text-wrap: balance;
 }
 .freshness {
   color: var(--muted);
@@ -393,7 +396,8 @@ nav a[aria-current] {
   margin-bottom: var(--gap);
 }
 .pill {
-  display: inline-block;
+  display: inline-flex;
+  align-items: center;
   overflow-wrap: normal;
   border-radius: 0.4rem;
   padding: 0.28rem 0.52rem;
@@ -404,8 +408,7 @@ nav a[aria-current] {
 }
 .pill::before {
   content: "";
-  display: inline-block;
-  vertical-align: 0.13em;
+  flex: none;
   margin-right: 0.38rem;
   width: 0.38rem;
   height: 0.38rem;

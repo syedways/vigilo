@@ -1,7 +1,7 @@
 /** @jsxRuntime automatic */
 /** @jsxImportSource preact */
 import { sourceIcon, Icon, Table, Stamp, render as draw } from "./tables";
-import { listFilters } from "./controls";
+import { listFilters, rowToggle } from "./controls";
 import { rememberInventory } from "./inventory";
 import { countLabel, pageTitle } from "./shell";
 import { type FetchPage, startLive } from "./live";
@@ -99,11 +99,20 @@ function checkRow(check: ExpectedCheck, hidden: boolean) {
       data-owner={"check:" + id}
       data-version={latest && [latest.source, latest.run_id, new Date(latest.observed_at_ms).toISOString()].join(":")}
       hidden={hidden}>
-      <th scope="row">
+      <th scope="row" data-label="Check">
         <a href={`/checks?check=${encodeURIComponent(id)}`}>{id}</a>
-        <span> {collector ?? "Job"}</span>
-        {check.missing && <div data-tone="warn">Missing report</div>}
-        {check.stale && <div data-tone="warn">Success overdue</div>}
+        <button {...rowToggle(id, id)} />
+        <span class="collector"> {collector ?? "Job"}</span>
+        {check.missing && (
+          <span data-tone="warn">
+            Missing<span> report</span>
+          </span>
+        )}
+        {check.stale && (
+          <span data-tone="warn">
+            <span>Success </span>overdue
+          </span>
+        )}
       </th>
       <td data-label="Outcome">
         <span
@@ -115,7 +124,11 @@ function checkRow(check: ExpectedCheck, hidden: boolean) {
                 ? "ok"
                 : undefined
           }>
-          {latest?.outcome ?? "No current result"}
+          {latest?.outcome ?? (
+            <span>
+              No <span>current </span>result
+            </span>
+          )}
         </span>
       </td>
       <td data-label="Latest run">{latest?.run_id}</td>

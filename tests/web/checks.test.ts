@@ -40,6 +40,31 @@ function historyPage(samples: unknown[] = [], next_cursor: string | null = null)
 }
 
 describe("Checks dashboard", () => {
+  it("keeps a check's expanded fields and keyboard focus when its status group changes", async () => {
+    using ui = createDomHarness("checks");
+    const check: CheckInfo = { ...tcp("db", "Archive"), link: "https://example.com/db" };
+    const other = tcp("replica", "Archive");
+    const live = ui.start(async () => status([check, other]));
+    const toggle = () => ui.get<HTMLButtonElement>('[data-check-id="db"] .row-toggle');
+    await live.refresh();
+    expect(toggle().getAttribute("aria-label")).toContain("Archive");
+    toggle().focus();
+    toggle().click();
+    expect(window.location.search).toBe("");
+    expect(toggle().getAttribute("aria-expanded")).toBe("true");
+    check.latest = timeout(8);
+    await live.refresh();
+    expect(document.activeElement).toBe(toggle());
+    expect(toggle().getAttribute("aria-expanded")).toBe("true");
+    expect(ui.get('[data-check-id="replica"] .row-toggle').getAttribute("aria-expanded")).toBe("false");
+    expect(ui.get('[data-check-id="db"] td[data-label="Type"]').textContent).toBe("TCP");
+    expect(ui.get('[data-check-id="db"] [data-check-ext] a').getAttribute("href")).toBe(check.link);
+    toggle().click();
+    check.latest = timeout(9);
+    await live.refresh();
+    expect(toggle().getAttribute("aria-expanded")).toBe("false");
+  });
+
   it("moves focus to main if the last server-rendered check disappears during hydration", async () => {
     using ui = createDomHarness("checks");
     ui.main.tabIndex = -1;
@@ -190,6 +215,7 @@ describe("Checks dashboard", () => {
     checks.reverse();
     await live.refresh();
     expect(document.activeElement).toBe(ui.main.querySelector("[data-check-ext] a"));
+    expect(ui.get('[data-check-id="a"] .row-toggle').getAttribute("aria-expanded")).toBe("true");
     const search = ui.main.querySelector("#check-search");
     ui.triggerPopState("/checks?group=group%3AWeb#check-search");
     expect(ui.main.querySelector("#check-search")).toBe(search);

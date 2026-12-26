@@ -98,7 +98,7 @@ export function probeDuration(sample?: SampleSummary | null): string | null {
 }
 
 export function kindLabel(kind: string): string {
-  return kind.toUpperCase();
+  return kind === "reported" ? "Reported" : kind.toUpperCase();
 }
 
 export function outcomeLabel(sample?: SampleSummary | null): string {
