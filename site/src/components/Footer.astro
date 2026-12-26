@@ -27,7 +27,6 @@ const url = (path: string) => withBase(path, import.meta.env.BASE_URL);
   footer { position: relative; isolation: isolate; padding-bottom: 9.25rem; margin-top: 4.375rem; background: linear-gradient(var(--nb-background),var(--sky)); }
   .lake {
     position: absolute; inset: 0; z-index: -1; overflow: clip;
-    content-visibility: auto;
     mask-image: linear-gradient(transparent 5%, black 48%);
   }
   .lake img { position: absolute; bottom: 0; width: 100%; max-width: none; }
