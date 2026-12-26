@@ -10,9 +10,10 @@
 /* ---- Light mode (default) ---- */
 :root {
 	color-scheme: light;
+	view-transition-name: none;
 	--sky: #fefaf2;
 	--land: var(--lookout-day);
-	--wordmark: url("/lookout/vigilo-logo-wordmark.svg");
+	--wordmark: url("../../public/lookout/vigilo-logo-wordmark.svg?inline");
 	--ink-muted: #3d584f;
 	--hairline: #e6ebe5;
 	--bar: #29976b;
@@ -139,7 +140,7 @@
 	color-scheme: dark;
 	--sky: #041d19;
 	--land: var(--lookout-night);
-	--wordmark: url("/lookout/vigilo-light-wordmark.svg");
+	--wordmark: url("../../public/lookout/vigilo-light-wordmark.svg?inline");
 	--ink-muted: #c0d3ca;
 	--hairline: #25443c;
 	--bar: #52c695;
@@ -670,43 +671,6 @@ body:not(:has([data-mobile-sidebar])) [data-menu-btn] {
 	display: none;
 }
 
-/* ---- View transitions ---- */
-
-/* Scoped to <main transition:name="nb-content"> only — chrome snap-swaps
-   via the root rule below so the visual field doesn't shift on nav. */
-@media (prefers-reduced-motion: no-preference) {
-	::view-transition-old(nb-content) {
-		animation: nb-content-out 100ms cubic-bezier(0.32, 0.72, 0, 1) both;
-	}
-	::view-transition-new(nb-content) {
-		animation: nb-content-in 100ms cubic-bezier(0.32, 0.72, 0, 1) both;
-	}
-
-	::view-transition-old(root),
-	::view-transition-new(root) {
-		animation: none;
-	}
-
-	@keyframes nb-content-out {
-		from { opacity: 1; }
-		to   { opacity: 0; }
-	}
-
-	@keyframes nb-content-in {
-		from { opacity: 0; transform: translateY(4px); }
-		to   { opacity: 1; transform: translateY(0); }
-	}
-}
-
-@media (prefers-reduced-motion: reduce) {
-	::view-transition-old(nb-content),
-	::view-transition-new(nb-content),
-	::view-transition-old(root),
-	::view-transition-new(root) {
-		animation: none;
-	}
-}
-
 .wordmark {
 	display: block;
 	width: var(--wordmark-width, 8.5rem);
@@ -769,7 +733,7 @@ body:not(:has([data-mobile-sidebar])) [data-menu-btn] {
 [data-nb-toc] a { color: var(--ink-muted); font-size: .938rem; line-height: 1.5; }
 [data-nb-toc] a:is(:hover,[aria-current="true"]) { color: var(--nb-brand); }
 [data-mobile-sidebar-panel] { --wordmark-width: 6.5rem; width: min(21rem, 90vw); }
-[data-nb-sidebar-drawer-slot] nav { padding: 1rem; }
+[data-nb-sidebar-drawer-slot] [data-nb-sidebar-tree] nav { padding: 1rem; }
 [data-search-trigger] {
 	min-height: 2.375rem; font-size: .9rem; color: var(--ink-muted); padding: 0 .5625rem 0 .75rem;
 	background: color-mix(in srgb,var(--nb-card) 53%,transparent);

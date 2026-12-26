@@ -38,7 +38,3 @@ const singles = Object.values(shortcuts).filter(isSingleKey).map(shortcutLabel);
     <span class={cn("font-mono", compact && "hidden md:inline")} dir="ltr" aria-hidden="true">{singles.join(" ")}</span>
   </Switch>
 )}
-
-<script>
-  import "./shortcuts-toggle.client";
-</script>

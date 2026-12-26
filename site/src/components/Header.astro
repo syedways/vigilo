@@ -17,7 +17,7 @@ const home = stripBase(Astro.url.pathname, import.meta.env.BASE_URL) === "/";
 
 <header class:list={["masthead", { home }]}>
   <div class="bar">
-    <a href={withBase("/", import.meta.env.BASE_URL)} aria-label="Vigilo home"><Logo /></a>
+    <a href={withBase("/", import.meta.env.BASE_URL)} aria-label="Vigilo home" transition:persist="vigilo-wordmark"><Logo /></a>
     <Sections />
     <div class="tools">
       {config.search !== false ? <SearchTrigger /> : <ShortcutsToggle compact />}

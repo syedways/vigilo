@@ -1,3 +1,4 @@
+import { readdirSync, readFileSync, writeFileSync } from "node:fs";
 import cloudflare from "@astrojs/cloudflare";
 import { defineConfig } from "astro/config";
 import tailwindcss from "@tailwindcss/vite";
@@ -85,13 +86,25 @@ const docs = defineNimbusConfig({
   ],
 });
 
+// Keep each entry's static imports together. Pagefind stays on demand.
+const groups = [
+  { name: "router", test: /\/ClientRouter\.astro\?/ },
+  { name: "layout", test: /\/BaseLayout\.astro\?/ },
+];
+
 export default defineConfig({
   output: "static",
   adapter: cloudflare({ configPath: "./deploy/wrangler.jsonc", prerenderEnvironment: "node", imageService: "compile" }),
   session: false,
   trailingSlash: "always",
-  vite: { plugins: [tailwindcss()] },
-  prefetch: { prefetchAll: true, defaultStrategy: "hover" },
+  vite: {
+    plugins: [tailwindcss()],
+    environments: {
+      client: {
+        build: { rolldownOptions: { output: { codeSplitting: { groups } } } },
+      },
+    },
+  },
   integrations: [
     nimbus(docs, {
       rules: {
@@ -106,5 +119,37 @@ export default defineConfig({
         features: { headingAttributes: true },
       },
     }),
+    {
+      name: "vigilo:page-assets",
+      hooks: {
+        // Nimbus writes the syntax colors after prerendering, outside Vite.
+        "astro:build:done"({ dir, assets }) {
+          // Preload the desktop scroll spy only where the rail is visible.
+          const toc = readdirSync(new URL("_astro/", dir)).find((name) => /^toc\.client\..*\.js$/.test(name));
+          const home = new URL("index.html", dir);
+          const shiki = readFileSync(new URL("_nimbus/shiki.css", dir), "utf8");
+          const styles = /<link rel="stylesheet" href="\/(_nimbus\/shiki\.css|_astro\/[\w.-]+\.css)">/g;
+          for (const file of [...assets.values()].flat()) {
+            if (!file.pathname.endsWith(".html")) continue;
+            const html = readFileSync(file, "utf8");
+            let result = html.replace(styles, (link, path: string) => {
+              if (path === "_nimbus/shiki.css") {
+                return html.includes("nb-shiki-") ? `<style>${shiki}</style>` : "";
+              }
+              // Inline the landing page and cache the shared sheet on articles.
+              // The same transition:persist key lets the router reuse either.
+              const key = `data-astro-transition-persist="${path}"`;
+              if (file.href !== home.href) return link.replace("<link ", `<link ${key} `);
+              return `<style ${key}>${readFileSync(new URL(path, dir), "utf8")}</style>`;
+            });
+            if (toc && html.includes("data-nb-toc-rail")) {
+              const preload = `<link rel="modulepreload" href="/_astro/${toc}" media="(min-width: 75.0625rem)">`;
+              result = result.replace("</head>", `${preload}</head>`);
+            }
+            if (result !== html) writeFileSync(file, result);
+          }
+        },
+      },
+    },
   ],
 });

@@ -61,7 +61,6 @@ const navKey = `${import.meta.env.BASE_URL}|${nav.collection}${version ? `@${ver
 
 <script>
   import { mount, initNavSidebar } from "@cloudflare/nimbus-docs/client";
-  import "@/components/ui/sidebar/sidebar.client";
   import "./api-nav-filter.client";
 
   mount("[data-nb-nav-state]", initNavSidebar);
