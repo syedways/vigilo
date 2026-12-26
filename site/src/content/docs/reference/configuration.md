@@ -96,14 +96,32 @@ If you configure checks, register agents or enable a server heartbeat, create th
 `server.storage.path` and restrict read and write access to the server's service
 user.
 
-Vigilo upgrades the server database to schema 8 on startup to support
-[readiness checks](/reference/http-api/#server-health). Before upgrading, stop the server
-and save a consistent backup of the database, including any remaining
-SQLite WAL, with the matching binary and configuration. Keep the backup
-private. Older binaries reject the upgraded database.
+On startup, Vigilo upgrades the server database to schema 9. Every
+`down` result must have a failure reason. Older binaries reject the
+upgraded database.
 
-Budget disk space for the working database, its WAL, the saved backup and
-a fresh restore alongside the upgraded database. After a long outage,
+Before upgrading, stop the server and save a consistent backup of the
+database, including any remaining SQLite WAL, with the matching binary
+and configuration. Keep the backup private. Run `PRAGMA user_version;`
+in SQLite to check the schema version. For versions 3 through 8, check
+for missing reasons before starting the new server.
+
+```sql
+SELECT id, check_name, checked_at_ms
+FROM check_results
+WHERE outcome = 'down' AND reason IS NULL
+ORDER BY id;
+```
+
+If the query returns rows, the upgrade will roll back and startup will
+report the first affected ID. Recover the missing reasons from reliable
+evidence or restore a known-good backup before retrying. Versions 1 and
+2 store the failure type in the outcome and upgrade automatically.
+
+Allow time and extra disk space to rebuild the history table and both
+indexes in one transaction. Budget for the working database, its journal
+or WAL, the saved backup and a fresh restore alongside the upgraded
+database. After a long outage,
 [cleanup runs in batches](/reference/agent-protocol/#local-observations).
 SQLite can reuse freed pages without shrinking the database file.
 
