@@ -51,6 +51,11 @@ struct History {
   staggers: Map<string, time.Duration>,
 }
 
+enum CheckView {
+  Api,
+  Page,
+}
+
 struct CheckSamples {
   probes: Map<string, storage.Sample>,
   jobs: Map<string, storage.JobState>,
@@ -87,6 +92,7 @@ impl History {
 
   fn load(
     self,
+    db: storage.Reader,
     ctx: context.Context,
     ids: Slice<string>,
     selected: Option<string>,
@@ -95,7 +101,7 @@ impl History {
     let mut native = Slice.new<string>()
     let mut reported = Slice.new<string>()
     let samples = match selected {
-      Some(id) => check_history(self, ctx, id)?,
+      Some(id) => storage.history_page(db, ctx, storage.recent(id))?.items,
       None => [],
     }
     for id in ids {
@@ -108,11 +114,11 @@ impl History {
         _ => native = native.append(id),
       }
     }
-    let mut probes = storage.latest_samples(self.db, ctx, native)?
+    let mut probes = storage.latest_samples(db, ctx, native)?
     if let (Some(id), [sample, ..]) = (selected_probe, samples) {
       probes[id] = sample
     }
-    let jobs = storage.read_job_states(self.db, ctx, reported)?
+    let jobs = storage.read_job_states(db, ctx, reported)?
     Ok(CheckSamples { probes, jobs, selected: samples })
   }
 
@@ -140,9 +146,25 @@ impl History {
     ctx: context.Context,
     id: string,
     check: Check,
-    samples: CheckSamples,
-    now: time.Time,
-  ) -> Result<CheckDetail, error> {
+    view: CheckView,
+    clock: fn() -> time.Time,
+  ) -> Result<(CheckDetail, CheckSamples, time.Time), error> {
+    let (ids, selected) = match view {
+      CheckView.Page => (self.check_ids, Some(id)),
+      CheckView.Api => {
+        let mut ids = [id]
+        if let Some(guest) = check.guest {
+          if guest.runner != id { ids = ids.append(guest.runner) }
+        }
+        (ids, None)
+      },
+    }
+    // keep samples and elapsed intervals on the same committed observation.
+    let options = sql.TxOptions { ReadOnly: true, .. }
+    let mut tx = self.db.BeginTx(ctx, Some(&options))?
+    defer tx.Rollback()
+    let samples = self.load(tx, ctx, ids, selected)?
+    let now = clock()
     let (latest, stale) = self.current(id, check, samples, now)?
     let guest = if let Some(link) = check.guest {
       let host = registered_job(samples.jobs, link.runner)?
@@ -162,19 +184,18 @@ impl History {
     }
     let availability = match check.probe {
       Probe.Http { .. } | Probe.Tcp { .. } => Some(
-        storage.read_availability(self.db, ctx, id, now.UnixMilli())?,
+        storage.read_availability(tx, ctx, id, now.UnixMilli())?,
       ),
       Probe.Reported { .. } => None,
     }
-    Ok(
-      CheckDetail {
-        availability,
-        guest,
-        latest,
-        stale,
-        ..check_settings(id, check),
-      },
-    )
+    let settings = CheckDetail {
+      availability,
+      guest,
+      latest,
+      stale,
+      ..check_settings(id, check),
+    }
+    Ok((settings, samples, now))
   }
 
   fn in_startup_grace(self, now: time.Time) -> bool {
@@ -221,14 +242,6 @@ fn check_stale(
   )
 }
 
-fn check_history(
-  history: History,
-  ctx: context.Context,
-  name: string,
-) -> Result<Slice<storage.Sample>, error> {
-  Ok(storage.history_page(history.db, ctx, storage.recent(name))?.items)
-}
-
 fn check_snapshot(
   history: History,
   ctx: context.Context,
@@ -237,7 +250,7 @@ fn check_snapshot(
 ) -> Result<CheckSnapshot, error> {
   let names = history.check_ids
   if name == "" {
-    let loaded = history.load(ctx, names, None)?
+    let loaded = history.load(history.db, ctx, names, None)?
     let now = clock()
     let checks = history.map_statuses(loaded, now, |status| status)?
     return Ok(
@@ -252,10 +265,14 @@ fn check_snapshot(
   let check = history.checks
     .get(selected)
     .ok_or_else(|| errors.New("unknown check"))?
-  let loaded = history.load(ctx, names, Some(selected))?
-  let now = clock()
+  let (settings, loaded, now) = history.detail(
+    ctx,
+    selected,
+    check,
+    CheckView.Page,
+    clock,
+  )?
   let in_startup_grace = history.in_startup_grace(now)
-  let settings = history.detail(ctx, selected, check, loaded, now)?
   let samples = loaded.selected
   let checks = history.map_statuses(loaded, now, |status| status)?
   Ok(CheckSnapshot { checks, selected, settings, in_startup_grace, samples })

@@ -558,16 +558,10 @@ fn monitoring_read(
       let id = key
       let history = handler.history.ok_or(ApiError.Missing)?
       let check = history.checks.get(id).ok_or(ApiError.Missing)?
-      let mut ids = [id]
-      if let Some(guest) = check.guest {
-        if guest.runner != id { ids = ids.append(guest.runner) }
-      }
-      let samples = history.load(ctx, ids, None).map_err(storage_unavailable)?
-      Ok(
-        history
-          .detail(ctx, id, check, samples, clock())
-          .map_err(storage_unavailable)?,
-      )
+      let (settings, _, _) = history
+        .detail(ctx, id, check, CheckView.Api, clock)
+        .map_err(storage_unavailable)?
+      Ok(settings)
     },
     Read.Incidents => Ok(list_incidents(records, ctx, parse_incidents(query)?)?),
     Read.Incident => {
@@ -688,7 +682,9 @@ fn check_samples(
   let Some(history) = history_opt else {
     return Ok(CheckSamples { .. })
   }
-  history.load(ctx, history.check_ids, None).map_err(storage_unavailable)
+  history
+    .load(history.db, ctx, history.check_ids, None)
+    .map_err(storage_unavailable)
 }
 
 fn sample_summary(sample: storage.Sample) -> SampleSummary {

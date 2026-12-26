@@ -104,7 +104,7 @@ pub fn run_with_reload(
             states: |_, _| Ok(Map.new()),
           },
         )
-        return serve_http(ctx, listener, handler, scheme)
+        return serve_http(ctx, listener, handler, scheme, None)
       },
       Err(err) => return Err(err).wrap_err("inspect server database"),
     }
@@ -172,8 +172,9 @@ pub fn run_with_reload(
   }
   let (checks_ctx, stop_checks) = context.WithCancel(ctx)
   let mut probe_workers = sync.WaitGroup { .. }
+  let mut cutoff = None
   defer {
-    let stopped = time.Now().UnixMilli()
+    let stopped = cutoff.unwrap_or_else(|| time.Now().UnixMilli())
     stop_checks()
     probe_workers.Wait()
     let (close_ctx, cancel) = context.WithTimeout(
@@ -284,7 +285,16 @@ pub fn run_with_reload(
       Agents { names, registrations: settings.agents, record, contacts },
     )
   }
-  serve_http(ctx, listener, handler, scheme)
+  // cancellation stops probe workers before in-flight HTTP responses drain.
+  serve_http(
+    ctx,
+    listener,
+    handler,
+    scheme,
+    Some(|| {
+      cutoff = Some(time.Now().UnixMilli())
+    }),
+  )
 }
 
 fn start_reload_watcher(ctx: context.Context, reload: fn()) {
@@ -360,8 +370,9 @@ fn reload_access(
 fn serve_http(
   ctx: context.Context,
   listener: net.Listener,
-  handler: Handler,
+  handler: http.Handler,
   scheme: string,
+  before_drain: Option<fn()>,
 ) -> Result<(), error> {
   let Some(address) = listener.Addr() else {
     return Err(errors.New("listener has no address"))
@@ -391,6 +402,7 @@ fn serve_http(
         "unexpected value on context cancellation channel",
       )),
       None => {
+        if let Some(stopping) = before_drain { stopping() }
         let (shutdown_ctx, cancel) = context.WithTimeout(
           context.Background(),
           5 * time.Second,
