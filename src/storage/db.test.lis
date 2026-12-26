@@ -9,11 +9,16 @@ import "go:runtime"
 import "go:strings"
 import "go:time"
 
-fn open_fast_sqlite(dsn: string) -> Result<mut Ref<sql.DB>, error> {
+const MEMORY_DSN = "file::memory:?_pragma=busy_timeout(5000)&_pragma=trusted_schema(OFF)&_pragma=foreign_keys(ON)&_txlock=immediate"
+
+fn open_fast_sqlite(
+  dsn: string,
+  setup: fn(mut Ref<sql.DB>) -> Result<(), error>,
+) -> Result<mut Ref<sql.DB>, error> {
   let mut db = sql.Open("sqlite", dsn)?
   db.SetMaxOpenConns(1)
   db.SetMaxIdleConns(1)
-  if let Err(err) = migrate(db) {
+  if let Err(err) = setup(db) {
     let _ = db.Close()
     return Err(err)
   }
@@ -21,9 +26,7 @@ fn open_fast_sqlite(dsn: string) -> Result<mut Ref<sql.DB>, error> {
 }
 
 fn memory_database() -> Result<mut Ref<sql.DB>, error> {
-  open_fast_sqlite(
-    "file::memory:?_pragma=busy_timeout(5000)&_pragma=trusted_schema(OFF)&_pragma=foreign_keys(ON)&_txlock=immediate",
-  )
+  open_fast_sqlite(MEMORY_DSN, migrate)
 }
 
 fn fast_open(path: string) -> Result<mut Ref<sql.DB>, error> {
@@ -39,7 +42,7 @@ fn fast_open(path: string) -> Result<mut Ref<sql.DB>, error> {
     "&",
   )
   let location = url.URL { Scheme: "file", Path: path, RawQuery: options, .. }
-  open_fast_sqlite(location.String())
+  open_fast_sqlite(location.String(), migrate)
 }
 
 fn test_database() -> Result<(mut Ref<sql.DB>, fn()), error> {
@@ -204,9 +207,8 @@ fn migrations_are_idempotent_and_preserve_data() -> Result<(), error> {
 
 #[test]
 fn records_nullable_sample_fields_and_enforces_constraints() -> Result<(), error> {
-  let (connection, cleanup) = test_database()?
-  let mut db = connection
-  defer cleanup()
+  let mut db = memory_database()?
+  defer db.Close()
 
   let ctx = context.Background()
   let now = time.Now().UnixMilli()
@@ -249,9 +251,8 @@ fn records_nullable_sample_fields_and_enforces_constraints() -> Result<(), error
 
 #[test]
 fn recent_history_is_bounded_and_expired_results_are_pruned() -> Result<(), error> {
-  let (connection, cleanup) = test_database()?
-  let mut db = connection
-  defer cleanup()
+  let mut db = memory_database()?
+  defer db.Close()
 
   let ctx = context.Background()
   let now = time.Now()
@@ -264,14 +265,19 @@ fn recent_history_is_bounded_and_expired_results_are_pruned() -> Result<(), erro
     status_code: Some(503),
     ..sample,
   }
-  record(db, ctx, "site", expired_sample)?
-  for index in 0..(HISTORY_LIMIT + 1) {
+  let mut tx = db.BeginTx(ctx, None)?
+  defer tx.Rollback()
+  insert_sample(tx, ctx, "site", expired_sample)?
+  for index in 0..HISTORY_LIMIT {
     let current = Sample { duration_ms: index as int64, ..sample }
-    record(db, ctx, "site", current)?
+    insert_sample(tx, ctx, "site", current)?
   }
+  tx.Commit()?
+  let newest = Sample { duration_ms: HISTORY_LIMIT as int64, ..sample }
+  record(db, ctx, "site", newest)?
   let history = history_page(db, ctx, recent("site"))?.items
   let assert Some(latest) = history.get(0)
-  assert latest.duration_ms == HISTORY_LIMIT as int64
+  assert latest == newest
   assert history.length() == HISTORY_LIMIT
   let other = history_page(db, ctx, recent("other"))?.items
   assert other.is_empty()
@@ -549,9 +555,8 @@ fn history_retention_hides_the_backlog_and_prunes_oldest_first(
   t: TestContext,
 ) -> Result<(), error> {
   t.parallel()
-  let (connection, cleanup) = test_database()?
-  let mut db = connection
-  defer cleanup()
+  let mut db = memory_database()?
+  defer db.Close()
   let ctx = context.Background()
   let _ = db.Exec(
     "WITH RECURSIVE ids(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM ids WHERE i < ?)
@@ -584,9 +589,8 @@ fn history_retention_hides_the_backlog_and_prunes_oldest_first(
 
 #[test]
 fn local_retention_uses_indexed_keys_without_scanning_job_history() -> Result<(), error> {
-  let (connection, cleanup) = test_database()?
-  let mut db = connection
-  defer cleanup()
+  let mut db = memory_database()?
+  defer db.Close()
   let mut rows = db.Query(
     f"EXPLAIN QUERY PLAN {PRUNE_LOCAL_RUNS}",
     START_MS,
