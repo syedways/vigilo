@@ -1,3 +1,4 @@
+import _ "go:modernc.org/sqlite"
 import "go:context"
 import "go:crypto/sha256"
 import "go:database/sql"

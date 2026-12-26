@@ -1,3 +1,4 @@
+import _ "go:modernc.org/sqlite"
 import "go:context"
 import "go:database/sql"
 import "go:net/url"
