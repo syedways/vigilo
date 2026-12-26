@@ -3,6 +3,8 @@ const hidden = "[hidden],.sr-only,details:not([open]) > :not(summary)";
 // Resolve both endpoints against the same visible fields, even when the browser
 // keeps a native range alive in a reused row. Never guess among duplicate owners.
 export function rememberSelection(root: Element) {
+  // An empty host cannot own a text range. Reading the selection here forces layout.
+  if (!root.firstChild) return;
   const doc = root.ownerDocument;
   const selection = doc.getSelection();
   if (

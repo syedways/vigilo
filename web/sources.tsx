@@ -1,6 +1,6 @@
 /** @jsxRuntime automatic */
 /** @jsxImportSource preact */
-import { Icon, Table, Stamp, render as draw } from "./tables";
+import { sourceIcon, Icon, Table, Stamp, render as draw } from "./tables";
 import { listFilters } from "./controls";
 import { rememberInventory } from "./inventory";
 import { countLabel, pageTitle } from "./shell";
@@ -165,7 +165,7 @@ export function initSources(doc: Document = document, fetchFn: FetchPage = fetch
         <section key={source.id} data-source={source.id}>
           <h2 data-owner={"source:" + source.id}>
             {source.id}
-            <Icon kind="source" />
+            <Icon path={sourceIcon} />
           </h2>
           {rows.length ? (
             <>

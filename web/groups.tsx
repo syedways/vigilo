@@ -1,6 +1,6 @@
 /** @jsxRuntime automatic */
 /** @jsxImportSource preact */
-import { Icon, Table, render } from "./tables";
+import { checkIcons, Icon, Table, render } from "./tables";
 import { type Inventory } from "./inventory";
 import { RESULT_WINDOWS } from "./history";
 import type { recentResults, Trend } from "./trends";
@@ -30,17 +30,18 @@ function History({ trend }: { trend: Trend | null | undefined }) {
         {trend === null ? "History unavailable" : "Awaiting history"}
       </td>
     );
+  const label = trend.previous ? "Previous · " + trend.label : trend.label;
   return (
     <>
       <td class="recent">
         {trend.total ? (
           <svg
             role="img"
-            aria-label={trend.label}
+            aria-label={label}
             style={{ maxWidth: trend.total * 12 }}
             viewBox={`0 0 ${6 * trend.total} 22`}
             preserveAspectRatio="none">
-            <title>{trend.label}</title>
+            <title>{label}</title>
             {trend.up && <path d={trend.up} />}
             {trend.down && <path class="failed" d={trend.down} />}
           </svg>
@@ -49,6 +50,7 @@ function History({ trend }: { trend: Trend | null | undefined }) {
         )}
       </td>
       <td class="pass-rate" data-label="Pass rate">
+        {trend.previous && <small>Previous </small>}
         {trend.rate}
       </td>
     </>
@@ -91,7 +93,7 @@ export function renderGroups(
               select(check.id, target);
             }}>
             {checkDisplayName(check)}
-            <Icon kind={check.kind} />
+            <Icon path={checkIcons[check.kind]} />
           </a>
           {recent.limit > 0 && check.group && <small class="check-group">{check.group}</small>}
           {ext && (
@@ -225,7 +227,7 @@ export function renderGroups(
         <p>No checks match the active filter.</p>
       ) : (
         <section class="panel empty">
-          <Icon kind="forest" />
+          <Icon path={checkIcons.forest} />
           <h2>No checks configured.</h2>
           <p>Configured checks will appear here after the server loads them.</p>
         </section>

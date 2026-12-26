@@ -1,6 +1,6 @@
 /** @jsxRuntime automatic */
 /** @jsxImportSource preact */
-import { Icon, Table, Stamp, render as draw } from "./tables";
+import { agentIcon, Icon, Table, Stamp, render as draw } from "./tables";
 import { rememberInventory } from "./inventory";
 import { localizeTimes } from "./time";
 import { countLabel, pageTitle } from "./shell";
@@ -41,7 +41,7 @@ export function initAgents(doc: Document = document, fetchFn: FetchPage = fetch)
           tabIndex={-1}>
           <th scope="row">
             {agent.name}
-            <Icon kind="agent" />
+            <Icon path={agentIcon} />
           </th>
           <td>
             <span class="pill" data-tone={status.tone}>

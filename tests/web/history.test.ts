@@ -91,6 +91,21 @@ describe("Check history", () => {
     }
   });
 
+  it("cancels an older page if a complete refresh supersedes its cursor", async () => {
+    using ui = checksPage();
+    const { recent, refresh, requests } = startHistory(ui);
+    recent.next_cursor = "another";
+    await refresh();
+    ui.get(".history-actions button").click();
+    expect(requests.pending?.aborted).toBe(false);
+    recent.next_cursor = null;
+    recent.samples = [success];
+    await refresh();
+    expect(requests.pending?.aborted).toBe(true);
+    expect(ui.main.querySelector(".history-actions button")).toBeNull();
+    expect(ui.get(".chart-summary").textContent).toContain("1 of 1 passed");
+  });
+
   it("keeps the latest detail outside the history page and binds selection to its observation", async () => {
     using ui = checksPage();
     const { refresh, detail, recent, previous } = startHistory(ui);

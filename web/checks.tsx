@@ -34,7 +34,8 @@ function evidence(selection: Selection) {
 }
 
 function refreshSelection(current: Selection, detail: CheckDetail, history: HistoryPage): Selection {
-  if (current.kind === "paged")
+  // A complete first page supersedes older rows that have since expired.
+  if (current.kind === "paged" && history.next_cursor)
     return { ...current, detail, samples: mergeHistorySamples(history.samples, current.samples) };
   return {
     kind: "latest",
@@ -184,7 +185,7 @@ export function initChecks(doc: Document = document, fetchFn: FetchPage = fetch)
   };
 
   const updateView = () => {
-    const previous = mounted ? undefined : rememberInventory(doc, main);
+    const previous = mounted ? undefined : rememberInventory(doc, main, state.checks.length ? undefined : "main");
     renderDetail();
     initial?.remove();
     initial = null;
@@ -275,6 +276,7 @@ export function initChecks(doc: Document = document, fetchFn: FetchPage = fetch)
         ]);
         if (kind) next.kinds.set(detail.id, kind);
         state.selection = refreshSelection(current, detail, history);
+        if (!history.next_cursor) cancelPage();
       }
 
       commitBindings(known, next);

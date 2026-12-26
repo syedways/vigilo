@@ -203,6 +203,12 @@ svg rect:focus-visible {
 [data-check-settings] [data-focus="samples"] table {
   min-width: 51rem;
 }
+[data-check-settings] [data-focus="samples"] table {
+  table-layout: fixed;
+}
+[data-check-settings] [data-focus="samples"] th:first-child {
+  width: 22%;
+}
 @media (min-width: 821px) {
   [data-vigilo-history] table {
     min-width: 51rem;

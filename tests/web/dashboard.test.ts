@@ -30,6 +30,23 @@ function overview(read: () => Overview) {
 }
 
 describe("Overview", () => {
+  for (const selector of ['[data-check-id="api"] a', '[aria-label="Inventory result window"]', '.metrics a[href="/checks?status=up"]', '.metrics a[href="/incidents?state=firing"]']) {
+    it(`moves focus from ${selector} to main when the last check is removed`, async () => {
+      using ui = createDomHarness("overview");
+      ui.main.tabIndex = -1;
+      let checks = [api];
+      const live = ui.start(overview(() => ({ checks })));
+      await live.refresh();
+      const control = ui.get(selector);
+      control.focus();
+      expect(document.activeElement).toBe(control);
+      checks = [];
+      await live.refresh();
+      expect(ui.get("#check-search").closest("[hidden]")).not.toBeNull();
+      expect(document.activeElement).toBe(ui.main);
+    });
+  }
+
   it("keeps the saved theme in sync across tabs and detaches listeners with the page", () => {
     using ui = createDomHarness("overview");
     const toggle = document.createElement("button");

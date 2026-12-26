@@ -250,7 +250,7 @@ export function initDashboard(doc: Document = document, fetchFn: FetchPage = fet
     restore();
   };
 
-  function updateSummary(more: boolean) {
+  const updateSummary = (more: boolean) => {
     const { checks, agents, incidents } = state;
     pageTitle(doc, countLabel(checks.length, "check") + " · " + countLabel(agents.length, "agent"));
     const healthy = checks.filter((c) => checkGroup(c) === "up").length;
@@ -258,8 +258,12 @@ export function initDashboard(doc: Document = document, fetchFn: FetchPage = fet
     const stale = checks.filter((c) => c.stale).length;
     const skipped = checks.filter((c) => c.latest?.outcome === "skipped").length;
     const failed = checks.filter((c) => c.latest?.outcome === "down").length;
-    checkCount.parentElement!.hidden = !checks.length;
-    overview.querySelector<HTMLElement>(".metrics")!.hidden = !checks.length && !agents.length && !incidents.length;
+    const checksCard = checkCount.parentElement!;
+    const metrics = checksCard.parentElement!;
+    const empty = !checks.length && !agents.length && !incidents.length;
+    if (!checks.length && (empty ? metrics : checksCard).contains(doc.activeElement)) main.focus();
+    checksCard.hidden = !checks.length;
+    metrics.hidden = empty;
     checkCount.textContent = `${healthy} / ${checks.length}`;
     health.hidden = !checks.length;
     health.max = checks.length || 1;
@@ -280,7 +284,7 @@ export function initDashboard(doc: Document = document, fetchFn: FetchPage = fet
     onlineCount.textContent = `${online} / ${agents.length}`;
     agentNotes.textContent = offline || never ? `${offline} offline, ${never} never seen` : "All connected";
     onlineCount.dataset.tone = offline || never ? "warn" : "ok";
-  }
+  };
   let renderedIncidents = "";
   function renderIncidents() {
     const next = JSON.stringify(state.incidents);

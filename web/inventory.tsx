@@ -83,11 +83,11 @@ export function inventory(
       for (const link of doc.querySelectorAll<HTMLAnchorElement>(".guest-details a"))
         link.href = checkHref(link.dataset.check!);
     }
-    toolbar.toggleAttribute(
+    const toolbarHidden = toolbar.toggleAttribute(
       "hidden",
       !state.checks.length && !query && checkFilter === "all" && !toolbar.contains(doc.activeElement),
     );
-    const { check, restore } = rememberInventory(doc, host);
+    const { check, restore } = rememberInventory(doc, host, toolbarHidden ? "main" : undefined);
     renderGroups(host, state, recent, groups, expanded, renderCheckGroups, checkHref, select, {
       focused: initial || check || "",
       query,

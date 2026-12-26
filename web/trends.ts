@@ -32,7 +32,7 @@ function trend(samples: readonly Sample[]) {
   }
   return { rate, label, total, up, down, line };
 }
-export type Trend = ReturnType<typeof trend>;
+export type Trend = ReturnType<typeof trend> & { previous?: boolean };
 
 interface Context {
   loader: Loader;
@@ -44,8 +44,8 @@ interface Context {
 export function recentResults(host: Element, state: Inventory, render: () => void) {
   let limit = 0;
   let context: Context | undefined;
-  const cache = new Map<string, Trend | null>();
-  const fresh = new Set<string>();
+  let poll = 0;
+  const cache = new Map<string, { poll: number; value: Trend | null }>();
   const queue = new Set<string>();
   const active = new Map<string, AbortController>();
   let scheduled = false;
@@ -53,10 +53,12 @@ export function recentResults(host: Element, state: Inventory, render: () => voi
   function read(check: CheckInfo) {
     if (state.selection?.id === check.id && state.selection.samples)
       return trend(state.selection.samples.slice(0, limit));
-    return cache.get(check.id);
+    const entry = cache.get(check.id);
+    return entry?.value && entry.poll !== poll ? { ...entry.value, previous: true } : entry?.value;
   }
 
   async function fetchTrend(id: string, { loader, known }: Context) {
+    const started = poll;
     const request = new AbortController();
     active.set(id, request);
     let value: Trend | null = null;
@@ -75,8 +77,8 @@ export function recentResults(host: Element, state: Inventory, render: () => voi
     }
     if (request.signal.aborted) return;
     active.delete(id);
-    fresh.add(id);
-    cache.set(id, value);
+    // Keep late evidence visible while queuing a current read behind the other rows.
+    cache.set(id, { poll: started, value });
     if (!scheduled) {
       scheduled = true;
       queueMicrotask(() => {
@@ -99,12 +101,8 @@ export function recentResults(host: Element, state: Inventory, render: () => voi
       request.abort();
       active.delete(id);
     }
-    for (const id of cache.keys()) {
-      if (visible.has(id)) continue;
-      cache.delete(id);
-      fresh.delete(id);
-    }
-    for (const id of visible) if (!fresh.has(id) && !active.has(id)) queue.add(id);
+    for (const id of cache.keys()) if (!visible.has(id)) cache.delete(id);
+    for (const id of visible) if (cache.get(id)?.poll !== poll && !active.has(id)) queue.add(id);
     for (const id of queue) {
       if (active.size >= 3) break;
       queue.delete(id);
@@ -116,7 +114,6 @@ export function recentResults(host: Element, state: Inventory, render: () => voi
     for (const request of active.values()) request.abort();
     active.clear();
     queue.clear();
-    fresh.clear();
   }
   host.addEventListener("toggle", sync, true);
   return {
@@ -133,7 +130,7 @@ export function recentResults(host: Element, state: Inventory, render: () => voi
     },
     update(loader: Loader, known: Bindings) {
       context = { loader, known };
-      fresh.clear();
+      poll++;
     },
     suspend() {
       cancel();

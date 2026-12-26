@@ -40,6 +40,18 @@ function historyPage(samples: unknown[] = [], next_cursor: string | null = null)
 }
 
 describe("Checks dashboard", () => {
+  it("moves focus to main if the last server-rendered check disappears during hydration", async () => {
+    using ui = createDomHarness("checks");
+    ui.main.tabIndex = -1;
+    ui.get(".table-scroll").innerHTML =
+      '<table><tbody><tr data-owner="check:api" data-check-id="api"><th><a href="/checks?check=api">API</a></th></tr></tbody></table>';
+    ui.get("th a").focus();
+    const live = ui.start(async () => status([]));
+    await live.refresh();
+    expect(ui.get("#check-search").closest("[hidden]")).not.toBeNull();
+    expect(document.activeElement).toBe(ui.main);
+  });
+
   it.each(["all", "failures"])("keeps %s group and history disclosures independent", async filter => {
     using ui = createDomHarness("checks", "http://localhost/checks?check=group&by=group&history=" + filter);
     const checks = Array.from({ length: 11 }, (_, i) => ({

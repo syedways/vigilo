@@ -3,7 +3,7 @@ import { describe, expect, it } from "bun:test";
 import type { CheckDetail, CheckInfo, Sample } from "../../web/model";
 import { localTime } from "../../web/time";
 import {
-  createDomHarness, emptyIncidents, forbidden, get, jsonResponse, nextTurn, overviewPath, policy, readinessPath, reportedPolicy,
+  clickAndWait, createDomHarness, emptyIncidents, forbidden, get, jsonResponse, nextTurn, overviewPath, policy, readinessPath, reportedPolicy,
   sampleDefaults, server, statusPath,
 } from "./fixtures";
 
@@ -178,6 +178,27 @@ describe("Dashboard result windows", () => {
     expect(ui.live.dataset.state).toBe("live");
   });
 
+  it("drops expired samples from selected windows after retention removes an older page", async () => {
+    using ui = createDomHarness("checks", "http://localhost/checks?check=api");
+    let retained = Array.from({ length: 100 }, (_, i) => i ? { ...fail, checked_at_ms: 100_000 - i } : pass);
+    const live = ui.start(async path => {
+      if (path === statusPath) return jsonResponse({ captured_at_ms: 101_000, server, checks: [check], agents: [] });
+      if (path === api) return jsonResponse(detail);
+      if (path.endsWith("&cursor=older")) return result([{ ...fail, checked_at_ms: 90_000 }]);
+      return jsonResponse({ samples: retained, next_cursor: retained.length === 100 ? "older" : null });
+    });
+    await live.refresh();
+    await clickAndWait(ui.get(".history-actions button"));
+    expect(ui.get(".chart-summary").textContent).toContain("1 of 101 passed");
+    choose('[data-focus="window"]', 90);
+    choose(windowControl, 90);
+    expect(ui.get(".pass-rate").textContent).toBe("1.1%");
+    retained = [pass];
+    await live.refresh();
+    expect(ui.get(".pass-rate").textContent).toBe("100%");
+    expect(ui.get(".chart-summary").textContent).toContain("1 of 1 passed");
+  });
+
   it("keeps slow visible reads moving across status polls and cancels obsolete windows", async () => {
     using ui = createDomHarness("checks", "http://localhost/checks");
     const checks = ["a", "b", "c", "d"].map(id => ({ ...check, id, latest: fail }));
@@ -186,7 +207,7 @@ describe("Dashboard result windows", () => {
       if (path === statusPath) return jsonResponse({ captured_at_ms: 101_000, server, checks, agents: [] });
       if (path.endsWith("limit=30")) return result([pass]);
       const { promise, resolve } = Promise.withResolvers<Response>();
-      loads.push({ path: path, signal: options.signal!, resolve });
+      loads.push({ path, signal: options.signal!, resolve });
       return promise;
     });
     await live.refresh();
@@ -199,10 +220,22 @@ describe("Dashboard result windows", () => {
     loads[0]!.resolve(result([fail, pass]));
     await nextTurn();
     expect(loads[3]!.path).toBe("/api/v1/checks/d/history?limit=15");
-    expect(ui.main.querySelector('[data-check-id="a"] .pass-rate')?.textContent).toBe("50%");
+    const rate = () => ui.get('[data-check-id="a"] .pass-rate').textContent;
+    expect(rate()).toContain("Previous");
+    expect(ui.get('[data-check-id="a"] .recent svg').getAttribute("aria-label")).toBe("Previous · 1 of 2 passed");
+    // The queued fourth row gets a turn before the delayed first row is rechecked.
+    loads[3]!.resolve(result([fail]));
+    await nextTurn();
+    expect(loads[4]!.path).toBe(loads[0]!.path);
+    loads[4]!.resolve(result([checks[0]!.latest, fail, pass]));
+    await nextTurn();
+    expect(rate()).toBe("33.3%");
+    await live.refresh();
+    expect(rate()).toContain("Previous");
     choose(windowControl, 30);
-    expect(loads.slice(1).every(r => r.signal.aborted)).toBe(true);
-    for (const row of loads.slice(1)) row.resolve(forbidden());
+    const pending = [loads[1]!, loads[2]!, loads[5]!];
+    expect(pending.every(r => r.signal.aborted)).toBe(true);
+    for (const row of pending) row.resolve(forbidden());
     await nextTurn();
     expect(ui.main.querySelectorAll(".pass-rate")).toHaveLength(4);
     expect(ui.main.querySelector(".pass-rate")?.textContent).toBe("100%");
