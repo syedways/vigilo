@@ -1089,7 +1089,7 @@
           },
           "job_timing": {
             "$ref": "#/components/schemas/JobTiming",
-            "description": "Current deadlines and credited success. Only present for a named job age policy.",
+            "description": "Current deadlines and the success used to calculate job age. Only present for a named job age policy.",
             "examples": [
               {
                 "captured_at_ms": 1700000100000,
@@ -2825,7 +2825,7 @@
                 "type": "null"
               }
             ],
-            "description": "Last success credited by the server in Unix milliseconds, or null before the first success."
+            "description": "Success timestamp used for the current age deadline in Unix milliseconds, or null when none qualifies. A failure at the same timestamp disqualifies a success. This timestamp does not establish incident recovery."
           },
           "report_due_at_ms": {
             "anyOf": [
@@ -2840,7 +2840,7 @@
             "description": "Reporting deadline in Unix milliseconds, or null when not configured."
           },
           "success_due_at_ms": {
-            "description": "Success deadline in Unix milliseconds, based on registration before the first success.",
+            "description": "Success deadline in Unix milliseconds, based on registration when no success qualifies.",
             "format": "int64",
             "type": "integer"
           }

@@ -854,12 +854,15 @@ function validJobTiming(value: unknown, policy: unknown, check: CheckInfo<Sample
   if (!record(value) || !duration(policy.success_within_ms)) return false;
   const { captured_at_ms: at, last_success_at_ms: last, success_due_at_ms: due, report_due_at_ms: next } = value;
   const result = check.latest?.result;
+  // A deadline sample can hide earlier reports. With a null latest sample both deadlines use registration.
+  const pending = check.latest === null;
   return (
     timestamp(at) &&
     timestamp(due) &&
     due > policy.success_within_ms &&
     (last === null ||
-      (timestamp(last) &&
+      (!pending &&
+        timestamp(last) &&
         last > 0 &&
         last + policy.success_within_ms === due &&
         (!result ||
@@ -867,7 +870,11 @@ function validJobTiming(value: unknown, policy: unknown, check: CheckInfo<Sample
           (last === result.observed_at_ms && result.outcome === "success")))) &&
     (report === null
       ? next === null
-      : timestamp(next) && duration(report) && next > report && (!result || next === result.observed_at_ms + report)) &&
+      : timestamp(next) &&
+        duration(report) &&
+        next > report &&
+        (!result || next === result.observed_at_ms + report) &&
+        (!pending || next - report === due - policy.success_within_ms)) &&
     check.stale === (at >= due || (timestamp(next) && at >= next))
   );
 }

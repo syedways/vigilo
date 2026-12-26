@@ -168,15 +168,15 @@ func jobSchema() {
 
 func alertSchema() {
 	constrain("CheckDetail", "job_timing", object{
-		"description": "Current deadlines and credited success. Only present for a named job age policy.",
+		"description": "Current deadlines and the success used to calculate job age. Only present for a named job age policy.",
 		"examples": []any{object{
 			"captured_at_ms": 1700000100000, "last_success_at_ms": 1700000000000,
 			"success_due_at_ms": 1700093600000, "report_due_at_ms": 1700000180000,
 		}},
 	})
 	constrain("JobTiming", "captured_at_ms", object{"description": "Server time when evaluating these deadlines in Unix milliseconds."})
-	constrain("JobTiming", "last_success_at_ms", object{"description": "Last success credited by the server in Unix milliseconds, or null before the first success."})
-	constrain("JobTiming", "success_due_at_ms", object{"description": "Success deadline in Unix milliseconds, based on registration before the first success."})
+	constrain("JobTiming", "last_success_at_ms", object{"description": "Success timestamp used for the current age deadline in Unix milliseconds, or null when none qualifies. A failure at the same timestamp disqualifies a success. This timestamp does not establish incident recovery."})
+	constrain("JobTiming", "success_due_at_ms", object{"description": "Success deadline in Unix milliseconds, based on registration when no success qualifies."})
 	constrain("JobTiming", "report_due_at_ms", object{"description": "Reporting deadline in Unix milliseconds, or null when not configured."})
 	constrain("CheckDetail", "alert_policy", object{"description": "The configured named alert rule. Omitted for checks without a named policy."})
 	constrain("AlertSettings", "name", object{"description": "The configured policy identifier.", "pattern": "^[a-z0-9_-]+$", "maxLength": 128})

@@ -10,7 +10,14 @@ pub struct PolicyTrend {
   pub href: string,
   pub action: string,
   pub facts: Slice<PolicyFact>,
-  pub readings: Slice<PolicyFact>,
+  pub readings: Slice<PolicyReading>,
+}
+
+pub struct PolicyReading {
+  pub at: int64,
+  pub run: string,
+  pub stamp: string,
+  pub value: string,
 }
 
 pub struct PolicyFact {
@@ -45,11 +52,16 @@ fn policy_span(ms: int64) -> string {
   if days == 0 { remainder } else { f"{days}d {remainder}" }
 }
 
-fn policy_age(label: string, at: Option<int64>, captured: int64) -> PolicyFact {
+fn policy_age(
+  label: string,
+  at: Option<int64>,
+  captured: int64,
+  missing: string,
+) -> PolicyFact {
   PolicyFact {
     label,
     stamp: at.map_or("", format_utc_timestamp),
-    value: at.map_or("Never seen", |stamp| {
+    value: at.map_or(missing, |stamp| {
       let age = policy_span(captured - stamp)
       if captured < stamp { age } else { f"{age} ago" }
     }),
@@ -102,6 +114,7 @@ fn policy_trend(snapshot: CheckSnapshot) -> PolicyTrend {
           "Last contact",
           snapshot.last_contact_ms,
           snapshot.captured_at_ms,
+          "Never seen",
         ),
       ],
       ..,
@@ -109,7 +122,12 @@ fn policy_trend(snapshot: CheckSnapshot) -> PolicyTrend {
   } else if let Some(timing) = detail.job_timing {
     let now = timing.captured_at_ms
     let mut facts = [
-      policy_age("Last success", timing.last_success_at_ms, now),
+      policy_age(
+        "Last success",
+        timing.last_success_at_ms,
+        now,
+        "No qualifying success",
+      ),
       policy_due("Success due", timing.success_due_at_ms, now),
     ]
     if let Some(at) = timing.report_due_at_ms {
@@ -150,10 +168,11 @@ fn policy_trend(snapshot: CheckSnapshot) -> PolicyTrend {
       }
     }
     trend.readings = trend.readings.append(
-      PolicyFact {
+      PolicyReading {
+        at: sample.checked_at_ms,
+        run: sample.result.map_or("", |report| report.run_id),
         stamp: format_utc_timestamp(sample.checked_at_ms),
         value,
-        ..,
       },
     )
   }

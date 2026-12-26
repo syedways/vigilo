@@ -314,7 +314,7 @@ describe("Checks dashboard", () => {
     expect(trend.querySelector("a")?.getAttribute("href")).toBe("/resources?resource=gauge&metric=" + metric);
   });
 
-  it("uses credited success and independent deadlines even with a newer reported success", async () => {
+  it("uses the server's success deadline even with a newer reported success", async () => {
     using ui = createDomHarness("checks", "http://localhost/checks?check=backup");
     const result = { source: "host", check: "backup", run_id: "late", outcome: "success", observed_at_ms: 5000 };
     const sample = { ...sampleDefaults, source: "host", checked_at_ms: 5000, duration_ms: 0, outcome: "up", result };

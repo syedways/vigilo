@@ -398,10 +398,10 @@ function policyTrend(detail: CheckDetail, samples: readonly Sample[], contact?: 
   const rule = detail.alert_policy!;
   const timing = detail.job_timing;
   const id = encodeURIComponent(detail.id);
-  const when = (label: string, stamp: number | null, captured: number) =>
+  const when = (label: string, stamp: number | null, captured: number, missing: string) =>
     detailRow(
       label,
-      stamp === null ? "Never seen" : [time(stamp), " · ", span(captured - stamp), captured >= stamp && " ago"],
+      stamp === null ? missing : [time(stamp), " · ", span(captured - stamp), captured >= stamp && " ago"],
     );
   const due = (label: string, stamp: number) =>
     detailRow(label, time(stamp), timing!.captured_at_ms >= stamp ? " · Overdue" : "");
@@ -413,13 +413,13 @@ function policyTrend(detail: CheckDetail, samples: readonly Sample[], contact?: 
     heading = "Heartbeat evaluations";
     link = "/agents?q=" + encodeURIComponent(rule.agent);
     action = "View agent";
-    facts = when("Last contact", contact.last_contact_ms, contact.captured_at_ms);
+    facts = when("Last contact", contact.last_contact_ms, contact.captured_at_ms, "Never seen");
   } else if (timing) {
     heading = "Job reports";
     link = "/sources?q=" + id;
     action = "View source";
     facts = [
-      when("Last success", timing.last_success_at_ms, timing.captured_at_ms),
+      when("Last success", timing.last_success_at_ms, timing.captured_at_ms, "No qualifying success"),
       due("Success due", timing.success_due_at_ms),
       timing.report_due_at_ms && due("Report due", timing.report_due_at_ms),
     ];

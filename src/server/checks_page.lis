@@ -37,7 +37,7 @@ const CHECKS_CONTENT = "{{define \"content\"}}
     </table>
   </div>
   {{if .Selected}}
-  <section data-check-settings='{{.Selected}}'>
+  <section data-check-settings='{{.Selected}}' data-owner='detail:{{.Selected}}'>
   {{if .Guest.Runner}}
   {{with .Guest}}
   <h2>Guest {{.Name}} on {{.Source}}</h2>
@@ -72,13 +72,17 @@ const CHECKS_CONTENT = "{{define \"content\"}}
     {{if .Facts}}
     <dl class='detail-grid'>
       {{range .Facts}}
-      <div><dt>{{.Label}}</dt><dd>{{if .Stamp}}{{template \"stamp\" .Stamp}}{{if .Value}} · {{end}}{{end}}{{.Value}}</dd></div>
+      <div><dt>{{.Label}}</dt><dd data-field='{{.Label}}'>{{if .Stamp}}{{template \"stamp\" .Stamp}}{{if .Value}} · {{end}}{{end}}{{.Value}}</dd></div>
       {{end}}
     </dl>
     {{end}}
     {{if .Readings}}
     <dl class='detail-grid'>
-      {{range .Readings}}<div><dt>{{template \"stamp\" .Stamp}}</dt><dd>{{.Value}}</dd></div>{{end}}
+      {{range .Readings}}
+      <div data-owner='trend:{{$.Selected}}:{{.At}}:{{.Run}}'>
+        <dt>{{template \"stamp\" .Stamp}}</dt><dd>{{.Value}}</dd>
+      </div>
+      {{end}}
     </dl>
     {{else}}<p>No observations.</p>{{end}}
     <a data-focus='policy-link' href='{{.Href}}'>{{.Action}}</a>

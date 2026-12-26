@@ -220,6 +220,10 @@ describe("Monitoring responses", () => {
     const timing = { captured_at_ms: 2100, last_success_at_ms: null, success_due_at_ms: 2100, report_due_at_ms: 180100 };
     const job = { ...reported, success_within_ms: 2000, alert_policy: age, job_timing: timing };
     expect(isDetail(job)).toBe(true);
+    const deadline = { ...sampleDefaults, source: "host", checked_at_ms: 2100, duration_ms: 0, outcome: "down", reason: "stale_success" };
+    expect(isDetail({
+      ...job, latest: deadline, job_timing: { ...timing, last_success_at_ms: 100, report_due_at_ms: 180101 },
+    })).toBe(true);
     expect(isDetail({ ...reported, alert_policy: memory })).toBe(true);
     for (const invalid of [
       { ...tcp, alert_policy: cert }, { ...http, alert_policy: { ...cert, above: 1 } }, contact,
@@ -229,6 +233,8 @@ describe("Monitoring responses", () => {
       { ...reported, alert_policy: age, success_within_ms: 1000 },
       { ...reported, job_timing: timing }, { ...job, job_timing: undefined },
       { ...job, stale: false }, { ...job, job_timing: { ...timing, last_success_at_ms: 101 } },
+      { ...job, job_timing: { ...timing, last_success_at_ms: 100 } },
+      { ...job, job_timing: { ...timing, report_due_at_ms: 180101 } },
       { ...job, job_timing: { ...timing, report_due_at_ms: null } },
       { ...reported, alert_policy: { ...memory, below: 1 } },
       { ...reported, alert_policy: { ...memory, collector: "file" } },

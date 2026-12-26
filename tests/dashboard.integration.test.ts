@@ -5,7 +5,7 @@ import { gzipSync } from "node:zlib";
 import {
   checkServer, openServerDatabase, postResults, request, temporaryDirectory, tokenFile, waitUntil, writeConfig,
 } from "./fixtures";
-import { spec, validate } from "./openapi";
+import { readFrom, spec, validate } from "./openapi";
 import type { Incident } from "../web/incident";
 import { type AgentInfo, type CheckInfo, isDetail, isStatus, type Sample, type StatusSnapshot } from "../web/model";
 import { isReadiness } from "../web/readiness";
@@ -67,6 +67,56 @@ describe("Live dashboard integration", () => {
       expect(ui.get(".resource-space").textContent).toContain("0%");
       expect(ui.get('[data-field="read_only"]').textContent).toContain("Yes");
       expect(ui.get("#resource-reading").textContent).toContain("1024 bytes");
+    });
+  });
+
+  it("preserves selected policy evidence through first refresh after a tied failure revokes a success", async () => {
+    await using fixture = await temporaryDirectory();
+    const token = "ab".repeat(32);
+    const config = await writeConfig(fixture.path, {
+      auth: "none", storage: { path: join(fixture.path, "state.db") },
+      sources: { host: await tokenFile(fixture.path, "source", token) },
+      alert_policies: { daily: { success_within: "26h" } },
+      checks: { backup: { kind: "reported", source: "host", report_within: "3m", alert_policy: "daily" } },
+    });
+    await checkServer(config, async address => {
+      window.happyDOM.setURL(address);
+      const read = readFrom(address);
+      const timing = async () => (await read("/checks/backup")).job_timing;
+      const registered = await timing();
+      const observed_at_ms = Date.now() - 1000;
+      const report = { source: "host", check: "backup", observed_at_ms };
+      for (const outcome of ["success", "failure"]) {
+        const res = await postResults(address, token, { ...report, outcome, run_id: outcome });
+        expect(res.status, res.body).toBe(204);
+        expect((await timing()).last_success_at_ms).toBe(outcome === "success" ? observed_at_ms : null);
+      }
+      expect((await timing()).success_due_at_ms).toBe(registered.success_due_at_ms);
+
+      const route = "/checks?check=backup";
+      const html = mainContent((await request(address, route)).body);
+      for (const [selector, text] of [
+        ['[data-field="Last success"]', "No qualifying success"],
+        ['[data-owner="trend:backup:' + observed_at_ms + ':success"] dd', "Reported success"],
+      ] as const) {
+        using ui = createDomHarness("checks", address + route);
+        ui.main.innerHTML = html;
+        const gate = Promise.withResolvers<void>();
+        ui.start(async path => {
+          await gate.promise;
+          const res = await request(address, path);
+          return new Response(res.body, { status: res.status, headers: { "content-type": "application/json" } });
+        });
+        const before = ui.get(selector);
+        expect(before.textContent).toBe(text);
+        const selected = document.getSelection()!;
+        selected.selectAllChildren(before);
+        gate.resolve();
+        await waitUntil(() => ui.live.textContent.includes("Live"), "policy hydration");
+        expect(before.isConnected).toBe(false);
+        expect(selected.toString()).toBe(text);
+        expect(selected.anchorNode).toBe(ui.get(selector));
+      }
     });
   });
 
