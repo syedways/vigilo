@@ -3,13 +3,35 @@
 import { followRow } from "./selection";
 import { localTime, relativeTime } from "./time";
 import { h } from "./dom";
-import { type ConnectionState, deriveConnectionState, nextBackoffMs, selectStatusMessage } from "./model";
+import {
+  type Connection,
+  type ConnectionState,
+  deriveConnectionState,
+  nextBackoffMs,
+  selectStatusMessage,
+} from "./connection";
+import type { Guard } from "./guards";
 
-type Connection = { kind: "connecting" | "live" | "unauthorized" } | { kind: "disconnected"; failures: number };
-export type Load = {
-  <T>(path: string, valid: (body: unknown) => body is T): Promise<T>;
-  <T>(path: string, valid: (body: unknown) => body is T, optional: true): Promise<T | null>;
-};
+export type FetchPage = (path: string, options: RequestInit) => Promise<Response>;
+export type Load = ReturnType<typeof createLoader>;
+
+function createLoader(fetchFn: FetchPage, signal: AbortSignal, stopUnauthorized: () => void) {
+  async function load<T>(path: string, valid: Guard<T>): Promise<T>;
+  async function load<T>(path: string, valid: Guard<T>, optional: 403 | 404): Promise<T | null>;
+  async function load<T>(path: string, valid: Guard<T>, optional?: 403 | 404): Promise<T | null> {
+    signal.throwIfAborted();
+    const response = await fetchFn(path, { credentials: "same-origin", cache: "no-store", signal });
+    signal.throwIfAborted();
+    if (response.status === optional) return null;
+    if (response.status === 401 || response.status === 403) stopUnauthorized();
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    const body: unknown = await response.json();
+    signal.throwIfAborted();
+    if (!valid(body)) throw new Error("Invalid monitoring response");
+    return body;
+  }
+  return load;
+}
 
 interface LiveView {
   popstate?(): void;
@@ -18,7 +40,7 @@ interface LiveView {
   tick?(state: ConnectionState, nowMs: number): void;
 }
 
-export function startLive(doc: Document, fetchFn: typeof fetch, view: LiveView) {
+export function startLive(doc: Document, fetchFn: FetchPage, view: LiveView) {
   const host = (name: string) => doc.querySelector<HTMLElement>("[data-vigilo-" + name + "]");
   const liveHost = host("live");
   const bannerHost = host("banner");
@@ -45,11 +67,8 @@ export function startLive(doc: Document, fetchFn: typeof fetch, view: LiveView) 
       aria-pressed="false"
       onClick={() => {
         paused = !paused;
-        if (paused) {
-          cancel();
-        } else if (conn.kind !== "unauthorized") {
-          void poll(true);
-        }
+        if (paused) cancel();
+        else void poll(true);
         syncStatusUi();
       }}>
       Pause
@@ -66,7 +85,7 @@ export function startLive(doc: Document, fetchFn: typeof fetch, view: LiveView) 
 
   let timer: ReturnType<typeof setTimeout> | undefined;
   let inflight: AbortController | undefined;
-  let lastBanner = "";
+  let lastMessage = "";
   const lifecycle = new AbortController();
   const { signal: lifetime } = lifecycle;
 
@@ -95,9 +114,10 @@ export function startLive(doc: Document, fetchFn: typeof fetch, view: LiveView) 
     bannerHost.hidden = !banner;
     if (banner) bannerHost.dataset.tone = info.tone;
     bannerHost.textContent = banner;
-    if (lastBanner !== banner) {
-      lastBanner = banner;
-      announceHost.textContent = banner || (paused ? "Live updates paused." : "Live updates resumed.");
+    const message = banner || (paused ? "Live updates paused." : "");
+    if (lastMessage !== message) {
+      lastMessage = message;
+      announceHost.textContent = message || "Live updates resumed.";
     }
   };
 
@@ -127,23 +147,7 @@ export function startLive(doc: Document, fetchFn: typeof fetch, view: LiveView) 
     syncStatusUi();
   }
 
-  function loader(signal: AbortSignal): Load {
-    async function load<T>(path: string, valid: (body: unknown) => body is T): Promise<T>;
-    async function load<T>(path: string, valid: (body: unknown) => body is T, optional: true): Promise<T | null>;
-    async function load<T>(path: string, valid: (body: unknown) => body is T, optional?: true): Promise<T | null> {
-      signal.throwIfAborted();
-      const response = await fetchFn(path, { credentials: "same-origin", cache: "no-store", signal });
-      signal.throwIfAborted();
-      if (response.status === 401 || (response.status === 403 && !optional)) stopUnauthorized();
-      if (response.status === 403 && optional) return null;
-      if (!response.ok) throw new Error(`HTTP ${response.status}`);
-      const body: unknown = await response.json();
-      signal.throwIfAborted();
-      if (!valid(body)) throw new Error("Invalid monitoring response");
-      return body;
-    }
-    return load;
-  }
+  const loader = (signal: AbortSignal) => createLoader(fetchFn, signal, stopUnauthorized);
 
   async function poll(force = false) {
     if (inactive()) return;

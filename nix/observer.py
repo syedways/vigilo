@@ -30,11 +30,11 @@ READERS = (
 SSL_CTX = ssl.create_default_context()
 
 
-def request(url, *, method="GET", headers=None, data=None, timeout=5):
+def request(url, *, method="GET", headers=None, data=None):
     req = urllib.request.Request(url, data=data, headers=headers or {}, method=method)
     ctx = SSL_CTX if url.startswith("https://") else None
     try:
-        with urllib.request.urlopen(req, timeout=timeout, context=ctx) as resp:
+        with urllib.request.urlopen(req, timeout=5, context=ctx) as resp:
             return resp.status, resp.read().decode("utf-8")
     except urllib.error.HTTPError as err:
         return err.code, err.read().decode("utf-8")
@@ -94,7 +94,6 @@ def run_receiver():
             pass
 
     server = ThreadingHTTPServer(("127.0.0.1", 9090), Handler)
-    server.daemon_threads = True
     signal.signal(
         signal.SIGTERM,
         lambda *_: threading.Thread(target=server.shutdown, daemon=True).start(),
@@ -166,7 +165,6 @@ def run_control():
             pass
 
     server = ThreadingHTTPServer(("127.0.0.1", 9091), Handler)
-    server.daemon_threads = True
 
     def stop(*_):
         release.set()

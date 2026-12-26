@@ -7,38 +7,12 @@ import {
   isFailure,
   matchesSource,
   cursor,
-  record,
   timestamp,
   nonnegative,
-  statusCode,
   nonemptyText,
 } from "./model";
+import { type Decoded, list, maybeStatus, maybeTime, nullable, positive, shape, text } from "./guards";
 
-type Guard<T> = (value: unknown) => value is T;
-export type Decoded<G> = G extends Guard<infer T> ? T : never;
-
-export function shape<T>(fields: { [K in keyof T]: Guard<T[K]> }): Guard<T> {
-  return (value): value is T => {
-    if (!record(value)) return false;
-    for (const key in fields) if (!fields[key](value[key])) return false;
-    return true;
-  };
-}
-
-export function list<T>(valid: Guard<T>): Guard<T[]> {
-  return (value): value is T[] => Array.isArray(value) && value.every(valid);
-}
-
-export function nullable<T>(valid: Guard<T>): Guard<T | null> {
-  return (value): value is T | null => value === null || valid(value);
-}
-
-export const text = (value: unknown) => typeof value === "string";
-export const positive = (value: unknown): value is number => nonnegative(value) && value > 0;
-
-export const maybeText = nullable(text);
-export const maybeStatus = nullable(statusCode);
-export const maybeTime = nullable(timestamp);
 export const evidenceFields = {
   source: reportId,
   reason: nullable(nonemptyText),
@@ -54,7 +28,7 @@ const incident = shape({
   id: positive,
   check_id: identity,
   check_name: text,
-  state: (v): v is "firing" | "recovered" => v === "firing" || v === "recovered",
+  state: (v) => v === "firing" || v === "recovered",
   opened_at_ms: timestamp,
   recovered_at_ms: maybeTime,
   last_success_at_ms: maybeTime,
@@ -98,7 +72,6 @@ export function overviewSources(
         !isFailure(item.source, item.reason, item.status_code) ||
         !matchesSource(known.get(item.check_id), item.source) ||
         item.state !== "firing" ||
-        item.recovered_at_ms !== null ||
         item.check_name !== (inventory.find((check) => check.id === item.check_id)?.name ?? item.check_id) ||
         (index > 0 && incidents[index - 1]!.id <= item.id),
     )

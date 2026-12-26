@@ -7,7 +7,6 @@ import {
   type CheckFilter,
   type GroupMode,
   STATUS_GROUP_ORDER,
-  checkDisplayName,
   checkGroup,
   checkOutcomeLabel,
   checkOutcomeTone,
@@ -51,7 +50,7 @@ export function renderGroups(
               e.preventDefault();
               select(check.id, target);
             }}>
-            {checkDisplayName(check)}
+            {check.name}
           </a>
           {ext && (
             <span data-field="target" data-check-ext="">

@@ -1,12 +1,12 @@
 import { expect, it } from "bun:test";
 import { randomBytes } from "node:crypto";
-import { mkdtempDisposable, rm } from "node:fs/promises";
+import { rm } from "node:fs/promises";
 import { join } from "node:path";
-import { reporter, waitFor, checkServer, fixturePrefix, request, runVigilo, writeConfig } from "./fixtures";
+import { checkServer, reporter, request, runVigilo, temporaryDirectory, waitUntil, writeConfig } from "./fixtures";
 import { reader, spec } from "./openapi";
 
 it("tracks incidents across flapping, restart, recovery, dependencies, silences, and scopes", async () => {
-  await using fixture = await mkdtempDisposable(fixturePrefix);
+  await using fixture = await temporaryDirectory();
   const dir = fixture.path;
   const incidentReader = randomBytes(32).toString("hex");
   const monitorReader = randomBytes(32).toString("hex");
@@ -56,7 +56,7 @@ it("tracks incidents across flapping, restart, recovery, dependencies, silences,
   const { covered, read: readValidated } = reader(incAuth.headers.authorization);
 
   let firstIncidentId = 0;
-  await checkServer(configPath, "SIGTERM", async (address) => {
+  await checkServer(configPath, async (address) => {
     await report(address, "api", "failure", "failure");
     expect((await readValidated(address, "/checks/api/incident")).state).toBe("pending");
     await report(address, "api", "success");
@@ -114,11 +114,11 @@ it("tracks incidents across flapping, restart, recovery, dependencies, silences,
     await readValidated(address, "/incidents/999/transitions", 404);
     await readValidated(address, "/incidents?state=bogus", 400);
     await readValidated(address, "/checks/missing/incident", 404);
-  }, 25_000);
+  }, { timeout: 25_000 });
 
   // Restart with renamed display label while firing -> preserves incident #1, recovers on 2 successes, 2nd outage opens #2.
   await writeConfig(dir, makeConfig("Renamed API"));
-  await checkServer(configPath, "SIGTERM", async (address) => {
+  await checkServer(configPath, async (address) => {
     await report(address, "api", "failure");
     const persisted = await readValidated(address, `/incidents/${firstIncidentId}`);
     expect(persisted.state).toBe("firing");
@@ -184,11 +184,11 @@ it("tracks incidents across flapping, restart, recovery, dependencies, silences,
       (path) => path.includes("/incidents") || path.includes("/silences") || path.endsWith("/incident"),
     );
     expect([...covered].sort()).toEqual(incidentPaths.sort());
-  }, 30_000);
+  }, { timeout: 30_000 });
 
   // Removing all checks keeps persisted incident history and UI available.
   await writeConfig(dir, makeConfig("Renamed API", false));
-  await checkServer(configPath, "SIGTERM", async (address) => {
+  await checkServer(configPath, async (address) => {
     expect(JSON.parse((await request(address, "/api/v1/checks", monAuth)).body).checks).toEqual([]);
     await readValidated(address, "/checks/api/incident", 404);
     const persistedList = await readValidated(address, "/incidents");
@@ -213,7 +213,7 @@ it("tracks incidents across flapping, restart, recovery, dependencies, silences,
 }, 40_000);
 
 it("rotates and revokes reader credentials over SIGHUP without interrupting other clients", async () => {
-  await using fixture = await mkdtempDisposable(fixturePrefix);
+  await using fixture = await temporaryDirectory();
   const dir = fixture.path;
   const tokPrimary = randomBytes(32).toString("hex");
   const tokPrevious = randomBytes(32).toString("hex");
@@ -225,20 +225,21 @@ it("rotates and revokes reader credentials over SIGHUP without interrupting othe
   await Bun.write(join(dir, "steady"), tokSteady);
   await Bun.write(join(dir, "admin"), "admin-password");
 
-  const writeReadersConfig = (withPrevious: boolean, revokeCandidate: boolean, maintenance = false) => writeConfig(dir, {
-    silences: maintenance ? { upgrade: { ends_at: "2099-01-01T00:00:00Z" } } : {},
+  const writeReadersConfig = (rotated: boolean) => writeConfig(dir, {
+    silences: rotated ? { upgrade: { ends_at: "2099-01-01T00:00:00Z" } } : {},
     admin: { username: "admin", password_file: join(dir, "admin") },
     readers: {
-      rotating: withPrevious
-        ? { token_file: join(dir, "rot_cur"), previous_token_file: join(dir, "rot_prev"), scopes: ["incidents"] }
-        : { token_file: join(dir, "rot_cur"), scopes: ["incidents"] },
-      candidate: { token_file: join(dir, "revoked_tok"), scopes: ["incidents"], revoked: revokeCandidate },
+      rotating: {
+        token_file: join(dir, "rot_cur"), scopes: ["incidents"],
+        ...(!rotated && { previous_token_file: join(dir, "rot_prev") }),
+      },
+      candidate: { token_file: join(dir, "revoked_tok"), scopes: ["incidents"], revoked: rotated },
       steady: { token_file: join(dir, "steady"), scopes: ["monitoring"] },
     },
   });
 
-  const configPath = await writeReadersConfig(true, false);
-  await checkServer(configPath, "SIGTERM", async (address, reload) => {
+  const configPath = await writeReadersConfig(false);
+  await checkServer(configPath, async (address, reload, stderr) => {
     const getStatus = (path: string, token: string) =>
       request(address, path, { headers: { authorization: "Bearer " + token } }).then((r) => r.status);
 
@@ -252,14 +253,14 @@ it("rotates and revokes reader credentials over SIGHUP without interrupting othe
       headers: { authorization: "Bearer " + tokPrimary },
     })).body).silences;
     expect(await silences()).toEqual([]);
-    await writeReadersConfig(false, true, true);
+    await writeReadersConfig(true);
     await rm(join(dir, "revoked_tok"));
     reload();
 
-    await waitFor(async () => {
+    await waitUntil(async () => {
       const prev = await getStatus("/api/v1/incidents", tokPrevious);
       const rev = await getStatus("/api/v1/incidents", tokRevoked);
-      return prev === 401 && rev === 401 ? true : undefined;
+      return prev === 401 && rev === 401;
     }, "SIGHUP rotation and revocation");
 
     expect(await getStatus("/api/v1/incidents", tokPrimary)).toBe(200);
@@ -270,9 +271,9 @@ it("rotates and revokes reader credentials over SIGHUP without interrupting othe
     // Invalid reload keeps last good credentials active.
     await Bun.write(configPath, "[server]\ninvalid = true\n");
     reload();
-    await Bun.sleep(150);
+    await waitUntil(() => stderr().includes("reload config:"), "invalid reload rejection");
     expect(await getStatus("/api/v1/incidents", tokPrimary)).toBe(200);
     expect(await getStatus("/api/v1/server", tokSteady)).toBe(200);
     expect(await silences()).toMatchObject([{ id: "upgrade", active: true }]);
-  }, 12_000);
+  }, { timeout: 12_000 });
 }, 15_000);

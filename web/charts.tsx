@@ -9,10 +9,6 @@ import {
   type CheckInfo,
   type HistoryFilter,
   type Sample,
-  type AvailabilitySlot,
-  buildAvailabilitySlots,
-  buildLatencySeries,
-  checkDisplayName,
   checkOutcomeLabel,
   checkOutcomeTone,
   formatDurationMs,
@@ -23,11 +19,17 @@ import {
   outcomeLabel,
   probeDuration,
   reasonLabel,
-  round1,
   safeHttpUrl,
   sampleKey,
-  summarizeSamples,
 } from "./model";
+import {
+  type AvailabilitySlot,
+  buildAvailabilitySlots,
+  buildLatencySeries,
+  latencyStats,
+  round1,
+  summarizeSamples,
+} from "./history";
 
 function chartReadout() {
   return <div class="chart-readout" aria-live="polite" />;
@@ -250,10 +252,10 @@ function LatencyChart({ stats }: { stats: SampleStats }) {
   const height = 170;
   // Allow an extra digit when rounding up the scale, plus the unit and gap.
   const pad = { top: 14, right: 12, bottom: 26, left: 40 + 9 * String(stats.maxMs).length };
-  const series = buildLatencySeries(stats.chronological, width, height, pad);
+  const series = buildLatencySeries(stats, width, height, pad);
 
-  const successes = summarizeSamples(stats.chronological.filter((s) => s.outcome === "up"));
-  const latency = successes.total
+  const successes = latencyStats(stats.chronological.filter((s) => s.outcome === "up"));
+  const latency = successes
     ? `Successful probes · median ${successes.medianMs} ms · p95 ${successes.p95Ms} ms`
     : "No successful probes";
   const readout = chartReadout();
@@ -371,7 +373,6 @@ export function CheckDetailPanel({
 }) {
   if (!source) return <div hidden />;
   const guest = detail?.guest;
-  const displayName = checkDisplayName(source);
   const extUrl = safeHttpUrl(source.link);
   const latest = source.latest;
   const observation = {
@@ -408,8 +409,8 @@ export function CheckDetailPanel({
     <section data-owner={"detail:" + source.id} class="check-detail" aria-label="Check details">
       <div class="detail-header">
         <div>
-          <h2>{displayName}</h2>
-          {displayName !== source.id ? <code class="detail-id">{source.id}</code> : null}
+          <h2>{source.name}</h2>
+          {source.name !== source.id ? <code class="detail-id">{source.id}</code> : null}
         </div>
         <div class="detail-badges">
           <span {...observation} class="pill" data-tone={outcomeTone}>

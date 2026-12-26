@@ -1,77 +1,41 @@
-import { identity, nonnegative, onlyFields, ordered, record, timestamp, type Tone } from "./model";
+import { identity, nonnegative, ordered, timestamp, type Tone } from "./model";
+import { type Decoded, bool, exact, isAttemptOutcome, maybeTime, nullable } from "./guards";
 
-const STORAGE_STATES = ["unused", "failed", "stale", "writable"] as const;
-export type StorageReadiness = (typeof STORAGE_STATES)[number];
+const isStorage = (v: unknown) => v === "unused" || v === "failed" || v === "stale" || v === "writable";
+type StorageReadiness = Decoded<typeof isStorage>;
+type AttemptOutcome = Decoded<typeof isAttemptOutcome>;
 
-const ATTEMPT_OUTCOMES = ["sent", "retryable_error", "permanent_error", "interrupted"] as const;
-export type AttemptOutcome = (typeof ATTEMPT_OUTCOMES)[number];
-
-export interface ActionHealth {
-  pending_notifications: number;
-  pending_automations: number;
-  last_attempt_at_ms: number | null;
-  last_attempt_outcome: AttemptOutcome | null;
-}
-
-export interface Readiness {
-  ready: boolean;
-  captured_at_ms: number;
-  storage: StorageReadiness;
-  sampled_at_ms: number | null;
-  active_probes: number;
-  overdue_probes: string[];
-  last_evaluation_at_ms: number | null;
-  evaluation_overdue: boolean;
-  overdue_reports: number | null;
-  dry_run: boolean;
-  actions: ActionHealth | null;
-}
-
-const READINESS_FIELDS = [
-  "ready",
-  "captured_at_ms",
-  "storage",
-  "sampled_at_ms",
-  "active_probes",
-  "overdue_probes",
-  "last_evaluation_at_ms",
-  "evaluation_overdue",
-  "overdue_reports",
-  "dry_run",
-  "actions",
-];
-
-const ACTION_HEALTH_FIELDS = [
-  "pending_notifications",
-  "pending_automations",
-  "last_attempt_at_ms",
-  "last_attempt_outcome",
-];
-
-function isStorage(value: unknown): value is StorageReadiness {
-  return typeof value === "string" && STORAGE_STATES.some((s) => s === value);
-}
-
-function isAttemptOutcome(value: unknown): value is AttemptOutcome {
-  return typeof value === "string" && ATTEMPT_OUTCOMES.some((o) => o === value);
-}
+const actionHealth = exact({
+  pending_notifications: nonnegative,
+  pending_automations: nonnegative,
+  last_attempt_at_ms: maybeTime,
+  last_attempt_outcome: nullable(isAttemptOutcome),
+});
+type ActionHealth = Decoded<typeof actionHealth>;
 
 function isActionHealth(value: unknown): value is ActionHealth {
-  if (!record(value) || !onlyFields(value, ACTION_HEALTH_FIELDS)) return false;
-  const { pending_notifications, pending_automations, last_attempt_at_ms, last_attempt_outcome } = value;
-  return (
-    nonnegative(pending_notifications) &&
-    nonnegative(pending_automations) &&
-    ((last_attempt_at_ms === null && last_attempt_outcome === null) ||
-      (timestamp(last_attempt_at_ms) && isAttemptOutcome(last_attempt_outcome)))
-  );
+  return actionHealth(value) && (value.last_attempt_at_ms === null) === (value.last_attempt_outcome === null);
 }
 
+const readiness = exact({
+  ready: bool,
+  captured_at_ms: timestamp,
+  storage: isStorage,
+  sampled_at_ms: maybeTime,
+  active_probes: nonnegative,
+  overdue_probes: (value) => ordered(value, identity, (id) => id),
+  last_evaluation_at_ms: maybeTime,
+  evaluation_overdue: bool,
+  overdue_reports: nullable(nonnegative),
+  dry_run: bool,
+  actions: nullable(isActionHealth),
+});
+export type Readiness = Decoded<typeof readiness>;
+
 export function isReadiness(value: unknown): value is Readiness {
-  if (!record(value) || !onlyFields(value, READINESS_FIELDS)) return false;
+  if (!readiness(value)) return false;
   const {
     ready,
-    captured_at_ms,
     storage,
     sampled_at_ms,
     active_probes,
@@ -79,25 +43,9 @@ export function isReadiness(value: unknown): value is Readiness {
     last_evaluation_at_ms,
     evaluation_overdue,
     overdue_reports,
-    dry_run,
     actions,
   } = value;
-  if (
-    typeof ready !== "boolean" ||
-    !timestamp(captured_at_ms) ||
-    !isStorage(storage) ||
-    (sampled_at_ms !== null && !timestamp(sampled_at_ms)) ||
-    !nonnegative(active_probes) ||
-    !ordered(overdue_probes, identity, (id) => id) ||
-    overdue_probes.length > active_probes ||
-    (last_evaluation_at_ms !== null && !timestamp(last_evaluation_at_ms)) ||
-    typeof evaluation_overdue !== "boolean" ||
-    (last_evaluation_at_ms === null && evaluation_overdue) ||
-    (overdue_reports !== null && !nonnegative(overdue_reports)) ||
-    typeof dry_run !== "boolean" ||
-    (actions !== null && !isActionHealth(actions))
-  )
-    return false;
+  if (overdue_probes.length > active_probes || (last_evaluation_at_ms === null && evaluation_overdue)) return false;
   if (storage === "unused") {
     return (
       ready &&
@@ -105,9 +53,7 @@ export function isReadiness(value: unknown): value is Readiness {
       overdue_reports === null &&
       actions === null &&
       active_probes === 0 &&
-      overdue_probes.length === 0 &&
-      last_evaluation_at_ms === null &&
-      !evaluation_overdue
+      last_evaluation_at_ms === null
     );
   }
   if (sampled_at_ms === null) return false;

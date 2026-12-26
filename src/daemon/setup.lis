@@ -1,4 +1,3 @@
-import "go:context"
 import "go:crypto/rand"
 import "go:crypto/sha256"
 import "go:encoding/hex"
@@ -7,11 +6,9 @@ import "go:fmt"
 import "go:github.com/pelletier/go-toml/v2"
 import "go:golang.org/x/sys/unix"
 import "go:os"
-import "go:os/signal"
 import "go:path/filepath"
 import "go:strconv"
 import "go:strings"
-import "go:syscall"
 
 import "config"
 import "secret"
@@ -144,11 +141,7 @@ fn demo(args: Slice<string>) -> Result<(), error> {
   }
   let content = starter(dir, listen, [f"http://{listen}/"], true)?
   let settings = extract_server_config(config.parse(content)?, "demo")?
-  let (ctx, stop) = signal.NotifyContext(
-    context.Background(),
-    os.Interrupt,
-    syscall.SIGTERM,
-  )
+  let (ctx, stop) = shutdown_context()
   defer stop()
   let _ = fmt.Fprintln(os.Stderr, "demo is readable by anyone on this machine")?
   server.run(ctx, settings, "")

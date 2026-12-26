@@ -1,4 +1,5 @@
 import "go:database/sql"
+import "go:errors"
 
 enum Crash {
   Reserved,
@@ -135,6 +136,52 @@ fn recover_after(
 }
 
 #[test]
+fn recovery_rechecks_a_pending_snapshot_after_compaction() -> Result<(), error> {
+  let (path, cleanup) = journal_path()?
+  defer cleanup()
+  let mut supervisor = open(path)?
+  defer supervisor.Close()
+  let mut recovery = open(path)?
+  defer recovery.Close()
+  let assert Ok(true) = reserve(supervisor, request("old"), 1000)
+  let mut tx = supervisor.Begin()?
+  defer tx.Rollback()
+  seed_cleaned_attempts(tx, 128)?
+  tx.Commit()?
+  let assert [pending_run] = pending(recovery)?
+  let saved = pending_run.request
+  let assert Ok(false) = cleanup_complete(recovery, saved)
+  let assert Outcome.Refused = finish(
+    supervisor,
+    saved.run,
+    Outcome.Refused,
+    1100,
+  )?
+  let assert Ok(false) = cleanup_complete(recovery, saved)
+  cleaned(supervisor, saved.run)?
+  let assert Ok(true) = cleanup_complete(recovery, saved)
+  let changed = Request { task_id: "other", ..saved }
+  assert cleanup_complete(recovery, changed).is_err()
+  compact(supervisor, 128)?
+  let assert Err(err) = get(recovery, saved.run)
+  assert errors.Is(err, sql.ErrNoRows)
+  let assert Ok(true) = cleanup_complete(recovery, saved)
+  for missing in [
+    request("absent"),
+    changed,
+    Request { run: "other", ..saved },
+    Request { trigger: "other", ..saved },
+    Request { unit: "other", ..saved },
+  ] {
+    assert cleanup_complete(recovery, missing).is_err()
+  }
+  // an unrelated lookup failure must not be hidden by the matching retired row.
+  let _ = supervisor.Exec("DROP TABLE attempts")?
+  assert cleanup_complete(recovery, saved).is_err()
+  Ok(())
+}
+
+#[test]
 fn journal_quarantines_reused_or_unverifiable_instances(
   t: TestContext,
 ) -> Result<(), error> {
@@ -166,6 +213,7 @@ fn journal_quarantines_reused_or_unverifiable_instances(
   let assert Some(
     Terminal { outcome: Outcome.Uncertain, cleanup: Cleanup.Quarantined },
   ) = orphan.terminal
+  let assert Ok(false) = cleanup_complete(restarted, orphan.request)
   let assert Recovery.Stop = reconcile(
     restarted,
     "old",

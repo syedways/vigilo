@@ -394,10 +394,6 @@ svg [data-tone="bad"] {
   nav {
     font-size: 0.8125rem;
   }
-  .live-bar {
-    width: 100%;
-    flex-wrap: nowrap;
-  }
   .live-bar .pill {
     min-width: 0;
     margin-right: auto;
@@ -619,9 +615,6 @@ figure {
   }
   [data-vigilo-agents] .metrics > * {
     padding: 0.55rem;
-  }
-  .filter-group {
-    flex-wrap: wrap;
   }
   .live-bar .pill {
     max-width: 100%;

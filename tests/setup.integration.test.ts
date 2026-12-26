@@ -1,23 +1,26 @@
 import { expect, it } from "bun:test";
-import { chmod, mkdtempDisposable, readFile, readdir, stat, symlink } from "node:fs/promises";
+import { chmod, readFile, readdir, stat, symlink } from "node:fs/promises";
 import { join } from "node:path";
-import { binary, checkProcess, fixturePrefix, readinessLine, request, runVigilo, waitFor, writeConfig } from "./fixtures";
+import {
+  binary, checkProcess, readProcess, readinessLine, request, runVigilo, tcpListener, temporaryDirectory,
+  testTimeoutMs, waitUntil, writeConfig,
+} from "./fixtures";
 
 it("runs a disposable loopback demo and removes its state after shutdown", async () => {
-  await using dir = await mkdtempDisposable(fixturePrefix);
+  await using dir = await temporaryDirectory();
   for (let attempt = 1; ; attempt++) {
-    const socket = Bun.listen({ hostname: "127.0.0.1", port: 0, socket: { data() {} } });
+    const socket = tcpListener();
     const port = String(socket.port);
     socket.stop();
     try {
-      await checkProcess("demo", port, readinessLine, "SIGTERM", async address => {
+      await checkProcess("demo", port, readinessLine, async address => {
         expect(address).toBe("http://127.0.0.1:" + port);
         expect((await request(address, "/")).status).toBe(200);
-        await waitFor(async () => {
+        await waitUntil(async () => {
           const page = await request(address, "/api/v1/checks/homepage/history");
-          return JSON.parse(page.body).samples[0]?.status_code === 200 || undefined;
+          return JSON.parse(page.body).samples[0]?.status_code === 200;
         }, "demo observation");
-      }, 10000, { TMPDIR: dir.path });
+      }, { timeout: 10_000, env: { TMPDIR: dir.path } });
       break;
     } catch (error) {
       if (attempt >= 3 || !(error instanceof Error) ||
@@ -25,10 +28,10 @@ it("runs a disposable loopback demo and removes its state after shutdown", async
     }
   }
   expect(await readdir(dir.path)).toEqual([]);
-}, 12000);
+}, testTimeoutMs);
 
 it("creates a private server and rotates bearer tokens with one protected overlap", async () => {
-  await using dir = await mkdtempDisposable(fixturePrefix);
+  await using dir = await temporaryDirectory();
   const path = join(dir.path, "server");
   const url = "https://example.org/";
   runVigilo(["init", path, url, url], 1);
@@ -68,27 +71,28 @@ it("creates a private server and rotates bearer tokens with one protected overla
   expect(create.stdout + create.stderr + rotate.stdout + rotate.stderr).toBe("");
   runVigilo(["token", "rotate", token], 1);
   expect(await readFile(token, "utf8")).toBe(after);
+  expect(await readFile(previous, "utf8")).toBe(before);
   for (const name of [token, previous]) expect((await stat(name)).mode & 0o777).toBe(0o600);
   const link = join(path, "alias");
   await symlink(token, link);
   runVigilo(["token", "rotate", link], 1);
   await chmod(path, 0o755);
   runVigilo(["token", "create", join(path, "public")], 1);
-});
+}, testTimeoutMs);
 
 it("tests only the selected notification, honors dry-run and never schedules actions", async () => {
-  await using dir = await mkdtempDisposable(fixturePrefix);
-  const messages: string[] = [];
+  await using dir = await temporaryDirectory();
+  const messages: [string, string, string | null][] = [];
   let status = 204;
   using receiver = Bun.serve({
     port: 0, hostname: "127.0.0.1",
     async fetch(req) {
       const path = new URL(req.url).pathname;
-      messages.push(path);
+      messages.push([path, req.method, req.headers.get("content-type")]);
       expect(req.headers.get("x-vigilo-test")).toBe("true");
       expect(req.headers.get("x-vigilo-event-id")).toStartWith("test-");
-      if (req.method === "GET") expect(await req.text()).toBe("");
-      else if (path === "/hook" || req.method === "PUT") expect(await req.json()).toMatchObject({ event: "test" });
+      if (path === "/get") expect(await req.text()).toBe("");
+      else if (path === "/hook" || path === "/put") expect(await req.json()).toMatchObject({ event: "test" });
       else expect(req.headers.get("title")).toBe("[TEST] Vigilo");
       return new Response(null, { status });
     },
@@ -126,9 +130,56 @@ it("tests only the selected notification, honors dry-run and never schedules act
   await setup(false);
   for (const id of ["hook", "put", "get", "phone", "hook"]) {
     const proc = Bun.spawn([binary, ...args(id)], { env: {}, stderr: "pipe", timeout: 5000 });
-    expect(await proc.exited, await proc.stderr.text()).toBe(status === 204 ? 0 : 1);
+    const { exitCode, stderr } = await readProcess(proc);
+    expect(exitCode, stderr).toBe(status === 204 ? 0 : 1);
     if (id === "phone") status = 503;
   }
-  expect(messages).toEqual(["/hook", "/put", "/get", "/ntfy/sample", "/hook"]);
+  expect(messages).toEqual([
+    ["/hook", "POST", "application/json"],
+    ["/put", "PUT", "application/json"],
+    ["/get", "GET", null],
+    ["/ntfy/sample", "POST", "text/plain; charset=utf-8"],
+    ["/hook", "POST", "application/json"],
+  ]);
   expect(await Bun.file(store).exists()).toBe(false);
 });
+
+it("reserves content-type for JSON webhooks and accepts configured values on GET", async () => {
+  await using dir = await temporaryDirectory();
+  const mediaType = "application/vnd.example+json";
+  const file = join(dir.path, "media-type");
+  const received: [string, string | null, string | null][] = [];
+  using receiver = Bun.serve({
+    port: 0, hostname: "127.0.0.1",
+    fetch(req) {
+      received.push([req.method, req.headers.get("content-type"), req.headers.get("x-control")]);
+      return new Response(null, { status: 204 });
+    },
+  });
+  for (const extra of [
+    { headers: { "content-type": "application/json", "x-control": "literal" } },
+    { headers: { "x-control": "file" }, header_secrets: { "content-type": { value_file: file } } },
+  ]) {
+    for (const method of ["POST", "PUT", "GET"]) {
+      const config = await writeConfig(dir.path, {
+        auth: "none", storage: { path: join(dir.path, "server.db") },
+        notifications: { hook: { kind: "webhook", url: receiver.url.origin, method, ...extra } },
+      });
+      if (method !== "GET") {
+        const { stderr } = runVigilo(["config", "check", config], 1);
+        expect(stderr).toContain(`notification hook reserves content-type for ${method}`);
+        continue;
+      }
+      // keep the secret file absent until both rejected methods have been checked
+      if (extra.header_secrets) await Bun.write(file, mediaType);
+      const proc = Bun.spawn([binary, "notification", "test", "hook", config], { env: {}, stderr: "pipe", timeout: 5000 });
+      const { exitCode, stdout, stderr } = await readProcess(proc);
+      expect(exitCode, stderr).toBe(0);
+      if (extra.header_secrets) expect(stdout + stderr).not.toContain(mediaType);
+    }
+  }
+  expect(received).toEqual([
+    ["GET", "application/json", "literal"],
+    ["GET", mediaType, "file"],
+  ]);
+}, testTimeoutMs);

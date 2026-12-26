@@ -80,6 +80,14 @@ def stopped(proc, outcome, code=0):
     assert not list(runtime.iterdir())
 
 
+def recovered(run_id):
+    row = last()
+    assert row["run"] == run_id, dict(row)
+    assert (row["outcome"], row["cleanup"]) == ("uncertain", "cleaned"), dict(row)
+    assert not (Path("/sys/fs/cgroup/system.slice") / row["unit"]).exists()
+    assert not list(runtime.iterdir())
+
+
 denied = subprocess.run(
     ["runuser", "-u", "check-bash", "--", release, "check", "run", "sample"],
     check=False,
@@ -191,17 +199,16 @@ stopped(live, "canceled")
 
 for automatic in (True, False):
     abandoned = start()
+    run_id = last()["run"]
     abandoned.kill()
     abandoned.communicate(timeout=15)
     if automatic:
         run("nonempty", 0, "nonempty")
     else:
         recover()
+    recovered(run_id)
     recover()
-    row = last()
-    assert (row["outcome"], row["cleanup"]) == ("uncertain", "cleaned")
-    assert not (Path("/sys/fs/cgroup/system.slice") / row["unit"]).exists()
-    assert not list(runtime.iterdir())
+    recovered(run_id)
 
 script.write_text("#!/bin/sh\nexit 1\n")
 run("portable", 2)

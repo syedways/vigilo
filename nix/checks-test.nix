@@ -21,24 +21,21 @@ let
   };
   stub =
     { lib, ... }:
+    let
+      attrsOption = lib.mkOption {
+        type = lib.types.attrsOf lib.types.unspecified;
+        default = { };
+      };
+    in
     {
       options = {
         assertions = lib.mkOption {
           type = lib.types.listOf lib.types.unspecified;
           default = [ ];
         };
-        users.users = lib.mkOption {
-          type = lib.types.attrsOf lib.types.unspecified;
-          default = { };
-        };
-        users.groups = lib.mkOption {
-          type = lib.types.attrsOf lib.types.unspecified;
-          default = { };
-        };
-        environment.etc = lib.mkOption {
-          type = lib.types.attrsOf lib.types.unspecified;
-          default = { };
-        };
+        users.users = attrsOption;
+        users.groups = attrsOption;
+        environment.etc = attrsOption;
         systemd.packages = lib.mkOption {
           type = lib.types.listOf lib.types.package;
           default = [ ];
@@ -47,14 +44,8 @@ let
           type = lib.types.listOf lib.types.str;
           default = [ ];
         };
-        systemd.services = lib.mkOption {
-          type = lib.types.attrsOf lib.types.unspecified;
-          default = { };
-        };
-        systemd.timers = lib.mkOption {
-          type = lib.types.attrsOf lib.types.unspecified;
-          default = { };
-        };
+        systemd.services = attrsOption;
+        systemd.timers = attrsOption;
       };
     };
   eval =
@@ -70,6 +61,30 @@ let
         cfg
       ];
     };
+  sections = [
+    "agents"
+    "sources"
+    "readers"
+    "notifications"
+    "automations"
+  ];
+  serverConflicts =
+    suffix:
+    let
+      # use distinct names across sections and leave the registration values unevaluated.
+      entries =
+        tag:
+        lib.genAttrs sections (section: {
+          ${section + tag} = { };
+        });
+      host = eval {
+        services.vigilo.server = entries "-key" // {
+          enable = true;
+          settings = entries suffix;
+        };
+      };
+    in
+    map (a: a.message) (builtins.filter (a: !a.assertion) host.config.assertions);
   conflicts =
     checks: reporter:
     let
@@ -95,6 +110,10 @@ let
       )
     ) host.config.assertions;
   bound = plan.scripts.nas.ready;
+  timer =
+    (eval {
+      services.vigilo.checks.ready = bound;
+    }).config.systemd.timers.vigilo-check-ready.timerConfig;
   rejects =
     id: cfg:
     let
@@ -104,6 +123,19 @@ let
     in
     !(builtins.tryEval host.config.environment.etc."vigilo/checks/${id}".source.drvPath).success;
 in
+assert serverConflicts "-other" == [ ];
+assert
+  serverConflicts "-key" == map (
+    section:
+    "services.vigilo.server.${section}.${section}-key conflicts with settings.${section}.${section}-key"
+  ) sections;
+assert lib.assertMsg (
+  timer.OnBootSec == bound.interval
+  && timer.OnUnitInactiveSec == bound.interval
+  && timer.AccuracySec == "1s"
+  && timer.RandomizedDelaySec == "2s"
+  && timer.FixedRandomDelay
+) "Scheduled checks must retain their configured interval and stable fleet jitter";
 assert lib.assertMsg (
   !conflicts {
     local = {

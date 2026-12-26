@@ -238,7 +238,8 @@ fn follow_redirect(
   req: mut Ref<http.Request>,
   via: mut Slice<mut Ref<http.Request>>,
 ) -> Result<(), error> {
-  if via.length() >= MAX_REDIRECTS {
+  // via includes the initial request, so its length is the next hop number.
+  if via.length() > MAX_REDIRECTS {
     return Err(RedirectPolicyError.TooManyRedirects)
   }
   let scheme = req.URL.map(|target| target.Scheme)
@@ -282,8 +283,15 @@ fn status_matches(status: int, expected: Option<Slice<int>>) -> bool {
   )
 }
 
-fn unexpected_status_detail(status: int, follow_redirects: bool) -> string {
-  if !follow_redirects && status >= 300 && status < 400 {
+fn unexpected_status_detail(
+  response: Ref<http.Response>,
+  follow_redirects: bool,
+) -> string {
+  let status = response.StatusCode
+  if !follow_redirects && [301, 302, 303, 307, 308].contains(status) && response.Header.map_or(
+    false,
+    |h| h.Get("Location") != "",
+  ) {
     return f"unexpected redirect (HTTP {status})"
   }
   f"unexpected HTTP status {status}"
@@ -413,7 +421,7 @@ fn probe_http(
   let outcome = if status_matches(status, expected_status) {
     Outcome.Up
   } else {
-    let detail = unexpected_status_detail(status, follow_redirects)
+    let detail = unexpected_status_detail(response, follow_redirects)
     Outcome.Down { reason: FailureReason.UnexpectedResponse, detail }
   }
   ProbeResult { outcome, status_code: Some(status), tls_expires_at_ms }

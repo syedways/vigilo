@@ -55,6 +55,14 @@ local linters = new Mapping<String, Step> {
     }
     depends = List("taplo-format")
   }
+  ["test-typescript"] {
+    glob = List("tests/**", "tools/*.ts", "web/**")
+    check = new CommandSpec {
+      command = "mise run test:check"
+      effect = "read"
+    }
+    depends = List("web")
+  }
   ["lisette-format"] {
     glob = List("src/**/*.lis")
     // lis format takes one path; format the project once for any source change.

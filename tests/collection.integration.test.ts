@@ -1,14 +1,16 @@
 import { Database } from "bun:sqlite";
 import { expect, it } from "bun:test";
-import { mkdtempDisposable, readdir, readFile, utimes, writeFile } from "node:fs/promises";
+import { readdir, readFile, utimes, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import {
-  binary, checkServer, fixturePrefix, request, runVigilo, tcpClient,
-  testTimeoutMs, waitFor, writeConfig, writeToml,
+  binary, checkServer, readProcess, runVigilo, tcpClient, tcpListener, temporaryDirectory, testTimeoutMs,
+  tokenFile, waitFor, waitUntil, writeConfig, writeToml,
 } from "./fixtures";
+import { readFrom } from "./openapi";
+import type { HistoryPage } from "../web/model";
 
 it("runs only checks declared for the selected source and prints replayable evidence offline", async () => {
-  await using fixture = await mkdtempDisposable(fixturePrefix);
+  await using fixture = await temporaryDirectory();
   const dir = fixture.path;
   const snapshot = join(dir, "private-snapshot");
   await writeFile(snapshot, "private");
@@ -53,8 +55,8 @@ it("runs only checks declared for the selected source and prints replayable evid
   expect(JSON.parse(runVigilo(collect, 0, stdout).stdout)).toEqual(batch);
 });
 
-it("bounds concurrent workers and fits a full batch with maximum length IDs", async () => {
-  await using fixture = await mkdtempDisposable(fixturePrefix);
+it("runs eight workers in parallel and fits a full batch with maximum length IDs", async () => {
+  await using fixture = await temporaryDirectory();
   const dir = fixture.path;
   const source = "s".repeat(128);
   const ids = Array.from({ length: 64 }, (_, index) => String(index).padStart(128, "x"));
@@ -77,7 +79,7 @@ ExecMainStartTimestampMonotonic=1234567890123456'
   const child = Bun.spawn([binary, ...collect, "--config", file], {
     env: { PATH: dir, REPORT_TOKEN: "private" }, stdout: "pipe", stderr: "pipe", timeout: 8_000,
   });
-  const output = child.stdout.text();
+  const output = readProcess(child);
   try {
     const first = await waitFor(async () => {
       const active = (await readdir(dir)).filter(name => name.startsWith("worker-"));
@@ -88,18 +90,18 @@ ExecMainStartTimestampMonotonic=1234567890123456'
     await Bun.write(release, "");
     await child.exited;
   }
-  expect(child.exitCode, await child.stderr.text()).toBe(0);
-  const stdout = await output;
+  const { stdout, stderr, exitCode } = await output;
+  expect(exitCode, stderr).toBe(0);
   expect(stdout.length).toBeLessThanOrEqual(65536);
   expect(stdout).not.toContain("private");
-  const results = JSON.parse(stdout);
+  const results: { check: string; reason: string }[] = JSON.parse(stdout);
   expect(results.map(item => item.check).sort()).toEqual(ids.toSorted());
   for (const item of results) expect(item.reason).toBe("unexpected_state");
   expect(JSON.parse(runVigilo(collect, 0, stdout).stdout)).toEqual(results);
 }, testTimeoutMs);
 
 it("terminates stalled systemctl queries at the deadline and on parent death", async () => {
-  await using fixture = await mkdtempDisposable(fixturePrefix);
+  await using fixture = await temporaryDirectory();
   const dir = fixture.path;
   const checks = { service: { collector: "systemd", unit: "busy.service", expect: "active" } };
   const file = await writeToml(dir, "collect.toml", { collect: { source: "nas", checks } });
@@ -112,6 +114,7 @@ exec ${Bun.which("sleep")} 20
     const child = Bun.spawn([binary, "collect", "--source", "nas", "--config", file], {
       env: { PATH: dir }, stdout: "pipe", stderr: "pipe", timeout: 6_000,
     });
+    const output = readProcess(child);
     let pid: string;
     try {
       pid = await waitFor(async () => {
@@ -123,22 +126,22 @@ exec ${Bun.which("sleep")} 20
       if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
       await child.exited;
     }
+    const { exitCode, stdout, stderr } = await output;
     if (cancel) {
       expect(child.signalCode).toBe("SIGKILL");
     } else {
-      expect(child.exitCode, await child.stderr.text()).toBe(0);
-      expect(JSON.parse(await child.stdout.text())).toMatchObject([
+      expect(exitCode, stderr).toBe(0);
+      expect(JSON.parse(stdout)).toMatchObject([
         { outcome: "unavailable", reason: "timeout", evidence: null },
       ]);
     }
-    await waitFor(async () => {
+    await waitUntil(async () => {
       try {
         const status = await readFile(`/proc/${pid}/status`, "utf8");
-        if (/^State:\s+Z/m.test(status)) return true;
+        return /^State:\s+Z/m.test(status);
       } catch (error) {
         // the process can disappear before open or between open and read.
-        const { code } = error as NodeJS.ErrnoException;
-        if (code === "ENOENT" || code === "ESRCH") return true;
+        if (error instanceof Error && "code" in error && (error.code === "ENOENT" || error.code === "ESRCH")) return true;
         throw error;
       }
     }, "systemctl cleanup", 1_500);
@@ -146,14 +149,12 @@ exec ${Bun.which("sleep")} 20
 }, testTimeoutMs);
 
 it("saves original local results across failed delivery, restart, replay and a full queue", async () => {
-  await using fixture = await mkdtempDisposable(fixturePrefix);
+  await using fixture = await temporaryDirectory();
   const dir = fixture.path;
   const source = "nas";
   const marker = join(dir, "private");
   const token = "ab".repeat(32);
-  const tokenFile = join(dir, "source-token");
   const sender = join(dir, "sender-token");
-  await Bun.write(tokenFile, token);
   await Bun.write(sender, "cd".repeat(32));
   const file = await writeToml(dir, "collect.toml", {
     collect: { source, checks: { marker: { collector: "file", path: marker, expect: "present" } } },
@@ -162,7 +163,7 @@ it("saves original local results across failed delivery, restart, replay and a f
   const local = ["collect", "--source", source, "--queue", queue];
   const send = [...local, "--token-file", sender, "--server-url"];
   const observe = ["--config", file];
-  using listener = Bun.listen({ hostname: "127.0.0.1", port: 0, socket: { data() {} } });
+  using listener = tcpListener();
   using client = await tcpClient(listener.port);
   const first = runVigilo([...send, "http://127.0.0.1:" + client.localPort, ...observe], 1);
   expect(first.stderr).toContain("retained for retry");
@@ -176,31 +177,35 @@ it("saves original local results across failed delivery, restart, replay and a f
   const config = await writeConfig(dir, {
     auth: "none",
     storage: { path: join(dir, "state.db") },
-    sources: { nas: { token_file: tokenFile } },
+    sources: { nas: await tokenFile(dir, "source-token", token) },
     checks: { marker: {
       kind: "reported", collector: "file", source, interval: "2m", report_within: "5m",
       failure_threshold: 1, recovery_threshold: 2,
     } },
   });
-  await checkServer(config, "SIGTERM", async (address) => {
+  await checkServer(config, async (address) => {
     const flush = [...send, address, "--flush"];
     expect(runVigilo(flush, 1).stderr).toContain("HTTP 401");
     await Bun.write(sender, token);
+    const read = readFrom(address);
+    const checkHistory = async () => {
+      const history: HistoryPage = await read("/checks/marker/history");
+      expect(history.samples.map(sample => sample.result)).toEqual([healthy, missing]);
+    };
     runVigilo(flush);
+    await checkHistory();
     runVigilo([...send, address], 0, JSON.stringify([missing, healthy]));
-    const read = async (path: string) => JSON.parse((await request(address, "/api/v1/" + path)).body);
-    const history = await read("checks/marker/history");
-    expect(history.samples.map(sample => sample.result)).toEqual([healthy, missing]);
-    const { incidents } = await read("incidents");
+    await checkHistory();
+    const { incidents } = await read("/incidents");
     expect(incidents).toHaveLength(1);
     expect(incidents[0]).toMatchObject({ state: "firing", reason: "local_unhealthy" });
     runVigilo([...send, address, ...observe]);
-    expect((await read("incidents")).incidents).toMatchObject([{ id: incidents[0].id, state: "recovered" }]);
+    expect((await read("/incidents")).incidents).toMatchObject([{ id: incidents[0].id, state: "recovered" }]);
   });
 
   using db = new Database(queue, { create: false });
   db.run(`WITH RECURSIVE seq(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM seq WHERE n < 256)
-    INSERT INTO batches(payload, failures) SELECT ?, 32 FROM seq`, first.stdout);
+    INSERT INTO batches(payload, failures) SELECT ?, 32 FROM seq`, [first.stdout]);
   const full = runVigilo([...local, ...observe], 1);
   expect(full.stderr).toContain("queue full");
   expect(JSON.parse(full.stdout)).toMatchObject([{ check: "marker", reason: "present" }]);

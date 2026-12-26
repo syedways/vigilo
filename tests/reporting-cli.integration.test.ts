@@ -1,9 +1,14 @@
 import { Database } from "bun:sqlite";
 import { expect, it } from "bun:test";
 import { randomBytes } from "node:crypto";
-import { mkdtempDisposable, stat } from "node:fs/promises";
+import { stat } from "node:fs/promises";
 import { join } from "node:path";
-import { binary, checkServer, fixturePrefix, tcpClient, request, runVigilo, testTimeoutMs, writeConfig } from "./fixtures";
+import {
+  binary, checkServer, readProcess, runVigilo, tcpClient, tcpListener, temporaryDirectory, testTimeoutMs,
+  writeConfig,
+} from "./fixtures";
+import { readFrom } from "./openapi";
+import type { HistoryPage, Report } from "../web/model";
 
 it("parses observation times as positive decimal milliseconds", () => {
   const report = ["report", "--source", "nas", "--check", "backup", "--outcome", "success", "--observed-at-ms"];
@@ -16,7 +21,7 @@ it("parses observation times as positive decimal milliseconds", () => {
 });
 
 it("preserves local observations through offline delivery, rotation and replay", async () => {
-  await using fixture = await mkdtempDisposable(fixturePrefix);
+  await using fixture = await temporaryDirectory();
   const token = randomBytes(32).toString("hex");
   const tokenFile = join(fixture.path, "token");
   const queue = join(fixture.path, "queue.db");
@@ -42,7 +47,7 @@ it("preserves local observations through offline delivery, rotation and replay",
   }
   const remote = [...local, "--token-file", tokenFile, "--server-url"];
   await Bun.write(tokenFile, token);
-  using listener = Bun.listen({ hostname: "127.0.0.1", port: 0, socket: { data() {} } });
+  using listener = tcpListener();
   using client = await tcpClient(listener.port);
   const unavailable = `http://127.0.0.1:${client.localPort}`;
   const failed = runVigilo([...remote, unavailable], 1, input);
@@ -63,22 +68,20 @@ it("preserves local observations through offline delivery, rotation and replay",
     sources: { nas: { token_file: serverToken } },
     checks: { backup: job, cleanup: job },
   });
-  await checkServer(config, "SIGTERM", async (address) => {
+  await checkServer(config, async (address) => {
     const flush = [...remote, address, "--flush"];
     expect(runVigilo(flush, 1).stderr).toContain("HTTP 401");
     await Bun.write(tokenFile, newToken);
     runVigilo(flush);
-    const beforeReplay = await request(address, "/api/v1/sources/nas");
-    expect(JSON.parse(beforeReplay.body).checks.map((check) => check.latest)).toEqual(results);
+    const read = readFrom(address);
+    const { checks }: { checks: { latest: Report | null }[] } = await read("/sources/nas");
+    expect(checks.map(check => check.latest)).toEqual(results);
     runVigilo([...remote, address], 0, input);
     runVigilo(flush);
 
     for (const result of results) {
-      const page = await request(address, `/api/v1/checks/${result.check}/history`);
-      expect(page.status).toBe(200);
-      const { samples } = JSON.parse(page.body);
-      expect(samples).toHaveLength(1);
-      expect(samples[0].result).toEqual(result);
+      const { samples }: HistoryPage = await read(`/checks/${result.check}/history`);
+      expect(samples.map(sample => sample.result)).toEqual([result]);
     }
 
     // a temporarily fast source clock must not quarantine valid evidence
@@ -101,9 +104,10 @@ it("preserves local observations through offline delivery, rotation and replay",
 
     // Fill the queue with two ready batches and 254 exhausted ones.
     using db = new Database(queue, { create: false });
-    db.run("INSERT INTO batches(payload) VALUES (?), (?)", input, input);
+    const ready = results.map(result => JSON.stringify([result]));
+    db.run("INSERT INTO batches(payload) VALUES (?), (?)", ready);
     db.run(`WITH RECURSIVE seq(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM seq WHERE n < 254)
-      INSERT INTO batches(payload, failures) SELECT ?, 32 FROM seq`, input);
+      INSERT INTO batches(payload, failures) SELECT ?, 32 FROM seq`, [input]);
     const next = JSON.stringify([{ ...results[0], run_id: "run-2" }]);
     const full = runVigilo(local, 1, next);
     expect(full.stderr).toContain("queue full");
@@ -119,17 +123,19 @@ it("preserves local observations through offline delivery, rotation and replay",
     };
     expect(failedWrite(local, next)).toContain("queue full");
 
-    let requests = 0;
-    let sameCredential = false;
+    const requests: { body: string; authorized: boolean }[] = [];
     let savedBeforeSecondResponse = false;
     using receiver = Bun.serve({
       hostname: "127.0.0.1", port: 0,
       async fetch(request) {
-        if (++requests === 1) {
+        requests.push({
+          body: await request.text(),
+          authorized: request.headers.get("authorization") === "Bearer " + newToken,
+        });
+        if (requests.length === 1) {
           await Bun.write(tokenFile, token);
           return new Response(null, { status: 204 });
         }
-        sameCredential = request.headers.get("authorization") === "Bearer " + newToken;
         savedBeforeSecondResponse = !!db.query("SELECT 1 FROM batches WHERE payload=?").get(next);
         return new Response(null, { status: 503 });
       },
@@ -137,12 +143,12 @@ it("preserves local observations through offline delivery, rotation and replay",
     const partial = Bun.spawn([binary, ...remote, receiver.url.origin], {
       env: {}, stdin: Buffer.from(next), stdout: "pipe", stderr: "pipe", timeout: 8_000,
     });
-    expect(await partial.exited).toBe(1);
-    expect(await new Response(partial.stderr).text()).toContain("retained for retry");
-    expect((await new Response(partial.stdout).text()).trim()).toBe(next);
-    expect(requests).toBe(2);
+    const { exitCode, stdout, stderr } = await readProcess(partial);
+    expect(exitCode).toBe(1);
+    expect(stderr).toContain("retained for retry");
+    expect(stdout.trim()).toBe(next);
+    expect(requests).toEqual(ready.map(body => ({ body, authorized: true })));
     expect(savedBeforeSecondResponse).toBe(true);
-    expect(sameCredential).toBe(true);
     await Bun.write(tokenFile, newToken);
     const pending = db.query("SELECT payload FROM batches WHERE failures=0 ORDER BY id");
     expect(pending.all()).toEqual([{ payload: next }]);
@@ -155,7 +161,7 @@ it("preserves local observations through offline delivery, rotation and replay",
 }, testTimeoutMs);
 
 it("skips rejected batches, observes retry deadlines and drains before retirement", async () => {
-  await using directory = await mkdtempDisposable(fixturePrefix);
+  await using directory = await temporaryDirectory();
   const path = join(directory.path, "queue.db");
   const args = ["collect", "--source", "nas", "--queue", path];
   const status = (flag = "--status") => JSON.parse(runVigilo([...args, flag]).stdout);
@@ -182,12 +188,13 @@ it("skips rejected batches, observes retry deadlines and drains before retiremen
   async function send(code: number, flag = "--due-only") {
     const proc = Bun.spawn([binary, ...args, "--flush", flag, "--server-url", receiver.url.origin, "--token-file", token],
       { env: {}, stderr: "pipe", timeout: 8000 });
-    expect(await proc.exited, await new Response(proc.stderr).text()).toBe(code);
+    const { exitCode, stderr } = await readProcess(proc);
+    expect(exitCode, stderr).toBe(code);
   }
   await send(1);
   expect(status().next_attempt_ms).toBeGreaterThan(0);
   using db = new Database(path, { create: false });
-  db.run("UPDATE batches SET retry_at = ?", Date.now() + 120_000);
+  db.run("UPDATE batches SET retry_at = ?", [Date.now() + 120_000]);
   await send(0);
   expect(checks).toEqual(["bad"]);
   db.run("UPDATE batches SET retry_at = 1");

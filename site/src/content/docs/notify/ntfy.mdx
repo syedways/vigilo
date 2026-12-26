@@ -81,6 +81,7 @@ At a test receiver, compare the `Title`, `Priority`, `Click` and
 
 ## Rotate the topic
 
-Changing the topic fails pending notifications. Subscribe clients to
-the new topic first, update the server’s secret and restart. Rotating
-only the ntfy bearer token preserves pending retries.
+On a live restart, Vigilo fails pending notifications if the topic or base
+URL changed. Let pending deliveries finish, subscribe clients to the new
+topic, then update the server’s secret and restart. Rotating only the
+ntfy bearer token preserves pending retries.

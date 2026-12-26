@@ -307,6 +307,12 @@ let
     // mkSecretAttrs "vigilo-automation.${name}" automation
     // lib.optionalAttrs (automation.timeout != null) { inherit (automation) timeout; }
   ) cfg.server.automations;
+  settingsConflicts =
+    section: settings:
+    lib.mapAttrsToList (name: _: {
+      assertion = !(settings ? ${name});
+      message = "services.vigilo.server.${section}.${name} conflicts with settings.${section}.${name}";
+    }) cfg.server.${section};
   serverSettings =
     cfg.server.settings
     // lib.optionalAttrs (passwordFile != null) {
@@ -449,26 +455,11 @@ in
           message = "services.vigilo.server.heartbeat.tokenFile conflicts with settings.heartbeat token selectors";
         }
       ]
-      ++ lib.mapAttrsToList (name: _: {
-        assertion = !(serverAgents ? ${name});
-        message = "services.vigilo.server.agents.${name} conflicts with settings.agents.${name}";
-      }) cfg.server.agents
-      ++ lib.mapAttrsToList (name: _: {
-        assertion = !(serverSources ? ${name});
-        message = "services.vigilo.server.sources.${name} conflicts with settings.sources.${name}";
-      }) cfg.server.sources
-      ++ lib.mapAttrsToList (name: _: {
-        assertion = !(serverReaders ? ${name});
-        message = "services.vigilo.server.readers.${name} conflicts with settings.readers.${name}";
-      }) cfg.server.readers
-      ++ lib.mapAttrsToList (name: _: {
-        assertion = !(serverNotifications ? ${name});
-        message = "services.vigilo.server.notifications.${name} conflicts with settings.notifications.${name}";
-      }) cfg.server.notifications
-      ++ lib.mapAttrsToList (name: _: {
-        assertion = !(serverAutomations ? ${name});
-        message = "services.vigilo.server.automations.${name} conflicts with settings.automations.${name}";
-      }) cfg.server.automations;
+      ++ settingsConflicts "agents" serverAgents
+      ++ settingsConflicts "sources" serverSources
+      ++ settingsConflicts "readers" serverReaders
+      ++ settingsConflicts "notifications" serverNotifications
+      ++ settingsConflicts "automations" serverAutomations;
       serviceConfig = {
         ExecReload = "${pkgs.coreutils}/bin/kill -HUP $MAINPID";
         StateDirectory = "vigilo";

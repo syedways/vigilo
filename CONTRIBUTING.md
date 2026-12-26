@@ -1,0 +1,62 @@
+# Contributing to Vigilo
+
+## Run the development server
+
+Install [mise](https://mise.jdx.dev/getting-started.html) and run these
+commands from the repository root.
+
+```sh
+mise install
+mise run dev
+```
+
+Open <http://127.0.0.1:8080/>. The default [development configuration](vigilo.dev.toml)
+listens on loopback, disables authentication, and starts with no checks.
+
+The watcher rebuilds the dashboard and restarts Vigilo when you change
+dashboard sources, Lisette sources, `lisette.toml`, or the server configuration.
+To use your own configuration, run `mise run dev <path>` with an absolute or
+repository-relative path. If you add checks, set `server.storage.path` to an
+absolute path where Vigilo can write its database.
+
+To explore a dashboard like the one in the [README](README.md), stop the
+development server and run the demo with synthetic HTTP and TCP checks and
+agents. Both commands use port 8080 by default.
+
+```sh
+mise run dev:demo
+```
+
+Run `mise tasks` to list available tasks. For one-off commands, use
+`mise run vigilo --help` or `mise run vigilo config check path/to/vigilo.toml`.
+
+## Check your changes
+
+`mise install` installs the Git hooks automatically.
+
+- Run `mise run format` to format Lisette and dashboard sources.
+- Run `mise run web:check` to check dashboard formatting, types, and lint
+  rules. In `web/`, `bun fmt` and `bun lint` use [bunfig.toml](web/bunfig.toml).
+- Run `mise run test:check` to type-check and lint the TypeScript tests and
+  tools. The tests share the dashboard's strict compiler settings and add Bun
+  types in [tests/tsconfig.json](tests/tsconfig.json).
+- If you change monitoring routes or response types, run `mise run openapi`
+  and review the generated [OpenAPI document](site/public/openapi.json).
+
+Run `mise run verify` before submitting changes.
+
+## Preview the docs
+
+Run `mise run docs:preview` and open <http://localhost:8787/>. The Markdown
+source lives in [site/src/content/docs/](site/src/content/docs/).
+
+## Run the VM tests
+
+Run `nix build --no-link .#capacity-emulated` to measure resource use and
+test full-disk recovery in a disposable VM. The test advances the guest
+clock by eight days, interrupts cleanup, and measures WAL size and free space
+as the server resumes and drains the backlog.
+
+Run `nix build --no-link .#observer-emulated` to test how an independent
+observer detects outages, sends reminders, reports recovery, and handles
+dry-run promotion across two disposable VMs.

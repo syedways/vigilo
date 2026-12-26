@@ -15,6 +15,12 @@ This example sends openings and recoveries for `homepage`. Replace the URL
 and store the raw bearer token in a protected file on the server.
 The space after `Bearer` is part of the prefix.
 
+Vigilo sets `Content-Type: application/json` for POST and PUT. Both
+methods reject a custom `content-type` in `headers` or `header_secrets`,
+including during a notification test. If you already set that header,
+[check pending deliveries and firing incidents](/reference/server/#webhook-requests)
+before removing it.
+
 ```toml
 [server.notifications.team]
 kind = "webhook"
@@ -53,7 +59,8 @@ you may need to disable independently.
 With standalone TOML, run
 `vigilo notification test team /etc/vigilo/vigilo.toml` using your actual
 path. Confirm the receiver saw `X-Vigilo-Test: true`. Both POST and PUT
-send JSON. GET sends no body. Vigilo won’t follow a redirect.
+send JSON. GET accepts a custom `content-type` and sends no body.
+Vigilo won’t follow a redirect.
 
 Apply the configuration and restart Vigilo. Trigger a new outage on a
 disposable check included in the rule. Match the receiver log with
@@ -64,6 +71,6 @@ carry the same `X-Vigilo-Event-Id`. Store that ID at the receiver and
 process each event once, even if an acknowledgement gets lost. Keep
 independent senders’ IDs separate.
 
-Changing the URL, method, headers or resolved secrets fails pending
-deliveries on restart. Check [retry and cooldown rules](/reference/server/#retries-and-restarts)
+On a live restart, Vigilo fails pending deliveries if the URL, method,
+headers or resolved secrets changed. Check [retry and cooldown rules](/reference/server/#retries-and-restarts)
 before rotating credentials.

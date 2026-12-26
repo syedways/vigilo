@@ -9,7 +9,12 @@ let
       inherit (checks) observer capacity;
     };
     "NixOS isolation" = { inherit (checks) isolation; };
-    "Seed Nix build inputs" = { inherit (checks) unit; };
+    "Seed Nix build inputs" = {
+      # All four PR groups depend on this exact release build.
+      inherit (checks) vigilo;
+      # A cached test result would skip the build inputs this job keeps warm.
+      unit = checks.unit.overrideAttrs { allowSubstitutes = false; };
+    };
   };
   # New checks run with the package unless assigned above.
   groups = assigned // {

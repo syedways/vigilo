@@ -1,37 +1,43 @@
 import { expect, it } from "bun:test";
-import { mkdtempDisposable } from "node:fs/promises";
 import { join } from "node:path";
-import { checkServer, fixturePrefix, request, waitFor, writeConfig } from "./fixtures";
+import {
+  checkServer, postResults, request, temporaryDirectory, tokenFile, waitFor, waitUntil, writeConfig,
+} from "./fixtures";
 import { isSources } from "../web/sources";
-import { historyFor, isDetail } from "../web/model";
-import { reader, spec, validate } from "./openapi";
+import { type CheckDetail, historyFor, isDetail } from "../web/model";
+import { readFrom, spec, validate } from "./openapi";
+
+const backupCheck = {
+  kind: "reported", source: "storage", interval: "6h", report_within: "8h",
+  failure_threshold: 1, recovery_threshold: 1,
+};
+const hostCheck = { kind: "reported", source: "host", interval: "1m", report_within: "5m" };
+
+function postTo(address: string, token: string) {
+  return async (body: unknown, credential = token) => (await postResults(address, credential, body)).status;
+}
 
 it("authorizes entire batches and exposes original evidence through sources, checks and incidents", async () => {
-  await using fixture = await mkdtempDisposable(fixturePrefix);
+  await using fixture = await temporaryDirectory();
   const dir = fixture.path;
   const token = "ab".repeat(32);
-  const reader = "cd".repeat(32);
-  await Bun.write(join(dir, "source"), token);
-  await Bun.write(join(dir, "reader"), reader);
+  const readToken = "cd".repeat(32);
   await Bun.write(join(dir, "password"), "password");
   const config = await writeConfig(dir, {
     storage: { path: join(dir, "db") },
     startup_grace: "1h",
     admin: { username: "admin", password_file: join(dir, "password") },
-    readers: { status: { token_file: join(dir, "reader") } },
-    sources: { storage: { token_file: join(dir, "source") } },
-    checks: { backup: { kind: "reported", source: "storage", interval: "6h", report_within: "8h", failure_threshold: 1, recovery_threshold: 1 } },
+    readers: { status: await tokenFile(dir, "reader", readToken) },
+    sources: { storage: await tokenFile(dir, "source", token) },
+    checks: { backup: backupCheck },
   });
   const admin = { headers: { authorization: "Basic " + btoa("admin:password") } };
-  await checkServer(config, "SIGTERM", async (address) => {
-    const read = async (path: string) => JSON.parse((await request(address, "/api/v1" + path, admin)).body);
-    const post = async (body: unknown, credential = token) =>
-      (await request(address, "/api/v1/report/results", {
-        method: "POST", headers: { authorization: "Bearer " + credential }, body: JSON.stringify(body),
-      })).status;
+  await checkServer(config, async (address) => {
+    const read = readFrom(address, admin.headers.authorization);
+    const post = postTo(address, token);
     const now = Date.now() - 1000;
     const result = { source: "storage", check: "backup", run_id: "run-a", observed_at_ms: now, outcome: "failure", stage: "copy", exit_status: 23 };
-    expect(await post(result, reader)).toBe(401);
+    expect(await post(result, readToken)).toBe(401);
     expect(await post({ ...result, source: "wrong" })).toBe(403);
     expect(await post([result, { ...result, source: "wrong", run_id: "run-b" }])).toBe(403);
     expect(await post([result, { ...result, check: "wrong" }])).toBe(403);
@@ -47,13 +53,12 @@ it("authorizes entire batches and exposes original evidence through sources, che
       expect(fallback).toContain(setting);
     }
     expect((await read("/server")).in_startup_grace).toBe(true);
-    expect((await request(address, "/checks?check=backup", admin)).body).toContain("<td data-version=''><span>Pending</span></td>");
+    expect(fallback).toContain("<td data-version=''><span>Pending</span></td>");
     expect((await request(address, "/sources", admin)).body).toContain("Never seen");
     expect(await post(result)).toBe(204);
     expect(await post(result)).toBe(204);
     expect(await post({ ...result, stage: "changed" })).toBe(400);
     const source = await read("/sources/storage");
-    validate(spec.paths["/api/v1/sources/{id}"].get.responses["200"].content["application/json"].schema, source);
     expect(source.checks[0].latest).toEqual(result);
     expect(source.checks[0].report_due_at_ms).toBe(now + 8 * 3_600_000);
     const page = await request(address, "/sources", admin);
@@ -94,7 +99,6 @@ it("authorizes entire batches and exposes original evidence through sources, che
     const next = { ...skipped, run_id: "run-f", observed_at_ms: now + 3 };
     expect(await post(next)).toBe(204);
     const check = await read("/checks/backup");
-    validate(spec.paths["/api/v1/checks/{id}"].get.responses["200"].content["application/json"].schema, check);
     expect(check.latest).toMatchObject({ outcome: "skipped", reason: null, result: next });
     expect((await read("/checks/backup/history")).samples[0]).toEqual(check.latest);
     const skippedPage = (await request(address, "/checks?check=backup", admin)).body;
@@ -104,41 +108,33 @@ it("authorizes entire batches and exposes original evidence through sources, che
 });
 
 it("explains a failed job, overdue backup and never-seen sender through recovery", async () => {
-  await using fixture = await mkdtempDisposable(fixturePrefix);
+  await using fixture = await temporaryDirectory();
   const dir = fixture.path;
   const storage = "1a".repeat(32);
   const remote = "2b".repeat(32);
-  await Bun.write(join(dir, "storage"), storage);
-  await Bun.write(join(dir, "remote"), remote);
-  const expected = {
-    kind: "reported", source: "storage", interval: "6h", report_within: "8h",
-    failure_threshold: 1, recovery_threshold: 1,
-  };
   const config = await writeConfig(dir, {
     auth: "none",
     storage: { path: join(dir, "db") },
     sources: {
-      storage: { token_file: join(dir, "storage") },
-      remote: { token_file: join(dir, "remote") },
+      storage: await tokenFile(dir, "storage", storage),
+      remote: await tokenFile(dir, "remote", remote),
     },
     checks: {
-      upload: expected,
-      snapshot: expected,
-      sender: { ...expected, source: "remote", interval: "1s", report_within: "2s", failure_threshold: 3 },
+      upload: backupCheck,
+      snapshot: backupCheck,
+      sender: { ...backupCheck, source: "remote", interval: "1s", report_within: "2s", failure_threshold: 3 },
     },
     actions: { dry_run: true },
     notifications: { ops: { kind: "webhook", url: "http://127.0.0.1:9", method: "POST" } },
   });
-  await checkServer(config, "SIGTERM", async (address) => {
-    const read = async (path: string) => JSON.parse((await request(address, "/api/v1" + path)).body);
-    const submit = async (token: string, body: unknown) => (await request(address, "/api/v1/report/results", {
-      method: "POST", headers: { authorization: "Bearer " + token }, body: JSON.stringify(body),
-    })).status;
+  await checkServer(config, async (address) => {
+    const read = readFrom(address);
+    const post = postTo(address, storage);
     const now = Date.now();
     const upload = { source: "storage", check: "upload", run_id: "backup", observed_at_ms: now, outcome: "failure", stage: "replication", exit_status: 23 };
     const overdue = { source: "storage", check: "snapshot", run_id: "old", observed_at_ms: now - 9 * 3600_000, outcome: "success" };
-    expect(await submit(remote, upload)).toBe(403);
-    expect(await submit(storage, [upload, overdue])).toBe(204);
+    expect(await post(upload, remote)).toBe(403);
+    expect(await post([upload, overdue])).toBe(204);
     const { sources } = await read("/sources");
     expect(isSources({ sources })).toBe(true);
     expect(sources).toHaveLength(2);
@@ -148,7 +144,7 @@ it("explains a failed job, overdue backup and never-seen sender through recovery
     const beforeFailure = await request(address, "/sources");
     expect(beforeFailure.body).toContain("snapshot</a><span> Job</span><div data-tone='warn'>Missing report</div></th><td>success</td>");
     const tied = { ...overdue, run_id: "disputed", outcome: "failure" };
-    expect(await submit(storage, tied)).toBe(204);
+    expect(await post(tied)).toBe(204);
     expect((await read("/sources/storage")).checks[0].latest).toEqual(tied);
     expect((await read("/checks/snapshot")).latest.reason).toBe("missing_report");
     const incidents = await waitFor(async () => {
@@ -157,7 +153,7 @@ it("explains a failed job, overdue backup and never-seen sender through recovery
     }, "failed upload, overdue snapshot and missing sender");
     expect((await read("/sources/remote")).last_report_at_ms).toBeNull();
     const late = { source: "remote", check: "sender", run_id: "late", observed_at_ms: now - 10_000, outcome: "success" };
-    expect(await submit(remote, late)).toBe(204);
+    expect(await post(late, remote)).toBe(204);
     const received = await read("/sources/remote");
     expect(received.last_report_at_ms).toBeGreaterThan(0);
     expect(received.checks[0].latest).toBeNull();
@@ -175,93 +171,82 @@ it("explains a failed job, overdue backup and never-seen sender through recovery
     }
     const observed_at_ms = Date.now();
     const result = (source: string, check: string) => ({ source, check, observed_at_ms, run_id: "fresh", outcome: "success" });
-    expect(await submit(storage, [result("storage", "snapshot"), result("storage", "upload")])).toBe(204);
-    expect(await submit(remote, result("remote", "sender"))).toBe(204);
+    expect(await post([result("storage", "snapshot"), result("storage", "upload")])).toBe(204);
+    expect(await post(result("remote", "sender"), remote)).toBe(204);
     expect((await read("/incidents?state=recovered")).incidents).toHaveLength(3);
     expect((await request(address, "/incidents?incident=" + incidents[0].id)).body).toContain("Recovered");
   });
 }, 12_000);
 
 it("rotates and revokes both source credentials without changing job ownership", async () => {
-  await using fixture = await mkdtempDisposable(fixturePrefix);
+  await using fixture = await temporaryDirectory();
   const dir = fixture.path;
   const current = "a1".repeat(32);
   const previous = "b1".repeat(32);
-  const token_file = join(dir, "current");
-  const previous_token_file = join(dir, "previous");
-  await Bun.write(token_file, current);
-  await Bun.write(previous_token_file, previous);
+  const { token_file } = await tokenFile(dir, "current", current);
+  const { token_file: previous_token_file } = await tokenFile(dir, "previous", previous);
   const configure = (revoked: boolean) => writeConfig(dir, {
     auth: "none",
     storage: { path: join(dir, "db") },
     sources: { backup: { token_file, previous_token_file, revoked } },
     checks: { copy: { kind: "reported", source: "backup", interval: "6h", report_within: "8h" } },
   });
-  await checkServer(await configure(false), "SIGTERM", async (address, reload) => {
-    const body = JSON.stringify({
-      source: "backup", check: "copy", outcome: "success", run_id: "same", observed_at_ms: Date.now(),
-    });
-    const post = async (token: string) => (await request(address, "/api/v1/report/results", {
-      method: "POST", headers: { authorization: "Bearer " + token }, body,
-    })).status;
+  await checkServer(await configure(false), async (address, reload) => {
+    const result = { source: "backup", check: "copy", outcome: "success", run_id: "same", observed_at_ms: Date.now() };
+    const post = async (token: string) => (await postResults(address, token, result)).status;
     expect(await post(previous)).toBe(204);
     expect(await post(current)).toBe(204);
     await configure(true);
     reload();
-    for (let i = 0; i < 50 && await post(current) !== 401; i++) await Bun.sleep(20);
+    await waitUntil(async () => (await post(current)) === 401, "source revocation", 1_000);
     expect(await post(previous)).toBe(401);
     expect(await post(current)).toBe(401);
-    const history = await request(address, "/api/v1/checks/copy/history");
-    expect(JSON.parse(history.body).samples).toHaveLength(1);
+    const read = readFrom(address);
+    expect((await read("/checks/copy/history")).samples).toHaveLength(1);
   });
 });
 
 it("lists a registered source without checks or a storage directory", async () => {
-  await using fixture = await mkdtempDisposable(fixturePrefix);
+  await using fixture = await temporaryDirectory();
   const token = "cd".repeat(32);
-  const token_file = join(fixture.path, "source");
-  await Bun.write(token_file, token);
   const config = await writeConfig(fixture.path, {
     auth: "none",
     storage: { path: join(fixture.path, "absent", "db") },
-    sources: { backup: { token_file } },
+    sources: { backup: await tokenFile(fixture.path, "source", token) },
   });
-  await checkServer(config, "SIGTERM", async (address) => {
+  await checkServer(config, async (address) => {
     const source = { id: "backup", last_report_at_ms: null, checks: [] };
-    expect(JSON.parse((await request(address, "/api/v1/sources")).body)).toEqual({ sources: [source] });
-    expect(JSON.parse((await request(address, "/api/v1/sources/backup")).body)).toEqual(source);
+    const read = readFrom(address);
+    expect(await read("/sources")).toEqual({ sources: [source] });
+    expect(await read("/sources/backup")).toEqual(source);
     const page = (await request(address, "/sources")).body;
     expect(page).toContain("<h2 data-owner='source:backup'>backup</h2>");
     expect(page).toContain("No expected checks.");
     expect(page).not.toContain("Never seen");
     const result = { source: "backup", check: "copy", run_id: "a", observed_at_ms: Date.now(), outcome: "success" };
-    expect((await request(address, "/api/v1/report/results", {
-      method: "POST", headers: { authorization: "Bearer " + token }, body: JSON.stringify(result),
-    })).status).toBe(403);
+    expect((await postResults(address, token, result)).status).toBe(403);
   });
 });
 
 it("links probes to current runner evidence independently of probe results and delivery order", async () => {
-  await using fixture = await mkdtempDisposable(fixturePrefix);
+  await using fixture = await temporaryDirectory();
   const token = "ab".repeat(32);
-  const token_file = join(fixture.path, "host");
-  await Bun.write(token_file, token);
   const host = { kind: "reported", source: "host", collector: "systemd", report_within: "5m" };
   const config = await writeConfig(fixture.path, {
     auth: "none", storage: { path: join(fixture.path, "db") }, startup_grace: "1h",
-    sources: { host: { token_file } },
+    sources: { host: await tokenFile(fixture.path, "host", token) },
     checks: {
       runner: { ...host, guest: { name: "App.1", expected: "expected-running", services: ["web", "ssh"] } },
       idle: { ...host, guest: { name: "Idle", expected: "stopped-by-design" } },
       web: { url: "http://127.0.0.1:8080/private" }, ssh: { address: "127.0.0.1:22" },
     },
   });
-  await checkServer(config, "SIGTERM", async address => {
-    const { read } = reader("");
+  await checkServer(config, async address => {
+    const read = readFrom(address);
     const link = { runner: "runner", source: "host", name: "App.1", expected: "expected-running", services: ["ssh", "web"] };
-    const verify = async (state: string, observed_at_ms: number | null) => {
+    const verify = async (state: NonNullable<CheckDetail["guest"]>["state"], observed_at_ms: number | null) => {
       for (const id of ["runner", "web", "ssh"]) {
-        const detail = await read(address, "/checks/" + id);
+        const detail = await read("/checks/" + id);
         expect(isDetail(detail)).toBe(true);
         expect(detail.guest).toEqual({ ...link, state, observed_at_ms });
         expect(detail.depends_on).toEqual([]);
@@ -286,7 +271,7 @@ it("links probes to current runner evidence independently of probe results and d
         }
       }
     };
-    expect((await read(address, "/checks/idle")).guest.services).toEqual([]);
+    expect((await read("/checks/idle")).guest.services).toEqual([]);
     await verify("pending", null);
     const observed = Date.now() - 100;
     const active = { load_state: "loaded", active_state: "active", service_type: "simple", result: "success", start_monotonic_us: 1,
@@ -294,10 +279,8 @@ it("links probes to current runner evidence independently of probe results and d
     const post = async (at: number, outcome: string, reason: string, evidence: object | null) => {
       const result = { check: "runner", source: "host", collector: "systemd", run_id: "r" + at,
         observed_at_ms: at, outcome, reason, evidence };
-      const response = await request(address, "/api/v1/report/results", {
-        method: "POST", headers: { authorization: "Bearer " + token }, body: JSON.stringify(result),
-      });
-      expect(response.status).toBe(204);
+      const response = await postResults(address, token, result);
+      expect(response.status, response.body).toBe(204);
     };
     const old = observed - 360_000;
     await post(old, "healthy", "active", active);
@@ -305,7 +288,7 @@ it("links probes to current runner evidence independently of probe results and d
     await verify("missing", old);
     await post(observed, "healthy", "active", active);
     await verify("running", observed);
-    const detail = await read(address, "/checks/runner");
+    const detail = await read("/checks/runner");
     for (const patch of [{ latest: null }, { guest: { ...detail.guest, state: "missing" } },
       { guest: { ...detail.guest, observed_at_ms: observed - 1 } }]) {
       expect(isDetail({ ...detail, ...patch })).toBe(false);
@@ -325,35 +308,32 @@ it("links probes to current runner evidence independently of probe results and d
     expect(page).toContain("runner</a> stopped");
     expect(page).toContain("ssh</a> Startup grace");
     expect(page).not.toContain("/private");
-    await post(observed + 2, "unavailable", "timeout", null);
-    await verify("unavailable", observed + 2);
-    await post(observed + 3, "unhealthy", "unexpected_state", { ...active, active_state: "activating" });
-    await verify("transitioning", observed + 3);
-    await post(observed + 4, "unhealthy", "failed", { ...active, active_state: "failed", result: "exit-code" });
-    await verify("failed", observed + 4);
-    for (const [i, [outcome, reason, evidence]] of ([
-      ["unhealthy", "unexpected_state", { ...active, active_state: "maintenance" }],
-      ["unhealthy", "missing", { load_state: "not-found", active_state: "inactive" }],
-      ["healthy", "active", { load_state: "loaded", active_state: "active", result: "success" }],
-    ] as const).entries()) {
-      await post(observed + 5 + i, outcome, reason, evidence);
-      await verify("unavailable", observed + 5 + i);
+    const observations = [
+      ["unavailable", "timeout", null, "unavailable"],
+      ["unhealthy", "unexpected_state", { ...active, active_state: "activating" }, "transitioning"],
+      ["unhealthy", "failed", { ...active, active_state: "failed", result: "exit-code" }, "failed"],
+      ["unhealthy", "unexpected_state", { ...active, active_state: "maintenance" }, "unavailable"],
+      ["unhealthy", "missing", { load_state: "not-found", active_state: "inactive" }, "unavailable"],
+      ["healthy", "active", { load_state: "loaded", active_state: "active", result: "success" }, "unavailable"],
+    ] as const;
+    for (const [i, [outcome, reason, evidence, state]] of observations.entries()) {
+      const at = observed + 2 + i;
+      await post(at, outcome, reason, evidence);
+      await verify(state, at);
     }
-    expect(JSON.stringify(await read(address, "/status?view=summary"))).not.toContain("App.1");
+    expect(JSON.stringify(await read("/status?view=summary"))).not.toContain("App.1");
   });
 });
 
 it("keeps local evidence scoped, typed and distinct from missed reports", async () => {
-  await using fixture = await mkdtempDisposable(fixturePrefix);
+  await using fixture = await temporaryDirectory();
   const dir = fixture.path;
   const token = "ab".repeat(32);
   const other = "cd".repeat(32);
-  await Bun.write(join(dir, "host"), token);
-  await Bun.write(join(dir, "other"), other);
-  const expected = { kind: "reported", source: "host", interval: "1m", report_within: "5m", failure_threshold: 1, recovery_threshold: 2 };
+  const expected = { ...hostCheck, failure_threshold: 1, recovery_threshold: 2 };
   const config = await writeConfig(dir, {
     auth: "none", storage: { path: join(dir, "db") },
-    sources: { host: { token_file: join(dir, "host") }, other: { token_file: join(dir, "other") } },
+    sources: { host: await tokenFile(dir, "host", token), other: await tokenFile(dir, "other", other) },
     checks: {
       backup: expected,
       volume: { ...expected, collector: "mount" },
@@ -362,12 +342,9 @@ it("keeps local evidence scoped, typed and distinct from missed reports", async 
       verify: { ...expected, collector: "script" },
     },
   });
-  await checkServer(config, "SIGTERM", async (address) => {
-    const { read } = reader("");
-    const post = async (input: unknown, credential = token) =>
-      (await request(address, "/api/v1/report/results", {
-        method: "POST", headers: { authorization: "Bearer " + credential }, body: JSON.stringify(input),
-      })).status;
+  await checkServer(config, async (address) => {
+    const read = readFrom(address);
+    const post = postTo(address, token);
     const now = Date.now() - 1000;
     const common = { source: "host", run_id: "sample-1", observed_at_ms: now };
     const runner = { ...common, check: "runner", collector: "systemd", outcome: "unhealthy", reason: "failed",
@@ -386,7 +363,7 @@ it("keeps local evidence scoped, typed and distinct from missed reports", async 
       evidence: { stage: "file", modified_at_ms: now + 1 } }])).toBe(400);
     expect(await post({ ...volume, evidence: { stage: "mount", mount_source: "private" } })).toBe(400);
     expect(await post({ ...runner, observed_at_ms: now - 8 * 86_400_000 })).toBe(204);
-    expect((await read(address, "/sources/host")).last_report_at_ms).toBeNull();
+    expect((await read("/sources/host")).last_report_at_ms).toBeNull();
     const verify = { ...common, check: "verify", collector: "script", outcome: "unavailable", reason: "uncertain", evidence: null };
     expect(await post(verify, other)).toBe(403);
     expect(await post({ ...verify, check: "backup" })).toBe(403);
@@ -395,7 +372,7 @@ it("keeps local evidence scoped, typed and distinct from missed reports", async 
     const batch = [backup, ...locals];
     expect(await post(batch)).toBe(204);
     expect(await post(batch)).toBe(204);
-    const source = await read(address, "/sources/host");
+    const source = await read("/sources/host");
     expect(source.checks.map((item: { latest: unknown }) => item.latest)).toEqual(batch);
     expect(source.checks.map((item: { collector: string | null }) => item.collector)).toEqual([null, "file", "systemd", "script", "mount"]);
     const page = (await request(address, "/sources")).body;
@@ -403,7 +380,7 @@ it("keeps local evidence scoped, typed and distinct from missed reports", async 
     expect(page).toContain("uncertain");
     expect(page).toContain("unavailable");
     expect(page).not.toContain("private");
-    const status = await read(address, "/status?view=summary");
+    const status = await read("/status?view=summary");
     for (const index of [3, 4]) {
       expect(source.checks[index]).toMatchObject({ missing: false, last_success_at_ms: null, report_due_at_ms: now + 300_000 });
       expect(status.checks[index].latest.reason).toBe("local_unavailable");
@@ -411,8 +388,8 @@ it("keeps local evidence scoped, typed and distinct from missed reports", async 
     }
     for (const result of locals) {
       const path = "/checks/" + result.check;
-      const detail = await read(address, path);
-      const history = await read(address, path + "/history");
+      const detail = await read(path);
+      const history = await read(path + "/history");
       expect(detail.latest.result).toEqual(result);
       expect(history.samples).toEqual([detail.latest]);
       expect(isDetail(detail)).toBe(true);
@@ -443,18 +420,19 @@ it("keeps local evidence scoped, typed and distinct from missed reports", async 
         reject({ ...detail.latest, result: { ...marker, evidence: { stage: "file" } } });
         reject({ ...detail.latest, outcome: "down", reason: "local_unhealthy" });
       } else {
-        reject({ ...detail.latest, result: { ...volume, reason: "not_mounted" } });
+        const reason = result === verify ? "query_failed" : "not_mounted";
+        reject({ ...detail.latest, result: { ...result, reason } });
         reject({ ...detail.latest, reason: "local_unhealthy" });
       }
       expect((await request(address, "/checks?check=" + result.check)).body).toContain(detail.latest.detail);
     }
-    const { incidents } = await read(address, "/incidents");
+    const { incidents } = await read("/incidents");
     expect(incidents).toHaveLength(3);
     for (const incident of incidents) {
       const unavailable = incident.check_id !== "runner";
       expect(incident.reason).toBe(unavailable ? "local_unavailable" : "local_unhealthy");
       expect(incident.detail).toContain(incident.check_id === "verify" ? "uncertain" : unavailable ? "timeout" : "exit-code");
-      const timeline = await read(address, "/incidents/" + incident.id + "/transitions");
+      const timeline = await read("/incidents/" + incident.id + "/transitions");
       expect(timeline.transitions[0].detail).toBe(incident.detail);
       const page = await request(address, "/incidents?incident=" + incident.id);
       expect(page.body).toContain(unavailable ? "Collector unavailable" : "Local check failed");
@@ -463,20 +441,18 @@ it("keeps local evidence scoped, typed and distinct from missed reports", async 
 });
 
 it("uses the same job and collector evidence variants for ingestion, monitoring and dashboard reads", async () => {
-  await using fixture = await mkdtempDisposable(fixturePrefix);
+  await using fixture = await temporaryDirectory();
   const dir = fixture.path;
   const token = "ab".repeat(32);
-  await Bun.write(join(dir, "token"), token);
-  const expected = { kind: "reported", source: "host", interval: "1m", report_within: "5m" };
   const config = await writeConfig(dir, {
     auth: "none", storage: { path: join(dir, "db") },
-    sources: { host: { token_file: join(dir, "token") } },
+    sources: { host: await tokenFile(dir, "token", token) },
     checks: {
-      job: expected,
-      mount: { ...expected, collector: "mount" },
-      file: { ...expected, collector: "file" },
-      systemd: { ...expected, collector: "systemd" },
-      script: { ...expected, collector: "script" },
+      job: hostCheck,
+      mount: { ...hostCheck, collector: "mount" },
+      file: { ...hostCheck, collector: "file" },
+      systemd: { ...hostCheck, collector: "systemd" },
+      script: { ...hostCheck, collector: "script" },
     },
   });
   const job = { outcome: "failure", stage: "copy", exit_status: 0 };
@@ -539,15 +515,13 @@ it("uses the same job and collector evidence variants for ingestion, monitoring 
     { ...file, reason: "absent" }, { ...file, stage: "copy" },
     { ...unavailable, evidence: {} }, { ...unavailable, reason: "missing" },
   ];
-  await checkServer(config, "SIGTERM", async address => {
+  await checkServer(config, async address => {
     let id = 0;
     for (const [accepted, cases] of [[true, valid], [false, invalid]] as const) {
       for (const fields of cases) {
         const check = "collector" in fields ? fields.collector : "job";
         const result = { source: "host", check, run_id: "r" + ++id, observed_at_ms: Date.now(), ...fields };
-        const response = await request(address, "/api/v1/report/results", {
-          method: "POST", headers: { authorization: "Bearer " + token }, body: JSON.stringify(result),
-        });
+        const response = await postResults(address, token, result);
         expect(response.status, JSON.stringify(result)).toBe(accepted ? 204 : 400);
         validate(spec.components.schemas.Sample.properties.result, result, accepted);
         const outcome = fields.outcome === "skipped" ? "skipped" :

@@ -1,16 +1,4 @@
-export type ProbeKind = "http" | "tcp" | "reported";
-export type FailureReason =
-  | "local_unavailable"
-  | "local_unhealthy"
-  | "job_failed"
-  | "missing_report"
-  | "stale_success"
-  | "dns"
-  | "connect"
-  | "tls"
-  | "timeout"
-  | "unexpected_response"
-  | "error";
+export type FailureReason = keyof typeof REASON_LABELS;
 
 type SampleSummary = { source: string; checked_at_ms: number; duration_ms: number; status_code: number | null } & (
   { outcome: "skipped" | "up"; reason: null } | { outcome: "down"; reason: FailureReason }
@@ -24,7 +12,7 @@ export type Sample = SampleSummary & { tls_expires_at_ms: number | null; detail:
 export interface CheckInfo<T = SampleSummary> {
   id: string;
   name: string;
-  kind: ProbeKind;
+  kind: "http" | "tcp" | "reported";
   group: string | null;
   link: string | null;
   stale: boolean;
@@ -83,31 +71,22 @@ export interface StatusSnapshot {
   agents: AgentInfo[];
 }
 
-export type StatusGroup = "attention" | "pending" | "up";
+export const STATUS_GROUP_ORDER = ["attention", "pending", "up"] as const;
+type StatusGroup = (typeof STATUS_GROUP_ORDER)[number];
 export type CheckFilter = "all" | StatusGroup;
 export type GroupMode = "status" | "group";
 export type HistoryFilter = "all" | "failures";
-export type AgentStatus = "online" | "offline" | "never_seen";
+export const AGENT_STATUS_ORDER = ["online", "offline", "never_seen"] as const;
+type AgentStatus = (typeof AGENT_STATUS_ORDER)[number];
 export type AgentFilter = "all" | AgentStatus;
-export type ConnectionState = "connecting" | "live" | "paused" | "stale" | "disconnected" | "unauthorized";
 export type Tone = "ok" | "warn" | "bad";
 
-export const POLL_INTERVAL_MS = 5_000;
-export const STALE_AFTER_MS = 30_000;
-export const MAX_BACKOFF_MS = 60_000;
-export const STATUS_GROUP_ORDER: readonly StatusGroup[] = ["attention", "pending", "up"];
 export const UNGROUPED_KEY = "__ungrouped__";
-export const UNGROUPED_LABEL = "Ungrouped";
-export const MAX_HISTORY_SAMPLES = 500;
 
 export function checkGroup(check: CheckInfo): StatusGroup {
   if (check.stale) return "attention";
   if (!check.latest) return "pending";
   return check.latest.outcome === "up" ? "up" : "attention";
-}
-
-export function checkDisplayName(check: CheckInfo): string {
-  return check.name || check.id;
 }
 
 export function probeDuration(sample?: SampleSummary | null): string | null {
@@ -125,18 +104,14 @@ export function outcomeLabel(sample?: SampleSummary | null): string {
 }
 
 export function checkOutcomeLabel(check: CheckInfo, inStartupGrace = false): string {
-  const base = check.latest
-    ? outcomeLabel(check.latest)
-    : inStartupGrace && check.kind !== "reported"
-      ? "Startup grace"
-      : "Pending";
+  const inGrace = !check.latest && inStartupGrace && check.kind !== "reported";
+  const base = inGrace ? "Startup grace" : outcomeLabel(check.latest);
   return check.stale ? `${base} (Stale)` : base;
 }
 
 export function checkOutcomeTone(check: CheckInfo): Tone {
-  if (!check.latest || check.latest.outcome === "skipped") return "warn";
-  if (check.latest.outcome !== "up") return "bad";
-  return check.stale ? "warn" : "ok";
+  if (check.latest?.outcome === "down") return "bad";
+  return check.latest?.outcome === "up" && !check.stale ? "ok" : "warn";
 }
 
 const REPORTED_REASONS = {
@@ -147,7 +122,7 @@ const REPORTED_REASONS = {
   stale_success: "Success overdue",
 };
 
-const REASON_LABELS: Record<FailureReason, string> = {
+const REASON_LABELS = {
   ...REPORTED_REASONS,
   dns: "DNS",
   connect: "Connection failed",
@@ -260,7 +235,7 @@ const reportFields = ["check", "source", "run_id", "observed_at_ms", "outcome"];
 const jobFields = [...reportFields, "stage", "exit_status"];
 const localFields = [...reportFields, "collector", "reason", "evidence"];
 
-export function onlyFields(value: Record<string, unknown>, fields: string[]) {
+function onlyFields(value: Record<string, unknown>, fields: string[]) {
   return Object.keys(value).every((key) => fields.includes(key));
 }
 
@@ -433,8 +408,22 @@ function matchesEvidence(
   }
 }
 
+// undefined means a new ID. null means a reported check awaiting its first source.
+export function matchesSource(known: string | null | undefined, source: string) {
+  return known === undefined || (known === null ? source !== "server" : known === source);
+}
+
+function checkSource(check: CheckInfo, known: string | null | undefined) {
+  // HTTP and TCP probes share a source even when the probe kind changes.
+  const reported = check.kind === "reported";
+  const source = reported ? (check.latest?.source ?? known ?? null) : "server";
+  if (source && ((reported && source === "server") || !matchesSource(known, source)))
+    throw new Error("Invalid check source");
+  return source;
+}
+
 // a compact row can identify a job or a local failure, but only a full result names its collector.
-export type ReportKind = "job" | "local" | Collector;
+type ReportKind = "job" | "local" | Collector;
 
 function mergeKind(known: ReportKind | undefined, incoming: ReportKind): ReportKind {
   if (!known || known === incoming) return incoming;
@@ -443,32 +432,65 @@ function mergeKind(known: ReportKind | undefined, incoming: ReportKind): ReportK
   throw new Error("Invalid report kind");
 }
 
-export function inventoryKinds(
-  checks: CheckInfo[],
-  known: ReadonlyMap<string, ReportKind>,
-  incidents: readonly { check_id: string; reason: string | null }[] = [],
+export function createBindings(sources?: ReadonlyMap<string, string | null>) {
+  return { sources: new Map(sources), kinds: new Map<string, ReportKind>() };
+}
+
+type Bindings = ReturnType<typeof createBindings>;
+
+// stage only this poll's checks and firing incidents. removed checks retain their old bindings
+// but can't satisfy a dependency or guest relationship in the current inventory.
+export function prepareBindings(
+  known: Bindings,
+  checks: readonly CheckInfo[],
+  firing?: {
+    sources: ReadonlyMap<string, string | null>;
+    incidents: readonly { check_id: string; reason: string | null }[];
+  },
 ) {
-  const next = new Map<string, ReportKind>();
+  const { sources, kinds } = createBindings(firing?.sources);
+  const kindFor = (id: string) => kinds.get(id) ?? known.kinds.get(id);
   function observe(id: string, reason: string | null, skipped = false) {
     let kind: ReportKind;
     if (reason === "job_failed" || skipped) kind = "job";
     else if (reason === "local_unavailable" || reason === "local_unhealthy") kind = "local";
     else return;
-    next.set(id, mergeKind(next.get(id) ?? known.get(id), kind));
+    kinds.set(id, mergeKind(kindFor(id), kind));
   }
-  for (const incident of incidents) observe(incident.check_id, incident.reason);
-  for (const { id, latest } of checks) {
+  for (const incident of firing?.incidents ?? []) observe(incident.check_id, incident.reason);
+  for (const check of checks) {
+    const { id, latest } = check;
+    sources.set(id, checkSource(check, sources.get(id) ?? known.sources.get(id)));
     if (latest) observe(id, latest.reason, latest.outcome === "skipped");
   }
-  return next;
+  return { sources, kinds, kindFor };
 }
 
-export function bindGuest(
-  guest: GuestInfo | null,
-  sources: Map<string, string | null>,
-  kinds: Map<string, ReportKind>,
-  known: ReadonlyMap<string, ReportKind>,
+type PendingBindings = ReturnType<typeof prepareBindings>;
+
+export function commitBindings(known: Bindings, next: PendingBindings) {
+  for (const [id, source] of next.sources) known.sources.set(id, source);
+  for (const [id, kind] of next.kinds) known.kinds.set(id, kind);
+}
+
+export function bindDetail(
+  { sources, kinds, kindFor }: PendingBindings,
+  checks: readonly CheckInfo[],
+  detail: CheckDetail,
 ) {
+  const check = checks.find((item) => item.id === detail.id);
+  if (
+    !check ||
+    check.kind !== detail.kind ||
+    check.name !== detail.name ||
+    check.group !== detail.group ||
+    check.link !== detail.link ||
+    detail.depends_on.some((id) => !sources.has(id)) ||
+    !matchesSource(sources.get(detail.id), detail.source)
+  )
+    throw new Error("Invalid check");
+  sources.set(detail.id, detail.source);
+  const { guest } = detail;
   if (!guest) return;
   const { runner, source, services } = guest;
   if (
@@ -477,13 +499,17 @@ export function bindGuest(
     services.some((id) => sources.get(id) !== "server")
   )
     throw new Error("Invalid guest checks");
-  kinds.set(runner, mergeKind(kinds.get(runner) ?? known.get(runner), "systemd"));
+  kinds.set(runner, mergeKind(kindFor(runner), "systemd"));
   sources.set(runner, source);
 }
 
 // a local run id can be reused at a new observation time after retention. job ids are permanent.
 function runKey(result: ReportResult) {
   return result.collector ? result.run_id + ":" + result.observed_at_ms : result.run_id;
+}
+
+export function sampleKey(sample: Sample) {
+  return sample.result ? runKey(sample.result) : JSON.stringify(sample);
 }
 
 function sameResult(a: unknown, b: unknown): boolean {
@@ -517,37 +543,10 @@ export function checkReports(detail: CheckDetail, known: ReportKind | undefined,
   return known;
 }
 
-// undefined means a new ID. null means a reported check awaiting its first source.
-export function matchesSource(known: string | null | undefined, source: string) {
-  return known === undefined || (known === null ? source !== "server" : known === source);
-}
-
-function checkSource(check: CheckInfo, known: string | null | undefined) {
-  // HTTP and TCP probes share a source even when the probe kind changes.
-  const reported = check.kind === "reported";
-  const source = reported ? (check.latest?.source ?? known ?? null) : "server";
-  if (source && ((reported && source === "server") || !matchesSource(known, source)))
-    throw new Error("Invalid check source");
-  return source;
-}
-
-export function inventorySources(
-  checks: CheckInfo[],
-  known: ReadonlyMap<string, string | null>,
-  next = new Map<string, string | null>(),
-) {
-  for (const check of checks) {
-    next.set(check.id, checkSource(check, next.get(check.id) ?? known.get(check.id)));
-  }
-  return next;
-}
-
-function isCheck(value: unknown, valid: typeof isSample): value is CheckInfo<Sample>;
-function isCheck(value: unknown): value is CheckInfo;
-function isCheck(
+function isCheck<T extends SampleSummary>(
   value: unknown,
-  valid: (sample: unknown, id: string) => sample is SampleSummary = isSummary,
-): value is CheckInfo {
+  valid: (sample: unknown, id: string) => sample is T,
+): value is CheckInfo<T> {
   if (!record(value)) return false;
   const { id, kind, name, group, link, latest } = value;
   return (
@@ -702,7 +701,11 @@ export function isStatus(value: unknown): value is StatusSnapshot {
     typeof in_startup_grace === "boolean" &&
     // the server compares durations before truncating them to milliseconds.
     (in_startup_grace ? uptime_ms <= startup_grace_ms : uptime_ms >= startup_grace_ms) &&
-    ordered(checks, isCheck, (check) => check.id) &&
+    ordered(
+      checks,
+      (item) => isCheck(item, isSummary),
+      (check) => check.id,
+    ) &&
     ordered(
       agents,
       (item) => isAgent(item, captured_at_ms),
@@ -720,6 +723,12 @@ export const GROUP_TITLES: Record<StatusGroup, string> = {
 export function agentStatus(agent: AgentInfo): AgentStatus {
   if (agent.online) return "online";
   return agent.last_contact_ms != null ? "offline" : "never_seen";
+}
+
+export function agentCounts(agents: readonly AgentInfo[]) {
+  const counts = { online: 0, offline: 0, never_seen: 0 };
+  for (const agent of agents) counts[agentStatus(agent)]++;
+  return counts;
 }
 
 export const AGENT_STATUS: Record<AgentStatus, { label: string; tone: Tone }> = {
@@ -776,7 +785,7 @@ export function inventoryRows(
   return filterChecks(checks, query, status, group).sort((a, b) => {
     const priority = STATUS_GROUP_ORDER.indexOf(checkGroup(a)) - STATUS_GROUP_ORDER.indexOf(checkGroup(b));
     if (priority) return priority;
-    if (sort === "name") return compareText(checkDisplayName(a), checkDisplayName(b));
+    if (sort === "name") return compareText(a.name, b.name);
     if (sort === "duration") return duration(b) - duration(a);
     // the validated inventory already has ascending check IDs
     return 0;
@@ -787,7 +796,7 @@ export function configuredGroups(checks: readonly CheckInfo[]) {
   const buckets = new Map<string, { key: string; label: string; checks: CheckInfo[] }>();
   for (const check of checks) {
     const key = groupKey(check.group);
-    const label = check.group ?? UNGROUPED_LABEL;
+    const label = check.group ?? "Ungrouped";
     let bucket = buckets.get(key);
     if (!bucket) {
       bucket = { key, label, checks: [] };
@@ -820,80 +829,6 @@ export function formatUptime(ms: number): string {
   return `${s}s`;
 }
 
-export interface UptimeClock {
-  startedAtMs: number;
-  baseUptimeMs: number;
-  syncedAtMs: number;
-  frozenUptimeMs?: number;
-}
-
-function projectedUptime(clock: UptimeClock, nowMs: number) {
-  return clock.baseUptimeMs + Math.max(0, nowMs - clock.syncedAtMs);
-}
-
-export function syncUptimeClock(prev: UptimeClock | undefined, server: ServerInfo, nowMs: number): UptimeClock {
-  let baseUptimeMs = server.uptime_ms;
-  if (prev?.startedAtMs === server.started_at_ms) {
-    // avoid small backward jumps caused by poll latency.
-    const projected = projectedUptime(prev, nowMs);
-    if (projected > baseUptimeMs && projected - baseUptimeMs < 1500) baseUptimeMs = projected;
-  }
-  return { startedAtMs: server.started_at_ms, baseUptimeMs, syncedAtMs: nowMs };
-}
-
-export function freezeUptimeClock(clock: UptimeClock, nowMs: number): UptimeClock {
-  if (clock.frozenUptimeMs !== undefined) return clock;
-  return { ...clock, frozenUptimeMs: projectedUptime(clock, nowMs) };
-}
-
-export function currentUptimeMs(clock: UptimeClock, conn: ConnectionState, nowMs: number): number {
-  return clock.frozenUptimeMs ?? (conn === "live" ? projectedUptime(clock, nowMs) : clock.baseUptimeMs);
-}
-
-export function nextBackoffMs(failures: number): number {
-  if (failures <= 0) return POLL_INTERVAL_MS;
-  return Math.min(MAX_BACKOFF_MS, POLL_INTERVAL_MS * 2 ** Math.min(failures, 4));
-}
-
-export function deriveConnectionState(params: {
-  paused: boolean;
-  conn: "connecting" | "live" | "disconnected" | "unauthorized";
-  sinceMs: number;
-  nowMs: number;
-}): ConnectionState {
-  if (params.conn === "unauthorized") return "unauthorized";
-  if (params.paused) return "paused";
-  if (params.conn === "disconnected") return "disconnected";
-  if (params.nowMs - params.sinceMs > STALE_AFTER_MS) return "stale";
-  return params.conn;
-}
-
-export function selectStatusMessage(
-  state: ConnectionState,
-  failures: number,
-): { label: string; tone: Tone; banner?: string } {
-  switch (state) {
-    case "connecting":
-      return { label: "Connecting", tone: "warn" };
-    case "live":
-      return { label: "Live", tone: "ok" };
-    case "paused":
-      return failures
-        ? { label: "Paused", tone: "warn", banner: "Refresh failed. Select Refresh to retry." }
-        : { label: "Paused", tone: "warn" };
-    case "stale":
-      return { label: "Stale", tone: "warn", banner: "Waiting for fresh data." };
-    case "disconnected":
-      return {
-        label: "Disconnected",
-        tone: "bad",
-        banner: `Connection lost (retry #${failures}). Showing last known state.`,
-      };
-    case "unauthorized":
-      return { label: "Sign in required", tone: "bad", banner: "Reload to sign in." };
-  }
-}
-
 export function formatDurationMs(ms: number): string {
   const safe = Math.max(0, Math.round(ms));
   if (safe < 1000) return `${safe} ms`;
@@ -913,154 +848,6 @@ export function formatTlsExpiry(
   return { expiresAtMs, summary: days ? `${days}d remaining` : "Expires in <1d", tone: days <= 14 ? "warn" : "ok" };
 }
 
-export function formatExpectedStatus(codes?: readonly number[] | null): string {
-  return codes?.length ? codes.toSorted((a, b) => a - b).join(", ") : "2xx (default)";
-}
-
-export function sampleKey(sample: Sample) {
-  return sample.result ? runKey(sample.result) : JSON.stringify(sample);
-}
-
-export function mergeHistorySamples(...pages: (readonly Sample[])[]): Sample[] {
-  const seen = new Map<string, number>();
-  const merged: Sample[] = [];
-  for (const list of pages) {
-    // Refreshes overlap. Keep the largest observed multiplicity of a probe,
-    // but a reported run is always one observation.
-    const counts = new Map<string, number>();
-    for (const sample of list) {
-      const key = sampleKey(sample);
-      const count = sample.result ? 1 : (counts.get(key) ?? 0) + 1;
-      counts.set(key, count);
-      if (count <= (seen.get(key) ?? 0)) continue;
-      seen.set(key, count);
-      merged.push(sample);
-      if (merged.length >= MAX_HISTORY_SAMPLES) return merged;
-    }
-  }
-  return merged;
-}
-
-export function summarizeSamples(samples: readonly Sample[]) {
-  // history arrives in descending row order, so reverse before the stable timestamp sort
-  const chronological = samples
-    .filter((s) => s.outcome !== "skipped")
-    .reverse()
-    .sort((a, b) => a.checked_at_ms - b.checked_at_ms);
-  const latest = chronological.at(-1);
-  let up = 0;
-  const durations: number[] = [];
-  const reasons = new Map<FailureReason, number>();
-
-  for (const sample of chronological) {
-    if (sample.outcome === "up") up++;
-    durations.push(sample.duration_ms);
-    if (sample.reason) {
-      reasons.set(sample.reason, (reasons.get(sample.reason) ?? 0) + 1);
-    }
-  }
-
-  durations.sort((a, b) => a - b);
-  const n = durations.length;
-  const medianMs = !n
-    ? null
-    : n % 2 === 1
-      ? durations[(n - 1) / 2]!
-      : Math.round((durations[n / 2 - 1]! + durations[n / 2]!) / 2);
-  const p95Ms = durations[Math.ceil(0.95 * n) - 1];
-  const reasonCounts = [...reasons]
-    .map(([reason, count]) => ({ reason, label: reasonLabel(reason), count }))
-    .sort((a, b) => b.count - a.count || a.label.localeCompare(b.label));
-
-  return {
-    chronological,
-    total: n,
-    up,
-    down: n - up,
-    availabilityPct: n ? (up / n) * 100 : null,
-    spanMs: latest ? latest.checked_at_ms - chronological[0]!.checked_at_ms : 0,
-    latestMs: latest?.duration_ms ?? null,
-    minMs: durations[0] ?? null,
-    medianMs,
-    p95Ms: p95Ms ?? null,
-    maxMs: durations[n - 1] ?? null,
-    reasonCounts,
-  };
-}
-
-export function niceScaleMax(maxValue: number): number {
-  if (!(maxValue > 0)) return 10;
-  const mag = 10 ** Math.floor(Math.log10(maxValue));
-  const norm = maxValue / mag;
-  const step = [1, 2, 2.5, 5].find((n) => norm <= n) ?? 10;
-  return Math.max(10, Math.ceil(step * mag));
-}
-
-export interface AvailabilitySlot {
-  startMs: number;
-  endMs: number;
-  total: number;
-  up: number;
-  tone: Tone;
-  samples: readonly Sample[];
-}
-
-export function buildAvailabilitySlots(samples: readonly Sample[], maxSlots = 60): AvailabilitySlot[] {
-  if (samples.length === 0 || maxSlots <= 0) return [];
-  maxSlots = Math.min(maxSlots, samples.length);
-  const slots: AvailabilitySlot[] = [];
-  const n = samples.length;
-  for (let i = 0; i < maxSlots; i++) {
-    const start = Math.floor((i * n) / maxSlots);
-    const end = Math.floor(((i + 1) * n) / maxSlots);
-    let up = 0;
-    for (let j = start; j < end; j++) {
-      if (samples[j]!.outcome === "up") up++;
-    }
-    slots.push({
-      startMs: samples[start]!.checked_at_ms,
-      endMs: samples[end - 1]!.checked_at_ms,
-      samples: samples.slice(start, end),
-      total: end - start,
-      up,
-      tone: up === end - start ? "ok" : up === 0 ? "bad" : "warn",
-    });
-  }
-  return slots;
-}
-
-export function round1(value: number): number {
-  return Math.round(value * 10) / 10;
-}
-
-export function buildLatencySeries(
-  samples: readonly Sample[],
-  width: number,
-  height: number,
-  pad: { top: number; right: number; bottom: number; left: number },
-) {
-  const plotW = Math.max(1, width - pad.left - pad.right);
-  const plotH = Math.max(1, height - pad.top - pad.bottom);
-
-  const maxY = niceScaleMax(Math.max(...samples.map((s) => s.duration_ms)));
-  const startMs = samples[0]?.checked_at_ms ?? 0;
-  const endMs = samples.at(-1)?.checked_at_ms ?? 0;
-  const span = endMs - startMs;
-
-  const y = (value: number) => round1(pad.top + plotH - (value / maxY) * plotH);
-  const points = samples.map((sample, idx) => {
-    const fraction =
-      samples.length === 1 ? 0.5 : span > 0 ? (sample.checked_at_ms - startMs) / span : idx / (samples.length - 1);
-    return { x: round1(pad.left + fraction * plotW), y: y(sample.duration_ms), sample };
-  });
-
-  const linePath = points
-    .map((p, i) =>
-      p.sample.outcome === "up" ? `${points[i - 1]?.sample.outcome === "up" ? "L" : "M"}${p.x} ${p.y}` : "",
-    )
-    .join(" ")
-    .trim();
-  const yTicks = [maxY, Math.round(maxY / 2), 0].map((value) => ({ value, y: y(value) }));
-
-  return { yTicks, points, linePath, startMs, endMs };
+export function formatExpectedStatus(codes: readonly number[] | null): string {
+  return codes ? codes.join(", ") : "2xx (default)";
 }

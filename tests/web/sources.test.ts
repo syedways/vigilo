@@ -1,8 +1,8 @@
 // @vitest-environment happy-dom
 import { describe, expect, it } from "bun:test";
-import { initSources, isSources } from "../../web/sources";
+import { isSources } from "../../web/sources";
 import { dateFormats, localTime, relativeTime } from "../../web/time";
-import { createDomHarness, jsonResponse } from "./fixtures";
+import { createDomHarness, jsonResponse, nextTurn } from "./fixtures";
 
 it("formats local midnight and distinguishes the repeated hour by offset", () => {
   const ny = dateFormats("en-US", "America/New_York");
@@ -43,214 +43,198 @@ describe("Live Sources", () => {
       ...[{ source: "other" }, { observed_at_ms: 1501 }, { run_id: "" }, { outcome: "healthy" },
         { exit_status: 256 }, { stage: "X" }, { evidence: {} }].map(patch => ({ latest: { ...latest, ...patch } })),
     ]) expect(valid(change), JSON.stringify(change)).toBe(false);
+    expect(isSources({ sources: [nas], extra: true })).toBe(false);
     for (const sources of [
-      [unused, nas], [nas, nas], [{ ...nas, last_report_at_ms: null }], [{ ...unused, last_report_at_ms: 1 }],
+      [{ ...nas, extra: true }], [unused, nas], [nas, nas], [{ ...nas, last_report_at_ms: null }], [{ ...unused, last_report_at_ms: 1 }],
       [{ ...unused, id: "server" }], [{ ...nas, checks: [backup, backup] }],
       [nas, { ...unused, checks: [{ ...backup, latest: null, last_success_at_ms: null }] }],
     ]) expect(isSources({ sources })).toBe(false);
   });
 
+  it("checks conflicting deadlines across sources against one server clock", () => {
+    const check = {
+      ...backup, id: "copy", latest: null, last_success_at_ms: null, missing: false, stale: false,
+      report_due_at_ms: backup.success_due_at_ms, success_due_at_ms: null,
+    };
+    const remote = { ...unused, checks: [check] };
+    expect(isSources({ sources: [remote] })).toBe(true);
+    expect(isSources({ sources: [nas, remote] })).toBe(false);
+  });
+
   it("brings a new failure or deadline breach into the source summary", async () => {
-    const ui = createDomHarness("sources");
-    ui.main.innerHTML = "<div data-vigilo-sources></div>";
-    const quiet = Array.from({ length: 10 }, (_, i) => ({
-      ...backup, id: "a" + i, latest: null, last_success_at_ms: null, missing: false, stale: false,
+    using ui = createDomHarness("sources");
+    const quiet = {
+      ...backup, latest: null, last_success_at_ms: null, missing: false, stale: false,
       report_due_at_ms: 5000, success_due_at_ms: null,
-    }));
-    let last: object = { ...quiet[0], id: "backup" };
-    const live = initSources(document, async () => jsonResponse({ sources: [{ ...nas, checks: [...quiet, last] }] }))!;
-    try {
+    };
+    const others = Array.from({ length: 10 }, (_, i) => ({ ...quiet, id: "a" + i }));
+    let last: object = quiet;
+    const live = ui.start(async () => jsonResponse({ sources: [{ ...nas, checks: [...others, last] }] }));
+    await live.refresh();
+    const row = () => ui.get('[data-check-id="backup"]');
+    expect(row().hidden).toBe(true);
+    for (const [change, evidence] of [
+      [{ latest }, "failure"],
+      [{ missing: true, report_due_at_ms: 2000 }, "Missing report"],
+      [{ stale: true, success_due_at_ms: 3000 }, "Success overdue"],
+    ] as const) {
+      last = { ...quiet, ...change };
       await live.refresh();
-      const row = () => ui.main.querySelector<HTMLElement>('[data-check-id="backup"]')!;
-      expect(row().hidden).toBe(true);
-      for (const change of [
-        { latest }, { missing: true, report_due_at_ms: 2000 }, { stale: true, success_due_at_ms: 3000 },
-      ]) {
-        last = { ...quiet[0], id: "backup", ...change };
-        await live.refresh();
-        expect(row().hidden).toBe(false);
-      }
-      last = { ...backup, latest: { ...latest, outcome: "success", stage: undefined, exit_status: undefined }, last_success_at_ms: 1000 };
-      await live.refresh();
-      expect(row().querySelector("td")?.textContent).toBe("success");
-      expect(row().querySelector("th")?.textContent).toContain("Missing report");
-      expect(row().querySelector("th")?.textContent).toContain("Success overdue");
-      expect(row().querySelectorAll("td:nth-last-child(-n+2) time")).toHaveLength(2);
-      const stamp=row().querySelector<HTMLDetailsElement>("td:last-child details")!;
-      stamp.open = true;
-      const summary = stamp.querySelector("summary")!;
-      summary.focus();
-      await live.refresh();
-      expect(document.activeElement).toBe(summary);
-      expect(row().querySelector("td:last-child details[open]")).toBe(stamp);
-      expect(stamp.querySelector("small")?.textContent).toBe(localTime(3000));
-      const heading = ui.main.querySelector("section h2")!;
-      const range = document.createRange();
-      range.selectNodeContents(heading);
-      const selection = document.getSelection()!;
-      selection.removeAllRanges();
-      selection.addRange(range);
-      await live.refresh();
-      expect(selection.toString()).toBe("nas");
-      selection.removeAllRanges();
-      const delivery = ui.main.querySelector<HTMLElement>("section > div .stamp summary")!;
-      delivery.focus();
-      await live.refresh();
-      expect(document.activeElement).toBe(delivery);
-      summary.focus();
-      last = { ...quiet[0], id: "backup" };
-      await live.refresh();
-      expect(row().hidden).toBe(true);
-      expect(document.activeElement).toBe(ui.main.querySelector(".show-more"));
-      last = backup;
-      await live.refresh();
-      row().querySelector("summary")!.focus();
-      last = { ...backup, latest: null, last_success_at_ms: null };
-      await live.refresh();
-      expect(document.activeElement).toBe(row().querySelector("a"));
-      delivery.focus();
-      ui.triggerPopState("/sources?q=absent#main-content");
-      expect(document.activeElement?.id).toBe("source-search");
-      expect(ui.main.querySelector<HTMLInputElement>("#source-search")!.value).toBe("absent");
-      expect(row()).toBeNull();
-      ui.triggerPopState("/sources");
+      expect(ui.live.textContent).toContain("Live");
       expect(row().hidden).toBe(false);
-    } finally {
-      live.destroy();
-      ui.restoreGlobal();
+      expect(row().textContent).toContain(evidence);
     }
+    last = { ...backup, latest: { ...latest, outcome: "success", stage: undefined, exit_status: undefined }, last_success_at_ms: 1000 };
+    await live.refresh();
+    expect(row().querySelector("td")?.textContent).toBe("success");
+    expect(row().querySelector("th")?.textContent).toContain("Missing report");
+    expect(row().querySelector("th")?.textContent).toContain("Success overdue");
+    expect(row().querySelectorAll("td:nth-last-child(-n+2) time")).toHaveLength(2);
+    const stamp = ui.get<HTMLDetailsElement>("td:last-child details", row());
+    stamp.open = true;
+    const summary = ui.get("summary", stamp);
+    summary.focus();
+    await live.refresh();
+    expect(document.activeElement).toBe(summary);
+    expect(row().querySelector("td:last-child details[open]")).toBe(stamp);
+    expect(stamp.querySelector("small")?.textContent).toBe(localTime(3000));
+    const selection = document.getSelection()!;
+    selection.selectAllChildren(ui.get("section h2"));
+    await live.refresh();
+    expect(selection.toString()).toBe("nas");
+    selection.removeAllRanges();
+    const delivery = ui.get("section > div .stamp summary");
+    delivery.focus();
+    await live.refresh();
+    expect(document.activeElement).toBe(delivery);
+    summary.focus();
+    last = quiet;
+    await live.refresh();
+    expect(row().hidden).toBe(true);
+    expect(document.activeElement).toBe(ui.main.querySelector(".show-more"));
+    last = backup;
+    await live.refresh();
+    ui.get("summary", row()).focus();
+    last = { ...backup, latest: null, last_success_at_ms: null };
+    await live.refresh();
+    expect(document.activeElement).toBe(row().querySelector("a"));
+    delivery.focus();
+    ui.triggerPopState("/sources?q=absent#main-content");
+    expect(document.activeElement?.id).toBe("source-search");
+    expect(ui.get<HTMLInputElement>("#source-search").value).toBe("absent");
+    expect(ui.main.querySelector('[data-check-id="backup"]')).toBeNull();
+    ui.triggerPopState("/sources");
+    expect(row().hidden).toBe(false);
   });
 
   it("separates source run evidence from stable check metadata", async () => {
-    const ui = createDomHarness("sources");
-    ui.main.innerHTML = "<div data-vigilo-sources></div>";
+    using ui = createDomHarness("sources");
     const current = { ...latest };
-    const live = initSources(document, async () => jsonResponse({ sources: [{ ...nas, checks: [{ ...backup, latest: current }] }] }))!;
+    const live = ui.start(async () => jsonResponse({ sources: [{ ...nas, checks: [{ ...backup, latest: current }] }] }));
     const selection = document.getSelection()!;
-    try {
+    await live.refresh();
+    for (const selector of ["a", "td:nth-child(4)"]) {
+      selection.selectAllChildren(ui.get(selector));
+      expect(selection.toString()).toBe(selector === "a" ? "backup" : "copy exit 23");
+      current.run_id += "a";
       await live.refresh();
-      for (const selector of ["a", "td:nth-child(4)"]) {
-        const field = ui.main.querySelector(selector)!;
-        const range = document.createRange();
-        range.selectNodeContents(field);
-        selection.removeAllRanges();
-        selection.addRange(range);
-        expect(selection.toString()).toBe(selector === "a" ? "backup" : "copy exit 23");
-        current.run_id += "a";
-        await live.refresh();
-        expect(selection.toString()).toBe(selector === "a" ? "backup" : "");
-      }
-    } finally {
-      selection.removeAllRanges();
-      live.destroy();
-      ui.restoreGlobal();
+      expect(selection.toString()).toBe(selector === "a" ? "backup" : "");
     }
   });
 
   it("filters overdue checks independently of the outcome and restores focus if a row disappears", async () => {
-    const ui = createDomHarness("sources");
-    ui.main.innerHTML = "<div data-vigilo-sources></div>";
+    using ui = createDomHarness("sources");
     const skipped = { ...backup, id: "skip", latest: { ...latest, check: "skip", outcome: "skipped" },
       missing: false, report_due_at_ms: 4000 };
     const waiting = { ...backup, id: "wait", latest: null, last_success_at_ms: null, stale: false, success_due_at_ms: null };
     const checks = [backup, skipped, waiting];
-    const handle = initSources(document, async () => jsonResponse({ sources: [{ ...nas, checks }] }))!;
-    try {
-      await Bun.sleep(0);
-      const name = ui.main.querySelector('[data-check-id="backup"] th')!;
-      expect(name.textContent).toContain("Missing report");
-      expect(name.textContent).toContain("Success overdue");
-      expect(ui.main.querySelector('[data-check-id="backup"] td')?.textContent).toBe("failure");
-      for (const [label, ids] of [
-        ["Failures", ["backup"]], ["Missing reports", ["backup", "wait"]],
-        ["Overdue successes", ["backup", "skip"]], ["All", ["backup", "skip", "wait"]],
-      ] as const) {
-        [...ui.main.querySelectorAll("button")].find(button => button.textContent === label)!.click();
-        expect([...ui.main.querySelectorAll("a")].map(link => link.textContent)).toEqual(ids);
-      }
-      ui.main.querySelector("a")!.focus();
-      checks.shift();
-      await handle.refresh();
-      expect(document.activeElement?.id).toBe("source-search");
-    } finally {
-      handle.destroy();
-      ui.restoreGlobal();
+    const live = ui.start(async () => jsonResponse({ sources: [{ ...nas, checks }] }));
+    await nextTurn();
+    const name = ui.get('[data-check-id="backup"] th');
+    expect(name.textContent).toContain("Missing report");
+    expect(name.textContent).toContain("Success overdue");
+    expect(ui.main.querySelector('[data-check-id="backup"] td')?.textContent).toBe("failure");
+    for (const [label, ids] of [
+      ["Failures", ["backup"]], ["Missing reports", ["backup", "wait"]],
+      ["Overdue successes", ["backup", "skip"]], ["All", ["backup", "skip", "wait"]],
+    ] as const) {
+      [...ui.main.querySelectorAll("button")].find(button => button.textContent === label)!.click();
+      expect([...ui.main.querySelectorAll("a")].map(link => link.textContent)).toEqual([...ids]);
     }
+    ui.get("a").focus();
+    checks.shift();
+    await live.refresh();
+    expect(document.activeElement?.id).toBe("source-search");
   });
 
   it.each([401, 403])("keeps SSR and live filters through failed refreshes, then clears access on %i", async denied => {
-    const ui = createDomHarness("sources");
+    using ui = createDomHarness("sources");
     const iso = "2026-11-01T05:30:00.123Z";
     ui.main.innerHTML = `<div data-vigilo-sources><time datetime="${iso}">${iso} UTC</time>private</div>`;
     let response = jsonResponse({}, 503);
     let polls = 0;
-    const handle = initSources(document, async () => { polls++; return response; })!;
+    const live = ui.start(async () => { polls++; return response; });
     const click = (name: string) => [...document.querySelectorAll("button")].find(b => b.textContent === name)!.click();
-    try {
-      await Bun.sleep(0);
-      expect(ui.main.querySelector("time")!.textContent).toBe(localTime(Date.parse(iso)));
-      expect(ui.main.querySelector("time")!.getAttribute("datetime")).toBe(iso);
-      expect(ui.live.textContent).toContain("Disconnected");
-      if (denied === 401) {
-        response = jsonResponse({ sources: [] });
-        await handle.refresh();
-        expect(ui.main.textContent).toContain("No sources configured.");
-        response = jsonResponse({ sources: [nas, unused] });
-        await handle.refresh();
-        expect(ui.main.querySelectorAll("section[data-source]:not(:has(table))")).toHaveLength(1);
-        const emptySource = ui.main.querySelector('[data-source="unused"]')!;
-        expect(emptySource.textContent).toContain("No expected checks.");
-        expect(emptySource.textContent).not.toContain("Last delivery");
-        const search = ui.main.querySelector("input")!;
-        search.value = "BaCK";
-        search.dispatchEvent(new Event("input"));
-        expect(ui.main.textContent).not.toContain("unused");
-        for (const name of ["Missing reports", "Overdue successes", "Failures"]) {
-          click(name);
-          expect(ui.main.textContent).toContain("copy exit 23");
-        }
-        const link = ui.main.querySelector("a")!;
-        link.focus();
-        response = jsonResponse({ sources: [unused, nas] });
-        await handle.refresh();
-        expect(document.activeElement).toBe(link);
-        expect(ui.live.textContent).toContain("Disconnected");
-        response = jsonResponse({ sources: [nas, unused] });
-        await handle.refresh();
-        expect(ui.live.textContent).toContain("Live");
-        expect(document.activeElement?.textContent).toBe("backup");
-        expect(search.value).toBe("BaCK");
-        expect(ui.main.querySelector('[aria-pressed=true]')?.textContent).toBe("Failures");
-        click("Pause");
-        response = jsonResponse({ sources: [unused] });
-        click("Refresh");
-        await Bun.sleep(0);
-        expect(ui.main.textContent).toContain("No sources match");
-        expect(ui.live.textContent).toContain("Resume");
-        response = jsonResponse({ sources: [nas] });
-        click("Resume");
-        await Bun.sleep(0);
+    await nextTurn();
+    expect(ui.get("time").textContent).toBe(localTime(Date.parse(iso)));
+    expect(ui.get("time").getAttribute("datetime")).toBe(iso);
+    expect(ui.live.textContent).toContain("Disconnected");
+    if (denied === 401) {
+      response = jsonResponse({ sources: [] });
+      await live.refresh();
+      expect(ui.main.textContent).toContain("No sources configured.");
+      response = jsonResponse({ sources: [nas, unused] });
+      await live.refresh();
+      expect(ui.main.querySelectorAll("section[data-source]:not(:has(table))")).toHaveLength(1);
+      const emptySource = ui.get('[data-source="unused"]');
+      expect(emptySource.textContent).toContain("No expected checks.");
+      expect(emptySource.textContent).not.toContain("Last delivery");
+      const search = ui.get<HTMLInputElement>("input");
+      search.value = "BaCK";
+      search.dispatchEvent(new Event("input"));
+      expect(ui.main.textContent).not.toContain("unused");
+      for (const name of ["Missing reports", "Overdue successes", "Failures"]) {
+        click(name);
         expect(ui.main.textContent).toContain("copy exit 23");
       }
-      response = jsonResponse({}, denied);
-      await handle.refresh();
-      expect(ui.live.textContent).toContain("Sign in required");
-      const count = polls;
-      ui.setVisibility("hidden");
-      ui.setVisibility("visible");
-      await handle.refresh();
-      expect(polls).toBe(count);
-      expect(ui.main.textContent).toBe("");
-    } finally {
-      handle.destroy();
-      ui.restoreGlobal();
+      const link = ui.get("a");
+      link.focus();
+      response = jsonResponse({ sources: [unused, nas] });
+      await live.refresh();
+      expect(document.activeElement).toBe(link);
+      expect(ui.live.textContent).toContain("Disconnected");
+      response = jsonResponse({ sources: [nas, unused] });
+      await live.refresh();
+      expect(ui.live.textContent).toContain("Live");
+      expect(document.activeElement?.textContent).toBe("backup");
+      expect(search.value).toBe("BaCK");
+      expect(ui.main.querySelector('[aria-pressed=true]')?.textContent).toBe("Failures");
+      click("Pause");
+      response = jsonResponse({ sources: [unused] });
+      click("Refresh");
+      await nextTurn();
+      expect(ui.main.textContent).toContain("No sources match");
+      expect(ui.live.textContent).toContain("Resume");
+      response = jsonResponse({ sources: [nas] });
+      click("Resume");
+      await nextTurn();
+      expect(ui.main.textContent).toContain("copy exit 23");
     }
+    response = jsonResponse({}, denied);
+    await live.refresh();
+    expect(ui.live.textContent).toContain("Sign in required");
+    const count = polls;
+    ui.setVisibility("hidden");
+    ui.setVisibility("visible");
+    await live.refresh();
+    expect(polls).toBe(count);
+    expect(ui.main.textContent).toBe("");
   });
 });
 
-it("keeps relative times directional at unit boundaries",()=>{
-  expect(relativeTime(0,7200000)).toBe("2 hours ago");
-  expect(relativeTime(900000,0)).toBe("in 15 minutes");
-  expect(relativeTime(1,1001)).toBe("1 second ago");
-  expect(relativeTime(99,99)).toBe("now");
+it("keeps relative times directional at unit boundaries", () => {
+  expect(relativeTime(0, 7_200_000)).toBe("2 hours ago");
+  expect(relativeTime(900_000, 0)).toBe("in 15 minutes");
+  expect(relativeTime(1, 1_001)).toBe("1 second ago");
+  expect(relativeTime(99, 99)).toBe("now");
 });

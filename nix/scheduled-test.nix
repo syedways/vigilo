@@ -58,6 +58,12 @@ in
       cores = 2;
     };
     boot.kernel.sysctl."vm.panic_on_oom" = lib.mkForce 0;
+    # Exercise the real recurring timer without adding fleet jitter to each transition.
+    # The module check covers the production scheduling settings.
+    systemd.timers.vigilo-check-ready.timerConfig = {
+      RandomizedDelaySec = lib.mkForce "0";
+      AccuracySec = lib.mkForce "1ms";
+    };
     systemd.tmpfiles.rules = [
       "d /data 0700 root root -"
       "d /data/backup 0700 root root -"
@@ -130,6 +136,23 @@ in
         )
         return machine.wait_until_succeeds(f"{source} | {jq} -er '{expected}'", timeout=timeout).strip()
 
+    def check_siblings(siblings):
+        accounts = []
+        for name in siblings:
+            output = "size" if name == "packaged" else name
+            result = json.loads(machine.succeed(f"{launcher} run {name}"))
+            assert result == {"status": "healthy", "outputs": {output: "healthy"}}, result
+            account = machine.succeed(f"cat /etc/vigilo/checks/{name}/account").strip()
+            accounts.append(machine.succeed(f"id -u {account}").strip())
+        assert len(set(accounts)) == len(accounts) and "0" not in accounts, accounts
+        code, result = machine.execute(f"{launcher} run invalid")
+        assert code == 2 and json.loads(result)["status"] == "unavailable", (code, result)
+
+        # manually start the documented check with a readable but empty index
+        machine.succeed("truncate -s 0 ${index}")
+        machine.fail("systemctl start vigilo-check-nonempty.service")
+        machine.succeed("systemctl show -p ExecMainStatus --value vigilo-check-nonempty.service | grep -x 1")
+
     machine.start()
     machine.wait_for_unit("multi-user.target")
     machine.wait_for_unit(f"{unit}.timer")
@@ -142,20 +165,28 @@ in
     machine.fail(f"systemctl cat {unit}.service | grep LoadCredential")
     machine.fail("systemctl cat vigilo-collect-nas.service")
     machine.fail(f"systemctl cat {unit}.service | grep vigilo-record")
-    machine.fail(f"{launcher} run unknown")
-    machine.fail(f"{launcher} run ../ready")
+    for name, expected in [("unknown", "not installed"), ("../ready", "invalid check name")]:
+        code, diagnostic = machine.execute(f"{launcher} run {name} 2>&1")
+        assert code == 2 and expected in diagnostic, (name, code, diagnostic)
 
     # a blocked reporter must not replace its check's result or a sibling's
     machine.succeed("mkdir /var/lib/vigilo-reports-other/queue.db", "systemctl start vigilo-check-blocked")
     machine.succeed("journalctl -u vigilo-check-blocked | grep 'script reports pending'")
     code, diagnostic = machine.execute(f"{launcher} recover 2>&1")
     assert code == 2 and "cannot queue script report" in diagnostic, diagnostic
-    # the timer must keep scheduling after both kinds of failure
+
+    # The timer must keep scheduling after both kinds of failure.
     reported("healthy", "passed")
     machine.succeed("""echo '{"ready":false}' > ${status}""")
+
+    # Run sibling services together while the timer checks its separate status file.
+    siblings = ["nonempty", "standalone", "packaged", "direct"]
+    machine.succeed("systemctl start " + " ".join(f"vigilo-check-{name}.service" for name in siblings))
     reported("unhealthy", "failed")
-    # a denied host input prevents observation, even if its contents would pass
+
+    # A denied host input prevents observation, even if its contents would pass.
     machine.succeed("""echo '{"ready":true}' > /data/moved""", "ln -sf /data/moved ${status}")
+    check_siblings(siblings)
     reported("unavailable", "refused")
     machine.succeed("mv -Tf /data/moved ${status}")
     before = reported("healthy", "passed")
@@ -192,24 +223,5 @@ in
     journal = machine.succeed(f"journalctl -b -u {unit}.service -o cat")
     assert '"status":"unavailable"' in journal
     assert "private-output" not in journal and "private-error" not in journal
-
-    # simultaneous timers use independent execution identities and shared slots
-    siblings = ["nonempty", "standalone", "packaged", "direct"]
-    machine.succeed("systemctl start " + " ".join(f"vigilo-check-{name}.service" for name in siblings))
-    accounts = []
-    for name in siblings:
-        output = "size" if name == "packaged" else name
-        result = json.loads(machine.succeed(f"{launcher} run {name}"))
-        assert result == {"status": "healthy", "outputs": {output: "healthy"}}, result
-        account = machine.succeed(f"cat /etc/vigilo/checks/{name}/account").strip()
-        accounts.append(machine.succeed(f"id -u {account}").strip())
-    assert len(set(accounts)) == len(accounts) and "0" not in accounts, accounts
-    code, result = machine.execute(f"{launcher} run invalid")
-    assert code == 2 and json.loads(result)["status"] == "unavailable", (code, result)
-
-    # manually start the documented check with a readable but empty index
-    machine.succeed("truncate -s 0 ${index}")
-    machine.fail("systemctl start vigilo-check-nonempty.service")
-    machine.succeed("systemctl show -p ExecMainStatus --value vigilo-check-nonempty.service | grep -x 1")
   '';
 }

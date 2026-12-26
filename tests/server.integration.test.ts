@@ -1,9 +1,31 @@
 import { Database } from "bun:sqlite";
 import { describe, expect, it } from "bun:test";
-import { chmod, mkdtempDisposable } from "node:fs/promises";
+import { chmod } from "node:fs/promises";
 import { join } from "node:path";
 
-import { certificate, waitFor, checkServer, fixturePrefix, tcpClient, readinessLine, request, runVigilo, testTimeoutMs, writeConfig, writeToml } from "./fixtures";
+import type { CheckInfo, HistoryPage, Sample } from "../web/model";
+import {
+  certificate, checkServer, delayResponse, readinessLine, request, runVigilo, tcpClient, tcpListener, temporaryDirectory,
+  testTimeoutMs, waitFor, waitUntil, writeConfig, writeToml,
+} from "./fixtures";
+import { reader, readFrom } from "./openapi";
+
+function ipv6Listener() {
+  try {
+    return tcpListener("::1");
+  } catch (error) {
+    if (error instanceof Error && "code" in error && ["EADDRNOTAVAIL", "EAFNOSUPPORT"].includes(String(error.code))) return;
+    throw error;
+  }
+}
+
+function waitForSamples(address: string, count: number) {
+  const read = readFrom(address);
+  return waitFor(async () => {
+    const { checks }: { checks: CheckInfo<Sample>[] } = await read("/checks");
+    return checks.length === count && checks.every(check => check.latest !== null) ? checks : undefined;
+  }, `samples for all ${count} probes`, 4_000);
+}
 
 describe("Server integration", () => {
   it("advertises the server command syntax", () => {
@@ -12,7 +34,7 @@ describe("Server integration", () => {
   }, testTimeoutMs);
 
   it("checks config without opening the password file", async () => {
-    await using fixture = await mkdtempDisposable(fixturePrefix);
+    await using fixture = await temporaryDirectory();
     const configPath = await writeConfig(fixture.path, {
       admin: { username: "admin", password_file: join(fixture.path, "missing-password") },
     });
@@ -24,9 +46,9 @@ describe("Server integration", () => {
   }, 2 * testTimeoutMs);
 
   it("serves health requests and shuts down cleanly on SIGTERM", async () => {
-    await using fixture = await mkdtempDisposable(fixturePrefix);
+    await using fixture = await temporaryDirectory();
     const configPath = await writeConfig(fixture.path, { auth: "none" });
-    await checkServer(configPath, "SIGTERM", async (address) => {
+    await checkServer(configPath, async (address) => {
       const health = await request(address, "/healthz");
       expect(health.status).toBe(200);
       expect(health.body).toBe("ok\n");
@@ -47,7 +69,7 @@ describe("Server integration", () => {
   }, testTimeoutMs);
 
   it("serves the overview after authentication and keeps health public", async () => {
-    await using fixture = await mkdtempDisposable(fixturePrefix);
+    await using fixture = await temporaryDirectory();
     const password = "integration-test-password";
     const passwordPath = join(fixture.path, "admin-password");
     await Bun.write(passwordPath, `${password}\n`);
@@ -55,7 +77,7 @@ describe("Server integration", () => {
       admin: { username: "admin", password_file: passwordPath },
     });
 
-    await checkServer(configPath, "SIGTERM", async (address) => {
+    await checkServer(configPath, async (address) => {
       expect((await request(address, "/healthz")).status).toBe(200);
       expect((await request(address, "/readyz")).status).toBe(200);
       expect((await request(address, "/api/v1/readiness")).status).toBe(401);
@@ -90,14 +112,14 @@ describe("Server integration", () => {
   }, testTimeoutMs);
 
   it("serves HTTPS with the configured certificate and key", async () => {
-    await using fixture = await mkdtempDisposable(fixturePrefix);
+    await using fixture = await temporaryDirectory();
     const { certPath, keyPath } = await certificate(fixture.path);
     const configPath = await writeConfig(fixture.path, {
       auth: "none",
       tls: { certificate_file: certPath, key_file: keyPath },
     });
 
-    await checkServer(configPath, "SIGTERM", async (address) => {
+    await checkServer(configPath, async (address) => {
       expect(new URL(address).protocol).toBe("https:");
       const health = await request(address, "/healthz", {
         tls: { ca: Bun.file(certPath), rejectUnauthorized: true },
@@ -108,19 +130,19 @@ describe("Server integration", () => {
   }, 45_000);
 
   it("shuts down cleanly on SIGINT", async () => {
-    await using fixture = await mkdtempDisposable(fixturePrefix);
+    await using fixture = await temporaryDirectory();
     const dbPath = join(fixture.path, "unused.db");
     const configPath = await writeConfig(fixture.path, { auth: "none", storage: { path: dbPath } });
-    await checkServer(configPath, "SIGINT", async (address) => {
+    await checkServer(configPath, async (address) => {
       const checks = await request(address, "/checks");
       expect(checks.status).toBe(200);
       expect(checks.body).toContain("No checks configured.");
-    });
+    }, { signal: "SIGINT" });
     expect(await Bun.file(dbPath).exists()).toBe(false);
   }, testTimeoutMs);
 
   it("refuses to send any active local credential to the observer", async () => {
-    await using fixture = await mkdtempDisposable(fixturePrefix);
+    await using fixture = await temporaryDirectory();
     const dir = fixture.path;
     const token_file = join(dir, "outbound");
     const local = join(dir, "local");
@@ -149,7 +171,7 @@ describe("Server integration", () => {
   }, testTimeoutMs);
 
   it("lets a second server notify on a missing heartbeat and recover after restart", async () => {
-    await using fixture = await mkdtempDisposable(fixturePrefix);
+    await using fixture = await temporaryDirectory();
     const dir = fixture.path;
     const token_file = join(dir, "token");
     const password_file = join(dir, "admin");
@@ -175,7 +197,7 @@ describe("Server integration", () => {
       } },
       notifications: { hook: { kind: "webhook", method: "POST", url: sink.url.href } },
     });
-    await checkServer(observer, "SIGTERM", async server_url => {
+    await checkServer(observer, async server_url => {
       const primary = await writeToml(dir, "primary.toml", { server: {
         listen: "127.0.0.1:0", admin: { username: "admin", password_file },
         readers: { all: { token_file: reader_file, scopes: ["monitoring", "incidents", "actions"] } },
@@ -184,7 +206,7 @@ describe("Server integration", () => {
         readiness: { interval: "1s" },
         heartbeat: { server_url, token_file, source: "primary", check: "progress", interval: "1s" },
       } });
-      await checkServer(primary, "SIGTERM", async address => {
+      await checkServer(primary, async address => {
         expect(await request(address, "/readyz")).toMatchObject({ status: 200, body: "ok\n" });
         expect((await request(address, "/api/v1/readiness")).status).toBe(401);
         expect((await request(address, "/api/v1/readiness", {
@@ -209,16 +231,16 @@ describe("Server integration", () => {
         });
         expect(events).toEqual([]);
       });
-      await waitFor(async () => events[0], "observer outage notification", 12_000);
-      await checkServer(primary, "SIGTERM", async () => {
-        await waitFor(async () => events[1], "observer recovery notification");
+      await waitFor(() => events[0], "observer outage notification", 12_000);
+      await checkServer(primary, async () => {
+        await waitFor(() => events[1], "observer recovery notification");
         expect(events).toEqual(["incident:1:open:hook", "incident:1:recover:hook"]);
       });
-    }, 2 * testTimeoutMs);
+    }, { timeout: 2 * testTimeoutMs });
   }, 2 * testTimeoutMs);
 
   it("keeps authenticated HTTP check history across a restart", async () => {
-    await using fixture = await mkdtempDisposable(fixturePrefix);
+    await using fixture = await temporaryDirectory();
     let status = 200;
     using target = Bun.serve({
       hostname: "127.0.0.1",
@@ -235,22 +257,10 @@ describe("Server integration", () => {
     });
     const route = "/api/v1/checks/site/history";
     const headers = { authorization: `Basic ${btoa(`admin:${password}`)}` };
-    type Sample = {
-      source: string;
-      checked_at_ms: number;
-      duration_ms: number;
-      outcome: string;
-      reason: string | null;
-      status_code: number | null;
-      tls_expires_at_ms: number | null;
-      detail: string | null;
-    };
-
-    async function history(address: string): Promise<Sample[]> {
-      const response = await request(address, route, { headers });
-      expect(response.status).toBe(200);
-      expect(response.headers.get("cache-control")).toBe("no-store");
-      return JSON.parse(response.body).samples;
+    const { read } = reader(headers.authorization);
+    async function history(address: string) {
+      const page: HistoryPage = await read(address, "/checks/site/history");
+      return page.samples;
     }
 
     function waitForSample(address: string, code: number) {
@@ -258,25 +268,20 @@ describe("Server integration", () => {
     }
 
     let beforeRestart: Sample[] = [];
-    await checkServer(configPath, "SIGTERM", async (address) => {
+    await checkServer(configPath, async (address) => {
       expect((await request(address, route)).status).toBe(401);
       expect((await request(address, "/checks")).status).toBe(401);
       expect((await request(address, route, { method: "POST", headers })).status).toBe(405);
       expect((await request(address, "/api/v1/checks/unknown/history", { headers })).status).toBe(404);
       const up = await waitForSample(address, 200);
-      expect(up.source).toBe("server");
-      expect(up.outcome).toBe("up");
-      expect(up.reason).toBeNull();
-      expect(up.detail).toBeNull();
+      expect(up).toMatchObject({ source: "server", outcome: "up", reason: null, detail: null });
       status = 503;
       const down = await waitForSample(address, 503);
-      expect(down.outcome).toBe("down");
-      expect(down.reason).toBe("unexpected_response");
-      expect(down.detail).toBe("unexpected HTTP status 503");
+      expect(down).toMatchObject({ outcome: "down", reason: "unexpected_response", detail: "unexpected HTTP status 503" });
       expect(down.duration_ms).toBeGreaterThanOrEqual(0);
       beforeRestart = [up, down];
     });
-    await checkServer(configPath, "SIGTERM", async (address) => {
+    await checkServer(configPath, async (address) => {
       expect(await history(address)).toEqual(expect.arrayContaining(beforeRestart));
       const overview = await request(address, "/", { headers });
       expect(overview.body).toContain("href='/checks'");
@@ -295,11 +300,11 @@ describe("Server integration", () => {
   }, testTimeoutMs);
 
   it("refuses to start with a newer history schema without switching it to WAL", async () => {
-    await using fixture = await mkdtempDisposable(fixturePrefix);
+    await using fixture = await temporaryDirectory();
     const dbPath = join(fixture.path, "checks.db");
     {
       using database = new Database(dbPath);
-      database.run("PRAGMA user_version = 9");
+      database.run("PRAGMA user_version = 10");
     }
     await chmod(dbPath, 0o600);
     const configPath = await writeConfig(fixture.path, {
@@ -313,18 +318,14 @@ describe("Server integration", () => {
     expect(stdout).not.toMatch(readinessLine);
 
     using database = new Database(dbPath, { readonly: true });
-    expect(database.query("PRAGMA user_version").get()).toEqual({ user_version: 9 });
+    expect(database.query("PRAGMA user_version").get()).toEqual({ user_version: 10 });
     expect(database.query("PRAGMA journal_mode").get()).toEqual({ journal_mode: "delete" });
     expect(database.query("SELECT name FROM sqlite_schema WHERE type = 'table'").all()).toEqual([]);
   }, testTimeoutMs);
 
   it("reports a bind failure before announcing readiness", async () => {
-    await using fixture = await mkdtempDisposable(fixturePrefix);
-    using occupied = Bun.listen({
-      hostname: "127.0.0.1",
-      port: 0,
-      socket: { data() {} },
-    });
+    await using fixture = await temporaryDirectory();
+    using occupied = tcpListener();
     const configPath = await writeConfig(fixture.path, { auth: "none" }, occupied.port);
     const { stdout, stderr } = runVigilo(["server", configPath], 1);
     expect(stderr).toContain("listen");
@@ -333,11 +334,11 @@ describe("Server integration", () => {
   }, testTimeoutMs);
 
   it("enforces the configured HTTP timeout", async () => {
-    await using fixture = await mkdtempDisposable(fixturePrefix);
+    await using fixture = await temporaryDirectory();
     using target = Bun.serve({
       hostname: "127.0.0.1", port: 0,
-      async fetch() {
-        await Bun.sleep(200);
+      async fetch(req) {
+        await delayResponse(req, 200);
         return new Response("late");
       },
     });
@@ -345,17 +346,21 @@ describe("Server integration", () => {
       auth: "none", storage: { path: join(fixture.path, "probes.db") },
       checks: { slow: { url: target.url.href, interval: "1h", timeout: "40ms" } },
     });
-    await checkServer(config, "SIGTERM", async (address) => {
+    await checkServer(config, async (address) => {
       expect(await latest(address, "slow")).toMatchObject({ outcome: "down", reason: "timeout", status_code: null });
     });
   }, testTimeoutMs);
 
-  function latest(address: string, id: string) {
-    return waitFor(async () => JSON.parse((await request(address, "/api/v1/checks/" + id)).body).latest ?? undefined, id);
+  function latest(address: string, id: string, timeout?: number) {
+    const read = readFrom(address);
+    return waitFor(async () => {
+      const { latest }: CheckInfo<Sample> = await read(`/checks/${id}`);
+      return latest ?? undefined;
+    }, id, timeout);
   }
 
   it("records verified TLS expiry and classifies untrusted TLS failures", async () => {
-    await using fixture = await mkdtempDisposable(fixturePrefix);
+    await using fixture = await temporaryDirectory();
     const { certPath, keyPath } = await certificate(fixture.path);
     using target = Bun.serve({
       hostname: "127.0.0.1",
@@ -369,100 +374,61 @@ describe("Server integration", () => {
       checks: { https_site: { url: target.url.href, interval: "1h" } },
     });
 
-    await checkServer(
-      configPath,
-      "SIGTERM",
-      async (address) => {
-        const sample = await latest(address, "https_site");
-        expect(sample.outcome).toBe("up");
-        expect(sample.reason).toBeNull();
-        expect(sample.status_code).toBe(200);
-        expect(sample.tls_expires_at_ms).toBeGreaterThan(Date.now());
-        const page = (await request(address, "/checks?check=https_site")).body;
-        const expiryIso = new Date(sample.tls_expires_at_ms).toISOString();
-        expect(page).toContain(`<time datetime='${expiryIso}'>${expiryIso} UTC</time>`);
-      },
-      undefined,
-      { SSL_CERT_FILE: certPath },
-    );
-
-    const untrustedConfig = await writeToml(fixture.path, "untrusted.toml", {
-      server: {
-        listen: "127.0.0.1:0",
-        auth: "none",
-        storage: { path: join(fixture.path, "tls-untrusted.db") },
-        checks: { https_site: { url: target.url.href, interval: "1h" } },
-      },
-    });
-    await checkServer(untrustedConfig, "SIGTERM", async (address) => {
+    await checkServer(configPath, async (address) => {
       const sample = await latest(address, "https_site");
-      expect(sample.outcome).toBe("down");
-      expect(sample.reason).toBe("tls");
-      expect(sample.tls_expires_at_ms).toBeNull();
+      expect(sample).toMatchObject({ outcome: "up", reason: null, status_code: 200 });
+      if (sample.tls_expires_at_ms === null) throw new Error("missing certificate expiry");
+      expect(sample.tls_expires_at_ms).toBeGreaterThan(Date.now());
+      const page = (await request(address, "/checks?check=https_site")).body;
+      const expiryIso = new Date(sample.tls_expires_at_ms).toISOString();
+      expect(page).toContain(`<time datetime='${expiryIso}'>${expiryIso} UTC</time>`);
+    }, { env: { SSL_CERT_FILE: certPath } });
+
+    const untrustedConfig = await writeConfig(fixture.path, {
+      auth: "none",
+      storage: { path: join(fixture.path, "tls-untrusted.db") },
+      checks: { https_site: { url: target.url.href, interval: "1h" } },
+    });
+    await checkServer(untrustedConfig, async (address) => {
+      const sample = await latest(address, "https_site");
+      expect(sample).toMatchObject({ outcome: "down", reason: "tls", tls_expires_at_ms: null });
       expect((await request(address, "/checks?check=https_site")).body).toContain("<td>TLS</td>");
     });
   }, 45_000);
 
   it("probes IPv4 and IPv6 TCP listeners and classifies connection refused", async () => {
-    await using fixture = await mkdtempDisposable(fixturePrefix);
-    using v4 = Bun.listen({ hostname: "127.0.0.1", port: 0, socket: { data() {} } });
-
+    await using fixture = await temporaryDirectory();
+    using v4 = tcpListener();
+    using v6 = ipv6Listener();
     using client = await tcpClient(v4.port);
-    let v6: ReturnType<typeof Bun.listen> | undefined;
-    try {
-      v6 = Bun.listen({ hostname: "::1", port: 0, socket: { data() {} } });
-    } catch {
-      v6 = undefined;
-    }
-
-    try {
-      const checks: Record<string, unknown> = {
+    const config = await writeConfig(fixture.path, {
+      auth: "none",
+      storage: { path: join(fixture.path, "tcp.db") },
+      checks: {
         tcp_v4: { address: `127.0.0.1:${v4.port}`, interval: "1h" },
         tcp_closed: { address: `127.0.0.1:${client.localPort}`, interval: "1h" },
-      };
-      if (v6) {
-        checks.tcp_v6 = { address: `[::1]:${v6.port}`, interval: "1h" };
-      }
-      const configPath = await writeConfig(fixture.path, {
-        auth: "none",
-        storage: { path: join(fixture.path, "tcp.db") },
-        checks,
-      });
+        ...(v6 && { tcp_v6: { address: `[::1]:${v6.port}`, interval: "1h" } }),
+      },
+    });
 
-      await checkServer(configPath, "SIGTERM", async (address) => {
-        const items = await waitFor<Array<{ id: string; kind: string; latest: Record<string, unknown> | null }>>(
-          async () => {
-            const rows = JSON.parse((await request(address, "/api/v1/checks")).body).checks;
-            return rows.every((c: { latest: unknown }) => c.latest !== null) ? rows : undefined;
-          },
-          "TCP probe samples",
-          4_000,
-        );
-
-        const byId = Object.fromEntries(items.map((c) => [c.id, c]));
-        expect(byId.tcp_v4.kind).toBe("tcp");
-        expect(byId.tcp_v4.latest).toMatchObject({ outcome: "up", reason: null, status_code: null });
-        expect(byId.tcp_closed.latest).toMatchObject({
-          outcome: "down",
-          reason: "connect",
-          status_code: null,
-          detail: "connection refused",
-        });
-        if (v6) {
-          expect(byId.tcp_v6.latest).toMatchObject({ outcome: "up", reason: null, status_code: null });
-        }
-        const page = (await request(address, "/checks?check=tcp_closed")).body;
-        expect(page).toContain("<td>TCP</td>");
-        expect(page).toContain("<td>Connection failed</td>");
-        expect(page).toContain("<td>connection refused</td>");
+    await checkServer(config, async (address) => {
+      const items = await waitForSamples(address, v6 ? 3 : 2);
+      const byId = new Map(items.map(check => [check.id, check]));
+      const open = { kind: "tcp", latest: { outcome: "up", reason: null, status_code: null } };
+      expect(byId.get("tcp_v4")).toMatchObject(open);
+      if (v6) expect(byId.get("tcp_v6")).toMatchObject(open);
+      expect(byId.get("tcp_closed")?.latest).toMatchObject({
+        outcome: "down", reason: "connect", status_code: null, detail: "connection refused",
       });
-    } finally {
-      v6?.stop(true);
-    }
+      const page = (await request(address, "/checks?check=tcp_closed")).body;
+      expect(page).toContain("<td>TCP</td>");
+      expect(page).toContain("<td>Connection failed</td>");
+      expect(page).toContain("<td>connection refused</td>");
+    });
   }, testTimeoutMs);
 
   it("enforces startup grace without manufacturing successes", async () => {
-    await using fixture = await mkdtempDisposable(fixturePrefix);
+    await using fixture = await temporaryDirectory();
     using target = Bun.serve({
       hostname: "127.0.0.1",
       port: 0,
@@ -470,133 +436,111 @@ describe("Server integration", () => {
     });
     const configPath = await writeConfig(fixture.path, {
       auth: "none",
-      startup_grace: "300ms",
+      startup_grace: "1s",
       storage: { path: join(fixture.path, "grace.db") },
       checks: { site: { url: target.url.href, interval: "1h" } },
     });
 
-    await checkServer(configPath, "SIGTERM", async (address) => {
-      const duringGrace = JSON.parse((await request(address, "/api/v1/server")).body);
-      expect(duringGrace.startup_grace_ms).toBe(300);
-      expect(duringGrace.in_startup_grace).toBe(true);
-      const pending = JSON.parse((await request(address, "/api/v1/checks/site")).body);
-      expect(pending.latest).toBeNull();
-      expect(pending.stale).toBe(false);
-      expect((await request(address, "/checks")).body).toContain("Startup grace");
+    await checkServer(configPath, async (address) => {
+      const [server, site, page] = await Promise.all([
+        request(address, "/api/v1/server"),
+        request(address, "/api/v1/checks/site"),
+        request(address, "/checks"),
+      ]);
+      expect(JSON.parse(server.body)).toMatchObject({ startup_grace_ms: 1_000, in_startup_grace: true });
+      expect(JSON.parse(site.body)).toMatchObject({ latest: null, stale: false });
+      expect(page.body).toContain("Startup grace");
 
-      const detail = await waitFor(async () => {
-        const row = JSON.parse((await request(address, "/api/v1/checks/site")).body);
-        return row.latest !== null ? row : undefined;
-      }, "sample after startup grace", 3_000);
-
-      expect(detail.latest).toMatchObject({ outcome: "up", status_code: 200 });
-      const afterGrace = JSON.parse((await request(address, "/api/v1/server")).body);
-      expect(afterGrace.in_startup_grace).toBe(false);
+      expect(await latest(address, "site", 3_000)).toMatchObject({ outcome: "up", status_code: 200 });
+      expect(JSON.parse((await request(address, "/api/v1/server")).body)).toMatchObject({ in_startup_grace: false });
     });
   }, testTimeoutMs);
 
   it("bounds concurrent probes and isolates slow targets", async () => {
-    await using fixture = await mkdtempDisposable(fixturePrefix);
+    await using fixture = await temporaryDirectory();
     let active = 0;
     let maxSeen = 0;
+    let firstRequestAt: number | undefined;
+    const first = Promise.withResolvers<void>();
+    const second = Promise.withResolvers<void>();
     using target = Bun.serve({
       hostname: "127.0.0.1",
       port: 0,
       async fetch(req) {
+        firstRequestAt ??= performance.now();
         active += 1;
-        if (active > maxSeen) maxSeen = active;
+        maxSeen = Math.max(active, maxSeen);
         try {
-          if (new URL(req.url).pathname.startsWith("/slow")) {
-            await Bun.sleep(200);
-          }
+          const path = new URL(req.url).pathname;
+          if (path === "/slow1") await first.promise;
+          if (path === "/slow2") await second.promise;
           return new Response("ok", { status: 200 });
         } finally {
           active -= 1;
         }
       },
     });
-    const base = target.url.href.replace(/\/$/, "");
+    const base = target.url.origin;
     const configPath = await writeConfig(fixture.path, {
       auth: "none",
       max_concurrent_probes: 2,
       storage: { path: join(fixture.path, "bounded.db") },
       checks: {
-        slow_a: { url: `${base}/slow1`, interval: "1h" },
-        slow_b: { url: `${base}/slow2`, interval: "1h" },
+        a_slow: { url: `${base}/slow1`, interval: "1h" },
+        b_slow: { url: `${base}/slow2`, interval: "1h" },
         fast_a: { url: `${base}/fast1`, interval: "1h" },
         fast_b: { url: `${base}/fast2`, interval: "1h" },
       },
     });
 
-    await checkServer(configPath, "SIGTERM", async (address) => {
-      const checks = await waitFor<Array<{ id: string; latest: { outcome: string } | null }>>(
-        async () => {
-          const rows = JSON.parse((await request(address, "/api/v1/checks")).body).checks;
-          return rows.every((c: { latest: unknown }) => c.latest !== null) ? rows : undefined;
-        },
-        "bounded probe samples",
-        4_000,
-      );
-
+    await checkServer(configPath, async (address) => {
+      try {
+        // The four probes start up to 250 ms apart, after database initialization.
+        await waitUntil(
+          () => active === 2 && firstRequestAt !== undefined && performance.now() - firstRequestAt >= 1_000,
+          "two blocked probes through the last scheduled start",
+          4_000,
+        );
+        first.resolve();
+        expect((await latest(address, "fast_a", 3_000)).outcome).toBe("up");
+        expect(active).toBe(1);
+      } finally {
+        first.resolve();
+        second.resolve();
+      }
+      const checks = await waitForSamples(address, 4);
       expect(checks.every((c) => c.latest?.outcome === "up")).toBe(true);
-      expect(maxSeen).toBeGreaterThanOrEqual(1);
-      expect(maxSeen).toBeLessThanOrEqual(2);
+      expect(maxSeen).toBe(2);
     });
   }, testTimeoutMs);
 
   it("preserves check history across display label edits", async () => {
-    await using fixture = await mkdtempDisposable(fixturePrefix);
+    await using fixture = await temporaryDirectory();
     using target = Bun.serve({
       hostname: "127.0.0.1",
       port: 0,
       fetch: () => new Response("ok", { status: 200 }),
     });
     const dbPath = join(fixture.path, "labels.db");
-    const firstConfig = await writeToml(fixture.path, "first.toml", {
-      server: {
-        listen: "127.0.0.1:0",
-        auth: "none",
-        storage: { path: dbPath },
-        checks: {
-          site: { url: target.url.href, name: "Original Site", group: "web", interval: "1h" },
-        },
-      },
+    const configure = (labels: { name: string; group: string; link?: string }) => writeConfig(fixture.path, {
+      auth: "none",
+      storage: { path: dbPath },
+      checks: { site: { url: target.url.href, interval: "1h", ...labels } },
     });
-
     let firstTimestamp = 0;
-    await checkServer(firstConfig, "SIGTERM", async (address) => {
-      firstTimestamp = await waitFor(async () => {
-        const detail = JSON.parse((await request(address, "/api/v1/checks/site")).body);
-        return detail.latest?.checked_at_ms;
-      }, "initial site sample", 3_000);
+    const firstConfig = await configure({ name: "Original Site", group: "web" });
+    await checkServer(firstConfig, async (address) => {
+      firstTimestamp = (await latest(address, "site", 3_000)).checked_at_ms;
       expect(firstTimestamp).toBeGreaterThan(0);
     });
 
-    const editedConfig = await writeToml(fixture.path, "edited.toml", {
-      server: {
-        listen: "127.0.0.1:0",
-        auth: "none",
-        storage: { path: dbPath },
-        checks: {
-          site: {
-            url: target.url.href,
-            name: "Renamed Site",
-            group: "edge",
-            link: "https://status.example.test/site",
-            interval: "1h",
-          },
-        },
-      },
-    });
-
-    await checkServer(editedConfig, "SIGTERM", async (address) => {
-      const detail = JSON.parse((await request(address, "/api/v1/checks/site")).body);
-      expect(detail.name).toBe("Renamed Site");
-      expect(detail.group).toBe("edge");
-      expect(detail.link).toBe("https://status.example.test/site");
-
-      const history = JSON.parse((await request(address, "/api/v1/checks/site/history")).body).samples;
-      expect(history.some((s: { checked_at_ms: number }) => s.checked_at_ms === firstTimestamp)).toBe(true);
+    const labels = { name: "Renamed Site", group: "edge", link: "https://status.example.test/site" };
+    const editedConfig = await configure(labels);
+    await checkServer(editedConfig, async (address) => {
+      const read = readFrom(address);
+      expect(await read("/checks/site")).toMatchObject(labels);
+      const { samples }: HistoryPage = await read("/checks/site/history");
+      expect(samples.map(sample => sample.checked_at_ms)).toContain(firstTimestamp);
 
       const page = (await request(address, "/checks?check=site")).body;
       expect(page).toContain("Renamed Site");

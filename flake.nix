@@ -41,6 +41,9 @@
               requiredFeatures.kvm = requireKvm;
               qemu.forceAccel = requireKvm;
               defaults = { lib, ... }: {
+                # Guests run prebuilt programs and never build or install packages.
+                nix.enable = false;
+
                 # All endpoints live inside the test network.
                 networking.useDHCP = false;
                 virtualisation.qemu = {
@@ -95,6 +98,7 @@
       nixosModules.default = module;
 
       checks.${system} = vmTests true // {
+        inherit vigilo;
         unit = vigilo.tests.unit;
         module-checks = import ./nix/checks-test.nix { inherit pkgs module mkPlan; };
         nix-format =
