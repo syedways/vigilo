@@ -36,6 +36,8 @@ describe("Embedded dashboard assets", () => {
     let total = styles.raw + renderer.raw;
     for (const [file, [rawKiB, gzipKiB]] of Object.entries(budgets)) {
       const script = await measure(file);
+      // Link the rebuilt entry as an ES module so missing named exports fail here.
+      await import(join(scratch.path, file));
       total += script.raw;
       expect(script.imports.every(path => path === "./renderer.js"), file).toBe(true);
       const shared = script.imports.length ? renderer : { raw: 0, gzip: 0 };
