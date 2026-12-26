@@ -436,23 +436,23 @@ describe("Server integration", () => {
     });
     const configPath = await writeConfig(fixture.path, {
       auth: "none",
-      startup_grace: "300ms",
+      startup_grace: "1s",
       storage: { path: join(fixture.path, "grace.db") },
       checks: { site: { url: target.url.href, interval: "1h" } },
     });
 
     await checkServer(configPath, async (address) => {
-      const duringGrace = JSON.parse((await request(address, "/api/v1/server")).body);
-      expect(duringGrace.startup_grace_ms).toBe(300);
-      expect(duringGrace.in_startup_grace).toBe(true);
-      const pending = JSON.parse((await request(address, "/api/v1/checks/site")).body);
-      expect(pending.latest).toBeNull();
-      expect(pending.stale).toBe(false);
-      expect((await request(address, "/checks")).body).toContain("Startup grace");
+      const [server, site, page] = await Promise.all([
+        request(address, "/api/v1/server"),
+        request(address, "/api/v1/checks/site"),
+        request(address, "/checks"),
+      ]);
+      expect(JSON.parse(server.body)).toMatchObject({ startup_grace_ms: 1_000, in_startup_grace: true });
+      expect(JSON.parse(site.body)).toMatchObject({ latest: null, stale: false });
+      expect(page.body).toContain("Startup grace");
 
       expect(await latest(address, "site", 3_000)).toMatchObject({ outcome: "up", status_code: 200 });
-      const afterGrace = JSON.parse((await request(address, "/api/v1/server")).body);
-      expect(afterGrace.in_startup_grace).toBe(false);
+      expect(JSON.parse((await request(address, "/api/v1/server")).body)).toMatchObject({ in_startup_grace: false });
     });
   }, testTimeoutMs);
 

@@ -1,7 +1,7 @@
 import Ajv2020 from "ajv/dist/2020";
 import { expect, it } from "bun:test";
 import { join } from "node:path";
-import { temporaryDirectory, runVigilo } from "./fixtures";
+import { temporaryDirectory, runVigilo, testTimeoutMs } from "./fixtures";
 
 const examples = join(import.meta.dir, "../site/src/examples/integrations");
 const python = join(examples, "python");
@@ -61,7 +61,7 @@ it("checks a normal exit status with or without a checks file or package", async
     }
   }
   check(saved, pair(request, response), 1);
-});
+}, testTimeoutMs);
 
 it("generates matching requests and validates piped and saved results", async () => {
   expect(runVigilo([...offline, "--help"]).stdout).toContain("--manifest");

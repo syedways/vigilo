@@ -33,7 +33,7 @@ export function reader(authorization: string) {
     if (!operation) throw new Error(`undocumented route: ${path}`);
     if (status === 200) {
       const params = operation.pattern.exec(url.pathname)?.groups;
-      for (const field of operation.get.parameters ?? []) {
+      for (const field of operation.get.parameters) {
         const value = field.in === "path" ? params?.[field.name] : url.searchParams.get(field.name);
         if (value !== null) validate(field.schema, field.schema.type === "integer" ? Number(value) : value);
       }

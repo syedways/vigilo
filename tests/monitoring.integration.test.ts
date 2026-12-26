@@ -1,8 +1,8 @@
-import { Database } from "bun:sqlite";
 import { expect, it } from "bun:test";
 import { join } from "node:path";
 import {
-  checkServer, readProcess, request, temporaryDirectory, testTimeoutMs, tokenFile, waitUntil, writeConfig,
+  checkServer, openServerDatabase, readProcess, request, temporaryDirectory,
+  testTimeoutMs, tokenFile, waitUntil, writeConfig,
 } from "./fixtures";
 import { reader, operations, spec, validate } from "./openapi";
 import type { HistoryPage } from "../web/model";
@@ -63,12 +63,6 @@ it("reads monitoring data through the published contract across inserts and rest
   await using fixture = await temporaryDirectory();
   const dir = fixture.path;
   const dbPath = join(dir, "state.db");
-  function openTestDatabase() {
-    const db = new Database(dbPath, { create: false });
-    // startup checks can still be writing when the server starts accepting requests.
-    db.run("PRAGMA busy_timeout=2000");
-    return db;
-  }
   const token = "ab".repeat(32);
   const admin = { headers: { authorization: "Basic " + btoa("admin:password") } };
   const clientToken = await tokenFile(dir, "reader", token);
@@ -139,7 +133,7 @@ it("reads monitoring data through the published contract across inserts and rest
     expect((await read("/agents")).agents).toEqual([unseen]);
     expect((await request(address, "/agents", admin)).body).toContain("Never seen");
 
-    using db = openTestDatabase();
+    using db = openServerDatabase(dbPath);
     const results = db.query("SELECT id FROM check_results");
     await waitUntil(() => results.all().length === 2, "both initial probes", 1_000);
     db.run("DELETE FROM check_results");
@@ -241,7 +235,7 @@ it("reads monitoring data through the published contract across inserts and rest
     expect(server.started_at_ms).toBeGreaterThan(start);
     const { samples }: HistoryPage = JSON.parse((await request(address, "/api/v1" + history, { headers })).body);
     expect(samples).toContainEqual(expect.objectContaining({ duration_ms: 52, outcome: "up" }));
-    using db = openTestDatabase();
+    using db = openServerDatabase(dbPath);
     db.run("DROP TABLE agent_contacts");
     const failure = await request(address, "/api/v1/agents", { headers });
     expect(failure.status).toBe(503);

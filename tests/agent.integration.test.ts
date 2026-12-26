@@ -1,9 +1,9 @@
-import { Database } from "bun:sqlite";
 import { expect, it } from "bun:test";
 import { randomBytes } from "node:crypto";
 import { join } from "node:path";
 import {
-  checkProcess, checkServer, request, runVigilo, temporaryDirectory, testTimeoutMs, writeConfig, writeToml,
+  checkProcess, checkServer, openServerDatabase, request, runVigilo,
+  temporaryDirectory, testTimeoutMs, writeConfig, writeToml,
 } from "./fixtures";
 
 const ack = /^(agent: heartbeat acknowledged)\r?$/m;
@@ -97,7 +97,7 @@ it("authenticates a real agent, keeps its contact across restart, and shuts down
     expect(page.status).toBe(200);
     expect(page.body).toContain(">web</th><td>Never seen</td>");
 
-    using db = new Database(storagePath, { create: false });
+    using db = openServerDatabase(storagePath);
     db.run("DROP TABLE agent_contacts");
     const unavailable = await request(address, heartbeat, {
       method: "POST",

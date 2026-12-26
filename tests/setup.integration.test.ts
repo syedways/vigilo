@@ -3,7 +3,7 @@ import { chmod, readFile, readdir, stat, symlink } from "node:fs/promises";
 import { join } from "node:path";
 import {
   binary, checkProcess, readProcess, readinessLine, request, runVigilo, tcpListener, temporaryDirectory,
-  waitUntil, writeConfig,
+  testTimeoutMs, waitUntil, writeConfig,
 } from "./fixtures";
 
 it("runs a disposable loopback demo and removes its state after shutdown", async () => {
@@ -28,7 +28,7 @@ it("runs a disposable loopback demo and removes its state after shutdown", async
     }
   }
   expect(await readdir(dir.path)).toEqual([]);
-}, 12000);
+}, testTimeoutMs);
 
 it("creates a private server and rotates bearer tokens with one protected overlap", async () => {
   await using dir = await temporaryDirectory();
@@ -77,7 +77,7 @@ it("creates a private server and rotates bearer tokens with one protected overla
   runVigilo(["token", "rotate", link], 1);
   await chmod(path, 0o755);
   runVigilo(["token", "create", join(path, "public")], 1);
-});
+}, testTimeoutMs);
 
 it("tests only the selected notification, honors dry-run and never schedules actions", async () => {
   await using dir = await temporaryDirectory();

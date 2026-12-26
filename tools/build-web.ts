@@ -1,17 +1,16 @@
 import { mkdir, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 
-const args = process.argv.slice(2);
+const args = process.argv.slice(2).values();
 let outDir = "assets/dist";
-for (let i = 0; i < args.length; i++) {
-  if (args[i] === "--out-dir") {
-    outDir = args[i + 1] ?? "";
-    i++;
-  } else if (args[i] === "--help" || args[i] === "-h") {
+for (const arg of args) {
+  if (arg === "--out-dir") {
+    outDir = args.next().value ?? "";
+  } else if (arg === "--help" || arg === "-h") {
     console.log("usage: bun run tools/build-web.ts [--out-dir <dir>]");
     process.exit(0);
   } else {
-    console.error(`unknown argument: ${args[i]}`);
+    console.error(`unknown argument: ${arg}`);
     process.exit(2);
   }
 }

@@ -1,4 +1,5 @@
 import { $ } from "bun";
+import { Database } from "bun:sqlite";
 import { randomBytes } from "node:crypto";
 import { expect } from "bun:test";
 import { mkdtempDisposable } from "node:fs/promises";
@@ -11,6 +12,13 @@ export const testTimeoutMs = 12_000;
 const requestTimeoutMs = 2_000;
 export const readinessLine = /^server: listening on (https?:\/\/127\.0\.0\.1:\d+)\r?\n/m;
 const processOptions = { env: {}, stderr: "pipe", timeout: 8_000, killSignal: "SIGKILL" } as const;
+
+// The live server may still hold the write lock after it starts accepting requests.
+export function openServerDatabase(path: string) {
+  const db = new Database(path, { create: false });
+  db.run("PRAGMA busy_timeout=2000");
+  return db;
+}
 
 export function runVigilo(args: string[], expectedCode = 0, input?: string) {
   const { exitCode, signalCode, stdout, stderr } = Bun.spawnSync([binary, ...args], {
@@ -145,7 +153,7 @@ export async function reporter(dir: string) {
   return {
     sources: { runner: await tokenFile(dir, "runner-token", token) },
     check: { kind: "reported", source, interval: "1h", report_within: "2h" },
-    async report(address: string, check: string, ...outcomes: ("failure" | "success")[]) {
+    report: async (address: string, check: string, ...outcomes: ("failure" | "success")[]) => {
       const results = outcomes.map(outcome => ({
         source, check, outcome, observed_at_ms: ++at, run_id: String(at),
       }));

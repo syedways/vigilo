@@ -120,7 +120,7 @@ describe("Readiness diagnostics", () => {
 
     readiness = { ...readiness, captured_at_ms: 1700000110000 };
     await handle.refresh();
-    expect(ui.get("#monitor-sampled")?.closest("details")?.open).toBe(true);
+    expect(ui.get("#monitor-sampled").closest("details")?.open).toBe(true);
     expect(selection.toString()).toBe("Stale");
     expect(document.activeElement).toBe(ui.main.querySelector('[data-focus="overdue:api"]'));
 
