@@ -47,15 +47,18 @@ Replace the example URL with a page you operate. `vigilo init` creates a new
 
 ```sh
 vigilo init monitor https://example.com/
+```
+
+Vigilo groups check history by ID. To [choose your own ID](https://vigilo.syed.page/start/first-website/),
+edit `monitor/vigilo.toml` before starting the server for the first time.
+
+```sh
 vigilo server monitor/vigilo.toml
 ```
 
 Sign in at [127.0.0.1:8080](http://127.0.0.1:8080/) as `admin` with the
 password in `monitor/admin.password`. Keep that file private. Your configuration
 and check history stay in `monitor/` across restarts.
-
-The [setup guide](https://vigilo.syed.page/start/first-website/) shows how to
-name the check and verify that its history survives a restart.
 
 ## What you can monitor
 
