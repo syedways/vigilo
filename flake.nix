@@ -41,6 +41,9 @@
               requiredFeatures.kvm = requireKvm;
               qemu.forceAccel = requireKvm;
               defaults = { lib, ... }: {
+                # Guests run prebuilt programs and never build or install packages.
+                nix.enable = false;
+
                 # All endpoints live inside the test network.
                 networking.useDHCP = false;
                 virtualisation.qemu = {
