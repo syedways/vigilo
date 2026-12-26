@@ -73,9 +73,14 @@ export function renderGroups(
   const groupClass = recent.limit ? "group with-history" : "group";
   const visible = inventoryRows(state.checks, query, status, group, sort);
   const attention = (check: CheckInfo) => checkGroup(check) === "attention";
+  // Name collisions must stay distinguishable even when filtering or regrouping.
+  const names = new Map<string, number>();
+  for (const { name } of state.checks) names.set(name, (names.get(name) ?? 0) + 1);
   function row(check: CheckInfo, hidden: boolean, reported: boolean, http: boolean) {
     const ext = safeHttpUrl(check.link);
     const target = href(check.id);
+    const ambiguous = check.name !== check.id && names.get(check.name)! > 1;
+    const label = ambiguous ? check.name + " (" + check.id + ")" : check.name;
     const latest = check.latest;
     const trend = recent.limit ? recent.read(check) : undefined;
     const reason =
@@ -91,6 +96,7 @@ export function renderGroups(
         <th scope="row" data-label="Check">
           <a
             href={target}
+            aria-label={ambiguous ? label : undefined}
             aria-current={check.id === state.selection?.id ? "true" : undefined}
             onClick={(e) => {
               if (!select || e.button || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
@@ -100,7 +106,8 @@ export function renderGroups(
             <span>{check.name}</span>
             <Icon path={checkIcons[check.kind]} />
           </a>
-          <button {...rowToggle(check.id, check.name)} />
+          {ambiguous && <code class="check-id">{check.id}</code>}
+          <button {...rowToggle(check.id, label)} />
           {recent.limit > 0 && check.group && <small class="check-group">{check.group}</small>}
           {ext && (
             <span data-field="target" data-check-ext="">

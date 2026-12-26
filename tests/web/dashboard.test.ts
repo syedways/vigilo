@@ -227,10 +227,10 @@ describe("Overview", () => {
     await live.refresh();
     const search = ui.get("#check-search");
     const select = ui.get<HTMLSelectElement>("#check-group-filter");
-    get("summary", ui.main).focus();
+    get(".group summary", ui.main).focus();
     check.latest = { ...sample, outcome: "down", reason: "timeout" };
     await live.refresh();
-    expect(ui.main.querySelector("summary")).toBeNull();
+    expect(ui.main.querySelector(".group summary")).toBeNull();
     expect(document.activeElement).toBe(search);
     select.focus();
     check.group = null;

@@ -26,8 +26,8 @@ describe("Embedded dashboard assets", () => {
       "app.js": [88, 30],
       "agents.js": [62, 21],
       "sources.js": [66, 22],
-      "checks.js": [98, 34],
-      "incidents.js": [64, 20],
+      "checks.js": [99, 34],
+      "incidents.js": [65, 20],
     } as const;
     const styles = await measure("app.css");
     let total = styles.raw;
@@ -37,7 +37,7 @@ describe("Embedded dashboard assets", () => {
       expect(script.raw + styles.raw, file).toBeLessThanOrEqual(rawKiB * 1024);
       expect(script.gzip + styles.gzip, file).toBeLessThanOrEqual(gzipKiB * 1024);
     }
-    expect(total).toBeLessThanOrEqual(248 * 1024);
+    expect(total).toBeLessThanOrEqual(250 * 1024);
 
     const css = (await Promise.all(["styles", "inventory", "details"].map(name => readFile(`web/${name}.css`, "utf8")))).join("\n");
     expect(css).toContain("color-scheme: light dark");

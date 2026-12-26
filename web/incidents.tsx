@@ -3,7 +3,7 @@
 /** @jsxFrag Fragment */
 import { rememberView } from "./selection";
 import { pageTitle } from "./shell";
-import { localizeTimes, relative, time } from "./time";
+import { absolute, localizeTimes, relative, time } from "./time";
 import { DataTable, limitList, rowToggle } from "./controls";
 import { Fragment, h } from "./dom";
 import { type FetchPage, startLive } from "./live";
@@ -26,7 +26,7 @@ function dateField(key: string, label: string, value: number | null) {
   return value === null ? null : (
     <div>
       <dt>{label}</dt>
-      <dd data-field={key}>{time(value)}</dd>
+      <dd data-field={key}>{absolute(value, "incident-" + key)}</dd>
     </div>
   );
 }
@@ -101,13 +101,14 @@ function result(item: Result) {
 }
 
 function actionStatus(item: Action) {
+  const id = ("automation" in item ? "automation-" : "notification-") + item.id;
   return (
     <>
       <strong>{label(item.status)}</strong>
       {item.suppression_reason && " (" + label(item.suppression_reason) + ")"}
       <div class="card-label">
-        <span>Created {time(item.created_at_ms)}</span>
-        {item.completed_at_ms != null && <span>Completed {time(item.completed_at_ms)}</span>}
+        <div>Created {absolute(item.created_at_ms, "created-" + id)}</div>
+        {item.completed_at_ms != null && <div>Completed {absolute(item.completed_at_ms, "completed-" + id)}</div>}
       </div>
     </>
   );
@@ -417,7 +418,7 @@ export function initIncidents(doc: Document = document, fetchFn: FetchPage = fet
                 <strong>
                   {label(step.from_state)} → {label(step.to_state)}
                 </strong>{" "}
-                {time(step.occurred_at_ms)}
+                {absolute(step.occurred_at_ms, "transition-" + step.id)}
                 <div>
                   {counters(step)} <span>{step.source}</span>
                 </div>
@@ -439,7 +440,9 @@ export function initIncidents(doc: Document = document, fetchFn: FetchPage = fet
                   <strong>{n.destination}</strong> <span>{label(n.destination_kind)}</span>{" "}
                   <span>{label(n.event_kind)}</span> {actionStatus(n)}
                 </div>
-                {n.next_attempt_at_ms != null && <div>Next attempt {time(n.next_attempt_at_ms)}</div>}
+                {n.next_attempt_at_ms != null && (
+                  <div>Next attempt {absolute(n.next_attempt_at_ms, "next-" + n.id)}</div>
+                )}
                 <div data-owner={"result:" + n.id + ":" + n.attempt_count}>
                   {httpResult(n.last_status_code, n.last_error)}
                 </div>
@@ -457,7 +460,7 @@ export function initIncidents(doc: Document = document, fetchFn: FetchPage = fet
                 class="event"
                 data-attention={["failed", "uncertain", "abandoned"].includes(a.status)}>
                 <strong>{a.automation}</strong> <span>{label(a.kind)}</span> {actionStatus(a)}
-                {a.attempted_at_ms != null && <div>Attempted {time(a.attempted_at_ms)}</div>}
+                {a.attempted_at_ms != null && <div>Attempted {absolute(a.attempted_at_ms, "attempted-" + a.id)}</div>}
                 {result(a)}
               </article>
             )),
@@ -593,8 +596,8 @@ export function initIncidents(doc: Document = document, fetchFn: FetchPage = fet
                 {s.id} {s.active ? "Active" : s.expired ? "Expired" : "Scheduled"}
               </strong>
               <div>
-                {s.starts_at_ms != null ? <>{time(s.starts_at_ms)} to </> : "Until "}
-                {time(s.ends_at_ms)}
+                {s.starts_at_ms != null ? <>{absolute(s.starts_at_ms, "starts-" + s.id)} to </> : "Until "}
+                {absolute(s.ends_at_ms, "ends-" + s.id)}
               </div>
               {!s.checks.length && !s.groups.length && "All checks"}
               {s.checks.length > 0 && <div>Checks {s.checks.join(", ")}</div>}

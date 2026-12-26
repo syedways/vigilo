@@ -2,7 +2,7 @@
 /** @jsx h */
 import { rowToggle } from "./controls";
 import { rememberView } from "./selection";
-import { localTime, localizeTimes, relative, shortTime } from "./time";
+import { absolute, localTime, localizeTimes, relative } from "./time";
 import { type Incident, isIncidents, incidentTitle, overviewSources } from "./incident";
 import { inventory, type Inventory } from "./inventory";
 import { type FetchPage, startLive } from "./live";
@@ -165,7 +165,8 @@ export function initDashboard(doc: Document = document, fetchFn: FetchPage = fet
   const health = doc.createElement("progress");
   health.setAttribute("aria-label", "Healthy checks");
   const uptimeEl = <span />;
-  const started = <span />;
+  const started = <div />;
+  let startMs: number | undefined;
 
   const overview = (
     <div class="overview">
@@ -325,9 +326,10 @@ export function initDashboard(doc: Document = document, fetchFn: FetchPage = fet
     section.hidden = !state.incidents.length;
     renderIncidents();
     footerMeta?.remove();
-    if (state.server) {
-      started.textContent = "Started " + shortTime(state.server.started_at_ms);
-      uptimeEl.setAttribute("title", "Started " + localTime(state.server.started_at_ms));
+    if (state.server && startMs !== state.server.started_at_ms) {
+      startMs = state.server.started_at_ms;
+      started.replaceChildren("Started ", absolute(startMs, "server-started"));
+      uptimeEl.setAttribute("title", "Started " + localTime(startMs));
     }
     agentsEl.toggleAttribute("hidden", !state.agents.length);
     updateSummary(more);

@@ -65,6 +65,7 @@ export function pageTitle(doc: Document, description: string, detail?: { title: 
     doc.title = title + " (Vigilo)";
   }
   if (sub.textContent !== description) sub.textContent = description;
+  if (!detail && crumb.contains(doc.activeElement)) doc.querySelector<HTMLElement>("main")?.focus();
   crumb.hidden = !detail;
   const link = crumb.querySelector("a")!;
   if (detail) link.href = detail.back;

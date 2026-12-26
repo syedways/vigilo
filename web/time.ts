@@ -46,10 +46,18 @@ export function relativeTime(ms: number, now = Date.now()) {
   return "now";
 }
 
+export function absolute(ms: number | null, id: string) {
+  return ms === null ? "—" : disclosure(time(ms), id);
+}
+
 export function relative(ms: number, id: string) {
   const stamp = time(ms);
   stamp.dataset.relative = String(ms);
   stamp.textContent = relativeTime(ms);
+  return disclosure(stamp, id);
+}
+
+function disclosure(stamp: HTMLTimeElement, id: string) {
   return h("details", { class: "stamp", "data-field": id }, h("summary", { id }, stamp), h("small", null, stamp.title));
 }
 
@@ -59,18 +67,15 @@ export function time(ms: number | null) {
   if (ms === null) return "—";
   const element = document.createElement("time");
   element.dateTime = new Date(ms).toISOString();
-  formatTime(element, ms);
-  return element;
-}
-
-function formatTime(element: HTMLTimeElement, ms: number) {
   element.title = localTime(ms);
   element.textContent = shortTime(ms);
+  return element;
 }
 
 export function localizeTimes(main: HTMLElement) {
   for (const element of main.querySelectorAll("time")) {
     const ms = Date.parse(element.getAttribute("datetime") ?? "");
-    if (Number.isFinite(ms)) formatTime(element, ms);
+    // The server fallback has no disclosure for the offset.
+    if (Number.isFinite(ms)) element.textContent = element.title = localTime(ms);
   }
 }

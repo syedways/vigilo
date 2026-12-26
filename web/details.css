@@ -476,7 +476,7 @@ svg rect:focus-visible {
   .timeline li {
     padding-left: 1.25rem;
   }
-  .timeline time {
+  .timeline .stamp {
     display: block;
     margin-top: 0.25rem;
   }

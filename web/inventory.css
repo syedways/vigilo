@@ -457,6 +457,7 @@ tr:has([aria-current]),
       flex-basis: 100%;
     }
   }
+  & .check-id::before,
   & .check-group::before {
     content: " · ";
   }
@@ -477,8 +478,17 @@ tr:has([aria-current]),
   align-items: center;
   vertical-align: middle;
   gap: 0.55rem;
+  min-width: 0;
   max-width: 100%;
 }
+.check-id {
+  max-width: 50%;
+  flex: none;
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.group th:has(.check-id),
 [data-vigilo-agents] th[scope="row"] {
   display: flex;
   align-items: center;
@@ -661,7 +671,6 @@ tr:has([aria-current]),
   }
 }
 @container (width < 48rem) {
-  [data-source] th:has([data-tone]) .collector,
   .records [data-label="Last success"] {
     display: none;
   }
@@ -683,7 +692,12 @@ tr:has([aria-current]),
 }
 @container (width < 58rem) {
   .with-history [data-label="Source"],
-  .records [data-label="TLS expiry"],
+  .records [data-label="TLS expiry"] {
+    display: none;
+  }
+}
+@container (width < 64rem) {
+  [data-source] th:has([data-tone]) .collector,
   .records [data-label="Report due"],
   .records [data-label="Success due"] {
     display: none;

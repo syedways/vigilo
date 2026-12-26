@@ -1,6 +1,7 @@
 /** @jsxRuntime classic */
 /** @jsx h */
 import { type Child, h } from "./dom";
+import { shortTime } from "./time";
 
 export function viewParams(doc: Document) {
   return new URLSearchParams(doc.defaultView?.location.search);
@@ -89,6 +90,16 @@ export function ToggleGroup<T extends string>(props: {
   );
 }
 
+// Keep the full date and UTC offset available on touch and keyboard, without
+// introducing an extra focus stop for each sample in a long history.
+export function expandRow(button: Element, expanded: boolean) {
+  button.setAttribute("aria-expanded", String(expanded));
+  for (const stamp of button.closest("tr")?.querySelectorAll<HTMLTimeElement>("time:not([data-relative])") ?? []) {
+    const text = expanded ? stamp.title : shortTime(Date.parse(stamp.dateTime));
+    if (stamp.textContent !== text) stamp.textContent = text;
+  }
+}
+
 // Both the DOM and Preact tables use the same in-row disclosure.
 export function rowToggle(owner: string, name: string) {
   return {
@@ -98,7 +109,7 @@ export function rowToggle(owner: string, name: string) {
     "aria-expanded": "false",
     "aria-label": "Details for " + name,
     onClick: ({ currentTarget }: { currentTarget: Element }) => {
-      currentTarget.setAttribute("aria-expanded", String(currentTarget.getAttribute("aria-expanded") !== "true"));
+      expandRow(currentTarget, currentTarget.getAttribute("aria-expanded") !== "true");
     },
   } as const;
 }

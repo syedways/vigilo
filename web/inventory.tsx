@@ -1,6 +1,6 @@
 /** @jsxRuntime classic */
 /** @jsx h */
-import { setFilter, statusFilter, viewParams, FilterToolbar, ToggleGroup } from "./controls";
+import { expandRow, setFilter, statusFilter, viewParams, FilterToolbar, ToggleGroup } from "./controls";
 import { h } from "./dom";
 import { rememberView } from "./selection";
 import { renderGroups } from "./groups";
@@ -41,7 +41,8 @@ export function rememberInventory(doc: Document, host: Element, fallback?: strin
     const group = current?.closest("details");
     if (group && check) group.open = true;
     // The server renders the target link inline. Reveal it before restoring focus.
-    if (external) current?.querySelector(".row-toggle")?.setAttribute("aria-expanded", "true");
+    const reveal = external && current?.querySelector(".row-toggle");
+    if (reveal) expandRow(reveal, true);
     const target = current?.hidden
       ? current.closest(".table-scroll")?.nextElementSibling
       : (toggle && current?.querySelector(".row-toggle")) ||

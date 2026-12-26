@@ -38,6 +38,27 @@ function shell() {
 }
 
 describe("Dashboard result windows", () => {
+  it.each([true, false])("keeps keyboard focus when the selected check disappears (empty inventory %s)", async empty => {
+    using ui = createDomHarness("checks", "http://localhost/checks?check=api");
+    ui.main.tabIndex = -1;
+    shell();
+    let removed = false;
+    const live = ui.start(async path => {
+      const checks = !removed ? [check] : empty ? [] : [{ ...check, id: "other" }];
+      if (path === statusPath) return jsonResponse({ captured_at_ms: 101_000, server, checks, agents: [] });
+      if (removed) return jsonResponse({}, 404);
+      return path === api ? jsonResponse(detail) : result([pass]);
+    });
+    await live.refresh();
+    const back = get(".crumb a");
+    back.focus();
+    expect(document.activeElement).toBe(back);
+    removed = true;
+    await live.refresh();
+    expect(get(".crumb").hidden).toBe(true);
+    expect(document.activeElement).toBe(ui.main);
+  });
+
   it("derives counts, bounds, successful durations and keyboard readouts from one loaded history", async () => {
     using ui = createDomHarness("checks", "http://localhost/checks?q=api&check=api");
     shell();

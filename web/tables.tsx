@@ -35,14 +35,15 @@ export function Icon({ path }: { path: string }) {
 
 export function Stamp({ ms }: { ms: number | null }) {
   if (ms === null) return "—";
+  const exact = localTime(ms);
   return (
     <details class="stamp">
       <summary>
-        <time dateTime={new Date(ms).toISOString()} title={localTime(ms)} data-relative={ms}>
+        <time dateTime={new Date(ms).toISOString()} title={exact} data-relative={ms}>
           {relativeTime(ms)}
         </time>
       </summary>
-      <small>{localTime(ms)}</small>
+      <small>{exact}</small>
     </details>
   );
 }

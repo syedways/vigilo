@@ -1,3 +1,5 @@
+import { expandRow } from "./controls";
+
 const hidden = "[hidden],.sr-only,details:not([open]) > :not(summary)";
 
 // Resolve both endpoints against the same visible fields, even when the browser
@@ -57,7 +59,10 @@ export function rememberSelection(root: Element) {
     const value = node.nodeValue;
     return () => {
       const target = resolve();
-      const next = child < 0 ? target : target?.childNodes[child];
+      let next = child < 0 ? target : target?.childNodes[child];
+      // The live label may wrap the server's bare text to fit an icon or badge.
+      if (value !== null && next instanceof HTMLSpanElement && next.childNodes.length === 1 && !next.closest(hidden))
+        next = next.firstChild ?? undefined;
       if (next && next.nodeValue === value && offset <= (value?.length ?? next.childNodes.length))
         return { node: next, offset };
     };
@@ -115,7 +120,10 @@ export function rememberView(root: Element, fallback = "#check-search") {
       const details = root.querySelector("#" + CSS.escape(name))?.closest("details");
       if (details) details.open = true;
     }
-    for (const name of expanded) field(name)?.setAttribute("aria-expanded", "true");
+    for (const name of expanded) {
+      const button = field(name);
+      if (button) expandRow(button, true);
+    }
     if (focus) focus();
     else if (active) {
       const target = active.isConnected

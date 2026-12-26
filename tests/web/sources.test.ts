@@ -180,7 +180,7 @@ describe("Live Sources", () => {
     const live = ui.start(async () => { polls++; return response; });
     const click = (name: string) => [...document.querySelectorAll("button")].find(b => b.textContent === name)!.click();
     await nextTurn();
-    expect(ui.get("time").textContent).toBe(shortTime(Date.parse(iso)));
+    expect(ui.get("time").textContent).toBe(localTime(Date.parse(iso)));
     expect(ui.get("time").title).toBe(localTime(Date.parse(iso)));
     expect(ui.get("time").getAttribute("datetime")).toBe(iso);
     expect(ui.live.textContent).toContain("Disconnected");

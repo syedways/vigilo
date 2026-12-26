@@ -290,9 +290,14 @@ describe("Incidents dashboard", () => {
     for (const part of ["Dry-run mode", "future_code", "private evidence", "2 failed, 1 automation ok",
       "Suppressed by router", "Silenced by deploy", "Planned window", "Next reminder",
       "Uncertain", "Suppressed", "Dry run", "Succeeded"]) expect(text).toContain(part);
-    expect(text).toContain(shortTime(0) + " to ");
+    expect(ui.get('[data-list="silences"] time').textContent).toBe(shortTime(0));
+    expect(text).toContain(localTime(0) + " to ");
     expect(text).toContain("Until " + shortTime(now));
     expect(ui.get(".timeline time").textContent).toBe(shortTime(now - 500));
+    const stamp = ui.get<HTMLDetailsElement>(".timeline .stamp");
+    stamp.querySelector("summary")!.click();
+    expect(stamp.open).toBe(true);
+    expect(stamp.querySelector("small")?.textContent).toBe(localTime(now - 500));
     expect(ui.get(".timeline").textContent).toMatch(/Unknown → Pending.*Pending → Open/s);
     expect(ui.main.querySelector("script")).toBeNull();
   });
