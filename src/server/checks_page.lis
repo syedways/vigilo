@@ -66,6 +66,24 @@ const CHECKS_CONTENT = "{{define \"content\"}}
     {{end}}
   </dl>
   {{end}}
+  {{with .Trend}}{{if .Heading}}
+  <section data-policy-trend>
+    <h2>{{.Heading}}</h2>
+    {{if .Facts}}
+    <dl class='detail-grid'>
+      {{range .Facts}}
+      <div><dt>{{.Label}}</dt><dd>{{if .Stamp}}{{template \"stamp\" .Stamp}}{{if .Value}} · {{end}}{{end}}{{.Value}}</dd></div>
+      {{end}}
+    </dl>
+    {{end}}
+    {{if .Readings}}
+    <dl class='detail-grid'>
+      {{range .Readings}}<div><dt>{{template \"stamp\" .Stamp}}</dt><dd>{{.Value}}</dd></div>{{end}}
+    </dl>
+    {{else}}<p>No observations.</p>{{end}}
+    <a data-focus='policy-link' href='{{.Href}}'>{{.Action}}</a>
+  </section>
+  {{end}}{{end}}
   {{if .Samples}}
   <h2>History for {{.SelectedName}}</h2>
     <div class='table-scroll' data-focus='samples' tabindex='0'>
@@ -113,6 +131,7 @@ pub struct ChecksPage {
   pub guest: GuestRow,
   pub settings: Slice<CheckSetting>,
   pub availability: Slice<AvailabilityRow>,
+  pub trend: PolicyTrend,
   pub samples: Slice<CheckReading>,
 }
 
@@ -212,9 +231,13 @@ fn policy_rows(settings: CheckDetail) -> Slice<CheckSetting> {
     }
     if let (Some(clear), Some(sustain)) = (rule.clear_at, rule.sustain_ms) {
       add("Measurement", rule.measurement)
-      if let Some(value) = rule.below { add("Below", f"{value}") }
-      if let Some(value) = rule.above { add("Above", f"{value}") }
-      add("Clear at", f"{clear}")
+      if let Some(value) = rule.below {
+        add("Below", gauge_label(rule.measurement, value))
+      }
+      if let Some(value) = rule.above {
+        add("Above", gauge_label(rule.measurement, value))
+      }
+      add("Clear at", gauge_label(rule.measurement, clear))
       add("Sustain", duration(sustain))
     }
   }
@@ -391,6 +414,7 @@ fn checks_page(snapshot: CheckSnapshot, params: url.Values) -> ChecksPage {
       [],
       |summary| summary.windows.map(availability_row),
     ),
+    trend: policy_trend(snapshot),
     samples: readings,
   }
 }

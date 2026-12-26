@@ -62,7 +62,15 @@ type AlertPolicy = { name: string } & (
     ))
 );
 
+export type ContactTiming = { captured_at_ms: number; last_contact_ms: number | null };
+
 export type CheckDetail = CheckInfo<Sample> & {
+  job_timing?: {
+    captured_at_ms: number;
+    last_success_at_ms: number | null;
+    success_due_at_ms: number;
+    report_due_at_ms: number | null;
+  };
   alert_policy?: AlertPolicy;
   guest: GuestInfo | null;
   source: string;
@@ -841,6 +849,29 @@ function validAlert(rule: unknown, check: CheckInfo<Sample>, interval: number, r
     : validResourceValue(measurement, below) && clear_at >= below;
 }
 
+function validJobTiming(value: unknown, policy: unknown, check: CheckInfo<Sample>, report: unknown) {
+  if (!record(policy) || !("success_within_ms" in policy)) return value === undefined;
+  if (!record(value) || !duration(policy.success_within_ms)) return false;
+  const { captured_at_ms: at, last_success_at_ms: last, success_due_at_ms: due, report_due_at_ms: next } = value;
+  const result = check.latest?.result;
+  return (
+    timestamp(at) &&
+    timestamp(due) &&
+    due > policy.success_within_ms &&
+    (last === null ||
+      (timestamp(last) &&
+        last > 0 &&
+        last + policy.success_within_ms === due &&
+        (!result ||
+          last < result.observed_at_ms ||
+          (last === result.observed_at_ms && result.outcome === "success")))) &&
+    (report === null
+      ? next === null
+      : timestamp(next) && duration(report) && next > report && (!result || next === result.observed_at_ms + report)) &&
+    check.stale === (at >= due || (timestamp(next) && at >= next))
+  );
+}
+
 export function isDetail(value: unknown): value is CheckDetail {
   if (!record(value)) return false;
   const {
@@ -864,6 +895,7 @@ export function isDetail(value: unknown): value is CheckDetail {
     duration(timeout_ms) &&
     (timeout_ms === 0) === (reported || value.kind === "agent") &&
     validAlert(value.alert_policy, value, interval_ms, report, success) &&
+    validJobTiming(value.job_timing, value.alert_policy, value, report) &&
     (value.kind !== "agent" || value.guest === null) &&
     reportId(source) &&
     (source !== "server") === reported &&

@@ -1,0 +1,161 @@
+import "go:net/url"
+import "go:strconv"
+import "go:strings"
+import "go:time"
+
+import "storage"
+
+pub struct PolicyTrend {
+  pub heading: string,
+  pub href: string,
+  pub action: string,
+  pub facts: Slice<PolicyFact>,
+  pub readings: Slice<PolicyFact>,
+}
+
+pub struct PolicyFact {
+  pub label: string,
+  pub stamp: string,
+  pub value: string,
+}
+
+fn gauge_label(name: string, value: int64) -> string {
+  let reading = raw_measurement(name, value)
+  let unit = match reading.unit {
+    "bytes" => return f"{value} B",
+    "inodes" => return f"{value} inodes",
+    "boolean" => return if value == 0 {
+      "0 (writable)"
+    } else {
+      "1 (read-only)"
+    },
+    "celsius" => " °C",
+    "percent" => "%",
+    _ => " tasks",
+  }
+  let scaled = strconv.FormatFloat(reading.value, 'f' as byte, -1, 64)
+  f"{scaled}{unit}"
+}
+
+fn policy_span(ms: int64) -> string {
+  if ms < 0 { return "Clock difference" }
+  if ms < 1000 { return f"{ms} ms" }
+  let days = ms / 86400000
+  let remainder = (((ms % 86400000 / 1000) as time.Duration) * time.Second).String()
+  if days == 0 { remainder } else { f"{days}d {remainder}" }
+}
+
+fn policy_age(label: string, at: Option<int64>, captured: int64) -> PolicyFact {
+  PolicyFact {
+    label,
+    stamp: at.map_or("", format_utc_timestamp),
+    value: at.map_or("Never seen", |stamp| {
+      let age = policy_span(captured - stamp)
+      if captured < stamp { age } else { f"{age} ago" }
+    }),
+  }
+}
+
+fn policy_due(label: string, at: int64, captured: int64) -> PolicyFact {
+  let value = if captured >= at { "Overdue" } else { "" }
+  PolicyFact { label, stamp: format_utc_timestamp(at), value }
+}
+
+fn policy_reading(rule: AlertSettings, sample: storage.Sample) -> string {
+  if rule.certificate_within_ms.is_some() {
+    let Some(expiry) = sample.tls_expires_at_ms else {
+      return "Unknown"
+    }
+    if expiry <= sample.checked_at_ms { return "Expired" }
+    return policy_span(expiry - sample.checked_at_ms)
+  }
+  if rule.agent != "" {
+    if sample.outcome == "up" { return "In time" }
+    if sample.reason == Some("timeout") { return "Overdue" }
+    return "Unknown"
+  }
+  if rule.measurement != "" {
+    return sample.result
+      .and_then(|report| report.data.gauge(rule.measurement))
+      .map_or("Unknown", |value| gauge_label(rule.measurement, value))
+  }
+  if let Some(report) = sample.result {
+    let (outcome, _) = report.data.status()
+    return f"Reported {outcome}"
+  }
+  reason_label(sample.reason)
+}
+
+fn policy_trend(snapshot: CheckSnapshot) -> PolicyTrend {
+  let detail = snapshot.settings
+  let Some(rule) = detail.alert_policy else {
+    return PolicyTrend { .. }
+  }
+  let id = url.QueryEscape(detail.id)
+  let mut trend = if rule.agent != "" {
+    PolicyTrend {
+      heading: "Heartbeat evaluations",
+      href: f"/agents?q={url.QueryEscape(rule.agent)}",
+      action: "View agent",
+      facts: [
+        policy_age(
+          "Last contact",
+          snapshot.last_contact_ms,
+          snapshot.captured_at_ms,
+        ),
+      ],
+      ..,
+    }
+  } else if let Some(timing) = detail.job_timing {
+    let now = timing.captured_at_ms
+    let mut facts = [
+      policy_age("Last success", timing.last_success_at_ms, now),
+      policy_due("Success due", timing.success_due_at_ms, now),
+    ]
+    if let Some(at) = timing.report_due_at_ms {
+      facts = facts.append(policy_due("Report due", at, now))
+    }
+    PolicyTrend {
+      heading: "Job reports",
+      href: f"/sources?q={id}",
+      action: "View source",
+      facts,
+      ..,
+    }
+  } else if rule.measurement != "" {
+    let metric = raw_measurement(rule.measurement, 0).metric
+    let name = strings.ReplaceAll(metric, "_", " ")
+    PolicyTrend {
+      heading: f"Recent {name}",
+      href: f"/resources?resource={id}&metric={metric}",
+      action: "View resource history",
+      ..,
+    }
+  } else {
+    PolicyTrend {
+      heading: "Certificate lead at check",
+      href: f"/incidents?check={id}",
+      action: "View incidents",
+      ..,
+    }
+  }
+  let samples = snapshot.samples
+  for i in 0..min(5, samples.length()) {
+    let sample = samples[i]
+    let mut value = policy_reading(rule, sample)
+    if detail.kind != "reported" && i + 1 < samples.length() {
+      let interval = sample.checked_at_ms - samples[i + 1].checked_at_ms
+      if interval > 2 * detail.interval_ms + detail.timeout_ms {
+        value = f"{value} · After gap"
+      }
+    }
+    trend.readings = trend.readings.append(
+      PolicyFact {
+        stamp: format_utc_timestamp(sample.checked_at_ms),
+        value,
+        ..,
+      },
+    )
+  }
+  trend
+}

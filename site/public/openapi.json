@@ -1087,6 +1087,18 @@
             "minimum": 1000,
             "type": "integer"
           },
+          "job_timing": {
+            "$ref": "#/components/schemas/JobTiming",
+            "description": "Current deadlines and credited success. Only present for a named job age policy.",
+            "examples": [
+              {
+                "captured_at_ms": 1700000100000,
+                "last_success_at_ms": 1700000000000,
+                "report_due_at_ms": 1700000180000,
+                "success_due_at_ms": 1700093600000
+              }
+            ]
+          },
           "kind": {
             "description": "Configured check kind.",
             "enum": [
@@ -2791,6 +2803,53 @@
           "run_id",
           "observed_at_ms",
           "outcome"
+        ],
+        "type": "object"
+      },
+      "JobTiming": {
+        "additionalProperties": false,
+        "description": "The server's current evaluation of a job age policy.",
+        "properties": {
+          "captured_at_ms": {
+            "description": "Server time when evaluating these deadlines in Unix milliseconds.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "last_success_at_ms": {
+            "anyOf": [
+              {
+                "format": "int64",
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Last success credited by the server in Unix milliseconds, or null before the first success."
+          },
+          "report_due_at_ms": {
+            "anyOf": [
+              {
+                "format": "int64",
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Reporting deadline in Unix milliseconds, or null when not configured."
+          },
+          "success_due_at_ms": {
+            "description": "Success deadline in Unix milliseconds, based on registration before the first success.",
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "captured_at_ms",
+          "last_success_at_ms",
+          "success_due_at_ms",
+          "report_due_at_ms"
         ],
         "type": "object"
       },

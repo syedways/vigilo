@@ -60,6 +60,7 @@ struct CheckSamples {
   probes: Map<string, storage.Sample>,
   jobs: Map<string, storage.JobState>,
   selected: Slice<storage.Sample>,
+  last_contact_ms: Option<int64>,
 }
 
 impl History {
@@ -98,6 +99,7 @@ impl History {
     selected: Option<string>,
   ) -> Result<CheckSamples, error> {
     let mut selected_probe = None
+    let mut last_contact_ms = None
     let mut native = Slice.new<string>()
     let mut reported = Slice.new<string>()
     let samples = match selected {
@@ -110,7 +112,12 @@ impl History {
       }
       match check.probe {
         Probe.Reported { .. } => reported = reported.append(id),
-        _ if selected == Some(id) => selected_probe = Some(id),
+        _ if selected == Some(id) => {
+          selected_probe = Some(id)
+          if let Probe.Contact { name, .. } = check.probe {
+            last_contact_ms = storage.last_contact_ms(db, ctx, name)?
+          }
+        },
         _ => native = native.append(id),
       }
     }
@@ -119,7 +126,7 @@ impl History {
       probes[id] = sample
     }
     let jobs = storage.read_job_states(db, ctx, reported)?
-    Ok(CheckSamples { probes, jobs, selected: samples })
+    Ok(CheckSamples { probes, jobs, selected: samples, last_contact_ms })
   }
 
   fn current(
@@ -193,6 +200,7 @@ impl History {
       guest,
       latest,
       stale,
+      job_timing: job_timing(check, samples.jobs.get(id), now.UnixMilli()),
       ..check_settings(id, check),
     }
     Ok((settings, samples, now))
@@ -214,6 +222,8 @@ struct CheckStatus {
 }
 
 struct CheckSnapshot {
+  captured_at_ms: int64,
+  last_contact_ms: Option<int64>,
   checks: Slice<CheckStatus>,
   selected: string,
   settings: CheckDetail,
@@ -281,5 +291,15 @@ fn check_snapshot(
   let in_startup_grace = history.in_startup_grace(now)
   let samples = loaded.selected
   let checks = history.map_statuses(loaded, now, |status| status)?
-  Ok(CheckSnapshot { checks, selected, settings, in_startup_grace, samples })
+  Ok(
+    CheckSnapshot {
+      checks,
+      selected,
+      settings,
+      in_startup_grace,
+      samples,
+      captured_at_ms: now.UnixMilli(),
+      last_contact_ms: loaded.last_contact_ms,
+    },
+  )
 }

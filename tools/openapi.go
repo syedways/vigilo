@@ -167,6 +167,17 @@ func jobSchema() {
 }
 
 func alertSchema() {
+	constrain("CheckDetail", "job_timing", object{
+		"description": "Current deadlines and credited success. Only present for a named job age policy.",
+		"examples": []any{object{
+			"captured_at_ms": 1700000100000, "last_success_at_ms": 1700000000000,
+			"success_due_at_ms": 1700093600000, "report_due_at_ms": 1700000180000,
+		}},
+	})
+	constrain("JobTiming", "captured_at_ms", object{"description": "Server time when evaluating these deadlines in Unix milliseconds."})
+	constrain("JobTiming", "last_success_at_ms", object{"description": "Last success credited by the server in Unix milliseconds, or null before the first success."})
+	constrain("JobTiming", "success_due_at_ms", object{"description": "Success deadline in Unix milliseconds, based on registration before the first success."})
+	constrain("JobTiming", "report_due_at_ms", object{"description": "Reporting deadline in Unix milliseconds, or null when not configured."})
 	constrain("CheckDetail", "alert_policy", object{"description": "The configured named alert rule. Omitted for checks without a named policy."})
 	constrain("AlertSettings", "name", object{"description": "The configured policy identifier.", "pattern": "^[a-z0-9_-]+$", "maxLength": 128})
 	constrain("AlertSettings", "certificate_within_ms", object{"description": "Alert at or below this remaining verified TLS lifetime in milliseconds.", "minimum": 1000})
@@ -617,6 +628,7 @@ func document() object {
 		"CheckDetail":             "A check's configuration, incident policy, current observation and availability.",
 		"Availability":            "Elapsed service availability measured at a single point in time.",
 		"AvailabilityWindow":      "Elapsed time in a rolling window. Up, down and unknown milliseconds sum to the full window.",
+		"JobTiming":               "The server's current evaluation of a job age policy.",
 		"AlertSettings":           "A named alert rule. Check observations remain independent of the resulting incident.",
 		"CheckIncidentInfo":       "Current incident state machine status for one check.",
 		"CheckInfo":               "A summary of one check and its current observation.",

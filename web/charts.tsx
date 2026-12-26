@@ -7,6 +7,7 @@ import { type Child, Fragment, h } from "./dom";
 import {
   type Availability,
   type CheckDetail,
+  type ContactTiming,
   type CheckInfo,
   type HistoryFilter,
   type Sample,
@@ -378,6 +379,106 @@ function buildDiagnostics(source: CheckInfo, detail: CheckDetail | undefined) {
   return { messages, tone };
 }
 
+function gauge(name: string, value: number) {
+  if (name.endsWith("_bytes")) return value + " B";
+  if (name.endsWith("_inodes")) return value + " inodes";
+  if (name === "read_only") return value === 0 ? "0 (writable)" : value === 1 ? "1 (read-only)" : String(value);
+  const unit = name.startsWith("load_") ? " tasks" : name === "temperature_millicelsius" ? " °C" : "%";
+  return value / 1000 + unit;
+}
+
+function span(ms: number) {
+  if (ms < 0) return "Clock difference";
+  if (ms < 1000) return formatDurationMs(ms);
+  const days = Math.floor(ms / 86_400_000);
+  return (days ? days + "d " : "") + formatUptime(ms % 86_400_000);
+}
+
+function policyTrend(detail: CheckDetail, samples: readonly Sample[], contact?: ContactTiming) {
+  const rule = detail.alert_policy!;
+  const timing = detail.job_timing;
+  const id = encodeURIComponent(detail.id);
+  const when = (label: string, stamp: number | null, captured: number) =>
+    detailRow(
+      label,
+      stamp === null ? "Never seen" : [time(stamp), " · ", span(captured - stamp), captured >= stamp && " ago"],
+    );
+  const due = (label: string, stamp: number) =>
+    detailRow(label, time(stamp), timing!.captured_at_ms >= stamp ? " · Overdue" : "");
+  let heading = "Certificate lead at check";
+  let link = "/incidents?check=" + id;
+  let action = "View incidents";
+  let facts: Child;
+  if ("agent" in rule && contact) {
+    heading = "Heartbeat evaluations";
+    link = "/agents?q=" + encodeURIComponent(rule.agent);
+    action = "View agent";
+    facts = when("Last contact", contact.last_contact_ms, contact.captured_at_ms);
+  } else if (timing) {
+    heading = "Job reports";
+    link = "/sources?q=" + id;
+    action = "View source";
+    facts = [
+      when("Last success", timing.last_success_at_ms, timing.captured_at_ms),
+      due("Success due", timing.success_due_at_ms),
+      timing.report_due_at_ms && due("Report due", timing.report_due_at_ms),
+    ];
+  } else if ("measurement" in rule) {
+    const metric = rule.measurement.replace(/_milli(celsius|_percent)$/, "").replace(/_milli$/, "m");
+    heading = "Recent " + metric.replaceAll("_", " ");
+    link = "/resources?resource=" + id + "&metric=" + metric;
+    action = "View resource history";
+  }
+  function signal(sample: Sample): string {
+    if ("certificate_within_ms" in rule) {
+      const expiry = sample.tls_expires_at_ms;
+      if (expiry === null) return "Unknown";
+      return expiry <= sample.checked_at_ms ? "Expired" : span(expiry - sample.checked_at_ms);
+    }
+    if ("agent" in rule)
+      return sample.outcome === "up" ? "In time" : sample.reason === "timeout" ? "Overdue" : "Unknown";
+    if ("measurement" in rule) {
+      const result = sample.result;
+      const value = result?.collector && result.evidence?.[rule.measurement];
+      return typeof value === "number" || typeof value === "boolean"
+        ? gauge(rule.measurement, Number(value))
+        : "Unknown";
+    }
+    return sample.result ? "Reported " + sample.result.outcome : reasonLabel(sample.reason);
+  }
+  return (
+    <section data-policy-trend="">
+      <h3>{heading}</h3>
+      {facts && <dl class="detail-grid">{facts}</dl>}
+      {!samples.length ? (
+        <p>No observations.</p>
+      ) : (
+        <dl class="detail-grid">
+          {samples.slice(0, 5).map((sample, i) => {
+            const prior = samples[i + 1];
+            const gap =
+              prior &&
+              detail.kind !== "reported" &&
+              sample.checked_at_ms - prior.checked_at_ms > 2 * detail.interval_ms + detail.timeout_ms;
+            return (
+              <div data-owner={["trend", detail.id, sample.checked_at_ms, sample.result?.run_id].join(":")}>
+                <dt>{time(sample.checked_at_ms)}</dt>
+                <dd>
+                  {signal(sample)}
+                  {gap && " · After gap"}
+                </dd>
+              </div>
+            );
+          })}
+        </dl>
+      )}
+      <a data-focus="policy-link" href={link}>
+        {action}
+      </a>
+    </section>
+  );
+}
+
 export function historyKey(id: string, filter: HistoryFilter) {
   return "history:" + id + ":" + filter;
 }
@@ -386,6 +487,7 @@ export function CheckDetailPanel({
   expanded,
   source,
   detail,
+  contact,
   services,
   tls,
   inStartupGrace,
@@ -398,6 +500,7 @@ export function CheckDetailPanel({
   expanded: Set<string>;
   source: CheckInfo | undefined;
   detail: CheckDetail | undefined;
+  contact: ContactTiming | undefined;
   services: CheckInfo[];
   tls: ReturnType<typeof formatTlsExpiry> | null;
   inStartupGrace: boolean;
@@ -520,8 +623,10 @@ export function CheckDetailPanel({
             {alert && "measurement" in alert && (
               <>
                 {detailRow("Measurement", alert.measurement)}
-                {"above" in alert ? detailRow("Above", alert.above) : detailRow("Below", alert.below)}
-                {detailRow("Clear at", alert.clear_at)}
+                {"above" in alert
+                  ? detailRow("Above", gauge(alert.measurement, alert.above))
+                  : detailRow("Below", gauge(alert.measurement, alert.below))}
+                {detailRow("Clear at", gauge(alert.measurement, alert.clear_at))}
                 {detailRow("Sustain", formatDurationMs(alert.sustain_ms))}
               </>
             )}
@@ -565,6 +670,7 @@ export function CheckDetailPanel({
           <dl data-availability="">{availabilityRows(source.id, detail.availability)}</dl>
         </>
       )}
+      {detail?.alert_policy && policyTrend(detail, samples, contact)}
       {detail && !samples.length && !page && <p>No results in the loaded history.</p>}
       {samples.length > stats.total && (
         <p>{samples.length - stats.total} skipped. Skipped results are excluded from the pass rate.</p>
