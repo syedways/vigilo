@@ -1,82 +1,61 @@
-# Vigilo
+<h1 align="center">
+  <img src="site/public/vigilo.svg" width="80" alt=""><br>
+  Vigilo
+</h1>
 
-Vigilo is a self-hosted infrastructure monitor. It checks HTTP and TCP
-availability and response times, tracks when agents last reported, and serves an
-embedded live dashboard (with status or configured-group views, check
-drill-down charts, and diagnostics) alongside a monitoring API. The server and
-agent share one binary, use TOML configuration, and the server stores results
-in SQLite.
+<p align="center">Self-hosted monitoring for websites, servers, and scheduled jobs.</p>
 
-[Get started on NixOS](https://vigilo.syed.page/docs/introduction/)
-or [try Vigilo locally](https://vigilo.syed.page/docs/try-locally/) in a temporary Nix shell.
-Both guides use Nix on `x86_64-linux`.
+<p align="center">
+  <a href="#quick-start">Quick start</a> ·
+  <a href="https://vigilo.syed.page/">Documentation</a> ·
+  <a href="https://vigilo.syed.page/reference/http-api/">HTTP API</a> ·
+  <a href="CONTRIBUTING.md">Contributing</a> ·
+  <a href="LICENSE">MIT License</a>
+</p>
 
-Use [built-in checks](https://vigilo.syed.page/docs/run-on-nixos/#schedule-local-checks)
-for units, files and mounts. For custom conditions,
-[schedule a script](https://vigilo.syed.page/docs/run-on-nixos/#schedule-a-script)
-on the host and use its exit status. For example, test that a backup index
-is nonempty.
+![Vigilo dashboard showing check health, agent status, and open incidents with sample data](.github/assets/dashboard.png)
 
-```nix
-services.vigilo.checks.nonempty = {
-  script = "[[ -s /data/backup/index ]]";
-  readOnlyPaths = [ "/data/backup/index" ];
-};
-```
+## Quick start
 
-Script checks run offline under separate accounts. Connect a source to
-queue one health result per scheduled run.
-
-See [Using the HTTP API](https://vigilo.syed.page/reference/http-api/)
-to read monitoring results from your own tools.
-
-## Development
-
-Install [mise](https://mise.jdx.dev/getting-started.html) and run these commands from the repository root.
+On x86_64 Linux, run the demo with Nix (flakes enabled).
 
 ```sh
-mise install
-mise run dev
+nix run github:syedways/vigilo -- demo
 ```
 
-Open <http://127.0.0.1:8080/>. The dashboard starts empty because
-[`vigilo.dev.toml`](vigilo.dev.toml) defines no checks. It also turns off
-authentication and listens only on loopback. To explore a populated loopback
-instance with synthetic HTTP/TCP checks and agents, run:
+Open <http://127.0.0.1:8080/>. The demo runs a single check, `homepage`,
+against its own dashboard every 30 seconds. Look for **Up** with HTTP 200.
+
+Anyone on this machine can read the demo without a password. Press Ctrl+C
+to stop it and remove the temporary database.
+
+## Features
+
+- Track availability and response times for HTTP endpoints and TCP ports.
+- See when agents last checked in and [monitor systemd services, files, and mounts](https://vigilo.syed.page/guides/source-plan/).
+- Find out when a [scheduled backup](https://vigilo.syed.page/guides/job-completion/) fails or misses its reporting deadline.
+- [Run a custom check](https://vigilo.syed.page/docs/run-on-nixos/#schedule-a-script) using a script’s exit status.
+- Follow incidents from failure to recovery and [send notifications](https://vigilo.syed.page/reference/configuration/#actions) via ntfy or webhooks.
+
+The server and agent share one binary. The server includes the live dashboard
+and HTTP API, reads its configuration from TOML, and stores results in SQLite.
+
+## Monitor your first website
+
+Run `nix shell github:syedways/vigilo` to put `vigilo` on your path.
+Replace the example URL with your own.
 
 ```sh
-mise run dev:demo
+vigilo init monitor https://example.com/
+vigilo server monitor/vigilo.toml
 ```
 
-Pass an absolute or repository-relative path to `mise run dev <path>`.
-If you add checks, set
-`server.storage.path` to an absolute path where Vigilo can write its database.
-The watcher rebuilds dashboard assets and restarts Vigilo when you edit `web/`,
-`lisette.toml`, a Lisette source file, or the configuration.
+Open <http://127.0.0.1:8080/> and sign in as `admin` with the password in
+`monitor/admin.password`. Keep that file private.
 
-For one-off commands, use `mise run vigilo --help` or
-`mise run vigilo config check path/to/vigilo.toml`.
+See the [local setup guide](https://vigilo.syed.page/docs/try-locally/)
+or [deploy on NixOS](https://vigilo.syed.page/docs/introduction/#deploy-on-nixos).
 
-List development tasks with `mise tasks`. Git hooks are installed automatically.
+## Contributing
 
-Use `mise run format` for Lisette and dashboard sources. In `web/`,
-`bun fmt` and `bun lint` use the settings in `bunfig.toml`. Run
-`mise run web:check` to check formatting, types and lint rules together.
-
-Run `mise run verify` before submitting changes. After changing monitoring
-routes or response types, run `mise run openapi` first and review the
-generated `site/public/openapi.json`.
-
-Run `nix build -L --no-link .#capacity-emulated` to measure resource use and
-test full-disk recovery in a disposable VM. The drill also advances the guest
-clock by eight days, interrupts cleanup and measures WAL size and free space
-as the server resumes and drains the backlog.
-
-Run `nix build -L --no-link .#observer-emulated` to rehearse independent
-observer outage detection, reminders, recovery and dry-run promotion across two
-disposable VMs.
-
-### Preview the docs
-
-Run `mise run docs:preview` and open <http://localhost:8787/>. The Markdown source
-lives in [`site/src/content/docs/`](site/src/content/docs/).
+See [CONTRIBUTING.md](CONTRIBUTING.md) for development setup, tests, and docs previews.
