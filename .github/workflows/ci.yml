@@ -82,8 +82,14 @@ jobs:
       - name: Locate Go caches
         id: go
         run: |
-          echo "build=$(mise exec -- go env GOCACHE)" >> "$GITHUB_OUTPUT"
-          echo "modules=$(mise exec -- go env GOMODCACHE)" >> "$GITHUB_OUTPUT"
+          # Unrelated mise tool updates should leave compiled Go packages reusable.
+          lisette=$(mise current lisette)
+          mise exec -- go env -json GOCACHE GOMODCACHE GOVERSION |
+            jq -r --arg lisette "$lisette" '
+              "build=\(.GOCACHE)",
+              "modules=\(.GOMODCACHE)",
+              "toolchain=\(.GOVERSION)-lisette\($lisette)"
+            ' >> "$GITHUB_OUTPUT"
 
       - name: Restore Go caches
         id: go-cache
@@ -93,7 +99,7 @@ jobs:
             ${{ steps.go.outputs.build }}
             ${{ steps.go.outputs.modules }}
           lookup-only: ${{ github.event_name == 'push' }}
-          key: vigilo-go-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.mise/mise.lock', 'lisette.toml', 'assets/go.mod') }}
+          key: vigilo-go-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.go.outputs.toolchain }}-${{ hashFiles('lisette.toml', 'assets/go.mod') }}
 
       - name: Lint
         if: ${{ matrix.check == 'Lint' }}
