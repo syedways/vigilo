@@ -98,7 +98,16 @@ export interface HistoryPage {
   next_cursor: string | null;
 }
 
+export interface ResourceSummary {
+  total: number;
+  current: number;
+  highest_load_1m: number | null;
+  least_free_percent: number | null;
+  largest_cgroup_bytes: number | null;
+}
+
 export interface StatusSnapshot {
+  resources?: ResourceSummary;
   captured_at_ms: number;
   server: ServerInfo;
   checks: CheckInfo[];
@@ -919,6 +928,24 @@ function isAgent(value: unknown, capturedAt: number): value is AgentInfo {
   return online ? age >= 0 : age <= 0 || age >= 1000;
 }
 
+function isResourceSummary(value: unknown, checks: number) {
+  if (value === undefined) return true;
+  if (!record(value)) return false;
+  const { total, current, highest_load_1m: load, least_free_percent: free, largest_cgroup_bytes: memory } = value;
+  const gauge = (v: unknown, max: number) => v === null || (typeof v === "number" && v >= 0 && v <= max);
+  return (
+    nonnegative(total) &&
+    total > 0 &&
+    total <= checks &&
+    nonnegative(current) &&
+    current <= total &&
+    gauge(load, Number.MAX_SAFE_INTEGER / 1000) &&
+    gauge(free, 100) &&
+    (memory === null || nonnegative(memory)) &&
+    [load, free, memory].filter((v) => v !== null).length <= current
+  );
+}
+
 export function isStatus(value: unknown): value is StatusSnapshot {
   if (!record(value) || !record(value.server)) return false;
   const { captured_at_ms, checks, agents } = value;
@@ -936,6 +963,7 @@ export function isStatus(value: unknown): value is StatusSnapshot {
       (item) => isCheck(item, isSummary),
       (check) => check.id,
     ) &&
+    isResourceSummary(value.resources, checks.length) &&
     ordered(
       agents,
       (item) => isAgent(item, captured_at_ms),

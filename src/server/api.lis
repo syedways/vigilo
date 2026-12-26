@@ -129,6 +129,8 @@ struct StatusSnapshot<T> {
   server: ServerInfo,
   checks: Slice<CheckInfo<T>>,
   agents: Slice<AgentInfo>,
+  #[json(omitempty)]
+  resources: Option<ResourceSummary>,
 }
 
 #[json]
@@ -553,7 +555,7 @@ fn monitoring_read(
     ),
     Read.ResourceHistory => Ok(
       resource_history(
-        handler.history.ok_or(ApiError.Missing)?,
+        records.ok_or(ApiError.Missing)?,
         ctx,
         key,
         resource_window(query)?,
@@ -577,12 +579,19 @@ fn monitoring_read(
       let server = server_info(handler.overview, now)
       let agents = agent_list(handler.agents, contacts, now)
       let captured_at_ms = now.UnixMilli()
+      let resources = handler.history.and_then(|h| resource_summary(
+        h.checks,
+        samples.jobs,
+        captured_at_ms,
+      ))
       if summary {
         let checks = check_list(handler.history, samples, now, sample_summary)?
-        return Ok(StatusSnapshot { captured_at_ms, server, checks, agents })
+        return Ok(
+          StatusSnapshot { captured_at_ms, server, checks, agents, resources },
+        )
       }
       let checks = check_list(handler.history, samples, now, |s| s)?
-      Ok(StatusSnapshot { captured_at_ms, server, checks, agents })
+      Ok(StatusSnapshot { captured_at_ms, server, checks, agents, resources })
     },
     Read.Checks => {
       let samples = check_samples(handler.history, ctx)?

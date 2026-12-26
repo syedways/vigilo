@@ -76,13 +76,27 @@ using refused = await Bun.connect({ hostname: loopback.hostname, port: tcpFixtur
 
 const randomToken = () => randomBytes(32).toString("hex");
 const tokens = { dedi: randomToken(), nuc: randomToken(), archive: randomToken() };
-const agents: Record<string, { token_file: string }> = {};
-for (const [name, token] of Object.entries(tokens)) {
+async function tokenFile(name: string, token: string) {
   const token_file = join(demoDir, `${name}.token`);
   await Bun.write(token_file, `${token}\n`);
   await chmod(token_file, 0o600);
-  agents[name] = { token_file };
+  return { token_file };
 }
+const agents: Record<string, { token_file: string }> = {};
+for (const [name, token] of Object.entries(tokens)) agents[name] = await tokenFile(name, token);
+
+// Reports use their own credential, even on the same demo host.
+const sourceToken = randomToken();
+const reported = { source: "dedi", group: "Resources", kind: "reported", interval: "5m", report_within: "15m" };
+const resources = {
+  node: { ...reported, name: "Host usage", collector: "host" },
+  data: { ...reported, name: "Data volume", collector: "filesystem" },
+  runner: {
+    ...reported, name: "Web VM", collector: "systemd",
+    guest: { name: "web", expected: "expected-running", services: ["web-home"] },
+  },
+  sensor: { ...reported, name: "CPU package", collector: "temperature" },
+};
 
 const dbPath = join(demoDir, "vigilo.db");
 const configPath = join(demoDir, "vigilo.toml");
@@ -93,7 +107,9 @@ const config = {
     auth: "none",
     storage: { path: dbPath },
     agents,
+    sources: { dedi: await tokenFile("reports", sourceToken) },
     checks: {
+      ...resources,
       "web-home": { name: "Home web", group: "Web", link: `${httpBase}/ok`, url: `${httpBase}/ok`, interval: "15s" },
       "smlight-auth": {
         name: "SMLight coordinator", group: "Hardware", url: `${httpBase}/auth`, expected_status: [401], interval: "20s",
@@ -111,7 +127,7 @@ const config = {
 };
 await Bun.write(configPath, Bun.TOML.stringify(config));
 
-type SeededCheck = Exclude<keyof typeof config.server.checks, "cold-warmup">;
+type SeededCheck = Exclude<keyof typeof config.server.checks, "cold-warmup" | keyof typeof resources>;
 type Sample = {
   duration: number;
   status?: number;
@@ -166,6 +182,53 @@ function seedHistory() {
   seed();
 }
 
+const fiveMinutes = 300_000;
+const epoch = randomBytes(16).toString("hex");
+function measurements(i: number) {
+  // Leave an actual gap in the history and a shorter gap in sensor coverage.
+  if (i >= 90 && i < 99) return [];
+  const at = startedAt + (i - 288) * fiveMinutes;
+  const load = Math.round(300 * (1 + Math.sin(i / 12)) + 50 * Math.cos(i / 3));
+  const usage = Math.round(160000 * (1 + Math.sin(i / 12)) + 17000 * (1 + Math.cos(i / 3)));
+  const mib = 1024 ** 2;
+  function reading(check: keyof typeof resources, evidence: object) {
+    return {
+      source: "dedi", check, run_id: String(at), observed_at_ms: at, collector: resources[check].collector,
+      outcome: "healthy", reason: check === "runner" ? "active" : "measured", evidence,
+    };
+  }
+  const values = [
+    reading("node", {
+      epoch, cpu_total_ticks: (i + 4) * 120000, cpu_busy_ticks: (i + 4) * 36000 + usage,
+      memory_total_bytes: 8192 * mib, memory_available_bytes: (2980 - load) * mib,
+      load_1_milli: 650 + load * 3, load_5_milli: 700 + load * 2, load_15_milli: 850 + load,
+      memory_pressure_milli_percent: 300 + load * 5,
+    }),
+    reading("data", {
+      total_bytes: 512 * 1024 * mib, available_bytes: (145000 - (i % 320) * 120 - load) * mib,
+      total_inodes: 8000000, available_inodes: 2000000 - load * 100,
+      read_only: false, quota_used_bytes: (12000 + load) * mib, quota_limit_bytes: 16384 * mib,
+    }),
+    reading("runner", {
+      load_state: "loaded", active_state: "active", service_type: "simple", result: "success",
+      epoch, start_monotonic_us: 1, cpu_usage_ms: (i + 1) * 80000 + usage,
+      memory_current_bytes: (1090 + load) * mib,
+    }),
+  ];
+  if (i < 215 || i >= 232) values.push(reading("sensor", { temperature_millicelsius: 39000 + 25 * load }));
+  return values;
+}
+
+async function sendMeasurements(url: string, latest: number, count: number) {
+  const reports = Array.from({ length: count }, (_, index) => measurements(latest - index)).flat();
+  const response = await fetch(url + "/api/v1/report/results", {
+    method: "POST", signal, proxy: false,
+    headers: { "content-type": "application/json", authorization: "Bearer " + sourceToken },
+    body: JSON.stringify(reports),
+  });
+  if (response.status !== 204) throw new Error(`demo measurements failed with HTTP ${response.status}`);
+}
+
 function spawn(cmd: string[]) {
   return Bun.spawn(cmd, { cwd: root, stdout: "inherit", stderr: "inherit", signal });
 }
@@ -189,6 +252,7 @@ async function waitForServer(server: Bun.Subprocess, url: string) {
 
 let server: Bun.Subprocess | undefined;
 let heartbeatTimer: ReturnType<typeof setInterval> | undefined;
+let reportTimer: ReturnType<typeof setInterval> | undefined;
 
 try {
   await runStep(["bun", "run", "tools/build-web.ts"], "web:build");
@@ -213,6 +277,12 @@ try {
   await sendHeartbeat("dedi");
   await sendHeartbeat("nuc");
   seedHistory();
+  // Backfill the last day, newest first, within the 64-result batch limit.
+  for (let i = 288; i > 0; i -= 16) await sendMeasurements(serverUrl, i, 16);
+  reportTimer = setInterval(() => {
+    const latest = 288 + Math.floor((Date.now() - startedAt) / fiveMinutes);
+    void sendMeasurements(serverUrl, latest, 1).catch(() => {});
+  }, fiveMinutes);
 
   heartbeatTimer = setInterval(() => void sendHeartbeat("dedi").catch(() => {}), 25_000);
 
@@ -221,6 +291,7 @@ try {
   console.log("          legacy-redirect (302), failing-api (503 + expiring TLS), slow-upstream (timeout),");
   console.log("          cold-warmup (starts Pending ~25s), ssh-dedi (TCP up), ssh-unreachable (TCP refused),");
   console.log("          status-ping (ungrouped 200)");
+  console.log("  Resources: host, data volume, web VM and CPU temperature");
   console.log("  Agents: dedi (Online), nuc (Offline), archive (Never seen)\n");
 
   const code = await server.exited;
@@ -228,6 +299,7 @@ try {
 } catch (error) {
   if (!signal.aborted) throw error;
 } finally {
+  clearInterval(reportTimer);
   clearInterval(heartbeatTimer);
   lifetime.abort();
   await server?.exited;

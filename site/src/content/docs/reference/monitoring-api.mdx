@@ -43,6 +43,13 @@ and agents at one instant. Read `stale` alongside each check’s `latest`. A
 last known success can be out of date. Before the first result, `latest`
 can be null. Omit `view` to include `detail`, `result` and `tls_expires_at_ms`.
 
+Both status views include `resources` when resource or systemd checks are
+configured. Compare `current` (checks with measurements before their report
+deadline) with `total` before using `highest_load_1m` (tasks),
+`least_free_percent` (available filesystem bytes as a share of total bytes)
+or `largest_cgroup_bytes` (service or guest memory). Each uses only current
+readings. An unavailable value or a fraction with a zero denominator is null.
+
 Reads return JSON with `Cache-Control: no-store`. Timestamps are Unix
 milliseconds. Configured checks, sources and agents appear in ascending
 ASCII order, even before first contact. An unconfigured list is empty.

@@ -622,6 +622,7 @@ func document() object {
 		"CheckInfo":               "A summary of one check and its current observation.",
 		"CheckOverview":           "A check with its current status for polling.",
 		"SampleSummary":           "An observation without detailed evidence.",
+		"ResourceSummary":         "Resource coverage and extrema across fresh observations only. Excludes missing, future and overdue evidence.",
 		"StatusSummary":           "A timestamped snapshot with compact check observations.",
 		"CheckList":               "Configured checks in ascending ASCII order by ID.",
 		"NotificationAttemptInfo": "One attempt to send an incident notification.",
@@ -782,7 +783,13 @@ func document() object {
 	constrain("ServerInfo", "started_at_ms", object{"description": "Server process start time in Unix milliseconds."})
 	constrain("ServerInfo", "startup_grace_ms", object{"description": "Configured startup grace period before active probes begin, in milliseconds.", "minimum": 0})
 	constrain("ServerInfo", "in_startup_grace", object{"description": "Whether the server is currently inside its configured startup grace period."})
+	constrain("ResourceSummary", "total", object{"minimum": 1, "description": "Configured resource and systemd checks."})
+	constrain("ResourceSummary", "current", object{"minimum": 0, "description": "Checks with current measurements."})
+	constrainValue("ResourceSummary", "highest_load_1m", object{"minimum": 0, "description": "Largest one-minute host load in tasks."})
+	constrainValue("ResourceSummary", "least_free_percent", object{"minimum": 0, "maximum": 100, "description": "Smallest percentage of available filesystem bytes among nonempty filesystems."})
+	constrainValue("ResourceSummary", "largest_cgroup_bytes", object{"minimum": 0, "description": "Largest measured guest or service memory usage in bytes."})
 	for _, name := range []string{"StatusSnapshot", "StatusSummary"} {
+		constrain(name, "resources", object{"description": "Omitted without resource or systemd checks. Unavailable extrema are null.", "examples": []any{object{"total": 3, "current": 2, "highest_load_1m": 0.83, "least_free_percent": 24.5, "largest_cgroup_bytes": nil}}})
 		constrain(name, "captured_at_ms", object{"description": "Unix timestamp in milliseconds when Vigilo evaluated this snapshot."})
 		constrain(name, "server", object{"description": "Server process uptime and startup grace status at `captured_at_ms`."})
 		constrain(name, "checks", object{"description": "All configured checks in ascending ID order, evaluated at `captured_at_ms`."})

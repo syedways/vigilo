@@ -255,54 +255,6 @@ dl {
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr));
   gap: 0.65rem 1.25rem;
 }
-.charts-grid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 1.5rem;
-  margin-top: 1.5rem;
-}
-figure {
-  min-width: 0;
-}
-svg rect:focus-visible {
-  stroke: currentColor;
-  stroke-width: 2;
-}
-.chart-readout {
-  margin: 0.45rem 0;
-  height: 3.1em;
-  overflow: auto;
-}
-svg {
-  display: block;
-  width: 100%;
-}
-.chart-grid {
-  stroke: var(--line);
-}
-.chart-axis {
-  fill: var(--muted);
-  font-size: 12px;
-}
-.chart-line {
-  fill: none;
-  stroke: var(--accent);
-  stroke-width: 2;
-}
-svg .chart-point[data-tone="bad"] {
-  fill: var(--surface);
-  stroke: var(--bad);
-  stroke-width: 2;
-}
-svg [data-tone="ok"] {
-  fill: var(--ok);
-}
-svg [data-tone="warn"] {
-  fill: var(--warn);
-}
-svg [data-tone="bad"] {
-  fill: var(--bad);
-}
 .history-section,
 .server-meta {
   margin-block: 0.75rem;
@@ -367,9 +319,6 @@ svg [data-tone="bad"] {
     gap: 0.35rem;
   }
 
-  .charts-grid {
-    grid-template-columns: 1fr;
-  }
   .open-incidents .event {
     display: grid;
     gap: 0.1rem;
@@ -410,6 +359,13 @@ svg [data-tone="bad"] {
     width: 100%;
     color: var(--muted);
     font-size: 0.875rem;
+  }
+}
+@media (max-width: 24rem) {
+  .brand-nav nav {
+    display: grid;
+    grid-template-columns: repeat(3, auto);
+    gap: 0.5rem 1rem;
   }
 }
 [data-vigilo-page="checks"] h1 {
@@ -519,14 +475,6 @@ tbody tr + tr {
 .pill[data-tone="ok"] {
   background: color-mix(in srgb, var(--ok) 10%, var(--surface));
   padding: 0.1rem 0.35rem;
-}
-figure {
-  background: color-mix(in srgb, var(--accent) 4%, var(--surface));
-  padding: 1rem;
-  border-radius: 0.6rem;
-}
-.chart-summary {
-  margin-bottom: 0.8rem;
 }
 .live-bar {
   font-size: 0.875rem;

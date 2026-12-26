@@ -97,7 +97,20 @@ def check_credentials():
     assert code == 200 and ">vm-agent</th><td>Online</td>" in page, (code, page)
     assert "/assets/agents.js?v=" in page and "/assets/app.css?v=" in page, page
 
-    for asset in ("agents.js", "sources.js", "app.js", "checks.js", "incidents.js", "renderer.js", "app.css", "metrics.css"):
+    for asset in (
+        "agents.js",
+        "sources.js",
+        "app.js",
+        "checks.js",
+        "incidents.js",
+        "renderer.js",
+        "runtime.js",
+        "resources.js",
+        "resources.css",
+        "app.css",
+        "charts.css",
+        "metrics.css",
+    ):
         code, _ = get(f"/assets/{asset}")
         assert code == 401, (asset, code)
         code, body = get(f"/assets/{asset}", ADMIN)

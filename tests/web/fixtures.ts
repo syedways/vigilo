@@ -5,6 +5,7 @@ import { spec } from "../openapi";
 import { initAgents } from "../../web/agents";
 import { initChecks } from "../../web/checks";
 import { initDashboard } from "../../web/dashboard";
+import { initResources } from "../../web/resources";
 import { initIncidents } from "../../web/incidents";
 import { initSources } from "../../web/sources";
 import type { FetchPage } from "../../web/live";
@@ -112,6 +113,7 @@ const pages = {
     </select></form><div data-vigilo-incidents></div>`,
   },
   agents: { init: initAgents, html: table },
+  resources: { init: initResources, html: "<div data-vigilo-resources></div>" },
   sources: { init: initSources, html: "<div data-vigilo-sources></div>" },
 };
 

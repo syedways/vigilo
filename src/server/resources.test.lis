@@ -1,5 +1,6 @@
 import "go:context"
 import "go:math"
+import "go:net/url"
 import "go:os"
 import "go:time"
 
@@ -173,10 +174,12 @@ fn resource_inventory_captures_time_after_observations_arrive() -> Result<(), er
   }
   storage.register_checks(db, ctx, owners, 1000)?
   let deadlines = storage.Deadlines { report_ms: Some(1000), .. }
-  let record = |at: int64| {
+  let mut writer = open_test_db(dir)?
+  defer writer.Close()
+  let record = |at: int64, temperature: int64| {
     let reading = agent.ResourceEvidence {
       scope: "temperature",
-      temperature_millicelsius: Some(42000),
+      temperature_millicelsius: Some(temperature),
       ..,
     }
     let job = storage.Job {
@@ -188,9 +191,9 @@ fn resource_inventory_captures_time_after_observations_arrive() -> Result<(), er
       results: [counted_report(at, agent.ReportData.Resource(&reading))],
       ..,
     }
-    storage.process_jobs(db, ctx, [job], at)
+    storage.process_jobs(writer, ctx, [job], at)
   }
-  let _ = record(1100)?
+  let _ = record(1100, 42000)?
   let mut checks = Map.new<string, Check>()
   checks["web"] = Check {
     probe: Probe.Reported {
@@ -208,7 +211,7 @@ fn resource_inventory_captures_time_after_observations_arrive() -> Result<(), er
         Database: db,
         on_read: || {
           now = time.UnixMilli(1200)
-          assert record(1200).is_ok()
+          assert record(1200, 42000).is_ok()
         },
       },
       checks,
@@ -234,7 +237,80 @@ fn resource_inventory_captures_time_after_observations_arrive() -> Result<(), er
   assert resource.observed_at_ms == Some(list.captured_at_ms)
   assert !resource.stale
   let assert [Measurement { metric: "temperature", .. }] = resource.measurements
+
+  // A delayed sample commits between the inventory read and the selected chart.
+  let params = url.ParseQuery("resource=web")?
+  let h = Some(History { db, checks, check_ids: ["web"], .. })
+  let mut committed = false
+  let capture = || {
+    committed = record(1300, 44000).is_ok()
+    time.UnixMilli(1350)
+  }
+  let assert Ok(page) = resources_page(h, ctx, params, capture)
+  assert committed
+  let assert [row] = page.rows
+  assert row.observed == format_utc_timestamp(1200)
+  let assert [series] = page.series
+  assert math.Abs(series.maximum - 42.0) < 0.000001
+  let assert Ok(next) = resources_page(h, ctx, params, || time.UnixMilli(1350))
+  let assert [updated] = next.rows
+  assert updated.observed == format_utc_timestamp(1300)
+  let assert [refreshed] = next.series
+  assert math.Abs(refreshed.maximum - 44.0) < 0.000001
   Ok(())
+}
+
+#[test]
+fn resource_overview_excludes_unsupported_future_and_expired_values() {
+  let mut checks = Map.new<string, Check>()
+  let mut jobs = Map.new<string, storage.JobState>()
+  let add = |id: string, at: int64, data: agent.ReportData| {
+    checks[id] = Check {
+      probe: Probe.Reported {
+        source: "node",
+        collector: data.collector(),
+        deadlines: storage.Deadlines { report_ms: Some(1000), .. },
+      },
+      ..,
+    }
+    jobs[id] = storage.JobState {
+      latest: Some(agent.Report { check: id, ..counted_report(at, data) }),
+      ..,
+    }
+  }
+  let volume = agent.ResourceEvidence {
+    scope: "filesystem",
+    available_bytes: Some(1),
+    total_bytes: Some(4),
+    ..,
+  }
+  let empty = agent.ResourceEvidence {
+    available_bytes: Some(0),
+    total_bytes: Some(0),
+    ..volume,
+  }
+  let host = agent.ResourceEvidence {
+    scope: "host",
+    load_1_milli: Some(2500),
+    ..,
+  }
+  add("host", 1900, agent.ReportData.Resource(&host))
+  add("archive", 1800, agent.ReportData.Resource(&volume))
+  add("empty", 1850, agent.ReportData.Resource(&empty))
+  add("overdue", 1000, service_counters(1, 3, Some(123)))
+  add("future", 2001, service_counters(1, 4, Some(456)))
+  add("current", 1001, service_counters(1, 5, Some(0)))
+  let assert Some(summary) = resource_summary(checks, jobs, 2000)
+  assert summary.total == 6 && summary.current == 4
+  let assert Some(load) = summary.highest_load_1m
+  let assert Some(available) = summary.least_free_percent
+  assert math.Abs(load - 2.5) < 0.000001 &&
+  math.Abs(available - 25.0) < 0.000001
+  assert summary.largest_cgroup_bytes == Some(0 as int64)
+  let assert Some(expired) = resource_summary(checks, jobs, 3001)
+  assert expired.current == 0 && expired.largest_cgroup_bytes.is_none() &&
+  expired.least_free_percent.is_none()
+  assert resource_summary(Map.new(), jobs, 2000).is_none()
 }
 
 #[test]

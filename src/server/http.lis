@@ -454,6 +454,7 @@ struct Handler {
   read_routes: Slice<ReadRoute>,
   overview: Overview,
   checks_page: Ref<template.Template>,
+  resources_page: Ref<template.Template>,
   history: Option<History>,
   progress: Option<fn(fn() -> time.Time) -> Readiness>,
   incidents_page: Ref<template.Template>,
@@ -493,6 +494,7 @@ fn new_handler_with_access(
   let ver = assets.version
   let overview = new_overview(started_at, startup_grace, ver)?
   let checks_page = parse_page(CHECKS_CONTENT, "checks", ver)?
+  let resources_page = parse_page(RESOURCES_CONTENT, "resources", ver)?
   let incidents_page = parse_page(INCIDENTS_CONTENT, "incidents", ver)?
   let sources_page = parse_page(SOURCES_CONTENT, "sources", ver)?
   let agents_page = parse_page(AGENTS_CONTENT, "agents", ver)?
@@ -503,6 +505,7 @@ fn new_handler_with_access(
       read_routes: read_routes(),
       overview,
       checks_page,
+      resources_page,
       incidents_page,
       sources_page,
       agents_page,
@@ -582,6 +585,11 @@ impl Handler {
             request,
             url.Query(),
           )
+        }
+      },
+      "/resources" => {
+        if allow_method(response, request.Method, "GET") {
+          serve_resources(self, response, request, url.Query())
         }
       },
       "/incidents" => {
