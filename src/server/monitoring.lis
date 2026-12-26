@@ -58,18 +58,19 @@ struct CheckSamples {
 }
 
 impl History {
-  fn statuses(
+  fn map_statuses<T>(
     self,
     loaded: CheckSamples,
     now: time.Time,
-  ) -> Result<Slice<CheckStatus>, error> {
-    let mut checks = Slice.new<CheckStatus>().reserve(self.check_ids.length())
+    project: fn(CheckStatus) -> T,
+  ) -> Result<Slice<T>, error> {
+    let mut checks = Slice.new<T>().reserve(self.check_ids.length())
     for id in self.check_ids {
       let Some(check) = self.checks.get(id) else {
         continue
       }
       let (latest, stale) = self.current(id, check, loaded, now)?
-      checks = checks.append(
+      checks = checks.append(project(
         CheckStatus {
           id,
           name: check.name,
@@ -79,7 +80,7 @@ impl History {
           stale,
           latest,
         },
-      )
+      ))
     }
     Ok(checks)
   }
@@ -219,7 +220,7 @@ fn check_snapshot(
   if name == "" {
     let loaded = history.load(ctx, names, None)?
     let now = clock()
-    let checks = history.statuses(loaded, now)?
+    let checks = history.map_statuses(loaded, now, |status| status)?
     return Ok(
       CheckSnapshot {
         checks,
@@ -237,6 +238,6 @@ fn check_snapshot(
   let in_startup_grace = history.in_startup_grace(now)
   let settings = history.detail(selected, check, loaded, now)?
   let samples = loaded.selected
-  let checks = history.statuses(loaded, now)?
+  let checks = history.map_statuses(loaded, now, |status| status)?
   Ok(CheckSnapshot { checks, selected, settings, in_startup_grace, samples })
 }
