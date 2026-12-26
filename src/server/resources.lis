@@ -163,7 +163,7 @@ fn resource_rates(
             Measurement {
               metric: "cpu_utilization",
               unit: "percent",
-              value: busy * 100.0 / total,
+              value: busy / total * 100.0,
             },
           ]
         },

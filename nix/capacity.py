@@ -298,6 +298,8 @@ def check_resources():
 
 
 def workload(db):
+    # Exercise the live registration and its predecessor in the seeded history.
+    submit(list(resource_observations(now(), "current-resources")))
     check_resources()
     # round-trip one seeded result through the server's duplicate detection.
     history = f"checks/{LOCAL[0]}/history?limit=2"
