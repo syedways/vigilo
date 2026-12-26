@@ -380,6 +380,8 @@ tr:has([aria-current]),
   white-space: nowrap;
 }
 .records tbody [data-label],
+[data-source] th a,
+.check-id,
 .group th a > span,
 [data-label="Agent"] > span {
   overflow: hidden;
@@ -485,8 +487,6 @@ tr:has([aria-current]),
   max-width: 50%;
   flex: none;
   color: var(--muted);
-  overflow: hidden;
-  text-overflow: ellipsis;
 }
 .group th:has(.check-id),
 [data-vigilo-agents] th[scope="row"] {
@@ -545,10 +545,6 @@ tr:has([aria-current]),
   display: flex;
   align-items: center;
   gap: 0.35rem;
-}
-[data-source] th a {
-  overflow: hidden;
-  text-overflow: ellipsis;
 }
 [data-source] [data-tone="warn"] {
   display: inline-block;
@@ -611,8 +607,12 @@ tr:has([aria-current]),
   [data-vigilo-agents] [data-label="Last contact"] {
     display: none;
   }
+  [data-source] .records tr,
   [data-vigilo-agents] .records {
-    grid-template-columns: minmax(0, 1fr) max-content;
+    grid-template-columns: 1fr max-content;
+  }
+  [data-source] .records [data-label] {
+    padding-inline: 1px;
   }
 }
 @container (width < 20rem) {
