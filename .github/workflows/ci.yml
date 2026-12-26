@@ -126,6 +126,9 @@ jobs:
           key: ${{ steps.go-cache.outputs.cache-primary-key }}
 
   nixos:
+    permissions:
+      contents: read
+      actions: read # Detect evicted cache entries before substitution.
     name: ${{ matrix.check }}
     strategy:
       fail-fast: false
@@ -144,60 +147,17 @@ jobs:
         with:
           extra_nix_config: |
             substituters = https://cache.nixos.org/
+            # Respect the seed check's allowSubstitutes on main.
+            always-allow-substitutes = ${{ github.event_name == 'pull_request' }}
             max-jobs = 4
             cores = 0
 
-      - name: Identify Nix build inputs
-        id: inputs
-        run: |
-          nix eval --json .#vigilo --apply '
-            p: map (d: { inherit (d) drvPath; output = d.outPath; }) [ p.goModules p.goBuildCache p.lisette ]
-          ' > "$RUNNER_TEMP/inputs.json"
-          jq -er '.[].output' "$RUNNER_TEMP/inputs.json" | sort > "$RUNNER_TEMP/inputs"
-          echo "digest=$(sha256sum < "$RUNNER_TEMP/inputs" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
-
-      - name: Restore Nix build inputs
-        id: cache
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - name: Cache Nix build inputs
+        uses: Mic92/hestia@3810628b712e04690a9b526954d6036ed3240410 # v3.2.0
         with:
-          path: ${{ runner.temp }}/vigilo-nix-inputs
-          key: vigilo-nix-inputs-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.inputs.outputs.digest }}
-
-      - name: Import Nix build inputs
-        env:
-          HIT: ${{ steps.cache.outputs.cache-hit }}
-        run: |
-          status=miss
-          if [[ $HIT == true ]]; then
-            if (cd "$RUNNER_TEMP/vigilo-nix-inputs" && sha256sum -c inputs.sha256 &&
-                nix-store --import < inputs.nar | sort | cmp - "$RUNNER_TEMP/inputs"); then
-              status=hit
-            else
-              echo "::warning::Unusable Nix archive"
-              status=invalid
-            fi
-          fi
-          echo "Dependency cache $status" >> "$GITHUB_STEP_SUMMARY"
-
-      - name: Export Nix build inputs
-        id: export
-        if: ${{ github.event_name == 'push' && steps.cache.outputs.cache-hit != 'true' }}
-        run: |
-          jq -er '.[].drvPath + "^out"' "$RUNNER_TEMP/inputs.json" > "$RUNNER_TEMP/drvs"
-          mapfile -t drvs < "$RUNNER_TEMP/drvs"
-          nix build --no-link --keep-going --print-build-logs "${drvs[@]}"
-          mapfile -t inputs < "$RUNNER_TEMP/inputs"
-          mkdir -p "$RUNNER_TEMP/vigilo-nix-inputs"
-          cd "$RUNNER_TEMP/vigilo-nix-inputs"
-          nix-store --export "${inputs[@]}" > inputs.nar
-          sha256sum inputs.nar > inputs.sha256
-
-      - name: Seed Nix build inputs from main
-        if: ${{ steps.export.outcome == 'success' }}
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ runner.temp }}/vigilo-nix-inputs
-          key: ${{ steps.cache.outputs.cache-primary-key }}
+          version: v3.2.0
+          read-only: ${{ github.event_name != 'push' }}
+          no-closure: true
 
       - name: Validate flake outputs
         if: ${{ matrix.check == 'Nix package tests' }}
