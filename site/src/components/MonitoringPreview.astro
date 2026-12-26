@@ -1,0 +1,160 @@
+---
+import Icon from "@cloudflare/nimbus-docs/components/Icon.astro";
+import Logo from "./Logo.astro";
+import DashboardPicture from "./DashboardPicture.astro";
+
+// Static example. Each series has 60 observations, oldest first.
+const checks = [
+  { name: "Website", icon: "globe", type: "HTTP", ms: 84 },
+  { name: "Flaky edge", icon: "code", type: "HTTP", ms: 42, failed: true },
+  { name: "PostgreSQL", icon: "database", type: "TCP", ms: 3 },
+  { name: "nginx.service", icon: "hard-drives", type: "systemd" },
+  { name: "Nightly backup", icon: "clock", type: "Job" },
+];
+const facts = [
+  ["cube", "Single binary"], ["file-text", "TOML config"],
+  ["database", "SQLite storage"], ["scales", "MIT license"],
+];
+const bars = Array.from({length: 60}, (_, i) => i);
+---
+<section aria-label="Sample monitoring data" class="preview" data-pagefind-ignore>
+  <div class="surface">
+    <div class="preview-nav">
+      <Logo />
+      <span class="tabs" aria-hidden="true">
+        {["Overview", "Checks", "Incidents", "Sources", "Agents"].map(tab => <span>{tab}</span>)}
+      </span>
+      <button popovertarget="demo" aria-label="Sample data — view dashboard screenshots">
+        <Icon name="ph:squares-four" class="size-5" /> Sample data
+      </button>
+    </div>
+    <div class="tablepad">
+      <div class="summary">
+        <span class="tick"><Icon name="ph:check-bold" class="size-4" /></span>
+        <h2>All systems operational</h2>
+        <small>5 checks · 0 open incidents</small>
+        <span class="period"><Icon name="ph:clock" class="size-4" /> Last 60 results</span>
+      </div>
+      <div class="row labels" aria-hidden="true">
+        <span>Check</span><span>Type</span><span>Status</span><span>Recent results</span><span>Pass rate</span><span>Response time</span>
+      </div>
+      <ul>
+        {checks.map(({name, icon, type, ms, failed}, index) => (
+          <li class="row">
+            <span class="name"><Icon name={`ph:${icon}`} class="size-5" />{name}</span>
+            <span class="kind">{type}</span>
+            <span class="status">{type === "Job" ? "Passed" : "Up"}</span>
+            <span class="results" aria-hidden="true">
+              {bars.map(i => <i class:list={{ failed: failed && i >= 35 && i < 38 }} />)}
+            </span>
+            <span class="rate">{failed ? "95%" : "100%"} <span class="sr-only">passed{failed && ", three failed checks"}</span></span>
+            <span class="duration">{ms ? (
+              <>
+                <svg viewBox="0 0 120 24" aria-hidden="true" preserveAspectRatio="none">
+                  <polyline fill="none" stroke="currentColor" stroke-width="1.35"
+                    points={bars.map(i => `${i*2},${12+Math.sin(i*7+index)*3+Math.cos(i*17)*2+Math.sin(i*11+index)*2}`).join(" ")} />
+                </svg>
+                {ms} ms
+              </>
+            ) : "—"}</span>
+          </li>
+        ))}
+      </ul>
+    </div>
+  </div>
+</section>
+
+<div class="demo" popover="auto" id="demo" role="dialog" aria-label="Development demo screenshots">
+  <button popovertarget="demo" popovertargetaction="hide" aria-label="Close screenshots"><Icon name="ph:x" class="size-5" /></button>
+  <DashboardPicture view="check" alt="Flaky edge is up again. Its history shows clusters of failures between successful probes.">
+    Each bar represents one HTTP result. These synthetic outages come from the development demo.
+  </DashboardPicture>
+  <DashboardPicture view="incident" alt="Flaky edge opened after three failures and recovered after two successes." />
+</div>
+
+<ul class="facts">
+  {facts.map(([icon, label]) => <li><Icon name={`ph:${icon}`} class="size-[1.3125rem]" />{label}</li>)}
+</ul>
+
+<style>
+  .preview {
+    background: var(--veil); margin: 4.875rem auto 0; border-radius: 1.44rem; padding: .5rem;
+    border: 1px solid color-mix(in srgb,var(--nb-card) 80%,transparent);
+    box-shadow: 0 0 0 1px #0e35251a,0 15px 36px -14px #0e35251f,0 4px 8px #0e35250b;
+    backdrop-filter: blur(5px);
+  }
+  .surface { background: var(--nb-card); border: 1px solid var(--nb-border); border-radius: .9375rem; }
+  .preview-nav, .tabs, .tabs span, button, .summary, .period, .name, .status, .duration, .facts, .facts li { display: flex; align-items: center; }
+  .preview-nav { --wordmark-width: 5.5625rem; height: 4rem; border-bottom: 1px solid var(--hairline); padding-inline: 1.75rem; gap: 1.75rem; font-size: .89rem; }
+  .tabs { gap: 1.75rem; height: 100%; color: var(--ink-muted); -webkit-text-stroke: .23px; }
+  .tabs span:first-child { color: var(--nb-brand); border-bottom: 2px solid; height: 100%; -webkit-text-stroke: .5px; }
+  button { gap: .5rem; margin-left: auto; color: var(--nb-brand); -webkit-text-stroke: .4px; cursor: pointer; min-height: 2.5rem; }
+  button:hover { text-decoration: underline; }
+  .tablepad { padding: 0 1.75rem 1rem; }
+  .summary { padding: 1.5rem 0; gap: .875rem; flex-wrap: wrap; }
+  .tick { border-radius: 50%; background: var(--nb-success); color: var(--nb-card); box-shadow: 0 0 0 4px var(--nb-success-muted); width: 1.5rem; aspect-ratio: 1; display: grid; place-items: center; }
+  .summary h2 { font-size: 1.54rem; line-height: 1.12; letter-spacing: -.044em; }
+  small, .period, .labels { color: var(--nb-muted-foreground); font-size: .875rem; }
+  .period { margin-left: auto; border-radius: .5rem; padding: .375rem .875rem; gap: .5rem; border: 1px solid var(--nb-border); }
+  .row { display: grid; align-items: center; min-height: 3.5rem; grid-template-columns: 1.83fr 1.01fr .98fr 3.56fr .86fr 1.56fr; font-size: .91rem; }
+  .row + .row { border-top: 1px solid var(--hairline); }
+  .labels { background: var(--nb-muted); min-height: 2.3125rem; border-radius: .375rem; font-size: .835rem; margin-inline: -.75rem; padding-inline: .75rem; }
+  .name { gap: .625rem; -webkit-text-stroke: .37px; }
+  .name :global(svg), .kind { color: var(--ink-muted); }
+  .status { color: var(--nb-success); background: var(--nb-success-muted); gap: .375rem; padding: .25rem .5rem; border-radius: .375rem; width: fit-content; font-size: .835rem; -webkit-text-stroke: .3px; }
+  .status::before { content: ""; background: var(--bar); width: .375rem; aspect-ratio: 1; border-radius: 50%; }
+  .results { display: flex; gap: 1.6px; height: 1.375rem; margin-right: 1.5rem; }
+  .results i { background: var(--bar); border-radius: 1.4px; flex: 1; }
+  .results .failed { background: var(--fail); }
+  .duration, .rate { font-size: .885rem; font-variant-numeric: tabular-nums; }
+  .duration { gap: .75rem; white-space: nowrap; }
+  .duration svg { color: var(--bar); width: 54%; height: 1.5rem; }
+  .facts { justify-content: space-evenly; gap: .625rem; margin: 2.5rem auto 0; padding: 0 1%; color: var(--ink-muted); font-size: .99rem; }
+  .facts li { gap: .625rem; width: 25%; justify-content: center; }
+  .facts li + li { border-left: 1px solid var(--nb-border); }
+  .facts :global(svg) { color: var(--nb-brand); }
+  .demo { width: min(94vw,72rem); max-height: 90dvh; margin: auto; padding: 1rem; border-radius: 1rem; background: var(--nb-card); color: var(--nb-foreground); }
+  .demo::backdrop { background: #031b1699; }
+  .demo button { position: sticky; top: 0; padding: .5rem; background: var(--nb-muted); border-radius: 50%; }
+  .demo :global(figure) { width: fit-content; margin: auto; text-align: center; }
+  .demo :global(figcaption) { margin: 1rem auto; }
+  :global(:root:not([data-mode="dark"])) .demo :global(picture[data-theme="dark"]),
+  :global([data-mode="dark"]) .demo :global(picture[data-theme="light"]) { display: none; }
+  @media (max-width: 75rem) {
+    .preview { margin-top: 3.875rem; }
+    .results { gap: 1px; margin-right: 1rem; }
+    .row { grid-template-columns: 10.75rem 5.625rem 5.438rem 1fr 4.5rem 8.5rem; }
+  }
+  @media (max-width: 66.25rem) {
+    .summary small, .row > :nth-child(2) { display: none; }
+    .row { grid-template-columns: 10.625rem 5.125rem 1fr 4.8125rem 8.1875rem; }
+    .tablepad, .preview-nav { padding-inline: 1.25rem; }
+  }
+  @media (max-width: 54.375rem) {
+    .preview { margin-top: 5.5rem; }
+    .row { grid-template-columns: 10.25rem 5.125rem 1fr 4.375rem; }
+    .row > :nth-child(6), .preview-nav :global(.wordmark) { display: none; }
+    .tabs { gap: 1.1875rem; }
+    .facts { display: grid; grid-template-columns: 1fr 1fr; row-gap: 1.25rem; max-width: 32rem; }
+    .facts li { width: auto; justify-content: start; padding-left: 20%; }
+    .facts li + li { border: none; }
+  }
+  @media (max-width: 40.625rem) {
+    .preview { margin-top: 0; padding: 5px; border-radius: 1.0625rem; }
+    .preview-nav { height: 3.125rem; padding-inline: .875rem; --wordmark-width: 4.5rem; gap: .375rem; }
+    .preview-nav :global(.wordmark) { display: block; }
+    .tabs, .labels { display: none; }
+    .tablepad { padding: 0 .875rem .375rem; }
+    .summary { padding: 1rem 0; gap: .625rem; }
+    .summary h2 { font-size: clamp(1.05rem,5vw,1.21rem); }
+    .tick { width: 1.1875rem; }
+    .period { margin-left: 0; }
+    .row:not(.labels) { grid-template-columns: 1fr auto auto; gap: .625rem .75rem; padding: .875rem 0; }
+    .name, .results { grid-column: 1 / 3; }
+    .status, .rate { grid-column: 3; justify-self: end; }
+    .results { margin: 0; height: 1.0625rem; }
+    .facts { font-size: .9rem; row-gap: .875rem; margin-top: 1.875rem; }
+    .facts li { padding-left: 7%; gap: .4375rem; }
+  }
+  @media (max-width: 23rem) { .facts li { padding: 0; } }
+</style>

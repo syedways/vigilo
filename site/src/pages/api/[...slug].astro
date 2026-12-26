@@ -32,6 +32,6 @@ const socialImage = new URL(page.href, Astro.url).search
   apiVersion={version ?? undefined}
   coordinate={coordinate}
 >
-  <Header showSidebar collection={collection} />
+  <Header showSidebar />
   <ApiLayout page={page} nav={nav} collection={collection} version={version} coordinate={coordinate} home={home} />
 </BaseLayout>

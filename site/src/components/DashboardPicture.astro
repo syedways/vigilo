@@ -13,7 +13,7 @@ const check = view === "check";
     <picture data-theme={mode}>
       {check && <source media="(max-width: 40rem)" srcset={`/demo/phone-${mode}.webp`} width="448" height="1006" />}
       <img src={`/demo/${view}-${mode}.webp`} alt={alt} width={check ? 1152 : 640} height={check ? 740 : 654}
-        loading={check ? "eager" : "lazy"} />
+        loading="lazy" />
     </picture>
   ))}
   {Astro.slots.has("default") && <figcaption><slot /></figcaption>}

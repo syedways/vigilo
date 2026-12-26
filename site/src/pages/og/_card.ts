@@ -16,28 +16,26 @@ import { root } from "astro:config/server";
 import { readFileSync } from "node:fs";
 
 // The starter's light theme (src/styles/globals.css), in hex for Satori.
-const FOREGROUND = "#172d3d";
-const MUTED = "#16744d";
-const BORDER = "#d8e2dc";
-const BACKGROUND = "#f5f8f5";
+const FOREGROUND = "#0b2c24";
+const MUTED = "#0d6349";
+const BORDER = "#dae2d9";
+const BACKGROUND = "#fefaf2";
 
 const WIDTH = 1200;
 const HEIGHT = 630;
 const LEFT = 80;
 const COLUMN = WIDTH - LEFT - 200;
 
-const TITLE: CardTypography = { fontFamily: "Inter", fontWeight: 500, letterSpacing: "-0.025em", lineHeight: 1.1, color: FOREGROUND };
+const TITLE: CardTypography = { fontFamily: "DM Sans", fontWeight: 700, letterSpacing: "-0.025em", lineHeight: 1.1, color: FOREGROUND };
 const SECTION: CardTypography = { fontFamily: "Inter", fontWeight: 400, lineHeight: 1.2, color: MUTED };
 
-const font = (weight: number) =>
-  new URL(`node_modules/@fontsource/inter/files/inter-latin-${weight}-normal.woff`, root);
-const shield = readFileSync(new URL("public/favicon.svg", root)).toString("base64");
+const wordmark = readFileSync(new URL("public/lookout/vigilo-logo-wordmark.svg", root)).toString("base64");
 const renderer = await createCardRenderer({
   width: WIDTH,
   height: HEIGHT,
   fonts: [
-    { name: "Inter", source: font(400), weight: 400 },
-    { name: "Inter", source: font(500), weight: 500 },
+    { name: "Inter", source: new URL("public/lookout/fonts/Inter_400Regular.ttf", root), weight: 400 },
+    { name: "DM Sans", source: new URL("public/lookout/fonts/DMSans_700Bold.ttf", root), weight: 700 },
   ],
   emoji: "strip",
 });
@@ -53,8 +51,7 @@ async function card({ section, title, sizes }: { section?: string; title: string
   const label = section ? await renderer.fit(section, { width: COLUMN, sizes: [26], lines: 1, style: SECTION }) : undefined;
   return el("div", { width: WIDTH, height: HEIGHT, display: "flex", position: "relative", background: BACKGROUND }, [
     el("div", { position: "absolute", left: LEFT, top: 72, display: "flex" }, [
-      { type: "img", props: { src: `data:image/svg+xml;base64,${shield}`, width: 48, height: 48 } },
-      el("div", { marginLeft: 14, fontSize: 36, fontFamily: "Inter", fontWeight: 500, color: FOREGROUND }, "Vigilo"),
+      { type: "img", props: { src: `data:image/svg+xml;base64,${wordmark}`, width: 166, height: 52 } },
     ]),
     el("div", { position: "absolute", left: LEFT, right: LEFT, top: 148, height: 0, borderTop: `1.5px solid ${BORDER}` }),
     // Hung from the hairline rather than set on the bottom margin: X crops

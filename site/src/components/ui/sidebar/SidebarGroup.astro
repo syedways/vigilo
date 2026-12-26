@@ -11,6 +11,7 @@
  */
 import type { HTMLAttributes } from "astro/types";
 import SidebarGroupHeader from "./SidebarGroupHeader.astro";
+import GuideIcon from "@/components/GuideIcon.astro";
 import SidebarLink from "./SidebarLink.astro";
 import type { SidebarItem, SidebarBadge } from "@cloudflare/nimbus-docs/types";
 
@@ -93,7 +94,9 @@ const isOpen = Boolean(hasActive || collapsed === false || collapsed === undefin
         ) : item.type === "external" ? (
           <SidebarLink label={item.label} href={item.href} badge={item.badge} target="_blank" rel="noopener" />
         ) : (
-          <SidebarLink label={item.label} href={item.href} isCurrent={item.isCurrent} badge={item.badge} />
+          <SidebarLink label={item.label} href={item.href} isCurrent={item.isCurrent} badge={item.badge}>
+            <GuideIcon slot="leading" href={item.href} size={18} />
+          </SidebarLink>
         )}
       </li>
     ))}

@@ -4,6 +4,8 @@ description: Trace the first failed request through opening, recovery and alert 
 aiGenerated: true
 ---
 
+import IncidentTimeline from "../../../components/IncidentTimeline.astro";
+
 A site can be back up before you open the dashboard. Use its incident to
 find the failure that triggered the alert, then compare it with the raw
 results to see when the trouble began.
@@ -11,7 +13,10 @@ results to see when the trouble began.
 If you have an incident, sign in to its Vigilo dashboard as an admin and
 [find the outage](#find-the-outage). Use the exact check ID. In the
 development demo on the homepage, **Flaky edge** has ID `flaky-edge`.
-The local exercise below uses `homepage`.
+The example shows five checks 15 seconds apart. The local exercise below
+uses `homepage` and runs every five seconds.
+
+<IncidentTimeline />
 
 ## Reproduce the outage locally
 

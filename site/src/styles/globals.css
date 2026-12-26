@@ -2,58 +2,78 @@
 
 @custom-variant dark (&:where([data-mode="dark"], [data-mode="dark"] *));
 
+@font-face { font-family: "Inter"; src: url("/lookout/fonts/Inter_400Regular.ttf") format("truetype"); font-weight: 400; font-style: normal; font-display: swap; }
+@font-face { font-family: "Inter"; src: url("/lookout/fonts/Inter_700Bold.ttf") format("truetype"); font-weight: 700; font-style: normal; font-display: swap; }
+@font-face { font-family: "DM Sans"; src: url("/lookout/fonts/DMSans_700Bold.ttf") format("truetype"); font-weight: 700; font-style: normal; font-display: swap; }
+@font-face { font-family: "DM Mono"; src: url("/lookout/fonts/DMMono_400Regular.ttf") format("truetype"); font-weight: 400; font-style: normal; font-display: swap; }
+@font-face { font-family: "Fraunces"; src: url("/lookout/fonts/Fraunces_400Regular_Italic.ttf") format("truetype"); font-weight: 400; font-style: italic; font-display: swap; }
+
 /* ---- Light mode (default) ---- */
 :root {
 	color-scheme: light;
+	--sky: #fefaf2;
+	--land: url("/lookout/day.webp");
+	--wordmark: url("/lookout/vigilo-logo-wordmark.svg");
+	--ink-muted: #3d584f;
+	--hairline: #e6ebe5;
+	--bar: #29976b;
+	--fail: #d65942;
+	--amber: #c98524;
+	--veil: #fffdf5af;
+	--panel-shadow: 0 10px 32px -16px #0d342720, 0 2px 8px #0d342706;
+	--code-bg: #0b2c24;
+	--code-fg: #e7f5e6;
+	--site-width: 76rem;
+	--landing-width: 66.5rem;
 
 	/* Surfaces (paired with foregrounds for contrast) */
-	--nb-background: #ffffff;
-	--nb-foreground: #172d3d;
+	--nb-background: #fffef9;
+	--nb-foreground: #0b2c24;
 
-	--nb-card: #ffffff;
+	--nb-card: #fff;
 	--nb-card-foreground: var(--nb-foreground);
 
-	--nb-muted: #f5f8f5;
+	--nb-muted: #f3f7f3;
 	/* 4.5:1 or better on every light surface, inline code included. */
-	--nb-muted-foreground: #506470;
+	--nb-muted-foreground: #596d63;
 
-	--nb-accent: #e8f1ec;
+	--nb-accent: #e8f6ee;
 	--nb-accent-foreground: var(--nb-foreground);
 
 	/* Primary action / brand */
-	--nb-primary: #16744d;
+	--nb-primary: var(--nb-brand);
 	--nb-primary-foreground: #ffffff;
 	--nb-primary-hover: #0c593a;
 
-	--nb-brand: #146c48;
+	--nb-brand: #0d6349;
 	/* The current page's fill: a light wash of the brand. */
-	--nb-brand-wash: color-mix(in oklch, var(--nb-brand) 7%, transparent);
+	--nb-brand-wash: var(--nb-success-muted);
 
 	/* Borders / focus */
-	--nb-border: #d8e2dc;
+	--nb-border: #dae2d9;
 	--nb-border-strong: #afc4bc;
 	--nb-selected: #cddfd6;
 	/* Inline code's tint. */
 	--nb-code-tint: color-mix(in oklch, var(--nb-foreground) 4.5%, transparent);
-	--nb-ring: #16744d;
+	--nb-ring: #ad670f;
 
 	/* Status colors — paired (saturated for text/border + muted for bg) */
 	--nb-info: oklch(0.424 0.199 265.638);
 	--nb-info-foreground: oklch(0.424 0.199 265.638);
 	--nb-info-muted: oklch(0.932 0.032 255.6 / 0.45);
 
-	--nb-success: oklch(0.432 0.095 166.913);
-	--nb-success-foreground: oklch(0.432 0.095 166.913);
-	--nb-success-muted: oklch(0.962 0.043 156.7 / 0.57);
+	--nb-success: #116d4a;
+	--nb-success-foreground: var(--nb-success);
+	--nb-success-muted: #e8f6ee;
 
 	--nb-warning: oklch(0.597 0.144 57.5);
 	/* Darker than the line colour so text on the warning tint reads at 4.5:1. */
 	--nb-warning-foreground: oklch(0.55 0.144 57.5);
 	--nb-warning-muted: oklch(0.931 0.107 94.6 / 0.2);
 
-	--nb-danger: oklch(0.505 0.213 27.518);
-	--nb-danger-foreground: oklch(0.505 0.213 27.518);
-	--nb-danger-muted: oklch(0.936 0.032 17.7 / 0.42);
+	--nb-danger: #ac402d;
+	--nb-danger-foreground: var(--nb-danger);
+	--nb-danger-muted: #fdf0eb;
 
 	/* API method palette — shared source of truth for the method chip across the
 	   sidebar, endpoint card, and code rail (api-sidebar / api-layout /
@@ -77,41 +97,29 @@
 	--nb-m-other-line: var(--nb-border);
 
 	/* Layout */
-	--nb-sidebar-width: 18.75rem;
-	--nb-toc-width: 18rem;
-	--nb-content-max: 47rem;
-	/* The sticky header's height, including its bottom border: taller on phones
-	   when the section tabs take a row of their own (set below). Sticky bars
-	   and scroll margins read it. */
-	--nb-header-height: calc(3.5rem + 1px);
-	/* Used only by the API reference (registry: api-layout); harmless elsewhere. */
+	--nb-sidebar-width: 15rem;
+	--nb-toc-width: 13rem;
+	--nb-content-max: 48rem;
+	--nb-header-height: 5.25rem;
 	--nb-code-rail-width: 34rem;
 
-	/* Typography — self-hosted via @fontsource-variable in BaseLayout.astro */
-	--nb-font-sans:
-		"Inter Variable", "Inter", system-ui, -apple-system, "Segoe UI", Roboto,
-		sans-serif;
-	--nb-font-mono:
-		"JetBrains Mono Variable", "JetBrains Mono", ui-monospace, "Cascadia Code",
-		"Source Code Pro", Menlo, Consolas, monospace;
-	/* Type scale: one ratio, √1.5, stepping up from the 16px body. Two steps
-	   make 1.5, so body → h2 → h1 is the same interval twice and lands on
-	   whole pixels: 16 → 24 → 36, with h3 at the half step (19.6 → 20).
-	   Line heights sit on the 4px grid. Weight falls as size rises, since a
-	   larger glyph needs less stroke to carry the same visual weight. */
-	--nb-h1-size: 2.25rem;
-	--nb-h1-leading: 2.75rem;
-	--nb-h1-weight: 650;
-	--nb-h1-tracking: -0.025em;
-	--nb-h2-size: 1.5rem;
-	--nb-h2-leading: 2rem;
-	--nb-h2-weight: 625;
-	--nb-h2-tracking: -0.018em;
-	--nb-h3-size: 1.25rem;
-	--nb-h3-leading: 1.75rem;
-	--nb-h3-weight: 600;
-	--nb-h3-tracking: -0.012em;
-	--nb-h4-weight: 600;
+	--nb-font-sans: Inter, system-ui, sans-serif;
+	--nb-font-mono: "DM Mono", ui-monospace, monospace;
+	--heading: "DM Sans", var(--nb-font-sans);
+	--editorial: Fraunces, serif;
+	--nb-h1-size: clamp(2rem, 2.95vw, 2.9rem);
+	--nb-h1-leading: 1.12;
+	--nb-h1-weight: 700;
+	--nb-h1-tracking: -.055em;
+	--nb-h2-size: 1.75rem;
+	--nb-h2-leading: 1.16;
+	--nb-h2-weight: 700;
+	--nb-h2-tracking: -.04em;
+	--nb-h3-size: 1.34rem;
+	--nb-h3-leading: 1.2;
+	--nb-h3-weight: 700;
+	--nb-h3-tracking: -.038em;
+	--nb-h4-weight: 700;
 
 	/* Corners: surfaces (cards, callouts, code blocks, buttons, sidebar rows)
 	   share one radius; small marks inside them (inline code, badges in a
@@ -125,57 +133,63 @@
 	--nb-shadow-lg: 0 4px 12px oklch(0 0 0 / 0.08), 0 2px 4px oklch(0 0 0 / 0.04);
 }
 
-/* Wider content area on large displays (e.g. MacBook Pro 16″) */
-@media (min-width: 1536px) {
-	:root {
-		--nb-content-max: 52rem;
-	}
-}
+@media (max-width: 66.25rem) { :root { --nb-header-height: 4.75rem; } }
+@media (max-width: 40.625rem) { :root { --nb-header-height: 4.25rem; } }
 
 /* ---- Dark mode ---- */
 [data-mode="dark"] {
 	color-scheme: dark;
+	--sky: #041d19;
+	--land: url("/lookout/night.webp");
+	--wordmark: url("/lookout/vigilo-light-wordmark.svg");
+	--ink-muted: #c0d3ca;
+	--hairline: #25443c;
+	--bar: #52c695;
+	--fail: #fa8669;
+	--amber: #f9c062;
+	--veil: #12352fc9;
+	--panel-shadow: 0 10px 32px #0001;
 
-	--nb-background: #101c25;
-	--nb-foreground: #e6f1f5;
+	--nb-background: #071d19;
+	--nb-foreground: #edf6ed;
 
-	--nb-card: #142531;
+	--nb-card: #102c26;
 	--nb-card-foreground: var(--nb-foreground);
 
-	--nb-muted: #0d1921;
-	--nb-muted-foreground: #a5b9c3;
+	--nb-muted: #16372f;
+	--nb-muted-foreground: #a2bbb3;
 
-	--nb-accent: #203742;
+	--nb-accent: #153f32;
 	--nb-accent-foreground: var(--nb-foreground);
 
-	--nb-primary: #81e5b1;
+	--nb-primary: var(--nb-brand);
 	--nb-primary-foreground: #10231f;
 	--nb-primary-hover: #a2eec8;
 
-	--nb-brand: #81e5b1;
-	--nb-brand-wash: color-mix(in oklch, var(--nb-brand) 10%, transparent);
+	--nb-brand: #83d8b6;
+	--nb-brand-wash: var(--nb-success-muted);
 
-	--nb-border: #2b4149;
+	--nb-border: #305049;
 	--nb-border-strong: #495f69;
 	--nb-selected: #375259;
 	--nb-code-tint: color-mix(in oklch, var(--nb-foreground) 6%, transparent);
-	--nb-ring: #81e5b1;
+	--nb-ring: #ffc15b;
 
 	--nb-info: oklch(0.707 0.165 254.624);
 	--nb-info-foreground: oklch(0.707 0.165 254.624);
 	--nb-info-muted: oklch(0.38 0.145 265.5 / 0.22);
 
-	--nb-success: oklch(0.905 0.093 164.15);
-	--nb-success-foreground: oklch(0.905 0.093 164.15);
-	--nb-success-muted: oklch(0.393 0.096 152.3 / 0.2);
+	--nb-success: #90dfb8;
+	--nb-success-foreground: var(--nb-success);
+	--nb-success-muted: #153f32;
 
 	--nb-warning: oklch(0.75 0.183 55.934);
 	--nb-warning-foreground: oklch(0.75 0.183 55.934);
 	--nb-warning-muted: oklch(0.353 0.079 65 / 0.37);
 
-	--nb-danger: oklch(0.704 0.191 22.216);
-	--nb-danger-foreground: oklch(0.704 0.191 22.216);
-	--nb-danger-muted: oklch(0.429 0.176 28.7 / 0.17);
+	--nb-danger: #ffb39c;
+	--nb-danger-foreground: var(--nb-danger);
+	--nb-danger-muted: #512e26;
 
 	/* API method palette — dark lines; text and tint follow the status tokens. */
 	--nb-m-get-line: oklch(0.765 0.177 163.223 / 0.25);
@@ -193,6 +207,8 @@
  *   bg-card, text-foreground, border-border, ring-ring, etc.
  */
 @theme {
+	--breakpoint-md: 54.4375rem;
+	--breakpoint-xl: 75.0625rem;
 	--color-background: var(--nb-background);
 	--color-foreground: var(--nb-foreground);
 
@@ -246,12 +262,15 @@
 /* ---- Minimal overrides the plugin doesn't cover ---- */
 html {
 	font-family: var(--nb-font-sans);
-	font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+	letter-spacing: -.023em;
 }
 
-body {
-	opacity: 1;
-}
+:where(h1,h2,h3,h4) { font-family: var(--heading); }
+:where(pre,code,kbd,time) { font-family: var(--nb-font-mono); letter-spacing: -.03em; }
+:where(button,a) { touch-action: manipulation; }
+.inner { width: min(var(--landing-width), 90%); margin-inline: auto; }
+@media (max-width: 75rem) { .inner { width: min(var(--landing-width), 91%); } }
+@media (max-width: 40.625rem) { .inner { width: 92%; } }
 
 @media (prefers-reduced-motion: no-preference) {
 	html:focus-within {
@@ -326,27 +345,22 @@ body {
 pre.astro-code {
 	position: relative;
 	margin: 1rem 0;
-	padding: 0.75rem 1rem;
-	border-radius: var(--nb-radius);
+	padding: 1.25rem;
+	border-radius: .75rem;
 	border: 1px solid var(--nb-border);
-	background-color: var(--nb-card);
+	background-color: var(--code-bg);
+	color: var(--code-fg);
 	overflow-x: auto;
 	font-family: var(--nb-font-mono);
-	font-size: 0.875rem;
-	/* 14/24: a whole-pixel line, so a block of n lines is always 24n + 24px. */
+	font-size: .91rem;
 	line-height: 1.5rem;
 }
 pre.astro-code > code {
 	background: transparent;
 }
 
-/* Strengthen Shiki’s syntax colours against the two code backgrounds. */
-pre.astro-code span {
-	color: color-mix(in srgb, var(--shiki-light, currentColor) 80%, black);
-}
-[data-mode="dark"] pre.astro-code span {
-	color: color-mix(in srgb, var(--shiki-dark, currentColor) 76%, white);
-}
+/* Highlight with Shiki's dark palette on the pine surface in both themes. */
+pre.astro-code span { color: color-mix(in srgb, var(--shiki-dark, currentColor) 80%, white); }
 
 /* Copy button injected by initCodeCopy. */
 .nb-code-copy {
@@ -360,32 +374,23 @@ pre.astro-code span {
 	height: 1.75rem;
 	margin: 0;
 	padding: 0;
-	border: 1px solid var(--nb-border);
-	border-radius: 0.375rem;
-	background: var(--nb-card);
-	color: var(--nb-muted-foreground);
+	border-radius: .375rem;
+	background: var(--code-bg);
+	color: var(--code-fg);
 	cursor: pointer;
-	opacity: 0;
-	transition:
-		opacity 0.15s ease,
-		color 0.15s ease,
-		background 0.15s ease;
+	opacity: 1;
 	z-index: 2;
 }
-.nb-code-figure:hover .nb-code-copy,
-.nb-code-copy:focus-visible {
-	opacity: 1;
-}
-.nb-code-copy:hover {
-	color: var(--nb-foreground);
-	background: var(--nb-muted);
+.nb-code-copy:hover, .nb-code-figure-titled .nb-code-copy:hover {
+	color: #ffc15b;
+	background: #164335;
 }
 .nb-code-copy svg {
 	width: 0.875rem;
 	height: 0.875rem;
 }
 .nb-code-copy[data-state="copied"] {
-	color: var(--nb-success);
+	color: #90dfb8;
 }
 /* In a titled block the copy button lives in the title bar, centred in its
    36px, and is always there. */
@@ -397,19 +402,8 @@ pre.astro-code span {
 	opacity: 1;
 }
 .nb-code-figure-titled .nb-code-copy:hover {
-	background: var(--nb-accent);
+	background: #164335;
 }
-/* No hover on touch screens: show the button, and let the language badge
-   give way to it. */
-@media (hover: none) {
-	.nb-code-copy {
-		opacity: 1;
-	}
-	.nb-code-figure[data-nb-lang]:not(.nb-code-figure-titled)::before {
-		display: none;
-	}
-}
-
 /* ---- Code blocks ---- */
 
 /* Keep the code and its controls together on right-to-left pages. */
@@ -426,8 +420,9 @@ pre.astro-code span {
 	position: relative;
 	margin: 1rem 0;
 	border: 1px solid var(--nb-border);
-	border-radius: var(--nb-radius);
-	background-color: var(--nb-card);
+	border-radius: .75rem;
+	background-color: var(--code-bg);
+	color: var(--code-fg);
 	overflow: hidden;
 }
 .nb-code-figure > pre.astro-code {
@@ -445,8 +440,8 @@ pre.astro-code span {
 	align-items: center;
 	gap: 0.5rem;
 	padding: 0.5rem 2.75rem 0.5rem 0.75rem;
-	border-bottom: 1px solid var(--nb-border);
-	background: color-mix(in oklch, var(--nb-muted) 50%, transparent);
+	border-bottom: 1px solid #ffffff30;
+	background: #ffffff0a;
 	font-family: var(--nb-font-mono);
 	font-size: 0.75rem;
 	line-height: 1.25rem;
@@ -454,7 +449,7 @@ pre.astro-code span {
 .nb-code-title-name {
 	flex: 1;
 	min-width: 0;
-	color: var(--nb-foreground);
+	color: var(--code-fg);
 	font-weight: 500;
 	overflow: hidden;
 	text-overflow: ellipsis;
@@ -466,54 +461,14 @@ pre.astro-code span {
 	padding: 0.0625rem 0.375rem;
 	border-radius: var(--nb-radius-sm);
 	background: var(--nb-muted);
-	color: var(--nb-muted-foreground);
+	color: var(--code-fg);
 	font-size: 0.6875rem;
 	line-height: 1rem;
 	letter-spacing: 0.02em;
 	text-transform: uppercase;
 }
 
-/* Language badge — pinned to the figure (which doesn't scroll), so it
-   stays at top-right even when the pre overflows horizontally. Hidden
-   when a figcaption is already showing the language (titled blocks). */
-.nb-code-figure[data-nb-lang]:not(.nb-code-figure-titled)::before {
-	content: attr(data-nb-lang);
-	position: absolute;
-	top: 0.5rem;
-	right: 0.625rem;
-	padding: 0.0625rem 0.375rem;
-	border-radius: var(--nb-radius-sm);
-	background: var(--nb-muted);
-	color: var(--nb-muted-foreground);
-	font-family: var(--nb-font-mono);
-	font-size: 0.6875rem;
-	letter-spacing: 0.02em;
-	text-transform: uppercase;
-	pointer-events: none;
-	transition: opacity 0.15s ease;
-	z-index: 1;
-}
-/* The badge clears for the copy button: on hover, and when the button has
-   keyboard focus. Same selector chain as the badge, so it wins. */
-.nb-code-figure[data-nb-lang]:not(.nb-code-figure-titled):is(:hover, :has(.nb-code-copy:focus-visible))::before {
-	opacity: 0;
-}
-/* Leave room for the copy button at the end of a scrolled command. */
-.nb-code-figure[data-nb-lang]:not(.nb-code-figure-titled) > pre.astro-code {
-	padding-right: 3.5rem;
-}
-@media (max-width: 639px) {
-	.nb-code-figure[data-nb-lang]:not(.nb-code-figure-titled)::before {
-		display: none;
-	}
-}
-/* Hide plaintext/text "language" — it's noise. */
-.nb-code-figure[data-nb-lang="text"]::before,
-.nb-code-figure[data-nb-lang="plaintext"]::before,
-.nb-code-figure[data-nb-lang="plain"]::before,
-.nb-code-figure[data-nb-lang="txt"]::before {
-	display: none;
-}
+.nb-code-figure:not(.nb-code-figure-titled) > pre.astro-code { padding-right: 3rem; }
 
 /* Block-level lines so tints + gutters paint across the full row. */
 pre.astro-code code {
@@ -754,9 +709,118 @@ body:not(:has([data-mobile-sidebar])) [data-menu-btn] {
 	}
 }
 
-/* Phones: the section tabs sit on a second header row. */
-@media (max-width: 47.999rem) {
-	:root:has([data-nb-header-tabs]) {
-		--nb-header-height: calc(6rem + 1px);
-	}
+/* Shared article and API title artwork. */
+.ridge {
+	isolation: isolate;
+	position: relative;
+	display: flex;
+	flex-direction: column;
+	align-items: flex-start;
+	justify-content: center;
+	min-height: 9.375rem;
+	padding: 1.25rem 1.5625rem;
+	border-radius: .9375rem;
+	background: var(--sky);
+	border: 1px solid var(--nb-border);
+}
+.ridge::before {
+	content: "";
+	position: absolute;
+	inset: 0 0 0 auto;
+	z-index: -1;
+	width: 42%;
+	border-radius: inherit;
+	background: var(--land) right 56% / 31.875rem auto no-repeat;
+	mask-image: linear-gradient(90deg, transparent, black 70%);
+}
+.ridge h1 {
+	max-width: 74%;
+	font-size: var(--nb-h1-size);
+	font-weight: 700;
+	line-height: 1.12;
+	letter-spacing: -.055em;
+	text-wrap: balance;
+	overflow-wrap: anywhere;
+}
+.ridge [data-slot="breadcrumbs"] { font-size: .9rem; max-width: 78%; }
+.ridge [data-slot="breadcrumbs-list"] { color: var(--ink-muted); }
+.lead { margin: 1.5rem 0 .75rem; color: var(--ink-muted); font-size: 1.18rem; line-height: 1.57; text-wrap: pretty; }
+.reading-layout { width: min(76.25rem, 93%); margin: 0 auto; flex: 1; }
+.reading-layout > div { gap: clamp(1.25rem, 3.4vw, 3.875rem); }
+.reading-layout #desktop-sidebar { width: 14.375rem; }
+.reading-layout [data-nb-toc-scroll-host] { width: 10.875rem; }
+.reading-column { min-width: 0; padding-top: 2rem; }
+[data-nb-sidebar] li > a { padding: .5rem .625rem; color: var(--ink-muted); font-weight: 400; font-size: .938rem; line-height: 1.5; }
+[data-nb-sidebar] li > a svg { flex-shrink: 0; }
+[data-nb-sidebar] li > a[aria-current] { color: var(--nb-success); -webkit-text-stroke: .3px; }
+[data-nb-sidebar] details > summary { color: var(--nb-foreground); font-size: .91rem; font-weight: 700; padding-inline: .625rem; }
+[data-nb-sidebar] details > ul { margin-inline-start: 0; border: 0; padding: 0; }
+[data-nb-sidebar] details { margin-bottom: .75rem; }
+[data-nb-toc] h2 { font: 700 .91rem var(--nb-font-sans); }
+[data-nb-toc] a { color: var(--ink-muted); font-size: .938rem; line-height: 1.5; }
+[data-nb-toc] a:is(:hover,[aria-current="true"]) { color: var(--nb-brand); }
+[data-mobile-sidebar-panel] { --wordmark-width: 6.5rem; width: min(21rem, 90vw); }
+[data-nb-sidebar-drawer-slot] nav { padding: 1rem; }
+[data-search-trigger] {
+	min-height: 2.375rem; font-size: .9rem; color: var(--ink-muted); padding: 0 .5625rem 0 .75rem;
+	background: color-mix(in srgb,var(--nb-card) 53%,transparent);
+}
+[data-search-trigger] kbd { margin-left: 1rem; font-size: .77rem; }
+[data-search-dialog] [data-slot="dialog-content"] { padding: 12vh 4% 0; }
+[data-search-dialog] [data-slot="dialog-content"] > div { max-width: 38.75rem; border-radius: 1.0625rem; }
+[data-search-dialog]::backdrop { background: #031b166b; backdrop-filter: blur(4px); }
+[data-search-dialog] [data-search-input] { padding: .375rem; font-size: 1rem; }
+[data-search-dialog] [data-search-input]:focus-visible { outline: 2px solid var(--nb-ring); }
+[data-search-dialog] mark { background: var(--nb-brand); color: var(--nb-background); border-radius: .15em; }
+@media (max-width: 75rem) {
+	.reading-layout { max-width: 62.5rem; }
+	.reading-layout #desktop-sidebar { width: 13.875rem; }
+}
+@media (max-width: 66.25rem) { [data-search-trigger] kbd { display: none; } }
+@media (max-width: 54.375rem) {
+	.reading-layout { max-width: 43.125rem; width: 90%; }
+	.ridge { padding: 1.375rem; }
+	.ridge::before { background-size: 30rem auto; }
+}
+@media (max-width: 40.625rem) {
+	[data-search-trigger] { border: 0; padding: 0 .625rem; background: transparent; }
+	.reading-column { padding-top: 1.25rem; }
+	.ridge { min-height: 8.75rem; padding: 1rem; }
+	.ridge::before { background-size: 24.375rem auto; width: 39%; mask-image: linear-gradient(90deg, transparent, black 85%); }
+	.ridge h1 { font-size: clamp(1.625rem, 8.2vw, 2rem); }
+	.lead { font-size: 1.09rem; margin-top: 1.25rem; }
+	.docs-content { font-size: 1rem; }
+}
+
+.guide-grid ul {
+	display: grid;
+	grid-template-columns: repeat(3,minmax(0,1fr));
+	column-gap: 2.25rem;
+}
+.guide-grid li { border-top: 1px solid var(--nb-border); }
+.guide-grid a {
+	display: block;
+	padding: 1.625rem 0 1.875rem;
+	font-size: 1.035rem;
+	line-height: 1.48;
+	color: var(--ink-muted);
+	text-wrap: pretty;
+	height: 100%;
+}
+.guide-grid svg { color: var(--nb-brand); }
+.guide-grid strong {
+	display: block;
+	margin: 1.25rem 0 .5rem;
+	color: var(--nb-foreground);
+	font: 700 1.34rem/1.12 var(--heading);
+	letter-spacing: -.038em;
+}
+.guide-grid a:hover strong { text-decoration: underline; text-underline-offset: .25rem; }
+@media (max-width: 66.25rem) { .guide-grid ul { column-gap: 1.5rem; } }
+@media (max-width: 54.375rem) { .guide-grid ul { grid-template-columns: repeat(2,minmax(0,1fr)); } }
+@media (max-width: 40.625rem) {
+	.guide-grid ul { grid-template-columns: 1fr; }
+	.guide-grid a { display: grid; grid-template-columns: 2.25rem 1fr; gap: .375rem .75rem; padding: 1.375rem .3125rem; font-size: 1rem; }
+	.guide-grid svg { grid-row: 1/3; width: 1.5625rem; height: 1.5625rem; }
+	.guide-grid strong { margin: 0; font-size: 1.18rem; }
 }

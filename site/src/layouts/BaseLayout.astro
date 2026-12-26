@@ -1,8 +1,4 @@
 ---
-import "@fontsource-variable/inter";
-import "@fontsource-variable/jetbrains-mono";
-// The body font starts downloading with the page instead of after the CSS.
-import interLatin from "@fontsource-variable/inter/files/inter-latin-wght-normal.woff2?url";
 import "../styles/globals.css";
 import "../styles/prose.css";
 import { ClientRouter } from "astro:transitions";
@@ -13,6 +9,7 @@ import {
   getVersionStatus,
   withBase,
 } from "@cloudflare/nimbus-docs/runtime";
+import Footer from "@/components/Footer.astro";
 import AgentDirective from "@/components/AgentDirective.astro";
 import WebMCP from "@/components/WebMCP.astro";
 import { SearchDialog } from "@/components/ui/search";
@@ -75,7 +72,7 @@ const resolvedMarkdownUrl =
     <meta charset="utf-8" />
     <WebMCP />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <link rel="preload" href={interLatin} as="font" type="font/woff2" crossorigin />
+    <link rel="preload" href="/lookout/fonts/Inter_400Regular.ttf" as="font" type="font/ttf" crossorigin />
 
     <script is:inline>
       (() => {
@@ -162,6 +159,7 @@ const resolvedMarkdownUrl =
       <AgentDirective markdownUrl={resolvedMarkdownUrl ?? null} llmsUrl={llmsUrl} />
     )}
     <slot />
+    <Footer />
     {config.search !== false && <SearchDialog />}
 
     <script>

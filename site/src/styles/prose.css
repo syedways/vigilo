@@ -3,9 +3,9 @@
    small text 14/24, headings from the --nb-h* tokens in globals.css. */
 
 .docs-content {
-  font-size: 1rem;
-  line-height: 1.75rem;
-  color: var(--nb-foreground);
+  font-size: 1.065rem;
+  line-height: 1.76;
+  color: var(--ink-muted);
   /* Break a long unbroken token (URL, hash, no-space string) so it wraps within
      the content column instead of leaking past the page width. Inherited, so it
      covers headings, paragraphs, list items, and inline code; `pre` code blocks
@@ -114,7 +114,7 @@
   scroll-margin-top: calc(var(--nb-header-height) + 4.5rem);
 }
 
-@media (min-width: 80rem) {
+@media (min-width: 75.0625rem) {
   .docs-content :where(h1:not([class]), h2:not([class]), h3:not([class]), h4:not([class])),
   .docs-content :where([data-footnote-ref][id], [data-footnotes] li[id]) {
     scroll-margin-top: calc(var(--nb-header-height) + 1.5rem);
@@ -390,3 +390,10 @@
   text-decoration: none;
   margin-inline-start: 0.0625rem;
 }
+
+.docs-content :where(h1,h2,h3,h4) {
+  color: var(--nb-foreground);
+  text-wrap: balance;
+}
+.docs-content > h2 { margin-top: 2.25rem; }
+.docs-content :where(a:not([class])) { color: var(--nb-brand); }

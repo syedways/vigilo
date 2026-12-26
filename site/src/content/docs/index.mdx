@@ -1,54 +1,53 @@
 ---
 title: Self-hosted monitoring for Linux
 description: Monitor websites, services and scheduled jobs with Vigilo. Try it locally or deploy on NixOS.
+mode: custom
 sidebar:
   hidden: true
 ---
 
-import DashboardPicture from "../../components/DashboardPicture.astro";
-
+import Home from "../../components/Home.astro";
 import GuideIcon from "../../components/GuideIcon.astro";
+import MonitoringPreview from "../../components/MonitoringPreview.astro";
+import IncidentTimeline from "../../components/IncidentTimeline.astro";
 
-<section class="intro">
+<div class="vigilo-home">
+  <Home>
+    <p>Vigilo checks your websites, services, and scheduled jobs. <br />Get an alert if your API goes down or a backup is late.</p>
+    <nav aria-label="Get started">
+      [<GuideIcon href="start/try-locally" size={19} /> Try locally](/start/try-locally/)
+      [<GuideIcon href="deploy" size={22} /> Deploy on NixOS](/start/nixos/)
+    </nav>
+  </Home>
 
-  Vigilo checks your websites and services, tracks scheduled jobs and
-  tells you when something fails or stops reporting.
+  <div class="inner">
+    <MonitoringPreview />
 
-  <nav aria-label="Get started">
-    [Try locally](/start/try-locally/)
-    [Deploy on NixOS](/start/nixos/)
-  </nav>
-</section>
+    <section class="story">
+      <div>
+        ## From HTTP 503 <em>to recovery</em>
 
-<DashboardPicture view="check" alt="The Flaky edge HTTP check is up again. Its history shows clusters of failed probes between successful ones.">
-  Each bar represents one HTTP result. These synthetic outages come from the development demo.
-</DashboardPicture>
+        Vigilo checks **Flaky edge** every 15 seconds in this demo. Three failures in a row open an incident and queue an alert if notifications are enabled. Two successes confirm recovery. The original error stays in the incident history.
 
-<section class="story">
-  <div>
-    ## From HTTP 503 to recovery
+        [Investigate an incident](/operate/investigate/)
+      </div>
+      <IncidentTimeline />
+    </section>
 
-    Follow five consecutive results for **Flaky edge**. The demo sends an HTTP request every 15 seconds.
+    <section class="tasks">
+      <div class="guide-heading">
+        ## Monitoring guides
 
-    1. **First failure** The site returns HTTP 503. Vigilo expected a 2xx response. The incident is pending.
-    2. **Third failure in a row** The incident opens. If you’ve set up notifications for this check, Vigilo queues an alert.
-    3. **Two successful checks** The site returns HTTP 200 twice in a row. Vigilo marks the incident recovered and keeps the original error.
-
-    [Investigate an incident](/operate/investigate/)
+        [Browse all guides](/guides/)
+      </div>
+      <nav class="guide-grid" aria-label="Monitoring guides">
+        - [<GuideIcon href="start/first-website" /> **Monitor a website** Check HTTP status codes and response times for a URL.](/start/first-website/)
+        - [<GuideIcon href="monitor/systemd" /> **Watch a systemd service** Get an alert when a service like nginx stops running.](/monitor/systemd/)
+        - [<GuideIcon href="monitor/jobs" /> **Track a backup** Set deadlines for reports and successful runs.](/monitor/jobs/)
+        - [<GuideIcon href="monitor/scripts" /> **Run a custom check** Use a script’s exit status to report whether a check passed.](/monitor/scripts/)
+        - [<GuideIcon href="notify/first-notification" /> **Set up notifications** Send a test alert to make sure notifications reach you.](/notify/first-notification/)
+        - [<GuideIcon href="operate/missing-reports" /> **Find a missing report** Trace an overdue result back to the job or check that sends it.](/operate/missing-reports/)
+      </nav>
+    </section>
   </div>
-
-  <DashboardPicture view="incident" alt="The Flaky edge incident opened after three failures. Its transitions show HTTP 503 and then recovery with HTTP 200." />
-</section>
-
-<section class="tasks">
-  ## Monitoring guides
-
-  <nav aria-label="Monitoring guides">
-    - [<GuideIcon name="website" /> **Monitor a website** Choose a URL and check the HTTP response.](/start/first-website/)
-    - [<GuideIcon name="service" /> **Watch a systemd service** Check the state of a unit from its host.](/monitor/systemd/)
-    - [<GuideIcon name="backup" /> **Track a backup** Set deadlines for reports and successful runs.](/monitor/jobs/)
-    - [<GuideIcon name="script" /> **Run a custom check** Use an existing script’s exit status as a result.](/monitor/scripts/)
-    - [<GuideIcon name="notification" /> **Send a notification** Test delivery before you need an alert.](/notify/first-notification/)
-    - [<GuideIcon name="report" /> **Find a missing report** Trace an overdue result back to its source.](/operate/missing-reports/)
-  </nav>
-</section>
+</div>

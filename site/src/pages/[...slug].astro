@@ -1,6 +1,5 @@
 ---
 import DocsLayout from "../layouts/DocsLayout.astro";
-import Home from "../components/Home.astro";
 import {
   getDocsStaticPaths,
   getDocsPage,
@@ -54,7 +53,7 @@ const socialImage = entry.data.socialImage ?? ogImageUrl;
   headings={toc}
   breadcrumbs={breadcrumbs}
   prevNext={prevNext}
-  mode={currentSlug === "/" ? "custom" : entry.data.mode}
+  mode={entry.data.mode}
   banner={entry.data.banner}
   head={entry.data.head}
   searchable={entry.data.searchable}
@@ -69,9 +68,5 @@ const socialImage = entry.data.socialImage ?? ogImageUrl;
   collection={entry.collection}
   entryId={entry.id}
 >
-  {currentSlug === "/" ? (
-    <Home><Content components={components} /></Home>
-  ) : (
-    <Content components={components} />
-  )}
+  <Content components={components} />
 </DocsLayout>

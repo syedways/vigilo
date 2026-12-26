@@ -7,6 +7,7 @@
 import { cn } from "@/lib/cn";
 import type { HTMLAttributes } from "astro/types";
 import SidebarGroup from "./SidebarGroup.astro";
+import GuideIcon from "@/components/GuideIcon.astro";
 import SidebarLink from "./SidebarLink.astro";
 import type { SidebarItem } from "@cloudflare/nimbus-docs/types";
 import { sidebarHash } from "@cloudflare/nimbus-docs/runtime";
@@ -50,7 +51,9 @@ const hash = sidebarHash(items);
         </li>
       ) : (
         <li>
-          <SidebarLink label={item.label} href={item.href} isCurrent={item.isCurrent} badge={item.badge} />
+          <SidebarLink label={item.label} href={item.href} isCurrent={item.isCurrent} badge={item.badge}>
+            <GuideIcon slot="leading" href={item.href} size={18} />
+          </SidebarLink>
         </li>
       ),
     )}

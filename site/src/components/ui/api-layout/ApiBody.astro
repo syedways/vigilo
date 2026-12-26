@@ -117,7 +117,6 @@ const deprecationHtml = page.deprecated
 ---
 
 <div data-pagefind-ignore>
-  <Breadcrumbs items={page.breadcrumbs} endsAtCurrentPage={false} class="pb-2" />
   {deprecationHtml && <Banner variant="caution" content={deprecationHtml} />}
 </div>
 
@@ -125,8 +124,11 @@ const deprecationHtml = page.deprecated
     own, so a long one never pushes the endpoint down; on one column the request
     sample (the `sample` slot, with Try it) comes next, on the first screen. From
     90rem the sample sits beside the header instead (ApiLayout). */}
-<div data-slot="page-header" class="mt-6 flex flex-col gap-4">
-  <h1 class="mb-0 leading-tight text-foreground [text-wrap:balance]" style="font-size:var(--nb-h1-size);font-weight:var(--nb-h1-weight);letter-spacing:var(--nb-h1-tracking)">{title}</h1>
+<div data-slot="page-header" class="flex flex-col gap-4">
+  <div class="ridge">
+    <Breadcrumbs items={page.breadcrumbs} endsAtCurrentPage={false} class="pb-2" data-pagefind-ignore />
+    <h1>{title}</h1>
+  </div>
 
   {page.kind === "operation" && (
     <ApiEndpointCard method={page.method} path={page.path} server={page.server} isWebhook={page.isWebhook} />

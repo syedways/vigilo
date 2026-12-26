@@ -6,6 +6,7 @@
  * page that provides the document shell; widths inherit the site's layout
  * tokens (`--nb-sidebar-width`, `--nb-content-max`, `--nb-code-rail-width`).
  */
+import Sections from "@/components/Sections.astro";
 import Icon from "@cloudflare/nimbus-docs/components/Icon.astro";
 import { ApiSidebarPanel } from "@/components/ui/api-sidebar";
 import { ApiCodeRail } from "@/components/ui/api-code-rail";
@@ -120,6 +121,7 @@ if (versionStatus?.isHidden || homePart) {
     </div>
     {/* The rail's tree is moved here while the drawer is open — one tree
         per page, one open/scroll state. */}
+    <Sections drawer />
     <div data-nb-api-drawer-slot class="flex min-h-0 flex-1 flex-col [&>[data-nb-api-tree]]:min-h-0 [&>[data-nb-api-tree]]:flex-1 [&>[data-nb-api-tree]]:overflow-y-auto [&>[data-nb-api-tree]]:overscroll-contain"></div>
   </div>
 </dialog>
@@ -217,7 +219,7 @@ if (versionStatus?.isHidden || homePart) {
   import { mount, lockScroll, unlockScroll, generateId } from "@cloudflare/nimbus-docs/client";
 
   const CLOSE_DURATION_MS = 250;
-  const DESKTOP_QUERY = "(min-width: 48rem)";
+  const DESKTOP_QUERY = "(min-width: 54.4375rem)";
 
   // mount() re-binds on every astro:page-load and tears down on
   // astro:before-swap, so the drawer survives client-side navigation.
