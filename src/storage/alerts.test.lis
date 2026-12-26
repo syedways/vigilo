@@ -310,6 +310,106 @@ fn measurement_credit_survives_pruning_and_policy_replacement() -> Result<(), er
 }
 
 #[test]
+fn pending_policy_replacement_keeps_only_eligible_gauge_success_across_restart() -> Result<(), error> {
+  let (path, cleanup) = test_database_path("vigilo-pending-gauge-")?
+  defer cleanup()
+  let original = memory_policy(100, 0, 2)
+  let mut first = registered_fast_open(path, [original])?
+  step_jobs(
+    first,
+    [memory_observation(original, 100, Some(80))],
+    START_MS + 100,
+  )?
+  step_jobs(
+    first,
+    [memory_observation(original, 200, Some(110))],
+    START_MS + 200,
+  )?
+  let assert IncidentPhase.Pending = check_state(first, original.id)?.phase
+  first.Close()?
+
+  let job = memory_policy(120, 0, 2)
+  let mut db = fast_open(path)?
+  defer db.Close()
+  register_jobs(db, [job], START_MS + 250)?
+  let mut expected = empty_check_state(job.id)
+  expected.last_success_at_ms = Some(START_MS + 100)
+  let reset = check_state(db, job.id)?
+  assert reset == expected
+  step_jobs(db, [memory_observation(job, 300, Some(130))], START_MS + 300)?
+  let pending = check_state(db, job.id)?
+  let assert IncidentPhase.Pending = pending.phase
+  assert pending.consecutive_failures == 1
+  step_jobs(db, [memory_observation(job, 400, Some(140))], START_MS + 400)?
+  let opened = check_state(db, job.id)?
+  let assert IncidentPhase.Firing { incident_id, .. } = opened.phase
+  assert opened.last_success_at_ms == expected.last_success_at_ms
+  let assert Some(incident) = incident_by_id(
+    db,
+    context.Background(),
+    incident_id,
+  )?
+  assert incident.consecutive_failures == 2
+  assert incident.last_success_at_ms == expected.last_success_at_ms
+  Ok(())
+}
+
+#[test]
+fn pending_policy_replacement_keeps_certificate_and_contact_success() -> Result<(), error> {
+  let ctx = context.Background()
+  let at: int64 = 4102444800000
+  for (collector, condition) in [
+    ("", AlertCondition.Certificate(60000)),
+    ("agent/web", AlertCondition.Silence(time.Second)),
+  ] {
+    let mut db = memory_database()?
+    let alert = AlertPolicy { name: "original", condition }
+    let owner = Registration {
+      source: SERVER_SOURCE,
+      collector,
+      alert: Some(&alert),
+    }
+    let mut owners = Map.new<string, Registration>()
+    owners["site"] = owner
+    register_checks(db, ctx, owners, at)?
+    let policy = IncidentPolicy {
+      alert: owner.alert,
+      failure_threshold: 2,
+      recovery_threshold: 1,
+      ..,
+    }
+    let sample = if collector == "" {
+      Sample { tls_expires_at_ms: Some(at + 60001), ..up_sample(at) }
+    } else {
+      Sample { source: SERVER_SOURCE, checked_at_ms: at, outcome: "up", .. }
+    }
+    let obs = Observation { check_name: "site", sample, policy, .. }
+    let _ = record_observation(db, ctx, obs)?
+    let later = Sample { checked_at_ms: at + 1001, ..sample }
+    let failure = if collector == "" {
+      later
+    } else {
+      alert_failure(later, "timeout", "agent heartbeat overdue")
+    }
+    let pending = record_observation(
+      db,
+      ctx,
+      Observation { sample: failure, ..obs },
+    )?
+    let assert IncidentPhase.Pending = pending.next_state.phase
+    let changed = AlertPolicy { name: "replacement", ..alert }
+    owners["site"] = Registration { alert: Some(&changed), ..owner }
+    register_checks(db, ctx, owners, at + 1002)?
+    let mut expected = empty_check_state("site")
+    expected.last_success_at_ms = Some(at)
+    let reset = check_state(db, "site")?
+    assert reset == expected
+    db.Close()?
+  }
+  Ok(())
+}
+
+#[test]
 fn measurement_streaks_survive_restart_but_not_policy_replacement() -> Result<(), error> {
   let dir = os.MkdirTemp("", "vigilo-gauges-")?
   defer {

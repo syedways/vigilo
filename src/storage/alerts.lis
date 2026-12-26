@@ -338,9 +338,14 @@ fn replace_alert(
     "UPDATE check_registrations SET pending_before_success=0 WHERE check_name=?",
     id,
   )?
+  // Drop stale failure evidence but keep the row and its last healthy
+  // observation. Gauges restore their eligible success in the update below.
   let _ = tx.ExecContext(
     ctx,
-    "DELETE FROM check_incident_state WHERE check_name=? AND state='pending'",
+    "UPDATE check_incident_state SET state='unknown',incident_id=NULL,
+       last_transition_at_ms=NULL,last_evidence_at_ms=NULL,last_reason=NULL,last_detail=NULL,
+       last_status_code=NULL,suppressed_by=NULL,silenced_by=NULL,next_reminder_at_ms=NULL
+     WHERE check_name=? AND state='pending'",
     id,
   )?
   let _ = tx.ExecContext(
