@@ -932,6 +932,25 @@ describe("Incidents dashboard", () => {
     expect(host.textContent).not.toContain("Server attempt");
   });
 
+  it.each([1, 2])("keeps the selected time only for the same server attempt (initial ID %i)", async id => {
+    using ui = createDomHarness("incidents", "http://localhost/incidents?incident=4");
+    const { host, attempts, start } = serverHistory(ui);
+    const row = get('[data-owner="attempt:7:1"]', host);
+    row.dataset.version = String(id);
+    row.innerHTML = `<td>#1</td><td><time datetime="${new Date(earliest.attempted_at_ms).toISOString()}"></time></td>`;
+    const pending = Promise.withResolvers<Response>();
+    attempts.mockReturnValueOnce(pending.promise);
+    await start().refresh();
+    const text = get("time", row).firstChild!;
+    const selection = document.getSelection()!;
+    selection.setBaseAndExtent(text, 1, text, 6);
+    pending.resolve(page({ attempts: [earliest] }));
+    await nextTurn();
+    const current = get('[data-owner="attempt:7:1"]', host);
+    expect(selection.toString()).toBe(id === earliest.id ? localTime(earliest.attempted_at_ms).slice(1, 6) : "");
+    expect(get(".row-toggle", current).getAttribute("aria-expanded")).toBe(String(id === earliest.id));
+  });
+
   it("preserves scroll and removes obsolete attempts immediately on rollback", async () => {
     using ui = createDomHarness("incidents", "http://localhost/incidents?incident=4");
     const { host, first, attempts, start } = serverHistory(ui);

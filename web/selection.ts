@@ -2,6 +2,14 @@ import { expandRow } from "./controls";
 
 const hidden = "[hidden],.sr-only,details:not([open]) > :not(summary)";
 
+function unique<T>(items: ArrayLike<T>) {
+  return items.length === 1 ? items[0] : undefined;
+}
+
+function lookup(root: Element, attribute: string, value: string) {
+  return unique(root.querySelectorAll<HTMLElement>(`[${attribute}="${CSS.escape(value)}"]`));
+}
+
 // Resolve both endpoints against the same visible fields, even when the browser
 // keeps a native range alive in a reused row. Never guess among duplicate owners.
 export function rememberSelection(root: Element) {
@@ -24,9 +32,10 @@ export function rememberSelection(root: Element) {
     const parent = node instanceof Element ? node : node.parentElement;
     const owner = parent?.closest<HTMLElement>("[data-owner]");
     if (!owner || !parent || !root.contains(owner)) return;
-    const selector = '[data-owner="' + CSS.escape(owner.dataset.owner!) + '"]';
+    const key = owner.dataset.owner!;
     const tag = parent.tagName;
     const text = parent.textContent;
+    const date = parent.getAttribute("datetime");
     const role = (el: Element) => el.closest<HTMLElement>("[data-field]")?.dataset.field ?? el.closest("td")?.cellIndex;
     const field = role(parent);
     const named = parent.hasAttribute("data-field");
@@ -34,35 +43,41 @@ export function rememberSelection(root: Element) {
     // selected field, so adjacent metadata can survive an evidence update.
     const revision = (el: Element) => el.closest<HTMLElement>("th,[data-version]")?.dataset.version;
     const version = revision(parent);
-    const common = range.commonAncestorContainer;
-    if (!owner.contains(common)) return () => undefined;
+    if (!owner.contains(range.commonAncestorContainer)) return () => undefined;
     function resolve() {
-      const owners = root.querySelectorAll<HTMLElement>(selector);
-      const item = owners[0];
-      if (!item || owners.length !== 1) return;
+      const item = lookup(root, "data-owner", key);
+      if (!item) return;
       const candidates = named ? "[data-field]" : tag;
-      const matches = [item, ...item.querySelectorAll(candidates)].filter(
-        (el) =>
-          (named || el.tagName === tag) &&
-          role(el) === field &&
-          revision(el) === version &&
-          el.closest("[data-owner]") === item &&
-          !el.closest(hidden) &&
-          el.textContent === text,
+      const match = unique(
+        [item, ...item.querySelectorAll<HTMLElement>(candidates)].filter(
+          (el) =>
+            (named || el.tagName === tag) &&
+            role(el) === field &&
+            revision(el) === version &&
+            el.closest("[data-owner]") === item &&
+            !el.closest(hidden) &&
+            (date ? el.getAttribute("datetime") === date : el.textContent === text),
+        ),
       );
-      return matches.length === 1 ? matches[0] : undefined;
+      if (!match) return;
+      // A selected server timestamp includes the offset. Reveal that same text
+      // on the matching live row before restoring its exact selection offsets.
+      if (date && !match.dataset.relative && match.textContent !== text && match.title === text) {
+        const button = item.querySelector(".row-toggle");
+        if (button) expandRow(button, true);
+      }
+      return match.textContent === text ? match : undefined;
     }
     if (resolve() !== parent) return () => undefined;
     // Preserve an element boundary or the exact text child. Walking through
     // concatenated text could land on a hidden label or a neighbouring field.
-    const child = node === parent ? -1 : Array.from<Node>(parent.childNodes).indexOf(node);
+    const child = Array.from<Node>(parent.childNodes).indexOf(node);
     const value = node.nodeValue;
     return () => {
       const target = resolve();
       let next = child < 0 ? target : target?.childNodes[child];
       // The live label may wrap the server's bare text to fit an icon or badge.
-      if (value !== null && next instanceof HTMLSpanElement && next.childNodes.length === 1 && !next.closest(hidden))
-        next = next.firstChild ?? undefined;
+      if (value !== null && next instanceof HTMLSpanElement && !next.closest(hidden)) next = unique(next.childNodes);
       if (next && next.nodeValue === value && offset <= (value?.length ?? next.childNodes.length))
         return { node: next, offset };
     };
@@ -106,10 +121,7 @@ export function rememberView(root: Element, fallback = "#check-search") {
   const key = active?.dataset.focus;
   const id = active?.id;
   // A timestamp alone may not identify a probe. Never reopen a different row on refresh.
-  const field = (name: string) => {
-    const matches = root.querySelectorAll<HTMLElement>(`[data-focus="${CSS.escape(name)}"]`);
-    return matches.length === 1 ? matches[0] : undefined;
-  };
+  const field = (name: string) => lookup(root, "data-focus", name);
   const expanded = Array.from(
     root.querySelectorAll<HTMLElement>(".row-toggle[aria-expanded=true]"),
     (b) => b.dataset.focus!,
@@ -117,7 +129,7 @@ export function rememberView(root: Element, fallback = "#check-search") {
   const open = Array.from(root.querySelectorAll("details[open] > summary[id]"), (n) => n.id);
   return (focus?: () => void) => {
     for (const name of open) {
-      const details = root.querySelector("#" + CSS.escape(name))?.closest("details");
+      const details = lookup(root, "id", name)?.closest("details");
       if (details) details.open = true;
     }
     for (const name of expanded) {
@@ -126,13 +138,7 @@ export function rememberView(root: Element, fallback = "#check-search") {
     }
     if (focus) focus();
     else if (active) {
-      const target = active.isConnected
-        ? active
-        : key
-          ? field(key)
-          : id
-            ? root.querySelector<HTMLElement>("#" + CSS.escape(id))
-            : null;
+      const target = active.isConnected ? active : key ? field(key) : id ? lookup(root, "id", id) : null;
       if (target && !target.closest(hidden) && target !== doc.activeElement) target.focus({ preventScroll: true });
       if (!target || target !== doc.activeElement || target.closest(hidden))
         (doc.querySelector<HTMLElement>(fallback) ?? root.closest<HTMLElement>("[tabindex]"))?.focus();

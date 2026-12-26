@@ -74,7 +74,7 @@ export function time(ms: number | null) {
 
 export function localizeTimes(main: HTMLElement) {
   for (const element of main.querySelectorAll("time")) {
-    const ms = Date.parse(element.getAttribute("datetime") ?? "");
+    const ms = Date.parse(element.dateTime);
     // The server fallback has no disclosure for the offset.
     if (Number.isFinite(ms)) element.textContent = element.title = localTime(ms);
   }

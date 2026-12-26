@@ -320,6 +320,21 @@ describe("Overview", () => {
     expect(ui.get('[data-check-id="backup"]').textContent).toContain("Up");
   });
 
+  it("keeps the expanded server start time focused when Vigilo restarts", async () => {
+    using ui = createDomHarness("overview");
+    let started_at_ms = 0;
+    const live = ui.start(overview(() => ({ checks: [], server: { ...server, started_at_ms } })));
+    await live.refresh();
+    const summary = () => ui.get("#server-started");
+    summary().click();
+    summary().focus();
+    started_at_ms = 2000;
+    await live.refresh();
+    expect(summary().closest("details")?.open).toBe(true);
+    expect(document.activeElement).toBe(summary());
+    expect(ui.get("#server-started + small").textContent).toBe(localTime(started_at_ms));
+  });
+
   it("binds Overview selection and timestamp disclosure to the original incident", async () => {
     using ui = createDomHarness("overview");
     const checks = [backup, { ...backup, id: "other" }];

@@ -328,7 +328,9 @@ export function initDashboard(doc: Document = document, fetchFn: FetchPage = fet
     footerMeta?.remove();
     if (state.server && startMs !== state.server.started_at_ms) {
       startMs = state.server.started_at_ms;
+      const restore = rememberView(started);
       started.replaceChildren("Started ", absolute(startMs, "server-started"));
+      restore();
       uptimeEl.setAttribute("title", "Started " + localTime(startMs));
     }
     agentsEl.toggleAttribute("hidden", !state.agents.length);

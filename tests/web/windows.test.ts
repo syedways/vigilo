@@ -123,6 +123,29 @@ describe("Dashboard result windows", () => {
     expect(figures()[0]!.textContent).toContain("60 bars group 90 results");
   });
 
+  it.each([false, true])("preserves selected server times only on a unique history row (duplicate %s)", async duplicate => {
+    using ui = createDomHarness("checks", "http://localhost/checks?check=api");
+    const initial = ui.get("[data-check-settings]");
+    initial.dataset.checkSettings = check.id;
+    const row = `<tr data-owner="sample:api:server:100000:"><td><time datetime="${new Date(pass.checked_at_ms).toISOString()}"></time></td></tr>`;
+    initial.innerHTML = `<table><tbody>${row}${duplicate ? row : ""}</tbody></table>`;
+    const history = Promise.withResolvers<Response>();
+    const live = ui.start(async path => {
+      if (path === statusPath) return jsonResponse({ captured_at_ms: 101_000, server, checks: [check], agents: [] });
+      return path === api ? jsonResponse(detail) : history.promise;
+    });
+    const selection = document.getSelection()!;
+    const text = get("time", initial).firstChild!;
+    const full = localTime(pass.checked_at_ms);
+    selection.setBaseAndExtent(text, 2, text, full.length - 1);
+    history.resolve(result([pass]));
+    await live.refresh();
+    const sample = ui.get('[data-owner="sample:api:server:100000:"]');
+    expect(selection.toString()).toBe(duplicate ? "" : full.slice(2, -1));
+    expect(get(".row-toggle", sample).getAttribute("aria-expanded")).toBe(String(!duplicate));
+    if (!duplicate) expect(selection.anchorNode).toBe(get("time", sample).firstChild);
+  });
+
   it("preserves selected server diagnostics when TCP history drops the HTTP columns", async () => {
     using ui = createDomHarness("checks", "http://localhost/checks?check=api");
     const latest = { ...fail, status_code: null, reason: "connect", detail: "connection refused" };

@@ -498,9 +498,6 @@ tr:has([aria-current]),
 [data-vigilo-agents] .records {
   grid-template-columns: minmax(0, 1fr) minmax(7.5rem, 1fr) minmax(10rem, 1fr);
 }
-.group [data-label="Source"] {
-  width: 16cqi;
-}
 .group [data-label="Group"] {
   width: 15cqi;
 }
@@ -567,6 +564,7 @@ tr:has([aria-current]),
 .records [data-label="Detail"] {
   width: 26cqi;
 }
+.group [data-label="Source"],
 .records [data-label="Run ID"],
 [data-vigilo-history] [data-label="Evidence"] {
   width: 16cqi;
@@ -616,19 +614,17 @@ tr:has([aria-current]),
   }
 }
 @container (width < 20rem) {
-  [data-source] [data-tone="warn"] span,
-  [data-source] .collector,
-  .records .pill::before {
-    display: none;
-  }
   .records tr {
     padding-right: 1.65rem;
   }
   .row-toggle {
     width: 1.65rem;
   }
+  [data-source] [data-tone="warn"] span,
+  [data-source] .collector,
+  .records .pill::before,
   .records .recent[colspan],
-  .records [data-label="Pass rate"],
+  [data-label="Pass rate"],
   [data-vigilo-history] :is([data-label="Duration"], [data-label="HTTP status"]) {
     display: none;
   }
@@ -644,20 +640,20 @@ tr:has([aria-current]),
 @container (width < 32rem) {
   [data-vigilo-history] table:has([data-label="HTTP status"]) [data-label="Duration"],
   :is(.group, [id^="history-"]) [data-label="HTTP status"],
-  .records [data-label="Source"],
-  .records [data-label="Evidence"] {
+  [data-label="Source"],
+  [data-label="Evidence"] {
     display: none;
   }
 }
 @container (width < 36rem) {
   :is(.group, [id^="history-"]) [data-label="Duration"],
-  .records [data-label="Observed"] {
+  [data-label="Observed"] {
     display: none;
   }
 }
 @container (width < 42rem) {
-  .records [data-label="Reason"],
-  .records [data-label="Recent results"]:not([colspan]) {
+  [data-label="Reason"],
+  [data-label="Recent results"]:not([colspan]) {
     display: none;
   }
   .recent[colspan],
@@ -671,14 +667,14 @@ tr:has([aria-current]),
   }
 }
 @container (width < 48rem) {
-  .records [data-label="Last success"] {
+  [data-label="Last success"] {
     display: none;
   }
 }
 @container (width < 50rem) {
-  .records [data-label="Group"],
-  .records [data-label="Detail"],
-  .records [data-label="Run ID"] {
+  [data-label="Group"],
+  [data-label="Detail"],
+  [data-label="Run ID"] {
     display: none;
   }
 }
@@ -692,14 +688,14 @@ tr:has([aria-current]),
 }
 @container (width < 58rem) {
   .with-history [data-label="Source"],
-  .records [data-label="TLS expiry"] {
+  [data-label="TLS expiry"] {
     display: none;
   }
 }
 @container (width < 64rem) {
   [data-source] th:has([data-tone]) .collector,
-  .records [data-label="Report due"],
-  .records [data-label="Success due"] {
+  [data-label="Report due"],
+  [data-label="Success due"] {
     display: none;
   }
 }
