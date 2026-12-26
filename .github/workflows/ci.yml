@@ -18,6 +18,7 @@ on:
       - tools/build-web.ts
       - web/**
       - nix/package.nix
+      - nix/ci.nix
 
 permissions:
   contents: read
@@ -143,9 +144,10 @@ jobs:
       - name: Identify Nix build inputs
         id: inputs
         run: |
-          nix eval --raw .#vigilo --apply '
-            p: builtins.concatStringsSep "\n" [ p.goModules.outPath p.goBuildCache.outPath p.lisette.outPath ] + "\n"
-          ' | sort > "$RUNNER_TEMP/inputs"
+          nix eval --json .#vigilo --apply '
+            p: map (d: { inherit (d) drvPath; output = d.outPath; }) [ p.goModules p.goBuildCache p.lisette ]
+          ' > "$RUNNER_TEMP/inputs.json"
+          jq -er '.[].output' "$RUNNER_TEMP/inputs.json" | sort > "$RUNNER_TEMP/inputs"
           echo "digest=$(sha256sum < "$RUNNER_TEMP/inputs" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
 
       - name: Restore Nix build inputs
@@ -175,7 +177,9 @@ jobs:
         id: export
         if: ${{ github.event_name == 'push' && steps.cache.outputs.cache-hit != 'true' }}
         run: |
-          nix build --no-link --keep-going --print-build-logs .#vigilo.goModules .#vigilo.goBuildCache .#vigilo.lisette
+          jq -er '.[].drvPath + "^out"' "$RUNNER_TEMP/inputs.json" > "$RUNNER_TEMP/drvs"
+          mapfile -t drvs < "$RUNNER_TEMP/drvs"
+          nix build --no-link --keep-going --print-build-logs "${drvs[@]}"
           mapfile -t inputs < "$RUNNER_TEMP/inputs"
           mkdir -p "$RUNNER_TEMP/vigilo-nix-inputs"
           cd "$RUNNER_TEMP/vigilo-nix-inputs"
@@ -197,23 +201,10 @@ jobs:
         env:
           CHECK: ${{ matrix.check }}
         run: |
-          checks=()
-          # new checks run with the package unless assigned to a VM or push job.
-          names=$(nix eval --json .#checks.x86_64-linux --apply builtins.attrNames | jq -er '.[]')
-          while IFS= read -r name; do
-            case "$name" in
-              nixos|scheduled) job='NixOS VM tests' ;;
-              capacity|observer) job='NixOS observer and capacity' ;;
-              isolation) job='NixOS isolation' ;;
-              unit) job='Seed Nix build inputs' ;;
-              *) job='Nix package tests' ;;
-            esac
-            if [[ $job == "$CHECK" ]]; then
-              checks+=(".#checks.x86_64-linux.$name")
-            fi
-          done <<< "$names"
-          (( ${#checks[@]} > 0 ))
           if [[ $CHECK == NixOS* ]]; then
             [[ -r /dev/kvm && -w /dev/kvm ]]
           fi
-          nix build --no-link --keep-going --print-build-logs "${checks[@]}"
+          # select before traversal so each runner only evaluates its own builds.
+          nix run --inputs-from . --no-write-lock-file nixpkgs#nix-fast-build -- \
+            --flake .#checks.x86_64-linux --eval-workers 2 --max-jobs 4 \
+            --select "($(<nix/ci.nix)) \"$CHECK\""
