@@ -25,11 +25,9 @@ export function mergeHistorySamples(...pages: (readonly Sample[])[]): Sample[] {
 export function latencyStats(samples: readonly Sample[]) {
   const durations = samples.map((sample) => sample.duration_ms).sort((a, b) => a - b);
   const n = durations.length;
-  if (!n) return { minMs: null, maxMs: null, medianMs: null, p95Ms: null };
+  if (!n) return null;
   const middle = Math.floor(n / 2);
   return {
-    minMs: durations[0]!,
-    maxMs: durations.at(-1)!,
     medianMs: n % 2 === 1 ? durations[middle]! : Math.round((durations[middle - 1]! + durations[middle]!) / 2),
     p95Ms: durations[Math.ceil(0.95 * n) - 1]!,
   };
@@ -43,9 +41,11 @@ export function summarizeSamples(samples: readonly Sample[]) {
     .sort((a, b) => a.checked_at_ms - b.checked_at_ms);
   const latest = chronological.at(-1);
   let up = 0;
+  let maxMs = 0;
   const reasons = new Map<FailureReason, number>();
 
   for (const sample of chronological) {
+    maxMs = Math.max(maxMs, sample.duration_ms);
     if (sample.outcome === "up") up++;
     if (sample.reason) {
       reasons.set(sample.reason, (reasons.get(sample.reason) ?? 0) + 1);
@@ -64,8 +64,7 @@ export function summarizeSamples(samples: readonly Sample[]) {
     down: n - up,
     availabilityPct: n ? (up / n) * 100 : null,
     spanMs: latest ? latest.checked_at_ms - chronological[0]!.checked_at_ms : 0,
-    latestMs: latest?.duration_ms ?? null,
-    ...latencyStats(chronological),
+    maxMs,
     reasonCounts,
   };
 }
@@ -109,7 +108,7 @@ export function round1(value: number): number {
 }
 
 export function buildLatencySeries(
-  samples: readonly Sample[],
+  { chronological: samples, maxMs }: ReturnType<typeof summarizeSamples>,
   width: number,
   height: number,
   pad: { top: number; right: number; bottom: number; left: number },
@@ -117,7 +116,7 @@ export function buildLatencySeries(
   const plotW = Math.max(1, width - pad.left - pad.right);
   const plotH = Math.max(1, height - pad.top - pad.bottom);
 
-  const maxY = niceScaleMax(Math.max(...samples.map((s) => s.duration_ms)));
+  const maxY = niceScaleMax(maxMs);
   const startMs = samples[0]?.checked_at_ms ?? 0;
   const endMs = samples.at(-1)?.checked_at_ms ?? 0;
   const span = endMs - startMs;

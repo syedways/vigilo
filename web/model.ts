@@ -89,10 +89,6 @@ export function checkGroup(check: CheckInfo): StatusGroup {
   return check.latest.outcome === "up" ? "up" : "attention";
 }
 
-export function checkDisplayName(check: CheckInfo): string {
-  return check.name || check.id;
-}
-
 export function probeDuration(sample?: SampleSummary | null): string | null {
   return sample?.source === "server" ? `${sample.duration_ms} ms` : null;
 }
@@ -789,7 +785,7 @@ export function inventoryRows(
   return filterChecks(checks, query, status, group).sort((a, b) => {
     const priority = STATUS_GROUP_ORDER.indexOf(checkGroup(a)) - STATUS_GROUP_ORDER.indexOf(checkGroup(b));
     if (priority) return priority;
-    if (sort === "name") return compareText(checkDisplayName(a), checkDisplayName(b));
+    if (sort === "name") return compareText(a.name, b.name);
     if (sort === "duration") return duration(b) - duration(a);
     // the validated inventory already has ascending check IDs
     return 0;
@@ -852,6 +848,6 @@ export function formatTlsExpiry(
   return { expiresAtMs, summary: days ? `${days}d remaining` : "Expires in <1d", tone: days <= 14 ? "warn" : "ok" };
 }
 
-export function formatExpectedStatus(codes?: readonly number[] | null): string {
-  return codes?.length ? codes.toSorted((a, b) => a - b).join(", ") : "2xx (default)";
+export function formatExpectedStatus(codes: readonly number[] | null): string {
+  return codes ? codes.join(", ") : "2xx (default)";
 }
