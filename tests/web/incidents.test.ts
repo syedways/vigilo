@@ -225,6 +225,8 @@ describe("Incidents dashboard", () => {
       const steps = ui.main.querySelectorAll(".timeline li:not([hidden])");
       expect(steps).toHaveLength(10);
       expect(steps[9].textContent).toContain("Pending → Open");
+      // Keep the live duration stable across full-panel comparisons.
+      setSystemTime(now + 1_000);
       olderTransitions = false;
       await live.refresh();
       const original = ui.main.textContent;
@@ -447,6 +449,7 @@ describe("Incidents dashboard", () => {
       await live.refresh();
       expect(requests).toHaveLength(count);
     } finally {
+      setSystemTime();
       live.destroy();
       ui.restoreGlobal();
     }
