@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
-import { describe, expect, it } from "bun:test";
-import { formatTlsExpiry, type CheckDetail, type HistoryPage, type Sample } from "../../web/model";
+import { describe, expect, it, onTestFinished, setSystemTime } from "bun:test";
+import type { CheckDetail, HistoryPage, Sample } from "../../web/model";
 import { axisTime, localTime } from "../../web/time";
 import { clickAndWait, createDomHarness, forbidden, get, jsonResponse, nextTurn, policy, sampleDefaults, statusPath } from "./fixtures";
 import { api, db, inventory, now, queue } from "./inventory";
@@ -129,6 +129,8 @@ describe("Check history", () => {
   });
 
   it("reports settings and failures in accessible charts, readouts and history rows", async () => {
+    onTestFinished(() => setSystemTime());
+    setSystemTime(now);
     using ui = checksPage();
     const { refresh } = startHistory(ui);
     await refresh();
@@ -136,7 +138,9 @@ describe("Check history", () => {
     expect(detailSection.querySelector("h2")?.textContent).toBe("Public API");
     expect(detailSection.querySelector(".detail-id")?.textContent).toBe("api");
     expect(detailSection.querySelector(".diag-callout")?.textContent).toContain("expected 200, got 503");
-    expect(detailSection.querySelector(".detail-grid .pill")?.getAttribute("data-tone")).toBe(formatTlsExpiry(expires, Date.now()).tone);
+    const expiry = get(".detail-grid .pill", detailSection);
+    expect(expiry.getAttribute("data-tone")).toBe("warn");
+    expect(expiry.textContent).toBe("5d remaining");
     expect(detailSection.querySelector(".detail-grid")?.textContent).toContain("200, 204");
     expect(detailSection.querySelector(".detail-grid")?.textContent).toContain("15s");
 
@@ -158,6 +162,8 @@ describe("Check history", () => {
     expect(detailSection.querySelector(".check-detail > .detail-grid")?.textContent).toContain(localTime(expires));
     const latencySvg = get<SVGSVGElement>("svg.chart-svg", detailSection);
     expect(latencySvg.textContent).toContain(axisTime(now));
+    expect(latencySvg.querySelector("desc")?.textContent).toContain("Successful probes · median 19 ms · p95 19 ms");
+    expect(latencySvg.querySelector(".chart-axis")?.textContent).toBe("50 ms");
     expect(latencySvg.querySelector("title")?.textContent).toContain("2 samples");
     expect(latencySvg.querySelectorAll('rect.chart-point[data-tone="ok"]')).toHaveLength(1);
     expect(latencySvg.querySelectorAll('rect.chart-point[data-tone="bad"]')).toHaveLength(1);
@@ -320,13 +326,17 @@ describe("Check history", () => {
     const { refresh, recent, older, requests } = startHistory(ui);
     recent.next_cursor = "retry";
     recent.samples = Array.from({ length: 10 }, (_, i) => ({ ...failureSample, checked_at_ms: now - i * 1000 }));
-    older.samples = [{ ...failureSample, checked_at_ms: now - 20_000 }];
+    older.samples = [{ ...failureSample, checked_at_ms: now - 20_000, duration_ms: 187 }];
     older.next_cursor = "another";
     await refresh();
     const olderButton = ui.get<HTMLButtonElement>(".history-actions button");
     olderButton.focus();
     await clickAndWait(olderButton);
     expect(ui.main.querySelectorAll("[data-vigilo-history] tbody tr:not([hidden])")).toHaveLength(11);
+    const durations = ui.get("figure:has(svg.chart-svg)");
+    expect(get(".chart-summary", durations).textContent).toBe("No successful probes");
+    expect(durations.querySelectorAll('rect.chart-point[data-tone="bad"]')).toHaveLength(11);
+    expect(get(".chart-axis", durations).textContent).toBe("200 ms");
     expect(document.activeElement).toBe(ui.main.querySelector(".history-actions button"));
     ui.get(".history-actions button").click();
     expect(ui.get(".history-actions button").textContent).toBe("Loading…");

@@ -483,6 +483,7 @@ describe("Overview", () => {
     expect([search.selectionStart, search.selectionEnd]).toEqual([1, 4]);
     query("que");
     expect(rows()).toEqual(["queue"]);
+    expect(ui.get('tr[data-check-id="queue"] a').textContent).toBe("queue");
     query("");
 
     const buttons = Array.from(ui.main.querySelectorAll<HTMLButtonElement>(".filter-group button"));
@@ -513,7 +514,10 @@ describe("Overview", () => {
     expect(selectGroup("group:Storage")).toEqual(["db"]);
     expect(selectGroup(UNGROUPED_KEY)).toEqual(["queue"]);
     expect(selectGroup("all")).toEqual(["db", "api", "queue"]);
+    expect(window.location.search).toBe("?by=group");
     button("By status").click();
+    expect(button("By status").getAttribute("aria-pressed")).toBe("true");
+    expect(window.location.search).toBe("");
   });
 
   it("pauses and retries failed polls, resets backoff on success and stops after a 401", async () => {

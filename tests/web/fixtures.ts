@@ -37,7 +37,7 @@ export const evidenceFields = {
 export const incidentFields = {
   ...evidenceFields, check_id: "backup", recovered_at_ms: null, last_success_at_ms: null, next_reminder_at_ms: null,
 };
-export const action = { check_id: "backup", suppression_reason: null, completed_at_ms: null };
+const action = { check_id: "backup", suppression_reason: null, completed_at_ms: null };
 export const result = { duration_ms: null, status_code: null, error_code: null, detail: null };
 export const notification = {
   ...action, event_kind: "open", destination: "alerts", destination_kind: "ntfy",

@@ -289,7 +289,7 @@ describe("Incidents dashboard", () => {
     expect(text).toContain(localTime(0) + " to ");
     expect(text).toContain("Until " + localTime(now));
     expect(ui.get(".timeline time").textContent).toBe(localTime(now - 500));
-    expect(text.indexOf("Unknown → Pending")).toBeLessThan(text.indexOf("Pending → Open"));
+    expect(ui.get(".timeline").textContent).toMatch(/Unknown → Pending.*Pending → Open/s);
     expect(ui.main.querySelector("script")).toBeNull();
   });
 
