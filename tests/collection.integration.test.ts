@@ -55,6 +55,42 @@ it("runs only checks declared for the selected source and prints replayable evid
   expect(JSON.parse(runVigilo(collect, 0, stdout).stdout)).toEqual(batch);
 });
 
+it("keeps resource selectors local and distinguishes unsupported readings from zero", async () => {
+  await using fixture = await temporaryDirectory();
+  const checks = {
+    host: { resource: "host" },
+    sample: { resource: "filesystem", path: fixture.path },
+    missing: { resource: "network", device: "vigilo-absent" },
+    gone: { resource: "disk", device: "vigilo-absent" },
+    sensor: { resource: "temperature", sensor: "hwmon4294967295/temp1_input" },
+  };
+  const file = await writeToml(fixture.path, "source.toml", { source: { id: "bench" }, checks });
+  const exported = runVigilo(["config", "export", file]).stdout;
+  const summary = runVigilo(["config", "show", file]).stdout;
+  expect(JSON.parse(summary)["bench-sample"].type).toBe("filesystem");
+  expect(exported).toContain("collector = 'network'");
+  const collect = ["collect", "--source", "bench"];
+  const { stdout, stderr } = runVigilo([...collect, "--config", file]);
+  for (const selector of [fixture.path, "vigilo-absent", "hwmon4294967295"]) {
+    expect(exported + summary + stdout + stderr).not.toContain(selector);
+  }
+  const batch = JSON.parse(stdout);
+  expect(batch).toHaveLength(5);
+  expect(batch).toContainEqual(expect.objectContaining({
+    check: "bench-host", collector: "host", outcome: "healthy", reason: "measured",
+    evidence: expect.objectContaining({
+      epoch: expect.stringMatching(/^[0-9a-f]{32}$/),
+      memory_total_bytes: expect.any(Number), memory_available_bytes: expect.any(Number),
+    }),
+  }));
+  for (const name of ["sample", "missing", "gone", "sensor"]) {
+    expect(batch).toContainEqual(expect.objectContaining({
+      check: "bench-" + name, outcome: "unavailable", reason: "query_failed", evidence: null,
+    }));
+  }
+  expect(JSON.parse(runVigilo(collect, 0, stdout).stdout)).toEqual(batch);
+});
+
 it("runs eight workers in parallel and fits a full batch with maximum length IDs", async () => {
   await using fixture = await temporaryDirectory();
   const dir = fixture.path;

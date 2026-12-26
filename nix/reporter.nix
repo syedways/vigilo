@@ -71,7 +71,34 @@ let
           inherit (sender) checks;
         };
       };
-      needsFilesystem = lib.any (check: check.collector != "systemd") (builtins.attrValues sender.checks);
+      settings = builtins.attrValues sender.checks;
+      needsFilesystem = lib.any (
+        check:
+        builtins.elem check.collector [
+          "file"
+          "mount"
+          "filesystem"
+        ]
+      ) settings;
+      # PrivateNetwork replaces /sys. Bind the selected host counters before the remount.
+      interface =
+        check:
+        let
+          name = check.device or null;
+        in
+        if
+          builtins.isString name
+          && !builtins.hasContext name
+          && builtins.match "[a-zA-Z0-9_.-]{1,15}" name != null
+          && name != "."
+          && name != ".."
+        then
+          name
+        else
+          throw "Invalid Vigilo network interface";
+      interfaces = lib.unique (
+        map interface (builtins.filter (check: check.collector == "network") settings)
+      );
       state = "vigilo-reports-${source}";
       common = {
         Type = "oneshot";
@@ -170,14 +197,22 @@ let
             path = [ config.systemd.package ];
             onSuccess = [ "${delivery}.service" ];
             # filesystem masking or binding a checked path would change the observation.
-            serviceConfig = (if needsFilesystem then common else protected) // {
-              PrivateNetwork = true;
-              ExecStart = command [
-                "collect"
-                "--config"
-                configFile
-              ];
-            };
+            serviceConfig =
+              (if needsFilesystem then common else protected)
+              // {
+                PrivateNetwork = true;
+                ExecStart = command [
+                  "collect"
+                  "--config"
+                  configFile
+                ];
+              }
+              // lib.optionalAttrs (interfaces != [ ]) {
+                TemporaryFileSystem = "/run/vigilo-network:ro,nosuid,nodev,noexec";
+                BindReadOnlyPaths = map (
+                  name: "-/sys/class/net/${name}:/run/vigilo-network/${name}:norbind"
+                ) interfaces;
+              };
           };
         })
       ]

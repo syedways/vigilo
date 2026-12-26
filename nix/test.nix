@@ -43,6 +43,19 @@ let
         mount = "/mnt/data";
         writable = true;
       };
+      checks.capacity = {
+        resource = "filesystem";
+        path = "/mnt/data";
+      };
+      checks.machine.resource = "host";
+      checks.loopback = {
+        resource = "network";
+        device = "lo";
+      };
+      checks.removed = {
+        resource = "network";
+        device = "absent0";
+      };
       vms = {
         running.autostart = true;
         stopped.autostart = false;
@@ -207,6 +220,9 @@ in
       source = "machine"
       [collect.checks.volume]
       collector = "mount"
+      path = "/"
+      [collect.checks.capacity]
+      collector = "filesystem"
       path = "/"
       [collect.checks.service]
       collector = "systemd"
@@ -408,6 +424,14 @@ in
             timeout=timeout,
         ))["evidence"]
         assert usage["cpu_usage_ms"] >= 0 and usage["memory_current_bytes"] > 0, usage
+        batch = json.loads(machine.succeed(
+            "${lib.getExe nodes.machine.services.vigilo.server.package} collect "
+            "--source host --config /etc/vigilo-fixtures/plain-host.toml",
+            timeout=timeout,
+        ))
+        epoch = batch[0]["evidence"]["epoch"]
+        boot = machine.succeed("cat /proc/sys/kernel/random/boot_id").strip().replace("-", "")
+        assert len(epoch) == 32 and epoch != boot
 
     with subtest("host and server configurations reflect absent, running and stopped guests"):
         binary = "${lib.getExe nodes.machine.services.vigilo.server.package}"
@@ -463,8 +487,9 @@ in
                 assert json.loads(stdout)["reason"] == "timeout", stdout
             if expected == 0:
                 batch = {item["check"]: item for item in json.loads(stdout)}
-                assert batch["volume"]["outcome"] == "unavailable", batch
-                assert batch["volume"]["reason"] == "timeout", batch
+                for check in ("volume", "capacity"):
+                    assert batch[check]["outcome"] == "unavailable", batch
+                    assert batch[check]["reason"] == "timeout", batch
                 assert batch["service"]["reason"] == "active", batch
                 assert batch["service"]["observed_at_ms"] < batch["volume"]["observed_at_ms"], batch
             machine.wait_until_succeeds(
@@ -534,7 +559,16 @@ in
             "hypervisor-runner-stopped": "idle",
             runner: "active",
             "hypervisor-data": "mounted",
+            "hypervisor-capacity": "measured",
+            "hypervisor-machine": "measured",
+            "hypervisor-loopback": "measured",
+            "hypervisor-removed": "query_failed",
         }, observed
+        assert unit_property(collector, "PrivateNetwork") == "yes"
+        # Delivery uses the host loopback. The isolated loopback would be idle.
+        assert observed["hypervisor-loopback"]["evidence"]["received_bytes"] > 0
+        assert observed["hypervisor-capacity"]["evidence"]["read_only"] is False
+        assert observed["hypervisor-machine"]["evidence"]["memory_total_bytes"] > 0
         web = detail("web")
         assert web["latest"]["reason"] == "connect", web
         assert web["guest"] == detail(runner)["guest"]

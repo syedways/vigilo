@@ -160,6 +160,7 @@ impl UnitOutput {
 fn observe_unit(
   slots: Channel<()>,
   unit: string,
+  collecting: bool,
 ) -> Result<agent.UnitEvidence, agent.Unavailable> {
   let args = [
     "--system",
@@ -172,7 +173,11 @@ fn observe_unit(
   ]
   let service = strings.HasSuffix(unit, ".service")
   let result = run_worker(slots, "systemctl", args, CHECK_TIMEOUT, |command| {
-    query_unit(command, service)
+    query_unit(command, service).map(|evidence| {
+      if !collecting || evidence.cpu_usage_ms.is_none() { return evidence }
+      let epoch = boot_epoch("service:" + unit).unwrap_or("")
+      agent.UnitEvidence { epoch, ..evidence }
+    })
   })
   result.unwrap_or(Err(agent.Unavailable.Timeout))
 }
@@ -214,7 +219,7 @@ fn check_systemd(args: Slice<string>) -> Result<(), error> {
     return Err(errors.New("expected --expect active|oneshot|on-demand UNIT"))
   }
   let expected = agent.parse_unit_expectation(unit, expectation)?
-  let observation = observe_unit(Channel.buffered<()>(1), unit)
+  let observation = observe_unit(Channel.buffered<()>(1), unit, false)
   let health = match observation {
     Ok(data) => agent.unit_health(expected, data),
     Err(problem) => agent.Health.Unavailable(problem),

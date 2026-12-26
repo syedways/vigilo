@@ -62,8 +62,12 @@ fn observe_local(
   collector: config.Collector,
 ) -> (int64, agent.ReportData) {
   match collector {
+    config.Collector.Resource(check) => {
+      let data = run_resource(slots, check)
+      (time.Now().UnixMilli(), data)
+    },
     config.Collector.Systemd { unit, expected } => {
-      let data = match observe_unit(slots, unit) {
+      let data = match observe_unit(slots, unit, true) {
         Ok(evidence) => agent.ReportData.Systemd {
           unit: evidence,
           health: agent.unit_health(expected, evidence),

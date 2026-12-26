@@ -368,26 +368,38 @@ export function isReport(result: unknown, source: string, id: string): result is
   return record(evidence) && matchesEvidence(collector, outcome === "healthy", cause, evidence, result.observed_at_ms);
 }
 
+const filesystemOptions = ["total_inodes", "available_inodes", "quota_used_bytes", "quota_limit_bytes", "read_only"];
 const resources = {
-  host: [
-    "cpu_busy_ticks",
-    "cpu_total_ticks",
-    "memory_total_bytes",
-    "memory_available_bytes",
-    "load_1_milli",
-    "load_5_milli",
-    "load_15_milli",
-  ],
+  host: ["memory_total_bytes", "memory_available_bytes", "load_1_milli", "load_5_milli", "load_15_milli"],
   disk: ["read_bytes", "write_bytes"],
   network: ["received_bytes", "transmitted_bytes"],
   filesystem: ["total_bytes", "available_bytes"],
   temperature: ["temperature_millicelsius"],
 };
 
+export function isGauge(collector: Collector, name: string): boolean {
+  switch (collector) {
+    case "systemd":
+      return name === "memory_current_bytes";
+    case "host":
+      return resources.host.includes(name) || name === "memory_pressure_milli_percent";
+    case "filesystem":
+      return resources.filesystem.includes(name) || filesystemOptions.includes(name);
+    case "temperature":
+      return resources.temperature.includes(name);
+    case "disk":
+    case "network":
+    case "script":
+    case "file":
+    case "mount":
+      return false;
+  }
+}
+
 const epoch = (value: unknown) => typeof value === "string" && /^[0-9a-f]{32}$/.test(value);
 
 function matchesResource(kind: keyof typeof resources, data: Record<string, unknown>): boolean {
-  const required = resources[kind];
+  const required = kind === "host" ? ["cpu_busy_ticks", "cpu_total_ticks", ...resources.host] : resources[kind];
   if (kind === "temperature") {
     const temperature = data.temperature_millicelsius;
     return (
@@ -402,14 +414,7 @@ function matchesResource(kind: keyof typeof resources, data: Record<string, unkn
   if (kind === "filesystem") {
     const { total_inodes, available_inodes, quota_used_bytes, quota_limit_bytes, read_only } = data;
     return (
-      onlyFields(data, [
-        ...required,
-        "total_inodes",
-        "available_inodes",
-        "quota_used_bytes",
-        "quota_limit_bytes",
-        "read_only",
-      ]) &&
+      onlyFields(data, [...required, ...filesystemOptions]) &&
       typeof read_only === "boolean" &&
       Number(data.available_bytes) <= Number(data.total_bytes) &&
       ((total_inodes === undefined && available_inodes === undefined) ||

@@ -3,7 +3,7 @@ import {
   type CheckDetail, type CheckInfo, type Sample, type StatusSnapshot, UNGROUPED_KEY,
   checkOutcomeLabel, checkOutcomeTone, configuredGroups, filterAgents, filterChecks,
   formatDurationMs, formatExpectedStatus, formatTlsExpiry, formatUptime, historyFor, inventoryRows,
-  isDetail, isStatus, kindLabel, reasonLabel, safeHttpUrl,
+  isDetail, isGauge, isStatus, kindLabel, reasonLabel, safeHttpUrl,
 } from "../../web/model";
 import {
   currentUptimeMs, deriveConnectionState, freezeUptimeClock,
@@ -16,6 +16,24 @@ import { policy, reportedPolicy, sampleDefaults, server } from "./fixtures";
 import { api, db, inventory, now, queue } from "./inventory";
 
 describe("Monitoring responses", () => {
+  it("accepts threshold gauges only for their declared collector", () => {
+    for (const [scope, name] of [
+      ["host", "load_1_milli"], ["host", "memory_pressure_milli_percent"],
+      ["filesystem", "available_bytes"], ["filesystem", "available_inodes"],
+      ["filesystem", "quota_limit_bytes"], ["filesystem", "read_only"],
+      ["temperature", "temperature_millicelsius"], ["systemd", "memory_current_bytes"],
+    ] as const) {
+      expect(isGauge(scope, name)).toBe(true);
+      expect(isGauge("network", name)).toBe(false);
+    }
+    expect(isGauge("host", "cpu_busy_ticks")).toBe(false);
+    expect(isGauge("host", "available_bytes")).toBe(false);
+    expect(isGauge("disk", "read_bytes")).toBe(false);
+    expect(isGauge("network", "received_bytes")).toBe(false);
+    expect(isGauge("systemd", "cpu_usage_ms")).toBe(false);
+    expect(isGauge("file", "available_bytes")).toBe(false);
+  });
+
   it("requires strictly increasing ASCII check IDs and agent names", () => {
     const status = { captured_at_ms: 10, server, checks: [], agents: [] };
     for (const [ids, valid] of [

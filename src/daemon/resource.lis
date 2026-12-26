@@ -1,0 +1,133 @@
+import "go:bytes"
+import "go:crypto/sha256"
+import "go:encoding/hex"
+import "go:encoding/json"
+import "go:errors"
+import "go:golang.org/x/sys/unix"
+import "go:io"
+import "go:os"
+import "go:strconv"
+import "go:strings"
+
+import "agent"
+import "config"
+
+fn kernel_text(path: string) -> Option<string> {
+  let limit: int64 = match path {
+    "/proc/stat" => 1024,
+    "/proc/meminfo" => 65536,
+    "/proc/self/mountinfo" => 4194304,
+    _ => 4096,
+  }
+  let file = os.Open(path).ok()?
+  defer {
+    let _ = file.Close()
+  }
+  let Partial.Ok(data) = io.ReadAll(io.LimitReader(file, limit + 1)) else {
+    return None
+  }
+  if path == "/proc/stat" {
+    // the first line aggregates all CPUs. no need to parse per-core rows.
+    let (first, _, found) = strings.Cut(data as string, "\n")
+    if !found { return None }
+    return Some(first)
+  }
+  if data.length() > limit as int { return None }
+  Some(strings.TrimSpace(data as string))
+}
+
+fn counter_epoch(boot: string, identity: string) -> Option<string> {
+  if !config.valid_linux_uuid(boot) { return None }
+  let id = strings.ReplaceAll(boot, "-", "")
+  let digest = sha256.Sum256(f"vigilo:{id}:{identity}".bytes()).to_slice()
+  Some(hex.EncodeToString(digest[..16]))
+}
+
+fn boot_epoch(identity: string) -> Option<string> {
+  counter_epoch(kernel_text("/proc/sys/kernel/random/boot_id")?, identity)
+}
+
+fn reading(raw: string) -> Option<int64> {
+  Some(strconv.ParseUint(raw, 10, 53).ok()? as int64)
+}
+
+fn scaled_bytes(units: uint64, scale: uint64) -> Option<int64> {
+  if scale == 0 || units > agent.MAX_COUNTER / scale { return None }
+  Some((units * scale) as int64)
+}
+
+// A managed service has a read-only tmpfs populated with the selected host
+// interfaces. Never substitute the isolated loopback for a missing binding.
+fn network_root() -> string {
+  let view = "/run/vigilo-network"
+  let mut stats = unix.Statfs_t { .. }
+  if unix.Statfs(view, &stats).is_ok() && stats.Type == unix.TMPFS_MAGIC as int64 && (stats.Flags as int) & unix.ST_RDONLY != 0 {
+    return view
+  }
+  "/sys/class/net"
+}
+
+fn observe_resource(check: config.Resource) -> Option<agent.ResourceEvidence> {
+  let config.Resource { kind, target, qgroup } = check
+  match kind {
+    "host" => host_reading(
+      boot_epoch("host")?,
+      kernel_text("/proc/stat")?,
+      kernel_text("/proc/meminfo")?,
+      kernel_text("/proc/loadavg")?,
+      kernel_text("/proc/pressure/memory"),
+    ),
+    "disk" | "network" => {
+      let root = if kind == "disk" {
+        "/sys/class/block"
+      } else {
+        network_root()
+      }
+      device_reading(
+        kind,
+        target,
+        root,
+        kernel_text("/proc/sys/kernel/random/boot_id")?,
+        kernel_text,
+      )
+    },
+    "temperature" => temperature_reading(target, kernel_text),
+    "filesystem" => filesystem_reading(target, qgroup),
+    _ => None,
+  }
+}
+
+fn resource_worker(
+  kind: string,
+  target: string,
+  qgroup: string,
+) -> Result<Option<string>, error> {
+  let check = config.parse_resource(kind, target, qgroup)?
+  let data = observe_resource(check).ok_or_else(|| errors.New(
+    "measurement unavailable",
+  ))?
+  Ok(Some(json.Marshal(data)? as string))
+}
+
+fn run_resource(slots: Channel<()>, check: config.Resource) -> agent.ReportData {
+  let config.Resource { kind, target, qgroup } = check
+  let fail = |problem| agent.ReportData.Unavailable { kind, problem }
+  let args = ["__resource", kind, target, qgroup]
+  let Some(completion) = run_worker(
+    slots,
+    "/proc/self/exe",
+    args,
+    CHECK_TIMEOUT,
+    |command| command.Output(),
+  ) else {
+    return fail(agent.Unavailable.Timeout)
+  }
+  let Ok(output) = completion else {
+    return fail(agent.Unavailable.QueryFailed)
+  }
+  if !json.Valid(output) { return fail(agent.Unavailable.InvalidEvidence) }
+  let mut decoder = json.NewDecoder(bytes.NewReader(output))
+  agent
+    .read_resource(kind, decoder)
+    .unwrap_or_else(|_| fail(agent.Unavailable.InvalidEvidence))
+}

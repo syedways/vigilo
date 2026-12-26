@@ -219,7 +219,7 @@ fn resource_number(
   Ok(value)
 }
 
-fn read_resource(
+pub fn read_resource(
   scope: string,
   decoder: mut Ref<json.Decoder>,
 ) -> Result<ReportData, error> {
