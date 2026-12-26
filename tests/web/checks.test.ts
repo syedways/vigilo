@@ -1,7 +1,8 @@
 // @vitest-environment happy-dom
 import { describe, expect, it } from "bun:test";
 import type { CheckDetail, CheckInfo, Sample } from "../../web/model";
-import { configuredGroups, historyFor, isDetail, isStatus, summarizeSamples } from "../../web/model";
+import { configuredGroups, historyFor, isDetail, isStatus } from "../../web/model";
+import { summarizeSamples } from "../../web/history";
 import {
   clickAndWait,
   createDomHarness,
@@ -241,8 +242,9 @@ describe("Checks dashboard", () => {
     const guest = { runner: "runner", source: "host", expected: "expected-running", name: "App.1",
       services: ["web"], state: "running", observed_at_ms: 1 };
     let patch = {};
+    let checks = [dns, runner, web];
     const live = ui.start(async input => {
-      if (input === statusPath) return status([dns, runner, web]);
+      if (input === statusPath) return status(checks);
       if (input === "/api/v1/checks/web") return jsonResponse({
         ...web, ...probeSettings, guest: { ...guest, ...patch },
         latest: { ...latest, tls_expires_at_ms: null, result: null, detail: "refused" },
@@ -285,6 +287,12 @@ describe("Checks dashboard", () => {
     expect(panel().textContent).toContain("missing host evidence");
     expect(document.activeElement).toBe(link());
     const current = panel();
+    // a remembered runner cannot satisfy a guest relationship after removal.
+    checks = [dns, web];
+    await live.refresh();
+    expect(ui.live.textContent).toContain("Disconnected");
+    expect(panel()).toBe(current);
+    checks = [dns, runner, web];
     for (patch of [
       { runner: "absent" }, { runner: "web" }, { source: "other" }, { name: "../guest" }, { services: ["unknown", "web"] },
       { services: [] }, { services: ["web", "web"] }, { services: ["runner", "web"] }, { expected: "stopped-by-design" },

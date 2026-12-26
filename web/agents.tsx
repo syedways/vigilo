@@ -5,7 +5,16 @@ import { rememberInventory } from "./inventory";
 import { localizeTimes } from "./time";
 import { listFilters, mountPage } from "./controls";
 import { type FetchPage, startLive } from "./live";
-import { type AgentFilter, type AgentInfo, AGENT_STATUS, agentStatus, filterAgents, isStatus } from "./model";
+import {
+  type AgentFilter,
+  type AgentInfo,
+  AGENT_STATUS,
+  AGENT_STATUS_ORDER,
+  agentCounts,
+  agentStatus,
+  filterAgents,
+  isStatus,
+} from "./model";
 
 export function initAgents(doc: Document = document, fetchFn: FetchPage = fetch) {
   const main = doc.querySelector<HTMLElement>('main[data-vigilo-page="agents"]');
@@ -18,6 +27,7 @@ export function initAgents(doc: Document = document, fetchFn: FetchPage = fetch)
   const renderAgents = () => {
     const { restore } = rememberInventory(doc, agentsHost, "#agent-search");
     const filtered = filterAgents(agents, state.query, state.filter);
+    const counts = agentCounts(agents);
     const row = (agent: AgentInfo, hidden: boolean) => {
       const status = AGENT_STATUS[agentStatus(agent)];
       return (
@@ -45,15 +55,12 @@ export function initAgents(doc: Document = document, fetchFn: FetchPage = fetch)
       <>
         {agents.length > 0 && (
           <div class="metrics">
-            {(["online", "offline", "never_seen"] as const).map((key) => {
-              const count = agents.filter((a) => agentStatus(a) === key).length;
-              return (
-                <div key={key}>
-                  <strong data-tone={count ? AGENT_STATUS[key].tone : undefined}>{count}</strong>
-                  {AGENT_STATUS[key].label}
-                </div>
-              );
-            })}
+            {AGENT_STATUS_ORDER.map((key) => (
+              <div key={key}>
+                <strong data-tone={counts[key] ? AGENT_STATUS[key].tone : undefined}>{counts[key]}</strong>
+                {AGENT_STATUS[key].label}
+              </div>
+            ))}
           </div>
         )}
         {filtered.length ? (
@@ -84,9 +91,7 @@ export function initAgents(doc: Document = document, fetchFn: FetchPage = fetch)
       groupLabel: "Filter agents by status",
       options: [
         ["all", "All"],
-        ["online", "Online"],
-        ["offline", "Offline"],
-        ["never_seen", "Never seen"],
+        ...AGENT_STATUS_ORDER.map((key): [AgentFilter, string] => [key, AGENT_STATUS[key].label]),
       ],
     },
     renderAgents,

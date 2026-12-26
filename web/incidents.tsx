@@ -5,122 +5,33 @@ import { rememberSelection, rememberView } from "./selection";
 import { localizeTimes, relative, time } from "./time";
 import { DataTable, limitList } from "./controls";
 import { Fragment, h } from "./dom";
-import { type Load, type FetchPage, startLive } from "./live";
-import { cursor, formatUptime, formatDurationMs, reasonLabel, record, nonnegative, identity, timestamp } from "./model";
+import { type FetchPage, startLive } from "./live";
+import { formatUptime, formatDurationMs, reasonLabel } from "./model";
+import { parentKey, incidentTitle } from "./incident";
 import {
-  type Incident,
-  parentKey,
-  incidentTitle,
-  isIncident,
-  isIncidents,
-  type Decoded,
-  list,
-  shape,
-  nullable,
-  positive,
-  text,
-  maybeText,
-  maybeStatus,
-  maybeTime,
-  evidenceFields,
-} from "./incident";
+  type Action,
+  type Counts,
+  type Detail,
+  type Evidence,
+  type Notification,
+  type Result,
+  type Snapshot,
+  query,
+  readAttempts,
+  snapshot,
+} from "./incident-api";
+
+function dateField(key: string, label: string, value: number | null) {
+  return value === null ? null : (
+    <div>
+      <dt>{label}</dt>
+      <dd data-field={key}>{time(value)}</dd>
+    </div>
+  );
+}
 
 function elapsed(start: number, end: number) {
   return end < start ? "Unavailable (clock difference)" : formatUptime(end - start);
-}
-
-const bool = (value: unknown) => typeof value === "boolean";
-const related = { id: positive, check_id: identity, incident_id: positive };
-const isTransition = shape({
-  ...related,
-  ...evidenceFields,
-  occurred_at_ms: timestamp,
-  from_state: text,
-  to_state: text,
-});
-const resultFields = {
-  status_code: maybeStatus,
-  duration_ms: nullable(nonnegative),
-  error_code: maybeText,
-  detail: maybeText,
-};
-const isAttempt = shape({
-  ...resultFields,
-  id: positive,
-  duration_ms: nonnegative,
-  notification_id: positive,
-  attempt_number: positive,
-  attempted_at_ms: timestamp,
-  outcome: (v): v is string => text(v) && ["sent", "retryable_error", "permanent_error", "interrupted"].includes(v),
-});
-const actionFields = {
-  ...related,
-  status: text,
-  suppression_reason: maybeText,
-  created_at_ms: timestamp,
-  completed_at_ms: maybeTime,
-};
-const isNotification = shape({
-  ...actionFields,
-  event_kind: text,
-  destination: text,
-  destination_kind: text,
-  attempt_count: nonnegative,
-  max_attempts: positive,
-  last_status_code: maybeStatus,
-  last_error: maybeText,
-  next_attempt_at_ms: maybeTime,
-});
-const isAutomation = shape({
-  ...actionFields,
-  ...resultFields,
-  automation: text,
-  kind: text,
-  attempted_at_ms: maybeTime,
-});
-const isSilence = shape({
-  id: identity,
-  reason: maybeText,
-  active: bool,
-  expired: bool,
-  starts_at_ms: maybeTime,
-  ends_at_ms: timestamp,
-  checks: list(text),
-  groups: list(text),
-});
-const countKeys = [
-  "sent",
-  "pending",
-  "failed",
-  "dry_run",
-  "suppressed",
-  "automation_succeeded",
-  "automation_pending",
-  "automation_failed",
-  "automation_uncertain",
-  "automation_dry_run",
-  "automation_suppressed",
-  "automation_abandoned",
-];
-const isCounts = (value: unknown): value is Record<string, number> =>
-  record(value) && Object.keys(value).length === countKeys.length && countKeys.every((key) => nonnegative(value[key]));
-const isSummaries = shape({ dry_run: bool, summaries: list(shape({ incident_id: positive, counts: isCounts })) });
-const isTransitions = shape({ transitions: list(isTransition), next_cursor: cursor });
-const isNotifications = shape({ notifications: list(isNotification), next_cursor: cursor });
-const isAutomations = shape({ automations: list(isAutomation), next_cursor: cursor });
-const isAttempts = shape({ attempts: list(isAttempt), next_cursor: (v) => v === null });
-const isSilences = shape({ silences: list(isSilence) });
-type Notification = Decoded<typeof isNotification>;
-type Evidence = Incident | Decoded<typeof isTransition>;
-type Action = Notification | Decoded<typeof isAutomation>;
-type Result = Decoded<typeof isAttempt> | Decoded<typeof isAutomation>;
-
-function query(fields: Record<string, string | number | null>) {
-  const params = new URLSearchParams();
-  for (const [key, value] of Object.entries(fields)) {
-    if (value) params.set(key, String(value));
-  }
-  return params.size ? "?" + params.toString() : "";
 }
 
 function label(value: string) {
@@ -154,14 +65,18 @@ function evidence(item: Evidence) {
   );
 }
 
-function countsLabel(counts: Record<string, number>) {
-  return Object.entries(counts)
+function actionSummary(counts: Counts) {
+  const label = Object.entries(counts)
     .filter(([, count]) => count > 0)
     .map(
       ([status, count]) =>
         count + " " + (status === "automation_succeeded" ? "automation ok" : status.replaceAll("_", " ")),
     )
     .join(", ");
+  const attention = Boolean(
+    counts.failed || counts.automation_failed || counts.automation_uncertain || counts.automation_abandoned,
+  );
+  return { label, attention };
 }
 
 function httpResult(status: number | null, detail: string | null) {
@@ -197,169 +112,21 @@ function actionStatus(item: Action) {
   );
 }
 
-// Reject all inconsistent reads at the same boundary. startLive keeps the
-// last validated view and reports a failed refresh without exposing payloads.
-function invalidSnapshot(): never {
-  throw new Error("Inconsistent incident snapshot");
-}
-
-function requireUniqueIds(ids: (number | string)[]) {
-  if (new Set(ids).size !== ids.length) invalidSnapshot();
-}
-
 function identityOf(n: Notification) {
   return [n.incident_id, n.destination, n.destination_kind, n.event_kind, n.created_at_ms, n.max_attempts].join(":");
 }
 
-function requireSameIncident(key: string, item: Incident) {
-  if (key !== parentKey(item)) invalidSnapshot();
-}
-
-async function readDetail(load: Load, selected: number, params: URLSearchParams, visible: Map<number, Incident>) {
-  const path = "/api/v1/incidents/" + selected;
-  const item = visible.get(selected) ?? (await load(path, isIncident));
-  if (item.id !== selected) invalidSnapshot();
-  const [transitions, notifications, automations] = await Promise.all([
-    load(path + "/transitions" + query({ cursor: params.get("transition_cursor") }), isTransitions),
-    load("/api/v1/notifications" + query({ incident: selected, cursor: params.get("notif_cursor") }), isNotifications),
-    load("/api/v1/automations" + query({ incident: selected, cursor: params.get("automation_cursor") }), isAutomations),
-  ]);
-  if (notifications.notifications.some((n) => n.attempt_count > n.max_attempts || n.max_attempts > 20))
-    invalidSnapshot();
-  requireUniqueIds(automations.automations.map((row) => row.automation));
-  if (transitions.transitions.some((step) => step.source !== item.source)) invalidSnapshot();
-  for (const rows of [transitions.transitions, notifications.notifications, automations.automations]) {
-    requireUniqueIds(rows.map((row) => row.id));
-    if (rows.some((row) => row.incident_id !== selected || row.check_id !== item.check_id)) invalidSnapshot();
+// the same numeric id may identify a different incident after a database change
+function validateOwners(host: Element, { data: { detail }, visible }: Awaited<ReturnType<typeof snapshot>>) {
+  for (const row of detail?.notifications ?? []) {
+    const prior = host.querySelector<HTMLElement>(`[data-owner="notification:${row.id}"]`)?.dataset.notification;
+    if (prior && prior !== identityOf(row)) throw new Error("Notification changed");
   }
-  return { item, transitions, notifications, automations };
-}
-
-async function incidentLists(load: Load, params: URLSearchParams) {
-  const cursor = params.get("cursor");
-  const state = params.get("state");
-  const check = params.get("check");
-  const page = async (filter: string | null) => {
-    const data = await load("/api/v1/incidents" + query({ state: filter, check, cursor }), isIncidents);
-    requireUniqueIds(data.incidents.map((row) => row.id));
-    if (data.incidents.some((item) => (filter && item.state !== filter) || (check && item.check_id !== check)))
-      invalidSnapshot();
-    return { ...data, filter };
-  };
-  if (state || cursor) return [await page(state)];
-
-  // read firing first so a recovery can appear twice but cannot fall between the reads.
-  const firing = await page("firing");
-  const recovered = await page("recovered");
-  const recoveries = new Map(recovered.incidents.map((item) => [item.id, item]));
-  firing.incidents = firing.incidents.filter((item) => {
-    const recovery = recoveries.get(item.id);
-    if (!recovery) return true;
-    requireSameIncident(parentKey(item), recovery);
-    return false;
-  });
-  return [firing, recovered];
-}
-
-function countsMatchPage(
-  counts: Record<string, number>,
-  rows: Action[],
-  prefix: "" | "automation_",
-  cursor: string | null,
-  next: string | null,
-) {
-  const remaining = new Map<string, number>();
-  let total = 0;
-  for (const [key, count] of Object.entries(counts)) {
-    if (key.startsWith("automation_") !== (prefix === "automation_")) continue;
-    remaining.set(key, count);
-    total += count;
+  for (const node of host.querySelectorAll<HTMLElement>("[data-parent]")) {
+    const key = node.dataset.parent!;
+    const current = visible.get(Number(key.split(":")[0]));
+    if (current && key !== parentKey(current)) throw new Error("Incident changed");
   }
-  if (next ? total <= rows.length : !cursor && total !== rows.length) return false;
-  for (const row of rows) {
-    const key = prefix + (row.status === "in_flight" ? "pending" : row.status);
-    const count = remaining.get(key);
-    if (!count) return false;
-    remaining.set(key, count - 1);
-  }
-  return true;
-}
-
-async function incidentChanged(load: Load, detail: Awaited<ReturnType<typeof readDetail>>) {
-  const { item, transitions, notifications, automations } = detail;
-  if (item.state !== "firing") return false;
-  if (
-    transitions.transitions.some((step) => step.to_state === "recovered") ||
-    notifications.notifications.some((n) => n.event_kind === "recover")
-  )
-    return true;
-
-  // restart or rescheduling can leave canceled actions and old reminders in history.
-  const due = item.next_reminder_at_ms;
-  const dispatched =
-    due != null && notifications.notifications.some((n) => n.event_kind === "reminder" && n.created_at_ms >= due);
-  const canceled =
-    automations.automations.some((a) => a.status === "abandoned") ||
-    notifications.notifications.some((n) => n.suppression_reason === "superseded");
-  if (!dispatched && !canceled) return false;
-  const current = await load("/api/v1/incidents/" + item.id, isIncident);
-  requireSameIncident(parentKey(item), current);
-  return current.state !== item.state || current.next_reminder_at_ms !== due;
-}
-
-async function snapshot(load: Load, params: URLSearchParams, pinned: number, host: Element) {
-  // recovery or action completion can commit between the list and history reads.
-  for (let attempt = 0; attempt < 2; attempt++) {
-    const [lists, silences] = await Promise.all([incidentLists(load, params), load("/api/v1/silences", isSilences)]);
-    requireUniqueIds(silences.silences.map((row) => row.id));
-    const visible = new Map<number, Incident>();
-    for (const list of lists) {
-      for (const item of list.incidents) visible.set(item.id, item);
-    }
-    const ids = [...visible.keys()];
-    const selected = Number(params.get("incident")) || pinned || ids[0];
-    const [summary, detail] = await Promise.all([
-      load("/api/v1/action-summaries" + query({ incidents: ids.join(",") }), isSummaries),
-      selected ? readDetail(load, selected, params, visible) : undefined,
-    ]);
-    if (summary.summaries.length !== ids.length || summary.summaries.some((row, i) => row.incident_id !== ids[i])) {
-      invalidSnapshot();
-    }
-    if (detail && visible.has(detail.item.id)) {
-      const counts = summary.summaries.find((row) => row.incident_id === detail.item.id)?.counts;
-      const { notifications, automations } = detail;
-      if (
-        !counts ||
-        !countsMatchPage(counts, notifications.notifications, "", params.get("notif_cursor"), notifications.next_cursor)
-      )
-        continue;
-      if (
-        !countsMatchPage(
-          counts,
-          automations.automations,
-          "automation_",
-          params.get("automation_cursor"),
-          automations.next_cursor,
-        )
-      )
-        continue;
-    }
-    if (detail && (await incidentChanged(load, detail))) continue;
-    // A numerically identical incident can belong to another check after a
-    // database change. Validate list and off-list parents before reusing evidence.
-    for (const n of detail?.notifications.notifications ?? []) {
-      const prior = host.querySelector<HTMLElement>(`[data-owner="notification:${n.id}"]`)?.dataset.notification;
-      if (prior && prior !== identityOf(n)) invalidSnapshot();
-    }
-    if (detail) visible.set(detail.item.id, detail.item);
-    for (const node of host.querySelectorAll<HTMLElement>("[data-parent]")) {
-      const key = node.dataset.parent!;
-      const current = visible.get(Number(key.split(":")[0]));
-      if (current) requireSameIncident(key, current);
-    }
-    return { lists, summary, detail, silences: silences.silences };
-  }
-  return invalidSnapshot();
 }
 
 export function initIncidents(doc: Document = document, fetchFn: FetchPage = fetch) {
@@ -420,24 +187,13 @@ export function initIncidents(doc: Document = document, fetchFn: FetchPage = fet
     panel.append(status);
     panel.dispatchEvent(new Event("attemptstatus", { bubbles: true }));
     try {
-      // the retry budget caps attempts at 20, within a single page.
       if (!live) return;
-      const load = live.loader(controller.signal);
-      const page = await load("/api/v1/notifications/" + n.id + "/attempts", isAttempts);
+      const rows = await readAttempts(live.loader(controller.signal), n);
       if (controller.signal.aborted) return;
-      const rows = page.attempts.toReversed();
-      if (
-        rows.length < n.attempt_count ||
-        rows.length > n.max_attempts ||
-        rows.some(
-          (a, i) => a.notification_id !== n.id || a.attempt_number !== i + 1 || (i > 0 && a.id <= rows[i - 1]!.id),
-        )
-      )
-        throw new Error("Invalid attempts");
       const selection = rememberSelection(panel);
       panel.replaceChildren(
         <DataTable columns={["Attempt", "Time", "Duration", "Outcome", "HTTP status", "Detail"]}>
-          {rows.slice(0, n.attempt_count).map((a) => (
+          {rows.map((a) => (
             <tr data-owner={"attempt:" + n.id + ":" + a.attempt_number} data-version={a.id}>
               <td>{"#" + a.attempt_number}</td>
               <td>{time(a.attempted_at_ms)}</td>
@@ -559,7 +315,8 @@ export function initIncidents(doc: Document = document, fetchFn: FetchPage = fet
     );
   }
 
-  function pager(title: string, key: string, next: string | null) {
+  function historySection(title: string, key: string, next: string | null, rows: JSX.Element[]) {
+    if (!rows.length && !params.has(key)) return null;
     const page = (cursor: string | null) => {
       const copy = new URLSearchParams(params);
       copy.set("incident", String(pinned));
@@ -569,13 +326,31 @@ export function initIncidents(doc: Document = document, fetchFn: FetchPage = fet
     };
     return (
       <>
+        <h3 id={title} tabindex="-1">
+          {label(title)}
+        </h3>
         {params.get(key) && link(page(null), "Latest " + title, "latest-" + title, title)}
         {next && link(page(next), "Older " + title, "older-" + title, title)}
+        {!rows.length && (
+          <p>
+            No {params.get(key) && "older "}
+            {title} recorded.
+          </p>
+        )}
+        {title === "transitions" ? (
+          rows.length > 0 && (
+            <ol class="timeline" data-list={title}>
+              {rows}
+            </ol>
+          )
+        ) : (
+          <div data-list={title}>{rows}</div>
+        )}
       </>
     );
   }
 
-  function historyRows(detail: NonNullable<Awaited<ReturnType<typeof snapshot>>["detail"]>) {
+  function historyRows(detail: Detail) {
     const { item, transitions, notifications, automations } = detail;
     return (
       <section
@@ -598,140 +373,86 @@ export function initIncidents(doc: Document = document, fetchFn: FetchPage = fet
           <span>Source {item.source}</span>
         </p>
         <dl class="detail-grid">
-          <div>
-            <dt>Opened</dt>
-            <dd data-field="opened">{time(item.opened_at_ms)}</dd>
-          </div>
+          {dateField("opened", "Opened", item.opened_at_ms)}
           <div>
             <dt>Duration</dt>
             <dd data-opened={item.recovered_at_ms === null ? item.opened_at_ms : null}>
               {elapsed(item.opened_at_ms, item.recovered_at_ms ?? Date.now())}
             </dd>
           </div>
-          {item.last_success_at_ms != null && (
-            <div>
-              <dt>Last success</dt>
-              <dd data-field="last_success">{time(item.last_success_at_ms)}</dd>
-            </div>
-          )}
-          {item.next_reminder_at_ms != null && (
-            <div>
-              <dt>Next reminder</dt>
-              <dd data-field="next_reminder">{time(item.next_reminder_at_ms)}</dd>
-            </div>
-          )}
-          {item.recovered_at_ms != null && (
-            <div>
-              <dt>Recovered</dt>
-              <dd data-field="recovered">{time(item.recovered_at_ms)}</dd>
-            </div>
-          )}
-          <div>
-            <dt>Last evidence</dt>
-            <dd data-field="last_evidence">{time(item.last_evidence_at_ms)}</dd>
-          </div>
+          {dateField("last_success", "Last success", item.last_success_at_ms)}
+          {dateField("next_reminder", "Next reminder", item.next_reminder_at_ms)}
+          {dateField("recovered", "Recovered", item.recovered_at_ms)}
+          {dateField("last_evidence", "Last evidence", item.last_evidence_at_ms)}
         </dl>
         <div data-owner={"diagnostic:" + item.id + ":" + item.last_evidence_at_ms}>
           <p>{counters(item)}</p>
           {evidence(item)}
         </div>
-        {(transitions.transitions.length > 0 || params.has("transition_cursor")) && (
-          <>
-            <h3 id="transitions" tabindex="-1">
-              Transitions
-            </h3>
-            {pager("transitions", "transition_cursor", transitions.next_cursor)}
-            {transitions.transitions.length ? (
-              <ol class="timeline" data-list="transitions">
-                {transitions.transitions.toReversed().map((step) => (
-                  <li data-owner={"transition:" + step.id}>
-                    <strong>
-                      {label(step.from_state)} → {label(step.to_state)}
-                    </strong>{" "}
-                    {time(step.occurred_at_ms)}
-                    <div>
-                      {counters(step)} <span>{step.source}</span>
-                    </div>
-                    {evidence(step)}
-                  </li>
-                ))}
-              </ol>
-            ) : (
-              <p>No {params.get("transition_cursor") && "older "}transitions recorded.</p>
-            )}
-          </>
+        {historySection(
+          "transitions",
+          "transition_cursor",
+          detail.nextTransitions,
+          transitions.toReversed().map((step) => (
+            <li data-owner={"transition:" + step.id}>
+              <strong>
+                {label(step.from_state)} → {label(step.to_state)}
+              </strong>{" "}
+              {time(step.occurred_at_ms)}
+              <div>
+                {counters(step)} <span>{step.source}</span>
+              </div>
+              {evidence(step)}
+            </li>
+          )),
         )}
-        {(notifications.notifications.length > 0 || params.has("notif_cursor")) && (
-          <>
-            <h3 id="notifications" tabindex="-1">
-              Notifications
-            </h3>
-            {pager("notifications", "notif_cursor", notifications.next_cursor)}
-            {!notifications.notifications.length && (
-              <p>No {params.get("notif_cursor") && "older "}notifications recorded.</p>
-            )}
-            <div data-list="notifications">
-              {notifications.notifications.map((n) => {
-                return (
-                  <article
-                    class="event"
-                    data-owner={"notification:" + n.id}
-                    data-notification={identityOf(n)}
-                    data-attention={n.status === "failed" || (n.attempt_count > 0 && n.status !== "sent")}>
-                    <div>
-                      <strong>{n.destination}</strong> <span>{label(n.destination_kind)}</span>{" "}
-                      <span>{label(n.event_kind)}</span> {actionStatus(n)}
-                    </div>
-                    {n.next_attempt_at_ms != null && <div>Next attempt {time(n.next_attempt_at_ms)}</div>}
-                    <div data-owner={"result:" + n.id + ":" + n.attempt_count}>
-                      {httpResult(n.last_status_code, n.last_error)}
-                    </div>
-                    {attemptHistory(n)}
-                  </article>
-                );
-              })}
-            </div>
-          </>
+        {historySection(
+          "notifications",
+          "notif_cursor",
+          detail.nextNotifications,
+          notifications.map((n) => (
+            <article
+              class="event"
+              data-owner={"notification:" + n.id}
+              data-notification={identityOf(n)}
+              data-attention={n.status === "failed" || (n.attempt_count > 0 && n.status !== "sent")}>
+              <div>
+                <strong>{n.destination}</strong> <span>{label(n.destination_kind)}</span>{" "}
+                <span>{label(n.event_kind)}</span> {actionStatus(n)}
+              </div>
+              {n.next_attempt_at_ms != null && <div>Next attempt {time(n.next_attempt_at_ms)}</div>}
+              <div data-owner={"result:" + n.id + ":" + n.attempt_count}>
+                {httpResult(n.last_status_code, n.last_error)}
+              </div>
+              {attemptHistory(n)}
+            </article>
+          )),
         )}
-        {(automations.automations.length > 0 || params.has("automation_cursor")) && (
-          <>
-            <h3 id="automations" tabindex="-1">
-              Automations
-            </h3>
-            {pager("automations", "automation_cursor", automations.next_cursor)}
-            {!automations.automations.length && (
-              <p>No {params.get("automation_cursor") && "older "}automations recorded.</p>
-            )}
-            <div data-list="automations">
-              {automations.automations.map((a) => (
-                <article
-                  data-owner={"automation:" + a.id}
-                  class="event"
-                  data-attention={["failed", "uncertain", "abandoned"].includes(a.status)}>
-                  <strong>{a.automation}</strong> <span>{label(a.kind)}</span> {actionStatus(a)}
-                  {a.attempted_at_ms != null && <div>Attempted {time(a.attempted_at_ms)}</div>}
-                  {result(a)}
-                </article>
-              ))}
-            </div>
-          </>
+        {historySection(
+          "automations",
+          "automation_cursor",
+          detail.nextAutomations,
+          automations.map((a) => (
+            <article
+              data-owner={"automation:" + a.id}
+              class="event"
+              data-attention={["failed", "uncertain", "abandoned"].includes(a.status)}>
+              <strong>{a.automation}</strong> <span>{label(a.kind)}</span> {actionStatus(a)}
+              {a.attempted_at_ms != null && <div>Attempted {time(a.attempted_at_ms)}</div>}
+              {result(a)}
+            </article>
+          )),
         )}
       </section>
     );
   }
 
   const expandedLists = new Set<string>();
-  const render = (data: Awaited<ReturnType<typeof snapshot>>) => {
-    const { lists, detail, summary, silences } = data;
+  const render = ({ lists, detail, summaries, dry_run, silences }: Snapshot) => {
     const check = params.get("check");
     const state = params.get("state");
     const cursor = params.get("cursor");
-    const labels = new Map(summary.summaries.map((row) => [row.incident_id, countsLabel(row.counts)]));
-    const attention = new Set(
-      summary.summaries
-        .filter(({ counts: c }) => c.failed || c.automation_failed || c.automation_uncertain || c.automation_abandoned)
-        .map((row) => row.incident_id),
-    );
+    const actions = new Map(summaries.map(({ incident_id, counts }) => [incident_id, actionSummary(counts)]));
     const active = doc.activeElement;
     const restore = rememberView(host, "#incident-list");
     // Browsers reset scroll offsets when the open panels are reparented.
@@ -748,14 +469,14 @@ export function initIncidents(doc: Document = document, fetchFn: FetchPage = fet
     if (active && active !== doc.body) focusAfterNavigation = "";
     host.replaceChildren(
       <>
-        {summary.dry_run && (
+        {dry_run && (
           <p class="diag-callout" data-tone="warn">
             <strong>Dry-run mode</strong> Notifications and automations are recorded only.
           </p>
         )}
         <div id="incident-list" tabindex="-1">
           {cursor && link(query({ check, state }), "Latest incidents", "latest")}
-          {!labels.size &&
+          {!actions.size &&
             (detail ? <p>No incidents on this page.</p> : <p>No {cursor && "older "}incidents recorded.</p>)}
           {lists.map(({ filter, incidents, next_cursor }) => {
             const title = filter ? label(filter).toLowerCase() + " incidents" : "incidents";
@@ -769,7 +490,7 @@ export function initIncidents(doc: Document = document, fetchFn: FetchPage = fet
                         data-owner={"incident:" + i.id}
                         data-parent={parentKey(i)}
                         class="event"
-                        data-attention={i.state === "firing" || attention.has(i.id)}>
+                        data-attention={i.state === "firing" || actions.get(i.id)?.attention}>
                         <div class="history-header">
                           {link(
                             query({ state, check, cursor, incident: i.id }),
@@ -787,7 +508,7 @@ export function initIncidents(doc: Document = document, fetchFn: FetchPage = fet
                         <div data-owner={"evidence:" + i.id + ":" + i.last_evidence_at_ms}>
                           <span data-field="reason">{reasonLabel(i.reason)}</span>
                           {notes(i)}
-                          <div>{labels.get(i.id)}</div>
+                          <div>{actions.get(i.id)?.label}</div>
                         </div>
                         <div class="card-label">
                           <div>Opened {relative(i.opened_at_ms, "opened-" + i.id)}</div>
@@ -873,21 +594,24 @@ export function initIncidents(doc: Document = document, fetchFn: FetchPage = fet
     async update(load, signal) {
       if (retry.isConnected) retry.replaceWith(loading);
       pending = signal;
-      const data = await snapshot(load, params, pinned, host)
-        .catch((error: unknown) => {
-          if (!signal.aborted) blockAttempts(true);
-          throw error;
-        })
-        .finally(() => {
-          if (pending === signal) pending = undefined;
-        });
-      if (signal.aborted) return;
+      let data: Snapshot;
+      try {
+        const result = await snapshot(load, params, pinned);
+        if (signal.aborted) return;
+        validateOwners(host, result);
+        data = result.data;
+      } catch (error) {
+        if (!signal.aborted) blockAttempts(true);
+        throw error;
+      } finally {
+        if (pending === signal) pending = undefined;
+      }
       blockAttempts(false);
       const next = JSON.stringify([params.toString(), data]);
       // A manual refresh while paused has no live tick, even when the payload is unchanged.
       if (signature === next && !focusAfterNavigation) return updateDuration(Date.now());
       pinned = data.detail?.item.id ?? 0;
-      closeAttempts(data.detail?.notifications.notifications);
+      closeAttempts(data.detail?.notifications);
       render(data);
       signature = next;
     },

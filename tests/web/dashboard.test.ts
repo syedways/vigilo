@@ -437,6 +437,7 @@ describe("Overview", () => {
     expect(ui.main.querySelectorAll("dl")).toHaveLength(0);
     expect(ui.get(".server-meta").textContent).toContain("Server uptime");
     expect(ui.get('a[href="/agents"] strong').textContent).toBe("1 / 2");
+    expect(ui.get('a[href="/agents"]').textContent).toContain("0 offline, 1 never seen");
     const cells = (id: string) => Array.from(ui.get(`tr[data-check-id="${id}"]`).children, cell => cell.textContent);
     expect(cells("db").slice(0, 5)).toEqual(["Primary DB", "Storage", "TCP", "Down", "Connection failed"]);
     expect(cells("api")[0]).toBe("Public API Open target");

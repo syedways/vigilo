@@ -18,20 +18,17 @@ import {
 } from "./readiness";
 import {
   checkGroup,
-  agentStatus,
+  agentCounts,
   type AgentInfo,
-  type ReportKind,
-  inventoryKinds,
-  type UptimeClock,
-  currentUptimeMs,
+  createBindings,
+  commitBindings,
+  prepareBindings,
   formatUptime,
-  freezeUptimeClock,
   isStatus,
   reasonLabel,
-  syncUptimeClock,
-  inventorySources,
   type Tone,
 } from "./model";
+import { type UptimeClock, currentUptimeMs, freezeUptimeClock, syncUptimeClock } from "./connection";
 
 function pill(text: string, tone?: Tone) {
   return tone ? (
@@ -52,20 +49,84 @@ function row(label: string, field: string, value: Child) {
   );
 }
 
+function monitorFields(status: Readiness) {
+  const { storage, actions, overdue_probes, overdue_reports, last_evaluation_at_ms } = status;
+  const unavailable = () => (storage === "failed" ? pill("Unavailable", "warn") : "—");
+  const pending = actions ? actions.pending_notifications + actions.pending_automations : 0;
+  function lastAttempt() {
+    if (!actions) return unavailable();
+    const { last_attempt_outcome: outcome, last_attempt_at_ms: at } = actions;
+    if (outcome === null || at === null) return "None";
+    return [pill(attemptOutcomeLabel(outcome), attemptOutcomeTone(outcome)), " ", relative(at, "monitor-attempt")];
+  }
+  const probes = overdue_probes.length
+    ? [
+        pill(`${overdue_probes.length} overdue`, "bad"),
+        " ",
+        ...overdue_probes.flatMap((id, index) => [
+          index > 0 ? ", " : null,
+          <a data-focus={"overdue:" + id} href={"/checks?check=" + encodeURIComponent(id)}>
+            {id}
+          </a>,
+        ]),
+      ]
+    : "None";
+  const evaluation = status.evaluation_overdue
+    ? pill("Overdue", "bad")
+    : last_evaluation_at_ms === null
+      ? "Unused"
+      : "On schedule";
+  const fields = (
+    <dl>
+      {row("Storage", "storage", pill(storageLabel(storage), storageTone(storage)))}
+      {row(
+        "Last sample",
+        "sampled",
+        status.sampled_at_ms === null ? "—" : relative(status.sampled_at_ms, "monitor-sampled"),
+      )}
+      {row("Active probes", "active-probes", String(status.active_probes))}
+      {row("Overdue probes", "overdue-probes", probes)}
+      {row("Report evaluation", "evaluation", evaluation)}
+      {row(
+        "Last evaluation",
+        "last-evaluation",
+        last_evaluation_at_ms === null ? "—" : relative(last_evaluation_at_ms, "monitor-eval"),
+      )}
+      {row(
+        "Overdue reports",
+        "overdue-reports",
+        overdue_reports === null
+          ? unavailable()
+          : pill(String(overdue_reports), overdue_reports > 0 ? "bad" : undefined),
+      )}
+      {row("Action mode", "action-mode", status.dry_run ? pill("Dry run", "warn") : "Live")}
+      {row(
+        "Pending actions",
+        "pending-actions",
+        actions ? pill(pendingActionsLabel(actions), pending > 0 ? "warn" : undefined) : unavailable(),
+      )}
+      {row("Last delivery attempt", "last-attempt", lastAttempt())}
+      {row("Captured", "captured", relative(status.captured_at_ms, "monitor-captured"))}
+    </dl>
+  );
+  if (!actions || (pending === 0 && actions.last_attempt_outcome === null)) return [fields];
+  return [
+    fields,
+    <p class="monitor-links">
+      <a data-focus="monitor-incidents" href="/incidents">
+        View incidents and actions
+      </a>
+    </p>,
+  ];
+}
+
 export function initDashboard(doc: Document = document, fetchFn: FetchPage = fetch) {
-  const mainEl = doc.querySelector<HTMLElement>('main[data-vigilo-page="overview"]');
-  if (!mainEl) return;
-  const main = mainEl;
+  const main = doc.querySelector<HTMLElement>('main[data-vigilo-page="overview"]');
+  if (!main) return;
   localizeTimes(main);
 
-  const state: Inventory & { agents: AgentInfo[]; incidents: Incident[]; readiness: Readiness | null } = {
-    checks: [],
-    agents: [],
-    incidents: [],
-    readiness: null,
-  };
-  const sources = new Map<string, string | null>();
-  const kinds = new Map<string, ReportKind>();
+  const state: Inventory & { agents: AgentInfo[]; incidents: Incident[] } = { checks: [], agents: [], incidents: [] };
+  let known = createBindings();
   let uptimeClock: UptimeClock | undefined;
   const groups = inventory(doc, state);
   const mount = main.querySelector<HTMLElement>("[data-vigilo-overview]") ?? main;
@@ -81,10 +142,9 @@ export function initDashboard(doc: Document = document, fetchFn: FetchPage = fet
   const monitorSection = main.querySelector<HTMLElement>("[data-vigilo-monitor]") ?? (
     <section data-vigilo-monitor="" aria-label="Monitor diagnostics" />
   );
-  const markMonitorToggled = (event: Event) => {
+  monitorSection.addEventListener("click", (event) => {
     if (event.target instanceof Element && event.target.closest("#monitor-summary")) monitorToggled = true;
-  };
-  monitorSection.addEventListener("click", markMonitorToggled);
+  });
 
   const incidentsHost = <div data-vigilo-incidents="" />;
   const checkCount = <strong />;
@@ -142,8 +202,7 @@ export function initDashboard(doc: Document = document, fetchFn: FetchPage = fet
     </div>
   );
 
-  function updateMonitor(next: Readiness | null) {
-    state.readiness = next;
+  const updateMonitor = (next: Readiness | null) => {
     if (!next) {
       renderedReadiness = "";
       renderedMonitorSummary = "";
@@ -176,102 +235,14 @@ export function initDashboard(doc: Document = document, fetchFn: FetchPage = fet
       renderedMonitorSummary = nextSummary;
       monitorSummary.replaceChildren(
         <span class="monitor-heading">
-          <span>Monitor</span>{" "}
-          <span class="pill" data-tone={next.ready ? "ok" : "bad"}>
-            {next.ready ? "Ready" : "Not ready"}
-          </span>
-          {next.dry_run && [
-            " ",
-            <span class="pill" data-tone="warn">
-              Dry run
-            </span>,
-          ]}{" "}
-          <span class="monitor-summary">{summaryText}</span>
+          <span>Monitor</span> {next.ready ? pill("Ready", "ok") : pill("Not ready", "bad")}
+          {next.dry_run && [" ", pill("Dry run", "warn")]} <span class="monitor-summary">{summaryText}</span>
         </span>,
       );
     }
-    const failed = next.storage === "failed";
-    const pendingTotal = next.actions ? next.actions.pending_notifications + next.actions.pending_automations : 0;
-    const showIncidentsLink = Boolean(next.actions && (pendingTotal > 0 || next.actions.last_attempt_outcome !== null));
-    const overdueProbeNodes = next.overdue_probes.length
-      ? [
-          <span class="pill" data-tone="bad">
-            {next.overdue_probes.length} overdue
-          </span>,
-          " ",
-          ...next.overdue_probes.flatMap((id, idx) => [
-            idx > 0 ? ", " : null,
-            <a data-focus={"overdue:" + id} href={"/checks?check=" + encodeURIComponent(id)}>
-              {id}
-            </a>,
-          ]),
-        ]
-      : ["None"];
-    const unavailable = () => (failed ? pill("Unavailable", "warn") : "—");
-    const lastAttempt = next.actions
-      ? next.actions.last_attempt_outcome && next.actions.last_attempt_at_ms !== null
-        ? [
-            pill(
-              attemptOutcomeLabel(next.actions.last_attempt_outcome),
-              attemptOutcomeTone(next.actions.last_attempt_outcome),
-            ),
-            " ",
-            relative(next.actions.last_attempt_at_ms, "monitor-attempt"),
-          ]
-        : "None"
-      : unavailable();
-    monitorBody.replaceChildren(
-      <dl>
-        {row("Storage", "storage", pill(storageLabel(next.storage), storageTone(next.storage)))}
-        {row(
-          "Last sample",
-          "sampled",
-          next.sampled_at_ms !== null ? relative(next.sampled_at_ms, "monitor-sampled") : "—",
-        )}
-        {row("Active probes", "active-probes", String(next.active_probes))}
-        {row("Overdue probes", "overdue-probes", overdueProbeNodes)}
-        {row(
-          "Report evaluation",
-          "evaluation",
-          next.evaluation_overdue
-            ? pill("Overdue", "bad")
-            : next.last_evaluation_at_ms !== null
-              ? "On schedule"
-              : "Unused",
-        )}
-        {row(
-          "Last evaluation",
-          "last-evaluation",
-          next.last_evaluation_at_ms !== null ? relative(next.last_evaluation_at_ms, "monitor-eval") : "—",
-        )}
-        {row(
-          "Overdue reports",
-          "overdue-reports",
-          next.overdue_reports !== null
-            ? pill(String(next.overdue_reports), next.overdue_reports > 0 ? "bad" : undefined)
-            : unavailable(),
-        )}
-        {row("Action mode", "action-mode", next.dry_run ? pill("Dry run", "warn") : "Live")}
-        {row(
-          "Pending actions",
-          "pending-actions",
-          next.actions ? pill(pendingActionsLabel(next.actions), pendingTotal > 0 ? "warn" : undefined) : unavailable(),
-        )}
-        {row("Last delivery attempt", "last-attempt", lastAttempt)}
-        {row("Captured", "captured", relative(next.captured_at_ms, "monitor-captured"))}
-      </dl>,
-      ...(showIncidentsLink
-        ? [
-            <p class="monitor-links">
-              <a data-focus="monitor-incidents" href="/incidents">
-                View incidents and actions
-              </a>
-            </p>,
-          ]
-        : []),
-    );
+    monitorBody.replaceChildren(...monitorFields(next));
     restore();
-  }
+  };
 
   function updateSummary(more: boolean) {
     const { checks, agents, incidents } = state;
@@ -296,9 +267,8 @@ export function initDashboard(doc: Document = document, fetchFn: FetchPage = fet
     pendingLink.textContent = pending ? pending + " pending" : "";
     incidentsCount.textContent = more ? "More than " + incidents.length : String(incidents.length);
     incidentsCount.dataset.tone = incidents.length ? "bad" : "ok";
-    const offline = agents.filter((a) => agentStatus(a) === "offline").length;
-    const never = agents.filter((a) => agentStatus(a) === "never_seen").length;
-    onlineCount.textContent = `${agents.length - offline - never} / ${agents.length}`;
+    const { online, offline, never_seen: never } = agentCounts(agents);
+    onlineCount.textContent = `${online} / ${agents.length}`;
     agentNotes.textContent = offline || never ? `${offline} offline, ${never} never seen` : "All connected";
     onlineCount.dataset.tone = offline || never ? "warn" : "ok";
   }
@@ -354,12 +324,10 @@ export function initDashboard(doc: Document = document, fetchFn: FetchPage = fet
       uptimeEl.textContent = formatUptime(currentUptimeMs(uptimeClock, eff, nowMs));
     },
     unauthorized() {
-      sources.clear();
-      kinds.clear();
+      known = createBindings();
       renderedIncidents = "";
       renderedReadiness = "";
       renderedMonitorSummary = "";
-      state.readiness = null;
       state.incidents = [];
       state.checks = [];
       state.agents = [];
@@ -377,11 +345,9 @@ export function initDashboard(doc: Document = document, fetchFn: FetchPage = fet
       if (firingRes.status === "rejected") throw firingRes.reason;
       const status = statusRes.value;
       const firing = firingRes.value;
-      const incidents = overviewSources(status.checks, firing, sources, state.incidents);
-      const next = inventorySources(status.checks, sources, incidents);
-      const nextKinds = inventoryKinds(status.checks, kinds, firing.incidents);
-      for (const [id, source] of next) sources.set(id, source);
-      for (const [id, kind] of nextKinds) kinds.set(id, kind);
+      const sources = overviewSources(status.checks, firing, known.sources, state.incidents);
+      const next = prepareBindings(known, status.checks, { sources, incidents: firing.incidents });
+      commitBindings(known, next);
       state.incidents = firing.incidents;
       state.server = status.server;
       uptimeClock = syncUptimeClock(uptimeClock, status.server, Date.now());

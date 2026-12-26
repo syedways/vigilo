@@ -43,11 +43,22 @@ describe("Live Sources", () => {
       ...[{ source: "other" }, { observed_at_ms: 1501 }, { run_id: "" }, { outcome: "healthy" },
         { exit_status: 256 }, { stage: "X" }, { evidence: {} }].map(patch => ({ latest: { ...latest, ...patch } })),
     ]) expect(valid(change), JSON.stringify(change)).toBe(false);
+    expect(isSources({ sources: [nas], extra: true })).toBe(false);
     for (const sources of [
-      [unused, nas], [nas, nas], [{ ...nas, last_report_at_ms: null }], [{ ...unused, last_report_at_ms: 1 }],
+      [{ ...nas, extra: true }], [unused, nas], [nas, nas], [{ ...nas, last_report_at_ms: null }], [{ ...unused, last_report_at_ms: 1 }],
       [{ ...unused, id: "server" }], [{ ...nas, checks: [backup, backup] }],
       [nas, { ...unused, checks: [{ ...backup, latest: null, last_success_at_ms: null }] }],
     ]) expect(isSources({ sources })).toBe(false);
+  });
+
+  it("checks conflicting deadlines across sources against one server clock", () => {
+    const check = {
+      ...backup, id: "copy", latest: null, last_success_at_ms: null, missing: false, stale: false,
+      report_due_at_ms: backup.success_due_at_ms, success_due_at_ms: null,
+    };
+    const remote = { ...unused, checks: [check] };
+    expect(isSources({ sources: [remote] })).toBe(true);
+    expect(isSources({ sources: [nas, remote] })).toBe(false);
   });
 
   it("brings a new failure or deadline breach into the source summary", async () => {
