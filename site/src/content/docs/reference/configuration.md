@@ -568,7 +568,24 @@ simulated recovery.
 
 Vigilo sends `X-Vigilo-Event-Id` with every request. Use this stable ID to
 deduplicate retries at the receiver. A webhook configured with `GET` sends
-no body. Both `POST` and `PUT` send JSON like this opening event.
+no body and accepts a custom `content-type`. Both `POST` and `PUT` send JSON
+with `Content-Type: application/json`. For these methods, Vigilo rejects
+`content-type` in `headers` or `header_secrets`, even if the value is
+`application/json`. The same rules apply to `vigilo notification test`.
+
+**Before upgrading**, check `POST` and `PUT` webhooks for a `content-type`
+entry, including values read from files or credentials. Earlier versions
+accepted these entries but ignored them when sending requests. Let pending
+notifications for affected destinations finish before removing the entries.
+Removing a header changes the destination fingerprint, so pending deliveries
+[fail on a live restart](#retries-and-restarts).
+
+If the webhook receives both openings and recoveries, Vigilo skips the
+recovery when the opening used the old fingerprint. For incidents still
+firing, wait for Vigilo to deliver the recovery or arrange manual follow-up
+before removing the header.
+
+Here is an example opening event.
 
 ```json
 {
@@ -613,9 +630,11 @@ before sending. If the server stops before saving the result, the next start
 records an `interrupted` attempt with unknown outcome. The receiver may already
 have acted on it. Only notifications with budget left can resume.
 
-Changing a webhook's method, URL, headers or resolved header or query secrets
-fails its pending notifications at restart. For ntfy, changing the base URL or
-topic has the same effect. Rotating only the ntfy bearer token preserves retries.
+On a live restart, Vigilo fails pending notifications if a webhook's method,
+URL, headers or resolved header or query secrets changed. For ntfy, changing
+the base URL or topic has the same effect. Rotating only the ntfy bearer
+token preserves retries. See [dry-run mode](#dry-run-mode) for restarts
+with delivery disabled.
 
 ### Cooldown and cancellation
 
@@ -649,10 +668,11 @@ without contacting their destinations. Checks and configured
 [server heartbeats](#report-server-progress) continue. Before starting a
 test copy, disconnect it from the production observer.
 
-Starting in this mode also closes pending notifications as `dry_run`. Switching back
-to live mode never retries those records. If Vigilo already attempted an
-opening in live mode, that attempt still qualifies the destination for a
-later live recovery. A purely simulated opening neither qualifies for a
+On startup, Vigilo marks pending notifications with attempts left as
+`dry_run`. Switching back to live mode never retries those records.
+If Vigilo already attempted an opening in live mode, that attempt still
+qualifies the same destination and resolved target for a later live
+recovery. A purely simulated opening neither qualifies for a
 live recovery nor blocks a live opening through cooldown. An incident that
 is still firing can generate new reminders after promotion. See
 [Switch notification delivery to Vigilo](/guides/switch-notifications/)
@@ -728,8 +748,8 @@ or underscores.
 | `server.notifications.<id>.click_url` | None | Optional HTTP or HTTPS dashboard URL without credentials, a query string or a fragment. Vigilo sets the path to `/incidents` when empty or `/` and appends `?incident=<id>`. |
 | `server.notifications.<id>.url` | Required for `webhook` | HTTP or HTTPS URL without credentials or a fragment. |
 | `server.notifications.<id>.method` | Required for `webhook` | Explicit HTTP method: `"GET"`, `"POST"`, or `"PUT"`. |
-| `server.notifications.<id>.headers` | `{}` | Optional single-line non-secret HTTP headers. Rejects `authorization`, `cookie`, `set-cookie`, `host`, `content-length`, `transfer-encoding`, `x-vigilo-event-id`, and `x-vigilo-test`. |
-| `server.notifications.<id>.header_secrets.<k>` | `{}` | Secret HTTP header table with `value_file` or `value_credential` and optional printable ASCII `prefix`. |
+| `server.notifications.<id>.headers` | `{}` | Optional single-line non-secret HTTP headers. Rejects `authorization`, `cookie`, `set-cookie`, `host`, `content-length`, `transfer-encoding`, `x-vigilo-event-id`, and `x-vigilo-test`. `POST` and `PUT` also reject `content-type`. |
+| `server.notifications.<id>.header_secrets.<k>` | `{}` | Secret HTTP header table with `value_file` or `value_credential` and optional printable ASCII `prefix`. `POST` and `PUT` reject `content-type`. |
 | `server.notifications.<id>.query_secrets.<k>` | `{}` | Secret query parameter table with `value_file` or `value_credential`. Keys cannot collide with `url` query parameters. |
 | `server.notifications.<id>.checks` | `[]` | Check IDs to match. Omitting both `checks` and `groups` matches every check. |
 | `server.notifications.<id>.groups` | `[]` | Group names to match. |
