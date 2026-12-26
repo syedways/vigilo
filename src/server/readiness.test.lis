@@ -344,20 +344,21 @@ fn custom_readiness_grace_and_reload_boundaries_apply() {
   let deadline = start.Add(settings.grace)
   assert progress.snapshot(|| deadline, false).ready
   let late = deadline.Add(time.Millisecond)
+  progress.publish(deadline, sample)
+  assert progress.snapshot(|| deadline, false).ready
   progress.publish(late, sample)
   let status = progress.snapshot(|| late, false)
   assert !status.ready && status.evaluation_overdue
   let assert ["api"] = status.overdue_probes
+  let stale = late.Add(settings.grace).Add(time.Millisecond)
+  assert progress.snapshot(|| stale, false).storage == "stale"
 
   let base = Config {
     listen: "127.0.0.1:8080",
     storage_path: "/var/lib/vigilo/vigilo.db",
     storage_busy_timeout: 5 * time.Second,
     auth: AuthConfig.Disabled,
-    readiness: ReadinessSettings {
-      interval: 5 * time.Second,
-      grace: 15 * time.Second,
-    },
+    readiness: settings,
     heartbeat: Some(
       Heartbeat {
         server_url: "https://observer.example",
@@ -375,7 +376,12 @@ fn custom_readiness_grace_and_reload_boundaries_apply() {
     base,
     Config { storage_busy_timeout: time.Second, ..base },
   ).is_err()
-  assert validate_reload(base, Config { readiness: settings, ..base }).is_err()
+  for readiness in [
+    ReadinessSettings { interval: 2 * time.Second, ..settings },
+    ReadinessSettings { grace: 5 * time.Second, ..settings },
+  ] {
+    assert validate_reload(base, Config { readiness, ..base }).is_err()
+  }
   assert validate_reload(
     base,
     Config {

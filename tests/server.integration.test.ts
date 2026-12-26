@@ -460,17 +460,20 @@ describe("Server integration", () => {
     await using fixture = await temporaryDirectory();
     let active = 0;
     let maxSeen = 0;
-    const slow = Promise.withResolvers<void>();
+    let firstRequestAt: number | undefined;
+    const first = Promise.withResolvers<void>();
+    const second = Promise.withResolvers<void>();
     using target = Bun.serve({
       hostname: "127.0.0.1",
       port: 0,
       async fetch(req) {
+        firstRequestAt ??= performance.now();
         active += 1;
         maxSeen = Math.max(active, maxSeen);
         try {
-          if (new URL(req.url).pathname.startsWith("/slow")) {
-            await slow.promise;
-          }
+          const path = new URL(req.url).pathname;
+          if (path === "/slow1") await first.promise;
+          if (path === "/slow2") await second.promise;
           return new Response("ok", { status: 200 });
         } finally {
           active -= 1;
@@ -483,8 +486,8 @@ describe("Server integration", () => {
       max_concurrent_probes: 2,
       storage: { path: join(fixture.path, "bounded.db") },
       checks: {
-        slow_a: { url: `${base}/slow1`, interval: "1h" },
-        slow_b: { url: `${base}/slow2`, interval: "1h" },
+        a_slow: { url: `${base}/slow1`, interval: "1h" },
+        b_slow: { url: `${base}/slow2`, interval: "1h" },
         fast_a: { url: `${base}/fast1`, interval: "1h" },
         fast_b: { url: `${base}/fast2`, interval: "1h" },
       },
@@ -492,9 +495,18 @@ describe("Server integration", () => {
 
     await checkServer(configPath, async (address) => {
       try {
-        await waitUntil(() => active === 2, "two concurrent slow probes", 4_000);
+        // The four probes start up to 250 ms apart, after database initialization.
+        await waitUntil(
+          () => active === 2 && firstRequestAt !== undefined && performance.now() - firstRequestAt >= 1_000,
+          "two blocked probes through the last scheduled start",
+          4_000,
+        );
+        first.resolve();
+        expect((await latest(address, "fast_a", 3_000)).outcome).toBe("up");
+        expect(active).toBe(1);
       } finally {
-        slow.resolve();
+        first.resolve();
+        second.resolve();
       }
       const checks = await waitForSamples(address, 4);
       expect(checks.every((c) => c.latest?.outcome === "up")).toBe(true);

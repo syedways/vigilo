@@ -3136,7 +3136,7 @@
             "type": "boolean"
           },
           "evaluation_overdue": {
-            "description": "Whether reported check evaluation has stalled for more than 15 seconds.",
+            "description": "Whether reported check evaluation has stalled for longer than `server.readiness.grace`. The grace period defaults to three times `server.readiness.interval` (15 seconds with the default interval).",
             "examples": [
               false
             ],
@@ -3179,7 +3179,7 @@
                 "type": "null"
               }
             ],
-            "description": "Report deadlines left unprocessed for more than 15 seconds at sampling, or null without a sample.",
+            "description": "Report deadlines left unprocessed for longer than `server.readiness.grace` at sampling, or null without a sample. The grace period defaults to three times `server.readiness.interval` (15 seconds with the default interval).",
             "examples": [
               0
             ]
@@ -3207,7 +3207,7 @@
             ]
           },
           "storage": {
-            "description": "Unused without a database, failed after a write or sampling error, stale after 15 seconds without a fresh sample, or writable.",
+            "description": "Unused without a database, failed after a write or sampling error, stale when the last sample is older than `server.readiness.grace`, or writable. The grace period defaults to three times `server.readiness.interval` (15 seconds with the default interval).",
             "enum": [
               "unused",
               "failed",

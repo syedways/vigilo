@@ -4,6 +4,7 @@ import "go:crypto/x509"
 import "go:errors"
 import "go:net"
 import "go:net/http"
+import "go:strings"
 import "go:syscall"
 import "go:time"
 
@@ -106,7 +107,7 @@ fn records_an_out_of_range_status_as_a_request_error() {
 }
 
 #[test]
-fn http_redirects_respect_policy_and_bounds() {
+fn http_redirects_respect_policy_and_scheme() {
   let ctx = context.Background()
   let endpoint = "http://example.test/start"
   let redirect = ProbeEndpoint {
@@ -138,18 +139,6 @@ fn http_redirects_respect_policy_and_bounds() {
   let followed = probe_http(ctx, &follow_client, endpoint, None, true)
   let assert ProbeResult { outcome: Outcome.Up, status_code: Some(200), .. } = followed
 
-  let loop_url = "http://example.test/loop"
-  let loop_endpoint = ProbeEndpoint { location: Some(loop_url), ..redirect }
-  let loop_client = http.Client {
-    Transport: Some(loop_endpoint),
-    ..follow_client,
-  }
-  let looping = probe_http(ctx, &loop_client, loop_url, None, true)
-  let assert Outcome.Down {
-    reason: FailureReason.Error,
-    detail: "too many redirects",
-  } = looping.outcome
-
   let ftp_endpoint = ProbeEndpoint {
     location: Some("ftp://secret.example/file"),
     ..redirect,
@@ -163,6 +152,58 @@ fn http_redirects_respect_policy_and_bounds() {
     reason: FailureReason.Error,
     detail: "redirect to non-HTTP target",
   } = wrong_protocol.outcome
+}
+
+#[test]
+fn http_probes_follow_up_to_ten_redirects() {
+  // each relative redirect drops one /hop segment until /final returns 200.
+  let client = http.Client {
+    Transport: Some(ProbeEndpoint { location: Some("../final"), .. }),
+    CheckRedirect: Some(follow_redirect),
+    ..,
+  }
+  let probe = |count: int| {
+    let path = strings.Repeat("/hop", count)
+    probe_http(
+      context.Background(),
+      &client,
+      f"http://example.test{path}/final",
+      None,
+      true,
+    )
+  }
+  for count in [9, 10] {
+    let result = probe(count)
+    let assert ProbeResult { outcome: Outcome.Up, status_code: Some(200), .. } = result
+  }
+  let assert Outcome.Down {
+    reason: FailureReason.Error,
+    detail: "too many redirects",
+  } = probe(11).outcome
+}
+
+#[test]
+fn http_probes_distinguish_unexpected_statuses_from_redirects() {
+  let ctx = context.Background()
+  let endpoint = "http://example.test/start"
+  for (status, location) in [
+    (304, None),
+    (304, Some("/final")),
+    (302, None),
+    (307, None),
+  ] {
+    let client = http.Client {
+      Transport: Some(ProbeEndpoint { status: Some(status), location }),
+      CheckRedirect: Some(reject_redirect),
+      ..,
+    }
+    let result = probe_http(ctx, &client, endpoint, None, false)
+    let assert Outcome.Down { reason: FailureReason.UnexpectedResponse, detail } = result.outcome
+    assert detail == f"unexpected HTTP status {status}"
+    assert result.status_code == Some(status)
+    let accepted = probe_http(ctx, &client, endpoint, Some([status]), false)
+    let assert Outcome.Up = accepted.outcome
+  }
 }
 
 #[test]

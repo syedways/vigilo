@@ -184,7 +184,7 @@ fn check_stale_tracks_sample_age_and_startup_grace() {
   }
 
   let sample_time = time.UnixMilli(sample.checked_at_ms)
-  let max_age = check_stale_after(check)
+  let max_age = 65 * time.Second
   assert !check_stale(check, Some(sample), first_due, sample_time.Add(max_age))
   let stale_time = sample_time.Add(max_age + time.Millisecond)
   assert check_stale(check, Some(sample), first_due, stale_time)
@@ -315,9 +315,13 @@ fn monitoring_evaluates_contacts_received_during_reads_at_one_time() -> Result<(
     },
   )
   let ctx = context.Background()
-  for path in ["/api/v1/status", "/api/v1/agents"] {
+  for (path, operation) in [
+    ("/api/v1/status", Read.Status),
+    ("/api/v1/agents", Read.Agents),
+  ] {
     now = start
     let assert Some((route, _)) = read_route(handler.read_routes, path)
+    assert route.operation == operation
     let req = ReadRequest { route, .. }
     let assert Ok(body) = monitoring_read(
       handler,
@@ -326,9 +330,10 @@ fn monitoring_evaluates_contacts_received_during_reads_at_one_time() -> Result<(
       req,
       || now,
     )
-    let agents = if let Some(snapshot) = assert_type<StatusSnapshot<storage.Sample>>(
-      body,
-    ) {
+    let agents = if operation == Read.Status {
+      let assert Some(snapshot) = assert_type<StatusSnapshot<storage.Sample>>(
+        body,
+      )
       assert snapshot.captured_at_ms == contact.UnixMilli()
       assert snapshot.server.uptime_ms == 1000
       snapshot.agents
