@@ -23,8 +23,8 @@ On x86_64 Linux, run the demo with Nix (flakes enabled).
 nix run github:syedways/vigilo -- demo
 ```
 
-Open <http://127.0.0.1:8080/>. The demo runs a single check, `homepage`,
-against its own dashboard every 30 seconds. Look for **Up** with HTTP 200.
+Open <http://127.0.0.1:8080/> and select **Checks**. Look for `homepage`
+to show **Up**. This single check requests the dashboard every 30 seconds.
 
 Anyone on this machine can read the demo without a password. Press Ctrl+C
 to stop it and remove the temporary database.
