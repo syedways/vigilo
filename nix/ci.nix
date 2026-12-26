@@ -9,7 +9,10 @@ let
       inherit (checks) observer capacity;
     };
     "NixOS isolation" = { inherit (checks) isolation; };
-    "Seed Nix build inputs" = { inherit (checks) unit; };
+    "Seed Nix build inputs" = {
+      # A cached test result would skip the build inputs this job keeps warm.
+      unit = checks.unit.overrideAttrs { allowSubstitutes = false; };
+    };
   };
   # New checks run with the package unless assigned above.
   groups = assigned // {
