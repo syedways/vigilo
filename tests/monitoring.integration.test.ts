@@ -1,9 +1,11 @@
 import { Database } from "bun:sqlite";
 import { expect, it } from "bun:test";
-import { mkdtempDisposable } from "node:fs/promises";
 import { join } from "node:path";
-import { checkServer, fixturePrefix, request, testTimeoutMs, writeConfig } from "./fixtures";
+import {
+  checkServer, readProcess, request, temporaryDirectory, testTimeoutMs, tokenFile, waitUntil, writeConfig,
+} from "./fixtures";
 import { reader, operations, spec, validate } from "./openapi";
+import type { HistoryPage } from "../web/model";
 
 it("matches all monitoring examples to their OpenAPI schemas", () => {
   for (const { get } of operations) {
@@ -30,7 +32,7 @@ it("keeps incident evidence constraints aligned with samples and configuration l
 });
 
 it("accepts default probe names and escaped links longer than the configuration limits", async () => {
-  await using fixture = await mkdtempDisposable(fixturePrefix);
+  await using fixture = await temporaryDirectory();
   const id = "a".repeat(129);
   const link = "https://example.com/" + "é".repeat(400);
   const group = "g".repeat(64);
@@ -40,7 +42,7 @@ it("accepts default probe names and escaped links longer than the configuration 
     storage: { path: join(fixture.path, "state.db") },
     checks: { [id]: { address: "127.0.0.1:80", link, group: ` ${group} ` } },
   });
-  await checkServer(config, "SIGTERM", async (address) => {
+  await checkServer(config, async (address) => {
     const schemas = spec.components.schemas;
     for (const [route, schema] of [
       ["/status?view=summary", schemas.StatusSummary],
@@ -58,9 +60,8 @@ it("accepts default probe names and escaped links longer than the configuration 
 }, testTimeoutMs);
 
 it("reads monitoring data through the published contract across inserts and restarts", async () => {
-  await using fixture = await mkdtempDisposable(fixturePrefix);
+  await using fixture = await temporaryDirectory();
   const dir = fixture.path;
-  const file = join(dir, "reader");
   const dbPath = join(dir, "state.db");
   function openTestDatabase() {
     const db = new Database(dbPath, { create: false });
@@ -70,16 +71,14 @@ it("reads monitoring data through the published contract across inserts and rest
   }
   const token = "ab".repeat(32);
   const admin = { headers: { authorization: "Basic " + btoa("admin:password") } };
-  await Bun.write(file, token);
+  const clientToken = await tokenFile(dir, "reader", token);
   await Bun.write(join(dir, "password"), "password");
-  await Bun.write(join(dir, "agent"), "cd".repeat(32));
-  await Bun.write(join(dir, "source"), "ef".repeat(32));
   const config = await writeConfig(dir, {
     storage: { path: dbPath },
     admin: { username: "admin", password_file: join(dir, "password") },
-    readers: { client: { token_file: file } },
-    agents: { web: { token_file: join(dir, "agent") } },
-    sources: { jobs: { token_file: join(dir, "source") } },
+    readers: { client: clientToken },
+    agents: { web: await tokenFile(dir, "agent", "cd".repeat(32)) },
+    sources: { jobs: await tokenFile(dir, "source", "ef".repeat(32)) },
     checks: {
       web: { address: "127.0.0.1:1", interval: "1h" },
       api: { url: "http://127.0.0.1:0/private", interval: "1h" },
@@ -87,7 +86,7 @@ it("reads monitoring data through the published contract across inserts and rest
   });
   let start = 0;
   const history = "/checks/api/history";
-  await checkServer(config, "SIGTERM", async (address) => {
+  await checkServer(config, async (address) => {
     const { covered, read: readValidated } = reader("Bearer " + token);
     const read = (route: string, status = 200, method = "GET", bearer = token) =>
       readValidated(address, route, status, { authorization: "Bearer " + bearer }, method);
@@ -141,12 +140,8 @@ it("reads monitoring data through the published contract across inserts and rest
     expect((await request(address, "/agents", admin)).body).toContain("Never seen");
 
     using db = openTestDatabase();
-    // Wait for both first probes before replacing their samples with tied timestamps.
-    for (let i = 0; i < 100; i++) {
-      if (db.query("SELECT id FROM check_results").all().length === 2) break;
-      await Bun.sleep(10);
-    }
-    expect(db.query("SELECT id FROM check_results").all()).toHaveLength(2);
+    const results = db.query("SELECT id FROM check_results");
+    await waitUntil(() => results.all().length === 2, "both initial probes", 1_000);
     db.run("DELETE FROM check_results");
     expect(await read(history)).toEqual({ samples: [], next_cursor: null });
     expect((await read("/checks")).checks).toEqual([
@@ -196,7 +191,7 @@ it("reads monitoring data through the published contract across inserts and rest
     expect(first.samples).toEqual([detail.latest]);
     expect(first.next_cursor).toBeString();
     insert.run(now, 52);
-    const next = await read(history + "?limit=100&cursor=" + first.next_cursor);
+    const next: HistoryPage = await read(history + "?limit=100&cursor=" + first.next_cursor);
     expect(next.next_cursor).toBeNull();
     expect(next.samples.map((s) => s.duration_ms)).toEqual(Array.from({ length: 50 }, (_, i) => 50 - i));
     await read("/checks/web/history?cursor=" + first.next_cursor, 400);
@@ -216,10 +211,12 @@ it("reads monitoring data through the published contract across inserts and rest
     expect(liveSnapshot.checks[0].latest.duration_ms).toBe(52);
     expect(liveSnapshot.agents).toEqual([{ name: "web", last_contact_ms: now - 91000, online: false }]);
 
-    const client = Bun.spawn([process.execPath, "site/src/examples/read-monitoring.mjs", address, file], { stderr: "pipe" });
-    const output = await client.stdout.text();
-    expect(await client.exited, await client.stderr.text()).toBe(0);
-    const lines = output.trim().split("\n").map((line) => JSON.parse(line));
+    const client = Bun.spawn([process.execPath, "site/src/examples/read-monitoring.mjs", address, clientToken.token_file], {
+      stderr: "pipe",
+    });
+    const { exitCode, stdout, stderr } = await readProcess(client);
+    expect(exitCode, stderr).toBe(0);
+    const lines = stdout.trim().split("\n").map(line => JSON.parse(line));
     expect(lines[0].started_at_ms).toBe(start);
     expect(lines.filter((row) => row.id === "api" && row.samples).map((row) => row.samples.length)).toEqual([50, 2]);
     expect(lines.at(-1)).toEqual(await read("/agents/web"));
@@ -238,12 +235,12 @@ it("reads monitoring data through the published contract across inserts and rest
     );
     expect([...covered].sort()).toEqual(monitoringPaths.sort());
   });
-  await checkServer(config, "SIGTERM", async (address) => {
+  await checkServer(config, async (address) => {
     const headers = { authorization: "Bearer " + token };
     const server = JSON.parse((await request(address, "/api/v1/server", { headers })).body);
     expect(server.started_at_ms).toBeGreaterThan(start);
-    const samples = JSON.parse((await request(address, "/api/v1" + history, { headers })).body).samples;
-    expect(samples.some((s) => s.duration_ms === 52 && s.outcome === "up")).toBe(true);
+    const { samples }: HistoryPage = JSON.parse((await request(address, "/api/v1" + history, { headers })).body);
+    expect(samples).toContainEqual(expect.objectContaining({ duration_ms: 52, outcome: "up" }));
     using db = openTestDatabase();
     db.run("DROP TABLE agent_contacts");
     const failure = await request(address, "/api/v1/agents", { headers });
@@ -258,9 +255,9 @@ it("reads monitoring data through the published contract across inserts and rest
 }, testTimeoutMs);
 
 it.each([true, false])("returns empty collections without a database with dry_run=%s", async (dry_run) => {
-  await using fixture = await mkdtempDisposable(fixturePrefix);
+  await using fixture = await temporaryDirectory();
   const config = await writeConfig(fixture.path, { auth: "none", actions: { dry_run } });
-  await checkServer(config, "SIGTERM", async (address) => {
+  await checkServer(config, async (address) => {
     for (const name of ["checks", "agents", "sources"]) {
       const result = await request(address, "/api/v1/" + name);
       expect(result.status).toBe(200);

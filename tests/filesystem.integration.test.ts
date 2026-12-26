@@ -1,7 +1,7 @@
 import { expect, it } from "bun:test";
-import { mkdtempDisposable, symlink, utimes, writeFile } from "node:fs/promises";
+import { symlink, utimes, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { fixturePrefix, runVigilo } from "./fixtures";
+import { temporaryDirectory, runVigilo } from "./fixtures";
 
 function check(args: string[], outcome: string, reason: string, stage: string) {
   const before = Date.now();
@@ -15,7 +15,7 @@ function check(args: string[], outcome: string, reason: string, stage: string) {
 }
 
 it("checks regular files without following symlinks or revealing paths", async () => {
-  await using dir = await mkdtempDisposable(fixturePrefix);
+  await using dir = await temporaryDirectory();
   const file = join(dir.path, "private");
   const present = ["file", "--expect", "present"];
   const absent = ["file", "--expect", "absent"];

@@ -1,23 +1,26 @@
 import { expect, it } from "bun:test";
-import { chmod, mkdtempDisposable, readFile, readdir, stat, symlink } from "node:fs/promises";
+import { chmod, readFile, readdir, stat, symlink } from "node:fs/promises";
 import { join } from "node:path";
-import { binary, checkProcess, fixturePrefix, readinessLine, request, runVigilo, waitFor, writeConfig } from "./fixtures";
+import {
+  binary, checkProcess, readProcess, readinessLine, request, runVigilo, tcpListener, temporaryDirectory,
+  waitUntil, writeConfig,
+} from "./fixtures";
 
 it("runs a disposable loopback demo and removes its state after shutdown", async () => {
-  await using dir = await mkdtempDisposable(fixturePrefix);
+  await using dir = await temporaryDirectory();
   for (let attempt = 1; ; attempt++) {
-    const socket = Bun.listen({ hostname: "127.0.0.1", port: 0, socket: { data() {} } });
+    const socket = tcpListener();
     const port = String(socket.port);
     socket.stop();
     try {
-      await checkProcess("demo", port, readinessLine, "SIGTERM", async address => {
+      await checkProcess("demo", port, readinessLine, async address => {
         expect(address).toBe("http://127.0.0.1:" + port);
         expect((await request(address, "/")).status).toBe(200);
-        await waitFor(async () => {
+        await waitUntil(async () => {
           const page = await request(address, "/api/v1/checks/homepage/history");
-          return JSON.parse(page.body).samples[0]?.status_code === 200 || undefined;
+          return JSON.parse(page.body).samples[0]?.status_code === 200;
         }, "demo observation");
-      }, 10000, { TMPDIR: dir.path });
+      }, { timeout: 10_000, env: { TMPDIR: dir.path } });
       break;
     } catch (error) {
       if (attempt >= 3 || !(error instanceof Error) ||
@@ -28,7 +31,7 @@ it("runs a disposable loopback demo and removes its state after shutdown", async
 }, 12000);
 
 it("creates a private server and rotates bearer tokens with one protected overlap", async () => {
-  await using dir = await mkdtempDisposable(fixturePrefix);
+  await using dir = await temporaryDirectory();
   const path = join(dir.path, "server");
   const url = "https://example.org/";
   runVigilo(["init", path, url, url], 1);
@@ -77,7 +80,7 @@ it("creates a private server and rotates bearer tokens with one protected overla
 });
 
 it("tests only the selected notification, honors dry-run and never schedules actions", async () => {
-  await using dir = await mkdtempDisposable(fixturePrefix);
+  await using dir = await temporaryDirectory();
   const messages: string[] = [];
   let status = 204;
   using receiver = Bun.serve({
@@ -126,7 +129,8 @@ it("tests only the selected notification, honors dry-run and never schedules act
   await setup(false);
   for (const id of ["hook", "put", "get", "phone", "hook"]) {
     const proc = Bun.spawn([binary, ...args(id)], { env: {}, stderr: "pipe", timeout: 5000 });
-    expect(await proc.exited, await proc.stderr.text()).toBe(status === 204 ? 0 : 1);
+    const { exitCode, stderr } = await readProcess(proc);
+    expect(exitCode, stderr).toBe(status === 204 ? 0 : 1);
     if (id === "phone") status = 503;
   }
   expect(messages).toEqual(["/hook", "/put", "/get", "/ntfy/sample", "/hook"]);

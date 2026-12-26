@@ -1,17 +1,68 @@
 import { Database } from "bun:sqlite";
 import { expect, it } from "bun:test";
 import { randomBytes } from "node:crypto";
-import { mkdir, mkdtempDisposable } from "node:fs/promises";
+import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
-import { reporter, waitFor, checkServer, fixturePrefix, request, writeConfig } from "./fixtures";
+import {
+  checkServer, delayResponse, reporter, request, temporaryDirectory, tokenFile, waitFor, waitUntil,
+  writeConfig,
+} from "./fixtures";
 import { reader, spec } from "./openapi";
 
 function localReceiver(fetch: (req: Request) => Response | Promise<Response>) {
   return Bun.serve({ hostname: "127.0.0.1", port: 0, fetch });
 }
 
-async function notifications(address: string) {
-  return JSON.parse((await request(address, "/api/v1/notifications")).body).notifications;
+type NotificationRow = {
+  id: number;
+  incident_id: number;
+  event_id: string;
+  event_kind: string;
+  destination: string;
+  status: string;
+  suppression_reason: string | null;
+  attempt_count: number;
+};
+
+type NotificationPage = { notifications: NotificationRow[] };
+type AutomationPage = { automations: { automation: string; status: string }[] };
+type DeliverySettings = {
+  notifications: Record<string, unknown>;
+  actions?: Record<string, unknown>;
+  silences?: Record<string, unknown>;
+};
+
+const adminAuth = { headers: { authorization: "Basic " + btoa("admin:admin-password") } };
+const retryActions = { initial_backoff: "2s", max_backoff: "2s", max_attempts: 3 };
+
+function webhook(server: ReturnType<typeof localReceiver>, path = "/hook") {
+  return { kind: "webhook", method: "POST", url: server.url.origin + path };
+}
+
+async function actionMonitor(dir: string) {
+  const { sources, check, report } = await reporter(dir);
+  return {
+    report: (address: string, outcome: "success" | "failure") => report(address, "api", outcome),
+    configure: (settings: DeliverySettings) => writeConfig(dir, {
+      auth: "none",
+      storage: { path: join(dir, "state.db") },
+      incidents: { failure_threshold: 1, recovery_threshold: 1 },
+      sources,
+      checks: { api: check },
+      ...settings,
+    }),
+  };
+}
+
+async function notifications(address: string): Promise<NotificationRow[]> {
+  const { status, body } = await request(address, "/api/v1/notifications");
+  expect(status, body).toBe(200);
+  const page: NotificationPage = JSON.parse(body);
+  return page.notifications;
+}
+
+function waitForSent(address: string, label: string) {
+  return waitUntil(async () => (await notifications(address))[0]?.status === "sent", label);
 }
 
 async function waitForRecovery(address: string) {
@@ -22,7 +73,7 @@ async function waitForRecovery(address: string) {
 }
 
 it("delivers opening, recovery, and failure-only automations once across restart and second outage", async () => {
-  await using fixture = await mkdtempDisposable(fixturePrefix);
+  await using fixture = await temporaryDirectory();
   const dir = fixture.path;
   const actionsToken = randomBytes(32).toString("hex");
   const incToken = randomBytes(32).toString("hex");
@@ -32,28 +83,25 @@ it("delivers opening, recovery, and failure-only automations once across restart
   const wakeSecret = "wake-query-secret-42";
   const sensitiveBody = "sensitive-receiver-payload-do-not-store";
 
-  await Bun.write(join(dir, "actions"), actionsToken);
-  await Bun.write(join(dir, "inc"), incToken);
-  await Bun.write(join(dir, "mon"), monToken);
   await Bun.write(join(dir, "admin"), "admin-password");
   await Bun.write(join(dir, "ntfy-topic"), ntfyTopic);
   await Bun.write(join(dir, "hook-secret"), hookSecret);
   await Bun.write(join(dir, "wake-secret"), wakeSecret);
 
   const { sources, check, report } = await reporter(dir);
-  const ntfyEvents: { path: string; title: string | null; click: string | null; eventId: string | null; body: string }[] = [];
-  const hookEvents: { auth: string | null; eventId: string | null; env: string | null; payload: Record<string, unknown> }[] = [];
+  const ntfyEvents: { path: string; title: string | null; click: string | null; eventId: string | null }[] = [];
+  const hookEvents: { auth: string | null; eventId: string | null; env: string | null; payload: unknown }[] = [];
   const automationEvents: { method: string; token: string | null; eventId: string | null }[] = [];
 
   using receiver = localReceiver(async (req) => {
     const u = new URL(req.url);
     if (u.pathname.startsWith("/ntfy/")) {
+      await req.text();
       ntfyEvents.push({
         path: u.pathname,
         title: req.headers.get("title"),
         click: req.headers.get("click"),
         eventId: req.headers.get("x-vigilo-event-id"),
-        body: await req.text(),
       });
       return new Response(sensitiveBody, { status: 200 });
     }
@@ -62,7 +110,7 @@ it("delivers opening, recovery, and failure-only automations once across restart
         auth: req.headers.get("authorization"),
         eventId: req.headers.get("x-vigilo-event-id"),
         env: req.headers.get("x-env"),
-        payload: JSON.parse(await req.text()),
+        payload: await req.json(),
       });
       return new Response(sensitiveBody, { status: 200 });
     }
@@ -77,15 +125,14 @@ it("delivers opening, recovery, and failure-only automations once across restart
     return new Response("not found", { status: 404 });
   });
 
-  const receiverUrl = `http://127.0.0.1:${receiver.port}`;
-  const dbPath = join(dir, "state.db");
+  const receiverUrl = receiver.url.origin;
   const configPath = await writeConfig(dir, {
-    storage: { path: dbPath },
+    storage: { path: join(dir, "state.db") },
     admin: { username: "admin", password_file: join(dir, "admin") },
     readers: {
-      actions: { token_file: join(dir, "actions"), scopes: ["actions"] },
-      inc: { token_file: join(dir, "inc"), scopes: ["incidents"] },
-      mon: { token_file: join(dir, "mon"), scopes: ["monitoring"] },
+      actions: { ...await tokenFile(dir, "actions", actionsToken), scopes: ["actions"] },
+      inc: { ...await tokenFile(dir, "inc", incToken), scopes: ["incidents"] },
+      mon: { ...await tokenFile(dir, "mon", monToken), scopes: ["monitoring"] },
     },
     actions: { max_attempts: 3, initial_backoff: "100ms", max_backoff: "500ms", timeout: "2s" },
     incidents: { failure_threshold: 3, recovery_threshold: 2 },
@@ -98,9 +145,7 @@ it("delivers opening, recovery, and failure-only automations once across restart
         click_url: "https://monitor.example.test/",
       },
       hook: {
-        kind: "webhook",
-        url: `${receiverUrl}/webhook`,
-        method: "POST",
+        ...webhook(receiver, "/webhook"),
         checks: ["api"],
         headers: { "x-env": "test" },
         header_secrets: { authorization: { value_file: join(dir, "hook-secret"), prefix: "Bearer " } },
@@ -121,85 +166,75 @@ it("delivers opening, recovery, and failure-only automations once across restart
   const actionsAuth = { headers: { authorization: "Bearer " + actionsToken } };
   const incAuth = { headers: { authorization: "Bearer " + incToken } };
   const monAuth = { headers: { authorization: "Bearer " + monToken } };
-  const adminAuth = { headers: { authorization: "Basic " + btoa("admin:admin-password") } };
-  const { covered, responseFor: readValidated } = reader(actionsAuth.headers.authorization);
+  const { covered, read, responseFor } = reader(actionsAuth.headers.authorization);
 
   async function waitForOpening(address: string, incident: number) {
-    await waitFor(async () => {
-      const { body: { notifications } } = await readValidated(address, "/notifications?incident=" + incident);
-      const { body: { automations } } = await readValidated(address, "/automations?incident=" + incident);
-      const sent = notifications.length === 2 && notifications.every((n: { status: string }) => n.status === "sent");
-      return sent && automations.length === 1 && automations[0].status === "succeeded" ? true : undefined;
+    await waitUntil(async () => {
+      const { notifications: rows }: NotificationPage = await read(address, "/notifications?incident=" + incident);
+      const { automations }: AutomationPage = await read(address, "/automations?incident=" + incident);
+      return rows.length === 2 && rows.every(row => row.status === "sent") &&
+        automations.length === 1 && automations[0]?.status === "succeeded";
     }, `opening actions for incident ${incident}`);
   }
 
-  // First run: flapping (0 sends) -> 3 failures open incident 1 + 1 ntfy + 1 hook + 1 GET automation.
-  await checkServer(configPath, "SIGTERM", async (address) => {
+  // flapping is silent until three consecutive failures open the first incident
+  await checkServer(configPath, async (address) => {
     await report(address, "api", "failure", "failure", "success");
-    expect((await readValidated(address, "/notifications")).body.notifications).toEqual([]);
+    expect((await read(address, "/notifications")).notifications).toEqual([]);
     await report(address, "api", "failure", "failure", "failure");
     await waitForOpening(address, 1);
 
-    expect(ntfyEvents.length).toBe(1);
-    expect(ntfyEvents[0].path).toBe(`/ntfy/${ntfyTopic}`);
-    expect(ntfyEvents[0].title).toBe("[FIRING] Primary API");
-    expect(ntfyEvents[0].click).toBe("https://monitor.example.test/incidents?incident=1");
-    expect(ntfyEvents[0].eventId).toBe("incident:1:open:ntfy");
+    expect(ntfyEvents).toEqual([{
+      path: `/ntfy/${ntfyTopic}`,
+      title: "[FIRING] Primary API",
+      click: "https://monitor.example.test/incidents?incident=1",
+      eventId: "incident:1:open:ntfy",
+    }]);
+    expect(hookEvents).toHaveLength(1);
+    expect(hookEvents[0]).toMatchObject({
+      auth: `Bearer ${hookSecret}`,
+      env: "test",
+      eventId: "incident:1:open:hook",
+      payload: { incident: { state: "firing" } },
+    });
+    expect(automationEvents).toEqual([{ method: "GET", token: wakeSecret, eventId: "automation:1:wake" }]);
 
-    expect(hookEvents.length).toBe(1);
-    expect(hookEvents[0].auth).toBe(`Bearer ${hookSecret}`);
-    expect(hookEvents[0].env).toBe("test");
-    expect(hookEvents[0].eventId).toBe("incident:1:open:hook");
-    expect((hookEvents[0].payload.incident as { state: string }).state).toBe("firing");
-
-    expect(automationEvents.length).toBe(1);
-    expect(automationEvents[0].method).toBe("GET");
-    expect(automationEvents[0].token).toBe(wakeSecret);
-    expect(automationEvents[0].eventId).toBe("automation:1:wake");
-
-    // Scope matrix & OpenAPI coverage.
-    const summary = await readValidated(address, "/action-summaries?incidents=42,1");
-    expect(summary.body.dry_run).toBe(false);
-    const [unknown, opening] = summary.body.summaries;
+    const summary = await read(address, "/action-summaries?incidents=42,1");
+    expect(summary.dry_run).toBe(false);
+    const [unknown, opening] = summary.summaries;
     expect(unknown.incident_id).toBe(42);
     expect(Object.values(unknown.counts).every(n => n === 0)).toBe(true);
-    expect(opening.incident_id).toBe(1);
-    expect(opening.counts.sent).toBe(2);
-    expect(opening.counts.automation_succeeded).toBe(1);
+    expect(opening).toMatchObject({ incident_id: 1, counts: { sent: 2, automation_succeeded: 1 } });
     const ids = Array.from({ length: 200 }, (_, i) => i + 1).join(",");
-    expect((await readValidated(address, "/action-summaries?incidents=" + ids)).body.summaries).toHaveLength(200);
+    expect((await read(address, "/action-summaries?incidents=" + ids)).summaries).toHaveLength(200);
     for (const invalid of ["", "0", "-1", "01", "1,1", "1,", "1&incidents=2", "1&other=2", ids + ",201"]) {
-      await readValidated(address, "/action-summaries?incidents=" + invalid, 400);
+      await read(address, "/action-summaries?incidents=" + invalid, 400);
     }
-    await readValidated(address, "/action-summaries", 403, incAuth.headers);
-    await readValidated(address, "/action-summaries", 403, monAuth.headers);
+    for (const { headers } of [incAuth, monAuth]) {
+      for (const path of ["/action-summaries", "/notifications", "/automations"]) {
+        await read(address, path, 403, headers);
+      }
+    }
     const filteredHtml = await request(address, "/incidents?check=api&state=firing", adminAuth);
     expect(filteredHtml.body).toContain("2 sent, 1 automation ok");
     expect(filteredHtml.body).toContain("/assets/incidents.js?v=");
     expect(filteredHtml.body).not.toContain("/assets/app.js");
     expect((await request(address, "/incidents?check=other", adminAuth)).body).toContain("No incidents recorded.");
     expect((await request(address, "/assets/incidents.js", actionsAuth)).status).toBe(401);
-    await readValidated(address, "/notifications/1");
-    await readValidated(address, "/notifications/1/attempts");
-    const execution = await readValidated(address, "/automations/1");
-    expect(execution.body.automation).toBe("wake");
-    const matching = await readValidated(address, "/automations?automation=wake");
-    expect(matching.body.automations).toEqual([execution.body]);
-    const other = await readValidated(address, "/automations?automation=other");
-    expect(other.body.automations).toEqual([]);
-    await readValidated(address, "/notifications", 403, incAuth.headers);
-    await readValidated(address, "/automations", 403, incAuth.headers);
-    await readValidated(address, "/notifications", 403, monAuth.headers);
-    await readValidated(address, "/automations", 403, monAuth.headers);
+    await read(address, "/notifications/1");
+    await read(address, "/notifications/1/attempts");
+    const execution = await read(address, "/automations/1");
+    expect(execution.automation).toBe("wake");
+    expect((await read(address, "/automations?automation=wake")).automations).toEqual([execution]);
+    expect((await read(address, "/automations?automation=other")).automations).toEqual([]);
     expect((await request(address, "/api/v1/incidents", actionsAuth)).status).toBe(403);
     expect((await request(address, "/api/v1/notifications", adminAuth)).status).toBe(200);
 
     const actionPaths = Object.keys(spec.paths).filter(
       (path) => path.includes("/action-summaries") || path.includes("/notifications") || path.includes("/automations"),
     );
-    expect([...covered].sort()).toEqual(actionPaths.sort());
+    expect([...covered].toSorted()).toEqual(actionPaths.toSorted());
 
-    // HTML /incidents renders action history without secrets.
     const html = await request(address, "/incidents", adminAuth);
     expect(html.status).toBe(200);
     expect(html.body).toContain("Notifications and automations");
@@ -209,55 +244,51 @@ it("delivers opening, recovery, and failure-only automations once across restart
     for (const secretText of [ntfyTopic, hookSecret, wakeSecret, sensitiveBody]) {
       expect(html.body).not.toContain(secretText);
     }
-  }, 30_000);
+  }, { timeout: 30_000 });
 
-  // Restart while firing -> more failures do not duplicate open/automation -> 2 successes recover -> 2nd outage re-arms automation.
-  await checkServer(configPath, "SIGTERM", async (address) => {
+  // restarting during the outage must not replay the opening or automation
+  await checkServer(configPath, async (address) => {
     await report(address, "api", "failure");
-    expect((await readValidated(address, "/notifications")).body.notifications).toHaveLength(2);
-    expect(ntfyEvents.length).toBe(1);
-    expect(hookEvents.length).toBe(1);
-    expect(automationEvents.length).toBe(1);
+    expect((await read(address, "/notifications")).notifications).toHaveLength(2);
+    expect(ntfyEvents).toHaveLength(1);
+    expect(hookEvents).toHaveLength(1);
+    expect(automationEvents).toHaveLength(1);
 
     await report(address, "api", "success", "success");
-    await waitFor(async () => {
-      const inc = await request(address, "/api/v1/incidents/1", incAuth);
-      const body = JSON.parse(inc.body);
-      const nRes = await readValidated(address, "/notifications?incident=1");
-      const recoveries = nRes.body.notifications.filter(
-        (n: { event_kind: string; status: string }) => n.event_kind === "recover" && n.status === "sent",
-      );
-      return body.state === "recovered" && recoveries.length === 2 ? true : undefined;
+    await waitUntil(async () => {
+      const incident = await read(address, "/incidents/1", 200, incAuth.headers);
+      const { notifications: rows }: NotificationPage = await read(address, "/notifications?incident=1");
+      const recoveries = rows.filter(row => row.event_kind === "recover" && row.status === "sent");
+      return incident.state === "recovered" && recoveries.length === 2;
     }, "recovery notifications");
 
-    expect(ntfyEvents.length).toBe(2);
-    expect(hookEvents.length).toBe(2);
-    expect(automationEvents.length).toBe(1);
+    expect(ntfyEvents).toHaveLength(2);
+    expect(hookEvents).toHaveLength(2);
+    expect(automationEvents).toHaveLength(1);
 
     await report(address, "api", "failure", "failure", "failure");
     await waitForOpening(address, 2);
 
-    expect(ntfyEvents.length).toBe(3);
-    expect(hookEvents.length).toBe(3);
-    expect(automationEvents.length).toBe(2);
-    expect(automationEvents[1].eventId).toBe("automation:2:wake");
+    expect(ntfyEvents).toHaveLength(3);
+    expect(hookEvents).toHaveLength(3);
+    expect(automationEvents).toHaveLength(2);
+    expect(automationEvents[1]).toMatchObject({ eventId: "automation:2:wake" });
 
-    const { raw: notifRaw } = await readValidated(address, "/notifications");
-    const { raw: automationRaw } = await readValidated(address, "/automations");
+    const { raw: notifRaw } = await responseFor(address, "/notifications");
+    const { raw: automationRaw } = await responseFor(address, "/automations");
     for (const secretText of [ntfyTopic, hookSecret, wakeSecret, sensitiveBody]) {
       expect(notifRaw).not.toContain(secretText);
       expect(automationRaw).not.toContain(secretText);
     }
-  }, 30_000);
+  }, { timeout: 30_000 });
 }, 65_000);
 
-it("retries transient errors, fails permanent errors, marks slow automations uncertain, and supports dry-run and suppression", async () => {
-  await using fixture = await mkdtempDisposable(fixturePrefix);
+it("retries transient errors, fails permanent errors, and marks slow automations uncertain", async () => {
+  await using fixture = await temporaryDirectory();
   const dir = fixture.path;
   const actionsToken = randomBytes(32).toString("hex");
   const topic = "retry-secret-topic";
   const querySecret = "retry-automation-query-secret";
-  await Bun.write(join(dir, "actions"), actionsToken);
   await Bun.write(join(dir, "admin"), "admin-password");
   await Bun.write(join(dir, "topic"), topic);
   await Bun.write(join(dir, "qtok"), querySecret);
@@ -265,7 +296,6 @@ it("retries transient errors, fails permanent errors, marks slow automations unc
   using target = localReceiver(() => new Response(null, { status: 503 }));
 
   const retryEventIds: (string | null)[] = [];
-  let retryCalls = 0;
   let permCalls = 0;
   let timeoutAutomationCalls = 0;
   let forbiddenAutomationCalls = 0;
@@ -274,9 +304,8 @@ it("retries transient errors, fails permanent errors, marks slow automations unc
   using receiver = localReceiver(async (req) => {
     const path = new URL(req.url).pathname;
     if (path.startsWith("/ntfy/")) {
-      retryCalls++;
       retryEventIds.push(req.headers.get("x-vigilo-event-id"));
-      return new Response(bodyLeak, { status: retryCalls <= 2 ? 503 : 200 });
+      return new Response(bodyLeak, { status: retryEventIds.length <= 2 ? 503 : 200 });
     }
     if (path === "/perm") {
       permCalls++;
@@ -284,7 +313,7 @@ it("retries transient errors, fails permanent errors, marks slow automations unc
     }
     if (path === "/slow-wake") {
       timeoutAutomationCalls++;
-      await Bun.sleep(300);
+      await delayResponse(req, 300);
       return new Response(bodyLeak, { status: 200 });
     }
     if (path === "/bad-wake") {
@@ -294,12 +323,16 @@ it("retries transient errors, fails permanent errors, marks slow automations unc
     return new Response("ok", { status: 200 });
   });
 
-  const base = `http://127.0.0.1:${receiver.port}`;
-  const dbPath = join(dir, "state.db");
+  const base = receiver.url.origin;
+  const wake = (path: string) => ({
+    checks: ["api"],
+    url: base + path,
+    query_secrets: { token: { value_file: join(dir, "qtok") } },
+  });
   const configPath = await writeConfig(dir, {
-    storage: { path: dbPath },
+    storage: { path: join(dir, "state.db") },
     admin: { username: "admin", password_file: join(dir, "admin") },
-    readers: { actions: { token_file: join(dir, "actions"), scopes: ["actions"] } },
+    readers: { actions: { ...await tokenFile(dir, "actions", actionsToken), scopes: ["actions"] } },
     actions: { max_attempts: 4, initial_backoff: "100ms", max_backoff: "200ms", timeout: "200ms" },
     incidents: { failure_threshold: 1, recovery_threshold: 1 },
     notifications: {
@@ -310,42 +343,29 @@ it("retries transient errors, fails permanent errors, marks slow automations unc
         checks: ["api"],
       },
       perm_hook: {
-        kind: "webhook",
-        url: `${base}/perm`,
-        method: "POST",
+        ...webhook(receiver, "/perm"),
         checks: ["api", "dep_child"],
         cooldown: "1h",
       },
     },
-    automations: {
-      slow_wake: {
-        checks: ["api"],
-        url: `${base}/slow-wake`,
-        query_secrets: { token: { value_file: join(dir, "qtok") } },
-      },
-      bad_wake: {
-        checks: ["api"],
-        url: `${base}/bad-wake`,
-        query_secrets: { token: { value_file: join(dir, "qtok") } },
-      },
-    },
+    automations: { slow_wake: wake("/slow-wake"), bad_wake: wake("/bad-wake") },
     checks: {
-      aaa_gw: { url: `http://127.0.0.1:${target.port}/gw`, interval: "1s" },
-      api: { url: `http://127.0.0.1:${target.port}/api`, interval: "1s" },
-      dep_child: { url: `http://127.0.0.1:${target.port}/child`, interval: "1s", depends_on: ["aaa_gw"] },
+      aaa_gw: { url: `${target.url.origin}/gw`, interval: "1s" },
+      api: { url: `${target.url.origin}/api`, interval: "1s" },
+      dep_child: { url: `${target.url.origin}/child`, interval: "1s", depends_on: ["aaa_gw"] },
     },
   });
 
-  const actionsAuth = { headers: { authorization: "Bearer " + actionsToken } };
-  await checkServer(configPath, "SIGTERM", async (address) => {
+  const { read, responseFor } = reader("Bearer " + actionsToken);
+  await checkServer(configPath, async (address) => {
     const settled = await waitFor(async () => {
-      const notifs = JSON.parse((await request(address, "/api/v1/notifications?check=api", actionsAuth)).body).notifications;
-      const depNotifs = JSON.parse((await request(address, "/api/v1/notifications?check=dep_child", actionsAuth)).body).notifications;
-      const automations = JSON.parse((await request(address, "/api/v1/automations?check=api", actionsAuth)).body).automations;
-      const ntfyRow = notifs.find((n: { destination: string }) => n.destination === "flaky_ntfy");
-      const permRow = notifs.find((n: { destination: string }) => n.destination === "perm_hook");
-      const slowAutomation = automations.find((a: { automation: string }) => a.automation === "slow_wake");
-      const badAutomation = automations.find((a: { automation: string }) => a.automation === "bad_wake");
+      const { notifications: rows }: NotificationPage = await read(address, "/notifications?check=api");
+      const { notifications: depNotifs }: NotificationPage = await read(address, "/notifications?check=dep_child");
+      const { automations }: AutomationPage = await read(address, "/automations?check=api");
+      const ntfyRow = rows.find(row => row.destination === "flaky_ntfy");
+      const permRow = rows.find(row => row.destination === "perm_hook");
+      const slowAutomation = automations.find(row => row.automation === "slow_wake");
+      const badAutomation = automations.find(row => row.automation === "bad_wake");
       if (
         ntfyRow?.status === "sent" &&
         permRow?.status === "failed" &&
@@ -353,26 +373,19 @@ it("retries transient errors, fails permanent errors, marks slow automations unc
         badAutomation?.status === "failed" &&
         depNotifs.length > 0
       ) {
-        return { ntfyRow, permRow, slowAutomation, badAutomation, depNotifs };
+        return { ntfyRow, depNotifs };
       }
       return undefined;
     }, "retryable, permanent, suppressed, and uncertain outcomes");
 
-    expect(retryCalls).toBe(3);
+    expect(retryEventIds).toHaveLength(3);
     expect(new Set(retryEventIds).size).toBe(1);
     expect(permCalls).toBe(1);
     expect(timeoutAutomationCalls).toBe(1);
     expect(forbiddenAutomationCalls).toBe(1);
 
-    const attempts = JSON.parse(
-      (await request(address, `/api/v1/notifications/${settled.ntfyRow.id}/attempts`, actionsAuth)).body,
-    ).attempts;
+    const { attempts } = await read(address, `/notifications/${settled.ntfyRow.id}/attempts`);
     expect(attempts).toHaveLength(3);
-    const adminAuth = {
-      headers: {
-        authorization: "Basic " + Buffer.from("admin:admin-password").toString("base64"),
-      },
-    };
     const incidents = await request(address, "/api/v1/incidents?check=api", adminAuth);
     expect(JSON.parse(incidents.body).incidents[0]).toMatchObject({ reason: "unexpected_response", status_code: 503 });
     const incPageRes = await request(address, `/incidents?incident=${settled.ntfyRow.incident_id}`, adminAuth);
@@ -380,37 +393,35 @@ it("retries transient errors, fails permanent errors, marks slow automations unc
     expect(incPageRes.body).toContain("<details>");
     expect(incPageRes.body).toMatch(/<summary id='attempts-\d+'>3\/4<\/summary>/);
     expect(incPageRes.body).toContain("503");
-    const notifsText = (await request(address, "/api/v1/notifications", actionsAuth)).body;
-    const automationsText = (await request(address, "/api/v1/automations", actionsAuth)).body;
+    const { raw: notifsText } = await responseFor(address, "/notifications");
+    const { raw: automationsText } = await responseFor(address, "/automations");
     for (const secretText of [topic, querySecret, bodyLeak]) {
       expect(notifsText).not.toContain(secretText);
       expect(automationsText).not.toContain(secretText);
     }
-    const depChildNotifs = settled.depNotifs;
-    expect(depChildNotifs[0].status).toBe("suppressed");
-    expect(depChildNotifs[0].suppression_reason).toBe("dependency");
-  }, 20_000);
+    expect(settled.depNotifs[0]).toMatchObject({ status: "suppressed", suppression_reason: "dependency" });
+  }, { timeout: 20_000 });
+}, 25_000);
 
-  // Dry-run records intended actions with 0 HTTP requests, and promoting to dry_run=false never replays them.
-  const dryDir = join(dir, "dry");
-  await mkdir(dryDir);
-  const dryReporter = await reporter(dryDir);
+it("records dry-run actions without sending or replaying them on promotion", async () => {
+  await using fixture = await temporaryDirectory();
+  const dir = fixture.path;
+  const { sources, check, report } = await reporter(dir);
   const shadowHits: (string | null)[] = [];
   using shadowReceiver = localReceiver((req) => {
     shadowHits.push(req.headers.get("x-vigilo-event-id"));
     return new Response(null, { status: 200 });
   });
   await Bun.write(join(dir, "shadow-topic"), "shadow-topic");
-  const dryDb = join(dir, "dry.db");
-  const dryConfig = (dryRun: boolean) => writeConfig(dryDir, {
-    storage: { path: dryDb },
+  const dryConfig = (dryRun: boolean) => writeConfig(dir, {
+    storage: { path: join(dir, "state.db") },
     auth: "none",
     actions: { dry_run: dryRun, initial_backoff: "100ms" },
     incidents: { failure_threshold: 1, recovery_threshold: 1 },
     notifications: {
       shadow: {
         kind: "ntfy",
-        base_url: `http://127.0.0.1:${shadowReceiver.port}`,
+        base_url: shadowReceiver.url.origin,
         topic_file: join(dir, "shadow-topic"),
         cooldown: "5m",
       },
@@ -418,46 +429,44 @@ it("retries transient errors, fails permanent errors, marks slow automations unc
     automations: {
       shadow_wake: {
         checks: ["probe"],
-        url: `http://127.0.0.1:${shadowReceiver.port}/wake`,
+        url: `${shadowReceiver.url.origin}/wake`,
       },
     },
-    sources: dryReporter.sources,
-    checks: { probe: dryReporter.check },
+    sources,
+    checks: { probe: check },
   });
 
-  await checkServer(await dryConfig(true), "SIGTERM", async (address) => {
-    await dryReporter.report(address, "probe", "failure");
-    await waitFor(async () => {
+  await checkServer(await dryConfig(true), async (address) => {
+    await report(address, "probe", "failure");
+    await waitUntil(async () => {
       const notifs = await notifications(address);
-      const automations = JSON.parse((await request(address, "/api/v1/automations")).body).automations;
-      return notifs.some((n: { status: string }) => n.status === "dry_run") &&
-        automations.some((a: { status: string }) => a.status === "dry_run")
-        ? true
-        : undefined;
+      const { automations }: AutomationPage = JSON.parse((await request(address, "/api/v1/automations")).body);
+      return notifs.some(row => row.status === "dry_run") &&
+        automations.some(row => row.status === "dry_run");
     }, "dry-run entries");
     expect(shadowHits).toEqual([]);
     const page = JSON.parse((await request(address, "/api/v1/notifications?status=sent")).body);
     expect(page).toEqual({ dry_run: true, notifications: [], next_cursor: null });
     expect((await request(address, "/incidents")).body).toContain("Dry-run mode");
-  }, 15_000);
+  }, { timeout: 15_000 });
 
-  await checkServer(await dryConfig(false), "SIGTERM", async (address) => {
-    await dryReporter.report(address, "probe", "success");
-    await waitFor(async () => {
+  await checkServer(await dryConfig(false), async (address) => {
+    await report(address, "probe", "success");
+    await waitUntil(async () => {
       const incident = JSON.parse((await request(address, "/api/v1/incidents/1")).body);
-      return incident.state === "recovered" ? true : undefined;
+      return incident.state === "recovered";
     }, "recovery after promotion");
     expect(shadowHits).toEqual([]);
     expect((await request(address, "/incidents")).body).not.toContain("Dry-run mode");
     expect(JSON.parse((await request(address, "/api/v1/notifications")).body).dry_run).toBe(false);
-    await dryReporter.report(address, "probe", "failure");
-    await waitFor(async () => shadowHits.length >= 2 ? true : undefined, "first live opening");
-    expect(shadowHits.sort()).toEqual(["automation:2:shadow_wake", "incident:2:open:shadow"]);
-  }, 15_000);
-}, 50_000);
+    await report(address, "probe", "failure");
+    await waitUntil(() => shadowHits.length >= 2, "first live opening");
+    expect(shadowHits.toSorted()).toEqual(["automation:2:shadow_wake", "incident:2:open:shadow"]);
+  }, { timeout: 15_000 });
+}, 35_000);
 
 it("hands delivery to one monitor at a time and rolls back a pending retry", async () => {
-  await using fixture = await mkdtempDisposable(fixturePrefix);
+  await using fixture = await temporaryDirectory();
   const deliveries: string[] = [];
   let reject = false;
   function receiver(name: string) {
@@ -469,7 +478,7 @@ it("hands delivery to one monitor at a time and rolls back a pending retry", asy
   using previous = receiver("previous");
   using candidate = receiver("candidate");
 
-  async function monitor(name: string, port: number) {
+  async function monitor(name: string, target: ReturnType<typeof localReceiver>) {
     const dir = join(fixture.path, name);
     await mkdir(dir);
     const { sources, check, report } = await reporter(dir);
@@ -481,17 +490,17 @@ it("hands delivery to one monitor at a time and rolls back a pending retry", asy
         actions: { dry_run, initial_backoff: "30s" },
         sources,
         checks: { api: { ...check, failure_threshold: 1, recovery_threshold: 1 } },
-        notifications: { hook: { kind: "webhook", method: "POST", url: `http://127.0.0.1:${port}/` } },
+        notifications: { hook: webhook(target, "/") },
       }),
     };
   }
-  const old = await monitor("previous", previous.port);
-  const trial = await monitor("candidate", candidate.port);
+  const old = await monitor("previous", previous);
+  const trial = await monitor("candidate", candidate);
 
-  // Start the silent monitor first, and stop the sender before changing ownership.
+  // start the silent monitor first, and stop the sender before changing ownership
   async function outage(sender: typeof old, silent: typeof old, incident: number) {
-    await checkServer(await silent.config(true), "SIGTERM", async shadow => {
-      await checkServer(await sender.config(false), "SIGTERM", async live => {
+    await checkServer(await silent.config(true), async shadow => {
+      await checkServer(await sender.config(false), async live => {
         for (const outcome of ["failure", "success"] as const) {
           await silent.report(shadow, "api", outcome);
           await sender.report(live, "api", outcome);
@@ -499,9 +508,9 @@ it("hands delivery to one monitor at a time and rolls back a pending retry", asy
           const event_id = `incident:${incident}:${event}:hook`;
           expect((await notifications(shadow))[0]).toMatchObject({ event_id, status: "dry_run", attempt_count: 0 });
           const status = reject ? "pending" : "sent";
-          await waitFor(async () => {
+          await waitUntil(async () => {
             const [row] = await notifications(live);
-            return row?.event_id === event_id && row.status === status && row.attempt_count === 1 ? true : undefined;
+            return row?.event_id === event_id && row.status === status && row.attempt_count === 1;
           }, `${event_id} ${status}`);
           if (reject) return; // stop during backoff, before recovery
         }
@@ -514,9 +523,9 @@ it("hands delivery to one monitor at a time and rolls back a pending retry", asy
   reject = true;
   await outage(trial, old, 3);
   reject = false;
-  // Close the retry before returning ownership. Reconcile the outstanding outage silently.
+  // close the retry before returning ownership and reconcile the outstanding outage silently
   for (const copy of [trial, old]) {
-    await checkServer(await copy.config(true), "SIGTERM", async address => {
+    await checkServer(await copy.config(true), async address => {
       expect((await notifications(address))[0]).toMatchObject({
         event_id: "incident:3:open:hook", status: "dry_run", next_attempt_at_ms: null,
         attempt_count: copy === trial ? 1 : 0,
@@ -535,412 +544,255 @@ it("hands delivery to one monitor at a time and rolls back a pending retry", asy
   ]);
 }, 30_000);
 
-it("prevents stale retries on recovery, dry-run restarts, silenced recoveries, and changed destinations", async () => {
-  await using fixture = await mkdtempDisposable(fixturePrefix);
-  const dir = fixture.path;
-  const { sources, check, report } = await reporter(dir);
-
-  // 1. Recovery during retry backoff supersedes pending open, and silence suppresses recover.
-  let hookMode: "503" | "200" = "503";
-  const receivedHooks: { eventKind: string; state: string; eventId: string | null }[] = [];
-  using hookServer = localReceiver(async (req) => {
-    const payload = await req.json() as { event?: string; incident?: { state?: string } };
-    receivedHooks.push({
-      eventKind: String(payload.event ?? ""),
-      state: String(payload.incident?.state ?? ""),
-      eventId: req.headers.get("X-Vigilo-Event-Id"),
-    });
-    if (hookMode === "503") {
-      return new Response("retry me", { status: 503 });
-    }
-    return new Response("ok", { status: 200 });
+it("supersedes an opening retry when the incident recovers", async () => {
+  await using fixture = await temporaryDirectory();
+  const { configure, report } = await actionMonitor(fixture.path);
+  const deliveries: { event: string; state: string; eventId: string | null }[] = [];
+  let status = 503;
+  using receiver = localReceiver(async (req) => {
+    const { event, incident } = await req.json() as { event: string; incident: { state: string } };
+    deliveries.push({ event, state: incident.state, eventId: req.headers.get("x-vigilo-event-id") });
+    return new Response(null, { status });
   });
+  const config = await configure({ actions: retryActions, notifications: { hook: webhook(receiver) } });
 
-  let secondHits = 0;
-  using secondHook = localReceiver(() => {
-    secondHits++;
-    return new Response("should not receive old incidents", { status: 200 });
-  });
-
-  const supDir = join(dir, "supersede");
-  await mkdir(supDir);
-  const supDb = join(dir, "supersede.db");
-  const supCfg = await writeConfig(supDir, {
-    storage: { path: supDb },
-    auth: "none",
-    actions: { initial_backoff: "2s", max_backoff: "2s", max_attempts: 3 },
-    incidents: { failure_threshold: 1, recovery_threshold: 1 },
-    notifications: {
-      hook: { kind: "webhook", url: `http://127.0.0.1:${hookServer.port}/hook`, method: "POST" },
-    },
-    sources,
-    checks: { api: check },
-  });
-
-  await checkServer(supCfg, "SIGTERM", async (address) => {
-    await report(address, "api", "failure");
-    await waitFor(() => Promise.resolve(receivedHooks.length >= 1 ? true : undefined), "first open attempt");
-    hookMode = "200";
-    await report(address, "api", "success");
-    const settled = await waitFor(async () => {
+  await checkServer(config, async (address) => {
+    await report(address, "failure");
+    await waitUntil(() => deliveries.length > 0, "first open attempt");
+    status = 200;
+    await report(address, "success");
+    const { open, recovery } = await waitFor(async () => {
       const rows = await notifications(address);
-      const openRow = rows.find((n: { event_kind: string }) => n.event_kind === "open");
-      const recRow = rows.find((n: { event_kind: string }) => n.event_kind === "recover");
-      if (openRow?.status === "suppressed" && recRow?.status === "sent") {
-        return { openRow, recRow };
-      }
-      return undefined;
+      const first = rows.find(row => row.event_kind === "open");
+      const recovered = rows.find(row => row.event_kind === "recover");
+      if (first?.status === "suppressed" && recovered?.status === "sent") return { open: first, recovery: recovered };
     }, "recovery superseding opening retry");
-    expect(settled.openRow.suppression_reason).toBe("superseded");
-    expect(settled.openRow.next_attempt_at_ms).toBeNull();
-    expect(receivedHooks.filter((e) => e.eventKind === "open").length).toBe(1);
-    expect(receivedHooks.filter((e) => e.eventKind === "recover")).toEqual([
-      {
-        eventKind: "recover",
-        state: "recovered",
-        eventId: settled.recRow.event_id,
-      },
+    expect(open).toMatchObject({ suppression_reason: "superseded", next_attempt_at_ms: null });
+    expect(deliveries.filter(row => row.event === "open")).toHaveLength(1);
+    expect(deliveries.filter(row => row.event === "recover")).toEqual([
+      { event: "recover", state: "recovered", eventId: recovery.event_id },
     ]);
-  }, 20_000);
+  }, { timeout: 20_000 });
+}, 25_000);
 
-  // 2. Active maintenance silence suppresses recovery of a previously live incident.
-  const silDir = join(dir, "silenced-recover");
-  await mkdir(silDir);
-  const silDb = join(dir, "silenced-recover.db");
-  const silBeforeCount = receivedHooks.length;
-  const silOpenCfg = await writeConfig(silDir, {
-    storage: { path: silDb },
-    auth: "none",
-    actions: { initial_backoff: "100ms", max_attempts: 3 },
-    incidents: { failure_threshold: 1, recovery_threshold: 1 },
-    notifications: {
-      hook: { kind: "webhook", url: `http://127.0.0.1:${hookServer.port}/hook`, method: "POST" },
-    },
-    sources,
-    checks: { api: check },
+it("suppresses recovery during maintenance after a live opening", async () => {
+  await using fixture = await temporaryDirectory();
+  const { configure, report } = await actionMonitor(fixture.path);
+  let deliveries = 0;
+  using receiver = localReceiver(() => {
+    deliveries++;
+    return new Response(null);
   });
-  await checkServer(silOpenCfg, "SIGTERM", async (address) => {
-    await report(address, "api", "failure");
-    await waitFor(async () => {
-      const rows = await notifications(address);
-      return rows.some((n: { event_kind: string; status: string }) =>
-        n.event_kind === "open" && n.status === "sent"
-      )
-        ? true
-        : undefined;
-    }, "live open before silence");
-  }, 10_000);
-
-  const silRecCfg = await writeConfig(silDir, {
-    storage: { path: silDb },
-    auth: "none",
+  const settings = {
     actions: { initial_backoff: "100ms", max_attempts: 3 },
-    incidents: { failure_threshold: 1, recovery_threshold: 1 },
-    silences: {
-      maint: { ends_at: "2099-01-01T00:00:00Z", checks: ["api"], reason: "Window" },
-    },
-    notifications: {
-      hook: { kind: "webhook", url: `http://127.0.0.1:${hookServer.port}/hook`, method: "POST" },
-    },
-    sources,
-    checks: { api: check },
-  });
-  const countBeforeRecover = receivedHooks.length;
-  expect(countBeforeRecover).toBe(silBeforeCount + 1);
-  await checkServer(silRecCfg, "SIGTERM", async (address) => {
-    await report(address, "api", "success");
-    const recRow = await waitFor(async () => {
-      const rows = await notifications(address);
-      return rows.find((n: { event_kind: string }) => n.event_kind === "recover");
-    }, "silenced recovery row");
-    expect(recRow.status).toBe("suppressed");
-    expect(recRow.suppression_reason).toBe("silence");
-    expect(receivedHooks.length).toBe(countBeforeRecover);
-  }, 10_000);
+    notifications: { hook: webhook(receiver) },
+  };
+  await checkServer(await configure(settings), async (address) => {
+    await report(address, "failure");
+    await waitUntil(async () => (await notifications(address)).some(
+      row => row.event_kind === "open" && row.status === "sent",
+    ), "live open before silence");
+  }, { timeout: 10_000 });
+  expect(deliveries).toBe(1);
 
-  // 3. Pending notification fails when destination changes across restart, and converts when dry_run turns on.
-  const url = `http://127.0.0.1:${hookServer.port}/hook`;
-  for (const change of ["dry-run", "url"] as const) {
-    hookMode = "503";
-    const config = (restart: boolean) => writeConfig(dir, {
-      storage: { path: join(dir, `${change}.db`) },
-      auth: "none",
-      actions: { dry_run: restart && change === "dry-run", initial_backoff: "30s" },
-      incidents: { failure_threshold: 1, recovery_threshold: 1 },
-      notifications: {
-        hook: {
-          kind: "webhook",
-          method: "POST",
-          url: restart && change === "url" ? `http://127.0.0.1:${secondHook.port}/hook` : url,
-        },
-      },
-      sources,
-      checks: { api: check },
-    });
-    await checkServer(await config(false), "SIGTERM", async (address) => {
-      await report(address, "api", "failure");
-      await waitFor(async () => {
-        const [row] = await notifications(address);
-        return row?.status === "pending" && row.attempt_count === 1 ? true : undefined;
-      }, `pending retry before ${change} change`);
-    });
-    const hits = receivedHooks.length;
-    await checkServer(await config(true), "SIGTERM", async (address) => {
+  const silenced = await configure({
+    ...settings,
+    silences: { maint: { ends_at: "2099-01-01T00:00:00Z", checks: ["api"], reason: "Window" } },
+  });
+  await checkServer(silenced, async (address) => {
+    await report(address, "success");
+    const recovery = await waitFor(
+      async () => (await notifications(address)).find(row => row.event_kind === "recover"),
+      "silenced recovery row",
+    );
+    expect(recovery).toMatchObject({ status: "suppressed", suppression_reason: "silence" });
+    expect(deliveries).toBe(1);
+  }, { timeout: 10_000 });
+}, 25_000);
+
+it.each(["dry-run", "url"] as const)("stops a pending retry after a %s change on restart", async (change) => {
+  await using fixture = await temporaryDirectory();
+  const { configure, report } = await actionMonitor(fixture.path);
+  const events: string[] = [];
+  let status = 503;
+  using original = localReceiver(async (req) => {
+    const { event } = await req.json() as { event: string };
+    events.push(event);
+    return new Response(null, { status });
+  });
+  let replacementHits = 0;
+  using replacement = localReceiver(() => {
+    replacementHits++;
+    return new Response(null);
+  });
+  const config = (restart: boolean) => configure({
+    actions: { dry_run: restart && change === "dry-run", initial_backoff: "30s" },
+    notifications: { hook: webhook(restart && change === "url" ? replacement : original) },
+  });
+  await checkServer(await config(false), async (address) => {
+    await report(address, "failure");
+    await waitUntil(async () => {
       const [row] = await notifications(address);
-      expect(row.status).toBe(change === "dry-run" ? "dry_run" : "failed");
-      expect(receivedHooks.length).toBe(hits);
-      expect(secondHits).toBe(0);
+      return row?.status === "pending" && row.attempt_count === 1;
+    }, `pending retry before ${change} change`);
+  });
+  expect(events).toEqual(["open"]);
+  await checkServer(await config(true), async (address) => {
+    const [row] = await notifications(address);
+    expect(row?.status).toBe(change === "dry-run" ? "dry_run" : "failed");
+    expect(events).toEqual(["open"]);
+    expect(replacementHits).toBe(0);
+  });
+  if (change === "dry-run") {
+    status = 200;
+    await checkServer(await config(false), async (address) => {
+      await report(address, "success");
+      await waitForRecovery(address);
+      const rows = await notifications(address);
+      expect(rows.map(row => row.event_kind)).toEqual(["recover", "open"]);
+      expect(rows[1]).toMatchObject({ attempt_count: 1, status: "dry_run" });
+      await waitForSent(address, "live recovery after dry-run");
+      expect(events).toEqual(["open", "recover"]);
     });
-    if (change === "dry-run") {
-      hookMode = "200";
-      await checkServer(await config(false), "SIGTERM", async (address) => {
-        await report(address, "api", "success");
-        await waitForRecovery(address);
-        const rows = await notifications(address);
-        expect(rows.map((row: { event_kind: string }) => row.event_kind)).toEqual(["recover", "open"]);
-        expect(rows[1].attempt_count).toBe(1);
-        expect(rows[1].status).toBe("dry_run");
-        await waitFor(async () => (await notifications(address))[0].status === "sent" ? true : undefined,
-          "live recovery after dry-run");
-        expect(receivedHooks.slice(hits).map((hit) => hit.eventKind)).toEqual(["recover"]);
-      });
-    }
   }
-}, 50_000);
+}, 30_000);
 
-it("stops retries on topic or query rotation and superseding transitions", async () => {
-  await using fixture = await mkdtempDisposable(fixturePrefix);
-  const dir = fixture.path;
-  const { sources, check, report } = await reporter(dir);
-
-  // 1. Rotating ntfy topic_file or webhook query_secrets file fails pending retries on restart.
-  const rotHits: string[] = [];
-  using rotReceiver = localReceiver((req) => {
-    const u = new URL(req.url);
-    rotHits.push(`${u.pathname}${u.search}`);
+it("stops pending retries when topic, query or header secrets rotate on restart", async () => {
+  await using fixture = await temporaryDirectory();
+  const { configure, report } = await actionMonitor(fixture.path);
+  const hits: string[] = [];
+  using receiver = localReceiver((req) => {
+    const url = new URL(req.url);
+    hits.push(url.pathname + url.search);
     return new Response("retry me", { status: 503 });
   });
-
-  const rotDir = join(dir, "rot");
-  await mkdir(rotDir);
-  const topicPath = join(dir, "rot-topic");
-  const queryPath = join(dir, "rot-query");
-  await Bun.write(topicPath, "old-topic");
-  await Bun.write(queryPath, "route-a");
-  const rotCfg = await writeConfig(rotDir, {
-    storage: { path: join(dir, "rot.db") },
-    auth: "none",
+  const topic = join(fixture.path, "topic");
+  const route = join(fixture.path, "route");
+  await Bun.write(topic, "old-topic");
+  await Bun.write(route, "route-a");
+  const config = await configure({
     actions: { initial_backoff: "30s", max_attempts: 3 },
-    incidents: { failure_threshold: 1, recovery_threshold: 1 },
     notifications: {
-      alerts: {
-        kind: "ntfy",
-        base_url: `http://127.0.0.1:${rotReceiver.port}/ntfy`,
-        topic_file: topicPath,
-      },
-      hook: {
-        kind: "webhook",
-        url: `http://127.0.0.1:${rotReceiver.port}/hook`,
-        method: "POST",
-        query_secrets: { route: { value_file: queryPath } },
-      },
-      tenant: {
-        kind: "webhook",
-        url: `http://127.0.0.1:${rotReceiver.port}/hook`,
-        method: "POST",
-        header_secrets: { authorization: { value_file: queryPath } },
-      },
+      alerts: { kind: "ntfy", base_url: receiver.url.origin + "/ntfy", topic_file: topic },
+      hook: { ...webhook(receiver), query_secrets: { route: { value_file: route } } },
+      tenant: { ...webhook(receiver), header_secrets: { authorization: { value_file: route } } },
     },
-    sources,
-    checks: { api: check },
   });
-
-  await checkServer(rotCfg, "SIGTERM", async (address) => {
-    await report(address, "api", "failure");
-    await waitFor(async () => {
+  await checkServer(config, async (address) => {
+    await report(address, "failure");
+    await waitUntil(async () => {
       const rows = await notifications(address);
-      return rows.length === 3 && rows.every((n: { status: string; attempt_count: number }) =>
-        n.status === "pending" && n.attempt_count === 1
-      )
-        ? true
-        : undefined;
+      return rows.length === 3 && rows.every(row => row.status === "pending" && row.attempt_count === 1);
     }, "initial failed notification attempts before rotation");
-  }, 10_000);
+  }, { timeout: 10_000 });
 
-  await Bun.write(topicPath, "new-topic");
-  await Bun.write(queryPath, "route-b");
-  const rotCountBeforeRestart = rotHits.length;
-  await checkServer(rotCfg, "SIGTERM", async (address) => {
+  await Bun.write(topic, "new-topic");
+  await Bun.write(route, "route-b");
+  const before = hits.length;
+  await checkServer(config, async (address) => {
     const rows = await notifications(address);
-    const failedOld = rows.filter((n: { incident_id: number; status: string }) =>
-      n.incident_id === 1 && n.status === "failed"
-    );
-    expect(failedOld.length).toBe(3);
-    expect(rotHits.slice(rotCountBeforeRestart).some((p) =>
-      p.includes("new-topic") || p.includes("route-b")
-    )).toBe(false);
-  }, 10_000);
+    expect(rows.filter(row => row.incident_id === 1 && row.status === "failed")).toHaveLength(3);
+    expect(hits.slice(before)).toEqual([]);
+  }, { timeout: 10_000 });
+}, 25_000);
 
-  // 2. Opening-only destination supersedes pending open when probe recovers.
-  let openOnlyCalls = 0;
-  let openOnlyStatus = 503;
-  using ooServer = localReceiver(() => {
-    openOnlyCalls++;
-    return new Response("oo", { status: openOnlyStatus });
+it("supersedes pending open-only notifications on recovery", async () => {
+  await using fixture = await temporaryDirectory();
+  const { configure, report } = await actionMonitor(fixture.path);
+  let calls = 0;
+  let status = 503;
+  using receiver = localReceiver(() => {
+    calls++;
+    return new Response(null, { status });
   });
-  const ooDir = join(dir, "open-only");
-  await mkdir(ooDir);
-  const ooCfg = await writeConfig(ooDir, {
-    storage: { path: join(dir, "oo.db") },
-    auth: "none",
-    actions: { initial_backoff: "2s", max_backoff: "2s", max_attempts: 3 },
-    incidents: { failure_threshold: 1, recovery_threshold: 1 },
-    notifications: {
-      oo_hook: {
-        kind: "webhook",
-        url: `http://127.0.0.1:${ooServer.port}/hook`,
-        method: "POST",
-        on: ["open"],
-      },
-    },
-    sources,
-    checks: { api: check },
+  const config = await configure({
+    actions: retryActions,
+    notifications: { oo_hook: { ...webhook(receiver), on: ["open"] } },
   });
-  await checkServer(ooCfg, "SIGTERM", async (address) => {
-    await report(address, "api", "failure");
-    await waitFor(() => Promise.resolve(openOnlyCalls >= 1 ? true : undefined), "first open-only attempt");
-    openOnlyStatus = 200;
-    await report(address, "api", "success");
+  await checkServer(config, async (address) => {
+    await report(address, "failure");
+    await waitUntil(() => calls > 0, "first open-only attempt");
+    status = 200;
+    await report(address, "success");
     const rows = await waitFor(async () => {
-      const notifs = await notifications(address);
-      const openRow = notifs.find((n: { event_kind: string }) => n.event_kind === "open");
-      return openRow?.status === "suppressed" ? notifs : undefined;
+      const current = await notifications(address);
+      const open = current.find(row => row.event_kind === "open");
+      return open?.status === "suppressed" ? current : undefined;
     }, "open-only supersession on recovery");
-    expect(rows.length).toBe(1);
-    expect(rows[0].suppression_reason).toBe("superseded");
-    expect(rows[0].next_attempt_at_ms).toBeNull();
-    expect(openOnlyCalls).toBe(1);
-  }, 15_000);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({ suppression_reason: "superseded", next_attempt_at_ms: null });
+    expect(calls).toBe(1);
+  }, { timeout: 15_000 });
+}, 20_000);
 
-  // 3. Opening a new outage supersedes pending recovery retries from the prior incident.
-  let failRecover = { active: true };
-  const flapEvents: { event: string; incidentId: number }[] = [];
-  using flapServer = localReceiver(async (req) => {
-    const payload = await req.json() as { event?: string; incident?: { id?: number } };
-    const event = String(payload.event ?? "");
-    const incidentId = Number(payload.incident?.id ?? 0);
-    flapEvents.push({ event, incidentId });
-    if (event === "recover" && failRecover.active) {
-      return new Response("retry recover", { status: 503 });
-    }
-    return new Response("ok", { status: 200 });
+it("supersedes a pending recovery retry when a new outage opens", async () => {
+  await using fixture = await temporaryDirectory();
+  const { configure, report } = await actionMonitor(fixture.path);
+  let failRecovery = true;
+  const events: { event: string; incidentId: number }[] = [];
+  using receiver = localReceiver(async (req) => {
+    const { event, incident } = await req.json() as { event: string; incident: { id: number } };
+    events.push({ event, incidentId: incident.id });
+    return new Response(null, { status: event === "recover" && failRecovery ? 503 : 200 });
   });
-  const flapDir = join(dir, "flap-recover");
-  await mkdir(flapDir);
-  const flapCfg = await writeConfig(flapDir, {
-    storage: { path: join(dir, "flap.db") },
-    auth: "none",
-    actions: { initial_backoff: "2s", max_backoff: "2s", max_attempts: 3 },
-    incidents: { failure_threshold: 1, recovery_threshold: 1 },
-    notifications: {
-      flap_hook: {
-        kind: "webhook",
-        url: `http://127.0.0.1:${flapServer.port}/hook`,
-        method: "POST",
-      },
-    },
-    sources,
-    checks: { api: check },
-  });
-  await checkServer(flapCfg, "SIGTERM", async (address) => {
-    await report(address, "api", "failure");
-    await waitFor(async () => {
-      const rows = await notifications(address);
-      const open1 = rows.find((n: { incident_id: number; event_kind: string }) =>
-        n.incident_id === 1 && n.event_kind === "open"
-      );
-      return open1?.status === "sent" ? true : undefined;
-    }, "incident 1 opening sent");
+  const config = await configure({ actions: retryActions, notifications: { flap_hook: webhook(receiver) } });
+  const opening = (incident: number) => (row: NotificationRow) =>
+    row.incident_id === incident && row.event_kind === "open";
+  const recovery = (row: NotificationRow) => row.incident_id === 1 && row.event_kind === "recover";
+  await checkServer(config, async (address) => {
+    await report(address, "failure");
+    await waitUntil(
+      async () => (await notifications(address)).find(opening(1))?.status === "sent",
+      "incident 1 opening sent",
+    );
 
-    await report(address, "api", "success");
-    await waitFor(async () => {
-      const rows = await notifications(address);
-      const rec1 = rows.find((n: { incident_id: number; event_kind: string }) =>
-        n.incident_id === 1 && n.event_kind === "recover"
-      );
-      return rec1?.status === "pending" && rec1?.attempt_count === 1 ? true : undefined;
+    await report(address, "success");
+    await waitUntil(async () => {
+      const row = (await notifications(address)).find(recovery);
+      return row?.status === "pending" && row.attempt_count === 1;
     }, "incident 1 recover 503 retry pending");
 
-    failRecover.active = false;
-    await report(address, "api", "failure");
-    const rec1 = await waitFor(async () => {
+    failRecovery = false;
+    await report(address, "failure");
+    const superseded = await waitFor(async () => {
       const rows = await notifications(address);
-      const open2 = rows.find((n: { incident_id: number; event_kind: string }) =>
-        n.incident_id === 2 && n.event_kind === "open"
-      );
-      const rec1 = rows.find((n: { incident_id: number; event_kind: string }) =>
-        n.incident_id === 1 && n.event_kind === "recover"
-      );
-      return open2?.status === "sent" && rec1?.status === "suppressed" ? rec1 : undefined;
+      const open = rows.find(opening(2));
+      const prior = rows.find(recovery);
+      if (open?.status === "sent" && prior?.status === "suppressed") return prior;
     }, "incident 2 opening superseding incident 1 recovery");
-    expect(rec1.next_attempt_at_ms).toBeNull();
-    expect(rec1.status).toBe("suppressed");
-    expect(rec1.suppression_reason).toBe("superseded");
-    expect(flapEvents.filter((e) => e.event === "recover" && e.incidentId === 1).length).toBe(1);
-    expect(flapEvents.some((e) => e.event === "open" && e.incidentId === 2)).toBe(true);
-  }, 20_000);
-}, 50_000);
+    expect(superseded).toMatchObject({
+      next_attempt_at_ms: null, status: "suppressed", suppression_reason: "superseded",
+    });
+    expect(events.filter(row => row.event === "recover" && row.incidentId === 1)).toHaveLength(1);
+    expect(events).toContainEqual({ event: "open", incidentId: 2 });
+  }, { timeout: 20_000 });
+}, 25_000);
 
 it.each(["success", "failure", "restart"] as const)(
   "resolves an opening waiting on an obsolete in-flight request after %s",
   async (outcome) => {
-    await using fixture = await mkdtempDisposable(fixturePrefix);
-    const dir = fixture.path;
-    const { sources, check, report } = await reporter(dir);
+    await using fixture = await temporaryDirectory();
+    const { configure, report } = await actionMonitor(fixture.path);
     const openings: number[] = [];
     const releaseFirst = Promise.withResolvers<number>();
-    using receiver = Bun.serve({
-      hostname: "127.0.0.1",
-      port: 0,
-      async fetch(req) {
-        const { incident } = await req.json() as { incident: { id: number } };
-        openings.push(incident.id);
-        if (incident.id !== 1) return new Response(null, { status: 200 });
-        let timeout: ReturnType<typeof setTimeout> | undefined;
-        try {
-          const status = await Promise.race([
-            releaseFirst.promise,
-            new Promise<number>((resolve) => {
-              timeout = setTimeout(() => resolve(504), 15_000);
-            }),
-          ]);
-          return new Response(null, { status });
-        } finally {
-          clearTimeout(timeout);
-        }
-      },
+    using receiver = localReceiver(async (req) => {
+      const { incident } = await req.json() as { incident: { id: number } };
+      openings.push(incident.id);
+      if (incident.id !== 1) return new Response(null);
+      const timeout = setTimeout(() => releaseFirst.resolve(504), 15_000);
+      try {
+        return new Response(null, { status: await releaseFirst.promise });
+      } finally {
+        clearTimeout(timeout);
+      }
     });
-    const config = await writeConfig(dir, {
-      storage: { path: join(dir, "state.db") },
-      auth: "none",
+    const config = await configure({
       actions: { initial_backoff: "100ms", timeout: "18s", max_attempts: 3 },
-      incidents: { failure_threshold: 1, recovery_threshold: 1 },
-      notifications: {
-        hook: {
-          kind: "webhook",
-          url: `http://127.0.0.1:${receiver.port}/hook`,
-          method: "POST",
-          on: ["open"],
-          cooldown: "1h",
-        },
-      },
-      sources,
-      checks: { api: check },
+      notifications: { hook: { ...webhook(receiver), on: ["open"], cooldown: "1h" } },
     });
 
     async function opening(address: string, incident: number) {
-      const { notifications } = JSON.parse((await request(address, "/api/v1/notifications")).body);
-      return notifications.find((row: { incident_id: number }) => row.incident_id === incident);
+      return (await notifications(address)).find(row => row.incident_id === incident);
     }
 
     async function expectSecondSent(address: string) {
@@ -953,19 +805,17 @@ it.each(["success", "failure", "restart"] as const)(
     }
 
     try {
-      await checkServer(config, "SIGTERM", async (address) => {
-        await report(address, "api", "failure");
-        await waitFor(async () => openings.length > 0 ? true : undefined, "first opening started");
-        await report(address, "api", "success");
-        await waitFor(async () => {
-          const row = await opening(address, 1);
-          return row?.suppression_reason === "superseded" ? true : undefined;
-        }, "first opening superseded");
-        await report(address, "api", "failure");
+      await checkServer(config, async (address) => {
+        await report(address, "failure");
+        await waitUntil(() => openings.length > 0, "first opening started");
+        await report(address, "success");
+        await waitUntil(
+          async () => (await opening(address, 1))?.suppression_reason === "superseded",
+          "first opening superseded",
+        );
+        await report(address, "failure");
         const next = await waitFor(() => opening(address, 2), "second opening waiting");
-        expect(next.status).toBe("pending");
-        expect(next.next_attempt_at_ms).toBeNull();
-        expect(next.attempt_count).toBe(0);
+        expect(next).toMatchObject({ status: "pending", next_attempt_at_ms: null, attempt_count: 0 });
         expect(openings).toEqual([1]);
 
         if (outcome === "restart") return;
@@ -973,19 +823,16 @@ it.each(["success", "failure", "restart"] as const)(
         if (outcome === "failure") {
           await expectSecondSent(address);
           const first = await opening(address, 1);
-          expect(first.suppression_reason).toBe("superseded");
-          expect(first.attempt_count).toBe(1);
-          expect(first.last_status_code).toBe(503);
+          expect(first).toMatchObject({ suppression_reason: "superseded", attempt_count: 1, last_status_code: 503 });
           return;
         }
         const suppressed = await waitFor(async () => {
           const row = await opening(address, 2);
           return row?.status === "suppressed" ? row : undefined;
         }, "second opening suppressed after first succeeded");
-        expect(suppressed.suppression_reason).toBe("cooldown");
-        expect(suppressed.attempt_count).toBe(0);
+        expect(suppressed).toMatchObject({ suppression_reason: "cooldown", attempt_count: 0 });
         expect(openings).toEqual([1]);
-        expect((await opening(address, 1)).status).toBe("sent");
+        expect((await opening(address, 1))?.status).toBe("sent");
         const html = (await request(address, "/incidents?incident=1")).body;
         expect(html).toContain("<details>");
         const attempts = /<summary id='attempts-(\d+)'>1\/3<\/summary>/.exec(html);
@@ -993,18 +840,18 @@ it.each(["success", "failure", "restart"] as const)(
         expect(html).toContain("data-owner='attempt:" + attempts![1] + ":1'");
         expect(html).toContain("<td>#1</td>");
         expect(html).toContain("<td>200</td>");
-      }, 25_000);
+      }, { timeout: 25_000 });
 
       if (outcome === "restart") {
         releaseFirst.resolve(503);
-        await checkServer(config, "SIGTERM", async (address) => {
+        await checkServer(config, async (address) => {
           await expectSecondSent(address);
           const first = await opening(address, 1);
-          expect(first.suppression_reason).toBe("superseded");
-          expect(first.attempt_count).toBe(1);
+          if (!first) throw new Error("missing first opening after restart");
+          expect(first).toMatchObject({ suppression_reason: "superseded", attempt_count: 1 });
           const history = await request(address, `/api/v1/notifications/${first.id}/attempts`);
           expect(JSON.parse(history.body).attempts[0].outcome).toBe("interrupted");
-        }, 15_000);
+        }, { timeout: 15_000 });
       }
     } finally {
       releaseFirst.resolve(503);
@@ -1014,7 +861,7 @@ it.each(["success", "failure", "restart"] as const)(
 );
 
 it("retries a notification while an automation is blocked and records uncertainty on shutdown", async () => {
-  await using fixture = await mkdtempDisposable(fixturePrefix);
+  await using fixture = await temporaryDirectory();
   using target = localReceiver(() => new Response(null, { status: 503 }));
   const release = Promise.withResolvers<void>();
   const started = Promise.withResolvers<void>();
@@ -1040,16 +887,13 @@ it("retries a notification while an automation is blocked and records uncertaint
     auth: "none",
     actions: { initial_backoff: "100ms", timeout: "20s" },
     incidents: { failure_threshold: 1 },
-    notifications: {
-      alert: { kind: "webhook", url: `http://127.0.0.1:${receiver.port}/alert`, method: "POST" },
-    },
-    automations: { wake: { checks: ["api"], url: `http://127.0.0.1:${receiver.port}/wake` } },
-    checks: { api: { url: `http://127.0.0.1:${target.port}/`, interval: "1s" } },
+    notifications: { alert: webhook(receiver, "/alert") },
+    automations: { wake: { checks: ["api"], url: receiver.url.origin + "/wake" } },
+    checks: { api: { url: target.url.href, interval: "1s" } },
   });
   try {
-    await checkServer(config, "SIGTERM", async (address) => {
-      await waitFor(async () => (await notifications(address))[0]?.status === "sent" ? true : undefined,
-        "notification retry during automation");
+    await checkServer(config, async (address) => {
+      await waitForSent(address, "notification retry during automation");
       expect(completed).toBe(false);
       expect(events).toEqual(["incident:1:open:alert", "incident:1:open:alert"]);
     });
@@ -1060,42 +904,32 @@ it("retries a notification while an automation is blocked and records uncertaint
     started.resolve();
     release.resolve();
   }
-}, 15000);
+}, 15_000);
 
 it("isolates paired recovery and cooldown across webhook replacements on restart", async () => {
-  await using fixture = await mkdtempDisposable(fixturePrefix);
-  const { sources, check, report } = await reporter(fixture.path);
+  await using fixture = await temporaryDirectory();
+  const { configure, report } = await actionMonitor(fixture.path);
   const events: string[] = [];
   using receiver = localReceiver(async (req) => {
     const { event } = await req.json() as { event: string };
     events.push(`${req.headers.get("x-team")}:${event}`);
     return new Response(null);
   });
-  const config = (team: string) => writeConfig(fixture.path, {
-    storage: { path: join(fixture.path, "state.db") },
-    auth: "none",
-    incidents: { failure_threshold: 1, recovery_threshold: 1 },
-    notifications: {
-      alert: {
-        kind: "webhook", method: "POST", url: `http://127.0.0.1:${receiver.port}/alert`,
-        headers: { "x-team": team }, cooldown: "5m",
-      },
-    },
-    sources,
-    checks: { api: check },
+  const config = (team: string) => configure({
+    notifications: { alert: { ...webhook(receiver, "/alert"), headers: { "x-team": team }, cooldown: "5m" } },
   });
-  await checkServer(await config("A"), "SIGTERM", async (address) => {
-    await report(address, "api", "failure");
-    await waitFor(async () => (await notifications(address))[0]?.status === "sent" ? true : undefined, "first opening");
+  await checkServer(await config("A"), async (address) => {
+    await report(address, "failure");
+    await waitForSent(address, "first opening");
   });
   const replacement = await config("B");
-  await checkServer(replacement, "SIGTERM", async (address) => {
-    await report(address, "api", "success");
+  await checkServer(replacement, async (address) => {
+    await report(address, "success");
     await waitForRecovery(address);
     expect(await notifications(address)).toHaveLength(1);
   });
-  await checkServer(replacement, "SIGTERM", async (address) => {
-    await report(address, "api", "failure");
+  await checkServer(replacement, async (address) => {
+    await report(address, "failure");
     const opening = await waitFor(async () => {
       const row = (await notifications(address))[0];
       return row?.incident_id === 2 && row.status !== "pending" ? row : undefined;
@@ -1103,11 +937,11 @@ it("isolates paired recovery and cooldown across webhook replacements on restart
     expect(opening.status).toBe("sent");
     expect(events).toEqual(["A:open", "B:open"]);
   });
-}, 30000);
+}, 30_000);
 
 it("keeps ntfy recovery and cooldown across trailing slash changes", async () => {
-  await using fixture = await mkdtempDisposable(fixturePrefix);
-  const { sources, check, report } = await reporter(fixture.path);
+  await using fixture = await temporaryDirectory();
+  const { configure, report } = await actionMonitor(fixture.path);
   const topic = join(fixture.path, "topic");
   await Bun.write(topic, "alerts");
   const events: (string | null)[] = [];
@@ -1116,31 +950,26 @@ it("keeps ntfy recovery and cooldown across trailing slash changes", async () =>
     events.push(req.headers.get("x-vigilo-event-id"));
     return new Response(null);
   });
-  const config = (suffix: string) => writeConfig(fixture.path, {
-    storage: { path: join(fixture.path, "state.db") },
-    auth: "none",
-    incidents: { failure_threshold: 1, recovery_threshold: 1 },
+  const config = (suffix: string) => configure({
     notifications: {
-      alert: { kind: "ntfy", base_url: `http://127.0.0.1:${ntfy.port}/ntfy${suffix}`, topic_file: topic, cooldown: "5m" },
+      alert: { kind: "ntfy", base_url: `${ntfy.url.origin}/ntfy${suffix}`, topic_file: topic, cooldown: "5m" },
     },
-    sources,
-    checks: { api: check },
   });
-  await checkServer(await config(""), "SIGTERM", async (address) => {
-    await report(address, "api", "failure");
-    await waitFor(async () => (await notifications(address))[0]?.status === "sent" ? true : undefined, "ntfy opening");
+  await checkServer(await config(""), async (address) => {
+    await report(address, "failure");
+    await waitForSent(address, "ntfy opening");
   });
-  await checkServer(await config("/"), "SIGTERM", async (address) => {
-    await report(address, "api", "success");
+  await checkServer(await config("/"), async (address) => {
+    await report(address, "success");
     await waitForRecovery(address);
-    expect((await notifications(address))[0].event_kind).toBe("recover");
-    await waitFor(async () => (await notifications(address))[0].status === "sent" ? true : undefined, "ntfy recovery");
-    await report(address, "api", "failure");
+    expect((await notifications(address))[0]?.event_kind).toBe("recover");
+    await waitForSent(address, "ntfy recovery");
+    await report(address, "failure");
     const opening = await waitFor(async () => {
       const [row] = await notifications(address);
-      return row.incident_id === 2 ? row : undefined;
+      return row?.incident_id === 2 ? row : undefined;
     }, "second ntfy opening");
     expect(opening.suppression_reason).toBe("cooldown");
     expect(events).toEqual(["incident:1:open:alert", "incident:1:recover:alert"]);
   });
-}, 15000);
+}, 15_000);

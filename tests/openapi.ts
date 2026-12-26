@@ -6,6 +6,9 @@ import { request } from "./fixtures";
 export { spec };
 const ajv = new Ajv({ validateFormats: false }).addKeyword("components");
 const validators = new Map<object, ReturnType<typeof ajv.compile>>();
+const responses = new Map(
+  Object.entries(spec.components.responses).map(([name, response]) => [`#/components/responses/${name}`, response]),
+);
 export const operations = Object.entries(spec.paths).map(([path, { get }]) => ({
   path,
   pattern: new RegExp("^" + path.replace(/\{(\w+)\}/g, "(?<$1>[^/]+)") + "$"),
@@ -26,11 +29,12 @@ export function reader(authorization: string) {
   async function responseFor(address: string, route: string, status = 200, headers = { authorization }, method = "GET") {
     const path = "/api/v1" + route;
     const url = new URL(path, address);
-    const operation = operations.find(({ pattern }) => pattern.test(url.pathname))!;
+    const operation = operations.find(({ pattern }) => pattern.test(url.pathname));
+    if (!operation) throw new Error(`undocumented route: ${path}`);
     if (status === 200) {
-      const params = operation.pattern.exec(url.pathname)!.groups;
+      const params = operation.pattern.exec(url.pathname)?.groups;
       for (const field of operation.get.parameters ?? []) {
-        const value = field.in === "path" ? params![field.name] : url.searchParams.get(field.name);
+        const value = field.in === "path" ? params?.[field.name] : url.searchParams.get(field.name);
         if (value !== null) validate(field.schema, field.schema.type === "integer" ? Number(value) : value);
       }
     }
@@ -38,8 +42,9 @@ export function reader(authorization: string) {
     expect(res.headers.get("cache-control")).toBe("no-store");
     expect(res.headers.get("content-type")).toContain("application/json");
     expect(res.status, route).toBe(status);
-    const response = operation.get.responses[status];
-    const resolved = response.$ref ? spec.components.responses[response.$ref.split("/").pop()] : response;
+    const response = Object.entries(operation.get.responses).find(([code]) => Number(code) === status)?.[1];
+    const resolved = response && "$ref" in response ? responses.get(response.$ref) : response;
+    if (!resolved) throw new Error(`undocumented response: ${status} for ${path}`);
     const body = JSON.parse(res.body);
     validate(resolved.content["application/json"].schema, body);
     if (status === 200 && method === "GET") covered.add(operation.path);
@@ -49,4 +54,9 @@ export function reader(authorization: string) {
     return (await responseFor(...args)).body;
   }
   return { covered, read, responseFor };
+}
+
+export function readFrom(address: string, authorization = "") {
+  const { read } = reader(authorization);
+  return (route: string) => read(address, route);
 }
