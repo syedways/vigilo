@@ -289,7 +289,7 @@ describe("Server integration", () => {
       expect(checks.body).toContain("<td>Down</td>");
       expect(checks.body).toContain("<td>Unexpected response</td>");
       expect(checks.body).toContain("<td>503</td>");
-      expect(checks.body).toContain("<td>unexpected HTTP status 503</td>");
+      expect(checks.body).toContain("<td data-field='detail'>unexpected HTTP status 503</td>");
       expect((await request(address, "/checks?check=unknown", { headers })).status).toBe(404);
     });
   }, testTimeoutMs);
@@ -454,7 +454,7 @@ describe("Server integration", () => {
         const page = (await request(address, "/checks?check=tcp_closed")).body;
         expect(page).toContain("<td>TCP</td>");
         expect(page).toContain("<td>Connection failed</td>");
-        expect(page).toContain("<td>connection refused</td>");
+        expect(page).toContain("<td data-field='detail'>connection refused</td>");
       });
     } finally {
       v6?.stop(true);

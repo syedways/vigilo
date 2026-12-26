@@ -12,9 +12,12 @@ export type Load = {
   <T>(path: string, valid: (body: unknown) => body is T, optional: true): Promise<T | null>;
 };
 
+export type Loader = (signal: AbortSignal) => Load;
+
 interface LiveView {
   popstate?(): void;
-  update(load: Load, signal: AbortSignal): Promise<void>;
+  update(load: Load, signal: AbortSignal, loader: Loader): Promise<void>;
+  suspend?(): void;
   unauthorized(): void;
   tick?(state: ConnectionState, nowMs: number): void;
 }
@@ -124,6 +127,7 @@ export function startLive(doc: Document, fetchFn: typeof fetch, view: LiveView) 
   function cancel() {
     inflight?.abort();
     clearTimer();
+    view.suspend?.();
   }
 
   function stopUnauthorized() {
@@ -156,12 +160,14 @@ export function startLive(doc: Document, fetchFn: typeof fetch, view: LiveView) 
   async function poll(force = false) {
     if (inactive()) return;
     if (!force && paused) return;
-    cancel();
+    // Routine status polls must not restart independent history requests.
+    inflight?.abort();
+    clearTimer();
     inflight = new AbortController();
     const { signal } = inflight;
 
     try {
-      await view.update(loader(signal), signal);
+      await view.update(loader(signal), signal, loader);
       if (signal.aborted) return;
       conn = { kind: "live" };
       lastOkMs = Date.now();
@@ -169,6 +175,7 @@ export function startLive(doc: Document, fetchFn: typeof fetch, view: LiveView) 
       pillEl.setAttribute("title", "Updated " + updated.textContent);
     } catch {
       if (signal.aborted) return;
+      view.suspend?.();
       conn = { kind: "disconnected", failures: failures() + 1 };
     }
     syncStatusUi();

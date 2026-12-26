@@ -23,8 +23,10 @@
       # only the test binary recognizes the fault-injection entry points,
       # and it does not embed dashboard assets so web edits do not rebuild it.
       stubAssets = pkgs.runCommand "vigilo-stub-assets" { } ''
-        mkdir -p "$out/dist"
+        mkdir -p "$out"/{dist,lookout}
         touch "$out/dist"/{app.js,agents.js,sources.js,checks.js,incidents.js,app.css}
+        cd "$out/lookout"
+        touch -- ${nixpkgs.lib.escapeShellArgs (builtins.attrNames (builtins.readDir ./assets/lookout))}
       '';
       launcher = vigilo.overrideAttrs {
         pname = "vigilo-isolation-test";

@@ -34,6 +34,7 @@ let
     fileset = lib.fileset.unions [
       (lib.fileset.difference ../web (lib.fileset.maybeMissing ../web/node_modules))
       ../tools/build-web.ts
+      ../assets/lookout
     ];
   };
   webAssets = stdenvNoCC.mkDerivation {
@@ -54,7 +55,7 @@ let
     installPhase = ''
       runHook preInstall
       mkdir -p "$out"
-      cp -r assets/dist "$out/dist"
+      cp -r assets/dist assets/lookout "$out/"
       runHook postInstall
     '';
   };
@@ -65,7 +66,6 @@ let
       ../src
       ../assets/go.mod
       ../assets/assets.go
-      ../assets/lookout
     ];
   };
   goEnv = ''
@@ -227,8 +227,7 @@ stdenvNoCC.mkDerivation (finalAttrs: {
   GOSUMDB = "off";
   assetsDir = webAssets;
   preBuild = goEnv + ''
-    mkdir -p assets/dist
-    cp -r --no-preserve=mode "$assetsDir/dist/." assets/dist/
+    cp -r --no-preserve=mode "$assetsDir"/{dist,lookout} assets/
     mkdir -p "$GOCACHE"
     # refresh timestamps so go keeps entries from older seed archives.
     ${lib.getExe zstd} -dc ${goBuildCache} | tar -xmf - -C "$GOCACHE"

@@ -105,9 +105,6 @@ ul {
   margin: 0;
 }
 body {
-  display: flex;
-  flex-direction: column;
-  min-height: 100svh;
   letter-spacing: -0.02em;
   overflow-wrap: anywhere;
   font-variant-numeric: tabular-nums;
@@ -288,7 +285,7 @@ main,
   flex-direction: column;
   justify-content: center;
   gap: 0.45rem;
-  padding: 1.35rem 1.875rem;
+  padding: 1rem 1.875rem;
   margin-block: var(--gap);
   min-height: 9.5rem;
   border-radius: var(--radius);
@@ -427,7 +424,8 @@ nav a[aria-current] {
 
 main {
   font-size: 0.92rem;
-  flex: 1;
+  /* Reserve the space below the masthead as filters and live results arrive. */
+  min-height: calc(100svh - 18rem);
 }
 [data-vigilo-sources] {
   display: contents;
@@ -490,9 +488,6 @@ main,
 .empty p,
 .skeleton {
   color: var(--muted);
-}
-main:has(.skeleton) {
-  min-height: calc(100svh - 14rem);
 }
 .skeleton {
   min-height: 19rem;
@@ -655,6 +650,9 @@ main:has(.skeleton) {
   }
 }
 @media (max-height: 640px) {
+  main {
+    min-height: 0;
+  }
   .brand-nav {
     min-height: 3.4rem;
   }

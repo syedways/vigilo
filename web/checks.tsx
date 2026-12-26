@@ -238,7 +238,8 @@ export function initChecks(doc: Document = document, fetchFn: typeof fetch = fet
       cancelPage();
       main.replaceChildren();
     },
-    async update(load, signal) {
+    suspend: () => groups.recent.suspend(),
+    async update(load, signal, loader) {
       const target = state.selection.id;
       function loadCheck(id: string) {
         const path = `/api/v1/checks/${encodeURIComponent(id)}`;
@@ -294,7 +295,7 @@ export function initChecks(doc: Document = document, fetchFn: typeof fetch = fet
       for (const [id, kind] of nextKinds) kinds.set(id, kind);
       state.server = status.server;
       state.checks = status.checks;
-      groups.recent.update(load, signal, kinds);
+      groups.recent.update(loader, sources, kinds);
       updateView();
     },
   });

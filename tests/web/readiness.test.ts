@@ -320,6 +320,11 @@ describe("Readiness diagnostics", () => {
       first.resolve(jsonResponse(status));
       await handle.refresh();
       expect(ui.main.querySelector<HTMLDetailsElement>("[data-vigilo-monitor] details")?.open).toBe(false);
+      expect(ui.main.querySelector("#check-search")?.closest("[hidden]")).not.toBeNull();
+      ui.main.querySelector<HTMLElement>("#monitor-summary")!.focus();
+      forbid = true;
+      await handle.refresh();
+      expect(document.activeElement).toBe(ui.main);
     } finally {
       handle.destroy();
       ui.restoreGlobal();

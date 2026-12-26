@@ -23,11 +23,11 @@ import {
   safeHttpUrl,
 } from "./model";
 
-function History({ trend, pending }: { trend: Trend | null | undefined; pending: boolean }) {
+function History({ trend }: { trend: Trend | null | undefined }) {
   if (!trend)
     return (
       <td colSpan={2} class="recent">
-        {pending ? "No current result" : trend === null ? "History unavailable" : "Awaiting history"}
+        {trend === null ? "History unavailable" : "Awaiting history"}
       </td>
     );
   return (
@@ -116,7 +116,7 @@ export function renderGroups(
           )}
         </td>
         {recent.limit ? (
-          <History trend={trend} pending={!latest} />
+          <History trend={trend} />
         ) : (
           <>
             <td {...observation} data-label="Reason">

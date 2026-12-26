@@ -75,8 +75,8 @@ const CHECKS_CONTENT = "{{define \"content\"}}
             <td>{{if .Reason}}{{.Reason}}{{else}}&mdash;{{end}}</td>
             <td>{{if .StatusCode}}{{.StatusCode}}{{else}}&mdash;{{end}}</td>
             <td>{{template \"stamp\" .TlsExpiresAt}}</td>
-            <td>{{.Duration}}</td>
-            <td>{{if .Detail}}{{.Detail}}{{else}}&mdash;{{end}}</td>
+            <td data-field='duration'>{{.Duration}}</td>
+            <td data-field='detail'>{{if .Detail}}{{.Detail}}{{else}}&mdash;{{end}}</td>
           </tr>
           {{end}}
         </tbody>

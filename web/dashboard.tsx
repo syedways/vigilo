@@ -137,13 +137,18 @@ export function initDashboard(doc: Document = document, fetchFn: typeof fetch = 
     </div>
   );
 
+  function focusInventory() {
+    const search = doc.getElementById("check-search");
+    (!search || search.closest("[hidden]") ? main : search).focus();
+  }
+
   function updateMonitor(next: Readiness | null) {
     if (!monitorSection) return;
     if (!next) {
       renderedReadiness = "";
       renderedMonitorSummary = "";
       if (monitorSection.contains(doc.activeElement)) {
-        (doc.getElementById("check-search") ?? main).focus();
+        focusInventory();
       }
       monitorSection.remove();
       return;
@@ -286,7 +291,7 @@ export function initDashboard(doc: Document = document, fetchFn: typeof fetch = 
       .filter(Boolean)
       .join(", ");
     if ((doc.activeElement === issues && !issueText) || (doc.activeElement === pendingLink && !pending))
-      doc.getElementById("check-search")?.focus();
+      focusInventory();
     allHealthy.toggleAttribute("hidden", !checks.length || healthy !== checks.length);
     issues.toggleAttribute("hidden", !issueText);
     issues.textContent = issueText;
@@ -329,7 +334,7 @@ export function initDashboard(doc: Document = document, fetchFn: typeof fetch = 
       (!state.incidents.length && section.contains(doc.activeElement)) ||
       (!state.agents.length && doc.activeElement === agentsEl)
     )
-      doc.getElementById("check-search")?.focus();
+      focusInventory();
     section.hidden = !state.incidents.length;
     renderIncidents();
     footerMeta?.remove();
@@ -363,7 +368,8 @@ export function initDashboard(doc: Document = document, fetchFn: typeof fetch = 
       state.agents = [];
       main.replaceChildren();
     },
-    async update(load, signal) {
+    suspend: () => groups.recent.suspend(),
+    async update(load, signal, loader) {
       const [statusRes, firingRes, readinessRes] = await Promise.allSettled([
         load("/api/v1/status?view=summary", isStatus),
         load("/api/v1/incidents?state=firing&limit=3", isIncidents),
@@ -385,7 +391,7 @@ export function initDashboard(doc: Document = document, fetchFn: typeof fetch = 
       uptimeClock = syncUptimeClock(uptimeClock, status.server, Date.now());
       state.checks = status.checks;
       state.agents = status.agents;
-      groups.recent.update(load, signal, kinds);
+      groups.recent.update(loader, sources, kinds);
       updateView(Boolean(firing.next_cursor));
       if (readinessRes.status === "rejected") throw readinessRes.reason;
     },

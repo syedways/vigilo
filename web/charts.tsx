@@ -78,7 +78,12 @@ function HistoryTable({
                   ]),
               sample.detail || "—",
             ].map((cell, index) => (
-              <td data-label={columns[index]} data-blank={cell === "—" && columns[index] !== "Duration"}>
+              <td
+                data-label={columns[index]}
+                data-field={
+                  columns[index] === "Duration" ? "duration" : columns[index] === "Detail" ? "detail" : undefined
+                }
+                data-blank={cell === "—" && columns[index] !== "Duration"}>
                 {cell}
               </td>
             ))}
