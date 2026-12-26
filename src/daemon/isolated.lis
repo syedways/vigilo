@@ -1,8 +1,4 @@
-import "go:context"
 import "go:encoding/json"
-import "go:os"
-import "go:os/signal"
-import "go:syscall"
 
 import "isolation"
 
@@ -27,11 +23,7 @@ fn check_run(args: Slice<string>, scheduled: bool) -> Result<(), error> {
     [id, "--revision", pin] if scheduled => (id, Some(pin)),
     _ => return Err(check_unavailable("expected one installed check name")),
   }
-  let (ctx, stop) = signal.NotifyContext(
-    context.Background(),
-    os.Interrupt,
-    syscall.SIGTERM,
-  )
+  let (ctx, stop) = shutdown_context()
   defer stop()
   let result = isolation.run_installed(ctx, name, scheduled, revision)
   let summary = result.unwrap_or_else(|_| isolation.Summary {

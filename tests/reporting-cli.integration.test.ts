@@ -104,7 +104,8 @@ it("preserves local observations through offline delivery, rotation and replay",
 
     // Fill the queue with two ready batches and 254 exhausted ones.
     using db = new Database(queue, { create: false });
-    db.run("INSERT INTO batches(payload) VALUES (?), (?)", [input, input]);
+    const ready = results.map(result => JSON.stringify([result]));
+    db.run("INSERT INTO batches(payload) VALUES (?), (?)", ready);
     db.run(`WITH RECURSIVE seq(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM seq WHERE n < 254)
       INSERT INTO batches(payload, failures) SELECT ?, 32 FROM seq`, [input]);
     const next = JSON.stringify([{ ...results[0], run_id: "run-2" }]);
@@ -122,17 +123,19 @@ it("preserves local observations through offline delivery, rotation and replay",
     };
     expect(failedWrite(local, next)).toContain("queue full");
 
-    let requests = 0;
-    let sameCredential = false;
+    const requests: { body: string; authorized: boolean }[] = [];
     let savedBeforeSecondResponse = false;
     using receiver = Bun.serve({
       hostname: "127.0.0.1", port: 0,
       async fetch(request) {
-        if (++requests === 1) {
+        requests.push({
+          body: await request.text(),
+          authorized: request.headers.get("authorization") === "Bearer " + newToken,
+        });
+        if (requests.length === 1) {
           await Bun.write(tokenFile, token);
           return new Response(null, { status: 204 });
         }
-        sameCredential = request.headers.get("authorization") === "Bearer " + newToken;
         savedBeforeSecondResponse = !!db.query("SELECT 1 FROM batches WHERE payload=?").get(next);
         return new Response(null, { status: 503 });
       },
@@ -144,9 +147,8 @@ it("preserves local observations through offline delivery, rotation and replay",
     expect(exitCode).toBe(1);
     expect(stderr).toContain("retained for retry");
     expect(stdout.trim()).toBe(next);
-    expect(requests).toBe(2);
+    expect(requests).toEqual(ready.map(body => ({ body, authorized: true })));
     expect(savedBeforeSecondResponse).toBe(true);
-    expect(sameCredential).toBe(true);
     await Bun.write(tokenFile, newToken);
     const pending = db.query("SELECT payload FROM batches WHERE failures=0 ORDER BY id");
     expect(pending.all()).toEqual([{ payload: next }]);
