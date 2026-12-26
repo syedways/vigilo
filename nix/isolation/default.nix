@@ -82,7 +82,6 @@ in
       # Execution exercises CPU quotas. The three guests together use four vCPUs.
       cores = if suite == "execution" then 2 else 1;
       diskImage = lib.mkIf (suite != "recovery") null;
-      memorySize = 2048;
     };
     users.users = lib.mapAttrs (group: uid: {
       inherit uid group;

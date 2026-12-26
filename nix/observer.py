@@ -13,6 +13,7 @@ import time
 import traceback
 import urllib.error
 import urllib.request
+from contextlib import suppress
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from socketserver import StreamRequestHandler, UnixStreamServer
@@ -345,11 +346,16 @@ def query(args):
 class QueryHandler(StreamRequestHandler):
     def handle(self):
         self.request.settimeout(5)
-        try:
-            reply = {"result": query(json.load(self.rfile))}
-        except (AssertionError, OSError, ValueError, subprocess.SubprocessError):
-            reply = {"error": traceback.format_exc()}
-        self.wfile.write(json.dumps(reply).encode())
+        result = query(json.load(self.rfile))
+        self.wfile.write(json.dumps({"result": result}).encode())
+
+
+class QueryServer(UnixStreamServer):
+    def handle_error(self, request, client_address):
+        # Preserve the original traceback even for an unexpected API response.
+        # A disconnected driver cannot receive the diagnostic.
+        with suppress(OSError):
+            request.sendall(json.dumps({"error": traceback.format_exc()}).encode())
 
 
 def serve(daemon):
@@ -358,7 +364,7 @@ def serve(daemon):
     path = Path("/run/vigilo-drill.sock")
     path.unlink(missing_ok=True)
     os.umask(0o077)
-    with UnixStreamServer(str(path), QueryHandler) as queries:
+    with QueryServer(str(path), QueryHandler) as queries:
         worker = threading.Thread(target=queries.serve_forever, daemon=True)
         worker.start()
         try:
