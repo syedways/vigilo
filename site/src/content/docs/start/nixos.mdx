@@ -1,92 +1,78 @@
 ---
 title: Deploy on NixOS
-description: Install a loopback server on NixOS, give it an admin password and verify the first HTTP check.
+description: Install a loopback server on NixOS, set its admin password and verify the first HTTP check.
 aiGenerated: true
 ---
 
-This guide uses an existing flake-based NixOS configuration on x86-64 Linux.
-You'll need permission to rebuild the server and a URL it can reach.
+Deploy a server that starts at boot, monitors a website once a minute
+and keeps its history in `/var/lib/vigilo`. You'll need permission to
+rebuild the host, a free loopback port 8080 and a URL the host can reach.
+For a remote host, you'll also need SSH access from your workstation.
 
 ## Import the module
 
-In `flake.nix`, add `vigilo` to your inputs and the arguments to `outputs`.
-Add `vigilo.nixosModules.default` to the host's `modules`. Keep your existing
-inputs, modules and host name. This example uses `my-host`.
+<Render file="nixos-input" />
 
-```nix
+## Set an admin password
+
+On the server, use a persistent directory outside Git and the Nix
+store. For a fresh installation, run these commands and enter a unique
+password in the editor. Use a single line of at least six characters.
+
+```sh
+sudo install -d -m 0700 /etc/vigilo/secrets
+sudo -e /etc/vigilo/secrets/admin
+sudo chmod 0600 /etc/vigilo/secrets/admin
+```
+
+If you have a secrets manager, it can supply a `root:root` file with
+mode `0600` instead. Set `passwordFile` below to its actual path. For
+a temporary path such as `/run/secrets/vigilo-admin`, provision it
+before `vigilo-server.service` starts on every boot.
+
+## Enable the server and check
+
+Create `monitoring.nix` beside `flake.nix`. Replace `https://example.com/`
+with the final URL of your public page. Keep credentials out of the URL.
+
+```nix title="monitoring.nix"
+{ config, ... }:
 {
-  inputs = {
-    nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
-    vigilo.url = "github:syedways/vigilo";
-  };
-
-  outputs = { nixpkgs, vigilo, ... }: {
-    nixosConfigurations.my-host = nixpkgs.lib.nixosSystem {
-      modules = [
-        ./configuration.nix
-        vigilo.nixosModules.default
-      ];
+  environment.systemPackages = [ config.services.vigilo.server.package ];
+  services.vigilo.server = {
+    enable = true;
+    admin.passwordFile = "/etc/vigilo/secrets/admin";
+    settings = {
+      admin.username = "admin";
+      checks.homepage = {
+        url = "https://example.com/";
+        interval = "1m";
+      };
     };
   };
 }
 ```
 
-## Set an admin password
-
-Keep the password out of Git and the Nix store. On the server, have your
-secrets manager write a unique password to `/run/secrets/vigilo-admin`,
-owned by `root:root` with mode `0600`. Use one line with at least six characters.
-`/run` is temporary, so provision the file before `vigilo-server.service` starts
-on every boot.
-
-If you manage secrets by hand, use a persistent location instead. For a new
-installation, run the following on the server and enter the password in the
-editor. Use `/var/lib/vigilo-secrets/admin` for `passwordFile` below.
-
-```sh
-sudo install -d -m 0700 /var/lib/vigilo-secrets
-sudo -e /var/lib/vigilo-secrets/admin
-sudo chmod 0600 /var/lib/vigilo-secrets/admin
-```
-
-## Enable the server and check
-
-Add this block inside the attribute set in `configuration.nix`. Replace
-`https://example.com/` with your site's final URL. The server checks it
-at startup and once a minute after that.
-
-```nix
-services.vigilo.server = {
-  enable = true;
-  admin.passwordFile = "/run/secrets/vigilo-admin";
-  settings = {
-    admin.username = "admin";
-    checks.homepage = {
-      url = "https://example.com/";
-      interval = "1m";
-    };
-  };
-};
-```
-
-From the flake directory on the server, replace `my-host` with the name in
-`nixosConfigurations` and apply the configuration.
+In a Git-backed flake, run `git add monitoring.nix` so Nix can see the
+new file. From the flake directory on the server, apply the configuration.
 
 ```sh
 sudo nixos-rebuild switch --flake .#my-host
-systemctl is-active vigilo-server
+systemctl is-active vigilo-server.service
+curl --fail http://127.0.0.1:8080/readyz
 ```
 
-The module runs `vigilo config check` on the generated TOML during the build.
-At startup, systemd loads the password as a credential. If the unit doesn't
-report `active`, run `sudo journalctl -u vigilo-server -b -n 50`. For a
-credential error, check the file path and whether the file existed at startup.
+The module runs `vigilo config check` on the generated TOML during the
+build. At startup, systemd loads the password as a credential. Expect
+`active`, then `ok` once the server is ready. If startup fails, run
+`sudo journalctl -u vigilo-server -b -n 50`. Check the port and confirm
+the password file existed at startup. After correcting or replacing the
+password file, run `sudo systemctl restart vigilo-server`.
 
 ## Verify the result
 
-The server listens on `127.0.0.1:8080` and keeps its database in
-`/var/lib/vigilo`. On the server, open [the dashboard](http://127.0.0.1:8080/).
-For a remote server, run this on your workstation with your SSH destination
+On the server, open [the dashboard](http://127.0.0.1:8080/). For a
+remote server, run this on your workstation with your SSH destination
 in place of `my-host`. Leave the connection open and use
 [the forwarded dashboard](http://127.0.0.1:8081/).
 
@@ -94,15 +80,20 @@ in place of `my-host`. Leave the connection open and use
 ssh -N -L 8081:127.0.0.1:8080 my-host
 ```
 
-Sign in as `admin` and open **Checks** → **homepage**. Expect **Up** for
-a 2xx response. If you see a redirect, change the URL or set
-`follow_redirects = true;` inside `checks.homepage` and rebuild.
+Sign in as `admin`. Open **Checks** and select **homepage**. Expect
+**Up** for a 2xx response. After one minute, check **History** for a
+second sample. If you see a redirect, change the URL or set
+`follow_redirects = true;` inside `checks.homepage`, rebuild and
+check the next response. Close the SSH tunnel with Ctrl+C when you're
+done. Monitoring continues on the server.
 
 ## Make the CLI available
 
-The module starts services using the full path to the binary. To use
-`vigilo` in a terminal too, add the package to `configuration.nix` and
-rebuild. Include `config` in the module arguments, as in `{ config, ... }:`.
+The `environment.systemPackages` line above also installs the CLI.
+Run `vigilo --help` on the host. If you're adding it to a different
+module, include `config` in the arguments, as in `{ config, ... }:`,
+add the line below and rebuild. Vigilo services use the full package
+path even if you omit the interactive CLI.
 
 ```nix
 environment.systemPackages = [ config.services.vigilo.server.package ];
@@ -110,12 +101,34 @@ environment.systemPackages = [ config.services.vigilo.server.package ];
 
 ## Connect another machine
 
-The SSH tunnel gives your workstation access. Other machines still need a
-reachable HTTPS address. [Configure TLS in Vigilo](/reference/server/#https-directly-from-vigilo)
-under `services.vigilo.server.settings` or point an HTTPS reverse proxy at
-the loopback listener. Allow connections from the reporting hosts to the
-chosen port. From each host, [check readiness](/operate/readiness/) using
-the HTTPS address before sending credentials.
+The SSH tunnel gives your workstation access. For reports from other
+machines, use an HTTPS reverse proxy with the current loopback listener
+or let Vigilo serve HTTPS directly.
 
-[Connect an agent](/monitor/machines/) for heartbeats or
-[describe a source](/reference/source-plans/) for jobs and local checks.
+For direct HTTPS, first provision a PEM certificate chain for the
+server's hostname and a matching private key. Keep both outside the
+Nix store. Grant the `vigilo-server` account read access and keep the
+key private. Add these lines inside the existing `settings` block,
+substituting the actual paths.
+
+```nix
+listen = "0.0.0.0:8443";
+tls = {
+  certificate_file = "/run/secrets/vigilo-tls/fullchain.pem";
+  key_file = "/run/secrets/vigilo-tls/privkey.pem";
+};
+```
+
+This listens on all IPv4 interfaces. Limit inbound TCP port 8443 to
+the clients that need it. Rebuild and use the certificate's hostname
+in place of `monitor.example.org`. From each reporting host, check
+readiness before sending credentials.
+
+```sh
+curl --fail https://monitor.example.org:8443/readyz
+```
+
+Expect `ok`. Use the same HTTPS origin for the browser, replacing the
+loopback URL and previous tunnel. Restart the service after a certificate
+renewal. You can now [connect an agent](/monitor/machines/) for heartbeats
+or [describe a source](/reference/source-plans/) for jobs and local checks.

@@ -1,14 +1,17 @@
 ---
 title: Try Vigilo locally
-description: Run a temporary HTTP check, inspect its first result and read the same sample from the monitoring API.
+description: Start a temporary server, inspect an HTTP check and read its latest sample from the monitoring API.
 aiGenerated: true
 ---
 
-Run Vigilo on a Linux machine where you can open a browser. The demo checks
-its own dashboard every 30 seconds. It keeps the database in a temporary directory.
+Run Vigilo on a Linux machine with a browser and `curl`. You'll see an
+HTTP result without setting up a website or an account. This demo checks
+its own dashboard every 30 seconds. It doesn't include the synthetic
+outages shown on the homepage.
 
-If you already have `vigilo` on your path, skip this command. On x86-64 Linux
-with Nix and flakes enabled, open a shell with Vigilo installed.
+If `vigilo` is already on your path, skip this command. Otherwise, on
+x86-64 Linux with Nix and flakes enabled, open a shell with Vigilo
+installed.
 
 ```sh
 nix shell github:syedways/vigilo
@@ -25,29 +28,36 @@ read the demo dashboard and API without a password.
 vigilo demo
 ```
 
-Leave that terminal open. When you see `server: listening on http://127.0.0.1:8080`,
-open [the dashboard](http://127.0.0.1:8080/). If port 8080 is busy, run
-`vigilo demo 8081` and use port 8081 in the browser and the command below.
+When you see `server: listening on http://127.0.0.1:8080`, leave the
+terminal open and visit [the dashboard](http://127.0.0.1:8080/).
+If port 8080 is busy, run `vigilo demo 8081` and use port 8081 in the
+browser and the command below.
 
 ## Read the first sample
 
-Open **Checks** and select **homepage**. Look for **Up** and HTTP `200`.
-If the first check is still pending, refresh the page. After 30 seconds,
-compare the two response times in the history.
+Open **Checks** and select **homepage**. In **History**, look for
+**Up** and HTTP `200`. If the first sample hasn't appeared, refresh the
+page. After 30 seconds, compare the **Time** and **Duration** of the two
+requests.
 
-In a second terminal on the same machine, use `curl` to
-[read the latest sample](api.ref:api:getCheckHistory).
+In a second terminal on the same machine, read the latest sample.
 
 ```sh
 curl --fail 'http://127.0.0.1:8080/api/v1/checks/homepage/history?limit=1'
 ```
 
 In `samples[0]`, look for `"outcome":"up"` and `"status_code":200`.
-The `duration_ms` field gives the response time in milliseconds. On loopback
-the request can finish in less than a millisecond, so a value of `0` is normal.
+The `duration_ms` field gives the response time in milliseconds. On
+loopback the request can finish in less than a millisecond, so a value
+of `0` is normal. If `samples` is empty, wait for the first dashboard
+result and repeat the request. See the
+[history endpoint](api.ref:api:getCheckHistory) for other filters.
 
 ## Stop the server
 
 Press Ctrl+C in the first terminal. Vigilo removes the temporary database
-on shutdown. Keep the Nix shell open to [monitor your own website](/start/first-website/)
+on shutdown. Repeat the `curl` command to confirm that the listener has
+stopped. Expect a connection error.
+
+Keep the Nix shell open to [monitor your own website](/start/first-website/)
 or type `exit` to leave it.

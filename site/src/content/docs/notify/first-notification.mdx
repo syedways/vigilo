@@ -1,72 +1,71 @@
 ---
 title: Send your first notification
-description: Run a local webhook receiver, send one test event and check that Vigilo got a response.
+description: Test a local webhook, then watch Vigilo deliver a real incident opening and recovery without touching a live website.
 aiGenerated: true
 ---
 
-Use the configuration from [your first website](/start/first-website/).
-You’ll send one synthetic event to a local receiver. You can leave your
-website running throughout the test.
+Send one synthetic event to check connectivity. Then trigger a short
+outage on a disposable site to check the alert policy. All requests stay
+on your machine. You don't need an existing Vigilo server or a webhook
+account.
 
 ## Start a disposable receiver
 
-In a terminal on the server, run this Python 3 listener. It accepts one
-POST on loopback, prints the test header and body, then exits.
-
-```sh
-python3 - <<'PY'
-from http.server import BaseHTTPRequestHandler, HTTPServer
-
-class Receiver(BaseHTTPRequestHandler):
-    def do_POST(self):
-        print(self.headers.get("X-Vigilo-Test"))
-        print(self.rfile.read(int(self.headers["Content-Length"])).decode())
-        self.send_response(204)
-        self.end_headers()
-
-HTTPServer(("127.0.0.1", 9090), Receiver).handle_request()
-PY
-```
+<Render file="incident-receiver" />
 
 ## Send a test
 
-In another terminal, work from the directory containing `monitor/`. Copy
-the server configuration so you won’t leave a test destination enabled.
+Before starting Vigilo, send one event to the destination named `team`.
 
 ```sh
-cp monitor/vigilo.toml monitor/notification.toml
+vigilo notification test team "$trial/vigilo.toml"
 ```
 
-Append this table to `monitor/notification.toml`. If you changed the check
-ID, replace `homepage` with your own ID.
+Expect `test notification returned HTTP 204`. In the first terminal, look
+for `Test: true` and JSON with `"event":"test"`. Its `event_id` matches
+the printed header. This command makes one attempt and creates no incident.
+It never runs automations.
 
-```toml
-[server.notifications.team]
-kind = "webhook"
-method = "POST"
-url = "http://127.0.0.1:9090/"
-checks = ["homepage"]
-```
+If the request fails, confirm the first terminal is still listening and
+the ports match. If you see `dry run, no notification sent`, check
+`server.actions.dry_run` in the test configuration.
 
-Run the test as the account that owns the configuration.
+## Check opening and recovery
+
+Start the server in the second terminal.
 
 ```sh
-vigilo config check monitor/notification.toml
-vigilo notification test team monitor/notification.toml
+vigilo server "$trial/vigilo.toml"
 ```
 
-Expect `test notification returned HTTP 204`. The receiver prints `true`
-and JSON with `"event":"test"` and a unique `event_id`. The command
-neither creates an incident nor runs automations. It doesn’t retry.
-Restart the listener before repeating the test.
+Open [the dashboard](http://127.0.0.1:8082/) and select **Incidents**.
+Compare the two POSTs in the Python terminal with the incident for
+`homepage`. Allow about half a minute.
 
-If the command prints `dry run, no notification sent`, check
-`server.actions.dry_run` in the **copy**. If the request fails, check
-that the listener is still running and the ports match.
+| After these responses | What the receiver should print |
+| --- | --- |
+| Three consecutive 503s | `"event":"open"` with the incident ID |
+| Two consecutive 200s | `"event":"recover"` with the same incident ID and a new event ID |
+
+Choose **All states**, select **Apply filters**, then select the incident
+number. Under **Notifications**, expand each attempt count. Expect HTTP
+204 for both events. If only the synthetic test arrived, check that the
+receiver logged three 503s and that `checks` names the exact check ID.
+Opening port 9090 in a browser can consume one of the failing responses.
+
+## Stop the test
+
+<Render file="incident-stop" />
 
 ## Connect a real destination
 
-Set up [ntfy](/notify/ntfy/) or a [webhook](/notify/webhooks/) in your
-server configuration. Verify that an actual outage and recovery on a
-disposable check both reach the intended receiver. A synthetic event
-tests the destination without exercising the incident policy.
+In your password-protected server configuration, add a new
+`[server.notifications.team]` table like the one above. Replace the URL
+with your HTTPS webhook and `homepage` with your actual check ID. Keep
+the test site's unauthenticated server settings out of production.
+
+Run `vigilo config check` and `vigilo notification test team` with the
+server configuration path after each command. Confirm receipt, restart
+the server and verify both events with a disposable check. See
+[webhook authentication](/notify/webhooks/) for bearer tokens or
+[ntfy](/notify/ntfy/) for push notifications.

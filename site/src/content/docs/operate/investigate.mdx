@@ -1,37 +1,89 @@
 ---
 title: Investigate an incident
-description: Reconstruct an outage from check results and transitions, then trace delivery to the receiver.
+description: Trace the first failed request through opening, recovery and alert delivery, using an existing incident or a disposable outage.
 aiGenerated: true
 ---
 
-Suppose `homepage` returned HTTP 503 and the site is working again. Start
-with **Incidents** to see what happened while it was down.
+A site can be back up before you open the dashboard. Use its incident to
+find the failure that triggered the alert, then compare it with the raw
+results to see when the trouble began.
 
-1. Enter `homepage` in **Filter by exact check ID**. Choose **All states**
-   so you’ll also find recovered outages. Select **Apply filters**.
-2. Select the incident matching the outage time. Copy the page URL to
-   share that selection with another admin.
-3. Compare **Opened**, **Last success** and **Last evidence**. Under
-   **Transitions**, look for the first transition to **Open** and the
-   HTTP status recorded with it. The first failure may have happened
-   [several checks earlier](/concepts/incidents/).
-4. Follow **Find check** to compare **History** with the transition times.
-   A 503 means the endpoint answered. For a timeout, investigate the path
-   from the machine running the probe.
+If you have an incident, sign in to its Vigilo dashboard as an admin and
+[find the outage](#find-the-outage). Use the exact check ID. In the
+development demo on the homepage, **Flaky edge** has ID `flaky-edge`.
+The local exercise below uses `homepage`.
+
+## Reproduce the outage locally
+
+<Render file="incident-receiver" />
+
+Start Vigilo and open [the dashboard](http://127.0.0.1:8082/).
+
+```sh
+vigilo server "$trial/vigilo.toml"
+```
+
+Allow about half a minute for three failures and two successes. Watch
+the first terminal for an `open` event followed by a `recover` event.
+If no incident appears, check that the receiver logged three 503s in a
+row. Opening port 9090 yourself can consume a failing response.
+
+## Find the outage
+
+1. Open **Incidents**. Enter your check ID (`homepage` for the local
+   exercise) in **Filter by exact check ID**. Choose **All states** and select **Apply filters** to include recovered
+   outages.
+2. Select the incident number matching the outage time. Save the page URL
+   to share that selection with another admin.
+3. Read **Opened**, **Recovered** if present, and **Last evidence**.
+   Under **Transitions**, look for the move to **Open**. Check its
+   failure count and HTTP status. Then find the recovery and its success
+   count. A later success can replace the latest evidence while the
+   opening still records the original failure.
+4. Follow **Find check**, select the check and compare **History** with
+   those transition times. The first bad sample can precede **Opened**.
+
+With the default thresholds, the local exercise should give this sequence.
+
+| Response | Latest result | What changed |
+| --- | --- | --- |
+| First and second 503 | **Down** | Failures accumulate. No open incident yet. |
+| Third 503 | **Down** | The incident opens and Vigilo queues the opening alert. |
+| First 200 | **Up** | The incident remains open. |
+| Second 200 | **Up** | The incident recovers and Vigilo queues the recovery alert. |
+
+An HTTP 503 means the endpoint answered. Compare those timestamps with
+its logs. For a timeout, investigate connectivity from the Vigilo server
+and compare request durations with the check's configured timeout.
 
 ## Trace an alert
 
-Expand the notification’s attempt count. Compare each request with the
-receiver’s log using `X-Vigilo-Event-Id`. A retry uses the same ID.
-A successful HTTP response tells you the receiver accepted the request.
-Check the next step in the delivery chain if nobody got the message.
+Return to the incident. Under **Notifications**, find the destination
+and expand the attempt count. For the local exercise, expect one HTTP
+204 for each event sent to `team`. A successful HTTP response means the
+receiver accepted the request. If nobody got the message, trace it through
+the receiver's downstream logs.
 
-If there’s no attempt, check the destination filters, dry-run mode,
-[maintenance window](/notify/silences/), dependency and cooldown.
+For a retry, match the `event_id` in the
+[notifications response](api.ref:api:listNotifications) with the
+receiver's `X-Vigilo-Event-Id` header. All attempts for an event share
+that ID. For example, open
+[notifications for incident 1](http://127.0.0.1:8082/api/v1/notifications?incident=1)
+in the exercise, substituting the incident number if needed.
+
+If there's no attempt, check for **Dry-run mode**, the destination's
+check and event filters, a maintenance silence, a dependency or cooldown.
 A quick recovery can cancel a queued opening before the first attempt.
 A destination subscribed to both events then skips the recovery too.
 
 Inspect automation outcomes separately. **Check the receiver before
-intervening** if an automation is `uncertain`. It may have performed the
-action even though Vigilo has no confirmed result. See
-[incident automations](/notify/automations/) for a rehearsal with a test receiver.
+intervening** if an automation is `uncertain`. It may have acted even
+though Vigilo has no confirmed result.
+
+## Finish the investigation
+
+Record the check ID, first failing sample, opening and recovery times,
+and the delivery outcome. For a live outage, confirm fresh healthy
+samples and a **Recovered** incident before closing your investigation.
+
+<Render file="incident-stop" />

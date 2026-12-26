@@ -1,63 +1,155 @@
 ---
 title: Diagnose a missing report
-description: Find out whether a backup failed, never ran, or left a result in its local queue.
+description: Trace an overdue backup from the dashboard to its scheduler and local queue, then retry delivery without rerunning the backup.
 aiGenerated: true
 ---
 
-When a backup report is overdue, check the server first. Then trace the
-result back to the machine that runs the backup. These examples use the
-`backup` check on source `nas`.
+Start with the overdue check in the Vigilo dashboard. You'll need
+dashboard access and a shell with `sudo` on the machine that runs the
+job. The commands below use the `backup` check on source `nas` with
+Vigilo's generated systemd units. Substitute your IDs and unit names
+throughout. Avoid starting the backup again until you know what happened.
 
 ## Check the deadlines
 
-In **Sources**, search for `nas` and choose **All**. Look at the `backup`
-row. Compare **Report due** and **Success due** with the current time.
+In **Sources**, choose **All** and search for `nas`. On the `backup`
+row, compare **Report due** and **Success due** with the current time.
 
 | What you see | What to check |
 | --- | --- |
-| **Success overdue** with a recent **Observed** time | Read **Outcome** and **Evidence**. The job may be failing or skipping runs. |
+| **Success overdue** with a recent **Observed** time | Read **Outcome** and **Evidence**. A failed or skipped run can arrive on time. Investigate the job itself. |
 | **Missing report** | Check whether the scheduler started the job and whether the sender delivered its result. |
 | Both warnings | Restore reporting, then verify a fresh successful run. |
-| **No current result** | Verify the configured check ID, source and first scheduled run. |
+| **No current result** | Check the source ID, check ID and first scheduled run. Deadlines start at registration. |
 
-**Last delivery** applies to the whole source. Another check on `nas` can
-keep that time current while the backup is missing. If several sources
-stop advancing together, [check the server’s readiness](/operate/readiness/).
+**Last delivery** covers the whole source. Another check on `nas` can
+keep that time current while the backup is missing. Note **Latest run**
+and **Observed** on the backup row before opening the logs.
+
+If several sources stopped advancing together, run the following on
+the Vigilo server, using its actual origin.
+
+```sh
+curl -i http://127.0.0.1:8080/readyz
+```
+
+Expect HTTP 200 and `ok`. For 503, expand **Monitor** on **Overview**
+as an admin and check storage, disk space and overdue work. A ready
+server can still be missing reports. Continue on the source machine.
 
 ## Check the sender
 
-On `nas`, compare the last scheduled run with **Latest run** and **Observed**.
-For a [systemd job](/monitor/jobs/) named `backup.service`, inspect
-the unit and its journal. Replace the name with your own unit.
+On `nas`, inspect the backup's schedule and most recent run. Adjust
+`--since` to cover the expected completion time.
 
 ```sh
-systemctl status backup.service
+systemctl list-timers --all backup.timer
+systemctl cat backup.service
 sudo journalctl -u backup.service --since yesterday
 ```
 
-If the job never ran, check its timer and start conditions. If it finished,
-look for the completion handler in `systemctl cat backup.service`.
-Read the [recorder and delivery logs](/monitor/jobs/#verify-the-next-run), then
-[inspect the queue](/operate/queues/).
+If the timer didn't fire, check its next run and whether it's active.
+If the job was skipped, check its start conditions. An inactive oneshot
+can have finished successfully. Read the journal before diagnosing it
+as stopped.
 
-On NixOS, check the delivery timer and service. Substitute your source ID
-for `nas`. For scheduled local observations, also check
-`vigilo-collect-nas.service`.
+For a completed job, look for both `OnSuccess=` and `OnFailure=` in the
+service's drop-ins. Find the corresponding recorder entry in the journal.
+Choose **one** block below and keep using that shell. For another source,
+find the real unit names with `systemctl list-unit-files 'vigilo-*'`
+and the recorder name in the job drop-in.
 
-```sh
-systemctl status vigilo-deliver-nas.timer
-sudo journalctl -u vigilo-deliver-nas.service --since yesterday
+```sh title="Standalone Linux"
+delivery=vigilo-047de0f543c7e359-deliver
+vigilo=/usr/local/bin/vigilo
+sudo journalctl -u 'vigilo-047de0f543c7e359-record-backup@*.service' --since yesterday
 ```
 
-If the queue is empty, verify that the producer wrote to that same file.
-For a [custom script](/monitor/scripts/#recover-or-retire-a-check), inspect
-the supervisor journal. To forward saved results, run
-`sudo systemctl start vigilo-recover-checks.service` on NixOS or
-`sudo vigilo check recover` on standalone Linux.
+```sh title="NixOS"
+delivery=vigilo-deliver-nas
+vigilo=$(command -v vigilo)
+sudo journalctl -u 'vigilo-record-047de0f543c7e359-backup@*.service' --since yesterday
+```
+
+Check that delivery is scheduled. Compare the queue path in `ExecStart`
+with the one used by the recorder. If `vigilo` isn't on your path, set
+the `vigilo` variable to the absolute executable shown in `ExecStart`.
+
+```sh
+systemctl status "$delivery.timer"
+systemctl cat "$delivery.service"
+sudo journalctl -u "$delivery.service" --since yesterday
+```
+
+For a missing **local check**, inspect the collection service instead
+of the backup and recorder. It's `vigilo-collect-nas.service` on NixOS
+or `vigilo-047de0f543c7e359-collect.service` on standalone Linux.
+For a **script**, check its scheduled unit's journal. To forward saved
+results into the queue, run `sudo systemctl start vigilo-recover-checks.service`
+on NixOS or `sudo "$vigilo" check recover` on standalone Linux.
+
+## Inspect the queue
+
+Run the status command as the queue owner. It needs no token or network.
+Verify that `owner` names the expected reporter account before continuing.
+
+```sh
+owner=$(systemctl show -p User --value "$delivery.service")
+queue=/var/lib/vigilo-reports-nas/queue.db
+printf '%s\n' "$owner"
+```
+
+```sh
+sudo -u "$owner" "$vigilo" collect --status --source nas --queue "$queue"
+```
+
+If the queue is missing or belongs to another source, stop and check
+the path. A flush at the wrong path can create an empty database.
+
+| Queue status | Next action |
+| --- | --- |
+| `queued` is zero | Compare **Latest run** with the job's invocation ID. Check the recorder for errors and verify it wrote to this queue. |
+| `quiesced` is true | New writes are frozen. Check whether a source is being retired before resuming it. |
+| `queued` is positive | Read the delivery log. Check connectivity, TLS trust, credentials and clock skew. `next_attempt_ms` is the next eligible attempt in Unix milliseconds. |
+| `rejected` or `exhausted` is positive | Automatic retries skip these batches. Inspect `last_rejection_http` and correct the cause before a manual retry. |
+
+## Retry delivery
+
+After correcting the problem, start delivery and check its journal.
+
+```sh
+sudo systemctl start "$delivery.service"
+sudo journalctl -u "$delivery.service" -n 15
+```
+
+The service respects backoff, which can last up to five minutes.
+If the timer is inactive and should be running, start it with
+`sudo systemctl start "$delivery.timer"`. Delivery sends saved results
+with their original timestamps and IDs. It never runs the backup.
+
+For **rejected or exhausted batches only**, verify the server's source
+registration, check ID and token first. For a conflicting run ID,
+reconcile the original evidence with server history before proceeding.
+Never reuse an ID for different evidence.
+
+This command retries **all** rejected and exhausted batches for `nas`.
+It gives only the transient service access to a copy of the protected
+token. Match the token path and server origin to the delivery unit.
+Use HTTPS for a remote server.
+
+```sh
+sudo systemd-run --wait --collect --pipe --uid="$owner" \
+  --property=LoadCredential=token:/etc/vigilo/secrets/nas \
+  "$vigilo" collect --flush --retry-exhausted --source nas \
+  --queue "$queue" --server-url http://127.0.0.1:8080 \
+  --token-credential token
+```
 
 ## Confirm recovery
 
-Wait for the next real run. Verify its ID and observation time under
-**Sources** and check that **Last success** advances. A delayed delivery
-can carry an old observation. It may leave a [deadline](/concepts/deadlines/)
-overdue. Check **Incidents** for the required number of fresh successes.
+Repeat the status command. Confirm the backlog clears and **Latest run**
+matches the delivered result in **Sources**. An old result can arrive
+now and still leave the deadline overdue. Wait for the next real run,
+verify a fresh **Observed** time and check that **Last success** advances.
+In **Incidents**, confirm recovery after the configured number of
+successful runs.
