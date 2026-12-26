@@ -81,7 +81,7 @@ describe("Server integration", () => {
           expect(response.headers.get("www-authenticate"), name).toMatch(/^Basic\b/);
         } else {
           expect(response.headers.get("content-type")).toBe("text/html; charset=utf-8");
-          expect(response.body).toContain("<h1>Server overview</h1>");
+          expect(response.body).toContain("<h1>Overview</h1>");
           expect(response.body).toContain("<dt>Uptime</dt>");
           expect(response.body).toMatch(/datetime='\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z'/);
         }

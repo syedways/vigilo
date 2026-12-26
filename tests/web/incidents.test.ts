@@ -376,7 +376,7 @@ describe("Incidents dashboard", () => {
       ui.main.querySelector("form")!.dispatchEvent(new Event("submit", {cancelable:true}));
       await Bun.sleep(0);
       expect(window.location.href).toContain("state=recovered&check=backup");
-      expect(ui.main.textContent).toContain("No incidents recorded.");
+      expect(ui.main.textContent).toContain("No incidents match the active filters.");
       ui.triggerPopState("/incidents?incident=2");
       await Bun.sleep(0);
       mode = 503;
@@ -443,7 +443,7 @@ describe("Incidents dashboard", () => {
       await Bun.sleep(0);
       mode = 403;
       await live.refresh();
-      expect(ui.main.textContent).toBe("Incidents");
+      expect(ui.main.textContent).toBe("");
       expect(ui.live.textContent).toContain("Sign in required");
       const count = requests.length;
       await live.refresh();
@@ -704,7 +704,7 @@ describe("Incidents dashboard", () => {
         ui.main.querySelector("#attempts-9")!.click();
         await Bun.sleep(0);
         expect(attemptReads).toBe(1);
-        expect(ui.main.textContent).toBe("Incidents");
+        expect(ui.main.textContent).toBe("");
         expect(ui.live.textContent).toContain("Sign in required");
       } finally {
         live.destroy();

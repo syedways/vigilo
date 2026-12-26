@@ -28,6 +28,8 @@ await mkdir(targetDir, { recursive: true });
 async function buildEntry(entry: string, outName: string): Promise<void> {
   const result = await Bun.build({
     entrypoints: [join(root, entry)],
+    // The binary serves the artwork and fonts beside the generated bundles.
+    external: ["/assets/*"],
     minify: true,
     target: "browser",
     format: "esm",

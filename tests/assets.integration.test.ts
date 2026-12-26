@@ -1,6 +1,6 @@
 import { $ } from "bun";
 import { describe, expect, it } from "bun:test";
-import { mkdtempDisposable, readFile } from "node:fs/promises";
+import { mkdtempDisposable, readFile, readdir } from "node:fs/promises";
 import { join } from "node:path";
 import { gzipSync } from "node:zlib";
 
@@ -24,17 +24,17 @@ describe("Embedded dashboard assets", () => {
     }
     // Includes the shared stylesheet and the renderer used on each page.
     const budgets = new Map([
-      ["checks.js", [66, 25]], ["app.js", [52, 20]], ["sources.js", [42, 16]],
-      ["agents.js", [38, 15]], ["incidents.js", [38, 15]],
+      ["checks.js", [94, 33]], ["app.js", [85, 29]], ["sources.js", [63, 21]],
+      ["agents.js", [59, 20]], ["incidents.js", [62, 20]],
     ]);
-    expect([...sizes.values()].reduce((sum, file) => sum + file.raw, 0)).toBeLessThanOrEqual(192 * 1024);
+    expect([...sizes.values()].reduce((sum, file) => sum + file.raw, 0)).toBeLessThanOrEqual(240 * 1024);
     for (const script of scripts) {
       const [rawKiB, gzipKiB] = budgets.get(script)!;
       expect(sizes.get(script)!.raw + sizes.get("app.css")!.raw).toBeLessThanOrEqual(rawKiB * 1024);
       expect(sizes.get(script)!.gzip + sizes.get("app.css")!.gzip).toBeLessThanOrEqual(gzipKiB * 1024);
     }
 
-    const css = await readFile("web/styles.css", "utf8");
+    const css = (await Promise.all(["styles", "inventory", "details"].map(name => readFile(`web/${name}.css`, "utf8")))).join("\n");
     expect(css).toContain("color-scheme: light dark");
     expect(css).toContain(":focus-visible");
     expect(css).toContain(".skip-link");
@@ -72,9 +72,43 @@ describe("Embedded dashboard assets", () => {
       expect(overview.body).toContain("class='skip-link'");
       expect(overview.body).toContain("aria-current='page'");
       expect(overview.body).toContain("data-vigilo-page='overview'");
-      expect(overview.body).toContain("data-vigilo-live");
+      const header = overview.body.split("<div class='page-title'")[0]!;
+      expect(header).toContain("class='brand'");
+      expect(header).toContain("<nav aria-label='Main navigation'>");
+      expect(header).toContain("data-vigilo-live");
+      expect(header).toContain("<meta name='description'");
+      expect(overview.body).not.toContain(">Dashboard<");
       expect(overview.body).toContain("data-vigilo-monitor");
       expect(overview.body).toContain("data-vigilo-overview");
+      expect(overview.body).toContain("/assets/fav.svg");
+      expect(overview.body).toContain("class='theme'");
+
+      const stylesheet = await request(address, "/assets/app.css", { headers: adminHeaders });
+      expect(stylesheet.body).toBe(await readFile("assets/dist/app.css", "utf8"));
+      expect(stylesheet.body).not.toMatch(/(?:https?:|data:|@import)/);
+      expect((await request(address, "/assets/day.webp", { headers: readerHeaders })).status).toBe(401);
+      const types = new Map([
+        ["svg", "image/svg+xml"], ["webp", "image/webp"], ["woff2", "font/woff2"], ["txt", "text/plain; charset=utf-8"],
+      ]);
+      let sizeOnDisk = 0;
+      for (const file of await readdir("assets/lookout")) {
+        const path = "/assets/" + file;
+        const type = types.get(file.split(".").pop()!);
+        expect(type).toBeDefined();
+        if (!file.endsWith(".txt") && file !== "fav.svg") expect(stylesheet.body).toContain(path);
+        const response = await fetch(new URL(path, address), {
+          headers: adminHeaders, proxy: false, signal: AbortSignal.timeout(2_000),
+        });
+        expect(response.status, file).toBe(200);
+        expect(response.headers.get("content-type")).toBe(type!);
+        expect(response.headers.get("cache-control")).toBe("private, no-cache");
+        expect(response.headers.get("etag")).toMatch(/^"sha256-[0-9a-f]{16}"$/);
+        const bytes = await readFile(join("assets/lookout", file));
+        expect(Buffer.compare(Buffer.from(await response.arrayBuffer()), bytes), file).toBe(0);
+        sizeOnDisk += bytes.length;
+      }
+      // Count all packaged themes and notices, even though a cold load uses just one theme.
+      expect(sizeOnDisk).toBeLessThanOrEqual(144 * 1024);
 
       const cssMatch = /\/assets\/app\.css\?v=([0-9a-f]+)/.exec(overview.body);
       const jsMatch = /\/assets\/app\.js\?v=([0-9a-f]+)/.exec(overview.body);

@@ -223,13 +223,17 @@ describe("Live dashboard integration", () => {
       expect((await request(address, readinessPath)).status).toBe(403);
 
       const ui = createDomHarness("overview", address);
+      ui.main.innerHTML = /<main[^>]*>([\s\S]*)<\/main>/.exec(page.body)![1];
+      const paths: string[] = [];
       const handle = initDashboard(document, async path => {
+        paths.push(String(path));
         const res = await request(address, String(path));
         return new Response(res.body, { status: res.status, headers: { "content-type": "application/json" } });
       })!;
       try {
         await handle.refresh();
         expect(ui.live.textContent).toContain("Live");
+        expect(paths).not.toContain(readinessPath);
         expect(ui.main.querySelector("[data-vigilo-monitor]")).toBeNull();
         expect(ui.main.querySelector('[data-check-id="probe"]')).not.toBeNull();
       } finally {

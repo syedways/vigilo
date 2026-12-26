@@ -1,6 +1,7 @@
 /** @jsxRuntime classic */
 /** @jsx h */
 import { rememberView } from "./selection";
+import { countLabel, pageTitle } from "./shell";
 import { localizeTimes } from "./time";
 import { chartFocus, CheckDetailPanel, historyKey, rememberInspection } from "./charts";
 import { mountPage, setFilter, viewParams } from "./controls";
@@ -60,6 +61,7 @@ export function initChecks(doc: Document = document, fetchFn: typeof fetch = fet
       return;
     }
     cancelPage();
+    limit = 0;
     state.selection = { kind: "pending", id };
     if (mounted) updateView();
     if (href) detailHost.focus();
@@ -67,7 +69,20 @@ export function initChecks(doc: Document = document, fetchFn: typeof fetch = fet
     void live?.refresh();
   }
 
-  const groups = inventory(doc, state, selectCheck);
+  const groups = inventory(doc, state, selectCheck, (back) => {
+    const source = state.checks.find((c) => c.id === state.selection.id);
+    back.delete("check");
+    back.delete("history");
+    pageTitle(
+      doc,
+      source
+        ? [source.name !== source.id && source.id, source.group].filter(Boolean).join(" · ")
+        : countLabel(state.checks.length, "check"),
+      source
+        ? { title: source.name || source.id, back: "/checks" + (back.size ? "?" + back.toString() : "") }
+        : undefined,
+    );
+  });
   const detailHost = doc.createElement("div");
   detailHost.dataset.vigiloDetail = "";
   detailHost.tabIndex = -1;
@@ -75,6 +90,7 @@ export function initChecks(doc: Document = document, fetchFn: typeof fetch = fet
   let mounted = false;
   const expanded = new Set<string>();
   let lastSignature = "";
+  let limit = 0;
   let initial = main.querySelector<HTMLElement>("[data-check-settings]");
   let renderedCheck = initial?.dataset.checkSettings;
   const renderDetail = () => {
@@ -85,7 +101,6 @@ export function initChecks(doc: Document = document, fetchFn: typeof fetch = fet
     const detail =
       check && check.kind !== "reported" && !check.latest && samples[0] ? { ...check, latest: samples[0] } : check;
     const source = detail ?? state.checks.find((c) => c.id === state.selection.id);
-    detailHost.hidden = !state.selection.id;
     const now = Date.now();
     const expiry = detail?.latest?.tls_expires_at_ms;
     const tls = expiry != null ? formatTlsExpiry(expiry, now) : null;
@@ -102,8 +117,10 @@ export function initChecks(doc: Document = document, fetchFn: typeof fetch = fet
     const signature = JSON.stringify([
       services,
       source,
+      state.selection.id,
       state.selection.kind,
       samples,
+      limit,
       pageState,
       state.server?.in_startup_grace,
       tls,
@@ -115,6 +132,12 @@ export function initChecks(doc: Document = document, fetchFn: typeof fetch = fet
     const active = doc.activeElement;
     const focus = chartFocus(active, detailHost);
     const inspection = sameCheck && rememberInspection(detailHost);
+    const settings = sameCheck && detailHost.querySelector<HTMLDetailsElement>(".settings");
+    if (!mounted) {
+      mountPage(main, detailHost, groups.toolbar, groups.host);
+      mounted = true;
+    }
+    detailHost.hidden = !state.selection.id;
     detailHost.replaceChildren(
       <CheckDetailPanel
         expanded={expanded}
@@ -124,6 +147,11 @@ export function initChecks(doc: Document = document, fetchFn: typeof fetch = fet
         tls={tls}
         inStartupGrace={Boolean(state.server?.in_startup_grace)}
         samples={samples}
+        limit={limit}
+        onLimit={(value) => {
+          limit = value;
+          renderDetail();
+        }}
         historyFilter={state.historyFilter}
         page={pageState}
         onHistoryFilter={(next) => {
@@ -136,6 +164,7 @@ export function initChecks(doc: Document = document, fetchFn: typeof fetch = fet
         }}
       />,
     );
+    if (settings && !settings.open) detailHost.querySelector(".settings")?.removeAttribute("open");
     lastSignature = signature;
     renderedCheck = state.selection.id;
     const table = detailHost.querySelector(".table-scroll");
@@ -146,16 +175,6 @@ export function initChecks(doc: Document = document, fetchFn: typeof fetch = fet
 
   const updateView = () => {
     const previous = !mounted && rememberInventory(doc, main);
-    if (!mounted) {
-      mountPage(main, detailHost, groups.toolbar, groups.host);
-      mounted = true;
-      main.querySelector("h1")?.after(
-        <a href="#check-search" data-find-check="">
-          Find a check
-        </a>,
-      );
-    }
-    main.querySelector("[data-find-check]")?.toggleAttribute("hidden", !state.selection.id);
     renderDetail();
     initial?.remove();
     initial = null;
@@ -213,10 +232,11 @@ export function initChecks(doc: Document = document, fetchFn: typeof fetch = fet
   const live = startLive(doc, fetchFn, {
     popstate: onPopState,
     unauthorized() {
+      groups.recent.clear();
       sources.clear();
       kinds.clear();
       cancelPage();
-      main.replaceChildren(<h1>Checks</h1>);
+      main.replaceChildren();
     },
     async update(load, signal) {
       const target = state.selection.id;
@@ -274,6 +294,7 @@ export function initChecks(doc: Document = document, fetchFn: typeof fetch = fet
       for (const [id, kind] of nextKinds) kinds.set(id, kind);
       state.server = status.server;
       state.checks = status.checks;
+      groups.recent.update(load, signal, kinds);
       updateView();
     },
   });
@@ -282,6 +303,7 @@ export function initChecks(doc: Document = document, fetchFn: typeof fetch = fet
     refresh: live.refresh,
     destroy() {
       destroyed = true;
+      groups.recent.clear();
       sources.clear();
       kinds.clear();
       cancelPage();

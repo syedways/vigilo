@@ -1,9 +1,10 @@
 /** @jsxRuntime automatic */
 /** @jsxImportSource preact */
-import { Table, Stamp, render as draw } from "./tables";
+import { Icon, Table, Stamp, render as draw } from "./tables";
 import { listFilters } from "./controls";
 import { rememberInventory } from "./inventory";
 import { startLive } from "./live";
+import { countLabel, pageTitle } from "./shell";
 import {
   type Collector,
   type Report,
@@ -13,6 +14,7 @@ import {
   ordered,
   record,
   reportId,
+  reportEvidence,
   timestamp,
 } from "./model";
 import { localizeTimes } from "./time";
@@ -109,38 +111,6 @@ export function isSources(value: unknown): value is { sources: Source[] } {
   return ordered(value.sources, source, (row) => row.id);
 }
 
-function measurement(value: number, scale: number, unit: string, larger: string) {
-  const exact = `${value} ${unit}`;
-  return value < scale ? exact : `${Math.floor(value / scale)} ${larger} (${exact})`;
-}
-
-function evidence(report: Report) {
-  if (!report.collector)
-    return [report.stage, report.exit_status === undefined ? null : `exit ${report.exit_status}`]
-      .filter(Boolean)
-      .join(" ");
-  const { reason, evidence: data } = report;
-  if (!data) return reason;
-  switch (report.collector) {
-    case "systemd":
-      return [
-        reason,
-        data.load_state,
-        data.active_state,
-        data.result,
-        data.cpu_usage_ms !== undefined && `CPU time ${measurement(Number(data.cpu_usage_ms), 1000, "ms", "s")}`,
-        data.memory_current_bytes !== undefined &&
-          `memory ${measurement(Number(data.memory_current_bytes), 1048576, "B", "MiB")}`,
-      ]
-        .filter(Boolean)
-        .join(" ");
-    case "file":
-      return data.modified_at_ms === undefined ? reason : `${reason} modified ${data.modified_at_ms} ms`;
-    case "mount":
-      return [data.stage, reason].join(" ");
-  }
-}
-
 function needsAttention(check: ExpectedCheck) {
   return check.missing || check.stale || matches(check, "failures");
 }
@@ -160,13 +130,33 @@ function checkRow(check: ExpectedCheck, hidden: boolean) {
         {check.missing && <div data-tone="warn">Missing report</div>}
         {check.stale && <div data-tone="warn">Success overdue</div>}
       </th>
-      <td>{latest?.outcome ?? "No current result"}</td>
-      <td>{latest?.run_id}</td>
-      <td>{latest && evidence(latest)}</td>
-      <td>{<Stamp ms={latest?.observed_at_ms ?? null} />}</td>
-      <td>{<Stamp ms={check.last_success_at_ms} />}</td>
-      <td>{<Stamp ms={check.report_due_at_ms} />}</td>
-      <td>{<Stamp ms={check.success_due_at_ms} />}</td>
+      <td data-label="Outcome">
+        <span
+          class="pill"
+          data-tone={
+            matches(check, "failures")
+              ? "bad"
+              : latest?.outcome === "success" || latest?.outcome === "healthy"
+                ? "ok"
+                : undefined
+          }>
+          {latest?.outcome ?? "No current result"}
+        </span>
+      </td>
+      <td data-label="Latest run">{latest?.run_id}</td>
+      <td data-label="Evidence">{latest && reportEvidence(latest)}</td>
+      <td data-label="Observed">
+        <Stamp ms={latest?.observed_at_ms ?? null} />
+      </td>
+      <td data-label="Last success">
+        <Stamp ms={check.last_success_at_ms} />
+      </td>
+      <td data-label="Report due">
+        <Stamp ms={check.report_due_at_ms} />
+      </td>
+      <td data-label="Success due">
+        <Stamp ms={check.success_due_at_ms} />
+      </td>
     </tr>
   );
 }
@@ -198,7 +188,10 @@ export function initSources(doc: Document = document, fetchFn: typeof fetch = fe
       if (!rows.length && (source.checks.length || !match || filter !== "all")) continue;
       groups.push(
         <section key={source.id} data-source={source.id}>
-          <h2 data-owner={"source:" + source.id}>{source.id}</h2>
+          <h2 data-owner={"source:" + source.id}>
+            {source.id}
+            <Icon kind="source" />
+          </h2>
           {rows.length ? (
             <>
               <div data-owner={"delivery:" + source.id}>
@@ -239,6 +232,7 @@ export function initSources(doc: Document = document, fetchFn: typeof fetch = fe
       if (left) scroll.set(section.dataset.source!, left);
     }
     if (!mounted) {
+      host.before(toolbar);
       host.replaceChildren();
       mounted = true;
     }
@@ -271,9 +265,17 @@ export function initSources(doc: Document = document, fetchFn: typeof fetch = fe
     async update(load, signal) {
       const body = await load("/api/v1/sources", isSources);
       signal.throwIfAborted();
-      if (!sources) host.before(toolbar);
       sources = body.sources;
       render();
+      pageTitle(
+        doc,
+        countLabel(sources.length, "reporting source") +
+          " · " +
+          countLabel(
+            sources.reduce((sum, s) => sum + s.checks.length, 0),
+            "expected check",
+          ),
+      );
     },
     unauthorized() {
       sources = undefined;

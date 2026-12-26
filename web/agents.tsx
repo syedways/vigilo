@@ -1,8 +1,9 @@
 /** @jsxRuntime automatic */
 /** @jsxImportSource preact */
-import { Table, Stamp, render as draw } from "./tables";
+import { Icon, Table, Stamp, render as draw } from "./tables";
 import { rememberInventory } from "./inventory";
 import { localizeTimes } from "./time";
+import { countLabel, pageTitle } from "./shell";
 import { listFilters, mountPage } from "./controls";
 import { startLive } from "./live";
 import { type AgentFilter, type AgentInfo, AGENT_STATUS, agentStatus, filterAgents, isStatus } from "./model";
@@ -28,13 +29,16 @@ export function initAgents(doc: Document = document, fetchFn: typeof fetch = fet
           data-version={agent.last_contact_ms && new Date(agent.last_contact_ms).toISOString()}
           hidden={hidden}
           tabIndex={-1}>
-          <th scope="row">{agent.name}</th>
+          <th scope="row">
+            {agent.name}
+            <Icon kind="agent" />
+          </th>
           <td>
             <span class="pill" data-tone={status.tone}>
               {status.label}
             </span>
           </td>
-          <td>
+          <td data-label="Last contact">
             <Stamp ms={agent.last_contact_ms} />
           </td>
         </tr>
@@ -103,13 +107,13 @@ export function initAgents(doc: Document = document, fetchFn: typeof fetch = fet
         mounted = true;
       }
       agents = status.agents;
+      pageTitle(doc, countLabel(agents.length, "agent") + " configured");
       renderAgents();
       if (previous) previous.restore();
     },
     unauthorized() {
       agents = [];
       main.replaceChildren();
-      draw(<h1>Agents</h1>, main);
     },
   });
 }

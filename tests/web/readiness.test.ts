@@ -295,10 +295,8 @@ describe("Readiness diagnostics", () => {
   it("respects pre-hydration SSR collapse when unready and moves focus to main on initial 403", async () => {
     const ui = createDomHarness("overview");
     ui.main.setAttribute("tabindex", "-1");
-    ui.main.insertAdjacentHTML(
-      "afterbegin",
-      `<section data-vigilo-monitor><details open><summary id="monitor-summary">Monitor Not ready</summary></details></section>`,
-    );
+    ui.main.querySelector("[data-vigilo-monitor]")!.innerHTML =
+      `<details open><summary id="monitor-summary">Monitor Not ready</summary></details>`;
     const status = { captured_at_ms: 3000, checks: [], agents: [], server };
     let forbid = false;
     const first = Promise.withResolvers<Response>();
@@ -330,10 +328,8 @@ describe("Readiness diagnostics", () => {
     // Initial 403 while SSR monitor holds focus before overview mounts falls back to main.
     const ui2 = createDomHarness("overview");
     ui2.main.setAttribute("tabindex", "-1");
-    ui2.main.insertAdjacentHTML(
-      "afterbegin",
-      `<section data-vigilo-monitor><details><summary id="monitor-summary">Monitor Ready</summary></details></section>`,
-    );
+    ui2.main.querySelector("[data-vigilo-monitor]")!.innerHTML =
+      `<details><summary id="monitor-summary">Monitor Ready</summary></details>`;
     ui2.main.querySelector<HTMLElement>("#monitor-summary")!.focus();
     forbid = true;
     const handle2 = initDashboard(document, async path => {

@@ -446,6 +446,10 @@ describe("Checks dashboard", () => {
       }
       expect(panel.querySelector("svg.chart-svg")).toBeNull();
       expect(panel.querySelector("svg.avail-svg")).not.toBeNull();
+      expect(panel.querySelector("details.chart-alt")?.textContent).toContain("Job failed: 1");
+      expect(panel.querySelector('[data-field="Run ID"]')?.textContent).toBe("1");
+      expect(panel.querySelector('[data-focus="source"]')?.getAttribute("href")).toBe("/sources?q=storage");
+      expect([...panel.querySelectorAll("thead th")].map(cell => cell.textContent)).toEqual(["Time", "Result", "Reason", "Run ID", "Evidence", "Detail"]);
       expect(panel.querySelector(".detail-grid")?.textContent).not.toContain("Duration");
       expect(panel.querySelector("tbody")?.textContent).not.toContain("0 ms");
       expect(harness.main.querySelector('tr[data-check-id="backup"]')?.textContent).not.toContain("0 ms");

@@ -8,9 +8,8 @@ import "go:time"
 import "storage"
 
 const CHECKS_CONTENT = "{{define \"content\"}}
-<h1>Checks</h1>
 {{if .Checks}}
-  <div class='table-scroll'>
+  <div class='table-scroll' tabindex='0'>
     <table>
       <thead>
         <tr>

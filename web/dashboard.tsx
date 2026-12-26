@@ -5,6 +5,7 @@ import { localTime, localizeTimes, relative } from "./time";
 import { type Incident, isIncidents, incidentTitle, overviewSources } from "./incident";
 import { inventory, type Inventory } from "./inventory";
 import { startLive } from "./live";
+import { countLabel, pageTitle } from "./shell";
 import { type Child, h } from "./dom";
 import {
   attemptOutcomeLabel,
@@ -58,12 +59,7 @@ export function initDashboard(doc: Document = document, fetchFn: typeof fetch = 
   const main = mainEl;
   localizeTimes(main);
 
-  const state: Inventory & { agents: AgentInfo[]; incidents: Incident[]; readiness: Readiness | null } = {
-    checks: [],
-    agents: [],
-    incidents: [],
-    readiness: null,
-  };
+  const state: Inventory & { agents: AgentInfo[]; incidents: Incident[] } = { checks: [], agents: [], incidents: [] };
   const sources = new Map<string, string | null>();
   const kinds = new Map<string, ReportKind>();
   let uptimeClock: UptimeClock | undefined;
@@ -78,13 +74,12 @@ export function initDashboard(doc: Document = document, fetchFn: typeof fetch = 
   const monitorBody = <div data-owner="monitor" />;
   const monitorDetails = doc.createElement("details");
   monitorDetails.append(monitorSummary, monitorBody);
-  const monitorSection = main.querySelector<HTMLElement>("[data-vigilo-monitor]") ?? (
-    <section data-vigilo-monitor="" aria-label="Monitor diagnostics" />
-  );
+  // Only administrators receive monitor diagnostics in the initial page.
+  const monitorSection = main.querySelector<HTMLElement>("[data-vigilo-monitor]");
   const markMonitorToggled = (event: Event) => {
     if (event.target instanceof Element && event.target.closest("#monitor-summary")) monitorToggled = true;
   };
-  monitorSection.addEventListener("click", markMonitorToggled);
+  monitorSection?.addEventListener("click", markMonitorToggled);
 
   const incidentsHost = <div data-vigilo-incidents="" />;
   const checkCount = <strong />;
@@ -143,7 +138,7 @@ export function initDashboard(doc: Document = document, fetchFn: typeof fetch = 
   );
 
   function updateMonitor(next: Readiness | null) {
-    state.readiness = next;
+    if (!monitorSection) return;
     if (!next) {
       renderedReadiness = "";
       renderedMonitorSummary = "";
@@ -275,12 +270,15 @@ export function initDashboard(doc: Document = document, fetchFn: typeof fetch = 
 
   function updateSummary(more: boolean) {
     const { checks, agents, incidents } = state;
+    pageTitle(doc, countLabel(checks.length, "check") + " · " + countLabel(agents.length, "agent"));
     const healthy = checks.filter((c) => checkGroup(c) === "up").length;
     const pending = checks.filter((c) => checkGroup(c) === "pending").length;
     const stale = checks.filter((c) => c.stale).length;
     const skipped = checks.filter((c) => c.latest?.outcome === "skipped").length;
     const failed = checks.filter((c) => c.latest?.outcome === "down").length;
-    checkCount.textContent = checks.length ? `${healthy} / ${checks.length}` : "No checks";
+    checkCount.parentElement!.hidden = !checks.length;
+    overview.querySelector<HTMLElement>(".metrics")!.hidden = !checks.length && !agents.length && !incidents.length;
+    checkCount.textContent = `${healthy} / ${checks.length}`;
     health.hidden = !checks.length;
     health.max = checks.length || 1;
     health.value = healthy;
@@ -295,7 +293,7 @@ export function initDashboard(doc: Document = document, fetchFn: typeof fetch = 
     pendingLink.toggleAttribute("hidden", !pending);
     pendingLink.textContent = pending ? pending + " pending" : "";
     incidentsCount.textContent = more ? "More than " + incidents.length : String(incidents.length);
-    incidentsCount.dataset.tone = incidents.length ? "bad" : "ok";
+    incidentsCount.dataset.tone = incidents.length ? "bad" : checks.length ? "ok" : "";
     const offline = agents.filter((a) => agentStatus(a) === "offline").length;
     const never = agents.filter((a) => agentStatus(a) === "never_seen").length;
     onlineCount.textContent = `${agents.length - offline - never} / ${agents.length}`;
@@ -354,12 +352,12 @@ export function initDashboard(doc: Document = document, fetchFn: typeof fetch = 
       uptimeEl.textContent = formatUptime(currentUptimeMs(uptimeClock, eff, nowMs));
     },
     unauthorized() {
+      groups.recent.clear();
       sources.clear();
       kinds.clear();
       renderedIncidents = "";
       renderedReadiness = "";
       renderedMonitorSummary = "";
-      state.readiness = null;
       state.incidents = [];
       state.checks = [];
       state.agents = [];
@@ -369,7 +367,7 @@ export function initDashboard(doc: Document = document, fetchFn: typeof fetch = 
       const [statusRes, firingRes, readinessRes] = await Promise.allSettled([
         load("/api/v1/status?view=summary", isStatus),
         load("/api/v1/incidents?state=firing&limit=3", isIncidents),
-        load("/api/v1/readiness", isReadiness, true),
+        monitorSection ? load("/api/v1/readiness", isReadiness, true) : null,
       ]);
       signal.throwIfAborted();
       if (readinessRes.status === "fulfilled") updateMonitor(readinessRes.value);
@@ -387,6 +385,7 @@ export function initDashboard(doc: Document = document, fetchFn: typeof fetch = 
       uptimeClock = syncUptimeClock(uptimeClock, status.server, Date.now());
       state.checks = status.checks;
       state.agents = status.agents;
+      groups.recent.update(load, signal, kinds);
       updateView(Boolean(firing.next_cursor));
       if (readinessRes.status === "rejected") throw readinessRes.reason;
     },

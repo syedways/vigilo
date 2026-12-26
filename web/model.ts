@@ -99,6 +99,7 @@ export const STATUS_GROUP_ORDER: readonly StatusGroup[] = ["attention", "pending
 export const UNGROUPED_KEY = "__ungrouped__";
 export const UNGROUPED_LABEL = "Ungrouped";
 export const MAX_HISTORY_SAMPLES = 500;
+export const RESULT_WINDOWS = [15, 30, 60, 90] as const;
 
 export function checkGroup(check: CheckInfo): StatusGroup {
   if (check.stale) return "attention";
@@ -306,6 +307,38 @@ export type Report = ReportResult & { source: string; check: string } & (
       }
   );
 
+function measurement(value: number, scale: number, unit: string, larger: string) {
+  const exact = `${value} ${unit}`;
+  return value < scale ? exact : `${Math.floor(value / scale)} ${larger} (${exact})`;
+}
+
+export function reportEvidence(report: Report) {
+  if (!report.collector)
+    return [report.stage, report.exit_status === undefined ? null : `exit ${report.exit_status}`]
+      .filter(Boolean)
+      .join(" ");
+  const { reason, evidence: data } = report;
+  if (!data) return reason;
+  switch (report.collector) {
+    case "systemd":
+      return [
+        reason,
+        data.load_state,
+        data.active_state,
+        data.result,
+        data.cpu_usage_ms !== undefined && `CPU time ${measurement(Number(data.cpu_usage_ms), 1000, "ms", "s")}`,
+        data.memory_current_bytes !== undefined &&
+          `memory ${measurement(Number(data.memory_current_bytes), 1048576, "B", "MiB")}`,
+      ]
+        .filter(Boolean)
+        .join(" ");
+    case "file":
+      return data.modified_at_ms === undefined ? reason : `${reason} modified ${data.modified_at_ms} ms`;
+    case "mount":
+      return [data.stage, reason].join(" ");
+  }
+}
+
 export function isCollector(value: unknown): value is Collector {
   return (collectors as readonly unknown[]).includes(value);
 }
@@ -504,15 +537,20 @@ function addRun(runs: Map<string, ReportResult>, key: string, result: ReportResu
 }
 
 // compare every available result for this check and source before deduplicating or dropping old rows.
-export function checkReports(detail: CheckDetail, known: ReportKind | undefined, samples: readonly (Sample | null)[]) {
+export function historyKind(source: string, known: ReportKind | undefined, samples: readonly (Sample | null)[]) {
   const runs = new Map<string, ReportResult>();
   for (const sample of samples) {
-    if (sample && sample.source !== detail.source) throw new Error("Invalid check source");
+    if (sample && sample.source !== source) throw new Error("Invalid check source");
     const result = sample?.result;
     if (!result) continue;
     known = mergeKind(known, result.collector ?? "job");
     if (!addRun(runs, runKey(result), result)) throw new Error("Conflicting run");
   }
+  return known;
+}
+
+export function checkReports(detail: CheckDetail, known: ReportKind | undefined, samples: readonly (Sample | null)[]) {
+  known = historyKind(detail.source, known, samples);
   if (known && known !== "job" && !detail.report_within_ms) throw new Error("Invalid report kind");
   return known;
 }
@@ -941,12 +979,16 @@ export function mergeHistorySamples(...pages: (readonly Sample[])[]): Sample[] {
   return merged;
 }
 
-export function summarizeSamples(samples: readonly Sample[]) {
-  // history arrives in descending row order, so reverse before the stable timestamp sort
-  const chronological = samples
+export function scoredSamples(samples: readonly Sample[]) {
+  // History arrives in descending row order. Reverse before the stable timestamp sort.
+  return samples
     .filter((s) => s.outcome !== "skipped")
     .reverse()
     .sort((a, b) => a.checked_at_ms - b.checked_at_ms);
+}
+
+export function summarizeSamples(samples: readonly Sample[]) {
+  const chronological = scoredSamples(samples);
   const latest = chronological.at(-1);
   let up = 0;
   const durations: number[] = [];

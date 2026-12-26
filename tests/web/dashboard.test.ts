@@ -2,6 +2,7 @@
 import { describe, expect, it } from "bun:test";
 import { initChecks } from "../../web/checks";
 import { initDashboard } from "../../web/dashboard";
+import { bindTheme } from "../../web/shell";
 import { rememberSelection } from "../../web/selection";
 import { axisTime, localTime } from "../../web/time";
 import {
@@ -65,6 +66,37 @@ import {
 } from "./fixtures";
 
 describe("Interactive dashboard", () => {
+  it("keeps the saved theme in sync across tabs and detaches listeners with the page", () => {
+    const ui = createDomHarness("overview");
+    const toggle = document.createElement("button");
+    toggle.className = "theme";
+    toggle.hidden = true;
+    document.body.prepend(toggle);
+    const controller = new AbortController();
+    const root = document.documentElement;
+    root.dataset.theme = "light";
+    try {
+      bindTheme(document, controller.signal);
+      expect(toggle.hidden).toBe(false);
+      expect(toggle.getAttribute("aria-pressed")).toBe("false");
+      toggle.click();
+      expect(root.dataset.theme).toBe("dark");
+      expect(localStorage.getItem("vigilo-theme")).toBe("dark");
+      localStorage.setItem("vigilo-theme", "light");
+      window.dispatchEvent(new StorageEvent("storage", { key: "vigilo-theme" }));
+      expect(root.dataset.theme).toBe("light");
+      expect(toggle.title).toBe("Use dark theme");
+      controller.abort();
+      toggle.click();
+      expect(root.dataset.theme).toBe("light");
+    } finally {
+      controller.abort();
+      delete root.dataset.theme;
+      localStorage.removeItem("vigilo-theme");
+      ui.restoreGlobal();
+    }
+  });
+
   it("requires strictly increasing ASCII check IDs and agent names", () => {
     const status = { captured_at_ms: 10, server, checks: [], agents: [] };
     for (const [ids, valid] of [
@@ -1094,7 +1126,7 @@ describe("Interactive dashboard", () => {
       await handle.refresh();
       expect(document.activeElement).toBe(scroller());
       expect(scroller().scrollLeft).toBe(60);
-      expect(checksHarness.main.querySelector(".charts-grid .chart-summary")?.textContent).toBe("1 of 2 passed at one observation time");
+      expect(checksHarness.main.querySelector(".charts-grid .chart-summary")?.textContent).toBe("1 of 2 passed at one observation time · 1 failed");
       apiHistoryPage1.samples[1]!.checked_at_ms = now - 15_000;
       const olderSample = apiHistoryPage1.samples[1]!;
       const duration = olderSample.duration_ms;

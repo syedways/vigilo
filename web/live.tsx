@@ -1,6 +1,7 @@
 /** @jsxRuntime classic */
 /** @jsx h */
 import { followRow } from "./selection";
+import { bindTheme, pageTitle } from "./shell";
 import { localTime, relativeTime } from "./time";
 import { h } from "./dom";
 import { type ConnectionState, deriveConnectionState, nextBackoffMs, selectStatusMessage } from "./model";
@@ -69,12 +70,14 @@ export function startLive(doc: Document, fetchFn: typeof fetch, view: LiveView) 
   let lastBanner = "";
   const lifecycle = new AbortController();
   const { signal: lifetime } = lifecycle;
+  bindTheme(doc, lifetime);
 
   const syncStatusUi = () => {
     const nowMs = Date.now();
     const eff = deriveConnectionState({ paused, conn: conn.kind, sinceMs: lastOkMs ?? connectedAt, nowMs });
     view.tick?.(eff, nowMs);
     const info = selectStatusMessage(eff, failures());
+    liveHost.dataset.state = eff;
     const last = lastOkMs;
     const show = last !== undefined && conn.kind !== "unauthorized";
     freshness.toggleAttribute("hidden", !show);
@@ -91,7 +94,10 @@ export function startLive(doc: Document, fetchFn: typeof fetch, view: LiveView) 
     pauseBtn.textContent = paused ? "Resume" : "Pause";
     pauseBtn.setAttribute("aria-pressed", String(paused));
 
-    const banner = info.banner ?? "";
+    const banner =
+      eff === "disconnected" && last === undefined
+        ? `Couldn’t load current monitoring data (retry #${failures()}). Select Refresh to try again.`
+        : (info.banner ?? "");
     bannerHost.hidden = !banner;
     if (banner) bannerHost.dataset.tone = info.tone;
     bannerHost.textContent = banner;
@@ -123,6 +129,8 @@ export function startLive(doc: Document, fetchFn: typeof fetch, view: LiveView) 
   function stopUnauthorized() {
     cancel();
     conn = { kind: "unauthorized" };
+    pageTitle(doc, "");
+    pillEl.removeAttribute("title");
     view.unauthorized();
     syncStatusUi();
   }

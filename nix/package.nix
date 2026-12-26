@@ -65,6 +65,7 @@ let
       ../src
       ../assets/go.mod
       ../assets/assets.go
+      ../assets/lookout
     ];
   };
   goEnv = ''

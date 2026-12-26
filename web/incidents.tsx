@@ -2,6 +2,7 @@
 /** @jsx h */
 /** @jsxFrag Fragment */
 import { rememberSelection, rememberView } from "./selection";
+import { pageTitle } from "./shell";
 import { localizeTimes, relative, time } from "./time";
 import { DataTable, limitList } from "./controls";
 import { Fragment, h } from "./dom";
@@ -147,7 +148,7 @@ function evidence(item: Evidence) {
   return (
     <>
       <strong data-field="reason">{reasonLabel(item.reason)}</strong>
-      {item.status_code && " HTTP " + item.status_code}
+      {item.status_code && <code class="response"> HTTP {item.status_code}</code>}
       {item.detail && <div data-field="detail">{item.detail}</div>}
       {notes(item)}
     </>
@@ -375,7 +376,7 @@ export function initIncidents(doc: Document = document, fetchFn: typeof fetch = 
   let params = new URL(win.location.href).searchParams;
   let pinned = Number(host.getAttribute("data-vigilo-incidents"));
   let signature = "";
-  let focusAfterNavigation = params.has("incident") ? "incident-detail" : "";
+  let focusAfterNavigation = "";
   const expanded = new Map<number, { count: number; controller: AbortController; panel: Element }>();
 
   let blocked = false;
@@ -518,7 +519,8 @@ export function initIncidents(doc: Document = document, fetchFn: typeof fetch = 
   }
 
   const loading = (
-    <div class="skeleton" role="status" aria-label="Loading incidents">
+    <div class="skeleton" role="status">
+      Loading incidents…
       <div />
       <div />
       <div />
@@ -536,6 +538,7 @@ export function initIncidents(doc: Document = document, fetchFn: typeof fetch = 
     stateInput.value = params.get("state") ?? "";
     pinned = 0;
     signature = "";
+    pageTitle(doc, "Incident history and actions");
     host.replaceChildren(loading);
     closeAttempts();
     focusAfterNavigation = focus;
@@ -583,139 +586,155 @@ export function initIncidents(doc: Document = document, fetchFn: typeof fetch = 
         data-owner={"detail:" + item.id}
         class="check-detail"
         aria-labelledby="incident-detail">
-        <div class="detail-header">
-          <h2 id="incident-detail" tabindex="-1">
-            #{item.id} {item.check_name}
-          </h2>
-          <span class="pill" data-tone={item.state === "firing" ? "bad" : "ok"}>
-            {label(item.state)}
-          </span>
-        </div>
-        <p class="detail-id">
-          <a id={"incident-check-" + item.id} href={"/checks?q=" + encodeURIComponent(item.check_id)}>
-            Find check <code>{item.check_id}</code>
-          </a>{" "}
-          <span>Source {item.source}</span>
-        </p>
-        <dl class="detail-grid">
-          <div>
-            <dt>Opened</dt>
-            <dd data-field="opened">{time(item.opened_at_ms)}</dd>
+        <div class="incident-facts panel">
+          <div class="detail-header">
+            <h2 id="incident-detail" tabindex="-1">
+              #{item.id} {item.check_name}
+            </h2>
+            <span class="pill" data-tone={item.state === "firing" ? "bad" : "ok"}>
+              {label(item.state)}
+            </span>
           </div>
-          <div>
-            <dt>Duration</dt>
-            <dd data-opened={item.recovered_at_ms === null ? item.opened_at_ms : null}>
-              {elapsed(item.opened_at_ms, item.recovered_at_ms ?? Date.now())}
-            </dd>
-          </div>
-          {item.last_success_at_ms != null && (
+          <p class="detail-id">
+            <a id={"incident-check-" + item.id} href={"/checks?q=" + encodeURIComponent(item.check_id)}>
+              Find check <code>{item.check_id}</code>
+            </a>{" "}
+            <span>
+              Source{" "}
+              {item.source === "server" ? (
+                "Vigilo server"
+              ) : (
+                <a id={"incident-source-" + item.id} href={"/sources?q=" + encodeURIComponent(item.source)}>
+                  {item.source}
+                </a>
+              )}
+            </span>
+          </p>
+          <dl class="detail-grid">
             <div>
-              <dt>Last success</dt>
-              <dd data-field="last_success">{time(item.last_success_at_ms)}</dd>
+              <dt>Opened</dt>
+              <dd data-field="opened">{time(item.opened_at_ms)}</dd>
             </div>
-          )}
-          {item.next_reminder_at_ms != null && (
             <div>
-              <dt>Next reminder</dt>
-              <dd data-field="next_reminder">{time(item.next_reminder_at_ms)}</dd>
+              <dt>Duration</dt>
+              <dd data-opened={item.recovered_at_ms === null ? item.opened_at_ms : null}>
+                {elapsed(item.opened_at_ms, item.recovered_at_ms ?? Date.now())}
+              </dd>
             </div>
-          )}
-          {item.recovered_at_ms != null && (
-            <div>
-              <dt>Recovered</dt>
-              <dd data-field="recovered">{time(item.recovered_at_ms)}</dd>
-            </div>
-          )}
-          <div>
-            <dt>Last evidence</dt>
-            <dd data-field="last_evidence">{time(item.last_evidence_at_ms)}</dd>
-          </div>
-        </dl>
-        <div data-owner={"diagnostic:" + item.id + ":" + item.last_evidence_at_ms}>
-          <p>{counters(item)}</p>
-          {evidence(item)}
-        </div>
-        {(transitions.transitions.length > 0 || params.has("transition_cursor")) && (
-          <>
-            <h3 id="transitions" tabindex="-1">
-              Transitions
-            </h3>
-            {pager("transitions", "transition_cursor", transitions.next_cursor)}
-            {transitions.transitions.length ? (
-              <ol class="timeline" data-list="transitions">
-                {transitions.transitions.toReversed().map((step) => (
-                  <li data-owner={"transition:" + step.id}>
-                    <strong>
-                      {label(step.from_state)} → {label(step.to_state)}
-                    </strong>{" "}
-                    {time(step.occurred_at_ms)}
-                    <div>
-                      {counters(step)} <span>{step.source}</span>
-                    </div>
-                    {evidence(step)}
-                  </li>
-                ))}
-              </ol>
-            ) : (
-              <p>No {params.get("transition_cursor") && "older "}transitions recorded.</p>
+            {item.last_success_at_ms != null && (
+              <div>
+                <dt>Last success</dt>
+                <dd data-field="last_success">{time(item.last_success_at_ms)}</dd>
+              </div>
             )}
-          </>
-        )}
-        {(notifications.notifications.length > 0 || params.has("notif_cursor")) && (
-          <>
-            <h3 id="notifications" tabindex="-1">
-              Notifications
-            </h3>
-            {pager("notifications", "notif_cursor", notifications.next_cursor)}
-            {!notifications.notifications.length && (
-              <p>No {params.get("notif_cursor") && "older "}notifications recorded.</p>
+            {item.next_reminder_at_ms != null && (
+              <div>
+                <dt>Next reminder</dt>
+                <dd data-field="next_reminder">{time(item.next_reminder_at_ms)}</dd>
+              </div>
             )}
-            <div data-list="notifications">
-              {notifications.notifications.map((n) => {
-                return (
+            {item.recovered_at_ms != null && (
+              <div>
+                <dt>Recovered</dt>
+                <dd data-field="recovered">{time(item.recovered_at_ms)}</dd>
+              </div>
+            )}
+            <div>
+              <dt>Last evidence</dt>
+              <dd data-field="last_evidence">{time(item.last_evidence_at_ms)}</dd>
+            </div>
+          </dl>
+          <div class="diagnostic" data-owner={"diagnostic:" + item.id + ":" + item.last_evidence_at_ms}>
+            <p>Consecutive results · {counters(item)}</p>
+            {item.reason && <p>Failure evidence</p>}
+            {evidence(item)}
+          </div>
+        </div>
+        <div class="incident-events panel">
+          {transitions.transitions.length > 0 || params.has("transition_cursor") ? (
+            <>
+              <h3 id="transitions" tabindex="-1">
+                Transitions
+              </h3>
+              {pager("transitions", "transition_cursor", transitions.next_cursor)}
+              {transitions.transitions.length ? (
+                <ol class="timeline" data-list="transitions">
+                  {transitions.transitions.toReversed().map((step) => (
+                    <li data-owner={"transition:" + step.id} data-state={step.to_state}>
+                      <strong>
+                        {label(step.from_state)} → {label(step.to_state)}
+                      </strong>{" "}
+                      {time(step.occurred_at_ms)}
+                      <div>
+                        {counters(step)} <span>{step.source}</span>
+                      </div>
+                      {evidence(step)}
+                    </li>
+                  ))}
+                </ol>
+              ) : (
+                <p>No {params.get("transition_cursor") && "older "}transitions recorded.</p>
+              )}
+            </>
+          ) : (
+            <p>No transitions recorded.</p>
+          )}
+          {(notifications.notifications.length > 0 || params.has("notif_cursor")) && (
+            <>
+              <h3 id="notifications" tabindex="-1">
+                Notifications
+              </h3>
+              {pager("notifications", "notif_cursor", notifications.next_cursor)}
+              {!notifications.notifications.length && (
+                <p>No {params.get("notif_cursor") && "older "}notifications recorded.</p>
+              )}
+              <div data-list="notifications">
+                {notifications.notifications.map((n) => {
+                  return (
+                    <article
+                      class="event"
+                      data-owner={"notification:" + n.id}
+                      data-notification={identityOf(n)}
+                      data-attention={n.status === "failed" || (n.attempt_count > 0 && n.status !== "sent")}>
+                      <div>
+                        <strong>{n.destination}</strong> <span>{label(n.destination_kind)}</span>{" "}
+                        <span>{label(n.event_kind)}</span> {actionStatus(n)}
+                      </div>
+                      {n.next_attempt_at_ms != null && <div>Next attempt {time(n.next_attempt_at_ms)}</div>}
+                      <div data-owner={"result:" + n.id + ":" + n.attempt_count}>
+                        {httpResult(n.last_status_code, n.last_error)}
+                      </div>
+                      {attemptHistory(n)}
+                    </article>
+                  );
+                })}
+              </div>
+            </>
+          )}
+          {(automations.automations.length > 0 || params.has("automation_cursor")) && (
+            <>
+              <h3 id="automations" tabindex="-1">
+                Automations
+              </h3>
+              {pager("automations", "automation_cursor", automations.next_cursor)}
+              {!automations.automations.length && (
+                <p>No {params.get("automation_cursor") && "older "}automations recorded.</p>
+              )}
+              <div data-list="automations">
+                {automations.automations.map((a) => (
                   <article
+                    data-owner={"automation:" + a.id}
                     class="event"
-                    data-owner={"notification:" + n.id}
-                    data-notification={identityOf(n)}
-                    data-attention={n.status === "failed" || (n.attempt_count > 0 && n.status !== "sent")}>
-                    <div>
-                      <strong>{n.destination}</strong> <span>{label(n.destination_kind)}</span>{" "}
-                      <span>{label(n.event_kind)}</span> {actionStatus(n)}
-                    </div>
-                    {n.next_attempt_at_ms != null && <div>Next attempt {time(n.next_attempt_at_ms)}</div>}
-                    <div data-owner={"result:" + n.id + ":" + n.attempt_count}>
-                      {httpResult(n.last_status_code, n.last_error)}
-                    </div>
-                    {attemptHistory(n)}
+                    data-attention={["failed", "uncertain", "abandoned"].includes(a.status)}>
+                    <strong>{a.automation}</strong> <span>{label(a.kind)}</span> {actionStatus(a)}
+                    {a.attempted_at_ms != null && <div>Attempted {time(a.attempted_at_ms)}</div>}
+                    {result(a)}
                   </article>
-                );
-              })}
-            </div>
-          </>
-        )}
-        {(automations.automations.length > 0 || params.has("automation_cursor")) && (
-          <>
-            <h3 id="automations" tabindex="-1">
-              Automations
-            </h3>
-            {pager("automations", "automation_cursor", automations.next_cursor)}
-            {!automations.automations.length && (
-              <p>No {params.get("automation_cursor") && "older "}automations recorded.</p>
-            )}
-            <div data-list="automations">
-              {automations.automations.map((a) => (
-                <article
-                  data-owner={"automation:" + a.id}
-                  class="event"
-                  data-attention={["failed", "uncertain", "abandoned"].includes(a.status)}>
-                  <strong>{a.automation}</strong> <span>{label(a.kind)}</span> {actionStatus(a)}
-                  {a.attempted_at_ms != null && <div>Attempted {time(a.attempted_at_ms)}</div>}
-                  {result(a)}
-                </article>
-              ))}
-            </div>
-          </>
-        )}
+                ))}
+              </div>
+            </>
+          )}
+        </div>
       </section>
     );
   }
@@ -727,6 +746,7 @@ export function initIncidents(doc: Document = document, fetchFn: typeof fetch = 
     const state = params.get("state");
     const cursor = params.get("cursor");
     const labels = new Map(summary.summaries.map((row) => [row.incident_id, countsLabel(row.counts)]));
+    const selected = params.has("incident") && detail?.item;
     const attention = new Set(
       summary.summaries
         .filter(({ counts: c }) => c.failed || c.automation_failed || c.automation_uncertain || c.automation_abandoned)
@@ -736,6 +756,13 @@ export function initIncidents(doc: Document = document, fetchFn: typeof fetch = 
     const restore = rememberView(host, "#incident-list");
     // Browsers reset scroll offsets when the open panels are reparented.
     const offsets = Array.from(host.querySelectorAll("[id^=history-]"), (el) => [el, el.scrollLeft] as const);
+    pageTitle(
+      doc,
+      selected ? selected.check_name + " · " + label(selected.state) : "Incident history and actions",
+      selected
+        ? { title: "Incident #" + selected.id, back: "/incidents" + query({ state, check, cursor }) }
+        : undefined,
+    );
     const focusId = active && host.contains(active) ? active.getAttribute("id") : null;
     // Retain only disclosures that were visible before this poll. Respect “Show less”.
     const visible = new Set(
@@ -753,10 +780,18 @@ export function initIncidents(doc: Document = document, fetchFn: typeof fetch = 
             <strong>Dry-run mode</strong> Notifications and automations are recorded only.
           </p>
         )}
+        {selected && historyRows(detail)}
         <div id="incident-list" tabindex="-1">
+          {(state || cursor) && <h2>Incident history</h2>}
           {cursor && link(query({ check, state }), "Latest incidents", "latest")}
           {!labels.size &&
-            (detail ? <p>No incidents on this page.</p> : <p>No {cursor && "older "}incidents recorded.</p>)}
+            (detail || cursor ? (
+              <p>No incidents on this page.</p>
+            ) : check || state ? (
+              <p>No incidents match the active filters.</p>
+            ) : (
+              <p>No incidents recorded.</p>
+            ))}
           {lists.map(({ filter, incidents, next_cursor }) => {
             const title = filter ? label(filter).toLowerCase() + " incidents" : "incidents";
             return (
@@ -778,19 +813,21 @@ export function initIncidents(doc: Document = document, fetchFn: typeof fetch = 
                             "incident-detail",
                             pinned === i.id,
                           )}
-                          {!filter && (
-                            <span class="pill" data-tone={i.state === "firing" ? "bad" : "ok"}>
-                              {label(i.state)}
-                            </span>
-                          )}
+                          <span class="pill" data-tone={i.state === "firing" ? "bad" : "ok"}>
+                            {label(i.state)}
+                          </span>
                         </div>
                         <div data-owner={"evidence:" + i.id + ":" + i.last_evidence_at_ms}>
+                          {i.status_code && <code class="response">HTTP {i.status_code}</code>}
                           <span data-field="reason">{reasonLabel(i.reason)}</span>
                           {notes(i)}
                           <div>{labels.get(i.id)}</div>
                         </div>
                         <div class="card-label">
                           <div>Opened {relative(i.opened_at_ms, "opened-" + i.id)}</div>
+                          {i.recovered_at_ms != null && (
+                            <div>Duration {elapsed(i.opened_at_ms, i.recovered_at_ms)}</div>
+                          )}
                           {i.recovered_at_ms != null && (
                             <div>Recovered {relative(i.recovered_at_ms, "recovered-" + i.id)}</div>
                           )}
@@ -812,7 +849,7 @@ export function initIncidents(doc: Document = document, fetchFn: typeof fetch = 
             );
           })}
         </div>
-        {detail && historyRows(detail)}
+        {!selected && detail && historyRows(detail)}
         {silences.length > 0 && <h2>Maintenance silences</h2>}
         <div data-list="silences">
           {silences.map((s) => (
@@ -868,7 +905,7 @@ export function initIncidents(doc: Document = document, fetchFn: typeof fetch = 
     unauthorized() {
       closeAttempts();
       signature = "";
-      main.replaceChildren(<h1>Incidents</h1>);
+      main.replaceChildren();
     },
     async update(load, signal) {
       if (retry.isConnected) retry.replaceWith(loading);

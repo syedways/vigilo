@@ -45,7 +45,7 @@ export function createDomHarness(initialPage: "overview" | "checks" | "agents" |
     <div data-vigilo-live></div><div data-vigilo-announce></div><div data-vigilo-banner hidden></div>
     <main data-vigilo-page="${initialPage}">
       ${initialPage === "overview"
-        ? '<div data-vigilo-overview></div><footer data-vigilo-server-meta><dl><dt>Uptime</dt><dd>0s</dd></dl></footer>'
+        ? '<section data-vigilo-monitor></section><div data-vigilo-overview></div><footer data-vigilo-server-meta><dl><dt>Uptime</dt><dd>0s</dd></dl></footer>'
         : initialPage === "incidents"
         ? '<form><input name="check"><select name="state"><option value=""></option><option>recovered</option><option>firing</option></select></form><div data-vigilo-incidents></div>'
         : '<div class="table-scroll"></div>'}
