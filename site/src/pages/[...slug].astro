@@ -70,7 +70,7 @@ const socialImage = entry.data.socialImage ?? ogImageUrl;
   entryId={entry.id}
 >
   {currentSlug === "/" ? (
-    <Home aiGenerated={entry.data.aiGenerated}><Content components={components} /></Home>
+    <Home><Content components={components} /></Home>
   ) : (
     <Content components={components} />
   )}
