@@ -326,13 +326,17 @@ describe("Check history", () => {
     const { refresh, recent, older, requests } = startHistory(ui);
     recent.next_cursor = "retry";
     recent.samples = Array.from({ length: 10 }, (_, i) => ({ ...failureSample, checked_at_ms: now - i * 1000 }));
-    older.samples = [{ ...failureSample, checked_at_ms: now - 20_000 }];
+    older.samples = [{ ...failureSample, checked_at_ms: now - 20_000, duration_ms: 187 }];
     older.next_cursor = "another";
     await refresh();
     const olderButton = ui.get<HTMLButtonElement>(".history-actions button");
     olderButton.focus();
     await clickAndWait(olderButton);
     expect(ui.main.querySelectorAll("[data-vigilo-history] tbody tr:not([hidden])")).toHaveLength(11);
+    const durations = ui.get("figure:has(svg.chart-svg)");
+    expect(get(".chart-summary", durations).textContent).toBe("No successful probes");
+    expect(durations.querySelectorAll('rect.chart-point[data-tone="bad"]')).toHaveLength(11);
+    expect(get(".chart-axis", durations).textContent).toBe("200 ms");
     expect(document.activeElement).toBe(ui.main.querySelector(".history-actions button"));
     ui.get(".history-actions button").click();
     expect(ui.get(".history-actions button").textContent).toBe("Loading…");
