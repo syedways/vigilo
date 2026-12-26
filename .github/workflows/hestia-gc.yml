@@ -1,0 +1,35 @@
+name: Nix cache GC
+
+on:
+  schedule:
+    - cron: "23 3 * * *"
+  workflow_dispatch:
+    inputs:
+      dry-run:
+        description: Preview changes without modifying the cache
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+# Repacking and deleting cache entries must not overlap another GC run.
+concurrency:
+  group: hestia-gc
+  cancel-in-progress: false
+
+jobs:
+  gc:
+    name: Maintain the Nix cache
+    if: ${{ github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      actions: write # Delete obsolete Hestia cache entries.
+    steps:
+      - name: Collect unused Nix cache entries
+        uses: Mic92/hestia/gc@3810628b712e04690a9b526954d6036ed3240410 # v3.2.0
+        with:
+          version: v3.2.0
+          dry-run: ${{ inputs.dry-run }}
