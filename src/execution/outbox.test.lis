@@ -1,4 +1,5 @@
 import "go:context"
+import "go:database/sql"
 import "go:errors"
 
 import "agent"
@@ -184,27 +185,45 @@ fn draining_the_journal_reports_remaining_work() -> Result<(), error> {
   Ok(())
 }
 
+fn seed_pending_reports(db: mut Ref<sql.DB>, count: int) -> Result<(), error> {
+  let mut tx = db.Begin()?
+  defer tx.Rollback()
+  let _ = tx.Exec(
+    "WITH RECURSIVE ids(i) AS (VALUES(0) UNION ALL SELECT i+1 FROM ids LIMIT ?)
+     INSERT INTO attempts(run,task_id,trigger_id,revision,unit,deadline_ms,outcome,cleanup)
+     SELECT i, 'nas', i, 'v1', 'job-'||i||'.service', 2000, 'refused', 'cleaned' FROM ids",
+    count,
+  )?
+  let _ = tx.Exec(
+    "INSERT INTO outbox(run,source,check_id) SELECT run,task_id,'status' FROM attempts",
+  )?
+  for i in 0..count {
+    let id = f"{i}"
+    let run = Request { task_id: "nas", trigger: id, ..request(id) }
+    record(tx, run, Outcome.Refused, None)?
+  }
+  tx.Commit()
+}
+
 #[test]
 fn full_outbox_preserves_the_unadmitted_trigger_and_other_sources() -> Result<(), error> {
   let (path, cleanup) = journal_path()?
   defer cleanup()
   let mut db = open(path)?
   defer db.Close()
+  seed_pending_reports(db, 255)?
   let admit = |source: string, id: string| {
     let run = Request { task_id: source, trigger: id, ..request(id) }
     let target = Destination { source, check: "status" }
     reserve_with(db, run, Some(target), || Ok(1000))
   }
-  for i in 0..256 {
-    let id = f"run-{i}"
-    let assert Ok(Reservation.Reserved) = admit("nas", id)
-    let _ = finish(db, id, Outcome.Refused, 1100)?
-    cleaned(db, id)?
-  }
+  let assert Ok(Reservation.Reserved) = admit("nas", "last")
+  let assert Ok(Outcome.Refused) = finish(db, "last", Outcome.Refused, 1100)
+  cleaned(db, "last")?
   let assert Ok(Reservation.OutboxFull) = admit("nas", "retry")
   assert get(db, "retry").is_err()
   let assert Ok(Reservation.Reserved) = admit("other", "other")
-  let _ = forward(context.Background(), db, |_, _| Ok(()))
+  assert forward(context.Background(), db, |_, _| Ok(())).is_err()
   let assert Ok(Reservation.Reserved) = admit("nas", "retry")
   Ok(())
 }

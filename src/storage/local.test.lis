@@ -14,6 +14,10 @@ fn local_check() -> Job {
 }
 
 fn observed_mount(run_id: string, offset: int64, outcome: string) -> Job {
+  mount_run(local_check(), run_id, offset, outcome)
+}
+
+fn mount_run(job: Job, run_id: string, offset: int64, outcome: string) -> Job {
   let data = match outcome {
     "healthy" => agent.ReportData.Mount { reason: "mounted", stage: "mount" },
     "unavailable" => agent.ReportData.Unavailable {
@@ -22,7 +26,6 @@ fn observed_mount(run_id: string, offset: int64, outcome: string) -> Job {
     },
     _ => agent.ReportData.Mount { reason: "not_mounted", stage: "mount" },
   }
-  let job = local_check()
   let report = agent.Report {
     source: job.source,
     check: job.id,
@@ -507,8 +510,7 @@ fn local_deadlines(report_ms: int64, success_ms: Option<int64>) -> Job {
 }
 
 fn local_success(job: Job, offset: int64) -> Job {
-  let run = observed_mount(f"ok-{offset}", offset, "healthy")
-  Job { results: run.results, ..job }
+  mount_run(job, f"ok-{offset}", offset, "healthy")
 }
 
 #[test]
@@ -598,6 +600,7 @@ fn local_cutoffs_survive_overdue_duration_changes_on_restart(
   defer {
     let _ = os.RemoveAll(dir)
   }
+  let path = filepath.Join(dir, "deadlines.db")
   let short = local_deadlines(1000, None)
   let long = local_deadlines(2000, None)
   let both = local_deadlines(1000, Some(1000))
@@ -613,11 +616,12 @@ fn local_cutoffs_survive_overdue_duration_changes_on_restart(
   ] {
     for scan in [false, true] {
       case += 1
+      let id = f"volume-{case}"
       verify_changed_local_deadline(
         t,
-        filepath.Join(dir, f"{case}.db"),
-        initial,
-        changed,
+        path,
+        Job { id, ..initial },
+        Job { id, ..changed },
         remaining,
         scan,
       )?
