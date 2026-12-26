@@ -112,6 +112,12 @@ run = ["bun fmt --check", "bun lint --max-warnings 0 ."]
 description = "Install the pinned test dependencies"
 run = "bun install --cwd tests --frozen-lockfile --ignore-scripts"
 
+[tasks."test:check"]
+depends = ["web:deps", "test:deps"]
+description = "Check types and lint the tests and TypeScript tools"
+dir = "{{config_root}}/tests"
+run = "bun lint --tsconfig tsconfig.json --max-warnings 0 . ../tools/*.ts"
+
 [tasks."web:test"]
 depends = ["web:deps", "test:deps"]
 description = "Run dashboard frontend unit tests without building Vigilo"

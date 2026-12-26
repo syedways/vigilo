@@ -1,13 +1,12 @@
 import { expect, it } from "bun:test";
-import { mkdtempDisposable } from "node:fs/promises";
 import { join } from "node:path";
-import { fixturePrefix, runVigilo } from "./fixtures";
+import { temporaryDirectory, runVigilo } from "./fixtures";
 
 const example = join(import.meta.dir, "../site/src/examples/source.toml");
 const show = (path: string) => JSON.parse(runVigilo(["config", "show", path]).stdout);
 
 it("exports the documented source without requiring access to inputs or credentials", async () => {
-  await using fixture = await mkdtempDisposable(fixturePrefix);
+  await using fixture = await temporaryDirectory();
   runVigilo(["config", "check", example]);
   const checks = show(example);
   expect(Object.keys(checks)).toEqual(["nas-backup", "nas-nginx", "nas-snapshot", "nas-storage"]);
@@ -25,7 +24,7 @@ it("exports the documented source without requiring access to inputs or credenti
 });
 
 it("uses the declared identity and defaults when collecting offline", async () => {
-  await using fixture = await mkdtempDisposable(fixturePrefix);
+  await using fixture = await temporaryDirectory();
   const file = join(fixture.path, "local.toml");
   await Bun.write(file, `[source]
 id = "box"
@@ -56,7 +55,7 @@ read_only_paths = ["/data/private"]
 });
 
 it("rejects ambiguous declarations and invalid schedules without reading secrets", async () => {
-  await using fixture = await mkdtempDisposable(fixturePrefix);
+  await using fixture = await temporaryDirectory();
   const file = join(fixture.path, "invalid.toml");
   const service = "[checks.web]\nservice = 'web.service'\n";
   for (const bad of [
@@ -84,7 +83,7 @@ it("rejects ambiguous declarations and invalid schedules without reading secrets
 });
 
 it("resolves dependencies only when the server has the complete inventory", async () => {
-  await using fixture = await mkdtempDisposable(fixturePrefix);
+  await using fixture = await temporaryDirectory();
   const file = join(fixture.path, "plan.toml");
   await Bun.write(file, "[checks.x]\nfile = '/data/private'\ndepends_on = ['gateway']\n");
   const exported = runVigilo(["config", "export", file]).stdout;
@@ -96,7 +95,7 @@ it("resolves dependencies only when the server has the complete inventory", asyn
 });
 
 it("keeps local script names independent of the reported identity", async () => {
-  await using fixture = await mkdtempDisposable(fixturePrefix);
+  await using fixture = await temporaryDirectory();
   const file = join(fixture.path, "checks.toml");
   const name = "a".repeat(64);
   const id = "b".repeat(128);

@@ -1,7 +1,7 @@
 import { expect, it } from "bun:test";
-import { mkdtempDisposable, writeFile } from "node:fs/promises";
+import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { binary, fixturePrefix, runVigilo, testTimeoutMs } from "./fixtures";
+import { binary, temporaryDirectory, runVigilo, testTimeoutMs } from "./fixtures";
 
 const service = `LoadState=loaded
 ActiveState=inactive
@@ -10,7 +10,7 @@ Result=success
 ExecMainStartTimestampMonotonic=42`;
 
 it("checks just one unit locally and bounds systemctl output", async () => {
-  await using fixture = await mkdtempDisposable(fixturePrefix);
+  await using fixture = await temporaryDirectory();
   const unit = "copy@east.service";
   const args = ["--system", "--no-pager", "--no-ask-password", "show",
     "--property=LoadState,ActiveState,Type,Result,ExecMainStartTimestampMonotonic,CPUUsageNSec,MemoryCurrent", "--", unit];

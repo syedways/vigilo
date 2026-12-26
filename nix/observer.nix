@@ -278,6 +278,24 @@ in
         expected_id = f"incident:{inc_id}:{kind}:independent"
         assert event["event_id"] == expected_id, (expected_id, event)
 
+    def assert_quiet_at(at_ms, count):
+        # Wait for a full evaluation after stepping the observer's clock.
+        at_s = at_ms // 1000
+        observer.succeed(f"date -s '@{at_s}'", timeout=timeout)
+        run_helper(observer, "wait-readiness", "evaluated-at", at_s * 1000)
+        events = run_helper(observer, "events")
+        assert len(events) == count, events
+
+    def open_outage(last_obs_ms, count):
+        observer.succeed(f"date -s '@{(last_obs_ms + 305_000) // 1000}'", timeout=timeout)
+        events = run_helper(observer, "wait-events", count)
+        assert len(events) == count, events
+        event = events[-1]
+        incident = event["payload"]["incident"]
+        assert_event(event, incident["id"], "open")
+        assert incident["reason"] == "missing_report", event
+        return incident["id"]
+
     start_all()
     for node in (observer, primary):
         node.wait_for_unit("vigilo-server.service", timeout=timeout)
@@ -298,23 +316,17 @@ in
         run_helper(primary, "control-post", "stall")
         stalled = run_helper(primary, "wait-readiness", "stalled")
         run_helper(primary, "readiness-access", 503, "not ready\n")
-        run_helper(observer, "wait-reachability", "down", 503)
         stalled_next = run_helper(primary, "wait-readiness", "stalled-next", stalled["sampled_at_ms"])
         last_obs_ms = observer_progress_ms()
         assert last_obs_ms < stalled["sampled_at_ms"], (last_obs_ms, stalled)
         run_helper(primary, "wait-readiness", "stalled-next", stalled_next["sampled_at_ms"])
+        # The observer probes independently while the primary publishes both samples.
+        run_helper(observer, "wait-reachability", "down", 503)
         assert observer_progress_ms() == last_obs_ms
 
-        before_deadline_s = (last_obs_ms + 290_000) // 1000
-        observer.succeed(f"date -s '@{before_deadline_s}'", timeout=timeout)
-        run_helper(observer, "wait-readiness", "evaluated-at", before_deadline_s * 1000)
-        assert run_helper(observer, "events") == []
+        assert_quiet_at(last_obs_ms + 290_000, 0)
 
-        observer.succeed(f"date -s '@{(last_obs_ms + 305_000) // 1000}'", timeout=timeout)
-        events = run_helper(observer, "wait-events", 1)
-        inc1 = events[0]["payload"]["incident"]["id"]
-        assert_event(events[0], inc1, "open")
-        assert events[0]["payload"]["incident"]["reason"] == "missing_report", events[0]
+        inc1 = open_outage(last_obs_ms, 1)
 
         sync_for_recovery()
         run_helper(primary, "control-post", "release")
@@ -337,10 +349,7 @@ in
         last_obs_ms = observer_progress_ms()
         assert last_obs_ms < blocked["sampled_at_ms"], (last_obs_ms, blocked)
 
-        observer.succeed(f"date -s '@{(last_obs_ms + 305_000) // 1000}'", timeout=timeout)
-        events = run_helper(observer, "wait-events", 3)
-        inc2 = events[2]["payload"]["incident"]["id"]
-        assert_event(events[2], inc2, "open")
+        inc2 = open_outage(last_obs_ms, 3)
 
         sync_for_recovery()
         primary.succeed("touch /tmp/lock-release", timeout=timeout)
@@ -369,43 +378,34 @@ in
 
     with subtest("stopped primary VM triggers five-minute outage, six-hour reminder limit, and recovery"):
         primary.shutdown()
-        run_helper(observer, "wait-reachability", "down")
         last_obs_ms = observer_progress_ms()
-        before_deadline_s = (last_obs_ms + 290_000) // 1000
-        observer.succeed(f"date -s '@{before_deadline_s}'", timeout=timeout)
-        run_helper(observer, "wait-readiness", "evaluated-at", before_deadline_s * 1000)
-        assert len(run_helper(observer, "events")) == 4
+        # Let the reachability probe run during the pre-deadline evaluations.
+        assert_quiet_at(last_obs_ms + 290_000, 4)
+        run_helper(observer, "wait-reachability", "down")
+        assert observer_progress_ms() == last_obs_ms
 
-        observer.succeed(f"date -s '@{(last_obs_ms + 305_000) // 1000}'", timeout=timeout)
-        events = run_helper(observer, "wait-events", 5)
-        inc3 = events[4]["payload"]["incident"]["id"]
-        assert_event(events[4], inc3, "open")
+        inc3 = open_outage(last_obs_ms, 5)
 
         inc3_row = run_helper(observer, "get", f"/api/v1/incidents/{inc3}")
         opened_at = inc3_row["opened_at_ms"]
         assert inc3_row["next_reminder_at_ms"] == opened_at + 21_600_000, inc3_row
 
-        before_rem_s = (opened_at + 21_600_000 - 30_000) // 1000
-        observer.succeed(f"date -s '@{before_rem_s}'", timeout=timeout)
-        run_helper(observer, "wait-readiness", "evaluated-at", before_rem_s * 1000)
-        assert len(run_helper(observer, "events")) == 5
+        assert_quiet_at(opened_at + 21_600_000 - 30_000, 5)
 
         observer.succeed(f"date -s '@{(opened_at + 21_600_000 + 5_000) // 1000}'", timeout=timeout)
         events = run_helper(observer, "wait-events", 6)
         assert_event(events[5], inc3, "reminder:1")
 
+        # Start the cold boot as soon as the first reminder arrives. Keep the
+        # observer away from the next deadline until the primary is ready.
+        primary.start()
         inc3_after = run_helper(observer, "get", f"/api/v1/incidents/{inc3}")
         next_rem = inc3_after["next_reminder_at_ms"]
         assert next_rem is not None and next_rem >= opened_at + 43_200_000, inc3_after
-        # boot primary before approaching the next reminder deadline so cold boot cannot trigger reminder:2.
-        primary.start()
         primary.wait_for_unit("vigilo-server.service", timeout=timeout)
         primary.wait_for_open_port(8443, timeout=timeout)
         primary.wait_for_file("/run/vigilo-drill.sock", timeout=timeout)
-        before_rem2_s = (next_rem - 30_000) // 1000
-        observer.succeed(f"date -s '@{before_rem2_s}'", timeout=timeout)
-        run_helper(observer, "wait-readiness", "evaluated-at", before_rem2_s * 1000)
-        assert len(run_helper(observer, "events")) == 6
+        assert_quiet_at(next_rem - 30_000, 6)
 
         sync_for_recovery()
         events = run_helper(observer, "wait-events", 7)
@@ -416,13 +416,9 @@ in
         primary.block()
         run_helper(primary, "readiness-access", 200, "ok\n")
         last_obs_ms = observer_progress_ms()
+        # Local sampling continues while the observer detects the missing report.
+        inc4 = open_outage(last_obs_ms, 8)
         run_helper(primary, "wait-readiness", "sampled-after", last_obs_ms)
-
-        observer.succeed(f"date -s '@{(last_obs_ms + 305_000) // 1000}'", timeout=timeout)
-        events = run_helper(observer, "wait-events", 8)
-        inc4 = events[7]["payload"]["incident"]["id"]
-        assert_event(events[7], inc4, "open")
-        run_helper(observer, "wait-reachability", "down")
         inc4_opened = run_helper(observer, "get", f"/api/v1/incidents/{inc4}")["opened_at_ms"]
 
         sync_for_recovery()
@@ -430,6 +426,7 @@ in
         # wait for an in-flight or post-cutover heartbeat send to fail while blocked so no stale pre-cutover attempt remains in flight.
         failures = run_helper(primary, "heartbeat-failures")
         run_helper(primary, "wait-heartbeat-failure", failures + 1)
+        run_helper(observer, "wait-reachability", "down")
         primary.unblock()
         events = run_helper(observer, "wait-events", 9)
         assert_event(events[8], inc4, "recover")

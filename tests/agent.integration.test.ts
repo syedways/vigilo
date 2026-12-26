@@ -1,14 +1,15 @@
-import { Database } from "bun:sqlite";
 import { expect, it } from "bun:test";
 import { randomBytes } from "node:crypto";
-import { mkdtempDisposable } from "node:fs/promises";
 import { join } from "node:path";
-import { checkProcess, checkServer, fixturePrefix, request, runVigilo, testTimeoutMs, writeConfig, writeToml } from "./fixtures";
+import {
+  checkProcess, checkServer, openServerDatabase, request, runVigilo,
+  temporaryDirectory, testTimeoutMs, writeConfig, writeToml,
+} from "./fixtures";
 
 const ack = /^(agent: heartbeat acknowledged)\r?$/m;
 
 it("authenticates a real agent, keeps its contact across restart, and shuts down both processes", async () => {
-  await using fixture = await mkdtempDisposable(fixturePrefix);
+  await using fixture = await temporaryDirectory();
   const dir = fixture.path;
   const token = randomBytes(32).toString("hex");
   const storagePath = join(dir, "state.db");
@@ -28,7 +29,7 @@ it("authenticates a real agent, keeps its contact across restart, and shuts down
   const heartbeat = "/api/v1/report/heartbeat";
   let lastContact: string | undefined;
 
-  await checkServer(config, "SIGTERM", async (address) => {
+  await checkServer(config, async (address) => {
     expect((await request(address, "/agents")).status).toBe(401);
     const before = await request(address, "/agents", admin);
     expect(before.status).toBe(200);
@@ -59,22 +60,22 @@ it("authenticates a real agent, keeps its contact across restart, and shuts down
     const agentConfig = await writeToml(dir, "agent.toml", {
       agent: { name: "web", server_url: address, token_file: tokenFile },
     });
-    await checkProcess("agent", agentConfig, ack, "SIGINT", async () => {
+    await checkProcess("agent", agentConfig, ack, async () => {
       const after = await request(address, "/agents", admin);
       expect(after.status).toBe(200);
       expect(after.body).toContain(">web</th><td>Online</td>");
       expect(after.body).toContain(">worker</th><td>Never seen</td>");
       lastContact = /datetime='([^']+Z)'/.exec(after.body)?.[1];
       expect(lastContact).toBeDefined();
-    });
+    }, { signal: "SIGINT" });
   });
 
-  await checkServer(config, "SIGINT", async (address) => {
+  await checkServer(config, async (address) => {
     const page = await request(address, "/agents", admin);
     expect(page.status).toBe(200);
     expect(page.body).toContain(`datetime='${lastContact}'`);
     expect(page.body).toContain(">web</th><td>Online</td>");
-  });
+  }, { signal: "SIGINT" });
 
   // removing an agent prunes its stored contact so reusing the name starts unseen.
   const withoutWeb = await writeToml(dir, "without-web.toml", {
@@ -85,18 +86,18 @@ it("authenticates a real agent, keeps its contact across restart, and shuts down
       agents: { worker: { token_file: otherTokenFile } },
     },
   });
-  await checkServer(withoutWeb, "SIGINT", async (address) => {
+  await checkServer(withoutWeb, async (address) => {
     const page = await request(address, "/agents", admin);
     expect(page.status).toBe(200);
     expect(page.body).not.toContain(">web</th>");
-  });
+  }, { signal: "SIGINT" });
 
-  await checkServer(config, "SIGINT", async (address) => {
+  await checkServer(config, async (address) => {
     const page = await request(address, "/agents", admin);
     expect(page.status).toBe(200);
     expect(page.body).toContain(">web</th><td>Never seen</td>");
 
-    using db = new Database(storagePath, { create: false });
+    using db = openServerDatabase(storagePath);
     db.run("DROP TABLE agent_contacts");
     const unavailable = await request(address, heartbeat, {
       method: "POST",
@@ -104,11 +105,11 @@ it("authenticates a real agent, keeps its contact across restart, and shuts down
       headers: { authorization: `Bearer ${token}` },
     });
     expect(unavailable.status).toBe(503);
-  });
+  }, { signal: "SIGINT" });
 }, testTimeoutMs);
 
 it("rejects duplicate tokens on startup regardless of hex case", async () => {
-  await using fixture = await mkdtempDisposable(fixturePrefix);
+  await using fixture = await temporaryDirectory();
   const token = "a".repeat(64);
   const first = join(fixture.path, "first");
   const second = join(fixture.path, "second");
@@ -123,14 +124,14 @@ it("rejects duplicate tokens on startup regardless of hex case", async () => {
 }, testTimeoutMs);
 
 it("checks a name-only config and requires reporting settings at startup", async () => {
-  await using fixture = await mkdtempDisposable(fixturePrefix);
+  await using fixture = await temporaryDirectory();
   const config = await writeToml(fixture.path, "agent.toml", { agent: { name: "Legacy machine" } });
   runVigilo(["config", "check", config]);
   expect(runVigilo(["agent", config], 1).stderr).toContain("requires server_url and a token source");
 }, testTimeoutMs);
 
 it("limits reader tokens to monitoring reads and rejects reused credentials", async () => {
-  await using fixture = await mkdtempDisposable(fixturePrefix);
+  await using fixture = await temporaryDirectory();
   const dir = fixture.path;
   const reader = randomBytes(32).toString("hex");
   const reporter = randomBytes(32).toString("hex");
@@ -149,7 +150,7 @@ it("limits reader tokens to monitoring reads and rejects reused credentials", as
   });
   const history = "/api/v1/checks/site/history";
   const headers = { authorization: `Bearer ${reader}` };
-  await checkServer(config, "SIGTERM", async (address) => {
+  await checkServer(config, async (address) => {
     expect((await request(address, history, { headers })).status).toBe(200);
     for (const token of [reporter, "invalid", reader.slice(1)]) {
       expect((await request(address, history, { headers: { authorization: `Bearer ${token}` } })).status).toBe(401);

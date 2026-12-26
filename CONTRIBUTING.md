@@ -37,6 +37,9 @@ Run `mise tasks` to list available tasks. For one-off commands, use
 - Run `mise run format` to format Lisette and dashboard sources.
 - Run `mise run web:check` to check dashboard formatting, types, and lint
   rules. In `web/`, `bun fmt` and `bun lint` use [bunfig.toml](web/bunfig.toml).
+- Run `mise run test:check` to type-check and lint the TypeScript tests and
+  tools. The tests share the dashboard's strict compiler settings and add Bun
+  types in [tests/tsconfig.json](tests/tsconfig.json).
 - If you change monitoring routes or response types, run `mise run openapi`
   and review the generated [OpenAPI document](site/public/openapi.json).
 

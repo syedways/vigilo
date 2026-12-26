@@ -1,41 +1,17 @@
 import { expect, it } from "bun:test";
 import { randomBytes } from "node:crypto";
-import { mkdtempDisposable } from "node:fs/promises";
 import { join } from "node:path";
 
-import { spec, validate } from "./openapi";
-import { certificate, waitFor, checkServer, fixturePrefix, tcpClient, request, writeToml } from "./fixtures";
+import type { CheckInfo, HistoryPage, Sample } from "../web/model";
+import {
+  certificate, checkServer, request, tcpClient, tcpListener, temporaryDirectory, waitFor, writeConfig,
+} from "./fixtures";
+import { reader } from "./openapi";
 
-type CheckExpectation = {
-  id: string;
-  name: string;
-  kind: "http" | "tcp";
-  group: string;
-  link: string;
-  outcome: "up" | "down";
-  reason: string | null;
-  statusCode: number | null;
-  hasTlsExpiry?: boolean;
-};
-
-type SnapshotCheck = {
-  id: string;
-  name: string;
-  kind: string;
-  group: string | null;
-  link: string | null;
-  stale: boolean;
-  latest: {
-    checked_at_ms: number;
-    outcome: string;
-    reason: string | null;
-    status_code: number | null;
-    tls_expires_at_ms: number | null;
-  } | null;
-};
+type HttpOptions = { expected_status?: number[]; follow_redirects?: boolean };
 
 it("verifies 14 HTTP/TLS and 3 TCP probe expectations across restart", async () => {
-  await using fixture = await mkdtempDisposable(fixturePrefix);
+  await using fixture = await temporaryDirectory();
   const dir = fixture.path;
 
   const { certPath, keyPath } = await certificate(dir);
@@ -61,161 +37,94 @@ it("verifies 14 HTTP/TLS and 3 TCP probe expectations across restart", async () 
     fetch: () => new Response("secure", { status: 200 }),
   });
 
-  const tcpA = Bun.listen({ hostname: "127.0.0.1", port: 0, socket: { data() {} } });
-  const tcpB = Bun.listen({ hostname: "127.0.0.1", port: 0, socket: { data() {} } });
+  using tcpA = tcpListener();
+  using tcpB = tcpListener();
+  using client = await tcpClient(tcpA.port);
 
-  try {
-    using client = await tcpClient(tcpA.port);
-    const readerToken = randomBytes(32).toString("hex");
-    const adminPassword = randomBytes(16).toString("hex");
-    await Bun.write(join(dir, "reader"), readerToken);
-    await Bun.write(join(dir, "admin"), adminPassword);
+  const readerToken = randomBytes(32).toString("hex");
+  const adminPassword = randomBytes(16).toString("hex");
+  await Bun.write(join(dir, "reader"), readerToken);
+  await Bun.write(join(dir, "admin"), adminPassword);
 
-    const baseUrl = httpTarget.url.href.replace(/\/$/, "");
-    const checks: Record<string, Record<string, unknown>> = {};
-    const expected: CheckExpectation[] = [];
-
-    function addHttpCheck(
-      id: string,
-      pathOrUrl: string,
-      specFields: Record<string, unknown>,
-      expectation: Omit<CheckExpectation, "id" | "name" | "kind" | "group" | "link">,
-    ) {
-      const name = `Check ${id}`;
-      const group = expectation.outcome === "up" ? "http-ok" : "http-fail";
-      const link = `https://status.example.test/checks/${id}`;
-      const url = pathOrUrl.startsWith("http") ? pathOrUrl : `${baseUrl}${pathOrUrl}`;
-      checks[id] = { url, interval: "1s", name, group, link, ...specFields };
-      expected.push({ id, name, kind: "http", group, link, ...expectation });
-    }
-
-    addHttpCheck("https_tls", httpsTarget.url.href, {}, {
-      outcome: "up", reason: null, statusCode: 200, hasTlsExpiry: true,
-    });
-    addHttpCheck("exact_200", "/status/200", { expected_status: [200] }, {
-      outcome: "up", reason: null, statusCode: 200,
-    });
-    addHttpCheck("exact_200_rejects_204", "/status/204", { expected_status: [200] }, {
-      outcome: "down", reason: "unexpected_response", statusCode: 204,
-    });
-    addHttpCheck("exact_204", "/status/204", { expected_status: [204] }, {
-      outcome: "up", reason: null, statusCode: 204,
-    });
-    addHttpCheck("intentional_401", "/status/401", { expected_status: [401] }, {
-      outcome: "up", reason: null, statusCode: 401,
-    });
-    addHttpCheck("intentional_405", "/status/405", { expected_status: [405] }, {
-      outcome: "up", reason: null, statusCode: 405,
-    });
-    addHttpCheck("multi_401_405", "/status/405", { expected_status: [401, 405] }, {
-      outcome: "up", reason: null, statusCode: 405,
-    });
-    addHttpCheck("redirect_reject", "/redirect", {}, {
-      outcome: "down", reason: "unexpected_response", statusCode: 302,
-    });
-    addHttpCheck("redirect_follow", "/redirect", { follow_redirects: true }, {
-      outcome: "up", reason: null, statusCode: 200,
-    });
-    addHttpCheck("unexpected_500", "/status/500", {}, {
-      outcome: "down", reason: "unexpected_response", statusCode: 500,
-    });
-
-    for (const [index, code] of [200, 201, 202, 204].entries()) {
-      addHttpCheck(`default_2xx_${index + 1}`, `/status/${code}`, {}, {
-        outcome: "up", reason: null, statusCode: code,
-      });
-    }
-
-    const tcpTargets = [
-      { id: "tcp_a", port: tcpA.port, outcome: "up" as const, reason: null },
-      { id: "tcp_b", port: tcpB.port, outcome: "up" as const, reason: null },
-      { id: "tcp_closed", port: client.localPort, outcome: "down" as const, reason: "connect" },
-    ];
-    for (const target of tcpTargets) {
-      const name = `Check ${target.id}`;
-      const group = "tcp";
-      const link = `https://status.example.test/checks/${target.id}`;
-      checks[target.id] = { address: `127.0.0.1:${target.port}`, interval: "1s", name, group, link };
-      expected.push({
-        id: target.id, name, kind: "tcp", group, link,
-        outcome: target.outcome, reason: target.reason, statusCode: null,
-      });
-    }
-    expect(expected).toHaveLength(17);
-
-    const dbPath = join(dir, "exit.db");
-    const configPath = await writeToml(dir, "vigilo.toml", {
-      server: {
-        listen: "127.0.0.1:0",
-        max_concurrent_probes: 8,
-        storage: { path: dbPath },
-        admin: { username: "admin", password_file: join(dir, "admin") },
-        readers: { audit: { token_file: join(dir, "reader") } },
-        checks,
-      },
-    });
-
-    const authHeaders = { authorization: `Bearer ${readerToken}` };
-    const adminHeaders = { authorization: `Basic ${btoa(`admin:${adminPassword}`)}` };
-    const recordedTimestamps = new Map<string, number>();
-
-    await checkServer(
-      configPath,
-      "SIGTERM",
-      async (address) => {
-        const snapshot = await waitFor(async () => {
-          const res = await request(address, "/api/v1/status", { headers: authHeaders });
-          expect(res.status).toBe(200);
-          const data: { checks: SnapshotCheck[] } = JSON.parse(res.body);
-          return data.checks.length === expected.length && data.checks.every(c => c.latest !== null) ? data : undefined;
-        }, "first sample for every probe", 15_000);
-        validate(spec.paths["/api/v1/status"].get.responses["200"].content["application/json"].schema, snapshot);
-        const byId = new Map(snapshot.checks.map((c) => [c.id, c]));
-        expect(byId.get("redirect_reject")?.latest).toMatchObject({ detail: "unexpected redirect (HTTP 302)" });
-        for (const item of expected) {
-          const got = byId.get(item.id);
-          expect(got, item.id).toBeDefined();
-          expect(got!.name).toBe(item.name);
-          expect(got!.kind).toBe(item.kind);
-          expect(got!.group).toBe(item.group);
-          expect(got!.link).toBe(item.link);
-          expect(got!.stale).toBe(false);
-          expect(got!.latest, item.id).not.toBeNull();
-          expect(got!.latest!.outcome, item.id).toBe(item.outcome);
-          expect(got!.latest!.reason, item.id).toBe(item.reason);
-          expect(got!.latest!.status_code, item.id).toBe(item.statusCode);
-          if (item.hasTlsExpiry) {
-            expect(got!.latest!.tls_expires_at_ms).toBeGreaterThan(Date.now());
-          }
-          recordedTimestamps.set(item.id, got!.latest!.checked_at_ms);
-        }
-
-        const checksPage = await request(address, "/checks?check=exact_200", { headers: adminHeaders });
-        expect(checksPage.status).toBe(200);
-        expect(checksPage.body).toContain("Check https_tls");
-        expect(checksPage.body).toContain("Check tcp_closed");
-      },
-      25_000,
-      { SSL_CERT_FILE: certPath },
-    );
-
-    await checkServer(
-      configPath,
-      "SIGTERM",
-      async (address) => {
-        for (const item of expected) {
-          const res = await request(address, `/api/v1/checks/${item.id}/history`, { headers: authHeaders });
-          expect(res.status).toBe(200);
-          const samples = JSON.parse(res.body).samples as Array<{ checked_at_ms: number }>;
-          const initialTs = recordedTimestamps.get(item.id);
-          expect(samples.some((s) => s.checked_at_ms === initialTs), item.id).toBe(true);
-        }
-      },
-      20_000,
-      { SSL_CERT_FILE: certPath },
-    );
-  } finally {
-    tcpA.stop(true);
-    tcpB.stop(true);
+  function http(path: string, outcome: "up" | "down", status_code: number, options: HttpOptions = {}) {
+    return {
+      target: { url: new URL(path, httpTarget.url).href, ...options },
+      kind: "http",
+      group: outcome === "up" ? "http-ok" : "http-fail",
+      latest: { outcome, reason: outcome === "up" ? null : "unexpected_response", status_code },
+    } as const;
   }
+
+  function tcp(port: number, outcome: "up" | "down") {
+    return {
+      target: { address: `127.0.0.1:${port}` },
+      kind: "tcp",
+      group: "tcp",
+      latest: { outcome, reason: outcome === "up" ? null : "connect", status_code: null },
+    } as const;
+  }
+
+  const probes = Object.entries({
+    https_tls: http(httpsTarget.url.href, "up", 200),
+    exact_200: http("/status/200", "up", 200, { expected_status: [200] }),
+    exact_200_rejects_204: http("/status/204", "down", 204, { expected_status: [200] }),
+    exact_204: http("/status/204", "up", 204, { expected_status: [204] }),
+    intentional_401: http("/status/401", "up", 401, { expected_status: [401] }),
+    intentional_405: http("/status/405", "up", 405, { expected_status: [405] }),
+    multi_401_405: http("/status/405", "up", 405, { expected_status: [401, 405] }),
+    redirect_reject: http("/redirect", "down", 302),
+    redirect_follow: http("/redirect", "up", 200, { follow_redirects: true }),
+    unexpected_500: http("/status/500", "down", 500),
+    default_2xx_1: http("/status/200", "up", 200),
+    default_2xx_2: http("/status/201", "up", 201),
+    default_2xx_3: http("/status/202", "up", 202),
+    default_2xx_4: http("/status/204", "up", 204),
+    tcp_a: tcp(tcpA.port, "up"),
+    tcp_b: tcp(tcpB.port, "up"),
+    tcp_closed: tcp(client.localPort, "down"),
+  }).map(([id, { target, group, kind, latest }]) => ({
+    id, target, kind, latest,
+    labels: { name: `Check ${id}`, group, link: `https://status.example.test/checks/${id}` },
+  }));
+  expect(probes).toHaveLength(17);
+
+  const configPath = await writeConfig(dir, {
+    max_concurrent_probes: 8,
+    storage: { path: join(dir, "exit.db") },
+    admin: { username: "admin", password_file: join(dir, "admin") },
+    readers: { audit: { token_file: join(dir, "reader") } },
+    checks: Object.fromEntries(probes.map(({ id, target, labels }) => [id, { ...target, ...labels, interval: "1s" }])),
+  });
+
+  const { read } = reader(`Bearer ${readerToken}`);
+  const adminHeaders = { authorization: `Basic ${btoa(`admin:${adminPassword}`)}` };
+  const recordedTimestamps = new Map<string, number>();
+
+  await checkServer(configPath, async (address) => {
+    const sampled = await waitFor(async () => {
+      const { checks }: { checks: CheckInfo<Sample>[] } = await read(address, "/status");
+      return checks.length === probes.length && checks.every(check => check.latest !== null) ? checks : undefined;
+    }, "first sample for every probe", 15_000);
+    const byId = new Map(sampled.map(check => [check.id, check]));
+    expect(byId.get("redirect_reject")?.latest?.detail).toBe("unexpected redirect (HTTP 302)");
+    expect(byId.get("https_tls")?.latest?.tls_expires_at_ms).toBeGreaterThan(Date.now());
+    for (const { id, labels, kind, latest } of probes) {
+      const check = byId.get(id);
+      if (!check?.latest) throw new Error(`Missing sample for ${id}`);
+      expect(check, id).toMatchObject({ ...labels, kind, stale: false, latest });
+      recordedTimestamps.set(id, check.latest.checked_at_ms);
+    }
+
+    const checksPage = await request(address, "/checks?check=exact_200", { headers: adminHeaders });
+    expect(checksPage.status).toBe(200);
+    expect(checksPage.body).toContain("Check https_tls");
+    expect(checksPage.body).toContain("Check tcp_closed");
+  }, { timeout: 25_000, env: { SSL_CERT_FILE: certPath } });
+
+  await checkServer(configPath, async (address) => {
+    for (const [id, checkedAt] of recordedTimestamps) {
+      const { samples }: HistoryPage = await read(address, `/checks/${id}/history`);
+      expect(samples.map(sample => sample.checked_at_ms), id).toContain(checkedAt);
+    }
+  }, { timeout: 20_000, env: { SSL_CERT_FILE: certPath } });
 }, 45_000);

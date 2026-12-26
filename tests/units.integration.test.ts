@@ -1,20 +1,20 @@
 import { expect, it } from "bun:test";
-import { mkdir, mkdtempDisposable, readFile, readdir, stat, symlink, writeFile } from "node:fs/promises";
+import { mkdir, readFile, readdir, stat, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { fixturePrefix, runVigilo } from "./fixtures";
+import { temporaryDirectory, runVigilo } from "./fixtures";
 
 const example = join(import.meta.dir, "../site/src/examples/source.toml");
 type Change = { action: string; path: string };
 
 it("previews, installs and reconciles only owned systemd resources", async () => {
-  await using dir = await mkdtempDisposable(fixturePrefix);
+  await using dir = await temporaryDirectory();
   const source = join(dir.path, "source.toml");
   const config = await readFile(example, "utf8");
   await writeFile(source, config);
   const args = ["config", "systemd", "--directory", dir.path];
   const changes = (apply = false): Change[] =>
     JSON.parse(runVigilo([...args, ...(apply ? ["--apply"] : []), source]).stdout);
-  await using alias = await mkdtempDisposable(fixturePrefix);
+  await using alias = await temporaryDirectory();
   await mkdir(join(alias.path, "nested"));
   await writeFile(join(alias.path, "source.toml"), config.replace('"nas"', '"other"'));
   await symlink(join(alias.path, "nested"), join(dir.path, "current"));
@@ -63,8 +63,8 @@ it("previews, installs and reconciles only owned systemd resources", async () =>
 });
 
 it("refuses symlinked drop-ins, ambiguous paths and missing source grants", async () => {
-  await using dir = await mkdtempDisposable(fixturePrefix);
-  await using outside = await mkdtempDisposable(fixturePrefix);
+  await using dir = await temporaryDirectory();
+  await using outside = await temporaryDirectory();
   await symlink(outside.path, join(dir.path, "backup.service.d"));
   const apply = ["config", "systemd", "--directory", dir.path, "--apply"];
   expect(runVigilo([...apply, example], 1).stderr).toContain("trusted unit directory");

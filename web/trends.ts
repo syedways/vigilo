@@ -1,16 +1,7 @@
 import type { Inventory } from "./inventory";
 import type { Loader } from "./live";
-import {
-  type CheckInfo,
-  type ReportKind,
-  type Sample,
-  historyFor,
-  historyKind,
-  matchesSource,
-  mergeHistorySamples,
-  round1,
-  scoredSamples,
-} from "./model";
+import { type Bindings, type CheckInfo, type Sample, bindHistory, historyFor } from "./model";
+import { mergeHistorySamples, round1, scoredSamples } from "./history";
 
 // Keep only drawing data, never a second copy of the diagnostic history.
 function trend(samples: readonly Sample[]) {
@@ -45,8 +36,7 @@ export type Trend = ReturnType<typeof trend>;
 
 interface Context {
   loader: Loader;
-  sources: Map<string, string | null>;
-  kinds: Map<string, ReportKind>;
+  known: Bindings;
 }
 
 // A delayed report or retention can change history without moving the latest
@@ -66,7 +56,7 @@ export function recentResults(host: Element, state: Inventory, render: () => voi
     return cache.get(check.id);
   }
 
-  async function fetchTrend(id: string, { loader, sources, kinds }: Context) {
+  async function fetchTrend(id: string, { loader, known }: Context) {
     const request = new AbortController();
     active.set(id, request);
     let value: Trend | null = null;
@@ -78,13 +68,7 @@ export function recentResults(host: Element, state: Inventory, render: () => voi
       );
       signal.throwIfAborted();
       if (samples.length > limit) throw new Error("Invalid history length");
-      const source = samples[0]?.source;
-      if (source) {
-        if (!matchesSource(sources.get(id), source)) throw new Error("Invalid check source");
-        const kind = historyKind(source, kinds.get(id), samples);
-        sources.set(id, source);
-        if (kind) kinds.set(id, kind);
-      }
+      bindHistory(known, id, samples);
       value = trend(mergeHistorySamples(samples));
     } catch {
       // A failed or timed-out row is retried after the next status update.
@@ -147,8 +131,8 @@ export function recentResults(host: Element, state: Inventory, render: () => voi
       cache.clear();
       render();
     },
-    update(loader: Loader, sources: Map<string, string | null>, kinds: Map<string, ReportKind>) {
-      context = { loader, sources, kinds };
+    update(loader: Loader, known: Bindings) {
+      context = { loader, known };
       fresh.clear();
     },
     suspend() {

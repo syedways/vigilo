@@ -2,13 +2,13 @@
 /** @jsxImportSource preact */
 import { Icon, Table, render } from "./tables";
 import { type Inventory } from "./inventory";
+import { RESULT_WINDOWS } from "./history";
 import type { recentResults, Trend } from "./trends";
 import {
   type CheckInfo,
   type CheckFilter,
   type GroupMode,
   STATUS_GROUP_ORDER,
-  RESULT_WINDOWS,
   checkDisplayName,
   checkGroup,
   checkOutcomeLabel,

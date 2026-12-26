@@ -6,25 +6,24 @@ import { localizeTimes } from "./time";
 import { chartFocus, CheckDetailPanel, historyKey, rememberInspection } from "./charts";
 import { mountPage, setFilter, viewParams } from "./controls";
 import { rememberInventory, inventory, type Inventory } from "./inventory";
-import { startLive } from "./live";
+import { type FetchPage, startLive } from "./live";
 import { h } from "./dom";
 import {
   type CheckDetail,
-  bindGuest,
-  type ReportKind,
-  inventoryKinds,
+  bindDetail,
+  createBindings,
+  commitBindings,
+  prepareBindings,
   checkReports,
   type HistoryFilter,
-  MAX_HISTORY_SAMPLES,
+  type HistoryPage,
   type Sample,
   isDetail,
-  matchesSource,
   historyFor,
   isStatus,
-  inventorySources,
   formatTlsExpiry,
-  mergeHistorySamples,
 } from "./model";
+import { MAX_HISTORY_SAMPLES, mergeHistorySamples } from "./history";
 
 type Selection =
   | { kind: "pending"; id: string }
@@ -34,7 +33,19 @@ function evidence(selection: Selection) {
   return selection.kind === "pending" ? [] : [selection.detail.latest, ...selection.samples];
 }
 
-export function initChecks(doc: Document = document, fetchFn: typeof fetch = fetch) {
+function refreshSelection(current: Selection, detail: CheckDetail, history: HistoryPage): Selection {
+  if (current.kind === "paged")
+    return { ...current, detail, samples: mergeHistorySamples(history.samples, current.samples) };
+  return {
+    kind: "latest",
+    id: detail.id,
+    detail,
+    samples: mergeHistorySamples(history.samples),
+    cursor: history.next_cursor,
+  };
+}
+
+export function initChecks(doc: Document = document, fetchFn: FetchPage = fetch) {
   const main = doc.querySelector<HTMLElement>('main[data-vigilo-page="checks"]');
   if (!main) return;
   localizeTimes(main);
@@ -44,8 +55,7 @@ export function initChecks(doc: Document = document, fetchFn: typeof fetch = fet
     historyFilter: params.get("history") === "failures" ? "failures" : "all",
     checks: [],
   };
-  const sources = new Map<string, string | null>();
-  const kinds = new Map<string, ReportKind>();
+  let known = createBindings();
   let page: "ready" | "failed" | AbortController = "ready";
   function cancelPage() {
     if (typeof page !== "string") page.abort();
@@ -174,12 +184,12 @@ export function initChecks(doc: Document = document, fetchFn: typeof fetch = fet
   };
 
   const updateView = () => {
-    const previous = !mounted && rememberInventory(doc, main);
+    const previous = mounted ? undefined : rememberInventory(doc, main);
     renderDetail();
     initial?.remove();
     initial = null;
-    groups.render((previous && previous.check) || "");
-    if (previous) previous.restore();
+    groups.render(previous?.check || "");
+    previous?.restore();
   };
 
   async function loadMoreHistory() {
@@ -200,7 +210,7 @@ export function initChecks(doc: Document = document, fetchFn: typeof fetch = fet
       // a poll can advance the first page while its cursor is in flight
       const current = state.selection;
       if (current.kind === "pending") return;
-      const kind = checkReports(current.detail, kinds.get(current.id), [
+      const kind = checkReports(current.detail, known.kinds.get(current.id), [
         ...evidence(current),
         ...(current === previous ? [] : evidence(previous)),
         ...older.samples,
@@ -209,7 +219,7 @@ export function initChecks(doc: Document = document, fetchFn: typeof fetch = fet
       const extended = [...previous.samples, ...older.samples];
       const samples = mergeHistorySamples(current === previous ? [] : current.samples, extended);
       const cursor = samples.length >= MAX_HISTORY_SAMPLES ? null : older.next_cursor;
-      if (kind) kinds.set(current.id, kind);
+      if (kind) known.kinds.set(current.id, kind);
       state.selection = { ...current, kind: "paged", samples, cursor };
       page = "ready";
     } catch {
@@ -233,8 +243,7 @@ export function initChecks(doc: Document = document, fetchFn: typeof fetch = fet
     popstate: onPopState,
     unauthorized() {
       groups.recent.clear();
-      sources.clear();
-      kinds.clear();
+      known = createBindings();
       cancelPage();
       main.replaceChildren();
     },
@@ -254,48 +263,24 @@ export function initChecks(doc: Document = document, fetchFn: typeof fetch = fet
         target ? loadCheck(target) : undefined,
       ]);
       signal.throwIfAborted();
-      const next = inventorySources(status.checks, sources);
-      const nextKinds = inventoryKinds(status.checks, kinds);
+      const next = prepareBindings(known, status.checks);
       if (result) {
         const [detail, history] = result;
-        const check = status.checks.find((item) => item.id === detail.id);
-        if (
-          !check ||
-          check.kind !== detail.kind ||
-          check.name !== detail.name ||
-          check.group !== detail.group ||
-          check.link !== detail.link ||
-          detail.depends_on.some((id) => !next.has(id)) ||
-          !matchesSource(next.get(detail.id), detail.source)
-        )
-          throw new Error("Invalid check");
-        next.set(detail.id, detail.source);
-        bindGuest(detail.guest, next, nextKinds, kinds);
+        bindDetail(next, status.checks, detail);
         const current = state.selection;
-        const kind = checkReports(detail, nextKinds.get(detail.id) ?? kinds.get(detail.id), [
+        const kind = checkReports(detail, next.kindFor(detail.id), [
           detail.latest,
           ...history.samples,
           ...evidence(current),
         ]);
-        if (kind) nextKinds.set(detail.id, kind);
-        state.selection =
-          current.kind === "paged"
-            ? { ...current, detail, samples: mergeHistorySamples(history.samples, current.samples) }
-            : {
-                kind: "latest",
-                id: detail.id,
-                detail,
-                samples: mergeHistorySamples(history.samples),
-                cursor: history.next_cursor,
-              };
+        if (kind) next.kinds.set(detail.id, kind);
+        state.selection = refreshSelection(current, detail, history);
       }
 
-      // registrations survive removal. commit only this poll's validated bindings.
-      for (const [id, source] of next) sources.set(id, source);
-      for (const [id, kind] of nextKinds) kinds.set(id, kind);
+      commitBindings(known, next);
       state.server = status.server;
       state.checks = status.checks;
-      groups.recent.update(loader, sources, kinds);
+      groups.recent.update(loader, known);
       updateView();
     },
   });
@@ -305,8 +290,7 @@ export function initChecks(doc: Document = document, fetchFn: typeof fetch = fet
     destroy() {
       destroyed = true;
       groups.recent.clear();
-      sources.clear();
-      kinds.clear();
+      known = createBindings();
       cancelPage();
       live.destroy();
     },
