@@ -71,9 +71,11 @@ In [history](api.ref:api:getCheckHistory), `result` holds the
 [original report](/reference/agent-protocol/#named-results) or null for
 probes and generated deadline failures. A `local_unhealthy` result failed
 its expectation. With `local_unavailable`, the collector couldn't evaluate
-it. A `missing_report` means the deadline passed. Skipped jobs have
-`outcome: "skipped"` and a null failure reason. **Checks** excludes them
-from availability and the **Failures only** filter.
+it. A `missing_report` means the deadline passed.
+
+Every sample with `outcome: "down"` has a failure `reason`. For `up` and
+`skipped`, `reason` is null. **Checks** excludes skipped jobs from the
+sample pass rate and the **Failures only** filter.
 
 ### Action status
 

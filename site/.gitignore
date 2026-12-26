@@ -4,4 +4,5 @@ dist/
 node_modules/
 .nimbus/
 src/content/partials/examples/
+src/content/partials/guide-list.mdx
 public/examples/

@@ -25,8 +25,11 @@ even when `ready` is false. It rejects reader tokens of every scope and
 returns 403 when `auth = "none"`. The dashboard omits these diagnostics
 without access.
 
-Check `sampled_at_ms` first. By default the server waits five seconds
-between storage checks and allows 15 seconds of grace.
+Check `sampled_at_ms` first. The [readiness settings](/reference/server/#storage-and-readiness)
+control how old a sample can be. Unless you set `server.readiness.grace`,
+Vigilo allows three times `server.readiness.interval`. With the default
+five-second interval, that gives 15 seconds of grace. A ten-second
+interval gives 30 seconds.
 
 | Field | What to investigate |
 | --- | --- |

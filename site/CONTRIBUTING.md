@@ -25,8 +25,11 @@ and run them with disposable data. Show a useful failure as well as success.
 ## Edit and verify
 
 Add `.mdx` pages under `site/src/content/docs/` and list them in `site/astro.config.ts`.
-Give each a title and a description that explains the outcome. Use
-root-relative links with trailing slashes. Cite API operations by ID,
+Give each a title and a description that explains the outcome. The build
+generates the Guides index from that metadata in sidebar order. Restart
+the dev server to refresh the index after editing the metadata or sidebar.
+
+Use root-relative links with trailing slashes. Cite API operations by ID,
 for example `[list checks](api.ref:api:listChecks)`. The API pages use
 `site/public/openapi.json`. The build copies it over Nimbus's serialized
 `/api/openapi.json` to preserve integer bounds larger than JavaScript's

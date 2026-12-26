@@ -33,8 +33,9 @@ timeout = "2s"
 
 **Homepage** has five seconds to return HTTP 200. A redirect to a login
 page fails this check, even if the login page itself works.
-Use `follow_redirects = true` to check the final response instead. To
-accept any 2xx response, omit `expected_status`. The optional `link`
+To check the final response, set `follow_redirects = true`. Vigilo follows
+up to 10 HTTP or HTTPS redirects within the same five-second timeout.
+To accept any 2xx response, omit `expected_status`. The optional `link`
 gives the operator somewhere to go when the check fails.
 
 **ssh** passes if a TCP handshake completes within two seconds. An open
@@ -71,7 +72,11 @@ tell you whether the target is reachable.
 | `tls` | Inspect the hostname, certificate chain and server clock. |
 | `timeout` | Compare the time limit with recent response times. |
 | `unexpected_response` | Compare the HTTP status and redirect policy with the endpoint's behavior. |
-| `error` | Read the diagnostic recorded with the sample. |
+| `error` | Check the diagnostic. An eleventh redirect gives `too many redirects`. A destination outside HTTP or HTTPS gives `redirect to non-HTTP target`. |
+
+With redirect following off, Vigilo reports `unexpected redirect` for a
+rejected 301, 302, 303, 307 or 308 with a nonempty `Location` header.
+A rejected 304 or a 302 without `Location` gives `unexpected HTTP status`.
 
 If several checks go stale together, look at [server readiness](/operate/readiness/)
 and the [probe concurrency limit](/reference/server/) before increasing

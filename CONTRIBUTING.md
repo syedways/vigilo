@@ -14,7 +14,8 @@ Open <http://127.0.0.1:8080/>. The default [development configuration](vigilo.de
 listens on loopback, disables authentication, and starts with no checks.
 
 The watcher rebuilds the dashboard and restarts Vigilo when you change
-dashboard sources, Lisette sources, `lisette.toml`, or the server configuration.
+dashboard sources, the bundler (`tools/build-web.ts`), Lisette sources,
+`lisette.toml`, or the server configuration.
 To use your own configuration, run `mise run dev <path>` with an absolute or
 repository-relative path. If you add checks, set `server.storage.path` to an
 absolute path where Vigilo can write its database.
@@ -26,6 +27,11 @@ agents. Both commands use port 8080 by default.
 ```sh
 mise run dev:demo
 ```
+
+Wait for the demo to announce its URL. On **Agents**, look for `dedi`
+(**Online**), `nuc` (**Offline**) and `archive` (**Never seen**).
+If the server rejects either initial heartbeat, the demo stops before
+loading sample history.
 
 Run `mise tasks` to list available tasks. For one-off commands, use
 `mise run vigilo --help` or `mise run vigilo config check path/to/vigilo.toml`.
@@ -47,8 +53,9 @@ Run `mise run verify` before submitting changes.
 
 ## Preview the docs
 
-Run `mise run docs:preview` and open <http://localhost:8787/>. The Markdown
-source lives in [site/src/content/docs/](site/src/content/docs/).
+Run `mise run docs:preview` and open <http://localhost:8787/>. Edit the
+[MDX pages](site/src/content/docs/) and follow the [site guide](site/CONTRIBUTING.md)
+to check examples, links and generated Markdown.
 
 ## Run the VM tests
 

@@ -57,7 +57,9 @@ const linkSvg = `<svg viewBox="0 0 24 24"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a
           {field.name}
         </div>
         {field.deprecated && <div class="fl-deprecated-badge">deprecated</div>}
-        {!field.required && !field.deprecated && <div class="fl-optional">optional</div>}
+        {!field.required && !field.deprecated && !field.coordinate.startsWith("auth:") && (
+          <div class="fl-optional">optional</div>
+        )}
         {toks.length > 0 && (
           <div class="fl-type-group">
             {toks.map((t) =>

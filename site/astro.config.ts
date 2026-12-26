@@ -5,7 +5,7 @@ import tailwindcss from "@tailwindcss/vite";
 import nimbus, { defineConfig as defineNimbusConfig } from "@cloudflare/nimbus-docs";
 import { tableScroll } from "@cloudflare/nimbus-docs/markdown";
 
-const docs = defineNimbusConfig({
+export const docs = defineNimbusConfig({
   site: "https://vigilo.syed.page",
   title: "Vigilo",
   description: "Monitor websites, services and scheduled jobs with Vigilo.",

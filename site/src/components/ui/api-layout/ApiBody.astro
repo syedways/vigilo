@@ -158,7 +158,14 @@ const deprecationHtml = page.deprecated
   {page.kind === "operation" && (
     <>
       {authFieldList.length > 0 && (
-        <ApiFieldList as="h2" title="Authorization" fields={authFieldList} />
+        <ApiFieldList
+          as="h2"
+          title="Authorization"
+          fields={authFieldList}
+          descriptionHtml={page.auth.length > 1
+            ? 'In password mode, use exactly one method below. With <code>auth = "none"</code>, omit the <code>Authorization</code> header.'
+            : undefined}
+        />
       )}
 
       {page.parameters.map((group) => (

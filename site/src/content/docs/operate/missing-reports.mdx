@@ -152,8 +152,16 @@ sudo systemd-run --wait --collect --pipe --uid="$owner" \
 ## Confirm recovery
 
 Repeat the status command. Confirm the backlog clears and **Latest run**
-matches the delivered result in **Sources**. An old result can arrive
-now and still leave the deadline overdue. Wait for the next real run,
-verify a fresh **Observed** time and check that **Last success** advances.
+matches the delivered result in **Sources**.
+
+If delivery crossed a deadline, history can show both a `missing_report`
+and the original result, even after a server restart. These two entries
+can represent a single backup. In [check history](api.ref:api:getCheckHistory),
+the deadline entry has `result: null`. Compare `result.run_id` on the
+other entries for this check to identify distinct runs.
+
+An old result can arrive and still leave the deadline overdue. Wait for
+the next real run, verify a fresh **Observed** time and check that
+**Last success** advances.
 In **Incidents**, confirm recovery after the configured number of
 successful runs.

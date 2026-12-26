@@ -330,9 +330,11 @@ It exits 2 if cleanup or a queue write fails. A mismatched service holds its slo
 reconciled. An uncertain run is never replayed.
 
 The launcher keeps the latest 128 settled attempts in full and compacts
-older attempts into replay records. Uncertain, quarantined and pending
-attempts retain their details. Check disk usage in `/var/lib/vigilo-checks/`
-because replay records accumulate over time.
+older attempts into replay records. If a supervisor finishes and compacts
+a run while recovery is waiting, recovery recognizes the completed run
+and leaves it alone. Uncertain, quarantined and pending attempts retain
+their details. Check disk usage in `/var/lib/vigilo-checks/` because replay
+records accumulate over time.
 
 ### Upgrade the execution journal
 
