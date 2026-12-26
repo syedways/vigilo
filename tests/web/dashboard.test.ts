@@ -77,6 +77,25 @@ describe("Overview", () => {
     }
   });
 
+  it.each(["article a", "#opened-4"])("keeps focus visible when %s disappears without configured checks", async selector => {
+    using ui = createDomHarness("overview");
+    ui.main.tabIndex = -1;
+    const incidents = [
+      { ...incident, check_name: "backup" },
+      { ...incident, id: 3, check_id: "archive", check_name: "archive" },
+    ];
+    const live = ui.start(overview(() => ({ checks: [], incidents })));
+    await live.refresh();
+    expect(ui.get("#check-search").closest("[hidden]")).not.toBeNull();
+    const control = ui.get(selector);
+    control.focus();
+    expect(document.activeElement).toBe(control);
+    incidents.shift();
+    await live.refresh();
+    expect(ui.get("article a").textContent).toContain("archive");
+    expect(document.activeElement).toBe(ui.main);
+  });
+
   it("keeps a pending first poll in the connecting state until it succeeds", async () => {
     using ui = createDomHarness("overview");
     const first = Promise.withResolvers<Response>();

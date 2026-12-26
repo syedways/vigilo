@@ -290,7 +290,7 @@ export function initDashboard(doc: Document = document, fetchFn: FetchPage = fet
     const next = JSON.stringify(state.incidents);
     if (renderedIncidents === next) return;
     renderedIncidents = next;
-    const restore = rememberView(incidentsHost);
+    const restore = rememberView(incidentsHost, groups.toolbar.hasAttribute("hidden") ? "main" : undefined);
     incidentsHost.replaceChildren(
       ...state.incidents.map((item) => (
         <article class="event history-header" data-owner={"open:" + item.id}>
