@@ -50,10 +50,16 @@ Open **Checks** and search by name, ID or group. If you already have a
 check open, **Find a check** jumps to the search box. Select a check to
 see its settings, latest result and recent samples.
 
+For HTTP and TCP checks, **Elapsed availability** shows uptime and
+coverage for the past 24 hours, seven days and 30 days. Read the unknown
+time alongside uptime. For a probe you just added, 100% uptime may cover
+only a few seconds. The dashboard rounds durations down. Use
+[check details](api.ref:api:getCheck) for exact milliseconds.
+
 **Sample pass rate** is the percentage of loaded results that passed,
-excluding skipped runs. Check the timestamps for gaps. A high pass rate
-alone can’t tell you how long a site was available.
-Use **Show older results** to extend the history up to 500 samples.
+excluding skipped runs. Use **Show older results** to extend the history
+up to 500 samples. Loading more results can change the pass rate without
+changing [elapsed availability](/reference/monitoring-api/#elapsed-availability).
 
 For HTTP and TCP checks, **Probe durations** shows failures as outlined
 squares. Only successful probes count toward the median and p95.

@@ -57,6 +57,7 @@ struct GuestInfo {
 
 #[json]
 struct CheckDetail {
+  availability: Option<storage.Availability>,
   guest: Option<GuestInfo>,
   id: string,
   name: string,
@@ -563,7 +564,9 @@ fn monitoring_read(
       }
       let samples = history.load(ctx, ids, None).map_err(storage_unavailable)?
       Ok(
-        history.detail(id, check, samples, clock()).map_err(storage_unavailable)?,
+        history
+          .detail(ctx, id, check, samples, clock())
+          .map_err(storage_unavailable)?,
       )
     },
     Read.Incidents => Ok(list_incidents(records, ctx, parse_incidents(query)?)?),

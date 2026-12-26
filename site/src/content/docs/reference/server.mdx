@@ -149,9 +149,16 @@ user.
 
 ### Upgrade the database
 
-On startup, Vigilo upgrades the server database to schema 9. Every
+On startup, Vigilo upgrades the server database to schema 10. Every
 `down` result must have a failure reason. Older binaries reject the
 upgraded database.
+
+Vigilo keeps 30 days of probe intervals for
+[elapsed availability](/reference/monitoring-api/#elapsed-availability)
+separately from seven days of raw samples. Consecutive observations
+with the same state share one interval while coverage lasts. Frequent
+state changes and gaps require more space. Coverage starts with the
+first observation after upgrade.
 
 Before upgrading, stop the server and save a consistent backup of the
 database, including any remaining SQLite WAL, with the matching binary
@@ -171,8 +178,9 @@ report the first affected ID. Recover the missing reasons from reliable
 evidence or restore a known-good backup before retrying. Versions 1 and
 2 store the failure type in the outcome and upgrade automatically.
 
-Allow time and extra disk space to rebuild the history table and both
-indexes in one transaction. Budget for the working database, its journal
+Upgrades from versions 1 through 8 rebuild the history table and both
+indexes in one transaction. Schema 9 already enforces failure reasons,
+so its history stays in place. Budget for the working database, its journal
 or WAL, the saved backup and a fresh restore alongside the upgraded
 database. After a long outage,
 [cleanup runs in batches](/reference/agent-protocol/#local-observations).

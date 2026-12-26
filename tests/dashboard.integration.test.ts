@@ -18,6 +18,45 @@ function mainContent(html: string) {
 }
 
 describe("Live dashboard integration", () => {
+  it("matches elapsed availability in the public API, server rendering and live detail", async () => {
+    await using fixture = await temporaryDirectory();
+    const dbPath = join(fixture.path, "state.db");
+    const config = await writeConfig(fixture.path, {
+      auth: "none", startup_grace: "1h", storage: { path: dbPath }, checks: { api: { address: "127.0.0.1:1" } },
+    });
+    await checkServer(config, async address => {
+      using db = openServerDatabase(dbPath);
+      const now = Date.now();
+      const hour = 3_600_000;
+      // The longer windows yield 6.25%. Both renderers must round the tie the same way.
+      db.run("INSERT INTO probe_intervals VALUES ('api',?,?,0)", [now - 145 * hour, now - 26 * hour]);
+      db.run("INSERT INTO probe_intervals VALUES ('api',?1,?2,1),('api',?2,?3,0)", [
+        now - 10 * hour, now - 2 * hour, now - hour,
+      ]);
+      using ui = createDomHarness("checks", address + "/checks?check=api");
+      const api = await request(address, "/api/v1/checks/api");
+      const detail = JSON.parse(api.body);
+      validate(spec.components.schemas.CheckDetail, detail);
+      expect(detail.availability.windows[0]).toEqual({
+        days: 1, up_ms: 8 * hour, down_ms: hour, unknown_ms: 15 * hour, uptime_percent: 800 / 9,
+      });
+      ui.main.innerHTML = mainContent((await request(address, "/checks?check=api")).body);
+      const rows = () => Array.from(ui.main.querySelectorAll("[data-availability] > div"), row =>
+        Array.from(row.children, cell => cell.textContent));
+      const initial = rows();
+      expect(initial).toHaveLength(3);
+      expect(initial[0]).toEqual(["24 hours", "88.9% uptime", "8h up · 1h down", "9h covered · 15h unknown"]);
+      expect(initial[1]![1]).toBe("6.3% uptime");
+      const live = ui.start(async path => {
+        const res = await request(address, path);
+        return new Response(res.body, { status: res.status, headers: { "content-type": "application/json" } });
+      });
+      await live.refresh();
+      expect(ui.live.textContent).toContain("Live");
+      expect(rows()).toEqual(initial);
+    });
+  });
+
   it.each(["jobs", "mixed"])("budgets a live refresh for 23 probes, 23 reported checks (%s) and six agents", async workload => {
     await using fixture = await temporaryDirectory();
     const dbPath = join(fixture.path, "state.db");

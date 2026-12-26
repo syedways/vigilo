@@ -53,6 +53,19 @@ const CHECKS_CONTENT = "{{define \"content\"}}
   <dl class='detail-grid'>
     {{range .Settings}}<div><dt>{{.Label}}</dt><dd>{{.Value}}</dd></div>{{end}}
   </dl>
+  {{if .Availability}}
+  <h2>Elapsed availability</h2>
+  <dl data-availability>
+    {{range .Availability}}
+    <div data-owner='availability:{{$.Selected}}:{{.Days}}'>
+      <dt>{{.Window}}</dt>
+      <dd><strong>{{.Uptime}}</strong></dd>
+      <dd>{{.Up}} up · {{.Down}} down</dd>
+      <dd>{{.Covered}} covered · {{.Unknown}} unknown</dd>
+    </div>
+    {{end}}
+  </dl>
+  {{end}}
   {{if .Samples}}
   <h2>History for {{.SelectedName}}</h2>
     <div class='table-scroll' data-focus='samples' tabindex='0'>
@@ -99,7 +112,52 @@ pub struct ChecksPage {
   pub selected_name: string,
   pub guest: GuestRow,
   pub settings: Slice<CheckSetting>,
+  pub availability: Slice<AvailabilityRow>,
   pub samples: Slice<CheckReading>,
+}
+
+pub struct AvailabilityRow {
+  pub days: int,
+  pub window: string,
+  pub uptime: string,
+  pub covered: string,
+  pub up: string,
+  pub down: string,
+  pub unknown: string,
+}
+
+fn elapsed_label(ms: int64) -> string {
+  let hours = ms / 3600000
+  if hours >= 24 { return f"{hours / 24}d {hours % 24}h" }
+  if hours > 0 {
+    let minutes = ms / 60000 % 60
+    if minutes == 0 { return f"{hours}h" }
+    return f"{hours}h {minutes}m"
+  }
+  if ms > 0 && ms < 1000 { return f"{ms} ms" }
+  (((ms / 1000) as time.Duration) * time.Second).String()
+}
+
+fn availability_row(window: storage.AvailabilityWindow) -> AvailabilityRow {
+  let uptime = match window.uptime_percent {
+    None => "No coverage",
+    Some(rate) if rate > 99.9 && rate < 100.0 => ">99.9% uptime",
+    Some(rate) if rate > 0.0 && rate < 0.1 => "<0.1% uptime",
+    Some(rate) => {
+      let tenths = (rate * 10.0 + 0.5) as int
+      f"{tenths / 10}.{tenths % 10}% uptime"
+    },
+  }
+  let label = if window.days == 1 { "24 hours" } else { f"{window.days} days" }
+  AvailabilityRow {
+    days: window.days,
+    window: label,
+    uptime,
+    covered: elapsed_label(window.up_ms + window.down_ms),
+    up: elapsed_label(window.up_ms),
+    down: elapsed_label(window.down_ms),
+    unknown: elapsed_label(window.unknown_ms),
+  }
 }
 
 pub struct GuestRow {
@@ -290,6 +348,10 @@ fn checks_page(snapshot: CheckSnapshot, params: url.Values) -> ChecksPage {
       services: checks.filter(|c| guest.services.contains(c.id)),
     }),
     settings: policy_rows(snapshot.settings),
+    availability: snapshot.settings.availability.map_or(
+      [],
+      |summary| summary.windows.map(availability_row),
+    ),
     samples: readings,
   }
 }

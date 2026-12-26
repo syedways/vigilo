@@ -30,6 +30,11 @@ interface GuestInfo {
   observed_at_ms: number | null;
 }
 
+interface Availability {
+  captured_at_ms: number;
+  windows: { days: 1 | 7 | 30; up_ms: number; down_ms: number; unknown_ms: number; uptime_percent: number | null }[];
+}
+
 export type CheckDetail = CheckInfo<Sample> & {
   guest: GuestInfo | null;
   source: string;
@@ -42,8 +47,9 @@ export type CheckDetail = CheckInfo<Sample> & {
   reminder_interval_ms: number | null;
   depends_on: string[];
 } & (
-    | { kind: "http"; expected_status: number[] | null; follow_redirects: boolean }
-    | { kind: "tcp" | "reported"; expected_status: null; follow_redirects: null }
+    | { kind: "http"; availability: Availability; expected_status: number[] | null; follow_redirects: boolean }
+    | { kind: "tcp"; availability: Availability; expected_status: null; follow_redirects: null }
+    | { kind: "reported"; availability: null; expected_status: null; follow_redirects: null }
   );
 
 export interface ServerInfo {
@@ -620,6 +626,36 @@ function validGuest(guest: unknown, check: CheckInfo<Sample>, source: string, ha
   );
 }
 
+function validAvailability(value: unknown): value is Availability {
+  if (!record(value) || !timestamp(value.captured_at_ms)) return false;
+  const { windows } = value;
+  const availabilityDays = [1, 7, 30];
+  if (!Array.isArray(windows) || windows.length !== availabilityDays.length) return false;
+  // Each larger window must contain all of the shorter one's elapsed time.
+  let previousUp = 0;
+  let previousDown = 0;
+  let previousUnknown = 0;
+  for (const [i, days] of availabilityDays.entries()) {
+    const row: unknown = windows[i];
+    if (!record(row) || row.days !== days) return false;
+    const { up_ms: up, down_ms: down, unknown_ms: unknown, uptime_percent } = row;
+    if (!duration(up) || !duration(down) || !duration(unknown)) return false;
+    const known = up + down;
+    if (
+      up < previousUp ||
+      down < previousDown ||
+      unknown < previousUnknown ||
+      known + unknown !== days * 86_400_000 ||
+      uptime_percent !== (known ? (100 * up) / known : null)
+    )
+      return false;
+    previousUp = up;
+    previousDown = down;
+    previousUnknown = unknown;
+  }
+  return true;
+}
+
 export function isDetail(value: unknown): value is CheckDetail {
   if (!record(value)) return false;
   const {
@@ -644,6 +680,7 @@ export function isDetail(value: unknown): value is CheckDetail {
     (timeout_ms === 0) === reported &&
     reportId(source) &&
     (source !== "server") === reported &&
+    (reported ? value.availability === null : validAvailability(value.availability)) &&
     validGuest(value.guest, value, source, success !== null) &&
     (!reported || value.guest === null || report !== null) &&
     (!value.latest || value.latest.source === source) &&

@@ -46,6 +46,7 @@ fn observation(
   Observation {
     check_name,
     sample: test_sample(ts, outcome),
+    probe_valid_until_ms: None,
     policy,
     dispatch,
     silenced_by: None,

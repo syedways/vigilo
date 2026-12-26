@@ -137,6 +137,7 @@ impl History {
 
   fn detail(
     self,
+    ctx: context.Context,
     id: string,
     check: Check,
     samples: CheckSamples,
@@ -159,7 +160,21 @@ impl History {
     } else {
       None
     }
-    Ok(CheckDetail { guest, latest, stale, ..check_settings(id, check) })
+    let availability = match check.probe {
+      Probe.Http { .. } | Probe.Tcp { .. } => Some(
+        storage.read_availability(self.db, ctx, id, now.UnixMilli())?,
+      ),
+      Probe.Reported { .. } => None,
+    }
+    Ok(
+      CheckDetail {
+        availability,
+        guest,
+        latest,
+        stale,
+        ..check_settings(id, check),
+      },
+    )
   }
 
   fn in_startup_grace(self, now: time.Time) -> bool {
@@ -185,8 +200,13 @@ struct CheckSnapshot {
   samples: Slice<storage.Sample>,
 }
 
-fn check_stale_after(check: Check) -> time.Duration {
-  check.interval * 2 + check.timeout
+// add each duration separately. their sum can exceed time.Duration.
+fn probe_deadline(check: Check, checked_at_ms: int64) -> time.Time {
+  time
+    .UnixMilli(checked_at_ms)
+    .Add(check.interval)
+    .Add(check.interval)
+    .Add(check.timeout)
 }
 
 fn check_stale(
@@ -196,9 +216,8 @@ fn check_stale(
   now: time.Time,
 ) -> bool {
   latest.map_or_else(
-    || now.Sub(first_due) > check.interval + check.timeout,
-    |sample| now.Sub(time.UnixMilli(sample.checked_at_ms)) >
-    check_stale_after(check),
+    || now.After(first_due.Add(check.interval).Add(check.timeout)),
+    |sample| now.After(probe_deadline(check, sample.checked_at_ms)),
   )
 }
 
@@ -236,7 +255,7 @@ fn check_snapshot(
   let loaded = history.load(ctx, names, Some(selected))?
   let now = clock()
   let in_startup_grace = history.in_startup_grace(now)
-  let settings = history.detail(selected, check, loaded, now)?
+  let settings = history.detail(ctx, selected, check, loaded, now)?
   let samples = loaded.selected
   let checks = history.map_statuses(loaded, now, |status| status)?
   Ok(CheckSnapshot { checks, selected, settings, in_startup_grace, samples })

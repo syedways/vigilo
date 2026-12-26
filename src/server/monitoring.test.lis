@@ -113,7 +113,10 @@ fn check_snapshot_reuses_selected_history_and_keeps_pending_checks() -> Result<(
   )?
   let ctx = context.Background()
   let snapshot = check_snapshot(history, ctx, "api", || now)?
-  assert reads == 2
+  // selected samples, all other probes and one availability query for the selection.
+  assert reads == 3
+  let assert Some(availability) = snapshot.settings.availability
+  assert availability.captured_at_ms == now.UnixMilli()
   assert snapshot.selected == "api"
   assert snapshot.settings.name == "API Health"
   assert snapshot.in_startup_grace
@@ -137,6 +140,8 @@ fn check_snapshot_reuses_selected_history_and_keeps_pending_checks() -> Result<(
   assert rendered.has_groups
   let ungrouped = CheckSnapshot { checks: [first], ..snapshot }
   assert !checks_page(ungrouped, url.Values(Map.new())).has_groups
+  let assert [day, _, _] = rendered.availability
+  assert day.uptime == "No coverage"
   assert rendered.checks[0].kind == "HTTP"
   assert rendered.checks[0].group == ""
   assert rendered.checks[0].outcome == "Up"
@@ -191,6 +196,10 @@ fn check_stale_tracks_sample_age_and_startup_grace() {
 
   let sample_time = time.UnixMilli(sample.checked_at_ms)
   let max_age = 65 * time.Second
+  let long = Check { interval: 2000000 * time.Hour, ..check }
+  assert probe_deadline(long, sample.checked_at_ms).After(sample_time.Add(
+    long.interval,
+  ))
   assert !check_stale(check, Some(sample), first_due, sample_time.Add(max_age))
   let stale_time = sample_time.Add(max_age + time.Millisecond)
   assert check_stale(check, Some(sample), first_due, stale_time)

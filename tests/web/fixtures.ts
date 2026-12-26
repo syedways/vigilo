@@ -18,11 +18,17 @@ declare global {
 }
 
 export const policy = {
+  availability: {
+    captured_at_ms: 1700000100000,
+    windows: ([1, 7, 30] as const).map(days => ({
+      days, up_ms: 0, down_ms: 0, unknown_ms: days * 86_400_000, uptime_percent: null,
+    })),
+  },
   guest: null,
   source: "server", report_within_ms: null, success_within_ms: null,
   failure_threshold: 3, recovery_threshold: 2, reminder_interval_ms: null, depends_on: [] as string[],
 };
-export const reportedPolicy = { ...policy, source: "host", report_within_ms: 180000 };
+export const reportedPolicy = { ...policy, availability: null, source: "host", report_within_ms: 180000 };
 export const statusPath = "/api/v1/status?view=summary";
 export const overviewPath = "/api/v1/incidents?state=firing&limit=3";
 export const readinessPath = "/api/v1/readiness";

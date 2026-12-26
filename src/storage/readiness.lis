@@ -29,6 +29,7 @@ pub fn sample_monitor(
      ON CONFLICT(id) DO UPDATE SET checked_at_ms = excluded.checked_at_ms",
     now_ms,
   )?
+  prune_intervals(tx, ctx, now_ms)?
   let mut overdue_reports = 0
   let mut pending_notifications = 0
   let mut pending_automations = 0

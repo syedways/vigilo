@@ -203,6 +203,21 @@ function detailRow(label: string, ...children: Child[]) {
   );
 }
 
+function elapsed(ms: number) {
+  const hours = Math.floor(ms / 3_600_000);
+  if (hours >= 24) return `${Math.floor(hours / 24)}d ${hours % 24}h`;
+  const minutes = Math.floor(ms / 60_000) % 60;
+  if (hours) return hours + "h" + (minutes ? ` ${minutes}m` : "");
+  return ms && ms < 1000 ? formatDurationMs(ms) : formatUptime(ms);
+}
+
+function uptimeLabel(rate: number | null) {
+  if (rate === null) return "No coverage";
+  if (rate > 99.9 && rate < 100) return ">99.9% uptime";
+  if (rate > 0 && rate < 0.1) return "<0.1% uptime";
+  return (Math.round(rate * 10) / 10).toFixed(1) + "% uptime";
+}
+
 function AvailabilityStrip({ stats }: { stats: SampleStats }) {
   const slots = buildAvailabilitySlots(stats.chronological);
   const pctLabel = `${stats.availabilityPct!.toFixed(1)}%`;
@@ -504,6 +519,27 @@ export function CheckDetailPanel({
         {detail && detailRow("Source", <span data-version="">{detail.source}</span>)}
       </dl>
 
+      {detail?.availability && (
+        <>
+          <h3>Elapsed availability</h3>
+          <dl data-availability="">
+            {detail.availability.windows.map(({ days, up_ms, down_ms, unknown_ms, uptime_percent }) => (
+              <div data-owner={`availability:${source.id}:${days}`}>
+                <dt>{days === 1 ? "24 hours" : days + " days"}</dt>
+                <dd>
+                  <strong>{uptimeLabel(uptime_percent)}</strong>
+                </dd>
+                <dd>
+                  {elapsed(up_ms)} up · {elapsed(down_ms)} down
+                </dd>
+                <dd>
+                  {elapsed(up_ms + down_ms)} covered · {elapsed(unknown_ms)} unknown
+                </dd>
+              </div>
+            ))}
+          </dl>
+        </>
+      )}
       {detail && !samples.length && !page && <p>No results in the loaded history.</p>}
       {samples.length > stats.total && (
         <p>{samples.length - stats.total} skipped. Skipped results are excluded from the pass rate.</p>

@@ -55,6 +55,8 @@ func schema(t reflect.Type) object {
 		return object{"type": "integer", "minimum": 0}
 	case reflect.Int64:
 		return object{"type": "integer", "format": "int64"}
+	case reflect.Float64:
+		return object{"type": "number", "format": "double"}
 	case reflect.Slice:
 		return object{"type": "array", "items": schema(t.Elem())}
 	case reflect.Struct:
@@ -223,6 +225,11 @@ func content(description string, shape, example object) object {
 
 func document() object {
 	source := object{"id": "storage", "last_report_at_ms": nil, "checks": []object{{"id": "backup", "collector": nil, "latest": nil, "last_success_at_ms": nil, "report_due_at_ms": 1700028800000, "success_due_at_ms": nil, "missing": false, "stale": false}}}
+	availability := object{"captured_at_ms": 1700000100000, "windows": []object{
+		{"days": 1, "up_ms": 0, "down_ms": 0, "unknown_ms": 86400000, "uptime_percent": nil},
+		{"days": 7, "up_ms": 0, "down_ms": 0, "unknown_ms": 604800000, "uptime_percent": nil},
+		{"days": 30, "up_ms": 0, "down_ms": 0, "unknown_ms": 2592000000, "uptime_percent": nil},
+	}}
 	actionCounts := storage.IncidentActionSummary{Sent: 1}
 	actionSummary := object{"incident_id": 1, "counts": actionCounts}
 	agent := object{"name": "web", "last_contact_ms": nil, "online": false}
@@ -255,8 +262,8 @@ func document() object {
 			"See the latest result for each check. Vigilo lists checks by ID in ascending ASCII order. If no checks are configured, the list is empty.\n\nA pending check has no current observation and returns `null` for `latest`. Reported checks keep their current state independently of sample history.",
 			"Configured checks and their latest results.", server.CheckList{}, object{"checks": []object{check}}},
 		server.ReadCheck: {"getCheck", "Checks", "Get a check",
-			"See the check settings and current observation. Vigilo keeps the target URL or address private.\n\nFor probes, `latest` is the newest retained sample. For reported checks, it can remain available after history expires or show a missed deadline despite newer deliveries. If the ID doesn’t match a configured check, Vigilo returns `404`.",
-			"Check settings and latest result.", server.CheckDetail{}, object{"id": "api", "name": "api", "kind": "http", "group": nil, "link": nil, "source": "server", "report_within_ms": nil, "success_within_ms": nil, "interval_ms": 30000, "timeout_ms": 5000, "expected_status": nil, "follow_redirects": false, "failure_threshold": 3, "recovery_threshold": 2, "reminder_interval_ms": nil, "depends_on": []string{}, "guest": nil, "stale": false, "latest": nil}},
+			"See the check settings and current observation. Vigilo keeps the target URL or address private.\n\nFor probes, `latest` is the newest retained sample and `availability` measures elapsed uptime over known monitored time in the past 24 hours, seven days and 30 days. For reported checks, `latest` can remain available after history expires or show a missed deadline despite newer deliveries. If the ID doesn’t match a configured check, Vigilo returns `404`.",
+			"Check settings, latest result and elapsed availability.", server.CheckDetail{}, object{"availability": availability, "id": "api", "name": "api", "kind": "http", "group": nil, "link": nil, "source": "server", "report_within_ms": nil, "success_within_ms": nil, "interval_ms": 30000, "timeout_ms": 5000, "expected_status": nil, "follow_redirects": false, "failure_threshold": 3, "recovery_threshold": 2, "reminder_interval_ms": nil, "depends_on": []string{}, "guest": nil, "stale": false, "latest": nil}},
 		server.ReadHistory: {"getCheckHistory", "Checks", "Get check history",
 			fmt.Sprintf("Browse up to %d results per page. Vigilo shows the results it saved most recently first, even when two checks started at the same time.\n\nTo load older results, copy `next_cursor` into the `cursor` parameter for the same check. Stop when `next_cursor` is `null`. Refresh the first page to see new results. Older results may expire between requests.\n\nIf no results remain, `samples` is empty and `next_cursor` is `null`. An unknown check ID returns `404`.", storage.HistoryLimit),
 			"The check results for this page and a cursor to the next page.", server.HistoryPage{}, object{"samples": []object{sample}, "next_cursor": nil}},
@@ -442,7 +449,9 @@ func document() object {
 		"AgentInfo":               "A registered agent's last contact and current online state.",
 		"AgentList":               "Registered agents in ascending ASCII order by name.",
 		"GuestInfo": "The configured guest, its host observation and its independent HTTP or TCP checks.",
-		"CheckDetail":             "A check's configuration, incident policy and current observation.",
+		"CheckDetail":             "A check's configuration, incident policy, current observation and availability.",
+		"Availability":            "Elapsed service availability measured at a single point in time.",
+		"AvailabilityWindow":      "Elapsed time in a rolling window. Up, down and unknown milliseconds sum to the full window.",
 		"CheckIncidentInfo":       "Current incident state machine status for one check.",
 		"CheckInfo":               "A summary of one check and its current observation.",
 		"CheckOverview":           "A check with its current status for polling.",
@@ -485,6 +494,15 @@ func document() object {
 		constrain(name, "stale", object{"description": "Whether a scheduled probe is overdue or a reporting deadline has expired."})
 		constrain(name, "latest", object{"description": "The newest retained probe sample or the current reported check state, including any applicable deadline failure. Pending checks return `null`."})
 	}
+	constrain("CheckDetail", "availability", object{"description": "Elapsed availability for an HTTP or TCP probe. Reported checks return `null`."})
+	constrain("Availability", "captured_at_ms", object{"description": "Exclusive end of all three windows, in Unix milliseconds."})
+	constrain("Availability", "windows", object{"description": "The past day, seven days and 30 days, in that order.", "minItems": 3, "maxItems": 3})
+	constrain("AvailabilityWindow", "days", object{"description": "Length in 24-hour days.", "enum": []int{1, 7, 30}})
+	constrain("AvailabilityWindow", "up_ms", object{"description": "Milliseconds covered by passing observations.", "minimum": 0})
+	constrain("AvailabilityWindow", "down_ms", object{"description": "Milliseconds covered by failing observations.", "minimum": 0})
+	constrain("AvailabilityWindow", "unknown_ms", object{"description": "Milliseconds without a fresh result, including unmonitored periods.", "minimum": 0})
+	constrain("AvailabilityWindow", "uptime_percent", object{"description": "100 × up_ms / (up_ms + down_ms), or `null` without known time."})
+	constrainValue("AvailabilityWindow", "uptime_percent", object{"minimum": 0, "maximum": 100})
 	constrain("CheckDetail", "guest", object{"description": "Shared by a guest runner and its service probes. Null for unrelated checks. Compare the runner state with each probe's own result."})
 	constrain("GuestInfo", "name", object{"description": "Guest name on this host.", "pattern": "^[a-zA-Z0-9_.:-]+$", "maxLength": 239})
 	constrain("GuestInfo", "source", object{"description": "Reporting host ID.", "pattern": "^[a-z0-9_-]+$", "maxLength": 128})

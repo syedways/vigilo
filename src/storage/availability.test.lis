@@ -1,0 +1,232 @@
+import "go:context"
+import "go:database/sql"
+import "go:os"
+import "go:path/filepath"
+
+#[test]
+fn availability_uses_elapsed_time_instead_of_sample_counts() -> Result<(), error> {
+  let mut db = memory_database()?
+  defer db.Close()
+  let ctx = context.Background()
+  let hour: int64 = 3600000
+  let now = 40 * DAY_MS
+  let start = now - 10 * hour
+  let mut tx = db.BeginTx(ctx, None)?
+  defer tx.Rollback()
+  // 96 passes in eight hours, then four failures in one hour. no coverage after that.
+  for i in 0..96 {
+    let at = start + (i as int64) * 300000
+    record_interval(tx, ctx, "api", at, at + 900000, "up")?
+  }
+  for i in 0..4 {
+    let at = start + 8 * hour + (i as int64) * 900000
+    record_interval(tx, ctx, "api", at, at + 900000, "down")?
+  }
+  tx.Commit()?
+  let mut count = 0
+  db.QueryRow("SELECT count(*) FROM probe_intervals").Scan(&count)?
+  assert count == 2
+  let summary = read_availability(db, ctx, "api", now)?
+  assert summary.captured_at_ms == now
+  let assert [day, week, month] = summary.windows
+  assert day.days == 1 && week.days == 7 && month.days == 30
+  for window in summary.windows {
+    assert window.up_ms == 8 * hour
+    assert window.down_ms == hour
+    assert window.unknown_ms == (window.days as int64) * DAY_MS - 9 * hour
+    assert window.uptime_percent == Some(800.0 / 9.0)
+  }
+  for empty in read_availability(db, ctx, "other", now)?.windows {
+    assert empty.uptime_percent.is_none()
+    assert empty.unknown_ms == empty.duration()
+  }
+  Ok(())
+}
+
+#[test]
+fn availability_clips_at_skips_gaps_and_tied_replacements() -> Result<(), error> {
+  let mut db = memory_database()?
+  defer db.Close()
+  let ctx = context.Background()
+  let mut tx = db.BeginTx(ctx, None)?
+  defer tx.Rollback()
+  for (at, until, outcome) in [
+    (1000, 11000, "up"),
+    (3000, 4000, "skipped"),
+    (3500, 5500, "down"),
+    (3500, 4500, "up"),
+    (4600, 5600, "up"),
+    (4700, 5700, "down"),
+    (10000, 11000, "down"),
+    // the clock moved back. discard the future run before the replacement.
+    (5800, 6800, "up"),
+  ] {
+    record_interval(tx, ctx, "api", at as int64, until as int64, outcome)?
+  }
+  tx.Commit()?
+  let assert [first, ..] = read_availability(db, ctx, "api", 1000)?.windows
+  assert first.uptime_percent.is_none()
+  let assert [day, ..] = read_availability(db, ctx, "api", 5100)?.windows
+  assert day.up_ms == 3100
+  assert day.down_ms == 400
+  assert day.unknown_ms == DAY_MS - 3500
+  let assert [expired, ..] = read_availability(db, ctx, "api", 11000)?.windows
+  assert expired.up_ms == 4100
+  assert expired.down_ms == 1000
+  Ok(())
+}
+
+#[test]
+fn availability_retains_a_predecessor_across_restarts_and_policy_changes() -> Result<(), error> {
+  let dir = os.MkdirTemp("", "vigilo-availability-")?
+  defer {
+    let _ = os.RemoveAll(dir)
+  }
+  let path = filepath.Join(dir, "state.db")
+  let ctx = context.Background()
+  let now = 40 * DAY_MS
+  let mut db = open(path)?
+  defer db.Close()
+  let probe = Observation {
+    check_name: "api",
+    sample: up_sample(now - 31 * DAY_MS),
+    policy: single_policy(None),
+    probe_valid_until_ms: Some(now + 4 * DAY_MS),
+    ..,
+  }
+  let _ = record_observation(db, ctx, probe)?
+  db.Close()?
+
+  // restart without this check, then monitor it with a shorter freshness deadline.
+  let mut restarted = open(path)?
+  defer restarted.Close()
+  register_checks(restarted, ctx, Map.new(), now - 15 * DAY_MS)?
+  let down = Observation {
+    sample: connection_failure(now - 10 * DAY_MS),
+    probe_valid_until_ms: Some(now - 2 * DAY_MS),
+    ..probe,
+  }
+  let _ = record_observation(restarted, ctx, down)?
+  end_monitoring(restarted, ctx, now - 5 * DAY_MS)?
+  let _ = record_observation(
+    restarted,
+    ctx,
+    Observation {
+      sample: up_sample(now - 3 * DAY_MS),
+      probe_valid_until_ms: Some(now - 2 * DAY_MS),
+      ..probe,
+    },
+  )?
+  let assert [day, week, month] = read_availability(restarted, ctx, "api", now)?.windows
+  assert day.uptime_percent.is_none()
+  assert week.up_ms == DAY_MS && week.down_ms == 2 * DAY_MS
+  assert week.unknown_ms == 4 * DAY_MS
+  assert month.up_ms == 16 * DAY_MS && month.down_ms == 5 * DAY_MS
+  assert month.unknown_ms == 9 * DAY_MS
+  Ok(())
+}
+
+#[test]
+fn availability_rolls_back_with_probe_writes_and_honors_cancellation() -> Result<(), error> {
+  let mut db = memory_database()?
+  defer db.Close()
+  let ctx = context.Background()
+  let _ = db.Exec(
+    "CREATE TRIGGER fail BEFORE INSERT ON check_incident_state
+     BEGIN SELECT RAISE(ABORT, 'rejected'); END",
+  )?
+  let obs = Observation {
+    check_name: "api",
+    sample: up_sample(1000),
+    policy: single_policy(None),
+    probe_valid_until_ms: Some(5000),
+    ..,
+  }
+  assert record_observation(db, ctx, obs).is_err()
+  let assert [day, ..] = read_availability(db, ctx, "api", 2000)?.windows
+  assert day.uptime_percent.is_none()
+  let (canceled, cancel) = context.WithCancel(ctx)
+  cancel()
+  assert read_availability(db, canceled, "api", 2000).is_err()
+  Ok(())
+}
+
+#[test]
+fn availability_pruning_is_bounded_and_keeps_overlapping_runs() -> Result<(), error> {
+  let mut db = memory_database()?
+  defer db.Close()
+  let ctx = context.Background()
+  let _ = db.Exec(
+    "WITH RECURSIVE ids(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM ids WHERE i < ?)
+     INSERT INTO probe_intervals(check_name,start_ms,end_ms,up)
+     SELECT 'api',-i-1,-i,1 FROM ids",
+    HISTORY_PRUNE_LIMIT + 1,
+  )?
+  let _ = db.Exec("INSERT INTO probe_intervals VALUES('api',-1,1000,0)")?
+  let now = 30 * DAY_MS
+  let _ = sample_monitor(db, ctx, now, now)?
+  let mut count = 0
+  db.QueryRow("SELECT count(*) FROM probe_intervals").Scan(&count)?
+  assert count == 2
+  let assert [_, _, month] = read_availability(db, ctx, "api", now)?.windows
+  assert month.uptime_percent == Some(0.0)
+  assert month.up_ms == 0 && month.down_ms == 1000
+  let _ = sample_monitor(db, ctx, now, now)?
+  db.QueryRow("SELECT count(*) FROM probe_intervals").Scan(&count)?
+  assert count == 1
+  Ok(())
+}
+
+fn availability_schema(db: mut Ref<sql.DB>) -> Result<string, error> {
+  let mut schema = ""
+  db
+    .QueryRow(
+      "SELECT group_concat(sql ORDER BY name) FROM sqlite_schema WHERE tbl_name='probe_intervals'",
+    )
+    .Scan(&schema)?
+  Ok(schema)
+}
+
+#[test]
+fn availability_migration_preserves_history_without_inventing_coverage() -> Result<(), error> {
+  let (connection, cleanup) = test_database()?
+  let mut db = connection
+  defer cleanup()
+  let fresh = availability_schema(db)?
+  let history_page = "SELECT rootpage FROM sqlite_schema WHERE name='check_results'"
+  let mut old_page = 0
+  db.QueryRow(history_page).Scan(&old_page)?
+  let _ = db.Exec(
+    "DROP TABLE probe_intervals;
+     PRAGMA user_version = 9;
+     INSERT INTO check_results(check_name,source,checked_at_ms,duration_ms,outcome)
+     VALUES('api','server',1000,0,'up');
+     CREATE INDEX probe_expiry ON monitor_write(checked_at_ms)",
+  )?
+  assert migrate(db).is_err()
+  let mut version = 0
+  db.QueryRow("PRAGMA user_version").Scan(&version)?
+  assert version == 9
+  let _ = db.Exec("DROP INDEX probe_expiry")?
+  migrate(db)?
+  db.QueryRow("PRAGMA user_version").Scan(&version)?
+  assert version == 10
+  let mut new_page = 0
+  db.QueryRow(history_page).Scan(&new_page)?
+  assert old_page == new_page
+  let upgraded = availability_schema(db)?
+  assert upgraded == fresh
+  let mut count = 0
+  db
+    .QueryRow("SELECT count(*) FROM check_results WHERE outcome='up'")
+    .Scan(&count)?
+  assert count == 1
+  let assert [day, ..] = read_availability(
+    db,
+    context.Background(),
+    "api",
+    2000,
+  )?.windows
+  assert day.uptime_percent.is_none()
+  Ok(())
+}
