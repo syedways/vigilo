@@ -445,6 +445,14 @@ fn version_five_history_keeps_probe_ownership_after_upgrade() -> Result<(), erro
   let ctx = context.Background()
   let mut db = open(path)?
   defer db.Close()
+  let mut has_defaults = false
+  db
+    .QueryRow(
+      "SELECT collector = '' AND paused = 0 AND archived_success_at_ms IS NULL
+       FROM check_registrations WHERE check_name = 'web'",
+    )
+    .Scan(&has_defaults)?
+  assert has_defaults
   let assert [sample] = history_page(db, ctx, recent("web"))?.items
   assert sample.status_code == Some(200)
   assert sample.result.is_none()
@@ -521,6 +529,14 @@ fn version_six_history_preserves_reports_and_run_identity() -> Result<(), error>
   let mut db = open(path)?
   defer db.Close()
   let ctx = context.Background()
+  let mut is_remote = false
+  db
+    .QueryRow(
+      "SELECT local_at_ms IS NULL FROM reporting_runs
+       WHERE check_name = 'backup' AND run_id = 'one'",
+    )
+    .Scan(&is_remote)?
+  assert is_remote
   let job = expected_job("backup", Some(1000), None)
   let failed = completed_job(job, "one", now, "failure")
   let web = Job { id: "web", source: SERVER_SOURCE, ..job }

@@ -187,6 +187,9 @@ fn migrate(db: mut Ref<sql.DB>) -> Result<(), error> {
       deadline_reason TEXT,
       ignore_through_ms INTEGER,
       next_due_ms INTEGER,
+      collector TEXT NOT NULL DEFAULT '',
+      paused INTEGER NOT NULL DEFAULT 0,
+      archived_success_at_ms INTEGER,
       CHECK ((deadline_at_ms IS NULL) = (deadline_reason IS NULL))
     )",
     )?
@@ -208,6 +211,7 @@ fn migrate(db: mut Ref<sql.DB>) -> Result<(), error> {
       failed_at_ms INTEGER,
       succeeded_at_ms INTEGER,
       credited INTEGER NOT NULL DEFAULT 0,
+      local_at_ms INTEGER,
       PRIMARY KEY (check_name, run_id)
     ) WITHOUT ROWID",
     )?
@@ -219,17 +223,12 @@ fn migrate(db: mut Ref<sql.DB>) -> Result<(), error> {
       "CREATE INDEX reporting_successes ON reporting_runs(check_name,succeeded_at_ms)
        WHERE succeeded_at_ms IS NOT NULL",
     )?
-  }
-  if version < 7 {
-    if version == 6 {
-      create_history_schema(tx, "check_results_v7")?
-      let _ = tx.Exec(
-        "INSERT INTO check_results_v7 SELECT * FROM check_results",
-      )?
-      let _ = tx.Exec("DROP TABLE check_results")?
-      let _ = tx.Exec("ALTER TABLE check_results_v7 RENAME TO check_results")?
-      create_history_indexes(tx)?
-    }
+  } else if version == 6 {
+    create_history_schema(tx, "check_results_v7")?
+    let _ = tx.Exec("INSERT INTO check_results_v7 SELECT * FROM check_results")?
+    let _ = tx.Exec("DROP TABLE check_results")?
+    let _ = tx.Exec("ALTER TABLE check_results_v7 RENAME TO check_results")?
+    create_history_indexes(tx)?
     let _ = tx.Exec(
       "ALTER TABLE check_registrations ADD COLUMN collector TEXT NOT NULL DEFAULT ''",
     )?
@@ -240,6 +239,8 @@ fn migrate(db: mut Ref<sql.DB>) -> Result<(), error> {
       "ALTER TABLE check_registrations ADD COLUMN archived_success_at_ms INTEGER",
     )?
     let _ = tx.Exec("ALTER TABLE reporting_runs ADD COLUMN local_at_ms INTEGER")?
+  }
+  if version < 7 {
     let _ = tx.Exec(
       "CREATE INDEX local_retention ON reporting_runs(local_at_ms) WHERE local_at_ms IS NOT NULL",
     )?
