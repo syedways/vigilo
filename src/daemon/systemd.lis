@@ -135,6 +135,7 @@ fn parse_unit(output: string, service: bool) -> Option<agent.UnitEvidence> {
       start_monotonic_us,
       cpu_usage_ms,
       memory_current_bytes,
+      ..,
     },
   )
 }

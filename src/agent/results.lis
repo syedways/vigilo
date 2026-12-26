@@ -114,7 +114,8 @@ fn local_data(
     if result.status() != (outcome, reason) { return Err(invalid) }
     return Ok(ReportData.Script(result))
   }
-  let "systemd" | "file" | "mount" = collector else {
+  let resource = resource_collector(collector)
+  if !resource && !["systemd", "file", "mount"].contains(collector) {
     return Err(invalid)
   }
   if outcome == "unavailable" {
@@ -122,6 +123,10 @@ fn local_data(
     return unavailable_result(collector, reason).ok_or(invalid)
   }
   let mut decoder = json.NewDecoder(bytes.NewReader(raw))
+  if resource {
+    if outcome != "healthy" || reason != "measured" { return Err(invalid) }
+    return read_resource(collector, decoder)
+  }
   if collector == "systemd" {
     let mut unit = UnitEvidence { .. }
     fields(decoder, |key| {
@@ -135,6 +140,10 @@ fn local_data(
         "result" => {
           decoder.Decode(&unit.result)?
           if unit.result.is_empty() { return Err(invalid) }
+        },
+        "epoch" => {
+          decoder.Decode(&unit.epoch)?
+          if !valid_epoch(unit.epoch) { return Err(invalid) }
         },
         "cpu_usage_ms" => {
           decoder.Decode(&unit.cpu_usage_ms)?
@@ -152,6 +161,9 @@ fn local_data(
       }
       Ok(())
     })?
+    if !unit.epoch.is_empty() && unit.cpu_usage_ms.is_none() {
+      return Err(invalid)
+    }
     return unit_result(unit, outcome, reason).ok_or(invalid)
   }
   let mut evidence = FilesystemEvidence { .. }

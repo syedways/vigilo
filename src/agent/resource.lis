@@ -1,0 +1,269 @@
+import "go:encoding/json"
+import "go:errors"
+import "go:strings"
+
+// the registered collector fixes the scope. never accept it from the evidence.
+#[json]
+pub struct ResourceEvidence {
+  #[json(skip)]
+  pub scope: string,
+  #[json(omitempty)]
+  pub epoch: string,
+  #[json(omitempty)]
+  pub cpu_busy_ticks: Option<int64>,
+  #[json(omitempty)]
+  pub cpu_total_ticks: Option<int64>,
+  #[json(omitempty)]
+  pub memory_total_bytes: Option<int64>,
+  #[json(omitempty)]
+  pub memory_available_bytes: Option<int64>,
+  #[json(omitempty)]
+  pub load_1_milli: Option<int64>,
+  #[json(omitempty)]
+  pub load_5_milli: Option<int64>,
+  #[json(omitempty)]
+  pub load_15_milli: Option<int64>,
+  #[json(omitempty)]
+  pub memory_pressure_milli_percent: Option<int64>,
+  #[json(omitempty)]
+  pub read_bytes: Option<int64>,
+  #[json(omitempty)]
+  pub write_bytes: Option<int64>,
+  #[json(omitempty)]
+  pub received_bytes: Option<int64>,
+  #[json(omitempty)]
+  pub transmitted_bytes: Option<int64>,
+  #[json(omitempty)]
+  pub total_bytes: Option<int64>,
+  #[json(omitempty)]
+  pub available_bytes: Option<int64>,
+  #[json(omitempty)]
+  pub total_inodes: Option<int64>,
+  #[json(omitempty)]
+  pub available_inodes: Option<int64>,
+  #[json(omitempty)]
+  pub quota_used_bytes: Option<int64>,
+  #[json(omitempty)]
+  pub quota_limit_bytes: Option<int64>,
+  #[json(omitempty)]
+  pub temperature_millicelsius: Option<int64>,
+  #[json(omitempty)]
+  pub read_only: Option<bool>,
+}
+
+pub fn resource_collector(kind: string) -> bool {
+  match kind {
+    "host" | "disk" | "network" | "filesystem" | "temperature" => true,
+    _ => false,
+  }
+}
+
+pub fn gauge_collector(name: string) -> Option<string> {
+  match name {
+    "memory_current_bytes" => Some("systemd"),
+    "memory_total_bytes" |
+    "memory_available_bytes" |
+    "load_1_milli" |
+    "load_5_milli" |
+    "load_15_milli" |
+    "memory_pressure_milli_percent" => Some("host"),
+    "total_bytes" |
+    "available_bytes" |
+    "total_inodes" |
+    "available_inodes" |
+    "quota_used_bytes" |
+    "quota_limit_bytes" |
+    "read_only" => Some("filesystem"),
+    "temperature_millicelsius" => Some("temperature"),
+    _ => None,
+  }
+}
+
+// keep the wire vocabulary and measurement order independent of map iteration.
+pub fn resource_fields(kind: string) -> Slice<string> {
+  match kind {
+    "host" => [
+      "cpu_busy_ticks",
+      "cpu_total_ticks",
+      "memory_total_bytes",
+      "memory_available_bytes",
+      "load_1_milli",
+      "load_5_milli",
+      "load_15_milli",
+      "memory_pressure_milli_percent",
+    ],
+    "disk" => ["read_bytes", "write_bytes"],
+    "network" => ["received_bytes", "transmitted_bytes"],
+    "filesystem" => [
+      "total_bytes",
+      "available_bytes",
+      "total_inodes",
+      "available_inodes",
+      "quota_used_bytes",
+      "quota_limit_bytes",
+      "read_only",
+    ],
+    "temperature" => ["temperature_millicelsius"],
+    _ => [],
+  }
+}
+
+impl ReportData {
+  pub fn gauge(self, name: string) -> Option<int64> {
+    let kind = gauge_collector(name)?
+    match self {
+      ReportData.Systemd { unit, .. } if kind == "systemd" => unit.memory_current_bytes.map(
+        |value| value as int64,
+      ),
+      ReportData.Resource(reading) if kind == reading.scope => reading.value(
+        name,
+      ),
+      _ => None,
+    }
+  }
+
+  pub fn available_bytes(self) -> Option<int64> {
+    self.gauge("available_bytes")
+  }
+}
+
+impl ResourceEvidence {
+  fn value(self: Ref<ResourceEvidence>, name: string) -> Option<int64> {
+    match name {
+      "cpu_busy_ticks" => self.cpu_busy_ticks,
+      "cpu_total_ticks" => self.cpu_total_ticks,
+      "memory_total_bytes" => self.memory_total_bytes,
+      "memory_available_bytes" => self.memory_available_bytes,
+      "load_1_milli" => self.load_1_milli,
+      "load_5_milli" => self.load_5_milli,
+      "load_15_milli" => self.load_15_milli,
+      "memory_pressure_milli_percent" => self.memory_pressure_milli_percent,
+      "read_bytes" => self.read_bytes,
+      "write_bytes" => self.write_bytes,
+      "received_bytes" => self.received_bytes,
+      "transmitted_bytes" => self.transmitted_bytes,
+      "total_bytes" => self.total_bytes,
+      "available_bytes" => self.available_bytes,
+      "total_inodes" => self.total_inodes,
+      "available_inodes" => self.available_inodes,
+      "quota_used_bytes" => self.quota_used_bytes,
+      "quota_limit_bytes" => self.quota_limit_bytes,
+      "temperature_millicelsius" => self.temperature_millicelsius,
+      "read_only" => self.read_only.map(|flag| if flag { 1 } else { 0 }),
+      _ => None,
+    }
+  }
+
+  pub fn measurements(self: Ref<ResourceEvidence>) -> Slice<(string, int64)> {
+    let names = resource_fields(self.scope)
+    let mut result = Slice.new<(string, int64)>().reserve(names.length())
+    for name in names {
+      if let Some(value) = self.value(name) {
+        result = result.append((name, value))
+      }
+    }
+    result
+  }
+}
+
+fn valid_epoch(epoch: string) -> bool {
+  epoch.length() == 32 &&
+  !strings.ContainsFunc(epoch, |ch| {
+    !(ch >= '0' && ch <= '9' || ch >= 'a' && ch <= 'f')
+  })
+}
+
+fn fits(used: Option<int64>, total: Option<int64>) -> bool {
+  match (used, total) {
+    (Some(n), Some(maximum)) => n <= maximum,
+    _ => false,
+  }
+}
+
+fn resource_shape(data: Ref<ResourceEvidence>) -> bool {
+  match data.scope {
+    "host" => valid_epoch(data.epoch) &&
+    fits(data.cpu_busy_ticks, data.cpu_total_ticks) &&
+    fits(data.memory_available_bytes, data.memory_total_bytes) &&
+    data.load_1_milli.is_some() &&
+    data.load_5_milli.is_some() &&
+    data.load_15_milli.is_some(),
+    "disk" => valid_epoch(data.epoch) && data.read_bytes.is_some() &&
+    data.write_bytes.is_some(),
+    "network" => valid_epoch(data.epoch) && data.received_bytes.is_some() &&
+    data.transmitted_bytes.is_some(),
+    "filesystem" => data.read_only.is_some() &&
+    fits(data.available_bytes, data.total_bytes) &&
+    ((data.total_inodes.is_none() && data.available_inodes.is_none()) ||
+    fits(data.available_inodes, data.total_inodes)) &&
+    (data.quota_limit_bytes.is_none() || data.quota_used_bytes.is_some()),
+    "temperature" => data.temperature_millicelsius.is_some(),
+    _ => false,
+  }
+}
+
+fn resource_number(
+  decoder: mut Ref<json.Decoder>,
+  key: string,
+) -> Result<int64, error> {
+  let invalid = errors.New("invalid resource measurement")
+  let mut raw: Option<int64> = None
+  decoder.Decode(&raw)?
+  let value = raw.ok_or(invalid)?
+  let valid = match key {
+    "temperature_millicelsius" => value >= -273150 && value <= 1000000,
+    "memory_pressure_milli_percent" => value >= 0 && value <= 100000,
+    _ => value >= 0 && value <= MAX_COUNTER as int64,
+  }
+  if !valid { return Err(invalid) }
+  Ok(value)
+}
+
+fn read_resource(
+  scope: string,
+  decoder: mut Ref<json.Decoder>,
+) -> Result<ReportData, error> {
+  let invalid = errors.New("invalid resource evidence")
+  let mut data = ResourceEvidence { scope, .. }
+  let names = resource_fields(scope)
+  fields(decoder, |key| {
+    if key == "epoch" {
+      let "host" | "disk" | "network" = scope else {
+        return Err(invalid)
+      }
+      decoder.Decode(&data.epoch)?
+      return Ok(())
+    }
+    if !names.contains(key) { return Err(invalid) }
+    if key == "read_only" {
+      decoder.Decode(&data.read_only)?
+      return Ok(())
+    }
+    let value = Some(resource_number(decoder, key)?)
+    match key {
+      "cpu_busy_ticks" => data.cpu_busy_ticks = value,
+      "cpu_total_ticks" => data.cpu_total_ticks = value,
+      "memory_total_bytes" => data.memory_total_bytes = value,
+      "memory_available_bytes" => data.memory_available_bytes = value,
+      "load_1_milli" => data.load_1_milli = value,
+      "load_5_milli" => data.load_5_milli = value,
+      "load_15_milli" => data.load_15_milli = value,
+      "memory_pressure_milli_percent" => data.memory_pressure_milli_percent = value,
+      "read_bytes" => data.read_bytes = value,
+      "write_bytes" => data.write_bytes = value,
+      "received_bytes" => data.received_bytes = value,
+      "transmitted_bytes" => data.transmitted_bytes = value,
+      "total_bytes" => data.total_bytes = value,
+      "available_bytes" => data.available_bytes = value,
+      "total_inodes" => data.total_inodes = value,
+      "available_inodes" => data.available_inodes = value,
+      "quota_used_bytes" => data.quota_used_bytes = value,
+      "quota_limit_bytes" => data.quota_limit_bytes = value,
+      "temperature_millicelsius" => data.temperature_millicelsius = value,
+      _ => return Err(invalid),
+    }
+    Ok(())
+  })?
+  if !resource_shape(&data) { return Err(invalid) }
+  Ok(ReportData.Resource(&data))
+}

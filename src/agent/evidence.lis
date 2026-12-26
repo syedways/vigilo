@@ -14,6 +14,8 @@ pub struct UnitEvidence {
   #[json(omitempty)]
   pub cpu_usage_ms: Option<uint64>,
   #[json(omitempty)]
+  pub epoch: string,
+  #[json(omitempty)]
   pub memory_current_bytes: Option<uint64>,
 }
 
