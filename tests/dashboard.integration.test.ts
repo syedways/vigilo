@@ -1,9 +1,10 @@
 // @vitest-environment happy-dom
 import { describe, expect, it } from "bun:test";
-import { Database } from "bun:sqlite";
 import { join } from "node:path";
 import { gzipSync } from "node:zlib";
-import { checkServer, postResults, request, temporaryDirectory, tokenFile, waitUntil, writeConfig } from "./fixtures";
+import {
+  checkServer, openServerDatabase, postResults, request, temporaryDirectory, tokenFile, waitUntil, writeConfig,
+} from "./fixtures";
 import { spec, validate } from "./openapi";
 import type { Incident } from "../web/incident";
 import type { AgentInfo, CheckInfo, Sample, StatusSnapshot } from "../web/model";
@@ -67,9 +68,7 @@ describe("Live dashboard integration", () => {
     });
     await checkServer(config, async address => {
       window.happyDOM.setURL(address);
-      // startup grace pauses probes, but the server can still hold the write lock.
-      using db = new Database(dbPath, { create: false });
-      db.run("PRAGMA busy_timeout=2000");
+      using db = openServerDatabase(dbPath);
       const insert = db.prepare(`INSERT INTO check_results
         (check_name, source, checked_at_ms, duration_ms, outcome, status_code, tls_expires_at_ms)
         VALUES (?, 'server', ?, ?, 'up', ?, ?)`);
