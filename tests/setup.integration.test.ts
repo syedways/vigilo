@@ -148,7 +148,6 @@ it("reserves content-type for JSON webhooks and accepts configured values on GET
   await using dir = await temporaryDirectory();
   const mediaType = "application/vnd.example+json";
   const file = join(dir.path, "media-type");
-  await Bun.write(file, mediaType);
   const received: [string, string | null, string | null][] = [];
   using receiver = Bun.serve({
     port: 0, hostname: "127.0.0.1",
@@ -161,7 +160,7 @@ it("reserves content-type for JSON webhooks and accepts configured values on GET
     { headers: { "content-type": "application/json", "x-control": "literal" } },
     { headers: { "x-control": "file" }, header_secrets: { "content-type": { value_file: file } } },
   ]) {
-    for (const method of ["GET", "POST", "PUT"]) {
+    for (const method of ["POST", "PUT", "GET"]) {
       const config = await writeConfig(dir.path, {
         auth: "none", storage: { path: join(dir.path, "server.db") },
         notifications: { hook: { kind: "webhook", url: receiver.url.origin, method, ...extra } },
@@ -169,13 +168,14 @@ it("reserves content-type for JSON webhooks and accepts configured values on GET
       if (method !== "GET") {
         const { stderr } = runVigilo(["config", "check", config], 1);
         expect(stderr).toContain(`notification hook reserves content-type for ${method}`);
-        expect(stderr).not.toContain(mediaType);
         continue;
       }
+      // keep the secret file absent until both rejected methods have been checked
+      if (extra.header_secrets) await Bun.write(file, mediaType);
       const proc = Bun.spawn([binary, "notification", "test", "hook", config], { env: {}, stderr: "pipe", timeout: 5000 });
       const { exitCode, stdout, stderr } = await readProcess(proc);
       expect(exitCode, stderr).toBe(0);
-      expect(stdout + stderr).not.toContain(mediaType);
+      if (extra.header_secrets) expect(stdout + stderr).not.toContain(mediaType);
     }
   }
   expect(received).toEqual([

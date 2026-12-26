@@ -298,8 +298,8 @@ fn incidents_page_renders_incidents_transitions_silences_and_404() -> Result<(),
     "1 pending, 99 failed, 1 dry run, 100 automation ok, 1 automation dry run",
   )
   assert body.contains("<h3>Notifications</h3>")
-  let latest = storage.INCIDENTS_LIMIT + 1
-  let notification = row(f"notification:{latest}")
+  let notification_id = storage.INCIDENTS_LIMIT + 1
+  let notification = row(f"notification:{notification_id}")
   assert notification.contains(
     "data-notification='4:ntfy_alerts:ntfy:open:1000:5'",
   )
@@ -311,7 +311,7 @@ fn incidents_page_renders_incidents_transitions_silences_and_404() -> Result<(),
   let assert Some(second_attempt) = strings.Index(body, "<td>#2</td>")
   assert first_attempt < second_attempt
   for number in [1, 2] {
-    let attempt = row(f"attempt:{latest}:{number}")
+    let attempt = row(f"attempt:{notification_id}:{number}")
     assert attempt.contains("<td>503</td>")
     assert attempt.contains("<td>HTTP 503</td>")
   }
