@@ -1,4 +1,3 @@
-export type ProbeKind = "http" | "tcp" | "reported";
 export type FailureReason = keyof typeof REASON_LABELS;
 
 type SampleSummary = { source: string; checked_at_ms: number; duration_ms: number; status_code: number | null } & (
@@ -13,7 +12,7 @@ export type Sample = SampleSummary & { tls_expires_at_ms: number | null; detail:
 export interface CheckInfo<T = SampleSummary> {
   id: string;
   name: string;
-  kind: ProbeKind;
+  kind: "http" | "tcp" | "reported";
   group: string | null;
   link: string | null;
   stale: boolean;
@@ -72,17 +71,17 @@ export interface StatusSnapshot {
   agents: AgentInfo[];
 }
 
-export type StatusGroup = "attention" | "pending" | "up";
+export const STATUS_GROUP_ORDER = ["attention", "pending", "up"] as const;
+type StatusGroup = (typeof STATUS_GROUP_ORDER)[number];
 export type CheckFilter = "all" | StatusGroup;
 export type GroupMode = "status" | "group";
 export type HistoryFilter = "all" | "failures";
-export type AgentStatus = "online" | "offline" | "never_seen";
+export const AGENT_STATUS_ORDER = ["online", "offline", "never_seen"] as const;
+type AgentStatus = (typeof AGENT_STATUS_ORDER)[number];
 export type AgentFilter = "all" | AgentStatus;
 export type Tone = "ok" | "warn" | "bad";
 
-export const STATUS_GROUP_ORDER: readonly StatusGroup[] = ["attention", "pending", "up"];
 export const UNGROUPED_KEY = "__ungrouped__";
-export const UNGROUPED_LABEL = "Ungrouped";
 
 export function checkGroup(check: CheckInfo): StatusGroup {
   if (check.stale) return "attention";
@@ -240,7 +239,7 @@ const reportFields = ["check", "source", "run_id", "observed_at_ms", "outcome"];
 const jobFields = [...reportFields, "stage", "exit_status"];
 const localFields = [...reportFields, "collector", "reason", "evidence"];
 
-export function onlyFields(value: Record<string, unknown>, fields: string[]) {
+function onlyFields(value: Record<string, unknown>, fields: string[]) {
   return Object.keys(value).every((key) => fields.includes(key));
 }
 
@@ -730,6 +729,12 @@ export function agentStatus(agent: AgentInfo): AgentStatus {
   return agent.last_contact_ms != null ? "offline" : "never_seen";
 }
 
+export function agentCounts(agents: readonly AgentInfo[]) {
+  const counts = { online: 0, offline: 0, never_seen: 0 };
+  for (const agent of agents) counts[agentStatus(agent)]++;
+  return counts;
+}
+
 export const AGENT_STATUS: Record<AgentStatus, { label: string; tone: Tone }> = {
   online: { label: "Online", tone: "ok" },
   offline: { label: "Offline", tone: "bad" },
@@ -795,7 +800,7 @@ export function configuredGroups(checks: readonly CheckInfo[]) {
   const buckets = new Map<string, { key: string; label: string; checks: CheckInfo[] }>();
   for (const check of checks) {
     const key = groupKey(check.group);
-    const label = check.group ?? UNGROUPED_LABEL;
+    const label = check.group ?? "Ungrouped";
     let bucket = buckets.get(key);
     if (!bucket) {
       bucket = { key, label, checks: [] };

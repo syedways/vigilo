@@ -18,7 +18,7 @@ import {
 } from "./readiness";
 import {
   checkGroup,
-  agentStatus,
+  agentCounts,
   type AgentInfo,
   createBindings,
   commitBindings,
@@ -267,9 +267,8 @@ export function initDashboard(doc: Document = document, fetchFn: FetchPage = fet
     pendingLink.textContent = pending ? pending + " pending" : "";
     incidentsCount.textContent = more ? "More than " + incidents.length : String(incidents.length);
     incidentsCount.dataset.tone = incidents.length ? "bad" : "ok";
-    const offline = agents.filter((a) => agentStatus(a) === "offline").length;
-    const never = agents.filter((a) => agentStatus(a) === "never_seen").length;
-    onlineCount.textContent = `${agents.length - offline - never} / ${agents.length}`;
+    const { online, offline, never_seen: never } = agentCounts(agents);
+    onlineCount.textContent = `${online} / ${agents.length}`;
     agentNotes.textContent = offline || never ? `${offline} offline, ${never} never seen` : "All connected";
     onlineCount.dataset.tone = offline || never ? "warn" : "ok";
   }

@@ -2,8 +2,8 @@ import { identity, nonnegative, ordered, timestamp, type Tone } from "./model";
 import { type Decoded, bool, exact, isAttemptOutcome, maybeTime, nullable } from "./guards";
 
 const isStorage = (v: unknown) => v === "unused" || v === "failed" || v === "stale" || v === "writable";
-export type StorageReadiness = Decoded<typeof isStorage>;
-export type AttemptOutcome = Decoded<typeof isAttemptOutcome>;
+type StorageReadiness = Decoded<typeof isStorage>;
+type AttemptOutcome = Decoded<typeof isAttemptOutcome>;
 
 const actionHealth = exact({
   pending_notifications: nonnegative,
@@ -11,7 +11,7 @@ const actionHealth = exact({
   last_attempt_at_ms: maybeTime,
   last_attempt_outcome: nullable(isAttemptOutcome),
 });
-export type ActionHealth = Decoded<typeof actionHealth>;
+type ActionHealth = Decoded<typeof actionHealth>;
 
 function isActionHealth(value: unknown): value is ActionHealth {
   return actionHealth(value) && (value.last_attempt_at_ms === null) === (value.last_attempt_outcome === null);

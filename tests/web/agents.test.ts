@@ -24,6 +24,7 @@ describe("Agents dashboard", () => {
     await live.refresh();
     expect(ui.live.textContent).toContain("Live");
     expect(ui.get("[data-agent-name]").dataset.agentName).toBe("host-19");
+    expect(ui.get(".metrics [data-tone=bad]").textContent).toBe("1");
     expect(document.activeElement).toBe(stamp);
     host19.online = true;
     agents[10] = { name: "host-20", online: false, last_contact_ms: null };
@@ -63,6 +64,10 @@ describe("Agents dashboard", () => {
     search.value = "host-21";
     search.dispatchEvent(new Event("input"));
     expect(ui.main.querySelector("tbody th")?.textContent).toBe("host-21");
+    const labels = Array.from(ui.main.querySelectorAll(".filter-group button"), button => button.textContent);
+    expect(labels).toEqual(["All", "Online", "Offline", "Never seen"]);
+    const totals = Array.from(ui.main.querySelectorAll(".metrics strong"), metric => metric.textContent);
+    expect(totals).toEqual(["11", "0", "1"]);
     expect(ui.main.querySelector(".show-more")).toBeNull();
     expect(window.location.search).toBe("?q=host-21&status=online");
     ui.triggerPopState("/agents");
