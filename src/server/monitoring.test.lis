@@ -304,9 +304,9 @@ fn monitoring_evaluates_contacts_received_during_reads_at_one_time() -> Result<(
     },
   )
   let ctx = context.Background()
-  for operation in [Read.Status, Read.Agents] {
+  for path in ["/api/v1/status", "/api/v1/agents"] {
     now = start
-    let assert Some(route) = read_routes().find(|r| r.operation == operation)
+    let assert Some((route, _)) = read_route(handler.read_routes, path)
     let req = ReadRequest { route, .. }
     let assert Ok(body) = monitoring_read(
       handler,
