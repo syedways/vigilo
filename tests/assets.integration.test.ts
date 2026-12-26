@@ -11,8 +11,7 @@ import { checkServer, request, temporaryDirectory, testTimeoutMs, writeConfig } 
 describe("Embedded dashboard assets", () => {
   it("matches checked-in assets to tools/build-web.ts and enforces size budgets", async () => {
     await using scratch = await temporaryDirectory();
-    const built = await $`bun run tools/build-web.ts --out-dir ${scratch.path}`.quiet();
-    expect(built.exitCode).toBe(0);
+    await $`bun run tools/build-web.ts --out-dir ${scratch.path}`.quiet();
 
     async function measure(file: string) {
       const checkedIn = await readFile(join("assets/dist", file));
@@ -134,8 +133,7 @@ describe("Embedded dashboard assets", () => {
       expect(status.agents).toEqual([{ name: "nuc", last_contact_ms: null, online: false }]);
       const detail = await api("/checks/downcheck", isDetail);
       expect(detail).toMatchObject({ id: "downcheck", kind: "http", interval_ms: 3_600_000 });
-      const history = await api("/checks/downcheck/history?limit=100", historyFor("downcheck"));
-      expect(Array.isArray(history.samples)).toBe(true);
+      await api("/checks/downcheck/history?limit=100", historyFor("downcheck"));
       const readiness = await api("/readiness", isReadiness);
       expect(readiness).toMatchObject({ ready: true, storage: "writable", active_probes: 1 });
 

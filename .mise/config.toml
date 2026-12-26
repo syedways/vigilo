@@ -85,7 +85,7 @@ root_filter=$(escape_glob "$root")
 # watch directories so a rename into place is seen as well as a write.
 exec watchexec --quiet --restart --stop-timeout 10s --wrap-process group \
   --ignore-nothing --project-origin / --watch src --watch web --watch-non-recursive . \
-  --watch-non-recursive "$config_dir" \
+  --watch-non-recursive tools --watch-non-recursive "$config_dir" \
   --filter "$root_filter/src/**/*.lis" --filter "$root_filter/web/**/*.ts" \
   --filter "$root_filter/web/**/*.tsx" --filter "$root_filter/web/**/*.css" \
   --filter "$root_filter/tools/build-web.ts" \
