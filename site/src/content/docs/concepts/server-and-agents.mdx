@@ -1,0 +1,39 @@
+---
+title: Server, agents and sources
+description: See where each check runs and how results reach the monitoring server.
+aiGenerated: true
+---
+
+A website can be **Down** while its host is **Online**. The server tried to
+reach the site. An agent on the host reached the server. Those connections
+travel in opposite directions and can fail independently.
+
+## What the server does
+
+The server runs [HTTP and TCP checks](/monitor/http-tcp/), accepts reports
+and decides when to [open an incident](/concepts/incidents/). It stores
+monitoring history in SQLite and serves both the [dashboard](/operate/dashboard/)
+and the [monitoring API](/api/). You can monitor a public site without
+installing anything on the web server.
+
+## What runs on a monitored machine
+
+An **agent** sends regular heartbeats under a registered machine name.
+The server records the time of contact on its own clock. If the machine
+goes **Offline**, the host, agent or network could be at fault.
+[Connect an agent](/monitor/machines/) when you need that signal.
+
+A **source** identifies a producer of named results. For example, `nas`
+can report that a backup finished and that its storage volume is mounted.
+The server knows which checks to expect even if the machine never sends
+its first report.
+
+A [source plan](/reference/source-plans/) describes both sides. The host
+gets the work to schedule and the server gets the checks to expect.
+A local queue can hold results while the server is unreachable.
+An existing job can also [report its own outcome](/reference/reporting-cli/)
+without a resident agent.
+
+A machine can have both roles. If `nas` reports a heartbeat while its backup
+is overdue, [investigate the backup](/operate/missing-reports/) before treating
+the whole machine as unreachable.

@@ -1,0 +1,102 @@
+---
+import Icon from "@cloudflare/nimbus-docs/components/Icon.astro";
+import { Dialog, DialogClose } from "./ui/dialog";
+---
+
+<div data-screenshots data-pagefind-ignore>
+  <slot name="preview" />
+  <Dialog id="demo" popover="auto" aria-label="Dashboard screenshots" class="backdrop:bg-[#031b16e6] backdrop:backdrop-blur-sm">
+    <DialogClose popovertarget="demo" popovertargetaction="hide" class="close" aria-label="Close screenshots">
+      <Icon name="ph:x" class="size-5" />
+    </DialogClose>
+    <button type="button" data-step="-1" aria-label="Previous screenshot">
+      <Icon name="ph:caret-left-bold" class="size-5" />
+    </button>
+    <div class="slides" role="group" aria-roledescription="carousel" aria-label="Screenshots" aria-live="polite" aria-atomic="true">
+      <slot />
+    </div>
+    <button type="button" data-step="1" aria-label="Next screenshot">
+      <Icon name="ph:caret-right-bold" class="size-5" />
+    </button>
+  </Dialog>
+</div>
+
+<script>
+  import { mount } from "@cloudflare/nimbus-docs/client";
+
+  mount("[data-screenshots]", (root) => {
+    const dialog = root.querySelector("dialog")!;
+    const slides = dialog.querySelectorAll("figure");
+    const controller = new AbortController();
+    const { signal } = controller;
+    let current = 0;
+    function show(index: number) {
+      current = (index + slides.length) % slides.length;
+      slides.forEach((slide, i) => { slide.hidden = i !== current; });
+    }
+
+    // Leave a native popover opened before the script loaded usable until closed.
+    root.querySelector('[popovertarget]')!.addEventListener("click", (event) => {
+      if (dialog.popover && dialog.matches(":popover-open")) return;
+      event.preventDefault();
+      show(0);
+      dialog.showModal();
+    }, { signal });
+    for (const button of dialog.querySelectorAll<HTMLButtonElement>("[data-step]")) {
+      button.addEventListener("click", () => show(current + Number(button.dataset.step)), { signal });
+    }
+    dialog.addEventListener("keydown", (event) => {
+      if (!dialog.open || event.altKey || event.ctrlKey || event.metaKey) return;
+      if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+      event.preventDefault();
+      show(current + (event.key === "ArrowRight" ? 1 : -1));
+    }, { signal });
+
+    let start: Touch | undefined;
+    dialog.addEventListener("touchstart", (event) => {
+      start = dialog.open && event.touches.length === 1 ? event.touches[0] : undefined;
+    }, { signal });
+    dialog.addEventListener("touchend", (event) => {
+      if (!start) return;
+      const end = event.changedTouches[0];
+      const dx = end.clientX - start.clientX;
+      const dy = end.clientY - start.clientY;
+      start = undefined;
+      if (Math.abs(dx) > Math.max(48, Math.abs(dy))) show(current + (dx < 0 ? 1 : -1));
+    }, { signal });
+
+    return () => controller.abort();
+  });
+</script>
+
+<style>
+  [data-screenshots] :global(dialog) { touch-action: pan-y pinch-zoom; }
+  :global(dialog:popover-open) [data-step] { display: none; }
+  :global(dialog:popover-open) .slides { overflow: auto; pointer-events: auto; }
+  :global(dialog:popover-open) .slides :global(figure) { position: relative; margin-bottom: 4.5rem; }
+  .slides { position: absolute; inset: 4.5rem 5.5rem; pointer-events: none; }
+  .slides :global(figure:not([hidden])) { display: grid; place-items: center; width: 100%; height: 100%; grid-template: 100% / 100%; }
+  .slides :global(img) { pointer-events: auto; box-shadow: 0 12px 48px #0003; }
+  .slides :global(figcaption) {
+    position: absolute; top: 100%; height: 4.5rem; display: flex; align-items: center;
+    gap: 1rem; color: white; font-family: var(--heading); font-size: 1.125rem;
+  }
+  .slides :global(figcaption span) { color: #c4dbd3; font: .9rem var(--nb-font-mono); }
+  button, :global([data-screenshots] .close) {
+    position: absolute; display: grid; place-items: center; cursor: pointer; width: 2.875rem; height: 2.875rem;
+    color: white; background: #ffffff17; border: 1px solid #ffffff4d; border-radius: 50%;
+  }
+  button:hover, :global([data-screenshots] .close:hover) { background: #ffffff38; }
+  :global([data-screenshots] .close) { top: .8125rem; right: 1.25rem; }
+  [data-step] { top: calc(50% - 1.4375rem); }
+  [data-step="-1"] { left: 1.25rem; }
+  [data-step="1"] { right: 1.25rem; }
+  @media (max-width: 50rem) {
+    .slides { inset: 4.5rem .75rem; }
+    [data-step] { top: auto; bottom: .8125rem; }
+    [data-step="-1"] { left: .75rem; }
+    [data-step="1"], :global([data-screenshots] .close) { right: .75rem; }
+    .slides :global(figcaption) { font-size: .95rem; gap: .5rem; }
+    .slides :global(figcaption span) { font-size: .75rem; }
+  }
+</style>

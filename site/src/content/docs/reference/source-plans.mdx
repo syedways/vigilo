@@ -1,0 +1,203 @@
+---
+title: Source plans
+description: Define the checks a machine runs and the results the server expects from it.
+aiGenerated: true
+---
+
+A source plan pairs two configurations. The source keeps the paths, units and
+commands it needs to run. The server gets each check's ID, source, type,
+timing and incident policy.
+
+## Describe a source in TOML
+
+Save this example as `source.toml` on the machine that runs
+`backup.service`. Replace the server address, token path, unit names and
+filesystem paths. For a local trial, omit both `server_url` and `token_file`.
+
+<Render file="examples/source-toml" />
+
+Run these commands from the directory containing the file.
+
+```sh
+vigilo config check source.toml
+vigilo config show source.toml
+vigilo config export source.toml
+vigilo collect --source nas --config source.toml
+```
+
+- `check` validates the declarations without opening credentials or check inputs.
+- `show` lists the four check IDs and their timing in milliseconds. It assumes
+  default server policy. Run it on the server configuration to see effective values.
+- `export` prints check tables for the server. It leaves the job and timers alone.
+- `collect` runs the three built-in checks once and prints a JSON array. Each
+  result has its own observation time. The command doesn't run the backup or
+  send the observations. Use the [reporting CLI](/reference/reporting-cli/)
+  to queue or deliver them.
+
+## Register the source
+
+Generate a [separate token](/operate/credentials/) for `nas`. Provision
+the same value on the source and server, with permissions for the service
+that reads it. Add this registration and the exported tables to the server
+configuration. Keep each table unique.
+
+```toml
+[server.sources.nas]
+token_file = "/run/secrets/vigilo-nas"
+```
+
+Validate the merged file with `vigilo config check` followed by its path.
+Restart the server and check **Sources** for `nas`. Reporting deadlines
+start at registration, so prepare the source before restarting the server.
+
+## Install systemd units
+
+On standalone Linux, keep the binary and configuration under administrator
+control. Put the binary at a stable path such as `/usr/local/bin/vigilo`
+and the plan at `/etc/vigilo/source.toml`. The recorder and delivery services
+can't see home directories and have private temporary directories.
+
+Use absolute paths containing only ASCII letters, digits and `/._+-`.
+The installer requires `token_file` even though a plan can use
+`token_credential` elsewhere. The token must resolve to a root-owned regular
+file with no group or other access. Keep its path under administrator
+control during rotation. Preview the changes as root.
+
+```sh
+sudo vigilo config systemd /etc/vigilo/source.toml
+```
+
+The preview checks token metadata and lists file and account changes.
+To inspect unit contents without changing the system, create a private
+directory and use `--directory /absolute/path --apply` before the plan
+path. Staging skips token checks and account creation.
+
+[Job hooks](/monitor/jobs/) require systemd 251 or later. Reserve the
+`vigilo-<16-character-id>-` service names for generated units.
+[Scripts](/monitor/scripts/) require a pinned deployment and its installed
+`check.toml` path.
+
+<Aside type="caution" title="Changing a plan">
+Applying a plan can remove obsolete units for the same source. Pause
+affected timers, wait for jobs to finish and [drain the queue](/operate/queues/)
+before replacing bindings. Keep the old server expectations until the last
+batch arrives.
+</Aside>
+
+```sh
+sudo vigilo config systemd --apply /etc/vigilo/source.toml
+sudo systemctl daemon-reload
+sudo vigilo config systemd /etc/vigilo/source.toml
+```
+
+The installer uses `/usr/bin/systemd-sysusers` to create the reporter
+account if needed and writes units under `/etc/systemd/system`.
+An empty array on the second preview means the files match. Vigilo refuses
+to overwrite files it doesn't own or that someone has edited. Each file
+changes atomically. After an interruption, preview and apply again before
+reloading systemd.
+
+Start the timers from the preview for this boot. For the example above, run
+
+```sh
+sudo systemctl start vigilo-047de0f543c7e359-collect.timer vigilo-047de0f543c7e359-deliver.timer
+```
+
+A `timers.target` drop-in starts them on later boots. Only delivery reads
+the token. The collector uses the same unprivileged reporter account and
+sees the host filesystem. Check [file permissions](/monitor/files-and-mounts/)
+if results differ from your manual checks.
+
+## Use one plan on NixOS
+
+Import the [NixOS module](/start/nixos/) on each host. Save the equivalent
+plan as `source.nix`, replacing the example values. Keep secrets outside
+the Nix store. Generated configuration is readable by other users.
+
+<Render file="examples/source-nix" />
+
+Define `plan = import ./source.nix { inherit vigilo; };` in your flake.
+Pass `plan` to both configurations, for example with `specialArgs`.
+Provision the matching root-only token file on both machines.
+
+```nix title="Server"
+services.vigilo.server = {
+  inherit (plan) sources;
+  settings.checks = plan.checks;
+};
+```
+
+```nix title="Source"
+services.vigilo.reporters.nas = plan.reporters.nas;
+```
+
+The module validates both configurations at build time. Rebuild the server
+first, then the source. For this plan, the first collection runs two minutes
+after boot. The timer waits two minutes after each run finishes. To collect
+now and check delivery, run these commands on `nas`.
+
+```sh
+sudo systemctl start vigilo-collect-nas.service
+sudo journalctl -u vigilo-collect-nas.service -u vigilo-deliver-nas.service
+```
+
+Successful collection queues all observations, including failed checks,
+and triggers delivery. A separate timer retries eligible batches every
+minute by default. Open **Sources** and compare observation and receipt times.
+
+## Inspect the generated plan
+
+Expose `collectionSummary = plan.summary;` in your flake outputs. From the
+flake directory, run
+
+```sh
+nix eval --json .#collectionSummary
+nix eval --json .#collectionSummary.nas.checks.nas-storage
+```
+
+The mount entry in the example has these values.
+
+```json
+{ "type": "mount", "interval": "120s", "report_within": "300s" }
+```
+
+| Summary field | Contents |
+| --- | --- |
+| `checks` | IDs, types, intervals and deadlines. Jobs include their service and handler template. [MicroVMs](/monitor/microvms/) include the runner unit, expected state and linked service IDs. |
+| `maintenance` | Paused guests and their units. Excluded guests are absent. |
+| `units.delivery` | Each reporter's delivery service and timer. |
+| `units.collection` | The collection service and timer for sources with built-in checks or runners. |
+
+The summary omits credentials, addresses, paths, guest configurations and
+incident policy. Use IDs and unit names safe to share. Keep duration strings
+free of Nix store references. Inspect `plan.checks` for policy overrides
+and configure [notification routes](/notify/first-notification/) on the server.
+
+## Names, intervals and policy
+
+- Use 1–128 lowercase ASCII letters, digits, underscores or hyphens for
+  source names, native check names, job names and check IDs. Plans reserve
+  `server` and `_type` as source names and `_type` as a check ID. Local
+  script names have [stricter limits](/reference/integration-protocol/#declare-inputs-and-timing).
+- In TOML the source defaults to `local`. Check IDs default to
+  `<source>-<name>`. Use `id` to keep an existing binding or resolve a
+  collision. Give each check a unique ID across all sources.
+- Choose `service`, `file` or `mount` for each built-in check. Services
+  default to `active` and files to `present`. For [file and mount checks](/monitor/files-and-mounts/),
+  TOML uses `max_age`, `fs_type` and `mount_source`. The Nix equivalents are
+  `maxAge`, `fsType` and `mountSource`. Set `interval` (default `2m`)
+  and `report_within` (default `5m`) on the source. Use a positive whole
+  number followed by `s`, `m` or `h`. Allow extra time for timer accuracy,
+  collection and delivery. A source can collect up to 64 built-in checks
+  including runners.
+- Each [job](/monitor/jobs/) needs a concrete service, its own interval and
+  at least one of `report_within` and `success_within`. The job owner
+  controls its schedule.
+- Each [script](/monitor/scripts/) has its own interval and defaults to a
+  reporting deadline of three intervals. Set `report_within` to change it.
+  The deadline must exceed the interval.
+- Set `failure_threshold`, `recovery_threshold`, `reminder_interval` or
+  `depends_on` on individual checks or jobs. In `mkPlan` use
+  `failureThreshold`, `recoveryThreshold`, `reminderInterval`, `dependsOn`,
+  `reportWithin` and `successWithin`. In `server.settings.checks` use the
+  TOML spelling.

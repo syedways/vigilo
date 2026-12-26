@@ -6,16 +6,33 @@
     "node": ">=22.23.4"
   },
   "scripts": {
-    "dev": "astro dev",
-    "build": "astro build",
+    "dev": "node scripts/examples.mjs && astro dev",
+    "build": "node scripts/examples.mjs && astro build && cp public/openapi.json dist/client/api/openapi.json",
     "preview": "aube run --no-install build && aube -C deploy run preview",
-    "deploy": "aube -C deploy run deploy"
+    "deploy": "aube -C deploy run deploy",
+    "check": "aube run --no-install build && nimbus-docs check",
+    "typecheck": "node scripts/examples.mjs && astro check"
   },
   "dependencies": {
-    "@astrojs/markdown-satteri": "0.5.0",
-    "@astrojs/starlight": "0.43.3",
+    "@astrojs/cloudflare": "^14.4.11",
+    "@cloudflare/nimbus-docs": "^0.21.0",
+    "@iconify-json/ph": "^1.2.2",
+    "@modelcontextprotocol/server": "^2.6.0",
+    "@resvg/resvg-js": "^2.6.2",
+    "@scalar/openapi-parser": "0.28.12",
     "astro": "7.5.1",
-    "starlight-openapi": "0.27.2"
+    "clsx": "^2.1.1",
+    "openapi-sampler": "1.7.4",
+    "satori": "^0.63.2",
+    "tailwind-merge": "^3.7.0"
   },
-  "packageManager": "aube@2.11.3"
+  "packageManager": "aube@2.11.3",
+  "devDependencies": {
+    "@astrojs/check": "^0.9.12",
+    "@tailwindcss/vite": "^4.3.5",
+    "pagefind": "^1.6.0",
+    "tailwindcss": "^4.3.5",
+    "typescript": "^5.9.3",
+    "wrangler": "4.173.1"
+  }
 }

@@ -1,0 +1,42 @@
+---
+title: Reporting deadlines
+description: Compare the age of the latest report with the age of the last successful run.
+aiGenerated: true
+---
+
+A backup can report on time and still fail. Open **Sources** and compare
+**Report due** with **Success due**. The first tells you when Vigilo expects
+another result. The second tells you when it expects a successful one.
+
+## Follow one backup
+
+Suppose `nas` runs `backup` every six hours. You allow eight hours between
+reports (`report_within`) and 24 hours between successful runs (`success_within`).
+All times in this example use the same time zone.
+
+| What happened | Report due | Success due |
+| --- | --- | --- |
+| Monday 06:00, backup succeeded | Monday 14:00 | Tuesday 06:00 |
+| Monday 12:00, backup failed | Monday 20:00 | Tuesday 06:00 |
+| Monday 18:00, backup skipped | Tuesday 02:00 | Tuesday 06:00 |
+
+If no more runs arrive, **Missing reports** includes the check at 02:00 on
+Tuesday. At 06:00 it also appears under **Overdue successes**. If failures
+keep arriving every six hours, only the success deadline expires.
+A failure can also [open an incident](/concepts/incidents/) before either
+deadline passes.
+
+## Which clock matters
+
+Before the first observation, the server counts from registration. That
+lets it detect a timer that never started. Afterward it uses observation
+times for the check and keeps a separate time for its last success.
+
+**Last delivery** records when the server received a delivery from the source.
+Another check on `nas` can update it. A late delivery can also contain an old
+observation. Look at **Observed** on the backup itself before concluding
+that the job ran recently.
+
+When a deadline passes, [trace the missing report](/operate/missing-reports/)
+from job to queue to server. For the rules on delayed results and recovery,
+see the [reporting protocol](/reference/agent-protocol/).

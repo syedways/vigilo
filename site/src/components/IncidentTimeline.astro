@@ -1,0 +1,72 @@
+---
+import Icon from "@cloudflare/nimbus-docs/components/Icon.astro";
+
+const events = [
+  ["14:32:00", "503", "First failure"],
+  ["14:32:15", "503", "Second failure"],
+  ["14:32:30", "503", "Incident opened"],
+  ["14:32:45", "200", "First success"],
+  ["14:33:00", "200", "Recovered"],
+];
+---
+<figure class="timeline" aria-label="Example incident timeline">
+  <figcaption>
+    <Icon name="ph:code" class="size-6" />
+    <strong>Flaky edge</strong>
+    <span class="number">Incident #42</span>
+    <span class="recovered"><Icon name="ph:check-circle" class="size-4" /> Recovered</span>
+  </figcaption>
+  <ol>
+    {events.map(([time, status, label], i) => (
+      <li class:list={{ success: status === "200", milestone: i === 2 || i === 4 }}>
+        <time>{time}</time><i aria-hidden="true"></i>
+        <code class="status">HTTP {status}</code>
+        <span>{label}</span>
+        {i === 2 && <small><Icon name="ph:bell-ringing" class="size-4" /> Alert queued</small>}
+      </li>
+    ))}
+  </ol>
+</figure>
+<style>
+  .timeline {
+    container-type: inline-size; min-width: 0; background: var(--nb-card); color: var(--nb-foreground);
+    box-shadow: var(--panel-shadow); border: 1px solid var(--nb-border); border-radius: .9375rem;
+  }
+  figcaption, li, small, .recovered { display: flex; align-items: center; }
+  figcaption { min-height: 4.3125rem; gap: .75rem; padding: 0 1.5rem; border-bottom: 1px solid var(--nb-border); }
+  strong { font: 700 1.25rem/1.12 var(--heading); letter-spacing: -.035em; }
+  .number, time, small { color: var(--nb-muted-foreground); font-size: .91rem; }
+  .recovered, .status { padding: .25rem .5rem; width: fit-content; font-size: .88rem; white-space: nowrap; line-height: 1.5; }
+  .recovered, .success .status { background: var(--nb-success-muted); color: var(--nb-success); }
+  .recovered { border-radius: 1.5rem; gap: .375rem; margin-left: auto; padding: .3125rem .6875rem; font-size: .835rem; -webkit-text-stroke: .3px; }
+  ol { list-style: none; padding: .5rem 1.5rem .75rem; }
+  li { min-height: 3.0625rem; gap: 1.1875rem; position: relative; font-size: .965rem; color: var(--ink-muted); }
+  .milestone > span { -webkit-text-stroke: .43px; color: var(--nb-foreground); }
+  time { width: 4.375rem; flex-shrink: 0; }
+  i { position: relative; background: var(--amber); width: .5625rem; height: .5625rem; flex: none; border-radius: 50%; }
+  li:not(:last-child) i::after { content: ""; position: absolute; top: calc(100% + 5px); left: 45%; height: calc(3.0625rem - 100% - 10px); width: 1px; background: var(--nb-border); }
+  .milestone i { background: var(--fail); box-shadow: 0 0 0 5px var(--nb-danger-muted); }
+  .success i { background: var(--bar); }
+  .success.milestone i { box-shadow: 0 0 0 5px var(--nb-success-muted); }
+  .status { border-radius: .3125rem; color: var(--nb-danger); background: var(--nb-danger-muted); }
+  small { gap: .375rem; margin-left: auto; font-size: .84rem; }
+  @container (width < 33rem) {
+    li { gap: .75rem; }
+    small, .number { display: none; }
+  }
+  @container (width < 26rem) {
+    li { font-size: .875rem; gap: .5rem; }
+    time { width: 3.75rem; font-size: .8rem; }
+    i { height: 7px; width: 7px; }
+    figcaption { padding: 0 .8125rem; min-height: 3.625rem; gap: .5rem; }
+    strong { font-size: 1.1rem; }
+    ol { padding-inline: .75rem; }
+    .status { font-size: .76rem; padding: .25rem .375rem; }
+  }
+  @container (width < 21rem) {
+    li { font-size: .8rem; gap: .375rem; }
+    .status { font-size: .73rem; padding-inline: .25rem; }
+    .recovered { padding: .25rem .5rem; }
+    strong { font-size: 1rem; }
+  }
+</style>

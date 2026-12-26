@@ -1,0 +1,216 @@
+---
+title: Scheduled jobs
+description: Record each backup.service completion and detect a late report or a backup that hasn't succeeded in a day.
+aiGenerated: true
+---
+
+Track an existing backup on `nas` without changing the backup command,
+its exit status or its schedule. A systemd handler records the result
+after cleanup. A separate service sends it to Vigilo, so a server outage
+can delay reporting without failing the backup.
+
+You'll need systemd 251 or later, administrator access and a service
+that becomes inactive or failed after each run. The example runs the
+server on the backup host on `127.0.0.1:8080`.
+
+## Check the schedule
+
+On the backup host, replace `backup.service` and `backup.timer` with
+your unit names. Keep the timer, permissions and cleanup commands intact.
+
+```sh
+systemctl --version
+systemctl cat backup.service
+systemctl list-timers --all backup.timer
+```
+
+Look for existing reporting hooks and `RemainAfterExit=yes`. A service
+that stays active may only report when stopped. If another handler already
+reports this job, finish delivering its queued results and disable that
+hook before adding a new one.
+
+The example backs up every six hours. Adjust the following settings for
+your schedule, allowing time for the job to run and delivery to retry.
+
+| Setting | In this example |
+| --- | --- |
+| `interval` | Expect a run every six hours. The existing timer still starts it. |
+| `report_within` | Open an incident after eight hours without any report, including before the first run. |
+| `success_within` | Open an incident after 24 hours without a success, even if reports keep arriving. |
+| Failure and recovery thresholds | One failure opens an incident. One success recovers it when both deadlines are met. A skip counts as a report and leaves these counts unchanged. |
+
+The explicit ID keeps the check named `backup`. Omitting it produces
+`nas-backup`. Pick the ID before registration because the server remembers
+its source.
+
+For a new installation, choose [standalone Linux](#register-the-job-on-standalone-linux)
+or [NixOS](#bind-a-job-on-nixos). If `nas` already reports to Vigilo,
+extend its plan first.
+
+## Extend an existing source
+
+<Render file="add-source" />
+
+## Register the job on standalone Linux
+
+<Render file="standalone-install" />
+
+<Render file="source-server" />
+
+Save this plan with `sudo -e /etc/vigilo/source.toml`.
+
+```toml title="/etc/vigilo/source.toml"
+[source]
+id = "nas"
+server_url = "http://127.0.0.1:8080"
+token_file = "/etc/vigilo/secrets/nas"
+
+[jobs.backup]
+id = "backup"
+unit = "backup.service"
+interval = "6h"
+report_within = "8h"
+success_within = "24h"
+failure_threshold = 1
+recovery_threshold = 1
+```
+
+Set the path in your current shell. Look for a `backup.service.d`
+drop-in in the preview.
+
+```sh
+plan=/etc/vigilo/source.toml
+```
+
+<Render file="source-units" />
+
+Start the delivery timer for this boot. The installer adds it to
+`timers.target` for future boots. If you changed the source ID, use
+the timer name in your preview.
+
+```sh
+sudo systemctl start vigilo-047de0f543c7e359-deliver.timer
+systemctl is-active vigilo-047de0f543c7e359-deliver.timer
+```
+
+Continue at [Verify the next run](#verify-the-next-run).
+
+## Bind a job on NixOS
+
+<Render file="nixos-input" />
+
+<Render file="nixos-source" />
+
+Save the plan beside `monitoring.nix`. Use the full service name.
+
+```nix title="source.nix"
+{
+  serverUrl = "http://127.0.0.1:8080";
+  tokenFile = "/etc/vigilo/secrets/nas";
+  jobs.backup = {
+    id = "backup";
+    unit = "backup.service";
+    interval = "6h";
+    reportWithin = "8h";
+    successWithin = "24h";
+    failureThreshold = 1;
+    recoveryThreshold = 1;
+  };
+}
+```
+
+<Render file="nixos-apply" />
+
+## Verify the next run
+
+Run `systemctl cat backup.service` again. Look for both `OnSuccess=` and
+`OnFailure=` pointing to Vigilo recorder instances. A job-only plan has
+no collection timer. The handler queues each result in
+`/var/lib/vigilo-reports-nas/queue.db`. On standalone Linux, successful
+recording also starts delivery. On NixOS, allow up to a minute for the
+delivery timer. On both systems the timer retries eligible batches once
+a minute.
+
+<Render file="source-sign-in" />
+
+In **Sources**, choose **All** and look for `backup` under `nas`.
+Registration starts both deadlines. Expect **No current result** until
+the first completion. Wait for the next scheduled run. The steps below
+don't start another backup.
+
+```sh
+sudo journalctl -u backup.service --since yesterday
+systemctl show backup.service -p Result -p InvocationID
+```
+
+Compare the outcome, finish time and invocation ID, if retained, with
+**Outcome**, **Observed** and **Latest run**. A successful backup should
+show `success` and advance **Last success**. For `failure`, check
+**Evidence** for the systemd result and exit status, then inspect the
+backup's own journal. Confirm that the next successful run recovers
+the incident.
+
+If the report is missing, check the recorder and delivery logs for your
+installation. Starting delivery again retries eligible batches with
+their original run IDs.
+
+```sh title="Standalone Linux"
+sudo journalctl -u 'vigilo-047de0f543c7e359-record-backup@*.service' -u vigilo-047de0f543c7e359-deliver.service --since yesterday
+sudo systemctl start vigilo-047de0f543c7e359-deliver.service
+```
+
+```sh title="NixOS"
+sudo journalctl -u 'vigilo-record-047de0f543c7e359-backup@*.service' -u vigilo-deliver-nas.service --since yesterday
+sudo systemctl start vigilo-deliver-nas.service
+```
+
+If recording succeeded but delivery keeps failing, [inspect the queue](/operate/missing-reports/#check-the-sender).
+
+## When a handler can miss a run
+
+A skipped `ExecCondition` produces a skipped result. A condition that
+prevents activation can leave no completion event. Rapid retries can
+trigger a handler that's still running, and systemd can combine those
+starts. For per-attempt records, call the [reporting CLI](/reference/reporting-cli/)
+after each run's cleanup and preserve the job's exit status.
+
+## Separate NixOS hosts
+
+If you already have a Vigilo server reachable over HTTPS and manage the
+hosts separately, you can use these direct declarations instead of the
+shared plan. Install the module on each host. Give both machines the same
+root-only source token through your secret manager. Merge the following
+settings into the existing server, then rebuild it first.
+
+```nix title="Server"
+services.vigilo.server = {
+  sources.nas.tokenFile = "/run/secrets/vigilo-nas";
+  settings.checks.backup = {
+    kind = "reported";
+    source = "nas";
+    interval = "6h";
+    report_within = "8h";
+    success_within = "24h";
+    failure_threshold = 1;
+    recovery_threshold = 1;
+  };
+};
+```
+
+On the job host, replace the HTTPS origin and rebuild. Verify the next
+completion as above.
+
+```nix title="Job host"
+services.vigilo.reporters.nas = {
+  serverUrl = "https://monitor.example.org";
+  tokenFile = "/run/secrets/vigilo-nas";
+  jobs.backup = "backup";
+  retryInterval = "1min";
+};
+```
+
+Only this direct reporter binding drops the final `.service` suffix.
+Use at most 245 characters and keep the instance name. For
+`watch@nginx.service.service`, use `watch@nginx.service`. Bare templates
+such as `backup@` and prefixes such as `backup-` can match several
+services, so the module rejects them.

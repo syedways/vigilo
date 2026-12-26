@@ -1,0 +1,86 @@
+---
+import Icon from "@cloudflare/nimbus-docs/components/Icon.astro";
+import DashboardPicture from "./DashboardPicture.astro";
+import ScreenshotCarousel from "./ScreenshotCarousel.astro";
+import { overview, screenshots } from "./dashboard";
+
+const facts = [
+  ["cube", "Single binary"], ["file-text", "TOML config"],
+  ["database", "SQLite storage"], ["scales", "MIT license"],
+];
+const ratio = (view: "desktop" | "phone") => {
+  const { width, height } = overview.light[view];
+  return `${width}/${height}`;
+};
+---
+<ScreenshotCarousel>
+  <div slot="preview" class="preview">
+    <figure>
+      <div class="capture" role="img" aria-label={screenshots[0].alt}
+        style={{ "--overview-ratio": ratio("desktop"), "--phone-ratio": ratio("phone") }}></div>
+      <figcaption>
+        <span><Icon name="ph:database" class="size-4" /> Sample data</span>
+        <button type="button" popovertarget="demo" aria-haspopup="dialog">
+          View Screenshots <Icon name="ph:arrows-out" class="size-[1.125rem]" />
+        </button>
+      </figcaption>
+    </figure>
+  </div>
+  {screenshots.map(({ title, alt, images }, i) => (
+    <figure>
+      <DashboardPicture images={images} alt={alt} />
+      <figcaption>{title} <span>{i + 1} / {screenshots.length}</span></figcaption>
+    </figure>
+  ))}
+</ScreenshotCarousel>
+
+<ul class="facts">
+  {facts.map(([icon, label]) => <li><Icon name={`ph:${icon}`} class="size-[1.3125rem]" />{label}</li>)}
+</ul>
+
+<style>
+  .preview {
+    background: var(--veil); margin: 4.875rem auto 0; border-radius: 1.44rem; padding: .5rem;
+    border: 1px solid color-mix(in srgb,var(--nb-card) 80%,transparent);
+    box-shadow: 0 0 0 1px #0e35251a,0 15px 36px -14px #0e35251f,0 4px 8px #0e35250b;
+    -webkit-backdrop-filter: blur(5px);
+    backdrop-filter: blur(5px);
+  }
+  .preview figure { position: relative; overflow: clip; background: var(--nb-card); border: 1px solid var(--nb-border); border-radius: .9375rem; }
+  .capture { aspect-ratio: var(--overview-ratio); background: var(--overview-light) center / 100% 100% no-repeat; }
+  :global([data-mode="dark"]) .capture { background-image: var(--overview-dark); }
+  @media (max-width: 40rem) {
+    .capture { aspect-ratio: var(--phone-ratio); background-image: var(--phone-light); }
+    :global([data-mode="dark"]) .capture { background-image: var(--phone-dark); }
+  }
+  .preview figcaption, .preview span, button, .facts, .facts li { display: flex; align-items: center; }
+  .preview figcaption { justify-content: space-between; padding: .25rem 1.5rem; color: var(--ink-muted); font-size: .9rem; border-top: 1px solid var(--nb-border); }
+  .preview span, button { gap: .5rem; }
+  button { margin-left: auto; color: var(--nb-brand); -webkit-text-stroke: .4px; cursor: pointer; min-height: 2.75rem; }
+  .preview button::after { content: ""; position: absolute; inset: 0; cursor: zoom-in; }
+  .preview button:hover { text-decoration: underline; text-underline-offset: .25rem; }
+  .facts { justify-content: space-evenly; gap: .625rem; margin: 2.5rem auto 0; padding: 0 1%; color: var(--ink-muted); font-size: .99rem; }
+  .facts li { gap: .625rem; width: 25%; justify-content: center; }
+  .facts li + li { border-left: 1px solid var(--nb-border); }
+  .facts :global(svg) { color: var(--nb-brand); }
+  @media (max-width: 75rem) {
+    .preview { margin-top: 3.875rem; }
+  }
+  @media (max-width: 54.375rem) {
+    .preview { margin-top: 5.5rem; }
+    .facts { display: grid; grid-template-columns: 1fr 1fr; row-gap: 1.25rem; max-width: 32rem; }
+    .facts li { width: auto; justify-content: start; padding-left: 20%; }
+    .facts li + li { border: none; }
+  }
+  @media (max-width: 40.625rem) {
+    .preview { margin-top: 0; padding: 5px; border-radius: 1.0625rem; }
+    .preview figcaption { font-size: .8125rem; padding: 0 .875rem; }
+    .facts { font-size: .9rem; row-gap: .875rem; margin-top: 1.875rem; }
+    .facts li { padding-left: 7%; gap: .4375rem; }
+  }
+  @media (max-width: 23rem) {
+    .facts li { padding: 0; }
+    .preview figcaption { padding-inline: .625rem; }
+    .preview span :global(svg) { display: none; }
+  }
+</style>

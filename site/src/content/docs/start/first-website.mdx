@@ -1,0 +1,87 @@
+---
+title: Monitor your first website
+description: Create a password-protected server on Linux, check an HTTP response and verify that history survives a restart.
+aiGenerated: true
+---
+
+Use a Linux machine with a browser, a free loopback port 8080 and a
+website it can reach. Stop any running demo with Ctrl+C. If you don't
+have `vigilo` on your path, open a shell on x86-64 Linux with Nix and
+flakes enabled.
+
+```sh
+nix shell github:syedways/vigilo
+```
+
+## Create a private directory
+
+Run these commands as the account that will run Vigilo. Work in a
+writable directory where you want to keep the database. Use a real
+directory path without symlinks or `..`. Replace `https://example.com/`
+with the final URL of a public page you operate. Leave secrets out of
+the URL.
+
+```sh
+vigilo init monitor https://example.com/
+vigilo config show monitor/vigilo.toml
+```
+
+`init` prints the path to a new configuration. If `monitor` already
+exists, choose another directory name and use it throughout. You can
+supply several URLs separated by spaces to create one check per site.
+
+In the JSON from `config show`, find the check ID starting with `site-`.
+Vigilo derives it from the URL. For a recognizable ID, edit
+`monitor/vigilo.toml` **before the first run**. Replace the entire
+`[server.checks.site-…]` heading with `[server.checks.homepage]`. Keep
+the generated `url` and `interval`. This ID ties future results to the
+same history, even if the URL changes.
+
+## Start the server
+
+Check the edited file. A successful validation is silent. Read the
+generated admin password in a private terminal, keep it out of logs and
+start Vigilo in the foreground.
+
+```sh
+vigilo config check monitor/vigilo.toml
+cat monitor/admin.password
+vigilo server monitor/vigilo.toml
+```
+
+When Vigilo prints its listening address, open
+[the dashboard](http://127.0.0.1:8080/) and sign in as `admin` with
+the generated password. Keep the terminal open.
+
+## Check the response
+
+Open **Checks** and select **homepage**. Vigilo makes the first request
+at startup and repeats it every 30 seconds. In **History**, look for two
+samples with **Up** and a 2xx **HTTP status**.
+
+If the result is **Down**, read **Reason** and **Detail**. A 301 or 302
+usually means you're checking a redirect. To follow it, stop Vigilo
+with Ctrl+C and add `follow_redirects = true` under
+`[server.checks.homepage]`. To check the destination directly, change
+`url` instead. For a timeout, check reachability from the machine
+running Vigilo. Browser access from another machine may take a different
+route.
+
+## Keep the history
+
+Note the timestamp of a sample. Stop the server with Ctrl+C if it's still
+running, validate your configuration and restart it.
+
+```sh
+vigilo config check monitor/vigilo.toml
+vigilo server monitor/vigilo.toml
+```
+
+Refresh **homepage**. Look for the timestamp you saved alongside a
+fresh result. The configuration stores absolute paths to
+`monitor/vigilo.db` and the password file. If you move the directory,
+stop the server first and update both paths.
+
+Monitoring stops when you exit the foreground process. Keep the directory
+private for the next run. For unattended monitoring, you can
+[deploy on NixOS](/start/nixos/).

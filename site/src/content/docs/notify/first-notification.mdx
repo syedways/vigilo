@@ -1,0 +1,71 @@
+---
+title: Send your first notification
+description: Test a local webhook, then watch Vigilo deliver a real incident opening and recovery without touching a live website.
+aiGenerated: true
+---
+
+Send one synthetic event to check connectivity. Then trigger a short
+outage on a disposable site to check the alert policy. All requests stay
+on your machine. You don't need an existing Vigilo server or a webhook
+account.
+
+## Start a disposable receiver
+
+<Render file="incident-receiver" />
+
+## Send a test
+
+Before starting Vigilo, send one event to the destination named `team`.
+
+```sh
+vigilo notification test team "$trial/vigilo.toml"
+```
+
+Expect `test notification returned HTTP 204`. In the first terminal, look
+for `Test: true` and JSON with `"event":"test"`. Its `event_id` matches
+the printed header. This command makes one attempt and creates no incident.
+It never runs automations.
+
+If the request fails, confirm the first terminal is still listening and
+the ports match. If you see `dry run, no notification sent`, check
+`server.actions.dry_run` in the test configuration.
+
+## Check opening and recovery
+
+Start the server in the second terminal.
+
+```sh
+vigilo server "$trial/vigilo.toml"
+```
+
+Open [the dashboard](http://127.0.0.1:8082/) and select **Incidents**.
+Compare the two POSTs in the Python terminal with the incident for
+`homepage`. Allow about half a minute.
+
+| After these responses | What the receiver should print |
+| --- | --- |
+| Three consecutive 503s | `"event":"open"` with the incident ID |
+| Two consecutive 200s | `"event":"recover"` with the same incident ID and a new event ID |
+
+Choose **All states**, select **Apply filters**, then select the incident
+number. Under **Notifications**, expand each attempt count. Expect HTTP
+204 for both events. If only the synthetic test arrived, check that the
+receiver logged three 503s and that `checks` names the exact check ID.
+Opening port 9090 in a browser can consume one of the failing responses.
+
+## Stop the test
+
+<Render file="incident-stop" />
+
+## Connect a real destination
+
+In your password-protected server configuration, add a new
+`[server.notifications.team]` table like the one above. Replace the URL
+with your HTTPS webhook and `homepage` with your actual check ID. Keep
+the test site's unauthenticated server settings out of production.
+
+Run `vigilo config check` and `vigilo notification test team` with the
+server configuration path after each command. Confirm receipt, restart
+the server and verify both events with a disposable check. See
+[webhook authentication](/notify/webhooks/) for bearer tokens or
+[ntfy](/notify/ntfy/) for push notifications.

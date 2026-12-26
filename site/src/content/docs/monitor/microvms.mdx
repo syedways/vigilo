@@ -1,0 +1,97 @@
+---
+title: MicroVM runners and services
+description: Compare a MicroVM's systemd state on the hypervisor with HTTP and TCP probes from the Vigilo server.
+aiGenerated: true
+---
+
+A running guest can still serve HTTP 503. Track the runner on its host
+and probe the application from the network where clients use it.
+
+## Read the runner inventory
+
+On the NixOS hypervisor, pass the evaluated `microvm.nix` declarations
+to `vigilo.lib.mkPlan`. It reads guest names and boolean `autostart`
+values without importing `microvm.nix`. Replace the URL, token path and
+guest names with your own. Omit overrides for guests you don't have.
+
+```nix
+plan = vigilo.lib.mkPlan {
+  sources.hypervisor = {
+    serverUrl = "https://monitor.example.org";
+    tokenFile = "/run/secrets/vigilo-hypervisor";
+    vms = config.microvm.vms;
+    overrides = {
+      archive = "include";
+      experimental = "exclude";
+      maintenance-vm = "maintenance";
+    };
+  };
+};
+```
+
+Inspect the [generated summary](/reference/source-plans/#inspect-the-generated-plan)
+under `plan.summary.hypervisor`. An override takes precedence over
+`autostart`. Reading the summary schedules no checks.
+
+| Guest declaration | Plan | Runner check |
+| --- | --- | --- |
+| `autostart` true or omitted, or `include` | `expected-running` | Requires an active unit. |
+| `autostart` false | `stopped-by-design` | Accepts idle or active and flags failure. |
+| `maintenance` | Listed in `maintenance` | No check. |
+| `exclude` | Absent | No check. |
+
+With the [CLI installed](/start/nixos/#make-the-cli-available), confirm the
+runner unit for `archive` on the hypervisor.
+
+```sh
+vigilo check systemd --expect active microvm@archive.service
+```
+
+Guest names accept 1–239 ASCII letters, digits and `-_.:`. Rename or
+exclude `outPath` and `__toString` because Nix treats these names
+specially during JSON conversion. Check IDs use `<source>-runner-<guest>`
+when valid. Names with uppercase letters, dots, colons or too many
+characters produce `runner-` followed by the SHA-256 digest of the JSON
+pair `[source, guest]`. Find the binding in
+`plan.reporters.hypervisor.checks`.
+
+## Link checks to a guest
+
+For a guest named `app`, add these probes inside the same `mkPlan` call.
+Use unique server check IDs and replace the destinations.
+
+```nix
+sources.hypervisor.guestProbes.app = {
+  homepage.url = "https://app.example.org/health";
+  ssh.address = "app.example.org:22";
+};
+```
+
+The server runs the probes through `plan.checks`. Remove duplicate
+declarations on the server. Only the hypervisor collects runner state.
+The summary lists service IDs under `runner.services` and omits probe
+destinations. Derive both `vms` and `guestProbes` from one inventory to
+keep the bindings together. Unknown guest names are errors.
+
+[Deploy the generated plan](/reference/source-plans/#use-one-plan-on-nixos)
+with `hypervisor` in place of `nas` on the source. Open **Checks** and
+select **homepage**. Compare the HTTP result and observation time with
+`hypervisor-runner-app`. Select the runner to inspect its history or
+follow a service link to compare the SSH probe. For the states and fields
+returned to a client, see [Guest and service status](/reference/monitoring-api/#guest-and-service-status).
+
+## Pause or remove a guest
+
+Disabling autostart keeps the same runner ID with an on-demand expectation
+and drops its probes. An `include` override restores both probes.
+Maintenance and exclusion remove the runner check and probes, so a
+paused guest can't miss a reporting deadline.
+
+Before changing the inventory, stop `vigilo-collect-hypervisor.timer`,
+wait for active collection to finish and [drain the queue](/operate/queues/)
+while the server still accepts every check in each batch. Apply the
+updated plan on both hosts. If checks remain, start the collection timer
+and verify it with `systemctl is-active vigilo-collect-hypervisor.timer`.
+
+To resume, register the server expectations first. An open incident still
+needs fresh healthy observations to recover.

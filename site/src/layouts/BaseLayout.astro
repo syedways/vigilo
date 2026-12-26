@@ -1,0 +1,260 @@
+---
+import "../styles/globals.css";
+import "../styles/prose.css";
+import { getImage } from "astro:assets";
+import { overview } from "../components/dashboard";
+import day from "../assets/day.webp";
+import night from "../assets/night.webp";
+import bodyFont from "../assets/fonts/Inter_400Regular.woff2?url";
+import boldFont from "../assets/fonts/Inter_700Bold.woff2?url";
+import monoFont from "../assets/fonts/DMMono_400Regular.woff2?url";
+import titleFont from "../assets/fonts/DMSans_700Bold.woff2?url";
+import { ClientRouter } from "astro:transitions";
+import { config } from "virtual:nimbus/config";
+import {
+  getPublishedLlmsUrl,
+  getPageLanguage,
+  getVersionStatus,
+  withBase,
+} from "@cloudflare/nimbus-docs/runtime";
+import Footer from "@/components/Footer.astro";
+import AgentDirective from "@/components/AgentDirective.astro";
+import WebMCP from "@/components/WebMCP.astro";
+import { SearchDialog } from "@/components/ui/search";
+import NimbusHead from "@cloudflare/nimbus-docs/components/NimbusHead.astro";
+import type { BasePageProps } from "@cloudflare/nimbus-docs/types";
+
+type Props = BasePageProps & { showSidebar?: boolean };
+
+const {
+  title,
+  description,
+  noindex,
+  markdownUrl,
+  socialImage,
+  socialImageSize,
+  socialImageAlt,
+  locale,
+  lastUpdated,
+  head: pageHead = [],
+  collection,
+  showSidebar = collection === "api",
+  entryId,
+  apiVersion,
+  coordinate,
+} = Astro.props;
+
+// The page's language, or the site's; `dir="rtl"` for a right-to-left one.
+const { lang, dir } = await getPageLanguage(locale);
+// Per-page agent-index pointer. For pages in non-primary or version
+// collections, this resolves to `/<prefix>/llms.txt` (e.g. `/v0/llms.txt`
+// for a v0 docs page, `/blog/llms.txt` for a blog post). Falls back to
+// the root `/llms.txt` when no collection is provided.
+// Hidden-version pages don't advertise an agent index (the per-version
+// llms.txt isn't emitted for them); suppress the AgentDirective entirely.
+const versionStatusKey =
+  apiVersion && collection ? `${collection}@${apiVersion}` : collection;
+const versionStatus = versionStatusKey
+  ? await getVersionStatus(versionStatusKey)
+  : null;
+const isHiddenVersion = versionStatus?.isHidden === true;
+// `null` when no route of the site serves an index; the directive then
+// names only the page's Markdown, or nothing.
+const llmsIndexPath = await getPublishedLlmsUrl(collection ?? undefined);
+const baseUrl = import.meta.env.BASE_URL;
+const basedLlmsUrl = llmsIndexPath ? withBase(llmsIndexPath, baseUrl) : null;
+const llmsUrl = basedLlmsUrl
+  ? Astro.site
+    ? new URL(basedLlmsUrl, Astro.site).href
+    : basedLlmsUrl
+  : null;
+const basedMarkdownUrl = markdownUrl ? withBase(markdownUrl, baseUrl) : undefined;
+const resolvedMarkdownUrl =
+  basedMarkdownUrl && Astro.site
+    ? new URL(basedMarkdownUrl, Astro.site).href
+    : basedMarkdownUrl;
+
+// Phones reuse the article banner on the homepage.
+const landscape = (width: number) =>
+  Promise.all([day, night].map(src => getImage({ src, width, format: "avif", quality: 48 })));
+const [dayBanner, nightBanner] = await landscape(640);
+const [dayHero, nightHero] = Astro.url.pathname === baseUrl ? await landscape(1600) : [];
+// Keep the full-size demo captures for the gallery.
+const [overviewLight, overviewDark, phoneLight, phoneDark] = dayHero ? await Promise.all([
+  overview.light.desktop, overview.dark.desktop, overview.light.phone, overview.dark.phone,
+].map(src => getImage({ src, format: "avif", quality: 60 }))) : [];
+---
+
+<!doctype html>
+<html lang={lang} dir={dir} style={{
+  "--lookout-day": `url(${dayBanner.src})`,
+  "--lookout-night": `url(${nightBanner.src})`,
+  "--hero-day": dayHero && `url(${dayHero.src})`,
+  "--hero-night": nightHero && `url(${nightHero.src})`,
+  "--overview-light": overviewLight && `url(${overviewLight.src})`,
+  "--overview-dark": overviewDark && `url(${overviewDark.src})`,
+  "--phone-light": phoneLight && `url(${phoneLight.src})`,
+  "--phone-dark": phoneDark && `url(${phoneDark.src})`,
+}}>
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <link rel="preload" href={bodyFont} as="font" type="font/woff2" crossorigin />
+    <link rel="preload" href={titleFont} as="font" type="font/woff2" crossorigin />
+    {/* Compact headers hide the keyboard hint. The API uses bold Inter in its desktop rail. */}
+    <link rel="preload" href={monoFont} as="font" type="font/woff2" crossorigin
+      media={dayHero || showSidebar ? undefined : "(min-width: 40rem)"} />
+    {showSidebar && <link rel="preload" href={boldFont} as="font" type="font/woff2" crossorigin
+      media={collection === "api" ? "(min-width: 54.4375rem)" : undefined} />}
+
+    <script is:inline
+      data-light={collection && dayBanner.src}
+      data-dark={collection && nightBanner.src}
+      data-light-wide={dayHero?.src}
+      data-dark-wide={nightHero?.src}
+      data-light-overview={overviewLight?.src}
+      data-dark-overview={overviewDark?.src}
+      data-light-phone={phoneLight?.src}
+      data-dark-phone={phoneDark?.src}
+    >
+      (() => {
+        const KEY = "ui-mode";
+        const media = window.matchMedia("(prefers-color-scheme: dark)");
+        // A choice storage refused, kept until the page unloads.
+        let unsaved = null;
+
+        const readPref = () => {
+          if (unsaved) return unsaved;
+          try {
+            const v = localStorage.getItem(KEY);
+            return v === "dark" || v === "light" ? v : null;
+          } catch {
+            return null;
+          }
+        };
+
+        const resolveMode = () => readPref() ?? (media.matches ? "dark" : "light");
+
+        const applyTheme = () => {
+          const root = document.documentElement;
+          const mode = resolveMode();
+          const switching = root.style.colorScheme !== "" && root.style.colorScheme !== mode;
+          const still = switching ? document.createElement("style") : null;
+          if (still) {
+            still.textContent = "*,*::before,*::after{transition:none!important}";
+            document.head.appendChild(still);
+          }
+          if (mode === "dark") root.setAttribute("data-mode", "dark");
+          else root.removeAttribute("data-mode");
+          root.style.colorScheme = mode;
+          document.querySelectorAll("[data-nb-theme-toggle]").forEach((b) => {
+            b.setAttribute("data-nb-state", mode);
+            b.setAttribute("aria-pressed", String(mode === "dark"));
+          });
+          // Two frames: the next one is drawn with transitions off.
+          if (still) requestAnimationFrame(() => requestAnimationFrame(() => still.remove()));
+        };
+
+        applyTheme();
+
+        // Preload only the visible artwork. The saved theme can override the OS.
+        const art = document.currentScript.dataset;
+        const theme = document.documentElement.style.colorScheme;
+        const wide = art[theme + "Wide"];
+        const banner = wide && matchMedia("(min-width: 50rem)").matches ? wide : art[theme];
+        const demo = wide && art[theme + (matchMedia("(max-width: 40rem)").matches ? "Phone" : "Overview")];
+        for (const src of [banner, demo]) {
+          if (!src) continue;
+          const link = document.createElement("link");
+          link.rel = "preload";
+          link.as = "image";
+          link.fetchPriority = "high";
+          link.href = src;
+          document.head.append(link);
+        }
+        document.addEventListener("astro:after-swap", applyTheme);
+        media.addEventListener("change", () => {
+          if (!readPref()) applyTheme();
+        });
+        window.addEventListener("storage", (e) => {
+          if (e.key === KEY) applyTheme();
+        });
+
+        // The toggle passes a mode only when storage refused it.
+        window.__nbApplyTheme = (mode) => {
+          if (mode === "dark" || mode === "light") unsaved = mode;
+          applyTheme();
+        };
+      })();
+    </script>
+
+    <NimbusHead
+      title={title}
+      description={description}
+      noindex={noindex}
+      markdownUrl={markdownUrl}
+      socialImage={socialImage}
+      socialImageSize={socialImageSize}
+      socialImageAlt={socialImageAlt}
+      locale={locale}
+      lastUpdated={lastUpdated}
+      head={pageHead}
+      collection={collection}
+      entryId={entryId}
+      apiVersion={apiVersion}
+      coordinate={coordinate}
+    />
+    <WebMCP />
+    <ClientRouter fallback="swap" />
+    <script>
+      // These controls appear together on every page. Share one module request.
+      import "@/components/ui/search/search-trigger.client";
+      import "@/components/ui/theme-toggle/theme-toggle.client";
+      import "@/components/ui/dialog/dialog-close.client";
+      import "@/components/ui/switch/switch.client";
+      import "@/components/ui/shortcuts/shortcuts-toggle.client";
+      import "@/components/ui/dialog/dialog.client";
+      import "@/components/ui/search/search.client";
+      import { codeCopy, headingAnchors, initDocumentationWebMcp, mount } from "@cloudflare/nimbus-docs/client";
+
+      mount('meta[name="nimbus-webmcp"]', (element) => {
+        const options = JSON.parse(element.getAttribute("content")!);
+        return initDocumentationWebMcp(options);
+      });
+      // Handle home links locally until a navigation starts. After that
+      // the router needs the next click to cancel the in-flight request.
+      mount(".masthead.home", () => {
+        const controller = new AbortController();
+        const { signal } = controller;
+        const stop = () => controller.abort();
+        document.addEventListener("astro:before-preparation", stop, { signal });
+        const logos = document.querySelectorAll<HTMLAnchorElement>("a:has(> .wordmark)");
+        for (const link of logos) {
+          link.addEventListener("click", (event) => {
+            if (event.metaKey || event.ctrlKey || event.altKey || event.shiftKey || link.href !== location.href) return;
+            event.preventDefault();
+            logos[0].focus({ preventScroll: true });
+            window.scrollTo({ top: 0, behavior: "instant" });
+          }, { signal });
+        }
+        return stop;
+      });
+      codeCopy();
+      headingAnchors();
+    </script>
+  </head>
+  <body class="min-h-screen bg-background text-foreground antialiased">
+    <a
+      href="#main-content"
+      class="sr-only focus:not-sr-only focus:absolute focus:start-2 focus:top-2 focus:z-100 focus:rounded-md focus:bg-primary focus:px-4 focus:py-2 focus:text-sm focus:font-medium focus:text-primary-foreground focus:no-underline focus-visible:outline-2 focus-visible:outline-ring focus-visible:outline-offset-2"
+    >
+      Skip to content
+    </a>
+    {!isHiddenVersion && (
+      <AgentDirective markdownUrl={resolvedMarkdownUrl ?? null} llmsUrl={llmsUrl} />
+    )}
+    <slot />
+    <Footer />
+    {config.search !== false && <SearchDialog />}
+  </body>
+</html>

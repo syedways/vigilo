@@ -1,0 +1,20 @@
+<script>
+  import { mount } from "@cloudflare/nimbus-docs/client";
+  import "../connect-mcp.client";
+  import "./page-actions/page-actions.client";
+  import "./pagination/pagination.client";
+  import "./toc/mobile-toc.client";
+
+  // The desktop rail is hidden on small screens, including on initial load.
+  mount("[data-nb-toc]", (rail) => {
+    const observer = new IntersectionObserver(([entry]) => {
+      if (!entry.isIntersecting) return;
+      observer.disconnect();
+      import("./toc/toc.client").catch(() => {
+        // The links still work if a new deployment has replaced the script.
+      });
+    });
+    observer.observe(rail);
+    return () => observer.disconnect();
+  });
+</script>

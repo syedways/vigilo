@@ -1,0 +1,64 @@
+---
+import Icon from "@cloudflare/nimbus-docs/components/Icon.astro";
+import { config } from "virtual:nimbus/config";
+import { stripBase, withBase } from "@cloudflare/nimbus-docs/runtime";
+import Logo from "./Logo.astro";
+import Sections from "./Sections.astro";
+import { Button } from "./ui/button";
+import { LinkButton } from "./ui/link-button";
+import { ThemeToggle } from "./ui/theme-toggle";
+import SearchTrigger from "./ui/search/SearchTrigger.astro";
+import { ShortcutsToggle } from "./ui/shortcuts";
+
+interface Props { showSidebar?: boolean }
+const { showSidebar = true } = Astro.props;
+const home = stripBase(Astro.url.pathname, import.meta.env.BASE_URL) === "/";
+---
+
+<header class:list={["masthead", { home }]}>
+  <div class="bar">
+    <a href={withBase("/", import.meta.env.BASE_URL)} aria-label="Vigilo home" transition:persist="vigilo-wordmark"><Logo /></a>
+    <Sections />
+    <div class="tools">
+      {config.search !== false ? <SearchTrigger /> : <ShortcutsToggle compact />}
+      {config.github && (
+        <LinkButton href={config.github} variant="minimal" size="sm" aria-label="GitHub" target="_blank" rel="noopener" class="repo">
+          <Icon name="ph:github-logo-fill" class="size-6" /><span>GitHub</span>
+        </LinkButton>
+      )}
+      <ThemeToggle />
+      <Button variant="ghost" shape="square" size="sm" icon="ph:list" aria-label="Open navigation"
+        data-menu-btn={showSidebar || undefined} popovertarget={showSidebar ? undefined : "sections-menu"} class="md:hidden" />
+    </div>
+    {!showSidebar && <div popover="auto" id="sections-menu"><Sections drawer /></div>}
+  </div>
+</header>
+
+<style>
+  .masthead { background: var(--sky); position: sticky; top: 0; z-index: 30; }
+  .home { position: relative; background: transparent; }
+  .bar, .tools { display: flex; align-items: center; }
+  .bar {
+    width: min(var(--site-width), 91%); height: var(--nb-header-height); margin: auto;
+    border-bottom: 1px solid var(--nb-border); gap: clamp(1.875rem, 4vw, 3.625rem);
+  }
+  .tools { margin-left: auto; gap: 1.5rem; }
+  .tools :global(.repo) { font-size: inherit; letter-spacing: inherit; font-weight: 400; padding: 0; gap: .5rem; -webkit-text-stroke: .32px; }
+  .tools :global(button:not([data-search-trigger])) { width: 2.375rem; height: 2.375rem; color: var(--nb-foreground); }
+  .tools :global([data-nb-theme-toggle]) { margin-left: -.625rem; }
+  #sections-menu { position: fixed; inset: calc(var(--nb-header-height) - .25rem) 4% auto; width: 92%; border-radius: .75rem; border: 1px solid var(--nb-border); background: var(--nb-card); color: var(--nb-foreground); box-shadow: var(--nb-shadow-lg); }
+  #sections-menu :global(nav) { flex-direction: column; border: 0; }
+  @media (max-width: 75rem) {
+    .tools { gap: 1rem; }
+    .tools :global([data-nb-theme-toggle]) { margin-left: 0; }
+  }
+  @media (max-width: 66.25rem) {
+    .bar { --wordmark-width: 7.25rem; gap: 2rem; font-size: .95rem; }
+    .tools :global(.repo span) { display: none; }
+  }
+  @media (max-width: 54.375rem) { .tools { gap: .5rem; } }
+  @media (max-width: 40.625rem) {
+    .bar { --wordmark-width: 6.625rem; width: 92%; gap: .25rem; }
+    .tools :global(.repo) { display: none; }
+  }
+</style>

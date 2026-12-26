@@ -1,0 +1,46 @@
+---
+import { Image } from "astro:assets";
+import lake from "../assets/lake.webp";
+import { withBase } from "@cloudflare/nimbus-docs/runtime";
+import { config } from "virtual:nimbus/config";
+import Logo from "./Logo.astro";
+import { ThemeToggle } from "./ui/theme-toggle";
+
+const url = (path: string) => withBase(path, import.meta.env.BASE_URL);
+---
+<footer>
+  <div class="lake">
+    <Image src={lake} alt="" loading="lazy" fetchpriority="low"
+      format="avif" quality={48} widths={[800, 1200, 1600]} sizes="(max-width: 40.625rem) 165vw, 100vw" />
+  </div>
+  <div class="inner">
+    <a href={url("/")} aria-label="Vigilo home"><Logo /></a>
+    <nav aria-label="Footer">
+      <a href={url("/start/introduction/")}>Docs</a>
+      <a href={url("/api/")}>API reference</a>
+      {config.github && <a href={config.github}>GitHub</a>}
+      <ThemeToggle />
+    </nav>
+  </div>
+</footer>
+<style>
+  footer { position: relative; isolation: isolate; padding-bottom: 9.25rem; margin-top: 4.375rem; background: linear-gradient(var(--nb-background),var(--sky)); }
+  .lake {
+    position: absolute; inset: 0; z-index: -1; overflow: clip;
+    mask-image: linear-gradient(transparent 5%, black 48%);
+  }
+  .lake img { position: absolute; bottom: 0; width: 100%; max-width: none; }
+  :global([data-mode="dark"]) .lake { filter: invert(1) hue-rotate(145deg); opacity: .36; mix-blend-mode: screen; }
+  .inner, nav { display: flex; align-items: center; justify-content: space-between; }
+  .inner { --wordmark-width: 6.5625rem; padding-top: 2rem; border-top: 1px solid var(--nb-border); }
+  nav { gap: clamp(1rem,2.5vw,2.375rem); -webkit-text-stroke: .32px; }
+  a:hover { color: var(--nb-brand); }
+  nav :global(button) { border-left: 1px solid var(--nb-border); border-radius: 0; padding-left: 1rem; width: 2.5rem; }
+  @media (min-width: 106.25rem) { .lake img { height: 30rem; } }
+  @media (max-width: 40.625rem) {
+    footer { padding-bottom: 26vw; margin-top: 2.875rem; }
+    .lake img { width: 165%; left: -32.5%; }
+    .inner { flex-direction: column; gap: 1.25rem; padding-top: 1.625rem; }
+    nav { font-size: .9rem; }
+  }
+</style>

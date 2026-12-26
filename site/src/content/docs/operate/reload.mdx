@@ -1,0 +1,51 @@
+---
+title: Reload configuration
+description: Apply access or silence changes to a running server and recognize changes that require a restart.
+aiGenerated: true
+---
+
+Send `SIGHUP` to apply changes to admin credentials, reader grants, agent
+tokens, existing source credentials and maintenance silences together.
+The server keeps its previous access settings and silences if any part
+of the reload fails.
+
+## Validate and apply
+
+On the server, validate the same file the running process uses. Replace
+the path with yours.
+
+```sh
+vigilo config check /etc/vigilo/vigilo.toml
+```
+
+Validation doesn’t open credentials or certificates. Make sure the service
+can read them. For a standalone process, replace `1234` with the server PID.
+
+```sh
+kill -HUP 1234
+```
+
+The NixOS unit supports `sudo systemctl reload vigilo-server`. This signals
+the current process. To change a Nix declaration, [apply the new system
+configuration](/start/nixos/) first.
+
+Check standard error or `sudo journalctl -u vigilo-server` for
+`reload config:` errors. Verify the intended effect with a fresh request.
+Sending the signal can succeed even when the server rejects the change.
+
+## When to restart
+
+Restart after changing any of the following.
+
+- Listener, TLS, certificates, authentication mode, storage or readiness
+  settings.
+- Checks, incident policy, agent membership or offline thresholds, source
+  membership or outbound server heartbeat.
+- Action settings, [notifications](/notify/first-notification/) or
+  [automations](/notify/automations/).
+- Secrets supplied by systemd. It loads credentials when the unit starts.
+
+Avoid restarting while an automation is pending or in flight.
+[Check its outcome](/notify/automations/) if a restart interrupts it.
+On NixOS, run `sudo systemctl restart vigilo-server`, then
+[check readiness](/operate/readiness/).

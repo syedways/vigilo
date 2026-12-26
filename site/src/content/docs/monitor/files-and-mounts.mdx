@@ -1,0 +1,81 @@
+---
+title: Files and mounts
+description: Check that storage is mounted and a backup marker is still fresh.
+aiGenerated: true
+---
+
+A backup can write to a local directory after its network share
+disappears. Check the mount itself before relying on a file's age.
+
+## Test the storage path
+
+On NixOS, [install the CLI](/start/nixos/#make-the-cli-available) for manual checks.
+On the machine that writes the backups, replace `/srv/data` with your
+mountpoint. Use an existing regular file on the volume as the sentinel.
+The backup should update `last-snapshot` only after a successful run.
+
+```sh
+vigilo check mount --sentinel .ready --writable /srv/data
+vigilo check file --expect present --max-age 12h /srv/data/last-snapshot
+```
+
+A healthy mount result means `/srv/data` is a mountpoint, `.ready` is on
+that mount and the caller can write and search the directory. Vigilo
+creates no files. Run the check as the user whose access you want to test.
+To distinguish two volumes with the same marker, also match the
+[mount source and filesystem type](/reference/local-checks/).
+
+A file with a modification time exactly 12 hours ago still passes.
+`stale` means the marker is older. If the mount check fails too, check
+where the backup last wrote its files before running it again.
+
+## Schedule both checks
+
+Add these declarations to the machine's [source plan](/reference/source-plans/).
+Use absolute paths without symlinks. The sentinel is relative to the mount.
+
+```toml
+[checks.storage]
+mount = "/srv/data"
+sentinel = ".ready"
+writable = true
+
+[checks.snapshot]
+file = "/srv/data/last-snapshot"
+max_age = "12h"
+```
+
+On NixOS, add these fields inside `vigilo.lib.mkPlan`.
+
+```nix
+sources.nas.checks = {
+  storage = {
+    mount = "/srv/data";
+    sentinel = ".ready";
+    writable = true;
+  };
+  snapshot = {
+    file = "/srv/data/last-snapshot";
+    maxAge = "12h";
+  };
+};
+```
+
+The collector runs under an unprivileged account without network access.
+It sees the host's paths and mounts. If a lookup returns `query_failed`,
+check access to each parent directory. If it returns `not_writable`,
+check write and search permissions on the mountpoint.
+
+On NixOS, run `systemctl show -p User --value vigilo-collect-nas.service`
+to find the account for a filesystem ACL. If an existing group grants
+the access you intend, add it to the collection unit.
+
+```nix
+systemd.services.vigilo-collect-nas.serviceConfig.SupplementaryGroups = [
+  "storage-readers"
+];
+```
+
+Rebuild the source and start `vigilo-collect-nas.service`. In **Sources**,
+compare the new results for `nas-storage` and `nas-snapshot`. A read-only
+bind mount or additional service sandbox can change what the collector sees.

@@ -1,0 +1,39 @@
+---
+title: Checks and results
+description: Interpret a failed probe, an unhealthy local resource, a skipped job and an unavailable observation.
+aiGenerated: true
+---
+
+A **check** is a question you ask repeatedly. A **result** records the answer
+at one point in time. Open **Checks** and select a check ID to compare its
+latest answer with earlier samples.
+
+| Check | What a successful result establishes |
+| --- | --- |
+| HTTP | The server received an expected status code before the timeout. By default it accepts any 2xx response. |
+| TCP | The server opened a connection. A database can accept connections even when a query would fail. |
+| Local | The collector observed the requested condition, such as an active unit or a file within its age limit. |
+| Job | The producer reported that a particular run succeeded. |
+
+## Read the evidence
+
+For a failed HTTP check, look for a status code first. A `503` means an
+HTTP server answered. A connection failure leaves you without an HTTP
+response. The [check details](/operate/dashboard/) help you decide which
+logs to read.
+
+For a local check, `unhealthy` means the collector found a problem with the
+target. With `unavailable`, it couldn't establish the target's state.
+For example, a file can be too old, or the collector might lack permission
+to inspect its directory. Check the evidence before changing the file.
+
+For a job, use **Sources** to match the run ID to the job log.
+A `skipped` run accounts for a report but gives you no new successful backup.
+[Reporting deadlines](/concepts/deadlines/) let you distinguish those cases.
+
+## Follow a failure over time
+
+One failed result can appear in history before an incident opens. The server
+counts consecutive results against the check's
+[incident thresholds](/concepts/incidents/). When you investigate, compare
+the first failed sample with the start of the incident.
