@@ -8,7 +8,7 @@ import { initDashboard } from "../../web/dashboard";
 import { initIncidents } from "../../web/incidents";
 import { initSources } from "../../web/sources";
 import type { FetchPage } from "../../web/live";
-import { POLL_INTERVAL_MS } from "../../web/model";
+import { POLL_INTERVAL_MS } from "../../web/connection";
 import type { Readiness } from "../../web/readiness";
 
 declare global {

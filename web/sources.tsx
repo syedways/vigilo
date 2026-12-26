@@ -4,72 +4,49 @@ import { Table, Stamp, render as draw } from "./tables";
 import { listFilters } from "./controls";
 import { rememberInventory } from "./inventory";
 import { type FetchPage, startLive } from "./live";
-import {
-  type Collector,
-  type Report,
-  isCollector,
-  isReport,
-  onlyFields,
-  ordered,
-  record,
-  reportId,
-  timestamp,
-} from "./model";
+import { type Report, isCollector, isReport, ordered, record, reportId, timestamp } from "./model";
+import { type Decoded, bool, exact, nullable } from "./guards";
 import { localizeTimes } from "./time";
-
-interface ExpectedCheck {
-  id: string;
-  collector: Collector | null;
-  latest: Report | null;
-  last_success_at_ms: number | null;
-  report_due_at_ms: number | null;
-  success_due_at_ms: number | null;
-  missing: boolean;
-  stale: boolean;
-}
-
-interface Source {
-  id: string;
-  last_report_at_ms: number | null;
-  checks: ExpectedCheck[];
-}
 
 function instant(value: unknown): value is number | null {
   return value === null || (timestamp(value) && value > 0);
 }
 
+const checkFields = exact({
+  id: reportId,
+  collector: nullable(isCollector),
+  latest: nullable(record),
+  last_success_at_ms: instant,
+  report_due_at_ms: instant,
+  success_due_at_ms: instant,
+  missing: bool,
+  stale: bool,
+});
+const sourceFields = exact({ id: reportId, last_report_at_ms: instant, checks: Array.isArray });
+const sourceList = exact({ sources: Array.isArray });
+
+// a report can only be validated in the context of its owning source and check.
+type ExpectedCheck = Decoded<typeof checkFields> & { latest: Report | null };
+type Source = Omit<Decoded<typeof sourceFields>, "checks"> & { checks: ExpectedCheck[] };
+
 export function isSources(value: unknown): value is { sources: Source[] } {
-  if (!record(value) || !onlyFields(value, ["sources"])) return false;
+  if (!sourceList(value)) return false;
   const ids = new Set<string>();
   // all flags come from one server clock reading, independent of the browser clock.
   let overdue = 0;
   let upcoming = Infinity;
-  function deadline(at: unknown, expired: unknown, since: number | null) {
-    if (!instant(at) || typeof expired !== "boolean") return false;
+  function deadline(at: number | null, expired: boolean, since: number | null) {
     if (at === null) return !expired;
     if (expired) overdue = Math.max(overdue, at);
     else upcoming = Math.min(upcoming, at);
     return at > (since ?? 0) && overdue < upcoming;
   }
   function source(row: unknown): row is Source {
-    if (!record(row) || !onlyFields(row, ["id", "last_report_at_ms", "checks"])) return false;
+    if (!sourceFields(row)) return false;
     const { id, last_report_at_ms: received, checks } = row;
-    if (!reportId(id) || id === "server" || !instant(received)) return false;
+    if (id === "server" || (!checks.length && received !== null)) return false;
     const expected = (check: unknown): check is ExpectedCheck => {
-      if (
-        !record(check) ||
-        !onlyFields(check, [
-          "id",
-          "latest",
-          "collector",
-          "last_success_at_ms",
-          "report_due_at_ms",
-          "success_due_at_ms",
-          "missing",
-          "stale",
-        ])
-      )
-        return false;
+      if (!checkFields(check)) return false;
       const {
         id: name,
         latest,
@@ -78,8 +55,7 @@ export function isSources(value: unknown): value is { sources: Source[] } {
         report_due_at_ms: reportDue,
         success_due_at_ms: successDue,
       } = check;
-      if (!reportId(name) || ids.has(name) || !instant(success) || (collector !== null && !isCollector(collector)))
-        return false;
+      if (ids.has(name)) return false;
       ids.add(name);
       if (reportDue === null && (collector !== null || successDue === null)) return false;
       if (latest === null) {
@@ -104,7 +80,7 @@ export function isSources(value: unknown): value is { sources: Source[] } {
         deadline(reportDue, check.missing, latest?.observed_at_ms ?? null) && deadline(successDue, check.stale, success)
       );
     };
-    return ordered(checks, expected, (check) => check.id) && (checks.length > 0 || received === null);
+    return ordered(checks, expected, (check) => check.id);
   }
   return ordered(value.sources, source, (row) => row.id);
 }

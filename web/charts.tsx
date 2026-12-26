@@ -9,9 +9,6 @@ import {
   type CheckInfo,
   type HistoryFilter,
   type Sample,
-  type AvailabilitySlot,
-  buildAvailabilitySlots,
-  buildLatencySeries,
   checkDisplayName,
   checkOutcomeLabel,
   checkOutcomeTone,
@@ -23,11 +20,17 @@ import {
   outcomeLabel,
   probeDuration,
   reasonLabel,
-  round1,
   safeHttpUrl,
   sampleKey,
-  summarizeSamples,
 } from "./model";
+import {
+  type AvailabilitySlot,
+  buildAvailabilitySlots,
+  buildLatencySeries,
+  latencyStats,
+  round1,
+  summarizeSamples,
+} from "./history";
 
 function chartReadout() {
   return <div class="chart-readout" aria-live="polite" />;
@@ -252,8 +255,8 @@ function LatencyChart({ stats }: { stats: SampleStats }) {
   const pad = { top: 14, right: 12, bottom: 26, left: 40 + 9 * String(stats.maxMs).length };
   const series = buildLatencySeries(stats.chronological, width, height, pad);
 
-  const successes = summarizeSamples(stats.chronological.filter((s) => s.outcome === "up"));
-  const latency = successes.total
+  const successes = latencyStats(stats.chronological.filter((s) => s.outcome === "up"));
+  const latency = stats.up
     ? `Successful probes · median ${successes.medianMs} ms · p95 ${successes.p95Ms} ms`
     : "No successful probes";
   const readout = chartReadout();

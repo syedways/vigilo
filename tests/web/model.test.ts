@@ -1,12 +1,17 @@
 import { describe, expect, it } from "bun:test";
 import {
-  type CheckDetail, type CheckInfo, type Sample, type StatusSnapshot, MAX_BACKOFF_MS, POLL_INTERVAL_MS, STALE_AFTER_MS, UNGROUPED_KEY,
-  buildAvailabilitySlots, buildLatencySeries, checkDisplayName, checkOutcomeLabel, checkOutcomeTone, configuredGroups,
-  currentUptimeMs, deriveConnectionState, filterAgents, filterChecks, formatDurationMs, formatExpectedStatus,
-  formatTlsExpiry, formatUptime, freezeUptimeClock, historyFor, inventoryRows, isDetail, isStatus, kindLabel,
-  mergeHistorySamples, nextBackoffMs, niceScaleMax, reasonLabel, safeHttpUrl, selectStatusMessage, summarizeSamples,
-  syncUptimeClock,
+  type CheckDetail, type CheckInfo, type Sample, type StatusSnapshot, UNGROUPED_KEY,
+  checkDisplayName, checkOutcomeLabel, checkOutcomeTone, configuredGroups, filterAgents, filterChecks,
+  formatDurationMs, formatExpectedStatus, formatTlsExpiry, formatUptime, historyFor, inventoryRows,
+  isDetail, isStatus, kindLabel, reasonLabel, safeHttpUrl,
 } from "../../web/model";
+import {
+  MAX_BACKOFF_MS, POLL_INTERVAL_MS, STALE_AFTER_MS, currentUptimeMs, deriveConnectionState, freezeUptimeClock,
+  nextBackoffMs, selectStatusMessage, syncUptimeClock,
+} from "../../web/connection";
+import {
+  buildAvailabilitySlots, buildLatencySeries, mergeHistorySamples, niceScaleMax, summarizeSamples,
+} from "../../web/history";
 import { policy, reportedPolicy, sampleDefaults, server } from "./fixtures";
 import { api, inventory, now, queue } from "./inventory";
 
@@ -263,6 +268,12 @@ describe("History", () => {
       ...(i % 2 === 0 ? up : down), checked_at_ms: i * 1000, duration_ms: 10,
     }));
     expect(buildAvailabilitySlots(alternating, 10).every(slot => slot.tone === "warn")).toBe(true);
+    expect(buildAvailabilitySlots([], 10)).toEqual([]);
+    expect(buildAvailabilitySlots(alternating, 0)).toEqual([]);
+    const uneven = alternating.slice(0, 7);
+    const slots = buildAvailabilitySlots(uneven, 3);
+    expect(slots.map(slot => slot.total)).toEqual([2, 2, 3]);
+    expect(slots.flatMap(slot => slot.samples)).toEqual(uneven);
   });
 
   it("plots backdated samples, gaps and single points against the latency scale", () => {
