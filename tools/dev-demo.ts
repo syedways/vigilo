@@ -69,18 +69,10 @@ const httpFixture = Bun.serve({
   },
 });
 
-using tcpFixture = Bun.listen({
-  ...loopback,
-  socket: {
-    open(socket) {
-      socket.end();
-    },
-    data() {},
-  },
-});
-const closedTcp = Bun.listen({ ...loopback, socket: { data() {} } });
-const closedPort = closedTcp.port;
-closedTcp.stop(true);
+const socket = { data() {} };
+using tcpFixture = Bun.listen({ ...loopback, socket });
+// The client keeps its local port reserved without listening on it.
+using refused = await Bun.connect({ hostname: loopback.hostname, port: tcpFixture.port, socket });
 
 const randomToken = () => randomBytes(32).toString("hex");
 const tokens = { dedi: randomToken(), nuc: randomToken(), archive: randomToken() };
@@ -112,7 +104,7 @@ const config = {
       "slow-upstream": { name: "Slow upstream", group: "API", url: `${httpBase}/slow`, timeout: "500ms", interval: "20s" },
       "cold-warmup": { name: "Cold warmup", group: "API", url: `${httpBase}/pending`, timeout: "30s", interval: "45s" },
       "ssh-dedi": { name: "Dedi SSH", group: "Hosts", address: `127.0.0.1:${tcpFixture.port}`, interval: "15s" },
-      "ssh-unreachable": { name: "Unreachable SSH", group: "Hosts", address: `127.0.0.1:${closedPort}`, interval: "20s" },
+      "ssh-unreachable": { name: "Unreachable SSH", group: "Hosts", address: `127.0.0.1:${refused.localPort}`, interval: "20s" },
       "status-ping": { name: "Ungrouped health ping", url: `${httpBase}/ok`, interval: "20s" },
     },
   },
