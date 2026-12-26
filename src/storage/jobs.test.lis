@@ -9,12 +9,7 @@ const START_MS: int64 = 1700000000000
 
 fn registered_db(jobs: Slice<Job>) -> Result<mut Ref<sql.DB>, error> {
   let mut db = memory_database()?
-  if let Err(err) = register_checks(
-    db,
-    context.Background(),
-    owners_for(jobs),
-    START_MS,
-  ) {
+  if let Err(err) = register_jobs(db, jobs, START_MS) {
     let _ = db.Close()
     return Err(err)
   }
@@ -26,12 +21,7 @@ fn registered_fast_open(
   jobs: Slice<Job>,
 ) -> Result<mut Ref<sql.DB>, error> {
   let mut db = fast_open(path)?
-  if let Err(err) = register_checks(
-    db,
-    context.Background(),
-    owners_for(jobs),
-    START_MS,
-  ) {
+  if let Err(err) = register_jobs(db, jobs, START_MS) {
     let _ = db.Close()
     return Err(err)
   }
@@ -218,6 +208,7 @@ fn delayed_results_cannot_cancel_deadlines_or_newer_failures() -> Result<(), err
   let state = job_state(db, job)?
   assert state.latest == again.results.get(0)
   let wrong = Job { source: "other", ..job }
+  assert job_state(db, wrong).is_err()
   assert process_jobs(db, ctx, [wrong], now + 6).is_err()
   Ok(())
 }
