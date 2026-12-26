@@ -141,6 +141,7 @@ it("keeps restore duration and the last verified success independent across a re
     expect(page).toContain("<td>duration 0 ms</td>");
     expect(page).toContain(new Date(verified.observed_at_ms).toISOString());
     const history = (await read("/checks/restore/history")).samples;
+    expect(history).not.toContainEqual(expect.objectContaining({ checked_at_ms: verified.observed_at_ms }));
     expect(history).toContainEqual(expect.objectContaining({ result: failed, duration_ms: 0, outcome: "down" }));
     expect(history).toContainEqual(expect.objectContaining({ result: skipped, duration_ms: 0, outcome: "skipped" }));
     const checks = (await request(address, "/checks?check=restore")).body;

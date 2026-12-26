@@ -273,9 +273,14 @@ exit "$drill_status"
 ```
 
 Open **Sources** and find `restore` under `nas`. **Evidence** shows the latest
-accepted run's measured duration. **Last success** shows the last verified
-restore, even after a later failure or skip. **Checks** shows recent runs
-and their durations.
+accepted result and its duration if measured. **Last success** shows the
+completion time of the most recent restore that counted toward the success
+deadline. A later failure or skip cannot advance that time.
+
+**Checks** keeps seven days of sample history. A run can disappear from
+history before either deadline in this example. **Sources** retains the
+latest result and last success time beyond those seven days. Keep private
+drill logs for older runs and their validation evidence.
 
 A failure opens an incident immediately. **Missing report**
 appears after eight days without a report. **Success overdue** appears
