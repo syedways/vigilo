@@ -2,17 +2,16 @@
 
 @custom-variant dark (&:where([data-mode="dark"], [data-mode="dark"] *));
 
-@font-face { font-family: "Inter"; src: url("/lookout/fonts/Inter_400Regular.ttf") format("truetype"); font-weight: 400; font-style: normal; font-display: swap; }
-@font-face { font-family: "Inter"; src: url("/lookout/fonts/Inter_700Bold.ttf") format("truetype"); font-weight: 700; font-style: normal; font-display: swap; }
-@font-face { font-family: "DM Sans"; src: url("/lookout/fonts/DMSans_700Bold.ttf") format("truetype"); font-weight: 700; font-style: normal; font-display: swap; }
-@font-face { font-family: "DM Mono"; src: url("/lookout/fonts/DMMono_400Regular.ttf") format("truetype"); font-weight: 400; font-style: normal; font-display: swap; }
-@font-face { font-family: "Fraunces"; src: url("/lookout/fonts/Fraunces_400Regular_Italic.ttf") format("truetype"); font-weight: 400; font-style: italic; font-display: swap; }
+@font-face { font-family: "Inter"; src: url("../assets/fonts/Inter_400Regular.woff2") format("woff2"); font-weight: 400; font-style: normal; font-display: swap; }
+@font-face { font-family: "Inter"; src: url("../assets/fonts/Inter_700Bold.woff2") format("woff2"); font-weight: 700; font-style: normal; font-display: swap; }
+@font-face { font-family: "DM Sans"; src: url("../assets/fonts/DMSans_700Bold.woff2") format("woff2"); font-weight: 700; font-style: normal; font-display: swap; }
+@font-face { font-family: "DM Mono"; src: url("../assets/fonts/DMMono_400Regular.woff2") format("woff2"); font-weight: 400; font-style: normal; font-display: swap; }
 
 /* ---- Light mode (default) ---- */
 :root {
 	color-scheme: light;
 	--sky: #fefaf2;
-	--land: url("/lookout/day.webp");
+	--land: var(--lookout-day);
 	--wordmark: url("/lookout/vigilo-logo-wordmark.svg");
 	--ink-muted: #3d584f;
 	--hairline: #e6ebe5;
@@ -106,7 +105,6 @@
 	--nb-font-sans: Inter, system-ui, sans-serif;
 	--nb-font-mono: "DM Mono", ui-monospace, monospace;
 	--heading: "DM Sans", var(--nb-font-sans);
-	--editorial: Fraunces, serif;
 	--nb-h1-size: clamp(2rem, 2.95vw, 2.9rem);
 	--nb-h1-leading: 1.12;
 	--nb-h1-weight: 700;
@@ -140,7 +138,7 @@
 [data-mode="dark"] {
 	color-scheme: dark;
 	--sky: #041d19;
-	--land: url("/lookout/night.webp");
+	--land: var(--lookout-night);
 	--wordmark: url("/lookout/vigilo-light-wordmark.svg");
 	--ink-muted: #c0d3ca;
 	--hairline: #25443c;
@@ -308,7 +306,7 @@ html {
 	*::after {
 		animation-duration: 0.01ms !important;
 		animation-iteration-count: 1 !important;
-		transition-duration: 0.01ms !important;
+		transition: none !important;
 		scroll-behavior: auto !important;
 	}
 }
@@ -709,6 +707,13 @@ body:not(:has([data-mobile-sidebar])) [data-menu-btn] {
 	}
 }
 
+.wordmark {
+	display: block;
+	width: var(--wordmark-width, 8.5rem);
+	aspect-ratio: 332 / 104;
+	background: var(--wordmark) center / contain no-repeat;
+}
+
 /* Shared article and API title artwork. */
 .ridge {
 	isolation: isolate;
@@ -745,10 +750,14 @@ body:not(:has([data-mobile-sidebar])) [data-menu-btn] {
 .ridge [data-slot="breadcrumbs"] { font-size: .9rem; max-width: 78%; }
 .ridge [data-slot="breadcrumbs-list"] { color: var(--ink-muted); }
 .lead { margin: 1.5rem 0 .75rem; color: var(--ink-muted); font-size: 1.18rem; line-height: 1.57; text-wrap: pretty; }
-.reading-layout { width: min(76.25rem, 93%); margin: 0 auto; flex: 1; }
+.reading-layout {
+	--nb-sidebar-width: 14.375rem;
+	--nb-toc-width: 10.875rem;
+	width: min(76.25rem, 93%);
+	margin: 0 auto;
+	flex: 1;
+}
 .reading-layout > div { gap: clamp(1.25rem, 3.4vw, 3.875rem); }
-.reading-layout #desktop-sidebar { width: 14.375rem; }
-.reading-layout [data-nb-toc-scroll-host] { width: 10.875rem; }
 .reading-column { min-width: 0; padding-top: 2rem; }
 [data-nb-sidebar] li > a { padding: .5rem .625rem; color: var(--ink-muted); font-weight: 400; font-size: .938rem; line-height: 1.5; }
 [data-nb-sidebar] li > a svg { flex-shrink: 0; }
@@ -773,8 +782,7 @@ body:not(:has([data-mobile-sidebar])) [data-menu-btn] {
 [data-search-dialog] [data-search-input]:focus-visible { outline: 2px solid var(--nb-ring); }
 [data-search-dialog] mark { background: var(--nb-brand); color: var(--nb-background); border-radius: .15em; }
 @media (max-width: 75rem) {
-	.reading-layout { max-width: 62.5rem; }
-	.reading-layout #desktop-sidebar { width: 13.875rem; }
+	.reading-layout { max-width: 62.5rem; --nb-sidebar-width: 13.875rem; }
 }
 @media (max-width: 66.25rem) { [data-search-trigger] kbd { display: none; } }
 @media (max-width: 54.375rem) {

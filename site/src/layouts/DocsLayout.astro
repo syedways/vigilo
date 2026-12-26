@@ -107,11 +107,18 @@ const showToc = headings !== false && (hasToc || headings.length > 0);
       </main>
     ) : (
       <div class="reading-layout">
-        <div class="flex">
-          {/* The page's content comes first in source order, so agents and
-              text readers reach it before the sidebar; `order-first` keeps
-              the sidebar on the left. */}
-          <main id="main-content" tabindex="-1" transition:name="nb-content" class="flex-1 min-w-0">
+        {/* Reserve both rails before their markup arrives so the article
+            keeps its width as the page streams in. Without a sidebar, leave
+            a matching empty track opposite the table of contents. */}
+        <div class:list={[
+          "grid grid-cols-1",
+          showSidebar && "md:grid-cols-[var(--nb-sidebar-width)_minmax(0,1fr)]",
+          showToc && (showSidebar
+            ? "xl:grid-cols-[var(--nb-sidebar-width)_minmax(0,1fr)_var(--nb-toc-width)]"
+            : "xl:grid-cols-[var(--nb-toc-width)_minmax(0,1fr)_var(--nb-toc-width)]"),
+        ]}>
+          <main id="main-content" tabindex="-1" transition:name="nb-content"
+            class:list={["min-w-0", showSidebar ? "md:col-start-2" : showToc && "xl:col-start-2"]}>
             <div class="reading-column">
               {versionStatus?.isDeprecated && (
                 <Banner
@@ -182,7 +189,7 @@ const showToc = headings !== false && (hasToc || headings.length > 0);
           </main>
 
           {showSidebar && (
-            <aside id="desktop-sidebar" aria-label="Sidebar" data-nb-desktop-sidebar class="order-first hidden md:flex shrink-0 bg-background sticky top-(--nb-header-height) h-[calc(100vh-var(--nb-header-height))] flex-col relative">
+            <aside id="desktop-sidebar" aria-label="Sidebar" data-nb-desktop-sidebar class="order-first hidden md:flex bg-background sticky top-(--nb-header-height) h-[calc(100vh-var(--nb-header-height))] flex-col relative">
               {/* One tree per page: this node moves into the mobile drawer
                   while it is open and comes back on close. It owns the
                   scroll, so open-group and scroll state follow it. */}
@@ -273,12 +280,8 @@ const showToc = headings !== false && (hasToc || headings.length > 0);
           </script>
           )}
 
-          {/* No sidebar: a spacer the TOC's width keeps the body centred on the page. */}
-          {!showSidebar && showToc && <div aria-hidden="true" class="order-first hidden xl:block w-(--nb-toc-width) shrink-0" />}
-
-
           {showToc && (
-            <aside aria-label="On this page" data-nb-toc-scroll-host class="hidden xl:block shrink-0 sticky top-(--nb-header-height) h-[calc(100vh-var(--nb-header-height))] overflow-y-auto">
+            <aside aria-label="On this page" data-nb-toc-scroll-host class="hidden xl:block sticky top-(--nb-header-height) h-[calc(100vh-var(--nb-header-height))] overflow-y-auto">
               <div class="pt-8 pb-8">
                 {hasToc ? <slot name="toc" /> : <TOC headings={headings} />}
               </div>

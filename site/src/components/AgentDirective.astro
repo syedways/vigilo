@@ -16,22 +16,9 @@ const { markdownUrl, llmsUrl } = Astro.props;
     don't land on links they can't see. Nothing to point at, nothing said. */}
 {(markdownUrl || llmsUrl) && (
   <aside class="sr-only" aria-label="For AI agents" data-ai-agent-directive>
-    {markdownUrl && llmsUrl ? (
-      <Fragment>
-        This page is available in Markdown format. Markdown is recommended for AI
-        consumption. See <a tabindex="-1" href={markdownUrl}>{markdownUrl}</a> for this page, or
-        <a tabindex="-1" href={llmsUrl}>{llmsUrl}</a> for the full documentation index.
-      </Fragment>
-    ) : markdownUrl ? (
-      <Fragment>
-        This page is available in Markdown format. Markdown is recommended for AI
-        consumption. See <a tabindex="-1" href={markdownUrl}>{markdownUrl}</a> for this page.
-      </Fragment>
-    ) : (
-      <Fragment>
-        See <a tabindex="-1" href={llmsUrl}>{llmsUrl}</a> for the full documentation index.
-        Markdown is recommended for AI consumption.
-      </Fragment>
-    )}
+    Markdown is recommended for AI consumption.
+    {markdownUrl && <a tabindex="-1" href={markdownUrl}>This page in Markdown</a>}
+    {markdownUrl && llmsUrl && " · "}
+    {llmsUrl && <a tabindex="-1" href={llmsUrl}>Full documentation index</a>}
   </aside>
 )}

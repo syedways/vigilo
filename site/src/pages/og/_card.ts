@@ -34,8 +34,8 @@ const renderer = await createCardRenderer({
   width: WIDTH,
   height: HEIGHT,
   fonts: [
-    { name: "Inter", source: new URL("public/lookout/fonts/Inter_400Regular.ttf", root), weight: 400 },
-    { name: "DM Sans", source: new URL("public/lookout/fonts/DMSans_700Bold.ttf", root), weight: 700 },
+    { name: "Inter", source: new URL("src/pages/og/_fonts/Inter_400Regular.ttf", root), weight: 400 },
+    { name: "DM Sans", source: new URL("src/pages/og/_fonts/DMSans_700Bold.ttf", root), weight: 700 },
   ],
   emoji: "strip",
 });

@@ -1,6 +1,11 @@
 ---
 import "../styles/globals.css";
 import "../styles/prose.css";
+import { getImage } from "astro:assets";
+import day from "../assets/day.webp";
+import night from "../assets/night.webp";
+import bodyFont from "../assets/fonts/Inter_400Regular.woff2?url";
+import titleFont from "../assets/fonts/DMSans_700Bold.woff2?url";
 import { ClientRouter } from "astro:transitions";
 import { config } from "virtual:nimbus/config";
 import {
@@ -64,17 +69,33 @@ const resolvedMarkdownUrl =
   basedMarkdownUrl && Astro.site
     ? new URL(basedMarkdownUrl, Astro.site).href
     : basedMarkdownUrl;
+
+// Phones reuse the article banner on the homepage.
+const landscape = (width: number) =>
+  Promise.all([day, night].map(src => getImage({ src, width, format: "avif", quality: 48 })));
+const [dayBanner, nightBanner] = await landscape(640);
+const [dayHero, nightHero] = Astro.url.pathname === baseUrl ? await landscape(1600) : [];
 ---
 
 <!doctype html>
-<html lang={lang} dir={dir}>
+<html lang={lang} dir={dir} style={{
+  "--lookout-day": `url(${dayBanner.src})`,
+  "--lookout-night": `url(${nightBanner.src})`,
+  "--hero-day": dayHero && `url(${dayHero.src})`,
+  "--hero-night": nightHero && `url(${nightHero.src})`,
+}}>
   <head>
     <meta charset="utf-8" />
-    <WebMCP />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <link rel="preload" href="/lookout/fonts/Inter_400Regular.ttf" as="font" type="font/ttf" crossorigin />
+    <link rel="preload" href={bodyFont} as="font" type="font/woff2" crossorigin />
+    <link rel="preload" href={titleFont} as="font" type="font/woff2" crossorigin />
 
-    <script is:inline>
+    <script is:inline
+      data-light={collection && dayBanner.src}
+      data-dark={collection && nightBanner.src}
+      data-light-wide={dayHero?.src}
+      data-dark-wide={nightHero?.src}
+    >
       (() => {
         const KEY = "ui-mode";
         const media = window.matchMedia("(prefers-color-scheme: dark)");
@@ -114,6 +135,21 @@ const resolvedMarkdownUrl =
         };
 
         applyTheme();
+
+        // Start the selected banner before CSS discovers it. A stored theme
+        // can differ from the system preference, so only request one image.
+        const art = document.currentScript.dataset;
+        const theme = document.documentElement.style.colorScheme;
+        const wide = art[theme + "Wide"];
+        const banner = wide && matchMedia("(min-width: 50rem)").matches ? wide : art[theme];
+        if (banner) {
+          const link = document.createElement("link");
+          link.rel = "preload";
+          link.as = "image";
+          link.fetchPriority = "high";
+          link.href = banner;
+          document.head.append(link);
+        }
         document.addEventListener("astro:after-swap", applyTheme);
         media.addEventListener("change", () => {
           if (!readPref()) applyTheme();
@@ -146,6 +182,7 @@ const resolvedMarkdownUrl =
       apiVersion={apiVersion}
       coordinate={coordinate}
     />
+    <WebMCP />
     <ClientRouter />
   </head>
   <body class="min-h-screen bg-background text-foreground antialiased">

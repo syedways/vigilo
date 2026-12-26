@@ -1,5 +1,12 @@
+/* Fraunces is subset to the two homepage phrases “for Linux” and “to recovery”. */
+@font-face { font-family: "Fraunces"; src: url("../assets/fonts/Fraunces_400Regular_Italic.woff2") format("woff2"); font-weight: 400; font-style: italic; font-display: swap; }
+
 /* The masthead shares the sky with the first screen. */
 .vigilo-home { isolation: isolate; }
+@media (min-width: 50rem) {
+  .vigilo-home { --land: var(--hero-day); }
+  [data-mode="dark"] .vigilo-home { --land: var(--hero-night); }
+}
 .vigilo-home::before {
   content: "";
   position: absolute;
@@ -13,7 +20,7 @@
 .vigilo-home h1 { font-size: clamp(4.1rem, 6.1vw, 5.6rem); line-height: 1; letter-spacing: -.057em; }
 .vigilo-home :is(h1, .story h2) em {
   display: block;
-  font: italic 400 1.085em/1 var(--editorial);
+  font: italic 400 1.085em/1 Fraunces, serif;
   letter-spacing: -.05em;
   color: var(--nb-brand);
 }
@@ -59,6 +66,7 @@
 .vigilo-home .story h2 { font-size: clamp(2.6rem,3.8vw,3.5rem); line-height: 1.04; letter-spacing: -.055em; }
 .vigilo-home .story h2 em { font-size: 1.12em; }
 .vigilo-home .story p { margin: 1.75rem 0; font-size: 1.125rem; line-height: 1.57; max-width: 26.5625rem; color: var(--ink-muted); }
+.vigilo-home .story strong { font-family: var(--heading); }
 .vigilo-home .story p:last-child { margin: 0; font-size: 1rem; }
 .vigilo-home :is(.story,.guide-heading) a { color: var(--nb-brand); -webkit-text-stroke: .54px; }
 .vigilo-home :is(.story,.guide-heading) a:hover { text-decoration: underline; text-underline-offset: .25rem; }

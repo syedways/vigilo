@@ -15,7 +15,10 @@ const facts = [
   ["cube", "Single binary"], ["file-text", "TOML config"],
   ["database", "SQLite storage"], ["scales", "MIT license"],
 ];
-const bars = Array.from({length: 60}, (_, i) => i);
+const sparkline = (index: number) => Array.from({ length: 60 }, (_, i) => {
+  const y = 12 + Math.sin(i * 7 + index) * 3 + Math.cos(i * 17) * 2 + Math.sin(i * 11 + index) * 2;
+  return `${i * 2},${y.toFixed(1)}`;
+}).join(" ");
 ---
 <section aria-label="Sample monitoring data" class="preview" data-pagefind-ignore>
   <div class="surface">
@@ -44,15 +47,13 @@ const bars = Array.from({length: 60}, (_, i) => i);
             <span class="name"><Icon name={`ph:${icon}`} class="size-5" />{name}</span>
             <span class="kind">{type}</span>
             <span class="status">{type === "Job" ? "Passed" : "Up"}</span>
-            <span class="results" aria-hidden="true">
-              {bars.map(i => <i class:list={{ failed: failed && i >= 35 && i < 38 }} />)}
-            </span>
+            <span class:list={["results", { failed }]} aria-hidden="true"></span>
             <span class="rate">{failed ? "95%" : "100%"} <span class="sr-only">passed{failed && ", three failed checks"}</span></span>
             <span class="duration">{ms ? (
               <>
                 <svg viewBox="0 0 120 24" aria-hidden="true" preserveAspectRatio="none">
                   <polyline fill="none" stroke="currentColor" stroke-width="1.35"
-                    points={bars.map(i => `${i*2},${12+Math.sin(i*7+index)*3+Math.cos(i*17)*2+Math.sin(i*11+index)*2}`).join(" ")} />
+                    points={sparkline(index)} />
                 </svg>
                 {ms} ms
               </>
@@ -81,6 +82,7 @@ const bars = Array.from({length: 60}, (_, i) => i);
     background: var(--veil); margin: 4.875rem auto 0; border-radius: 1.44rem; padding: .5rem;
     border: 1px solid color-mix(in srgb,var(--nb-card) 80%,transparent);
     box-shadow: 0 0 0 1px #0e35251a,0 15px 36px -14px #0e35251f,0 4px 8px #0e35250b;
+    -webkit-backdrop-filter: blur(5px);
     backdrop-filter: blur(5px);
   }
   .surface { background: var(--nb-card); border: 1px solid var(--nb-border); border-radius: .9375rem; }
@@ -103,9 +105,17 @@ const bars = Array.from({length: 60}, (_, i) => i);
   .name :global(svg), .kind { color: var(--ink-muted); }
   .status { color: var(--nb-success); background: var(--nb-success-muted); gap: .375rem; padding: .25rem .5rem; border-radius: .375rem; width: fit-content; font-size: .835rem; -webkit-text-stroke: .3px; }
   .status::before { content: ""; background: var(--bar); width: .375rem; aspect-ratio: 1; border-radius: 50%; }
-  .results { display: flex; gap: 1.6px; height: 1.375rem; margin-right: 1.5rem; }
-  .results i { background: var(--bar); border-radius: 1.4px; flex: 1; }
-  .results .failed { background: var(--fail); }
+  /* One stripe per result. The incident spans three of the 60 samples. */
+  .results {
+    --gap: 1.6px;
+    height: 1.375rem;
+    margin-right: 1.5rem;
+    background: var(--bar);
+    mask: linear-gradient(to right, black calc(100% - var(--gap)), transparent 0) 0 0 / calc((100% + var(--gap)) / 60) 100%;
+  }
+  .results.failed {
+    background: linear-gradient(to right, var(--bar) calc(100% * 35 / 60), var(--fail) 0 calc(100% * 38 / 60), var(--bar) 0);
+  }
   .duration, .rate { font-size: .885rem; font-variant-numeric: tabular-nums; }
   .duration { gap: .75rem; white-space: nowrap; }
   .duration svg { color: var(--bar); width: 54%; height: 1.5rem; }
@@ -122,7 +132,7 @@ const bars = Array.from({length: 60}, (_, i) => i);
   :global([data-mode="dark"]) .demo :global(picture[data-theme="light"]) { display: none; }
   @media (max-width: 75rem) {
     .preview { margin-top: 3.875rem; }
-    .results { gap: 1px; margin-right: 1rem; }
+    .results { --gap: 1px; margin-right: 1rem; }
     .row { grid-template-columns: 10.75rem 5.625rem 5.438rem 1fr 4.5rem 8.5rem; }
   }
   @media (max-width: 66.25rem) {
