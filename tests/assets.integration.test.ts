@@ -87,6 +87,12 @@ describe("Embedded dashboard assets", () => {
       expect(overview.body).toContain("data-vigilo-overview");
       expect(overview.body).toContain("/assets/fav.svg");
       expect(overview.body).toContain("class='theme'");
+      const footer = overview.body.split("<footer class='landscape'>")[1]!;
+      const docs = /href='(https:\/\/[^']+\/)' rel='noopener noreferrer'>Docs<\/a>/.exec(footer)?.[1];
+      expect(docs).toBeDefined();
+      expect(footer).toContain(`href='${docs}api/' rel='noopener noreferrer'>API reference</a>`);
+      expect(footer).toContain("href='https://github.com/syedways/vigilo' rel='noopener noreferrer'>GitHub</a>");
+      expect(footer).toContain("href='#top'>Back to Top</a>");
 
       const stylesheet = await request(address, "/assets/app.css", { headers: adminHeaders });
       expect(stylesheet.body).toBe(await readFile("assets/dist/app.css", "utf8"));

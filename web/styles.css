@@ -129,11 +129,17 @@ body {
   padding: 0.75rem;
   background: var(--panel);
 }
-a {
+a,
+summary {
   color: var(--brand);
   text-decoration: none;
 }
 a:hover,
+summary:hover,
+p a,
+dd a,
+.detail-badges a,
+[data-check-ext] a,
 .crumb a,
 [aria-current="true"] {
   text-decoration: underline;
@@ -181,13 +187,6 @@ button,
 select {
   cursor: pointer;
 }
-summary {
-  color: var(--brand);
-}
-summary:hover {
-  text-decoration: underline;
-  text-underline-offset: 0.2em;
-}
 select,
 input,
 button {
@@ -234,13 +233,15 @@ nav,
 .card-label,
 .monitor-heading,
 .server-meta,
-.landscape {
+.footbar,
+.footbar div {
   display: flex;
   gap: 0.65rem 1rem;
   align-items: center;
   flex-wrap: wrap;
 }
 .brand-nav,
+.footbar,
 .page-title,
 main,
 .banner {
@@ -278,9 +279,18 @@ main,
 .theme[aria-pressed="false"] g {
   display: none;
 }
-.page-title {
+.page-title,
+.landscape {
   position: relative;
   isolation: isolate;
+}
+.page-title::before,
+.landscape::after {
+  content: "";
+  position: absolute;
+  z-index: -1;
+}
+.page-title {
   display: flex;
   flex-direction: column;
   justify-content: center;
@@ -294,10 +304,7 @@ main,
   border: var(--border);
 }
 .page-title::before {
-  content: "";
-  position: absolute;
   inset: 0 0 0 auto;
-  z-index: -1;
   width: min(54%, 31.56rem);
   background: var(--land) right 56% / 690px auto no-repeat;
   mask-image: linear-gradient(90deg, transparent, black 70%);
@@ -505,36 +512,39 @@ main,
   display: none;
 }
 .landscape {
-  width: 100%;
   margin-top: clamp(2.5rem, 5vw, 4.4rem);
-  padding: 1.5rem calc((100% - var(--width)) / 2) clamp(6rem, 10vw, 8rem);
-  justify-content: space-between;
-  position: relative;
-  isolation: isolate;
+  padding-bottom: clamp(6rem, 10vw, 8rem);
   background: linear-gradient(var(--paper), var(--sky));
-  font-size: 0.86rem;
-}
-.landscape::before {
-  content: "";
-  position: absolute;
-  top: 0;
-  left: calc((100% - var(--width)) / 2);
-  width: var(--width);
-  border-top: var(--border);
 }
 .landscape::after {
-  content: "";
-  position: absolute;
   inset: 0;
-  z-index: -1;
   background: url("/assets/lake.webp") center bottom / max(100%, 50rem) auto no-repeat;
   mask-image: linear-gradient(transparent 5%, black 52%);
   filter: var(--lake-filter);
   opacity: var(--lake);
 }
-.landscape .brand {
-  width: 5.94rem;
-  height: 2rem;
+.footbar {
+  border-top: var(--border);
+  padding-top: 1.25rem;
+  justify-content: space-between;
+}
+.footbar .brand {
+  width: 6.56rem;
+  height: 2.5rem;
+}
+.footbar div {
+  --gap: clamp(0.65rem, 8vw - 1rem, 2.375rem);
+  gap: var(--gap);
+  justify-content: center;
+}
+.footbar a {
+  color: var(--ink);
+  line-height: 2.5rem;
+  -webkit-text-stroke: 0.02em;
+}
+.footbar a:last-child {
+  padding-left: var(--gap);
+  border-left: var(--border);
 }
 
 @media (max-width: 1000px) {
@@ -629,8 +639,12 @@ main,
     grid-column: 1;
     font-size: 0.76rem;
   }
+  .footbar {
+    flex-direction: column;
+    font-size: 0.875rem;
+  }
   .landscape {
-    padding-block: 1rem 5rem;
+    padding-bottom: 5rem;
   }
 }
 @media (max-height: 760px) {
@@ -665,6 +679,10 @@ main,
     font-size: 1.7rem;
   }
   .landscape {
+    margin-top: 1.5rem;
+    padding-bottom: 0.75rem;
+  }
+  .landscape::after {
     display: none;
   }
 }

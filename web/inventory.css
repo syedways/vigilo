@@ -299,6 +299,7 @@ td {
   vertical-align: middle;
 }
 thead th {
+  overflow-wrap: normal;
   color: var(--soft);
   background: var(--subtle);
   font-weight: 400;
@@ -623,8 +624,9 @@ main > .table-scroll table {
   .group td[data-label="Group"] {
     flex-basis: 100%;
   }
+  /* Leave one cell and a gap beside the bars for the pass rate. */
   .recent {
-    flex: 1 1 35%;
+    flex: 1 1 calc(100% - 8rem);
   }
   /* Swap the label in place while history refreshes. */
   .pass-rate {
@@ -638,10 +640,10 @@ main > .table-scroll table {
     display: inline;
   }
   .with-history tbody th {
-    flex-basis: 47%;
+    flex-basis: 51%;
   }
   .with-history td.outcome {
-    flex: 1 0 37%;
+    flex: 1 0 40%;
     text-align: right;
   }
   .with-history .recent,

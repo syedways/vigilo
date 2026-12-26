@@ -7,6 +7,8 @@ import "go:time"
 
 import "storage"
 
+const DOCS_URL = "https://vigilo.syed.page"
+
 const PAGE = "<!doctype html>
 <html lang='en'>
 <meta charset='utf-8'>
@@ -33,7 +35,7 @@ const PAGE = "<!doctype html>
 <link rel='stylesheet' href='/assets/app.css?v=__ASSET_VERSION__'>
 <script type='module' fetchpriority='low' src='/assets/__SCRIPT__.js?v=__ASSET_VERSION__'></script>
 <a class='skip-link' href='#main-content'>Skip to main content</a>
-<header>
+<header id='top'>
   <div class='masthead'>
     <div class='brand-nav'>
       <a class='brand' href='/' aria-label='Vigilo home'><span class='sr-only'>Vigilo</span></a>
@@ -63,8 +65,15 @@ const PAGE = "<!doctype html>
 <div class='banner' hidden data-vigilo-banner></div>
 <main id='main-content' tabindex='-1' data-vigilo-page='__PAGE_ID__'>{{template \"content\" .}}</main>
 <footer class='landscape'>
-  <a class='brand' href='/' aria-label='Vigilo home'><span class='sr-only'>Vigilo</span></a>
-  <a href='#main-content'>Back to top</a>
+  <div class='footbar'>
+    <a class='brand' href='/' aria-label='Vigilo home'><span class='sr-only'>Vigilo</span></a>
+    <div>
+      <a href='__DOCS_URL__/' rel='noopener noreferrer'>Docs</a>
+      <a href='__DOCS_URL__/api/' rel='noopener noreferrer'>API reference</a>
+      <a href='https://github.com/syedways/vigilo' rel='noopener noreferrer'>GitHub</a>
+      <a href='#top'>Back to Top</a>
+    </div>
+  </div>
 </footer>
 </html>
 {{define \"stamp\"}}{{if .}}<time datetime='{{.}}'>{{.}} UTC</time>{{else}}&mdash;{{end}}{{end}}
@@ -362,6 +371,8 @@ fn parse_page(
   }
   let shell = strings
     .NewReplacer(
+      "__DOCS_URL__",
+      DOCS_URL,
       "__SCRIPT__",
       script,
       "__PAGE_ID__",
