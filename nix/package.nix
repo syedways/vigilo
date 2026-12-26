@@ -69,6 +69,9 @@ let
         ../assets/assets.go
       ];
     };
+  productionSource = source (
+    lib.fileset.fileFilter (file: !lib.hasSuffix ".test.lis" file.name) ../src
+  );
   goEnv = ''
     export HOME="$TMPDIR/home"
     export GOPATH="$TMPDIR/go"
@@ -212,7 +215,7 @@ in
 stdenvNoCC.mkDerivation (finalAttrs: {
   pname = "vigilo";
   version = manifest.project.version;
-  src = source (lib.fileset.fileFilter (file: !lib.hasSuffix ".test.lis" file.name) ../src);
+  src = productionSource;
   strictDeps = true;
   dontConfigure = true;
   nativeBuildInputs = [
@@ -258,10 +261,10 @@ stdenvNoCC.mkDerivation (finalAttrs: {
       goBuildCache
       webAssets
       ;
-    # Test-only edits should rerun lis test without rebuilding the binaries in the VMs.
     tests.unit = finalAttrs.finalPackage.overrideAttrs {
       pname = "${finalAttrs.pname}-unit";
-      src = source ../src;
+      # Only the default source needs its test files restored.
+      src = if finalAttrs.src == productionSource then source ../src else finalAttrs.src;
       buildPhase = ''
         runHook preBuild
         lis test --go-flags "-trimpath"
