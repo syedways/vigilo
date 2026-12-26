@@ -559,10 +559,13 @@ in
         ):
             guest = checks["hypervisor-runner-" + name]
             check_unit(guest["unit"], guest["expect"], outcome, reason)
-        for _ in range(2):
-            assert collect()[runner]["reason"] == "failed"
-            assert not incidents_for_runner()
-        assert collect()[runner]["reason"] == "failed"
+        failed = []
+        for attempt in range(3):
+            result = collect()[runner]
+            assert result["reason"] == "failed", result
+            failed.append(result)
+            if attempt < 2:
+                assert not incidents_for_runner()
         assert detail("web")["guest"]["state"] == "failed"
         opening, = incidents_for_runner()
         assert opening["reason"] == "local_unhealthy", opening
@@ -571,13 +574,21 @@ in
         machine.wait_until_succeeds(f"systemctl is-failed {delivery}", timeout=timeout)
         machine.succeed(f"systemctl start {server}", timeout=timeout)
         machine.wait_for_open_port(8080, addr="127.0.0.1", timeout=timeout)
-        machine.wait_until_succeeds(
-            f"systemctl start {delivery} && {api}checks/{runner}/history?limit=4 | ${lib.getExe pkgs.jq} -e "
-            "'(.samples | length == 4) and all(.samples[]; .result.reason == \"failed\")'",
+        # a retry can cross the reporting deadline, adding a missing-report sample.
+        history = machine.wait_until_succeeds(
+            f"systemctl start {delivery} && {api}checks/{runner}/history?limit=6 | "
+            f"${lib.getExe pkgs.jq} -ce --argjson before {failed[-1]['observed_at_ms']} "
+            "'select(any(.samples[].result; .observed_at_ms > $before)) | .samples'",
             timeout=timeout,
         )
-        history = json.loads(machine.succeed(api + f"checks/{runner}/history", timeout=timeout))
-        assert [s["result"]["reason"] for s in history["samples"][:4]] == ["failed"] * 4
+        reports = []
+        for sample in json.loads(history):
+            if sample["result"] is None:
+                assert sample["reason"] == "missing_report", sample
+            else:
+                reports.append(sample["result"])
+        assert reports[0]["reason"] == "failed" and reports[1:4] == failed[::-1], reports
+        assert len({r["run_id"] for r in reports[:4]}) == 4, reports
         machine.succeed("rm /run/fail-broken", "systemctl start microvm@broken.service", timeout=timeout)
         assert collect()[runner]["reason"] == "active"
         assert [i["id"] for i in incidents_for_runner()] == [opening["id"]]

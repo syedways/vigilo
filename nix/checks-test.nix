@@ -61,6 +61,30 @@ let
         cfg
       ];
     };
+  sections = [
+    "agents"
+    "sources"
+    "readers"
+    "notifications"
+    "automations"
+  ];
+  serverConflicts =
+    suffix:
+    let
+      # use distinct names across sections and leave the registration values unevaluated.
+      entries =
+        tag:
+        lib.genAttrs sections (section: {
+          ${section + tag} = { };
+        });
+      host = eval {
+        services.vigilo.server = entries "-key" // {
+          enable = true;
+          settings = entries suffix;
+        };
+      };
+    in
+    map (a: a.message) (builtins.filter (a: !a.assertion) host.config.assertions);
   conflicts =
     checks: reporter:
     let
@@ -99,6 +123,12 @@ let
     in
     !(builtins.tryEval host.config.environment.etc."vigilo/checks/${id}".source.drvPath).success;
 in
+assert serverConflicts "-other" == [ ];
+assert
+  serverConflicts "-key" == map (
+    section:
+    "services.vigilo.server.${section}.${section}-key conflicts with settings.${section}.${section}-key"
+  ) sections;
 assert lib.assertMsg (
   timer.OnBootSec == bound.interval
   && timer.OnUnitInactiveSec == bound.interval

@@ -417,8 +417,9 @@ in
         inc4_opened = run_helper(observer, "get", f"/api/v1/incidents/{inc4}")["opened_at_ms"]
 
         sync_for_recovery()
-        run_helper(primary, "wait-readiness", "sampled-after", inc4_opened)
-        # wait for an in-flight or post-cutover heartbeat send to fail while blocked so no stale pre-cutover attempt remains in flight.
+        cutover = run_helper(primary, "wait-readiness", "sampled-after", inc4_opened)["sampled_at_ms"]
+        # replace the cached sample, then let any in-flight send fail before reconnecting.
+        run_helper(primary, "wait-readiness", "sampled-after", cutover)
         failures = run_helper(primary, "heartbeat-failures")
         run_helper(primary, "wait-heartbeat-failure", failures + 1)
         run_helper(observer, "wait-reachability", "down")
@@ -431,9 +432,9 @@ in
         observations = [
             sample["result"]["observed_at_ms"] for sample in history if sample.get("result") is not None
         ]
-        assert any(obs > inc4_opened for obs in observations), (inc4_opened, observations)
+        assert any(obs > cutover for obs in observations), (cutover, observations)
         for obs in observations:
-            assert not (last_obs_ms < obs < inc4_opened), (last_obs_ms, obs, inc4_opened)
+            assert not (last_obs_ms < obs <= cutover), (last_obs_ms, obs, cutover)
 
         expected = [
             f"incident:{inc1}:open:independent",
