@@ -1,0 +1,98 @@
+import "go:context"
+import "go:database/sql"
+import "go:encoding/json"
+
+import "agent"
+
+pub enum ResourceWindow {
+  Hour,
+  Day,
+  Week,
+}
+
+impl ResourceWindow {
+  pub fn resolution(self) -> (int64, int) {
+    match self {
+      ResourceWindow.Hour => (60000, 60),
+      ResourceWindow.Day => (300000, 288),
+      ResourceWindow.Week => (3600000, 168),
+    }
+  }
+}
+
+pub enum ResourceQuery {
+  Latest(Slice<string>),
+  Series { check: string, window: ResourceWindow },
+}
+
+// the same two indexed seeks serve a list of resources or the buckets of
+// one series. the predecessor is the previous report, not the last bucket.
+const RESOURCE_PAIRS = "SELECT b.name, current.result, prior.result
+  FROM buckets AS b
+  LEFT JOIN check_results AS current ON current.id = (
+    SELECT id FROM check_results
+    WHERE check_name = b.name AND result IS NOT NULL
+      AND checked_at_ms > b.since AND checked_at_ms <= b.until
+    ORDER BY checked_at_ms DESC, id DESC LIMIT 1
+  )
+  LEFT JOIN check_results AS prior ON prior.id = (
+    SELECT id FROM check_results
+    WHERE check_name = b.name AND result IS NOT NULL AND current.id IS NOT NULL
+      AND checked_at_ms >= ? AND checked_at_ms <= b.until
+    ORDER BY checked_at_ms DESC, id DESC LIMIT 1 OFFSET 1
+  )
+  ORDER BY b.position"
+
+const RESOURCE_BUCKETS = "WITH RECURSIVE buckets(position,name,since,until) AS (
+  SELECT 0, ?1, ?2, ?2 + ?3
+  UNION ALL
+  SELECT position + 1, name, until, until + ?3 FROM buckets WHERE position + 1 < ?4
+)"
+
+const RESOURCE_LATEST = "WITH buckets(position,name,since,until) AS (
+  SELECT key, value, ?, ? FROM json_each(?)
+)"
+
+pub fn resource_observations<T>(
+  db: Reader,
+  ctx: context.Context,
+  request: ResourceQuery,
+  now: int64,
+  project: fn(string, Option<agent.Report>, Option<agent.Report>) -> T,
+) -> Result<Slice<T>, error> {
+  let cutoff = retention_cutoff(now)
+  let (query, args, count): (string, Slice<Unknown>, int) = match request {
+    ResourceQuery.Latest(names) => {
+      if names.is_empty() { return Ok([]) }
+      (
+        f"{RESOURCE_LATEST} {RESOURCE_PAIRS}",
+        [cutoff - 1, now, json.Marshal(names)? as string, cutoff],
+        names.length(),
+      )
+    },
+    ResourceQuery.Series { check, window } => {
+      let (step, count) = window.resolution()
+      (
+        f"{RESOURCE_BUCKETS} {RESOURCE_PAIRS}",
+        [check, now - step * (count as int64), step, count, cutoff],
+        count,
+      )
+    },
+  }
+  let mut rows = db.QueryContext(ctx, query, args...)?
+  defer rows.Close()
+  let mut items = Slice.new<T>().reserve(count)
+  let mut name = ""
+  let mut current = zero<sql.Null<string>>()
+  let mut prior = zero<sql.Null<string>>()
+  while rows.Next() {
+    rows.Scan(&name, &current, &prior)?
+    items = items.append(project(
+      name,
+      decode_result(current)?,
+      decode_result(prior)?,
+    ))
+  }
+  if let Some(err) = rows.Err() { return Err(err) }
+  Ok(items)
+}

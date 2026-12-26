@@ -227,7 +227,8 @@ fn availability_migration_preserves_history_without_inventing_coverage() -> Resu
   let mut old_page = 0
   db.QueryRow(history_page).Scan(&old_page)?
   let _ = db.Exec(
-    "DROP TABLE probe_intervals;
+    "DROP INDEX reported_observations;
+     DROP TABLE probe_intervals;
      PRAGMA user_version = 9;
      INSERT INTO check_results(check_name,source,checked_at_ms,duration_ms,outcome)
      VALUES('api','server',1000,0,'up');
@@ -240,7 +241,7 @@ fn availability_migration_preserves_history_without_inventing_coverage() -> Resu
   let _ = db.Exec("DROP INDEX probe_expiry")?
   migrate(db)?
   db.QueryRow("PRAGMA user_version").Scan(&version)?
-  assert version == 10
+  assert version == SERVER_SCHEMA_VERSION
   let mut new_page = 0
   db.QueryRow(history_page).Scan(&new_page)?
   assert old_page == new_page

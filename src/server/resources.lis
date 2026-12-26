@@ -1,0 +1,384 @@
+import "go:context"
+
+import "agent"
+import "storage"
+
+#[json]
+struct Measurement { metric: string, unit: string, value: float64 }
+
+#[json]
+struct ResourceInfo {
+  id: string,
+  name: string,
+  source: string,
+  scope: string,
+  guest: Option<string>,
+  services: Slice<string>,
+  observed_at_ms: Option<int64>,
+  stale: bool,
+  measurements: Slice<Measurement>,
+}
+
+#[json]
+struct ResourceList { captured_at_ms: int64, resources: Slice<ResourceInfo> }
+
+#[json]
+struct ResourceSeries {
+  metric: string,
+  unit: string,
+  values: mut Slice<Option<float64>>,
+  minimum: float64,
+  maximum: float64,
+  mean: float64,
+  count: int,
+}
+
+#[json]
+struct ResourceHistory {
+  id: string,
+  source: string,
+  scope: string,
+  captured_at_ms: int64,
+  start_at_ms: int64,
+  step_ms: int64,
+  observed_at_ms: Slice<Option<int64>>,
+  series: Slice<ResourceSeries>,
+}
+
+struct ResourceTarget { info: ResourceInfo, report_ms: int64 }
+
+fn resource_target(id: string, check: Check) -> Option<ResourceTarget> {
+  let Probe.Reported { source, collector, deadlines } = check.probe else {
+    return None
+  }
+  let scope = match collector {
+    "systemd" if check.guest.is_some() => "guest",
+    "systemd" => "service",
+    _ if agent.resource_collector(collector) => collector,
+    _ => return None,
+  }
+  let info = ResourceInfo {
+    id,
+    name: check.name,
+    source,
+    scope,
+    guest: check.guest.map(|link| link.name),
+    services: check.guest.map_or([], |link| link.services),
+    measurements: [],
+    ..,
+  }
+  Some(ResourceTarget { info, report_ms: deadlines.report_ms? })
+}
+
+fn raw_measurement(metric: string, value: int64) -> Measurement {
+  let scaled = (value as float64) / 1000.0
+  match metric {
+    "load_1_milli" => return Measurement {
+      metric: "load_1m",
+      unit: "tasks",
+      value: scaled,
+    },
+    "load_5_milli" => return Measurement {
+      metric: "load_5m",
+      unit: "tasks",
+      value: scaled,
+    },
+    "load_15_milli" => return Measurement {
+      metric: "load_15m",
+      unit: "tasks",
+      value: scaled,
+    },
+    "memory_pressure_milli_percent" => return Measurement {
+      metric: "memory_pressure",
+      unit: "percent",
+      value: scaled,
+    },
+    "temperature_millicelsius" => return Measurement {
+      metric: "temperature",
+      unit: "celsius",
+      value: scaled,
+    },
+    _ => (),
+  }
+  let unit = match metric {
+    "cpu_busy_ticks" | "cpu_total_ticks" => "ticks",
+    "cpu_usage_ms" => "milliseconds",
+    "total_inodes" | "available_inodes" => "inodes",
+    "read_only" => "boolean",
+    _ => "bytes",
+  }
+  Measurement { metric, unit, value: value as float64 }
+}
+
+fn counter_delta(
+  current: Option<int64>,
+  previous: Option<int64>,
+) -> Option<float64> {
+  let change = current? - previous?
+  if change < 0 { return None }
+  Some(change as float64)
+}
+
+fn resource_rates(
+  current: agent.ReportData,
+  previous: agent.ReportData,
+  elapsed_ms: int64,
+) -> Slice<Measurement> {
+  match (current, previous) {
+    (
+      agent.ReportData.Systemd { unit: a, .. },
+      agent.ReportData.Systemd { unit: b, .. },
+    ) => {
+      if a.epoch == "" || a.epoch != b.epoch || a.start_monotonic_us.unwrap_or(
+        0,
+      ) == 0 || a.start_monotonic_us != b.start_monotonic_us {
+        return []
+      }
+      let (Some(end), Some(start)) = (a.cpu_usage_ms, b.cpu_usage_ms) else {
+        return []
+      }
+      if end < start { return [] }
+      [
+        Measurement {
+          metric: "cpu_cores",
+          unit: "cores",
+          value: ((end - start) as float64) / (elapsed_ms as float64),
+        },
+      ]
+    },
+    (agent.ReportData.Resource(a), agent.ReportData.Resource(b)) if a.scope ==
+    b.scope &&
+    a.epoch != "" &&
+    a.epoch == b.epoch => {
+      match a.scope {
+        "host" => {
+          let Some(busy) = counter_delta(a.cpu_busy_ticks, b.cpu_busy_ticks) else {
+            return []
+          }
+          let Some(total) = counter_delta(a.cpu_total_ticks, b.cpu_total_ticks) else {
+            return []
+          }
+          if total == 0.0 || busy > total { return [] }
+          [
+            Measurement {
+              metric: "cpu_utilization",
+              unit: "percent",
+              value: busy * 100.0 / total,
+            },
+          ]
+        },
+        "network" | "disk" => {
+          let pair = if a.scope == "network" {
+            [
+              (
+                "received_bytes_per_second",
+                counter_delta(a.received_bytes, b.received_bytes),
+              ),
+              (
+                "transmitted_bytes_per_second",
+                counter_delta(a.transmitted_bytes, b.transmitted_bytes),
+              ),
+            ]
+          } else {
+            [
+              (
+                "read_bytes_per_second",
+                counter_delta(a.read_bytes, b.read_bytes),
+              ),
+              (
+                "write_bytes_per_second",
+                counter_delta(a.write_bytes, b.write_bytes),
+              ),
+            ]
+          }
+          let mut rates = Slice.new<Measurement>()
+          for (metric, change) in pair {
+            let Some(delta) = change else {
+              return []
+            }
+            rates = rates.append(
+              Measurement {
+                metric,
+                unit: "bytes_per_second",
+                value: delta * 1000.0 / (elapsed_ms as float64),
+              },
+            )
+          }
+          rates
+        },
+        _ => [],
+      }
+    },
+    _ => [],
+  }
+}
+
+struct ResourcePoint { at: Option<int64>, measurements: Slice<Measurement> }
+
+fn resource_point(
+  current: Option<agent.Report>,
+  prior: Option<agent.Report>,
+  deadline_ms: int64,
+) -> ResourcePoint {
+  let Some(report) = current else {
+    return ResourcePoint { at: None, measurements: [] }
+  }
+  let mut measurements = Slice.make<Measurement>(0)
+  match report.data {
+    agent.ReportData.Systemd { unit, .. } => {
+      if let Some(value) = unit.cpu_usage_ms {
+        measurements = measurements.append(raw_measurement(
+          "cpu_usage_ms",
+          value as int64,
+        ))
+      }
+      if let Some(value) = unit.memory_current_bytes {
+        measurements = measurements.append(raw_measurement(
+          "memory_current_bytes",
+          value as int64,
+        ))
+      }
+    },
+    agent.ReportData.Resource(data) => {
+      for (metric, value) in data.measurements() {
+        measurements = measurements.append(raw_measurement(metric, value))
+      }
+    },
+    _ => (),
+  }
+  if let Some(before) = prior {
+    let elapsed = report.observed_at_ms - before.observed_at_ms
+    if elapsed > 0 && elapsed < deadline_ms && report.source == before.source && report.check == before.check {
+      measurements = measurements.append(resource_rates(
+        report.data,
+        before.data,
+        elapsed,
+      )...)
+    }
+  }
+  ResourcePoint { at: Some(report.observed_at_ms), measurements }
+}
+
+fn resource_list(
+  history: Option<History>,
+  ctx: context.Context,
+  now: int64,
+) -> Result<ResourceList, error> {
+  let empty = ResourceList { captured_at_ms: now, resources: [] }
+  let Some(h) = history else {
+    return Ok(empty)
+  }
+  let mut targets = Map.new<string, ResourceTarget>()
+  let mut ids = Slice.new<string>()
+  for id in h.check_ids {
+    let Some(check) = h.checks.get(id) else {
+      continue
+    }
+    if let Some(target) = resource_target(id, check) {
+      targets[id] = target
+      ids = ids.append(id)
+    }
+  }
+  let resources = storage.resource_observations(
+    h.db,
+    ctx,
+    storage.ResourceQuery.Latest(ids),
+    now,
+    |id, current, prior| {
+      let target = targets[id]
+      let point = resource_point(current, prior, target.report_ms)
+      ResourceInfo {
+        observed_at_ms: point.at,
+        measurements: point.measurements,
+        stale: point.at.map_or(true, |at| now - at >= target.report_ms),
+        ..target.info,
+      }
+    },
+  )?
+  Ok(ResourceList { captured_at_ms: now, resources })
+}
+
+impl ResourceSeries {
+  fn record(self: mut Ref<ResourceSeries>, bucket: int, value: float64) {
+    self.values[bucket] = Some(value)
+    self.count += 1
+    self.minimum = min(self.minimum, value)
+    self.maximum = max(self.maximum, value)
+    self.mean += (value - self.mean) / (self.count as float64)
+  }
+}
+
+fn series_for(points: Slice<ResourcePoint>) -> Slice<ResourceSeries> {
+  let mut positions = Map.new<string, int>()
+  let mut series = Slice.make<mut ResourceSeries>(0)
+  for (bucket, point) in points.enumerate() {
+    for item in point.measurements {
+      let index = positions
+        .get(item.metric)
+        .unwrap_or_else(|| {
+          let i = series.length()
+          positions[item.metric] = i
+          series = series.append(
+            ResourceSeries {
+              metric: item.metric,
+              unit: item.unit,
+              values: Slice.make<Option<float64>>(points.length()),
+              minimum: item.value,
+              maximum: item.value,
+              mean: 0.0,
+              count: 0,
+            },
+          )
+          i
+        })
+      series[index].record(bucket, item.value)
+    }
+  }
+  series
+}
+
+fn resource_history(
+  history: History,
+  ctx: context.Context,
+  id: string,
+  window: storage.ResourceWindow,
+  now: int64,
+) -> Result<ResourceHistory, ApiError> {
+  let check = history.checks.get(id).ok_or(ApiError.Missing)?
+  let target = resource_target(id, check).ok_or(ApiError.Missing)?
+  let query = storage.ResourceQuery.Series { check: id, window }
+  let points = storage
+    .resource_observations(
+      history.db,
+      ctx,
+      query,
+      now,
+      |_, current, prior| resource_point(current, prior, target.report_ms),
+    )
+    .map_err(storage_unavailable)?
+  let (step_ms, count) = window.resolution()
+  Ok(
+    ResourceHistory {
+      id,
+      source: target.info.source,
+      scope: target.info.scope,
+      captured_at_ms: now,
+      start_at_ms: now - step_ms * (count as int64),
+      step_ms,
+      observed_at_ms: points.map(|p| p.at),
+      series: series_for(points),
+    },
+  )
+}
+
+fn resource_window(query: string) -> Result<storage.ResourceWindow, ApiError> {
+  if query == "" { return Ok(storage.ResourceWindow.Day) }
+  let params = parse_params(query)?
+  if params.length() != 1 { return Err(ApiError.Invalid) }
+  match params.get("window") {
+    Some("1h") => Ok(storage.ResourceWindow.Hour),
+    Some("24h") => Ok(storage.ResourceWindow.Day),
+    Some("7d") => Ok(storage.ResourceWindow.Week),
+    _ => Err(ApiError.Invalid),
+  }
+}

@@ -341,7 +341,7 @@ describe("Server integration", () => {
     const dbPath = join(fixture.path, "checks.db");
     {
       using database = new Database(dbPath);
-      database.run("PRAGMA user_version = 11");
+      database.run("PRAGMA user_version = 2147483647");
     }
     await chmod(dbPath, 0o600);
     const configPath = await writeConfig(fixture.path, {
@@ -355,7 +355,7 @@ describe("Server integration", () => {
     expect(stdout).not.toMatch(readinessLine);
 
     using database = new Database(dbPath, { readonly: true });
-    expect(database.query("PRAGMA user_version").get()).toEqual({ user_version: 11 });
+    expect(database.query("PRAGMA user_version").get()).toEqual({ user_version: 2147483647 });
     expect(database.query("PRAGMA journal_mode").get()).toEqual({ journal_mode: "delete" });
     expect(database.query("SELECT name FROM sqlite_schema WHERE type = 'table'").all()).toEqual([]);
   }, testTimeoutMs);

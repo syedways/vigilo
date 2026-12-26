@@ -2065,6 +2065,54 @@
         ],
         "type": "object"
       },
+      "IncidentExport": {
+        "additionalProperties": false,
+        "description": "An ordered page of incident transitions for external ingestion.",
+        "properties": {
+          "next_after": {
+            "description": "Exclusive checkpoint for the next request.",
+            "examples": [
+              2
+            ],
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "transitions": {
+            "description": "Incident state changes in ascending transition ID order.",
+            "examples": [
+              [
+                {
+                  "check_id": "api",
+                  "consecutive_failures": 3,
+                  "consecutive_successes": 0,
+                  "detail": "unexpected HTTP status 503",
+                  "from_state": "pending",
+                  "id": 2,
+                  "incident_id": 1,
+                  "occurred_at_ms": 1700000060000,
+                  "reason": "unexpected_response",
+                  "silenced_by": null,
+                  "source": "server",
+                  "status_code": 503,
+                  "suppressed_by": null,
+                  "to_state": "firing"
+                }
+              ]
+            ],
+            "items": {
+              "$ref": "#/components/schemas/IncidentTransitionInfo"
+            },
+            "maxItems": 100,
+            "type": "array"
+          }
+        },
+        "required": [
+          "transitions",
+          "next_after"
+        ],
+        "type": "object"
+      },
       "IncidentInfo": {
         "additionalProperties": false,
         "description": "An incident record and its latest evidence.",
@@ -2579,6 +2627,73 @@
           "run_id",
           "observed_at_ms",
           "outcome"
+        ],
+        "type": "object"
+      },
+      "Measurement": {
+        "additionalProperties": false,
+        "description": "A typed gauge, counter or derived rate.",
+        "properties": {
+          "metric": {
+            "description": "Stable measurement name.",
+            "enum": [
+              "cpu_usage_ms",
+              "cpu_cores",
+              "memory_current_bytes",
+              "cpu_busy_ticks",
+              "cpu_total_ticks",
+              "cpu_utilization",
+              "memory_total_bytes",
+              "memory_available_bytes",
+              "memory_pressure",
+              "load_1m",
+              "load_5m",
+              "load_15m",
+              "read_bytes",
+              "write_bytes",
+              "read_bytes_per_second",
+              "write_bytes_per_second",
+              "received_bytes",
+              "transmitted_bytes",
+              "received_bytes_per_second",
+              "transmitted_bytes_per_second",
+              "total_bytes",
+              "available_bytes",
+              "total_inodes",
+              "available_inodes",
+              "quota_used_bytes",
+              "quota_limit_bytes",
+              "read_only",
+              "temperature"
+            ],
+            "type": "string"
+          },
+          "unit": {
+            "description": "Unit shared by every value. Boolean measurements use 1 for true and 0 for false.",
+            "enum": [
+              "milliseconds",
+              "cores",
+              "bytes",
+              "ticks",
+              "percent",
+              "tasks",
+              "bytes_per_second",
+              "inodes",
+              "boolean",
+              "celsius"
+            ],
+            "type": "string"
+          },
+          "value": {
+            "description": "Observed value or rate.",
+            "format": "double",
+            "type": "number"
+          }
+        },
+        "required": [
+          "metric",
+          "unit",
+          "value"
         ],
         "type": "object"
       },
@@ -3503,6 +3618,386 @@
         "required": [],
         "type": "object"
       },
+      "ResourceHistory": {
+        "additionalProperties": false,
+        "description": "A bounded rolling series for one resource.",
+        "properties": {
+          "captured_at_ms": {
+            "description": "Common end time in Unix milliseconds.",
+            "examples": [
+              1700000100000
+            ],
+            "format": "int64",
+            "type": "integer"
+          },
+          "id": {
+            "description": "Stable configured check ID.",
+            "examples": [
+              "worker"
+            ],
+            "pattern": "^[a-z0-9_-]+$",
+            "type": "string"
+          },
+          "observed_at_ms": {
+            "description": "Last observation per bucket in Unix milliseconds, oldest first. Null for an empty bucket.",
+            "examples": [
+              [
+                null,
+                null,
+                null,
+                null,
+                null,
+                null,
+                null,
+                null,
+                null,
+                null,
+                null,
+                null,
+                null,
+                null,
+                null,
+                null,
+                null,
+                null,
+                null,
+                null,
+                null,
+                null,
+                null,
+                null,
+                null,
+                null,
+                null,
+                null,
+                null,
+                null,
+                null,
+                null,
+                null,
+                null,
+                null,
+                null,
+                null,
+                null,
+                null,
+                null,
+                null,
+                null,
+                null,
+                null,
+                null,
+                null,
+                null,
+                null,
+                null,
+                null,
+                null,
+                null,
+                null,
+                null,
+                null,
+                null,
+                null,
+                null,
+                null,
+                1700000090000
+              ]
+            ],
+            "items": {
+              "anyOf": [
+                {
+                  "format": "int64",
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "maxItems": 288,
+            "minItems": 60,
+            "type": "array"
+          },
+          "scope": {
+            "description": "The object being measured. Guest values are host-side runner usage.",
+            "enum": [
+              "host",
+              "disk",
+              "network",
+              "filesystem",
+              "temperature",
+              "guest",
+              "service"
+            ],
+            "examples": [
+              "service"
+            ],
+            "type": "string"
+          },
+          "series": {
+            "description": "Each series shares the bucket timestamps. Absent measurements have no usable values in this window.",
+            "examples": [
+              [
+                {
+                  "count": 1,
+                  "maximum": 4096,
+                  "mean": 4096,
+                  "metric": "memory_current_bytes",
+                  "minimum": 4096,
+                  "unit": "bytes",
+                  "values": [
+                    null,
+                    null,
+                    null,
+                    null,
+                    null,
+                    null,
+                    null,
+                    null,
+                    null,
+                    null,
+                    null,
+                    null,
+                    null,
+                    null,
+                    null,
+                    null,
+                    null,
+                    null,
+                    null,
+                    null,
+                    null,
+                    null,
+                    null,
+                    null,
+                    null,
+                    null,
+                    null,
+                    null,
+                    null,
+                    null,
+                    null,
+                    null,
+                    null,
+                    null,
+                    null,
+                    null,
+                    null,
+                    null,
+                    null,
+                    null,
+                    null,
+                    null,
+                    null,
+                    null,
+                    null,
+                    null,
+                    null,
+                    null,
+                    null,
+                    null,
+                    null,
+                    null,
+                    null,
+                    null,
+                    null,
+                    null,
+                    null,
+                    null,
+                    null,
+                    4096
+                  ]
+                }
+              ]
+            ],
+            "items": {
+              "$ref": "#/components/schemas/ResourceSeries"
+            },
+            "maxItems": 9,
+            "type": "array"
+          },
+          "source": {
+            "description": "Reporting host ID.",
+            "examples": [
+              "host"
+            ],
+            "maxLength": 128,
+            "pattern": "^[a-z0-9_-]+$",
+            "type": "string"
+          },
+          "start_at_ms": {
+            "description": "Exclusive start time in Unix milliseconds.",
+            "examples": [
+              1699996500000
+            ],
+            "format": "int64",
+            "type": "integer"
+          },
+          "step_ms": {
+            "description": "Time spanned by one bucket in milliseconds.",
+            "enum": [
+              60000,
+              300000,
+              3600000
+            ],
+            "examples": [
+              60000
+            ],
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "source",
+          "scope",
+          "captured_at_ms",
+          "start_at_ms",
+          "step_ms",
+          "observed_at_ms",
+          "series"
+        ],
+        "type": "object"
+      },
+      "ResourceInfo": {
+        "additionalProperties": false,
+        "description": "A configured resource and its latest measurements.",
+        "properties": {
+          "guest": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Configured guest name on this host, or null."
+          },
+          "id": {
+            "description": "Stable configured check ID.",
+            "pattern": "^[a-z0-9_-]+$",
+            "type": "string"
+          },
+          "measurements": {
+            "description": "Values supported by the last observation. Unavailable values are omitted.",
+            "items": {
+              "$ref": "#/components/schemas/Measurement"
+            },
+            "maxItems": 9,
+            "type": "array"
+          },
+          "name": {
+            "description": "Current display name.",
+            "minLength": 1,
+            "type": "string"
+          },
+          "observed_at_ms": {
+            "anyOf": [
+              {
+                "format": "int64",
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Time of the last retained observation in Unix milliseconds. Null without a sample."
+          },
+          "scope": {
+            "description": "The object being measured. Guest values are host-side runner usage.",
+            "enum": [
+              "host",
+              "disk",
+              "network",
+              "filesystem",
+              "temperature",
+              "guest",
+              "service"
+            ],
+            "type": "string"
+          },
+          "services": {
+            "description": "Independent service check IDs linked to this guest.",
+            "items": {
+              "pattern": "^[a-z0-9_-]+$",
+              "type": "string"
+            },
+            "type": "array",
+            "uniqueItems": true
+          },
+          "source": {
+            "description": "Reporting host ID.",
+            "maxLength": 128,
+            "pattern": "^[a-z0-9_-]+$",
+            "type": "string"
+          },
+          "stale": {
+            "description": "True if no reading remains or its reporting deadline has passed.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "source",
+          "scope",
+          "guest",
+          "services",
+          "observed_at_ms",
+          "stale",
+          "measurements"
+        ],
+        "type": "object"
+      },
+      "ResourceList": {
+        "additionalProperties": false,
+        "description": "Current resource measurements by reporting host and check ID.",
+        "properties": {
+          "captured_at_ms": {
+            "description": "Common end time in Unix milliseconds.",
+            "examples": [
+              1700000100000
+            ],
+            "format": "int64",
+            "type": "integer"
+          },
+          "resources": {
+            "description": "Resources in ascending check ID order.",
+            "examples": [
+              [
+                {
+                  "guest": null,
+                  "id": "worker",
+                  "measurements": [
+                    {
+                      "metric": "memory_current_bytes",
+                      "unit": "bytes",
+                      "value": 4096
+                    }
+                  ],
+                  "name": "Worker",
+                  "observed_at_ms": 1700000090000,
+                  "scope": "service",
+                  "services": [],
+                  "source": "host",
+                  "stale": false
+                }
+              ]
+            ],
+            "items": {
+              "$ref": "#/components/schemas/ResourceInfo"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "captured_at_ms",
+          "resources"
+        ],
+        "type": "object"
+      },
       "ResourceResult": {
         "additionalProperties": false,
         "description": "An observation of a configured host, disk, network interface, filesystem or temperature sensor.",
@@ -3769,6 +4264,110 @@
           "outcome",
           "reason",
           "evidence"
+        ],
+        "type": "object"
+      },
+      "ResourceSeries": {
+        "additionalProperties": false,
+        "description": "Measurements and summary statistics for the selected time buckets.",
+        "properties": {
+          "count": {
+            "description": "Number of non-null bucket values.",
+            "maximum": 288,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "maximum": {
+            "description": "Maximum non-null bucket value.",
+            "format": "double",
+            "type": "number"
+          },
+          "mean": {
+            "description": "Arithmetic mean of non-null bucket values.",
+            "format": "double",
+            "type": "number"
+          },
+          "metric": {
+            "description": "Stable measurement name.",
+            "enum": [
+              "cpu_usage_ms",
+              "cpu_cores",
+              "memory_current_bytes",
+              "cpu_busy_ticks",
+              "cpu_total_ticks",
+              "cpu_utilization",
+              "memory_total_bytes",
+              "memory_available_bytes",
+              "memory_pressure",
+              "load_1m",
+              "load_5m",
+              "load_15m",
+              "read_bytes",
+              "write_bytes",
+              "read_bytes_per_second",
+              "write_bytes_per_second",
+              "received_bytes",
+              "transmitted_bytes",
+              "received_bytes_per_second",
+              "transmitted_bytes_per_second",
+              "total_bytes",
+              "available_bytes",
+              "total_inodes",
+              "available_inodes",
+              "quota_used_bytes",
+              "quota_limit_bytes",
+              "read_only",
+              "temperature"
+            ],
+            "type": "string"
+          },
+          "minimum": {
+            "description": "Minimum non-null bucket value.",
+            "format": "double",
+            "type": "number"
+          },
+          "unit": {
+            "description": "Unit shared by every value. Boolean measurements use 1 for true and 0 for false.",
+            "enum": [
+              "milliseconds",
+              "cores",
+              "bytes",
+              "ticks",
+              "percent",
+              "tasks",
+              "bytes_per_second",
+              "inodes",
+              "boolean",
+              "celsius"
+            ],
+            "type": "string"
+          },
+          "values": {
+            "description": "One value per bucket. A gap, reset or missing sensor yields null.",
+            "items": {
+              "anyOf": [
+                {
+                  "format": "double",
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "maxItems": 288,
+            "minItems": 60,
+            "type": "array"
+          }
+        },
+        "required": [
+          "metric",
+          "unit",
+          "values",
+          "minimum",
+          "maximum",
+          "mean",
+          "count"
         ],
         "type": "object"
       },
@@ -5069,7 +5668,7 @@
         "type": "http"
       },
       "reader": {
-        "description": "Send a scoped read-only token (`monitoring` for server/check/agent/source reads, `incidents` for incident/silence reads, `actions` for action reads) as `Authorization: Bearer \u003ctoken\u003e`. Agent and source tokens cannot read monitoring data.",
+        "description": "Send a scoped read-only token (`monitoring` for server/check/agent/source/resource reads, `incidents` for incident/silence reads, `actions` for action reads) as `Authorization: Bearer \u003ctoken\u003e`. Agent and source tokens cannot read monitoring data.",
         "scheme": "bearer",
         "type": "http"
       }
@@ -5877,6 +6476,88 @@
         ]
       }
     },
+    "/api/v1/incidents/export": {
+      "get": {
+        "description": "Requires the incidents scope. Read committed transitions in ascending ID order, including recoveries and pending changes with no incident ID. Store next_after after downstream delivery. An empty page keeps the same checkpoint.",
+        "operationId": "exportIncidents",
+        "parameters": [
+          {
+            "description": "Return transitions with IDs greater than this checkpoint.",
+            "in": "query",
+            "name": "after",
+            "schema": {
+              "default": 0,
+              "format": "int64",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          {
+            "description": "Maximum changes in one page.",
+            "in": "query",
+            "name": "limit",
+            "schema": {
+              "default": 100,
+              "maximum": 100,
+              "minimum": 1,
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "next_after": 2,
+                  "transitions": [
+                    {
+                      "check_id": "api",
+                      "consecutive_failures": 3,
+                      "consecutive_successes": 0,
+                      "detail": "unexpected HTTP status 503",
+                      "from_state": "pending",
+                      "id": 2,
+                      "incident_id": 1,
+                      "occurred_at_ms": 1700000060000,
+                      "reason": "unexpected_response",
+                      "silenced_by": null,
+                      "source": "server",
+                      "status_code": 503,
+                      "suppressed_by": null,
+                      "to_state": "firing"
+                    }
+                  ]
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/IncidentExport"
+                }
+              }
+            },
+            "description": "Transitions following the supplied checkpoint."
+          },
+          "400": {
+            "$ref": "#/components/responses/invalid_request"
+          },
+          "401": {
+            "$ref": "#/components/responses/unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/forbidden"
+          },
+          "405": {
+            "$ref": "#/components/responses/method_not_allowed"
+          },
+          "503": {
+            "$ref": "#/components/responses/unavailable"
+          }
+        },
+        "summary": "Export incident changes",
+        "tags": [
+          "Incidents"
+        ]
+      }
+    },
     "/api/v1/incidents/{id}": {
       "get": {
         "description": "Retrieve a single incident by numeric ID.",
@@ -6400,6 +7081,276 @@
         ]
       }
     },
+    "/api/v1/resources": {
+      "get": {
+        "description": "Requires the monitoring scope. Locate a configured resource by host and check ID. Inspect supported measurements, links and freshness without reading raw reports.",
+        "operationId": "listResources",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "captured_at_ms": 1700000100000,
+                  "resources": [
+                    {
+                      "guest": null,
+                      "id": "worker",
+                      "measurements": [
+                        {
+                          "metric": "memory_current_bytes",
+                          "unit": "bytes",
+                          "value": 4096
+                        }
+                      ],
+                      "name": "Worker",
+                      "observed_at_ms": 1700000090000,
+                      "scope": "service",
+                      "services": [],
+                      "source": "host",
+                      "stale": false
+                    }
+                  ]
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/ResourceList"
+                }
+              }
+            },
+            "description": "Resource inventory at one capture time."
+          },
+          "400": {
+            "$ref": "#/components/responses/invalid_request"
+          },
+          "401": {
+            "$ref": "#/components/responses/unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/forbidden"
+          },
+          "405": {
+            "$ref": "#/components/responses/method_not_allowed"
+          },
+          "503": {
+            "$ref": "#/components/responses/unavailable"
+          }
+        },
+        "summary": "List current resource readings",
+        "tags": [
+          "Resources"
+        ]
+      }
+    },
+    "/api/v1/resources/{id}": {
+      "get": {
+        "description": "Requires the monitoring scope. Use 1h, 24h or 7d for 60 one-minute, 288 five-minute or 168 hourly buckets. The last observation in each bucket supplies its values. Rates compare consecutive retained observations within the reporting deadline. Gaps are null and excluded from aggregates.",
+        "operationId": "getResourceHistory",
+        "parameters": [
+          {
+            "description": "Use the check ID from the resource inventory.",
+            "example": "worker",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "pattern": "^[a-z0-9_-]+$",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Choose a rolling window ending at capture time.",
+            "example": "1h",
+            "in": "query",
+            "name": "window",
+            "schema": {
+              "default": "24h",
+              "enum": [
+                "1h",
+                "24h",
+                "7d"
+              ],
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "captured_at_ms": 1700000100000,
+                  "id": "worker",
+                  "observed_at_ms": [
+                    null,
+                    null,
+                    null,
+                    null,
+                    null,
+                    null,
+                    null,
+                    null,
+                    null,
+                    null,
+                    null,
+                    null,
+                    null,
+                    null,
+                    null,
+                    null,
+                    null,
+                    null,
+                    null,
+                    null,
+                    null,
+                    null,
+                    null,
+                    null,
+                    null,
+                    null,
+                    null,
+                    null,
+                    null,
+                    null,
+                    null,
+                    null,
+                    null,
+                    null,
+                    null,
+                    null,
+                    null,
+                    null,
+                    null,
+                    null,
+                    null,
+                    null,
+                    null,
+                    null,
+                    null,
+                    null,
+                    null,
+                    null,
+                    null,
+                    null,
+                    null,
+                    null,
+                    null,
+                    null,
+                    null,
+                    null,
+                    null,
+                    null,
+                    null,
+                    1700000090000
+                  ],
+                  "scope": "service",
+                  "series": [
+                    {
+                      "count": 1,
+                      "maximum": 4096,
+                      "mean": 4096,
+                      "metric": "memory_current_bytes",
+                      "minimum": 4096,
+                      "unit": "bytes",
+                      "values": [
+                        null,
+                        null,
+                        null,
+                        null,
+                        null,
+                        null,
+                        null,
+                        null,
+                        null,
+                        null,
+                        null,
+                        null,
+                        null,
+                        null,
+                        null,
+                        null,
+                        null,
+                        null,
+                        null,
+                        null,
+                        null,
+                        null,
+                        null,
+                        null,
+                        null,
+                        null,
+                        null,
+                        null,
+                        null,
+                        null,
+                        null,
+                        null,
+                        null,
+                        null,
+                        null,
+                        null,
+                        null,
+                        null,
+                        null,
+                        null,
+                        null,
+                        null,
+                        null,
+                        null,
+                        null,
+                        null,
+                        null,
+                        null,
+                        null,
+                        null,
+                        null,
+                        null,
+                        null,
+                        null,
+                        null,
+                        null,
+                        null,
+                        null,
+                        null,
+                        4096
+                      ]
+                    }
+                  ],
+                  "source": "host",
+                  "start_at_ms": 1699996500000,
+                  "step_ms": 60000
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/ResourceHistory"
+                }
+              }
+            },
+            "description": "Downsampled readings with observation times and per-metric aggregates."
+          },
+          "400": {
+            "$ref": "#/components/responses/invalid_request"
+          },
+          "401": {
+            "$ref": "#/components/responses/unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/not_found"
+          },
+          "405": {
+            "$ref": "#/components/responses/method_not_allowed"
+          },
+          "503": {
+            "$ref": "#/components/responses/unavailable"
+          }
+        },
+        "summary": "Read a resource time series",
+        "tags": [
+          "Resources"
+        ]
+      }
+    },
     "/api/v1/server": {
       "get": {
         "description": "See when Vigilo started and how long it has been running. Uptime resets each time the server restarts. The dashboard shows both values in whole seconds.",
@@ -6726,6 +7677,10 @@
     {
       "description": "Review the latest results or browse a check’s history.",
       "name": "Checks"
+    },
+    {
+      "description": "Compare resource readings and inspect retained measurements.",
+      "name": "Resources"
     },
     {
       "description": "Inspect incidents, state transitions, and per-check incident status.",

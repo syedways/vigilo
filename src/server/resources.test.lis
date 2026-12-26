@@ -1,0 +1,155 @@
+import "go:math"
+
+import "agent"
+import "storage"
+
+fn counted_report(at: int64, data: agent.ReportData) -> agent.Report {
+  agent.Report {
+    check: "web",
+    source: "node",
+    run_id: f"run-{at}",
+    observed_at_ms: at,
+    data,
+  }
+}
+
+fn service_counters(
+  start: uint64,
+  cpu: uint64,
+  memory: Option<uint64>,
+) -> agent.ReportData {
+  agent.ReportData.Systemd {
+    health: agent.Health.Active,
+    unit: agent.UnitEvidence {
+      epoch: "0123456789abcdef0123456789abcdef",
+      start_monotonic_us: Some(start),
+      cpu_usage_ms: Some(cpu),
+      memory_current_bytes: memory,
+      ..,
+    },
+  }
+}
+
+#[test]
+fn service_rates_require_continuous_clocks_identity_and_counters() {
+  let old = counted_report(1000, service_counters(10, 100, None))
+  let current = counted_report(2000, service_counters(10, 2100, Some(0)))
+  let point = resource_point(Some(current), Some(old), 1001)
+  let assert [
+    Measurement { metric: "cpu_usage_ms", unit: "milliseconds", value: cpu },
+    Measurement { metric: "memory_current_bytes", unit: "bytes", value: memory },
+    Measurement { metric: "cpu_cores", unit: "cores", value: cores },
+  ] = point.measurements
+  assert math.Abs(cpu - 2100.0) < 0.000001 && memory == 0.0 &&
+  math.Abs(cores - 2.0) < 0.000001
+  assert resource_point(Some(current), Some(old), 1000).measurements.length() ==
+  2
+  for previous in [
+    None,
+    Some(current),
+    Some(agent.Report { observed_at_ms: 3000, ..old }),
+    Some(agent.Report { source: "other", ..old }),
+    Some(agent.Report { check: "other", ..old }),
+    Some(counted_report(1000, service_counters(9, 100, None))),
+    Some(counted_report(1000, service_counters(10, 2200, None))),
+    Some(counted_report(
+      1000,
+      agent.ReportData.Unavailable {
+        kind: "systemd",
+        problem: agent.Unavailable.Timeout,
+      },
+    )),
+  ] {
+    assert resource_point(Some(current), previous, 3000).measurements.length() ==
+    2
+  }
+}
+
+#[test]
+fn derived_rates_distinguish_byte_counters_cpu_ticks_resets_and_device_churn() {
+  let drive = agent.ResourceEvidence {
+    scope: "disk",
+    epoch: "a",
+    read_bytes: Some(1000000),
+    write_bytes: Some(0),
+    ..,
+  }
+  let after = agent.ResourceEvidence { read_bytes: Some(1000300), ..drive }
+  let changed = agent.ResourceEvidence { epoch: "b", ..drive }
+  let end = agent.ReportData.Resource(&after)
+  let start = agent.ReportData.Resource(&drive)
+  let assert [
+    Measurement {
+      metric: "read_bytes_per_second",
+      unit: "bytes_per_second",
+      value: read,
+    },
+    Measurement {
+      metric: "write_bytes_per_second",
+      unit: "bytes_per_second",
+      value: written,
+    },
+  ] = resource_rates(end, start, 2000)
+  assert math.Abs(read - 150.0) < 0.000001 && written == 0.0
+  assert resource_rates(start, end, 2000).is_empty()
+  assert resource_rates(end, agent.ReportData.Resource(&changed), 2000).is_empty()
+  let host = agent.ResourceEvidence {
+    scope: "host",
+    epoch: "a",
+    cpu_busy_ticks: Some(10),
+    cpu_total_ticks: Some(100),
+    ..,
+  }
+  let next = agent.ResourceEvidence {
+    cpu_busy_ticks: Some(20),
+    cpu_total_ticks: Some(140),
+    ..host,
+  }
+  let first = agent.ReportData.Resource(&host)
+  let assert [Measurement { metric: "cpu_utilization", unit: "percent", value }] = resource_rates(
+    agent.ReportData.Resource(&next),
+    first,
+    2000,
+  )
+  assert math.Abs(value - 25.0) < 0.000001
+  assert resource_rates(first, first, 2000).is_empty()
+}
+
+#[test]
+fn resource_summaries_count_only_visible_samples() {
+  let before = counted_report(1000, service_counters(1, 0, None))
+  let after = counted_report(2000, service_counters(1, 500, Some(10)))
+  let points = [
+    resource_point(Some(before), None, 500),
+    resource_point(None, None, 500),
+    resource_point(Some(after), Some(before), 500),
+  ]
+  let assert [cpu, memory] = series_for(points)
+  assert cpu.count == 2 && cpu.minimum == 0.0 &&
+  math.Abs(cpu.maximum - 500.0) < 0.000001 &&
+  math.Abs(cpu.mean - 250.0) < 0.000001
+  let assert [Some(first), None, Some(last)] = cpu.values
+  assert first == 0.0 && math.Abs(last - 500.0) < 0.000001
+  assert memory.count == 1 && math.Abs(memory.mean - 10.0) < 0.000001
+  let assert [None, None, Some(size)] = memory.values
+  assert math.Abs(size - 10.0) < 0.000001
+  assert series_for([]).is_empty()
+}
+
+#[test]
+fn resource_windows_reject_unbounded_or_ambiguous_queries() {
+  let assert Ok(storage.ResourceWindow.Day) = resource_window("")
+  let assert Ok(storage.ResourceWindow.Day) = resource_window("window=24h")
+  let assert Ok(storage.ResourceWindow.Hour) = resource_window("window=1h")
+  let assert Ok(storage.ResourceWindow.Week) = resource_window("window=7d")
+  for query in [
+    "window=",
+    "window=30d",
+    "window=7d&window=7d",
+    "window=24h&x=1",
+    "foo=1",
+    "window=%ZZ",
+  ] {
+    let assert Err(ApiError.Invalid) = resource_window(query)
+  }
+}

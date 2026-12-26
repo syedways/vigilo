@@ -163,6 +163,24 @@ of history and each registered agent. The client follows every history cursor.
 
 <Render file="examples/read-monitoring" />
 
+## Export incident changes
+
+Give your exporter a reader token with the `incidents` scope. Start with
+[`GET /api/v1/incidents/export?limit=100`](api.ref:api:exportIncidents).
+The `transitions` array lists changes in ascending transition ID order,
+including pending changes without an incident ID and recoveries of earlier
+incidents. Use each transition's `id` within this database to deduplicate
+retries. Observation times can tie or arrive out of order.
+
+After the destination accepts a whole page, save `next_after`. Send that
+value as `after` on the next request to read changes with higher IDs. An
+empty page keeps the checkpoint. Poll again later. If a write fails, retry
+from the last saved checkpoint.
+
+Keep a separate checkpoint per server. When restoring a database, resume
+from a matching checkpoint. The endpoint only reads state. Vigilo makes
+no connection to your metrics or logging service.
+
 ## Errors
 
 Read `error.code` to decide how to respond. For example, an unknown
@@ -200,3 +218,60 @@ flag. Linking checks leaves thresholds and notification dependencies unchanged.
 before the first report. A delayed delivery or agent heartbeat cannot
 refresh it. Runner state says nothing about guest disk space or application
 health. Inspect the service's own `latest` result for HTTP or TCP evidence.
+
+## Resource measurements
+
+With the `monitoring` scope, [list resources](api.ref:api:listResources)
+to find a check ID and its latest readings. Use `source` and `id` together
+to identify the resource. The display name and group can change.
+
+Read `scope` to see what the check measures. A `service` measures its
+systemd cgroup. A `guest` measures its runner on the host. To check whether
+an application inside the guest is reachable, follow the check IDs in
+`services` and inspect those probes separately.
+
+### Read a history window
+
+For [resource history](api.ref:api:getResourceHistory), replace `{id}` in
+`GET /api/v1/resources/{id}` with the check ID. Set `window` to choose
+the interval and resolution.
+
+| Window | Bucket size | Points |
+| --- | --- | ---: |
+| `1h` | 1 minute | 60 |
+| `24h` (default) | 5 minutes | 288 |
+| `7d` | 1 hour | 168 |
+
+Read `observed_at_ms` and each series' `values` from oldest to newest.
+Each bucket excludes its start and includes its end. For bucket `i`,
+counting from zero, the end is `start_at_ms + (i + 1) * step_ms`. The last
+bucket ends at `captured_at_ms`. Vigilo uses the last observation in each
+bucket, ordered by completion time on the source and then by insertion ID.
+For individual observations, use [check history](api.ref:api:getCheckHistory).
+
+A `null` timestamp means no observation landed in that bucket. A `null`
+value means the measurement or rate was unavailable. An absent series has
+no usable values in the window. Leave gaps empty. The minimum, maximum,
+mean and count describe only the displayed values that aren't `null`.
+
+### Interpret units and rates
+
+Each measurement names its unit. For example, `cpu_usage_ms` counts CPU
+milliseconds across all cores. `cpu_cores` divides the change by elapsed
+wall-clock milliseconds, so two busy cores can report `2`. Memory is a
+gauge in bytes. For `read_only`, `1` means true and `0` means false.
+
+Rates use the preceding retained observation, even if both samples landed
+in the same bucket. A counter reset, a change of identity, identical
+timestamps, missing evidence or a gap at least as long as the reporting
+deadline makes the rate unavailable.
+
+For current readings, check `observed_at_ms` and `stale`. The resource
+list uses the same latest observation as **Sources**, where a failure wins
+a tie. A stale reading can remain visible after its raw history expires.
+Removing and re-enabling the check clears the current reading until the
+collector reports again.
+
+A current rate requires two observations from the current registration,
+both newer than the last missed deadline. A delayed batch can still supply
+a historical rate across that deadline.

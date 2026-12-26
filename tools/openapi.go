@@ -287,6 +287,39 @@ func content(description string, shape, example object) object {
 	return object{"description": description, "content": object{"application/json": object{"schema": shape, "example": example}}}
 }
 
+func describeMeasurements(identity object) {
+	for _, name := range []string{"ResourceInfo", "ResourceHistory"} {
+		constrain(name, "id", identity)
+		constrain(name, "id", object{"description": "Stable configured check ID."})
+		constrain(name, "source", object{"description": "Reporting host ID.", "pattern": "^[a-z0-9_-]+$", "maxLength": 128})
+		constrain(name, "scope", object{"description": "The object being measured. Guest values are host-side runner usage.", "enum": []string{"host", "disk", "network", "filesystem", "temperature", "guest", "service"}})
+	}
+	for _, name := range []string{"ResourceList", "ResourceHistory"} {
+		constrain(name, "captured_at_ms", object{"description": "Common end time in Unix milliseconds."})
+	}
+	constrain("ResourceList", "resources", object{"description": "Resources in ascending check ID order."})
+	constrain("ResourceInfo", "name", object{"description": "Current display name.", "minLength": 1})
+	constrain("ResourceInfo", "guest", object{"description": "Configured guest name on this host, or null."})
+	constrain("ResourceInfo", "services", object{"description": "Independent service check IDs linked to this guest.", "items": identity, "uniqueItems": true})
+	constrain("ResourceInfo", "observed_at_ms", object{"description": "Time of the last retained observation in Unix milliseconds. Null without a sample."})
+	constrain("ResourceInfo", "stale", object{"description": "True if no reading remains or its reporting deadline has passed."})
+	constrain("ResourceInfo", "measurements", object{"description": "Values supported by the last observation. Unavailable values are omitted.", "maxItems": 9})
+	constrain("ResourceHistory", "start_at_ms", object{"description": "Exclusive start time in Unix milliseconds."})
+	constrain("ResourceHistory", "step_ms", object{"description": "Time spanned by one bucket in milliseconds.", "enum": []int{60000, 300000, 3600000}})
+	constrain("ResourceHistory", "observed_at_ms", object{"description": "Last observation per bucket in Unix milliseconds, oldest first. Null for an empty bucket.", "minItems": 60, "maxItems": 288})
+	constrain("ResourceHistory", "series", object{"description": "Each series shares the bucket timestamps. Absent measurements have no usable values in this window.", "maxItems": 9})
+	for _, name := range []string{"Measurement", "ResourceSeries"} {
+		constrain(name, "metric", object{"description": "Stable measurement name.", "enum": []string{"cpu_usage_ms", "cpu_cores", "memory_current_bytes", "cpu_busy_ticks", "cpu_total_ticks", "cpu_utilization", "memory_total_bytes", "memory_available_bytes", "memory_pressure", "load_1m", "load_5m", "load_15m", "read_bytes", "write_bytes", "read_bytes_per_second", "write_bytes_per_second", "received_bytes", "transmitted_bytes", "received_bytes_per_second", "transmitted_bytes_per_second", "total_bytes", "available_bytes", "total_inodes", "available_inodes", "quota_used_bytes", "quota_limit_bytes", "read_only", "temperature"}})
+		constrain(name, "unit", object{"description": "Unit shared by every value. Boolean measurements use 1 for true and 0 for false.", "enum": []string{"milliseconds", "cores", "bytes", "ticks", "percent", "tasks", "bytes_per_second", "inodes", "boolean", "celsius"}})
+	}
+	constrain("Measurement", "value", object{"description": "Observed value or rate."})
+	constrain("ResourceSeries", "values", object{"description": "One value per bucket. A gap, reset or missing sensor yields null.", "minItems": 60, "maxItems": 288})
+	constrain("ResourceSeries", "minimum", object{"description": "Minimum non-null bucket value."})
+	constrain("ResourceSeries", "maximum", object{"description": "Maximum non-null bucket value."})
+	constrain("ResourceSeries", "mean", object{"description": "Arithmetic mean of non-null bucket values."})
+	constrain("ResourceSeries", "count", object{"description": "Number of non-null bucket values.", "minimum": 1, "maximum": 288})
+}
+
 func document() object {
 	source := object{"id": "storage", "last_report_at_ms": nil, "checks": []object{{"id": "backup", "collector": nil, "latest": nil, "last_success_at_ms": nil, "report_due_at_ms": 1700028800000, "success_due_at_ms": nil, "missing": false, "stale": false}}}
 	availability := object{"captured_at_ms": 1700000100000, "windows": []object{
@@ -308,6 +341,9 @@ func document() object {
 	attempt := object{"id": 1, "notification_id": 1, "attempt_number": 1, "attempted_at_ms": 1700000060010, "duration_ms": 35, "outcome": "sent", "status_code": 200, "error_code": nil, "detail": nil}
 	automation := object{"id": 1, "event_id": "automation:1:wake", "incident_id": 1, "transition_id": 2, "check_id": "api", "check_name": "api", "automation": "wake", "kind": "http_get", "status": "succeeded", "suppression_reason": nil, "created_at_ms": 1700000060000, "attempted_at_ms": 1700000060005, "completed_at_ms": 1700000060020, "duration_ms": 15, "status_code": 200, "error_code": nil, "detail": nil}
 	actionHealth := object{"pending_notifications": 1, "pending_automations": 0, "last_attempt_at_ms": 1700000090000, "last_attempt_outcome": "retryable_error"}
+	resource := object{"id": "worker", "name": "Worker", "source": "host", "scope": "service", "guest": nil, "services": []string{}, "observed_at_ms": 1700000090000, "stale": false, "measurements": []object{{"metric": "memory_current_bytes", "unit": "bytes", "value": 4096}}}
+	times, memory := make([]any, 60), make([]any, 60)
+	times[59], memory[59] = resource["observed_at_ms"], 4096
 	operations := map[server.ReadTag]operation{
 		server.ReadServer: {"getServer", "Server", "Get server uptime",
 			"See when Vigilo started and how long it has been running. Uptime resets each time the server restarts. The dashboard shows both values in whole seconds.",
@@ -331,6 +367,15 @@ func document() object {
 		server.ReadHistory: {"getCheckHistory", "Checks", "Get check history",
 			fmt.Sprintf("Browse up to %d results per page. Vigilo shows the results it saved most recently first, even when two checks started at the same time.\n\nTo load older results, copy `next_cursor` into the `cursor` parameter for the same check. Stop when `next_cursor` is `null`. Refresh the first page to see new results. Older results may expire between requests.\n\nIf no results remain, `samples` is empty and `next_cursor` is `null`. An unknown check ID returns `404`.", storage.HistoryLimit),
 			"The check results for this page and a cursor to the next page.", server.HistoryPage{}, object{"samples": []object{sample}, "next_cursor": nil}},
+		server.ReadResources: {"listResources", "Resources", "List current resource readings",
+			"Requires the monitoring scope. Locate a configured resource by host and check ID. Inspect supported measurements, links and freshness without reading raw reports.",
+			"Resource inventory at one capture time.", server.ResourceList{}, object{"captured_at_ms": 1700000100000, "resources": []object{resource}}},
+		server.ReadResourceHistory: {"getResourceHistory", "Resources", "Read a resource time series",
+			"Requires the monitoring scope. Use 1h, 24h or 7d for 60 one-minute, 288 five-minute or 168 hourly buckets. The last observation in each bucket supplies its values. Rates compare consecutive retained observations within the reporting deadline. Gaps are null and excluded from aggregates.",
+			"Downsampled readings with observation times and per-metric aggregates.", server.ResourceHistory{}, object{"id": "worker", "source": "host", "scope": "service", "start_at_ms": 1699996500000, "captured_at_ms": 1700000100000, "step_ms": 60000, "observed_at_ms": times, "series": []object{{"metric": "memory_current_bytes", "unit": "bytes", "values": memory, "count": 1, "minimum": 4096, "maximum": 4096, "mean": 4096}}}},
+		server.ReadIncidentExport: {"exportIncidents", "Incidents", "Export incident changes",
+			"Requires the incidents scope. Read committed transitions in ascending ID order, including recoveries and pending changes with no incident ID. Store next_after after downstream delivery. An empty page keeps the same checkpoint.",
+			"Transitions following the supplied checkpoint.", server.IncidentExport{}, object{"transitions": []object{transition}, "next_after": 2}},
 		server.ReadCheckIncident: {"getCheckIncident", "Incidents", "Get check incident state",
 			"See the current incident state machine status, consecutive counters, last success, and suppression details for a configured check.",
 			"Current incident state for the check.", server.CheckIncidentInfo{}, checkIncident},
@@ -414,6 +459,9 @@ func document() object {
 				description = "Use the numeric `id` of the incident."
 				paramSchema = object{"type": "integer", "format": "int64", "minimum": 1}
 				paramExample = 1
+			} else if tag == server.ReadResourceHistory {
+				description = "Use the check ID from the resource inventory."
+				paramExample = resource["id"]
 			} else if tag == server.ReadSource {
 				description = "Use the ID from the list of sources."
 				paramExample = source["id"]
@@ -426,6 +474,13 @@ func document() object {
 		switch tag {
 		case server.ReadStatus:
 			params = append(params, object{"name": "view", "in": "query", "description": "Request a compact snapshot for polling. Omit for full observations.", "schema": object{"type": "string", "enum": []string{"summary"}}})
+		case server.ReadResourceHistory:
+			params = append(params, object{"name": "window", "in": "query", "description": "Choose a rolling window ending at capture time.", "schema": object{"type": "string", "enum": []string{"1h", "24h", "7d"}, "default": "24h"}, "example": "1h"})
+		case server.ReadIncidentExport:
+			params = append(params,
+				object{"name": "after", "in": "query", "description": "Return transitions with IDs greater than this checkpoint.", "schema": object{"type": "integer", "format": "int64", "minimum": 0, "default": 0}},
+				object{"name": "limit", "in": "query", "description": "Maximum changes in one page.", "schema": object{"type": "integer", "minimum": 1, "maximum": storage.IncidentsLimit, "default": storage.IncidentsLimit}},
+			)
 		case server.ReadHistory:
 			params = append(params,
 				object{"name": "limit", "in": "query", "description": "Choose how many results to return per page.", "example": 1, "schema": object{"type": "integer", "minimum": 1, "maximum": storage.HistoryLimit, "default": storage.HistoryLimit}},
@@ -498,6 +553,12 @@ func document() object {
 		panic("documentation for unregistered reads")
 	}
 	for name, description := range map[string]string{
+		"Measurement":             "A typed gauge, counter or derived rate.",
+		"ResourceInfo":            "A configured resource and its latest measurements.",
+		"ResourceList":            "Current resource measurements by reporting host and check ID.",
+		"ResourceHistory":         "A bounded rolling series for one resource.",
+		"ResourceSeries":          "Measurements and summary statistics for the selected time buckets.",
+		"IncidentExport":          "An ordered page of incident transitions for external ingestion.",
 		"SourceList":              "Reporting registrations ordered by source ID.",
 		"SourceInfo":              "One reporting identity and its allowed checks.",
 		"ExpectedCheck":           "A registered expectation with separate deadlines for silence and success.",
@@ -514,7 +575,7 @@ func document() object {
 		"AutomationList":          "One page of automation executions and a cursor to load older records.",
 		"AgentInfo":               "A registered agent's last contact and current online state.",
 		"AgentList":               "Registered agents in ascending ASCII order by name.",
-		"GuestInfo": "The configured guest, its host observation and its independent HTTP or TCP checks.",
+		"GuestInfo":               "The configured guest, its host observation and its independent HTTP or TCP checks.",
 		"CheckDetail":             "A check's configuration, incident policy, current observation and availability.",
 		"Availability":            "Elapsed service availability measured at a single point in time.",
 		"AvailabilityWindow":      "Elapsed time in a rolling window. Up, down and unknown milliseconds sum to the full window.",
@@ -548,6 +609,9 @@ func document() object {
 	} {
 		schemas[name].(object)["description"] = description
 	}
+	describeMeasurements(identity)
+	constrain("IncidentExport", "next_after", object{"description": "Exclusive checkpoint for the next request.", "minimum": 0})
+	constrain("IncidentExport", "transitions", object{"description": "Incident state changes in ascending transition ID order.", "maxItems": storage.IncidentsLimit})
 	for _, name := range []string{"CheckDetail", "CheckInfo", "CheckOverview"} {
 		constrain(name, "id", identity)
 		constrain(name, "id", object{"description": "Configured check ID."})
@@ -822,6 +886,7 @@ func document() object {
 		"tags": []object{
 			{"name": "Server", "description": "Inspect monitor readiness, check uptime and capture a timestamped status snapshot."},
 			{"name": "Checks", "description": "Review the latest results or browse a check’s history."},
+			{"name": "Resources", "description": "Compare resource readings and inspect retained measurements."},
 			{"name": "Incidents", "description": "Inspect incidents, state transitions, and per-check incident status."},
 			{"name": "Actions", "description": "Inspect incident notifications, notification attempts, and automation outcomes."},
 			{"name": "Silences", "description": "Review configured maintenance silences."},
@@ -830,7 +895,7 @@ func document() object {
 		},
 		"security":   []object{{"reader": []string{}}, {"admin": []string{}}},
 		"paths":      paths,
-		"components": object{"schemas": schemas, "responses": failures, "securitySchemes": object{"reader": object{"type": "http", "scheme": "bearer", "description": "Send a scoped read-only token (`monitoring` for server/check/agent/source reads, `incidents` for incident/silence reads, `actions` for action reads) as `Authorization: Bearer <token>`. Agent and source tokens cannot read monitoring data."}, "admin": object{"type": "http", "scheme": "basic", "description": "Use HTTP Basic authentication with the configured admin username and password."}}},
+		"components": object{"schemas": schemas, "responses": failures, "securitySchemes": object{"reader": object{"type": "http", "scheme": "bearer", "description": "Send a scoped read-only token (`monitoring` for server/check/agent/source/resource reads, `incidents` for incident/silence reads, `actions` for action reads) as `Authorization: Bearer <token>`. Agent and source tokens cannot read monitoring data."}, "admin": object{"type": "http", "scheme": "basic", "description": "Use HTTP Basic authentication with the configured admin username and password."}}},
 	}
 }
 
