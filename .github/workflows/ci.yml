@@ -109,6 +109,12 @@ jobs:
         if: ${{ matrix.check == 'Test and build' }}
         run: mise run test:all
 
+      - name: Test the embedded dashboard in Chromium
+        if: ${{ matrix.check == 'Test and build' }}
+        run: |
+          mise exec -- bun run --cwd tests --bun playwright install --with-deps --only-shell chromium
+          mise run test:browser
+
       - name: Warm Go caches
         id: warm
         if: ${{ github.event_name == 'push' && steps.go-cache.outputs.cache-hit != 'true' }}

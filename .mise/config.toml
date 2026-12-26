@@ -178,6 +178,10 @@ run = [
   "bun test --parallel=4 ./tests/*.integration.test.ts",
 ]
 
+[tasks."test:browser"]
+description = "Run the Chromium dashboard tests against the built Vigilo binary"
+run = "bun test ./tests/browser/*.test.ts"
+
 [tasks.sync]
 description = "Reconcile dependencies with Go imports"
 run = "lis sync"
