@@ -55,6 +55,7 @@ function capture(stream: ReadableStream<Uint8Array<ArrayBuffer>>, onText?: (text
 
 interface ProcessOptions {
   signal?: "SIGTERM" | "SIGINT";
+  shutdownError?: RegExp;
   timeout?: number;
   env?: Record<string, string>;
 }
@@ -68,7 +69,7 @@ export async function checkProcess(
   configPath: string,
   readyLine: RegExp,
   check: Check,
-  { signal = "SIGTERM", ...options }: ProcessOptions = {},
+  { signal = "SIGTERM", shutdownError, ...options }: ProcessOptions = {},
 ) {
   const child = Bun.spawn([binary, role, configPath], { ...processOptions, ...options });
   const stderr = capture(child.stderr);
@@ -87,7 +88,8 @@ export async function checkProcess(
     await check(address, () => child.kill("SIGHUP"), stderr.text);
     child.kill(signal);
     const [exitCode] = await Promise.all([child.exited, stderr.done]);
-    expect(exitCode, `${role} exited on ${signal}: ${stderr.text()}`).toBe(0);
+    expect(exitCode, `${role} exited on ${signal}: ${stderr.text()}`).toBe(shutdownError ? 1 : 0);
+    if (shutdownError) expect(stderr.text()).toMatch(shutdownError);
   } finally {
     if (child.exitCode === null && child.signalCode === null) {
       child.kill("SIGKILL");

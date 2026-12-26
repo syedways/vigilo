@@ -73,6 +73,8 @@ fn record_interval(
       until,
       healthy,
     )?
+    // every new interval can retire an expired one, even between monitor ticks.
+    prune_intervals(tx, ctx, at, 1)?
   }
   Ok(())
 }
@@ -113,17 +115,17 @@ const PRUNE_INTERVALS = "WITH expired AS (
 )
 DELETE FROM probe_intervals WHERE (check_name, start_ms) IN expired"
 
-// bound cleanup in the periodic monitor transaction, even without active probes.
 fn prune_intervals(
   tx: mut Ref<sql.Tx>,
   ctx: context.Context,
   now: int64,
+  limit: int,
 ) -> Result<(), error> {
   let _ = tx.ExecContext(
     ctx,
     PRUNE_INTERVALS,
     now - (AVAILABILITY_DAYS as int64) * DAY_MS,
-    HISTORY_PRUNE_LIMIT,
+    limit,
   )?
   Ok(())
 }

@@ -173,7 +173,8 @@ pub fn run_with_reload(
   let (checks_ctx, stop_checks) = context.WithCancel(ctx)
   let mut probe_workers = sync.WaitGroup { .. }
   let mut cutoff = None
-  defer {
+  // route every exit below through finish so a failed cutoff reaches the caller.
+  let finish = |result: Result<(), error>| -> Result<(), error> {
     let stopped = cutoff.unwrap_or_else(|| time.Now().UnixMilli())
     stop_checks()
     probe_workers.Wait()
@@ -182,9 +183,14 @@ pub fn run_with_reload(
       5 * time.Second,
     )
     defer cancel()
-    if let Err(err) = storage.end_monitoring(db, close_ctx, stopped) {
-      let _ = fmt.Fprintln(os.Stderr, f"end probe coverage: {err}")
+    let closed = storage
+      .end_monitoring(db, close_ctx, stopped)
+      .wrap_err("end probe coverage")
+    if let (Err(primary), Err(cleanup)) = (result, closed) {
+      return Err(fmt.Errorf("%w\n%w", primary, cleanup))
     }
+    result?
+    closed
   }
   let max_concurrent = if settings.max_concurrent_probes > 0 {
     settings.max_concurrent_probes
@@ -244,7 +250,9 @@ pub fn run_with_reload(
         Ok(())
       },
     }
-    reports.evaluate(check_ids, started_at.UnixMilli())?
+    if let Err(err) = reports.evaluate(check_ids, started_at.UnixMilli()) {
+      return finish(Err(err))
+    }
     handler.reports = Some(reports)
     probe_workers.Go(|| reports.watch())
   }
@@ -286,7 +294,7 @@ pub fn run_with_reload(
     )
   }
   // cancellation stops probe workers before in-flight HTTP responses drain.
-  serve_http(
+  let result = serve_http(
     ctx,
     listener,
     handler,
@@ -295,6 +303,7 @@ pub fn run_with_reload(
       cutoff = Some(time.Now().UnixMilli())
     }),
   )
+  finish(result)
 }
 
 fn start_reload_watcher(ctx: context.Context, reload: fn()) {

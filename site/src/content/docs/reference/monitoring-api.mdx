@@ -70,9 +70,11 @@ time in the window is also unknown.
 - A result from before a window contributes only its overlap. Gaps, the wait
   for the first result and periods without monitoring count as unknown.
   A skipped result ends coverage. Silencing notifications leaves coverage intact.
-- A clean stop ends coverage. After a crash the last result expires at its
-  original deadline or the next startup, whichever comes first. Restarting
-  with changed settings never extends a previous result.
+- A clean stop ends coverage. If Vigilo cannot save the cutoff during
+  shutdown, it exits with an error. After a crash or a failed cutoff write,
+  the last result expires at its original deadline or the next startup,
+  whichever comes first. Restarting with changed settings never extends a
+  previous result.
 - Coverage starts with the first probe recorded after upgrading. Older raw
   samples lack historical freshness settings. Loading or filtering sample
   pages has no effect on the windows.
