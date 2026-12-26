@@ -928,17 +928,19 @@ function isAgent(value: unknown, capturedAt: number): value is AgentInfo {
   return online ? age >= 0 : age <= 0 || age >= 1000;
 }
 
-function isResourceSummary(value: unknown, checks: number) {
+function isResourceSummary(value: unknown, checks: CheckInfo[]) {
   if (value === undefined) return true;
   if (!record(value)) return false;
   const { total, current, highest_load_1m: load, least_free_percent: free, largest_cgroup_bytes: memory } = value;
+  const reported = checks.filter((check) => check.kind === "reported");
   const gauge = (v: unknown, max: number) => v === null || (typeof v === "number" && v >= 0 && v <= max);
   return (
     nonnegative(total) &&
     total > 0 &&
-    total <= checks &&
+    total <= reported.length &&
     nonnegative(current) &&
     current <= total &&
+    current <= reported.filter((check) => check.latest !== null).length &&
     gauge(load, Number.MAX_SAFE_INTEGER / 1000) &&
     gauge(free, 100) &&
     (memory === null || nonnegative(memory)) &&
@@ -963,7 +965,7 @@ export function isStatus(value: unknown): value is StatusSnapshot {
       (item) => isCheck(item, isSummary),
       (check) => check.id,
     ) &&
-    isResourceSummary(value.resources, checks.length) &&
+    isResourceSummary(value.resources, checks) &&
     ordered(
       agents,
       (item) => isAgent(item, captured_at_ms),

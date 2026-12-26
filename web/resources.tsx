@@ -297,6 +297,30 @@ export function initResources(doc: Document = document, fetchFn: FetchPage = fet
   let inspection: Inspection | undefined;
   let navigate = false;
   let bindings = new Map<string, string>();
+
+  // Replacing a pressed link or range input cancels the browser's click or drag.
+  // Keep polling for permission changes and paint the latest response after activation.
+  let pointer: AbortController | undefined;
+  let pending: (() => void) | undefined;
+  host.addEventListener("pointerdown", () => {
+    const win = doc.defaultView;
+    if (!win || (pointer && !pointer.signal.aborted)) return;
+    const gesture = new AbortController();
+    pointer = gesture;
+    const release = () => {
+      gesture.abort();
+      win.requestAnimationFrame(() => {
+        if (pointer !== gesture) return;
+        pointer = undefined;
+        const draw = pending;
+        pending = undefined;
+        draw?.();
+      });
+    };
+    for (const name of ["pointerup", "pointercancel", "blur"]) {
+      win.addEventListener(name, release, { capture: name !== "blur", signal: gesture.signal });
+    }
+  });
   function restoreControls() {
     const params = viewParams(doc);
     search.value = params.get("q") ?? "";
@@ -411,6 +435,8 @@ export function initResources(doc: Document = document, fetchFn: FetchPage = fet
     popstate: changeView,
     unauthorized() {
       snapshot = undefined;
+      pending = undefined;
+      pointer?.abort();
       bindings.clear();
       inspection = undefined;
       main.replaceChildren();
@@ -442,9 +468,14 @@ export function initResources(doc: Document = document, fetchFn: FetchPage = fet
         signal.throwIfAborted();
         note.setAttribute("hidden", "");
         const view = { list, id, size, detail };
-        render(view);
-        snapshot = view;
-        bindings = next;
+        const apply = () => {
+          if (signal.aborted) return;
+          render(view);
+          snapshot = view;
+          bindings = next;
+        };
+        if (pointer && !navigate) pending = apply;
+        else apply();
       } catch (error) {
         if (!signal.aborted && navigate) {
           note.textContent = "Requested view unavailable. Showing the previous view. Refresh to retry.";
@@ -453,7 +484,15 @@ export function initResources(doc: Document = document, fetchFn: FetchPage = fet
       }
     },
   });
-  return handle;
+  if (!handle) return;
+  return {
+    ...handle,
+    destroy() {
+      pointer?.abort();
+      pending = undefined;
+      handle.destroy();
+    },
+  };
 }
 
 if (typeof document !== "undefined") initResources();

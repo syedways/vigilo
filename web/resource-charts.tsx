@@ -66,7 +66,7 @@ export function spark(series: Series) {
   return plot(series, 112, 24);
 }
 
-export type Inspection = { key: string; at: number; value: number };
+export type Inspection = { key: string; at: number; value: number | null };
 export function historyChart(
   history: ResourceHistory,
   series: Series,
@@ -77,7 +77,14 @@ export function historyChart(
   const { values, unit, metric, count, minimum, maximum, mean } = series;
   const key = history.id + ":" + step + ":" + metric;
   const label = metrics[metric][0];
-  const prior = previous?.key === key ? times.indexOf(previous.at) : -1;
+  // Missing readings have no sample to match. Keep their time in view as
+  // the window slides, until it expires or a measurement fills the gap.
+  const prior =
+    previous?.key !== key
+      ? -1
+      : previous.value === null
+        ? Math.ceil((previous.at - start) / step) - 1
+        : times.indexOf(previous.at);
   const retained = prior >= 0 && values[prior] === previous?.value;
   if (!retained) remember();
   const initial = retained ? prior : values.findLastIndex((v) => v !== null);
@@ -108,7 +115,7 @@ export function historyChart(
     const text = (when == null ? "Bucket ending " : "") + at(i) + " · " + measurement;
     output.textContent = text;
     slider.setAttribute("aria-valuetext", text);
-    if (active) remember(value == null || when == null ? undefined : { key, at: when, value });
+    if (active) remember({ key, at: when ?? start + (i + 1) * step, value: value ?? null });
   }
   inspect(initial, false);
   slider.addEventListener("input", () => inspect(Number(slider.value), true));

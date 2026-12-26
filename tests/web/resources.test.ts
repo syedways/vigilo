@@ -56,6 +56,24 @@ describe("Resource responses", () => {
     ]) expect(isResourceList({ captured_at_ms:now, resources:rows })).toBe(false);
   });
 
+  it("checks capacity pairs within each bucket even when each series has valid aggregates", () => {
+    const data = { ...series(), scope: "filesystem" };
+    const point = (metric: string, value: number, i = 59) => {
+      const values = Array(60).fill(null);
+      values[i] = value;
+      return { metric, unit: "bytes", values, maximum: value, minimum: value, mean: value, count: 1 };
+    };
+    const valid = (...series: unknown[]) => isResourceHistory({ ...data, series }, "alpha", "1h");
+    const total = point("total_bytes", 1);
+    const quota = point("quota_limit_bytes", 0);
+    expect(valid(total, point("available_bytes", 0))).toBe(true);
+    expect(valid(total, point("available_bytes", 2))).toBe(false);
+    expect(valid(total, point("available_bytes", 1, 57))).toBe(false);
+    expect(valid(quota, point("quota_used_bytes", 2, 57))).toBe(false);
+    expect(valid(quota, point("quota_used_bytes", 2))).toBe(true);
+    expect(valid(point("quota_used_bytes", 2))).toBe(true);
+  });
+
   it("checks the selected series shape, units, observation boundaries, gaps and aggregates", () => {
     const data = series();
     const field = data.series[0]!;
@@ -150,11 +168,23 @@ describe("Resources", () => {
     select.value = "58";
     select.dispatchEvent(new Event("input"));
     expect(get("#resource-reading").textContent).toContain("No reading");
+    await handle.refresh();
+    expect(get<HTMLInputElement>("#resource-sample").value).toBe("58");
+    expect(get("#resource-reading").textContent).toContain("No reading");
+    expect(document.activeElement?.id).toBe("resource-sample");
+    data.captured_at_ms += data.step_ms;
+    data.start_at_ms += data.step_ms;
+    data.observed_at_ms = [...data.observed_at_ms.slice(1), null];
+    const field = data.series[0]!;
+    field.values = [...field.values.slice(1), null];
+    await handle.refresh();
+    expect(get<HTMLInputElement>("#resource-sample").value).toBe("57");
+    expect(get("#resource-reading").textContent).toContain("No reading");
     const alt = get<HTMLDetailsElement>(".resource-plot details");
     alt.open = true;
     alt.dispatchEvent(new Event("toggle"));
     expect(alt.querySelectorAll("tbody tr")).toHaveLength(60);
-    expect(alt.querySelector("tbody tr:last-child")?.textContent).toContain("82 percent");
+    expect(alt.querySelector("tbody tr:nth-last-child(2)")?.textContent).toContain("82 percent");
     const table = () => get('[data-focus="resource-history"]');
     table().scrollTop = 320;
     table().focus();
@@ -176,6 +206,32 @@ describe("Resources", () => {
     expect(get('.check-detail [data-field="read_only"]').textContent).toContain("Yes");
     expect(get(".check-detail").textContent).toContain("No measurements in this window.");
     expect(document.querySelector(".resource-plot")).toBeNull();
+  });
+
+  it("keeps a pressed link connected through a poll and still clears denied access immediately", async () => {
+    using ui = createDomHarness("resources", base);
+    let name = host.name;
+    let denied = false;
+    const handle = ui.start(async () => denied ? jsonResponse({}, 403) : jsonResponse(list({ ...host, name })));
+    await nextTurn();
+    const link = () => get('[data-focus="open:alpha"]');
+    const pressed = link();
+    pressed.dispatchEvent(new Event("pointerdown", { bubbles: true }));
+    name = "Updated";
+    await handle.refresh();
+    expect(link()).toBe(pressed);
+    pressed.dispatchEvent(new Event("pointerup", { bubbles: true }));
+    expect(link()).toBe(pressed);
+    await new Promise(window.requestAnimationFrame.bind(window));
+    expect(link().textContent).toBe(name);
+    link().dispatchEvent(new Event("pointerdown", { bubbles: true }));
+    await handle.refresh();
+    denied = true;
+    await handle.refresh();
+    expect(ui.main.childNodes).toHaveLength(0);
+    window.dispatchEvent(new Event("pointercancel"));
+    await new Promise(window.requestAnimationFrame.bind(window));
+    expect(ui.main.childNodes).toHaveLength(0);
   });
 
   it("keeps a complete snapshot on rejection, retries navigation and clears private data on denial", async () => {

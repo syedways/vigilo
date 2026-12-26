@@ -153,15 +153,21 @@ function isResource(item: unknown, now: number): item is Resource {
   if (at === null) return stale && measurements.length === 0;
   if (!timestamp(at) || at > now) return false;
   const values = new Map(measurements.map((m) => [m.metric, m.value]));
+  return validPairs((key) => values.get(key));
+}
+
+function validPairs(read: (key: Metric) => number | null | undefined) {
   for (const [part, total] of [
     ["available_bytes", "total_bytes"],
     ["available_inodes", "total_inodes"],
     ["memory_available_bytes", "memory_total_bytes"],
     ["cpu_busy_ticks", "cpu_total_ticks"],
   ] as const) {
-    if (values.has(part) !== values.has(total) || values.get(part)! > values.get(total)!) return false;
+    const value = read(part);
+    const limit = read(total);
+    if (value == null ? limit != null : limit == null || value > limit) return false;
   }
-  return !values.has("quota_limit_bytes") || values.has("quota_used_bytes");
+  return read("quota_limit_bytes") == null || read("quota_used_bytes") != null;
 }
 
 export function isResourceList(value: unknown): value is ResourceList {
@@ -208,7 +214,7 @@ export function isResourceHistory(value: unknown, id: string, size: WindowSize):
     !times.every((at, i) => at === null || (timestamp(at) && at > start + i * step && at <= start + (i + 1) * step))
   )
     return false;
-  return fields<Series>(series, scope, (s, unit) => {
+  const valid = fields<Series>(series, scope, (s, unit) => {
     if (!Array.isArray(s.values) || s.values.length !== buckets) return false;
     let count = 0,
       min = Infinity,
@@ -230,4 +236,7 @@ export function isResourceHistory(value: unknown, id: string, size: WindowSize):
       Math.abs(s.mean - mean) <= Math.max(1, Math.abs(mean)) * 1e-12
     );
   });
+  if (!valid) return false;
+  const values = new Map(series.map((s) => [s.metric, s.values]));
+  return times.every((at, i) => at === null || validPairs((key) => values.get(key)?.[i]));
 }
