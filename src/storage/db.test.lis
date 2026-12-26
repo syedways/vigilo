@@ -45,12 +45,20 @@ fn fast_open(path: string) -> Result<mut Ref<sql.DB>, error> {
   open_fast_sqlite(location.String(), migrate)
 }
 
+fn test_database_path(prefix: string) -> Result<(string, fn()), error> {
+  let dir = os.MkdirTemp("", prefix)?
+  let cleanup = || {
+    let _ = os.RemoveAll(dir)
+  }
+  Ok((filepath.Join(dir, "state.db"), cleanup))
+}
+
 fn test_database() -> Result<(mut Ref<sql.DB>, fn()), error> {
-  let dir = os.MkdirTemp("", "vigilo-test-")?
-  let mut db = match open(filepath.Join(dir, "state.db")) {
+  let (path, cleanup) = test_database_path("vigilo-test-")?
+  let mut db = match open(path) {
     Ok(conn) => conn,
     Err(err) => {
-      let _ = os.RemoveAll(dir)
+      cleanup()
       return Err(err)
     },
   }
@@ -58,7 +66,7 @@ fn test_database() -> Result<(mut Ref<sql.DB>, fn()), error> {
     db,
     || {
       let _ = db.Close()
-      let _ = os.RemoveAll(dir)
+      cleanup()
     },
   ))
 }
@@ -115,7 +123,7 @@ fn disk_database_configures_every_connection() -> Result<(), error> {
       ("foreign_keys", 1),
       ("busy_timeout", 5000),
       ("wal_autocheckpoint", 1000),
-      ("user_version", 8),
+      ("user_version", 9),
     ] {
       let mut actual = 0
       db.QueryRow(f"PRAGMA {pragma}").Scan(&actual)?
@@ -148,11 +156,8 @@ fn create_v1_schema(tx: mut Ref<sql.Tx>) -> Result<(), error> {
 
 #[test]
 fn migrations_are_idempotent_and_preserve_data() -> Result<(), error> {
-  let dir = os.MkdirTemp("", "vigilo-migrations-")?
-  defer {
-    let _ = os.RemoveAll(dir)
-  }
-  let path = filepath.Join(dir, "state.db")
+  let (path, cleanup) = test_database_path("vigilo-migrations-")?
+  defer cleanup()
   prepare_database(path)?
   let mut db = sql.Open("sqlite", path)?
   defer db.Close()
@@ -206,10 +211,18 @@ fn migrations_are_idempotent_and_preserve_data() -> Result<(), error> {
 }
 
 #[test]
-fn records_nullable_sample_fields_and_enforces_constraints() -> Result<(), error> {
+fn records_nullable_sample_fields_and_enforces_constraints(
+  t: TestContext,
+) -> Result<(), error> {
   let mut db = memory_database()?
   defer db.Close()
+  check_sample_constraints(t, db)
+}
 
+fn check_sample_constraints(
+  t: TestContext,
+  db: mut Ref<sql.DB>,
+) -> Result<(), error> {
   let ctx = context.Background()
   let now = time.Now().UnixMilli()
   let success = Sample {
@@ -230,22 +243,43 @@ fn records_nullable_sample_fields_and_enforces_constraints() -> Result<(), error
     detail: Some("TLS certificate invalid or expired"),
     ..,
   }
+  let skipped = Sample {
+    source: SERVER_SOURCE,
+    checked_at_ms: now,
+    outcome: "skipped",
+    ..,
+  }
   record(db, ctx, "tls-site", success)?
   record(db, ctx, "tls-site", failure)?
+  record(db, ctx, "tls-site", skipped)?
   let samples = history_page(db, ctx, recent("tls-site"))?.items
   let assert [
+    Sample { outcome: "skipped", reason: None, .. },
     Sample {
+      outcome: "down",
       reason: Some("tls"),
       detail: Some("TLS certificate invalid or expired"),
       status_code: None,
       ..,
     },
-    Sample { tls_expires_at_ms: Some(expires), status_code: Some(200), .. },
+    Sample {
+      outcome: "up",
+      reason: None,
+      tls_expires_at_ms: Some(expires),
+      status_code: Some(200),
+      ..,
+    },
   ] = samples
   assert expires == now + 86400000
 
-  let invalid = Sample { reason: Some("error"), ..success }
-  let assert Err(_) = record(db, ctx, "tls-site", invalid)
+  for invalid in [
+    Sample { reason: None, ..failure },
+    Sample { reason: Some("unknown"), ..failure },
+    Sample { reason: Some("error"), ..success },
+    Sample { reason: Some("error"), ..skipped },
+  ] {
+    let assert Err(_) = record(db, ctx, "tls-site", invalid)
+  }
   Ok(())
 }
 
@@ -323,11 +357,8 @@ fn latest_samples_use_insertion_order_within_retention() -> Result<(), error> {
 
 #[test]
 fn failed_migration_rolls_back_schema_and_version() -> Result<(), error> {
-  let dir = os.MkdirTemp("", "vigilo-rollback-")?
-  defer {
-    let _ = os.RemoveAll(dir)
-  }
-  let path = filepath.Join(dir, "state.db")
+  let (path, cleanup) = test_database_path("vigilo-rollback-")?
+  defer cleanup()
   let mut db = sql.Open("sqlite", path)?
   defer db.Close()
   let _ = db.Exec("CREATE TABLE other (name TEXT)")?
@@ -417,13 +448,72 @@ fn database_rejects_symlinks_to_files() -> Result<(), error> {
   Ok(())
 }
 
+const OLD_REPORT_HISTORY = "CREATE TABLE check_results (
+      id INTEGER PRIMARY KEY, check_name TEXT, source TEXT, checked_at_ms INTEGER,
+      duration_ms INTEGER, outcome TEXT, result TEXT, reason TEXT,
+      status_code INTEGER, tls_expires_at_ms INTEGER, detail TEXT
+    );"
+
+#[test]
+fn version_eight_requires_a_reason_before_upgrading_history(
+  t: TestContext,
+) -> Result<(), error> {
+  let (path, cleanup) = test_database_path("vigilo-reasons-")?
+  defer cleanup()
+  let mut old = connect(path, Synchronous.Full, DEFAULT_BUSY_TIMEOUT)?
+  defer old.Close()
+  let _ = old.Exec(
+    f"{OLD_REPORT_HISTORY}
+     INSERT INTO check_results VALUES
+       (12,'web','server',100,5,'up',NULL,NULL,200,NULL,NULL),
+       (42,'web','server',101,6,'down',NULL,NULL,NULL,NULL,'probe timed out');
+     PRAGMA user_version = 8",
+  )?
+  let assert Err(err) = open(path)
+  assert err
+    .Error()
+    .contains("check_results id 42 has a down outcome without a reason")
+  let mut version = 0
+  old.QueryRow("PRAGMA user_version").Scan(&version)?
+  assert version == 8
+  let mut broken = 0
+  old
+    .QueryRow(
+      "SELECT count(*) FROM check_results WHERE id = 42 AND reason IS NULL",
+    )
+    .Scan(&broken)?
+  assert broken == 1
+  let _ = old.Exec("UPDATE check_results SET reason = 'timeout' WHERE id = 42")?
+  old.Close()?
+
+  let mut upgraded = open(path)?
+  defer upgraded.Close()
+  upgraded.QueryRow("PRAGMA user_version").Scan(&version)?
+  assert version == 9
+  let mut indexes = ""
+  upgraded
+    .QueryRow(
+      "SELECT group_concat(name ORDER BY name) FROM pragma_index_list('check_results')",
+    )
+    .Scan(&indexes)?
+  assert indexes == "check_results_history,check_results_retention"
+  upgraded.Close()?
+  let mut reopened = open(path)?
+  defer reopened.Close()
+  let mut rows = ""
+  reopened
+    .QueryRow(
+      "SELECT group_concat(id || ':' || coalesce(reason, outcome) ORDER BY id) FROM check_results",
+    )
+    .Scan(&rows)?
+  assert rows == "12:up,42:timeout"
+  check_sample_constraints(t, reopened)
+}
+
 #[test]
 fn version_five_history_keeps_probe_ownership_after_upgrade() -> Result<(), error> {
-  let dir = os.MkdirTemp("", "vigilo-ownership-")?
-  defer {
-    let _ = os.RemoveAll(dir)
-  }
-  let path = filepath.Join(dir, "state.db")
+  let (path, cleanup) = test_database_path("vigilo-ownership-")?
+  defer cleanup()
   let mut old = connect(path, Synchronous.Full, DEFAULT_BUSY_TIMEOUT)?
   defer old.Close()
   let mut tx = old.Begin()?
@@ -474,22 +564,15 @@ fn version_five_history_keeps_probe_ownership_after_upgrade() -> Result<(), erro
 
 #[test]
 fn version_six_history_preserves_reports_and_run_identity() -> Result<(), error> {
-  let dir = os.MkdirTemp("", "vigilo-reports-")?
-  defer {
-    let _ = os.RemoveAll(dir)
-  }
-  let path = filepath.Join(dir, "state.db")
+  let (path, cleanup) = test_database_path("vigilo-reports-")?
+  defer cleanup()
   let mut old = connect(path, Synchronous.Full, DEFAULT_BUSY_TIMEOUT)?
   defer old.Close()
   let mut tx = old.Begin()?
   let now = time.Now().UnixMilli()
   let result = f"{{\"source\":\"storage\",\"check\":\"backup\",\"run_id\":\"one\",\"observed_at_ms\":{now},\"outcome\":\"failure\"}}"
   let _ = tx.Exec(
-    "CREATE TABLE check_results (
-      id INTEGER PRIMARY KEY, check_name TEXT, source TEXT, checked_at_ms INTEGER,
-      duration_ms INTEGER, outcome TEXT, result TEXT, reason TEXT,
-      status_code INTEGER, tls_expires_at_ms INTEGER, detail TEXT
-    );
+    f"{OLD_REPORT_HISTORY}
     CREATE TABLE check_registrations (
       check_name TEXT PRIMARY KEY, source TEXT, registered_at_ms INTEGER,
       processed_at_ms INTEGER, received_at_ms INTEGER, last_success_at_ms INTEGER,

@@ -548,7 +548,7 @@ fn active_dependency_failure(
   Ok(None)
 }
 
-const SELECT_STATE_SQL = "SELECT check_name, state, incident_id, consecutive_failures, consecutive_successes,
+const SELECT_STATE_SQL = "SELECT state, incident_id, consecutive_failures, consecutive_successes,
   last_success_at_ms, last_transition_at_ms, last_evidence_at_ms,
   last_reason, last_detail, last_status_code, suppressed_by, silenced_by, next_reminder_at_ms
   FROM check_incident_state WHERE check_name = ?"
@@ -570,7 +570,6 @@ fn scan_check_state_row(
   let mut silenced_by: sql.Null<string> = sql.Null { .. }
   let mut next_reminder_at_ms: sql.Null<int64> = sql.Null { .. }
   if let Err(err) = row.Scan(
-    &state.check_name,
     &phase_name,
     &incident_id,
     &state.consecutive_failures,
@@ -585,9 +584,7 @@ fn scan_check_state_row(
     &silenced_by,
     &next_reminder_at_ms,
   ) {
-    if errors.Is(err, sql.ErrNoRows) {
-      return Ok(empty_check_state(check_name))
-    }
+    if errors.Is(err, sql.ErrNoRows) { return Ok(state) }
     return Err(err)
   }
   let id = from_sql_null(incident_id)
