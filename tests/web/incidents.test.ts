@@ -97,6 +97,28 @@ describe("Incidents dashboard", () => {
     }
   });
 
+  it("accepts extra incident fields but rejects unknown action counters", async () => {
+    using ui = createDomHarness("incidents");
+    const item = { ...firing, new_field: true };
+    let counts: Record<string, number> = {};
+    const live = ui.start(incidentApi({
+      "/api/v1/incidents": firingPage([item]),
+      "/api/v1/action-summaries": () => summaries([item.id], counts),
+    }));
+    await live.refresh();
+    expect(ui.live.textContent).toContain("Live");
+    const detail = ui.get(".check-detail");
+    item.check_name = "Renamed";
+    counts = { unknown: 0 };
+    await live.refresh();
+    expect(ui.live.textContent).toContain("Disconnected");
+    expect(ui.get(".check-detail")).toBe(detail);
+    counts = {};
+    await live.refresh();
+    expect(ui.live.textContent).toContain("Live");
+    expect(ui.get(".check-detail h2").textContent).toContain("Renamed");
+  });
+
   it("keeps server content when an incident response is malformed", async () => {
     using ui = createDomHarness("incidents", "http://localhost/incidents?state=firing&check=backup");
     const host = ui.get("[data-vigilo-incidents]");
