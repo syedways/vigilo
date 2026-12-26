@@ -17,13 +17,13 @@ export type Load = ReturnType<typeof createLoader>;
 
 function createLoader(fetchFn: FetchPage, signal: AbortSignal, stopUnauthorized: () => void) {
   async function load<T>(path: string, valid: Guard<T>): Promise<T>;
-  async function load<T>(path: string, valid: Guard<T>, optional: true): Promise<T | null>;
-  async function load<T>(path: string, valid: Guard<T>, optional?: true): Promise<T | null> {
+  async function load<T>(path: string, valid: Guard<T>, optional: 403 | 404): Promise<T | null>;
+  async function load<T>(path: string, valid: Guard<T>, optional?: 403 | 404): Promise<T | null> {
     signal.throwIfAborted();
     const response = await fetchFn(path, { credentials: "same-origin", cache: "no-store", signal });
     signal.throwIfAborted();
-    if (response.status === 401 || (response.status === 403 && !optional)) stopUnauthorized();
-    if (response.status === 403 && optional) return null;
+    if (response.status === optional) return null;
+    if (response.status === 401 || response.status === 403) stopUnauthorized();
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
     const body: unknown = await response.json();
     signal.throwIfAborted();
@@ -67,11 +67,8 @@ export function startLive(doc: Document, fetchFn: FetchPage, view: LiveView) {
       aria-pressed="false"
       onClick={() => {
         paused = !paused;
-        if (paused) {
-          cancel();
-        } else if (conn.kind !== "unauthorized") {
-          void poll(true);
-        }
+        if (paused) cancel();
+        else void poll(true);
         syncStatusUi();
       }}>
       Pause
@@ -88,7 +85,7 @@ export function startLive(doc: Document, fetchFn: FetchPage, view: LiveView) {
 
   let timer: ReturnType<typeof setTimeout> | undefined;
   let inflight: AbortController | undefined;
-  let lastBanner = "";
+  let lastMessage = "";
   const lifecycle = new AbortController();
   const { signal: lifetime } = lifecycle;
 
@@ -117,9 +114,10 @@ export function startLive(doc: Document, fetchFn: FetchPage, view: LiveView) {
     bannerHost.hidden = !banner;
     if (banner) bannerHost.dataset.tone = info.tone;
     bannerHost.textContent = banner;
-    if (lastBanner !== banner) {
-      lastBanner = banner;
-      announceHost.textContent = banner || (paused ? "Live updates paused." : "Live updates resumed.");
+    const message = banner || (paused ? "Live updates paused." : "");
+    if (lastMessage !== message) {
+      lastMessage = message;
+      announceHost.textContent = message || "Live updates resumed.";
     }
   };
 

@@ -337,7 +337,7 @@ export function initDashboard(doc: Document = document, fetchFn: FetchPage = fet
       const [statusRes, firingRes, readinessRes] = await Promise.allSettled([
         load("/api/v1/status?view=summary", isStatus),
         load("/api/v1/incidents?state=firing&limit=3", isIncidents),
-        load("/api/v1/readiness", isReadiness, true),
+        load("/api/v1/readiness", isReadiness, 403),
       ]);
       signal.throwIfAborted();
       if (readinessRes.status === "fulfilled") updateMonitor(readinessRes.value);

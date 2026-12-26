@@ -212,6 +212,82 @@ describe("Checks dashboard", () => {
     expect(ui.get<HTMLSelectElement>('[aria-label^="Sort checks"]').value).toBe("name");
   });
 
+  it("drops the selection and pending page only when the inventory and both reads confirm removal", async () => {
+    using ui = createDomHarness("checks", "http://localhost/checks?check=a&sort=name&history=failures#main-content");
+    const a = tcp("a", "First");
+    const b = tcp("b", "Second");
+    let checks = [a];
+    let detail = 200;
+    let historyStatus = 200;
+    let reads = 0;
+    const older = Promise.withResolvers<Response>();
+    let page: AbortSignal | null | undefined;
+    const live = ui.start(async (path, options) => {
+      if (path === statusPath) return status(checks);
+      reads++;
+      if (path === "/api/v1/checks/a") return jsonResponse({ ...a, ...probeSettings }, detail);
+      if (path.includes("cursor=")) {
+        page = options.signal;
+        return older.promise;
+      }
+      return historyStatus === 200 ? historyPage([timeout(5)], "older") : jsonResponse({}, historyStatus);
+    });
+    await live.refresh();
+    ui.get(".history-actions button").click();
+    const panel = ui.get(".check-detail");
+    ui.get("[data-vigilo-detail]").focus();
+    for ([checks, detail, historyStatus] of [
+      [[a], 404, 404], [[b, b], 404, 404], [[b], 404, 503], [[b], 200, 404], [[b], 404, 200], [[b], 200, 200],
+    ] satisfies [typeof checks, number, number][]) {
+      await live.refresh();
+      expect(ui.live.textContent).toContain("Disconnected");
+      expect(ui.main.querySelector(".check-detail")).toBe(panel);
+      expect(window.location.search).toContain("check=a");
+      expect(page?.aborted).toBe(false);
+    }
+    detail = 404;
+    historyStatus = 404;
+    await live.refresh();
+    expect(ui.live.textContent).toContain("Live");
+    expect(page?.aborted).toBe(true);
+    expect(window.location.href).toBe("http://localhost/checks?sort=name&history=failures#main-content");
+    expect(history.length).toBe(ui.initialHistoryLength);
+    expect(document.activeElement).toBe(ui.get("#check-search"));
+    expect(ui.main.querySelector(".check-detail")).toBeNull();
+    expect(ui.main.textContent).not.toContain("First");
+    expect(ui.get('[data-check-id="b"]').textContent).toContain("Second");
+    const before = reads;
+    older.resolve(forbidden());
+    await nextTurn();
+    await live.refresh();
+    expect(reads).toBe(before);
+    expect(ui.live.textContent).toContain("Live");
+  });
+
+  it("ignores superseded removal and stops when the current selection is forbidden", async () => {
+    using ui = createDomHarness("checks", "http://localhost/checks?check=a");
+    const b = tcp("b");
+    const missing = Promise.withResolvers<Response>();
+    let denied = false;
+    const live = ui.start(async path => {
+      if (path === statusPath) return status(denied ? [] : [b]);
+      if (path === "/api/v1/checks/a") return missing.promise;
+      if (path === "/api/v1/checks/b") return denied ? forbidden() : jsonResponse({ ...b, ...probeSettings });
+      return denied || path.includes("/a/") ? jsonResponse({}, 404) : historyPage();
+    });
+    ui.triggerPopState("/checks?check=b");
+    await nextTurn();
+    missing.resolve(jsonResponse({}, 404));
+    await nextTurn();
+    expect(ui.live.textContent).toContain("Live");
+    expect(ui.get(".check-detail h2").textContent).toBe("b");
+    expect(window.location.search).toBe("?check=b");
+    denied = true;
+    await live.refresh();
+    expect(ui.live.textContent).toContain("Sign in required");
+    expect(ui.main.textContent).toBe("Checks");
+  });
+
   it("validates labels and links in both summaries and details", () => {
     const id = "a".repeat(129);
     const probe = { ...tcp(id), ...probeSettings, timeout_ms: 2 };
@@ -309,11 +385,13 @@ describe("Checks dashboard", () => {
     const latest = { source: "server", checked_at_ms: 1, duration_ms: 2, outcome: "down", reason: "timeout", status_code: null };
     const probe = { ...tcp("db", "DB"), group: "Hosts", latest };
     let metadata = {};
-    let detail = "";
+    const http = { ...probe, ...probeSettings, kind: "http", follow_redirects: false, latest: null };
+    expect(isDetail(http)).toBe(true);
+    let detail: string | typeof http = "";
     const live = ui.start(async input => {
       const check = { ...probe, ...metadata };
       if (input === statusPath) return status([check]);
-      if (input === "/api/v1/checks/db") return jsonResponse({
+      if (input === "/api/v1/checks/db") return jsonResponse(detail === http ? http : {
         ...check, latest: { ...latest, tls_expires_at_ms: null, result: null, detail },
         ...probeSettings,
       });
@@ -332,6 +410,7 @@ describe("Checks dashboard", () => {
     select.dispatchEvent(new Event("change"));
     select.focus();
     for ([metadata, detail] of [
+      [{}, http],
       [{ group: "" }, "timeout"], [{ group: "g".repeat(65) }, "timeout"], [{ link: "" }, "timeout"],
       ...invalidDiagnostics.map(message => [{}, message] as const),
     ] as const) {
@@ -427,7 +506,7 @@ describe("Checks dashboard", () => {
     expect(ui.main.querySelector('tr[data-check-id="backup"]')?.textContent).not.toContain("0 ms");
 
     for (mismatch of [
-      { source: "other" }, { depends_on: ["unknown"] }, { name: "other" }, { kind: "tcp", latest: null, timeout_ms: 1 }, { group: "other" }, { link: "https://other.example/" },
+      { source: "other" }, { depends_on: ["unknown"] }, { name: "other" }, { group: "other" }, { link: "https://other.example/" },
       { latest: { ...latest, source: "other" } }, { latest: { ...latest, duration_ms: 500 } },
     ]) {
       await live.refresh();
@@ -706,6 +785,7 @@ describe("Checks dashboard", () => {
     expect(ui.live.textContent).toContain("Live");
     page.resolve(historyPage([file("a", 4, 2)]));
     await nextTurn();
+    expect(ui.get(".history-actions [role=alert]").textContent).toContain("Could not load older results.");
     expect(rows()).toBe(1);
     page = Promise.withResolvers<Response>();
     more();
@@ -714,6 +794,7 @@ describe("Checks dashboard", () => {
     await live.refresh();
     page.resolve(historyPage([file("c", afterRetention + 1, 2)]));
     await nextTurn();
+    expect(ui.get(".history-actions [role=alert]").textContent).toContain("Could not load older results.");
     expect(rows()).toBe(1);
 
     // the page finishes first. a bad poll cannot overwrite the paged panel or advance its cursor.

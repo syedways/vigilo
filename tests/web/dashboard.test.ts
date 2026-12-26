@@ -200,7 +200,7 @@ describe("Overview", () => {
     for (const invalid of [
       { ...incident, check_name: "backup", reason: "local_unavailable" },
       { ...incident, check_name: "backup", source: "remote" },
-      { ...incident, check_name: "pending", check_id: "pending", source: "server", reason: "timeout" },
+      { ...incident, id: 5, check_name: "pending", check_id: "pending", source: "server", reason: "timeout" },
     ]) {
       incidents = [invalid];
       await live.refresh();
@@ -532,9 +532,14 @@ describe("Overview", () => {
     await live.refresh();
     const pause = get("button", ui.live);
     const state = () => get(".pill", ui.live).textContent;
+    expect(ui.announce.textContent).toBe("");
     pause.click();
     expect(pause.getAttribute("aria-pressed")).toBe("true");
     expect(state()).toBe("Paused");
+    expect(ui.announce.textContent).toBe("Live updates paused.");
+    const message = ui.announce.firstChild;
+    ui.setVisibility("visible");
+    expect(ui.announce.firstChild).toBe(message);
     pause.click();
     expect(pause.getAttribute("aria-pressed")).toBe("false");
 
@@ -560,6 +565,9 @@ describe("Overview", () => {
     expect(ui.banner.textContent).toContain("Reload to sign in");
     status = 200;
     const before = requests;
+    pause.click();
+    await clickAndWait(pause);
+    expect(ui.announce.textContent).toBe("Reload to sign in.");
     await clickAndWait(get("button + button", ui.live));
     expect(state()).toBe("Sign in required");
     await live.refresh();
