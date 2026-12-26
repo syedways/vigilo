@@ -1,3 +1,4 @@
+import _ "go:modernc.org/sqlite"
 import "go:fmt"
 import "go:os"
 import "go:syscall"
