@@ -5,7 +5,7 @@ import { rememberSelection, rememberView } from "./selection";
 import { localizeTimes, relative, time } from "./time";
 import { DataTable, limitList } from "./controls";
 import { Fragment, h } from "./dom";
-import { type Load, startLive } from "./live";
+import { type Load, type FetchPage, startLive } from "./live";
 import { cursor, formatUptime, formatDurationMs, reasonLabel, record, nonnegative, identity, timestamp } from "./model";
 import {
   type Incident,
@@ -362,7 +362,7 @@ async function snapshot(load: Load, params: URLSearchParams, pinned: number, hos
   return invalidSnapshot();
 }
 
-export function initIncidents(doc: Document = document, fetchFn: typeof fetch = fetch) {
+export function initIncidents(doc: Document = document, fetchFn: FetchPage = fetch) {
   const main = doc.querySelector<HTMLElement>("main[data-vigilo-page='incidents']");
   const host = main?.querySelector<HTMLElement>("[data-vigilo-incidents]");
   const form = main?.querySelector<HTMLFormElement>("form");

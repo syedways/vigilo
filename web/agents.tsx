@@ -4,10 +4,10 @@ import { Table, Stamp, render as draw } from "./tables";
 import { rememberInventory } from "./inventory";
 import { localizeTimes } from "./time";
 import { listFilters, mountPage } from "./controls";
-import { startLive } from "./live";
+import { type FetchPage, startLive } from "./live";
 import { type AgentFilter, type AgentInfo, AGENT_STATUS, agentStatus, filterAgents, isStatus } from "./model";
 
-export function initAgents(doc: Document = document, fetchFn: typeof fetch = fetch) {
+export function initAgents(doc: Document = document, fetchFn: FetchPage = fetch) {
   const main = doc.querySelector<HTMLElement>('main[data-vigilo-page="agents"]');
   if (!main) return;
   localizeTimes(main);

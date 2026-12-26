@@ -3,7 +3,7 @@
 import { Table, Stamp, render as draw } from "./tables";
 import { listFilters } from "./controls";
 import { rememberInventory } from "./inventory";
-import { startLive } from "./live";
+import { type FetchPage, startLive } from "./live";
 import {
   type Collector,
   type Report,
@@ -179,7 +179,7 @@ function matches(check: ExpectedCheck, filter: Filter) {
   return outcome === "failure" || outcome === "unhealthy" || outcome === "unavailable";
 }
 
-export function initSources(doc: Document = document, fetchFn: typeof fetch = fetch) {
+export function initSources(doc: Document = document, fetchFn: FetchPage = fetch) {
   const host = doc.querySelector<HTMLElement>("[data-vigilo-sources]");
   if (!host) return;
   localizeTimes(host);

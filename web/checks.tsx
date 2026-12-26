@@ -5,7 +5,7 @@ import { localizeTimes } from "./time";
 import { chartFocus, CheckDetailPanel, historyKey, rememberInspection } from "./charts";
 import { mountPage, setFilter, viewParams } from "./controls";
 import { rememberInventory, inventory, type Inventory } from "./inventory";
-import { startLive } from "./live";
+import { type FetchPage, startLive } from "./live";
 import { h } from "./dom";
 import {
   type CheckDetail,
@@ -33,7 +33,7 @@ function evidence(selection: Selection) {
   return selection.kind === "pending" ? [] : [selection.detail.latest, ...selection.samples];
 }
 
-export function initChecks(doc: Document = document, fetchFn: typeof fetch = fetch) {
+export function initChecks(doc: Document = document, fetchFn: FetchPage = fetch) {
   const main = doc.querySelector<HTMLElement>('main[data-vigilo-page="checks"]');
   if (!main) return;
   localizeTimes(main);
