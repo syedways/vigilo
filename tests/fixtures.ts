@@ -155,7 +155,9 @@ export async function reporter(dir: string) {
   };
 }
 
-export async function waitForAbort(signal: AbortSignal) {
+// respond if the client misses its deadline, finish early when it cancels
+export async function delayResponse(request: Request, ms: number) {
+  const signal = AbortSignal.any([request.signal, AbortSignal.timeout(ms)]);
   if (signal.aborted) return;
   await new Promise<void>(resolve => signal.addEventListener("abort", () => resolve(), { once: true }));
 }

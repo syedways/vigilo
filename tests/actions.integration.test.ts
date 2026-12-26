@@ -4,7 +4,7 @@ import { randomBytes } from "node:crypto";
 import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import {
-  checkServer, reporter, request, temporaryDirectory, tokenFile, waitFor, waitForAbort, waitUntil,
+  checkServer, delayResponse, reporter, request, temporaryDirectory, tokenFile, waitFor, waitUntil,
   writeConfig,
 } from "./fixtures";
 import { reader, spec } from "./openapi";
@@ -313,7 +313,7 @@ it("retries transient errors, fails permanent errors, and marks slow automations
     }
     if (path === "/slow-wake") {
       timeoutAutomationCalls++;
-      await waitForAbort(req.signal);
+      await delayResponse(req, 300);
       return new Response(bodyLeak, { status: 200 });
     }
     if (path === "/bad-wake") {

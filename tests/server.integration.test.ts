@@ -5,8 +5,8 @@ import { join } from "node:path";
 
 import type { CheckInfo, HistoryPage, Sample } from "../web/model";
 import {
-  certificate, checkServer, readinessLine, request, runVigilo, tcpClient, tcpListener, temporaryDirectory,
-  testTimeoutMs, waitFor, waitForAbort, waitUntil, writeConfig, writeToml,
+  certificate, checkServer, delayResponse, readinessLine, request, runVigilo, tcpClient, tcpListener, temporaryDirectory,
+  testTimeoutMs, waitFor, waitUntil, writeConfig, writeToml,
 } from "./fixtures";
 import { reader, readFrom } from "./openapi";
 
@@ -338,7 +338,7 @@ describe("Server integration", () => {
     using target = Bun.serve({
       hostname: "127.0.0.1", port: 0,
       async fetch(req) {
-        await waitForAbort(req.signal);
+        await delayResponse(req, 200);
         return new Response("late");
       },
     });
