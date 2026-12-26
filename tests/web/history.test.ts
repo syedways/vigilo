@@ -97,6 +97,7 @@ describe("Check history", () => {
     await refresh();
     recent.samples = [previous];
     await refresh();
+    expect(ui.get("svg.avail-svg desc").textContent).toContain("1 passing and 0 failing");
     const latest = ui.get(".check-detail > .detail-grid");
     expect(latest.textContent).toContain("HTTP status503");
     expect(latest.textContent).toContain("Duration42 ms");
@@ -121,7 +122,10 @@ describe("Check history", () => {
     detail.latest.checked_at_ms = now;
     recent.samples = [failureSample, previous];
     await refresh();
+    expect(ui.live.textContent).toContain("Live");
     expect(ui.get(".check-detail h2").textContent).toBe("Public API");
+    expect(ui.get("svg.avail-svg title").textContent).toContain("50.0%");
+    expect(ui.get("svg.avail-svg desc").textContent).toContain("1 passing and 1 failing");
   });
 
   it("reports settings and failures in accessible charts, readouts and history rows", async () => {
