@@ -94,13 +94,11 @@ fn heartbeat_enforces_method_auth_before_body_and_strict_payload() -> Result<(),
     assert res.Code == http.StatusBadRequest
   }
 
-  // mismatched agent name returns 401.
   let mut wrong_res = post("{\"name\":\"worker\"}")
   assert wrong_res.Code == http.StatusUnauthorized
   assert wrong_res.Header().Get("WWW-Authenticate") == "Bearer"
   assert recorded.is_empty()
 
-  // valid authenticated heartbeat records once and returns 204.
   let valid_res = post("{\"name\":\"web\"}")
   assert valid_res.Code == http.StatusNoContent
   assert recorded.equals(["web"])

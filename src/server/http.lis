@@ -49,7 +49,7 @@ pub fn run_with_reload(
   }
   // on reload compare new grants against the token still held by the worker.
   let outbound = heartbeat.map(|(_, sender)| sender.token_digest)
-  let (names, initial_access) = load_access(settings, credentials_dir, outbound)?
+  let initial_access = load_access(settings, credentials_dir, outbound)?
   let action_runtime = load_action_runtime(settings, credentials_dir)?
   let (get_access, set_access) = new_access_store(initial_access)
   let tls_settings = match settings.tls {
@@ -90,6 +90,7 @@ pub fn run_with_reload(
   let mut handler = new_handler_with_access(get_access, started_at, grace)?
   let checks = settings.checks
   handler.dry_run = action_runtime.settings.dry_run
+  let names = slices.Sorted(maps.Keys(settings.agents))
   let source_names = slices.Sorted(maps.Keys(settings.sources))
   if heartbeat.is_none() && checks.is_empty() && names.is_empty() && settings.notifications.is_empty() && settings.automations.is_empty() {
     match os.Lstat(settings.storage_path) {
@@ -344,8 +345,7 @@ fn reload_access(
 ) -> Result<AccessSnapshot, error> {
   let next = load_next()?
   validate_reload(initial, next)?
-  let (_, snapshot) = load_access(next, credentials_dir, outbound)?
-  Ok(snapshot)
+  load_access(next, credentials_dir, outbound)
 }
 
 fn serve_http(

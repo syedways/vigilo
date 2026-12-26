@@ -231,7 +231,7 @@ fn ordered_silences_use_the_first_active_match_at_observation_time() -> Result<(
     ..,
   }
   let settings = Config { auth: AuthConfig.Disabled, silences, .. }
-  let (_, access) = load_access(settings, "", None)?
+  let access = load_access(settings, "", None)?
   let ordered = access.silences
   assert matching_silence(ordered, "api", None, 9) == Some("zone")
   assert matching_silence(ordered, "api", None, 10) == Some("deploy")
@@ -263,7 +263,7 @@ fn source_grants_rotate_and_revoke_without_cross_role_reuse() -> Result<(), erro
   let mut sources = Map.new<string, SourceConfig>()
   sources["backup"] = grant
   let settings = Config { auth: AuthConfig.Disabled, sources, .. }
-  let (_, access) = load_access(settings, "", None)?
+  let access = load_access(settings, "", None)?
   assert access.source_tokens.length() == 2
   assert access.agent_tokens.is_empty()
   // a rotated file does not replace the outbound token until restart.
