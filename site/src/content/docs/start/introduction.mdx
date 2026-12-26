@@ -1,0 +1,31 @@
+---
+title: What Vigilo monitors
+description: Choose a check for a website, machine, service or scheduled job and find its result in the dashboard.
+---
+
+Vigilo is a self-hosted monitor for Linux. The server checks network services,
+receives results from other machines and stores their history in SQLite.
+One binary includes the server, dashboard, agent and command-line tools.
+
+## Start with a website
+
+[Try Vigilo locally](/start/try-locally/) to see a working check without
+sending traffic off your machine. To keep the history for a site you run,
+[monitor your first website](/start/first-website/) or
+[deploy on NixOS](/start/nixos/).
+
+## Choose what to measure
+
+| Question | Check | Where to look |
+| --- | --- | --- |
+| Can the server reach my site or open a port? | [HTTP or TCP probe](/monitor/http-tcp/) | **Checks** |
+| Has a machine checked in recently? | [Agent heartbeat](/monitor/machines/) | **Agents** |
+| Is a service running? | [systemd unit](/monitor/systemd/) | **Sources** |
+| Is a snapshot fresh or a disk mounted? | [File or mount](/monitor/files-and-mounts/) | **Sources** |
+| Did the backup finish on time? | [Scheduled job](/monitor/jobs/) | **Sources** |
+| Does a custom test pass? | [Script](/monitor/scripts/) | **Sources** |
+| Is a guest running and serving requests? | [MicroVM runner and service probes](/monitor/microvms/) | **Checks** |
+
+If you need to know about failures while the dashboard is closed,
+[send a test notification](/notify/first-notification/). To use the same
+results in your own tools, [connect an API client](/reference/monitoring-api/).

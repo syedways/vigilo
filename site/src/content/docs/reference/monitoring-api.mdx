@@ -1,0 +1,164 @@
+---
+title: Monitoring API
+description: Authenticate a read-only client, poll status and trace an incident through delivery.
+---
+
+Use the [endpoint reference](/api/) for parameters and response fields.
+The [OpenAPI contract](/openapi.json) tracks `main`. Match the client to
+your server revision until the first stable release. The
+[agent protocol](/reference/agent-protocol/) has its own version.
+
+## Authentication
+
+For a script, give each client a [reader token](/reference/server/#read-only-access)
+and send `Authorization: Bearer <token>` over HTTPS. Password mode also
+accepts HTTP Basic with the admin username and password. Send exactly one
+Authorization header.
+
+| Access | What you can read |
+| --- | --- |
+| `monitoring` (default reader scope) | [Server uptime](api.ref:api:getServer), [status](api.ref:api:getStatus), [checks](api.ref:api:listChecks), history, [sources](api.ref:api:listSources) and [agents](api.ref:api:listAgents) |
+| `incidents` | [Incident state](api.ref:api:getCheckIncident), [incidents](api.ref:api:listIncidents), transitions and [silences](api.ref:api:listSilences) |
+| `actions` | [Action summaries](api.ref:api:listActionSummaries), notifications, attempts and [automations](api.ref:api:listAutomations) |
+| Admin | All reads, the dashboard and [readiness diagnostics](api.ref:api:getReadiness) |
+
+A reader can't trigger actions or submit reports. With `auth = "none"`, any
+process that can reach the loopback listener can open the dashboard and
+read monitoring data. Omit the Authorization header. Readiness diagnostics
+return `403` in this mode. Use [the readiness probe](/operate/readiness/)
+for a pass or fail signal.
+
+## Poll status
+
+Replace the origin with your server's address. For a one-off request,
+replace `admin` with the configured username. curl prompts for the password.
+
+```sh
+curl --fail-with-body --user admin 'https://monitor.example.org/api/v1/status?view=summary'
+```
+
+The [status snapshot](api.ref:api:getStatus) evaluates server uptime, checks
+and agents at one instant. Read `stale` alongside each check’s `latest`. A
+last known success can be out of date. Before the first result, `latest`
+can be null. Omit `view` to include `detail`, `result` and `tls_expires_at_ms`.
+
+Reads return JSON with `Cache-Control: no-store`. Timestamps are Unix
+milliseconds. Configured checks, sources and agents appear in ascending
+ASCII order, even before first contact. An unconfigured list is empty.
+For one machine, [get the agent](api.ref:api:getAgent) and compare
+`last_contact_ms` with the last report from its source.
+
+## Trace an incident
+
+1. For a check such as `homepage`, [get the check](api.ref:api:getCheck).
+   Compare its thresholds and dependencies with the consecutive counts
+   and suppression details in [incident state](api.ref:api:getCheckIncident).
+2. For a reported check such as `backup`, [inspect its source](api.ref:api:getSource).
+   Compare `observed_at_ms` (completion) with `last_report_at_ms` (receipt)
+   to identify late delivery. Compare the deadlines with the configured
+   `report_within_ms` and `success_within_ms` windows.
+3. [List incidents](api.ref:api:listIncidents) with `check=homepage`.
+   Use an incident ID to get the [incident](api.ref:api:getIncident) and
+   its [transitions](api.ref:api:listIncidentTransitions).
+4. For incident 7, request
+   `GET /api/v1/notifications?incident=7`. Use a [notification](api.ref:api:listNotifications)
+   ID to read its [status](api.ref:api:getNotification) and
+   [attempts](api.ref:api:listNotificationAttempts). For an automation,
+   inspect the [execution](api.ref:api:getAutomation) before intervening.
+
+In [history](api.ref:api:getCheckHistory), `result` holds the
+[original report](/reference/agent-protocol/#named-results) or null for
+probes and generated deadline failures. A `local_unhealthy` result failed
+its expectation. With `local_unavailable`, the collector couldn't evaluate
+it. A `missing_report` means the deadline passed. Skipped jobs have
+`outcome: "skipped"` and a null failure reason. **Checks** excludes them
+from availability and the **Failures only** filter.
+
+### Action status
+
+Use `GET /api/v1/action-summaries?incidents=7,3` for counts in that order.
+Supply up to 200 distinct IDs. A row of zeros can also mean the incident
+doesn't exist. In-flight automations count as pending. Omit `incidents`
+to read just the current `dry_run` flag with an empty `summaries` list.
+[Notifications](api.ref:api:listNotifications) include the same flag even
+on an empty page.
+
+A pending notification can have a null `next_attempt_at_ms` while an
+earlier attempt determines cooldown. An `interrupted` attempt counts
+toward the retry limit. Its duration is zero because the server stopped
+before recording the outcome.
+
+| Automation status | Meaning |
+| --- | --- |
+| `pending` | Queued for execution. |
+| `in_flight` | Claimed, with no saved outcome yet. |
+| `succeeded` | The receiver returned HTTP 2xx. |
+| `failed` | The request could not be sent or the receiver returned an error. |
+| `uncertain` | The receiver may have executed the automation. Check before intervening. |
+| `abandoned` | Recovery or restart canceled the queued automation before execution. |
+| `dry_run` | Simulated without sending a request. |
+| `suppressed` | Blocked by a silence or dependency. |
+
+## Pagination
+
+Check history, incidents, transitions, notifications, attempts and
+automations return the newest records first. Set `limit` for the page size.
+Pass each `next_cursor` as a URL-encoded `cursor` to the same endpoint
+with the same filters. Stop when `next_cursor` is null. Refresh the first
+page to see new records. Older samples can expire between requests.
+
+A configured check with no retained samples returns
+`{"samples":[],"next_cursor":null}`. An unknown check returns `404`.
+
+### Example client
+
+Save the example as `read-monitoring.mjs` on a machine with Bun. Replace
+the origin and path with your server and a private file containing a
+`monitoring` token. Pass the file path to keep the token off the command line.
+
+```sh
+bun read-monitoring.mjs https://monitor.example.org /run/secrets/vigilo-dashboard
+```
+
+You'll get one JSON object per line for the server, each check, each page
+of history and each registered agent. The client follows every history cursor.
+
+<Render file="examples/read-monitoring" />
+
+## Errors
+
+Read `error.code` to decide how to respond. For example, an unknown
+resource returns `{"error":{"code":"not_found","message":"Resource not found"}}`.
+
+| HTTP status | Next step |
+| --- | --- |
+| `400` | Check parameter names, values and duplicate keys. |
+| `401` | Check credentials and send a single Authorization header. |
+| `403` | Check reader scopes and whether the endpoint requires admin access. |
+| `404` | Check the resource ID and the server revision. |
+| `503` | Check [server readiness](/operate/readiness/) and retry later. |
+
+## Guest and service status
+
+Open **Checks** or read `GET /api/v1/checks/{id}` with the `monitoring` scope.
+A [configured runner](/reference/server/#link-a-guest-to-service-checks)
+and its service probes share a `guest` object. Other checks return `guest: null`.
+Use `guest.source` and `guest.name` together to identify the guest.
+`guest.runner` and the sorted IDs in `guest.services` refer to checks.
+Match them to [status](api.ref:api:getStatus) for each result and stale
+flag. Linking checks leaves thresholds and notification dependencies unchanged.
+
+| Runner state | What the host evidence shows |
+| --- | --- |
+| `pending` | The first report is still due. |
+| `missing` | The report deadline passed. The last observation may be old or absent. |
+| `unavailable` | A report arrived without usable runner state, for example after a failed systemd query. |
+| `stopped` | The loaded runner is inactive. For `stopped-by-design`, a clean stop is healthy. |
+| `failed` | The runner unit failed. Open the runner check to inspect its result. |
+| `transitioning` | The unit is starting, stopping, reloading or refreshing. |
+| `running` | The runner is active. A service with a fresh `connect` failure is still unreachable from the server. |
+
+`guest.observed_at_ms` is the last observation time on the host, or null
+before the first report. A delayed delivery or agent heartbeat cannot
+refresh it. Runner state says nothing about guest disk space or application
+health. Inspect the service's own `latest` result for HTTP or TCP evidence.

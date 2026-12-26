@@ -1,0 +1,54 @@
+---
+title: Self-hosted monitoring for Linux
+description: Monitor websites, services and scheduled jobs with Vigilo. Try it locally or deploy on NixOS.
+sidebar:
+  hidden: true
+---
+
+import DashboardPicture from "../../components/DashboardPicture.astro";
+
+import GuideIcon from "../../components/GuideIcon.astro";
+
+<section class="intro">
+
+  Vigilo checks your websites and services, tracks scheduled jobs and
+  tells you when something fails or stops reporting.
+
+  <nav aria-label="Get started">
+    [Try locally](/start/try-locally/)
+    [Deploy on NixOS](/start/nixos/)
+  </nav>
+</section>
+
+<DashboardPicture view="check" alt="The Flaky edge HTTP check is up. Its history shows 20 of 32 probes passed, with failures in three clusters.">
+  Vigilo’s development demo (`mise run dev:demo`) uses synthetic data. Each bar represents one result.
+</DashboardPicture>
+
+<section class="story">
+  <div>
+    ## From HTTP 503 to recovery
+
+    Follow the last five results for **Flaky edge**. The demo sends an HTTP request every 15 seconds.
+
+    1. **First failure** The site returns HTTP 503. Vigilo expected 200 and records a pending incident.
+    2. **Third failure in a row** The incident opens. If you’ve set up notifications for this check, Vigilo queues an alert.
+    3. **Two successful checks** The site returns HTTP 200 twice in a row. Vigilo marks the incident recovered and keeps the original error.
+
+    [Investigate an incident](/operate/investigate/)
+  </div>
+
+  <DashboardPicture view="incident" alt="Incident 5 opened after three failures and recovered 30 seconds later. Its transitions show HTTP 503 and then HTTP 200." />
+</section>
+
+<section class="tasks">
+  ## Monitoring guides
+
+  <nav aria-label="Monitoring guides">
+    - [<GuideIcon name="website" /> **Monitor a website** Choose a URL and check the HTTP response.](/start/first-website/)
+    - [<GuideIcon name="service" /> **Watch a systemd service** Check the state of a unit from its host.](/monitor/systemd/)
+    - [<GuideIcon name="backup" /> **Track a backup** Set deadlines for reports and successful runs.](/monitor/jobs/)
+    - [<GuideIcon name="script" /> **Run a custom check** Use an existing script’s exit status as a result.](/monitor/scripts/)
+    - [<GuideIcon name="notification" /> **Send a notification** Test delivery before you need an alert.](/notify/first-notification/)
+    - [<GuideIcon name="report" /> **Find a missing report** Trace an overdue result back to its source.](/operate/missing-reports/)
+  </nav>
+</section>

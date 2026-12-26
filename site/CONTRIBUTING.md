@@ -1,0 +1,50 @@
+# Writing Vigilo documentation
+
+Write for someone who knows their terminal and is new to Vigilo. Start
+with the question that brought them to the page. Give a tutorial one
+working path and a visible result. In a troubleshooting guide, start with
+the symptom and explain what each observation rules out. Keep defaults
+and limits in the reference and link to them from the guide.
+
+## Use the same names as the product
+
+- A **check** asks a question. A **result** is one observation. An
+  **incident** can span several observations.
+- An **agent** sends heartbeats. A **source** reports named results.
+  Distinguish the observation time on the source from receipt on the server.
+- Use `homepage` for an HTTP check, `nas` for the backup source and
+  `backup` for its job. Show an explicit check ID if the generated ID
+  would be `nas-backup`.
+- Put dashboard labels in **bold** and literal IDs, keys and commands in
+  `code`. Use the spelling and capitalization readers will see.
+
+Tell readers which host runs a command and what they must replace. Put
+warnings before the command. Check examples against the implementation
+and run them with disposable data. Show a useful failure as well as success.
+
+## Edit and verify
+
+Add `.mdx` pages under `site/src/content/docs/` and list them in `site/astro.config.ts`.
+Give each a title and a description that explains the outcome. Use
+root-relative links with trailing slashes. Cite API operations by ID,
+for example `[list checks](api.ref:api:listChecks)`. The API pages use
+`site/public/openapi.json`. The build copies it over Nimbus's serialized
+`/api/openapi.json` to preserve integer bounds larger than JavaScript's
+safe integer range.
+
+Edit tested examples in `site/src/examples/`. Register new files in
+`site/scripts/examples.mjs` and include them in MDX with
+`<Render file="examples/source-toml" />`. The script builds the partials
+and downloads from the same files.
+
+The check command builds the site first so Nimbus lints against the current
+routes. From the repository root, run the following commands and open
+<http://localhost:8787/>. Compare each page with its **Markdown** link,
+follow the instructions in order and try the navigation on a small screen.
+
+```sh
+mise run docs:install
+mise run docs check
+mise run docs typecheck
+mise run docs:preview
+```

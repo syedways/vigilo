@@ -1,0 +1,95 @@
+---
+title: Machine availability
+description: Use an agent heartbeat to track when the server last heard from a machine.
+---
+
+The agent on `web-01` contacts the Vigilo server over HTTPS. If the
+machine loses power, the agent stops or the network path fails, **Agents**
+shows the same symptom. A [service check](/monitor/http-tcp/) from
+another network can help you tell these cases apart.
+
+## Give the machine a token
+
+Generate one [agent token](/operate/credentials/) for `web-01` and put
+the same value at `/run/secrets/vigilo-web-01` on both machines. On
+standalone Linux, each service account needs read access to its copy.
+With the NixOS module, make the files root-owned with mode `0600`.
+
+Replace `https://monitor.example.org` with your server's HTTPS origin.
+The agent uses the system certificate store. An agent on the server
+itself can use `http://127.0.0.1:8080` if you trust that listener.
+
+## Connect on standalone Linux
+
+Add this registration to the server's TOML file and restart the server.
+
+```toml
+[server.agents.web-01]
+token_file = "/run/secrets/vigilo-web-01"
+offline_after = "90s"
+```
+
+On `web-01` save the agent file as `/etc/vigilo/agent.toml`.
+
+```toml
+[agent]
+name = "web-01"
+server_url = "https://monitor.example.org"
+token_file = "/run/secrets/vigilo-web-01"
+heartbeat_interval = "30s"
+```
+
+Run these commands as the agent user. Keep the second command running
+while you check the dashboard.
+
+```sh
+vigilo config check /etc/vigilo/agent.toml
+vigilo agent /etc/vigilo/agent.toml
+```
+
+Look for `agent: heartbeat acknowledged`. To keep sending heartbeats
+after logout, run the same command under your service manager.
+
+## Connect on NixOS
+
+[Import the module](/start/nixos/) on both hosts. Apply the server
+registration first.
+
+```nix title="Server"
+services.vigilo.server.agents.web-01 = {
+  tokenFile = "/run/secrets/vigilo-web-01";
+  offlineAfter = "90s";
+};
+```
+
+```nix title="web-01"
+services.vigilo.agent = {
+  enable = true;
+  tokenFile = "/run/secrets/vigilo-web-01";
+  settings = {
+    name = "web-01";
+    server_url = "https://monitor.example.org";
+    heartbeat_interval = "30s";
+  };
+};
+```
+
+Rebuild `web-01` and run `systemctl status vigilo-agent` there. On the
+server, check `systemctl status vigilo-server`.
+
+## Check contact
+
+The agent sends a heartbeat immediately, then every 30 seconds by default.
+Each attempt has five seconds to complete. Open **Agents** on the dashboard.
+
+- **Never seen** means no heartbeat has arrived yet. Compare the registered
+  name and token on both machines and check the agent log for TLS errors.
+- **Online** means the last contact was at most 90 seconds ago with the
+  default `offline_after`.
+- **Offline** means the last contact is older than the window. Look for
+  network interruptions or a stopped agent.
+
+If you increase `heartbeat_interval`, allow for several attempts in
+`offline_after`. For example, pair `2m` with `5m`. Only a heartbeat
+updates machine contact. A machine can be online while a
+[backup report is missing](/operate/missing-reports/).

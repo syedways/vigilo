@@ -1,0 +1,571 @@
+---
+title: Server configuration
+description: Look up TOML keys, defaults and constraints for the server and their NixOS equivalents.
+---
+
+Put server settings under `[server]` in `/etc/vigilo/vigilo.toml`.
+Keys are lowercase. Use lowercase ASCII letters, digits, hyphens and
+underscores for check, source, reader, agent, notification and automation IDs.
+
+## Validate the file
+
+An explicit path overrides `VIGILO_CONFIG_PATH`, which overrides the default.
+Relative paths start in the working directory. Run these commands on the
+server, replacing `./vigilo.toml` with the file to validate.
+
+```sh
+vigilo config check ./vigilo.toml
+vigilo config show ./vigilo.toml
+```
+
+`check` validates every section without reading secrets, opening TLS files or
+creating a database. `show` prints effective check settings as JSON. Start
+the server with `vigilo server [path]`. It reads credentials at startup.
+See [Reload configuration](/operate/reload/) for changes you can apply
+without restarting.
+
+## NixOS options
+
+The [NixOS module](/start/nixos/) puts keys from
+`services.vigilo.server.settings` under `[server]`. For example,
+`services.vigilo.server.settings.actions.dry_run = true;` sets
+`server.actions.dry_run`.
+
+Keep secrets out of the Nix store. Use absolute runtime paths in the
+following options under `services.vigilo.server`. The module loads the
+files as systemd credentials. A duplicate registration or conflicting
+secret selector in `settings` fails the build.
+
+| Setting | Module option |
+| --- | --- |
+| Admin password | `admin.passwordFile` |
+| Outbound heartbeat token | `heartbeat.tokenFile` |
+| Agent token | `agents.<name>.tokenFile` (set `offlineAfter` here too) |
+| Source or reader token | `sources.<id>.tokenFile` or `readers.<name>.tokenFile`, with optional `previousTokenFile`, `revoked` and, for readers, `scopes` |
+| ntfy topic and bearer token | `notifications.<id>.topicFile` and `notifications.<id>.tokenFile` |
+| Webhook and automation secrets | `headerSecrets.<key>.file` and `querySecrets.<key>.file` under `notifications.<id>` or `automations.<id>`. Headers accept an optional `prefix`. |
+
+## Listener and admin access
+
+| Key | Default | Accepted values |
+| --- | --- | --- |
+| `server.listen` | `"127.0.0.1:8080"` | Host and a decimal port from 0 to 65535. A non-loopback address requires both TLS and password auth. Use brackets for IPv6, as in `"[::1]:8080"`. |
+| `server.auth` | `"password"` | `"password"` for one configured admin, or `"none"` to disable built-in authentication |
+| `server.tls.certificate_file` | None | Absolute path to the PEM certificate chain. Required if `server.tls` is present. |
+| `server.tls.key_file` | None | Absolute path to the matching PEM private key. Required if `server.tls` is present. |
+| `server.admin.username` | Required in password mode | Username on a single line without a colon |
+| `server.admin.password_file` | None | Absolute password file path |
+| `server.admin.password_credential` | None | Credential name containing ASCII letters, digits, dots, underscores, or hyphens. `.` and `..` are invalid. |
+
+In password mode, choose one password source. The password must have at least
+6 characters and at most 1,024 bytes on a single line. Vigilo removes a final
+LF or CRLF when reading the file and preserves the other bytes. To rotate the
+password, replace the secret and reload access or restart Vigilo.
+
+The server uses HTTP Basic authentication in password mode. For remote
+access, configure HTTPS directly in Vigilo or use an HTTPS reverse proxy
+in front of its loopback listener.
+
+### Password file
+
+```toml title="/etc/vigilo/vigilo.toml"
+[server.admin]
+username = "admin"
+password_file = "/run/secrets/vigilo-admin"
+```
+
+Save the password to `/run/secrets/vigilo-admin` and give the server read access.
+
+### systemd credential
+
+```toml title="/etc/vigilo/vigilo.toml"
+[server.admin]
+username = "admin"
+password_credential = "vigilo-admin"
+```
+
+Save the password to `/run/secrets/vigilo-admin` and add this drop-in to the
+systemd service that runs the server.
+
+```ini
+[Service]
+LoadCredential=vigilo-admin:/run/secrets/vigilo-admin
+```
+
+Use the same credential name in `LoadCredential` and `password_credential`.
+
+### HTTPS directly from Vigilo
+
+```toml title="/etc/vigilo/vigilo.toml"
+[server]
+listen = "0.0.0.0:8443"
+
+[server.admin]
+username = "admin"
+password_file = "/run/secrets/vigilo-admin"
+
+[server.tls]
+certificate_file = "/run/secrets/vigilo-tls/fullchain.pem"
+key_file = "/run/secrets/vigilo-tls/privkey.pem"
+```
+
+Use a PEM certificate chain for the hostname clients connect to and its
+matching PEM private key. Give the server read access to both files, and
+restrict access to the private key. Restart Vigilo to load a renewed
+certificate. By default, Vigilo listens on loopback. Set `listen` explicitly
+to serve HTTPS on another interface.
+
+### Without built-in authentication
+
+> **Loopback access only.** Anyone who can connect to the listener can
+> open the dashboard and read the monitoring API without a password.
+
+```toml title="/etc/vigilo/vigilo.toml"
+[server]
+auth = "none"
+```
+
+Omit `[server.admin]` in this mode. If you proxy the listener to other machines, require authentication at the proxy and set the
+upstream `Host` header to the loopback address, such as `127.0.0.1:8080`.
+Vigilo accepts only `localhost` and loopback IPs in the `Host` header when
+built-in authentication is disabled.
+
+## Storage and readiness
+
+| Key | Default | Accepted values |
+| --- | --- | --- |
+| `server.storage.path` | `"/var/lib/vigilo/vigilo.db"` | Absolute SQLite database path for check history, agent contacts, incident state, transitions and action history. |
+| `server.storage.busy_timeout` | `"5s"` | SQLite lock wait duration from `"1s"` to `"1m"`. |
+| `server.readiness.interval` | `"5s"` | Readiness check interval from `"1s"` to `"1m"`. Also bounds the readiness storage probe and sets the minimum `server.heartbeat.interval`. |
+| `server.readiness.grace` | `3 × server.readiness.interval` (`"15s"`) | Grace window before probes, evaluations or readiness samples count as overdue or stale, from `2 × server.readiness.interval` to `"1h"`. This leaves time for the storage probe and the delay between checks. |
+
+If you configure checks, register agents or enable a server heartbeat, create the parent directory for
+`server.storage.path` and restrict read and write access to the server's service
+user.
+
+The server upgrades the database to schema 8 on startup for
+[readiness checks](/operate/readiness/). Before upgrading, stop the server
+and save a consistent backup of the database, including any remaining
+SQLite WAL, with the matching binary and configuration. Keep the backup
+private. Older binaries reject the upgraded database.
+
+Budget disk space for the working database, its WAL, the saved backup and
+a fresh restore alongside the upgraded database. After a long outage,
+[cleanup runs in batches](/reference/agent-protocol/#local-observations).
+SQLite can reuse freed pages without shrinking the database file.
+
+To roll back, stop the new server and preserve its state separately. Restore
+the saved database and matching files together in a clean directory.
+Reconcile missed reports and pending actions before restarting. Deliveries
+made since the backup can otherwise repeat.
+
+Rehearse on a disposable copy with `server.actions.dry_run = true`. Before
+starting the copy, remove `[server.heartbeat]` or point it at an isolated
+observer with a separate test token. Otherwise the copy can conceal a
+primary outage or resolve a real incident. Starting in dry-run mode closes
+pending notifications, so keep the original backup intact.
+
+## Report server progress
+
+Configure `[server.heartbeat]` to [monitor Vigilo from another network](/notify/independent-monitoring/).
+By default no report is sent. When enabled, Vigilo opens its database even
+without local checks. It checks readiness at startup and waits one interval
+after each attempt or skipped send. Each new ready sample can produce at most
+one report. The request times out after `server.heartbeat.timeout` (default five seconds) and never follows
+redirects. Reports run independently of `server.actions.dry_run`.
+
+Use a dedicated token. Vigilo rejects startup or access reload if this token
+matches the local admin password or any active agent, reader or reporting
+token, including previous tokens. Restart the primary to load a replacement
+heartbeat token.
+
+| Key | Default | Accepted values |
+| --- | --- | --- |
+| `server.heartbeat.server_url` | Required when enabled | Observer HTTPS origin, or HTTP on a loopback IP. |
+| `server.heartbeat.source` | Required when enabled | Registered reporting source on the observer. |
+| `server.heartbeat.check` | Required when enabled | Reported job ID bound to that source. |
+| `server.heartbeat.token_file` | None | Absolute path to the source token. Choose exactly one token selector. |
+| `server.heartbeat.token_credential` | None | systemd credential name for the source token. Restart after rotating it. |
+| `server.heartbeat.interval` | `"30s"` (or `server.readiness.interval` if greater) | Duration of at least `server.readiness.interval` (`"5s"` by default). Leave room for sampling and delivery before the observer’s deadline. |
+| `server.heartbeat.timeout` | `"5s"` | Per-attempt HTTP request timeout for outbound server heartbeats, from `"1s"` to `"2m"`. |
+
+## Checks
+
+The key in `[server.checks.<name>]` identifies the check. Changing the
+display name, group or link preserves its history. See [HTTP and TCP
+checks](/monitor/http-tcp/) for examples and [check results](/concepts/checks-and-results/)
+for failure reasons.
+
+| Key | Default | Accepted values |
+| --- | --- | --- |
+| `server.startup_grace` | `"0s"` | Non-negative duration to wait after server start before probes and staleness start, such as `"10s"`. |
+| `server.max_concurrent_probes` | `16` | Integer from `1` to `1024` bounding concurrent active probes. |
+| `server.checks.<name>.kind` | Inferred from target | `"http"`, `"tcp"` or `"reported"`. Optional when only `url` or `address` is set. |
+| `server.checks.<name>.name` | Check key (`<name>`) | Optional non-empty display label. The 128-byte limit applies only to an explicit label after trimming whitespace. Vigilo uses it in the ntfy title, so ASCII control characters other than horizontal tabs are invalid. |
+| `server.checks.<name>.group` | None | Optional non-empty single-line group label up to 64 bytes after trimming whitespace. |
+| `server.checks.<name>.link` | None | Optional HTTP or HTTPS reference URL without credentials, up to 2,048 bytes before Vigilo applies URL escaping. |
+| `server.checks.<name>.interval` | `"1m"` | Duration of at least `"1s"`, such as `"30s"` or `"5m"`. |
+| `server.checks.<name>.url` | Required for HTTP checks | HTTP or HTTPS URL without credentials or a fragment. |
+| `server.checks.<name>.address` | Required for TCP checks | `host:port` target with port from `1` to `65535`. Wrap IPv6 hosts in brackets, such as `"[::1]:22"`. |
+| `server.checks.<name>.timeout` | `"5s"` | Per-probe timeout duration of at least `"1ms"`, such as `"750ms"` or `"5s"`. |
+| `server.checks.<name>.expected_status` | Any 2xx (HTTP only) | Non-empty list of unique HTTP status codes from `100` to `599`. |
+| `server.checks.<name>.follow_redirects` | `false` (HTTP only) | Whether HTTP probes follow redirects (up to 10 hops). |
+
+Vigilo waits for `server.startup_grace` before running probes or marking
+them stale. It staggers the first probes, limits concurrency to `server.max_concurrent_probes`,
+and marks overdue checks as stale. History excludes samples older than
+seven days. Vigilo deletes expired samples in batches as it records new results.
+
+## Register a reporting source
+
+Give each source a [separate token](/operate/credentials/). You can
+register a source without an agent. The source ID and reported check IDs
+can each have up to 128 characters. The source ID `server` is reserved.
+
+```toml
+[server.sources.nas]
+token_file = "/run/secrets/vigilo-nas"
+```
+
+Keep the registration and selectors when revoking access. Vigilo skips
+reading revoked secrets. Restart after adding a source, changing expected
+checks or adjusting deadlines.
+
+| Key | Default | Accepted values |
+| --- | --- | --- |
+| `server.sources.<id>.token_file` / `token_credential` | Required | Choose one absolute token file path or systemd credential name. |
+| `server.sources.<id>.previous_token_file` / `previous_token_credential` | None | One previous token during rotation. |
+| `server.sources.<id>.revoked` | `false` | Disable both tokens. |
+| `server.checks.<name>.source` | Required for reported checks | Registered source ID. Reported checks exclude probe targets, timeouts and HTTP settings. |
+| `server.checks.<name>.guest` | None | [Guest name, expectation and service IDs](#link-a-guest-to-service-checks) for a reported systemd runner. |
+| `server.checks.<name>.collector` | Omit for jobs | For reported local checks choose `systemd`, `file`, `mount` or `script`. |
+| `server.checks.<name>.report_within` | Required for local checks | Maximum silence since the last observation. Jobs require this or `success_within` or both. Each must be at least the expected interval. |
+| `server.checks.<name>.success_within` | None | Maximum age of a successful observation. |
+
+### Expect results from a job
+
+A reported check belongs to one source. The database remembers the
+binding. Choose a new check ID to move the check to a different source
+or change it from a job to a probe.
+
+```toml
+[server.checks.backup]
+kind = "reported"
+source = "nas"
+interval = "6h"
+report_within = "8h"
+success_within = "24h"
+failure_threshold = 2
+recovery_threshold = 1
+```
+
+Here, two consecutive failures open an incident. A skipped job counts
+as a report and leaves failure and recovery counts unchanged. Missing
+either [deadline](/concepts/deadlines/) opens an incident immediately,
+even before the first report. The server checks deadlines every second,
+on startup and when accepting results.
+
+### Expect local observations
+
+Register a [local check](/reference/local-checks/) with its collector type.
+The source decides what to inspect. Keep filesystem paths and unit names off
+the server. Give each source, collector and check combination a permanent
+ID. To change the source or collector, assign a new ID.
+
+```toml
+[server.checks.volume]
+kind = "reported"
+source = "nas"
+collector = "mount"
+interval = "2m"
+report_within = "5m"
+failure_threshold = 3
+recovery_threshold = 2
+```
+
+Three consecutive unhealthy or unavailable reports open an incident. Two
+fresh healthy results recover it. An unavailable collector can still report on time. Five minutes
+without a report fires immediately. See the
+[local reporting protocol](/reference/agent-protocol/#local-observations)
+for evidence, retries and retention.
+
+### Link a guest to service checks
+
+On a reported systemd check, set `guest.name` to the guest name on this
+source. Use 1–239 ASCII letters, digits or `-_.:`. Only one runner per
+source may claim a given name. List the IDs of existing HTTP or TCP checks
+in `guest.services`. A service can belong to one runner. The order of the
+declarations does not matter.
+
+```toml
+[server.checks.app_runner]
+kind = "reported"
+source = "host"
+collector = "systemd"
+interval = "2m"
+report_within = "5m"
+guest.name = "app"
+guest.expected = "expected-running"
+guest.services = ["homepage"]
+
+[server.checks.homepage]
+url = "https://app.example.org/health"
+```
+
+[Register the host source](#register-a-reporting-source) and collect
+`app_runner` on that host with `expect = "active"`. For a guest that can
+stay idle, use `guest.expected = "stopped-by-design"` and `expect = "on-demand"`.
+Omit the service probes and the list of IDs in that case. Leaving a
+standalone probe configured continues to schedule it. Restart the server
+after changing these bindings.
+
+## Agent registrations
+
+Register a token per machine and match the name in the
+[agent configuration](/reference/agent/). An agent heartbeat updates
+machine contact only.
+
+| Key | Default | Accepted values |
+| --- | --- | --- |
+| `server.agents.<name>.offline_after` | `90s` | Maximum time since heartbeat receipt, at least one second. |
+| `server.agents.<name>.token_file` | None | Absolute path to the machine's token file. Choose one token source per registration. |
+| `server.agents.<name>.token_credential` | None | systemd credential name for the machine's token. |
+
+## Read-only access
+
+Create a separate [reader token](/operate/credentials/) per client. Store
+the same 64 hexadecimal characters in a protected file on each side.
+A final newline is optional. The default grant works with the
+[example client](/reference/monitoring-api/#example-client).
+
+```toml
+[server.readers.dashboard]
+token_file = "/run/secrets/vigilo-dashboard"
+```
+
+On NixOS, provision the server file as `root:root` with mode `0600`.
+
+```nix
+services.vigilo.server.readers.dashboard.tokenFile = "/run/secrets/vigilo-dashboard";
+```
+
+Choose one primary token selector. Only set a previous token during
+rotation. Sharing a token across readers, sources, agents or the admin
+password prevents startup, even if the hex case differs.
+
+| Key | Default | Accepted values |
+| --- | --- | --- |
+| `server.readers.<name>.scopes` | `["monitoring"]` | Nonempty list of unique scopes. Choose from `monitoring`, `incidents`, and `actions`. |
+| `server.readers.<name>.revoked` | `false` | Disable the reader. |
+| `server.readers.<name>.previous_token_file` | None | Absolute path to the previous token. Choose at most one previous source. |
+| `server.readers.<name>.previous_token_credential` | None | systemd credential for the previous token. |
+| `server.readers.<name>.token_file` | None | Absolute path to the reader token file. Choose one source per reader. |
+| `server.readers.<name>.token_credential` | None | systemd credential name for the reader token. |
+
+## Incident policy and maintenance
+
+Check settings override global [incident thresholds](/concepts/incidents/).
+A firing dependency suppresses actions. A [silence](/notify/silences/)
+matches any listed check or group. Leaving both lists empty silences **every
+check**. Both mechanisms preserve history.
+
+| Key | Default | Accepted values |
+| --- | --- | --- |
+| `server.incidents.failure_threshold` | `3` | Consecutive failures to open, from 1 to 1000. |
+| `server.incidents.recovery_threshold` | `2` | Consecutive successes to recover, from 1 to 1000. |
+| `server.incidents.reminder_interval` | Disabled | Duration of at least one second or `"0s"` to disable. |
+| `server.checks.<name>.failure_threshold` | Inherited from `server.incidents` | Consecutive failures to open, from 1 to 1000. |
+| `server.checks.<name>.recovery_threshold` | Inherited from `server.incidents` | Consecutive successes to recover, from 1 to 1000. |
+| `server.checks.<name>.reminder_interval` | Inherited from `server.incidents` | Duration of at least one second. Set `"0s"` to disable reminders for this check. |
+| `server.checks.<name>.depends_on` | `[]` | Unique check IDs without dependency cycles. |
+| `server.silences.<id>.starts_at` | Immediate | Inclusive RFC 3339 timestamp. |
+| `server.silences.<id>.ends_at` | Required | Exclusive RFC 3339 timestamp. |
+| `server.silences.<id>.checks` | `[]` | Check IDs to silence. |
+| `server.silences.<id>.groups` | `[]` | Group names to silence. |
+| `server.silences.<id>.reason` | None | Single-line explanation visible to incident readers, up to 256 bytes after trimming. |
+
+## Actions
+
+Use `server.actions` for settings shared by [notifications](/notify/first-notification/)
+and [automations](/notify/automations/). Only notifications retry.
+
+| Key | Default | Accepted values |
+| --- | --- | --- |
+| `server.actions.dry_run` | `false` | Record notifications and automations without contacting action destinations. Server heartbeats continue. |
+| `server.actions.max_attempts` | `5` | Maximum attempts per notification, including the initial request and interrupted attempts, from `1` to `20`. |
+| `server.actions.initial_backoff` | `"2s"` | Initial retry backoff duration, from `"100ms"` to `"1h"`. |
+| `server.actions.max_backoff` | `"1m"` | Maximum retry delay from `initial_backoff` to `"24h"`. Defaults to `initial_backoff` if that exceeds one minute. |
+| `server.actions.timeout` | `"10s"` | Default per-attempt HTTP timeout for notifications and automations, from `"100ms"` to `"2m"`. |
+
+### Dry-run mode
+
+With `dry_run = true`, Vigilo records intended notifications and automations
+without contacting their destinations. Checks and configured
+[server heartbeats](#report-server-progress) continue. Before starting a
+test copy, disconnect it from the production observer.
+
+Starting in this mode also closes pending notifications as `dry_run`. Switching back
+to live mode never retries those records. If Vigilo already attempted an
+opening in live mode, that attempt still qualifies the destination for a
+later live recovery. A purely simulated opening neither qualifies for a
+live recovery nor blocks a live opening through cooldown. An incident that
+is still firing can generate new reminders after promotion. See
+[Switch notification delivery to Vigilo](/notify/switch-delivery/)
+for a handoff and rollback drill.
+
+### Notification destinations
+
+Set `kind` to [ntfy](/notify/ntfy/) or [webhook](/notify/webhooks/).
+Use HTTPS for any request carrying a secret.
+
+| Key | Default | Accepted values |
+| --- | --- | --- |
+| `server.notifications.<id>.kind` | Required | `"ntfy"` or `"webhook"`. |
+| `server.notifications.<id>.checks` | `[]` | Check IDs to match. Omitting both `checks` and `groups` matches every check. |
+| `server.notifications.<id>.groups` | `[]` | Group names to match. |
+| `server.notifications.<id>.on` | `["open", "recover"]` | Non-empty list from `"open"`, `"recover"`, and `"reminder"`. |
+| `server.notifications.<id>.cooldown` | Disabled | Window from the previous event time for this destination ID, resolved target, check and event kind. Use at least `"1s"` or `"0s"` to disable. |
+| `server.notifications.<id>.timeout` | `server.actions.timeout` | Optional per-destination HTTP timeout, from `"100ms"` to `"2m"`. |
+| `server.notifications.<id>.base_url` | Required for `ntfy` | HTTP or HTTPS base URL without credentials, query string, or fragment. |
+| `server.notifications.<id>.topic_file` / `topic_credential` | Required for `ntfy` | Single-line ntfy topic (`a-z`, `A-Z`, `0-9`, `-`, `_`) loaded via file or systemd credential. |
+| `server.notifications.<id>.token_file` / `token_credential` | None | Optional bearer token for authenticated self-hosted ntfy servers. |
+| `server.notifications.<id>.priority` | `3` | Optional ntfy priority from `1` to `5`. |
+| `server.notifications.<id>.click_url` | None | Optional HTTP or HTTPS dashboard URL without credentials, a query string or a fragment. Vigilo sets the path to `/incidents` when empty or `/` and appends `?incident=<id>`. |
+| `server.notifications.<id>.url` | Required for `webhook` | HTTP or HTTPS URL without credentials or a fragment. |
+| `server.notifications.<id>.method` | Required for `webhook` | Choose `"GET"`, `"POST"`, or `"PUT"`. |
+| `server.notifications.<id>.headers` | `{}` | Optional single-line non-secret HTTP headers. Rejects `authorization`, `cookie`, `set-cookie`, `host`, `content-length`, `transfer-encoding`, `x-vigilo-event-id`, and `x-vigilo-test`. |
+| `server.notifications.<id>.header_secrets.<k>` | `{}` | Secret HTTP header table with `value_file` or `value_credential` and optional printable ASCII `prefix`. |
+| `server.notifications.<id>.query_secrets.<k>` | `{}` | Secret query parameter table with `value_file` or `value_credential`. Keys cannot collide with `url` query parameters. |
+
+### Automations
+
+| Key | Default | Accepted values |
+| --- | --- | --- |
+| `server.automations.<id>.kind` | `"http_get"` | Failure-only automation kind (`"http_get"`). |
+| `server.automations.<id>.checks` | Required | Non-empty list of configured check IDs allowed to trigger this automation. |
+| `server.automations.<id>.url` | Required | HTTP or HTTPS target URL without credentials or a fragment. |
+| `server.automations.<id>.header_secrets.<k>` | `{}` | Secret HTTP header table (`value_file` or `value_credential` plus optional `prefix`). |
+| `server.automations.<id>.query_secrets.<k>` | `{}` | Secret query parameter table (`value_file` or `value_credential`). |
+| `server.automations.<id>.timeout` | `server.actions.timeout` | Optional request timeout, from `"100ms"` to `"2m"`. |
+
+### Choose which events to send
+
+A notification matches any listed check **or** any listed group. If both lists
+are empty, it matches every check. Automations always require explicit check IDs.
+By default, notifications cover openings and recoveries. To receive reminders,
+set a reminder interval and include `"reminder"` in `on`. The first interval
+starts at opening. A late evaluation processes one due reminder and waits
+a full interval before the next. An upgrade preserves an existing deadline,
+so the first reminder after upgrading can arrive sooner. Delivery retries
+follow their own backoff.
+
+An active maintenance silence or firing dependency suppresses both types of action,
+including recovery. A recovery-only subscription works independently of the
+opening.
+
+If a destination subscribes to both opening and recovery, Vigilo sends the
+recovery only if it started an opening attempt for the same destination ID
+and resolved target. An in-flight, failed or interrupted attempt counts,
+even if Vigilo never received a success response. An opening still queued
+for its first attempt, or suppressed by a silence, dependency or cooldown,
+does not qualify. In dry-run mode, a simulated opening qualifies for a
+simulated recovery.
+
+### Webhook requests
+
+Vigilo sends `X-Vigilo-Event-Id` with every request. Use this stable ID to
+deduplicate retries at the receiver. A webhook configured with `GET` sends
+no body. Both `POST` and `PUT` send JSON like this opening event.
+
+```json
+{
+  "event_id": "incident:42:open:ops_hook",
+  "event": "open",
+  "occurred_at_ms": 1800000000000,
+  "incident": {
+    "id": 42,
+    "check_id": "homepage",
+    "check_name": "Homepage",
+    "source": "server",
+    "state": "firing",
+    "opened_at_ms": 1800000000000,
+    "recovered_at_ms": null,
+    "consecutive_failures": 3,
+    "consecutive_successes": 0,
+    "reason": "unexpected_response",
+    "status_code": 503,
+    "detail": "unexpected HTTP status 503"
+  }
+}
+```
+
+The event is `open`, `reminder` or `recover`. Timestamps are Unix milliseconds.
+A recovery includes `recovered_at_ms`. Store credentials in files or systemd
+credentials and reference them through `header_secrets` or `query_secrets`.
+Use HTTPS for requests carrying secrets.
+
+Header names must be unique regardless of case. Header names and secret
+prefixes each have a 64-byte limit. Plain values take 1–1,024 bytes.
+Use 1–64 ASCII letters, digits or `-_.` for each query secret key.
+
+HTTP header values may contain horizontal tabs. Other ASCII control
+characters, including DEL, are invalid. Vigilo checks plain headers when
+it validates configuration and checks header secrets and ntfy bearer tokens
+when the server starts.
+
+### Retries and restarts
+
+A 2xx response succeeds. Notifications retry transient network failures and
+HTTP 408, 429 and 5xx responses. The delay doubles from `initial_backoff` up
+to `max_backoff`. Neither notifications nor automations follow redirects.
+
+The initial request counts toward `max_attempts`. Vigilo reserves each attempt
+before sending. If the server stops before saving the result, the next start
+records an `interrupted` attempt with unknown outcome. The receiver may already
+have acted on it. Only notifications with budget left can resume.
+
+Changing a webhook's method, URL, headers or resolved header or query secrets
+fails its pending notifications at restart. For ntfy, changing the base URL or
+topic has the same effect. Rotating only the ntfy bearer token preserves retries.
+
+### Cooldown and cancellation
+
+Cooldown is measured from the event time, separately for each destination ID,
+resolved target, check and event kind. Changing a webhook’s method, URL,
+headers or resolved secrets starts a separate cooldown window, even if the
+ID stays the same. For ntfy, the base URL and topic identify the target.
+Vigilo ignores trailing slashes on the base URL. Adding or removing them
+preserves retries, paired recoveries and cooldowns, as does rotating only
+the bearer token.
+
+For example, with `cooldown = "5m"`, another opening
+within five minutes of a pending or sent opening is suppressed. A recovery
+has its own cooldown. A failed notification does not start a cooldown.
+
+Recovery cancels queued openings, reminders and automations. A new outage cancels
+queued recoveries for that check. If an obsolete request is still in flight,
+a newer event within its cooldown can wait for the result. Success suppresses
+the waiting event. Failure or restart releases it if it is still relevant.
+A blocked reminder leaves the previous reminder's retry schedule intact.
+
+Automations make **at most one attempt per opening**. An automation already in flight
+can finish after recovery. Vigilo retries saving its result without repeating
+the request. On restart, queued automations become `abandoned` and automations whose
+results were never saved become `uncertain`.
+
+## Test a notification
+
+Replace `team` with a configured notification ID. Run the CLI as a user
+who can read that destination’s secrets. This sends a real request unless
+dry-run mode is enabled. Test against a disposable receiver first.
+
+```sh
+vigilo notification test team /etc/vigilo/vigilo.toml
+```
+
+With `server.actions.dry_run` enabled the command sends nothing. Otherwise
+it sends one request with `X-Vigilo-Test: true` and a unique event ID. A
+POST or PUT webhook receives `event = "test"` and `event_id`. A GET has no body.
+The ntfy title is `[TEST] Vigilo`. The command never triggers automations,
+creates incidents, reads history or schedules retries. A reader token
+with the `actions` scope only grants access to monitoring reads.

@@ -1,10 +1,13 @@
 # hk excludes target and .arbitre from file selection, but the scanner walks the whole tree.
 prefilter = '''attributes.path matches "(^|/)([.]git|[.]arbitre|target)/"'''
 
-# ignore only the known fixtures, type annotation and credential file path.
+# ignore only the known fixtures, type annotation and Nimbus page hashes.
 filter = '''
 let path = attributes.path;
 let value = finding.secret;
+(finding.rule_id == "generic-api-key" && value matches "^[a-f0-9]{64}$" &&
+  (path matches "^[.]/site/([.]astro/nimbus|dist/_nimbus)/pages/index-[a-f0-9]{64}[.]json$" ||
+   path matches "^[.]/site/[.]nimbus/cache/page-assets/(catalog|(assets/index-|matches/|versions/)[a-f0-9]{64})[.]json$")) ||
 (finding.rule_id == "generic-credential-uri" &&
   path == "./src/config/parse.test.lis" && value in ["example-secret", "secret"]) ||
 (finding.rule_id == "generic-password" && (
@@ -12,8 +15,7 @@ let value = finding.secret;
   (path == "./tests/assets.integration.test.ts" && value == "dashboard-admin-secret") ||
   (path == "./tests/server.integration.test.ts" && value == "integration-test-password") ||
   (path == "./src/server/auth.test.lis" && value == " pebbles:lantern:fen ") ||
-  (path == "./src/server/auth.lis" && value == "Slice<byte>") ||
-  (path == "./site/src/content/docs/reference/configuration.md" && value == "/run/secrets/vigilo-admin")
+  (path == "./src/server/auth.lis" && value == "Slice<byte>")
 ))
 '''
 

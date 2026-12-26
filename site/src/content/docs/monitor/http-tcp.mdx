@@ -1,0 +1,77 @@
+---
+title: HTTP and TCP checks
+description: Check a site's HTTP response or test whether a host accepts TCP connections from the Vigilo server.
+---
+
+Run the check from the network your visitors or clients use. If Vigilo
+runs behind the same private gateway as the site, an internal address
+can stay reachable through a public outage.
+
+## Choose what should count as up
+
+Add these tables to the server configuration. Replace the URL and SSH
+address with endpoints you operate. If you already have a `homepage`
+check, edit its table in place to keep its history.
+
+```toml
+[server.checks.homepage]
+url = "https://example.com/"
+name = "Homepage"
+group = "public"
+link = "https://status.example.org/"
+interval = "1m"
+timeout = "5s"
+expected_status = [200]
+follow_redirects = false
+
+[server.checks.ssh]
+address = "192.0.2.10:22"
+interval = "30s"
+timeout = "2s"
+```
+
+**Homepage** has five seconds to return HTTP 200. A redirect to a login
+page fails this check, even if the login page itself works.
+Use `follow_redirects = true` to check the final response instead. To
+accept any 2xx response, omit `expected_status`. The optional `link`
+gives the operator somewhere to go when the check fails.
+
+**ssh** passes if a TCP handshake completes within two seconds. An open
+port can still reject logins. Use a [script](/monitor/scripts/) to check
+a condition on the SSH host itself.
+
+## Apply the checks
+
+On standalone Linux, run `vigilo config check /etc/vigilo/vigilo.toml`
+with your actual configuration path, then restart the server.
+
+On NixOS, set the same options in `services.vigilo.server.settings.checks`.
+For example, to monitor just the port, add this declaration and
+[rebuild the server](/start/nixos/).
+
+```nix
+services.vigilo.server.settings.checks.ssh = {
+  address = "192.0.2.10:22";
+  interval = "30s";
+  timeout = "2s";
+};
+```
+
+## Read the first samples
+
+Open **Checks** and select the check. Allow for `startup_grace` and
+the staggered start of probes. A blank history during startup doesn't
+tell you whether the target is reachable.
+
+| Failure reason | Where to look first |
+| --- | --- |
+| `dns` | Resolve the target name from the server. |
+| `connect` | Check the listening socket, routing and firewall. |
+| `tls` | Inspect the hostname, certificate chain and server clock. |
+| `timeout` | Compare the time limit with recent response times. |
+| `unexpected_response` | Compare the HTTP status and redirect policy with the endpoint's behavior. |
+| `error` | Read the diagnostic recorded with the sample. |
+
+If several checks go stale together, look at [server readiness](/operate/readiness/)
+and the [probe concurrency limit](/reference/server/) before increasing
+individual timeouts.

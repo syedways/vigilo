@@ -1,0 +1,102 @@
+---
+title: Deploy on NixOS
+description: Install a loopback server on NixOS, give it an admin password and verify the first HTTP check.
+---
+
+This guide uses an existing flake-based NixOS configuration on x86-64 Linux.
+You'll need permission to rebuild the server and a URL it can reach.
+
+## Import the module
+
+In `flake.nix`, add `vigilo` to your inputs and the arguments to `outputs`.
+Add `vigilo.nixosModules.default` to the host's `modules`. Keep your existing
+inputs, modules and host name. This example uses `my-host`.
+
+```nix
+{
+  inputs = {
+    nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
+    vigilo.url = "github:syedways/vigilo";
+  };
+
+  outputs = { nixpkgs, vigilo, ... }: {
+    nixosConfigurations.my-host = nixpkgs.lib.nixosSystem {
+      modules = [
+        ./configuration.nix
+        vigilo.nixosModules.default
+      ];
+    };
+  };
+}
+```
+
+## Set an admin password
+
+Keep the password out of Git and the Nix store. On the server, have your
+secrets manager write a unique password to `/run/secrets/vigilo-admin`,
+owned by `root:root` with mode `0600`. Use one line with at least six characters.
+`/run` is temporary, so provision the file before `vigilo-server.service` starts
+on every boot.
+
+If you manage secrets by hand, use a persistent location instead. For a new
+installation, run the following on the server and enter the password in the
+editor. Use `/var/lib/vigilo-secrets/admin` for `passwordFile` below.
+
+```sh
+sudo install -d -m 0700 /var/lib/vigilo-secrets
+sudo -e /var/lib/vigilo-secrets/admin
+sudo chmod 0600 /var/lib/vigilo-secrets/admin
+```
+
+## Enable the server and check
+
+Add this block inside the attribute set in `configuration.nix`. Replace
+`https://example.com/` with your site's final URL. The server checks it
+at startup and once a minute after that.
+
+```nix
+services.vigilo.server = {
+  enable = true;
+  admin.passwordFile = "/run/secrets/vigilo-admin";
+  settings = {
+    admin.username = "admin";
+    checks.homepage = {
+      url = "https://example.com/";
+      interval = "1m";
+    };
+  };
+};
+```
+
+From the flake directory on the server, replace `my-host` with the name in
+`nixosConfigurations` and apply the configuration.
+
+```sh
+sudo nixos-rebuild switch --flake .#my-host
+systemctl is-active vigilo-server
+```
+
+The module runs `vigilo config check` on the generated TOML during the build.
+At startup, systemd loads the password as a credential. If the unit doesn't
+report `active`, run `sudo journalctl -u vigilo-server -b -n 50`. For a
+credential error, check the file path and whether the file existed at startup.
+
+## Verify the result
+
+The server listens on `127.0.0.1:8080` and keeps its database in
+`/var/lib/vigilo`. On the server, open [the dashboard](http://127.0.0.1:8080/).
+For a remote server, run this on your workstation with your SSH destination
+in place of `my-host`. Leave the connection open and use
+[the forwarded dashboard](http://127.0.0.1:8081/).
+
+```sh
+ssh -N -L 8081:127.0.0.1:8080 my-host
+```
+
+Sign in as `admin` and open **Checks** → **homepage**. Expect **Up** for
+a 2xx response. If you see a redirect, change the URL or set
+`follow_redirects = true;` inside `checks.homepage` and rebuild.
+
+To collect results from another machine, [connect an agent](/monitor/machines/)
+for heartbeats or [describe a source](/reference/source-plans/) for jobs
+and local checks.

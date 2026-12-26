@@ -1,0 +1,51 @@
+---
+title: Silence actions during maintenance
+description: Suppress notifications and automations for selected checks while preserving monitoring history.
+---
+
+A maintenance silence lets you inspect results and incidents during a
+deployment without sending an alert or starting an automation for each
+failure.
+
+## Schedule a window
+
+Replace the check ID, dates and reason. The example uses UTC, starting
+at 01:00 inclusive and ending at 02:00 exclusive. Without `starts_at`,
+the silence applies immediately.
+
+**Keep the selection explicit.** Omitting both `checks` and `groups` or
+leaving both empty silences every check. If you provide both lists,
+matching either one is enough.
+
+```toml
+[server.silences.upgrade]
+checks = ["homepage"]
+starts_at = "2027-01-12T01:00:00Z"
+ends_at = "2027-01-12T02:00:00Z"
+reason = "Web server upgrade"
+```
+
+On NixOS, declare the same settings on the server.
+
+```nix
+services.vigilo.server.settings.silences.upgrade = {
+  checks = [ "homepage" ];
+  starts_at = "2027-01-12T01:00:00Z";
+  ends_at = "2027-01-12T02:00:00Z";
+  reason = "Web server upgrade";
+};
+```
+
+Keep the reason on one line and omit secrets. Incident readers can see it.
+[Apply the change](/operate/reload/) before maintenance begins.
+
+## Check the result
+
+During maintenance, inspect **Incidents** for the affected checks. Compare
+the suppression reason with the configured window. Check pending or
+in-flight deliveries separately before starting work.
+
+After the window, review any open incidents. An opening suppressed by a
+silence won’t generate a matching recovery for a destination subscribed
+to both events. A recovery-only subscription is evaluated independently.
+To end a window early, remove its table and apply the change again.

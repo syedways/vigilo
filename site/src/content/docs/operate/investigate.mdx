@@ -1,0 +1,36 @@
+---
+title: Investigate an incident
+description: Reconstruct an outage from check results and transitions, then trace delivery to the receiver.
+---
+
+Suppose `homepage` returned HTTP 503 and the site is working again. Start
+with **Incidents** to see what happened while it was down.
+
+1. Enter `homepage` in **Filter by exact check ID**. Choose **All states**
+   so you’ll also find recovered outages. Select **Apply filters**.
+2. Select the incident matching the outage time. Copy the page URL to
+   share that selection with another admin.
+3. Compare **Opened**, **Last success** and **Last evidence**. Under
+   **Transitions**, look for the first transition to **Open** and the
+   HTTP status recorded with it. The first failure may have happened
+   [several checks earlier](/concepts/incidents/).
+4. Follow **Find check** to compare **History** with the transition times.
+   A 503 means the endpoint answered. For a timeout, investigate the path
+   from the machine running the probe.
+
+## Trace an alert
+
+Expand the notification’s attempt count. Compare each request with the
+receiver’s log using `X-Vigilo-Event-Id`. A retry uses the same ID.
+A successful HTTP response tells you the receiver accepted the request.
+Check the next step in the delivery chain if nobody got the message.
+
+If there’s no attempt, check the destination filters, dry-run mode,
+[maintenance window](/notify/silences/), dependency and cooldown.
+A quick recovery can cancel a queued opening before the first attempt.
+A destination subscribed to both events then skips the recovery too.
+
+Inspect automation outcomes separately. **Check the receiver before
+intervening** if an automation is `uncertain`. It may have performed the
+action even though Vigilo has no confirmed result. See
+[incident automations](/notify/automations/) for a rehearsal with a test receiver.

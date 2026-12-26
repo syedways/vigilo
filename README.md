@@ -1,21 +1,36 @@
 # Vigilo
 
-Vigilo is a self-hosted infrastructure monitor. It checks HTTP and TCP
-availability and response times, tracks when agents last reported, and serves an
-embedded live dashboard (with status or configured-group views, check
-drill-down charts, and diagnostics) alongside a monitoring API. The server and
-agent share one binary, use TOML configuration, and the server stores results
-in SQLite.
+Vigilo is a self-hosted monitor for Linux. Check websites and TCP ports,
+track machine heartbeats and find out when a scheduled backup fails or
+stops reporting. The server keeps history in SQLite and serves a live
+dashboard and a [monitoring API](https://vigilo.syed.page/reference/monitoring-api/).
+One binary includes the server, agent and command-line tools.
 
-[Get started on NixOS](https://vigilo.syed.page/docs/introduction/)
-or [try Vigilo locally](https://vigilo.syed.page/docs/try-locally/) in a temporary Nix shell.
-Both guides use Nix on `x86_64-linux`.
+## Get started
 
-Use [built-in checks](https://vigilo.syed.page/docs/run-on-nixos/#schedule-local-checks)
-for units, files and mounts. For custom conditions,
-[schedule a script](https://vigilo.syed.page/docs/run-on-nixos/#schedule-a-script)
-on the host and use its exit status. For example, test that a backup index
-is nonempty.
+[Try Vigilo locally](https://vigilo.syed.page/start/try-locally/) on a trusted
+machine. Anyone on the machine can read this demo without a password.
+With Nix and flakes enabled on x86-64 Linux, open a temporary shell and start the server.
+
+```sh
+nix shell github:syedways/vigilo
+vigilo demo
+```
+
+Open <http://127.0.0.1:8080/> and select **Checks** → **homepage**. Press Ctrl+C
+to stop it and remove the temporary database.
+
+To keep your results, [monitor a website on Linux](https://vigilo.syed.page/start/first-website/)
+or [deploy on NixOS](https://vigilo.syed.page/start/nixos/).
+
+## Monitor a host
+
+[Connect an agent](https://vigilo.syed.page/monitor/machines/) to track
+contact with a machine. For more detail, [describe a source](https://vigilo.syed.page/reference/source-plans/)
+to monitor systemd services, files, mounts and scheduled jobs.
+
+For a condition you can express as a command, [schedule a script](https://vigilo.syed.page/monitor/scripts/).
+This NixOS check tests whether a backup index is nonempty.
 
 ```nix
 services.vigilo.checks.nonempty = {
@@ -26,9 +41,6 @@ services.vigilo.checks.nonempty = {
 
 Script checks run offline under separate accounts. Connect a source to
 queue one health result per scheduled run.
-
-See [Using the HTTP API](https://vigilo.syed.page/reference/http-api/)
-to read monitoring results from your own tools.
 
 ## Development
 
@@ -42,7 +54,7 @@ mise run dev
 Open <http://127.0.0.1:8080/>. The dashboard starts empty because
 [`vigilo.dev.toml`](vigilo.dev.toml) defines no checks. It also turns off
 authentication and listens only on loopback. To explore a populated loopback
-instance with synthetic HTTP/TCP checks and agents, run:
+instance with synthetic HTTP/TCP checks and agents, run the demo task.
 
 ```sh
 mise run dev:demo
@@ -67,16 +79,17 @@ Run `mise run verify` before submitting changes. After changing monitoring
 routes or response types, run `mise run openapi` first and review the
 generated `site/public/openapi.json`.
 
-Run `nix build -L --no-link .#capacity-emulated` to measure resource use and
+Run `nix build --no-link .#capacity-emulated` to measure resource use and
 test full-disk recovery in a disposable VM. The drill also advances the guest
 clock by eight days, interrupts cleanup and measures WAL size and free space
 as the server resumes and drains the backlog.
 
-Run `nix build -L --no-link .#observer-emulated` to rehearse independent
+Run `nix build --no-link .#observer-emulated` to rehearse independent
 observer outage detection, reminders, recovery and dry-run promotion across two
 disposable VMs.
 
 ### Preview the docs
 
 Run `mise run docs:preview` and open <http://localhost:8787/>. The Markdown source
-lives in [`site/src/content/docs/`](site/src/content/docs/).
+lives in [`site/src/content/docs/`](site/src/content/docs/). See the
+[writing guide](site/CONTRIBUTING.md) for examples and validation.

@@ -1,0 +1,155 @@
+---
+title: Custom scripts
+description: Run an isolated check when a built-in check can't answer your question.
+---
+
+A [file check](/monitor/files-and-mounts/) can tell you when a backup
+index changed. To verify that it also contains data, run a script on
+the machine that owns the index. Start with the local result before
+configuring reporting.
+
+## Choose the input
+
+Use a trusted regular file on the root filesystem. The root supervisor
+can copy files the script's account couldn't otherwise read. Keep secrets
+out of the input, script, arguments and Nix store.
+
+On a test machine, create a sample file only if the path is unused.
+
+```sh
+sudo mkdir -p /data/backup
+sudo sh -C -c 'printf "%s\n" snapshot > /data/backup/index'
+```
+
+The launcher needs `vm.panic_on_oom = 0` and the
+[required isolation controls](/reference/local-checks/). It won't change
+this host setting. It runs the script offline under an unprivileged
+account, with a private scratch directory, declared programs and read-only
+copies of the inputs.
+
+## Install on standalone Linux
+
+On x86-64 Linux with systemd, follow
+[Install a standalone script](/reference/local-checks/#install-a-standalone-script)
+to package the check and its static shell. The script's entire test is
+`[ -s /data/backup/index ]`. After installation, run
+`sudo vigilo check run nonempty`.
+
+An exit code of 0 means healthy. Any other normal exit means unhealthy.
+A missing input prevents launch, producing an unavailable result.
+For a standalone reporting timer, use a dedicated source and the
+installed `check.toml` when [generating units](/reference/source-plans/#install-systemd-units).
+
+## Schedule on NixOS
+
+Add this declaration to a host with the [Vigilo module](/start/nixos/).
+
+```nix
+services.vigilo.checks.nonempty = {
+  script = "[[ -s /data/backup/index ]]";
+  readOnlyPaths = [ "/data/backup/index" ];
+};
+```
+
+Replace `my-host` with the host's flake configuration name.
+Rebuild, start the check once and read the result.
+
+```sh
+sudo nixos-rebuild switch --flake .#my-host
+sudo systemctl start vigilo-check-nonempty.service
+systemctl list-timers vigilo-check-nonempty.timer
+sudo journalctl -u vigilo-check-nonempty.service -n 10
+```
+
+Look for `"status":"healthy"`. On the disposable test file, try an empty
+index. Expect the unit to fail with `"status":"unhealthy"`. Restore the
+sample and start the unit again to verify recovery.
+
+The timer waits five minutes after boot and after each run, plus a stable
+delay of up to two seconds. To change the interval, set `interval = "1m";`.
+The `timeout` defaults to `10s` and must fit within the interval. Use
+whole seconds, minutes or hours. Manual and scheduled runs share eight
+slots per host until cleanup finishes. A scheduled run waits up to five
+seconds for capacity within its timeout. If the host refuses a run,
+check the unit journal.
+
+## Supply a command or package
+
+The module runs inline Bash with `set -euo pipefail`. For an existing
+script, set `script = builtins.readFile ./backup.sh;` and list its tools,
+for example `runtimeInputs = [ pkgs.jq ];`.
+
+To share a TOML declaration with Nix, supply the program separately.
+Choose one declaration per check ID.
+
+```toml title="checks.toml"
+[checks.nonempty]
+command = ["/bin/test", "-s", "/data/backup/index"]
+read_only_paths = ["/data/backup/index"]
+```
+
+```nix
+services.vigilo.checks.nonempty =
+  (builtins.fromTOML (builtins.readFile ./checks.toml)).checks.nonempty
+  // { runtimeInputs = [ pkgs.coreutils ]; };
+```
+
+Here `/bin/test` resolves inside the check's runtime. You can also
+set `command = [ "${pkgs.coreutils}/bin/test" "-s" "/data/backup/index" ];`
+in Nix with the same `readOnlyPaths`. The launcher supplies the program
+and its Nix dependencies.
+
+For a package that provides its own check, try the bundled
+[Python collector](/reference/integration-protocol/) with the `vigilo`
+flake input in scope.
+
+```nix
+services.vigilo.checks.sample =
+  let collector = pkgs.callPackage "${vigilo}/site/src/examples/integrations/python" { };
+  in collector.check;
+```
+
+## Report script results
+
+Move the NixOS declaration into a [source plan](/reference/source-plans/#use-one-plan-on-nixos).
+This example allows ten minutes between reports from a five-minute check.
+
+```nix
+plan = vigilo.lib.mkPlan {
+  sources.nas = {
+    serverUrl = "https://monitor.example.org";
+    tokenFile = "/run/secrets/vigilo-nas";
+    checks.nonempty = {
+      script = "[[ -s /data/backup/index ]]";
+      readOnlyPaths = [ "/data/backup/index" ];
+      reportWithin = "10m";
+    };
+  };
+};
+```
+
+Apply the plan's server settings and provision the token on both hosts.
+On the source, replace the local declaration with these settings.
+
+```nix
+services.vigilo.checks = plan.scripts.nas;
+services.vigilo.reporters.nas = plan.reporters.nas;
+```
+
+Look for `nas-nonempty` in **Sources**. The local command still uses
+`nonempty`. Both successful and failed units trigger delivery. Only
+delivery reads the token. The server receives a single aggregate
+outcome, even if the script defines [structured outputs](/reference/integration-protocol/).
+
+## Recover or retire a check
+
+If delivery stalls, [inspect the queue](/operate/queues/) and fix the
+cause. The execution journal can hold 256 pending reports per source.
+Once full, it refuses new connected runs. Run `sudo vigilo check recover`
+to forward up to 16 results per pass within a one-second budget.
+Retries preserve the run IDs and observation times.
+
+Before removing the check, stop `vigilo-check-nonempty.timer` and wait
+for any active run to finish. Repeat recovery until it succeeds, then
+drain the source queue. Keep the reporter account, credentials and
+server binding until both drains finish.

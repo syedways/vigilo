@@ -1,0 +1,20 @@
+---
+interface Props {
+  view: "check" | "incident";
+  alt: string;
+}
+
+const { view, alt } = Astro.props;
+const check = view === "check";
+---
+
+<figure class="dashboard-picture">
+  {["light", "dark"].map((mode) => (
+    <picture data-theme={mode}>
+      {check && <source media="(max-width: 40rem)" srcset={`/demo/phone-${mode}.webp`} width="448" height="1006" />}
+      <img src={`/demo/${view}-${mode}.webp`} alt={alt} width={check ? 1152 : 640} height={check ? 740 : 654}
+        loading={check ? "eager" : "lazy"} />
+    </picture>
+  ))}
+  {Astro.slots.has("default") && <figcaption><slot /></figcaption>}
+</figure>

@@ -56,8 +56,8 @@ jobs:
       - name: Install dependencies
         run: mise exec -- aube -C site ci --ignore-scripts --disable-global-virtual-store
 
-      - name: Build the site
-        run: mise run docs build
+      - name: Build and validate the site
+        run: mise run docs check
         env:
           ASTRO_TELEMETRY_DISABLED: "1"
 
@@ -67,6 +67,7 @@ jobs:
         with:
           name: docs-${{ github.run_attempt }}
           path: site/dist/
+          include-hidden-files: true
           if-no-files-found: error
           retention-days: 1
 

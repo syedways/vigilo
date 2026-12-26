@@ -1,95 +1,286 @@
-.page:has(.vigilo-name) {
-  --vigilo-green: #70eca1;
-  --vigilo-wash: #263750;
-  --vigilo-tint: #1a2726;
-  background:
-    radial-gradient(ellipse at 78% 26%, var(--vigilo-wash), transparent 62%),
-    linear-gradient(155deg, var(--vigilo-tint), var(--sl-color-bg) 74%);
+.vigilo-home {
+  --green: #16744d;
+  --soft: #f3f7f3;
+  --ink: #112b44;
+  --body: #47605c;
+  --rule: #d8e2dc;
+  width: min(68rem, 91%);
+  margin: 0 auto;
+  padding-bottom: 6rem;
+  color: var(--ink);
+  line-height: 1.6;
 }
 
-:root[data-theme="light"] .page:has(.vigilo-name) {
-  --vigilo-green: #18703e;
-  --vigilo-wash: #e3edf9;
-  --vigilo-tint: #eff7f3;
+[data-mode="dark"] .vigilo-home {
+  --green: #8edeb3;
+  --soft: #1b2b25;
+  --ink: #edf6f1;
+  --body: #bdcec6;
+  --rule: #354a41;
 }
 
-.vigilo-name,
-.vigilo-headline {
-  display: block;
-  letter-spacing: -0.04em;
-}
-
-.vigilo-name {
-  margin-block-end: 0.875rem;
-  color: var(--vigilo-green);
-  font-size: clamp(3.75rem, 9vw, 7rem);
-  line-height: 0.95;
-}
-
-.vigilo-headline {
-  font-size: clamp(2rem, 4.5vw, 3.625rem);
-  line-height: 1.05;
+.vigilo-home :where(h1, h2) {
+  font-weight: 630;
+  letter-spacing: -0.055em;
+  line-height: 1.08;
   text-wrap: balance;
 }
 
-.hero:has(.vigilo-name) .tagline {
-  max-inline-size: 34ch;
+.vigilo-home h1 {
+  font-size: clamp(2.8rem, 6vw, 4.8rem);
+  padding-top: clamp(3.5rem, 6vw, 5rem);
+  text-align: center;
 }
 
-.hero:has(.vigilo-name) > .hero-html {
-  display: grid;
-  place-items: center;
-  width: min(75%, 15rem);
-  aspect-ratio: 1;
+.vigilo-home h1 em {
+  display: inline-block;
+  color: var(--green);
+  font-family: Georgia, "Times New Roman", serif;
+  font-weight: 400;
+  letter-spacing: -0.045em;
 }
 
-.hero:has(.vigilo-name) > .hero-html img {
-  width: 84%;
+.vigilo-home h2 {
+  font-size: clamp(2.1rem, 4vw, 3rem);
+  margin: 0 0 1.25rem;
+}
+
+.vigilo-home .intro {
+  padding-bottom: clamp(2.5rem, 4vw, 4rem);
+  text-align: center;
+}
+
+.vigilo-home .intro > p {
+  font-size: clamp(1.075rem, 1.75vw, 1.3rem);
+  line-height: 1.5;
+  letter-spacing: -0.02em;
+  max-width: 39rem;
+  margin: 1.35rem auto 2rem;
+  color: var(--body);
+  text-wrap: pretty;
+}
+
+.vigilo-home .intro nav p {
+  display: flex;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 0.8rem;
+}
+
+.vigilo-home .intro nav a {
+  display: inline-flex;
+  align-items: center;
+  gap: 1rem;
+  border: 1px solid var(--rule);
+  border-radius: 0.6rem;
+  padding: 0.75rem 1.25rem;
+  font-weight: 550;
+  line-height: 1.35;
+}
+
+.vigilo-home .intro nav a:first-child {
+  background: var(--green);
+  border-color: var(--green);
+  color: var(--nb-background);
+}
+
+.vigilo-home .intro nav a:first-child::after,
+.vigilo-home .story a::after {
+  content: "→" / "";
+}
+
+.vigilo-home .intro nav a:hover {
+  border-color: currentColor;
+}
+
+.vigilo-home .intro nav a:first-child:hover {
+  background: var(--ink);
+}
+
+.vigilo-home picture {
+  display: block;
+}
+
+:root:not([data-mode="dark"]) .vigilo-home picture[data-theme="dark"],
+[data-mode="dark"] .vigilo-home picture[data-theme="light"] {
+  display: none;
+}
+
+.vigilo-home .dashboard-picture img {
+  width: 100%;
+  border-radius: 0.85rem;
   height: auto;
 }
 
-@media (min-width: 50rem) {
-  .hero:has(.vigilo-name) > .hero-html {
-    width: min(100%, 24rem);
+.vigilo-home > .dashboard-picture picture {
+  box-shadow: 0 1rem 3rem -1rem rgb(13 46 37 / 13%);
+  border: 1px solid var(--rule);
+  border-radius: 1.35rem;
+  padding: clamp(0.3rem, 1vw, 0.75rem);
+  background: var(--soft);
+}
+
+.vigilo-home > .dashboard-picture img {
+  border: 1px solid var(--rule);
+}
+
+.vigilo-home figcaption {
+  color: var(--body);
+  font-size: 0.875rem;
+  margin-top: 1.4rem;
+  text-align: center;
+}
+
+.vigilo-home :where(figcaption, .story) a {
+  color: var(--green);
+  text-decoration: underline;
+  text-underline-offset: 0.18em;
+}
+
+.vigilo-home .story {
+  display: grid;
+  grid-template-columns: 1fr 1.1fr;
+  align-items: center;
+  gap: clamp(2rem, 6vw, 6rem);
+  margin: clamp(4rem, 9vw, 8rem) auto;
+}
+
+.vigilo-home .story p {
+  color: var(--body);
+}
+
+.vigilo-home .story ol {
+  margin: 2rem 0 1.75rem 0.45rem;
+}
+
+.vigilo-home .story li {
+  padding: 0 0 1.5rem 1.65rem;
+  position: relative;
+}
+
+.vigilo-home .story li:not(:last-child)::before {
+  position: absolute;
+  content: "";
+  inset: 0.8rem auto -0.8rem 0;
+  border-left: 1px solid var(--rule);
+}
+
+.vigilo-home .story li:last-child {
+  padding-bottom: 0;
+}
+
+.vigilo-home .story li::after {
+  content: "";
+  position: absolute;
+  inset: 0.4rem auto auto -0.375rem;
+  width: 0.8rem;
+  height: 0.8rem;
+  background: #edb652;
+  border-radius: 50%;
+}
+
+.vigilo-home .story li:nth-child(2)::after {
+  background: #d45444;
+  border-radius: 0.125rem;
+}
+
+.vigilo-home .story li:last-child::after {
+  background: var(--green);
+}
+
+.vigilo-home .story li strong {
+  display: block;
+  color: var(--ink);
+  margin-bottom: 0.15rem;
+}
+
+.vigilo-home .story a {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.55rem;
+  font-weight: 570;
+}
+
+.vigilo-home .tasks ul {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  column-gap: 2.5rem;
+  margin-top: 2.5rem;
+}
+
+.vigilo-home .tasks a {
+  display: block;
+  height: 100%;
+  color: var(--body);
+  padding: 2rem 0;
+  border-top: 1px solid var(--rule);
+}
+
+.vigilo-home .tasks svg {
+  color: var(--ink);
+  width: 2.6rem;
+  stroke: currentColor;
+  fill: none;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  margin-bottom: 1rem;
+}
+
+.vigilo-home .tasks svg path:last-child {
+  stroke: var(--green);
+  stroke-width: 3;
+}
+
+.vigilo-home .tasks strong {
+  color: var(--ink);
+  display: block;
+  font-size: 1.2rem;
+  letter-spacing: -0.03em;
+  margin-bottom: 0.25rem;
+}
+
+.vigilo-home .tasks a:hover strong {
+  text-decoration: underline;
+  text-underline-offset: 0.18em;
+  color: var(--green);
+}
+
+@media (max-width: 52rem) {
+  .vigilo-home .story {
+    grid-template-columns: 1fr;
+    max-width: 38rem;
+  }
+
+  .vigilo-home .tasks ul {
+    grid-template-columns: repeat(2, 1fr);
   }
 }
 
-.hero:has(.vigilo-name) {
-  padding-block: clamp(1rem, 5vw, 4rem);
-}
+@media (max-width: 40rem) {
+  .vigilo-home > .dashboard-picture {
+    max-width: 28rem;
+    margin: 0 auto;
+  }
 
-.vigilo-guides {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr));
-  gap: 1.5rem;
-}
+  .vigilo-home .intro nav a {
+    padding-inline: 0.75rem;
+    gap: 0.5rem;
+    font-size: 0.925rem;
+  }
 
-.vigilo-guides a {
-  display: block;
-  margin: 0;
-  padding-block: 1rem;
-  border-top: 1px solid var(--sl-color-gray-5);
-  color: var(--sl-color-gray-2);
-  text-decoration: none;
-}
+  .vigilo-home .tasks ul {
+    grid-template-columns: 1fr;
+    margin-top: 1.6rem;
+  }
 
-.vigilo-guides strong {
-  display: flex;
-  justify-content: space-between;
-  margin-block-end: 0.5rem;
-  color: var(--sl-color-white);
-  font-size: 1.125rem;
-}
+  .vigilo-home .tasks a {
+    position: relative;
+    padding: 1.4rem 0 1.4rem 3.85rem;
+  }
 
-.vigilo-guides strong::after {
-  content: "→" / "";
-  color: var(--vigilo-green);
-}
-
-.vigilo-guides a:is(:hover, :focus-visible) {
-  border-color: var(--vigilo-green);
-}
-
-.vigilo-guides a:is(:hover, :focus-visible) strong {
-  color: var(--vigilo-green);
+  .vigilo-home .tasks svg {
+    position: absolute;
+    left: 0;
+  }
 }

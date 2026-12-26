@@ -1,43 +1,22 @@
 ---
-title: Script checks and collectors
-description: Define a check by command, test a script offline, or publish a reusable collector.
+title: Integration protocol
+description: Validate a script’s exit status or structured results and package a reusable collector.
 ---
 
-import { Code } from '@astrojs/starlight/components';
-import script from '../../../examples/integrations/bash/check.sh?raw';
-import bashConfig from '../../../examples/integrations/bash/checks.toml?raw';
-import collector from '../../../examples/integrations/python/check.py?raw';
-import pythonConfig from '../../../examples/integrations/python/checks.toml?raw';
-import packaging from '../../../examples/integrations/python/default.nix?raw';
-import manifest from '../../../examples/integrations/python/manifest.json?raw';
-import request from '../../../examples/integrations/python/request.json?raw';
-import response from '../../../examples/integrations/python/response.json?raw';
-
-Start with a [built-in check](/reference/local-checks/) for file freshness,
-mounts or systemd units. For example, check whether a backup index exists and
-was updated in the past day.
-
-```sh
-vigilo check file --expect present --max-age 24h /data/backup/index
-```
-
-For a job that already knows its outcome, use the
-[reporting CLI](/reference/reporting-cli/) when the job finishes.
-
-For a custom condition, [schedule a script on NixOS](/docs/run-on-nixos/#schedule-a-script)
-to run it on the host. Use the commands below to validate declarations and
-test results offline.
+Use `vigilo integration check` to validate saved evidence offline. To
+install or run a program, see [Custom scripts](/monitor/scripts/).
+The examples below use paths relative to your working directory.
 
 ## Check a script by exit status
 
 To check that the backup index is nonempty, use a Bash script and a
-declaration. Save each file at the path shown, or work from
+declaration. Save each download at the displayed path, or work from
 [`site/src/examples/integrations`](https://github.com/syedways/vigilo/tree/main/site/src/examples/integrations)
 in the matching checkout.
 
-<Code code={script} lang="bash" title="bash/check.sh" />
+<Render file="examples/bash-check" />
 
-<Code code={bashConfig} lang="toml" title="bash/checks.toml" />
+<Render file="examples/bash-config" />
 
 The command uses paths inside the check's runtime. Grant read access
 to the index separately. Validate the declaration and try two exit codes.
@@ -89,7 +68,7 @@ This selects the JSON protocol. Each output has a table of measurements.
 Use `outputs.ready = {}` for a state alone. The example below declares one
 output named `size` with a measurement named `length`.
 
-<Code code={pythonConfig} lang="toml" title="python/checks.toml" />
+<Render file="examples/python-config" />
 
 Vigilo uses the check name as the instance, includes every output in sorted
 order and generates the request. Optional `settings` values are strings.
@@ -99,24 +78,29 @@ the settings to standard output.
 The Python script counts the UTF-8 bytes in the message and marks an
 empty message unhealthy.
 
-<Code code={collector} lang="python" title="python/check.py" />
+<Render file="examples/python-check" />
 
 Build the [example package](#package-a-collector) with its own `six`
-dependency. If copying files, save `python/default.nix` and
-`python/manifest.json` from the sections below before running the pipeline.
+dependency. Run this example on x86-64 Linux with Nix flakes enabled,
+from `site/src/examples/integrations` in a Vigilo checkout. The build uses
+the revision of Nixpkgs pinned in the checkout.
 
 This Bash pipeline invokes the example program directly on your machine.
 Use only trusted test programs and synthetic inputs.
 
 ```bash
-nix-build -E 'with import <nixpkgs> {}; callPackage ./python {}'
-set -o pipefail
+set -eo pipefail
+pkg=$(nix build --no-link --print-out-paths --impure --expr '
+  let vigilo = builtins.getFlake (toString ../../../..);
+  in vigilo.inputs.nixpkgs.legacyPackages.x86_64-linux.callPackage ./python {}
+')
 vigilo integration request --config python/checks.toml |
-  result/bin/collector |
+  "$pkg/bin/collector" |
   vigilo integration check --config python/checks.toml --response -
 ```
 
-Test a complete response with every declared measurement. Even if the
+The validator should count one healthy result. Test a complete response
+with every declared measurement. Even if the
 request fits and each map has at most 64 entries, the full JSON response
 can exceed the 64 KiB limit, which includes whitespace.
 
@@ -131,7 +115,7 @@ The example package exposes `collector.check` when imported as `collector`
 in Nix. It includes the command, runtime dependency, sample settings
 and output declarations derived from its manifest.
 
-<Code code={packaging} lang="nix" title="python/default.nix" />
+<Render file="examples/python-package" />
 
 As a package author, validate the [manifest](#manifest) on its own or
 supply a saved [request](#request) and [response](#response) together.
@@ -145,7 +129,7 @@ vigilo integration check --manifest python/manifest.json \
 For a package declaring `exit-status`, use `--manifest PATH --exit-status N`.
 Choose one source of declarations, either `--manifest` or `--config`.
 
-## Protocol 1
+## Protocol version 1
 
 The collector protocol is versioned independently of the monitoring and
 reporting APIs. Each file holds one UTF-8 JSON object of at most 65,536 bytes
@@ -160,7 +144,7 @@ relationships across documents.
 
 ### [Manifest](/integration/v1/manifest.json)
 
-<Code code={manifest} lang="json" title="python/manifest.json" />
+<Render file="examples/python-manifest" />
 
 `id` is a namespace and name separated by a period. `protocol.min` and
 `protocol.max` are inclusive positive versions and must include 1.
@@ -179,20 +163,18 @@ for finite binary64 values. Use the same type for both bounds and readings.
 - `json` requires a request on standard input, a normal exit of 0 and a
   response on standard output. Reserve standard error for local diagnostics.
 
-A timeout, signal, launch failure or invalid response supplies no valid
-observation. Only use `--exit-status` for a confirmed normal exit. A shell
-may translate a signal into a number in the same range.
+A timeout, signal, launch failure or invalid response supplies no valid observation.
 
 ### [Request](/integration/v1/request.json)
 
-<Code code={request} lang="json" title="python/request.json" />
+<Render file="examples/python-request" />
 
 Send `protocol` 1, a local `instance` ID, a `settings` map of IDs to strings
 and an `outputs` list naming each declared output exactly once.
 
 ### [Response](/integration/v1/response.json)
 
-<Code code={response} lang="json" title="python/response.json" />
+<Render file="examples/python-response" />
 
 Return `protocol` 1 and a `results` map covering exactly those outputs.
 Each result may include a short `reason` ID. For a `state` of `healthy`

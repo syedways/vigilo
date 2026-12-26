@@ -1,0 +1,60 @@
+---
+title: Diagnose a missing report
+description: Find out whether a backup failed, never ran, or left a result in its local queue.
+---
+
+When a backup report is overdue, check the server first. Then trace the
+result back to the machine that runs the backup. These examples use the
+`backup` check on source `nas`.
+
+## Check the deadlines
+
+In **Sources**, search for `nas` and choose **All**. Look at the `backup`
+row. Compare **Report due** and **Success due** with the current time.
+
+| What you see | What to check |
+| --- | --- |
+| **Success overdue** with a recent **Observed** time | Read **Outcome** and **Evidence**. The job may be failing or skipping runs. |
+| **Missing report** | Check whether the scheduler started the job and whether the sender delivered its result. |
+| Both warnings | Restore reporting, then verify a fresh successful run. |
+| **No current result** | Verify the configured check ID, source and first scheduled run. |
+
+**Last delivery** applies to the whole source. Another check on `nas` can
+keep that time current while the backup is missing. If several sources
+stop advancing together, [check the server’s readiness](/operate/readiness/).
+
+## Check the sender
+
+On `nas`, compare the last scheduled run with **Latest run** and **Observed**.
+For a [systemd job](/monitor/jobs/) named `backup.service`, inspect
+the unit and its journal. Replace the name with your own unit.
+
+```sh
+systemctl status backup.service
+sudo journalctl -u backup.service --since yesterday
+```
+
+If the job never ran, check its timer and start conditions. If it finished,
+look for the completion handler in `systemctl cat backup.service`.
+Read the [recorder and delivery logs](/monitor/jobs/#verify-the-next-run), then
+[inspect the queue](/operate/queues/).
+
+On NixOS, check the delivery timer and service. Substitute your source ID
+for `nas`. For scheduled local observations, also check
+`vigilo-collect-nas.service`.
+
+```sh
+systemctl status vigilo-deliver-nas.timer
+sudo journalctl -u vigilo-deliver-nas.service --since yesterday
+```
+
+If the queue is empty, verify that the producer wrote to that same file.
+For a custom script, inspect the supervisor journal and run
+`sudo vigilo check recover` to finish forwarding durable results.
+
+## Confirm recovery
+
+Wait for the next real run. Verify its ID and observation time under
+**Sources** and check that **Last success** advances. A delayed delivery
+can carry an old observation. It may leave a [deadline](/concepts/deadlines/)
+overdue. Check **Incidents** for the required number of fresh successes.

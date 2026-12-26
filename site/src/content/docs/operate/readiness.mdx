@@ -1,0 +1,47 @@
+---
+title: Check server readiness
+description: Distinguish an HTTP listener from a monitor that can write to storage and keep up with scheduled work.
+---
+
+Probe the running server from a machine that can reach it. Replace the
+loopback origin with your own if needed. Both endpoints accept unauthenticated
+GET requests and return `200` with the body `ok` on success.
+
+```sh
+curl -i http://127.0.0.1:8080/healthz
+curl -i http://127.0.0.1:8080/readyz
+```
+
+`/healthz` checks whether the HTTP server can respond. If it succeeds but
+`/readyz` returns `503` with `not ready`, investigate storage and scheduled
+work. Neither request waits for a database connection.
+
+## Find the delayed work
+
+Sign in as an admin and expand **Monitor** on **Overview**, or request
+[readiness details](api.ref:api:getReadiness). The API returns HTTP 200
+even when `ready` is false. It rejects reader tokens of every scope and
+returns 403 when `auth = "none"`. The dashboard omits these diagnostics
+without access.
+
+Check `sampled_at_ms` first. By default the server waits five seconds
+between storage checks and allows 15 seconds of grace.
+
+| Field | What to investigate |
+| --- | --- |
+| `storage` | A failed write reports `failed`. An old successful sample becomes `stale` after the grace period. Check write permissions, free space and competing writers. |
+| `overdue_probes` | HTTP or TCP probes missed their next result. A recorded failure still counts as progress. |
+| `evaluation_overdue` | The deadline evaluator hasn’t completed a successful pass within the grace period. |
+| `overdue_reports` | Deadlines still awaiting processing beyond the grace period. A missing report that Vigilo has processed doesn’t affect readiness. |
+| `actions` | Backlog and last recorded notification attempt across all destinations. A delivery failure alone leaves the server ready. |
+
+The storage probe writes to one reusable row at startup and on each check.
+When the write fails, `actions` and `overdue_reports` are null. A server
+without a database reports `unused` and stays ready.
+
+For the first probe, allow for the startup delay and stagger. Later runs
+get one interval from the last committed result. Each run also gets its
+configured timeout and `server.readiness.grace` for scheduling delays.
+
+Use an [independent observer](/notify/independent-monitoring/) to detect
+loss of the whole server or its network.

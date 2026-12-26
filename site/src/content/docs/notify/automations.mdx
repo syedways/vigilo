@@ -1,0 +1,96 @@
+---
+title: Run an incident automation
+description: Wake a host when its SSH check fails and handle an uncertain automation result.
+---
+
+Suppose a network device can wake a sleeping machine. Have Vigilo ask
+the device to wake the machine after three failed SSH probes. Use
+[ntfy](/notify/ntfy/) to tell you when the incident opens and recovers.
+
+Vigilo can retry notifications with a stable event ID. It makes **at most
+one automation attempt per opening** because another request could repeat
+the side effect.
+
+## Choose the trigger and receiver
+
+Only an opening for an explicitly listed check can trigger the request.
+Replace the SSH address, URLs and secret paths below. Use disposable
+receivers until you’ve tested the policy. Give the receiver a dedicated
+credential and protect the connection with HTTPS. If the device supports header authentication, prefer it to a query
+token that might appear in access logs.
+
+```toml
+[server.checks.host_ssh]
+address = "192.0.2.10:22"
+interval = "30s"
+timeout = "5s"
+failure_threshold = 3
+recovery_threshold = 2
+
+[server.notifications.alerts]
+kind = "ntfy"
+base_url = "https://ntfy.example.org"
+topic_file = "/run/secrets/vigilo-ntfy-topic"
+priority = 4
+click_url = "https://monitor.example.org"
+
+[server.automations.recover_host]
+kind = "http_get"
+checks = ["host_ssh"]
+url = "https://device.example.org/script/webhook"
+[server.automations.recover_host.query_secrets.token]
+value_file = "/run/secrets/vigilo-automation-token"
+```
+
+On NixOS, add `host_ssh` under `services.vigilo.server.settings.checks`
+and [configure ntfy](/notify/ntfy/). Use `querySecrets` or `headerSecrets`
+for the automation credential.
+
+```nix
+services.vigilo.server.automations.recover_host = {
+  checks = [ "host_ssh" ];
+  url = "https://device.example.org/script/webhook";
+  querySecrets.token.file = "/run/secrets/vigilo-automation-token";
+};
+```
+
+Apply the server configuration and restart. For a test, use a receiver
+that records the request without waking a real machine.
+
+## What happens during an outage
+
+With these thresholds, the server checks SSH every 30 seconds.
+
+1. **Three consecutive failures** open an incident, queue an opening
+   notification for `alerts` and schedule `recover_host` with
+   `GET https://device.example.org/script/webhook?token=<secret>` and header
+   `X-Vigilo-Event-Id: automation:<id>:recover_host`.
+2. **Server restart while firing** preserves the incident. A pending
+   notification can resume within its retry budget. A queued automation becomes
+   `abandoned`. An automation that started without saving a result becomes
+   `uncertain`. Neither automation is replayed.
+3. **Two consecutive successes** recover the incident and cancel a queued
+   automation. An automation already in flight can finish. Recovery sends no new GET.
+4. **A second outage** opens a new incident and makes the automation eligible again.
+
+## Verify against a mock receiver
+
+Use a test check you can stop and start. Inspect **Incidents** as an admin or
+[list automations](api.ref:api:listAutomations) with a reader granted `actions`. [Check the receiver](/operate/investigate/)
+before repeating an uncertain action manually.
+
+**Use a disposable server.** Dry-run mode affects every action and
+closes pending retries. Outbound server heartbeats continue.
+
+1. Set `dry_run = true` under `[server.actions]` and restart the server.
+   Trigger an outage. Confirm both records show `dry_run` and neither
+   receiver saw a request. Restore the check and wait for recovery.
+2. Keep the disposable receivers connected. Set `dry_run = false` and restart.
+   Confirm no simulated requests arrive. Configure the automation receiver to
+   return HTTP 403 and trigger a **new outage**. Expect one GET, a `failed`
+   automation with status 403 and no retry. Check that the token and response
+   body are absent from Vigilo logs and automation records.
+3. Restore the check and wait for recovery. Have the automation receiver stall
+   past `timeout`, then trigger another outage. Expect one GET and an
+   `uncertain` automation with `error_code = "timeout"`. Check the receiver
+   before taking manual action because the request may have succeeded.

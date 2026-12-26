@@ -1,0 +1,64 @@
+---
+title: Systemd services and timers
+description: Check whether a local unit is running, idle by design or retaining a successful oneshot result.
+---
+
+Run the checks on the machine that owns the units. Replace the names
+with services and timers installed on that machine. These commands
+query the system manager without starting anything.
+
+```sh
+vigilo check systemd --expect active nginx.service
+vigilo check systemd --expect active backup.timer
+vigilo check systemd --expect oneshot backup.service
+vigilo check systemd --expect on-demand scrub.service
+```
+
+## Choose the expectation
+
+Use `active` for a daemon or a timer you expect to keep running. An
+active `backup.timer` can still trigger a backup that fails every night.
+
+Use `oneshot` for the most recent successful start of a `Type=oneshot`
+service. If you see `never_started`, systemd may have discarded the start
+time when it unloaded the unit. To catch a backup that hasn't succeeded
+recently, [record job completions](/monitor/jobs/).
+
+Use `on-demand` for a service that's healthy when idle. It can pass before
+its first run. It fails if its last recorded result is a failure.
+
+Read `outcome` and `reason` in the JSON. For a loaded unit, compare
+`evidence.active_state` and `evidence.result` with
+`systemctl show nginx.service -p ActiveState -p Result` for that unit.
+See [local check results](/reference/local-checks/) for unavailable evidence.
+
+## Collect the result regularly
+
+Add the services to a [source plan](/reference/source-plans/). A service
+defaults to `active`. Supply the full instance name for a template, for
+example `scrub@data.service`.
+
+```toml title="source.toml"
+[checks.nginx]
+service = "nginx.service"
+
+[checks.scrub]
+service = "scrub.service"
+expect = "on-demand"
+```
+
+On NixOS use the same declarations inside `vigilo.lib.mkPlan`.
+
+```nix
+sources.nas.checks = {
+  nginx.service = "nginx.service";
+  scrub = {
+    service = "scrub.service";
+    expect = "on-demand";
+  };
+};
+```
+
+After installing the plan, check **Sources** for `nas-nginx` and
+`nas-scrub`. If a manual check passes but the reported result is
+`unavailable`, check the collection unit's journal on the source.

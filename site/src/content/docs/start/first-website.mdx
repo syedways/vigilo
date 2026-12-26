@@ -1,0 +1,55 @@
+---
+title: Monitor your first website
+description: Create a password-protected server on Linux and keep HTTP check history across restarts.
+---
+
+You'll need the `vigilo` binary on Linux. You can use the
+[Nix shell from the demo](/start/try-locally/). Stop the demo first to free port 8080.
+
+## Create a private directory
+
+Run these commands as the account that will run Vigilo, from a directory
+where you want to keep the database. Replace `https://example.com/` with
+the final URL of a public page you operate. Leave credentials out of the URL.
+
+```sh
+vigilo init monitor https://example.com/
+vigilo config check monitor/vigilo.toml
+vigilo config show monitor/vigilo.toml
+```
+
+`init` prints the path to the new configuration. If `monitor` already exists,
+choose another name. You can pass several URLs separated by spaces to
+create one check per site.
+
+`config check` succeeds silently. In the JSON from `config show`, find the
+check ID that starts with `site-`. Vigilo derives it from the URL.
+To use the name `homepage` in the rest of this guide, edit `monitor/vigilo.toml`
+before the first run. Change just the section heading from
+`[server.checks.site-…]` to `[server.checks.homepage]`.
+
+## Start the server
+
+```sh
+vigilo config check monitor/vigilo.toml
+vigilo server monitor/vigilo.toml
+```
+
+Keep `monitor/admin.password` private. Read it locally and use it to sign in
+as `admin` at [the dashboard](http://127.0.0.1:8080/).
+
+Open **Checks** and select **homepage**. The server makes the first request
+at startup and repeats it every 30 seconds. A 2xx response counts as **Up**.
+For a 301 or 302, use the destination URL or
+[configure redirect handling](/monitor/http-tcp/). After editing the check,
+stop the server with Ctrl+C and run the two commands above again.
+
+## Keep the history
+
+Stop the server with Ctrl+C. Start it again with the same configuration and
+open **homepage**. The earlier samples are still there. The configuration
+stores absolute paths to `monitor/vigilo.db` and the password file, so update
+both paths if you move the directory.
+
+For unattended monitoring, [run Vigilo as a NixOS service](/start/nixos/)
+or use the [server settings](/reference/server/) with your Linux service manager.

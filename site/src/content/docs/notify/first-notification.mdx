@@ -1,0 +1,71 @@
+---
+title: Send your first notification
+description: Run a local webhook receiver, send one test event and check that Vigilo got a response.
+---
+
+Use the configuration from [your first website](/start/first-website/).
+You’ll send one synthetic event to a local receiver. You can leave your
+website running throughout the test.
+
+## Start a disposable receiver
+
+In a terminal on the server, run this Python 3 listener. It accepts one
+POST on loopback, prints the test header and body, then exits.
+
+```sh
+python3 - <<'PY'
+from http.server import BaseHTTPRequestHandler, HTTPServer
+
+class Receiver(BaseHTTPRequestHandler):
+    def do_POST(self):
+        print(self.headers.get("X-Vigilo-Test"))
+        print(self.rfile.read(int(self.headers["Content-Length"])).decode())
+        self.send_response(204)
+        self.end_headers()
+
+HTTPServer(("127.0.0.1", 9090), Receiver).handle_request()
+PY
+```
+
+## Send a test
+
+In another terminal, work from the directory containing `monitor/`. Copy
+the server configuration so you won’t leave a test destination enabled.
+
+```sh
+cp monitor/vigilo.toml monitor/notification.toml
+```
+
+Append this table to `monitor/notification.toml`. If you changed the check
+ID, replace `homepage` with your own ID.
+
+```toml
+[server.notifications.team]
+kind = "webhook"
+method = "POST"
+url = "http://127.0.0.1:9090/"
+checks = ["homepage"]
+```
+
+Run the test as the account that owns the configuration.
+
+```sh
+vigilo config check monitor/notification.toml
+vigilo notification test team monitor/notification.toml
+```
+
+Expect `test notification returned HTTP 204`. The receiver prints `true`
+and JSON with `"event":"test"` and a unique `event_id`. The command
+neither creates an incident nor runs automations. It doesn’t retry.
+Restart the listener before repeating the test.
+
+If the command prints `dry run, no notification sent`, check
+`server.actions.dry_run` in the **copy**. If the request fails, check
+that the listener is still running and the ports match.
+
+## Connect a real destination
+
+Set up [ntfy](/notify/ntfy/) or a [webhook](/notify/webhooks/) in your
+server configuration. Verify that an actual outage and recovery on a
+disposable check both reach the intended receiver. A synthetic event
+tests the destination without exercising the incident policy.
