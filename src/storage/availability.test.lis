@@ -227,7 +227,8 @@ fn availability_migration_preserves_history_without_inventing_coverage() -> Resu
   let mut old_page = 0
   db.QueryRow(history_page).Scan(&old_page)?
   let _ = db.Exec(
-    "DROP INDEX reported_observations;
+    "DROP TABLE check_alerts;
+     DROP INDEX reported_observations;
      ALTER TABLE check_results DROP COLUMN current_registration;
      DROP TABLE probe_intervals;
      PRAGMA user_version = 9;

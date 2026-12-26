@@ -264,6 +264,9 @@ export function initChecks(doc: Document = document, fetchFn: FetchPage = fetch)
       const next = prepareBindings(known, status.checks);
       if (detail && history) {
         bindDetail(next, status.checks, detail);
+        const rule = detail.alert_policy;
+        if (rule && "agent" in rule && !status.agents.some((item) => item.name === rule.agent))
+          throw new Error("Invalid agent");
         const current = state.selection;
         const kind = checkReports(detail, next.kindFor(detail.id), [
           detail.latest,

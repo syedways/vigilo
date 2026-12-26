@@ -58,6 +58,8 @@ struct GuestInfo {
 #[json]
 struct CheckDetail {
   availability: Option<storage.Availability>,
+  #[json(omitempty)]
+  alert_policy: Option<AlertSettings>,
   guest: Option<GuestInfo>,
   id: string,
   name: string,
@@ -81,6 +83,7 @@ struct CheckDetail {
 
 fn check_settings(id: string, check: Check) -> CheckDetail {
   let common = CheckDetail {
+    alert_policy: alert_settings(check),
     id,
     name: check.name,
     kind: probe_kind_code(check_kind(check)),
@@ -107,7 +110,7 @@ fn check_settings(id: string, check: Check) -> CheckDetail {
       success_within_ms: deadlines.success_ms,
       ..common,
     },
-    Probe.Tcp { .. } => common,
+    Probe.Tcp { .. } | Probe.Contact { .. } => common,
   }
 }
 

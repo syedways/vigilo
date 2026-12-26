@@ -413,6 +413,145 @@
         ],
         "type": "object"
       },
+      "AlertSettings": {
+        "additionalProperties": false,
+        "description": "A named alert rule. Check observations remain independent of the resulting incident.",
+        "oneOf": [
+          {
+            "maxProperties": 2,
+            "required": [
+              "certificate_within_ms"
+            ]
+          },
+          {
+            "maxProperties": 2,
+            "required": [
+              "success_within_ms"
+            ]
+          },
+          {
+            "maxProperties": 3,
+            "required": [
+              "agent",
+              "silent_after_ms"
+            ]
+          },
+          {
+            "maxProperties": 6,
+            "required": [
+              "collector",
+              "measurement",
+              "above",
+              "clear_at",
+              "sustain_ms"
+            ]
+          },
+          {
+            "maxProperties": 6,
+            "required": [
+              "collector",
+              "measurement",
+              "below",
+              "clear_at",
+              "sustain_ms"
+            ]
+          }
+        ],
+        "properties": {
+          "above": {
+            "description": "A higher value breaches the rule.",
+            "format": "int64",
+            "maximum": 9007199254740991,
+            "minimum": -273150,
+            "type": "integer"
+          },
+          "agent": {
+            "description": "Registered agent whose contact is sampled.",
+            "maxLength": 1013,
+            "pattern": "^[a-z0-9_-]+$",
+            "type": "string"
+          },
+          "below": {
+            "description": "A lower value breaches the rule.",
+            "format": "int64",
+            "maximum": 9007199254740991,
+            "minimum": -273150,
+            "type": "integer"
+          },
+          "certificate_within_ms": {
+            "description": "Alert at or below this remaining verified TLS lifetime in milliseconds.",
+            "format": "int64",
+            "minimum": 1000,
+            "type": "integer"
+          },
+          "clear_at": {
+            "description": "Recovery starts when the measurement reaches or passes this value in the healthy direction.",
+            "format": "int64",
+            "maximum": 9007199254740991,
+            "minimum": -273150,
+            "type": "integer"
+          },
+          "collector": {
+            "description": "Local collector that supplies the gauge.",
+            "enum": [
+              "systemd",
+              "host",
+              "filesystem",
+              "temperature"
+            ],
+            "type": "string"
+          },
+          "measurement": {
+            "description": "Gauge field in the collector's evidence. Thresholds use this field's raw units. For read_only, use 0 for writable or 1 for read-only.",
+            "enum": [
+              "memory_current_bytes",
+              "memory_total_bytes",
+              "memory_available_bytes",
+              "load_1_milli",
+              "load_5_milli",
+              "load_15_milli",
+              "memory_pressure_milli_percent",
+              "total_bytes",
+              "available_bytes",
+              "total_inodes",
+              "available_inodes",
+              "quota_used_bytes",
+              "quota_limit_bytes",
+              "read_only",
+              "temperature_millicelsius"
+            ],
+            "type": "string"
+          },
+          "name": {
+            "description": "The configured policy identifier.",
+            "maxLength": 128,
+            "pattern": "^[a-z0-9_-]+$",
+            "type": "string"
+          },
+          "silent_after_ms": {
+            "description": "Maximum time since agent contact or initial registration, in milliseconds.",
+            "format": "int64",
+            "minimum": 1000,
+            "type": "integer"
+          },
+          "success_within_ms": {
+            "description": "Job success deadline in milliseconds. Independent of reporting freshness.",
+            "format": "int64",
+            "minimum": 1000,
+            "type": "integer"
+          },
+          "sustain_ms": {
+            "description": "Continuous observed breach required before counting failures, in milliseconds.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "type": "object"
+      },
       "AutomationInfo": {
         "additionalProperties": false,
         "description": "A recorded failure-only automation execution and its outcome.",
@@ -797,6 +936,16 @@
         "additionalProperties": false,
         "description": "A check's configuration, incident policy, current observation and availability.",
         "properties": {
+          "alert_policy": {
+            "$ref": "#/components/schemas/AlertSettings",
+            "description": "The configured named alert rule. Omitted for checks without a named policy.",
+            "examples": [
+              {
+                "certificate_within_ms": 1209600000,
+                "name": "renew"
+              }
+            ]
+          },
           "availability": {
             "anyOf": [
               {
@@ -806,7 +955,7 @@
                 "type": "null"
               }
             ],
-            "description": "Elapsed availability for an HTTP or TCP probe. Reported checks return `null`.",
+            "description": "Elapsed availability for an HTTP or TCP probe. Reported and agent contact checks return `null`.",
             "examples": [
               {
                 "captured_at_ms": 1700000100000,
@@ -863,7 +1012,7 @@
                 "type": "null"
               }
             ],
-            "description": "Sorted list of accepted HTTP status codes, or `null` for the default 2xx range, TCP checks and reported checks.",
+            "description": "Sorted list of accepted HTTP status codes, or `null` for the default 2xx range and all non-HTTP checks.",
             "examples": [
               null
             ]
@@ -886,7 +1035,7 @@
                 "type": "null"
               }
             ],
-            "description": "Whether HTTP redirects are followed, or `null` for TCP and reported checks.",
+            "description": "Whether HTTP redirects are followed, or `null` for non-HTTP checks.",
             "examples": [
               false
             ]
@@ -943,7 +1092,8 @@
             "enum": [
               "http",
               "tcp",
-              "reported"
+              "reported",
+              "agent"
             ],
             "examples": [
               "http"
@@ -1029,7 +1179,7 @@
             ]
           },
           "source": {
-            "description": "The assigned reporting source, or server for HTTP and TCP probes.",
+            "description": "The assigned reporting source, or server for HTTP, TCP and agent contact checks.",
             "examples": [
               "server"
             ],
@@ -1061,7 +1211,7 @@
             ]
           },
           "timeout_ms": {
-            "description": "Maximum probe duration in milliseconds, or zero for a reported check.",
+            "description": "Maximum probe duration in milliseconds, or zero for reported and agent contact checks.",
             "examples": [
               5000
             ],
@@ -1236,7 +1386,11 @@
                   "local_unhealthy",
                   "local_unavailable",
                   "missing_report",
-                  "stale_success"
+                  "stale_success",
+                  "certificate_expiring",
+                  "certificate_unverified",
+                  "measurement_threshold",
+                  "measurement_missing"
                 ],
                 "type": "string"
               },
@@ -1353,7 +1507,8 @@
             "enum": [
               "http",
               "tcp",
-              "reported"
+              "reported",
+              "agent"
             ],
             "type": "string"
           },
@@ -1458,7 +1613,8 @@
             "enum": [
               "http",
               "tcp",
-              "reported"
+              "reported",
+              "agent"
             ],
             "type": "string"
           },
@@ -2234,7 +2390,11 @@
                   "local_unhealthy",
                   "local_unavailable",
                   "missing_report",
-                  "stale_success"
+                  "stale_success",
+                  "certificate_expiring",
+                  "certificate_unverified",
+                  "measurement_threshold",
+                  "measurement_missing"
                 ],
                 "type": "string"
               },
@@ -2482,7 +2642,11 @@
                   "local_unhealthy",
                   "local_unavailable",
                   "missing_report",
-                  "stale_success"
+                  "stale_success",
+                  "certificate_expiring",
+                  "certificate_unverified",
+                  "measurement_threshold",
+                  "measurement_missing"
                 ],
                 "type": "string"
               },
@@ -4394,7 +4558,7 @@
             "description": "Bounded diagnostic message for local, failed or skipped observations, or `null` when absent."
           },
           "duration_ms": {
-            "description": "Probe duration in milliseconds, or zero for reported checks and deadline failures.",
+            "description": "Probe duration in milliseconds, or zero for reported checks, agent contact and deadline failures.",
             "format": "int64",
             "minimum": 0,
             "type": "integer"
@@ -4516,7 +4680,7 @@
             "type": "integer"
           },
           "duration_ms": {
-            "description": "Probe duration in milliseconds, or zero for reported checks and deadline failures.",
+            "description": "Probe duration in milliseconds, or zero for reported checks, agent contact and deadline failures.",
             "format": "int64",
             "minimum": 0,
             "type": "integer"
@@ -6113,7 +6277,7 @@
     },
     "/api/v1/checks/{id}": {
       "get": {
-        "description": "See the check settings and current observation. Vigilo keeps the target URL or address private.\n\nFor probes, `latest` is the newest retained sample and `availability` measures elapsed uptime over known monitored time in the past 24 hours, seven days and 30 days. For reported checks, `latest` can remain available after history expires or show a missed deadline despite newer deliveries. If the ID doesn’t match a configured check, Vigilo returns `404`.",
+        "description": "See the check settings and current observation. Vigilo keeps the target URL or address private.\n\nFor HTTP and TCP probes, `latest` is the newest retained sample and `availability` measures elapsed uptime over known monitored time in the past 24 hours, seven days and 30 days. For agent contact checks, `availability` is null. For reported checks, `latest` can remain available after history expires or show a missed deadline despite newer deliveries. If the ID doesn’t match a configured check, Vigilo returns `404`.",
         "operationId": "getCheck",
         "parameters": [
           {
@@ -6133,6 +6297,10 @@
             "content": {
               "application/json": {
                 "example": {
+                  "alert_policy": {
+                    "certificate_within_ms": 1209600000,
+                    "name": "renew"
+                  },
                   "availability": {
                     "captured_at_ms": 1700000100000,
                     "windows": [

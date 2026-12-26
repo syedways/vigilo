@@ -48,6 +48,7 @@ fn pure_state_machine_handles_flapping_thresholds_reminders_and_recovery() {
     recovery_threshold: 2,
     reminder_interval_ms: Some(10000),
     depends_on: [],
+    ..,
   }
   let mut state = empty_check_state("api")
   let ready = |current, input| {
@@ -174,6 +175,7 @@ fn sqlite_incident_persistence_restart_dependencies_and_pagination() -> Result<(
     recovery_threshold: 2,
     reminder_interval_ms: Some(60000),
     depends_on: ["upstream"],
+    ..,
   }
 
   let record = |target: mut Ref<sql.DB>, obs| {

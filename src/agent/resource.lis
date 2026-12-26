@@ -210,13 +210,18 @@ fn resource_number(
   let mut raw: Option<int64> = None
   decoder.Decode(&raw)?
   let value = raw.ok_or(invalid)?
-  let valid = match key {
+  if !valid_resource_value(key, value) { return Err(invalid) }
+  Ok(value)
+}
+
+// Configuration and observations use the same raw units and ranges.
+pub fn valid_resource_value(name: string, value: int64) -> bool {
+  match name {
+    "read_only" => value == 0 || value == 1,
     "temperature_millicelsius" => value >= -273150 && value <= 1000000,
     "memory_pressure_milli_percent" => value >= 0 && value <= 100000,
     _ => value >= 0 && value <= MAX_COUNTER as int64,
   }
-  if !valid { return Err(invalid) }
-  Ok(value)
 }
 
 pub fn read_resource(

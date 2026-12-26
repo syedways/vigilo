@@ -186,7 +186,7 @@ impl History {
       Probe.Http { .. } | Probe.Tcp { .. } => Some(
         storage.read_availability(tx, ctx, id, now.UnixMilli())?,
       ),
-      Probe.Reported { .. } => None,
+      Probe.Reported { .. } | Probe.Contact { .. } => None,
     }
     let settings = CheckDetail {
       availability,
@@ -237,7 +237,14 @@ fn check_stale(
   now: time.Time,
 ) -> bool {
   latest.map_or_else(
-    || now.After(first_due.Add(check.interval).Add(check.timeout)),
+    || {
+      let grace = match check.probe {
+        Probe.Contact { silent_after_ms, .. } => (silent_after_ms as time.Duration) *
+        time.Millisecond,
+        _ => check.timeout,
+      }
+      now.After(first_due.Add(check.interval).Add(grace))
+    },
     |sample| now.After(probe_deadline(check, sample.checked_at_ms)),
   )
 }

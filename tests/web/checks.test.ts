@@ -155,6 +155,30 @@ describe("Checks dashboard", () => {
     expect(first().textContent).toBe(">99.9% uptime");
   });
 
+  it("keeps agent check settings until a refresh confirms the registered machine", async () => {
+    using ui = createDomHarness("checks", "http://localhost/checks?check=contact");
+    const check = { ...tcp("contact"), kind: "agent" };
+    let agent = "host";
+    const live = ui.start(async path => {
+      if (path === statusPath) return jsonResponse({
+        server, captured_at_ms: 10, checks: [check], agents: [{ name: "host", last_contact_ms: null, online: false }],
+      });
+      if (path.endsWith("/contact")) return jsonResponse({
+        ...check, ...probeSettings, availability: null, timeout_ms: 0, alert_policy: { name: "heartbeat", agent, silent_after_ms: 2000 },
+      });
+      return historyPage();
+    });
+    await live.refresh();
+    const settings = ui.get(".settings");
+    expect(settings.textContent).toContain("heartbeat");
+    expect(settings.textContent).toContain("host");
+    expect(settings.textContent).not.toContain("Timeout");
+    agent = "other";
+    await live.refresh();
+    expect(ui.get(".settings")).toBe(settings);
+    expect(settings.textContent).not.toContain("other");
+  });
+
   it.each(["all", "failures"])("keeps %s group and history disclosures independent", async filter => {
     using ui = createDomHarness("checks", "http://localhost/checks?check=group&by=group&history=" + filter);
     const checks = Array.from({ length: 11 }, (_, i) => ({

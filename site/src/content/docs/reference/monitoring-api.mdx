@@ -181,6 +181,31 @@ Keep a separate checkpoint per server. When restoring a database, resume
 from a matching checkpoint. The endpoint only reads state. Vigilo makes
 no connection to your metrics or logging service.
 
+## Read an alert policy
+
+[Check details](api.ref:api:getCheck) include `alert_policy` when a
+[named policy](/reference/server/#reuse-an-alert-policy) applies. Use
+`name` to identify the rule. Durations are in milliseconds.
+
+| Policy | What to compare |
+| --- | --- |
+| Certificate | `certificate_within_ms` and the remaining life of the earliest certificate in the verified chain. |
+| Job | `success_within_ms` and the age of the last qualifying success. |
+| Agent | `silent_after_ms` and the time since the server received a heartbeat from `agent`. |
+| Measurement | `measurement` from `collector` against a strict `above` or `below` limit, inclusive `clear_at` and required `sustain_ms`. Use [raw reported units](/reference/server/#measurement-thresholds) even when the resource API scales a value. |
+
+A successful HTTPS probe or healthy measurement can still count as a
+failure for [incident state](api.ref:api:getCheckIncident). Look for
+`certificate_expiring`, `certificate_unverified`, `measurement_threshold`
+or `measurement_missing` there. [History](api.ref:api:getCheckHistory)
+retains the original outcome. A certificate alert leaves elapsed HTTP
+uptime unchanged.
+
+A check with `kind: "agent"` evaluates contact on the server and records
+a timeout for a missed heartbeat. Its results are separate from reports
+submitted by a source. Both agent and reported checks return null for
+`availability`. Use their contact, reporting or success deadlines.
+
 ## Errors
 
 Read `error.code` to decide how to respond. For example, an unknown

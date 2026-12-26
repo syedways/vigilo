@@ -124,7 +124,7 @@ fn initialize(db: mut Ref<sql.DB>) -> Result<(), error> {
   Ok(())
 }
 
-const SERVER_SCHEMA_VERSION = 11
+const SERVER_SCHEMA_VERSION = 12
 
 fn migrate(db: mut Ref<sql.DB>) -> Result<(), error> {
   let mut tx = db.Begin()?
@@ -252,6 +252,18 @@ fn migrate(db: mut Ref<sql.DB>) -> Result<(), error> {
     let _ = tx.Exec(
       "CREATE INDEX reported_observations ON check_results(check_name,checked_at_ms)
        WHERE result IS NOT NULL",
+    )?
+  }
+  if version < 12 {
+    let _ = tx.Exec(
+      "CREATE TABLE check_alerts (
+        check_name TEXT PRIMARY KEY REFERENCES check_registrations(check_name),
+        definition TEXT NOT NULL,
+        observed_at_ms INTEGER,
+        breached_at_ms INTEGER,
+        latched INTEGER NOT NULL DEFAULT 0 CHECK(latched IN (0,1)),
+        CHECK(breached_at_ms IS NULL OR (observed_at_ms IS NOT NULL AND breached_at_ms <= observed_at_ms))
+      ) WITHOUT ROWID",
     )?
   }
   let _ = tx.Exec(f"PRAGMA user_version = {SERVER_SCHEMA_VERSION}")?

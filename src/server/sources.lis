@@ -3,7 +3,6 @@ import "go:fmt"
 import "go:io"
 import "go:net/http"
 import "go:os"
-import "go:reflect"
 import "go:strings"
 import "go:time"
 
@@ -46,21 +45,6 @@ struct SourceInfo {
 
 #[json]
 struct SourceList { sources: Slice<SourceInfo> }
-
-fn reported_checks(checks: Map<string, Check>) -> Map<string, Check> {
-  let mut jobs = Map.new<string, Check>()
-  for (id, check) in checks {
-    if let Probe.Reported { .. } = check.probe { jobs[id] = check }
-  }
-  jobs
-}
-
-fn same_reported_checks(
-  initial: Map<string, Check>,
-  next: Map<string, Check>,
-) -> bool {
-  reflect.DeepEqual(reported_checks(initial), reported_checks(next))
-}
 
 fn checks_by_source(
   checks: Map<string, Check>,

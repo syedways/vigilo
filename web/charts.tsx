@@ -417,6 +417,8 @@ export function CheckDetailPanel({
   const outcomeTone = checkOutcomeTone(source);
 
   const { messages, tone } = buildDiagnostics(source, detail);
+  const alert = detail?.alert_policy;
+  const probe = source.kind === "http" || source.kind === "tcp";
   const stats = summarizeSamples(samples);
   const last = stats.chronological.at(-1);
   const separate =
@@ -503,7 +505,25 @@ export function CheckDetailPanel({
           </summary>
           <dl class="detail-grid">
             {detailRow("Interval", formatDurationMs(detail.interval_ms))}
-            {detail.kind !== "reported" && detailRow("Timeout", formatDurationMs(detail.timeout_ms))}
+            {probe && detailRow("Timeout", formatDurationMs(detail.timeout_ms))}
+            {alert && detailRow("Alert policy", alert.name)}
+            {alert &&
+              "certificate_within_ms" in alert &&
+              detailRow("Certificate lead time", formatDurationMs(alert.certificate_within_ms))}
+            {alert && "agent" in alert && (
+              <>
+                {detailRow("Agent", alert.agent)}
+                {detailRow("Silent after", formatDurationMs(alert.silent_after_ms))}
+              </>
+            )}
+            {alert && "measurement" in alert && (
+              <>
+                {detailRow("Measurement", alert.measurement)}
+                {"above" in alert ? detailRow("Above", alert.above) : detailRow("Below", alert.below)}
+                {detailRow("Clear at", alert.clear_at)}
+                {detailRow("Sustain", formatDurationMs(alert.sustain_ms))}
+              </>
+            )}
             {detail.report_within_ms && detailRow("Report within", formatDurationMs(detail.report_within_ms))}
             {detail.success_within_ms && detailRow("Success within", formatDurationMs(detail.success_within_ms))}
             {detailRow("Failure threshold", detail.failure_threshold)}
@@ -524,7 +544,7 @@ export function CheckDetailPanel({
       )}
       <dl class="detail-grid" {...observation}>
         {latest && detailRow("Latest check", time(latest.checked_at_ms))}
-        {source.kind !== "reported" && separate && detailRow("Duration", probeDuration(latest))}
+        {probe && separate && detailRow("Duration", probeDuration(latest))}
         {latest?.status_code != null && separate && detailRow("HTTP status", latest.status_code)}
         {tls &&
           detailRow(
@@ -551,7 +571,7 @@ export function CheckDetailPanel({
       {stats.total > 0 && (
         <div class="charts-grid">
           <AvailabilityStrip stats={stats} />
-          {source.kind !== "reported" && <LatencyChart stats={stats} />}
+          {probe && <LatencyChart stats={stats} />}
         </div>
       )}
 

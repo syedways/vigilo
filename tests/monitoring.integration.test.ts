@@ -4,8 +4,8 @@ import {
   checkServer, openServerDatabase, postResults, readProcess, request, temporaryDirectory,
   testTimeoutMs, tokenFile, waitUntil, writeConfig,
 } from "./fixtures";
-import { reader, operations, spec, validate } from "./openapi";
-import type { HistoryPage } from "../web/model";
+import { reader, operations, readFrom, spec, validate } from "./openapi";
+import { type HistoryPage, isDetail } from "../web/model";
 
 it("matches all monitoring examples to their OpenAPI schemas", () => {
   for (const { get } of operations) {
@@ -21,7 +21,11 @@ it("matches all monitoring examples to their OpenAPI schemas", () => {
 it("enforces evidence and configuration limits in the published schemas", () => {
   const schemas = spec.components.schemas;
   const detailed = [schemas.Sample, schemas.IncidentInfo, schemas.IncidentTransitionInfo, schemas.CheckIncidentInfo];
-  for (const { properties } of [...detailed, schemas.SampleSummary]) {
+  const policyReasons = ["certificate_expiring", "certificate_unverified", "measurement_threshold", "measurement_missing"];
+  for (const schema of [...detailed, schemas.SampleSummary]) {
+    const { properties } = schema;
+    const incident = schema !== schemas.Sample && schema !== schemas.SampleSummary;
+    for (const reason of policyReasons) validate(properties.reason, reason, incident);
     for (const reason of [
       null, "dns", "connect", "tls", "timeout", "unexpected_response", "error", "job_failed",
       "local_unhealthy", "local_unavailable", "missing_report", "stale_success",
@@ -41,6 +45,121 @@ it("enforces evidence and configuration limits in the published schemas", () => 
   }
   expect(schemas.SilenceInfo.properties.reason.anyOf).toContainEqual({ type: "string", minLength: 1, maxLength: 256 });
 });
+
+it("projects effective alert settings without altering reported observations", async () => {
+  await using fixture = await temporaryDirectory();
+  const dir = fixture.path;
+  const token = "ab".repeat(32);
+  const source = { kind: "reported", source: "host", report_within: "3m" };
+  const config = await writeConfig(dir, {
+    storage: { path: join(dir, "state.db") }, auth: "none",
+    agents: { machine: await tokenFile(dir, "machine", "cd".repeat(32)) },
+    sources: { host: await tokenFile(dir, "host", token) },
+    alert_policies: {
+      contact: { silent_after: "3m" },
+      daily: { success_within: "26h" },
+      memory: { measurement: "memory_current_bytes", above: 100, clear_at: 0 },
+    },
+    checks: {
+      host: { kind: "agent", agent: "machine", alert_policy: "contact", interval: "1s" },
+      backup: { ...source, alert_policy: "daily" },
+      service: { ...source, collector: "systemd", alert_policy: "memory", failure_threshold: 1 },
+    },
+  });
+  await checkServer(config, async address => {
+    const read = readFrom(address);
+    const result = {
+      source: "host", check: "service", run_id: "first", collector: "systemd",
+      outcome: "healthy", reason: "active", observed_at_ms: Date.now() - 100,
+      evidence: { load_state: "loaded", active_state: "active", service_type: "simple", result: "success",
+        start_monotonic_us: 1, memory_current_bytes: 101 },
+    };
+    expect((await postResults(address, token, result)).status).toBe(204);
+    const expected = {
+      backup: { name: "daily", success_within_ms: 93_600_000 },
+      host: { name: "contact", agent: "machine", silent_after_ms: 180_000 },
+      service: { name: "memory", collector: "systemd", measurement: "memory_current_bytes", above: 100, clear_at: 0, sustain_ms: 0 },
+    };
+    for (const [id, rule] of Object.entries(expected)) {
+      const check = await read("/checks/" + id);
+      expect(isDetail(check)).toBe(true);
+      expect(check.alert_policy).toEqual(rule);
+      const html = (await request(address, "/checks?check=" + id)).body;
+      expect(html).toContain("<dt>Alert policy</dt><dd>" + rule.name + "</dd>");
+    }
+    expect((await read("/checks/service")).latest).toMatchObject({ outcome: "up", result });
+    expect(await read("/checks/service/incident")).toMatchObject({ state: "firing", reason: "measurement_threshold" });
+    expect((await read("/sources/host")).checks.map(({ id }: { id: string }) => id)).toEqual(["backup", "service"]);
+    expect((await read("/agents/machine")).last_contact_ms).toBeNull();
+    expect((await read("/checks/host")).latest).toBeNull();
+    const post = await request(address, "/api/v1/report/heartbeat", {
+      method: "POST", body: '{"name":"machine"}', headers: { authorization: "Bearer " + "cd".repeat(32) },
+    });
+    expect(post.status).toBe(204);
+    await waitUntil(async () => (await read("/checks/host")).latest !== null, "contact sample");
+    const contact = await read("/checks/host");
+    expect(isDetail(contact)).toBe(true);
+    expect(contact.availability).toBeNull();
+    using db = openServerDatabase(join(dir, "state.db"));
+    expect(db.query("SELECT COUNT(*) AS n FROM probe_intervals WHERE check_name = 'host'").get()).toEqual({ n: 0 });
+    expect(contact.latest).toMatchObject({ source: "server", outcome: "up", result: null, duration_ms: 0 });
+    expect((await read("/checks/backup")).latest).toBeNull();
+  });
+}, testTimeoutMs);
+
+it("applies sustained filesystem headroom limits without changing measured bytes or freshness", async () => {
+  await using fixture = await temporaryDirectory();
+  const dir = fixture.path;
+  const token = "ab".repeat(32);
+  const config = await writeConfig(dir, {
+    auth: "none", storage: { path: join(dir, "state.db") },
+    sources: { host: await tokenFile(dir, "host", token) },
+    alert_policies: { space: { measurement: "available_bytes", below: 100, clear_at: 120, sustain: "30s" } },
+    checks: {
+      volume: {
+        kind: "reported", source: "host", collector: "filesystem", interval: "10s", report_within: "5m",
+        alert_policy: "space", failure_threshold: 2, recovery_threshold: 2,
+      },
+    },
+  });
+  await checkServer(config, async address => {
+    const read = readFrom(address);
+    const start = Date.now() - 120_000;
+    const report = async (offset: number, available: number | null) => {
+      const result = {
+        source: "host", check: "volume", collector: "filesystem", run_id: "sample-" + offset,
+        observed_at_ms: start + offset * 1000,
+        ...(available === null
+          ? { outcome: "unavailable", reason: "timeout", evidence: null }
+          : { outcome: "healthy", reason: "measured", evidence: { total_bytes: 200, available_bytes: available, read_only: false } }),
+      };
+      const sent = await postResults(address, token, result);
+      expect(sent.status, sent.body).toBe(204);
+      return read("/checks/volume/incident");
+    };
+    expect((await report(0, 90)).consecutive_failures).toBe(0);
+    expect(await report(10, null)).toMatchObject({ state: "pending", reason: "local_unavailable" });
+    await report(20, 0);
+    // The unavailable reading interrupts the original thirty-second streak.
+    expect((await report(30, 0)).consecutive_failures).toBe(0);
+    expect(await report(50, 0)).toMatchObject({ state: "pending", reason: "measurement_threshold" });
+    expect(await report(60, 0)).toMatchObject({ state: "firing", reason: "measurement_threshold" });
+    const check = await read("/checks/volume");
+    expect(isDetail(check)).toBe(true);
+    expect(check).toMatchObject({
+      stale: false, availability: null, latest: { outcome: "up", reason: null },
+      alert_policy: { collector: "filesystem", measurement: "available_bytes", below: 100, clear_at: 120, sustain_ms: 30000 },
+    });
+    const resource = (await read("/resources")).resources[0];
+    expect(resource.measurements).toContainEqual({ metric: "available_bytes", unit: "bytes", value: 0 });
+    expect(await report(70, 119)).toMatchObject({ state: "firing", reason: "measurement_threshold" });
+    expect(await report(80, null)).toMatchObject({ state: "firing", reason: "local_unavailable" });
+    expect(await report(90, 120)).toMatchObject({ state: "firing", consecutive_successes: 1 });
+    expect(await report(85, 150)).toMatchObject({ state: "firing", consecutive_successes: 1 });
+    expect(await report(90, 120)).toMatchObject({ state: "firing", consecutive_successes: 1 });
+    expect((await report(100, 150)).state).toBe("recovered");
+  });
+}, testTimeoutMs);
 
 it("accepts default probe names and escaped links longer than the configuration limits", async () => {
   await using fixture = await temporaryDirectory();

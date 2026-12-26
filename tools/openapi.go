@@ -166,6 +166,44 @@ func jobSchema() {
 	constrain("JobResult", "duration_ms", object{"description": "Elapsed job time in whole milliseconds when measured. Omit when unknown. Does not affect success or deadlines.", "minimum": 0, "maximum": agent.MaxJobDurationMs})
 }
 
+func alertSchema() {
+	constrain("CheckDetail", "alert_policy", object{"description": "The configured named alert rule. Omitted for checks without a named policy."})
+	constrain("AlertSettings", "name", object{"description": "The configured policy identifier.", "pattern": "^[a-z0-9_-]+$", "maxLength": 128})
+	constrain("AlertSettings", "certificate_within_ms", object{"description": "Alert at or below this remaining verified TLS lifetime in milliseconds.", "minimum": 1000})
+	constrain("AlertSettings", "success_within_ms", object{"description": "Job success deadline in milliseconds. Independent of reporting freshness.", "minimum": 1000})
+	constrain("AlertSettings", "agent", object{"description": "Registered agent whose contact is sampled.", "pattern": "^[a-z0-9_-]+$", "maxLength": 1013})
+	constrain("AlertSettings", "silent_after_ms", object{"description": "Maximum time since agent contact or initial registration, in milliseconds.", "minimum": 1000})
+	gauges := []string{"memory_current_bytes"}
+	scopes := []string{"systemd"}
+	for _, scope := range resourceCollectors {
+		seen := false
+		for _, name := range agent.ResourceFields(scope) {
+			if owner, ok := agent.GaugeCollector(name); ok && owner == scope {
+				gauges = append(gauges, name)
+				seen = true
+			}
+		}
+		if seen {
+			scopes = append(scopes, scope)
+		}
+	}
+	constrain("AlertSettings", "collector", object{"description": "Local collector that supplies the gauge.", "enum": scopes})
+	constrain("AlertSettings", "measurement", object{"description": "Gauge field in the collector's evidence. Thresholds use this field's raw units. For read_only, use 0 for writable or 1 for read-only.", "enum": gauges})
+	constrain("AlertSettings", "above", object{"description": "A higher value breaches the rule.", "minimum": -273150, "maximum": agent.MaxCounter})
+	constrain("AlertSettings", "below", object{"description": "A lower value breaches the rule.", "minimum": -273150, "maximum": agent.MaxCounter})
+	constrain("AlertSettings", "clear_at", object{"description": "Recovery starts when the measurement reaches or passes this value in the healthy direction.", "minimum": -273150, "maximum": agent.MaxCounter})
+	constrain("AlertSettings", "sustain_ms", object{"description": "Continuous observed breach required before counting failures, in milliseconds.", "minimum": 0})
+	var variants []object
+	for _, fields := range [][]string{
+		{"certificate_within_ms"}, {"success_within_ms"}, {"agent", "silent_after_ms"},
+		{"collector", "measurement", "above", "clear_at", "sustain_ms"},
+		{"collector", "measurement", "below", "clear_at", "sustain_ms"},
+	} {
+		variants = append(variants, object{"required": fields, "maxProperties": len(fields) + 1})
+	}
+	schemas["AlertSettings"].(object)["oneOf"] = variants
+}
+
 func filesystemSchemas() {
 	const file = "file"
 	timed := evidence(object{"stage": object{"const": file}}, "modified_at_ms")
@@ -362,8 +400,8 @@ func document() object {
 			"See the latest result for each check. Vigilo lists checks by ID in ascending ASCII order. If no checks are configured, the list is empty.\n\nA pending check has no current observation and returns `null` for `latest`. Reported checks keep their current state independently of sample history.",
 			"Configured checks and their latest results.", server.CheckList{}, object{"checks": []object{check}}},
 		server.ReadCheck: {"getCheck", "Checks", "Get a check",
-			"See the check settings and current observation. Vigilo keeps the target URL or address private.\n\nFor probes, `latest` is the newest retained sample and `availability` measures elapsed uptime over known monitored time in the past 24 hours, seven days and 30 days. For reported checks, `latest` can remain available after history expires or show a missed deadline despite newer deliveries. If the ID doesn’t match a configured check, Vigilo returns `404`.",
-			"Check settings, latest result and elapsed availability.", server.CheckDetail{}, object{"availability": availability, "id": "api", "name": "api", "kind": "http", "group": nil, "link": nil, "source": "server", "report_within_ms": nil, "success_within_ms": nil, "interval_ms": 30000, "timeout_ms": 5000, "expected_status": nil, "follow_redirects": false, "failure_threshold": 3, "recovery_threshold": 2, "reminder_interval_ms": nil, "depends_on": []string{}, "guest": nil, "stale": false, "latest": nil}},
+			"See the check settings and current observation. Vigilo keeps the target URL or address private.\n\nFor HTTP and TCP probes, `latest` is the newest retained sample and `availability` measures elapsed uptime over known monitored time in the past 24 hours, seven days and 30 days. For agent contact checks, `availability` is null. For reported checks, `latest` can remain available after history expires or show a missed deadline despite newer deliveries. If the ID doesn’t match a configured check, Vigilo returns `404`.",
+			"Check settings, latest result and elapsed availability.", server.CheckDetail{}, object{"availability": availability, "alert_policy": object{"name": "renew", "certificate_within_ms": 1209600000}, "id": "api", "name": "api", "kind": "http", "group": nil, "link": nil, "source": "server", "report_within_ms": nil, "success_within_ms": nil, "interval_ms": 30000, "timeout_ms": 5000, "expected_status": nil, "follow_redirects": false, "failure_threshold": 3, "recovery_threshold": 2, "reminder_interval_ms": nil, "depends_on": []string{}, "guest": nil, "stale": false, "latest": nil}},
 		server.ReadHistory: {"getCheckHistory", "Checks", "Get check history",
 			fmt.Sprintf("Browse up to %d results per page. Vigilo shows the results it saved most recently first, even when two checks started at the same time.\n\nTo load older results, copy `next_cursor` into the `cursor` parameter for the same check. Stop when `next_cursor` is `null`. Refresh the first page to see new results. Older results may expire between requests.\n\nIf no results remain, `samples` is empty and `next_cursor` is `null`. An unknown check ID returns `404`.", storage.HistoryLimit),
 			"The check results for this page and a cursor to the next page.", server.HistoryPage{}, object{"samples": []object{sample}, "next_cursor": nil}},
@@ -579,6 +617,7 @@ func document() object {
 		"CheckDetail":             "A check's configuration, incident policy, current observation and availability.",
 		"Availability":            "Elapsed service availability measured at a single point in time.",
 		"AvailabilityWindow":      "Elapsed time in a rolling window. Up, down and unknown milliseconds sum to the full window.",
+		"AlertSettings":           "A named alert rule. Check observations remain independent of the resulting incident.",
 		"CheckIncidentInfo":       "Current incident state machine status for one check.",
 		"CheckInfo":               "A summary of one check and its current observation.",
 		"CheckOverview":           "A check with its current status for polling.",
@@ -616,7 +655,7 @@ func document() object {
 		constrain(name, "id", identity)
 		constrain(name, "id", object{"description": "Configured check ID."})
 		constrain(name, "name", object{"description": "Display label for the check. Defaults to the full check ID.", "minLength": 1})
-		constrain(name, "kind", object{"description": "Configured check kind.", "enum": []string{"http", "tcp", "reported"}})
+		constrain(name, "kind", object{"description": "Configured check kind.", "enum": []string{"http", "tcp", "reported", "agent"}})
 		constrain(name, "group", object{"description": "Optional group label for organizing checks, or `null` when unset."})
 		constrainValue(name, "group", object{"minLength": 1, "maxLength": server.MaxGroupBytes})
 		constrain(name, "link", object{"description": "HTTP or HTTPS reference link, or `null` when unset. Percent-encoding can make the URL longer than the configured value."})
@@ -624,7 +663,7 @@ func document() object {
 		constrain(name, "stale", object{"description": "Whether a scheduled probe is overdue or a reporting deadline has expired."})
 		constrain(name, "latest", object{"description": "The newest retained probe sample or the current reported check state, including any applicable deadline failure. Pending checks return `null`."})
 	}
-	constrain("CheckDetail", "availability", object{"description": "Elapsed availability for an HTTP or TCP probe. Reported checks return `null`."})
+	constrain("CheckDetail", "availability", object{"description": "Elapsed availability for an HTTP or TCP probe. Reported and agent contact checks return `null`."})
 	constrain("Availability", "captured_at_ms", object{"description": "Exclusive end of all three windows, in Unix milliseconds."})
 	constrain("Availability", "windows", object{"description": "The past day, seven days and 30 days, in that order.", "minItems": 3, "maxItems": 3})
 	constrain("AvailabilityWindow", "days", object{"description": "Length in 24-hour days.", "enum": []int{1, 7, 30}})
@@ -641,13 +680,18 @@ func document() object {
 	constrain("GuestInfo", "expected", object{"description": "Configured runner expectation.", "enum": []string{"expected-running", "stopped-by-design"}})
 	constrain("GuestInfo", "state", object{"description": "Runner state only. Pending means no report yet. Missing means the host missed its report deadline. Unavailable means no usable runner evidence.", "enum": []string{"pending", "missing", "unavailable", "running", "stopped", "failed", "transitioning"}})
 	constrain("GuestInfo", "observed_at_ms", object{"description": "Last runner observation in Unix milliseconds, even when overdue. Null before the first report."})
+	alertSchema()
 	constrain("CheckDetail", "failure_threshold", object{"description": "Consecutive failed observations required before firing an incident.", "minimum": 1, "maximum": server.MaxThreshold})
 	constrain("CheckDetail", "recovery_threshold", object{"description": "Consecutive successful observations required before recovering a firing incident.", "minimum": 1, "maximum": server.MaxThreshold})
 	constrain("CheckDetail", "reminder_interval_ms", object{"description": "Configured repeat reminder interval in milliseconds, or `null` when disabled."})
 	constrainValue("CheckDetail", "reminder_interval_ms", object{"minimum": 1000})
 	constrain("CheckDetail", "depends_on", object{"description": "Sorted IDs of upstream checks whose firing incidents suppress notifications for this check.", "items": identity})
 	for _, name := range []string{"Sample", "SampleSummary", "IncidentInfo", "IncidentTransitionInfo", "CheckIncidentInfo"} {
-		constrainValue(name, "reason", object{"enum": []string{"dns", "connect", "tls", "timeout", "unexpected_response", "error", "job_failed", "local_unhealthy", "local_unavailable", "missing_report", "stale_success"}})
+		reasons := []string{"dns", "connect", "tls", "timeout", "unexpected_response", "error", "job_failed", "local_unhealthy", "local_unavailable", "missing_report", "stale_success"}
+		if name != "Sample" && name != "SampleSummary" {
+			reasons = append(reasons, "certificate_expiring", "certificate_unverified", "measurement_threshold", "measurement_missing")
+		}
+		constrainValue(name, "reason", object{"enum": reasons})
 		constrainValue(name, "status_code", object{"minimum": 100, "maximum": 999})
 		if name != "SampleSummary" {
 			constrainValue(name, "detail", object{"minLength": 1, "maxLength": storage.MaxDetailBytes})
@@ -788,24 +832,24 @@ func document() object {
 		constrain(name, "outcome", object{"description": "Whether the observation succeeded (`up`), failed (`down`), or was skipped.", "enum": []string{"up", "down", "skipped"}})
 		constrain(name, "reason", object{"description": "Structured failure category when `outcome` is `down`, otherwise `null`."})
 		constrain(name, "status_code", object{"description": "The HTTP status code the target returned, or `null` when unavailable."})
-		constrain(name, "duration_ms", object{"description": "Probe duration in milliseconds, or zero for reported checks and deadline failures.", "minimum": 0})
+		constrain(name, "duration_ms", object{"description": "Probe duration in milliseconds, or zero for reported checks, agent contact and deadline failures.", "minimum": 0})
 	}
 	constrain("AgentInfo", "name", identity)
 	constrain("AgentInfo", "name", object{"description": "Registered agent name."})
 	constrain("Sample", "tls_expires_at_ms", object{"description": "Earliest verified TLS certificate expiration in Unix milliseconds, or `null` when unverified or not HTTPS."})
 	constrain("Sample", "detail", object{"description": "Bounded diagnostic message for local, failed or skipped observations, or `null` when absent."})
 	constrain("ServerInfo", "uptime_ms", object{"description": "How long the server has been running, in milliseconds. The dashboard shows whole seconds.", "minimum": 0})
-	constrain("CheckDetail", "source", object{"description": "The assigned reporting source, or server for HTTP and TCP probes.", "pattern": "^[a-z0-9_-]+$", "maxLength": 128})
+	constrain("CheckDetail", "source", object{"description": "The assigned reporting source, or server for HTTP, TCP and agent contact checks.", "pattern": "^[a-z0-9_-]+$", "maxLength": 128})
 	constrain("CheckDetail", "report_within_ms", object{"description": "Maximum interval between reports in milliseconds, or null when disabled."})
 	constrain("CheckDetail", "success_within_ms", object{"description": "Maximum interval between successes in milliseconds, or null when disabled."})
 	for _, field := range []string{"report_within_ms", "success_within_ms"} {
 		constrainValue("CheckDetail", field, object{"minimum": 1000})
 	}
 	constrain("CheckDetail", "interval_ms", object{"description": "Configured probe interval or expected interval between reported results, in milliseconds.", "minimum": 1000})
-	constrain("CheckDetail", "timeout_ms", object{"description": "Maximum probe duration in milliseconds, or zero for a reported check.", "minimum": 0})
-	constrain("CheckDetail", "expected_status", object{"description": "Sorted list of accepted HTTP status codes, or `null` for the default 2xx range, TCP checks and reported checks."})
+	constrain("CheckDetail", "timeout_ms", object{"description": "Maximum probe duration in milliseconds, or zero for reported and agent contact checks.", "minimum": 0})
+	constrain("CheckDetail", "expected_status", object{"description": "Sorted list of accepted HTTP status codes, or `null` for the default 2xx range and all non-HTTP checks."})
 	constrainValue("CheckDetail", "expected_status", object{"minItems": 1, "uniqueItems": true, "items": object{"type": "integer", "minimum": 100, "maximum": 599}})
-	constrain("CheckDetail", "follow_redirects", object{"description": "Whether HTTP redirects are followed, or `null` for TCP and reported checks."})
+	constrain("CheckDetail", "follow_redirects", object{"description": "Whether HTTP redirects are followed, or `null` for non-HTTP checks."})
 	constrain("HistoryPage", "next_cursor", object{"description": "Use this value as `cursor` to fetch older results for the same check. A value of `null` means you’ve reached the end."})
 	constrain("NotificationInfo", "id", object{"description": "Numeric notification identifier.", "minimum": 1})
 	constrain("NotificationInfo", "event_id", object{"description": "Stable event identifier sent in `X-Vigilo-Event-Id`.", "minLength": 1})

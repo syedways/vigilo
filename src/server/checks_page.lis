@@ -182,7 +182,9 @@ fn policy_rows(settings: CheckDetail) -> Slice<CheckSetting> {
     rows = rows.append(CheckSetting { label, value })
   }
   let duration = |ms: int64| {
-    if ms % 3600000 == 0 {
+    if ms == 0 {
+      "0 ms"
+    } else if ms % 3600000 == 0 {
       f"{ms / 3600000}h"
     } else if ms % 60000 == 0 {
       f"{ms / 60000}m"
@@ -198,6 +200,23 @@ fn policy_rows(settings: CheckDetail) -> Slice<CheckSetting> {
   }
   if let Some(success) = settings.success_within_ms {
     add("Success within", duration(success))
+  }
+  if let Some(rule) = settings.alert_policy {
+    add("Alert policy", rule.name)
+    if let Some(ms) = rule.certificate_within_ms {
+      add("Certificate lead time", duration(ms))
+    }
+    if let Some(ms) = rule.silent_after_ms {
+      add("Agent", rule.agent)
+      add("Silent after", duration(ms))
+    }
+    if let (Some(clear), Some(sustain)) = (rule.clear_at, rule.sustain_ms) {
+      add("Measurement", rule.measurement)
+      if let Some(value) = rule.below { add("Below", f"{value}") }
+      if let Some(value) = rule.above { add("Above", f"{value}") }
+      add("Clear at", f"{clear}")
+      add("Sustain", duration(sustain))
+    }
   }
   if let Some(redirects) = settings.follow_redirects {
     add(
@@ -388,6 +407,7 @@ fn check_outcome_label(check: CheckStatus, in_startup_grace: bool) -> string {
 
 fn kind_label(kind: ProbeKind) -> string {
   match kind {
+    ProbeKind.Contact => "Agent",
     ProbeKind.Http => "HTTP",
     ProbeKind.Tcp => "TCP",
     ProbeKind.Reported => "Reported",
@@ -412,6 +432,10 @@ fn reason_label(reason: Option<string>) -> string {
     Some("stale_success") => "Success overdue",
     Some("dns") => "DNS",
     Some("connect") => "Connection failed",
+    Some("certificate_expiring") => "Certificate expiring",
+    Some("certificate_unverified") => "Certificate unverified",
+    Some("measurement_threshold") => "Measurement threshold",
+    Some("measurement_missing") => "Measurement unavailable",
     Some("tls") => "TLS",
     Some("timeout") => "Timed out",
     Some("unexpected_response") => "Unexpected response",

@@ -154,7 +154,7 @@ batches](/reference/reporting-cli/#resolve-delivery-errors) with
 
 | Result | Effect on health and freshness |
 | --- | --- |
-| `healthy` | Advances the success clock and counts toward recovery. |
+| `healthy` | Advances the success clock. With a [measurement policy](/reference/server/#measurement-thresholds), the gauge must also reach its recovery value to count toward recovery. |
 | `unhealthy` | Counts toward the failure threshold. |
 | `unavailable` | Counts toward failure with a distinct reason. Native checks use null evidence and `query_failed`, `invalid_evidence` or `timeout`. |
 | No timely report | Fires immediately when the reporting deadline expires, including before the first observation. |

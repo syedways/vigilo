@@ -22,7 +22,7 @@ export type Sample = SampleSummary & { tls_expires_at_ms: number | null; detail:
 export interface CheckInfo<T = SampleSummary> {
   id: string;
   name: string;
-  kind: "http" | "tcp" | "reported";
+  kind: "http" | "tcp" | "reported" | "agent";
   group: string | null;
   link: string | null;
   stale: boolean;
@@ -53,7 +53,17 @@ export interface Availability {
   }[];
 }
 
+type AlertPolicy = { name: string } & (
+  | { certificate_within_ms: number }
+  | { success_within_ms: number }
+  | { agent: string; silent_after_ms: number }
+  | ({ measurement: string; collector: Collector; clear_at: number; sustain_ms: number } & (
+      { below: number } | { above: number }
+    ))
+);
+
 export type CheckDetail = CheckInfo<Sample> & {
+  alert_policy?: AlertPolicy;
   guest: GuestInfo | null;
   source: string;
   interval_ms: number;
@@ -67,7 +77,7 @@ export type CheckDetail = CheckInfo<Sample> & {
 } & (
     | { kind: "http"; availability: Availability; expected_status: number[] | null; follow_redirects: boolean }
     | { kind: "tcp"; availability: Availability; expected_status: null; follow_redirects: null }
-    | { kind: "reported"; availability: null; expected_status: null; follow_redirects: null }
+    | { kind: "reported" | "agent"; availability: null; expected_status: null; follow_redirects: null }
   );
 
 export interface ServerInfo {
@@ -118,7 +128,7 @@ export function probeDuration(sample?: SampleSummary | null): string | null {
 }
 
 export function kindLabel(kind: string): string {
-  return kind.toUpperCase();
+  return kind === "agent" ? "Agent" : kind.toUpperCase();
 }
 
 export function outcomeLabel(sample?: SampleSummary | null): string {
@@ -139,6 +149,8 @@ export function checkOutcomeTone(check: CheckInfo): Tone {
 }
 
 const REPORTED_REASONS = {
+  measurement_threshold: "Measurement threshold",
+  measurement_missing: "Measurement unavailable",
   local_unavailable: "Collector unavailable",
   local_unhealthy: "Local check failed",
   job_failed: "Job failed",
@@ -150,6 +162,8 @@ const REASON_LABELS = {
   ...REPORTED_REASONS,
   dns: "DNS",
   connect: "Connection failed",
+  certificate_expiring: "Certificate expiring",
+  certificate_unverified: "Certificate unverified",
   tls: "TLS",
   timeout: "Timed out",
   unexpected_response: "Unexpected response",
@@ -250,7 +264,7 @@ export function timestamp(value: unknown): value is number {
   return integer(value) && Math.abs(value) <= 8.64e15;
 }
 
-export function isFailure(source: string, reason: unknown, status: unknown) {
+export function isFailure(source: string, reason: unknown, status: unknown): reason is FailureReason {
   return (
     isReason(reason) &&
     Object.hasOwn(REPORTED_REASONS, reason) === (source !== "server") &&
@@ -266,7 +280,9 @@ function isSummary(value: unknown): value is SampleSummary {
     if (duration_ms !== 0 || (value.checked_at_ms <= 0 && reason !== "missing_report" && reason !== "stale_success"))
       return false;
   } else if (!duration(duration_ms)) return false;
-  if (outcome === "down") return isFailure(value.source, reason, status_code);
+  // alert failures belong to incident state only.
+  if (outcome === "down")
+    return isFailure(value.source, reason, status_code) && !/^(certificate|measurement)_/.test(reason);
   return (
     reason === null &&
     (outcome === "up" || (reported && outcome === "skipped")) &&
@@ -561,7 +577,8 @@ export function prepareBindings(
   function observe(id: string, reason: string | null, skipped = false) {
     let kind: ReportKind;
     if (reason === "job_failed" || skipped) kind = "job";
-    else if (reason === "local_unavailable" || reason === "local_unhealthy") kind = "local";
+    else if (reason === "local_unavailable" || reason === "local_unhealthy" || reason?.startsWith("measurement_"))
+      kind = "local";
     else return;
     kinds.set(id, mergeKind(kindFor(id), kind));
   }
@@ -604,7 +621,7 @@ export function bindDetail(
   if (
     !sources.has(runner) ||
     !matchesSource(sources.get(runner), source) ||
-    services.some((id) => sources.get(id) !== "server")
+    services.some((id) => sources.get(id) !== "server" || checks.find((item) => item.id === id)?.kind === "agent")
   )
     throw new Error("Invalid guest checks");
   kinds.set(runner, mergeKind(kindFor(runner), "systemd"));
@@ -640,7 +657,11 @@ function addRun(runs: Map<string, ReportResult>, key: string, result: ReportResu
 // compare every available result for this check and source before deduplicating or dropping old rows.
 export function checkReports(detail: CheckDetail, known: ReportKind | undefined, samples: readonly (Sample | null)[]) {
   const runs = new Map<string, ReportResult>();
+  const alert = detail.alert_policy;
+  if (alert && "collector" in alert) known = mergeKind(known, alert.collector);
+  if (alert && "success_within_ms" in alert) known = mergeKind(known, "job");
   for (const sample of samples) {
+    if (sample && detail.kind === "agent" && !contactSample(sample)) throw new Error("Invalid contact");
     if (sample && sample.source !== detail.source) throw new Error("Invalid check source");
     const result = sample?.result;
     if (!result) continue;
@@ -651,6 +672,15 @@ export function checkReports(detail: CheckDetail, known: ReportKind | undefined,
   return known;
 }
 
+function contactSample(sample: SampleSummary) {
+  return (
+    sample.duration_ms === 0 &&
+    sample.status_code === null &&
+    (sample.reason === null || sample.reason === "timeout" || sample.reason === "error") &&
+    (!("tls_expires_at_ms" in sample) || sample.tls_expires_at_ms === null)
+  );
+}
+
 function isCheck<T extends SampleSummary>(
   value: unknown,
   valid: (sample: unknown, id: string) => sample is T,
@@ -658,12 +688,16 @@ function isCheck<T extends SampleSummary>(
   if (!record(value)) return false;
   const { id, kind, name, group, link, latest } = value;
   return (
-    ((kind === "reported" && reportId(id)) || ((kind === "http" || kind === "tcp") && identity(id))) &&
+    ((kind === "reported" && reportId(id)) ||
+      ((kind === "http" || kind === "tcp" || kind === "agent") && identity(id))) &&
     isCheckName(name, id) &&
     typeof value.stale === "boolean" &&
     (group === null || label(group, 64)) &&
     (link === null || safeHttpUrl(link) !== null) &&
-    (latest === null || (valid(latest, id) && (kind === "reported") === (latest.source !== "server")))
+    (latest === null ||
+      (valid(latest, id) &&
+        (kind === "reported") === (latest.source !== "server") &&
+        (kind !== "agent" || contactSample(latest))))
   );
 }
 
@@ -742,6 +776,40 @@ function validAvailability(value: unknown): value is Availability {
   return true;
 }
 
+function validAlert(rule: unknown, check: CheckInfo<Sample>, interval: number, report: unknown, success: unknown) {
+  if (rule === undefined) return check.kind !== "agent";
+  if (!record(rule) || !reportId(rule.name)) return false;
+  const count = Object.keys(rule).length;
+  const { certificate_within_ms, agent, silent_after_ms, collector, measurement, above, below, clear_at, sustain_ms } =
+    rule;
+  if (check.kind === "agent")
+    return (
+      count === 3 && identity(agent) && agent.length <= 1013 && duration(silent_after_ms) && silent_after_ms >= interval
+    );
+  if (check.kind === "http") return count === 2 && duration(certificate_within_ms) && certificate_within_ms >= 1000;
+  if (check.kind !== "reported") return false;
+  const result = check.latest?.result;
+  if (count === 2) return success !== null && rule.success_within_ms === success && !result?.collector;
+  if (
+    count !== 6 ||
+    !report ||
+    !isCollector(collector) ||
+    !reportId(measurement) ||
+    !isGauge(collector, measurement) ||
+    (result && collector !== result.collector)
+  )
+    return false;
+  const bound = (value: unknown): value is number => {
+    if (measurement === "temperature_millicelsius") return integer(value) && value >= -273150 && value <= 1000000;
+    if (!nonnegative(value)) return false;
+    if (measurement === "read_only") return value <= 1;
+    return measurement !== "memory_pressure_milli_percent" || value <= 100000;
+  };
+  return (
+    duration(sustain_ms) && bound(clear_at) && (bound(above) ? clear_at <= above : bound(below) && clear_at >= below)
+  );
+}
+
 export function isDetail(value: unknown): value is CheckDetail {
   if (!record(value)) return false;
   const {
@@ -763,10 +831,12 @@ export function isDetail(value: unknown): value is CheckDetail {
     duration(interval_ms) &&
     interval_ms >= 1000 &&
     duration(timeout_ms) &&
-    (timeout_ms === 0) === reported &&
+    (timeout_ms === 0) === (reported || value.kind === "agent") &&
+    validAlert(value.alert_policy, value, interval_ms, report, success) &&
+    (value.kind !== "agent" || value.guest === null) &&
     reportId(source) &&
     (source !== "server") === reported &&
-    (reported ? value.availability === null : validAvailability(value.availability)) &&
+    (reported || value.kind === "agent" ? value.availability === null : validAvailability(value.availability)) &&
     validGuest(value.guest, value, source, success !== null) &&
     (!reported || value.guest === null || report !== null) &&
     (!value.latest || value.latest.source === source) &&

@@ -1,0 +1,276 @@
+import "go:context"
+import "go:os"
+import "go:path/filepath"
+import "go:time"
+
+import "agent"
+
+#[test]
+fn certificate_alert_keeps_probe_history_and_transport_failures() -> Result<(), error> {
+  let mut db = memory_database()?
+  defer db.Close()
+  let ctx = context.Background()
+  let at: int64 = 4102444800000
+  let alert = AlertPolicy {
+    name: "renew",
+    condition: AlertCondition.Certificate(60000),
+  }
+  let policy = IncidentPolicy { alert: Some(&alert), ..single_policy(None) }
+  let sample = Sample { tls_expires_at_ms: Some(at + 60000), ..up_sample(at) }
+  let obs = Observation { check_name: "site", sample, policy, .. }
+  let opened = record_observation(db, ctx, obs)?
+  let assert IncidentPhase.Firing { .. } = opened.next_state.phase
+  assert opened.next_state.last_reason == Some("certificate_expiring")
+  assert opened.next_state.last_status_code.is_none()
+  let history = history_page(db, ctx, recent("site"))?
+  let assert [raw] = history.items
+  assert raw == sample
+  let failed = connection_failure(at + 1)
+  assert certificate_alert(failed, 60000) == failed
+  let plain = Observation { sample: up_sample(at + 2), ..obs }
+  let missing = record_observation(db, ctx, plain)?
+  let assert IncidentPhase.Firing { .. } = missing.next_state.phase
+  assert missing.next_state.last_reason == Some("certificate_unverified")
+  let renewed = Sample {
+    tls_expires_at_ms: Some(at + 60004),
+    ..up_sample(at + 3),
+  }
+  let healthy = record_observation(
+    db,
+    ctx,
+    Observation { sample: renewed, ..obs },
+  )?
+  let assert IncidentPhase.Recovered(_) = healthy.next_state.phase
+  Ok(())
+}
+
+#[test]
+fn headroom_requires_continuous_evidence_then_an_inclusive_clear() {
+  let rule = Threshold {
+    measurement: "available_bytes",
+    above: false,
+    limit: 100,
+    clear_at: 120,
+    sustain_ms: 10,
+  }
+  let start = GaugeState { .. }
+  let (one, early) = rule.evaluate(start, 10, 15, Some(0), false)
+  assert early == GaugeDecision.Healthy
+  assert one.breached_at_ms == Some(10 as int64)
+  let (reset, _) = rule.evaluate(one, 11, 15, Some(100), false)
+  assert reset.breached_at_ms.is_none()
+  for at in [5 as int64, 10, 25, 30] {
+    let (broken, verdict) = rule.evaluate(one, at, 15, Some(1), false)
+    assert verdict == GaugeDecision.Healthy
+    assert broken.breached_at_ms == Some(at)
+  }
+  let (lost, missing) = rule.evaluate(one, 19, 15, None, false)
+  assert missing == GaugeDecision.Missing
+  assert lost.breached_at_ms.is_none()
+  let (opened, breach) = rule.evaluate(one, 20, 15, Some(98), false)
+  assert breach == GaugeDecision.Breach(98)
+  let (unknown, _) = rule.evaluate(opened, 21, 15, None, true)
+  let (held, verdict) = rule.evaluate(unknown, 22, 15, Some(119), true)
+  assert verdict == GaugeDecision.Breach(119)
+  let (cleared, clear) = rule.evaluate(held, 23, 15, Some(120), true)
+  assert clear == GaugeDecision.Healthy
+  assert !cleared.latched
+  let (_, returned) = rule.evaluate(cleared, 24, 15, Some(115), true)
+  assert returned == GaugeDecision.Breach(115)
+}
+
+fn memory_job(limit: int64) -> Job {
+  let threshold = Threshold {
+    measurement: "memory_current_bytes",
+    above: true,
+    limit,
+    clear_at: 80,
+    sustain_ms: 200,
+  }
+  let alert = AlertPolicy {
+    name: "pressure",
+    condition: AlertCondition.Measurement(threshold),
+  }
+  Job {
+    collector: "systemd",
+    policy: IncidentPolicy {
+      alert: Some(&alert),
+      recovery_threshold: 2,
+      ..single_policy(None),
+    },
+    dispatch: job_dispatch([EventKind.Open, EventKind.Recover], 0),
+    ..expected_job("service", Some(1000), None),
+  }
+}
+
+fn memory_observation(job: Job, offset: int64, value: Option<uint64>) -> Job {
+  let unit = agent.UnitEvidence {
+    load_state: "loaded",
+    service_type: "simple",
+    active_state: "active",
+    result: "success",
+    start_monotonic_us: Some(1),
+    memory_current_bytes: value,
+    ..,
+  }
+  let report = agent.Report {
+    source: job.source,
+    check: job.id,
+    run_id: f"memory-{offset}",
+    observed_at_ms: START_MS + offset,
+    data: agent.ReportData.Systemd { health: agent.Health.Active, unit },
+  }
+  Job { results: [report], ..job }
+}
+
+#[test]
+fn measurement_streaks_survive_restart_but_not_policy_replacement() -> Result<(), error> {
+  let dir = os.MkdirTemp("", "vigilo-gauges-")?
+  defer {
+    let _ = os.RemoveAll(dir)
+  }
+  let ctx = context.Background()
+  let path = filepath.Join(dir, "state.db")
+  let job = memory_job(100)
+  let mut first = registered_fast_open(path, [job])?
+  step_jobs(first, [memory_observation(job, 100, Some(101))], START_MS + 100)?
+  first.Close()?
+  let mut db = fast_open(path)?
+  defer db.Close()
+  register_jobs(db, [job], START_MS + 200)?
+  let breach = memory_observation(job, 300, Some(101))
+  let wake = process_jobs(db, ctx, [breach], START_MS + 300)?
+  assert wake
+  let opened = check_state(db, job.id)?
+  let assert IncidentPhase.Firing { .. } = opened.phase
+  assert opened.last_reason == Some("measurement_threshold")
+  assert opened.last_success_at_ms == Some(START_MS + 100)
+  let state = job_state(db, job)?
+  assert state.last_success_at_ms == Some(START_MS + 300)
+  let assert Some(notification) = claim_due_notification(
+    db,
+    ctx,
+    START_MS + 300,
+  )?
+  assert notification.reason == Some("measurement_threshold")
+  let late = memory_observation(job, 250, Some(0))
+  step_jobs(db, [late], START_MS + 310)?
+  step_jobs(db, [breach], START_MS + 315)?
+  let unchanged = check_state(db, job.id)?
+  assert unchanged == opened
+  step_jobs(db, [memory_observation(job, 320, None)], START_MS + 320)?
+  let missing = check_state(db, job.id)?
+  assert missing.last_reason == Some("measurement_missing")
+  assert missing.consecutive_successes == 0
+  step_jobs(db, [memory_observation(job, 400, Some(80))], START_MS + 400)?
+  let recovering = check_state(db, job.id)?
+  assert recovering.consecutive_successes == 1
+  let changed = memory_job(120)
+  register_jobs(db, [changed], START_MS + 410)?
+  let retained = check_state(db, job.id)?
+  let assert IncidentPhase.Firing { .. } = retained.phase
+  assert retained.consecutive_successes == 0
+  step_jobs(db, [memory_observation(changed, 420, Some(81))], START_MS + 420)?
+  let held = check_state(db, job.id)?
+  assert held.last_reason == Some("measurement_threshold")
+  let recovery = same_check([
+    memory_observation(changed, 500, Some(80)),
+    memory_observation(changed, 600, Some(0)),
+  ])
+  step_jobs(db, recovery, START_MS + 600)?
+  let assert IncidentPhase.Recovered(_) = check_state(db, job.id)?.phase
+  step_jobs(db, [memory_observation(changed, 700, Some(130))], START_MS + 700)?
+  register_jobs(db, [job], START_MS + 710)?
+  step_jobs(db, [memory_observation(job, 900, Some(130))], START_MS + 900)?
+  let assert IncidentPhase.Recovered(_) = check_state(db, job.id)?.phase
+  Ok(())
+}
+
+#[test]
+fn an_overdue_or_canceled_report_cannot_recover_a_measurement_alert() -> Result<(), error> {
+  let job = memory_job(100)
+  let mut db = registered_db([job])?
+  defer db.Close()
+  step_jobs(db, [memory_observation(job, 100, Some(110))], START_MS + 100)?
+  step_jobs(db, [job], START_MS + 1100)?
+  let failed = check_state(db, job.id)?
+  let assert IncidentPhase.Firing { .. } = failed.phase
+  assert failed.last_reason == Some("missing_report")
+  step_jobs(db, [memory_observation(job, 1050, Some(0))], START_MS + 1200)?
+  let stale = check_state(db, job.id)?
+  assert stale.consecutive_successes == 0
+  step_jobs(db, [memory_observation(job, 1250, Some(0))], START_MS + 1250)?
+  let partial = check_state(db, job.id)?
+  assert partial.consecutive_successes == 1
+  let (canceled, cancel) = context.WithCancel(context.Background())
+  cancel()
+  let fresh = memory_observation(job, 1300, Some(80))
+  assert process_jobs(db, canceled, [fresh], START_MS + 1300).is_err()
+  let retained = check_state(db, job.id)?
+  assert retained == partial
+  step_jobs(db, [fresh], START_MS + 1300)?
+  let assert IncidentPhase.Recovered(_) = check_state(db, job.id)?.phase
+  Ok(())
+}
+
+#[test]
+fn contact_alert_serializes_first_deadline_and_heartbeat() -> Result<(), error> {
+  let dir = os.MkdirTemp("", "vigilo-contact-")?
+  defer {
+    let _ = os.RemoveAll(dir)
+  }
+  let ctx = context.Background()
+  let path = filepath.Join(dir, "state.db")
+  let check = ContactCheck { id: "contact", name: "web", silent_after_ms: 1000 }
+  let mut owners = Map.new<string, Registration>()
+  owners[check.id] = Registration {
+    source: SERVER_SOURCE,
+    collector: "agent/web",
+    ..,
+  }
+  let mut first = fast_open(path)?
+  register_checks(first, ctx, owners, START_MS)?
+  first.Close()?
+  let mut db = fast_open(path)?
+  defer db.Close()
+  register_checks(db, ctx, owners, START_MS + 500)?
+  let observe = |sample| Observation {
+    check_name: check.id,
+    sample,
+    policy: single_policy(None),
+    dispatch: job_dispatch([EventKind.Open], 0),
+    ..,
+  }
+  let due = time.UnixMilli(START_MS + 1000)
+  let waiting = check_contact(db, ctx, check, || due, observe)?
+  assert !waiting
+  let pending = check_state(db, check.id)?
+  assert pending.last_evidence_at_ms.is_none()
+  let mut writer = fast_open(path)?
+  defer writer.Close()
+  let _ = writer.Exec("PRAGMA busy_timeout=0")?
+  let late = due.Add(time.Nanosecond)
+  let clock = || {
+    assert record_contact(writer, ctx, check.name, || late).is_err()
+    late
+  }
+  let wake = check_contact(db, ctx, check, clock, observe)?
+  assert wake
+  let failed = check_state(db, check.id)?
+  assert failed.last_reason == Some("timeout")
+  let _ = record_contact(writer, ctx, check.name, || late)?
+  let recovered = check_contact(
+    db,
+    ctx,
+    check,
+    || late.Add(time.Second),
+    observe,
+  )?
+  assert !recovered
+  let assert IncidentPhase.Recovered(_) = check_state(db, check.id)?.phase
+  let (canceled, cancel) = context.WithCancel(ctx)
+  cancel()
+  assert check_contact(db, canceled, check, || late, observe).is_err()
+  let assert IncidentPhase.Recovered(_) = check_state(db, check.id)?.phase
+  Ok(())
+}

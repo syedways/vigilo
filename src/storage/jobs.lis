@@ -12,6 +12,7 @@ pub struct Deadlines {
 }
 
 pub struct Registration {
+  pub alert: Option<Ref<AlertPolicy>>,
   pub source: string,
   pub collector: string,
 }
@@ -273,19 +274,25 @@ pub fn register_checks(
       now,
     )?
     let count = inserted.RowsAffected()?
+    let mut previous = ""
+    let mut paused = false
     if count == 0 {
-      let mut paused = false
       tx
         .QueryRowContext(
           ctx,
-          "SELECT paused FROM check_registrations WHERE check_name=? AND source=? AND collector=?",
+          "SELECT paused, COALESCE(definition, '') FROM check_registrations
+             LEFT JOIN check_alerts USING(check_name) WHERE check_name=? AND source=? AND collector=?",
           id,
           owner.source,
           owner.collector,
         )
-        .Scan(&paused)
+        .Scan(&paused, &previous)
         .wrap_err(f"check {id} cannot change source or collector")?
       if paused { resume_local(tx, ctx, id, now)? }
+    }
+    let definition = owner.alert.map_or("", |policy| policy.definition())
+    if definition != previous || (paused && definition != "") {
+      replace_alert(tx, ctx, id, definition)?
     }
   }
   // retain ownership and run history. local checks restart their clocks after maintenance.
@@ -863,6 +870,10 @@ fn evaluate_deadlines(
   }
   let mut wake = false
   let mut revised = false
+  let measurement = match job.policy.alert.map(|alert| alert.condition) {
+    Some(AlertCondition.Measurement(rule)) => Some(rule),
+    _ => None,
+  }
   for item in evidence {
     let sample = match item {
       JobEvidence.LimitRecovery(count) => {
@@ -880,14 +891,26 @@ fn evaluate_deadlines(
         }
         continue
       },
-      JobEvidence.Observation(sample) => {
+      JobEvidence.Observation(raw) => {
+        let sample = match measurement {
+          Some(rule) => measurement_alert(
+            tx,
+            ctx,
+            &job,
+            rule,
+            raw,
+            current.phase,
+          )?,
+          None => raw,
+        }
         if sample.outcome == "up" && current.phase == IncidentPhase.Pending && sample.result == state.latest {
           state.pending_before_success = current.consecutive_failures
         }
         sample
       },
       JobEvidence.ExpiredSuccess(at) => {
-        if current.phase == IncidentPhase.Pending {
+        // an expired collector success carries no usable measurement.
+        if measurement.is_none() && current.phase == IncidentPhase.Pending {
           if state.latest.map_or(false, |last| last.observed_at_ms == at) {
             state.pending_before_success = current.consecutive_failures
           }
@@ -916,7 +939,9 @@ fn evaluate_deadlines(
     if job.collector == "" {
       state.deadline = Some(DeadlineFailure { at_ms: now, reason: failure })
     }
-    current.last_success_at_ms = state.last_success_at_ms
+    if measurement.is_none() {
+      current.last_success_at_ms = state.last_success_at_ms
+    }
     let obs = Observation {
       check_name: job.id,
       sample,
@@ -937,8 +962,11 @@ fn evaluate_deadlines(
     )
   }
   // synchronize delayed evidence even when no observation changed the incident phase.
-  if revised || state.last_success_at_ms != current.last_success_at_ms {
-    current.last_success_at_ms = state.last_success_at_ms
+  if revised || (measurement.is_none() &&
+  state.last_success_at_ms != current.last_success_at_ms) {
+    if measurement.is_none() {
+      current.last_success_at_ms = state.last_success_at_ms
+    }
     upsert_state_in_tx(tx, ctx, current)?
     if let IncidentPhase.Firing { incident_id, .. } = current.phase {
       let _ = tx.ExecContext(

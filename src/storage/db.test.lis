@@ -72,13 +72,45 @@ fn test_database() -> Result<(mut Ref<sql.DB>, fn()), error> {
 }
 
 #[test]
+fn alert_state_migration_retains_existing_registrations_and_coverage() -> Result<(), error> {
+  let mut db = memory_database()?
+  defer db.Close()
+  let _ = db.Exec(
+    "PRAGMA user_version=11;
+     INSERT INTO check_registrations(check_name,source,collector,registered_at_ms)
+       VALUES('site','server','',1000);
+     INSERT INTO probe_intervals VALUES('site',1000,2000,1)",
+  )?
+  // A conflicting table must leave the previous schema and history intact.
+  assert migrate(db).is_err()
+  let mut version = 0
+  db.QueryRow("PRAGMA user_version").Scan(&version)?
+  assert version == 11
+  let _ = db.Exec("DROP TABLE check_alerts")?
+  migrate(db)?
+  migrate(db)?
+  db.QueryRow("PRAGMA user_version").Scan(&version)?
+  assert version == SERVER_SCHEMA_VERSION
+  let mut retained = 0
+  db
+    .QueryRow(
+      "SELECT count(*) FROM check_registrations JOIN probe_intervals USING(check_name)
+     LEFT JOIN check_alerts USING(check_name)
+     WHERE check_name='site' AND definition IS NULL AND end_ms=2000",
+    )
+    .Scan(&retained)?
+  assert retained == 1
+  Ok(())
+}
+
+#[test]
 fn version_seven_gains_a_single_durable_monitor_row() -> Result<(), error> {
   let (connection, cleanup) = test_database()?
   let mut db = connection
   defer cleanup()
   let ctx = context.Background()
   let _ = db.Exec(
-    "DROP INDEX reported_observations; DROP TABLE probe_intervals; DROP TABLE monitor_write; PRAGMA user_version = 7",
+    "DROP TABLE check_alerts; DROP INDEX reported_observations; DROP TABLE probe_intervals; DROP TABLE monitor_write; PRAGMA user_version = 7",
   )?
   migrate(db)?
   let _ = sample_monitor(db, ctx, 20000, 5000)?
@@ -125,7 +157,7 @@ fn disk_database_configures_every_connection() -> Result<(), error> {
       ("foreign_keys", 1),
       ("busy_timeout", 5000),
       ("wal_autocheckpoint", 1000),
-      ("user_version", 11),
+      ("user_version", SERVER_SCHEMA_VERSION),
     ] {
       let mut actual = 0
       db.QueryRow(f"PRAGMA {pragma}").Scan(&actual)?
