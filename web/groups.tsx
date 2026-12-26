@@ -115,7 +115,7 @@ export function groupRenderer(
           {latest?.status_code ?? "—"}
         </td>
         <td {...observation} data-field="duration">
-          {probeDuration(latest) ?? "—"}
+          {probeDuration(check.kind, latest) ?? "—"}
         </td>
       </>
     );

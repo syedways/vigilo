@@ -123,8 +123,12 @@ export function checkGroup(check: CheckInfo): StatusGroup {
   return check.latest.outcome === "up" ? "up" : "attention";
 }
 
-export function probeDuration(sample?: SampleSummary | null): string | null {
-  return sample?.source === "server" ? `${sample.duration_ms} ms` : null;
+export function isProbe(kind: CheckInfo["kind"]) {
+  return kind === "http" || kind === "tcp";
+}
+
+export function probeDuration(kind: CheckInfo["kind"], sample: SampleSummary | null): string | null {
+  return sample && isProbe(kind) ? `${sample.duration_ms} ms` : null;
 }
 
 export function kindLabel(kind: string): string {
@@ -557,7 +561,7 @@ function mergeKind(known: ReportKind | undefined, incoming: ReportKind): ReportK
 }
 
 export function createBindings(sources?: ReadonlyMap<string, string | null>) {
-  return { sources: new Map(sources), kinds: new Map<string, ReportKind>() };
+  return { sources: new Map(sources), kinds: new Map<string, ReportKind>(), targets: new Map<string, string | null>() };
 }
 
 type Bindings = ReturnType<typeof createBindings>;
@@ -572,7 +576,7 @@ export function prepareBindings(
     incidents: readonly { check_id: string; reason: string | null }[];
   },
 ) {
-  const { sources, kinds } = createBindings(firing?.sources);
+  const { sources, kinds, targets } = createBindings(firing?.sources);
   const kindFor = (id: string) => kinds.get(id) ?? known.kinds.get(id);
   function observe(id: string, reason: string | null, skipped = false) {
     let kind: ReportKind;
@@ -586,9 +590,16 @@ export function prepareBindings(
   for (const check of checks) {
     const { id, latest } = check;
     sources.set(id, checkSource(check, sources.get(id) ?? known.sources.get(id)));
+    if (check.kind !== "reported") {
+      // null identifies a probe. A contact gets its agent name on the first successful detail load.
+      const bound = known.targets.get(id);
+      const probe = isProbe(check.kind);
+      if (bound !== undefined && (bound === null) !== probe) throw new Error("Invalid check kind");
+      targets.set(id, probe ? null : (bound ?? ""));
+    }
     if (latest) observe(id, latest.reason, latest.outcome === "skipped");
   }
-  return { sources, kinds, kindFor };
+  return { sources, kinds, targets, kindFor };
 }
 
 type PendingBindings = ReturnType<typeof prepareBindings>;
@@ -596,6 +607,7 @@ type PendingBindings = ReturnType<typeof prepareBindings>;
 export function commitBindings(known: Bindings, next: PendingBindings) {
   for (const [id, source] of next.sources) known.sources.set(id, source);
   for (const [id, kind] of next.kinds) known.kinds.set(id, kind);
+  for (const [id, name] of next.targets) known.targets.set(id, name);
 }
 
 export function bindDetail(
@@ -1001,7 +1013,7 @@ export function inventoryRows(
   group: string,
   sort: SortOrder,
 ) {
-  const duration = (check: CheckInfo) => (check.latest?.source === "server" ? check.latest.duration_ms : -1);
+  const duration = (check: CheckInfo) => (check.latest && isProbe(check.kind) ? check.latest.duration_ms : -1);
   return filterChecks(checks, query, status, group).sort((a, b) => {
     const priority = STATUS_GROUP_ORDER.indexOf(checkGroup(a)) - STATUS_GROUP_ORDER.indexOf(checkGroup(b));
     if (priority) return priority;

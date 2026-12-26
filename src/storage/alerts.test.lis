@@ -80,12 +80,16 @@ fn headroom_requires_continuous_evidence_then_an_inclusive_clear() {
 }
 
 fn memory_job(limit: int64) -> Job {
+  memory_policy(limit, 200, 1)
+}
+
+fn memory_policy(limit: int64, sustain_ms: int64, failure_threshold: int) -> Job {
   let threshold = Threshold {
     measurement: "memory_current_bytes",
     above: true,
     limit,
     clear_at: 80,
-    sustain_ms: 200,
+    sustain_ms,
   }
   let alert = AlertPolicy {
     name: "pressure",
@@ -95,6 +99,7 @@ fn memory_job(limit: int64) -> Job {
     collector: "systemd",
     policy: IncidentPolicy {
       alert: Some(&alert),
+      failure_threshold,
       recovery_threshold: 2,
       ..single_policy(None),
     },
@@ -121,6 +126,187 @@ fn memory_observation(job: Job, offset: int64, value: Option<uint64>) -> Job {
     data: agent.ReportData.Systemd { health: agent.Health.Active, unit },
   }
   Job { results: [report], ..job }
+}
+
+fn memory_failure(job: Job, offset: int64) -> Job {
+  let report = agent.Report {
+    source: job.source,
+    check: job.id,
+    run_id: f"failed-{offset}",
+    observed_at_ms: START_MS + offset,
+    data: agent.ReportData.Unavailable {
+      kind: "systemd",
+      problem: agent.Unavailable.Timeout,
+    },
+  }
+  Job { results: [report], ..job }
+}
+
+#[test]
+fn tied_measurement_failures_count_once_and_keep_collector_precedence() -> Result<(), error> {
+  let job = memory_policy(100, 0, 2)
+  let ctx = context.Background()
+  let at = START_MS + 100
+  for value in [Some(101 as uint64), None] {
+    let reading = memory_observation(job, 100, value)
+    let failure = memory_failure(job, 100)
+    for batches in [
+      [same_check([reading, failure])],
+      [[reading], [failure]],
+      [[failure], [reading]],
+    ] {
+      let mut db = registered_db([job])?
+      for batch in batches {
+        let wake = process_jobs(db, ctx, batch, at)?
+        assert !wake
+      }
+      let state = job_state(db, job)?
+      assert state.latest == failure.results.get(0)
+      assert state.last_success_at_ms.is_none()
+      let pending = check_state(db, job.id)?
+      let assert IncidentPhase.Pending = pending.phase
+      assert pending.last_reason == Some("local_unavailable")
+      assert pending.consecutive_failures == 1
+      assert pending.last_success_at_ms.is_none()
+      let replay = process_jobs(db, ctx, same_check([reading, failure]), at + 1)?
+      assert !replay
+      let assert None = claim_due_notification(db, ctx, at + 1)?
+      // A displaced breach must not latch the clear threshold.
+      step_jobs(db, [memory_observation(job, 110, Some(90))], at + 10)?
+      let assert IncidentPhase.Unknown = check_state(db, job.id)?.phase
+      db.Close()?
+    }
+  }
+  Ok(())
+}
+
+#[test]
+fn tied_measurement_clear_restores_only_eligible_success_across_restart() -> Result<(), error> {
+  let dir = os.MkdirTemp("", "vigilo-gauge-clear-")?
+  defer {
+    let _ = os.RemoveAll(dir)
+  }
+  let job = memory_policy(100, 0, 1)
+  let ctx = context.Background()
+  for expired in [false, true] {
+    let path = filepath.Join(dir, f"gauge-{expired}.db")
+    let mut first = registered_fast_open(path, [job])?
+    let batch = same_check([
+      memory_observation(job, 100, Some(80)),
+      memory_observation(job, 200, Some(110)),
+      memory_observation(job, 300, None),
+      memory_observation(job, 400, Some(80)),
+    ])
+    step_jobs(first, batch, START_MS + 400)?
+    let partial = check_state(first, job.id)?
+    assert partial.last_success_at_ms == Some(START_MS + 400)
+    assert partial.consecutive_successes == 1
+    let at = if expired { START_MS + 1400 } else { START_MS + 400 }
+    if expired { step_jobs(first, [job], at)? }
+    first.Close()?
+    let mut db = fast_open(path)?
+    register_jobs(db, [job], at + 1)?
+    let failure = memory_failure(job, 400)
+    step_jobs(db, [failure], at + 1)?
+    let corrected = check_state(db, job.id)?
+    let assert IncidentPhase.Firing { incident_id, .. } = corrected.phase
+    let reason = if expired { "missing_report" } else { "local_unavailable" }
+    assert corrected.last_reason == Some(reason)
+    assert corrected.last_success_at_ms == Some(START_MS + 100)
+    assert corrected.consecutive_successes == 0
+    let assert Some(incident) = incident_by_id(db, ctx, incident_id)?
+    assert incident.last_success_at_ms == corrected.last_success_at_ms
+    assert incident.consecutive_successes == 0
+    let state = job_state(db, job)?
+    assert state.last_success_at_ms == Some(START_MS + 300)
+    assert state.latest == failure.results.get(0)
+    let replay = process_jobs(db, ctx, [failure], at + 2)?
+    assert !replay
+    let retried = check_state(db, job.id)?
+    assert retried == corrected
+    let assert Some(_) = claim_due_notification(db, ctx, at + 2)?
+    let assert None = claim_due_notification(db, ctx, at + 2)?
+    db.Close()?
+  }
+  Ok(())
+}
+
+#[test]
+fn measurement_ties_break_sustained_evidence_and_revoke_late_credit() -> Result<(), error> {
+  let job = memory_policy(100, 200, 2)
+  let mut db = registered_db([job])?
+  defer db.Close()
+  step_jobs(db, [memory_observation(job, 100, Some(110))], START_MS + 100)?
+  step_jobs(db, [memory_failure(job, 100)], START_MS + 100)?
+  let tied = check_state(db, job.id)?
+  assert tied.last_success_at_ms.is_none()
+  step_jobs(db, [memory_observation(job, 300, Some(110))], START_MS + 300)?
+  let assert IncidentPhase.Unknown = check_state(db, job.id)?.phase
+  step_jobs(db, [memory_observation(job, 500, Some(110))], START_MS + 500)?
+  step_jobs(db, [memory_failure(job, 300)], START_MS + 501)?
+  let current = check_state(db, job.id)?
+  let assert IncidentPhase.Pending = current.phase
+  assert current.last_success_at_ms.is_none()
+  assert current.consecutive_failures == 1
+  let raw = job_state(db, job)?
+  assert raw.last_success_at_ms == Some(START_MS + 500)
+  Ok(())
+}
+
+#[test]
+fn a_late_tie_keeps_only_the_undisputed_part_of_a_sustained_breach() -> Result<(), error> {
+  let job = memory_job(100)
+  let mut db = registered_db([job])?
+  defer db.Close()
+  for offset in [100 as int64, 150, 200] {
+    step_jobs(
+      db,
+      [memory_observation(job, offset, Some(110))],
+      START_MS + offset,
+    )?
+  }
+  step_jobs(db, [memory_failure(job, 100)], START_MS + 201)?
+  step_jobs(db, [memory_observation(job, 300, Some(110))], START_MS + 300)?
+  let assert IncidentPhase.Unknown = check_state(db, job.id)?.phase
+  step_jobs(db, [memory_observation(job, 350, Some(110))], START_MS + 350)?
+  let assert IncidentPhase.Firing { .. } = check_state(db, job.id)?.phase
+  Ok(())
+}
+
+#[test]
+fn measurement_credit_survives_pruning_and_policy_replacement() -> Result<(), error> {
+  let job = Job {
+    deadlines: Deadlines { report_ms: Some(20 * DAY_MS), .. },
+    ..memory_policy(100, 0, 1),
+  }
+  let mut db = registered_db([job])?
+  defer db.Close()
+  let previous = START_MS + DAY_MS
+  step_jobs(db, [memory_observation(job, DAY_MS, Some(80))], previous)?
+  step_jobs(
+    db,
+    [memory_observation(job, 2 * DAY_MS, Some(101))],
+    START_MS + 2 * DAY_MS,
+  )?
+  let now = START_MS + 10 * DAY_MS
+  let plain = Job { policy: single_policy(None), ..job }
+  register_jobs(db, [plain], now)?
+  step_jobs(db, [plain], now)?
+  let mut count = 0
+  db.QueryRow("SELECT COUNT(*) FROM reporting_runs").Scan(&count)?
+  assert count == 0
+  let changed = Job { policy: memory_policy(110, 0, 1).policy, ..job }
+  register_jobs(db, [changed], now)?
+  let restored = check_state(db, job.id)?
+  assert restored.last_success_at_ms == Some(previous)
+  register_jobs(db, [job], now)?
+  step_jobs(db, [memory_observation(job, 10 * DAY_MS, Some(80))], now)?
+  step_jobs(db, [memory_failure(job, 10 * DAY_MS)], now + 1)?
+  let state = check_state(db, job.id)?
+  assert state.last_success_at_ms == Some(previous)
+  let raw = job_state(db, job)?
+  assert raw.last_success_at_ms == Some(START_MS + 2 * DAY_MS)
+  Ok(())
 }
 
 #[test]
@@ -234,6 +420,11 @@ fn contact_alert_serializes_first_deadline_and_heartbeat() -> Result<(), error> 
   let mut db = fast_open(path)?
   defer db.Close()
   register_checks(db, ctx, owners, START_MS + 500)?
+  for collector in ["agent/other", ""] {
+    let mut changed = Map.new<string, Registration>()
+    changed[check.id] = Registration { source: SERVER_SOURCE, collector, .. }
+    assert register_checks(db, ctx, changed, START_MS + 501).is_err()
+  }
   let observe = |sample| Observation {
     check_name: check.id,
     sample,

@@ -10,8 +10,8 @@ pub struct AlertPolicy {
 
 pub enum AlertCondition {
   Certificate(int64),
-  JobAge(int64),
-  Silence(int64),
+  JobAge(time.Duration),
+  Silence(time.Duration),
   Measurement(Threshold),
 }
 
@@ -27,8 +27,8 @@ impl AlertPolicy {
   fn definition(self) -> string {
     match self.condition {
       AlertCondition.Certificate(ms) => f"{self.name}/certificate/{ms}",
-      AlertCondition.JobAge(ms) => f"{self.name}/age/{ms}",
-      AlertCondition.Silence(ms) => f"{self.name}/silence/{ms}",
+      AlertCondition.JobAge(duration) => f"{self.name}/age/{duration.Milliseconds()}",
+      AlertCondition.Silence(duration) => f"{self.name}/silence/{duration.Milliseconds()}",
       AlertCondition.Measurement(rule) => f"{self.name}/{rule.measurement}/{rule.above}/{rule.limit}/{rule.clear_at}/{rule.sustain_ms}",
     }
   }
@@ -131,7 +131,7 @@ fn measurement_alert(
   job: Ref<JobEvaluation>,
   rule: Threshold,
   sample: Sample,
-  phase: IncidentPhase,
+  current: mut Ref<CheckIncidentState>,
 ) -> Result<Sample, error> {
   let Some(max_gap) = job.deadlines.report_ms else {
     return Err(errors.New("measurement alert requires a reporting deadline"))
@@ -139,13 +139,22 @@ fn measurement_alert(
   let mut observed: sql.Null<int64> = sql.Null { .. }
   let mut breached: sql.Null<int64> = sql.Null { .. }
   let mut latched = false
+  let mut prior_latched = false
+  let mut prior_failures = 0
   tx
     .QueryRowContext(
       ctx,
-      "SELECT observed_at_ms,breached_at_ms,latched FROM check_alerts WHERE check_name=?",
+      "SELECT observed_at_ms,breached_at_ms,latched,prior_latched,prior_failures
+       FROM check_alerts WHERE check_name=?",
       job.id,
     )
-    .Scan(&observed, &breached, &latched)?
+    .Scan(&observed, &breached, &latched, &prior_latched, &prior_failures)?
+  // A collector failure supersedes a reading at the same time. Replace its
+  // contribution to the streak and discard any provisional latch or clear.
+  if from_sql_null(observed) == Some(sample.checked_at_ms) {
+    current.consecutive_failures = prior_failures
+    latched = prior_latched
+  }
   let prior = GaugeState {
     observed_at_ms: from_sql_null(observed),
     breached_at_ms: from_sql_null(breached),
@@ -154,7 +163,7 @@ fn measurement_alert(
   let value = sample.result
     .filter(|_| sample.outcome == "up")
     .and_then(|result| result.data.gauge(rule.measurement))
-  let firing = match phase {
+  let firing = match current.phase {
     IncidentPhase.Firing { .. } => true,
     _ => false,
   }
@@ -167,10 +176,13 @@ fn measurement_alert(
   )
   let _ = tx.ExecContext(
     ctx,
-    "UPDATE check_alerts SET observed_at_ms=?,breached_at_ms=?,latched=? WHERE check_name=?",
+    "UPDATE check_alerts SET observed_at_ms=?,breached_at_ms=?,latched=?,
+       prior_latched=?,prior_failures=? WHERE check_name=?",
     to_sql_null(next.observed_at_ms),
     to_sql_null(next.breached_at_ms),
     next.latched,
+    prior.latched,
+    current.consecutive_failures,
     job.id,
   )?
   if sample.outcome != "up" { return Ok(sample) }
@@ -187,7 +199,59 @@ fn measurement_alert(
       f"{rule.measurement} is {reading} (threshold {rule.limit}, clear at {rule.clear_at})",
     ),
   }
+  if evaluated.outcome != "up" {
+    // Keep the raw success for freshness. Only a healthy reading earns
+    // recovery credit or can become a fallback after a disputed report.
+    let _ = tx.ExecContext(
+      ctx,
+      "UPDATE reporting_runs SET credited=0 WHERE check_name=? AND succeeded_at_ms=?",
+      job.id,
+      sample.checked_at_ms,
+    )?
+  }
   Ok(evaluated)
+}
+
+// A late tie breaks continuity even when a newer reading owns the display.
+// Keep the undisputed suffix of a running timer, bounded by the last evaluation.
+fn revise_sustain(
+  tx: mut Ref<sql.Tx>,
+  ctx: context.Context,
+  id: string,
+  at: int64,
+) -> Result<(), error> {
+  let _ = tx.ExecContext(
+    ctx,
+    "UPDATE check_alerts SET breached_at_ms=(
+       SELECT MIN(succeeded_at_ms) FROM reporting_runs
+       WHERE check_name=?1 AND credited AND succeeded_at_ms > ?2 AND succeeded_at_ms <= observed_at_ms
+     ) WHERE check_name=?1 AND NOT latched AND breached_at_ms <= ?2 AND observed_at_ms > ?2",
+    id,
+    at,
+  )?
+  Ok(())
+}
+
+fn latest_credit(
+  tx: mut Ref<sql.Tx>,
+  ctx: context.Context,
+  id: string,
+  before: Option<int64>,
+) -> Result<Option<int64>, error> {
+  let mut success: sql.Null<int64> = sql.Null { .. }
+  tx
+    .QueryRowContext(
+      ctx,
+      "SELECT MAX(at_ms) FROM (
+       SELECT MAX(succeeded_at_ms) AS at_ms FROM reporting_runs
+         WHERE check_name=?1 AND succeeded_at_ms IS NOT NULL AND credited
+           AND (?2 IS NULL OR succeeded_at_ms < ?2)
+       UNION ALL SELECT archived_credit_at_ms FROM check_alerts WHERE check_name=?1)",
+      id,
+      to_sql_null(before),
+    )
+    .Scan(&success)?
+  Ok(from_sql_null(success))
 }
 
 pub struct ContactCheck {
@@ -251,21 +315,23 @@ fn replace_alert(
   ctx: context.Context,
   id: string,
   definition: string,
+  measurement: bool,
 ) -> Result<(), error> {
-  if definition == "" {
-    let _ = tx.ExecContext(
-      ctx,
-      "DELETE FROM check_alerts WHERE check_name=?",
-      id,
-    )?
+  // Keep the archive when disabling a policy. Rebinding must never turn an
+  // old threshold failure into a healthy reading after its raw run expires.
+  let _ = tx.ExecContext(
+    ctx,
+    "INSERT INTO check_alerts(check_name,definition,archived_credit_at_ms)
+       SELECT check_name,?1,archived_success_at_ms FROM check_registrations WHERE check_name=?2
+       ON CONFLICT(check_name) DO UPDATE SET definition=excluded.definition,
+         observed_at_ms=NULL,breached_at_ms=NULL,latched=0,prior_latched=0,prior_failures=0",
+    definition,
+    id,
+  )?
+  let credit = if measurement {
+    latest_credit(tx, ctx, id, None)?
   } else {
-    let _ = tx.ExecContext(
-      ctx,
-      "INSERT INTO check_alerts(check_name,definition) VALUES(?,?)
-       ON CONFLICT(check_name) DO UPDATE SET definition=excluded.definition, observed_at_ms=NULL, breached_at_ms=NULL, latched=0",
-      id,
-      definition,
-    )?
+    None
   }
   let _ = tx.ExecContext(
     ctx,
@@ -279,12 +345,18 @@ fn replace_alert(
   )?
   let _ = tx.ExecContext(
     ctx,
-    "UPDATE check_incident_state SET consecutive_failures=0,consecutive_successes=0 WHERE check_name=?",
+    "UPDATE check_incident_state SET consecutive_failures=0,consecutive_successes=0,
+       last_success_at_ms=CASE WHEN ? THEN ? ELSE last_success_at_ms END WHERE check_name=?",
+    measurement,
+    to_sql_null(credit),
     id,
   )?
   let _ = tx.ExecContext(
     ctx,
-    "UPDATE incidents SET consecutive_failures=0,consecutive_successes=0 WHERE check_name=? AND state='firing'",
+    "UPDATE incidents SET consecutive_failures=0,consecutive_successes=0,
+       last_success_at_ms=CASE WHEN ? THEN ? ELSE last_success_at_ms END WHERE check_name=? AND state='firing'",
+    measurement,
+    to_sql_null(credit),
     id,
   )?
   Ok(())

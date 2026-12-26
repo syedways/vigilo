@@ -292,7 +292,11 @@ pub fn register_checks(
     }
     let definition = owner.alert.map_or("", |policy| policy.definition())
     if definition != previous || (paused && definition != "") {
-      replace_alert(tx, ctx, id, definition)?
+      let measurement = match owner.alert.map(|alert| alert.condition) {
+        Some(AlertCondition.Measurement(_)) => true,
+        _ => false,
+      }
+      replace_alert(tx, ctx, id, definition, measurement)?
     }
   }
   // retain ownership and run history. local checks restart their clocks after maintenance.
@@ -331,6 +335,11 @@ fn resume_local(
     now,
   )?
   // keep retry fingerprints but discard eligibility from the previous registration.
+  let _ = tx.ExecContext(
+    ctx,
+    "UPDATE check_alerts SET archived_credit_at_ms=NULL WHERE check_name=?",
+    id,
+  )?
   let _ = tx.ExecContext(
     ctx,
     "UPDATE reporting_runs SET failed_at_ms=NULL, succeeded_at_ms=NULL, credited=0
@@ -423,7 +432,9 @@ const PRUNE_LOCAL_RUNS = "WITH expired AS (
   WHERE local_at_ms < ? ORDER BY local_at_ms, check_name, run_id LIMIT ?
 )
 DELETE FROM reporting_runs WHERE (check_name, run_id) IN expired
-RETURNING check_name, succeeded_at_ms"
+RETURNING check_name, succeeded_at_ms, credited"
+
+struct ExpiredSuccess { raw: Option<int64>, credited: Option<int64> }
 
 // expire the oldest fingerprints, or just the key a new observation needs.
 // returning the deleted rows keeps the archive and writer clocks in sync even
@@ -440,24 +451,30 @@ fn prune_local_runs(
     Some((name, run)) => tx.QueryContext(
       ctx,
       "DELETE FROM reporting_runs WHERE check_name=? AND run_id=? AND local_at_ms < ?
-       RETURNING check_name, succeeded_at_ms",
+       RETURNING check_name, succeeded_at_ms, credited",
       name,
       run,
       cutoff,
     )?,
   }
   defer rows.Close()
-  let mut expired = Map.new<string, Option<int64>>()
+  let mut expired = Map.new<string, ExpiredSuccess>()
   while rows.Next() {
     let mut name = ""
     let mut success: sql.Null<int64> = sql.Null { .. }
-    rows.Scan(&name, &success)?
-    let prior = expired.get(name).unwrap_or(None)
-    expired[name] = if success.Valid {
-      Some(max(success.V, prior.unwrap_or(success.V)))
-    } else {
-      prior
+    let mut credited = false
+    rows.Scan(&name, &success, &credited)?
+    let mut prior = expired.get(name).unwrap_or(ExpiredSuccess { .. })
+    if success.Valid {
+      prior.raw = Some(max(success.V, prior.raw.unwrap_or(success.V)))
+      if credited {
+        prior.credited = Some(max(
+          success.V,
+          prior.credited.unwrap_or(success.V),
+        ))
+      }
     }
+    expired[name] = prior
   }
   if let Some(err) = rows.Err() { return Err(err) }
   for (name, success) in expired {
@@ -468,9 +485,18 @@ fn prune_local_runs(
            THEN archived_success_at_ms ELSE ?2 END
        WHERE check_name=?3",
       now,
-      to_sql_null(success),
+      to_sql_null(success.raw),
       name,
     )?
+    if let Some(credit) = success.credited {
+      let _ = tx.ExecContext(
+        ctx,
+        "UPDATE check_alerts SET archived_credit_at_ms=?1 WHERE check_name=?2
+           AND (archived_credit_at_ms IS NULL OR archived_credit_at_ms < ?1)",
+        credit,
+        name,
+      )?
+    }
   }
   Ok(!expired.is_empty())
 }
@@ -674,7 +700,7 @@ pub fn process_jobs(
 }
 
 enum JobEvidence {
-  LimitRecovery(int),
+  LimitRecovery(int64, int),
   RestorePending(int),
   Observation(Sample),
   ExpiredSuccess(int64),
@@ -708,7 +734,10 @@ fn process_job(
         |at| at >= result.observed_at_ms,
       ) {
         if let Some(count) = revoke_success(tx, ctx, result)? {
-          evidence = evidence.append(JobEvidence.LimitRecovery(count))
+          evidence = evidence.append(JobEvidence.LimitRecovery(
+            result.observed_at_ms,
+            count,
+          ))
         }
       }
       accepted = accepted.append((result, encoded))
@@ -876,7 +905,19 @@ fn evaluate_deadlines(
   }
   for item in evidence {
     let sample = match item {
-      JobEvidence.LimitRecovery(count) => {
+      JobEvidence.LimitRecovery(at, count) => {
+        if let Some(rule) = measurement {
+          if rule.sustain_ms > 0 { revise_sustain(tx, ctx, job.id, at)? }
+          if current.last_success_at_ms == Some(at) {
+            current.last_success_at_ms = latest_credit(
+              tx,
+              ctx,
+              job.id,
+              Some(at),
+            )?
+            revised = true
+          }
+        }
         if let IncidentPhase.Firing { .. } = current.phase {
           if current.consecutive_successes > count {
             current.consecutive_successes = count
@@ -893,14 +934,7 @@ fn evaluate_deadlines(
       },
       JobEvidence.Observation(raw) => {
         let sample = match measurement {
-          Some(rule) => measurement_alert(
-            tx,
-            ctx,
-            &job,
-            rule,
-            raw,
-            current.phase,
-          )?,
+          Some(rule) => measurement_alert(tx, ctx, &job, rule, raw, &current)?,
           None => raw,
         }
         if sample.outcome == "up" && current.phase == IncidentPhase.Pending && sample.result == state.latest {

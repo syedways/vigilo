@@ -290,12 +290,8 @@ fn serve_checks(
   render_page(page, response, checks_page(data, params))
 }
 
-fn probe_duration(sample: storage.Sample) -> string {
-  if sample.source == storage.SERVER_SOURCE {
-    f"{sample.duration_ms} ms"
-  } else {
-    "—"
-  }
+fn probe_duration(kind: string, sample: storage.Sample) -> string {
+  if kind == "http" || kind == "tcp" { f"{sample.duration_ms} ms" } else { "—" }
 }
 
 fn probe_detail(
@@ -355,7 +351,10 @@ fn checks_page(snapshot: CheckSnapshot, params: url.Values) -> ChecksPage {
     group: check.group.unwrap_or(""),
     link: check.link.unwrap_or(""),
     outcome: check_outcome_label(check, snapshot.in_startup_grace),
-    duration: check.latest.map_or("—", probe_duration),
+    duration: check.latest.map_or("—", |sample| probe_duration(
+      probe_kind_code(check.kind),
+      sample,
+    )),
   })
   let readings = snapshot.samples.map(|sample| CheckReading {
     source: sample.source,
@@ -368,7 +367,7 @@ fn checks_page(snapshot: CheckSnapshot, params: url.Values) -> ChecksPage {
     tls_expires_at: sample.tls_expires_at_ms.map_or("", format_utc_timestamp),
     duration: sample.result
       .and_then(job_duration)
-      .unwrap_or_else(|| probe_duration(sample)),
+      .unwrap_or_else(|| probe_duration(snapshot.settings.kind, sample)),
     detail: probe_detail(sample.reason, sample.status_code, sample.detail),
   })
   ChecksPage {

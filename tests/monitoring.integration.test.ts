@@ -103,6 +103,10 @@ it("projects effective alert settings without altering reported observations", a
     using db = openServerDatabase(join(dir, "state.db"));
     expect(db.query("SELECT COUNT(*) AS n FROM probe_intervals WHERE check_name = 'host'").get()).toEqual({ n: 0 });
     expect(contact.latest).toMatchObject({ source: "server", outcome: "up", result: null, duration_ms: 0 });
+    const page = (await request(address, "/checks?check=host")).body;
+    expect(page).toContain("data-field='duration'>—</td>");
+    expect(page).toContain("data-owner='sample:host:server:");
+    expect(page).not.toContain(">0 ms</td>");
     expect((await read("/checks/backup")).latest).toBeNull();
   });
 }, testTimeoutMs);

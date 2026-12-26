@@ -73,6 +73,25 @@ alert_policy = 'memory'
 }
 
 #[test]
+fn named_deadlines_compare_the_full_interval_before_storing_milliseconds() {
+  for (field, target) in [
+    ("silent_after", "kind='agent'\nagent='web'"),
+    ("success_within", "kind='reported'\nsource='host'"),
+  ] {
+    for duration in ["1s", "1.0004s", "1.0005s", "1.001s"] {
+      let config = f"{ALERT_SERVER}[server.alert_policies.minimum]
+{field} = '{duration}'
+[server.checks.monitor]
+{target}
+interval = '1.0005s'
+alert_policy = 'minimum'"
+      assert parse(config.bytes()).is_ok() ==
+      (duration == "1.0005s" || duration == "1.001s")
+    }
+  }
+}
+
+#[test]
 fn named_alert_policies_reject_ambiguous_or_incompatible_rules() {
   for rule in [
     "",

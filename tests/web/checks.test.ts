@@ -155,28 +155,50 @@ describe("Checks dashboard", () => {
     expect(first().textContent).toBe(">99.9% uptime");
   });
 
-  it("keeps agent check settings until a refresh confirms the registered machine", async () => {
+  it.each(["agent", "tcp"])("keeps %s samples bound to their original target across refreshes", async initial => {
     using ui = createDomHarness("checks", "http://localhost/checks?check=contact");
-    const check = { ...tcp("contact"), kind: "agent" };
+    const agents = ["host", "other"].map(name => ({ name, last_contact_ms: null, online: false }));
+    const latest = { ...timeout(7), duration_ms: 0 };
+    let kind = initial;
     let agent = "host";
     const live = ui.start(async path => {
-      if (path === statusPath) return jsonResponse({
-        server, captured_at_ms: 10, checks: [check], agents: [{ name: "host", last_contact_ms: null, online: false }],
-      });
-      if (path.endsWith("/contact")) return jsonResponse({
+      const check = { ...tcp("contact"), kind, latest };
+      if (path === statusPath) return jsonResponse({ server, captured_at_ms: 10, checks: [check], agents });
+      if (path.endsWith("/contact")) return jsonResponse(kind === "tcp" ? { ...check, ...probeSettings } : {
         ...check, ...probeSettings, availability: null, timeout_ms: 0, alert_policy: { name: "heartbeat", agent, silent_after_ms: 2000 },
       });
-      return historyPage();
+      return historyPage([latest]);
     });
     await live.refresh();
-    const settings = ui.get(".settings");
-    expect(settings.textContent).toContain("heartbeat");
-    expect(settings.textContent).toContain("host");
-    expect(settings.textContent).not.toContain("Timeout");
-    agent = "other";
+    expect(ui.live.textContent).toContain("Live");
+    const panel = ui.get(".check-detail");
+    const duration = initial === "agent" ? "—" : "0 ms";
+    expect(ui.get('[data-check-id="contact"] [data-field="duration"]').textContent).toBe(duration);
+    expect(ui.get("[data-vigilo-history] tbody td:nth-child(6)").textContent).toBe(duration);
+    const summary = ui.get(".avail-bar").getAttribute("aria-label");
+    expect(summary).toContain("Timed out");
+    if (initial === "agent") {
+      expect(summary).not.toContain("0 ms");
+      expect(ui.main.querySelector("#latency")).toBeNull();
+      const settings = ui.get(".settings");
+      expect(settings.textContent).toContain("heartbeat");
+      expect(settings.textContent).toContain("host");
+      expect(settings.textContent).not.toContain("Timeout");
+      for (agent of ["unknown", "other"]) {
+        await live.refresh();
+        expect(ui.live.textContent).toContain("Disconnected");
+        expect(ui.get(".check-detail")).toBe(panel);
+        expect(settings.textContent).not.toContain(agent);
+      }
+      agent = "host";
+    } else expect(summary).toContain("0 ms");
+    kind = initial === "agent" ? "tcp" : "agent";
     await live.refresh();
-    expect(ui.get(".settings")).toBe(settings);
-    expect(settings.textContent).not.toContain("other");
+    expect(ui.live.textContent).toContain("Disconnected");
+    expect(ui.get(".check-detail")).toBe(panel);
+    kind = initial;
+    await live.refresh();
+    expect(ui.live.textContent).toContain("Live");
   });
 
   it.each(["all", "failures"])("keeps %s group and history disclosures independent", async filter => {
