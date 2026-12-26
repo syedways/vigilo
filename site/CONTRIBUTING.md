@@ -32,6 +32,11 @@ for example `[list checks](api.ref:api:listChecks)`. The API pages use
 `/api/openapi.json` to preserve integer bounds larger than JavaScript's
 safe integer range.
 
+Set `aiGenerated: true` in the front matter of an AI-drafted page,
+including the homepage. Remove the field once a person has reviewed
+the page for accuracy. The generated API reference comes from OpenAPI
+and has no review label.
+
 Edit tested examples in `site/src/examples/`. Register new files in
 `site/scripts/examples.mjs` and include them in MDX with
 `<Render file="examples/source-toml" />`. The script builds the partials

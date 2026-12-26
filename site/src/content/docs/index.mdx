@@ -3,6 +3,7 @@ title: Self-hosted monitoring for Linux
 description: Monitor websites, services and scheduled jobs with Vigilo. Try it locally or deploy on NixOS.
 sidebar:
   hidden: true
+aiGenerated: true
 ---
 
 import DashboardPicture from "../../components/DashboardPicture.astro";
@@ -20,7 +21,7 @@ import GuideIcon from "../../components/GuideIcon.astro";
   </nav>
 </section>
 
-<DashboardPicture view="check" alt="The Flaky edge HTTP check is up. Its history shows 20 of 32 probes passed, with failures in three clusters.">
+<DashboardPicture view="check" alt="The Flaky edge HTTP check is up again. Its history shows clusters of failed probes between successful ones.">
   Vigilo’s development demo (`mise run dev:demo`) uses synthetic data. Each bar represents one result.
 </DashboardPicture>
 
@@ -28,7 +29,7 @@ import GuideIcon from "../../components/GuideIcon.astro";
   <div>
     ## From HTTP 503 to recovery
 
-    Follow the last five results for **Flaky edge**. The demo sends an HTTP request every 15 seconds.
+    Follow five consecutive results for **Flaky edge**. The demo sends an HTTP request every 15 seconds.
 
     1. **First failure** The site returns HTTP 503. Vigilo expected a 2xx response. The incident is pending.
     2. **Third failure in a row** The incident opens. If you’ve set up notifications for this check, Vigilo queues an alert.
@@ -37,7 +38,7 @@ import GuideIcon from "../../components/GuideIcon.astro";
     [Investigate an incident](/operate/investigate/)
   </div>
 
-  <DashboardPicture view="incident" alt="Incident 5 opened after three failures and recovered 30 seconds later. Its transitions show HTTP 503 and then HTTP 200." />
+  <DashboardPicture view="incident" alt="The Flaky edge incident opened after three failures. Its transitions show HTTP 503 and then recovery with HTTP 200." />
 </section>
 
 <section class="tasks">

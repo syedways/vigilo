@@ -65,11 +65,12 @@ const socialImage = entry.data.socialImage ?? ogImageUrl;
   editUrl={editUrl}
   draft={entry.data.draft}
   audience={entry.data.audience}
+  aiGenerated={entry.data.aiGenerated}
   collection={entry.collection}
   entryId={entry.id}
 >
   {currentSlug === "/" ? (
-    <Home><Content components={components} /></Home>
+    <Home aiGenerated={entry.data.aiGenerated}><Content components={components} /></Home>
   ) : (
     <Content components={components} />
   )}

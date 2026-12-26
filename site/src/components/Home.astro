@@ -1,8 +1,15 @@
 ---
+import ReviewStatus from "./ReviewStatus.astro";
 import "../styles/home.css";
+
+interface Props {
+  aiGenerated?: boolean;
+}
+const { aiGenerated } = Astro.props;
 ---
 
 <div class="vigilo-home">
+  {aiGenerated && <div class="mb-3 text-center"><ReviewStatus /></div>}
   <h1>Self-hosted monitoring <em>for Linux</em></h1>
   <slot />
 </div>
