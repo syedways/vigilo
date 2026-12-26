@@ -1,4 +1,3 @@
-import _ "go:modernc.org/sqlite"
 import "go:database/sql"
 import "go:errors"
 import "go:io/fs"
