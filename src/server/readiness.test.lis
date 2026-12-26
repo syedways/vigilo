@@ -15,7 +15,7 @@ fn readiness_captures_time_after_a_concurrent_recovery() -> Result<(), error> {
   let start = time.UnixMilli(100000)
   let recovered = start.Add(time.Minute)
   let mut now = start
-  let mut progress = Progress { deadlines: Map.new(), .. }
+  let mut progress = new_progress(ReadinessSettings { .. })
   progress.publish(start, None)
   let mut handler = new_handler(Auth.Disabled)?
   handler.progress = Some(|clock| {
@@ -24,7 +24,10 @@ fn readiness_captures_time_after_a_concurrent_recovery() -> Result<(), error> {
     progress.evaluated_at(now)
     progress.snapshot(clock, false)
   })
-  let assert Some(route) = read_routes().find(|r| r.operation == Read.Readiness)
+  let assert Some((route, _)) = read_route(
+    handler.read_routes,
+    "/api/v1/readiness",
+  )
   let mut reads = 0
   let assert Ok(body) = monitoring_read(
     handler,
@@ -47,7 +50,7 @@ fn readiness_captures_time_after_a_concurrent_recovery() -> Result<(), error> {
 #[test]
 fn stalled_probes_fail_readiness_while_http_and_other_probes_continue() -> Result<(), error> {
   let now = time.UnixMilli(100000)
-  let mut progress = Progress { deadlines: Map.new(), .. }
+  let mut progress = new_progress(ReadinessSettings { .. })
   let sample = Some(storage.MonitorSample { .. })
   let delayed = now.Add(time.Hour)
   progress.expect_probe("later", delayed)
@@ -87,7 +90,7 @@ fn stalled_probes_fail_readiness_while_http_and_other_probes_continue() -> Resul
 #[test]
 fn evaluation_and_storage_must_progress_even_without_new_reports() {
   let start = time.UnixMilli(100000)
-  let mut progress = Progress { deadlines: Map.new(), .. }
+  let mut progress = new_progress(ReadinessSettings { .. })
   let sample = Some(storage.MonitorSample { .. })
   progress.publish(start, sample)
   progress.evaluated_at(start)
@@ -329,17 +332,16 @@ fn overview_ssr_exposes_monitor_diagnostics_only_to_admins() -> Result<(), error
 #[test]
 fn custom_readiness_grace_and_reload_boundaries_apply() {
   let start = time.UnixMilli(100000)
-  let mut progress = Progress {
-    deadlines: Map.new(),
+  let settings = ReadinessSettings {
     interval: time.Second,
-    grace: 3 * time.Second,
-    ..,
+    grace: 4 * time.Second,
   }
+  let mut progress = new_progress(settings)
   let sample = Some(storage.MonitorSample { .. })
   progress.expect_probe("api", start)
   progress.publish(start, sample)
   progress.evaluated_at(start)
-  let deadline = start.Add(3 * time.Second)
+  let deadline = start.Add(settings.grace)
   assert progress.snapshot(|| deadline, false).ready
   let late = deadline.Add(time.Millisecond)
   progress.publish(late, sample)
@@ -373,16 +375,7 @@ fn custom_readiness_grace_and_reload_boundaries_apply() {
     base,
     Config { storage_busy_timeout: time.Second, ..base },
   ).is_err()
-  assert validate_reload(
-    base,
-    Config {
-      readiness: ReadinessSettings {
-        interval: time.Second,
-        grace: 3 * time.Second,
-      },
-      ..base,
-    },
-  ).is_err()
+  assert validate_reload(base, Config { readiness: settings, ..base }).is_err()
   assert validate_reload(
     base,
     Config {

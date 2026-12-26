@@ -58,7 +58,7 @@ pub fn run_with_reload(
         .LoadX509KeyPair(files.certificate_file, files.key_file)
         .wrap_err("load server TLS certificate and key")?
       Some(
-        tls.Config {
+        &tls.Config {
           Certificates: [certificate],
           MinVersion: tls.VersionTLS12 as uint16,
           NextProtos: ["h2", "http/1.1"],
@@ -71,7 +71,7 @@ pub fn run_with_reload(
   let socket = net.Listen("tcp", settings.listen).wrap_err("listen")?
   defer socket.Close()
   let (listener, scheme) = tls_settings.map_or((socket, "http"), |config| {
-    (tls.NewListener(socket, &config), "https")
+    (tls.NewListener(socket, config), "https")
   })
   let (reload_ctx, stop_reload) = context.WithCancel(ctx)
   defer stop_reload()
@@ -185,14 +185,7 @@ pub fn run_with_reload(
       signal_wake(wake)
     }
   }
-  let readiness_interval = settings.readiness.effective_interval()
-  let readiness_grace = settings.readiness.effective_grace()
-  let mut progress = Progress {
-    deadlines: Map.new(),
-    interval: readiness_interval,
-    grace: readiness_grace,
-    ..,
-  }
+  let mut progress = new_progress(settings.readiness)
   handler.progress = Some(|clock| progress.snapshot(clock, dry_run))
   let runner = CheckRunner {
     ctx: checks_ctx,
@@ -255,7 +248,7 @@ pub fn run_with_reload(
   }
   progress.refresh(checks_ctx, db)
   probe_workers.Go(|| {
-    while wait_delay(checks_ctx, readiness_interval) {
+    while wait_delay(checks_ctx, progress.interval) {
       progress.refresh(checks_ctx, db)
     }
   })
@@ -411,6 +404,7 @@ fn serve_http(
 struct Handler {
   assets: Assets,
   access: fn() -> AccessSnapshot,
+  read_routes: Slice<ReadRoute>,
   overview: Overview,
   checks_page: Ref<template.Template>,
   history: Option<History>,
@@ -459,6 +453,7 @@ fn new_handler_with_access(
     Handler {
       assets,
       access,
+      read_routes: read_routes(),
       overview,
       checks_page,
       incidents_page,
