@@ -225,6 +225,56 @@ describe("Checks dashboard", () => {
     expect(ui.main.querySelector(".history-actions button")?.textContent).toBe("Retry");
   });
 
+  it("retains check links while refreshing the group, name and external target", async () => {
+    using ui = createDomHarness("checks");
+    const check = { ...tcp("probe"), group: "Edge", link: "https://one.example/" };
+    const live = ui.start(async () => status([check]));
+    await live.refresh();
+    const primary = ui.get('[data-check-id="probe"] th > a');
+    const target = ui.get("[data-check-ext] a");
+    target.focus();
+    check.group = "Hosts";
+    await live.refresh();
+    expect(ui.get('[data-check-id="probe"] td').textContent).toBe("Hosts");
+    expect(ui.get("[data-check-ext] a")).toBe(target);
+    expect(document.activeElement).toBe(target);
+
+    primary.focus();
+    check.link = "https://two.example/";
+    await live.refresh();
+    expect(ui.get("[data-check-ext] a").getAttribute("href")).toBe(check.link);
+    expect(ui.get('[data-check-id="probe"] th > a')).toBe(primary);
+    expect(document.activeElement).toBe(primary);
+    check.name = "Renamed";
+    await live.refresh();
+    expect(primary.textContent).toBe("Renamed");
+    expect(document.activeElement).toBe(primary);
+  });
+
+  it("keeps the middle row connected while duration sorting reverses its neighbours", async () => {
+    using ui = createDomHarness("checks", "http://localhost/checks?sort=duration");
+    const probes = ["a", "b", "c"].map((id, i) => ({ ...tcp(id), latest: { ...timeout(5), duration_ms: 3 - i } }));
+    const live = ui.start(async () => status(probes));
+    await live.refresh();
+    const ids = () => Array.from(ui.main.querySelectorAll("[data-check-id]"), row => row.getAttribute("data-check-id"));
+    expect(ids()).toEqual(["a", "b", "c"]);
+    const middle = ui.get('[data-check-id="b"]');
+    const link = ui.get("a", middle);
+    link.focus();
+    // Reattaching even the original node would interrupt the native click.
+    const changes: MutationRecord[] = [];
+    const observer = new MutationObserver(records => changes.push(...records));
+    observer.observe(middle.parentElement!, { childList: true });
+    probes[0]!.latest = { ...timeout(6), duration_ms: 1 };
+    probes[2]!.latest = { ...timeout(6), duration_ms: 3 };
+    await live.refresh();
+    changes.push(...observer.takeRecords());
+    observer.disconnect();
+    expect(ids()).toEqual(["c", "b", "a"]);
+    expect(changes.some(change => Array.from(change.removedNodes).includes(middle))).toBe(false);
+    expect(document.activeElement).toBe(link);
+  });
+
   it("keeps a moved check visible past the inventory limit and preserves the group's scroll position", async () => {
     using ui = createDomHarness("checks");
     const failures = Array.from({ length: 12 }, (_, i) => ({

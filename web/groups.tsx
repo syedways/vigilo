@@ -22,17 +22,26 @@ import {
   safeHttpUrl,
 } from "./model";
 
-type Row = { metadata: string; reading: string; element: JSX.Element };
+type Row = {
+  element: JSX.Element;
+  link: JSX.Element;
+  group: JSX.Element;
+  kind: JSX.Element;
+  external: string | null;
+  reading: string;
+};
 type Table = { section: JSX.Element; body: Element; refresh: ReturnType<typeof limitList> };
 
 // Reattaching even the same link between pointerdown and pointerup cancels
 // native clicks. Leave surviving siblings connected when other rows move.
 function arrange(parent: Element, children: Element[]) {
+  const previous = Array.from(parent.children);
   const keep = new Set(children);
-  for (const child of Array.from(parent.children)) if (!keep.has(child)) child.remove();
+  for (const child of previous) if (!keep.has(child)) child.remove();
   let next = parent.firstElementChild;
-  for (const child of children) {
-    if (child === next) next = child.nextElementSibling;
+  for (const [index, child] of children.entries()) {
+    // Earlier insertions can temporarily shift a row that keeps its index.
+    if (child === next || child === previous[index]) next = child.nextElementSibling;
     else parent.insertBefore(child, next);
   }
 }
@@ -48,32 +57,30 @@ export function groupRenderer(
   let tables = new Map<string, Table>();
   const count = <p class="result-count" role="status" />;
 
-  function metadataCells(check: CheckInfo) {
-    const ext = safeHttpUrl(check.link);
-    return (
-      <>
-        <th scope="row">
-          <a
-            onClick={(e) => {
-              if (!select || e.button || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
-              e.preventDefault();
-              select(check.id, e.currentTarget.getAttribute("href")!);
-            }}>
-            {check.name}
-          </a>
-          {ext && (
-            <span data-field="target" data-check-ext="">
-              {" "}
-              <a href={ext} rel="noopener noreferrer">
-                Open target
-              </a>
-            </span>
-          )}
-        </th>
-        <td>{check.group || "—"}</td>
-        <td>{kindLabel(check.kind)}</td>
-      </>
+  function createRow(id: string): Row {
+    const link = (
+      <a
+        onClick={(e) => {
+          if (!select || e.button || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+          e.preventDefault();
+          select(id, e.currentTarget.getAttribute("href")!);
+        }}
+      />
     );
+    const group = <td />;
+    const kind = <td />;
+    const element = (
+      <tr data-check-id={id} data-owner={"check:" + id}>
+        <th scope="row">{link}</th>
+        {group}
+        {kind}
+      </tr>
+    );
+    return { element, link, group, kind, external: null, reading: "" };
+  }
+
+  function setText(element: Element, text: string) {
+    if (element.textContent !== text) element.textContent = text;
   }
 
   function observationCells(check: CheckInfo) {
@@ -121,22 +128,42 @@ export function groupRenderer(
     for (const check of visible) {
       const target = href(check.id);
       const selected = state.selection?.id === check.id;
-      const metadata = JSON.stringify([check.name, check.link, check.group, check.kind]);
-      const reading = JSON.stringify([check.latest, check.stale, !check.latest && state.server?.in_startup_grace]);
-      const previous = rows.get(check.id);
-      const element = previous?.element ?? <tr data-check-id={check.id} data-owner={"check:" + check.id} />;
-      if (previous?.metadata !== metadata) element.replaceChildren(metadataCells(check));
-      if (previous?.metadata !== metadata || previous.reading !== reading) {
+      const row = rows.get(check.id) ?? createRow(check.id);
+      const { element, link } = row;
+      setText(link, check.name);
+      setText(row.group, check.group || "—");
+      setText(row.kind, kindLabel(check.kind));
+      if (row.external !== check.link) {
+        link.nextElementSibling?.remove();
+        const ext = safeHttpUrl(check.link);
+        if (ext)
+          link.after(
+            <span data-field="target" data-check-ext="">
+              {" "}
+              <a href={ext} rel="noopener noreferrer">
+                Open target
+              </a>
+            </span>,
+          );
+        row.external = check.link;
+      }
+      const reading = JSON.stringify([
+        check.kind,
+        check.latest,
+        check.stale,
+        !check.latest && state.server?.in_startup_grace,
+      ]);
+      if (row.reading !== reading) {
         for (const cell of element.querySelectorAll("td[data-version]")) cell.remove();
         element.append(observationCells(check));
+        row.reading = reading;
       }
-      const link = element.querySelector("a")!;
-      if (link.getAttribute("href") !== target) link.href = target;
+      if (link.getAttribute("href") !== target) link.setAttribute("href", target);
       if (link.hasAttribute("aria-current") !== selected) {
         if (selected) link.setAttribute("aria-current", "true");
         else link.removeAttribute("aria-current");
       }
-      nextRows.set(check.id, { metadata, reading, element });
+      nextRows.set(check.id, row);
     }
     rows = nextRows;
     if (layout === nextLayout) return;
@@ -160,7 +187,7 @@ export function groupRenderer(
       }
       const { section, body } = current;
       const summary = section.querySelector(".group-health");
-      if (summary && summary.textContent !== health.get(id)) summary.textContent = health.get(id)!;
+      if (summary) setText(summary, health.get(id)!);
       arrange(
         body,
         items.map((check) => {
@@ -178,8 +205,7 @@ export function groupRenderer(
 
     const content: Element[] = [];
     if (state.checks.length) {
-      const label = `${visible.length} of ${state.checks.length} checks`;
-      if (count.textContent !== label) count.textContent = label;
+      setText(count, `${visible.length} of ${state.checks.length} checks`);
       content.push(count);
     }
     if (!visible.length) {
