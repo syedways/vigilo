@@ -110,7 +110,8 @@ fn check_snapshot_reuses_selected_history_and_keeps_pending_checks() -> Result<(
     VALUES ('api','server',4102444800000,5000,'down','timeout','probe timed out',NULL,NULL),
            ('api','server',4102444800000,7,'up',NULL,NULL,200,1800000000000)",
   )?
-  let snapshot = check_snapshot(history, context.Background(), "api", || now)?
+  let ctx = context.Background()
+  let snapshot = check_snapshot(history, ctx, "api", || now)?
   assert reads == 2
   assert snapshot.selected == "api"
   assert snapshot.settings.name == "API Health"
@@ -144,11 +145,20 @@ fn check_snapshot_reuses_selected_history_and_keeps_pending_checks() -> Result<(
   assert rendered.samples[0].tls_expires_at == "2027-01-15T08:00:00.000Z"
   assert rendered.samples[1].reason == "Timed out"
   assert rendered.samples[1].detail == "probe timed out"
-  let inventory = check_snapshot(history, context.Background(), "", || now)?
+
+  reads = 0
+  let selected = history.load(ctx, ["api"], Some("api"))?
+  assert reads == 1
+  assert selected.probes.get("api") == first.latest
+
+  reads = 0
+  let inventory = check_snapshot(history, ctx, "", || now)?
+  assert reads == 1
   assert inventory.selected == ""
   assert inventory.checks.length() == 2
   assert inventory.samples.is_empty()
-  assert inventory.checks[0].latest.is_some()
+  assert inventory.checks[0].latest == first.latest
+  assert inventory.checks[1].latest.is_none()
   Ok(())
 }
 
