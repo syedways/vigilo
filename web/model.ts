@@ -242,8 +242,12 @@ function duration(value: unknown): value is number {
   return nonnegative(value) && value <= 9_223_372_036_854;
 }
 
+function integer(value: unknown): value is number {
+  return typeof value === "number" && Number.isInteger(value);
+}
+
 export function timestamp(value: unknown): value is number {
-  return typeof value === "number" && Number.isInteger(value) && Math.abs(value) <= 8.64e15;
+  return integer(value) && Math.abs(value) <= 8.64e15;
 }
 
 export function isFailure(source: string, reason: unknown, status: unknown) {
@@ -402,13 +406,7 @@ function matchesResource(kind: keyof typeof resources, data: Record<string, unkn
   const required = kind === "host" ? ["cpu_busy_ticks", "cpu_total_ticks", ...resources.host] : resources[kind];
   if (kind === "temperature") {
     const temperature = data.temperature_millicelsius;
-    return (
-      onlyFields(data, required) &&
-      typeof temperature === "number" &&
-      Number.isInteger(temperature) &&
-      temperature >= -273150 &&
-      temperature <= 1000000
-    );
+    return onlyFields(data, required) && integer(temperature) && temperature >= -273150 && temperature <= 1000000;
   }
   if (!required.every((name) => nonnegative(data[name]))) return false;
   if (kind === "filesystem") {
@@ -465,8 +463,7 @@ function matchesUnit(healthy: boolean, cause: string, unit: Record<string, unkno
       [unit.cpu_usage_ms, unit.memory_current_bytes].some((value) => value !== undefined && !nonnegative(value)) ||
       !identity(service_type) ||
       !/^(simple|forking|oneshot|dbus|notify|notify-reload|idle|exec)$/.test(service_type) ||
-      typeof start_monotonic_us !== "number" ||
-      !Number.isInteger(start_monotonic_us) ||
+      !integer(start_monotonic_us) ||
       start_monotonic_us < 0 ||
       start_monotonic_us > 2 ** 64 ||
       !/^(success|resources|start-limit-hit|protocol|timeout|exit-code|signal|core-dump|watchdog|oom-kill|exec-condition)$/.test(
@@ -498,34 +495,25 @@ function matchesEvidence(
   at: number,
 ) {
   const { stage, modified_at_ms } = evidence;
-  switch (collector) {
-    case "systemd":
-      return matchesUnit(healthy, cause, evidence);
-    case "file":
-      return (
-        onlyFields(evidence, ["stage", "modified_at_ms"]) &&
-        stage === "file" &&
-        (healthy ? /^(present|absent)$/ : /^(missing|stale|unexpected_entry|wrong_type|unsafe_path)$/).test(cause) &&
-        (cause === "present" || cause === "stale"
-          ? typeof modified_at_ms === "number" &&
-            Number.isInteger(modified_at_ms) &&
-            Math.abs(modified_at_ms) <= 2 ** 63 &&
-            (cause !== "stale" || modified_at_ms <= at)
-          : modified_at_ms === undefined)
-      );
-    case "mount":
-      if (!onlyFields(evidence, ["stage"])) return false;
-      if (healthy) return stage === "mount" && cause === "mounted";
-      if (stage === "access") return cause === "not_writable";
-      if (/^(missing|wrong_type|unsafe_path)$/.test(cause)) return stage === "mount" || stage === "sentinel";
-      return stage === "mount" && /^(not_mounted|wrong_source|wrong_fs_type)$/.test(cause);
-    case "host":
-    case "disk":
-    case "network":
-    case "filesystem":
-    case "temperature":
-      return healthy && cause === "measured" && matchesResource(collector, evidence);
+  if (collector === "systemd") return matchesUnit(healthy, cause, evidence);
+  if (collector === "file") {
+    return (
+      onlyFields(evidence, ["stage", "modified_at_ms"]) &&
+      stage === "file" &&
+      (healthy ? /^(present|absent)$/ : /^(missing|stale|unexpected_entry|wrong_type|unsafe_path)$/).test(cause) &&
+      (cause === "present" || cause === "stale"
+        ? integer(modified_at_ms) && Math.abs(modified_at_ms) <= 2 ** 63 && (cause !== "stale" || modified_at_ms <= at)
+        : modified_at_ms === undefined)
+    );
   }
+  if (collector === "mount") {
+    if (!onlyFields(evidence, ["stage"])) return false;
+    if (healthy) return stage === "mount" && cause === "mounted";
+    if (stage === "access") return cause === "not_writable";
+    if (/^(missing|wrong_type|unsafe_path)$/.test(cause)) return stage === "mount" || stage === "sentinel";
+    return stage === "mount" && /^(not_mounted|wrong_source|wrong_fs_type)$/.test(cause);
+  }
+  return healthy && cause === "measured" && matchesResource(collector, evidence);
 }
 
 // undefined means a new ID. null means a reported check awaiting its first source.
