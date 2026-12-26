@@ -280,7 +280,7 @@ describe("Checks dashboard", () => {
     filter.value = "web site";
     filter.dispatchEvent(new Event("input"));
     expect(link().getAttribute("href")).toBe("/checks?check=runner&q=web+site");
-    expect(panel().querySelectorAll("a").item(1)?.getAttribute("href")).toBe("/checks?check=web&q=web+site");
+    expect(panel().querySelectorAll("a")[1]?.getAttribute("href")).toBe("/checks?check=web&q=web+site");
     link().focus();
     patch = { state: "missing" };
     await live.refresh();
