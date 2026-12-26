@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { describe, expect, it, onTestFinished, setSystemTime } from "bun:test";
+import { describe, expect, it, mock, onTestFinished, setSystemTime } from "bun:test";
 import { isIncident } from "../../web/incident";
 import { localTime } from "../../web/time";
 import {
@@ -42,7 +42,7 @@ function summaries(ids: number[], counts: Record<string, number> = {}) {
   });
 }
 
-type Route = (query: URLSearchParams) => Response | Promise<Response>;
+type Route = (query: URLSearchParams, options: RequestInit) => Response | Promise<Response>;
 
 function firingPage(rows: readonly unknown[], cursor: string | null = null): Route {
   return query => page({ incidents: query.get("state") === "firing" ? rows : [] }, cursor);
@@ -51,10 +51,10 @@ function firingPage(rows: readonly unknown[], cursor: string | null = null): Rou
 const elevenIncidents = () => Array.from({ length: 11 }, (_, i) => ({ ...incident, id: i + 4 }));
 
 function incidentApi(routes: Record<string, Route>) {
-  return async (path: string) => {
+  return async (path: string, options: RequestInit) => {
     const { pathname, searchParams } = new URL(path, window.location.href);
     const read = routes[pathname];
-    if (read) return read(searchParams);
+    if (read) return read(searchParams, options);
     if (pathname.endsWith("/transitions")) return page({ transitions: [] });
     if (pathname === "/api/v1/notifications") return page({ notifications: [] });
     if (pathname === "/api/v1/automations") return page({ automations: [] });
@@ -145,133 +145,87 @@ describe("Incidents dashboard", () => {
     }
   });
 
-  it("keeps incident detail, independent cursors and expanded attempts across refreshes", async () => {
-    using ui = createDomHarness("incidents", "http://localhost/incidents");
-    const requests: string[] = [];
-    const now = 1797382800000;
-    const selected = {
-      ...firing, id: 2, opened_at_ms: now, next_reminder_at_ms: now + 60_000, last_evidence_at_ms: now,
-      reason: "future_code", detail: "<script>private evidence</script>", suppressed_by: "router", silenced_by: "deploy",
-    };
-    const conflicts = [
-      "transitionCheck", "notificationCheck", "automationCheck", "automation", "silence",
-      "transition", "check", "source", "opened",
-    ] as const;
-    let conflict: typeof conflicts[number] | undefined;
-    const owner = (field: typeof conflicts[number]) => conflict === field ? "other" : selected.check_id;
-    let omitFailure = false;
-    let summaryIds: string[] | undefined;
-    let duplicate: "incidents" | "notifications" | undefined;
-    let wrongOwner = false;
-    let overlap = true;
-    let recoveredDuringRead = false;
-    let olderTransitions = false;
-    let delayedAttempt: AbortSignal | undefined;
-    let delayAttempts = false;
-    let newest = 2;
-    let incidentGate: Promise<void> | undefined;
-    let mode = 200;
-    const live = ui.start(async (path, { cache, credentials, signal }) => {
-      requests.push(path);
-      expect(cache).toBe("no-store");
-      expect(credentials).toBe("same-origin");
-      const { pathname, searchParams: q } = new URL(path, window.location.href);
-      switch (pathname) {
-        case "/api/v1/incidents": {
-          if (incidentGate) await incidentGate;
-          if (overlap) {
-            if (q.get("state") === "firing") {
-              await Promise.resolve();
-              recoveredDuringRead = true;
-              return page({ incidents: [{ ...selected, id: 4 }, selected] });
-            }
-            const closed = {
-              ...selected, id: 4, state: "recovered", recovered_at_ms: now, check_id: owner("check"),
-              source: conflict === "source" ? "other" : selected.source,
-              opened_at_ms: conflict === "opened" ? now - 1000 : now,
-            };
-            return page({ incidents: recoveredDuringRead ? [closed] : [] });
-          }
-          const id = q.get("cursor") ? 1 : newest;
-          const item = { ...selected, id };
-          const rows = duplicate === "incidents" ? [item, item] : [item];
-          return page({ incidents: q.get("state") === "recovered" ? [] : rows }, id > 1 ? "old+" : null);
-        }
-        case "/api/v1/action-summaries": {
-          if (mode !== 200) return jsonResponse({}, mode);
-          const ids = summaryIds ?? q.get("incidents")?.split(",") ?? [];
-          const counts = {
-            ...zeroCounts, automation_succeeded: 1, automation_failed: 2, automation_uncertain: 1,
-            automation_suppressed: 1, automation_dry_run: 1,
-          };
-          return jsonResponse({
-            dry_run: true,
-            summaries: ids.map(id => ({
-              incident_id: Number(id), counts: { ...counts, failed: omitFailure && id === "4" ? undefined : 2 },
-            })),
-          });
-        }
-        case "/api/v1/silences": {
-          const active = { expired: false, groups: [], ends_at_ms: now, active: true };
-          return page({ silences: [
-            { ...active, id: "deploy", reason: "Planned window", checks: ["backup"], starts_at_ms: 0 },
-            { ...active, id: conflict === "silence" ? "deploy" : "other", reason: null, checks: [], starts_at_ms: null },
-          ] });
-        }
-        case "/api/v1/incidents/2":
-          return jsonResponse(selected);
-        case "/api/v1/notifications": {
-          if (q.has("cursor")) return page({ notifications: [] });
-          const row = {
-            ...notification, check_id: owner("notificationCheck"), incident_id: wrongOwner ? 99 : Number(q.get("incident")),
-            id: 7, attempt_count: 2, max_attempts: 3, status: "failed", created_at_ms: now,
-          };
-          return duplicate === "notifications" ? page({ notifications: [row, row] }) : page({ notifications: [row] }, "n/1");
-        }
-        case "/api/v1/notifications/7/attempts": {
-          if (delayAttempts) {
-            if (!signal) throw new Error("expected an abortable attempt read");
-            delayedAttempt = signal;
-            await new Promise(resolve => signal.addEventListener("abort", resolve, { once: true }));
-            return jsonResponse({}, 403);
-          }
-          if (mode !== 200) return jsonResponse({}, mode);
-          const attempt = { ...result, notification_id: wrongOwner ? 99 : 7 };
-          return page({ attempts: [
-            { ...attempt, id: 8, attempt_number: 3, attempted_at_ms: now + 200, outcome: "sent",
-              detail: "newer-attempt", duration_ms: 10 },
-            { ...attempt, id: 2, attempt_number: 2, attempted_at_ms: now + 100, outcome: "retryable_error",
-              status_code: 502, detail: "HTTP 502", duration_ms: 15 },
-            { ...attempt, id: 1, attempt_number: 1, attempted_at_ms: now, outcome: "interrupted", duration_ms: 0 },
-          ] });
-        }
-        case "/api/v1/automations": {
-          const statuses = ["succeeded", "failed", "uncertain", "suppressed", "dry_run"];
-          return page({ automations: statuses.map((status, i) => ({
-            ...automation, check_id: owner("automationCheck"), id: i + 1, incident_id: Number(q.get("incident")),
-            automation: conflict === "automation" ? "wake" : "wake-" + status, status, created_at_ms: now,
-          })) }, "a+1");
-        }
-        default: {
-          if (!pathname.endsWith("/transitions")) throw new Error("unexpected request " + path);
-          const incident_id = Number(pathname.split("/")[4]);
-          const pending = { ...selected, incident_id, from_state: "unknown", to_state: "pending" };
-          return page({ transitions: [
-            { ...selected, incident_id, id: 100, check_id: owner("transitionCheck"), occurred_at_ms: now,
-              source: conflict === "transition" ? "other" : selected.source, from_state: "pending", to_state: "firing" },
-            { ...pending, id: 99, occurred_at_ms: now - 500 },
-            ...Array.from({ length: olderTransitions ? 9 : 0 }, (_, i) => ({
-              ...pending, id: 98 - i, incident_id: 2, occurred_at_ms: now - 1000 - i,
-            })),
-          ] });
-        }
-      }
-    });
-    function expectDetail(id: number) {
-      expect(ui.get("#incident-detail").textContent).toStartWith(`#${id} `);
-      expect(ui.get("#notifications").textContent).toBe("Notifications");
-    }
+  const now = 1797382800000;
+  const unavailable = () => jsonResponse({}, 503);
+  const selected = {
+    ...firing, id: 2, opened_at_ms: now, next_reminder_at_ms: now + 60_000, last_evidence_at_ms: now,
+    reason: "future_code", detail: "<script>private evidence</script>", suppressed_by: "router", silenced_by: "deploy",
+  };
+  const alert = { ...notification, id: 7, attempt_count: 2, max_attempts: 3, status: "failed", created_at_ms: now };
+  const totals = {
+    ...zeroCounts, failed: 2, automation_succeeded: 1, automation_failed: 2, automation_uncertain: 1,
+    automation_suppressed: 1, automation_dry_run: 1,
+  };
+  const summaryRows = (ids: number[]) => ids.map(incident_id => ({ incident_id, counts: totals }));
+  const actions = ["succeeded", "failed", "uncertain", "suppressed", "dry_run"].map((status, i) => ({
+    ...automation, id: i + 1, automation: "wake-" + status, status, created_at_ms: now,
+  }));
 
+  async function refreshAndExpect(live: { refresh(): Promise<void> }, state: "Live" | "Disconnected" | "Paused") {
+    await live.refresh();
+    expect(get("[data-vigilo-live]").textContent).toContain(state);
+  }
+
+  function startHistory(ui: ReturnType<typeof createDomHarness>, routes: Record<string, Route>) {
+    const requests: string[] = [];
+    const summary = mock((query: URLSearchParams) => jsonResponse({
+      dry_run: true, summaries: summaryRows(query.get("incidents")?.split(",").map(Number) ?? []),
+    }));
+    const api = incidentApi({
+      "/api/v1/incidents": query => {
+        const id = query.has("cursor") ? 1 : 3;
+        return page({ incidents: query.get("state") === "recovered" ? [] : [{ ...selected, id }] }, id > 1 ? "old+" : null);
+      },
+      "/api/v1/incidents/2": () => jsonResponse(selected),
+      "/api/v1/action-summaries": summary,
+      "/api/v1/notifications": query => query.has("cursor") ? page({ notifications: [] })
+        : page({ notifications: [{ ...alert, incident_id: Number(query.get("incident")) }] }, "n/1"),
+      "/api/v1/automations": query => page({ automations: actions.map(row => ({
+        ...row, incident_id: Number(query.get("incident")),
+      })) }, "a+1"),
+      ...routes,
+    });
+    const live = ui.start((path, options) => {
+      requests.push(path);
+      expect(options.cache).toBe("no-store");
+      expect(options.credentials).toBe("same-origin");
+      return api(path, options);
+    });
+    return { live, requests, summary };
+  }
+
+  function expectDetail(id: number) {
+    expect(get("#incident-detail").textContent).toStartWith(`#${id} `);
+    expect(get("#notifications").textContent).toBe("Notifications");
+  }
+
+  it("shows a recovery once across list reads and keeps the last consistent detail", async () => {
+    using ui = createDomHarness("incidents", "http://localhost/incidents");
+    const open = { ...selected, id: 4 };
+    const closed = { ...open, state: "recovered", recovered_at_ms: now };
+    const active = { expired: false, groups: [], ends_at_ms: now, active: true };
+    const maintenance = { ...active, id: "deploy", reason: "Planned window", checks: ["backup"], starts_at_ms: 0 };
+    const other = { ...active, id: "other", reason: null, checks: [], starts_at_ms: null };
+    const message = { ...alert, incident_id: 2 };
+    const executions = actions.map(row => ({ ...row, incident_id: 2 }));
+    const step = { ...selected, id: 100, incident_id: 2, occurred_at_ms: now, from_state: "pending", to_state: "firing" };
+    const pending = { ...step, id: 99, occurred_at_ms: now - 500, from_state: "unknown", to_state: "pending" };
+    const transitions = [step, pending];
+    let rows: unknown[] = summaryRows([2, 4]);
+    let recoveredDuringRead = false;
+    const { live, requests } = startHistory(ui, {
+      "/api/v1/incidents": async query => {
+        if (query.get("state") === "recovered") return page({ incidents: recoveredDuringRead ? [closed] : [] });
+        await Promise.resolve();
+        recoveredDuringRead = true;
+        return page({ incidents: [open, selected] });
+      },
+      "/api/v1/incidents/2/transitions": () => page({ transitions }),
+      "/api/v1/action-summaries": () => jsonResponse({ dry_run: true, summaries: rows }),
+      "/api/v1/notifications": () => page({ notifications: [message] }, "n/1"),
+      "/api/v1/automations": () => page({ automations: executions }, "a+1"),
+      "/api/v1/silences": () => page({ silences: [maintenance, other] }),
+    });
     await nextTurn();
     expect(ui.live.textContent).toContain("Live");
     expect(requests).toHaveLength(7);
@@ -289,7 +243,7 @@ describe("Incidents dashboard", () => {
     opened().click();
     expectDetail(2);
 
-    olderTransitions = true;
+    transitions.push(...Array.from({ length: 9 }, (_, i) => ({ ...pending, id: 98 - i, occurred_at_ms: now - 1000 - i })));
     await live.refresh();
     const steps = ui.main.querySelectorAll(".timeline li:not([hidden])");
     expect(steps).toHaveLength(10);
@@ -297,33 +251,36 @@ describe("Incidents dashboard", () => {
     // keep the live duration stable across full-panel comparisons
     onTestFinished(() => setSystemTime());
     setSystemTime(now + 1_000);
-    olderTransitions = false;
+    transitions.splice(2);
     await live.refresh();
     const original = ui.main.textContent;
     expect(original.match(/2 failed/g)).toHaveLength(2);
     const detail = ui.get("#incident-detail");
-    for (conflict of conflicts) {
+    const conflicts = [
+      [step, { check_id: "other" }], [message, { check_id: "other" }], [executions[0]!, { check_id: "other" }],
+      [executions[0]!, { automation: executions[1]!.automation }], [other, { id: "deploy" }], [step, { source: "other" }],
+      [closed, { check_id: "other" }], [closed, { source: "other" }], [closed, { opened_at_ms: now - 1000 }],
+      [message, { incident_id: 99 }],
+    ] as const;
+    for (const [row, change] of conflicts) {
+      const before = { ...row };
+      Object.assign(row, change);
       await live.refresh();
-      expect(ui.live.textContent, conflict).toContain("Disconnected");
-      expect(ui.main.querySelector("#incident-detail")).toBe(detail);
+      expect(ui.live.textContent, JSON.stringify(change)).toContain("Disconnected");
+      expect(ui.get("#incident-detail")).toBe(detail);
       expect(ui.main.textContent).toBe(original);
+      Object.assign(row, before);
     }
-    conflict = undefined;
-    await live.refresh();
-    expect(ui.live.textContent).toContain("Live");
+    await refreshAndExpect(live, "Live");
     expect(ui.main.querySelector("#incident-check-2")?.getAttribute("href")).toBe("/checks?q=backup");
-    omitFailure = true;
-    await live.refresh();
-    expect(ui.live.textContent).toContain("Disconnected");
-    expect(ui.main.textContent).toBe(original);
-    omitFailure = false;
-    for (summaryIds of [["2"], ["4", "2"], ["2", "2"], ["2", "4", "5"]]) {
-      await live.refresh();
-      expect(ui.live.textContent).toContain("Disconnected");
+    for (rows of [
+      [...summaryRows([2]), { incident_id: 4, counts: { ...totals, failed: undefined } }],
+      ...[[2], [4, 2], [2, 2], [2, 4, 5]].map(summaryRows),
+    ]) {
+      await refreshAndExpect(live, "Disconnected");
+      expect(ui.main.textContent).toBe(original);
       expect(ui.main.querySelector("#incident-4")).not.toBeNull();
     }
-    summaryIds = undefined;
-    overlap = false;
     expect(requests.some(p => p.endsWith("/attempts"))).toBe(false);
     const text = ui.main.textContent;
     for (const part of ["Dry-run mode", "future_code", "private evidence", "2 failed, 1 automation ok",
@@ -334,17 +291,31 @@ describe("Incidents dashboard", () => {
     expect(ui.get(".timeline time").textContent).toBe(localTime(now - 500));
     expect(text.indexOf("Unknown → Pending")).toBeLessThan(text.indexOf("Pending → Open"));
     expect(ui.main.querySelector("script")).toBeNull();
+  });
 
-    wrongOwner = true;
-    await live.refresh();
-    expect(ui.live.textContent).toContain("Disconnected");
-    expect(ui.main.textContent).toBe(text);
-    wrongOwner = false;
-    await live.refresh();
-
+  it("retains paused attempt history through expansion errors, new openings and duplicate rows", async () => {
+    using ui = createDomHarness("incidents", "http://localhost/incidents");
+    const newest = { ...selected };
+    const sample = { ...result, notification_id: 7 };
+    const attemptsPage = [
+      { ...sample, id: 8, attempt_number: 3, attempted_at_ms: now + 200, outcome: "sent",
+        detail: "newer-attempt", duration_ms: 10 },
+      { ...sample, id: 2, attempt_number: 2, attempted_at_ms: now + 100, outcome: "retryable_error",
+        status_code: 502, detail: "HTTP 502", duration_ms: 15 },
+      { ...sample, id: 1, attempt_number: 1, attempted_at_ms: now, outcome: "interrupted", duration_ms: 0 },
+    ];
+    const incidents = [newest];
+    const notifications = [{ ...alert, incident_id: 2 }];
+    const read = mock(() => page({ attempts: attemptsPage }));
+    const { live, requests, summary } = startHistory(ui, {
+      "/api/v1/incidents": firingPage(incidents, "old+"),
+      "/api/v1/notifications": () => page({ notifications }, notifications.length === 1 ? "n/1" : null),
+      "/api/v1/notifications/7/attempts": read,
+    });
+    await nextTurn();
     const pause = get("button", ui.live);
     pause.click();
-    newest = 3;
+    newest.id = 3;
     const beforeExpand = requests.length;
     const attempts = ui.get("#attempts-7");
     attempts.focus();
@@ -363,7 +334,7 @@ describe("Incidents dashboard", () => {
     expect(requests).toHaveLength(beforeExpand + 1);
     expectDetail(2);
     expectInterruptedAttempt(ui.main);
-    mode = 503;
+    read.mockImplementationOnce(unavailable);
     attempts.click();
     expect(requests).toHaveLength(beforeExpand + 1);
     expect(ui.main.querySelector('[data-owner="attempt:7:1"]')).toBeNull();
@@ -371,44 +342,51 @@ describe("Incidents dashboard", () => {
     await clickAndWait(attempts);
     expect(ui.get("#retry-7").textContent).toContain("Retry loading attempts");
     attempts.click();
-    mode = 200;
-    wrongOwner = true;
+    read.mockReturnValueOnce(page({ attempts: attemptsPage.map(row => ({ ...row, notification_id: 99 })) }));
     await clickAndWait(attempts);
     expect(ui.get("#retry-7").textContent).toContain("Retry loading attempts");
     expect(ui.main.querySelector('[data-owner="attempt:7:1"]')).toBeNull();
     attempts.click();
-    wrongOwner = false;
     await clickAndWait(attempts);
     await clickAndWait(pause);
     expectDetail(2);
     expectInterruptedAttempt(ui.main);
     expect(ui.main.querySelector("#incident-3")).not.toBeNull();
-    summaryIds = [];
-    await live.refresh();
-    expect(ui.live.textContent).toContain("Disconnected");
+    summary.mockReturnValueOnce(summaries([]));
+    await refreshAndExpect(live, "Disconnected");
     expect(ui.main.textContent).not.toContain("No incidents on this page.");
-    summaryIds = undefined;
     await live.refresh();
     const refreshedAttempts = ui.get("#attempts-7");
     refreshedAttempts.focus();
-    for (duplicate of ["incidents", "notifications"] as const) {
-      await live.refresh();
-      expect(ui.live.textContent).toContain("Disconnected");
+    async function rejectDuplicates<T>(duplicates: T[]) {
+      duplicates.push(duplicates[0]!);
+      await refreshAndExpect(live, "Disconnected");
       expect(document.activeElement).toBe(refreshedAttempts);
       expect(refreshedAttempts.getAttribute("aria-expanded")).toBe("true");
       expectInterruptedAttempt(ui.main);
+      duplicates.pop();
     }
-    duplicate = undefined;
-    await live.refresh();
-    expect(ui.live.textContent).toContain("Live");
+    await rejectDuplicates(incidents);
+    await rejectDuplicates(notifications);
+    await refreshAndExpect(live, "Live");
+  });
 
-    refreshedAttempts.click();
-    delayAttempts = true;
-    refreshedAttempts.click();
+  it("cancels an attempt read on navigation and pages each history independently", async () => {
+    using ui = createDomHarness("incidents", "http://localhost/incidents?incident=2");
+    let delayedAttempt: AbortSignal | undefined;
+    const { live, requests } = startHistory(ui, {
+      "/api/v1/notifications/7/attempts": async (_, { signal }) => {
+        if (!signal) throw new Error("expected an abortable attempt read");
+        delayedAttempt = signal;
+        await new Promise(resolve => signal.addEventListener("abort", resolve, { once: true }));
+        return jsonResponse({}, 403);
+      },
+    });
+    await nextTurn();
+    ui.get("#attempts-7").click();
     expect(delayedAttempt?.aborted).toBe(false);
     ui.get("#older-notifications").click();
     expect(delayedAttempt?.aborted).toBe(true);
-    delayAttempts = false;
     await nextTurn();
     expect(ui.live.textContent).toContain("Live");
     await clickAndWait(ui.get("#older-automations"));
@@ -437,13 +415,25 @@ describe("Incidents dashboard", () => {
     await nextTurn();
     expect(window.location.href).toContain("state=recovered&check=backup");
     expect(ui.main.textContent).toContain("No incidents recorded.");
+  });
+
+  it("protects paused navigation during interruptions, retries and access loss", async () => {
+    using ui = createDomHarness("incidents", "http://localhost/incidents?incident=3");
+    const newest = firingPage([{ ...selected, id: 3 }], "old+");
+    const list = mock(newest);
+    const { live, requests, summary } = startHistory(ui, { "/api/v1/incidents": list });
+    function holdNextRead() {
+      const { promise, resolve } = Promise.withResolvers<void>();
+      list.mockImplementationOnce(async (...args) => { await promise; return newest(...args); });
+      return resolve;
+    }
+    await nextTurn();
+    const pause = get("button", ui.live);
     ui.triggerPopState("/incidents?incident=2");
     await nextTurn();
-    mode = 503;
-    await live.refresh();
-    expect(ui.live.textContent).toContain("Disconnected");
+    summary.mockImplementationOnce(unavailable);
+    await refreshAndExpect(live, "Disconnected");
     expect(ui.main.textContent).toContain("private evidence");
-    mode = 200;
     ui.setVisibility("hidden");
     const hiddenCount = requests.length;
     await live.refresh();
@@ -456,49 +446,43 @@ describe("Incidents dashboard", () => {
     expect(window.location.href).toContain("incident=3");
     expect(ui.main.textContent).not.toContain("private evidence");
     expect(ui.main.textContent).toContain("Refresh to retry");
-    mode = 503;
+    summary.mockImplementationOnce(unavailable);
     ui.triggerPopState("/incidents?incident=2");
     await nextTurn();
     expect(ui.main.textContent).toContain("Refresh to retry");
     expect(ui.main.textContent).not.toContain("private evidence");
-    mode = 200;
     // refresh the live indicator while a paused view has a request in flight
     function expectLoading() {
       ui.setVisibility("visible");
       expect(ui.main.querySelector(".skeleton")).not.toBeNull();
       expect(ui.main.textContent).not.toContain("Refresh to retry");
     }
-    const manual = Promise.withResolvers<void>();
-    incidentGate = manual.promise;
+    const releaseRefresh = holdNextRead();
     const retry = live.refresh();
     expectLoading();
-    manual.resolve();
+    releaseRefresh();
     await retry;
     expectDetail(2);
-    const navigation = Promise.withResolvers<void>();
-    incidentGate = navigation.promise;
+    const releaseNavigation = holdNextRead();
     ui.triggerPopState("/incidents?incident=3");
     expectLoading();
-    navigation.resolve();
-    incidentGate = undefined;
+    releaseNavigation();
     await nextTurn();
     expectDetail(3);
     const pausedCount = requests.length;
     ui.setVisibility("hidden");
     ui.setVisibility("visible");
     expect(requests).toHaveLength(pausedCount);
-    mode = 503;
-    await live.refresh();
-    expect(ui.live.textContent).toContain("Paused");
+    summary.mockImplementationOnce(unavailable);
+    await refreshAndExpect(live, "Paused");
     expect(ui.banner.textContent).toContain("Refresh failed");
     expectDetail(3);
-    mode = 200;
     await live.refresh();
     expect(ui.banner.hidden).toBe(true);
     expect(ui.announce.textContent).toContain("Live updates paused");
     expect(ui.live.textContent).toContain("Paused");
     await clickAndWait(pause);
-    mode = 403;
+    summary.mockImplementationOnce(forbidden);
     await live.refresh();
     expect(ui.main.textContent).toBe("Incidents");
     expect(ui.live.textContent).toContain("Sign in required");
@@ -761,9 +745,12 @@ describe("Incidents dashboard", () => {
     expect(opened().closest("[hidden]")).not.toBeNull();
   });
 
-  const focusTargets = ["#attempts-7", "#incident-4", "#older-firing", "[name=check]"];
-  it.each(focusTargets)("preserves %s during takeover and flags exceptions beyond the first ten rows", async selector => {
-    using ui = createDomHarness("incidents", "http://localhost/incidents?incident=4");
+  const attempt = { ...result, duration_ms: 0, notification_id: 7, outcome: "interrupted" };
+  const latest = { ...attempt, id: 3, attempt_number: 2, attempted_at_ms: 2000 };
+  const earliest = { ...attempt, id: 1, attempt_number: 1, attempted_at_ms: 1000 };
+  const validAttempts = () => page({ attempts: [latest, earliest] });
+
+  function serverHistory(ui: ReturnType<typeof createDomHarness>) {
     const host = ui.get("[data-vigilo-incidents]");
     host.innerHTML = `
       <article data-owner="notification:7" data-notification="4:alerts:ntfy:open:2000:2">
@@ -776,145 +763,132 @@ describe("Incidents dashboard", () => {
       </article>
       <a id="incident-4" data-parent="4:backup:host:1000" href="?incident=4">4</a>
       <a id="older-firing" href="?cursor=old">Older</a>`;
-    ui.get(selector).focus();
-    let destination = "alerts";
-    let failAttempts = true;
-    let firstCount = 1;
-    let pending: Promise<void> | undefined;
-    let attemptRequests = 0;
-    let shifted = false;
-    let delivery = "failed";
-    let attemptsMade = 1;
     const incidents = elevenIncidents();
     const parent = incidents[0]!;
-    parent.check_id = "reassigned";
-    const ids = incidents.map((_, index) => 7 + index);
-    const attempt = { ...result, duration_ms: 0, notification_id: 7, outcome: "interrupted" };
-    const latest = { ...attempt, id: 3, attempt_number: 2, attempted_at_ms: 2000 };
-    const earliest = { ...attempt, id: 1, attempt_number: 1, attempted_at_ms: 1000 };
-    const validAttempts = () => page({ attempts: [latest, earliest] });
-    let respond = validAttempts;
-    const live = ui.start(incidentApi({
+    const alerts = incidents.map((_, i) => ({
+      ...notification, id: 7 + i, incident_id: 4, destination: i === 1 ? "pager" : "alerts",
+      created_at_ms: 2000, max_attempts: 2, attempt_count: 1, status: i < 10 ? "sent" : "failed",
+    }));
+    const attempts = mock<() => Response | Promise<Response>>(unavailable);
+    const start = () => ui.start(incidentApi({
       "/api/v1/incidents": firingPage(incidents, "older"),
       "/api/v1/action-summaries": () => {
-        const bucket = delivery === "in_flight" ? "pending" : delivery;
+        const { status } = alerts.at(-1)!;
+        const bucket = status === "in_flight" ? "pending" : status;
         const counts = {
           ...zeroCounts, automation_succeeded: 10, automation_uncertain: 1,
-          ...(delivery === "sent" ? { sent: 11 } : { sent: 10, [bucket]: 1 }),
+          ...(status === "sent" ? { sent: 11 } : { sent: 10, [bucket]: 1 }),
         };
         return jsonResponse({
           dry_run: false,
           summaries: incidents.map(({ id }) => ({ incident_id: id, counts: id === 4 ? counts : zeroCounts })),
         });
       },
-      "/api/v1/notifications": () => {
-        const order = shifted ? [...ids.slice(1), 7] : ids;
-        return page({ notifications: order.map((id, i) => {
-          const status = i < 10 ? "sent" : delivery;
-          const count = i === 0 ? firstCount : i < 10 ? 1 : attemptsMade;
-          return {
-            ...notification, id, incident_id: 4, check_id: parent.check_id, destination: id === 8 ? "pager" : destination,
-            status, created_at_ms: 2000, max_attempts: 2, attempt_count: shifted ? 2 : count,
-            last_status_code: status === "pending" && attemptsMade ? 503 : null,
-            next_attempt_at_ms: status === "pending" ? 3000 : null,
-          };
-        }) });
-      },
-      "/api/v1/notifications/7/attempts": async () => {
-        attemptRequests++;
-        if (pending) await pending;
-        return failAttempts ? jsonResponse({}, 503) : respond();
-      },
+      "/api/v1/notifications": () => page({ notifications: alerts.map(row => ({
+        ...row, check_id: parent.check_id,
+        last_status_code: row.status === "pending" && row.attempt_count ? 503 : null,
+        next_attempt_at_ms: row.status === "pending" ? 3000 : null,
+      })) }),
+      "/api/v1/notifications/7/attempts": attempts,
       "/api/v1/automations": () => page({ automations: incidents.map((_, i) => ({
         ...automation, check_id: parent.check_id, id: i + 1, incident_id: 4, automation: "wake-" + i,
         created_at_ms: 2000, status: i < 10 ? "succeeded" : "uncertain",
       })) }),
     }));
+    return { host, parent, alerts, first: alerts[0]!, attempts, start, retry: () => get("#retry-7", host) };
+  }
 
-    await live.refresh();
-    expect(ui.live.textContent).toContain("Disconnected");
-    expect(attemptRequests).toBe(0);
+  const focusTargets = ["#attempts-7", "#incident-4", "#older-firing", "[name=check]"];
+  it.each(focusTargets)("keeps focus on %s when taking over expanded server history", async selector => {
+    using ui = createDomHarness("incidents", "http://localhost/incidents?incident=4");
+    const { parent, host, attempts, start } = serverHistory(ui);
+    ui.get(selector).focus();
+    parent.check_id = "reassigned";
+    const live = start();
+    await refreshAndExpect(live, "Disconnected");
+    expect(attempts).toHaveBeenCalledTimes(0);
     expect(host.textContent).toContain("Server attempt");
     parent.check_id = incident.check_id;
-    await live.refresh();
-    expect(ui.live.textContent).toContain("Live");
+    await refreshAndExpect(live, "Live");
     expect(document.activeElement).toBe(ui.main.querySelector(selector));
     expect(get("#attempts-7", host).getAttribute("aria-expanded")).toBe("true");
     await nextTurn();
     expect(host.textContent).toContain("Server attempt");
     expect(host.textContent).toContain("Could not load attempts");
     expect(host.textContent).not.toContain("Obsolete attempt");
-    const retry = () => get("#retry-7", host);
-    destination = "reassigned";
-    await live.refresh();
-    expect(ui.live.textContent).toContain("Disconnected");
-    expect(host.textContent).not.toContain("reassigned");
-    expect(host.textContent).toContain("Server attempt");
-    destination = "alerts";
-    const blocked = async () => {
-      const calls = attemptRequests;
-      failAttempts = false;
+  });
+
+  it("blocks new and in-flight attempt reads when the incident or notification changes owner", async () => {
+    using ui = createDomHarness("incidents", "http://localhost/incidents?incident=4");
+    const { host, parent, first, attempts, retry, start } = serverHistory(ui);
+    const live = start();
+    await nextTurn();
+    const samePanel = retry();
+    attempts.mockImplementation(validAttempts);
+    async function expectBlocked() {
+      await refreshAndExpect(live, "Disconnected");
+      expect(host.textContent).not.toContain("reassigned");
+      expect(retry()).toBe(samePanel);
+      const calls = attempts.mock.calls.length;
       retry().click();
       get("#attempts-7", host).click();
       await clickAndWait(get("#attempts-8", host));
-      expect(attemptRequests).toBe(calls);
+      expect(attempts).toHaveBeenCalledTimes(calls);
       expect(host.textContent).toContain("Server attempt");
       expect(get("#attempts-8", host).getAttribute("aria-expanded")).toBe("false");
       expect(retry().getAttribute("aria-disabled")).toBe("true");
-      failAttempts = true;
-    };
-    const samePanel = retry();
-    await blocked();
+    }
+    first.destination = "reassigned";
+    await expectBlocked();
+    first.destination = "alerts";
     for (const changed of [{ check_id: "other" }, { source: "remote" }, { opened_at_ms: 999 }]) {
       Object.assign(parent, changed);
-      await live.refresh();
-      expect(ui.live.textContent).toContain("Disconnected");
-      expect(retry()).toBe(samePanel);
-      await blocked();
+      await expectBlocked();
       Object.assign(parent, incident);
-      await live.refresh();
-      expect(ui.live.textContent).toContain("Live");
+      await refreshAndExpect(live, "Live");
     }
 
-    const delayedConflict = Promise.withResolvers<void>();
-    pending = delayedConflict.promise;
+    const delayed = Promise.withResolvers<Response>();
+    attempts.mockReturnValueOnce(delayed.promise);
     expect(retry().getAttribute("aria-disabled")).not.toBe("true");
     await clickAndWait(retry());
     parent.check_id = "other";
     await live.refresh();
-    failAttempts = false;
-    delayedConflict.resolve();
+    delayed.resolve(validAttempts());
     await nextTurn();
     expect(host.textContent).toContain("Server attempt");
     expect(host.textContent).not.toContain("Loading attempts");
-    pending = undefined;
-    failAttempts = true;
+    attempts.mockImplementation(unavailable);
     Object.assign(parent, incident);
     await live.refresh();
     await nextTurn();
     expect(ui.live.textContent).toContain("Live");
     expect(host.querySelector("#retry-7")).not.toBeNull();
+  });
+
+  it("preserves server attempts across invalid counts, malformed responses and retry", async () => {
+    using ui = createDomHarness("incidents", "http://localhost/incidents?incident=4");
+    const { host, first, attempts, retry, start } = serverHistory(ui);
+    const live = start();
+    await nextTurn();
     const restoredRetry = retry();
-    firstCount = 3;
-    await live.refresh();
-    expect(ui.live.textContent).toContain("Disconnected");
+    first.attempt_count = 3;
+    await refreshAndExpect(live, "Disconnected");
     expect(host.textContent).not.toContain("3 of 2");
     expect(retry()).toBe(restoredRetry);
-    firstCount = 1;
-    await live.refresh();
-    expect(ui.live.textContent).toContain("Live");
+    first.attempt_count = 1;
+    await refreshAndExpect(live, "Live");
     retry().focus();
-    const before = attemptRequests;
-    for (firstCount of [2, 1]) {
+    const before = attempts.mock.calls.length;
+    for (first.attempt_count of [2, 1]) {
       await live.refresh();
       await nextTurn();
       expect(document.activeElement).toBe(host.querySelector("#attempts-7"));
     }
-    expect(attemptRequests).toBe(before + 2);
+    expect(attempts).toHaveBeenCalledTimes(before + 2);
     await clickAndWait(retry());
     expect(host.textContent).toContain("Server attempt");
     expect(host.textContent).toContain("Could not load attempts");
-    failAttempts = false;
 
     const malformed = {
       duplicate: () => page({ attempts: [{ ...latest, id: 1 }, earliest] }),
@@ -925,31 +899,39 @@ describe("Incidents dashboard", () => {
       cursor: () => page({ attempts: [latest, earliest] }, "more"),
     };
     for (const [fault, invalid] of Object.entries(malformed)) {
-      respond = invalid;
+      attempts.mockImplementationOnce(invalid);
       await clickAndWait(retry());
       expect(host.textContent, fault).toContain("Could not load attempts");
       expect(host.textContent, fault).toContain("Server attempt");
     }
-    respond = validAttempts;
+    attempts.mockImplementation(validAttempts);
     await clickAndWait(retry());
     expectInterruptedAttempt(host);
     expect(host.textContent).not.toContain("Server attempt");
     expect(host.querySelector("#retry-7")).toBeNull();
-    const attempts = get("#attempts-7", host);
-    expect(attempts.textContent).toContain("Hide 1 of 2 attempts for alerts");
+    const toggle = get("#attempts-7", host);
+    expect(toggle.textContent).toContain("Hide 1 of 2 attempts for alerts");
     expect(get("#attempts-8", host).textContent).toContain("Show 1 of 2 attempts for pager");
-    attempts.click();
-    expect(attempts.textContent).toContain("Show 1 of 2 attempts for alerts");
-    attempts.click();
-    expect(attempts.textContent).toContain("Hide 1 of 2 attempts for alerts");
+    toggle.click();
+    expect(toggle.textContent).toContain("Show 1 of 2 attempts for alerts");
+    toggle.click();
+    expect(toggle.textContent).toContain("Hide 1 of 2 attempts for alerts");
     await nextTurn();
     expectInterruptedAttempt(host);
     expect(host.textContent).not.toContain("Server attempt");
+  });
+
+  it("preserves scroll and removes obsolete attempts immediately on rollback", async () => {
+    using ui = createDomHarness("incidents", "http://localhost/incidents?incident=4");
+    const { host, first, attempts, start } = serverHistory(ui);
+    attempts.mockImplementation(validAttempts);
+    const live = start();
+    await nextTurn();
     const scroller = get('[data-owner="attempt:7:1"]', host).closest<HTMLElement>(".table-scroll")!;
     expect(scroller.tabIndex).toBe(0);
     scroller.focus();
     scroller.scrollLeft = 121;
-    firstCount = 2;
+    first.attempt_count = 2;
     await live.refresh();
     await nextTurn();
     expect(document.activeElement).toBe(scroller);
@@ -958,18 +940,24 @@ describe("Incidents dashboard", () => {
     const second = () => host.querySelector('[data-owner="attempt:7:2"]');
     expect(second()).not.toBeNull();
 
-    const rollback = Promise.withResolvers<void>();
-    pending = rollback.promise;
-    failAttempts = true;
-    firstCount = 1;
+    const rollback = Promise.withResolvers<Response>();
+    attempts.mockReturnValueOnce(rollback.promise);
+    first.attempt_count = 1;
     await live.refresh();
     expect(second()).toBeNull();
-    rollback.resolve();
+    rollback.resolve(unavailable());
     await nextTurn();
-    pending = undefined;
     expect(second()).toBeNull();
     expect(host.querySelector('[data-owner="attempt:7:1"]')).not.toBeNull();
     expect(host.querySelector("#retry-7")).not.toBeNull();
+  });
+
+  it("flags hidden incidents, notifications and automations that need attention", async () => {
+    using ui = createDomHarness("incidents", "http://localhost/incidents?incident=4");
+    const { host, alerts, start } = serverHistory(ui);
+    const hidden = alerts.at(-1)!;
+    const live = start();
+    await nextTurn();
     for (const key of ["incidents-firing", "notifications", "automations"]) {
       const button = get("#more-" + key, host);
       expect(button.textContent).toContain("1 needs attention");
@@ -982,15 +970,26 @@ describe("Incidents dashboard", () => {
       ["failed", 0, true], ["pending", 0, false], ["pending", 1, true], ["in_flight", 1, true],
       ["suppressed", 0, false], ["suppressed", 1, true], ["dry_run", 0, false], ["dry_run", 1, true], ["sent", 2, false],
     ] as const) {
-      delivery = status;
-      attemptsMade = count;
-      await live.refresh();
-      expect(ui.live.textContent).toContain("Live");
+      hidden.status = status;
+      hidden.attempt_count = count;
+      await refreshAndExpect(live, "Live");
       expect(toggle().textContent).toBe(warning ? "Show more (1 needs attention)" : "Show more");
     }
+  });
+
+  it("reveals moved attempts until collapsed and ignores retries after removal", async () => {
+    using ui = createDomHarness("incidents", "http://localhost/incidents?incident=4");
+    const { host, parent, first, alerts, attempts, retry, start } = serverHistory(ui);
+    const toggle = () => get("#more-notifications", host);
+    alerts.at(-1)!.status = "sent";
+    attempts.mockImplementation(validAttempts);
+    const live = start();
+    await nextTurn();
     const search = ui.get("[name=check]");
     search.focus();
-    shifted = true;
+    attempts.mockImplementation(unavailable);
+    alerts.push(alerts.shift()!);
+    for (const row of alerts) row.attempt_count = 2;
     await live.refresh();
     await nextTurn();
     expectInterruptedAttempt(host);
@@ -1008,29 +1007,27 @@ describe("Incidents dashboard", () => {
     expect(get("#retry-7", host).closest("[hidden]")).toBeNull();
 
     const staleRetry = retry();
-    const delayed = Promise.withResolvers<void>();
-    pending = delayed.promise;
+    const delayed = Promise.withResolvers<Response>();
+    attempts.mockReturnValueOnce(delayed.promise);
     await clickAndWait(staleRetry);
-    const started = attemptRequests;
-    shifted = false;
-    destination = "reassigned";
-    await live.refresh();
-    expect(ui.live.textContent).toContain("Disconnected");
+    const started = attempts.mock.calls.length;
+    alerts.unshift(alerts.pop()!);
+    first.destination = "reassigned";
+    await refreshAndExpect(live, "Disconnected");
     expect(host.textContent).toContain("interrupted");
-    destination = "alerts";
-    firstCount = 0;
+    first.destination = "alerts";
+    first.attempt_count = 0;
     await live.refresh();
     expect(host.querySelector("#attempts-7")).toBeNull();
-    firstCount = 1;
+    first.attempt_count = 1;
     await live.refresh();
     staleRetry.click();
-    failAttempts = false;
-    delayed.resolve();
+    delayed.resolve(validAttempts());
     await nextTurn();
     expect(get("#attempts-7", host).getAttribute("aria-expanded")).toBe("false");
     expect(host.querySelector('[data-owner="attempt:7:1"]')).toBeNull();
     expect(host.querySelector("#retry-7")).toBeNull();
-    expect(attemptRequests).toBe(started);
+    expect(attempts).toHaveBeenCalledTimes(started);
   });
 
   it("reveals a focused recovery past row ten without replaying disclosure clicks", async () => {
