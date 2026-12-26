@@ -165,8 +165,9 @@ in
     machine.fail(f"systemctl cat {unit}.service | grep LoadCredential")
     machine.fail("systemctl cat vigilo-collect-nas.service")
     machine.fail(f"systemctl cat {unit}.service | grep vigilo-record")
-    machine.fail(f"{launcher} run unknown")
-    machine.fail(f"{launcher} run ../ready")
+    for name, expected in [("unknown", "not installed"), ("../ready", "invalid check name")]:
+        code, diagnostic = machine.execute(f"{launcher} run {name} 2>&1")
+        assert code == 2 and expected in diagnostic, (name, code, diagnostic)
 
     # a blocked reporter must not replace its check's result or a sibling's
     machine.succeed("mkdir /var/lib/vigilo-reports-other/queue.db", "systemctl start vigilo-check-blocked")

@@ -55,10 +55,9 @@ def cleaned(trigger, expected, code=0):
     print(trigger, expected, code)
 
 
-def check(scenario, expected="exit", code=0, *, name="probe", trigger=None):
-    trigger = trigger or scenario
-    report = command(launcher, "run", name, scenario, trigger)
-    cleaned(trigger, expected, code)
+def check(scenario, expected="exit", code=0, *, name="probe"):
+    report = command(launcher, "run", name, scenario, scenario)
+    cleaned(scenario, expected, code)
     marker = (
         name in ("probe", "sibling")
         and expected != "refused"
@@ -69,7 +68,7 @@ def check(scenario, expected="exit", code=0, *, name="probe", trigger=None):
         status = "healthy" if code == 0 else "unhealthy"
         output = {"bash": "nonempty", "python": "size"}.get(name, "probe")
         lines.append(f"{output} {status}")
-    assert report.splitlines() == lines, (trigger, report, lines)
+    assert report.splitlines() == lines, (scenario, report, lines)
 
 
 def background(scenario, name="probe", trigger=None):
