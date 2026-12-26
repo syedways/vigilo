@@ -1,3 +1,4 @@
+import cloudflare from "@astrojs/cloudflare";
 import { defineConfig } from "astro/config";
 import tailwindcss from "@tailwindcss/vite";
 import nimbus, { defineConfig as defineNimbusConfig } from "@cloudflare/nimbus-docs";
@@ -11,6 +12,8 @@ const docs = defineNimbusConfig({
   github: "https://github.com/syedways/vigilo",
   editPattern: "https://github.com/syedways/vigilo/edit/main/site/{path}",
   socialImageAlt: "Vigilo documentation",
+  agents: { mcp: true },
+  rendering: { default: "build" },
   sidebar: {
     items: [
       {
@@ -19,6 +22,7 @@ const docs = defineNimbusConfig({
       },
       {
         label: "How Vigilo works",
+        collapsed: true,
         items: [
           "concepts/server-and-agents", "concepts/checks-and-results",
           "concepts/deadlines", "concepts/incidents", "concepts/access",
@@ -26,6 +30,7 @@ const docs = defineNimbusConfig({
       },
       {
         label: "Monitor systems",
+        collapsed: true,
         items: [
           "monitor/http-tcp", "monitor/machines", "monitor/systemd",
           "monitor/files-and-mounts", "monitor/jobs", "monitor/scripts", "monitor/microvms",
@@ -33,6 +38,7 @@ const docs = defineNimbusConfig({
       },
       {
         label: "Notifications and automation",
+        collapsed: true,
         items: [
           "notify/first-notification", "notify/ntfy", "notify/webhooks", "notify/automations",
           "notify/silences", "notify/independent-monitoring", "notify/switch-delivery",
@@ -40,6 +46,7 @@ const docs = defineNimbusConfig({
       },
       {
         label: "Operate Vigilo",
+        collapsed: true,
         items: [
           "operate/dashboard", "operate/investigate", "operate/missing-reports",
           "operate/queues", "operate/credentials", "operate/reload", "operate/readiness",
@@ -47,6 +54,7 @@ const docs = defineNimbusConfig({
       },
       {
         label: "Reference",
+        collapsed: true,
         items: [
           "reference/server", "reference/agent", "reference/source-plans",
           "reference/local-checks", "reference/reporting-cli", "reference/integration-protocol",
@@ -79,6 +87,8 @@ const docs = defineNimbusConfig({
 
 export default defineConfig({
   output: "static",
+  adapter: cloudflare({ configPath: "./deploy/wrangler.jsonc", prerenderEnvironment: "node", imageService: "compile" }),
+  session: false,
   trailingSlash: "always",
   vite: { plugins: [tailwindcss()] },
   prefetch: { prefetchAll: true, defaultStrategy: "hover" },

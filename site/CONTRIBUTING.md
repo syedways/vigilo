@@ -48,3 +48,9 @@ mise run docs check
 mise run docs typecheck
 mise run docs:preview
 ```
+
+To test the read-only documentation tools, connect an MCP client to
+`http://localhost:8787/mcp/` using Streamable HTTP. Keep the trailing
+slash. Run `list_pages`, then pass a returned URL to `get_page` and
+compare the result with the page's Markdown. **Copy MCP URL** always
+copies the public address, even in the local preview.

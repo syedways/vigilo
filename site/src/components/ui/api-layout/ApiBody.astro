@@ -20,6 +20,7 @@ import { Banner } from "@/components/ui/banner";
 import { Breadcrumbs } from "@/components/ui/breadcrumbs";
 import { ApiFieldList, ApiUnionExplorer } from "@/components/ui/api-field-row";
 import { PageActions } from "@/components/ui/page-actions";
+import ConnectMcp from "@/components/ConnectMcp.astro";
 import ApiEndpointCard from "./ApiEndpointCard.astro";
 import ApiHome from "./ApiHome.astro";
 import ApiOperationList from "./ApiOperationList.astro";
@@ -133,6 +134,7 @@ const deprecationHtml = page.deprecated
 
   {!homeChunk && (
     <PageActions markdownUrl={markdownUrl}>
+      <ConnectMcp />
       {page.kind === "api" && (
         <>
           <a class="px-2 py-1 underline hover:text-foreground" href="/reference/monitoring-api/">Authentication and examples</a>

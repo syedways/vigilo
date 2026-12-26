@@ -1,12 +1,15 @@
 # hk excludes target and .arbitre from file selection, but the scanner walks the whole tree.
 prefilter = '''attributes.path matches "(^|/)([.]git|[.]arbitre|target)/"'''
 
-# ignore only the known fixtures, type annotation and Nimbus page hashes.
+# Ignore known fixtures, a type annotation, Nimbus page hashes and the per-build
+# Astro server key in the generated Worker manifest.
 filter = '''
 let path = attributes.path;
 let value = finding.secret;
+(finding.rule_id == "generic-api-key" && path == "./site/dist/server/entry.mjs" &&
+  value matches "^[A-Za-z0-9+/]{43}=$" && finding.match == 'key":"' + value + '"') ||
 (finding.rule_id == "generic-api-key" && value matches "^[a-f0-9]{64}$" &&
-  (path matches "^[.]/site/([.]astro/nimbus|dist/_nimbus)/pages/index-[a-f0-9]{64}[.]json$" ||
+  (path matches "^[.]/site/([.]astro/nimbus|dist/client/_nimbus)/pages/index-[a-f0-9]{64}[.]json$" ||
    path matches "^[.]/site/[.]nimbus/cache/page-assets/(catalog|(assets/index-|matches/|versions/)[a-f0-9]{64})[.]json$")) ||
 (finding.rule_id == "generic-credential-uri" &&
   path == "./src/config/parse.test.lis" && value in ["example-secret", "secret"]) ||

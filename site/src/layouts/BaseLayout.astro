@@ -14,6 +14,7 @@ import {
   withBase,
 } from "@cloudflare/nimbus-docs/runtime";
 import AgentDirective from "@/components/AgentDirective.astro";
+import WebMCP from "@/components/WebMCP.astro";
 import { SearchDialog } from "@/components/ui/search";
 import NimbusHead from "@cloudflare/nimbus-docs/components/NimbusHead.astro";
 import type { BasePageProps } from "@cloudflare/nimbus-docs/types";
@@ -72,6 +73,7 @@ const resolvedMarkdownUrl =
 <html lang={lang} dir={dir}>
   <head>
     <meta charset="utf-8" />
+    <WebMCP />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <link rel="preload" href={interLatin} as="font" type="font/woff2" crossorigin />
 

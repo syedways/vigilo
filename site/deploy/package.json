@@ -3,8 +3,8 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "preview": "wrangler dev",
-    "deploy": "wrangler deploy"
+    "preview": "wrangler dev --config ../dist/server/wrangler.json",
+    "deploy": "wrangler deploy --config ../dist/server/wrangler.json"
   },
   "dependencies": {
     "wrangler": "4.173.1"
