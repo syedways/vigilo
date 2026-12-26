@@ -409,9 +409,9 @@ in
         ))["evidence"]
         assert usage["cpu_usage_ms"] >= 0 and usage["memory_current_bytes"] > 0, usage
 
-    with subtest("adding, stopping and removing a guest changes both configurations"):
+    with subtest("host and server configurations reflect absent, running and stopped guests"):
         binary = "${lib.getExe nodes.machine.services.vigilo.server.package}"
-        for mode, expected in (("plain", None), ("running", "active"), ("stopped", "on-demand"), ("plain", None)):
+        for mode, expected in (("plain", None), ("running", "active"), ("stopped", "on-demand")):
             host = f"/etc/vigilo-fixtures/{mode}-host.toml"
             machine.succeed(f"{binary} config check {host}", timeout=timeout)
             inventory = json.loads(machine.succeed(
@@ -490,7 +490,9 @@ in
         collector = "vigilo-collect-hypervisor"
         delivery = "vigilo-deliver-hypervisor"
         runner = "hypervisor-runner-broken"
-        api = "${lib.getExe pkgs.curl} -fsS -u admin:test-admin-password http://127.0.0.1:8080/api/v1/"
+        curl = "${lib.getExe pkgs.curl} -sS -u admin:test-admin-password"
+        base = "http://127.0.0.1:8080/api/v1/"
+        api = f"{curl} -f {base}"
         read_host = api + "sources/hypervisor"
 
         def detail(check: str) -> dict:
@@ -541,7 +543,10 @@ in
         assert idle["guest"]["state"] == "stopped" and idle["latest"]["outcome"] == "up"
         assert idle["guest"]["services"] == []
         for absent in ("quiet", "suspended"):
-            machine.fail(api + "checks/" + absent, timeout=timeout)
+            status = machine.succeed(
+                f"{curl} -o /dev/null -w '%{{http_code}}' {base}checks/{absent}", timeout=timeout
+            ).strip()
+            assert status == "404", (absent, status)
         machine.succeed("chmod 0555 /mnt/data", timeout=timeout)
         assert collect()["hypervisor-data"]["reason"] == "not_writable"
         machine.succeed("chmod 1777 /mnt/data", "touch /run/fail-broken", timeout=timeout)

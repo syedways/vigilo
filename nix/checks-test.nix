@@ -21,24 +21,21 @@ let
   };
   stub =
     { lib, ... }:
+    let
+      attrsOption = lib.mkOption {
+        type = lib.types.attrsOf lib.types.unspecified;
+        default = { };
+      };
+    in
     {
       options = {
         assertions = lib.mkOption {
           type = lib.types.listOf lib.types.unspecified;
           default = [ ];
         };
-        users.users = lib.mkOption {
-          type = lib.types.attrsOf lib.types.unspecified;
-          default = { };
-        };
-        users.groups = lib.mkOption {
-          type = lib.types.attrsOf lib.types.unspecified;
-          default = { };
-        };
-        environment.etc = lib.mkOption {
-          type = lib.types.attrsOf lib.types.unspecified;
-          default = { };
-        };
+        users.users = attrsOption;
+        users.groups = attrsOption;
+        environment.etc = attrsOption;
         systemd.packages = lib.mkOption {
           type = lib.types.listOf lib.types.package;
           default = [ ];
@@ -47,14 +44,8 @@ let
           type = lib.types.listOf lib.types.str;
           default = [ ];
         };
-        systemd.services = lib.mkOption {
-          type = lib.types.attrsOf lib.types.unspecified;
-          default = { };
-        };
-        systemd.timers = lib.mkOption {
-          type = lib.types.attrsOf lib.types.unspecified;
-          default = { };
-        };
+        systemd.services = attrsOption;
+        systemd.timers = attrsOption;
       };
     };
   eval =
