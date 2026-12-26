@@ -5,11 +5,9 @@ import { join } from "node:path";
 import { gzipSync } from "node:zlib";
 import { checkServer, postResults, request, temporaryDirectory, tokenFile, waitUntil, writeConfig } from "./fixtures";
 import { spec, validate } from "./openapi";
-import { initDashboard } from "../web/dashboard";
 import type { Incident } from "../web/incident";
 import type { AgentInfo, CheckInfo, Sample, StatusSnapshot } from "../web/model";
 import { isReadiness } from "../web/readiness";
-import { initSources } from "../web/sources";
 import { checkOverviewBudget, createDomHarness, overviewPath, readinessPath, statusPath } from "./web/fixtures";
 
 function mainContent(html: string) {
@@ -102,7 +100,8 @@ describe("Live dashboard integration", () => {
       expect(summary.agents).toEqual(full.agents);
       expect(summary.agents.filter(agent => agent.online)).toHaveLength(6);
       expect(summary.checks).toEqual(full.checks.map(({ latest, ...check }) => {
-        const { detail, result, tls_expires_at_ms, ...sample } = latest!;
+        if (!latest) throw new Error(`missing seeded sample for ${check.id}`);
+        const { detail, result, tls_expires_at_ms, ...sample } = latest;
         return { ...check, latest: sample };
       }));
       const firing = await request(address, overviewPath);
@@ -112,7 +111,7 @@ describe("Live dashboard integration", () => {
       );
       await checkOverviewBudget(status.body, firing.body);
 
-      const ui = createDomHarness("sources", address);
+      using ui = createDomHarness("sources", address);
       const snapshot = await request(address, "/api/v1/sources");
       const bytes = Buffer.byteLength(snapshot.body);
       const compressed = gzipSync(snapshot.body, { level: 9 }).length;
@@ -134,41 +133,36 @@ describe("Live dashboard integration", () => {
       initial.item(0).scrollLeft = 120;
       initial.item(1).scrollLeft = 240;
       const requests: unknown[] = [];
-      const handle = initSources(document, async (path, options) => {
-        requests.push([path, options?.credentials]);
+      const handle = ui.start(async (path, options) => {
+        requests.push([path, options.credentials]);
         return new Response(snapshot.body);
-      })!;
-      try {
-        await waitUntil(() => ui.live.textContent.includes("Live"), "sources refresh");
-        expect(requests).toEqual([["/api/v1/sources", "same-origin"]]);
-        expect(ui.live.textContent).toContain("Live");
-        expect(cells()).toEqual(ssr);
-        expect(document.activeElement?.textContent).toBe(focused);
-        expect(Array.from(tables(), table => table.scrollLeft)).toEqual([120, 240, 0, 0, 0, 0]);
-        const scroll = tables().item(1);
-        expect(scroll.tabIndex).toBe(0);
-        scroll.focus();
-        await handle.refresh();
-        expect(document.activeElement).toBe(tables().item(1));
-        expect(tables().item(1).scrollLeft).toBe(240);
-        expect(ssr).toHaveLength(reports.length);
-        for (const report of reports) {
-          const link = ui.main.querySelector<HTMLAnchorElement>(`a[href="/checks?check=${report.check}"]`)!;
-          expect(link.closest("tr")!.textContent).toContain(report.run_id);
-          expect(link.closest("section")!.querySelector("h2")!.textContent).toBe(report.source);
-        }
-        const search = ui.main.querySelector("input")!;
-        search.value = "HOST-1";
-        search.dispatchEvent(new Event("input"));
-        expect(cells()).toHaveLength(4);
-        search.value = "";
-        search.dispatchEvent(new Event("input"));
-        ui.main.querySelectorAll("button")[1]!.click();
-        expect(cells().map(row => row[1])).toEqual(workload === "jobs" ? ["failure", "failure"] : ["unavailable", "unhealthy"]);
-      } finally {
-        handle.destroy();
-        ui.restoreGlobal();
+      });
+      await waitUntil(() => ui.live.textContent.includes("Live"), "sources refresh");
+      expect(requests).toEqual([["/api/v1/sources", "same-origin"]]);
+      expect(ui.live.textContent).toContain("Live");
+      expect(cells()).toEqual(ssr);
+      expect(document.activeElement?.textContent).toBe(focused);
+      expect(Array.from(tables(), table => table.scrollLeft)).toEqual([120, 240, 0, 0, 0, 0]);
+      const scroll = tables().item(1);
+      expect(scroll.tabIndex).toBe(0);
+      scroll.focus();
+      await handle.refresh();
+      expect(document.activeElement).toBe(tables().item(1));
+      expect(tables().item(1).scrollLeft).toBe(240);
+      expect(ssr).toHaveLength(reports.length);
+      for (const report of reports) {
+        const link = ui.get<HTMLAnchorElement>(`a[href="/checks?check=${report.check}"]`);
+        expect(link.closest("tr")!.textContent).toContain(report.run_id);
+        expect(link.closest("section")!.querySelector("h2")!.textContent).toBe(report.source);
       }
+      const search = ui.main.querySelector("input")!;
+      search.value = "HOST-1";
+      search.dispatchEvent(new Event("input"));
+      expect(cells()).toHaveLength(4);
+      search.value = "";
+      search.dispatchEvent(new Event("input"));
+      ui.main.querySelectorAll("button")[1]!.click();
+      expect(cells().map(row => row[1])).toEqual(workload === "jobs" ? ["failure", "failure"] : ["unavailable", "unhealthy"]);
     });
   });
 
@@ -187,7 +181,7 @@ describe("Live dashboard integration", () => {
     });
     const options = admin ? { headers: { authorization: `Basic ${btoa(`admin:${password}`)}` } } : undefined;
     await checkServer(config, async address => {
-      window.happyDOM.setURL(address);
+      using ui = createDomHarness("overview", address);
       const get = (path: string) => request(address, path, options);
       const page = await get("/");
       expect(page.status).toBe(200);
@@ -204,27 +198,21 @@ describe("Live dashboard integration", () => {
         expect(readiness.status).toBe(403);
       }
 
-      const ui = createDomHarness("overview", address);
       if (admin) ui.main.innerHTML = mainContent(page.body);
       const ssrSummary = ui.main.querySelector("#monitor-summary")?.textContent;
-      const handle = initDashboard(document, async path => {
-        const res = await get(String(path));
+      const handle = ui.start(async path => {
+        const res = await get(path);
         return new Response(res.body, { status: res.status, headers: { "content-type": "application/json" } });
-      })!;
-      try {
-        await handle.refresh();
-        expect(ui.live.textContent).toContain("Live");
-        if (admin) {
-          expect(ui.main.querySelector("#monitor-summary")?.textContent).toBe(ssrSummary);
-          expect(ui.main.querySelector('[data-field="action-mode"]')?.textContent).toBe("Dry run");
-          expect(ui.main.querySelector('[data-field="active-probes"]')?.textContent).toBe("1");
-        } else {
-          expect(ui.main.querySelector("[data-vigilo-monitor]")).toBeNull();
-          expect(ui.main.querySelector('[data-check-id="probe"]')).not.toBeNull();
-        }
-      } finally {
-        handle.destroy();
-        ui.restoreGlobal();
+      });
+      await handle.refresh();
+      expect(ui.live.textContent).toContain("Live");
+      if (admin) {
+        expect(ui.main.querySelector("#monitor-summary")?.textContent).toBe(ssrSummary);
+        expect(ui.main.querySelector('[data-field="action-mode"]')?.textContent).toBe("Dry run");
+        expect(ui.main.querySelector('[data-field="active-probes"]')?.textContent).toBe("1");
+      } else {
+        expect(ui.main.querySelector("[data-vigilo-monitor]")).toBeNull();
+        expect(ui.main.querySelector('[data-check-id="probe"]')).not.toBeNull();
       }
     });
   });

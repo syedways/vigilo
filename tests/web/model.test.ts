@@ -1,0 +1,308 @@
+import { describe, expect, it } from "bun:test";
+import {
+  type CheckDetail, type CheckInfo, type Sample, type StatusSnapshot, MAX_BACKOFF_MS, POLL_INTERVAL_MS, STALE_AFTER_MS, UNGROUPED_KEY,
+  buildAvailabilitySlots, buildLatencySeries, checkDisplayName, checkOutcomeLabel, checkOutcomeTone, configuredGroups,
+  currentUptimeMs, deriveConnectionState, filterAgents, filterChecks, formatDurationMs, formatExpectedStatus,
+  formatTlsExpiry, formatUptime, freezeUptimeClock, historyFor, inventoryRows, isDetail, isStatus, kindLabel,
+  mergeHistorySamples, nextBackoffMs, niceScaleMax, reasonLabel, safeHttpUrl, selectStatusMessage, summarizeSamples,
+  syncUptimeClock,
+} from "../../web/model";
+import { policy, reportedPolicy, sampleDefaults, server } from "./fixtures";
+import { api, inventory, now, queue } from "./inventory";
+
+describe("Monitoring responses", () => {
+  it("requires strictly increasing ASCII check IDs and agent names", () => {
+    const status = { captured_at_ms: 10, server, checks: [], agents: [] };
+    for (const [ids, valid] of [
+      [[], true], [["-", "0", "_", "a", "aa", "z"], true], [["a", "a"], false], [["z", "a"], false],
+    ] as const) {
+      const checks = ids.map(id => ({ id, name: "DB", kind: "tcp", group: null, link: null, stale: false, latest: null }));
+      const agents = ids.map(name => ({ name, online: false, last_contact_ms: null }));
+      expect(isStatus({ ...status, checks })).toBe(valid);
+      expect(isStatus({ ...status, agents })).toBe(valid);
+    }
+  });
+
+  it("checks startup grace and heartbeat ages at millisecond boundaries", () => {
+    const status = { captured_at_ms: 2000, server, checks: [], agents: [] };
+    for (const [uptime_ms, startup_grace_ms] of [[60_000, 10_000], [10_000, 60_000], [10, 10], [0, 0]] as const) {
+      for (const in_startup_grace of [true, false]) {
+        const info = { started_at_ms: 0, uptime_ms, startup_grace_ms, in_startup_grace };
+        expect(isStatus({ ...status, server: info })).toBe(
+          uptime_ms === startup_grace_ms || in_startup_grace === (uptime_ms < startup_grace_ms),
+        );
+      }
+    }
+    // uptime uses the monotonic clock even when the wall clock moved backward.
+    expect(isStatus({ ...status, server: { ...server, started_at_ms: 3000 } })).toBe(true);
+    for (const [last_contact_ms, online, valid] of [
+      [2001, true, false], [2001, false, true], [2000, true, true], [2000, false, true],
+      [1999, true, true], [1999, false, false], [1001, false, false], [1000, false, true], [1000, true, true],
+    ] as const) {
+      expect(isStatus({ ...status, agents: [{ name: "host", last_contact_ms, online }] })).toBe(valid);
+    }
+  });
+
+  const maxDuration = 9_223_372_036_854;
+  const sample = {
+    ...sampleDefaults, source: "server", checked_at_ms: 1, duration_ms: 2, outcome: "up",
+  } satisfies Sample;
+  const tcp = {
+    id: "db", name: "DB", group: null, link: null, kind: "tcp", stale: true, latest: sample,
+    ...policy, interval_ms: 1000, timeout_ms: 2, expected_status: null, follow_redirects: null,
+  } satisfies CheckDetail;
+  const snapshot = { captured_at_ms: 10, server, checks: [tcp], agents: [] } satisfies StatusSnapshot;
+  const history = (item: unknown) => historyFor("db")({ samples: [item], next_cursor: null });
+
+  it("validates thresholds, dependencies and the bounds on probe times and statuses", () => {
+    expect(history(sample)).toBe(true);
+    expect(history({ ...sample, duration_ms: -1 })).toBe(false);
+    expect(history({ ...sample, status_code: 1000 })).toBe(false);
+    expect(history({ ...sample, checked_at_ms: 9e15 })).toBe(false);
+    expect(history({ ...sample, reason: "timeout" })).toBe(false);
+    expect(history({ ...sample, outcome: "down", reason: "unknown" })).toBe(false);
+    expect(isDetail(tcp)).toBe(true);
+    for (const invalid of [
+      { failure_threshold: 1001 }, { recovery_threshold: 0 }, { reminder_interval_ms: 999 },
+      { depends_on: ["db"] }, { depends_on: ["abc", "abc"] }, { depends_on: ["z", "a"] },
+      { source: "host" }, { report_within_ms: 1000 }, { success_within_ms: 1000 },
+    ]) expect(isDetail({ ...tcp, ...invalid })).toBe(false);
+    expect(isDetail({ ...tcp, timeout_ms: -1 })).toBe(false);
+    expect(isDetail({ ...tcp, interval_ms: maxDuration, timeout_ms: maxDuration })).toBe(true);
+    expect(isDetail({ ...tcp, interval_ms: maxDuration + 1 })).toBe(false);
+    expect(isDetail({ ...tcp, timeout_ms: maxDuration + 1 })).toBe(false);
+    expect(history({ ...sample, duration_ms: maxDuration })).toBe(true);
+    for (const expected_status of [[], [99], [600], [200, 200], [204, 200]]) {
+      expect(isDetail({ ...tcp, kind: "http", expected_status, follow_redirects: false })).toBe(false);
+    }
+    expect(isDetail({ ...tcp, timeout_ms: 0 })).toBe(false);
+    expect(isDetail({ ...tcp, follow_redirects: true })).toBe(false);
+  });
+
+  it("accepts summaries for status and requires complete samples for details and history", () => {
+    expect(isStatus(snapshot)).toBe(true);
+    const { detail, tls_expires_at_ms, ...summary } = sample;
+    const compact = { ...tcp, latest: summary };
+    expect(isStatus({ ...snapshot, checks: [compact] })).toBe(true);
+    expect(isDetail(compact)).toBe(false);
+    expect(history(summary)).toBe(false);
+    for (const latest of [
+      { ...summary, source: "host" }, { ...summary, source: "" },
+      { ...summary, checked_at_ms: null }, { ...summary, duration_ms: -1 },
+      { ...summary, reason: "timeout" }, { ...summary, outcome: "down" },
+      { ...summary, outcome: "down", reason: "unknown" }, { ...summary, status_code: 1000 },
+    ]) expect(isStatus({ ...snapshot, checks: [{ ...tcp, latest }] })).toBe(false);
+  });
+
+  it("keeps recorded HTTP codes distinct from accepted response codes across probe changes", () => {
+    for (const [status_code, accepted, recorded] of [
+      [99, false, false], [100, true, true], [599, true, true], [600, false, true],
+      [999, false, true], [1000, false, false], [200.5, false, false],
+    ] as const) {
+      for (const [latest, valid] of [
+        [{ ...sample, status_code }, accepted],
+        [{ ...sample, status_code, outcome: "down", reason: "unexpected_response" }, recorded],
+      ] as const) {
+        expect(isStatus({ ...snapshot, checks: [{ ...tcp, latest }] })).toBe(valid);
+        expect(isDetail({ ...tcp, latest })).toBe(valid);
+        expect(history(latest)).toBe(valid);
+      }
+    }
+    // a retained HTTP sample can be latest after the probe changes to TCP.
+    const http = { ...sample, status_code: 200, tls_expires_at_ms: 42 };
+    expect(isDetail({ ...tcp, latest: http })).toBe(true);
+    expect(history(http)).toBe(true);
+  });
+
+  it("keeps reported results and probe evidence consistent with the source", () => {
+    const result = { check: "db", source: "host", run_id: "1", observed_at_ms: 1, outcome: "success" };
+    const job = { ...sample, source: "host", duration_ms: 0, result };
+    const reported = { ...tcp, ...reportedPolicy, kind: "reported", timeout_ms: 0 };
+    const maxId = "a".repeat(128);
+    const tooLong = maxId + "a";
+    const longest = { ...job, source: maxId, result: { ...result, check: maxId, source: maxId } };
+    expect(isDetail({ ...reported, source: maxId, id: maxId, latest: longest })).toBe(true);
+    expect(isDetail({ ...reported, id: tooLong, latest: null })).toBe(false);
+    expect(isStatus({ ...snapshot, checks: [{ ...reported, id: tooLong, latest: null }] })).toBe(false);
+    expect(isDetail({ ...tcp, id: tooLong })).toBe(true);
+    expect(isDetail({ ...reported, latest: job, timeout_ms: 1 })).toBe(false);
+    expect(isDetail({ ...reported, report_within_ms: null })).toBe(false);
+    expect(isDetail({ ...reported, report_within_ms: 999 })).toBe(false);
+    expect(isDetail({ ...reported, success_within_ms: 999 })).toBe(false);
+    expect(isDetail({ ...reported, latest: { ...job, source: "server" } })).toBe(false);
+    expect(isDetail({ ...tcp, latest: job })).toBe(false);
+    for (const [check, latest] of [
+      [reported, { ...job, source: tooLong }],
+      [reported, { ...job, checked_at_ms: 0 }],
+      [reported, { ...job, duration_ms: 500 }],
+      [tcp, { ...sample, duration_ms: 0.5 }],
+      [tcp, { ...sample, duration_ms: maxDuration + 1 }],
+      [reported, { ...job, status_code: 503 }],
+      [reported, { ...job, outcome: "down", reason: "tls" }],
+      [tcp, { ...sample, outcome: "skipped" }],
+      [tcp, { ...sample, outcome: "down", reason: "job_failed" }],
+      [tcp, { ...sample, outcome: "down", reason: "missing_report" }],
+      [tcp, { ...sample, outcome: "down", reason: "stale_success" }],
+      [tcp, { ...sample, outcome: "down", reason: "timeout", status_code: 503 }],
+      [tcp, { ...sample, outcome: "down", reason: "unexpected_response" }],
+    ] as const) {
+      expect(isStatus({ ...snapshot, checks: [{ ...check, latest }] })).toBe(false);
+      expect(isDetail({ ...check, latest })).toBe(false);
+      expect(history(latest)).toBe(false);
+    }
+    for (const latest of [job, sample]) {
+      expect(history({ ...latest, tls_expires_at_ms: 42 })).toBe(false);
+    }
+  });
+
+  it("rejects invalid identifiers, missing fields, cursors and inconsistent agent data", () => {
+    const unseen = { name: "host", online: false, last_contact_ms: null };
+    expect(isStatus({ ...snapshot, agents: [{ ...unseen, name: "a".repeat(1013) }] })).toBe(true);
+    expect(isStatus({ ...snapshot, agents: [{ ...unseen, name: "a".repeat(1014) }] })).toBe(false);
+    expect(isStatus({ ...snapshot, agents: [{ ...unseen, online: true }] })).toBe(false);
+    for (const id of ["", "Bad", "../api", "\ud800"]) {
+      const check = { ...tcp, id };
+      expect(isStatus({ ...snapshot, checks: [check] })).toBe(false);
+      expect(isDetail(check)).toBe(false);
+      expect(isStatus({ ...snapshot, agents: [{ name: id, last_contact_ms: null, online: false }] })).toBe(false);
+    }
+    for (const next_cursor of ["", "\ud800"]) {
+      expect(historyFor("db")({ samples: [sample], next_cursor })).toBe(false);
+    }
+    for (const key of ["stale", "latest", "group", "link", "name"]) {
+      const incomplete = { ...tcp };
+      Reflect.deleteProperty(incomplete, key);
+      expect(isDetail(incomplete), key).toBe(false);
+      expect(isStatus({ ...snapshot, checks: [incomplete] }), key).toBe(false);
+    }
+    expect(isStatus({ ...snapshot, agents: [{ name: "nuc", last_contact_ms: null, online: "true" }] })).toBe(false);
+  });
+});
+
+describe("Inventory", () => {
+  it("allows only HTTP and HTTPS targets", () => {
+    expect(safeHttpUrl("https://example.com/ok")).toBe("https://example.com/ok");
+    expect(safeHttpUrl("http://127.0.0.1:8080/")).toBe("http://127.0.0.1:8080/");
+    expect(safeHttpUrl("javascript:alert(1)")).toBeNull();
+    expect(safeHttpUrl("  ")).toBeNull();
+  });
+
+  it("separates reserved group names and applies filters before sorting", () => {
+    const { checks, agents } = inventory;
+    const groups = configuredGroups(checks);
+    expect(groups.map(g => g.key)).toEqual(["group:Storage", "group:Web", UNGROUPED_KEY]);
+    expect(groups.map(g => g.label)).toEqual(["Storage", "Web", "Ungrouped"]);
+    const reserved = ["all", "__ungrouped__", null].map(group => ({ ...api, group }));
+    expect(configuredGroups(reserved)).toHaveLength(3);
+    for (const { key } of configuredGroups(reserved)) {
+      expect(filterChecks(reserved, "", "all", key)).toHaveLength(1);
+    }
+    expect(filterAgents(agents, "nuc", "online").map(agent => agent.name)).toEqual(["nuc"]);
+    expect(filterChecks(checks, "", "attention")).toHaveLength(2);
+    expect(inventoryRows(checks, "", "all", "all", "duration").map(c => c.id)).toEqual(["api", "db", "queue"]);
+  });
+
+  it("labels pending and stale checks independently of their last outcome", () => {
+    expect(checkDisplayName({ ...api, name: "" })).toBe("api");
+    expect(checkDisplayName(api)).toBe("Public API");
+    expect(checkOutcomeLabel(queue, true)).toBe("Startup grace");
+    expect(checkOutcomeLabel({ ...queue, kind: "reported" }, true)).toBe("Pending");
+    expect(checkOutcomeLabel(queue, false)).toBe("Pending");
+    const stale = {
+      ...queue, stale: true,
+      latest: { ...sampleDefaults, source: "server", checked_at_ms: 0, duration_ms: 1, outcome: "up" },
+    } satisfies CheckInfo<Sample>;
+    expect(checkOutcomeLabel(stale)).toBe("Up (Stale)");
+    expect(checkOutcomeTone(stale)).toBe("warn");
+    expect(kindLabel("http")).toBe("HTTP");
+    expect(kindLabel("tcp")).toBe("TCP");
+    expect(reasonLabel("unexpected_response")).toBe("Unexpected response");
+    expect(reasonLabel("timeout")).toBe("Timed out");
+    expect(reasonLabel(null)).toBe("");
+  });
+
+  it("formats probe settings and TLS expiry", () => {
+    expect(formatDurationMs(500)).toBe("500 ms");
+    expect(formatDurationMs(15_000)).toBe("15s");
+    expect(formatDurationMs(1_500)).toBe("1.5s");
+    expect(formatExpectedStatus(null)).toBe("2xx (default)");
+    expect(formatExpectedStatus([405, 401])).toBe("401, 405");
+    expect(formatTlsExpiry(now + 5 * 86_400_000, now).tone).toBe("warn");
+    expect(formatTlsExpiry(now - 2 * 86_400_000, now)).toMatchObject({ tone: "bad", summary: "Expired 2d ago" });
+    expect(formatTlsExpiry(now + 30 * 86_400_000, now).tone).toBe("ok");
+  });
+});
+
+describe("History", () => {
+  const up = { ...sampleDefaults, source: "server", checked_at_ms: 2000, duration_ms: 10, outcome: "up" } satisfies Sample;
+  const down = { ...up, checked_at_ms: 1000, duration_ms: 20, outcome: "down", reason: "timeout" } satisfies Sample;
+
+  it("deduplicates overlapping pages without dropping identical observations", () => {
+    const merged = mergeHistorySamples([up], [{ ...up }, down]);
+    expect(merged).toEqual([up, down]);
+    const probes = [up, up];
+    for (const pages of [[probes, merged], [merged, probes], [probes, probes, merged]]) {
+      const all = mergeHistorySamples(...pages);
+      expect(all.length).toBe(3);
+      expect(summarizeSamples(all).availabilityPct).toBeCloseTo(200 / 3);
+    }
+  });
+
+  it("summarizes ties, empty histories and mixed availability buckets", () => {
+    expect(summarizeSamples([])).toMatchObject({ total: 0, medianMs: null, availabilityPct: null });
+    const tied = summarizeSamples([{ ...up, duration_ms: 42 }, up]);
+    expect(tied.latestMs).toBe(42);
+    expect(tied.chronological.map((sample) => sample.duration_ms)).toEqual([10, 42]);
+    const sampleStats = summarizeSamples([up, down]);
+    expect(sampleStats.availabilityPct).toBe(50);
+    expect(sampleStats.medianMs).toBe(15);
+    expect(sampleStats.p95Ms).toBe(20);
+    expect(sampleStats.reasonCounts).toEqual([{ reason: "timeout", label: "Timed out", count: 1 }]);
+    expect(buildAvailabilitySlots(sampleStats.chronological, 60).map((s) => s.tone)).toEqual(["bad", "ok"]);
+    const alternating = Array.from({ length: 120 }, (_, i) => ({
+      ...(i % 2 === 0 ? up : down), checked_at_ms: i * 1000, duration_ms: 10,
+    }));
+    expect(buildAvailabilitySlots(alternating, 10).every(slot => slot.tone === "warn")).toBe(true);
+  });
+
+  it("plots backdated samples, gaps and single points against the latency scale", () => {
+    expect(niceScaleMax(0)).toBe(10);
+    expect(niceScaleMax(42)).toBe(50);
+    expect(niceScaleMax(210)).toBe(250);
+    const plot = (samples: Sample[]) => buildLatencySeries(samples, 600, 170, { top: 14, right: 12, bottom: 26, left: 48 });
+    const backdated = summarizeSamples([{ ...up, checked_at_ms: 1500 }, up, down]).chronological;
+    const series = plot(backdated);
+    expect(series.points.map((p) => p.x)).toEqual([48, 318, 588]);
+    expect(series.linePath).toStartWith("M");
+    expect(series.linePath.split(" L")).toHaveLength(2);
+    const gap = plot([up, down, up]);
+    expect(gap.linePath.match(/M/g)).toHaveLength(2);
+    expect(gap.linePath).not.toContain("L");
+    expect(plot([up]).points.map(point => point.x)).toEqual([318]);
+  });
+});
+
+describe("Live status", () => {
+  it("keeps uptime monotonic across small delays, resets on restart and freezes when offline", () => {
+    expect(formatUptime(3_661_000)).toBe("1h1m1s");
+    const started = { ...inventory.server, started_at_ms: 1000 };
+    let clock = syncUptimeClock(undefined, { ...started, uptime_ms: 10_000 }, 20_000);
+    expect(currentUptimeMs(clock, "live", 23_400)).toBe(13_400);
+    clock = syncUptimeClock(clock, { ...started, uptime_ms: 14_800 }, 25_000);
+    expect(currentUptimeMs(clock, "live", 25_000)).toBe(15_000);
+    clock = syncUptimeClock(clock, { ...started, started_at_ms: 30_000, uptime_ms: 1_000 }, 31_000);
+    expect(currentUptimeMs(clock, "live", 32_000)).toBe(2_000);
+    const frozen = freezeUptimeClock(clock, 34_000);
+    for (const state of ["disconnected", "stale", "paused", "unauthorized"] as const) {
+      expect(currentUptimeMs(frozen, state, 40_000)).toBe(4_000);
+    }
+  });
+
+  it("caps exponential backoff and flags stale data", () => {
+    expect([0, 1, 2, 3, 4, 5].map(nextBackoffMs)).toEqual([
+      POLL_INTERVAL_MS, 10_000, 20_000, 40_000, MAX_BACKOFF_MS, MAX_BACKOFF_MS,
+    ]);
+    expect(deriveConnectionState({ paused: false, conn: "live", sinceMs: 1000, nowMs: 1000 + STALE_AFTER_MS + 1 })).toBe("stale");
+    expect(selectStatusMessage("stale", 0).banner).toContain("fresh data");
+  });
+});

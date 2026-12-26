@@ -6,6 +6,7 @@ import { h } from "./dom";
 import { type ConnectionState, deriveConnectionState, nextBackoffMs, selectStatusMessage } from "./model";
 
 type Connection = { kind: "connecting" | "live" | "unauthorized" } | { kind: "disconnected"; failures: number };
+export type FetchPage = (path: string, options: RequestInit) => Promise<Response>;
 export type Load = {
   <T>(path: string, valid: (body: unknown) => body is T): Promise<T>;
   <T>(path: string, valid: (body: unknown) => body is T, optional: true): Promise<T | null>;
@@ -18,7 +19,7 @@ interface LiveView {
   tick?(state: ConnectionState, nowMs: number): void;
 }
 
-export function startLive(doc: Document, fetchFn: typeof fetch, view: LiveView) {
+export function startLive(doc: Document, fetchFn: FetchPage, view: LiveView) {
   const host = (name: string) => doc.querySelector<HTMLElement>("[data-vigilo-" + name + "]");
   const liveHost = host("live");
   const bannerHost = host("banner");

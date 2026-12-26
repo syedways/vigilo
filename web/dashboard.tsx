@@ -4,7 +4,7 @@ import { rememberView } from "./selection";
 import { localTime, localizeTimes, relative } from "./time";
 import { type Incident, isIncidents, incidentTitle, overviewSources } from "./incident";
 import { inventory, type Inventory } from "./inventory";
-import { startLive } from "./live";
+import { type FetchPage, startLive } from "./live";
 import { type Child, h } from "./dom";
 import {
   attemptOutcomeLabel,
@@ -52,7 +52,7 @@ function row(label: string, field: string, value: Child) {
   );
 }
 
-export function initDashboard(doc: Document = document, fetchFn: typeof fetch = fetch) {
+export function initDashboard(doc: Document = document, fetchFn: FetchPage = fetch) {
   const mainEl = doc.querySelector<HTMLElement>('main[data-vigilo-page="overview"]');
   if (!mainEl) return;
   const main = mainEl;
