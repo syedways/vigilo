@@ -53,7 +53,7 @@ it("authorizes entire batches and exposes original evidence through sources, che
       expect(fallback).toContain(setting);
     }
     expect((await read("/server")).in_startup_grace).toBe(true);
-    expect((await request(address, "/checks?check=backup", admin)).body).toContain("<td data-version=''><span>Pending</span></td>");
+    expect(fallback).toContain("<td data-version=''><span>Pending</span></td>");
     expect((await request(address, "/sources", admin)).body).toContain("Never seen");
     expect(await post(result)).toBe(204);
     expect(await post(result)).toBe(204);
@@ -420,7 +420,8 @@ it("keeps local evidence scoped, typed and distinct from missed reports", async 
         reject({ ...detail.latest, result: { ...marker, evidence: { stage: "file" } } });
         reject({ ...detail.latest, outcome: "down", reason: "local_unhealthy" });
       } else {
-        reject({ ...detail.latest, result: { ...volume, reason: "not_mounted" } });
+        const reason = result === verify ? "query_failed" : "not_mounted";
+        reject({ ...detail.latest, result: { ...result, reason } });
         reject({ ...detail.latest, reason: "local_unhealthy" });
       }
       expect((await request(address, "/checks?check=" + result.check)).body).toContain(detail.latest.detail);

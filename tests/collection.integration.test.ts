@@ -55,7 +55,7 @@ it("runs only checks declared for the selected source and prints replayable evid
   expect(JSON.parse(runVigilo(collect, 0, stdout).stdout)).toEqual(batch);
 });
 
-it("bounds concurrent workers and fits a full batch with maximum length IDs", async () => {
+it("runs eight workers in parallel and fits a full batch with maximum length IDs", async () => {
   await using fixture = await temporaryDirectory();
   const dir = fixture.path;
   const source = "s".repeat(128);
@@ -187,11 +187,15 @@ it("saves original local results across failed delivery, restart, replay and a f
     const flush = [...send, address, "--flush"];
     expect(runVigilo(flush, 1).stderr).toContain("HTTP 401");
     await Bun.write(sender, token);
-    runVigilo(flush);
-    runVigilo([...send, address], 0, JSON.stringify([missing, healthy]));
     const read = readFrom(address);
-    const history: HistoryPage = await read("/checks/marker/history");
-    expect(history.samples.map(sample => sample.result)).toEqual([healthy, missing]);
+    const checkHistory = async () => {
+      const history: HistoryPage = await read("/checks/marker/history");
+      expect(history.samples.map(sample => sample.result)).toEqual([healthy, missing]);
+    };
+    runVigilo(flush);
+    await checkHistory();
+    runVigilo([...send, address], 0, JSON.stringify([missing, healthy]));
+    await checkHistory();
     const { incidents } = await read("/incidents");
     expect(incidents).toHaveLength(1);
     expect(incidents[0]).toMatchObject({ state: "firing", reason: "local_unhealthy" });
