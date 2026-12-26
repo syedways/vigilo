@@ -73,12 +73,16 @@ describe("Live Sources", () => {
     await live.refresh();
     const row = () => ui.get('[data-check-id="backup"]');
     expect(row().hidden).toBe(true);
-    for (const change of [
-      { latest }, { missing: true, report_due_at_ms: 2000 }, { stale: true, success_due_at_ms: 3000 },
-    ]) {
+    for (const [change, evidence] of [
+      [{ latest }, "failure"],
+      [{ missing: true, report_due_at_ms: 2000 }, "Missing report"],
+      [{ stale: true, success_due_at_ms: 3000 }, "Success overdue"],
+    ] as const) {
       last = { ...quiet, ...change };
       await live.refresh();
+      expect(ui.live.textContent).toContain("Live");
       expect(row().hidden).toBe(false);
+      expect(row().textContent).toContain(evidence);
     }
     last = { ...backup, latest: { ...latest, outcome: "success", stage: undefined, exit_status: undefined }, last_success_at_ms: 1000 };
     await live.refresh();

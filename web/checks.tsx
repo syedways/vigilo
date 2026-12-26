@@ -229,22 +229,15 @@ export function initChecks(doc: Document = document, fetchFn: FetchPage = fetch)
     },
     async update(load, signal) {
       const target = state.selection.id;
-      function loadCheck(id: string) {
-        const path = `/api/v1/checks/${encodeURIComponent(id)}`;
-        return Promise.all([
-          load(path, (body): body is CheckDetail => isDetail(body) && body.id === id),
-          load(path + "/history?limit=100", historyFor(id)),
-        ]);
-      }
-
-      const [status, result] = await Promise.all([
+      const path = `/api/v1/checks/${encodeURIComponent(target)}`;
+      const [status, detail, history] = await Promise.all([
         load("/api/v1/status?view=summary", isStatus),
-        target ? loadCheck(target) : undefined,
+        target ? load(path, (body): body is CheckDetail => isDetail(body) && body.id === target, 404) : null,
+        target ? load(path + "/history?limit=100", historyFor(target), 404) : null,
       ]);
       signal.throwIfAborted();
       const next = prepareBindings(known, status.checks);
-      if (result) {
-        const [detail, history] = result;
+      if (detail && history) {
         bindDetail(next, status.checks, detail);
         const current = state.selection;
         const kind = checkReports(detail, next.kindFor(detail.id), [
@@ -254,6 +247,14 @@ export function initChecks(doc: Document = document, fetchFn: FetchPage = fetch)
         ]);
         if (kind) next.kinds.set(detail.id, kind);
         state.selection = refreshSelection(current, detail, history);
+      } else if (target) {
+        // a partial miss can be a race between snapshots. only drop a confirmed removal.
+        if (detail || history || next.sources.has(target)) throw new Error("Inconsistent check removal");
+        setFilter(doc, "check", "");
+        cancelPage();
+        state.selection = { kind: "pending", id: "" };
+        if (detailHost.contains(doc.activeElement) || doc.activeElement?.hasAttribute("data-find-check"))
+          doc.getElementById("check-search")?.focus();
       }
 
       commitBindings(known, next);
