@@ -460,12 +460,14 @@ describe("Server integration", () => {
     await using fixture = await temporaryDirectory();
     let active = 0;
     let maxSeen = 0;
+    let firstRequestAt: number | undefined;
     const first = Promise.withResolvers<void>();
     const second = Promise.withResolvers<void>();
     using target = Bun.serve({
       hostname: "127.0.0.1",
       port: 0,
       async fetch(req) {
+        firstRequestAt ??= performance.now();
         active += 1;
         maxSeen = Math.max(active, maxSeen);
         try {
@@ -493,9 +495,12 @@ describe("Server integration", () => {
 
     await checkServer(configPath, async (address) => {
       try {
-        // keep both slots occupied until all four staggered probes are due.
-        const read = readFrom(address);
-        await waitUntil(async () => active === 2 && (await read("/server")).uptime_ms >= 1_000, "two blocked probes", 4_000);
+        // The four probes start up to 250 ms apart, after database initialization.
+        await waitUntil(
+          () => active === 2 && firstRequestAt !== undefined && performance.now() - firstRequestAt >= 1_000,
+          "two blocked probes through the last scheduled start",
+          4_000,
+        );
         first.resolve();
         expect((await latest(address, "fast_a", 3_000)).outcome).toBe("up");
         expect(active).toBe(1);
