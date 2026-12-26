@@ -6,13 +6,17 @@ import os
 import signal
 import sqlite3
 import ssl
+import subprocess
 import sys
 import threading
 import time
+import traceback
 import urllib.error
 import urllib.request
+from contextlib import suppress
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from socketserver import StreamRequestHandler, UnixStreamServer
 
 ADMIN_AUTH = "Basic " + base64.b64encode(b"admin:test-admin-password").decode()
 BASE_URL = "https://127.0.0.1:8443"
@@ -48,7 +52,7 @@ def read_events():
     return [json.loads(line) for line in EVENTS_PATH.read_text().splitlines() if line.strip()]
 
 
-def wait_until(predicate, label, limit=80):
+def wait_until(predicate, label, limit=80, interval=0.1):
     deadline = time.monotonic() + limit
     last = None
     while time.monotonic() < deadline:
@@ -58,7 +62,7 @@ def wait_until(predicate, label, limit=80):
                 return value
         except (AssertionError, OSError, urllib.error.URLError, json.JSONDecodeError) as exc:
             last = exc
-        time.sleep(0.1)
+        time.sleep(interval)
     raise AssertionError(f"timed out waiting for {label}: {last}")
 
 
@@ -192,7 +196,10 @@ def check_readiness_access(ready_code, ready_body):
 def wait_readiness(mode, arg=None):
     threshold = int(arg) if arg is not None else None
 
+    first_evaluation = None
+
     def match_state():
+        nonlocal first_evaluation
         s = api_get("/api/v1/readiness")
         match mode:
             case "stalled":
@@ -229,6 +236,12 @@ def wait_readiness(mode, arg=None):
                 )
             case "sampled-after":
                 ok = s["sampled_at_ms"] > threshold
+            case "evaluated-at":
+                # An evaluation finishing after the clock step may have started before it.
+                evaluated = s.get("last_evaluation_at_ms") or 0
+                if evaluated >= threshold and first_evaluation is None:
+                    first_evaluation = evaluated
+                ok = first_evaluation is not None and evaluated > first_evaluation
             case _:
                 raise ValueError(f"unknown mode: {mode}")
         return s if ok else None
@@ -265,18 +278,30 @@ def wait_heartbeat(after_ms=None):
     return wait_until(match, f"heartbeat after {cutoff}")
 
 
-def main(args):
+def heartbeat_failures():
+    proc = subprocess.run(
+        [
+            "journalctl",
+            "-u",
+            "vigilo-server.service",
+            "--no-pager",
+            "-o",
+            "cat",
+        ],
+        timeout=5,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    return sum(1 for line in proc.stdout.splitlines() if "server heartbeat:" in line)
+
+
+def query(args):
     match args:
-        case ["receiver"]:
-            run_receiver()
-        case ["lock-holder"]:
-            run_lock_holder()
-        case ["control"]:
-            run_control()
         case ["readiness-access", ready_code, ready_body]:
-            print(json.dumps(check_readiness_access(int(ready_code), ready_body)))
+            return check_readiness_access(int(ready_code), ready_body)
         case ["get", path]:
-            print(json.dumps(api_get(path)))
+            return api_get(path)
         case ["post-result", token, payload]:
             code, body = request(
                 f"{BASE_URL}/api/v1/report/results",
@@ -292,23 +317,70 @@ def main(args):
             code, body = request(f"http://127.0.0.1:9091/control/{action}", method="POST")
             assert code == 204, (code, body)
         case ["events"]:
-            print(json.dumps(read_events()))
+            return read_events()
         case ["wait-events", count]:
             target = int(count)
-            events = wait_until(
+            return wait_until(
                 lambda: ev if len(ev := read_events()) >= target else None,
                 f"{target} observer events",
             )
-            print(json.dumps(events))
         case ["wait-readiness", mode, *rest]:
-            print(json.dumps(wait_readiness(mode, rest[0] if rest else None)))
+            return wait_readiness(mode, rest[0] if rest else None)
         case ["wait-reachability", outcome, *rest]:
-            print(json.dumps(wait_reachability(outcome, rest[0] if rest else None)))
+            return wait_reachability(outcome, rest[0] if rest else None)
         case ["wait-heartbeat", *rest]:
-            print(json.dumps(wait_heartbeat(rest[0] if rest else None)))
+            return wait_heartbeat(rest[0] if rest else None)
+        case ["heartbeat-failures"]:
+            return heartbeat_failures()
+        case ["wait-heartbeat-failure", target]:
+            want = int(target)
+            return wait_until(
+                lambda: n if (n := heartbeat_failures()) >= want else None,
+                f"{want} heartbeat failures",
+                interval=0.25,
+            )
         case _:
             raise ValueError(f"unknown command: {args}")
 
 
+class QueryHandler(StreamRequestHandler):
+    def handle(self):
+        self.request.settimeout(5)
+        result = query(json.load(self.rfile))
+        self.wfile.write(json.dumps({"result": result}).encode())
+
+
+class QueryServer(UnixStreamServer):
+    def handle_error(self, request, client_address):
+        # Preserve the original traceback even for an unexpected API response.
+        # A disconnected driver cannot receive the diagnostic.
+        with suppress(OSError):
+            request.sendall(json.dumps({"error": traceback.format_exc()}).encode())
+
+
+def serve(daemon):
+    # Reuse the guest's Python interpreter and TLS context for every driver query.
+    # Only root in this guest may query the authenticated APIs through this socket.
+    path = Path("/run/vigilo-drill.sock")
+    path.unlink(missing_ok=True)
+    os.umask(0o077)
+    with QueryServer(str(path), QueryHandler) as queries:
+        worker = threading.Thread(target=queries.serve_forever, daemon=True)
+        worker.start()
+        try:
+            daemon()
+        finally:
+            queries.shutdown()
+            worker.join()
+
+
 if __name__ == "__main__":
-    main(sys.argv[1:])
+    match sys.argv[1:]:
+        case ["receiver"]:
+            serve(run_receiver)
+        case ["control"]:
+            serve(run_control)
+        case ["lock-holder"]:
+            run_lock_holder()
+        case _:
+            raise ValueError("unknown observer fixture")

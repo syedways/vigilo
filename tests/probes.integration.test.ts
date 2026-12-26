@@ -85,7 +85,7 @@ it("verifies 14 HTTP/TLS and 3 TCP probe expectations across restart", async () 
       const group = expectation.outcome === "up" ? "http-ok" : "http-fail";
       const link = `https://status.example.test/checks/${id}`;
       const url = pathOrUrl.startsWith("http") ? pathOrUrl : `${baseUrl}${pathOrUrl}`;
-      checks[id] = { url, interval: "30s", name, group, link, ...specFields };
+      checks[id] = { url, interval: "1s", name, group, link, ...specFields };
       expected.push({ id, name, kind: "http", group, link, ...expectation });
     }
 
@@ -135,7 +135,7 @@ it("verifies 14 HTTP/TLS and 3 TCP probe expectations across restart", async () 
       const name = `Check ${target.id}`;
       const group = "tcp";
       const link = `https://status.example.test/checks/${target.id}`;
-      checks[target.id] = { address: `127.0.0.1:${target.port}`, interval: "30s", name, group, link };
+      checks[target.id] = { address: `127.0.0.1:${target.port}`, interval: "1s", name, group, link };
       expected.push({
         id: target.id, name, kind: "tcp", group, link,
         outcome: target.outcome, reason: target.reason, statusCode: null,

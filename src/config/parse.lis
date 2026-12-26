@@ -37,6 +37,7 @@ struct ServerInput {
   tls: server.TlsFiles,
   startup_grace: string,
   max_concurrent_probes: int,
+  readiness: ReadinessInput,
   incidents: IncidentsInput,
   actions: ActionInput,
   heartbeat: HeartbeatInput,
@@ -50,6 +51,9 @@ struct ServerInput {
 }
 
 #[toml]
+struct ReadinessInput { interval: string, grace: string }
+
+#[toml]
 struct HeartbeatInput {
   server_url: string,
   source: string,
@@ -57,6 +61,7 @@ struct HeartbeatInput {
   token_file: string,
   token_credential: string,
   interval: string,
+  timeout: string,
 }
 
 #[toml]
@@ -150,7 +155,7 @@ struct SilenceInput {
 }
 
 #[toml]
-struct StorageInput { path: string }
+struct StorageInput { path: string, busy_timeout: string }
 
 #[toml]
 struct AdminInput {
@@ -209,7 +214,7 @@ pub fn parse(contents: Slice<byte>) -> Result<Config, error> {
     server: ServerInput {
       listen: DEFAULT_LISTEN,
       auth: "password",
-      storage: StorageInput { path: DEFAULT_STORAGE_PATH },
+      storage: StorageInput { path: DEFAULT_STORAGE_PATH, .. },
       ..,
     },
     ..,

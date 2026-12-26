@@ -42,6 +42,7 @@ in
       system.stateVersion = "26.11";
       documentation.enable = false;
       virtualisation = {
+        diskImage = null;
         cores = 1;
         memorySize = 512;
       };
@@ -80,6 +81,11 @@ in
         settings = {
           listen = "0.0.0.0:8443";
           admin.username = "admin";
+          storage.busy_timeout = "1s";
+          readiness = {
+            interval = "1s";
+            grace = "3s";
+          };
           tls = {
             certificate_file = "${certs}/observer.crt";
             key_file = "/run/vigilo-tls/server.key";
@@ -201,6 +207,11 @@ in
           admin.username = "admin";
           max_concurrent_probes = 1;
           actions.initial_backoff = "1h";
+          storage.busy_timeout = "1s";
+          readiness = {
+            interval = "1s";
+            grace = "3s";
+          };
           tls = {
             certificate_file = "${certs}/primary.crt";
             key_file = "/run/vigilo-tls/server.key";
@@ -209,7 +220,8 @@ in
             server_url = "https://observer:8443";
             source = "primary";
             check = "progress";
-            interval = "5s";
+            interval = "1s";
+            timeout = "1s";
           };
           checks = {
             blocker = {
@@ -239,7 +251,6 @@ in
   testScript = ''
     import json
     import shlex
-    import time
     from datetime import timedelta
 
     timeout = timedelta(seconds=90)
@@ -247,9 +258,11 @@ in
     HOST_TOKEN = "${lib.concatStrings (lib.replicate 32 "bc")}"
 
     def run_helper(node, *args):
-        cmd = HELPER + " " + " ".join(shlex.quote(str(a)) for a in args)
-        out = node.succeed(cmd, timeout=timeout).strip()
-        return json.loads(out) if out else None
+        payload = shlex.quote(json.dumps([str(arg) for arg in args]))
+        cmd = f"printf %s {payload} | ${lib.getExe pkgs.netcat-openbsd} -N -U /run/vigilo-drill.sock"
+        reply = json.loads(node.succeed(cmd, timeout=timeout))
+        assert "error" not in reply, reply.get("error")
+        return reply["result"]
 
     def observer_progress_ms():
         latest = run_helper(observer, "get", "/api/v1/sources/primary")["checks"][0]["latest"]
@@ -269,6 +282,7 @@ in
     for node in (observer, primary):
         node.wait_for_unit("vigilo-server.service", timeout=timeout)
         node.wait_for_open_port(8443, timeout=timeout)
+        node.wait_for_file("/run/vigilo-drill.sock", timeout=timeout)
 
     obs_now = int(observer.succeed("date +%s", timeout=timeout).strip())
     observer.succeed(f"date -s '@{obs_now + 2}'", timeout=timeout)
@@ -285,13 +299,15 @@ in
         stalled = run_helper(primary, "wait-readiness", "stalled")
         run_helper(primary, "readiness-access", 503, "not ready\n")
         run_helper(observer, "wait-reachability", "down", 503)
-        run_helper(primary, "wait-readiness", "stalled-next", stalled["sampled_at_ms"])
+        stalled_next = run_helper(primary, "wait-readiness", "stalled-next", stalled["sampled_at_ms"])
         last_obs_ms = observer_progress_ms()
-        time.sleep(5.5)
+        assert last_obs_ms < stalled["sampled_at_ms"], (last_obs_ms, stalled)
+        run_helper(primary, "wait-readiness", "stalled-next", stalled_next["sampled_at_ms"])
         assert observer_progress_ms() == last_obs_ms
 
-        observer.succeed(f"date -s '@{(last_obs_ms + 290_000) // 1000}'", timeout=timeout)
-        time.sleep(1.5)
+        before_deadline_s = (last_obs_ms + 290_000) // 1000
+        observer.succeed(f"date -s '@{before_deadline_s}'", timeout=timeout)
+        run_helper(observer, "wait-readiness", "evaluated-at", before_deadline_s * 1000)
         assert run_helper(observer, "events") == []
 
         observer.succeed(f"date -s '@{(last_obs_ms + 305_000) // 1000}'", timeout=timeout)
@@ -319,8 +335,7 @@ in
         run_helper(primary, "readiness-access", 503, "not ready\n")
         run_helper(primary, "wait-readiness", "blocked-next", blocked["sampled_at_ms"])
         last_obs_ms = observer_progress_ms()
-        time.sleep(5.5)
-        assert observer_progress_ms() == last_obs_ms
+        assert last_obs_ms < blocked["sampled_at_ms"], (last_obs_ms, blocked)
 
         observer.succeed(f"date -s '@{(last_obs_ms + 305_000) // 1000}'", timeout=timeout)
         events = run_helper(observer, "wait-events", 3)
@@ -356,8 +371,9 @@ in
         primary.shutdown()
         run_helper(observer, "wait-reachability", "down")
         last_obs_ms = observer_progress_ms()
-        observer.succeed(f"date -s '@{(last_obs_ms + 290_000) // 1000}'", timeout=timeout)
-        time.sleep(1.5)
+        before_deadline_s = (last_obs_ms + 290_000) // 1000
+        observer.succeed(f"date -s '@{before_deadline_s}'", timeout=timeout)
+        run_helper(observer, "wait-readiness", "evaluated-at", before_deadline_s * 1000)
         assert len(run_helper(observer, "events")) == 4
 
         observer.succeed(f"date -s '@{(last_obs_ms + 305_000) // 1000}'", timeout=timeout)
@@ -369,8 +385,9 @@ in
         opened_at = inc3_row["opened_at_ms"]
         assert inc3_row["next_reminder_at_ms"] == opened_at + 21_600_000, inc3_row
 
-        observer.succeed(f"date -s '@{(opened_at + 21_600_000 - 30_000) // 1000}'", timeout=timeout)
-        time.sleep(1.5)
+        before_rem_s = (opened_at + 21_600_000 - 30_000) // 1000
+        observer.succeed(f"date -s '@{before_rem_s}'", timeout=timeout)
+        run_helper(observer, "wait-readiness", "evaluated-at", before_rem_s * 1000)
         assert len(run_helper(observer, "events")) == 5
 
         observer.succeed(f"date -s '@{(opened_at + 21_600_000 + 5_000) // 1000}'", timeout=timeout)
@@ -384,8 +401,10 @@ in
         primary.start()
         primary.wait_for_unit("vigilo-server.service", timeout=timeout)
         primary.wait_for_open_port(8443, timeout=timeout)
-        observer.succeed(f"date -s '@{(next_rem - 30_000) // 1000}'", timeout=timeout)
-        time.sleep(1.5)
+        primary.wait_for_file("/run/vigilo-drill.sock", timeout=timeout)
+        before_rem2_s = (next_rem - 30_000) // 1000
+        observer.succeed(f"date -s '@{before_rem2_s}'", timeout=timeout)
+        run_helper(observer, "wait-readiness", "evaluated-at", before_rem2_s * 1000)
         assert len(run_helper(observer, "events")) == 6
 
         sync_for_recovery()
@@ -408,8 +427,9 @@ in
 
         sync_for_recovery()
         run_helper(primary, "wait-readiness", "sampled-after", inc4_opened)
-        # wait past the 5s HTTP client timeout after sampled_at_ms advances so no disconnected attempt remains in flight.
-        time.sleep(7)
+        # wait for an in-flight or post-cutover heartbeat send to fail while blocked so no stale pre-cutover attempt remains in flight.
+        failures = run_helper(primary, "heartbeat-failures")
+        run_helper(primary, "wait-heartbeat-failure", failures + 1)
         primary.unblock()
         events = run_helper(observer, "wait-events", 9)
         assert_event(events[8], inc4, "recover")

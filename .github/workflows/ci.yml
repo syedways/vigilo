@@ -6,13 +6,19 @@ on:
   push:
     branches: [main]
     paths:
+      - .github/workflows/ci.yml
       - flake.lock
       - flake.nix
       - lisette.toml
       - .mise/config.toml
       - .mise/mise.lock
       - assets/go.mod
+      - assets/assets.go
+      - src/**
+      - tools/build-web.ts
+      - web/**
       - nix/package.nix
+      - nix/ci.nix
 
 permissions:
   contents: read
@@ -33,12 +39,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        check: ${{ fromJSON(github.event_name == 'pull_request' && '["Lint","Test and build"]' || '["Seed Go caches"]') }}
+        check: ${{ fromJSON(github.event_name == 'pull_request' && '["Lint","Test and build"]' || '["Seed CI caches"]') }}
     env:
       MISE_ENABLE_TOOLS: >-
         ${{ matrix.check == 'Lint' && 'go,lisette,bun,hk,arbitre,betterleaks,pkl,ruff,taplo,vacuum'
           || matrix.check == 'Test and build' && 'go,lisette,bun,uv,pypi:schemathesis'
-          || 'go,lisette' }}
+          || 'go,lisette,bun,hk,arbitre,betterleaks,pkl,ruff,taplo,vacuum,uv,pypi:schemathesis' }}
       MISE_LOCKED: "1"
       MISE_NO_HOOKS: "1"
     steps:
@@ -46,6 +52,15 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+
+      - name: Restore mise downloads
+        id: mise-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cache/mise/downloads-cas
+            ~/.cache/uv
+          key: vigilo-mise-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.mise/mise.lock') }}
 
       - name: Set up mise
         uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
@@ -55,19 +70,28 @@ jobs:
           env: false
           add_shims_to_path: false
 
-      - name: Lint
-        if: ${{ matrix.check == 'Lint' }}
-        run: mise run lint
+      - name: Seed mise downloads from main
+        if: ${{ github.event_name == 'push' && steps.mise-cache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cache/mise/downloads-cas
+            ~/.cache/uv
+          key: ${{ steps.mise-cache.outputs.cache-primary-key }}
 
       - name: Locate Go caches
-        if: ${{ matrix.check != 'Lint' }}
         id: go
         run: |
-          echo "build=$(mise exec -- go env GOCACHE)" >> "$GITHUB_OUTPUT"
-          echo "modules=$(mise exec -- go env GOMODCACHE)" >> "$GITHUB_OUTPUT"
+          # Unrelated mise tool updates should leave compiled Go packages reusable.
+          lisette=$(mise current lisette)
+          mise exec -- go env -json GOCACHE GOMODCACHE GOVERSION |
+            jq -r --arg lisette "$lisette" '
+              "build=\(.GOCACHE)",
+              "modules=\(.GOMODCACHE)",
+              "toolchain=\(.GOVERSION)-lisette\($lisette)"
+            ' >> "$GITHUB_OUTPUT"
 
       - name: Restore Go caches
-        if: ${{ matrix.check != 'Lint' }}
         id: go-cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -75,19 +99,22 @@ jobs:
             ${{ steps.go.outputs.build }}
             ${{ steps.go.outputs.modules }}
           lookup-only: ${{ github.event_name == 'push' }}
-          key: vigilo-go-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.mise/mise.lock', 'lisette.toml', 'assets/go.mod') }}
+          key: vigilo-go-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.go.outputs.toolchain }}-${{ hashFiles('lisette.toml', 'assets/go.mod') }}
+
+      - name: Lint
+        if: ${{ matrix.check == 'Lint' }}
+        run: mise run lint
 
       - name: Test and build
         if: ${{ matrix.check == 'Test and build' }}
-        run: |
-          mise run test
-          mise run web:test
-          mise run test:integration
+        run: mise run test:all
 
       - name: Warm Go caches
         id: warm
         if: ${{ github.event_name == 'push' && steps.go-cache.outputs.cache-hit != 'true' }}
-        run: mise run build
+        run: |
+          mise run build
+          mise run test
 
       - name: Seed Go caches from main
         if: ${{ steps.warm.outcome == 'success' }}
@@ -103,7 +130,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        check: ${{ fromJSON(github.event_name == 'pull_request' && '["Nix package tests","NixOS VM tests","NixOS isolation"]' || '["Seed Nix build inputs"]') }}
+        check: ${{ fromJSON(github.event_name == 'pull_request' && '["Nix package tests","NixOS VM tests","NixOS observer and capacity","NixOS isolation"]' || '["Seed Nix build inputs"]') }}
     runs-on: ubuntu-26.04
     timeout-minutes: 30
     steps:
@@ -117,13 +144,16 @@ jobs:
         with:
           extra_nix_config: |
             substituters = https://cache.nixos.org/
+            max-jobs = 4
+            cores = 0
 
       - name: Identify Nix build inputs
         id: inputs
         run: |
-          nix eval --raw .#vigilo --apply '
-            p: builtins.concatStringsSep "\n" [ p.goModules.outPath p.goBuildCache.outPath p.lisette.outPath ] + "\n"
-          ' | sort > "$RUNNER_TEMP/inputs"
+          nix eval --json .#vigilo --apply '
+            p: map (d: { inherit (d) drvPath; output = d.outPath; }) [ p.goModules p.goBuildCache p.lisette ]
+          ' > "$RUNNER_TEMP/inputs.json"
+          jq -er '.[].output' "$RUNNER_TEMP/inputs.json" | sort > "$RUNNER_TEMP/inputs"
           echo "digest=$(sha256sum < "$RUNNER_TEMP/inputs" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
 
       - name: Restore Nix build inputs
@@ -131,11 +161,9 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/vigilo-nix-inputs
-          lookup-only: ${{ github.event_name == 'push' }}
           key: vigilo-nix-inputs-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.inputs.outputs.digest }}
 
       - name: Import Nix build inputs
-        if: ${{ github.event_name == 'pull_request' }}
         env:
           HIT: ${{ steps.cache.outputs.cache-hit }}
         run: |
@@ -151,39 +179,13 @@ jobs:
           fi
           echo "Dependency cache $status" >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Validate flake outputs
-        if: ${{ matrix.check == 'Nix package tests' }}
-        run: nix flake check --no-build
-
-      - name: Build flake checks
-        if: ${{ github.event_name == 'pull_request' }}
-        env:
-          CHECK: ${{ matrix.check }}
-        run: |
-          checks=()
-          # new checks run with the package unless assigned to a VM job.
-          names=$(nix eval --json .#checks.x86_64-linux --apply builtins.attrNames | jq -er '.[]')
-          while IFS= read -r name; do
-            case "$name" in
-              nixos|scheduled|capacity|observer) job='NixOS VM tests' ;;
-              isolation) job='NixOS isolation' ;;
-              *) job='Nix package tests' ;;
-            esac
-            if [[ $job == "$CHECK" ]]; then
-              checks+=(".#checks.x86_64-linux.$name")
-            fi
-          done <<< "$names"
-          (( ${#checks[@]} > 0 ))
-          if [[ $CHECK == NixOS* ]]; then
-            [[ -r /dev/kvm && -w /dev/kvm ]]
-          fi
-          nix build --no-link --print-build-logs "${checks[@]}"
-
       - name: Export Nix build inputs
         id: export
         if: ${{ github.event_name == 'push' && steps.cache.outputs.cache-hit != 'true' }}
         run: |
-          nix build --no-link --print-build-logs .#vigilo.goModules .#vigilo.goBuildCache .#vigilo.lisette
+          jq -er '.[].drvPath + "^out"' "$RUNNER_TEMP/inputs.json" > "$RUNNER_TEMP/drvs"
+          mapfile -t drvs < "$RUNNER_TEMP/drvs"
+          nix build --no-link --keep-going --print-build-logs "${drvs[@]}"
           mapfile -t inputs < "$RUNNER_TEMP/inputs"
           mkdir -p "$RUNNER_TEMP/vigilo-nix-inputs"
           cd "$RUNNER_TEMP/vigilo-nix-inputs"
@@ -196,3 +198,19 @@ jobs:
         with:
           path: ${{ runner.temp }}/vigilo-nix-inputs
           key: ${{ steps.cache.outputs.cache-primary-key }}
+
+      - name: Validate flake outputs
+        if: ${{ matrix.check == 'Nix package tests' }}
+        run: nix flake check --no-build
+
+      - name: Build flake checks
+        env:
+          CHECK: ${{ matrix.check }}
+        run: |
+          if [[ $CHECK == NixOS* ]]; then
+            [[ -r /dev/kvm && -w /dev/kvm ]]
+          fi
+          # select before traversal so each runner only evaluates its own builds.
+          nix run --inputs-from . --no-write-lock-file nixpkgs#nix-fast-build -- \
+            --flake .#checks.x86_64-linux --eval-workers 2 \
+            --select "($(<nix/ci.nix)) \"$CHECK\""

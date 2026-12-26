@@ -54,8 +54,8 @@ in
     system.stateVersion = "26.11";
     documentation.enable = false;
     virtualisation = {
+      diskImage = null;
       cores = 2;
-      memorySize = 2048;
     };
     boot.kernel.sysctl."vm.panic_on_oom" = lib.mkForce 0;
     systemd.tmpfiles.rules = [

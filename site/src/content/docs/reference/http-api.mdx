@@ -208,18 +208,18 @@ omits monitor diagnostics when access is denied. Check these fields when
 investigating a `503`.
 
 - With a database, Vigilo commits a write to one reusable row
-  at startup and waits five seconds between checks. A failed check sets
-  `storage` to `failed`. A successful sample more than 15 seconds old
+  at startup and waits `server.readiness.interval` (default five seconds) between checks. A failed check sets
+  `storage` to `failed`. A successful sample older than `server.readiness.grace` (default 15 seconds)
   becomes `stale`. Check write access, free space and competing writers.
   A server running without a database reports `unused` and stays ready.
 - `overdue_probes` lists HTTP and TCP probes that missed
   their next result at sampling. Vigilo allows the startup delay and stagger
   for the first run, then one interval from each committed result. Each run
-  also gets its configured timeout and 15 seconds of scheduling tolerance.
+  also gets its configured timeout and `server.readiness.grace` (default 15 seconds) of scheduling tolerance.
   A recorded failure counts as progress.
 - `evaluation_overdue` means the deadline evaluator
-  has gone more than 15 seconds without a successful pass. `overdue_reports`
-  counts deadlines still awaiting processing after 15 seconds. A missing
+  has gone longer than `server.readiness.grace` (default 15 seconds) without a successful pass. `overdue_reports`
+  counts deadlines still awaiting processing past that grace window. A missing
   report that Vigilo has processed does not affect readiness.
 
 The `actions` object shows the backlog and the last recorded notification

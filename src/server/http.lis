@@ -36,7 +36,12 @@ pub fn run_with_reload(
   let heartbeat = match settings.heartbeat {
     Some(target) => {
       let sender = agent
-        .result_sender(target.server_url, target.token, credentials_dir)
+        .result_sender_with_timeout(
+          target.server_url,
+          target.token,
+          credentials_dir,
+          target.timeout,
+        )
         .wrap_err("load server heartbeat")?
       Some((target, sender))
     },
@@ -105,7 +110,10 @@ pub fn run_with_reload(
   }
 
   let mut db = storage
-    .open(settings.storage_path)
+    .open_with_busy_timeout(
+      settings.storage_path,
+      settings.storage_busy_timeout,
+    )
     .wrap_err("open server database")?
   defer db.Close()
   let mut owners = Map.new<string, storage.Registration>()
@@ -177,7 +185,14 @@ pub fn run_with_reload(
       signal_wake(wake)
     }
   }
-  let mut progress = Progress { deadlines: Map.new(), .. }
+  let readiness_interval = settings.readiness.effective_interval()
+  let readiness_grace = settings.readiness.effective_grace()
+  let mut progress = Progress {
+    deadlines: Map.new(),
+    interval: readiness_interval,
+    grace: readiness_grace,
+    ..,
+  }
   handler.progress = Some(|clock| progress.snapshot(clock, dry_run))
   let runner = CheckRunner {
     ctx: checks_ctx,
@@ -240,7 +255,7 @@ pub fn run_with_reload(
   }
   progress.refresh(checks_ctx, db)
   probe_workers.Go(|| {
-    while wait_delay(checks_ctx, MONITOR_INTERVAL) {
+    while wait_delay(checks_ctx, readiness_interval) {
       progress.refresh(checks_ctx, db)
     }
   })
@@ -290,8 +305,11 @@ fn start_reload_watcher(ctx: context.Context, reload: fn()) {
 }
 
 fn validate_reload(initial: Config, next: Config) -> Result<(), error> {
-  if initial.storage_path != next.storage_path {
-    return Err(errors.New("storage path changes require a restart"))
+  if initial.storage_path != next.storage_path || initial.storage_busy_timeout != next.storage_busy_timeout {
+    return Err(errors.New("storage settings changes require a restart"))
+  }
+  if initial.readiness != next.readiness {
+    return Err(errors.New("readiness settings changes require a restart"))
   }
   if initial.listen != next.listen || initial.tls != next.tls || (initial.auth ==
   AuthConfig.Disabled) != (next.auth == AuthConfig.Disabled) {

@@ -108,13 +108,14 @@ description = "Check dashboard formatting, types and lint rules"
 dir = "{{config_root}}/web"
 run = ["bun fmt --check", "bun lint --max-warnings 0 ."]
 
+[tasks."test:deps"]
+description = "Install the pinned test dependencies"
+run = "bun install --cwd tests --frozen-lockfile --ignore-scripts"
+
 [tasks."web:test"]
-depends = ["web:deps"]
+depends = ["web:deps", "test:deps"]
 description = "Run dashboard frontend unit tests without building Vigilo"
-run = [
-  "bun install --cwd tests --frozen-lockfile --ignore-scripts",
-  "bun test --parallel=4 ./tests/web/*.test.ts",
-]
+run = "bun test --parallel=4 ./tests/web/*.test.ts"
 
 [tasks."web:build"]
 depends = ["web:deps"]
@@ -165,10 +166,9 @@ run = "go -C target run ../tools/openapi.go"
 
 [tasks."test:integration"]
 description = "Build Vigilo and run the server and agent integration tests"
-depends = ["build", "web:deps"]
+depends = ["build", "web:deps", "test:deps"]
 run = [
   "go -C target run ../tools/openapi.go -check",
-  "bun install --cwd tests --frozen-lockfile --ignore-scripts",
   "bun test --parallel=4 ./tests/*.integration.test.ts",
 ]
 
@@ -176,14 +176,15 @@ run = [
 description = "Reconcile dependencies with Go imports"
 run = "lis sync"
 
+[tasks."test:all"]
+description = "Run web and Lisette unit tests in parallel, then build and run integration tests"
+# lis test and lis build share target/, so finish unit tests before building.
+depends = ["web:test", "test"]
+run = [{ task = "test:integration" }]
+
 [tasks.verify]
-description = "Run lint, Lisette tests, web unit tests, and application integration tests in sequence"
-run = [
-  { task = "lint" },
-  { task = "test" },
-  { task = "web:test" },
-  { task = "test:integration" },
-]
+description = "Run lint and all test suites"
+run = [{ task = "lint" }, { task = "test:all" }]
 
 [tasks.docs]
 description = "Run a docs package script"

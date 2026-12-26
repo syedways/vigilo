@@ -5,6 +5,7 @@ import "go:time"
 import "agent"
 import "secret"
 import "server"
+import "storage"
 
 fn validate_config(
   input: SectionsInput,
@@ -84,6 +85,10 @@ fn validate_server(
 ) -> Result<server.Config, error> {
   let storage_path = input.storage.path
   secret.validate_absolute_path(storage_path, "storage.path")?
+  let storage_busy_timeout = validate_storage_busy_timeout(
+    input.storage,
+    fields,
+  )?
   let auth = match input.auth {
     "password" => {
       let source = select_password(fields)?
@@ -110,6 +115,7 @@ fn validate_server(
     "max_concurrent_probes",
     input.max_concurrent_probes,
   ))?
+  let readiness = validate_readiness(input.readiness, fields)?
   let incidents = validate_incident_defaults(input.incidents, fields)?
   let actions = validate_action_settings(input.actions, fields)?
   let checks = validate_checks(input.checks, fields, incidents)?
@@ -122,17 +128,19 @@ fn validate_server(
   let settings = server.Config {
     listen: input.listen,
     storage_path,
+    storage_busy_timeout,
     auth,
     tls,
     startup_grace,
     max_concurrent_probes,
+    readiness,
     incidents,
     actions,
     checks,
     silences,
     notifications,
     automations,
-    heartbeat: validate_heartbeat(input.heartbeat, fields)?,
+    heartbeat: validate_heartbeat(input.heartbeat, fields, readiness)?,
     agents: validate_agents(input.agents, fields)?,
     sources: validate_sources(input.sources, fields)?,
     readers,
@@ -148,9 +156,60 @@ fn validate_server(
   Ok(settings)
 }
 
+fn validate_storage_busy_timeout(
+  input: StorageInput,
+  fields: Fields,
+) -> Result<time.Duration, error> {
+  let Some(value) = fields.get("storage") else {
+    return Ok(storage.DEFAULT_BUSY_TIMEOUT)
+  }
+  let table = require_table(value, "server.storage must be a table")?
+  let rule = server.DurationRule {
+    fallback: storage.DEFAULT_BUSY_TIMEOUT,
+    minimum: storage.MIN_BUSY_TIMEOUT,
+    maximum: Some(time.Minute),
+  }
+  rule.parse(
+    present(table, "busy_timeout", input.busy_timeout),
+    "server.storage.busy_timeout",
+  )
+}
+
+fn validate_readiness(
+  input: ReadinessInput,
+  fields: Fields,
+) -> Result<server.ReadinessSettings, error> {
+  let Some(value) = fields.get("readiness") else {
+    let interval = server.MONITOR_INTERVAL
+    return Ok(server.ReadinessSettings { interval, grace: 3 * interval })
+  }
+  let table = require_table(value, "server.readiness must be a table")?
+  let interval_rule = server.DurationRule {
+    fallback: server.MONITOR_INTERVAL,
+    minimum: server.MIN_MONITOR_INTERVAL,
+    maximum: Some(time.Minute),
+  }
+  let interval = interval_rule.parse(
+    present(table, "interval", input.interval),
+    "server.readiness.interval",
+  )?
+  let grace_rule = server.DurationRule {
+    fallback: 3 * interval,
+    // allow a full storage probe in addition to the delay between samples.
+    minimum: 2 * interval,
+    maximum: Some(time.Hour),
+  }
+  let grace = grace_rule.parse(
+    present(table, "grace", input.grace),
+    "server.readiness.grace",
+  )?
+  Ok(server.ReadinessSettings { interval, grace })
+}
+
 fn validate_heartbeat(
   input: HeartbeatInput,
   fields: Fields,
+  readiness: server.ReadinessSettings,
 ) -> Result<Option<server.Heartbeat>, error> {
   let Some(value) = fields.get("heartbeat") else {
     return Ok(None)
@@ -165,14 +224,23 @@ fn validate_heartbeat(
   if !agent.valid_report_id(input.check) {
     return Err(errors.New("invalid server.heartbeat.check"))
   }
-  let rule = server.DurationRule {
-    fallback: 30 * time.Second,
-    minimum: server.MONITOR_INTERVAL,
+  let interval_rule = server.DurationRule {
+    fallback: max(30 * time.Second, readiness.interval),
+    minimum: readiness.interval,
     ..,
   }
-  let interval = rule.parse(
+  let interval = interval_rule.parse(
     present(table, "interval", input.interval),
     "server.heartbeat.interval",
+  )?
+  let timeout_rule = server.DurationRule {
+    fallback: agent.DEFAULT_REPORT_TIMEOUT,
+    minimum: time.Second,
+    maximum: Some(2 * time.Minute),
+  }
+  let timeout = timeout_rule.parse(
+    present(table, "timeout", input.timeout),
+    "server.heartbeat.timeout",
   )?
   Ok(Some(
     server.Heartbeat {
@@ -181,6 +249,7 @@ fn validate_heartbeat(
       check: input.check,
       token: select_source(table, "token", "server.heartbeat.token")?,
       interval,
+      timeout,
     },
   ))
 }

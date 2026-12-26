@@ -149,7 +149,10 @@ in
     imports = [ module ];
     system.stateVersion = "26.11";
     documentation.enable = false;
-    virtualisation.cores = 2;
+    virtualisation = {
+      cores = 2;
+      diskImage = null;
+    };
     environment.systemPackages = [
       pkgs.python3
       pkgs.util-linux

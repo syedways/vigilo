@@ -170,7 +170,7 @@ describe("Server integration", () => {
       auth: "none", storage: { path: join(dir, "observer.db") },
       sources: { primary: { token_file } },
       checks: { progress: {
-        kind: "reported", source: "primary", interval: "5s", report_within: "6s",
+        kind: "reported", source: "primary", interval: "1s", report_within: "2s",
         failure_threshold: 1, recovery_threshold: 1, reminder_interval: "6h",
       } },
       notifications: { hook: { kind: "webhook", method: "POST", url: sink.url.href } },
@@ -181,22 +181,28 @@ describe("Server integration", () => {
         readers: { all: { token_file: reader_file, scopes: ["monitoring", "incidents", "actions"] } },
         storage: { path: join(dir, "primary.db") },
         actions: { dry_run: true },
-        heartbeat: { server_url, token_file, source: "primary", check: "progress", interval: "5s" },
+        readiness: { interval: "1s" },
+        heartbeat: { server_url, token_file, source: "primary", check: "progress", interval: "1s" },
       } });
       await checkServer(primary, "SIGTERM", async address => {
-        const latest = await waitFor(async () => {
-          const res = await request(server_url, "/api/v1/sources/primary");
-          return JSON.parse(res.body).checks[0].latest ?? undefined;
-        }, "first progress report");
         expect(await request(address, "/readyz")).toMatchObject({ status: 200, body: "ok\n" });
         expect((await request(address, "/api/v1/readiness")).status).toBe(401);
         expect((await request(address, "/api/v1/readiness", {
           headers: { authorization: "Bearer " + readerToken },
         })).status).toBe(403);
         const headers = { authorization: "Basic " + btoa("admin:password") };
-        const diagnostics = await request(address, "/api/v1/readiness", { headers });
-        expect(diagnostics.status).toBe(200);
-        const { sampled_at_ms } = JSON.parse(diagnostics.body);
+        // Sampling can advance between the observer and primary reads.
+        const { latest, sampled_at_ms } = await waitFor(async () => {
+          const [source, diagnostics] = await Promise.all([
+            request(server_url, "/api/v1/sources/primary"),
+            request(address, "/api/v1/readiness", { headers }),
+          ]);
+          expect(source.status).toBe(200);
+          expect(diagnostics.status).toBe(200);
+          const { latest } = JSON.parse(source.body).checks[0];
+          const { sampled_at_ms } = JSON.parse(diagnostics.body);
+          return latest && latest.observed_at_ms === sampled_at_ms ? { latest, sampled_at_ms } : undefined;
+        }, "progress report matching the primary readiness sample");
         expect(latest).toEqual({
           source: "primary", check: "progress", outcome: "success",
           observed_at_ms: sampled_at_ms, run_id: "progress-" + sampled_at_ms,

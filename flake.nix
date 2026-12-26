@@ -39,8 +39,23 @@
             pkgs.testers.runNixOSTest {
               imports = [ test ];
               requiredFeatures.kvm = requireKvm;
-              # all endpoints live inside the guest. avoid waiting for a DHCP lease at boot.
-              defaults.networking.useDHCP = false;
+              qemu.forceAccel = requireKvm;
+              defaults = { lib, ... }: {
+                # All endpoints live inside the test network.
+                networking.useDHCP = false;
+                virtualisation.qemu = {
+                  virtioKeyboard = false;
+                  options = [ "-vga none" ] ++ lib.optional requireKvm "-cpu host";
+                };
+                # Keep the journal intact without sending debug traffic over the serial port.
+                services.journald.settings.Journal.MaxLevelConsole = lib.mkForce "warning";
+                boot.consoleLogLevel = lib.mkForce 4;
+                boot.kernelParams = [
+                  "quiet"
+                  "systemd.show_status=false"
+                  "rd.systemd.show_status=false"
+                ];
+              };
             };
           isolation = suite: run (import ./nix/isolation { inherit vigilo launcher suite; });
         in
