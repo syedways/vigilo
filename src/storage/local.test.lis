@@ -640,9 +640,12 @@ fn verify_changed_local_deadline(
 ) -> Result<(), error> {
   let now = START_MS + 2200
   let mut first = registered_fast_open(path, [initial])?
-  step_jobs(first, [initial], now)?
-  let opened = check_state(first, initial.id)?
+  let before_restart = try {
+    step_jobs(first, [initial], now)?
+    check_state(first, initial.id)?
+  }
   first.Close()?
+  let opened = before_restart?
   let mut db = fast_open(path)?
   defer db.Close()
   register_jobs(db, [changed], now + 1)?
