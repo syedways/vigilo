@@ -58,15 +58,20 @@ let
       runHook postInstall
     '';
   };
-  source = lib.fileset.toSource {
-    root = ../.;
-    fileset = lib.fileset.unions [
-      ../lisette.toml
-      ../src
-      ../assets/go.mod
-      ../assets/assets.go
-    ];
-  };
+  source =
+    src:
+    lib.fileset.toSource {
+      root = ../.;
+      fileset = lib.fileset.unions [
+        ../lisette.toml
+        src
+        ../assets/go.mod
+        ../assets/assets.go
+      ];
+    };
+  productionSource = source (
+    lib.fileset.fileFilter (file: !lib.hasSuffix ".test.lis" file.name) ../src
+  );
   goEnv = ''
     export HOME="$TMPDIR/home"
     export GOPATH="$TMPDIR/go"
@@ -210,7 +215,7 @@ in
 stdenvNoCC.mkDerivation (finalAttrs: {
   pname = "vigilo";
   version = manifest.project.version;
-  src = source;
+  src = productionSource;
   strictDeps = true;
   dontConfigure = true;
   nativeBuildInputs = [
@@ -256,9 +261,10 @@ stdenvNoCC.mkDerivation (finalAttrs: {
       goBuildCache
       webAssets
       ;
-    # let the VMs boot while the same sources and patches run through lis test.
     tests.unit = finalAttrs.finalPackage.overrideAttrs {
       pname = "${finalAttrs.pname}-unit";
+      # Only the default source needs its test files restored.
+      src = if finalAttrs.src == productionSource then source ../src else finalAttrs.src;
       buildPhase = ''
         runHook preBuild
         lis test --go-flags "-trimpath"

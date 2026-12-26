@@ -98,6 +98,7 @@
       nixosModules.default = module;
 
       checks.${system} = vmTests true // {
+        inherit vigilo;
         unit = vigilo.tests.unit;
         module-checks = import ./nix/checks-test.nix { inherit pkgs module mkPlan; };
         nix-format =

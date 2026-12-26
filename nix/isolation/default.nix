@@ -5,6 +5,20 @@
 }:
 { pkgs, lib, ... }:
 let
+  admission = suite == "admission";
+  scripts = lib.fileset.toSource {
+    root = ./.;
+    fileset = lib.fileset.unions (
+      [
+        ./guest.py
+        ./${suite}.py
+      ]
+      ++ lib.optionals admission [
+        ./installed.py
+        ./units.py
+      ]
+    );
+  };
   examples = ../../site/src/examples/integrations;
   collector = pkgs.callPackage (examples + "/python") { };
   runtime =
@@ -103,36 +117,43 @@ in
       pkgs.openssl
       pkgs.util-linux
     ];
-    environment.etc = {
-      "runtime/bash".source = runtimes.bash;
-      "runtime/python".source = runtimes.python;
-      "runtime/probe".source = runtimes.probe;
-      "static-sh".source = "${pkgs.busybox-sandbox-shell}/bin/sh";
-      "vigilo/checks/nonempty".source = install "nonempty" runtimes.bash (examples + "/bash/checks.toml");
-      "vigilo/checks/sample".source = install "sample" runtimes.python (examples + "/python/checks.toml");
-      "vigilo/checks/block".source = install "block" runtimes.probe block;
-      "vigilo/checks/broken".source = install "broken" runtimes.bash broken;
-      "bash".source = examples + "/bash";
-      "python".source = examples + "/python";
-      "probe/manifest.json".text = builtins.toJSON {
-        id = "example.probe";
-        mode = "exit-status";
-        protocol = {
-          min = 1;
-          max = 1;
+    environment.etc =
+      lib.optionalAttrs admission {
+        "release".source = "${vigilo}/bin/vigilo";
+        "runtime/bash".source = runtimes.bash;
+        "runtime/python".source = runtimes.python;
+        "static-sh".source = "${pkgs.busybox-sandbox-shell}/bin/sh";
+        "vigilo/checks/nonempty".source = install "nonempty" runtimes.bash (examples + "/bash/checks.toml");
+        "vigilo/checks/sample".source = install "sample" runtimes.python (examples + "/python/checks.toml");
+        "vigilo/checks/block".source = install "block" runtimes.probe block;
+        "vigilo/checks/broken".source = install "broken" runtimes.bash broken;
+        "bash".source = examples + "/bash";
+        "python".source = examples + "/python";
+      }
+      // {
+        "isolation".source = scripts;
+        "launcher".source = "${launcher}/bin/vigilo";
+        "runtime/probe".source = runtimes.probe;
+        "probe/manifest.json".text = builtins.toJSON {
+          id = "example.probe";
+          mode = "exit-status";
+          protocol = {
+            min = 1;
+            max = 1;
+          };
+          credentials = [ "key" ];
+          outputs.probe.measurements = { };
         };
-        credentials = [ "key" ];
-        outputs.probe.measurements = { };
       };
-      "launcher".source = "${launcher}/bin/vigilo";
-      "release".source = "${vigilo}/bin/vigilo";
-      "isolation".source = ./.;
-    };
   };
   testScript = ''
     machine.start()
     machine.wait_for_unit("multi-user.target")
+  ''
+  + lib.optionalString admission ''
     machine.succeed("mkdir -p /usr/bin && ln -s $(command -v systemd-sysusers) /usr/bin/systemd-sysusers")
+  ''
+  + ''
     print(machine.succeed("python -u /etc/isolation/${suite}.py"))
   ''
   + lib.optionalString (suite == "recovery") ''
