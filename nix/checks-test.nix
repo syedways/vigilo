@@ -95,6 +95,10 @@ let
       )
     ) host.config.assertions;
   bound = plan.scripts.nas.ready;
+  timer =
+    (eval {
+      services.vigilo.checks.ready = bound;
+    }).config.systemd.timers.vigilo-check-ready.timerConfig;
   rejects =
     id: cfg:
     let
@@ -104,6 +108,13 @@ let
     in
     !(builtins.tryEval host.config.environment.etc."vigilo/checks/${id}".source.drvPath).success;
 in
+assert lib.assertMsg (
+  timer.OnBootSec == bound.interval
+  && timer.OnUnitInactiveSec == bound.interval
+  && timer.AccuracySec == "1s"
+  && timer.RandomizedDelaySec == "2s"
+  && timer.FixedRandomDelay
+) "Scheduled checks must retain their configured interval and stable fleet jitter";
 assert lib.assertMsg (
   !conflicts {
     local = {
