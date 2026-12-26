@@ -27,12 +27,22 @@ fn resource_reads_choose_bucket_ends_and_adjacent_evidence() -> Result<(), error
   step_jobs(db, same_check(runs), now)?
   // a replay must not create an extra predecessor.
   step_jobs(db, [runs[2]], now)?
-  let latest = ResourceQuery.Latest(["volume", "unknown"])
-  let list = resource_observations(db, ctx, latest, now, observation_ids)?
+  let names = ["volume", "unknown"]
+  let latest = latest_resources(db, ctx, names)?
+  let list = latest.map(|reading| {
+    let (current, prior) = reading.at(now)
+    observation_ids(reading.id, current, prior)
+  })
   let assert [("volume", "latest", "late"), ("unknown", "", "")] = list
   for window in [ResourceWindow.Hour, ResourceWindow.Day, ResourceWindow.Week] {
-    let query = ResourceQuery.Series { check: "volume", window }
-    let points = resource_observations(db, ctx, query, now, observation_ids)?
+    let points = resource_series(
+      db,
+      ctx,
+      "volume",
+      window,
+      now,
+      observation_ids,
+    )?
     let (_, count) = window.resolution()
     assert points.length() == count
     assert points[count - 1] == ("volume", "latest", "late")
@@ -41,22 +51,16 @@ fn resource_reads_choose_bucket_ends_and_adjacent_evidence() -> Result<(), error
       assert points[1] == ("volume", "", "")
     }
   }
-  let expired = resource_observations(
-    db,
-    ctx,
-    latest,
-    now + DAY_MS * 7 + 2,
-    observation_ids,
-  )?
-  assert expired[0] == ("volume", "latest", "")
+  let (current, prior) = latest[0].at(now + DAY_MS * 7 + 2)
+  assert observation_ids("volume", current, prior) == ("volume", "latest", "")
   let (canceled, cancel) = context.WithCancel(ctx)
   cancel()
-  assert resource_observations(db, canceled, latest, now, observation_ids).is_err()
+  assert latest_resources(db, canceled, names).is_err()
   let _ = db.Exec(
     "UPDATE check_results SET result = 'invalid' WHERE checked_at_ms = ?",
     now - 1,
   )?
-  assert resource_observations(db, ctx, latest, now, observation_ids).is_err()
+  assert latest_resources(db, ctx, names).is_err()
   Ok(())
 }
 
@@ -65,28 +69,43 @@ fn current_resources_follow_contact_ties_and_registration_boundaries() -> Result
   let ctx = context.Background()
   let mut db = registered_db([local_check()])?
   defer db.Close()
-  let query = ResourceQuery.Latest(["volume"])
-  let read = |offset: int64| resource_observations(
-    db,
-    ctx,
-    query,
-    START_MS + offset,
-    observation_ids,
-  )
+  let read = |offset: int64| -> Result<(string, string, string), error> {
+    let items = latest_resources(db, ctx, ["volume"])?
+    let (current, prior) = items[0].at(START_MS + offset)
+    Ok(observation_ids(items[0].id, current, prior))
+  }
   let failed = observed_mount("failure", 100, "unavailable")
   let tied = observed_mount("healthy", 100, "healthy")
   step_jobs(db, [failed], START_MS + 100)?
   step_jobs(db, [tied], START_MS + 100)?
   // A newer insert cannot reverse a failure at the same observation time.
-  let assert [("volume", "failure", _)] = read(100)?
-  let assert [("volume", "", "")] = read(99)?
+  let assert ("volume", "failure", _) = read(100)?
+  let assert ("volume", "", "") = read(99)?
   register_jobs(db, [], START_MS + 200)?
   register_jobs(db, [local_check()], START_MS + 300)?
-  let assert [("volume", "", "")] = read(300)?
+  let assert ("volume", "", "") = read(300)?
   step_jobs(db, [observed_mount("restored", 400, "healthy")], START_MS + 400)?
-  let assert [("volume", "restored", "")] = read(400)?
+  let assert ("volume", "restored", "") = read(400)?
   step_jobs(db, [observed_mount("next", 500, "healthy")], START_MS + 500)?
-  let assert [("volume", "next", "restored")] = read(500)?
+  let assert ("volume", "next", "restored") = read(500)?
+
+  // The batch straddles the missed report at 1500. History keeps the earlier
+  // evidence, but the new contact must start a fresh current rate.
+  let delayed = same_check([
+    observed_mount("early", 1400, "healthy"),
+    observed_mount("new", 1600, "healthy"),
+  ])
+  step_jobs(db, delayed, START_MS + 1700)?
+  let assert ("volume", "new", "") = read(1700)?
+  let points = resource_series(
+    db,
+    ctx,
+    "volume",
+    ResourceWindow.Hour,
+    START_MS + 1700,
+    observation_ids,
+  )?
+  assert points[59] == ("volume", "new", "early")
   Ok(())
 }
 
@@ -130,7 +149,7 @@ fn resource_index_upgrades_transactionally_and_serves_current_and_history_reads(
     ["volume", START_MS, 60000, 60, START_MS - DAY_MS],
     2,
   )?
-  resource_seeks(t, db, RESOURCE_LATEST, ["[]", START_MS, START_MS - DAY_MS], 1)
+  resource_seeks(t, db, RESOURCE_LATEST, ["[]"], 1)
 }
 
 fn resource_seeks(

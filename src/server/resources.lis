@@ -1,4 +1,5 @@
 import "go:context"
+import "go:time"
 
 import "agent"
 import "storage"
@@ -262,11 +263,12 @@ fn resource_point(
 fn resource_list(
   history: Option<History>,
   ctx: context.Context,
-  now: int64,
+  clock: fn() -> time.Time,
 ) -> Result<ResourceList, error> {
-  let empty = ResourceList { captured_at_ms: now, resources: [] }
   let Some(h) = history else {
-    return Ok(empty)
+    return Ok(
+      ResourceList { captured_at_ms: clock().UnixMilli(), resources: [] },
+    )
   }
   let mut targets = Map.new<string, ResourceTarget>()
   let mut ids = Slice.new<string>()
@@ -279,22 +281,20 @@ fn resource_list(
       ids = ids.append(id)
     }
   }
-  let resources = storage.resource_observations(
-    h.db,
-    ctx,
-    storage.ResourceQuery.Latest(ids),
-    now,
-    |id, current, prior| {
-      let target = targets[id]
-      let point = resource_point(current, prior, target.report_ms)
-      ResourceInfo {
-        observed_at_ms: point.at,
-        measurements: point.measurements,
-        stale: point.at.map_or(true, |at| now - at >= target.report_ms),
-        ..target.info,
-      }
-    },
-  )?
+  let readings = storage.latest_resources(h.db, ctx, ids)?
+  // A report can commit while the request waits for the database.
+  let now = clock().UnixMilli()
+  let resources = readings.map(|reading| {
+    let target = targets[reading.id]
+    let (current, prior) = reading.at(now)
+    let point = resource_point(current, prior, target.report_ms)
+    ResourceInfo {
+      observed_at_ms: point.at,
+      measurements: point.measurements,
+      stale: point.at.map_or(true, |at| now - at >= target.report_ms),
+      ..target.info,
+    }
+  })
   Ok(ResourceList { captured_at_ms: now, resources })
 }
 
@@ -346,12 +346,12 @@ fn resource_history(
 ) -> Result<ResourceHistory, ApiError> {
   let check = history.checks.get(id).ok_or(ApiError.Missing)?
   let target = resource_target(id, check).ok_or(ApiError.Missing)?
-  let query = storage.ResourceQuery.Series { check: id, window }
   let points = storage
-    .resource_observations(
+    .resource_series(
       history.db,
       ctx,
-      query,
+      id,
+      window,
       now,
       |_, current, prior| resource_point(current, prior, target.report_ms),
     )

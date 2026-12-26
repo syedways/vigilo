@@ -546,9 +546,7 @@ fn monitoring_read(
       Ok(read_history(history, ctx, key, query)?)
     },
     Read.Resources => Ok(
-      resource_list(handler.history, ctx, clock().UnixMilli()).map_err(
-        storage_unavailable,
-      )?,
+      resource_list(handler.history, ctx, clock).map_err(storage_unavailable)?,
     ),
     Read.ResourceHistory => Ok(
       resource_history(

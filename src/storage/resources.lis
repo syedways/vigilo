@@ -20,9 +20,25 @@ impl ResourceWindow {
   }
 }
 
-pub enum ResourceQuery {
-  Latest(Slice<string>),
-  Series { check: string, window: ResourceWindow },
+pub struct ResourceReading {
+  pub id: string,
+  current: Option<agent.Report>,
+  prior: Option<agent.Report>,
+}
+
+impl ResourceReading {
+  pub fn at(self, now: int64) -> (Option<agent.Report>, Option<agent.Report>) {
+    let Some(current) = self.current else {
+      return (None, None)
+    }
+    if current.observed_at_ms > now { return (None, None) }
+    if let Some(previous) = self.prior {
+      if previous.observed_at_ms >= retention_cutoff(now) {
+        return (Some(current), Some(previous))
+      }
+    }
+    (Some(current), None)
+  }
 }
 
 // Two indexed seeks per bucket. Rates use adjacent reports, even if both
@@ -51,46 +67,63 @@ const RESOURCE_BUCKETS = "WITH RECURSIVE buckets(position,name,since,until) AS (
 
 // Registrations resolve ties and reset the current observation after a
 // pause. Keep that decision even after raw history expires. The indexed
-// predecessor cannot cross the contact cutoff or the retention boundary.
+// predecessor cannot cross the contact cutoff. Apply time bounds after the read.
 const RESOURCE_LATEST = "SELECT names.value, job.latest, prior.result
   FROM json_each(?1) AS names
   LEFT JOIN check_registrations AS job ON job.check_name = names.value
-    AND NOT job.paused AND json_extract(job.latest, '$.observed_at_ms') <= ?2
+    AND NOT job.paused
   LEFT JOIN check_results AS prior ON prior.id = (
     SELECT id FROM check_results
     WHERE check_name = names.value AND result IS NOT NULL
-      AND checked_at_ms >= max(?3, coalesce(job.ignore_through_ms + 1, ?3))
+      AND checked_at_ms > coalesce(job.ignore_through_ms, 0)
       AND checked_at_ms <= json_extract(job.latest, '$.observed_at_ms')
     ORDER BY checked_at_ms DESC, id DESC LIMIT 1 OFFSET 1
   )
   ORDER BY names.key"
 
-pub fn resource_observations<T>(
+pub fn latest_resources(
   db: Reader,
   ctx: context.Context,
-  request: ResourceQuery,
+  names: Slice<string>,
+) -> Result<Slice<ResourceReading>, error> {
+  if names.is_empty() { return Ok([]) }
+  read_resource_pairs(
+    db,
+    ctx,
+    RESOURCE_LATEST,
+    [json.Marshal(names)? as string],
+    names.length(),
+    |id, current, prior| ResourceReading { id, current, prior },
+  )
+}
+
+pub fn resource_series<T>(
+  db: Reader,
+  ctx: context.Context,
+  check: string,
+  window: ResourceWindow,
   now: int64,
   project: fn(string, Option<agent.Report>, Option<agent.Report>) -> T,
 ) -> Result<Slice<T>, error> {
-  let cutoff = retention_cutoff(now)
-  let (query, args, count): (string, Slice<Unknown>, int) = match request {
-    ResourceQuery.Latest(names) => {
-      if names.is_empty() { return Ok([]) }
-      (
-        RESOURCE_LATEST,
-        [json.Marshal(names)? as string, now, cutoff],
-        names.length(),
-      )
-    },
-    ResourceQuery.Series { check, window } => {
-      let (step, count) = window.resolution()
-      (
-        f"{RESOURCE_BUCKETS} {RESOURCE_PAIRS}",
-        [check, now - step * (count as int64), step, count, cutoff],
-        count,
-      )
-    },
-  }
+  let (step, count) = window.resolution()
+  read_resource_pairs(
+    db,
+    ctx,
+    f"{RESOURCE_BUCKETS} {RESOURCE_PAIRS}",
+    [check, now - step * (count as int64), step, count, retention_cutoff(now)],
+    count,
+    project,
+  )
+}
+
+fn read_resource_pairs<T>(
+  db: Reader,
+  ctx: context.Context,
+  query: string,
+  args: Slice<Unknown>,
+  count: int,
+  project: fn(string, Option<agent.Report>, Option<agent.Report>) -> T,
+) -> Result<Slice<T>, error> {
   let mut rows = db.QueryContext(ctx, query, args...)?
   defer rows.Close()
   let mut items = Slice.new<T>().reserve(count)

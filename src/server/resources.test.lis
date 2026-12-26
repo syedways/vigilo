@@ -1,4 +1,7 @@
+import "go:context"
 import "go:math"
+import "go:os"
+import "go:time"
 
 import "agent"
 import "storage"
@@ -134,6 +137,86 @@ fn resource_summaries_count_only_visible_samples() {
   let assert [None, None, Some(size)] = memory.values
   assert math.Abs(size - 10.0) < 0.000001
   assert series_for([]).is_empty()
+}
+
+#[test]
+fn resource_inventory_captures_time_after_observations_arrive() -> Result<(), error> {
+  let dir = os.MkdirTemp("", "vigilo-inventory-")?
+  defer {
+    let _ = os.RemoveAll(dir)
+  }
+  let mut db = open_test_db(dir)?
+  defer db.Close()
+  let ctx = context.Background()
+  let mut owners = Map.new<string, storage.Registration>()
+  owners["web"] = storage.Registration {
+    source: "node",
+    collector: "temperature",
+  }
+  storage.register_checks(db, ctx, owners, 1000)?
+  let deadlines = storage.Deadlines { report_ms: Some(1000), .. }
+  let record = |at: int64| {
+    let reading = agent.ResourceEvidence {
+      scope: "temperature",
+      temperature_millicelsius: Some(42000),
+      ..,
+    }
+    let job = storage.Job {
+      id: "web",
+      source: "node",
+      collector: "temperature",
+      deadlines,
+      silence: |_| None,
+      results: [counted_report(at, agent.ReportData.Resource(&reading))],
+      ..,
+    }
+    storage.process_jobs(db, ctx, [job], at)
+  }
+  let _ = record(1100)?
+  let mut checks = Map.new<string, Check>()
+  checks["web"] = Check {
+    probe: Probe.Reported {
+      source: "node",
+      collector: "temperature",
+      deadlines,
+    },
+    ..,
+  }
+  let mut now = time.UnixMilli(1150)
+  let mut handler = new_handler_at(Auth.Disabled, now, 0)?
+  handler.history = Some(
+    History {
+      db: CountedDatabase {
+        Database: db,
+        on_read: || {
+          now = time.UnixMilli(1200)
+          assert record(1200).is_ok()
+        },
+      },
+      checks,
+      check_ids: ["web"],
+      ..,
+    },
+  )
+  let assert Some((route, _)) = read_route(
+    handler.read_routes,
+    "/api/v1/resources",
+  )
+  let req = ReadRequest { route, .. }
+  let assert Ok(body) = monitoring_read(
+    handler,
+    (handler.access)(),
+    ctx,
+    req,
+    || now,
+  )
+  let assert Some(list) = assert_type<ResourceList>(body)
+  assert list.captured_at_ms == 1200
+  let assert [resource] = list.resources
+  assert resource.observed_at_ms == Some(list.captured_at_ms)
+  assert !resource.stale
+  let assert [Measurement { metric: "temperature", .. }] = resource.measurements
+  Ok(())
 }
 
 #[test]
