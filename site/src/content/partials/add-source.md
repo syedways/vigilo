@@ -1,12 +1,18 @@
-Only follow this section if `nas` is already reporting. Keep your
-credentials, server and existing plan. Skip the fresh installation
-steps below. On NixOS, copy just the new check or job from the
-`source.nix` example below into the existing plan and rebuild.
+Use this section for an existing NixOS plan or a standalone
+`/etc/vigilo/source.toml` for `nas`. Keep your server, credentials and
+other checks. Skip the fresh installation steps below.
 
-On standalone Linux, copy just the new check or job table from the
-`source.toml` example below into
-`/etc/vigilo/source.toml`. Keep the others in place. Applying a plan
-that omits earlier entries can remove their timers or hooks.
+**If a standalone script already uses `nas`**, stop here. Its installed
+`check.toml` needs a dedicated source. Applying a different plan under
+the same ID can remove its timer. Use a separate source ID and token
+for other checks, or try the fresh installation on a different host.
+
+On **NixOS**, copy just the new check or job from the `source.nix`
+example below into the existing plan and rebuild.
+
+On **standalone Linux**, copy just the new check or job table from the
+`source.toml` example below into your existing `/etc/vigilo/source.toml`.
+Omitting earlier entries can remove their timers or hooks.
 
 ```sh
 plan=/etc/vigilo/source.toml

@@ -132,9 +132,13 @@ registration, check ID and token first. For a conflicting run ID,
 reconcile the original evidence with server history before proceeding.
 Never reuse an ID for different evidence.
 
-This command retries **all** rejected and exhausted batches for `nas`.
-It gives only the transient service access to a copy of the protected
-token. Match the token path and server origin to the delivery unit.
+This command resets **all** rejected and exhausted batches for `nas`,
+then tries to send the **whole queue**, including pending batches,
+without waiting for backoff. A delivery error or timeout can leave
+batches queued. If delivery is already in progress, wait for it to
+finish and check the status again.
+
+The transient service gets a private copy of the protected token. Match the token path and server origin to the delivery unit.
 Use HTTPS for a remote server.
 
 ```sh

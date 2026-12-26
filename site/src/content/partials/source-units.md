@@ -7,13 +7,14 @@ sudo /usr/local/bin/vigilo config systemd "$plan"
 ```
 
 On this **new installation only**, export the check definitions to a new
-server configuration. This step writes `/etc/vigilo/server.toml`. The
-server gets the IDs and deadlines. The local unit names stay on the source.
+server configuration. The shell's `-C` option protects an existing
+`/etc/vigilo/server.toml` from being overwritten. Stop if the file
+already exists. The server gets the IDs and deadlines. The local unit
+names stay on the source.
 
 ```sh
-sudo /usr/local/bin/vigilo config export "$plan" |
-  sudo tee /etc/vigilo/server.toml
-sudo tee -a /etc/vigilo/server.toml <<'TOML'
+sudo sh -C -c '/usr/local/bin/vigilo config export "$1" > /etc/vigilo/server.toml' sh "$plan" &&
+  sudo tee -a /etc/vigilo/server.toml <<'TOML'
 
 [server.admin]
 username = "admin"

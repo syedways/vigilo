@@ -126,8 +126,10 @@ Save the plan beside `monitoring.nix`. Use the full service name.
 Run `systemctl cat backup.service` again. Look for both `OnSuccess=` and
 `OnFailure=` pointing to Vigilo recorder instances. A job-only plan has
 no collection timer. The handler queues each result in
-`/var/lib/vigilo-reports-nas/queue.db` and triggers delivery. The delivery
-timer retries eligible batches once a minute.
+`/var/lib/vigilo-reports-nas/queue.db`. On standalone Linux, successful
+recording also starts delivery. On NixOS, allow up to a minute for the
+delivery timer. On both systems the timer retries eligible batches once
+a minute.
 
 <Render file="source-sign-in" />
 

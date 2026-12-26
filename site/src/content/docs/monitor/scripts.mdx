@@ -74,12 +74,17 @@ The manual installation has no timer. Continue at
 
 ## Schedule on NixOS
 
+**Already using Vigilo on NixOS?** Keep your server and reporters in
+`monitoring.nix`. Save the local module below as `trial.nix` instead.
+Add `./trial.nix` alongside `./monitoring.nix` in your flake's `modules`
+list. Skip the setup for a new installation.
+
 <Render file="nixos-input" />
 
-Create the following module beside `flake.nix`. NixOS supplies the shell
-and installs a local timer. Its first run is due five minutes after boot.
-Subsequent runs wait five minutes after completion, plus a stable delay
-of up to two seconds.
+For a new installation, create `monitoring.nix` beside `flake.nix`.
+NixOS supplies the shell and installs a local timer. Its first run is
+due five minutes after boot. Subsequent runs wait five minutes after
+completion, plus a stable delay of up to two seconds.
 
 ```nix title="monitoring.nix"
 { config, ... }:
@@ -92,9 +97,9 @@ of up to two seconds.
 }
 ```
 
-In a Git-backed flake, run `git add monitoring.nix` so Nix can see the new
-module. Rebuild and run the service once. Look for `"status":"healthy"`
-in the journal.
+In a Git-backed flake, run `git add monitoring.nix` or `git add trial.nix`
+so Nix can see the new module. Rebuild and run the service once. Look
+for `"status":"healthy"` in the journal.
 
 ```sh
 sudo nixos-rebuild switch --flake .#my-host
@@ -148,9 +153,14 @@ a missing report. Choose the section for your installation.
 
 ### Connect the NixOS timer
 
-Keep the flake changes above. Replace the local-only `monitoring.nix` with
-the following module. If you already have a connected `nas` plan, add
-just `checks.nonempty` to that plan and keep its other checks and secrets.
+If `nas` already reports through a NixOS plan, remove `./trial.nix` from
+the flake's `modules` list and add just `checks.nonempty` from the
+example below to your existing `source.nix`.
+Keep the rest of your module, other checks and secrets. Rebuild once
+with both edits and skip the fresh installation steps.
+
+For a fresh installation, keep the flake changes above and replace
+the local-only `monitoring.nix` with the following module.
 
 <Render file="nixos-source" />
 
@@ -269,7 +279,7 @@ service to finish. For a connected check, repeat recovery until it
 succeeds, then [drain the queue](/operate/queues/). Keep the reporter
 account, credentials and server binding until both drains finish.
 
-For a local NixOS trial, remove the `checks.nonempty` declaration and
-rebuild. The standalone manual check runs only on request. Once no check
+For a local NixOS trial, remove `./trial.nix` from the module list or
+remove the `checks.nonempty` declaration in `monitoring.nix`. Rebuild. The standalone manual check runs only on request. Once no check
 uses the sample files, remove `/vigilo-example/index` and the empty
 `/vigilo-example/saved`, then remove the empty directory.
