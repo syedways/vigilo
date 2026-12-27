@@ -120,8 +120,8 @@ run = "bun lint --tsconfig tsconfig.json --max-warnings 0 . ../tools/*.ts"
 
 [tasks."web:test"]
 depends = ["web:deps", "test:deps"]
-description = "Run dashboard frontend unit tests without building Vigilo"
-run = "bun test --parallel=4 ./tests/web/*.test.ts"
+description = "Run dashboard unit tests without building Vigilo (set VIGILO_WEB_TEST_WORKERS to limit parallelism)"
+run = 'bun test --parallel="${VIGILO_WEB_TEST_WORKERS:-4}" ./tests/web/*.test.ts'
 
 [tasks."web:build"]
 depends = ["web:deps"]
