@@ -6,38 +6,30 @@ import { mergeHistorySamples, round1, scoredSamples } from "./history";
 // Keep only drawing data, never a second copy of the diagnostic history.
 function trend(samples: readonly Sample[]) {
   const results = scoredSamples(samples);
-  const passed = results.filter((s) => s.outcome === "up");
+  const durations = results.filter((s) => s.outcome === "up").map((s) => s.duration_ms);
+  const passed = durations.length;
   const total = results.length;
-  const rate = total ? round1((100 * passed.length) / total) + "%" : "—";
+  const rate = total ? round1((100 * passed) / total) + "%" : "—";
   const skipped = samples.length - total;
-  const summary = total ? `${passed.length} of ${total} passed` : skipped ? "No pass rate" : "No retained results";
+  const summary = total ? `${passed} of ${total} passed` : skipped ? "No pass rate" : "No retained results";
   const label = summary + (skipped ? ` · ${skipped} skipped` : "");
-  const durations = passed.map((s) => s.duration_ms);
-  const min = durations.length ? Math.min(...durations) : 0;
-  const span = durations.length ? Math.max(...durations) - min : 0;
-  let up = "",
-    down = "",
-    line = "";
+  const min = passed ? Math.min(...durations) : 0;
+  const span = passed ? Math.max(...durations) - min : 0;
+  const drawing = { rate, label, total, up: "", down: "", line: "" };
   for (const [i, sample] of results.entries()) {
     const x = 6 * i + 3;
-    if (sample.outcome === "down") {
-      down += `M${x} 8v14`;
-      continue;
-    }
-    up += `M${x} 0v22`;
-    if (sample.source === "server") {
+    if (sample.outcome === "down") drawing.down += `M${x} 8v14`;
+    else drawing.up += `M${x} 0v22`;
+    if (sample.outcome === "up" && sample.source === "server") {
       const y = span ? round1(19 - (16 * (sample.duration_ms - min)) / span) : 11;
-      line += (results[i - 1]?.outcome === "up" ? "L" : "M") + x + " " + y;
+      drawing.line += `${results[i - 1]?.outcome === "up" ? "L" : "M"}${x} ${y}`;
     }
   }
-  return { rate, label, total, up, down, line };
+  return drawing;
 }
 export type Trend = ReturnType<typeof trend> & { previous?: boolean };
 
-interface Context {
-  loader: Loader;
-  known: Bindings;
-}
+type Context = { loader: Loader; known: Bindings };
 
 // A delayed report or retention can change history without moving the latest
 // observation. Refresh visible windows independently, keeping older work first.
@@ -46,21 +38,21 @@ export function recentResults(host: Element, state: Inventory, render: () => voi
   let context: Context | undefined;
   let poll = 0;
   const cache = new Map<string, { poll: number; value: Trend | null }>();
-  const queue = new Set<string>();
-  const active = new Map<string, AbortController>();
+  // Updating a Map entry in place keeps the active reads at the head of the FIFO.
+  const queue = new Map<string, AbortController | undefined>();
   let scheduled = false;
 
-  function read(check: CheckInfo) {
-    if (state.selection?.id === check.id && state.selection.samples)
-      return trend(state.selection.samples.slice(0, limit));
-    const entry = cache.get(check.id);
+  function read({ id }: CheckInfo): Trend | null | undefined {
+    const selected = state.selection;
+    if (selected?.id === id && selected.samples) return trend(selected.samples.slice(0, limit));
+    const entry = cache.get(id);
     return entry?.value && entry.poll !== poll ? { ...entry.value, previous: true } : entry?.value;
   }
 
   async function fetchTrend(id: string, { loader, known }: Context) {
     const started = poll;
     const request = new AbortController();
-    active.set(id, request);
+    queue.set(id, request);
     let value: Trend | null = null;
     try {
       const signal = AbortSignal.any([request.signal, AbortSignal.timeout(15_000)]);
@@ -76,43 +68,37 @@ export function recentResults(host: Element, state: Inventory, render: () => voi
       // A failed or timed-out row is retried after the next status update.
     }
     if (request.signal.aborted) return;
-    active.delete(id);
+    queue.delete(id);
     // Keep late evidence visible while queuing a current read behind the other rows.
     cache.set(id, { poll: started, value });
-    if (!scheduled) {
-      scheduled = true;
-      queueMicrotask(() => {
-        scheduled = false;
-        if (context) render();
-      });
-    }
+    if (scheduled) return;
+    scheduled = true;
+    queueMicrotask(() => {
+      scheduled = false;
+      if (context) render();
+    });
   }
 
   function sync() {
     if (!limit || !context) return;
     const visible = new Set<string>();
-    for (const row of host.querySelectorAll<HTMLTableRowElement>("tr[data-check-id]:not([hidden])")) {
+    for (const row of host.querySelectorAll<HTMLElement>("tr[data-check-id]:not([hidden])")) {
       const id = row.dataset.checkId!;
       if (id !== state.selection?.id && !row.closest("details:not([open])")) visible.add(id);
     }
-    for (const id of queue) if (!visible.has(id)) queue.delete(id);
-    for (const [id, request] of active) {
-      if (visible.has(id)) continue;
-      request.abort();
-      active.delete(id);
-    }
     for (const id of cache.keys()) if (!visible.has(id)) cache.delete(id);
-    for (const id of visible) if (cache.get(id)?.poll !== poll && !active.has(id)) queue.add(id);
-    for (const id of queue) {
-      if (active.size >= 3) break;
-      queue.delete(id);
-      void fetchTrend(id, context);
+    for (const id of visible) if (cache.get(id)?.poll !== poll && !queue.has(id)) queue.set(id, undefined);
+    let slots = 3;
+    for (const [id, request] of queue) {
+      if (!visible.has(id)) {
+        request?.abort();
+        queue.delete(id);
+      } else if (slots-- > 0 && !request) void fetchTrend(id, context);
     }
   }
 
   function cancel() {
-    for (const request of active.values()) request.abort();
-    active.clear();
+    for (const request of queue.values()) request?.abort();
     queue.clear();
   }
   host.addEventListener("toggle", sync, true);
@@ -136,8 +122,6 @@ export function recentResults(host: Element, state: Inventory, render: () => voi
       cancel();
       context = undefined;
     },
-    clear() {
-      cache.clear();
-    },
+    clear: () => cache.clear(),
   };
 }

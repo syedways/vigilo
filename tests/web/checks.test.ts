@@ -40,11 +40,14 @@ function historyPage(samples: unknown[] = [], next_cursor: string | null = null)
 }
 
 describe("Checks dashboard", () => {
-  it("keeps a check's expanded fields and keyboard focus when its status group changes", async () => {
-    using ui = createDomHarness("checks");
+  it.each(["checks", "overview"] as const)("keeps expanded fields and keyboard focus across %s group changes", async page => {
+    using ui = createDomHarness(page);
     const check: CheckInfo = { ...tcp("db", "Archive"), link: "https://example.com/db" };
     const other = tcp("replica", "Archive");
-    const live = ui.start(async () => status([check, other]));
+    const live = ui.start(async path => {
+      if (path === readinessPath) return forbidden();
+      return path === overviewPath ? jsonResponse(emptyIncidents) : status([check, other]);
+    });
     const toggle = () => ui.get<HTMLButtonElement>('[data-check-id="db"] .row-toggle');
     await live.refresh();
     expect(toggle().getAttribute("aria-label")).toBe("Details for Archive (db)");
@@ -214,9 +217,7 @@ describe("Checks dashboard", () => {
     expect(external.isConnected).toBe(true);
     expect(window.location.search).toBe("?group=group%3AWeb");
     external.focus();
-    const selection = document.getSelection()!;
-    const label = ui.get('[data-check-id="a"] a').firstChild!;
-    selection.setBaseAndExtent(label, 1, label, 4);
+    const selection = ui.selectText(ui.get('[data-check-id="a"] a'), 1, 4);
     checks.reverse();
     await live.refresh();
     expect(document.activeElement).toBe(ui.main.querySelector("[data-check-ext] a"));
@@ -528,11 +529,12 @@ describe("Checks dashboard", () => {
       ...reportedSettings, id: "backup", name: "backup", group: null, link: null, kind: "reported",
       source: "storage", interval_ms: 60_000, stale: true, latest,
     };
+    const probe = { ...tcp("db"), latest: timeout(now) };
     let history: Sample[] = [latest];
     let mismatch: Record<string, unknown> = {};
     const live = ui.start(async (input) => {
       const path = new URL(input, window.location.href).pathname;
-      if (input === statusPath) return status([check], now, { ...server, started_at_ms: now, uptime_ms: 0 });
+      if (input === statusPath) return status([check, probe], now, { ...server, started_at_ms: now, uptime_ms: 0 });
       if (path === "/api/v1/checks/backup") return jsonResponse({ ...check, ...mismatch });
       if (path === "/api/v1/checks/backup/history") return historyPage(history);
       return new Response(null, { status: 404 });
@@ -553,7 +555,10 @@ describe("Checks dashboard", () => {
     expect([...panel.querySelectorAll("thead th")].map(cell => cell.textContent)).toEqual(["Time", "Result", "Reason", "Run ID", "Evidence", "Detail"]);
     expect(panel.querySelector(".detail-grid")?.textContent).not.toContain("Duration");
     expect(panel.querySelector("tbody")?.textContent).not.toContain("0 ms");
-    expect(ui.main.querySelector('tr[data-check-id="backup"]')?.textContent).not.toContain("0 ms");
+    const row = ui.get('tr[data-check-id="backup"]');
+    ui.get(".row-toggle", row).click();
+    expect(ui.get('[data-label="Source"]', row).textContent).toBe("storage");
+    expect(row.textContent).not.toContain("0 ms");
 
     for (mismatch of [
       { source: "other" }, { depends_on: ["unknown"] }, { name: "other" }, { group: "other" }, { link: "https://other.example/" },

@@ -16,6 +16,18 @@ export function setFilter(doc: Document, key: string, value: string) {
   win.history.replaceState(win.history.state, "", url);
 }
 
+// A check's source stays selectable when its latest observation changes.
+// Incidents restore focus by ID instead of the check's data-focus key.
+export function sourceLink(source: string, id?: string) {
+  if (source === "server") return id ? "Vigilo server" : <span data-version="">Vigilo server</span>;
+  const focus = id ? { id } : { "data-focus": "source", "data-version": "" };
+  return (
+    <a {...focus} href={"/sources?q=" + encodeURIComponent(source)}>
+      {source}
+    </a>
+  );
+}
+
 export function statusFilter<T extends string>(params: URLSearchParams, options: readonly T[]): T | "all" {
   return options.find((key) => key === params.get("status")) ?? "all";
 }
@@ -84,7 +96,7 @@ export function ToggleGroup<T extends string>(props: {
     </button>
   ));
   return (
-    <div class="filter-group" role="group" aria-label={props.label}>
+    <div class="filter-group flow" role="group" aria-label={props.label}>
       {buttons}
     </div>
   );

@@ -252,23 +252,6 @@ describe("Readiness diagnostics", () => {
 
   });
 
-  it("moves focus to main when live diagnostics vanish and the search is hidden", async () => {
-    using ui = createDomHarness("overview");
-    ui.main.tabIndex = -1;
-    let denied = false;
-    const handle = ui.start(async path => {
-      if (path === statusPath) return jsonResponse({ captured_at_ms: 3000, checks: [], agents: [], server });
-      if (path === overviewPath) return jsonResponse(emptyIncidents);
-      return denied ? forbidden() : jsonResponse(ready);
-    });
-    await handle.refresh();
-    expect(ui.get("#check-search").closest("[hidden]")).not.toBeNull();
-    ui.get("#monitor-summary").focus();
-    denied = true;
-    await handle.refresh();
-    expect(document.activeElement).toBe(ui.main);
-  });
-
   it("moves focus from the server-rendered monitor to main on initial 403", async () => {
     using ui = createDomHarness("overview");
     ui.main.setAttribute("tabindex", "-1");

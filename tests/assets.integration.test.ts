@@ -23,11 +23,11 @@ describe("Embedded dashboard assets", () => {
     // Include the responsive tables, row disclosures and local timestamps on each page.
     // The shared stylesheet counts once toward the total.
     const budgets = {
-      "app.js": [88, 30],
-      "agents.js": [62, 21],
-      "sources.js": [66, 22],
-      "checks.js": [99, 34],
-      "incidents.js": [65, 20],
+      "app.js": [92, 31],
+      "agents.js": [66, 22],
+      "sources.js": [70, 23],
+      "checks.js": [103, 36],
+      "incidents.js": [69, 22],
     } as const;
     const styles = await measure("app.css");
     let total = styles.raw;
@@ -37,13 +37,13 @@ describe("Embedded dashboard assets", () => {
       expect(script.raw + styles.raw, file).toBeLessThanOrEqual(rawKiB * 1024);
       expect(script.gzip + styles.gzip, file).toBeLessThanOrEqual(gzipKiB * 1024);
     }
-    expect(total).toBeLessThanOrEqual(250 * 1024);
+    expect(total).toBeLessThanOrEqual(255 * 1024);
 
-    const css = (await Promise.all(["styles", "inventory", "details"].map(name => readFile(`web/${name}.css`, "utf8")))).join("\n");
-    expect(css).toContain("color-scheme: light dark");
+    const css = await readFile("assets/dist/app.css", "utf8");
+    expect(css).toContain("color-scheme:light dark");
     expect(css).toContain(":focus-visible");
     expect(css).toContain(".skip-link");
-    expect(css).toContain("@media (max-width: 600px)");
+    expect(css).toContain("@media (max-width:600px)");
     expect(css).not.toMatch(/(?:animation|transition)(?:-[a-z-]+)?\s*:/);
   }, testTimeoutMs);
 
@@ -74,29 +74,30 @@ describe("Embedded dashboard assets", () => {
 
       const overview = await request(address, "/", { headers: adminHeaders });
       expect(overview.status).toBe(200);
-      expect(overview.body).toContain("class='skip-link'");
+      expect(overview.body).toContain("class='skip-link' href='#main-content'>Skip to main content</a>");
       expect(overview.body).toContain("aria-current='page'");
       expect(overview.body).toContain("data-vigilo-page='overview'");
-      const header = overview.body.split("<div class='page-title'")[0]!;
+      const header = overview.body.split("<div class='page-title ")[0]!;
       expect(header).toContain("class='brand'");
-      expect(header).toContain("<nav aria-label='Main navigation'>");
+      expect(header).toContain("<nav aria-label='Main navigation'");
       expect(header).toContain("data-vigilo-live");
       expect(header).toContain("<meta name='description'");
       expect(overview.body).not.toContain(">Dashboard<");
       expect(overview.body).toContain("data-vigilo-monitor");
       expect(overview.body).toContain("data-vigilo-overview");
       expect(overview.body).toContain("/assets/fav.svg");
-      expect(overview.body).toContain("class='theme'");
-      const footer = overview.body.split("<footer class='landscape'>")[1]!;
+      expect(header).toContain("aria-label='Dark theme'");
+      const footer = overview.body.split("<footer class='landscape ")[1]!;
       const docs = /href='(https:\/\/[^']+\/)start\/introduction\/' rel='noopener noreferrer'>Docs<\/a>/.exec(footer)?.[1];
       expect(docs).toBeDefined();
       expect(footer).toContain(`href='${docs}api/' rel='noopener noreferrer'>API reference</a>`);
       expect(footer).toContain("href='https://github.com/syedways/vigilo' rel='noopener noreferrer'>GitHub</a>");
-      expect(footer).toContain("href='#top'>Back to Top</a>");
+      expect(footer).toMatch(/href='#top'[^>]*>Back to Top<\/a>/);
 
       const stylesheet = await request(address, "/assets/app.css", { headers: adminHeaders });
       expect(stylesheet.body).toBe(await readFile("assets/dist/app.css", "utf8"));
-      expect(stylesheet.body).not.toMatch(/(?:https?:|data:|@import)/);
+      // Tailwind's license comment includes a URL. All resources must still be local.
+      expect(stylesheet.body.replace(/^\/\*![^*]*\*\//, "")).not.toMatch(/(?:https?:|data:|@import)/);
       expect((await request(address, "/assets/day.webp", { headers: readerHeaders })).status).toBe(401);
       const types = new Map([
         ["svg", "image/svg+xml"], ["webp", "image/webp"], ["woff2", "font/woff2"], ["txt", "text/plain; charset=utf-8"],

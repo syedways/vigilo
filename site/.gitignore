@@ -6,3 +6,7 @@ node_modules/
 src/content/partials/examples/
 src/content/partials/guide-list.mdx
 public/examples/
+public/favicon.svg
+public/lookout/*-wordmark.svg
+public/lookout/fonts/dm-*-OFL.txt
+public/lookout/fonts/inter-OFL.txt

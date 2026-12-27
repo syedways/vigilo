@@ -90,8 +90,18 @@ function needsAttention(check: ExpectedCheck) {
   return check.missing || check.stale || matches(check, "failures");
 }
 
+const timestamps = Object.entries({
+  Observed: (check: ExpectedCheck) => check.latest?.observed_at_ms ?? null,
+  "Last success": (check: ExpectedCheck) => check.last_success_at_ms,
+  "Report due": (check: ExpectedCheck) => check.report_due_at_ms,
+  "Success due": (check: ExpectedCheck) => check.success_due_at_ms,
+});
+const columns = ["Check", "Outcome", "Latest run", "Evidence", ...timestamps.map(([label]) => label)];
+
 function checkRow(check: ExpectedCheck, hidden: boolean) {
   const { id, latest, collector } = check;
+  const outcome = latest?.outcome;
+  const tone = matches(check, "failures") ? "bad" : outcome === "success" || outcome === "healthy" ? "ok" : undefined;
   return (
     <tr
       key={id}
@@ -99,10 +109,10 @@ function checkRow(check: ExpectedCheck, hidden: boolean) {
       data-owner={"check:" + id}
       data-version={latest && [latest.source, latest.run_id, new Date(latest.observed_at_ms).toISOString()].join(":")}
       hidden={hidden}>
-      <th scope="row" data-label="Check">
+      <th scope="row" data-label="Check" class="flex items-center gap-1.5 has-aria-expanded:flex-wrap">
         <a href={`/checks?check=${encodeURIComponent(id)}`}>{id}</a>
         <button {...rowToggle(id, id)} />
-        <span class="collector"> {collector ?? "Job"}</span>
+        <span class="collector text-small text-muted"> {collector ?? "Job"}</span>
         {check.missing && (
           <span data-tone="warn">
             Missing<span> report</span>
@@ -115,16 +125,8 @@ function checkRow(check: ExpectedCheck, hidden: boolean) {
         )}
       </th>
       <td data-label="Outcome">
-        <span
-          class="pill"
-          data-tone={
-            matches(check, "failures")
-              ? "bad"
-              : latest?.outcome === "success" || latest?.outcome === "healthy"
-                ? "ok"
-                : undefined
-          }>
-          {latest?.outcome ?? (
+        <span class="pill" data-tone={tone}>
+          {outcome ?? (
             <span>
               No <span>current </span>result
             </span>
@@ -133,18 +135,11 @@ function checkRow(check: ExpectedCheck, hidden: boolean) {
       </td>
       <td data-label="Latest run">{latest?.run_id}</td>
       <td data-label="Evidence">{latest && reportEvidence(latest)}</td>
-      <td data-label="Observed">
-        <Stamp ms={latest?.observed_at_ms ?? null} />
-      </td>
-      <td data-label="Last success">
-        <Stamp ms={check.last_success_at_ms} />
-      </td>
-      <td data-label="Report due">
-        <Stamp ms={check.report_due_at_ms} />
-      </td>
-      <td data-label="Success due">
-        <Stamp ms={check.success_due_at_ms} />
-      </td>
+      {timestamps.map(([label, read]) => (
+        <td key={label} data-label={label}>
+          <Stamp ms={read(check)} />
+        </td>
+      ))}
     </tr>
   );
 }
@@ -194,16 +189,7 @@ export function initSources(doc: Document = document, fetchFn: FetchPage = fetch
                 expanded={expanded}
                 refresh={render}
                 focus={"source:" + source.id}
-                columns={[
-                  "Check",
-                  "Outcome",
-                  "Latest run",
-                  "Evidence",
-                  "Observed",
-                  "Last success",
-                  "Report due",
-                  "Success due",
-                ]}
+                columns={columns}
               />
             </>
           ) : (
@@ -255,15 +241,8 @@ export function initSources(doc: Document = document, fetchFn: FetchPage = fetch
       signal.throwIfAborted();
       sources = body.sources;
       render();
-      pageTitle(
-        doc,
-        countLabel(sources.length, "reporting source") +
-          " · " +
-          countLabel(
-            sources.reduce((sum, s) => sum + s.checks.length, 0),
-            "expected check",
-          ),
-      );
+      const checks = sources.reduce((sum, source) => sum + source.checks.length, 0);
+      pageTitle(doc, countLabel(sources.length, "reporting source") + " · " + countLabel(checks, "expected check"));
     },
     unauthorized() {
       sources = undefined;

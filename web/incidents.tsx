@@ -4,7 +4,7 @@
 import { rememberView } from "./selection";
 import { pageTitle } from "./shell";
 import { absolute, localizeTimes, relative, time } from "./time";
-import { DataTable, limitList, rowToggle } from "./controls";
+import { DataTable, limitList, rowToggle, sourceLink } from "./controls";
 import { Fragment, h } from "./dom";
 import { type FetchPage, startLive } from "./live";
 import { formatUptime, formatDurationMs, reasonLabel } from "./model";
@@ -58,7 +58,9 @@ function notes(item: Evidence) {
 function evidence(item: Evidence) {
   return (
     <>
-      <strong data-field="reason">{reasonLabel(item.reason)}</strong>
+      <strong class="mr-1.5" data-field="reason">
+        {reasonLabel(item.reason)}
+      </strong>
       {item.status_code && <code class="response"> HTTP {item.status_code}</code>}
       {item.detail && <div data-field="detail">{item.detail}</div>}
       {notes(item)}
@@ -346,7 +348,7 @@ export function initIncidents(doc: Document = document, fetchFn: FetchPage = fet
         )}
         {title === "transitions" ? (
           rows.length > 0 && (
-            <ol class="timeline" data-list={title}>
+            <ol class="timeline mt-4 list-none border-t border-hair pt-2 pl-2" data-list={title}>
               {rows}
             </ol>
           )
@@ -357,115 +359,119 @@ export function initIncidents(doc: Document = document, fetchFn: FetchPage = fet
     );
   }
 
+  function incidentFacts(item: Detail["item"]) {
+    return (
+      <div class="incident-facts panel wide:col-start-2 wide:row-start-1">
+        <div class="detail-header">
+          <h2 id="incident-detail" tabindex="-1">
+            #{item.id} {item.check_name}
+          </h2>
+          <span class="pill rounded-full" data-tone={item.state === "firing" ? "bad" : "ok"}>
+            {label(item.state)}
+          </span>
+        </div>
+        <p class="detail-id mt-1.5">
+          <a id={"incident-check-" + item.id} href={"/checks?q=" + encodeURIComponent(item.check_id)}>
+            Find check <code>{item.check_id}</code>
+          </a>{" "}
+          <span>Source {sourceLink(item.source, "incident-source-" + item.id)}</span>
+        </p>
+        <dl class="detail-grid">
+          {dateField("opened", "Opened", item.opened_at_ms)}
+          <div>
+            <dt>Duration</dt>
+            <dd data-opened={item.recovered_at_ms === null ? item.opened_at_ms : null}>
+              {elapsed(item.opened_at_ms, item.recovered_at_ms ?? Date.now())}
+            </dd>
+          </div>
+          {dateField("last_success", "Last success", item.last_success_at_ms)}
+          {dateField("next_reminder", "Next reminder", item.next_reminder_at_ms)}
+          {dateField("recovered", "Recovered", item.recovered_at_ms)}
+          {dateField("last_evidence", "Last evidence", item.last_evidence_at_ms)}
+        </dl>
+        <div
+          class="diagnostic mt-4 rounded-[.6rem] bg-subtle p-3.5"
+          data-owner={"diagnostic:" + item.id + ":" + item.last_evidence_at_ms}>
+          <p class="mb-2 font-sans text-label text-muted">Consecutive results · {counters(item)}</p>
+          {item.reason && <p class="mb-2 font-sans text-label text-muted">Failure evidence</p>}
+          {evidence(item)}
+        </div>
+      </div>
+    );
+  }
+
+  function incidentEvents(detail: Detail) {
+    const { transitions, notifications, automations } = detail;
+    return (
+      <div class="incident-events panel">
+        {historySection(
+          "transitions",
+          "transition_cursor",
+          detail.nextTransitions,
+          transitions.toReversed().map((step) => (
+            <li class="relative py-3 pl-6.5 phone:pl-5" data-owner={"transition:" + step.id} data-state={step.to_state}>
+              <strong class="mr-2.5 text-[1.07rem]">
+                {label(step.from_state)} → {label(step.to_state)}
+              </strong>{" "}
+              {absolute(step.occurred_at_ms, "transition-" + step.id)}
+              <div class="mt-1 mb-2 text-label text-soft">
+                {counters(step)} <span class="ml-2">{step.source}</span>
+              </div>
+              {evidence(step)}
+            </li>
+          )),
+        )}
+        {historySection(
+          "notifications",
+          "notif_cursor",
+          detail.nextNotifications,
+          notifications.map((n) => (
+            <article
+              class="event"
+              data-owner={"notification:" + n.id}
+              data-notification={identityOf(n)}
+              data-attention={n.status === "failed" || (n.attempt_count > 0 && n.status !== "sent")}>
+              <div>
+                <strong>{n.destination}</strong> <span>{label(n.destination_kind)}</span>{" "}
+                <span>{label(n.event_kind)}</span> {actionStatus(n)}
+              </div>
+              {n.next_attempt_at_ms != null && <div>Next attempt {absolute(n.next_attempt_at_ms, "next-" + n.id)}</div>}
+              <div data-owner={"result:" + n.id + ":" + n.attempt_count}>
+                {httpResult(n.last_status_code, n.last_error)}
+              </div>
+              {attemptHistory(n)}
+            </article>
+          )),
+        )}
+        {historySection(
+          "automations",
+          "automation_cursor",
+          detail.nextAutomations,
+          automations.map((a) => (
+            <article
+              data-owner={"automation:" + a.id}
+              class="event"
+              data-attention={["failed", "uncertain", "abandoned"].includes(a.status)}>
+              <strong>{a.automation}</strong> <span>{label(a.kind)}</span> {actionStatus(a)}
+              {a.attempted_at_ms != null && <div>Attempted {absolute(a.attempted_at_ms, "attempted-" + a.id)}</div>}
+              {result(a)}
+            </article>
+          )),
+        )}
+      </div>
+    );
+  }
+
   function historyRows(detail: Detail) {
-    const { item, transitions, notifications, automations } = detail;
+    const { item } = detail;
     return (
       <section
         data-parent={parentKey(item)}
         data-owner={"detail:" + item.id}
-        class="check-detail"
+        class="check-detail stack items-start"
         aria-labelledby="incident-detail">
-        <div class="incident-facts panel">
-          <div class="detail-header">
-            <h2 id="incident-detail" tabindex="-1">
-              #{item.id} {item.check_name}
-            </h2>
-            <span class="pill" data-tone={item.state === "firing" ? "bad" : "ok"}>
-              {label(item.state)}
-            </span>
-          </div>
-          <p class="detail-id">
-            <a id={"incident-check-" + item.id} href={"/checks?q=" + encodeURIComponent(item.check_id)}>
-              Find check <code>{item.check_id}</code>
-            </a>{" "}
-            <span>
-              Source{" "}
-              {item.source === "server" ? (
-                "Vigilo server"
-              ) : (
-                <a id={"incident-source-" + item.id} href={"/sources?q=" + encodeURIComponent(item.source)}>
-                  {item.source}
-                </a>
-              )}
-            </span>
-          </p>
-          <dl class="detail-grid">
-            {dateField("opened", "Opened", item.opened_at_ms)}
-            <div>
-              <dt>Duration</dt>
-              <dd data-opened={item.recovered_at_ms === null ? item.opened_at_ms : null}>
-                {elapsed(item.opened_at_ms, item.recovered_at_ms ?? Date.now())}
-              </dd>
-            </div>
-            {dateField("last_success", "Last success", item.last_success_at_ms)}
-            {dateField("next_reminder", "Next reminder", item.next_reminder_at_ms)}
-            {dateField("recovered", "Recovered", item.recovered_at_ms)}
-            {dateField("last_evidence", "Last evidence", item.last_evidence_at_ms)}
-          </dl>
-          <div class="diagnostic" data-owner={"diagnostic:" + item.id + ":" + item.last_evidence_at_ms}>
-            <p>Consecutive results · {counters(item)}</p>
-            {item.reason && <p>Failure evidence</p>}
-            {evidence(item)}
-          </div>
-        </div>
-        <div class="incident-events panel">
-          {historySection(
-            "transitions",
-            "transition_cursor",
-            detail.nextTransitions,
-            transitions.toReversed().map((step) => (
-              <li data-owner={"transition:" + step.id} data-state={step.to_state}>
-                <strong>
-                  {label(step.from_state)} → {label(step.to_state)}
-                </strong>{" "}
-                {absolute(step.occurred_at_ms, "transition-" + step.id)}
-                <div>
-                  {counters(step)} <span>{step.source}</span>
-                </div>
-                {evidence(step)}
-              </li>
-            )),
-          )}
-          {historySection(
-            "notifications",
-            "notif_cursor",
-            detail.nextNotifications,
-            notifications.map((n) => (
-              <article
-                class="event"
-                data-owner={"notification:" + n.id}
-                data-notification={identityOf(n)}
-                data-attention={n.status === "failed" || (n.attempt_count > 0 && n.status !== "sent")}>
-                <div>
-                  <strong>{n.destination}</strong> <span>{label(n.destination_kind)}</span>{" "}
-                  <span>{label(n.event_kind)}</span> {actionStatus(n)}
-                </div>
-                {n.next_attempt_at_ms != null && (
-                  <div>Next attempt {absolute(n.next_attempt_at_ms, "next-" + n.id)}</div>
-                )}
-                <div data-owner={"result:" + n.id + ":" + n.attempt_count}>
-                  {httpResult(n.last_status_code, n.last_error)}
-                </div>
-                {attemptHistory(n)}
-              </article>
-            )),
-          )}
-          {historySection(
-            "automations",
-            "automation_cursor",
-            detail.nextAutomations,
-            automations.map((a) => (
-              <article
-                data-owner={"automation:" + a.id}
-                class="event"
-                data-attention={["failed", "uncertain", "abandoned"].includes(a.status)}>
-                <strong>{a.automation}</strong> <span>{label(a.kind)}</span> {actionStatus(a)}
-                {a.attempted_at_ms != null && <div>Attempted {absolute(a.attempted_at_ms, "attempted-" + a.id)}</div>}
-                {result(a)}
-              </article>
-            )),
-          )}
-        </div>
+        {incidentFacts(item)}
+        {incidentEvents(detail)}
       </section>
     );
   }
@@ -530,7 +536,7 @@ export function initIncidents(doc: Document = document, fetchFn: FetchPage = fet
                         data-parent={parentKey(i)}
                         class="event incident-row"
                         data-attention={i.state === "firing" || actions.get(i.id)?.attention}>
-                        <div class="history-header">
+                        <div class="history-header justify-start">
                           {link(
                             query({ state, check, cursor, incident: i.id }),
                             incidentTitle(i),
@@ -538,30 +544,32 @@ export function initIncidents(doc: Document = document, fetchFn: FetchPage = fet
                             "incident-detail",
                             pinned === i.id,
                           )}
-                          <span class="pill" data-tone={i.state === "firing" ? "bad" : "ok"}>
+                          <span class="pill rounded-full" data-tone={i.state === "firing" ? "bad" : "ok"}>
                             {label(i.state)}
                           </span>
                         </div>
                         <div data-owner={"evidence:" + i.id + ":" + i.last_evidence_at_ms}>
                           {i.status_code && <code class="response">HTTP {i.status_code}</code>}
-                          <span data-field="reason">{reasonLabel(i.reason)}</span>
+                          <span class="text-label text-muted" data-field="reason">
+                            {reasonLabel(i.reason)}
+                          </span>
                           {notes(i)}
                           <span class="action-count" data-attention={actions.get(i.id)?.attention}>
                             {actions.get(i.id)?.label}
                           </span>
                         </div>
-                        <div class="card-label">
+                        <div class="card-label gap-y-1">
                           <div class={i.recovered_at_ms == null ? undefined : "also-opened"}>
                             Opened {relative(i.opened_at_ms, "opened-" + i.id)}
                           </div>
                           {i.recovered_at_ms != null && (
-                            <div>Duration {elapsed(i.opened_at_ms, i.recovered_at_ms)}</div>
-                          )}
-                          {i.recovered_at_ms != null && (
-                            <div>
-                              <span>Recovered </span>
-                              {relative(i.recovered_at_ms, "recovered-" + i.id)}
-                            </div>
+                            <>
+                              <div>Duration {elapsed(i.opened_at_ms, i.recovered_at_ms)}</div>
+                              <div>
+                                <span>Recovered </span>
+                                {relative(i.recovered_at_ms, "recovered-" + i.id)}
+                              </div>
+                            </>
                           )}
                           {i.next_reminder_at_ms != null && (
                             <div class="reminder">

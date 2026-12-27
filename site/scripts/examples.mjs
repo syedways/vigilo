@@ -4,6 +4,16 @@ import { dirname, join } from "node:path";
 import { parseFrontmatter } from "astro/markdown";
 import { docs } from "../astro.config.ts";
 
+// The site and the embedded dashboard use the same artwork and font notices.
+const brand = "../assets/lookout";
+copyFileSync(join(brand, "fav.svg"), "public/favicon.svg");
+for (const file of ["vigilo-logo-wordmark.svg", "vigilo-light-wordmark.svg"]) {
+  copyFileSync(join(brand, file), join("public/lookout", file));
+}
+for (const file of ["dm-mono-OFL.txt", "dm-sans-OFL.txt", "inter-OFL.txt"]) {
+  copyFileSync(join(brand, file), join("public/lookout/fonts", file));
+}
+
 const examples = {
   "source-toml": ["source.toml", "toml"],
   "source-nix": ["source.nix", "nix"],

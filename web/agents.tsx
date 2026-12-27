@@ -39,8 +39,8 @@ export function initAgents(doc: Document = document, fetchFn: FetchPage = fetch)
           data-version={agent.last_contact_ms && new Date(agent.last_contact_ms).toISOString()}
           hidden={hidden}
           tabIndex={-1}>
-          <th scope="row" data-label="Agent">
-            <span>{agent.name}</span>
+          <th scope="row" data-label="Agent" class="identity">
+            <span class="overflow-hidden text-ellipsis">{agent.name}</span>
             <Icon path={agentIcon} />
             <button {...rowToggle(agent.name, agent.name)} />
           </th>
@@ -61,7 +61,7 @@ export function initAgents(doc: Document = document, fetchFn: FetchPage = fetch)
         {agents.length > 0 && (
           <div class="metrics">
             {AGENT_STATUS_ORDER.map((key) => (
-              <div key={key}>
+              <div key={key} class="phone:flex-col phone:items-start">
                 <strong data-tone={counts[key] ? AGENT_STATUS[key].tone : undefined}>{counts[key]}</strong>
                 {AGENT_STATUS[key].label}
               </div>

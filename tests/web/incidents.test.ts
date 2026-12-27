@@ -941,9 +941,7 @@ describe("Incidents dashboard", () => {
     const pending = Promise.withResolvers<Response>();
     attempts.mockReturnValueOnce(pending.promise);
     await start().refresh();
-    const text = get("time", row).firstChild!;
-    const selection = document.getSelection()!;
-    selection.setBaseAndExtent(text, 1, text, 6);
+    const selection = ui.selectText(get("time", row), 1, 6);
     pending.resolve(page({ attempts: [earliest] }));
     await nextTurn();
     const current = get('[data-owner="attempt:7:1"]', host);

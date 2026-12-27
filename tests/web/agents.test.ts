@@ -11,9 +11,7 @@ describe("Agents dashboard", () => {
   it.each([["th", "tor"], ["td", "eve"]])("preserves a partial selection in the server-rendered %s label", async (cell, selected) => {
     using ui = createDomHarness("agents");
     ui.get(".table-scroll").innerHTML = '<table><tbody><tr data-owner="agent:storage"><th>storage</th><td>Never seen</td></tr></tbody></table>';
-    const selection = document.getSelection()!;
-    const text = ui.get("tbody " + cell).firstChild!;
-    selection.setBaseAndExtent(text, 1, text, 4);
+    const selection = ui.selectText(ui.get("tbody " + cell), 1, 4);
     const live = ui.start(async () => status([{ name: "storage", last_contact_ms: null, online: false }]));
     await live.refresh();
     expect(selection.toString()).toBe(selected);

@@ -43,8 +43,8 @@ jobs:
     env:
       MISE_ENABLE_TOOLS: >-
         ${{ matrix.check == 'Lint' && 'go,lisette,bun,hk,arbitre,betterleaks,pkl,ruff,taplo,vacuum'
-          || matrix.check == 'Test and build' && 'go,lisette,bun,uv,pypi:schemathesis'
-          || 'go,lisette,bun,hk,arbitre,betterleaks,pkl,ruff,taplo,vacuum,uv,pypi:schemathesis' }}
+          || matrix.check == 'Test and build' && 'go,lisette,bun,tailwindcss,uv,pypi:schemathesis'
+          || 'go,lisette,bun,tailwindcss,hk,arbitre,betterleaks,pkl,ruff,taplo,vacuum,uv,pypi:schemathesis' }}
       MISE_LOCKED: "1"
       MISE_NO_HOOKS: "1"
     steps:

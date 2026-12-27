@@ -2,52 +2,41 @@ export function bindTheme(doc: Document, signal: AbortSignal) {
   const button = doc.querySelector<HTMLButtonElement>(".theme");
   const win = doc.defaultView;
   if (!button || !win) return;
-  const root = doc.documentElement;
+  const { dataset } = doc.documentElement;
   const system = win.matchMedia("(prefers-color-scheme: dark)");
+  const key = "vigilo-theme";
+  const options = { signal };
+  const isDark = () => (dataset.theme ? dataset.theme === "dark" : system.matches);
   const sync = () => {
-    const dark = root.dataset.theme ? root.dataset.theme === "dark" : system.matches;
+    const dark = isDark();
     button.setAttribute("aria-pressed", String(dark));
     button.title = dark ? "Use light theme" : "Use dark theme";
   };
-  button.addEventListener(
-    "click",
-    () => {
-      root.dataset.theme = button.getAttribute("aria-pressed") === "true" ? "light" : "dark";
-      sync();
-      try {
-        win.localStorage.setItem("vigilo-theme", root.dataset.theme);
-      } catch {
-        // The toggle still works when storage is blocked.
-      }
-    },
-    { signal },
-  );
-  // A restored page may predate a theme change made on another screen.
-  const restore = () => {
+  const toggle = () => {
+    dataset.theme = isDark() ? "light" : "dark";
+    sync();
     try {
-      const saved = win.localStorage.getItem("vigilo-theme");
-      if (saved === "light" || saved === "dark") root.dataset.theme = saved;
-      else delete root.dataset.theme;
-      sync();
+      win.localStorage.setItem(key, dataset.theme);
+    } catch {
+      // The toggle still works when storage is blocked.
+    }
+  };
+  // Background tabs and restored pages may predate a change on another screen.
+  const restore = (event: PageTransitionEvent | StorageEvent) => {
+    if ("persisted" in event ? !event.persisted : event.key && event.key !== key) return;
+    try {
+      const theme = win.localStorage.getItem(key);
+      if (theme === "light" || theme === "dark") dataset.theme = theme;
+      else delete dataset.theme;
     } catch {
       // Keep this page's setting.
     }
+    sync();
   };
-  win.addEventListener(
-    "pageshow",
-    (e) => {
-      if (e.persisted) restore();
-    },
-    { signal },
-  );
-  win.addEventListener(
-    "storage",
-    (e) => {
-      if (!e.key || e.key === "vigilo-theme") restore();
-    },
-    { signal },
-  );
-  system.addEventListener("change", sync, { signal });
+  button.addEventListener("click", toggle, options);
+  win.addEventListener("pageshow", restore, options);
+  win.addEventListener("storage", restore, options);
+  system.addEventListener("change", sync, options);
   sync();
   button.hidden = false;
 }

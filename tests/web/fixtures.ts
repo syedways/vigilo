@@ -128,6 +128,12 @@ export function createDomHarness(page: keyof typeof pages, href = "http://127.0.
       if (!handle) throw new Error(`could not initialize ${page}`);
       return handle;
     },
+    selectText(element: Element, start: number, end: number) {
+      const selection = document.getSelection()!;
+      const text = element.firstChild!;
+      selection.setBaseAndExtent(text, start, text, end);
+      return selection;
+    },
     initialHistoryLength: history.length,
     setVisibility(value: DocumentVisibilityState) {
       Object.defineProperty(document, "visibilityState", { value, configurable: true });

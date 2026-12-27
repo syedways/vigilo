@@ -56,7 +56,7 @@ export function startLive(doc: Document, fetchFn: FetchPage, view: LiveView) {
   const connectedAt = Date.now();
   let lastOkMs: number | undefined;
   const failures = () => (conn.kind === "disconnected" ? conn.failures : 0);
-  const pillEl = <span class="pill">Connecting</span>;
+  const pillEl = <span class="pill phone:justify-self-start">Connecting</span>;
   const ageLabel = <summary />;
   const updated = <small />;
   const freshness = (

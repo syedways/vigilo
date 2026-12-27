@@ -215,6 +215,7 @@ describe("Check history", () => {
     firstBar.dispatchEvent(new MouseEvent("click"));
     // Scrolling a tapped bar into view can put a different bar under a stationary mouse.
     secondBar.dispatchEvent(new MouseEvent("mouseenter"));
+    expect(readout.textContent).toContain(localTime(now - 15_000));
     expect(readout.textContent).toBe(chartLabel(firstBar));
     expect(detailSection.querySelector(".check-detail > .detail-grid")?.textContent).toContain(shortTime(expires));
     const latencySvg = get<SVGSVGElement>("svg.chart-svg", detailSection);

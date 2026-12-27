@@ -24,18 +24,15 @@ import {
 } from "./model";
 
 function History({ trend }: { trend: Trend | null | undefined }) {
-  if (!trend)
-    return (
-      <td colSpan={2} class="recent" data-label="Recent results">
-        {trend === null ? "History unavailable" : "Awaiting history"}
-      </td>
-    );
-  const label = trend.previous ? "Previous · " + trend.label : trend.label;
+  const missing = trend === null ? "History unavailable" : "Awaiting history";
+  const label = trend ? (trend.previous ? "Previous · " : "") + trend.label : missing;
   return (
     <>
-      <td class="recent" data-label="Recent results">
-        {trend.total ? (
+      <td class="recent text-[.85rem] text-soft" data-label="Recent results" colSpan={trend ? undefined : 2}>
+        {trend?.total ? (
           <svg
+            class="h-[22px] w-full stroke-bar"
+            stroke-width="4.4"
             role="img"
             aria-label={label}
             style={{ maxWidth: trend.total * 12 }}
@@ -43,16 +40,18 @@ function History({ trend }: { trend: Trend | null | undefined }) {
             preserveAspectRatio="none">
             <title>{label}</title>
             {trend.up && <path d={trend.up} />}
-            {trend.down && <path class="failed" d={trend.down} />}
+            {trend.down && <path class="stroke-fail" d={trend.down} />}
           </svg>
         ) : (
-          trend.label
+          label
         )}
       </td>
-      <td class="pass-rate" data-label="Pass rate">
-        {trend.previous && <small>Previous </small>}
-        {trend.rate}
-      </td>
+      {trend && (
+        <td class="pass-rate" data-label="Pass rate">
+          {trend.previous && <small class="text-[.82rem]/[1.2] whitespace-nowrap text-muted">Previous </small>}
+          {trend.rate}
+        </td>
+      )}
     </>
   );
 }
@@ -76,25 +75,22 @@ export function renderGroups(
   // Name collisions must stay distinguishable even when filtering or regrouping.
   const names = new Map<string, number>();
   for (const { name } of state.checks) names.set(name, (names.get(name) ?? 0) + 1);
-  function row(check: CheckInfo, hidden: boolean, reported: boolean, http: boolean) {
+  function row(check: CheckInfo, hidden: boolean, http: boolean) {
     const ext = safeHttpUrl(check.link);
     const target = href(check.id);
     const ambiguous = check.name !== check.id && names.get(check.name)! > 1;
     const label = ambiguous ? check.name + " (" + check.id + ")" : check.name;
-    const latest = check.latest;
+    const { latest, kind } = check;
     const trend = recent.limit ? recent.read(check) : undefined;
     const reason =
-      reasonLabel(latest?.reason) || (check.stale && check.kind === "reported" ? "Report or success overdue" : "");
+      reasonLabel(latest?.reason) || (check.stale && kind === "reported" ? "Report or success overdue" : "");
+    const code = latest?.status_code;
     const observation = { "data-version": latest ? latest.source + ":" + latest.checked_at_ms : "" };
     return (
-      <tr
-        key={check.id}
-        data-kind={check.kind}
-        data-check-id={check.id}
-        data-owner={"check:" + check.id}
-        hidden={hidden}>
-        <th scope="row" data-label="Check">
+      <tr key={check.id} data-kind={kind} data-check-id={check.id} data-owner={"check:" + check.id} hidden={hidden}>
+        <th scope="row" data-label="Check" class={ambiguous ? "identity" : undefined}>
           <a
+            class="inline-flex min-w-0 max-w-full items-center gap-[.55rem] align-middle"
             href={target}
             aria-label={ambiguous ? label : undefined}
             aria-current={check.id === state.selection?.id ? "true" : undefined}
@@ -103,10 +99,12 @@ export function renderGroups(
               e.preventDefault();
               select(check.id, target);
             }}>
-            <span>{check.name}</span>
-            <Icon path={checkIcons[check.kind]} />
+            <span class="overflow-hidden text-ellipsis">{check.name}</span>
+            <Icon path={checkIcons[kind]} />
           </a>
-          {ambiguous && <code class="check-id">{check.id}</code>}
+          {ambiguous && (
+            <code class="check-id max-w-1/2 flex-none overflow-hidden text-ellipsis text-muted">{check.id}</code>
+          )}
           <button {...rowToggle(check.id, label)} />
           {recent.limit > 0 && check.group && <small class="check-group">{check.group}</small>}
           {ext && (
@@ -119,21 +117,17 @@ export function renderGroups(
           )}
         </th>
         {!recent.limit && <td data-label="Group">{check.group || "—"}</td>}
-        <td data-label="Type">{kindLabel(check.kind)}</td>
+        <td data-label="Type" class="text-small text-muted">
+          {kindLabel(kind)}
+        </td>
         <td {...observation} class="outcome" data-label="Status">
           <span class="pill" data-tone={checkOutcomeTone(check)}>
             {checkOutcomeLabel(check, state.server?.in_startup_grace)}
           </span>
           {recent.limit > 0 && (
-            <small class="check-reason">
-              {latest?.status_code ? (
-                <>
-                  HTTP {latest.status_code}
-                  {reason && <span> · {reason}</span>}
-                </>
-              ) : (
-                reason
-              )}
+            <small class="check-reason ml-[.45rem] @[50rem]:inline">
+              {code ? `HTTP ${code}` : reason}
+              {code && reason && <span> · {reason}</span>}
             </small>
           )}
         </td>
@@ -148,21 +142,26 @@ export function renderGroups(
               <td
                 {...observation}
                 data-label="HTTP status"
-                data-tone={latest?.outcome === "down" && latest.status_code ? "bad" : undefined}>
-                {latest?.status_code ?? "—"}
+                data-tone={latest?.outcome === "down" && code ? "bad" : undefined}>
+                {code ?? "—"}
               </td>
             )}
           </>
         )}
-        {reported ? (
+        {kind === "reported" ? (
           <td {...observation} data-label="Source">
             {latest?.source ?? "—"}
           </td>
         ) : (
           <td {...observation} data-field="duration" data-label="Duration">
-            {trend?.line.includes("L") && (
-              <svg class="spark" aria-hidden="true" viewBox={`0 0 ${6 * trend.total} 22`} preserveAspectRatio="none">
-                <path d={trend.line} />
+            {trend?.line.includes("L") && !trend.previous && (
+              <svg
+                class="spark float-left hidden h-[22px] w-16 fill-none stroke-bar @[58rem]:block"
+                stroke-width="1.7"
+                aria-hidden="true"
+                viewBox={`0 0 ${6 * trend.total} 22`}
+                preserveAspectRatio="none">
+                <path d={trend.line} vector-effect="non-scaling-stroke" />
               </svg>
             )}
             {probeDuration(latest) ?? "—"}
@@ -173,16 +172,16 @@ export function renderGroups(
   }
   function table(rows: CheckInfo[], id: string) {
     if (filters.focused && rows.findIndex((check) => check.id === filters.focused) >= 10) expanded.add(id);
-    const reported = rows.every((check) => check.kind === "reported");
+    const reports = rows.filter((check) => check.kind === "reported").length;
     const http = rows.some((check) => check.kind === "http" || check.latest?.status_code != null);
     const columns = recent.limit
       ? ["Check", "Type", "Status", "Recent results", "Pass rate"]
       : ["Check", "Group", "Type", "Status", "Reason", ...(http ? ["HTTP status"] : [])];
-    columns.push(reported ? "Source" : "Duration");
+    columns.push(reports === rows.length ? "Source" : reports ? "Duration / Source" : "Duration");
     return (
       <Table
         {...{ columns, rows, id, expanded, attention, refresh }}
-        row={(check, hidden) => row(check, hidden, reported, http)}
+        row={(check, hidden) => row(check, hidden, http)}
       />
     );
   }
@@ -192,7 +191,7 @@ export function renderGroups(
     const all = members.get(key)!;
     const healthy = all.filter((c) => checkGroup(c) === "up").length;
     return (
-      <span class="group-health">
+      <span class="group-health in-[summary]:ml-[.65rem] phone:block">
         {healthy} of {all.length} healthy
       </span>
     );
@@ -217,7 +216,7 @@ export function renderGroups(
                 <h2>Healthy checks by group</h2>
                 {configuredGroups(items).map((g) => (
                   <details key={g.key} data-config-group={g.key}>
-                    <summary data-focus={g.key}>
+                    <summary class="py-[.8rem]" data-focus={g.key}>
                       <span data-owner={g.key}>{g.label}</span> {counts(g.key)}
                     </summary>
                     {table(g.checks, g.key)}
@@ -235,12 +234,15 @@ export function renderGroups(
   render(
     <>
       {state.checks.length > 0 && (
-        <div class="result-tools">
+        <div class="result-tools -mt-[.55rem] mb-[.8rem] gap-[.4rem_.9rem]">
           <span role="status" class="result-count">
             {visible.length} of {state.checks.length} checks
           </span>
-          {recent.limit > 0 && <small>Pass rates exclude skipped results.</small>}
+          {recent.limit > 0 && (
+            <small class="tablet:order-1 tablet:basis-full">Pass rates exclude skipped results.</small>
+          )}
           <select
+            class="ms-auto text-label"
             aria-label="Inventory result window"
             value={String(recent.limit)}
             onChange={(event) => recent.choose(Number(event.currentTarget.value))}>

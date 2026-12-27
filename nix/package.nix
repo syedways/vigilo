@@ -5,6 +5,7 @@
   fetchurl,
   go_1_27,
   bun,
+  tailwindcss_4,
   zstd,
 }:
 let
@@ -34,6 +35,7 @@ let
     fileset = lib.fileset.unions [
       (lib.fileset.difference ../web (lib.fileset.maybeMissing ../web/node_modules))
       ../tools/build-web.ts
+      ../src/server/ui.lis
       ../assets/lookout
     ];
   };
@@ -43,10 +45,11 @@ let
     src = webSource;
     strictDeps = true;
     dontConfigure = true;
-    nativeBuildInputs = [ dashboardBun ];
+    nativeBuildInputs = [ dashboardBun tailwindcss_4 ];
     buildPhase = ''
       runHook preBuild
       test "$(bun --version)" = "${tools.bun}"
+      test "${tailwindcss_4.version}" = "${tools.tailwindcss}"
       mkdir -p web/node_modules/preact
       tar -xzf ${preact} --strip-components=1 -C web/node_modules/preact
       bun run tools/build-web.ts

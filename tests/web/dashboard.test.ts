@@ -30,29 +30,43 @@ function overview(read: () => Overview) {
 }
 
 describe("Overview", () => {
-  for (const selector of ['[data-check-id="api"] a', '[aria-label="Inventory result window"]', '.metrics a[href="/checks?status=up"]', '.metrics a[href="/incidents?state=firing"]']) {
-    it(`moves focus from ${selector} to main when the last check is removed`, async () => {
-      using ui = createDomHarness("overview");
-      ui.main.tabIndex = -1;
-      let checks = [api];
-      const live = ui.start(overview(() => ({ checks })));
-      await live.refresh();
-      const control = ui.get(selector);
-      control.focus();
-      expect(document.activeElement).toBe(control);
-      checks = [];
-      await live.refresh();
-      expect(ui.get("#check-search").closest("[hidden]")).not.toBeNull();
-      expect(document.activeElement).toBe(ui.main);
-    });
-  }
-
-  it("keeps the saved theme in sync across tabs and detaches listeners with the page", () => {
+  it.each([
+    ['[data-check-id="api"] a', "check"],
+    ['[aria-label="Inventory result window"]', "check"],
+    ['.metrics a[href="/checks?status=up"]', "check"],
+    ['.metrics a[href="/incidents?state=firing"]', "check"],
+    ["article a", "incident"],
+    ["#opened-4", "incident"],
+    ["#monitor-summary", "monitor"],
+  ])("moves focus from %s to main when its %s disappears and search is hidden", async (selector, kind) => {
     using ui = createDomHarness("overview");
-    const toggle = document.createElement("button");
-    toggle.className = "theme";
-    toggle.hidden = true;
-    ui.root.prepend(toggle);
+    ui.main.tabIndex = -1;
+    const checks = kind === "check" ? [api] : [];
+    const incidents = kind === "incident" ? [
+      { ...incident, check_name: "backup" },
+      { ...incident, id: 3, check_id: "archive", check_name: "archive" },
+    ] : [];
+    let monitor = kind === "monitor";
+    const read = overview(() => ({ checks, incidents }));
+    const live = ui.start(async path => monitor && path === readinessPath ? jsonResponse(ready) : read(path));
+    await live.refresh();
+    if (kind !== "check") expect(ui.get("#check-search").closest("[hidden]")).not.toBeNull();
+    const control = ui.get(selector);
+    control.focus();
+    expect(document.activeElement).toBe(control);
+    checks.pop();
+    incidents.shift();
+    monitor = false;
+    await live.refresh();
+    expect(ui.get("#check-search").closest("[hidden]")).not.toBeNull();
+    if (kind === "incident") expect(ui.get("article a").textContent).toContain("archive");
+    expect(document.activeElement).toBe(ui.main);
+  });
+
+  it.each(["storage", "pageshow"])("restores the saved theme on %s and detaches listeners with the page", event => {
+    using ui = createDomHarness("overview");
+    ui.root.insertAdjacentHTML("afterbegin", '<button class="theme" hidden></button>');
+    const toggle = ui.get(".theme");
     const controller = new AbortController();
     const root = document.documentElement;
     root.dataset.theme = "light";
@@ -64,7 +78,8 @@ describe("Overview", () => {
       expect(root.dataset.theme).toBe("dark");
       expect(localStorage.getItem("vigilo-theme")).toBe("dark");
       localStorage.setItem("vigilo-theme", "light");
-      window.dispatchEvent(new StorageEvent("storage", { key: "vigilo-theme" }));
+      window.dispatchEvent(event === "storage" ? new StorageEvent(event, { key: "vigilo-theme" })
+        : new window.PageTransitionEvent(event, { persisted: true }));
       expect(root.dataset.theme).toBe("light");
       expect(toggle.title).toBe("Use dark theme");
       controller.abort();
@@ -75,25 +90,6 @@ describe("Overview", () => {
       delete root.dataset.theme;
       localStorage.removeItem("vigilo-theme");
     }
-  });
-
-  it.each(["article a", "#opened-4"])("keeps focus visible when %s disappears without configured checks", async selector => {
-    using ui = createDomHarness("overview");
-    ui.main.tabIndex = -1;
-    const incidents = [
-      { ...incident, check_name: "backup" },
-      { ...incident, id: 3, check_id: "archive", check_name: "archive" },
-    ];
-    const live = ui.start(overview(() => ({ checks: [], incidents })));
-    await live.refresh();
-    expect(ui.get("#check-search").closest("[hidden]")).not.toBeNull();
-    const control = ui.get(selector);
-    control.focus();
-    expect(document.activeElement).toBe(control);
-    incidents.shift();
-    await live.refresh();
-    expect(ui.get("article a").textContent).toContain("archive");
-    expect(document.activeElement).toBe(ui.main);
   });
 
   it("keeps a pending first poll in the connecting state until it succeeds", async () => {

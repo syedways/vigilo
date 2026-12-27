@@ -48,17 +48,16 @@ export function rememberSelection(root: Element) {
       const item = lookup(root, "data-owner", key);
       if (!item) return;
       const candidates = named ? "[data-field]" : tag;
-      const match = unique(
-        [item, ...item.querySelectorAll<HTMLElement>(candidates)].filter(
-          (el) =>
-            (named || el.tagName === tag) &&
-            role(el) === field &&
-            revision(el) === version &&
-            el.closest("[data-owner]") === item &&
-            !el.closest(hidden) &&
-            (date ? el.getAttribute("datetime") === date : el.textContent === text),
-        ),
+      const matches = [item, ...item.querySelectorAll<HTMLElement>(candidates)].filter(
+        (el) =>
+          (named || el.tagName === tag) &&
+          role(el) === field &&
+          revision(el) === version &&
+          el.closest("[data-owner]") === item &&
+          !el.closest(hidden) &&
+          (date ? el.getAttribute("datetime") === date : el.textContent === text),
       );
+      const match = unique(matches);
       if (!match) return;
       // A selected server timestamp includes the offset. Reveal that same text
       // on the matching live row before restoring its exact selection offsets.

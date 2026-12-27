@@ -3,6 +3,7 @@ go = "1.27"
 node = "26.15.0"
 aube = "2.11.3"
 bun = "1.5.0"
+tailwindcss = "4.3.5"
 uv = "0.13.13"
 vacuum = "0.43.0"
 "pypi:schemathesis" = "4.35.2"
@@ -18,6 +19,7 @@ ruff = "0.17.7"
 taplo = "0.10.0"
 
 [tool_alias]
+tailwindcss = "aqua:tailwindlabs/tailwindcss"
 arbitre = "packslip:github.com/jdx/arbitre"
 
 [settings]
@@ -130,6 +132,8 @@ sources = [
   "web/**/*.css",
   "web/**/*.ts",
   "web/**/*.tsx",
+  ".mise/mise.lock",
+  "src/server/ui.lis",
   "tools/build-web.ts",
   "web/bun.lock",
   "web/package.json",

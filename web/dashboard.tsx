@@ -149,8 +149,8 @@ export function initDashboard(doc: Document = document, fetchFn: FetchPage = fet
 
   const incidentsHost = <div data-vigilo-incidents="" />;
   const checkCount = <strong />;
-  const issues = <a href="/checks?status=attention" />;
-  const pendingLink = <a href="/checks?status=pending" />;
+  const issues = <a class="text-bad" href="/checks?status=attention" />;
+  const pendingLink = <a class="text-warn" href="/checks?status=pending" />;
   const allHealthy = <span>All checks healthy</span>;
   const incidentsCount = <strong />;
   const onlineCount = <strong />;
@@ -169,9 +169,9 @@ export function initDashboard(doc: Document = document, fetchFn: FetchPage = fet
   let startMs: number | undefined;
 
   const overview = (
-    <div class="overview">
-      <div class="metrics">
-        <div>
+    <div class="overview stack">
+      <div class="metrics tablet:grid-cols-2 short:py-4">
+        <div class="grow-[1.35] tablet:col-span-full tablet:border-b tablet:border-hair tablet:pb-3">
           <a href="/checks?status=up">Healthy checks</a>
           {checkCount}
           {health}
@@ -181,15 +181,15 @@ export function initDashboard(doc: Document = document, fetchFn: FetchPage = fet
             {pendingLink}
           </span>
         </div>
-        <a href="/incidents?state=firing">
+        <a class="tablet:border-0 tablet:pl-0" href="/incidents?state=firing">
           <span>Open incidents</span>
           {incidentsCount}
           <span>View open incidents</span>
         </a>
         {agentsEl}
       </div>
-      <section class="open-incidents">
-        <div id="open-incidents" class="history-header">
+      <section class="open-incidents panel short:py-4">
+        <div id="open-incidents" class="history-header mb-4">
           <h2>Latest open incidents</h2>
           <a href="/incidents?state=firing">View all</a>
         </div>
@@ -197,7 +197,7 @@ export function initDashboard(doc: Document = document, fetchFn: FetchPage = fet
       </section>
       {groups.toolbar}
       {groups.host}
-      <div class="server-meta">
+      <div class="server-meta text-[.82rem]">
         <span>Server uptime {uptimeEl}</span>
         {started}
       </div>
@@ -242,9 +242,10 @@ export function initDashboard(doc: Document = document, fetchFn: FetchPage = fet
     if (renderedMonitorSummary !== nextSummary || !monitorSummary.childNodes.length) {
       renderedMonitorSummary = nextSummary;
       monitorSummary.replaceChildren(
-        <span class="monitor-heading">
+        <span class="monitor-heading min-w-0">
           <span>Monitor</span> {next.ready ? pill("Ready", "ok") : pill("Not ready", "bad")}
-          {next.dry_run && [" ", pill("Dry run", "warn")]} <span class="monitor-summary">{summaryText}</span>
+          {next.dry_run && [" ", pill("Dry run", "warn")]}{" "}
+          <span class="monitor-summary phone:basis-full">{summaryText}</span>
         </span>,
       );
     }

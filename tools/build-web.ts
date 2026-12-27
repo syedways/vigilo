@@ -1,3 +1,4 @@
+import { $ } from "bun";
 import { mkdir, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 
@@ -27,8 +28,6 @@ await mkdir(targetDir, { recursive: true });
 async function buildEntry(entry: string, outName: string): Promise<void> {
   const result = await Bun.build({
     entrypoints: [join(root, entry)],
-    // The binary serves the artwork and fonts beside the generated bundles.
-    external: ["/assets/*"],
     minify: true,
     target: "browser",
     format: "esm",
@@ -47,4 +46,5 @@ await buildEntry("web/checks.tsx", "checks.js");
 await buildEntry("web/sources.tsx", "sources.js");
 await buildEntry("web/agents.tsx", "agents.js");
 await buildEntry("web/incidents.tsx", "incidents.js");
-await buildEntry("web/styles.css", "app.css");
+const css = await $`tailwindcss --input web/app.css --minify --silent`.cwd(root).text();
+await writeFile(join(targetDir, "app.css"), css.trimEnd() + "\n");
