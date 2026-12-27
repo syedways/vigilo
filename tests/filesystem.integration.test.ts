@@ -3,11 +3,12 @@ import { symlink, utimes, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { temporaryDirectory, runVigilo } from "./fixtures";
 
-function check(args: string[], outcome: string, reason: string, stage: string) {
+function check(args: string[], outcome: string, reason: string, stage: string, ...targets: string[]) {
   const before = Date.now();
   const { stdout, stderr } = runVigilo(["check", ...args], outcome === "healthy" ? 0 : 1);
-  expect(stdout + stderr).not.toContain(args.at(-1)!);
-  if (args.some(arg => arg.includes("private"))) expect(stdout + stderr).not.toContain("private");
+  const output = stdout + stderr;
+  for (const path of [args.at(-1)!, ...targets]) expect(output).not.toContain(path);
+  if ([...args, ...targets].some(arg => arg.includes("private"))) expect(output).not.toContain("private");
   const report = JSON.parse(stdout);
   expect(report).toMatchObject({ check: args[0], outcome, reason, evidence: { stage } });
   expect(report.observed_at_ms).toBeGreaterThanOrEqual(before);
@@ -32,11 +33,11 @@ it("checks regular files without following symlinks or revealing paths", async (
   check([...present, dir.path], "unhealthy", "wrong_type", "file");
   const link = join(dir.path, "link");
   await symlink(file, link);
-  check([...present, link], "unhealthy", "unsafe_path", "file");
+  check([...present, link], "unhealthy", "unsafe_path", "file", file);
   const alias = join(dir.path, "alias");
   await symlink(dir.path, alias);
-  check([...absent, join(alias, "missing")], "unhealthy", "unsafe_path", "file");
-  check(["mount", alias], "unhealthy", "unsafe_path", "mount");
+  check([...absent, join(alias, "missing")], "unhealthy", "unsafe_path", "file", dir.path);
+  check(["mount", alias], "unhealthy", "unsafe_path", "mount", dir.path);
   check(["mount", "--writable", dir.path], "unhealthy", "not_mounted", "mount");
 });
 
