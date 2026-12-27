@@ -1,7 +1,7 @@
 import type { ServerInfo, Tone } from "./model";
 
-export type Connection = { kind: "connecting" | "live" | "unauthorized" } | { kind: "disconnected"; failures: number };
-export type ConnectionState = Connection["kind"] | "paused" | "stale";
+export type Connection = "connecting" | "live" | "unauthorized" | "disconnected";
+export type ConnectionState = Connection | "paused" | "stale";
 
 export const POLL_INTERVAL_MS = 5_000;
 export const STALE_AFTER_MS = 30_000;
@@ -38,34 +38,29 @@ export function currentUptimeMs(clock: UptimeClock, conn: ConnectionState, nowMs
 }
 
 export function nextBackoffMs(failures: number): number {
-  if (failures <= 0) return POLL_INTERVAL_MS;
-  return Math.min(MAX_BACKOFF_MS, POLL_INTERVAL_MS * 2 ** Math.min(failures, 4));
+  return Math.min(MAX_BACKOFF_MS, POLL_INTERVAL_MS * 2 ** Math.max(0, failures));
 }
 
-export function deriveConnectionState(conn: Connection["kind"], paused: boolean, ageMs: number): ConnectionState {
+export function deriveConnectionState(conn: Connection, paused: boolean, ageMs: number): ConnectionState {
   if (conn === "unauthorized") return conn;
   if (paused) return "paused";
   if (conn === "disconnected") return conn;
   return ageMs > STALE_AFTER_MS ? "stale" : conn;
 }
 
-function status(label: string, tone: Tone, banner = "") {
-  return { label, tone, banner };
-}
+const messages = {
+  connecting: ["Connecting", "warn"],
+  live: ["Live", "ok"],
+  paused: ["Paused", "warn"],
+  stale: ["Stale", "warn", "Waiting for fresh data."],
+  disconnected: ["Disconnected", "bad"],
+  unauthorized: ["Sign in required", "bad", "Reload to sign in."],
+} satisfies Record<ConnectionState, [string, Tone, string?]>;
 
 export function selectStatusMessage(state: ConnectionState, failures: number) {
-  switch (state) {
-    case "connecting":
-      return status("Connecting", "warn");
-    case "live":
-      return status("Live", "ok");
-    case "paused":
-      return status("Paused", "warn", failures ? "Refresh failed. Select Refresh to retry." : "");
-    case "stale":
-      return status("Stale", "warn", "Waiting for fresh data.");
-    case "disconnected":
-      return status("Disconnected", "bad", `Connection lost (retry #${failures}). Showing last known state.`);
-    case "unauthorized":
-      return status("Sign in required", "bad", "Reload to sign in.");
-  }
+  const [label, tone, message = ""] = messages[state];
+  let banner = message;
+  if (state === "paused" && failures) banner = "Refresh failed. Select Refresh to retry.";
+  if (state === "disconnected") banner = "Connection lost (retry #" + failures + "). Showing last known state.";
+  return { label, tone, banner };
 }

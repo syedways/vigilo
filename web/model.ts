@@ -248,11 +248,11 @@ function isSummary(value: unknown): value is SampleSummary {
 }
 
 const reportFields = ["check", "source", "run_id", "observed_at_ms", "outcome"];
-const jobFields = [...reportFields, "stage", "exit_status"];
-const localFields = [...reportFields, "collector", "reason", "evidence"];
+const jobFields = ["stage", "exit_status"];
+const localFields = ["collector", "reason", "evidence"];
 
-function onlyFields(value: Record<string, unknown>, fields: string[]) {
-  return Object.keys(value).every((key) => fields.includes(key));
+function onlyFields(value: Record<string, unknown>, fields: string[], common?: string[]) {
+  return Object.keys(value).every((key) => fields.includes(key) || common?.includes(key));
 }
 
 function isSample(value: unknown, id: string): value is Sample {
@@ -316,14 +316,14 @@ export function isReport(result: unknown, source: string, id: string): result is
   if (collector === undefined) {
     const { stage, exit_status } = result;
     if (
-      !onlyFields(result, jobFields) ||
+      !onlyFields(result, jobFields, reportFields) ||
       (stage !== undefined && (!identity(stage) || stage.length > 64)) ||
       (exit_status !== undefined && (!nonnegative(exit_status) || exit_status > 255))
     )
       return false;
     return outcome === "success" || outcome === "failure" || outcome === "skipped";
   }
-  if (!onlyFields(result, localFields) || !identity(cause) || !isCollector(collector)) return false;
+  if (!onlyFields(result, localFields, reportFields) || !identity(cause) || !isCollector(collector)) return false;
   if (outcome === "unavailable")
     return (
       evidence === null &&

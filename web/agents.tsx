@@ -95,8 +95,9 @@ export function initAgents(doc: Document = document, fetchFn: FetchPage = fetch)
   let mounted = false;
   return startLive(doc, fetchFn, {
     popstate,
-    async update(load, signal) {
+    async update(load, signal, beforeCommit) {
       const status = await load("/api/v1/status?view=summary", isStatus);
+      await beforeCommit(signal);
       signal.throwIfAborted();
       const previous = !mounted && rememberInventory(doc, main, "#agent-search");
       if (!mounted) {

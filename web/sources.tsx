@@ -251,8 +251,9 @@ export function initSources(doc: Document = document, fetchFn: FetchPage = fetch
   );
   return startLive(doc, fetchFn, {
     popstate,
-    async update(load, signal) {
+    async update(load, signal, beforeCommit) {
       const body = await load("/api/v1/sources", isSources);
+      await beforeCommit(signal);
       signal.throwIfAborted();
       if (!sources) host.before(toolbar);
       sources = body.sources;

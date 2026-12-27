@@ -5,6 +5,7 @@ import { localTime, relativeTime } from "./time";
 import { h } from "./dom";
 import {
   type Connection,
+  POLL_INTERVAL_MS,
   type ConnectionState,
   deriveConnectionState,
   nextBackoffMs,
@@ -28,15 +29,17 @@ function createLoader(fetchFn: FetchPage, signal: AbortSignal, stopUnauthorized:
     if (!response.ok) throw new Error(`HTTP ${status}`);
     const body: unknown = await response.json();
     signal.throwIfAborted();
-    if (!valid(body)) throw new Error("Invalid monitoring response");
+    if (!valid(body)) throw new Error("Invalid response");
     return body;
   }
   return load;
 }
 
+type BeforeCommit = (signal: AbortSignal) => Promise<void> | undefined;
+
 interface LiveView {
   popstate?(): void;
-  update(load: Load, signal: AbortSignal): Promise<void>;
+  update(load: Load, signal: AbortSignal, beforeCommit: BeforeCommit): Promise<void>;
   unauthorized(): void;
   tick?(state: ConnectionState, nowMs: number, refreshing: boolean): void;
 }
@@ -49,12 +52,12 @@ export function startLive(doc: Document, fetchFn: FetchPage, view: LiveView) {
   if (!liveHost || !bannerHost || !announceHost) return;
 
   let paused = false;
-  let conn: Connection = { kind: "connecting" };
+  let conn: Connection = "connecting";
+  let failures = 0;
   const connectedAt = Date.now();
   let lastOkMs: number | undefined;
   let started = performance.now();
   let ageMs = 0;
-  const failures = () => (conn.kind === "disconnected" ? conn.failures : 0);
   const pillEl = <span class="pill">Connecting</span>;
   const ageLabel = <summary />;
   const updated = <small />;
@@ -97,10 +100,10 @@ export function startLive(doc: Document, fetchFn: FetchPage, view: LiveView) {
     const nowMs = Date.now();
     // the wall clock can go backwards, and the monotonic clock can pause during sleep.
     ageMs = Math.max(ageMs, nowMs - (lastOkMs ?? connectedAt), performance.now() - started);
-    const eff = deriveConnectionState(conn.kind, paused, ageMs);
+    const eff = deriveConnectionState(conn, paused, ageMs);
     view.tick?.(eff, nowMs, refreshing);
-    const { label, tone, banner } = selectStatusMessage(eff, failures());
-    const show = lastOkMs !== undefined && conn.kind !== "unauthorized";
+    const { label, tone, banner } = selectStatusMessage(eff, failures);
+    const show = lastOkMs !== undefined && conn !== "unauthorized";
     freshness.toggleAttribute("hidden", !show);
     if (show) {
       const age = "Updated " + relativeTime(0, ageMs);
@@ -126,36 +129,66 @@ export function startLive(doc: Document, fetchFn: FetchPage, view: LiveView) {
   };
 
   const hidden = () => doc.visibilityState === "hidden";
-  const inactive = () => lifetime.aborted || hidden() || conn.kind === "unauthorized";
+  const inactive = () => lifetime.aborted || hidden() || conn === "unauthorized";
 
   function cancel() {
     refreshing = false;
     inflight?.abort();
     clearTimeout(timer);
-    timer = undefined;
   }
 
   function stopUnauthorized() {
     cancel();
-    conn = { kind: "unauthorized" };
+    endPress();
+    conn = "unauthorized";
+    failures = 0;
     view.unauthorized();
     syncStatusUi();
   }
 
   const loader = (signal: AbortSignal) => createLoader(fetchFn, signal, stopUnauthorized);
 
+  // A refresh can move or replace a pressed link before the browser sends click.
+  // Read and handle access loss immediately, only delay committing the view.
+  let pointer: number | undefined;
+  let held: AbortController | undefined;
+  function endPress() {
+    pointer = undefined;
+    held?.abort();
+    held = undefined;
+  }
+  function release(e: PointerEvent) {
+    if (pointer !== e.pointerId) return;
+    pointer = undefined;
+    setTimeout(() => {
+      if (pointer === undefined) endPress();
+    });
+  }
+  function schedule(delay: number) {
+    if (!paused && !inactive()) timer = setTimeout(() => void poll(), delay);
+  }
+  function beforeCommit(signal: AbortSignal) {
+    // Keep polling during a long press. The next poll supersedes this one.
+    if (!held || signal.aborted) return;
+    if (signal === inflight?.signal) schedule(POLL_INTERVAL_MS);
+    const finished = AbortSignal.any([held.signal, signal]);
+    return new Promise<void>((resolve) => {
+      finished.onabort = () => resolve();
+    });
+  }
+
   async function poll(force = false) {
-    if (inactive()) return;
-    if (!force && paused) return;
+    if (inactive() || (!force && paused)) return;
     cancel();
     inflight = new AbortController();
     refreshing = true;
     const { signal } = inflight;
 
     try {
-      await view.update(loader(signal), signal);
+      await view.update(loader(signal), signal, beforeCommit);
       if (signal.aborted) return;
-      conn = { kind: "live" };
+      conn = "live";
+      failures = 0;
       lastOkMs = Date.now();
       started = performance.now();
       ageMs = 0;
@@ -163,38 +196,59 @@ export function startLive(doc: Document, fetchFn: FetchPage, view: LiveView) {
       pillEl.setAttribute("title", "Updated " + updated.textContent);
     } catch {
       if (signal.aborted) return;
-      conn = { kind: "disconnected", failures: failures() + 1 };
+      conn = "disconnected";
+      failures++;
     }
+    clearTimeout(timer);
     refreshing = false;
     syncStatusUi();
-    if (!paused && !inactive()) timer = setTimeout(() => void poll(), nextBackoffMs(failures()));
+    schedule(nextBackoffMs(failures));
   }
 
   const onVisibility = () => {
     if (hidden()) {
       cancel();
+      endPress();
     } else {
       syncStatusUi();
       void poll();
     }
   };
   const pop = () => {
-    if (conn.kind !== "unauthorized") view.popstate?.();
+    if (conn !== "unauthorized") view.popstate?.();
   };
   const options = { signal: lifetime };
-  doc.defaultView?.addEventListener("popstate", pop, options);
+  const win = doc.defaultView;
+  function listen<K extends keyof WindowEventMap>(name: K, handle: (event: WindowEventMap[K]) => void) {
+    win?.addEventListener(name, handle, options);
+  }
+  listen("pointerdown", (event) => {
+    if (!event.isPrimary || event.button > 1) return;
+    pointer = event.pointerId;
+    held ??= new AbortController();
+  });
+  listen("pointerup", release);
+  listen("pointercancel", release);
+  // The pointer can return after a release outside the window.
+  listen("pointermove", (e) => {
+    if (!e.buttons) release(e);
+  });
+  listen("blur", endPress);
+  listen("popstate", pop);
   doc.addEventListener("visibilitychange", onVisibility, options);
-  doc.addEventListener("click", followRow, options);
-  doc.addEventListener("auxclick", followRow, options);
+  listen("click", followRow);
+  listen("auxclick", followRow);
   const tickTimer = setInterval(syncStatusUi, 1000);
 
-  if (!hidden()) void poll();
-  else syncStatusUi();
+  if (hidden()) syncStatusUi();
+  else void poll();
 
   return {
     loader,
+    beforeCommit,
     refresh: () => poll(true),
     destroy() {
+      endPress();
       lifecycle.abort();
       cancel();
       clearInterval(tickTimer);

@@ -333,7 +333,7 @@ export function initDashboard(doc: Document = document, fetchFn: FetchPage = fet
       state.agents = [];
       main.replaceChildren();
     },
-    async update(load, signal) {
+    async update(load, signal, beforeCommit) {
       const [statusRes, firingRes, readinessRes] = await Promise.allSettled([
         load("/api/v1/status?view=summary", isStatus),
         load("/api/v1/incidents?state=firing&limit=3", isIncidents),
@@ -343,6 +343,7 @@ export function initDashboard(doc: Document = document, fetchFn: FetchPage = fet
           return result;
         }),
       ]);
+      await beforeCommit(signal);
       signal.throwIfAborted();
       if (readinessRes.status === "fulfilled" && readinessRes.value) updateMonitor(readinessRes.value);
       if (statusRes.status === "rejected") throw statusRes.reason;

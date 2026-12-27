@@ -40,6 +40,62 @@ function historyPage(samples: unknown[] = [], next_cursor: string | null = null,
 }
 
 describe("Checks dashboard", () => {
+  it("keeps a pressed check link through recovery until native activation", async () => {
+    using ui = createDomHarness("checks", "http://localhost/checks");
+    const check = tcp("a", "First");
+    let latest = timeout(1);
+    const live = ui.start(async path => {
+      if (path === statusPath) return status([{ ...check, latest }]);
+      if (path === "/api/v1/checks/a") return jsonResponse({ ...check, ...probeSettings, latest });
+      return historyPage([latest]);
+    });
+    await live.refresh();
+    const link = ui.get<HTMLAnchorElement>('tr[data-check-id="a"] th a');
+    const press = { isPrimary: true, pointerId: 8, bubbles: true };
+    link.dispatchEvent(new PointerEvent("pointerdown", press));
+    latest = { ...timeout(2), outcome: "up", reason: null };
+    const poll = live.refresh();
+    await nextTurn();
+    expect(link.isConnected).toBe(true);
+    window.dispatchEvent(new PointerEvent("pointerup", { pointerId: 9 }));
+    await nextTurn();
+    expect(link.isConnected).toBe(true);
+    link.dispatchEvent(new PointerEvent("pointerup", press));
+    await Promise.resolve();
+    expect(link.isConnected).toBe(true);
+    link.click();
+    await poll;
+    await nextTurn();
+    expect(location.search).toBe("?check=a");
+    expect(ui.get(".check-detail h2").textContent).toBe("First");
+    expect(ui.get('[data-group="up"] tr[data-check-id="a"] a').getAttribute("aria-current")).toBe("true");
+  });
+
+  it.each(["pointercancel", "blur", "outside", "denied", "hidden"])("settles a held refresh on %s", async event => {
+    using ui = createDomHarness("checks");
+    let latest = timeout(1);
+    let denied = false;
+    const live = ui.start(async () => denied ? forbidden() : status([{ ...tcp("a"), latest }]));
+    await live.refresh();
+    const link = ui.get('tr[data-check-id="a"] th a');
+    link.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, isPrimary: true }));
+    latest = { ...timeout(2), outcome: "up", reason: null };
+    const poll = live.refresh();
+    await nextTurn();
+    expect(link.isConnected).toBe(true);
+    if (event === "denied") {
+      denied = true;
+      await live.refresh();
+      expect(ui.live.textContent).toContain("Sign in required");
+    } else if (event === "hidden") ui.setVisibility("hidden");
+    else if (event === "blur") window.dispatchEvent(new Event("blur"));
+    else if (event === "outside") window.dispatchEvent(new PointerEvent("pointermove", { buttons: 0 }));
+    else window.dispatchEvent(new PointerEvent("pointercancel"));
+    await poll;
+    expect(link.isConnected).toBe(event === "hidden");
+    expect(!!ui.main.querySelector('[data-group="up"]')).toBe(event !== "hidden" && event !== "denied");
+  });
+
   it("distinguishes literal group names from filter choices even after filtering", async () => {
     using ui = createDomHarness("checks", "http://localhost/checks?by=group");
     const live = ui.start(async () => status([

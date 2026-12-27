@@ -220,6 +220,7 @@ export function initChecks(doc: Document = document, fetchFn: FetchPage = fetch)
         path + "&cursor=" + encodeURIComponent(previous.cursor),
         historyFor(previous.id),
       );
+      await live.beforeCommit(signal);
       signal.throwIfAborted();
       // a poll can advance the first page while its cursor is in flight
       const current = state.selection;
@@ -244,6 +245,7 @@ export function initChecks(doc: Document = document, fetchFn: FetchPage = fetch)
       }
       page = "ready";
     } catch {
+      await live.beforeCommit(signal);
       if (signal.aborted) return;
       page = "failed";
     }
@@ -270,7 +272,7 @@ export function initChecks(doc: Document = document, fetchFn: FetchPage = fetch)
       cancelPage();
       main.replaceChildren(<h1>Checks</h1>);
     },
-    async update(load, signal) {
+    async update(load, signal, beforeCommit) {
       if (retry.isConnected) retry.replaceWith(loading);
       const issued = state.selection;
       const target = issued.id;
@@ -280,6 +282,7 @@ export function initChecks(doc: Document = document, fetchFn: FetchPage = fetch)
         target ? load(path, (body): body is CheckDetail => isDetail(body) && body.id === target, 404) : null,
         target ? load(path + "/history?limit=100", historyFor(target), 404) : null,
       ]);
+      await beforeCommit(signal);
       signal.throwIfAborted();
       const next = prepareBindings(known, status.checks);
       if (detail && history) {

@@ -23,6 +23,23 @@ import {
   snapshot,
 } from "./incident-api";
 
+function statePill(state: Incident["state"]) {
+  return (
+    <span class="pill" data-tone={state === "firing" ? "bad" : "ok"}>
+      {label(state)}
+    </span>
+  );
+}
+
+function attemptLabel(n: Notification) {
+  return (
+    <span class="sr-only">
+      {" "}
+      for {n.destination} on {label(n.event_kind)}
+    </span>
+  );
+}
+
 function incidentDates(item: Incident) {
   const dates = new Map<number, string[]>();
   for (const key of ["opened", "recovered", "last_success", "last_evidence", "next_reminder"] as const) {
@@ -225,6 +242,7 @@ export function initIncidents(doc: Document = document, fetchFn: FetchPage = fet
     try {
       if (!live) return;
       const rows = await readAttempts(live.loader(controller.signal), n);
+      await live.beforeCommit(controller.signal);
       if (controller.signal.aborted) return;
       const selection = rememberSelection(panel);
       panel.replaceChildren(
@@ -249,6 +267,7 @@ export function initIncidents(doc: Document = document, fetchFn: FetchPage = fet
       );
       selection?.();
     } catch {
+      await live?.beforeCommit(controller.signal);
       if (controller.signal.aborted) return;
       const retry = (
         <button
@@ -260,10 +279,7 @@ export function initIncidents(doc: Document = document, fetchFn: FetchPage = fet
             void loadAttempts(n, panel);
           }}>
           Retry loading attempts
-          <span class="sr-only">
-            {" "}
-            for {n.destination} on {label(n.event_kind)}
-          </span>
+          {attemptLabel(n)}
         </button>
       );
       status.setAttribute("data-attempt-error", "");
@@ -302,10 +318,7 @@ export function initIncidents(doc: Document = document, fetchFn: FetchPage = fet
       <div>
         <button type="button" id={id} aria-expanded={String(!!(entry || initial))} onClick={toggle}>
           {action} {count}
-          <span class="sr-only">
-            {" "}
-            for {n.destination} on {label(n.event_kind)}
-          </span>
+          {attemptLabel(n)}
         </button>
         {panel}
       </div>
@@ -398,11 +411,9 @@ export function initIncidents(doc: Document = document, fetchFn: FetchPage = fet
         aria-labelledby="incident-detail">
         <div class="detail-header">
           <h2 id="incident-detail" tabindex="-1">
-            #{item.id} {item.check_name}
+            {incidentTitle(item)}
           </h2>
-          <span class="pill" data-tone={item.state === "firing" ? "bad" : "ok"}>
-            {label(item.state)}
-          </span>
+          {statePill(item.state)}
         </div>
         <p class="detail-id">
           <a id={"incident-check-" + item.id} href={"/checks?q=" + encodeURIComponent(item.check_id)}>
@@ -528,11 +539,7 @@ export function initIncidents(doc: Document = document, fetchFn: FetchPage = fet
                             "incident-detail",
                             pinned === i.id,
                           )}
-                          {!filter && (
-                            <span class="pill" data-tone={i.state === "firing" ? "bad" : "ok"}>
-                              {label(i.state)}
-                            </span>
-                          )}
+                          {!filter && statePill(i.state)}
                         </div>
                         <div data-owner={"evidence:" + i.id + ":" + i.last_evidence_at_ms}>
                           <span data-field="reason">{reasonLabel(i.reason)}</span>
@@ -620,11 +627,12 @@ export function initIncidents(doc: Document = document, fetchFn: FetchPage = fet
       signature = "";
       main.replaceChildren(<h1>Incidents</h1>);
     },
-    async update(load, signal) {
+    async update(load, signal, beforeCommit) {
       if (retry.isConnected) retry.replaceWith(loading);
       let data: Snapshot;
       try {
         const result = await snapshot(load, params, pinned);
+        await beforeCommit(signal);
         if (signal.aborted) return;
         validateOwners(host, result);
         data = result.data;
