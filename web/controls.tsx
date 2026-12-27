@@ -62,13 +62,15 @@ export function limitList(
   (list.closest(".table-scroll") ?? list).after(button);
 }
 
+type FilterOption<T extends string> = [value: T, label: string, count?: HTMLElement];
+
 export function ToggleGroup<T extends string>(props: {
   label: string;
-  options: readonly [T, string][];
+  options: readonly FilterOption<T>[];
   selected: T;
   onChange: (value: T) => void;
 }) {
-  const buttons = props.options.map(([value, label]) => (
+  const buttons = props.options.map(([value, label, count]) => (
     <button
       type="button"
       data-focus={value}
@@ -80,6 +82,7 @@ export function ToggleGroup<T extends string>(props: {
         props.onChange(value);
       }}>
       {label}
+      {count && [" ", count]}
     </button>
   ));
   return (
@@ -109,7 +112,7 @@ export function FilterToolbar<T extends string>(props: {
   placeholder: string;
   label: string;
   groupLabel: string;
-  options: readonly [T, string][];
+  options: readonly FilterOption<T>[];
   initialFilter: T;
   search: string;
   onSearch: (query: string) => void;

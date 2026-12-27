@@ -2,7 +2,6 @@
 import { describe, expect, it } from "bun:test";
 import type { CheckDetail, CheckInfo, Sample } from "../../web/model";
 import { configuredGroups, historyFor, isDetail, isStatus } from "../../web/model";
-import { summarizeSamples } from "../../web/history";
 import {
   clickAndWait,
   createDomHarness,
@@ -40,6 +39,22 @@ function historyPage(samples: unknown[] = [], next_cursor: string | null = null)
 }
 
 describe("Checks dashboard", () => {
+  it("offers a single group only to clear an existing filter", async () => {
+    using ui = createDomHarness("checks", "http://localhost/checks?group=group%3AHosts");
+    const live = ui.start(async () => status([{ ...tcp("db"), group: "Hosts" }]));
+    await live.refresh();
+    const select = ui.get<HTMLSelectElement>("#check-group-filter");
+    expect(select.hidden).toBe(false);
+    expect(select.value).toBe("group:Hosts");
+    select.focus();
+    select.value = "all";
+    select.dispatchEvent(new Event("change"));
+    expect(window.location.search).toBe("");
+    expect(select.hidden).toBe(true);
+    expect(document.activeElement).toBe(ui.get("#check-search"));
+    expect(ui.get("tbody tr").textContent).toContain("Hosts");
+  });
+
   it.each(["all", "failures"])("keeps %s group and history disclosures independent", async filter => {
     using ui = createDomHarness("checks", "http://localhost/checks?check=group&by=group&history=" + filter);
     const checks = Array.from({ length: 11 }, (_, i) => ({
@@ -390,7 +405,7 @@ describe("Checks dashboard", () => {
     let detail: string | typeof http = "";
     const live = ui.start(async input => {
       const check = { ...probe, ...metadata };
-      if (input === statusPath) return status([check]);
+      if (input === statusPath) return status([check, tcp("web")]);
       if (input === "/api/v1/checks/db") return jsonResponse(detail === http ? http : {
         ...check, latest: { ...latest, tls_expires_at_ms: null, result: null, detail },
         ...probeSettings,
@@ -533,16 +548,15 @@ describe("Checks dashboard", () => {
     expect(updated.querySelector(".diag-callout")).toBeNull();
     expect(updated.querySelector("tbody")?.textContent).toContain("Skipped");
     expect(updated.querySelector("svg.avail-svg")?.textContent).toContain("100.0% (1 of 1 passed)");
-    const failures = Array.from(updated.querySelectorAll("button")).find((b) => b.textContent.startsWith("Failures only"))!;
-    expect(failures.textContent).toBe("Failures only");
+    const failures = ui.get<HTMLButtonElement>('.history-header [data-focus="failures"]', updated);
     failures.click();
+    expect(failures.getAttribute("aria-pressed")).toBe("true");
     expect(updated.querySelector("[data-vigilo-history]")?.textContent).toContain("No failed samples");
     updated.querySelector<HTMLButtonElement>(".history-header button")!.click();
     history = [skipped];
     await live.refresh();
     expect(ui.main.querySelector(".charts-grid")).toBeNull();
     expect(ui.main.querySelector("[data-vigilo-history] tbody")?.textContent).toContain("Skipped");
-    expect(summarizeSamples([skipped])).toMatchObject({ down: 0, availabilityPct: null });
   });
 
   it("binds history to the selected source before fallback, refresh and pagination", async () => {

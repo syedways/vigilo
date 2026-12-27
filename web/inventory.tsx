@@ -106,12 +106,13 @@ export function inventory(doc: Document, state: Inventory, select?: (id: string,
 
     syncGroupSelect = (groups) => {
       const hasNamed = groups.some((g) => g.key !== UNGROUPED_KEY);
-      if (!hasNamed && doc.activeElement === groupSelectEl) doc.getElementById("check-search")?.focus();
-      groupSelectEl.hidden = !hasNamed;
       if (groupFilter !== "all" && (!hasNamed || !groups.some((g) => g.key === groupFilter))) {
         groupFilter = "all";
         setFilter(doc, "group", "");
       }
+      const hideFilter = groups.length < 2 && groupFilter === "all";
+      if (hideFilter && doc.activeElement === groupSelectEl) doc.getElementById("check-search")?.focus();
+      groupSelectEl.hidden = hideFilter;
       const sig = JSON.stringify([groups.map((g) => g.key), groupFilter]);
       if (sig === lastGroupSig) return;
       lastGroupSig = sig;

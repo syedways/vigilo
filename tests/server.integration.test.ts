@@ -294,7 +294,7 @@ describe("Server integration", () => {
       expect(checks.body).toContain("<td>Down</td>");
       expect(checks.body).toContain("<td>Unexpected response</td>");
       expect(checks.body).toContain("<td>503</td>");
-      expect(checks.body).toContain("<td>unexpected HTTP status 503</td>");
+      expect(checks.body).not.toContain("unexpected HTTP status 503");
       expect((await request(address, "/checks?check=unknown", { headers })).status).toBe(404);
     });
   }, testTimeoutMs);

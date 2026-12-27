@@ -140,6 +140,21 @@ export function reasonLabel(reason?: string | null): string {
   return isReason(reason) ? REASON_LABELS[reason] : (reason ?? "");
 }
 
+// the reason and status are already visible alongside this field.
+export function probeDetail({
+  reason,
+  status_code,
+  detail,
+}: {
+  reason: string | null;
+  status_code: number | null;
+  detail: string | null;
+}) {
+  return reason === "unexpected_response" && status_code !== null && detail === `unexpected HTTP status ${status_code}`
+    ? null
+    : detail;
+}
+
 export function record(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }

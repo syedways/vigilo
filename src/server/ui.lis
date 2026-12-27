@@ -18,7 +18,7 @@ const PAGE = "<!doctype html>
 <header>
   <div class='brand-nav'>
     <a href='/'>Vigilo</a>
-    <nav aria-label='Main navigation'>
+    <nav aria-label='Main'>
       <a href='/'{{if eq .Title \"Overview\"}} aria-current='page'{{end}}>Overview</a>
       <a href='/checks'{{if eq .Title \"Checks\"}} aria-current='page'{{end}}>Checks</a>
       <a href='/incidents'{{if eq .Title \"Incidents\"}} aria-current='page'{{end}}>Incidents</a>
@@ -195,7 +195,7 @@ fn overdue_probes_field(probes: Slice<string>) -> MonitorField {
   MonitorField {
     label: "Overdue probes",
     field: "overdue-probes",
-    text: f"{probes.length()} overdue",
+    text: strconv.Itoa(probes.length()),
     tone: "bad",
     probes,
     ..,

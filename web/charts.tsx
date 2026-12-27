@@ -17,6 +17,7 @@ import {
   formatTlsExpiry,
   kindLabel,
   outcomeLabel,
+  probeDetail,
   probeDuration,
   reasonLabel,
   safeHttpUrl,
@@ -61,7 +62,7 @@ function HistoryTable({
               sample.status_code ?? "—",
               time(sample.tls_expires_at_ms),
               probeDuration(sample) ?? "—",
-              sample.detail || "—",
+              probeDetail(sample) ?? "—",
             ].map((cell) => (
               <td>{cell}</td>
             ))}
