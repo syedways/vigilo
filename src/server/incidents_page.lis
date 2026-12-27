@@ -26,14 +26,15 @@ const INCIDENTS_CONTENT = "{{define \"content\"}}
 {{if .LatestHref}}<p><a id='latest' href='{{.LatestHref}}'>Latest incidents</a></p>{{end}}
 {{if .Sections}}
   {{range .Sections}}
-    <h2>{{.Heading}}</h2>
+    {{$mixed := not .Filter}}
+    {{if .Heading}}<h2 id='incidents-{{.Filter}}'>{{.Heading}}</h2>{{end}}
     <div class='table-scroll'>
-      <table>
+      <table{{if .Heading}} aria-labelledby='incidents-{{.Filter}}'{{end}}>
         <thead>
           <tr>
             <th scope='col'>ID</th>
             <th scope='col'>Check</th>
-            <th scope='col'>State</th>
+            {{if $mixed}}<th scope='col'>State</th>{{end}}
             <th scope='col'>Reason</th>
             <th scope='col'>Opened</th>
             <th scope='col'>Last success</th>
@@ -47,7 +48,7 @@ const INCIDENTS_CONTENT = "{{define \"content\"}}
           <tr data-owner='incident:{{.Id}}' data-parent='{{.Parent}}'>
             <th scope='row'><a id='incident-{{.Id}}' href='{{.Href}}'{{if eq .Id $.Selected}} aria-current='true'{{end}}>#{{.Id}}</a></th>
             <td>{{.CheckName}}</td>
-            <td>{{.State}}</td>
+            {{if $mixed}}<td>{{.State}}</td>{{end}}
             <td data-owner='evidence:{{.Id}}:{{.EvidenceAt}}' data-field='reason'>{{if .Reason}}{{.Reason}}{{else}}&mdash;{{end}}</td>
             <td>{{template \"stamp\" .OpenedAt}}</td>
             <td>{{template \"stamp\" .LastSuccessAt}}</td>
@@ -373,7 +374,7 @@ fn section_labels(state: string) -> (string, string) {
   match state {
     "firing" => ("Open incidents", "Older open incidents"),
     "recovered" => ("Recovered incidents", "Older recovered incidents"),
-    _ => ("Incidents", "Older incidents"),
+    _ => ("", "Older incidents"),
   }
 }
 
@@ -698,8 +699,11 @@ fn serve_incidents(
   }
 }
 
-fn action_detail_label(reason: Option<string>, detail: Option<string>) -> string {
-  detail.unwrap_or_else(|| reason.unwrap_or(""))
+fn action_detail(status: Option<int>, detail: Option<string>) -> Option<string> {
+  let Some(code) = status else {
+    return detail
+  }
+  detail.filter(|text| text != f"HTTP {code}")
 }
 
 fn transition_summary(item: IncidentTransitionInfo) -> TransitionSummary {
@@ -721,15 +725,16 @@ fn notification_summary(
 ) -> NotificationSummary {
   let mut attempt_rows = raw_attempts.map(|row| {
     let att = attempt_info(row)
+    let detail = action_detail(att.status_code, att.detail)
     AttemptSummary {
       id: att.id,
       number: att.attempt_number,
       attempted_at: format_utc_timestamp(att.attempted_at_ms),
       duration: f"{att.duration_ms}ms",
       outcome: att.outcome,
-      error_code: att.detail.map_or("", |_| att.error_code.unwrap_or("")),
+      error_code: detail.map_or("", |_| att.error_code.unwrap_or("")),
       status_code: att.status_code.map_or("", strconv.Itoa),
-      detail: action_detail_label(att.error_code, att.detail),
+      detail: detail.unwrap_or_else(|| att.error_code.unwrap_or("")),
     }
   })
   slices.Reverse(attempt_rows)
@@ -746,7 +751,7 @@ fn notification_summary(
     attempt_count: item.attempt_count,
     attempts: f"{item.attempt_count}/{item.max_attempts}",
     last_status: item.last_status_code.map_or("", strconv.Itoa),
-    detail: item.last_error.unwrap_or(""),
+    detail: action_detail(item.last_status_code, item.last_error).unwrap_or(""),
     attempt_rows,
   }
 }
@@ -761,7 +766,9 @@ fn automation_summary(item: AutomationInfo) -> AutomationSummary {
       |reason| f"{item.status} ({reason})",
     ),
     status_code: item.status_code.map_or("", strconv.Itoa),
-    detail: action_detail_label(item.error_code, item.detail),
+    detail: action_detail(item.status_code, item.detail).unwrap_or_else(
+      || item.error_code.unwrap_or(""),
+    ),
   }
 }
 

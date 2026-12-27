@@ -100,7 +100,7 @@ function evidence(report: Report) {
   switch (report.collector) {
     case "systemd":
       return [
-        reason,
+        reason !== data.active_state && reason,
         data.load_state,
         data.active_state,
         data.result,
@@ -113,7 +113,7 @@ function evidence(report: Report) {
     case "file":
       return data.modified_at_ms === undefined ? reason : `${reason} modified ${data.modified_at_ms} ms`;
     case "mount":
-      return [data.stage, reason].join(" ");
+      return data.stage === "mount" ? reason : `${data.stage} ${reason}`;
   }
 }
 

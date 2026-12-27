@@ -53,7 +53,7 @@ it("authorizes entire batches and exposes original evidence through sources, che
       expect(fallback).toContain(setting);
     }
     expect((await read("/server")).in_startup_grace).toBe(true);
-    expect(fallback).toContain("<td data-version=''><span>Pending</span></td>");
+    expect(fallback).toContain("<td data-field='outcome' data-version=''><span>Pending</span></td>");
     expect((await request(address, "/sources", admin)).body).toContain("Never seen");
     expect(await post(result)).toBe(204);
     expect(await post(result)).toBe(204);
@@ -102,7 +102,7 @@ it("authorizes entire batches and exposes original evidence through sources, che
     expect(check.latest).toMatchObject({ outcome: "skipped", reason: null, result: next });
     expect((await read("/checks/backup/history")).samples[0]).toEqual(check.latest);
     const skippedPage = (await request(address, "/checks?check=backup", admin)).body;
-    expect(skippedPage).toContain("<td data-version='" + check.latest.source + ":" + check.latest.checked_at_ms + "'><span>Skipped</span></td>");
+    expect(skippedPage).toContain("<td data-field='outcome' data-version='" + check.latest.source + ":" + check.latest.checked_at_ms + "'><span>Skipped</span></td>");
     expect(skippedPage.match(/<td>Skipped<\/td>/g)).toHaveLength(2);
   });
 });
