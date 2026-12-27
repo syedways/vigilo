@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { describe, expect, it } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it, jest, mock } from "bun:test";
 import { type AgentInfo, type CheckInfo, type Sample, type StatusSnapshot, UNGROUPED_KEY } from "../../web/model";
 import { localTime } from "../../web/time";
 import {
@@ -27,6 +27,111 @@ function overview(read: () => Overview) {
     return new Response(null, { status: 404 });
   };
 }
+
+describe("Live timers", () => {
+  const read = overview(() => ({ checks: [backup], incidents: [incident] }));
+
+  beforeEach(() => { jest.useFakeTimers({ now: incident.opened_at_ms }); });
+  afterEach(() => { jest.useRealTimers(); });
+
+  it("waits for visibility, cancels an in-flight poll on hide and stops on teardown", async () => {
+    using ui = createDomHarness("overview");
+    ui.setVisibility("hidden");
+    const polls: AbortSignal[] = [];
+    const live = ui.start(async (path, options) => {
+      if (path === statusPath) polls.push(options.signal!);
+      return read(path);
+    });
+    await live.refresh();
+    expect(jest.getTimerCount()).toBe(0);
+    expect(polls).toHaveLength(0);
+
+    ui.setVisibility("visible");
+    await jest.advanceTimersByTimeAsync(4_999);
+    expect(polls).toHaveLength(1);
+    jest.advanceTimersByTime(1);
+    expect(polls).toHaveLength(2);
+    ui.setVisibility("hidden");
+    expect(polls[1]?.aborted).toBe(true);
+    await jest.advanceTimersByTimeAsync(60_000);
+    expect(polls).toHaveLength(2);
+    expect(jest.getTimerCount()).toBe(0);
+
+    ui.setVisibility("visible");
+    expect(polls).toHaveLength(3);
+    live.destroy();
+    expect(polls[2]?.aborted).toBe(true);
+    ui.setVisibility("hidden");
+    ui.setVisibility("visible");
+    await jest.advanceTimersByTimeAsync(5_000);
+    expect(polls).toHaveLength(3);
+    expect(jest.getTimerCount()).toBe(0);
+  });
+
+  it("catches up timestamps and shows stale data before the first returning poll finishes", async () => {
+    using ui = createDomHarness("overview");
+    ui.start(read);
+    await jest.advanceTimersByTimeAsync(1_000);
+    const opened = ui.get("#opened-4");
+    const age = get(".freshness summary", ui.live);
+    opened.focus();
+    expect(opened.textContent).toBe("1 second ago");
+    ui.setVisibility("hidden");
+    jest.advanceTimersByTime(59_000);
+    expect(opened.textContent).toBe("1 second ago");
+    expect(age.textContent).toBe("Updated 1 second ago");
+
+    ui.setVisibility("visible");
+    expect(opened.textContent).toBe("1 minute ago");
+    expect(age.textContent).toBe("Updated 1 minute ago");
+    expect(get(".pill", ui.live).textContent).toBe("Stale");
+    expect(ui.banner.textContent).toBe("Waiting for fresh data.");
+    expect(ui.get(".server-meta").textContent).toContain("Server uptime 30s");
+    expect(document.activeElement).toBe(opened);
+    await jest.advanceTimersByTimeAsync(1_000);
+    expect(get(".pill", ui.live).textContent).toBe("Live");
+    expect(age.textContent).toBe("Updated 1 second ago");
+    expect(document.activeElement).toBe(opened);
+  });
+
+  it("keeps visible timestamps ticking while paused without restarting polls", async () => {
+    using ui = createDomHarness("overview");
+    const fetch = mock(read);
+    ui.start(fetch);
+    await jest.advanceTimersByTimeAsync(0);
+    const pause = get("button", ui.live);
+    pause.click();
+    fetch.mockClear();
+    ui.setVisibility("hidden");
+    jest.advanceTimersByTime(10_000);
+    expect(jest.getTimerCount()).toBe(0);
+    ui.setVisibility("visible");
+    ui.setVisibility("visible");
+    expect(jest.getTimerCount()).toBe(1);
+    expect(ui.get("#opened-4").textContent).toBe("10 seconds ago");
+    jest.advanceTimersByTime(5_000);
+    expect(ui.get("#opened-4").textContent).toBe("15 seconds ago");
+    expect(get(".pill", ui.live).textContent).toBe("Paused");
+    expect(fetch).not.toHaveBeenCalled();
+    pause.click();
+    expect(fetch).toHaveBeenCalled();
+  });
+
+  it.each([401, 403])("stops timers after a %i and stays stopped on visibility", async status => {
+    using ui = createDomHarness("overview");
+    const fetch = mock(async () => new Response(null, { status }));
+    ui.start(fetch);
+    await jest.advanceTimersByTimeAsync(0);
+    expect(get(".pill", ui.live).textContent).toBe("Sign in required");
+    expect(jest.getTimerCount()).toBe(0);
+    fetch.mockClear();
+    ui.setVisibility("hidden");
+    ui.setVisibility("visible");
+    jest.advanceTimersByTime(5_000);
+    expect(jest.getTimerCount()).toBe(0);
+    expect(fetch).not.toHaveBeenCalled();
+  });
+});
 
 describe("Overview", () => {
   it("keeps a pending first poll in the connecting state until it succeeds", async () => {

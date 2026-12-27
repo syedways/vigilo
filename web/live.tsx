@@ -9,6 +9,7 @@ import {
   deriveConnectionState,
   nextBackoffMs,
   selectStatusMessage,
+  STALE_AFTER_MS,
 } from "./connection";
 import type { Guard } from "./guards";
 
@@ -37,7 +38,7 @@ interface LiveView {
   popstate?(): void;
   update(load: Load, signal: AbortSignal): Promise<void>;
   unauthorized(): void;
-  tick?(state: ConnectionState, nowMs: number): void;
+  tick?(state: ConnectionState, asOfMs: number): void;
 }
 
 export function startLive(doc: Document, fetchFn: FetchPage, view: LiveView) {
@@ -67,7 +68,7 @@ export function startLive(doc: Document, fetchFn: FetchPage, view: LiveView) {
       aria-pressed="false"
       onClick={() => {
         paused = !paused;
-        if (paused) cancel();
+        if (paused) cancelPoll();
         else void poll(true);
         syncStatusUi();
       }}>
@@ -83,7 +84,8 @@ export function startLive(doc: Document, fetchFn: FetchPage, view: LiveView) {
     </button>,
   );
 
-  let timer: ReturnType<typeof setTimeout> | undefined;
+  let pollTimer: ReturnType<typeof setTimeout> | undefined;
+  let tickTimer: ReturnType<typeof setInterval> | undefined;
   let inflight: AbortController | undefined;
   let lastMessage = "";
   const lifecycle = new AbortController();
@@ -91,8 +93,10 @@ export function startLive(doc: Document, fetchFn: FetchPage, view: LiveView) {
 
   const syncStatusUi = () => {
     const nowMs = Date.now();
-    const eff = deriveConnectionState({ paused, conn: conn.kind, sinceMs: lastOkMs ?? connectedAt, nowMs });
-    view.tick?.(eff, nowMs);
+    const sinceMs = lastOkMs ?? connectedAt;
+    const eff = deriveConnectionState({ paused, conn: conn.kind, sinceMs, nowMs });
+    // freeze uptime at the stale boundary even if the tab was hidden when it passed.
+    view.tick?.(eff, eff === "stale" ? sinceMs + STALE_AFTER_MS : nowMs);
     const info = selectStatusMessage(eff, failures());
     const last = lastOkMs;
     const show = last !== undefined && conn.kind !== "unauthorized";
@@ -121,27 +125,22 @@ export function startLive(doc: Document, fetchFn: FetchPage, view: LiveView) {
     }
   };
 
-  function clearTimer() {
-    clearTimeout(timer);
-    timer = undefined;
-  }
+  const inactive = () => lifetime.aborted || doc.visibilityState === "hidden" || conn.kind === "unauthorized";
 
-  const hidden = () => doc.visibilityState === "hidden";
-  const inactive = () => lifetime.aborted || hidden() || conn.kind === "unauthorized";
-
-  function scheduleNext() {
-    clearTimer();
-    if (paused || inactive()) return;
-    timer = setTimeout(() => void poll(), nextBackoffMs(failures()));
-  }
-
-  function cancel() {
+  function cancelPoll() {
     inflight?.abort();
-    clearTimer();
+    clearTimeout(pollTimer);
+    pollTimer = undefined;
+  }
+
+  function suspend() {
+    cancelPoll();
+    clearInterval(tickTimer);
+    tickTimer = undefined;
   }
 
   function stopUnauthorized() {
-    cancel();
+    suspend();
     conn = { kind: "unauthorized" };
     view.unauthorized();
     syncStatusUi();
@@ -150,9 +149,8 @@ export function startLive(doc: Document, fetchFn: FetchPage, view: LiveView) {
   const loader = (signal: AbortSignal) => createLoader(fetchFn, signal, stopUnauthorized);
 
   async function poll(force = false) {
-    if (inactive()) return;
-    if (!force && paused) return;
-    cancel();
+    if (inactive() || (paused && !force)) return;
+    cancelPoll();
     inflight = new AbortController();
     const { signal } = inflight;
 
@@ -168,16 +166,14 @@ export function startLive(doc: Document, fetchFn: FetchPage, view: LiveView) {
       conn = { kind: "disconnected", failures: failures() + 1 };
     }
     syncStatusUi();
-    scheduleNext();
+    if (!paused && !inactive()) pollTimer = setTimeout(() => void poll(), nextBackoffMs(failures()));
   }
 
   const onVisibility = () => {
-    if (hidden()) {
-      cancel();
-    } else {
-      syncStatusUi();
-      void poll();
-    }
+    if (inactive()) return suspend();
+    tickTimer ??= setInterval(syncStatusUi, 1000);
+    syncStatusUi();
+    void poll();
   };
   const pop = () => {
     if (conn.kind !== "unauthorized") view.popstate?.();
@@ -187,18 +183,14 @@ export function startLive(doc: Document, fetchFn: FetchPage, view: LiveView) {
   doc.addEventListener("visibilitychange", onVisibility, options);
   doc.addEventListener("click", followRow, options);
   doc.addEventListener("auxclick", followRow, options);
-  const tickTimer = setInterval(syncStatusUi, 1000);
-
-  if (!hidden()) void poll();
-  else syncStatusUi();
+  onVisibility();
 
   return {
     loader,
     refresh: () => poll(true),
     destroy() {
       lifecycle.abort();
-      cancel();
-      clearInterval(tickTimer);
+      suspend();
     },
   };
 }
