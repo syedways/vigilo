@@ -167,6 +167,10 @@ fn reader_loading_supports_rotation_revocation_and_collision_rejection() -> Resu
   agents["web"] = AgentRegistration { token: secret.Source.File(p_other), .. }
   let assert Err(err) = load_access(Config { agents, ..settings }, "", None)
   assert err.Error().contains("readers and reporters must use distinct tokens")
+
+  os.Remove(p_prev)?
+  let assert Err(missing) = load_access(settings, "", None)
+  assert missing.Error().contains("load previous token for reader ops")
   Ok(())
 }
 
