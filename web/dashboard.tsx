@@ -307,7 +307,7 @@ export function initDashboard(doc: Document = document, fetchFn: FetchPage = fet
           <div class="card-label">
             <div>Opened {relative(item.opened_at_ms, "opened-" + item.id)}</div>
           </div>
-          <small>
+          <small class="col-span-full">
             Check {item.check_id} · Source {item.source}
           </small>
           <button {...rowToggle(String(item.id), incidentTitle(item))} />

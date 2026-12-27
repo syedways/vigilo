@@ -47,9 +47,10 @@ const it = test.extend<{ browser: Browser; dashboard: { page: Page; recover: () 
       // Load a dense history without waiting for scheduler ticks.
       using db = openServerDatabase(dbPath);
       db.run(`WITH RECURSIVE seq(i) AS (VALUES(90) UNION ALL SELECT i-1 FROM seq WHERE i > 1)
-        INSERT INTO check_results(check_name, source, checked_at_ms, duration_ms, outcome, reason, status_code)
+        INSERT INTO check_results(check_name, source, checked_at_ms, duration_ms, outcome, reason, status_code, detail)
         SELECT 'api', 'server', ? - i*1000, i,
-          iif(i = 45, 'down', 'up'), iif(i = 45, 'unexpected_response', NULL), iif(i = 45, 503, 200)
+          iif(i = 3, 'down', 'up'), iif(i = 3, 'unexpected_response', NULL), iif(i = 3, 503, 200),
+          iif(i = 3, 'unexpected HTTP status 503', NULL)
         FROM seq ORDER BY i DESC`, [now]);
       await using page = await browser.newPage({
         baseURL: address, hasTouch: true, viewport: { width: 390, height: 844 }, reducedMotion: "reduce",
@@ -67,6 +68,18 @@ async function visit(page: Page, path: string) {
   await page.goto(path);
   await page.locator('[data-state="live"]').waitFor();
   await page.evaluate(() => document.fonts.ready.then(() => undefined));
+}
+
+async function selectBeforeLoad(page: Page, path: string, api: string, cell: Locator, selected: string) {
+  await page.route(api, async route => {
+    await cell.evaluate((element, text) => {
+      const node = element.firstChild!;
+      const start = node.nodeValue!.indexOf(text);
+      window.getSelection()!.setBaseAndExtent(node, start, node, start + text.length);
+    }, selected).finally(() => route.continue());
+  }, { times: 1 });
+  await visit(page, path);
+  expect(await page.evaluate(() => window.getSelection()?.toString())).toBe(selected);
 }
 
 // Check rendered text bounds, including clipping by a narrower parent cell.
@@ -111,16 +124,28 @@ describe("Embedded dashboard in Chromium", () => {
     }
   }, timeout);
 
+  it("aligns durations when a history request fails in a narrow table", async ({ dashboard: { page } }) => {
+    await page.setViewportSize({ width: 720, height: 844 });
+    await visit(page, "/checks?by=group&q=Edge");
+    await page.route("**/api/v1/checks/api/history?limit=15", route => route.fulfill({ status: 503 }));
+    await page.getByLabel("Inventory result window").selectOption("15");
+    await page.getByText("History unavailable").waitFor();
+    const cells = page.locator('[data-label="Duration"]:visible');
+    const positions = await cells.evaluateAll(items => items.map(item => item.getBoundingClientRect().x));
+    expect(positions).toHaveLength(3);
+    expect(new Set(positions).size).toBe(1);
+  }, timeout);
+
+  it("reveals a selected server diagnostic when the live table hides its column", async ({ dashboard: { page } }) => {
+    const cell = page.locator('[data-field="detail"]').filter({ hasText: "HTTP status 503" });
+    await selectBeforeLoad(page, "/checks?check=api", "**/api/v1/checks/api/history?limit=100", cell, "status 503");
+    expect(await cell.isVisible()).toBe(true);
+    expect(await page.locator("tr").filter({ has: cell }).getByRole("button").getAttribute("aria-expanded")).toBe("true");
+  }, timeout);
+
   it("retains a partial server label selection and keyboard focus through a changed report", async ({ dashboard: { page, recover } }) => {
     const row = page.locator(media);
-    await page.route("**/api/v1/sources", async route => {
-      await row.locator("td").first().evaluate(cell => {
-        const text = cell.firstChild!;
-        window.getSelection()!.setBaseAndExtent(text, 2, text, 7);
-      }).finally(() => route.continue());
-    }, { times: 1 });
-    await visit(page, "/sources");
-    expect(await page.evaluate(() => window.getSelection()?.toString())).toBe("avail");
+    await selectBeforeLoad(page, "/sources", "**/api/v1/sources", row.locator("td").first(), "avail");
     const toggle = row.getByRole("button", { name: "Details for media-volume" });
     await toggle.press("Space");
     await row.getByText("timeout", { exact: true }).waitFor();

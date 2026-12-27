@@ -6,18 +6,13 @@
 :is(.check-detail, .incident-row) > * {
   min-width: 0;
 }
-.check-detail > :is(.detail-header, .diag-callout, .guest-details, .history-section),
-.incident-row > small {
-  grid-column: 1/-1;
-}
 .settings > summary {
   font: 700 1.4rem/1.3 var(--font-heading);
   color: var(--color-ink);
   letter-spacing: -0.04em;
 
   &::marker {
-    color: var(--color-soft);
-    font-size: 0.7em;
+    @apply text-[.7em] text-soft;
   }
 }
 .check-detail dl > div {

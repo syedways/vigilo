@@ -59,9 +59,11 @@ export function rememberSelection(root: Element) {
       );
       const match = unique(matches);
       if (!match) return;
-      // A selected server timestamp includes the offset. Reveal that same text
-      // on the matching live row before restoring its exact selection offsets.
-      if (date && !match.dataset.relative && match.textContent !== text && match.title === text) {
+      // The live table may hide a server field or shorten a timestamp.
+      if (
+        !match.checkVisibility() ||
+        (date && !match.dataset.relative && match.textContent !== text && match.title === text)
+      ) {
         const button = item.querySelector(".row-toggle");
         if (button) expandRow(button, true);
       }

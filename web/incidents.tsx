@@ -403,7 +403,7 @@ export function initIncidents(doc: Document = document, fetchFn: FetchPage = fet
   function incidentEvents(detail: Detail) {
     const { transitions, notifications, automations } = detail;
     return (
-      <div class="incident-events panel">
+      <div class="panel">
         {historySection(
           "transitions",
           "transition_cursor",
@@ -577,7 +577,7 @@ export function initIncidents(doc: Document = document, fetchFn: FetchPage = fet
                             </div>
                           )}
                         </div>
-                        <small>
+                        <small class="col-span-full">
                           Check {i.check_id} · Source {i.source}
                         </small>
                         <button {...rowToggle(parentKey(i), incidentTitle(i))} id={"incident-fields-" + i.id} />

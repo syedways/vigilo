@@ -12,10 +12,7 @@
   @apply relative items-center pr-(--toggle-width);
 }
 .records tbody tr {
-  min-height: 3.25rem;
-}
-.records tbody tr + tr {
-  border-top: var(--rule);
+  @apply min-h-13;
 }
 .records [data-label] {
   padding: 0.48rem clamp(0.3rem, 1cqi, 0.7rem);
@@ -53,9 +50,13 @@
 }
 .records tr:has(.row-toggle[aria-expanded="true"]) {
   grid-template-columns: repeat(auto-fit, minmax(min(12.5rem, 100%), 1fr));
-  @apply items-start bg-subtle py-2;
+  @apply items-start bg-subtle py-2 @max-md:grid-cols-2;
   & > [data-label] {
     @apply col-auto block w-auto max-w-none overflow-visible text-left whitespace-pre-wrap;
+  }
+  & > :is([data-label="Recent results"], [data-label="Latest run"], [data-label="Run ID"]),
+  & > :is([data-label="Evidence"], [data-label="Detail"], .outcome, th) {
+    @apply @max-md:col-span-full;
   }
   & > [data-label]::before {
     content: attr(data-label);
@@ -91,9 +92,6 @@
 .pass-rate {
   line-height: 1.25;
 }
-.recent[colspan] {
-  grid-column: span 2;
-}
 [data-source] h2 + :not(.table-scroll) {
   @apply mt-2 mb-4 text-muted;
 }
@@ -123,15 +121,6 @@
 }
 .records td:is([data-label="Run ID"], [data-label="Latest run"], [data-label="Evidence"]) {
   font: 0.84rem/1.5 var(--font-mono);
-}
-@container (width < 28rem) {
-  .records tr:has(.row-toggle[aria-expanded="true"]) {
-    @apply grid-cols-2;
-    & > :is([data-label="Recent results"], [data-label="Latest run"], [data-label="Run ID"]),
-    & > :is([data-label="Evidence"], [data-label="Detail"], .outcome, th) {
-      grid-column: 1/-1;
-    }
-  }
 }
 @container (width < 23rem) {
   .records .pill {
@@ -163,36 +152,31 @@
     display: none;
   }
 }
-@container (width < 26rem) {
-  .with-history :where(table:has([data-kind="reported"])) :is([data-label="Pass rate"], .recent[colspan]) {
-    display: none;
-  }
+.with-history :where(table:has([data-kind="reported"])) :is([data-label="Pass rate"], .recent[colspan]) {
+  @apply @max-[26rem]:hidden;
 }
-@container (width < 32rem) {
-  [data-vigilo-history] table:has([data-label="HTTP status"]) [data-label="Duration"],
-  :is(.group, [id^="history-"]) [data-label="HTTP status"],
-  :is([data-label="Source"], [data-label="Evidence"]) {
-    display: none;
-  }
+[data-vigilo-history] table:has([data-label="HTTP status"]) [data-label="Duration"],
+:is(.group, [id^="history-"]) [data-label="HTTP status"],
+:is([data-label="Source"], [data-label="Evidence"]) {
+  @apply @max-lg:hidden;
 }
-@container (width < 36rem) {
-  :is(.group, [id^="history-"]) [data-label^="Duration"],
-  .group :where(table:has(th[data-label="Duration / Source"])) [data-label="Source"],
-  [data-label="Observed"] {
-    display: none;
-  }
+:is(.group, [id^="history-"]) [data-label^="Duration"],
+.group :where(table:has(th[data-label="Duration / Source"])) [data-label="Source"],
+[data-label="Observed"] {
+  @apply @max-xl:hidden;
 }
-@container (width < 42rem) {
-  [data-label="Reason"],
-  [data-label="Recent results"]:not([colspan]) {
-    display: none;
-  }
-  .recent[colspan],
-  .pass-rate:has(small) {
-    max-width: 5.2rem;
-  }
+[data-label="Reason"],
+[data-label="Recent results"]:not([colspan]) {
+  @apply @max-2xl:hidden;
+}
+.recent[colspan],
+.pass-rate:has(small) {
+  @apply @max-2xl:max-w-[5.2rem];
 }
 @container (width >= 42rem) {
+  .recent[colspan] {
+    grid-column: span 2;
+  }
   /* Let secondary columns shrink before clipping a check name and its ID. */
   .group .records {
     --result-columns: repeat(2, max-content) minmax(0, var(--detail-width, 22cqi)) repeat(2, max-content);

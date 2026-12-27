@@ -308,7 +308,7 @@ function LatencyChart({ stats }: { stats: SampleStats }) {
         <desc>{latency}. Outlined squares show failures.</desc>
         {series.yTicks.map((tick) => (
           <>
-            <line class="chart-grid stroke-line" stroke-dasharray="3" x1={pad.left} y1={tick.y} x2="100%" y2={tick.y} />
+            <line class="stroke-line" stroke-dasharray="3" x1={pad.left} y1={tick.y} x2="100%" y2={tick.y} />
             <text class="chart-axis" x={pad.left - 6} y={tick.y + 3} text-anchor="end">
               {`${tick.value} ms`}
             </text>
@@ -322,7 +322,7 @@ function LatencyChart({ stats }: { stats: SampleStats }) {
             preserveAspectRatio="none"
             class="overflow-visible fill-none stroke-bar stroke-2"
             stroke-linejoin="round">
-            <path class="chart-line" d={series.linePath} vector-effect="non-scaling-stroke" />
+            <path d={series.linePath} vector-effect="non-scaling-stroke" />
           </svg>
         )}
         {series.points.map((pt, idx) => {
@@ -353,7 +353,7 @@ function LatencyChart({ stats }: { stats: SampleStats }) {
       </svg>
       {readout}
       {stats.down > 0 && (
-        <small class="failure-key order-2 mt-1">
+        <small class="order-2 mt-1">
           <span class="mr-2 inline-block size-[.55rem] border-2 border-fail" />
           Squares show failed probes with measured durations.
         </small>
@@ -499,7 +499,7 @@ export function CheckDetailPanel({
   history(historyFilter);
   const summary = (
     <>
-      <div class="detail-header gap-3 text-[.9rem]">
+      <div class="detail-header col-span-full gap-3 text-[.9rem]">
         <div class="check-identity">
           <h2 id="check-name">{source.name}</h2>
           {source.name !== source.id ? <code class="detail-id">{source.id}</code> : null}
@@ -525,7 +525,7 @@ export function CheckDetailPanel({
       </div>
 
       {messages.length > 0 ? (
-        <div class="diag-callout grid gap-2.5" data-tone={tone} {...observation}>
+        <div class="diag-callout col-span-full grid gap-2.5" data-tone={tone} {...observation}>
           {messages.map((msg) => (
             <p>{msg}</p>
           ))}
@@ -533,7 +533,7 @@ export function CheckDetailPanel({
       ) : null}
 
       {guest && (
-        <section class="guest-details panel">
+        <section class="guest-details panel col-span-full">
           <h3>{`Guest ${guest.name} on ${guest.source}`}</h3>
           <dl class="detail-grid max-w-[45rem]">
             {detailRow(
@@ -637,7 +637,7 @@ export function CheckDetailPanel({
       {facts}
 
       {(samples.length > 0 || page) && (
-        <div data-focus="history" class="history-section panel" tabindex="-1">
+        <div data-focus="history" class="history-section panel col-span-full" tabindex="-1">
           <div class="history-header phone:*:flex-initial">
             <h2>History</h2>
             <ToggleGroup<HistoryFilter>

@@ -15,9 +15,8 @@
 }
 /* This control also appears in charts, outside the inventory toolbar. */
 .filter-group {
-  gap: 0.15rem;
   border: var(--border);
-  @apply max-w-full rounded-lg bg-subtle p-0.75 phone:flex-auto phone:justify-between phone:gap-0;
+  @apply max-w-full gap-[.15rem] rounded-lg bg-subtle p-0.75 phone:flex-auto phone:justify-between phone:gap-0;
   button {
     @apply min-h-8 rounded-md border-transparent bg-transparent px-2 py-1 text-muted wrap-normal;
     @apply hover:text-brand hover:underline phone:min-h-9.5 phone:flex-auto phone:px-1.5 phone:text-small;
@@ -28,11 +27,9 @@
     box-shadow: 0 1px 3px #052f2212;
   }
 }
-@variant phone {
-  [data-vigilo-page="sources"] .filter-group,
-  .filter-group[aria-label="Filter checks by status"] {
-    @apply grid grid-cols-2;
-  }
+[data-vigilo-page="sources"] .filter-group,
+.filter-group[aria-label="Filter checks by status"] {
+  @apply phone:grid phone:grid-cols-2;
 }
 [data-vigilo-monitor]:has([data-tone="bad"]) {
   border-color: var(--color-fail);
@@ -66,10 +63,7 @@
   @apply pl-(--pad) tablet:pl-3;
 }
 :where(.metrics) strong {
-  @apply -order-1 mr-[.1rem] text-[clamp(1.4rem,2.2vw,1.8rem)] text-ink tablet:text-[1.36rem];
-}
-.metrics strong[data-tone] {
-  background: transparent;
+  @apply -order-1 mr-[.1rem] text-[clamp(1.4rem,2.2vw,1.8rem)] text-ink data-tone:bg-transparent tablet:text-[1.36rem];
 }
 .overview .metrics > * > :first-child {
   color: var(--color-ink);
