@@ -657,13 +657,13 @@ fn incident_defaults_silences_and_scoped_readers_parse_strictly() {
   assert maint.checks.equals(["api"])
   assert maint.reason == Some("Upgrade")
   let assert Some(ops) = settings.readers.get("ops")
-  assert ops.primary == secrets.Source.Credential("ops-cur")
-  assert ops.previous == Some(secrets.Source.File("/missing/ops-prev"))
+  assert ops.tokens.primary == secrets.Source.Credential("ops-cur")
+  assert ops.tokens.previous == Some(secrets.Source.File("/missing/ops-prev"))
   assert ops.scopes.equals([
     server.ReadScope.Monitoring,
     server.ReadScope.Incidents,
   ])
-  assert !ops.revoked
+  assert !ops.tokens.revoked
 
   for invalid in [
     "[server]\nauth = 'none'\n[server.incidents]\nfailure_threshold = 0",

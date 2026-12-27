@@ -44,7 +44,7 @@ fn heartbeat_enforces_method_auth_before_body_and_strict_payload() -> Result<(),
   let mut values = headers
   values.Add("Authorization", f"Bearer {raw_token}")
   values.Add("Authorization", f"Bearer {other_token}")
-  assert bearer_identity(tokens, request).is_none()
+  assert bearer_grant(tokens, request).is_none()
 
   let mut recorded: Slice<string> = []
   let configured = Agents {

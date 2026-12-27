@@ -510,6 +510,20 @@ fn validate_query_secrets(
   )
 }
 
+fn token_registration(
+  entry: Fields,
+  prefix: string,
+  revoked: bool,
+) -> Result<server.TokenRegistration, error> {
+  let primary = select_source(entry, "token", f"{prefix}.token")?
+  let previous = select_optional_source(
+    entry,
+    "previous_token",
+    f"{prefix}.previous_token",
+  )?
+  Ok(server.TokenRegistration { primary, previous, revoked })
+}
+
 fn validate_readers(
   inputs: Map<string, ReaderInput>,
   fields: Fields,
@@ -518,16 +532,14 @@ fn validate_readers(
   for (name, reader) in inputs {
     server.validate_reader(name).wrap_err("server.readers")?
     let entry = server_entry(fields, "readers", name)?
-    let primary = select_source(entry, "token", f"server.readers.{name}.token")?
-    let previous = select_optional_source(
+    let tokens = token_registration(
       entry,
-      "previous_token",
-      f"server.readers.{name}.previous_token",
+      f"server.readers.{name}",
+      reader.revoked,
     )?
     let raw_scopes = present(entry, "scopes", reader.scopes)
     let scopes = server.parse_read_scopes(raw_scopes)?
-    let revoked = reader.revoked
-    readers[name] = server.ReaderConfig { primary, previous, scopes, revoked }
+    readers[name] = server.ReaderConfig { tokens, scopes }
   }
   Ok(readers)
 }
@@ -563,22 +575,16 @@ fn validate_agents(
 fn validate_sources(
   inputs: Map<string, SourceInput>,
   fields: Fields,
-) -> Result<Map<string, server.SourceConfig>, error> {
-  let mut sources = Map.new<string, server.SourceConfig>()
+) -> Result<Map<string, server.TokenRegistration>, error> {
+  let mut sources = Map.new<string, server.TokenRegistration>()
   for (name, registration) in inputs {
     agent.validate_source(name).wrap_err("server.sources")?
     let entry = server_entry(fields, "sources", name)?
-    let primary = select_source(entry, "token", f"server.sources.{name}.token")?
-    let previous = select_optional_source(
+    sources[name] = token_registration(
       entry,
-      "previous_token",
-      f"server.sources.{name}.previous_token",
+      f"server.sources.{name}",
+      registration.revoked,
     )?
-    sources[name] = server.SourceConfig {
-      primary,
-      previous,
-      revoked: registration.revoked,
-    }
   }
   Ok(sources)
 }

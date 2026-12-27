@@ -231,7 +231,7 @@ fn serve_results(
   request: mut Ref<http.Request>,
 ) {
   if !allow_method(response, request.Method, "POST") { return }
-  let Some(source) = bearer_identity(tokens, request) else {
+  let Some(source) = bearer_grant(tokens, request) else {
     response.Header().Set("WWW-Authenticate", "Bearer")
     http.Error(response, "unauthorized", http.StatusUnauthorized)
     return

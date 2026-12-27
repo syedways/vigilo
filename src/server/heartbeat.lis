@@ -99,7 +99,7 @@ fn handle_heartbeat(
   let unauthorized = (http.StatusUnauthorized, "unauthorized")
   let bad_request = (http.StatusBadRequest, "invalid heartbeat")
   let configured = agents.ok_or(unauthorized)?
-  let expected_name = bearer_identity(tokens, request).ok_or(unauthorized)?
+  let expected_name = bearer_grant(tokens, request).ok_or(unauthorized)?
   let body = request.Body.ok_or(bad_request)?
   let limited = http.MaxBytesReader(
     response,

@@ -58,11 +58,15 @@ pub fn parse_read_scopes(
   Ok(scopes)
 }
 
-pub struct ReaderConfig {
+pub struct TokenRegistration {
   pub primary: secret.Source,
   pub previous: Option<secret.Source>,
-  pub scopes: Slice<ReadScope>,
   pub revoked: bool,
+}
+
+pub struct ReaderConfig {
+  pub tokens: TokenRegistration,
+  pub scopes: Slice<ReadScope>,
 }
 
 pub struct IncidentSettings {
@@ -235,12 +239,6 @@ pub struct AgentRegistration {
   pub offline_after: time.Duration,
 }
 
-pub struct SourceConfig {
-  pub primary: secret.Source,
-  pub previous: Option<secret.Source>,
-  pub revoked: bool,
-}
-
 pub struct Config {
   pub listen: string,
   pub storage_path: string,
@@ -255,7 +253,7 @@ pub struct Config {
   pub heartbeat: Option<Heartbeat>,
   pub readers: Map<string, ReaderConfig>,
   pub agents: Map<string, AgentRegistration>,
-  pub sources: Map<string, SourceConfig>,
+  pub sources: Map<string, TokenRegistration>,
   pub checks: Map<string, Check>,
   pub silences: Map<string, Silence>,
   pub notifications: Map<string, NotificationConfig>,

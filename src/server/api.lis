@@ -467,7 +467,7 @@ fn serve_monitoring(
   let grant = if admin_ok {
     None
   } else {
-    bearer_reader(access.readers, request)
+    bearer_grant(access.readers, request)
   }
   if !admin_ok && grant.is_none() {
     response.Header().Add("WWW-Authenticate", "Bearer")
