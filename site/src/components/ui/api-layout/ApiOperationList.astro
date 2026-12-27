@@ -27,7 +27,7 @@ const { operations, newTab = false } = Astro.props;
         ]}>{op.label}</div>
         {op.path && (
           <div dir="ltr" class="flex min-w-0 max-w-full items-center gap-2 self-start">
-            <ApiMethodChip method={op.method} display="label" /> <code class="min-w-0 [overflow-wrap:anywhere] font-mono text-xs text-muted-foreground" title={op.path}>{op.path.split("/").map((segment, i) => i ? <><wbr />/{segment}</> : segment)}</code>
+            <ApiMethodChip method={op.method} display="label" /> <code class="min-w-0 [overflow-wrap:anywhere] font-mono text-xs text-muted-foreground">{op.path.split("/").map((segment, i) => i ? <><wbr />/{segment}</> : segment)}</code>
           </div>
         )}
       </a>

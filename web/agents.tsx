@@ -24,10 +24,20 @@ export function initAgents(doc: Document = document, fetchFn: FetchPage = fetch)
   const expanded = new Set<string>();
   const agentsHost = doc.createElement("div");
   agentsHost.dataset.vigiloAgents = "";
+  const options = (["all", ...AGENT_STATUS_ORDER] as const).map((key): [AgentFilter, string, HTMLElement] => [
+    key,
+    key === "all" ? "All" : AGENT_STATUS[key].label,
+    doc.createElement("strong"),
+  ]);
   const renderAgents = () => {
     const { restore } = rememberInventory(doc, agentsHost, "#agent-search");
     const filtered = filterAgents(agents, state.query, state.filter);
     const counts = agentCounts(agents);
+    for (const [key, , count] of options) {
+      count.textContent = String(key === "all" ? agents.length : counts[key]);
+      if (key !== "all" && counts[key]) count.dataset.tone = AGENT_STATUS[key].tone;
+      else delete count.dataset.tone;
+    }
     const row = (agent: AgentInfo, hidden: boolean) => {
       const status = AGENT_STATUS[agentStatus(agent)];
       return (
@@ -52,31 +62,19 @@ export function initAgents(doc: Document = document, fetchFn: FetchPage = fetch)
     };
     filtered.sort((a, b) => Number(a.online) - Number(b.online));
     draw(
-      <>
-        {agents.length > 0 && (
-          <div class="metrics">
-            {AGENT_STATUS_ORDER.map((key) => (
-              <div key={key}>
-                <strong data-tone={counts[key] ? AGENT_STATUS[key].tone : undefined}>{counts[key]}</strong>
-                {AGENT_STATUS[key].label}
-              </div>
-            ))}
-          </div>
-        )}
-        {filtered.length ? (
-          <Table
-            columns={["Agent", "Status", "Last contact"]}
-            rows={filtered}
-            id="agents"
-            expanded={expanded}
-            attention={(a) => !a.online}
-            row={row}
-            refresh={renderAgents}
-          />
-        ) : (
-          <p>{agents.length ? "No agents match the active filter." : "No agents configured."}</p>
-        )}
-      </>,
+      filtered.length ? (
+        <Table
+          columns={["Agent", "Status", "Last contact"]}
+          rows={filtered}
+          id="agents"
+          expanded={expanded}
+          attention={(a) => !a.online}
+          row={row}
+          refresh={renderAgents}
+        />
+      ) : (
+        <p>{agents.length ? "No agents match the active filter." : "No agents configured."}</p>
+      ),
       agentsHost,
     );
     restore();
@@ -88,11 +86,8 @@ export function initAgents(doc: Document = document, fetchFn: FetchPage = fetch)
       id: "agent-search",
       placeholder: "Filter agents by name",
       label: "Search agents",
-      groupLabel: "Filter agents by status",
-      options: [
-        ["all", "All"],
-        ...AGENT_STATUS_ORDER.map((key): [AgentFilter, string] => [key, AGENT_STATUS[key].label]),
-      ],
+      groupLabel: "Filter agents by status (totals for all agents)",
+      options,
     },
     renderAgents,
   );

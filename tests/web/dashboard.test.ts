@@ -56,6 +56,8 @@ describe("Overview", () => {
     const search = ui.get<HTMLInputElement>("#check-search");
     expect(search.value).toBe("backup");
     const link = ui.get<HTMLAnchorElement>('a[href="/agents"]');
+    expect(link.querySelector("strong")?.textContent).toBe("1 / 1");
+    expect(link.textContent).not.toContain("All connected");
     link.focus();
     agents.pop();
     await live.refresh();
@@ -131,7 +133,9 @@ describe("Overview", () => {
       { ...incident, id: 2, check_id: "removed", check_name: "removed" }];
     await live.refresh();
     expect(ui.main.querySelectorAll("article")).toHaveLength(3);
-    expect(ui.get(".metrics a[href*=firing] strong").textContent).toBe("3");
+    const open = ui.get(".metrics a[href*=firing]");
+    expect(open.querySelector("strong")?.textContent).toBe("3");
+    expect(open.textContent.match(/open incidents/gi)).toHaveLength(1);
     const warning = ui.get<HTMLAnchorElement>(".metrics a[href*=attention]");
     warning.focus();
     await live.refresh();
@@ -156,7 +160,8 @@ describe("Overview", () => {
     const check: CheckInfo = {
       id: "db", name: "DB", kind: "tcp", group: "Hosts", link: null, stale: false, latest: { ...sample, outcome: "up" },
     };
-    const live = ui.start(overview(() => ({ checks: [check] })));
+    const other = { ...check, id: "web", name: "Web", group: null, latest: null };
+    const live = ui.start(overview(() => ({ checks: [check, other] })));
     await live.refresh();
     const search = ui.get("#check-search");
     const select = ui.get<HTMLSelectElement>("#check-group-filter");
@@ -165,11 +170,13 @@ describe("Overview", () => {
     await live.refresh();
     expect(ui.main.querySelector("summary")).toBeNull();
     expect(document.activeElement).toBe(search);
+    expect(select.hidden).toBe(false);
     select.focus();
     check.group = null;
     await live.refresh();
     expect(select.hidden).toBe(true);
     expect(document.activeElement).toBe(search);
+    expect(Array.from(ui.main.querySelectorAll("thead th"), cell => cell.textContent)).not.toContain("Group");
   });
 
   it("validates firing evidence before learning a pending check's source", async () => {
@@ -342,6 +349,7 @@ describe("Overview", () => {
       "#4 Backup", "#3 Other", "#2 Third",
     ]);
     expect(ui.main.textContent).toContain("Fourth");
+    expect(ui.main.querySelectorAll('a[href="/incidents?state=firing"]')).toHaveLength(1);
     expect(ui.get(".metrics a[href*=firing] strong").textContent).toBe("More than 3");
   });
 
@@ -437,14 +445,14 @@ describe("Overview", () => {
     expect(ui.main.querySelectorAll("dl")).toHaveLength(0);
     expect(ui.get(".server-meta").textContent).toContain("Server uptime");
     expect(ui.get('a[href="/agents"] strong').textContent).toBe("1 / 2");
-    expect(ui.get('a[href="/agents"]').textContent).toContain("0 offline, 1 never seen");
+    expect(ui.get('a[href="/agents"] span:last-child').textContent).toBe("1 never seen");
     const cells = (id: string) => Array.from(ui.get(`tr[data-check-id="${id}"]`).children, cell => cell.textContent);
     expect(cells("db").slice(0, 5)).toEqual(["Primary DB", "Storage", "TCP", "Down", "Connection failed"]);
-    expect(cells("api")[0]).toBe("Public API Open target");
+    expect(cells("api")).toEqual(["Public API Open target", "HTTP", "Up", "—", "200", "12 ms"]);
 
     const lastUpdate = get(".pill", ui.live).title;
     expect(lastUpdate).toStartWith("Updated ");
-    expect(ui.get(".server-meta span[title]").title).toBe("Started " + localTime(now - 65_000));
+    expect(ui.get(".server-meta").textContent).toContain("Started " + localTime(now - 65_000));
     const lastGood = ui.main.textContent;
     checks = [{ ...healthyApi, name: "Invalid", stale: undefined }];
     await live.refresh();
@@ -491,8 +499,7 @@ describe("Overview", () => {
     button("Healthy").click();
     expect(button("Healthy").getAttribute("aria-pressed")).toBe("true");
     expect(window.location.search).toBe("?status=up");
-    expect(ui.get(".result-count").textContent).toBe("0 of 3 checks");
-    expect(ui.get("p:not(.result-count)").textContent).toBe("No checks match the active filter.");
+    expect(ui.get('[data-vigilo-groups] [role="status"]').textContent).toBe("No checks match the active filter.");
     button("All").click();
 
     const select = ui.get<HTMLSelectElement>("#check-group-filter");
@@ -505,7 +512,15 @@ describe("Overview", () => {
     expect(document.activeElement?.textContent).toBe("Public API");
     const groups = ui.main.querySelectorAll<HTMLElement>("section[data-config-group]");
     expect(Array.from(groups, group => group.dataset.configGroup)).toEqual(keys);
-    expect(ui.get("section[data-config-group] h2").textContent).toBe("Storage");
+    const storage = groups[0]!;
+    const labelledBy = get("table", storage).getAttribute("aria-labelledby");
+    expect(document.getElementById(labelledBy!)?.textContent).toBe("Storage");
+    expect(Array.from(storage.querySelectorAll("thead th"), th => th.textContent)).toEqual([
+      "Check", "Kind", "Latest result", "Reason", "HTTP status", "Duration",
+    ]);
+    expect(Array.from(storage.querySelectorAll("tbody td"), td => td.textContent)).toEqual([
+      "TCP", "Down", "Connection failed", "—", "45 ms",
+    ]);
     const selectGroup = (group: string) => {
       select.value = group;
       select.dispatchEvent(new Event("change"));

@@ -56,8 +56,11 @@ it("checks a normal exit status with or without a checks file or package", async
     for (const status of ["1", "2", "255"]) {
       expect(runVigilo([...args, status]).stdout).toContain("1 unhealthy");
     }
-    for (const invalid of ["", "-1", "256", "2.5", "private"]) {
-      expect(runVigilo([...args, invalid], 1).stderr).not.toContain("private");
+    expect(runVigilo([...args, ""], 1).stderr).toContain("invalid or repeated integration option");
+    for (const invalid of ["-1", "256", "2.5", "private"]) {
+      const rejected = runVigilo([...args, invalid], 1);
+      expect(rejected.stderr).toContain("invalid exit status");
+      expect(rejected.stdout + rejected.stderr).not.toContain(invalid);
     }
   }
   check(saved, pair(request, response), 1);
@@ -70,7 +73,6 @@ it("generates matching requests and validates piped and saved results", async ()
   const generated = runVigilo([...generate, ...config]);
   expect(JSON.parse(generated.stdout)).toEqual(await Bun.file(request).json());
   expect(check(manifest(python)).stdout).toBe("valid manifest\n");
-  expect(check(manifest(python), pair(request, response)).stdout).toBe(healthy);
   await using fixture = await temporaryDirectory();
   const invalid = join(fixture.path, "out-of-range.json");
   const result = await Bun.file(response).json();
@@ -113,7 +115,7 @@ it("selects a check without executing programs, opening inputs or leaking settin
     [...offline, ...config], [...generate, ...config], [...generate, ...first],
     [...offline, ...config, "--check", "unknown"], [...offline, ...second, "--exit-status", "0"],
     [...offline, ...first, "--response", "-"], [...offline, ...second, ...pair(request, response)],
-    [...offline, ...second, "--manifest", manifest(python)], [...offline, "--check", "first", "--exit-status", "0"],
+    [...offline, ...second, "--manifest", manifest(python)],
     [...generate, ...second, "--response", response], [...offline, ...second, "--check", "first"],
   ]) {
     const result = runVigilo(args, 1);
@@ -124,14 +126,27 @@ it("selects a check without executing programs, opening inputs or leaking settin
 });
 
 it("rejects ambiguous flags and mismatched modes", () => {
+  const noConfig = runVigilo([...offline, "--check", "first", "--exit-status", "0"], 1);
+  expect(noConfig.stdout).toBe("");
+  expect(noConfig.stderr).toContain("choose a script check");
   for (const extra of [
-    ["--request", request], ["--response", response], ["--exit-status", "0"],
-    [...pair(request, response), "--exit-status", "0"], ["--manifest", manifest(python)],
-    ["--response", "", "--request", request], ["--run", "private"], ["private"],
+    ["--request", request], ["--response", response], [...pair(request, response), "--exit-status", "0"],
   ]) {
     const result = check(manifest(python), extra, 1);
     expect(result.stdout).toBe("");
-    expect(result.stderr).not.toContain("private");
+    expect(result.stderr).toContain("choose a script check");
+    expect(result.stderr).not.toContain(manifest(python));
+  }
+  const wrongMode = check(manifest(python), ["--exit-status", "0"], 1);
+  expect(wrongMode.stdout).toBe("");
+  expect(wrongMode.stderr).toContain("exit-status collector");
+  for (const extra of [
+    ["--manifest", manifest(python)], ["--response", "", "--request", request], ["--run", "private"], ["private"],
+  ]) {
+    const result = check(manifest(python), extra, 1);
+    expect(result.stdout).toBe("");
+    expect(result.stderr).toContain("invalid or repeated integration option");
+    expect(result.stderr).not.toContain(extra.at(-1)!);
   }
   expect(check("private/missing", [], 1).stderr).not.toContain("private");
 });
