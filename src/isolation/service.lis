@@ -18,6 +18,8 @@ const SERVICE = "org.freedesktop.systemd1.Service"
 
 const UNIT = "org.freedesktop.systemd1.Unit"
 
+const PROPERTIES = "org.freedesktop.DBus.Properties"
+
 // dbus structures use positional fields and exact integer widths.
 pub struct Property {
   pub name: string,
@@ -197,14 +199,85 @@ impl Plan {
   }
 }
 
+// coalesce notifications without blocking the connection's reader. they
+// only prompt a fresh snapshot, never supply the state or invocation.
+struct UnitChanges { pending: Channel<()> }
+
+impl UnitChanges {
+  #[allow(non_snake_case_function)]
+  pub fn DeliverSignal(
+    self,
+    iface: string,
+    member: string,
+    _signal: Ref<dbus.Signal>,
+  ) {
+    if iface != PROPERTIES || member != "PropertiesChanged" { return }
+    select {
+      self.pending.send(()) => (),
+      _ => (),
+    }
+  }
+
+  // closing this launch's private connection drops both registrations.
+  // leave time for a state read even if subscription stalls.
+  fn subscribe(
+    self,
+    bus: Ref<dbus.Conn>,
+    unit: dbus.BusObject,
+    deadline: time.Time,
+  ) -> Option<UnitChanges> {
+    let budget = time.Until(deadline.Add(-GUARD_INTERVAL))
+    if budget <= 0 { return None }
+    let (ctx, cancel) = context.WithTimeout(
+      context.Background(),
+      min(budget, GUARD_INTERVAL),
+    )
+    defer cancel()
+    bus
+      .AddMatchSignalContext(
+        ctx,
+        dbus.WithMatchSender(BUS),
+        dbus.WithMatchObjectPath(unit.Path()),
+        dbus.WithMatchInterface(PROPERTIES),
+        dbus.WithMatchMember("PropertiesChanged"),
+        dbus.WithMatchArg(0, UNIT),
+      )
+      .ok()?
+    manager_call(ctx, bus, "Subscribe", []).ok()?.Store().ok()?
+    Some(self)
+  }
+
+  fn changed(self, delay: time.Duration) -> bool {
+    select {
+      match self.pending.receive() {
+        Some(_) => true,
+        None => false,
+      },
+      match time.After(delay).receive() {
+        Some(_) => false,
+        None => false,
+      },
+    }
+  }
+}
+
 fn manager(
   bus: Ref<dbus.Conn>,
   method: string,
   args: Slice<Unknown>,
 ) -> Result<mut Ref<dbus.Call>, error> {
-  let object = bus.Object(BUS, dbus.ObjectPath("/org/freedesktop/systemd1"))
   let (ctx, cancel) = context.WithTimeout(context.Background(), 5 * time.Second)
   defer cancel()
+  manager_call(ctx, bus, method, args)
+}
+
+fn manager_call(
+  ctx: context.Context,
+  bus: Ref<dbus.Conn>,
+  method: string,
+  args: Slice<Unknown>,
+) -> Result<mut Ref<dbus.Call>, error> {
+  let object = bus.Object(BUS, dbus.ObjectPath("/org/freedesktop/systemd1"))
   object
     .CallWithContext(ctx, MANAGER + method, dbus.Flags(0), args...)
     .ok_or_else(|| errors.New("manager unreachable"))
@@ -240,12 +313,7 @@ fn attributes(
   defer cancel()
   let mut values = Map.new<string, dbus.Variant>()
   let call = unit
-    .CallWithContext(
-      ctx,
-      "org.freedesktop.DBus.Properties.GetAll",
-      dbus.Flags(0),
-      iface,
-    )
+    .CallWithContext(ctx, PROPERTIES + ".GetAll", dbus.Flags(0), iface)
     .ok_or_else(|| errors.New("unit unreachable"))?
   call.Store(&values)?
   Ok(values)
