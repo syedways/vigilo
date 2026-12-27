@@ -534,8 +534,15 @@ fn monitoring_read(
           return Err(ApiError.Invalid)
         }
       }
-      let samples = check_samples(handler.history, ctx)?
-      let contacts = agent_contacts(handler.agents, ctx)?
+      let (samples, contacts) = match (summary, handler.history) {
+        (true, Some(history)) if !history.check_ids.is_empty() => history
+          .load_summary(ctx, handler.summary, handler.agents.is_some())
+          .map_err(storage_unavailable)?,
+        _ => (
+          check_samples(handler.history, ctx)?,
+          agent_contacts(handler.agents, ctx)?,
+        ),
+      }
       // a heartbeat can land during the reads. evaluate all rows at one time afterward.
       let now = clock()
       let server = server_info(handler.overview, now)

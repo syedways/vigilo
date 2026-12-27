@@ -344,6 +344,11 @@ fn latest_samples_use_insertion_order_within_retention() -> Result<(), error> {
   assert latest["b"].status_code.is_none()
   let single = latest_samples(db, ctx, ["a"])?
   assert single.get("a") == latest.get("a")
+  let reader = new_summary_reader()
+  let probes = reader.probes(db, ctx, ["pending", "a", "expired", "b"])?
+  assert probes.get("a") == latest.get("a")
+  assert probes.get("b") == latest.get("b")
+  assert probes.length() == 2
 
   let (canceled, cancel) = context.WithCancel(ctx)
   cancel()
@@ -352,6 +357,11 @@ fn latest_samples_use_insertion_order_within_retention() -> Result<(), error> {
     "UPDATE check_results SET result = 'invalid' WHERE check_name = 'b'",
   )?
   assert latest_samples(db, ctx, ["a", "b"]).is_err()
+  assert reader.probes(db, ctx, ["a", "b"]).is_err()
+  let _ = db.Exec(
+    "UPDATE check_results SET tls_expires_at_ms = 'invalid' WHERE check_name = 'a'",
+  )?
+  assert reader.probes(db, ctx, ["a"]).is_err()
   Ok(())
 }
 

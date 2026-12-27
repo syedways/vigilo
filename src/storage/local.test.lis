@@ -249,6 +249,8 @@ fn verify_delayed_contact(
   assert !freshness.missing && freshness.stale
   assert state.last_success_at_ms == None
   let assert Some(sample) = state.sample(job.source)
+  let assert Some(summary) = state.summary(job.source)
+  assert summary == Sample { result: None, detail: None, ..sample }
   if outcome == "healthy" {
     assert sample.reason == Some("stale_success")
     assert sample.checked_at_ms == START_MS + 1500

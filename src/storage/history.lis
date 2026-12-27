@@ -152,16 +152,38 @@ pub fn latest_samples(
   ctx: context.Context,
   names: Slice<string>,
 ) -> Result<mut Map<string, Sample>, error> {
+  latest_rows(db, ctx, names, SAMPLE_COLUMNS)
+}
+
+impl SummaryReader {
+  pub fn probes(
+    self,
+    db: Reader,
+    ctx: context.Context,
+    names: Slice<string>,
+  ) -> Result<mut Map<string, Sample>, error> {
+    // skip the detail text, but still check the timestamp and any stored report.
+    let columns = "source, checked_at_ms, duration_ms, outcome, reason, status_code, tls_expires_at_ms, NULL, result"
+    latest_rows(db, ctx, names, columns)
+  }
+}
+
+fn latest_rows(
+  db: Reader,
+  ctx: context.Context,
+  names: Slice<string>,
+  columns: string,
+) -> Result<mut Map<string, Sample>, error> {
   let mut samples = Map.new<string, Sample>()
   let (query, arg) = match names {
     [] => return Ok(samples),
     [name] => (
-      f"SELECT check_name, {SAMPLE_COLUMNS} FROM check_results
+      f"SELECT check_name, {columns} FROM check_results
         WHERE check_name = ? AND checked_at_ms >= ? ORDER BY id DESC LIMIT 1",
       name,
     ),
     _ => (
-      f"SELECT check_name, {SAMPLE_COLUMNS}
+      f"SELECT check_name, {columns}
         FROM json_each(?) AS names
         JOIN check_results AS sample ON sample.id = (
           SELECT id FROM check_results

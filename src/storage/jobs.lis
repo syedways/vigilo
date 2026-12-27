@@ -3,6 +3,7 @@ import "go:context"
 import "go:crypto/sha256"
 import "go:database/sql"
 import "go:encoding/json"
+import "go:sync"
 
 import "agent"
 
@@ -140,6 +141,18 @@ impl JobState {
   }
 
   pub fn sample(self, source: string) -> Option<Sample> {
+    self.project_sample(source, job_sample)
+  }
+
+  pub fn summary(self, source: string) -> Option<Sample> {
+    self.project_sample(source, job_summary)
+  }
+
+  fn project_sample(
+    self,
+    source: string,
+    project: fn(agent.Report) -> Sample,
+  ) -> Option<Sample> {
     if self.overdue.missing || self.overdue.stale {
       let DeadlineFailure { at_ms, reason } = self.deadline?
       let show_deadline = self.latest.map_or(true, |last| {
@@ -149,48 +162,48 @@ impl JobState {
       })
       if show_deadline { return Some(deadline_sample(source, reason, at_ms)) }
     }
-    self.latest.map(job_sample)
+    self.latest.map(project)
+  }
+}
+
+fn job_summary(result: agent.Report) -> Sample {
+  let (outcome, reason) = match result.data.verdict() {
+    agent.Verdict.Success => ("up", None),
+    agent.Verdict.Skipped => ("skipped", None),
+    agent.Verdict.Failure => {
+      let reason = match result.data {
+        agent.ReportData.Job { .. } => "job_failed",
+        local => match local.status() {
+          ("unavailable", _) => "local_unavailable",
+          _ => "local_unhealthy",
+        },
+      }
+      ("down", Some(reason))
+    },
+  }
+  Sample {
+    source: result.source,
+    checked_at_ms: result.observed_at_ms,
+    outcome,
+    reason,
+    ..,
   }
 }
 
 fn job_sample(result: agent.Report) -> Sample {
-  let mut sample = Sample {
-    source: result.source,
-    checked_at_ms: result.observed_at_ms,
-    outcome: "up",
-    result: Some(result),
-    ..,
-  }
-  match result.data {
-    agent.ReportData.Job { outcome, stage, exit_status } => {
-      if outcome == "success" { return sample }
-      sample.outcome = "down"
-      if outcome == "skipped" {
-        sample.outcome = "skipped"
-      } else {
-        sample.reason = Some("job_failed")
-      }
+  let detail = match result.data {
+    agent.ReportData.Job { outcome: "success", .. } => None,
+    agent.ReportData.Job { stage, exit_status, .. } => {
       let mut detail = f"run {result.run_id}"
       if !stage.is_empty() { detail = f"{detail}, stage {stage}" }
       if let Some(status) = exit_status { detail = f"{detail}, exit {status}" }
-      sample.detail = Some(detail)
+      Some(detail)
     },
-    local => {
-      sample.detail = Some(
-        f"{local.collector()} · {local.evidence()} · run {result.run_id}",
-      )
-      if local.verdict() == agent.Verdict.Success { return sample }
-      sample.outcome = "down"
-      let (outcome, _) = local.status()
-      let reason = if outcome == "unavailable" {
-        "local_unavailable"
-      } else {
-        "local_unhealthy"
-      }
-      sample.reason = Some(reason)
-    },
+    local => Some(
+      f"{local.collector()} · {local.evidence()} · run {result.run_id}",
+    ),
   }
-  sample
+  Sample { result: Some(result), detail, ..job_summary(result) }
 }
 
 fn deadline_sample(source: string, reason: string, now: int64) -> Sample {
@@ -206,7 +219,35 @@ fn deadline_sample(source: string, reason: string, now: int64) -> Sample {
 const SELECT_JOBS = "SELECT check_name, registered_at_ms, processed_at_ms, received_at_ms, last_success_at_ms, latest, pending_before_success, missing, stale, deadline_at_ms, deadline_reason, ignore_through_ms
     FROM check_registrations"
 
-fn scan_job(row: mut RowScanner) -> Result<JobState, error> {
+// keep at most one validated report per configured check. every other column,
+// including both deadline clocks, is read from the current snapshot.
+pub struct SummaryReader {
+  decode: fn(string, string) -> Result<agent.Report, error>,
+}
+
+pub fn new_summary_reader() -> SummaryReader {
+  let mut lock = sync.Mutex { .. }
+  let mut reports = Map.new<string, (string, agent.Report)>()
+  SummaryReader {
+    decode: |id, raw| {
+      lock.Lock()
+      let previous = reports.get(id)
+      lock.Unlock()
+      if let Some((saved, report)) = previous {
+        if saved == raw { return Ok(report) }
+      }
+      let report = agent.stored_report(raw.bytes())?
+      lock.Lock()
+      reports[id] = (raw, report)
+      lock.Unlock()
+      Ok(report)
+    },
+  }
+}
+
+fn job_scanner(
+  summary: Option<SummaryReader>,
+) -> fn(mut RowScanner) -> Result<JobState, error> {
   let mut check_name = ""
   let mut registered_at_ms: int64 = 0
   let mut processed_at_ms: int64 = 0
@@ -219,7 +260,7 @@ fn scan_job(row: mut RowScanner) -> Result<JobState, error> {
   let mut at: sql.Null<int64> = sql.Null { .. }
   let mut reason: sql.Null<string> = sql.Null { .. }
   let mut cutoff: sql.Null<int64> = sql.Null { .. }
-  row.Scan(
+  let fields: mut Slice<mut Unknown> = [
     &check_name,
     &registered_at_ms,
     &processed_at_ms,
@@ -232,24 +273,33 @@ fn scan_job(row: mut RowScanner) -> Result<JobState, error> {
     &at,
     &reason,
     &cutoff,
-  )?
-  Ok(
-    JobState {
-      check_name,
-      registered_at_ms,
-      processed_at_ms,
-      received_at_ms: from_sql_null(received),
-      last_success_at_ms: from_sql_null(success),
-      latest: decode_result(latest)?,
-      pending_before_success,
-      overdue: Overdue { missing, stale },
-      deadline: from_sql_null(at).map(|at_ms| DeadlineFailure {
-        at_ms,
-        reason: reason.V,
-      }),
-      ignore_through_ms: from_sql_null(cutoff),
-    },
-  )
+  ]
+  |row| {
+    row.Scan(fields...)?
+    let report = match summary {
+      Some(reader) if latest.Valid => Some(
+        (reader.decode)(check_name, latest.V)?,
+      ),
+      _ => decode_result(latest)?,
+    }
+    Ok(
+      JobState {
+        check_name,
+        registered_at_ms,
+        processed_at_ms,
+        received_at_ms: from_sql_null(received),
+        last_success_at_ms: from_sql_null(success),
+        latest: report,
+        pending_before_success,
+        overdue: Overdue { missing, stale },
+        deadline: from_sql_null(at).map(|at_ms| DeadlineFailure {
+          at_ms,
+          reason: reason.V,
+        }),
+        ignore_through_ms: from_sql_null(cutoff),
+      },
+    )
+  }
 }
 
 pub fn register_checks(
@@ -346,7 +396,7 @@ fn read_job_state(
 ) -> Result<JobState, error> {
   let query = f"{SELECT_JOBS} WHERE check_name = ? AND source = ?"
   let mut row = db.QueryRowContext(ctx, query, id, source)
-  scan_job(row)
+  job_scanner(None)(row)
 }
 
 // one statement gives every check the same view of a committed batch.
@@ -355,13 +405,34 @@ pub fn read_job_states(
   ctx: context.Context,
   ids: Slice<string>,
 ) -> Result<Map<string, JobState>, error> {
+  read_jobs(db, ctx, ids, None)
+}
+
+impl SummaryReader {
+  pub fn jobs(
+    self,
+    db: Reader,
+    ctx: context.Context,
+    ids: Slice<string>,
+  ) -> Result<Map<string, JobState>, error> {
+    read_jobs(db, ctx, ids, Some(self))
+  }
+}
+
+fn read_jobs(
+  db: Reader,
+  ctx: context.Context,
+  ids: Slice<string>,
+  summary: Option<SummaryReader>,
+) -> Result<Map<string, JobState>, error> {
   let mut states = Map.new<string, JobState>()
   if ids.is_empty() { return Ok(states) }
   let query = f"{SELECT_JOBS} WHERE check_name IN (SELECT value FROM json_each(?))"
   let mut rows = db.QueryContext(ctx, query, json.Marshal(ids)? as string)?
   defer rows.Close()
+  let scan = job_scanner(summary)
   while rows.Next() {
-    let state = scan_job(rows)?
+    let state = scan(rows)?
     states[state.check_name] = state
   }
   if let Some(err) = rows.Err() { return Err(err) }

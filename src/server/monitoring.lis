@@ -55,6 +55,7 @@ struct CheckSamples {
   probes: Map<string, storage.Sample>,
   jobs: Map<string, storage.JobState>,
   selected: Slice<storage.Sample>,
+  summary: bool,
 }
 
 impl History {
@@ -85,19 +86,14 @@ impl History {
     Ok(checks)
   }
 
-  fn load(
+  fn split_checks(
     self,
-    ctx: context.Context,
     ids: Slice<string>,
     selected: Option<string>,
-  ) -> Result<CheckSamples, error> {
+  ) -> (Slice<string>, Slice<string>, Option<string>) {
     let mut selected_probe = None
     let mut native = Slice.new<string>()
     let mut reported = Slice.new<string>()
-    let samples = match selected {
-      Some(id) => check_history(self, ctx, id)?,
-      None => [],
-    }
     for id in ids {
       let Some(check) = self.checks.get(id) else {
         continue
@@ -108,12 +104,46 @@ impl History {
         _ => native = native.append(id),
       }
     }
+    (native, reported, selected_probe)
+  }
+
+  fn load(
+    self,
+    ctx: context.Context,
+    ids: Slice<string>,
+    selected: Option<string>,
+  ) -> Result<CheckSamples, error> {
+    let samples = match selected {
+      Some(id) => check_history(self, ctx, id)?,
+      None => [],
+    }
+    let (native, reported, selected_probe) = self.split_checks(ids, selected)
     let mut probes = storage.latest_samples(self.db, ctx, native)?
     if let (Some(id), [sample, ..]) = (selected_probe, samples) {
       probes[id] = sample
     }
     let jobs = storage.read_job_states(self.db, ctx, reported)?
-    Ok(CheckSamples { probes, jobs, selected: samples })
+    Ok(CheckSamples { probes, jobs, selected: samples, summary: false })
+  }
+
+  fn load_summary(
+    self,
+    ctx: context.Context,
+    reader: storage.SummaryReader,
+    with_agents: bool,
+  ) -> Result<(CheckSamples, Map<string, time.Time>), error> {
+    let (native, reported, _) = self.split_checks(self.check_ids, None)
+    let options = sql.TxOptions { ReadOnly: true, .. }
+    let mut tx = self.db.BeginTx(ctx, Some(&options))?
+    defer tx.Rollback()
+    let probes = reader.probes(tx, ctx, native)?
+    let jobs = reader.jobs(tx, ctx, reported)?
+    let contacts = if with_agents {
+      storage.contacts(tx, ctx)?
+    } else {
+      Map.new()
+    }
+    Ok((CheckSamples { probes, jobs, summary: true, .. }, contacts))
   }
 
   fn current(
@@ -126,7 +156,12 @@ impl History {
     if let Probe.Reported { source, deadlines, .. } = check.probe {
       let state = registered_job(samples.jobs, id)?
       let freshness = state.freshness(deadlines, now.UnixMilli())
-      return Ok((state.sample(source), freshness.missing || freshness.stale))
+      let latest = if samples.summary {
+        state.summary(source)
+      } else {
+        state.sample(source)
+      }
+      return Ok((latest, freshness.missing || freshness.stale))
     }
     let latest = samples.probes.get(id)
     let first_due = self.started_at

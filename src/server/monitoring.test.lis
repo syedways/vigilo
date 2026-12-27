@@ -297,6 +297,119 @@ fn sources_share_one_snapshot_and_keep_empty_registrations() -> Result<(), error
 }
 
 #[test]
+fn status_summary_pins_evidence_and_checks_freshness_after_reads() -> Result<(), error> {
+  let dir = os.MkdirTemp("", "vigilo-summary-")?
+  defer {
+    let _ = os.RemoveAll(dir)
+  }
+  let mut db = open_test_db(dir)?
+  defer db.Close()
+  let mut writer = open_test_db(dir)?
+  defer writer.Close()
+  let ctx = context.Background()
+  let start = time.UnixMilli(4102444800000)
+  let due = start.Add(time.Second)
+  let mut now = start
+  let _ = db.Exec(
+    "INSERT INTO check_results(check_name,source,checked_at_ms,duration_ms,outcome,status_code)
+     VALUES ('api','server',4102444800000,7,'up',200);
+     INSERT INTO check_registrations(check_name,source,registered_at_ms)
+     VALUES ('backup','host',4102444800000)",
+  )?
+  let mut checks = Map.new<string, Check>()
+  checks["api"] = Check {
+    probe: Probe.Http { url: "https://example.test", .. },
+    interval: 500 * time.Millisecond,
+    ..,
+  }
+  let deadlines = storage.Deadlines { report_ms: Some(1000), .. }
+  checks["backup"] = Check {
+    probe: Probe.Reported { source: "host", deadlines, collector: "" },
+    ..,
+  }
+  let pinned = ReportingDatabase {
+    Database: db,
+    after_read: || {
+      if now == due { return Ok(()) }
+      let _ = writer.Exec(
+        "UPDATE check_registrations SET latest =
+          '{\"source\":\"host\",\"check\":\"backup\",\"run_id\":\"new\",\"observed_at_ms\":4102444801000,\"outcome\":\"success\"}';
+         UPDATE check_results SET duration_ms = 9;
+         INSERT INTO agent_contacts(name,contacted_at_ns) VALUES ('host',4102444801000000000)",
+      )?
+      now = due
+      Ok(())
+    },
+  }
+  let mut handler = new_handler_at(Auth.Disabled, start, 0)?
+  handler.history = Some(
+    History { db: pinned, checks, check_ids: ["backup", "api"], .. },
+  )
+  handler.agents = Some(
+    Agents {
+      names: ["host"],
+      registrations: Map.new(),
+      record: |_, _| Ok(()),
+      contacts: |c| storage.contacts(db, c),
+    },
+  )
+  let assert Some((route, _)) = read_route(
+    handler.read_routes,
+    "/api/v1/status",
+  )
+  let req = ReadRequest { route, query: "view=summary", .. }
+  let read = |c| monitoring_read(handler, (handler.access)(), c, req, || now)
+  let assert Ok(first) = read(ctx)
+  let assert Some(before) = assert_type<StatusSnapshot<SampleSummary>>(first)
+  assert before.captured_at_ms == due.UnixMilli()
+  let assert [job, probe] = before.checks
+  assert job.id == "backup" && job.latest.is_none() && job.stale
+  assert !probe.stale && probe.latest.map(|s| s.duration_ms) == Some(7 as int64)
+  let assert [agent] = before.agents
+  assert agent.last_contact_ms.is_none()
+
+  let assert Ok(next) = read(ctx)
+  let assert Some(after) = assert_type<StatusSnapshot<SampleSummary>>(next)
+  let assert [reported, updated] = after.checks
+  assert !reported.stale && reported.latest.map(|s| s.outcome) == Some("up")
+  assert updated.latest.map(|s| s.duration_ms) == Some(9 as int64)
+  let assert [online] = after.agents
+  assert online.online && online.last_contact_ms == Some(due.UnixMilli())
+  let (canceled, cancel) = context.WithCancel(ctx)
+  cancel()
+  let assert Err(ApiError.Unavailable) = read(canceled)
+  let _ = db.Exec("DELETE FROM check_registrations")?
+  let assert Err(ApiError.Unavailable) = read(ctx)
+  Ok(())
+}
+
+struct ReportingDatabase {
+  embed Database,
+  after_read: fn() -> Result<(), error>,
+}
+
+impl ReportingDatabase {
+  #[allow(non_snake_case_function)]
+  fn BeginTx(
+    self,
+    ctx: context.Context,
+    options: Option<Ref<sql.TxOptions>>,
+  ) -> Result<mut Ref<sql.Tx>, error> {
+    let mut tx = self.Database.BeginTx(ctx, options)?
+    let mut id: int64 = 0
+    let read = tx
+      .QueryRowContext(ctx, "SELECT id FROM check_results")
+      .Scan(&id)
+      .and_then(|_| (self.after_read)())
+    if let Err(err) = read {
+      let _ = tx.Rollback()
+      return Err(err)
+    }
+    Ok(tx)
+  }
+}
+
+#[test]
 fn monitoring_evaluates_contacts_received_during_reads_at_one_time() -> Result<(), error> {
   let start = time.Unix(1000, 0)
   let contact = start.Add(time.Second)
