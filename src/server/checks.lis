@@ -200,22 +200,25 @@ impl CheckRunner {
     )
     let tick: fn() -> Option<(time.Time, Result<(), error>)> = match check.probe {
       Probe.Http { url, expected_status, follow_redirects } => {
-        let client = new_http_client(timeout, follow_redirects)
-        let inspect_chain = follow_redirects && check.alert.is_some()
+        let redirects = match (follow_redirects, check.alert) {
+          (false, _) => RedirectMode.Stop,
+          (true, None) => RedirectMode.Follow,
+          (true, Some(_)) => RedirectMode.VerifyChain,
+        }
+        let client = new_http_client(timeout, redirects)
         || run_probe(|| probe_http(
           ctx,
           &client,
           url,
           expected_status,
-          follow_redirects,
-          inspect_chain,
+          redirects,
         ))
       },
-      Probe.Contact { name: target, silent_after_ms } => {
+      Probe.Contact { name: target, silent_after } => {
         let contact = storage.ContactCheck {
           id: name,
           name: target,
-          silent_after_ms,
+          silent_after,
         }
         || {
           let started = time.Now()
@@ -284,19 +287,24 @@ fn reject_redirect(
   Err(http.ErrUseLastResponse)
 }
 
+enum RedirectMode {
+  Stop,
+  Follow,
+  VerifyChain,
+}
+
 fn new_http_client(
   timeout: time.Duration,
-  follow_redirects: bool,
+  redirects: RedirectMode,
 ) -> http.Client {
   let mut transport = http.Transport {
     DisableKeepAlives: true,
     ForceAttemptHTTP2: true,
     ..,
   }
-  let check_redirect = if follow_redirects {
-    follow_redirect
-  } else {
-    reject_redirect
+  let check_redirect = match redirects {
+    RedirectMode.Stop => reject_redirect,
+    RedirectMode.Follow | RedirectMode.VerifyChain => follow_redirect,
   }
   http.Client {
     Transport: Some(&transport),
@@ -315,13 +323,12 @@ fn status_matches(status: int, expected: Option<Slice<int>>) -> bool {
 
 fn unexpected_status_detail(
   response: Ref<http.Response>,
-  follow_redirects: bool,
+  redirects: RedirectMode,
 ) -> string {
   let status = response.StatusCode
-  if !follow_redirects && [301, 302, 303, 307, 308].contains(status) && response.Header.map_or(
-    false,
-    |h| h.Get("Location") != "",
-  ) {
+  if redirects == RedirectMode.Stop && [301, 302, 303, 307, 308].contains(
+    status,
+  ) && response.Header.map_or(false, |h| h.Get("Location") != "") {
     return f"unexpected redirect (HTTP {status})"
   }
   f"unexpected HTTP status {status}"
@@ -343,14 +350,14 @@ fn verified_tls_expiry(state: Option<Ref<tls.ConnectionState>>) -> Option<int64>
     .map(|expiry| expiry.UnixMilli())
 }
 
-// The HTTP client bounds the redirect chain. A certificate policy needs
+// the HTTP client bounds the redirect chain. a certificate policy needs
 // verified evidence at every hop, including the configured endpoint.
 fn verified_response_expiry(
   response: Ref<http.Response>,
-  inspect_chain: bool,
+  redirects: RedirectMode,
 ) -> Option<int64> {
   let mut expiry = verified_tls_expiry(response.TLS)?
-  if inspect_chain {
+  if redirects == RedirectMode.VerifyChain {
     let mut prior = response.Request.and_then(|request| request.Response)
     while let Some(hop) = prior {
       let verified = verified_tls_expiry(hop.TLS)?
@@ -443,8 +450,7 @@ fn probe_http(
   client: Ref<http.Client>,
   endpoint: string,
   expected_status: Option<Slice<int>>,
-  follow_redirects: bool,
-  inspect_chain: bool,
+  redirects: RedirectMode,
 ) -> ProbeResult {
   let Ok(request) = http.NewRequestWithContext(ctx, "GET", endpoint, None) else {
     let outcome = Outcome.Down {
@@ -458,7 +464,7 @@ fn probe_http(
     Err(err) => return probe_failure(err),
   }
   if let Some(body) = response.Body { let _ = body.Close() }
-  let tls_expires_at_ms = verified_response_expiry(response, inspect_chain)
+  let tls_expires_at_ms = verified_response_expiry(response, redirects)
   let status = response.StatusCode
   if status < 100 || status > 999 {
     let outcome = Outcome.Down {
@@ -470,7 +476,7 @@ fn probe_http(
   let outcome = if status_matches(status, expected_status) {
     Outcome.Up
   } else {
-    let detail = unexpected_status_detail(response, follow_redirects)
+    let detail = unexpected_status_detail(response, redirects)
     Outcome.Down { reason: FailureReason.UnexpectedResponse, detail }
   }
   ProbeResult { outcome, status_code: Some(status), tls_expires_at_ms }

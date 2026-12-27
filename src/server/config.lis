@@ -286,7 +286,7 @@ pub enum ProbeKind {
 }
 
 pub enum Probe {
-  Contact { name: string, silent_after_ms: int64 },
+  Contact { name: string, silent_after: time.Duration },
   Reported { source: string, collector: string, deadlines: storage.Deadlines },
   Http { url: string, expected_status: Option<Slice<int>>, follow_redirects: bool },
   Tcp { address: string },

@@ -292,10 +292,7 @@ pub fn register_checks(
     }
     let definition = owner.alert.map_or("", |policy| policy.definition())
     if definition != previous || (paused && definition != "") {
-      let measurement = match owner.alert.map(|alert| alert.condition) {
-        Some(AlertCondition.Measurement(_)) => true,
-        _ => false,
-      }
+      let measurement = measurement_threshold(owner.alert).is_some()
       replace_alert(tx, ctx, id, definition, measurement)?
     }
   }
@@ -899,10 +896,7 @@ fn evaluate_deadlines(
   }
   let mut wake = false
   let mut revised = false
-  let measurement = match job.policy.alert.map(|alert| alert.condition) {
-    Some(AlertCondition.Measurement(rule)) => Some(rule),
-    _ => None,
-  }
+  let measurement = measurement_threshold(job.policy.alert)
   for item in evidence {
     let sample = match item {
       JobEvidence.LimitRecovery(at, count) => {

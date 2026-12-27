@@ -214,7 +214,7 @@ fn resource_number(
   Ok(value)
 }
 
-// Configuration and observations use the same raw units and ranges.
+// configuration and observations use the same raw units and ranges.
 pub fn valid_resource_value(name: string, value: int64) -> bool {
   match name {
     "read_only" => value == 0 || value == 1,

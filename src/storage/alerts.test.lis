@@ -1,6 +1,4 @@
 import "go:context"
-import "go:os"
-import "go:path/filepath"
 import "go:time"
 
 import "agent"
@@ -168,7 +166,7 @@ fn tied_measurement_failures_count_once_and_keep_collector_precedence() -> Resul
       let replay = process_jobs(db, ctx, same_check([reading, failure]), at + 1)?
       assert !replay
       let assert None = claim_due_notification(db, ctx, at + 1)?
-      // A displaced breach must not latch the clear threshold.
+      // a displaced breach must not latch the clear threshold.
       step_jobs(db, [memory_observation(job, 110, Some(90))], at + 10)?
       let assert IncidentPhase.Unknown = check_state(db, job.id)?.phase
       Ok(())
@@ -182,14 +180,11 @@ fn tied_measurement_failures_count_once_and_keep_collector_precedence() -> Resul
 
 #[test]
 fn tied_measurement_clear_restores_only_eligible_success_across_restart() -> Result<(), error> {
-  let dir = os.MkdirTemp("", "vigilo-gauge-clear-")?
-  defer {
-    let _ = os.RemoveAll(dir)
-  }
   let job = memory_policy(100, 0, 1)
   let ctx = context.Background()
   let verify = |expired: bool| -> Result<(), error> {
-    let path = filepath.Join(dir, f"gauge-{expired}.db")
+    let (path, cleanup) = test_database_path("vigilo-gauge-clear-")?
+    defer cleanup()
     let mut first = registered_fast_open(path, [job])?
     defer first.Close()
     let batch = same_check([
@@ -399,7 +394,13 @@ fn pending_policy_replacement_keeps_certificate_and_contact_success() -> Result<
       Observation { sample: failure, ..obs },
     )?
     let assert IncidentPhase.Pending = pending.next_state.phase
-    let changed = AlertPolicy { name: "replacement", ..alert }
+    let changed = match condition {
+      AlertCondition.Silence(window) => AlertPolicy {
+        condition: AlertCondition.Silence(window + time.Nanosecond),
+        ..alert,
+      },
+      _ => AlertPolicy { name: "replacement", ..alert },
+    }
     owners["site"] = Registration { alert: Some(&changed), ..owner }
     register_checks(db, ctx, owners, at + 1002)?
     let mut expected = empty_check_state("site")
@@ -414,12 +415,9 @@ fn pending_policy_replacement_keeps_certificate_and_contact_success() -> Result<
 
 #[test]
 fn measurement_streaks_survive_restart_but_not_policy_replacement() -> Result<(), error> {
-  let dir = os.MkdirTemp("", "vigilo-gauges-")?
-  defer {
-    let _ = os.RemoveAll(dir)
-  }
+  let (path, cleanup) = test_database_path("vigilo-gauges-")?
+  defer cleanup()
   let ctx = context.Background()
-  let path = filepath.Join(dir, "state.db")
   let job = memory_job(100)
   let mut first = registered_fast_open(path, [job])?
   defer first.Close()
@@ -505,13 +503,11 @@ fn an_overdue_or_canceled_report_cannot_recover_a_measurement_alert() -> Result<
 
 #[test]
 fn contact_alert_serializes_first_deadline_and_heartbeat() -> Result<(), error> {
-  let dir = os.MkdirTemp("", "vigilo-contact-")?
-  defer {
-    let _ = os.RemoveAll(dir)
-  }
+  let (path, cleanup) = test_database_path("vigilo-contact-")?
+  defer cleanup()
   let ctx = context.Background()
-  let path = filepath.Join(dir, "state.db")
-  let check = ContactCheck { id: "contact", name: "web", silent_after_ms: 1000 }
+  let silent_after = time.Second + 500 * time.Microsecond
+  let check = ContactCheck { id: "contact", name: "web", silent_after }
   let mut owners = Map.new<string, Registration>()
   owners[check.id] = Registration {
     source: SERVER_SOURCE,
@@ -537,7 +533,7 @@ fn contact_alert_serializes_first_deadline_and_heartbeat() -> Result<(), error> 
     dispatch: job_dispatch([EventKind.Open], 0),
     ..,
   }
-  let due = time.UnixMilli(START_MS + 1000)
+  let due = time.UnixMilli(START_MS).Add(silent_after)
   let waiting = check_contact(db, ctx, check, || due, observe)?
   assert !waiting
   let pending = check_state(db, check.id)?
@@ -555,18 +551,16 @@ fn contact_alert_serializes_first_deadline_and_heartbeat() -> Result<(), error> 
   let failed = check_state(db, check.id)?
   assert failed.last_reason == Some("timeout")
   let _ = record_contact(writer, ctx, check.name, || late)?
-  let recovered = check_contact(
-    db,
-    ctx,
-    check,
-    || late.Add(time.Second),
-    observe,
-  )?
+  let deadline = late.Add(silent_after)
+  let recovered = check_contact(db, ctx, check, || deadline, observe)?
   assert !recovered
   let assert IncidentPhase.Recovered(_) = check_state(db, check.id)?.phase
   let (canceled, cancel) = context.WithCancel(ctx)
   cancel()
   assert check_contact(db, canceled, check, || late, observe).is_err()
   let assert IncidentPhase.Recovered(_) = check_state(db, check.id)?.phase
+  let overdue = deadline.Add(time.Nanosecond)
+  let _ = check_contact(db, ctx, check, || overdue, observe)?
+  let assert IncidentPhase.Firing { .. } = check_state(db, check.id)?.phase
   Ok(())
 }

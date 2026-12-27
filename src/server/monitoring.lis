@@ -239,8 +239,7 @@ fn check_stale(
   latest.map_or_else(
     || {
       let grace = match check.probe {
-        Probe.Contact { silent_after_ms, .. } => (silent_after_ms as time.Duration) *
-        time.Millisecond,
+        Probe.Contact { silent_after, .. } => silent_after,
         _ => check.timeout,
       }
       now.After(first_due.Add(check.interval).Add(grace))

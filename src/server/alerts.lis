@@ -214,18 +214,17 @@ fn parse_check_target(
         return Err(errors.New("agent check requires agent"))
       }
       agent.validate_name(name)?
-      let Some(storage.AlertCondition.Silence(silence)) = condition else {
+      let Some(storage.AlertCondition.Silence(silent_after)) = condition else {
         return Err(errors.New(
           "agent check requires a silent_after alert policy",
         ))
       }
-      if silence < interval {
+      if silent_after < interval {
         return Err(errors.New(
           "silent_after must be at least the check interval",
         ))
       }
-      let silent_after_ms = silence.Milliseconds()
-      return Ok((Probe.Contact { name, silent_after_ms }, 0 as time.Duration))
+      return Ok((Probe.Contact { name, silent_after }, 0 as time.Duration))
     }
     let success_ms = match condition {
       Some(storage.AlertCondition.JobAge(age)) => {

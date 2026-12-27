@@ -422,13 +422,17 @@ export function isGauge(collector: Collector, name: string): boolean {
 
 const epoch = (value: unknown) => typeof value === "string" && /^[0-9a-f]{32}$/.test(value);
 
+function validResourceValue(name: string, value: unknown): value is number {
+  if (name === "temperature_millicelsius") return integer(value) && value >= -273150 && value <= 1000000;
+  if (!nonnegative(value)) return false;
+  if (name === "read_only") return value <= 1;
+  return name !== "memory_pressure_milli_percent" || value <= 100000;
+}
+
 function matchesResource(kind: keyof typeof resources, data: Record<string, unknown>): boolean {
   const required = kind === "host" ? ["cpu_busy_ticks", "cpu_total_ticks", ...resources.host] : resources[kind];
-  if (kind === "temperature") {
-    const temperature = data.temperature_millicelsius;
-    return onlyFields(data, required) && integer(temperature) && temperature >= -273150 && temperature <= 1000000;
-  }
-  if (!required.every((name) => nonnegative(data[name]))) return false;
+  if (!required.every((name) => validResourceValue(name, data[name]))) return false;
+  if (kind === "temperature") return onlyFields(data, required);
   if (kind === "filesystem") {
     const { total_inodes, available_inodes, quota_used_bytes, quota_limit_bytes, read_only } = data;
     return (
@@ -448,7 +452,7 @@ function matchesResource(kind: keyof typeof resources, data: Record<string, unkn
     onlyFields(data, [...required, "epoch", "memory_pressure_milli_percent"]) &&
     Number(data.cpu_busy_ticks) <= Number(data.cpu_total_ticks) &&
     Number(data.memory_available_bytes) <= Number(data.memory_total_bytes) &&
-    (pressure === undefined || (nonnegative(pressure) && pressure <= 100000))
+    (pressure === undefined || validResourceValue("memory_pressure_milli_percent", pressure))
   );
 }
 
@@ -591,7 +595,7 @@ export function prepareBindings(
     const { id, latest } = check;
     sources.set(id, checkSource(check, sources.get(id) ?? known.sources.get(id)));
     if (check.kind !== "reported") {
-      // null identifies a probe. A contact gets its agent name on the first successful detail load.
+      // null identifies a probe. a contact gets its agent name on the first successful detail load.
       const bound = known.targets.get(id);
       const probe = isProbe(check.kind);
       if (bound !== undefined && (bound === null) !== probe) throw new Error("Invalid check kind");
@@ -811,15 +815,10 @@ function validAlert(rule: unknown, check: CheckInfo<Sample>, interval: number, r
     (result && collector !== result.collector)
   )
     return false;
-  const bound = (value: unknown): value is number => {
-    if (measurement === "temperature_millicelsius") return integer(value) && value >= -273150 && value <= 1000000;
-    if (!nonnegative(value)) return false;
-    if (measurement === "read_only") return value <= 1;
-    return measurement !== "memory_pressure_milli_percent" || value <= 100000;
-  };
-  return (
-    duration(sustain_ms) && bound(clear_at) && (bound(above) ? clear_at <= above : bound(below) && clear_at >= below)
-  );
+  if (!duration(sustain_ms) || !validResourceValue(measurement, clear_at)) return false;
+  return validResourceValue(measurement, above)
+    ? clear_at <= above
+    : validResourceValue(measurement, below) && clear_at >= below;
 }
 
 export function isDetail(value: unknown): value is CheckDetail {

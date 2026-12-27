@@ -180,6 +180,25 @@ describe("Monitoring responses", () => {
     }
   });
 
+  it("uses the same raw limits for measured values and alert thresholds", () => {
+    const reported = { ...tcp, ...reportedPolicy, kind: "reported", timeout_ms: 0, latest: null };
+    const host = {
+      epoch: "ab".repeat(16), cpu_busy_ticks: 0, cpu_total_ticks: 1, memory_total_bytes: 1, memory_available_bytes: 0,
+      load_1_milli: 0, load_5_milli: 0, load_15_milli: 0,
+    };
+    for (const [collector, measurement, data, min, max] of [
+      ["host", "memory_pressure_milli_percent", host, 0, 100000],
+      ["temperature", "temperature_millicelsius", {}, -273150, 1000000],
+    ] as const) {
+      for (const value of [min - 1, min, 0.5, max, max + 1]) {
+        const valid = value === min || value === max;
+        const alert_policy = { name: "limit", collector, measurement, above: value, clear_at: min, sustain_ms: 0 };
+        expect(reading(collector, { ...data, [measurement]: value })).toBe(valid);
+        expect(isDetail({ ...reported, alert_policy })).toBe(valid);
+      }
+    }
+  });
+
   it("checks alert variants against the registered input and timing", () => {
     const http = { ...tcp, kind: "http", follow_redirects: false };
     const contact = { ...tcp, kind: "agent", availability: null, timeout_ms: 0, latest: null };
@@ -202,7 +221,6 @@ describe("Monitoring responses", () => {
       { ...reported, alert_policy: { ...memory, collector: "file" } },
       { ...reported, alert_policy: { ...memory, measurement: "unregistered" } },
       { ...reported, alert_policy: { ...memory, collector: "filesystem", measurement: "read_only" } },
-      { ...reported, alert_policy: { ...memory, collector: "temperature", measurement: "temperature_millicelsius", above: 1000001 } },
       { ...reported, alert_policy: { ...memory, clear_at: 101 } },
       { ...reported, alert_policy: { ...memory, sustain_ms: -1 } },
     ]) expect(isDetail(invalid)).toBe(false);

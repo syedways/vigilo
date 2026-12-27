@@ -85,7 +85,7 @@ fn alert_state_migration_retains_existing_registrations_and_coverage() -> Result
      INSERT INTO reporting_runs(check_name,run_id,digest,succeeded_at_ms,credited,local_at_ms)
        VALUES('service','initial',X'010203',2000,1,2000)",
   )?
-  // A conflicting table must leave the previous schema and history intact.
+  // a conflicting table must leave the previous schema and history intact.
   assert migrate(db).is_err()
   let mut version = 0
   db.QueryRow("PRAGMA user_version").Scan(&version)?

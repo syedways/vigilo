@@ -71,8 +71,7 @@ fn classifies_timeout_without_an_http_status() {
     &client,
     "http://example.test",
     None,
-    false,
-    false,
+    RedirectMode.Stop,
   )
   let assert ProbeResult {
     outcome: Outcome.Down {
@@ -95,8 +94,7 @@ fn records_an_out_of_range_status_as_a_request_error() {
     &client,
     "http://example.test",
     None,
-    false,
-    false,
+    RedirectMode.Stop,
   )
   let assert ProbeResult {
     outcome: Outcome.Down {
@@ -121,7 +119,13 @@ fn http_redirects_respect_policy_and_scheme() {
     CheckRedirect: Some(reject_redirect),
     ..,
   }
-  let rejected = probe_http(ctx, &reject_client, endpoint, None, false, false)
+  let rejected = probe_http(
+    ctx,
+    &reject_client,
+    endpoint,
+    None,
+    RedirectMode.Stop,
+  )
   let assert ProbeResult {
     outcome: Outcome.Down {
       reason: FailureReason.UnexpectedResponse,
@@ -136,8 +140,7 @@ fn http_redirects_respect_policy_and_scheme() {
     &reject_client,
     endpoint,
     Some([302]),
-    false,
-    false,
+    RedirectMode.Stop,
   )
   let assert ProbeResult { outcome: Outcome.Up, status_code: Some(302), .. } = expected
 
@@ -145,7 +148,13 @@ fn http_redirects_respect_policy_and_scheme() {
     CheckRedirect: Some(follow_redirect),
     ..reject_client,
   }
-  let followed = probe_http(ctx, &follow_client, endpoint, None, true, false)
+  let followed = probe_http(
+    ctx,
+    &follow_client,
+    endpoint,
+    None,
+    RedirectMode.Follow,
+  )
   let assert ProbeResult { outcome: Outcome.Up, status_code: Some(200), .. } = followed
 
   let ftp_endpoint = ProbeEndpoint {
@@ -156,7 +165,13 @@ fn http_redirects_respect_policy_and_scheme() {
     Transport: Some(ftp_endpoint),
     ..follow_client,
   }
-  let wrong_protocol = probe_http(ctx, &ftp_client, endpoint, None, true, false)
+  let wrong_protocol = probe_http(
+    ctx,
+    &ftp_client,
+    endpoint,
+    None,
+    RedirectMode.Follow,
+  )
   let assert Outcome.Down {
     reason: FailureReason.Error,
     detail: "redirect to non-HTTP target",
@@ -178,8 +193,7 @@ fn http_probes_follow_up_to_ten_redirects() {
       &client,
       f"http://example.test{path}/final",
       None,
-      true,
-      false,
+      RedirectMode.Follow,
     )
   }
   for count in [9, 10] {
@@ -207,7 +221,7 @@ fn http_probes_distinguish_unexpected_statuses_from_redirects() {
       CheckRedirect: Some(reject_redirect),
       ..,
     }
-    let result = probe_http(ctx, &client, endpoint, None, false, false)
+    let result = probe_http(ctx, &client, endpoint, None, RedirectMode.Stop)
     let assert Outcome.Down { reason: FailureReason.UnexpectedResponse, detail } = result.outcome
     assert detail == f"unexpected HTTP status {status}"
     assert result.status_code == Some(status)
@@ -216,8 +230,7 @@ fn http_probes_distinguish_unexpected_statuses_from_redirects() {
       &client,
       endpoint,
       Some([status]),
-      false,
-      false,
+      RedirectMode.Stop,
     )
     let assert Outcome.Up = accepted.outcome
   }

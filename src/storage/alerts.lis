@@ -28,9 +28,16 @@ impl AlertPolicy {
     match self.condition {
       AlertCondition.Certificate(ms) => f"{self.name}/certificate/{ms}",
       AlertCondition.JobAge(duration) => f"{self.name}/age/{duration.Milliseconds()}",
-      AlertCondition.Silence(duration) => f"{self.name}/silence/{duration.Milliseconds()}",
+      AlertCondition.Silence(duration) => f"{self.name}/silence/{duration.Nanoseconds()}ns",
       AlertCondition.Measurement(rule) => f"{self.name}/{rule.measurement}/{rule.above}/{rule.limit}/{rule.clear_at}/{rule.sustain_ms}",
     }
+  }
+}
+
+fn measurement_threshold(alert: Option<Ref<AlertPolicy>>) -> Option<Threshold> {
+  match alert?.condition {
+    AlertCondition.Measurement(rule) => Some(rule),
+    _ => None,
   }
 }
 
@@ -149,7 +156,7 @@ fn measurement_alert(
       job.id,
     )
     .Scan(&observed, &breached, &latched, &prior_latched, &prior_failures)?
-  // A collector failure supersedes a reading at the same time. Replace its
+  // a collector failure supersedes a reading at the same time. replace its
   // contribution to the streak and discard any provisional latch or clear.
   if from_sql_null(observed) == Some(sample.checked_at_ms) {
     current.consecutive_failures = prior_failures
@@ -200,7 +207,7 @@ fn measurement_alert(
     ),
   }
   if evaluated.outcome != "up" {
-    // Keep the raw success for freshness. Only a healthy reading earns
+    // keep the raw success for freshness. only a healthy reading earns
     // recovery credit or can become a fallback after a disputed report.
     let _ = tx.ExecContext(
       ctx,
@@ -212,8 +219,8 @@ fn measurement_alert(
   Ok(evaluated)
 }
 
-// A late tie breaks continuity even when a newer reading owns the display.
-// Keep the undisputed suffix of a running timer, bounded by the last evaluation.
+// a late tie breaks continuity even when a newer reading owns the display.
+// keep the undisputed suffix of a running timer, bounded by the last evaluation.
 fn revise_sustain(
   tx: mut Ref<sql.Tx>,
   ctx: context.Context,
@@ -257,7 +264,7 @@ fn latest_credit(
 pub struct ContactCheck {
   pub id: string,
   pub name: string,
-  pub silent_after_ms: int64,
+  pub silent_after: time.Duration,
 }
 
 // read the current heartbeat and the clock under the same writer lock used
@@ -289,8 +296,9 @@ pub fn check_contact(
     |ns| time.Unix(0, ns),
   )
   let age = now.Sub(last)
-  let window = (check.silent_after_ms as time.Duration) * time.Millisecond
-  if !contact.Valid && age >= 0 && age <= window { return Ok(false) }
+  if !contact.Valid && age >= 0 && age <= check.silent_after {
+    return Ok(false)
+  }
   let sample = Sample {
     source: SERVER_SOURCE,
     checked_at_ms: now.UnixMilli(),
@@ -299,7 +307,7 @@ pub fn check_contact(
   }
   let result = if age < 0 {
     alert_failure(sample, "error", "agent contact time is in the future")
-  } else if age > window {
+  } else if age > check.silent_after {
     alert_failure(sample, "timeout", "agent heartbeat overdue")
   } else {
     sample
@@ -317,7 +325,7 @@ fn replace_alert(
   definition: string,
   measurement: bool,
 ) -> Result<(), error> {
-  // Keep the archive when disabling a policy. Rebinding must never turn an
+  // keep the archive when disabling a policy. rebinding must never turn an
   // old threshold failure into a healthy reading after its raw run expires.
   let _ = tx.ExecContext(
     ctx,
@@ -338,8 +346,8 @@ fn replace_alert(
     "UPDATE check_registrations SET pending_before_success=0 WHERE check_name=?",
     id,
   )?
-  // Drop stale failure evidence but keep the row and its last healthy
-  // observation. Gauges restore their eligible success in the update below.
+  // drop stale failure evidence but keep the row and its last healthy
+  // observation. gauges restore their eligible success in the update below.
   let _ = tx.ExecContext(
     ctx,
     "UPDATE check_incident_state SET state='unknown',incident_id=NULL,

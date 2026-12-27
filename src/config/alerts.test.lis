@@ -1,3 +1,5 @@
+import "go:time"
+
 import "server"
 import "storage"
 
@@ -12,7 +14,7 @@ certificate_within = '336h'
 [server.alert_policies.daily]
 success_within = '26h'
 [server.alert_policies.contact]
-silent_after = '2m'
+silent_after = '120.0005s'
 [server.alert_policies.memory]
 measurement = 'memory_current_bytes'
 above = 1024
@@ -63,9 +65,10 @@ alert_policy = 'memory'
   assert deadlines.success_ms == Some(93600000 as int64)
   let assert server.Probe.Reported { deadlines: job, .. } = check("job").probe
   assert job.report_ms.is_none()
-  let assert server.Probe.Contact { name: "web", silent_after_ms: 120000 } = check(
+  let assert server.Probe.Contact { name: "web", silent_after } = check(
     "web-contact",
   ).probe
+  assert silent_after == 2 * time.Minute + 500 * time.Microsecond
   let assert Some(policy) = check("service").alert
   let assert storage.AlertCondition.Measurement(threshold) = policy.condition
   assert threshold.clear_at == 0
@@ -73,7 +76,7 @@ alert_policy = 'memory'
 }
 
 #[test]
-fn named_deadlines_compare_the_full_interval_before_storing_milliseconds() {
+fn named_deadlines_compare_the_full_interval() {
   for (field, target) in [
     ("silent_after", "kind='agent'\nagent='web'"),
     ("success_within", "kind='reported'\nsource='host'"),

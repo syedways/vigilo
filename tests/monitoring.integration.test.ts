@@ -144,7 +144,7 @@ it("applies sustained filesystem headroom limits without changing measured bytes
     expect((await report(0, 90)).consecutive_failures).toBe(0);
     expect(await report(10, null)).toMatchObject({ state: "pending", reason: "local_unavailable" });
     await report(20, 0);
-    // The unavailable reading interrupts the original thirty-second streak.
+    // the unavailable reading interrupts the original thirty-second streak.
     expect((await report(30, 0)).consecutive_failures).toBe(0);
     expect(await report(50, 0)).toMatchObject({ state: "pending", reason: "measurement_threshold" });
     expect(await report(60, 0)).toMatchObject({ state: "firing", reason: "measurement_threshold" });
