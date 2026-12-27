@@ -19,11 +19,11 @@ export type Report = { source: string; check: string; run_id: string; observed_a
 );
 
 const reportFields = ["check", "source", "run_id", "observed_at_ms", "outcome"];
-const jobFields = ["stage", "exit_status"];
-const localFields = ["collector", "reason", "evidence"];
+const jobFields = /* @__PURE__ */ reportFields.concat("stage", "exit_status");
+const localFields = /* @__PURE__ */ reportFields.concat("collector", "reason", "evidence");
 
-function onlyFields(value: Record<string, unknown>, fields: readonly string[], extra?: readonly string[]) {
-  return Object.keys(value).every((key) => fields.includes(key) || extra?.includes(key));
+function onlyFields(value: Record<string, unknown>, fields: readonly string[]) {
+  return Object.keys(value).every((key) => fields.includes(key));
 }
 
 export function isCollector(value: unknown): value is Collector {
@@ -43,7 +43,7 @@ export function isReport(result: unknown, source: string, id: string): result is
     return false;
   const { outcome, collector, reason: cause, evidence } = result;
   const job = collector === undefined;
-  if (!onlyFields(result, reportFields, job ? jobFields : localFields)) return false;
+  if (!onlyFields(result, job ? jobFields : localFields)) return false;
   if (job) {
     const { stage, exit_status } = result;
     if (
