@@ -71,11 +71,25 @@ fn test_database() -> Result<(mut Ref<sql.DB>, fn()), error> {
   ))
 }
 
+fn table_schema(db: mut Ref<sql.DB>, name: string) -> Result<string, error> {
+  let mut schema = ""
+  db
+    .QueryRow(
+      "SELECT group_concat(sql ORDER BY name) FROM sqlite_schema WHERE tbl_name=?",
+      name,
+    )
+    .Scan(&schema)?
+  Ok(schema)
+}
+
 #[test]
 fn alert_state_migration_retains_existing_registrations_and_coverage() -> Result<(), error> {
-  let mut db = memory_database()?
-  defer db.Close()
-  let _ = db.Exec(
+  let (path, cleanup) = test_database_path("vigilo-alerts-upgrade-")?
+  defer cleanup()
+  let mut original = open(path)?
+  defer original.Close()
+  let fresh = table_schema(original, "check_alerts")?
+  let _ = original.Exec(
     "PRAGMA user_version=11;
      INSERT INTO check_registrations(check_name,source,collector,registered_at_ms)
        VALUES('site','server','',1000);
@@ -86,13 +100,23 @@ fn alert_state_migration_retains_existing_registrations_and_coverage() -> Result
        VALUES('service','initial',X'010203',2000,1,2000)",
   )?
   // a conflicting table must leave the previous schema and history intact.
-  assert migrate(db).is_err()
+  assert migrate(original).is_err()
   let mut version = 0
-  db.QueryRow("PRAGMA user_version").Scan(&version)?
+  original.QueryRow("PRAGMA user_version").Scan(&version)?
   assert version == 11
-  let _ = db.Exec("DROP TABLE check_alerts")?
-  migrate(db)?
-  migrate(db)?
+  let _ = original.Exec("DROP TABLE check_alerts")?
+  original.Close()?
+
+  let mut upgraded = open(path)?
+  defer upgraded.Close()
+  let job = memory_job(100)
+  register_jobs(upgraded, [job], 3000)?
+  upgraded.Close()?
+
+  let mut db = open(path)?
+  defer db.Close()
+  let schema = table_schema(db, "check_alerts")?
+  assert schema == fresh
   db.QueryRow("PRAGMA user_version").Scan(&version)?
   assert version == SERVER_SCHEMA_VERSION
   let mut retained = 0
@@ -104,16 +128,16 @@ fn alert_state_migration_retains_existing_registrations_and_coverage() -> Result
     )
     .Scan(&retained)?
   assert retained == 1
-  let job = memory_job(100)
-  register_jobs(db, [job], 3000)?
   let mut credit: int64 = 0
   db
     .QueryRow(
       "SELECT succeeded_at_ms FROM reporting_runs JOIN check_alerts USING(check_name)
-       WHERE check_name='service' AND credited AND prior_failures=0 AND prior_latched=0",
+       WHERE check_name='service' AND credited AND prior_failures=0 AND prior_latched=0 AND latched=0",
     )
     .Scan(&credit)?
   assert credit == 2000
+  assert db.Exec("UPDATE check_alerts SET prior_failures=-1").is_err()
+  assert db.Exec("UPDATE check_alerts SET breached_at_ms=1").is_err()
   Ok(())
 }
 

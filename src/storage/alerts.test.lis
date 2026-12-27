@@ -230,6 +230,31 @@ fn tied_measurement_clear_restores_only_eligible_success_across_restart() -> Res
 }
 
 #[test]
+fn unavailable_reading_restarts_the_sustain_window() -> Result<(), error> {
+  let job = memory_policy(100, 200, 2)
+  let mut db = registered_db([job])?
+  defer db.Close()
+  step_jobs(db, [memory_observation(job, 100, Some(110))], START_MS + 100)?
+  step_jobs(db, [memory_failure(job, 150)], START_MS + 150)?
+  let failed = check_state(db, job.id)?
+  assert failed.last_reason == Some("local_unavailable")
+  for offset in [200 as int64, 300] {
+    step_jobs(
+      db,
+      [memory_observation(job, offset, Some(110))],
+      START_MS + offset,
+    )?
+    let state = check_state(db, job.id)?
+    assert state.consecutive_failures == 0
+  }
+  step_jobs(db, [memory_observation(job, 400, Some(110))], START_MS + 400)?
+  let pending = check_state(db, job.id)?
+  assert pending.consecutive_failures == 1
+  assert pending.last_reason == Some("measurement_threshold")
+  Ok(())
+}
+
+#[test]
 fn measurement_ties_break_sustained_evidence_and_revoke_late_credit() -> Result<(), error> {
   let job = memory_policy(100, 200, 2)
   let mut db = registered_db([job])?
@@ -450,9 +475,14 @@ fn measurement_streaks_survive_restart_but_not_policy_replacement() -> Result<()
   let missing = check_state(db, job.id)?
   assert missing.last_reason == Some("measurement_missing")
   assert missing.consecutive_successes == 0
-  step_jobs(db, [memory_observation(job, 400, Some(80))], START_MS + 400)?
+  let clear = memory_observation(job, 400, Some(80))
+  step_jobs(db, [clear], START_MS + 400)?
   let recovering = check_state(db, job.id)?
   assert recovering.consecutive_successes == 1
+  step_jobs(db, [memory_observation(job, 390, Some(70))], START_MS + 401)?
+  step_jobs(db, [clear], START_MS + 402)?
+  let retried = check_state(db, job.id)?
+  assert retried == recovering
   let changed = memory_job(120)
   register_jobs(db, [changed], START_MS + 410)?
   let retained = check_state(db, job.id)?
