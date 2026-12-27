@@ -3,7 +3,12 @@ import { randomBytes } from "node:crypto";
 import { join } from "node:path";
 import { checkServer, readProcess, request, temporaryDirectory, tokenFile, waitUntil, writeConfig } from "./fixtures";
 
-it("checks monitoring reads against OpenAPI with Schemathesis", async () => {
+// Give each role its own server lifetime. A slow reader pass must not leave
+// the readiness check talking to a server that has already shut down.
+const contractTimeoutMs = 45_000;
+const serverTimeoutMs = contractTimeoutMs + 5_000;
+
+it.each(["reader", "admin"])("checks monitoring reads against OpenAPI with Schemathesis as %s", async role => {
   await using fixture = await temporaryDirectory();
   const dir = fixture.path;
   const token = randomBytes(32).toString("hex");
@@ -58,6 +63,7 @@ it("checks monitoring reads against OpenAPI with Schemathesis", async () => {
       },
     },
   });
+  const signal = AbortSignal.timeout(contractTimeoutMs);
   await checkServer(config, async (address) => {
     const headers = { authorization: "Bearer " + token };
     await waitUntil(async () => {
@@ -72,23 +78,20 @@ it("checks monitoring reads against OpenAPI with Schemathesis", async () => {
     }, "contract examples with completed actions");
     const spec = join(import.meta.dir, "../site/public/openapi.json");
     const diagnostics = "/api/v1/readiness";
-    expect((await request(address, diagnostics, { headers })).status).toBe(403);
     const basic = btoa("admin:" + password);
-    for (const [filter, authorization] of [
-      ["--exclude-path", headers.authorization],
-      ["--include-path", "Basic " + basic],
-    ] as const) {
-      const child = Bun.spawn([
-        "st", "run", spec, "--url", address, filter, diagnostics,
-        "--header", "Authorization: " + authorization,
-        "--phases", "examples,coverage", "--mode", "positive",
-        "--checks", "not_a_server_error,status_code_conformance,content_type_conformance,response_schema_conformance",
-        "--generation-deterministic", "--no-color",
-      ], { cwd: dir, timeout: 45000, stdout: "pipe", stderr: "pipe", env: { PATH: process.env.PATH, HOME: dir } });
-      const { exitCode, stdout, stderr } = await readProcess(child);
-      const output = (stdout + stderr).replaceAll(token, "[reader]").replaceAll(basic, "[admin]").replaceAll(password, "[password]");
-      expect(exitCode, output).toBe(0);
-      console.log(output);
-    }
-  }, { timeout: 50_000 });
-}, 55000);
+    const admin = role === "admin";
+    if (admin) expect((await request(address, diagnostics, { headers })).status).toBe(403);
+    const authorization = admin ? "Basic " + basic : headers.authorization;
+    const child = Bun.spawn([
+      "st", "run", spec, "--url", address, admin ? "--include-path" : "--exclude-path", diagnostics,
+      "--header", "Authorization: " + authorization,
+      "--phases", "examples,coverage", "--mode", "positive",
+      "--checks", "not_a_server_error,status_code_conformance,content_type_conformance,response_schema_conformance",
+      "--generation-deterministic", "--no-color",
+    ], { cwd: dir, signal, killSignal: "SIGKILL", stdout: "pipe", stderr: "pipe", env: { PATH: process.env.PATH, HOME: dir } });
+    const { exitCode, stdout, stderr } = await readProcess(child);
+    const output = (stdout + stderr).replaceAll(token, "[reader]").replaceAll(basic, "[admin]").replaceAll(password, "[password]");
+    expect(exitCode, output).toBe(0);
+    console.log(output);
+  }, { timeout: serverTimeoutMs });
+}, serverTimeoutMs + 5_000);
