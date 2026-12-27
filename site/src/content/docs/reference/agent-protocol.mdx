@@ -220,8 +220,14 @@ retain the time the server detected the failure.
 Before removing a local check, stop collecting it and drain its queue.
 An unregistered check causes the server to reject its entire batch. Removing
 it from the server stops deadline checks without closing an open incident.
-Restoring it with the same source and collector restarts the deadlines and
-requires fresh results to confirm recovery.
+Restoring it with the same source and collector restarts the deadlines
+at registration, even after a clock correction. The check’s success count
+starts at zero. Recovery requires fresh results. Completed incidents keep
+their original evidence.
+
+The seven-day retention cutoff still applies across registrations.
+If the clock moves back past that cutoff, the server ignores observations
+until their timestamps reach it.
 
 ## Result responses
 

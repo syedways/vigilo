@@ -606,7 +606,7 @@ func document() object {
 	constrain("ExpectedCheck", "id", identity)
 	constrain("ExpectedCheck", "id", object{"description": "Configured check ID."})
 	constrain("ExpectedCheck", "latest", object{"description": "Latest accepted result by observation time. Older deliveries and observations superseded by a deadline remain in history."})
-	constrain("ExpectedCheck", "processed_at_ms", object{"description": "Committed time floor for this check in Unix milliseconds. A clock correction cannot move deadline evaluation before this time."})
+	constrain("ExpectedCheck", "processed_at_ms", object{"description": "Committed time floor for deadline evaluation in Unix milliseconds. Re-enabling a local check restarts this clock and preserves the history cutoff."})
 	constrain("ExpectedCheck", "last_success_at_ms", object{"description": "Latest accepted success in Unix milliseconds, or null if none."})
 	constrain("ExpectedCheck", "report_due_at_ms", object{"description": "Deadline for a new report in Unix milliseconds, or null if disabled."})
 	constrain("ExpectedCheck", "success_due_at_ms", object{"description": "Deadline for a successful result in Unix milliseconds, or null if disabled."})

@@ -59,7 +59,9 @@ For one machine, [get the agent](api.ref:api:getAgent) and compare
    to identify late delivery. Compare the deadlines with the configured
    `report_within_ms` and `success_within_ms` windows. If the server clock
    moves backwards, deadline evaluation uses the later of the current
-   time and the check’s last committed `processed_at_ms`.
+   time and the last committed `processed_at_ms` for this registration.
+   Re-enabling a local check resets that clock and preserves the
+   [history cutoff](/reference/agent-protocol/#local-retention).
 3. [List incidents](api.ref:api:listIncidents) with `check=homepage`.
    Use an incident ID to get the [incident](api.ref:api:getIncident) and
    its [transitions](api.ref:api:listIncidentTransitions).

@@ -140,7 +140,7 @@ fn initialize(db: mut Ref<sql.DB>) -> Result<(), error> {
   Ok(())
 }
 
-const SERVER_SCHEMA_VERSION = 9
+const SERVER_SCHEMA_VERSION = 10
 
 pub struct DatabaseSchema {
   pub marker: int,
@@ -183,25 +183,30 @@ fn migrate(db: mut Ref<sql.DB>) -> Result<(), error> {
       return Err(errors.New("expected an empty or versioned server database"))
     }
     create_history_schema(tx, "check_results")?
-  } else if version == SERVER_SCHEMA_VERSION {
-    // no migration will otherwise read the history table before switching to WAL.
-    let mut history = false
+  } else if version >= 9 {
+    // version 9 already has current history. verify both tables without rebuilding it.
+    let mut tables = 0
     tx
       .QueryRow(
-        "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'check_results')",
+        "SELECT count(*) FROM sqlite_schema WHERE type='table'
+         AND name IN ('check_results','check_registrations')",
       )
-      .Scan(&history)?
-    if !history { return Err(errors.New("expected a server database")) }
-    // resolve every history column without reading any stored samples.
-    let mut rows = tx.Query(
-      f"SELECT id, check_name, {SAMPLE_COLUMNS} FROM check_results LIMIT 0",
-    )?
-    rows.Close()?
-    return tx.Commit()
+      .Scan(&tables)?
+    if tables != 2 { return Err(errors.New("expected a server database")) }
+    let retention = if version >= 10 { ", retention_at_ms" } else { "" }
+    for query in [
+      f"SELECT id, check_name, {SAMPLE_COLUMNS} FROM check_results",
+      f"SELECT {JOB_COLUMNS}, source, collector, paused, archived_success_at_ms, next_due_ms{retention}
+        FROM check_registrations",
+    ] {
+      let mut rows = tx.Query(f"{query} LIMIT 0")?
+      rows.Close()?
+    }
+    if version == SERVER_SCHEMA_VERSION { return tx.Commit() }
   } else {
     rebuild_history(tx, version)?
   }
-  create_history_indexes(tx)?
+  if version < 9 { create_history_indexes(tx)? }
   if version < 2 { create_agent_contacts_schema(tx)? }
   if version < 4 { create_incidents_schema(tx)? }
   if version < 5 { create_actions_schema(tx)? }
@@ -281,6 +286,12 @@ fn migrate(db: mut Ref<sql.DB>) -> Result<(), error> {
         id INTEGER PRIMARY KEY CHECK(id = 1),
         checked_at_ms INTEGER NOT NULL
       )",
+    )?
+  }
+  // retained history spans local registrations. only deadline evaluation restarts.
+  if version < 10 {
+    let _ = tx.Exec(
+      "ALTER TABLE check_registrations ADD COLUMN retention_at_ms INTEGER NOT NULL DEFAULT 0",
     )?
   }
   let _ = tx.Exec(f"PRAGMA user_version = {SERVER_SCHEMA_VERSION}")?

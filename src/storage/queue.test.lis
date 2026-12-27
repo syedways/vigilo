@@ -15,16 +15,18 @@ fn queue_acceptance_syncs_the_rollback_journal_directory() -> Result<(), error> 
   let (path, cleanup) = test_database_path("vigilo-queue-sync-")?
   defer cleanup()
   for connect in [open_queue, existing_queue] {
-    let mut db = connect(path, "nas")?
-    let mut mode = ""
-    let mut synchronous = 0
-    db.QueryRow("PRAGMA journal_mode").Scan(&mode)?
-    db.QueryRow("PRAGMA synchronous").Scan(&synchronous)?
-    db.Close()?
-    assert mode == "delete"
-    assert synchronous == 3
+    let assert ("delete", 3) = queue_pragmas(connect(path, "nas")?)?
   }
   Ok(())
+}
+
+fn queue_pragmas(db: mut Ref<sql.DB>) -> Result<(string, int), error> {
+  defer db.Close()
+  let mut mode = ""
+  let mut synchronous = 0
+  db.QueryRow("PRAGMA journal_mode").Scan(&mode)?
+  db.QueryRow("PRAGMA synchronous").Scan(&synchronous)?
+  Ok((mode, synchronous))
 }
 
 #[test]

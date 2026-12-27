@@ -38,6 +38,7 @@ pub struct JobState {
   pub check_name: string,
   pub registered_at_ms: int64,
   pub processed_at_ms: int64,
+  pub retention_at_ms: int64,
   pub received_at_ms: Option<int64>,
   pub latest: Option<agent.Report>,
   pub pending_before_success: int,
@@ -205,13 +206,18 @@ fn deadline_sample(source: string, reason: string, now: int64) -> Sample {
   }
 }
 
-const SELECT_JOBS = "SELECT check_name, registered_at_ms, processed_at_ms, received_at_ms, last_success_at_ms, latest, pending_before_success, missing, stale, deadline_at_ms, deadline_reason, ignore_through_ms
-    FROM check_registrations"
+const JOB_COLUMNS = "check_name, registered_at_ms, processed_at_ms, received_at_ms, last_success_at_ms, latest,
+    pending_before_success, missing, stale, deadline_at_ms, deadline_reason, ignore_through_ms"
+
+fn select_jobs(predicate: string) -> string {
+  f"SELECT {JOB_COLUMNS}, retention_at_ms FROM check_registrations WHERE {predicate}"
+}
 
 fn scan_job(row: mut RowScanner) -> Result<JobState, error> {
   let mut check_name = ""
   let mut registered_at_ms: int64 = 0
   let mut processed_at_ms: int64 = 0
+  let mut retention_at_ms: int64 = 0
   let mut received: sql.Null<int64> = sql.Null { .. }
   let mut success: sql.Null<int64> = sql.Null { .. }
   let mut latest: sql.Null<string> = sql.Null { .. }
@@ -234,12 +240,15 @@ fn scan_job(row: mut RowScanner) -> Result<JobState, error> {
     &at,
     &reason,
     &cutoff,
+    &retention_at_ms,
   )?
   Ok(
     JobState {
       check_name,
       registered_at_ms,
       processed_at_ms,
+      // pruning and earlier registrations can advance retention independently.
+      retention_at_ms: max(processed_at_ms, retention_at_ms),
       received_at_ms: from_sql_null(received),
       last_success_at_ms: from_sql_null(success),
       latest: decode_result(latest)?,
@@ -262,14 +271,6 @@ pub fn register_checks(
 ) -> Result<(), error> {
   let mut tx = db.BeginTx(ctx, None)?
   defer tx.Rollback()
-  // pruning can advance another check's clock past its scheduled evaluation.
-  // keep these rare rows searchable without scanning every registration on each tick.
-  let _ = tx.ExecContext(
-    ctx,
-    "CREATE INDEX IF NOT EXISTS reporting_due_processed
-     ON check_registrations(next_due_ms,processed_at_ms,check_name)
-     WHERE next_due_ms <= processed_at_ms",
-  )?
   for (id, owner) in owners {
     let inserted = tx.ExecContext(
       ctx,
@@ -315,11 +316,11 @@ fn resume_local(
 ) -> Result<(), error> {
   let _ = tx.ExecContext(
     ctx,
-    "UPDATE check_registrations SET paused=0,registered_at_ms=?,received_at_ms=NULL,latest=NULL,
+    "UPDATE check_registrations SET paused=0,registered_at_ms=?1,received_at_ms=NULL,latest=NULL,
+      retention_at_ms=MAX(retention_at_ms,processed_at_ms),processed_at_ms=?1,
       last_success_at_ms=NULL,archived_success_at_ms=NULL,pending_before_success=0,missing=0,stale=0,deadline_at_ms=NULL,
-      deadline_reason=NULL,ignore_through_ms=? WHERE check_name=?",
+      deadline_reason=NULL,ignore_through_ms=?1-1 WHERE check_name=?2",
     now,
-    now - 1,
     id,
   )?
   // keep retry fingerprints but discard eligibility from the previous registration.
@@ -334,15 +335,18 @@ fn resume_local(
     "DELETE FROM check_incident_state WHERE check_name=? AND state='pending'",
     id,
   )?
-  // an open incident still requires fresh evidence for recovery.
+  // clear live success credit together with the registration. a closed
+  // incident keeps its historical evidence and an open one needs fresh runs.
   let _ = tx.ExecContext(
     ctx,
-    "UPDATE check_incident_state SET consecutive_successes=0, next_reminder_at_ms=NULL WHERE check_name=? AND state='firing'",
+    "UPDATE check_incident_state SET consecutive_successes=0, last_success_at_ms=NULL, next_reminder_at_ms=NULL
+     WHERE check_name=?",
     id,
   )?
   let _ = tx.ExecContext(
     ctx,
-    "UPDATE incidents SET consecutive_successes=0,next_reminder_at_ms=NULL WHERE check_name=? AND state='firing'",
+    "UPDATE incidents SET consecutive_successes=0, last_success_at_ms=NULL, next_reminder_at_ms=NULL
+     WHERE check_name=? AND state='firing'",
     id,
   )?
   Ok(())
@@ -354,7 +358,7 @@ fn read_job_state(
   id: string,
   source: string,
 ) -> Result<JobState, error> {
-  let query = f"{SELECT_JOBS} WHERE check_name = ? AND source = ?"
+  let query = select_jobs("check_name = ? AND source = ?")
   let mut row = db.QueryRowContext(ctx, query, id, source)
   scan_job(row)
 }
@@ -367,7 +371,7 @@ pub fn read_job_states(
 ) -> Result<Map<string, JobState>, error> {
   let mut states = Map.new<string, JobState>()
   if ids.is_empty() { return Ok(states) }
-  let query = f"{SELECT_JOBS} WHERE check_name IN (SELECT value FROM json_each(?))"
+  let query = select_jobs("check_name IN (SELECT value FROM json_each(?))")
   let mut rows = db.QueryContext(ctx, query, json.Marshal(ids)? as string)?
   defer rows.Close()
   while rows.Next() {
@@ -385,11 +389,7 @@ pub fn due_jobs(
 ) -> Result<Slice<string>, error> {
   let mut rows = db.QueryContext(
     ctx,
-    "SELECT check_name FROM check_registrations WHERE next_due_ms <= ?1
-     UNION ALL
-     SELECT check_name FROM check_registrations
-     WHERE next_due_ms > ?1 AND next_due_ms <= processed_at_ms
-     ORDER BY check_name",
+    "SELECT check_name FROM check_registrations WHERE next_due_ms <= ? ORDER BY check_name",
     now,
   )?
   defer rows.Close()
@@ -459,7 +459,7 @@ fn prune_local_runs(
   for (name, success) in expired {
     let _ = tx.ExecContext(
       ctx,
-      "UPDATE check_registrations SET processed_at_ms=MAX(processed_at_ms, ?1),
+      "UPDATE check_registrations SET retention_at_ms=MAX(retention_at_ms, ?1),
          archived_success_at_ms=CASE WHEN archived_success_at_ms > ?2 OR ?2 IS NULL
            THEN archived_success_at_ms ELSE ?2 END
        WHERE check_name=?3",
@@ -695,10 +695,11 @@ fn process_job(
     .reserve(results.length())
   let mut evidence = Slice.new<JobEvidence>()
   let local = job.collector != ""
-  let cutoff = retention_cutoff(now)
+  let retention = max(now, state.retention_at_ms)
+  let cutoff = retention_cutoff(retention)
   for result in results {
     if local && result.observed_at_ms < cutoff { continue }
-    if let Some(encoded) = new_run(tx, ctx, result, now)? {
+    if let Some(encoded) = new_run(tx, ctx, result, retention)? {
       if result.data.verdict() == agent.Verdict.Failure && state.last_success_at_ms.map_or(
         false,
         |at| at >= result.observed_at_ms,

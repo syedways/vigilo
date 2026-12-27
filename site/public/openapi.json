@@ -1469,7 +1469,7 @@
             "type": "boolean"
           },
           "processed_at_ms": {
-            "description": "Committed time floor for this check in Unix milliseconds. A clock correction cannot move deadline evaluation before this time.",
+            "description": "Committed time floor for deadline evaluation in Unix milliseconds. Re-enabling a local check restarts this clock and preserves the history cutoff.",
             "format": "int64",
             "type": "integer"
           },

@@ -74,15 +74,15 @@ impl CheckQuery {
     let mut probes = storage.latest_samples(db, ctx, self.native)?
     let mut selected = storage.SamplePage { .. }
     if let Some(page) = self.selected {
-      let processed_at_ms = if self.selected_probe.is_some() {
+      let retention_at_ms = if self.selected_probe.is_some() {
         0 as int64
       } else {
-        registered_job(jobs, page.name)?.processed_at_ms
+        registered_job(jobs, page.name)?.retention_at_ms
       }
       selected = storage.history_page(
         db,
         ctx,
-        storage.HistoryQuery { processed_at_ms, ..page },
+        storage.HistoryQuery { retention_at_ms, ..page },
       )?
       if let (Some(id), [sample, ..]) = (self.selected_probe, selected.items) {
         probes[id] = sample

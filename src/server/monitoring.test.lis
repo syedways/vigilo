@@ -406,6 +406,20 @@ fn clock_rollback_never_restores_an_expired_local_run_to_history() -> Result<(),
   assert page.samples.any(|sample| sample.result == run(second).results.get(0))
   let view = check_snapshot(history, ctx, "disk", || time.UnixMilli(first))?
   assert view.samples.equals(page.samples)
+  // restarting deadline evaluation must not widen either history view.
+  storage.register_checks(
+    db,
+    ctx,
+    Map.new<string, storage.Registration>(),
+    second + 1,
+  )?
+  storage.register_checks(db, ctx, owners, first)?
+  let _ = storage.process_jobs(db, ctx, [plan([])], first)?
+  let assert Ok(restarted) = read_history(history, ctx, "disk", "")
+  assert restarted.retained_since_ms == first + 1
+  assert restarted.samples.equals(page.samples)
+  let restored = check_snapshot(history, ctx, "disk", || time.UnixMilli(first))?
+  assert restored.samples.equals(page.samples)
   Ok(())
 }
 

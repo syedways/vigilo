@@ -116,11 +116,11 @@ pub struct HistoryQuery {
   pub name: string,
   pub limit: int,
   pub before: Option<int64>,
-  pub processed_at_ms: int64,
+  pub retention_at_ms: int64,
 }
 
 pub fn recent(name: string) -> HistoryQuery {
-  HistoryQuery { name, limit: HISTORY_LIMIT, before: None, processed_at_ms: 0 }
+  HistoryQuery { name, limit: HISTORY_LIMIT, before: None, retention_at_ms: 0 }
 }
 
 pub struct Page<T> {
@@ -143,7 +143,7 @@ pub fn history_page(
   // never reveal a pruned run identity again after its check's clock advanced.
   let retained_since_ms = retention_cutoff(max(
     time.Now().UnixMilli(),
-    request.processed_at_ms,
+    request.retention_at_ms,
   ))
   let base = f"SELECT id, {SAMPLE_COLUMNS} FROM check_results"
   let filters = [

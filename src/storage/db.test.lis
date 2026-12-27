@@ -78,7 +78,11 @@ fn version_seven_gains_a_single_durable_monitor_row() -> Result<(), error> {
   let mut db = connection
   defer cleanup()
   let ctx = context.Background()
-  let _ = db.Exec("DROP TABLE monitor_write; PRAGMA user_version = 7")?
+  let _ = db.Exec(
+    "DROP TABLE monitor_write;
+     ALTER TABLE check_registrations DROP COLUMN retention_at_ms;
+     PRAGMA user_version = 7",
+  )?
   migrate(db)?
   let _ = sample_monitor(db, ctx, 20000, 5000)?
   migrate(db)?
@@ -124,7 +128,7 @@ fn disk_database_configures_every_connection() -> Result<(), error> {
       ("foreign_keys", 1),
       ("busy_timeout", 5000),
       ("wal_autocheckpoint", 1000),
-      ("user_version", 9),
+      ("user_version", SERVER_SCHEMA_VERSION),
     ] {
       let mut actual = 0
       db.QueryRow(f"PRAGMA {pragma}").Scan(&actual)?
@@ -363,27 +367,26 @@ fn server_refuses_an_unrelated_database_before_migration_or_wal() -> Result<(), 
   prepare_database(path)?
   let mut other = sql.Open("sqlite", path)?
   defer other.Close()
-  let _ = other.Exec("CREATE TABLE photos (name TEXT)")?
-  for (version, collision) in [
-    (0, false),
-    (SERVER_SCHEMA_VERSION, false),
-    (SERVER_SCHEMA_VERSION, true),
-  ] {
-    if collision {
-      let _ = other.Exec("ALTER TABLE photos RENAME TO check_results")?
+  let _ = other.Exec("CREATE TABLE check_registrations (name TEXT)")?
+  for name in ["photos", "check_results"] {
+    let _ = other.Exec(f"CREATE TABLE {name} (name TEXT)")?
+    for version in [0, 9, SERVER_SCHEMA_VERSION] {
+      let _ = other.Exec(f"PRAGMA user_version = {version}")?
+      if let Ok(server) = open(path) {
+        let _ = server.Close()
+        return Err(errors.New(
+          f"adopted unrelated database at version {version}",
+        ))
+      }
+      let mut schema = 0
+      let mut actual = 0
+      let mut mode = ""
+      other.QueryRow("SELECT count(*) FROM sqlite_schema").Scan(&schema)?
+      other.QueryRow("PRAGMA user_version").Scan(&actual)?
+      other.QueryRow("PRAGMA journal_mode").Scan(&mode)?
+      assert actual == version && schema == 2 && mode == "delete"
     }
-    let _ = other.Exec(f"PRAGMA user_version = {version}")?
-    if let Ok(server) = open(path) {
-      let _ = server.Close()
-      return Err(errors.New(f"adopted unrelated database at version {version}"))
-    }
-    let mut schema = 0
-    let mut actual = 0
-    let mut mode = ""
-    other.QueryRow("SELECT count(*) FROM sqlite_schema").Scan(&schema)?
-    other.QueryRow("PRAGMA user_version").Scan(&actual)?
-    other.QueryRow("PRAGMA journal_mode").Scan(&mode)?
-    assert actual == version && schema == 1 && mode == "delete"
+    let _ = other.Exec(f"DROP TABLE {name}")?
   }
   Ok(())
 }
@@ -505,8 +508,11 @@ fn version_eight_requires_a_reason_before_upgrading_history(
   defer cleanup()
   let mut old = connect(path, Synchronous.Full, DEFAULT_BUSY_TIMEOUT)?
   defer old.Close()
+  migrate(old)?
   let _ = old.Exec(
-    f"{OLD_REPORT_HISTORY}
+    f"ALTER TABLE check_registrations DROP COLUMN retention_at_ms;
+     DROP TABLE check_results;
+     {OLD_REPORT_HISTORY}
      INSERT INTO check_results VALUES
        (12,'web','server',100,5,'up',NULL,NULL,200,NULL,NULL),
        (42,'web','server',101,6,'down',NULL,NULL,NULL,NULL,'probe timed out');
@@ -532,7 +538,7 @@ fn version_eight_requires_a_reason_before_upgrading_history(
   let mut upgraded = open(path)?
   defer upgraded.Close()
   upgraded.QueryRow("PRAGMA user_version").Scan(&version)?
-  assert version == 9
+  assert version == SERVER_SCHEMA_VERSION
   let mut indexes = ""
   upgraded
     .QueryRow(
@@ -551,6 +557,44 @@ fn version_eight_requires_a_reason_before_upgrading_history(
     .Scan(&rows)?
   assert rows == "12:up,42:timeout"
   check_sample_constraints(t, reopened)
+}
+
+#[test]
+fn version_nine_preserves_deadlines_history_and_retry_detection() -> Result<(), error> {
+  let (path, cleanup) = test_database_path("vigilo-clocks-")?
+  defer cleanup()
+  let job = local_check()
+  let mut old = open(path)?
+  defer old.Close()
+  register_jobs(old, [job], START_MS)?
+  let sent = observed_mount("before", 10, "healthy")
+  let at = START_MS + 10
+  step_jobs(old, [sent], at)?
+  let state = job_state(old, job)?
+  let _ = old.Exec(
+    "ALTER TABLE check_registrations DROP COLUMN retention_at_ms;
+     PRAGMA user_version = 9",
+  )?
+  old.Close()?
+
+  let mut db = open(path)?
+  defer db.Close()
+  let mut version = 0
+  db.QueryRow("PRAGMA user_version").Scan(&version)?
+  assert version == SERVER_SCHEMA_VERSION
+  step_jobs(db, [sent], at + 1)?
+  let migrated = job_state(db, job)?
+  assert migrated == state
+  let assert ["volume"] = due_checks(db, at + 1000)?
+  let mut count = 0
+  db.QueryRow("SELECT count(*) FROM check_results").Scan(&count)?
+  assert count == 1
+  register_jobs(db, [], at + 2)?
+  register_jobs(db, [job], START_MS)?
+  let restored = job_state(db, job)?
+  assert restored.retention_at_ms == at
+  assert restored.processed_at_ms == START_MS
+  Ok(())
 }
 
 #[test]
