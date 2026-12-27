@@ -19,11 +19,13 @@ describe("Embedded dashboard assets", () => {
     await Bun.write(bundler, "build");
 
     let builds = 0;
-    const refresh = () =>
-      refreshWebAssets(dir.path, async () => {
-        builds++;
-        await Bun.write(asset, Bun.file(source));
-      });
+    const build = async () => {
+      builds++;
+      const text = await Bun.file(source).text();
+      await Bun.write(asset, text);
+      return new Map([["app.js", text]]);
+    };
+    const refresh = () => refreshWebAssets(dir.path, build);
 
     await refresh();
     await Bun.write(join(dir.path, "src/main.lis"), "changed");
@@ -40,8 +42,9 @@ describe("Embedded dashboard assets", () => {
 
     await unlink(asset);
     await refreshWebAssets(dir.path, async () => {
-      await Bun.write(asset, Bun.file(source));
+      const emitted = await build();
       await Bun.write(source, "final");
+      return emitted;
     });
     expect(await Bun.file(asset).text()).toBe("later");
     await refresh();
@@ -56,6 +59,28 @@ describe("Embedded dashboard assets", () => {
     ).rejects.toThrow("build failed");
     await refresh();
     expect(await Bun.file(asset).text()).toBe("final");
+  });
+
+  it.each(["removed", "replaced"])("retries if a development asset is %s while bundling", async (change) => {
+    await using dir = await temporaryDirectory();
+    const asset = join(dir.path, "assets/dist/app.js");
+    await Bun.write(join(dir.path, "tools/build-web.ts"), "build");
+    const build = async () => {
+      await Bun.write(asset, "expected");
+      return new Map([["app.js", "expected"]]);
+    };
+
+    await expect(
+      refreshWebAssets(dir.path, async () => {
+        const emitted = await build();
+        if (change === "removed") await unlink(asset);
+        else await Bun.write(asset, "unexpected");
+        return emitted;
+      }),
+    ).rejects.toThrow("app.js changed during the build");
+
+    await refreshWebAssets(dir.path, build);
+    expect(await Bun.file(asset).text()).toBe("expected");
   });
 
   it("matches checked-in assets to tools/build-web.ts and enforces size budgets", async () => {

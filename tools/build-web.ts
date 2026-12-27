@@ -24,6 +24,9 @@ const root = resolve(import.meta.dir, "..");
 const targetDir = resolve(root, outDir);
 await mkdir(targetDir, { recursive: true });
 
+// the development watcher checks the emitted bytes against the files on disk.
+export const builtAssets = new Map<string, string>();
+
 async function buildEntry(entry: string, outName: string): Promise<void> {
   const result = await Bun.build({
     entrypoints: [join(root, entry)],
@@ -38,6 +41,7 @@ async function buildEntry(entry: string, outName: string): Promise<void> {
   }
   const text = (await artifact.text()).replace(/[ \t]+$/gm, "").replace(/\s+$/, "") + "\n";
   await writeFile(join(targetDir, outName), text, "utf8");
+  if (!import.meta.main) builtAssets.set(outName, text);
 }
 
 await buildEntry("web/dashboard.tsx", "app.js");
