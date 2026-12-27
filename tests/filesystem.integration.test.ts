@@ -6,7 +6,8 @@ import { temporaryDirectory, runVigilo } from "./fixtures";
 function check(args: string[], outcome: string, reason: string, stage: string) {
   const before = Date.now();
   const { stdout, stderr } = runVigilo(["check", ...args], outcome === "healthy" ? 0 : 1);
-  expect(stdout + stderr).not.toContain("private");
+  expect(stdout + stderr).not.toContain(args.at(-1)!);
+  if (args.some(arg => arg.includes("private"))) expect(stdout + stderr).not.toContain("private");
   const report = JSON.parse(stdout);
   expect(report).toMatchObject({ check: args[0], outcome, reason, evidence: { stage } });
   expect(report.observed_at_ms).toBeGreaterThanOrEqual(before);
@@ -61,6 +62,6 @@ it("rejects invalid requirements before looking up a path", () => {
   ]) {
     const { stdout, stderr } = runVigilo(["check", ...args], 1);
     expect(stdout).toBe("");
-    expect(stderr).not.toContain("private");
+    expect(stderr).toBe(`error: vigilo check ${args[0]}: invalid filesystem check arguments\n`);
   }
 });
