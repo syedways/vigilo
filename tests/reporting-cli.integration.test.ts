@@ -8,7 +8,8 @@ import {
   writeConfig,
 } from "./fixtures";
 import { readFrom } from "./openapi";
-import type { HistoryPage, Report } from "../web/model";
+import type { HistoryPage } from "../web/model";
+import type { Report } from "../web/report";
 
 it("parses observation times as positive decimal milliseconds", () => {
   const report = ["report", "--source", "nas", "--check", "backup", "--outcome", "success", "--observed-at-ms"];

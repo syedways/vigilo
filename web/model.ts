@@ -12,8 +12,7 @@ import {
   statusCode,
   timestamp,
 } from "./guards";
-
-export const SERVER_SOURCE = "server";
+import { type Collector, type Report, SERVER_SOURCE, isReport } from "./report";
 
 export type FailureReason = keyof typeof REASON_LABELS;
 
@@ -21,9 +20,6 @@ type SampleSummary = { source: string; checked_at_ms: number; duration_ms: numbe
   { outcome: "skipped" | "up"; reason: null } | { outcome: "down"; reason: FailureReason }
 );
 
-const collectors = ["systemd", "file", "mount", "script"] as const;
-export type Collector = (typeof collectors)[number];
-type ReportResult = { run_id: string; observed_at_ms: number; collector?: Collector };
 export type Sample = SampleSummary & { tls_expires_at_ms: number | null; detail: string | null; result: Report | null };
 
 export interface CheckInfo<T = SampleSummary> {
@@ -221,14 +217,6 @@ function isSummary(value: unknown): value is SampleSummary {
   );
 }
 
-const reportFields = ["check", "source", "run_id", "observed_at_ms", "outcome"];
-const jobFields = [...reportFields, "stage", "exit_status"];
-const localFields = [...reportFields, "collector", "reason", "evidence"];
-
-function onlyFields(value: Record<string, unknown>, fields: string[]) {
-  return Object.keys(value).every((key) => fields.includes(key));
-}
-
 function isSample(value: unknown, id: string): value is Sample {
   if (!record(value)) return false;
   const { detail, result, reason, source, tls_expires_at_ms } = value;
@@ -257,144 +245,6 @@ function isSample(value: unknown, id: string): value is Sample {
       return reason === "local_unhealthy" && detail !== null;
     case "unavailable":
       return reason === "local_unavailable" && detail !== null;
-  }
-}
-
-export type Report = ReportResult & { source: string; check: string } & (
-    | { collector?: undefined; outcome: "success" | "failure" | "skipped"; stage?: string; exit_status?: number }
-    | { collector: "script"; evidence: null; reason: string; outcome: "healthy" | "unhealthy" | "unavailable" }
-    | {
-        collector: Exclude<Collector, "script">;
-        outcome: "healthy" | "unhealthy" | "unavailable";
-        reason: string;
-        evidence: Record<string, string | number> | null;
-      }
-  );
-
-export function isCollector(value: unknown): value is Collector {
-  return (collectors as readonly unknown[]).includes(value);
-}
-
-export function isReport(result: unknown, source: string, id: string): result is Report {
-  if (
-    !record(result) ||
-    result.source !== source ||
-    result.check !== id ||
-    !timestamp(result.observed_at_ms) ||
-    result.observed_at_ms <= 0 ||
-    typeof result.run_id !== "string" ||
-    !/^[a-zA-Z0-9_.-]{1,128}$/.test(result.run_id)
-  )
-    return false;
-  const { outcome, collector, reason: cause, evidence } = result;
-  if (collector === undefined) {
-    const { stage, exit_status } = result;
-    if (
-      !onlyFields(result, jobFields) ||
-      (stage !== undefined && (!identity(stage) || stage.length > 64)) ||
-      (exit_status !== undefined && (!nonnegative(exit_status) || exit_status > 255))
-    )
-      return false;
-    return outcome === "success" || outcome === "failure" || outcome === "skipped";
-  }
-  if (!onlyFields(result, localFields) || !identity(cause) || !isCollector(collector)) return false;
-  if (outcome === "unavailable")
-    return (
-      evidence === null &&
-      (cause === "timeout" ||
-        cause === "invalid_evidence" ||
-        (collector === "script"
-          ? /^(unobserved|refused|interrupted|uncertain)$/.test(cause)
-          : cause === "query_failed"))
-    );
-  if (outcome !== "healthy" && outcome !== "unhealthy") return false;
-  if (collector === "script") return evidence === null && cause === (outcome === "healthy" ? "passed" : "failed");
-  return record(evidence) && matchesEvidence(collector, outcome === "healthy", cause, evidence, result.observed_at_ms);
-}
-
-function matchesUnit(healthy: boolean, cause: string, unit: Record<string, unknown>) {
-  const { load_state, active_state, result, service_type, start_monotonic_us } = unit;
-  if (
-    !identity(load_state) ||
-    !identity(active_state) ||
-    !/^(active|inactive|failed|activating|deactivating|reloading|refreshing|maintenance)$/.test(active_state)
-  )
-    return false;
-  if (load_state !== "loaded") {
-    if (healthy || !onlyFields(unit, ["load_state", "active_state"])) return false;
-    if (load_state === "not-found") return cause === "missing";
-    return cause === "not_loaded" && /^(bad-setting|error|masked|merged|stub)$/.test(load_state);
-  }
-  const service = service_type !== undefined;
-  if (!identity(result)) return false;
-  if (service) {
-    if (
-      !onlyFields(unit, [
-        "load_state",
-        "active_state",
-        "result",
-        "service_type",
-        "start_monotonic_us",
-        "cpu_usage_ms",
-        "memory_current_bytes",
-      ]) ||
-      [unit.cpu_usage_ms, unit.memory_current_bytes].some((value) => value !== undefined && !nonnegative(value)) ||
-      !identity(service_type) ||
-      !/^(simple|forking|oneshot|dbus|notify|notify-reload|idle|exec)$/.test(service_type) ||
-      typeof start_monotonic_us !== "number" ||
-      !Number.isInteger(start_monotonic_us) ||
-      start_monotonic_us < 0 ||
-      start_monotonic_us > 2 ** 64 ||
-      !/^(success|resources|start-limit-hit|protocol|timeout|exit-code|signal|core-dump|watchdog|oom-kill|exec-condition)$/.test(
-        result,
-      )
-    )
-      return false;
-  } else if (
-    !onlyFields(unit, ["load_state", "active_state", "result"]) ||
-    !/^(success|resources|start-limit-hit)$/.test(result)
-  )
-    return false;
-  if (active_state === "failed") return !healthy && cause === "failed";
-  if (cause === "active") return healthy && active_state === "active";
-  if (cause === "unexpected_state") return !healthy && active_state !== "active";
-  if (!service) return false;
-  if (cause === "idle") return healthy && active_state === "inactive" && result === "success";
-  if (service_type !== "oneshot") return !healthy && cause === "wrong_type";
-  if (active_state !== "active" && active_state !== "inactive") return false;
-  if (result !== "success") return !healthy && cause === "failed";
-  return start_monotonic_us === 0 ? !healthy && cause === "never_started" : healthy && cause === "completed";
-}
-
-function matchesEvidence(
-  collector: Exclude<Collector, "script">,
-  healthy: boolean,
-  cause: string,
-  evidence: Record<string, unknown>,
-  at: number,
-) {
-  const { stage, modified_at_ms } = evidence;
-  switch (collector) {
-    case "systemd":
-      return matchesUnit(healthy, cause, evidence);
-    case "file":
-      return (
-        onlyFields(evidence, ["stage", "modified_at_ms"]) &&
-        stage === "file" &&
-        (healthy ? /^(present|absent)$/ : /^(missing|stale|unexpected_entry|wrong_type|unsafe_path)$/).test(cause) &&
-        (cause === "present" || cause === "stale"
-          ? typeof modified_at_ms === "number" &&
-            Number.isInteger(modified_at_ms) &&
-            Math.abs(modified_at_ms) <= 2 ** 63 &&
-            (cause !== "stale" || modified_at_ms <= at)
-          : modified_at_ms === undefined)
-      );
-    case "mount":
-      if (!onlyFields(evidence, ["stage"])) return false;
-      if (healthy) return stage === "mount" && cause === "mounted";
-      if (stage === "access") return cause === "not_writable";
-      if (/^(missing|wrong_type|unsafe_path)$/.test(cause)) return stage === "mount" || stage === "sentinel";
-      return stage === "mount" && /^(not_mounted|wrong_source|wrong_fs_type)$/.test(cause);
   }
 }
 
@@ -494,7 +344,7 @@ export function bindDetail(
 }
 
 // a local run id can be reused at a new observation time after retention. job ids are permanent.
-function runKey(result: ReportResult) {
+function runKey(result: Report) {
   return result.collector ? result.run_id + ":" + result.observed_at_ms : result.run_id;
 }
 
@@ -512,7 +362,7 @@ function sameResult(a: unknown, b: unknown): boolean {
   );
 }
 
-function addRun(runs: Map<string, ReportResult>, key: string, result: ReportResult) {
+function addRun(runs: Map<string, Report>, key: string, result: Report) {
   const previous = runs.get(key);
   if (previous) return sameResult(previous, result);
   runs.set(key, result);
@@ -521,7 +371,7 @@ function addRun(runs: Map<string, ReportResult>, key: string, result: ReportResu
 
 // compare every available result for this check and source before deduplicating or dropping old rows.
 export function checkReports(detail: CheckDetail, known: ReportKind | undefined, samples: readonly (Sample | null)[]) {
-  const runs = new Map<string, ReportResult>();
+  const runs = new Map<string, Report>();
   for (const sample of samples) {
     if (sample && sample.source !== detail.source) throw new Error("Invalid check source");
     const result = sample?.result;
@@ -642,7 +492,7 @@ export function isDetail(value: unknown): value is CheckDetail {
 export function historyFor(id: string) {
   return (value: unknown): value is HistoryPage => {
     // a single page cannot span a run id's expiration and reuse.
-    const runs = new Map<string, ReportResult>();
+    const runs = new Map<string, Report>();
     return (
       record(value) &&
       Array.isArray(value.samples) &&

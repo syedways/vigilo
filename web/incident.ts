@@ -1,4 +1,5 @@
-import { type CheckInfo, SERVER_SOURCE, isCheckName, isFailure, matchesSource } from "./model";
+import { type CheckInfo, isCheckName, isFailure, matchesSource } from "./model";
+import { SERVER_SOURCE } from "./report";
 import {
   type Decoded,
   cursor,

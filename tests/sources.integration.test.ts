@@ -3,7 +3,7 @@ import { join } from "node:path";
 import {
   checkServer, postResults, request, temporaryDirectory, tokenFile, waitFor, waitUntil, writeConfig,
 } from "./fixtures";
-import { isSources } from "../web/sources";
+import { isSources } from "../web/source";
 import { type CheckDetail, historyFor, isDetail } from "../web/model";
 import { readFrom, spec, validate } from "./openapi";
 
@@ -512,7 +512,7 @@ it("uses the same job and collector evidence variants for ingestion, monitoring 
     { ...missing, reason: "wrong_source" }, { ...missing, reason: "not_writable" },
     { ...file, evidence: { stage: "file" } }, { ...file, evidence: { ...file.evidence, modified_at_ms: null } },
     { ...file, evidence: { ...file.evidence, path: "/private" } },
-    { ...file, reason: "absent" }, { ...file, stage: "copy" },
+    { ...file, reason: "absent" }, { ...file, stage: "copy" }, { ...file, exit_status: 0 }, { ...file, extra: true },
     { ...unavailable, evidence: {} }, { ...unavailable, reason: "missing" },
   ];
   await checkServer(config, async address => {
