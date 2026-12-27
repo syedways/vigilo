@@ -33,7 +33,61 @@ function createLoader(fetchFn: FetchPage, signal: AbortSignal, stopUnauthorized:
   return load;
 }
 
+function afterPointer(win: Window, draw: () => void) {
+  const gesture = new AbortController();
+  const release = () => {
+    gesture.abort();
+    win.requestAnimationFrame(() => draw());
+  };
+  for (const name of ["pointerup", "pointercancel", "blur"]) {
+    win.addEventListener(name, release, { capture: name !== "blur", signal: gesture.signal });
+  }
+  return gesture;
+}
+
+// a press on a server-rendered link can start before the module loads.
+export function startAfterPress(start: () => void) {
+  if (typeof document === "undefined") return;
+  if (document.querySelector("main a:active")) afterPointer(window, start);
+  else start();
+}
+
+export function pointerGuard(host: HTMLElement) {
+  // keep polling for permission changes and paint only the latest response after activation.
+  let pointer: AbortController | undefined;
+  type Part = "view" | "status" | "monitor";
+  const pending = new Map<Part, () => void>();
+  function press() {
+    const win = host.ownerDocument.defaultView;
+    if (!win || (pointer && !pointer.signal.aborted)) return;
+    const gesture = afterPointer(win, () => {
+      if (pointer !== gesture) return;
+      pointer = undefined;
+      for (const draw of pending.values()) draw();
+      pending.clear();
+    });
+    pointer = gesture;
+  }
+  host.addEventListener("pointerdown", press);
+  return {
+    render(draw: () => void, part: Part = "view", immediate = false) {
+      if (pointer && !immediate) pending.set(part, draw);
+      else {
+        pending.delete(part);
+        draw();
+      }
+    },
+    destroy() {
+      host.removeEventListener("pointerdown", press);
+      pointer?.abort();
+      pointer = undefined;
+      pending.clear();
+    },
+  };
+}
+
 interface LiveView {
+  pointer?: ReturnType<typeof pointerGuard>;
   popstate?(): void;
   update(load: Load, signal: AbortSignal): Promise<void>;
   unauthorized(): void;
@@ -45,7 +99,7 @@ export function startLive(doc: Document, fetchFn: FetchPage, view: LiveView) {
   const liveHost = host("live");
   const bannerHost = host("banner");
   const announceHost = host("announce");
-  if (!liveHost || !bannerHost || !announceHost) return;
+  if (!liveHost || !bannerHost || !announceHost) return view.pointer?.destroy();
 
   let paused = false;
   let conn: Connection = { kind: "connecting" };
@@ -90,6 +144,11 @@ export function startLive(doc: Document, fetchFn: FetchPage, view: LiveView) {
   const { signal: lifetime } = lifecycle;
 
   const syncStatusUi = () => {
+    // freshness can wrap the header and move a pressed link. report failures immediately.
+    if (view.pointer) view.pointer.render(drawStatus, "status", conn.kind !== "live" || paused);
+    else drawStatus();
+  };
+  const drawStatus = () => {
     const nowMs = Date.now();
     const eff = deriveConnectionState({ paused, conn: conn.kind, sinceMs: lastOkMs ?? connectedAt, nowMs });
     view.tick?.(eff, nowMs);
@@ -143,6 +202,7 @@ export function startLive(doc: Document, fetchFn: FetchPage, view: LiveView) {
   function stopUnauthorized() {
     cancel();
     conn = { kind: "unauthorized" };
+    view.pointer?.destroy();
     view.unauthorized();
     syncStatusUi();
   }
@@ -196,6 +256,7 @@ export function startLive(doc: Document, fetchFn: FetchPage, view: LiveView) {
     loader,
     refresh: () => poll(true),
     destroy() {
+      view.pointer?.destroy();
       lifecycle.abort();
       cancel();
       clearInterval(tickTimer);

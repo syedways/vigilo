@@ -4,7 +4,7 @@ import { rememberView } from "./selection";
 import { localTime, localizeTimes, relative } from "./time";
 import { type Incident, isIncidents, incidentTitle, overviewSources } from "./incident";
 import { inventory, type Inventory } from "./inventory";
-import { type FetchPage, startLive } from "./live";
+import { type FetchPage, pointerGuard, startAfterPress, startLive } from "./live";
 import { type Child, h } from "./dom";
 import {
   attemptOutcomeLabel,
@@ -128,6 +128,7 @@ export function initDashboard(doc: Document = document, fetchFn: FetchPage = fet
   const state: Inventory & { agents: AgentInfo[]; incidents: Incident[] } = { checks: [], agents: [], incidents: [] };
   let known = createBindings();
   let uptimeClock: UptimeClock | undefined;
+  const pointer = pointerGuard(main);
   const groups = inventory(doc, state);
   const mount = main.querySelector<HTMLElement>("[data-vigilo-overview]") ?? main;
   const footerMeta = main.querySelector<HTMLElement>("[data-vigilo-server-meta]");
@@ -314,6 +315,7 @@ export function initDashboard(doc: Document = document, fetchFn: FetchPage = fet
   };
 
   return startLive(doc, fetchFn, {
+    pointer,
     popstate() {
       if (groups.restoreFilters() && overview.isConnected) groups.render();
     },
@@ -339,7 +341,10 @@ export function initDashboard(doc: Document = document, fetchFn: FetchPage = fet
         load("/api/v1/readiness", isReadiness, 403),
       ]);
       signal.throwIfAborted();
-      if (readinessRes.status === "fulfilled") updateMonitor(readinessRes.value);
+      if (readinessRes.status === "fulfilled") {
+        const next = readinessRes.value;
+        pointer.render(() => updateMonitor(next), "monitor", next === null);
+      }
       if (statusRes.status === "rejected") throw statusRes.reason;
       if (firingRes.status === "rejected") throw firingRes.reason;
       const status = statusRes.value;
@@ -352,10 +357,10 @@ export function initDashboard(doc: Document = document, fetchFn: FetchPage = fet
       uptimeClock = syncUptimeClock(uptimeClock, status.server, Date.now());
       state.checks = status.checks;
       state.agents = status.agents;
-      updateView(Boolean(firing.next_cursor));
+      pointer.render(() => updateView(Boolean(firing.next_cursor)));
       if (readinessRes.status === "rejected") throw readinessRes.reason;
     },
   });
 }
 
-if (typeof document !== "undefined") initDashboard();
+startAfterPress(initDashboard);

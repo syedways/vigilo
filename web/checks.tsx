@@ -5,7 +5,7 @@ import { localizeTimes } from "./time";
 import { availabilityRows, chartFocus, CheckDetailPanel, historyKey, rememberInspection } from "./charts";
 import { mountPage, setFilter, viewParams } from "./controls";
 import { rememberInventory, inventory, type Inventory } from "./inventory";
-import { type FetchPage, startLive } from "./live";
+import { type FetchPage, pointerGuard, startAfterPress, startLive } from "./live";
 import { h } from "./dom";
 import {
   type CheckDetail,
@@ -79,6 +79,7 @@ export function initChecks(doc: Document = document, fetchFn: FetchPage = fetch)
     void live?.refresh();
   }
 
+  const pointer = pointerGuard(main);
   const groups = inventory(doc, state, selectCheck);
   const detailHost = doc.createElement("div");
   detailHost.dataset.vigiloDetail = "";
@@ -230,7 +231,7 @@ export function initChecks(doc: Document = document, fetchFn: FetchPage = fetch)
       if (signal.aborted) return;
       page = "failed";
     }
-    updateView();
+    pointer.render(updateView);
   }
 
   const onPopState = () => {
@@ -244,6 +245,7 @@ export function initChecks(doc: Document = document, fetchFn: FetchPage = fetch)
   };
 
   const live = startLive(doc, fetchFn, {
+    pointer,
     popstate: onPopState,
     unauthorized() {
       known = createBindings();
@@ -283,7 +285,7 @@ export function initChecks(doc: Document = document, fetchFn: FetchPage = fetch)
       commitBindings(known, next);
       state.server = status.server;
       state.checks = status.checks;
-      updateView();
+      pointer.render(updateView);
     },
   });
   if (!live) return;
@@ -298,4 +300,4 @@ export function initChecks(doc: Document = document, fetchFn: FetchPage = fetch)
   };
 }
 
-if (typeof document !== "undefined") initChecks();
+startAfterPress(initChecks);

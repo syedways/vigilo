@@ -4,7 +4,7 @@ import { type AgentInfo, type CheckInfo, type Sample, type StatusSnapshot, UNGRO
 import { localTime } from "../../web/time";
 import {
   backup, checkOverviewBudget, clickAndWait, createDomHarness, emptyIncidents, forbidden, get, incident, incidentFields,
-  invalidDiagnostics, jsonResponse, nextTurn, overviewPath, readinessPath, ready, sampleDefaults, server, statusPath,
+  invalidDiagnostics, jsonResponse, nextFrame, nextTurn, overviewPath, readinessPath, ready, sampleDefaults, server, statusPath,
 } from "./fixtures";
 import { api, db, inventory, now, queue } from "./inventory";
 
@@ -59,8 +59,12 @@ describe("Overview", () => {
     expect(link.querySelector("strong")?.textContent).toBe("1 / 1");
     expect(link.textContent).not.toContain("All connected");
     link.focus();
+    link.dispatchEvent(new Event("pointerdown", { bubbles: true }));
     agents.pop();
     await live.refresh();
+    expect(link.hidden).toBe(false);
+    link.dispatchEvent(new Event("pointerup", { bubbles: true }));
+    await nextFrame();
     expect(link.hidden).toBe(true);
     expect(document.activeElement).toBe(search);
   });

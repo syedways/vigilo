@@ -88,6 +88,7 @@ export function get<T extends Element = HTMLElement>(selector: string, root: Par
 }
 
 export const nextTurn = () => Bun.sleep(0);
+export const nextFrame = () => new Promise(window.requestAnimationFrame.bind(window));
 
 export function clickAndWait(element: HTMLElement) {
   element.click();

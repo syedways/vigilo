@@ -9,6 +9,7 @@ import {
   forbidden,
   invalidDiagnostics,
   jsonResponse,
+  nextFrame,
   nextTurn,
   overviewPath,
   policy,
@@ -72,9 +73,16 @@ describe("Checks dashboard", () => {
     link.focus();
     selection.selectAllChildren(code);
     for (const [group, columns] of [["Hosts", 7], [null, 6]] as const) {
+      const row = ui.get('[data-check-id="a"]');
+      const before = row.children.length;
+      link.dispatchEvent(new Event("pointerdown", { bubbles: true }));
       other.group = group;
       await live.refresh();
-      expect(ui.get('[data-check-id="a"]').children).toHaveLength(columns);
+      expect(row.children).toHaveLength(before);
+      link.dispatchEvent(new Event("pointerup", { bubbles: true }));
+      expect(row.children).toHaveLength(before);
+      await nextFrame();
+      expect(row.children).toHaveLength(columns);
       expect(document.activeElement).toBe(link);
       expect(ui.get('[data-check-id="a"] a')).toBe(link);
       expect(selection.toString()).toBe("503");
