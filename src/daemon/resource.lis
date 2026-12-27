@@ -65,8 +65,8 @@ fn scaled_bytes(units: uint64, scale: uint64) -> Option<int64> {
 
 const NETWORK_VIEW = "/run/vigilo-network"
 
-// A managed service has a read-only tmpfs populated with the selected host
-// interfaces. Never substitute the isolated loopback for a missing binding.
+// managed services see selected host interfaces on a read-only tmpfs.
+// never substitute the isolated loopback for a missing binding.
 fn network_root(stats: Ref<unix.Statfs_t>) -> string {
   if stats.Type == unix.TMPFS_MAGIC as int64 && (stats.Flags as int) & unix.ST_RDONLY != 0 {
     return NETWORK_VIEW

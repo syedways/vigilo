@@ -565,7 +565,7 @@ in
             "hypervisor-removed": "query_failed",
         }, observed
         assert unit_property(collector, "PrivateNetwork") == "yes"
-        # Delivery uses the host loopback. The isolated loopback would be idle.
+        # delivery uses the host loopback while the isolated loopback stays idle.
         assert observed["hypervisor-loopback"]["evidence"]["received_bytes"] > 0
         assert observed["hypervisor-capacity"]["evidence"]["read_only"] is False
         assert observed["hypervisor-machine"]["evidence"]["memory_total_bytes"] > 0

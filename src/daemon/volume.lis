@@ -24,7 +24,7 @@ fn read_quota(
   } else {
     None
   }
-  // Clearing a limit resets max_referenced to zero. Discard the quota if
+  // clearing a limit resets max_referenced to zero. discard the quota if
   // the flags or accounting state changed while reading the counters.
   let after = reading(read(path + "limit_flags")?)?
   if after != flags || !active() { return None }

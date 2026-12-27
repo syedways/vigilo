@@ -80,7 +80,7 @@ let
           "filesystem"
         ]
       ) settings;
-      # PrivateNetwork replaces /sys. Bind the selected host counters before the remount.
+      # bind the selected host counters before PrivateNetwork replaces /sys.
       interface =
         check:
         let
