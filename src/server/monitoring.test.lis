@@ -378,6 +378,14 @@ fn status_summary_pins_evidence_and_checks_freshness_after_reads() -> Result<(),
   let (canceled, cancel) = context.WithCancel(ctx)
   cancel()
   let assert Err(ApiError.Unavailable) = read(canceled)
+  // a missing detail column must still fail the summary, even with a warm cache.
+  let _ = db.Exec(
+    "ALTER TABLE check_results RENAME COLUMN detail TO broken_detail",
+  )?
+  let assert Err(ApiError.Unavailable) = read(ctx)
+  let _ = db.Exec(
+    "ALTER TABLE check_results RENAME COLUMN broken_detail TO detail",
+  )?
   let _ = db.Exec("DELETE FROM check_registrations")?
   let assert Err(ApiError.Unavailable) = read(ctx)
   Ok(())

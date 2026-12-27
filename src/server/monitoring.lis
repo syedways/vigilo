@@ -136,7 +136,7 @@ impl History {
     let options = sql.TxOptions { ReadOnly: true, .. }
     let mut tx = self.db.BeginTx(ctx, Some(&options))?
     defer tx.Rollback()
-    let probes = reader.probes(tx, ctx, native)?
+    let probes = storage.latest_samples(tx, ctx, native)?
     let jobs = reader.jobs(tx, ctx, reported)?
     let contacts = if with_agents {
       storage.contacts(tx, ctx)?
