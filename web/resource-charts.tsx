@@ -78,7 +78,8 @@ function tableOpen(key: string) {
 
 export function inspecting(history: ResourceHistory, series: Series, previous?: Inspection) {
   const key = chartKey(history, series);
-  return previous?.key === key || tableOpen(key);
+  const focused = document.activeElement?.closest("figure")?.dataset.owner;
+  return previous?.key === key || tableOpen(key) || focused === "plot:" + key;
 }
 
 export function historyChart(

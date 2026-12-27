@@ -928,6 +928,8 @@ function isAgent(value: unknown, capturedAt: number): value is AgentInfo {
   return online ? age >= 0 : age <= 0 || age >= 1000;
 }
 
+export const MAX_LOAD = Number.MAX_SAFE_INTEGER / 1000;
+
 function isResourceSummary(value: unknown, checks: CheckInfo[]) {
   if (value === undefined) return true;
   if (!record(value)) return false;
@@ -941,7 +943,7 @@ function isResourceSummary(value: unknown, checks: CheckInfo[]) {
     nonnegative(current) &&
     current <= total &&
     current <= reported.filter((check) => check.latest !== null).length &&
-    gauge(load, Number.MAX_SAFE_INTEGER / 1000) &&
+    gauge(load, MAX_LOAD) &&
     gauge(free, 100) &&
     (memory === null || nonnegative(memory)) &&
     [load, free, memory].filter((v) => v !== null).length <= current

@@ -15,9 +15,9 @@ const RESOURCES_CONTENT = "{{define \"content\"}}
       <h2 id='resource-heading' tabindex='-1'>History for {{.Selected}}</h2>
       <a href='/resources' data-focus='close-resource'>All resources</a>
     </div>
-    <p><a data-focus='resource-check' href='/checks?check={{.Selected}}'>Check diagnostics</a> · <a href='/sources'>Sources</a></p>
+    <p><a data-focus='resource-check' href='/checks?check={{.Selected}}'>Check diagnostics</a> · <a data-focus='resource-sources' href='/sources'>Sources</a></p>
     <p>Window {{.Window}} · through {{template \"stamp\" .Captured}}</p>
-    <p><a href='/resources?resource={{.Selected}}&amp;window=1h'>1 hour</a> · <a href='/resources?resource={{.Selected}}&amp;window=24h'>24 hours</a> · <a href='/resources?resource={{.Selected}}&amp;window=7d'>7 days</a></p>
+    <p><a data-focus='window:1h' href='/resources?resource={{.Selected}}&amp;window=1h'>1 hour</a> · <a data-focus='window:24h' href='/resources?resource={{.Selected}}&amp;window=24h'>24 hours</a> · <a data-focus='window:7d' href='/resources?resource={{.Selected}}&amp;window=7d'>7 days</a></p>
     {{if .Series}}
     <div class='table-scroll' data-focus='resource-history' tabindex='0'>
       <table>
@@ -37,7 +37,7 @@ const RESOURCES_CONTENT = "{{define \"content\"}}
         <tr data-owner='resource:{{.Id}}'>
           <th scope='row'><a data-focus='open:{{.Id}}' href='/resources?resource={{.Id}}'>{{.Name}}</a>{{if ne .Name .Id}}<small>{{.Id}}</small>{{end}}</th>
           <td data-label='Source'>{{.Source}}</td>
-          <td data-label='Scope'>{{.Scope}}{{if .Guest}} · {{.Guest}}{{end}}{{range .Services}}<div><a href='/checks?check={{.}}'>{{.}}</a></div>{{end}}</td>
+          <td data-label='Scope'>{{.Scope}}{{if .Guest}} · {{.Guest}}{{end}}{{range .Services}}<div><a data-focus='row-service:{{.}}' href='/checks?check={{.}}'>{{.}}</a></div>{{end}}</td>
           <td data-label='Observed'>{{.Status}}{{if .Observed}}<br>{{template \"stamp\" .Observed}}{{end}}</td>
           <td>{{range .Readings}}<div>{{.}}</div>{{else}}&mdash;{{end}}</td>
         </tr>

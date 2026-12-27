@@ -248,6 +248,13 @@ function comparison(rows: Resource[], link: Link, id: string, size: WindowSize, 
             <td data-label="Scope">
               {scopes[row.scope]}
               {row.guest && " · " + row.guest}
+              {row.services.map((service) => (
+                <div>
+                  <a data-focus={"row-service:" + service} href={"/checks?check=" + service}>
+                    {service}
+                  </a>
+                </div>
+              ))}
             </td>
             <td data-label="Observed">
               {stamp(row)}
@@ -300,7 +307,7 @@ export function initResources(doc: Document = document, fetchFn: FetchPage = fet
   const results = <div />;
   let snapshot: Snapshot | undefined;
   let inspection: Inspection | undefined;
-  let navigate = false;
+  let navigation: { focus: Element | null } | undefined;
   let bindings = new Map<string, string>();
 
   // replacing a pressed link or range input cancels the browser's click or drag.
@@ -359,7 +366,7 @@ export function initResources(doc: Document = document, fetchFn: FetchPage = fet
           if (!win) return;
           if (win.location.href !== new URL(href, win.location.href).href) win.history.pushState(null, "", href);
           else if (current || !metric) return;
-          if (!navigate && snapshot?.id === id && snapshot.size === windowSize) render(snapshot, "navigate");
+          if (!navigation && snapshot?.id === id && snapshot.size === windowSize) render(snapshot, "navigate");
           else changeView();
         }}>
         {body}
@@ -387,6 +394,7 @@ export function initResources(doc: Document = document, fetchFn: FetchPage = fet
   }
 
   const render = (state: Snapshot, reason: RenderReason) => {
+    const moveFocus = reason === "navigate" && state.id !== snapshot?.id && doc.activeElement === navigation?.focus;
     const restore = rememberView(host, "#resource-query");
     const scroll = Array.from(host.querySelectorAll<HTMLElement>(".table-scroll[data-focus]"), (el) => ({
       key: el.dataset.focus,
@@ -417,7 +425,7 @@ export function initResources(doc: Document = document, fetchFn: FetchPage = fet
     } else detailHost.replaceChildren();
     if (!state.detail?.series.length) inspection = undefined;
     renderList(state);
-    restore();
+    restore(moveFocus ? () => (doc.getElementById("resource-heading") ?? search).focus() : undefined);
     for (const table of host.querySelectorAll<HTMLElement>(".table-scroll[data-focus]")) {
       const position = scroll.find(({ key }) => key === table.dataset.focus);
       if (position) {
@@ -425,10 +433,7 @@ export function initResources(doc: Document = document, fetchFn: FetchPage = fet
         table.scrollTop = position.top;
       }
     }
-    if (reason === "navigate") {
-      if (state.id !== snapshot?.id) (doc.getElementById("resource-heading") ?? search).focus();
-      navigate = false;
-    }
+    if (reason === "navigate") navigation = undefined;
   };
 
   for (const [control, key] of [
@@ -442,7 +447,7 @@ export function initResources(doc: Document = document, fetchFn: FetchPage = fet
     });
   }
   function changeView() {
-    navigate = true;
+    navigation = { focus: doc.activeElement };
     restoreControls();
     void handle?.refresh();
   }
@@ -450,6 +455,7 @@ export function initResources(doc: Document = document, fetchFn: FetchPage = fet
     popstate: changeView,
     unauthorized() {
       snapshot = undefined;
+      navigation = undefined;
       pending = undefined;
       pointer?.abort();
       bindings.clear();
@@ -458,7 +464,7 @@ export function initResources(doc: Document = document, fetchFn: FetchPage = fet
     },
     async update(load, signal) {
       const { id, size } = requested(doc);
-      if (navigate) {
+      if (navigation) {
         note.textContent = "Loading requested view…";
         note.removeAttribute("hidden");
       }
@@ -485,14 +491,14 @@ export function initResources(doc: Document = document, fetchFn: FetchPage = fet
         const view = { list, id, size, detail };
         const apply = () => {
           if (signal.aborted) return;
-          render(view, navigate ? "navigate" : "refresh");
+          render(view, navigation ? "navigate" : "refresh");
           snapshot = view;
           bindings = next;
         };
         if (pointer) pending = apply;
         else apply();
       } catch (error) {
-        if (!signal.aborted && navigate) {
+        if (!signal.aborted && navigation) {
           note.textContent = "Requested view unavailable. Showing the previous view. Refresh to retry.";
         }
         throw error;

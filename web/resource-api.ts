@@ -1,4 +1,4 @@
-import { identity, isCheckName, nonnegative, ordered, record, reportId, timestamp } from "./model";
+import { MAX_LOAD, identity, isCheckName, nonnegative, ordered, record, reportId, timestamp } from "./model";
 
 export const windows = {
   "1h": [60, 60_000, "1 hour"],
@@ -106,10 +106,13 @@ function validReading(value: unknown, unit: Unit): value is number {
       return value <= 100;
     case "boolean":
       return value === 0 || value === 1;
-    case "cores":
     case "tasks":
+      return value <= MAX_LOAD;
+    // rates are deltas between counters observed at least one millisecond apart.
+    case "cores":
+      return value <= Number.MAX_SAFE_INTEGER;
     case "bytes_per_second":
-      return true;
+      return value <= Number.MAX_SAFE_INTEGER * 1000;
     case "bytes":
     case "ticks":
     case "inodes":

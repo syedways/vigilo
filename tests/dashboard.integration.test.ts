@@ -45,8 +45,11 @@ describe("Live dashboard integration", () => {
       if (!isStatus(summary)) throw new Error("unexpected resource status");
       expect(summary.resources).toMatchObject({ total: 1, current: 1, least_free_percent: 25 });
       ui.main.innerHTML = mainContent(page.body);
-      const link = () => ui.get('[data-focus="open:volume"]');
-      expect(link().textContent).toBe("Archive & logs");
+      expect(ui.get('[data-focus="open:volume"]').textContent).toBe("Archive & logs");
+      const link = () => ui.get('[data-focus="window:7d"]');
+      const links = () => ["resource-sources", "window:1h", "window:24h", "window:7d"].map(key =>
+        ui.get(`[data-focus="${key}"]`).textContent);
+      const serverLinks = links();
       expect(ui.get('[data-focus="resource-history"]').textContent).toContain("1 / 60");
       expect(ui.get('[data-focus="resource-list"]').textContent).toContain("1024 bytes");
       const requestPaths: string[] = [];
@@ -58,6 +61,7 @@ describe("Live dashboard integration", () => {
       await waitUntil(() => ui.live.textContent.includes("Live"), "resource hydration");
       expect(requestPaths).toEqual(["/api/v1/resources", "/api/v1/resources/volume?window=1h"]);
       expect(document.activeElement).toBe(link());
+      expect(links()).toEqual(serverLinks);
       expect(ui.get(".resource-plot").textContent).toContain("1 / 60");
       expect(ui.get(".resource-space").textContent).toContain("25%");
       expect(ui.get(".resource-space").textContent).toContain("0%");

@@ -43,6 +43,13 @@ const guest: Resource = {
   ],
 };
 
+const disk: Resource = { ...host, scope: "disk", measurements: [
+  { metric: "read_bytes", unit: "bytes", value: 1 },
+  { metric: "write_bytes", unit: "bytes", value: 2 },
+  { metric: "read_bytes_per_second", unit: "bytes_per_second", value: 0 },
+  { metric: "write_bytes_per_second", unit: "bytes_per_second", value: 1 },
+] };
+
 function list(...resources: Resource[]) {
   return { captured_at_ms: now, resources };
 }
@@ -81,16 +88,33 @@ describe("Resource responses", () => {
     expect(isResourceList(list({ ...guest, measurements: guest.measurements.slice(1) }))).toBe(true);
     expect(isResourceList(list({ ...guest, measurements: guest.measurements.slice(0, 1) }))).toBe(false);
     expect(isResourceList(list({ ...host, measurements: host.measurements.slice(0, -1) }))).toBe(false);
-    const disk: Resource = { ...host, scope: "disk", measurements: [
-      { metric: "read_bytes", unit: "bytes", value: 1 },
-      { metric: "write_bytes", unit: "bytes", value: 2 },
-      { metric: "read_bytes_per_second", unit: "bytes_per_second", value: 0 },
-      { metric: "write_bytes_per_second", unit: "bytes_per_second", value: 1 },
-    ] };
     expect(isResourceList(list(disk))).toBe(true);
     expect(isResourceList(list({ ...disk, measurements: disk.measurements.slice(0, 2) }))).toBe(true);
     expect(isResourceList(list({ ...disk, measurements: disk.measurements.slice(2) }))).toBe(false);
     expect(isResourceList(list({ ...disk, measurements: disk.measurements.slice(0, 3) }))).toBe(false);
+  });
+
+  it.each([
+    ["load_1m", host, Number.MAX_SAFE_INTEGER / 1000],
+    ["cpu_cores", guest, Number.MAX_SAFE_INTEGER],
+    ["read_bytes_per_second", disk, Number.MAX_SAFE_INTEGER * 1000],
+  ] as const)("bounds %s using the largest possible counter", (metric, row, maximum) => {
+    const valid = (value: number) => isResourceList(list({
+      ...row,
+      measurements: row.measurements.map((m) => m.metric === metric ? { ...m, value } : m),
+    }));
+    expect(valid(maximum)).toBe(true);
+    expect(valid(maximum * 2)).toBe(false);
+  });
+
+  it("rejects overflowing series even when the aggregates match", () => {
+    const data = series();
+    const load = data.series.find((s) => s.metric === "load_1m");
+    if (!load) throw new Error("expected a load series");
+    load.values[59] = 1e308;
+    load.maximum = 1e308;
+    load.mean = 1e308 / 3;
+    expect(isResourceHistory(data, "alpha", "1h")).toBe(false);
   });
 
   it("checks capacity pairs within each bucket even when each series has valid aggregates", () => {
@@ -116,7 +140,8 @@ describe("Resource responses", () => {
 
   it("checks the selected series shape, units, observation boundaries, gaps and aggregates", () => {
     const data = series();
-    const field = data.series[0]!;
+    const field = data.series[0];
+    if (!field) throw new Error("expected a resource series");
     const valid = (candidate: unknown) => isResourceHistory(candidate, "alpha", "1h");
     expect(valid(data)).toBe(true);
     expect(isResourceHistory(data, "archive", "1h")).toBe(false);
@@ -159,6 +184,7 @@ describe("Resources", () => {
     expect(first()).toBe("vm");
     expect(document.querySelectorAll("[data-resource]")).toHaveLength(1);
     expect(get('[data-focus="open:vm"]').getAttribute("href")).toContain("q=Web.1");
+    expect(get('[data-focus="row-service:probe"]').getAttribute("href")).toBe("/checks?check=probe");
     ui.triggerPopState(base+"?scope=filesystem");
     await nextTurn();
     expect(query.value).toBe("");
@@ -252,9 +278,12 @@ describe("Resources", () => {
     expect(slider().value).toBe("59");
   });
 
-  it.each(["slider", "table", "requested slider", "requested table"])("keeps the fallback under %s inspection when a rate first appears", async (mode) => {
-    const metric = mode.startsWith("requested") ? "&metric=cpu_utilization" : "";
-    using ui = createDomHarness("resources", base+"?resource=alpha&window=1h"+metric);
+  const requested = "&metric=cpu_utilization";
+  it.each([
+    ["slider", ""], ["table", ""], ["slider", requested], ["table", requested],
+    ["focused slider", ""], ["focused summary", ""],
+  ] as const)("keeps the fallback under %s inspection when a rate first appears (%s)", async (mode, metric) => {
+    using ui = createDomHarness("resources", base + "?resource=alpha&window=1h" + metric);
     const data = series();
     const cpu = data.series.shift();
     if (!cpu) throw new Error("expected a CPU rate");
@@ -262,7 +291,10 @@ describe("Resources", () => {
     await nextTurn();
     const slider = () => get<HTMLInputElement>("#resource-sample");
     const table = () => get<HTMLDetailsElement>(".resource-plot details");
-    if (mode.endsWith("slider")) {
+    const focused = mode === "focused slider" ? slider
+      : mode === "focused summary" ? () => get("summary", table()) : undefined;
+    if (focused) focused().focus();
+    else if (mode === "slider") {
       slider().value = "56";
       slider().dispatchEvent(new Event("input"));
     } else {
@@ -273,7 +305,8 @@ describe("Resources", () => {
     await handle.refresh();
     expect(get(".resource-plot h3").textContent).toBe("Available memory");
     expect(ui.main.textContent).not.toContain("Requested measurement unavailable");
-    if (mode.endsWith("slider")) expect(slider().value).toBe("56");
+    if (focused) expect(document.activeElement).toBe(focused());
+    else if (mode === "slider") expect(slider().value).toBe("56");
     else expect(table().open).toBe(true);
     await clickAndWait(get('[data-focus="metric:cpu_utilization"]'));
     expect(get(".resource-plot h3").textContent).toBe("CPU utilization");
@@ -326,6 +359,7 @@ describe("Resources", () => {
     const handle = ui.start(async path => path === "/api/v1/resources" ? jsonResponse(inventory) : response());
     await nextTurn();
     const open = get('[data-focus="open:alpha"]');
+    open.focus();
     await clickAndWait(open);
     expect(ui.main.textContent).toContain("Requested view unavailable");
     expect(document.querySelector(".resource-plot")).toBeNull();
@@ -353,6 +387,27 @@ describe("Resources", () => {
     await handle.refresh();
     expect(ui.main.childNodes).toHaveLength(0);
     expect(ui.banner.hidden).toBe(false);
+  });
+
+  it.each(["#resource-query", '[data-focus="open:vm"]'])("respects focus moved to %s while loading a resource", async (selector) => {
+    using ui = createDomHarness("resources", base + "?window=1h");
+    const detail = Promise.withResolvers<Response>();
+    const started = Promise.withResolvers<void>();
+    ui.start(async path => {
+      if (path === "/api/v1/resources") return jsonResponse(list(host, guest));
+      started.resolve();
+      return detail.promise;
+    });
+    await nextTurn();
+    const open = get('[data-focus="open:alpha"]');
+    open.focus();
+    open.click();
+    await started.promise;
+    get(selector).focus();
+    detail.resolve(jsonResponse(series()));
+    await nextTurn();
+    expect(get("#resource-heading").textContent).toContain(host.name);
+    expect(document.activeElement).toBe(get(selector));
   });
 
   it("keeps the next link connected while an earlier navigation finishes", async () => {
