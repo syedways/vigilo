@@ -132,10 +132,13 @@ let
       )
     ) host.config.assertions;
   bound = plan.scripts.nas.ready;
-  timer =
+  scheduled =
     (eval {
       services.vigilo.checks.ready = bound;
-    }).config.systemd.timers.vigilo-check-ready.timerConfig;
+      services.vigilo.reporters = plan.reporters;
+    }).config.systemd;
+  timer = scheduled.timers.vigilo-check-ready.timerConfig;
+  check = scheduled.services.vigilo-check-ready;
   rejects =
     id: cfg:
     let
@@ -168,6 +171,9 @@ assert lib.assertMsg (
   && timer.RandomizedDelaySec == "2s"
   && timer.FixedRandomDelay
 ) "Scheduled checks must retain their configured interval and stable fleet jitter";
+assert lib.assertMsg (
+  check.onSuccess == [ plan.summary.nas.units.delivery.service ] && check.onFailure == check.onSuccess
+) "A completed script check must trigger its source's delivery service";
 assert lib.assertMsg (
   !conflicts {
     local = {
@@ -216,6 +222,8 @@ assert lib.assertMsg (
 ) "Direct bindings cannot shadow another script or job";
 assert lib.assertMsg (
   rejects "../other" { script = "true"; }
+  && rejects "_name" { script = "true"; }
+  && rejects (lib.strings.replicate 65 "a") { script = "true"; }
   && rejects "both" {
     script = "true";
     command = [ "/bin/true" ];

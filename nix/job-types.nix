@@ -22,5 +22,6 @@ in
       record = check: "vigilo-record-${prefix}-${check}";
     };
   validId = id.check;
+  validScriptId = (lib.types.strMatching "[a-z0-9][a-z0-9_-]{0,63}").check;
   validSource = source: id.check source && source != "server";
 }

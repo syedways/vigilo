@@ -12,6 +12,7 @@
 }:
 let
   inherit (lib) types mkOption;
+  inherit (import ./job-types.nix lib) reporterNames validScriptId;
   checks = config.services.vigilo.checks;
   check = types.submodule {
     # allow importing a standalone [checks.id] table directly with builtins.fromTOML
@@ -153,7 +154,7 @@ in
     type = types.attrsOf check;
     apply =
       entries:
-      assert lib.assertMsg (lib.all (id: builtins.match "[a-z0-9][a-z0-9_-]{0,63}" id != null) (
+      assert lib.assertMsg (lib.all validScriptId (
         builtins.attrNames entries
       )) "services.vigilo.checks requires valid check IDs";
       entries;
@@ -243,7 +244,7 @@ in
     // lib.mapAttrs' (
       id: cfg:
       let
-        deliver = lib.optional (cfg.report != null) "vigilo-deliver-${cfg.report.source}.service";
+        deliver = lib.optional (cfg.report != null) "${(reporterNames cfg.report.source).delivery}.service";
       in
       lib.nameValuePair (unit id) {
         onSuccess = deliver;
