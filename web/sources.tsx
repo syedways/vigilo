@@ -4,8 +4,8 @@ import { Table, Stamp, render as draw } from "./tables";
 import { listFilters } from "./controls";
 import { rememberInventory } from "./inventory";
 import { type FetchPage, startLive } from "./live";
-import { type Report, isCollector, isReport, ordered, record, reportId, timestamp } from "./model";
-import { type Decoded, bool, exact, nullable } from "./guards";
+import { type Report, SERVER_SOURCE, isCollector, isReport } from "./model";
+import { type Decoded, bool, exact, nullable, ordered, record, reportId, timestamp } from "./guards";
 import { localizeTimes } from "./time";
 
 function instant(value: unknown): value is number | null {
@@ -44,7 +44,7 @@ export function isSources(value: unknown): value is { sources: Source[] } {
   function source(row: unknown): row is Source {
     if (!sourceFields(row)) return false;
     const { id, last_report_at_ms: received, checks } = row;
-    if (id === "server" || (!checks.length && received !== null)) return false;
+    if (id === SERVER_SOURCE || (!checks.length && received !== null)) return false;
     const expected = (check: unknown): check is ExpectedCheck => {
       if (!checkFields(check)) return false;
       const {

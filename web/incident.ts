@@ -1,17 +1,21 @@
+import { type CheckInfo, SERVER_SOURCE, isCheckName, isFailure, matchesSource } from "./model";
 import {
-  type CheckInfo,
-  identity,
-  reportId,
-  isCheckName,
-  isDiagnostic,
-  isFailure,
-  matchesSource,
+  type Decoded,
   cursor,
-  timestamp,
-  nonnegative,
+  identity,
+  isDiagnostic,
+  list,
+  maybeStatus,
+  maybeTime,
   nonemptyText,
-} from "./model";
-import { type Decoded, list, maybeStatus, maybeTime, nullable, positive, shape, text } from "./guards";
+  nonnegative,
+  nullable,
+  positive,
+  reportId,
+  shape,
+  text,
+  timestamp,
+} from "./guards";
 
 export const evidenceFields = {
   source: reportId,
@@ -68,7 +72,7 @@ export function overviewSources(
     incidents.some(
       (item, index) =>
         previous.some((old) => old.id === item.id && parentKey(old) !== parentKey(item)) ||
-        (item.source !== "server" && !reportId(item.check_id)) ||
+        (item.source !== SERVER_SOURCE && !reportId(item.check_id)) ||
         !isFailure(item.source, item.reason, item.status_code) ||
         !matchesSource(known.get(item.check_id), item.source) ||
         item.state !== "firing" ||

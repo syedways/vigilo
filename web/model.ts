@@ -1,3 +1,20 @@
+import {
+  boundedText,
+  cursor,
+  identity,
+  isDiagnostic,
+  nonemptyText,
+  nonnegative,
+  ordered,
+  positive,
+  record,
+  reportId,
+  statusCode,
+  timestamp,
+} from "./guards";
+
+export const SERVER_SOURCE = "server";
+
 export type FailureReason = keyof typeof REASON_LABELS;
 
 type SampleSummary = { source: string; checked_at_ms: number; duration_ms: number; status_code: number | null } & (
@@ -90,7 +107,7 @@ export function checkGroup(check: CheckInfo): StatusGroup {
 }
 
 export function probeDuration(sample?: SampleSummary | null): string | null {
-  return sample?.source === "server" ? `${sample.duration_ms} ms` : null;
+  return sample?.source === SERVER_SOURCE ? `${sample.duration_ms} ms` : null;
 }
 
 export function kindLabel(kind: string): string {
@@ -140,36 +157,6 @@ export function reasonLabel(reason?: string | null): string {
   return isReason(reason) ? REASON_LABELS[reason] : (reason ?? "");
 }
 
-export function record(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-export function identity(value: unknown): value is string {
-  return typeof value === "string" && /^[a-z0-9_-]+$/.test(value);
-}
-
-export function reportId(value: unknown): value is string {
-  return identity(value) && value.length <= 128;
-}
-
-export function nonemptyText(value: unknown): value is string {
-  return typeof value === "string" && value.length > 0 && !/[\0\uD800-\uDFFF]/u.test(value);
-}
-
-export function cursor(value: unknown): value is string | null {
-  return value === null || nonemptyText(value);
-}
-
-const utf8 = new TextEncoder();
-
-function boundedText(value: unknown, bytes: number): value is string {
-  return nonemptyText(value) && value.length <= bytes && utf8.encode(value).length <= bytes;
-}
-
-export function isDiagnostic(value: unknown): value is string | null {
-  return value === null || boundedText(value, 256);
-}
-
 function label(value: unknown, bytes: number): value is string {
   // match Go's strings.TrimSpace, which preserves U+FEFF and trims U+0085.
   return boundedText(value, bytes) && !/^\p{White_Space}|\p{White_Space}$|[\r\n]/u.test(value);
@@ -186,14 +173,6 @@ export function isCheckName(value: unknown, id: string): value is string {
   return value === id || (label(value, 128) && printable(value, true));
 }
 
-export function nonnegative(value: unknown): value is number {
-  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
-}
-
-export function statusCode(value: unknown): value is number {
-  return nonnegative(value) && value >= 100 && value <= 999;
-}
-
 function expectedCode(value: unknown): value is number {
   return statusCode(value) && value <= 599;
 }
@@ -203,14 +182,10 @@ function duration(value: unknown): value is number {
   return nonnegative(value) && value <= 9_223_372_036_854;
 }
 
-export function timestamp(value: unknown): value is number {
-  return typeof value === "number" && Number.isInteger(value) && Math.abs(value) <= 8.64e15;
-}
-
 export function isFailure(source: string, reason: unknown, status: unknown) {
   return (
     isReason(reason) &&
-    Object.hasOwn(REPORTED_REASONS, reason) === (source !== "server") &&
+    Object.hasOwn(REPORTED_REASONS, reason) === (source !== SERVER_SOURCE) &&
     (reason === "unexpected_response" ? statusCode(status) : status === null)
   );
 }
@@ -218,7 +193,7 @@ export function isFailure(source: string, reason: unknown, status: unknown) {
 function isSummary(value: unknown): value is SampleSummary {
   if (!record(value) || !reportId(value.source) || !timestamp(value.checked_at_ms)) return false;
   const { outcome, reason, status_code, duration_ms } = value;
-  const reported = value.source !== "server";
+  const reported = value.source !== SERVER_SOURCE;
   if (reported) {
     if (duration_ms !== 0 || (value.checked_at_ms <= 0 && reason !== "missing_report" && reason !== "stale_success"))
       return false;
@@ -243,7 +218,7 @@ function isSample(value: unknown, id: string): value is Sample {
   if (!record(value)) return false;
   const { detail, result, reason, source, tls_expires_at_ms } = value;
   if (!isSummary(value) || !isDiagnostic(detail)) return false;
-  if (source === "server") {
+  if (source === SERVER_SOURCE) {
     return (
       result === null &&
       (value.outcome !== "up" || detail === null) &&
@@ -410,14 +385,14 @@ function matchesEvidence(
 
 // undefined means a new ID. null means a reported check awaiting its first source.
 export function matchesSource(known: string | null | undefined, source: string) {
-  return known === undefined || (known === null ? source !== "server" : known === source);
+  return known === undefined || (known === null ? source !== SERVER_SOURCE : known === source);
 }
 
 function checkSource(check: CheckInfo, known: string | null | undefined) {
   // HTTP and TCP probes share a source even when the probe kind changes.
   const reported = check.kind === "reported";
-  const source = reported ? (check.latest?.source ?? known ?? null) : "server";
-  if (source && ((reported && source === "server") || !matchesSource(known, source)))
+  const source = reported ? (check.latest?.source ?? known ?? null) : SERVER_SOURCE;
+  if (source && ((reported && source === SERVER_SOURCE) || !matchesSource(known, source)))
     throw new Error("Invalid check source");
   return source;
 }
@@ -496,7 +471,7 @@ export function bindDetail(
   if (
     !sources.has(runner) ||
     !matchesSource(sources.get(runner), source) ||
-    services.some((id) => sources.get(id) !== "server")
+    services.some((id) => sources.get(id) !== SERVER_SOURCE)
   )
     throw new Error("Invalid guest checks");
   kinds.set(runner, mergeKind(kindFor(runner), "systemd"));
@@ -555,12 +530,12 @@ function isCheck<T extends SampleSummary>(
     typeof value.stale === "boolean" &&
     (group === null || label(group, 64)) &&
     (link === null || safeHttpUrl(link) !== null) &&
-    (latest === null || (valid(latest, id) && (kind === "reported") === (latest.source !== "server")))
+    (latest === null || (valid(latest, id) && (kind === "reported") === (latest.source !== SERVER_SOURCE)))
   );
 }
 
 function threshold(value: unknown) {
-  return nonnegative(value) && value > 0 && value <= 1000;
+  return positive(value) && value <= 1000;
 }
 
 // Only compare evidence from the runner's own response. Service detail and status refresh separately.
@@ -580,7 +555,7 @@ function validGuest(guest: unknown, check: CheckInfo<Sample>, source: string, ha
     typeof name !== "string" ||
     !/^[a-zA-Z0-9_.:-]{1,239}$/.test(name) ||
     !reportId(guest.source) ||
-    guest.source === "server" ||
+    guest.source === SERVER_SOURCE ||
     !reportId(runner) ||
     !ordered(services, identity, (id) => id) ||
     services.includes(runner) ||
@@ -628,7 +603,7 @@ export function isDetail(value: unknown): value is CheckDetail {
     duration(timeout_ms) &&
     (timeout_ms === 0) === reported &&
     reportId(source) &&
-    (source !== "server") === reported &&
+    (source !== SERVER_SOURCE) === reported &&
     validGuest(value.guest, value, source, success !== null) &&
     (!reported || value.guest === null || report !== null) &&
     (!value.latest || value.latest.source === source) &&
@@ -663,18 +638,6 @@ export function historyFor(id: string) {
       cursor(value.next_cursor)
     );
   };
-}
-
-export function ordered<T>(rows: unknown, valid: (value: unknown) => value is T, key: (row: T) => string): rows is T[] {
-  if (!Array.isArray(rows)) return false;
-  let previous = "";
-  for (const row of rows) {
-    if (!valid(row)) return false;
-    const current = key(row);
-    if (current <= previous) return false;
-    previous = current;
-  }
-  return true;
 }
 
 function isAgent(value: unknown, capturedAt: number): value is AgentInfo {
@@ -781,7 +744,7 @@ export function inventoryRows(
   group: string,
   sort: SortOrder,
 ) {
-  const duration = (check: CheckInfo) => (check.latest?.source === "server" ? check.latest.duration_ms : -1);
+  const duration = (check: CheckInfo) => (check.latest?.source === SERVER_SOURCE ? check.latest.duration_ms : -1);
   return filterChecks(checks, query, status, group).sort((a, b) => {
     const priority = STATUS_GROUP_ORDER.indexOf(checkGroup(a)) - STATUS_GROUP_ORDER.indexOf(checkGroup(b));
     if (priority) return priority;
