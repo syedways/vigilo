@@ -19,7 +19,7 @@ export const scopes = {
 export type Scope = keyof typeof scopes;
 export type WindowSize = keyof typeof windows;
 
-// Keep counter totals distinct from the rates derived from adjacent reports.
+// keep counter totals distinct from the rates derived from adjacent reports.
 export const metrics = {
   cpu_utilization: ["CPU utilization", "percent", "host"],
   memory_available_bytes: ["Available memory", "bytes", "host"],
@@ -152,22 +152,50 @@ function isResource(item: unknown, now: number): item is Resource {
     return false;
   if (at === null) return stale && measurements.length === 0;
   if (!timestamp(at) || at > now) return false;
+  if (!measurements.length) return true;
   const values = new Map(measurements.map((m) => [m.metric, m.value]));
-  return validPairs((key) => values.get(key));
+  return validMeasurements(scope, (key) => values.get(key));
 }
 
-function validPairs(read: (key: Metric) => number | null | undefined) {
-  for (const [part, total] of [
-    ["available_bytes", "total_bytes"],
-    ["available_inodes", "total_inodes"],
-    ["memory_available_bytes", "memory_total_bytes"],
-    ["cpu_busy_ticks", "cpu_total_ticks"],
-  ] as const) {
+// an unavailable report can still have a timestamp. nonempty readings must
+// include the collector's raw fields even when a rate could not be computed.
+function validMeasurements(scope: Scope, read: (key: Metric) => number | null | undefined) {
+  const has = (key: Metric) => read(key) != null;
+  function fits(part: Metric, total: Metric) {
     const value = read(part);
     const limit = read(total);
-    if (value == null ? limit != null : limit == null || value > limit) return false;
+    return value != null && limit != null && value <= limit;
   }
-  return read("quota_limit_bytes") == null || read("quota_used_bytes") != null;
+  switch (scope) {
+    case "host":
+      return (
+        fits("cpu_busy_ticks", "cpu_total_ticks") &&
+        fits("memory_available_bytes", "memory_total_bytes") &&
+        has("load_1m") &&
+        has("load_5m") &&
+        has("load_15m")
+      );
+    case "filesystem":
+      return (
+        fits("available_bytes", "total_bytes") &&
+        has("read_only") &&
+        ((!has("available_inodes") && !has("total_inodes")) || fits("available_inodes", "total_inodes")) &&
+        (!has("quota_limit_bytes") || has("quota_used_bytes"))
+      );
+    case "disk":
+      return has("read_bytes") && has("write_bytes") && has("read_bytes_per_second") === has("write_bytes_per_second");
+    case "network":
+      return (
+        has("received_bytes") &&
+        has("transmitted_bytes") &&
+        has("received_bytes_per_second") === has("transmitted_bytes_per_second")
+      );
+    case "guest":
+    case "service":
+      return !has("cpu_cores") || has("cpu_usage_ms");
+    case "temperature":
+      return has("temperature");
+  }
 }
 
 export function isResourceList(value: unknown): value is ResourceList {
@@ -238,5 +266,10 @@ export function isResourceHistory(value: unknown, id: string, size: WindowSize):
   });
   if (!valid) return false;
   const values = new Map(series.map((s) => [s.metric, s.values]));
-  return times.every((at, i) => at === null || validPairs((key) => values.get(key)?.[i]));
+  return times.every(
+    (at, i) =>
+      at === null ||
+      series.every((s) => s.values[i] === null) ||
+      validMeasurements(scope, (key) => values.get(key)?.[i]),
+  );
 }

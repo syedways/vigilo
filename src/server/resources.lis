@@ -32,7 +32,7 @@ struct ResourceSummary {
   largest_cgroup_bytes: Option<int64>,
 }
 
-// Reuse the reports read for status. A deadline event in the check list
+// reuse the reports read for status. a deadline event in the check list
 // can obscure the latest observation, and counters need a second sample.
 fn resource_summary(
   checks: Map<string, Check>,

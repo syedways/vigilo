@@ -85,7 +85,7 @@ async function tokenFile(name: string, token: string) {
 const agents: Record<string, { token_file: string }> = {};
 for (const [name, token] of Object.entries(tokens)) agents[name] = await tokenFile(name, token);
 
-// Reports use their own credential, even on the same demo host.
+// reports use their own credential, even on the same demo host.
 const sourceToken = randomToken();
 const reported = { source: "dedi", group: "Resources", kind: "reported", interval: "5m", report_within: "15m" };
 const resources = {
@@ -185,7 +185,7 @@ function seedHistory() {
 const fiveMinutes = 300_000;
 const epoch = randomBytes(16).toString("hex");
 function measurements(i: number) {
-  // Leave an actual gap in the history and a shorter gap in sensor coverage.
+  // leave an actual gap in the history and a shorter gap in sensor coverage.
   if (i >= 90 && i < 99) return [];
   const at = startedAt + (i - 288) * fiveMinutes;
   const load = Math.round(300 * (1 + Math.sin(i / 12)) + 50 * Math.cos(i / 3));
@@ -277,7 +277,7 @@ try {
   await sendHeartbeat("dedi");
   await sendHeartbeat("nuc");
   seedHistory();
-  // Backfill the last day, newest first, within the 64-result batch limit.
+  // backfill the last day, newest first, within the 64-result batch limit.
   for (let i = 288; i > 0; i -= 16) await sendMeasurements(serverUrl, i, 16);
   reportTimer = setInterval(() => {
     const latest = 288 + Math.floor((Date.now() - startedAt) / fiveMinutes);

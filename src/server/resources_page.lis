@@ -115,7 +115,7 @@ fn resources_page(
   let window = if requested == "" { "24h" } else { requested }
   let choice = resource_window(f"window={url.QueryEscape(window)}")?
   let h = history.ok_or(ApiError.Missing)?
-  // Keep delayed reports from changing the chart after reading the inventory.
+  // keep delayed reports from changing the chart after reading the inventory.
   let options = sql.TxOptions { ReadOnly: true, .. }
   let mut tx = h.db.BeginTx(ctx, Some(&options)).map_err(storage_unavailable)?
   defer tx.Rollback()

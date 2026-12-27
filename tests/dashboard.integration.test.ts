@@ -7,7 +7,7 @@ import {
 } from "./fixtures";
 import { spec, validate } from "./openapi";
 import type { Incident } from "../web/incident";
-import { type AgentInfo, type CheckInfo, isDetail, type Sample, type StatusSnapshot } from "../web/model";
+import { type AgentInfo, type CheckInfo, isDetail, isStatus, type Sample, type StatusSnapshot } from "../web/model";
 import { isReadiness } from "../web/readiness";
 import { checkOverviewBudget, createDomHarness, overviewPath, readinessPath, statusPath } from "./web/fixtures";
 
@@ -41,7 +41,8 @@ describe("Live dashboard integration", () => {
       expect(page.status, page.body).toBe(200);
       expect((await request(address, "/resources?resource=unknown")).status).toBe(404);
       expect((await request(address, "/resources?resource=volume&window=1y")).status).toBe(400);
-      const summary = JSON.parse((await request(address, statusPath)).body);
+      const summary: unknown = JSON.parse((await request(address, statusPath)).body);
+      if (!isStatus(summary)) throw new Error("unexpected resource status");
       expect(summary.resources).toMatchObject({ total: 1, current: 1, least_free_percent: 25 });
       ui.main.innerHTML = mainContent(page.body);
       const link = () => ui.get('[data-focus="open:volume"]');

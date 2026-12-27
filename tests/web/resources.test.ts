@@ -5,10 +5,23 @@ import { clickAndWait, createDomHarness, get, jsonResponse, nextTurn } from "./f
 
 const now = 1_798_000_000_000;
 const base = "http://127.0.0.1/resources";
+function hostReadings(cpu = 82, load = 1): Resource["measurements"] {
+  return [
+    { metric: "cpu_utilization", unit: "percent", value: cpu },
+    { metric: "cpu_busy_ticks", unit: "ticks", value: 120 },
+    { metric: "cpu_total_ticks", unit: "ticks", value: 300 },
+    { metric: "memory_available_bytes", unit: "bytes", value: 10 },
+    { metric: "memory_total_bytes", unit: "bytes", value: 100 },
+    { metric: "load_1m", unit: "tasks", value: load },
+    { metric: "load_5m", unit: "tasks", value: 1 },
+    { metric: "load_15m", unit: "tasks", value: 1 },
+  ];
+}
+
 const host: Resource = {
   id: "alpha", source: "server1", scope: "host", guest: null, services: [],
   name: "Compute", observed_at_ms: now, stale: false,
-  measurements: [{ metric: "cpu_utilization", unit: "percent", value: 82 }],
+  measurements: hostReadings(),
 };
 const volume: Resource = {
   ...host, id: "archive", name: "Archive", scope: "filesystem",
@@ -24,7 +37,10 @@ const volume: Resource = {
 };
 const guest: Resource = {
   ...host, id: "vm", name: "Runner", scope: "guest", guest: "Web.1", services: ["probe"],
-  measurements: [{ metric: "cpu_cores", unit: "cores", value: 2.5 }],
+  measurements: [
+    { metric: "cpu_cores", unit: "cores", value: 2.5 },
+    { metric: "cpu_usage_ms", unit: "milliseconds", value: 120000 },
+  ],
 };
 
 function list(...resources: Resource[]) {
@@ -34,10 +50,14 @@ function series(): ResourceHistory {
   return {
     id: "alpha", source: "server1", scope: "host", captured_at_ms: now, start_at_ms: now - 3_600_000,
     step_ms: 60_000, observed_at_ms: [...Array(56).fill(null), now-180_000, now-120_000, null, now],
-    series: [{
-      metric: "cpu_utilization", unit: "percent", count: 3, minimum: 0, maximum: 82, mean: 40,
-      values: [...Array(56).fill(null), 0, 38, null, 82],
-    }],
+    series: host.measurements.map(({ metric, unit, value }) => {
+      const [first, second]: [number, number] = metric === "cpu_utilization" || metric === "cpu_busy_ticks"
+        ? [0, 38] : metric === "cpu_total_ticks" ? [100, 200] : [value, value];
+      return {
+        metric, unit, count: 3, minimum: first, maximum: value, mean: (first + second + value) / 3,
+        values: [...Array(56).fill(null), first, second, null, value],
+      };
+    }),
   };
 }
 
@@ -56,6 +76,23 @@ describe("Resource responses", () => {
     ]) expect(isResourceList({ captured_at_ms:now, resources:rows })).toBe(false);
   });
 
+  it("accepts absent evidence but requires the raw fields behind derived measurements", () => {
+    expect(isResourceList(list({ ...host, measurements: [] }))).toBe(true);
+    expect(isResourceList(list({ ...guest, measurements: guest.measurements.slice(1) }))).toBe(true);
+    expect(isResourceList(list({ ...guest, measurements: guest.measurements.slice(0, 1) }))).toBe(false);
+    expect(isResourceList(list({ ...host, measurements: host.measurements.slice(0, -1) }))).toBe(false);
+    const disk: Resource = { ...host, scope: "disk", measurements: [
+      { metric: "read_bytes", unit: "bytes", value: 1 },
+      { metric: "write_bytes", unit: "bytes", value: 2 },
+      { metric: "read_bytes_per_second", unit: "bytes_per_second", value: 0 },
+      { metric: "write_bytes_per_second", unit: "bytes_per_second", value: 1 },
+    ] };
+    expect(isResourceList(list(disk))).toBe(true);
+    expect(isResourceList(list({ ...disk, measurements: disk.measurements.slice(0, 2) }))).toBe(true);
+    expect(isResourceList(list({ ...disk, measurements: disk.measurements.slice(2) }))).toBe(false);
+    expect(isResourceList(list({ ...disk, measurements: disk.measurements.slice(0, 3) }))).toBe(false);
+  });
+
   it("checks capacity pairs within each bucket even when each series has valid aggregates", () => {
     const data = { ...series(), scope: "filesystem" };
     const point = (metric: string, value: number, i = 59) => {
@@ -65,13 +102,16 @@ describe("Resource responses", () => {
     };
     const valid = (...series: unknown[]) => isResourceHistory({ ...data, series }, "alpha", "1h");
     const total = point("total_bytes", 1);
+    const mode = { ...point("read_only", 0), unit: "boolean" };
+    const required = [total, point("available_bytes", 0), mode];
     const quota = point("quota_limit_bytes", 0);
-    expect(valid(total, point("available_bytes", 0))).toBe(true);
-    expect(valid(total, point("available_bytes", 2))).toBe(false);
-    expect(valid(total, point("available_bytes", 1, 57))).toBe(false);
-    expect(valid(quota, point("quota_used_bytes", 2, 57))).toBe(false);
-    expect(valid(quota, point("quota_used_bytes", 2))).toBe(true);
-    expect(valid(point("quota_used_bytes", 2))).toBe(true);
+    expect(valid(...required)).toBe(true);
+    expect(valid(total, point("available_bytes", 0))).toBe(false);
+    expect(valid(total, point("available_bytes", 2), mode)).toBe(false);
+    expect(valid(total, point("available_bytes", 1, 57), mode)).toBe(false);
+    expect(valid(...required, quota, point("quota_used_bytes", 2, 57))).toBe(false);
+    expect(valid(...required, quota, point("quota_used_bytes", 2))).toBe(true);
+    expect(valid(...required, point("quota_used_bytes", 2))).toBe(true);
   });
 
   it("checks the selected series shape, units, observation boundaries, gaps and aggregates", () => {
@@ -97,13 +137,7 @@ describe("Resources", () => {
     using ui = createDomHarness("resources",base);
     const sorted = Array.from({length:14},(_,i): Resource => ({
       ...host, id: "box-" + String(i).padStart(2,"0"), source: "box" + i, name: "Host " + i, stale: i === 13,
-      measurements: [
-        { metric: "cpu_utilization", unit: "percent", value: i },
-        { metric: "memory_available_bytes", unit: "bytes", value: 10 },
-        { metric: "memory_total_bytes", unit: "bytes", value: 100 },
-        { metric: "memory_pressure", unit: "percent", value: i },
-        { metric: "load_1m", unit: "tasks", value: 14 - i },
-      ],
+      measurements: [...hostReadings(i, 14 - i), { metric: "memory_pressure", unit: "percent", value: i }],
     }));
     ui.start(async () => jsonResponse(list(volume,...sorted,guest)));
     await nextTurn();
@@ -175,8 +209,7 @@ describe("Resources", () => {
     data.captured_at_ms += data.step_ms;
     data.start_at_ms += data.step_ms;
     data.observed_at_ms = [...data.observed_at_ms.slice(1), null];
-    const field = data.series[0]!;
-    field.values = [...field.values.slice(1), null];
+    for (const field of data.series) field.values = [...field.values.slice(1), null];
     await handle.refresh();
     expect(get<HTMLInputElement>("#resource-sample").value).toBe("57");
     expect(get("#resource-reading").textContent).toContain("No reading");
@@ -195,16 +228,41 @@ describe("Resources", () => {
     expect(get('[data-focus="resource-check"]').getAttribute("href")).toBe("/checks?check=alpha");
   });
 
-  it.each(["slider", "table"])("keeps the default metric under %s inspection when a rate first appears", async (mode) => {
+  it("distinguishes an empty bucket from an observed report with a missing rate", async () => {
     using ui = createDomHarness("resources", base+"?resource=alpha&window=1h");
     const data = series();
-    const cpu = data.series[0]!;
-    data.series = [{ ...cpu, metric: "memory_pressure" }];
+    const handle = ui.start(async path => jsonResponse(path === "/api/v1/resources" ? list(host) : data));
+    await nextTurn();
+    const slider = () => get<HTMLInputElement>("#resource-sample");
+    const inspect = () => {
+      slider().value = "58";
+      slider().dispatchEvent(new Event("input"));
+    };
+    inspect();
+    expect(get("#resource-reading").textContent).toContain("Bucket ending");
+    data.observed_at_ms[58] = now - 60_000;
+    await handle.refresh();
+    expect(slider().value).toBe("59");
+    inspect();
+    expect(get("#resource-reading").textContent).not.toContain("Bucket ending");
+    await handle.refresh();
+    expect(slider().value).toBe("58");
+    data.observed_at_ms[58] = now - 60_001;
+    await handle.refresh();
+    expect(slider().value).toBe("59");
+  });
+
+  it.each(["slider", "table", "requested slider", "requested table"])("keeps the fallback under %s inspection when a rate first appears", async (mode) => {
+    const metric = mode.startsWith("requested") ? "&metric=cpu_utilization" : "";
+    using ui = createDomHarness("resources", base+"?resource=alpha&window=1h"+metric);
+    const data = series();
+    const cpu = data.series.shift();
+    if (!cpu) throw new Error("expected a CPU rate");
     const handle = ui.start(async path => jsonResponse(path === "/api/v1/resources" ? list(host) : data));
     await nextTurn();
     const slider = () => get<HTMLInputElement>("#resource-sample");
     const table = () => get<HTMLDetailsElement>(".resource-plot details");
-    if (mode === "slider") {
+    if (mode.endsWith("slider")) {
       slider().value = "56";
       slider().dispatchEvent(new Event("input"));
     } else {
@@ -213,8 +271,9 @@ describe("Resources", () => {
     }
     data.series.push(cpu);
     await handle.refresh();
-    expect(get(".resource-plot h3").textContent).toBe("Memory pressure");
-    if (mode === "slider") expect(slider().value).toBe("56");
+    expect(get(".resource-plot h3").textContent).toBe("Available memory");
+    expect(ui.main.textContent).not.toContain("Requested measurement unavailable");
+    if (mode.endsWith("slider")) expect(slider().value).toBe("56");
     else expect(table().open).toBe(true);
     await clickAndWait(get('[data-focus="metric:cpu_utilization"]'));
     expect(get(".resource-plot h3").textContent).toBe("CPU utilization");
@@ -274,6 +333,17 @@ describe("Resources", () => {
     await handle.refresh();
     expect(document.activeElement?.id).toBe("resource-heading");
     expect(get(".resource-plot").textContent).toContain("82%");
+    const partial = series();
+    partial.series.pop();
+    response = () => jsonResponse(partial);
+    inventory = list({ ...host, name: "New name" });
+    await handle.refresh();
+    expect(get("#resource-heading").textContent).toContain(host.name);
+    expect(ui.banner.hidden).toBe(false);
+    response = () => jsonResponse(series());
+    await handle.refresh();
+    expect(get("#resource-heading").textContent).toContain("New name");
+    expect(ui.banner.hidden).toBe(true);
     inventory = list({...host,source:"renamed-host"});
     await handle.refresh();
     expect(ui.main.textContent).not.toContain("renamed-host");

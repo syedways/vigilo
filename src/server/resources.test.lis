@@ -238,7 +238,7 @@ fn resource_inventory_captures_time_after_observations_arrive() -> Result<(), er
   assert !resource.stale
   let assert [Measurement { metric: "temperature", .. }] = resource.measurements
 
-  // A delayed sample commits between the inventory read and the selected chart.
+  // a delayed sample commits between the inventory read and the selected chart.
   let params = url.ParseQuery("resource=web")?
   let h = Some(History { db, checks, check_ids: ["web"], .. })
   let mut committed = false

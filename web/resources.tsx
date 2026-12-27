@@ -36,6 +36,7 @@ const sortOptions = {
 } as const;
 
 type Sort = keyof typeof sortOptions;
+type RenderReason = "refresh" | "navigate" | "filter";
 type Link = (
   id: string,
   metric: string,
@@ -124,14 +125,16 @@ function detailView(
   data: ResourceHistory,
   size: WindowSize,
   request: string,
+  reason: RenderReason,
   link: Link,
   inspection: Inspection | undefined,
   remember: (value?: Inspection) => void,
 ) {
   const series = order.flatMap((key) => data.series.filter((s) => s.metric === key));
-  // A new rate can appear before the metric already being inspected.
-  const selected =
-    series.find((s) => s.metric === request) ?? series.find((s) => inspecting(data, s, inspection)) ?? series[0];
+  // a rate requested in the URL can appear while someone inspects the fallback.
+  const requested = series.find((s) => s.metric === request);
+  const active = reason === "navigate" ? undefined : series.find((s) => inspecting(data, s, inspection));
+  const selected = active ?? requested ?? series[0];
   return (
     <section class="check-detail" data-owner={"detail:" + row.id}>
       <div class="history-header">
@@ -179,7 +182,7 @@ function detailView(
         <p>No measurements in this window.</p>
       ) : (
         <div>
-          {request && request !== selected.metric && (
+          {request && !requested && (
             <p data-tone="warn">Requested measurement unavailable. Showing {metrics[selected.metric][0]}.</p>
           )}
           <p class="chart-summary">
@@ -300,8 +303,8 @@ export function initResources(doc: Document = document, fetchFn: FetchPage = fet
   let navigate = false;
   let bindings = new Map<string, string>();
 
-  // Replacing a pressed link or range input cancels the browser's click or drag.
-  // Keep polling for permission changes and paint the latest response after activation.
+  // replacing a pressed link or range input cancels the browser's click or drag.
+  // keep polling for permission changes and paint the latest response after activation.
   let pointer: AbortController | undefined;
   let pending: (() => void) | undefined;
   host.addEventListener("pointerdown", () => {
@@ -353,9 +356,10 @@ export function initResources(doc: Document = document, fetchFn: FetchPage = fet
           if (event.button || event.shiftKey || event.metaKey || event.altKey || event.ctrlKey) return;
           event.preventDefault();
           const win = doc.defaultView;
-          if (!win || win.location.href === new URL(href, win.location.href).href) return;
-          win.history.pushState(null, "", href);
-          if (!navigate && snapshot?.id === id && snapshot.size === windowSize) render(snapshot);
+          if (!win) return;
+          if (win.location.href !== new URL(href, win.location.href).href) win.history.pushState(null, "", href);
+          else if (current || !metric) return;
+          if (!navigate && snapshot?.id === id && snapshot.size === windowSize) render(snapshot, "navigate");
           else changeView();
         }}>
         {body}
@@ -382,7 +386,7 @@ export function initResources(doc: Document = document, fetchFn: FetchPage = fet
       );
   }
 
-  const render = (state: Snapshot, moveFocus = true) => {
+  const render = (state: Snapshot, reason: RenderReason) => {
     const restore = rememberView(host, "#resource-query");
     const scroll = Array.from(host.querySelectorAll<HTMLElement>(".table-scroll[data-focus]"), (el) => ({
       key: el.dataset.focus,
@@ -393,9 +397,18 @@ export function initResources(doc: Document = document, fetchFn: FetchPage = fet
     if (!toolbar.isConnected) host.replaceChildren(detailHost, toolbar, count, results);
     if (state.detail && row) {
       detailHost.replaceChildren(
-        detailView(row, state.detail, state.size, viewParams(doc).get("metric") ?? "", link, inspection, (i) => {
-          inspection = i;
-        }),
+        detailView(
+          row,
+          state.detail,
+          state.size,
+          viewParams(doc).get("metric") ?? "",
+          reason,
+          link,
+          inspection,
+          (i) => {
+            inspection = i;
+          },
+        ),
       );
     } else if (state.id) {
       detailHost.replaceChildren(
@@ -412,7 +425,7 @@ export function initResources(doc: Document = document, fetchFn: FetchPage = fet
         table.scrollTop = position.top;
       }
     }
-    if (navigate && moveFocus) {
+    if (reason === "navigate") {
       if (state.id !== snapshot?.id) (doc.getElementById("resource-heading") ?? search).focus();
       navigate = false;
     }
@@ -425,7 +438,7 @@ export function initResources(doc: Document = document, fetchFn: FetchPage = fet
   ] as const) {
     control.addEventListener(control === search ? "input" : "change", () => {
       setFilter(doc, key, control === sort && control.value === "source" ? "" : control.value);
-      if (snapshot) render(snapshot, false);
+      if (snapshot) render(snapshot, "filter");
     });
   }
   function changeView() {
@@ -472,7 +485,7 @@ export function initResources(doc: Document = document, fetchFn: FetchPage = fet
         const view = { list, id, size, detail };
         const apply = () => {
           if (signal.aborted) return;
-          render(view);
+          render(view, navigate ? "navigate" : "refresh");
           snapshot = view;
           bindings = next;
         };

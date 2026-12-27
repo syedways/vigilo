@@ -24,7 +24,7 @@ const root = resolve(import.meta.dir, "..");
 const targetDir = resolve(root, outDir);
 await mkdir(targetDir, { recursive: true });
 
-// The DOM views share their live runtime. Preact views use a smaller
+// the DOM views share their live runtime. Preact views use a smaller
 // tree-shaken subset of those helpers and share the renderer instead.
 const runtime: Bun.BunPlugin = {
   name: "shared-runtime",

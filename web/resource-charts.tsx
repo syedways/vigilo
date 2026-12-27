@@ -38,7 +38,7 @@ export function exactReading(value: number, unit: Unit) {
   return unit === "boolean" ? reading(value, unit) : value + " " + unit.replaceAll("_", " ");
 }
 
-// One horizontal position per time bucket. Begin a new path after every
+// one horizontal position per time bucket. begin a new path after every
 // gap and give isolated samples their own mark, even for a flat series.
 function plot(series: Series, width: number, height: number) {
   const { values, minimum, maximum } = series;
@@ -66,7 +66,7 @@ export function spark(series: Series) {
   return plot(series, 112, 24);
 }
 
-export type Inspection = { key: string; at: number; value: number | null };
+export type Inspection = { key: string } & ({ observedAt: number; value: number | null } | { bucketEnd: number });
 
 function chartKey(history: ResourceHistory, series: Series) {
   return history.id + ":" + history.step_ms + ":" + series.metric;
@@ -91,17 +91,20 @@ export function historyChart(
   const { values, unit, metric, count, minimum, maximum, mean } = series;
   const key = chartKey(history, series);
   const label = metrics[metric][0];
-  // Missing readings have no sample to match. Keep their time in view as
-  // the window slides, until it expires or a measurement fills the gap.
-  const prior =
-    previous?.key !== key
-      ? -1
-      : previous.value === null
-        ? Math.ceil((previous.at - start) / step) - 1
-        : times.indexOf(previous.at);
-  const retained = prior >= 0 && values[prior] === previous?.value;
-  if (!retained) remember();
-  const initial = retained ? prior : values.findLastIndex((v) => v !== null);
+  // a counter reset can have a timestamp without a rate. follow that observation,
+  // and use the sliding bucket boundary only when there was no observation.
+  function previousIndex() {
+    if (previous?.key !== key) return -1;
+    if ("bucketEnd" in previous) {
+      const index = Math.ceil((previous.bucketEnd - start) / step) - 1;
+      return times[index] === null ? index : -1;
+    }
+    const index = times.indexOf(previous.observedAt);
+    return values[index] === previous.value ? index : -1;
+  }
+  const prior = previousIndex();
+  if (prior < 0) remember();
+  const initial = prior >= 0 ? prior : values.findLastIndex((v) => v !== null);
   const plotArea = plot(series, 580, 140);
   const marker = <line class="resource-marker" y1="0" y2="140" />;
   plotArea.append(marker);
@@ -129,7 +132,10 @@ export function historyChart(
     const text = (when == null ? "Bucket ending " : "") + at(i) + " · " + measurement;
     output.textContent = text;
     slider.setAttribute("aria-valuetext", text);
-    if (active) remember({ key, at: when ?? start + (i + 1) * step, value: value ?? null });
+    if (active)
+      remember(
+        when == null ? { key, bucketEnd: start + (i + 1) * step } : { key, observedAt: when, value: value ?? null },
+      );
   }
   inspect(initial, false);
   slider.addEventListener("input", () => inspect(Number(slider.value), true));
@@ -160,8 +166,8 @@ export function historyChart(
       </div>,
     );
   }
-  // A refresh needs the open table in the DOM before restoring selection,
-  // keyboard focus and scroll. Keep closed tables lazy.
+  // a refresh needs the open table in the DOM before restoring selection,
+  // keyboard focus and scroll. keep closed tables lazy.
   if (tableOpen(key)) {
     alternative.open = true;
     fillTable();
