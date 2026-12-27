@@ -111,19 +111,26 @@ describe("Checks dashboard", () => {
     });
     await live.refresh();
     const first = () => ui.get("[data-availability] strong");
+    const settings = ui.get("#settings");
+    settings.focus();
     expect(first().textContent).toBe("No coverage");
     windows = availability.windows.map(({ days }) => ({
       days, up_ms: 9999, down_ms: 1, unknown_ms: days * 86_400_000 - 10000, uptime_percent: 99.99,
     }));
     await live.refresh();
     expect(first().textContent).toBe(">99.9% uptime");
+    expect(ui.get("#settings")).toBe(settings);
+    expect(document.activeElement).toBe(settings);
     expect(ui.get("svg.avail-svg title").textContent).toContain("0.0% (0 of 1 passed)");
     ui.get('button[data-focus="failures"]').click();
     expect(first().textContent).toBe(">99.9% uptime");
-    document.getSelection()!.selectAllChildren(first());
+    const reading = first();
+    document.getSelection()!.selectAllChildren(reading);
     availability.captured_at_ms++;
     await live.refresh();
     expect(document.getSelection()?.toString()).toBe(">99.9% uptime");
+    expect(first()).toBe(reading);
+    expect(ui.get("#settings")).toBe(settings);
     windows = [];
     await live.refresh();
     expect(ui.live.textContent).toContain("Disconnected");

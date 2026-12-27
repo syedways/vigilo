@@ -1,8 +1,8 @@
 /** @jsxRuntime classic */
 /** @jsx h */
-import { rememberView } from "./selection";
+import { rememberSelection, rememberView } from "./selection";
 import { localizeTimes } from "./time";
-import { chartFocus, CheckDetailPanel, historyKey, rememberInspection } from "./charts";
+import { availabilityRows, chartFocus, CheckDetailPanel, historyKey, rememberInspection } from "./charts";
 import { mountPage, setFilter, viewParams } from "./controls";
 import { rememberInventory, inventory, type Inventory } from "./inventory";
 import { type FetchPage, startLive } from "./live";
@@ -85,6 +85,7 @@ export function initChecks(doc: Document = document, fetchFn: FetchPage = fetch)
   let mounted = false;
   const expanded = new Set<string>();
   let lastSignature = "";
+  let lastWindows = "";
   let initial = main.querySelector<HTMLElement>("[data-check-settings]");
   let renderedCheck = initial?.dataset.checkSettings;
   const renderDetail = () => {
@@ -94,14 +95,17 @@ export function initChecks(doc: Document = document, fetchFn: FetchPage = fetch)
     // reported checks can have historical runs without a current result.
     const detail =
       check && check.kind !== "reported" && !check.latest && samples[0] ? { ...check, latest: samples[0] } : check;
-    const source = detail ?? state.checks.find((c) => c.id === state.selection.id);
+    // coverage can change on every poll without a new observation.
+    const source = detail
+      ? { ...detail, availability: undefined }
+      : state.checks.find((c) => c.id === state.selection.id);
     detailHost.hidden = !state.selection.id;
     const now = Date.now();
     const expiry = detail?.latest?.tls_expires_at_ms;
     const tls = expiry != null ? formatTlsExpiry(expiry, now) : null;
     const ids = new Set(detail?.guest?.services);
     const services = ids.size
-      ? state.checks.filter((item) => ids.has(item.id)).map((item) => (item.id === detail?.id ? detail : item))
+      ? state.checks.filter((item) => ids.has(item.id)).map((item) => (item.id === source?.id ? source : item))
       : [];
     const pageState =
       selected?.cursor && samples.length < MAX_HISTORY_SAMPLES
@@ -118,7 +122,17 @@ export function initChecks(doc: Document = document, fetchFn: FetchPage = fetch)
       state.server?.in_startup_grace,
       tls,
     ]);
-    if (signature === lastSignature) return;
+    const windows = JSON.stringify(detail?.availability?.windows);
+    if (signature === lastSignature) {
+      if (detail?.availability && windows !== lastWindows) {
+        const list = detailHost.querySelector("[data-availability]")!;
+        const restore = rememberSelection(list);
+        list.replaceChildren(...availabilityRows(detail.id, detail.availability));
+        restore?.();
+        lastWindows = windows;
+      }
+      return;
+    }
     const sameCheck = renderedCheck === state.selection.id;
     const restore = sameCheck && rememberView(detailHost, ".history-section");
     const scroll = sameCheck && (initial ?? detailHost).querySelector(".table-scroll")?.scrollLeft;
@@ -147,6 +161,7 @@ export function initChecks(doc: Document = document, fetchFn: FetchPage = fetch)
       />,
     );
     lastSignature = signature;
+    lastWindows = windows;
     renderedCheck = state.selection.id;
     const table = detailHost.querySelector(".table-scroll");
     if (scroll && table) table.scrollLeft = scroll;

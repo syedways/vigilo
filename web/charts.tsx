@@ -5,6 +5,7 @@ import { axisTime, localTime, time } from "./time";
 import { DataTable, limitList, ToggleGroup } from "./controls";
 import { type Child, Fragment, h } from "./dom";
 import {
+  type Availability,
   type CheckDetail,
   type CheckInfo,
   type HistoryFilter,
@@ -209,6 +210,23 @@ function elapsed(ms: number) {
   const minutes = Math.floor(ms / 60_000) % 60;
   if (hours) return hours + "h" + (minutes ? ` ${minutes}m` : "");
   return ms && ms < 1000 ? formatDurationMs(ms) : formatUptime(ms);
+}
+
+export function availabilityRows(id: string, coverage: Availability) {
+  return coverage.windows.map(({ days, up_ms, down_ms, unknown_ms, uptime_percent }) => (
+    <div data-owner={`availability:${id}:${days}`}>
+      <dt>{days === 1 ? "24 hours" : days + " days"}</dt>
+      <dd>
+        <strong>{uptimeLabel(uptime_percent)}</strong>
+      </dd>
+      <dd>
+        {elapsed(up_ms)} up · {elapsed(down_ms)} down
+      </dd>
+      <dd>
+        {elapsed(up_ms + down_ms)} covered · {elapsed(unknown_ms)} unknown
+      </dd>
+    </div>
+  ));
 }
 
 function uptimeLabel(rate: number | null) {
@@ -522,22 +540,7 @@ export function CheckDetailPanel({
       {detail?.availability && (
         <>
           <h3>Elapsed availability</h3>
-          <dl data-availability="">
-            {detail.availability.windows.map(({ days, up_ms, down_ms, unknown_ms, uptime_percent }) => (
-              <div data-owner={`availability:${source.id}:${days}`}>
-                <dt>{days === 1 ? "24 hours" : days + " days"}</dt>
-                <dd>
-                  <strong>{uptimeLabel(uptime_percent)}</strong>
-                </dd>
-                <dd>
-                  {elapsed(up_ms)} up · {elapsed(down_ms)} down
-                </dd>
-                <dd>
-                  {elapsed(up_ms + down_ms)} covered · {elapsed(unknown_ms)} unknown
-                </dd>
-              </div>
-            ))}
-          </dl>
+          <dl data-availability="">{availabilityRows(source.id, detail.availability)}</dl>
         </>
       )}
       {detail && !samples.length && !page && <p>No results in the loaded history.</p>}

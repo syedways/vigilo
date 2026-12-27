@@ -32,7 +32,7 @@ interface GuestInfo {
 
 const availabilityDays = [1, 7, 30] as const;
 
-interface Availability {
+export interface Availability {
   captured_at_ms: number;
   windows: {
     days: (typeof availabilityDays)[number];
