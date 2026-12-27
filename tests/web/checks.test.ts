@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { describe, expect, it } from "bun:test";
+import { describe, expect, it, onTestFinished, setSystemTime } from "bun:test";
 import type { CheckDetail, CheckInfo, Sample } from "../../web/model";
 import { configuredGroups, historyFor, isDetail, isStatus } from "../../web/model";
 import {
@@ -113,6 +113,37 @@ describe("Checks dashboard", () => {
     expect(document.activeElement).toBe(ui.get("#check-search"));
     expect(ui.get("tbody th a").textContent).toBe("db");
     if (group) expect(ui.get("tbody tr").textContent).toContain("Hosts");
+  });
+
+  it("uses the configured certificate lead time for the TLS badge", async () => {
+    using ui = createDomHarness("checks", "http://localhost/checks?check=web");
+    const now = 1_700_000_000_000;
+    const day = 86_400_000;
+    onTestFinished(() => setSystemTime());
+    setSystemTime(now);
+    const latest = {
+      ...sampleDefaults, source: "server", outcome: "up", checked_at_ms: now, duration_ms: 2,
+      status_code: 200, tls_expires_at_ms: now + 20 * day,
+    };
+    const check = { ...tcp("web"), kind: "http", latest };
+    const alert = { name: "expiry", certificate_within_ms: 30 * day };
+    const live = ui.start(async path => {
+      if (path === statusPath) return status([check], now);
+      if (path.endsWith("/web")) return jsonResponse({
+        ...check, ...probeSettings, follow_redirects: false, alert_policy: alert,
+      });
+      return historyPage([latest]);
+    });
+    for (const [remaining, lead, tone] of [
+      [20 * day, 30 * day, "warn"], [10 * day, 7 * day, "ok"], [7 * day, 7 * day, "warn"],
+      [7 * day + 1, 7 * day, "ok"], [0, 7 * day, "bad"],
+    ] as const) {
+      latest.tls_expires_at_ms = now + remaining;
+      alert.certificate_within_ms = lead;
+      await live.refresh();
+      expect(ui.live.textContent).toContain("Live");
+      expect(ui.get(".detail-grid .pill").dataset.tone).toBe(tone);
+    }
   });
 
   it("preserves elapsed coverage independently of the sample filter and rejects broken refreshes", async () => {

@@ -105,7 +105,7 @@ export function initChecks(doc: Document = document, fetchFn: FetchPage = fetch)
     detailHost.hidden = !state.selection.id;
     const now = Date.now();
     const expiry = detail?.latest?.tls_expires_at_ms;
-    const tls = expiry != null ? formatTlsExpiry(expiry, now) : null;
+    const tls = expiry != null ? formatTlsExpiry(expiry, now, detail?.alert_policy) : null;
     const services: CheckInfo[] = [];
     if (detail?.guest) {
       const ids = new Set(detail.guest.services);

@@ -590,7 +590,6 @@ export function prepareBindings(
     else return;
     kinds.set(id, mergeKind(kindFor(id), kind));
   }
-  for (const incident of firing?.incidents ?? []) observe(incident.check_id, incident.reason);
   for (const check of checks) {
     const { id, latest } = check;
     sources.set(id, checkSource(check, sources.get(id) ?? known.sources.get(id)));
@@ -602,6 +601,14 @@ export function prepareBindings(
       targets.set(id, probe ? null : (bound ?? ""));
     }
     if (latest) observe(id, latest.reason, latest.outcome === "skipped");
+  }
+  for (const { check_id: id, reason } of firing?.incidents ?? []) {
+    if (sources.get(id) === "server" && !contactReason(reason)) {
+      if (typeof (targets.get(id) ?? known.targets.get(id)) === "string") throw new Error("Invalid contact");
+      // a removed check can still have a firing incident that identifies it as a probe.
+      targets.set(id, null);
+    }
+    observe(id, reason);
   }
   return { sources, kinds, targets, kindFor };
 }
@@ -688,11 +695,15 @@ export function checkReports(detail: CheckDetail, known: ReportKind | undefined,
   return known;
 }
 
+function contactReason(reason: string | null) {
+  return reason === "timeout" || reason === "error";
+}
+
 function contactSample(sample: SampleSummary) {
   return (
     sample.duration_ms === 0 &&
     sample.status_code === null &&
-    (sample.reason === null || sample.reason === "timeout" || sample.reason === "error") &&
+    (sample.reason === null || contactReason(sample.reason)) &&
     (!("tls_expires_at_ms" in sample) || sample.tls_expires_at_ms === null)
   );
 }
@@ -1077,13 +1088,15 @@ export function formatDurationMs(ms: number): string {
 export function formatTlsExpiry(
   expiresAtMs: number,
   nowMs: number,
+  policy?: AlertPolicy,
 ): { expiresAtMs: number; summary: string; tone: Tone } {
   const diff = expiresAtMs - nowMs;
   const days = Math.floor(Math.abs(diff) / 86_400_000);
   if (diff <= 0) {
     return { expiresAtMs, summary: days ? `Expired ${days}d ago` : "Expired", tone: "bad" };
   }
-  return { expiresAtMs, summary: days ? `${days}d remaining` : "Expires in <1d", tone: days <= 14 ? "warn" : "ok" };
+  const warn = policy && "certificate_within_ms" in policy ? diff <= policy.certificate_within_ms : days <= 14;
+  return { expiresAtMs, summary: days ? `${days}d remaining` : "Expires in <1d", tone: warn ? "warn" : "ok" };
 }
 
 export function formatExpectedStatus(codes: readonly number[] | null): string {
