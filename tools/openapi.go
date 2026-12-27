@@ -9,6 +9,7 @@ import (
 	"maps"
 	"os"
 	"reflect"
+	"slices"
 	"strings"
 
 	"vigilo/agent"
@@ -19,6 +20,14 @@ import (
 type object = map[string]any
 
 var schemas = object{}
+
+func wireValues[T interface{ AsStr() string }](variants []T) []string {
+	values := make([]string, len(variants))
+	for i, variant := range variants {
+		values[i] = variant.AsStr()
+	}
+	return values
+}
 
 // give each wire projection a stable name independent of Go type arguments
 func schemaName(t reflect.Type) string {
@@ -310,8 +319,8 @@ func document() object {
 	paths := object{}
 	identity := object{"type": "string", "pattern": "^[a-z0-9_-]+$"}
 	cursor := object{"type": "string", "minLength": 1}
-	notificationStatuses := []string{"pending", "sent", "failed", "dry_run", "suppressed"}
-	automationStatuses := []string{"pending", "in_flight", "succeeded", "failed", "uncertain", "dry_run", "suppressed", "abandoned"}
+	notificationStatuses := wireValues(storage.NotificationStatusVariants())
+	automationStatuses := wireValues(storage.AutomationStatusVariants())
 	for _, route := range server.ReadRoutes() {
 		tag := route.Operation.Tag
 		op, ok := operations[tag]
@@ -398,6 +407,10 @@ func document() object {
 				object{"name": "cursor", "in": "query", "description": "Use `next_cursor` from a previous page to load older automation executions.", "schema": cursor},
 			)
 		}
+		hasQuery := slices.ContainsFunc(params, func(p object) bool { return p["in"] == "query" })
+		if hasQuery != route.AllowsQuery {
+			panic("query parameters disagree with route " + route.Path)
+		}
 		bodyType := reflect.TypeOf(op.body)
 		shape := schema(bodyType)
 		if tag == server.ReadStatus {
@@ -408,11 +421,11 @@ func document() object {
 			constrain(schemaName(bodyType), name, object{"examples": []any{example}})
 		}
 		responses := object{"200": content(op.response, shape, op.example)}
-		for _, reason := range []server.ApiErrorTag{server.ApiErrorInvalid, server.ApiErrorUnauthorized, server.ApiErrorForbidden, server.ApiErrorMissing, server.ApiErrorMethod, server.ApiErrorUnavailable} {
-			if reason == server.ApiErrorMissing && !detail || reason == server.ApiErrorUnavailable && (tag == server.ReadServer || tag == server.ReadReadiness || tag == server.ReadSilences) {
+		for _, reason := range server.ApiErrorVariants() {
+			if reason.Tag == server.ApiErrorMissing && !detail || reason.Tag == server.ApiErrorUnavailable && (tag == server.ReadServer || tag == server.ReadReadiness || tag == server.ReadSilences) {
 				continue
 			}
-			status, code, message := server.ErrorDetails(server.ApiError{Tag: reason})
+			status, code, message := server.ErrorDetails(reason)
 			example := object{"error": object{"code": code, "message": message}}
 			failures[code] = content(message, object{"allOf": []object{schema(reflect.TypeFor[server.ErrorBody]()), {"const": example}}}, example)
 			responses[fmt.Sprint(status)] = object{"$ref": "#/components/responses/" + code}
@@ -672,7 +685,7 @@ func document() object {
 	constrain("NotificationInfo", "destination", identity)
 	constrain("NotificationInfo", "destination", object{"description": "Configured notification destination ID."})
 	constrain("NotificationInfo", "destination_kind", object{"description": "Notification transport kind (`ntfy` or `webhook`).", "enum": []string{"ntfy", "webhook"}})
-	constrain("NotificationInfo", "event_kind", object{"description": "Incident lifecycle event (`open`, `recover`, or `reminder`).", "enum": []string{"open", "recover", "reminder"}})
+	constrain("NotificationInfo", "event_kind", object{"description": "Incident lifecycle event (`open`, `recover`, or `reminder`).", "enum": wireValues(storage.EventKindVariants())})
 	constrain("NotificationInfo", "status", object{"description": "Notification status.", "enum": notificationStatuses})
 	constrain("NotificationInfo", "suppression_reason", object{"description": "Why the notification was suppressed, or `null`."})
 	constrainValue("NotificationInfo", "suppression_reason", object{"enum": []string{"dependency", "silence", "cooldown", "superseded"}})
@@ -694,7 +707,7 @@ func document() object {
 	constrain("NotificationAttemptInfo", "attempt_number", object{"description": "1-based attempt number for this notification.", "minimum": 1})
 	constrain("NotificationAttemptInfo", "attempted_at_ms", object{"description": "Attempt start timestamp in Unix milliseconds."})
 	constrain("NotificationAttemptInfo", "duration_ms", object{"description": "Attempt duration in milliseconds, or zero when interrupted before the outcome was saved.", "minimum": 0})
-	attemptOutcomes := []string{"sent", "retryable_error", "permanent_error", "interrupted"}
+	attemptOutcomes := wireValues(storage.AttemptResultKindVariants())
 	constrain("NotificationAttemptInfo", "outcome", object{"description": "Outcome classification for this attempt.", "enum": attemptOutcomes})
 	constrainValue("ActionHealth", "last_attempt_outcome", object{"enum": attemptOutcomes})
 	constrain("NotificationAttemptInfo", "status_code", object{"description": "HTTP response status code, or `null`."})
