@@ -113,7 +113,7 @@ pub fn run(
         collector,
       },
       Probe.Http { .. } | Probe.Tcp { .. } => storage.Registration {
-        source: storage.SERVER_SOURCE,
+        source: agent.SERVER_SOURCE,
         ..,
       },
     }

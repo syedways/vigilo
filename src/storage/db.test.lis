@@ -9,6 +9,8 @@ import "go:runtime"
 import "go:strings"
 import "go:time"
 
+import "agent"
+
 const MEMORY_DSN = "file::memory:?_pragma=busy_timeout(5000)&_pragma=trusted_schema(OFF)&_pragma=foreign_keys(ON)&_txlock=immediate"
 
 fn open_fast_sqlite(
@@ -188,7 +190,7 @@ fn migrations_are_idempotent_and_preserve_data() -> Result<(), error> {
     Sample { reason: Some("unexpected_response"), status_code: Some(503), .. },
     Sample { outcome: "up", reason: None, status_code: Some(200), source, .. },
   ] = history
-  assert source == SERVER_SOURCE
+  assert source == agent.SERVER_SOURCE
 
   let later = time.Now()
   let first = later.Add(-time.Nanosecond)
@@ -226,7 +228,7 @@ fn check_sample_constraints(
   let ctx = context.Background()
   let now = time.Now().UnixMilli()
   let success = Sample {
-    source: SERVER_SOURCE,
+    source: agent.SERVER_SOURCE,
     checked_at_ms: now,
     duration_ms: 42,
     outcome: "up",
@@ -235,7 +237,7 @@ fn check_sample_constraints(
     ..,
   }
   let failure = Sample {
-    source: SERVER_SOURCE,
+    source: agent.SERVER_SOURCE,
     checked_at_ms: now + 1,
     duration_ms: 9,
     outcome: "down",
@@ -244,7 +246,7 @@ fn check_sample_constraints(
     ..,
   }
   let skipped = Sample {
-    source: SERVER_SOURCE,
+    source: agent.SERVER_SOURCE,
     checked_at_ms: now,
     outcome: "skipped",
     ..,
@@ -549,13 +551,13 @@ fn version_five_history_keeps_probe_ownership_after_upgrade() -> Result<(), erro
   let mut owners = Map.new<string, Registration>()
   owners["web"] = Registration { source: "remote", .. }
   assert register_checks(db, ctx, owners, 10).is_err()
-  owners["web"] = Registration { source: SERVER_SOURCE, .. }
+  owners["web"] = Registration { source: agent.SERVER_SOURCE, .. }
   owners["backup"] = Registration { source: "remote", .. }
   register_checks(db, ctx, owners, 10)?
   db.Close()?
   let mut again = open(path)?
   defer again.Close()
-  owners["backup"] = Registration { source: SERVER_SOURCE, .. }
+  owners["backup"] = Registration { source: agent.SERVER_SOURCE, .. }
   assert register_checks(again, ctx, owners, 20).is_err()
   owners["backup"] = Registration { source: "remote", .. }
   register_checks(again, ctx, owners, 20)?
@@ -622,7 +624,7 @@ fn version_six_history_preserves_reports_and_run_identity() -> Result<(), error>
   assert is_remote
   let job = expected_job("backup", Some(1000), None)
   let failed = completed_job(job, "one", now, "failure")
-  let web = Job { id: "web", source: SERVER_SOURCE, ..job }
+  let web = Job { id: "web", source: agent.SERVER_SOURCE, ..job }
   register_checks(db, ctx, owners_for([job, web]), now + 1)?
   for changed in [
     Job { source: "other", ..job },
@@ -666,7 +668,7 @@ fn history_retention_hides_the_backlog_and_prunes_oldest_first(
     HISTORY_PRUNE_LIMIT + 1,
   )?
   let sample = Sample {
-    source: SERVER_SOURCE,
+    source: agent.SERVER_SOURCE,
     checked_at_ms: time.Now().UnixMilli(),
     outcome: "up",
     ..,

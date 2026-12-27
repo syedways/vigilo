@@ -9,8 +9,6 @@ import "agent"
 
 pub const HISTORY_LIMIT = 100
 
-pub const SERVER_SOURCE = "server"
-
 pub const MAX_DETAIL_BYTES = 256
 
 const RETENTION_DAYS = 7

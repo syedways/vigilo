@@ -9,6 +9,7 @@ import "go:os"
 import "go:syscall"
 import "go:time"
 
+import "agent"
 import "storage"
 
 const MAX_REDIRECTS = 10
@@ -59,7 +60,7 @@ fn probe_sample(
     },
   }
   storage.Sample {
-    source: storage.SERVER_SOURCE,
+    source: agent.SERVER_SOURCE,
     checked_at_ms: started.UnixMilli(),
     duration_ms,
     outcome: outcome_code,

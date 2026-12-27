@@ -13,6 +13,7 @@ import "go:path/filepath"
 import "go:syscall"
 import "go:time"
 
+import "agent"
 import "secret"
 import "storage"
 
@@ -420,7 +421,7 @@ fn opening(
     check_name,
     dispatch,
     sample: storage.Sample {
-      source: storage.SERVER_SOURCE,
+      source: agent.SERVER_SOURCE,
       checked_at_ms,
       duration_ms: 5,
       outcome: "down",

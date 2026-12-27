@@ -8,6 +8,9 @@ import "go:time"
 import "ascii"
 import "secret"
 
+// local probes use this source in persisted history and API responses.
+pub const SERVER_SOURCE = "server"
+
 pub const MIN_HEARTBEAT_INTERVAL: time.Duration = time.Second
 
 pub const MAX_HEARTBEAT_BYTES = 1024
@@ -31,7 +34,7 @@ pub struct Reporting {
 }
 
 pub fn validate_source(source: string) -> Result<(), error> {
-  if source == "server" || !ascii.valid_protocol_id(source) {
+  if source == SERVER_SOURCE || !ascii.valid_protocol_id(source) {
     return Err(errors.New("invalid reporting source"))
   }
   Ok(())

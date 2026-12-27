@@ -92,6 +92,7 @@ it("resolves dependencies only when the server has the complete inventory", asyn
   expect(runVigilo(["config", "check", file], 1).stderr).toContain("unknown check gateway");
   await Bun.write(file, server + "\n[server.checks.gateway]\nurl = 'https://example.org'\n");
   runVigilo(["config", "check", file]);
+  expect(show(file)).toMatchObject({ gateway: { source: "server" }, "local-x": { source: "local" } });
 });
 
 it("keeps local script names independent of the reported identity", async () => {

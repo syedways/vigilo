@@ -7,6 +7,7 @@ import "go:strconv"
 import "go:strings"
 import "go:time"
 
+import "agent"
 import "storage"
 
 const INCIDENTS_CURSOR = "incidents:list"
@@ -85,7 +86,7 @@ fn check_settings(id: string, check: Check) -> CheckDetail {
     kind: probe_kind_code(check_kind(check)),
     group: check.group,
     link: check.link,
-    source: storage.SERVER_SOURCE,
+    source: agent.SERVER_SOURCE,
     interval_ms: check.interval.Milliseconds(),
     timeout_ms: check.timeout.Milliseconds(),
     failure_threshold: check.incident.failure_threshold,

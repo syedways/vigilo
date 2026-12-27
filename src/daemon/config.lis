@@ -6,6 +6,7 @@ import "go:os"
 import "go:path/filepath"
 import "go:strings"
 
+import "agent"
 import "config"
 import "isolation"
 import "server"
@@ -124,7 +125,7 @@ fn effective(check: server.Check) -> EffectiveCheck {
     },
     _ => EffectiveCheck {
       kind: server.probe_kind_code(server.check_kind(check)),
-      source: "server",
+      source: agent.SERVER_SOURCE,
       ..common,
     },
   }

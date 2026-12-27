@@ -5,6 +5,7 @@ import "go:strconv"
 import "go:strings"
 import "go:time"
 
+import "agent"
 import "storage"
 
 const CHECKS_CONTENT = "{{define \"content\"}}
@@ -213,7 +214,7 @@ fn serve_checks(
 }
 
 fn probe_duration(sample: storage.Sample) -> string {
-  if sample.source == storage.SERVER_SOURCE {
+  if sample.source == agent.SERVER_SOURCE {
     f"{sample.duration_ms} ms"
   } else {
     "—"
