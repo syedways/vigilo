@@ -21,7 +21,7 @@ it("binds only declared host interfaces into an isolated collection service", as
   expect(changes).toContainEqual(expect.objectContaining({ path: unit.name }));
   const installed = () => readFile(join(dir.path, unit.name), "utf8");
   const hostOnly = await installed();
-  const view = "TemporaryFileSystem=/run/vigilo-network:ro,nosuid,nodev,noexec";
+  const view = "Environment=VIGILO_NETWORK_VIEW=1\nTemporaryFileSystem=/run/vigilo-network:ro,nosuid,nodev,noexec";
   expect(hostOnly).toContain("PrivateNetwork=yes");
   expect(hostOnly).toContain(view);
   expect(hostOnly).not.toContain("BindReadOnlyPaths=");

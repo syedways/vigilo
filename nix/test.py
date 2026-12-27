@@ -51,6 +51,9 @@ def check_storage_suite(binary):
         if outcome == "unavailable":
             assert result["evidence"] is None, result
 
+    run("mkdir -p /run/vigilo-network")
+    run("mount -t tmpfs -o ro,nosuid,nodev,noexec tmpfs /run/vigilo-network")
+    check_storage("mount --fs-type tmpfs /run/vigilo-network", "healthy", "mounted")
     run("mkdir -p -m 777 /mnt/private /mnt/bind")
     check_storage("mount --writable /mnt/private", "unhealthy", "not_mounted")
     run("mount -t tmpfs -o mode=0755 'private disk#1' /mnt/private")

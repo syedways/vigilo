@@ -196,6 +196,9 @@ let
             startLimitIntervalSec = lib.mkDefault 0;
             path = [ config.systemd.package ];
             onSuccess = [ "${delivery}.service" ];
+            environment = lib.optionalAttrs (interfaces != [ ]) {
+              VIGILO_NETWORK_VIEW = "1";
+            };
             # filesystem masking or binding a checked path would change the observation.
             serviceConfig =
               (if needsFilesystem then common else protected)

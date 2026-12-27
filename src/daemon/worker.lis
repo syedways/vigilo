@@ -40,7 +40,12 @@ fn run_worker<T>(
     runtime.LockOSThread()
     defer runtime.UnlockOSThread()
     let mut command = exec.CommandContext(ctx, executable, args...)
-    command.Env = []
+    // only our own observation workers need to know about the private mount.
+    command.Env = if executable == "/proc/self/exe" && managed_network() {
+      ["VIGILO_NETWORK_VIEW=1"]
+    } else {
+      []
+    }
     let mut attributes = syscall.SysProcAttr { Pdeathsig: syscall.SIGKILL, .. }
     command.SysProcAttr = Some(&attributes)
     done.send(run(command))

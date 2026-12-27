@@ -38,7 +38,8 @@ fn network_bindings(plan: config.Plan) -> string {
   }
   // an empty view shields the private loopback if the source gains its
   // first network check before reconciliation.
-  let mut settings = "TemporaryFileSystem=/run/vigilo-network:ro,nosuid,nodev,noexec\n"
+  let mut settings = "Environment=VIGILO_NETWORK_VIEW=1\n"
+  settings += "TemporaryFileSystem=/run/vigilo-network:ro,nosuid,nodev,noexec\n"
   for device in slices.Sorted(maps.Keys(devices)) {
     settings += f"BindReadOnlyPaths=-/sys/class/net/{device}:/run/vigilo-network/{device}:norbind\n"
   }

@@ -92,9 +92,12 @@ fn missing_interface_binding_cannot_substitute_the_isolated_loopback() {
     }
   }
   let lookup = |root| device_reading("network", "lo", root, BOOT, read)
-  assert lookup(network_root(&view)).is_none()
+  assert lookup("/sys/class/net").is_some()
+  let assert Some(root) = managed_interface_root(&view)
+  assert root == NETWORK_VIEW
+  assert lookup(root).is_none()
   let ordinary = unix.Statfs_t { Flags: 0, ..view }
-  assert lookup(network_root(&ordinary)).is_some()
+  assert managed_interface_root(&ordinary).is_none()
 }
 
 #[test]

@@ -456,7 +456,7 @@ in
 
     with subtest("offline file and mount checks as an unprivileged user"):
         machine.succeed(
-            "${pkgs.python3}/bin/python3 -u ${./test.py} storage ${lib.getExe nodes.machine.services.vigilo.server.package}",
+            "unshare --mount --propagation private ${pkgs.python3}/bin/python3 -u ${./test.py} storage ${lib.getExe nodes.machine.services.vigilo.server.package}",
             timeout=timeout,
         )
 
