@@ -137,7 +137,8 @@ export function initChecks(doc: Document = document, fetchFn: FetchPage = fetch)
     if (signature === lastSignature) return;
     const sameCheck = renderedCheck === state.selection.id;
     const restore = sameCheck && rememberView(detailHost, ".history-section");
-    const scroll = sameCheck && (initial ?? detailHost).querySelector(".table-scroll")?.scrollLeft;
+    const previous = initial ?? detailHost;
+    const scroll = sameCheck && previous.querySelector(".table-scroll")?.scrollLeft;
     const active = doc.activeElement;
     const focus = chartFocus(active, detailHost);
     const inspection = sameCheck && rememberInspection(detailHost);
@@ -149,7 +150,7 @@ export function initChecks(doc: Document = document, fetchFn: FetchPage = fetch)
     detailHost.hidden = !state.selection.id;
     detailHost.replaceChildren(
       <CheckDetailPanel
-        host={detailHost}
+        host={previous}
         expanded={expanded}
         source={source}
         detail={detail}

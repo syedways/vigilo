@@ -477,15 +477,15 @@ export function CheckDetailPanel({
     </select>
   );
   const table = <div data-vigilo-history="" />;
-  const history = (filter: HistoryFilter) => {
-    const visible = inspectedRows(host);
+  const history = (filter: HistoryFilter, current: Element = table) => {
+    const visible = inspectedRows(current);
     const restore = rememberView(table);
     table.replaceChildren(historyTable(source, samples, filter));
     const body = table.querySelector("tbody");
     if (body) limitList(body, expanded, historyKey(source.id, filter), visible);
     restore();
   };
-  history(historyFilter);
+  history(historyFilter, host);
   const summary = (
     <>
       <div class="detail-header col-span-full gap-3 text-[.9rem]">

@@ -44,13 +44,13 @@ const it = test.extend<{ browser: Browser; dashboard: { page: Page; recover: () 
       const recover = () => submit([{
         ...mount, run_id: "b", observed_at_ms: now, outcome: "healthy", reason: "mounted", evidence: { stage: "mount" },
       }]);
-      // Load a dense history without waiting for scheduler ticks.
+      // Place the diagnostic beyond the ten rows initially visible in the live table.
       using db = openServerDatabase(dbPath);
       db.run(`WITH RECURSIVE seq(i) AS (VALUES(90) UNION ALL SELECT i-1 FROM seq WHERE i > 1)
         INSERT INTO check_results(check_name, source, checked_at_ms, duration_ms, outcome, reason, status_code, detail)
         SELECT 'api', 'server', ? - i*1000, i,
-          iif(i = 3, 'down', 'up'), iif(i = 3, 'unexpected_response', NULL), iif(i = 3, 503, 200),
-          iif(i = 3, 'upstream HTTP status 503', NULL)
+          iif(i = 11, 'down', 'up'), iif(i = 11, 'unexpected_response', NULL), iif(i = 11, 503, 200),
+          iif(i = 11, 'upstream HTTP status 503', NULL)
         FROM seq ORDER BY i DESC`, [now]);
       await using page = await browser.newPage({
         baseURL: address, hasTouch: true, viewport: { width: 390, height: 844 }, reducedMotion: "reduce",
@@ -136,7 +136,7 @@ describe("Embedded dashboard in Chromium", () => {
     expect(new Set(positions).size).toBe(1);
   }, timeout);
 
-  it("reveals a selected server diagnostic when the live table hides its column", async ({ dashboard: { page } }) => {
+  it("reveals a selected server diagnostic past row ten in a hidden column", async ({ dashboard: { page } }) => {
     const cell = page.locator('[data-field="detail"]').filter({ hasText: "HTTP status 503" });
     await selectBeforeLoad(page, "/checks?check=api", "**/api/v1/checks/api/history?limit=100", cell, "status 503");
     expect(await cell.isVisible()).toBe(true);
