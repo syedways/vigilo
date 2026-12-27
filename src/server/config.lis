@@ -713,11 +713,6 @@ fn is_loopback_ip(host: string) -> bool {
     .map_or(false, |ip| ip.Zone() == "" && ip.Unmap().IsLoopback())
 }
 
-pub fn validate_listen(address: string) -> Result<(), error> {
-  let _ = listen_host(address)?
-  Ok(())
-}
-
 fn listen_host(address: string) -> Result<string, error> {
   let (host, _) = validate_host_port(address, "server.listen", false, 0)?
   Ok(host)

@@ -144,7 +144,7 @@ fn demo(args: Slice<string>) -> Result<(), error> {
   let (ctx, stop) = shutdown_context()
   defer stop()
   let _ = fmt.Fprintln(os.Stderr, "demo is readable by anyone on this machine")?
-  server.run(ctx, settings, "")
+  server.run(ctx, settings, "", None)
 }
 
 fn initialize(args: Slice<string>) -> Result<(), error> {

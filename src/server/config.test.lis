@@ -6,15 +6,16 @@ import "storage"
 
 #[test]
 fn validates_listen_without_resolving_hosts() {
-  for address in [
-    "127.0.0.1:0",
-    "localhost:8080",
-    ":8080",
-    "[::1]:65535",
-    "[fe80::1%eth0]:8080",
-    "[::ffff:192.0.2.1]:8080",
+  for (address, expected) in [
+    ("127.0.0.1:0", "127.0.0.1"),
+    ("localhost:8080", "localhost"),
+    (":8080", ""),
+    ("[::1]:65535", "::1"),
+    ("[fe80::1%eth0]:8080", "fe80::1%eth0"),
+    ("[::ffff:192.0.2.1]:8080", "::ffff:192.0.2.1"),
   ] {
-    assert validate_listen(address).is_ok()
+    let assert Ok(host) = listen_host(address)
+    assert host == expected
   }
   for address in [
     "",
@@ -30,7 +31,7 @@ fn validates_listen_without_resolving_hosts() {
     "localhost:65536",
     "bad host:8080",
   ] {
-    assert validate_listen(address).is_err()
+    assert listen_host(address).is_err()
   }
 }
 

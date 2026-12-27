@@ -23,14 +23,6 @@ pub fn run(
   ctx: context.Context,
   settings: Config,
   credentials_dir: string,
-) -> Result<(), error> {
-  run_with_reload(ctx, settings, credentials_dir, None)
-}
-
-pub fn run_with_reload(
-  ctx: context.Context,
-  settings: Config,
-  credentials_dir: string,
   reload: Option<fn() -> Result<Config, error>>,
 ) -> Result<(), error> {
   validate_endpoint(settings)?
@@ -412,25 +404,6 @@ struct Handler {
   sources_page: Ref<template.Template>,
   agents_page: Ref<template.Template>,
   agents: Option<Agents>,
-}
-
-fn new_handler(auth: Auth) -> Result<Handler, error> {
-  new_handler_at(auth, time.Now(), 0)
-}
-
-fn new_handler_at(
-  auth: Auth,
-  started_at: time.Time,
-  startup_grace: time.Duration,
-) -> Result<Handler, error> {
-  let snapshot = AccessSnapshot {
-    auth,
-    readers: Map.new(),
-    agent_tokens: Map.new(),
-    source_tokens: Map.new(),
-    silences: [],
-  }
-  new_handler_with_access(|| snapshot, started_at, startup_grace)
 }
 
 fn new_handler_with_access(

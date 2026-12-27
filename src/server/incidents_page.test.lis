@@ -23,16 +23,6 @@ fn incident_link(body: string, label: string) -> Result<url.Values, error> {
   Err(errors.New(f"missing incident link for {label}"))
 }
 
-fn disabled_snapshot(silences: Slice<Silence>) -> AccessSnapshot {
-  AccessSnapshot {
-    auth: Auth.Disabled,
-    readers: Map.new(),
-    agent_tokens: Map.new(),
-    source_tokens: Map.new(),
-    silences,
-  }
-}
-
 fn get_page(handler: Handler, path: string) -> (int, string) {
   let mut req = httptest.NewRequest("GET", path, None)
   req.Host = "127.0.0.1:8080"

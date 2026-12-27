@@ -1,6 +1,30 @@
 import "go:context"
 import "go:os"
 import "go:path/filepath"
+import "go:time"
+
+fn disabled_snapshot(silences: Slice<Silence>) -> AccessSnapshot {
+  AccessSnapshot {
+    auth: Auth.Disabled,
+    readers: Map.new(),
+    agent_tokens: Map.new(),
+    source_tokens: Map.new(),
+    silences,
+  }
+}
+
+fn new_handler(auth: Auth) -> Result<Handler, error> {
+  new_handler_at(auth, time.Now(), 0)
+}
+
+fn new_handler_at(
+  auth: Auth,
+  started_at: time.Time,
+  startup_grace: time.Duration,
+) -> Result<Handler, error> {
+  let snapshot = AccessSnapshot { auth, ..disabled_snapshot([]) }
+  new_handler_with_access(|| snapshot, started_at, startup_grace)
+}
 
 #[test]
 fn invalid_tls_files_fail_server_startup() -> Result<(), error> {
@@ -17,11 +41,11 @@ fn invalid_tls_files_fail_server_startup() -> Result<(), error> {
     tls: Some(TlsFiles { certificate_file, key_file }),
     ..,
   }
-  let assert Err(missing) = run(context.Background(), settings, "")
+  let assert Err(missing) = run(context.Background(), settings, "", None)
   assert missing.Error().contains("load server TLS certificate and key")
   os.WriteFile(certificate_file, "invalid certificate".bytes(), 0o600)?
   os.WriteFile(key_file, "invalid key".bytes(), 0o600)?
-  let assert Err(invalid) = run(context.Background(), settings, "")
+  let assert Err(invalid) = run(context.Background(), settings, "", None)
   assert invalid.Error().contains("load server TLS certificate and key")
   Ok(())
 }
