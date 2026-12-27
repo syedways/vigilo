@@ -167,6 +167,9 @@ func localSchema(name, collector string, variants ...object) {
 			reasons[outcome] = append(reasons[outcome], reason)
 		}
 		for _, outcome := range outcomes {
+			if len(reasons[outcome]) == 0 {
+				panic("missing script reasons for " + outcome)
+			}
 			variants = append(variants, observation(outcome, object{"type": "null"}, reasons[outcome]...))
 		}
 	} else {
