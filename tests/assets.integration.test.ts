@@ -42,13 +42,15 @@ describe("Embedded dashboard assets", () => {
 
     await unlink(asset);
     await refreshWebAssets(dir.path, async () => {
+      await Bun.write(source, "draft");
       const emitted = await build();
-      await Bun.write(source, "final");
+      await Bun.write(replacement, "later");
+      await rename(replacement, source);
       return emitted;
     });
-    expect(await Bun.file(asset).text()).toBe("later");
+    expect(await Bun.file(asset).text()).toBe("draft");
     await refresh();
-    expect(await Bun.file(asset).text()).toBe("final");
+    expect(await Bun.file(asset).text()).toBe("later");
 
     await Bun.write(bundler, "changed");
     await expect(
@@ -58,7 +60,7 @@ describe("Embedded dashboard assets", () => {
       }),
     ).rejects.toThrow("build failed");
     await refresh();
-    expect(await Bun.file(asset).text()).toBe("final");
+    expect(await Bun.file(asset).text()).toBe("later");
   });
 
   it.each(["removed", "replaced"])("retries if a development asset is %s while bundling", async (change) => {

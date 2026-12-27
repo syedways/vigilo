@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { readFileSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
 
 export async function refreshWebAssets(root: string, build: () => Promise<ReadonlyMap<string, string>>) {
@@ -19,14 +19,25 @@ export async function refreshWebAssets(root: string, build: () => Promise<Readon
   const previous = Bun.file(join(root, "target/.dev-web"));
   if ((await previous.exists()) && (await previous.text()) === state(outputs())) return;
 
-  // an earlier output can change while the bundler is writing the remaining files.
   await Bun.write(previous, "");
+  const versions = Array.from(inputs.keys(), (path) => {
+    const file = join(root, path);
+    return { file, before: statSync(file, { bigint: true }) };
+  });
   const emitted = await build();
+
+  // an earlier output can change while the bundler is writing the remaining files.
   const actual = outputs();
   for (const [name, text] of emitted) {
     if (actual.get(join("assets", "dist", name)) !== Bun.SHA256.hash(text, "hex")) {
       throw new Error(`dashboard asset ${name} changed during the build`);
     }
+  }
+
+  // an edit can be undone while bun reads it. leave the next restart uncached.
+  for (const { file, before } of versions) {
+    const after = statSync(file, { bigint: true });
+    if (after.ino !== before.ino || after.ctimeNs !== before.ctimeNs) return;
   }
   await Bun.write(previous, state(actual));
 }
