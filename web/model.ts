@@ -888,6 +888,7 @@ function validJobTiming(value: unknown, policy: unknown, check: CheckInfo<Sample
       : timestamp(next) &&
         duration(report) &&
         next > report &&
+        (last === null || next - report >= last) &&
         (!result || next === result.observed_at_ms + report) &&
         (!pending || next - report === due - policy.success_within_ms)) &&
     check.stale === (at >= due || (timestamp(next) && at >= next))

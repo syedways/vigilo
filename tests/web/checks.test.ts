@@ -257,13 +257,46 @@ describe("Checks dashboard", () => {
     for (const text of ["100 ms", "Overdue", "After gap", "Unknown"]) expect(trend.textContent).toContain(text);
     const link = ui.get('[data-focus="policy-link"]');
     link.focus();
-    link.dispatchEvent(new Event("pointerdown", { bubbles: true }));
     captured_at_ms = 11100;
     await live.refresh();
     expect(ui.get('[data-field="Last contact"]').textContent).toContain("1s ago");
     expect(ui.get('[data-focus="policy-link"]')).toBe(link);
     expect(document.activeElement).toBe(link);
+    link.dispatchEvent(new Event("pointerdown", { bubbles: true }));
+    last = 10750;
+    await live.refresh();
+    expect(ui.get('[data-focus="policy-link"]')).toBe(link);
     link.dispatchEvent(new Event("pointerup", { bubbles: true }));
+    expect(link.isConnected).toBe(true);
+    await new Promise(window.requestAnimationFrame.bind(window));
+    expect(ui.get('[data-field="Last contact"]').textContent).toContain("350 ms ago");
+    expect(document.activeElement).toBe(ui.get('[data-focus="policy-link"]'));
+  });
+
+  it("keeps the header and server link in place through a press during hydration", async () => {
+    using ui = createDomHarness("checks", "http://localhost/checks?check=api");
+    const check = { ...tcp("api"), kind: "http" };
+    const settings = ui.get("[data-check-settings]");
+    settings.dataset.checkSettings = check.id;
+    settings.innerHTML = '<a data-focus="policy-link" href="/incidents?check=api">View incidents</a>';
+    const link = ui.get("a", settings);
+    const live = ui.start(async path => {
+      if (path === statusPath) return status([check]);
+      if (path.endsWith("/api")) return jsonResponse({
+        ...check, ...probeSettings, follow_redirects: false, alert_policy: { name: "renew", certificate_within_ms: 5000 },
+      });
+      return historyPage();
+    });
+    link.dispatchEvent(new Event("pointerdown", { bubbles: true }));
+    await live.refresh();
+    expect(link.isConnected).toBe(true);
+    expect(ui.get(".freshness").hidden).toBe(true);
+    link.dispatchEvent(new Event("pointerup", { bubbles: true }));
+    expect(link.isConnected).toBe(true);
+    await new Promise(window.requestAnimationFrame.bind(window));
+    expect(link.isConnected).toBe(false);
+    expect(ui.get(".freshness").hidden).toBe(false);
+    expect(ui.get('[data-focus="policy-link"]').getAttribute("href")).toBe(link.getAttribute("href"));
   });
 
   it("shows verified lead at each check with gaps and unknown readings", async () => {
