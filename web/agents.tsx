@@ -1,7 +1,7 @@
 /** @jsxRuntime automatic */
 /** @jsxImportSource preact */
 import { Table, Stamp, render as draw } from "./tables";
-import { rememberInventory } from "./inventory";
+import { rememberInventory } from "./selection";
 import { localizeTimes } from "./time";
 import { listFilters, mountPage } from "./controls";
 import { type FetchPage, startLive } from "./live";
@@ -30,7 +30,7 @@ export function initAgents(doc: Document = document, fetchFn: FetchPage = fetch)
     doc.createElement("strong"),
   ]);
   const renderAgents = () => {
-    const { restore } = rememberInventory(doc, agentsHost, "#agent-search");
+    const { restore } = rememberInventory(agentsHost, "#agent-search");
     const filtered = filterAgents(agents, state.query, state.filter);
     const counts = agentCounts(agents);
     for (const [key, , count] of options) {
@@ -97,7 +97,7 @@ export function initAgents(doc: Document = document, fetchFn: FetchPage = fetch)
     async update(load, signal) {
       const status = await load("/api/v1/status?view=summary", isStatus);
       signal.throwIfAborted();
-      const previous = !mounted && rememberInventory(doc, main, "#agent-search");
+      const previous = !mounted && rememberInventory(main, "#agent-search");
       if (!mounted) {
         mountPage(main, toolbar, agentsHost);
         mounted = true;

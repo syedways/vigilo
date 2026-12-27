@@ -84,6 +84,12 @@ export interface StatusSnapshot {
   agents: AgentInfo[];
 }
 
+export interface Inventory {
+  checks: CheckInfo[];
+  server?: ServerInfo;
+  selection?: { id: string };
+}
+
 export const STATUS_GROUP_ORDER = ["attention", "pending", "up"] as const;
 type StatusGroup = (typeof STATUS_GROUP_ORDER)[number];
 export type CheckFilter = "all" | StatusGroup;
@@ -100,6 +106,25 @@ export function checkGroup(check: CheckInfo): StatusGroup {
   if (check.stale) return "attention";
   if (!check.latest) return "pending";
   return check.latest.outcome === "up" ? "up" : "attention";
+}
+
+// Stale checks need attention even without a result. Their latest outcome
+// can still contribute a failure or a skip to the summary.
+export function checkCounts(checks: readonly CheckInfo[]) {
+  let healthy = 0;
+  let pending = 0;
+  let stale = 0;
+  let skipped = 0;
+  let failed = 0;
+  for (const check of checks) {
+    const group = checkGroup(check);
+    if (group === "up") healthy++;
+    if (group === "pending") pending++;
+    if (check.stale) stale++;
+    if (check.latest?.outcome === "skipped") skipped++;
+    if (check.latest?.outcome === "down") failed++;
+  }
+  return { healthy, pending, stale, skipped, failed };
 }
 
 export function probeDuration(sample?: SampleSummary | null): string | null {

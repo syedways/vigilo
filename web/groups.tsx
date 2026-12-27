@@ -1,9 +1,10 @@
 /** @jsxRuntime automatic */
 /** @jsxImportSource preact */
 import { Table, render } from "./tables";
-import { type Inventory } from "./inventory";
 import {
   type CheckInfo,
+  type Inventory,
+  checkCounts,
   type CheckFilter,
   type GroupMode,
   STATUS_GROUP_ORDER,
@@ -115,7 +116,7 @@ export function renderGroups(
 
   function counts(key: string) {
     const all = members.get(key)!;
-    const healthy = all.filter((c) => checkGroup(c) === "up").length;
+    const { healthy } = checkCounts(all);
     return (
       <span class="group-health">
         {healthy} of {all.length} healthy

@@ -2,7 +2,7 @@
 /** @jsxImportSource preact */
 import { Table, Stamp, render as draw } from "./tables";
 import { listFilters } from "./controls";
-import { rememberInventory } from "./inventory";
+import { rememberInventory } from "./selection";
 import { type FetchPage, startLive } from "./live";
 import type { Report } from "./report";
 import { type ExpectedCheck, type Source, type SourceFilter, isSources, needsAttention, sourceRows } from "./source";
@@ -75,7 +75,7 @@ export function initSources(doc: Document = document, fetchFn: FetchPage = fetch
   const expanded = new Set<string>();
   function render() {
     if (!sources || !host) return;
-    const { restore } = rememberInventory(doc, host, "#source-search");
+    const { restore } = rememberInventory(host, "#source-search");
     const groups = [];
     const search = state.query.trim().toLowerCase();
     for (const source of sources) {
