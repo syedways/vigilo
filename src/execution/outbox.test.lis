@@ -12,12 +12,9 @@ fn scheduled_reports_survive_recovery_and_compaction() -> Result<(), error> {
   let target = Destination { source: "nas", check: "status" }
   let scheduled = |id: string| Request { trigger: id, ..request(id) }
   let first = scheduled("first")
-  let assert Ok(Reservation.Reserved) = reserve_with(
-    db,
-    first,
-    Some(target),
-    || Ok(1000),
-  )
+  let assert Ok(Reservation.Reserved) = reserve(db, first, Some(target), || Ok(
+    1000,
+  ))
   let assert Ok(true) = ready(db, first.run, helper())
   let assert Ok(true) = release(db, first.run, authorized)
   let assert Ok(true) = running(db, first.run)
@@ -57,9 +54,9 @@ fn scheduled_reports_survive_recovery_and_compaction() -> Result<(), error> {
     Request { trigger: first.trigger, ..next },
     Request { unit: first.unit, ..next },
   ] {
-    let assert Ok(false) = reserve(reopened, replay, 1000)
+    let assert Ok(Reservation.Busy) = reserve_at(reopened, replay, 1000)
   }
-  let assert Ok(Reservation.Reserved) = reserve_with(
+  let assert Ok(Reservation.Reserved) = reserve(
     reopened,
     next,
     Some(target),
@@ -91,7 +88,7 @@ fn queue_refusal(
   source: string,
 ) -> Result<(), error> {
   let target = Destination { source, check: "status" }
-  let reservation = reserve_with(db, run, Some(target), || Ok(1000))?
+  let reservation = reserve(db, run, Some(target), || Ok(1000))?
   let assert Reservation.Reserved = reservation
   let _ = finish(db, run.run, Outcome.Refused, 1100)?
   cleaned(db, run.run)
@@ -218,7 +215,7 @@ fn full_outbox_preserves_the_unadmitted_trigger_and_other_sources() -> Result<()
   let admit = |source: string, id: string| {
     let run = Request { task_id: source, trigger: id, ..request(id) }
     let target = Destination { source, check: "status" }
-    reserve_with(db, run, Some(target), || Ok(1000))
+    reserve(db, run, Some(target), || Ok(1000))
   }
   let assert Ok(Reservation.Reserved) = admit("nas", "last")
   let assert Ok(Outcome.Refused) = finish(db, "last", Outcome.Refused, 1100)

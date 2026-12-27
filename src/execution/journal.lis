@@ -88,14 +88,6 @@ pub enum Reservation {
 pub fn reserve(
   db: mut Ref<sql.DB>,
   request: Request,
-  now_ms: int64,
-) -> Result<bool, error> {
-  Ok(reserve_with(db, request, None, || Ok(now_ms))? == Reservation.Reserved)
-}
-
-pub fn reserve_with(
-  db: mut Ref<sql.DB>,
-  request: Request,
   destination: Option<Destination>,
   now: fn() -> Result<int64, error>,
 ) -> Result<Reservation, error> {
