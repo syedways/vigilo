@@ -114,9 +114,6 @@ fn check_settings(id: string, check: Check) -> CheckDetail {
 struct CheckList { checks: Slice<CheckInfo<storage.Sample>> }
 
 #[json]
-struct AgentInfo { name: string, last_contact_ms: Option<int64>, online: bool }
-
-#[json]
 struct AgentList { agents: Slice<AgentInfo> }
 
 #[json]
@@ -540,11 +537,10 @@ fn monitoring_read(
         }
       }
       let samples = check_samples(handler.history, ctx)?
-      let contacts = agent_contacts(handler.agents, ctx)?
-      // a heartbeat can land during the reads. evaluate all rows at one time afterward.
-      let now = clock()
+      let (now, agents) = map_agents(handler.agents, ctx, clock, |info| info).map_err(
+        storage_unavailable,
+      )?
       let server = server_info(handler.overview, now)
-      let agents = agent_list(handler.agents, contacts, now)
       let captured_at_ms = now.UnixMilli()
       if summary {
         let checks = check_list(handler.history, samples, now, sample_summary)?
@@ -663,8 +659,9 @@ fn monitoring_read(
       )
     },
     Read.Agents => {
-      let contacts = agent_contacts(handler.agents, ctx)?
-      let agents = agent_list(handler.agents, contacts, clock())
+      let (_, agents) = map_agents(handler.agents, ctx, clock, |info| info).map_err(
+        storage_unavailable,
+      )?
       Ok(AgentList { agents })
     },
     Read.Agent => {
@@ -728,45 +725,6 @@ fn check_list<T>(
       latest: status.latest.map(project),
     })
     .map_err(storage_unavailable)
-}
-
-fn agent_contacts(
-  agents: Option<Agents>,
-  ctx: context.Context,
-) -> Result<Map<string, time.Time>, ApiError> {
-  let Some(configured) = agents else {
-    return Ok(Map.new())
-  }
-  (configured.contacts)(ctx).map_err(storage_unavailable)
-}
-
-fn agent_list(
-  agents: Option<Agents>,
-  contacts: Map<string, time.Time>,
-  now: time.Time,
-) -> Slice<AgentInfo> {
-  let Some(configured) = agents else {
-    return []
-  }
-  configured.names.map(|name| agent_info(
-    name,
-    contacts.get(name),
-    now,
-    configured.window(name),
-  ))
-}
-
-fn agent_info(
-  name: string,
-  contact: Option<time.Time>,
-  now: time.Time,
-  offline_after: time.Duration,
-) -> AgentInfo {
-  AgentInfo {
-    name,
-    last_contact_ms: contact.map(|last| last.UnixMilli()),
-    online: contact.map_or(false, |last| agent_online(last, now, offline_after)),
-  }
 }
 
 fn incident_info(

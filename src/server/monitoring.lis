@@ -22,13 +22,45 @@ fn server_snapshot(
   ServerSnapshot { started_at, uptime, startup_grace, in_startup_grace }
 }
 
-fn agent_online(
-  last: time.Time,
+#[json]
+struct AgentInfo { name: string, last_contact_ms: Option<int64>, online: bool }
+
+fn agent_info(
+  name: string,
+  contact: Option<time.Time>,
   now: time.Time,
   offline_after: time.Duration,
-) -> bool {
-  let age = now.Sub(last)
-  age >= 0 && age <= offline_after
+) -> AgentInfo {
+  let online = contact.map_or(false, |last| {
+    let age = now.Sub(last)
+    age >= 0 && age <= offline_after
+  })
+  AgentInfo {
+    name,
+    last_contact_ms: contact.map(|last| last.UnixMilli()),
+    online,
+  }
+}
+
+fn map_agents<T>(
+  agents: Option<Agents>,
+  ctx: context.Context,
+  clock: fn() -> time.Time,
+  project: fn(AgentInfo) -> T,
+) -> Result<(time.Time, Slice<T>), error> {
+  let Some(configured) = agents else {
+    return Ok((clock(), []))
+  }
+  let contacts = (configured.contacts)(ctx)?
+  // A heartbeat can land during the reads. Evaluate the whole snapshot afterward.
+  let now = clock()
+  let rows = configured.names.map(|name| project(agent_info(
+    name,
+    contacts.get(name),
+    now,
+    configured.window(name),
+  )))
+  Ok((now, rows))
 }
 
 struct Records { db: storage.Reader, checks: Map<string, Check> }

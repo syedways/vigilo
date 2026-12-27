@@ -332,11 +332,12 @@ fn monitoring_evaluates_contacts_received_during_reads_at_one_time() -> Result<(
   for (path, operation) in [
     ("/api/v1/status", Read.Status),
     ("/api/v1/agents", Read.Agents),
+    ("/api/v1/agents/web", Read.Agent),
   ] {
     now = start
-    let assert Some((route, _)) = read_route(handler.read_routes, path)
+    let assert Some((route, key)) = read_route(handler.read_routes, path)
     assert route.operation == operation
-    let req = ReadRequest { route, .. }
+    let req = ReadRequest { route, key, .. }
     let assert Ok(body) = monitoring_read(
       handler,
       (handler.access)(),
@@ -351,9 +352,12 @@ fn monitoring_evaluates_contacts_received_during_reads_at_one_time() -> Result<(
       assert snapshot.captured_at_ms == contact.UnixMilli()
       assert snapshot.server.uptime_ms == 1000
       snapshot.agents
-    } else {
+    } else if operation == Read.Agents {
       let assert Some(list) = assert_type<AgentList>(body)
       list.agents
+    } else {
+      let assert Some(info) = assert_type<AgentInfo>(body)
+      [info]
     }
     let assert [web] = agents
     assert web.last_contact_ms == Some(contact.UnixMilli())

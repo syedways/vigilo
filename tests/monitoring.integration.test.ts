@@ -235,6 +235,9 @@ it("reads monitoring data through the published contract across inserts and rest
     expect(samples).toContainEqual(expect.objectContaining({ duration_ms: 52, outcome: "up" }));
     using db = openServerDatabase(dbPath);
     db.run("DROP TABLE agent_contacts");
+    const page = await request(address, "/agents", admin);
+    expect(page.status).toBe(503);
+    expect(page.body.trim()).toBe("agent contacts unavailable");
     const failure = await request(address, "/api/v1/agents", { headers });
     expect(failure.status).toBe(503);
     validate(spec.components.responses.unavailable.content["application/json"].schema, JSON.parse(failure.body));
