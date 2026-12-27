@@ -75,11 +75,17 @@ describe("Checks dashboard", () => {
     for (const [group, columns] of [["Hosts", 7], [null, 6]] as const) {
       const row = ui.get('[data-check-id="a"]');
       const before = row.children.length;
-      link.dispatchEvent(new Event("pointerdown", { bubbles: true }));
+      const pointer = (type: string, pointerId: number) =>
+        link.dispatchEvent(new PointerEvent(type, { bubbles: true, pointerId }));
+      pointer("pointerdown", 1);
+      pointer("pointerdown", 2);
       other.group = group;
       await live.refresh();
       expect(row.children).toHaveLength(before);
-      link.dispatchEvent(new Event("pointerup", { bubbles: true }));
+      pointer("pointercancel", 2);
+      await nextFrame();
+      expect(row.children).toHaveLength(before);
+      pointer("pointerup", 1);
       expect(row.children).toHaveLength(before);
       await nextFrame();
       expect(row.children).toHaveLength(columns);
@@ -268,7 +274,8 @@ describe("Checks dashboard", () => {
     const first = tcp("edge-a", "Edge");
     const second = tcp("edge-b", "Backup");
     const third = tcp("edge-c", "Edge (edge-b)");
-    const live = ui.start(async () => status([first, second, third]));
+    const fourth = tcp("edge-d", "Edge \t (edge-a)");
+    const live = ui.start(async () => status([first, second, third, fourth]));
     await live.refresh();
     const link = ui.get('[data-check-id="edge-a"] th > a');
     link.focus();
@@ -278,6 +285,7 @@ describe("Checks dashboard", () => {
     expect(link.textContent).toBe("Edge (edge-a)");
     expect(ui.get('[data-check-id="edge-b"] th > a').textContent).toBe("Edge (edge-b)");
     expect(ui.get('[data-check-id="edge-c"] th > a').textContent).toBe("Edge (edge-b) (edge-c)");
+    expect(ui.get('[data-check-id="edge-d"] th > a').textContent).toBe("Edge \t (edge-a) (edge-d)");
     expect(document.activeElement).toBe(link);
     ui.triggerPopState("/checks?q=edge-a");
     expect(ui.main.querySelector('[data-check-id="edge-b"]')).toBeNull();

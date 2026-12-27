@@ -33,9 +33,14 @@ function createLoader(fetchFn: FetchPage, signal: AbortSignal, stopUnauthorized:
   return load;
 }
 
-function afterPointer(win: Window, draw: () => void) {
+function afterPointer(win: Window, draw: () => void, pressed?: Set<number>) {
   const gesture = new AbortController();
-  const release = () => {
+  const release = (event: Event) => {
+    if (pressed && event instanceof PointerEvent) {
+      pressed.delete(event.pointerId);
+      if (pressed.size) return;
+    }
+    pressed?.clear();
     gesture.abort();
     win.requestAnimationFrame(() => draw());
   };
@@ -48,7 +53,7 @@ function afterPointer(win: Window, draw: () => void) {
 // a press on a server-rendered link can start before the module loads.
 export function startAfterPress(start: () => void) {
   if (typeof document === "undefined") return;
-  if (document.querySelector("main a:active")) afterPointer(window, start);
+  if (document.querySelector("main a:active")) afterPointer(window, () => startAfterPress(start));
   else start();
 }
 
@@ -57,15 +62,22 @@ export function pointerGuard(host: HTMLElement) {
   let pointer: AbortController | undefined;
   type Part = "view" | "status" | "monitor";
   const pending = new Map<Part, () => void>();
-  function press() {
+  const pressed = new Set<number>();
+  function press(event: PointerEvent) {
     const win = host.ownerDocument.defaultView;
-    if (!win || (pointer && !pointer.signal.aborted)) return;
-    const gesture = afterPointer(win, () => {
-      if (pointer !== gesture) return;
-      pointer = undefined;
-      for (const draw of pending.values()) draw();
-      pending.clear();
-    });
+    if (!win) return;
+    pressed.add(event.pointerId);
+    if (pointer && !pointer.signal.aborted) return;
+    const gesture = afterPointer(
+      win,
+      () => {
+        if (pointer !== gesture) return;
+        pointer = undefined;
+        for (const draw of pending.values()) draw();
+        pending.clear();
+      },
+      pressed,
+    );
     pointer = gesture;
   }
   host.addEventListener("pointerdown", press);
@@ -80,6 +92,7 @@ export function pointerGuard(host: HTMLElement) {
     destroy() {
       host.removeEventListener("pointerdown", press);
       pointer?.abort();
+      pressed.clear();
       pointer = undefined;
       pending.clear();
     },
@@ -144,13 +157,13 @@ export function startLive(doc: Document, fetchFn: FetchPage, view: LiveView) {
   const { signal: lifetime } = lifecycle;
 
   const syncStatusUi = () => {
-    // freshness can wrap the header and move a pressed link. report failures immediately.
-    if (view.pointer) view.pointer.render(drawStatus, "status", conn.kind !== "live" || paused);
-    else drawStatus();
-  };
-  const drawStatus = () => {
     const nowMs = Date.now();
     const eff = deriveConnectionState({ paused, conn: conn.kind, sinceMs: lastOkMs ?? connectedAt, nowMs });
+    // freshness can wrap the header and move a pressed link. show warnings immediately.
+    if (view.pointer) view.pointer.render(() => drawStatus(eff, nowMs), "status", eff !== "live");
+    else drawStatus(eff, nowMs);
+  };
+  const drawStatus = (eff: ConnectionState, nowMs: number) => {
     view.tick?.(eff, nowMs);
     const info = selectStatusMessage(eff, failures());
     const last = lastOkMs;

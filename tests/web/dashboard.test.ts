@@ -1,5 +1,6 @@
 // @vitest-environment happy-dom
-import { describe, expect, it } from "bun:test";
+import { describe, expect, it, onTestFinished, setSystemTime } from "bun:test";
+import { STALE_AFTER_MS } from "../../web/connection";
 import { type AgentInfo, type CheckInfo, type Sample, type StatusSnapshot, UNGROUPED_KEY } from "../../web/model";
 import { localTime } from "../../web/time";
 import {
@@ -44,6 +45,29 @@ describe("Overview", () => {
     await nextTurn();
     expect(get(".pill", ui.live).textContent).toBe("Live");
     expect(get(".pill", ui.live).title).toContain("Updated");
+  });
+
+  it("warns about a stalled refresh while a link is pressed", async () => {
+    using ui = createDomHarness("overview");
+    onTestFinished(() => setSystemTime());
+    setSystemTime(now);
+    const read = overview(() => ({ checks: [backup] }));
+    const stalled = Promise.withResolvers<Response>();
+    let hold = false;
+    const live = ui.start(path => hold && path === statusPath ? stalled.promise : read(path));
+    await live.refresh();
+    const link = ui.get(".metrics a");
+    link.dispatchEvent(new Event("pointerdown", { bubbles: true }));
+    hold = true;
+    const pending = live.refresh();
+    setSystemTime(now + STALE_AFTER_MS + 1);
+    // visibility runs the same status tick as the one-second timer.
+    ui.setVisibility("visible");
+    expect(get(".pill", ui.live).textContent).toBe("Stale");
+    expect(ui.banner.textContent).toBe("Waiting for fresh data.");
+    link.dispatchEvent(new Event("pointerup", { bubbles: true }));
+    stalled.resolve(await read(statusPath));
+    await pending;
   });
 
   it("restores pending overview filters and moves focus when the agents link disappears", async () => {
