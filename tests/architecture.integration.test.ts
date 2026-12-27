@@ -1,8 +1,8 @@
 import { $ } from "bun";
 import { expect, it } from "bun:test";
 
-it("keeps process launch, driver registration and asset embedding at their owners", async () => {
-  // inspect production imports after compilation, excluding test fixtures and transitive Go dependencies.
+it("restricts direct imports of os/exec, isolation, execution, assets and SQLite", async () => {
+  // .Imports excludes Go test files and transitive dependencies.
   const owners = new Map([
     ["modernc.org/sqlite", ["vigilo"]],
     ["vigilo.local/assets", ["vigilo/server"]],

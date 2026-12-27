@@ -29,8 +29,8 @@ Use `mise run build` followed by
 `mise exec -- go -C target list -f '{{.ImportPath}} {{join .Imports " "}}' ./...`
 to inspect the compiled graph, including external libraries. The compiler
 rejects cycles. The [boundary test](tests/architecture.integration.test.ts)
-limits direct imports of process launch, the journal, isolation, embedded
-assets and the SQLite driver. Dashboard lint checks runtime import cycles.
+limits direct imports of `os/exec`, `execution`, `isolation`, embedded assets
+and the SQLite driver. Dashboard lint checks runtime import cycles.
 
 ## Who owns state
 
@@ -40,7 +40,7 @@ assets and the SQLite driver. Dashboard lint checks runtime import cycles.
 | Probe results and reported jobs | [Probes](src/server/checks.lis) and [reporting](src/storage/jobs.lis) record evidence. SQLite holds history, deadlines and replay state. | [Monitoring](src/server/monitoring.lis) reads related evidence in one snapshot. Evaluate freshness after blocking reads. Observation time, receipt time and last success serve different purposes. |
 | Incidents and actions | [Incident processing](src/storage/incidents.lis) and [dispatch](src/storage/actions.lis) persist transitions and intended effects. | The [action worker](src/server/actions.lis) claims work and records outcomes. Keep notification retry and automation recovery rules distinct. Reading actions cannot trigger delivery. |
 | Monitor progress | [Readiness](src/server/readiness.lis) samples storage and tracks evaluation and probe deadlines in memory. | Requests read published progress. The [observer sender](src/server/observer.lis) cannot turn one sample into repeated evidence. |
-| Local checks and delivery | [Supervisor](src/isolation/supervisor.lis) reconciles the [journal](src/execution/journal.lis) before reusing a run. [Outbox](src/execution/outbox.lis) and [reporting queue](src/storage/queue.lis) retain pending evidence. | Recovery distinguishes launch failure, a completed check and uncertain execution. Retrying delivery must never rerun the check. |
+| Local checks and delivery | The [supervisor](src/isolation/supervisor.lis) reconciles the [journal](src/execution/journal.lis) before admitting a new run. Retired run, unit and task-trigger identities stay reserved. | The [outbox](src/execution/outbox.lis) and [reporting queue](src/storage/queue.lis) retain pending evidence. Retrying delivery must never rerun the check. |
 | Browser session | [Live polling](web/live.tsx) owns requests, cancellation and refresh timing. Each page owns its view and navigation. | [Connection policy](web/connection.ts) computes backoff and freshness. Validate payloads and identity bindings before updating the view. Preserve [selection and focus](web/selection.ts) across refreshes. |
 
 ## Design decisions
