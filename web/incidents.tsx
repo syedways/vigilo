@@ -1,7 +1,7 @@
 /** @jsxRuntime classic */
 /** @jsx h */
 /** @jsxFrag Fragment */
-import { rememberView } from "./selection";
+import { inspectedRows, rememberView } from "./selection";
 import { pageTitle } from "./shell";
 import { absolute, localizeTimes, relative, time } from "./time";
 import { DataTable, limitList, rowToggle, sourceLink } from "./controls";
@@ -247,7 +247,7 @@ export function initIncidents(doc: Document = document, fetchFn: FetchPage = fet
               <tr data-owner={owner} data-version={a.id}>
                 <td data-label="Attempt">
                   {"#" + a.attempt_number}
-                  <button {...rowToggle(owner, "attempt " + a.attempt_number)} />
+                  <button {...rowToggle(owner + ":" + a.id, "attempt " + a.attempt_number)} />
                 </td>
                 <td data-label="Time">{time(a.attempted_at_ms)}</td>
                 <td data-label="Duration">{a.duration_ms + " ms"}</td>
@@ -531,14 +531,8 @@ export function initIncidents(doc: Document = document, fetchFn: FetchPage = fet
         : undefined,
     );
     const focusId = active && host.contains(active) ? active.getAttribute("id") : null;
-    // Retain only disclosures that were visible before this poll. Respect “Show less”.
-    const visible = new Set(
-      Array.from(host.querySelectorAll("details[open] > summary, [aria-expanded=true][id], [aria-current]"))
-        .filter((node) => !node.closest("[hidden]"))
-        .map((node) => node.id),
-    );
-    if (focusId) visible.add(focusId);
-    if (focusAfterNavigation) visible.add("incident-" + pinned);
+    const visible = inspectedRows(host);
+    if (focusAfterNavigation) visible.add("incident:" + pinned);
     if (active && active !== doc.body) focusAfterNavigation = "";
     host.replaceChildren(
       <>
@@ -654,7 +648,7 @@ export function initIncidents(doc: Document = document, fetchFn: FetchPage = fet
     );
     for (const list of host.querySelectorAll<HTMLElement>("[data-list]")) {
       const key = list.dataset.list!;
-      limitList(list, expandedLists, key, key === "transitions", visible);
+      limitList(list, expandedLists, key, visible, key === "transitions");
     }
     for (const [el, x] of offsets) el.scrollLeft = x;
     const retry =

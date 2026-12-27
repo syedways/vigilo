@@ -2,7 +2,7 @@
 /** @jsx h */
 /** @jsxFrag Fragment */
 import { absolute, axisTime, localTime, time } from "./time";
-import { rememberView } from "./selection";
+import { inspectedRows, rememberView } from "./selection";
 import { DataTable, limitList, rowToggle, sourceLink, ToggleGroup } from "./controls";
 import { type Child, Fragment, h } from "./dom";
 import {
@@ -43,16 +43,10 @@ function chartReadout(last: Sample) {
 
 type SampleStats = ReturnType<typeof summarizeSamples>;
 
-function HistoryTable({
-  check,
-  samples,
-  emptyText = "No results in the loaded history.",
-}: {
-  check: CheckInfo;
-  samples: readonly Sample[];
-  emptyText?: string | undefined;
-}) {
-  if (samples.length === 0) return <p>{emptyText}</p>;
+function historyTable(check: CheckInfo, samples: readonly Sample[], filter: HistoryFilter) {
+  if (!samples.length) return <p>No results in the loaded history.</p>;
+  if (filter === "failures") samples = samples.filter((s) => s.outcome === "down");
+  if (!samples.length) return <p>No failed samples in the loaded history.</p>;
   const tones = { up: "ok", down: "bad", skipped: "warn" };
   const fields: Record<string, (sample: Sample, owner: string) => Child> = {
     Time({ checked_at_ms }, owner) {
@@ -423,6 +417,7 @@ export function historyKey(id: string, filter: HistoryFilter) {
 }
 
 export function CheckDetailPanel({
+  host,
   expanded,
   source,
   detail,
@@ -437,6 +432,7 @@ export function CheckDetailPanel({
   onHistoryFilter,
   onLoadMore,
 }: {
+  host: Element;
   expanded: Set<string>;
   source: CheckInfo | undefined;
   detail: CheckDetail | undefined;
@@ -480,23 +476,15 @@ export function CheckDetailPanel({
       ))}
     </select>
   );
-  function history(filter: HistoryFilter) {
-    const failures = filter === "failures" && samples.length > 0;
-    const historyTable = (
-      <HistoryTable
-        check={source!}
-        samples={failures ? samples.filter((s) => s.outcome === "down") : samples}
-        emptyText={failures ? "No failed samples in the loaded history." : undefined}
-      />
-    );
-    const restore = rememberView(table);
-    table.replaceChildren(historyTable);
-    const body = table.querySelector("tbody");
-    if (body) limitList(body, expanded, historyKey(source!.id, filter));
-    restore();
-  }
-
   const table = <div data-vigilo-history="" />;
+  const history = (filter: HistoryFilter) => {
+    const visible = inspectedRows(host);
+    const restore = rememberView(table);
+    table.replaceChildren(historyTable(source, samples, filter));
+    const body = table.querySelector("tbody");
+    if (body) limitList(body, expanded, historyKey(source.id, filter), visible);
+    restore();
+  };
   history(historyFilter);
   const summary = (
     <>

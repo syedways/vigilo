@@ -149,6 +149,7 @@ export function initChecks(doc: Document = document, fetchFn: FetchPage = fetch)
     detailHost.hidden = !state.selection.id;
     detailHost.replaceChildren(
       <CheckDetailPanel
+        host={detailHost}
         expanded={expanded}
         source={source}
         detail={detail}

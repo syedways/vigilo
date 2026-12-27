@@ -807,7 +807,7 @@ describe("Incidents dashboard", () => {
     expect(selection.toString()).toBe("");
   });
 
-  it("refreshes paused duration and retains only visible expanded timestamps", async () => {
+  it("refreshes paused duration and keeps inspected incidents visible until Show less", async () => {
     using ui = createDomHarness("incidents", "http://localhost/incidents?incident=4");
     const rows = elevenIncidents();
     onTestFinished(() => setSystemTime());
@@ -835,6 +835,14 @@ describe("Incidents dashboard", () => {
     rows[0]!.check_name = "New name";
     await live.refresh();
     expect(opened().closest("[hidden]")).not.toBeNull();
+
+    const reason = () => ui.get('[data-owner="incident:12"] [data-field="reason"]');
+    const text = reason().textContent.slice(0, 3);
+    const selection = ui.selectText(reason(), 0, 3);
+    rows.unshift(rows.pop()!);
+    await live.refresh();
+    expect(reason().closest("[hidden]")).toBeNull();
+    expect(selection.toString()).toBe(text);
   });
 
   const attempt = { ...result, duration_ms: 0, notification_id: 7, outcome: "interrupted" };
@@ -1028,6 +1036,23 @@ describe("Incidents dashboard", () => {
     const current = get('[data-owner="attempt:7:1"]', host);
     expect(selection.toString()).toBe(id === earliest.id ? localTime(earliest.attempted_at_ms).slice(1, 6) : "");
     expect(get(".row-toggle", current).getAttribute("aria-expanded")).toBe(String(id === earliest.id));
+  });
+
+  it.each([1, 2])("keeps focus and expansion only for the same live attempt (new ID %i)", async id => {
+    using ui = createDomHarness("incidents", "http://localhost/incidents?incident=4");
+    const { first, attempts, start } = serverHistory(ui);
+    attempts.mockImplementation(validAttempts);
+    const live = start();
+    await nextTurn();
+    const toggle = () => ui.get('[data-owner="attempt:7:1"] .row-toggle');
+    toggle().click();
+    toggle().focus();
+    attempts.mockImplementation(() => page({ attempts: [latest, { ...earliest, id }] }));
+    first.attempt_count = 2;
+    await live.refresh();
+    await nextTurn();
+    expect(toggle().getAttribute("aria-expanded")).toBe(String(id === earliest.id));
+    expect(document.activeElement).toBe(id === earliest.id ? toggle() : ui.get("#attempts-7"));
   });
 
   it("preserves scroll and removes obsolete attempts immediately on rollback", async () => {

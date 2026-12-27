@@ -37,16 +37,13 @@ export function limitList(
   list: Element,
   expanded: Set<string>,
   key: string,
+  keepVisible: ReadonlySet<string>,
   newestLast = false,
-  keepVisible?: ReadonlySet<string>,
 ) {
   if (list.children.length <= 10) return;
   const rows = Array.from(list.children);
   const extra = newestLast ? rows.slice(0, -10) : rows.slice(10);
-  if (
-    keepVisible &&
-    extra.some((item) => Array.from(item.querySelectorAll("[id]")).some((node) => keepVisible.has(node.id)))
-  )
+  if (keepVisible.size && extra.some((item) => keepVisible.has(item.getAttribute("data-owner") ?? "")))
     expanded.add(key);
   const button = (
     <button type="button" class="show-more" id={"more-" + encodeURIComponent(key)} data-focus={"more:" + key} />
@@ -54,9 +51,7 @@ export function limitList(
 
   function update() {
     const open = expanded.has(key);
-    const hiddenAlerts = extra.filter(
-      (item) => item.hasAttribute("data-attention") || item.querySelector("[data-attempt-error]"),
-    ).length;
+    const hiddenAlerts = extra.filter((item) => item.matches("[data-attention],:has([data-attempt-error])")).length;
     for (const item of extra) item.toggleAttribute("hidden", !open);
     button.textContent = open
       ? "Show less"

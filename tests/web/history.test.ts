@@ -102,6 +102,28 @@ describe("Check history", () => {
     expect(document.activeElement).not.toBe(toggles()[1]!);
   });
 
+  it.each(["focus", "details", "selection"])("keeps %s visible past row ten until Show less", async mode => {
+    using ui = checksPage();
+    const { refresh, recent } = startHistory(ui);
+    recent.samples = Array.from({ length: 10 }, (_, i) => ({ ...failureSample, checked_at_ms: now - i * 1000 }));
+    await refresh();
+    const last = () => ui.get("[data-vigilo-history] tbody tr:last-child");
+    const toggle = () => get(".row-toggle", last());
+    if (mode === "focus") toggle().focus();
+    if (mode === "details") toggle().click();
+    if (mode === "selection") ui.selectText(get('[data-field="detail"]', last()), 0, 8);
+    recent.samples.unshift(success);
+    await refresh();
+    expect(last().hidden).toBe(false);
+    if (mode === "focus") expect(document.activeElement).toBe(toggle());
+    if (mode === "details") expect(toggle().getAttribute("aria-expanded")).toBe("true");
+    if (mode === "selection") expect(document.getSelection()?.toString()).toBe("expected");
+    ui.get("[data-vigilo-history] .show-more").click();
+    recent.samples.unshift({ ...success, checked_at_ms: now + 30_000 });
+    await refresh();
+    expect(last().hidden).toBe(true);
+  });
+
   it("preserves scroll and focus through hydration and leaves room for large latency labels", async () => {
     using ui = checksPage();
     const settings = ui.get("[data-check-settings]");
