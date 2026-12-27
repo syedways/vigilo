@@ -40,24 +40,20 @@ struct JobTiming {
 }
 
 fn job_timing(
-  check: Check,
-  job: Option<storage.JobState>,
-  now: int64,
+  policy: Option<Ref<storage.AlertPolicy>>,
+  freshness: storage.Freshness,
+  last_success_at_ms: Option<int64>,
+  captured_at_ms: int64,
 ) -> Option<JobTiming> {
-  let storage.AlertCondition.JobAge(_) = check.alert?.condition else {
+  let storage.AlertCondition.JobAge(_) = policy?.condition else {
     return None
   }
-  let Probe.Reported { deadlines, .. } = check.probe else {
-    return None
-  }
-  let state = job?
-  let deadlines_now = state.freshness(deadlines, now)
   Some(
     JobTiming {
-      captured_at_ms: now,
-      last_success_at_ms: state.last_success_at_ms,
-      success_due_at_ms: deadlines_now.success_due_at_ms?,
-      report_due_at_ms: deadlines_now.report_due_at_ms,
+      captured_at_ms,
+      last_success_at_ms,
+      success_due_at_ms: freshness.success_due_at_ms?,
+      report_due_at_ms: freshness.report_due_at_ms,
     },
   )
 }

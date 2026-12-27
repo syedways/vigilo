@@ -1,4 +1,14 @@
-import { MAX_LOAD, identity, isCheckName, nonnegative, ordered, record, reportId, timestamp } from "./model";
+import {
+  type Gauge,
+  MAX_LOAD,
+  identity,
+  isCheckName,
+  nonnegative,
+  ordered,
+  record,
+  reportId,
+  timestamp,
+} from "./model";
 
 export const windows = {
   "1h": [60, 60_000, "1 hour"],
@@ -53,6 +63,18 @@ export const metrics = {
 
 export type Metric = keyof typeof metrics;
 export type Unit = (typeof metrics)[Metric][1];
+
+const scaledGauges = {
+  load_1_milli: "load_1m",
+  load_5_milli: "load_5m",
+  load_15_milli: "load_15m",
+  memory_pressure_milli_percent: "memory_pressure",
+  temperature_millicelsius: "temperature",
+} as const satisfies Partial<Record<Gauge, Metric>>;
+
+export function gaugeMetric(name: Gauge) {
+  return named(scaledGauges, name) ? scaledGauges[name] : name;
+}
 
 type Field = { metric: Metric; unit: Unit };
 type Reading = Field & { value: number };

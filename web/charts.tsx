@@ -4,10 +4,12 @@
 import { axisTime, localTime, time } from "./time";
 import { DataTable, limitList, ToggleGroup } from "./controls";
 import { type Child, Fragment, h } from "./dom";
+import { gaugeMetric, metrics } from "./resource-api";
 import {
   type Availability,
   type CheckDetail,
   type ContactTiming,
+  type Gauge,
   type CheckInfo,
   type HistoryFilter,
   type Sample,
@@ -379,12 +381,21 @@ function buildDiagnostics(source: CheckInfo, detail: CheckDetail | undefined) {
   return { messages, tone };
 }
 
-function gauge(name: string, value: number) {
-  if (name.endsWith("_bytes")) return value + " B";
-  if (name.endsWith("_inodes")) return value + " inodes";
-  if (name === "read_only") return value === 0 ? "0 (writable)" : value === 1 ? "1 (read-only)" : String(value);
-  const unit = name.startsWith("load_") ? " tasks" : name === "temperature_millicelsius" ? " °C" : "%";
-  return value / 1000 + unit;
+function gauge(name: Gauge, value: number) {
+  switch (metrics[gaugeMetric(name)][1]) {
+    case "bytes":
+      return value + " B";
+    case "inodes":
+      return value + " inodes";
+    case "boolean":
+      return value === 0 ? "0 (writable)" : "1 (read-only)";
+    case "tasks":
+      return value / 1000 + " tasks";
+    case "celsius":
+      return value / 1000 + " °C";
+    case "percent":
+      return value / 1000 + "%";
+  }
 }
 
 function span(ms: number) {
@@ -394,17 +405,34 @@ function span(ms: number) {
   return (days ? days + "d " : "") + formatUptime(ms % 86_400_000);
 }
 
+function clockText(kind: "age" | "due", stamp: number, captured: number) {
+  if (kind === "due") return captured >= stamp ? " · Overdue" : "";
+  return " · " + span(captured - stamp) + (captured >= stamp ? " ago" : "");
+}
+
+function timedFact(label: string, stamp: number, captured: number, kind: "age" | "due") {
+  return detailRow(
+    label,
+    time(stamp),
+    <span data-policy-clock={kind} data-stamp={stamp}>
+      {clockText(kind, stamp, captured)}
+    </span>,
+  );
+}
+
+export function updatePolicyTimes(host: Element, captured: number) {
+  for (const node of host.querySelectorAll<HTMLElement>("[data-policy-clock]")) {
+    const kind = node.dataset.policyClock === "age" ? "age" : "due";
+    const text = clockText(kind, Number(node.dataset.stamp), captured);
+    if (node.textContent !== text) node.textContent = text;
+  }
+}
+
 function policyTrend(detail: CheckDetail, samples: readonly Sample[], contact?: ContactTiming) {
-  const rule = detail.alert_policy!;
+  const rule = detail.alert_policy;
+  if (!rule) return null;
   const timing = detail.job_timing;
   const id = encodeURIComponent(detail.id);
-  const when = (label: string, stamp: number | null, captured: number, missing: string) =>
-    detailRow(
-      label,
-      stamp === null ? missing : [time(stamp), " · ", span(captured - stamp), captured >= stamp && " ago"],
-    );
-  const due = (label: string, stamp: number) =>
-    detailRow(label, time(stamp), timing!.captured_at_ms >= stamp ? " · Overdue" : "");
   let heading = "Certificate lead at check";
   let link = "/incidents?check=" + id;
   let action = "View incidents";
@@ -413,23 +441,29 @@ function policyTrend(detail: CheckDetail, samples: readonly Sample[], contact?: 
     heading = "Heartbeat evaluations";
     link = "/agents?q=" + encodeURIComponent(rule.agent);
     action = "View agent";
-    facts = when("Last contact", contact.last_contact_ms, contact.captured_at_ms, "Never seen");
+    facts =
+      contact.last_contact_ms === null
+        ? detailRow("Last contact", "Never seen")
+        : timedFact("Last contact", contact.last_contact_ms, contact.captured_at_ms, "age");
   } else if (timing) {
     heading = "Job reports";
     link = "/sources?q=" + id;
     action = "View source";
     facts = [
-      when("Last success", timing.last_success_at_ms, timing.captured_at_ms, "No qualifying success"),
-      due("Success due", timing.success_due_at_ms),
-      timing.report_due_at_ms && due("Report due", timing.report_due_at_ms),
+      timing.last_success_at_ms === null
+        ? detailRow("Last success", "No qualifying success")
+        : timedFact("Last success", timing.last_success_at_ms, timing.captured_at_ms, "age"),
+      timedFact("Success due", timing.success_due_at_ms, timing.captured_at_ms, "due"),
+      timing.report_due_at_ms !== null &&
+        timedFact("Report due", timing.report_due_at_ms, timing.captured_at_ms, "due"),
     ];
   } else if ("measurement" in rule) {
-    const metric = rule.measurement.replace(/_milli(celsius|_percent)$/, "").replace(/_milli$/, "m");
+    const metric = gaugeMetric(rule.measurement);
     heading = "Recent " + metric.replaceAll("_", " ");
     link = "/resources?resource=" + id + "&metric=" + metric;
     action = "View resource history";
   }
-  function signal(sample: Sample): string {
+  const signal = (sample: Sample): string => {
     if ("certificate_within_ms" in rule) {
       const expiry = sample.tls_expires_at_ms;
       if (expiry === null) return "Unknown";
@@ -445,10 +479,15 @@ function policyTrend(detail: CheckDetail, samples: readonly Sample[], contact?: 
         : "Unknown";
     }
     return sample.result ? "Reported " + sample.result.outcome : reasonLabel(sample.reason);
-  }
+  };
   return (
     <section data-policy-trend="">
-      <h3>{heading}</h3>
+      <div class="history-header">
+        <h3>{heading}</h3>
+        <a data-focus="policy-link" href={link}>
+          {action}
+        </a>
+      </div>
       {facts && <dl class="detail-grid">{facts}</dl>}
       {!samples.length ? (
         <p>No observations.</p>
@@ -469,9 +508,6 @@ function policyTrend(detail: CheckDetail, samples: readonly Sample[], contact?: 
           })}
         </dl>
       )}
-      <a data-focus="policy-link" href={link}>
-        {action}
-      </a>
     </section>
   );
 }
@@ -667,7 +703,7 @@ export function CheckDetailPanel({
           <dl data-availability="">{availabilityRows(source.id, detail.availability)}</dl>
         </>
       )}
-      {detail?.alert_policy && policyTrend(detail, samples, contact)}
+      {detail && policyTrend(detail, samples, contact)}
       {detail && !samples.length && !page && <p>No results in the loaded history.</p>}
       {samples.length > stats.total && (
         <p>{samples.length - stats.total} skipped. Skipped results are excluded from the pass rate.</p>

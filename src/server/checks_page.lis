@@ -68,7 +68,10 @@ const CHECKS_CONTENT = "{{define \"content\"}}
   {{end}}
   {{with .Trend}}{{if .Heading}}
   <section data-policy-trend>
-    <h2>{{.Heading}}</h2>
+    <div class='history-header'>
+      <h2>{{.Heading}}</h2>
+      <a data-focus='policy-link' href='{{.Href}}'>{{.Action}}</a>
+    </div>
     {{if .Facts}}
     <dl class='detail-grid'>
       {{range .Facts}}
@@ -85,7 +88,6 @@ const CHECKS_CONTENT = "{{define \"content\"}}
       {{end}}
     </dl>
     {{else}}<p>No observations.</p>{{end}}
-    <a data-focus='policy-link' href='{{.Href}}'>{{.Action}}</a>
   </section>
   {{end}}{{end}}
   {{if .Samples}}

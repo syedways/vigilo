@@ -2,7 +2,14 @@
 /** @jsx h */
 import { rememberSelection, rememberView } from "./selection";
 import { localizeTimes } from "./time";
-import { availabilityRows, chartFocus, CheckDetailPanel, historyKey, rememberInspection } from "./charts";
+import {
+  availabilityRows,
+  chartFocus,
+  CheckDetailPanel,
+  historyKey,
+  rememberInspection,
+  updatePolicyTimes,
+} from "./charts";
 import { mountPage, setFilter, viewParams } from "./controls";
 import { rememberInventory, inventory, type Inventory } from "./inventory";
 import { type FetchPage, pointerGuard, startAfterPress, startLive } from "./live";
@@ -137,10 +144,12 @@ export function initChecks(doc: Document = document, fetchFn: FetchPage = fetch)
           ? page
           : "loading"
         : undefined;
+    // a clock tick changes the age or deadline text without replacing active links and charts.
+    const timing = detail?.job_timing;
     const signature = JSON.stringify([
       services,
-      contact,
-      source,
+      contact?.last_contact_ms,
+      timing ? { ...source, job_timing: { ...timing, captured_at_ms: undefined } } : source,
       state.selection.kind,
       samples,
       pageState,
@@ -156,6 +165,8 @@ export function initChecks(doc: Document = document, fetchFn: FetchPage = fetch)
         restore?.();
         lastWindows = windows;
       }
+      const captured = contact?.captured_at_ms ?? timing?.captured_at_ms;
+      if (captured !== undefined) updatePolicyTimes(detailHost, captured);
       return;
     }
     const sameCheck = renderedCheck === state.selection.id;

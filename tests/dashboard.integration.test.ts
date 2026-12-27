@@ -5,7 +5,7 @@ import { gzipSync } from "node:zlib";
 import {
   checkServer, openServerDatabase, postResults, request, temporaryDirectory, tokenFile, waitUntil, writeConfig,
 } from "./fixtures";
-import { readFrom, spec, validate } from "./openapi";
+import { spec, validate } from "./openapi";
 import type { Incident } from "../web/incident";
 import { type AgentInfo, type CheckInfo, isDetail, isStatus, type Sample, type StatusSnapshot } from "../web/model";
 import { isReadiness } from "../web/readiness";
@@ -81,8 +81,13 @@ describe("Live dashboard integration", () => {
     });
     await checkServer(config, async address => {
       window.happyDOM.setURL(address);
-      const read = readFrom(address);
-      const timing = async () => (await read("/checks/backup")).job_timing;
+      const timing = async () => {
+        const response = await request(address, "/api/v1/checks/backup");
+        expect(response.status).toBe(200);
+        const detail: unknown = JSON.parse(response.body);
+        if (!isDetail(detail) || !detail.job_timing) throw new Error("missing backup timing");
+        return detail.job_timing;
+      };
       const registered = await timing();
       const observed_at_ms = Date.now() - 1000;
       const report = { source: "host", check: "backup", observed_at_ms };
@@ -101,18 +106,16 @@ describe("Live dashboard integration", () => {
       ] as const) {
         using ui = createDomHarness("checks", address + route);
         ui.main.innerHTML = html;
-        const gate = Promise.withResolvers<void>();
-        ui.start(async path => {
-          await gate.promise;
-          const res = await request(address, path);
-          return new Response(res.body, { status: res.status, headers: { "content-type": "application/json" } });
-        });
         const before = ui.get(selector);
         expect(before.textContent).toBe(text);
-        const selected = document.getSelection()!;
+        const link = () => ui.get('[data-focus="policy-link"]');
+        link().focus();
+        const selected = document.getSelection();
+        if (!selected) throw new Error("missing policy selection");
         selected.selectAllChildren(before);
-        gate.resolve();
+        ui.start((path, options) => fetch(new URL(path, address), options));
         await waitUntil(() => ui.live.textContent.includes("Live"), "policy hydration");
+        expect(document.activeElement).toBe(link());
         expect(before.isConnected).toBe(false);
         expect(selected.toString()).toBe(text);
         expect(selected.anchorNode).toBe(ui.get(selector));

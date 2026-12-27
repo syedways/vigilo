@@ -143,44 +143,28 @@ fn resource_target(id: string, check: Check) -> Option<ResourceTarget> {
   Some(ResourceTarget { info, report_ms, success_ms: deadlines.success_ms })
 }
 
-fn raw_measurement(metric: string, value: int64) -> Measurement {
-  let scaled = (value as float64) / 1000.0
-  match metric {
-    "load_1_milli" => return Measurement {
-      metric: "load_1m",
-      unit: "tasks",
-      value: scaled,
-    },
-    "load_5_milli" => return Measurement {
-      metric: "load_5m",
-      unit: "tasks",
-      value: scaled,
-    },
-    "load_15_milli" => return Measurement {
-      metric: "load_15m",
-      unit: "tasks",
-      value: scaled,
-    },
-    "memory_pressure_milli_percent" => return Measurement {
-      metric: "memory_pressure",
-      unit: "percent",
-      value: scaled,
-    },
-    "temperature_millicelsius" => return Measurement {
-      metric: "temperature",
-      unit: "celsius",
-      value: scaled,
-    },
-    _ => (),
+fn measurement_info(name: string) -> (string, string) {
+  match name {
+    "load_1_milli" => ("load_1m", "tasks"),
+    "load_5_milli" => ("load_5m", "tasks"),
+    "load_15_milli" => ("load_15m", "tasks"),
+    "memory_pressure_milli_percent" => ("memory_pressure", "percent"),
+    "temperature_millicelsius" => ("temperature", "celsius"),
+    "cpu_busy_ticks" | "cpu_total_ticks" => (name, "ticks"),
+    "cpu_usage_ms" => (name, "milliseconds"),
+    "total_inodes" | "available_inodes" => (name, "inodes"),
+    "read_only" => (name, "boolean"),
+    _ => (name, "bytes"),
   }
-  let unit = match metric {
-    "cpu_busy_ticks" | "cpu_total_ticks" => "ticks",
-    "cpu_usage_ms" => "milliseconds",
-    "total_inodes" | "available_inodes" => "inodes",
-    "read_only" => "boolean",
-    _ => "bytes",
+}
+
+fn raw_measurement(name: string, raw: int64) -> Measurement {
+  let (metric, unit) = measurement_info(name)
+  let value = match unit {
+    "tasks" | "percent" | "celsius" => (raw as float64) / 1000.0,
+    _ => raw as float64,
   }
-  Measurement { metric, unit, value: value as float64 }
+  Measurement { metric, unit, value }
 }
 
 fn counter_delta(

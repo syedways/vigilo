@@ -57,7 +57,7 @@ type AlertPolicy = { name: string } & (
   | { certificate_within_ms: number }
   | { success_within_ms: number }
   | { agent: string; silent_after_ms: number }
-  | ({ measurement: string; collector: Collector; clear_at: number; sustain_ms: number } & (
+  | ({ measurement: Gauge; collector: Collector; clear_at: number; sustain_ms: number } & (
       { below: number } | { above: number }
     ))
 );
@@ -315,7 +315,7 @@ const reportFields = ["check", "source", "run_id", "observed_at_ms", "outcome"];
 const jobFields = [...reportFields, "stage", "exit_status", "duration_ms"];
 const localFields = [...reportFields, "collector", "reason", "evidence"];
 
-function onlyFields(value: Record<string, unknown>, fields: string[]) {
+function onlyFields(value: Record<string, unknown>, fields: readonly string[]) {
   return Object.keys(value).every((key) => fields.includes(key));
 }
 
@@ -409,25 +409,40 @@ export function isReport(result: unknown, source: string, id: string): result is
   return record(evidence) && matchesEvidence(collector, outcome === "healthy", cause, evidence, result.observed_at_ms);
 }
 
-const filesystemOptions = ["total_inodes", "available_inodes", "quota_used_bytes", "quota_limit_bytes", "read_only"];
+const filesystemOptions = [
+  "total_inodes",
+  "available_inodes",
+  "quota_used_bytes",
+  "quota_limit_bytes",
+  "read_only",
+] as const;
 const resources = {
   host: ["memory_total_bytes", "memory_available_bytes", "load_1_milli", "load_5_milli", "load_15_milli"],
   disk: ["read_bytes", "write_bytes"],
   network: ["received_bytes", "transmitted_bytes"],
   filesystem: ["total_bytes", "available_bytes"],
   temperature: ["temperature_millicelsius"],
-};
+} as const;
 
-export function isGauge(collector: Collector, name: string): boolean {
+const pressureGauge = "memory_pressure_milli_percent";
+const memoryGauge = "memory_current_bytes";
+export type Gauge =
+  | (typeof resources)["host" | "temperature" | "filesystem"][number]
+  | (typeof filesystemOptions)[number]
+  | typeof pressureGauge
+  | typeof memoryGauge;
+
+export function isGauge(collector: Collector, name: string): name is Gauge {
+  const matches = (fields: readonly string[]) => fields.includes(name);
   switch (collector) {
     case "systemd":
-      return name === "memory_current_bytes";
+      return name === memoryGauge;
     case "host":
-      return resources.host.includes(name) || name === "memory_pressure_milli_percent";
+      return matches(resources.host) || name === pressureGauge;
     case "filesystem":
-      return resources.filesystem.includes(name) || filesystemOptions.includes(name);
+      return matches(resources.filesystem) || matches(filesystemOptions);
     case "temperature":
-      return resources.temperature.includes(name);
+      return matches(resources.temperature);
     case "disk":
     case "network":
     case "script":
@@ -443,7 +458,7 @@ function validResourceValue(name: string, value: unknown): value is number {
   if (name === "temperature_millicelsius") return integer(value) && value >= -273150 && value <= 1000000;
   if (!nonnegative(value)) return false;
   if (name === "read_only") return value <= 1;
-  return name !== "memory_pressure_milli_percent" || value <= 100000;
+  return name !== pressureGauge || value <= 100000;
 }
 
 function matchesResource(kind: keyof typeof resources, data: Record<string, unknown>): boolean {
@@ -466,10 +481,10 @@ function matchesResource(kind: keyof typeof resources, data: Record<string, unkn
   if (kind !== "host") return onlyFields(data, [...required, "epoch"]);
   const pressure = data.memory_pressure_milli_percent;
   return (
-    onlyFields(data, [...required, "epoch", "memory_pressure_milli_percent"]) &&
+    onlyFields(data, [...required, "epoch", pressureGauge]) &&
     Number(data.cpu_busy_ticks) <= Number(data.cpu_total_ticks) &&
     Number(data.memory_available_bytes) <= Number(data.memory_total_bytes) &&
-    (pressure === undefined || validResourceValue("memory_pressure_milli_percent", pressure))
+    (pressure === undefined || validResourceValue(pressureGauge, pressure))
   );
 }
 
@@ -498,7 +513,7 @@ function matchesUnit(healthy: boolean, cause: string, unit: Record<string, unkno
         "start_monotonic_us",
         "cpu_usage_ms",
         "epoch",
-        "memory_current_bytes",
+        memoryGauge,
       ]) ||
       (unit.epoch !== undefined && (unit.cpu_usage_ms === undefined || !epoch(unit.epoch))) ||
       [unit.cpu_usage_ms, unit.memory_current_bytes].some((value) => value !== undefined && !nonnegative(value)) ||
@@ -854,7 +869,7 @@ function validJobTiming(value: unknown, policy: unknown, check: CheckInfo<Sample
   if (!record(value) || !duration(policy.success_within_ms)) return false;
   const { captured_at_ms: at, last_success_at_ms: last, success_due_at_ms: due, report_due_at_ms: next } = value;
   const result = check.latest?.result;
-  // A deadline sample can hide earlier reports. With a null latest sample both deadlines use registration.
+  // a deadline sample can hide earlier reports. with a null latest sample both deadlines use registration.
   const pending = check.latest === null;
   return (
     timestamp(at) &&

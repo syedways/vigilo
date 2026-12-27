@@ -236,9 +236,10 @@ describe("Checks dashboard", () => {
     using ui = createDomHarness("checks", "http://localhost/checks?check=contact");
     const check = { ...tcp("contact"), kind: "agent" };
     let last: number | null = null;
+    let captured_at_ms = 10100;
     const live = ui.start(async path => {
       if (path === statusPath) return jsonResponse({
-        server, captured_at_ms: 10100, checks: [check], agents: [{ name: "host", last_contact_ms: last, online: last !== null }],
+        server, captured_at_ms, checks: [check], agents: [{ name: "host", last_contact_ms: last, online: last !== null }],
       });
       if (path.endsWith("/contact")) return jsonResponse({
         ...check, ...probeSettings, availability: null, timeout_ms: 0, alert_policy: { name: "heartbeat", agent: "host", silent_after_ms: 2000 },
@@ -254,6 +255,15 @@ describe("Checks dashboard", () => {
     const trend = ui.get("[data-policy-trend]");
     expect(trend.querySelector("a")?.getAttribute("href")).toBe("/agents?q=host");
     for (const text of ["100 ms", "Overdue", "After gap", "Unknown"]) expect(trend.textContent).toContain(text);
+    const link = ui.get('[data-focus="policy-link"]');
+    link.focus();
+    link.dispatchEvent(new Event("pointerdown", { bubbles: true }));
+    captured_at_ms = 11100;
+    await live.refresh();
+    expect(ui.get('[data-field="Last contact"]').textContent).toContain("1s ago");
+    expect(ui.get('[data-focus="policy-link"]')).toBe(link);
+    expect(document.activeElement).toBe(link);
+    link.dispatchEvent(new Event("pointerup", { bubbles: true }));
   });
 
   it("shows verified lead at each check with gaps and unknown readings", async () => {
@@ -298,6 +308,9 @@ describe("Checks dashboard", () => {
   const disk = { total_bytes: 50, available_bytes: 25, read_only: false, total_inodes: 20, available_inodes: 2 };
   it.each([
     ["load_1_milli", "1.25 tasks", "host", host, "load_1m"],
+    ["load_5_milli", "0 tasks", "host", host, "load_5m"],
+    ["load_15_milli", "0.005 tasks", "host", host, "load_15m"],
+    ["memory_total_bytes", "200 B", "host", host, "memory_total_bytes"],
     ["memory_pressure_milli_percent", "1.75%", "host", { ...host, memory_pressure_milli_percent: 1750 }, "memory_pressure"],
     ["memory_pressure_milli_percent", "Unknown", "host", host, "memory_pressure"],
     ["available_inodes", "2 inodes", "filesystem", disk, "available_inodes"],
@@ -330,7 +343,7 @@ describe("Checks dashboard", () => {
     const check = { ...tcp("backup"), kind: "reported", stale: true, latest: skipped };
     const job_timing = { captured_at_ms: 11000, last_success_at_ms: 1000, success_due_at_ms: 4000, report_due_at_ms: 186000 };
     const live = ui.start(async path => {
-      if (path === statusPath) return status([check], 11000);
+      if (path === statusPath) return status([check], job_timing.captured_at_ms);
       if (path.endsWith("/backup")) return jsonResponse({
         ...check, ...reportedSettings, success_within_ms: 3000, alert_policy: { name: "daily", success_within_ms: 3000 }, job_timing,
       });
@@ -342,7 +355,18 @@ describe("Checks dashboard", () => {
     expect(panel.querySelector('[data-field="Success due"]')?.textContent).toContain("Overdue");
     expect(panel.querySelector('[data-field="Report due"]')?.textContent).not.toContain("Overdue");
     expect(panel.textContent).toContain("Reported success");
-    expect(panel.querySelector("a")?.getAttribute("href")).toBe("/sources?q=backup");
+    const link = ui.get('[data-focus="policy-link"]');
+    expect(link.getAttribute("href")).toBe("/sources?q=backup");
+    const chart = ui.get(".charts-grid");
+    link.focus();
+    for (const now of [185999, 186000]) {
+      job_timing.captured_at_ms = now;
+      await live.refresh();
+      expect(ui.get('[data-field="Report due"]').textContent.includes("Overdue")).toBe(now >= 186000);
+      expect(ui.get('[data-focus="policy-link"]')).toBe(link);
+      expect(document.activeElement).toBe(link);
+      expect(ui.get(".charts-grid")).toBe(chart);
+    }
     job_timing.last_success_at_ms = 6000;
     job_timing.success_due_at_ms = 9000;
     await live.refresh();

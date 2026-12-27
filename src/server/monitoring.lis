@@ -63,6 +63,12 @@ struct CheckSamples {
   last_contact_ms: Option<int64>,
 }
 
+struct CurrentCheck {
+  latest: Option<storage.Sample>,
+  stale: bool,
+  job_timing: Option<JobTiming>,
+}
+
 impl History {
   fn map_statuses<T>(
     self,
@@ -75,7 +81,7 @@ impl History {
       let Some(check) = self.checks.get(id) else {
         continue
       }
-      let (latest, stale) = self.current(id, check, loaded, now)?
+      let current = self.current(id, check, loaded, now)?
       checks = checks.append(project(
         CheckStatus {
           id,
@@ -83,8 +89,8 @@ impl History {
           kind: check_kind(check),
           group: check.group,
           link: check.link,
-          stale,
-          latest,
+          stale: current.stale,
+          latest: current.latest,
         },
       ))
     }
@@ -135,17 +141,35 @@ impl History {
     check: Check,
     samples: CheckSamples,
     now: time.Time,
-  ) -> Result<(Option<storage.Sample>, bool), error> {
+  ) -> Result<CurrentCheck, error> {
     if let Probe.Reported { source, deadlines, .. } = check.probe {
       let state = registered_job(samples.jobs, id)?
-      let freshness = state.freshness(deadlines, now.UnixMilli())
-      return Ok((state.sample(source), freshness.missing || freshness.stale))
+      let captured = now.UnixMilli()
+      let freshness = state.freshness(deadlines, captured)
+      return Ok(
+        CurrentCheck {
+          latest: state.sample(source),
+          stale: freshness.missing || freshness.stale,
+          job_timing: job_timing(
+            check.alert,
+            freshness,
+            state.last_success_at_ms,
+            captured,
+          ),
+        },
+      )
     }
     let latest = samples.probes.get(id)
     let first_due = self.started_at
       .Add(self.startup_grace)
       .Add(self.staggers.get(id).unwrap_or(0))
-    Ok((latest, check_stale(check, latest, first_due, now)))
+    Ok(
+      CurrentCheck {
+        latest,
+        stale: check_stale(check, latest, first_due, now),
+        job_timing: None,
+      },
+    )
   }
 
   fn detail(
@@ -172,7 +196,12 @@ impl History {
     defer tx.Rollback()
     let samples = self.load(tx, ctx, ids, selected)?
     let now = clock()
-    let (latest, stale) = self.current(id, check, samples, now)?
+    let CurrentCheck { latest, stale, job_timing } = self.current(
+      id,
+      check,
+      samples,
+      now,
+    )?
     let guest = if let Some(link) = check.guest {
       let host = registered_job(samples.jobs, link.runner)?
       Some(
@@ -200,7 +229,7 @@ impl History {
       guest,
       latest,
       stale,
-      job_timing: job_timing(check, samples.jobs.get(id), now.UnixMilli()),
+      job_timing,
       ..check_settings(id, check),
     }
     Ok((settings, samples, now))
