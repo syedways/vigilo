@@ -58,7 +58,7 @@ fn config_command() -> Command {
 }
 
 fn config_lookup_help() -> string {
-  f"Config lookup order: [path], then nonempty VIGILO_CONFIG_PATH, then {config.SYSTEM_CONFIG_PATH}."
+  f"Config lookup order: [path], then nonempty {config.CONFIG_PATH_ENV}, then {config.SYSTEM_CONFIG_PATH}."
 }
 
 fn config_path(args: Slice<string>) -> Result<string, error> {
