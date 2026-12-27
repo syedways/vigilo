@@ -33,6 +33,11 @@ fn agent_online(
 
 struct Records { db: storage.Reader, checks: Map<string, Check> }
 
+// An incident or queued delivery can outlive the check that created it.
+fn retained_check_name(checks: Map<string, Check>, id: string) -> string {
+  checks.get(id).map_or(id, |check| check.name)
+}
+
 interface Database {
   embed storage.Reader
   #[allow(non_snake_case_function)]

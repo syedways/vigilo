@@ -87,11 +87,7 @@ fn record_lookups_distinguish_missing_rows_from_interrupted_reads() -> Result<()
 
 fn test_history(db: mut Ref<sql.DB>) -> History {
   let mut checks = Map.new<string, Check>()
-  checks["api"] = Check {
-    name: "Public API",
-    probe: Probe.Tcp { address: "127.0.0.1:80" },
-    ..,
-  }
+  checks["api"] = api_tcp_check()
   History {
     db,
     checks,

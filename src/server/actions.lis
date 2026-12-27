@@ -909,9 +909,7 @@ impl ActionWorker {
       self.fail_notification(notif, now_ms, "destination configuration changed")
       return
     }
-    let check_name = self.runtime.checks
-      .get(notif.check_name)
-      .map_or(notif.check_name, |c| c.name)
+    let check_name = retained_check_name(self.runtime.checks, notif.check_name)
     let started = time.Now()
     let ctx = self.ctx
     let (timeout, req_res) = match dest.target {

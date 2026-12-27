@@ -291,6 +291,20 @@ fn sources_share_one_snapshot_and_keep_empty_registrations() -> Result<(), error
 }
 
 #[test]
+fn retained_records_use_current_check_names_and_fall_back_to_ids() {
+  let mut checks = Map.new<string, Check>()
+  checks["api"] = api_tcp_check()
+  for (id, expected) in [("api", "Public API"), ("retired", "retired")] {
+    let incident = storage.IncidentRecord { check_name: id, .. }
+    let notification = storage.NotificationRecord { check_name: id, .. }
+    let automation = storage.AutomationRecord { check_name: id, .. }
+    assert incident_info(incident, checks).check_name == expected
+    assert notification_info(notification, checks).check_name == expected
+    assert automation_info(automation, checks).check_name == expected
+  }
+}
+
+#[test]
 fn monitoring_evaluates_contacts_received_during_reads_at_one_time() -> Result<(), error> {
   let start = time.Unix(1000, 0)
   let contact = start.Add(time.Second)

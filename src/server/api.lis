@@ -773,13 +773,10 @@ fn incident_info(
   record: storage.IncidentRecord,
   checks: Map<string, Check>,
 ) -> IncidentInfo {
-  let check_name = checks
-    .get(record.check_name)
-    .map_or(record.check_name, |c| c.name)
   IncidentInfo {
     id: record.id,
     check_id: record.check_name,
-    check_name,
+    check_name: retained_check_name(checks, record.check_name),
     source: record.source,
     state: record.state,
     opened_at_ms: record.opened_at_ms,
@@ -913,14 +910,13 @@ fn notification_info(
   rec: storage.NotificationRecord,
   checks: Map<string, Check>,
 ) -> NotificationInfo {
-  let check_name = checks.get(rec.check_name).map_or(rec.check_name, |c| c.name)
   NotificationInfo {
     id: rec.id,
     event_id: rec.event_id,
     incident_id: rec.incident_id,
     transition_id: rec.transition_id,
     check_id: rec.check_name,
-    check_name,
+    check_name: retained_check_name(checks, rec.check_name),
     destination: rec.destination,
     destination_kind: rec.destination_kind,
     event_kind: rec.event_kind.as_str(),
@@ -956,14 +952,13 @@ fn automation_info(
   rec: storage.AutomationRecord,
   checks: Map<string, Check>,
 ) -> AutomationInfo {
-  let check_name = checks.get(rec.check_name).map_or(rec.check_name, |c| c.name)
   AutomationInfo {
     id: rec.id,
     event_id: rec.event_id,
     incident_id: rec.incident_id,
     transition_id: rec.transition_id,
     check_id: rec.check_name,
-    check_name,
+    check_name: retained_check_name(checks, rec.check_name),
     automation: rec.automation_name,
     kind: rec.automation_kind,
     status: rec.status.as_str(),
