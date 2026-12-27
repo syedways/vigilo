@@ -1,14 +1,63 @@
 import { $ } from "bun";
 import { describe, expect, it } from "bun:test";
-import { readFile } from "node:fs/promises";
+import { readFile, rename, unlink, utimes } from "node:fs/promises";
 import { join } from "node:path";
 import { gzipSync } from "node:zlib";
 
+import { refreshWebAssets } from "../tools/dev-web";
 import { historyFor, isDetail, isStatus } from "../web/model";
 import { isReadiness } from "../web/readiness";
 import { checkServer, request, temporaryDirectory, testTimeoutMs, writeConfig } from "./fixtures";
 
 describe("Embedded dashboard assets", () => {
+  it("reuses development assets only while the sources and completed bundle still match", async () => {
+    await using dir = await temporaryDirectory();
+    const source = join(dir.path, "web/view.tsx");
+    const asset = join(dir.path, "assets/dist/app.js");
+    const bundler = join(dir.path, "tools/build-web.ts");
+    await Bun.write(source, "first");
+    await Bun.write(bundler, "build");
+
+    let builds = 0;
+    const refresh = () =>
+      refreshWebAssets(dir.path, async () => {
+        builds++;
+        await Bun.write(asset, Bun.file(source));
+      });
+
+    await refresh();
+    await Bun.write(join(dir.path, "src/main.lis"), "changed");
+    await Bun.write(join(dir.path, "vigilo.dev.toml"), "changed");
+    await refresh();
+    expect(builds).toBe(1);
+
+    const replacement = join(dir.path, "replacement");
+    await Bun.write(replacement, "later");
+    await utimes(replacement, 0, 0);
+    await rename(replacement, source);
+    await refresh();
+    expect(await Bun.file(asset).text()).toBe("later");
+
+    await unlink(asset);
+    await refreshWebAssets(dir.path, async () => {
+      await Bun.write(asset, Bun.file(source));
+      await Bun.write(source, "final");
+    });
+    expect(await Bun.file(asset).text()).toBe("later");
+    await refresh();
+    expect(await Bun.file(asset).text()).toBe("final");
+
+    await Bun.write(bundler, "changed");
+    await expect(
+      refreshWebAssets(dir.path, async () => {
+        await Bun.write(asset, "partial");
+        throw new Error("build failed");
+      }),
+    ).rejects.toThrow("build failed");
+    await refresh();
+    expect(await Bun.file(asset).text()).toBe("final");
+  });
+
   it("matches checked-in assets to tools/build-web.ts and enforces size budgets", async () => {
     await using scratch = await temporaryDirectory();
     await $`bun run tools/build-web.ts --out-dir ${scratch.path}`.quiet();
