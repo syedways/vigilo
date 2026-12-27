@@ -29,8 +29,9 @@ Use `mise run build` followed by
 `mise exec -- go -C target list -f '{{.ImportPath}} {{join .Imports " "}}' ./...`
 to inspect the compiled graph, including external libraries. The compiler
 rejects cycles. The [boundary test](tests/architecture.integration.test.ts)
-limits direct imports of `os/exec`, `execution`, `isolation`, embedded assets
-and the SQLite driver. Dashboard lint checks runtime import cycles.
+limits direct imports of `os/exec`, `execution`, `isolation`, the D-Bus
+client, embedded assets and the SQLite driver. Dashboard lint checks runtime
+import cycles.
 
 ## Who owns state
 

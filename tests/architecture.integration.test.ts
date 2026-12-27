@@ -1,9 +1,10 @@
 import { $ } from "bun";
 import { expect, it } from "bun:test";
 
-it("restricts direct imports of os/exec, isolation, execution, assets and SQLite", async () => {
+it("restricts production imports to their owning packages", async () => {
   // .Imports excludes Go test files and transitive dependencies.
   const owners = new Map([
+    ["github.com/godbus/dbus/v5", ["vigilo/isolation"]],
     ["modernc.org/sqlite", ["vigilo"]],
     ["vigilo.local/assets", ["vigilo/server"]],
     ["vigilo/isolation", ["vigilo", "vigilo/daemon"]],

@@ -3,6 +3,17 @@ import "go:strings"
 import "go:time"
 
 #[test]
+fn control_descriptors_require_the_exact_count_and_order() {
+  assert valid_control_descriptors("2", "ready:release")
+  for count in ["", "1", "02", "3"] {
+    assert !valid_control_descriptors(count, "ready:release")
+  }
+  for names in ["", "ready", "release:ready", "ready:release:extra"] {
+    assert !valid_control_descriptors("2", names)
+  }
+}
+
+#[test]
 fn readiness_uses_only_the_remaining_check_budget() {
   let now = time.Unix(100, 0)
   let limit = now.Add(6 * time.Second)
