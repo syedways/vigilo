@@ -14,7 +14,20 @@ ADMIN = {"Authorization": "Basic " + base64.b64encode(b"admin:test-admin-passwor
 
 
 def run(cmd):
-    subprocess.run(cmd, shell=True, check=True)
+    subprocess.run(cmd, shell=True, check=True, timeout=5)
+
+
+def check_service_accounting(binary):
+    def read(*args):
+        result = subprocess.run([binary, *args], text=True, stdout=subprocess.PIPE, check=True, timeout=10)
+        return json.loads(result.stdout)
+
+    usage = read("check", "systemd", "--expect", "active", "vigilo-server.service")["evidence"]
+    assert usage["cpu_usage_ms"] >= 0 and usage["memory_current_bytes"] > 0, usage
+    batch = read("collect", "--source", "host", "--config", "/etc/vigilo-fixtures/plain-host.toml")
+    epoch = batch[0]["evidence"]["epoch"]
+    boot = Path("/proc/sys/kernel/random/boot_id").read_text().strip().replace("-", "")
+    assert len(epoch) == 32 and epoch != boot, epoch
 
 
 def check_storage_suite(binary):
@@ -25,6 +38,7 @@ def check_storage_suite(binary):
             stderr=subprocess.DEVNULL,
             text=True,
             check=False,
+            timeout=10,
         )
         assert proc.returncode == (0 if outcome == "healthy" else 1), (
             args,
@@ -113,6 +127,8 @@ def check_credentials():
 
 def main(args):
     match args:
+        case ["accounting", binary]:
+            check_service_accounting(binary)
         case ["storage", binary]:
             check_storage_suite(binary)
         case ["credentials"]:

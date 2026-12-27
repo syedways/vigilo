@@ -48,6 +48,19 @@ let
         path = "/mnt/data";
       };
       checks.machine.resource = "host";
+      checks.masked-file = {
+        file = "/run/vigilo-network/hidden";
+        expect = "absent";
+      };
+      checks.masked-mount.mount = "/run/vigilo-network";
+      checks.masked-sentinel = {
+        mount = "/run";
+        sentinel = "vigilo-network/hidden";
+      };
+      checks.masked-capacity = {
+        resource = "filesystem";
+        path = "/run/vigilo-network";
+      };
       checks.loopback = {
         resource = "network";
         device = "lo";
@@ -419,19 +432,10 @@ in
     machine.wait_for_open_port(8080, addr="127.0.0.1", timeout=timeout)
 
     with subtest("loaded service accounting reaches local evidence"):
-        usage = json.loads(machine.succeed(
-            f"${lib.getExe nodes.machine.services.vigilo.server.package} check systemd --expect active {server}",
+        machine.succeed(
+            "${pkgs.python3}/bin/python3 -u ${./test.py} accounting ${lib.getExe nodes.machine.services.vigilo.server.package}",
             timeout=timeout,
-        ))["evidence"]
-        assert usage["cpu_usage_ms"] >= 0 and usage["memory_current_bytes"] > 0, usage
-        batch = json.loads(machine.succeed(
-            "${lib.getExe nodes.machine.services.vigilo.server.package} collect "
-            "--source host --config /etc/vigilo-fixtures/plain-host.toml",
-            timeout=timeout,
-        ))
-        epoch = batch[0]["evidence"]["epoch"]
-        boot = machine.succeed("cat /proc/sys/kernel/random/boot_id").strip().replace("-", "")
-        assert len(epoch) == 32 and epoch != boot
+        )
 
     with subtest("host and server configurations reflect absent, running and stopped guests"):
         binary = "${lib.getExe nodes.machine.services.vigilo.server.package}"
@@ -563,6 +567,10 @@ in
             "hypervisor-machine": "measured",
             "hypervisor-loopback": "measured",
             "hypervisor-removed": "query_failed",
+            "hypervisor-masked-file": "query_failed",
+            "hypervisor-masked-mount": "query_failed",
+            "hypervisor-masked-sentinel": "query_failed",
+            "hypervisor-masked-capacity": "query_failed",
         }, observed
         assert unit_property(collector, "PrivateNetwork") == "yes"
         # delivery uses the host loopback while the isolated loopback stays idle.

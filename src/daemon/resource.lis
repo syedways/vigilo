@@ -65,13 +65,30 @@ fn scaled_bytes(units: uint64, scale: uint64) -> Option<int64> {
 
 const NETWORK_VIEW = "/run/vigilo-network"
 
+const HOST_INTERFACES = "/sys/class/net"
+
 // managed services see selected host interfaces on a read-only tmpfs.
 // never substitute the isolated loopback for a missing binding.
 fn network_root(stats: Ref<unix.Statfs_t>) -> string {
   if stats.Type == unix.TMPFS_MAGIC as int64 && (stats.Flags as int) & unix.ST_RDONLY != 0 {
     return NETWORK_VIEW
   }
-  "/sys/class/net"
+  HOST_INTERFACES
+}
+
+fn interface_root() -> Option<string> {
+  let mut stats = unix.Statfs_t { .. }
+  if let Err(err) = unix.Statfs(NETWORK_VIEW, &stats) {
+    if !errors.Is(err, unix.ENOENT) { return None }
+  }
+  Some(network_root(&stats))
+}
+
+// a private interface mount hides host entries, even if the live plan
+// no longer names an interface. check inside the bounded observation worker.
+fn masked_by_network_view(path: string) -> bool {
+  (path == NETWORK_VIEW || path.starts_with(f"{NETWORK_VIEW}/")) &&
+  interface_root() != Some(HOST_INTERFACES)
 }
 
 fn observe_resource(check: config.Resource) -> Option<agent.ResourceEvidence> {
@@ -88,11 +105,7 @@ fn observe_resource(check: config.Resource) -> Option<agent.ResourceEvidence> {
       let root = if kind == "disk" {
         "/sys/class/block"
       } else {
-        let mut stats = unix.Statfs_t { .. }
-        if let Err(err) = unix.Statfs(NETWORK_VIEW, &stats) {
-          if !errors.Is(err, unix.ENOENT) { return None }
-        }
-        network_root(&stats)
+        interface_root()?
       }
       device_reading(
         kind,

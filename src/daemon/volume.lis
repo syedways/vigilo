@@ -82,6 +82,7 @@ fn filesystem_reading(
   path: string,
   qgroup: string,
 ) -> Option<agent.ResourceEvidence> {
+  if masked_by_network_view(path) { return None }
   let fd = open_path(unix.AT_FDCWD, path, 0).ok()?
   defer {
     let _ = unix.Close(fd)

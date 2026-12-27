@@ -277,7 +277,9 @@ Vigilo omits unsupported optional measurements. See the
   network namespace and bind the selected interfaces read-only under
   `/run/vigilo-network`. After adding or changing an interface, [apply the
   standalone plan again](/reference/source-plans/#install-systemd-units).
-  A missing binding reports `unavailable`, even for `lo`.
+  A missing binding reports `unavailable`, even for `lo`. While the private
+  view is mounted, file, mount, sentinel and capacity checks at or below
+  `/run/vigilo-network` report `unavailable` because the host path is hidden.
 - **Temperature** accepts `hwmonN/tempM_input` or `thermal_zoneN` under
   the corresponding `/sys/class` directory. Choose an input that reports
   thousandths of a degree Celsius. Check the hardware labels after reboot
