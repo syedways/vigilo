@@ -1,17 +1,8 @@
-/* Docs markdown styling scoped to docs content containers only.
-   Every size and line height is a whole pixel on a 4px grid: body 16/28,
-   small text 14/24, headings from the --nb-h* tokens in globals.css. */
-
 .docs-content {
   font-size: 1.065rem;
   line-height: 1.76;
   color: var(--ink-muted);
-  /* Break a long unbroken token (URL, hash, no-space string) so it wraps within
-     the content column instead of leaking past the page width. Inherited, so it
-     covers headings, paragraphs, list items, and inline code; `pre` code blocks
-     are unaffected (their `white-space: pre` doesn't wrap — they scroll instead,
-     via `pre.astro-code { overflow-x: auto }`), and wide tables keep their own
-     `.nb-table-scroll` handling. */
+  /* Keep long tokens in the column. Code blocks and tables scroll separately. */
   overflow-wrap: break-word;
 }
 
@@ -104,6 +95,10 @@
   margin-top: 1.75rem;
 }
 
+.docs-content > h2 {
+  margin-top: 2.25rem;
+}
+
 .docs-content > :where(h2:not([class]), h3:not([class]), h4:not([class])) + * {
   margin-top: 0.5rem;
 }
@@ -121,10 +116,8 @@
   }
 }
 
-/* Typographic wrapping — balance multi-line headings (no orphan words),
-   pretty-wrap body copy (no single-word last lines). Progressive
-   enhancement; unsupported browsers ignore both. */
-.docs-content :where(h1:not([class]), h2:not([class]), h3:not([class]), h4:not([class])) {
+.docs-content :where(h1, h2, h3, h4) {
+  color: var(--nb-foreground);
   text-wrap: balance;
 }
 
@@ -275,106 +268,6 @@
   font-weight: 600;
 }
 
-/* ---- Long-tail prose vocabulary ----
-   Elements markdown/MDX authors can reach for that would otherwise
-   render with raw browser defaults. Same component boundary as the rest
-   of the file: `:not([class])` leaves component-owned markup alone. */
-
-/* Keycaps: a 20px cap with a 1px pressed edge drawn by the shadow, so the
-   key sits on the text baseline without changing the line height. */
-.docs-content :where(kbd:not([class])) {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  min-width: 1.25rem;
-  height: 1.25rem;
-  padding: 0 0.3125rem;
-  font-family: var(--nb-font-sans);
-  font-size: 0.75rem;
-  font-weight: 500;
-  line-height: 1;
-  white-space: nowrap;
-  color: var(--nb-foreground);
-  background: var(--nb-card);
-  border-radius: 0.3125rem;
-  box-shadow: 0 0 0 1px var(--nb-border-strong), 0 1px 0 1px var(--nb-border-strong);
-  vertical-align: 0.0625rem;
-}
-
-/* Inline highlight — harmonized with ::selection instead of the
-   browser's fluorescent yellow. `box-decoration-break` keeps the tint
-   coherent when the highlight wraps across lines. */
-.docs-content :where(mark:not([class])) {
-  background: color-mix(in oklch, var(--nb-primary) 10%, transparent);
-  color: var(--nb-foreground);
-  line-height: 1;
-  border-radius: var(--nb-radius-sm);
-  padding: 0.125rem 0.25rem;
-  -webkit-box-decoration-break: clone;
-  box-decoration-break: clone;
-}
-
-/* Native disclosure. Scope guard: FileTree builds classless <details>
-   internally (`.file-tree :global(details)`), so exclude its subtree —
-   without this the rows below would grow double carets and borders. */
-.docs-content :where(details:not([class]):not(.file-tree *)) {
-  border: 1px solid var(--nb-border);
-  border-radius: var(--nb-radius);
-  padding: 0.625rem 1rem;
-}
-
-.docs-content :where(details:not([class]):not(.file-tree *) > summary) {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 0.75rem;
-  cursor: pointer;
-  font-weight: 500;
-  list-style: none;
-  user-select: none;
-}
-
-.docs-content :where(details:not([class]):not(.file-tree *) > summary)::-webkit-details-marker {
-  display: none;
-}
-
-/* Trailing chevron for native disclosure controls. */
-.docs-content :where(details:not([class]):not(.file-tree *) > summary)::after {
-  content: "";
-  flex-shrink: 0;
-  width: 0.4375em;
-  height: 0.4375em;
-  border-right: 1.5px solid var(--nb-muted-foreground);
-  border-bottom: 1.5px solid var(--nb-muted-foreground);
-  transform: rotate(45deg) translateY(-0.125em);
-  transition: transform 0.2s cubic-bezier(0.32, 0.72, 0, 1);
-}
-
-.docs-content :where(details[open]:not([class]):not(.file-tree *) > summary)::after {
-  transform: rotate(-135deg) translateY(-0.125em);
-}
-
-.docs-content :where(details[open]:not([class]):not(.file-tree *) > summary) {
-  margin-bottom: 0.5rem;
-}
-
-.docs-content :where(details:not([class]):not(.file-tree *)) > :where(:not(summary)) {
-  color: var(--nb-muted-foreground);
-}
-
-/* Definition lists — a term, then its description in secondary text. */
-.docs-content :where(dt:not([class])) {
-  font-weight: 600;
-}
-
-.docs-content :where(dt:not([class]):not(:first-child)) {
-  margin-top: 1rem;
-}
-
-.docs-content :where(dd:not([class])) {
-  color: var(--nb-muted-foreground);
-}
-
 /* Footnotes: set apart below a rule, in small secondary text. */
 .docs-content :where([data-footnotes]) {
   margin-top: 3rem;
@@ -390,10 +283,3 @@
   text-decoration: none;
   margin-inline-start: 0.0625rem;
 }
-
-.docs-content :where(h1,h2,h3,h4) {
-  color: var(--nb-foreground);
-  text-wrap: balance;
-}
-.docs-content > h2 { margin-top: 2.25rem; }
-.docs-content :where(a:not([class])) { color: var(--nb-brand); }

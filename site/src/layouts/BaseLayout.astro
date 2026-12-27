@@ -26,53 +26,21 @@ import type { BasePageProps } from "@cloudflare/nimbus-docs/types";
 
 type Props = BasePageProps & { showSidebar?: boolean };
 
-const {
-  title,
-  description,
-  noindex,
-  markdownUrl,
-  socialImage,
-  socialImageSize,
-  socialImageAlt,
-  locale,
-  lastUpdated,
-  head: pageHead = [],
-  collection,
-  showSidebar = collection === "api",
-  entryId,
-  apiVersion,
-  coordinate,
-} = Astro.props;
-
-// The page's language, or the site's; `dir="rtl"` for a right-to-left one.
+const { showSidebar = Astro.props.collection === "api", ...page } = Astro.props;
+const { collection, apiVersion, locale, markdownUrl } = page;
 const { lang, dir } = await getPageLanguage(locale);
-// Per-page agent-index pointer. For pages in non-primary or version
-// collections, this resolves to `/<prefix>/llms.txt` (e.g. `/v0/llms.txt`
-// for a v0 docs page, `/blog/llms.txt` for a blog post). Falls back to
-// the root `/llms.txt` when no collection is provided.
-// Hidden-version pages don't advertise an agent index (the per-version
-// llms.txt isn't emitted for them); suppress the AgentDirective entirely.
-const versionStatusKey =
-  apiVersion && collection ? `${collection}@${apiVersion}` : collection;
-const versionStatus = versionStatusKey
-  ? await getVersionStatus(versionStatusKey)
-  : null;
-const isHiddenVersion = versionStatus?.isHidden === true;
-// `null` when no route of the site serves an index; the directive then
-// names only the page's Markdown, or nothing.
-const llmsIndexPath = await getPublishedLlmsUrl(collection ?? undefined);
 const baseUrl = import.meta.env.BASE_URL;
-const basedLlmsUrl = llmsIndexPath ? withBase(llmsIndexPath, baseUrl) : null;
-const llmsUrl = basedLlmsUrl
-  ? Astro.site
-    ? new URL(basedLlmsUrl, Astro.site).href
-    : basedLlmsUrl
-  : null;
-const basedMarkdownUrl = markdownUrl ? withBase(markdownUrl, baseUrl) : undefined;
-const resolvedMarkdownUrl =
-  basedMarkdownUrl && Astro.site
-    ? new URL(basedMarkdownUrl, Astro.site).href
-    : basedMarkdownUrl;
+
+// Hidden versions have no published agent index.
+const versionKey = apiVersion && collection ? `${collection}@${apiVersion}` : collection;
+const versionStatus = versionKey ? await getVersionStatus(versionKey) : null;
+const llmsIndexPath = await getPublishedLlmsUrl(collection);
+
+function agentUrl(path?: string | null) {
+  if (!path) return null;
+  const url = withBase(path, baseUrl);
+  return Astro.site ? new URL(url, Astro.site).href : url;
+}
 
 // Phones reuse the article banner on the homepage.
 const landscape = (width: number) =>
@@ -188,22 +156,7 @@ const [overviewLight, overviewDark, phoneLight, phoneDark] = dayHero ? await Pro
       })();
     </script>
 
-    <NimbusHead
-      title={title}
-      description={description}
-      noindex={noindex}
-      markdownUrl={markdownUrl}
-      socialImage={socialImage}
-      socialImageSize={socialImageSize}
-      socialImageAlt={socialImageAlt}
-      locale={locale}
-      lastUpdated={lastUpdated}
-      head={pageHead}
-      collection={collection}
-      entryId={entryId}
-      apiVersion={apiVersion}
-      coordinate={coordinate}
-    />
+    <NimbusHead {...page} />
     <WebMCP />
     <ClientRouter fallback="swap" />
     <script>
@@ -250,8 +203,8 @@ const [overviewLight, overviewDark, phoneLight, phoneDark] = dayHero ? await Pro
     >
       Skip to content
     </a>
-    {!isHiddenVersion && (
-      <AgentDirective markdownUrl={resolvedMarkdownUrl ?? null} llmsUrl={llmsUrl} />
+    {!versionStatus?.isHidden && (
+      <AgentDirective markdownUrl={agentUrl(markdownUrl)} llmsUrl={agentUrl(llmsIndexPath)} />
     )}
     <slot />
     <Footer />
