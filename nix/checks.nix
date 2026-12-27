@@ -1,4 +1,8 @@
-{ defaultPackage, checkedConfig }:
+{
+  defaultPackage,
+  checkedConfig,
+  managedFiles,
+}:
 {
   config,
   lib,
@@ -162,8 +166,6 @@ in
         reporters = config.services.vigilo.reporters;
         normalize = path: toString (/. + path);
         inherit (config.services.vigilo) server agent;
-        registered = builtins.attrValues server.sources ++ builtins.attrValues server.readers;
-        actions = builtins.attrValues server.notifications ++ builtins.attrValues server.automations;
         settingsFiles =
           value:
           if builtins.isList value then
@@ -180,28 +182,11 @@ in
             )
           else
             [ ];
-        # include inactive credentials so staging a rotation never grants access.
-        secrets = [
-          server.admin.passwordFile
-          agent.tokenFile
-        ]
-        ++ settingsFiles server.settings
-        ++ settingsFiles agent.settings
-        ++ (map (entry: entry.tokenFile) (
-          builtins.attrValues reporters ++ builtins.attrValues server.agents
-        ))
-        ++ lib.concatMap (entry: [
-          entry.tokenFile
-          entry.previousTokenFile
-        ]) registered
-        ++ lib.concatMap (entry: [
-          entry.topicFile
-          entry.tokenFile
-        ]) (builtins.attrValues server.notifications)
-        ++ lib.concatMap (
-          entry:
-          map (v: v.file) (builtins.attrValues entry.headerSecrets ++ builtins.attrValues entry.querySecrets)
-        ) actions;
+        secrets =
+          managedFiles
+          ++ settingsFiles server.settings
+          ++ settingsFiles agent.settings
+          ++ map (entry: entry.tokenFile) (builtins.attrValues reporters);
         tokens = map normalize (builtins.filter (path: path != null) secrets);
         bindings = lib.filterAttrs (_: cfg: cfg.report != null) checks;
       in

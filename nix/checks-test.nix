@@ -85,6 +85,30 @@ let
       };
     in
     map (a: a.message) (builtins.filter (a: !a.assertion) host.config.assertions);
+  managed = {
+    heartbeat.tokenFile = "/data/./heartbeat";
+    agents.host.tokenFile = "/data/agent%token";
+    readers.ops = {
+      tokenFile = "/data/reader";
+      previousTokenFile = "/data/reader-old";
+    };
+    sources.other = {
+      tokenFile = "/data/current";
+      previousTokenFile = "/data/previous";
+      revoked = true;
+    };
+    notifications.notice = {
+      kind = "webhook";
+      headerSecrets."X-Auth".file = "/data/auth";
+      querySecrets.token.file = "/data/query";
+    };
+  };
+  server =
+    (eval {
+      services.vigilo.server = managed // {
+        enable = true;
+      };
+    }).config.systemd.services.vigilo-server.serviceConfig;
   conflicts =
     checks: reporter:
     let
@@ -93,11 +117,9 @@ let
           inherit checks;
           reporters.nas = plan.reporters.nas // reporter;
           agent.settings.token_file = "/data/agent";
-          server.settings.admin.password_file = "/data/admin";
-          server.settings.notifications.notice.header_secrets.auth.value_file = "/data/header";
-          server.sources.other = {
-            tokenFile = "/data/current";
-            previousTokenFile = "/data/previous";
+          server = managed // {
+            settings.admin.password_file = "/data/admin";
+            settings.notifications.raw.header_secrets.auth.value_file = "/data/header";
           };
         };
       };
@@ -124,6 +146,16 @@ let
     !(builtins.tryEval host.config.environment.etc."vigilo/checks/${id}".source.drvPath).success;
 in
 assert serverConflicts "-other" == [ ];
+assert lib.assertMsg (
+  server.LoadCredential == [
+    "vigilo-heartbeat-token:/data/./heartbeat"
+    "vigilo-agent-host:/data/agent%%token"
+    "vigilo-reader-primary-ops:/data/reader"
+    "vigilo-reader-previous-ops:/data/reader-old"
+    "vigilo-notif.notice.hdr.eeec55609384:/data/auth"
+    "vigilo-notif.notice.qry.3c469e9d6c58:/data/query"
+  ]
+) "Load active credentials in order, escape systemd paths and skip revoked sources";
 assert
   serverConflicts "-key" == map (
     section:
@@ -156,13 +188,19 @@ assert lib.assertMsg (lib.all
     } { }
   )
   [
+    "/data/heartbeat"
+    "/data/agent%token"
+    "/data/reader"
+    "/data/reader-old"
     "/data/current"
     "/data/previous"
     "/data/admin"
     "/data/header"
     "/data/agent"
+    "/data/auth"
+    "/data/query"
   ]
-) "Local scripts must not read either server reporting credential";
+) "Local scripts must not read active, rotated or revoked credentials";
 assert lib.assertMsg (
   conflicts {
     a = bound;
