@@ -305,12 +305,14 @@ fn check_href(id: string, params: url.Values) -> string {
 }
 
 fn checks_page(snapshot: CheckSnapshot, params: url.Values) -> ChecksPage {
+  let with_id = |name: string, id: string| f"{name} ({id})"
   let mut counts = Map.new<string, int>()
   for check in snapshot.checks {
     counts[check.name] += 1
+    counts[with_id(check.name, check.id)] += 1
   }
   let label = |name: string, id: string| {
-    if name != id && counts[name] > 1 { f"{name} ({id})" } else { name }
+    if name != id && counts[name] > 1 { with_id(name, id) } else { name }
   }
   let checks = snapshot.checks.map(|check| CheckSummary {
     version: check.latest.map_or(

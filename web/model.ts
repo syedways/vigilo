@@ -893,9 +893,14 @@ function groupKey(label: string | null): string {
 }
 
 export function checkLabels(checks: readonly CheckInfo[]) {
+  const withId = ({ name, id }: CheckInfo) => `${name} (${id})`;
   const counts = new Map<string, number>();
-  for (const { name } of checks) counts.set(name, (counts.get(name) ?? 0) + 1);
-  return ({ name, id }: CheckInfo) => (name !== id && (counts.get(name) ?? 0) > 1 ? `${name} (${id})` : name);
+  // a configured name can also be another check's label with its ID.
+  for (const check of checks) {
+    for (const text of [check.name, withId(check)]) counts.set(text, (counts.get(text) ?? 0) + 1);
+  }
+  return (check: CheckInfo) =>
+    check.name !== check.id && (counts.get(check.name) ?? 0) > 1 ? withId(check) : check.name;
 }
 
 export function filterChecks(

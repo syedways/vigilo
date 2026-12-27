@@ -255,7 +255,8 @@ describe("Checks dashboard", () => {
     using ui = createDomHarness("checks");
     const first = tcp("edge-a", "Edge");
     const second = tcp("edge-b", "Backup");
-    const live = ui.start(async () => status([first, second]));
+    const third = tcp("edge-c", "Edge (edge-b)");
+    const live = ui.start(async () => status([first, second, third]));
     await live.refresh();
     const link = ui.get('[data-check-id="edge-a"] th > a');
     link.focus();
@@ -264,6 +265,7 @@ describe("Checks dashboard", () => {
     await live.refresh();
     expect(link.textContent).toBe("Edge (edge-a)");
     expect(ui.get('[data-check-id="edge-b"] th > a').textContent).toBe("Edge (edge-b)");
+    expect(ui.get('[data-check-id="edge-c"] th > a').textContent).toBe("Edge (edge-b) (edge-c)");
     expect(document.activeElement).toBe(link);
     ui.triggerPopState("/checks?q=edge-a");
     expect(ui.main.querySelector('[data-check-id="edge-b"]')).toBeNull();
