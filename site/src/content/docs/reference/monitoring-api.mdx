@@ -225,10 +225,13 @@ With the `monitoring` scope, [list resources](api.ref:api:listResources)
 to find a check ID and its latest readings. Use `source` and `id` together
 to identify the resource. The display name and group can change.
 
-Read `scope` to see what the check measures. A `service` measures its
-systemd cgroup. A `guest` measures its runner on the host. To check whether
-an application inside the guest is reachable, follow the check IDs in
-`services` and inspect those probes separately.
+Read `scope` to see what the check measures. A `guest` measures its runner
+on the host. To check whether an application inside the guest is reachable,
+follow the check IDs in `services` and inspect those probes separately.
+
+The `service` scope includes other systemd services and timers. Only loaded
+services can report cgroup counters. An active timer can have a recent
+`observed_at_ms` and an empty `measurements` list.
 
 ### Read a history window
 
@@ -267,8 +270,12 @@ timestamps, missing evidence or a gap at least as long as the reporting
 deadline makes the rate unavailable.
 
 For current readings, check `observed_at_ms` and `stale`. The resource
-list uses the same latest observation as **Sources**, where a failure wins
-a tie. A stale reading can remain visible after its raw history expires.
+list selects the same latest observation as **Sources**, where a failure
+wins a tie. If the server clock moves backward and that observation is
+later than `captured_at_ms`, **Sources** still shows it. The resource list
+returns a null timestamp and no measurements until the clock catches up.
+
+A stale reading can remain visible after its raw history expires.
 Removing and re-enabling the check clears the current reading until the
 collector reports again.
 

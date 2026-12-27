@@ -34,6 +34,23 @@ fn service_counters(
 }
 
 #[test]
+fn active_timers_have_observation_times_without_cgroup_readings() {
+  let timer = agent.UnitEvidence {
+    load_state: "loaded",
+    active_state: "active",
+    result: "success",
+    ..,
+  }
+  let report = counted_report(
+    1000,
+    agent.ReportData.Systemd { health: agent.Health.Active, unit: timer },
+  )
+  let point = resource_point(Some(report), None, 1000)
+  assert point.at == Some(report.observed_at_ms)
+  assert point.measurements.is_empty()
+}
+
+#[test]
 fn service_rates_require_continuous_clocks_identity_and_counters() {
   let old = counted_report(1000, service_counters(10, 100, None))
   let current = counted_report(2000, service_counters(10, 2100, Some(0)))

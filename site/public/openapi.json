@@ -3720,7 +3720,7 @@
             "type": "array"
           },
           "scope": {
-            "description": "The object being measured. Guest values are host-side runner usage.",
+            "description": "Guest values measure the runner on the host. The service scope includes other systemd services and timers. Only loaded services can supply cgroup counters.",
             "enum": [
               "host",
               "disk",
@@ -3903,10 +3903,10 @@
                 "type": "null"
               }
             ],
-            "description": "Time of the last retained observation in Unix milliseconds. Null without a sample."
+            "description": "Time of the current observation in Unix milliseconds, even when no measurement is available. Null if the latest observation is missing or later than captured_at_ms."
           },
           "scope": {
-            "description": "The object being measured. Guest values are host-side runner usage.",
+            "description": "Guest values measure the runner on the host. The service scope includes other systemd services and timers. Only loaded services can supply cgroup counters.",
             "enum": [
               "host",
               "disk",

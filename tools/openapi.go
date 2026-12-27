@@ -292,7 +292,7 @@ func describeMeasurements(identity object) {
 		constrain(name, "id", identity)
 		constrain(name, "id", object{"description": "Stable configured check ID."})
 		constrain(name, "source", object{"description": "Reporting host ID.", "pattern": "^[a-z0-9_-]+$", "maxLength": 128})
-		constrain(name, "scope", object{"description": "The object being measured. Guest values are host-side runner usage.", "enum": []string{"host", "disk", "network", "filesystem", "temperature", "guest", "service"}})
+		constrain(name, "scope", object{"description": "Guest values measure the runner on the host. The service scope includes other systemd services and timers. Only loaded services can supply cgroup counters.", "enum": []string{"host", "disk", "network", "filesystem", "temperature", "guest", "service"}})
 	}
 	for _, name := range []string{"ResourceList", "ResourceHistory"} {
 		constrain(name, "captured_at_ms", object{"description": "Common end time in Unix milliseconds."})
@@ -301,7 +301,7 @@ func describeMeasurements(identity object) {
 	constrain("ResourceInfo", "name", object{"description": "Current display name.", "minLength": 1})
 	constrain("ResourceInfo", "guest", object{"description": "Configured guest name on this host, or null."})
 	constrain("ResourceInfo", "services", object{"description": "Independent service check IDs linked to this guest.", "items": identity, "uniqueItems": true})
-	constrain("ResourceInfo", "observed_at_ms", object{"description": "Time of the last retained observation in Unix milliseconds. Null without a sample."})
+	constrain("ResourceInfo", "observed_at_ms", object{"description": "Time of the current observation in Unix milliseconds, even when no measurement is available. Null if the latest observation is missing or later than captured_at_ms."})
 	constrain("ResourceInfo", "stale", object{"description": "True if no reading remains or its reporting deadline has passed."})
 	constrain("ResourceInfo", "measurements", object{"description": "Values supported by the last observation. Unavailable values are omitted.", "maxItems": 9})
 	constrain("ResourceHistory", "start_at_ms", object{"description": "Exclusive start time in Unix milliseconds."})
