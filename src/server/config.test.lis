@@ -1,3 +1,4 @@
+import "go:strings"
 import "go:time"
 
 import "secret"
@@ -31,6 +32,26 @@ fn validates_listen_without_resolving_hosts() {
   ] {
     assert validate_listen(address).is_err()
   }
+}
+
+#[test]
+fn only_reported_checks_have_a_protocol_id_limit() -> Result<(), error> {
+  let defaults = parse_incident_defaults(IncidentSpec { .. })?
+  let longest = strings.Repeat("a", 128)
+  let reported = CheckSpec {
+    kind: Some("reported"),
+    source: Some("host"),
+    report_within: Some("2m"),
+    ..,
+  }
+  let _ = parse_check(longest, reported, defaults)?
+  let longer = longest + "a"
+  let assert Err(err) = parse_check(longer, reported, defaults)
+  assert err.Error() == "reported check IDs must be at most 128 bytes"
+  let probe = CheckSpec { address: Some("127.0.0.1:1"), .. }
+  let _ = parse_check(longer, probe, defaults)?
+  validate_reader(longer)?
+  Ok(())
 }
 
 #[test]

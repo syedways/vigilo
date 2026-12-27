@@ -5,6 +5,7 @@ import "go:strings"
 import "go:time"
 
 import "agent"
+import "ascii"
 import "secret"
 import "server"
 
@@ -91,7 +92,7 @@ fn local_plan(input: SectionsInput, fields: Fields) -> Result<Plan, error> {
       f"expected a table for {section}.{name}",
     )?
     let id = present(entry, "id", override_id).unwrap_or(f"{source}-{name}")
-    if !agent.valid_report_id(name) || !agent.valid_report_id(id) || id == "_type" {
+    if !ascii.valid_protocol_id(name) || !ascii.valid_protocol_id(id) || id == "_type" {
       return Err(errors.New("invalid local name or check ID"))
     }
     if ids.get(id).is_some() {

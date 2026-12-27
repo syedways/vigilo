@@ -13,6 +13,7 @@ import (
 	"strings"
 
 	"vigilo/agent"
+	"vigilo/ascii"
 	"vigilo/server"
 	"vigilo/storage"
 )
@@ -248,7 +249,7 @@ func document() object {
 	source := object{"id": "storage", "last_report_at_ms": nil, "checks": []object{{"id": "backup", "collector": nil, "latest": nil, "last_success_at_ms": nil, "report_due_at_ms": 1700028800000, "success_due_at_ms": nil, "missing": false, "stale": false}}}
 	actionCounts := storage.IncidentActionSummary{Sent: 1}
 	actionSummary := object{"incident_id": 1, "counts": actionCounts}
-	agent := object{"name": "web", "last_contact_ms": nil, "online": false}
+	agentExample := object{"name": "web", "last_contact_ms": nil, "online": false}
 	check := object{"id": "api", "name": "api", "kind": "http", "group": nil, "link": nil, "stale": false, "latest": nil}
 	sample := object{"source": "server", "checked_at_ms": 1700000090000, "duration_ms": 7, "outcome": "up", "result": nil, "reason": nil, "status_code": 200, "tls_expires_at_ms": nil, "detail": nil}
 	serverInfo := object{"started_at_ms": 1700000000122, "uptime_ms": 90001, "startup_grace_ms": 0, "in_startup_grace": false}
@@ -273,7 +274,7 @@ func document() object {
 			}},
 		server.ReadStatus: {"getStatus", "Server", "Get status snapshot",
 			"Get server uptime, all configured checks, and all registered agents evaluated against a single timestamp for comparing monitors. Use `view=summary` to omit `result`, `detail` and `tls_expires_at_ms` from each latest observation.",
-			"Timestamped snapshot of server, check, and agent status.", server.StatusSnapshot[storage.Sample]{}, object{"captured_at_ms": 1700000090123, "server": serverInfo, "checks": []object{check}, "agents": []object{agent}}},
+			"Timestamped snapshot of server, check, and agent status.", server.StatusSnapshot[storage.Sample]{}, object{"captured_at_ms": 1700000090123, "server": serverInfo, "checks": []object{check}, "agents": []object{agentExample}}},
 		server.ReadChecks: {"listChecks", "Checks", "List checks",
 			"See the latest result for each check. Vigilo lists checks by ID in ascending ASCII order. If no checks are configured, the list is empty.\n\nA pending check has no current observation and returns `null` for `latest`. Reported checks keep their current state independently of sample history.",
 			"Configured checks and their latest results.", server.CheckList{}, object{"checks": []object{check}}},
@@ -324,14 +325,15 @@ func document() object {
 			"Expected checks and freshness.", server.SourceInfo{}, source},
 		server.ReadAgents: {"listAgents", "Agents", "List agents",
 			"See which agents are online and when each one last reported. Vigilo lists all registered agents by name in ascending ASCII order, even those that haven’t reported yet. If no agents are registered, the list is empty.",
-			"Registered agents and their last contact times.", server.AgentList{}, object{"agents": []object{agent}}},
+			"Registered agents and their last contact times.", server.AgentList{}, object{"agents": []object{agentExample}}},
 		server.ReadAgent: {"getAgent", "Agents", "Get an agent",
 			"See when an agent last reported and whether Vigilo considers it online. An agent stays online through its configured offline threshold (90 seconds by default) after contact. Vigilo determines this before rounding the timestamp to milliseconds.\n\nIf the agent has never reported, `last_contact_ms` is `null` and `online` is `false`. An unknown agent name returns `404`.",
-			"Last contact and server-computed online state.", server.AgentInfo{}, agent},
+			"Last contact and server-computed online state.", server.AgentInfo{}, agentExample},
 	}
 	failures := object{}
 	paths := object{}
-	identity := object{"type": "string", "pattern": "^[a-z0-9_-]+$"}
+	const identityPattern = "^[a-z0-9_-]+$"
+	identity := object{"type": "string", "pattern": identityPattern}
 	cursor := object{"type": "string", "minLength": 1}
 	notificationStatuses := wireValues(storage.NotificationStatusVariants())
 	automationStatuses := wireValues(storage.AutomationStatusVariants())
@@ -371,7 +373,7 @@ func document() object {
 				paramExample = source["id"]
 			} else if key == "name" {
 				description = "Use the `name` from the list of agents."
-				paramExample = agent["name"]
+				paramExample = agentExample["name"]
 			}
 			params = append(params, object{"in": "path", "name": key, "description": description, "required": true, "schema": paramSchema, "example": paramExample})
 		}
@@ -468,7 +470,7 @@ func document() object {
 		"AutomationList":          "One page of automation executions and a cursor to load older records.",
 		"AgentInfo":               "A registered agent's last contact and current online state.",
 		"AgentList":               "Registered agents in ascending ASCII order by name.",
-		"GuestInfo": "The configured guest, its host observation and its independent HTTP or TCP checks.",
+		"GuestInfo":               "The configured guest, its host observation and its independent HTTP or TCP checks.",
 		"CheckDetail":             "A check's configuration, incident policy and current observation.",
 		"CheckIncidentInfo":       "Current incident state machine status for one check.",
 		"CheckInfo":               "A summary of one check and its current observation.",
@@ -514,8 +516,8 @@ func document() object {
 	}
 	constrain("CheckDetail", "guest", object{"description": "Shared by a guest runner and its service probes. Null for unrelated checks. Compare the runner state with each probe's own result."})
 	constrain("GuestInfo", "name", object{"description": "Guest name on this host.", "pattern": "^[a-zA-Z0-9_.:-]+$", "maxLength": 239})
-	constrain("GuestInfo", "source", object{"description": "Reporting host ID.", "pattern": "^[a-z0-9_-]+$", "maxLength": 128})
-	constrain("GuestInfo", "runner", object{"description": "Reported systemd check ID.", "pattern": "^[a-z0-9_-]+$", "maxLength": 128})
+	constrain("GuestInfo", "source", object{"description": "Reporting host ID.", "pattern": identityPattern, "maxLength": ascii.MaxProtocolIdBytes})
+	constrain("GuestInfo", "runner", object{"description": "Reported systemd check ID.", "pattern": identityPattern, "maxLength": ascii.MaxProtocolIdBytes})
 	constrain("GuestInfo", "services", object{"description": "Sorted service probe IDs. Empty for guests stopped by design.", "items": identity, "uniqueItems": true})
 	constrain("GuestInfo", "expected", object{"description": "Configured runner expectation.", "enum": []string{"expected-running", "stopped-by-design"}})
 	constrain("GuestInfo", "state", object{"description": "Runner state only. Pending means no report yet. Missing means the host missed its report deadline. Unavailable means no usable runner evidence.", "enum": []string{"pending", "missing", "unavailable", "running", "stopped", "failed", "transitioning"}})
@@ -640,9 +642,9 @@ func document() object {
 	constrain("ExpectedCheck", "collector", object{"description": "Registered collector, or null for a job."})
 	constrainValue("ExpectedCheck", "collector", object{"enum": []string{"file", "mount", "systemd", "script"}})
 	for _, name := range []string{"JobResult", "ScriptResult", "SystemdResult", "FileResult", "MountResult"} {
-		constrain(name, "source", object{"description": "Source that reported this result.", "not": object{"const": "server"}, "pattern": "^[a-z0-9_-]+$", "maxLength": 128})
-		constrain(name, "check", object{"description": "Configured check ID.", "pattern": "^[a-z0-9_-]+$", "maxLength": 128})
-		constrain(name, "run_id", object{"description": "Stable execution ID reused on retry.", "pattern": "^[a-zA-Z0-9._-]+$", "maxLength": 128})
+		constrain(name, "source", object{"description": "Source that reported this result.", "not": object{"const": "server"}, "pattern": identityPattern, "maxLength": ascii.MaxProtocolIdBytes})
+		constrain(name, "check", object{"description": "Configured check ID.", "pattern": identityPattern, "maxLength": ascii.MaxProtocolIdBytes})
+		constrain(name, "run_id", object{"description": "Stable execution ID reused on retry.", "pattern": "^[a-zA-Z0-9._-]+$", "maxLength": agent.MaxRunIdBytes})
 		constrain(name, "observed_at_ms", object{"description": "Original observation time in Unix milliseconds.", "minimum": 1})
 	}
 	localSchema("ScriptResult", "script")
@@ -656,7 +658,7 @@ func document() object {
 	constrain("UnitEvidence", "result", object{"description": "Systemd result for a loaded unit.", "enum": []string{"success", "resources", "start-limit-hit", "protocol", "timeout", "exit-code", "signal", "core-dump", "watchdog", "oom-kill", "exec-condition"}})
 	constrain("UnitEvidence", "start_monotonic_us", object{"description": "Main process start time in microseconds on the host monotonic clock.", "maximum": ^uint64(0)})
 	constrain("JobResult", "outcome", object{"description": "Source-reported completion state.", "enum": []string{"success", "failure", "skipped"}})
-	constrain("JobResult", "stage", object{"description": "Short stage identifier.", "pattern": "^[a-z0-9_-]+$", "maxLength": 64})
+	constrain("JobResult", "stage", object{"description": "Short stage identifier.", "pattern": identityPattern, "maxLength": agent.MaxStageBytes})
 	constrain("JobResult", "exit_status", object{"description": "Numeric exit status when available."})
 	constrainValue("JobResult", "exit_status", object{"minimum": 0, "maximum": 255})
 	constrain("Sample", "result", object{"description": "Original reported result, or null for probes and generated deadline failures."})
@@ -673,7 +675,7 @@ func document() object {
 	constrain("Sample", "tls_expires_at_ms", object{"description": "Earliest verified TLS certificate expiration in Unix milliseconds, or `null` when unverified or not HTTPS."})
 	constrain("Sample", "detail", object{"description": "Bounded diagnostic message for local, failed or skipped observations, or `null` when absent."})
 	constrain("ServerInfo", "uptime_ms", object{"description": "How long the server has been running, in milliseconds. The dashboard shows whole seconds.", "minimum": 0})
-	constrain("CheckDetail", "source", object{"description": "The assigned reporting source, or server for HTTP and TCP probes.", "pattern": "^[a-z0-9_-]+$", "maxLength": 128})
+	constrain("CheckDetail", "source", object{"description": "The assigned reporting source, or server for HTTP and TCP probes.", "pattern": identityPattern, "maxLength": ascii.MaxProtocolIdBytes})
 	constrain("CheckDetail", "report_within_ms", object{"description": "Maximum interval between reports in milliseconds, or null when disabled."})
 	constrain("CheckDetail", "success_within_ms", object{"description": "Maximum interval between successes in milliseconds, or null when disabled."})
 	for _, field := range []string{"report_within_ms", "success_within_ms"} {

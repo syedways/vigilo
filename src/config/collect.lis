@@ -2,6 +2,7 @@ import "go:errors"
 import "go:strings"
 
 import "agent"
+import "ascii"
 
 #[toml]
 struct CollectInput { source: string, checks: Map<string, Fields> }
@@ -18,7 +19,7 @@ fn validate_collection(input: CollectInput) -> Result<Config, error> {
   }
   let mut checks = Map.new<string, Collector>()
   for (id, fields) in input.checks {
-    if !agent.valid_report_id(id) {
+    if !ascii.valid_protocol_id(id) {
       return Err(errors.New("invalid local check ID"))
     }
     checks[id] = validate_collector(fields).wrap_err(f"collect.checks.{id}")?

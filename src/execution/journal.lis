@@ -2,6 +2,7 @@ import "go:database/sql"
 import "go:errors"
 
 import "agent"
+import "ascii"
 import "storage"
 
 // sqlite application id for the private execution journal (vigx).
@@ -103,7 +104,7 @@ pub fn reserve_with(
   defer tx.Rollback()
   if let Some(target) = destination {
     agent.validate_source(target.source)?
-    if !agent.valid_report_id(target.check) {
+    if !ascii.valid_protocol_id(target.check) {
       return Err(errors.New("invalid check destination"))
     }
     let mut full = false

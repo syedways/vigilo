@@ -77,15 +77,28 @@ fn batch_size_limit() {
 }
 
 #[test]
-fn rejects_invalid_job_fields() -> Result<(), error> {
+fn validates_job_field_boundaries() -> Result<(), error> {
   let mut valid = JobResult { .. }
   json.Unmarshal(SAMPLE.bytes(), &valid)?
-  validate_result(JobResult { exit_status: Some(255), ..valid })?
+  let longest = strings.Repeat("a", 128)
+  validate_result(
+    JobResult {
+      source: longest,
+      check: longest,
+      run_id: strings.Repeat("A.", 64),
+      stage: strings.Repeat("_", 64),
+      exit_status: Some(255),
+      ..valid,
+    },
+  )?
+  validate_result(JobResult { source: "_", check: "server", ..valid })?
   for invalid in [
     JobResult { source: "server", ..valid },
     JobResult { source: "Invalid", ..valid },
-    JobResult { source: strings.Repeat("a", 129), ..valid },
+    JobResult { source: longest + "a", ..valid },
     JobResult { check: "", ..valid },
+    JobResult { check: longest + "a", ..valid },
+    JobResult { check: "A.", ..valid },
     JobResult { check: "other/id", ..valid },
     JobResult { run_id: "bad id", ..valid },
     JobResult { run_id: strings.Repeat("1", 129), ..valid },

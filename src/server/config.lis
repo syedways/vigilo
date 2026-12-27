@@ -413,8 +413,10 @@ pub fn parse_check(
   let group = label(spec.group, "check group", MAX_GROUP_BYTES)?
   let link = parse_check_link(spec.link)?
   let (probe, timeout) = if spec.kind == Some("reported") {
-    if id.length() > 128 {
-      return Err(errors.New("reported check IDs must be at most 128 bytes"))
+    if id.length() > ascii.MAX_PROTOCOL_ID_BYTES {
+      return Err(errors.New(
+        f"reported check IDs must be at most {ascii.MAX_PROTOCOL_ID_BYTES} bytes",
+      ))
     }
     (parse_reported(spec, interval)?, 0 as time.Duration)
   } else {
