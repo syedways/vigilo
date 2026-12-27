@@ -10,6 +10,7 @@ import {
   type GroupMode,
   STATUS_GROUP_ORDER,
   checkGroup,
+  checkLabels,
   checkOutcomeLabel,
   checkOutcomeTone,
   configuredGroups,
@@ -32,15 +33,15 @@ type Row = {
 };
 type Table = { section: JSX.Element; body: Element; refresh: ReturnType<typeof limitList> };
 
-// Reattaching even the same link between pointerdown and pointerup cancels
-// native clicks. Leave surviving siblings connected when other rows move.
+// reattaching even the same link between pointerdown and pointerup cancels
+// native clicks. leave surviving siblings connected when other rows move.
 function arrange(parent: Element, children: Element[]) {
   const previous = Array.from(parent.children);
   const keep = new Set(children);
   for (const child of previous) if (!keep.has(child)) child.remove();
   let next = parent.firstElementChild;
   for (const [index, child] of children.entries()) {
-    // Earlier insertions can temporarily shift a row that keeps its index.
+    // earlier insertions can temporarily shift a row that keeps its index.
     if (child === next || child === previous[index]) next = child.nextElementSibling;
     else parent.insertBefore(child, next);
   }
@@ -111,13 +112,14 @@ export function groupRenderer(
     filters: { focused: string; query: string; status: CheckFilter; group: string; mode: GroupMode; sort: SortOrder },
   ) {
     const { query, status, group, mode, sort } = filters;
+    const label = checkLabels(state.checks);
     const visible = inventoryRows(state.checks, query, status, group, sort);
     const totals = groups.map(({ key, checks }) => {
       const healthy = checks.filter((check) => checkGroup(check) === "up").length;
       return [key, `${healthy} of ${checks.length} healthy`] as const;
     });
 
-    // Polls usually only change observations. Keep the tables, native disclosures
+    // polls usually only change observations. keep the tables, native disclosures
     // and pagination in place unless their membership, order or counts change.
     const nextLayout = JSON.stringify([
       mode,
@@ -130,7 +132,7 @@ export function groupRenderer(
       const selected = state.selection?.id === check.id;
       const row = rows.get(check.id) ?? createRow(check.id);
       const { element, link } = row;
-      setText(link, check.name);
+      setText(link, label(check));
       setText(row.group, check.group || "—");
       setText(row.kind, kindLabel(check.kind));
       if (row.external !== check.link) {

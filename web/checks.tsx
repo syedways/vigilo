@@ -9,6 +9,8 @@ import { type FetchPage, startLive } from "./live";
 import { h } from "./dom";
 import {
   type CheckDetail,
+  type CheckInfo,
+  checkLabels,
   bindDetail,
   createBindings,
   commitBindings,
@@ -103,10 +105,16 @@ export function initChecks(doc: Document = document, fetchFn: FetchPage = fetch)
     const now = Date.now();
     const expiry = detail?.latest?.tls_expires_at_ms;
     const tls = expiry != null ? formatTlsExpiry(expiry, now) : null;
-    const ids = new Set(detail?.guest?.services);
-    const services = ids.size
-      ? state.checks.filter((item) => ids.has(item.id)).map((item) => (item.id === source?.id ? source : item))
-      : [];
+    const services: CheckInfo[] = [];
+    if (detail?.guest) {
+      const ids = new Set(detail.guest.services);
+      const label = checkLabels(state.checks);
+      for (const item of state.checks) {
+        if (!ids.has(item.id)) continue;
+        const service = item.id === source?.id ? source : item;
+        services.push({ ...item, name: label(service), stale: service.stale, latest: service.latest });
+      }
+    }
     const pageState =
       selected?.cursor && samples.length < MAX_HISTORY_SAMPLES
         ? typeof page === "string"

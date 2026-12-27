@@ -251,6 +251,30 @@ describe("Checks dashboard", () => {
     expect(document.activeElement).toBe(primary);
   });
 
+  it("distinguishes repeated names even when a filter hides the other check", async () => {
+    using ui = createDomHarness("checks");
+    const first = tcp("edge-a", "Edge");
+    const second = tcp("edge-b", "Backup");
+    const live = ui.start(async () => status([first, second]));
+    await live.refresh();
+    const link = ui.get('[data-check-id="edge-a"] th > a');
+    link.focus();
+    expect(link.textContent).toBe("Edge");
+    second.name = first.name;
+    await live.refresh();
+    expect(link.textContent).toBe("Edge (edge-a)");
+    expect(ui.get('[data-check-id="edge-b"] th > a').textContent).toBe("Edge (edge-b)");
+    expect(document.activeElement).toBe(link);
+    ui.triggerPopState("/checks?q=edge-a");
+    expect(ui.main.querySelector('[data-check-id="edge-b"]')).toBeNull();
+    expect(link.textContent).toBe("Edge (edge-a)");
+    second.name = "Backup";
+    await live.refresh();
+    expect(ui.get('[data-check-id="edge-a"] th > a')).toBe(link);
+    expect(link.textContent).toBe("Edge");
+    expect(document.activeElement).toBe(link);
+  });
+
   it("keeps the middle row connected while duration sorting reverses its neighbours", async () => {
     using ui = createDomHarness("checks", "http://localhost/checks?sort=duration");
     const probes = ["a", "b", "c"].map((id, i) => ({ ...tcp(id), latest: { ...timeout(5), duration_ms: 3 - i } }));
@@ -261,7 +285,7 @@ describe("Checks dashboard", () => {
     const middle = ui.get('[data-check-id="b"]');
     const link = ui.get("a", middle);
     link.focus();
-    // Reattaching even the original node would interrupt the native click.
+    // reattaching even the original node would interrupt the native click.
     const changes: MutationRecord[] = [];
     const observer = new MutationObserver(records => changes.push(...records));
     observer.observe(middle.parentElement!, { childList: true });
@@ -292,7 +316,7 @@ describe("Checks dashboard", () => {
     const more = toggle();
     expect(more.textContent).toBe("Show more (2 need attention)");
     ui.triggerPopState("/checks?sort=name");
-    // A native click must still land on the same link if a poll finishes
+    // a native click must still land on the same link if a poll finishes
     // between pointerdown and pointerup, including a modified click.
     for (const [index, link] of [first, target].entries()) {
       link.focus();
@@ -556,8 +580,11 @@ describe("Checks dashboard", () => {
     expect(panel().textContent).toContain("Guest App.1 on host");
     expect(panel().textContent).toContain("runner running");
     expect(panel().textContent).toContain("Website Down");
+    dns.name = web.name;
     patch = { services: ["dns", "web"] };
     await live.refresh();
+    expect(ui.get('[data-check="dns"]', panel()).textContent).toBe("Website (dns)");
+    expect(ui.get('[data-check="web"]', panel()).textContent).toBe("Website (web)");
     const selected = document.getSelection()!;
     selected.selectAllChildren(ui.get('[data-check="dns"] + span', panel()));
     expect(selected.toString()).toBe("Down");
@@ -565,6 +592,7 @@ describe("Checks dashboard", () => {
     await live.refresh();
     expect(selected.toString()).toBe("Down");
     expect(panel().querySelector('[data-check="dns"] + span')!.contains(selected.anchorNode)).toBe(true);
+    dns.name = "DNS";
     patch = {};
     await live.refresh();
     expect(panel().querySelector('[data-check="dns"]')).toBeNull();
@@ -1064,7 +1092,7 @@ describe("Checks dashboard", () => {
     for (const latest of [up, down]) {
       check.latest = latest;
       await live.refresh();
-      expect(selection.toString()).toBe("Shared name");
+      expect(selection.toString()).toBe("Shared name (a)");
       expect(link().contains(selection.anchorNode)).toBe(true);
     }
     for (const index of [0, 1, 2, 3]) {

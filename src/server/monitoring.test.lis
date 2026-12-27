@@ -231,6 +231,16 @@ fn check_snapshot_reuses_selected_history_and_keeps_pending_checks() -> Result<(
   assert rendered.samples[2].status_code == "302"
   assert rendered.samples[2].detail == "unexpected redirect (HTTP 302)"
 
+  let repeated = CheckSnapshot {
+    checks: [first, CheckStatus { name: first.name, ..second }],
+    ..snapshot,
+  }
+  let page = checks_page(repeated, url.Values(Map.new()))
+  let assert [api, web] = page.checks
+  assert api.name == "API Health (api)"
+  assert web.name == "API Health (web)"
+  assert page.selected_name == api.name
+
   let selected = history.load(history.db, ctx, ["api"], Some("api"))?
   assert reads == 1
   assert selected.probes.get("api") == first.latest
