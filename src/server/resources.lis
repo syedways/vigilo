@@ -46,12 +46,17 @@ struct ResourceHistory {
   series: Slice<ResourceSeries>,
 }
 
-struct ResourceTarget { info: ResourceInfo, deadlines: storage.Deadlines }
+struct ResourceTarget {
+  info: ResourceInfo,
+  report_ms: int64,
+  success_ms: Option<int64>,
+}
 
 fn resource_target(id: string, check: Check) -> Option<ResourceTarget> {
   let Probe.Reported { source, collector, deadlines } = check.probe else {
     return None
   }
+  let report_ms = deadlines.report_ms?
   let scope = match collector {
     "systemd" if check.guest.is_some() => "guest",
     "systemd" => "service",
@@ -68,8 +73,7 @@ fn resource_target(id: string, check: Check) -> Option<ResourceTarget> {
     measurements: [],
     ..,
   }
-  if deadlines.report_ms.is_none() { return None }
-  Some(ResourceTarget { info, deadlines })
+  Some(ResourceTarget { info, report_ms, success_ms: deadlines.success_ms })
 }
 
 fn raw_measurement(metric: string, value: int64) -> Measurement {
@@ -225,7 +229,7 @@ fn resource_point(
   let Some(report) = current else {
     return ResourcePoint { at: None, measurements: [] }
   }
-  let mut measurements = Slice.make<Measurement>(0)
+  let mut measurements = Slice.new<Measurement>()
   match report.data {
     agent.ReportData.Systemd { unit, .. } => {
       if let Some(value) = unit.cpu_usage_ms {
@@ -283,17 +287,20 @@ fn resource_list(
     }
   }
   let readings = storage.latest_resources(h.db, ctx, ids)?
-  // A report can commit while the request waits for the database.
+  // a report can commit while the request waits for the database.
   let now = clock().UnixMilli()
   let resources = readings.map(|reading| {
     let target = targets[reading.id]
-    let (current, prior) = reading.at(now, target.deadlines)
-    let report_ms = target.deadlines.report_ms.unwrap_or(0)
-    let point = resource_point(current, prior, report_ms)
+    let deadlines = storage.Deadlines {
+      report_ms: Some(target.report_ms),
+      success_ms: target.success_ms,
+    }
+    let (current, prior) = reading.at(now, deadlines)
+    let point = resource_point(current, prior, target.report_ms)
     ResourceInfo {
       observed_at_ms: point.at,
       measurements: point.measurements,
-      stale: point.at.map_or(true, |at| now - at >= report_ms),
+      stale: point.at.map_or(true, |at| now - at >= target.report_ms),
       ..target.info,
     }
   })
@@ -312,7 +319,7 @@ impl ResourceSeries {
 
 fn series_for(points: Slice<ResourcePoint>) -> Slice<ResourceSeries> {
   let mut positions = Map.new<string, int>()
-  let mut series = Slice.make<mut ResourceSeries>(0)
+  let mut series = Slice.new<mut ResourceSeries>()
   for (bucket, point) in points.enumerate() {
     for item in point.measurements {
       let index = positions
@@ -355,11 +362,7 @@ fn resource_history(
       id,
       window,
       now,
-      |_, current, prior| resource_point(
-        current,
-        prior,
-        target.deadlines.report_ms.unwrap_or(0),
-      ),
+      |current, prior| resource_point(current, prior, target.report_ms),
     )
     .map_err(storage_unavailable)?
   let (step_ms, count) = window.resolution()

@@ -4,7 +4,7 @@ import spec from "../site/public/openapi.json";
 import { request } from "./fixtures";
 
 export { spec };
-// Reuse validators for nested reports common to several monitoring responses.
+// reuse validators for nested reports common to several monitoring responses.
 const ajv = new Ajv({ validateFormats: false, inlineRefs: false }).addKeyword("components");
 const validators = new Map<object, ReturnType<typeof ajv.compile>>();
 const responses = new Map(

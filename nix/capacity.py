@@ -298,7 +298,7 @@ def check_resources():
 
 
 def workload(db):
-    # Exercise the live registration and its predecessor in the seeded history.
+    # exercise the live registration and its predecessor in the seeded history.
     submit(list(resource_observations(now(), "current-resources")))
     check_resources()
     # round-trip one seeded result through the server's duplicate detection.
@@ -458,8 +458,8 @@ def downtime():
         measure()
         assert read(f"checks/{LOCAL[0]}/history")["samples"][0]["result"] == retry
         # duplicate reports exercise cleanup without adding new evidence.
-        # Each commit prunes up to 4096 samples and 256 local fingerprints.
-        # Bound retries by the backlog after the crash, including resources.
+        # each commit prunes up to 4096 samples and 256 local fingerprints.
+        # bound retries by the backlog after the crash, including resources.
         samples_left, runs_left = backlog(db)
         limit = max(math.ceil(samples_left / 4096), math.ceil(runs_left / 256))
         for attempts in range(1, limit + 1):

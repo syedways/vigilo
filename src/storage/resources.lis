@@ -37,7 +37,7 @@ impl ResourceReading {
     }
     if current.observed_at_ms > now { return (None, None) }
     if let Some(previous) = self.prior {
-      // A deadline may have just passed since the last background scan.
+      // a deadline may have passed since the last background scan.
       let cutoff = self.state.freshness(deadlines, now).local_cutoff(None)
       if previous.observed_at_ms >= retention_cutoff(now) && cutoff.map_or(
         true,
@@ -50,33 +50,33 @@ impl ResourceReading {
   }
 }
 
-// Two indexed seeks per bucket. Rates use adjacent reports, even if both
+// two indexed seeks per bucket. rates use adjacent reports, even if both
 // observations fell in the same bucket.
-const RESOURCE_PAIRS = "SELECT b.name, current.result, prior.result
+const RESOURCE_PAIRS = "SELECT current.result, prior.result
   FROM buckets AS b
   LEFT JOIN check_results AS current ON current.id = (
     SELECT id FROM check_results
-    WHERE check_name = b.name AND result IS NOT NULL
+    WHERE check_name = ?1 AND result IS NOT NULL
       AND checked_at_ms > b.since AND checked_at_ms <= b.until
     ORDER BY checked_at_ms DESC, id DESC LIMIT 1
   )
   LEFT JOIN check_results AS prior ON prior.id = (
     SELECT id FROM check_results
-    WHERE check_name = b.name AND result IS NOT NULL AND current.id IS NOT NULL
-      AND checked_at_ms >= ? AND checked_at_ms <= b.until
+    WHERE check_name = ?1 AND result IS NOT NULL AND current.id IS NOT NULL
+      AND checked_at_ms >= ?5 AND checked_at_ms <= b.until
     ORDER BY checked_at_ms DESC, id DESC LIMIT 1 OFFSET 1
   )
   ORDER BY b.position"
 
-const RESOURCE_BUCKETS = "WITH RECURSIVE buckets(position,name,since,until) AS (
-  SELECT 0, ?1, ?2, ?2 + ?3
+const RESOURCE_BUCKETS = "WITH RECURSIVE buckets(position,since,until) AS (
+  SELECT 0, ?2, ?2 + ?3
   UNION ALL
-  SELECT position + 1, name, until, until + ?3 FROM buckets WHERE position + 1 < ?4
+  SELECT position + 1, until, until + ?3 FROM buckets WHERE position + 1 < ?4
 )"
 
-// Registrations resolve ties and reset the current observation after a
-// pause. Keep that decision even after raw history expires. The indexed
-// predecessor cannot cross the contact cutoff. Apply time bounds after the read.
+// registrations resolve ties and reset observations after a pause, even
+// after raw history expires. keep the predecessor after the contact cutoff
+// and apply time bounds after the read.
 const RESOURCE_LATEST = "SELECT names.value, job.latest, prior.result,
     coalesce(job.registered_at_ms, 0), job.last_success_at_ms
   FROM json_each(?1) AS names
@@ -127,10 +127,9 @@ pub fn resource_series<T>(
   check: string,
   window: ResourceWindow,
   now: int64,
-  project: fn(string, Option<agent.Report>, Option<agent.Report>) -> T,
+  project: fn(Option<agent.Report>, Option<agent.Report>) -> T,
 ) -> Result<Slice<T>, error> {
   let (step, count) = window.resolution()
-  let mut name = ""
   let mut current = zero<sql.Null<string>>()
   let mut prior = zero<sql.Null<string>>()
   read_resource_rows(
@@ -140,8 +139,8 @@ pub fn resource_series<T>(
     [check, now - step * (count as int64), step, count, retention_cutoff(now)],
     count,
     |row| {
-      row.Scan(&name, &current, &prior)?
-      Ok(project(name, decode_result(current)?, decode_result(prior)?))
+      row.Scan(&current, &prior)?
+      Ok(project(decode_result(current)?, decode_result(prior)?))
     },
   )
 }

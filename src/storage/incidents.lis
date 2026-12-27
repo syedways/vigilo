@@ -800,7 +800,7 @@ pub fn export_transitions(
     limit,
   )?
   defer rows.Close()
-  let mut items = Slice.make<IncidentTransition>(0)
+  let mut items = Slice.new<IncidentTransition>()
   while rows.Next() {
     let (_, item) = scan_transition(rows)?
     items = items.append(item)
