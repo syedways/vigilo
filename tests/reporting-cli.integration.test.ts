@@ -22,8 +22,10 @@ it("parses observation times as positive decimal milliseconds", () => {
 
 it("records measured zero separately from an omitted job duration", () => {
   const report = ["report", "--source", "nas", "--check", "restore", "--outcome", "skipped"];
-  expect(JSON.parse(runVigilo(report).stdout)).not.toHaveProperty("duration_ms");
-  expect(JSON.parse(runVigilo([...report, "--duration-ms", "0"]).stdout).duration_ms).toBe(0);
+  const omitted: unknown = JSON.parse(runVigilo(report).stdout);
+  const measured: unknown = JSON.parse(runVigilo([...report, "--duration-ms", "0"]).stdout);
+  expect(omitted).not.toHaveProperty("duration_ms");
+  expect(measured).toHaveProperty("duration_ms", 0);
   for (const value of ["", "-1", "1.5", "0x10"]) {
     expect(runVigilo([...report, "--duration-ms", value], 1).stdout).toBe("");
   }
