@@ -12,18 +12,19 @@ export async function refreshWebAssets(root: string, build: () => Promise<Readon
     return hashes;
   }
 
-  // capture inputs before bundling so edits during a build force another pass.
-  const inputs = snapshot(["tools/build-web.ts", ...files("web/**/*.{ts,tsx,css,js,mjs,cjs,json,lock}")]);
+  // capture file versions before hashing so we also detect edits during the marker read.
+  const sources = ["tools/build-web.ts", ...files("web/**/*.{ts,tsx,css,js,mjs,cjs,json,lock}")];
+  const versions = sources.map((path) => {
+    const file = join(root, path);
+    return { file, before: statSync(file, { bigint: true }) };
+  });
+  const inputs = snapshot(sources);
   const outputs = () => snapshot(files("assets/dist/*"));
   const state = (assets: Map<string, string>) => Bun.SHA256.hash(JSON.stringify([...inputs, ...assets]), "hex");
   const previous = Bun.file(join(root, "target/.dev-web"));
   if ((await previous.exists()) && (await previous.text()) === state(outputs())) return;
 
   await Bun.write(previous, "");
-  const versions = Array.from(inputs.keys(), (path) => {
-    const file = join(root, path);
-    return { file, before: statSync(file, { bigint: true }) };
-  });
   const emitted = await build();
 
   // an earlier output can change while the bundler is writing the remaining files.

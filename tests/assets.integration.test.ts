@@ -1,5 +1,6 @@
 import { $ } from "bun";
 import { describe, expect, it } from "bun:test";
+import { renameSync } from "node:fs";
 import { readFile, rename, unlink, utimes } from "node:fs/promises";
 import { join } from "node:path";
 import { gzipSync } from "node:zlib";
@@ -27,13 +28,22 @@ describe("Embedded dashboard assets", () => {
     };
     const refresh = () => refreshWebAssets(dir.path, build);
 
+    // replace the source before the first asynchronous marker read resumes.
+    const replacement = join(dir.path, "replacement");
+    await Bun.write(replacement, "draft");
+    const pending = refresh();
+    renameSync(replacement, source);
+    await pending;
+    expect(await Bun.file(asset).text()).toBe("draft");
+    await Bun.write(source, "first");
     await refresh();
+    expect(await Bun.file(asset).text()).toBe("first");
+
     await Bun.write(join(dir.path, "src/main.lis"), "changed");
     await Bun.write(join(dir.path, "vigilo.dev.toml"), "changed");
     await refresh();
-    expect(builds).toBe(1);
+    expect(builds).toBe(2);
 
-    const replacement = join(dir.path, "replacement");
     await Bun.write(replacement, "later");
     await utimes(replacement, 0, 0);
     await rename(replacement, source);
