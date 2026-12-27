@@ -1,7 +1,5 @@
 import "go:context"
-import "go:crypto/sha256"
 import "go:database/sql"
-import "go:encoding/hex"
 import "go:errors"
 import "go:os"
 import "go:os/exec"
@@ -9,7 +7,7 @@ import "go:strings"
 import "go:syscall"
 import "go:time"
 
-import "agent"
+import "config"
 import "execution"
 
 // the supervisor never opens a reporter-owned database as root. pass only the
@@ -19,17 +17,16 @@ fn enqueue(
   source: string,
   payload: string,
 ) -> Result<(), error> {
-  agent.validate_source(source)?
-  let digest = sha256.Sum256(source.bytes()).to_slice()
-  let (uid, gid) = account_ids("vigilo-r-" + hex.EncodeToString(digest[..8]))?
+  let reporter = config.reporter_for(source)?
+  let (uid, gid) = account_ids(reporter.account)?
   let mut child = exec.CommandContext(
     ctx,
     os.Executable()?,
     "collect",
     "--source",
-    source,
+    reporter.source,
     "--queue",
-    f"/var/lib/vigilo-reports-{source}/queue.db",
+    reporter.queue,
   )
   child.Env = []
   child.Dir = "/"

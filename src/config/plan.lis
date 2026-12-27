@@ -1,3 +1,5 @@
+import "go:crypto/sha256"
+import "go:encoding/hex"
 import "go:errors"
 import "go:github.com/pelletier/go-toml/v2"
 import "go:path/filepath"
@@ -44,6 +46,31 @@ pub struct Plan {
   pub scripts: Map<string, Script>,
   expectations: Fields,
   pub checks: Map<string, server.Check>,
+}
+
+// installed units and credential-free forwarding must use the same queue owner.
+pub struct Reporter {
+  pub source: string,
+  pub account: string,
+  pub state_directory: string,
+  pub queue: string,
+  pub unit_prefix: string,
+}
+
+pub fn reporter_for(source: string) -> Result<Reporter, error> {
+  agent.validate_source(source)?
+  let hash = sha256.Sum256(source.bytes()).to_slice()
+  let suffix = hex.EncodeToString(hash[..8])
+  let state_directory = f"vigilo-reports-{source}"
+  Ok(
+    Reporter {
+      source,
+      account: f"vigilo-r-{suffix}",
+      state_directory,
+      queue: f"/var/lib/{state_directory}/queue.db",
+      unit_prefix: f"vigilo-{suffix}-",
+    },
+  )
 }
 
 fn local_plan(input: SectionsInput, fields: Fields) -> Result<Plan, error> {

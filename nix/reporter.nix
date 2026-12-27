@@ -59,12 +59,18 @@ let
       };
     };
   };
-  account = source: (reporterNames source).account;
+  names = lib.mapAttrs (source: _: reporterNames source) cfg;
   units =
     source: sender:
     let
-      inherit (reporterNames source) delivery collect record;
-      user = account source;
+      inherit (names.${source})
+        account
+        state
+        queue
+        delivery
+        collect
+        record
+        ;
       configFile = checkedConfig collect sender {
         collect = {
           inherit source;
@@ -72,11 +78,10 @@ let
         };
       };
       needsFilesystem = lib.any (check: check.collector != "systemd") (builtins.attrValues sender.checks);
-      state = "vigilo-reports-${source}";
       common = {
         Type = "oneshot";
-        User = user;
-        Group = user;
+        User = account;
+        Group = account;
         StateDirectory = state;
         StateDirectoryMode = "0700";
         UMask = "0077";
@@ -106,7 +111,7 @@ let
             "--source"
             source
             "--queue"
-            "/var/lib/${state}/queue.db"
+            queue
           ]
         );
       job =
@@ -199,21 +204,21 @@ in
       message = "Vigilo reporters require valid source IDs and distinct job and local check IDs";
     }) cfg;
     users.users = lib.mapAttrs' (
-      source: _:
-      lib.nameValuePair (account source) {
+      _: identity:
+      lib.nameValuePair identity.account {
         isSystemUser = true;
-        group = account source;
+        group = identity.account;
       }
-    ) cfg;
-    users.groups = lib.mapAttrs' (source: _: lib.nameValuePair (account source) { }) cfg;
+    ) names;
+    users.groups = lib.mapAttrs' (_: identity: lib.nameValuePair identity.account { }) names;
     systemd = lib.mkMerge (
       (lib.mapAttrsToList units cfg)
       ++ [
         {
           # a script can finish before the delivery timer starts for the first time
           tmpfiles.rules = lib.mapAttrsToList (
-            source: _: "d /var/lib/vigilo-reports-${source} 0700 ${account source} ${account source} -"
-          ) cfg;
+            _: identity: "d ${identity.directory} 0700 ${identity.account} ${identity.account} -"
+          ) names;
         }
       ]
     );

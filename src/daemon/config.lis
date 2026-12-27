@@ -180,7 +180,7 @@ fn systemd_units(args: Slice<string>) -> Result<(), error> {
     (local, Some(pin))
   }
   let files = units.render(checked, os.Executable()?, path, revision)?
-  let changes = units.reconcile(root.*, checked.source, files, apply.*)?
+  let changes = units.reconcile(root.*, files, apply.*)?
   let data = json.Marshal(changes)?
   output(data as string, Ok(()))
 }

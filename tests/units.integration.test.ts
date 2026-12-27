@@ -39,8 +39,15 @@ it("previews, installs and reconciles only owned systemd resources", async () =>
   expect((await stat(delivery)).ino).toBe(installed.ino);
   expect(await readFile(delivery, "utf8")).toContain("LoadCredential=token:/run/secrets/vigilo-nas");
   for (const { path } of preview) {
+    const body = await readFile(join(dir.path, path), "utf8");
     if (!path.endsWith("deliver.service"))
-      expect(await readFile(join(dir.path, path), "utf8")).not.toMatch(/secrets|example\.org|--token/);
+      expect(body).not.toMatch(/secrets|example\.org|--token/);
+    if (path.endsWith(".service")) {
+      expect(path).toStartWith("vigilo-047de0f543c7e359-");
+      expect(body).toContain("User=vigilo-r-047de0f543c7e359\nGroup=vigilo-r-047de0f543c7e359\n");
+      expect(body).toContain("StateDirectory=vigilo-reports-nas\n");
+      expect(body).toContain("--source nas --queue /var/lib/vigilo-reports-nas/queue.db");
+    }
   }
   const hook = await readFile(unit("nas-backup.conf"), "utf8");
   expect(hook).toContain("@success.service");

@@ -139,6 +139,7 @@ let
     }).config.systemd;
   timer = scheduled.timers.vigilo-check-ready.timerConfig;
   check = scheduled.services.vigilo-check-ready;
+  delivery = scheduled.services.vigilo-deliver-nas.serviceConfig;
   rejects =
     id: cfg:
     let
@@ -174,6 +175,13 @@ assert lib.assertMsg (
 assert lib.assertMsg (
   check.onSuccess == [ plan.summary.nas.units.delivery.service ] && check.onFailure == check.onSuccess
 ) "A completed script check must trigger its source's delivery service";
+assert lib.assertMsg (
+  delivery.User == "vigilo-r-047de0f543c7e359"
+  && delivery.Group == delivery.User
+  && delivery.StateDirectory == "vigilo-reports-nas"
+  && lib.hasInfix "--source nas --queue /var/lib/vigilo-reports-nas/queue.db" delivery.ExecStart
+  && builtins.elem "d /var/lib/vigilo-reports-nas 0700 ${delivery.User} ${delivery.Group} -" scheduled.tmpfiles.rules
+) "The reporter and script supervisor must agree on the queue and its owner";
 assert lib.assertMsg (
   !conflicts {
     local = {
