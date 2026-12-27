@@ -276,7 +276,7 @@ fn dispatch_plan_for_check(
     ) else {
       continue
     }
-    if !cfg.matches(check_id, check.group) { continue }
+    if !cfg.selection.matches(check_id, check.group) { continue }
     notifications = notifications.append(
       storage.NotificationRule {
         destination: id,
@@ -293,7 +293,7 @@ fn dispatch_plan_for_check(
     let Some(cfg) = settings.automations.get(id) else {
       continue
     }
-    if !cfg.matches(check_id) { continue }
+    if !cfg.checks.contains(check_id) { continue }
     automations = automations.append(
       storage.AutomationRule { automation_name: id, automation_kind: cfg.kind },
     )

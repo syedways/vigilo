@@ -115,9 +115,10 @@ fn incident_policy_dependencies_silences_and_scopes_validate() -> Result<(), err
   assert silence.is_active(start)
   assert !silence.is_active(end)
   assert silence.is_expired(end)
-  assert silence.matches("api", None)
-  assert silence.matches("other", Some("core"))
-  assert !silence.matches("other", Some("edge"))
+  assert silence.selection.matches("api", None)
+  assert silence.selection.matches("api", Some("edge"))
+  assert silence.selection.matches("other", Some("core"))
+  assert !silence.selection.matches("other", Some("edge"))
 
   let default_scopes = parse_read_scopes(None)?
   assert default_scopes.equals([ReadScope.Monitoring])
@@ -148,6 +149,75 @@ fn probe_configuration_reports_the_first_applicable_error() -> Result<(), error>
     let assert Err(err) = parse_check("probe", spec, defaults)
     assert err.Error() == message
   }
+  Ok(())
+}
+
+#[test]
+fn targeting_preserves_group_only_rules_and_field_errors() -> Result<(), error> {
+  let mut checks = Map.new<string, Check>()
+  checks["api"] = api_tcp_check()
+  let groups = Some([" zone ", "core"])
+  let silence_spec = SilenceSpec {
+    ends_at: Some("2026-12-16T11:00:00Z"),
+    groups,
+    ..,
+  }
+  let silence = parse_silence("deploy", silence_spec, checks)?
+  assert silence.selection.groups.equals(["core", "zone"])
+  assert !silence.selection.matches("api", None)
+  assert silence.selection.matches("api", Some("zone"))
+  let actions = default_action_settings()
+  let spec = NotificationSpec {
+    kind: Some("webhook"),
+    url: Some("https://example.test/"),
+    method: Some("POST"),
+    groups,
+    ..,
+  }
+  let hook = parse_notification("ops", spec, actions, checks)?
+  assert !hook.selection.matches("api", None)
+  assert hook.selection.matches("api", Some("zone"))
+  let all = NotificationSpec { checks: Some([]), groups: Some([]), ..spec }
+  let any = parse_notification("ops", all, actions, checks)?
+  assert any.selection.matches("other", None)
+  let implicit = parse_notification(
+    "ops",
+    NotificationSpec { groups: None, ..spec },
+    actions,
+    checks,
+  )?
+  let settings = |rule| Config {
+    auth: AuthConfig.Disabled,
+    notifications: Map.from([("ops", rule)]),
+    ..,
+  }
+  assert equal_action_config(settings(implicit), settings(any))
+  assert !equal_action_config(settings(implicit), settings(hook))
+
+  let duplicates = Some(["core", " core "])
+  let invalid = SilenceSpec { groups: duplicates, ..silence_spec }
+  let assert Err(repeated) = parse_silence("deploy", invalid, checks)
+  assert repeated.Error() == "silence deploy groups must not contain duplicates"
+  let unknown = NotificationSpec {
+    checks: Some(["missing"]),
+    groups: duplicates,
+    ..spec,
+  }
+  let assert Err(bad_check) = parse_notification(
+    "ops",
+    unknown,
+    actions,
+    checks,
+  )
+  assert bad_check.Error() ==
+  "notification ops references unknown check missing"
+  let blank = NotificationSpec { groups: Some([" "]), ..spec }
+  let assert Err(bad_group) = parse_notification("ops", blank, actions, checks)
+  assert bad_group.Error() ==
+  "notification group must be nonempty and contain no newline or NUL"
+  let empty = AutomationSpec { checks: Some([]), .. }
+  let assert Err(required) = parse_automation("wake", empty, actions, checks)
+  assert required.Error() == "automation wake checks must not be empty"
   Ok(())
 }
 
@@ -215,7 +285,7 @@ fn action_settings_notifications_and_automations_validate() -> Result<(), error>
     checks,
   )?
   assert ntfy.kind() == "ntfy"
-  assert ntfy.matches("api", Some("core"))
+  assert ntfy.selection.matches("api", Some("core"))
   let assert [storage.EventKind.Open, storage.EventKind.Recover] = ntfy.events
 
   let mut hdrs = Map.new<string, string>()
@@ -257,8 +327,8 @@ fn action_settings_notifications_and_automations_validate() -> Result<(), error>
     checks,
   )?
   assert hook.kind() == "webhook"
-  assert hook.matches("api", None)
-  assert !hook.matches("other", None)
+  assert hook.selection.matches("api", None)
+  assert !hook.selection.matches("other", None)
   let assert [storage.EventKind.Open, storage.EventKind.Reminder] = hook.events
 
   // query_secrets cannot collide with existing query parameters on url.
@@ -297,8 +367,7 @@ fn action_settings_notifications_and_automations_validate() -> Result<(), error>
     actions,
     checks,
   )?
-  assert automation.matches("api")
-  assert !automation.matches("other")
+  assert automation.checks.equals(["api"])
   Ok(())
 }
 

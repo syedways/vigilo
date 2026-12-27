@@ -666,7 +666,7 @@ fn incident_defaults_silences_and_scoped_readers_parse_strictly() {
   assert api.incident.reminder_interval.is_none()
   assert api.depends_on.equals(["gw"])
   let assert Some(maint) = settings.silences.get("maint")
-  assert maint.checks.equals(["api"])
+  assert maint.selection.checks.equals(["api"])
   assert maint.reason == Some("Upgrade")
   let assert Some(ops) = settings.readers.get("ops")
   assert ops.tokens.primary == secrets.Source.Credential("ops-cur")

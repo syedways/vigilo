@@ -227,7 +227,7 @@ fn ordered_silences_use_the_first_active_match_at_observation_time() -> Result<(
   silences["zone"] = Silence { id: "zone", ends_at_ms: 30, .. }
   silences["deploy"] = Silence {
     id: "deploy",
-    checks: ["api"],
+    selection: CheckSelection { checks: ["api"], .. },
     starts_at_ms: Some(10),
     ends_at_ms: 20,
     ..,

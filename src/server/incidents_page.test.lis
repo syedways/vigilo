@@ -161,8 +161,7 @@ fn reader_scopes_enforce_403_and_allow_matching_scopes() -> Result<(), error> {
     id: "maint",
     starts_at_ms: Some(1000),
     ends_at_ms: 9999999999999,
-    checks: ["api"],
-    groups: [],
+    selection: CheckSelection { checks: ["api"], groups: [] },
     reason: Some("Deploy"),
   }
   let snapshot = AccessSnapshot {
@@ -266,8 +265,7 @@ fn incidents_page_renders_incidents_transitions_silences_and_404() -> Result<(),
     id: "maint",
     starts_at_ms: Some(1700000000000),
     ends_at_ms: 1700003600000,
-    checks: ["api"],
-    groups: [],
+    selection: CheckSelection { checks: ["api"], groups: [] },
     reason: Some("Maintenance window"),
   }
   let dir = os.MkdirTemp("", "vigilo-monitoring-")?
