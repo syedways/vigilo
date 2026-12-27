@@ -18,12 +18,23 @@ it("matches all monitoring examples to their OpenAPI schemas", () => {
   }
 });
 
-it("keeps incident evidence constraints aligned with samples and configuration limits", () => {
+it("enforces evidence and configuration limits in the published schemas", () => {
   const schemas = spec.components.schemas;
-  for (const { properties } of [schemas.IncidentInfo, schemas.IncidentTransitionInfo, schemas.CheckIncidentInfo]) {
-    for (const field of ["reason", "detail", "status_code"] as const) {
-      expect(properties[field].anyOf).toEqual(schemas.Sample.properties[field].anyOf);
+  const detailed = [schemas.Sample, schemas.IncidentInfo, schemas.IncidentTransitionInfo, schemas.CheckIncidentInfo];
+  for (const { properties } of [...detailed, schemas.SampleSummary]) {
+    for (const reason of [
+      null, "dns", "connect", "tls", "timeout", "unexpected_response", "error", "job_failed",
+      "local_unhealthy", "local_unavailable", "missing_report", "stale_success",
+    ]) {
+      validate(properties.reason, reason);
     }
+    validate(properties.reason, "unknown_reason", false);
+    for (const code of [null, 100, 999]) validate(properties.status_code, code);
+    for (const code of [99, 1000, 200.5]) validate(properties.status_code, code, false);
+  }
+  for (const { properties } of detailed) {
+    for (const detail of [null, "x", "x".repeat(256)]) validate(properties.detail, detail);
+    for (const detail of ["", "x".repeat(257)]) validate(properties.detail, detail, false);
   }
   for (const field of ["failure_threshold", "recovery_threshold"] as const) {
     expect(schemas.CheckDetail.properties[field]).toMatchObject({ minimum: 1, maximum: 1000 });

@@ -19,8 +19,8 @@ const headings = allHeadings.filter((h) => h.slug);
 
 {headings.length > 0 && (
   <div data-slot="toc" data-nb-toc class={cn("toc-container", className)} {...attrs}>
-    <h2 class="mb-2 text-sm font-semibold text-foreground">On this page</h2>
-    <nav aria-label="Table of contents" class="relative">
+    <h2 id="nb-toc-heading" class="mb-2 text-sm font-semibold text-foreground">On this page</h2>
+    <nav aria-labelledby="nb-toc-heading" class="relative">
       <svg
         data-nb-toc-rail
         aria-hidden="true"

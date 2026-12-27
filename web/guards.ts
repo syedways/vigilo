@@ -16,6 +16,7 @@ export function list<T>(valid: Guard<T>): Guard<T[]> {
   return (value): value is T[] => Array.isArray(value) && value.every(valid);
 }
 
+/* @__NO_SIDE_EFFECTS__ */
 export function nullable<T>(valid: Guard<T>): Guard<T | null> {
   return (value): value is T | null => value === null || valid(value);
 }

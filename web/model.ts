@@ -157,6 +157,21 @@ export function reasonLabel(reason?: string | null): string {
   return isReason(reason) ? REASON_LABELS[reason] : (reason ?? "");
 }
 
+// the reason and status are already visible alongside this field.
+export function probeDetail({
+  reason,
+  status_code,
+  detail,
+}: {
+  reason: string | null;
+  status_code: number | null;
+  detail: string | null;
+}) {
+  return reason === "unexpected_response" && status_code !== null && detail === `unexpected HTTP status ${status_code}`
+    ? null
+    : detail;
+}
+
 function label(value: unknown, bytes: number): value is string {
   // match Go's strings.TrimSpace, which preserves U+FEFF and trims U+0085.
   return boundedText(value, bytes) && !/^\p{White_Space}|\p{White_Space}$|[\r\n]/u.test(value);
@@ -759,9 +774,10 @@ export function configuredGroups(checks: readonly CheckInfo[]) {
   const buckets = new Map<string, { key: string; label: string; checks: CheckInfo[] }>();
   for (const check of checks) {
     const key = groupKey(check.group);
-    const label = check.group ?? "Ungrouped";
     let bucket = buckets.get(key);
     if (!bucket) {
+      // Keep literal names distinct from the two built-in choices, even in a filtered list.
+      const label = check.group?.replace(/^(ungrouped|all\s+groups|group “.*”)$/i, "Group “$&”") ?? "Ungrouped";
       bucket = { key, label, checks: [] };
       buckets.set(key, bucket);
     }

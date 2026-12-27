@@ -7,14 +7,14 @@ import {
 } from "../../web/model";
 import { nonnegative, record, timestamp } from "../../web/guards";
 import {
-  MAX_BACKOFF_MS, POLL_INTERVAL_MS, STALE_AFTER_MS, currentUptimeMs, deriveConnectionState, freezeUptimeClock,
+  currentUptimeMs, deriveConnectionState, freezeUptimeClock,
   nextBackoffMs, selectStatusMessage, syncUptimeClock,
 } from "../../web/connection";
 import {
   buildAvailabilitySlots, buildLatencySeries, latencyStats, mergeHistorySamples, niceScaleMax, summarizeSamples,
 } from "../../web/history";
 import { policy, reportedPolicy, sampleDefaults, server } from "./fixtures";
-import { api, inventory, now, queue } from "./inventory";
+import { api, db, inventory, now, queue } from "./inventory";
 
 describe("Monitoring responses", () => {
   it("distinguishes objects, safe counters and signed dates at their limits", () => {
@@ -44,13 +44,15 @@ describe("Monitoring responses", () => {
 
   it("checks startup grace and heartbeat ages at millisecond boundaries", () => {
     const status = { captured_at_ms: 2000, server, checks: [], agents: [] };
-    for (const [uptime_ms, startup_grace_ms] of [[60_000, 10_000], [10_000, 60_000], [10, 10], [0, 0]] as const) {
-      for (const in_startup_grace of [true, false]) {
-        const info = { started_at_ms: 0, uptime_ms, startup_grace_ms, in_startup_grace };
-        expect(isStatus({ ...status, server: info })).toBe(
-          uptime_ms === startup_grace_ms || in_startup_grace === (uptime_ms < startup_grace_ms),
-        );
-      }
+    // the server can cross the deadline within the millisecond the API reports.
+    for (const [uptime_ms, startup_grace_ms, in_startup_grace, valid] of [
+      [9, 10, true, true], [9, 10, false, false],
+      [10, 10, true, true], [10, 10, false, true],
+      [11, 10, true, false], [11, 10, false, true],
+      [0, 0, true, true], [0, 0, false, true],
+    ] as const) {
+      const info = { started_at_ms: 0, uptime_ms, startup_grace_ms, in_startup_grace };
+      expect(isStatus({ ...status, server: info })).toBe(valid);
     }
     // uptime uses the monotonic clock even when the wall clock moved backward.
     expect(isStatus({ ...status, server: { ...server, started_at_ms: 3000 } })).toBe(true);
@@ -221,13 +223,15 @@ describe("Inventory", () => {
     const groups = configuredGroups(checks);
     expect(groups.map(g => g.key)).toEqual(["group:Storage", "group:Web", UNGROUPED_KEY]);
     expect(groups.map(g => g.label)).toEqual(["Storage", "Web", "Ungrouped"]);
-    const reserved = ["all", "__ungrouped__", null].map(group => ({ ...api, group }));
-    expect(configuredGroups(reserved)).toHaveLength(3);
-    for (const { key } of configuredGroups(reserved)) {
-      expect(filterChecks(reserved, "", "all", key)).toHaveLength(1);
-    }
+    const reserved = [{ ...api, group: "all" }, { ...db, group: "__ungrouped__" }, queue];
+    const ids = (key: string) => filterChecks(reserved, "", "all", key).map(c => c.id);
+    expect(ids("all")).toEqual(["api", "db", "queue"]);
+    expect(ids("group:all")).toEqual(["api"]);
+    expect(ids("group:__ungrouped__")).toEqual(["db"]);
+    expect(ids("__ungrouped__")).toEqual(["queue"]);
+    expect(configuredGroups(reserved).map(g => g.key).sort()).toEqual(["__ungrouped__", "group:__ungrouped__", "group:all"]);
     expect(filterAgents(agents, "nuc", "online").map(agent => agent.name)).toEqual(["nuc"]);
-    expect(filterChecks(checks, "", "attention")).toHaveLength(2);
+    expect(filterChecks(checks, "", "attention").map(c => c.id)).toEqual(["api", "db"]);
     expect(inventoryRows(checks, "", "all", "all", "name").map(c => c.id)).toEqual(["db", "api", "queue"]);
     expect(inventoryRows(checks, "", "all", "all", "duration").map(c => c.id)).toEqual(["api", "db", "queue"]);
   });
@@ -266,18 +270,17 @@ describe("History", () => {
   const down = { ...up, checked_at_ms: 1000, duration_ms: 20, outcome: "down", reason: "timeout" } satisfies Sample;
 
   it("deduplicates overlapping pages without dropping identical observations", () => {
-    const merged = mergeHistorySamples([up], [{ ...up }, down]);
-    expect(merged).toEqual([up, down]);
-    const probes = [up, up];
-    for (const pages of [[probes, merged], [merged, probes], [probes, probes, merged]]) {
-      const all = mergeHistorySamples(...pages);
-      expect(all.length).toBe(3);
-      expect(summarizeSamples(all).availabilityPct).toBeCloseTo(200 / 3);
-    }
+    const page = [{ ...up }, down];
+    const probes = [up, { ...up }];
+    expect(mergeHistorySamples([up], page)).toEqual([up, down]);
+    expect(mergeHistorySamples(probes, page)).toEqual([up, up, down]);
+    expect(mergeHistorySamples(page, probes)).toEqual([up, down, up]);
+    expect(mergeHistorySamples(probes, probes, page)).toEqual([up, up, down]);
   });
 
   it("summarizes ties, empty histories and mixed availability buckets", () => {
     expect(summarizeSamples([])).toMatchObject({ total: 0, availabilityPct: null });
+    expect(summarizeSamples([{ ...up, outcome: "skipped" }])).toMatchObject({ total: 0, down: 0, availabilityPct: null });
     expect(latencyStats([])).toBeNull();
     const tied = summarizeSamples([{ ...up, duration_ms: 42 }, up]);
     expect(latencyStats(tied.chronological)).toEqual({ medianMs: 26, p95Ms: 42 });
@@ -335,9 +338,11 @@ describe("Live status", () => {
 
   it("caps exponential backoff and flags stale data", () => {
     expect([0, 1, 2, 3, 4, 5].map(nextBackoffMs)).toEqual([
-      POLL_INTERVAL_MS, 10_000, 20_000, 40_000, MAX_BACKOFF_MS, MAX_BACKOFF_MS,
+      5_000, 10_000, 20_000, 40_000, 60_000, 60_000,
     ]);
-    expect(deriveConnectionState({ paused: false, conn: "live", sinceMs: 1000, nowMs: 1000 + STALE_AFTER_MS + 1 })).toBe("stale");
+    const live = { paused: false, conn: "live", sinceMs: 1000 } as const;
+    expect(deriveConnectionState({ ...live, nowMs: 31_000 })).toBe("live");
+    expect(deriveConnectionState({ ...live, nowMs: 31_001 })).toBe("stale");
     expect(selectStatusMessage("stale", 0).banner).toContain("fresh data");
   });
 });

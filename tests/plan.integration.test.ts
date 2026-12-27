@@ -58,27 +58,29 @@ it("rejects ambiguous declarations and invalid schedules without reading secrets
   await using fixture = await temporaryDirectory();
   const file = join(fixture.path, "invalid.toml");
   const service = "[checks.web]\nservice = 'web.service'\n";
-  for (const bad of [
-    "[checks.x]\ncommand = ['/bin/check']\nreport_within = '5m'",
-    service + "mount = '/private'",
-    service + "command = ['/private']",
-    service + "max_age = '10m'",
-    service + "failure_threshold = 0",
-    service + "id = 'local-copy'\n[checks.copy]\nfile = '/x'",
-    "[source]\ninterval = '5m'\n" + service,
-    "[source]\nid = '_type'\n" + service,
-    "[source]\nid = 'server'\n" + service,
-    "[source]\ntoken_file = '/private'\n" + service,
-    "[source]\nserver_url = 'http://remote'\ntoken_file = '/private'\n" + service,
-    "[jobs.x]\nunit = 'backup@east@.service'\ninterval = '1h'\nreport_within = '2h'",
-    "[jobs.x]\nunit = 'x@.service'\ninterval = '1h'\nreport_within = '2h'",
-    "[jobs.x]\nunit = 'x.service'\ninterval = '2h'\nreport_within = '1h'",
-    "[jobs.x]\nunit = 'x.service'\ninterval = '2h'",
-  ]) {
+  const job = "[jobs.x]\nunit = 'x.service'\ninterval = '2h'";
+  for (const [bad, diagnostic] of [
+    ["[checks.x]\ncommand = ['/bin/check']\nreport_within = '5m'", "script report_within must exceed interval"],
+    [service + "mount = '/private'", "select one of service, file, mount or command"],
+    [service + "command = ['/private']", "select one of service, file, mount or command"],
+    [service + "max_age = '10m'", "invalid collector settings"],
+    [service + "failure_threshold = 0", "failure_threshold must be between"],
+    [service + "id = 'local-copy'\n[checks.copy]\nfile = '/x'", "duplicate check ID local-copy"],
+    ["[source]\ninterval = '5m'\n" + service, "source.report_within must exceed interval"],
+    ["[source]\nid = '_type'\n" + service, "reserved source ID"],
+    ["[source]\nid = 'server'\n" + service, "invalid reporting source"],
+    ["[source]\ntoken_file = '/private'\n" + service, "server_url must be an HTTPS origin"],
+    ["[source]\nserver_url = 'http://remote'\ntoken_file = '/private'\n" + service, "server_url must be an HTTPS origin"],
+    ["[jobs.x]\nunit = 'backup@east@.service'\ninterval = '1h'\nreport_within = '2h'", "expected one service"],
+    ["[jobs.x]\nunit = 'x@.service'\ninterval = '1h'\nreport_within = '2h'", "expected one service"],
+    [job + "\nreport_within = '1h'", "report_within must be at least"],
+    [job, "require report_within or success_within"],
+  ] as const) {
     await Bun.write(file, bad);
     const result = runVigilo(["config", "show", file], 1);
     expect(result.stdout).toBe("");
-    expect(result.stderr).not.toContain("private");
+    expect(result.stderr).toContain(diagnostic);
+    if (bad.includes("/private")) expect(result.stderr).not.toContain("private");
   }
 });
 

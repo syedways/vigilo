@@ -133,7 +133,7 @@ fn seed_incident_actions(db: mut Ref<sql.DB>) -> Result<(), error> {
   let _ = tx.Exec(
     "INSERT INTO notification_attempts
     (notification_id,attempt_number,attempted_at_ms,duration_ms,outcome,status_code,error_code,detail)
-    VALUES (?1,1,1000,25,'retryable_error',503,'http_status','HTTP 503'),(?1,2,2000,5,'retryable_error',503,'http_status','HTTP 503')",
+    VALUES (?1,1,1000,25,'retryable_error',503,'http_status','HTTP 503'),(?1,2,2000,5,'retryable_error',503,'http_status','upstream busy')",
     storage.INCIDENTS_LIMIT + 1,
   )?
   tx.Commit()
@@ -311,7 +311,7 @@ fn incidents_page_renders_incidents_transitions_silences_and_404() -> Result<(),
   }
   let incident = row("incident:4")
   assert incident.contains("data-parent='4:api:server:1000'")
-  assert incident.contains("<td>Open</td>")
+  assert !incident.contains("<td>Open</td>")
   assert body.contains("Dry-run mode")
   assert body.contains(
     "1 pending, 99 failed, 1 dry run, 100 automation ok, 1 automation dry run",
@@ -332,8 +332,10 @@ fn incidents_page_renders_incidents_transitions_silences_and_404() -> Result<(),
   for number in [1, 2] {
     let attempt = row(f"attempt:{notification_id}:{number}")
     assert attempt.contains("<td>503</td>")
-    assert attempt.contains("<td>HTTP 503</td>")
+    assert strings.Count(attempt, "http_status") == 1
+    assert !attempt.contains("HTTP 503")
   }
+  assert row(f"attempt:{notification_id}:2").contains("upstream busy")
   assert body.contains("Older notifications")
   assert body.contains("<h3>Automations</h3>")
   assert body.contains("wake")
@@ -468,11 +470,16 @@ fn incidents_page_prioritizes_firing_and_paginates_older_incidents() -> Result<(
 
   let (code, body) = get_page(handler, "/incidents")
   assert code == http.StatusOK
-  let assert Some(firing_pos) = strings.Index(body, "Open incidents")
-  let assert Some(recovered_pos) = strings.Index(body, "Recovered incidents")
-  assert firing_pos < recovered_pos
-  assert body.contains("href='/incidents?incident=1' aria-current='true'")
-  assert strings.Count(body, ">#105</a>") == 1
+  let (open, recovered, found) = strings.Cut(
+    body,
+    "<h2 id='incidents-recovered'>Recovered incidents</h2>",
+  )
+  assert found && open.contains("<h2 id='incidents-firing'>Open incidents</h2>")
+  assert open.contains("<table aria-labelledby='incidents-firing'>")
+  assert recovered.contains("<table aria-labelledby='incidents-recovered'>")
+  assert open.contains("href='/incidents?incident=1' aria-current='true'")
+  assert strings.Count(recovered, ">#105</a>") == 1
+  assert !body.contains("<th scope='col'>State</th>")
   assert !body.contains("Latest incidents")
   let cursor = cursor_for("incidents:list", 51)
   assert body.contains(f"href='/incidents?cursor={cursor}&amp;state=recovered'")
@@ -491,6 +498,13 @@ fn incidents_page_prioritizes_firing_and_paginates_older_incidents() -> Result<(
   assert selected.Get("cursor") == cursor
   assert selected.Get("incident") == "50"
   assert selected.Get("state") == "recovered"
+
+  let (mixed_code, mixed) = get_page(handler, f"/incidents?cursor={cursor}")
+  assert mixed_code == http.StatusOK
+  assert !mixed.contains("<h2>Incidents</h2>")
+  assert mixed.contains("<th scope='col'>State</th>")
+  assert mixed.contains("<td>Open</td>")
+  assert mixed.contains("<td>Recovered</td>")
 
   for bad in [
     "/incidents?state=bogus",

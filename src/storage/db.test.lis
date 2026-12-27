@@ -644,7 +644,16 @@ fn version_six_history_preserves_reports_and_run_identity() -> Result<(), error>
   assert probe.status_code == Some(200)
   assert probe.tls_expires_at_ms == Some(now + 4000)
   let assert [sample] = history_page(db, ctx, recent(job.id))?.items
-  assert sample == job_sample(failed.results[0])
+  assert sample ==
+  Sample {
+    source: "storage",
+    checked_at_ms: now,
+    outcome: "down",
+    reason: Some("job_failed"),
+    detail: Some("run one"),
+    result: failed.results.get(0),
+    ..,
+  }
   let mut ids = ""
   db
     .QueryRow("SELECT group_concat(id ORDER BY id) FROM check_results")

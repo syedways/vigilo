@@ -229,7 +229,11 @@ fn sqlite_incident_persistence_restart_dependencies_and_pagination() -> Result<(
   defer reopened.Close()
 
   let missing = read_check_incident_state(reopened, ctx, "Child")?
-  assert missing == empty_check_state("Child")
+  assert missing ==
+  CheckIncidentState {
+    phase: IncidentPhase.Unknown,
+    IncidentEvidence: IncidentEvidence { check_name: "Child", .. },
+  }
   let state = read_check_incident_state(reopened, ctx, "child")?
   assert state.check_name == "child"
   let assert IncidentPhase.Firing { incident_id: 2, .. } = state.phase

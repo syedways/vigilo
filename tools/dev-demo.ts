@@ -192,7 +192,7 @@ let heartbeatTimer: ReturnType<typeof setInterval> | undefined;
 
 try {
   await runStep(["bun", "run", "tools/build-web.ts"], "web:build");
-  await runStep(["lis", "build"], "lis build");
+  await runStep(["lis", "build", "--go-flags", "-trimpath"], "lis build");
 
   const binary = join(root, "target/.lisette/bin/vigilo");
   server = spawn([binary, "server", configPath]);

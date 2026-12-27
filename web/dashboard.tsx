@@ -61,7 +61,7 @@ function monitorFields(status: Readiness) {
   }
   const probes = overdue_probes.length
     ? [
-        pill(`${overdue_probes.length} overdue`, "bad"),
+        pill(String(overdue_probes.length), "bad"),
         " ",
         ...overdue_probes.flatMap((id, index) => [
           index > 0 ? ", " : null,
@@ -150,7 +150,12 @@ export function initDashboard(doc: Document = document, fetchFn: FetchPage = fet
   const checkCount = <strong />;
   const issues = <a href="/checks?status=attention" />;
   const pendingLink = <a href="/checks?status=pending" />;
-  const allHealthy = <span>All checks healthy</span>;
+  const checkNotes = (
+    <span>
+      {issues}
+      {pendingLink}
+    </span>
+  );
   const incidentsCount = <strong />;
   const onlineCount = <strong />;
   const agentNotes = <span />;
@@ -173,24 +178,16 @@ export function initDashboard(doc: Document = document, fetchFn: FetchPage = fet
           <a href="/checks?status=up">Healthy checks</a>
           {checkCount}
           {health}
-          <span>
-            {allHealthy}
-            {issues}
-            {pendingLink}
-          </span>
+          {checkNotes}
         </div>
         <a href="/incidents?state=firing">
           <span>Open incidents</span>
           {incidentsCount}
-          <span>View open incidents</span>
         </a>
         {agentsEl}
       </div>
       <section class="open-incidents">
-        <div id="open-incidents" class="history-header">
-          <h2>Latest open incidents</h2>
-          <a href="/incidents?state=firing">View all</a>
-        </div>
+        <h2 id="open-incidents">Latest open incidents</h2>
         {incidentsHost}
       </section>
       {groups.toolbar}
@@ -260,16 +257,19 @@ export function initDashboard(doc: Document = document, fetchFn: FetchPage = fet
       .join(", ");
     if ((doc.activeElement === issues && !issueText) || (doc.activeElement === pendingLink && !pending))
       doc.getElementById("check-search")?.focus();
-    allHealthy.toggleAttribute("hidden", !checks.length || healthy !== checks.length);
     issues.toggleAttribute("hidden", !issueText);
     issues.textContent = issueText;
+    checkNotes.toggleAttribute("hidden", !issueText && !pending);
     pendingLink.toggleAttribute("hidden", !pending);
     pendingLink.textContent = pending ? pending + " pending" : "";
     incidentsCount.textContent = more ? "More than " + incidents.length : String(incidents.length);
     incidentsCount.dataset.tone = incidents.length ? "bad" : "ok";
     const { online, offline, never_seen: never } = agentCounts(agents);
     onlineCount.textContent = `${online} / ${agents.length}`;
-    agentNotes.textContent = offline || never ? `${offline} offline, ${never} never seen` : "All connected";
+    agentNotes.textContent = [offline && offline + " offline", never && never + " never seen"]
+      .filter(Boolean)
+      .join(", ");
+    agentNotes.toggleAttribute("hidden", !offline && !never);
     onlineCount.dataset.tone = offline || never ? "warn" : "ok";
   }
   let renderedIncidents = "";
@@ -307,7 +307,6 @@ export function initDashboard(doc: Document = document, fetchFn: FetchPage = fet
     footerMeta?.remove();
     if (state.server) {
       started.textContent = "Started " + localTime(state.server.started_at_ms);
-      uptimeEl.setAttribute("title", started.textContent);
     }
     agentsEl.toggleAttribute("hidden", !state.agents.length);
     updateSummary(more);

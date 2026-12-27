@@ -21,6 +21,7 @@ export function Stamp({ ms }: { ms: number | null }) {
 
 export function Table<T>({
   columns,
+  labelledBy,
   rows,
   id,
   expanded,
@@ -30,6 +31,7 @@ export function Table<T>({
   focus,
 }: {
   columns: string[];
+  labelledBy?: string;
   rows: T[];
   id: string;
   expanded: Set<string>;
@@ -43,7 +45,7 @@ export function Table<T>({
   return (
     <>
       <div class="table-scroll" data-focus={focus} tabIndex={focus ? 0 : undefined}>
-        <table>
+        <table aria-labelledby={labelledBy}>
           <thead>
             <tr>
               {columns.map((column) => (

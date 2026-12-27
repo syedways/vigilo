@@ -104,6 +104,7 @@ describe("Readiness diagnostics", () => {
     expect(summary().textContent).toContain("Not ready");
     expect(summary().textContent).toContain("Dry run");
     expect(summary().textContent).toContain("Storage stale · 2 overdue probes · Report evaluation overdue · 2 overdue reports · 3 pending actions · Last delivery permanent error");
+    expect(ui.get('[data-field="overdue-probes"]').textContent).toBe("2 api, web");
     const apiLink = ui.get<HTMLAnchorElement>('[data-focus="overdue:api"]');
     expect(apiLink.getAttribute("href")).toBe("/checks?check=api");
     expect(ui.main.querySelector('[data-focus="monitor-incidents"]')?.getAttribute("href")).toBe("/incidents");
