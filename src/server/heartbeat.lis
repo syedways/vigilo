@@ -1,6 +1,5 @@
 import "go:context"
 import "go:encoding/json"
-import "go:io"
 import "go:net/http"
 import "go:sync"
 import "go:time"
@@ -9,6 +8,8 @@ import "agent"
 
 // leave room for jitter between scheduled heartbeats at the minimum interval.
 const HEARTBEAT_WRITE_COOLDOWN: time.Duration = agent.MIN_HEARTBEAT_INTERVAL / 2
+
+const INVALID_HEARTBEAT = "invalid heartbeat"
 
 struct Agents {
   registrations: Map<string, AgentRegistration>,
@@ -68,53 +69,20 @@ fn coalesce_records(
   }
 }
 
-fn serve_heartbeat(
-  agents: Option<Agents>,
-  tokens: Tokens,
-  response: http.ResponseWriter,
-  request: mut Ref<http.Request>,
-) {
-  if !allow_method(response, request.Method, "POST") { return }
-  let Err((status, message)) = handle_heartbeat(
-    agents,
-    tokens,
-    response,
-    request,
-  ) else {
-    response.WriteHeader(http.StatusNoContent)
-    return
-  }
-  if status == http.StatusUnauthorized {
-    response.Header().Set("WWW-Authenticate", "Bearer")
-  }
-  http.Error(response, message, status)
-}
-
 fn handle_heartbeat(
   agents: Option<Agents>,
   tokens: Tokens,
   response: http.ResponseWriter,
-  request: mut Ref<http.Request>,
+  request: Ref<http.Request>,
 ) -> Result<(), (int, string)> {
   let unauthorized = (http.StatusUnauthorized, "unauthorized")
-  let bad_request = (http.StatusBadRequest, "invalid heartbeat")
   let configured = agents.ok_or(unauthorized)?
-  let expected_name = bearer_grant(tokens, request).ok_or(unauthorized)?
-  let body = request.Body.ok_or(bad_request)?
-  let limited = http.MaxBytesReader(
+  let (expected_name, contents) = read_report(
+    agent.ReportRoute.Heartbeat,
+    tokens,
     response,
-    body,
-    agent.MAX_HEARTBEAT_BYTES as int64,
-  )
-  let contents = match io.ReadAll(limited) {
-    Partial.Ok(contents) => contents,
-    Partial.Err(err) | Partial.Both(_, err) => {
-      if assert_type<Ref<http.MaxBytesError>>(err).is_some() {
-        return Err((http.StatusRequestEntityTooLarge, "heartbeat too large"))
-      }
-      return Err(bad_request)
-    },
-  }
+    request,
+  )?
   // map decoding enforces the exact lowercase "name" key and a string value.
   let mut payload = Map.new<string, string>()
   let result = json.Unmarshal(contents, &payload)
@@ -122,7 +90,7 @@ fn handle_heartbeat(
   if result.is_err() || payload.length() != 1 || agent
     .validate_name(name)
     .is_err() {
-    return Err(bad_request)
+    return Err((http.StatusBadRequest, INVALID_HEARTBEAT))
   }
   if name != expected_name { return Err(unauthorized) }
   (configured.record)(request.Context(), name).map_err(|_| {

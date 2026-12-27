@@ -3,6 +3,7 @@ import "go:crypto/tls"
 import "go:errors"
 import "go:fmt"
 import "go:html/template"
+import "go:io"
 import "go:io/fs"
 import "go:maps"
 import "go:net"
@@ -484,13 +485,22 @@ impl Handler {
         return
       }
     }
-    // agent heartbeats use per-machine bearer tokens instead of admin auth.
-    if results {
-      serve_results(self.reports, access.source_tokens, response, request)
-      return
-    }
-    if heartbeat {
-      serve_heartbeat(self.agents, access.agent_tokens, response, request)
+    // Reports have separate bearer grants and never accept admin credentials.
+    if heartbeat || results {
+      if !allow_method(response, request.Method, "POST") { return }
+      let accepted = if heartbeat {
+        handle_heartbeat(self.agents, access.agent_tokens, response, request)
+      } else {
+        handle_results(self.reports, access.source_tokens, response, request)
+      }
+      if let Err((status, message)) = accepted {
+        if status == http.StatusUnauthorized {
+          response.Header().Set("WWW-Authenticate", "Bearer")
+        }
+        http.Error(response, message, status)
+      } else {
+        response.WriteHeader(http.StatusNoContent)
+      }
       return
     }
     if monitoring {
@@ -561,6 +571,44 @@ impl Handler {
       },
       _ => http.NotFound(response, request),
     }
+  }
+}
+
+fn read_report(
+  route: agent.ReportRoute,
+  tokens: Tokens,
+  response: http.ResponseWriter,
+  request: Ref<http.Request>,
+) -> Result<(string, Slice<byte>), (int, string)> {
+  let name = bearer_grant(tokens, request).ok_or((
+    http.StatusUnauthorized,
+    "unauthorized",
+  ))?
+  let (limit, missing, invalid) = match route {
+    agent.ReportRoute.Heartbeat => (
+      agent.MAX_HEARTBEAT_BYTES,
+      INVALID_HEARTBEAT,
+      INVALID_HEARTBEAT,
+    ),
+    agent.ReportRoute.Results => (
+      agent.MAX_RESULTS_BYTES,
+      "missing body",
+      "invalid body",
+    ),
+  }
+  let body = request.Body.ok_or((http.StatusBadRequest, missing))?
+  let limited = http.MaxBytesReader(response, body, limit as int64)
+  match io.ReadAll(limited) {
+    Partial.Ok(contents) => Ok((name, contents)),
+    Partial.Err(err) | Partial.Both(_, err) => {
+      if assert_type<Ref<http.MaxBytesError>>(err).is_some() {
+        return Err((
+          http.StatusRequestEntityTooLarge,
+          f"{route.label()} too large",
+        ))
+      }
+      Err((http.StatusBadRequest, invalid))
+    },
   }
 }
 

@@ -27,7 +27,7 @@ impl ReportRoute {
     }
   }
 
-  fn label(self) -> string {
+  pub fn label(self) -> string {
     match self {
       ReportRoute.Heartbeat => "heartbeat",
       ReportRoute.Results => "results",
