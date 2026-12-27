@@ -7,7 +7,7 @@ import {
 } from "./fixtures";
 import { spec, validate } from "./openapi";
 import type { Incident } from "../web/incident";
-import type { AgentInfo, CheckInfo, Sample, StatusSnapshot } from "../web/model";
+import { type AgentInfo, type CheckInfo, isDetail, type Sample, type StatusSnapshot } from "../web/model";
 import { isReadiness } from "../web/readiness";
 import { checkOverviewBudget, createDomHarness, overviewPath, readinessPath, statusPath } from "./web/fixtures";
 
@@ -28,16 +28,17 @@ describe("Live dashboard integration", () => {
       using db = openServerDatabase(dbPath);
       const now = Date.now();
       const hour = 3_600_000;
-      // The longer windows yield 6.25%. Both renderers must round the tie the same way.
+      // both renderers must round the 6.25% tie in the longer windows the same way.
       db.run("INSERT INTO probe_intervals VALUES ('api',?,?,0)", [now - 145 * hour, now - 26 * hour]);
       db.run("INSERT INTO probe_intervals VALUES ('api',?1,?2,1),('api',?2,?3,0)", [
         now - 10 * hour, now - 2 * hour, now - hour,
       ]);
       using ui = createDomHarness("checks", address + "/checks?check=api");
       const api = await request(address, "/api/v1/checks/api");
-      const detail = JSON.parse(api.body);
+      const detail: unknown = JSON.parse(api.body);
       validate(spec.components.schemas.CheckDetail, detail);
-      expect(detail.availability.windows[0]).toEqual({
+      if (!isDetail(detail)) throw new Error("unexpected probe detail");
+      expect(detail.availability?.windows[0]).toEqual({
         days: 1, up_ms: 8 * hour, down_ms: hour, unknown_ms: 15 * hour, uptime_percent: 800 / 9,
       });
       ui.main.innerHTML = mainContent((await request(address, "/checks?check=api")).body);

@@ -1,7 +1,5 @@
 import "go:context"
 import "go:database/sql"
-import "go:os"
-import "go:path/filepath"
 
 #[test]
 fn availability_uses_elapsed_time_instead_of_sample_counts() -> Result<(), error> {
@@ -78,11 +76,8 @@ fn availability_clips_at_skips_gaps_and_tied_replacements() -> Result<(), error>
 
 #[test]
 fn availability_retains_a_predecessor_across_restarts_and_policy_changes() -> Result<(), error> {
-  let dir = os.MkdirTemp("", "vigilo-availability-")?
-  defer {
-    let _ = os.RemoveAll(dir)
-  }
-  let path = filepath.Join(dir, "state.db")
+  let (path, cleanup) = test_database_path("vigilo-availability-")?
+  defer cleanup()
   let ctx = context.Background()
   let now = 40 * DAY_MS
   let mut db = open(path)?

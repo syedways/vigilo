@@ -30,9 +30,17 @@ interface GuestInfo {
   observed_at_ms: number | null;
 }
 
+const availabilityDays = [1, 7, 30] as const;
+
 interface Availability {
   captured_at_ms: number;
-  windows: { days: 1 | 7 | 30; up_ms: number; down_ms: number; unknown_ms: number; uptime_percent: number | null }[];
+  windows: {
+    days: (typeof availabilityDays)[number];
+    up_ms: number;
+    down_ms: number;
+    unknown_ms: number;
+    uptime_percent: number | null;
+  }[];
 }
 
 export type CheckDetail = CheckInfo<Sample> & {
@@ -629,9 +637,8 @@ function validGuest(guest: unknown, check: CheckInfo<Sample>, source: string, ha
 function validAvailability(value: unknown): value is Availability {
   if (!record(value) || !timestamp(value.captured_at_ms)) return false;
   const { windows } = value;
-  const availabilityDays = [1, 7, 30];
   if (!Array.isArray(windows) || windows.length !== availabilityDays.length) return false;
-  // Each larger window must contain all of the shorter one's elapsed time.
+  // longer windows include all the elapsed time in shorter ones.
   let previousUp = 0;
   let previousDown = 0;
   let previousUnknown = 0;
