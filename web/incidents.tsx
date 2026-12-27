@@ -7,8 +7,8 @@ import { absolute, localizeTimes, relative, time } from "./time";
 import { DataTable, limitList, rowToggle, sourceLink } from "./controls";
 import { Fragment, h } from "./dom";
 import { type FetchPage, startLive } from "./live";
-import { formatUptime, formatDurationMs, reasonLabel } from "./model";
-import { parentKey, incidentTitle } from "./incident";
+import { formatUptime, formatDurationMs, probeDetail, reasonLabel } from "./model";
+import { type Incident, parentKey, incidentTitle } from "./incident";
 import {
   type Action,
   type Counts,
@@ -22,13 +22,18 @@ import {
   snapshot,
 } from "./incident-api";
 
-function dateField(key: string, label: string, value: number | null) {
-  return value === null ? null : (
+function incidentDates(item: Incident) {
+  const dates = new Map<number, string[]>();
+  for (const key of ["opened", "recovered", "last_success", "last_evidence", "next_reminder"] as const) {
+    const at = item[`${key}_at_ms`];
+    if (at !== null) dates.set(at, [...(dates.get(at) ?? []), key]);
+  }
+  return Array.from(dates, ([at, keys]) => (
     <div>
-      <dt>{label}</dt>
-      <dd data-field={key}>{absolute(value, "incident-" + key)}</dd>
+      <dt>{keys.map(label).join(" · ")}</dt>
+      <dd data-field={keys[0]}>{absolute(at, "incident-" + keys[0])}</dd>
     </div>
-  );
+  ));
 }
 
 function elapsed(start: number, end: number) {
@@ -43,7 +48,13 @@ function label(value: string) {
 function counters(item: Evidence) {
   const failures = item.consecutive_failures;
   const successes = item.consecutive_successes;
-  return `${failures} ${failures === 1 ? "failure" : "failures"} and ${successes} ${successes === 1 ? "success" : "successes"}`;
+  if (!failures && !successes) return "0 failures and 0 successes";
+  return [
+    failures && `${failures} ${failures === 1 ? "failure" : "failures"}`,
+    successes && `${successes} ${successes === 1 ? "success" : "successes"}`,
+  ]
+    .filter(Boolean)
+    .join(" and ");
 }
 
 function notes(item: Evidence) {
@@ -56,15 +67,47 @@ function notes(item: Evidence) {
 }
 
 function evidence(item: Evidence) {
+  const detail = probeDetail(item);
   return (
     <>
-      <strong class="mr-1.5" data-field="reason">
-        {reasonLabel(item.reason)}
-      </strong>
-      {item.status_code && <code class="response"> HTTP {item.status_code}</code>}
-      {item.detail && <div data-field="detail">{item.detail}</div>}
+      {item.reason && (
+        <strong class="mr-1.5" data-field="reason">
+          {reasonLabel(item.reason)}
+        </strong>
+      )}
+      {item.status_code && <code class="response">{(item.reason ? " HTTP " : "HTTP ") + item.status_code}</code>}
+      {detail && <div data-field="detail">{detail}</div>}
       {notes(item)}
     </>
+  );
+}
+
+function incidentDiagnostic({ item, transitions }: Detail) {
+  // Recovery updates the counters but retains the last failure. Either can
+  // differ from the opening and recovery events shown on this page.
+  const [latest, previous] = transitions;
+  const opening = item.state === "recovered" ? previous : latest;
+  const fields = ["reason", "status_code", "detail", "silenced_by", "suppressed_by"] as const;
+  const countsShown =
+    latest?.to_state === item.state &&
+    latest.occurred_at_ms === item.last_evidence_at_ms &&
+    latest.consecutive_failures === item.consecutive_failures &&
+    latest.consecutive_successes === item.consecutive_successes;
+  if (
+    countsShown &&
+    opening?.to_state === "firing" &&
+    opening.occurred_at_ms === item.opened_at_ms &&
+    fields.every((key) => opening[key] === item[key])
+  )
+    return null;
+  return (
+    <div
+      class="diagnostic mt-4 rounded-[.6rem] bg-subtle p-3.5"
+      data-owner={"diagnostic:" + item.id + ":" + item.last_evidence_at_ms}>
+      {!countsShown && <p class="mb-2 font-sans text-label text-muted">Consecutive results · {counters(item)}</p>}
+      {item.reason && <p class="mb-2 font-sans text-label text-muted">Failure evidence</p>}
+      {evidence(item)}
+    </div>
   );
 }
 
@@ -197,22 +240,26 @@ export function initIncidents(doc: Document = document, fetchFn: FetchPage = fet
       const restore = rememberView(panel, "#attempts-" + n.id);
       panel.replaceChildren(
         <DataTable columns={["Attempt", "Time", "Duration", "Outcome", "HTTP status", "Detail"]}>
-          {rows.map((a) => (
-            <tr data-owner={"attempt:" + n.id + ":" + a.attempt_number} data-version={a.id}>
-              <td data-label="Attempt">
-                {"#" + a.attempt_number}
-                <button {...rowToggle("attempt:" + n.id + ":" + a.attempt_number, "attempt " + a.attempt_number)} />
-              </td>
-              <td data-label="Time">{time(a.attempted_at_ms)}</td>
-              <td data-label="Duration">{a.duration_ms + " ms"}</td>
-              <td data-label="Outcome">
-                {a.outcome}
-                {a.detail && a.error_code && <small> {a.error_code}</small>}
-              </td>
-              <td data-label="HTTP status">{a.status_code ?? "—"}</td>
-              <td data-label="Detail">{a.detail ?? a.error_code ?? "—"}</td>
-            </tr>
-          ))}
+          {rows.map((a) => {
+            const owner = "attempt:" + n.id + ":" + a.attempt_number;
+            const detail = a.status_code !== null && a.detail === "HTTP " + a.status_code ? null : a.detail;
+            return (
+              <tr data-owner={owner} data-version={a.id}>
+                <td data-label="Attempt">
+                  {"#" + a.attempt_number}
+                  <button {...rowToggle(owner, "attempt " + a.attempt_number)} />
+                </td>
+                <td data-label="Time">{time(a.attempted_at_ms)}</td>
+                <td data-label="Duration">{a.duration_ms + " ms"}</td>
+                <td data-label="Outcome">
+                  {a.outcome}
+                  {detail && a.error_code && <small> {a.error_code}</small>}
+                </td>
+                <td data-label="HTTP status">{a.status_code ?? "—"}</td>
+                <td data-label="Detail">{detail ?? a.error_code ?? "—"}</td>
+              </tr>
+            );
+          })}
         </DataTable>,
       );
       restore();
@@ -359,7 +406,8 @@ export function initIncidents(doc: Document = document, fetchFn: FetchPage = fet
     );
   }
 
-  function incidentFacts(item: Detail["item"]) {
+  function incidentFacts(detail: Detail) {
+    const { item } = detail;
     return (
       <div class="incident-facts panel wide:col-start-2 wide:row-start-1">
         <div class="detail-header">
@@ -377,25 +425,15 @@ export function initIncidents(doc: Document = document, fetchFn: FetchPage = fet
           <span>Source {sourceLink(item.source, "incident-source-" + item.id)}</span>
         </p>
         <dl class="detail-grid">
-          {dateField("opened", "Opened", item.opened_at_ms)}
+          {incidentDates(item)}
           <div>
             <dt>Duration</dt>
             <dd data-opened={item.recovered_at_ms === null ? item.opened_at_ms : null}>
               {elapsed(item.opened_at_ms, item.recovered_at_ms ?? Date.now())}
             </dd>
           </div>
-          {dateField("last_success", "Last success", item.last_success_at_ms)}
-          {dateField("next_reminder", "Next reminder", item.next_reminder_at_ms)}
-          {dateField("recovered", "Recovered", item.recovered_at_ms)}
-          {dateField("last_evidence", "Last evidence", item.last_evidence_at_ms)}
         </dl>
-        <div
-          class="diagnostic mt-4 rounded-[.6rem] bg-subtle p-3.5"
-          data-owner={"diagnostic:" + item.id + ":" + item.last_evidence_at_ms}>
-          <p class="mb-2 font-sans text-label text-muted">Consecutive results · {counters(item)}</p>
-          {item.reason && <p class="mb-2 font-sans text-label text-muted">Failure evidence</p>}
-          {evidence(item)}
-        </div>
+        {incidentDiagnostic(detail)}
       </div>
     );
   }
@@ -414,9 +452,7 @@ export function initIncidents(doc: Document = document, fetchFn: FetchPage = fet
                 {label(step.from_state)} → {label(step.to_state)}
               </strong>{" "}
               {absolute(step.occurred_at_ms, "transition-" + step.id)}
-              <div class="mt-1 mb-2 text-label text-soft">
-                {counters(step)} <span class="ml-2">{step.source}</span>
-              </div>
+              <div class="mt-1 mb-2 text-label text-soft">{counters(step)}</div>
               {evidence(step)}
             </li>
           )),
@@ -470,7 +506,7 @@ export function initIncidents(doc: Document = document, fetchFn: FetchPage = fet
         data-owner={"detail:" + item.id}
         class="check-detail stack items-start"
         aria-labelledby="incident-detail">
-        {incidentFacts(item)}
+        {incidentFacts(detail)}
         {incidentEvents(detail)}
       </section>
     );

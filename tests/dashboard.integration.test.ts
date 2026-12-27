@@ -74,7 +74,6 @@ describe("Live dashboard integration", () => {
         (check_name, source, checked_at_ms, duration_ms, outcome, status_code, tls_expires_at_ms)
         VALUES (?, 'server', ?, ?, 'up', ?, ?)`);
       const probes = Object.keys(checks).filter(id => id.startsWith("probe-"));
-      expect(probes).toHaveLength(23);
       db.transaction(() => {
         for (const [i, id] of probes.entries()) {
           insert.run(id, now - i * 1000, 15 + i, i < 20 ? 200 : null, i < 20 ? now + 60 * 86_400_000 : null);
@@ -97,6 +96,7 @@ describe("Live dashboard integration", () => {
       const status = await request(address, statusPath);
       const summary: StatusSnapshot = JSON.parse(status.body);
       validate(spec.components.schemas.StatusSummary, summary);
+      expect(summary.checks).toHaveLength(46);
       expect(summary.agents).toEqual(full.agents);
       expect(summary.agents.filter(agent => agent.online)).toHaveLength(6);
       expect(summary.checks).toEqual(full.checks.map(({ latest, ...check }) => {
@@ -122,6 +122,10 @@ describe("Live dashboard integration", () => {
       const cells = () => [...ui.main.querySelectorAll("tbody tr")].map(row =>
         [...row.querySelectorAll("th, td")].map(cell => cell.querySelector("time")?.getAttribute("datetime") ?? cell.textContent));
       const ssr = cells();
+      if (workload === "mixed") {
+        expect(ssr.find(row => row[0]?.startsWith("producer-02-internal"))?.[3]).toBe("loaded failed resources");
+        expect(ssr.find(row => row[0]?.startsWith("producer-04-internal"))?.[3]).toBe("mounted");
+      }
       const tables = () => ui.main.querySelectorAll<HTMLElement>(".table-scroll");
       const initial = tables();
       for (const table of initial) {
@@ -186,8 +190,6 @@ describe("Live dashboard integration", () => {
       expect(page.status).toBe(200);
       const readiness = await get(readinessPath);
       if (admin) {
-        expect(page.body).toContain("data-vigilo-monitor");
-        expect(page.body).toContain("Dry run");
         expect(readiness.status).toBe(200);
         const body: unknown = JSON.parse(readiness.body);
         validate(spec.components.schemas.Readiness, body);
@@ -199,7 +201,8 @@ describe("Live dashboard integration", () => {
 
       ui.main.innerHTML = mainContent(page.body);
       const paths: string[] = [];
-      const ssrSummary = ui.main.querySelector("#monitor-summary")?.textContent;
+      const ssrSummary = admin ? ui.get("[data-vigilo-monitor] #monitor-summary").textContent : "";
+      if (admin) expect(ssrSummary).toContain("Dry run");
       const handle = ui.start(async path => {
         paths.push(path);
         const res = await get(path);
@@ -208,7 +211,7 @@ describe("Live dashboard integration", () => {
       await handle.refresh();
       expect(ui.live.textContent).toContain("Live");
       if (admin) {
-        expect(ui.main.querySelector("#monitor-summary")?.textContent).toBe(ssrSummary);
+        expect(ui.get("[data-vigilo-monitor] #monitor-summary").textContent).toBe(ssrSummary);
         expect(ui.main.querySelector('[data-field="action-mode"]')?.textContent).toBe("Dry run");
         expect(ui.main.querySelector('[data-field="active-probes"]')?.textContent).toBe("1");
       } else {

@@ -50,7 +50,7 @@ const it = test.extend<{ browser: Browser; dashboard: { page: Page; recover: () 
         INSERT INTO check_results(check_name, source, checked_at_ms, duration_ms, outcome, reason, status_code, detail)
         SELECT 'api', 'server', ? - i*1000, i,
           iif(i = 3, 'down', 'up'), iif(i = 3, 'unexpected_response', NULL), iif(i = 3, 503, 200),
-          iif(i = 3, 'unexpected HTTP status 503', NULL)
+          iif(i = 3, 'upstream HTTP status 503', NULL)
         FROM seq ORDER BY i DESC`, [now]);
       await using page = await browser.newPage({
         baseURL: address, hasTouch: true, viewport: { width: 390, height: 844 }, reducedMotion: "reduce",

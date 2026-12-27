@@ -10,9 +10,6 @@
 .toolbar select {
   @apply text-ellipsis phone:flex-[1_1_8rem];
 }
-#check-group-filter {
-  @apply max-w-[min(100%,13rem)] phone:max-w-full;
-}
 /* This control also appears in charts, outside the inventory toolbar. */
 .filter-group {
   border: var(--border);
@@ -27,8 +24,7 @@
     box-shadow: 0 1px 3px #052f2212;
   }
 }
-[data-vigilo-page="sources"] .filter-group,
-.filter-group[aria-label="Filter checks by status"] {
+.filter-group:has(> :nth-child(4)) {
   @apply phone:grid phone:grid-cols-2;
 }
 [data-vigilo-monitor]:has([data-tone="bad"]) {
@@ -51,9 +47,6 @@
   @apply mt-4 grid gap-4 border-t border-hair pt-4;
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 13rem), 1fr));
 }
-.metrics {
-  @apply flex gap-(--pad) tablet:grid tablet:grid-cols-3 tablet:gap-[.8rem] phone:gap-[.65rem] phone:p-[.85rem];
-}
 .metrics > * {
   @apply min-w-0 flex-1 content-start gap-[.45rem_.9rem] text-[.94rem] text-muted;
   @apply tablet:gap-[.3rem_.55rem] tablet:text-[.85rem];
@@ -63,16 +56,15 @@
   @apply pl-(--pad) tablet:pl-3;
 }
 :where(.metrics) strong {
-  @apply -order-1 mr-[.1rem] text-[clamp(1.4rem,2.2vw,1.8rem)] text-ink data-tone:bg-transparent tablet:text-[1.36rem];
+  @apply -order-1 mr-[.1rem] text-[clamp(1.4rem,2.2vw,1.8rem)] text-ink tablet:text-[1.36rem];
 }
-.overview .metrics > * > :first-child {
-  color: var(--color-ink);
-  font-weight: 700;
+strong[data-tone] {
+  background: transparent;
 }
-.overview .metrics > * > span:last-child {
+.metrics > * > span:last-child {
   @apply flex basis-full flex-wrap gap-[.4rem] text-[.86rem];
 }
-.overview .metrics > div[hidden] + a:has(+ [hidden]) {
+.metrics > div[hidden] + a:has(+ [hidden]) {
   @apply phone:col-span-full;
 }
 .metrics progress {

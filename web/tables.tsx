@@ -1,6 +1,7 @@
-/** @jsxRuntime automatic */
-/** @jsxImportSource preact */
-import { render, type ComponentChildren } from "preact";
+/** @jsxRuntime classic */
+/** @jsx h */
+/** @jsxFrag Fragment */
+import { h, Fragment, render, type ComponentChildren } from "preact";
 import { localTime, relativeTime } from "./time";
 
 export { render };
@@ -40,6 +41,7 @@ export function Stamp({ ms }: { ms: number | null }) {
 
 export function Table<T>({
   columns,
+  labelledBy,
   rows,
   id,
   expanded,
@@ -49,6 +51,7 @@ export function Table<T>({
   focus,
 }: {
   columns: string[];
+  labelledBy?: string;
   rows: T[];
   id: string;
   expanded: Set<string>;
@@ -62,7 +65,7 @@ export function Table<T>({
   return (
     <>
       <div class="table-scroll" data-focus={focus} tabIndex={focus ? 0 : undefined}>
-        <table class="records">
+        <table class="records" aria-labelledby={labelledBy}>
           <thead>
             <tr>
               {columns.map((column) => (

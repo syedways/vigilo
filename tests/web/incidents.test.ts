@@ -90,11 +90,91 @@ describe("Incidents dashboard", () => {
   });
 
   it("requires incident recovery times to agree with state", () => {
-    const row = { ...firing, id: 1, opened_at_ms: 1, last_evidence_at_ms: 2 };
-    for (const state of ["firing", "recovered"]) {
-      expect(isIncident({ ...row, state, recovered_at_ms: null })).toBe(state === "firing");
-      expect(isIncident({ ...row, state, recovered_at_ms: 2 })).toBe(state === "recovered");
-    }
+    expect(isIncident(firing)).toBe(true);
+    expect(isIncident(recovered)).toBe(true);
+    expect(isIncident({ ...firing, recovered_at_ms: 2000 })).toBe(false);
+    expect(isIncident({ ...recovered, recovered_at_ms: null })).toBe(false);
+  });
+
+  it("keeps later failures distinct from the opening transition", async () => {
+    using ui = createDomHarness("incidents");
+    const item = { ...incident, last_evidence_at_ms: 1000 };
+    const step = {
+      ...evidenceFields, check_id: "backup", id: 10, incident_id: 4, reason: "missing_report",
+      occurred_at_ms: 1000, from_state: "pending", to_state: "firing",
+    };
+    const live = ui.start(incidentApi({
+      "/api/v1/incidents": firingPage([item]),
+      "/api/v1/incidents/4/transitions": () => page({ transitions: [step] }),
+      "/api/v1/action-summaries": () => summaries([item.id]),
+    }));
+    await live.refresh();
+    expect(ui.get(".detail-grid dt").textContent).toBe("Opened · Last evidence");
+    expect(ui.get(".check-detail").textContent.match(/Missing report/g)).toHaveLength(1);
+    item.last_evidence_at_ms = 2000;
+    item.consecutive_failures = 2;
+    await live.refresh();
+    expect(ui.get(".detail-grid").querySelectorAll("time")).toHaveLength(2);
+    expect(ui.get('[data-owner^="diagnostic:"]').textContent).toContain("2 failures");
+    expect(ui.get(".timeline").textContent).toContain("1 failure");
+  });
+
+  it("shares a recovery time while retaining an earlier observation on a delayed report", async () => {
+    using ui = createDomHarness("incidents");
+    const item = {
+      ...recovered, last_success_at_ms: 2000, consecutive_failures: 0, consecutive_successes: 2,
+    };
+    const live = ui.start(incidentApi({
+      "/api/v1/incidents": query => page({ incidents: query.get("state") === "recovered" ? [item] : [] }),
+      "/api/v1/action-summaries": () => summaries([item.id]),
+    }));
+    await live.refresh();
+    const dates = () => Array.from(ui.main.querySelectorAll(".detail-grid time"), stamp => stamp.getAttribute("datetime"));
+    expect(dates()).toEqual(["1970-01-01T00:00:01.000Z", "1970-01-01T00:00:02.000Z"]);
+    expect(ui.get(".detail-grid").textContent).toContain("Recovered · Last success · Last evidence");
+    expect(ui.get('[data-owner^="diagnostic:"] p').textContent).toBe("Consecutive results · 2 successes");
+    ui.get("#incident-recovered").click();
+    item.last_success_at_ms = 1500;
+    await live.refresh();
+    expect(ui.get('[data-field="last_success"] time').getAttribute("datetime")).toBe("1970-01-01T00:00:01.500Z");
+    expect(ui.get(".detail-grid").textContent).toContain("Recovered · Last evidence");
+    expect(ui.get('[data-field="recovered"] details[open] small').textContent).toBe(localTime(2000));
+  });
+
+  it("uses the recovery timeline for matching evidence and preserves a different last failure", async () => {
+    using ui = createDomHarness("incidents");
+    const probe = { ...evidenceFields, check_id: "api", incident_id: 4, source: "server" };
+    const opening = {
+      ...probe, id: 10, occurred_at_ms: 1000, from_state: "pending", to_state: "firing",
+      reason: "unexpected_response", status_code: 503, detail: "unexpected HTTP status 503",
+    };
+    const recovery = {
+      ...probe, id: 11, occurred_at_ms: 2000, from_state: "firing", to_state: "recovered",
+      consecutive_failures: 0, consecutive_successes: 2, status_code: 200,
+    };
+    const item = {
+      ...recovered, check_id: "api", check_name: "API", source: "server",
+      last_success_at_ms: 2000, consecutive_failures: 0, consecutive_successes: 2,
+      reason: "unexpected_response", status_code: 503, detail: "unexpected HTTP status 503",
+    };
+    let transitions = [recovery, opening];
+    const live = ui.start(incidentApi({
+      "/api/v1/incidents": query => page({ incidents: query.get("state") === "recovered" ? [item] : [] }),
+      "/api/v1/incidents/4/transitions": () => page({ transitions }),
+      "/api/v1/action-summaries": () => summaries([item.id]),
+    }));
+    await live.refresh();
+    expect(ui.get(".timeline").textContent).toMatch(/Unexpected response HTTP 503.*2 successes.*HTTP 200/s);
+    expect(ui.get(".timeline").textContent).not.toContain("server");
+    expect(ui.get(".check-detail").textContent.match(/503/g)).toHaveLength(1);
+    expect(ui.get(".check-detail").textContent.match(/2 successes/g)).toHaveLength(1);
+    item.detail = "gateway refused the request";
+    await live.refresh();
+    expect(ui.get('[data-owner^="diagnostic:"]').textContent).toContain("gateway refused the request");
+    transitions = [];
+    item.detail = "unexpected HTTP status 503";
+    await live.refresh();
+    expect(ui.get('[data-owner^="diagnostic:"]').textContent).toContain("Unexpected response HTTP 503");
   });
 
   it("accepts extra incident fields but rejects unknown action counters", async () => {
@@ -310,7 +390,7 @@ describe("Incidents dashboard", () => {
       { ...sample, id: 8, attempt_number: 3, attempted_at_ms: now + 200, outcome: "sent",
         detail: "newer-attempt", duration_ms: 10 },
       { ...sample, id: 2, attempt_number: 2, attempted_at_ms: now + 100, outcome: "retryable_error",
-        status_code: 502, detail: "HTTP 502", duration_ms: 15 },
+        status_code: 502, error_code: "http_status", detail: "HTTP 502", duration_ms: 15 },
       { ...sample, id: 1, attempt_number: 1, attempted_at_ms: now, outcome: "interrupted", duration_ms: 0 },
     ];
     const incidents = [newest];
@@ -333,7 +413,8 @@ describe("Incidents dashboard", () => {
     expectInterruptedAttempt(ui.main);
     const attemptTime = ui.main.querySelector(`time[datetime="${new Date(now + 100).toISOString()}"]`);
     expect(attemptTime?.textContent).toBe(shortTime(now + 100));
-    expect(ui.main.textContent.match(/HTTP 502/g)).toHaveLength(1);
+    const failed = ui.get('[data-owner="attempt:7:2"]');
+    expect(Array.from(failed.children, cell => cell.textContent).slice(-3)).toEqual(["retryable_error", "502", "http_status"]);
     expect(requests.slice(beforeExpand)).toEqual(["/api/v1/notifications/7/attempts"]);
     expect(ui.main.querySelector("#incident-3")).toBeNull();
     expect(ui.main.textContent).not.toContain("newer-attempt");

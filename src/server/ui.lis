@@ -40,7 +40,7 @@ const PAGE = "<!doctype html>
     <div class='wrap grid min-h-18.5 grid-cols-[auto_auto_1fr_2.6rem] items-center gap-x-[clamp(.8rem,1.8vw,1.5rem)] border-b border-line
                 narrow:grid-cols-[auto_1fr_2.6rem] narrow:grid-rows-[minmax(3.8rem,auto)_auto] short:min-h-[3.85rem] low:min-h-[3.4rem]'>
       <a class='brand' href='/' aria-label='Vigilo home'><span class='sr-only'>Vigilo</span></a>
-      <nav aria-label='Main navigation' class='flex flex-wrap self-stretch gap-[clamp(.8rem,1.75vw,1.625rem)] narrow:col-span-full narrow:row-start-2 narrow:justify-between phone:gap-[.3rem]'>
+      <nav aria-label='Main' class='flex flex-wrap self-stretch gap-[clamp(.8rem,1.75vw,1.625rem)] narrow:col-span-full narrow:row-start-2 narrow:justify-between phone:gap-[.3rem]'>
         <a href='/'{{if eq .Title \"Overview\"}} aria-current='page'{{end}}>Overview</a>
         <a href='/checks'{{if eq .Title \"Checks\"}} aria-current='page'{{end}}>Checks</a>
         <a href='/incidents'{{if eq .Title \"Incidents\"}} aria-current='page'{{end}}>Incidents</a>
@@ -58,6 +58,7 @@ const PAGE = "<!doctype html>
     </div>
   </div>
   <div class='page-title wrap relative isolate my-(--gap) flex min-h-38 flex-col justify-center gap-2 overflow-hidden rounded-panel border border-line bg-sky px-7.5 py-4
+              *:max-w-[69%] phone:*:max-w-[73%] tablet:data-long:*:max-w-full
               narrow:min-h-34 narrow:px-[1.4rem] narrow:py-[1.2rem] phone:min-h-32 phone:p-4 short:min-h-30 short:py-[.9rem] low:my-[.65rem] low:min-h-22 low:py-[.7rem]' data-page='{{.Title}}'>
     <div class='crumb text-label text-muted [word-spacing:.25rem]' hidden><a>{{.Title}}</a> / Details</div>
     <h1>{{.Title}}</h1>
@@ -241,7 +242,7 @@ fn overdue_probes_field(probes: Slice<string>) -> MonitorField {
   MonitorField {
     label: "Overdue probes",
     field: "overdue-probes",
-    text: f"{probes.length()} overdue",
+    text: strconv.Itoa(probes.length()),
     tone: "bad",
     probes,
     ..,

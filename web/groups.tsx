@@ -1,5 +1,7 @@
-/** @jsxRuntime automatic */
-/** @jsxImportSource preact */
+/** @jsxRuntime classic */
+/** @jsx h */
+/** @jsxFrag Fragment */
+import { h, Fragment } from "preact";
 import { rowToggle } from "./controls";
 import { checkIcons, Icon, Table, render } from "./tables";
 import { type Inventory } from "./inventory";
@@ -57,6 +59,16 @@ function History({ trend }: { trend: Trend | null | undefined }) {
 }
 
 type Select = (id: string, href: string) => void;
+
+function resultSummary(visible: number, total: number) {
+  if (!total) return "No checks configured.";
+  if (!visible) return "No checks match the active filter.";
+  if (visible < total) return `${visible} of ${total} checks`;
+  return total === 1 ? "1 check" : `${total} checks`;
+}
+
+const headingId = (id: string) => "checks-" + encodeURIComponent(id);
+
 export function renderGroups(
   host: Element,
   state: Inventory,
@@ -71,11 +83,12 @@ export function renderGroups(
   const { query, status, group, mode, sort } = filters;
   const groupClass = recent.limit ? "group with-history" : "group";
   const visible = inventoryRows(state.checks, query, status, group, sort);
+  const hasGroups = state.checks.some((check) => check.group !== null);
   const attention = (check: CheckInfo) => checkGroup(check) === "attention";
   // Name collisions must stay distinguishable even when filtering or regrouping.
   const names = new Map<string, number>();
   for (const { name } of state.checks) names.set(name, (names.get(name) ?? 0) + 1);
-  function row(check: CheckInfo, hidden: boolean, http: boolean) {
+  function row(check: CheckInfo, hidden: boolean, showGroup: boolean, http: boolean) {
     const ext = safeHttpUrl(check.link);
     const target = href(check.id);
     const ambiguous = check.name !== check.id && names.get(check.name)! > 1;
@@ -106,21 +119,21 @@ export function renderGroups(
             <code class="check-id max-w-1/2 flex-none overflow-hidden text-ellipsis text-muted">{check.id}</code>
           )}
           <button {...rowToggle(check.id, label)} />
-          {recent.limit > 0 && check.group && <small class="check-group">{check.group}</small>}
+          {showGroup && recent.limit > 0 && check.group && <small class="check-group">{check.group}</small>}
           {ext && (
-            <span data-field="target" data-check-ext="">
+            <span data-check-ext="">
               {" "}
-              <a href={ext} rel="noopener noreferrer">
+              <a data-field="target" href={ext} rel="noopener noreferrer">
                 Open target
               </a>
             </span>
           )}
         </th>
-        {!recent.limit && <td data-label="Group">{check.group || "—"}</td>}
-        <td data-label="Type" class="text-small text-muted">
+        {showGroup && !recent.limit && <td data-label="Group">{check.group || "—"}</td>}
+        <td data-field="kind" data-label="Type" class="text-small text-muted">
           {kindLabel(kind)}
         </td>
-        <td {...observation} class="outcome" data-label="Status">
+        <td {...observation} data-field="outcome" class="outcome" data-label="Status">
           <span class="pill" data-tone={checkOutcomeTone(check)}>
             {checkOutcomeLabel(check, state.server?.in_startup_grace)}
           </span>
@@ -135,12 +148,13 @@ export function renderGroups(
           <History trend={trend} />
         ) : (
           <>
-            <td {...observation} data-label="Reason">
+            <td {...observation} data-field="reason" data-label="Reason">
               {reason || "—"}
             </td>
             {http && (
               <td
                 {...observation}
+                data-field="status"
                 data-label="HTTP status"
                 data-tone={latest?.outcome === "down" && code ? "bad" : undefined}>
                 {code ?? "—"}
@@ -149,7 +163,7 @@ export function renderGroups(
           </>
         )}
         {kind === "reported" ? (
-          <td {...observation} data-label="Source">
+          <td {...observation} data-field="source" data-label="Source">
             {latest?.source ?? "—"}
           </td>
         ) : (
@@ -170,18 +184,19 @@ export function renderGroups(
       </tr>
     );
   }
-  function table(rows: CheckInfo[], id: string) {
+  function table(rows: CheckInfo[], id: string, showGroup = false) {
     if (filters.focused && rows.findIndex((check) => check.id === filters.focused) >= 10) expanded.add(id);
     const reports = rows.filter((check) => check.kind === "reported").length;
     const http = rows.some((check) => check.kind === "http" || check.latest?.status_code != null);
     const columns = recent.limit
       ? ["Check", "Type", "Status", "Recent results", "Pass rate"]
-      : ["Check", "Group", "Type", "Status", "Reason", ...(http ? ["HTTP status"] : [])];
+      : ["Check", ...(showGroup ? ["Group"] : []), "Type", "Status", "Reason", ...(http ? ["HTTP status"] : [])];
     columns.push(reports === rows.length ? "Source" : reports ? "Duration / Source" : "Duration");
     return (
       <Table
+        labelledBy={headingId(id)}
         {...{ columns, rows, id, expanded, attention, refresh }}
-        row={(check, hidden) => row(check, hidden, http)}
+        row={(check, hidden) => row(check, hidden, showGroup, http)}
       />
     );
   }
@@ -201,7 +216,9 @@ export function renderGroups(
       ? configuredGroups(visible).map((g) => (
           <section key={g.key} class={groupClass} data-config-group={g.key}>
             <div class="history-header">
-              <h2 data-owner={g.key}>{g.label}</h2>
+              <h2 id={headingId(g.key)} data-owner={g.key}>
+                {g.label}
+              </h2>
               {counts(g.key)}
             </div>
             {table(g.checks, g.key)}
@@ -217,7 +234,10 @@ export function renderGroups(
                 {configuredGroups(items).map((g) => (
                   <details key={g.key} data-config-group={g.key}>
                     <summary class="py-[.8rem]" data-focus={g.key}>
-                      <span data-owner={g.key}>{g.label}</span> {counts(g.key)}
+                      <span id={headingId(g.key)} data-owner={g.key}>
+                        {g.label}
+                      </span>{" "}
+                      {counts(g.key)}
                     </summary>
                     {table(g.checks, g.key)}
                   </details>
@@ -226,18 +246,17 @@ export function renderGroups(
             );
           return (
             <section class={groupClass} data-group={key} key={key}>
-              <h2>{GROUP_TITLES[key]}</h2>
-              {table(items, "status:" + key)}
+              <h2 id={headingId("status:" + key)}>{GROUP_TITLES[key]}</h2>
+              {table(items, "status:" + key, hasGroups)}
             </section>
           );
         });
+  const summary = resultSummary(visible.length, state.checks.length);
   render(
     <>
-      {state.checks.length > 0 && (
+      {state.checks.length ? (
         <div class="result-tools -mt-[.55rem] mb-[.8rem] gap-[.4rem_.9rem]">
-          <span role="status" class="result-count">
-            {visible.length} of {state.checks.length} checks
-          </span>
+          <span role="status">{summary}</span>
           {recent.limit > 0 && (
             <small class="tablet:order-1 tablet:basis-full">Pass rates exclude skipped results.</small>
           )}
@@ -252,18 +271,16 @@ export function renderGroups(
             ))}
           </select>
         </div>
-      )}
-      {visible.length ? (
-        content
-      ) : state.checks.length ? (
-        <p>No checks match the active filter.</p>
       ) : (
         <section class="panel empty">
           <Icon path={checkIcons.forest} />
-          <h2>No checks configured.</h2>
+          <h2 class="mt-[.8rem] mb-[.6rem] text-ink">
+            <span role="status">{summary}</span>
+          </h2>
           <p>Configured checks will appear here after the server loads them.</p>
         </section>
       )}
+      {content}
     </>,
     host,
   );

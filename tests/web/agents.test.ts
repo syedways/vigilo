@@ -34,7 +34,9 @@ describe("Agents dashboard", () => {
     await live.refresh();
     expect(ui.live.textContent).toContain("Live");
     expect(ui.get("[data-agent-name]").dataset.agentName).toBe("host-19");
-    expect(ui.get(".metrics [data-tone=bad]").textContent).toBe("1");
+    const offline = ui.get('button[data-focus="offline"]');
+    expect(offline.textContent).toBe("Offline 1");
+    expect(offline.querySelector("[data-tone=bad]")?.textContent).toBe("1");
     expect(document.activeElement).toBe(stamp);
     host19.online = true;
     agents[10] = { name: "host-20", online: false, last_contact_ms: null };
@@ -47,8 +49,12 @@ describe("Agents dashboard", () => {
     await live.refresh();
     expect(last().hidden).toBe(false);
     expect(document.activeElement).toBe(first);
+    offline.focus();
     for (const agent of agents) Object.assign(agent, { online: false, last_contact_ms: null });
     await live.refresh();
+    expect(document.activeElement).toBe(offline);
+    expect(offline.textContent).toBe("Offline 0");
+    expect(offline.querySelector("[data-tone=bad]")).toBeNull();
     expect(ui.main.querySelector(".show-more")?.textContent).toContain("attention");
   });
 
@@ -61,7 +67,7 @@ describe("Agents dashboard", () => {
     await live.refresh();
     const search = ui.get<HTMLInputElement>("#agent-search");
     expect(search.value).toBe("host");
-    expect(ui.main.querySelector("[aria-pressed=true]")?.textContent).toBe("Online");
+    expect(ui.main.querySelector("[aria-pressed=true]")?.textContent).toBe("Online 11");
     expect(ui.main.querySelectorAll("tbody tr:not([hidden])")).toHaveLength(10);
     expect(ui.main.querySelector('[data-agent-name="host-10"]')).toBeNull();
     const more = ui.get<HTMLButtonElement>(".show-more");
@@ -75,16 +81,18 @@ describe("Agents dashboard", () => {
     search.dispatchEvent(new Event("input"));
     expect(ui.main.querySelector("tbody th")?.textContent).toBe("host-21");
     const labels = Array.from(ui.main.querySelectorAll(".filter-group button"), button => button.textContent);
-    expect(labels).toEqual(["All", "Online", "Offline", "Never seen"]);
-    const totals = Array.from(ui.main.querySelectorAll(".metrics strong"), metric => metric.textContent);
-    expect(totals).toEqual(["11", "0", "1"]);
+    expect(labels).toEqual(["All 12", "Online 11", "Offline 0", "Never seen 1"]);
     expect(ui.main.querySelector(".show-more")).toBeNull();
     expect(window.location.search).toBe("?q=host-21&status=online");
     ui.triggerPopState("/agents");
     expect(ui.main.querySelectorAll("tbody tr")).toHaveLength(12);
     ui.triggerPopState("/agents?q=host-21&status=online#main-content");
     expect(ui.get<HTMLInputElement>("#agent-search").value).toBe("host-21");
-    expect(ui.main.querySelector("[aria-pressed=true]")?.textContent).toBe("Online");
+    expect(ui.main.querySelector("[aria-pressed=true]")?.textContent).toBe("Online 11");
+    ui.get('button[data-focus="offline"]').click();
+    expect(ui.main.querySelector("tbody tr")).toBeNull();
+    expect(ui.main.textContent).toContain("No agents match the active filter.");
+    ui.get('button[data-focus="all"]').click();
     expect(ui.main.querySelectorAll("tbody tr")).toHaveLength(1);
   });
 

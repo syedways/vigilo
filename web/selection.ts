@@ -1,4 +1,4 @@
-import { expandRow } from "./controls";
+import { expandRow, OPEN_ROW } from "./controls";
 
 const hidden = "[hidden],.sr-only,details:not([open]) > :not(summary)";
 
@@ -63,10 +63,8 @@ export function rememberSelection(root: Element) {
       if (
         !match.checkVisibility() ||
         (date && !match.dataset.relative && match.textContent !== text && match.title === text)
-      ) {
-        const button = item.querySelector(".row-toggle");
-        if (button) expandRow(button, true);
-      }
+      )
+        expandRow(item.querySelector(".row-toggle"));
       return match.textContent === text ? match : undefined;
     }
     if (resolve() !== parent) return () => undefined;
@@ -123,20 +121,14 @@ export function rememberView(root: Element, fallback = "#check-search") {
   const id = active?.id;
   // A timestamp alone may not identify a probe. Never reopen a different row on refresh.
   const field = (name: string) => lookup(root, "data-focus", name);
-  const expanded = Array.from(
-    root.querySelectorAll<HTMLElement>(".row-toggle[aria-expanded=true]"),
-    (b) => b.dataset.focus!,
-  ).filter(field);
+  const expanded = Array.from(root.querySelectorAll<HTMLElement>(OPEN_ROW), (b) => b.dataset.focus!).filter(field);
   const open = Array.from(root.querySelectorAll("details[open] > summary[id]"), (n) => n.id);
   return (focus?: () => void) => {
     for (const name of open) {
       const details = lookup(root, "id", name)?.closest("details");
       if (details) details.open = true;
     }
-    for (const name of expanded) {
-      const button = field(name);
-      if (button) expandRow(button, true);
-    }
+    for (const name of expanded) expandRow(field(name));
     if (focus) focus();
     else if (active) {
       const target = active.isConnected ? active : key ? field(key) : id ? lookup(root, "id", id) : null;

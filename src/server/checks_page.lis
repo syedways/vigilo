@@ -14,7 +14,7 @@ const CHECKS_CONTENT = "{{define \"content\"}}
       <thead>
         <tr>
           <th scope='col'>Check</th>
-          <th scope='col'>Group</th>
+          {{if .HasGroups}}<th scope='col'>Group</th>{{end}}
           <th scope='col'>Kind</th>
           <th scope='col'>Latest result</th>
           <th scope='col'>Duration</th>
@@ -26,9 +26,9 @@ const CHECKS_CONTENT = "{{define \"content\"}}
           <th scope='row'>
             <a href='{{.Href}}'{{if eq .Id $.Selected}} aria-current='true'{{end}}>{{.Name}}</a>{{if .Link}} <a data-field='target' data-check-ext href='{{.Link}}' rel='noopener noreferrer'>Open target</a>{{end}}
           </th>
-          <td>{{if .Group}}{{.Group}}{{else}}&mdash;{{end}}</td>
-          <td>{{.Kind}}</td>
-          <td data-version='{{.Version}}'><span>{{.Outcome}}</span></td>
+          {{if $.HasGroups}}<td>{{if .Group}}{{.Group}}{{else}}&mdash;{{end}}</td>{{end}}
+          <td data-field='kind'>{{.Kind}}</td>
+          <td data-field='outcome' data-version='{{.Version}}'><span>{{.Outcome}}</span></td>
           <td data-version='{{.Version}}' data-field='duration'>{{.Duration}}</td>
         </tr>
         {{end}}
@@ -93,6 +93,7 @@ const CHECKS_CONTENT = "{{define \"content\"}}
 pub struct ChecksPage {
   pub title: string,
   pub checks: Slice<CheckSummary>,
+  pub has_groups: bool,
   pub selected: string,
   pub selected_name: string,
   pub guest: GuestRow,
@@ -219,6 +220,21 @@ fn probe_duration(sample: storage.Sample) -> string {
   }
 }
 
+fn probe_detail(
+  reason: Option<string>,
+  status: Option<int>,
+  detail: Option<string>,
+) -> string {
+  if let (Some("unexpected_response"), Some(code), Some(text)) = (
+    reason,
+    status,
+    detail,
+  ) {
+    if text == f"unexpected HTTP status {code}" { return "" }
+  }
+  detail.unwrap_or("")
+}
+
 fn check_href(id: string, params: url.Values) -> string {
   let mut query = url.Values(Map.new())
   query.Set("check", id)
@@ -254,11 +270,12 @@ fn checks_page(snapshot: CheckSnapshot, params: url.Values) -> ChecksPage {
     status_code: sample.status_code.map_or("", strconv.Itoa),
     tls_expires_at: sample.tls_expires_at_ms.map_or("", format_utc_timestamp),
     duration: probe_duration(sample),
-    detail: sample.detail.unwrap_or(""),
+    detail: probe_detail(sample.reason, sample.status_code, sample.detail),
   })
   ChecksPage {
     title: "Checks",
     checks,
+    has_groups: checks.any(|check| check.group != ""),
     selected: snapshot.selected,
     selected_name: snapshot.settings.name,
     guest: snapshot.settings.guest.map_or(GuestRow { .. }, |guest| GuestRow {

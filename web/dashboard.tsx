@@ -2,7 +2,7 @@
 /** @jsx h */
 import { rowToggle } from "./controls";
 import { rememberView } from "./selection";
-import { absolute, localTime, localizeTimes, relative } from "./time";
+import { absolute, localizeTimes, relative } from "./time";
 import { type Incident, isIncidents, incidentTitle, overviewSources } from "./incident";
 import { inventory, type Inventory } from "./inventory";
 import { type FetchPage, startLive } from "./live";
@@ -63,7 +63,7 @@ function monitorFields(status: Readiness) {
   }
   const probes = overdue_probes.length
     ? [
-        pill(`${overdue_probes.length} overdue`, "bad"),
+        pill(String(overdue_probes.length), "bad"),
         " ",
         ...overdue_probes.flatMap((id, index) => [
           index > 0 ? ", " : null,
@@ -151,13 +151,18 @@ export function initDashboard(doc: Document = document, fetchFn: FetchPage = fet
   const checkCount = <strong />;
   const issues = <a class="text-bad" href="/checks?status=attention" />;
   const pendingLink = <a class="text-warn" href="/checks?status=pending" />;
-  const allHealthy = <span>All checks healthy</span>;
+  const checkNotes = (
+    <span>
+      {issues}
+      {pendingLink}
+    </span>
+  );
   const incidentsCount = <strong />;
   const onlineCount = <strong />;
   const agentNotes = <span />;
   const agentsEl = (
     <a href="/agents">
-      <span>Agents online</span>
+      <span class="font-bold text-brand underline">Agents online</span>
       {onlineCount}
       {agentNotes}
     </a>
@@ -169,30 +174,26 @@ export function initDashboard(doc: Document = document, fetchFn: FetchPage = fet
   let startMs: number | undefined;
 
   const overview = (
-    <div class="overview stack">
-      <div class="metrics tablet:grid-cols-2 short:py-4">
+    <div class="stack">
+      <div class="metrics flex gap-(--pad) tablet:grid tablet:grid-cols-2 tablet:gap-[.8rem] phone:gap-[.65rem] phone:p-[.85rem] short:py-4">
         <div class="grow-[1.35] tablet:col-span-full tablet:border-b tablet:border-hair tablet:pb-3">
-          <a href="/checks?status=up">Healthy checks</a>
+          <a class="font-bold text-brand underline" href="/checks?status=up">
+            Healthy checks
+          </a>
           {checkCount}
           {health}
-          <span>
-            {allHealthy}
-            {issues}
-            {pendingLink}
-          </span>
+          {checkNotes}
         </div>
         <a class="tablet:border-0 tablet:pl-0" href="/incidents?state=firing">
-          <span>Open incidents</span>
+          <span class="font-bold text-brand underline">Open incidents</span>
           {incidentsCount}
-          <span>View open incidents</span>
         </a>
         {agentsEl}
       </div>
       <section class="open-incidents panel short:py-4">
-        <div id="open-incidents" class="history-header mb-4">
-          <h2>Latest open incidents</h2>
-          <a href="/incidents?state=firing">View all</a>
-        </div>
+        <h2 class="mb-4" id="open-incidents">
+          Latest open incidents
+        </h2>
         {incidentsHost}
       </section>
       {groups.toolbar}
@@ -276,16 +277,19 @@ export function initDashboard(doc: Document = document, fetchFn: FetchPage = fet
       .join(", ");
     if ((doc.activeElement === issues && !issueText) || (doc.activeElement === pendingLink && !pending))
       focusInventory();
-    allHealthy.toggleAttribute("hidden", !checks.length || healthy !== checks.length);
     issues.toggleAttribute("hidden", !issueText);
     issues.textContent = issueText;
+    checkNotes.toggleAttribute("hidden", !issueText && !pending);
     pendingLink.toggleAttribute("hidden", !pending);
     pendingLink.textContent = pending ? pending + " pending" : "";
     incidentsCount.textContent = more ? "More than " + incidents.length : String(incidents.length);
     incidentsCount.dataset.tone = incidents.length ? "bad" : checks.length ? "ok" : "";
     const { online, offline, never_seen: never } = agentCounts(agents);
     onlineCount.textContent = `${online} / ${agents.length}`;
-    agentNotes.textContent = offline || never ? `${offline} offline, ${never} never seen` : "All connected";
+    agentNotes.textContent = [offline && offline + " offline", never && never + " never seen"]
+      .filter(Boolean)
+      .join(", ");
+    agentNotes.toggleAttribute("hidden", !offline && !never);
     onlineCount.dataset.tone = offline || never ? "warn" : "ok";
   };
   let renderedIncidents = "";
@@ -332,7 +336,6 @@ export function initDashboard(doc: Document = document, fetchFn: FetchPage = fet
       const restore = rememberView(started);
       started.replaceChildren("Started ", absolute(startMs, "server-started"));
       restore();
-      uptimeEl.setAttribute("title", "Started " + localTime(startMs));
     }
     agentsEl.toggleAttribute("hidden", !state.agents.length);
     updateSummary(more);

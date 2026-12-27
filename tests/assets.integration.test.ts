@@ -79,7 +79,7 @@ describe("Embedded dashboard assets", () => {
       expect(overview.body).toContain("data-vigilo-page='overview'");
       const header = overview.body.split("<div class='page-title ")[0]!;
       expect(header).toContain("class='brand'");
-      expect(header).toContain("<nav aria-label='Main navigation'");
+      expect(header).toContain("<nav aria-label='Main'");
       expect(header).toContain("data-vigilo-live");
       expect(header).toContain("<meta name='description'");
       expect(overview.body).not.toContain(">Dashboard<");

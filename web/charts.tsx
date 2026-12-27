@@ -18,6 +18,7 @@ import {
   formatTlsExpiry,
   kindLabel,
   outcomeLabel,
+  probeDetail,
   probeDuration,
   reasonLabel,
   reportEvidence,
@@ -75,7 +76,7 @@ function HistoryTable({
     }
     fields.Duration = probeDuration;
   }
-  fields.Detail = (s) => s.detail || "—";
+  fields.Detail = probeDetail;
   const columns = Object.entries(fields);
   function row(sample: Sample) {
     const owner = ["sample", check.id, sample.source, sample.checked_at_ms, sample.result?.run_id].join(":");

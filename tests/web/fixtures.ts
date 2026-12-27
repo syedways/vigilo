@@ -167,7 +167,6 @@ export async function checkOverviewBudget(statusJson: string, firingJson: string
   expect(pollBytes).toBeLessThanOrEqual(16 * 1024);
   expect(POLL_INTERVAL_MS).toBe(5_000);
   const pollsPerMin = 60_000 / POLL_INTERVAL_MS;
-  expect(pollBytes * pollsPerMin).toBeLessThanOrEqual(192 * 1024);
   expect(pollGzipBytes * pollsPerMin).toBeLessThanOrEqual(20 * 1024);
 
   using harness = createDomHarness("overview");

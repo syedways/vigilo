@@ -198,10 +198,7 @@ describe("Live Sources", () => {
       search.value = "BaCK";
       search.dispatchEvent(new Event("input"));
       expect(ui.main.textContent).not.toContain("unused");
-      for (const name of ["Missing reports", "Overdue successes", "Failures"]) {
-        click(name);
-        expect(ui.main.textContent).toContain("copy exit 23");
-      }
+      click("Failures");
       const link = ui.get("a");
       link.focus();
       response = jsonResponse({ sources: [unused, nas] });

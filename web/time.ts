@@ -2,20 +2,18 @@ import { h } from "./dom";
 
 export function dateFormats(locale?: string, timeZone?: string) {
   try {
-    const format = (options: Intl.DateTimeFormatOptions) => {
-      const formatter = new Intl.DateTimeFormat(locale, { timeZone, ...options });
-      return (ms: number) => formatter.format(ms);
-    };
+    const format = (options: Intl.DateTimeFormatOptions) => new Intl.DateTimeFormat(locale, { timeZone, ...options });
     const date = { month: "short", day: "numeric" } as const;
     const clock = { hourCycle: "h23", hour: "2-digit", minute: "2-digit", second: "2-digit" } as const;
-    const day = format(date);
     const dated = format({ ...date, year: "numeric" });
     const hours = format(clock);
-    const zoned = format({ ...clock, timeZoneName: "shortOffset" });
+    function combine(day: Intl.DateTimeFormat, time = hours) {
+      return (ms: number) => day.format(ms) + " · " + time.format(ms);
+    }
     return {
-      axis: (ms: number) => day(ms) + " · " + hours(ms),
-      dated: (ms: number) => dated(ms) + " · " + hours(ms),
-      full: (ms: number) => dated(ms) + " · " + zoned(ms),
+      axis: combine(format(date)),
+      dated: combine(dated),
+      full: combine(dated, format({ ...clock, timeZoneName: "shortOffset" })),
     };
   } catch {
     const utc = (ms: number) => new Date(ms).toISOString() + " UTC";

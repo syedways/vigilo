@@ -1,10 +1,5 @@
-@variant wide {
-  .check-detail {
-    grid-template-columns: minmax(0, 1.8fr) minmax(20rem, 1fr);
-  }
-}
-:is(.check-detail, .incident-row) > * {
-  min-width: 0;
+.check-detail {
+  @apply *:min-w-0 wide:grid-cols-[minmax(0,1.8fr)_minmax(20rem,1fr)];
 }
 .settings > summary {
   font: 700 1.4rem/1.3 var(--font-heading);
@@ -80,7 +75,7 @@ svg rect:is([data-inspected], :focus-visible) {
   padding-block: 0.95rem;
 }
 .incident-row {
-  @apply relative grid min-h-13 items-center gap-[.55rem_.85rem] phone:gap-x-[.4rem] phone:text-[.86rem];
+  @apply relative grid min-h-13 items-center *:min-w-0 gap-[.55rem_.85rem] phone:gap-x-[.4rem] phone:text-[.86rem];
   grid-template-columns: 0.95fr 1fr 1fr;
   padding: 0.78rem 2.45rem 0.78rem 0.4rem;
   @apply stacked:grid-cols-1 phone:pr-9 phone:pl-[.15rem];

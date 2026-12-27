@@ -16,6 +16,9 @@
 :is(.history-header, .detail-header, .server-meta) {
   justify-content: space-between;
 }
+.live-bar .pill {
+  @apply max-w-full justify-self-start wrap-anywhere;
+}
 .live-bar button {
   @apply min-w-[4.95rem] px-[.6rem] compact:first-of-type:ml-auto phone:row-[1/span_2] phone:min-h-[2.65rem];
   @apply aria-pressed:bg-subtle aria-pressed:text-brand;
@@ -163,9 +166,6 @@ tr:has([aria-current]),
 .empty .icon {
   @apply size-8 text-ink;
 }
-.empty h2 {
-  @apply mt-[.8rem] mb-[.6rem] text-ink;
-}
 .brand {
   @apply h-[2.4rem] w-29.5 phone:w-[5.7rem];
   background: var(--logo) left center / contain no-repeat;
@@ -184,9 +184,7 @@ tr:has([aria-current]),
   width: min(54%, 31.56rem);
   background: var(--land) right 56% / 690px auto no-repeat;
   mask-image: linear-gradient(90deg, transparent, black 70%);
-}
-.page-title > * {
-  @apply max-w-[69%] phone:max-w-[73%];
+  @apply phone:w-[46%] phone:bg-size-[350px_auto];
 }
 nav a {
   @apply -mb-px flex items-center py-[.82rem] text-[.96rem] text-muted;
@@ -219,9 +217,6 @@ nav a[aria-current] {
   .page-title[data-long]::before {
     opacity: 0.12;
   }
-  .page-title[data-long] > * {
-    max-width: 100%;
-  }
   .page-title[data-long] h1 {
     font-size: clamp(1.35rem, 4.6vw, 2rem);
   }
@@ -229,11 +224,5 @@ nav a[aria-current] {
 @media (width <= 600px), (height <= 760px) {
   :root {
     --gap: 1rem;
-  }
-}
-@variant phone {
-  .page-title::before {
-    background-size: 350px auto;
-    width: 46%;
   }
 }

@@ -14,7 +14,6 @@ import {
   sortOrder,
   type ServerInfo,
   STATUS_GROUP_ORDER,
-  UNGROUPED_KEY,
   configuredGroups,
   GROUP_TITLES,
 } from "./model";
@@ -41,8 +40,7 @@ export function rememberInventory(doc: Document, host: Element, fallback?: strin
     const group = current?.closest("details");
     if (group && check) group.open = true;
     // The server renders the target link inline. Reveal it before restoring focus.
-    const reveal = external && current?.querySelector(".row-toggle");
-    if (reveal) expandRow(reveal, true);
+    if (external) expandRow(current?.querySelector(".row-toggle"));
     const target = current?.hidden
       ? current.closest(".table-scroll")?.nextElementSibling
       : (toggle && current?.querySelector(".row-toggle")) ||
@@ -114,6 +112,7 @@ export function inventory(
     groupMode = params.get("by") === "group" ? "group" : "status";
     const groupSelectEl = doc.createElement("select");
     groupSelectEl.id = "check-group-filter";
+    groupSelectEl.className = "max-w-[min(100%,13rem)] phone:max-w-full";
     groupSelectEl.setAttribute("aria-label", "Filter checks by configured group");
     groupSelectEl.hidden = true;
     groupSelectEl.addEventListener("change", () => {
@@ -124,13 +123,13 @@ export function inventory(
     let lastGroupSig = "";
 
     syncGroupSelect = (groups) => {
-      const hasNamed = groups.some((g) => g.key !== UNGROUPED_KEY);
-      if (!hasNamed && doc.activeElement === groupSelectEl) doc.getElementById("check-search")?.focus();
-      groupSelectEl.hidden = !hasNamed;
-      if (groupFilter !== "all" && (!hasNamed || !groups.some((g) => g.key === groupFilter))) {
+      if (groupFilter !== "all" && !groups.some((g) => g.key === groupFilter)) {
         groupFilter = "all";
         setFilter(doc, "group", "");
       }
+      const hideFilter = groups.length < 2 && groupFilter === "all";
+      if (hideFilter && doc.activeElement === groupSelectEl) doc.getElementById("check-search")?.focus();
+      groupSelectEl.hidden = hideFilter;
       const sig = JSON.stringify([groups.map((g) => g.key), groupFilter]);
       if (sig === lastGroupSig) return;
       lastGroupSig = sig;

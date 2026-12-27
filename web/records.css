@@ -196,7 +196,7 @@
   @apply @max-[50rem]:hidden;
 }
 @container (width >= 50rem) {
-  .group:not(.with-history) .records {
+  .group .records:has(th[data-label="Group"]) {
     grid-template-columns: minmax(8rem, 1fr) minmax(4rem, 15cqi) var(--result-columns);
   }
 }

@@ -75,13 +75,15 @@ export function limitList(
   (list.closest(".table-scroll") ?? list).after(button);
 }
 
+type FilterOption<T extends string> = [value: T, label: string, count?: HTMLElement];
+
 export function ToggleGroup<T extends string>(props: {
   label: string;
-  options: readonly [T, string][];
+  options: readonly FilterOption<T>[];
   selected: T;
   onChange: (value: T) => void;
 }) {
-  const buttons = props.options.map(([value, label]) => (
+  const buttons = props.options.map(([value, label, count]) => (
     <button
       type="button"
       data-focus={value}
@@ -93,6 +95,7 @@ export function ToggleGroup<T extends string>(props: {
         props.onChange(value);
       }}>
       {label}
+      {count && [" ", count]}
     </button>
   ));
   return (
@@ -104,13 +107,16 @@ export function ToggleGroup<T extends string>(props: {
 
 // Keep the full date and UTC offset available on touch and keyboard, without
 // introducing an extra focus stop for each sample in a long history.
-export function expandRow(button: Element, expanded: boolean) {
+export function expandRow(button: Element | null | undefined, expanded = true) {
+  if (!button) return;
   button.setAttribute("aria-expanded", String(expanded));
   for (const stamp of button.closest("tr")?.querySelectorAll<HTMLTimeElement>("time:not([data-relative])") ?? []) {
     const text = expanded ? stamp.title : shortTime(Date.parse(stamp.dateTime));
     if (stamp.textContent !== text) stamp.textContent = text;
   }
 }
+
+export const OPEN_ROW = ".row-toggle[aria-expanded=true]";
 
 // Both the DOM and Preact tables use the same in-row disclosure.
 export function rowToggle(owner: string, name: string) {
@@ -120,9 +126,8 @@ export function rowToggle(owner: string, name: string) {
     "data-focus": "fields:" + owner,
     "aria-expanded": "false",
     "aria-label": "Details for " + name,
-    onClick: ({ currentTarget }: { currentTarget: Element }) => {
-      expandRow(currentTarget, currentTarget.getAttribute("aria-expanded") !== "true");
-    },
+    onClick: ({ currentTarget }: { currentTarget: Element }) =>
+      expandRow(currentTarget, !currentTarget.matches(OPEN_ROW)),
   } as const;
 }
 
@@ -148,7 +153,7 @@ export function FilterToolbar<T extends string>(props: {
   placeholder: string;
   label: string;
   groupLabel: string;
-  options: readonly [T, string][];
+  options: readonly FilterOption<T>[];
   initialFilter: T;
   search: string;
   onSearch: (query: string) => void;

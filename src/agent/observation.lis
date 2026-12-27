@@ -103,13 +103,19 @@ impl ReportData {
         |code| f"{stage} exit {code}",
       ),
       ReportData.Systemd { unit, .. } => {
-        let state = f"{reason} · {unit.load_state} · {unit.active_state}"
+        let unit_state = f"{unit.load_state} · {unit.active_state}"
+        let state = if reason == unit.active_state {
+          unit_state
+        } else {
+          f"{reason} · {unit_state}"
+        }
         if unit.result == "" { state } else { f"{state} · {unit.result}" }
       },
       ReportData.File { modified_at_ms, .. } => modified_at_ms.map_or(
         reason,
         |at| f"{reason} · modified {at} ms",
       ),
+      ReportData.Mount { stage: "mount", .. } => reason,
       ReportData.Mount { stage, .. } => f"{stage} · {reason}",
       ReportData.Script(_) | ReportData.Unavailable { .. } => reason,
     }

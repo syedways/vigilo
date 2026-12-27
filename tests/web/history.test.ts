@@ -146,6 +146,21 @@ describe("Check history", () => {
     expect(ui.get(".chart-summary").textContent).toContain("1 of 1 passed");
   });
 
+  it("shows the HTTP status once in a history row and keeps redirect diagnostics", async () => {
+    using ui = checksPage();
+    const { refresh, recent } = startHistory(ui);
+    recent.samples = [
+      { ...failureSample, detail: "unexpected HTTP status 503" },
+      { ...failureSample, checked_at_ms: now - 15_000, status_code: 302, detail: "unexpected redirect (HTTP 302)" },
+    ];
+    await refresh();
+    const rows = ui.main.querySelectorAll("[data-vigilo-history] tbody tr");
+    const cells = rows.item(0).querySelectorAll("td");
+    expect(cells.item(3).textContent).toBe("503");
+    expect(cells.item(6).textContent).toBe("—");
+    expect(rows.item(1).textContent).toContain("unexpected redirect (HTTP 302)");
+  });
+
   it("keeps the latest detail outside the history page and binds selection to its observation", async () => {
     using ui = checksPage();
     const { refresh, detail, recent, previous } = startHistory(ui);

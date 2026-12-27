@@ -53,7 +53,7 @@ raw_args = true
 sources = ["src/**/*.lis", "lisette.toml"]
 # always start the app, even when sources have not changed.
 outputs = []
-run = "lis run . --"
+run = "lis run . --go-flags -trimpath --"
 
 [tasks."web:deps"]
 description = "Install the pinned dashboard renderer"
@@ -93,7 +93,7 @@ exec watchexec --quiet --restart --stop-timeout 10s --wrap-process group \
   --filter "$root_filter/tools/build-web.ts" \
   --filter "$root_filter/lisette.toml" --filter "$config_filter" --shell none -- sh -c '
     trap "exit 0" INT TERM
-    bun run tools/build-web.ts && lis run . -- server "$1" || :
+    bun run tools/build-web.ts && lis run . --go-flags -trimpath -- server "$1" || :
   ' vigilo-dev "$config"
 '''
 
@@ -122,8 +122,8 @@ run = "bun lint --tsconfig tsconfig.json --max-warnings 0 . ../tools/*.ts"
 
 [tasks."web:test"]
 depends = ["web:deps", "test:deps"]
-description = "Run dashboard frontend unit tests without building Vigilo"
-run = "bun test --parallel=4 ./tests/web/*.test.ts"
+description = "Run dashboard unit tests without building Vigilo (set VIGILO_WEB_TEST_WORKERS to limit parallelism)"
+run = 'bun test --parallel="${VIGILO_WEB_TEST_WORKERS:-4}" ./tests/web/*.test.ts'
 
 [tasks."web:build"]
 depends = ["web:deps"]
@@ -150,7 +150,8 @@ run = "bun run tools/build-web.ts"
 
 [tasks.build]
 description = "Build the application binary"
-run = "lis build"
+# Keep Go package cache keys independent of the checkout directory.
+run = "lis build --go-flags -trimpath"
 
 [tasks.check]
 description = "Lint and type check the project"
@@ -167,18 +168,18 @@ run = ["lis format --check", "cd web && bun fmt --check"]
 
 [tasks.test]
 description = "Run the Lisette test suite"
-run = "lis test"
+run = "lis test --go-flags -trimpath"
 
 [tasks.openapi]
 description = "Regenerate the monitoring contract from the emitted Go types"
 depends = ["build"]
-run = "go -C target run ../tools/openapi.go"
+run = "go -C target run -trimpath ../tools/openapi.go"
 
 [tasks."test:integration"]
 description = "Build Vigilo and run the server and agent integration tests"
 depends = ["build", "web:deps", "test:deps"]
 run = [
-  "go -C target run ../tools/openapi.go -check",
+  "go -C target run -trimpath ../tools/openapi.go -check",
   "bun test --parallel=4 ./tests/*.integration.test.ts",
 ]
 

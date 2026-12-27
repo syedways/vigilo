@@ -1,5 +1,7 @@
-/** @jsxRuntime automatic */
-/** @jsxImportSource preact */
+/** @jsxRuntime classic */
+/** @jsx h */
+/** @jsxFrag Fragment */
+import { h, Fragment } from "preact";
 import { sourceIcon, Icon, Table, Stamp, render as draw } from "./tables";
 import { listFilters, rowToggle } from "./controls";
 import { rememberInventory } from "./inventory";

@@ -34,8 +34,7 @@ export function bindTheme(doc: Document, signal: AbortSignal) {
     sync();
   };
   button.addEventListener("click", toggle, options);
-  win.addEventListener("pageshow", restore, options);
-  win.addEventListener("storage", restore, options);
+  for (const type of ["pageshow", "storage"] as const) win.addEventListener(type, restore, options);
   system.addEventListener("change", sync, options);
   sync();
   button.hidden = false;
