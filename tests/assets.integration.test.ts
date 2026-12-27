@@ -4,7 +4,7 @@ import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { gzipSync } from "node:zlib";
 
-import { historyFor, isDetail, isStatus } from "../web/model";
+import { historyFor, isAgentList, isDetail, isStatus } from "../web/model";
 import { isReadiness } from "../web/readiness";
 import { checkServer, request, temporaryDirectory, testTimeoutMs, writeConfig } from "./fixtures";
 
@@ -131,6 +131,7 @@ describe("Embedded dashboard assets", () => {
       const status = await api("/status?view=summary", isStatus);
       expect(status.checks.map(check => check.id)).toEqual(["downcheck"]);
       expect(status.agents).toEqual([{ name: "nuc", last_contact_ms: null, online: false }]);
+      expect((await api("/agents", isAgentList)).agents).toEqual(status.agents);
       const detail = await api("/checks/downcheck", isDetail);
       expect(detail).toMatchObject({ id: "downcheck", kind: "http", interval_ms: 3_600_000 });
       await api("/checks/downcheck/history?limit=100", historyFor("downcheck"));

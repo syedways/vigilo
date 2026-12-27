@@ -117,7 +117,7 @@ struct CheckList { checks: Slice<CheckInfo<storage.Sample>> }
 struct AgentInfo { name: string, last_contact_ms: Option<int64>, online: bool }
 
 #[json]
-struct AgentList { agents: Slice<AgentInfo> }
+struct AgentList { captured_at_ms: int64, agents: Slice<AgentInfo> }
 
 #[json]
 struct StatusSnapshot<T> {
@@ -655,8 +655,9 @@ fn monitoring_read(
     },
     Read.Agents => {
       let contacts = agent_contacts(handler.agents, ctx)?
-      let agents = agent_list(handler.agents, contacts, clock())
-      Ok(AgentList { agents })
+      let now = clock()
+      let agents = agent_list(handler.agents, contacts, now)
+      Ok(AgentList { captured_at_ms: now.UnixMilli(), agents })
     },
     Read.Agent => {
       let name = key

@@ -13,7 +13,7 @@ import {
   agentCounts,
   agentStatus,
   filterAgents,
-  isStatus,
+  isAgentList,
 } from "./model";
 
 export function initAgents(doc: Document = document, fetchFn: FetchPage = fetch) {
@@ -95,14 +95,14 @@ export function initAgents(doc: Document = document, fetchFn: FetchPage = fetch)
   return startLive(doc, fetchFn, {
     popstate,
     async update(load, signal) {
-      const status = await load("/api/v1/status?view=summary", isStatus);
+      const list = await load("/api/v1/agents", isAgentList);
       signal.throwIfAborted();
       const previous = !mounted && rememberInventory(doc, main, "#agent-search");
       if (!mounted) {
         mountPage(main, toolbar, agentsHost);
         mounted = true;
       }
-      agents = status.agents;
+      agents = list.agents;
       renderAgents();
       if (previous) previous.restore();
     },

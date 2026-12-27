@@ -300,6 +300,7 @@ fn sources_share_one_snapshot_and_keep_empty_registrations() -> Result<(), error
 fn monitoring_evaluates_contacts_received_during_reads_at_one_time() -> Result<(), error> {
   let start = time.Unix(1000, 0)
   let contact = start.Add(time.Second)
+  let captured = contact.Add(time.Second)
   let mut now = start
   let mut registrations = Map.new<string, AgentRegistration>()
   registrations["web"] = AgentRegistration {
@@ -313,7 +314,7 @@ fn monitoring_evaluates_contacts_received_during_reads_at_one_time() -> Result<(
       registrations,
       record: |_, _| Ok(()),
       contacts: |_| {
-        now = contact
+        now = captured
         let mut contacts = Map.new<string, time.Time>()
         contacts["web"] = contact
         Ok(contacts)
@@ -329,22 +330,28 @@ fn monitoring_evaluates_contacts_received_during_reads_at_one_time() -> Result<(
     let assert Some((route, _)) = read_route(handler.read_routes, path)
     assert route.operation == operation
     let req = ReadRequest { route, .. }
+    let mut clock_reads = 0
     let assert Ok(body) = monitoring_read(
       handler,
       (handler.access)(),
       ctx,
       req,
-      || now,
+      || {
+        clock_reads += 1
+        now
+      },
     )
+    assert clock_reads == 1
     let agents = if operation == Read.Status {
       let assert Some(snapshot) = assert_type<StatusSnapshot<storage.Sample>>(
         body,
       )
-      assert snapshot.captured_at_ms == contact.UnixMilli()
-      assert snapshot.server.uptime_ms == 1000
+      assert snapshot.captured_at_ms == captured.UnixMilli()
+      assert snapshot.server.uptime_ms == 2000
       snapshot.agents
     } else {
       let assert Some(list) = assert_type<AgentList>(body)
+      assert list.captured_at_ms == captured.UnixMilli()
       list.agents
     }
     let assert [web] = agents

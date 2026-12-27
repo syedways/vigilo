@@ -301,7 +301,7 @@ func document() object {
 			"Expected checks and freshness.", server.SourceInfo{}, source},
 		server.ReadAgents: {"listAgents", "Agents", "List agents",
 			"See which agents are online and when each one last reported. Vigilo lists all registered agents by name in ascending ASCII order, even those that haven’t reported yet. If no agents are registered, the list is empty.",
-			"Registered agents and their last contact times.", server.AgentList{}, object{"agents": []object{agent}}},
+			"Registered agents and their last contact times.", server.AgentList{}, object{"captured_at_ms": 1700000090123, "agents": []object{agent}}},
 		server.ReadAgent: {"getAgent", "Agents", "Get an agent",
 			"See when an agent last reported and whether Vigilo considers it online. An agent stays online through its configured offline threshold (90 seconds by default) after contact. Vigilo determines this before rounding the timestamp to milliseconds.\n\nIf the agent has never reported, `last_contact_ms` is `null` and `online` is `false`. An unknown agent name returns `404`.",
 			"Last contact and server-computed online state.", server.AgentInfo{}, agent},
@@ -565,6 +565,7 @@ func document() object {
 	constrain("AgentInfo", "last_contact_ms", object{"description": "When the agent last reported, in Unix milliseconds. This is `null` until the first report."})
 	constrain("AgentInfo", "online", object{"description": "Vigilo marks the agent online if it last reported within its configured offline threshold (default 90 seconds), inclusive. It uses the full timestamp before rounding to milliseconds."})
 	constrain("CheckList", "checks", object{"description": "All configured checks in ascending ID order, including pending checks."})
+	constrain("AgentList", "captured_at_ms", object{"description": "Unix timestamp in milliseconds when Vigilo evaluated every agent’s online status after reading the last contact times."})
 	constrain("AgentList", "agents", object{"description": "All registered agents in ascending name order, including those never seen."})
 	const graceDefault = " The grace period defaults to three times `server.readiness.interval` (15 seconds with the default interval)."
 	constrain("Readiness", "ready", object{"description": "Whether GET /readyz would succeed at capture time."})

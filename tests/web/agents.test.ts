@@ -1,17 +1,17 @@
 // @vitest-environment happy-dom
 import { describe, expect, it } from "bun:test";
-import type { AgentInfo } from "../../web/model";
-import { createDomHarness, forbidden, jsonResponse, server, statusPath } from "./fixtures";
+import type { AgentInfo, AgentList } from "../../web/model";
+import { createDomHarness, forbidden, jsonResponse } from "./fixtures";
 
-function status(agents: AgentInfo[], captured_at_ms = 3) {
-  return jsonResponse({ captured_at_ms, checks: [], agents, server });
+function agentList(agents: AgentInfo[], captured_at_ms = 3) {
+  return jsonResponse({ captured_at_ms, agents } satisfies AgentList);
 }
 
 describe("Agents dashboard", () => {
   it("prioritizes newly offline agents and flags additional exceptions", async () => {
     using ui = createDomHarness("agents");
     const agents: AgentInfo[] = Array.from({ length: 11 }, (_, i) => ({ name: "host-" + (10 + i), last_contact_ms: 1, online: true }));
-    const live = ui.start(async () => status(agents, 2001));
+    const live = ui.start(async () => agentList(agents, 2001));
     await live.refresh();
     const last = () => ui.get('[data-agent-name="host-20"]');
     expect(last().hidden).toBe(true);
@@ -53,7 +53,7 @@ describe("Agents dashboard", () => {
     const agents = Array.from({ length: 12 }, (_, i) => ({
       name: "host-" + (10 + i), last_contact_ms: i ? 1 : null, online: i > 0,
     }));
-    const live = ui.start(async () => status(agents));
+    const live = ui.start(async () => agentList(agents));
     await live.refresh();
     const search = ui.get<HTMLInputElement>("#agent-search");
     expect(search.value).toBe("host");
@@ -93,10 +93,11 @@ describe("Agents dashboard", () => {
     let denied = false;
     let calls = 0;
     const live = ui.start(async (path, options) => {
-      expect(path).toBe(statusPath);
+      expect(path).toBe("/api/v1/agents");
       expect(options.credentials).toBe("same-origin");
+      expect(options.cache).toBe("no-store");
       calls++;
-      return denied ? forbidden() : status(agents);
+      return denied ? forbidden() : agentList(agents);
     });
     await live.refresh();
     expect(ui.main.querySelectorAll("tbody tr")).toHaveLength(2);

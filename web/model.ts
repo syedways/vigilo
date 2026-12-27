@@ -59,16 +59,19 @@ export interface AgentInfo {
   online: boolean;
 }
 
+export interface AgentList {
+  captured_at_ms: number;
+  agents: AgentInfo[];
+}
+
 export interface HistoryPage {
   samples: Sample[];
   next_cursor: string | null;
 }
 
-export interface StatusSnapshot {
-  captured_at_ms: number;
+export interface StatusSnapshot extends AgentList {
   server: ServerInfo;
   checks: CheckInfo[];
-  agents: AgentInfo[];
 }
 
 export const STATUS_GROUP_ORDER = ["attention", "pending", "up"] as const;
@@ -704,12 +707,24 @@ function isAgent(value: unknown, capturedAt: number): value is AgentInfo {
   return online ? age >= 0 : age <= 0 || age >= 1000;
 }
 
-export function isStatus(value: unknown): value is StatusSnapshot {
-  if (!record(value) || !record(value.server)) return false;
-  const { captured_at_ms, checks, agents } = value;
-  const { started_at_ms, uptime_ms, startup_grace_ms, in_startup_grace } = value.server;
+export function isAgentList(value: unknown): value is AgentList {
+  if (!record(value)) return false;
+  const { captured_at_ms, agents } = value;
   return (
     timestamp(captured_at_ms) &&
+    ordered(
+      agents,
+      (item) => isAgent(item, captured_at_ms),
+      (agent) => agent.name,
+    )
+  );
+}
+
+export function isStatus(value: unknown): value is StatusSnapshot {
+  if (!record(value) || !record(value.server)) return false;
+  const { started_at_ms, uptime_ms, startup_grace_ms, in_startup_grace } = value.server;
+  return (
+    isAgentList(value) &&
     timestamp(started_at_ms) &&
     duration(uptime_ms) &&
     duration(startup_grace_ms) &&
@@ -717,14 +732,9 @@ export function isStatus(value: unknown): value is StatusSnapshot {
     // the server compares durations before truncating them to milliseconds.
     (in_startup_grace ? uptime_ms <= startup_grace_ms : uptime_ms >= startup_grace_ms) &&
     ordered(
-      checks,
+      value.checks,
       (item) => isCheck(item, isSummary),
       (check) => check.id,
-    ) &&
-    ordered(
-      agents,
-      (item) => isAgent(item, captured_at_ms),
-      (agent) => agent.name,
     )
   );
 }
