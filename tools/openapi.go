@@ -337,6 +337,9 @@ func document() object {
 	cursor := object{"type": "string", "minLength": 1}
 	notificationStatuses := wireValues(storage.NotificationStatusVariants())
 	automationStatuses := wireValues(storage.AutomationStatusVariants())
+	transportErrors := []string{"dns", "connect", "tls", "timeout"}
+	actionErrors := slices.Concat(transportErrors, []string{"http_status", "error"})
+	sampleReasons := slices.Concat(transportErrors, []string{"unexpected_response", "error", "job_failed", "local_unhealthy", "local_unavailable", "missing_report", "stale_success"})
 	for _, route := range server.ReadRoutes() {
 		tag := route.Operation.Tag
 		op, ok := operations[tag]
@@ -528,7 +531,7 @@ func document() object {
 	constrainValue("CheckDetail", "reminder_interval_ms", object{"minimum": 1000})
 	constrain("CheckDetail", "depends_on", object{"description": "Sorted IDs of upstream checks whose firing incidents suppress notifications for this check.", "items": identity})
 	for _, name := range []string{"Sample", "SampleSummary", "IncidentInfo", "IncidentTransitionInfo", "CheckIncidentInfo"} {
-		constrainValue(name, "reason", object{"enum": []string{"dns", "connect", "tls", "timeout", "unexpected_response", "error", "job_failed", "local_unhealthy", "local_unavailable", "missing_report", "stale_success"}})
+		constrainValue(name, "reason", object{"enum": sampleReasons})
 		constrainValue(name, "status_code", object{"minimum": 100, "maximum": 999})
 		if name != "SampleSummary" {
 			constrainValue(name, "detail", object{"minLength": 1, "maxLength": storage.MaxDetailBytes})
@@ -727,7 +730,7 @@ func document() object {
 	constrain("NotificationAttemptInfo", "status_code", object{"description": "HTTP response status code, or `null`."})
 	constrainValue("NotificationAttemptInfo", "status_code", object{"minimum": 100, "maximum": 999})
 	constrain("NotificationAttemptInfo", "error_code", object{"description": "Sanitized error category, or `null` when sent."})
-	constrainValue("NotificationAttemptInfo", "error_code", object{"enum": []string{"dns", "connect", "tls", "timeout", "http_status", "error"}})
+	constrainValue("NotificationAttemptInfo", "error_code", object{"enum": actionErrors})
 	constrain("NotificationAttemptInfo", "detail", object{"description": "Sanitized failure detail, or `null` when sent."})
 	constrainValue("NotificationAttemptInfo", "detail", object{"minLength": 1, "maxLength": storage.MaxDetailBytes})
 	constrain("NotificationAttemptList", "attempts", object{"description": "Recorded attempts in descending ID order."})
@@ -755,7 +758,7 @@ func document() object {
 	constrain("AutomationInfo", "status_code", object{"description": "HTTP response status code, or `null`."})
 	constrainValue("AutomationInfo", "status_code", object{"minimum": 100, "maximum": 999})
 	constrain("AutomationInfo", "error_code", object{"description": "Sanitized error category, or `null` when succeeded."})
-	constrainValue("AutomationInfo", "error_code", object{"enum": []string{"dns", "connect", "tls", "timeout", "http_status", "error"}})
+	constrainValue("AutomationInfo", "error_code", object{"enum": actionErrors})
 	constrain("AutomationInfo", "detail", object{"description": "Sanitized outcome detail, or `null`."})
 	constrainValue("AutomationInfo", "detail", object{"minLength": 1, "maxLength": storage.MaxDetailBytes})
 	constrain("AutomationList", "automations", object{"description": "Matching automation executions in descending ID order."})

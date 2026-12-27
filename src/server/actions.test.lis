@@ -334,43 +334,81 @@ fn transport_failures_preserve_automation_uncertainty_through_wrapping() {
     Err: syscall.ECONNRESET,
     ..,
   }
-  let cases: Slice<(error, string, bool)> = [
-    (&net.DNSError { IsNotFound: true, .. }, "dns", false),
-    (&net.DNSError { IsTimeout: true, .. }, "timeout", false),
-    (context.DeadlineExceeded, "timeout", true),
-    (x509.UnknownAuthorityError { .. }, "tls", false),
-    (syscall.ECONNREFUSED, "connect", false),
-    (syscall.ENETUNREACH, "connect", false),
-    (syscall.EHOSTUNREACH, "connect", false),
-    (syscall.ECONNRESET, "connect", true),
-    (reset, "connect", true),
-    (io.EOF, "error", true),
-    (io.ErrUnexpectedEOF, "error", true),
+  let uncertain_timeout = Some("automation timed out; outcome uncertain")
+  let uncertain_reset = Some("connection reset; outcome uncertain")
+  let interrupted = Some("connection interrupted; outcome uncertain")
+  let dns_timeout = &net.DNSError { IsTimeout: true, .. }
+  let assert Some(joined_timeout) = errors.Join(
+    dns_timeout,
+    context.DeadlineExceeded,
+  )
+  let assert Some(joined_reset) = errors.Join(
+    syscall.ECONNREFUSED,
+    syscall.ECONNRESET,
+  )
+  let cases: Slice<(error, string, string, Option<string>)> = [
+    (&net.DNSError { IsNotFound: true, .. }, "dns", "DNS host not found", None),
+    (dns_timeout, "timeout", "DNS lookup timed out", None),
+    (joined_timeout, "timeout", "DNS lookup timed out", None),
+    (context.DeadlineExceeded, "timeout", "probe timed out", uncertain_timeout),
+    (
+      x509.UnknownAuthorityError { .. },
+      "tls",
+      "TLS certificate authority unknown",
+      None,
+    ),
+    (syscall.ECONNREFUSED, "connect", "connection refused", None),
+    (syscall.ENETUNREACH, "connect", "network unreachable", None),
+    (syscall.EHOSTUNREACH, "connect", "host unreachable", None),
+    (syscall.ECONNRESET, "connect", "connection reset", uncertain_reset),
+    (reset, "connect", "connection reset", uncertain_reset),
+    (joined_reset, "connect", "connection refused", uncertain_reset),
+    (io.EOF, "error", "notification request failed", interrupted),
+    (io.ErrUnexpectedEOF, "error", "notification request failed", interrupted),
+    (
+      errors.New("secret"),
+      "error",
+      "notification request failed",
+      Some("transport error; outcome uncertain"),
+    ),
   ]
-  for (cause, expected, uncertain) in cases {
+  for (cause, code, detail, uncertain) in cases {
+    let failure = storage.RequestFailure.Transport { code, detail }
+    let expected = uncertain.map_or_else(
+      || storage.AutomationResult.Failed(failure),
+      |message| storage.AutomationResult.Uncertain { code, detail: message },
+    )
     let wrapped = &url.Error { Op: "Get", URL: "https://secret", Err: cause }
     let errors_to_check: Slice<error> = [cause, wrapped]
     for err in errors_to_check {
-      let assert NotificationResult.Retryable(
-        storage.RequestFailure.Transport { code, detail },
-      ) = classify_notification_result(Err(err))
-      assert code == expected && !detail.contains("secret")
-      let result = classify_automation_error(err)
-      if uncertain {
-        let assert storage.AutomationResult.Uncertain {
-          code: kind,
-          detail: message,
-        } = result
-        assert kind == expected && !message.contains("secret")
-      } else {
-        let assert storage.AutomationResult.Failed(failure) = result
-        let assert storage.RequestFailure.Transport {
-          code: kind,
-          detail: message,
-        } = failure
-        assert kind == expected && message == detail
-      }
+      assert classify_notification_result(Err(err)) ==
+      NotificationResult.Retryable(failure)
+      assert classify_automation_error(err) == expected
     }
+  }
+}
+
+#[test]
+fn notification_retries_preserve_http_failures_without_replaying_automations() {
+  let settings = ActionSettings {
+    initial_backoff: 2 * time.Second,
+    max_backoff: 10 * time.Second,
+    ..,
+  }
+  for status in [408, 429, 500, 599] {
+    let failure = storage.RequestFailure.Http(status)
+    let result = classify_notification_result(Ok(status))
+    assert decide_attempt(result, 1, 2, 1000, settings) ==
+    storage.AttemptDecision.Retry { failure, at: 3000 }
+    assert decide_attempt(result, 2, 2, 3000, settings) ==
+    storage.AttemptDecision.Exhausted(failure)
+    assert classify_automation_result(Ok(status)) ==
+    storage.AutomationResult.Failed(failure)
+  }
+  for status in [407, 409, 428, 430, 499, 600] {
+    let failure = storage.RequestFailure.Http(status)
+    assert classify_notification_result(Ok(status)) ==
+    NotificationResult.Permanent(failure)
   }
 }
 
