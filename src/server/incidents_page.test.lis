@@ -50,6 +50,41 @@ fn incidents_handler(
   Ok(handler)
 }
 
+#[test]
+fn record_lookups_distinguish_missing_rows_from_interrupted_reads() -> Result<(), error> {
+  let dir = os.MkdirTemp("", "vigilo-records-")?
+  defer {
+    let _ = os.RemoveAll(dir)
+  }
+  let mut db = open_test_db(dir)?
+  defer db.Close()
+  let access = disabled_snapshot([])
+  let handler = incidents_handler(access, db)?
+  let ctx = context.Background()
+  let (interrupted, cancel) = context.WithCancel(ctx)
+  cancel()
+  for path in [
+    "/api/v1/incidents/1",
+    "/api/v1/incidents/1/transitions",
+    "/api/v1/notifications/1",
+    "/api/v1/notifications/1/attempts",
+    "/api/v1/automations/1",
+  ] {
+    let assert Some((route, key)) = read_route(handler.read_routes, path)
+    let request = ReadRequest { route, key, .. }
+    let read = |request_ctx| monitoring_read(
+      handler,
+      access,
+      request_ctx,
+      request,
+      time.Now,
+    )
+    let assert Err(ApiError.Missing) = read(ctx)
+    let assert Err(ApiError.Unavailable) = read(interrupted)
+  }
+  Ok(())
+}
+
 fn test_history(db: mut Ref<sql.DB>) -> History {
   let mut checks = Map.new<string, Check>()
   checks["api"] = Check {

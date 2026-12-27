@@ -594,7 +594,7 @@ fn incidents_page(
     ""
   } else {
     let item = incident_info(
-      get_incident(records, ctx, selected)?,
+      require_record(storage.incident_by_id(records.db, ctx, selected))?,
       records.checks,
     )
     selected_parent = incident_parent(item)

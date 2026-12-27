@@ -509,6 +509,10 @@ fn storage_unavailable(_err: error) -> ApiError {
   ApiError.Unavailable
 }
 
+fn require_record<T>(read: Result<Option<T>, error>) -> Result<T, ApiError> {
+  read.map_err(storage_unavailable)?.ok_or(ApiError.Missing)
+}
+
 fn monitoring_read(
   handler: Handler,
   access: AccessSnapshot,
@@ -571,7 +575,7 @@ fn monitoring_read(
     Read.Incident => {
       let id = parse_positive_id(key)?
       let incidents = records.ok_or(ApiError.Missing)?
-      let record = get_incident(incidents, ctx, id)?
+      let record = require_record(storage.incident_by_id(incidents.db, ctx, id))?
       Ok(incident_info(record, incidents.checks))
     },
     Read.IncidentTransitions => {
@@ -584,7 +588,7 @@ fn monitoring_read(
       )?
       let request = storage.TransitionQuery { incident_id: id, limit, before }
       let incidents = records.ok_or(ApiError.Missing)?
-      let _ = get_incident(incidents, ctx, id)?
+      let _ = require_record(storage.incident_by_id(incidents.db, ctx, id))?
       Ok(list_incident_transitions(incidents, ctx, request)?)
     },
     Read.CheckIncident => {
@@ -615,7 +619,11 @@ fn monitoring_read(
     Read.Notification => {
       let id = parse_positive_id(key)?
       let actions = records.ok_or(ApiError.Missing)?
-      let record = get_notification(actions, ctx, id)?
+      let record = require_record(storage.notification_by_id(
+        actions.db,
+        ctx,
+        id,
+      ))?
       Ok(notification_info(record, actions.checks))
     },
     Read.NotificationAttempts => {
@@ -637,7 +645,7 @@ fn monitoring_read(
     Read.Automation => {
       let id = parse_positive_id(key)?
       let actions = records.ok_or(ApiError.Missing)?
-      let record = get_automation(actions, ctx, id)?
+      let record = require_record(storage.automation_by_id(actions.db, ctx, id))?
       Ok(automation_info(record, actions.checks))
     },
     Read.Sources => Ok(
@@ -882,17 +890,6 @@ fn list_incidents(
   Ok(IncidentList { incidents: items, next_cursor })
 }
 
-fn get_incident(
-  incidents: Records,
-  ctx: context.Context,
-  id: int64,
-) -> Result<storage.IncidentRecord, ApiError> {
-  let record = storage
-    .incident_by_id(incidents.db, ctx, id)
-    .map_err(storage_unavailable)?
-  record.ok_or(ApiError.Missing)
-}
-
 fn transition_key(id: int64) -> string {
   f"incident:{id}"
 }
@@ -1093,16 +1090,6 @@ fn list_notifications(
   )
 }
 
-fn get_notification(
-  actions: Records,
-  ctx: context.Context,
-  id: int64,
-) -> Result<storage.NotificationRecord, ApiError> {
-  storage.notification_by_id(actions.db, ctx, id).map_err(storage_unavailable)?.ok_or(
-    ApiError.Missing,
-  )
-}
-
 fn list_notification_attempts(
   actions_opt: Option<Records>,
   ctx: context.Context,
@@ -1113,7 +1100,7 @@ fn list_notification_attempts(
   let (limit, before) = parse_page_query(query, key, storage.INCIDENTS_LIMIT)?
   let request = storage.AttemptQuery { notification_id: id, limit, before }
   let actions = actions_opt.ok_or(ApiError.Missing)?
-  let _ = get_notification(actions, ctx, id)?
+  let _ = require_record(storage.notification_by_id(actions.db, ctx, id))?
   let page = storage
     .read_notification_attempts_page(actions.db, ctx, request)
     .map_err(storage_unavailable)?
@@ -1143,16 +1130,6 @@ fn list_automations(
       automations: items,
       next_cursor: page.next_before.map(|n| cursor_for(key, n)),
     },
-  )
-}
-
-fn get_automation(
-  actions: Records,
-  ctx: context.Context,
-  id: int64,
-) -> Result<storage.AutomationRecord, ApiError> {
-  storage.automation_by_id(actions.db, ctx, id).map_err(storage_unavailable)?.ok_or(
-    ApiError.Missing,
   )
 }
 

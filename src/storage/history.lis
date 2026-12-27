@@ -1,6 +1,7 @@
 import "go:context"
 import "go:database/sql"
 import "go:encoding/json"
+import "go:errors"
 import "go:strings"
 import "go:time"
 
@@ -209,6 +210,21 @@ type Filter = Option<(string, Unknown)>
 // only fixed SQL fragments belong here. each predicate binds one value.
 fn condition<T>(predicate: string, value: Option<T>) -> Filter {
   value.map(|v| (predicate, v as Unknown))
+}
+
+fn read_by_id<T>(
+  db: Reader,
+  ctx: context.Context,
+  base: string,
+  id: int64,
+  scan: fn(mut RowScanner) -> Result<(int64, T), error>,
+) -> Result<Option<T>, error> {
+  let mut row = db.QueryRowContext(ctx, f"{base} WHERE id = ?", id)
+  match scan(row) {
+    Ok((_, record)) => Ok(Some(record)),
+    Err(err) if errors.Is(err, sql.ErrNoRows) => Ok(None),
+    Err(err) => Err(err),
+  }
 }
 
 fn read_page<T: Zeroable>(
