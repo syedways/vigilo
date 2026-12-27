@@ -20,11 +20,11 @@ struct FilesystemResult {
   evidence: Option<agent.FilesystemEvidence>,
 }
 
-fn unavailable(reason: string) -> FilesystemResult {
+fn unavailable(problem: agent.Unavailable) -> FilesystemResult {
   FilesystemResult {
     observed_at_ms: time.Now().UnixMilli(),
     outcome: "unavailable",
-    reason,
+    reason: problem.as_str(),
     ..,
   }
 }
@@ -63,7 +63,7 @@ fn path_error(stage: string, err: error) -> FilesystemResult {
   if errors.Is(err, unix.ELOOP) || errors.Is(err, unix.EXDEV) {
     return observed(stage, "unsafe_path")
   }
-  unavailable("query_failed")
+  unavailable(agent.Unavailable.QueryFailed)
 }
 
 fn file_health(
@@ -102,10 +102,10 @@ fn observe_filesystem(
     agent.Requirement.Mounted(_) => unix.STATX_TYPE | unix.STATX_MNT_ID,
   }
   if unix.Statx(fd, "", unix.AT_EMPTY_PATH, mask, &stat).is_err() {
-    return unavailable("query_failed")
+    return unavailable(agent.Unavailable.QueryFailed)
   }
   if stat.Mask & (mask as uint32) != mask as uint32 {
-    return unavailable("invalid_evidence")
+    return unavailable(agent.Unavailable.InvalidEvidence)
   }
   let mode = (stat.Mode as int) & unix.S_IFMT
   match check.requirement {
@@ -196,10 +196,10 @@ fn observe_mount(
   options: agent.MountOptions,
 ) -> FilesystemResult {
   let Ok(data) = os.ReadFile("/proc/self/mountinfo") else {
-    return unavailable("query_failed")
+    return unavailable(agent.Unavailable.QueryFailed)
   }
   let Some(mount) = mounted_at(data as string, id) else {
-    return unavailable("invalid_evidence")
+    return unavailable(agent.Unavailable.InvalidEvidence)
   }
   if mount.path != path { return observed("mount", "not_mounted") }
   if options.fs_type != "" && options.fs_type != mount.fs_type {
@@ -221,7 +221,9 @@ fn observe_mount(
       let _ = unix.Close(entry)
     }
     let mut stat = unix.Stat_t { .. }
-    if unix.Fstat(entry, &stat).is_err() { return unavailable("query_failed") }
+    if unix.Fstat(entry, &stat).is_err() {
+      return unavailable(agent.Unavailable.QueryFailed)
+    }
     if (stat.Mode as int) & unix.S_IFMT != unix.S_IFREG {
       return observed("sentinel", "wrong_type")
     }
@@ -239,7 +241,7 @@ fn observe_mount(
       ) {
         return observed("access", "not_writable")
       }
-      return unavailable("query_failed")
+      return unavailable(agent.Unavailable.QueryFailed)
     }
   }
   observed("mount", "mounted")
@@ -267,14 +269,14 @@ fn isolated_observation(
     limit,
     |command| command.Output(),
   ) else {
-    return unavailable("timeout")
+    return unavailable(agent.Unavailable.Timeout)
   }
   let Ok(output) = completion else {
-    return unavailable("query_failed")
+    return unavailable(agent.Unavailable.QueryFailed)
   }
   let mut result = FilesystemResult { .. }
   if json.Unmarshal(output, &result).is_err() {
-    return unavailable("invalid_evidence")
+    return unavailable(agent.Unavailable.InvalidEvidence)
   }
   result
 }

@@ -150,18 +150,29 @@ func observation(outcome string, data object, reasons ...string) object {
 }
 
 func localSchema(name, collector string, variants ...object) {
+	outcomes := []string{"healthy", "unhealthy", "unavailable"}
 	constrain(name, "collector", object{"description": "Registered local collector.", "const": collector})
-	constrain(name, "outcome", object{"description": "The observed health or collector availability.", "enum": []string{"healthy", "unhealthy", "unavailable"}})
+	constrain(name, "outcome", object{"description": "The observed health or collector availability.", "enum": outcomes})
 	constrain(name, "reason", object{"description": "Collector-specific reason for the outcome."})
 	constrain(name, "evidence", object{"description": "Sanitized observations, or null when the collector is unavailable."})
 	if collector == "script" {
 		properties := schemas[name].(object)["properties"].(object)
 		properties["evidence"] = object{"type": "null", "description": "Individual outputs remain on the source."}
-		schemas[name].(object)["oneOf"] = variants
-		return
+		reasons := map[string][]string{}
+		for _, result := range agent.ScriptResultVariants() {
+			outcome, reason := result.Status()
+			if !slices.Contains(outcomes, outcome) {
+				panic("unknown script outcome " + outcome)
+			}
+			reasons[outcome] = append(reasons[outcome], reason)
+		}
+		for _, outcome := range outcomes {
+			variants = append(variants, observation(outcome, object{"type": "null"}, reasons[outcome]...))
+		}
+	} else {
+		variants = append(variants, observation("unavailable", object{"type": "null"}, wireValues(agent.UnavailableVariants())...))
 	}
-	schemas[name].(object)["oneOf"] = append(variants,
-		observation("unavailable", object{"type": "null"}, "query_failed", "invalid_evidence", "timeout"))
+	schemas[name].(object)["oneOf"] = variants
 }
 
 func filesystemSchemas() {
@@ -631,10 +642,7 @@ func document() object {
 		constrain(name, "run_id", object{"description": "Stable execution ID reused on retry.", "pattern": "^[a-zA-Z0-9._-]+$", "maxLength": 128})
 		constrain(name, "observed_at_ms", object{"description": "Original observation time in Unix milliseconds.", "minimum": 1})
 	}
-	localSchema("ScriptResult", "script",
-		observation("healthy", object{"type": "null"}, "passed"),
-		observation("unhealthy", object{"type": "null"}, "failed"),
-		observation("unavailable", object{"type": "null"}, "unobserved", "refused", "timeout", "invalid_evidence", "uncertain", "interrupted"))
+	localSchema("ScriptResult", "script")
 	systemdSchema()
 	filesystemSchemas()
 	constrain("FilesystemEvidence", "stage", object{"description": "Stage that produced the observation.", "enum": []string{"file", "mount", "sentinel", "access"}})

@@ -17,10 +17,21 @@ pub struct UnitEvidence {
   pub memory_current_bytes: Option<uint64>,
 }
 
+#[iterate]
 pub enum Unavailable {
-  Timeout,
   QueryFailed,
   InvalidEvidence,
+  Timeout,
+}
+
+impl Unavailable {
+  pub fn as_str(self) -> string {
+    match self {
+      Unavailable.QueryFailed => "query_failed",
+      Unavailable.InvalidEvidence => "invalid_evidence",
+      Unavailable.Timeout => "timeout",
+    }
+  }
 }
 
 pub enum Health {
@@ -118,15 +129,7 @@ impl Health {
       Health.WrongType => ("unhealthy", "wrong_type"),
       Health.NeverStarted => ("unhealthy", "never_started"),
       Health.UnexpectedState => ("unhealthy", "unexpected_state"),
-      Health.Unavailable(Unavailable.Timeout) => ("unavailable", "timeout"),
-      Health.Unavailable(Unavailable.QueryFailed) => (
-        "unavailable",
-        "query_failed",
-      ),
-      Health.Unavailable(Unavailable.InvalidEvidence) => (
-        "unavailable",
-        "invalid_evidence",
-      ),
+      Health.Unavailable(problem) => ("unavailable", problem.as_str()),
     }
   }
 }
@@ -190,13 +193,10 @@ pub fn filesystem_outcome(reason: string) -> string {
 }
 
 pub fn unavailable_result(kind: string, reason: string) -> Option<ReportData> {
-  let problem = match reason {
-    "timeout" => Unavailable.Timeout,
-    "invalid_evidence" => Unavailable.InvalidEvidence,
-    "query_failed" => Unavailable.QueryFailed,
-    _ => return None,
-  }
-  Some(ReportData.Unavailable { kind, problem })
+  Unavailable
+    .variants()
+    .find(|problem| problem.as_str() == reason)
+    .map(|problem| ReportData.Unavailable { kind, problem })
 }
 
 pub fn filesystem_result(
