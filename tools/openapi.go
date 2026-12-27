@@ -327,7 +327,7 @@ func document() object {
 			"See which agents are online and when each one last reported. Vigilo lists all registered agents by name in ascending ASCII order, even those that haven’t reported yet. If no agents are registered, the list is empty.",
 			"Registered agents and their last contact times.", server.AgentList{}, object{"agents": []object{agentExample}}},
 		server.ReadAgent: {"getAgent", "Agents", "Get an agent",
-			"See when an agent last reported and whether Vigilo considers it online. An agent stays online through its configured offline threshold (90 seconds by default) after contact. Vigilo determines this before rounding the timestamp to milliseconds.\n\nIf the agent has never reported, `last_contact_ms` is `null` and `online` is `false`. An unknown agent name returns `404`.",
+			fmt.Sprintf("See when an agent last reported and whether Vigilo considers it online. An agent stays online through its configured offline threshold (%g seconds by default) after contact. Vigilo determines this before rounding the timestamp to milliseconds.\n\nIf the agent has never reported, `last_contact_ms` is `null` and `online` is `false`. An unknown agent name returns `404`.", server.DefaultOfflineAfter.Seconds()),
 			"Last contact and server-computed online state.", server.AgentInfo{}, agentExample},
 	}
 	failures := object{}
@@ -592,10 +592,11 @@ func document() object {
 	constrain("SilenceInfo", "expired", object{"description": "Whether the silence end time has passed."})
 	constrain("SilenceList", "silences", object{"description": "All configured maintenance silences in ascending ID order."})
 	constrain("AgentInfo", "last_contact_ms", object{"description": "When the agent last reported, in Unix milliseconds. This is `null` until the first report."})
-	constrain("AgentInfo", "online", object{"description": "Vigilo marks the agent online if it last reported within its configured offline threshold (default 90 seconds), inclusive. It uses the full timestamp before rounding to milliseconds."})
+	constrain("AgentInfo", "online", object{"description": fmt.Sprintf("Vigilo marks the agent online if it last reported within its configured offline threshold (default %g seconds), inclusive. It uses the full timestamp before rounding to milliseconds.", server.DefaultOfflineAfter.Seconds())})
 	constrain("CheckList", "checks", object{"description": "All configured checks in ascending ID order, including pending checks."})
 	constrain("AgentList", "agents", object{"description": "All registered agents in ascending name order, including those never seen."})
-	const graceDefault = " The grace period defaults to three times `server.readiness.interval` (15 seconds with the default interval)."
+	defaults := server.ReadinessSettings{}.WithDefaults()
+	graceDefault := fmt.Sprintf(" The grace period defaults to three times `server.readiness.interval` (%g seconds with the default interval).", defaults.Grace.Seconds())
 	constrain("Readiness", "ready", object{"description": "Whether GET /readyz would succeed at capture time."})
 	constrain("Readiness", "captured_at_ms", object{"description": "Request snapshot time in Unix milliseconds."})
 	constrain("Readiness", "storage", object{"description": "Unused without a database, failed after a write or sampling error, stale when the last sample is older than `server.readiness.grace`, or writable." + graceDefault, "enum": []string{"unused", "failed", "stale", "writable"}})

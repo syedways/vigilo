@@ -6,6 +6,8 @@ import "go:time"
 
 import "agent"
 
+pub const DEFAULT_OFFLINE_AFTER: time.Duration = 90 * time.Second
+
 // leave room for jitter between scheduled heartbeats at the minimum interval.
 const HEARTBEAT_WRITE_COOLDOWN: time.Duration = agent.MIN_HEARTBEAT_INTERVAL / 2
 

@@ -66,6 +66,17 @@ token_credential = \"observer\"
 
 #[test]
 fn server_readiness_storage_and_heartbeat_timings_validate_bounds() {
+  let assert Ok(Config.Server(omitted)) = parse(minimal_server().bytes())
+  let empty = minimal_server() + "[server.readiness]\n"
+  let assert Ok(Config.Server(explicit)) = parse(empty.bytes())
+  assert omitted.readiness == explicit.readiness
+  let grace_only = empty + "grace = '10s'\n"
+  let assert Ok(Config.Server(custom)) = parse(grace_only.bytes())
+  assert custom.readiness ==
+  server.ReadinessSettings {
+    interval: 5 * time.Second,
+    grace: 10 * time.Second,
+  }
   let base = minimal_server() +
   "[server.storage]
 busy_timeout = \"1s\"
@@ -114,6 +125,8 @@ token_credential = \"observer\"
     "[server.storage]\nbusy_timeout = \"999ms\"\n",
     "[server.storage]\nbusy_timeout = \"61s\"\n",
     "[server.readiness]\ninterval = \"999ms\"\n",
+    "[server.readiness]\ninterval = ''\n",
+    "[server.readiness]\ngrace = '0s'\n",
     "[server.readiness]\ninterval = \"61s\"\n",
     "[server.readiness]\ninterval = \"1s\"\ngrace = \"1s\"\n",
     "[server.readiness]\ninterval = \"1s\"\ngrace = \"1999ms\"\n",

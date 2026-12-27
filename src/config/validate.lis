@@ -182,30 +182,13 @@ fn validate_readiness(
   fields: Fields,
 ) -> Result<server.ReadinessSettings, error> {
   let Some(value) = fields.get("readiness") else {
-    let interval = server.MONITOR_INTERVAL
-    return Ok(server.ReadinessSettings { interval, grace: 3 * interval })
+    return server.parse_readiness(None, None)
   }
   let table = require_table(value, "server.readiness must be a table")?
-  let interval_rule = server.DurationRule {
-    fallback: server.MONITOR_INTERVAL,
-    minimum: server.MIN_MONITOR_INTERVAL,
-    maximum: Some(time.Minute),
-  }
-  let interval = interval_rule.parse(
+  server.parse_readiness(
     present(table, "interval", input.interval),
-    "server.readiness.interval",
-  )?
-  let grace_rule = server.DurationRule {
-    fallback: 3 * interval,
-    // allow a full storage probe in addition to the delay between samples.
-    minimum: 2 * interval,
-    maximum: Some(time.Hour),
-  }
-  let grace = grace_rule.parse(
     present(table, "grace", input.grace),
-    "server.readiness.grace",
-  )?
-  Ok(server.ReadinessSettings { interval, grace })
+  )
 }
 
 fn validate_heartbeat(
@@ -558,7 +541,7 @@ fn validate_agents(
 ) -> Result<Map<string, server.AgentRegistration>, error> {
   let mut registrations = Map.new<string, server.AgentRegistration>()
   let offline_rule = server.DurationRule {
-    fallback: 90 * time.Second,
+    fallback: server.DEFAULT_OFFLINE_AFTER,
     minimum: time.Second,
     ..,
   }
