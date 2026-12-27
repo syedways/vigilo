@@ -31,9 +31,10 @@ describe("Embedded dashboard assets", () => {
       "incidents.js": [38, 15],
     } as const;
     const styles = await measure("app.css");
+    const metrics = await measure("metrics.css");
     const renderer = await measure("renderer.js");
     expect(renderer.imports).toEqual([]);
-    let total = styles.raw + renderer.raw;
+    let total = styles.raw + metrics.raw + renderer.raw;
     for (const [file, [rawKiB, gzipKiB]] of Object.entries(budgets)) {
       const script = await measure(file);
       // link the rebuilt module to catch missing named exports.
@@ -43,9 +44,11 @@ describe("Embedded dashboard assets", () => {
       if (file === "agents.js" || file === "sources.js") {
         expect(script.imports, file).toContain("./renderer.js");
       }
-      const shared = script.imports.length ? renderer : { raw: 0, gzip: 0 };
-      expect(script.raw + styles.raw + shared.raw, file).toBeLessThanOrEqual(rawKiB * 1024);
-      expect(script.gzip + styles.gzip + shared.gzip, file).toBeLessThanOrEqual(gzipKiB * 1024);
+      const loaded = [script, styles];
+      if (script.imports.length) loaded.push(renderer);
+      if (file === "app.js") loaded.push(metrics);
+      expect(loaded.reduce((n, asset) => n + asset.raw, 0), file).toBeLessThanOrEqual(rawKiB * 1024);
+      expect(loaded.reduce((n, asset) => n + asset.gzip, 0), file).toBeLessThanOrEqual(gzipKiB * 1024);
     }
     expect(total).toBeLessThanOrEqual(192 * 1024);
 
@@ -54,7 +57,8 @@ describe("Embedded dashboard assets", () => {
     expect(css).toContain(":focus-visible");
     expect(css).toContain(".skip-link");
     expect(css).toContain("@media (max-width: 600px)");
-    expect(css).not.toMatch(/(?:animation|transition)(?:-[a-z-]+)?\s*:/);
+    const metricsCss = await readFile("web/metrics.css", "utf8");
+    expect(css + metricsCss).not.toMatch(/(?:animation|transition)(?:-[a-z-]+)?\s*:/);
   }, testTimeoutMs);
 
   it("serves embedded assets behind admin auth with ETag/304 and agrees with /api/v1/*", async () => {
@@ -79,11 +83,14 @@ describe("Embedded dashboard assets", () => {
 
     await checkServer(configPath, async (address) => {
       expect((await request(address, "/assets/app.js")).status).toBe(401);
-      const renderer = "/assets/renderer.js";
-      expect((await request(address, renderer, { headers: readerHeaders })).status).toBe(401);
-      const shared = await request(address, renderer, { headers: adminHeaders });
-      expect(shared.status).toBe(200);
-      expect(shared.body).toBe(await readFile("assets/dist/renderer.js", "utf8"));
+      for (const name of ["renderer.js", "metrics.css"]) {
+        const path = "/assets/" + name;
+        expect((await request(address, path, { headers: readerHeaders })).status).toBe(401);
+        const shared = await request(address, path, { headers: adminHeaders });
+        expect(shared.status).toBe(200);
+        expect(shared.headers.get("content-type")).toBe(name.endsWith(".css") ? "text/css; charset=utf-8" : "text/javascript; charset=utf-8");
+        expect(shared.body).toBe(await readFile("assets/dist/" + name, "utf8"));
+      }
       expect((await request(address, "/assets/app.js", { headers: readerHeaders })).status).toBe(401);
       expect((await request(address, "/assets/app.css", { headers: readerHeaders })).status).toBe(401);
 
@@ -100,6 +107,7 @@ describe("Embedded dashboard assets", () => {
       const jsVersion = /\/assets\/app\.js\?v=([0-9a-f]+)/.exec(overview.body)?.[1];
       expect(jsVersion).toBeDefined();
       expect(cssVersion).toBe(jsVersion);
+      expect(overview.body).toContain("/assets/metrics.css?v=" + jsVersion);
 
       const jsRes = await request(address, `/assets/app.js?v=${jsVersion}`, { headers: adminHeaders });
       expect(jsRes.status).toBe(200);
@@ -164,6 +172,7 @@ describe("Embedded dashboard assets", () => {
         const path = "/assets/" + name + ".js";
         expect(page.body).toContain(path + "?v=" + jsVersion);
         expect(page.body).not.toContain("/assets/app.js");
+        expect(page.body).not.toContain("/assets/metrics.css");
         expect((await request(address, path, { headers: readerHeaders })).status).toBe(401);
         const script = await request(address, path, { headers: adminHeaders });
         expect(script.status).toBe(200);
