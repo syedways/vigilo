@@ -73,17 +73,19 @@ export function renderGroups(
           )}
         </th>
         {showGroup && <td>{check.group || "—"}</td>}
-        <td>{kindLabel(check.kind)}</td>
-        <td {...observation}>
+        <td data-field="kind">{kindLabel(check.kind)}</td>
+        <td {...observation} data-field="outcome">
           <span class="pill" data-tone={checkOutcomeTone(check)}>
             {checkOutcomeLabel(check, state.server?.in_startup_grace)}
           </span>
         </td>
-        <td {...observation}>
+        <td {...observation} data-field="reason">
           {reasonLabel(latest?.reason) ||
             (check.stale && check.kind === "reported" ? "Report or success overdue" : "—")}
         </td>
-        <td {...observation}>{latest?.status_code ?? "—"}</td>
+        <td {...observation} data-field="status">
+          {latest?.status_code ?? "—"}
+        </td>
         <td {...observation} data-field="duration">
           {probeDuration(latest) ?? "—"}
         </td>

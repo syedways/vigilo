@@ -28,8 +28,8 @@ const CHECKS_CONTENT = "{{define \"content\"}}
             <a href='{{.Href}}'{{if eq .Id $.Selected}} aria-current='true'{{end}}>{{.Name}}</a>{{if .Link}} <a data-field='target' data-check-ext href='{{.Link}}' rel='noopener noreferrer'>Open target</a>{{end}}
           </th>
           {{if $.HasGroups}}<td>{{if .Group}}{{.Group}}{{else}}&mdash;{{end}}</td>{{end}}
-          <td>{{.Kind}}</td>
-          <td data-version='{{.Version}}'><span>{{.Outcome}}</span></td>
+          <td data-field='kind'>{{.Kind}}</td>
+          <td data-field='outcome' data-version='{{.Version}}'><span>{{.Outcome}}</span></td>
           <td data-version='{{.Version}}' data-field='duration'>{{.Duration}}</td>
         </tr>
         {{end}}

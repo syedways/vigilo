@@ -39,20 +39,62 @@ function historyPage(samples: unknown[] = [], next_cursor: string | null = null)
 }
 
 describe("Checks dashboard", () => {
-  it("offers a single group only to clear an existing filter", async () => {
-    using ui = createDomHarness("checks", "http://localhost/checks?group=group%3AHosts");
-    const live = ui.start(async () => status([{ ...tcp("db"), group: "Hosts" }]));
+  it("distinguishes literal group names from filter choices even after filtering", async () => {
+    using ui = createDomHarness("checks", "http://localhost/checks?by=group");
+    const live = ui.start(async () => status([
+      { ...tcp("a"), group: "All groups" }, { ...tcp("b"), group: "Ungrouped" }, tcp("c"),
+    ]));
+    await live.refresh();
+    const select = ui.get<HTMLSelectElement>("#check-group-filter");
+    expect(Array.from(select.options, option => option.textContent)).toEqual([
+      "All groups", "Group “All groups”", "Group “Ungrouped”", "Ungrouped",
+    ]);
+    for (const [value, title, id] of [
+      ["group:Ungrouped", "Group “Ungrouped”", "b"], ["__ungrouped__", "Ungrouped", "c"],
+    ] as const) {
+      select.value = value;
+      select.dispatchEvent(new Event("change"));
+      expect(ui.get("[data-config-group] h2").textContent).toBe(title);
+      expect(Array.from(ui.main.querySelectorAll("tbody th a"), link => link.textContent)).toEqual([id]);
+    }
+  });
+
+  it("keeps selected evidence as another check adds and removes the group column", async () => {
+    using ui = createDomHarness("checks");
+    const latest = { ...timeout(1), reason: "unexpected_response", status_code: 503 };
+    const check = { ...tcp("a"), kind: "http", latest };
+    const other: CheckInfo = tcp("b");
+    const live = ui.start(async () => status([check, other]));
+    await live.refresh();
+    const selection = document.getSelection()!;
+    const code = () => ui.get('[data-check-id="a"] td:nth-last-child(2)');
+    selection.selectAllChildren(code());
+    for (const [group, columns] of [["Hosts", 7], [null, 6]] as const) {
+      other.group = group;
+      await live.refresh();
+      expect(ui.get('[data-check-id="a"]').children).toHaveLength(columns);
+      expect(selection.toString()).toBe("503");
+      expect(code().contains(selection.anchorNode)).toBe(true);
+    }
+  });
+
+  it.each([
+    ["Hosts", "group:Hosts"], [null, "__ungrouped__"],
+  ] as const)("lets the user clear a saved filter when only %s remains", async (group, key) => {
+    using ui = createDomHarness("checks", "http://localhost/checks?group=" + encodeURIComponent(key));
+    const live = ui.start(async () => status([{ ...tcp("db"), group }]));
     await live.refresh();
     const select = ui.get<HTMLSelectElement>("#check-group-filter");
     expect(select.hidden).toBe(false);
-    expect(select.value).toBe("group:Hosts");
+    expect(select.value).toBe(key);
     select.focus();
     select.value = "all";
     select.dispatchEvent(new Event("change"));
     expect(window.location.search).toBe("");
     expect(select.hidden).toBe(true);
     expect(document.activeElement).toBe(ui.get("#check-search"));
-    expect(ui.get("tbody tr").textContent).toContain("Hosts");
+    expect(ui.get("tbody th a").textContent).toBe("db");
+    if (group) expect(ui.get("tbody tr").textContent).toContain("Hosts");
   });
 
   it.each(["all", "failures"])("keeps %s group and history disclosures independent", async filter => {
