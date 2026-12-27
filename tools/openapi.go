@@ -470,7 +470,7 @@ func document() object {
 		"AutomationList":          "One page of automation executions and a cursor to load older records.",
 		"AgentInfo":               "A registered agent's last contact and current online state.",
 		"AgentList":               "Registered agents in ascending ASCII order by name.",
-		"GuestInfo":               "The configured guest, its host observation and its independent HTTP or TCP checks.",
+		"GuestInfo": "The configured guest, its host observation and its independent HTTP or TCP checks.",
 		"CheckDetail":             "A check's configuration, incident policy and current observation.",
 		"CheckIncidentInfo":       "Current incident state machine status for one check.",
 		"CheckInfo":               "A summary of one check and its current observation.",

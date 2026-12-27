@@ -4,13 +4,13 @@ import "go:errors"
 
 import "ascii"
 
-pub const MAX_RESULTS_BYTES = 65536
-
-pub const MAX_RESULTS = 64
-
 pub const MAX_RUN_ID_BYTES = 128
 
 pub const MAX_STAGE_BYTES = 64
+
+pub const MAX_RESULTS_BYTES = 65536
+
+pub const MAX_RESULTS = 64
 
 #[json]
 pub struct JobResult {
