@@ -308,8 +308,13 @@ fn retained_records_use_current_check_names_and_fall_back_to_ids() {
 fn monitoring_evaluates_contacts_received_during_reads_at_one_time() -> Result<(), error> {
   let start = time.Unix(1000, 0)
   let contact = start.Add(time.Second)
+  let earlier = contact.Add(-2 * time.Second)
   let mut now = start
   let mut registrations = Map.new<string, AgentRegistration>()
+  registrations["db"] = AgentRegistration {
+    offline_after: 2 * time.Second,
+    token: secret.Source.File("/unused-db"),
+  }
   registrations["web"] = AgentRegistration {
     offline_after: time.Second,
     token: secret.Source.File("/unused"),
@@ -317,12 +322,13 @@ fn monitoring_evaluates_contacts_received_during_reads_at_one_time() -> Result<(
   let mut handler = new_handler_at(Auth.Disabled, start, 0)?
   handler.agents = Some(
     Agents {
-      names: ["web"],
+      names: ["db", "web"],
       registrations,
       record: |_, _| Ok(()),
       contacts: |_| {
         now = contact
         let mut contacts = Map.new<string, time.Time>()
+        contacts["db"] = earlier
         contacts["web"] = contact
         Ok(contacts)
       },
@@ -350,21 +356,27 @@ fn monitoring_evaluates_contacts_received_during_reads_at_one_time() -> Result<(
       },
     )
     assert clock_reads == 1
-    let agents = if operation == Read.Status {
-      let assert Some(snapshot) = assert_type<StatusSnapshot<storage.Sample>>(
-        body,
-      )
-      assert snapshot.captured_at_ms == contact.UnixMilli()
-      assert snapshot.server.uptime_ms == 1000
-      snapshot.agents
-    } else if operation == Read.Agents {
-      let assert Some(list) = assert_type<AgentList>(body)
-      list.agents
-    } else {
+    let web = if operation == Read.Agent {
       let assert Some(info) = assert_type<AgentInfo>(body)
-      [info]
+      info
+    } else {
+      let agents = if operation == Read.Status {
+        let assert Some(snapshot) = assert_type<StatusSnapshot<storage.Sample>>(
+          body,
+        )
+        assert snapshot.captured_at_ms == contact.UnixMilli()
+        assert snapshot.server.uptime_ms == 1000
+        snapshot.agents
+      } else {
+        let assert Some(list) = assert_type<AgentList>(body)
+        list.agents
+      }
+      let assert [db, current] = agents
+      assert db.name == "db" && db.last_contact_ms == Some(earlier.UnixMilli())
+      assert db.online
+      current
     }
-    let assert [web] = agents
+    assert web.name == "web"
     assert web.last_contact_ms == Some(contact.UnixMilli())
     assert web.online
   }
