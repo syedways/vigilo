@@ -66,7 +66,7 @@ fn validate_agent(
     return Ok(agent.Config { machine_name, reporting: None })
   }
   agent.validate_name(machine_name).wrap_err("agent.name")?
-  let endpoint = agent.reporting_url(input.server_url)?
+  let origin = agent.reporting_origin(input.server_url)?
   let token = select_source(fields, "token", "agent.token")?
   let raw = present(fields, "heartbeat_interval", input.heartbeat_interval)
   let heartbeat_rule = server.DurationRule {
@@ -75,7 +75,8 @@ fn validate_agent(
     ..,
   }
   let heartbeat_interval = heartbeat_rule.parse(raw, "agent.heartbeat_interval")?
-  let reporting = Some(agent.Reporting { endpoint, token, heartbeat_interval })
+  let destination = agent.Destination { origin, token }
+  let reporting = Some(agent.Reporting { destination, heartbeat_interval })
   Ok(agent.Config { machine_name, reporting })
 }
 
@@ -216,7 +217,7 @@ fn validate_heartbeat(
   }
   let table = require_table(value, "server.heartbeat must be a table")?
   let _ = agent
-    .reporting_url(input.server_url)
+    .reporting_origin(input.server_url)
     .map_err(|err| {
       errors.New(err.message("server.heartbeat.server_url"))
     })?
@@ -244,10 +245,12 @@ fn validate_heartbeat(
   )?
   Ok(Some(
     server.Heartbeat {
-      server_url: input.server_url,
+      destination: agent.Destination {
+        origin: input.server_url,
+        token: select_source(table, "token", "server.heartbeat.token")?,
+      },
       source: input.source,
       check: input.check,
-      token: select_source(table, "token", "server.heartbeat.token")?,
       interval,
       timeout,
     },

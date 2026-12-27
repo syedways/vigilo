@@ -297,7 +297,7 @@ fn serve_results(
       return
     }
     if result.observed_at_ms > now {
-      response.Header().Set("Retry-After", "1")
+      response.Header().Set("Retry-After", agent.CLOCK_SKEW_RETRY_AFTER)
       http.Error(response, "future observation", http.StatusBadRequest)
       return
     }

@@ -4,6 +4,7 @@ import "go:os"
 import "go:path/filepath"
 import "go:strings"
 
+import "agent"
 import "secret"
 
 #[test]
@@ -214,7 +215,9 @@ fn reload_requires_the_running_endpoint_storage_and_agent_names() {
   candidate.actions.dry_run = true
   assert validate_reload(initial, candidate).is_err()
   candidate = initial
-  candidate.heartbeat = Some(Heartbeat { token: source, .. })
+  candidate.heartbeat = Some(
+    Heartbeat { destination: agent.Destination { token: source, .. }, .. },
+  )
   assert validate_reload(initial, candidate).is_err()
 }
 
@@ -270,7 +273,10 @@ fn source_grants_rotate_and_revoke_without_cross_role_reuse() -> Result<(), erro
     secret.decode_token(strings.Repeat("3", 64))?,
   ))
   let target = Heartbeat {
-    token: secret.Source.File(filepath.Join(dir, "outbound")),
+    destination: agent.Destination {
+      token: secret.Source.File(filepath.Join(dir, "outbound")),
+      ..,
+    },
     ..,
   }
   let running = Config { heartbeat: Some(target), ..settings }

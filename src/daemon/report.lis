@@ -49,12 +49,10 @@ Use --status with --queue to inspect capacity. --quiesce stops enqueueing and
   }
 }
 
-struct Destination { server: string, token: secret.Source }
-
 struct Options {
   source: string,
   queue: Option<string>,
-  destination: Option<Destination>,
+  destination: Option<agent.Destination>,
 }
 
 fn nonempty_flag(
@@ -96,11 +94,11 @@ fn options(
     (_, None, None) => return Err(errors.New(
       "missing --token-file or --token-credential",
     )),
-    (Some(url), Some(path), None) => Some(
-      Destination { server: url, token: secret.Source.File(path) },
+    (Some(origin), Some(path), None) => Some(
+      agent.Destination { origin, token: secret.Source.File(path) },
     ),
-    (Some(url), None, Some(name)) => Some(
-      Destination { server: url, token: secret.Source.Credential(name) },
+    (Some(origin), None, Some(name)) => Some(
+      agent.Destination { origin, token: secret.Source.Credential(name) },
     ),
     _ => return Err(errors.New("choose one reporting credential")),
   }
@@ -270,8 +268,11 @@ fn deliver(
     15 * time.Second,
   )
   defer cancel()
-  let sender = agent
-    .result_sender(dest.server, dest.token, os.Getenv("CREDENTIALS_DIRECTORY"))
+  let sender = dest
+    .result_sender(
+      os.Getenv("CREDENTIALS_DIRECTORY"),
+      agent.DEFAULT_REPORT_TIMEOUT,
+    )
     .map(|delivery| |body| (delivery.send)(ctx, body))
   if let Some(body) = waiting {
     // make room and save before sending any more queued batches.

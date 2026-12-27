@@ -35,13 +35,8 @@ pub fn run_with_reload(
   validate_endpoint(settings)?
   let heartbeat = match settings.heartbeat {
     Some(target) => {
-      let sender = agent
-        .result_sender_with_timeout(
-          target.server_url,
-          target.token,
-          credentials_dir,
-          target.timeout,
-        )
+      let sender = target.destination
+        .result_sender(credentials_dir, target.timeout)
         .wrap_err("load server heartbeat")?
       Some((target, sender))
     },
@@ -475,8 +470,8 @@ impl Handler {
       return
     }
     let access = (self.access)()
-    let heartbeat = url.Path == agent.HEARTBEAT_PATH
-    let results = url.Path == agent.RESULTS_PATH
+    let heartbeat = url.Path == agent.ReportRoute.Heartbeat.path()
+    let results = url.Path == agent.ReportRoute.Results.path()
     let monitoring = !heartbeat && !results &&
     strings.HasPrefix(url.Path, "/api/v1/")
     if let Auth.Disabled = access.auth {

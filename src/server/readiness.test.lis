@@ -167,10 +167,12 @@ fn heartbeat_discards_failed_sends_and_pauses_while_unready() -> Result<(), erro
   let mut index = 0
   let mut sent: Slice<agent.JobResult> = []
   let target = Heartbeat {
-    server_url: "https://observer.example",
+    destination: agent.Destination {
+      origin: "https://observer.example",
+      token: secret.Source.File("/unused"),
+    },
     source: "primary",
     check: "progress",
-    token: secret.Source.File("/unused"),
     interval: time.Millisecond,
     timeout: 5 * time.Second,
   }
@@ -361,10 +363,12 @@ fn custom_readiness_grace_and_reload_boundaries_apply() {
     readiness: settings,
     heartbeat: Some(
       Heartbeat {
-        server_url: "https://observer.example",
+        destination: agent.Destination {
+          origin: "https://observer.example",
+          token: secret.Source.Credential("observer"),
+        },
         source: "primary",
         check: "progress",
-        token: secret.Source.Credential("observer"),
         interval: 5 * time.Second,
         timeout: 5 * time.Second,
       },
@@ -382,20 +386,7 @@ fn custom_readiness_grace_and_reload_boundaries_apply() {
   ] {
     assert validate_reload(base, Config { readiness, ..base }).is_err()
   }
-  assert validate_reload(
-    base,
-    Config {
-      heartbeat: Some(
-        Heartbeat {
-          server_url: "https://observer.example",
-          source: "primary",
-          check: "progress",
-          token: secret.Source.Credential("observer"),
-          interval: 5 * time.Second,
-          timeout: time.Second,
-        },
-      ),
-      ..base,
-    },
-  ).is_err()
+  let assert Some(heartbeat) = base.heartbeat
+  let faster = Heartbeat { timeout: time.Second, ..heartbeat }
+  assert validate_reload(base, Config { heartbeat: Some(faster), ..base }).is_err()
 }

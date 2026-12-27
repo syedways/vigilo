@@ -34,15 +34,10 @@ struct JobInput {
   link: string,
 }
 
-pub struct Delivery {
-  pub origin: string,
-  pub token: secret.Source,
-}
-
 pub struct Plan {
   pub source: string,
   pub explicit_source: bool,
-  pub delivery: Option<Delivery>,
+  pub delivery: Option<agent.Destination>,
   pub jobs: Map<string, string>,
   pub native: Map<string, Collector>,
   pub scripts: Map<string, Script>,
@@ -62,9 +57,9 @@ fn local_plan(input: SectionsInput, fields: Fields) -> Result<Plan, error> {
   let delivery = if ["server_url", "token_file", "token_credential"].any(
     |key| source_table.get(key).is_some(),
   ) {
-    let _ = agent.reporting_url(settings.server_url)?
+    let _ = agent.reporting_origin(settings.server_url)?
     let token = select_source(source_table, "token", "source.token")?
-    Some(Delivery { origin: settings.server_url, token })
+    Some(agent.Destination { origin: settings.server_url, token })
   } else {
     None
   }
@@ -148,7 +143,7 @@ fn local_plan(input: SectionsInput, fields: Fields) -> Result<Plan, error> {
       let script = validate_script(name, id, check, local).wrap_err(
         f"checks.{name}",
       )?
-      if let Some(Delivery { token: secret.Source.File(path), .. }) = delivery {
+      if let Some(agent.Destination { token: secret.Source.File(path), .. }) = delivery {
         if script.read_only_paths.any(|file| overlap(file, filepath.Clean(path))) {
           return Err(errors.New("reporting token cannot be a check input"))
         }

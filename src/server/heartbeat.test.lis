@@ -17,7 +17,7 @@ fn send_heartbeat(
 ) -> mut Ref<httptest.ResponseRecorder> {
   let mut req = httptest.NewRequest(
     method,
-    agent.HEARTBEAT_PATH,
+    agent.ReportRoute.Heartbeat.path(),
     Some(strings.NewReader(body)),
   )
   if auth != "" {
@@ -39,7 +39,11 @@ fn heartbeat_enforces_method_auth_before_body_and_strict_payload() -> Result<(),
   let mut tokens = Map.new<Array<byte, 32>, string>()
   tokens[digest] = "web"
 
-  let mut request = httptest.NewRequest("POST", agent.HEARTBEAT_PATH, None)
+  let mut request = httptest.NewRequest(
+    "POST",
+    agent.ReportRoute.Heartbeat.path(),
+    None,
+  )
   let assert Some(headers) = request.Header
   let mut values = headers
   values.Add("Authorization", f"Bearer {raw_token}")
