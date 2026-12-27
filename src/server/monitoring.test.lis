@@ -338,13 +338,18 @@ fn monitoring_evaluates_contacts_received_during_reads_at_one_time() -> Result<(
     let assert Some((route, key)) = read_route(handler.read_routes, path)
     assert route.operation == operation
     let req = ReadRequest { route, key, .. }
+    let mut clock_reads = 0
     let assert Ok(body) = monitoring_read(
       handler,
       (handler.access)(),
       ctx,
       req,
-      || now,
+      || {
+        clock_reads += 1
+        now
+      },
     )
+    assert clock_reads == 1
     let agents = if operation == Read.Status {
       let assert Some(snapshot) = assert_type<StatusSnapshot<storage.Sample>>(
         body,
