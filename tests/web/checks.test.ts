@@ -67,14 +67,18 @@ describe("Checks dashboard", () => {
     const live = ui.start(async () => status([check, other]));
     await live.refresh();
     const selection = document.getSelection()!;
-    const code = () => ui.get('[data-check-id="a"] td:nth-last-child(2)');
-    selection.selectAllChildren(code());
+    const link = ui.get('[data-check-id="a"] a');
+    const code = ui.get('[data-check-id="a"] [data-field="status"]');
+    link.focus();
+    selection.selectAllChildren(code);
     for (const [group, columns] of [["Hosts", 7], [null, 6]] as const) {
       other.group = group;
       await live.refresh();
       expect(ui.get('[data-check-id="a"]').children).toHaveLength(columns);
+      expect(document.activeElement).toBe(link);
+      expect(ui.get('[data-check-id="a"] a')).toBe(link);
       expect(selection.toString()).toBe("503");
-      expect(code().contains(selection.anchorNode)).toBe(true);
+      expect(code.isConnected && code.contains(selection.anchorNode)).toBe(true);
     }
   });
 

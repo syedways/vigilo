@@ -102,9 +102,17 @@ export function ToggleGroup<T extends string>(props: {
   );
 }
 
-export function DataTable({ columns, children }: { columns: string[]; children?: Child }) {
+export function DataTable({
+  columns,
+  children,
+  labelledBy,
+}: {
+  columns: string[];
+  children?: Child;
+  labelledBy?: string;
+}) {
   return (
-    <table>
+    <table aria-labelledby={labelledBy}>
       <thead>
         <tr>
           {columns.map((title) => (

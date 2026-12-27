@@ -31,7 +31,21 @@ type Row = {
   external: string | null;
   reading: string;
 };
-type Table = { section: JSX.Element; body: Element; refresh: ReturnType<typeof limitList> };
+type Table = { section: JSX.Element; body: Element; group: JSX.Element; refresh: ReturnType<typeof limitList> };
+
+function resultSummary(visible: number, total: number) {
+  if (!total) return "No checks configured.";
+  if (!visible) return "No checks match the active filter.";
+  if (visible < total) return `${visible} of ${total} checks`;
+  return total === 1 ? "1 check" : `${total} checks`;
+}
+
+const headingId = (id: string) => "checks-" + encodeURIComponent(id);
+
+function groupCell(row: Element, cell: Element, visible: boolean) {
+  if (!visible) cell.remove();
+  else if (!cell.parentNode) row.firstElementChild?.after(cell);
+}
 
 // reattaching even the same link between pointerdown and pointerup cancels
 // native clicks. leave surviving siblings connected when other rows move.
@@ -69,11 +83,10 @@ export function groupRenderer(
       />
     );
     const group = <td />;
-    const kind = <td />;
+    const kind = <td data-field="kind" />;
     const element = (
       <tr data-check-id={id} data-owner={"check:" + id}>
         <th scope="row">{link}</th>
-        {group}
         {kind}
       </tr>
     );
@@ -89,16 +102,18 @@ export function groupRenderer(
     const observation = { "data-version": latest ? latest.source + ":" + latest.checked_at_ms : "" };
     return (
       <>
-        <td {...observation}>
+        <td {...observation} data-field="outcome">
           <span class="pill" data-tone={checkOutcomeTone(check)}>
             {checkOutcomeLabel(check, state.server?.in_startup_grace)}
           </span>
         </td>
-        <td {...observation}>
+        <td {...observation} data-field="reason">
           {reasonLabel(latest?.reason) ||
             (check.stale && check.kind === "reported" ? "Report or success overdue" : "—")}
         </td>
-        <td {...observation}>{latest?.status_code ?? "—"}</td>
+        <td {...observation} data-field="status">
+          {latest?.status_code ?? "—"}
+        </td>
         <td {...observation} data-field="duration">
           {probeDuration(latest) ?? "—"}
         </td>
@@ -112,6 +127,7 @@ export function groupRenderer(
     filters: { focused: string; query: string; status: CheckFilter; group: string; mode: GroupMode; sort: SortOrder },
   ) {
     const { query, status, group, mode, sort } = filters;
+    const hasGroups = state.checks.some((check) => check.group !== null);
     const label = checkLabels(state.checks);
     const visible = inventoryRows(state.checks, query, status, group, sort);
     const totals = groups.map(({ key, checks }) => {
@@ -123,6 +139,7 @@ export function groupRenderer(
     // and pagination in place unless their membership, order or counts change.
     const nextLayout = JSON.stringify([
       mode,
+      hasGroups,
       totals,
       visible.map((check) => [check.id, check.group, checkGroup(check)]),
     ]);
@@ -173,7 +190,7 @@ export function groupRenderer(
 
     const nextTables = new Map<string, Table>();
     const health = new Map(totals);
-    function table(items: CheckInfo[], id: string, create: () => JSX.Element) {
+    function table(items: CheckInfo[], id: string, create: () => JSX.Element, showGroup = false) {
       if (filters.focused && items.findIndex((check) => check.id === filters.focused) >= 10) expanded.add(id);
       const key = mode + ":" + id;
       let current = tables.get(key);
@@ -181,19 +198,29 @@ export function groupRenderer(
         const section = create();
         const scroll = (
           <div class="table-scroll">
-            <DataTable columns={["Check", "Group", "Kind", "Latest result", "Reason", "HTTP status", "Duration"]} />
+            <DataTable
+              labelledBy={headingId(id)}
+              columns={["Check", "Kind", "Latest result", "Reason", "HTTP status", "Duration"]}
+            />
           </div>
         );
         section.append(scroll);
-        current = { section, body: scroll.querySelector("tbody")!, refresh: undefined };
+        current = {
+          section,
+          body: scroll.querySelector("tbody")!,
+          group: <th scope="col">Group</th>,
+          refresh: undefined,
+        };
       }
       const { section, body } = current;
+      groupCell(section.querySelector("thead tr")!, current.group, showGroup);
       const summary = section.querySelector(".group-health");
       if (summary) setText(summary, health.get(id)!);
       arrange(
         body,
         items.map((check) => {
-          const row = rows.get(check.id)!.element;
+          const { element: row, group } = rows.get(check.id)!;
+          groupCell(row, group, showGroup);
           row.removeAttribute("hidden");
           row.toggleAttribute("data-attention", checkGroup(check) === "attention");
           return row;
@@ -205,20 +232,17 @@ export function groupRenderer(
       return section;
     }
 
-    const content: Element[] = [];
-    if (state.checks.length) {
-      setText(count, `${visible.length} of ${state.checks.length} checks`);
-      content.push(count);
-    }
-    if (!visible.length) {
-      content.push(<p>{state.checks.length ? "No checks match the active filter." : "No checks configured."}</p>);
-    } else if (mode === "group") {
+    setText(count, resultSummary(visible.length, state.checks.length));
+    const content: Element[] = [count];
+    if (mode === "group") {
       for (const g of configuredGroups(visible)) {
         content.push(
           table(g.checks, g.key, () => (
             <section class="group" data-config-group={g.key}>
               <div class="history-header">
-                <h2 data-owner={g.key}>{g.label}</h2>
+                <h2 id={headingId(g.key)} data-owner={g.key}>
+                  {g.label}
+                </h2>
                 <span class="group-health" />
               </div>
             </section>
@@ -235,7 +259,10 @@ export function groupRenderer(
             table(g.checks, g.key, () => (
               <details data-config-group={g.key}>
                 <summary data-focus={g.key}>
-                  <span data-owner={g.key}>{g.label}</span> <span class="group-health" />
+                  <span id={headingId(g.key)} data-owner={g.key}>
+                    {g.label}
+                  </span>{" "}
+                  <span class="group-health" />
                 </summary>
               </details>
             )),
@@ -244,11 +271,16 @@ export function groupRenderer(
           content.push(healthy);
         } else {
           content.push(
-            table(items, "status:" + key, () => (
-              <section class="group" data-group={key}>
-                <h2>{GROUP_TITLES[key]}</h2>
-              </section>
-            )),
+            table(
+              items,
+              "status:" + key,
+              () => (
+                <section class="group" data-group={key}>
+                  <h2 id={headingId("status:" + key)}>{GROUP_TITLES[key]}</h2>
+                </section>
+              ),
+              hasGroups,
+            ),
           );
         }
       }
