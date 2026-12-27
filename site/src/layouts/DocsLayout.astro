@@ -174,7 +174,7 @@ const showFilter = countLinks(sidebar) >= 12;
                 const content = sidebar?.querySelector("[data-nb-sidebar]");
                 if (!content) return;
 
-                const raw = JSON.parse(sessionStorage.getItem("sidebar-state") ?? "null");
+                const raw = JSON.parse(sessionStorage.getItem("sidebar-state") || "null");
                 const state = raw?.hash === content.dataset.nbSidebarHash ? raw : null;
                 if (state) {
                   content.querySelectorAll("details").forEach((group, i) => {
