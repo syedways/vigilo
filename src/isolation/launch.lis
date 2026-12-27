@@ -55,10 +55,17 @@ pub struct Evidence {
 
 const GUARD_INTERVAL: time.Duration = 100 * time.Millisecond
 
-// recheck at least once a second and once more near the deadline in case
-// a notification was missed.
-fn refresh_delay(remaining: time.Duration) -> time.Duration {
-  min(remaining, time.Second, max(GUARD_INTERVAL, remaining - GUARD_INTERVAL))
+const FINAL_POLL_WINDOW: time.Duration = 2 * GUARD_INTERVAL
+
+// refresh before the next check would cross the one-second limit.
+// in the last two intervals read at every check in case a signal was lost.
+fn refresh_due(now: time.Time, refresh: time.Time, deadline: time.Time) -> bool {
+  refresh.Sub(now) < GUARD_INTERVAL || deadline.Sub(now) <= FINAL_POLL_WINDOW
+}
+
+// a notification must not push back the next regular check.
+fn next_guard(now: time.Time, guard: time.Time) -> time.Time {
+  if now.Before(guard) { guard } else { now.Add(GUARD_INTERVAL) }
 }
 
 fn wait(
@@ -68,19 +75,20 @@ fn wait(
   properties: fn(string) -> Result<Map<string, dbus.Variant>, error>,
   canceled: fn() -> Result<bool, error>,
 ) -> Result<Exit, error> {
-  let mut refresh = time.Now()
+  let mut guard = time.Now()
+  let mut refresh = guard
   loop {
     let timely = plan.in_time()?
     if !timely { return Ok(Exit.Timeout) }
-    let info = if changes.is_none() || !time.Now().Before(refresh) {
+    let now = time.Now()
+    let info = if changes.is_none() || refresh_due(now, refresh, plan.deadline) {
       let snapshot = properties(UNIT)?
       require(
         hex.EncodeToString(field<Slice<byte>>(snapshot, "InvocationID")?) ==
         expected,
         "unit changed",
       )?
-      let now = time.Now()
-      refresh = now.Add(refresh_delay(plan.deadline.Sub(now)))
+      refresh = time.Now().Add(time.Second)
       Some(snapshot)
     } else {
       None
@@ -94,13 +102,13 @@ fn wait(
       if state == "inactive" || state == "failed" { break }
     }
     // cancellation, network policy and elapsed limits need independent checks.
-    let delay = min(remaining, GUARD_INTERVAL)
     if let Some(events) = changes {
-      if events.changed(min(delay, time.Until(refresh))) {
+      guard = next_guard(now, guard)
+      if events.changed(min(remaining, time.Until(guard))) {
         refresh = time.Now()
       }
     } else {
-      time.Sleep(delay)
+      time.Sleep(min(remaining, GUARD_INTERVAL))
     }
   }
   let result = properties(SERVICE)?

@@ -4,18 +4,25 @@ import "go:time"
 import "integration"
 
 #[test]
-fn unit_refresh_reserves_a_final_check_before_timeout() {
-  for (remaining, delay) in [
-    (50, 50),
-    (100, 100),
-    (150, 100),
-    (400, 300),
-    (1100, 1000),
-    (5000, 1000),
-  ] {
-    assert refresh_delay((remaining as time.Duration) * time.Millisecond) ==
-    (delay as time.Duration) * time.Millisecond
-  }
+fn missed_unit_changes_keep_the_final_guard_checks() {
+  let refresh = time.UnixMilli(1000)
+  let deadline = time.UnixMilli(450)
+  assert !refresh_due(time.UnixMilli(200), refresh, deadline)
+  assert refresh_due(time.UnixMilli(300), refresh, deadline)
+  // a wake at 350 ms can still precede an exit at 360 ms.
+  let regular = time.UnixMilli(400)
+  let early = time.UnixMilli(350)
+  let next = next_guard(early, regular)
+  assert next.Equal(regular)
+  assert refresh_due(next, early.Add(time.Second), deadline)
+  assert next_guard(next, regular).Equal(time.UnixMilli(500))
+  // an earlier signal at 50 ms brings the fallback to 1050 ms. refresh
+  // on the 1000 ms check without shifting the 1100 ms check.
+  let later = time.UnixMilli(1450)
+  let fallback = time.UnixMilli(1050)
+  assert !refresh_due(time.UnixMilli(900), fallback, later)
+  assert refresh_due(refresh, fallback, later)
+  assert next_guard(refresh, refresh).Equal(time.UnixMilli(1100))
 }
 
 #[test]

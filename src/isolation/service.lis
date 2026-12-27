@@ -219,18 +219,19 @@ impl UnitChanges {
   }
 
   // closing this launch's private connection drops both registrations.
-  // leave time for a state read even if subscription stalls.
+  // skip setup when even the next check would already need a snapshot.
   fn subscribe(
     self,
     bus: Ref<dbus.Conn>,
     unit: dbus.BusObject,
     deadline: time.Time,
   ) -> Option<UnitChanges> {
-    let budget = time.Until(deadline.Add(-GUARD_INTERVAL))
-    if budget <= 0 { return None }
+    if time.Until(deadline) <= FINAL_POLL_WINDOW + GUARD_INTERVAL {
+      return None
+    }
     let (ctx, cancel) = context.WithTimeout(
       context.Background(),
-      min(budget, GUARD_INTERVAL),
+      GUARD_INTERVAL,
     )
     defer cancel()
     bus
