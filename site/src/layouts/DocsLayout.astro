@@ -139,7 +139,7 @@ const showToc = headings !== false && (hasToc || headings.length > 0);
                     {/* The page header: title, description and page actions, as one styleable part. */}
                     <div data-slot="page-header">
                     <div class="ridge">
-                      <Breadcrumbs items={breadcrumbs} class="pb-2" />
+                      <Breadcrumbs items={breadcrumbs.slice(0, -1)} endsAtCurrentPage={false} class="pb-2" />
                       <h1 class="text-foreground mb-0 [overflow-wrap:anywhere] [text-wrap:balance]" style={`font-size:var(--nb-h1-size);line-height:var(--nb-h1-leading);font-weight:var(--nb-h1-weight);letter-spacing:var(--nb-h1-tracking)`}>{title}</h1>
                       {draft && <Badge text="Draft" variant="warning" size="medium" />}
                     </div>
@@ -289,11 +289,11 @@ const showToc = headings !== false && (hasToc || headings.length > 0);
           )}
 
           {showToc && (
-            <aside aria-label="On this page" data-nb-toc-scroll-host class="hidden xl:block sticky top-(--nb-header-height) h-[calc(100vh-var(--nb-header-height))] overflow-y-auto">
+            <div data-nb-toc-scroll-host class="hidden xl:block sticky top-(--nb-header-height) h-[calc(100vh-var(--nb-header-height))] overflow-y-auto">
               <div class="pt-8 pb-8">
                 {hasToc ? <slot name="toc" /> : <TOC headings={headings} />}
               </div>
-            </aside>
+            </div>
           )}
         </div>
       </div>
