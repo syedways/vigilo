@@ -68,6 +68,30 @@ describe("Live timers", () => {
     expect(jest.getTimerCount()).toBe(0);
   });
 
+  it("cancels retries while hidden and restores five-second polling after recovery", async () => {
+    using ui = createDomHarness("overview");
+    const start = Date.now();
+    const polls: number[] = [];
+    ui.start(async path => {
+      if (path === statusPath) {
+        polls.push(Date.now() - start);
+        if (polls.length <= 2) return new Response(null, { status: 503 });
+      }
+      return read(path);
+    });
+
+    await jest.advanceTimersByTimeAsync(10_000);
+    expect(polls).toEqual([0, 10_000]);
+    ui.setVisibility("hidden");
+    expect(jest.getTimerCount()).toBe(0);
+    await jest.advanceTimersByTimeAsync(30_000);
+    expect(polls).toHaveLength(2);
+
+    ui.setVisibility("visible");
+    await jest.advanceTimersByTimeAsync(5_000);
+    expect(polls).toEqual([0, 10_000, 40_000, 45_000]);
+  });
+
   it("catches up timestamps and shows stale data before the first returning poll finishes", async () => {
     using ui = createDomHarness("overview");
     ui.start(read);
