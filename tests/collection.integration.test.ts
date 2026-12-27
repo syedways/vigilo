@@ -67,14 +67,15 @@ it("keeps resource selectors local and distinguishes unsupported readings from z
   const file = await writeToml(fixture.path, "source.toml", { source: { id: "bench" }, checks });
   const exported = runVigilo(["config", "export", file]).stdout;
   const summary = runVigilo(["config", "show", file]).stdout;
-  expect(JSON.parse(summary)["bench-sample"].type).toBe("filesystem");
+  const shown: unknown = JSON.parse(summary);
+  expect(shown).toMatchObject({ "bench-sample": { type: "filesystem" } });
   expect(exported).toContain("collector = 'network'");
   const collect = ["collect", "--source", "bench"];
   const { stdout, stderr } = runVigilo([...collect, "--config", file]);
   for (const selector of [fixture.path, "vigilo-absent", "hwmon4294967295"]) {
     expect(exported + summary + stdout + stderr).not.toContain(selector);
   }
-  const batch = JSON.parse(stdout);
+  const batch: unknown = JSON.parse(stdout);
   expect(batch).toHaveLength(5);
   expect(batch).toContainEqual(expect.objectContaining({
     check: "bench-host", collector: "host", outcome: "healthy", reason: "measured",

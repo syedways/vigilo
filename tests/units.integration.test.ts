@@ -13,9 +13,13 @@ it("binds only declared host interfaces into an isolated collection service", as
   const config = `${header}[checks.machine]\nresource = 'host'\n`;
   await writeFile(source, config);
   const args = ["config", "systemd", "--directory", dir.path, "--apply", source];
-  const changes: Change[] = JSON.parse(runVigilo(args).stdout);
-  const unit = changes.find(item => item.path.endsWith("collect.service"))!;
-  const installed = () => readFile(join(dir.path, unit.path), "utf8");
+  const changes: unknown = JSON.parse(runVigilo(args).stdout);
+  const units = (await readdir(dir.path, { withFileTypes: true }))
+    .filter(entry => entry.isFile() && entry.name.endsWith("-collect.service"));
+  const [unit] = units;
+  if (!unit || units.length !== 1) throw new Error("expected one installed collection service");
+  expect(changes).toContainEqual(expect.objectContaining({ path: unit.name }));
+  const installed = () => readFile(join(dir.path, unit.name), "utf8");
   const hostOnly = await installed();
   const view = "TemporaryFileSystem=/run/vigilo-network:ro,nosuid,nodev,noexec";
   expect(hostOnly).toContain("PrivateNetwork=yes");
