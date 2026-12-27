@@ -270,9 +270,17 @@ fn deliver(
     15 * time.Second,
   )
   defer cancel()
+  // closing an unused transport would initialize HTTP/2 even for an empty queue.
+  let mut close_idle: Option<fn()> = None
+  defer {
+    if let Some(close) = close_idle { close() }
+  }
   let sender = agent
-    .result_sender(dest.server, dest.token, os.Getenv("CREDENTIALS_DIRECTORY"))
-    .map(|delivery| |body| (delivery.send)(ctx, body))
+    .queue_sender(dest.server, dest.token, os.Getenv("CREDENTIALS_DIRECTORY"))
+    .map(|delivery| |body| {
+      close_idle = Some(delivery.close_idle)
+      (delivery.send)(ctx, body)
+    })
   if let Some(body) = waiting {
     // make room and save before sending any more queued batches.
     let drained = sender.and_then(|send| storage.flush_queue(
