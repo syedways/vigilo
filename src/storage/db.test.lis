@@ -640,6 +640,69 @@ fn version_nine_preserves_deadlines_history_and_retry_detection() -> Result<(), 
 }
 
 #[test]
+fn version_nine_repairs_only_obsolete_waiters_and_impossible_streaks() -> Result<(), error> {
+  let (path, cleanup) = test_database_path("vigilo-upgrade-state-")?
+  defer cleanup()
+  let mut old = open(path)?
+  defer old.Close()
+  let _ = old.Exec(f"DROP TABLE check_results; {OLD_REPORT_HISTORY}")?
+  let ctx = context.Background()
+  let obs = cooldown_observation("api")
+  let _ = record_observation(old, ctx, obs)?
+  let assert Some(first) = claim_due_notification(old, ctx, 1000)?
+  for (at, outcome) in [
+    (2000, "up"),
+    (3000, "down"),
+    (4000, "up"),
+    (5000, "down"),
+  ] {
+    let _ = record_at(old, obs, at as int64, outcome)?
+  }
+  let assert [waiting, obsolete, ..] = check_notifications(old, "api")?
+  assert waiting.status == NotificationStatus.Pending
+  assert obsolete.suppression_reason == Some("superseded")
+  // reproduce the version 9 leftovers after supersession and a disputed success.
+  let _ = old.Exec(
+    "UPDATE notifications SET cooldown_blocked_by=? WHERE id=?",
+    first.id,
+    obsolete.id,
+  )?
+  let _ = old.Exec(
+    "INSERT INTO check_incident_state(check_name,state,consecutive_failures,consecutive_successes)
+     VALUES ('disputed','unknown',0,1);
+     ALTER TABLE check_registrations DROP COLUMN retention_at_ms;
+     PRAGMA user_version = 9",
+  )?
+  old.Close()?
+
+  let mut db = open(path)?
+  defer db.Close()
+  let mut id: int64 = 0
+  let mut blocker: int64 = 0
+  let mut count = 0
+  db
+    .QueryRow(
+      "SELECT count(*) FROM notifications WHERE cooldown_blocked_by IS NOT NULL",
+    )
+    .Scan(&count)?
+  assert count == 1
+  db
+    .QueryRow(
+      "SELECT id,cooldown_blocked_by FROM notifications WHERE cooldown_blocked_by IS NOT NULL",
+    )
+    .Scan(&id, &blocker)?
+  assert id == waiting.id && blocker == first.id
+  let corrected = check_state(db, "disputed")?
+  assert corrected.consecutive_successes == 0 &&
+  corrected.last_success_at_ms.is_none()
+  reconcile_actions_on_startup(db, ctx, 6000, false, fingerprints("hook", "fp"))?
+  let assert Some(resumed) = claim_due_notification(db, ctx, 6000)?
+  assert resumed.id == waiting.id
+  let assert None = claim_due_notification(db, ctx, 6000)?
+  Ok(())
+}
+
+#[test]
 fn version_five_history_keeps_probe_ownership_after_upgrade() -> Result<(), error> {
   let (path, cleanup) = test_database_path("vigilo-ownership-")?
   defer cleanup()
@@ -647,6 +710,7 @@ fn version_five_history_keeps_probe_ownership_after_upgrade() -> Result<(), erro
   defer old.Close()
   let mut tx = old.Begin()?
   create_incidents_schema(tx)?
+  create_actions_schema(tx)?
   let _ = tx.Exec(
     "CREATE TABLE check_results (
     id INTEGER PRIMARY KEY, check_name TEXT, source TEXT, checked_at_ms INTEGER,
@@ -698,6 +762,8 @@ fn version_six_history_preserves_reports_and_run_identity() -> Result<(), error>
   let mut old = connect(path, Synchronous.Full, DEFAULT_BUSY_TIMEOUT)?
   defer old.Close()
   let mut tx = old.Begin()?
+  create_incidents_schema(tx)?
+  create_actions_schema(tx)?
   let now = time.Now().UnixMilli()
   let result = f"{{\"source\":\"storage\",\"check\":\"backup\",\"run_id\":\"one\",\"observed_at_ms\":{now},\"outcome\":\"failure\"}}"
   let _ = tx.Exec(

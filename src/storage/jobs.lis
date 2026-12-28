@@ -548,7 +548,7 @@ fn record_success(
   Ok(count == 1)
 }
 
-// a tie in an earlier request breaks the streak only if that success contributed.
+// a tie in an earlier request breaks the live streak only if that success contributed.
 fn revoke_success(
   tx: mut Ref<sql.Tx>,
   ctx: context.Context,
@@ -563,7 +563,7 @@ fn revoke_success(
      ) THEN (
        SELECT COUNT(*) FROM (
          SELECT 1 FROM reporting_runs WHERE check_name=?1 AND succeeded_at_ms>?2 AND credited
-         LIMIT COALESCE((SELECT consecutive_successes FROM check_incident_state WHERE check_name=?1 AND state='firing'),0)
+         LIMIT COALESCE((SELECT consecutive_successes FROM check_incident_state WHERE check_name=?1),0)
        )
      ) END",
       failure.check,
@@ -670,7 +670,7 @@ pub fn process_jobs(
 }
 
 enum JobEvidence {
-  LimitRecovery(int),
+  LimitSuccesses(int),
   RestorePending(int),
   Observation(Sample),
   ExpiredSuccess(int64),
@@ -705,7 +705,7 @@ fn process_job(
         |at| at >= result.observed_at_ms,
       ) {
         if let Some(count) = revoke_success(tx, ctx, result)? {
-          evidence = evidence.append(JobEvidence.LimitRecovery(count))
+          evidence = evidence.append(JobEvidence.LimitSuccesses(count))
         }
       }
       accepted = accepted.append((result, encoded))
@@ -882,12 +882,11 @@ fn evaluate_deadlines(
   let mut revised = false
   for item in evidence {
     let sample = match item {
-      JobEvidence.LimitRecovery(count) => {
-        if let IncidentPhase.Firing { .. } = current.phase {
-          if current.consecutive_successes > count {
-            current.consecutive_successes = count
-            revised = true
-          }
+      JobEvidence.LimitSuccesses(count) => {
+        // the live check keeps counting after recovery. the closed incident is immutable.
+        if current.consecutive_successes > count {
+          current.consecutive_successes = count
+          revised = true
         }
         continue
       },

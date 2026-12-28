@@ -91,10 +91,10 @@ second failure against the incident.
 A tied success cannot extend the
 success deadline, even if it arrived first. The server uses the most
 recent eligible success without a tied failure, or registration time if
-there is none. A tied failure also breaks an unfinished recovery streak
+there is none. A tied failure breaks the check’s current success streak
 at that time, even if a newer run was skipped. Successes after the tie
-still count. A failure cannot undo an already committed recovery or
-recall its notifications.
+still count. A completed recovery and its recorded counts stay intact.
+Vigilo cannot recall its notifications.
 
 ### Job retention
 
@@ -169,9 +169,9 @@ order. A healthy observation that predates the latest result can still enter
 history. It does not advance the success deadline or count toward recovery.
 
 If observations share a timestamp, failure takes precedence, even across
-requests. A tied failure invalidates the success at that time and breaks an
-unfinished recovery streak. Later successes still count. A completed recovery
-stands. Repeated deliveries never count twice.
+requests. A tied failure invalidates the success at that time and breaks
+the current success streak. Later successes still count. A completed
+recovery stands. Repeated deliveries never count twice.
 
 ### Local retention
 

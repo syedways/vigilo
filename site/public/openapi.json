@@ -5173,7 +5173,7 @@
     },
     "/api/v1/checks/{id}/incident": {
       "get": {
-        "description": "See the current incident state machine status, consecutive counters, last success, and suppression details for a configured check.",
+        "description": "See the current incident state, consecutive counts, last success and suppression details for a configured check. A late failure at the same time as a reported success can shorten the current success streak. Previously closed incidents keep the counts recorded at recovery.",
         "operationId": "getCheckIncident",
         "parameters": [
           {

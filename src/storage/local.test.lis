@@ -527,7 +527,7 @@ fn check_retained_success(
 }
 
 #[test]
-fn disputed_local_success_breaks_only_unfinished_recovery() -> Result<(), error> {
+fn disputed_local_success_corrects_live_counts_without_reopening_a_recovery() -> Result<(), error> {
   let dir = os.MkdirTemp("", "vigilo-recovery-")?
   defer {
     let _ = os.RemoveAll(dir)
@@ -539,6 +539,7 @@ fn disputed_local_success_breaks_only_unfinished_recovery() -> Result<(), error>
   let job = Job { policy, ..base }
   let run = |id, at, outcome| Job { policy, ..observed_mount(id, at, outcome) }
   let mut first = registered_fast_open(path, [job])?
+  defer first.Close()
   let opening = same_check([
     run("a", 1, "unhealthy"),
     run("b", 2, "unhealthy"),
@@ -566,12 +567,26 @@ fn disputed_local_success_breaks_only_unfinished_recovery() -> Result<(), error>
   step_jobs(db, [run("fourth", 7, "healthy")], START_MS + 7)?
   let recovered = check_state(db, job.id)?
   let assert IncidentPhase.Recovered(_) = recovered.phase
-  let closed = incident_by_id(db, ctx, incident_id)?
+  let assert Some(closed) = incident_by_id(db, ctx, incident_id)?
+  assert closed.consecutive_successes == 3
+  let query = TransitionQuery { incident_id, limit: 10, .. }
+  let assert [recovery, opening] = incident_transitions_page(db, ctx, query)?.items
   step_jobs(db, [run("old", 6, "unhealthy")], START_MS + 8)?
   let final_state = check_state(db, job.id)?
-  assert final_state == recovered
+  let evidence = IncidentEvidence {
+    consecutive_successes: 1,
+    ..recovered.IncidentEvidence,
+  }
+  assert final_state ==
+  CheckIncidentState { IncidentEvidence: evidence, ..recovered }
   let unchanged = incident_by_id(db, ctx, incident_id)?
-  assert unchanged == closed
+  assert unchanged == Some(closed)
+  let assert [last, first_transition] = incident_transitions_page(
+    db,
+    ctx,
+    query,
+  )?.items
+  assert last == recovery && first_transition == opening
   Ok(())
 }
 

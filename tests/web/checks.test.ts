@@ -378,19 +378,22 @@ describe("Checks dashboard", () => {
     expect(ui.get(".check-detail").textContent).toContain("No results in the loaded history");
   });
 
-  it.each(["cached", "in flight"])("restarts paging when a poll no longer overlaps %s history", async order => {
+  it.each(["cached", "in flight", "two polls"])("restarts paging when a poll no longer overlaps %s history", async order => {
     using ui = createDomHarness("checks", "http://localhost/checks?check=a");
     const check = tcp("a");
     const batch = (start: number) => Array.from({ length: 100 }, (_, i) => timeout(start - i));
     const older = Promise.withResolvers<Response>();
-    let resumed = false;
-    const live = ui.start(async path => {
+    let page: AbortSignal | null | undefined;
+    let start = 103;
+    const live = ui.start(async (path, options) => {
       if (path === statusPath) return status([check], 205);
       if (path === "/api/v1/checks/a") return jsonResponse({ ...check, ...probeSettings });
-      if (path.endsWith("cursor=old")) return older.promise;
+      if (path.endsWith("cursor=old")) {
+        page = options.signal;
+        return older.promise;
+      }
       if (path.endsWith("cursor=new")) return historyPage(batch(104), "more");
-      // while paused the server stored 101 results, pushing the new 104 off the first page.
-      return resumed ? historyPage(batch(204), "new") : historyPage(batch(103), "old");
+      return historyPage(batch(start), start === 103 ? "old" : start === 204 ? "new" : "middle");
     });
     await live.refresh();
     const rows = () => ui.main.querySelectorAll("[data-vigilo-history] tbody tr");
@@ -400,15 +403,25 @@ describe("Checks dashboard", () => {
       await nextTurn();
       expect(rows()).toHaveLength(101);
     }
-    resumed = true;
-    await live.refresh();
-    if (order === "in flight") {
-      older.resolve(historyPage([timeout(3)]));
-      await nextTurn();
+    if (order === "two polls") {
+      // an overlapping refresh can still use the page being loaded.
+      start = 153;
+      await live.refresh();
+      expect(page?.aborted).toBe(false);
     }
+    // 101 new results have pushed 104 off the first page, leaving a gap.
+    start = 204;
+    await live.refresh();
+    if (order !== "cached") expect(page?.aborted).toBe(true);
     expect(rows()).toHaveLength(100);
     await clickAndWait(ui.get(".history-actions button"));
     expect(rows()).toHaveLength(200);
+    if (order !== "cached") {
+      older.resolve(forbidden());
+      await nextTurn();
+      expect(ui.live.textContent).toContain("Live");
+      expect(rows()).toHaveLength(200);
+    }
   });
 
   it("discards an old cursor when the retention window widens in flight", async () => {
@@ -428,11 +441,13 @@ describe("Checks dashboard", () => {
     ui.get(".history-actions button").click();
     corrected = true;
     await live.refresh();
-    older.resolve(historyPage([timeout(3)], null, 1));
-    await nextTurn();
     const rows = () => ui.main.querySelectorAll("[data-vigilo-history] tbody tr");
     expect(rows()).toHaveLength(2);
     await clickAndWait(ui.get(".history-actions button"));
+    expect(rows()).toHaveLength(4);
+    older.reject(new Error("late failure from the old cursor"));
+    await nextTurn();
+    expect(ui.main.querySelector(".history-actions [role=alert]")).toBeNull();
     expect(rows()).toHaveLength(4);
   });
 

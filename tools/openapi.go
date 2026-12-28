@@ -261,7 +261,7 @@ func document() object {
 			fmt.Sprintf("Browse up to %d results per page. Vigilo shows the results it saved most recently first, even when two checks started at the same time.\n\nTo load older results, copy `next_cursor` into the `cursor` parameter for the same check. Stop when `next_cursor` is `null`. Refresh the first page to see new results. Older results may expire between requests. After upgrading to database schema 10, restart at the first page. Earlier history cursors return `400`.\n\nIf no results remain, `samples` is empty and `next_cursor` is `null`. An unknown check ID returns `404`.", storage.HistoryLimit),
 			"The retained check results, their cutoff and a cursor to the next page.", server.HistoryPage{}, object{"samples": []object{sample}, "next_cursor": nil, "retained_since_ms": 1699395200000}},
 		server.ReadCheckIncident: {"getCheckIncident", "Incidents", "Get check incident state",
-			"See the current incident state machine status, consecutive counters, last success, and suppression details for a configured check.",
+			"See the current incident state, consecutive counts, last success and suppression details for a configured check. A late failure at the same time as a reported success can shorten the current success streak. Previously closed incidents keep the counts recorded at recovery.",
 			"Current incident state for the check.", server.CheckIncidentInfo{}, checkIncident},
 		server.ReadIncidents: {"listIncidents", "Incidents", "List incidents",
 			fmt.Sprintf("Browse up to %d incidents per page in descending ID order. Filter optionally by `state` or `check`.", storage.IncidentsLimit),

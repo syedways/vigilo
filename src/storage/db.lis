@@ -294,6 +294,20 @@ fn migrate(db: mut Ref<sql.DB>) -> Result<(), error> {
     let _ = tx.Exec(
       "ALTER TABLE check_registrations ADD COLUMN retention_at_ms INTEGER NOT NULL DEFAULT 0",
     )?
+    // old writers could leave a superseded waiter attached to a live attempt.
+    if version >= 5 {
+      let _ = tx.Exec(
+        "UPDATE notifications SET cooldown_blocked_by=NULL
+         WHERE status!='pending' AND cooldown_blocked_by IS NOT NULL",
+      )?
+    }
+    // a disputed or cleared last success cannot support a live streak.
+    if version >= 6 {
+      let _ = tx.Exec(
+        "UPDATE check_incident_state SET consecutive_successes=0
+         WHERE last_success_at_ms IS NULL AND consecutive_successes>0",
+      )?
+    }
   }
   let _ = tx.Exec(f"PRAGMA user_version = {SERVER_SCHEMA_VERSION}")?
   tx.Commit()

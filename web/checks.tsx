@@ -25,23 +25,24 @@ import {
 } from "./model";
 import { MAX_HISTORY_SAMPLES, mergeHistorySamples } from "./history";
 
-type Selection =
-  | { kind: "pending"; id: string }
-  | {
-      kind: "latest" | "paged";
-      id: string;
-      detail: CheckDetail;
-      samples: Sample[];
-      cursor: string | null;
-      cutoff: number;
-    };
+interface Loaded {
+  kind: "latest" | "paged";
+  id: string;
+  detail: CheckDetail;
+  samples: Sample[];
+  cursor: string | null;
+  cutoff: number;
+}
+
+type Selection = { kind: "pending"; id: string } | Loaded;
 
 function evidence(selection: Selection) {
   return selection.kind === "pending" ? [] : [selection.detail.latest, ...selection.samples];
 }
 
-function overlaps(recent: Sample[], tail: Sample[]) {
-  const key = tail[0] && sampleKey(tail[0]);
+function overlaps(recent: Sample[], tail: Sample[], cutoff = 0) {
+  const first = tail.find((sample) => sample.checked_at_ms >= cutoff);
+  const key = first && sampleKey(first);
   return recent.some((sample) => sampleKey(sample) === key);
 }
 
@@ -85,10 +86,10 @@ export function initChecks(doc: Document = document, fetchFn: FetchPage = fetch)
     checks: [],
   };
   let known = createBindings();
-  let page: "ready" | "failed" | AbortController = "ready";
+  let page: { from: Loaded; request?: AbortController } | undefined;
   function cancelPage() {
-    if (typeof page !== "string") page.abort();
-    page = "ready";
+    page?.request?.abort();
+    page = undefined;
   }
   let destroyed = false;
 
@@ -137,9 +138,11 @@ export function initChecks(doc: Document = document, fetchFn: FetchPage = fetch)
       : [];
     const pageState =
       selected?.cursor && samples.length < MAX_HISTORY_SAMPLES
-        ? typeof page === "string"
-          ? page
-          : "loading"
+        ? page?.request
+          ? "loading"
+          : page
+            ? "failed"
+            : "ready"
         : undefined;
     const signature = JSON.stringify([
       services,
@@ -208,11 +211,12 @@ export function initChecks(doc: Document = document, fetchFn: FetchPage = fetch)
 
   async function loadMoreHistory() {
     const previous = state.selection;
-    if (!live || destroyed || typeof page !== "string" || previous.kind === "pending" || !previous.cursor) return;
+    if (!live || destroyed || page?.request || previous.kind === "pending" || !previous.cursor) return;
     // Opening older results applies to this filter. Later choices survive the response.
     expanded.add(historyKey(previous.id, state.historyFilter));
-    page = new AbortController();
-    const { signal } = page;
+    const request = new AbortController();
+    page = { from: previous, request };
+    const { signal } = request;
     updateView();
     try {
       const path = `/api/v1/checks/${encodeURIComponent(previous.id)}/history?limit=100`;
@@ -243,11 +247,11 @@ export function initChecks(doc: Document = document, fetchFn: FetchPage = fetch)
         const samples = mergeHistorySamples(head, extended);
         state.selection = { ...current, kind: "paged", samples, cursor: older.next_cursor, cutoff };
       }
-      page = "ready";
+      page = undefined;
     } catch {
       await live.beforeCommit(signal);
       if (signal.aborted) return;
-      page = "failed";
+      page = { from: previous };
     }
     updateView();
   }
@@ -294,7 +298,16 @@ export function initChecks(doc: Document = document, fetchFn: FetchPage = fetch)
           ...evidence(current),
         ]);
         if (kind) next.kinds.set(detail.id, kind);
-        if (!history.next_cursor) cancelPage();
+        // several polls can pass while a page stalls. compare with the snapshot that issued it.
+        const from = page?.from;
+        const { next_cursor, retained_since_ms } = history;
+        if (
+          from &&
+          (!next_cursor ||
+            retained_since_ms < from.cutoff ||
+            (next_cursor !== from.cursor && !overlaps(history.samples, from.samples, retained_since_ms)))
+        )
+          cancelPage();
         state.selection = refreshSelection(issued, current, detail, history);
       } else if (target) {
         // a partial miss can be a race between snapshots. only drop a confirmed removal.
