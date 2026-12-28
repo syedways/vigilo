@@ -52,3 +52,27 @@
     font-size: 0.9rem;
   }
 }
+[data-vigilo-monitor] dl,
+.monitor-links {
+  margin-top: 0.75rem;
+}
+.open-incidents h2 {
+  margin: 0 0 0.5rem;
+}
+[data-vigilo-monitor] > details > summary {
+  padding: 0;
+  color: inherit;
+  font-weight: 600;
+}
+.monitor-heading {
+  display: inline-flex;
+}
+.monitor-summary {
+  font-weight: 400;
+}
+@media (max-width: 760px) {
+  .open-incidents .event {
+    display: grid;
+    gap: 0.1rem;
+  }
+}

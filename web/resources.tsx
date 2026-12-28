@@ -2,7 +2,7 @@
 /** @jsx h */
 import { type Child, h } from "./dom";
 import { DataTable, setFilter, viewParams } from "./controls";
-import { type FetchPage, startLive } from "./live";
+import { type FetchPage, pointerGuard, startAfterPress, startLive } from "./live";
 import { reportId } from "./model";
 import { rememberView } from "./selection";
 import { localizeTimes, relative } from "./time";
@@ -310,29 +310,7 @@ export function initResources(doc: Document = document, fetchFn: FetchPage = fet
   let navigation: { focus: Element | null } | undefined;
   let bindings = new Map<string, string>();
 
-  // replacing a pressed link or range input cancels the browser's click or drag.
-  // keep polling for permission changes and paint the latest response after activation.
-  let pointer: AbortController | undefined;
-  let pending: (() => void) | undefined;
-  host.addEventListener("pointerdown", () => {
-    const win = doc.defaultView;
-    if (!win || (pointer && !pointer.signal.aborted)) return;
-    const gesture = new AbortController();
-    pointer = gesture;
-    const release = () => {
-      gesture.abort();
-      win.requestAnimationFrame(() => {
-        if (pointer !== gesture) return;
-        pointer = undefined;
-        const draw = pending;
-        pending = undefined;
-        draw?.();
-      });
-    };
-    for (const name of ["pointerup", "pointercancel", "blur"]) {
-      win.addEventListener(name, release, { capture: name !== "blur", signal: gesture.signal });
-    }
-  });
+  const pointer = pointerGuard(host);
   function restoreControls() {
     const params = viewParams(doc);
     search.value = params.get("q") ?? "";
@@ -452,12 +430,11 @@ export function initResources(doc: Document = document, fetchFn: FetchPage = fet
     void handle?.refresh();
   }
   const handle = startLive(doc, fetchFn, {
+    pointer,
     popstate: changeView,
     unauthorized() {
       snapshot = undefined;
       navigation = undefined;
-      pending = undefined;
-      pointer?.abort();
       bindings.clear();
       inspection = undefined;
       main.replaceChildren();
@@ -495,8 +472,7 @@ export function initResources(doc: Document = document, fetchFn: FetchPage = fet
           snapshot = view;
           bindings = next;
         };
-        if (pointer) pending = apply;
-        else apply();
+        pointer.render(apply);
       } catch (error) {
         if (!signal.aborted && navigation) {
           note.textContent = "Requested view unavailable. Showing the previous view. Refresh to retry.";
@@ -505,15 +481,7 @@ export function initResources(doc: Document = document, fetchFn: FetchPage = fet
       }
     },
   });
-  if (!handle) return;
-  return {
-    ...handle,
-    destroy() {
-      pointer?.abort();
-      pending = undefined;
-      handle.destroy();
-    },
-  };
+  return handle;
 }
 
-if (typeof document !== "undefined") initResources();
+startAfterPress(initResources);
