@@ -1248,10 +1248,12 @@ fn read_history(
   id: string,
   query: string,
 ) -> Result<HistoryPage, ApiError> {
-  let (limit, before) = parse_page_query(query, id, storage.HISTORY_LIMIT)?
+  // cursors from before schema 10 may refer to positions already reused.
+  let key = f"history:{id}"
+  let (limit, before) = parse_page_query(query, key, storage.HISTORY_LIMIT)?
   let request = storage.HistoryQuery { limit, before, ..storage.recent(id) }
   let page = history.load(ctx, [id], Some(request)).map_err(storage_unavailable)?.selected
-  let next_cursor = page.next_before.map(|n| cursor_for(id, n))
+  let next_cursor = page.next_before.map(|n| cursor_for(key, n))
   Ok(
     HistoryPage {
       samples: page.items,

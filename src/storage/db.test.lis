@@ -329,6 +329,42 @@ fn recent_history_is_bounded_and_expired_results_are_pruned() -> Result<(), erro
 }
 
 #[test]
+fn history_cursor_excludes_new_runs_after_a_retry_prunes_every_row() -> Result<(), error> {
+  let (path, cleanup) = test_database_path("vigilo-history-cursor-")?
+  defer cleanup()
+  let mut db = open(path)?
+  defer db.Close()
+  let ctx = context.Background()
+  let now = time.Now().UnixMilli()
+  let job = expected_job("backup", Some(10 * DAY_MS), None)
+  register_jobs(db, [job], now - 2)?
+  let batch = same_check([
+    completed_job(job, "one", now - 1, "success"),
+    completed_job(job, "two", now, "success"),
+  ])
+  step_jobs(db, batch, now)?
+  let query = HistoryQuery { limit: 1, ..recent(job.id) }
+  let page = history_page(db, ctx, query)?
+  let assert Some(before) = page.next_before
+
+  // a duplicate batch can commit retention without inserting a new sample.
+  let later = now + 8 * DAY_MS
+  step_jobs(db, batch, later)?
+  let assert [] = history_page(db, ctx, query)?.items
+  db.Close()?
+
+  let mut reopened = open(path)?
+  defer reopened.Close()
+  let fresh = completed_job(job, "new", later, "success")
+  step_jobs(reopened, [fresh], later)?
+  let assert [sample] = history_page(reopened, ctx, query)?.items
+  assert sample.checked_at_ms == later
+  let older = HistoryQuery { before: Some(before), ..query }
+  let assert [] = history_page(reopened, ctx, older)?.items
+  Ok(())
+}
+
+#[test]
 fn latest_samples_use_insertion_order_within_retention() -> Result<(), error> {
   let mut db = memory_database()?
   defer db.Close()
@@ -566,6 +602,7 @@ fn version_nine_preserves_deadlines_history_and_retry_detection() -> Result<(), 
   let job = local_check()
   let mut old = open(path)?
   defer old.Close()
+  let _ = old.Exec(f"DROP TABLE check_results; {OLD_REPORT_HISTORY}")?
   register_jobs(old, [job], START_MS)?
   let sent = observed_mount("before", 10, "healthy")
   let at = START_MS + 10
@@ -589,6 +626,11 @@ fn version_nine_preserves_deadlines_history_and_retry_detection() -> Result<(), 
   let mut count = 0
   db.QueryRow("SELECT count(*) FROM check_results").Scan(&count)?
   assert count == 1
+  let mut sequence: int64 = 0
+  db
+    .QueryRow("SELECT seq FROM sqlite_sequence WHERE name='check_results'")
+    .Scan(&sequence)?
+  assert sequence == 1
   register_jobs(db, [], at + 2)?
   register_jobs(db, [job], START_MS)?
   let restored = job_state(db, job)?

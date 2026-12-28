@@ -117,6 +117,11 @@ Pass each `next_cursor` as a URL-encoded `cursor` to the same endpoint
 with the same filters. Stop when `next_cursor` is null. Refresh the first
 page to see new records. Older samples can expire between requests.
 
+New check results stay out of older pages even if all the original samples
+expire. After the server upgrades to database schema 10, discard saved
+check history cursors and start at the first page. Earlier check history
+cursors return `400`.
+
 Each check history page includes `retained_since_ms`. Drop any cached
 samples with `checked_at_ms` below that cutoff. When two requests overlap,
 use the later cutoff regardless of arrival order. When the refreshed first

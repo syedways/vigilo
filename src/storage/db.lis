@@ -178,13 +178,8 @@ fn migrate(db: mut Ref<sql.DB>) -> Result<(), error> {
   if version > SERVER_SCHEMA_VERSION {
     return Err(errors.New("database schema is newer than this binary"))
   }
-  if version == 0 {
-    if !empty {
-      return Err(errors.New("expected an empty or versioned server database"))
-    }
-    create_history_schema(tx, "check_results")?
-  } else if version >= 9 {
-    // version 9 already has current history. verify both tables without rebuilding it.
+  if version >= 9 {
+    // check both tables before accepting or upgrading an unmarked database.
     let mut tables = 0
     tx
       .QueryRow(
@@ -203,10 +198,16 @@ fn migrate(db: mut Ref<sql.DB>) -> Result<(), error> {
       rows.Close()?
     }
     if version == SERVER_SCHEMA_VERSION { return tx.Commit() }
+  }
+  if version == 0 {
+    if !empty {
+      return Err(errors.New("expected an empty or versioned server database"))
+    }
+    create_history_schema(tx, "check_results")?
   } else {
     rebuild_history(tx, version)?
   }
-  if version < 9 { create_history_indexes(tx)? }
+  create_history_indexes(tx)?
   if version < 2 { create_agent_contacts_schema(tx)? }
   if version < 4 { create_incidents_schema(tx)? }
   if version < 5 { create_actions_schema(tx)? }
@@ -476,9 +477,10 @@ fn create_history_schema(
   tx: mut Ref<sql.Tx>,
   table: string,
 ) -> Result<(), error> {
+  // history cursors must remain exclusive even when pruning deletes the highest id.
   let _ = tx.Exec(
     f"CREATE TABLE {table} (
-      id INTEGER PRIMARY KEY,
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
       check_name TEXT NOT NULL,
       source TEXT NOT NULL CHECK(length(source) > 0),
       checked_at_ms INTEGER NOT NULL,
@@ -511,7 +513,7 @@ fn create_history_indexes(tx: mut Ref<sql.Tx>) -> Result<(), error> {
 }
 
 fn rebuild_history(tx: mut Ref<sql.Tx>, version: int) -> Result<(), error> {
-  create_history_schema(tx, "check_results_v9")?
+  create_history_schema(tx, "check_results_v10")?
   let columns = if version < 3 {
     "'server', checked_at_ms, duration_ms,
      CASE WHEN outcome = 'up' THEN 'up' ELSE 'down' END,
@@ -529,7 +531,7 @@ fn rebuild_history(tx: mut Ref<sql.Tx>, version: int) -> Result<(), error> {
       status_code, tls_expires_at_ms, detail"
   }
   if let Err(err) = tx.Exec(
-    f"INSERT INTO check_results_v9 (
+    f"INSERT INTO check_results_v10 (
        id, check_name, source, checked_at_ms, duration_ms, outcome,
        result, reason, status_code, tls_expires_at_ms, detail
      ) SELECT id, check_name, {columns} FROM check_results",
@@ -547,6 +549,6 @@ fn rebuild_history(tx: mut Ref<sql.Tx>, version: int) -> Result<(), error> {
     return Err(err)
   }
   let _ = tx.Exec("DROP TABLE check_results")?
-  let _ = tx.Exec("ALTER TABLE check_results_v9 RENAME TO check_results")?
+  let _ = tx.Exec("ALTER TABLE check_results_v10 RENAME TO check_results")?
   Ok(())
 }

@@ -202,6 +202,8 @@ it("reads monitoring data through the published contract across inserts and rest
     expect(next.next_cursor).toBeNull();
     expect(next.samples.map((s) => s.duration_ms)).toEqual(Array.from({ length: 50 }, (_, i) => 50 - i));
     await read("/checks/web/history?cursor=" + first.next_cursor, 400);
+    // legacy positions could have been reused before the database upgrade.
+    await read(history + "?cursor=" + Buffer.from("api:2").toString("hex"), 400);
     const post = await request(address, "/api/v1/report/heartbeat", {
       method: "POST", body: '{"name":"web"}', headers: { authorization: "Bearer " + "cd".repeat(32) },
     });

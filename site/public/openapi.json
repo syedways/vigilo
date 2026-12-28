@@ -5082,7 +5082,7 @@
     },
     "/api/v1/checks/{id}/history": {
       "get": {
-        "description": "Browse up to 100 results per page. Vigilo shows the results it saved most recently first, even when two checks started at the same time.\n\nTo load older results, copy `next_cursor` into the `cursor` parameter for the same check. Stop when `next_cursor` is `null`. Refresh the first page to see new results. Older results may expire between requests.\n\nIf no results remain, `samples` is empty and `next_cursor` is `null`. An unknown check ID returns `404`.",
+        "description": "Browse up to 100 results per page. Vigilo shows the results it saved most recently first, even when two checks started at the same time.\n\nTo load older results, copy `next_cursor` into the `cursor` parameter for the same check. Stop when `next_cursor` is `null`. Refresh the first page to see new results. Older results may expire between requests. After upgrading to database schema 10, restart at the first page. Earlier history cursors return `400`.\n\nIf no results remain, `samples` is empty and `next_cursor` is `null`. An unknown check ID returns `404`.",
         "operationId": "getCheckHistory",
         "parameters": [
           {
