@@ -38,7 +38,7 @@ fn collect_command() -> Command {
     desc: "Run local checks, read results or retry pending deliveries",
     action: Action.Run {
       args_usage: "--source ID [--config PATH | --status | --quiesce | --resume | --flush [--retry-exhausted | --due-only]] [options]",
-      details: f"Read a JSON result or up to 64 results (64 KiB) from stdin by default.
+      details: f"Read a JSON result or up to {agent.MAX_RESULTS} results ({agent.MAX_RESULTS_KIB} KiB) from stdin by default.
 Use --config PATH to run the declared local checks once without reading stdin.
 Use --flush to deliver queued results without reading stdin. Timers use --due-only.
 Use --status with --queue to inspect capacity. --quiesce stops enqueueing and

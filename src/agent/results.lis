@@ -8,7 +8,9 @@ pub const MAX_RUN_ID_BYTES = 128
 
 pub const MAX_STAGE_BYTES = 64
 
-pub const MAX_RESULTS_BYTES = 65536
+pub const MAX_RESULTS_KIB = 64
+
+pub const MAX_RESULTS_BYTES: int = MAX_RESULTS_KIB * 1024
 
 pub const MAX_RESULTS = 64
 
@@ -221,7 +223,9 @@ pub fn stored_report(contents: Slice<byte>) -> Result<Report, error> {
 
 pub fn decode_results(contents: Slice<byte>) -> Result<Slice<Report>, error> {
   if contents.length() > MAX_RESULTS_BYTES || !json.Valid(contents) {
-    return Err(errors.New("expected a JSON result or batch up to 64 KiB"))
+    return Err(errors.New(
+      f"expected a JSON result or batch up to {MAX_RESULTS_KIB} KiB",
+    ))
   }
   let data = bytes.TrimSpace(contents)
   let mut decoder = json.NewDecoder(bytes.NewReader(data))

@@ -60,8 +60,10 @@ fn invalid_results() {
     let input = strings.Replace(SAMPLE, ":0}", f":{replacement}}}", 1)
     assert decode_results(input.bytes()).is_err()
   }
-  let too_large = strings.Repeat(" ", MAX_RESULTS_BYTES)
-  assert decode_results(f"{SAMPLE}{too_large}".bytes()).is_err()
+  let at_limit = SAMPLE + strings.Repeat(" ", 64 * 1024 - SAMPLE.length())
+  assert decode_results(at_limit.bytes()).is_ok()
+  let assert Err(err) = decode_results(f"{at_limit} ".bytes())
+  assert err.Error() == "expected a JSON result or batch up to 64 KiB"
 }
 
 #[test]

@@ -42,7 +42,9 @@ it("creates a private server and rotates bearer tokens with one protected overla
   const initial = (await readFile(password, "utf8")).trim();
   expect(initial.length).toBeGreaterThanOrEqual(20);
   expect(result.stdout.trim()).toBe(file);
-  expect(result.stderr + result.stdout + await readFile(file, "utf8")).not.toContain(initial);
+  const config = await readFile(file, "utf8");
+  expect(Bun.TOML.parse(config)).toMatchObject({ server: { listen: "127.0.0.1:8080" } });
+  expect(result.stderr + result.stdout + config).not.toContain(initial);
   expect((await stat(path)).mode & 0o777).toBe(0o700);
   expect((await stat(file)).mode & 0o777).toBe(0o600);
   expect((await stat(password)).mode & 0o777).toBe(0o600);
