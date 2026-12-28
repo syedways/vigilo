@@ -8,7 +8,7 @@ import {
   type CheckDetail,
   type CheckInfo,
   type HistoryFilter,
-  type Sample,
+  type HistorySample,
   checkOutcomeLabel,
   checkOutcomeTone,
   formatDurationMs,
@@ -21,7 +21,6 @@ import {
   probeDuration,
   reasonLabel,
   safeHttpUrl,
-  sampleKey,
 } from "./model";
 import {
   type AvailabilitySlot,
@@ -44,7 +43,7 @@ function HistoryTable({
   emptyText = "No results in the loaded history.",
 }: {
   check: string;
-  samples: readonly Sample[];
+  samples: readonly HistorySample[];
   emptyText?: string | undefined;
 }) {
   if (samples.length === 0) return <p>{emptyText}</p>;
@@ -52,9 +51,7 @@ function HistoryTable({
     <div class="table-scroll" data-focus="samples" tabindex="0">
       <DataTable columns={["Time", "Result", "Reason", "HTTP status", "TLS expiry", "Duration", "Detail"]}>
         {samples.map((sample) => (
-          <tr
-            data-owner={["sample", check, sample.source, sample.checked_at_ms, sample.result?.run_id].join(":")}
-            data-attention={sample.outcome === "down"}>
+          <tr data-owner={`sample:${check}:${sample.id}`} data-attention={sample.outcome === "down"}>
             {[
               time(sample.checked_at_ms),
               outcomeLabel(sample),
@@ -79,7 +76,7 @@ function formatSlotSummary(slot: AvailabilitySlot): string {
   return `${range} with ${slot.up} of ${slot.total} up`;
 }
 
-function formatSampleSummary(sample: Sample): string {
+function formatSampleSummary(sample: HistorySample): string {
   const reason = reasonLabel(sample.reason);
   const parts = [
     localTime(sample.checked_at_ms),
@@ -91,41 +88,34 @@ function formatSampleSummary(sample: Sample): string {
   return parts.join(", ");
 }
 
-// Keep sample identities out of the DOM. A mixed bar follows its first failure.
-const points = new WeakMap<Element, string[]>();
-const keyboard = new WeakMap<Element, string>();
+// A mixed bar follows its first failure.
+const points = new WeakMap<Element, number[]>();
+const keyboard = new WeakMap<Element, number>();
 
-function bindPoint(point: Element, samples: readonly Sample[]) {
-  points.set(point, samples.toSorted((a, b) => Number(a.outcome === "up") - Number(b.outcome === "up")).map(sampleKey));
+function bindPoint(point: Element, samples: readonly HistorySample[]) {
+  points.set(
+    point,
+    samples.toSorted((a, b) => Number(a.outcome === "up") - Number(b.outcome === "up")).map((s) => s.id),
+  );
   return point;
 }
 
-// Anonymous probes may be identical, including within one aggregated bar.
-function uniquePoint(chart: Element, key: string) {
-  let match: SVGElement | undefined;
+function pointFor(chart: Element, key: number) {
   for (const point of chart.querySelectorAll<SVGElement>("rect")) {
-    for (const sample of points.get(point) ?? []) {
-      if (sample !== key) continue;
-      if (match) return;
-      match = point;
-    }
+    if (points.get(point)?.includes(key)) return point;
   }
-  return match;
 }
 
 // The last inspected point can differ from the keyboard focus after touch or hover.
-const inspected = new WeakMap<Element, string>();
+const inspected = new WeakMap<Element, number>();
 
 export function rememberInspection(host: HTMLElement) {
-  const keys = Array.from(host.querySelectorAll(".chart-readout"), (el) => {
-    const key = inspected.get(el);
-    return key && uniquePoint(el.previousElementSibling!, key) ? key : undefined;
-  });
+  const keys = Array.from(host.querySelectorAll(".chart-readout"), (el) => inspected.get(el));
   return () => {
     host.querySelectorAll(".chart-readout").forEach((readout, i) => {
       const key = keys[i];
       if (!key) return;
-      const point = uniquePoint(readout.previousElementSibling!, key);
+      const point = pointFor(readout.previousElementSibling!, key);
       if (point) {
         readout.textContent = point.getAttribute("aria-label");
         inspected.set(readout, key);
@@ -138,11 +128,10 @@ export function chartFocus(active: Element | null, host: HTMLElement) {
   const keys = active && points.get(active);
   if (!keys) return;
   const key = keyboard.get(active) ?? keys[0]!;
-  const unique = uniquePoint(active.parentElement!, key);
   const selector = "." + active.getAttribute("class");
   return () => {
     const first = host.querySelector<SVGElement>(selector);
-    const item = unique && first && uniquePoint(first.parentElement!, key);
+    const item = first && pointFor(first.parentElement!, key);
     if (item) {
       keyboard.set(item, key);
       first.tabIndex = -1;
@@ -366,7 +355,7 @@ export function CheckDetailPanel({
   services: CheckInfo[];
   tls: ReturnType<typeof formatTlsExpiry> | null;
   inStartupGrace: boolean;
-  samples: readonly Sample[];
+  samples: readonly HistorySample[];
   historyFilter: HistoryFilter;
   page: "loading" | "failed" | "ready" | undefined;
   onHistoryFilter: (next: HistoryFilter) => void;

@@ -129,7 +129,7 @@ struct StatusSnapshot<T> {
 
 #[json]
 struct HistoryPage {
-  samples: Slice<storage.Sample>,
+  samples: Slice<storage.HistorySample>,
   next_cursor: Option<string>,
   retained_since_ms: int64,
 }

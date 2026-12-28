@@ -363,7 +363,8 @@ fn firing_row_without_incident_id_rejects_observation_atomically() -> Result<(),
   assert record_err.Error() == read_err.Error()
 
   let history = history_page(db, ctx, recent("api"))?
-  let assert [Sample { outcome: "down", .. }] = history.items
+  let assert [row] = history.items
+  assert row.outcome == "down"
   let assert Some(
     IncidentRecord { state: "firing", consecutive_failures: 1, .. },
   ) = incident_by_id(db, ctx, 1)?

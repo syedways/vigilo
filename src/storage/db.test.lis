@@ -186,7 +186,9 @@ fn migrations_are_idempotent_and_preserve_data() -> Result<(), error> {
   db.Close()?
   let mut reopened = open(path)?
   defer reopened.Close()
-  let history = history_page(reopened, ctx, recent("site"))?.items
+  let history = history_page(reopened, ctx, recent("site"))?.items.map(
+    |row| row.Sample,
+  )
   let assert [
     Sample { outcome: "down", reason: Some("error"), status_code: None, .. },
     Sample { reason: Some("timeout"), status_code: None, .. },
@@ -257,7 +259,9 @@ fn check_sample_constraints(
   record(db, ctx, "tls-site", success)?
   record(db, ctx, "tls-site", failure)?
   record(db, ctx, "tls-site", skipped)?
-  let samples = history_page(db, ctx, recent("tls-site"))?.items
+  let samples = history_page(db, ctx, recent("tls-site"))?.items.map(
+    |row| row.Sample,
+  )
   let assert [
     Sample { outcome: "skipped", reason: None, .. },
     Sample {
@@ -316,7 +320,7 @@ fn recent_history_is_bounded_and_expired_results_are_pruned() -> Result<(), erro
   record(db, ctx, "site", newest)?
   let history = history_page(db, ctx, recent("site"))?.items
   let assert Some(latest) = history.get(0)
-  assert latest == newest
+  assert latest.Sample == newest
   assert history.length() == HISTORY_LIMIT
   let other = history_page(db, ctx, recent("other"))?.items
   assert other.is_empty()
@@ -346,6 +350,7 @@ fn history_cursor_excludes_new_runs_after_a_retry_prunes_every_row() -> Result<(
   let query = HistoryQuery { limit: 1, ..recent(job.id) }
   let page = history_page(db, ctx, query)?
   let assert Some(before) = page.next_before
+  assert page.items[0].id == before
 
   // a duplicate batch can commit retention without inserting a new sample.
   let later = now + 8 * DAY_MS
@@ -358,6 +363,7 @@ fn history_cursor_excludes_new_runs_after_a_retry_prunes_every_row() -> Result<(
   let fresh = completed_job(job, "new", later, "success")
   step_jobs(reopened, [fresh], later)?
   let assert [sample] = history_page(reopened, ctx, query)?.items
+  assert sample.id > before
   assert sample.checked_at_ms == later
   let older = HistoryQuery { before: Some(before), ..query }
   let assert [] = history_page(reopened, ctx, older)?.items
@@ -905,7 +911,8 @@ fn version_six_history_preserves_reports_and_run_identity() -> Result<(), error>
   assert probe.status_code == Some(200)
   assert probe.tls_expires_at_ms == Some(now + 4000)
   let assert [sample] = history_page(db, ctx, recent(job.id))?.items
-  assert sample ==
+  assert sample.id == 55
+  assert sample.Sample ==
   Sample {
     source: "storage",
     checked_at_ms: now,
@@ -951,7 +958,7 @@ fn history_retention_hides_the_backlog_and_prunes_oldest_first(
     .Scan(&count, &oldest)?
   assert count == 2 && oldest == -1
   let assert [visible] = history_page(db, ctx, recent("web"))?.items
-  assert visible == sample
+  assert visible.Sample == sample
   record(db, ctx, "web", sample)?
   db
     .QueryRow("SELECT COUNT(*) FROM check_results WHERE checked_at_ms < 0")

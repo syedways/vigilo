@@ -128,8 +128,14 @@ pub struct Page<T> {
   pub next_before: Option<int64>,
 }
 
+#[json]
+pub struct HistorySample {
+  pub id: int64,
+  embed Sample,
+}
+
 pub struct SamplePage {
-  embed Page<Sample>,
+  embed Page<HistorySample>,
   pub retained_since_ms: int64,
 }
 
@@ -151,14 +157,11 @@ pub fn history_page(
     condition("checked_at_ms >= ?", Some(retained_since_ms)),
     condition("id < ?", request.before),
   ]
-  let rows = read_page(
-    db,
-    ctx,
-    base,
-    filters,
-    request.limit,
-    sample_scanner<int64>(),
-  )?
+  let scan = sample_scanner<int64>()
+  let rows = read_page(db, ctx, base, filters, request.limit, |row| {
+    let (id, sample) = scan(row)?
+    Ok((id, HistorySample { id, Sample: sample }))
+  })?
   Ok(SamplePage { Page: rows, retained_since_ms })
 }
 

@@ -81,7 +81,11 @@ func namedSchema(name string, t reflect.Type) object {
 	props := object{}
 	required := []string{}
 	schemas[name] = object{"type": "object", "properties": props, "additionalProperties": false}
-	for field := range t.Fields() {
+	for _, field := range reflect.VisibleFields(t) {
+		// history promotes the JSON fields of its embedded observation.
+		if field.Anonymous && field.Type == reflect.TypeFor[storage.Sample]() && field.Tag.Get("json") == "" {
+			continue
+		}
 		key, option, _ := strings.Cut(field.Tag.Get("json"), ",")
 		if key == "-" {
 			continue
@@ -227,7 +231,7 @@ func document() object {
 	actionSummary := object{"incident_id": 1, "counts": actionCounts}
 	agent := object{"name": "web", "last_contact_ms": nil, "online": false}
 	check := object{"id": "api", "name": "api", "kind": "http", "group": nil, "link": nil, "stale": false, "latest": nil}
-	sample := object{"source": "server", "checked_at_ms": 1700000090000, "duration_ms": 7, "outcome": "up", "result": nil, "reason": nil, "status_code": 200, "tls_expires_at_ms": nil, "detail": nil}
+	sample := object{"id": 42, "source": "server", "checked_at_ms": 1700000090000, "duration_ms": 7, "outcome": "up", "result": nil, "reason": nil, "status_code": 200, "tls_expires_at_ms": nil, "detail": nil}
 	serverInfo := object{"started_at_ms": 1700000000122, "uptime_ms": 90001, "startup_grace_ms": 0, "in_startup_grace": false}
 	incident := object{"id": 1, "check_id": "api", "check_name": "api", "source": "server", "state": "firing", "opened_at_ms": 1700000060000, "recovered_at_ms": nil, "last_success_at_ms": 1700000000000, "last_evidence_at_ms": 1700000090000, "consecutive_failures": 3, "consecutive_successes": 0, "reason": "unexpected_response", "status_code": 503, "detail": "unexpected HTTP status 503", "suppressed_by": nil, "silenced_by": nil, "next_reminder_at_ms": nil}
 	transition := object{"id": 2, "incident_id": 1, "check_id": "api", "source": "server", "from_state": "pending", "to_state": "firing", "occurred_at_ms": 1700000060000, "consecutive_failures": 3, "consecutive_successes": 0, "reason": "unexpected_response", "status_code": 503, "detail": "unexpected HTTP status 503", "suppressed_by": nil, "silenced_by": nil}
@@ -454,6 +458,7 @@ func document() object {
 		"ErrorBody":               "Response body for a failed monitoring request.",
 		"Failure":                 "Use the error code to handle the failure in your client. The message is safe to display.",
 		"HistoryPage":             "One page of check results and a cursor you can use to request older results.",
+		"HistorySample":           "A saved observation with its history row ID.",
 		"ActionSummaryList":       "Current dry-run setting and action counts in request order.",
 		"ActionSummaryInfo":       "Action counts for an incident.",
 		"IncidentActionSummary":   "Notification counts by status and automation counts by status prefixed with automation_.",
@@ -498,7 +503,7 @@ func document() object {
 	constrain("CheckDetail", "reminder_interval_ms", object{"description": "Configured repeat reminder interval in milliseconds, or `null` when disabled."})
 	constrainValue("CheckDetail", "reminder_interval_ms", object{"minimum": 1000})
 	constrain("CheckDetail", "depends_on", object{"description": "Sorted IDs of upstream checks whose firing incidents suppress notifications for this check.", "items": identity})
-	for _, name := range []string{"Sample", "SampleSummary", "IncidentInfo", "IncidentTransitionInfo", "CheckIncidentInfo"} {
+	for _, name := range []string{"Sample", "HistorySample", "SampleSummary", "IncidentInfo", "IncidentTransitionInfo", "CheckIncidentInfo"} {
 		constrainValue(name, "reason", object{"enum": []string{"dns", "connect", "tls", "timeout", "unexpected_response", "error", "job_failed", "local_unhealthy", "local_unavailable", "missing_report", "stale_success"}})
 		constrainValue(name, "status_code", object{"minimum": 100, "maximum": 999})
 		if name != "SampleSummary" {
@@ -596,7 +601,8 @@ func document() object {
 		constrain(name, "checks", object{"description": "All configured checks in ascending ID order, evaluated at `captured_at_ms`."})
 		constrain(name, "agents", object{"description": "All registered agents in ascending name order, evaluated at `captured_at_ms`."})
 	}
-	constrain("HistoryPage", "samples", object{"description": "Vigilo lists the last result it saved first, even when timestamps match."})
+	constrain("HistoryPage", "samples", object{"description": "Results in descending ID order, even when timestamps match or the clock moves backward.", "maxItems": storage.HistoryLimit})
+	constrain("HistorySample", "id", object{"description": "Stable row ID within this database. Use it to recognize the same observation across pages. Continue pagination with next_cursor.", "minimum": 1})
 	constrain("HistoryPage", "retained_since_ms", object{"description": "Inclusive lower bound on checked_at_ms for this page. Discard cached samples older than this cutoff."})
 	constrain("SourceList", "sources", object{"description": "All registered sources in ascending ID order."})
 	constrain("SourceInfo", "id", identity)
@@ -637,8 +643,12 @@ func document() object {
 	constrain("JobResult", "stage", object{"description": "Short stage identifier.", "pattern": "^[a-z0-9_-]+$", "maxLength": 64})
 	constrain("JobResult", "exit_status", object{"description": "Numeric exit status when available."})
 	constrainValue("JobResult", "exit_status", object{"minimum": 0, "maximum": 255})
-	constrain("Sample", "result", object{"description": "Original reported result, or null for probes and generated deadline failures."})
-	for _, name := range []string{"Sample", "SampleSummary"} {
+	for _, name := range []string{"Sample", "HistorySample"} {
+		constrain(name, "result", object{"description": "Original reported result, or null for probes and generated deadline failures."})
+		constrain(name, "tls_expires_at_ms", object{"description": "Earliest verified TLS certificate expiration in Unix milliseconds, or `null` when unverified or not HTTPS."})
+		constrain(name, "detail", object{"description": "Bounded diagnostic message for local, failed or skipped observations, or `null` when absent."})
+	}
+	for _, name := range []string{"Sample", "HistorySample", "SampleSummary"} {
 		constrain(name, "source", object{"description": "Identity of the source that recorded this observation.", "minLength": 1})
 		constrain(name, "checked_at_ms", object{"description": "Unix time in milliseconds when a probe started or a source recorded a result. For missed deadlines, the current state of a local check uses the due time. History and job checks use the time the server detected the missed deadline."})
 		constrain(name, "outcome", object{"description": "Whether the observation succeeded (`up`), failed (`down`), or was skipped.", "enum": []string{"up", "down", "skipped"}})
@@ -648,8 +658,6 @@ func document() object {
 	}
 	constrain("AgentInfo", "name", identity)
 	constrain("AgentInfo", "name", object{"description": "Registered agent name."})
-	constrain("Sample", "tls_expires_at_ms", object{"description": "Earliest verified TLS certificate expiration in Unix milliseconds, or `null` when unverified or not HTTPS."})
-	constrain("Sample", "detail", object{"description": "Bounded diagnostic message for local, failed or skipped observations, or `null` when absent."})
 	constrain("ServerInfo", "uptime_ms", object{"description": "How long the server has been running, in milliseconds. The dashboard shows whole seconds.", "minimum": 0})
 	constrain("CheckDetail", "source", object{"description": "The assigned reporting source, or server for HTTP and TCP probes.", "pattern": "^[a-z0-9_-]+$", "maxLength": 128})
 	constrain("CheckDetail", "report_within_ms", object{"description": "Maximum interval between reports in milliseconds, or null when disabled."})

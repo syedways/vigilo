@@ -171,7 +171,7 @@ it("reads monitoring data through the published contract across inserts and rest
     expect((await read("/checks/api")).stale).toBe(true);
     expect((await request(address, "/checks", admin)).body).toContain("Up (Stale)");
     db.run("DELETE FROM check_results");
-    for (let i = 1; i <= 51; i++) insert.run(now, i);
+    const ids = Array.from({ length: 51 }, (_, i) => Number(insert.run(now, i + 1).lastInsertRowid));
     const detail = await read("/checks/api");
     expect(detail.name).toBe("api");
     expect(detail.kind).toBe("http");
@@ -195,11 +195,13 @@ it("reads monitoring data through the published contract across inserts and rest
     expect((await read("/checks")).checks[0].latest).toEqual(detail.latest);
     expect((await request(address, "/checks", admin)).body).toContain("51 ms");
     const first = await read(history + "?limit=1");
-    expect(first.samples).toEqual([detail.latest]);
+    expect(first.samples).toEqual([{ ...detail.latest, id: ids[50] }]);
+    expect(detail.latest).not.toHaveProperty("id");
     expect(first.next_cursor).toBeString();
     insert.run(now, 52);
     const next: HistoryPage = await read(history + "?limit=100&cursor=" + first.next_cursor);
     expect(next.next_cursor).toBeNull();
+    expect(next.samples.map(s => s.id)).toEqual(ids.slice(0, 50).reverse());
     expect(next.samples.map((s) => s.duration_ms)).toEqual(Array.from({ length: 50 }, (_, i) => 50 - i));
     await read("/checks/web/history?cursor=" + first.next_cursor, 400);
     // legacy positions could have been reused before the database upgrade.

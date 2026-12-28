@@ -35,8 +35,12 @@ function status(checks: object[], captured_at_ms = 10, info = server) {
   return jsonResponse({ captured_at_ms, server: info, checks, agents: [] });
 }
 
+function saved(samples: unknown[], newest: number) {
+  return samples.map((sample, i) => Object.assign({ id: newest - i }, sample));
+}
+
 function historyPage(samples: unknown[] = [], next_cursor: string | null = null, retained_since_ms = 0) {
-  return jsonResponse({ samples, next_cursor, retained_since_ms });
+  return jsonResponse({ samples: saved(samples, 1000), next_cursor, retained_since_ms });
 }
 
 describe("Checks dashboard", () => {
@@ -197,7 +201,7 @@ describe("Checks dashboard", () => {
       if (input.includes("cursor=")) {
         await older.promise;
         if (failed) return jsonResponse({}, 503);
-        return historyPage(samples.slice(11), "even-older");
+        return historyPage(saved(samples.slice(11), 989), "even-older");
       }
       return historyPage(samples.slice(0, 11), "older");
     });
@@ -364,24 +368,61 @@ describe("Checks dashboard", () => {
     ui.get(".history-actions button").click();
     const rows = () => ui.main.querySelectorAll("[data-vigilo-history] tbody tr");
     if (order === "cached") {
-      older.resolve(historyPage([timeout(4)]));
+      older.resolve(historyPage(saved([timeout(4)], 999)));
       await nextTurn();
       expect(rows()).toHaveLength(2);
     }
     expired = true;
     await live.refresh();
     if (order === "in flight") {
-      older.resolve(historyPage([timeout(4)]));
+      older.resolve(historyPage(saved([timeout(4)], 999)));
       await nextTurn();
     }
     expect(rows()).toHaveLength(0);
     expect(ui.get(".check-detail").textContent).toContain("No results in the loaded history");
   });
 
+  it.each(["cached", "in flight"])("keeps distinct identical probes across a refresh with %s history", async order => {
+    using ui = createDomHarness("checks", "http://localhost/checks?check=a");
+    const check = tcp("a");
+    const older = Promise.withResolvers<Response>();
+    const repeat = timeout(1);
+    const head = { ...timeout(3), id: 3 };
+    let samples = [head, { ...timeout(2), id: 2 }];
+    const live = ui.start(async path => {
+      if (path === statusPath) return status([check]);
+      if (path === "/api/v1/checks/a") return jsonResponse({ ...check, ...probeSettings });
+      if (path.includes("cursor=")) return older.promise;
+      return historyPage(samples, "more");
+    });
+    await live.refresh();
+    ui.get(".history-actions button").click();
+    const finish = async () => {
+      older.resolve(historyPage([{ ...repeat, id: 1 }]));
+      await nextTurn();
+    };
+    if (order === "cached") await finish();
+    samples = [{ ...repeat, id: 4 }, head];
+    await live.refresh();
+    if (order === "in flight") await finish();
+    const rows = () => Array.from(ui.main.querySelectorAll<HTMLElement>("[data-vigilo-history] tbody tr"), row => row.dataset.owner);
+    const owners = [4, 3, 2, 1].map(id => "sample:a:" + id);
+    expect(rows()).toEqual(owners);
+    await live.refresh();
+    expect(rows()).toEqual(owners);
+    samples = [{ ...timeout(9), id: 4 }, head];
+    await live.refresh();
+    expect(ui.live.textContent).toContain("Disconnected");
+    expect(rows()).toEqual(owners);
+  });
+
   it.each(["cached", "in flight", "two polls"])("restarts paging when a poll no longer overlaps %s history", async order => {
     using ui = createDomHarness("checks", "http://localhost/checks?check=a");
     const check = tcp("a");
-    const batch = (start: number) => Array.from({ length: 100 }, (_, i) => timeout(start - i));
+    const batch = (start: number) => Array.from({ length: 100 }, (_, i) => ({
+      // one new reading is indistinguishable from the old head except for its ID.
+      ...timeout(start - i === 204 ? 103 : start - i), id: start - i,
+    }));
     const older = Promise.withResolvers<Response>();
     let page: AbortSignal | null | undefined;
     let start = 103;
@@ -399,7 +440,7 @@ describe("Checks dashboard", () => {
     const rows = () => ui.main.querySelectorAll("[data-vigilo-history] tbody tr");
     ui.get(".history-actions button").click();
     if (order === "cached") {
-      older.resolve(historyPage([timeout(3)]));
+      older.resolve(historyPage(saved([timeout(3)], 3)));
       await nextTurn();
       expect(rows()).toHaveLength(101);
     }
@@ -433,9 +474,10 @@ describe("Checks dashboard", () => {
       if (path === statusPath) return status([check]);
       if (path === "/api/v1/checks/a") return jsonResponse({ ...check, ...probeSettings });
       if (path.endsWith("cursor=old")) return older.promise;
-      if (path.endsWith("cursor=new")) return historyPage([timeout(1), timeout(4)], "more", 1);
+      if (path.endsWith("cursor=new")) return historyPage(saved([timeout(1), timeout(4)], 3), "more", 1);
       // in insertion order: 5, 2, 1, 4, 3. after rollback the old cursor skips two visible rows.
-      return corrected ? historyPage([timeout(5), timeout(2)], "new", 1) : historyPage([timeout(5), timeout(4)], "old", 3);
+      return corrected ? historyPage(saved([timeout(5), timeout(2)], 5), "new", 1)
+        : historyPage([{ ...timeout(5), id: 5 }, { ...timeout(4), id: 2 }], "old", 3);
     });
     await live.refresh();
     ui.get(".history-actions button").click();
@@ -453,9 +495,9 @@ describe("Checks dashboard", () => {
 
   it("restarts from the latest cursor after expiry shrinks a full panel", () => {
     const detail = { ...tcp("a"), ...probeSettings } satisfies CheckDetail;
-    const samples = Array.from({ length: 500 }, (_, i) => timeout(510 - i));
+    const samples = Array.from({ length: 500 }, (_, i) => ({ ...timeout(510 - i), id: 500 - i }));
     // the last page may have been truncated. a delayed observation expires before its neighbors.
-    samples[350] = timeout(1);
+    samples[350] = { ...timeout(1), id: 150 };
     const full = { kind: "paged", detail, samples, cursor: null, id: "a", cutoff: 0 } as const;
     const first = { samples: samples.slice(0, 100), next_cursor: "new", retained_since_ms: 0 };
     expect(refreshSelection(full, full, detail, first)).toEqual(full);
@@ -484,11 +526,11 @@ describe("Checks dashboard", () => {
     if (last === "older") {
       first.resolve(historyPage([timeout(8)], "older", 4));
       await refresh;
-      older.resolve(historyPage([timeout(6), timeout(4), timeout(1)], null, 1));
+      older.resolve(historyPage(saved([timeout(6), timeout(4), timeout(1)], 998), null, 1));
       await nextTurn();
     } else {
       // a late observation at 2 was already expired by the time the older page ran.
-      older.resolve(historyPage([timeout(6), timeout(4)], null, 4));
+      older.resolve(historyPage(saved([timeout(6), timeout(4)], 998), null, 4));
       await nextTurn();
       first.resolve(historyPage([timeout(8), timeout(2)], "older", 1));
       await refresh;
@@ -777,7 +819,7 @@ describe("Checks dashboard", () => {
       const path = new URL(input, window.location.href).pathname;
       if (input === statusPath) return status([check], now, { ...server, started_at_ms: now, uptime_ms: 0 });
       if (path === "/api/v1/checks/backup") return jsonResponse({ ...check, ...mismatch });
-      if (path === "/api/v1/checks/backup/history") return historyPage(history);
+      if (path === "/api/v1/checks/backup/history") return historyPage(history.map(s => ({ ...s, id: s.checked_at_ms })));
       return new Response(null, { status: 404 });
     });
     await live.refresh();
@@ -848,7 +890,7 @@ describe("Checks dashboard", () => {
     const live = ui.start(async input => {
       if (input === statusPath) return status(configured ? [{ ...detail, latest }] : []);
       if (input === "/api/v1/checks/db") return jsonResponse(detail);
-      return input.includes("cursor=") ? historyPage(older) : historyPage(samples, "next");
+      return input.includes("cursor=") ? historyPage(saved(older, 900)) : historyPage(samples, "next");
     });
     await live.refresh();
     expect(ui.live.textContent).toContain("Disconnected");
@@ -950,7 +992,7 @@ describe("Checks dashboard", () => {
       if (input === "/api/v1/checks/volume") return jsonResponse({
         ...check, ...reportedSettings, latest, report_within_ms: report, success_within_ms: 60_000,
       });
-      return input.includes("cursor=") ? historyPage(older) : historyPage(samples, "next");
+      return input.includes("cursor=") ? historyPage(saved(older, 900)) : historyPage(saved(samples, samples[0] === mount ? 900 : 1000), "next");
     });
     const rejected = async () => {
       const panel = ui.get(".check-detail");
@@ -1047,7 +1089,7 @@ describe("Checks dashboard", () => {
       }
       if (input === "/api/v1/checks/log") return jsonResponse({ ...check, latest, ...reportedSettings });
       const cursor = new URL(input, window.location.href).searchParams.get("cursor");
-      if (!cursor) return refresh ?? historyPage(samples, "next");
+      if (!cursor) return refresh ?? historyPage(saved(samples, latest.checked_at_ms + 1000), "next");
       cursors.push(cursor);
       return page.promise;
     });
@@ -1058,11 +1100,11 @@ describe("Checks dashboard", () => {
     expect(rows()).toBe(0);
     const valid = historyFor("log");
     const fields = { next_cursor: null, retained_since_ms: 0 };
-    expect(valid({ samples, ...fields })).toBe(false);
-    expect(valid({ samples: [first, file("a", 4, 2)], ...fields })).toBe(false);
-    expect(valid({ samples: [file("a", afterRetention)], ...fields })).toBe(true);
+    expect(valid({ samples: saved(samples, 10), ...fields })).toBe(false);
+    expect(valid({ samples: saved([first, file("a", 4, 2)], 10), ...fields })).toBe(false);
+    expect(valid({ samples: saved([file("a", afterRetention)], 10), ...fields })).toBe(true);
     samples = [first, retry, file("b", 4)];
-    expect(valid({ samples, ...fields })).toBe(true);
+    expect(valid({ samples: saved(samples, 10), ...fields })).toBe(true);
     await live.refresh();
     expect(ui.live.textContent).toContain("Live");
     expect(rows()).toBe(2);
@@ -1108,7 +1150,7 @@ describe("Checks dashboard", () => {
     expect(rows()).toBe(2);
     page = Promise.withResolvers<Response>();
     more();
-    page.resolve(historyPage([retry, file("d", 3)]));
+    page.resolve(historyPage(saved([retry, file("d", 3)], 998)));
     await nextTurn();
     expect(rows()).toBe(3);
     expect(cursors).toEqual(["next", "next", "next", "older"]);

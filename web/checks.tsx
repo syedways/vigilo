@@ -14,10 +14,9 @@ import {
   commitBindings,
   prepareBindings,
   checkReports,
-  sampleKey,
   type HistoryFilter,
   type HistoryPage,
-  type Sample,
+  type HistorySample,
   isDetail,
   historyFor,
   isStatus,
@@ -29,7 +28,7 @@ interface Loaded {
   kind: "latest" | "paged";
   id: string;
   detail: CheckDetail;
-  samples: Sample[];
+  samples: HistorySample[];
   cursor: string | null;
   cutoff: number;
 }
@@ -40,10 +39,9 @@ function evidence(selection: Selection) {
   return selection.kind === "pending" ? [] : [selection.detail.latest, ...selection.samples];
 }
 
-function overlaps(recent: Sample[], tail: Sample[], cutoff = 0) {
+function overlaps(recent: HistorySample[], tail: HistorySample[], cutoff = 0) {
   const first = tail.find((sample) => sample.checked_at_ms >= cutoff);
-  const key = first && sampleKey(first);
-  return recent.some((sample) => sampleKey(sample) === key);
+  return recent.some((sample) => sample.id === first?.id);
 }
 
 export function refreshSelection(
@@ -57,7 +55,7 @@ export function refreshSelection(
     current !== issued && current.kind === "paged"
       ? Math.max(current.cutoff, history.retained_since_ms)
       : history.retained_since_ms;
-  const retained = (sample: Sample) => sample.checked_at_ms >= cutoff;
+  const retained = (sample: HistorySample) => sample.checked_at_ms >= cutoff;
   const recent = history.samples.filter(retained);
   if (current.kind === "paged" && history.next_cursor && cutoff >= current.cutoff) {
     const tail = current.samples.filter(retained);
@@ -235,8 +233,10 @@ export function initChecks(doc: Document = document, fetchFn: FetchPage = fetch)
         ...older.samples,
       ]);
       // The cursor extends the page that issued it. Only a concurrent refresh can overlap it.
+      const last = previous.samples.at(-1);
+      if (last && older.samples[0] && older.samples[0].id >= last.id) throw new Error("Invalid history order");
       const cutoff = Math.max(current.cutoff, older.retained_since_ms);
-      const retained = (sample: Sample) => sample.checked_at_ms >= cutoff;
+      const retained = (sample: HistorySample) => sample.checked_at_ms >= cutoff;
       const extended = [...previous.samples, ...older.samples].filter(retained);
       const head = current === previous ? [] : current.samples.filter(retained);
       // a wider window may now contain rows above the old cursor.

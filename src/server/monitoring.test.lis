@@ -320,7 +320,7 @@ fn selected_history_and_current_result_agree_during_an_incoming_report() -> Resu
   assert before.settings.stale
   let after = check_snapshot(History { db, ..history }, ctx, "daily", clock)?
   let assert [sample] = after.samples
-  assert after.settings.latest == Some(sample)
+  assert after.settings.latest == Some(sample.Sample)
   assert !after.settings.stale
 
   let mut handler = new_handler_at(Auth.Disabled, clock(), 0)?

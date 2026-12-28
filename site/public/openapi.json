@@ -1854,13 +1854,14 @@
             "type": "integer"
           },
           "samples": {
-            "description": "Vigilo lists the last result it saved first, even when timestamps match.",
+            "description": "Results in descending ID order, even when timestamps match or the clock moves backward.",
             "examples": [
               [
                 {
                   "checked_at_ms": 1700000090000,
                   "detail": null,
                   "duration_ms": 7,
+                  "id": 42,
                   "outcome": "up",
                   "reason": null,
                   "result": null,
@@ -1871,8 +1872,9 @@
               ]
             ],
             "items": {
-              "$ref": "#/components/schemas/Sample"
+              "$ref": "#/components/schemas/HistorySample"
             },
+            "maxItems": 100,
             "type": "array"
           }
         },
@@ -1880,6 +1882,145 @@
           "samples",
           "next_cursor",
           "retained_since_ms"
+        ],
+        "type": "object"
+      },
+      "HistorySample": {
+        "additionalProperties": false,
+        "description": "A saved observation with its history row ID.",
+        "properties": {
+          "checked_at_ms": {
+            "description": "Unix time in milliseconds when a probe started or a source recorded a result. For missed deadlines, the current state of a local check uses the due time. History and job checks use the time the server detected the missed deadline.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "detail": {
+            "anyOf": [
+              {
+                "maxLength": 256,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Bounded diagnostic message for local, failed or skipped observations, or `null` when absent."
+          },
+          "duration_ms": {
+            "description": "Probe duration in milliseconds, or zero for reported checks and deadline failures.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "id": {
+            "description": "Stable row ID within this database. Use it to recognize the same observation across pages. Continue pagination with next_cursor.",
+            "format": "int64",
+            "minimum": 1,
+            "type": "integer"
+          },
+          "outcome": {
+            "description": "Whether the observation succeeded (`up`), failed (`down`), or was skipped.",
+            "enum": [
+              "up",
+              "down",
+              "skipped"
+            ],
+            "type": "string"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "enum": [
+                  "dns",
+                  "connect",
+                  "tls",
+                  "timeout",
+                  "unexpected_response",
+                  "error",
+                  "job_failed",
+                  "local_unhealthy",
+                  "local_unavailable",
+                  "missing_report",
+                  "stale_success"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Structured failure category when `outcome` is `down`, otherwise `null`."
+          },
+          "result": {
+            "anyOf": [
+              {
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/JobResult"
+                  },
+                  {
+                    "$ref": "#/components/schemas/ScriptResult"
+                  },
+                  {
+                    "$ref": "#/components/schemas/SystemdResult"
+                  },
+                  {
+                    "$ref": "#/components/schemas/FileResult"
+                  },
+                  {
+                    "$ref": "#/components/schemas/MountResult"
+                  }
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Original reported result, or null for probes and generated deadline failures."
+          },
+          "source": {
+            "description": "Identity of the source that recorded this observation.",
+            "minLength": 1,
+            "type": "string"
+          },
+          "status_code": {
+            "anyOf": [
+              {
+                "maximum": 999,
+                "minimum": 100,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The HTTP status code the target returned, or `null` when unavailable."
+          },
+          "tls_expires_at_ms": {
+            "anyOf": [
+              {
+                "format": "int64",
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Earliest verified TLS certificate expiration in Unix milliseconds, or `null` when unverified or not HTTPS."
+          }
+        },
+        "required": [
+          "id",
+          "source",
+          "checked_at_ms",
+          "duration_ms",
+          "outcome",
+          "reason",
+          "status_code",
+          "tls_expires_at_ms",
+          "detail",
+          "result"
         ],
         "type": "object"
       },
@@ -5130,6 +5271,7 @@
                       "checked_at_ms": 1700000090000,
                       "detail": null,
                       "duration_ms": 7,
+                      "id": 42,
                       "outcome": "up",
                       "reason": null,
                       "result": null,

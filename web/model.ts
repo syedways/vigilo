@@ -8,6 +8,7 @@ const collectors = ["systemd", "file", "mount", "script"] as const;
 export type Collector = (typeof collectors)[number];
 type ReportResult = { run_id: string; observed_at_ms: number; collector?: Collector };
 export type Sample = SampleSummary & { tls_expires_at_ms: number | null; detail: string | null; result: Report | null };
+export type HistorySample = Sample & { id: number };
 
 export interface CheckInfo<T = SampleSummary> {
   id: string;
@@ -60,7 +61,7 @@ export interface AgentInfo {
 }
 
 export interface HistoryPage {
-  samples: Sample[];
+  samples: HistorySample[];
   next_cursor: string | null;
   retained_since_ms: number;
 }
@@ -524,8 +525,8 @@ function runKey(result: ReportResult) {
   return result.collector ? result.run_id + ":" + result.observed_at_ms : result.run_id;
 }
 
-export function sampleKey(sample: Sample) {
-  return sample.result ? runKey(sample.result) : JSON.stringify(sample);
+export function sampleKey(sample: HistorySample) {
+  return sample.result ? runKey(sample.result) : sample.id;
 }
 
 function sameResult(a: unknown, b: unknown): boolean {
@@ -538,22 +539,28 @@ function sameResult(a: unknown, b: unknown): boolean {
   );
 }
 
-function addRun(runs: Map<string, ReportResult>, key: string, result: ReportResult) {
-  const previous = runs.get(key);
-  if (previous) return sameResult(previous, result);
-  runs.set(key, result);
+function consistent<K, V>(seen: Map<K, V>, key: K, value: V) {
+  const previous = seen.get(key);
+  if (previous) return sameResult(previous, value);
+  seen.set(key, value);
   return true;
 }
 
 // compare every available result for this check and source before deduplicating or dropping old rows.
-export function checkReports(detail: CheckDetail, known: ReportKind | undefined, samples: readonly (Sample | null)[]) {
+export function checkReports(
+  detail: CheckDetail,
+  known: ReportKind | undefined,
+  samples: readonly (Sample | HistorySample | null)[],
+) {
   const runs = new Map<string, ReportResult>();
+  const rows = new Map<number, HistorySample>();
   for (const sample of samples) {
     if (sample && sample.source !== detail.source) throw new Error("Invalid check source");
+    if (sample && "id" in sample && !consistent(rows, sample.id, sample)) throw new Error("Conflicting sample");
     const result = sample?.result;
     if (!result) continue;
     known = mergeKind(known, result.collector ?? "job");
-    if (!addRun(runs, runKey(result), result)) throw new Error("Conflicting run");
+    if (!consistent(runs, runKey(result), result)) throw new Error("Conflicting run");
   }
   if (known && known !== "job" && !detail.report_within_ms) throw new Error("Invalid report kind");
   return known;
@@ -670,19 +677,17 @@ export function historyFor(id: string) {
     // a single page cannot span a run id's expiration and reuse.
     const runs = new Map<string, ReportResult>();
     if (!record(value)) return false;
-    const cutoff = value.retained_since_ms;
-    return (
-      timestamp(cutoff) &&
-      Array.isArray(value.samples) &&
-      value.samples.length <= 100 &&
-      value.samples.every(
-        (sample) =>
-          isSample(sample, id) &&
-          sample.checked_at_ms >= cutoff &&
-          (!sample.result || addRun(runs, sample.result.run_id, sample.result)),
-      ) &&
-      cursor(value.next_cursor)
-    );
+    const { samples, retained_since_ms, next_cursor } = value;
+    if (!timestamp(retained_since_ms) || !Array.isArray(samples) || samples.length > 100 || !cursor(next_cursor))
+      return false;
+    let previous = Infinity;
+    for (const sample of samples) {
+      if (!record(sample) || !nonnegative(sample.id) || !sample.id || sample.id >= previous) return false;
+      previous = sample.id;
+      if (!isSample(sample, id) || sample.checked_at_ms < retained_since_ms) return false;
+      if (sample.result && !consistent(runs, sample.result.run_id, sample.result)) return false;
+    }
+    return true;
   };
 }
 

@@ -122,6 +122,12 @@ expire. After the server upgrades to database schema 10, discard saved
 check history cursors and start at the first page. Earlier check history
 cursors return `400`.
 
+Each sample in check history has a positive integer `id`. IDs decrease
+within a page and can have gaps. Use the ID to recognize a saved sample
+across refreshes. Two probes can have identical timestamps and results
+and still count separately. The `latest` field on a check does not include
+a history ID. Clear cached history after restoring or replacing the database.
+
 Each check history page includes `retained_since_ms`. Drop any cached
 samples with `checked_at_ms` below that cutoff. When two requests overlap,
 use the later cutoff regardless of arrival order. When the refreshed first

@@ -85,7 +85,7 @@ impl CheckQuery {
         storage.HistoryQuery { retention_at_ms, ..page },
       )?
       if let (Some(id), [sample, ..]) = (self.selected_probe, selected.items) {
-        probes[id] = sample
+        probes[id] = sample.Sample
       }
     }
     Ok(CheckSamples { probes, jobs, selected })
@@ -234,7 +234,7 @@ struct CheckSnapshot {
   selected: string,
   settings: CheckDetail,
   in_startup_grace: bool,
-  samples: Slice<storage.Sample>,
+  samples: Slice<storage.HistorySample>,
 }
 
 fn check_stale(
