@@ -1,4 +1,5 @@
 @import "tailwindcss";
+@source not "../../scripts";
 
 @custom-variant dark (&:where([data-mode="dark"], [data-mode="dark"] *));
 
@@ -716,6 +717,17 @@ body:not(:has([data-mobile-sidebar])) [data-menu-btn] {
 [data-nb-sidebar] details > summary { color: var(--nb-foreground); font-size: .91rem; font-weight: 700; padding-inline: .625rem; }
 [data-nb-sidebar] details > ul { margin-inline-start: 0; border: 0; padding: 0; }
 [data-nb-sidebar] details { margin-bottom: .75rem; }
+
+/* Clear the sticky header, plus the On this page bar below xl. */
+.docs-content :where(h1:not([class]), h2:not([class]), h3:not([class]), h4:not([class])),
+.docs-content :where([data-footnote-ref][id], [data-footnotes] li[id]) {
+	scroll-margin-top: calc(var(--nb-header-height) + 4.5rem);
+
+	@variant xl {
+		scroll-margin-top: calc(var(--nb-header-height) + 1.5rem);
+	}
+}
+
 [data-nb-toc] h2 { font: 700 .91rem var(--nb-font-sans); }
 [data-nb-toc] a { color: var(--ink-muted); font-size: .938rem; line-height: 1.5; }
 [data-nb-toc] a:is(:hover,[aria-current="true"]) { color: var(--nb-brand); }
