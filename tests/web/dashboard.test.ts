@@ -70,6 +70,32 @@ describe("Overview", () => {
     await pending;
   });
 
+  it("ages the displayed snapshot while successful polls wait for release", async () => {
+    using ui = createDomHarness("overview");
+    onTestFinished(() => setSystemTime());
+    setSystemTime(now);
+    const agents = [{ name: "host", last_contact_ms: 1, online: true }];
+    const live = ui.start(overview(() => ({ checks: [], agents, captured_at_ms: 10 })));
+    await live.refresh();
+    const link = ui.get<HTMLAnchorElement>('a[href="/agents"]');
+    const pill = get(".pill", ui.live);
+    const original = pill.title;
+    link.dispatchEvent(new Event("pointerdown", { bubbles: true }));
+    agents.pop();
+    for (const elapsed of [5000, STALE_AFTER_MS + 1]) {
+      setSystemTime(now + elapsed);
+      await live.refresh();
+      expect(link.hidden).toBe(false);
+      expect(pill.title).toBe(original);
+    }
+    expect(pill.textContent).toBe("Stale");
+    link.dispatchEvent(new Event("pointerup", { bubbles: true }));
+    await nextFrame();
+    expect(link.hidden).toBe(true);
+    expect(pill.textContent).toBe("Live");
+    expect(pill.title).toBe("Updated " + localTime(now + STALE_AFTER_MS + 1));
+  });
+
   it("restores pending overview filters and moves focus when the agents link disappears", async () => {
     using ui = createDomHarness("overview");
     const agents = [{ name: "host", last_contact_ms: 1, online: true }];

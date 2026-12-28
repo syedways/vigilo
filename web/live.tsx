@@ -60,7 +60,7 @@ export function startAfterPress(start: () => void) {
 export function pointerGuard(host: HTMLElement) {
   // keep polling for permission changes and paint only the latest response after activation.
   let pointer: AbortController | undefined;
-  type Part = "view" | "status" | "monitor";
+  type Part = "view" | "status" | "monitor" | "freshness";
   const pending = new Map<Part, () => void>();
   const pressed = new Set<number>();
   function press(event: PointerEvent) {
@@ -82,6 +82,7 @@ export function pointerGuard(host: HTMLElement) {
   }
   host.addEventListener("pointerdown", press);
   return {
+    held: () => !!pointer,
     render(draw: () => void, part: Part = "view", immediate = false) {
       if (pointer && !immediate) pending.set(part, draw);
       else {
@@ -233,9 +234,19 @@ export function startLive(doc: Document, fetchFn: FetchPage, view: LiveView) {
       await view.update(loader(signal), signal);
       if (signal.aborted) return;
       conn = { kind: "live" };
-      lastOkMs = Date.now();
-      updated.textContent = localTime(lastOkMs);
-      pillEl.setAttribute("title", "Updated " + updated.textContent);
+      // a successful poll can still be waiting for a pressed link to be released.
+      const received = Date.now();
+      const painted = () => {
+        lastOkMs = received;
+        updated.textContent = localTime(received);
+        pillEl.setAttribute("title", "Updated " + updated.textContent);
+      };
+      if (view.pointer?.held()) {
+        view.pointer.render(() => {
+          painted();
+          syncStatusUi();
+        }, "freshness");
+      } else painted();
     } catch {
       if (signal.aborted) return;
       conn = { kind: "disconnected", failures: failures() + 1 };
