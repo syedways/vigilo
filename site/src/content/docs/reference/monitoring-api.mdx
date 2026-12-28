@@ -281,4 +281,6 @@ collector reports again.
 
 A current rate requires two observations from the current registration,
 both newer than the last missed deadline. A delayed batch can still supply
-a historical rate across that deadline.
+a historical rate across that deadline. After upgrading from a version
+without resource history, wait for two new observations before relying
+on current rates. Older reports still contribute to historical rates.

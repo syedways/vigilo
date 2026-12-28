@@ -225,8 +225,8 @@ def local_hour(db, at, *, include_resources=False):
             detail = f"{report['collector']} · {report['reason']} · run {run}"
             db.execute(
                 """INSERT INTO check_results
-                (check_name,source,checked_at_ms,duration_ms,outcome,detail,result)
-                VALUES (?,'host',?,0,'up',?,?)""",
+                (check_name,source,checked_at_ms,duration_ms,outcome,detail,result,current_registration)
+                VALUES (?,'host',?,0,'up',?,?,1)""",
                 (check, t, detail, data),
             )
             db.execute(
@@ -291,6 +291,9 @@ def check_resources():
     inventory = read("resources")["resources"]
     assert len(inventory) == len(RESOURCES)
     assert all(item["measurements"] and not item["stale"] for item in inventory)
+    host = next(item for item in inventory if item["id"] == "stats-host")
+    current = {m["metric"]: m["value"] for m in host["measurements"]}
+    assert current["cpu_utilization"] == 25, current
     history = read("resources/stats-host?window=7d")
     assert len(history["observed_at_ms"]) == HOURS
     cpu = next(s for s in history["series"] if s["metric"] == "cpu_utilization")
