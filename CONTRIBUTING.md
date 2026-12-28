@@ -40,6 +40,8 @@ Run `mise tasks` to list available tasks. For one-off commands, use
 
 `mise install` installs the Git hooks automatically.
 
+- The pre-commit hook checks Nix formatting with `nixfmt`.
+  Run `mise exec -- hk fix path/to/file.nix` to format a file before staging it.
 - Run `mise run format` to format Lisette and dashboard sources.
 - Run `mise run web:check` to check dashboard formatting, types, and lint
   rules. In `web/`, `bun fmt` and `bun lint` use [bunfig.toml](web/bunfig.toml).
