@@ -1,7 +1,7 @@
 import { expect, it } from "bun:test";
 import { randomBytes } from "node:crypto";
 import { join } from "node:path";
-import { checkServer, readProcess, request, temporaryDirectory, tokenFile, waitUntil, writeConfig } from "./fixtures";
+import { checkServer, localReceiver, readProcess, request, temporaryDirectory, tokenFile, waitUntil, writeConfig } from "./fixtures";
 
 // Give each role its own server lifetime. A slow reader pass must not leave
 // the readiness check talking to a server that has already shut down.
@@ -16,13 +16,7 @@ it.each(["reader", "admin"])("checks monitoring reads against OpenAPI with Schem
   await Bun.write(join(dir, "admin"), password);
   await Bun.write(join(dir, "ntfy-topic"), "schemathesis-alerts");
   await Bun.write(join(dir, "wake-token"), "schemathesis-automation-secret");
-  using receiver = Bun.serve({
-    hostname: "127.0.0.1",
-    port: 0,
-    fetch() {
-      return new Response("ok", { status: 200 });
-    },
-  });
+  using receiver = localReceiver(() => new Response("ok", { status: 200 }));
   const receiverUrl = receiver.url.origin;
   const config = await writeConfig(dir, {
     storage: { path: join(dir, "state.db") },

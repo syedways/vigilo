@@ -4,14 +4,10 @@ import { randomBytes } from "node:crypto";
 import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import {
-  checkServer, delayResponse, reporter, request, temporaryDirectory, tokenFile, waitFor, waitUntil,
+  checkServer, delayResponse, localReceiver, reporter, request, temporaryDirectory, tokenFile, waitFor, waitUntil,
   writeConfig,
 } from "./fixtures";
 import { reader, spec } from "./openapi";
-
-function localReceiver(fetch: (req: Request) => Response | Promise<Response>) {
-  return Bun.serve({ hostname: "127.0.0.1", port: 0, fetch });
-}
 
 type NotificationRow = {
   id: number;

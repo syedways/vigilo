@@ -163,6 +163,10 @@ export async function reporter(dir: string) {
   };
 }
 
+export function localReceiver(fetch: (req: Request) => Response | Promise<Response>) {
+  return Bun.serve({ hostname: "127.0.0.1", port: 0, fetch });
+}
+
 // respond if the client misses its deadline, finish early when it cancels
 export async function delayResponse(request: Request, ms: number) {
   const signal = AbortSignal.any([request.signal, AbortSignal.timeout(ms)]);

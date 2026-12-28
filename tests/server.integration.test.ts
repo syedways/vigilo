@@ -5,8 +5,8 @@ import { join } from "node:path";
 
 import type { CheckInfo, HistoryPage, Sample } from "../web/model";
 import {
-  certificate, checkServer, delayResponse, readinessLine, request, runVigilo, tcpClient, tcpListener, temporaryDirectory,
-  testTimeoutMs, waitFor, waitUntil, writeConfig, writeToml,
+  certificate, checkServer, delayResponse, localReceiver, readinessLine, request, runVigilo, tcpClient, tcpListener,
+  temporaryDirectory, testTimeoutMs, waitFor, waitUntil, writeConfig, writeToml,
 } from "./fixtures";
 import { reader, readFrom } from "./openapi";
 
@@ -181,12 +181,9 @@ describe("Server integration", () => {
     await Bun.write(token_file, "ab".repeat(32));
     await Bun.write(reader_file, readerToken);
     const events: (string | null)[] = [];
-    using sink = Bun.serve({
-      hostname: "127.0.0.1", port: 0,
-      fetch(req) {
-        events.push(req.headers.get("x-vigilo-event-id"));
-        return new Response(null, { status: 204 });
-      },
+    using sink = localReceiver((req) => {
+      events.push(req.headers.get("x-vigilo-event-id"));
+      return new Response(null, { status: 204 });
     });
     const observer = await writeConfig(dir, {
       auth: "none", storage: { path: join(dir, "observer.db") },
@@ -242,11 +239,7 @@ describe("Server integration", () => {
   it("keeps authenticated HTTP check history across a restart", async () => {
     await using fixture = await temporaryDirectory();
     let status = 200;
-    using target = Bun.serve({
-      hostname: "127.0.0.1",
-      port: 0,
-      fetch: () => new Response("fixture", { status }),
-    });
+    using target = localReceiver(() => new Response("fixture", { status }));
     const passwordPath = join(fixture.path, "admin-password");
     const password = "integration-test-password";
     await Bun.write(passwordPath, password);
@@ -335,12 +328,9 @@ describe("Server integration", () => {
 
   it("enforces the configured HTTP timeout", async () => {
     await using fixture = await temporaryDirectory();
-    using target = Bun.serve({
-      hostname: "127.0.0.1", port: 0,
-      async fetch(req) {
-        await delayResponse(req, 200);
-        return new Response("late");
-      },
+    using target = localReceiver(async (req) => {
+      await delayResponse(req, 200);
+      return new Response("late");
     });
     const config = await writeConfig(fixture.path, {
       auth: "none", storage: { path: join(fixture.path, "probes.db") },
@@ -429,11 +419,7 @@ describe("Server integration", () => {
 
   it("enforces startup grace without manufacturing successes", async () => {
     await using fixture = await temporaryDirectory();
-    using target = Bun.serve({
-      hostname: "127.0.0.1",
-      port: 0,
-      fetch: () => new Response("ok", { status: 200 }),
-    });
+    using target = localReceiver(() => new Response("ok", { status: 200 }));
     const configPath = await writeConfig(fixture.path, {
       auth: "none",
       startup_grace: "1s",
@@ -463,22 +449,18 @@ describe("Server integration", () => {
     let firstRequestAt: number | undefined;
     const first = Promise.withResolvers<void>();
     const second = Promise.withResolvers<void>();
-    using target = Bun.serve({
-      hostname: "127.0.0.1",
-      port: 0,
-      async fetch(req) {
-        firstRequestAt ??= performance.now();
-        active += 1;
-        maxSeen = Math.max(active, maxSeen);
-        try {
-          const path = new URL(req.url).pathname;
-          if (path === "/slow1") await first.promise;
-          if (path === "/slow2") await second.promise;
-          return new Response("ok", { status: 200 });
-        } finally {
-          active -= 1;
-        }
-      },
+    using target = localReceiver(async (req) => {
+      firstRequestAt ??= performance.now();
+      active += 1;
+      maxSeen = Math.max(active, maxSeen);
+      try {
+        const path = new URL(req.url).pathname;
+        if (path === "/slow1") await first.promise;
+        if (path === "/slow2") await second.promise;
+        return new Response("ok", { status: 200 });
+      } finally {
+        active -= 1;
+      }
     });
     const base = target.url.origin;
     const configPath = await writeConfig(fixture.path, {
@@ -516,11 +498,7 @@ describe("Server integration", () => {
 
   it("preserves check history across display label edits", async () => {
     await using fixture = await temporaryDirectory();
-    using target = Bun.serve({
-      hostname: "127.0.0.1",
-      port: 0,
-      fetch: () => new Response("ok", { status: 200 }),
-    });
+    using target = localReceiver(() => new Response("ok", { status: 200 }));
     const dbPath = join(fixture.path, "labels.db");
     const configure = (labels: { name: string; group: string; link?: string }) => writeConfig(fixture.path, {
       auth: "none",

@@ -4,7 +4,7 @@ import { randomBytes } from "node:crypto";
 import { stat } from "node:fs/promises";
 import { join } from "node:path";
 import {
-  binary, checkServer, readProcess, runVigilo, tcpClient, tcpListener, temporaryDirectory, testTimeoutMs,
+  binary, checkServer, localReceiver, readProcess, runVigilo, tcpClient, tcpListener, temporaryDirectory, testTimeoutMs,
   writeConfig,
 } from "./fixtures";
 import { readFrom } from "./openapi";
@@ -126,20 +126,17 @@ it("preserves local observations through offline delivery, rotation and replay",
 
     const requests: { body: string; authorized: boolean }[] = [];
     let savedBeforeSecondResponse = false;
-    using receiver = Bun.serve({
-      hostname: "127.0.0.1", port: 0,
-      async fetch(request) {
-        requests.push({
-          body: await request.text(),
-          authorized: request.headers.get("authorization") === "Bearer " + newToken,
-        });
-        if (requests.length === 1) {
-          await Bun.write(tokenFile, token);
-          return new Response(null, { status: 204 });
-        }
-        savedBeforeSecondResponse = !!db.query("SELECT 1 FROM batches WHERE payload=?").get(next);
-        return new Response(null, { status: 503 });
-      },
+    using receiver = localReceiver(async (request) => {
+      requests.push({
+        body: await request.text(),
+        authorized: request.headers.get("authorization") === "Bearer " + newToken,
+      });
+      if (requests.length === 1) {
+        await Bun.write(tokenFile, token);
+        return new Response(null, { status: 204 });
+      }
+      savedBeforeSecondResponse = !!db.query("SELECT 1 FROM batches WHERE payload=?").get(next);
+      return new Response(null, { status: 503 });
     });
     const partial = Bun.spawn([binary, ...remote, receiver.url.origin], {
       env: {}, stdin: Buffer.from(next), stdout: "pipe", stderr: "pipe", timeout: 8_000,
@@ -177,14 +174,11 @@ it("skips rejected batches, observes retry deadlines and drains before retiremen
   await Bun.write(token, randomBytes(32).toString("hex"));
   const checks: string[] = [];
   let response = 400;
-  using receiver = Bun.serve({
-    hostname: "127.0.0.1", port: 0,
-    async fetch(request) {
-      const batch = await request.json() as { check: string };
-      checks.push(batch.check);
-      const status = batch.check === "good" ? 204 : response;
-      return new Response(null, { status, headers: status === 400 ? { "Retry-After": "1" } : {} });
-    },
+  using receiver = localReceiver(async (request) => {
+    const batch = await request.json() as { check: string };
+    checks.push(batch.check);
+    const status = batch.check === "good" ? 204 : response;
+    return new Response(null, { status, headers: status === 400 ? { "Retry-After": "1" } : {} });
   });
   async function send(code: number, flag = "--due-only") {
     const proc = Bun.spawn([binary, ...args, "--flush", flag, "--server-url", receiver.url.origin, "--token-file", token],

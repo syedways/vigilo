@@ -2,7 +2,7 @@ import { expect, it } from "bun:test";
 import { chmod, readFile, readdir, stat, symlink } from "node:fs/promises";
 import { join } from "node:path";
 import {
-  binary, checkProcess, readProcess, readinessLine, request, runVigilo, tcpListener, temporaryDirectory,
+  binary, checkProcess, localReceiver, readProcess, readinessLine, request, runVigilo, tcpListener, temporaryDirectory,
   testTimeoutMs, waitUntil, writeConfig,
 } from "./fixtures";
 
@@ -84,18 +84,15 @@ it("tests only the selected notification, honors dry-run and never schedules act
   await using dir = await temporaryDirectory();
   const messages: [string, string, string | null][] = [];
   let status = 204;
-  using receiver = Bun.serve({
-    port: 0, hostname: "127.0.0.1",
-    async fetch(req) {
-      const path = new URL(req.url).pathname;
-      messages.push([path, req.method, req.headers.get("content-type")]);
-      expect(req.headers.get("x-vigilo-test")).toBe("true");
-      expect(req.headers.get("x-vigilo-event-id")).toStartWith("test-");
-      if (path === "/get") expect(await req.text()).toBe("");
-      else if (path === "/hook" || path === "/put") expect(await req.json()).toMatchObject({ event: "test" });
-      else expect(req.headers.get("title")).toBe("[TEST] Vigilo");
-      return new Response(null, { status });
-    },
+  using receiver = localReceiver(async (req) => {
+    const path = new URL(req.url).pathname;
+    messages.push([path, req.method, req.headers.get("content-type")]);
+    expect(req.headers.get("x-vigilo-test")).toBe("true");
+    expect(req.headers.get("x-vigilo-event-id")).toStartWith("test-");
+    if (path === "/get") expect(await req.text()).toBe("");
+    else if (path === "/hook" || path === "/put") expect(await req.json()).toMatchObject({ event: "test" });
+    else expect(req.headers.get("title")).toBe("[TEST] Vigilo");
+    return new Response(null, { status });
   });
   const topic = join(dir.path, "topic");
   await Bun.write(topic, "sample");
@@ -149,12 +146,9 @@ it("reserves content-type for JSON webhooks and accepts configured values on GET
   const mediaType = "application/vnd.example+json";
   const file = join(dir.path, "media-type");
   const received: [string, string | null, string | null][] = [];
-  using receiver = Bun.serve({
-    port: 0, hostname: "127.0.0.1",
-    fetch(req) {
-      received.push([req.method, req.headers.get("content-type"), req.headers.get("x-control")]);
-      return new Response(null, { status: 204 });
-    },
+  using receiver = localReceiver((req) => {
+    received.push([req.method, req.headers.get("content-type"), req.headers.get("x-control")]);
+    return new Response(null, { status: 204 });
   });
   for (const extra of [
     { headers: { "content-type": "application/json", "x-control": "literal" } },
