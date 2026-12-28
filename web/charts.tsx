@@ -4,7 +4,7 @@
 import { axisTime, localTime, time } from "./time";
 import { DataTable, limitList, ToggleGroup } from "./controls";
 import { type Child, Fragment, h } from "./dom";
-import { gaugeMetric, metrics } from "./resource-api";
+import { gaugeMetric } from "./resource-api";
 import {
   type Availability,
   type CheckDetail,
@@ -382,19 +382,28 @@ function buildDiagnostics(source: CheckInfo, detail: CheckDetail | undefined) {
 }
 
 function gauge(name: Gauge, value: number) {
-  switch (metrics[gaugeMetric(name)][1]) {
-    case "bytes":
-      return value + " B";
-    case "inodes":
+  switch (gaugeMetric(name)) {
+    case "available_inodes":
+    case "total_inodes":
       return value + " inodes";
-    case "boolean":
+    case "read_only":
       return value === 0 ? "0 (writable)" : "1 (read-only)";
-    case "tasks":
+    case "load_1m":
+    case "load_5m":
+    case "load_15m":
       return value / 1000 + " tasks";
-    case "celsius":
+    case "temperature":
       return value / 1000 + " °C";
-    case "percent":
+    case "memory_pressure":
       return value / 1000 + "%";
+    case "available_bytes":
+    case "memory_available_bytes":
+    case "memory_current_bytes":
+    case "memory_total_bytes":
+    case "quota_limit_bytes":
+    case "quota_used_bytes":
+    case "total_bytes":
+      return value + " B";
   }
 }
 
