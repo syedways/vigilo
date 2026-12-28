@@ -32,8 +32,8 @@ async function buildEntry(entry: string, outName: string): Promise<void> {
     format: "esm",
   });
   const artifact = result.outputs[0];
-  if (!artifact) {
-    console.error(`no output produced for ${entry}`);
+  if (!artifact || result.outputs.length !== 1) {
+    console.error(`expected one output for ${entry}, got ${result.outputs.length}`);
     process.exit(1);
   }
   const text = (await artifact.text()).replace(/[ \t]+$/gm, "").replace(/\s+$/, "") + "\n";

@@ -22,10 +22,16 @@
       };
       # only the test binary recognizes the fault-injection entry points,
       # and it does not embed dashboard assets so web edits do not rebuild it.
-      stubAssets = pkgs.runCommand "vigilo-stub-assets" { } ''
-        mkdir -p "$out/dist"
-        touch "$out/dist"/{app.js,agents.js,sources.js,checks.js,incidents.js,app.css}
-      '';
+      stubAssets =
+        let
+          tasks = (builtins.fromTOML (builtins.readFile ./.mise/config.toml)).tasks;
+          names = map baseNameOf tasks."web:build".outputs;
+        in
+        pkgs.runCommand "vigilo-stub-assets" { } ''
+          mkdir -p "$out/dist"
+          cd "$out/dist"
+          touch -- ${nixpkgs.lib.escapeShellArgs names}
+        '';
       launcher = vigilo.overrideAttrs {
         pname = "vigilo-isolation-test";
         assetsDir = stubAssets;
