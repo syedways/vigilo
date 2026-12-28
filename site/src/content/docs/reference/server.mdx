@@ -159,11 +159,17 @@ with the expected columns.
 On startup, Vigilo upgrades the server database to schema 10. This adds
 a retention clock to check registrations and prevents reuse of history
 IDs after samples expire. The upgrade clears obsolete cooldown links on
-finished notifications and resets live success counts that have no last
-success. It preserves closed incidents and their transitions. Every
-`down` result must have a failure reason. Older binaries reject the
-upgraded database. Restart check history pagination at the first page
-after upgrading.
+finished notifications. Every `down` result must have a failure reason.
+Older binaries reject the upgraded database. Restart check history
+pagination at the first page after upgrading.
+
+The upgrade resets live success counts that have no last success. For
+reported checks in the unknown or recovered state, it also checks for
+counts higher than all remaining undisputed successes. If no success has
+been archived, it restarts those counts with the successes credited after
+the last recorded failure. Older records may lack enough evidence to
+reconstruct an exact streak. Closed incidents and their transitions keep
+their original counts.
 
 Before upgrading, stop the server and save a consistent backup of the
 database, including any remaining SQLite WAL, with the matching binary

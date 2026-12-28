@@ -301,16 +301,40 @@ fn migrate(db: mut Ref<sql.DB>) -> Result<(), error> {
          WHERE status!='pending' AND cooldown_blocked_by IS NOT NULL",
       )?
     }
-    // a disputed or cleared last success cannot support a live streak.
-    if version >= 6 {
-      let _ = tx.Exec(
-        "UPDATE check_incident_state SET consecutive_successes=0
-         WHERE last_success_at_ms IS NULL AND consecutive_successes>0",
-      )?
-    }
+    if version >= 6 { repair_success_counts(tx)? }
   }
   let _ = tx.Exec(f"PRAGMA user_version = {SERVER_SCHEMA_VERSION}")?
   tx.Commit()
+}
+
+fn repair_success_counts(tx: mut Ref<sql.Tx>) -> Result<(), error> {
+  let _ = tx.Exec(
+    "UPDATE check_incident_state SET consecutive_successes=0
+     WHERE last_success_at_ms IS NULL AND consecutive_successes>0",
+  )?
+  // a dispute can leave a valid earlier timestamp but more successes than
+  // all remaining credits. restart only those impossible streaks after the
+  // last known failure. archived local credits cannot be counted reliably.
+  let _ = tx.Exec(
+    "UPDATE check_incident_state AS s SET consecutive_successes=(
+       SELECT COUNT(*) FROM reporting_runs
+       WHERE check_name=s.check_name AND credited AND succeeded_at_ms>COALESCE((
+         SELECT MAX(failed_at_ms) FROM reporting_runs
+         WHERE check_name=s.check_name AND failed_at_ms IS NOT NULL
+       ),0)
+     )
+     FROM check_registrations AS c
+     WHERE c.check_name=s.check_name AND c.source!=? AND c.archived_success_at_ms IS NULL
+       AND s.state IN ('unknown','recovered') AND s.consecutive_successes>0
+       AND s.consecutive_successes>(
+         SELECT COUNT(*) FROM reporting_runs AS r
+         WHERE r.check_name=s.check_name AND r.succeeded_at_ms IS NOT NULL AND r.credited
+           AND NOT EXISTS(SELECT 1 FROM reporting_runs AS f
+             WHERE f.check_name=r.check_name AND f.failed_at_ms=r.succeeded_at_ms)
+       )",
+    SERVER_SOURCE,
+  )?
+  Ok(())
 }
 
 fn create_actions_schema(tx: mut Ref<sql.Tx>) -> Result<(), error> {
