@@ -45,7 +45,10 @@ let
     src = webSource;
     strictDeps = true;
     dontConfigure = true;
-    nativeBuildInputs = [ dashboardBun tailwindcss_4 ];
+    nativeBuildInputs = [
+      dashboardBun
+      tailwindcss_4
+    ];
     buildPhase = ''
       runHook preBuild
       test "$(bun --version)" = "${tools.bun}"
