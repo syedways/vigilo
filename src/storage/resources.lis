@@ -85,7 +85,7 @@ const RESOURCE_LATEST = "SELECT names.value, job.latest, prior.result,
   LEFT JOIN check_results AS prior ON prior.id = (
     SELECT id FROM check_results
     WHERE check_name = names.value AND result IS NOT NULL
-      AND checked_at_ms > coalesce(job.ignore_through_ms, 0)
+      AND current_registration AND checked_at_ms > coalesce(job.ignore_through_ms, 0)
       AND checked_at_ms <= json_extract(job.latest, '$.observed_at_ms')
     ORDER BY checked_at_ms DESC, id DESC LIMIT 1 OFFSET 1
   )

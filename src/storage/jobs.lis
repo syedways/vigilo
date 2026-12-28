@@ -314,6 +314,15 @@ fn resume_local(
     now - 1,
     id,
   )?
+  // a clock rollback can put old evidence after the new registration.
+  // earlier rows are already excluded by the contact cutoff.
+  let _ = tx.ExecContext(
+    ctx,
+    "UPDATE check_results SET current_registration=0
+     WHERE check_name=? AND result IS NOT NULL AND checked_at_ms>=? AND current_registration",
+    id,
+    now,
+  )?
   // keep retry fingerprints but discard eligibility from the previous registration.
   let _ = tx.ExecContext(
     ctx,

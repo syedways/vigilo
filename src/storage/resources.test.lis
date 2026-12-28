@@ -84,8 +84,10 @@ fn current_resources_follow_contact_ties_and_registration_boundaries() -> Result
   let assert ("failure", _) = read(100)?
   let assert ("", "") = read(99)?
   register_jobs(db, [], START_MS + 200)?
-  register_jobs(db, [local_check()], START_MS + 300)?
-  let assert ("", "") = read(300)?
+  // the server clock moved back during maintenance. the old rows are now
+  // newer than the registration, but cannot supply a current rate.
+  register_jobs(db, [local_check()], START_MS + 50)?
+  let assert ("", "") = read(50)?
   step_jobs(db, [observed_mount("restored", 400, "healthy")], START_MS + 400)?
   let assert ("restored", "") = read(400)?
   step_jobs(db, [observed_mount("next", 500, "healthy")], START_MS + 500)?
@@ -160,6 +162,7 @@ fn resource_index_upgrades_transactionally_and_serves_current_and_history_reads(
   db.QueryRow(sql).Scan(&fresh)?
   let _ = db.Exec(
     "DROP INDEX reported_observations;
+     ALTER TABLE check_results DROP COLUMN current_registration;
      PRAGMA user_version = 10;
      CREATE TABLE reported_observations(id INTEGER);
      INSERT INTO check_results(check_name, source, checked_at_ms, duration_ms, outcome)

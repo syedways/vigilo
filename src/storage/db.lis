@@ -245,6 +245,10 @@ fn migrate(db: mut Ref<sql.DB>) -> Result<(), error> {
     let _ = tx.Exec("CREATE INDEX probe_expiry ON probe_intervals(end_ms)")?
   }
   if version < 11 {
+    // older rows have no reliable registration boundary after a clock step.
+    let _ = tx.Exec(
+      "ALTER TABLE check_results ADD COLUMN current_registration INTEGER NOT NULL DEFAULT 0",
+    )?
     let _ = tx.Exec(
       "CREATE INDEX reported_observations ON check_results(check_name,checked_at_ms)
        WHERE result IS NOT NULL",
