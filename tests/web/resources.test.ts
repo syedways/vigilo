@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { describe, expect, it } from "bun:test";
 import { isResourceHistory, isResourceList, type Resource, type ResourceHistory } from "../../web/resource-api";
-import { clickAndWait, createDomHarness, get, jsonResponse, nextTurn } from "./fixtures";
+import { clickAndWait, createDomHarness, get, jsonResponse, nextFrame, nextTurn } from "./fixtures";
 
 const now = 1_798_000_000_000;
 const base = "http://127.0.0.1/resources";
@@ -81,6 +81,17 @@ describe("Resource responses", () => {
       [{ ...volume, measurements: [...volume.measurements.slice(1)] }],
       [{ ...volume, measurements: [{metric:"available_bytes", unit:"bytes", value:2}, {metric:"total_bytes",unit:"bytes",value:1}] }],
     ]) expect(isResourceList({ captured_at_ms:now, resources:rows })).toBe(false);
+  });
+
+  it("rejects reserved sources and nonpositive report times, including windows crossing the epoch", () => {
+    expect(isResourceList(list({ ...host, source: "server" }))).toBe(false);
+    expect(isResourceHistory({ ...series(), source: "server" }, host.id, "1h")).toBe(false);
+    const early = { ...series(), start_at_ms: -30_000, captured_at_ms: 3_570_000, series: [] };
+    for (const at of [-1, 0, 1]) {
+      expect(isResourceList(list({ ...host, observed_at_ms: at }))).toBe(at > 0);
+      const observed_at_ms = [at, ...Array(59).fill(null)];
+      expect(isResourceHistory({ ...early, observed_at_ms }, host.id, "1h")).toBe(at > 0);
+    }
   });
 
   it("accepts absent evidence but requires the raw fields behind derived measurements", () => {
@@ -340,7 +351,7 @@ describe("Resources", () => {
     expect(link()).toBe(pressed);
     pressed.dispatchEvent(new Event("pointerup", { bubbles: true }));
     expect(link()).toBe(pressed);
-    await new Promise(window.requestAnimationFrame.bind(window));
+    await nextFrame();
     expect(link().textContent).toBe(name);
     link().dispatchEvent(new Event("pointerdown", { bubbles: true }));
     await handle.refresh();
@@ -348,8 +359,25 @@ describe("Resources", () => {
     await handle.refresh();
     expect(ui.main.childNodes).toHaveLength(0);
     window.dispatchEvent(new Event("pointercancel"));
-    await new Promise(window.requestAnimationFrame.bind(window));
+    await nextFrame();
     expect(ui.main.childNodes).toHaveLength(0);
+  });
+
+  it("paints the last completed refresh when paused during a press", async () => {
+    using ui = createDomHarness("resources", base);
+    let name = host.name;
+    const live = ui.start(async () => jsonResponse(list({ ...host, name })));
+    await nextTurn();
+    const row = () => get('[data-focus="open:alpha"]');
+    row().dispatchEvent(new Event("pointerdown", { bubbles: true }));
+    name = "Updated";
+    await live.refresh();
+    get("button[aria-pressed]", ui.live).click();
+    expect(row().textContent).toBe(host.name);
+    row().dispatchEvent(new Event("pointerup", { bubbles: true }));
+    await nextFrame();
+    expect(row().textContent).toBe(name);
+    expect(get(".pill", ui.live).textContent).toBe("Paused");
   });
 
   it("keeps a complete snapshot on rejection, retries navigation and clears private data on denial", async () => {
@@ -427,11 +455,13 @@ describe("Resources", () => {
     first.resolve(jsonResponse(series()));
     await nextTurn();
     expect(next.isConnected).toBe(true);
+    expect(get("main p.banner").hidden).toBe(false);
     next.dispatchEvent(new Event("pointerup", { bubbles: true }));
     next.click();
-    await new Promise(window.requestAnimationFrame.bind(window));
+    await nextFrame();
     await nextTurn();
     expect(get("#resource-heading").textContent).toContain("Runner");
+    expect(get("main p.banner").hidden).toBe(true);
     expect(document.querySelector(".resource-plot")).toBeNull();
   });
 

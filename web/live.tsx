@@ -83,6 +83,7 @@ export function pointerGuard(host: HTMLElement) {
   host.addEventListener("pointerdown", press);
   return {
     held: () => !!pointer,
+    discard: () => pending.clear(),
     render(draw: () => void, part: Part = "view", immediate = false) {
       if (pointer && !immediate) pending.set(part, draw);
       else {

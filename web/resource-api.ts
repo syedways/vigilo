@@ -136,13 +136,21 @@ function fields<T extends Field>(
   });
 }
 
+function reportingSource(value: unknown): value is string {
+  return reportId(value) && value !== "server";
+}
+
+function observationTime(value: unknown): value is number {
+  return timestamp(value) && value > 0;
+}
+
 function isResource(item: unknown, now: number): item is Resource {
   if (!record(item)) return false;
   const { id, source, name, guest, services, scope, stale, measurements, observed_at_ms: at } = item;
   if (
     !reportId(id) ||
     !isCheckName(name, id) ||
-    !reportId(source) ||
+    !reportingSource(source) ||
     !named(scopes, scope) ||
     !ordered(services, identity, (id) => id) ||
     typeof stale !== "boolean" ||
@@ -154,7 +162,7 @@ function isResource(item: unknown, now: number): item is Resource {
   )
     return false;
   if (at === null) return stale && measurements.length === 0;
-  if (!timestamp(at) || at > now) return false;
+  if (!observationTime(at) || at > now) return false;
   if (!measurements.length) return true;
   const values = new Map(measurements.map((m) => [m.metric, m.value]));
   return validMeasurements(scope, (key) => values.get(key));
@@ -234,7 +242,7 @@ export function isResourceHistory(value: unknown, id: string, size: WindowSize):
   const [buckets, step] = windows[size];
   if (
     value.id !== id ||
-    !reportId(source) ||
+    !reportingSource(source) ||
     !named(scopes, scope) ||
     !timestamp(start) ||
     !timestamp(end) ||
@@ -242,7 +250,9 @@ export function isResourceHistory(value: unknown, id: string, size: WindowSize):
     end - start !== step * buckets ||
     !Array.isArray(times) ||
     times.length !== buckets ||
-    !times.every((at, i) => at === null || (timestamp(at) && at > start + i * step && at <= start + (i + 1) * step))
+    !times.every(
+      (at, i) => at === null || (observationTime(at) && at > start + i * step && at <= start + (i + 1) * step),
+    )
   )
     return false;
   const valid = fields<Series>(series, scope, (s, unit) => {

@@ -112,7 +112,12 @@ dd {
 .chart-readout,
 dt,
 .server-meta,
-.monitor-summary {
+.monitor-summary,
+.metrics span:last-child,
+.group-health,
+.chart-summary,
+.result-count,
+.freshness {
   font-size: 0.875rem;
   color: var(--muted);
 }
@@ -424,14 +429,6 @@ strong[data-tone] {
 strong[data-tone="ok"],
 .pill[data-tone="ok"] {
   color: var(--ok);
-}
-.metrics span:last-child,
-.group-health,
-.chart-summary,
-.result-count,
-.freshness {
-  font-size: 0.875rem;
-  color: var(--muted);
 }
 .metrics span a:not([hidden]) + a,
 .group-health {

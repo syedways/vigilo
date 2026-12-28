@@ -425,6 +425,8 @@ export function initResources(doc: Document = document, fetchFn: FetchPage = fet
     });
   }
   function changeView() {
+    // discard the old view and its pending freshness update together.
+    pointer.discard();
     navigation = { focus: doc.activeElement };
     restoreControls();
     void handle?.refresh();
@@ -464,15 +466,13 @@ export function initResources(doc: Document = document, fetchFn: FetchPage = fet
           );
         }
         signal.throwIfAborted();
-        note.setAttribute("hidden", "");
         const view = { list, id, size, detail };
-        const apply = () => {
-          if (signal.aborted) return;
+        pointer.render(() => {
+          note.setAttribute("hidden", "");
           render(view, navigation ? "navigate" : "refresh");
           snapshot = view;
           bindings = next;
-        };
-        pointer.render(apply);
+        });
       } catch (error) {
         if (!signal.aborted && navigation) {
           note.textContent = "Requested view unavailable. Showing the previous view. Refresh to retry.";
