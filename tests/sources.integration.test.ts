@@ -191,7 +191,7 @@ it("rotates and revokes both source credentials without changing job ownership",
     sources: { backup: { token_file, previous_token_file, revoked } },
     checks: { copy: { kind: "reported", source: "backup", interval: "6h", report_within: "8h" } },
   });
-  await checkServer(await configure(false), async (address, reload) => {
+  await checkServer(await configure(false), async (address, { reload }) => {
     const result = { source: "backup", check: "copy", outcome: "success", run_id: "same", observed_at_ms: Date.now() };
     const post = async (token: string) => (await postResults(address, token, result)).status;
     expect(await post(previous)).toBe(204);

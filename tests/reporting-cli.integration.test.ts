@@ -4,7 +4,7 @@ import { randomBytes } from "node:crypto";
 import { stat } from "node:fs/promises";
 import { join } from "node:path";
 import {
-  binary, checkServer, localReceiver, readProcess, runVigilo, tcpClient, tcpListener, temporaryDirectory, testTimeoutMs,
+  binary, checkServer, localReceiver, runVigilo, runVigiloAsync, tcpClient, tcpListener, temporaryDirectory, testTimeoutMs,
   writeConfig,
 } from "./fixtures";
 import { readFrom } from "./openapi";
@@ -138,11 +138,7 @@ it("preserves local observations through offline delivery, rotation and replay",
       savedBeforeSecondResponse = !!db.query("SELECT 1 FROM batches WHERE payload=?").get(next);
       return new Response(null, { status: 503 });
     });
-    const partial = Bun.spawn([binary, ...remote, receiver.url.origin], {
-      env: {}, stdin: Buffer.from(next), stdout: "pipe", stderr: "pipe", timeout: 8_000,
-    });
-    const { exitCode, stdout, stderr } = await readProcess(partial);
-    expect(exitCode).toBe(1);
+    const { stdout, stderr } = await runVigiloAsync([...remote, receiver.url.origin], 1, { input: next });
     expect(stderr).toContain("retained for retry");
     expect(stdout.trim()).toBe(next);
     expect(requests).toEqual(ready.map(body => ({ body, authorized: true })));
@@ -181,10 +177,7 @@ it("skips rejected batches, observes retry deadlines and drains before retiremen
     return new Response(null, { status, headers: status === 400 ? { "Retry-After": "1" } : {} });
   });
   async function send(code: number, flag = "--due-only") {
-    const proc = Bun.spawn([binary, ...args, "--flush", flag, "--server-url", receiver.url.origin, "--token-file", token],
-      { env: {}, stderr: "pipe", timeout: 8000 });
-    const { exitCode, stderr } = await readProcess(proc);
-    expect(exitCode, stderr).toBe(code);
+    await runVigiloAsync([...args, "--flush", flag, "--server-url", receiver.url.origin, "--token-file", token], code);
   }
   await send(1);
   expect(status().next_attempt_ms).toBeGreaterThan(0);

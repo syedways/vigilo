@@ -239,7 +239,7 @@ it("rotates and revokes reader credentials over SIGHUP without interrupting othe
   });
 
   const configPath = await writeReadersConfig(false);
-  await checkServer(configPath, async (address, reload, stderr) => {
+  await checkServer(configPath, async (address, { reload, stderr }) => {
     const getStatus = (path: string, token: string) =>
       request(address, path, { headers: { authorization: "Bearer " + token } }).then((r) => r.status);
 

@@ -2,7 +2,7 @@ import { expect, it } from "bun:test";
 import { chmod, readFile, readdir, stat, symlink } from "node:fs/promises";
 import { join } from "node:path";
 import {
-  binary, checkProcess, localReceiver, readProcess, readinessLine, request, runVigilo, tcpListener, temporaryDirectory,
+  checkProcess, localReceiver, readinessLine, request, runVigilo, runVigiloAsync, tcpListener, temporaryDirectory,
   testTimeoutMs, waitUntil, writeConfig,
 } from "./fixtures";
 
@@ -126,9 +126,7 @@ it("tests only the selected notification, honors dry-run and never schedules act
   expect(messages).toEqual([]);
   await setup(false);
   for (const id of ["hook", "put", "get", "phone", "hook"]) {
-    const proc = Bun.spawn([binary, ...args(id)], { env: {}, stderr: "pipe", timeout: 5000 });
-    const { exitCode, stderr } = await readProcess(proc);
-    expect(exitCode, stderr).toBe(status === 204 ? 0 : 1);
+    await runVigiloAsync(args(id), status === 204 ? 0 : 1, { timeout: 5_000 });
     if (id === "phone") status = 503;
   }
   expect(messages).toEqual([
@@ -139,7 +137,7 @@ it("tests only the selected notification, honors dry-run and never schedules act
     ["/hook", "POST", "application/json"],
   ]);
   expect(await Bun.file(store).exists()).toBe(false);
-});
+}, testTimeoutMs);
 
 it("reserves content-type for JSON webhooks and accepts configured values on GET", async () => {
   await using dir = await temporaryDirectory();
@@ -166,9 +164,7 @@ it("reserves content-type for JSON webhooks and accepts configured values on GET
       }
       // keep the secret file absent until both rejected methods have been checked
       if (extra.header_secrets) await Bun.write(file, mediaType);
-      const proc = Bun.spawn([binary, "notification", "test", "hook", config], { env: {}, stderr: "pipe", timeout: 5000 });
-      const { exitCode, stdout, stderr } = await readProcess(proc);
-      expect(exitCode, stderr).toBe(0);
+      const { stdout, stderr } = await runVigiloAsync(["notification", "test", "hook", config], 0, { timeout: 5_000 });
       if (extra.header_secrets) expect(stdout + stderr).not.toContain(mediaType);
     }
   }
