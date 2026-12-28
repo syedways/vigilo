@@ -116,15 +116,21 @@ pub struct HistoryQuery {
   pub name: string,
   pub limit: int,
   pub before: Option<int64>,
+  pub processed_at_ms: int64,
 }
 
 pub fn recent(name: string) -> HistoryQuery {
-  HistoryQuery { name, limit: HISTORY_LIMIT, before: None }
+  HistoryQuery { name, limit: HISTORY_LIMIT, before: None, processed_at_ms: 0 }
 }
 
 pub struct Page<T> {
   pub items: Slice<T>,
   pub next_before: Option<int64>,
+}
+
+pub struct SamplePage {
+  embed Page<Sample>,
+  pub retained_since_ms: int64,
 }
 
 const SAMPLE_COLUMNS = "source, checked_at_ms, duration_ms, outcome, reason, status_code, tls_expires_at_ms, detail, result"
@@ -133,17 +139,27 @@ pub fn history_page(
   db: Reader,
   ctx: context.Context,
   request: HistoryQuery,
-) -> Result<Page<Sample>, error> {
+) -> Result<SamplePage, error> {
+  // never reveal a pruned run identity again after its check's clock advanced.
+  let retained_since_ms = retention_cutoff(max(
+    time.Now().UnixMilli(),
+    request.processed_at_ms,
+  ))
   let base = f"SELECT id, {SAMPLE_COLUMNS} FROM check_results"
   let filters = [
     condition("check_name = ?", Some(request.name)),
-    condition(
-      "checked_at_ms >= ?",
-      Some(retention_cutoff(time.Now().UnixMilli())),
-    ),
+    condition("checked_at_ms >= ?", Some(retained_since_ms)),
     condition("id < ?", request.before),
   ]
-  read_page(db, ctx, base, filters, request.limit, sample_scanner<int64>())
+  let rows = read_page(
+    db,
+    ctx,
+    base,
+    filters,
+    request.limit,
+    sample_scanner<int64>(),
+  )?
+  Ok(SamplePage { Page: rows, retained_since_ms })
 }
 
 // seek the newest retained row per name, even when the clock moved backwards.

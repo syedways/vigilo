@@ -45,11 +45,13 @@ fn now_ms() -> int64 {
 }
 
 // a queue is private to one source, even when it is empty.
+// outbox forwarding can delete its only copy once enqueue commits. sync the
+// rollback journal's directory entry before acknowledging that handoff.
 pub fn open_queue(
   path: string,
   source: string,
 ) -> Result<mut Ref<sql.DB>, error> {
-  open_database(path, Synchronous.Full, |db| bind_queue(db, source, true))
+  open_database(path, Synchronous.Extra, |db| bind_queue(db, source, true))
 }
 
 pub fn existing_queue(
@@ -57,7 +59,7 @@ pub fn existing_queue(
   source: string,
 ) -> Result<mut Ref<sql.DB>, error> {
   let _ = os.Stat(path)?
-  open_database(path, Synchronous.Full, |db| bind_queue(db, source, false))
+  open_database(path, Synchronous.Extra, |db| bind_queue(db, source, false))
 }
 
 fn bind_queue(
@@ -67,14 +69,8 @@ fn bind_queue(
 ) -> Result<(), error> {
   let mut tx = db.Begin()?
   defer tx.Rollback()
-  let mut marker = 0
-  let mut empty = false
-  tx
-    .QueryRow(
-      "SELECT application_id, NOT EXISTS(SELECT 1 FROM sqlite_schema) FROM pragma_application_id",
-    )
-    .Scan(&marker, &empty)?
-  if create && marker == 0 && empty {
+  let schema = read_schema(tx)?
+  if create && schema.uninitialized() {
     let _ = tx.Exec(f"PRAGMA application_id = {QUEUE_APPLICATION_ID}")?
     let _ = tx.Exec(
       "CREATE TABLE reporter (source TEXT PRIMARY KEY, quiesced INTEGER NOT NULL DEFAULT 0)",
@@ -92,12 +88,12 @@ fn bind_queue(
     )",
     )?
   } else {
-    if marker == OLD_QUEUE_ID {
+    if schema.marker == OLD_QUEUE_ID {
       return Err(errors.New(
         "old reporting queue, drain with the previous release and use a fresh path",
       ))
     }
-    if marker != QUEUE_APPLICATION_ID {
+    if schema.marker != QUEUE_APPLICATION_ID || schema.version != 0 {
       return Err(errors.New("expected a reporting queue database"))
     }
     let mut owner = ""
@@ -118,7 +114,11 @@ impl QueueFull {
 }
 
 pub fn enqueue(db: mut Ref<sql.DB>, payload: string) -> Result<(), error> {
-  let inserted = db.Exec(
+  // keep admission and its refusal reason together. only a full queue lets
+  // the caller drain another batch and retry this insert.
+  let mut tx = db.Begin()?
+  defer tx.Rollback()
+  let inserted = tx.Exec(
     "INSERT INTO batches(payload) SELECT ? FROM reporter WHERE NOT quiesced AND (SELECT COUNT(*) FROM batches) < ?",
     payload,
     MAX_BATCHES,
@@ -126,13 +126,13 @@ pub fn enqueue(db: mut Ref<sql.DB>, payload: string) -> Result<(), error> {
   let rows = inserted.RowsAffected()?
   if rows == 0 {
     let mut paused = false
-    db.QueryRow("SELECT quiesced FROM reporter").Scan(&paused)?
+    tx.QueryRow("SELECT quiesced FROM reporter").Scan(&paused)?
     if paused {
       return Err(errors.New("queue quiesced, new evidence was not saved"))
     }
     return Err(QueueFull {})
   }
-  Ok(())
+  tx.Commit()
 }
 
 #[json]
@@ -151,9 +151,17 @@ pub fn queue_status(
   db: mut Ref<sql.DB>,
   pause: Option<bool>,
 ) -> Result<QueueSummary, error> {
+  queue_status_at(db, pause, now_ms)
+}
+
+fn queue_status_at(
+  db: mut Ref<sql.DB>,
+  pause: Option<bool>,
+  clock: fn() -> int64,
+) -> Result<QueueSummary, error> {
   let mut tx = db.Begin()?
   defer tx.Rollback()
-  let _ = bound_waits(tx, now_ms)?
+  let now = bound_waits(tx, clock)?
   if let Some(value) = pause {
     let _ = tx.Exec("UPDATE reporter SET quiesced=?", value)?
   }
@@ -176,6 +184,7 @@ pub fn queue_status(
       &info.last_rejection_http,
       &info.next_attempt_ms,
     )?
+  if info.next_attempt_ms <= now { info.next_attempt_ms = 0 }
   info.drained = info.quiesced && info.queued == 0
   tx.Commit()?
   Ok(info)
@@ -350,6 +359,15 @@ pub fn flush_queue(
       tx.Commit()?
       return Err(errors.New("queued delivery already in progress"))
     }
+    // restoring an earlier head also revokes any later, expired claim.
+    let _ = tx.ExecContext(
+      ctx,
+      "UPDATE batches SET lease_until = 0, generation = generation + 1
+       WHERE lease_until != 0 AND id > (
+         SELECT MIN(id) FROM batches WHERE failures >= ? OR rejected != 0
+       )",
+      MAX_ATTEMPTS,
+    )?
     let _ = tx.ExecContext(
       ctx,
       "UPDATE batches SET failures = 0, rejected = 0, retry_at = 0 WHERE failures >= ? OR rejected != 0",
@@ -371,7 +389,9 @@ pub fn flush_queue(
       Err(err) => {
         if let Some(reason) = assert_type<agent.Rejection>(err) {
           QueueCompletion.Rejected(reason.status)
-        } else if let Some(canceled) = ctx.Err() {
+        } else if let Some(canceled) = ctx
+          .Err()
+          .filter(|cause| errors.Is(err, cause)) {
           QueueCompletion.Canceled(canceled)
         } else {
           QueueCompletion.Failed(err, time.Now().UnixMilli())

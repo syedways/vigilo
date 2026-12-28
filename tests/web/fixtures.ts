@@ -40,7 +40,7 @@ export const incidentFields = {
 const action = { check_id: "backup", suppression_reason: null, completed_at_ms: null };
 export const result = { duration_ms: null, status_code: null, error_code: null, detail: null };
 export const notification = {
-  ...action, event_kind: "open", destination: "alerts", destination_kind: "ntfy",
+  ...action, event_id: "incident:4:open:alerts", event_kind: "open", destination: "alerts", destination_kind: "ntfy",
   last_status_code: null, last_error: null, next_attempt_at_ms: null,
 };
 export const automation = { id: 1, ...action, ...result, kind: "http_get", attempted_at_ms: null };

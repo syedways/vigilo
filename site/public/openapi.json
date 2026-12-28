@@ -1468,6 +1468,11 @@
             "description": "The reporting deadline has arrived without a new report.",
             "type": "boolean"
           },
+          "processed_at_ms": {
+            "description": "Committed time floor for this check in Unix milliseconds. A clock correction cannot move deadline evaluation before this time.",
+            "format": "int64",
+            "type": "integer"
+          },
           "report_due_at_ms": {
             "anyOf": [
               {
@@ -1501,6 +1506,7 @@
           "collector",
           "id",
           "latest",
+          "processed_at_ms",
           "last_success_at_ms",
           "report_due_at_ms",
           "success_due_at_ms",
@@ -1839,6 +1845,14 @@
               null
             ]
           },
+          "retained_since_ms": {
+            "description": "Inclusive lower bound on checked_at_ms for this page. Discard cached samples older than this cutoff.",
+            "examples": [
+              1699395200000
+            ],
+            "format": "int64",
+            "type": "integer"
+          },
           "samples": {
             "description": "Vigilo lists the last result it saved first, even when timestamps match.",
             "examples": [
@@ -1864,7 +1878,8 @@
         },
         "required": [
           "samples",
-          "next_cursor"
+          "next_cursor",
+          "retained_since_ms"
         ],
         "type": "object"
       },
@@ -2744,7 +2759,7 @@
       },
       "NotificationAttemptList": {
         "additionalProperties": false,
-        "description": "One page of notification attempts and a cursor to load older records.",
+        "description": "A notification and one page of its attempts from the same database snapshot.",
         "properties": {
           "attempts": {
             "description": "Recorded attempts in descending ID order.",
@@ -2781,9 +2796,36 @@
             "examples": [
               null
             ]
+          },
+          "notification": {
+            "$ref": "#/components/schemas/NotificationInfo",
+            "description": "The notification that owns the returned attempts. Its attempt_count covers all pages.",
+            "examples": [
+              {
+                "attempt_count": 1,
+                "check_id": "api",
+                "check_name": "api",
+                "completed_at_ms": 1700000060045,
+                "created_at_ms": 1700000060000,
+                "destination": "alerts",
+                "destination_kind": "ntfy",
+                "event_id": "incident:1:open:alerts",
+                "event_kind": "open",
+                "id": 1,
+                "incident_id": 1,
+                "last_error": null,
+                "last_status_code": 200,
+                "max_attempts": 5,
+                "next_attempt_at_ms": null,
+                "status": "sent",
+                "suppression_reason": null,
+                "transition_id": 2
+              }
+            ]
           }
         },
         "required": [
+          "notification",
           "attempts",
           "next_cursor"
         ],
@@ -3733,6 +3775,7 @@
                   "last_success_at_ms": null,
                   "latest": null,
                   "missing": false,
+                  "processed_at_ms": 1700000000000,
                   "report_due_at_ms": 1700028800000,
                   "stale": false,
                   "success_due_at_ms": null
@@ -3791,6 +3834,7 @@
                       "last_success_at_ms": null,
                       "latest": null,
                       "missing": false,
+                      "processed_at_ms": 1700000000000,
                       "report_due_at_ms": 1700028800000,
                       "stale": false,
                       "success_due_at_ms": null
@@ -5080,6 +5124,7 @@
               "application/json": {
                 "example": {
                   "next_cursor": null,
+                  "retained_since_ms": 1699395200000,
                   "samples": [
                     {
                       "checked_at_ms": 1700000090000,
@@ -5099,7 +5144,7 @@
                 }
               }
             },
-            "description": "The check results for this page and a cursor to the next page."
+            "description": "The retained check results, their cutoff and a cursor to the next page."
           },
           "400": {
             "$ref": "#/components/responses/invalid_request"
@@ -5730,14 +5775,34 @@
                       "status_code": 200
                     }
                   ],
-                  "next_cursor": null
+                  "next_cursor": null,
+                  "notification": {
+                    "attempt_count": 1,
+                    "check_id": "api",
+                    "check_name": "api",
+                    "completed_at_ms": 1700000060045,
+                    "created_at_ms": 1700000060000,
+                    "destination": "alerts",
+                    "destination_kind": "ntfy",
+                    "event_id": "incident:1:open:alerts",
+                    "event_kind": "open",
+                    "id": 1,
+                    "incident_id": 1,
+                    "last_error": null,
+                    "last_status_code": 200,
+                    "max_attempts": 5,
+                    "next_attempt_at_ms": null,
+                    "status": "sent",
+                    "suppression_reason": null,
+                    "transition_id": 2
+                  }
                 },
                 "schema": {
                   "$ref": "#/components/schemas/NotificationAttemptList"
                 }
               }
             },
-            "description": "Notification attempts for the notification and a cursor to older attempts."
+            "description": "The notification, its attempts and a cursor to older attempts."
           },
           "400": {
             "$ref": "#/components/responses/invalid_request"
@@ -5935,6 +6000,7 @@
                           "last_success_at_ms": null,
                           "latest": null,
                           "missing": false,
+                          "processed_at_ms": 1700000000000,
                           "report_due_at_ms": 1700028800000,
                           "stale": false,
                           "success_due_at_ms": null
@@ -6003,6 +6069,7 @@
                       "last_success_at_ms": null,
                       "latest": null,
                       "missing": false,
+                      "processed_at_ms": 1700000000000,
                       "report_due_at_ms": 1700028800000,
                       "stale": false,
                       "success_due_at_ms": null

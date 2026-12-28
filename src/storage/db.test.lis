@@ -2,6 +2,7 @@ import _ "go:modernc.org/sqlite"
 import "go:context"
 import "go:crypto/sha256"
 import "go:database/sql"
+import "go:errors"
 import "go:net/url"
 import "go:os"
 import "go:path/filepath"
@@ -356,22 +357,64 @@ fn latest_samples_use_insertion_order_within_retention() -> Result<(), error> {
 }
 
 #[test]
+fn server_refuses_an_unrelated_database_before_migration_or_wal() -> Result<(), error> {
+  let (path, cleanup) = test_database_path("vigilo-foreign-")?
+  defer cleanup()
+  prepare_database(path)?
+  let mut other = sql.Open("sqlite", path)?
+  defer other.Close()
+  let _ = other.Exec("CREATE TABLE photos (name TEXT)")?
+  for (version, collision) in [
+    (0, false),
+    (SERVER_SCHEMA_VERSION, false),
+    (SERVER_SCHEMA_VERSION, true),
+  ] {
+    if collision {
+      let _ = other.Exec("ALTER TABLE photos RENAME TO check_results")?
+    }
+    let _ = other.Exec(f"PRAGMA user_version = {version}")?
+    if let Ok(server) = open(path) {
+      let _ = server.Close()
+      return Err(errors.New(f"adopted unrelated database at version {version}"))
+    }
+    let mut schema = 0
+    let mut actual = 0
+    let mut mode = ""
+    other.QueryRow("SELECT count(*) FROM sqlite_schema").Scan(&schema)?
+    other.QueryRow("PRAGMA user_version").Scan(&actual)?
+    other.QueryRow("PRAGMA journal_mode").Scan(&mode)?
+    assert actual == version && schema == 1 && mode == "delete"
+  }
+  Ok(())
+}
+
+#[test]
 fn failed_migration_rolls_back_schema_and_version() -> Result<(), error> {
   let (path, cleanup) = test_database_path("vigilo-rollback-")?
   defer cleanup()
   let mut db = sql.Open("sqlite", path)?
   defer db.Close()
-  let _ = db.Exec("CREATE TABLE other (name TEXT)")?
-  let _ = db.Exec("CREATE INDEX check_results_history ON other(name)")?
+  // conflict after a recognized history table has been rebuilt.
+  let mut tx = db.Begin()?
+  create_v1_schema(tx)?
+  let _ = tx.Exec("PRAGMA user_version = 1")?
+  create_agent_contacts_schema(tx)?
+  tx.Commit()?
   let assert Err(_) = migrate(db)
   let mut version = 0
   db.QueryRow("PRAGMA user_version").Scan(&version)?
-  assert version == 0
+  assert version == 1
   let mut count = 0
   db
-    .QueryRow("SELECT count(*) FROM sqlite_master WHERE name = 'check_results'")
+    .QueryRow(
+      "SELECT count(*) FROM pragma_table_info('check_results') WHERE name = 'source'",
+    )
     .Scan(&count)?
   assert count == 0
+  let _ = db.Exec(
+    "INSERT INTO check_results(check_name,checked_at_ms,duration_ms,outcome,status_code)
+     VALUES ('web',1,0,'timeout',0)",
+  )?
   Ok(())
 }
 

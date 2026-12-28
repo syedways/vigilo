@@ -14,6 +14,7 @@ import {
   commitBindings,
   prepareBindings,
   checkReports,
+  sampleKey,
   type HistoryFilter,
   type HistoryPage,
   type Sample,
@@ -26,21 +27,50 @@ import { MAX_HISTORY_SAMPLES, mergeHistorySamples } from "./history";
 
 type Selection =
   | { kind: "pending"; id: string }
-  | { kind: "latest" | "paged"; id: string; detail: CheckDetail; samples: Sample[]; cursor: string | null };
+  | {
+      kind: "latest" | "paged";
+      id: string;
+      detail: CheckDetail;
+      samples: Sample[];
+      cursor: string | null;
+      cutoff: number;
+    };
 
 function evidence(selection: Selection) {
   return selection.kind === "pending" ? [] : [selection.detail.latest, ...selection.samples];
 }
 
-function refreshSelection(current: Selection, detail: CheckDetail, history: HistoryPage): Selection {
-  if (current.kind === "paged")
-    return { ...current, detail, samples: mergeHistorySamples(history.samples, current.samples) };
+function overlaps(recent: Sample[], tail: Sample[]) {
+  const key = tail[0] && sampleKey(tail[0]);
+  return recent.some((sample) => sampleKey(sample) === key);
+}
+
+export function refreshSelection(
+  issued: Selection,
+  current: Selection,
+  detail: CheckDetail,
+  history: HistoryPage,
+): Selection {
+  // only an overlapping page can have observed a later expiry than this refresh.
+  const cutoff =
+    current !== issued && current.kind === "paged"
+      ? Math.max(current.cutoff, history.retained_since_ms)
+      : history.retained_since_ms;
+  const retained = (sample: Sample) => sample.checked_at_ms >= cutoff;
+  const recent = history.samples.filter(retained);
+  if (current.kind === "paged" && history.next_cursor && cutoff >= current.cutoff) {
+    const tail = current.samples.filter(retained);
+    // a full panel may have truncated its last page. restart if it shrinks or a poll skips a page.
+    if ((current.samples.length < MAX_HISTORY_SAMPLES || tail.length === MAX_HISTORY_SAMPLES) && overlaps(recent, tail))
+      return { ...current, detail, cutoff, samples: mergeHistorySamples(recent, tail) };
+  }
   return {
     kind: "latest",
     id: detail.id,
     detail,
-    samples: mergeHistorySamples(history.samples),
+    samples: mergeHistorySamples(recent),
     cursor: history.next_cursor,
+    cutoff,
   };
 }
 
@@ -79,6 +109,8 @@ export function initChecks(doc: Document = document, fetchFn: FetchPage = fetch)
 
   const groups = inventory(doc, state, selectCheck);
   const detailHost = doc.createElement("div");
+  const loading = <p role="status">Loading check details…</p>;
+  const retry = <p role="status">Select Refresh to retry.</p>;
   detailHost.dataset.vigiloDetail = "";
   detailHost.tabIndex = -1;
 
@@ -146,6 +178,7 @@ export function initChecks(doc: Document = document, fetchFn: FetchPage = fetch)
         }}
       />,
     );
+    if (!selected && state.selection.id) detailHost.append(loading);
     lastSignature = signature;
     renderedCheck = state.selection.id;
     const table = detailHost.querySelector(".table-scroll");
@@ -197,11 +230,18 @@ export function initChecks(doc: Document = document, fetchFn: FetchPage = fetch)
         ...older.samples,
       ]);
       // The cursor extends the page that issued it. Only a concurrent refresh can overlap it.
-      const extended = [...previous.samples, ...older.samples];
-      const samples = mergeHistorySamples(current === previous ? [] : current.samples, extended);
-      const cursor = samples.length >= MAX_HISTORY_SAMPLES ? null : older.next_cursor;
-      if (kind) known.kinds.set(current.id, kind);
-      state.selection = { ...current, kind: "paged", samples, cursor };
+      const cutoff = Math.max(current.cutoff, older.retained_since_ms);
+      const retained = (sample: Sample) => sample.checked_at_ms >= cutoff;
+      const extended = [...previous.samples, ...older.samples].filter(retained);
+      const head = current === previous ? [] : current.samples.filter(retained);
+      // a wider window may now contain rows above the old cursor.
+      if (current !== previous && (cutoff < previous.cutoff || !overlaps(head, extended))) {
+        state.selection = { ...current, samples: head, cutoff };
+      } else {
+        if (kind) known.kinds.set(current.id, kind);
+        const samples = mergeHistorySamples(head, extended);
+        state.selection = { ...current, kind: "paged", samples, cursor: older.next_cursor, cutoff };
+      }
       page = "ready";
     } catch {
       if (signal.aborted) return;
@@ -222,13 +262,18 @@ export function initChecks(doc: Document = document, fetchFn: FetchPage = fetch)
 
   const live = startLive(doc, fetchFn, {
     popstate: onPopState,
+    tick(_state, _now, refreshing) {
+      if (loading.isConnected && !refreshing) loading.replaceWith(retry);
+    },
     unauthorized() {
       known = createBindings();
       cancelPage();
       main.replaceChildren(<h1>Checks</h1>);
     },
     async update(load, signal) {
-      const target = state.selection.id;
+      if (retry.isConnected) retry.replaceWith(loading);
+      const issued = state.selection;
+      const target = issued.id;
       const path = `/api/v1/checks/${encodeURIComponent(target)}`;
       const [status, detail, history] = await Promise.all([
         load("/api/v1/status?view=summary", isStatus),
@@ -246,7 +291,8 @@ export function initChecks(doc: Document = document, fetchFn: FetchPage = fetch)
           ...evidence(current),
         ]);
         if (kind) next.kinds.set(detail.id, kind);
-        state.selection = refreshSelection(current, detail, history);
+        if (!history.next_cursor) cancelPage();
+        state.selection = refreshSelection(issued, current, detail, history);
       } else if (target) {
         // a partial miss can be a race between snapshots. only drop a confirmed removal.
         if (detail || history || next.sources.has(target)) throw new Error("Inconsistent check removal");

@@ -18,7 +18,7 @@ it("formats local midnight and distinguishes the repeated hour by offset", () =>
 
 describe("Live Sources", () => {
   const latest = { source: "nas", check: "backup", run_id: "run-1", outcome: "failure", stage: "copy", exit_status: 23, observed_at_ms: 1000 };
-  const backup = { id: "backup", collector: null, latest, last_success_at_ms: 900,
+  const backup = { id: "backup", collector: null, latest, last_success_at_ms: 900, processed_at_ms: 1500,
     report_due_at_ms: 2000, success_due_at_ms: 3000, missing: true, stale: true };
   const nas = { id: "nas", last_report_at_ms: 1500, checks: [backup] };
   const unused = { id: "unused", last_report_at_ms: null, checks: [] };
@@ -59,6 +59,10 @@ describe("Live Sources", () => {
     const remote = { ...unused, checks: [check] };
     expect(isSources({ sources: [remote] })).toBe(true);
     expect(isSources({ sources: [nas, remote] })).toBe(false);
+    // only the check which committed the deadline before a rollback is overdue.
+    const advanced = { ...nas, checks: [{ ...backup, processed_at_ms: 3000 }] };
+    expect(isSources({ sources: [advanced, remote] })).toBe(true);
+    expect(isSources({ sources: [advanced, { ...remote, checks: [{ ...check, processed_at_ms: 3000 }] }] })).toBe(false);
   });
 
   it("brings a new failure or deadline breach into the source summary", async () => {

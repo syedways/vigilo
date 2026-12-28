@@ -1,5 +1,6 @@
-/** @jsxRuntime automatic */
-/** @jsxImportSource preact */
+/** @jsxRuntime classic */
+/** @jsx h */
+import { h } from "preact";
 import { Table, Stamp, render as draw } from "./tables";
 import { rememberInventory } from "./inventory";
 import { localizeTimes } from "./time";

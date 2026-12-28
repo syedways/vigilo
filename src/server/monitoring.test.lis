@@ -6,6 +6,7 @@ import "go:os"
 import "go:path/filepath"
 import "go:time"
 
+import "agent"
 import "secret"
 import "storage"
 
@@ -112,8 +113,13 @@ fn check_snapshot_reuses_selected_history_and_keeps_pending_checks() -> Result<(
            ('api','server',4102444800000,7,'up',NULL,NULL,200,1800000000000)",
   )?
   let ctx = context.Background()
-  let snapshot = check_snapshot(history, ctx, "api", || now)?
+  let _ = history
+    .query(history.check_ids, Some(storage.recent("api")))
+    .read(history.db, ctx)?
   assert reads == 2
+  reads = 0
+  let snapshot = check_snapshot(history, ctx, "api", || now)?
+  assert reads == 0
   assert snapshot.selected == "api"
   assert snapshot.settings.name == "API Health"
   assert snapshot.in_startup_grace
@@ -153,7 +159,7 @@ fn check_snapshot_reuses_selected_history_and_keeps_pending_checks() -> Result<(
   assert rendered.samples[2].detail == "unexpected redirect (HTTP 302)"
 
   reads = 0
-  let selected = history.load(ctx, ["api"], Some("api"))?
+  let selected = history.load(ctx, ["api"], Some(storage.recent("api")))?
   assert reads == 1
   assert selected.probes.get("api") == first.latest
 
@@ -165,6 +171,25 @@ fn check_snapshot_reuses_selected_history_and_keeps_pending_checks() -> Result<(
   assert inventory.samples.is_empty()
   assert inventory.checks[0].latest == first.latest
   assert inventory.checks[1].latest.is_none()
+  let grace = parse_startup_grace(Some("2562047h47m16.8s"))?
+  let staggers = check_stagger_delays(checks, history.check_ids)
+  let long_start = History { startup_grace: grace, staggers, ..history }
+  assert long_start.first_probe_at("web").After(started_at.Add(grace))
+  Ok(())
+}
+
+#[test]
+fn long_probe_intervals_do_not_make_new_observations_stale() -> Result<(), error> {
+  let check = parse_check(
+    "slow",
+    CheckSpec { address: Some("127.0.0.1:22"), interval: Some("2000000h"), .. },
+    IncidentSettings { failure_threshold: 1, recovery_threshold: 1, .. },
+  )?
+  let now = time.UnixMilli(1000)
+  let sample = storage.Sample { checked_at_ms: now.UnixMilli(), .. }
+  assert !check_stale(check, Some(sample), now, now)
+  let long_timeout = Check { timeout: check.interval, ..check }
+  assert !check_stale(long_timeout, None, now, now)
   Ok(())
 }
 
@@ -190,16 +215,236 @@ fn check_stale_tracks_sample_age_and_startup_grace() {
   }
 
   let sample_time = time.UnixMilli(sample.checked_at_ms)
+  assert check_stale(
+    check,
+    Some(sample),
+    first_due,
+    sample_time.Add(-time.Millisecond),
+  )
+  assert !check_stale(check, Some(sample), first_due, sample_time)
   let max_age = 65 * time.Second
   assert !check_stale(check, Some(sample), first_due, sample_time.Add(max_age))
   let stale_time = sample_time.Add(max_age + time.Millisecond)
   assert check_stale(check, Some(sample), first_due, stale_time)
+  // restarting inside a new grace window cannot refresh an old success.
+  assert check_stale(check, Some(sample), stale_time.Add(grace), stale_time)
 
   let first_deadline = first_due.Add(check.interval + check.timeout)
   assert !check_stale(check, None, first_due, started_at.Add(5 * time.Second))
   assert !check_stale(check, None, first_due, first_deadline)
   let overdue = first_deadline.Add(time.Millisecond)
   assert check_stale(check, None, first_due, overdue)
+}
+
+// pin the reader's WAL snapshot, then commit through a separate connection.
+struct UpdatingDatabase {
+  embed Database,
+  update: fn() -> Result<(), error>,
+}
+
+impl UpdatingDatabase {
+  #[allow(non_snake_case_function)]
+  fn BeginTx(
+    self,
+    ctx: context.Context,
+    options: Option<Ref<sql.TxOptions>>,
+  ) -> Result<mut Ref<sql.Tx>, error> {
+    let mut tx = self.Database.BeginTx(ctx, options)?
+    let mut count = 0
+    let pinned = tx
+      .QueryRowContext(ctx, "SELECT COUNT(*) FROM check_results")
+      .Scan(&count)
+    if let Err(err) = pinned.and_then(|_| (self.update)()) {
+      let _ = tx.Rollback()
+      return Err(err)
+    }
+    Ok(tx)
+  }
+}
+
+#[test]
+fn selected_history_and_current_result_agree_during_an_incoming_report() -> Result<(), error> {
+  let dir = os.MkdirTemp("", "vigilo-snapshot-")?
+  defer {
+    let _ = os.RemoveAll(dir)
+  }
+  let mut db = open_test_db(dir)?
+  defer db.Close()
+  let mut writer = open_test_db(dir)?
+  defer writer.Close()
+  let ctx = context.Background()
+  let at: int64 = 4102444800000
+  let mut owners = Map.new<string, storage.Registration>()
+  owners["daily"] = storage.Registration { source: "nas", .. }
+  storage.register_checks(db, ctx, owners, at)?
+  let deadlines = storage.Deadlines { report_ms: Some(1000), .. }
+  let mut checks = Map.new<string, Check>()
+  checks["daily"] = Check {
+    probe: Probe.Reported { source: "nas", collector: "", deadlines },
+    ..,
+  }
+  let job = storage.Job {
+    id: "daily",
+    source: "nas",
+    deadlines,
+    silence: |_| None,
+    results: [
+      agent.Report {
+        source: "nas",
+        check: "daily",
+        run_id: "one",
+        observed_at_ms: at + 500,
+        data: agent.ReportData.Job {
+          outcome: "success",
+          stage: "",
+          exit_status: None,
+        },
+      },
+    ],
+    ..,
+  }
+  let mut now = at
+  let observing = UpdatingDatabase {
+    Database: db,
+    update: || {
+      let _ = storage.process_jobs(writer, ctx, [job], at + 500)?
+      now = at + 1000
+      Ok(())
+    },
+  }
+  let history = History { db: observing, checks, check_ids: ["daily"], .. }
+  let clock = || time.UnixMilli(now)
+  let before = check_snapshot(history, ctx, "daily", clock)?
+  assert before.samples.is_empty()
+  assert before.settings.latest.is_none()
+  assert before.settings.stale
+  let after = check_snapshot(History { db, ..history }, ctx, "daily", clock)?
+  let assert [sample] = after.samples
+  assert after.settings.latest == Some(sample)
+  assert !after.settings.stale
+
+  let mut handler = new_handler_at(Auth.Disabled, clock(), 0)?
+  handler.agents = Some(
+    Agents {
+      names: ["nas"],
+      record: |_, _| Ok(()),
+      contacts: |c| storage.contacts(db, c),
+      ..,
+    },
+  )
+  let updating = UpdatingDatabase {
+    Database: db,
+    update: || {
+      let _ = storage.record_contact(writer, ctx, "nas", clock)?
+      Ok(())
+    },
+  }
+  handler.history = Some(History { db: updating, ..history })
+  let assert Ok((_, old_contacts)) = status_evidence(handler, ctx)
+  assert old_contacts.is_empty()
+  handler.history = Some(History { db, ..history })
+  let assert Ok((_, new_contacts)) = status_evidence(handler, ctx)
+  assert new_contacts.get("nas").is_some()
+  Ok(())
+}
+
+#[test]
+fn clock_rollback_never_restores_an_expired_local_run_to_history() -> Result<(), error> {
+  let dir = os.MkdirTemp("", "vigilo-retention-")?
+  defer {
+    let _ = os.RemoveAll(dir)
+  }
+  let mut db = open_test_db(dir)?
+  defer db.Close()
+  let ctx = context.Background()
+  let first: int64 = 4102444800000
+  let second = first + 604800001
+  let mut owners = Map.new<string, storage.Registration>()
+  owners["disk"] = storage.Registration { source: "nas", collector: "mount" }
+  storage.register_checks(db, ctx, owners, first)?
+  let deadlines = storage.Deadlines { report_ms: Some(1000), .. }
+  let mut checks = Map.new<string, Check>()
+  checks["disk"] = Check {
+    probe: Probe.Reported { source: "nas", collector: "mount", deadlines },
+    ..,
+  }
+  let plans = reporting_jobs(checks, |_, _| storage.DispatchPlan { .. })
+  let assert Some(plan) = plans.get("disk")
+  let run = |at| storage.Job {
+    results: [
+      agent.Report {
+        source: "nas",
+        check: "disk",
+        run_id: "reused",
+        observed_at_ms: at,
+        data: agent.ReportData.Mount { reason: "mounted", stage: "mount" },
+      },
+    ],
+    ..plan([]),
+  }
+  let _ = storage.process_jobs(db, ctx, [run(first)], first)?
+  // keep the old observation behind a full pruning batch while its fingerprint expires.
+  let _ = db.Exec(
+    "WITH RECURSIVE ids(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM ids WHERE i < 4096)
+     INSERT INTO check_results(check_name,source,checked_at_ms,duration_ms,outcome)
+     SELECT 'web','server',?,0,'up' FROM ids",
+    first - 1,
+  )?
+  let _ = storage.process_jobs(db, ctx, [run(second)], second)?
+  let mut physical = 0
+  db
+    .QueryRow(
+      "SELECT count(*) FROM check_results WHERE checked_at_ms = ?",
+      first,
+    )
+    .Scan(&physical)?
+  assert physical == 1
+  let history = History { db, checks, check_ids: ["disk"], .. }
+  let assert Ok(page) = read_history(history, ctx, "disk", "")
+  assert page.retained_since_ms == first + 1
+  assert page.samples.all(|sample| sample.checked_at_ms >= first + 1)
+  assert page.samples.any(|sample| sample.result == run(second).results.get(0))
+  let view = check_snapshot(history, ctx, "disk", || time.UnixMilli(first))?
+  assert view.samples.equals(page.samples)
+  Ok(())
+}
+
+#[test]
+fn one_report_evaluation_cannot_mix_silences_across_reload() -> Result<(), error> {
+  let window = Silence { id: "work", groups: ["servers"], ends_at_ms: 2000, .. }
+  let initial = AccessSnapshot { auth: Auth.Disabled, silences: [window], .. }
+  let (get, replace) = new_access_store(initial)
+  let mut checks = Map.new<string, Check>()
+  for id in ["a", "b"] {
+    checks[id] = Check {
+      group: Some("servers"),
+      probe: Probe.Reported {
+        source: "nas",
+        collector: "",
+        deadlines: storage.Deadlines { report_ms: Some(1000), .. },
+      },
+      ..,
+    }
+  }
+  let mut decisions = Slice.new<Option<string>>()
+  let reports = Reports {
+    ctx: context.Background(),
+    jobs: reporting_jobs(checks, |_, _| storage.DispatchPlan { .. }),
+    silences: || get().silences,
+    save: |_, batch, now| {
+      for job in batch {
+        decisions = decisions.append((job.silence)(now))
+        replace(AccessSnapshot { silences: [], ..initial })
+      }
+      Ok(())
+    },
+    evaluated: |_| (),
+    due: |_, _| Ok([]),
+  }
+  reports.evaluate(["a", "b"], 1000)?
+  reports.evaluate(["a", "b"], 1001)?
+  let assert [Some("work"), Some("work"), None, None] = decisions
+  Ok(())
 }
 
 #[test]
@@ -222,9 +467,11 @@ fn sources_share_one_snapshot_and_keep_empty_registrations() -> Result<(), error
       assert ids.length() == 3
       let mut states = Map.new<string, storage.JobState>()
       for id in ids {
+        let processed_at_ms: int64 = if id == "b" { 1000 } else { 100 }
         states[id] = storage.JobState {
           check_name: id,
           received_at_ms: Some(100),
+          processed_at_ms,
           ..,
         }
       }
@@ -241,9 +488,10 @@ fn sources_share_one_snapshot_and_keep_empty_registrations() -> Result<(), error
   assert empty.checks.is_empty()
   assert empty.last_report_at_ms.is_none()
   let assert [only] = remote.checks
-  assert only.id == "b"
+  assert only.id == "b" && only.missing
   let assert [first, last] = storage_source.checks
   assert first.id == "a" && last.id == "c"
+  assert !first.missing && !last.missing
   assert storage_source.last_report_at_ms == Some(100 as int64)
 
   let dir = os.MkdirTemp("", "vigilo-jobs-")?
@@ -289,10 +537,13 @@ fn sources_share_one_snapshot_and_keep_empty_registrations() -> Result<(), error
   )
   assert queries == 1
   queries = 0
+  // selected history and one batch of job states
+  let _ = history.query(order, Some(storage.recent("a"))).read(counted, ctx)?
+  assert queries == 2
+  queries = 0
   let page = check_snapshot(history, ctx, "a", || now)?
   assert page.checks.length() == 3
-  // selected history and one batch of job states
-  assert queries == 2
+  assert queries == 0
   Ok(())
 }
 

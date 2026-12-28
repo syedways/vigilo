@@ -60,6 +60,7 @@ it("authorizes entire batches and exposes original evidence through sources, che
     expect(await post({ ...result, stage: "changed" })).toBe(400);
     const source = await read("/sources/storage");
     expect(source.checks[0].latest).toEqual(result);
+    expect(source.checks[0].processed_at_ms).toBeGreaterThanOrEqual(source.last_report_at_ms);
     expect(source.checks[0].report_due_at_ms).toBe(now + 8 * 3_600_000);
     const page = await request(address, "/sources", admin);
     expect(page.body).toContain("run-a");
@@ -536,7 +537,7 @@ it("uses the same job and collector evidence variants for ingestion, monitoring 
           guest: null, recovery_threshold: 2, reminder_interval_ms: null, depends_on: [],
           timeout_ms: 0, interval_ms: 60000, follow_redirects: null, expected_status: null };
         expect(isDetail(detail), JSON.stringify(result)).toBe(accepted);
-        expect(historyFor(check)({ samples: [sample], next_cursor: null }), JSON.stringify(result)).toBe(accepted);
+        expect(historyFor(check)({ samples: [sample], next_cursor: null, retained_since_ms: 0 }), JSON.stringify(result)).toBe(accepted);
       }
     }
   });

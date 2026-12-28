@@ -42,41 +42,30 @@ export function nextBackoffMs(failures: number): number {
   return Math.min(MAX_BACKOFF_MS, POLL_INTERVAL_MS * 2 ** Math.min(failures, 4));
 }
 
-export function deriveConnectionState(params: {
-  paused: boolean;
-  conn: Connection["kind"];
-  sinceMs: number;
-  nowMs: number;
-}): ConnectionState {
-  if (params.conn === "unauthorized") return "unauthorized";
-  if (params.paused) return "paused";
-  if (params.conn === "disconnected") return "disconnected";
-  if (params.nowMs - params.sinceMs > STALE_AFTER_MS) return "stale";
-  return params.conn;
+export function deriveConnectionState(conn: Connection["kind"], paused: boolean, ageMs: number): ConnectionState {
+  if (conn === "unauthorized") return conn;
+  if (paused) return "paused";
+  if (conn === "disconnected") return conn;
+  return ageMs > STALE_AFTER_MS ? "stale" : conn;
 }
 
-export function selectStatusMessage(
-  state: ConnectionState,
-  failures: number,
-): { label: string; tone: Tone; banner?: string } {
+function status(label: string, tone: Tone, banner = "") {
+  return { label, tone, banner };
+}
+
+export function selectStatusMessage(state: ConnectionState, failures: number) {
   switch (state) {
     case "connecting":
-      return { label: "Connecting", tone: "warn" };
+      return status("Connecting", "warn");
     case "live":
-      return { label: "Live", tone: "ok" };
+      return status("Live", "ok");
     case "paused":
-      return failures
-        ? { label: "Paused", tone: "warn", banner: "Refresh failed. Select Refresh to retry." }
-        : { label: "Paused", tone: "warn" };
+      return status("Paused", "warn", failures ? "Refresh failed. Select Refresh to retry." : "");
     case "stale":
-      return { label: "Stale", tone: "warn", banner: "Waiting for fresh data." };
+      return status("Stale", "warn", "Waiting for fresh data.");
     case "disconnected":
-      return {
-        label: "Disconnected",
-        tone: "bad",
-        banner: `Connection lost (retry #${failures}). Showing last known state.`,
-      };
+      return status("Disconnected", "bad", `Connection lost (retry #${failures}). Showing last known state.`);
     case "unauthorized":
-      return { label: "Sign in required", tone: "bad", banner: "Reload to sign in." };
+      return status("Sign in required", "bad", "Reload to sign in.");
   }
 }

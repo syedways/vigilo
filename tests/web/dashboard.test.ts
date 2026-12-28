@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { describe, expect, it } from "bun:test";
+import { describe, expect, it, onTestFinished, setSystemTime, spyOn } from "bun:test";
 import { type AgentInfo, type CheckInfo, type Sample, type StatusSnapshot, UNGROUPED_KEY } from "../../web/model";
 import { localTime } from "../../web/time";
 import {
@@ -29,6 +29,27 @@ function overview(read: () => Overview) {
 }
 
 describe("Overview", () => {
+  it("expires the last refresh even when the wall clock goes backwards", async () => {
+    using ui = createDomHarness("overview");
+    const timer = spyOn(performance, "now").mockReturnValue(1000);
+    onTestFinished(() => {
+      timer.mockRestore();
+      setSystemTime();
+    });
+    setSystemTime(now);
+    const live = ui.start(overview(() => ({ checks: [] })));
+    await live.refresh();
+    ui.setVisibility("hidden");
+    timer.mockReturnValue(32_000);
+    setSystemTime(now - 3_600_000);
+    ui.setVisibility("visible");
+    expect(get(".pill", ui.live).textContent).toBe("Stale");
+    expect(get("summary", ui.live).textContent).toBe("Updated 31 seconds ago");
+    await nextTurn();
+    expect(get(".pill", ui.live).textContent).toBe("Live");
+    expect(get("summary", ui.live).textContent).toBe("Updated now");
+  });
+
   it("keeps a pending first poll in the connecting state until it succeeds", async () => {
     using ui = createDomHarness("overview");
     const first = Promise.withResolvers<Response>();

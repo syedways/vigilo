@@ -23,7 +23,7 @@ pub fn record_contact(
 }
 
 pub fn contacts(
-  db: mut Ref<sql.DB>,
+  db: Reader,
   ctx: context.Context,
 ) -> Result<Map<string, time.Time>, error> {
   let mut rows = db.QueryContext(

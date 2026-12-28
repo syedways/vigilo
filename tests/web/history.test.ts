@@ -32,8 +32,9 @@ function startHistory(ui: ReturnType<typeof checksPage>) {
     follow_redirects: false, latest: { ...failureSample },
   } satisfies CheckDetail;
   const previous = { ...success, checked_at_ms: now - 15_000, duration_ms: 19 };
-  const recent: HistoryPage = { samples: [failureSample, previous], next_cursor: "page2" };
+  const recent: HistoryPage = { samples: [failureSample, previous], next_cursor: "page2", retained_since_ms: 0 };
   const older: HistoryPage = {
+    retained_since_ms: 0,
     samples: [{ ...success, checked_at_ms: now - 30_000, duration_ms: 24 }], next_cursor: null,
   };
   // extra fields on a summary cannot establish a valid check detail.
@@ -47,7 +48,7 @@ function startHistory(ui: ReturnType<typeof checksPage>) {
     if (input === "/api/v1/checks/api") return jsonResponse(detail);
     if (input === "/api/v1/checks/db") return jsonResponse(dbDetail);
     if (input === "/api/v1/checks/db/history?limit=100") {
-      return jsonResponse({ samples: [dbDetail.latest], next_cursor: null });
+      return jsonResponse({ samples: [dbDetail.latest], next_cursor: null, retained_since_ms: 0 });
     }
     if (input === historyPath) return jsonResponse(recent);
     if (input === historyPath + "&cursor=page2") return new Response(null, { status: 503 });

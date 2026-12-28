@@ -121,7 +121,9 @@ impl Freshness {
 }
 
 impl JobState {
-  pub fn freshness(self, deadlines: Deadlines, now: int64) -> Freshness {
+  pub fn freshness(self, deadlines: Deadlines, at: int64) -> Freshness {
+    // a clock correction cannot undo a committed deadline decision.
+    let now = max(at, self.processed_at_ms)
     let observed = self.latest.map_or(
       self.registered_at_ms,
       |r| r.observed_at_ms,
@@ -260,6 +262,14 @@ pub fn register_checks(
 ) -> Result<(), error> {
   let mut tx = db.BeginTx(ctx, None)?
   defer tx.Rollback()
+  // pruning can advance another check's clock past its scheduled evaluation.
+  // keep these rare rows searchable without scanning every registration on each tick.
+  let _ = tx.ExecContext(
+    ctx,
+    "CREATE INDEX IF NOT EXISTS reporting_due_processed
+     ON check_registrations(next_due_ms,processed_at_ms,check_name)
+     WHERE next_due_ms <= processed_at_ms",
+  )?
   for (id, owner) in owners {
     let inserted = tx.ExecContext(
       ctx,
@@ -375,7 +385,11 @@ pub fn due_jobs(
 ) -> Result<Slice<string>, error> {
   let mut rows = db.QueryContext(
     ctx,
-    "SELECT check_name FROM check_registrations WHERE next_due_ms <= ? ORDER BY check_name",
+    "SELECT check_name FROM check_registrations WHERE next_due_ms <= ?1
+     UNION ALL
+     SELECT check_name FROM check_registrations
+     WHERE next_due_ms > ?1 AND next_due_ms <= processed_at_ms
+     ORDER BY check_name",
     now,
   )?
   defer rows.Close()
@@ -794,17 +808,25 @@ fn process_job(
   }
   if latest.is_some() { state.pending_before_success = 0 }
   // reuse the initial decision when only receipt time and history changed.
-  let mut wake = false
-  if let Some(before) = prior {
-    if evidence.is_empty() && latest.is_none() && state.last_success_at_ms == initial.last_success_at_ms {
-      save_job(tx, ctx, job.id, state, None, before.next_due)?
-      return Ok(before.wake)
-    }
-    wake = before.wake
+  let decision = match prior {
+    Some(before) if evidence.is_empty() && latest.is_none() &&
+    state.last_success_at_ms == initial.last_success_at_ms => JobDecision {
+      state,
+      ..before,
+    },
+    _ => evaluate_deadlines(tx, ctx, evaluation, state, evidence)?,
   }
-  let decision = evaluate_deadlines(tx, ctx, evaluation, state, evidence)?
-  save_job(tx, ctx, job.id, decision.state, latest, decision.next_due)?
-  Ok(wake || decision.wake)
+  // a late batch can cross a deadline, then recover in the same transaction.
+  // only the final incident and evidence determine whether to remind.
+  let (reminder, reminded) = refresh_reminder(
+    tx,
+    ctx,
+    evaluation,
+    decision.incident,
+  )?
+  let next = decision.freshness.next(now, reminder)
+  save_job(tx, ctx, job.id, decision.state, latest, next)?
+  Ok(reminded || decision.wake || prior.map_or(false, |before| before.wake))
 }
 
 fn supersedes(result: agent.Report, last: agent.Report) -> bool {
@@ -818,7 +840,12 @@ fn supersedes(result: agent.Report, last: agent.Report) -> bool {
   }
 }
 
-struct JobDecision { state: JobState, next_due: Option<int64>, wake: bool }
+struct JobDecision {
+  state: JobState,
+  incident: CheckIncidentState,
+  freshness: Freshness,
+  wake: bool,
+}
 
 fn evaluate_deadlines(
   tx: mut Ref<sql.Tx>,
@@ -914,17 +941,10 @@ fn evaluate_deadlines(
     }
     let write = IncidentWrite { obs: &obs, suppressed_by }
     let outcome = write.apply(tx, ctx, current)?
-    let (_, _, reminder) = outcome.next_state.phase.columns()
-    return Ok(
-      JobDecision {
-        state,
-        next_due: freshness.next(now, reminder),
-        wake: wake || outcome.enqueued_work,
-      },
-    )
-  }
-  // synchronize delayed evidence even when no observation changed the incident phase.
-  if revised || state.last_success_at_ms != current.last_success_at_ms {
+    current = outcome.next_state
+    wake = wake || outcome.enqueued_work
+  } else if revised || state.last_success_at_ms != current.last_success_at_ms {
+    // synchronize delayed evidence even when no observation changed the phase.
     current.last_success_at_ms = state.last_success_at_ms
     upsert_state_in_tx(tx, ctx, current)?
     if let IncidentPhase.Firing { incident_id, .. } = current.phase {
@@ -937,15 +957,7 @@ fn evaluate_deadlines(
       )?
     }
   }
-  // a fresh report or a skip need not have recovered an open incident.
-  let (reminder, reminded) = refresh_reminder(tx, ctx, job, current)?
-  Ok(
-    JobDecision {
-      state,
-      next_due: freshness.next(now, reminder),
-      wake: wake || reminded,
-    },
-  )
+  Ok(JobDecision { state, incident: current, freshness, wake })
 }
 
 fn save_job(

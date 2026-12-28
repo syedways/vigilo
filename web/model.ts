@@ -62,6 +62,7 @@ export interface AgentInfo {
 export interface HistoryPage {
   samples: Sample[];
   next_cursor: string | null;
+  retained_since_ms: number;
 }
 
 export interface StatusSnapshot {
@@ -668,12 +669,17 @@ export function historyFor(id: string) {
   return (value: unknown): value is HistoryPage => {
     // a single page cannot span a run id's expiration and reuse.
     const runs = new Map<string, ReportResult>();
+    if (!record(value)) return false;
+    const cutoff = value.retained_since_ms;
     return (
-      record(value) &&
+      timestamp(cutoff) &&
       Array.isArray(value.samples) &&
       value.samples.length <= 100 &&
       value.samples.every(
-        (sample) => isSample(sample, id) && (!sample.result || addRun(runs, sample.result.run_id, sample.result)),
+        (sample) =>
+          isSample(sample, id) &&
+          sample.checked_at_ms >= cutoff &&
+          (!sample.result || addRun(runs, sample.result.run_id, sample.result)),
       ) &&
       cursor(value.next_cursor)
     );

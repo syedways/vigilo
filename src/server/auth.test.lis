@@ -3,6 +3,7 @@ import "go:net/http/httptest"
 import "go:os"
 import "go:path/filepath"
 import "go:strings"
+import "go:time"
 
 import "secret"
 
@@ -217,6 +218,42 @@ fn reload_requires_the_running_endpoint_storage_and_agent_names() {
   candidate = initial
   candidate.heartbeat = Some(Heartbeat { token: source, .. })
   assert validate_reload(initial, candidate).is_err()
+}
+
+#[test]
+fn reload_keeps_silences_bound_to_the_running_probe_plan() -> Result<(), error> {
+  let probe = Check {
+    probe: Probe.Tcp { address: "127.0.0.1:22" },
+    group: Some("old"),
+    ..,
+  }
+  let mut checks = Map.new<string, Check>()
+  checks["db"] = probe
+  let initial = Config { auth: AuthConfig.Disabled, checks, .. }
+  let mut silences = Map.new<string, Silence>()
+  let work = Silence { id: "work", ends_at_ms: 100, groups: ["new"], .. }
+  silences["work"] = work
+  let mut moved = checks.clone()
+  moved["db"] = Check { group: Some("new"), ..probe }
+  let candidate = Config { checks: moved, silences, ..initial }
+  assert reload_access(initial, "", None, || Ok(candidate)).is_err()
+  let mut matching = Map.new<string, Silence>()
+  matching["work"] = Silence { groups: ["old"], ..work }
+  let valid = Config { checks: checks.clone(), silences: matching, ..initial }
+  let access = reload_access(initial, "", None, || Ok(valid))?
+  assert matching_silence(access.silences, "db", probe.group, 99) ==
+  Some("work")
+  for changed in [
+    Config { startup_grace: time.Second, ..initial },
+    Config { max_concurrent_probes: 2, ..initial },
+    Config {
+      incidents: IncidentSettings { recovery_threshold: 2, .. },
+      ..initial,
+    },
+  ] {
+    assert validate_reload(initial, changed).is_err()
+  }
+  Ok(())
 }
 
 #[test]

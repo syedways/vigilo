@@ -37,12 +37,15 @@ pub fn sample_monitor(
   tx
     .QueryRowContext(
       ctx,
-      "SELECT (SELECT COUNT(*) FROM check_registrations WHERE next_due_ms < ?),
+      "SELECT (SELECT COUNT(*) FROM check_registrations WHERE next_due_ms < ?1
+                 OR (next_due_ms >= ?1 AND next_due_ms <= processed_at_ms
+                     AND next_due_ms < processed_at_ms - ?2)),
             (SELECT COUNT(*) FROM notifications WHERE status = 'pending'),
             (SELECT COUNT(*) FROM automation_executions WHERE status IN ('pending','in_flight')),
             (SELECT attempted_at_ms FROM notification_attempts ORDER BY id DESC LIMIT 1),
             (SELECT outcome FROM notification_attempts ORDER BY id DESC LIMIT 1)",
       overdue_before_ms,
+      now_ms - overdue_before_ms,
     )
     .Scan(
       &overdue_reports,

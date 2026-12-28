@@ -3,9 +3,28 @@ import "go:database/sql"
 import "go:errors"
 import "go:os"
 import "go:path/filepath"
+import "go:runtime"
+import "go:time"
 
 fn memory_queue() -> Result<mut Ref<sql.DB>, error> {
   open_fast_sqlite(MEMORY_DSN, |db| bind_queue(db, "nas", true))
+}
+
+#[test]
+fn queue_acceptance_syncs_the_rollback_journal_directory() -> Result<(), error> {
+  let (path, cleanup) = test_database_path("vigilo-queue-sync-")?
+  defer cleanup()
+  for connect in [open_queue, existing_queue] {
+    let mut db = connect(path, "nas")?
+    let mut mode = ""
+    let mut synchronous = 0
+    db.QueryRow("PRAGMA journal_mode").Scan(&mode)?
+    db.QueryRow("PRAGMA synchronous").Scan(&synchronous)?
+    db.Close()?
+    assert mode == "delete"
+    assert synchronous == 3
+  }
+  Ok(())
 }
 
 #[test]
@@ -102,6 +121,31 @@ fn canceled_flush_preserves_the_next_batch_final_attempt() -> Result<(), error> 
 }
 
 #[test]
+fn flush_keeps_a_completed_failure_when_cancellation_races_the_response() -> Result<(), error> {
+  let mut db = memory_queue()?
+  defer db.Close()
+  enqueue(db, "last try")?
+  let _ = db.Exec("UPDATE batches SET failures = ?", MAX_ATTEMPTS - 1)?
+  let offline = errors.New("results returned HTTP 503")
+  for failure in [context.Canceled, offline] {
+    let (ctx, cancel) = context.WithCancel(context.Background())
+    let assert Err(err) = flush_queue(db, ctx, FlushMode.Due, |_| {
+      cancel()
+      Err(failure).wrap_err("send")
+    })
+    assert errors.Is(err, failure)
+    let info = queue_status(db, None)?
+    assert info.queued == 1
+    if errors.Is(failure, context.Canceled) {
+      assert info.exhausted == 0
+    } else {
+      assert info.exhausted == 1
+    }
+  }
+  Ok(())
+}
+
+#[test]
 fn late_completions_report_superseded_claims() -> Result<(), error> {
   let ctx = context.Background()
   let (path, cleanup) = test_database_path("vigilo-reclaimed-")?
@@ -163,6 +207,26 @@ fn clock_rollback_cannot_restore_a_superseded_claim() -> Result<(), error> {
 }
 
 #[test]
+fn a_queue_cannot_adopt_an_empty_versioned_database() -> Result<(), error> {
+  let (path, cleanup) = test_database_path("vigilo-foreign-queue-")?
+  defer cleanup()
+  prepare_database(path)?
+  let mut other = sql.Open("sqlite", path)?
+  defer other.Close()
+  let _ = other.Exec("PRAGMA user_version = 2")?
+  if let Ok(queue) = open_queue(path, "nas") {
+    let _ = queue.Close()
+    return Err(errors.New("adopted unrelated versioned database"))
+  }
+  let mut marker = 0
+  let mut schema = 0
+  other.QueryRow("PRAGMA application_id").Scan(&marker)?
+  other.QueryRow("SELECT count(*) FROM sqlite_schema").Scan(&schema)?
+  assert marker == 0 && schema == 0
+  Ok(())
+}
+
+#[test]
 fn server_and_queue_require_separate_files() -> Result<(), error> {
   let dir = os.MkdirTemp("", "vigilo-databases-")?
   defer {
@@ -200,6 +264,45 @@ fn server_and_queue_require_separate_files() -> Result<(), error> {
 }
 
 #[test]
+fn enqueue_reports_why_it_was_refused_even_if_resumed() -> Result<(), error> {
+  let (path, cleanup) = test_database_path("vigilo-admission-")?
+  defer cleanup()
+  let mut db = open_queue(path, "nas")?
+  defer db.Close()
+  let mut writer = existing_queue(path, "nas")?
+  defer writer.Close()
+  let _ = queue_status(writer, Some(true))?
+
+  // block the producer on the writer, then queue resume for the same single
+  // connection. it will run as soon as enqueue releases that connection.
+  let mut barrier = writer.Begin()?
+  defer barrier.Rollback()
+  let deadline = time.Now().Add(2 * time.Second)
+  let saved = Channel.buffered<Result<(), error>>(1)
+  task {
+    saved.send(enqueue(db, "late"))
+  }
+  while db.Stats().InUse == 0 {
+    assert time.Now().Before(deadline)
+    runtime.Gosched()
+  }
+  let resumed = Channel.buffered<Result<QueueSummary, error>>(1)
+  task {
+    resumed.send(queue_status(db, Some(false)))
+  }
+  while db.Stats().WaitCount == 0 {
+    assert time.Now().Before(deadline)
+    runtime.Gosched()
+  }
+  barrier.Commit()?
+  let assert Some(Err(err)) = saved.receive()
+  let assert Some(Ok(after)) = resumed.receive()
+  assert !after.quiesced && after.queued == 0
+  assert err.Error().contains("quiesced")
+  enqueue(db, "next")
+}
+
+#[test]
 fn retry_deadlines_rejections_and_quiescence_survive_restart() -> Result<(), error> {
   let (path, cleanup) = test_database_path("vigilo-retry-")?
   defer cleanup()
@@ -214,15 +317,21 @@ fn retry_deadlines_rejections_and_quiescence_survive_restart() -> Result<(), err
     .is_err()
   assert retry_delay_ms(0) == 5000 && retry_delay_ms(1) == 10000 &&
   retry_delay_ms(31) == 300000
-  let info = queue_status(db, Some(true))?
+  let info = queue_status_at(db, Some(true), || 6249)?
   assert info.quiesced && !info.drained && info.next_attempt_ms == 6250
   db.Close()?
   let mut next = existing_queue(path, "nas")?
   defer next.Close()
   assert enqueue(next, "late").is_err()
   let assert None = claim(next, || 6249, true)?
+  let eligible = queue_status_at(next, None, || 6250)?
+  assert eligible.next_attempt_ms == 0
   let assert Some(second) = claim(next, || 6250, true)?
   assert second.payload == "bad"
+  let leased = queue_status_at(next, None, || second.lease - 1)?
+  assert leased.next_attempt_ms == second.lease
+  let expired = queue_status_at(next, None, || second.lease)?
+  assert expired.next_attempt_ms == 0
   second.finish(next, QueueCompletion.Rejected(409))?
   let assert Some(last) = claim(next, || 6251, true)?
   assert last.payload == "good"
@@ -295,6 +404,33 @@ fn retrying_a_rejection_cannot_overtake_a_live_claim() -> Result<(), error> {
   flush_queue(db, ctx, FlushMode.One, attempt)?
   let info = queue_status(db, None)?
   assert !called && info.queued == 1 && info.rejected == 1
+  Ok(())
+}
+
+#[test]
+fn retrying_a_held_head_fences_an_expired_later_claim() -> Result<(), error> {
+  let (path, cleanup) = test_database_path("vigilo-retry-head-")?
+  defer cleanup()
+  let mut db = open_queue(path, "nas")?
+  defer db.Close()
+  let mut other = open_queue(path, "nas")?
+  defer other.Close()
+  enqueue(db, "held")?
+  enqueue(db, "later")?
+  let assert Some(held) = claim(db, || 1000, true)?
+  held.finish(db, QueueCompletion.Rejected(409))?
+  let assert Some(later) = claim(db, || 1000, true)?
+  let mut delivered = Slice.new<string>()
+  let send = |body: string| -> Result<(), error> {
+    delivered = delivered.append(body)
+    if body == "held" {
+      let assert Err(err) = later.finish(db, QueueCompletion.Rejected(422))
+      assert err.Error().contains("superseded")
+    }
+    Ok(())
+  }
+  flush_queue(other, context.Background(), FlushMode.RetryExhausted, send)?
+  let assert ["held", "later"] = delivered
   Ok(())
 }
 

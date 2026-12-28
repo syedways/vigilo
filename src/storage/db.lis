@@ -1,5 +1,6 @@
 import "go:database/sql"
 import "go:errors"
+import "go:golang.org/x/sys/unix"
 import "go:io/fs"
 import "go:net/url"
 import "go:os"
@@ -14,6 +15,21 @@ pub const MIN_BUSY_TIMEOUT: time.Duration = time.Second
 
 pub fn open(path: string) -> Result<mut Ref<sql.DB>, error> {
   open_with_busy_timeout(path, DEFAULT_BUSY_TIMEOUT)
+}
+
+// startup reconciles every outstanding claim. keep ownership through worker
+// shutdown and close this descriptor only after SQLite has closed the database.
+pub fn lock_server(path: string) -> Result<mut Ref<os.File>, error> {
+  prepare_database(path)?
+  let mut owner = os.OpenFile(path, os.O_RDWR | unix.O_NOFOLLOW, 0)?
+  if let Err(err) = unix.Flock(owner.Fd() as int, unix.LOCK_EX | unix.LOCK_NB) {
+    let _ = owner.Close()
+    if errors.Is(err, unix.EWOULDBLOCK) {
+      return Err(errors.New("database is already in use by another server"))
+    }
+    return Err(err).wrap_err("lock server database")
+  }
+  Ok(owner)
 }
 
 pub fn open_with_busy_timeout(
@@ -55,9 +71,6 @@ fn connect(
   synchronous: Synchronous,
   busy_timeout: time.Duration,
 ) -> Result<mut Ref<sql.DB>, error> {
-  if !filepath.IsAbs(path) || strings.ContainsRune(path, '\0') {
-    return Err(errors.New("database path must be absolute and contain no NUL"))
-  }
   prepare_database(path)?
   let sync_pragma = match synchronous {
     Synchronous.Full => "_pragma=synchronous(FULL)",
@@ -89,6 +102,9 @@ fn connect(
 }
 
 fn prepare_database(path: string) -> Result<(), error> {
+  if !filepath.IsAbs(path) || strings.ContainsRune(path, '\0') {
+    return Err(errors.New("database path must be absolute and contain no NUL"))
+  }
   for suffix in ["-wal", "-shm", "-journal"] {
     match os.Lstat(f"{path}{suffix}") {
       Ok(info) => validate_database_file(info).wrap_err(f"SQLite {suffix} file")?,
@@ -126,25 +142,62 @@ fn initialize(db: mut Ref<sql.DB>) -> Result<(), error> {
 
 const SERVER_SCHEMA_VERSION = 9
 
+pub struct DatabaseSchema {
+  pub marker: int,
+  pub version: int,
+  pub empty: bool,
+}
+
+impl DatabaseSchema {
+  pub fn uninitialized(self) -> bool {
+    self.marker == 0 && self.version == 0 && self.empty
+  }
+}
+
+// each opener decides whether to initialize or resume under its writer lock.
+pub fn read_schema(tx: mut Ref<sql.Tx>) -> Result<DatabaseSchema, error> {
+  let mut schema = DatabaseSchema { .. }
+  tx
+    .QueryRow(
+      "SELECT application_id, user_version, NOT EXISTS(SELECT 1 FROM sqlite_schema)
+       FROM pragma_application_id, pragma_user_version",
+    )
+    .Scan(&schema.marker, &schema.version, &schema.empty)?
+  Ok(schema)
+}
+
 fn migrate(db: mut Ref<sql.DB>) -> Result<(), error> {
   let mut tx = db.Begin()?
   defer tx.Rollback()
-  let mut marker = 0
-  tx.QueryRow("PRAGMA application_id").Scan(&marker)?
+  let DatabaseSchema { marker, version, empty } = read_schema(tx)?
   if marker == QUEUE_APPLICATION_ID || marker == OLD_QUEUE_ID {
     return Err(errors.New("server storage cannot use a reporting queue"))
   }
   if marker != 0 { return Err(errors.New("expected a server database")) }
-  let mut version = 0
-  tx.QueryRow("PRAGMA user_version").Scan(&version)?
   if version < 0 { return Err(errors.New("invalid database schema version")) }
   if version > SERVER_SCHEMA_VERSION {
     return Err(errors.New("database schema is newer than this binary"))
   }
-  if version == SERVER_SCHEMA_VERSION { return tx.Commit() }
-
   if version == 0 {
+    if !empty {
+      return Err(errors.New("expected an empty or versioned server database"))
+    }
     create_history_schema(tx, "check_results")?
+  } else if version == SERVER_SCHEMA_VERSION {
+    // no migration will otherwise read the history table before switching to WAL.
+    let mut history = false
+    tx
+      .QueryRow(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'check_results')",
+      )
+      .Scan(&history)?
+    if !history { return Err(errors.New("expected a server database")) }
+    // resolve every history column without reading any stored samples.
+    let mut rows = tx.Query(
+      f"SELECT id, check_name, {SAMPLE_COLUMNS} FROM check_results LIMIT 0",
+    )?
+    rows.Close()?
+    return tx.Commit()
   } else {
     rebuild_history(tx, version)?
   }

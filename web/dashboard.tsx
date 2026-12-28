@@ -317,8 +317,9 @@ export function initDashboard(doc: Document = document, fetchFn: FetchPage = fet
     popstate() {
       if (groups.restoreFilters() && overview.isConnected) groups.render();
     },
-    tick(eff, nowMs) {
+    tick(eff) {
       if (!uptimeClock) return;
+      const nowMs = performance.now();
       if (eff !== "live") uptimeClock = freezeUptimeClock(uptimeClock, nowMs);
       uptimeEl.textContent = formatUptime(currentUptimeMs(uptimeClock, eff, nowMs));
     },
@@ -336,10 +337,14 @@ export function initDashboard(doc: Document = document, fetchFn: FetchPage = fet
       const [statusRes, firingRes, readinessRes] = await Promise.allSettled([
         load("/api/v1/status?view=summary", isStatus),
         load("/api/v1/incidents?state=firing&limit=3", isIncidents),
-        load("/api/v1/readiness", isReadiness, 403),
+        load("/api/v1/readiness", isReadiness, 403).then((result) => {
+          // losing access takes effect even if another request never settles.
+          if (!result && !signal.aborted) updateMonitor(null);
+          return result;
+        }),
       ]);
       signal.throwIfAborted();
-      if (readinessRes.status === "fulfilled") updateMonitor(readinessRes.value);
+      if (readinessRes.status === "fulfilled" && readinessRes.value) updateMonitor(readinessRes.value);
       if (statusRes.status === "rejected") throw statusRes.reason;
       if (firingRes.status === "rejected") throw firingRes.reason;
       const status = statusRes.value;
@@ -349,7 +354,7 @@ export function initDashboard(doc: Document = document, fetchFn: FetchPage = fet
       commitBindings(known, next);
       state.incidents = firing.incidents;
       state.server = status.server;
-      uptimeClock = syncUptimeClock(uptimeClock, status.server, Date.now());
+      uptimeClock = syncUptimeClock(uptimeClock, status.server, performance.now());
       state.checks = status.checks;
       state.agents = status.agents;
       updateView(Boolean(firing.next_cursor));

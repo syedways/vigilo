@@ -1,20 +1,22 @@
-/** @jsxRuntime automatic */
-/** @jsxImportSource preact */
-import { render, type ComponentChildren } from "preact";
+/** @jsxRuntime classic */
+/** @jsx h */
+/** @jsxFrag Fragment */
+import { h, Fragment, render, type ComponentChildren } from "preact";
 import { localTime, relativeTime } from "./time";
 
 export { render };
 
 export function Stamp({ ms }: { ms: number | null }) {
   if (ms === null) return "—";
+  const label = localTime(ms);
   return (
     <details class="stamp">
       <summary>
-        <time dateTime={new Date(ms).toISOString()} title={localTime(ms)} data-relative={ms}>
+        <time dateTime={new Date(ms).toISOString()} title={label} data-relative={ms}>
           {relativeTime(ms)}
         </time>
       </summary>
-      <small>{localTime(ms)}</small>
+      <small>{label}</small>
     </details>
   );
 }

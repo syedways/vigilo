@@ -354,6 +354,8 @@ fn queued_request_cannot_rewind_a_committed_scan() -> Result<(), error> {
   let state = job_state(db, job)?
   assert state.received_at_ms == Some(received)
   assert state.overdue.reason() == Some("missing_report")
+  // a read after a clock correction must agree with the processed deadline.
+  assert state.freshness(job.deadlines, received).missing
   step_jobs(db, [job], START_MS + 1001)?
   let current = check_state(db, job.id)?
   assert current == opened
@@ -450,6 +452,33 @@ fn observer_spaces_late_reminders_and_retires_interrupted_delivery() -> Result<(
   assert recovery.event_kind == EventKind.Recover
   record_notification_attempt(db, ctx, sent_attempt(recovery.id, retry + 2, 1))?
   let assert None = claim_due_notification(db, ctx, next + interval)?
+  Ok(())
+}
+
+#[test]
+fn reminders_wait_for_the_last_result_of_a_recovering_batch() -> Result<(), error> {
+  let ctx = context.Background()
+  let job = Job {
+    policy: IncidentPolicy {
+      recovery_threshold: 2,
+      ..single_policy(Some(1000)),
+    },
+    dispatch: job_dispatch([EventKind.Reminder], 0),
+    ..expected_job("daily", Some(8000), None),
+  }
+  let mut db = registered_db([job])?
+  defer db.Close()
+  step_jobs(db, [completed_job(job, "bad", START_MS, "failure")], START_MS)?
+  let due = START_MS + 1000
+  let batch = same_check([
+    completed_job(job, "ok", due - 1, "success"),
+    completed_job(job, "back", due, "success"),
+  ])
+  step_jobs(db, batch, due)?
+  let current = check_state(db, job.id)?
+  let assert IncidentPhase.Recovered(_) = current.phase
+  let page = read_notification_page(db, ctx, ActionQuery { limit: 10, .. })?
+  assert page.items.is_empty()
   Ok(())
 }
 

@@ -59,7 +59,7 @@ describe("Monitoring responses", () => {
     ...policy, interval_ms: 1000, timeout_ms: 2, expected_status: null, follow_redirects: null,
   } satisfies CheckDetail;
   const snapshot = { captured_at_ms: 10, server, checks: [tcp], agents: [] } satisfies StatusSnapshot;
-  const history = (item: unknown) => historyFor("db")({ samples: [item], next_cursor: null });
+  const history = (item: unknown) => historyFor("db")({ samples: [item], next_cursor: null, retained_since_ms: 0 });
 
   it("validates thresholds, dependencies and the bounds on probe times and statuses", () => {
     expect(history(sample)).toBe(true);
@@ -184,7 +184,10 @@ describe("Monitoring responses", () => {
       expect(isStatus({ ...snapshot, agents: [{ name: id, last_contact_ms: null, online: false }] })).toBe(false);
     }
     for (const next_cursor of ["", "\ud800"]) {
-      expect(historyFor("db")({ samples: [sample], next_cursor })).toBe(false);
+      expect(historyFor("db")({ samples: [sample], next_cursor, retained_since_ms: 0 })).toBe(false);
+    }
+    for (const retained_since_ms of [undefined, sample.checked_at_ms + 1]) {
+      expect(historyFor("db")({ samples: [sample], next_cursor: null, retained_since_ms })).toBe(false);
     }
     for (const key of ["stale", "latest", "group", "link", "name"]) {
       const incomplete = { ...tcp };
@@ -326,9 +329,8 @@ describe("Live status", () => {
     expect([0, 1, 2, 3, 4, 5].map(nextBackoffMs)).toEqual([
       5_000, 10_000, 20_000, 40_000, 60_000, 60_000,
     ]);
-    const live = { paused: false, conn: "live", sinceMs: 1000 } as const;
-    expect(deriveConnectionState({ ...live, nowMs: 31_000 })).toBe("live");
-    expect(deriveConnectionState({ ...live, nowMs: 31_001 })).toBe("stale");
+    expect(deriveConnectionState("live", false, 30_000)).toBe("live");
+    expect(deriveConnectionState("live", false, 30_001)).toBe("stale");
     expect(selectStatusMessage("stale", 0).banner).toContain("fresh data");
   });
 });

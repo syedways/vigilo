@@ -57,14 +57,19 @@ For one machine, [get the agent](api.ref:api:getAgent) and compare
 2. For a reported check such as `backup`, [inspect its source](api.ref:api:getSource).
    Compare `observed_at_ms` (completion) with `last_report_at_ms` (receipt)
    to identify late delivery. Compare the deadlines with the configured
-   `report_within_ms` and `success_within_ms` windows.
+   `report_within_ms` and `success_within_ms` windows. If the server clock
+   moves backwards, deadline evaluation uses the later of the current
+   time and the check’s last committed `processed_at_ms`.
 3. [List incidents](api.ref:api:listIncidents) with `check=homepage`.
    Use an incident ID to get the [incident](api.ref:api:getIncident) and
    its [transitions](api.ref:api:listIncidentTransitions).
 4. For incident 7, request
    `GET /api/v1/notifications?incident=7`. Use a [notification](api.ref:api:listNotifications)
    ID to read its [status](api.ref:api:getNotification) and
-   [attempts](api.ref:api:listNotificationAttempts). For an automation,
+   [attempts](api.ref:api:listNotificationAttempts). Each attempts page
+   includes the `notification` from the same database snapshot. If you cache
+   a notification, check that the incident, check, event and destination
+   still match before displaying its attempts. For an automation,
    inspect the [execution](api.ref:api:getAutomation) before intervening.
 
 In [history](api.ref:api:getCheckHistory), `result` holds the
@@ -110,8 +115,12 @@ Pass each `next_cursor` as a URL-encoded `cursor` to the same endpoint
 with the same filters. Stop when `next_cursor` is null. Refresh the first
 page to see new records. Older samples can expire between requests.
 
-A configured check with no retained samples returns
-`{"samples":[],"next_cursor":null}`. An unknown check returns `404`.
+Each check history page includes `retained_since_ms`. Drop any cached
+samples with `checked_at_ms` below that cutoff. When two requests overlap,
+use the later cutoff regardless of arrival order. When the refreshed first
+page has a null cursor, it replaces the entire cached history. A configured
+check with no retained samples returns an empty `samples` list and a null
+cursor. An unknown check returns `404`.
 
 ### Example client
 

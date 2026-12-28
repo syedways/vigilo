@@ -9,6 +9,11 @@ tokens, existing source credentials and maintenance silences together.
 The server keeps its previous access settings and silences if any part
 of the reload fails.
 
+Each incoming report uses the credentials and silence rules in effect when
+the request began. A deadline scan also uses one set of silence rules for
+all the checks it processes. A reload takes effect on the next request or
+scan.
+
 ## Validate and apply
 
 On the server, validate the same file the running process uses. Replace
@@ -39,7 +44,7 @@ Restart after changing any of the following.
 
 - Listener, TLS, certificates, authentication mode, storage or readiness
   settings.
-- Checks, incident policy, agent membership or offline thresholds, source
+- Checks, startup grace, probe concurrency, incident policy, agent membership or offline thresholds, source
   membership or outbound server heartbeat.
 - Action settings, [notifications](/notify/first-notification/) or
   [automations](/notify/automations/).

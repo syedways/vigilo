@@ -16,6 +16,8 @@ import {
   type Notification,
   type Result,
   type Snapshot,
+  invalidSnapshot,
+  notificationKey,
   query,
   readAttempts,
   snapshot,
@@ -150,20 +152,16 @@ function actionStatus(item: Action) {
   );
 }
 
-function identityOf(n: Notification) {
-  return [n.incident_id, n.destination, n.destination_kind, n.event_kind, n.created_at_ms, n.max_attempts].join(":");
-}
-
 // the same numeric id may identify a different incident after a database change
 function validateOwners(host: Element, { data: { detail }, visible }: Awaited<ReturnType<typeof snapshot>>) {
   for (const row of detail?.notifications ?? []) {
     const prior = host.querySelector<HTMLElement>(`[data-owner="notification:${row.id}"]`)?.dataset.notification;
-    if (prior && prior !== identityOf(row)) throw new Error("Notification changed");
+    if (prior && prior !== notificationKey(row)) invalidSnapshot();
   }
   for (const node of host.querySelectorAll<HTMLElement>("[data-parent]")) {
     const key = node.dataset.parent!;
     const current = visible.get(Number(key.split(":")[0]));
-    if (current && key !== parentKey(current)) throw new Error("Incident changed");
+    if (current && key !== parentKey(current)) invalidSnapshot();
   }
 }
 
@@ -322,7 +320,6 @@ export function initIncidents(doc: Document = document, fetchFn: FetchPage = fet
     </div>
   );
   const retry = <p role="status">Select Refresh to retry.</p>;
-  let pending: AbortSignal | undefined;
 
   const navigate = (target?: string, focus = "incident-list") => {
     if (target) win.history.pushState(null, "", target);
@@ -446,7 +443,7 @@ export function initIncidents(doc: Document = document, fetchFn: FetchPage = fet
             <article
               class="event"
               data-owner={"notification:" + n.id}
-              data-notification={identityOf(n)}
+              data-notification={notificationKey(n)}
               data-attention={n.status === "failed" || (n.attempt_count > 0 && n.status !== "sent")}>
               <div>
                 <strong>{n.destination}</strong> <span>{label(n.destination_kind)}</span>{" "}
@@ -614,9 +611,9 @@ export function initIncidents(doc: Document = document, fetchFn: FetchPage = fet
 
   const live = startLive(doc, fetchFn, {
     popstate: () => navigate(),
-    tick(state, now) {
+    tick(state, now, refreshing) {
       if (state === "live") updateDuration(now);
-      if (loading.isConnected && (!pending || pending.aborted)) loading.replaceWith(retry);
+      if (loading.isConnected && !refreshing) loading.replaceWith(retry);
     },
     unauthorized() {
       closeAttempts();
@@ -625,7 +622,6 @@ export function initIncidents(doc: Document = document, fetchFn: FetchPage = fet
     },
     async update(load, signal) {
       if (retry.isConnected) retry.replaceWith(loading);
-      pending = signal;
       let data: Snapshot;
       try {
         const result = await snapshot(load, params, pinned);
@@ -635,8 +631,6 @@ export function initIncidents(doc: Document = document, fetchFn: FetchPage = fet
       } catch (error) {
         if (!signal.aborted) blockAttempts(true);
         throw error;
-      } finally {
-        if (pending === signal) pending = undefined;
       }
       blockAttempts(false);
       const next = JSON.stringify([params.toString(), data]);

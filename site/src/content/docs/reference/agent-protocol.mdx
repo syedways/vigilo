@@ -15,8 +15,9 @@ credentials.
 
 ## Agent heartbeat
 
-`POST /api/v1/report/heartbeat` accepts a JSON body of up to 1 KiB with the
-configured machine name, such as `{"name":"web-01"}`. Send the machine's token
+`POST /api/v1/report/heartbeat` accepts one JSON object of up to 1 KiB with
+exactly one `name` field, such as `{"name":"web-01"}`. Duplicate fields
+are invalid, even when their values match. Send the machine's token
 in the `Authorization: Bearer <token>` header. Vigilo uses the server’s clock to record
 contact times. Vigilo can acknowledge retries less than 500 milliseconds after
 the same agent’s recorded contact without updating the timestamp again.
@@ -178,7 +179,9 @@ For local observations, the seven-day window for history and retry detection
 starts at `observed_at_ms`. The server acknowledges older observations without
 recording them or using them to update health.
 
-Expired samples disappear from history immediately. SQLite cleanup runs in
+Expired samples disappear from history immediately. Once a check has
+processed an expiration, setting the clock back cannot bring the observation
+back into its history. SQLite cleanup runs in
 batches, oldest first. Saving a probe result, accepting a batch of named
 results or evaluating a reported check’s deadlines removes up to 4,096
 expired samples per transaction. The last two operations also remove up to

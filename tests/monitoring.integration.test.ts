@@ -148,7 +148,11 @@ it("reads monitoring data through the published contract across inserts and rest
     const results = db.query("SELECT id FROM check_results");
     await waitUntil(() => results.all().length === 2, "both initial probes", 1_000);
     db.run("DELETE FROM check_results");
-    expect(await read(history)).toEqual({ samples: [], next_cursor: null });
+    const empty: HistoryPage = await read(history);
+    expect(empty).toEqual({ samples: [], next_cursor: null, retained_since_ms: expect.any(Number) });
+    const week = 7 * 86_400_000;
+    expect(empty.retained_since_ms).toBeGreaterThanOrEqual(start - week);
+    expect(empty.retained_since_ms).toBeLessThanOrEqual(Date.now() - week);
     const pendingChecks = [
       { id: "api", name: "api", kind: "http", group: null, link: null, stale: false, latest: null },
       { id: "web", name: "web", kind: "tcp", group: null, link: null, stale: false, latest: null },
