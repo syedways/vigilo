@@ -10,12 +10,14 @@ async function dependencies(...entries: string[]) {
     metafile: true,
   });
   if (!metafile) throw new Error("Missing dashboard dependency graph");
-  return Object.keys(metafile.inputs).map(path => relative(web, path));
+  const inputs = Object.keys(metafile.inputs).map(path => relative(web, path));
+  expect(inputs).toEqual(expect.arrayContaining(entries));
+  return inputs;
 }
 
 it("keeps monitoring data and request logic independent of rendering", async () => {
   const inputs = await dependencies(
-    "model.ts", "source.ts", "history.ts", "incident-api.ts", "readiness.ts", "connection.ts",
+    "model.ts", "source.ts", "history.ts", "check-api.ts", "incident-api.ts", "readiness.ts", "connection.ts",
   );
   expect(inputs.filter(file => /\.tsx$|^(dom|selection)\.ts$|\/preact\//.test(file))).toEqual([]);
 });

@@ -1,4 +1,4 @@
-import type { Load } from "./live";
+import type { Load } from "./connection";
 import { type Incident, parentKey, isIncident, isIncidents, evidenceFields } from "./incident";
 import {
   type Decoded,

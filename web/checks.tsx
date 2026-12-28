@@ -5,7 +5,9 @@ import { localizeTimes } from "./time";
 import { chartFocus, CheckDetailPanel, historyKey, rememberInspection } from "./charts";
 import { mountPage, setFilter, viewParams } from "./controls";
 import { inventory } from "./inventory";
-import { type FetchPage, startLive } from "./live";
+import { readChecks, readOlderHistory } from "./check-api";
+import { startLive } from "./live";
+import type { FetchPage } from "./connection";
 import { h } from "./dom";
 import {
   type CheckDetail,
@@ -18,9 +20,6 @@ import {
   type HistoryFilter,
   type HistoryPage,
   type Sample,
-  isDetail,
-  historyFor,
-  isStatus,
   formatTlsExpiry,
 } from "./model";
 import { MAX_HISTORY_SAMPLES, mergeHistorySamples } from "./history";
@@ -183,11 +182,7 @@ export function initChecks(doc: Document = document, fetchFn: FetchPage = fetch)
     const { signal } = page;
     updateView();
     try {
-      const path = `/api/v1/checks/${encodeURIComponent(previous.id)}/history?limit=100`;
-      const older = await live.loader(signal)(
-        path + "&cursor=" + encodeURIComponent(previous.cursor),
-        historyFor(previous.id),
-      );
+      const older = await readOlderHistory(live.loader(signal), previous.id, previous.cursor);
       signal.throwIfAborted();
       // a poll can advance the first page while its cursor is in flight
       const current = state.selection;
@@ -230,12 +225,7 @@ export function initChecks(doc: Document = document, fetchFn: FetchPage = fetch)
     },
     async update(load, signal) {
       const target = state.selection.id;
-      const path = `/api/v1/checks/${encodeURIComponent(target)}`;
-      const [status, detail, history] = await Promise.all([
-        load("/api/v1/status?view=summary", isStatus),
-        target ? load(path, (body): body is CheckDetail => isDetail(body) && body.id === target, 404) : null,
-        target ? load(path + "/history?limit=100", historyFor(target), 404) : null,
-      ]);
+      const [status, detail, history] = await readChecks(load, target);
       signal.throwIfAborted();
       const next = prepareBindings(known, status.checks);
       if (detail && history) {

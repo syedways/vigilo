@@ -514,6 +514,8 @@ export function isDetail(value: unknown): value is CheckDetail {
   );
 }
 
+export const HISTORY_PAGE_SIZE = 100;
+
 export function historyFor(id: string) {
   return (value: unknown): value is HistoryPage => {
     // a single page cannot span a run id's expiration and reuse.
@@ -521,7 +523,7 @@ export function historyFor(id: string) {
     return (
       record(value) &&
       Array.isArray(value.samples) &&
-      value.samples.length <= 100 &&
+      value.samples.length <= HISTORY_PAGE_SIZE &&
       value.samples.every(
         (sample) => isSample(sample, id) && (!sample.result || addRun(runs, sample.result.run_id, sample.result)),
       ) &&

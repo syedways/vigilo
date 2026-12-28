@@ -4,7 +4,9 @@ import { Table, Stamp, render as draw } from "./tables";
 import { rememberInventory } from "./selection";
 import { localizeTimes } from "./time";
 import { listFilters, mountPage } from "./controls";
-import { type FetchPage, startLive } from "./live";
+import { readSummary } from "./check-api";
+import { startLive } from "./live";
+import type { FetchPage } from "./connection";
 import {
   type AgentFilter,
   type AgentInfo,
@@ -13,7 +15,6 @@ import {
   agentCounts,
   agentStatus,
   filterAgents,
-  isStatus,
 } from "./model";
 
 export function initAgents(doc: Document = document, fetchFn: FetchPage = fetch) {
@@ -95,7 +96,7 @@ export function initAgents(doc: Document = document, fetchFn: FetchPage = fetch)
   return startLive(doc, fetchFn, {
     popstate,
     async update(load, signal) {
-      const status = await load("/api/v1/status?view=summary", isStatus);
+      const status = await readSummary(load);
       signal.throwIfAborted();
       const previous = !mounted && rememberInventory(main, "#agent-search");
       if (!mounted) {

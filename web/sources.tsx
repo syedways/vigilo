@@ -3,7 +3,8 @@
 import { Table, Stamp, render as draw } from "./tables";
 import { listFilters } from "./controls";
 import { rememberInventory } from "./selection";
-import { type FetchPage, startLive } from "./live";
+import { startLive } from "./live";
+import type { FetchPage } from "./connection";
 import type { Report } from "./report";
 import { type ExpectedCheck, type Source, type SourceFilter, isSources, needsAttention, sourceRows } from "./source";
 import { localizeTimes } from "./time";

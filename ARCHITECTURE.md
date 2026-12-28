@@ -42,7 +42,7 @@ import cycles.
 | Incidents and actions | [Incident processing](src/storage/incidents.lis) and [dispatch](src/storage/actions.lis) persist transitions and intended effects. | The [action worker](src/server/actions.lis) claims work and records outcomes. Keep notification retry and automation recovery rules distinct. Reading actions cannot trigger delivery. |
 | Monitor progress | [Readiness](src/server/readiness.lis) samples storage and tracks evaluation and probe deadlines in memory. | Requests read published progress. The [observer sender](src/server/observer.lis) cannot turn one sample into repeated evidence. |
 | Local checks and delivery | The [supervisor](src/isolation/supervisor.lis) reconciles the [journal](src/execution/journal.lis) before admitting a new run. Retired run, unit and task-trigger identities stay reserved. | The [outbox](src/execution/outbox.lis) and [reporting queue](src/storage/queue.lis) retain pending evidence. Retrying delivery must never rerun the check. |
-| Browser session | [Live polling](web/live.tsx) owns requests, cancellation and refresh timing. Each page owns its view and navigation. | [Connection policy](web/connection.ts) computes backoff and freshness. Validate payloads and identity bindings before updating the view. Preserve [selection and focus](web/selection.ts) across refreshes. |
+| Browser session | [Live polling](web/live.tsx) owns cancellation and refresh timing. Each page owns its view and navigation. | [Connection policy](web/connection.ts) checks responses and computes backoff and freshness. Validate payloads and identity bindings before updating the view. Preserve [selection and focus](web/selection.ts) across refreshes. |
 
 ## Design decisions
 
@@ -59,6 +59,26 @@ into [embedded assets](assets). Shared controls and [styles](web/styles.css)
 belong to the dashboard. The [documentation site](site/CONTRIBUTING.md)
 has a separate build and theme. It consumes the published API and tested
 examples without adding a runtime dependency to the monitor.
+
+### Keep browser reads independent of rendering
+
+The [loader](web/connection.ts) checks cancellation before and after I/O.
+On a readiness 403, Overview clears protected diagnostics and keeps
+showing checks. The [Checks requests](web/check-api.ts) let a poll
+distinguish removal from a failed read. Following a history cursor
+requires a page. The [history merge](web/history.ts) has a separate
+limit for samples retained across pages.
+
+[Check summaries](web/model.ts), [source snapshots](web/source.ts) and
+[incident reads](web/incident-api.ts) validate data before a page commits
+it. [Report evidence](web/report.ts) has the same rules in detail,
+history and Sources. Count stale checks separately from their last
+outcomes. A failed check can also be stale.
+
+The [browser dependency test](tests/web/architecture.test.ts) follows
+runtime imports. Keep views out of data and request code. Tables share
+[selection and focus](web/selection.ts) without importing another page's
+inventory.
 
 ### Keep execution separate from reporting
 
