@@ -632,6 +632,19 @@ fn reporting_names_fit_the_heartbeat_body() {
 }
 
 #[test]
+fn incident_defaults_are_validated_without_checks() {
+  let no_checks = "[server]\nauth = 'none'\n[server.incidents]\n"
+  let assert Ok(Config.Server(empty)) = parse(
+    f"{no_checks}failure_threshold = 1".bytes(),
+  )
+  assert empty.checks.is_empty()
+  let assert Err(err) = parse(f"{no_checks}failure_threshold = 0".bytes())
+  assert err
+    .Error()
+    .contains("server.incidents.failure_threshold must be between")
+}
+
+#[test]
 fn incident_defaults_silences_and_scoped_readers_parse_strictly() {
   let valid = "[server]
   auth = 'none'
@@ -657,9 +670,10 @@ fn incident_defaults_silences_and_scoped_readers_parse_strictly() {
   scopes = ['monitoring', 'incidents']
   revoked = false"
   let assert Ok(Config.Server(settings)) = parse(valid.bytes())
-  assert settings.incidents.failure_threshold == 4
-  assert settings.incidents.recovery_threshold == 3
-  assert settings.incidents.reminder_interval == Some(15 * time.Minute)
+  let assert Some(gw) = settings.checks.get("gw")
+  assert gw.incident.failure_threshold == 4
+  assert gw.incident.recovery_threshold == 3
+  assert gw.incident.reminder_interval == Some(15 * time.Minute)
   let assert Some(api) = settings.checks.get("api")
   assert api.incident.failure_threshold == 2
   assert api.incident.recovery_threshold == 3
@@ -678,7 +692,7 @@ fn incident_defaults_silences_and_scoped_readers_parse_strictly() {
   assert !ops.tokens.revoked
 
   for invalid in [
-    "[server]\nauth = 'none'\n[server.incidents]\nfailure_threshold = 0",
+    "[server]\nauth = 'none'\n[server.checks.a]\naddress = '127.0.0.1:1'\nrecovery_threshold = 0",
     "[server]\nauth = 'none'\n[server.checks.a]\naddress = '127.0.0.1:1'\ndepends_on = ['missing']",
     "[server]\nauth = 'none'\n[server.checks.a]\naddress = '127.0.0.1:1'\ndepends_on = ['a']",
     "[server]\nauth = 'none'\n[server.silences.bad]\nstarts_at = '2026-12-16T12:00:00Z'\nends_at = '2026-12-16T10:00:00Z'",

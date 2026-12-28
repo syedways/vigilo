@@ -78,7 +78,7 @@ fn incident_policy_dependencies_silences_and_scopes_validate() -> Result<(), err
   let gateway = CheckSpec { address: Some("127.0.0.1:1"), .. }
   let api = CheckSpec {
     url: Some("https://example.test/"),
-    reminder_interval: Some("0s"),
+    incident: IncidentSpec { reminder_interval: Some("0s"), .. },
     depends_on: Some(["gateway"]),
     ..,
   }

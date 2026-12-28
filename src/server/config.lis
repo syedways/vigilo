@@ -242,7 +242,6 @@ pub struct Config {
   pub startup_grace: time.Duration,
   pub max_concurrent_probes: int,
   pub readiness: ReadinessSettings,
-  pub incidents: IncidentSettings,
   pub actions: ActionSettings,
   pub heartbeat: Option<Heartbeat>,
   pub readers: Map<string, ReaderConfig>,
@@ -324,9 +323,7 @@ pub struct CheckSpec {
   pub timeout: Option<string>,
   pub expected_status: Option<Slice<int>>,
   pub follow_redirects: Option<bool>,
-  pub failure_threshold: Option<int>,
-  pub recovery_threshold: Option<int>,
-  pub reminder_interval: Option<string>,
+  pub incident: IncidentSpec,
   pub depends_on: Option<Slice<string>>,
 }
 
@@ -427,13 +424,11 @@ pub fn parse_check(
     let timeout = timeout_rule.parse(spec.timeout, "timeout")?
     (parse_probe(spec)?, timeout)
   }
-  let inc_spec = IncidentSpec {
-    failure_threshold: spec.failure_threshold,
-    recovery_threshold: spec.recovery_threshold,
-    reminder_interval: spec.reminder_interval,
-  }
-  let prefix = f"check {id} "
-  let incident = parse_incident_settings(inc_spec, prefix, defaults)?
+  let incident = parse_incident_settings(
+    spec.incident,
+    f"check {id} ",
+    defaults,
+  )?
   let depends_on = parse_depends_on(id, spec.depends_on)?
   Ok(
     Check {
