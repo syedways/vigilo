@@ -151,7 +151,7 @@ const deprecationHtml = page.deprecated
               href={withBase("/reference/monitoring-api/", import.meta.env.BASE_URL)}
             >
               <Icon name="ph:key" class="w-3.5 h-3.5" />
-              Authentication and examples
+              API guide &amp; examples
             </a>
             <span aria-hidden="true" data-slot="page-actions-separator" class="hidden select-none text-muted-foreground/40 sm:inline">|</span>
             <a
@@ -160,7 +160,7 @@ const deprecationHtml = page.deprecated
               download
             >
               <Icon name="ph:download-simple" class="w-3.5 h-3.5" />
-              Download OpenAPI
+              Download OpenAPI spec
             </a>
           </>
         )}
@@ -272,7 +272,7 @@ const deprecationHtml = page.deprecated
 
       {page.responses.length > 0 && (
         <section class="scroll-mt-[calc(var(--nb-header-height)+1.5rem)]" data-api-responses>
-          <h2 id="responses" class="fl-title mb-3 scroll-mt-[calc(var(--nb-header-height)+1.5rem)]">Returns</h2>
+          <h2 id="responses" class="fl-title mb-3 scroll-mt-[calc(var(--nb-header-height)+1.5rem)]">Responses</h2>
           <div class="flex flex-col gap-6">
             {page.responses.map((r) => {
               // Error responses start closed so the success shape leads; a
@@ -288,7 +288,7 @@ const deprecationHtml = page.deprecated
               const bodyDescription = collapsed && inline === undefined ? r.descriptionHtml : undefined;
               return (
               <Response id={r.anchor} class="group/response scroll-mt-[calc(var(--nb-header-height)+1.5rem)]">
-                {/* The status is the response's heading (h3, under the Returns h2);
+                {/* The status is the response's heading (h3, under the Responses h2);
                     the JSON badge on the body list marks it, so no "Body" label is
                     needed. Description sits inline as a sibling, not inside the h3. */}
                 <Head

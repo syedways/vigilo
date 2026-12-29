@@ -1,6 +1,6 @@
 ---
 title: Server configuration
-description: Look up TOML keys, defaults and constraints for the server and their NixOS equivalents.
+description: Look up TOML keys, defaults, and constraints for the server and their NixOS equivalents.
 aiGenerated: true
 ---
 
@@ -160,9 +160,9 @@ to initialize a nonempty database without a schema version. A current
 server database must contain its check history and registration tables
 with the expected columns.
 
-On startup, Vigilo upgrades the server database to schema 13. This adds
-a retention clock to check registrations and prevents reuse of history
-IDs after samples expire. The upgrade clears obsolete cooldown links on
+Vigilo upgrades older server databases automatically on startup. The
+upgrade tracks the history cutoff for each check, prevents reuse of
+history IDs after samples expire, and clears obsolete cooldown links on
 finished notifications. Every `down` result must have a failure reason.
 Older binaries reject the upgraded database. Restart check history
 pagination at the first page after upgrading.
@@ -204,7 +204,7 @@ For versions 1 through 12, allow time and extra disk space to rebuild
 the history table and its indexes in one transaction. Budget for the
 working database, its journal or WAL, the saved backup and a fresh
 restore alongside the upgraded database. After a long outage,
-[cleanup runs in batches](/reference/agent-protocol/#local-observations).
+[cleanup runs in batches](/reference/agent-protocol/#local-retention).
 SQLite can reuse freed pages without shrinking the database file.
 
 To roll back, stop the new server and preserve its state separately. Restore
@@ -329,7 +329,9 @@ on startup and when accepting results.
 Give [scheduled restore drills](/monitor/jobs/#verify-a-scheduled-restore)
 a separate check so backups cannot advance the last verified restore time.
 
-### Expect local observations
+<div id="expect-local-observations" class="scroll-mt-32" />
+
+### Receive local check results
 
 Register a [local check](/reference/local-checks/) with its collector type.
 The source decides what to inspect. Keep filesystem paths and unit names off
@@ -350,7 +352,7 @@ recovery_threshold = 2
 Three consecutive unhealthy or unavailable reports open an incident. Two
 fresh healthy results recover it. An unavailable collector can still report on time. Five minutes
 without a report fires immediately. See the
-[local reporting protocol](/reference/agent-protocol/#local-observations)
+[local reporting protocol](/reference/agent-protocol/#local-check-results)
 for evidence, retries and retention.
 
 ### Link a guest to service checks
@@ -526,8 +528,8 @@ alert_policy = "contact"
 
 ### Measurement thresholds
 
-Choose an integer gauge from the [local check’s collector](#expect-local-observations).
-Use the raw [reported units](/reference/agent-protocol/#local-observations)
+Choose an integer gauge from the [local check’s collector](#receive-local-check-results).
+Use the raw [reported units](/reference/agent-protocol/#local-check-results)
 even when the resource API scales the value for display. For example,
 `80000` on `temperature_millicelsius` means 80 °C.
 
@@ -668,7 +670,7 @@ Use HTTPS for any request carrying a secret.
 
 | Key | Default | Accepted values |
 | --- | --- | --- |
-| `server.automations.<id>.kind` | `"http_get"` | Failure-only automation kind (`"http_get"`). |
+| `server.automations.<id>.kind` | `"http_get"` | Send an HTTP GET request when an incident opens. |
 | `server.automations.<id>.checks` | Required | Non-empty list of configured check IDs allowed to trigger this automation. |
 | `server.automations.<id>.url` | Required | HTTP or HTTPS target URL without credentials or a fragment. |
 | `server.automations.<id>.header_secrets.<k>` | `{}` | Secret HTTP header table (`value_file` or `value_credential` plus optional `prefix`). |
@@ -824,5 +826,6 @@ With `server.actions.dry_run` enabled the command sends nothing. Otherwise
 it sends one request with `X-Vigilo-Test: true` and a unique event ID. A
 POST or PUT webhook receives `event = "test"` and `event_id`. A GET has no body.
 The ntfy title is `[TEST] Vigilo`. The command never triggers automations,
-creates incidents, reads history or schedules retries. A reader token
-with the `actions` scope only grants access to monitoring reads.
+creates incidents, reads history, or schedules retries. Reader tokens grant
+read access to monitoring data. Even with the `actions` scope, a reader
+can't send a test notification.
