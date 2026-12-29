@@ -1,7 +1,7 @@
 /** @jsxRuntime classic */
 /** @jsx h */
 import { type Child, h } from "./dom";
-import { shortTime } from "./time";
+export { rowToggle } from "./disclosure";
 
 export function viewParams(doc: Document) {
   return new URLSearchParams(doc.defaultView?.location.search);
@@ -39,19 +39,30 @@ export function limitList(
   key: string,
   keepVisible: ReadonlySet<string>,
   newestLast = false,
+  visibilityChanged?: () => void,
 ) {
   if (list.children.length <= 10) return;
-  const rows = Array.from(list.children);
-  const extra = newestLast ? rows.slice(0, -10) : rows.slice(10);
-  if (keepVisible.size && extra.some((item) => keepVisible.has(item.getAttribute("data-owner") ?? "")))
+  function extraRows() {
+    const rows = Array.from(list.children);
+    return newestLast ? rows.slice(0, -10) : rows.slice(10);
+  }
+  if (keepVisible.size && extraRows().some((item) => keepVisible.has(item.getAttribute("data-owner") ?? "")))
     expanded.add(key);
   const button = (
     <button type="button" class="show-more" id={"more-" + encodeURIComponent(key)} data-focus={"more:" + key} />
   );
 
   function update() {
+    const extra = extraRows();
+    if (!extra.length) {
+      button.remove();
+      return;
+    }
+    if (!button.parentNode) (list.closest(".table-scroll") ?? list).after(button);
     const open = expanded.has(key);
-    const hiddenAlerts = extra.filter((item) => item.matches("[data-attention],:has([data-attempt-error])")).length;
+    const hiddenAlerts = extra.filter(
+      (item) => item.hasAttribute("data-attention") || item.querySelector("[data-attempt-error]"),
+    ).length;
     for (const item of extra) item.toggleAttribute("hidden", !open);
     button.textContent = open
       ? "Show less"
@@ -62,12 +73,15 @@ export function limitList(
   }
   list.addEventListener("attemptstatus", update);
   button.addEventListener("click", () => {
-    if (expanded.has(key)) expanded.delete(key);
-    else expanded.add(key);
+    if (expanded.has(key)) {
+      if (list.contains(document.activeElement)) button.focus({ preventScroll: true });
+      expanded.delete(key);
+    } else expanded.add(key);
     update();
+    visibilityChanged?.();
   });
   update();
-  (list.closest(".table-scroll") ?? list).after(button);
+  return update;
 }
 
 type FilterOption<T extends string> = [value: T, label: string, count?: HTMLElement];
@@ -100,35 +114,19 @@ export function ToggleGroup<T extends string>(props: {
   );
 }
 
-// Keep the full date and UTC offset available on touch and keyboard, without
-// introducing an extra focus stop for each sample in a long history.
-export function expandRow(button: Element | null | undefined, expanded = true) {
-  if (!button) return;
-  button.setAttribute("aria-expanded", String(expanded));
-  for (const stamp of button.closest("tr")?.querySelectorAll<HTMLTimeElement>("time:not([data-relative])") ?? []) {
-    const text = expanded ? stamp.title : shortTime(Date.parse(stamp.dateTime));
-    if (stamp.textContent !== text) stamp.textContent = text;
-  }
-}
-
-export const OPEN_ROW = ".row-toggle[aria-expanded=true]";
-
-// Both the DOM and Preact tables use the same in-row disclosure.
-export function rowToggle(owner: string, name: string) {
-  return {
-    type: "button",
-    class: "row-toggle",
-    "data-focus": "fields:" + owner,
-    "aria-expanded": "false",
-    "aria-label": "Details for " + name,
-    onClick: ({ currentTarget }: { currentTarget: Element }) =>
-      expandRow(currentTarget, !currentTarget.matches(OPEN_ROW)),
-  } as const;
-}
-
-export function DataTable({ columns, children }: { columns: string[]; children?: Child }) {
+export function DataTable({
+  columns,
+  children,
+  labelledBy,
+  records = true,
+}: {
+  columns: string[];
+  children?: Child;
+  labelledBy?: string;
+  records?: boolean;
+}) {
   return (
-    <table class="records">
+    <table class={records ? "records" : undefined} aria-labelledby={labelledBy}>
       <thead>
         <tr>
           {columns.map((title) => (

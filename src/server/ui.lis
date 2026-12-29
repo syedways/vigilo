@@ -14,7 +14,7 @@ const PAGE = "<!doctype html>
 <meta charset='utf-8'>
 <meta name='viewport' content='width=device-width, initial-scale=1'>
 <title>{{.Title}} (Vigilo)</title>
-<meta name='description' content='Vigilo {{.Title}}. {{if eq .Title \"Overview\"}}Monitor server health, open incidents, checks and reporting agents.{{else if eq .Title \"Checks\"}}Inspect network probes, reported checks, response times and recent results.{{else if eq .Title \"Incidents\"}}Follow failures, recoveries and incident actions.{{else if eq .Title \"Sources\"}}Review reported checks, delivery deadlines and diagnostic evidence.{{else}}See when reporting agents were last in contact.{{end}}'>
+<meta name='description' content='Vigilo {{.Title}}. {{if eq .Title \"Overview\"}}Monitor server health, open incidents, checks and reporting agents.{{else if eq .Title \"Checks\"}}Inspect network probes, reported checks, response times and recent results.{{else if eq .Title \"Incidents\"}}Follow failures, recoveries and incident actions.{{else if eq .Title \"Sources\"}}Review reported checks, delivery deadlines and diagnostic evidence.{{else if eq .Title \"Resources\"}}Inspect CPU, memory and storage usage over time.{{else}}See when reporting agents were last in contact.{{end}}'>
 <link rel='icon' type='image/svg+xml' href='/assets/fav.svg'>
 <script>
   try {
@@ -33,23 +33,28 @@ const PAGE = "<!doctype html>
 <link rel='preload' href='/assets/Inter_700Bold.woff2' as='font' type='font/woff2' crossorigin>
 <link rel='preload' href='/assets/DMSans_700Bold.woff2' as='font' type='font/woff2' crossorigin>
 <link rel='stylesheet' href='/assets/app.css?v=__ASSET_VERSION__'>
+{{if eq .Title \"Checks\"}}<link rel='stylesheet' href='/assets/charts.css?v=__ASSET_VERSION__'>{{end}}
+{{if or (eq .Title \"Overview\") (eq .Title \"Incidents\")}}<link rel='stylesheet' href='/assets/events.css?v=__ASSET_VERSION__'>{{end}}
+{{if or (eq .Title \"Overview\") (eq .Title \"Checks\")}}<link rel='stylesheet' href='/assets/inventory.css?v=__ASSET_VERSION__'>{{end}}
+{{if or (eq .Title \"Agents\") (eq .Title \"Sources\")}}<link rel='stylesheet' href='/assets/reports.css?v=__ASSET_VERSION__'>{{end}}
+{{if eq .Title \"Overview\"}}<link rel='stylesheet' href='/assets/metrics.css?v=__ASSET_VERSION__'>{{end}}
+{{if eq .Title \"Resources\"}}<link rel='stylesheet' href='/assets/resources.css?v=__ASSET_VERSION__'>{{end}}
 <script type='module' fetchpriority='low' src='/assets/__SCRIPT__.js?v=__ASSET_VERSION__'></script>
 <a class='skip-link' href='#main-content'>Skip to main content</a>
 <header id='top'>
   <div class='bg-sky'>
-    <div class='wrap grid min-h-18.5 grid-cols-[auto_auto_1fr_2.6rem] items-center gap-x-[clamp(.8rem,1.8vw,1.5rem)] border-b border-line
-                narrow:grid-cols-[auto_1fr_2.6rem] narrow:grid-rows-[minmax(3.8rem,auto)_auto] short:min-h-[3.85rem] low:min-h-[3.4rem]'>
+    <div class='wrap topbar'>
       <a class='brand' href='/' aria-label='Vigilo home'><span class='sr-only'>Vigilo</span></a>
-      <nav aria-label='Main' class='flex flex-wrap self-stretch gap-[clamp(.8rem,1.75vw,1.625rem)] narrow:col-span-full narrow:row-start-2 narrow:justify-between phone:gap-[.3rem]'>
+      <nav aria-label='Main'>
         <a href='/'{{if eq .Title \"Overview\"}} aria-current='page'{{end}}>Overview</a>
         <a href='/checks'{{if eq .Title \"Checks\"}} aria-current='page'{{end}}>Checks</a>
+        <a href='/resources'{{if eq .Title \"Resources\"}} aria-current='page'{{end}}>Resources</a>
         <a href='/incidents'{{if eq .Title \"Incidents\"}} aria-current='page'{{end}}>Incidents</a>
         <a href='/sources'{{if eq .Title \"Sources\"}} aria-current='page'{{end}}>Sources</a>
         <a href='/agents'{{if eq .Title \"Agents\"}} aria-current='page'{{end}}>Agents</a>
       </nav>
-      <div class='live-bar flow justify-end gap-2 text-label compact:col-span-full compact:row-start-3 compact:min-h-[3.8rem]
-                  phone:my-2 phone:grid phone:min-h-12 phone:grid-flow-col phone:grid-cols-[minmax(0,1fr)_auto_auto] phone:gap-y-1' data-vigilo-live></div>
-      <button type='button' class='theme -col-start-2 row-start-1 border-0 bg-transparent p-2.5 hover:bg-subtle' aria-label='Dark theme' hidden>
+      <div class='live-bar flow' data-vigilo-live></div>
+      <button type='button' class='theme' aria-label='Dark theme' hidden>
         <svg aria-hidden='true' width='20' height='20' viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round'>
           <path d='M21 12.55A9 9 0 1 1 11.45 3 7 7 0 0 0 21 12.55Z'/>
           <g><circle cx='12' cy='12' r='4'/><path d='M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.4 1.4m11.2 11.2L19 19M5 19l1.4-1.4M17.6 6.4 19 5'/></g>
@@ -57,25 +62,23 @@ const PAGE = "<!doctype html>
       </button>
     </div>
   </div>
-  <div class='page-title wrap relative isolate my-(--gap) flex min-h-38 flex-col justify-center gap-2 overflow-hidden rounded-panel border border-line bg-sky px-7.5 py-4
-              *:max-w-[69%] phone:*:max-w-[73%] tablet:data-long:*:max-w-full
-              narrow:min-h-34 narrow:px-[1.4rem] narrow:py-[1.2rem] phone:min-h-32 phone:p-4 short:min-h-30 short:py-[.9rem] low:my-[.65rem] low:min-h-22 low:py-[.7rem]' data-page='{{.Title}}'>
-    <div class='crumb text-label text-muted [word-spacing:.25rem]' hidden><a>{{.Title}}</a> / Details</div>
+  <div class='page-title wrap' data-page='{{.Title}}'>
+    <div class='crumb' hidden><a>{{.Title}}</a> / Details</div>
     <h1>{{.Title}}</h1>
-    <p class='text-[1.08rem] text-muted phone:text-[.91rem]'>{{if eq .Title \"Overview\"}}Server overview{{else if eq .Title \"Checks\"}}Network probes and reported checks{{else if eq .Title \"Incidents\"}}Incident history and actions{{else if eq .Title \"Sources\"}}Reported checks and delivery deadlines{{else}}Reporting agents and last contact{{end}}</p>
+    <p>{{if eq .Title \"Overview\"}}Server overview{{else if eq .Title \"Checks\"}}Network probes and reported checks{{else if eq .Title \"Incidents\"}}Incident history and actions{{else if eq .Title \"Sources\"}}Reported checks and delivery deadlines{{else if eq .Title \"Resources\"}}CPU, memory and storage usage{{else}}Reporting agents and last contact{{end}}</p>
   </div>
 </header>
 <div class='sr-only' aria-live='polite' data-vigilo-announce></div>
 <div class='banner wrap mb-(--gap)' hidden data-vigilo-banner></div>
-<main id='main-content' class='wrap stack min-h-[calc(100svh-18rem)] text-[.92rem] focus:outline-none low:min-h-0' tabindex='-1' data-vigilo-page='__PAGE_ID__'>{{template \"content\" .}}</main>
-<footer class='landscape relative isolate mt-[clamp(2.5rem,5vw,4.4rem)] pb-[clamp(6rem,10vw,8rem)] phone:pb-20 low:mt-6 low:pb-3'>
-  <div class='footbar wrap flow justify-between border-t border-line pt-5 phone:flex-col phone:text-label'>
+<main id='main-content' class='wrap stack' tabindex='-1' data-vigilo-page='__PAGE_ID__'>{{template \"content\" .}}</main>
+<footer class='landscape footer'>
+  <div class='footbar wrap flow'>
     <a class='brand h-10 w-26' href='/' aria-label='Vigilo home'><span class='sr-only'>Vigilo</span></a>
-    <div class='flow justify-center gap-(--links) [--links:clamp(.65rem,8vw_-_1rem,2.375rem)]'>
+    <div class='flow'>
       <a href='__DOCS_URL__/start/introduction/' rel='noopener noreferrer'>Docs</a>
       <a href='__DOCS_URL__/api/' rel='noopener noreferrer'>API reference</a>
       <a href='https://github.com/syedways/vigilo' rel='noopener noreferrer'>GitHub</a>
-      <a href='#top' class='border-l border-line pl-(--links)'>Back to Top</a>
+      <a href='#top'>Back to Top</a>
     </div>
   </div>
 </footer>

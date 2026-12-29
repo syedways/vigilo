@@ -88,6 +88,7 @@ fn owners_for(jobs: Slice<Job>) -> Map<string, Registration> {
   let mut owners = Map.new<string, Registration>()
   for job in jobs {
     owners[job.id] = Registration {
+      alert: job.policy.alert,
       source: job.source,
       collector: job.collector,
     }
@@ -101,7 +102,7 @@ fn completed_job(job: Job, run_id: string, at: int64, outcome: string) -> Job {
     check: job.id,
     run_id,
     observed_at_ms: at,
-    data: agent.ReportData.Job { outcome, stage: "", exit_status: None },
+    data: agent.ReportData.Job { outcome, .. },
   }
   Job { results: [result], ..job }
 }
@@ -354,6 +355,8 @@ fn queued_request_cannot_rewind_a_committed_scan() -> Result<(), error> {
   let state = job_state(db, job)?
   assert state.received_at_ms == Some(received)
   assert state.overdue.reason() == Some("missing_report")
+  // a read after a clock correction must agree with the processed deadline.
+  assert state.freshness(job.deadlines, received).missing
   step_jobs(db, [job], START_MS + 1001)?
   let current = check_state(db, job.id)?
   assert current == opened
@@ -450,6 +453,33 @@ fn observer_spaces_late_reminders_and_retires_interrupted_delivery() -> Result<(
   assert recovery.event_kind == EventKind.Recover
   record_notification_attempt(db, ctx, sent_attempt(recovery.id, retry + 2, 1))?
   let assert None = claim_due_notification(db, ctx, next + interval)?
+  Ok(())
+}
+
+#[test]
+fn reminders_wait_for_the_last_result_of_a_recovering_batch() -> Result<(), error> {
+  let ctx = context.Background()
+  let job = Job {
+    policy: IncidentPolicy {
+      recovery_threshold: 2,
+      ..single_policy(Some(1000)),
+    },
+    dispatch: job_dispatch([EventKind.Reminder], 0),
+    ..expected_job("daily", Some(8000), None),
+  }
+  let mut db = registered_db([job])?
+  defer db.Close()
+  step_jobs(db, [completed_job(job, "bad", START_MS, "failure")], START_MS)?
+  let due = START_MS + 1000
+  let batch = same_check([
+    completed_job(job, "ok", due - 1, "success"),
+    completed_job(job, "back", due, "success"),
+  ])
+  step_jobs(db, batch, due)?
+  let current = check_state(db, job.id)?
+  let assert IncidentPhase.Recovered(_) = current.phase
+  let page = read_notification_page(db, ctx, ActionQuery { limit: 10, .. })?
+  assert page.items.is_empty()
   Ok(())
 }
 
@@ -873,6 +903,38 @@ fn tied_failure_restores_the_success_deadline_across_restart() -> Result<(), err
     let assert IncidentPhase.Firing { .. } = opened.phase
     assert opened.last_reason == Some("stale_success")
     db.Close()?
+  }
+  Ok(())
+}
+
+#[test]
+fn a_disputed_success_behind_a_skip_cannot_inflate_the_live_streak() -> Result<(), error> {
+  let idle = expected_job("idle", Some(60000), None)
+  let batched = expected_job("batched", Some(60000), None)
+  let mut db = registered_db([idle, batched])?
+  defer db.Close()
+  for job in [idle, batched] {
+    let (ok, disputed) = tied_reports(job, 1)
+    let skip = completed_job(job, "skip", START_MS + 2, "skipped")
+    step_jobs(db, same_check([ok, skip]), START_MS + 2)?
+    let next = completed_job(job, "new", START_MS + 3, "success")
+    if job.id == "idle" {
+      step_jobs(db, [disputed], START_MS + 3)?
+      let corrected = check_state(db, job.id)?
+      let assert IncidentPhase.Unknown = corrected.phase
+      assert corrected.last_success_at_ms.is_none()
+      assert corrected.consecutive_successes == 0
+      let state = job_state(db, job)?
+      assert state.latest == skip.results.get(0)
+    }
+    // whether the dispute is a retry or new, correct the streak before counting the next run.
+    let batch = same_check([disputed, next])
+    step_jobs(db, batch, START_MS + 3)?
+    step_jobs(db, batch, START_MS + 4)?
+    let current = check_state(db, job.id)?
+    let assert IncidentPhase.Unknown = current.phase
+    assert current.consecutive_successes == 1
+    assert current.last_success_at_ms == Some(START_MS + 3)
   }
   Ok(())
 }

@@ -1,0 +1,83 @@
+import "go:errors"
+import "go:path/filepath"
+import "go:strconv"
+import "go:strings"
+
+import "ascii"
+
+pub struct Resource {
+  pub kind: string,
+  pub target: string,
+  pub qgroup: string,
+}
+
+fn device_name(value: string, limit: int) -> bool {
+  !value.is_empty() && value != "." && value != ".." && value.length() <= limit &&
+  ascii.only_alnum(value, "-_.")
+}
+
+fn sensor_name(value: string) -> bool {
+  match strings.Split(value, "/") {
+    [zone] if zone.starts_with("thermal_zone") => {
+      strconv
+        .ParseUint(strings.TrimPrefix(zone, "thermal_zone"), 10, 32)
+        .is_ok()
+    },
+    [device, entry] if device.starts_with("hwmon") && entry.starts_with("temp") &&
+    entry.ends_with("_input") => {
+      let channel = strings.TrimSuffix(
+        strings.TrimPrefix(entry, "temp"),
+        "_input",
+      )
+      strconv.ParseUint(strings.TrimPrefix(device, "hwmon"), 10, 32).is_ok() &&
+      strconv.ParseUint(channel, 10, 32).is_ok()
+    },
+    _ => false,
+  }
+}
+
+pub fn valid_linux_uuid(id: string) -> bool {
+  let [a, b, c, d, e] = strings.Split(id, "-") else {
+    return false
+  }
+  a.length() == 8 && b.length() == 4 && c.length() == 4 && d.length() == 4 &&
+  e.length() == 12 &&
+  !strings.ContainsFunc(
+    id,
+    |ch| !(ch == '-' || ch >= '0' && ch <= '9' || ch >= 'a' && ch <= 'f'),
+  )
+}
+
+fn valid_qgroup(value: string) -> bool {
+  let [id, group] = strings.Split(value, "/") else {
+    return false
+  }
+  let [level, number] = strings.Split(group, "_") else {
+    return false
+  }
+  valid_linux_uuid(id) && strconv.ParseUint(level, 10, 16).is_ok() &&
+  strconv.ParseUint(number, 10, 48).is_ok()
+}
+
+// validate again in the isolated worker, which can also be invoked directly.
+pub fn parse_resource(
+  kind: string,
+  target: string,
+  qgroup: string,
+) -> Result<Resource, error> {
+  let valid = match kind {
+    "host" => target.is_empty(),
+    "disk" => device_name(target, 255),
+    "network" => device_name(target, 15),
+    "temperature" => target.length() <= 64 && sensor_name(target),
+    "filesystem" => filepath.IsAbs(target) && target.length() <= 4096 &&
+    filepath.Clean(target) == target &&
+    !strings.ContainsAny(target, "\r\n\0"),
+    _ => false,
+  }
+  if !valid || (!qgroup.is_empty() &&
+  (kind != "filesystem" || qgroup.length() > 64 || !valid_qgroup(qgroup))) {
+    return Err(errors.New("invalid resource selector"))
+  }
+  Ok(Resource { kind, target, qgroup })
+}

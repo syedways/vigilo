@@ -18,6 +18,31 @@ describe("Agents dashboard", () => {
     expect(ui.get("tbody " + cell).contains(selection.anchorNode)).toBe(true);
   });
 
+  it("keeps a selected name on reorder but drops a changed contact observation", async () => {
+    using ui = createDomHarness("agents");
+    const backup = { name: "backup", online: true, last_contact_ms: 1 };
+    const storage = { name: "storage", online: true, last_contact_ms: 2 };
+    const live = ui.start(async () => status([backup, storage], 2002));
+    await live.refresh();
+    const search = ui.get("#agent-search");
+    search.focus();
+    const selection = document.getSelection()!;
+    const row = () => ui.get('[data-agent-name="storage"]');
+    selection.selectAllChildren(ui.get("th", row()));
+    storage.online = false;
+    await live.refresh();
+    expect(ui.get("[data-agent-name]")).toBe(row());
+    expect(selection.toString()).toBe("storage");
+    expect(row().contains(selection.anchorNode)).toBe(true);
+    expect(document.activeElement).toBe(search);
+    selection.selectAllChildren(ui.get("time", row()));
+    expect(selection.toString()).not.toBe("");
+    storage.last_contact_ms++;
+    await live.refresh();
+    expect(selection.toString()).toBe("");
+    expect(document.activeElement).toBe(search);
+  });
+
   it("prioritizes newly offline agents and flags additional exceptions", async () => {
     using ui = createDomHarness("agents");
     const agents: AgentInfo[] = Array.from({ length: 11 }, (_, i) => ({ name: "host-" + (10 + i), last_contact_ms: 1, online: true }));

@@ -1,7 +1,7 @@
 { lib, mkCollectionPlan }:
 { sources }:
 let
-  inherit (import ./job-types.nix lib) validId;
+  inherit (import ./job-types.nix lib) validId validScriptId;
   seconds =
     value:
     let
@@ -64,6 +64,35 @@ let
           inherit expect;
         }
         // lib.optionalAttrs (args ? maxAge) { max_age = maxAge; };
+      resource =
+        let
+          inherit (fields) resource;
+          selectors = removeAttrs fields [
+            "resource"
+            "btrfsQgroup"
+          ];
+          expected =
+            {
+              host = [ ];
+              disk = [ "device" ];
+              network = [ "device" ];
+              filesystem = [ "path" ];
+              temperature = [ "sensor" ];
+            }
+            .${resource} or null;
+        in
+        if
+          !(builtins.isString resource)
+          || builtins.attrNames selectors != expected
+          || (fields ? btrfsQgroup && resource != "filesystem")
+        then
+          throw "Invalid resource selectors"
+        else
+          {
+            collector = resource;
+          }
+          // selectors
+          // lib.optionalAttrs (fields ? btrfsQgroup) { btrfs_qgroup = fields.btrfsQgroup; };
       mount =
         {
           mount,
@@ -84,6 +113,8 @@ let
     (
       if fields ? service then
         service fields
+      else if fields ? resource then
+        resource
       else if fields ? file then
         file fields
       else
@@ -139,7 +170,7 @@ let
         if
           (fields ? script) == (fields ? command)
           || removeAttrs fields allowed != { }
-          || builtins.match "[a-z0-9][a-z0-9_-]{0,63}" name == null
+          || !validScriptId name
           || within <= period
           || within > 9223372036
           || !validId id

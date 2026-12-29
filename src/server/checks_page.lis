@@ -36,7 +36,7 @@ const CHECKS_CONTENT = "{{define \"content\"}}
     </table>
   </div>
   {{if .Selected}}
-  <section data-check-settings='{{.Selected}}'>
+  <section data-check-settings='{{.Selected}}' data-owner='detail:{{.Selected}}'>
   {{if .Guest.Runner}}
   {{with .Guest}}
   <h2>Guest {{.Name}} on {{.Source}}</h2>
@@ -52,6 +52,43 @@ const CHECKS_CONTENT = "{{define \"content\"}}
   <dl class='detail-grid'>
     {{range .Settings}}<div><dt>{{.Label}}</dt><dd>{{.Value}}</dd></div>{{end}}
   </dl>
+  {{if .Availability}}
+  <h2>Elapsed availability</h2>
+  <dl data-availability>
+    {{range .Availability}}
+    <div data-owner='availability:{{$.Selected}}:{{.Days}}'>
+      <dt>{{.Window}}</dt>
+      <dd><strong>{{.Uptime}}</strong></dd>
+      <dd>{{.Up}} up · {{.Down}} down</dd>
+      <dd>{{.Covered}} covered · {{.Unknown}} unknown</dd>
+    </div>
+    {{end}}
+  </dl>
+  {{end}}
+  {{with .Trend}}{{if .Heading}}
+  <section data-policy-trend>
+    <div class='history-header'>
+      <h2>{{.Heading}}</h2>
+      <a data-focus='policy-link' href='{{.Href}}'>{{.Action}}</a>
+    </div>
+    {{if .Facts}}
+    <dl class='detail-grid'>
+      {{range .Facts}}
+      <div><dt>{{.Label}}</dt><dd data-field='{{.Label}}'>{{if .Stamp}}{{template \"stamp\" .Stamp}}{{if .Value}} · {{end}}{{end}}{{.Value}}</dd></div>
+      {{end}}
+    </dl>
+    {{end}}
+    {{if .Readings}}
+    <dl class='detail-grid'>
+      {{range .Readings}}
+      <div data-owner='trend:{{$.Selected}}:{{.Id}}'>
+        <dt>{{template \"stamp\" .Stamp}}</dt><dd>{{.Value}}</dd>
+      </div>
+      {{end}}
+    </dl>
+    {{else}}<p>No observations.</p>{{end}}
+  </section>
+  {{end}}{{end}}
   {{if .Samples}}
   <h2>History for {{.SelectedName}}</h2>
     <div class='table-scroll' data-focus='samples' tabindex='0'>
@@ -69,7 +106,7 @@ const CHECKS_CONTENT = "{{define \"content\"}}
         </thead>
         <tbody>
           {{range .Samples}}
-          <tr data-owner='sample:{{$.Selected}}:{{.Source}}:{{.At}}:{{.Run}}'>
+          <tr data-owner='sample:{{$.Selected}}:{{.Id}}'>
             <td>{{template \"stamp\" .CheckedAt}}</td>
             <td>{{.Outcome}}</td>
             <td>{{if .Reason}}{{.Reason}}{{else}}&mdash;{{end}}</td>
@@ -98,7 +135,53 @@ pub struct ChecksPage {
   pub selected_name: string,
   pub guest: GuestRow,
   pub settings: Slice<CheckSetting>,
+  pub availability: Slice<AvailabilityRow>,
+  pub trend: PolicyTrend,
   pub samples: Slice<CheckReading>,
+}
+
+pub struct AvailabilityRow {
+  pub days: int,
+  pub window: string,
+  pub uptime: string,
+  pub covered: string,
+  pub up: string,
+  pub down: string,
+  pub unknown: string,
+}
+
+fn elapsed_label(ms: int64) -> string {
+  let hours = ms / 3600000
+  if hours >= 24 { return f"{hours / 24}d {hours % 24}h" }
+  if hours > 0 {
+    let minutes = ms / 60000 % 60
+    if minutes == 0 { return f"{hours}h" }
+    return f"{hours}h {minutes}m"
+  }
+  if ms > 0 && ms < 1000 { return f"{ms} ms" }
+  (((ms / 1000) as time.Duration) * time.Second).String()
+}
+
+fn availability_row(window: storage.AvailabilityWindow) -> AvailabilityRow {
+  let uptime = match window.uptime_percent {
+    None => "No coverage",
+    Some(rate) if rate > 99.9 && rate < 100.0 => ">99.9% uptime",
+    Some(rate) if rate > 0.0 && rate < 0.1 => "<0.1% uptime",
+    Some(rate) => {
+      let tenths = (rate * 10.0 + 0.5) as int
+      f"{tenths / 10}.{tenths % 10}% uptime"
+    },
+  }
+  let label = if window.days == 1 { "24 hours" } else { f"{window.days} days" }
+  AvailabilityRow {
+    days: window.days,
+    window: label,
+    uptime,
+    covered: elapsed_label(window.up_ms + window.down_ms),
+    up: elapsed_label(window.up_ms),
+    down: elapsed_label(window.down_ms),
+    unknown: elapsed_label(window.unknown_ms),
+  }
 }
 
 pub struct GuestRow {
@@ -123,7 +206,9 @@ fn policy_rows(settings: CheckDetail) -> Slice<CheckSetting> {
     rows = rows.append(CheckSetting { label, value })
   }
   let duration = |ms: int64| {
-    if ms % 3600000 == 0 {
+    if ms == 0 {
+      "0 ms"
+    } else if ms % 3600000 == 0 {
       f"{ms / 3600000}h"
     } else if ms % 60000 == 0 {
       f"{ms / 60000}m"
@@ -139,6 +224,27 @@ fn policy_rows(settings: CheckDetail) -> Slice<CheckSetting> {
   }
   if let Some(success) = settings.success_within_ms {
     add("Success within", duration(success))
+  }
+  if let Some(rule) = settings.alert_policy {
+    add("Alert policy", rule.name)
+    if let Some(ms) = rule.certificate_within_ms {
+      add("Certificate lead time", duration(ms))
+    }
+    if let Some(ms) = rule.silent_after_ms {
+      add("Agent", rule.agent)
+      add("Silent after", duration(ms))
+    }
+    if let (Some(clear), Some(sustain)) = (rule.clear_at, rule.sustain_ms) {
+      add("Measurement", rule.measurement)
+      if let Some(value) = rule.below {
+        add("Below", gauge_label(rule.measurement, value))
+      }
+      if let Some(value) = rule.above {
+        add("Above", gauge_label(rule.measurement, value))
+      }
+      add("Clear at", gauge_label(rule.measurement, clear))
+      add("Sustain", duration(sustain))
+    }
   }
   if let Some(redirects) = settings.follow_redirects {
     add(
@@ -173,9 +279,7 @@ pub struct CheckSummary {
 }
 
 pub struct CheckReading {
-  pub source: string,
-  pub at: int64,
-  pub run: string,
+  pub id: int64,
   pub checked_at: string,
   pub outcome: string,
   pub reason: string,
@@ -212,12 +316,8 @@ fn serve_checks(
   render_page(page, response, checks_page(data, params))
 }
 
-fn probe_duration(sample: storage.Sample) -> string {
-  if sample.source == storage.SERVER_SOURCE {
-    f"{sample.duration_ms} ms"
-  } else {
-    "—"
-  }
+fn probe_duration(kind: string, sample: storage.Sample) -> string {
+  if kind == "http" || kind == "tcp" { f"{sample.duration_ms} ms" } else { "—" }
 }
 
 fn probe_detail(
@@ -246,6 +346,25 @@ fn check_href(id: string, params: url.Values) -> string {
 }
 
 fn checks_page(snapshot: CheckSnapshot, params: url.Values) -> ChecksPage {
+  let with_id = |name: string, id: string| f"{name} ({id})"
+  // match how HTML renders runs of spaces and tabs while keeping the configured name.
+  let visible = |text: string| {
+    if !text.contains("  ") && !text.contains("\t") { return text }
+    strings.Join(strings.FieldsFunc(text, |r| r == ' ' || r == '\t'), " ")
+  }
+  let mut counts = Map.new<string, int>()
+  for check in snapshot.checks {
+    let name = visible(check.name)
+    counts[name] += 1
+    counts[with_id(name, check.id)] += 1
+  }
+  let label = |name: string, id: string| {
+    if name != id && counts[visible(name)] > 1 {
+      with_id(name, id)
+    } else {
+      name
+    }
+  }
   let checks = snapshot.checks.map(|check| CheckSummary {
     version: check.latest.map_or(
       "",
@@ -253,23 +372,26 @@ fn checks_page(snapshot: CheckSnapshot, params: url.Values) -> ChecksPage {
     ),
     href: check_href(check.id, params),
     id: check.id,
-    name: check.name,
+    name: label(check.name, check.id),
     kind: kind_label(check.kind),
     group: check.group.unwrap_or(""),
     link: check.link.unwrap_or(""),
     outcome: check_outcome_label(check, snapshot.in_startup_grace),
-    duration: check.latest.map_or("—", probe_duration),
+    duration: check.latest.map_or("—", |sample| probe_duration(
+      probe_kind_code(check.kind),
+      sample,
+    )),
   })
   let readings = snapshot.samples.map(|sample| CheckReading {
-    source: sample.source,
-    at: sample.checked_at_ms,
-    run: sample.result.map_or("", |report| report.run_id),
+    id: sample.id,
     checked_at: format_utc_timestamp(sample.checked_at_ms),
     outcome: outcome_label(sample.outcome),
     reason: reason_label(sample.reason),
     status_code: sample.status_code.map_or("", strconv.Itoa),
     tls_expires_at: sample.tls_expires_at_ms.map_or("", format_utc_timestamp),
-    duration: probe_duration(sample),
+    duration: sample.result
+      .and_then(job_duration)
+      .unwrap_or_else(|| probe_duration(snapshot.settings.kind, sample.Sample)),
     detail: probe_detail(sample.reason, sample.status_code, sample.detail),
   })
   ChecksPage {
@@ -277,7 +399,7 @@ fn checks_page(snapshot: CheckSnapshot, params: url.Values) -> ChecksPage {
     checks,
     has_groups: checks.any(|check| check.group != ""),
     selected: snapshot.selected,
-    selected_name: snapshot.settings.name,
+    selected_name: label(snapshot.settings.name, snapshot.selected),
     guest: snapshot.settings.guest.map_or(GuestRow { .. }, |guest| GuestRow {
       name: guest.name,
       source: guest.source,
@@ -289,6 +411,11 @@ fn checks_page(snapshot: CheckSnapshot, params: url.Values) -> ChecksPage {
       services: checks.filter(|c| guest.services.contains(c.id)),
     }),
     settings: policy_rows(snapshot.settings),
+    availability: snapshot.settings.availability.map_or(
+      [],
+      |summary| summary.windows.map(availability_row),
+    ),
+    trend: policy_trend(snapshot),
     samples: readings,
   }
 }
@@ -304,6 +431,7 @@ fn check_outcome_label(check: CheckStatus, in_startup_grace: bool) -> string {
 
 fn kind_label(kind: ProbeKind) -> string {
   match kind {
+    ProbeKind.Contact => "Agent",
     ProbeKind.Http => "HTTP",
     ProbeKind.Tcp => "TCP",
     ProbeKind.Reported => "Reported",
@@ -328,6 +456,10 @@ fn reason_label(reason: Option<string>) -> string {
     Some("stale_success") => "Success overdue",
     Some("dns") => "DNS",
     Some("connect") => "Connection failed",
+    Some("certificate_expiring") => "Certificate expiring",
+    Some("certificate_unverified") => "Certificate unverified",
+    Some("measurement_threshold") => "Measurement threshold",
+    Some("measurement_missing") => "Measurement unavailable",
     Some("tls") => "TLS",
     Some("timeout") => "Timed out",
     Some("unexpected_response") => "Unexpected response",

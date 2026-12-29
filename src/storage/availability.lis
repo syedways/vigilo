@@ -1,0 +1,199 @@
+import "go:context"
+import "go:database/sql"
+import "go:errors"
+
+const DAY_MS: int64 = 86400000
+
+const AVAILABILITY_DAYS = 30
+
+#[json]
+pub struct Availability {
+  pub captured_at_ms: int64,
+  pub windows: Slice<AvailabilityWindow>,
+}
+
+#[json]
+pub struct AvailabilityWindow {
+  pub days: int,
+  pub up_ms: int64,
+  pub down_ms: int64,
+  pub unknown_ms: int64,
+  pub uptime_percent: Option<float64>,
+}
+
+// one writer per probe, ordered by observation time. a tie or a backwards
+// clock step replaces the affected tail before extending the preceding run.
+fn record_interval(
+  tx: mut Ref<sql.Tx>,
+  ctx: context.Context,
+  name: string,
+  at: int64,
+  until: int64,
+  outcome: string,
+) -> Result<(), error> {
+  let up = match outcome {
+    "up" => Some(true),
+    "down" => Some(false),
+    _ => None,
+  }
+  let _ = tx.ExecContext(
+    ctx,
+    "DELETE FROM probe_intervals WHERE check_name=? AND start_ms>=?",
+    name,
+    at,
+  )?
+  // only the last run can still be fresh. extend it for the same state,
+  // otherwise clip it at this observation, including a skip.
+  let mut previous = false
+  let updated = tx
+    .QueryRowContext(
+      ctx,
+      "UPDATE probe_intervals
+     SET end_ms=CASE WHEN up=?1 THEN ?2 ELSE ?3 END
+     WHERE check_name=?4 AND end_ms>=?3 AND start_ms=(
+       SELECT max(start_ms) FROM probe_intervals WHERE check_name=?4
+     ) RETURNING up",
+      to_sql_null(up),
+      until,
+      at,
+      name,
+    )
+    .Scan(&previous)
+  match updated {
+    Ok(()) if Some(previous) == up => return Ok(()),
+    Err(err) if !errors.Is(err, sql.ErrNoRows) => return Err(err),
+    _ => (),
+  }
+  if let Some(healthy) = up {
+    let _ = tx.ExecContext(
+      ctx,
+      "INSERT INTO probe_intervals(check_name,start_ms,end_ms,up) VALUES(?,?,?,?)",
+      name,
+      at,
+      until,
+      healthy,
+    )?
+    // every new interval can retire an expired one, even between monitor ticks.
+    prune_intervals(tx, ctx, at, 1)?
+  }
+  Ok(())
+}
+
+fn close_intervals(
+  tx: mut Ref<sql.Tx>,
+  ctx: context.Context,
+  now: int64,
+) -> Result<(), error> {
+  let _ = tx.ExecContext(
+    ctx,
+    "DELETE FROM probe_intervals WHERE end_ms>?1 AND start_ms>=?1",
+    now,
+  )?
+  let _ = tx.ExecContext(
+    ctx,
+    "UPDATE probe_intervals SET end_ms=?1 WHERE end_ms>?1",
+    now,
+  )?
+  Ok(())
+}
+
+pub fn end_monitoring(
+  db: mut Ref<sql.DB>,
+  ctx: context.Context,
+  now: int64,
+) -> Result<(), error> {
+  let mut tx = db.BeginTx(ctx, None)?
+  defer tx.Rollback()
+  close_intervals(tx, ctx, now)?
+  tx.Commit()
+}
+
+// keep the limit outside IN so SQLite deletes each interval by primary key.
+const PRUNE_INTERVALS = "WITH expired AS (
+  SELECT check_name, start_ms FROM probe_intervals INDEXED BY probe_expiry
+  WHERE end_ms <= ? ORDER BY end_ms, check_name, start_ms LIMIT ?
+)
+DELETE FROM probe_intervals WHERE (check_name, start_ms) IN expired"
+
+fn prune_intervals(
+  tx: mut Ref<sql.Tx>,
+  ctx: context.Context,
+  now: int64,
+  limit: int,
+) -> Result<(), error> {
+  let _ = tx.ExecContext(
+    ctx,
+    PRUNE_INTERVALS,
+    now - (AVAILABILITY_DAYS as int64) * DAY_MS,
+    limit,
+  )?
+  Ok(())
+}
+
+impl AvailabilityWindow {
+  fn duration(self) -> int64 {
+    (self.days as int64) * DAY_MS
+  }
+
+  fn summary(self) -> AvailabilityWindow {
+    let known = self.up_ms + self.down_ms
+    let uptime_percent = if known > 0 {
+      Some(100.0 * (self.up_ms as float64) / (known as float64))
+    } else {
+      None
+    }
+    AvailabilityWindow {
+      unknown_ms: self.duration() - known,
+      uptime_percent,
+      ..self,
+    }
+  }
+}
+
+// include the last run starting before the longest window. its original
+// freshness deadline, not the current configuration, determines coverage.
+pub fn read_availability(
+  db: Reader,
+  ctx: context.Context,
+  name: string,
+  now: int64,
+) -> Result<Availability, error> {
+  let mut rows = db.QueryContext(
+    ctx,
+    "SELECT start_ms,end_ms,up FROM probe_intervals
+     WHERE check_name=?1 AND start_ms<?2 AND end_ms>?3
+       AND start_ms>=coalesce((
+         SELECT max(start_ms) FROM probe_intervals WHERE check_name=?1 AND start_ms<?3
+       ),?3)",
+    name,
+    now,
+    now - (AVAILABILITY_DAYS as int64) * DAY_MS,
+  )?
+  defer rows.Close()
+  let mut windows = [1, 7, AVAILABILITY_DAYS].map(|days| AvailabilityWindow {
+    days,
+    ..,
+  })
+  let mut start: int64 = 0
+  let mut end: int64 = 0
+  let mut up = false
+  while rows.Next() {
+    rows.Scan(&start, &end, &up)?
+    for i in 0..windows.length() {
+      let overlap = min(end, now) - max(start, now - windows[i].duration())
+      if overlap <= 0 { continue }
+      if up {
+        windows[i].up_ms += overlap
+      } else {
+        windows[i].down_ms += overlap
+      }
+    }
+  }
+  if let Some(err) = rows.Err() { return Err(err) }
+  Ok(
+    Availability {
+      captured_at_ms: now,
+      windows: windows.map(|window| window.summary()),
+    },
+  )
+}

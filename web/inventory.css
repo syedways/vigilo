@@ -1,100 +1,94 @@
-:is(.toolbar, .filter-group) {
-  font-size: 0.89rem;
-}
-.toolbar {
-  @apply justify-between gap-[.6rem] max-[1050px]:justify-start tablet:items-stretch phone:gap-2;
-}
-.toolbar input {
-  @apply flex-[1_1_12rem] tablet:basis-full;
-}
-.toolbar select {
-  @apply text-ellipsis phone:flex-[1_1_8rem];
-}
-/* This control also appears in charts, outside the inventory toolbar. */
-.filter-group {
-  border: var(--border);
-  @apply max-w-full gap-[.15rem] rounded-lg bg-subtle p-0.75 phone:flex-auto phone:justify-between phone:gap-0;
-  button {
-    @apply min-h-8 rounded-md border-transparent bg-transparent px-2 py-1 text-muted wrap-normal;
-    @apply hover:text-brand hover:underline phone:min-h-9.5 phone:flex-auto phone:px-1.5 phone:text-small;
+@reference "./theme.css";
+@import "tailwindcss/utilities.css" layer(utilities) source(none);
+@source "./{groups,inventory}.tsx";
+@source not inline("filter blur visible table");
+
+@layer components {
+  .group + .group {
+    margin-top: var(--gap);
   }
-  button[aria-pressed="true"] {
-    @apply border-line bg-panel text-brand;
+
+  .group > h2,
+  :is(.group, .history-section) > .history-header {
+    margin-bottom: 1rem;
+  }
+  .group > h2 {
+    @apply flex items-center gap-[.65rem];
+  }
+  .group > h2::before {
+    content: "";
+    @apply ml-1 size-[.65rem] flex-none rounded-full;
+  }
+  .group td[data-tone],
+  .records tr[data-attention] td[data-label="HTTP status"]:not([data-blank]) {
+    @apply bg-transparent text-bad;
     font-weight: 700;
-    box-shadow: 0 1px 3px #052f2212;
   }
-}
-.filter-group:has(> :nth-child(4)) {
-  @apply phone:grid phone:grid-cols-2;
-}
-[data-vigilo-monitor]:has([data-tone="bad"]) {
-  border-color: var(--color-fail);
-}
-[data-vigilo-monitor] summary {
-  @apply flex items-baseline gap-2 text-ink;
-}
-[data-vigilo-monitor] summary::before {
-  content: "▸";
-  color: var(--color-soft);
-}
-[data-vigilo-monitor] details[open] summary::before {
-  content: "▾";
-}
-.monitor-heading > :first-child {
-  font: 700 1.1rem var(--font-heading);
-}
-:is([data-vigilo-monitor], [data-check-settings]) dl {
-  @apply mt-4 grid gap-4 border-t border-hair pt-4;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 13rem), 1fr));
-}
-.metrics > * {
-  @apply min-w-0 flex-1 content-start gap-[.45rem_.9rem] text-[.94rem] text-muted;
-  @apply tablet:gap-[.3rem_.55rem] tablet:text-[.85rem];
-}
-.metrics > :not([hidden]) + * {
-  border-left: var(--rule);
-  @apply pl-(--pad) tablet:pl-3;
-}
-:where(.metrics) strong {
-  @apply -order-1 mr-[.1rem] text-[clamp(1.4rem,2.2vw,1.8rem)] text-ink tablet:text-[1.36rem];
-}
-strong[data-tone] {
-  background: transparent;
-}
-.metrics > * > span:last-child {
-  @apply flex basis-full flex-wrap gap-[.4rem] text-[.86rem];
-}
-.metrics > div[hidden] + a:has(+ [hidden]) {
-  @apply phone:col-span-full;
-}
-.metrics progress {
-  @apply h-[.35rem] w-full overflow-hidden rounded-full border-0 bg-neutral-bg accent-bar;
-}
-.metrics progress::-webkit-progress-bar {
-  background: var(--color-neutral-bg);
-}
-.metrics progress::-webkit-progress-value {
-  background: var(--color-bar);
-}
-.metrics progress::-moz-progress-bar {
-  background: var(--color-bar);
-}
-
-.group + .group {
-  margin-top: var(--gap);
-}
-
-.group > h2,
-:is(.group, .history-section) > .history-header,
-#incident-list h2,
-[data-vigilo-incidents] h3 {
-  margin-bottom: 1rem;
-}
-.group > h2,
-[data-source] h2 {
-  @apply flex items-center gap-[.65rem];
-}
-.group > h2::before {
-  content: "";
-  @apply ml-1 size-[.65rem] flex-none rounded-full;
+  .group [data-label="Duration"] {
+    text-align: right;
+  }
+  :is(.check-group, .check-reason, .check-reason > span),
+  .records [data-check-ext] {
+    display: none;
+  }
+  .pass-rate {
+    line-height: 1.25;
+  }
+  .with-history [data-label^="Duration"] {
+    @apply @[58rem]:w-42;
+  }
+  .group [data-label="Type"] {
+    @apply @5xl:w-20;
+  }
+  .group [data-label="Status"] {
+    @apply @5xl:w-34;
+  }
+  .with-history [data-label="Status"] {
+    @apply @[50rem]:max-w-[28cqi] @5xl:w-56;
+  }
+  .recent {
+    @apply text-[.85rem] text-soft;
+  }
+  .recent svg {
+    @apply h-[22px] w-full stroke-bar;
+  }
+  .pass-rate small {
+    @apply text-[.82rem]/[1.2] whitespace-nowrap text-muted;
+  }
+  .result-tools small {
+    @apply tablet:order-1 tablet:basis-full;
+  }
+  .result-tools {
+    @apply -mt-[.55rem] mb-[.8rem] gap-[.4rem_.9rem];
+  }
+  .result-tools select {
+    @apply ms-auto text-label;
+  }
+  .empty h2 {
+    @apply mt-[.8rem] mb-[.6rem] text-ink;
+  }
+  [data-check-id] th > a > span {
+    @apply overflow-hidden text-ellipsis;
+  }
+  [data-check-id] th > a {
+    @apply inline-flex min-w-0 max-w-full items-center gap-[.55rem] align-middle;
+  }
+  .group [data-field="kind"] {
+    @apply text-small text-muted;
+  }
+  .check-reason {
+    @apply ml-[.45rem] @[50rem]:inline;
+  }
+  .spark {
+    @apply float-left hidden h-[22px] w-16 fill-none stroke-bar @[58rem]:block;
+  }
+  .check-id {
+    @apply max-w-1/2 flex-none overflow-hidden text-ellipsis text-muted;
+  }
+  .group-health {
+    @apply in-[summary]:ml-[.65rem] phone:block;
+  }
+  .group summary {
+    @apply py-[.8rem];
+  }
 }

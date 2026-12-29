@@ -101,7 +101,7 @@ if (versionStatus?.isHidden || homePart) {
     readers reach it before the navigation. From md up a grid places the rail
     in the first column: its tracks are set before either child arrives, so a
     streamed body never reflows sideways when the rail is parsed. */}
-<div class="w-full md:grid md:grid-cols-[15rem_minmax(0,1fr)] lg:grid-cols-[var(--nb-sidebar-width)_minmax(0,1fr)]">
+<div class="mx-auto w-full max-w-[96rem] md:grid md:grid-cols-[15rem_minmax(0,1fr)] lg:grid-cols-[var(--nb-sidebar-width)_minmax(0,1fr)]">
   {/* Reserve both desktop tracks before the streamed body/rail HTML arrives.
       Flex only reserves the rail's width once its later sibling is parsed,
       making long API bodies reflow sideways during navigation. */}

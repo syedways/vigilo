@@ -58,6 +58,29 @@ fn record(
   Ok(())
 }
 
+struct PendingReport { run: string, source: string, payload: string }
+
+fn next_report(
+  seek: mut Ref<sql.Stmt>,
+  after: string,
+  blocked: Map<string, bool>,
+) -> Result<Option<PendingReport>, error> {
+  let mut report = PendingReport { source: after, .. }
+  // each seek skips a whole source. one extra seek covers the first
+  // unblocked source, or proves the pass has come full circle.
+  for _ in 0..=blocked.length() {
+    if let Err(err) = seek
+      .QueryRow(report.source)
+      .Scan(&report.run, &report.source, &report.payload) {
+      if errors.Is(err, sql.ErrNoRows) { return Ok(None) }
+      return Err(err)
+    }
+    if blocked.get(report.source).is_none() { return Ok(Some(report)) }
+    if report.source == after { break }
+  }
+  Ok(None)
+}
+
 // offer one result per source at a time. a full queue cannot hold up other
 // sources. a crash after acceptance can only repeat the same observation.
 pub fn forward(
@@ -65,46 +88,41 @@ pub fn forward(
   db: mut Ref<sql.DB>,
   send: fn(string, string) -> Result<(), error>,
 ) -> Result<(), error> {
-  let mut blocked = Map.new<string, bool>()
   let mut cursor = ""
-  db.QueryRow("SELECT source FROM rotation").Scan(&cursor)?
-  let mut first = true
-  for _ in 0..16 {
+  let mut pending = false
+  db
+    .QueryRow(
+      "SELECT source, EXISTS(SELECT 1 FROM outbox WHERE payload != '') FROM rotation",
+    )
+    .Scan(&cursor, &pending)?
+  if !pending { return Ok(()) }
+
+  // seek past the last source and wrap in the same snapshot. each turn
+  // sees newly completed reports without keeping a read open during send.
+  let mut seek = db.Prepare(
+    "SELECT run, source, payload FROM outbox WHERE rowid = coalesce(
+       (SELECT rowid FROM outbox WHERE source > ? AND payload != '' ORDER BY source, rowid LIMIT 1),
+       (SELECT rowid FROM outbox WHERE payload != '' ORDER BY source, rowid LIMIT 1)
+     )",
+  )?
+  defer seek.Close()
+  let mut blocked = Map.new<string, bool>()
+  for turn in 0..16 {
     if ctx.Err().is_some() { break }
-    let mut rows = db.Query(
-      "SELECT run, source, payload FROM outbox WHERE payload != '' ORDER BY source <= ?, source, rowid",
-      cursor,
-    )?
-    let mut run = ""
-    let mut source = ""
-    let mut payload = ""
-    let mut found = false
-    while rows.Next() {
-      if let Err(err) = rows.Scan(&run, &source, &payload) {
-        let _ = rows.Close()
-        return Err(err)
-      }
-      if blocked.get(source).is_none() {
-        found = true
-        break
-      }
+    let Some(report) = next_report(seek, cursor, blocked)? else {
+      break
     }
-    rows.Close()?
-    if let Some(err) = rows.Err() { return Err(err) }
-    if !found { break }
-    if first {
+    if turn == 0 {
       // rotate the first turn even if a later queue runs out of time.
-      let _ = db.Exec("UPDATE rotation SET source = ?", source)?
-      first = false
+      let _ = db.Exec("UPDATE rotation SET source = ?", report.source)?
     }
-    cursor = source
-    if send(source, payload).is_err() {
-      blocked[source] = true
+    cursor = report.source
+    if send(report.source, report.payload).is_err() {
+      blocked[report.source] = true
       continue
     }
-    let _ = db.Exec("DELETE FROM outbox WHERE run = ?", run)?
+    let _ = db.Exec("DELETE FROM outbox WHERE run = ?", report.run)?
   }
-  let mut pending = false
   db
     .QueryRow("SELECT EXISTS(SELECT 1 FROM outbox WHERE payload != '')")
     .Scan(&pending)?

@@ -42,7 +42,9 @@ The homepage and generated API reference have no review label.
 Edit tested examples in `site/src/examples/`. Register new files in
 `site/scripts/examples.mjs` and include them in MDX with
 `<Render file="examples/source-toml" />`. The script builds the partials
-and downloads from the same files.
+and downloads from the same files. It replaces `site/src/content/partials/examples/`
+and `site/public/examples/` on each run. Keep hand-written files outside
+those directories.
 
 The check command builds the site first so Nimbus lints against the current
 routes. From the repository root, run the following commands and open

@@ -5,8 +5,8 @@ import { join } from "node:path";
 
 import type { CheckInfo, HistoryPage, Sample } from "../web/model";
 import {
-  certificate, checkServer, delayResponse, readinessLine, request, runVigilo, tcpClient, tcpListener, temporaryDirectory,
-  testTimeoutMs, waitFor, waitUntil, writeConfig, writeToml,
+  certificate, checkServer, delayResponse, localReceiver, openServerDatabase, readinessLine, request, runVigilo, tcpClient, tcpListener,
+  temporaryDirectory, testTimeoutMs, waitFor, waitUntil, writeConfig, writeToml,
 } from "./fixtures";
 import { reader, readFrom } from "./openapi";
 
@@ -181,12 +181,9 @@ describe("Server integration", () => {
     await Bun.write(token_file, "ab".repeat(32));
     await Bun.write(reader_file, readerToken);
     const events: (string | null)[] = [];
-    using sink = Bun.serve({
-      hostname: "127.0.0.1", port: 0,
-      fetch(req) {
-        events.push(req.headers.get("x-vigilo-event-id"));
-        return new Response(null, { status: 204 });
-      },
+    using sink = localReceiver((req) => {
+      events.push(req.headers.get("x-vigilo-event-id"));
+      return new Response(null, { status: 204 });
     });
     const observer = await writeConfig(dir, {
       auth: "none", storage: { path: join(dir, "observer.db") },
@@ -239,14 +236,47 @@ describe("Server integration", () => {
     }, { timeout: 2 * testTimeoutMs });
   }, 2 * testTimeoutMs);
 
+  it("reports a failed coverage cutoff and closes the interval on restart", async () => {
+    await using fixture = await temporaryDirectory();
+    using target = tcpListener();
+    const path = join(fixture.path, "checks.db");
+    const settings = {
+      auth: "none",
+      storage: { path },
+      checks: { site: { address: `127.0.0.1:${target.port}`, interval: "1h", timeout: "1s" } },
+    };
+    const config = await writeConfig(fixture.path, settings);
+    let start = 0;
+    await checkServer(config, async (address) => {
+      const sample = await latest(address, "site");
+      expect(sample.outcome).toBe("up");
+      start = sample.checked_at_ms;
+      const read = readFrom(address);
+      await waitUntil(async () => (await read("/status")).captured_at_ms > start, "a live coverage interval");
+      using db = openServerDatabase(path);
+      db.run("CREATE TRIGGER reject_cutoff BEFORE UPDATE OF end_ms ON probe_intervals " +
+        "BEGIN SELECT RAISE(ABORT, 'cutoff rejected'); END");
+    }, { shutdownError: /end probe coverage: .*cutoff rejected/ });
+
+    {
+      using db = openServerDatabase(path);
+      expect(db.query("SELECT start_ms, end_ms FROM probe_intervals WHERE check_name='site'").get())
+        .toEqual({ start_ms: start, end_ms: start + 7_201_000 });
+      db.run("DROP TRIGGER reject_cutoff");
+    }
+    const restart = await writeConfig(fixture.path, { ...settings, startup_grace: "1h" });
+    await checkServer(restart, async (address) => {
+      const read = readFrom(address);
+      const { started_at_ms } = await read("/server");
+      const { availability } = await read("/checks/site");
+      expect(availability.windows[0]).toMatchObject({ up_ms: started_at_ms - start, down_ms: 0 });
+    });
+  }, testTimeoutMs);
+
   it("keeps authenticated HTTP check history across a restart", async () => {
     await using fixture = await temporaryDirectory();
     let status = 200;
-    using target = Bun.serve({
-      hostname: "127.0.0.1",
-      port: 0,
-      fetch: () => new Response("fixture", { status }),
-    });
+    using target = localReceiver(() => new Response("fixture", { status }));
     const passwordPath = join(fixture.path, "admin-password");
     const password = "integration-test-password";
     await Bun.write(passwordPath, password);
@@ -304,7 +334,7 @@ describe("Server integration", () => {
     const dbPath = join(fixture.path, "checks.db");
     {
       using database = new Database(dbPath);
-      database.run("PRAGMA user_version = 10");
+      database.run("PRAGMA user_version = 2147483647");
     }
     await chmod(dbPath, 0o600);
     const configPath = await writeConfig(fixture.path, {
@@ -318,7 +348,7 @@ describe("Server integration", () => {
     expect(stdout).not.toMatch(readinessLine);
 
     using database = new Database(dbPath, { readonly: true });
-    expect(database.query("PRAGMA user_version").get()).toEqual({ user_version: 10 });
+    expect(database.query("PRAGMA user_version").get()).toEqual({ user_version: 2147483647 });
     expect(database.query("PRAGMA journal_mode").get()).toEqual({ journal_mode: "delete" });
     expect(database.query("SELECT name FROM sqlite_schema WHERE type = 'table'").all()).toEqual([]);
   }, testTimeoutMs);
@@ -335,12 +365,9 @@ describe("Server integration", () => {
 
   it("enforces the configured HTTP timeout", async () => {
     await using fixture = await temporaryDirectory();
-    using target = Bun.serve({
-      hostname: "127.0.0.1", port: 0,
-      async fetch(req) {
-        await delayResponse(req, 200);
-        return new Response("late");
-      },
+    using target = localReceiver(async (req) => {
+      await delayResponse(req, 200);
+      return new Response("late");
     });
     const config = await writeConfig(fixture.path, {
       auth: "none", storage: { path: join(fixture.path, "probes.db") },
@@ -362,16 +389,29 @@ describe("Server integration", () => {
   it("records verified TLS expiry and classifies untrusted TLS failures", async () => {
     await using fixture = await temporaryDirectory();
     const { certPath, keyPath } = await certificate(fixture.path);
+    using intermediate = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch: (): Response => Response.redirect(target.url.href),
+    });
     using target = Bun.serve({
       hostname: "127.0.0.1",
       port: 0,
       tls: { cert: Bun.file(certPath), key: Bun.file(keyPath) },
-      fetch: () => new Response("secure"),
+      fetch: (req): Response => new URL(req.url).pathname === "/redirect"
+        ? Response.redirect(intermediate.url.href) : new Response("secure"),
     });
     const configPath = await writeConfig(fixture.path, {
       auth: "none",
       storage: { path: join(fixture.path, "tls.db") },
-      checks: { https_site: { url: target.url.href, interval: "1h" } },
+      alert_policies: { renew: { certificate_within: "48h" } },
+      checks: {
+        https_site: { url: target.url.href, interval: "1h", alert_policy: "renew", failure_threshold: 1 },
+        mixed: {
+          url: new URL("/redirect", target.url).href, interval: "1h",
+          follow_redirects: true, alert_policy: "renew", failure_threshold: 1,
+        },
+      },
     });
 
     await checkServer(configPath, async (address) => {
@@ -379,6 +419,11 @@ describe("Server integration", () => {
       expect(sample).toMatchObject({ outcome: "up", reason: null, status_code: 200 });
       if (sample.tls_expires_at_ms === null) throw new Error("missing certificate expiry");
       expect(sample.tls_expires_at_ms).toBeGreaterThan(Date.now());
+      const read = readFrom(address);
+      expect((await read("/checks/https_site")).alert_policy).toEqual({ name: "renew", certificate_within_ms: 172_800_000 });
+      expect(await read("/checks/https_site/incident")).toMatchObject({ state: "firing", reason: "certificate_expiring" });
+      expect(await latest(address, "mixed")).toMatchObject({ outcome: "up", reason: null, tls_expires_at_ms: null });
+      expect(await read("/checks/mixed/incident")).toMatchObject({ state: "firing", reason: "certificate_unverified" });
       const page = (await request(address, "/checks?check=https_site")).body;
       const expiryIso = new Date(sample.tls_expires_at_ms).toISOString();
       expect(page).toContain(`<time datetime='${expiryIso}'>${expiryIso} UTC</time>`);
@@ -429,11 +474,7 @@ describe("Server integration", () => {
 
   it("enforces startup grace without manufacturing successes", async () => {
     await using fixture = await temporaryDirectory();
-    using target = Bun.serve({
-      hostname: "127.0.0.1",
-      port: 0,
-      fetch: () => new Response("ok", { status: 200 }),
-    });
+    using target = localReceiver(() => new Response("ok", { status: 200 }));
     const configPath = await writeConfig(fixture.path, {
       auth: "none",
       startup_grace: "1s",
@@ -463,22 +504,18 @@ describe("Server integration", () => {
     let firstRequestAt: number | undefined;
     const first = Promise.withResolvers<void>();
     const second = Promise.withResolvers<void>();
-    using target = Bun.serve({
-      hostname: "127.0.0.1",
-      port: 0,
-      async fetch(req) {
-        firstRequestAt ??= performance.now();
-        active += 1;
-        maxSeen = Math.max(active, maxSeen);
-        try {
-          const path = new URL(req.url).pathname;
-          if (path === "/slow1") await first.promise;
-          if (path === "/slow2") await second.promise;
-          return new Response("ok", { status: 200 });
-        } finally {
-          active -= 1;
-        }
-      },
+    using target = localReceiver(async (req) => {
+      firstRequestAt ??= performance.now();
+      active += 1;
+      maxSeen = Math.max(active, maxSeen);
+      try {
+        const path = new URL(req.url).pathname;
+        if (path === "/slow1") await first.promise;
+        if (path === "/slow2") await second.promise;
+        return new Response("ok", { status: 200 });
+      } finally {
+        active -= 1;
+      }
     });
     const base = target.url.origin;
     const configPath = await writeConfig(fixture.path, {
@@ -516,11 +553,7 @@ describe("Server integration", () => {
 
   it("preserves check history across display label edits", async () => {
     await using fixture = await temporaryDirectory();
-    using target = Bun.serve({
-      hostname: "127.0.0.1",
-      port: 0,
-      fetch: () => new Response("ok", { status: 200 }),
-    });
+    using target = localReceiver(() => new Response("ok", { status: 200 }));
     const dbPath = join(fixture.path, "labels.db");
     const configure = (labels: { name: string; group: string; link?: string }) => writeConfig(fixture.path, {
       auth: "none",

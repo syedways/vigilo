@@ -1,0 +1,43 @@
+@import "tailwindcss/theme.css" layer(theme) theme(inline);
+
+@custom-variant stacked (@media (max-width: 1010px));
+@custom-variant narrow (@media (max-width: 1140px));
+@custom-variant tablet (@media (max-width: 820px));
+@custom-variant compact (@media (max-width: 680px));
+@custom-variant phone (@media (max-width: 600px));
+@custom-variant wide (@media (width > 870px));
+@custom-variant short (@media (max-height: 760px));
+@custom-variant low (@media (max-height: 640px));
+
+@theme inline {
+  --radius-panel: .9375rem;
+  --text-small: .84rem;
+  --text-label: .875rem;
+}
+@theme {
+  --font-sans: Inter, sans-serif;
+  --font-heading: "DM Sans", sans-serif;
+  --font-mono: "DM Mono", monospace;
+  --color-ink: light-dark(#0b2c24, #edf6ed);
+  --color-muted: light-dark(#3d584f, #c0d3ca);
+  --color-soft: light-dark(#596d63, #a2bbb3);
+  --color-brand: light-dark(#0d6349, #83d8b6);
+  --color-paper: light-dark(#fffef9, #071d19);
+  --color-sky: light-dark(#fefaf2, #041d19);
+  --color-panel: light-dark(#fff, #102c26);
+  --color-subtle: light-dark(#f3f7f3, #16372f);
+  --color-line: light-dark(#dae2d9, #305049);
+  --color-hair: light-dark(#e6ebe5, #25443c);
+  --color-bar: light-dark(#29976b, #52c695);
+  --color-ok: light-dark(#116d4a, #90dfb8);
+  --color-ok-bg: light-dark(#e8f6ee, #153f32);
+  --color-fail: light-dark(#d65942, #fa8669);
+  --color-bad: light-dark(#ac402d, #ffb39c);
+  --color-bad-bg: light-dark(#fdf0eb, #512e26);
+  --color-amber: light-dark(#c98524, #f9c062);
+  --color-warn: light-dark(#815008, #ffda92);
+  --color-warn-bg: light-dark(#fff1d3, #49391e);
+  --color-neutral: light-dark(#465c56, #c3d6d0);
+  --color-neutral-bg: light-dark(#edf1ef, #243f3a);
+  --color-focus: light-dark(#ad6910, #ffc15b);
+}

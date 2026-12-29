@@ -10,7 +10,7 @@
     "build": "node scripts/examples.mjs && astro build && cp public/openapi.json dist/client/api/openapi.json",
     "preview": "aube run --no-install build && aube -C deploy run preview",
     "deploy": "aube -C deploy run deploy",
-    "check": "aube run --no-install build && nimbus-docs check",
+    "check": "aube run --no-install build && node --test scripts/*.test.mjs && nimbus-docs check",
     "typecheck": "node scripts/examples.mjs && astro check"
   },
   "dependencies": {

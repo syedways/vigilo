@@ -12,7 +12,8 @@ const fail = { ...pass, outcome: "down", status_code: 503, reason: "unexpected_r
 const check = { id: "api", name: "Public <API>", kind: "http", group: "Web", link: null, stale: false, latest: pass } satisfies CheckInfo<Sample>;
 const detail = { ...check, ...policy, interval_ms: 1000, timeout_ms: 1000, expected_status: null, follow_redirects: false } satisfies CheckDetail;
 const api = "/api/v1/checks/api";
-const result = (samples: unknown[], next_cursor: string | null = null) => jsonResponse({ samples, next_cursor });
+const result = (samples: unknown[], next_cursor: string | null = null) =>
+  jsonResponse({ samples: samples.map((sample, i) => Object.assign({ id: 1000 - i }, sample)), next_cursor, retained_since_ms: 0 });
 
 function choose(size: number, selector = '[aria-label="Inventory result window"]') {
   const select = get<HTMLSelectElement>(selector);
@@ -138,10 +139,10 @@ describe("Dashboard result windows", () => {
   });
 
   const full = localTime(pass.checked_at_ms);
-  const time = `<tr data-owner="sample:api:server:100000:"><td><time datetime="${new Date(pass.checked_at_ms).toISOString()}"></time></td></tr>`;
+  const time = `<tr data-owner="sample:api:1000"><td><time datetime="${new Date(pass.checked_at_ms).toISOString()}"></time></td></tr>`;
   const latest = { ...fail, status_code: null, reason: "connect", detail: "connection refused" } satisfies Sample;
   const tcp = { ...detail, kind: "tcp", latest, follow_redirects: null } satisfies CheckDetail;
-  const diagnostic = `<tr data-owner="sample:api:server:100000:">
+  const diagnostic = `<tr data-owner="sample:api:1000">
     <td></td><td>Down</td><td>Connection failed</td><td>—</td><td>—</td>
     <td data-field="duration">850 ms</td><td data-field="detail">connection refused</td>
   </tr>`;
@@ -154,7 +155,7 @@ describe("Dashboard result windows", () => {
   ] as const)("restores only unambiguous server selections (%s)", async (_, selected, initial, expected, target) => {
     using ui = await inventoryPage([selected], () => result([selected.latest]), { selected, initial });
     expect(ui.live.dataset.state).toBe("live");
-    const sample = ui.get('[data-owner="sample:api:server:100000:"]');
+    const sample = ui.get('[data-owner="sample:api:1000"]');
     const selection = document.getSelection()!;
     expect(selection.toString()).toBe(expected);
     if (target === "time") expect(get(".row-toggle", sample).getAttribute("aria-expanded")).toBe(String(!!expected));
@@ -197,7 +198,7 @@ describe("Dashboard result windows", () => {
   it("drops expired samples from selected windows after retention removes an older page", async () => {
     let retained = Array.from({ length: 100 }, (_, i) => i ? { ...fail, checked_at_ms: 100_000 - i } : pass);
     using ui = await inventoryPage([check], path => path.endsWith("&cursor=older")
-      ? result([{ ...fail, checked_at_ms: 90_000 }])
+      ? result([{ ...fail, id: 900, checked_at_ms: 90_000 }])
       : result(retained, retained.length === 100 ? "older" : null), { selected: detail });
     await clickAndWait(ui.get(".history-actions button"));
     expect(ui.get(".chart-summary").textContent).toContain("1 of 101 passed");
@@ -293,6 +294,26 @@ describe("Dashboard result windows", () => {
     expect(ui.get('td[data-label="HTTP status"]').textContent).toBe("503");
   });
 
+  it.each(["release", "hidden", "denied"])("holds trend updates during a press until %s", async end => {
+    const pending = Promise.withResolvers<Response>();
+    using ui = await inventoryPage([check], () => pending.promise);
+    choose(15);
+    const link = ui.get("tr[data-check-id] a");
+    link.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
+    pending.resolve(end === "denied" ? forbidden() : result([pass]));
+    await nextTurn();
+    if (end === "denied") {
+      expect(ui.main.textContent).toBe("");
+      return;
+    }
+    expect(ui.get(".recent").textContent).toBe("Awaiting history");
+    if (end === "hidden") ui.setVisibility("hidden");
+    window.dispatchEvent(new Event("blur"));
+    await nextTurn();
+    expect(link.isConnected).toBe(true);
+    expect(ui.main.querySelector(".pass-rate")?.textContent).toBe(end === "hidden" ? undefined : "100%");
+  });
+
   it("ignores a late history after Pause and clears private content when an optional view loses access", async () => {
     const waiting = Promise.withResolvers<Response>();
     let signal: AbortSignal | undefined;
@@ -340,7 +361,7 @@ describe("Dashboard result windows", () => {
 
   it("rejects a mismatched report source and excludes skipped runs without inventing probe measurements", async () => {
     const latest = job("storage", 2, true);
-    const repeated = (previous: Sample) => result([latest, previous, previous]);
+    const repeated = (previous: Sample) => result([latest, previous]);
     let history: Response | Promise<Response> = repeated(job("wrong", 1, false));
     using ui = await inventoryPage([reportedCheck(latest)], () => history);
     await inventoryWindow(30, "History unavailable");

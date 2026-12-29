@@ -6,11 +6,7 @@ import "go:time"
 
 import "storage"
 
-pub const MONITOR_INTERVAL: time.Duration = 5 * time.Second
-
-pub const MIN_MONITOR_INTERVAL: time.Duration = time.Second
-
-const PROGRESS_GRACE: time.Duration = 3 * MONITOR_INTERVAL
+const MONITOR_INTERVAL: time.Duration = 5 * time.Second
 
 pub struct ReadinessSettings {
   pub interval: time.Duration,
@@ -18,13 +14,36 @@ pub struct ReadinessSettings {
 }
 
 impl ReadinessSettings {
-  pub fn effective_interval(self) -> time.Duration {
-    if self.interval > 0 { self.interval } else { MONITOR_INTERVAL }
+  pub fn with_defaults(self) -> ReadinessSettings {
+    let interval = if self.interval > 0 {
+      self.interval
+    } else {
+      MONITOR_INTERVAL
+    }
+    let grace = if self.grace > 0 { self.grace } else { 3 * interval }
+    ReadinessSettings { interval, grace }
   }
+}
 
-  pub fn effective_grace(self) -> time.Duration {
-    if self.grace > 0 { self.grace } else { 3 * self.effective_interval() }
+pub fn parse_readiness(
+  raw_interval: Option<string>,
+  raw_grace: Option<string>,
+) -> Result<ReadinessSettings, error> {
+  let interval_rule = DurationRule {
+    fallback: MONITOR_INTERVAL,
+    minimum: time.Second,
+    maximum: Some(time.Minute),
   }
+  let interval = interval_rule.parse(raw_interval, "server.readiness.interval")?
+  let defaults = ReadinessSettings { interval, .. }.with_defaults()
+  let grace_rule = DurationRule {
+    fallback: defaults.grace,
+    // allow a full storage probe in addition to the delay between samples.
+    minimum: 2 * interval,
+    maximum: Some(time.Hour),
+  }
+  let grace = grace_rule.parse(raw_grace, "server.readiness.grace")?
+  Ok(ReadinessSettings { interval, grace })
 }
 
 #[json]
@@ -54,10 +73,11 @@ struct Progress {
 }
 
 fn new_progress(settings: ReadinessSettings) -> mut Ref<Progress> {
+  let resolved = settings.with_defaults()
   &Progress {
     mu: &sync.Mutex { .. },
-    interval: settings.effective_interval(),
-    grace: settings.effective_grace(),
+    interval: resolved.interval,
+    grace: resolved.grace,
     deadlines: Map.new(),
     ..,
   }

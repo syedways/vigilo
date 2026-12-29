@@ -102,8 +102,10 @@ On the primary, signed-in admins can also inspect the same
 on **Overview**. The primary reports the time of the last successful
 readiness sample. A failed probe or notification delivery can coexist with
 a healthy monitor. Stalled work, failed writes and stale samples stop new
-reports. A failed send is logged and discarded. Recovery never flushes a
-backlog of old heartbeats.
+reports. A failed send is logged and discarded. After correcting a fast
+clock, the primary can send the next ready sample with a different
+timestamp even if it is earlier than the failed one. Recovery never
+flushes a backlog of old heartbeats.
 
 ## Check the inbound path separately
 

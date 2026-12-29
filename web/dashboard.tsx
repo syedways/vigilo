@@ -2,11 +2,12 @@
 /** @jsx h */
 import { rowToggle } from "./controls";
 import { rememberView } from "./selection";
-import { absolute, localizeTimes, relative } from "./time";
-import { type Incident, isIncidents, incidentTitle, overviewSources } from "./incident";
-import { inventory, type Inventory } from "./inventory";
-import { type FetchPage, startLive } from "./live";
 import { countLabel, pageTitle } from "./shell";
+import { absolute, localizeTimes, relative } from "./time";
+import { type Incident, OVERVIEW_INCIDENT_LIMIT, isIncidents, incidentTitle, overviewSources } from "./incident";
+import { inventory } from "./inventory";
+import { readSummary } from "./check-api";
+import { startAfterPress, startLive } from "./live";
 import { type Child, h } from "./dom";
 import {
   attemptOutcomeLabel,
@@ -19,18 +20,19 @@ import {
   storageTone,
 } from "./readiness";
 import {
-  checkGroup,
+  type Inventory,
+  checkCounts,
   agentCounts,
   type AgentInfo,
+  type ResourceSummary,
   createBindings,
   commitBindings,
   prepareBindings,
   formatUptime,
-  isStatus,
   reasonLabel,
   type Tone,
 } from "./model";
-import { type UptimeClock, currentUptimeMs, freezeUptimeClock, syncUptimeClock } from "./connection";
+import { type FetchPage, type UptimeClock, currentUptimeMs, freezeUptimeClock, syncUptimeClock } from "./connection";
 
 function pill(text: string, tone?: Tone) {
   return tone ? (
@@ -149,8 +151,8 @@ export function initDashboard(doc: Document = document, fetchFn: FetchPage = fet
 
   const incidentsHost = <div data-vigilo-incidents="" />;
   const checkCount = <strong />;
-  const issues = <a class="text-bad" href="/checks?status=attention" />;
-  const pendingLink = <a class="text-warn" href="/checks?status=pending" />;
+  const issues = <a href="/checks?status=attention" />;
+  const pendingLink = <a href="/checks?status=pending" />;
   const checkNotes = (
     <span>
       {issues}
@@ -162,11 +164,36 @@ export function initDashboard(doc: Document = document, fetchFn: FetchPage = fet
   const agentNotes = <span />;
   const agentsEl = (
     <a href="/agents">
-      <span class="font-bold text-brand underline">Agents online</span>
+      <span>Agents online</span>
       {onlineCount}
       {agentNotes}
     </a>
   );
+  const coverage = <strong />;
+  const peaks = <span />;
+  const resources = (
+    <a href="/resources" hidden>
+      <span>Current resources</span>
+      {coverage}
+      {peaks}
+    </a>
+  );
+  function updateResources(summary?: ResourceSummary) {
+    if (!summary && doc.activeElement === resources) focusInventory();
+    resources.toggleAttribute("hidden", !summary);
+    if (!summary) return;
+    const { current, total, highest_load_1m: load, least_free_percent: free, largest_cgroup_bytes: memory } = summary;
+    coverage.textContent = `${current} / ${total}`;
+    coverage.dataset.tone = current < total ? "warn" : "ok";
+    peaks.textContent =
+      [
+        load !== null && `Peak 1m load ${load.toFixed(2)}`,
+        free !== null && `Least space ${free.toFixed(1)}% free`,
+        memory !== null && `Largest cgroup ${(memory / 1048576).toFixed(1)} MiB`,
+      ]
+        .filter(Boolean)
+        .join(" · ") || "Compare readings";
+  }
   const health = doc.createElement("progress");
   health.setAttribute("aria-label", "Healthy checks");
   const uptimeEl = <span />;
@@ -175,25 +202,22 @@ export function initDashboard(doc: Document = document, fetchFn: FetchPage = fet
 
   const overview = (
     <div class="stack">
-      <div class="metrics flex gap-(--pad) tablet:grid tablet:grid-cols-2 tablet:gap-[.8rem] phone:gap-[.65rem] phone:p-[.85rem] short:py-4">
-        <div class="grow-[1.35] tablet:col-span-full tablet:border-b tablet:border-hair tablet:pb-3">
-          <a class="font-bold text-brand underline" href="/checks?status=up">
-            Healthy checks
-          </a>
+      <div class="metrics">
+        <div>
+          <a href="/checks?status=up">Healthy checks</a>
           {checkCount}
           {health}
           {checkNotes}
         </div>
-        <a class="tablet:border-0 tablet:pl-0" href="/incidents?state=firing">
-          <span class="font-bold text-brand underline">Open incidents</span>
+        <a href="/incidents?state=firing">
+          <span>Open incidents</span>
           {incidentsCount}
         </a>
         {agentsEl}
+        {resources}
       </div>
-      <section class="open-incidents panel short:py-4">
-        <h2 class="mb-4" id="open-incidents">
-          Latest open incidents
-        </h2>
+      <section class="open-incidents panel">
+        <h2 id="open-incidents">Latest open incidents</h2>
         {incidentsHost}
       </section>
       {groups.toolbar}
@@ -257,14 +281,10 @@ export function initDashboard(doc: Document = document, fetchFn: FetchPage = fet
   const updateSummary = (more: boolean) => {
     const { checks, agents, incidents } = state;
     pageTitle(doc, countLabel(checks.length, "check") + " · " + countLabel(agents.length, "agent"));
-    const healthy = checks.filter((c) => checkGroup(c) === "up").length;
-    const pending = checks.filter((c) => checkGroup(c) === "pending").length;
-    const stale = checks.filter((c) => c.stale).length;
-    const skipped = checks.filter((c) => c.latest?.outcome === "skipped").length;
-    const failed = checks.filter((c) => c.latest?.outcome === "down").length;
+    const { healthy, pending, stale, skipped, failed } = checkCounts(checks);
     const checksCard = checkCount.parentElement!;
     const metrics = checksCard.parentElement!;
-    const empty = !checks.length && !agents.length && !incidents.length;
+    const empty = !checks.length && !agents.length && !incidents.length && resources.hasAttribute("hidden");
     if (!checks.length && (empty ? metrics : checksCard).contains(doc.activeElement)) main.focus();
     checksCard.hidden = !checks.length;
     metrics.hidden = empty;
@@ -311,7 +331,7 @@ export function initDashboard(doc: Document = document, fetchFn: FetchPage = fet
           <div class="card-label">
             <div>Opened {relative(item.opened_at_ms, "opened-" + item.id)}</div>
           </div>
-          <small class="col-span-full">
+          <small>
             Check {item.check_id} · Source {item.source}
           </small>
           <button {...rowToggle(String(item.id), incidentTitle(item))} />
@@ -346,8 +366,9 @@ export function initDashboard(doc: Document = document, fetchFn: FetchPage = fet
     popstate() {
       if (groups.restoreFilters() && overview.isConnected) groups.render();
     },
-    tick(eff, nowMs) {
+    tick(eff) {
       if (!uptimeClock) return;
+      const nowMs = performance.now();
       if (eff !== "live") uptimeClock = freezeUptimeClock(uptimeClock, nowMs);
       uptimeEl.textContent = formatUptime(currentUptimeMs(uptimeClock, eff, nowMs));
     },
@@ -363,14 +384,21 @@ export function initDashboard(doc: Document = document, fetchFn: FetchPage = fet
       main.replaceChildren();
     },
     suspend: () => groups.recent.suspend(),
-    async update(load, signal, loader) {
+    async update(load, signal, beforeCommit, loader) {
       const [statusRes, firingRes, readinessRes] = await Promise.allSettled([
-        load("/api/v1/status?view=summary", isStatus),
-        load("/api/v1/incidents?state=firing&limit=3", isIncidents),
-        monitorSection ? load("/api/v1/readiness", isReadiness, 403) : null,
+        readSummary(load),
+        load(`/api/v1/incidents?state=firing&limit=${OVERVIEW_INCIDENT_LIMIT}`, isIncidents),
+        monitorSection
+          ? load("/api/v1/readiness", isReadiness, 403).then((result) => {
+              // losing access takes effect even if another request never settles.
+              if (!result && !signal.aborted) updateMonitor(null);
+              return result;
+            })
+          : null,
       ]);
+      await beforeCommit(signal);
       signal.throwIfAborted();
-      if (readinessRes.status === "fulfilled") updateMonitor(readinessRes.value);
+      if (readinessRes.status === "fulfilled" && readinessRes.value) updateMonitor(readinessRes.value);
       if (statusRes.status === "rejected") throw statusRes.reason;
       if (firingRes.status === "rejected") throw firingRes.reason;
       const status = statusRes.value;
@@ -380,14 +408,15 @@ export function initDashboard(doc: Document = document, fetchFn: FetchPage = fet
       commitBindings(known, next);
       state.incidents = firing.incidents;
       state.server = status.server;
-      uptimeClock = syncUptimeClock(uptimeClock, status.server, Date.now());
+      uptimeClock = syncUptimeClock(uptimeClock, status.server, performance.now());
       state.checks = status.checks;
       state.agents = status.agents;
-      groups.recent.update(loader, known);
+      groups.recent.update(loader, known, beforeCommit);
+      updateResources(status.resources);
       updateView(Boolean(firing.next_cursor));
       if (readinessRes.status === "rejected") throw readinessRes.reason;
     },
   });
 }
 
-if (typeof document !== "undefined") initDashboard();
+startAfterPress(initDashboard);
