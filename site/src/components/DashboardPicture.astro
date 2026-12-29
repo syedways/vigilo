@@ -1,5 +1,6 @@
 ---
 import type { ImageMetadata } from "astro";
+import { getImage } from "astro:assets";
 
 interface Props {
   images: Record<"light" | "dark", { desktop: ImageMetadata; phone?: ImageMetadata }>;
@@ -7,12 +8,29 @@ interface Props {
 }
 
 const { images, alt } = Astro.props;
+
+async function prepare(img: ImageMetadata, hiThreshold: number) {
+  const hi = img.width > hiThreshold;
+  const width = hi ? Math.round(img.width / 2) : img.width;
+  const height = hi ? Math.round(img.height / 2) : img.height;
+  if (!hi) return { src: img.src, srcset: img.src, width, height };
+  const x1 = await getImage({ src: img, width, format: "webp", quality: 88 });
+  return { src: x1.src, srcset: `${x1.src} 1x, ${img.src} 2x`, width, height };
+}
+
+const modes = await Promise.all(
+  Object.entries(images).map(async ([mode, { desktop, phone }]) => ({
+    mode,
+    desktop: await prepare(desktop, 1152),
+    phone: phone ? await prepare(phone, 600) : undefined,
+  })),
+);
 ---
 
-{Object.entries(images).map(([mode, { desktop, phone }]) => (
+{modes.map(({ mode, desktop, phone }) => (
   <picture data-theme={mode}>
-    {phone && <source media="(max-width: 40rem)" srcset={phone.src} width={phone.width} height={phone.height} />}
-    <img src={desktop.src} width={desktop.width} height={desktop.height} alt={alt} loading="lazy" />
+    {phone && <source media="(max-width: 40rem)" srcset={phone.srcset} width={phone.width} height={phone.height} />}
+    <img src={desktop.src} srcset={desktop.srcset} width={desktop.width} height={desktop.height} alt={alt} loading="lazy" />
   </picture>
 ))}
 
