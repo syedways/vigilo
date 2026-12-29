@@ -87,6 +87,7 @@ interface Database {
 
 struct History {
   db: Database,
+  reports: Option<storage.ReportReader>,
   checks: Map<string, Check>,
   check_ids: Slice<string>,
   started_at: time.Time,
@@ -100,6 +101,7 @@ enum CheckView {
 }
 
 struct CheckSamples {
+  summary: bool,
   probes: Map<string, storage.Sample>,
   jobs: Map<string, storage.JobState>,
   selected: storage.SamplePage,
@@ -107,6 +109,7 @@ struct CheckSamples {
 }
 
 struct CheckQuery {
+  reports: Option<storage.ReportReader>,
   native: Slice<string>,
   reported: Slice<string>,
   selected: Option<storage.HistoryQuery>,
@@ -119,7 +122,7 @@ impl CheckQuery {
     db: storage.Reader,
     ctx: context.Context,
   ) -> Result<CheckSamples, error> {
-    let jobs = storage.read_job_states(db, ctx, self.reported)?
+    let jobs = storage.read_job_states(db, ctx, self.reported, self.reports)?
     let mut probes = storage.latest_samples(db, ctx, self.native)?
     let mut selected = storage.SamplePage { .. }
     if let Some(page) = self.selected {
@@ -137,7 +140,7 @@ impl CheckQuery {
         probes[id] = sample.Sample
       }
     }
-    Ok(CheckSamples { probes, jobs, selected, last_contact_ms: None })
+    Ok(CheckSamples { probes, jobs, selected, .. })
   }
 }
 
@@ -180,6 +183,18 @@ impl History {
     Ok(checks)
   }
 
+  fn summary_rows(
+    self,
+    samples: CheckSamples,
+    now: time.Time,
+  ) -> Result<Slice<CheckStatus>, error> {
+    self.map_statuses(
+      CheckSamples { summary: true, ..samples },
+      now,
+      |status| status,
+    )
+  }
+
   fn query(
     self,
     ids: Slice<string>,
@@ -199,7 +214,13 @@ impl History {
         _ => native = native.append(id),
       }
     }
-    CheckQuery { native, reported, selected, selected_probe }
+    CheckQuery {
+      reports: self.reports,
+      native,
+      reported,
+      selected,
+      selected_probe,
+    }
   }
 
   fn load(
@@ -230,9 +251,14 @@ impl History {
     if let Probe.Reported { source, deadlines, .. } = check.probe {
       let state = registered_job(samples.jobs, id)?
       let freshness = state.freshness(deadlines, now.UnixMilli())
+      let latest = if samples.summary {
+        state.summary(source)
+      } else {
+        state.sample(source)
+      }
       return Ok(
         CurrentCheck {
-          latest: state.sample(source),
+          latest,
           stale: freshness.missing || freshness.stale,
           job_timing: job_timing(
             check.alert,
@@ -388,7 +414,7 @@ fn check_snapshot(
   if name == "" {
     let loaded = history.load(ctx, names, None)?
     let now = clock()
-    let checks = history.map_statuses(loaded, now, |status| status)?
+    let checks = history.summary_rows(loaded, now)?
     return Ok(
       CheckSnapshot {
         checks,
@@ -410,7 +436,7 @@ fn check_snapshot(
   )?
   let in_startup_grace = history.in_startup_grace(now)
   let samples = loaded.selected.items
-  let checks = history.map_statuses(loaded, now, |status| status)?
+  let checks = history.summary_rows(loaded, now)?
   Ok(
     CheckSnapshot {
       checks,

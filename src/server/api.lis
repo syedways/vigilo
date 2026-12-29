@@ -591,7 +591,8 @@ fn monitoring_read(
         captured_at_ms,
       ))
       if summary {
-        let checks = check_list(handler.history, samples, now, sample_summary)?
+        let summaries = CheckSamples { summary: true, ..samples }
+        let checks = check_list(handler.history, summaries, now, sample_summary)?
         return Ok(
           StatusSnapshot { captured_at_ms, server, checks, agents, resources },
         )

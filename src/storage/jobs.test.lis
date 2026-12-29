@@ -215,6 +215,60 @@ fn delayed_results_cannot_cancel_deadlines_or_newer_failures() -> Result<(), err
 }
 
 #[test]
+fn summaries_revalidate_changed_reports_and_reread_deadlines() -> Result<(), error> {
+  let job = expected_job("backup", Some(1000), None)
+  let pending = expected_job("pending", None, None)
+  let mut db = registered_db([job, pending])?
+  defer db.Close()
+  let ctx = context.Background()
+  let reader = Some(new_report_reader())
+  let read = || read_job_states(db, ctx, [job.id, pending.id], reader)
+  let failed = completed_job(job, "run", START_MS, "failure")
+  step_jobs(db, [failed], START_MS)?
+  let first = read()?
+  let state = first[job.id]
+  let assert Some(summary) = state.summary(job.source)
+  assert summary.reason == Some("job_failed")
+  assert summary.result.is_none() && summary.detail.is_none()
+  assert first[pending.id].latest.is_none()
+  assert first[pending.id].received_at_ms.is_none()
+  assert !state.freshness(job.deadlines, START_MS + 999).missing
+  step_jobs(db, [job], START_MS + 1000)?
+  let expired = read()?[job.id]
+  assert expired.freshness(job.deadlines, START_MS + 1000).missing
+  let assert Some(Sample { reason: Some("missing_report"), .. }) = expired.summary(
+    job.source,
+  )
+
+  // even a hidden report with the same identity and timestamp must be validated.
+  let _ = db.Exec(
+    "UPDATE check_registrations SET latest = json_set(latest,'$.exit_status',999) WHERE check_name = 'backup'",
+  )?
+  assert read().is_err()
+  let _ = db.Exec(
+    "UPDATE check_registrations SET latest = json_remove(json_set(latest,'$.outcome','skipped'),'$.exit_status'),
+      missing = 0, deadline_at_ms = NULL, deadline_reason = NULL WHERE check_name = 'backup'",
+  )?
+  let changed = read()?[job.id]
+  let assert Some(Sample { outcome: "skipped", reason: None, .. }) = changed.summary(
+    job.source,
+  )
+  assert changed.latest != state.latest
+  let _ = db.Exec(
+    "UPDATE check_registrations SET retention_at_ms = ? WHERE check_name = 'backup'",
+    START_MS + 2000,
+  )?
+  let retained = read()?[job.id]
+  assert retained.retention_at_ms == START_MS + 2000
+  assert retained.latest == changed.latest
+  let _ = db.Exec(
+    "UPDATE check_registrations SET processed_at_ms = 'invalid' WHERE check_name = 'backup'",
+  )?
+  assert read().is_err()
+  Ok(())
+}
+
+#[test]
 fn reports_after_expiry_update_evidence_without_repeating_deadlines() -> Result<(), error> {
   let sample = expected_job("sample", Some(300000), None)
   let daily = expected_job("daily", None, Some(86400000))

@@ -85,6 +85,7 @@ fn test_history(db: mut Ref<sql.DB>) -> History {
     started_at: time.UnixMilli(0),
     startup_grace: 0,
     staggers: Map.new(),
+    ..,
   }
 }
 

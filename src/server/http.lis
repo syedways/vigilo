@@ -241,7 +241,8 @@ pub fn run(
   }
   let check_ids = slices.Sorted(maps.Keys(checks))
   let staggers = check_stagger_delays(checks, check_ids)
-  let states = |c, ids| storage.read_job_states(db, c, ids)
+  let reports = Some(storage.new_report_reader())
+  let states = |c, ids| storage.read_job_states(db, c, ids, reports)
   let by_source = checks_by_source(checks, check_ids)
   handler.sources = Some(
     Sources { names: source_names, by_source, checks, states },
@@ -267,6 +268,7 @@ pub fn run(
   }
   let history = History {
     db,
+    reports,
     checks,
     check_ids,
     started_at,

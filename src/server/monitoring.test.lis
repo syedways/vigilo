@@ -178,6 +178,7 @@ fn check_snapshot_reuses_selected_history_and_keeps_pending_checks() -> Result<(
     started_at,
     startup_grace: 20 * time.Second,
     staggers: Map.new(),
+    ..,
   }
   let _ = db.Exec(
     "INSERT INTO check_results
@@ -414,7 +415,13 @@ fn selected_history_and_current_result_agree_during_an_incoming_report() -> Resu
       Ok(())
     },
   }
-  let history = History { db: observing, checks, check_ids: ["daily"], .. }
+  let history = History {
+    db: observing,
+    reports: Some(storage.new_report_reader()),
+    checks,
+    check_ids: ["daily"],
+    ..,
+  }
   let clock = || time.UnixMilli(now)
   let before = check_snapshot(history, ctx, "daily", clock)?
   assert before.samples.is_empty()
@@ -423,6 +430,11 @@ fn selected_history_and_current_result_agree_during_an_incoming_report() -> Resu
   let after = check_snapshot(History { db, ..history }, ctx, "daily", clock)?
   let assert [sample] = after.samples
   assert after.settings.latest == Some(sample.Sample)
+  let assert [row] = after.checks
+  let assert Some(latest) = row.latest
+  assert latest ==
+  storage.Sample { result: None, detail: None, ..sample.Sample }
+  assert sample.result.is_some()
   assert !after.settings.stale
 
   let mut handler = new_handler_at(Auth.Disabled, clock(), 0)?
@@ -708,6 +720,107 @@ fn sources_share_one_snapshot_and_keep_empty_registrations() -> Result<(), error
   let page = check_snapshot(history, ctx, "a", || now)?
   assert page.checks.length() == 3
   assert queries == 0
+  Ok(())
+}
+
+#[test]
+fn status_summary_pins_evidence_and_checks_freshness_after_reads() -> Result<(), error> {
+  let dir = os.MkdirTemp("", "vigilo-summary-")?
+  defer {
+    let _ = os.RemoveAll(dir)
+  }
+  let mut db = open_test_db(dir)?
+  defer db.Close()
+  let mut writer = open_test_db(dir)?
+  defer writer.Close()
+  let ctx = context.Background()
+  let start = time.UnixMilli(4102444800000)
+  let due = start.Add(time.Second)
+  let mut now = start
+  let _ = db.Exec(
+    "INSERT INTO check_results(check_name,source,checked_at_ms,duration_ms,outcome,status_code)
+     VALUES ('api','server',4102444800000,7,'up',200);
+     INSERT INTO check_registrations(check_name,source,registered_at_ms)
+     VALUES ('backup','host',4102444800000)",
+  )?
+  let mut checks = Map.new<string, Check>()
+  checks["api"] = Check {
+    probe: Probe.Http { url: "https://example.test", .. },
+    interval: 500 * time.Millisecond,
+    ..,
+  }
+  let deadlines = storage.Deadlines { report_ms: Some(1000), .. }
+  checks["backup"] = Check {
+    probe: Probe.Reported { source: "host", deadlines, collector: "" },
+    ..,
+  }
+  let pinned = UpdatingDatabase {
+    Database: db,
+    update: || {
+      if now == due { return Ok(()) }
+      let _ = writer.Exec(
+        "UPDATE check_registrations SET latest =
+          '{\"source\":\"host\",\"check\":\"backup\",\"run_id\":\"new\",\"observed_at_ms\":4102444801000,\"outcome\":\"success\"}';
+         UPDATE check_results SET duration_ms = 9;
+         INSERT INTO agent_contacts(name,contacted_at_ns) VALUES ('host',4102444801000000000)",
+      )?
+      now = due
+      Ok(())
+    },
+  }
+  let mut handler = new_handler_at(Auth.Disabled, start, 0)?
+  handler.history = Some(
+    History {
+      db: pinned,
+      reports: Some(storage.new_report_reader()),
+      checks,
+      check_ids: ["backup", "api"],
+      ..,
+    },
+  )
+  handler.agents = Some(
+    Agents {
+      names: ["host"],
+      registrations: Map.new(),
+      record: |_, _| Ok(()),
+      contacts: |c| storage.contacts(db, c),
+    },
+  )
+  let assert Some((route, _)) = read_route(
+    handler.read_routes,
+    "/api/v1/status",
+  )
+  let req = ReadRequest { route, query: "view=summary", .. }
+  let read = |c| monitoring_read(handler, (handler.access)(), c, req, || now)
+  let assert Ok(first) = read(ctx)
+  let assert Some(before) = assert_type<StatusSnapshot<SampleSummary>>(first)
+  assert before.captured_at_ms == due.UnixMilli()
+  let assert [job, probe] = before.checks
+  assert job.id == "backup" && job.latest.is_none() && job.stale
+  assert !probe.stale && probe.latest.map(|s| s.duration_ms) == Some(7 as int64)
+  let assert [offline] = before.agents
+  assert offline.last_contact_ms.is_none()
+
+  let assert Ok(next) = read(ctx)
+  let assert Some(after) = assert_type<StatusSnapshot<SampleSummary>>(next)
+  let assert [reported, updated] = after.checks
+  assert !reported.stale && reported.latest.map(|s| s.outcome) == Some("up")
+  assert updated.latest.map(|s| s.duration_ms) == Some(9 as int64)
+  let assert [online] = after.agents
+  assert online.online && online.last_contact_ms == Some(due.UnixMilli())
+  let (canceled, cancel) = context.WithCancel(ctx)
+  cancel()
+  let assert Err(ApiError.Unavailable) = read(canceled)
+  // a missing detail column must still fail the summary, even with a warm cache.
+  let _ = db.Exec(
+    "ALTER TABLE check_results RENAME COLUMN detail TO broken_detail",
+  )?
+  let assert Err(ApiError.Unavailable) = read(ctx)
+  let _ = db.Exec(
+    "ALTER TABLE check_results RENAME COLUMN broken_detail TO detail",
+  )?
+  let _ = db.Exec("DELETE FROM check_registrations")?
+  let assert Err(ApiError.Unavailable) = read(ctx)
   Ok(())
 }
 

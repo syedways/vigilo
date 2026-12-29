@@ -240,7 +240,14 @@ fn resource_inventory_captures_time_after_observations_arrive() -> Result<(), er
 
   // a delayed sample commits between the inventory read and the selected chart.
   let params = url.ParseQuery("resource=web")?
-  let h = Some(History { db, checks, check_ids: ["web"], .. })
+  let history = History {
+    db,
+    reports: Some(storage.new_report_reader()),
+    checks,
+    check_ids: ["web"],
+    ..,
+  }
+  let h = Some(history)
   let mut committed = false
   let capture = || {
     committed = record(1300, 44000).is_ok()
@@ -257,6 +264,28 @@ fn resource_inventory_captures_time_after_observations_arrive() -> Result<(), er
   assert updated.observed == format_utc_timestamp(1300)
   let assert [refreshed] = next.series
   assert math.Abs(refreshed.maximum - 44.0) < 0.000001
+
+  // The same cached reading can be current, expired or in the future.
+  handler.history = h
+  let assert Some((status, _)) = read_route(
+    handler.read_routes,
+    "/api/v1/status",
+  )
+  let summary = ReadRequest { route: status, query: "view=summary", .. }
+  for (at, current) in [(1300, 1), (2299, 1), (2300, 0), (1299, 0)] {
+    let assert Ok(response) = monitoring_read(
+      handler,
+      (handler.access)(),
+      ctx,
+      summary,
+      || time.UnixMilli(at as int64),
+    )
+    let assert Some(snapshot) = assert_type<StatusSnapshot<SampleSummary>>(
+      response,
+    )
+    let assert Some(resources) = snapshot.resources
+    assert resources.total == 1 && resources.current == current
+  }
 
   // the missed report stays stale if the clock steps back inside the window.
   let scan = storage.Job {
