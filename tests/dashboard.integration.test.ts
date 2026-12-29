@@ -5,7 +5,7 @@ import { gzipSync } from "node:zlib";
 import {
   checkServer, openServerDatabase, postResults, request, temporaryDirectory, testTimeoutMs, tokenFile, waitUntil, writeConfig,
 } from "./fixtures";
-import { spec, validate } from "./openapi";
+import { reader, spec, validate } from "./openapi";
 import type { Incident } from "../web/incident";
 import { type AgentInfo, type CheckInfo, isDetail, isStatus, type Sample, type StatusSnapshot } from "../web/model";
 import { isReadiness } from "../web/readiness";
@@ -17,7 +17,98 @@ function mainContent(html: string) {
   return content;
 }
 
+// Each view starts with an empty shell and reads through the same OpenAPI client.
+function apiViews(address: string, authorization: string) {
+  const api = reader(authorization);
+  return async function checkView(
+    page: Parameters<typeof createDomHarness>[0],
+    route: string,
+    inspect: (ui: ReturnType<typeof createDomHarness>) => void,
+  ) {
+    using ui = createDomHarness(page, address + route);
+    // Surface contract errors that the poller would report as connection failures.
+    const errors: unknown[] = [];
+    ui.start(async (path, options) => {
+      try {
+        expect(options.method ?? "GET").toBe("GET");
+        expect(options.credentials).toBe("same-origin");
+        expect(path).toStartWith("/api/v1/");
+        const { raw } = await api.responseFor(address, path.slice("/api/v1".length));
+        return new Response(raw, { headers: { "content-type": "application/json" } });
+      } catch (error) {
+        errors.push(error);
+        throw error;
+      }
+    });
+    await waitUntil(() => ui.live.dataset.state !== "connecting", page + " from the monitoring API");
+    if (errors.length) throw errors[0];
+    expect(ui.live.dataset.state, page).toBe("live");
+    inspect(ui);
+  };
+}
+
 describe("Live dashboard integration", () => {
+  it("reconstructs all six views from documented monitoring reads without server HTML", async () => {
+    await using fixture = await temporaryDirectory();
+    const source = "ab".repeat(32);
+    const agent = "cd".repeat(32);
+    const password = crypto.randomUUID();
+    const passwordFile = join(fixture.path, "admin.password");
+    await Bun.write(passwordFile, password);
+    const config = await writeConfig(fixture.path, {
+      admin: { username: "admin", password_file: passwordFile }, storage: { path: join(fixture.path, "state.db") },
+      agents: { archive: await tokenFile(fixture.path, "agent", agent) },
+      sources: { storage: await tokenFile(fixture.path, "source", source) },
+      alert_policies: { space: { measurement: "available_bytes", below: 100, clear_at: 120 } },
+      checks: {
+        volume: {
+          kind: "reported", source: "storage", collector: "filesystem", interval: "1m", report_within: "5m",
+          alert_policy: "space", failure_threshold: 1,
+        },
+      },
+    });
+    await checkServer(config, async address => {
+      window.happyDOM.setURL(address);
+      const heartbeat = await request(address, "/api/v1/report/heartbeat", {
+        method: "POST", headers: { authorization: "Bearer " + agent }, body: JSON.stringify({ name: "archive" }),
+      });
+      expect(heartbeat.status, heartbeat.body).toBe(204);
+      const now = Date.now();
+      const sent = await postResults(address, source, [60, 50].map((available_bytes, i) => ({
+        source: "storage", check: "volume", collector: "filesystem", run_id: "sample-" + i,
+        observed_at_ms: now - 90_000 + i * 60_000, outcome: "healthy", reason: "measured",
+        evidence: { total_bytes: 200, available_bytes, read_only: false },
+      })));
+      expect(sent.status, sent.body).toBe(204);
+
+      const view = apiViews(address, `Basic ${btoa(`admin:${password}`)}`);
+      await view("overview", "/", ui => {
+        expect(ui.get('a[href="/resources"]').textContent).toContain("Least space 25.0% free");
+        expect(ui.get('[data-vigilo-monitor] [data-field="active-probes"]').textContent).toBe("0");
+      });
+      await view("checks", "/checks?check=volume", ui => {
+        const trend = ui.get("[data-policy-trend]");
+        expect(trend.textContent).toContain("60 B");
+        expect(trend.textContent).toContain("50 B");
+        expect(trend.querySelector("a")?.getAttribute("href")).toBe("/resources?resource=volume&metric=available_bytes");
+      });
+      await view("resources", "/resources?resource=volume&metric=available_bytes&window=1h", ui => {
+        expect(ui.get(".resource-plot").textContent).toContain("2 / 60 readings");
+        expect(ui.get("#resource-reading").textContent).toContain("50 bytes");
+      });
+      await view("incidents", "/incidents", ui => {
+        expect(ui.get(".incident-facts code").textContent).toBe("volume");
+        expect(ui.get('[data-owner^="transition:"]').getAttribute("data-state")).toBe("firing");
+      });
+      await view("sources", "/sources", ui => {
+        expect(ui.get('[data-check-id="volume"] [data-label="Latest run"]').textContent).toBe("sample-1");
+      });
+      await view("agents", "/agents", ui => {
+        expect(ui.get('[data-agent-name="archive"] .pill').textContent).toBe("Online");
+      });
+    });
+  }, testTimeoutMs);
+
   it("hydrates the server resource view from the published inventory and time series", async () => {
     await using fixture = await temporaryDirectory();
     const token = "ab".repeat(32);

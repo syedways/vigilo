@@ -203,6 +203,14 @@ run = [
 description = "Run the Chromium dashboard tests against the built Vigilo binary"
 run = "bun test ./tests/browser/*.test.ts"
 
+[tasks."test:dashboard"]
+description = "Build Vigilo and test dashboard state, embedded assets, live views and Chromium interactions"
+depends = ["build", "web:test"]
+run = [
+  "bun test ./tests/assets.integration.test.ts ./tests/dashboard.integration.test.ts",
+  { task = "test:browser" },
+]
+
 [tasks.sync]
 description = "Reconcile dependencies with Go imports"
 run = "lis sync"
@@ -214,7 +222,7 @@ depends = ["web:test", "test"]
 run = [{ task = "test:integration" }]
 
 [tasks.verify]
-description = "Run lint and all test suites"
+description = "Run lint, unit tests and integration tests (Chromium runs separately)"
 run = [{ task = "lint" }, { task = "test:all" }]
 
 [tasks.docs]
