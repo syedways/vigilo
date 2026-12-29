@@ -13,7 +13,12 @@ export async function refreshWebAssets(root: string, build: () => Promise<Readon
   }
 
   // capture file versions before hashing so we also detect edits during the marker read.
-  const sources = ["tools/build-web.ts", ...files("web/**/*.{ts,tsx,css,js,mjs,cjs,json,lock}")];
+  const sources = [
+    "tools/build-web.ts",
+    ...files("src/server/ui.lis"), // Tailwind scans the server-rendered markup.
+    ...files(".mise/mise.lock"),
+    ...files("web/**/*.{ts,tsx,css,js,mjs,cjs,json,lock,toml}"),
+  ];
   const versions = sources.map((path) => {
     const file = join(root, path);
     return { file, before: statSync(file, { bigint: true }) };

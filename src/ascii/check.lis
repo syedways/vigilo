@@ -1,5 +1,13 @@
 import "go:strings"
 
+// Reports and integration messages use the same bounded ASCII identifiers.
+pub const MAX_PROTOCOL_ID_BYTES = 128
+
+pub fn valid_protocol_id(value: string) -> bool {
+  !value.is_empty() && value.length() <= MAX_PROTOCOL_ID_BYTES &&
+  only_lower_alnum(value, "-_")
+}
+
 pub fn only_lower_alnum(value: string, extra: string) -> bool {
   only_chars(value, false, extra)
 }

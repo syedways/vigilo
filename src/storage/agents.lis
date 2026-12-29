@@ -22,8 +22,24 @@ pub fn record_contact(
   Ok(time.Unix(0, ns))
 }
 
+pub fn last_contact_ms(
+  db: Reader,
+  ctx: context.Context,
+  name: string,
+) -> Result<Option<int64>, error> {
+  let mut ns: sql.Null<int64> = sql.Null { .. }
+  db
+    .QueryRowContext(
+      ctx,
+      "SELECT (SELECT contacted_at_ns FROM agent_contacts WHERE name=?)",
+      name,
+    )
+    .Scan(&ns)?
+  Ok(from_sql_null(ns).map(|at| time.Unix(0, at).UnixMilli()))
+}
+
 pub fn contacts(
-  db: mut Ref<sql.DB>,
+  db: Reader,
   ctx: context.Context,
 ) -> Result<Map<string, time.Time>, error> {
   let mut rows = db.QueryContext(

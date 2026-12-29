@@ -1,0 +1,43 @@
+#[test]
+fn resource_selectors_are_local_and_limited_to_the_declared_scope() -> Result<(), error> {
+  let uuid = "12345678-90ab-cdef-0123-456789abcdef"
+  let mut text = "[source]\nid = 'host'\n"
+  for (name, kind, settings) in [
+    ("cpu", "host", ""),
+    ("drive", "disk", "device = 'nvme0n1'"),
+    ("lan", "network", "device = 'eth0.2'"),
+    ("sensor", "temperature", "sensor = 'hwmon1/temp1_input'"),
+    ("zone", "temperature", "sensor = 'thermal_zone2'"),
+    ("pool", "filesystem", f"path = '/data'\nbtrfs_qgroup = '{uuid}/0_5'"),
+  ] {
+    text += f"[checks.{name}]\nresource = '{kind}'\n{settings}\n"
+  }
+  let assert Config.Local(plan) = parse(text.bytes())?
+  assert plan.native.length() == 6
+  let assert Some(Collector.Resource(volume)) = plan.native.get("host-pool")
+  assert volume.target == "/data"
+  assert volume.qgroup == f"{uuid}/0_5"
+  for settings in [
+    "resource = 'systemd'",
+    "resource = 'host'\ndevice = 'lo'",
+    "resource = 'host'\nfile = '/data'",
+    "resource = 'disk'\ndevice = '../disk'",
+    "resource = 'network'\ndevice = '..'",
+    "resource = 'network'\ndevice = 'private%u'",
+    "resource = 'network'\ndevice = 'xxxxxxxxxxxxxxxx'",
+    "resource = 'network'\ndevice = 'lo'\npath = '/tmp'",
+    "resource = 'temperature'\nsensor = 'thermal_zone-1'",
+    "resource = 'temperature'\nsensor = 'hwmon2/../temp1_input'",
+    "resource = 'temperature'\nsensor = 'hwmon2/temp1_label'",
+    "resource = 'filesystem'\npath = '/mnt/../private'",
+    "resource = 'filesystem'\npath = 'relative'",
+    f"resource = 'filesystem'\npath = '/'\nbtrfs_qgroup = '{uuid}/../../etc'",
+    "resource = 'filesystem'\npath = '/'\nbtrfs_qgroup = '0_256'",
+    f"resource = 'disk'\ndevice = 'sda'\nbtrfs_qgroup = '{uuid}/0_5'",
+    "file = '/other'\npath = '/tmp'",
+    "command = ['/bin/false']\nsensor = 'thermal_zone1'",
+  ] {
+    assert parse(f"[checks.sample]\n{settings}".bytes()).is_err()
+  }
+  Ok(())
+}

@@ -56,7 +56,15 @@ it("tracks incidents across flapping, restart, recovery, dependencies, silences,
   const { covered, read: readValidated } = reader(incAuth.headers.authorization);
 
   let firstIncidentId = 0;
+  let checkpoint = 0;
   await checkServer(configPath, async (address) => {
+    const feed = "/incidents/export";
+    expect(await readValidated(address, feed)).toEqual({ transitions: [], next_after: 0 });
+    await readValidated(address, feed, 403, monAuth.headers);
+    await readValidated(address, feed, 403, actionsAuth.headers);
+    for (const query of ["after=-1", "after=01", "after=1&after=2", "limit=0", "limit=101", "cursor=1"]) {
+      await readValidated(address, feed + "?" + query, 400);
+    }
     await report(address, "api", "failure", "failure");
     expect((await readValidated(address, "/checks/api/incident")).state).toBe("pending");
     await report(address, "api", "success");
@@ -73,6 +81,10 @@ it("tracks incidents across flapping, restart, recovery, dependencies, silences,
     expect((await request(address, "/api/v1/checks", actionsAuth)).status).toBe(403);
     expect((await request(address, "/api/v1/checks", incAuth)).status).toBe(403);
     expect((await request(address, "/api/v1/incidents", adminAuth)).status).toBe(200);
+
+    const pendingPage = await readValidated(address, feed + "?limit=1");
+    expect(pendingPage.transitions).toMatchObject([{ to_state: "pending", incident_id: null }]);
+    expect(pendingPage.next_after).toBe(pendingPage.transitions[0].id);
 
     // Three failures open incident #1.
     await report(address, "api", "failure", "failure", "failure");
@@ -91,6 +103,11 @@ it("tracks incidents across flapping, restart, recovery, dependencies, silences,
     expect(transitions.transitions).toHaveLength(1);
     expect(transitions.transitions[0].from_state).toBe("pending");
     expect(transitions.transitions[0].to_state).toBe("firing");
+    expect(await readValidated(address, feed + "?after=0&limit=1")).toEqual(pendingPage);
+    const rest = await readValidated(address, feed + "?after=" + pendingPage.next_after);
+    expect(rest.transitions.map((row: { to_state: string }) => row.to_state)).toEqual(["unknown", "pending", "firing"]);
+    checkpoint = rest.next_after;
+    expect(checkpoint).toBe(transitions.transitions[0].id);
 
     const silences = await readValidated(address, "/silences");
     expect(silences.silences.map((s: { id: string; active: boolean; expired: boolean }) => ({
@@ -136,6 +153,10 @@ it("tracks incidents across flapping, restart, recovery, dependencies, silences,
     const recovery = await readValidated(address, timeline);
     expect(recovery.transitions.map((t: { to_state: string }) => t.to_state)).toEqual(["recovered"]);
     expect(recovery.next_cursor).toBeString();
+    const changes = await readValidated(address, "/incidents/export?after=" + checkpoint);
+    expect(changes.transitions).toEqual(recovery.transitions);
+    expect(await readValidated(address, "/incidents/export?after=" + changes.next_after))
+      .toEqual({ transitions: [], next_after: changes.next_after });
     const opening = await readValidated(address, `${timeline}&cursor=${recovery.next_cursor}`);
     expect(opening.transitions.map((t: { to_state: string }) => t.to_state)).toEqual(["firing"]);
     expect(opening.next_cursor).toBeNull();
@@ -165,7 +186,7 @@ it("tracks incidents across flapping, restart, recovery, dependencies, silences,
     await readValidated(address, `/incidents/${second.incident_id}/transitions?cursor=${recovery.next_cursor}`, 400);
     await readValidated(address, `/incidents?cursor=${recovery.next_cursor}`, 400);
     // A check named "incidents" can issue this history cursor.
-    const historyCursor = Buffer.from("incidents:2").toString("hex");
+    const historyCursor = Buffer.from("history:incidents:2").toString("hex");
     await readValidated(address, `/incidents?cursor=${historyCursor}`, 400);
 
     // Dependency suppression + maintenance silence still preserve raw check_results history.
@@ -239,7 +260,7 @@ it("rotates and revokes reader credentials over SIGHUP without interrupting othe
   });
 
   const configPath = await writeReadersConfig(false);
-  await checkServer(configPath, async (address, reload, stderr) => {
+  await checkServer(configPath, async (address, { reload, stderr }) => {
     const getStatus = (path: string, token: string) =>
       request(address, path, { headers: { authorization: "Bearer " + token } }).then((r) => r.status);
 

@@ -4,7 +4,7 @@ import { join } from "node:path";
 
 import type { CheckInfo, HistoryPage, Sample } from "../web/model";
 import {
-  certificate, checkServer, request, tcpClient, tcpListener, temporaryDirectory, waitFor, writeConfig,
+  certificate, checkServer, localReceiver, request, tcpClient, tcpListener, temporaryDirectory, waitFor, writeConfig,
 } from "./fixtures";
 import { reader } from "./openapi";
 
@@ -15,20 +15,16 @@ it("verifies 14 HTTP/TLS and 3 TCP probe expectations across restart", async () 
   const dir = fixture.path;
 
   const { certPath, keyPath } = await certificate(dir);
-  using httpTarget = Bun.serve({
-    hostname: "127.0.0.1",
-    port: 0,
-    fetch(req) {
-      const path = new URL(req.url).pathname;
-      if (path === "/redirect") {
-        return new Response(null, { status: 302, headers: { location: "/status/200" } });
-      }
-      if (path.startsWith("/status/")) {
-        const code = Number(path.slice("/status/".length));
-        return new Response(code === 204 ? null : `status ${code}`, { status: code });
-      }
-      return new Response("not found", { status: 404 });
-    },
+  using httpTarget = localReceiver((req) => {
+    const path = new URL(req.url).pathname;
+    if (path === "/redirect") {
+      return new Response(null, { status: 302, headers: { location: "/status/200" } });
+    }
+    if (path.startsWith("/status/")) {
+      const code = Number(path.slice("/status/".length));
+      return new Response(code === 204 ? null : `status ${code}`, { status: code });
+    }
+    return new Response("not found", { status: 404 });
   });
   using httpsTarget = Bun.serve({
     hostname: "127.0.0.1",

@@ -1,61 +1,80 @@
 <h1 align="center">
-  <img src="site/public/favicon.svg" width="80" alt=""><br>
-  Vigilo
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset=".github/assets/vigilo-night.webp">
+    <source media="(prefers-color-scheme: light)" srcset=".github/assets/vigilo-day.webp">
+    <img src=".github/assets/vigilo-day.webp" alt="Vigilo" width="100%">
+  </picture>
 </h1>
 
-<p align="center">Self-hosted monitoring for websites, servers, and scheduled jobs.</p>
+<p align="center"><strong>Self-hosted monitoring for Linux</strong></p>
 
 <p align="center">
   <a href="#quick-start">Quick start</a> ·
-  <a href="https://vigilo.syed.page/">Documentation</a> ·
-  <a href="https://vigilo.syed.page/reference/monitoring-api/">HTTP API</a> ·
-  <a href="CONTRIBUTING.md">Contributing</a> ·
-  <a href="LICENSE">MIT License</a>
+  <a href="https://vigilo.syed.page/start/introduction/">Docs</a> ·
+  <a href="https://vigilo.syed.page/start/nixos/">NixOS</a> ·
+  <a href="https://vigilo.syed.page/api/">API</a>
 </p>
 
-![Vigilo dashboard showing check health, agent status, and open incidents with sample data](.github/assets/dashboard.png)
+Vigilo monitors websites, services and scheduled jobs. Get an alert when a
+site goes down or a backup misses its deadline, then follow the incident
+through recovery.
+
+One binary runs the server or the agent. The server reads TOML configuration,
+stores results in SQLite and includes a live dashboard and an
+[HTTP API](https://vigilo.syed.page/reference/monitoring-api/).
 
 ## Quick start
 
-On x86_64 Linux, run the demo with Nix (flakes enabled).
+On `x86_64` Linux with Nix flakes enabled, run the
+[local demo](https://vigilo.syed.page/start/try-locally/) on a trusted machine.
+It listens on loopback without a password. Anyone on the machine can read it.
 
 ```sh
 nix run github:syedways/vigilo -- demo
 ```
 
-Open <http://127.0.0.1:8080/> and select **Checks**. Look for `homepage`
-to show **Up**. This single check requests the dashboard every 30 seconds.
+Open [the dashboard](http://127.0.0.1:8080/), select **Checks** and open
+`homepage`. This check requests the dashboard every 30 seconds. Look for
+**Up** and HTTP `200`.
 
-Anyone on this machine can read the demo without a password. Press Ctrl+C
-to stop it and remove the temporary database.
-
-## Features
-
-- Track availability and response times for HTTP endpoints and TCP ports.
-- See when agents last checked in and [monitor systemd services, files, and mounts](https://vigilo.syed.page/reference/source-plans/).
-- Find out when a [scheduled backup](https://vigilo.syed.page/monitor/jobs/) fails or misses its reporting deadline.
-- [Run a custom check](https://vigilo.syed.page/monitor/scripts/) using a script’s exit status.
-- Follow incidents from failure to recovery and [send notifications](https://vigilo.syed.page/reference/server/#actions) via ntfy or webhooks.
-
-The server and agent share one binary. The server includes the live dashboard
-and HTTP API, reads its configuration from TOML, and stores results in SQLite.
+Press **Ctrl+C** to stop the demo and remove its temporary database.
 
 ## Monitor your first website
 
-Run `nix shell github:syedways/vigilo` to put `vigilo` on your path.
-Replace the example URL with your own.
+Run `nix shell github:syedways/vigilo` if you need the `vigilo` command.
+Replace the example URL with a page you operate. `vigilo init` creates a new
+`monitor/` directory.
 
 ```sh
 vigilo init monitor https://example.com/
+```
+
+Vigilo groups check history by ID. To [choose your own ID](https://vigilo.syed.page/start/first-website/),
+edit `monitor/vigilo.toml` before starting the server for the first time.
+
+```sh
 vigilo server monitor/vigilo.toml
 ```
 
-Open <http://127.0.0.1:8080/> and sign in as `admin` with the password in
-`monitor/admin.password`. Keep that file private.
+Sign in at [127.0.0.1:8080](http://127.0.0.1:8080/) as `admin` with the
+password in `monitor/admin.password`. Keep that file private. Your configuration
+and check history stay in `monitor/` across restarts.
 
-See the [local setup guide](https://vigilo.syed.page/start/first-website/)
-or [deploy on NixOS](https://vigilo.syed.page/start/nixos/).
+## What you can monitor
+
+- **[Websites and ports](https://vigilo.syed.page/monitor/http-tcp/)** — Check HTTP responses and TCP connections, then compare response times across recent probes.
+- **[Linux hosts](https://vigilo.syed.page/reference/source-plans/)** — Track agent check-ins and inspect systemd units, files and mounts.
+- **[Scheduled jobs](https://vigilo.syed.page/monitor/jobs/)** — Tell a failed backup apart from a missing completion report.
+- **[Custom checks](https://vigilo.syed.page/monitor/scripts/)** — Report a condition on your host using a script’s exit status.
+
+Send alerts to [ntfy](https://vigilo.syed.page/notify/ntfy/) or a
+[webhook](https://vigilo.syed.page/notify/webhooks/). The
+[incident timeline](https://vigilo.syed.page/operate/investigate/) shows the
+original failure and how many successful checks confirmed recovery.
+
+![Vigilo dashboard showing check health, open incidents and agent status with sample data](.github/assets/dashboard.png)
 
 ## Contributing
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) for development setup, tests, and docs previews.
+The [contributor guide](CONTRIBUTING.md) covers local development, tests and
+documentation previews. Vigilo is available under the [MIT license](LICENSE).

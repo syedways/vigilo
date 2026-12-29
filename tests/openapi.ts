@@ -4,8 +4,14 @@ import spec from "../site/public/openapi.json";
 import { request } from "./fixtures";
 
 export { spec };
-const ajv = new Ajv({ validateFormats: false }).addKeyword("components");
-const validators = new Map<object, ReturnType<typeof ajv.compile>>();
+
+// Most schemas see only a few examples. Share compiled references and skip
+// optimizing the generated code for repeated calls.
+const ajv = new Ajv({ validateFormats: false, inlineRefs: false, code: { optimize: false } });
+for (const [name, schema] of Object.entries(spec.components.schemas)) {
+  ajv.addSchema(schema, "#/components/schemas/" + name);
+}
+
 const responses = new Map(
   Object.entries(spec.components.responses).map(([name, response]) => [`#/components/responses/${name}`, response]),
 );
@@ -16,11 +22,7 @@ export const operations = Object.entries(spec.paths).map(([path, { get }]) => ({
 }));
 
 export function validate(schema: object, value: unknown, accepted = true) {
-  let check = validators.get(schema);
-  if (!check) {
-    check = ajv.compile({ ...schema, components: spec.components });
-    validators.set(schema, check);
-  }
+  const check = ajv.compile(schema);
   expect(check(value), JSON.stringify(check.errors)).toBe(accepted);
 }
 

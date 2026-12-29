@@ -5,6 +5,7 @@
   fetchurl,
   go_1_27,
   bun,
+  tailwindcss_4,
   zstd,
 }:
 let
@@ -34,6 +35,8 @@ let
     fileset = lib.fileset.unions [
       (lib.fileset.difference ../web (lib.fileset.maybeMissing ../web/node_modules))
       ../tools/build-web.ts
+      ../src/server/ui.lis
+      ../assets/lookout
     ];
   };
   webAssets = stdenvNoCC.mkDerivation {
@@ -42,10 +45,14 @@ let
     src = webSource;
     strictDeps = true;
     dontConfigure = true;
-    nativeBuildInputs = [ dashboardBun ];
+    nativeBuildInputs = [
+      dashboardBun
+      tailwindcss_4
+    ];
     buildPhase = ''
       runHook preBuild
       test "$(bun --version)" = "${tools.bun}"
+      test "${tailwindcss_4.version}" = "${tools.tailwindcss}"
       mkdir -p web/node_modules/preact
       tar -xzf ${preact} --strip-components=1 -C web/node_modules/preact
       bun run tools/build-web.ts
@@ -54,7 +61,7 @@ let
     installPhase = ''
       runHook preInstall
       mkdir -p "$out"
-      cp -r assets/dist "$out/dist"
+      cp -r assets/dist assets/lookout "$out/"
       runHook postInstall
     '';
   };
@@ -231,8 +238,7 @@ stdenvNoCC.mkDerivation (finalAttrs: {
   GOSUMDB = "off";
   assetsDir = webAssets;
   preBuild = goEnv + ''
-    mkdir -p assets/dist
-    cp -r --no-preserve=mode "$assetsDir/dist/." assets/dist/
+    cp -r --no-preserve=mode "$assetsDir"/{dist,lookout} assets/
     mkdir -p "$GOCACHE"
     # refresh timestamps so go keeps entries from older seed archives.
     ${lib.getExe zstd} -dc ${goBuildCache} | tar -xmf - -C "$GOCACHE"

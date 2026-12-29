@@ -1,20 +1,33 @@
-/** @jsxRuntime automatic */
-/** @jsxImportSource preact */
-import { render, type ComponentChildren } from "preact";
+/** @jsxRuntime classic */
+/** @jsx h */
+/** @jsxFrag Fragment */
+import { h, Fragment, render, type ComponentChildren } from "preact";
 import { localTime, relativeTime } from "./time";
 
 export { render };
 
+import { agentIcon, sourceIcon } from "./icons";
+export { agentIcon, sourceIcon };
+
+export function Icon({ path }: { path: string }) {
+  return (
+    <svg class="icon" aria-hidden="true" viewBox="0 0 24 24">
+      <path d={path} />
+    </svg>
+  );
+}
+
 export function Stamp({ ms }: { ms: number | null }) {
   if (ms === null) return "—";
+  const exact = localTime(ms);
   return (
     <details class="stamp">
       <summary>
-        <time dateTime={new Date(ms).toISOString()} title={localTime(ms)} data-relative={ms}>
+        <time dateTime={new Date(ms).toISOString()} title={exact} data-relative={ms}>
           {relativeTime(ms)}
         </time>
       </summary>
-      <small>{localTime(ms)}</small>
+      <small>{exact}</small>
     </details>
   );
 }
@@ -45,11 +58,11 @@ export function Table<T>({
   return (
     <>
       <div class="table-scroll" data-focus={focus} tabIndex={focus ? 0 : undefined}>
-        <table aria-labelledby={labelledBy}>
+        <table class="records" aria-labelledby={labelledBy}>
           <thead>
             <tr>
               {columns.map((column) => (
-                <th scope="col" key={column}>
+                <th scope="col" data-label={column} key={column}>
                   {column}
                 </th>
               ))}

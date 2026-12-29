@@ -1,16 +1,19 @@
-import type { Load } from "./live";
-import { cursor, identity, nonnegative, timestamp } from "./model";
+import type { Load } from "./connection";
 import { type Incident, parentKey, isIncident, isIncidents, evidenceFields } from "./incident";
 import {
   type Decoded,
   bool,
+  cursor,
   exact,
+  identity,
   isAttemptOutcome,
   list,
   shape,
+  nonnegative,
   nullable,
   positive,
   text,
+  timestamp,
   maybeText,
   maybeStatus,
   maybeTime,
@@ -48,6 +51,7 @@ const actionFields = {
 };
 const isNotification = shape({
   ...actionFields,
+  event_id: text,
   event_kind: text,
   destination: text,
   destination_kind: text,
@@ -92,7 +96,7 @@ const isSummaries = shape({ dry_run: bool, summaries: list(shape({ incident_id: 
 const isTransitions = shape({ transitions: list(isTransition), next_cursor: cursor });
 const isNotifications = shape({ notifications: list(isNotification), next_cursor: cursor });
 const isAutomations = shape({ automations: list(isAutomation), next_cursor: cursor });
-const isAttempts = shape({ attempts: list(isAttempt), next_cursor: (v) => v === null });
+const isAttempts = shape({ notification: isNotification, attempts: list(isAttempt), next_cursor: (v) => v === null });
 const isSilences = shape({ silences: list(isSilence) });
 export type Counts = Decoded<typeof isCounts>;
 export type Notification = Decoded<typeof isNotification>;
@@ -109,7 +113,7 @@ export function query(fields: Record<string, string | number | null>) {
 }
 
 // reject an inconsistent read before publishing any of its evidence
-function invalidSnapshot(): never {
+export function invalidSnapshot(): never {
   throw new Error("Inconsistent incident snapshot");
 }
 
@@ -117,8 +121,13 @@ function requireUniqueIds(ids: (number | string)[]) {
   if (new Set(ids).size !== ids.length) invalidSnapshot();
 }
 
-function requireSameIncident(key: string, item: Incident) {
-  if (key !== parentKey(item)) invalidSnapshot();
+function requireSameIncident(original: Incident, item: Incident) {
+  if (parentKey(original) !== parentKey(item)) invalidSnapshot();
+}
+
+function scheduleChanged(item: Incident, current: Incident) {
+  requireSameIncident(item, current);
+  return current.state !== item.state || current.next_reminder_at_ms !== item.next_reminder_at_ms;
 }
 
 async function readDetail(load: Load, selected: number, params: URLSearchParams, visible: Map<number, Incident>) {
@@ -144,27 +153,33 @@ async function readDetail(load: Load, selected: number, params: URLSearchParams,
   return { item, transitions, notifications, automations, nextTransitions, nextNotifications, nextAutomations };
 }
 
+async function incidentPage(load: Load, params: URLSearchParams, filter: string | null) {
+  const check = params.get("check");
+  const path = "/api/v1/incidents" + query({ state: filter, check, cursor: params.get("cursor") });
+  const data = await load(path, isIncidents);
+  requireUniqueIds(data.incidents.map((row) => row.id));
+  if (data.incidents.some((item) => (filter && item.state !== filter) || (check && item.check_id !== check)))
+    invalidSnapshot();
+  return { ...data, filter };
+}
+
+function byId(rows: Incident[]) {
+  return new Map(rows.map((row) => [row.id, row]));
+}
+
 async function incidentLists(load: Load, params: URLSearchParams) {
   const cursor = params.get("cursor");
   const state = params.get("state");
-  const check = params.get("check");
-  const page = async (filter: string | null) => {
-    const data = await load("/api/v1/incidents" + query({ state: filter, check, cursor }), isIncidents);
-    requireUniqueIds(data.incidents.map((row) => row.id));
-    if (data.incidents.some((item) => (filter && item.state !== filter) || (check && item.check_id !== check)))
-      invalidSnapshot();
-    return { ...data, filter };
-  };
-  if (state || cursor) return [await page(state)];
+  if (state || cursor) return [await incidentPage(load, params, state)];
 
   // read firing first so a recovery can appear twice but cannot fall between the reads.
-  const firing = await page("firing");
-  const recovered = await page("recovered");
-  const recoveries = new Map(recovered.incidents.map((item) => [item.id, item]));
+  const firing = await incidentPage(load, params, "firing");
+  const recovered = await incidentPage(load, params, "recovered");
+  const recoveries = byId(recovered.incidents);
   const incidents = firing.incidents.filter((item) => {
     const recovery = recoveries.get(item.id);
     if (!recovery) return true;
-    requireSameIncident(parentKey(item), recovery);
+    requireSameIncident(item, recovery);
     return false;
   });
   return [{ ...firing, incidents }, recovered];
@@ -211,12 +226,12 @@ async function incidentChanged(load: Load, { item, transitions, notifications, a
     automations.some((a) => a.status === "abandoned") ||
     notifications.some((n) => n.suppression_reason === "superseded");
   if (!dispatched && !canceled) return false;
-  const current = await load("/api/v1/incidents/" + item.id, isIncident);
-  requireSameIncident(parentKey(item), current);
-  return current.state !== item.state || current.next_reminder_at_ms !== due;
+  return scheduleChanged(item, await load("/api/v1/incidents/" + item.id, isIncident));
 }
 
 export async function snapshot(load: Load, params: URLSearchParams, pinned: number) {
+  const notificationCursor = params.get("notif_cursor");
+  const automationCursor = params.get("automation_cursor");
   // recovery or action completion can commit between the list and history reads.
   for (let attempt = 0; attempt < 2; attempt++) {
     const [lists, { silences }] = await Promise.all([
@@ -224,10 +239,7 @@ export async function snapshot(load: Load, params: URLSearchParams, pinned: numb
       load("/api/v1/silences", isSilences),
     ]);
     requireUniqueIds(silences.map((row) => row.id));
-    const visible = new Map<number, Incident>();
-    for (const list of lists) {
-      for (const item of list.incidents) visible.set(item.id, item);
-    }
+    const visible = byId(lists.flatMap((page) => page.incidents));
     const ids = [...visible.keys()];
     const selected = Number(params.get("incident")) || pinned || ids[0];
     const [{ summaries, dry_run }, detail] = await Promise.all([
@@ -238,24 +250,33 @@ export async function snapshot(load: Load, params: URLSearchParams, pinned: numb
       invalidSnapshot();
     }
     if (detail && visible.has(detail.item.id)) {
-      const counts = summaries.find((row) => row.incident_id === detail.item.id)?.counts;
-      if (
-        !counts ||
-        !countsMatchPage(counts, detail.notifications, "", params.get("notif_cursor"), detail.nextNotifications)
-      )
-        continue;
-      if (
-        !countsMatchPage(
-          counts,
-          detail.automations,
-          "automation_",
-          params.get("automation_cursor"),
-          detail.nextAutomations,
-        )
-      )
+      const counts = summaries[ids.indexOf(detail.item.id)]!.counts;
+      if (!countsMatchPage(counts, detail.notifications, "", notificationCursor, detail.nextNotifications)) continue;
+      if (!countsMatchPage(counts, detail.automations, "automation_", automationCursor, detail.nextAutomations))
         continue;
     }
     if (detail && (await incidentChanged(load, detail))) continue;
+    // an absent or partial action history can hide a recovery or a new reminder.
+    // bracket the totals with one more list read, regardless of the number of rows.
+    const partial =
+      detail?.nextNotifications || detail?.nextAutomations || notificationCursor !== null || automationCursor !== null;
+    const unchecked = summaries.filter(
+      ({ incident_id, counts }) =>
+        (incident_id !== selected || partial) &&
+        visible.get(incident_id)?.state === "firing" &&
+        Object.values(counts).some(Boolean),
+    );
+    if (unchecked.length) {
+      const page = await incidentPage(load, params, lists[0]!.filter);
+      const current = byId(page.incidents);
+      if (
+        unchecked.some(({ incident_id }) => {
+          const row = current.get(incident_id);
+          return !row || scheduleChanged(visible.get(incident_id)!, row);
+        })
+      )
+        continue;
+    }
     if (detail) visible.set(detail.item.id, detail.item);
     return { data: { lists, summaries, dry_run, detail, silences }, visible };
   }
@@ -264,11 +285,27 @@ export async function snapshot(load: Load, params: URLSearchParams, pinned: numb
 
 export type Snapshot = Awaited<ReturnType<typeof snapshot>>["data"];
 
+export function notificationKey(n: Notification) {
+  return [
+    n.incident_id,
+    n.check_id,
+    n.event_id,
+    n.destination,
+    n.destination_kind,
+    n.event_kind,
+    n.created_at_ms,
+    n.max_attempts,
+  ].join(":");
+}
+
 export async function readAttempts(load: Load, n: Notification) {
   // the retry budget caps attempts at 20, within a single page
-  const page = await load("/api/v1/notifications/" + n.id + "/attempts", isAttempts);
-  const rows = page.attempts.toReversed();
+  const { notification, attempts } = await load("/api/v1/notifications/" + n.id + "/attempts", isAttempts);
+  const rows = attempts.toReversed();
   if (
+    notification.id !== n.id ||
+    notificationKey(notification) !== notificationKey(n) ||
+    rows.length !== notification.attempt_count ||
     rows.length < n.attempt_count ||
     rows.length > n.max_attempts ||
     rows.some((a, i) => a.notification_id !== n.id || a.attempt_number !== i + 1 || (i > 0 && a.id <= rows[i - 1]!.id))

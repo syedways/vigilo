@@ -26,7 +26,7 @@ let
 in
 assert selected != { };
 builtins.mapAttrs (
-  name: check:
+  _name: check:
   assert check.type == "derivation";
   check
 ) selected

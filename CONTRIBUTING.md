@@ -1,5 +1,8 @@
 # Contributing to Vigilo
 
+See the [architecture guide](ARCHITECTURE.md) for package dependencies,
+state ownership and where to test a change.
+
 ## Run the development server
 
 Install [mise](https://mise.jdx.dev/getting-started.html) and run these
@@ -14,16 +17,18 @@ Open <http://127.0.0.1:8080/>. The default [development configuration](vigilo.de
 listens on loopback, disables authentication, and starts with no checks.
 
 The watcher builds the dashboard on startup. It restarts Vigilo when you
-change dashboard sources, the bundler (`tools/build-web.ts`), Lisette sources,
-`lisette.toml`, or the server configuration. Restarts reuse the last successful
-dashboard build if its inputs and generated files are unchanged.
+change dashboard sources, artwork or fonts, the build scripts, Lisette
+sources, `lisette.toml`, or the server configuration. It reuses the last
+successful JavaScript and CSS build when its inputs and outputs still match.
+Editing `src/server/ui.lis` triggers a rebuild because Tailwind scans it for
+classes. Artwork and fonts are embedded separately.
 To use your own configuration, run `mise run dev <path>` with an absolute or
 repository-relative path. If you add checks, set `server.storage.path` to an
 absolute path where Vigilo can write its database.
 
 To explore a dashboard like the one in the [README](README.md), stop the
-development server and run the demo with synthetic HTTP and TCP checks and
-agents. Both commands use port 8080 by default.
+development server and run the demo with synthetic checks, agents and
+resource reports. Both commands use port 8080 by default.
 
 ```sh
 mise run dev:demo
@@ -34,6 +39,11 @@ Wait for the demo to announce its URL. On **Agents**, look for `dedi`
 If the server rejects either initial heartbeat, the demo stops before
 loading sample history.
 
+Open **Resources** and select **CPU package** to see a day of temperature
+readings with a gap in sensor coverage. Compare it with **Host usage** to
+distinguish a missing sensor from a gap in all reports. **Web VM** links
+the runner's resource usage to the HTTP check for its service.
+
 Run `mise tasks` to list available tasks. For one-off commands, use
 `mise run vigilo --help` or `mise run vigilo config check path/to/vigilo.toml`.
 
@@ -41,6 +51,8 @@ Run `mise tasks` to list available tasks. For one-off commands, use
 
 `mise install` installs the Git hooks automatically.
 
+- The pre-commit hook checks Nix formatting with `nixfmt`.
+  Run `mise exec -- hk fix path/to/file.nix` to format a file before staging it.
 - Run `mise run format` to format Lisette and dashboard sources.
 - Run `mise run web:check` to check dashboard formatting, types, and lint
   rules. In `web/`, `bun fmt` and `bun lint` use [bunfig.toml](web/bunfig.toml).

@@ -9,14 +9,12 @@ import "go:errors"
 import "go:fmt"
 import "go:io"
 import "go:maps"
-import "go:net"
 import "go:net/http"
 import "go:net/url"
 import "go:os"
 import "go:slices"
 import "go:strconv"
 import "go:strings"
-import "go:syscall"
 import "go:time"
 
 import "secret"
@@ -276,7 +274,7 @@ fn dispatch_plan_for_check(
     ) else {
       continue
     }
-    if !cfg.matches(check_id, check.group) { continue }
+    if !cfg.selection.matches(check_id, check.group) { continue }
     notifications = notifications.append(
       storage.NotificationRule {
         destination: id,
@@ -293,7 +291,7 @@ fn dispatch_plan_for_check(
     let Some(cfg) = settings.automations.get(id) else {
       continue
     }
-    if !cfg.matches(check_id) { continue }
+    if !cfg.checks.contains(check_id) { continue }
     automations = automations.append(
       storage.AutomationRule { automation_name: id, automation_kind: cfg.kind },
     )
@@ -530,14 +528,14 @@ enum NotificationResult {
 }
 
 fn request_failure(detail: string) -> storage.RequestFailure {
-  storage.RequestFailure.Transport { code: "error", detail }
+  transport_failure(FailureReason.Error, detail)
 }
 
 fn send_http_request(
   timeout: time.Duration,
   req: mut Ref<http.Request>,
 ) -> Result<int, error> {
-  let response = new_http_client(timeout, false).Do(req)?
+  let response = new_http_client(timeout, RedirectMode.Stop).Do(req)?
   if let Some(body) = response.Body { let _ = body.Close() }
   Ok(response.StatusCode)
 }
@@ -558,32 +556,25 @@ fn classify_notification_error(err: error) -> storage.RequestFailure {
 }
 
 fn classify_automation_error(err: error) -> storage.AutomationResult {
-  match transport_error(err) {
-    Some((FailureReason.Timeout, _)) if errors
-      .AsType<Ref<net.DNSError>>(err)
-      .is_none() => {
-      return storage.AutomationResult.Uncertain {
-        code: "timeout",
-        detail: "automation timed out; outcome uncertain",
-      }
-    },
-    Some((FailureReason.Connect, _)) if errors.Is(err, syscall.ECONNRESET) => {
-      return storage.AutomationResult.Uncertain {
-        code: "connect",
-        detail: "connection reset; outcome uncertain",
-      }
-    },
-    Some((reason, detail)) => return storage.AutomationResult.Failed(
-      transport_failure(reason, detail),
+  let (reason, description) = match transport_error(err) {
+    Some((FailureReason.Timeout, _)) => (
+      FailureReason.Timeout,
+      "automation timed out",
     ),
-    None => (),
+    Some((FailureReason.Reset, _)) => (FailureReason.Reset, "connection reset"),
+    Some((kind, detail)) => return storage.AutomationResult.Failed(
+      transport_failure(kind, detail),
+    ),
+    None if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) => (
+      FailureReason.Error,
+      "connection interrupted",
+    ),
+    None => (FailureReason.Error, "transport error"),
   }
-  let detail = if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
-    "connection interrupted; outcome uncertain"
-  } else {
-    "transport error; outcome uncertain"
+  storage.AutomationResult.Uncertain {
+    code: failure_reason_code(reason),
+    detail: f"{description}; outcome uncertain",
   }
-  storage.AutomationResult.Uncertain { code: "error", detail }
 }
 
 fn classify_status(status: int) -> Result<int, storage.RequestFailure> {
@@ -699,7 +690,7 @@ fn persist_action(
 
 enum Poll {
   Processed,
-  Idle,
+  Idle(Option<int64>),
 }
 
 enum ActionQueue {
@@ -721,12 +712,12 @@ struct ActionWorker {
 impl ActionWorker {
   fn run(self: mut Ref<ActionWorker>) {
     while self.ctx.Err().is_none() {
-      match self.process_one() {
+      let next = match self.process_one() {
         Ok(Poll.Processed) => {
           self.storage_backoff_ms = 0
           continue
         },
-        Ok(Poll.Idle) => self.storage_backoff_ms = 0,
+        Ok(Poll.Idle(next)) => next,
         Err(err) => {
           if self.ctx.Err().is_some() { return }
           let _ = fmt.Fprintln(os.Stderr, f"action storage: {err}")
@@ -740,25 +731,14 @@ impl ActionWorker {
           continue
         },
       }
-      let next = match self.queue {
-        ActionQueue.Automations => Ok(None),
-        ActionQueue.Notifications => storage.next_pending_wakeup_ms(
-          self.db,
-          self.ctx,
-        ),
-      }
+      self.storage_backoff_ms = 0
       let delay_opt = match next {
-        Ok(Some(next_ms)) => {
+        Some(next_ms) => {
           let remaining_ms = next_ms - time.Now().UnixMilli()
           if remaining_ms <= 0 { continue }
           Some(min(remaining_ms, 5000))
         },
-        Ok(None) => None,
-        Err(err) => {
-          if self.ctx.Err().is_some() { return }
-          let _ = fmt.Fprintln(os.Stderr, f"action wakeup: {err}")
-          Some(1000 as int64)
-        },
+        None => None,
       }
       if !self.wait_for_wakeup(delay_opt) { return }
     }
@@ -815,27 +795,29 @@ impl ActionWorker {
 
   fn process_one(self: mut Ref<ActionWorker>) -> Result<Poll, error> {
     if self.unsaved_attempt.is_none() {
-      let now_ms = time.Now().UnixMilli()
       match self.queue {
         ActionQueue.Automations => {
           let Some(exec) = storage.claim_pending_automation(
             self.db,
             self.ctx,
-            now_ms,
+            time.Now().UnixMilli(),
           )? else {
-            return Ok(Poll.Idle)
+            return Ok(Poll.Idle(None))
           }
           self.run_automation(exec)
         },
         ActionQueue.Notifications => {
-          let Some(notif) = storage.claim_due_notification(
+          match storage.poll_notification(
             self.db,
             self.ctx,
-            now_ms,
-          )? else {
-            return Ok(Poll.Idle)
+            || time.Now().UnixMilli(),
+            self.runtime.settings.max_backoff.Milliseconds(),
+          )? {
+            storage.NotificationPoll.Waiting(next) => return Ok(Poll.Idle(next)),
+            storage.NotificationPoll.Claimed(notif) => self.send_notification(
+              notif,
+            ),
           }
-          self.send_notification(notif)
         },
       }
     }
@@ -909,9 +891,7 @@ impl ActionWorker {
       self.fail_notification(notif, now_ms, "destination configuration changed")
       return
     }
-    let check_name = self.runtime.checks
-      .get(notif.check_name)
-      .map_or(notif.check_name, |c| c.name)
+    let check_name = retained_check_name(self.runtime.checks, notif.check_name)
     let started = time.Now()
     let ctx = self.ctx
     let (timeout, req_res) = match dest.target {

@@ -1,7 +1,30 @@
 import type { ServerInfo, Tone } from "./model";
+import type { Guard } from "./guards";
 
-export type Connection = { kind: "connecting" | "live" | "unauthorized" } | { kind: "disconnected"; failures: number };
-export type ConnectionState = Connection["kind"] | "paused" | "stale";
+export type FetchPage = (path: string, options: RequestInit) => Promise<Response>;
+export type Load = ReturnType<typeof createLoader>;
+
+export function createLoader(fetchFn: FetchPage, signal: AbortSignal, stopUnauthorized: () => void) {
+  async function load<T>(path: string, valid: Guard<T>): Promise<T>;
+  async function load<T>(path: string, valid: Guard<T>, optional: 403 | 404): Promise<T | null>;
+  async function load<T>(path: string, valid: Guard<T>, optional?: 403 | 404): Promise<T | null> {
+    signal.throwIfAborted();
+    const response = await fetchFn(path, { credentials: "same-origin", cache: "no-store", signal });
+    signal.throwIfAborted();
+    const { status } = response;
+    if (status === optional) return null;
+    if (status === 401 || status === 403) stopUnauthorized();
+    if (!response.ok) throw new Error(`HTTP ${status}`);
+    const body: unknown = await response.json();
+    signal.throwIfAborted();
+    if (!valid(body)) throw new Error("Invalid response");
+    return body;
+  }
+  return load;
+}
+
+export type Connection = "connecting" | "live" | "unauthorized" | "disconnected";
+export type ConnectionState = Connection | "paused" | "stale";
 
 export const POLL_INTERVAL_MS = 5_000;
 export const STALE_AFTER_MS = 30_000;
@@ -38,45 +61,29 @@ export function currentUptimeMs(clock: UptimeClock, conn: ConnectionState, nowMs
 }
 
 export function nextBackoffMs(failures: number): number {
-  if (failures <= 0) return POLL_INTERVAL_MS;
-  return Math.min(MAX_BACKOFF_MS, POLL_INTERVAL_MS * 2 ** Math.min(failures, 4));
+  return Math.min(MAX_BACKOFF_MS, POLL_INTERVAL_MS * 2 ** Math.max(0, failures));
 }
 
-export function deriveConnectionState(params: {
-  paused: boolean;
-  conn: Connection["kind"];
-  sinceMs: number;
-  nowMs: number;
-}): ConnectionState {
-  if (params.conn === "unauthorized") return "unauthorized";
-  if (params.paused) return "paused";
-  if (params.conn === "disconnected") return "disconnected";
-  if (params.nowMs - params.sinceMs > STALE_AFTER_MS) return "stale";
-  return params.conn;
+export function deriveConnectionState(conn: Connection, paused: boolean, ageMs: number): ConnectionState {
+  if (conn === "unauthorized") return conn;
+  if (paused) return "paused";
+  if (conn === "disconnected") return conn;
+  return ageMs > STALE_AFTER_MS ? "stale" : conn;
 }
 
-export function selectStatusMessage(
-  state: ConnectionState,
-  failures: number,
-): { label: string; tone: Tone; banner?: string } {
-  switch (state) {
-    case "connecting":
-      return { label: "Connecting", tone: "warn" };
-    case "live":
-      return { label: "Live", tone: "ok" };
-    case "paused":
-      return failures
-        ? { label: "Paused", tone: "warn", banner: "Refresh failed. Select Refresh to retry." }
-        : { label: "Paused", tone: "warn" };
-    case "stale":
-      return { label: "Stale", tone: "warn", banner: "Waiting for fresh data." };
-    case "disconnected":
-      return {
-        label: "Disconnected",
-        tone: "bad",
-        banner: `Connection lost (retry #${failures}). Showing last known state.`,
-      };
-    case "unauthorized":
-      return { label: "Sign in required", tone: "bad", banner: "Reload to sign in." };
-  }
+const messages = {
+  connecting: ["Connecting", "warn"],
+  live: ["Live", "ok"],
+  paused: ["Paused", "warn"],
+  stale: ["Stale", "warn", "Waiting for fresh data."],
+  disconnected: ["Disconnected", "bad"],
+  unauthorized: ["Sign in required", "bad", "Reload to sign in."],
+} satisfies Record<ConnectionState, [string, Tone, string?]>;
+
+export function selectStatusMessage(state: ConnectionState, failures: number) {
+  const [label, tone, message = ""] = messages[state];
+  let banner = message;
+  if (state === "paused" && failures) banner = "Refresh failed. Select Refresh to retry.";
+  if (state === "disconnected") banner = "Connection lost (retry #" + failures + "). Showing last known state.";
+  return { label, tone, banner };
 }
