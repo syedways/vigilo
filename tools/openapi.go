@@ -84,7 +84,11 @@ func namedSchema(name string, t reflect.Type) object {
 	props := object{}
 	required := []string{}
 	schemas[name] = object{"type": "object", "properties": props, "additionalProperties": false}
-	for field := range t.Fields() {
+	for _, field := range reflect.VisibleFields(t) {
+		// history promotes the JSON fields of its embedded observation.
+		if field.Anonymous && field.Type == reflect.TypeFor[storage.Sample]() && field.Tag.Get("json") == "" {
+			continue
+		}
 		key, option, _ := strings.Cut(field.Tag.Get("json"), ",")
 		if key == "-" {
 			continue
@@ -174,7 +178,7 @@ func alertSchema() {
 			"success_due_at_ms": 1700093600000, "report_due_at_ms": 1700000180000,
 		}},
 	})
-	constrain("JobTiming", "captured_at_ms", object{"description": "Server time when evaluating these deadlines in Unix milliseconds."})
+	constrain("JobTiming", "captured_at_ms", object{"description": "Later of the server clock and the last committed evaluation for this check, in Unix milliseconds."})
 	constrain("JobTiming", "last_success_at_ms", object{"description": "Success timestamp used for the current age deadline in Unix milliseconds, or null when none qualifies. A failure at the same timestamp disqualifies a success. This timestamp does not establish incident recovery."})
 	constrain("JobTiming", "success_due_at_ms", object{"description": "Success deadline in Unix milliseconds, based on registration when no success qualifies."})
 	constrain("JobTiming", "report_due_at_ms", object{"description": "Reporting deadline in Unix milliseconds, or null when not configured."})
@@ -351,7 +355,7 @@ func describeMeasurements(identity object) {
 	constrain("ResourceInfo", "guest", object{"description": "Configured guest name on this host, or null."})
 	constrain("ResourceInfo", "services", object{"description": "Independent service check IDs linked to this guest.", "items": identity, "uniqueItems": true})
 	constrain("ResourceInfo", "observed_at_ms", object{"description": "Time of the current observation in Unix milliseconds, even when no measurement is available. Null if the latest observation is missing or later than captured_at_ms."})
-	constrain("ResourceInfo", "stale", object{"description": "True if no reading remains or its reporting deadline has passed."})
+	constrain("ResourceInfo", "stale", object{"description": "True if no reading remains or its reporting deadline has passed. A clock rollback cannot undo a committed deadline."})
 	constrain("ResourceInfo", "measurements", object{"description": "Values supported by the last observation. Unavailable values are omitted.", "maxItems": 9})
 	constrain("ResourceHistory", "start_at_ms", object{"description": "Exclusive start time in Unix milliseconds."})
 	constrain("ResourceHistory", "step_ms", object{"description": "Time spanned by one bucket in milliseconds.", "enum": []int{60000, 300000, 3600000}})
@@ -370,7 +374,7 @@ func describeMeasurements(identity object) {
 }
 
 func document() object {
-	source := object{"id": "storage", "last_report_at_ms": nil, "checks": []object{{"id": "backup", "collector": nil, "latest": nil, "last_success_at_ms": nil, "report_due_at_ms": 1700028800000, "success_due_at_ms": nil, "missing": false, "stale": false}}}
+	source := object{"id": "storage", "last_report_at_ms": nil, "checks": []object{{"id": "backup", "collector": nil, "latest": nil, "processed_at_ms": 1700000000000, "last_success_at_ms": nil, "report_due_at_ms": 1700028800000, "success_due_at_ms": nil, "missing": false, "stale": false}}}
 	availability := object{"captured_at_ms": 1700000100000, "windows": []object{
 		{"days": 1, "up_ms": 0, "down_ms": 0, "unknown_ms": 86400000, "uptime_percent": nil},
 		{"days": 7, "up_ms": 0, "down_ms": 0, "unknown_ms": 604800000, "uptime_percent": nil},
@@ -380,7 +384,7 @@ func document() object {
 	actionSummary := object{"incident_id": 1, "counts": actionCounts}
 	agent := object{"name": "web", "last_contact_ms": nil, "online": false}
 	check := object{"id": "api", "name": "api", "kind": "http", "group": nil, "link": nil, "stale": false, "latest": nil}
-	sample := object{"source": "server", "checked_at_ms": 1700000090000, "duration_ms": 7, "outcome": "up", "result": nil, "reason": nil, "status_code": 200, "tls_expires_at_ms": nil, "detail": nil}
+	sample := object{"id": 42, "source": "server", "checked_at_ms": 1700000090000, "duration_ms": 7, "outcome": "up", "result": nil, "reason": nil, "status_code": 200, "tls_expires_at_ms": nil, "detail": nil}
 	serverInfo := object{"started_at_ms": 1700000000122, "uptime_ms": 90001, "startup_grace_ms": 0, "in_startup_grace": false}
 	incident := object{"id": 1, "check_id": "api", "check_name": "api", "source": "server", "state": "firing", "opened_at_ms": 1700000060000, "recovered_at_ms": nil, "last_success_at_ms": 1700000000000, "last_evidence_at_ms": 1700000090000, "consecutive_failures": 3, "consecutive_successes": 0, "reason": "unexpected_response", "status_code": 503, "detail": "unexpected HTTP status 503", "suppressed_by": nil, "silenced_by": nil, "next_reminder_at_ms": nil}
 	transition := object{"id": 2, "incident_id": 1, "check_id": "api", "source": "server", "from_state": "pending", "to_state": "firing", "occurred_at_ms": 1700000060000, "consecutive_failures": 3, "consecutive_successes": 0, "reason": "unexpected_response", "status_code": 503, "detail": "unexpected HTTP status 503", "suppressed_by": nil, "silenced_by": nil}
@@ -414,8 +418,8 @@ func document() object {
 			"See the check settings and current observation. Vigilo keeps the target URL or address private.\n\nFor HTTP and TCP probes, `latest` is the newest retained sample and `availability` measures elapsed uptime over known monitored time in the past 24 hours, seven days and 30 days. For agent contact checks, `availability` is null. For reported checks, `latest` can remain available after history expires or show a missed deadline despite newer deliveries. If the ID doesn’t match a configured check, Vigilo returns `404`.",
 			"Check settings, latest result and elapsed availability.", server.CheckDetail{}, object{"availability": availability, "alert_policy": object{"name": "renew", "certificate_within_ms": 1209600000}, "id": "api", "name": "api", "kind": "http", "group": nil, "link": nil, "source": "server", "report_within_ms": nil, "success_within_ms": nil, "interval_ms": 30000, "timeout_ms": 5000, "expected_status": nil, "follow_redirects": false, "failure_threshold": 3, "recovery_threshold": 2, "reminder_interval_ms": nil, "depends_on": []string{}, "guest": nil, "stale": false, "latest": nil}},
 		server.ReadHistory: {"getCheckHistory", "Checks", "Get check history",
-			fmt.Sprintf("Browse up to %d results per page. Vigilo shows the results it saved most recently first, even when two checks started at the same time.\n\nTo load older results, copy `next_cursor` into the `cursor` parameter for the same check. Stop when `next_cursor` is `null`. Refresh the first page to see new results. Older results may expire between requests.\n\nIf no results remain, `samples` is empty and `next_cursor` is `null`. An unknown check ID returns `404`.", storage.HistoryLimit),
-			"The check results for this page and a cursor to the next page.", server.HistoryPage{}, object{"samples": []object{sample}, "next_cursor": nil}},
+			fmt.Sprintf("Browse up to %d results per page. Vigilo shows the results it saved most recently first, even when two checks started at the same time.\n\nTo load older results, copy `next_cursor` into the `cursor` parameter for the same check. Stop when `next_cursor` is `null`. Refresh the first page to see new results. Older results may expire between requests. After upgrading to database schema 13, restart at the first page. Earlier history cursors return `400`.\n\nIf no results remain, `samples` is empty and `next_cursor` is `null`. An unknown check ID returns `404`.", storage.HistoryLimit),
+			"The retained check results, their cutoff and a cursor to the next page.", server.HistoryPage{}, object{"samples": []object{sample}, "next_cursor": nil, "retained_since_ms": 1699395200000}},
 		server.ReadResources: {"listResources", "Resources", "List current resource readings",
 			"Requires the monitoring scope. Locate a configured resource by host and check ID. Inspect supported measurements, links and freshness without reading raw reports.",
 			"Resource inventory at one capture time.", server.ResourceList{}, object{"captured_at_ms": 1700000100000, "resources": []object{resource}}},
@@ -426,7 +430,7 @@ func document() object {
 			"Requires the incidents scope. Read committed transitions in ascending ID order, including recoveries and pending changes with no incident ID. Store next_after after downstream delivery. An empty page keeps the same checkpoint.",
 			"Transitions following the supplied checkpoint.", server.IncidentExport{}, object{"transitions": []object{transition}, "next_after": 2}},
 		server.ReadCheckIncident: {"getCheckIncident", "Incidents", "Get check incident state",
-			"See the current incident state machine status, consecutive counters, last success, and suppression details for a configured check.",
+			"See the current incident state, consecutive counts, last success and suppression details for a configured check. A late failure at the same time as a reported success can shorten the current success streak. Previously closed incidents keep the counts recorded at recovery.",
 			"Current incident state for the check.", server.CheckIncidentInfo{}, checkIncident},
 		server.ReadIncidents: {"listIncidents", "Incidents", "List incidents",
 			fmt.Sprintf("Browse up to %d incidents per page in descending ID order. Filter optionally by `state` or `check`.", storage.IncidentsLimit),
@@ -451,7 +455,7 @@ func document() object {
 			"Notification record.", server.NotificationInfo{}, notification},
 		server.ReadNotificationAttempts: {"listNotificationAttempts", "Actions", "List notification attempts",
 			fmt.Sprintf("Browse up to %d notification attempts for a notification in descending ID order.", storage.IncidentsLimit),
-			"Notification attempts for the notification and a cursor to older attempts.", server.NotificationAttemptList{}, object{"attempts": []object{attempt}, "next_cursor": nil}},
+			"The notification, its attempts and a cursor to older attempts.", server.NotificationAttemptList{}, object{"notification": notification, "attempts": []object{attempt}, "next_cursor": nil}},
 		server.ReadAutomations: {"listAutomations", "Actions", "List automation executions",
 			fmt.Sprintf("Browse up to %d failure-only automation executions per page in descending ID order. Filter optionally by `incident`, `check`, `automation`, or `status`.", storage.IncidentsLimit),
 			"Automation executions matching the request and a cursor to older executions.", server.AutomationList{}, object{"automations": []object{automation}, "next_cursor": nil}},
@@ -638,10 +642,11 @@ func document() object {
 		"StatusSummary":           "A timestamped snapshot with compact check observations.",
 		"CheckList":               "Configured checks in ascending ASCII order by ID.",
 		"NotificationAttemptInfo": "One attempt to send an incident notification.",
-		"NotificationAttemptList": "One page of notification attempts and a cursor to load older records.",
+		"NotificationAttemptList": "A notification and one page of its attempts from the same database snapshot.",
 		"ErrorBody":               "Response body for a failed monitoring request.",
 		"Failure":                 "Use the error code to handle the failure in your client. The message is safe to display.",
 		"HistoryPage":             "One page of check results and a cursor you can use to request older results.",
+		"HistorySample":           "A saved observation with its history row ID.",
 		"ActionSummaryList":       "Current dry-run setting and action counts in request order.",
 		"ActionSummaryInfo":       "Action counts for an incident.",
 		"IncidentActionSummary":   "Notification counts by status and automation counts by status prefixed with automation_.",
@@ -699,9 +704,9 @@ func document() object {
 	constrain("CheckDetail", "reminder_interval_ms", object{"description": "Configured repeat reminder interval in milliseconds, or `null` when disabled."})
 	constrainValue("CheckDetail", "reminder_interval_ms", object{"minimum": 1000})
 	constrain("CheckDetail", "depends_on", object{"description": "Sorted IDs of upstream checks whose firing incidents suppress notifications for this check.", "items": identity})
-	for _, name := range []string{"Sample", "SampleSummary", "IncidentInfo", "IncidentTransitionInfo", "CheckIncidentInfo"} {
+	for _, name := range []string{"Sample", "HistorySample", "SampleSummary", "IncidentInfo", "IncidentTransitionInfo", "CheckIncidentInfo"} {
 		reasons := []string{"dns", "connect", "tls", "timeout", "unexpected_response", "error", "job_failed", "local_unhealthy", "local_unavailable", "missing_report", "stale_success"}
-		if name != "Sample" && name != "SampleSummary" {
+		if name != "Sample" && name != "HistorySample" && name != "SampleSummary" {
 			reasons = append(reasons, "certificate_expiring", "certificate_unverified", "measurement_threshold", "measurement_missing")
 		}
 		constrainValue(name, "reason", object{"enum": reasons})
@@ -804,10 +809,12 @@ func document() object {
 		constrain(name, "resources", object{"description": "Omitted without resource or systemd checks. Unavailable extrema are null.", "examples": []any{object{"total": 3, "current": 2, "highest_load_1m": 0.83, "least_free_percent": 24.5, "largest_cgroup_bytes": nil}}})
 		constrain(name, "captured_at_ms", object{"description": "Unix timestamp in milliseconds when Vigilo evaluated this snapshot."})
 		constrain(name, "server", object{"description": "Server process uptime and startup grace status at `captured_at_ms`."})
-		constrain(name, "checks", object{"description": "All configured checks in ascending ID order, evaluated at `captured_at_ms`."})
+		constrain(name, "checks", object{"description": "All configured checks in ascending ID order. Reported check deadlines also respect the last committed evaluation time."})
 		constrain(name, "agents", object{"description": "All registered agents in ascending name order, evaluated at `captured_at_ms`."})
 	}
-	constrain("HistoryPage", "samples", object{"description": "Vigilo lists the last result it saved first, even when timestamps match."})
+	constrain("HistoryPage", "samples", object{"description": "Results in descending ID order, even when timestamps match or the clock moves backward.", "maxItems": storage.HistoryLimit})
+	constrain("HistorySample", "id", object{"description": "Stable row ID within this database. Use it to recognize the same observation across pages. Continue pagination with next_cursor.", "minimum": 1})
+	constrain("HistoryPage", "retained_since_ms", object{"description": "Inclusive lower bound on checked_at_ms for this page. Discard cached samples older than this cutoff."})
 	constrain("SourceList", "sources", object{"description": "All registered sources in ascending ID order."})
 	constrain("SourceInfo", "id", identity)
 	constrain("SourceInfo", "id", object{"description": "Registered source ID."})
@@ -816,6 +823,7 @@ func document() object {
 	constrain("ExpectedCheck", "id", identity)
 	constrain("ExpectedCheck", "id", object{"description": "Configured check ID."})
 	constrain("ExpectedCheck", "latest", object{"description": "Latest accepted result by observation time. Older deliveries and observations superseded by a deadline remain in history."})
+	constrain("ExpectedCheck", "processed_at_ms", object{"description": "Committed time floor for deadline evaluation in Unix milliseconds. Re-enabling a local check restarts this clock and preserves the history cutoff."})
 	constrain("ExpectedCheck", "last_success_at_ms", object{"description": "Latest accepted success in Unix milliseconds, or null if none."})
 	constrain("ExpectedCheck", "report_due_at_ms", object{"description": "Deadline for a new report in Unix milliseconds, or null if disabled."})
 	constrain("ExpectedCheck", "success_due_at_ms", object{"description": "Deadline for a successful result in Unix milliseconds, or null if disabled."})
@@ -844,8 +852,12 @@ func document() object {
 	constrain("UnitEvidence", "result", object{"description": "Systemd result for a loaded unit.", "enum": []string{"success", "resources", "start-limit-hit", "protocol", "timeout", "exit-code", "signal", "core-dump", "watchdog", "oom-kill", "exec-condition"}})
 	constrain("UnitEvidence", "start_monotonic_us", object{"description": "Main process start time in microseconds on the host monotonic clock.", "maximum": ^uint64(0)})
 	jobSchema()
-	constrain("Sample", "result", object{"description": "Original reported result, or null for probes and generated deadline failures."})
-	for _, name := range []string{"Sample", "SampleSummary"} {
+	for _, name := range []string{"Sample", "HistorySample"} {
+		constrain(name, "result", object{"description": "Original reported result, or null for probes and generated deadline failures."})
+		constrain(name, "tls_expires_at_ms", object{"description": "Earliest verified TLS certificate expiration in Unix milliseconds, or `null` when unverified or not HTTPS."})
+		constrain(name, "detail", object{"description": "Bounded diagnostic message for local, failed or skipped observations, or `null` when absent."})
+	}
+	for _, name := range []string{"Sample", "HistorySample", "SampleSummary"} {
 		constrain(name, "source", object{"description": "Identity of the source that recorded this observation.", "minLength": 1})
 		constrain(name, "checked_at_ms", object{"description": "Unix time in milliseconds when a probe started or a source recorded a result. For missed deadlines, the current state of a local check uses the due time. History and job checks use the time the server detected the missed deadline."})
 		constrain(name, "outcome", object{"description": "Whether the observation succeeded (`up`), failed (`down`), or was skipped.", "enum": []string{"up", "down", "skipped"}})
@@ -855,8 +867,6 @@ func document() object {
 	}
 	constrain("AgentInfo", "name", identity)
 	constrain("AgentInfo", "name", object{"description": "Registered agent name."})
-	constrain("Sample", "tls_expires_at_ms", object{"description": "Earliest verified TLS certificate expiration in Unix milliseconds, or `null` when unverified or not HTTPS."})
-	constrain("Sample", "detail", object{"description": "Bounded diagnostic message for local, failed or skipped observations, or `null` when absent."})
 	constrain("ServerInfo", "uptime_ms", object{"description": "How long the server has been running, in milliseconds. The dashboard shows whole seconds.", "minimum": 0})
 	constrain("CheckDetail", "source", object{"description": "The assigned reporting source, or server for HTTP, TCP and agent contact checks.", "pattern": "^[a-z0-9_-]+$", "maxLength": 128})
 	constrain("CheckDetail", "report_within_ms", object{"description": "Maximum interval between reports in milliseconds, or null when disabled."})
@@ -912,6 +922,7 @@ func document() object {
 	constrainValue("NotificationAttemptInfo", "error_code", object{"enum": []string{"dns", "connect", "tls", "timeout", "http_status", "error"}})
 	constrain("NotificationAttemptInfo", "detail", object{"description": "Sanitized failure detail, or `null` when sent."})
 	constrainValue("NotificationAttemptInfo", "detail", object{"minLength": 1, "maxLength": storage.MaxDetailBytes})
+	constrain("NotificationAttemptList", "notification", object{"description": "The notification that owns the returned attempts. Its attempt_count covers all pages."})
 	constrain("NotificationAttemptList", "attempts", object{"description": "Recorded attempts in descending ID order."})
 	constrain("NotificationAttemptList", "next_cursor", object{"description": "Cursor for older attempts, or `null` at the end."})
 

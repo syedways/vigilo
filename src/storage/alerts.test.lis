@@ -22,7 +22,7 @@ fn certificate_alert_keeps_probe_history_and_transport_failures() -> Result<(), 
   assert opened.next_state.last_status_code.is_none()
   let history = history_page(db, ctx, recent("site"))?
   let assert [raw] = history.items
-  assert raw == sample
+  assert raw.Sample == sample
   let failed = connection_failure(at + 1)
   assert certificate_alert(failed, 60000) == failed
   let plain = Observation { sample: up_sample(at + 2), ..obs }

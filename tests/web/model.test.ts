@@ -1,6 +1,6 @@
 import { describe, expect, it } from "bun:test";
 import {
-  type CheckDetail, type CheckInfo, type Sample, type StatusSnapshot, UNGROUPED_KEY,
+  type CheckDetail, type CheckInfo, type HistorySample, type Sample, type StatusSnapshot, UNGROUPED_KEY,
   checkOutcomeLabel, checkOutcomeTone, configuredGroups, filterAgents, filterChecks,
   formatDurationMs, formatExpectedStatus, formatTlsExpiry, formatUptime, historyFor, inventoryRows,
   isDetail, isGauge, isReport, isStatus, kindLabel, reasonLabel, safeHttpUrl,
@@ -125,7 +125,17 @@ describe("Monitoring responses", () => {
     ...policy, interval_ms: 1000, timeout_ms: 2, expected_status: null, follow_redirects: null,
   } satisfies CheckDetail;
   const snapshot = { captured_at_ms: 10, server, checks: [tcp], agents: [] } satisfies StatusSnapshot;
-  const history = (item: unknown) => historyFor("db")({ samples: [item], next_cursor: null });
+  const history = (item: object) => historyFor("db")({ samples: [{ ...item, id: 1 }], next_cursor: null, retained_since_ms: 0 });
+
+  it("accepts only distinct positive history IDs in decreasing order, independent of observation time", () => {
+    const accepts = (...ids: unknown[]) => historyFor("db")({
+      samples: ids.map((id, i) => ({ ...sample, id, checked_at_ms: i + 1 })), next_cursor: null, retained_since_ms: 0,
+    });
+    expect(accepts(8, 5, 1)).toBe(true);
+    expect(accepts(8, 8)).toBe(false);
+    expect(accepts(8, 5, 6)).toBe(false);
+    for (const bad of [0, -1, 1.5, "2", null, undefined, Number.MAX_SAFE_INTEGER + 1]) expect(accepts(bad)).toBe(false);
+  });
 
   it("requires ordered, nested availability windows with matching time totals and uptime", () => {
     const day = 86_400_000;
@@ -233,6 +243,7 @@ describe("Monitoring responses", () => {
       { ...contact, alert_policy: silence, availability: policy.availability },
       { ...reported, alert_policy: age, success_within_ms: 1000 },
       { ...reported, job_timing: timing }, { ...job, job_timing: undefined },
+      { ...job, job_timing: { ...timing, captured_at_ms: 2099 } },
       { ...job, stale: false }, { ...job, job_timing: { ...timing, last_success_at_ms: 101 } },
       { ...job, job_timing: { ...timing, last_success_at_ms: 100 } },
       { ...job, job_timing: { ...timing, report_due_at_ms: 180101 } },
@@ -335,7 +346,10 @@ describe("Monitoring responses", () => {
       expect(isStatus({ ...snapshot, agents: [{ name: id, last_contact_ms: null, online: false }] })).toBe(false);
     }
     for (const next_cursor of ["", "\ud800"]) {
-      expect(historyFor("db")({ samples: [sample], next_cursor })).toBe(false);
+      expect(historyFor("db")({ samples: [{ ...sample, id: 1 }], next_cursor, retained_since_ms: 0 })).toBe(false);
+    }
+    for (const retained_since_ms of [undefined, sample.checked_at_ms + 1]) {
+      expect(historyFor("db")({ samples: [{ ...sample, id: 1 }], next_cursor: null, retained_since_ms })).toBe(false);
     }
     for (const key of ["stale", "latest", "group", "link", "name"]) {
       const incomplete = { ...tcp };
@@ -403,16 +417,16 @@ describe("Inventory", () => {
 });
 
 describe("History", () => {
-  const up = { ...sampleDefaults, source: "server", checked_at_ms: 2000, duration_ms: 10, outcome: "up" } satisfies Sample;
-  const down = { ...up, checked_at_ms: 1000, duration_ms: 20, outcome: "down", reason: "timeout" } satisfies Sample;
+  const up = { ...sampleDefaults, id: 2, source: "server", checked_at_ms: 2000, duration_ms: 10, outcome: "up" } satisfies HistorySample;
+  const down = { ...up, id: 1, checked_at_ms: 1000, duration_ms: 20, outcome: "down", reason: "timeout" } satisfies HistorySample;
 
   it("deduplicates overlapping pages without dropping identical observations", () => {
     const page = [{ ...up }, down];
-    const probes = [up, { ...up }];
+    const repeated = { ...up, id: 3 };
+    const probes = [repeated, up];
     expect(mergeHistorySamples([up], page)).toEqual([up, down]);
-    expect(mergeHistorySamples(probes, page)).toEqual([up, up, down]);
-    expect(mergeHistorySamples(page, probes)).toEqual([up, down, up]);
-    expect(mergeHistorySamples(probes, probes, page)).toEqual([up, up, down]);
+    expect(mergeHistorySamples(probes, page)).toEqual([repeated, up, down]);
+    expect(mergeHistorySamples(probes, probes, page)).toEqual([repeated, up, down]);
   });
 
   it("summarizes ties, empty histories and mixed availability buckets", () => {
@@ -443,7 +457,7 @@ describe("History", () => {
     expect(niceScaleMax(0)).toBe(10);
     expect(niceScaleMax(42)).toBe(50);
     expect(niceScaleMax(210)).toBe(250);
-    const plot = (samples: Sample[]) =>
+    const plot = (samples: HistorySample[]) =>
       buildLatencySeries(summarizeSamples(samples), 600, 170, { top: 14, right: 12, bottom: 26, left: 48 });
     const series = plot([{ ...up, checked_at_ms: 1500 }, up, down]);
     expect(series.yTicks[0]?.value).toBe(20);
@@ -477,9 +491,8 @@ describe("Live status", () => {
     expect([0, 1, 2, 3, 4, 5].map(nextBackoffMs)).toEqual([
       5_000, 10_000, 20_000, 40_000, 60_000, 60_000,
     ]);
-    const live = { paused: false, conn: "live", sinceMs: 1000 } as const;
-    expect(deriveConnectionState({ ...live, nowMs: 31_000 })).toBe("live");
-    expect(deriveConnectionState({ ...live, nowMs: 31_001 })).toBe("stale");
+    expect(deriveConnectionState("live", false, 30_000)).toBe("live");
+    expect(deriveConnectionState("live", false, 30_001)).toBe("stale");
     expect(selectStatusMessage("stale", 0).banner).toContain("fresh data");
   });
 });

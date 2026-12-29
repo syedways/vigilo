@@ -3,6 +3,17 @@ import "go:database/sql"
 import "go:os"
 import "go:path/filepath"
 
+fn claim_due_notification(
+  db: mut Ref<sql.DB>,
+  ctx: context.Context,
+  now: int64,
+) -> Result<Option<NotificationRecord>, error> {
+  match poll_notification(db, ctx, || now, 60000)? {
+    NotificationPoll.Claimed(row) => Ok(Some(row)),
+    NotificationPoll.Waiting(_) => Ok(None),
+  }
+}
+
 fn test_sample(ts: int64, outcome: string) -> Sample {
   if outcome == "down" { connection_failure(ts) } else { up_sample(ts) }
 }
@@ -143,6 +154,95 @@ fn cooldown_observation(check_name: string) -> Observation {
 }
 
 #[test]
+fn cooldown_covers_only_its_event_time_window() -> Result<(), error> {
+  let mut db = memory_database()?
+  defer db.Close()
+  let ctx = context.Background()
+  let cases: Slice<(int64, bool)> = [
+    (1000, false),
+    (3600000, true),
+    (3609999, true),
+    (3610000, false),
+  ]
+  for (at, blocked) in cases {
+    let obs = cooldown_observation(f"probe-{at}")
+    let _ = record_at(db, obs, 3600000, "down")?
+    let assert Some(first) = claim_due_notification(db, ctx, 3600000)?
+    record_notification_attempt(db, ctx, sent_attempt(first.id, 3600000, 1))?
+    // reopening after a clock correction must not be suppressed by a future event.
+    let _ = record_at(db, obs, at, "up")?
+    let reopened = record_at(db, obs, at, "down")?
+    assert reopened.enqueued_work == !blocked
+    let assert [opening, _] = check_notifications(db, obs.check_name)?
+    assert (opening.suppression_reason == Some("cooldown")) == blocked
+    if !blocked {
+      let assert Some(next) = claim_due_notification(db, ctx, at)?
+      record_notification_attempt(db, ctx, sent_attempt(next.id, at, 1))?
+    }
+  }
+  Ok(())
+}
+
+#[test]
+fn notification_wakeups_survive_clock_rollback_and_restart() -> Result<(), error> {
+  let ctx = context.Background()
+  let (path, cleanup) = test_database_path("vigilo-retry-clock-")?
+  defer cleanup()
+  let mut db = open(path)?
+  defer db.Close()
+  let _ = record_at(db, cooldown_observation("retry"), 3600000, "down")?
+  let assert Some(first) = claim_due_notification(db, ctx, 3600000)?
+  record_notification_attempt(
+    db,
+    ctx,
+    retry_attempt(first.id, 1, 3600000, 10, 3602010),
+  )?
+  let _ = record_at(db, cooldown_observation("new"), 3600020, "down")?
+  // another opening is already due. a busy worker might never go idle.
+  let _ = record_at(db, cooldown_observation("later"), 1000, "down")?
+  let assert NotificationPoll.Claimed(due) = poll_notification(
+    db,
+    ctx,
+    || 1000,
+    2000,
+  )?
+  assert due.check_name == "new" && due.created_at_ms == 3600020
+  record_notification_attempt(db, ctx, sent_attempt(due.id, 1000, 2))?
+  let assert Some(later) = claim_due_notification(db, ctx, 1002)?
+  assert later.check_name == "later"
+  record_notification_attempt(db, ctx, sent_attempt(later.id, 1002, 1))?
+  db.Close()?
+  let mut reopened = open(path)?
+  defer reopened.Close()
+  reconcile_actions_on_startup(
+    reopened,
+    ctx,
+    2000,
+    false,
+    fingerprints("hook", "fp"),
+  )?
+  let assert NotificationPoll.Waiting(retry) = poll_notification(
+    reopened,
+    ctx,
+    || 2000,
+    2000,
+  )?
+  assert retry == Some(3000 as int64)
+  // a reduced cap must stick even if there is nothing else to claim.
+  let assert NotificationPoll.Waiting(adjusted) = poll_notification(
+    reopened,
+    ctx,
+    || 2000,
+    500,
+  )?
+  assert adjusted == Some(2500 as int64)
+  let assert None = claim_due_notification(reopened, ctx, 2499)?
+  let assert Some(next) = claim_due_notification(reopened, ctx, 2500)?
+  assert next.id == first.id && next.attempt_count == 1
+  Ok(())
+}
+
+#[test]
 fn outbox_enqueues_suppresses_claims_and_reconciles_automations() -> Result<(), error> {
   let mut db = memory_database()?
   defer db.Close()
@@ -201,7 +301,11 @@ fn outbox_enqueues_suppresses_claims_and_reconciles_automations() -> Result<(), 
   // startup reconciler marks in-flight automation uncertain and abandons pending automations.
   let _ = record_at(
     db,
-    Observation { check_name: "web", ..base },
+    Observation {
+      check_name: "web",
+      dispatch: DispatchPlan { automations: [wake], .. },
+      ..base,
+    },
     30000,
     "down",
   )?
@@ -229,7 +333,12 @@ fn outbox_enqueues_suppresses_claims_and_reconciles_automations() -> Result<(), 
     ctx,
     retry_attempt(due.id, 2, 10010, 15, 12010),
   )?
-  let next_wake = next_pending_wakeup_ms(db, ctx)?
+  let assert NotificationPoll.Waiting(next_wake) = poll_notification(
+    db,
+    ctx,
+    || 10025,
+    5000,
+  )?
   assert next_wake == Some(12010 as int64)
   let attempts = read_notification_attempts_page(
     db,
@@ -443,7 +552,12 @@ fn reconciler_and_recovery_silence_prevent_unexpected_sends() -> Result<(), erro
     ctx,
     retry_attempt(old_rec_id, 1, 9200, 10, 12000),
   )?
-  let wake_at = next_pending_wakeup_ms(db, ctx)?
+  let assert NotificationPoll.Waiting(wake_at) = poll_notification(
+    db,
+    ctx,
+    || 9210,
+    5000,
+  )?
   assert wake_at == Some(12000 as int64)
   open_and_recover("other_chk", 9500)?
   let flap_reopen = record_at(
@@ -644,6 +758,29 @@ fn recovery_abandons_only_queued_automations_and_cooldown_preserves_retries() ->
 }
 
 #[test]
+fn delayed_attempt_write_cannot_predate_the_waiting_opening() -> Result<(), error> {
+  let mut db = memory_database()?
+  defer db.Close()
+  let ctx = context.Background()
+  let obs = cooldown_observation("delayed")
+  let _ = record_observation(db, ctx, obs)?
+  let assert Some(first) = claim_due_notification(db, ctx, 1000)?
+  // the response arrived before recovery, but the worker is retrying its write.
+  let sent = sent_attempt(first.id, 1000, 10)
+  let _ = record_at(db, obs, 2000, "up")?
+  let _ = record_at(db, obs, 3000, "down")?
+  let assert None = claim_due_notification(db, ctx, 3000)?
+  record_notification_attempt(db, ctx, sent)?
+  let assert [waiting, original] = check_notifications(db, "delayed")?
+  assert original.status == NotificationStatus.Sent
+  assert original.completed_at_ms == Some(1010 as int64)
+  assert waiting.suppression_reason == Some("cooldown")
+  assert waiting.completed_at_ms == Some(waiting.created_at_ms)
+  let assert None = claim_due_notification(db, ctx, 12000)?
+  Ok(())
+}
+
+#[test]
 fn failed_superseded_opening_allows_next_outage_in_either_order() -> Result<(), error> {
   let mut db = memory_database()?
   defer db.Close()
@@ -657,7 +794,12 @@ fn failed_superseded_opening_allows_next_outage_in_either_order() -> Result<(), 
     if !failure_first {
       let outcome = record_at(db, obs, 3000, "down")?
       assert !outcome.enqueued_work
-      let assert None = next_pending_wakeup_ms(db, ctx)?
+      let assert NotificationPoll.Waiting(None) = poll_notification(
+        db,
+        ctx,
+        || 3000,
+        5000,
+      )?
     }
     let duration_ms: int64 = if failure_first { 1500 } else { 2500 }
     record_notification_attempt(
@@ -819,6 +961,14 @@ fn check_cooldown_restart(
     fingerprints("hook", fingerprint),
   )?
   let assert [next, obsolete] = latest_notifications(restarted, 2)?
+  let mut blocked = false
+  restarted
+    .QueryRow(
+      "SELECT cooldown_blocked_by IS NOT NULL FROM notifications WHERE id=?",
+      next.id,
+    )
+    .Scan(&blocked)?
+  assert !blocked
   assert next.status == expected && next.attempt_count == 0
   assert obsolete.id == first.id
   assert obsolete.status == NotificationStatus.Suppressed

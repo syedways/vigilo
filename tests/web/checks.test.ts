@@ -2,6 +2,7 @@
 import { describe, expect, it, onTestFinished, setSystemTime } from "bun:test";
 import type { CheckDetail, CheckInfo, Sample } from "../../web/model";
 import { configuredGroups, historyFor, isDetail, isStatus } from "../../web/model";
+import { refreshSelection } from "../../web/checks";
 import {
   clickAndWait,
   createDomHarness,
@@ -35,11 +36,73 @@ function status(checks: object[], captured_at_ms = 10, info = server) {
   return jsonResponse({ captured_at_ms, server: info, checks, agents: [] });
 }
 
-function historyPage(samples: unknown[] = [], next_cursor: string | null = null) {
-  return jsonResponse({ samples, next_cursor });
+function saved(samples: unknown[], newest: number) {
+  return samples.map((sample, i) => Object.assign({ id: newest - i }, sample));
+}
+
+function historyPage(samples: unknown[] = [], next_cursor: string | null = null, retained_since_ms = 0) {
+  return jsonResponse({ samples: saved(samples, 1000), next_cursor, retained_since_ms });
 }
 
 describe("Checks dashboard", () => {
+  it("keeps a pressed check link through recovery until native activation", async () => {
+    using ui = createDomHarness("checks", "http://localhost/checks");
+    const check = tcp("a", "First");
+    let latest = timeout(1);
+    const live = ui.start(async path => {
+      if (path === statusPath) return status([{ ...check, latest }]);
+      if (path === "/api/v1/checks/a") return jsonResponse({ ...check, ...probeSettings, latest });
+      return historyPage([latest]);
+    });
+    await live.refresh();
+    const link = ui.get<HTMLAnchorElement>('tr[data-check-id="a"] th a');
+    const press = { isPrimary: true, pointerId: 8, bubbles: true };
+    link.dispatchEvent(new PointerEvent("pointerdown", press));
+    latest = { ...timeout(2), outcome: "up", reason: null };
+    const poll = live.refresh();
+    await nextTurn();
+    expect(link.isConnected).toBe(true);
+    window.dispatchEvent(new PointerEvent("pointerup", { pointerId: 9 }));
+    await nextTurn();
+    expect(link.isConnected).toBe(true);
+    link.dispatchEvent(new PointerEvent("pointerup", press));
+    await Promise.resolve();
+    expect(link.isConnected).toBe(true);
+    link.click();
+    await poll;
+    await nextTurn();
+    expect(location.search).toBe("?check=a");
+    expect(ui.get(".check-detail h2").textContent).toBe("First");
+    expect(ui.get('[data-group="up"] tr[data-check-id="a"] a').getAttribute("aria-current")).toBe("true");
+  });
+
+  it.each(["pointercancel", "blur", "outside", "denied", "hidden"])("settles a held refresh on %s", async event => {
+    using ui = createDomHarness("checks");
+    let latest = timeout(1);
+    let denied = false;
+    const live = ui.start(async () => denied ? forbidden() : status([{ ...tcp("a"), latest }]));
+    await live.refresh();
+    const link = ui.get('tr[data-check-id="a"] th a');
+    link.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, isPrimary: true }));
+    latest = { ...timeout(2), outcome: "up", reason: null };
+    const poll = live.refresh();
+    await nextTurn();
+    expect(link.isConnected).toBe(true);
+    if (event === "denied") {
+      denied = true;
+      await live.refresh();
+      expect(ui.live.textContent).toContain("Sign in required");
+    } else if (event === "hidden") ui.setVisibility("hidden");
+    else if (event === "blur") window.dispatchEvent(new Event("blur"));
+    else if (event === "outside") window.dispatchEvent(new PointerEvent("pointermove", { buttons: 0 }));
+    else window.dispatchEvent(new PointerEvent("pointercancel"));
+    await poll;
+    expect(link.isConnected).toBe(event !== "denied");
+    if (event !== "hidden" && event !== "denied")
+      expect(ui.get('[data-group="up"] tr[data-check-id="a"] a')).toBe(link);
+    expect(!!ui.main.querySelector('[data-group="up"]')).toBe(event !== "hidden" && event !== "denied");
+  });
+
   it("distinguishes literal group names from filter choices even after filtering", async () => {
     using ui = createDomHarness("checks", "http://localhost/checks?by=group");
     const live = ui.start(async () => status([
@@ -80,7 +143,8 @@ describe("Checks dashboard", () => {
       pointer("pointerdown", 1);
       pointer("pointerdown", 2);
       other.group = group;
-      await live.refresh();
+      void live.refresh();
+      await nextTurn();
       expect(row.children).toHaveLength(before);
       pointer("pointercancel", 2);
       await nextFrame();
@@ -125,6 +189,7 @@ describe("Checks dashboard", () => {
       ...sampleDefaults, source: "server", outcome: "up", checked_at_ms: now, duration_ms: 2,
       status_code: 200, tls_expires_at_ms: now + 20 * day,
     };
+    let rowId = 1;
     const check = { ...tcp("web"), kind: "http", latest };
     const alert = { name: "expiry", certificate_within_ms: 30 * day };
     const live = ui.start(async path => {
@@ -132,12 +197,13 @@ describe("Checks dashboard", () => {
       if (path.endsWith("/web")) return jsonResponse({
         ...check, ...probeSettings, follow_redirects: false, alert_policy: alert,
       });
-      return historyPage([latest]);
+      return historyPage([{ ...latest, id: rowId }]);
     });
     for (const [remaining, lead, tone] of [
       [20 * day, 30 * day, "warn"], [10 * day, 7 * day, "ok"], [7 * day, 7 * day, "warn"],
       [7 * day + 1, 7 * day, "ok"], [0, 7 * day, "bad"],
     ] as const) {
+      rowId++;
       latest.tls_expires_at_ms = now + remaining;
       alert.certificate_within_ms = lead;
       await live.refresh();
@@ -264,7 +330,8 @@ describe("Checks dashboard", () => {
     expect(document.activeElement).toBe(link);
     link.dispatchEvent(new Event("pointerdown", { bubbles: true }));
     last = 10750;
-    await live.refresh();
+    void live.refresh();
+    await nextTurn();
     expect(ui.get('[data-focus="policy-link"]')).toBe(link);
     link.dispatchEvent(new Event("pointerup", { bubbles: true }));
     expect(link.isConnected).toBe(true);
@@ -288,7 +355,8 @@ describe("Checks dashboard", () => {
       return historyPage();
     });
     link.dispatchEvent(new Event("pointerdown", { bubbles: true }));
-    await live.refresh();
+    void live.refresh();
+    await nextTurn();
     expect(link.isConnected).toBe(true);
     expect(ui.get(".freshness").hidden).toBe(true);
     link.dispatchEvent(new Event("pointerup", { bubbles: true }));
@@ -308,8 +376,8 @@ describe("Checks dashboard", () => {
     const check = { ...tcp("api"), kind: "http", latest: samples[0] };
     const settings = ui.get("[data-check-settings]");
     settings.dataset.checkSettings = "api";
-    settings.innerHTML = '<dl><div data-owner="trend:api:10000:"><dd>1d 1s · After gap</dd></div></dl>';
-    const gap = () => ui.get('[data-owner="trend:api:10000:"] dd').firstChild!;
+    settings.innerHTML = '<dl><div data-owner="trend:api:1000"><dd>1d 1s · After gap</dd></div></dl>';
+    const gap = () => ui.get('[data-owner="trend:api:1000"] dd').firstChild!;
     const selected = document.getSelection()!;
     selected.setBaseAndExtent(gap(), "1d 1s · ".length, gap(), "1d 1s · After gap".length);
     const live = ui.start(async path => {
@@ -317,7 +385,7 @@ describe("Checks dashboard", () => {
       if (path.endsWith("/api")) return jsonResponse({
         ...check, ...probeSettings, follow_redirects: false, alert_policy: { name: "renew", certificate_within_ms: 5000 },
       });
-      return historyPage(samples);
+      return historyPage(saved(samples, 1000 + samples.length - 6));
     });
     await live.refresh();
     const trend = ui.get("[data-policy-trend]");
@@ -450,7 +518,7 @@ describe("Checks dashboard", () => {
       if (input.includes("cursor=")) {
         await older.promise;
         if (failed) return jsonResponse({}, 503);
-        return historyPage(samples.slice(11), "even-older");
+        return historyPage(saved(samples.slice(11), 989), "even-older");
       }
       return historyPage(samples.slice(0, 11), "older");
     });
@@ -727,6 +795,219 @@ describe("Checks dashboard", () => {
     expect(ui.main.querySelector(".check-detail")).toBeNull();
     expect(ui.get<HTMLSelectElement>('[aria-label^="Sort checks"]').value).toBe("name");
     expect(currentLink.hasAttribute("aria-current")).toBe(false);
+  });
+
+  it("offers retry after a paused navigation is interrupted", async () => {
+    using ui = createDomHarness("checks", "http://localhost/checks");
+    const check = tcp("a");
+    const held = Promise.withResolvers<Response>();
+    const live = ui.start(async path => {
+      if (path === statusPath) return status([check]);
+      if (path === "/api/v1/checks/a") return jsonResponse({ ...check, ...probeSettings });
+      return held.promise;
+    });
+    await live.refresh();
+    ui.get("button", ui.live).click();
+    ui.triggerPopState("/checks?check=a");
+    ui.setVisibility("hidden");
+    ui.setVisibility("visible");
+    held.resolve(historyPage([timeout(5)]));
+    await nextTurn();
+    expect(ui.live.textContent).toContain("Paused");
+    expect(ui.get("[data-vigilo-detail]").textContent).toContain("Select Refresh to retry");
+    await live.refresh();
+    expect(ui.main.textContent).not.toContain("Select Refresh to retry");
+    expect(ui.main.querySelectorAll("[data-vigilo-history] tbody tr")).toHaveLength(1);
+  });
+
+  it.each(["cached", "in flight"])("drops %s older results when a fresh page is complete", async order => {
+    using ui = createDomHarness("checks", "http://localhost/checks?check=a");
+    const check = tcp("a");
+    const older = Promise.withResolvers<Response>();
+    let expired = false;
+    const live = ui.start(async path => {
+      if (path === statusPath) return status([check]);
+      if (path === "/api/v1/checks/a") return jsonResponse({ ...check, ...probeSettings });
+      if (path.includes("cursor=")) return older.promise;
+      return expired ? historyPage([], null, 6) : historyPage([timeout(5)], "older");
+    });
+    await live.refresh();
+    ui.get(".history-actions button").click();
+    const rows = () => ui.main.querySelectorAll("[data-vigilo-history] tbody tr");
+    if (order === "cached") {
+      older.resolve(historyPage(saved([timeout(4)], 999)));
+      await nextTurn();
+      expect(rows()).toHaveLength(2);
+    }
+    expired = true;
+    await live.refresh();
+    if (order === "in flight") {
+      older.resolve(historyPage(saved([timeout(4)], 999)));
+      await nextTurn();
+    }
+    expect(rows()).toHaveLength(0);
+    expect(ui.get(".check-detail").textContent).toContain("No results in the loaded history");
+  });
+
+  it.each(["cached", "in flight"])("keeps distinct identical probes across a refresh with %s history", async order => {
+    using ui = createDomHarness("checks", "http://localhost/checks?check=a");
+    const check = tcp("a");
+    const older = Promise.withResolvers<Response>();
+    const repeat = timeout(1);
+    const head = { ...timeout(3), id: 3 };
+    let samples = [head, { ...timeout(2), id: 2 }];
+    const live = ui.start(async path => {
+      if (path === statusPath) return status([check]);
+      if (path === "/api/v1/checks/a") return jsonResponse({ ...check, ...probeSettings });
+      if (path.includes("cursor=")) return older.promise;
+      return historyPage(samples, "more");
+    });
+    await live.refresh();
+    ui.get(".history-actions button").click();
+    const finish = async () => {
+      older.resolve(historyPage([{ ...repeat, id: 1 }]));
+      await nextTurn();
+    };
+    if (order === "cached") await finish();
+    samples = [{ ...repeat, id: 4 }, head];
+    await live.refresh();
+    if (order === "in flight") await finish();
+    const rows = () => Array.from(ui.main.querySelectorAll<HTMLElement>("[data-vigilo-history] tbody tr"), row => row.dataset.owner);
+    const owners = [4, 3, 2, 1].map(id => "sample:a:" + id);
+    expect(rows()).toEqual(owners);
+    await live.refresh();
+    expect(rows()).toEqual(owners);
+    samples = [{ ...timeout(9), id: 4 }, head];
+    await live.refresh();
+    expect(ui.live.textContent).toContain("Disconnected");
+    expect(rows()).toEqual(owners);
+  });
+
+  it.each(["cached", "in flight", "two polls"])("restarts paging when a poll no longer overlaps %s history", async order => {
+    using ui = createDomHarness("checks", "http://localhost/checks?check=a");
+    const check = tcp("a");
+    const batch = (start: number) => Array.from({ length: 100 }, (_, i) => ({
+      // one new reading is indistinguishable from the old head except for its ID.
+      ...timeout(start - i === 204 ? 103 : start - i), id: start - i,
+    }));
+    const older = Promise.withResolvers<Response>();
+    let page: AbortSignal | null | undefined;
+    let start = 103;
+    const live = ui.start(async (path, options) => {
+      if (path === statusPath) return status([check], 205);
+      if (path === "/api/v1/checks/a") return jsonResponse({ ...check, ...probeSettings });
+      if (path.endsWith("cursor=old")) {
+        page = options.signal;
+        return older.promise;
+      }
+      if (path.endsWith("cursor=new")) return historyPage(batch(104), "more");
+      return historyPage(batch(start), start === 103 ? "old" : start === 204 ? "new" : "middle");
+    });
+    await live.refresh();
+    const rows = () => ui.main.querySelectorAll("[data-vigilo-history] tbody tr");
+    ui.get(".history-actions button").click();
+    if (order === "cached") {
+      older.resolve(historyPage(saved([timeout(3)], 3)));
+      await nextTurn();
+      expect(rows()).toHaveLength(101);
+    }
+    if (order === "two polls") {
+      // an overlapping refresh can still use the page being loaded.
+      start = 153;
+      await live.refresh();
+      expect(page?.aborted).toBe(false);
+    }
+    // 101 new results have pushed 104 off the first page, leaving a gap.
+    start = 204;
+    await live.refresh();
+    if (order !== "cached") expect(page?.aborted).toBe(true);
+    expect(rows()).toHaveLength(100);
+    await clickAndWait(ui.get(".history-actions button"));
+    expect(rows()).toHaveLength(200);
+    if (order !== "cached") {
+      older.resolve(forbidden());
+      await nextTurn();
+      expect(ui.live.textContent).toContain("Live");
+      expect(rows()).toHaveLength(200);
+    }
+  });
+
+  it("discards an old cursor when the retention window widens in flight", async () => {
+    using ui = createDomHarness("checks", "http://localhost/checks?check=a");
+    const check = tcp("a");
+    const older = Promise.withResolvers<Response>();
+    let corrected = false;
+    const live = ui.start(async path => {
+      if (path === statusPath) return status([check]);
+      if (path === "/api/v1/checks/a") return jsonResponse({ ...check, ...probeSettings });
+      if (path.endsWith("cursor=old")) return older.promise;
+      if (path.endsWith("cursor=new")) return historyPage(saved([timeout(1), timeout(4)], 3), "more", 1);
+      // in insertion order: 5, 2, 1, 4, 3. after rollback the old cursor skips two visible rows.
+      return corrected ? historyPage(saved([timeout(5), timeout(2)], 5), "new", 1)
+        : historyPage([{ ...timeout(5), id: 5 }, { ...timeout(4), id: 2 }], "old", 3);
+    });
+    await live.refresh();
+    ui.get(".history-actions button").click();
+    corrected = true;
+    await live.refresh();
+    const rows = () => ui.main.querySelectorAll("[data-vigilo-history] tbody tr");
+    expect(rows()).toHaveLength(2);
+    await clickAndWait(ui.get(".history-actions button"));
+    expect(rows()).toHaveLength(4);
+    older.reject(new Error("late failure from the old cursor"));
+    await nextTurn();
+    expect(ui.main.querySelector(".history-actions [role=alert]")).toBeNull();
+    expect(rows()).toHaveLength(4);
+  });
+
+  it("restarts from the latest cursor after expiry shrinks a full panel", () => {
+    const detail = { ...tcp("a"), ...probeSettings } satisfies CheckDetail;
+    const samples = Array.from({ length: 500 }, (_, i) => ({ ...timeout(510 - i), id: 500 - i }));
+    // the last page may have been truncated. a delayed observation expires before its neighbors.
+    samples[350] = { ...timeout(1), id: 150 };
+    const full = { kind: "paged", detail, samples, cursor: null, id: "a", cutoff: 0 } as const;
+    const first = { samples: samples.slice(0, 100), next_cursor: "new", retained_since_ms: 0 };
+    expect(refreshSelection(full, full, detail, first)).toEqual(full);
+    const refreshed = refreshSelection(full, full, detail, { ...first, retained_since_ms: 2 });
+    expect(refreshed).toMatchObject({ kind: "latest", samples: first.samples, cursor: "new", cutoff: 2 });
+  });
+
+  it.each(["first", "older"])("honors the cutoff if the %s page arrives last", async last => {
+    using ui = createDomHarness("checks", "http://localhost/checks?check=a");
+    const check = tcp("a");
+    const older = Promise.withResolvers<Response>();
+    const first = Promise.withResolvers<Response>();
+    let overlap = false;
+    let cutoff = 1;
+    const live = ui.start(async path => {
+      if (path === statusPath) return status([check]);
+      if (path === "/api/v1/checks/a") return jsonResponse({ ...check, ...probeSettings });
+      if (path.includes("cursor=")) return older.promise;
+      if (overlap) return first.promise;
+      return historyPage(cutoff === 1 ? [timeout(8), timeout(2)] : [timeout(8)], "older", cutoff);
+    });
+    await live.refresh();
+    ui.get(".history-actions button").click();
+    overlap = true;
+    const refresh = live.refresh();
+    if (last === "older") {
+      first.resolve(historyPage([timeout(8)], "older", 4));
+      await refresh;
+      older.resolve(historyPage(saved([timeout(6), timeout(4), timeout(1)], 998), null, 1));
+      await nextTurn();
+    } else {
+      // a late observation at 2 was already expired by the time the older page ran.
+      older.resolve(historyPage(saved([timeout(6), timeout(4)], 998), null, 4));
+      await nextTurn();
+      first.resolve(historyPage([timeout(8), timeout(2)], "older", 1));
+      await refresh;
+    }
+    const rows = () => ui.main.querySelectorAll("[data-vigilo-history] tbody tr");
+    expect(rows()).toHaveLength(3);
+    overlap = false;
+    cutoff = 5;
+    await live.refresh();
+    expect(rows()).toHaveLength(2);
   });
 
   it("drops the selection and pending page only when the inventory and both reads confirm removal", async () => {
@@ -1009,7 +1290,7 @@ describe("Checks dashboard", () => {
       const path = new URL(input, window.location.href).pathname;
       if (input === statusPath) return status([check], now, { ...server, started_at_ms: now, uptime_ms: 0 });
       if (path === "/api/v1/checks/backup") return jsonResponse({ ...check, ...mismatch });
-      if (path === "/api/v1/checks/backup/history") return historyPage(history);
+      if (path === "/api/v1/checks/backup/history") return historyPage(history.map(s => ({ ...s, id: s.checked_at_ms })));
       return new Response(null, { status: 404 });
     });
     await live.refresh();
@@ -1082,7 +1363,7 @@ describe("Checks dashboard", () => {
     const live = ui.start(async input => {
       if (input === statusPath) return status(configured ? [{ ...detail, latest }] : []);
       if (input === "/api/v1/checks/db") return jsonResponse(detail);
-      return input.includes("cursor=") ? historyPage(older) : historyPage(samples, "next");
+      return input.includes("cursor=") ? historyPage(saved(older, 900)) : historyPage(samples, "next");
     });
     await live.refresh();
     expect(ui.live.textContent).toContain("Disconnected");
@@ -1184,7 +1465,7 @@ describe("Checks dashboard", () => {
       if (input === "/api/v1/checks/volume") return jsonResponse({
         ...check, ...reportedSettings, latest, report_within_ms: report, success_within_ms: 60_000,
       });
-      return input.includes("cursor=") ? historyPage(older) : historyPage(samples, "next");
+      return input.includes("cursor=") ? historyPage(saved(older, 900)) : historyPage(saved(samples, samples[0] === mount ? 900 : 1000), "next");
     });
     const rejected = async () => {
       const panel = ui.get(".check-detail");
@@ -1248,6 +1529,7 @@ describe("Checks dashboard", () => {
     await rejected();
     summary = { ...deadline, reason: "local_unavailable" };
     latest = mount;
+    samples = [mount];
     await live.refresh();
     expect(ui.live.textContent).toContain("Live");
     expect(ui.main.querySelector(".check-detail")?.textContent).toContain("mount · mounted");
@@ -1280,7 +1562,7 @@ describe("Checks dashboard", () => {
       }
       if (input === "/api/v1/checks/log") return jsonResponse({ ...check, latest, ...reportedSettings });
       const cursor = new URL(input, window.location.href).searchParams.get("cursor");
-      if (!cursor) return refresh ?? historyPage(samples, "next");
+      if (!cursor) return refresh ?? historyPage(saved(samples, latest.checked_at_ms + 1000), "next");
       cursors.push(cursor);
       return page.promise;
     });
@@ -1290,11 +1572,12 @@ describe("Checks dashboard", () => {
     expect(ui.live.textContent).toContain("Disconnected");
     expect(rows()).toBe(0);
     const valid = historyFor("log");
-    expect(valid({ samples, next_cursor: null })).toBe(false);
-    expect(valid({ samples: [first, file("a", 4, 2)], next_cursor: null })).toBe(false);
-    expect(valid({ samples: [file("a", afterRetention)], next_cursor: null })).toBe(true);
+    const fields = { next_cursor: null, retained_since_ms: 0 };
+    expect(valid({ samples: saved(samples, 10), ...fields })).toBe(false);
+    expect(valid({ samples: saved([first, file("a", 4, 2)], 10), ...fields })).toBe(false);
+    expect(valid({ samples: saved([file("a", afterRetention)], 10), ...fields })).toBe(true);
     samples = [first, retry, file("b", 4)];
-    expect(valid({ samples, next_cursor: null })).toBe(true);
+    expect(valid({ samples: saved(samples, 10), ...fields })).toBe(true);
     await live.refresh();
     expect(ui.live.textContent).toContain("Live");
     expect(rows()).toBe(2);
@@ -1340,7 +1623,7 @@ describe("Checks dashboard", () => {
     expect(rows()).toBe(2);
     page = Promise.withResolvers<Response>();
     more();
-    page.resolve(historyPage([retry, file("d", 3)]));
+    page.resolve(historyPage(saved([retry, file("d", 3)], 998)));
     await nextTurn();
     expect(rows()).toBe(3);
     expect(cursors).toEqual(["next", "next", "next", "older"]);

@@ -39,6 +39,7 @@ pub struct JobState {
   pub check_name: string,
   pub registered_at_ms: int64,
   pub processed_at_ms: int64,
+  pub retention_at_ms: int64,
   pub received_at_ms: Option<int64>,
   pub latest: Option<agent.Report>,
   pub pending_before_success: int,
@@ -54,6 +55,7 @@ pub struct DeadlineFailure {
 }
 
 pub struct Freshness {
+  pub evaluated_at_ms: int64,
   pub report_due_at_ms: Option<int64>,
   pub success_due_at_ms: Option<int64>,
   embed Overdue,
@@ -122,7 +124,9 @@ impl Freshness {
 }
 
 impl JobState {
-  pub fn freshness(self, deadlines: Deadlines, now: int64) -> Freshness {
+  pub fn freshness(self, deadlines: Deadlines, at: int64) -> Freshness {
+    // a clock correction cannot undo a committed deadline decision.
+    let now = max(at, self.processed_at_ms)
     let observed = self.latest.map_or(
       self.registered_at_ms,
       |r| r.observed_at_ms,
@@ -131,6 +135,7 @@ impl JobState {
     let report_due_at_ms = deadlines.report_ms.map(|ms| observed + ms)
     let success_due_at_ms = deadlines.success_ms.map(|ms| success + ms)
     Freshness {
+      evaluated_at_ms: now,
       report_due_at_ms,
       success_due_at_ms,
       Overdue: Overdue {
@@ -204,13 +209,18 @@ fn deadline_sample(source: string, reason: string, now: int64) -> Sample {
   }
 }
 
-const SELECT_JOBS = "SELECT check_name, registered_at_ms, processed_at_ms, received_at_ms, last_success_at_ms, latest, pending_before_success, missing, stale, deadline_at_ms, deadline_reason, ignore_through_ms
-    FROM check_registrations"
+const JOB_COLUMNS = "check_name, registered_at_ms, processed_at_ms, received_at_ms, last_success_at_ms, latest,
+    pending_before_success, missing, stale, deadline_at_ms, deadline_reason, ignore_through_ms"
+
+fn select_jobs(predicate: string) -> string {
+  f"SELECT {JOB_COLUMNS}, retention_at_ms FROM check_registrations WHERE {predicate}"
+}
 
 fn scan_job(row: mut RowScanner) -> Result<JobState, error> {
   let mut check_name = ""
   let mut registered_at_ms: int64 = 0
   let mut processed_at_ms: int64 = 0
+  let mut retention_at_ms: int64 = 0
   let mut received: sql.Null<int64> = sql.Null { .. }
   let mut success: sql.Null<int64> = sql.Null { .. }
   let mut latest: sql.Null<string> = sql.Null { .. }
@@ -233,12 +243,15 @@ fn scan_job(row: mut RowScanner) -> Result<JobState, error> {
     &at,
     &reason,
     &cutoff,
+    &retention_at_ms,
   )?
   Ok(
     JobState {
       check_name,
       registered_at_ms,
       processed_at_ms,
+      // pruning and earlier registrations can advance retention independently.
+      retention_at_ms: max(processed_at_ms, retention_at_ms),
       received_at_ms: from_sql_null(received),
       last_success_at_ms: from_sql_null(success),
       latest: decode_result(latest)?,
@@ -315,11 +328,11 @@ fn resume_local(
 ) -> Result<(), error> {
   let _ = tx.ExecContext(
     ctx,
-    "UPDATE check_registrations SET paused=0,registered_at_ms=?,received_at_ms=NULL,latest=NULL,
+    "UPDATE check_registrations SET paused=0,registered_at_ms=?1,received_at_ms=NULL,latest=NULL,
+      retention_at_ms=MAX(retention_at_ms,processed_at_ms),processed_at_ms=?1,
       last_success_at_ms=NULL,archived_success_at_ms=NULL,pending_before_success=0,missing=0,stale=0,deadline_at_ms=NULL,
-      deadline_reason=NULL,ignore_through_ms=? WHERE check_name=?",
+      deadline_reason=NULL,ignore_through_ms=?1-1 WHERE check_name=?2",
     now,
-    now - 1,
     id,
   )?
   // a clock rollback can put old evidence after the new registration.
@@ -348,15 +361,18 @@ fn resume_local(
     "DELETE FROM check_incident_state WHERE check_name=? AND state='pending'",
     id,
   )?
-  // an open incident still requires fresh evidence for recovery.
+  // clear live success credit together with the registration. a closed
+  // incident keeps its historical evidence and an open one needs fresh runs.
   let _ = tx.ExecContext(
     ctx,
-    "UPDATE check_incident_state SET consecutive_successes=0, next_reminder_at_ms=NULL WHERE check_name=? AND state='firing'",
+    "UPDATE check_incident_state SET consecutive_successes=0, last_success_at_ms=NULL, next_reminder_at_ms=NULL
+     WHERE check_name=?",
     id,
   )?
   let _ = tx.ExecContext(
     ctx,
-    "UPDATE incidents SET consecutive_successes=0,next_reminder_at_ms=NULL WHERE check_name=? AND state='firing'",
+    "UPDATE incidents SET consecutive_successes=0, last_success_at_ms=NULL, next_reminder_at_ms=NULL
+     WHERE check_name=? AND state='firing'",
     id,
   )?
   Ok(())
@@ -368,7 +384,7 @@ fn read_job_state(
   id: string,
   source: string,
 ) -> Result<JobState, error> {
-  let query = f"{SELECT_JOBS} WHERE check_name = ? AND source = ?"
+  let query = select_jobs("check_name = ? AND source = ?")
   let mut row = db.QueryRowContext(ctx, query, id, source)
   scan_job(row)
 }
@@ -381,7 +397,7 @@ pub fn read_job_states(
 ) -> Result<Map<string, JobState>, error> {
   let mut states = Map.new<string, JobState>()
   if ids.is_empty() { return Ok(states) }
-  let query = f"{SELECT_JOBS} WHERE check_name IN (SELECT value FROM json_each(?))"
+  let query = select_jobs("check_name IN (SELECT value FROM json_each(?))")
   let mut rows = db.QueryContext(ctx, query, json.Marshal(ids)? as string)?
   defer rows.Close()
   while rows.Next() {
@@ -477,7 +493,7 @@ fn prune_local_runs(
   for (name, success) in expired {
     let _ = tx.ExecContext(
       ctx,
-      "UPDATE check_registrations SET processed_at_ms=MAX(processed_at_ms, ?1),
+      "UPDATE check_registrations SET retention_at_ms=MAX(retention_at_ms, ?1),
          archived_success_at_ms=CASE WHEN archived_success_at_ms > ?2 OR ?2 IS NULL
            THEN archived_success_at_ms ELSE ?2 END
        WHERE check_name=?3",
@@ -575,7 +591,7 @@ fn record_success(
   Ok(count == 1)
 }
 
-// a tie in an earlier request breaks the streak only if that success contributed.
+// a tie in an earlier request breaks the live streak only if that success contributed.
 fn revoke_success(
   tx: mut Ref<sql.Tx>,
   ctx: context.Context,
@@ -590,7 +606,7 @@ fn revoke_success(
      ) THEN (
        SELECT COUNT(*) FROM (
          SELECT 1 FROM reporting_runs WHERE check_name=?1 AND succeeded_at_ms>?2 AND credited
-         LIMIT COALESCE((SELECT consecutive_successes FROM check_incident_state WHERE check_name=?1 AND state='firing'),0)
+         LIMIT COALESCE((SELECT consecutive_successes FROM check_incident_state WHERE check_name=?1),0)
        )
      ) END",
       failure.check,
@@ -697,7 +713,7 @@ pub fn process_jobs(
 }
 
 enum JobEvidence {
-  LimitRecovery(int64, int),
+  LimitSuccesses(int64, int),
   RestorePending(int),
   Observation(Sample),
   ExpiredSuccess(int64),
@@ -722,16 +738,17 @@ fn process_job(
     .reserve(results.length())
   let mut evidence = Slice.new<JobEvidence>()
   let local = job.collector != ""
-  let cutoff = retention_cutoff(now)
+  let retention = max(now, state.retention_at_ms)
+  let cutoff = retention_cutoff(retention)
   for result in results {
     if local && result.observed_at_ms < cutoff { continue }
-    if let Some(encoded) = new_run(tx, ctx, result, now)? {
+    if let Some(encoded) = new_run(tx, ctx, result, retention)? {
       if result.data.verdict() == agent.Verdict.Failure && state.last_success_at_ms.map_or(
         false,
         |at| at >= result.observed_at_ms,
       ) {
         if let Some(count) = revoke_success(tx, ctx, result)? {
-          evidence = evidence.append(JobEvidence.LimitRecovery(
+          evidence = evidence.append(JobEvidence.LimitSuccesses(
             result.observed_at_ms,
             count,
           ))
@@ -838,17 +855,25 @@ fn process_job(
   }
   if latest.is_some() { state.pending_before_success = 0 }
   // reuse the initial decision when only receipt time and history changed.
-  let mut wake = false
-  if let Some(before) = prior {
-    if evidence.is_empty() && latest.is_none() && state.last_success_at_ms == initial.last_success_at_ms {
-      save_job(tx, ctx, job.id, state, None, before.next_due)?
-      return Ok(before.wake)
-    }
-    wake = before.wake
+  let decision = match prior {
+    Some(before) if evidence.is_empty() && latest.is_none() &&
+    state.last_success_at_ms == initial.last_success_at_ms => JobDecision {
+      state,
+      ..before,
+    },
+    _ => evaluate_deadlines(tx, ctx, evaluation, state, evidence)?,
   }
-  let decision = evaluate_deadlines(tx, ctx, evaluation, state, evidence)?
-  save_job(tx, ctx, job.id, decision.state, latest, decision.next_due)?
-  Ok(wake || decision.wake)
+  // a late batch can cross a deadline, then recover in the same transaction.
+  // only the final incident and evidence determine whether to remind.
+  let (reminder, reminded) = refresh_reminder(
+    tx,
+    ctx,
+    evaluation,
+    decision.incident,
+  )?
+  let next = decision.freshness.next(now, reminder)
+  save_job(tx, ctx, job.id, decision.state, latest, next)?
+  Ok(reminded || decision.wake || prior.map_or(false, |before| before.wake))
 }
 
 fn supersedes(result: agent.Report, last: agent.Report) -> bool {
@@ -862,7 +887,12 @@ fn supersedes(result: agent.Report, last: agent.Report) -> bool {
   }
 }
 
-struct JobDecision { state: JobState, next_due: Option<int64>, wake: bool }
+struct JobDecision {
+  state: JobState,
+  incident: CheckIncidentState,
+  freshness: Freshness,
+  wake: bool,
+}
 
 fn evaluate_deadlines(
   tx: mut Ref<sql.Tx>,
@@ -899,7 +929,7 @@ fn evaluate_deadlines(
   let measurement = measurement_threshold(job.policy.alert)
   for item in evidence {
     let sample = match item {
-      JobEvidence.LimitRecovery(at, count) => {
+      JobEvidence.LimitSuccesses(at, count) => {
         if let Some(rule) = measurement {
           if rule.sustain_ms > 0 { revise_sustain(tx, ctx, job.id, at)? }
           if current.last_success_at_ms == Some(at) {
@@ -912,11 +942,10 @@ fn evaluate_deadlines(
             revised = true
           }
         }
-        if let IncidentPhase.Firing { .. } = current.phase {
-          if current.consecutive_successes > count {
-            current.consecutive_successes = count
-            revised = true
-          }
+        // the live check keeps counting after recovery. the closed incident is immutable.
+        if current.consecutive_successes > count {
+          current.consecutive_successes = count
+          revised = true
         }
         continue
       },
@@ -980,17 +1009,9 @@ fn evaluate_deadlines(
     }
     let write = IncidentWrite { obs: &obs, suppressed_by }
     let outcome = write.apply(tx, ctx, current)?
-    let (_, _, reminder) = outcome.next_state.phase.columns()
-    return Ok(
-      JobDecision {
-        state,
-        next_due: freshness.next(now, reminder),
-        wake: wake || outcome.enqueued_work,
-      },
-    )
-  }
-  // synchronize delayed evidence even when no observation changed the incident phase.
-  if revised || (measurement.is_none() &&
+    current = outcome.next_state
+    wake = wake || outcome.enqueued_work
+  } else if revised || (measurement.is_none() &&
   state.last_success_at_ms != current.last_success_at_ms) {
     if measurement.is_none() {
       current.last_success_at_ms = state.last_success_at_ms
@@ -1006,15 +1027,7 @@ fn evaluate_deadlines(
       )?
     }
   }
-  // a fresh report or a skip need not have recovered an open incident.
-  let (reminder, reminded) = refresh_reminder(tx, ctx, job, current)?
-  Ok(
-    JobDecision {
-      state,
-      next_due: freshness.next(now, reminder),
-      wake: wake || reminded,
-    },
-  )
+  Ok(JobDecision { state, incident: current, freshness, wake })
 }
 
 fn save_job(

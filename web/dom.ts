@@ -36,10 +36,8 @@ export function h(
       if (key === "children" || value == null || value === false) continue;
       if (key.startsWith("on") && typeof value === "function") {
         node.addEventListener(key.slice(2).toLowerCase(), value);
-      } else if (value === true) {
-        node.setAttribute(key, key.startsWith("aria-") ? "true" : "");
       } else if (typeof value !== "function") {
-        node.setAttribute(key, String(value));
+        node.setAttribute(key, value === true && !key.startsWith("aria-") ? "" : String(value));
       }
     }
   }

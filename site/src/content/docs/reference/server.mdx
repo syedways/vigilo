@@ -149,13 +149,31 @@ without storing a second copy of each sample.
 
 If you configure checks, register agents or enable a server heartbeat, create the parent directory for
 `server.storage.path` and restrict read and write access to the server's service
-user.
+user. Only one Vigilo server can own a database at a time. Stop the running
+server before starting its replacement, even if the two use different ports.
+This keeps startup recovery from repeating a delivery that is still in flight.
 
 ### Upgrade the database
 
-On startup, Vigilo upgrades the server database to schema 12. Every
-`down` result must have a failure reason. Older binaries reject the
-upgraded database.
+Use a new file or an existing Vigilo server database. Vigilo refuses
+to initialize a nonempty database without a schema version. A current
+server database must contain its check history and registration tables
+with the expected columns.
+
+On startup, Vigilo upgrades the server database to schema 13. This adds
+a retention clock to check registrations and prevents reuse of history
+IDs after samples expire. The upgrade clears obsolete cooldown links on
+finished notifications. Every `down` result must have a failure reason.
+Older binaries reject the upgraded database. Restart check history
+pagination at the first page after upgrading.
+
+The upgrade resets live success counts that have no last success. For
+reported checks in the unknown or recovered state, it also checks for
+counts higher than all remaining undisputed successes. If no success has
+been archived, it restarts those counts with the successes credited after
+the last recorded failure. Older records may lack enough evidence to
+reconstruct an exact streak. Closed incidents and their transitions keep
+their original counts.
 
 Vigilo keeps 30 days of probe intervals for
 [elapsed availability](/reference/monitoring-api/#elapsed-availability)
@@ -182,11 +200,10 @@ report the first affected ID. Recover the missing reasons from reliable
 evidence or restore a known-good backup before retrying. Versions 1 and
 2 store the failure type in the outcome and upgrade automatically.
 
-Upgrades from versions 1 through 8 rebuild the history table and both
-indexes in one transaction. Schema 9 already enforces failure reasons,
-so its history stays in place. Budget for the working database, its journal
-or WAL, the saved backup and a fresh restore alongside the upgraded
-database. After a long outage,
+For versions 1 through 12, allow time and extra disk space to rebuild
+the history table and its indexes in one transaction. Budget for the
+working database, its journal or WAL, the saved backup and a fresh
+restore alongside the upgraded database. After a long outage,
 [cleanup runs in batches](/reference/agent-protocol/#local-observations).
 SQLite can reuse freed pages without shrinking the database file.
 
@@ -235,7 +252,7 @@ for failure reasons.
 
 | Key | Default | Accepted values |
 | --- | --- | --- |
-| `server.startup_grace` | `"0s"` | Non-negative duration to wait after server start before probes and staleness start, such as `"10s"`. |
+| `server.startup_grace` | `"0s"` | Non-negative duration to wait after server start before the first probes, such as `"10s"`. |
 | `server.max_concurrent_probes` | `16` | Integer from `1` to `1024` bounding concurrent active probes. |
 | `server.checks.<name>.kind` | Inferred from target | `"http"`, `"tcp"`, `"reported"` or `"agent"`. Optional when only `url` or `address` is set. |
 | `server.checks.<name>.alert_policy` | Required for agent checks, optional otherwise | ID of one compatible [alert policy](#reuse-an-alert-policy). |
@@ -250,10 +267,15 @@ for failure reasons.
 | `server.checks.<name>.expected_status` | Any 2xx (HTTP only) | Non-empty list of unique HTTP status codes from `100` to `599`. |
 | `server.checks.<name>.follow_redirects` | `false` (HTTP only) | Whether HTTP probes follow redirects (up to 10 hops). |
 
-Vigilo waits for `server.startup_grace` before running probes or marking
-them stale. It staggers the first probes, limits concurrency to `server.max_concurrent_probes`,
-and marks overdue checks as stale. History excludes samples older than
-seven days. Vigilo deletes expired samples in batches as it records new results.
+Vigilo waits for `server.startup_grace`, staggers the first probes and
+limits concurrency to `server.max_concurrent_probes`. Without a retained
+sample, a check becomes stale more than one interval plus its timeout
+after its first scheduled probe. A retained sample keeps aging across
+restarts, including during startup grace. It is stale after two intervals
+plus the timeout, or if its timestamp is in the future.
+
+History excludes samples older than seven days. Vigilo deletes expired
+samples in batches as it records new results.
 
 ## Register a reporting source
 
@@ -662,7 +684,10 @@ set a reminder interval and include `"reminder"` in `on`. The first interval
 starts at opening. A late evaluation processes one due reminder and waits
 a full interval before the next. An upgrade preserves an existing deadline,
 so the first reminder after upgrading can arrive sooner. Delivery retries
-follow their own backoff.
+follow their own backoff. For a batch of reports, Vigilo evaluates the
+reminder after processing the evidence for that check. A report that
+recovers the incident cancels a reminder due in the same evaluation,
+even if the batch arrives just after a reporting deadline.
 
 An active maintenance silence or firing dependency suppresses both types of action,
 including recovery. A recovery-only subscription works independently of the
@@ -741,6 +766,12 @@ A 2xx response succeeds. Notifications retry transient network failures and
 HTTP 408, 429 and 5xx responses. The delay doubles from `initial_backoff` up
 to `max_backoff`. Neither notifications nor automations follow redirects.
 
+If the server clock moves backwards, a queued first attempt is still
+eligible immediately. Before choosing the next delivery, the server caps any
+remaining retry delay at the current `max_backoff` and saves the adjusted
+schedule. This also applies if you lower the maximum on restart. It leaves
+the original event time and any pending cooldown decision intact.
+
 The initial request counts toward `max_attempts`. Vigilo reserves each attempt
 before sending. If the server stops before saving the result, the next start
 records an `interrupted` attempt with unknown outcome. The receiver may already
@@ -765,6 +796,8 @@ the bearer token.
 For example, with `cooldown = "5m"`, another opening
 within five minutes of a pending or sent opening is suppressed. A recovery
 has its own cooldown. A failed notification does not start a cooldown.
+If the clock moves backwards, an event dated later than the new opening
+cannot suppress it. Events with the same timestamp share the window.
 
 Recovery cancels queued openings, reminders and automations. A new outage cancels
 queued recoveries for that check. If an obsolete request is still in flight,

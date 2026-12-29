@@ -4,7 +4,7 @@ import { rememberView } from "./selection";
 import { localTime, localizeTimes, relative } from "./time";
 import { type Incident, isIncidents, incidentTitle, overviewSources } from "./incident";
 import { inventory, type Inventory } from "./inventory";
-import { type FetchPage, pointerGuard, startAfterPress, startLive } from "./live";
+import { type FetchPage, startAfterPress, startLive } from "./live";
 import { type Child, h } from "./dom";
 import {
   attemptOutcomeLabel,
@@ -129,7 +129,6 @@ export function initDashboard(doc: Document = document, fetchFn: FetchPage = fet
   const state: Inventory & { agents: AgentInfo[]; incidents: Incident[] } = { checks: [], agents: [], incidents: [] };
   let known = createBindings();
   let uptimeClock: UptimeClock | undefined;
-  const pointer = pointerGuard(main);
   const groups = inventory(doc, state);
   const mount = main.querySelector<HTMLElement>("[data-vigilo-overview]") ?? main;
   const footerMeta = main.querySelector<HTMLElement>("[data-vigilo-server-meta]");
@@ -342,12 +341,12 @@ export function initDashboard(doc: Document = document, fetchFn: FetchPage = fet
   };
 
   return startLive(doc, fetchFn, {
-    pointer,
     popstate() {
       if (groups.restoreFilters() && overview.isConnected) groups.render();
     },
-    tick(eff, nowMs) {
+    tick(eff) {
       if (!uptimeClock) return;
+      const nowMs = performance.now();
       if (eff !== "live") uptimeClock = freezeUptimeClock(uptimeClock, nowMs);
       uptimeEl.textContent = formatUptime(currentUptimeMs(uptimeClock, eff, nowMs));
     },
@@ -361,17 +360,19 @@ export function initDashboard(doc: Document = document, fetchFn: FetchPage = fet
       state.agents = [];
       main.replaceChildren();
     },
-    async update(load, signal) {
+    async update(load, signal, beforeCommit) {
       const [statusRes, firingRes, readinessRes] = await Promise.allSettled([
         load("/api/v1/status?view=summary", isStatus),
         load("/api/v1/incidents?state=firing&limit=3", isIncidents),
-        load("/api/v1/readiness", isReadiness, 403),
+        load("/api/v1/readiness", isReadiness, 403).then((result) => {
+          // losing access takes effect even if another request never settles.
+          if (!result && !signal.aborted) updateMonitor(null);
+          return result;
+        }),
       ]);
+      await beforeCommit(signal);
       signal.throwIfAborted();
-      if (readinessRes.status === "fulfilled") {
-        const next = readinessRes.value;
-        pointer.render(() => updateMonitor(next), "monitor", next === null);
-      }
+      if (readinessRes.status === "fulfilled" && readinessRes.value) updateMonitor(readinessRes.value);
       if (statusRes.status === "rejected") throw statusRes.reason;
       if (firingRes.status === "rejected") throw firingRes.reason;
       const status = statusRes.value;
@@ -381,13 +382,11 @@ export function initDashboard(doc: Document = document, fetchFn: FetchPage = fet
       commitBindings(known, next);
       state.incidents = firing.incidents;
       state.server = status.server;
-      uptimeClock = syncUptimeClock(uptimeClock, status.server, Date.now());
+      uptimeClock = syncUptimeClock(uptimeClock, status.server, performance.now());
       state.checks = status.checks;
       state.agents = status.agents;
-      pointer.render(() => {
-        updateResources(status.resources);
-        updateView(Boolean(firing.next_cursor));
-      });
+      updateResources(status.resources);
+      updateView(Boolean(firing.next_cursor));
       if (readinessRes.status === "rejected") throw readinessRes.reason;
     },
   });

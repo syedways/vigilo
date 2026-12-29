@@ -9,6 +9,7 @@ import "go:net"
 import "go:net/http"
 import "go:os"
 import "go:os/signal"
+import "go:reflect"
 import "go:slices"
 import "go:strings"
 import "go:sync"
@@ -110,6 +111,10 @@ pub fn run_with_reload(
     }
   }
 
+  let owner = storage
+    .lock_server(settings.storage_path)
+    .wrap_err("open server database")?
+  defer owner.Close()
   let mut db = storage
     .open_with_busy_timeout(
       settings.storage_path,
@@ -256,7 +261,8 @@ pub fn run_with_reload(
   if !by_source.is_empty() {
     let reports = Reports {
       ctx: checks_ctx,
-      jobs: reporting_jobs(checks, runner),
+      jobs: reporting_jobs(checks, runner.dispatch),
+      silences: || get_access().silences,
       due: |c, now| storage.due_jobs(db, c, now),
       evaluated: |now| progress.evaluated_at(now),
       save: |c, jobs, now| {
@@ -271,14 +277,22 @@ pub fn run_with_reload(
     handler.reports = Some(reports)
     probe_workers.Go(|| reports.watch())
   }
+  let history = History {
+    db,
+    checks,
+    check_ids,
+    started_at,
+    startup_grace: grace,
+    staggers,
+  }
   for name in check_ids {
     let Some(check) = checks.get(name) else {
       continue
     }
     if let Probe.Reported { .. } = check.probe { continue }
-    let delay = grace + staggers.get(name).unwrap_or(0)
-    progress.expect_probe(name, time.Now().Add(delay).Add(check.timeout))
-    probe_workers.Go(|| runner.run(name, check, delay))
+    let due = history.first_probe_at(name)
+    progress.expect_probe(name, due.Add(check.timeout))
+    probe_workers.Go(|| runner.run(name, check, due))
   }
   progress.refresh(checks_ctx, db)
   probe_workers.Go(|| {
@@ -290,16 +304,7 @@ pub fn run_with_reload(
     let snapshot = || progress.snapshot(time.Now, dry_run)
     probe_workers.Go(|| target.run(checks_ctx, snapshot, sender.send))
   }
-  handler.history = Some(
-    History {
-      db,
-      checks,
-      check_ids,
-      started_at,
-      startup_grace: grace,
-      staggers,
-    },
-  )
+  handler.history = Some(history)
   if !names.is_empty() {
     let write = |c, name| storage.record_contact(db, c, name, time.Now)
     let record = coalesce_records(write, time.Now)
@@ -363,10 +368,14 @@ fn validate_reload(initial: Config, next: Config) -> Result<(), error> {
       "agent membership or offline threshold changes require a restart",
     ))
   }
-  if !same_fixed_checks(initial.checks, next.checks) {
-    return Err(errors.New(
-      "reported check or alert policy changes require a restart",
-    ))
+  if initial.startup_grace != next.startup_grace || initial.max_concurrent_probes != next.max_concurrent_probes {
+    return Err(errors.New("probe scheduling changes require a restart"))
+  }
+  if initial.incidents != next.incidents || !reflect.DeepEqual(
+    initial.checks,
+    next.checks,
+  ) {
+    return Err(errors.New("check or incident policy changes require a restart"))
   }
   if !maps.EqualFunc(initial.sources, next.sources, |_, _| true) {
     return Err(errors.New("source membership changes require a restart"))
@@ -541,7 +550,7 @@ impl Handler {
     }
     // agent heartbeats use per-machine bearer tokens instead of admin auth.
     if results {
-      serve_results(self.reports, access.source_tokens, response, request)
+      serve_results(self.reports, access, response, request)
       return
     }
     if heartbeat {

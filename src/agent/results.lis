@@ -90,6 +90,21 @@ fn fields(
   Ok(())
 }
 
+pub fn decode_heartbeat(contents: Slice<byte>) -> Result<string, error> {
+  let invalid = errors.New("invalid heartbeat")
+  if contents.length() > MAX_HEARTBEAT_BYTES || !json.Valid(contents) {
+    return Err(invalid)
+  }
+  let mut decoder = json.NewDecoder(bytes.NewReader(contents))
+  let mut name = ""
+  fields(decoder, |key| {
+    if key != "name" { return Err(invalid) }
+    decoder.Decode(&name)
+  })?
+  validate_name(name)?
+  Ok(name)
+}
+
 fn local_data(
   collector: string,
   outcome: string,

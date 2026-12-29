@@ -1764,6 +1764,11 @@
             "description": "The reporting deadline has arrived without a new report.",
             "type": "boolean"
           },
+          "processed_at_ms": {
+            "description": "Committed time floor for deadline evaluation in Unix milliseconds. Re-enabling a local check restarts this clock and preserves the history cutoff.",
+            "format": "int64",
+            "type": "integer"
+          },
           "report_due_at_ms": {
             "anyOf": [
               {
@@ -1797,6 +1802,7 @@
           "collector",
           "id",
           "latest",
+          "processed_at_ms",
           "last_success_at_ms",
           "report_due_at_ms",
           "success_due_at_ms",
@@ -2135,14 +2141,23 @@
               null
             ]
           },
+          "retained_since_ms": {
+            "description": "Inclusive lower bound on checked_at_ms for this page. Discard cached samples older than this cutoff.",
+            "examples": [
+              1699395200000
+            ],
+            "format": "int64",
+            "type": "integer"
+          },
           "samples": {
-            "description": "Vigilo lists the last result it saved first, even when timestamps match.",
+            "description": "Results in descending ID order, even when timestamps match or the clock moves backward.",
             "examples": [
               [
                 {
                   "checked_at_ms": 1700000090000,
                   "detail": null,
                   "duration_ms": 7,
+                  "id": 42,
                   "outcome": "up",
                   "reason": null,
                   "result": null,
@@ -2153,14 +2168,158 @@
               ]
             ],
             "items": {
-              "$ref": "#/components/schemas/Sample"
+              "$ref": "#/components/schemas/HistorySample"
             },
+            "maxItems": 100,
             "type": "array"
           }
         },
         "required": [
           "samples",
-          "next_cursor"
+          "next_cursor",
+          "retained_since_ms"
+        ],
+        "type": "object"
+      },
+      "HistorySample": {
+        "additionalProperties": false,
+        "description": "A saved observation with its history row ID.",
+        "properties": {
+          "checked_at_ms": {
+            "description": "Unix time in milliseconds when a probe started or a source recorded a result. For missed deadlines, the current state of a local check uses the due time. History and job checks use the time the server detected the missed deadline.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "detail": {
+            "anyOf": [
+              {
+                "maxLength": 256,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Bounded diagnostic message for local, failed or skipped observations, or `null` when absent."
+          },
+          "duration_ms": {
+            "description": "Probe duration in milliseconds, or zero for reported checks, agent contact and deadline failures.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "id": {
+            "description": "Stable row ID within this database. Use it to recognize the same observation across pages. Continue pagination with next_cursor.",
+            "format": "int64",
+            "minimum": 1,
+            "type": "integer"
+          },
+          "outcome": {
+            "description": "Whether the observation succeeded (`up`), failed (`down`), or was skipped.",
+            "enum": [
+              "up",
+              "down",
+              "skipped"
+            ],
+            "type": "string"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "enum": [
+                  "dns",
+                  "connect",
+                  "tls",
+                  "timeout",
+                  "unexpected_response",
+                  "error",
+                  "job_failed",
+                  "local_unhealthy",
+                  "local_unavailable",
+                  "missing_report",
+                  "stale_success"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Structured failure category when `outcome` is `down`, otherwise `null`."
+          },
+          "result": {
+            "anyOf": [
+              {
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/JobResult"
+                  },
+                  {
+                    "$ref": "#/components/schemas/ScriptResult"
+                  },
+                  {
+                    "$ref": "#/components/schemas/SystemdResult"
+                  },
+                  {
+                    "$ref": "#/components/schemas/FileResult"
+                  },
+                  {
+                    "$ref": "#/components/schemas/MountResult"
+                  },
+                  {
+                    "$ref": "#/components/schemas/ResourceResult"
+                  }
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Original reported result, or null for probes and generated deadline failures."
+          },
+          "source": {
+            "description": "Identity of the source that recorded this observation.",
+            "minLength": 1,
+            "type": "string"
+          },
+          "status_code": {
+            "anyOf": [
+              {
+                "maximum": 999,
+                "minimum": 100,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The HTTP status code the target returned, or `null` when unavailable."
+          },
+          "tls_expires_at_ms": {
+            "anyOf": [
+              {
+                "format": "int64",
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Earliest verified TLS certificate expiration in Unix milliseconds, or `null` when unverified or not HTTPS."
+          }
+        },
+        "required": [
+          "id",
+          "source",
+          "checked_at_ms",
+          "duration_ms",
+          "outcome",
+          "reason",
+          "status_code",
+          "tls_expires_at_ms",
+          "detail",
+          "result"
         ],
         "type": "object"
       },
@@ -2811,7 +2970,7 @@
         "description": "The server's current evaluation of a job age policy.",
         "properties": {
           "captured_at_ms": {
-            "description": "Server time when evaluating these deadlines in Unix milliseconds.",
+            "description": "Later of the server clock and the last committed evaluation for this check, in Unix milliseconds.",
             "format": "int64",
             "type": "integer"
           },
@@ -3217,7 +3376,7 @@
       },
       "NotificationAttemptList": {
         "additionalProperties": false,
-        "description": "One page of notification attempts and a cursor to load older records.",
+        "description": "A notification and one page of its attempts from the same database snapshot.",
         "properties": {
           "attempts": {
             "description": "Recorded attempts in descending ID order.",
@@ -3254,9 +3413,36 @@
             "examples": [
               null
             ]
+          },
+          "notification": {
+            "$ref": "#/components/schemas/NotificationInfo",
+            "description": "The notification that owns the returned attempts. Its attempt_count covers all pages.",
+            "examples": [
+              {
+                "attempt_count": 1,
+                "check_id": "api",
+                "check_name": "api",
+                "completed_at_ms": 1700000060045,
+                "created_at_ms": 1700000060000,
+                "destination": "alerts",
+                "destination_kind": "ntfy",
+                "event_id": "incident:1:open:alerts",
+                "event_kind": "open",
+                "id": 1,
+                "incident_id": 1,
+                "last_error": null,
+                "last_status_code": 200,
+                "max_attempts": 5,
+                "next_attempt_at_ms": null,
+                "status": "sent",
+                "suppression_reason": null,
+                "transition_id": 2
+              }
+            ]
           }
         },
         "required": [
+          "notification",
           "attempts",
           "next_cursor"
         ],
@@ -4157,7 +4343,7 @@
             "type": "string"
           },
           "stale": {
-            "description": "True if no reading remains or its reporting deadline has passed.",
+            "description": "True if no reading remains or its reporting deadline has passed. A clock rollback cannot undo a committed deadline.",
             "type": "boolean"
           }
         },
@@ -5159,6 +5345,7 @@
                   "last_success_at_ms": null,
                   "latest": null,
                   "missing": false,
+                  "processed_at_ms": 1700000000000,
                   "report_due_at_ms": 1700028800000,
                   "stale": false,
                   "success_due_at_ms": null
@@ -5217,6 +5404,7 @@
                       "last_success_at_ms": null,
                       "latest": null,
                       "missing": false,
+                      "processed_at_ms": 1700000000000,
                       "report_due_at_ms": 1700028800000,
                       "stale": false,
                       "success_due_at_ms": null
@@ -5267,7 +5455,7 @@
             "type": "integer"
           },
           "checks": {
-            "description": "All configured checks in ascending ID order, evaluated at `captured_at_ms`.",
+            "description": "All configured checks in ascending ID order. Reported check deadlines also respect the last committed evaluation time.",
             "examples": [
               [
                 {
@@ -5337,7 +5525,7 @@
             "type": "integer"
           },
           "checks": {
-            "description": "All configured checks in ascending ID order, evaluated at `captured_at_ms`.",
+            "description": "All configured checks in ascending ID order. Reported check deadlines also respect the last committed evaluation time.",
             "items": {
               "$ref": "#/components/schemas/CheckOverview"
             },
@@ -6530,7 +6718,7 @@
     },
     "/api/v1/checks/{id}/history": {
       "get": {
-        "description": "Browse up to 100 results per page. Vigilo shows the results it saved most recently first, even when two checks started at the same time.\n\nTo load older results, copy `next_cursor` into the `cursor` parameter for the same check. Stop when `next_cursor` is `null`. Refresh the first page to see new results. Older results may expire between requests.\n\nIf no results remain, `samples` is empty and `next_cursor` is `null`. An unknown check ID returns `404`.",
+        "description": "Browse up to 100 results per page. Vigilo shows the results it saved most recently first, even when two checks started at the same time.\n\nTo load older results, copy `next_cursor` into the `cursor` parameter for the same check. Stop when `next_cursor` is `null`. Refresh the first page to see new results. Older results may expire between requests. After upgrading to database schema 13, restart at the first page. Earlier history cursors return `400`.\n\nIf no results remain, `samples` is empty and `next_cursor` is `null`. An unknown check ID returns `404`.",
         "operationId": "getCheckHistory",
         "parameters": [
           {
@@ -6572,11 +6760,13 @@
               "application/json": {
                 "example": {
                   "next_cursor": null,
+                  "retained_since_ms": 1699395200000,
                   "samples": [
                     {
                       "checked_at_ms": 1700000090000,
                       "detail": null,
                       "duration_ms": 7,
+                      "id": 42,
                       "outcome": "up",
                       "reason": null,
                       "result": null,
@@ -6591,7 +6781,7 @@
                 }
               }
             },
-            "description": "The check results for this page and a cursor to the next page."
+            "description": "The retained check results, their cutoff and a cursor to the next page."
           },
           "400": {
             "$ref": "#/components/responses/invalid_request"
@@ -6620,7 +6810,7 @@
     },
     "/api/v1/checks/{id}/incident": {
       "get": {
-        "description": "See the current incident state machine status, consecutive counters, last success, and suppression details for a configured check.",
+        "description": "See the current incident state, consecutive counts, last success and suppression details for a configured check. A late failure at the same time as a reported success can shorten the current success streak. Previously closed incidents keep the counts recorded at recovery.",
         "operationId": "getCheckIncident",
         "parameters": [
           {
@@ -7304,14 +7494,34 @@
                       "status_code": 200
                     }
                   ],
-                  "next_cursor": null
+                  "next_cursor": null,
+                  "notification": {
+                    "attempt_count": 1,
+                    "check_id": "api",
+                    "check_name": "api",
+                    "completed_at_ms": 1700000060045,
+                    "created_at_ms": 1700000060000,
+                    "destination": "alerts",
+                    "destination_kind": "ntfy",
+                    "event_id": "incident:1:open:alerts",
+                    "event_kind": "open",
+                    "id": 1,
+                    "incident_id": 1,
+                    "last_error": null,
+                    "last_status_code": 200,
+                    "max_attempts": 5,
+                    "next_attempt_at_ms": null,
+                    "status": "sent",
+                    "suppression_reason": null,
+                    "transition_id": 2
+                  }
                 },
                 "schema": {
                   "$ref": "#/components/schemas/NotificationAttemptList"
                 }
               }
             },
-            "description": "Notification attempts for the notification and a cursor to older attempts."
+            "description": "The notification, its attempts and a cursor to older attempts."
           },
           "400": {
             "$ref": "#/components/responses/invalid_request"
@@ -7779,6 +7989,7 @@
                           "last_success_at_ms": null,
                           "latest": null,
                           "missing": false,
+                          "processed_at_ms": 1700000000000,
                           "report_due_at_ms": 1700028800000,
                           "stale": false,
                           "success_due_at_ms": null
@@ -7847,6 +8058,7 @@
                       "last_success_at_ms": null,
                       "latest": null,
                       "missing": false,
+                      "processed_at_ms": 1700000000000,
                       "report_due_at_ms": 1700028800000,
                       "stale": false,
                       "success_due_at_ms": null

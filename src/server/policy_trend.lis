@@ -14,8 +14,7 @@ pub struct PolicyTrend {
 }
 
 pub struct PolicyReading {
-  pub at: int64,
-  pub run: string,
+  pub id: int64,
   pub stamp: string,
   pub value: string,
 }
@@ -100,14 +99,14 @@ fn policy_reading(rule: AlertSettings, sample: storage.Sample) -> string {
 
 fn policy_readings(
   rule: AlertSettings,
-  samples: Slice<storage.Sample>,
+  samples: Slice<storage.HistorySample>,
   gap_limit: Option<int64>,
 ) -> Slice<PolicyReading> {
   let count = min(5, samples.length())
   let mut readings = Slice.new<PolicyReading>().reserve(count)
   for i in 0..count {
     let sample = samples[i]
-    let reading = policy_reading(rule, sample)
+    let reading = policy_reading(rule, sample.Sample)
     let gap = gap_limit.map_or(false, |limit| {
       i + 1 < samples.length() &&
       sample.checked_at_ms - samples[i + 1].checked_at_ms > limit
@@ -115,8 +114,7 @@ fn policy_readings(
     let value = if gap { f"{reading} · After gap" } else { reading }
     readings = readings.append(
       PolicyReading {
-        at: sample.checked_at_ms,
-        run: sample.result.map_or("", |report| report.run_id),
+        id: sample.id,
         stamp: format_utc_timestamp(sample.checked_at_ms),
         value,
       },

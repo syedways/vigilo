@@ -183,6 +183,15 @@ fn evaluate_incident(
     ..,
   }
   let transition = Change.Transition(current.phase)
+  let still_firing = |incident_id, deadline| {
+    // reported runs and their synthetic deadlines share one timer at batch end.
+    if sample.source != SERVER_SOURCE {
+      return (current.phase, Change.Unchanged)
+    }
+    let (next_reminder_at_ms, due) = reminder_deadline(interval, deadline, now)
+    let change = if due { Change.Reminder } else { Change.Unchanged }
+    (IncidentPhase.Firing { incident_id, next_reminder_at_ms }, change)
+  }
   let (phase, change) = if sample.outcome == "up" {
     evidence.consecutive_successes = current.consecutive_successes + 1
     evidence.last_success_at_ms = Some(sample.result.map_or(
@@ -196,7 +205,7 @@ fn evaluate_incident(
         IncidentPhase.Recovered(Some(incident_id)),
         transition,
       ),
-      IncidentPhase.Firing { .. } => {
+      IncidentPhase.Firing { incident_id, next_reminder_at_ms } => {
         // retain failure evidence while confirming recovery
         evidence = IncidentEvidence {
           consecutive_failures: 0,
@@ -205,7 +214,7 @@ fn evaluate_incident(
           last_evidence_at_ms: Some(now),
           ..current.IncidentEvidence,
         }
-        (current.phase, Change.Unchanged)
+        still_firing(incident_id, next_reminder_at_ms)
       },
       IncidentPhase.Unknown | IncidentPhase.Recovered(_) => (
         current.phase,
@@ -219,14 +228,8 @@ fn evaluate_incident(
     evidence.suppressed_by = suppressed_by
     evidence.silenced_by = silenced_by
     match current.phase {
-      IncidentPhase.Firing { incident_id, next_reminder_at_ms: deadline } => {
-        let (next_reminder_at_ms, due) = reminder_deadline(
-          interval,
-          deadline,
-          now,
-        )
-        let change = if due { Change.Reminder } else { Change.Unchanged }
-        (IncidentPhase.Firing { incident_id, next_reminder_at_ms }, change)
+      IncidentPhase.Firing { incident_id, next_reminder_at_ms } => {
+        still_firing(incident_id, next_reminder_at_ms)
       },
       _ if evidence.consecutive_failures >= policy.failure_threshold => {
         evidence.last_transition_at_ms = Some(now)

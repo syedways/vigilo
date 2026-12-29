@@ -82,7 +82,7 @@ const CHECKS_CONTENT = "{{define \"content\"}}
     {{if .Readings}}
     <dl class='detail-grid'>
       {{range .Readings}}
-      <div data-owner='trend:{{$.Selected}}:{{.At}}:{{.Run}}'>
+      <div data-owner='trend:{{$.Selected}}:{{.Id}}'>
         <dt>{{template \"stamp\" .Stamp}}</dt><dd>{{.Value}}</dd>
       </div>
       {{end}}
@@ -107,7 +107,7 @@ const CHECKS_CONTENT = "{{define \"content\"}}
         </thead>
         <tbody>
           {{range .Samples}}
-          <tr data-owner='sample:{{$.Selected}}:{{.Source}}:{{.At}}:{{.Run}}'>
+          <tr data-owner='sample:{{$.Selected}}:{{.Id}}'>
             <td>{{template \"stamp\" .CheckedAt}}</td>
             <td>{{.Outcome}}</td>
             <td>{{if .Reason}}{{.Reason}}{{else}}&mdash;{{end}}</td>
@@ -280,9 +280,7 @@ pub struct CheckSummary {
 }
 
 pub struct CheckReading {
-  pub source: string,
-  pub at: int64,
-  pub run: string,
+  pub id: int64,
   pub checked_at: string,
   pub outcome: string,
   pub reason: string,
@@ -386,9 +384,7 @@ fn checks_page(snapshot: CheckSnapshot, params: url.Values) -> ChecksPage {
     )),
   })
   let readings = snapshot.samples.map(|sample| CheckReading {
-    source: sample.source,
-    at: sample.checked_at_ms,
-    run: sample.result.map_or("", |report| report.run_id),
+    id: sample.id,
     checked_at: format_utc_timestamp(sample.checked_at_ms),
     outcome: outcome_label(sample.outcome),
     reason: reason_label(sample.reason),
@@ -396,7 +392,7 @@ fn checks_page(snapshot: CheckSnapshot, params: url.Values) -> ChecksPage {
     tls_expires_at: sample.tls_expires_at_ms.map_or("", format_utc_timestamp),
     duration: sample.result
       .and_then(job_duration)
-      .unwrap_or_else(|| probe_duration(snapshot.settings.kind, sample)),
+      .unwrap_or_else(|| probe_duration(snapshot.settings.kind, sample.Sample)),
     detail: probe_detail(sample.reason, sample.status_code, sample.detail),
   })
   ChecksPage {

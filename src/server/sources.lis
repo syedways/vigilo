@@ -16,9 +16,12 @@ struct Sources {
   states: fn(context.Context, Slice<string>) -> Result<Map<string, storage.JobState>, error>,
 }
 
+type ReportPlan = fn(Slice<Silence>) -> storage.Job
+
 struct Reports {
   ctx: context.Context,
-  jobs: Map<string, storage.Job>,
+  jobs: Map<string, ReportPlan>,
+  silences: fn() -> Slice<Silence>,
   save: fn(context.Context, Slice<storage.Job>, int64) -> Result<(), error>,
   due: fn(context.Context, int64) -> Result<Slice<string>, error>,
   evaluated: fn(time.Time),
@@ -29,6 +32,7 @@ struct ExpectedCheck {
   collector: Option<string>,
   id: string,
   latest: Option<agent.Report>,
+  processed_at_ms: int64,
   last_success_at_ms: Option<int64>,
   report_due_at_ms: Option<int64>,
   success_due_at_ms: Option<int64>,
@@ -65,23 +69,24 @@ fn checks_by_source(
 
 fn reporting_jobs(
   checks: Map<string, Check>,
-  runner: CheckRunner,
-) -> Map<string, storage.Job> {
-  let mut jobs = Map.new<string, storage.Job>()
-  let silence = runner.silence
+  dispatch: fn(string, Check) -> storage.DispatchPlan,
+) -> Map<string, ReportPlan> {
+  let mut jobs = Map.new<string, ReportPlan>()
   for (id, check) in checks {
     let Probe.Reported { source, deadlines, collector } = check.probe else {
       continue
     }
     let group = check.group
-    jobs[id] = storage.Job {
+    let policy = check.policy()
+    let actions = dispatch(id, check)
+    jobs[id] = |silences| storage.Job {
       id,
       source,
       collector,
       deadlines,
-      policy: check.policy(),
-      dispatch: (runner.dispatch)(id, check),
-      silence: |at| silence(id, group, at),
+      policy,
+      dispatch: actions,
+      silence: |at| matching_silence(silences, id, group, at),
       results: [],
     }
   }
@@ -103,9 +108,13 @@ impl Reports {
   }
 
   fn evaluate(self, ids: Slice<string>, now: int64) -> Result<(), error> {
+    // pin the rules once per scan. storage still chooses each effective time.
+    let silences = (self.silences)()
     let mut jobs = Slice.new<storage.Job>()
     for id in ids {
-      if let Some(job) = self.jobs.get(id) { jobs = jobs.append(job) }
+      if let Some(plan) = self.jobs.get(id) {
+        jobs = jobs.append(plan(silences))
+      }
     }
     (self.save)(self.ctx, jobs, now)?
     (self.evaluated)(time.Now())
@@ -176,6 +185,7 @@ impl Sources {
           id: name,
           collector: kind,
           latest: state.latest,
+          processed_at_ms: state.processed_at_ms,
           last_success_at_ms: state.last_success_at_ms,
           report_due_at_ms: freshness.report_due_at_ms,
           success_due_at_ms: freshness.success_due_at_ms,
@@ -210,12 +220,12 @@ fn list_sources(
 
 fn serve_results(
   reports: Option<Reports>,
-  tokens: Tokens,
+  access: AccessSnapshot,
   response: http.ResponseWriter,
   request: mut Ref<http.Request>,
 ) {
   if !allow_method(response, request.Method, "POST") { return }
-  let Some(source) = bearer_identity(tokens, request) else {
+  let Some(source) = bearer_identity(access.source_tokens, request) else {
     response.Header().Set("WWW-Authenticate", "Bearer")
     http.Error(response, "unauthorized", http.StatusUnauthorized)
     return
@@ -266,6 +276,7 @@ fn serve_results(
       None => {
         let Some(job) = configured.jobs
           .get(id)
+          .map(|plan| plan(access.silences))
           .filter(|job| job.source == source) else {
           http.Error(response, "forbidden", http.StatusForbidden)
           return

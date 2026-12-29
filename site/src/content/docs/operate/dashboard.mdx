@@ -85,6 +85,10 @@ excluding skipped runs. Use **Show older results** to extend the history
 up to 500 samples. Loading more results can change the pass rate without
 changing [elapsed availability](/reference/monitoring-api/#elapsed-availability).
 
+If enough results arrive during a pause to fill a new page, the dashboard
+starts again at the latest page. Select **Show older results** to continue
+from there. The same reset can happen when results expire from a full panel.
+
 For HTTP and TCP checks, **Probe durations** shows failures as outlined
 squares. Only successful probes count toward the median and p95.
 Tap a point or use the left and right arrow keys to inspect samples.

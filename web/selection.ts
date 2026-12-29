@@ -14,7 +14,8 @@ export function rememberSelection(root: Element) {
     return;
   const range = selection.getRangeAt(0);
   const selected = range.toString();
-  const backward = selection.anchorNode === range.endContainer && selection.anchorOffset === range.endOffset;
+  const { startContainer, startOffset, endContainer, endOffset } = range;
+  const backward = selection.anchorNode === endContainer && selection.anchorOffset === endOffset;
 
   function endpoint(node: Node, offset: number) {
     const parent = node instanceof Element ? node : node.parentElement;
@@ -56,13 +57,12 @@ export function rememberSelection(root: Element) {
     return () => {
       const target = resolve();
       const next = child < 0 ? target : target?.childNodes[child];
-      if (next && next.nodeValue === value && offset <= (value?.length ?? next.childNodes.length))
-        return { node: next, offset };
+      if (next && next.nodeValue === value && offset <= (value?.length ?? next.childNodes.length)) return next;
     };
   }
   if (!selected) return;
-  const start = endpoint(range.startContainer, range.startOffset);
-  const end = endpoint(range.endContainer, range.endOffset);
+  const start = endpoint(startContainer, startOffset);
+  const end = endpoint(endContainer, endOffset);
   // Leave unowned native text alone. A replaced node loses its range naturally.
   if (!start || !end) return;
   return () => {
@@ -70,18 +70,20 @@ export function rememberSelection(root: Element) {
       b = end();
     if (a && b) {
       const next = doc.createRange();
-      next.setStart(a.node, a.offset);
-      next.setEnd(b.node, b.offset);
+      next.setStart(a, startOffset);
+      next.setEnd(b, endOffset);
       if (next.toString() === selected) {
-        const [anchor, focus] = backward ? [b, a] : [a, b];
+        const [anchor, from, focus, to] = backward
+          ? ([b, endOffset, a, startOffset] as const)
+          : ([a, startOffset, b, endOffset] as const);
         if (
-          selection.anchorNode === anchor.node &&
-          selection.anchorOffset === anchor.offset &&
-          selection.focusNode === focus.node &&
-          selection.focusOffset === focus.offset
+          selection.anchorNode === anchor &&
+          selection.anchorOffset === from &&
+          selection.focusNode === focus &&
+          selection.focusOffset === to
         )
           return;
-        selection.setBaseAndExtent(anchor.node, anchor.offset, focus.node, focus.offset);
+        selection.setBaseAndExtent(anchor, from, focus, to);
         return;
       }
     }
@@ -113,8 +115,9 @@ export function rememberView(root: Element, fallback = "#check-search") {
           : id
             ? root.querySelector<HTMLElement>("#" + CSS.escape(id))
             : null;
-      if (target && !target.closest(hidden) && target !== doc.activeElement) target.focus({ preventScroll: true });
-      if (!target || target !== doc.activeElement || target.closest(hidden))
+      const visible = target && !target.closest(hidden);
+      if (visible && target !== doc.activeElement) target.focus({ preventScroll: true });
+      if (!visible || target !== doc.activeElement)
         (doc.querySelector<HTMLElement>(fallback) ?? root.closest<HTMLElement>("[tabindex]"))?.focus();
     }
     selection?.();

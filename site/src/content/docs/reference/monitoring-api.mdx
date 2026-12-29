@@ -94,14 +94,21 @@ time in the window is also unknown.
 2. For a reported check such as `backup`, [inspect its source](api.ref:api:getSource).
    Compare `observed_at_ms` (completion) with `last_report_at_ms` (receipt)
    to identify late delivery. Compare the deadlines with the configured
-   `report_within_ms` and `success_within_ms` windows.
+   `report_within_ms` and `success_within_ms` windows. If the server clock
+   moves backwards, deadline evaluation uses the later of the current
+   time and the last committed `processed_at_ms` for this registration.
+   Re-enabling a local check resets that clock and preserves the
+   [history cutoff](/reference/agent-protocol/#local-retention).
 3. [List incidents](api.ref:api:listIncidents) with `check=homepage`.
    Use an incident ID to get the [incident](api.ref:api:getIncident) and
    its [transitions](api.ref:api:listIncidentTransitions).
 4. For incident 7, request
    `GET /api/v1/notifications?incident=7`. Use a [notification](api.ref:api:listNotifications)
    ID to read its [status](api.ref:api:getNotification) and
-   [attempts](api.ref:api:listNotificationAttempts). For an automation,
+   [attempts](api.ref:api:listNotificationAttempts). Each attempts page
+   includes the `notification` from the same database snapshot. If you cache
+   a notification, check that the incident, check, event and destination
+   still match before displaying its attempts. For an automation,
    inspect the [execution](api.ref:api:getAutomation) before intervening.
 
 In [history](api.ref:api:getCheckHistory), `result` holds the
@@ -152,8 +159,23 @@ Pass each `next_cursor` as a URL-encoded `cursor` to the same endpoint
 with the same filters. Stop when `next_cursor` is null. Refresh the first
 page to see new records. Older samples can expire between requests.
 
-A configured check with no retained samples returns
-`{"samples":[],"next_cursor":null}`. An unknown check returns `404`.
+New check results stay out of older pages even if all the original samples
+expire. After the server upgrades to database schema 13, discard saved
+check history cursors and start at the first page. Earlier check history
+cursors return `400`.
+
+Each sample in check history has a positive integer `id`. IDs decrease
+within a page and can have gaps. Use the ID to recognize a saved sample
+across refreshes. Two probes can have identical timestamps and results
+and still count separately. The `latest` field on a check does not include
+a history ID. Clear cached history after restoring or replacing the database.
+
+Each check history page includes `retained_since_ms`. Drop any cached
+samples with `checked_at_ms` below that cutoff. When two requests overlap,
+use the later cutoff regardless of arrival order. When the refreshed first
+page has a null cursor, it replaces the entire cached history. A configured
+check with no retained samples returns an empty `samples` list and a null
+cursor. An unknown check returns `404`.
 
 ### Example client
 
@@ -216,7 +238,8 @@ submitted by a source. Both agent and reported checks return null for
 ### Interpret policy timing
 
 For a named job age policy, [check details](api.ref:api:getCheck) also
-include `job_timing`. Subtract `last_success_at_ms` from `captured_at_ms`
+include `job_timing`. Its `captured_at_ms` uses the later of the server
+clock and the last committed evaluation for this check. Subtract `last_success_at_ms` from `captured_at_ms`
 to get the age of the success used for the current deadline. A failure at
 the same timestamp disqualifies a success. If no success qualifies,
 `last_success_at_ms` is null and the success deadline starts at registration.
@@ -330,6 +353,9 @@ wins a tie. If the server clock moves backward and that observation is
 later than `captured_at_ms`, **Sources** still shows it. The resource list
 returns a null timestamp and no measurements until the clock catches up.
 
+Once the server records a missed reporting deadline, moving the clock
+back does not make that reading current again. The overview excludes
+it from the current count and summary measurements.
 A stale reading can remain visible after its raw history expires.
 Removing and re-enabling the check clears the current reading until the
 collector reports again.

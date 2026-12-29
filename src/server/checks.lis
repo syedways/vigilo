@@ -179,7 +179,7 @@ struct CheckRunner {
 }
 
 impl CheckRunner {
-  fn run(self, name: string, check: Check, initial_delay: time.Duration) {
+  fn run(self, name: string, check: Check, first_due: time.Time) {
     let ctx = self.ctx
     let timeout = check.timeout
     let policy = check.policy()
@@ -236,7 +236,7 @@ impl CheckRunner {
         || run_probe(|| probe_tcp(ctx, &dialer, address))
       },
     }
-    if !wait_delay(ctx, initial_delay) { return }
+    if !wait_delay(ctx, time.Until(first_due)) { return }
     while ctx.Err().is_none() {
       let Some((started, result)) = tick() else {
         return

@@ -29,7 +29,7 @@ fn resource_reads_choose_bucket_ends_and_adjacent_evidence() -> Result<(), error
   let names = ["volume", "unknown"]
   let latest = latest_resources(db, ctx, names)?
   let list = latest.map(|reading| {
-    let (current, prior) = reading.at(now, local_check().deadlines)
+    let (current, prior, _) = reading.at(now, local_check().deadlines)
     (reading.id, observation_ids(current, prior))
   })
   let assert [("volume", ("latest", "late")), ("unknown", ("", ""))] = list
@@ -50,7 +50,7 @@ fn resource_reads_choose_bucket_ends_and_adjacent_evidence() -> Result<(), error
       assert points[1] == ("", "")
     }
   }
-  let (current, prior) = latest[0].at(now + DAY_MS * 7 + 2, Deadlines { .. })
+  let (current, prior, _) = latest[0].at(now + DAY_MS * 7 + 2, Deadlines { .. })
   assert observation_ids(current, prior) == ("latest", "")
   let (canceled, cancel) = context.WithCancel(ctx)
   cancel()
@@ -70,7 +70,7 @@ fn current_resources_follow_contact_ties_and_registration_boundaries() -> Result
   defer db.Close()
   let read = |offset: int64| -> Result<(string, string), error> {
     let assert [reading] = latest_resources(db, ctx, ["volume"])?
-    let (current, prior) = reading.at(
+    let (current, prior, _) = reading.at(
       START_MS + offset,
       local_check().deadlines,
     )
@@ -110,6 +110,30 @@ fn current_resources_follow_contact_ties_and_registration_boundaries() -> Result
     observation_ids,
   )?
   assert points[59] == ("new", "early")
+
+  // a fast writer expired the older sample before the reader clock rolled back.
+  let _ = db.Exec(
+    "UPDATE check_registrations SET retention_at_ms=? WHERE check_name='volume'",
+    START_MS + 1500 + RETENTION_MS,
+  )?
+  let rolled = resource_series(
+    db,
+    ctx,
+    "volume",
+    ResourceWindow.Hour,
+    START_MS + 1700,
+    observation_ids,
+  )?
+  assert rolled[59] == ("new", "")
+  let expired = resource_series(
+    db,
+    ctx,
+    "volume",
+    ResourceWindow.Hour,
+    START_MS + 1400,
+    observation_ids,
+  )?
+  assert expired[59] == ("", "")
   Ok(())
 }
 
@@ -128,7 +152,7 @@ fn current_resource_rates_expire_before_the_background_deadline_scan() -> Result
     step_jobs(db, pair, START_MS + 500)?
     let read = |now: int64| -> Result<(string, string), error> {
       let assert [reading] = latest_resources(db, ctx, ["volume"])?
-      let (current, prior) = reading.at(now, deadlines)
+      let (current, prior, _) = reading.at(now, deadlines)
       Ok(observation_ids(current, prior))
     }
     let assert ("last", "first") = read(due - 1)?
@@ -162,6 +186,7 @@ fn resource_index_upgrades_transactionally_and_serves_current_and_history_reads(
   db.QueryRow(sql).Scan(&fresh)?
   let _ = db.Exec(
     "DROP TABLE check_alerts;
+     ALTER TABLE check_registrations DROP COLUMN retention_at_ms;
      DROP INDEX reported_observations;
      ALTER TABLE check_results DROP COLUMN current_registration;
      PRAGMA user_version = 10;
@@ -189,7 +214,7 @@ fn resource_index_upgrades_transactionally_and_serves_current_and_history_reads(
     t,
     db,
     f"{RESOURCE_BUCKETS} {RESOURCE_PAIRS}",
-    ["volume", START_MS, 60000, 60, START_MS - DAY_MS],
+    ["volume", START_MS, 60000, 60, START_MS - DAY_MS, RETENTION_MS],
     2,
   )?
   resource_seeks(t, db, RESOURCE_LATEST, ["[]"], 1)

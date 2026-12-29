@@ -347,14 +347,16 @@ describe("Resources", () => {
     const pressed = link();
     pressed.dispatchEvent(new Event("pointerdown", { bubbles: true }));
     name = "Updated";
-    await handle.refresh();
+    void handle.refresh();
+    await nextTurn();
     expect(link()).toBe(pressed);
     pressed.dispatchEvent(new Event("pointerup", { bubbles: true }));
     expect(link()).toBe(pressed);
     await nextFrame();
     expect(link().textContent).toBe(name);
     link().dispatchEvent(new Event("pointerdown", { bubbles: true }));
-    await handle.refresh();
+    void handle.refresh();
+    await nextTurn();
     denied = true;
     await handle.refresh();
     expect(ui.main.childNodes).toHaveLength(0);
@@ -371,7 +373,8 @@ describe("Resources", () => {
     const row = () => get('[data-focus="open:alpha"]');
     row().dispatchEvent(new Event("pointerdown", { bubbles: true }));
     name = "Updated";
-    await live.refresh();
+    void live.refresh();
+    await nextTurn();
     get("button[aria-pressed]", ui.live).click();
     expect(row().textContent).toBe(host.name);
     row().dispatchEvent(new Event("pointerup", { bubbles: true }));

@@ -60,6 +60,7 @@ it("authorizes entire batches and exposes original evidence through sources, che
     expect(await post({ ...result, stage: "changed" })).toBe(400);
     const source = await read("/sources/storage");
     expect(source.checks[0].latest).toEqual(result);
+    expect(source.checks[0].processed_at_ms).toBeGreaterThanOrEqual(source.last_report_at_ms);
     expect(source.checks[0].report_due_at_ms).toBe(now + 8 * 3_600_000);
     const page = await request(address, "/sources", admin);
     expect(page.body).toContain("run-a");
@@ -74,7 +75,7 @@ it("authorizes entire batches and exposes original evidence through sources, che
     expect(historyPage.body).toContain("Job failed");
     expect(historyPage.body).not.toContain("<td>0 ms</td>");
     expect(historyPage.body).not.toContain("data-field='duration'>0 ms</td>");
-    expect((await read("/checks/backup/history")).samples).toEqual([sample]);
+    expect((await read("/checks/backup/history")).samples).toEqual([{ ...sample, id: expect.any(Number) }]);
     const incident = (await read("/incidents")).incidents[0];
     expect(incident).toMatchObject({ state: "firing", reason: "job_failed", source: "storage" });
     expect(incident.detail).toContain("copy");
@@ -100,7 +101,7 @@ it("authorizes entire batches and exposes original evidence through sources, che
     expect(await post(next)).toBe(204);
     const check = await read("/checks/backup");
     expect(check.latest).toMatchObject({ outcome: "skipped", reason: null, result: next });
-    expect((await read("/checks/backup/history")).samples[0]).toEqual(check.latest);
+    expect((await read("/checks/backup/history")).samples[0]).toEqual({ ...check.latest, id: expect.any(Number) });
     const skippedPage = (await request(address, "/checks?check=backup", admin)).body;
     expect(skippedPage).toContain("<td data-field='outcome' data-version='" + check.latest.source + ":" + check.latest.checked_at_ms + "'><span>Skipped</span></td>");
     expect(skippedPage.match(/<td>Skipped<\/td>/g)).toHaveLength(2);
@@ -434,13 +435,13 @@ it("keeps local evidence scoped, typed and distinct from missed reports", async 
       const detail = await read(path);
       const history = await read(path + "/history");
       expect(detail.latest.result).toEqual(result);
-      expect(history.samples).toEqual([detail.latest]);
+      expect(history.samples).toEqual([{ ...detail.latest, id: expect.any(Number) }]);
       expect(isDetail(detail)).toBe(true);
       const validHistory = historyFor(result.check);
       expect(validHistory(history)).toBe(true);
-      const reject = (latest: unknown) => {
+      const reject = (latest: object) => {
         expect(isDetail({ ...detail, latest })).toBe(false);
-        expect(validHistory({ ...history, samples: [latest] })).toBe(false);
+        expect(validHistory({ ...history, samples: [{ ...latest, id: history.samples[0].id }] })).toBe(false);
       };
       for (const change of [
         { source: "other" }, { check: "other" }, { observed_at_ms: now - 1 }, { run_id: "" },
@@ -605,7 +606,7 @@ it("uses the same job and collector evidence variants for ingestion, monitoring 
           guest: null, recovery_threshold: 2, reminder_interval_ms: null, depends_on: [],
           timeout_ms: 0, interval_ms: 60000, follow_redirects: null, expected_status: null };
         expect(isDetail(detail), JSON.stringify(result)).toBe(accepted);
-        expect(historyFor(check)({ samples: [sample], next_cursor: null }), JSON.stringify(result)).toBe(accepted);
+        expect(historyFor(check)({ samples: [{ ...sample, id: 1 }], next_cursor: null, retained_since_ms: 0 }), JSON.stringify(result)).toBe(accepted);
       }
     }
   });

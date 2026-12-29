@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { describe, expect, it, onTestFinished, setSystemTime } from "bun:test";
+import { describe, expect, it, onTestFinished, setSystemTime, spyOn } from "bun:test";
 import { STALE_AFTER_MS } from "../../web/connection";
 import { type AgentInfo, type CheckInfo, type Sample, type StatusSnapshot, UNGROUPED_KEY } from "../../web/model";
 import { localTime } from "../../web/time";
@@ -30,6 +30,27 @@ function overview(read: () => Overview) {
 }
 
 describe("Overview", () => {
+  it("expires the last refresh even when the wall clock goes backwards", async () => {
+    using ui = createDomHarness("overview");
+    const timer = spyOn(performance, "now").mockReturnValue(1000);
+    onTestFinished(() => {
+      timer.mockRestore();
+      setSystemTime();
+    });
+    setSystemTime(now);
+    const live = ui.start(overview(() => ({ checks: [] })));
+    await live.refresh();
+    ui.setVisibility("hidden");
+    timer.mockReturnValue(32_000);
+    setSystemTime(now - 3_600_000);
+    ui.setVisibility("visible");
+    expect(get(".pill", ui.live).textContent).toBe("Stale");
+    expect(get("summary", ui.live).textContent).toBe("Updated 31 seconds ago");
+    await nextTurn();
+    expect(get(".pill", ui.live).textContent).toBe("Live");
+    expect(get("summary", ui.live).textContent).toBe("Updated now");
+  });
+
   it("links current readings, preserves valid coverage on failure and hides absent resources", async () => {
     using ui = createDomHarness("overview");
     const measured = { total: 3, current: 2, highest_load_1m: 0, least_free_percent: 17.4, largest_cgroup_bytes: null };
@@ -115,7 +136,8 @@ describe("Overview", () => {
     agents.pop();
     for (const elapsed of [5000, STALE_AFTER_MS + 1]) {
       setSystemTime(now + elapsed);
-      await live.refresh();
+      void live.refresh();
+      await nextTurn();
       expect(link.hidden).toBe(false);
       expect(pill.title).toBe(original);
     }
@@ -142,7 +164,8 @@ describe("Overview", () => {
     link.focus();
     link.dispatchEvent(new Event("pointerdown", { bubbles: true }));
     agents.pop();
-    await live.refresh();
+    void live.refresh();
+    await nextTurn();
     expect(link.hidden).toBe(false);
     link.dispatchEvent(new Event("pointerup", { bubbles: true }));
     await nextFrame();

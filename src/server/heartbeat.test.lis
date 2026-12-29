@@ -84,6 +84,9 @@ fn heartbeat_enforces_method_auth_before_body_and_strict_payload() -> Result<(),
   // authenticated requests reject malformed or unexpected JSON shapes.
   for body in [
     "{\"name\":\"web\",\"extra\":\"1\"}",
+    "{\"name\":\"worker\",\"name\":\"web\"}",
+    "{\"name\":\"web\",\"nam\\u0065\":\"web\"}",
+    "{\"name\":\"web\"}{}",
     "{\"NAME\":\"web\"}",
     "null",
     "{\"name\":null}",

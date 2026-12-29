@@ -12,7 +12,7 @@ import {
 } from "./charts";
 import { mountPage, setFilter, viewParams } from "./controls";
 import { rememberInventory, inventory, type Inventory } from "./inventory";
-import { type FetchPage, pointerGuard, startAfterPress, startLive } from "./live";
+import { type FetchPage, startAfterPress, startLive } from "./live";
 import { h } from "./dom";
 import {
   type CheckDetail,
@@ -26,7 +26,7 @@ import {
   checkReports,
   type HistoryFilter,
   type HistoryPage,
-  type Sample,
+  type HistorySample,
   isDetail,
   historyFor,
   isStatus,
@@ -34,36 +34,55 @@ import {
 } from "./model";
 import { MAX_HISTORY_SAMPLES, mergeHistorySamples } from "./history";
 
-type Selection =
-  | { kind: "pending"; id: string }
-  | {
-      kind: "latest" | "paged";
-      id: string;
-      detail: CheckDetail;
-      contact: ContactTiming | undefined;
-      samples: Sample[];
-      cursor: string | null;
-    };
+interface Loaded {
+  kind: "latest" | "paged";
+  id: string;
+  detail: CheckDetail;
+  contact?: ContactTiming | undefined;
+  samples: HistorySample[];
+  cursor: string | null;
+  cutoff: number;
+}
+
+type Selection = { kind: "pending"; id: string } | Loaded;
 
 function evidence(selection: Selection) {
   return selection.kind === "pending" ? [] : [selection.detail.latest, ...selection.samples];
 }
 
-function refreshSelection(
+function overlaps(recent: HistorySample[], tail: HistorySample[], cutoff = 0) {
+  const first = tail.find((sample) => sample.checked_at_ms >= cutoff);
+  return recent.some((sample) => sample.id === first?.id);
+}
+
+export function refreshSelection(
+  issued: Selection,
   current: Selection,
   detail: CheckDetail,
   history: HistoryPage,
   contact?: ContactTiming,
 ): Selection {
-  if (current.kind === "paged")
-    return { ...current, detail, contact, samples: mergeHistorySamples(history.samples, current.samples) };
+  // only an overlapping page can have observed a later expiry than this refresh.
+  const cutoff =
+    current !== issued && current.kind === "paged"
+      ? Math.max(current.cutoff, history.retained_since_ms)
+      : history.retained_since_ms;
+  const retained = (sample: HistorySample) => sample.checked_at_ms >= cutoff;
+  const recent = history.samples.filter(retained);
+  if (current.kind === "paged" && history.next_cursor && cutoff >= current.cutoff) {
+    const tail = current.samples.filter(retained);
+    // a full panel may have truncated its last page. restart if it shrinks or a poll skips a page.
+    if ((current.samples.length < MAX_HISTORY_SAMPLES || tail.length === MAX_HISTORY_SAMPLES) && overlaps(recent, tail))
+      return { ...current, detail, contact, cutoff, samples: mergeHistorySamples(recent, tail) };
+  }
   return {
     kind: "latest",
     id: detail.id,
     detail,
     contact,
-    samples: mergeHistorySamples(history.samples),
+    samples: mergeHistorySamples(recent),
     cursor: history.next_cursor,
+    cutoff,
   };
 }
 
@@ -78,10 +97,10 @@ export function initChecks(doc: Document = document, fetchFn: FetchPage = fetch)
     checks: [],
   };
   let known = createBindings();
-  let page: "ready" | "failed" | AbortController = "ready";
+  let page: { from: Loaded; request?: AbortController } | undefined;
   function cancelPage() {
-    if (typeof page !== "string") page.abort();
-    page = "ready";
+    page?.request?.abort();
+    page = undefined;
   }
   let destroyed = false;
 
@@ -100,9 +119,10 @@ export function initChecks(doc: Document = document, fetchFn: FetchPage = fetch)
     void live?.refresh();
   }
 
-  const pointer = pointerGuard(main);
   const groups = inventory(doc, state, selectCheck);
   const detailHost = doc.createElement("div");
+  const loading = <p role="status">Loading check details…</p>;
+  const retry = <p role="status">Select Refresh to retry.</p>;
   detailHost.dataset.vigiloDetail = "";
   detailHost.tabIndex = -1;
 
@@ -140,9 +160,11 @@ export function initChecks(doc: Document = document, fetchFn: FetchPage = fetch)
     }
     const pageState =
       selected?.cursor && samples.length < MAX_HISTORY_SAMPLES
-        ? typeof page === "string"
-          ? page
-          : "loading"
+        ? page?.request
+          ? "loading"
+          : page
+            ? "failed"
+            : "ready"
         : undefined;
     // a clock tick changes the age or deadline text without replacing active links and charts.
     const timing = detail?.job_timing;
@@ -197,6 +219,7 @@ export function initChecks(doc: Document = document, fetchFn: FetchPage = fetch)
         }}
       />,
     );
+    if (!selected && state.selection.id) detailHost.append(loading);
     lastSignature = signature;
     lastWindows = windows;
     renderedCheck = state.selection.id;
@@ -227,11 +250,12 @@ export function initChecks(doc: Document = document, fetchFn: FetchPage = fetch)
 
   async function loadMoreHistory() {
     const previous = state.selection;
-    if (!live || destroyed || typeof page !== "string" || previous.kind === "pending" || !previous.cursor) return;
+    if (!live || destroyed || page?.request || previous.kind === "pending" || !previous.cursor) return;
     // Opening older results applies to this filter. Later choices survive the response.
     expanded.add(historyKey(previous.id, state.historyFilter));
-    page = new AbortController();
-    const { signal } = page;
+    const request = new AbortController();
+    page = { from: previous, request };
+    const { signal } = request;
     updateView();
     try {
       const path = `/api/v1/checks/${encodeURIComponent(previous.id)}/history?limit=100`;
@@ -239,6 +263,7 @@ export function initChecks(doc: Document = document, fetchFn: FetchPage = fetch)
         path + "&cursor=" + encodeURIComponent(previous.cursor),
         historyFor(previous.id),
       );
+      await live.beforeCommit(signal);
       signal.throwIfAborted();
       // a poll can advance the first page while its cursor is in flight
       const current = state.selection;
@@ -249,17 +274,27 @@ export function initChecks(doc: Document = document, fetchFn: FetchPage = fetch)
         ...older.samples,
       ]);
       // The cursor extends the page that issued it. Only a concurrent refresh can overlap it.
-      const extended = [...previous.samples, ...older.samples];
-      const samples = mergeHistorySamples(current === previous ? [] : current.samples, extended);
-      const cursor = samples.length >= MAX_HISTORY_SAMPLES ? null : older.next_cursor;
-      if (kind) known.kinds.set(current.id, kind);
-      state.selection = { ...current, kind: "paged", samples, cursor };
-      page = "ready";
+      const last = previous.samples.at(-1);
+      if (last && older.samples[0] && older.samples[0].id >= last.id) throw new Error("Invalid history order");
+      const cutoff = Math.max(current.cutoff, older.retained_since_ms);
+      const retained = (sample: HistorySample) => sample.checked_at_ms >= cutoff;
+      const extended = [...previous.samples, ...older.samples].filter(retained);
+      const head = current === previous ? [] : current.samples.filter(retained);
+      // a wider window may now contain rows above the old cursor.
+      if (current !== previous && (cutoff < previous.cutoff || !overlaps(head, extended))) {
+        state.selection = { ...current, samples: head, cutoff };
+      } else {
+        if (kind) known.kinds.set(current.id, kind);
+        const samples = mergeHistorySamples(head, extended);
+        state.selection = { ...current, kind: "paged", samples, cursor: older.next_cursor, cutoff };
+      }
+      page = undefined;
     } catch {
+      await live.beforeCommit(signal);
       if (signal.aborted) return;
-      page = "failed";
+      page = { from: previous };
     }
-    pointer.render(updateView);
+    updateView();
   }
 
   const onPopState = () => {
@@ -273,21 +308,26 @@ export function initChecks(doc: Document = document, fetchFn: FetchPage = fetch)
   };
 
   const live = startLive(doc, fetchFn, {
-    pointer,
     popstate: onPopState,
+    tick(_state, _now, refreshing) {
+      if (loading.isConnected && !refreshing) loading.replaceWith(retry);
+    },
     unauthorized() {
       known = createBindings();
       cancelPage();
       main.replaceChildren(<h1>Checks</h1>);
     },
-    async update(load, signal) {
-      const target = state.selection.id;
+    async update(load, signal, beforeCommit) {
+      if (retry.isConnected) retry.replaceWith(loading);
+      const issued = state.selection;
+      const target = issued.id;
       const path = `/api/v1/checks/${encodeURIComponent(target)}`;
       const [status, detail, history] = await Promise.all([
         load("/api/v1/status?view=summary", isStatus),
         target ? load(path, (body): body is CheckDetail => isDetail(body) && body.id === target, 404) : null,
         target ? load(path + "/history?limit=100", historyFor(target), 404) : null,
       ]);
+      await beforeCommit(signal);
       signal.throwIfAborted();
       const next = prepareBindings(known, status.checks);
       if (detail && history) {
@@ -308,7 +348,17 @@ export function initChecks(doc: Document = document, fetchFn: FetchPage = fetch)
           ...evidence(current),
         ]);
         if (kind) next.kinds.set(detail.id, kind);
-        state.selection = refreshSelection(current, detail, history, timing);
+        // several polls can pass while a page stalls. compare with the snapshot that issued it.
+        const from = page?.from;
+        const { next_cursor, retained_since_ms } = history;
+        if (
+          from &&
+          (!next_cursor ||
+            retained_since_ms < from.cutoff ||
+            (next_cursor !== from.cursor && !overlaps(history.samples, from.samples, retained_since_ms)))
+        )
+          cancelPage();
+        state.selection = refreshSelection(issued, current, detail, history, timing);
       } else if (target) {
         // a partial miss can be a race between snapshots. only drop a confirmed removal.
         if (detail || history || next.sources.has(target)) throw new Error("Inconsistent check removal");
@@ -322,7 +372,7 @@ export function initChecks(doc: Document = document, fetchFn: FetchPage = fetch)
       commitBindings(known, next);
       state.server = status.server;
       state.checks = status.checks;
-      pointer.render(updateView);
+      updateView();
     },
   });
   if (!live) return;

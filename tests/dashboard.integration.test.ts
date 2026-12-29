@@ -98,11 +98,15 @@ describe("Live dashboard integration", () => {
       }
       expect((await timing()).success_due_at_ms).toBe(registered.success_due_at_ms);
 
+      const history = await request(address, "/api/v1/checks/backup/history");
+      const success = JSON.parse(history.body).samples.find(
+        (sample: { result: { run_id: string } | null }) => sample.result?.run_id === "success",
+      );
       const route = "/checks?check=backup";
       const html = mainContent((await request(address, route)).body);
       for (const [selector, text] of [
         ['[data-field="Last success"]', "No qualifying success"],
-        ['[data-owner="trend:backup:' + observed_at_ms + ':success"] dd', "Reported success"],
+        ['[data-owner="trend:backup:' + success.id + '"] dd', "Reported success"],
       ] as const) {
         using ui = createDomHarness("checks", address + route);
         ui.main.innerHTML = html;

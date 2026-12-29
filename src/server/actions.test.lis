@@ -520,7 +520,7 @@ fn worker_buffers_unsaved_attempts_with_backoff_instead_of_resending() -> Result
     assert worker.unsaved_attempt.is_none()
     assert hits.length() == 1
     let assert Poll.Processed = worker.process_one()?
-    let assert Poll.Idle = worker.process_one()?
+    let assert Poll.Idle(None) = worker.process_one()?
     assert hits.length() == 2
 
     let ids = match queue {
@@ -672,11 +672,17 @@ fn mismatch_persists_and_canceled_action_consumes_one_attempt() -> Result<(), er
   )
   let runtime = load_action_runtime(settings, "")?
 
-  // a destination mismatch also needs a durable outcome.
   let ctx = context.Background()
+  let poll = |at| storage.poll_notification(
+    db,
+    ctx,
+    || at,
+    runtime.settings.max_backoff.Milliseconds(),
+  )
+  // a destination mismatch also needs a durable outcome.
   let plan = dispatch_plan_for_check(settings, runtime, "api", check)
   let _ = storage.record_observation(db, ctx, opening("api", 1000, plan))?
-  let assert Some(due) = storage.claim_due_notification(db, ctx, 1000)?
+  let assert storage.NotificationPoll.Claimed(due) = poll(1000)?
   let stale_notif = storage.NotificationRecord {
     destination_fingerprint: "stale-fingerprint",
     ..due,
@@ -701,7 +707,7 @@ fn mismatch_persists_and_canceled_action_consumes_one_attempt() -> Result<(), er
   // shutdown leaves the reservation for startup reconciliation.
   let plan2 = dispatch_plan_for_check(settings, runtime, "web", check)
   let _ = storage.record_observation(db, ctx, opening("web", 2000, plan2))?
-  let assert Some(due2) = storage.claim_due_notification(db, ctx, 2000)?
+  let assert storage.NotificationPoll.Claimed(due2) = poll(2000)?
   let done = Channel.buffered<()>(1)
   task {
     worker.send_notification(due2)
@@ -711,7 +717,7 @@ fn mismatch_persists_and_canceled_action_consumes_one_attempt() -> Result<(), er
   cancel_worker()
   assert wait_signal(done, 2 * time.Second)
   assert worker.unsaved_attempt.is_none()
-  let assert None = storage.claim_due_notification(db, ctx, 2000)?
+  let assert storage.NotificationPoll.Waiting(None) = poll(2000)?
   storage.reconcile_actions_on_startup(
     db,
     ctx,
@@ -719,7 +725,7 @@ fn mismatch_persists_and_canceled_action_consumes_one_attempt() -> Result<(), er
     false,
     runtime_fingerprints(runtime),
   )?
-  let assert Some(reclaimed) = storage.claim_due_notification(db, ctx, 2000)?
+  let assert storage.NotificationPoll.Claimed(reclaimed) = poll(2000)?
   assert reclaimed.id == due2.id
   assert reclaimed.attempt_count == 1
   Ok(())

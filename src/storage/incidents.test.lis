@@ -118,6 +118,15 @@ fn pure_state_machine_handles_flapping_thresholds_reminders_and_recovery() {
   let assert Some("maint") = confirming.silenced_by
   let assert Some("timeout") = confirming.last_reason
 
+  // a check is still firing until recovery is confirmed.
+  let (partial, on_time) = step(open, up_sample(17000))
+  let assert Change.Reminder = on_time
+  let assert IncidentPhase.Firing { next_reminder_at_ms: Some(27000), .. } = partial.phase
+  assert partial.last_reason == Some("timeout")
+  assert partial.consecutive_successes == 1
+  let (_, closed) = step(partial, up_sample(27000))
+  let assert Change.Transition(IncidentPhase.Firing { .. }) = closed
+
   // an early sample is quiet. a late reminder starts a full interval.
   let (early, early_change) = step(confirming, timeout_sample(16999))
   let assert Change.Unchanged = early_change
@@ -356,7 +365,8 @@ fn firing_row_without_incident_id_rejects_observation_atomically() -> Result<(),
   assert record_err.Error() == read_err.Error()
 
   let history = history_page(db, ctx, recent("api"))?
-  let assert [Sample { outcome: "down", .. }] = history.items
+  let assert [row] = history.items
+  assert row.outcome == "down"
   let assert Some(
     IncidentRecord { state: "firing", consecutive_failures: 1, .. },
   ) = incident_by_id(db, ctx, 1)?

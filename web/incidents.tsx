@@ -5,7 +5,7 @@ import { rememberSelection, rememberView } from "./selection";
 import { localizeTimes, relative, time } from "./time";
 import { DataTable, limitList } from "./controls";
 import { Fragment, h } from "./dom";
-import { type FetchPage, startLive } from "./live";
+import { type FetchPage, startAfterPress, startLive } from "./live";
 import { formatUptime, formatDurationMs, probeDetail, reasonLabel } from "./model";
 import { type Incident, parentKey, incidentTitle } from "./incident";
 import {
@@ -16,10 +16,29 @@ import {
   type Notification,
   type Result,
   type Snapshot,
+  invalidSnapshot,
+  notificationKey,
   query,
   readAttempts,
   snapshot,
 } from "./incident-api";
+
+function statePill(state: Incident["state"]) {
+  return (
+    <span class="pill" data-tone={state === "firing" ? "bad" : "ok"}>
+      {label(state)}
+    </span>
+  );
+}
+
+function attemptLabel(n: Notification) {
+  return (
+    <span class="sr-only">
+      {" "}
+      for {n.destination} on {label(n.event_kind)}
+    </span>
+  );
+}
 
 function incidentDates(item: Incident) {
   const dates = new Map<number, string[]>();
@@ -150,20 +169,16 @@ function actionStatus(item: Action) {
   );
 }
 
-function identityOf(n: Notification) {
-  return [n.incident_id, n.destination, n.destination_kind, n.event_kind, n.created_at_ms, n.max_attempts].join(":");
-}
-
 // the same numeric id may identify a different incident after a database change
 function validateOwners(host: Element, { data: { detail }, visible }: Awaited<ReturnType<typeof snapshot>>) {
   for (const row of detail?.notifications ?? []) {
     const prior = host.querySelector<HTMLElement>(`[data-owner="notification:${row.id}"]`)?.dataset.notification;
-    if (prior && prior !== identityOf(row)) throw new Error("Notification changed");
+    if (prior && prior !== notificationKey(row)) invalidSnapshot();
   }
   for (const node of host.querySelectorAll<HTMLElement>("[data-parent]")) {
     const key = node.dataset.parent!;
     const current = visible.get(Number(key.split(":")[0]));
-    if (current && key !== parentKey(current)) throw new Error("Incident changed");
+    if (current && key !== parentKey(current)) invalidSnapshot();
   }
 }
 
@@ -227,6 +242,7 @@ export function initIncidents(doc: Document = document, fetchFn: FetchPage = fet
     try {
       if (!live) return;
       const rows = await readAttempts(live.loader(controller.signal), n);
+      await live.beforeCommit(controller.signal);
       if (controller.signal.aborted) return;
       const selection = rememberSelection(panel);
       panel.replaceChildren(
@@ -251,6 +267,7 @@ export function initIncidents(doc: Document = document, fetchFn: FetchPage = fet
       );
       selection?.();
     } catch {
+      await live?.beforeCommit(controller.signal);
       if (controller.signal.aborted) return;
       const retry = (
         <button
@@ -262,10 +279,7 @@ export function initIncidents(doc: Document = document, fetchFn: FetchPage = fet
             void loadAttempts(n, panel);
           }}>
           Retry loading attempts
-          <span class="sr-only">
-            {" "}
-            for {n.destination} on {label(n.event_kind)}
-          </span>
+          {attemptLabel(n)}
         </button>
       );
       status.setAttribute("data-attempt-error", "");
@@ -304,10 +318,7 @@ export function initIncidents(doc: Document = document, fetchFn: FetchPage = fet
       <div>
         <button type="button" id={id} aria-expanded={String(!!(entry || initial))} onClick={toggle}>
           {action} {count}
-          <span class="sr-only">
-            {" "}
-            for {n.destination} on {label(n.event_kind)}
-          </span>
+          {attemptLabel(n)}
         </button>
         {panel}
       </div>
@@ -322,7 +333,6 @@ export function initIncidents(doc: Document = document, fetchFn: FetchPage = fet
     </div>
   );
   const retry = <p role="status">Select Refresh to retry.</p>;
-  let pending: AbortSignal | undefined;
 
   const navigate = (target?: string, focus = "incident-list") => {
     if (target) win.history.pushState(null, "", target);
@@ -401,11 +411,9 @@ export function initIncidents(doc: Document = document, fetchFn: FetchPage = fet
         aria-labelledby="incident-detail">
         <div class="detail-header">
           <h2 id="incident-detail" tabindex="-1">
-            #{item.id} {item.check_name}
+            {incidentTitle(item)}
           </h2>
-          <span class="pill" data-tone={item.state === "firing" ? "bad" : "ok"}>
-            {label(item.state)}
-          </span>
+          {statePill(item.state)}
         </div>
         <p class="detail-id">
           <a id={"incident-check-" + item.id} href={"/checks?q=" + encodeURIComponent(item.check_id)}>
@@ -446,7 +454,7 @@ export function initIncidents(doc: Document = document, fetchFn: FetchPage = fet
             <article
               class="event"
               data-owner={"notification:" + n.id}
-              data-notification={identityOf(n)}
+              data-notification={notificationKey(n)}
               data-attention={n.status === "failed" || (n.attempt_count > 0 && n.status !== "sent")}>
               <div>
                 <strong>{n.destination}</strong> <span>{label(n.destination_kind)}</span>{" "}
@@ -531,11 +539,7 @@ export function initIncidents(doc: Document = document, fetchFn: FetchPage = fet
                             "incident-detail",
                             pinned === i.id,
                           )}
-                          {!filter && (
-                            <span class="pill" data-tone={i.state === "firing" ? "bad" : "ok"}>
-                              {label(i.state)}
-                            </span>
-                          )}
+                          {!filter && statePill(i.state)}
                         </div>
                         <div data-owner={"evidence:" + i.id + ":" + i.last_evidence_at_ms}>
                           <span data-field="reason">{reasonLabel(i.reason)}</span>
@@ -614,29 +618,27 @@ export function initIncidents(doc: Document = document, fetchFn: FetchPage = fet
 
   const live = startLive(doc, fetchFn, {
     popstate: () => navigate(),
-    tick(state, now) {
+    tick(state, now, refreshing) {
       if (state === "live") updateDuration(now);
-      if (loading.isConnected && (!pending || pending.aborted)) loading.replaceWith(retry);
+      if (loading.isConnected && !refreshing) loading.replaceWith(retry);
     },
     unauthorized() {
       closeAttempts();
       signature = "";
       main.replaceChildren(<h1>Incidents</h1>);
     },
-    async update(load, signal) {
+    async update(load, signal, beforeCommit) {
       if (retry.isConnected) retry.replaceWith(loading);
-      pending = signal;
       let data: Snapshot;
       try {
         const result = await snapshot(load, params, pinned);
+        await beforeCommit(signal);
         if (signal.aborted) return;
         validateOwners(host, result);
         data = result.data;
       } catch (error) {
         if (!signal.aborted) blockAttempts(true);
         throw error;
-      } finally {
-        if (pending === signal) pending = undefined;
       }
       blockAttempts(false);
       const next = JSON.stringify([params.toString(), data]);
@@ -664,4 +666,4 @@ export function initIncidents(doc: Document = document, fetchFn: FetchPage = fet
   };
 }
 
-if (typeof document !== "undefined") initIncidents();
+startAfterPress(initIncidents);

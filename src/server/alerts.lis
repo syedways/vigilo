@@ -1,5 +1,4 @@
 import "go:errors"
-import "go:reflect"
 import "go:strings"
 import "go:time"
 
@@ -43,14 +42,13 @@ fn job_timing(
   policy: Option<Ref<storage.AlertPolicy>>,
   freshness: storage.Freshness,
   last_success_at_ms: Option<int64>,
-  captured_at_ms: int64,
 ) -> Option<JobTiming> {
   let storage.AlertCondition.JobAge(_) = policy?.condition else {
     return None
   }
   Some(
     JobTiming {
-      captured_at_ms,
+      captured_at_ms: freshness.evaluated_at_ms,
       last_success_at_ms,
       success_due_at_ms: freshness.success_due_at_ms?,
       report_due_at_ms: freshness.report_due_at_ms,
@@ -101,23 +99,6 @@ fn alert_settings(check: Check) -> Option<AlertSettings> {
     _ => return None,
   }
   Some(settings)
-}
-
-fn fixed_checks(checks: Map<string, Check>) -> Map<string, Check> {
-  let mut active = Map.new<string, Check>()
-  for (id, check) in checks {
-    if check.alert.is_some() || check_kind(check) == ProbeKind.Reported {
-      active[id] = check
-    }
-  }
-  active
-}
-
-fn same_fixed_checks(
-  initial: Map<string, Check>,
-  next: Map<string, Check>,
-) -> bool {
-  reflect.DeepEqual(fixed_checks(initial), fixed_checks(next))
 }
 
 pub struct AlertSpec {

@@ -18,16 +18,8 @@ pub fn open(path: string) -> Result<mut Ref<sql.DB>, error> {
 fn initialize(db: mut Ref<sql.DB>) -> Result<(), error> {
   let mut tx = db.Begin()?
   defer tx.Rollback()
-  let mut marker = 0
-  let mut version = 0
-  let mut empty = false
-  tx
-    .QueryRow(
-      "SELECT application_id, user_version, NOT EXISTS(SELECT 1 FROM sqlite_schema)
-     FROM pragma_application_id, pragma_user_version",
-    )
-    .Scan(&marker, &version, &empty)?
-  if marker == 0 && version == 0 && empty {
+  let schema = storage.read_schema(tx)?
+  if schema.uninitialized() {
     let _ = tx.Exec(f"PRAGMA application_id = {APPLICATION_ID}")?
     let _ = tx.Exec("PRAGMA user_version = 2")?
     let _ = tx.Exec(
@@ -70,7 +62,7 @@ fn initialize(db: mut Ref<sql.DB>) -> Result<(), error> {
         check_id TEXT NOT NULL, payload TEXT NOT NULL DEFAULT ''
       ) STRICT",
     )?
-  } else if marker != APPLICATION_ID || version != 2 || empty {
+  } else if schema.marker != APPLICATION_ID || schema.version != 2 || schema.empty {
     return Err(errors.New("expected an execution journal"))
   }
   // include reservations for the per-source limit. sqlite breaks ties by rowid.

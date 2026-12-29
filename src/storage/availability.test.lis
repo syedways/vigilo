@@ -212,11 +212,9 @@ fn availability_migration_preserves_history_without_inventing_coverage() -> Resu
   let mut db = connection
   defer cleanup()
   let fresh = table_schema(db, "probe_intervals")?
-  let history_page = "SELECT rootpage FROM sqlite_schema WHERE name='check_results'"
-  let mut old_page = 0
-  db.QueryRow(history_page).Scan(&old_page)?
   let _ = db.Exec(
     "DROP TABLE check_alerts;
+     ALTER TABLE check_registrations DROP COLUMN retention_at_ms;
      DROP INDEX reported_observations;
      ALTER TABLE check_results DROP COLUMN current_registration;
      DROP TABLE probe_intervals;
@@ -233,9 +231,6 @@ fn availability_migration_preserves_history_without_inventing_coverage() -> Resu
   migrate(db)?
   db.QueryRow("PRAGMA user_version").Scan(&version)?
   assert version == SERVER_SCHEMA_VERSION
-  let mut new_page = 0
-  db.QueryRow(history_page).Scan(&new_page)?
-  assert old_page == new_page
   let upgraded = table_schema(db, "probe_intervals")?
   assert upgraded == fresh
   let mut count = 0

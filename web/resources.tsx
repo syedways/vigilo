@@ -2,7 +2,7 @@
 /** @jsx h */
 import { type Child, h } from "./dom";
 import { DataTable, setFilter, viewParams } from "./controls";
-import { type FetchPage, pointerGuard, startAfterPress, startLive } from "./live";
+import { type FetchPage, startAfterPress, startLive } from "./live";
 import { reportId } from "./model";
 import { rememberView } from "./selection";
 import { localizeTimes, relative } from "./time";
@@ -310,7 +310,6 @@ export function initResources(doc: Document = document, fetchFn: FetchPage = fet
   let navigation: { focus: Element | null } | undefined;
   let bindings = new Map<string, string>();
 
-  const pointer = pointerGuard(host);
   function restoreControls() {
     const params = viewParams(doc);
     search.value = params.get("q") ?? "";
@@ -425,14 +424,11 @@ export function initResources(doc: Document = document, fetchFn: FetchPage = fet
     });
   }
   function changeView() {
-    // discard the old view and its pending freshness update together.
-    pointer.discard();
     navigation = { focus: doc.activeElement };
     restoreControls();
     void handle?.refresh();
   }
   const handle = startLive(doc, fetchFn, {
-    pointer,
     popstate: changeView,
     unauthorized() {
       snapshot = undefined;
@@ -441,7 +437,7 @@ export function initResources(doc: Document = document, fetchFn: FetchPage = fet
       inspection = undefined;
       main.replaceChildren();
     },
-    async update(load, signal) {
+    async update(load, signal, beforeCommit) {
       const { id, size } = requested(doc);
       if (navigation) {
         note.textContent = "Loading requested view…";
@@ -465,14 +461,13 @@ export function initResources(doc: Document = document, fetchFn: FetchPage = fet
               isResourceHistory(v, id, size) && v.source === selected.source && v.scope === selected.scope,
           );
         }
+        await beforeCommit(signal);
         signal.throwIfAborted();
         const view = { list, id, size, detail };
-        pointer.render(() => {
-          note.setAttribute("hidden", "");
-          render(view, navigation ? "navigate" : "refresh");
-          snapshot = view;
-          bindings = next;
-        });
+        note.setAttribute("hidden", "");
+        render(view, navigation ? "navigate" : "refresh");
+        snapshot = view;
+        bindings = next;
       } catch (error) {
         if (!signal.aborted && navigation) {
           note.textContent = "Requested view unavailable. Showing the previous view. Refresh to retry.";

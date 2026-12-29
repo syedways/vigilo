@@ -186,7 +186,7 @@ it("tracks incidents across flapping, restart, recovery, dependencies, silences,
     await readValidated(address, `/incidents/${second.incident_id}/transitions?cursor=${recovery.next_cursor}`, 400);
     await readValidated(address, `/incidents?cursor=${recovery.next_cursor}`, 400);
     // A check named "incidents" can issue this history cursor.
-    const historyCursor = Buffer.from("incidents:2").toString("hex");
+    const historyCursor = Buffer.from("history:incidents:2").toString("hex");
     await readValidated(address, `/incidents?cursor=${historyCursor}`, 400);
 
     // Dependency suppression + maintenance silence still preserve raw check_results history.

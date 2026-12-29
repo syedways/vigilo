@@ -18,6 +18,7 @@ const collectors = [
 export type Collector = (typeof collectors)[number];
 type ReportResult = { run_id: string; observed_at_ms: number; collector?: Collector };
 export type Sample = SampleSummary & { tls_expires_at_ms: number | null; detail: string | null; result: Report | null };
+export type HistorySample = Sample & { id: number };
 
 export interface CheckInfo<T = SampleSummary> {
   id: string;
@@ -102,8 +103,9 @@ export interface AgentInfo {
 }
 
 export interface HistoryPage {
-  samples: Sample[];
+  samples: HistorySample[];
   next_cursor: string | null;
+  retained_since_ms: number;
 }
 
 export interface ResourceSummary {
@@ -312,11 +314,11 @@ function isSummary(value: unknown): value is SampleSummary {
 }
 
 const reportFields = ["check", "source", "run_id", "observed_at_ms", "outcome"];
-const jobFields = [...reportFields, "stage", "exit_status", "duration_ms"];
-const localFields = [...reportFields, "collector", "reason", "evidence"];
+const jobFields = ["stage", "exit_status", "duration_ms"];
+const localFields = ["collector", "reason", "evidence"];
 
-function onlyFields(value: Record<string, unknown>, fields: readonly string[]) {
-  return Object.keys(value).every((key) => fields.includes(key));
+function onlyFields(value: Record<string, unknown>, fields: readonly string[], common?: readonly string[]) {
+  return Object.keys(value).every((key) => fields.includes(key) || common?.includes(key));
 }
 
 function isSample(value: unknown, id: string): value is Sample {
@@ -386,7 +388,7 @@ export function isReport(result: unknown, source: string, id: string): result is
   if (collector === undefined) {
     const { stage, exit_status, duration_ms } = result;
     if (
-      !onlyFields(result, jobFields) ||
+      !onlyFields(result, jobFields, reportFields) ||
       (stage !== undefined && (!identity(stage) || stage.length > 64)) ||
       (exit_status !== undefined && (!nonnegative(exit_status) || exit_status > 255)) ||
       (duration_ms !== undefined && !duration(duration_ms))
@@ -394,7 +396,7 @@ export function isReport(result: unknown, source: string, id: string): result is
       return false;
     return outcome === "success" || outcome === "failure" || outcome === "skipped";
   }
-  if (!onlyFields(result, localFields) || !identity(cause) || !isCollector(collector)) return false;
+  if (!onlyFields(result, localFields, reportFields) || !identity(cause) || !isCollector(collector)) return false;
   if (outcome === "unavailable")
     return (
       evidence === null &&
@@ -688,8 +690,8 @@ function runKey(result: ReportResult) {
   return result.collector ? result.run_id + ":" + result.observed_at_ms : result.run_id;
 }
 
-export function sampleKey(sample: Sample) {
-  return sample.result ? runKey(sample.result) : JSON.stringify(sample);
+export function sampleKey(sample: HistorySample) {
+  return sample.result ? runKey(sample.result) : sample.id;
 }
 
 function sameResult(a: unknown, b: unknown): boolean {
@@ -702,26 +704,32 @@ function sameResult(a: unknown, b: unknown): boolean {
   );
 }
 
-function addRun(runs: Map<string, ReportResult>, key: string, result: ReportResult) {
-  const previous = runs.get(key);
-  if (previous) return sameResult(previous, result);
-  runs.set(key, result);
+function consistent<K, V>(seen: Map<K, V>, key: K, value: V) {
+  const previous = seen.get(key);
+  if (previous) return sameResult(previous, value);
+  seen.set(key, value);
   return true;
 }
 
 // compare every available result for this check and source before deduplicating or dropping old rows.
-export function checkReports(detail: CheckDetail, known: ReportKind | undefined, samples: readonly (Sample | null)[]) {
+export function checkReports(
+  detail: CheckDetail,
+  known: ReportKind | undefined,
+  samples: readonly (Sample | HistorySample | null)[],
+) {
   const runs = new Map<string, ReportResult>();
+  const rows = new Map<number, HistorySample>();
   const alert = detail.alert_policy;
   if (alert && "collector" in alert) known = mergeKind(known, alert.collector);
   if (alert && "success_within_ms" in alert) known = mergeKind(known, "job");
   for (const sample of samples) {
     if (sample && detail.kind === "agent" && !contactSample(sample)) throw new Error("Invalid contact");
     if (sample && sample.source !== detail.source) throw new Error("Invalid check source");
+    if (sample && "id" in sample && !consistent(rows, sample.id, sample)) throw new Error("Conflicting sample");
     const result = sample?.result;
     if (!result) continue;
     known = mergeKind(known, result.collector ?? "job");
-    if (!addRun(runs, runKey(result), result)) throw new Error("Conflicting run");
+    if (!consistent(runs, runKey(result), result)) throw new Error("Conflicting run");
   }
   if (known && known !== "job" && !detail.report_within_ms) throw new Error("Invalid report kind");
   return known;
@@ -947,15 +955,18 @@ export function historyFor(id: string) {
   return (value: unknown): value is HistoryPage => {
     // a single page cannot span a run id's expiration and reuse.
     const runs = new Map<string, ReportResult>();
-    return (
-      record(value) &&
-      Array.isArray(value.samples) &&
-      value.samples.length <= 100 &&
-      value.samples.every(
-        (sample) => isSample(sample, id) && (!sample.result || addRun(runs, sample.result.run_id, sample.result)),
-      ) &&
-      cursor(value.next_cursor)
-    );
+    if (!record(value)) return false;
+    const { samples, retained_since_ms, next_cursor } = value;
+    if (!timestamp(retained_since_ms) || !Array.isArray(samples) || samples.length > 100 || !cursor(next_cursor))
+      return false;
+    let previous = Infinity;
+    for (const sample of samples) {
+      if (!record(sample) || !nonnegative(sample.id) || !sample.id || sample.id >= previous) return false;
+      previous = sample.id;
+      if (!isSample(sample, id) || sample.checked_at_ms < retained_since_ms) return false;
+      if (sample.result && !consistent(runs, sample.result.run_id, sample.result)) return false;
+    }
+    return true;
   };
 }
 

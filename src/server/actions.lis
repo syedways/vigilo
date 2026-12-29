@@ -699,7 +699,7 @@ fn persist_action(
 
 enum Poll {
   Processed,
-  Idle,
+  Idle(Option<int64>),
 }
 
 enum ActionQueue {
@@ -721,12 +721,12 @@ struct ActionWorker {
 impl ActionWorker {
   fn run(self: mut Ref<ActionWorker>) {
     while self.ctx.Err().is_none() {
-      match self.process_one() {
+      let next = match self.process_one() {
         Ok(Poll.Processed) => {
           self.storage_backoff_ms = 0
           continue
         },
-        Ok(Poll.Idle) => self.storage_backoff_ms = 0,
+        Ok(Poll.Idle(next)) => next,
         Err(err) => {
           if self.ctx.Err().is_some() { return }
           let _ = fmt.Fprintln(os.Stderr, f"action storage: {err}")
@@ -740,25 +740,14 @@ impl ActionWorker {
           continue
         },
       }
-      let next = match self.queue {
-        ActionQueue.Automations => Ok(None),
-        ActionQueue.Notifications => storage.next_pending_wakeup_ms(
-          self.db,
-          self.ctx,
-        ),
-      }
+      self.storage_backoff_ms = 0
       let delay_opt = match next {
-        Ok(Some(next_ms)) => {
+        Some(next_ms) => {
           let remaining_ms = next_ms - time.Now().UnixMilli()
           if remaining_ms <= 0 { continue }
           Some(min(remaining_ms, 5000))
         },
-        Ok(None) => None,
-        Err(err) => {
-          if self.ctx.Err().is_some() { return }
-          let _ = fmt.Fprintln(os.Stderr, f"action wakeup: {err}")
-          Some(1000 as int64)
-        },
+        None => None,
       }
       if !self.wait_for_wakeup(delay_opt) { return }
     }
@@ -815,27 +804,29 @@ impl ActionWorker {
 
   fn process_one(self: mut Ref<ActionWorker>) -> Result<Poll, error> {
     if self.unsaved_attempt.is_none() {
-      let now_ms = time.Now().UnixMilli()
       match self.queue {
         ActionQueue.Automations => {
           let Some(exec) = storage.claim_pending_automation(
             self.db,
             self.ctx,
-            now_ms,
+            time.Now().UnixMilli(),
           )? else {
-            return Ok(Poll.Idle)
+            return Ok(Poll.Idle(None))
           }
           self.run_automation(exec)
         },
         ActionQueue.Notifications => {
-          let Some(notif) = storage.claim_due_notification(
+          match storage.poll_notification(
             self.db,
             self.ctx,
-            now_ms,
-          )? else {
-            return Ok(Poll.Idle)
+            || time.Now().UnixMilli(),
+            self.runtime.settings.max_backoff.Milliseconds(),
+          )? {
+            storage.NotificationPoll.Waiting(next) => return Ok(Poll.Idle(next)),
+            storage.NotificationPoll.Claimed(notif) => self.send_notification(
+              notif,
+            ),
           }
-          self.send_notification(notif)
         },
       }
     }

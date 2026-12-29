@@ -229,8 +229,10 @@ it("delivers opening, recovery, and failure-only automations once across restart
     expect(filteredHtml.body).not.toContain("/assets/app.js");
     expect((await request(address, "/incidents?check=other", adminAuth)).body).toContain("No incidents recorded.");
     expect((await request(address, "/assets/incidents.js", actionsAuth)).status).toBe(401);
-    await read(address, "/notifications/1");
-    await read(address, "/notifications/1/attempts");
+    const notification = await read(address, "/notifications/1");
+    const history = await read(address, "/notifications/1/attempts");
+    expect(history.notification).toEqual(notification);
+    expect(history.attempts).toHaveLength(notification.attempt_count);
     const execution = await read(address, "/automations/1");
     expect(execution.automation).toBe("wake");
     expect((await read(address, "/automations?automation=wake")).automations).toEqual([execution]);
@@ -665,6 +667,38 @@ it.each(["dry-run", "url"] as const)("stops a pending retry after a %s change on
     });
   }
 }, 30_000);
+
+it("rejects a second server before it can replay a live delivery", async () => {
+  await using fixture = await temporaryDirectory();
+  const { configure, report } = await actionMonitor(fixture.path);
+  const release = Promise.withResolvers<void>();
+  let calls = 0;
+  using receiver = localReceiver(async () => {
+    if (++calls === 1) await release.promise;
+    return new Response(null, { status: 204 });
+  });
+  const config = await configure({
+    actions: { timeout: "10s" },
+    notifications: { alerts: webhook(receiver) },
+  });
+  await checkServer(config, async (address) => {
+    await report(address, "failure");
+    await waitUntil(() => calls === 1, "first delivery");
+    try {
+      // both listeners use ephemeral ports and share a single database.
+      await expect(checkServer(config, async (other) => {
+        await waitForSent(other, "duplicate delivery");
+      })).rejects.toThrow("database is already in use by another server");
+    } finally {
+      release.resolve();
+    }
+    await waitForSent(address, "original delivery");
+  });
+  await checkServer(config, async (address) => {
+    expect(await notifications(address)).toMatchObject([{ status: "sent", attempt_count: 1 }]);
+    expect(calls).toBe(1);
+  });
+}, 15_000);
 
 it("stops pending retries when topic, query or header secrets rotate on restart", async () => {
   await using fixture = await temporaryDirectory();

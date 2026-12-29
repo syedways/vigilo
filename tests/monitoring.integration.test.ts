@@ -121,7 +121,8 @@ it("projects effective alert settings without altering reported observations", a
     expect(contact.latest).toMatchObject({ source: "server", outcome: "up", result: null, duration_ms: 0 });
     const page = (await request(address, "/checks?check=host")).body;
     expect(page).toContain("data-field='duration'>—</td>");
-    expect(page).toContain("data-owner='sample:host:server:");
+    const hostHistory = await read("/checks/host/history");
+    expect(page).toContain("data-owner='sample:host:" + hostHistory.samples[0].id + "'");
     expect(page).not.toContain(">0 ms</td>");
     expect((await read("/checks/backup")).latest).toBeNull();
     const heartbeat = (await read("/agents/machine")).last_contact_ms;
@@ -352,7 +353,11 @@ it("reads monitoring data through the published contract across inserts and rest
     expect(windows[0].up_ms).toBe(0);
     expect(windows[0].down_ms).toBe(captured_at_ms - failed.latest.checked_at_ms);
     db.run("DELETE FROM check_results");
-    expect(await read(history)).toEqual({ samples: [], next_cursor: null });
+    const empty: HistoryPage = await read(history);
+    expect(empty).toEqual({ samples: [], next_cursor: null, retained_since_ms: expect.any(Number) });
+    const week = 7 * 86_400_000;
+    expect(empty.retained_since_ms).toBeGreaterThanOrEqual(start - week);
+    expect(empty.retained_since_ms).toBeLessThanOrEqual(Date.now() - week);
     const pendingChecks = [
       { id: "api", name: "api", kind: "http", group: null, link: null, stale: false, latest: null },
       { id: "web", name: "web", kind: "tcp", group: null, link: null, stale: false, latest: null },
@@ -371,7 +376,7 @@ it("reads monitoring data through the published contract across inserts and rest
     expect((await read("/checks/api")).stale).toBe(true);
     expect((await request(address, "/checks", admin)).body).toContain("Up (Stale)");
     db.run("DELETE FROM check_results");
-    for (let i = 1; i <= 51; i++) insert.run(now, i);
+    const ids = Array.from({ length: 51 }, (_, i) => Number(insert.run(now, i + 1).lastInsertRowid));
     const detail = await read("/checks/api");
     expect(detail.name).toBe("api");
     expect(detail.kind).toBe("http");
@@ -395,13 +400,17 @@ it("reads monitoring data through the published contract across inserts and rest
     expect((await read("/checks")).checks[0].latest).toEqual(detail.latest);
     expect((await request(address, "/checks", admin)).body).toContain("51 ms");
     const first = await read(history + "?limit=1");
-    expect(first.samples).toEqual([detail.latest]);
+    expect(first.samples).toEqual([{ ...detail.latest, id: ids[50] }]);
+    expect(detail.latest).not.toHaveProperty("id");
     expect(first.next_cursor).toBeString();
     insert.run(now, 52);
     const next: HistoryPage = await read(history + "?limit=100&cursor=" + first.next_cursor);
     expect(next.next_cursor).toBeNull();
+    expect(next.samples.map(s => s.id)).toEqual(ids.slice(0, 50).reverse());
     expect(next.samples.map((s) => s.duration_ms)).toEqual(Array.from({ length: 50 }, (_, i) => 50 - i));
     await read("/checks/web/history?cursor=" + first.next_cursor, 400);
+    // legacy positions could have been reused before the database upgrade.
+    await read(history + "?cursor=" + Buffer.from("api:2").toString("hex"), 400);
     const post = await request(address, "/api/v1/report/heartbeat", {
       method: "POST", body: '{"name":"web"}', headers: { authorization: "Bearer " + "cd".repeat(32) },
     });
