@@ -43,7 +43,11 @@
 }
 .resource-peaks strong {
   color: var(--color-brand);
+  font-family: var(--font-heading);
   font-size: 1.6rem;
+  font-weight: 700;
+  letter-spacing: -0.04em;
+  line-height: 1.16;
   font-variant-numeric: tabular-nums;
 }
 .resource-peaks span,
