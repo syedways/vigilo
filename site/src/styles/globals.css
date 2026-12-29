@@ -2,8 +2,7 @@
 
 @custom-variant dark (&:where([data-mode="dark"], [data-mode="dark"] *));
 
-@font-face { font-family: "Inter"; src: url("../assets/fonts/Inter_400Regular.woff2") format("woff2"); font-weight: 400; font-style: normal; font-display: swap; }
-@font-face { font-family: "Inter"; src: url("../assets/fonts/Inter_700Bold.woff2") format("woff2"); font-weight: 700; font-style: normal; font-display: swap; }
+@font-face { font-family: "Inter"; src: url("../assets/fonts/Inter_Variable.woff2") format("woff2"); font-weight: 400 700; font-style: normal; font-display: swap; }
 @font-face { font-family: "DM Sans"; src: url("../assets/fonts/DMSans_700Bold.woff2") format("woff2"); font-weight: 700; font-style: normal; font-display: swap; }
 @font-face { font-family: "DM Mono"; src: url("../assets/fonts/DMMono_400Regular.woff2") format("woff2"); font-weight: 400; font-style: normal; font-display: swap; }
 
@@ -132,6 +131,10 @@
 	--nb-shadow-lg: 0 4px 12px oklch(0 0 0 / 0.08), 0 2px 4px oklch(0 0 0 / 0.04);
 }
 
+@media (min-width: 40.6875rem) {
+	:root { --land: var(--lookout-day-hi); }
+	[data-mode="dark"] { --land: var(--lookout-night-hi); }
+}
 @media (max-width: 66.25rem) { :root { --nb-header-height: 4.75rem; } }
 @media (max-width: 40.625rem) { :root { --nb-header-height: 4.25rem; } }
 
@@ -493,7 +496,6 @@ pre.astro-code .line.diff.remove::before {
 	position: absolute;
 	left: 0.25rem;
 	color: var(--nb-muted-foreground);
-	font-weight: 600;
 }
 pre.astro-code .line.diff.add::before {
 	content: "+";
@@ -507,12 +509,10 @@ pre.astro-code .line.diff.remove::before {
 /* Focus mode — dim non-focused lines; clears on hover. */
 pre.astro-code.has-focused .line:not(.focused) {
 	opacity: 0.45;
-	filter: blur(0.25px);
-	transition: opacity 0.2s ease, filter 0.2s ease;
+	transition: opacity 0.2s ease;
 }
 pre.astro-code.has-focused:hover .line:not(.focused) {
 	opacity: 1;
-	filter: none;
 }
 
 /* Error / warning lines — use muted tokens for theme-tuned tints. */
@@ -712,7 +712,7 @@ body:not(:has([data-mobile-sidebar])) [data-menu-btn] {
 .reading-column { min-width: 0; padding-top: 2rem; }
 [data-nb-sidebar] li > a { padding: .5rem .625rem; color: var(--ink-muted); font-weight: 400; font-size: .938rem; line-height: 1.5; }
 [data-nb-sidebar] li > a svg { flex-shrink: 0; }
-[data-nb-sidebar] li > a[aria-current] { color: var(--nb-success); -webkit-text-stroke: .3px; }
+[data-nb-sidebar] li > a[aria-current] { color: var(--nb-success); font-weight: 600; }
 [data-nb-sidebar] details > summary { color: var(--nb-foreground); font-size: .91rem; font-weight: 700; padding-inline: .625rem; }
 [data-nb-sidebar] details > ul { margin-inline-start: 0; border: 0; padding: 0; }
 [data-nb-sidebar] details { margin-bottom: .75rem; }
