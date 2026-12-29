@@ -62,7 +62,29 @@ Run `mise tasks` to list available tasks. For one-off commands, use
 - If you change monitoring routes or response types, run `mise run openapi`
   and review the generated [OpenAPI document](site/public/openapi.json).
 
-Run `mise run verify` before submitting changes.
+Run `mise run verify` before submitting changes. It runs lint, unit tests and
+integration tests. CI runs Chromium separately.
+
+### Test the dashboard
+
+Run `mise run web:test` for DOM tests without a server. For the full dashboard
+suite, install the Chromium version used by the pinned Playwright dependency
+once and again when Playwright changes.
+
+```sh
+mise run test:deps
+mise exec -- bun run --cwd tests --bun playwright install --only-shell chromium
+```
+
+After editing dashboard sources, run `mise run web:build` and review the changes
+in `assets/dist/`. Then run `mise run test:dashboard`. It builds Vigilo, runs the
+DOM tests, checks the embedded assets and live views, and runs Chromium against
+the new binary. The live tests cover both rendering from monitoring API responses
+alone and refreshing server-rendered HTML.
+
+To repeat just the Chromium tests against the same binary, run
+`mise run test:browser`. Run each task in its own command. A second task name
+after `mise run web:test` is passed to Bun as a test filter.
 
 ## Preview the docs
 

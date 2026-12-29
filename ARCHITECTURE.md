@@ -96,6 +96,8 @@ and execution details out of server policy.
 Exercise pure decisions and SQLite transitions with fixed inputs in
 Lisette. Use [DOM tests](tests/web) for browser state and [integration
 tests](tests) for process boundaries, API contracts and HTML parity.
+Use [Chromium tests](tests/browser) for layout, keyboard focus, text selection
+and touch input in the embedded dashboard.
 Use [module evaluation](nix/checks-test.nix) for declaration errors and
 VM tests for real systemd, isolation, storage and network behavior. See
 [Contributing](CONTRIBUTING.md) for the commands.
