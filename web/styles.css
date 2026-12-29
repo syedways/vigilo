@@ -187,7 +187,7 @@ tr:has([aria-current]),
   @apply phone:w-[46%] phone:bg-size-[350px_auto];
 }
 nav a {
-  @apply -mb-px flex items-center py-[.82rem] text-[.96rem] text-muted;
+  @apply -mb-px flex items-center py-[.82rem] text-[.96rem] font-medium text-muted;
   border-bottom: 2px solid transparent;
   @apply phone:py-[.7rem] phone:text-[clamp(.75rem,3.53vw,.875rem)];
 }
@@ -195,7 +195,7 @@ nav a:is([aria-current], :hover) {
   @apply border-current text-brand no-underline;
 }
 nav a[aria-current] {
-  font-weight: 700;
+  font-weight: 600;
 }
 .landscape {
   background: linear-gradient(var(--color-paper), var(--color-sky));
@@ -206,6 +206,7 @@ nav a[aria-current] {
   mask-image: linear-gradient(transparent 5%, black 52%);
   filter: var(--lake-filter);
   opacity: var(--lake);
+  mix-blend-mode: var(--lake-blend);
   @apply low:hidden;
 }
 .footbar a {

@@ -69,7 +69,7 @@ const PAGE = "<!doctype html>
 <main id='main-content' class='wrap stack min-h-[calc(100svh-18rem)] text-[.92rem] focus:outline-none low:min-h-0' tabindex='-1' data-vigilo-page='__PAGE_ID__'>{{template \"content\" .}}</main>
 <footer class='landscape relative isolate mt-[clamp(2.5rem,5vw,4.4rem)] pb-[clamp(6rem,10vw,8rem)] phone:pb-20 low:mt-6 low:pb-3'>
   <div class='footbar wrap flow justify-between border-t border-line pt-5 phone:flex-col phone:text-label'>
-    <a class='brand h-10 w-26' href='/' aria-label='Vigilo home'><span class='sr-only'>Vigilo</span></a>
+    <a class='brand h-[2.05rem] w-26' href='/' aria-label='Vigilo home'><span class='sr-only'>Vigilo</span></a>
     <div class='flow justify-center gap-(--links) [--links:clamp(.65rem,8vw_-_1rem,2.375rem)]'>
       <a href='__DOCS_URL__/start/introduction/' rel='noopener noreferrer'>Docs</a>
       <a href='__DOCS_URL__/api/' rel='noopener noreferrer'>API reference</a>

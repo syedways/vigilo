@@ -25,9 +25,9 @@
   --text-label: .875rem;
 }
 @theme {
-  --font-sans: Inter, sans-serif;
-  --font-heading: "DM Sans", sans-serif;
-  --font-mono: "DM Mono", monospace;
+  --font-sans: Inter, system-ui, sans-serif;
+  --font-heading: "DM Sans", Inter, system-ui, sans-serif;
+  --font-mono: "DM Mono", ui-monospace, monospace;
   --color-ink: light-dark(#0b2c24, #edf6ed);
   --color-muted: light-dark(#3d584f, #c0d3ca);
   --color-soft: light-dark(#596d63, #a2bbb3);
@@ -49,7 +49,7 @@
   --color-warn-bg: light-dark(#fff1d3, #49391e);
   --color-neutral: light-dark(#465c56, #c3d6d0);
   --color-neutral-bg: light-dark(#edf1ef, #243f3a);
-  --color-focus: light-dark(#ad6910, #ffc15b);
+  --color-focus: light-dark(#ad670f, #ffc15b);
 }
 
 @font-face {
@@ -75,7 +75,7 @@
     color-scheme: light dark;
     --border: 1px solid var(--color-line);
     --rule: 1px solid var(--color-hair);
-    --shadow: 0 10px 32px -16px light-dark(#0d342720, #0002), 0 2px 8px #0d342706;
+    --shadow: 0 10px 32px -16px light-dark(#0d342720, #0004), 0 2px 8px light-dark(#0d342706, #0000);
     --toggle-width: 2.125rem;
     --gap: 1.5rem;
     --pad: clamp(1rem, 2vw, 1.75rem);
@@ -83,6 +83,7 @@
     --land: url("/assets/day.webp");
     --lake: 1;
     --lake-filter: none;
+    --lake-blend: normal;
     font: 100%/1.5 var(--font-sans);
     color: var(--color-ink);
     background: var(--color-paper);
@@ -96,14 +97,16 @@
     --land: url("/assets/night.webp");
     --logo: url("/assets/vigilo-light-wordmark.svg");
     --lake-filter: invert(1) hue-rotate(145deg);
-    --lake: .15;
+    --lake: .36;
+    --lake-blend: screen;
   }
   @media (prefers-color-scheme: dark) {
     :root:not([data-theme]) {
       --land: url("/assets/night.webp");
       --logo: url("/assets/vigilo-light-wordmark.svg");
       --lake-filter: invert(1) hue-rotate(145deg);
-      --lake: .15;
+      --lake: .36;
+      --lake-blend: screen;
     }
   }
 
@@ -133,11 +136,14 @@
     outline: 3px solid var(--color-focus);
     outline-offset: 2px;
   }
-  :is(h1, h2, h3, h4, strong) {
+  :is(h1, h2, h3, h4, .metrics strong, .numbers strong) {
     font-family: var(--font-heading);
     font-weight: 700;
     letter-spacing: -0.04em;
     line-height: 1.16;
+  }
+  strong {
+    font-weight: 600;
   }
   h1 {
     @apply text-[clamp(2.4rem,3.7vw,3rem)] phone:text-[1.86rem] low:text-[1.7rem];
@@ -173,11 +179,15 @@
   input::placeholder {
     @apply text-soft opacity-100;
   }
-  :is(button, select):hover {
+  :is(button:not([type="submit"]), select):hover {
     @apply border-brand text-brand;
   }
   button[type="submit"] {
     @apply border-brand bg-brand text-paper;
+  }
+  button[type="submit"]:hover {
+    border-color: transparent;
+    background: light-dark(#0c593a, #a2eec8);
   }
   button[aria-disabled="true"] {
     @apply cursor-wait opacity-70;
