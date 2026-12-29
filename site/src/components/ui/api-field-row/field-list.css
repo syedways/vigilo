@@ -112,7 +112,7 @@
 }
 .fl-anchor:focus-visible {
   opacity: 1;
-  outline: 2px solid var(--color-info);
+  outline: 2px solid var(--nb-ring);
   outline-offset: 1px;
 }
 /* The linked field shows its anchor; on touch, so does a tapped name. */
@@ -170,7 +170,7 @@
 .fl-type-link {
   font-size: 0.8125rem;
   font-weight: 500;
-  color: var(--color-info);
+  color: var(--nb-brand);
   text-decoration: none;
 }
 .fl-type-link:hover {
@@ -209,17 +209,17 @@
 .fl-desc > :last-child { margin-bottom: 0; }
 .fl-desc p { margin: 0.5rem 0 0; }
 .fl-desc a {
-  color: var(--color-info);
+  color: var(--nb-brand);
   text-decoration: underline;
   text-underline-offset: 2px;
 }
-.fl-desc a:hover { color: var(--color-foreground); }
+.fl-desc a:hover { color: var(--nb-primary-hover); }
 .fl-desc code {
   font-family: var(--font-mono, ui-monospace, monospace);
   font-size: 0.9em;
-  padding: 2px 6px;
-  border-radius: 4px;
-  background: var(--color-muted);
+  padding: 0.125rem 0.3125rem;
+  border-radius: 0.25rem;
+  background: var(--nb-code-tint);
 }
 
 /* ---- Constraints / defaults ---- */
@@ -266,7 +266,7 @@
   color: var(--color-foreground);
 }
 .fl-count:focus-visible {
-  outline: 2px solid var(--color-info);
+  outline: 2px solid var(--nb-ring);
   outline-offset: 1px;
 }
 /* Safari before 18.4 draws its marker even on a flex <summary>. */
