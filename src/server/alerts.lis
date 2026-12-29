@@ -42,14 +42,13 @@ fn job_timing(
   policy: Option<Ref<storage.AlertPolicy>>,
   freshness: storage.Freshness,
   last_success_at_ms: Option<int64>,
-  captured_at_ms: int64,
 ) -> Option<JobTiming> {
   let storage.AlertCondition.JobAge(_) = policy?.condition else {
     return None
   }
   Some(
     JobTiming {
-      captured_at_ms,
+      captured_at_ms: freshness.evaluated_at_ms,
       last_success_at_ms,
       success_due_at_ms: freshness.success_due_at_ms?,
       report_due_at_ms: freshness.report_due_at_ms,

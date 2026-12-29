@@ -573,6 +573,45 @@ fn one_report_evaluation_cannot_mix_silences_across_reload() -> Result<(), error
 }
 
 #[test]
+fn job_age_uses_the_committed_deadline_after_clock_rollback() -> Result<(), error> {
+  let dir = os.MkdirTemp("", "vigilo-job-age-")?
+  defer {
+    let _ = os.RemoveAll(dir)
+  }
+  let mut db = open_test_db(dir)?
+  defer db.Close()
+  let ctx = context.Background()
+  let policy = storage.AlertPolicy {
+    name: "daily",
+    condition: storage.AlertCondition.JobAge(2 * time.Second),
+  }
+  let mut checks = Map.new<string, Check>()
+  let deadlines = storage.Deadlines { success_ms: Some(2000), .. }
+  checks["daily"] = Check {
+    probe: Probe.Reported { source: "nas", collector: "", deadlines },
+    alert: Some(&policy),
+    ..,
+  }
+  let mut owners = Map.new<string, storage.Registration>()
+  owners["daily"] = storage.Registration {
+    source: "nas",
+    alert: Some(&policy),
+    ..,
+  }
+  storage.register_checks(db, ctx, owners, 100)?
+  let plans = reporting_jobs(checks, |_, _| storage.DispatchPlan { .. })
+  let assert Some(plan) = plans.get("daily")
+  let _ = storage.process_jobs(db, ctx, [plan([])], 2100)?
+  let history = History { db, checks, check_ids: ["daily"], .. }
+  let snapshot = check_snapshot(history, ctx, "daily", || time.UnixMilli(2099))?
+  let current = snapshot.settings
+  let assert Some(timing) = current.job_timing
+  assert current.stale
+  assert timing.captured_at_ms == 2100 && timing.success_due_at_ms == 2100
+  Ok(())
+}
+
+#[test]
 fn sources_share_one_snapshot_and_keep_empty_registrations() -> Result<(), error> {
   let mut checks = Map.new<string, Check>()
   for (id, source) in [("a", "storage"), ("b", "remote"), ("c", "storage")] {

@@ -12,7 +12,7 @@ pub const SERVER_SOURCE = "server"
 
 pub const MAX_DETAIL_BYTES = 256
 
-const RETENTION_DAYS = 7
+const RETENTION_MS: int64 = 7 * DAY_MS
 
 const HISTORY_PRUNE_LIMIT = 4096
 
@@ -340,5 +340,5 @@ fn decode_result(raw: sql.Null<string>) -> Result<Option<agent.Report>, error> {
 }
 
 fn retention_cutoff(now: int64) -> int64 {
-  now - ((RETENTION_DAYS * 24) as time.Duration * time.Hour).Milliseconds()
+  now - RETENTION_MS
 }

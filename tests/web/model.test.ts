@@ -243,6 +243,7 @@ describe("Monitoring responses", () => {
       { ...contact, alert_policy: silence, availability: policy.availability },
       { ...reported, alert_policy: age, success_within_ms: 1000 },
       { ...reported, job_timing: timing }, { ...job, job_timing: undefined },
+      { ...job, job_timing: { ...timing, captured_at_ms: 2099 } },
       { ...job, stale: false }, { ...job, job_timing: { ...timing, last_success_at_ms: 101 } },
       { ...job, job_timing: { ...timing, last_success_at_ms: 100 } },
       { ...job, job_timing: { ...timing, report_due_at_ms: 180101 } },

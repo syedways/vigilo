@@ -55,6 +55,7 @@ pub struct DeadlineFailure {
 }
 
 pub struct Freshness {
+  pub evaluated_at_ms: int64,
   pub report_due_at_ms: Option<int64>,
   pub success_due_at_ms: Option<int64>,
   embed Overdue,
@@ -134,6 +135,7 @@ impl JobState {
     let report_due_at_ms = deadlines.report_ms.map(|ms| observed + ms)
     let success_due_at_ms = deadlines.success_ms.map(|ms| success + ms)
     Freshness {
+      evaluated_at_ms: now,
       report_due_at_ms,
       success_due_at_ms,
       Overdue: Overdue {

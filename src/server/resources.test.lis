@@ -257,6 +257,20 @@ fn resource_inventory_captures_time_after_observations_arrive() -> Result<(), er
   assert updated.observed == format_utc_timestamp(1300)
   let assert [refreshed] = next.series
   assert math.Abs(refreshed.maximum - 44.0) < 0.000001
+
+  // the missed report stays stale if the clock steps back inside the window.
+  let scan = storage.Job {
+    id: "web",
+    source: "node",
+    collector: "temperature",
+    deadlines,
+    silence: |_| None,
+    ..,
+  }
+  let _ = storage.process_jobs(writer, ctx, [scan], 2300)?
+  let assert Ok(rolled) = resource_list(h, ctx, || time.UnixMilli(2299))
+  let assert [stale] = rolled.resources
+  assert stale.stale && stale.observed_at_ms == Some(1300 as int64)
   Ok(())
 }
 
@@ -307,6 +321,10 @@ fn resource_overview_excludes_unsupported_future_and_expired_values() {
   assert math.Abs(load - 2.5) < 0.000001 &&
   math.Abs(available - 25.0) < 0.000001
   assert summary.largest_cgroup_bytes == Some(0 as int64)
+  let assert Some(host_job) = jobs.get("host")
+  jobs["host"] = storage.JobState { processed_at_ms: 2900, ..host_job }
+  let assert Some(rolled) = resource_summary(checks, jobs, 2000)
+  assert rolled.current == 3 && rolled.highest_load_1m.is_none()
   let assert Some(expired) = resource_summary(checks, jobs, 3001)
   assert expired.current == 0 && expired.largest_cgroup_bytes.is_none() &&
   expired.least_free_percent.is_none()

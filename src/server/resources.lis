@@ -51,8 +51,9 @@ fn resource_summary(
     let Some(report) = job.latest else {
       continue
     }
-    let age = now - report.observed_at_ms
-    if age < 0 || age >= target.report_ms { continue }
+    if report.observed_at_ms > now || job.freshness(target.deadlines, now).missing {
+      continue
+    }
     match report.data {
       agent.ReportData.Resource(data) => {
         if let Some(load) = data.load_1_milli {
@@ -116,7 +117,7 @@ struct ResourceHistory {
 struct ResourceTarget {
   info: ResourceInfo,
   report_ms: int64,
-  success_ms: Option<int64>,
+  deadlines: storage.Deadlines,
 }
 
 fn resource_target(id: string, check: Check) -> Option<ResourceTarget> {
@@ -140,7 +141,7 @@ fn resource_target(id: string, check: Check) -> Option<ResourceTarget> {
     measurements: [],
     ..,
   }
-  Some(ResourceTarget { info, report_ms, success_ms: deadlines.success_ms })
+  Some(ResourceTarget { info, report_ms, deadlines })
 }
 
 fn measurement_info(name: string) -> (string, string) {
@@ -356,16 +357,12 @@ fn resource_inventory(
   let now = clock().UnixMilli()
   let resources = readings.map(|reading| {
     let target = targets[reading.id]
-    let deadlines = storage.Deadlines {
-      report_ms: Some(target.report_ms),
-      success_ms: target.success_ms,
-    }
-    let (current, prior) = reading.at(now, deadlines)
+    let (current, prior, stale) = reading.at(now, target.deadlines)
     let point = resource_point(current, prior, target.report_ms)
     ResourceInfo {
       observed_at_ms: point.at,
       measurements: point.measurements,
-      stale: point.at.map_or(true, |at| now - at >= target.report_ms),
+      stale,
       ..target.info,
     }
   })

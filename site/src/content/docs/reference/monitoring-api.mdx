@@ -238,7 +238,8 @@ submitted by a source. Both agent and reported checks return null for
 ### Interpret policy timing
 
 For a named job age policy, [check details](api.ref:api:getCheck) also
-include `job_timing`. Subtract `last_success_at_ms` from `captured_at_ms`
+include `job_timing`. Its `captured_at_ms` uses the later of the server
+clock and the last committed evaluation for this check. Subtract `last_success_at_ms` from `captured_at_ms`
 to get the age of the success used for the current deadline. A failure at
 the same timestamp disqualifies a success. If no success qualifies,
 `last_success_at_ms` is null and the success deadline starts at registration.
@@ -352,6 +353,9 @@ wins a tie. If the server clock moves backward and that observation is
 later than `captured_at_ms`, **Sources** still shows it. The resource list
 returns a null timestamp and no measurements until the clock catches up.
 
+Once the server records a missed reporting deadline, moving the clock
+back does not make that reading current again. The overview excludes
+it from the current count and summary measurements.
 A stale reading can remain visible after its raw history expires.
 Removing and re-enabling the check clears the current reading until the
 collector reports again.

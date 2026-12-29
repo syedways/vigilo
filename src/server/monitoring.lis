@@ -186,8 +186,7 @@ impl History {
   ) -> Result<CurrentCheck, error> {
     if let Probe.Reported { source, deadlines, .. } = check.probe {
       let state = registered_job(samples.jobs, id)?
-      let captured = now.UnixMilli()
-      let freshness = state.freshness(deadlines, captured)
+      let freshness = state.freshness(deadlines, now.UnixMilli())
       return Ok(
         CurrentCheck {
           latest: state.sample(source),
@@ -196,7 +195,6 @@ impl History {
             check.alert,
             freshness,
             state.last_success_at_ms,
-            captured,
           ),
         },
       )

@@ -31,22 +31,23 @@ impl ResourceReading {
     self,
     now: int64,
     deadlines: Deadlines,
-  ) -> (Option<agent.Report>, Option<agent.Report>) {
+  ) -> (Option<agent.Report>, Option<agent.Report>, bool) {
     let Some(current) = self.state.latest else {
-      return (None, None)
+      return (None, None, true)
     }
-    if current.observed_at_ms > now { return (None, None) }
+    if current.observed_at_ms > now { return (None, None, true) }
+    let freshness = self.state.freshness(deadlines, now)
     if let Some(previous) = self.prior {
       // a deadline may have passed since the last background scan.
-      let cutoff = self.state.freshness(deadlines, now).local_cutoff(None)
+      let cutoff = freshness.local_cutoff(None)
       if previous.observed_at_ms >= retention_cutoff(max(
         now,
         self.state.retention_at_ms,
       )) && cutoff.map_or(true, |at| previous.observed_at_ms > at) {
-        return (Some(current), Some(previous))
+        return (Some(current), Some(previous), freshness.missing)
       }
     }
-    (Some(current), None)
+    (Some(current), None, freshness.missing)
   }
 }
 
@@ -160,7 +161,7 @@ pub fn resource_series<T>(
       step,
       count,
       retention_cutoff(now),
-      -retention_cutoff(0),
+      RETENTION_MS,
     ],
     count,
     |row| {

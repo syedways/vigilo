@@ -2970,7 +2970,7 @@
         "description": "The server's current evaluation of a job age policy.",
         "properties": {
           "captured_at_ms": {
-            "description": "Server time when evaluating these deadlines in Unix milliseconds.",
+            "description": "Later of the server clock and the last committed evaluation for this check, in Unix milliseconds.",
             "format": "int64",
             "type": "integer"
           },
@@ -4343,7 +4343,7 @@
             "type": "string"
           },
           "stale": {
-            "description": "True if no reading remains or its reporting deadline has passed.",
+            "description": "True if no reading remains or its reporting deadline has passed. A clock rollback cannot undo a committed deadline.",
             "type": "boolean"
           }
         },
@@ -5455,7 +5455,7 @@
             "type": "integer"
           },
           "checks": {
-            "description": "All configured checks in ascending ID order, evaluated at `captured_at_ms`.",
+            "description": "All configured checks in ascending ID order. Reported check deadlines also respect the last committed evaluation time.",
             "examples": [
               [
                 {
@@ -5525,7 +5525,7 @@
             "type": "integer"
           },
           "checks": {
-            "description": "All configured checks in ascending ID order, evaluated at `captured_at_ms`.",
+            "description": "All configured checks in ascending ID order. Reported check deadlines also respect the last committed evaluation time.",
             "items": {
               "$ref": "#/components/schemas/CheckOverview"
             },

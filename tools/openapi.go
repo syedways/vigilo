@@ -178,7 +178,7 @@ func alertSchema() {
 			"success_due_at_ms": 1700093600000, "report_due_at_ms": 1700000180000,
 		}},
 	})
-	constrain("JobTiming", "captured_at_ms", object{"description": "Server time when evaluating these deadlines in Unix milliseconds."})
+	constrain("JobTiming", "captured_at_ms", object{"description": "Later of the server clock and the last committed evaluation for this check, in Unix milliseconds."})
 	constrain("JobTiming", "last_success_at_ms", object{"description": "Success timestamp used for the current age deadline in Unix milliseconds, or null when none qualifies. A failure at the same timestamp disqualifies a success. This timestamp does not establish incident recovery."})
 	constrain("JobTiming", "success_due_at_ms", object{"description": "Success deadline in Unix milliseconds, based on registration when no success qualifies."})
 	constrain("JobTiming", "report_due_at_ms", object{"description": "Reporting deadline in Unix milliseconds, or null when not configured."})
@@ -355,7 +355,7 @@ func describeMeasurements(identity object) {
 	constrain("ResourceInfo", "guest", object{"description": "Configured guest name on this host, or null."})
 	constrain("ResourceInfo", "services", object{"description": "Independent service check IDs linked to this guest.", "items": identity, "uniqueItems": true})
 	constrain("ResourceInfo", "observed_at_ms", object{"description": "Time of the current observation in Unix milliseconds, even when no measurement is available. Null if the latest observation is missing or later than captured_at_ms."})
-	constrain("ResourceInfo", "stale", object{"description": "True if no reading remains or its reporting deadline has passed."})
+	constrain("ResourceInfo", "stale", object{"description": "True if no reading remains or its reporting deadline has passed. A clock rollback cannot undo a committed deadline."})
 	constrain("ResourceInfo", "measurements", object{"description": "Values supported by the last observation. Unavailable values are omitted.", "maxItems": 9})
 	constrain("ResourceHistory", "start_at_ms", object{"description": "Exclusive start time in Unix milliseconds."})
 	constrain("ResourceHistory", "step_ms", object{"description": "Time spanned by one bucket in milliseconds.", "enum": []int{60000, 300000, 3600000}})
@@ -809,7 +809,7 @@ func document() object {
 		constrain(name, "resources", object{"description": "Omitted without resource or systemd checks. Unavailable extrema are null.", "examples": []any{object{"total": 3, "current": 2, "highest_load_1m": 0.83, "least_free_percent": 24.5, "largest_cgroup_bytes": nil}}})
 		constrain(name, "captured_at_ms", object{"description": "Unix timestamp in milliseconds when Vigilo evaluated this snapshot."})
 		constrain(name, "server", object{"description": "Server process uptime and startup grace status at `captured_at_ms`."})
-		constrain(name, "checks", object{"description": "All configured checks in ascending ID order, evaluated at `captured_at_ms`."})
+		constrain(name, "checks", object{"description": "All configured checks in ascending ID order. Reported check deadlines also respect the last committed evaluation time."})
 		constrain(name, "agents", object{"description": "All registered agents in ascending name order, evaluated at `captured_at_ms`."})
 	}
 	constrain("HistoryPage", "samples", object{"description": "Results in descending ID order, even when timestamps match or the clock moves backward.", "maxItems": storage.HistoryLimit})
