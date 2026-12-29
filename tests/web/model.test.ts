@@ -217,7 +217,14 @@ describe("Monitoring responses", () => {
     const memory = { name: "pressure", measurement: "memory_current_bytes", collector: "systemd", above: 100, clear_at: 0, sustain_ms: 0 };
     expect(isDetail({ ...http, alert_policy: cert })).toBe(true);
     expect(isDetail({ ...contact, alert_policy: silence })).toBe(true);
-    expect(isDetail({ ...reported, success_within_ms: 2000, alert_policy: age })).toBe(true);
+    const timing = { captured_at_ms: 2100, last_success_at_ms: null, success_due_at_ms: 2100, report_due_at_ms: 180100 };
+    const job = { ...reported, success_within_ms: 2000, alert_policy: age, job_timing: timing };
+    expect(isDetail(job)).toBe(true);
+    const deadline = { ...sampleDefaults, source: "host", checked_at_ms: 2100, duration_ms: 0, outcome: "down", reason: "stale_success" };
+    for (const report_due_at_ms of [180099, 180100, 180101]) {
+      const job_timing = { ...timing, last_success_at_ms: 100, report_due_at_ms };
+      expect(isDetail({ ...job, latest: deadline, job_timing })).toBe(report_due_at_ms >= 180100);
+    }
     expect(isDetail({ ...reported, alert_policy: memory })).toBe(true);
     for (const invalid of [
       { ...tcp, alert_policy: cert }, { ...http, alert_policy: { ...cert, above: 1 } }, contact,
@@ -225,6 +232,11 @@ describe("Monitoring responses", () => {
       { ...contact, alert_policy: silence, latest: sample },
       { ...contact, alert_policy: silence, availability: policy.availability },
       { ...reported, alert_policy: age, success_within_ms: 1000 },
+      { ...reported, job_timing: timing }, { ...job, job_timing: undefined },
+      { ...job, stale: false }, { ...job, job_timing: { ...timing, last_success_at_ms: 101 } },
+      { ...job, job_timing: { ...timing, last_success_at_ms: 100 } },
+      { ...job, job_timing: { ...timing, report_due_at_ms: 180101 } },
+      { ...job, job_timing: { ...timing, report_due_at_ms: null } },
       { ...reported, alert_policy: { ...memory, below: 1 } },
       { ...reported, alert_policy: { ...memory, collector: "file" } },
       { ...reported, alert_policy: { ...memory, measurement: "unregistered" } },

@@ -232,6 +232,181 @@ describe("Checks dashboard", () => {
     expect(ui.live.textContent).toContain("Live");
   });
 
+  it("shows current contact age with overdue and unknown heartbeat evaluations", async () => {
+    using ui = createDomHarness("checks", "http://localhost/checks?check=contact");
+    const check = { ...tcp("contact"), kind: "agent" };
+    let last: number | null = null;
+    let captured_at_ms = 10100;
+    const live = ui.start(async path => {
+      if (path === statusPath) return jsonResponse({
+        server, captured_at_ms, checks: [check], agents: [{ name: "host", last_contact_ms: last, online: last !== null }],
+      });
+      if (path.endsWith("/contact")) return jsonResponse({
+        ...check, ...probeSettings, availability: null, timeout_ms: 0, alert_policy: { name: "heartbeat", agent: "host", silent_after_ms: 2000 },
+      });
+      return historyPage(last === null ? [] : [
+        { ...timeout(9000), duration_ms: 0 }, { ...timeout(1000), duration_ms: 0, reason: "error" },
+      ]);
+    });
+    await live.refresh();
+    expect(ui.get("[data-policy-trend]").textContent).toContain("Never seen");
+    last = 10000;
+    await live.refresh();
+    const trend = ui.get("[data-policy-trend]");
+    expect(trend.querySelector("a")?.getAttribute("href")).toBe("/agents?q=host");
+    for (const text of ["100 ms", "Overdue", "After gap", "Unknown"]) expect(trend.textContent).toContain(text);
+    const link = ui.get('[data-focus="policy-link"]');
+    link.focus();
+    captured_at_ms = 11100;
+    await live.refresh();
+    expect(ui.get('[data-field="Last contact"]').textContent).toContain("1s ago");
+    expect(ui.get('[data-focus="policy-link"]')).toBe(link);
+    expect(document.activeElement).toBe(link);
+    link.dispatchEvent(new Event("pointerdown", { bubbles: true }));
+    last = 10750;
+    await live.refresh();
+    expect(ui.get('[data-focus="policy-link"]')).toBe(link);
+    link.dispatchEvent(new Event("pointerup", { bubbles: true }));
+    expect(link.isConnected).toBe(true);
+    await new Promise(window.requestAnimationFrame.bind(window));
+    expect(ui.get('[data-field="Last contact"]').textContent).toContain("350 ms ago");
+    expect(document.activeElement).toBe(ui.get('[data-focus="policy-link"]'));
+  });
+
+  it("keeps the header and server link in place through a press during hydration", async () => {
+    using ui = createDomHarness("checks", "http://localhost/checks?check=api");
+    const check = { ...tcp("api"), kind: "http" };
+    const settings = ui.get("[data-check-settings]");
+    settings.dataset.checkSettings = check.id;
+    settings.innerHTML = '<a data-focus="policy-link" href="/incidents?check=api">View incidents</a>';
+    const link = ui.get("a", settings);
+    const live = ui.start(async path => {
+      if (path === statusPath) return status([check]);
+      if (path.endsWith("/api")) return jsonResponse({
+        ...check, ...probeSettings, follow_redirects: false, alert_policy: { name: "renew", certificate_within_ms: 5000 },
+      });
+      return historyPage();
+    });
+    link.dispatchEvent(new Event("pointerdown", { bubbles: true }));
+    await live.refresh();
+    expect(link.isConnected).toBe(true);
+    expect(ui.get(".freshness").hidden).toBe(true);
+    link.dispatchEvent(new Event("pointerup", { bubbles: true }));
+    expect(link.isConnected).toBe(true);
+    await new Promise(window.requestAnimationFrame.bind(window));
+    expect(link.isConnected).toBe(false);
+    expect(ui.get(".freshness").hidden).toBe(false);
+    expect(ui.get('[data-focus="policy-link"]').getAttribute("href")).toBe(link.getAttribute("href"));
+  });
+
+  it("shows verified lead at each check with gaps and unknown readings", async () => {
+    using ui = createDomHarness("checks", "http://localhost/checks?check=api&history=failures");
+    const samples = [10000, 4000, 3000, 2000, 1000, 500].map((checked_at_ms, i) => ({
+      ...sampleDefaults, source: "server", checked_at_ms, duration_ms: 1, outcome: "up", status_code: 200,
+      tls_expires_at_ms: i ? null : checked_at_ms + 86_401_000,
+    }));
+    const check = { ...tcp("api"), kind: "http", latest: samples[0] };
+    const settings = ui.get("[data-check-settings]");
+    settings.dataset.checkSettings = "api";
+    settings.innerHTML = '<dl><div data-owner="trend:api:10000:"><dd>1d 1s · After gap</dd></div></dl>';
+    const gap = () => ui.get('[data-owner="trend:api:10000:"] dd').firstChild!;
+    const selected = document.getSelection()!;
+    selected.setBaseAndExtent(gap(), "1d 1s · ".length, gap(), "1d 1s · After gap".length);
+    const live = ui.start(async path => {
+      if (path === statusPath) return status([check], 10000);
+      if (path.endsWith("/api")) return jsonResponse({
+        ...check, ...probeSettings, follow_redirects: false, alert_policy: { name: "renew", certificate_within_ms: 5000 },
+      });
+      return historyPage(samples);
+    });
+    await live.refresh();
+    const trend = ui.get("[data-policy-trend]");
+    expect(trend.querySelectorAll("time")).toHaveLength(5);
+    expect(trend.textContent).toContain("1d 1s · After gap");
+    expect(selected.toString()).toBe("After gap");
+    expect(selected.anchorNode).toBe(gap());
+    expect(trend.textContent).toContain("Unknown");
+    expect(trend.querySelector("a")?.getAttribute("href")).toBe("/incidents?check=api");
+    selected.selectAllChildren(trend.querySelectorAll("dd").item(1));
+    samples.unshift({ ...samples[0]!, checked_at_ms: 11000 });
+    await live.refresh();
+    expect(selected.toString()).toBe("Unknown");
+    expect(selected.anchorNode).toBe(ui.get("[data-policy-trend]").querySelectorAll("dd").item(2));
+  });
+
+  const host = {
+    epoch: "ab".repeat(16), cpu_busy_ticks: 2, cpu_total_ticks: 10,
+    memory_total_bytes: 200, memory_available_bytes: 130, load_1_milli: 1250, load_5_milli: 0, load_15_milli: 5,
+  };
+  const disk = { total_bytes: 50, available_bytes: 25, read_only: false, total_inodes: 20, available_inodes: 2 };
+  it.each([
+    ["load_1_milli", "1.25 tasks", "host", host, "load_1m"],
+    ["load_5_milli", "0 tasks", "host", host, "load_5m"],
+    ["load_15_milli", "0.005 tasks", "host", host, "load_15m"],
+    ["memory_total_bytes", "200 B", "host", host, "memory_total_bytes"],
+    ["memory_pressure_milli_percent", "1.75%", "host", { ...host, memory_pressure_milli_percent: 1750 }, "memory_pressure"],
+    ["memory_pressure_milli_percent", "Unknown", "host", host, "memory_pressure"],
+    ["available_inodes", "2 inodes", "filesystem", disk, "available_inodes"],
+    ["read_only", "0 (writable)", "filesystem", disk, "read_only"],
+    ["temperature_millicelsius", "-5.5 °C", "temperature", { temperature_millicelsius: -5500 }, "temperature"],
+  ] as const)("shows %s as %s and links to that series", async (measurement, label, collector, evidence, metric) => {
+    using ui = createDomHarness("checks", "http://localhost/checks?check=gauge");
+    const result = { source: "host", check: "gauge", run_id: "one", observed_at_ms: 100, outcome: "healthy", reason: "measured",
+      collector, evidence };
+    const sample = { ...sampleDefaults, source: "host", checked_at_ms: 100, duration_ms: 0, outcome: "up", result, detail: "measured" };
+    const check = { ...tcp("gauge"), kind: "reported", latest: sample };
+    const alert_policy = { name: "limit", collector, measurement, above: 1, clear_at: 0, sustain_ms: 1000 };
+    const live = ui.start(async path => {
+      if (path === statusPath) return status([check], 101);
+      if (path.endsWith("/gauge")) return jsonResponse({ ...check, ...reportedSettings, alert_policy });
+      return historyPage([sample]);
+    });
+    await live.refresh();
+    const trend = ui.get("[data-policy-trend]");
+    expect(trend.querySelector("dd")?.textContent).toBe(label);
+    expect(trend.querySelector("a")?.getAttribute("href")).toBe("/resources?resource=gauge&metric=" + metric);
+  });
+
+  it("uses the server's success deadline even with a newer reported success", async () => {
+    using ui = createDomHarness("checks", "http://localhost/checks?check=backup");
+    const result = { source: "host", check: "backup", run_id: "late", outcome: "success", observed_at_ms: 5000 };
+    const sample = { ...sampleDefaults, source: "host", checked_at_ms: 5000, duration_ms: 0, outcome: "up", result };
+    const skipped = { ...sample, outcome: "skipped", checked_at_ms: 6000, detail: "run skip",
+      result: { ...result, outcome: "skipped", run_id: "skip", observed_at_ms: 6000 } };
+    const check = { ...tcp("backup"), kind: "reported", stale: true, latest: skipped };
+    const job_timing = { captured_at_ms: 11000, last_success_at_ms: 1000, success_due_at_ms: 4000, report_due_at_ms: 186000 };
+    const live = ui.start(async path => {
+      if (path === statusPath) return status([check], job_timing.captured_at_ms);
+      if (path.endsWith("/backup")) return jsonResponse({
+        ...check, ...reportedSettings, success_within_ms: 3000, alert_policy: { name: "daily", success_within_ms: 3000 }, job_timing,
+      });
+      return historyPage([skipped, sample]);
+    });
+    await live.refresh();
+    const panel = ui.get("[data-policy-trend]");
+    expect(panel.querySelector('[data-field="Last success"]')?.textContent).toContain("10s");
+    expect(panel.querySelector('[data-field="Success due"]')?.textContent).toContain("Overdue");
+    expect(panel.querySelector('[data-field="Report due"]')?.textContent).not.toContain("Overdue");
+    expect(panel.textContent).toContain("Reported success");
+    const link = ui.get('[data-focus="policy-link"]');
+    expect(link.getAttribute("href")).toBe("/sources?q=backup");
+    const chart = ui.get(".charts-grid");
+    link.focus();
+    for (const now of [185999, 186000]) {
+      job_timing.captured_at_ms = now;
+      await live.refresh();
+      expect(ui.get('[data-field="Report due"]').textContent.includes("Overdue")).toBe(now >= 186000);
+      expect(ui.get('[data-focus="policy-link"]')).toBe(link);
+      expect(document.activeElement).toBe(link);
+      expect(ui.get(".charts-grid")).toBe(chart);
+    }
+    job_timing.last_success_at_ms = 6000;
+    job_timing.success_due_at_ms = 9000;
+    await live.refresh();
+    expect(ui.get("[data-policy-trend]")).toBe(panel);
+    expect(ui.live.textContent).toContain("Disconnected");
+  });
+
   it.each(["all", "failures"])("keeps %s group and history disclosures independent", async filter => {
     using ui = createDomHarness("checks", "http://localhost/checks?check=group&by=group&history=" + filter);
     const checks = Array.from({ length: 11 }, (_, i) => ({

@@ -60,6 +60,13 @@ struct CheckSamples {
   probes: Map<string, storage.Sample>,
   jobs: Map<string, storage.JobState>,
   selected: Slice<storage.Sample>,
+  last_contact_ms: Option<int64>,
+}
+
+struct CurrentCheck {
+  latest: Option<storage.Sample>,
+  stale: bool,
+  job_timing: Option<JobTiming>,
 }
 
 impl History {
@@ -74,7 +81,7 @@ impl History {
       let Some(check) = self.checks.get(id) else {
         continue
       }
-      let (latest, stale) = self.current(id, check, loaded, now)?
+      let current = self.current(id, check, loaded, now)?
       checks = checks.append(project(
         CheckStatus {
           id,
@@ -82,8 +89,8 @@ impl History {
           kind: check_kind(check),
           group: check.group,
           link: check.link,
-          stale,
-          latest,
+          stale: current.stale,
+          latest: current.latest,
         },
       ))
     }
@@ -98,6 +105,7 @@ impl History {
     selected: Option<string>,
   ) -> Result<CheckSamples, error> {
     let mut selected_probe = None
+    let mut last_contact_ms = None
     let mut native = Slice.new<string>()
     let mut reported = Slice.new<string>()
     let samples = match selected {
@@ -110,7 +118,12 @@ impl History {
       }
       match check.probe {
         Probe.Reported { .. } => reported = reported.append(id),
-        _ if selected == Some(id) => selected_probe = Some(id),
+        _ if selected == Some(id) => {
+          selected_probe = Some(id)
+          if let Probe.Contact { name, .. } = check.probe {
+            last_contact_ms = storage.last_contact_ms(db, ctx, name)?
+          }
+        },
         _ => native = native.append(id),
       }
     }
@@ -119,7 +132,7 @@ impl History {
       probes[id] = sample
     }
     let jobs = storage.read_job_states(db, ctx, reported)?
-    Ok(CheckSamples { probes, jobs, selected: samples })
+    Ok(CheckSamples { probes, jobs, selected: samples, last_contact_ms })
   }
 
   fn current(
@@ -128,17 +141,35 @@ impl History {
     check: Check,
     samples: CheckSamples,
     now: time.Time,
-  ) -> Result<(Option<storage.Sample>, bool), error> {
+  ) -> Result<CurrentCheck, error> {
     if let Probe.Reported { source, deadlines, .. } = check.probe {
       let state = registered_job(samples.jobs, id)?
-      let freshness = state.freshness(deadlines, now.UnixMilli())
-      return Ok((state.sample(source), freshness.missing || freshness.stale))
+      let captured = now.UnixMilli()
+      let freshness = state.freshness(deadlines, captured)
+      return Ok(
+        CurrentCheck {
+          latest: state.sample(source),
+          stale: freshness.missing || freshness.stale,
+          job_timing: job_timing(
+            check.alert,
+            freshness,
+            state.last_success_at_ms,
+            captured,
+          ),
+        },
+      )
     }
     let latest = samples.probes.get(id)
     let first_due = self.started_at
       .Add(self.startup_grace)
       .Add(self.staggers.get(id).unwrap_or(0))
-    Ok((latest, check_stale(check, latest, first_due, now)))
+    Ok(
+      CurrentCheck {
+        latest,
+        stale: check_stale(check, latest, first_due, now),
+        job_timing: None,
+      },
+    )
   }
 
   fn detail(
@@ -165,7 +196,12 @@ impl History {
     defer tx.Rollback()
     let samples = self.load(tx, ctx, ids, selected)?
     let now = clock()
-    let (latest, stale) = self.current(id, check, samples, now)?
+    let CurrentCheck { latest, stale, job_timing } = self.current(
+      id,
+      check,
+      samples,
+      now,
+    )?
     let guest = if let Some(link) = check.guest {
       let host = registered_job(samples.jobs, link.runner)?
       Some(
@@ -193,6 +229,7 @@ impl History {
       guest,
       latest,
       stale,
+      job_timing,
       ..check_settings(id, check),
     }
     Ok((settings, samples, now))
@@ -214,6 +251,8 @@ struct CheckStatus {
 }
 
 struct CheckSnapshot {
+  captured_at_ms: int64,
+  last_contact_ms: Option<int64>,
   checks: Slice<CheckStatus>,
   selected: string,
   settings: CheckDetail,
@@ -281,5 +320,15 @@ fn check_snapshot(
   let in_startup_grace = history.in_startup_grace(now)
   let samples = loaded.selected
   let checks = history.map_statuses(loaded, now, |status| status)?
-  Ok(CheckSnapshot { checks, selected, settings, in_startup_grace, samples })
+  Ok(
+    CheckSnapshot {
+      checks,
+      selected,
+      settings,
+      in_startup_grace,
+      samples,
+      captured_at_ms: now.UnixMilli(),
+      last_contact_ms: loaded.last_contact_ms,
+    },
+  )
 }

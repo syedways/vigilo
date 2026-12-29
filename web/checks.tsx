@@ -2,7 +2,14 @@
 /** @jsx h */
 import { rememberSelection, rememberView } from "./selection";
 import { localizeTimes } from "./time";
-import { availabilityRows, chartFocus, CheckDetailPanel, historyKey, rememberInspection } from "./charts";
+import {
+  availabilityRows,
+  chartFocus,
+  CheckDetailPanel,
+  historyKey,
+  rememberInspection,
+  updatePolicyTimes,
+} from "./charts";
 import { mountPage, setFilter, viewParams } from "./controls";
 import { rememberInventory, inventory, type Inventory } from "./inventory";
 import { type FetchPage, pointerGuard, startAfterPress, startLive } from "./live";
@@ -11,6 +18,7 @@ import {
   type CheckDetail,
   type CheckInfo,
   checkLabels,
+  type ContactTiming,
   bindDetail,
   createBindings,
   commitBindings,
@@ -28,19 +36,32 @@ import { MAX_HISTORY_SAMPLES, mergeHistorySamples } from "./history";
 
 type Selection =
   | { kind: "pending"; id: string }
-  | { kind: "latest" | "paged"; id: string; detail: CheckDetail; samples: Sample[]; cursor: string | null };
+  | {
+      kind: "latest" | "paged";
+      id: string;
+      detail: CheckDetail;
+      contact: ContactTiming | undefined;
+      samples: Sample[];
+      cursor: string | null;
+    };
 
 function evidence(selection: Selection) {
   return selection.kind === "pending" ? [] : [selection.detail.latest, ...selection.samples];
 }
 
-function refreshSelection(current: Selection, detail: CheckDetail, history: HistoryPage): Selection {
+function refreshSelection(
+  current: Selection,
+  detail: CheckDetail,
+  history: HistoryPage,
+  contact?: ContactTiming,
+): Selection {
   if (current.kind === "paged")
-    return { ...current, detail, samples: mergeHistorySamples(history.samples, current.samples) };
+    return { ...current, detail, contact, samples: mergeHistorySamples(history.samples, current.samples) };
   return {
     kind: "latest",
     id: detail.id,
     detail,
+    contact,
     samples: mergeHistorySamples(history.samples),
     cursor: history.next_cursor,
   };
@@ -95,6 +116,7 @@ export function initChecks(doc: Document = document, fetchFn: FetchPage = fetch)
     const selected = state.selection.kind === "pending" ? undefined : state.selection;
     const samples = selected?.samples ?? [];
     const check = selected?.detail;
+    const contact = selected?.contact;
     // reported checks can have historical runs without a current result.
     const detail =
       check && check.kind !== "reported" && !check.latest && samples[0] ? { ...check, latest: samples[0] } : check;
@@ -122,9 +144,12 @@ export function initChecks(doc: Document = document, fetchFn: FetchPage = fetch)
           ? page
           : "loading"
         : undefined;
+    // a clock tick changes the age or deadline text without replacing active links and charts.
+    const timing = detail?.job_timing;
     const signature = JSON.stringify([
       services,
-      source,
+      contact?.last_contact_ms,
+      timing ? { ...source, job_timing: { ...timing, captured_at_ms: undefined } } : source,
       state.selection.kind,
       samples,
       pageState,
@@ -140,6 +165,8 @@ export function initChecks(doc: Document = document, fetchFn: FetchPage = fetch)
         restore?.();
         lastWindows = windows;
       }
+      const captured = contact?.captured_at_ms ?? timing?.captured_at_ms;
+      if (captured !== undefined) updatePolicyTimes(detailHost, captured);
       return;
     }
     const sameCheck = renderedCheck === state.selection.id;
@@ -153,6 +180,7 @@ export function initChecks(doc: Document = document, fetchFn: FetchPage = fetch)
         expanded={expanded}
         source={source}
         detail={detail}
+        contact={contact}
         services={services}
         tls={tls}
         inStartupGrace={Boolean(state.server?.in_startup_grace)}
@@ -265,11 +293,13 @@ export function initChecks(doc: Document = document, fetchFn: FetchPage = fetch)
       if (detail && history) {
         bindDetail(next, status.checks, detail);
         const rule = detail.alert_policy;
+        let timing: ContactTiming | undefined;
         if (rule && "agent" in rule) {
           const bound = next.targets.get(detail.id);
-          if ((bound && bound !== rule.agent) || !status.agents.some((item) => item.name === rule.agent))
-            throw new Error("Invalid agent");
+          const agent = status.agents.find((item) => item.name === rule.agent);
+          if (!agent || (bound && bound !== rule.agent)) throw new Error("Invalid agent");
           next.targets.set(detail.id, rule.agent);
+          timing = { captured_at_ms: status.captured_at_ms, last_contact_ms: agent.last_contact_ms };
         }
         const current = state.selection;
         const kind = checkReports(detail, next.kindFor(detail.id), [
@@ -278,7 +308,7 @@ export function initChecks(doc: Document = document, fetchFn: FetchPage = fetch)
           ...evidence(current),
         ]);
         if (kind) next.kinds.set(detail.id, kind);
-        state.selection = refreshSelection(current, detail, history);
+        state.selection = refreshSelection(current, detail, history, timing);
       } else if (target) {
         // a partial miss can be a race between snapshots. only drop a confirmed removal.
         if (detail || history || next.sources.has(target)) throw new Error("Inconsistent check removal");

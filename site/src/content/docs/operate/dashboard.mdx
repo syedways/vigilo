@@ -20,6 +20,29 @@ you’re investigating.
 An agent can be online while a job on that host has stopped reporting.
 A source can also report results without running an agent.
 
+## Inspect an alert policy
+
+In **Checks**, select a check with a [named policy](/reference/server/#reuse-an-alert-policy).
+Compare up to five recent observations with their original timestamps.
+**After gap** marks a gap between probe or heartbeat evaluations longer
+than two current intervals plus the timeout.
+
+- **Certificate lead at check** shows how long the certificate had left
+  at each check. Choose **View incidents** to investigate an alert.
+- **Job reports** shows the reported outcomes alongside **Last success**,
+  **Success due** and, when configured, **Report due**. The server decides
+  which successes qualify, including late or disputed runs. Choose
+  **View source** to check delivery.
+- **Heartbeat evaluations** compares earlier results with **Last contact**.
+  Choose **View agent** to inspect that machine.
+- For a measurement, compare the recent readings with the configured
+  limits. Choose **View resource history** for a longer view.
+
+A missing verified certificate expiry or gauge appears as **Unknown**.
+The ages of the last qualifying success and last agent contact use the
+server clock. See [policy timing](/reference/monitoring-api/#interpret-policy-timing)
+for the API fields.
+
 ## Narrow the list
 
 On **Overview**, **Needs attention** includes stale checks and overdue

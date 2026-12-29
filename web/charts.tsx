@@ -4,9 +4,12 @@
 import { axisTime, localTime, time } from "./time";
 import { DataTable, limitList, ToggleGroup } from "./controls";
 import { type Child, Fragment, h } from "./dom";
+import { gaugeMetric } from "./resource-api";
 import {
   type Availability,
   type CheckDetail,
+  type ContactTiming,
+  type Gauge,
   type CheckInfo,
   type HistoryFilter,
   type Sample,
@@ -378,6 +381,146 @@ function buildDiagnostics(source: CheckInfo, detail: CheckDetail | undefined) {
   return { messages, tone };
 }
 
+function gauge(name: Gauge, value: number) {
+  switch (gaugeMetric(name)) {
+    case "available_inodes":
+    case "total_inodes":
+      return value + " inodes";
+    case "read_only":
+      return value === 0 ? "0 (writable)" : "1 (read-only)";
+    case "load_1m":
+    case "load_5m":
+    case "load_15m":
+      return value / 1000 + " tasks";
+    case "temperature":
+      return value / 1000 + " °C";
+    case "memory_pressure":
+      return value / 1000 + "%";
+    case "available_bytes":
+    case "memory_available_bytes":
+    case "memory_current_bytes":
+    case "memory_total_bytes":
+    case "quota_limit_bytes":
+    case "quota_used_bytes":
+    case "total_bytes":
+      return value + " B";
+  }
+}
+
+function span(ms: number) {
+  if (ms < 0) return "Clock difference";
+  if (ms < 1000) return formatDurationMs(ms);
+  const days = Math.floor(ms / 86_400_000);
+  return (days ? days + "d " : "") + formatUptime(ms % 86_400_000);
+}
+
+function clockText(kind: "age" | "due", stamp: number, captured: number) {
+  if (kind === "due") return captured >= stamp ? " · Overdue" : "";
+  return " · " + span(captured - stamp) + (captured >= stamp ? " ago" : "");
+}
+
+function timedFact(label: string, stamp: number, captured: number, kind: "age" | "due") {
+  return detailRow(
+    label,
+    time(stamp),
+    <span data-policy-clock={kind} data-stamp={stamp}>
+      {clockText(kind, stamp, captured)}
+    </span>,
+  );
+}
+
+export function updatePolicyTimes(host: Element, captured: number) {
+  for (const node of host.querySelectorAll<HTMLElement>("[data-policy-clock]")) {
+    const kind = node.dataset.policyClock === "age" ? "age" : "due";
+    const text = clockText(kind, Number(node.dataset.stamp), captured);
+    if (node.textContent !== text) node.textContent = text;
+  }
+}
+
+function policyTrend(detail: CheckDetail, samples: readonly Sample[], contact?: ContactTiming) {
+  const rule = detail.alert_policy;
+  if (!rule) return null;
+  const timing = detail.job_timing;
+  const id = encodeURIComponent(detail.id);
+  let heading = "Certificate lead at check";
+  let link = "/incidents?check=" + id;
+  let action = "View incidents";
+  let facts: Child;
+  if ("agent" in rule && contact) {
+    heading = "Heartbeat evaluations";
+    link = "/agents?q=" + encodeURIComponent(rule.agent);
+    action = "View agent";
+    facts =
+      contact.last_contact_ms === null
+        ? detailRow("Last contact", "Never seen")
+        : timedFact("Last contact", contact.last_contact_ms, contact.captured_at_ms, "age");
+  } else if (timing) {
+    heading = "Job reports";
+    link = "/sources?q=" + id;
+    action = "View source";
+    facts = [
+      timing.last_success_at_ms === null
+        ? detailRow("Last success", "No qualifying success")
+        : timedFact("Last success", timing.last_success_at_ms, timing.captured_at_ms, "age"),
+      timedFact("Success due", timing.success_due_at_ms, timing.captured_at_ms, "due"),
+      timing.report_due_at_ms !== null &&
+        timedFact("Report due", timing.report_due_at_ms, timing.captured_at_ms, "due"),
+    ];
+  } else if ("measurement" in rule) {
+    const metric = gaugeMetric(rule.measurement);
+    heading = "Recent " + metric.replaceAll("_", " ");
+    link = "/resources?resource=" + id + "&metric=" + metric;
+    action = "View resource history";
+  }
+  const signal = (sample: Sample): string => {
+    if ("certificate_within_ms" in rule) {
+      const expiry = sample.tls_expires_at_ms;
+      if (expiry === null) return "Unknown";
+      return expiry <= sample.checked_at_ms ? "Expired" : span(expiry - sample.checked_at_ms);
+    }
+    if ("agent" in rule)
+      return sample.outcome === "up" ? "In time" : sample.reason === "timeout" ? "Overdue" : "Unknown";
+    if ("measurement" in rule) {
+      const result = sample.result;
+      const value = result?.collector && result.evidence?.[rule.measurement];
+      return typeof value === "number" || typeof value === "boolean"
+        ? gauge(rule.measurement, Number(value))
+        : "Unknown";
+    }
+    return sample.result ? "Reported " + sample.result.outcome : reasonLabel(sample.reason);
+  };
+  return (
+    <section data-policy-trend="">
+      <div class="history-header">
+        <h3>{heading}</h3>
+        <a data-focus="policy-link" href={link}>
+          {action}
+        </a>
+      </div>
+      {facts && <dl class="detail-grid">{facts}</dl>}
+      {!samples.length ? (
+        <p>No observations.</p>
+      ) : (
+        <dl class="detail-grid">
+          {samples.slice(0, 5).map((sample, i) => {
+            const prior = samples[i + 1];
+            const gap =
+              prior &&
+              detail.kind !== "reported" &&
+              sample.checked_at_ms - prior.checked_at_ms > 2 * detail.interval_ms + detail.timeout_ms;
+            return (
+              <div data-owner={["trend", detail.id, sample.checked_at_ms, sample.result?.run_id].join(":")}>
+                <dt>{time(sample.checked_at_ms)}</dt>
+                <dd>{signal(sample) + (gap ? " · After gap" : "")}</dd>
+              </div>
+            );
+          })}
+        </dl>
+      )}
+    </section>
+  );
+}
+
 export function historyKey(id: string, filter: HistoryFilter) {
   return "history:" + id + ":" + filter;
 }
@@ -386,6 +529,7 @@ export function CheckDetailPanel({
   expanded,
   source,
   detail,
+  contact,
   services,
   tls,
   inStartupGrace,
@@ -398,6 +542,7 @@ export function CheckDetailPanel({
   expanded: Set<string>;
   source: CheckInfo | undefined;
   detail: CheckDetail | undefined;
+  contact: ContactTiming | undefined;
   services: CheckInfo[];
   tls: ReturnType<typeof formatTlsExpiry> | null;
   inStartupGrace: boolean;
@@ -520,8 +665,10 @@ export function CheckDetailPanel({
             {alert && "measurement" in alert && (
               <>
                 {detailRow("Measurement", alert.measurement)}
-                {"above" in alert ? detailRow("Above", alert.above) : detailRow("Below", alert.below)}
-                {detailRow("Clear at", alert.clear_at)}
+                {"above" in alert
+                  ? detailRow("Above", gauge(alert.measurement, alert.above))
+                  : detailRow("Below", gauge(alert.measurement, alert.below))}
+                {detailRow("Clear at", gauge(alert.measurement, alert.clear_at))}
                 {detailRow("Sustain", formatDurationMs(alert.sustain_ms))}
               </>
             )}
@@ -565,6 +712,7 @@ export function CheckDetailPanel({
           <dl data-availability="">{availabilityRows(source.id, detail.availability)}</dl>
         </>
       )}
+      {detail && policyTrend(detail, samples, contact)}
       {detail && !samples.length && !page && <p>No results in the loaded history.</p>}
       {samples.length > stats.total && (
         <p>{samples.length - stats.total} skipped. Skipped results are excluded from the pass rate.</p>

@@ -60,6 +60,8 @@ struct CheckDetail {
   availability: Option<storage.Availability>,
   #[json(omitempty)]
   alert_policy: Option<AlertSettings>,
+  #[json(omitempty)]
+  job_timing: Option<JobTiming>,
   guest: Option<GuestInfo>,
   id: string,
   name: string,

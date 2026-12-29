@@ -213,6 +213,29 @@ a timeout for a missed heartbeat. Its results are separate from reports
 submitted by a source. Both agent and reported checks return null for
 `availability`. Use their contact, reporting or success deadlines.
 
+### Interpret policy timing
+
+For a named job age policy, [check details](api.ref:api:getCheck) also
+include `job_timing`. Subtract `last_success_at_ms` from `captured_at_ms`
+to get the age of the success used for the current deadline. A failure at
+the same timestamp disqualifies a success. If no success qualifies,
+`last_success_at_ms` is null and the success deadline starts at registration.
+
+Compare `success_due_at_ms` and, when set, `report_due_at_ms` with
+`captured_at_ms`. Each deadline is overdue at or after its due time.
+A late report can move the deadline without resolving an incident. Read
+`job_timing` for the current deadline and [incident state](api.ref:api:getCheckIncident)
+for recovery. Individual history rows cannot establish either.
+
+For an agent, subtract its `last_contact_ms` from `captured_at_ms` in
+the same [status snapshot](api.ref:api:getStatus). A null contact means
+the server has never seen the agent. Historical contact checks record
+whether the agent met its deadline at each evaluation.
+
+For a certificate, subtract `checked_at_ms` from `tls_expires_at_ms` in
+the same [history sample](api.ref:api:getCheckHistory) to get its lead
+time at that check. A missing expiry gives no lead time.
+
 ## Errors
 
 Read `error.code` to decide how to respond. For example, an unknown

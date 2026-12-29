@@ -70,6 +70,59 @@ describe("Live dashboard integration", () => {
     });
   });
 
+  it("preserves selected policy evidence through first refresh after a tied failure revokes a success", async () => {
+    await using fixture = await temporaryDirectory();
+    const token = "ab".repeat(32);
+    const config = await writeConfig(fixture.path, {
+      auth: "none", storage: { path: join(fixture.path, "state.db") },
+      sources: { host: await tokenFile(fixture.path, "source", token) },
+      alert_policies: { daily: { success_within: "26h" } },
+      checks: { backup: { kind: "reported", source: "host", report_within: "3m", alert_policy: "daily" } },
+    });
+    await checkServer(config, async address => {
+      window.happyDOM.setURL(address);
+      const timing = async () => {
+        const response = await request(address, "/api/v1/checks/backup");
+        expect(response.status).toBe(200);
+        const detail: unknown = JSON.parse(response.body);
+        if (!isDetail(detail) || !detail.job_timing) throw new Error("missing backup timing");
+        return detail.job_timing;
+      };
+      const registered = await timing();
+      const observed_at_ms = Date.now() - 1000;
+      const report = { source: "host", check: "backup", observed_at_ms };
+      for (const outcome of ["success", "failure"]) {
+        const res = await postResults(address, token, { ...report, outcome, run_id: outcome });
+        expect(res.status, res.body).toBe(204);
+        expect((await timing()).last_success_at_ms).toBe(outcome === "success" ? observed_at_ms : null);
+      }
+      expect((await timing()).success_due_at_ms).toBe(registered.success_due_at_ms);
+
+      const route = "/checks?check=backup";
+      const html = mainContent((await request(address, route)).body);
+      for (const [selector, text] of [
+        ['[data-field="Last success"]', "No qualifying success"],
+        ['[data-owner="trend:backup:' + observed_at_ms + ':success"] dd', "Reported success"],
+      ] as const) {
+        using ui = createDomHarness("checks", address + route);
+        ui.main.innerHTML = html;
+        const before = ui.get(selector);
+        expect(before.textContent).toBe(text);
+        const link = () => ui.get('[data-focus="policy-link"]');
+        link().focus();
+        const selected = document.getSelection();
+        if (!selected) throw new Error("missing policy selection");
+        selected.selectAllChildren(before);
+        ui.start((path, options) => fetch(new URL(path, address), options));
+        await waitUntil(() => ui.live.textContent.includes("Live"), "policy hydration");
+        expect(document.activeElement).toBe(link());
+        expect(before.isConnected).toBe(false);
+        expect(selected.toString()).toBe(text);
+        expect(selected.anchorNode).toBe(ui.get(selector));
+      }
+    });
+  });
+
   it("matches elapsed availability in the public API, server rendering and live detail", async () => {
     await using fixture = await temporaryDirectory();
     const dbPath = join(fixture.path, "state.db");

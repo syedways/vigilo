@@ -86,6 +86,22 @@ it("projects effective alert settings without altering reported observations", a
       expect(check.alert_policy).toEqual(rule);
       const html = (await request(address, "/checks?check=" + id)).body;
       expect(html).toContain("<dt>Alert policy</dt><dd>" + rule.name + "</dd>");
+      if (id === "backup") {
+        expect(check.job_timing.last_success_at_ms).toBeNull();
+        expect(check.job_timing.success_due_at_ms - check.job_timing.report_due_at_ms).toBe(93_600_000 - 180_000);
+        expect(html).toContain("/sources?q=backup");
+        expect(html).toContain(new Date(check.job_timing.success_due_at_ms).toISOString());
+      } else {
+        expect(check).not.toHaveProperty("job_timing");
+        if (id === "service") {
+          expect(html).toContain("/resources?resource=service&amp;metric=memory_current_bytes");
+          expect(html).toContain("<dd>101 B</dd>");
+          expect(html).toContain("<dd>0 B</dd>");
+        } else {
+          expect(html).toContain("/agents?q=machine");
+          expect(html).toContain("Never seen");
+        }
+      }
     }
     expect((await read("/checks/service")).latest).toMatchObject({ outcome: "up", result });
     expect(await read("/checks/service/incident")).toMatchObject({ state: "firing", reason: "measurement_threshold" });
@@ -108,6 +124,18 @@ it("projects effective alert settings without altering reported observations", a
     expect(page).toContain("data-owner='sample:host:server:");
     expect(page).not.toContain(">0 ms</td>");
     expect((await read("/checks/backup")).latest).toBeNull();
+    const heartbeat = (await read("/agents/machine")).last_contact_ms;
+    expect(page).toContain(new Date(heartbeat).toISOString());
+    expect(page).toContain("In time");
+    const job = { source: "host", check: "backup", observed_at_ms: Date.now() - 100, outcome: "success", run_id: "good" };
+    const skip = { ...job, observed_at_ms: job.observed_at_ms + 1, outcome: "skipped", run_id: "skip" };
+    expect((await postResults(address, token, [job, skip])).status).toBe(204);
+    const backup = await read("/checks/backup");
+    expect(isDetail(backup)).toBe(true);
+    expect(backup.job_timing).toMatchObject({
+      last_success_at_ms: job.observed_at_ms, success_due_at_ms: job.observed_at_ms + 93_600_000,
+      report_due_at_ms: skip.observed_at_ms + 180_000,
+    });
   });
 }, testTimeoutMs);
 
