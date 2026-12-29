@@ -3,8 +3,8 @@
  * ApiLayout — the three-column reference shell (nav · content · code rail),
  * composing ApiSidebar + ApiFieldList + ApiCodeRail. It renders any
  * `ApiPageProps` by kind, reading the frozen view-model only. Drop it inside a
- * page that provides the document shell; widths inherit the site's layout
- * tokens (`--nb-sidebar-width`, `--nb-content-max`, `--nb-code-rail-width`).
+ * page that provides the document shell; outer width and rails align with the
+ * site shell (`--site-width`, `--nb-sidebar-width`, `--nb-toc-width`).
  */
 import ArticleScripts from "@/components/ui/ArticleScripts.astro";
 import MobileSidebar from "@/components/MobileSidebar.astro";
@@ -13,7 +13,7 @@ import { ApiCodeRail } from "@/components/ui/api-code-rail";
 import { Banner } from "@/components/ui/banner";
 import { Pagination } from "@/components/ui/pagination";
 import ApiBody from "./ApiBody.astro";
-import { TOC, MobileTOC } from "@/components/ui/toc";
+import { TOC } from "@/components/ui/toc";
 import { cn } from "@/lib/cn";
 import { getApiVersionHead, getVersionStatus, withBase } from "@cloudflare/nimbus-docs/runtime";
 import type { ApiNav, ApiPageProps } from "@cloudflare/nimbus-docs/api";
@@ -139,11 +139,6 @@ if (versionStatus?.isHidden || homePart) {
                 class="mt-0 mb-6"
                 content={`<strong>${versionStatus.version}</strong> is deprecated. <a href="${currentSiblingHref}">See the latest version</a>.`}
               />
-            </div>
-          )}
-          {!hasRail && tocHeadings.length > 0 && (
-            <div class="border-border bg-background/95 supports-[backdrop-filter]:bg-background/80 sticky top-(--nb-header-height) z-20 mb-5 border-y py-2 backdrop-blur xl:hidden">
-              <MobileTOC headings={tocHeadings} />
             </div>
           )}
           <ApiBody page={page} home={home}>

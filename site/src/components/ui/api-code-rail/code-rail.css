@@ -131,8 +131,8 @@
   font-weight: 500;
   letter-spacing: 0;
 }
-/* Status toggle — a compact segmented control: a raised track with 6px
-   corners; the selected status sits on a 4px pill in its class colour
+/* Status toggle — a compact segmented control: a contrasting track with 6px
+   corners; the selected status sits on a raised 4px pill in its class colour
    (2xx success, 3xx info, 4xx/5xx danger). */
 [data-nb-api-coderail] .nb-cr-respswitch {
   display: inline-flex;
@@ -301,13 +301,20 @@
   outline-offset: -2px;
 }
 
-/* Beside the page (90rem+), the rail fits the viewport: the header and the
+/* A line's full-width highlight bleeds by the pre's own padding (0.75rem
+   here, not the 1rem elsewhere), so code that fits never scrolls sideways. */
+[data-nb-api-coderail] pre.astro-code .line {
+  margin-inline: -0.75rem;
+  padding-inline: 0.75rem;
+}
+
+/* Beside the page (82rem+), the rail fits the viewport: the header and the
    response keep their size, and the request sample scrolls inside the rest,
    one box that scrolls both ways so both scrollbars stay in view. The layout's
    rail wrapper is a flex column at this width (ApiLayout.astro). Under 42rem
    tall the card can't fit with a usable sample, so it keeps its own height and
    the wrapper scrolls. */
-@media (min-width: 90rem) and (min-height: 42rem) {
+@media (min-width: 82rem) and (min-height: 42rem) {
   [data-nb-api-coderail] {
     flex: 1 1 0%;
     min-height: 0;
@@ -328,11 +335,5 @@
     overflow: visible;
     width: max-content;
     min-width: 100%;
-  }
-  /* A line's full-width highlight bleeds by the pre's own padding (0.75rem
-     here, not the 1rem elsewhere), so code that fits never scrolls sideways. */
-  [data-nb-api-coderail] pre.astro-code .line {
-    margin-inline: -0.75rem;
-    padding-inline: 0.75rem;
   }
 }

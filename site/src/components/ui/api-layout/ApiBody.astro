@@ -12,10 +12,11 @@
  * auth→field projection lives in the co-located `./auth`. The operation's
  * request line is the `ApiEndpointCard` component.
  *
- * From 90rem `ApiLayout` lays this body out as a subgrid: each top-level child
+ * From 82rem `ApiLayout` lays this body out as a subgrid: each top-level child
  * takes a row, the rail spans rows 1 to 12 and previous/next sits in row 13.
  * Keep it to 12 top-level children (it has 5), or raise both numbers there.
  */
+import { capabilities } from "virtual:nimbus/agent-capabilities";
 import { Banner } from "@/components/ui/banner";
 import { Breadcrumbs } from "@/components/ui/breadcrumbs";
 import { ApiFieldList, ApiUnionExplorer } from "@/components/ui/api-field-row";
@@ -142,7 +143,9 @@ const deprecationHtml = page.deprecated
         <ConnectMcp />
         {page.kind === "api" && (
           <>
-            <span aria-hidden="true" data-slot="page-actions-separator" class="hidden select-none text-muted-foreground/40 sm:inline">|</span>
+            {capabilities.mcpUrl && (
+              <span aria-hidden="true" data-slot="page-actions-separator" class="hidden select-none text-muted-foreground/40 sm:inline">|</span>
+            )}
             <a
               class="inline-flex cursor-pointer items-center gap-1.5 rounded-md bg-transparent px-2 py-1 text-muted-foreground no-underline transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring focus-visible:outline-offset-2"
               href={withBase("/reference/monitoring-api/", import.meta.env.BASE_URL)}
