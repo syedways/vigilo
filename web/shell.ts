@@ -1,0 +1,65 @@
+export function bindTheme(doc: Document, signal: AbortSignal) {
+  const button = doc.querySelector<HTMLButtonElement>(".theme");
+  const win = doc.defaultView;
+  if (!button || !win) return;
+  const { dataset } = doc.documentElement;
+  const system = win.matchMedia("(prefers-color-scheme: dark)");
+  const key = "vigilo-theme";
+  const options = { signal };
+  const isDark = () => (dataset.theme ? dataset.theme === "dark" : system.matches);
+  const sync = () => {
+    const dark = isDark();
+    button.setAttribute("aria-pressed", String(dark));
+    button.title = dark ? "Use light theme" : "Use dark theme";
+  };
+  const toggle = () => {
+    dataset.theme = isDark() ? "light" : "dark";
+    sync();
+    try {
+      win.localStorage.setItem(key, dataset.theme);
+    } catch {
+      // The toggle still works when storage is blocked.
+    }
+  };
+  // Background tabs and restored pages may predate a change on another screen.
+  const restore = (event: PageTransitionEvent | StorageEvent) => {
+    if ("persisted" in event ? !event.persisted : event.key && event.key !== key) return;
+    try {
+      const theme = win.localStorage.getItem(key);
+      if (theme === "light" || theme === "dark") dataset.theme = theme;
+      else delete dataset.theme;
+    } catch {
+      // Keep this page's setting.
+    }
+    sync();
+  };
+  button.addEventListener("click", toggle, options);
+  for (const type of ["pageshow", "storage"] as const) win.addEventListener(type, restore, options);
+  system.addEventListener("change", sync, options);
+  sync();
+  button.hidden = false;
+}
+
+export function pageTitle(doc: Document, description: string, detail?: { title: string; back: string }) {
+  const band = doc.querySelector<HTMLElement>(".page-title");
+  if (!band) return;
+  const heading = band.querySelector("h1")!;
+  const sub = band.querySelector("p")!;
+  const crumb = band.querySelector<HTMLElement>(".crumb")!;
+  const title = detail?.title ?? band.dataset.page!;
+  band.toggleAttribute("data-long", title.length > 36 || description.length > 58);
+  if (heading.textContent !== title) {
+    heading.textContent = title;
+    doc.title = title + " (Vigilo)";
+  }
+  if (sub.textContent !== description) sub.textContent = description;
+  if (!detail && crumb.contains(doc.activeElement)) doc.querySelector<HTMLElement>("main")?.focus();
+  crumb.hidden = !detail;
+  const link = crumb.querySelector("a")!;
+  if (detail) link.href = detail.back;
+  else link.removeAttribute("href");
+}
+
+export function countLabel(count: number, noun: string) {
+  return count + " " + noun + (count === 1 ? "" : "s");
+}

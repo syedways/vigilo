@@ -1,9 +1,20 @@
 // Generate both representations from the files exercised by Vigilo's tests.
-import { readFileSync, writeFileSync } from "node:fs";
+import { copyFileSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { parseFrontmatter } from "astro/markdown";
 import { docs } from "../astro.config.ts";
 import { writeExamples } from "./write-examples.mjs";
+
+// The site and the embedded dashboard use the same artwork and font notices.
+const site = join(import.meta.dirname, "..");
+const brand = join(site, "../assets/lookout");
+copyFileSync(join(brand, "fav.svg"), join(site, "public/favicon.svg"));
+for (const file of ["vigilo-logo-wordmark.svg", "vigilo-light-wordmark.svg"]) {
+  copyFileSync(join(brand, file), join(site, "public/lookout", file));
+}
+for (const file of ["dm-mono-OFL.txt", "dm-sans-OFL.txt", "inter-OFL.txt"]) {
+  copyFileSync(join(brand, file), join(site, "public/lookout/fonts", file));
+}
 
 const examples = {
   "source-toml": ["source.toml", "toml"],
@@ -19,7 +30,6 @@ const examples = {
   "python-response": ["integrations/python/response.json", "json"],
 };
 
-const site = join(import.meta.dirname, "..");
 writeExamples(site, examples);
 
 // Give the Guides page and its Markdown export the same list, in sidebar order.

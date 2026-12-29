@@ -2,62 +2,36 @@
 /** @jsx h */
 /** @jsxFrag Fragment */
 import { h, Fragment } from "preact";
-import { Table, Stamp, render as draw } from "./tables";
-import { listFilters } from "./controls";
+import { countLabel, pageTitle } from "./shell";
+import { sourceIcon, Icon, Table, Stamp, render as draw } from "./tables";
+import { rowToggle, listFilters } from "./controls";
 import { rememberInventory } from "./row-focus";
 import { startAfterPress, startLive } from "./live";
 import type { FetchPage } from "./connection";
-import type { Report } from "./report";
-import { type ExpectedCheck, type Source, type SourceFilter, isSources, needsAttention, sourceRows } from "./source";
-import { jobDuration } from "./model";
+import {
+  type ExpectedCheck,
+  type Source,
+  type SourceFilter,
+  isSources,
+  matches,
+  needsAttention,
+  sourceRows,
+} from "./source";
+import { reportEvidence } from "./model";
 import { localizeTimes } from "./time";
 
-function measurement(value: number, scale: number, unit: string, larger: string) {
-  const exact = `${value} ${unit}`;
-  return value < scale ? exact : `${Math.floor(value / scale)} ${larger} (${exact})`;
-}
-
-function evidence(report: Report) {
-  if (!report.collector) {
-    const duration = jobDuration(report);
-    return [
-      report.stage,
-      report.exit_status === undefined ? null : `exit ${report.exit_status}`,
-      duration && `duration ${duration}`,
-    ]
-      .filter(Boolean)
-      .join(" ");
-  }
-  const { reason, evidence: data } = report;
-  if (!data) return reason;
-  switch (report.collector) {
-    case "systemd":
-      return [
-        reason !== data.active_state && reason,
-        data.load_state,
-        data.active_state,
-        data.result,
-        data.cpu_usage_ms !== undefined && `CPU time ${measurement(Number(data.cpu_usage_ms), 1000, "ms", "s")}`,
-        data.memory_current_bytes !== undefined &&
-          `memory ${measurement(Number(data.memory_current_bytes), 1048576, "B", "MiB")}`,
-      ]
-        .filter(Boolean)
-        .join(" ");
-    case "file":
-      return data.modified_at_ms === undefined ? reason : `${reason} modified ${data.modified_at_ms} ms`;
-    case "mount":
-      return data.stage === "mount" ? reason : `${data.stage} ${reason}`;
-    case "host":
-    case "disk":
-    case "network":
-    case "filesystem":
-    case "temperature":
-      return reason;
-  }
-}
+const timestamps = Object.entries({
+  Observed: (check: ExpectedCheck) => check.latest?.observed_at_ms ?? null,
+  "Last success": (check: ExpectedCheck) => check.last_success_at_ms,
+  "Report due": (check: ExpectedCheck) => check.report_due_at_ms,
+  "Success due": (check: ExpectedCheck) => check.success_due_at_ms,
+});
+const columns = ["Check", "Outcome", "Latest run", "Evidence", ...timestamps.map(([label]) => label)];
 
 function checkRow(check: ExpectedCheck, hidden: boolean) {
   const { id, latest, collector } = check;
+  const outcome = latest?.outcome;
+  const tone = matches(check, "failures") ? "bad" : outcome === "success" || outcome === "healthy" ? "ok" : undefined;
   return (
     <tr
       key={id}
@@ -65,19 +39,37 @@ function checkRow(check: ExpectedCheck, hidden: boolean) {
       data-owner={"check:" + id}
       data-version={latest && [latest.source, latest.run_id, new Date(latest.observed_at_ms).toISOString()].join(":")}
       hidden={hidden}>
-      <th scope="row">
+      <th scope="row" data-label="Check" class="flex items-center gap-1.5 has-aria-expanded:flex-wrap">
         <a href={`/checks?check=${encodeURIComponent(id)}`}>{id}</a>
-        <span> {collector ?? "Job"}</span>
-        {check.missing && <div data-tone="warn">Missing report</div>}
-        {check.stale && <div data-tone="warn">Success overdue</div>}
+        <button {...rowToggle(id, id)} />
+        <span class="collector text-small text-muted"> {collector ?? "Job"}</span>
+        {check.missing && (
+          <span data-tone="warn">
+            Missing<span> report</span>
+          </span>
+        )}
+        {check.stale && (
+          <span data-tone="warn">
+            <span>Success </span>overdue
+          </span>
+        )}
       </th>
-      <td>{latest?.outcome ?? "No current result"}</td>
-      <td>{latest?.run_id}</td>
-      <td>{latest && evidence(latest)}</td>
-      <td>{<Stamp ms={latest?.observed_at_ms ?? null} />}</td>
-      <td>{<Stamp ms={check.last_success_at_ms} />}</td>
-      <td>{<Stamp ms={check.report_due_at_ms} />}</td>
-      <td>{<Stamp ms={check.success_due_at_ms} />}</td>
+      <td data-label="Outcome">
+        <span class="pill" data-tone={tone}>
+          {outcome ?? (
+            <span>
+              No <span>current </span>result
+            </span>
+          )}
+        </span>
+      </td>
+      <td data-label="Latest run">{latest?.run_id}</td>
+      <td data-label="Evidence">{latest && reportEvidence(latest)}</td>
+      {timestamps.map(([label, read]) => (
+        <td key={label} data-label={label}>
+          <Stamp ms={read(check)} />
+        </td>
+      ))}
     </tr>
   );
 }
@@ -99,7 +91,10 @@ export function initSources(doc: Document = document, fetchFn: FetchPage = fetch
       if (!rows) continue;
       groups.push(
         <section key={source.id} data-source={source.id}>
-          <h2 data-owner={"source:" + source.id}>{source.id}</h2>
+          <h2 data-owner={"source:" + source.id}>
+            {source.id}
+            <Icon path={sourceIcon} />
+          </h2>
           {rows.length ? (
             <>
               <div data-owner={"delivery:" + source.id}>
@@ -114,16 +109,7 @@ export function initSources(doc: Document = document, fetchFn: FetchPage = fetch
                 expanded={expanded}
                 refresh={render}
                 focus={"source:" + source.id}
-                columns={[
-                  "Check",
-                  "Outcome",
-                  "Latest run",
-                  "Evidence",
-                  "Observed",
-                  "Last success",
-                  "Report due",
-                  "Success due",
-                ]}
+                columns={columns}
               />
             </>
           ) : (
@@ -140,6 +126,7 @@ export function initSources(doc: Document = document, fetchFn: FetchPage = fetch
       if (left) scroll.set(section.dataset.source!, left);
     }
     if (!mounted) {
+      host.before(toolbar);
       host.replaceChildren();
       mounted = true;
     }
@@ -173,9 +160,10 @@ export function initSources(doc: Document = document, fetchFn: FetchPage = fetch
       const body = await load("/api/v1/sources", isSources);
       await beforeCommit(signal);
       signal.throwIfAborted();
-      if (!sources) host.before(toolbar);
       sources = body.sources;
       render();
+      const checks = sources.reduce((sum, source) => sum + source.checks.length, 0);
+      pageTitle(doc, countLabel(sources.length, "reporting source") + " · " + countLabel(checks, "expected check"));
     },
     unauthorized() {
       sources = undefined;

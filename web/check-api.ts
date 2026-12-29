@@ -5,8 +5,12 @@ export function readSummary(load: Load) {
   return load("/api/v1/status?view=summary", isStatus);
 }
 
-function historyPath(detail: string) {
-  return detail + "/history?limit=" + HISTORY_PAGE_SIZE;
+function historyPath(detail: string, limit = HISTORY_PAGE_SIZE) {
+  return detail + "/history?limit=" + limit;
+}
+
+export function readTrend(load: Load, id: string, limit: number) {
+  return load(historyPath(checkPath(id), limit), historyFor(id));
 }
 
 function checkPath(id: string) {

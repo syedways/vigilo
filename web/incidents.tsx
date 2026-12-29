@@ -1,9 +1,10 @@
 /** @jsxRuntime classic */
 /** @jsx h */
 /** @jsxFrag Fragment */
-import { rememberSelection, rememberView } from "./selection";
-import { localizeTimes, relative, time } from "./time";
-import { DataTable, limitList } from "./controls";
+import { inspectedRows, rememberView } from "./selection";
+import { pageTitle } from "./shell";
+import { absolute, localizeTimes, relative, time } from "./time";
+import { DataTable, limitList, rowToggle, sourceLink } from "./controls";
 import { Fragment, h } from "./dom";
 import { startAfterPress, startLive } from "./live";
 import type { FetchPage } from "./connection";
@@ -26,7 +27,7 @@ import {
 
 function statePill(state: Incident["state"]) {
   return (
-    <span class="pill" data-tone={state === "firing" ? "bad" : "ok"}>
+    <span class="pill rounded-full" data-tone={state === "firing" ? "bad" : "ok"}>
       {label(state)}
     </span>
   );
@@ -50,7 +51,7 @@ function incidentDates(item: Incident) {
   return Array.from(dates, ([at, keys]) => (
     <div>
       <dt>{keys.map(label).join(" · ")}</dt>
-      <dd data-field={keys[0]}>{time(at)}</dd>
+      <dd data-field={keys[0]}>{absolute(at, "incident-" + keys[0])}</dd>
     </div>
   ));
 }
@@ -89,8 +90,12 @@ function evidence(item: Evidence) {
   const detail = probeDetail(item);
   return (
     <>
-      {item.reason && <strong data-field="reason">{reasonLabel(item.reason)}</strong>}
-      {item.status_code && (item.reason ? " HTTP " : "HTTP ") + item.status_code}
+      {item.reason && (
+        <strong class="mr-1.5" data-field="reason">
+          {reasonLabel(item.reason)}
+        </strong>
+      )}
+      {item.status_code && <code class="response">{(item.reason ? " HTTP " : "HTTP ") + item.status_code}</code>}
       {detail && <div data-field="detail">{detail}</div>}
       {notes(item)}
     </>
@@ -116,8 +121,11 @@ function incidentDiagnostic({ item, transitions }: Detail) {
   )
     return null;
   return (
-    <div data-owner={"diagnostic:" + item.id + ":" + item.last_evidence_at_ms}>
-      {!countsShown && <p>{counters(item)}</p>}
+    <div
+      class="diagnostic mt-4 rounded-[.6rem] bg-subtle p-3.5"
+      data-owner={"diagnostic:" + item.id + ":" + item.last_evidence_at_ms}>
+      {!countsShown && <p class="mb-2 font-sans text-label text-muted">Consecutive results · {counters(item)}</p>}
+      {item.reason && <p class="mb-2 font-sans text-label text-muted">Failure evidence</p>}
       {evidence(item)}
     </div>
   );
@@ -158,13 +166,14 @@ function result(item: Result) {
 }
 
 function actionStatus(item: Action) {
+  const id = ("automation" in item ? "automation-" : "notification-") + item.id;
   return (
     <>
       <strong>{label(item.status)}</strong>
       {item.suppression_reason && " (" + label(item.suppression_reason) + ")"}
       <div class="card-label">
-        Created {time(item.created_at_ms)}
-        {item.completed_at_ms != null && <> Completed {time(item.completed_at_ms)}</>}
+        <div>Created {absolute(item.created_at_ms, "created-" + id)}</div>
+        {item.completed_at_ms != null && <div>Completed {absolute(item.completed_at_ms, "completed-" + id)}</div>}
       </div>
     </>
   );
@@ -196,7 +205,7 @@ export function initIncidents(doc: Document = document, fetchFn: FetchPage = fet
   let params = new URL(win.location.href).searchParams;
   let pinned = Number(host.getAttribute("data-vigilo-incidents"));
   let signature = "";
-  let focusAfterNavigation = params.has("incident") ? "incident-detail" : "";
+  let focusAfterNavigation = "";
   const expanded = new Map<number, { count: number; controller: AbortController; panel: Element }>();
 
   let blocked = false;
@@ -245,28 +254,32 @@ export function initIncidents(doc: Document = document, fetchFn: FetchPage = fet
       const rows = await readAttempts(live.loader(controller.signal), n);
       await live.beforeCommit(controller.signal);
       if (controller.signal.aborted) return;
-      const selection = rememberSelection(panel);
+      const restore = rememberView(panel, "#attempts-" + n.id);
       panel.replaceChildren(
         <DataTable columns={["Attempt", "Time", "Duration", "Outcome", "HTTP status", "Detail"]}>
           {rows.map((a) => {
+            const owner = "attempt:" + n.id + ":" + a.attempt_number;
             const detail = a.status_code !== null && a.detail === "HTTP " + a.status_code ? null : a.detail;
             return (
-              <tr data-owner={"attempt:" + n.id + ":" + a.attempt_number} data-version={a.id}>
-                <td>{"#" + a.attempt_number}</td>
-                <td>{time(a.attempted_at_ms)}</td>
-                <td>{a.duration_ms + "ms"}</td>
-                <td>
+              <tr data-owner={owner} data-version={a.id}>
+                <td data-label="Attempt">
+                  {"#" + a.attempt_number}
+                  <button {...rowToggle(owner + ":" + a.id, "attempt " + a.attempt_number)} />
+                </td>
+                <td data-label="Time">{time(a.attempted_at_ms)}</td>
+                <td data-label="Duration">{a.duration_ms + " ms"}</td>
+                <td data-label="Outcome">
                   {a.outcome}
                   {detail && a.error_code && <small> {a.error_code}</small>}
                 </td>
-                <td>{a.status_code ?? "—"}</td>
-                <td>{detail ?? a.error_code ?? "—"}</td>
+                <td data-label="HTTP status">{a.status_code ?? "—"}</td>
+                <td data-label="Detail">{detail ?? a.error_code ?? "—"}</td>
               </tr>
             );
           })}
         </DataTable>,
       );
-      selection?.();
+      restore();
     } catch {
       await live?.beforeCommit(controller.signal);
       if (controller.signal.aborted) return;
@@ -327,7 +340,8 @@ export function initIncidents(doc: Document = document, fetchFn: FetchPage = fet
   }
 
   const loading = (
-    <div class="skeleton" role="status" aria-label="Loading incidents">
+    <div class="skeleton" role="status">
+      Loading incidents…
       <div />
       <div />
       <div />
@@ -344,6 +358,7 @@ export function initIncidents(doc: Document = document, fetchFn: FetchPage = fet
     stateInput.value = params.get("state") ?? "";
     pinned = 0;
     signature = "";
+    pageTitle(doc, "Incident history and actions");
     host.replaceChildren(loading);
     closeAttempts();
     focusAfterNavigation = focus;
@@ -368,7 +383,7 @@ export function initIncidents(doc: Document = document, fetchFn: FetchPage = fet
   }
 
   function historySection(title: string, key: string, next: string | null, rows: JSX.Element[]) {
-    if (!rows.length && !params.has(key)) return null;
+    if (!rows.length && !params.has(key)) return title === "transitions" ? <p>No transitions recorded.</p> : null;
     const page = (cursor: string | null) => {
       const copy = new URLSearchParams(params);
       copy.set("incident", String(pinned));
@@ -391,7 +406,7 @@ export function initIncidents(doc: Document = document, fetchFn: FetchPage = fet
         )}
         {title === "transitions" ? (
           rows.length > 0 && (
-            <ol class="timeline" data-list={title}>
+            <ol class="timeline mt-4 list-none border-t border-hair pt-2 pl-2" data-list={title}>
               {rows}
             </ol>
           )
@@ -402,25 +417,21 @@ export function initIncidents(doc: Document = document, fetchFn: FetchPage = fet
     );
   }
 
-  function historyRows(detail: Detail) {
-    const { item, transitions, notifications, automations } = detail;
+  function incidentFacts(detail: Detail) {
+    const { item } = detail;
     return (
-      <section
-        data-parent={parentKey(item)}
-        data-owner={"detail:" + item.id}
-        class="check-detail"
-        aria-labelledby="incident-detail">
+      <div class="incident-facts panel wide:col-start-2 wide:row-start-1">
         <div class="detail-header">
           <h2 id="incident-detail" tabindex="-1">
             {incidentTitle(item)}
           </h2>
           {statePill(item.state)}
         </div>
-        <p class="detail-id">
+        <p class="detail-id mt-1.5">
           <a id={"incident-check-" + item.id} href={"/checks?q=" + encodeURIComponent(item.check_id)}>
             Find check <code>{item.check_id}</code>
           </a>{" "}
-          <span>Source {item.source}</span>
+          <span>Source {sourceLink(item.source, "incident-source-" + item.id)}</span>
         </p>
         <dl class="detail-grid">
           {incidentDates(item)}
@@ -432,17 +443,25 @@ export function initIncidents(doc: Document = document, fetchFn: FetchPage = fet
           </div>
         </dl>
         {incidentDiagnostic(detail)}
+      </div>
+    );
+  }
+
+  function incidentEvents(detail: Detail) {
+    const { transitions, notifications, automations } = detail;
+    return (
+      <div class="panel">
         {historySection(
           "transitions",
           "transition_cursor",
           detail.nextTransitions,
           transitions.toReversed().map((step) => (
-            <li data-owner={"transition:" + step.id}>
-              <strong>
+            <li class="relative py-3 pl-6.5 phone:pl-5" data-owner={"transition:" + step.id} data-state={step.to_state}>
+              <strong class="mr-2.5 text-[1.07rem]">
                 {label(step.from_state)} → {label(step.to_state)}
               </strong>{" "}
-              {time(step.occurred_at_ms)}
-              <div>{counters(step)}</div>
+              {absolute(step.occurred_at_ms, "transition-" + step.id)}
+              <div class="mt-1 mb-2 text-label text-soft">{counters(step)}</div>
               {evidence(step)}
             </li>
           )),
@@ -461,7 +480,7 @@ export function initIncidents(doc: Document = document, fetchFn: FetchPage = fet
                 <strong>{n.destination}</strong> <span>{label(n.destination_kind)}</span>{" "}
                 <span>{label(n.event_kind)}</span> {actionStatus(n)}
               </div>
-              {n.next_attempt_at_ms != null && <div>Next attempt {time(n.next_attempt_at_ms)}</div>}
+              {n.next_attempt_at_ms != null && <div>Next attempt {absolute(n.next_attempt_at_ms, "next-" + n.id)}</div>}
               <div data-owner={"result:" + n.id + ":" + n.attempt_count}>
                 {httpResult(n.last_status_code, n.last_error)}
               </div>
@@ -479,11 +498,25 @@ export function initIncidents(doc: Document = document, fetchFn: FetchPage = fet
               class="event"
               data-attention={["failed", "uncertain", "abandoned"].includes(a.status)}>
               <strong>{a.automation}</strong> <span>{label(a.kind)}</span> {actionStatus(a)}
-              {a.attempted_at_ms != null && <div>Attempted {time(a.attempted_at_ms)}</div>}
+              {a.attempted_at_ms != null && <div>Attempted {absolute(a.attempted_at_ms, "attempted-" + a.id)}</div>}
               {result(a)}
             </article>
           )),
         )}
+      </div>
+    );
+  }
+
+  function historyRows(detail: Detail) {
+    const { item } = detail;
+    return (
+      <section
+        data-parent={parentKey(item)}
+        data-owner={"detail:" + item.id}
+        class="check-detail stack items-start"
+        aria-labelledby="incident-detail">
+        {incidentFacts(detail)}
+        {incidentEvents(detail)}
       </section>
     );
   }
@@ -494,19 +527,21 @@ export function initIncidents(doc: Document = document, fetchFn: FetchPage = fet
     const state = params.get("state");
     const cursor = params.get("cursor");
     const actions = new Map(summaries.map(({ incident_id, counts }) => [incident_id, actionSummary(counts)]));
+    const selected = params.has("incident") && detail?.item;
     const active = doc.activeElement;
     const restore = rememberView(host, "#incident-list");
     // Browsers reset scroll offsets when the open panels are reparented.
     const offsets = Array.from(host.querySelectorAll("[id^=history-]"), (el) => [el, el.scrollLeft] as const);
-    const focusId = active && host.contains(active) ? active.getAttribute("id") : null;
-    // Retain only disclosures that were visible before this poll. Respect “Show less”.
-    const visible = new Set(
-      Array.from(host.querySelectorAll("details[open] > summary, [aria-expanded=true][id^=attempts-], [aria-current]"))
-        .filter((node) => !node.closest("[hidden]"))
-        .map((node) => node.id),
+    pageTitle(
+      doc,
+      selected ? selected.check_name + " · " + label(selected.state) : "Incident history and actions",
+      selected
+        ? { title: "Incident #" + selected.id, back: "/incidents" + query({ state, check, cursor }) }
+        : undefined,
     );
-    if (focusId) visible.add(focusId);
-    if (focusAfterNavigation) visible.add("incident-" + pinned);
+    const focusId = active && host.contains(active) ? active.getAttribute("id") : null;
+    const visible = inspectedRows(host);
+    if (focusAfterNavigation) visible.add("incident:" + pinned);
     if (active && active !== doc.body) focusAfterNavigation = "";
     host.replaceChildren(
       <>
@@ -515,10 +550,18 @@ export function initIncidents(doc: Document = document, fetchFn: FetchPage = fet
             <strong>Dry-run mode</strong> Notifications and automations are recorded only.
           </p>
         )}
+        {selected && historyRows(detail)}
         <div id="incident-list" tabindex="-1">
+          {(state || cursor) && <h2>Incident history</h2>}
           {cursor && link(query({ check, state }), "Latest incidents", "latest")}
           {!actions.size &&
-            (detail ? <p>No incidents on this page.</p> : <p>No {cursor && "older "}incidents recorded.</p>)}
+            (detail || cursor ? (
+              <p>No incidents on this page.</p>
+            ) : check || state ? (
+              <p>No incidents match the active filters.</p>
+            ) : (
+              <p>No incidents recorded.</p>
+            ))}
           {lists.map(({ filter, incidents, next_cursor }) => {
             const title = filter ? label(filter).toLowerCase() + " incidents" : "incidents";
             return (
@@ -530,9 +573,9 @@ export function initIncidents(doc: Document = document, fetchFn: FetchPage = fet
                       <article
                         data-owner={"incident:" + i.id}
                         data-parent={parentKey(i)}
-                        class="event"
+                        class="event incident-row"
                         data-attention={i.state === "firing" || actions.get(i.id)?.attention}>
-                        <div class="history-header">
+                        <div class="history-header justify-start">
                           {link(
                             query({ state, check, cursor, incident: i.id }),
                             incidentTitle(i),
@@ -543,19 +586,38 @@ export function initIncidents(doc: Document = document, fetchFn: FetchPage = fet
                           {!filter && statePill(i.state)}
                         </div>
                         <div data-owner={"evidence:" + i.id + ":" + i.last_evidence_at_ms}>
-                          <span data-field="reason">{reasonLabel(i.reason)}</span>
+                          {i.status_code && <code class="response">HTTP {i.status_code}</code>}
+                          <span class="text-label text-muted" data-field="reason">
+                            {reasonLabel(i.reason)}
+                          </span>
                           {notes(i)}
-                          <div>{actions.get(i.id)?.label}</div>
+                          <span class="action-count" data-attention={actions.get(i.id)?.attention}>
+                            {actions.get(i.id)?.label}
+                          </span>
                         </div>
-                        <div class="card-label">
-                          <div>Opened {relative(i.opened_at_ms, "opened-" + i.id)}</div>
+                        <div class="card-label gap-y-1">
+                          <div class={i.recovered_at_ms == null ? undefined : "also-opened"}>
+                            Opened {relative(i.opened_at_ms, "opened-" + i.id)}
+                          </div>
                           {i.recovered_at_ms != null && (
-                            <div>Recovered {relative(i.recovered_at_ms, "recovered-" + i.id)}</div>
+                            <>
+                              <div>Duration {elapsed(i.opened_at_ms, i.recovered_at_ms)}</div>
+                              <div>
+                                <span>Recovered </span>
+                                {relative(i.recovered_at_ms, "recovered-" + i.id)}
+                              </div>
+                            </>
                           )}
                           {i.next_reminder_at_ms != null && (
-                            <div>Next reminder {relative(i.next_reminder_at_ms, "next_reminder-" + i.id)}</div>
+                            <div class="reminder">
+                              Next reminder {relative(i.next_reminder_at_ms, "next_reminder-" + i.id)}
+                            </div>
                           )}
                         </div>
+                        <small class="col-span-full">
+                          Check {i.check_id} · Source {i.source}
+                        </small>
+                        <button {...rowToggle(parentKey(i), incidentTitle(i))} id={"incident-fields-" + i.id} />
                       </article>
                     ))}
                   </div>
@@ -570,7 +632,7 @@ export function initIncidents(doc: Document = document, fetchFn: FetchPage = fet
             );
           })}
         </div>
-        {detail && historyRows(detail)}
+        {!selected && detail && historyRows(detail)}
         {silences.length > 0 && <h2>Maintenance silences</h2>}
         <div data-list="silences">
           {silences.map((s) => (
@@ -579,8 +641,8 @@ export function initIncidents(doc: Document = document, fetchFn: FetchPage = fet
                 {s.id} {s.active ? "Active" : s.expired ? "Expired" : "Scheduled"}
               </strong>
               <div>
-                {s.starts_at_ms != null ? <>{time(s.starts_at_ms)} to </> : "Until "}
-                {time(s.ends_at_ms)}
+                {s.starts_at_ms != null ? <>{absolute(s.starts_at_ms, "starts-" + s.id)} to </> : "Until "}
+                {absolute(s.ends_at_ms, "ends-" + s.id)}
               </div>
               {!s.checks.length && !s.groups.length && "All checks"}
               {s.checks.length > 0 && <div>Checks {s.checks.join(", ")}</div>}
@@ -593,7 +655,7 @@ export function initIncidents(doc: Document = document, fetchFn: FetchPage = fet
     );
     for (const list of host.querySelectorAll<HTMLElement>("[data-list]")) {
       const key = list.dataset.list!;
-      limitList(list, expandedLists, key, key === "transitions", visible);
+      limitList(list, expandedLists, key, visible, key === "transitions");
     }
     for (const [el, x] of offsets) el.scrollLeft = x;
     const retry =
@@ -626,7 +688,7 @@ export function initIncidents(doc: Document = document, fetchFn: FetchPage = fet
     unauthorized() {
       closeAttempts();
       signature = "";
-      main.replaceChildren(<h1>Incidents</h1>);
+      main.replaceChildren();
     },
     async update(load, signal, beforeCommit) {
       if (retry.isConnected) retry.replaceWith(loading);

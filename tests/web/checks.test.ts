@@ -45,6 +45,59 @@ function historyPage(samples: unknown[] = [], next_cursor: string | null = null,
 }
 
 describe("Checks dashboard", () => {
+  it.each(["checks", "overview"] as const)("keeps expanded fields and keyboard focus across %s group changes", async page => {
+    using ui = createDomHarness(page);
+    const check: CheckInfo = { ...tcp("db", "Archive"), link: "https://example.com/db" };
+    const other = tcp("replica", "Archive");
+    const live = ui.start(async path => {
+      if (path === readinessPath) return forbidden();
+      return path === overviewPath ? jsonResponse(emptyIncidents) : status([check, other]);
+    });
+    const toggle = () => ui.get<HTMLButtonElement>('[data-check-id="db"] .row-toggle');
+    await live.refresh();
+    expect(toggle().getAttribute("aria-label")).toBe("Details for Archive (db)");
+    expect(ui.get('[data-check-id="db"] .check-id').textContent).toBe("db");
+    expect(ui.get('[data-check-id="replica"] a').getAttribute("aria-label")).toBe("Archive (replica)");
+    toggle().focus();
+    toggle().click();
+    expect(window.location.search).toBe("");
+    expect(toggle().getAttribute("aria-expanded")).toBe("true");
+    check.latest = timeout(8);
+    await live.refresh();
+    expect(document.activeElement).toBe(toggle());
+    expect(toggle().getAttribute("aria-expanded")).toBe("true");
+    expect(ui.get('[data-check-id="replica"] .row-toggle').getAttribute("aria-expanded")).toBe("false");
+    expect(ui.get('[data-check-id="db"] td[data-label="Type"]').textContent).toBe("TCP");
+    expect(ui.get('[data-check-id="db"] [data-check-ext] a').getAttribute("href")).toBe(check.link);
+    toggle().click();
+    check.latest = timeout(9);
+    await live.refresh();
+    expect(toggle().getAttribute("aria-expanded")).toBe("false");
+  });
+
+  it("preserves a selection in the server target link when a check has the same name", async () => {
+    using ui = createDomHarness("checks");
+    ui.get(".table-scroll").innerHTML =
+      '<table><tbody><tr data-owner="check:a"><th><a>Open target</a> <a data-field="target" data-check-ext>Open target</a></th></tr></tbody></table>';
+    const selection = ui.selectText(ui.get("[data-check-ext]"), 5, 11);
+    const live = ui.start(async () => status([{ ...tcp("a", "Open target"), link: "https://example.com" }]));
+    await live.refresh();
+    expect(selection.toString()).toBe("target");
+    expect(ui.get("[data-check-ext] a").contains(selection.anchorNode)).toBe(true);
+  });
+
+  it("moves focus to main if the last server-rendered check disappears during hydration", async () => {
+    using ui = createDomHarness("checks");
+    ui.main.tabIndex = -1;
+    ui.get(".table-scroll").innerHTML =
+      '<table><tbody><tr data-owner="check:api" data-check-id="api"><th><a href="/checks?check=api">API</a></th></tr></tbody></table>';
+    ui.get("th a").focus();
+    const live = ui.start(async () => status([]));
+    await live.refresh();
+    expect(ui.get("#check-search").closest("[hidden]")).not.toBeNull();
+    expect(document.activeElement).toBe(ui.main);
+  });
+
   it("keeps a pressed check link through recovery until native activation", async () => {
     using ui = createDomHarness("checks", "http://localhost/checks");
     const check = tcp("a", "First");
@@ -271,7 +324,9 @@ describe("Checks dashboard", () => {
     const panel = ui.get(".check-detail");
     const duration = initial === "agent" ? "—" : "0 ms";
     expect(ui.get('[data-check-id="contact"] [data-field="duration"]').textContent).toBe(duration);
-    expect(ui.get("[data-vigilo-history] tbody td:nth-child(6)").textContent).toBe(duration);
+    const history = ui.main.querySelector('[data-vigilo-history] tbody [data-field="duration"]');
+    if (initial === "agent") expect(history).toBeNull();
+    else expect(history?.textContent).toBe(duration);
     const summary = ui.get(".avail-bar").getAttribute("aria-label");
     expect(summary).toContain("Timed out");
     if (initial === "agent") {
@@ -602,14 +657,14 @@ describe("Checks dashboard", () => {
     expect(link.textContent).toBe("Edge");
     second.name = first.name;
     await live.refresh();
-    expect(link.textContent).toBe("Edge (edge-a)");
-    expect(ui.get('[data-check-id="edge-b"] th > a').textContent).toBe("Edge (edge-b)");
-    expect(ui.get('[data-check-id="edge-c"] th > a').textContent).toBe("Edge (edge-b) (edge-c)");
-    expect(ui.get('[data-check-id="edge-d"] th > a').textContent).toBe("Edge \t (edge-a) (edge-d)");
+    expect(link.getAttribute("aria-label")).toBe("Edge (edge-a)");
+    expect(ui.get('[data-check-id="edge-b"] th > a').getAttribute("aria-label")).toBe("Edge (edge-b)");
+    expect(ui.get('[data-check-id="edge-c"] th > a').getAttribute("aria-label")).toBe("Edge (edge-b) (edge-c)");
+    expect(ui.get('[data-check-id="edge-d"] th > a').getAttribute("aria-label")).toBe("Edge \t (edge-a) (edge-d)");
     expect(document.activeElement).toBe(link);
     ui.triggerPopState("/checks?q=edge-a");
     expect(ui.main.querySelector('[data-check-id="edge-b"]')).toBeNull();
-    expect(link.textContent).toBe("Edge (edge-a)");
+    expect(link.getAttribute("aria-label")).toBe("Edge (edge-a)");
     second.name = "Backup";
     await live.refresh();
     expect(ui.get('[data-check-id="edge-a"] th > a')).toBe(link);
@@ -758,9 +813,14 @@ describe("Checks dashboard", () => {
     expect(external.isConnected).toBe(true);
     expect(window.location.search).toBe("?group=group%3AWeb");
     external.focus();
+    const selection = ui.selectText(ui.get('[data-check-id="a"] a'), 1, 4);
     checks.reverse();
     await live.refresh();
     expect(document.activeElement).toBe(ui.main.querySelector("[data-check-ext] a"));
+    expect(selection.toString()).toBe("irs");
+    expect(ui.get('[data-check-id="a"] a').contains(selection.anchorNode)).toBe(true);
+    selection.removeAllRanges();
+    expect(ui.get('[data-check-id="a"] .row-toggle').getAttribute("aria-expanded")).toBe("true");
     const search = ui.main.querySelector("#check-search");
     ui.triggerPopState("/checks?group=group%3AWeb#check-search");
     expect(ui.main.querySelector("#check-search")).toBe(search);
@@ -1083,7 +1143,7 @@ describe("Checks dashboard", () => {
     denied = true;
     await live.refresh();
     expect(ui.live.textContent).toContain("Sign in required");
-    expect(ui.main.textContent).toBe("Checks");
+    expect(ui.main.childNodes).toHaveLength(0);
   });
 
   it("validates labels and links in both summaries and details", () => {
@@ -1284,11 +1344,12 @@ describe("Checks dashboard", () => {
       ...reportedSettings, id: "backup", name: "backup", group: null, link: null, kind: "reported",
       source: "storage", interval_ms: 60_000, stale: true, latest,
     };
+    const probe = { ...tcp("db"), latest: timeout(now) };
     let history: Sample[] = [latest];
     let mismatch: Record<string, unknown> = {};
     const live = ui.start(async (input) => {
       const path = new URL(input, window.location.href).pathname;
-      if (input === statusPath) return status([check], now, { ...server, started_at_ms: now, uptime_ms: 0 });
+      if (input === statusPath) return status([check, probe], now, { ...server, started_at_ms: now, uptime_ms: 0 });
       if (path === "/api/v1/checks/backup") return jsonResponse({ ...check, ...mismatch });
       if (path === "/api/v1/checks/backup/history") return historyPage(history.map(s => ({ ...s, id: s.checked_at_ms })));
       return new Response(null, { status: 404 });
@@ -1303,9 +1364,16 @@ describe("Checks dashboard", () => {
     }
     expect(panel.querySelector("svg.chart-svg")).toBeNull();
     expect(panel.querySelector("svg.avail-svg")).not.toBeNull();
+    expect(panel.querySelector("details.chart-alt")?.textContent).toContain("Job failed: 1");
+    expect(panel.querySelector('[data-field="Run ID"]')?.textContent).toBe("1");
+    expect(panel.querySelector('[data-focus="source"]')?.getAttribute("href")).toBe("/sources?q=storage");
+    expect([...panel.querySelectorAll("thead th")].map(cell => cell.textContent)).toEqual(["Time", "Result", "Reason", "Run ID", "Evidence", "Detail"]);
     expect(panel.querySelector(".detail-grid")?.textContent).not.toContain("Duration");
     expect(panel.querySelector("tbody")?.textContent).not.toContain("0 ms");
-    expect(ui.main.querySelector('tr[data-check-id="backup"]')?.textContent).not.toContain("0 ms");
+    const row = ui.get('tr[data-check-id="backup"]');
+    ui.get(".row-toggle", row).click();
+    expect(ui.get('[data-label="Source"]', row).textContent).toBe("storage");
+    expect(row.textContent).not.toContain("0 ms");
 
     for (mismatch of [
       { source: "other" }, { depends_on: ["unknown"] }, { name: "other" }, { group: "other" }, { link: "https://other.example/" },
@@ -1649,7 +1717,9 @@ describe("Checks dashboard", () => {
     for (const latest of [up, down]) {
       check.latest = latest;
       await live.refresh();
-      expect(selection.toString()).toBe("Shared name (a)");
+      expect(selection.toString()).toBe("Shared name");
+      expect(link().getAttribute("aria-label")).toBe("Shared name (a)");
+      expect(link().nextElementSibling?.textContent).toBe("a");
       expect(link().contains(selection.anchorNode)).toBe(true);
     }
     for (const index of [0, 1, 2, 3]) {

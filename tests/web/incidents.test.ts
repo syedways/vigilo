@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { describe, expect, it, mock, onTestFinished, setSystemTime } from "bun:test";
 import { isIncident } from "../../web/incident";
-import { localTime } from "../../web/time";
+import { localTime, shortTime } from "../../web/time";
 import {
   automation,
   clickAndWait,
@@ -132,11 +132,13 @@ describe("Incidents dashboard", () => {
     const dates = () => Array.from(ui.main.querySelectorAll(".detail-grid time"), stamp => stamp.getAttribute("datetime"));
     expect(dates()).toEqual(["1970-01-01T00:00:01.000Z", "1970-01-01T00:00:02.000Z"]);
     expect(ui.get(".detail-grid").textContent).toContain("Recovered · Last success · Last evidence");
-    expect(ui.get('[data-owner^="diagnostic:"] p').textContent).toBe("2 successes");
+    expect(ui.get('[data-owner^="diagnostic:"] p').textContent).toBe("Consecutive results · 2 successes");
+    ui.get("#incident-recovered").click();
     item.last_success_at_ms = 1500;
     await live.refresh();
     expect(ui.get('[data-field="last_success"] time').getAttribute("datetime")).toBe("1970-01-01T00:00:01.500Z");
     expect(ui.get(".detail-grid").textContent).toContain("Recovered · Last evidence");
+    expect(ui.get('[data-field="recovered"] details[open] small').textContent).toBe(localTime(2000));
   });
 
   it("uses the recovery timeline for matching evidence and preserves a different last failure", async () => {
@@ -163,6 +165,7 @@ describe("Incidents dashboard", () => {
     }));
     await live.refresh();
     expect(ui.get(".timeline").textContent).toMatch(/Unexpected response HTTP 503.*2 successes.*HTTP 200/s);
+    expect(ui.get(".timeline").textContent).not.toContain("server");
     expect(ui.get(".check-detail").textContent.match(/503/g)).toHaveLength(1);
     expect(ui.get(".check-detail").textContent.match(/2 successes/g)).toHaveLength(1);
     item.detail = "gateway refused the request";
@@ -309,6 +312,9 @@ describe("Incidents dashboard", () => {
     expect(requests.at(-1)).toBe("/api/v1/incidents?state=firing");
     expect(requests).toContain("/api/v1/action-summaries?incidents=2%2C4");
     expect(ui.main.querySelectorAll("#incident-4")).toHaveLength(1);
+    const fields = () => ui.get<HTMLButtonElement>("#incident-fields-2");
+    fields().click();
+    expect(fields().getAttribute("aria-expanded")).toBe("true");
     const opened = () => ui.get("#opened-2");
     opened().focus();
     opened().click();
@@ -318,6 +324,7 @@ describe("Incidents dashboard", () => {
     await live.refresh();
     expect(opened().closest("details")?.open).toBe(true);
     expect(document.activeElement).toBe(opened());
+    expect(fields().getAttribute("aria-expanded")).toBe("true");
     opened().click();
     expectDetail(2);
 
@@ -364,9 +371,14 @@ describe("Incidents dashboard", () => {
     for (const part of ["Dry-run mode", "future_code", "private evidence", "2 failed, 1 automation ok",
       "Suppressed by router", "Silenced by deploy", "Planned window", "Next reminder",
       "Uncertain", "Suppressed", "Dry run", "Succeeded"]) expect(text).toContain(part);
+    expect(ui.get('[data-list="silences"] time').textContent).toBe(shortTime(0));
     expect(text).toContain(localTime(0) + " to ");
-    expect(text).toContain("Until " + localTime(now));
-    expect(ui.get(".timeline time").textContent).toBe(localTime(now - 500));
+    expect(text).toContain("Until " + shortTime(now));
+    expect(ui.get(".timeline time").textContent).toBe(shortTime(now - 500));
+    const stamp = ui.get<HTMLDetailsElement>(".timeline .stamp");
+    stamp.querySelector("summary")!.click();
+    expect(stamp.open).toBe(true);
+    expect(stamp.querySelector("small")?.textContent).toBe(localTime(now - 500));
     expect(ui.get(".timeline").textContent).toMatch(/Unknown → Pending.*Pending → Open/s);
     expect(ui.main.querySelector("script")).toBeNull();
   });
@@ -402,7 +414,7 @@ describe("Incidents dashboard", () => {
     expect(document.activeElement).toBe(ui.main.querySelector("#attempts-7"));
     expectInterruptedAttempt(ui.main);
     const attemptTime = ui.main.querySelector(`time[datetime="${new Date(now + 100).toISOString()}"]`);
-    expect(attemptTime?.textContent).toBe(localTime(now + 100));
+    expect(attemptTime?.textContent).toBe(shortTime(now + 100));
     const failed = ui.get('[data-owner="attempt:7:2"]');
     expect(Array.from(failed.children, cell => cell.textContent).slice(-3)).toEqual(["retryable_error", "502", "http_status"]);
     expect(requests.slice(beforeExpand)).toEqual(["/api/v1/notifications/7/attempts"]);
@@ -496,7 +508,7 @@ describe("Incidents dashboard", () => {
     ui.get("form").dispatchEvent(new Event("submit", { cancelable: true }));
     await nextTurn();
     expect(window.location.href).toContain("state=recovered&check=backup");
-    expect(ui.main.textContent).toContain("No incidents recorded.");
+    expect(ui.main.textContent).toContain("No incidents match the active filters.");
   });
 
   it("protects paused navigation during interruptions, retries and access loss", async () => {
@@ -568,7 +580,7 @@ describe("Incidents dashboard", () => {
     expect(ui.announce.textContent).toBe("Live updates resumed.");
     summary.mockImplementationOnce(forbidden);
     await live.refresh();
-    expect(ui.main.textContent).toBe("Incidents");
+    expect(ui.main.textContent).toBe("");
     expect(ui.live.textContent).toContain("Sign in required");
     const count = requests.length;
     await live.refresh();
@@ -692,8 +704,8 @@ describe("Incidents dashboard", () => {
     }));
     await nextTurn();
     expect(reads).toBe(2);
-    expect(ui.main.textContent).toContain("Next reminder" + localTime(3000));
-    expect(ui.main.textContent).not.toContain("Next reminder" + localTime(2000));
+    expect(ui.main.textContent).toContain("Next reminder" + shortTime(3000));
+    expect(ui.main.textContent).not.toContain("Next reminder" + shortTime(2000));
     await live.refresh();
     expect(reads).toBe(3);
     expect(ui.live.textContent).toContain("Live");
@@ -811,7 +823,7 @@ describe("Incidents dashboard", () => {
     expect(attemptReads).toBe(0);
     await clickAndWait(ui.get("#attempts-9"));
     expect(attemptReads).toBe(1);
-    expect(ui.main.textContent).toBe("Incidents");
+    expect(ui.main.textContent).toBe("");
     expect(ui.live.textContent).toContain("Sign in required");
   });
 
@@ -850,7 +862,7 @@ describe("Incidents dashboard", () => {
     expect(selection.toString()).toBe("");
   });
 
-  it("refreshes paused duration and retains only visible expanded timestamps", async () => {
+  it("refreshes paused duration and keeps inspected incidents visible until Show less", async () => {
     using ui = createDomHarness("incidents", "http://localhost/incidents?incident=4");
     const rows = elevenIncidents();
     onTestFinished(() => setSystemTime());
@@ -878,6 +890,14 @@ describe("Incidents dashboard", () => {
     rows[0]!.check_name = "New name";
     await live.refresh();
     expect(opened().closest("[hidden]")).not.toBeNull();
+
+    const reason = () => ui.get('[data-owner="incident:12"] [data-field="reason"]');
+    const text = reason().textContent.slice(0, 3);
+    const selection = ui.selectText(reason(), 0, 3);
+    rows.unshift(rows.pop()!);
+    await live.refresh();
+    expect(reason().closest("[hidden]")).toBeNull();
+    expect(selection.toString()).toBe(text);
   });
 
   const attempt = { ...result, duration_ms: 0, notification_id: 7, outcome: "interrupted" };
@@ -1083,6 +1103,40 @@ describe("Incidents dashboard", () => {
     await nextTurn();
     expectInterruptedAttempt(host);
     expect(host.textContent).not.toContain("Server attempt");
+  });
+
+  it.each([1, 2])("keeps the selected time only for the same server attempt (initial ID %i)", async id => {
+    using ui = createDomHarness("incidents", "http://localhost/incidents?incident=4");
+    const { host, attempts, start } = serverHistory(ui);
+    const row = get('[data-owner="attempt:7:1"]', host);
+    row.dataset.version = String(id);
+    row.innerHTML = `<td>#1</td><td><time datetime="${new Date(earliest.attempted_at_ms).toISOString()}"></time></td>`;
+    const pending = Promise.withResolvers<Response>();
+    attempts.mockReturnValueOnce(pending.promise);
+    await start().refresh();
+    const selection = ui.selectText(get("time", row), 1, 6);
+    pending.resolve(validAttempts());
+    await nextTurn();
+    const current = get('[data-owner="attempt:7:1"]', host);
+    expect(selection.toString()).toBe(id === earliest.id ? localTime(earliest.attempted_at_ms).slice(1, 6) : "");
+    expect(get(".row-toggle", current).getAttribute("aria-expanded")).toBe(String(id === earliest.id));
+  });
+
+  it.each([1, 2])("keeps focus and expansion only for the same live attempt (new ID %i)", async id => {
+    using ui = createDomHarness("incidents", "http://localhost/incidents?incident=4");
+    const { first, attempts, start } = serverHistory(ui);
+    attempts.mockImplementation(validAttempts);
+    const live = start();
+    await nextTurn();
+    const toggle = () => ui.get('[data-owner="attempt:7:1"] .row-toggle');
+    toggle().click();
+    toggle().focus();
+    attempts.mockImplementation(() => attemptPage([latest, { ...earliest, id }]));
+    first.attempt_count = 2;
+    await live.refresh();
+    await nextTurn();
+    expect(toggle().getAttribute("aria-expanded")).toBe(String(id === earliest.id));
+    expect(document.activeElement).toBe(id === earliest.id ? toggle() : ui.get("#attempts-7"));
   });
 
   it("preserves scroll and removes obsolete attempts immediately on rollback", async () => {

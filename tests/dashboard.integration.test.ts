@@ -352,9 +352,11 @@ describe("Live dashboard integration", () => {
       }
 
       ui.main.innerHTML = mainContent(page.body);
+      const paths: string[] = [];
       const ssrSummary = admin ? ui.get("[data-vigilo-monitor] #monitor-summary").textContent : "";
       if (admin) expect(ssrSummary).toContain("Dry run");
       const handle = ui.start(async path => {
+        paths.push(path);
         const res = await get(path);
         return new Response(res.body, { status: res.status, headers: { "content-type": "application/json" } });
       });
@@ -365,6 +367,7 @@ describe("Live dashboard integration", () => {
         expect(ui.main.querySelector('[data-field="action-mode"]')?.textContent).toBe("Dry run");
         expect(ui.main.querySelector('[data-field="active-probes"]')?.textContent).toBe("1");
       } else {
+        expect(paths).not.toContain(readinessPath);
         expect(ui.main.querySelector("[data-vigilo-monitor]")).toBeNull();
         expect(ui.main.querySelector('[data-check-id="probe"]')).not.toBeNull();
       }

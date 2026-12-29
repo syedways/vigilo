@@ -23,6 +23,9 @@ fn load_assets() -> Result<Assets, error> {
     "app.css",
     "charts.css",
     "metrics.css",
+    "events.css",
+    "inventory.css",
+    "reports.css",
     "app.js",
     "agents.js",
     "sources.js",
@@ -39,6 +42,25 @@ fn load_assets() -> Result<Assets, error> {
       "text/javascript; charset=utf-8"
     }
     let asset = load_asset(f"dist/{file}", content_type)?
+    by_path[f"/assets/{file}"] = asset
+    version = f"{version}:{asset.etag}"
+  }
+  for (file, content_type) in [
+    ("day.webp", "image/webp"),
+    ("night.webp", "image/webp"),
+    ("lake.webp", "image/webp"),
+    ("fav.svg", "image/svg+xml"),
+    ("vigilo-logo-wordmark.svg", "image/svg+xml"),
+    ("vigilo-light-wordmark.svg", "image/svg+xml"),
+    ("DMMono_400Regular.woff2", "font/woff2"),
+    ("DMSans_700Bold.woff2", "font/woff2"),
+    ("Inter_400Regular.woff2", "font/woff2"),
+    ("Inter_700Bold.woff2", "font/woff2"),
+    ("dm-mono-OFL.txt", "text/plain; charset=utf-8"),
+    ("dm-sans-OFL.txt", "text/plain; charset=utf-8"),
+    ("inter-OFL.txt", "text/plain; charset=utf-8"),
+  ] {
+    let asset = load_asset(f"lookout/{file}", content_type)?
     by_path[f"/assets/{file}"] = asset
     version = f"{version}:{asset.etag}"
   }

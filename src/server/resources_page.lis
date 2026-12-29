@@ -7,10 +7,9 @@ import "go:strings"
 import "go:time"
 
 const RESOURCES_CONTENT = "{{define \"content\"}}
-<h1>Resources</h1>
 <div data-vigilo-resources>
 {{if .Selected}}
-  <section class='check-detail' data-owner='detail:{{.Selected}}'>
+  <section class='panel stack resource-detail' data-owner='detail:{{.Selected}}'>
     <div class='history-header'>
       <h2 id='resource-heading' tabindex='-1'>History for {{.Selected}}</h2>
       <a href='/resources' data-focus='close-resource'>All resources</a>

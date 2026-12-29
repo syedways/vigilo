@@ -3,6 +3,7 @@ go = "1.27"
 node = "26.15.0"
 aube = "2.11.3"
 bun = "1.5.0"
+tailwindcss = "4.3.5"
 uv = "0.13.13"
 vacuum = "0.43.0"
 "pypi:schemathesis" = "4.35.2"
@@ -11,6 +12,7 @@ watchexec = "latest"
 
 # formatting/linting
 hk = "2.18.0"
+nixfmt = "1.5.0"
 arbitre = "3.1.0"
 betterleaks = "2.0.3"
 pkl = "0.33.1"
@@ -18,6 +20,8 @@ ruff = "0.17.7"
 taplo = "0.10.0"
 
 [tool_alias]
+nixfmt = "github:NixOS/nixfmt"
+tailwindcss = "aqua:tailwindlabs/tailwindcss"
 arbitre = "packslip:github.com/jdx/arbitre"
 
 [settings]
@@ -84,10 +88,11 @@ root_filter=$(escape_glob "$root")
 
 # watch directories so a rename into place is seen as well as a write.
 exec watchexec --quiet --restart --stop-timeout 10s --wrap-process group \
-  --ignore-nothing --project-origin / --watch src --watch web --watch-non-recursive . \
-  --watch-non-recursive tools --watch-non-recursive "$config_dir" \
+  --ignore-nothing --project-origin / --watch src --watch web --watch assets/lookout \
+  --watch-non-recursive . --watch-non-recursive tools --watch-non-recursive "$config_dir" \
   --filter "$root_filter/src/**/*.lis" --filter "$root_filter/web/**/*.ts" \
   --filter "$root_filter/web/**/*.tsx" --filter "$root_filter/web/**/*.css" \
+  --filter "$root_filter/assets/lookout/**" \
   --filter "$root_filter/tools/build-web.ts" \
   --filter "$root_filter/lisette.toml" --filter "$config_filter" --shell none -- sh -c '
     trap "exit 0" INT TERM
@@ -130,6 +135,8 @@ sources = [
   "web/**/*.css",
   "web/**/*.ts",
   "web/**/*.tsx",
+  ".mise/mise.lock",
+  "src/server/ui.lis",
   "tools/build-web.ts",
   "web/bun.lock",
   "web/package.json",
@@ -140,9 +147,12 @@ outputs = [
   "assets/dist/app.js",
   "assets/dist/charts.css",
   "assets/dist/checks.js",
+  "assets/dist/events.css",
   "assets/dist/incidents.js",
+  "assets/dist/inventory.css",
   "assets/dist/metrics.css",
   "assets/dist/renderer.js",
+  "assets/dist/reports.css",
   "assets/dist/resources.css",
   "assets/dist/resources.js",
   "assets/dist/runtime.js",
@@ -184,6 +194,10 @@ run = [
   "go -C target run -trimpath ../tools/openapi.go -check",
   "bun test --parallel=4 ./tests/*.integration.test.ts",
 ]
+
+[tasks."test:browser"]
+description = "Run the Chromium dashboard tests against the built Vigilo binary"
+run = "bun test ./tests/browser/*.test.ts"
 
 [tasks.sync]
 description = "Reconcile dependencies with Go imports"

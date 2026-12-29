@@ -5,6 +5,8 @@ on:
     branches: [main]
     paths:
       - site/**
+      - assets/lookout/*.svg
+      - assets/lookout/*.txt
       - .mise/config.toml
       - .mise/mise.lock
       - .github/workflows/deploy-docs.yml

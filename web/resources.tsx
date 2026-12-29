@@ -88,7 +88,7 @@ function currentValues(row: Resource, sort?: Sort) {
     ];
   });
   if (!values.length) return <span>No supported measurements</span>;
-  return <dl class="resource-measures">{sort ? values.slice(0, 3) : values}</dl>;
+  return <dl class="resource-measures grid gap-3">{sort ? values.slice(0, 3) : values}</dl>;
 }
 
 function breakdown(row: Resource) {
@@ -135,7 +135,7 @@ function detailView(
   const active = reason === "navigate" ? undefined : series.find((s) => inspecting(data, s, inspection));
   const selected = active ?? requested ?? series[0];
   return (
-    <section class="check-detail" data-owner={"detail:" + row.id}>
+    <section class="panel stack resource-detail" data-owner={"detail:" + row.id}>
       <div class="history-header">
         <h2 id="resource-heading" tabindex="-1">
           {row.name} {stamp(row)}
@@ -236,7 +236,7 @@ function comparison(rows: Resource[], link: Link, id: string, size: WindowSize, 
   return [
     extremes.length ? <div class="resource-peaks">{extremes}</div> : null,
     <div class="table-scroll" data-focus="resource-list" tabindex="0">
-      <DataTable columns={["Resource", "Source", "Scope", "Observed", "Key readings"]}>
+      <DataTable records={false} columns={["Resource", "Source", "Scope", "Observed", "Key readings"]}>
         {rows.map((row) => (
           <tr data-owner={"resource:" + row.id} data-resource={row.id}>
             <th scope="row">
@@ -259,7 +259,9 @@ function comparison(rows: Resource[], link: Link, id: string, size: WindowSize, 
               {stamp(row)}
               {row.observed_at_ms !== null && relative(row.observed_at_ms, "at:" + row.id)}
             </td>
-            <td data-version={row.observed_at_ms}>{currentValues(row, sort)}</td>
+            <td data-label="Key readings" data-version={row.observed_at_ms}>
+              {currentValues(row, sort)}
+            </td>
           </tr>
         ))}
       </DataTable>
@@ -294,9 +296,9 @@ export function initResources(doc: Document = document, fetchFn: FetchPage = fet
   search.placeholder = "Resource, source or guest";
   const sort = select(doc, "Sort resources", sortOptions);
   const scope = select(doc, "Filter by scope", { "": "All scopes", ...scopes });
-  const count = <p class="result-count" role="status" />;
+  const count = <p class="result-count text-label text-muted" role="status" />;
   const toolbar = (
-    <div class="toolbar">
+    <div class="toolbar flow">
       {search}
       <label>Scope {scope}</label>
       <label>Sort {sort}</label>
@@ -305,6 +307,8 @@ export function initResources(doc: Document = document, fetchFn: FetchPage = fet
   const detailHost = <div />;
   const results = <div />;
   let snapshot: Snapshot | undefined;
+  let listKey = "";
+  let detailKey = "";
   let inspection: Inspection | undefined;
   let navigation: { focus: Element | null } | undefined;
   let bindings = new Map<string, string>();
@@ -371,36 +375,47 @@ export function initResources(doc: Document = document, fetchFn: FetchPage = fet
 
   const render = (state: Snapshot, reason: RenderReason) => {
     const moveFocus = reason === "navigate" && state.id !== snapshot?.id && doc.activeElement === navigation?.focus;
+    // The inventory clock advances even if every reading stays the same.
+    // History buckets can move independently of the latest reading.
+    const row = state.list.resources.find((r) => r.id === state.id);
+    const list = JSON.stringify(state.list.resources);
+    const detail = JSON.stringify([row, state.detail]);
+    const updateList = reason !== "refresh" || list !== listKey;
+    const updateDetail = reason !== "refresh" || detail !== detailKey;
+    if (!updateList && !updateDetail) return;
     const restore = rememberView(host, "#resource-query");
     const scroll = Array.from(host.querySelectorAll<HTMLElement>(".table-scroll[data-focus]"), (el) => ({
       key: el.dataset.focus,
       left: el.scrollLeft,
       top: el.scrollTop,
     }));
-    const row = state.list.resources.find((r) => r.id === state.id);
     if (!toolbar.isConnected) host.replaceChildren(detailHost, toolbar, count, results);
-    if (state.detail && row) {
-      detailHost.replaceChildren(
-        detailView(
-          row,
-          state.detail,
-          state.size,
-          viewParams(doc).get("metric") ?? "",
-          reason,
-          link,
-          inspection,
-          (i) => {
-            inspection = i;
-          },
-        ),
-      );
-    } else if (state.id) {
-      detailHost.replaceChildren(
-        <p>Resource no longer configured. {link("", "", state.size, "close-resource", "All resources")}</p>,
-      );
-    } else detailHost.replaceChildren();
-    if (!state.detail?.series.length) inspection = undefined;
-    renderList(state);
+    if (updateDetail) {
+      if (state.detail && row) {
+        detailHost.replaceChildren(
+          detailView(
+            row,
+            state.detail,
+            state.size,
+            viewParams(doc).get("metric") ?? "",
+            reason,
+            link,
+            inspection,
+            (i) => {
+              inspection = i;
+            },
+          ),
+        );
+      } else if (state.id) {
+        detailHost.replaceChildren(
+          <p>Resource no longer configured. {link("", "", state.size, "close-resource", "All resources")}</p>,
+        );
+      } else detailHost.replaceChildren();
+      if (!state.detail?.series.length) inspection = undefined;
+    }
+    if (updateList) renderList(state);
+    listKey = list;
+    detailKey = detail;
     restore(moveFocus ? () => (doc.getElementById("resource-heading") ?? search).focus() : undefined);
     for (const table of host.querySelectorAll<HTMLElement>(".table-scroll[data-focus]")) {
       const position = scroll.find(({ key }) => key === table.dataset.focus);
@@ -431,6 +446,7 @@ export function initResources(doc: Document = document, fetchFn: FetchPage = fet
     popstate: changeView,
     unauthorized() {
       snapshot = undefined;
+      detailKey = listKey = "";
       navigation = undefined;
       bindings.clear();
       inspection = undefined;

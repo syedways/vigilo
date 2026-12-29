@@ -2,6 +2,7 @@
 import { describe, expect, it, onTestFinished, setSystemTime, spyOn } from "bun:test";
 import { STALE_AFTER_MS } from "../../web/connection";
 import { type AgentInfo, type CheckInfo, type Sample, type StatusSnapshot, UNGROUPED_KEY } from "../../web/model";
+import { bindTheme } from "../../web/shell";
 import { localTime } from "../../web/time";
 import {
   backup, checkOverviewBudget, clickAndWait, createDomHarness, emptyIncidents, forbidden, get, incident, incidentFields,
@@ -30,6 +31,68 @@ function overview(read: () => Overview) {
 }
 
 describe("Overview", () => {
+  it.each([
+    ['[data-check-id="api"] a', "check"],
+    ['[aria-label="Inventory result window"]', "check"],
+    ['.metrics a[href="/checks?status=up"]', "check"],
+    ['.metrics a[href="/incidents?state=firing"]', "check"],
+    ["article a", "incident"],
+    ["#opened-4", "incident"],
+    ["#monitor-summary", "monitor"],
+  ])("moves focus from %s to main when its %s disappears and search is hidden", async (selector, kind) => {
+    using ui = createDomHarness("overview");
+    ui.main.tabIndex = -1;
+    const checks = kind === "check" ? [api] : [];
+    const incidents = kind === "incident" ? [
+      { ...incident, check_name: "backup" },
+      { ...incident, id: 3, check_id: "archive", check_name: "archive" },
+    ] : [];
+    let monitor = kind === "monitor";
+    const read = overview(() => ({ checks, incidents }));
+    const live = ui.start(async path => monitor && path === readinessPath ? jsonResponse(ready) : read(path));
+    await live.refresh();
+    if (kind !== "check") expect(ui.get("#check-search").closest("[hidden]")).not.toBeNull();
+    const control = ui.get(selector);
+    control.focus();
+    expect(document.activeElement).toBe(control);
+    checks.pop();
+    incidents.shift();
+    monitor = false;
+    await live.refresh();
+    expect(ui.get("#check-search").closest("[hidden]")).not.toBeNull();
+    if (kind === "incident") expect(ui.get("article a").textContent).toContain("archive");
+    expect(document.activeElement).toBe(ui.main);
+  });
+
+  it.each(["storage", "pageshow"])("restores the saved theme on %s and detaches listeners with the page", event => {
+    using ui = createDomHarness("overview");
+    ui.root.insertAdjacentHTML("afterbegin", '<button class="theme" hidden></button>');
+    const toggle = ui.get(".theme");
+    const controller = new AbortController();
+    const root = document.documentElement;
+    root.dataset.theme = "light";
+    try {
+      bindTheme(document, controller.signal);
+      expect(toggle.hidden).toBe(false);
+      expect(toggle.getAttribute("aria-pressed")).toBe("false");
+      toggle.click();
+      expect(root.dataset.theme).toBe("dark");
+      expect(localStorage.getItem("vigilo-theme")).toBe("dark");
+      localStorage.setItem("vigilo-theme", "light");
+      window.dispatchEvent(event === "storage" ? new StorageEvent(event, { key: "vigilo-theme" })
+        : new window.PageTransitionEvent(event, { persisted: true }));
+      expect(root.dataset.theme).toBe("light");
+      expect(toggle.title).toBe("Use dark theme");
+      controller.abort();
+      toggle.click();
+      expect(root.dataset.theme).toBe("light");
+    } finally {
+      controller.abort();
+      delete root.dataset.theme;
+      localStorage.removeItem("vigilo-theme");
+    }
+  });
+
   it("expires the last refresh even when the wall clock goes backwards", async () => {
     using ui = createDomHarness("overview");
     const timer = spyOn(performance, "now").mockReturnValue(1000);
@@ -185,6 +248,7 @@ describe("Overview", () => {
     let incidents: (typeof incident)[] = [];
     const live = ui.start(overview(() => ({ checks, incidents })));
     await live.refresh();
+    expect(ui.get(".metrics").textContent).not.toContain("All checks healthy");
     const groups = () => ui.main.querySelectorAll<HTMLDetailsElement>("details[data-config-group]");
     const hosts = () => ui.get<HTMLDetailsElement>('details[data-config-group="group:Hosts"]');
     const ungrouped = () => ui.get<HTMLDetailsElement>('details[data-config-group="__ungrouped__"]');
@@ -247,6 +311,7 @@ describe("Overview", () => {
     const open = ui.get(".metrics a[href*=firing]");
     expect(open.querySelector("strong")?.textContent).toBe("3");
     expect(open.textContent.match(/open incidents/gi)).toHaveLength(1);
+    expect(ui.get(".metrics a[href*=pending]").textContent).toBe("1 pending");
     const warning = ui.get<HTMLAnchorElement>(".metrics a[href*=attention]");
     warning.focus();
     await live.refresh();
@@ -278,10 +343,10 @@ describe("Overview", () => {
     await live.refresh();
     const search = ui.get("#check-search");
     const select = ui.get<HTMLSelectElement>("#check-group-filter");
-    get("summary", ui.main).focus();
+    get(".group summary", ui.main).focus();
     check.latest = { ...sample, outcome: "down", reason: "timeout" };
     await live.refresh();
-    expect(ui.main.querySelector("summary")).toBeNull();
+    expect(ui.main.querySelector(".group summary")).toBeNull();
     expect(document.activeElement).toBe(search);
     expect(select.hidden).toBe(false);
     select.focus();
@@ -415,6 +480,21 @@ describe("Overview", () => {
     await live.refresh();
     expect(ui.live.textContent).toContain("Live");
     expect(ui.get('[data-check-id="backup"]').textContent).toContain("Up");
+  });
+
+  it("keeps the expanded server start time focused when Vigilo restarts", async () => {
+    using ui = createDomHarness("overview");
+    let started_at_ms = 0;
+    const live = ui.start(overview(() => ({ checks: [], server: { ...server, started_at_ms } })));
+    await live.refresh();
+    const summary = () => ui.get("#server-started");
+    summary().click();
+    summary().focus();
+    started_at_ms = 2000;
+    await live.refresh();
+    expect(summary().closest("details")?.open).toBe(true);
+    expect(document.activeElement).toBe(summary());
+    expect(ui.get("#server-started + small").textContent).toBe(localTime(started_at_ms));
   });
 
   it("binds Overview selection and timestamp disclosure to the original incident", async () => {
@@ -609,7 +689,7 @@ describe("Overview", () => {
 
     const lastUpdate = get(".pill", ui.live).title;
     expect(lastUpdate).toStartWith("Updated ");
-    expect(ui.get(".server-meta").textContent).toContain("Started " + localTime(now - 65_000));
+    expect(ui.get("#server-started + small").textContent).toBe(localTime(now - 65_000));
     const lastGood = ui.main.textContent;
     checks = [{ ...healthyApi, name: "Invalid", stale: undefined }];
     await live.refresh();
@@ -673,10 +753,10 @@ describe("Overview", () => {
     const labelledBy = get("table", storage).getAttribute("aria-labelledby");
     expect(document.getElementById(labelledBy!)?.textContent).toBe("Storage");
     expect(Array.from(storage.querySelectorAll("thead th"), th => th.textContent)).toEqual([
-      "Check", "Kind", "Latest result", "Reason", "HTTP status", "Duration",
+      "Check", "Type", "Status", "Reason", "Duration",
     ]);
     expect(Array.from(storage.querySelectorAll("tbody td"), td => td.textContent)).toEqual([
-      "TCP", "Down", "Connection failed", "—", "45 ms",
+      "TCP", "Down", "Connection failed", "45 ms",
     ]);
     const selectGroup = (group: string) => {
       select.value = group;

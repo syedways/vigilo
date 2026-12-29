@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { describe, expect, it, onTestFinished, setSystemTime } from "bun:test";
 import type { CheckDetail, HistoryPage, Sample } from "../../web/model";
-import { axisTime, localTime } from "../../web/time";
+import { axisTime, localTime, shortTime } from "../../web/time";
 import { clickAndWait, createDomHarness, forbidden, get, jsonResponse, nextTurn, policy, sampleDefaults, statusPath } from "./fixtures";
 import { api, db, inventory, now, queue } from "./inventory";
 
@@ -66,6 +66,68 @@ function startHistory(ui: ReturnType<typeof checksPage>) {
 }
 
 describe("Check history", () => {
+  it("reveals the exact offset for both observations in a repeated local hour", async () => {
+    using ui = checksPage();
+    const { refresh, recent } = startHistory(ui);
+    const times = ["2026-11-01T06:30:00Z", "2026-11-01T05:30:00Z"].map(s => Date.parse(s));
+    recent.samples = times.map((checked_at_ms, i) => ({ ...success, id: 2 - i, checked_at_ms }));
+    await refresh();
+    const rows = [...ui.main.querySelectorAll("[data-vigilo-history] tbody tr")];
+    expect(rows).toHaveLength(2);
+    for (const [i, row] of rows.entries()) {
+      const stamp = get("time", row);
+      const toggle = get(".row-toggle", row);
+      expect(stamp.textContent).toBe(shortTime(times[i]!));
+      toggle.click();
+      expect(stamp.textContent).toBe(localTime(times[i]!));
+      toggle.click();
+      expect(stamp.textContent).toBe(shortTime(times[i]!));
+    }
+    expect(localTime(times[0]!)).not.toBe(localTime(times[1]!));
+  });
+
+  it("restores an expanded sample after newer results arrive and distinguishes duplicate timestamps by receipt", async () => {
+    using ui = checksPage();
+    const { refresh, recent } = startHistory(ui);
+    await refresh();
+    const toggles = () => [...ui.main.querySelectorAll<HTMLButtonElement>("[data-vigilo-history] .row-toggle")];
+    const states = () => toggles().map(button => button.getAttribute("aria-expanded"));
+    toggles()[0]!.click();
+    toggles()[0]!.focus();
+    expect(states()).toEqual(["true", "false"]);
+    recent.samples.unshift(success);
+    await refresh();
+    expect(states()).toEqual(["false", "true", "false"]);
+    expect(toggles()[1]!.closest("tr")?.querySelector("time")?.textContent).toBe(localTime(now));
+    expect(document.activeElement).toBe(toggles()[1]!);
+    recent.samples.unshift({ ...failureSample, id: 202 });
+    await refresh();
+    expect(states()).toEqual(["false", "false", "true", "false"]);
+    expect(document.activeElement).toBe(toggles()[2]!);
+  });
+
+  it.each(["focus", "details", "selection"])("keeps %s visible past row ten until Show less", async mode => {
+    using ui = checksPage();
+    const { refresh, recent } = startHistory(ui);
+    recent.samples = Array.from({ length: 10 }, (_, i) => ({ ...failureSample, id: 200 - i, checked_at_ms: now - i * 1000 }));
+    await refresh();
+    const last = () => ui.get("[data-vigilo-history] tbody tr:last-child");
+    const toggle = () => get(".row-toggle", last());
+    if (mode === "focus") toggle().focus();
+    if (mode === "details") toggle().click();
+    if (mode === "selection") ui.selectText(get('[data-field="detail"]', last()), 0, 8);
+    recent.samples.unshift(success);
+    await refresh();
+    expect(last().hidden).toBe(false);
+    if (mode === "focus") expect(document.activeElement).toBe(toggle());
+    if (mode === "details") expect(toggle().getAttribute("aria-expanded")).toBe("true");
+    if (mode === "selection") expect(document.getSelection()?.toString()).toBe("expected");
+    ui.get("[data-vigilo-history] .show-more").click();
+    recent.samples.unshift({ ...success, id: 202, checked_at_ms: now + 30_000 });
+    await refresh();
+    expect(last().hidden).toBe(true);
+  });
+
   it("preserves scroll and focus through hydration and leaves room for large latency labels", async () => {
     using ui = checksPage();
     const settings = ui.get("[data-check-settings]");
@@ -84,7 +146,7 @@ describe("Check history", () => {
     await refresh();
     expect(document.activeElement).toBe(scroller());
     expect(scroller().scrollLeft).toBe(60);
-    expect(ui.get(".charts-grid .chart-summary").textContent).toBe("1 of 2 passed at one observation time");
+    expect(ui.get(".charts-grid .chart-summary").textContent).toBe("1 of 2 passed at one observation time · 1 failed");
     previous.checked_at_ms = now - 15_000;
     for (const [ms, tick] of [[5001, 10000], [9_223_372_036_854, 10_000_000_000_000]] as const) {
       previous.duration_ms = ms;
@@ -95,6 +157,21 @@ describe("Check history", () => {
       expect(Number(axis.getAttribute("x"))).toBeGreaterThan(8 * String(tick).length + 23);
       expect(ui.get(".chart-point").getAttribute("aria-label")).toContain(ms + " ms");
     }
+  });
+
+  it("cancels an older page if a complete refresh supersedes its cursor", async () => {
+    using ui = checksPage();
+    const { recent, refresh, requests } = startHistory(ui);
+    recent.next_cursor = "another";
+    await refresh();
+    ui.get(".history-actions button").click();
+    expect(requests.pending?.aborted).toBe(false);
+    recent.next_cursor = null;
+    recent.samples = [success];
+    await refresh();
+    expect(requests.pending?.aborted).toBe(true);
+    expect(ui.main.querySelector(".history-actions button")).toBeNull();
+    expect(ui.get(".chart-summary").textContent).toContain("1 of 1 passed");
   });
 
   it("shows the HTTP status once in a history row and keeps redirect diagnostics", async () => {
@@ -179,8 +256,11 @@ describe("Check history", () => {
     const readout = get(".chart-readout", detailSection);
     expect(readout.textContent).toContain(localTime(now));
     firstBar.dispatchEvent(new MouseEvent("click"));
+    // Scrolling a tapped bar into view can put a different bar under a stationary mouse.
+    secondBar.dispatchEvent(new MouseEvent("mouseenter"));
     expect(readout.textContent).toContain(localTime(now - 15_000));
-    expect(detailSection.querySelector(".check-detail > .detail-grid")?.textContent).toContain(localTime(expires));
+    expect(readout.textContent).toBe(chartLabel(firstBar));
+    expect(detailSection.querySelector(".check-detail > .detail-grid")?.textContent).toContain(shortTime(expires));
     const latencySvg = get<SVGSVGElement>("svg.chart-svg", detailSection);
     expect(latencySvg.textContent).toContain(axisTime(now));
     expect(latencySvg.querySelector("desc")?.textContent).toContain("Successful probes · median 19 ms · p95 19 ms");
@@ -195,7 +275,7 @@ describe("Check history", () => {
     const cells = (selector: string) => Array.from(historyWrap.querySelectorAll(selector), cell => cell.textContent);
     expect(cells("thead th")).toEqual(["Time", "Result", "Reason", "HTTP status", "TLS expiry", "Duration", "Detail"]);
     expect(cells("tbody tr:first-child td").slice(1)).toEqual([
-      "Down", "Unexpected response", "503", localTime(expires), "42 ms", "expected 200, got 503",
+      "Down", "Unexpected response", "503", shortTime(expires), "42 ms", "expected 200, got 503",
     ]);
   });
 
@@ -281,7 +361,7 @@ describe("Check history", () => {
     await resize(60);
     slot(29).focus();
     const focused = chartLabel(slot(29));
-    slot(30).dispatchEvent(new MouseEvent("mouseenter"));
+    slot(30).dispatchEvent(new Event("pointermove"));
     const hovered = chartLabel(slot(30));
     expect(slotReadout()).toBe(hovered);
     await resize(62);
