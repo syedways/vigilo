@@ -13,6 +13,7 @@ const PAGE = "<!doctype html>
 <meta name='viewport' content='width=device-width, initial-scale=1'>
 <title>{{.Title}} (Vigilo)</title>
 <link rel='stylesheet' href='/assets/app.css?v=__ASSET_VERSION__'>
+{{if eq .Title \"Overview\"}}<link rel='stylesheet' href='/assets/metrics.css?v=__ASSET_VERSION__'>{{end}}
 <script type='module' src='/assets/__SCRIPT__.js?v=__ASSET_VERSION__'></script>
 <a class='skip-link' href='#main-content'>Skip to main content</a>
 <header>

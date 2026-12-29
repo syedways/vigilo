@@ -56,3 +56,4 @@ await buildEntry("web/sources.tsx", "sources.js");
 await buildEntry("web/agents.tsx", "agents.js");
 await buildEntry("web/incidents.tsx", "incidents.js");
 await buildEntry("web/styles.css", "app.css");
+await buildEntry("web/metrics.css", "metrics.css");

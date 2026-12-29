@@ -4,7 +4,17 @@ type SampleSummary = { source: string; checked_at_ms: number; duration_ms: numbe
   { outcome: "skipped" | "up"; reason: null } | { outcome: "down"; reason: FailureReason }
 );
 
-const collectors = ["systemd", "file", "mount", "script"] as const;
+const collectors = [
+  "systemd",
+  "file",
+  "mount",
+  "script",
+  "host",
+  "disk",
+  "network",
+  "filesystem",
+  "temperature",
+] as const;
 export type Collector = (typeof collectors)[number];
 type ReportResult = { run_id: string; observed_at_ms: number; collector?: Collector };
 export type Sample = SampleSummary & { tls_expires_at_ms: number | null; detail: string | null; result: Report | null };
@@ -232,8 +242,12 @@ function duration(value: unknown): value is number {
   return nonnegative(value) && value <= 9_223_372_036_854;
 }
 
+function integer(value: unknown): value is number {
+  return typeof value === "number" && Number.isInteger(value);
+}
+
 export function timestamp(value: unknown): value is number {
-  return typeof value === "number" && Number.isInteger(value) && Math.abs(value) <= 8.64e15;
+  return integer(value) && Math.abs(value) <= 8.64e15;
 }
 
 export function isFailure(source: string, reason: unknown, status: unknown) {
@@ -312,7 +326,7 @@ export type Report = ReportResult & { source: string; check: string } & (
         collector: Exclude<Collector, "script">;
         outcome: "healthy" | "unhealthy" | "unavailable";
         reason: string;
-        evidence: Record<string, string | number> | null;
+        evidence: Record<string, string | number | boolean> | null;
       }
   );
 
@@ -358,6 +372,66 @@ export function isReport(result: unknown, source: string, id: string): result is
   return record(evidence) && matchesEvidence(collector, outcome === "healthy", cause, evidence, result.observed_at_ms);
 }
 
+const filesystemOptions = ["total_inodes", "available_inodes", "quota_used_bytes", "quota_limit_bytes", "read_only"];
+const resources = {
+  host: ["memory_total_bytes", "memory_available_bytes", "load_1_milli", "load_5_milli", "load_15_milli"],
+  disk: ["read_bytes", "write_bytes"],
+  network: ["received_bytes", "transmitted_bytes"],
+  filesystem: ["total_bytes", "available_bytes"],
+  temperature: ["temperature_millicelsius"],
+};
+
+export function isGauge(collector: Collector, name: string): boolean {
+  switch (collector) {
+    case "systemd":
+      return name === "memory_current_bytes";
+    case "host":
+      return resources.host.includes(name) || name === "memory_pressure_milli_percent";
+    case "filesystem":
+      return resources.filesystem.includes(name) || filesystemOptions.includes(name);
+    case "temperature":
+      return resources.temperature.includes(name);
+    case "disk":
+    case "network":
+    case "script":
+    case "file":
+    case "mount":
+      return false;
+  }
+}
+
+const epoch = (value: unknown) => typeof value === "string" && /^[0-9a-f]{32}$/.test(value);
+
+function matchesResource(kind: keyof typeof resources, data: Record<string, unknown>): boolean {
+  const required = kind === "host" ? ["cpu_busy_ticks", "cpu_total_ticks", ...resources.host] : resources[kind];
+  if (kind === "temperature") {
+    const temperature = data.temperature_millicelsius;
+    return onlyFields(data, required) && integer(temperature) && temperature >= -273150 && temperature <= 1000000;
+  }
+  if (!required.every((name) => nonnegative(data[name]))) return false;
+  if (kind === "filesystem") {
+    const { total_inodes, available_inodes, quota_used_bytes, quota_limit_bytes, read_only } = data;
+    return (
+      onlyFields(data, [...required, ...filesystemOptions]) &&
+      typeof read_only === "boolean" &&
+      Number(data.available_bytes) <= Number(data.total_bytes) &&
+      ((total_inodes === undefined && available_inodes === undefined) ||
+        (nonnegative(total_inodes) && nonnegative(available_inodes) && available_inodes <= total_inodes)) &&
+      (quota_used_bytes === undefined || nonnegative(quota_used_bytes)) &&
+      (quota_limit_bytes === undefined || (quota_used_bytes !== undefined && nonnegative(quota_limit_bytes)))
+    );
+  }
+  if (!epoch(data.epoch)) return false;
+  if (kind !== "host") return onlyFields(data, [...required, "epoch"]);
+  const pressure = data.memory_pressure_milli_percent;
+  return (
+    onlyFields(data, [...required, "epoch", "memory_pressure_milli_percent"]) &&
+    Number(data.cpu_busy_ticks) <= Number(data.cpu_total_ticks) &&
+    Number(data.memory_available_bytes) <= Number(data.memory_total_bytes) &&
+    (pressure === undefined || (nonnegative(pressure) && pressure <= 100000))
+  );
+}
+
 function matchesUnit(healthy: boolean, cause: string, unit: Record<string, unknown>) {
   const { load_state, active_state, result, service_type, start_monotonic_us } = unit;
   if (
@@ -382,13 +456,14 @@ function matchesUnit(healthy: boolean, cause: string, unit: Record<string, unkno
         "service_type",
         "start_monotonic_us",
         "cpu_usage_ms",
+        "epoch",
         "memory_current_bytes",
       ]) ||
+      (unit.epoch !== undefined && (unit.cpu_usage_ms === undefined || !epoch(unit.epoch))) ||
       [unit.cpu_usage_ms, unit.memory_current_bytes].some((value) => value !== undefined && !nonnegative(value)) ||
       !identity(service_type) ||
       !/^(simple|forking|oneshot|dbus|notify|notify-reload|idle|exec)$/.test(service_type) ||
-      typeof start_monotonic_us !== "number" ||
-      !Number.isInteger(start_monotonic_us) ||
+      !integer(start_monotonic_us) ||
       start_monotonic_us < 0 ||
       start_monotonic_us > 2 ** 64 ||
       !/^(success|resources|start-limit-hit|protocol|timeout|exit-code|signal|core-dump|watchdog|oom-kill|exec-condition)$/.test(
@@ -420,28 +495,25 @@ function matchesEvidence(
   at: number,
 ) {
   const { stage, modified_at_ms } = evidence;
-  switch (collector) {
-    case "systemd":
-      return matchesUnit(healthy, cause, evidence);
-    case "file":
-      return (
-        onlyFields(evidence, ["stage", "modified_at_ms"]) &&
-        stage === "file" &&
-        (healthy ? /^(present|absent)$/ : /^(missing|stale|unexpected_entry|wrong_type|unsafe_path)$/).test(cause) &&
-        (cause === "present" || cause === "stale"
-          ? typeof modified_at_ms === "number" &&
-            Number.isInteger(modified_at_ms) &&
-            Math.abs(modified_at_ms) <= 2 ** 63 &&
-            (cause !== "stale" || modified_at_ms <= at)
-          : modified_at_ms === undefined)
-      );
-    case "mount":
-      if (!onlyFields(evidence, ["stage"])) return false;
-      if (healthy) return stage === "mount" && cause === "mounted";
-      if (stage === "access") return cause === "not_writable";
-      if (/^(missing|wrong_type|unsafe_path)$/.test(cause)) return stage === "mount" || stage === "sentinel";
-      return stage === "mount" && /^(not_mounted|wrong_source|wrong_fs_type)$/.test(cause);
+  if (collector === "systemd") return matchesUnit(healthy, cause, evidence);
+  if (collector === "file") {
+    return (
+      onlyFields(evidence, ["stage", "modified_at_ms"]) &&
+      stage === "file" &&
+      (healthy ? /^(present|absent)$/ : /^(missing|stale|unexpected_entry|wrong_type|unsafe_path)$/).test(cause) &&
+      (cause === "present" || cause === "stale"
+        ? integer(modified_at_ms) && Math.abs(modified_at_ms) <= 2 ** 63 && (cause !== "stale" || modified_at_ms <= at)
+        : modified_at_ms === undefined)
+    );
   }
+  if (collector === "mount") {
+    if (!onlyFields(evidence, ["stage"])) return false;
+    if (healthy) return stage === "mount" && cause === "mounted";
+    if (stage === "access") return cause === "not_writable";
+    if (/^(missing|wrong_type|unsafe_path)$/.test(cause)) return stage === "mount" || stage === "sentinel";
+    return stage === "mount" && /^(not_mounted|wrong_source|wrong_fs_type)$/.test(cause);
+  }
+  return healthy && cause === "measured" && matchesResource(collector, evidence);
 }
 
 // undefined means a new ID. null means a reported check awaiting its first source.
@@ -600,7 +672,7 @@ function threshold(value: unknown) {
 }
 
 // Only compare evidence from the runner's own response. Service detail and status refresh separately.
-function observedRunnerState(unit: Record<string, string | number> | null) {
+function observedRunnerState(unit: Record<string, unknown> | null) {
   if (!unit?.service_type || unit.active_state === "maintenance") return "unavailable";
   if (unit.active_state === "active") return "running";
   if (unit.active_state === "inactive") return "stopped";

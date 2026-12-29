@@ -1530,7 +1530,12 @@
                   "file",
                   "mount",
                   "systemd",
-                  "script"
+                  "script",
+                  "host",
+                  "disk",
+                  "network",
+                  "filesystem",
+                  "temperature"
                 ],
                 "type": "string"
               },
@@ -1575,6 +1580,9 @@
                   },
                   {
                     "$ref": "#/components/schemas/MountResult"
+                  },
+                  {
+                    "$ref": "#/components/schemas/ResourceResult"
                   }
                 ]
               },
@@ -3362,6 +3370,408 @@
         ],
         "type": "object"
       },
+      "ResourceEvidence": {
+        "additionalProperties": false,
+        "description": "Cumulative CPU ticks and device bytes, instantaneous capacity and temperature, or load averages in thousandths. Optional measurements are omitted when unsupported. Available values cannot exceed totals.",
+        "properties": {
+          "available_bytes": {
+            "format": "int64",
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "available_inodes": {
+            "format": "int64",
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "cpu_busy_ticks": {
+            "format": "int64",
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "cpu_total_ticks": {
+            "format": "int64",
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "epoch": {
+            "description": "Opaque boot and device identity. A change interrupts rate calculations.",
+            "pattern": "^[0-9a-f]{32}$",
+            "type": "string"
+          },
+          "load_15_milli": {
+            "format": "int64",
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "load_1_milli": {
+            "format": "int64",
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "load_5_milli": {
+            "format": "int64",
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "memory_available_bytes": {
+            "format": "int64",
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "memory_pressure_milli_percent": {
+            "description": "Ten-second some memory pressure average in thousandths of one percent.",
+            "format": "int64",
+            "maximum": 100000,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "memory_total_bytes": {
+            "format": "int64",
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "quota_limit_bytes": {
+            "format": "int64",
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "quota_used_bytes": {
+            "format": "int64",
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "read_bytes": {
+            "format": "int64",
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "read_only": {
+            "description": "Whether the observed filesystem is mounted read-only.",
+            "type": "boolean"
+          },
+          "received_bytes": {
+            "format": "int64",
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "temperature_millicelsius": {
+            "description": "Temperature in thousandths of a degree Celsius.",
+            "format": "int64",
+            "maximum": 1000000,
+            "minimum": -273150,
+            "type": "integer"
+          },
+          "total_bytes": {
+            "format": "int64",
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "total_inodes": {
+            "format": "int64",
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "transmitted_bytes": {
+            "format": "int64",
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "write_bytes": {
+            "format": "int64",
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [],
+        "type": "object"
+      },
+      "ResourceResult": {
+        "additionalProperties": false,
+        "description": "An observation of a configured host, disk, network interface, filesystem or temperature sensor.",
+        "oneOf": [
+          {
+            "properties": {
+              "evidence": {
+                "type": "null"
+              },
+              "outcome": {
+                "const": "unavailable"
+              },
+              "reason": {
+                "enum": [
+                  "query_failed",
+                  "invalid_evidence",
+                  "timeout"
+                ]
+              }
+            },
+            "type": "object"
+          },
+          {
+            "properties": {
+              "collector": {
+                "const": "host"
+              },
+              "evidence": {
+                "additionalProperties": false,
+                "properties": {
+                  "cpu_busy_ticks": {},
+                  "cpu_total_ticks": {},
+                  "epoch": {},
+                  "load_15_milli": {},
+                  "load_1_milli": {},
+                  "load_5_milli": {},
+                  "memory_available_bytes": {},
+                  "memory_pressure_milli_percent": {},
+                  "memory_total_bytes": {}
+                },
+                "required": [
+                  "cpu_busy_ticks",
+                  "cpu_total_ticks",
+                  "memory_total_bytes",
+                  "memory_available_bytes",
+                  "load_1_milli",
+                  "load_5_milli",
+                  "load_15_milli",
+                  "epoch"
+                ],
+                "type": "object"
+              },
+              "outcome": {
+                "const": "healthy"
+              },
+              "reason": {
+                "enum": [
+                  "measured"
+                ]
+              }
+            },
+            "type": "object"
+          },
+          {
+            "properties": {
+              "collector": {
+                "const": "disk"
+              },
+              "evidence": {
+                "additionalProperties": false,
+                "properties": {
+                  "epoch": {},
+                  "read_bytes": {},
+                  "write_bytes": {}
+                },
+                "required": [
+                  "read_bytes",
+                  "write_bytes",
+                  "epoch"
+                ],
+                "type": "object"
+              },
+              "outcome": {
+                "const": "healthy"
+              },
+              "reason": {
+                "enum": [
+                  "measured"
+                ]
+              }
+            },
+            "type": "object"
+          },
+          {
+            "properties": {
+              "collector": {
+                "const": "network"
+              },
+              "evidence": {
+                "additionalProperties": false,
+                "properties": {
+                  "epoch": {},
+                  "received_bytes": {},
+                  "transmitted_bytes": {}
+                },
+                "required": [
+                  "received_bytes",
+                  "transmitted_bytes",
+                  "epoch"
+                ],
+                "type": "object"
+              },
+              "outcome": {
+                "const": "healthy"
+              },
+              "reason": {
+                "enum": [
+                  "measured"
+                ]
+              }
+            },
+            "type": "object"
+          },
+          {
+            "properties": {
+              "collector": {
+                "const": "filesystem"
+              },
+              "evidence": {
+                "additionalProperties": false,
+                "dependentRequired": {
+                  "available_inodes": [
+                    "total_inodes"
+                  ],
+                  "quota_limit_bytes": [
+                    "quota_used_bytes"
+                  ],
+                  "total_inodes": [
+                    "available_inodes"
+                  ]
+                },
+                "properties": {
+                  "available_bytes": {},
+                  "available_inodes": {},
+                  "quota_limit_bytes": {},
+                  "quota_used_bytes": {},
+                  "read_only": {},
+                  "total_bytes": {},
+                  "total_inodes": {}
+                },
+                "required": [
+                  "total_bytes",
+                  "available_bytes",
+                  "read_only"
+                ],
+                "type": "object"
+              },
+              "outcome": {
+                "const": "healthy"
+              },
+              "reason": {
+                "enum": [
+                  "measured"
+                ]
+              }
+            },
+            "type": "object"
+          },
+          {
+            "properties": {
+              "collector": {
+                "const": "temperature"
+              },
+              "evidence": {
+                "additionalProperties": false,
+                "properties": {
+                  "temperature_millicelsius": {}
+                },
+                "required": [
+                  "temperature_millicelsius"
+                ],
+                "type": "object"
+              },
+              "outcome": {
+                "const": "healthy"
+              },
+              "reason": {
+                "enum": [
+                  "measured"
+                ]
+              }
+            },
+            "type": "object"
+          }
+        ],
+        "properties": {
+          "check": {
+            "description": "Configured check ID.",
+            "maxLength": 128,
+            "pattern": "^[a-z0-9_-]+$",
+            "type": "string"
+          },
+          "collector": {
+            "description": "Registered resource scope.",
+            "enum": [
+              "host",
+              "disk",
+              "network",
+              "filesystem",
+              "temperature"
+            ],
+            "type": "string"
+          },
+          "evidence": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ResourceEvidence"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Typed readings for this scope, or null on collection failure."
+          },
+          "observed_at_ms": {
+            "description": "Original observation time in Unix milliseconds.",
+            "format": "int64",
+            "minimum": 1,
+            "type": "integer"
+          },
+          "outcome": {
+            "enum": [
+              "healthy",
+              "unavailable"
+            ],
+            "type": "string"
+          },
+          "reason": {
+            "description": "A measurement or a bounded collector failure.",
+            "type": "string"
+          },
+          "run_id": {
+            "description": "Stable execution ID reused on retry.",
+            "maxLength": 128,
+            "pattern": "^[a-zA-Z0-9._-]+$",
+            "type": "string"
+          },
+          "source": {
+            "description": "Source that reported this result.",
+            "maxLength": 128,
+            "not": {
+              "const": "server"
+            },
+            "pattern": "^[a-z0-9_-]+$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "source",
+          "check",
+          "run_id",
+          "observed_at_ms",
+          "collector",
+          "outcome",
+          "reason",
+          "evidence"
+        ],
+        "type": "object"
+      },
       "Sample": {
         "additionalProperties": false,
         "description": "The outcome of one check observation, including timing, failure classification, HTTP status, verified TLS expiry, and bounded diagnostics.",
@@ -3441,6 +3851,9 @@
                   },
                   {
                     "$ref": "#/components/schemas/MountResult"
+                  },
+                  {
+                    "$ref": "#/components/schemas/ResourceResult"
                   }
                 ]
               },
@@ -4501,6 +4914,11 @@
       },
       "UnitEvidence": {
         "additionalProperties": false,
+        "dependentRequired": {
+          "epoch": [
+            "cpu_usage_ms"
+          ]
+        },
         "description": "Sanitized systemd state. Loaded services include service type and startup time.",
         "oneOf": [
           {
@@ -4574,6 +4992,11 @@
             "maximum": 9007199254740991,
             "minimum": 0,
             "type": "integer"
+          },
+          "epoch": {
+            "description": "Opaque boot identity for cumulative service CPU time.",
+            "pattern": "^[0-9a-f]{32}$",
+            "type": "string"
           },
           "load_state": {
             "description": "LoadState from the local system manager.",

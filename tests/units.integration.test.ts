@@ -6,6 +6,43 @@ import { temporaryDirectory, runVigilo } from "./fixtures";
 const example = join(import.meta.dir, "../site/src/examples/source.toml");
 type Change = { action: string; path: string };
 
+it("binds only declared host interfaces into an isolated collection service", async () => {
+  await using dir = await temporaryDirectory();
+  const source = join(dir.path, "source.toml");
+  const header = (await readFile(example, "utf8")).split("[jobs.backup]")[0];
+  const config = `${header}[checks.machine]\nresource = 'host'\n`;
+  await writeFile(source, config);
+  const args = ["config", "systemd", "--directory", dir.path, "--apply", source];
+  const changes: unknown = JSON.parse(runVigilo(args).stdout);
+  const units = (await readdir(dir.path, { withFileTypes: true }))
+    .filter(entry => entry.isFile() && entry.name.endsWith("-collect.service"));
+  const [unit] = units;
+  if (!unit || units.length !== 1) throw new Error("expected one installed collection service");
+  expect(changes).toContainEqual(expect.objectContaining({ path: unit.name }));
+  const installed = () => readFile(join(dir.path, unit.name), "utf8");
+  const hostOnly = await installed();
+  const view = "Environment=VIGILO_NETWORK_VIEW=1\nTemporaryFileSystem=/run/vigilo-network:ro,nosuid,nodev,noexec";
+  expect(hostOnly).toContain("PrivateNetwork=yes");
+  expect(hostOnly).toContain(view);
+  expect(hostOnly).not.toContain("BindReadOnlyPaths=");
+
+  const interfaces = ["lo", "vlan.42", "eth0", "vlan.42"].map((name, i) =>
+    `[checks.nic${i}]\nresource = 'network'\ndevice = '${name}'\n`
+  );
+  await writeFile(source, config + interfaces.join(""));
+  runVigilo(args);
+  const text = await installed();
+  expect(text).toContain(view);
+  expect(text.split("\n").filter(line => line.startsWith("BindReadOnlyPaths="))).toEqual([
+    "BindReadOnlyPaths=-/sys/class/net/eth0:/run/vigilo-network/eth0:norbind",
+    "BindReadOnlyPaths=-/sys/class/net/lo:/run/vigilo-network/lo:norbind",
+    "BindReadOnlyPaths=-/sys/class/net/vlan.42:/run/vigilo-network/vlan.42:norbind",
+  ]);
+  await writeFile(source, config);
+  runVigilo(args);
+  expect(await installed()).toEqual(hostOnly);
+});
+
 it("previews, installs and reconciles only owned systemd resources", async () => {
   await using dir = await temporaryDirectory();
   const source = join(dir.path, "source.toml");

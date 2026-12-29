@@ -27,6 +27,25 @@ fn prefix(source: string) -> string {
   "vigilo-" + (digest(source).bytes()[..16] as string) + "-"
 }
 
+// PrivateNetwork remounts sysfs. bind only the configured host interfaces
+// and let the batch continue if a device disappears.
+fn network_bindings(plan: config.Plan) -> string {
+  let mut devices = Map.new<string, bool>()
+  for (_, check) in plan.native {
+    if let config.Collector.Resource(resource) = check {
+      if resource.kind == "network" { devices[resource.target] = true }
+    }
+  }
+  // an empty view shields the private loopback if the source gains its
+  // first network check before reconciliation.
+  let mut settings = "Environment=VIGILO_NETWORK_VIEW=1\n"
+  settings += "TemporaryFileSystem=/run/vigilo-network:ro,nosuid,nodev,noexec\n"
+  for device in slices.Sorted(maps.Keys(devices)) {
+    settings += f"BindReadOnlyPaths=-/sys/class/net/{device}:/run/vigilo-network/{device}:norbind\n"
+  }
+  settings
+}
+
 pub struct UnitSet { token: string, files: Map<string, string> }
 
 // only the delivery service runs with access to the reporting credential.
@@ -122,7 +141,7 @@ StartLimitIntervalSec=0
 OnSuccess={delivery}.service
 {service}Type=oneshot
 PrivateNetwork=yes
-LoadCredential=source.toml:{path}
+{network_bindings(plan)}LoadCredential=source.toml:{path}
 ExecStart={binary} collect {queue} --config %d/source.toml
 "
     let ids = slices.Sorted(maps.Keys(plan.native))

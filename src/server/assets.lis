@@ -21,6 +21,7 @@ fn load_assets() -> Result<Assets, error> {
   let mut version = ""
   for file in [
     "app.css",
+    "metrics.css",
     "app.js",
     "agents.js",
     "sources.js",
@@ -28,7 +29,7 @@ fn load_assets() -> Result<Assets, error> {
     "incidents.js",
     "renderer.js",
   ] {
-    let content_type = if file == "app.css" {
+    let content_type = if file.ends_with(".css") {
       "text/css; charset=utf-8"
     } else {
       "text/javascript; charset=utf-8"

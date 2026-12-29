@@ -271,7 +271,7 @@ checks or adjusting deadlines.
 | `server.sources.<id>.revoked` | `false` | Disable both tokens. |
 | `server.checks.<name>.source` | Required for reported checks | Registered source ID. Reported checks exclude probe targets, timeouts and HTTP settings. |
 | `server.checks.<name>.guest` | None | [Guest name, expectation and service IDs](#link-a-guest-to-service-checks) for a reported systemd runner. |
-| `server.checks.<name>.collector` | Omit for jobs | For reported local checks choose `systemd`, `file`, `mount` or `script`. |
+| `server.checks.<name>.collector` | Omit for jobs | For reported local checks choose `systemd`, `file`, `mount`, `script` or a [resource collector](/reference/agent-protocol/#resource-observations). |
 | `server.checks.<name>.report_within` | Required for local checks | Maximum silence since the last observation. Jobs require this or `success_within` or both. Each must be at least the expected interval. |
 | `server.checks.<name>.success_within` | None | Maximum age of a successful observation. |
 

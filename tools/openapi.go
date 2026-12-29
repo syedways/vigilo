@@ -67,6 +67,7 @@ func schema(t reflect.Type) object {
 				namedSchema("SystemdResult", reflect.TypeFor[agent.LocalResult[agent.UnitEvidence]]()),
 				namedSchema("FileResult", reflect.TypeFor[agent.LocalResult[agent.FilesystemEvidence]]()),
 				namedSchema("MountResult", reflect.TypeFor[agent.LocalResult[agent.FilesystemEvidence]]()),
+				namedSchema("ResourceResult", reflect.TypeFor[agent.LocalResult[agent.ResourceEvidence]]()),
 			}}
 		}
 		return namedSchema(schemaName(t), t)
@@ -183,7 +184,62 @@ func filesystemSchemas() {
 		observation("unhealthy", at("access"), "not_writable"))
 }
 
+var resourceCollectors = []string{"host", "disk", "network", "filesystem", "temperature"}
+
+func resourceSchema() {
+	props := schemas["ResourceEvidence"].(object)["properties"].(object)
+	for key, field := range props {
+		switch key {
+		case "epoch":
+			maps.Copy(field.(object), object{"pattern": "^[0-9a-f]{32}$", "description": "Opaque boot and device identity. A change interrupts rate calculations."})
+		case "read_only":
+			field.(object)["description"] = "Whether the observed filesystem is mounted read-only."
+		case "temperature_millicelsius":
+			maps.Copy(field.(object), object{"minimum": -273150, "maximum": 1000000, "description": "Temperature in thousandths of a degree Celsius."})
+		case "memory_pressure_milli_percent":
+			maps.Copy(field.(object), object{"minimum": 0, "maximum": 100000, "description": "Ten-second some memory pressure average in thousandths of one percent."})
+		default:
+			maps.Copy(field.(object), object{"minimum": 0, "maximum": agent.MaxCounter})
+		}
+	}
+	constrain("ResourceResult", "collector", object{"enum": resourceCollectors, "description": "Registered resource scope."})
+	constrain("ResourceResult", "outcome", object{"enum": []string{"healthy", "unavailable"}})
+	constrain("ResourceResult", "reason", object{"description": "A measurement or a bounded collector failure."})
+	constrain("ResourceResult", "evidence", object{"description": "Typed readings for this scope, or null on collection failure."})
+	variants := []object{observation("unavailable", object{"type": "null"}, "query_failed", "invalid_evidence", "timeout")}
+	for _, scope := range resourceCollectors {
+		fields := object{}
+		required := []string{}
+		for _, name := range agent.ResourceFields(scope) {
+			fields[name] = object{}
+			switch name {
+			case "memory_pressure_milli_percent", "total_inodes", "available_inodes", "quota_used_bytes", "quota_limit_bytes":
+			default:
+				required = append(required, name)
+			}
+		}
+		if scope == "host" || scope == "network" || scope == "disk" {
+			fields["epoch"] = object{}
+			required = append(required, "epoch")
+		}
+		shape := closedEvidence(fields, required...)
+		if scope == "filesystem" {
+			shape["dependentRequired"] = object{
+				"available_inodes":  []string{"total_inodes"},
+				"total_inodes":      []string{"available_inodes"},
+				"quota_limit_bytes": []string{"quota_used_bytes"},
+			}
+		}
+		variant := observation("healthy", shape, "measured")
+		variant["properties"].(object)["collector"] = object{"const": scope}
+		variants = append(variants, variant)
+	}
+	schemas["ResourceResult"].(object)["oneOf"] = variants
+}
+
 func systemdSchema() {
+	constrain("UnitEvidence", "epoch", object{"pattern": "^[0-9a-f]{32}$", "description": "Opaque boot identity for cumulative service CPU time."})
+	schemas["UnitEvidence"].(object)["dependentRequired"] = object{"epoch": []string{"cpu_usage_ms"}}
 	constrain("UnitEvidence", "cpu_usage_ms", object{"description": "Cumulative host CPU time for this service cgroup in whole milliseconds, when available.", "maximum": agent.MaxCounter})
 	constrain("UnitEvidence", "memory_current_bytes", object{"description": "Current host memory charged to the service cgroup in bytes, when available.", "maximum": agent.MaxCounter})
 	loaded := object{"const": "loaded"}
@@ -449,6 +505,8 @@ func document() object {
 		"SystemdResult":           "An observation of a local systemd service or timer.",
 		"FileResult":              "An observation of file presence, absence or freshness.",
 		"MountResult":             "An observation of a mount, its sentinel or write access.",
+		"ResourceResult":          "An observation of a configured host, disk, network interface, filesystem or temperature sensor.",
+		"ResourceEvidence":        "Cumulative CPU ticks and device bytes, instantaneous capacity and temperature, or load averages in thousandths. Optional measurements are omitted when unsupported. Available values cannot exceed totals.",
 		"UnitEvidence":            "Sanitized systemd state. Loaded services include service type and startup time.",
 		"FilesystemEvidence":      "The stage of a filesystem check, with modification time for a regular file.",
 		"JobResult":               "A typed job outcome recorded by its source.",
@@ -637,8 +695,8 @@ func document() object {
 	constrain("ExpectedCheck", "missing", object{"description": "The reporting deadline has arrived without a new report."})
 	constrain("ExpectedCheck", "stale", object{"description": "The success deadline has arrived without a fresh success."})
 	constrain("ExpectedCheck", "collector", object{"description": "Registered collector, or null for a job."})
-	constrainValue("ExpectedCheck", "collector", object{"enum": []string{"file", "mount", "systemd", "script"}})
-	for _, name := range []string{"JobResult", "ScriptResult", "SystemdResult", "FileResult", "MountResult"} {
+	constrainValue("ExpectedCheck", "collector", object{"enum": append([]string{"file", "mount", "systemd", "script"}, resourceCollectors...)})
+	for _, name := range []string{"JobResult", "ScriptResult", "SystemdResult", "FileResult", "MountResult", "ResourceResult"} {
 		constrain(name, "source", object{"description": "Source that reported this result.", "not": object{"const": "server"}, "pattern": "^[a-z0-9_-]+$", "maxLength": 128})
 		constrain(name, "check", object{"description": "Configured check ID.", "pattern": "^[a-z0-9_-]+$", "maxLength": 128})
 		constrain(name, "run_id", object{"description": "Stable execution ID reused on retry.", "pattern": "^[a-zA-Z0-9._-]+$", "maxLength": 128})
@@ -650,6 +708,7 @@ func document() object {
 		observation("unavailable", object{"type": "null"}, "unobserved", "refused", "timeout", "invalid_evidence", "uncertain", "interrupted"))
 	systemdSchema()
 	filesystemSchemas()
+	resourceSchema()
 	constrain("FilesystemEvidence", "stage", object{"description": "Stage that produced the observation.", "enum": []string{"file", "mount", "sentinel", "access"}})
 	constrain("FilesystemEvidence", "modified_at_ms", object{"description": "Modification time in Unix milliseconds for a present or stale file. A stale file was modified at or before the observation time.", "minimum": int64(-1 << 63), "maximum": int64(1<<63 - 1)})
 	constrain("UnitEvidence", "load_state", object{"description": "LoadState from the local system manager.", "enum": []string{"loaded", "not-found", "bad-setting", "error", "masked", "merged", "stub"}})

@@ -122,15 +122,26 @@ fn local_plan(input: SectionsInput, fields: Fields) -> Result<Plan, error> {
   }
   for (name, check) in input.checks {
     let (id, entry) = identity("checks", name, check.id)?
-    let kinds = ["service", "file", "mount", "command"].filter(|key| entry
-      .get(key)
-      .is_some())
+    let kinds = ["service", "file", "mount", "command", "resource"].filter(
+      |key| entry.get(key).is_some(),
+    )
     let [kind] = kinds else {
-      return Err(errors.New("select one of service, file, mount or command"))
+      return Err(errors.New(
+        "select one of service, file, mount, command or resource",
+      ))
     }
     let mut local = Map.new<string, Unknown>()
     for (key, value) in entry {
       if key != "id" && !policy_keys().contains(key) { local[key] = value }
+    }
+    if kind == "resource" {
+      if !agent.resource_collector(check.resource) {
+        return Err(errors.New("unknown resource type"))
+      }
+    } else if ["device", "sensor", "path", "btrfs_qgroup"].any(|key| local
+      .get(key)
+      .is_some()) {
+      return Err(errors.New("unexpected resource selector"))
     }
     if kind == "command" {
       if !valid_check_id(name) || [
@@ -172,14 +183,19 @@ fn local_plan(input: SectionsInput, fields: Fields) -> Result<Plan, error> {
       continue
     }
     local.delete(kind)
-    let collector = if kind == "service" { "systemd" } else { kind }
-    local["collector"] = collector
-    if kind == "service" {
-      local["unit"] = check.service
-    } else {
-      local["path"] = if kind == "file" { check.file } else { check.mount }
+    let collector = match kind {
+      "resource" => check.resource,
+      "service" => "systemd",
+      _ => kind,
     }
-    if kind != "mount" && local.get("expect").is_none() {
+    local["collector"] = collector
+    match kind {
+      "service" => local["unit"] = check.service,
+      "file" => local["path"] = check.file,
+      "mount" => local["path"] = check.mount,
+      _ => (),
+    }
+    if (kind == "service" || kind == "file") && local.get("expect").is_none() {
       local["expect"] = if kind == "service" { "active" } else { "present" }
     }
     native[id] = validate_collector(local).wrap_err(f"checks.{name}")?

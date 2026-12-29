@@ -3,7 +3,7 @@ import {
   type CheckDetail, type CheckInfo, type Sample, type StatusSnapshot, UNGROUPED_KEY,
   checkOutcomeLabel, checkOutcomeTone, configuredGroups, filterAgents, filterChecks,
   formatDurationMs, formatExpectedStatus, formatTlsExpiry, formatUptime, historyFor, inventoryRows,
-  isDetail, isStatus, kindLabel, reasonLabel, safeHttpUrl,
+  isDetail, isGauge, isReport, isStatus, kindLabel, reasonLabel, safeHttpUrl,
 } from "../../web/model";
 import {
   currentUptimeMs, deriveConnectionState, freezeUptimeClock,
@@ -16,6 +16,64 @@ import { policy, reportedPolicy, sampleDefaults, server } from "./fixtures";
 import { api, db, inventory, now, queue } from "./inventory";
 
 describe("Monitoring responses", () => {
+  it("accepts threshold gauges only for their declared collector", () => {
+    for (const [scope, name] of [
+      ["host", "load_1_milli"], ["host", "memory_pressure_milli_percent"],
+      ["filesystem", "available_bytes"], ["filesystem", "available_inodes"],
+      ["filesystem", "quota_limit_bytes"], ["filesystem", "read_only"],
+      ["temperature", "temperature_millicelsius"], ["systemd", "memory_current_bytes"],
+    ] as const) {
+      expect(isGauge(scope, name)).toBe(true);
+      expect(isGauge("network", name)).toBe(false);
+    }
+    expect(isGauge("host", "cpu_busy_ticks")).toBe(false);
+    expect(isGauge("host", "available_bytes")).toBe(false);
+    expect(isGauge("disk", "read_bytes")).toBe(false);
+    expect(isGauge("network", "received_bytes")).toBe(false);
+    expect(isGauge("systemd", "cpu_usage_ms")).toBe(false);
+    expect(isGauge("file", "available_bytes")).toBe(false);
+  });
+
+  function reading(collector: string, evidence: unknown) {
+    const result = {
+      source: "nas", check: "sample", run_id: "run", observed_at_ms: 1, outcome: "healthy",
+      collector, reason: collector === "systemd" ? "active" : "measured", evidence,
+    };
+    return isReport(result, result.source, result.check);
+  }
+
+  it("validates filesystem capacity pairs without dropping false or zero", () => {
+    const fs = { total_bytes: 12, available_bytes: 0, read_only: false };
+    expect(reading("filesystem", fs)).toBe(true);
+    expect(reading("filesystem", {
+      ...fs, total_inodes: 1, available_inodes: 0, quota_used_bytes: 0, quota_limit_bytes: 0,
+    })).toBe(true);
+    for (const patch of [
+      { available_bytes: 13 }, { read_only: 0 }, { available_inodes: 0 }, { total_inodes: 1 },
+      { total_inodes: 1, available_inodes: 2 }, { quota_limit_bytes: 0 }, { load_1_milli: 0 },
+    ]) {
+      expect(reading("filesystem", { ...fs, ...patch }), JSON.stringify(patch)).toBe(false);
+    }
+    expect(reading("disk", fs)).toBe(false);
+  });
+
+  it("requires device epochs and accepts service epochs only with CPU evidence", () => {
+    const epoch = "ab".repeat(16);
+    const disk = { read_bytes: 0, write_bytes: 1 };
+    expect(reading("disk", { ...disk, epoch })).toBe(true);
+    expect(reading("disk", disk)).toBe(false);
+    expect(reading("network", { ...disk, epoch })).toBe(false);
+    const service = {
+      load_state: "loaded", active_state: "active", service_type: "simple", result: "success", start_monotonic_us: 1,
+    };
+    expect(reading("systemd", { ...service, epoch })).toBe(false);
+    expect(reading("systemd", { ...service, cpu_usage_ms: 0, epoch })).toBe(true);
+    for (const invalid of [epoch.slice(1), epoch.toUpperCase(), "g".repeat(32)]) {
+      expect(reading("disk", { ...disk, epoch: invalid })).toBe(false);
+      expect(reading("systemd", { ...service, cpu_usage_ms: 0, epoch: invalid })).toBe(false);
+    }
+  });
+
   it("requires strictly increasing ASCII check IDs and agent names", () => {
     const status = { captured_at_ms: 10, server, checks: [], agents: [] };
     for (const [ids, valid] of [
