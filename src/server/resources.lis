@@ -24,6 +24,73 @@ struct ResourceInfo {
 struct ResourceList { captured_at_ms: int64, resources: Slice<ResourceInfo> }
 
 #[json]
+struct ResourceSummary {
+  total: int,
+  current: int,
+  highest_load_1m: Option<float64>,
+  least_free_percent: Option<float64>,
+  largest_cgroup_bytes: Option<int64>,
+}
+
+// reuse the reports read for status. a deadline event in the check list
+// can obscure the latest observation, and counters need a second sample.
+fn resource_summary(
+  checks: Map<string, Check>,
+  jobs: Map<string, storage.JobState>,
+  now: int64,
+) -> Option<ResourceSummary> {
+  let mut summary = ResourceSummary { .. }
+  for (id, check) in checks {
+    let Some(target) = resource_target(id, check) else {
+      continue
+    }
+    summary.total += 1
+    let Some(job) = jobs.get(id) else {
+      continue
+    }
+    let Some(report) = job.latest else {
+      continue
+    }
+    let age = now - report.observed_at_ms
+    if age < 0 || age >= target.report_ms { continue }
+    match report.data {
+      agent.ReportData.Resource(data) => {
+        if let Some(load) = data.load_1_milli {
+          let value = (load as float64) / 1000.0
+          summary.highest_load_1m = Some(max(
+            summary.highest_load_1m.unwrap_or(value),
+            value,
+          ))
+        }
+        if let (Some(free), Some(total)) = (
+          data.available_bytes,
+          data.total_bytes,
+        ) {
+          if total > 0 {
+            let percent = (free as float64) / (total as float64) * 100.0
+            summary.least_free_percent = Some(min(
+              summary.least_free_percent.unwrap_or(percent),
+              percent,
+            ))
+          }
+        }
+      },
+      agent.ReportData.Systemd { unit, .. } => {
+        if let Some(bytes) = unit.memory_current_bytes {
+          summary.largest_cgroup_bytes = Some(max(
+            summary.largest_cgroup_bytes.unwrap_or(0),
+            bytes as int64,
+          ))
+        } else if unit.cpu_usage_ms.is_none() { continue }
+      },
+      _ => continue,
+    }
+    summary.current += 1
+  }
+  if summary.total == 0 { None } else { Some(summary) }
+}
+
+#[json]
 struct ResourceSeries {
   metric: string,
   unit: string,
@@ -275,10 +342,24 @@ fn resource_list(
       ResourceList { captured_at_ms: clock().UnixMilli(), resources: [] },
     )
   }
+  resource_inventory(
+    Records { db: h.db, checks: h.checks },
+    h.check_ids,
+    ctx,
+    clock,
+  )
+}
+
+fn resource_inventory(
+  records: Records,
+  check_ids: Slice<string>,
+  ctx: context.Context,
+  clock: fn() -> time.Time,
+) -> Result<ResourceList, error> {
   let mut targets = Map.new<string, ResourceTarget>()
   let mut ids = Slice.new<string>()
-  for id in h.check_ids {
-    let Some(check) = h.checks.get(id) else {
+  for id in check_ids {
+    let Some(check) = records.checks.get(id) else {
       continue
     }
     if let Some(target) = resource_target(id, check) {
@@ -286,7 +367,7 @@ fn resource_list(
       ids = ids.append(id)
     }
   }
-  let readings = storage.latest_resources(h.db, ctx, ids)?
+  let readings = storage.latest_resources(records.db, ctx, ids)?
   // a report can commit while the request waits for the database.
   let now = clock().UnixMilli()
   let resources = readings.map(|reading| {
@@ -347,17 +428,17 @@ fn series_for(points: Slice<ResourcePoint>) -> Slice<ResourceSeries> {
 }
 
 fn resource_history(
-  history: History,
+  records: Records,
   ctx: context.Context,
   id: string,
   window: storage.ResourceWindow,
   now: int64,
 ) -> Result<ResourceHistory, ApiError> {
-  let check = history.checks.get(id).ok_or(ApiError.Missing)?
+  let check = records.checks.get(id).ok_or(ApiError.Missing)?
   let target = resource_target(id, check).ok_or(ApiError.Missing)?
   let points = storage
     .resource_series(
-      history.db,
+      records.db,
       ctx,
       id,
       window,

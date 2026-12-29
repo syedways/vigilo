@@ -4535,6 +4535,70 @@
         ],
         "type": "object"
       },
+      "ResourceSummary": {
+        "additionalProperties": false,
+        "description": "Resource coverage and extrema across fresh observations only. Excludes missing, future and overdue evidence.",
+        "properties": {
+          "current": {
+            "description": "Checks with current measurements.",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "highest_load_1m": {
+            "anyOf": [
+              {
+                "description": "Largest one-minute host load in tasks.",
+                "format": "double",
+                "minimum": 0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "largest_cgroup_bytes": {
+            "anyOf": [
+              {
+                "description": "Largest measured guest or service memory usage in bytes.",
+                "format": "int64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "least_free_percent": {
+            "anyOf": [
+              {
+                "description": "Smallest percentage of available filesystem bytes among nonempty filesystems.",
+                "format": "double",
+                "maximum": 100,
+                "minimum": 0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "total": {
+            "description": "Configured resource and systemd checks.",
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "total",
+          "current",
+          "highest_load_1m",
+          "least_free_percent",
+          "largest_cgroup_bytes"
+        ],
+        "type": "object"
+      },
       "Sample": {
         "additionalProperties": false,
         "description": "The outcome of one check observation, including timing, failure classification, HTTP status, verified TLS expiry, and bounded diagnostics.",
@@ -5163,6 +5227,19 @@
             },
             "type": "array"
           },
+          "resources": {
+            "$ref": "#/components/schemas/ResourceSummary",
+            "description": "Omitted without resource or systemd checks. Unavailable extrema are null.",
+            "examples": [
+              {
+                "current": 2,
+                "highest_load_1m": 0.83,
+                "largest_cgroup_bytes": null,
+                "least_free_percent": 24.5,
+                "total": 3
+              }
+            ]
+          },
           "server": {
             "$ref": "#/components/schemas/ServerInfo",
             "description": "Server process uptime and startup grace status at `captured_at_ms`.",
@@ -5206,6 +5283,19 @@
               "$ref": "#/components/schemas/CheckOverview"
             },
             "type": "array"
+          },
+          "resources": {
+            "$ref": "#/components/schemas/ResourceSummary",
+            "description": "Omitted without resource or systemd checks. Unavailable extrema are null.",
+            "examples": [
+              {
+                "current": 2,
+                "highest_load_1m": 0.83,
+                "largest_cgroup_bytes": null,
+                "least_free_percent": 24.5,
+                "total": 3
+              }
+            ]
           },
           "server": {
             "$ref": "#/components/schemas/ServerInfo",

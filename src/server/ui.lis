@@ -13,7 +13,9 @@ const PAGE = "<!doctype html>
 <meta name='viewport' content='width=device-width, initial-scale=1'>
 <title>{{.Title}} (Vigilo)</title>
 <link rel='stylesheet' href='/assets/app.css?v=__ASSET_VERSION__'>
+{{if or (eq .Title \"Checks\") (eq .Title \"Resources\")}}<link rel='stylesheet' href='/assets/charts.css?v=__ASSET_VERSION__'>{{end}}
 {{if eq .Title \"Overview\"}}<link rel='stylesheet' href='/assets/metrics.css?v=__ASSET_VERSION__'>{{end}}
+{{if eq .Title \"Resources\"}}<link rel='stylesheet' href='/assets/resources.css?v=__ASSET_VERSION__'>{{end}}
 <script type='module' src='/assets/__SCRIPT__.js?v=__ASSET_VERSION__'></script>
 <a class='skip-link' href='#main-content'>Skip to main content</a>
 <header>
@@ -22,6 +24,7 @@ const PAGE = "<!doctype html>
     <nav aria-label='Main'>
       <a href='/'{{if eq .Title \"Overview\"}} aria-current='page'{{end}}>Overview</a>
       <a href='/checks'{{if eq .Title \"Checks\"}} aria-current='page'{{end}}>Checks</a>
+      <a href='/resources'{{if eq .Title \"Resources\"}} aria-current='page'{{end}}>Resources</a>
       <a href='/incidents'{{if eq .Title \"Incidents\"}} aria-current='page'{{end}}>Incidents</a>
       <a href='/sources'{{if eq .Title \"Sources\"}} aria-current='page'{{end}}>Sources</a>
       <a href='/agents'{{if eq .Title \"Agents\"}} aria-current='page'{{end}}>Agents</a>

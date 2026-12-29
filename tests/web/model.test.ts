@@ -16,6 +16,14 @@ import { policy, reportedPolicy, sampleDefaults, server } from "./fixtures";
 import { api, db, inventory, now, queue } from "./inventory";
 
 describe("Monitoring responses", () => {
+  it("rejects resource totals that cannot come from the reported inventory", () => {
+    const resources = { total: 1, current: 0, highest_load_1m: null, least_free_percent: null, largest_cgroup_bytes: null };
+    expect(isStatus({ ...inventory, resources })).toBe(false);
+    const checks = [{ ...queue, kind: "reported" }];
+    expect(isStatus({ ...inventory, checks, resources })).toBe(true);
+    expect(isStatus({ ...inventory, checks, resources: { ...resources, current: 1 } })).toBe(false);
+  });
+
   it("accepts threshold gauges only for their declared collector", () => {
     for (const [scope, name] of [
       ["host", "load_1_milli"], ["host", "memory_pressure_milli_percent"],

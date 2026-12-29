@@ -7,7 +7,7 @@ import {
 } from "./fixtures";
 import { spec, validate } from "./openapi";
 import type { Incident } from "../web/incident";
-import { type AgentInfo, type CheckInfo, isDetail, type Sample, type StatusSnapshot } from "../web/model";
+import { type AgentInfo, type CheckInfo, isDetail, isStatus, type Sample, type StatusSnapshot } from "../web/model";
 import { isReadiness } from "../web/readiness";
 import { checkOverviewBudget, createDomHarness, overviewPath, readinessPath, statusPath } from "./web/fixtures";
 
@@ -18,6 +18,58 @@ function mainContent(html: string) {
 }
 
 describe("Live dashboard integration", () => {
+  it("hydrates the server resource view from the published inventory and time series", async () => {
+    await using fixture = await temporaryDirectory();
+    const token = "ab".repeat(32);
+    const config = await writeConfig(fixture.path, {
+      auth: "none", storage: { path: join(fixture.path, "state.db") },
+      sources: { host: await tokenFile(fixture.path, "source", token) },
+      checks: { volume: { kind: "reported", source: "host", collector: "filesystem",
+        name: "Archive & logs", interval: "1m", report_within: "5m" } },
+    });
+    await checkServer(config, async address => {
+      const route = "/resources?resource=volume&window=1h";
+      using ui = createDomHarness("resources", address + route);
+      const at = Date.now() - 5000;
+      const response = await postResults(address, token, {
+        source: "host", check: "volume", observed_at_ms: at, collector: "filesystem", run_id: "first",
+        outcome: "healthy", reason: "measured",
+        evidence: { read_only: true, total_bytes: 4096, available_bytes: 1024, total_inodes: 100, available_inodes: 0 },
+      });
+      expect(response.status, response.body).toBe(204);
+      const page = await request(address, route);
+      expect(page.status, page.body).toBe(200);
+      expect((await request(address, "/resources?resource=unknown")).status).toBe(404);
+      expect((await request(address, "/resources?resource=volume&window=1y")).status).toBe(400);
+      const summary: unknown = JSON.parse((await request(address, statusPath)).body);
+      if (!isStatus(summary)) throw new Error("unexpected resource status");
+      expect(summary.resources).toMatchObject({ total: 1, current: 1, least_free_percent: 25 });
+      ui.main.innerHTML = mainContent(page.body);
+      expect(ui.get('[data-focus="open:volume"]').textContent).toBe("Archive & logs");
+      const link = () => ui.get('[data-focus="window:7d"]');
+      const links = () => ["resource-sources", "window:1h", "window:24h", "window:7d"].map(key =>
+        ui.get(`[data-focus="${key}"]`).textContent);
+      const serverLinks = links();
+      expect(ui.get('[data-focus="resource-history"]').textContent).toContain("1 / 60");
+      expect(ui.get('[data-focus="resource-list"]').textContent).toContain("1024 bytes");
+      const requestPaths: string[] = [];
+      link().focus();
+      ui.start(async (path, options) => {
+        requestPaths.push(path);
+        return fetch(new URL(path, address), options);
+      });
+      await waitUntil(() => ui.live.textContent.includes("Live"), "resource hydration");
+      expect(requestPaths).toEqual(["/api/v1/resources", "/api/v1/resources/volume?window=1h"]);
+      expect(document.activeElement).toBe(link());
+      expect(links()).toEqual(serverLinks);
+      expect(ui.get(".resource-plot").textContent).toContain("1 / 60");
+      expect(ui.get(".resource-space").textContent).toContain("25%");
+      expect(ui.get(".resource-space").textContent).toContain("0%");
+      expect(ui.get('[data-field="read_only"]').textContent).toContain("Yes");
+      expect(ui.get("#resource-reading").textContent).toContain("1024 bytes");
+    });
+  });
+
   it("matches elapsed availability in the public API, server rendering and live detail", async () => {
     await using fixture = await temporaryDirectory();
     const dbPath = join(fixture.path, "state.db");
@@ -137,6 +189,9 @@ describe("Live dashboard integration", () => {
       const summary: StatusSnapshot = JSON.parse(status.body);
       validate(spec.components.schemas.StatusSummary, summary);
       expect(summary.checks).toHaveLength(46);
+      expect(summary.resources).toEqual(workload === "jobs" ? undefined : {
+        total: 4, current: 0, highest_load_1m: null, least_free_percent: null, largest_cgroup_bytes: null,
+      });
       expect(summary.agents).toEqual(full.agents);
       expect(summary.agents.filter(agent => agent.online)).toHaveLength(6);
       expect(summary.checks).toEqual(full.checks.map(({ latest, ...check }) => {

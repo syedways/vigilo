@@ -1,6 +1,6 @@
 ---
 title: Read the dashboard
-description: Locate failures, compare probe history, and tell an offline agent from an overdue result.
+description: Locate failures, compare resource usage and probe history, and tell an offline agent from an overdue result.
 aiGenerated: true
 ---
 
@@ -12,6 +12,7 @@ you’re investigating.
 | --- | --- |
 | What needs attention now? | On **Overview**, choose **Needs attention**. Switch to **By group** to see whether failures cluster together. |
 | How long has a website been slow? | In **Checks**, select the website. Compare **Probe durations**, **Failure breakdown** and **History**. |
+| Which disk is nearly full? | In **Resources**, choose **Filesystem** and sort by **Least free space**. |
 | Did the outage trigger an alert? | Open the record in [Incidents](/operate/investigate/) and inspect the attempts. |
 | Did a job finish on time? | In **Sources**, compare **Observed**, **Last success** and the [two deadlines](/operate/missing-reports/). |
 | Is a machine still checking in? | In **Agents**, compare **Last contact** with the configured offline threshold. **Never seen** means the server has no contact on record. |
@@ -72,6 +73,28 @@ server configuration, its details close and its ID disappears from the
 URL. Vigilo keeps your search text. If the selected group no longer
 exists, the group filter resets. To see all checks, clear the search
 box and any remaining filters.
+
+## Compare resource usage
+
+[Configure Linux resource checks](/reference/local-checks/#linux-resource-readings)
+on each host. On **Overview**, **Current resources** counts fresh readings
+and shows the highest one-minute load, the lowest percentage of free space
+and the largest cgroup when available.
+
+Open **Resources** to compare hosts or devices. Filter by scope, search by
+source and sort by the measurement you care about. **Least free space**
+sorts filesystems by available bytes. A large volume that’s 95% full
+can have more bytes free than a small volume that’s half full. Stale and
+missing readings stay visible but cannot set the highest or lowest value.
+
+Select a resource, then choose a measurement and a time window. Use the
+arrow keys on the slider to inspect one interval at a time or expand the
+table for all readings. A gap can mean an unsupported sensor, a late report
+or a counter reset. See [how Vigilo calculates rates and gaps](/reference/monitoring-api/#resource-measurements).
+
+For a filesystem, compare free bytes with free inodes and the optional
+quota. For a guest, the chart shows what its runner used on the host.
+Follow a service link to check whether the guest answered a probe.
 
 ## Hold a view while you investigate
 

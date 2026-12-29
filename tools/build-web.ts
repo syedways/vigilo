@@ -24,7 +24,15 @@ const root = resolve(import.meta.dir, "..");
 const targetDir = resolve(root, outDir);
 await mkdir(targetDir, { recursive: true });
 
-// keep page-specific tree shaking while sharing a single copy of Preact.
+// the DOM views share their live runtime. Preact views use a smaller
+// tree-shaken subset of those helpers and share the renderer instead.
+const runtime: Bun.BunPlugin = {
+  name: "shared-runtime",
+  setup(build) {
+    build.onResolve({ filter: /^\.\/(dom|live|selection|time)$/ }, () => ({ path: "./runtime.js", external: true }));
+  },
+};
+
 const renderer: Bun.BunPlugin = {
   name: "shared-renderer",
   setup(build) {
@@ -32,13 +40,13 @@ const renderer: Bun.BunPlugin = {
   },
 };
 
-async function buildEntry(entry: string, outName: string): Promise<void> {
+async function buildEntry(entry: string, outName: string, plugin?: Bun.BunPlugin): Promise<void> {
   const result = await Bun.build({
     entrypoints: [join(root, entry)],
     minify: true,
     target: "browser",
     format: "esm",
-    plugins: entry.endsWith(".tsx") ? [renderer] : [],
+    plugins: plugin ? [plugin] : [],
   });
   const artifact = result.outputs[0];
   if (!artifact) {
@@ -50,10 +58,14 @@ async function buildEntry(entry: string, outName: string): Promise<void> {
 }
 
 await buildEntry("web/renderer.ts", "renderer.js");
-await buildEntry("web/dashboard.tsx", "app.js");
-await buildEntry("web/checks.tsx", "checks.js");
-await buildEntry("web/sources.tsx", "sources.js");
-await buildEntry("web/agents.tsx", "agents.js");
-await buildEntry("web/incidents.tsx", "incidents.js");
+await buildEntry("web/runtime.ts", "runtime.js");
+await buildEntry("web/dashboard.tsx", "app.js", runtime);
+await buildEntry("web/resources.tsx", "resources.js", runtime);
+await buildEntry("web/resources.css", "resources.css");
+await buildEntry("web/checks.tsx", "checks.js", runtime);
+await buildEntry("web/sources.tsx", "sources.js", renderer);
+await buildEntry("web/agents.tsx", "agents.js", renderer);
+await buildEntry("web/incidents.tsx", "incidents.js", runtime);
 await buildEntry("web/styles.css", "app.css");
+await buildEntry("web/charts.css", "charts.css");
 await buildEntry("web/metrics.css", "metrics.css");

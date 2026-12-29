@@ -30,6 +30,37 @@ function overview(read: () => Overview) {
 }
 
 describe("Overview", () => {
+  it("links current readings, preserves valid coverage on failure and hides absent resources", async () => {
+    using ui = createDomHarness("overview");
+    const measured = { total: 3, current: 2, highest_load_1m: 0, least_free_percent: 17.4, largest_cgroup_bytes: null };
+    let resources: unknown = measured;
+    const checks = ["disk", "host", "service"].map(id => ({
+      ...backup, id, name: id, stale: false,
+      latest: { source: "node", checked_at_ms: now, duration_ms: 0, outcome: "up", reason: null, status_code: null },
+    }));
+    const handle = ui.start(overview(() => ({ ...inventory, checks, resources })));
+    await nextTurn();
+    const link = get('a[href="/resources"]');
+    expect(link.hidden).toBe(false);
+    expect(link.textContent).toContain("2 / 3");
+    expect(link.textContent).toContain("Peak 1m load 0.00");
+    expect(link.textContent).toContain("17.4% free");
+    expect(link.textContent).not.toContain("MiB");
+    for (resources of [{ ...measured, total: 4 }, { ...measured, current: 4 }, { ...measured, least_free_percent: 101 }, { ...measured, current: 0 }]) {
+      await handle.refresh();
+      expect(link.textContent).toContain("2 / 3");
+      expect(ui.banner.hidden).toBe(false);
+    }
+    resources = { ...measured, current: 3, largest_cgroup_bytes: 1048576 };
+    await handle.refresh();
+    expect(link.textContent).toContain("1.0 MiB");
+    link.focus();
+    resources = undefined;
+    await handle.refresh();
+    expect(link.hidden).toBe(true);
+    expect(document.activeElement?.id).toBe("check-search");
+  });
+
   it("keeps a pending first poll in the connecting state until it succeeds", async () => {
     using ui = createDomHarness("overview");
     const first = Promise.withResolvers<Response>();
