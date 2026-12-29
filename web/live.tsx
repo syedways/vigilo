@@ -95,6 +95,7 @@ export function startLive(doc: Document, fetchFn: FetchPage, view: LiveView) {
   );
 
   let timer: ReturnType<typeof setTimeout> | undefined;
+  let tickTimer: ReturnType<typeof setInterval> | undefined;
   let inflight: AbortController | undefined;
   let refreshing = false;
   let lastMessage = "";
@@ -151,9 +152,15 @@ export function startLive(doc: Document, fetchFn: FetchPage, view: LiveView) {
     clearTimeout(timer);
   }
 
-  function stopUnauthorized() {
+  function suspend() {
     cancel();
     endPress();
+    clearInterval(tickTimer);
+    tickTimer = undefined;
+  }
+
+  function stopUnauthorized() {
+    suspend();
     pageTitle(doc, "");
     pillEl.removeAttribute("title");
     conn = "unauthorized";
@@ -236,13 +243,11 @@ export function startLive(doc: Document, fetchFn: FetchPage, view: LiveView) {
   }
 
   const onVisibility = () => {
-    if (hidden()) {
-      cancel();
-      endPress();
-    } else {
-      syncStatusUi();
-      void poll();
-    }
+    if (hidden()) return suspend();
+    if (inactive()) return;
+    tickTimer ??= setInterval(syncStatusUi, 1000);
+    syncStatusUi();
+    void poll();
   };
   const pop = () => {
     if (conn !== "unauthorized") view.popstate?.();
@@ -268,20 +273,16 @@ export function startLive(doc: Document, fetchFn: FetchPage, view: LiveView) {
   doc.addEventListener("visibilitychange", onVisibility, options);
   listen("click", followRow);
   listen("auxclick", followRow);
-  const tickTimer = setInterval(syncStatusUi, 1000);
-
   if (hidden()) syncStatusUi();
-  else void poll();
+  else onVisibility();
 
   return {
     loader,
     beforeCommit,
     refresh: () => poll(true),
     destroy() {
-      endPress();
       lifecycle.abort();
-      cancel();
-      clearInterval(tickTimer);
+      suspend();
     },
   };
 }

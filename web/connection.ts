@@ -53,7 +53,9 @@ export function syncUptimeClock(prev: UptimeClock | undefined, server: ServerInf
 
 export function freezeUptimeClock(clock: UptimeClock, nowMs: number): UptimeClock {
   if (clock.frozenUptimeMs !== undefined) return clock;
-  return { ...clock, frozenUptimeMs: projectedUptime(clock, nowMs) };
+  // A hidden tab can miss the moment its last snapshot became stale.
+  const until = Math.min(nowMs, clock.syncedAtMs + STALE_AFTER_MS);
+  return { ...clock, frozenUptimeMs: projectedUptime(clock, until) };
 }
 
 export function currentUptimeMs(clock: UptimeClock, conn: ConnectionState, nowMs: number): number {
