@@ -1,7 +1,7 @@
 import { expect, it } from "bun:test";
 import { join } from "node:path";
 import {
-  checkServer, openServerDatabase, readProcess, request, temporaryDirectory,
+  checkServer, openServerDatabase, postResults, readProcess, request, temporaryDirectory,
   testTimeoutMs, tokenFile, waitUntil, writeConfig,
 } from "./fixtures";
 import { reader, operations, spec, validate } from "./openapi";
@@ -16,7 +16,7 @@ it("matches all monitoring examples to their OpenAPI schemas", () => {
     const { example, schema } = response.content["application/json"];
     validate(schema, example);
   }
-});
+}, testTimeoutMs);
 
 it("enforces evidence and configuration limits in the published schemas", () => {
   const schemas = spec.components.schemas;
@@ -67,6 +67,72 @@ it("accepts default probe names and escaped links longer than the configuration 
       validate(schema, body);
       expect(body.checks ? body.checks[0] : body).toMatchObject({ id, name: id, group, link: encodeURI(link) });
     }
+  });
+}, testTimeoutMs);
+
+it("returns scoped cgroup measurements and elapsed rates with bounded history", async () => {
+  await using fixture = await temporaryDirectory();
+  const dir = fixture.path;
+  const token = "ab".repeat(32);
+  const monitor = "cd".repeat(32);
+  const incidents = "ef".repeat(32);
+  const unit = { kind: "reported", source: "host", collector: "systemd", interval: "1m", report_within: "5m" };
+  await Bun.write(join(dir, "password"), "password");
+  const config = await writeConfig(dir, {
+    storage: { path: join(dir, "state.db") },
+    admin: { username: "admin", password_file: join(dir, "password") },
+    readers: {
+      mon: await tokenFile(dir, "monitor", monitor),
+      inc: { ...await tokenFile(dir, "incidents", incidents), scopes: ["incidents"] },
+    },
+    sources: { host: await tokenFile(dir, "source", token) },
+    checks: {
+      web: { address: "127.0.0.1:1", interval: "1h" },
+      runner: { ...unit, guest: { name: "web", expected: "expected-running", services: ["web"] } },
+      worker: unit,
+    },
+  });
+  await checkServer(config, async (address) => {
+    const { covered, read } = reader("Bearer " + monitor);
+    for (const path of ["/resources", "/resources/runner"]) {
+      await read(address, path, 403, { authorization: "Bearer " + incidents });
+      await read(address, path, 401, { authorization: "Bearer " + token });
+    }
+    await read(address, "/resources?extra=1", 400);
+    await read(address, "/resources/web", 404);
+    await read(address, "/resources/runner?window=7d&window=1h", 400);
+    const empty = await read(address, "/resources/runner");
+    expect(empty.observed_at_ms).toEqual(Array(288).fill(null));
+    expect(empty.series).toEqual([]);
+    const at = Date.now() - 5000;
+    const observation = (when: number, cpu: number) => ({
+      check: "runner", source: "host", collector: "systemd", run_id: "run-" + when, observed_at_ms: when,
+      outcome: "healthy", reason: "active", evidence: {
+        load_state: "loaded", active_state: "active", service_type: "simple", result: "success",
+        start_monotonic_us: 1, epoch: "a".repeat(32), cpu_usage_ms: cpu, memory_current_bytes: 0,
+      },
+    });
+    const res = await postResults(address, token, [observation(at, 9000), observation(at - 2000, 5000)]);
+    expect(res.status, res.body).toBe(204);
+    const snapshot = await read(address, "/resources");
+    expect(snapshot.resources[0]).toMatchObject({
+      source: "host", id: "runner", scope: "guest", guest: "web", services: ["web"],
+      observed_at_ms: at, stale: false,
+      measurements: [
+        { metric: "cpu_usage_ms", unit: "milliseconds", value: 9000 },
+        { metric: "memory_current_bytes", unit: "bytes", value: 0 },
+        { metric: "cpu_cores", unit: "cores", value: 2 },
+      ],
+    });
+    expect(JSON.stringify(snapshot)).not.toContain("epoch");
+    const history = await read(address, "/resources/runner?window=1h");
+    expect(history.step_ms).toBe(60000);
+    expect(history.captured_at_ms - history.start_at_ms).toBe(3600000);
+    expect(history.observed_at_ms.at(-1)).toBe(at);
+    expect(history.series[2]).toMatchObject({ metric: "cpu_cores", minimum: 2, maximum: 2, mean: 2, count: 1 });
+    expect(history.series[2].values).toEqual([...Array(59).fill(null), 2]);
+    const paths = Object.keys(spec.paths).filter(path => path.includes("/resources"));
+    expect([...covered].sort()).toEqual(paths.sort());
   });
 }, testTimeoutMs);
 
@@ -234,6 +300,7 @@ it("reads monitoring data through the published contract across inserts and rest
     const monitoringPaths = Object.keys(spec.paths).filter(
       (path) =>
         !path.includes("/incidents") &&
+        !path.includes("/resources") &&
         !path.includes("/action-summaries") &&
         !path.includes("/silences") &&
         !path.endsWith("/incident") &&

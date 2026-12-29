@@ -22,6 +22,7 @@ from threading import Barrier
 DB = Path("monitor.db")
 PROBES = [f"endpoint-{n:02}" for n in range(23)]
 LOCAL = [f"script-{n}" for n in range(4)]
+RESOURCES = ("host", "filesystem", "network", "disk", "temperature", "systemd")
 HOURS = 7 * 24
 READER = "cd" * 32
 TOKEN = "ab" * 32
@@ -122,6 +123,15 @@ collector = "script"
 interval = "1m"
 report_within = "1h"
 """
+    for kind in RESOURCES:
+        config += f"""
+[server.checks.stats-{kind}]
+kind = "reported"
+source = "host"
+collector = "{kind}"
+interval = "5m"
+report_within = "15m"
+"""
     Path("server.toml").write_text(config)
 
 
@@ -155,17 +165,69 @@ def footprint(db):
     }
 
 
-def local_hour(db, at):
+def resource_observations(at, run):
+    ticks = at // 100
+    epoch = "ab" * 16
+    evidence = {
+        "host": {
+            "epoch": epoch,
+            "cpu_busy_ticks": ticks,
+            "cpu_total_ticks": 4 * ticks,
+            "memory_total_bytes": 4096 * MIB,
+            "memory_available_bytes": 1250 * MIB,
+            "memory_pressure_milli_percent": 25,
+            "load_1_milli": 480,
+            "load_5_milli": 310,
+            "load_15_milli": 397,
+        },
+        "filesystem": {
+            "total_bytes": 102400 * MIB,
+            "available_bytes": 12800 * MIB,
+            "total_inodes": 80000,
+            "available_inodes": 15000,
+            "read_only": False,
+            "quota_used_bytes": 900 * MIB,
+            "quota_limit_bytes": 1024 * MIB,
+        },
+        "network": {"epoch": epoch, "received_bytes": 20 * at, "transmitted_bytes": at},
+        "disk": {"epoch": epoch, "read_bytes": at, "write_bytes": 2 * at},
+        "temperature": {"temperature_millicelsius": 42000},
+        "systemd": {
+            "load_state": "loaded",
+            "active_state": "active",
+            "service_type": "simple",
+            "result": "success",
+            "start_monotonic_us": 1,
+            "epoch": epoch,
+            "cpu_usage_ms": at // 2,
+            "memory_current_bytes": 42 * MIB,
+        },
+    }
+    for kind in RESOURCES:
+        yield {
+            **observation(f"stats-{kind}", at, run),
+            "collector": kind,
+            "reason": "active" if kind == "systemd" else "measured",
+            "evidence": evidence[kind],
+        }
+
+
+def local_hour(db, at, *, include_resources=False):
     for t in range(at, at + 3600000, 60000):
         # the collector shares one random run ID across checks in a batch.
         run = hashlib.sha256(str(t).encode()).hexdigest()[:26]
-        for check in LOCAL:
-            data = json.dumps(observation(check, t, run), separators=(",", ":"))
+        batch = [observation(check, t, run) for check in LOCAL]
+        if include_resources and (t - at) % 300000 == 0:
+            batch.extend(resource_observations(t, run))
+        for report in batch:
+            check = report["check"]
+            data = json.dumps(report, separators=(",", ":"))
+            detail = f"{report['collector']} · {report['reason']} · run {run}"
             db.execute(
                 """INSERT INTO check_results
-                (check_name,source,checked_at_ms,duration_ms,outcome,detail,result)
-                VALUES (?,'host',?,0,'up',?,?)""",
-                (check, t, f"script · passed · run {run}", data),
+                (check_name,source,checked_at_ms,duration_ms,outcome,detail,result,current_registration)
+                VALUES (?,'host',?,0,'up',?,?,1)""",
+                (check, t, detail, data),
             )
             db.execute(
                 """INSERT INTO reporting_runs
@@ -198,12 +260,12 @@ def seed(db):
             """,
                 (at, at + 3600000),
             )
-            local_hour(db, at)
+            local_hour(db, at, include_resources=True)
         if hour in (23, HOURS - 1):
             db.execute("PRAGMA wal_checkpoint(PASSIVE)")
             result[f"day_{(hour + 1) // 24}_bytes"] = footprint(db)
     rows = dict(db.execute("SELECT source,count(*) FROM check_results GROUP BY source"))
-    assert rows == {"server": 463680, "host": 40320}, rows
+    assert rows == {"server": 463680, "host": 40320 + 12096}, rows
     result["samples"] = rows
     return result
 
@@ -225,7 +287,23 @@ def aggregate(db):
     return {"elapsed_ms": duration, "bytes": Path("buckets.db").stat().st_size}
 
 
+def check_resources():
+    inventory = read("resources")["resources"]
+    assert len(inventory) == len(RESOURCES)
+    assert all(item["measurements"] and not item["stale"] for item in inventory)
+    host = next(item for item in inventory if item["id"] == "stats-host")
+    current = {m["metric"]: m["value"] for m in host["measurements"]}
+    assert current["cpu_utilization"] == 25, current
+    history = read("resources/stats-host?window=7d")
+    assert len(history["observed_at_ms"]) == HOURS
+    cpu = next(s for s in history["series"] if s["metric"] == "cpu_utilization")
+    assert cpu["values"] == [25] * HOURS, cpu
+
+
 def workload(db):
+    # exercise the live registration and its predecessor in the seeded history.
+    submit(list(resource_observations(now(), "current-resources")))
+    check_resources()
     # round-trip one seeded result through the server's duplicate detection.
     history = f"checks/{LOCAL[0]}/history?limit=2"
     samples = read(history)["samples"]
@@ -249,6 +327,8 @@ def workload(db):
     paths = [
         ("status?view=summary", "checks"),
         (f"checks/{PROBES[0]}/history", "samples"),
+        ("resources", "resources"),
+        ("resources/stats-host?window=24h", "series"),
     ]
     timings = {path: [] for path, _ in paths}
     timings["four_reports"] = []
@@ -267,7 +347,7 @@ def workload(db):
     assert all(timings.values()), "no overlapping requests for a dashboard endpoint"
     assert db.execute(
         "SELECT count(*) FROM reporting_runs WHERE run_id LIKE 'live-%'"
-    ).fetchone() == (160,)
+    ).fetchone() == (len(paths) * 20 * len(LOCAL),)
     return {
         key: {
             "overlapping_requests": len(values),
@@ -364,11 +444,14 @@ def downtime():
         # deadline evaluation at startup adds one new failure.
         deadlines = read(f"checks/{LOCAL[0]}/history")["samples"]
         assert [sample["reason"] for sample in deadlines] == ["missing_report"]
+        assert not read("resources/stats-host?window=7d")["series"]
         submit(retry)
         measure()
         with closing(sqlite3.connect(DB)) as db:
             pending = backlog(db)
-            assert all(0 < left < total for left, total in zip(pending, before)), pending
+            assert all(0 < left < total for left, total in zip(pending, before)), (
+                pending
+            )
             result["before_crash"] = pending
     # reopen with the release binary first, leaving its WAL in place.
     assert Path("monitor.db-wal").stat().st_size > 0
@@ -378,10 +461,14 @@ def downtime():
         measure()
         assert read(f"checks/{LOCAL[0]}/history")["samples"][0]["result"] == retry
         # duplicate reports exercise cleanup without adding new evidence.
-        for attempts in range(1, 201):
+        # each commit prunes up to 4096 samples and 256 local fingerprints.
+        # bound retries by the backlog after the crash, including resources.
+        samples_left, runs_left = backlog(db)
+        limit = max(math.ceil(samples_left / 4096), math.ceil(runs_left / 256))
+        for attempts in range(1, limit + 1):
             submit(retry)
             measure()
-            if attempts % 10 == 0 and backlog(db) == (0, 0):
+            if (attempts % 10 == 0 or attempts == limit) and backlog(db) == (0, 0):
                 break
         else:
             raise AssertionError(backlog(db))
@@ -459,6 +546,7 @@ def main():
     shutil.copyfile("backup.db", "restored.db")
     with server(Path("restored.db")), closing(sqlite3.connect("restored.db")) as db:
         result["free_with_restore_bytes"] = shutil.disk_usage(".").free
+        check_resources()
         assert db.execute("PRAGMA integrity_check").fetchall() == [("ok",)]
         assert not db.execute("PRAGMA foreign_key_check").fetchall()
         assert db.execute(

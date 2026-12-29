@@ -136,6 +136,10 @@ built-in authentication is disabled.
 Use [readiness checks](/operate/readiness/) to diagnose stale samples,
 overdue checks or storage failures.
 
+An index on reported observations supports
+[resource history](/reference/monitoring-api/#resource-measurements)
+without storing a second copy of each sample.
+
 | Key | Default | Accepted values |
 | --- | --- | --- |
 | `server.storage.path` | `"/var/lib/vigilo/vigilo.db"` | Absolute SQLite database path for check history, agent contacts, incident state, transitions and action history. |
@@ -149,7 +153,7 @@ user.
 
 ### Upgrade the database
 
-On startup, Vigilo upgrades the server database to schema 10. Every
+On startup, Vigilo upgrades the server database to schema 11. Every
 `down` result must have a failure reason. Older binaries reject the
 upgraded database.
 

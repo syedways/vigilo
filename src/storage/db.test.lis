@@ -78,7 +78,7 @@ fn version_seven_gains_a_single_durable_monitor_row() -> Result<(), error> {
   defer cleanup()
   let ctx = context.Background()
   let _ = db.Exec(
-    "DROP TABLE probe_intervals; DROP TABLE monitor_write; PRAGMA user_version = 7",
+    "DROP INDEX reported_observations; DROP TABLE probe_intervals; DROP TABLE monitor_write; PRAGMA user_version = 7",
   )?
   migrate(db)?
   let _ = sample_monitor(db, ctx, 20000, 5000)?
@@ -125,7 +125,7 @@ fn disk_database_configures_every_connection() -> Result<(), error> {
       ("foreign_keys", 1),
       ("busy_timeout", 5000),
       ("wal_autocheckpoint", 1000),
-      ("user_version", 10),
+      ("user_version", 11),
     ] {
       let mut actual = 0
       db.QueryRow(f"PRAGMA {pragma}").Scan(&actual)?
@@ -491,14 +491,15 @@ fn version_eight_requires_a_reason_before_upgrading_history(
   let mut upgraded = open(path)?
   defer upgraded.Close()
   upgraded.QueryRow("PRAGMA user_version").Scan(&version)?
-  assert version == 10
+  assert version == SERVER_SCHEMA_VERSION
   let mut indexes = ""
   upgraded
     .QueryRow(
       "SELECT group_concat(name ORDER BY name) FROM pragma_index_list('check_results')",
     )
     .Scan(&indexes)?
-  assert indexes == "check_results_history,check_results_retention"
+  assert indexes ==
+  "check_results_history,check_results_retention,reported_observations"
   upgraded.Close()?
   let mut reopened = open(path)?
   defer reopened.Close()

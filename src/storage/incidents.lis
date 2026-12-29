@@ -783,19 +783,49 @@ pub fn read_incident_page(
   )
 }
 
+const SELECT_TRANSITIONS = "SELECT id, incident_id, check_name, source, from_state, to_state, occurred_at_ms,
+     consecutive_failures, consecutive_successes, reason, detail, status_code, suppressed_by, silenced_by
+     FROM incident_transitions"
+
+pub fn export_transitions(
+  db: Reader,
+  ctx: context.Context,
+  after: int64,
+  limit: int,
+) -> Result<Slice<IncidentTransition>, error> {
+  let mut rows = db.QueryContext(
+    ctx,
+    f"{SELECT_TRANSITIONS} WHERE id > ? ORDER BY id LIMIT ?",
+    after,
+    limit,
+  )?
+  defer rows.Close()
+  let mut items = Slice.new<IncidentTransition>()
+  while rows.Next() {
+    let (_, item) = scan_transition(rows)?
+    items = items.append(item)
+  }
+  if let Some(err) = rows.Err() { return Err(err) }
+  Ok(items)
+}
+
 pub fn incident_transitions_page(
   db: Reader,
   ctx: context.Context,
   request: TransitionQuery,
 ) -> Result<Page<IncidentTransition>, error> {
-  let base = "SELECT id, incident_id, check_name, source, from_state, to_state, occurred_at_ms,
-     consecutive_failures, consecutive_successes, reason, detail, status_code, suppressed_by, silenced_by
-     FROM incident_transitions"
   let filters = [
     condition("incident_id = ?", Some(request.incident_id)),
     condition("id < ?", request.before),
   ]
-  read_page(db, ctx, base, filters, request.limit, scan_transition)
+  read_page(
+    db,
+    ctx,
+    SELECT_TRANSITIONS,
+    filters,
+    request.limit,
+    scan_transition,
+  )
 }
 
 fn scan_transition(
