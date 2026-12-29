@@ -243,5 +243,3 @@ function matchesEvidence(
   }
   return healthy && cause === "measured" && matchesResource(collector, evidence);
 }
-
-// undefined means a new ID. null means a reported check awaiting its first source.

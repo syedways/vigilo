@@ -1,6 +1,6 @@
 import { identity, nonnegative, ordered, record, reportId, timestamp } from "./guards";
 import { MAX_LOAD, isCheckName } from "./model";
-import type { Gauge } from "./report";
+import { type Gauge, SERVER_SOURCE } from "./report";
 
 export const windows = {
   "1h": [60, 60_000, "1 hour"],
@@ -151,7 +151,7 @@ function fields<T extends Field>(
 }
 
 function reportingSource(value: unknown): value is string {
-  return reportId(value) && value !== "server";
+  return reportId(value) && value !== SERVER_SOURCE;
 }
 
 function observationTime(value: unknown): value is number {
