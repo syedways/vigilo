@@ -56,13 +56,14 @@ const [overviewLight, overviewDark, phoneLight, phoneDark] = isHome ? await Prom
   [overview.light.phone, 448],
   [overview.dark.phone, 448],
 ] as const).map(([src, width]) => getImage({ src, width: Math.min(src.width, width), format: "avif", quality: 72 }))) : [];
-const [overviewLight2x, overviewDark2x, phoneLight2x, phoneDark2x] = isHome ? await Promise.all(([
-  [overview.light.desktop, overview.light.desktop.width, "webp", 92],
-  [overview.dark.desktop, overview.dark.desktop.width, "webp", 92],
-  [overview.light.phone, 740, "avif", 72],
-  [overview.dark.phone, 740, "avif", 72],
-] as const).map(([src, width, format, quality]) =>
-  getImage({ src, width: Math.min(src.width, width), format, quality })
+const [overviewLight2x, overviewDark2x] = isHome
+  ? [overview.light.desktop, overview.dark.desktop]
+  : [];
+const [phoneLight2x, phoneDark2x] = isHome ? await Promise.all(([
+  overview.light.phone,
+  overview.dark.phone,
+] as const).map((src) =>
+  getImage({ src, width: Math.min(src.width, 740), format: "avif", quality: 72 })
 )) : [];
 const imgSet = (x1?: { src: string }, x2?: { src: string }) =>
   x1 && x2 && x1.src !== x2.src ? `image-set(url(${x1.src}) 1x, url(${x2.src}) 2x)` : x1 && `url(${x1.src})`;
@@ -153,7 +154,7 @@ const imgSet = (x1?: { src: string }, x2?: { src: string }) =>
         // Preload only the visible artwork matching the active viewport and density.
         const art = document.currentScript.dataset;
         const theme = document.documentElement.style.colorScheme;
-        const hi = window.devicePixelRatio > 1.25;
+        const hi = window.devicePixelRatio > 1;
         const isDesktopHero = art[theme + "Hero"] && matchMedia("(min-width: 50rem)").matches;
         const isWideHero = art[theme + "Wide"] && matchMedia("(min-width: 100rem)").matches;
         const isDesktopBanner = matchMedia("(min-width: 40.6875rem)").matches;

@@ -131,10 +131,6 @@
 	--nb-shadow-lg: 0 4px 12px oklch(0 0 0 / 0.08), 0 2px 4px oklch(0 0 0 / 0.04);
 }
 
-@media (min-width: 40.6875rem) {
-	:root { --land: var(--lookout-day-hi); }
-	[data-mode="dark"] { --land: var(--lookout-night-hi); }
-}
 @media (max-width: 66.25rem) { :root { --nb-header-height: 4.75rem; } }
 @media (max-width: 40.625rem) { :root { --nb-header-height: 4.25rem; } }
 
@@ -202,6 +198,11 @@
 	--nb-shadow-sm: 0 1px 2px oklch(0 0 0 / 0.2);
 	--nb-shadow: 0 1px 3px oklch(0 0 0 / 0.3), 0 1px 2px oklch(0 0 0 / 0.2);
 	--nb-shadow-lg: 0 4px 12px oklch(0 0 0 / 0.4), 0 2px 4px oklch(0 0 0 / 0.2);
+}
+
+@media (min-width: 40.6875rem) {
+	:root { --land: var(--lookout-day-hi); }
+	[data-mode="dark"] { --land: var(--lookout-night-hi); }
 }
 
 /* ---- Tailwind theme mapping ----

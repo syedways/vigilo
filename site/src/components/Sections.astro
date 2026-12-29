@@ -24,7 +24,8 @@ const links = [
 <style>
   .sections { display: flex; gap: clamp(1rem, 2.5vw, 2.375rem); }
   a { font-weight: 500; }
-  a:hover, [aria-current] { color: var(--nb-brand); font-weight: 600; }
+  a:hover { color: var(--nb-brand); }
+  [aria-current] { color: var(--nb-brand); font-weight: 600; }
   .drawer { flex-wrap: wrap; gap: .25rem 1rem; padding: .875rem 1rem; border-bottom: 1px solid var(--nb-border); }
   .drawer a { padding-block: .375rem; font-size: .94rem; }
   @media (max-width: 66.25rem) { .sections:not(.drawer) { gap: 1.375rem; } }
