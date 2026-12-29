@@ -332,6 +332,7 @@ it("reads monitoring data through the published contract across inserts and rest
     for (const query of ["filter=x", "view=", "view=full", "view=summary&extra=x", "view=summary&view=summary", "view=%ZZ"]) {
       await read("/status?" + query, 400);
     }
+    await read("/agents", 401, "GET", "cd".repeat(32));
     await read("/agents/unknown", 404);
     await read("/sources/unknown", 404);
     await read("/sources", 401, "GET", "ef".repeat(32));
@@ -479,11 +480,14 @@ it.each([true, false])("returns empty collections without a database with dry_ru
   await using fixture = await temporaryDirectory();
   const config = await writeConfig(fixture.path, { auth: "none", actions: { dry_run } });
   await checkServer(config, async (address) => {
-    for (const name of ["checks", "agents", "sources"]) {
+    for (const name of ["checks", "sources"]) {
       const result = await request(address, "/api/v1/" + name);
       expect(result.status).toBe(200);
       expect(JSON.parse(result.body)).toEqual({ [name]: [] });
     }
+    const agents = await request(address, "/api/v1/agents");
+    expect(agents.status).toBe(200);
+    expect(JSON.parse(agents.body)).toEqual({ captured_at_ms: expect.any(Number), agents: [] });
     expect(JSON.parse((await request(address, "/api/v1/incidents")).body)).toEqual({ incidents: [], next_cursor: null });
     expect(JSON.parse((await request(address, "/api/v1/silences")).body)).toEqual({ silences: [] });
     expect(JSON.parse((await request(address, "/api/v1/notifications")).body)).toEqual({ dry_run, notifications: [], next_cursor: null });

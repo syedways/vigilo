@@ -54,6 +54,10 @@ readings. An unavailable value or a fraction with a zero denominator is null.
 Reads return JSON with `Cache-Control: no-store`. Timestamps are Unix
 milliseconds. Configured checks, sources, and agents appear in ascending
 ASCII order, even before first contact. An unconfigured list is empty.
+
+To poll only agent heartbeats, [list agents](api.ref:api:listAgents).
+Vigilo reads the last contact times, then evaluates every `online` flag at
+the same instant, returned as `captured_at_ms`.
 For one machine, [get the agent](api.ref:api:getAgent) and compare
 `last_contact_ms` with the last report from its source.
 

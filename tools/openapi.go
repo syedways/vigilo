@@ -496,7 +496,7 @@ func document() object {
 			"Last delivery, expected checks, and reporting deadlines.", server.SourceInfo{}, source},
 		server.ReadAgents: {"listAgents", "Agents", "List agents",
 			"See which agents are online and when each one last reported. Vigilo lists all registered agents by name in ascending ASCII order, even those that haven't reported yet. If no agents are registered, the list is empty.",
-			"Registered agents and their last contact times.", server.AgentList{}, object{"agents": []object{agentExample}}},
+			"Registered agents and their last contact times.", server.AgentList{}, object{"captured_at_ms": 1700000090123, "agents": []object{agentExample}}},
 		server.ReadAgent: {"getAgent", "Agents", "Get an agent",
 			fmt.Sprintf("See when an agent last reported and whether Vigilo considers it online. An agent stays online through its configured offline threshold (%g seconds by default) after contact. Vigilo determines this before rounding the timestamp to milliseconds.\n\nIf the agent has never reported, `last_contact_ms` is `null` and `online` is `false`. An unknown agent name returns `404`.", server.DefaultOfflineAfter.Seconds()),
 			"Last contact and online status.", server.AgentInfo{}, agentExample},
@@ -808,6 +808,7 @@ func document() object {
 	constrain("AgentInfo", "last_contact_ms", object{"description": "When the agent last reported, in Unix milliseconds. This is `null` until the first report."})
 	constrain("AgentInfo", "online", object{"description": fmt.Sprintf("Vigilo marks the agent online if it last reported within its configured offline threshold (default %g seconds), inclusive. It uses the full timestamp before rounding to milliseconds.", server.DefaultOfflineAfter.Seconds())})
 	constrain("CheckList", "checks", object{"description": "All configured checks in ascending ID order, including pending checks."})
+	constrain("AgentList", "captured_at_ms", object{"description": "Unix timestamp in milliseconds when Vigilo evaluated all agents' online status after reading their last contact times."})
 	constrain("AgentList", "agents", object{"description": "All registered agents in ascending name order, including those never seen."})
 	defaults := server.ReadinessSettings{}.WithDefaults()
 	graceDefault := fmt.Sprintf(" The grace period defaults to three times `server.readiness.interval` (%g seconds with the default interval).", defaults.Grace.Seconds())

@@ -406,9 +406,18 @@
               "$ref": "#/components/schemas/AgentInfo"
             },
             "type": "array"
+          },
+          "captured_at_ms": {
+            "description": "Unix timestamp in milliseconds when Vigilo evaluated all agents' online status after reading their last contact times.",
+            "examples": [
+              1700000090123
+            ],
+            "format": "int64",
+            "type": "integer"
           }
         },
         "required": [
+          "captured_at_ms",
           "agents"
         ],
         "type": "object"
@@ -6269,7 +6278,8 @@
                       "name": "web",
                       "online": false
                     }
-                  ]
+                  ],
+                  "captured_at_ms": 1700000090123
                 },
                 "schema": {
                   "$ref": "#/components/schemas/AgentList"

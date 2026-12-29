@@ -3,7 +3,7 @@ import {
   type CheckDetail, type CheckInfo, type HistorySample, type Sample, type StatusSnapshot, UNGROUPED_KEY,
   checkOutcomeLabel, checkOutcomeTone, configuredGroups, filterAgents, filterChecks,
   formatDurationMs, formatExpectedStatus, formatTlsExpiry, formatUptime, historyFor, inventoryRows,
-  isDetail, isStatus, kindLabel, reasonLabel, safeHttpUrl,
+  isAgentList, isDetail, isStatus, kindLabel, reasonLabel, safeHttpUrl,
 } from "../../web/model";
 import { isGauge, isReport } from "../../web/report";
 import { nonnegative, record, timestamp } from "../../web/guards";
@@ -109,7 +109,7 @@ describe("Monitoring responses", () => {
     }
   });
 
-  it("checks startup grace and heartbeat ages at millisecond boundaries", () => {
+  it("checks startup grace at millisecond boundaries", () => {
     const status = { captured_at_ms: 2000, server, checks: [], agents: [] };
     // the server can cross the deadline within the millisecond the API reports.
     for (const [uptime_ms, startup_grace_ms, in_startup_grace, valid] of [
@@ -123,11 +123,18 @@ describe("Monitoring responses", () => {
     }
     // uptime uses the monotonic clock even when the wall clock moved backward.
     expect(isStatus({ ...status, server: { ...server, started_at_ms: 3000 } })).toBe(true);
+  });
+
+  it("requires server capture time and checks heartbeat ages across clock rollback", () => {
+    expect(isAgentList({ agents: [] })).toBe(false);
+    expect(isAgentList({ captured_at_ms: 0.5, agents: [] })).toBe(false);
     for (const [last_contact_ms, online, valid] of [
       [2001, true, false], [2001, false, true], [2000, true, true], [2000, false, true],
       [1999, true, true], [1999, false, false], [1001, false, false], [1000, false, true], [1000, true, true],
     ] as const) {
-      expect(isStatus({ ...status, agents: [{ name: "host", last_contact_ms, online }] })).toBe(valid);
+      const list = { captured_at_ms: 2000, agents: [{ name: "host", last_contact_ms, online }] };
+      expect(isAgentList(list)).toBe(valid);
+      expect(isStatus({ ...list, server, checks: [] })).toBe(valid);
     }
   });
 
