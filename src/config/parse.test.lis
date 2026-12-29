@@ -33,7 +33,7 @@ token_credential = \"observer\"
 "
   let assert Ok(Config.Server(settings)) = parse(config.bytes())
   let assert Some(target) = settings.heartbeat
-  assert target.token == secrets.Source.Credential("observer")
+  assert target.destination.token == secrets.Source.Credential("observer")
   assert target.interval == 30 * time.Second
   assert target.timeout == 5 * time.Second
   assert settings.storage_busy_timeout == 5 * time.Second
@@ -66,6 +66,17 @@ token_credential = \"observer\"
 
 #[test]
 fn server_readiness_storage_and_heartbeat_timings_validate_bounds() {
+  let assert Ok(Config.Server(omitted)) = parse(minimal_server().bytes())
+  let empty = minimal_server() + "[server.readiness]\n"
+  let assert Ok(Config.Server(explicit)) = parse(empty.bytes())
+  assert omitted.readiness == explicit.readiness
+  let grace_only = empty + "grace = '10s'\n"
+  let assert Ok(Config.Server(custom)) = parse(grace_only.bytes())
+  assert custom.readiness ==
+  server.ReadinessSettings {
+    interval: 5 * time.Second,
+    grace: 10 * time.Second,
+  }
   let base = minimal_server() +
   "[server.storage]
 busy_timeout = \"1s\"
@@ -114,6 +125,8 @@ token_credential = \"observer\"
     "[server.storage]\nbusy_timeout = \"999ms\"\n",
     "[server.storage]\nbusy_timeout = \"61s\"\n",
     "[server.readiness]\ninterval = \"999ms\"\n",
+    "[server.readiness]\ninterval = ''\n",
+    "[server.readiness]\ngrace = '0s'\n",
     "[server.readiness]\ninterval = \"61s\"\n",
     "[server.readiness]\ninterval = \"1s\"\ngrace = \"1s\"\n",
     "[server.readiness]\ninterval = \"1s\"\ngrace = \"1999ms\"\n",
@@ -562,7 +575,7 @@ fn reporting_config_checks_names_urls_and_token_selectors_without_reading_files(
     token_credential = \"machine-token\"".bytes(),
   )
   let assert Some(reporting) = machine.reporting
-  assert reporting.endpoint == "http://[::1]:8080/api/v1/report/heartbeat"
+  assert reporting.destination.origin == "http://[::1]:8080"
   assert reporting.heartbeat_interval == 30 * time.Second
   let assert Some(registration) = settings.agents.get("web_01")
   assert registration.token == secrets.Source.File("/missing/token")
@@ -570,8 +583,7 @@ fn reporting_config_checks_names_urls_and_token_selectors_without_reading_files(
   let scoped_origin = "[agent]\nname = 'web'\nserver_url = 'https://[fe80::1%25eth0]:65535/'\ntoken_file = '/missing/token'"
   let assert Ok(Config.Agent(scoped)) = parse(scoped_origin.bytes())
   let assert Some(scoped_reporting) = scoped.reporting
-  assert scoped_reporting.endpoint ==
-  "https://[fe80::1%25eth0]:65535/api/v1/report/heartbeat"
+  assert scoped_reporting.destination.origin == "https://[fe80::1%25eth0]:65535"
   for address in [
     "http://localhost",
     "http://192.0.2.1",
@@ -620,6 +632,20 @@ fn reporting_names_fit_the_heartbeat_body() {
 }
 
 #[test]
+fn incident_defaults_are_validated_without_checks() {
+  let no_checks = "[server]\nauth = 'none'\n[server.incidents]\n"
+  let assert Ok(Config.Server(empty)) = parse(
+    f"{no_checks}failure_threshold = 1".bytes(),
+  )
+  assert empty.checks.is_empty()
+  assert empty.incidents.failure_threshold == 1
+  let assert Err(err) = parse(f"{no_checks}failure_threshold = 0".bytes())
+  assert err
+    .Error()
+    .contains("server.incidents.failure_threshold must be between")
+}
+
+#[test]
 fn incident_defaults_silences_and_scoped_readers_parse_strictly() {
   let valid = "[server]
   auth = 'none'
@@ -645,28 +671,29 @@ fn incident_defaults_silences_and_scoped_readers_parse_strictly() {
   scopes = ['monitoring', 'incidents']
   revoked = false"
   let assert Ok(Config.Server(settings)) = parse(valid.bytes())
-  assert settings.incidents.failure_threshold == 4
-  assert settings.incidents.recovery_threshold == 3
-  assert settings.incidents.reminder_interval == Some(15 * time.Minute)
+  let assert Some(gw) = settings.checks.get("gw")
+  assert gw.incident.failure_threshold == 4
+  assert gw.incident.recovery_threshold == 3
+  assert gw.incident.reminder_interval == Some(15 * time.Minute)
   let assert Some(api) = settings.checks.get("api")
   assert api.incident.failure_threshold == 2
   assert api.incident.recovery_threshold == 3
   assert api.incident.reminder_interval.is_none()
   assert api.depends_on.equals(["gw"])
   let assert Some(maint) = settings.silences.get("maint")
-  assert maint.checks.equals(["api"])
+  assert maint.selection.checks.equals(["api"])
   assert maint.reason == Some("Upgrade")
   let assert Some(ops) = settings.readers.get("ops")
-  assert ops.primary == secrets.Source.Credential("ops-cur")
-  assert ops.previous == Some(secrets.Source.File("/missing/ops-prev"))
+  assert ops.tokens.primary == secrets.Source.Credential("ops-cur")
+  assert ops.tokens.previous == Some(secrets.Source.File("/missing/ops-prev"))
   assert ops.scopes.equals([
     server.ReadScope.Monitoring,
     server.ReadScope.Incidents,
   ])
-  assert !ops.revoked
+  assert !ops.tokens.revoked
 
   for invalid in [
-    "[server]\nauth = 'none'\n[server.incidents]\nfailure_threshold = 0",
+    "[server]\nauth = 'none'\n[server.checks.a]\naddress = '127.0.0.1:1'\nrecovery_threshold = 0",
     "[server]\nauth = 'none'\n[server.checks.a]\naddress = '127.0.0.1:1'\ndepends_on = ['missing']",
     "[server]\nauth = 'none'\n[server.checks.a]\naddress = '127.0.0.1:1'\ndepends_on = ['a']",
     "[server]\nauth = 'none'\n[server.silences.bad]\nstarts_at = '2026-12-16T12:00:00Z'\nends_at = '2026-12-16T10:00:00Z'",

@@ -6,7 +6,7 @@ import "go:strings"
 import "agent"
 import "server"
 
-const DEFAULT_LISTEN = "127.0.0.1:8080"
+pub const DEFAULT_LISTEN = "127.0.0.1:8080"
 
 const DEFAULT_STORAGE_PATH = "/var/lib/vigilo/vigilo.db"
 

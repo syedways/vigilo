@@ -3,7 +3,7 @@ import { join } from "node:path";
 import {
   checkServer, postResults, request, temporaryDirectory, tokenFile, waitFor, waitUntil, writeConfig,
 } from "./fixtures";
-import { isSources } from "../web/sources";
+import { isSources } from "../web/source";
 import { type CheckDetail, historyFor, isDetail } from "../web/model";
 import { readFrom, spec, validate } from "./openapi";
 
@@ -235,7 +235,7 @@ it("rotates and revokes both source credentials without changing job ownership",
     sources: { backup: { token_file, previous_token_file, revoked } },
     checks: { copy: { kind: "reported", source: "backup", interval: "6h", report_within: "8h" } },
   });
-  await checkServer(await configure(false), async (address, reload) => {
+  await checkServer(await configure(false), async (address, { reload }) => {
     const result = { source: "backup", check: "copy", outcome: "success", run_id: "same", observed_at_ms: Date.now() };
     const post = async (token: string) => (await postResults(address, token, result)).status;
     expect(await post(previous)).toBe(204);
@@ -582,7 +582,7 @@ it("uses the same job and collector evidence variants for ingestion, monitoring 
     { ...missing, reason: "wrong_source" }, { ...missing, reason: "not_writable" },
     { ...file, evidence: { stage: "file" } }, { ...file, evidence: { ...file.evidence, modified_at_ms: null } },
     { ...file, evidence: { ...file.evidence, path: "/private" } },
-    { ...file, reason: "absent" }, { ...file, stage: "copy" },
+    { ...file, reason: "absent" }, { ...file, stage: "copy" }, { ...file, exit_status: 0 }, { ...file, extra: true },
     { ...unavailable, evidence: {} }, { ...unavailable, reason: "missing" },
   ];
   await checkServer(config, async address => {

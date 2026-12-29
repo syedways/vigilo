@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 import { describe, expect, it } from "bun:test";
-import { isResourceHistory, isResourceList, type Resource, type ResourceHistory } from "../../web/resource-api";
+import { createLoader } from "../../web/connection";
+import { isResourceHistory, isResourceList, readResources, type Resource, type ResourceHistory } from "../../web/resource-api";
 import { clickAndWait, createDomHarness, get, jsonResponse, nextFrame, nextTurn } from "./fixtures";
 
 const now = 1_798_000_000_000;
@@ -169,6 +170,20 @@ describe("Resource responses", () => {
 });
 
 describe("Resources", () => {
+  it("skips history for an absent selection or a changed resource identity", async () => {
+    const paths: string[] = [];
+    const { signal } = new AbortController();
+    const load = createLoader(async path => {
+      paths.push(path);
+      return jsonResponse(list(host));
+    }, signal, () => {});
+    const { view, next } = await readResources(load, signal, new Map(), "absent", "1h");
+    expect(view.detail).toBeUndefined();
+    next.set(host.id, "different/host");
+    await expect(readResources(load, signal, next, host.id, "1h")).rejects.toThrow("Resource identity changed");
+    expect(paths).toEqual(["/api/v1/resources", "/api/v1/resources"]);
+  });
+
   it("filters every row, excludes stale peaks and keeps sorting in browser history", async () => {
     using ui = createDomHarness("resources",base);
     const sorted = Array.from({length:14},(_,i): Resource => ({

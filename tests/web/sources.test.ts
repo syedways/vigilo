@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { describe, expect, it } from "bun:test";
-import { isSources } from "../../web/sources";
+import { isSources } from "../../web/source";
 import { dateFormats, localTime, relativeTime } from "../../web/time";
 import { createDomHarness, jsonResponse, nextTurn } from "./fixtures";
 
@@ -22,6 +22,10 @@ describe("Live Sources", () => {
     report_due_at_ms: 2000, success_due_at_ms: 3000, missing: true, stale: true };
   const nas = { id: "nas", last_report_at_ms: 1500, checks: [backup] };
   const unused = { id: "unused", last_report_at_ms: null, checks: [] };
+  const quiet = {
+    ...backup, latest: null, last_success_at_ms: null, missing: false, stale: false,
+    report_due_at_ms: 5000, success_due_at_ms: null,
+  };
 
   it("validates the entire ordered snapshot, including contact, ownership, evidence and independent deadlines", () => {
     const valid = (change: object) => isSources({ sources: [{ ...nas, checks: [{ ...backup, ...change }] }] });
@@ -67,10 +71,6 @@ describe("Live Sources", () => {
 
   it("brings a new failure or deadline breach into the source summary", async () => {
     using ui = createDomHarness("sources");
-    const quiet = {
-      ...backup, latest: null, last_success_at_ms: null, missing: false, stale: false,
-      report_due_at_ms: 5000, success_due_at_ms: null,
-    };
     const others = Array.from({ length: 10 }, (_, i) => ({ ...quiet, id: "a" + i }));
     let last: object = quiet;
     const live = ui.start(async () => jsonResponse({ sources: [{ ...nas, checks: [...others, last] }] }));
@@ -144,6 +144,24 @@ describe("Live Sources", () => {
       await live.refresh();
       expect(selection.toString()).toBe(selector === "a" ? "backup" : "");
     }
+  });
+
+  it("puts failing collectors first and still filters each check by name", async () => {
+    using ui = createDomHarness("sources");
+    const collector = (id: string, outcome: "unhealthy" | "unavailable") => ({
+      ...quiet, id, collector: "script",
+      latest: { source: "nas", check: id, run_id: id, observed_at_ms: 1000, collector: "script",
+        outcome, reason: outcome === "unhealthy" ? "failed" : "timeout", evidence: null },
+    });
+    const checks = [quiet, collector("copy", "unhealthy"), collector("verify", "unavailable")];
+    const live = ui.start(async () => jsonResponse({ sources: [{ ...nas, checks }] }));
+    await live.refresh();
+    const names = () => [...ui.main.querySelectorAll("a")].map(link => link.textContent);
+    expect(names()).toEqual(["copy", "verify", "backup"]);
+    ui.triggerPopState("/sources?status=failures");
+    expect(names()).toEqual(["copy", "verify"]);
+    ui.triggerPopState("/sources?status=failures&q=ver");
+    expect(names()).toEqual(["verify"]);
   });
 
   it("filters overdue checks independently of the outcome and restores focus if a row disappears", async () => {

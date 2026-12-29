@@ -9,14 +9,12 @@ import "go:errors"
 import "go:fmt"
 import "go:io"
 import "go:maps"
-import "go:net"
 import "go:net/http"
 import "go:net/url"
 import "go:os"
 import "go:slices"
 import "go:strconv"
 import "go:strings"
-import "go:syscall"
 import "go:time"
 
 import "secret"
@@ -276,7 +274,7 @@ fn dispatch_plan_for_check(
     ) else {
       continue
     }
-    if !cfg.matches(check_id, check.group) { continue }
+    if !cfg.selection.matches(check_id, check.group) { continue }
     notifications = notifications.append(
       storage.NotificationRule {
         destination: id,
@@ -293,7 +291,7 @@ fn dispatch_plan_for_check(
     let Some(cfg) = settings.automations.get(id) else {
       continue
     }
-    if !cfg.matches(check_id) { continue }
+    if !cfg.checks.contains(check_id) { continue }
     automations = automations.append(
       storage.AutomationRule { automation_name: id, automation_kind: cfg.kind },
     )
@@ -530,7 +528,7 @@ enum NotificationResult {
 }
 
 fn request_failure(detail: string) -> storage.RequestFailure {
-  storage.RequestFailure.Transport { code: "error", detail }
+  transport_failure(FailureReason.Error, detail)
 }
 
 fn send_http_request(
@@ -558,32 +556,25 @@ fn classify_notification_error(err: error) -> storage.RequestFailure {
 }
 
 fn classify_automation_error(err: error) -> storage.AutomationResult {
-  match transport_error(err) {
-    Some((FailureReason.Timeout, _)) if errors
-      .AsType<Ref<net.DNSError>>(err)
-      .is_none() => {
-      return storage.AutomationResult.Uncertain {
-        code: "timeout",
-        detail: "automation timed out; outcome uncertain",
-      }
-    },
-    Some((FailureReason.Connect, _)) if errors.Is(err, syscall.ECONNRESET) => {
-      return storage.AutomationResult.Uncertain {
-        code: "connect",
-        detail: "connection reset; outcome uncertain",
-      }
-    },
-    Some((reason, detail)) => return storage.AutomationResult.Failed(
-      transport_failure(reason, detail),
+  let (reason, description) = match transport_error(err) {
+    Some((FailureReason.Timeout, _)) => (
+      FailureReason.Timeout,
+      "automation timed out",
     ),
-    None => (),
+    Some((FailureReason.Reset, _)) => (FailureReason.Reset, "connection reset"),
+    Some((kind, detail)) => return storage.AutomationResult.Failed(
+      transport_failure(kind, detail),
+    ),
+    None if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) => (
+      FailureReason.Error,
+      "connection interrupted",
+    ),
+    None => (FailureReason.Error, "transport error"),
   }
-  let detail = if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
-    "connection interrupted; outcome uncertain"
-  } else {
-    "transport error; outcome uncertain"
+  storage.AutomationResult.Uncertain {
+    code: failure_reason_code(reason),
+    detail: f"{description}; outcome uncertain",
   }
-  storage.AutomationResult.Uncertain { code: "error", detail }
 }
 
 fn classify_status(status: int) -> Result<int, storage.RequestFailure> {
@@ -900,9 +891,7 @@ impl ActionWorker {
       self.fail_notification(notif, now_ms, "destination configuration changed")
       return
     }
-    let check_name = self.runtime.checks
-      .get(notif.check_name)
-      .map_or(notif.check_name, |c| c.name)
+    let check_name = retained_check_name(self.runtime.checks, notif.check_name)
     let started = time.Now()
     let ctx = self.ctx
     let (timeout, req_res) = match dest.target {

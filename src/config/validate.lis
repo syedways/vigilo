@@ -3,6 +3,7 @@ import "go:strings"
 import "go:time"
 
 import "agent"
+import "ascii"
 import "secret"
 import "server"
 import "storage"
@@ -66,7 +67,7 @@ fn validate_agent(
     return Ok(agent.Config { machine_name, reporting: None })
   }
   agent.validate_name(machine_name).wrap_err("agent.name")?
-  let endpoint = agent.reporting_url(input.server_url)?
+  let origin = agent.reporting_origin(input.server_url)?
   let token = select_source(fields, "token", "agent.token")?
   let raw = present(fields, "heartbeat_interval", input.heartbeat_interval)
   let heartbeat_rule = server.DurationRule {
@@ -75,7 +76,8 @@ fn validate_agent(
     ..,
   }
   let heartbeat_interval = heartbeat_rule.parse(raw, "agent.heartbeat_interval")?
-  let reporting = Some(agent.Reporting { endpoint, token, heartbeat_interval })
+  let destination = agent.Destination { origin, token }
+  let reporting = Some(agent.Reporting { destination, heartbeat_interval })
   Ok(agent.Config { machine_name, reporting })
 }
 
@@ -185,30 +187,13 @@ fn validate_readiness(
   fields: Fields,
 ) -> Result<server.ReadinessSettings, error> {
   let Some(value) = fields.get("readiness") else {
-    let interval = server.MONITOR_INTERVAL
-    return Ok(server.ReadinessSettings { interval, grace: 3 * interval })
+    return server.parse_readiness(None, None)
   }
   let table = require_table(value, "server.readiness must be a table")?
-  let interval_rule = server.DurationRule {
-    fallback: server.MONITOR_INTERVAL,
-    minimum: server.MIN_MONITOR_INTERVAL,
-    maximum: Some(time.Minute),
-  }
-  let interval = interval_rule.parse(
+  server.parse_readiness(
     present(table, "interval", input.interval),
-    "server.readiness.interval",
-  )?
-  let grace_rule = server.DurationRule {
-    fallback: 3 * interval,
-    // allow a full storage probe in addition to the delay between samples.
-    minimum: 2 * interval,
-    maximum: Some(time.Hour),
-  }
-  let grace = grace_rule.parse(
     present(table, "grace", input.grace),
-    "server.readiness.grace",
-  )?
-  Ok(server.ReadinessSettings { interval, grace })
+  )
 }
 
 fn validate_heartbeat(
@@ -221,12 +206,12 @@ fn validate_heartbeat(
   }
   let table = require_table(value, "server.heartbeat must be a table")?
   let _ = agent
-    .reporting_url(input.server_url)
+    .reporting_origin(input.server_url)
     .map_err(|err| {
       errors.New(err.message("server.heartbeat.server_url"))
     })?
   agent.validate_source(input.source).wrap_err("server.heartbeat.source")?
-  if !agent.valid_report_id(input.check) {
+  if !ascii.valid_protocol_id(input.check) {
     return Err(errors.New("invalid server.heartbeat.check"))
   }
   let interval_rule = server.DurationRule {
@@ -249,10 +234,12 @@ fn validate_heartbeat(
   )?
   Ok(Some(
     server.Heartbeat {
-      server_url: input.server_url,
+      destination: agent.Destination {
+        origin: input.server_url,
+        token: select_source(table, "token", "server.heartbeat.token")?,
+      },
       source: input.source,
       check: input.check,
-      token: select_source(table, "token", "server.heartbeat.token")?,
       interval,
       timeout,
     },
@@ -285,7 +272,11 @@ fn validate_incident_defaults(
     return server.parse_incident_defaults(server.IncidentSpec { .. })
   }
   let table = require_table(value, "server.incidents must be a table")?
-  let spec = server.IncidentSpec {
+  server.parse_incident_defaults(incident_spec(input, table))
+}
+
+fn incident_spec(input: IncidentsInput, table: Fields) -> server.IncidentSpec {
+  server.IncidentSpec {
     failure_threshold: present(
       table,
       "failure_threshold",
@@ -302,7 +293,6 @@ fn validate_incident_defaults(
       input.reminder_interval,
     ),
   }
-  server.parse_incident_defaults(spec)
 }
 
 fn validate_checks(
@@ -345,6 +335,11 @@ fn validate_checks(
       None
     }
     if entry.get("guest").is_some() { guests[name] = check.guest }
+    let overrides = IncidentsInput {
+      failure_threshold: check.failure_threshold,
+      recovery_threshold: check.recovery_threshold,
+      reminder_interval: check.reminder_interval,
+    }
     let spec = server.CheckSpec {
       alert,
       agent: present(entry, "agent", check.agent),
@@ -366,21 +361,7 @@ fn validate_checks(
         "follow_redirects",
         check.follow_redirects,
       ),
-      failure_threshold: present(
-        entry,
-        "failure_threshold",
-        check.failure_threshold,
-      ),
-      recovery_threshold: present(
-        entry,
-        "recovery_threshold",
-        check.recovery_threshold,
-      ),
-      reminder_interval: present(
-        entry,
-        "reminder_interval",
-        check.reminder_interval,
-      ),
+      incident: incident_spec(overrides, entry),
       depends_on: present(entry, "depends_on", check.depends_on),
     }
     checks[name] = server.parse_check(name, spec, defaults)?
@@ -547,6 +528,20 @@ fn validate_query_secrets(
   )
 }
 
+fn token_registration(
+  entry: Fields,
+  prefix: string,
+  revoked: bool,
+) -> Result<server.TokenRegistration, error> {
+  let primary = select_source(entry, "token", f"{prefix}.token")?
+  let previous = select_optional_source(
+    entry,
+    "previous_token",
+    f"{prefix}.previous_token",
+  )?
+  Ok(server.TokenRegistration { primary, previous, revoked })
+}
+
 fn validate_readers(
   inputs: Map<string, ReaderInput>,
   fields: Fields,
@@ -555,16 +550,14 @@ fn validate_readers(
   for (name, reader) in inputs {
     server.validate_reader(name).wrap_err("server.readers")?
     let entry = server_entry(fields, "readers", name)?
-    let primary = select_source(entry, "token", f"server.readers.{name}.token")?
-    let previous = select_optional_source(
+    let tokens = token_registration(
       entry,
-      "previous_token",
-      f"server.readers.{name}.previous_token",
+      f"server.readers.{name}",
+      reader.revoked,
     )?
     let raw_scopes = present(entry, "scopes", reader.scopes)
     let scopes = server.parse_read_scopes(raw_scopes)?
-    let revoked = reader.revoked
-    readers[name] = server.ReaderConfig { primary, previous, scopes, revoked }
+    readers[name] = server.ReaderConfig { tokens, scopes }
   }
   Ok(readers)
 }
@@ -579,7 +572,7 @@ fn validate_agents(
 ) -> Result<Map<string, server.AgentRegistration>, error> {
   let mut registrations = Map.new<string, server.AgentRegistration>()
   let offline_rule = server.DurationRule {
-    fallback: 90 * time.Second,
+    fallback: server.DEFAULT_OFFLINE_AFTER,
     minimum: time.Second,
     ..,
   }
@@ -600,22 +593,16 @@ fn validate_agents(
 fn validate_sources(
   inputs: Map<string, SourceInput>,
   fields: Fields,
-) -> Result<Map<string, server.SourceConfig>, error> {
-  let mut sources = Map.new<string, server.SourceConfig>()
+) -> Result<Map<string, server.TokenRegistration>, error> {
+  let mut sources = Map.new<string, server.TokenRegistration>()
   for (name, registration) in inputs {
     agent.validate_source(name).wrap_err("server.sources")?
     let entry = server_entry(fields, "sources", name)?
-    let primary = select_source(entry, "token", f"server.sources.{name}.token")?
-    let previous = select_optional_source(
+    sources[name] = token_registration(
       entry,
-      "previous_token",
-      f"server.sources.{name}.previous_token",
+      f"server.sources.{name}",
+      registration.revoked,
     )?
-    sources[name] = server.SourceConfig {
-      primary,
-      previous,
-      revoked: registration.revoked,
-    }
   }
   Ok(sources)
 }

@@ -1059,13 +1059,7 @@ pub fn notification_by_id(
   ctx: context.Context,
   id: int64,
 ) -> Result<Option<NotificationRecord>, error> {
-  let query = f"{SELECT_NOTIFICATION_FIELDS} WHERE id = ?"
-  let mut row = db.QueryRowContext(ctx, query, id)
-  match scan_notification(row) {
-    Ok((_, record)) => Ok(Some(record)),
-    Err(err) if errors.Is(err, sql.ErrNoRows) => Ok(None),
-    Err(err) => Err(err),
-  }
+  read_by_id(db, ctx, SELECT_NOTIFICATION_FIELDS, id, scan_notification)
 }
 
 interface ActionStatus {
@@ -1178,13 +1172,7 @@ pub fn automation_by_id(
   ctx: context.Context,
   id: int64,
 ) -> Result<Option<AutomationRecord>, error> {
-  let query = f"{SELECT_AUTOMATION_FIELDS} WHERE id = ?"
-  let mut row = db.QueryRowContext(ctx, query, id)
-  match scan_automation(row) {
-    Ok((_, record)) => Ok(Some(record)),
-    Err(err) if errors.Is(err, sql.ErrNoRows) => Ok(None),
-    Err(err) => Err(err),
-  }
+  read_by_id(db, ctx, SELECT_AUTOMATION_FIELDS, id, scan_automation)
 }
 
 pub fn read_automation_page(

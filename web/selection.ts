@@ -91,9 +91,11 @@ export function rememberSelection(root: Element) {
   };
 }
 
+const defaultFocus = "#check-search";
+
 // Capture immediately before a synchronous replacement. The caller settles list
 // visibility first and can supply its own navigation or chart focus decision.
-export function rememberView(root: Element, fallback = "#check-search") {
+export function rememberView(root: Element, fallback = defaultFocus) {
   const doc = root.ownerDocument;
   const selection = rememberSelection(root);
   const current = doc.activeElement;

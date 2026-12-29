@@ -1,7 +1,7 @@
 import { expect, it } from "bun:test";
 import { join } from "node:path";
 import {
-  checkServer, openServerDatabase, postResults, readProcess, request, temporaryDirectory,
+  checkServer, openServerDatabase, postResults, request, temporaryDirectory,
   testTimeoutMs, tokenFile, waitUntil, writeConfig,
 } from "./fixtures";
 import { reader, operations, readFrom, spec, validate } from "./openapi";
@@ -292,7 +292,9 @@ it("reads monitoring data through the published contract across inserts and rest
   });
   let start = 0;
   const history = "/checks/api/history";
-  await checkServer(config, async (address) => {
+  // include setup and every cursor read in the example’s deadline
+  const deadline = AbortSignal.timeout(6_000);
+  await checkServer(config, async (address, { runClient }) => {
     const { covered, read: readValidated } = reader("Bearer " + token);
     const read = (route: string, status = 200, method = "GET", bearer = token) =>
       readValidated(address, route, status, { authorization: "Bearer " + bearer }, method);
@@ -427,10 +429,9 @@ it("reads monitoring data through the published contract across inserts and rest
     expect(liveSnapshot.checks[0].latest.duration_ms).toBe(52);
     expect(liveSnapshot.agents).toEqual([{ name: "web", last_contact_ms: now - 91000, online: false }]);
 
-    const client = Bun.spawn([process.execPath, "site/src/examples/read-monitoring.mjs", address, clientToken.token_file], {
-      stderr: "pipe",
-    });
-    const { exitCode, stdout, stderr } = await readProcess(client);
+    const { exitCode, stdout, stderr } = await runClient(
+      [process.execPath, "site/src/examples/read-monitoring.mjs", address, clientToken.token_file], deadline,
+    );
     expect(exitCode, stderr).toBe(0);
     const lines = stdout.trim().split("\n").map(line => JSON.parse(line));
     expect(lines[0].started_at_ms).toBe(start);
@@ -460,6 +461,9 @@ it("reads monitoring data through the published contract across inserts and rest
     expect(samples).toContainEqual(expect.objectContaining({ duration_ms: 52, outcome: "up" }));
     using db = openServerDatabase(dbPath);
     db.run("DROP TABLE agent_contacts");
+    const page = await request(address, "/agents", admin);
+    expect(page.status).toBe(503);
+    expect(page.body.trim()).toBe("agent contacts unavailable");
     const failure = await request(address, "/api/v1/agents", { headers });
     expect(failure.status).toBe(503);
     validate(spec.components.responses.unavailable.content["application/json"].schema, JSON.parse(failure.body));

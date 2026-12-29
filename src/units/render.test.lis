@@ -11,7 +11,7 @@ command = ['/bin/check']
 interval = '17s'"
   let assert config.Config.Local(plan) = config.parse(source.bytes())?
   let units = render(plan, "/bin/vigilo", "/etc/check.toml", Some("pin"))?
-  let base = prefix(plan.source)
+  let base = units.reporter.unit_prefix
   let assert Some(script) = units.files.get(base + "check-backup.timer")
   assert script ==
   "[Timer]

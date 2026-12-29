@@ -67,4 +67,7 @@ fn help_lists_immediate_commands_and_keeps_lookup_order_on_leaves() {
   let assert Ok(Some(server)) = run("vigilo", ["server", "--help"])
   assert check.contains(lookup)
   assert server.contains(lookup)
+
+  let assert Ok(Some(collect)) = run("vigilo", ["collect", "--help"])
+  assert collect.contains("up to 64 results (64 KiB) from stdin")
 }

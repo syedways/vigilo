@@ -3,9 +3,9 @@
 /** @jsxFrag Fragment */
 import { DataTable, limitList } from "./controls";
 import { Fragment, h } from "./dom";
-import { type Inventory } from "./inventory";
 import {
   type CheckInfo,
+  type Inventory,
   type CheckFilter,
   type GroupMode,
   STATUS_GROUP_ORDER,
@@ -131,7 +131,8 @@ export function groupRenderer(
     const label = checkLabels(state.checks);
     const visible = inventoryRows(state.checks, query, status, group, sort);
     const totals = groups.map(({ key, checks }) => {
-      const healthy = checks.filter((check) => checkGroup(check) === "up").length;
+      let healthy = 0;
+      for (const check of checks) if (checkGroup(check) === "up") healthy++;
       return [key, `${healthy} of ${checks.length} healthy`] as const;
     });
 

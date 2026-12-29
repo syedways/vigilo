@@ -9,9 +9,11 @@ import (
 	"maps"
 	"os"
 	"reflect"
+	"slices"
 	"strings"
 
 	"vigilo/agent"
+	"vigilo/ascii"
 	"vigilo/server"
 	"vigilo/storage"
 )
@@ -19,6 +21,14 @@ import (
 type object = map[string]any
 
 var schemas = object{}
+
+func wireValues[T interface{ AsStr() string }](variants []T) []string {
+	values := make([]string, len(variants))
+	for i, variant := range variants {
+		values[i] = variant.AsStr()
+	}
+	return values
+}
 
 // give each wire projection a stable name independent of Go type arguments
 func schemaName(t reflect.Type) string {
@@ -148,23 +158,39 @@ func observation(outcome string, data object, reasons ...string) object {
 }
 
 func localSchema(name, collector string, variants ...object) {
+	outcomes := []string{"healthy", "unhealthy", "unavailable"}
 	constrain(name, "collector", object{"description": "Registered local collector.", "const": collector})
-	constrain(name, "outcome", object{"description": "The observed health or collector availability.", "enum": []string{"healthy", "unhealthy", "unavailable"}})
+	constrain(name, "outcome", object{"description": "The observed health or collector availability.", "enum": outcomes})
 	constrain(name, "reason", object{"description": "Collector-specific reason for the outcome."})
 	constrain(name, "evidence", object{"description": "Sanitized observations, or null when the collector is unavailable."})
 	if collector == "script" {
 		properties := schemas[name].(object)["properties"].(object)
 		properties["evidence"] = object{"type": "null", "description": "Individual outputs remain on the source."}
-		schemas[name].(object)["oneOf"] = variants
-		return
+		reasons := map[string][]string{}
+		for _, result := range agent.ScriptResultVariants() {
+			outcome, reason := result.Status()
+			if !slices.Contains(outcomes, outcome) {
+				panic("unknown script outcome " + outcome)
+			}
+			reasons[outcome] = append(reasons[outcome], reason)
+		}
+		for _, outcome := range outcomes {
+			if len(reasons[outcome]) == 0 {
+				panic("missing script reasons for " + outcome)
+			}
+			variants = append(variants, observation(outcome, object{"type": "null"}, reasons[outcome]...))
+		}
+	} else {
+		variants = append(variants, observation("unavailable", object{"type": "null"}, wireValues(agent.UnavailableVariants())...))
 	}
-	schemas[name].(object)["oneOf"] = append(variants,
-		observation("unavailable", object{"type": "null"}, "query_failed", "invalid_evidence", "timeout"))
+	schemas[name].(object)["oneOf"] = variants
 }
+
+const identityPattern = "^[a-z0-9_-]+$"
 
 func jobSchema() {
 	constrain("JobResult", "outcome", object{"description": "Source-reported completion state.", "enum": []string{"success", "failure", "skipped"}})
-	constrain("JobResult", "stage", object{"description": "Short stage identifier.", "pattern": "^[a-z0-9_-]+$", "maxLength": 64})
+	constrain("JobResult", "stage", object{"description": "Short stage identifier.", "pattern": identityPattern, "maxLength": agent.MaxStageBytes})
 	constrain("JobResult", "exit_status", object{"description": "Numeric exit status when available."})
 	constrainValue("JobResult", "exit_status", object{"minimum": 0, "maximum": 255})
 	constrain("JobResult", "duration_ms", object{"description": "Elapsed job time in whole milliseconds when measured. Omit when unknown. Does not affect success or deadlines.", "minimum": 0, "maximum": agent.MaxJobDurationMs})
@@ -183,10 +209,10 @@ func alertSchema() {
 	constrain("JobTiming", "success_due_at_ms", object{"description": "Success deadline in Unix milliseconds, based on registration when no success qualifies."})
 	constrain("JobTiming", "report_due_at_ms", object{"description": "Reporting deadline in Unix milliseconds, or null when not configured."})
 	constrain("CheckDetail", "alert_policy", object{"description": "The configured named alert rule. Omitted for checks without a named policy."})
-	constrain("AlertSettings", "name", object{"description": "The configured policy identifier.", "pattern": "^[a-z0-9_-]+$", "maxLength": 128})
+	constrain("AlertSettings", "name", object{"description": "The configured policy identifier.", "pattern": identityPattern, "maxLength": server.MaxNameBytes})
 	constrain("AlertSettings", "certificate_within_ms", object{"description": "Alert at or below this remaining verified TLS lifetime in milliseconds.", "minimum": 1000})
 	constrain("AlertSettings", "success_within_ms", object{"description": "Job success deadline in milliseconds. Independent of reporting freshness.", "minimum": 1000})
-	constrain("AlertSettings", "agent", object{"description": "Registered agent whose contact is sampled.", "pattern": "^[a-z0-9_-]+$", "maxLength": 1013})
+	constrain("AlertSettings", "agent", object{"description": "Registered agent whose contact is sampled.", "pattern": identityPattern, "maxLength": agent.MaxNameBytes})
 	constrain("AlertSettings", "silent_after_ms", object{"description": "Maximum time since agent contact or initial registration, in milliseconds.", "minimum": 1000})
 	gauges := []string{"memory_current_bytes"}
 	scopes := []string{"systemd"}
@@ -259,7 +285,7 @@ func resourceSchema() {
 	constrain("ResourceResult", "outcome", object{"enum": []string{"healthy", "unavailable"}})
 	constrain("ResourceResult", "reason", object{"description": "A measurement or a bounded collector failure."})
 	constrain("ResourceResult", "evidence", object{"description": "Typed readings for this scope, or null on collection failure."})
-	variants := []object{observation("unavailable", object{"type": "null"}, "query_failed", "invalid_evidence", "timeout")}
+	variants := []object{observation("unavailable", object{"type": "null"}, wireValues(agent.UnavailableVariants())...)}
 	for _, scope := range resourceCollectors {
 		fields := object{}
 		required := []string{}
@@ -344,7 +370,7 @@ func describeMeasurements(identity object) {
 	for _, name := range []string{"ResourceInfo", "ResourceHistory"} {
 		constrain(name, "id", identity)
 		constrain(name, "id", object{"description": "Stable configured check ID."})
-		constrain(name, "source", object{"description": "Reporting host ID.", "pattern": "^[a-z0-9_-]+$", "maxLength": 128})
+		constrain(name, "source", object{"description": "Reporting host ID.", "pattern": identityPattern, "maxLength": ascii.MaxProtocolIdBytes})
 		constrain(name, "scope", object{"description": "Guest values measure the runner on the host. The service scope includes other systemd services and timers. Only loaded services can supply cgroup counters.", "enum": []string{"host", "disk", "network", "filesystem", "temperature", "guest", "service"}})
 	}
 	for _, name := range []string{"ResourceList", "ResourceHistory"} {
@@ -382,12 +408,12 @@ func document() object {
 	}}
 	actionCounts := storage.IncidentActionSummary{Sent: 1}
 	actionSummary := object{"incident_id": 1, "counts": actionCounts}
-	agent := object{"name": "web", "last_contact_ms": nil, "online": false}
+	agentExample := object{"name": "web", "last_contact_ms": nil, "online": false}
 	check := object{"id": "api", "name": "api", "kind": "http", "group": nil, "link": nil, "stale": false, "latest": nil}
-	sample := object{"id": 42, "source": "server", "checked_at_ms": 1700000090000, "duration_ms": 7, "outcome": "up", "result": nil, "reason": nil, "status_code": 200, "tls_expires_at_ms": nil, "detail": nil}
+	sample := object{"id": 42, "source": agent.ServerSource, "checked_at_ms": 1700000090000, "duration_ms": 7, "outcome": "up", "result": nil, "reason": nil, "status_code": 200, "tls_expires_at_ms": nil, "detail": nil}
 	serverInfo := object{"started_at_ms": 1700000000122, "uptime_ms": 90001, "startup_grace_ms": 0, "in_startup_grace": false}
-	incident := object{"id": 1, "check_id": "api", "check_name": "api", "source": "server", "state": "firing", "opened_at_ms": 1700000060000, "recovered_at_ms": nil, "last_success_at_ms": 1700000000000, "last_evidence_at_ms": 1700000090000, "consecutive_failures": 3, "consecutive_successes": 0, "reason": "unexpected_response", "status_code": 503, "detail": "unexpected HTTP status 503", "suppressed_by": nil, "silenced_by": nil, "next_reminder_at_ms": nil}
-	transition := object{"id": 2, "incident_id": 1, "check_id": "api", "source": "server", "from_state": "pending", "to_state": "firing", "occurred_at_ms": 1700000060000, "consecutive_failures": 3, "consecutive_successes": 0, "reason": "unexpected_response", "status_code": 503, "detail": "unexpected HTTP status 503", "suppressed_by": nil, "silenced_by": nil}
+	incident := object{"id": 1, "check_id": "api", "check_name": "api", "source": agent.ServerSource, "state": "firing", "opened_at_ms": 1700000060000, "recovered_at_ms": nil, "last_success_at_ms": 1700000000000, "last_evidence_at_ms": 1700000090000, "consecutive_failures": 3, "consecutive_successes": 0, "reason": "unexpected_response", "status_code": 503, "detail": "unexpected HTTP status 503", "suppressed_by": nil, "silenced_by": nil, "next_reminder_at_ms": nil}
+	transition := object{"id": 2, "incident_id": 1, "check_id": "api", "source": agent.ServerSource, "from_state": "pending", "to_state": "firing", "occurred_at_ms": 1700000060000, "consecutive_failures": 3, "consecutive_successes": 0, "reason": "unexpected_response", "status_code": 503, "detail": "unexpected HTTP status 503", "suppressed_by": nil, "silenced_by": nil}
 	checkIncident := object{"check_id": "api", "check_name": "api", "state": "firing", "incident_id": 1, "consecutive_failures": 3, "consecutive_successes": 0, "last_success_at_ms": 1700000000000, "last_transition_at_ms": 1700000060000, "last_evidence_at_ms": 1700000090000, "reason": "unexpected_response", "status_code": 503, "detail": "unexpected HTTP status 503", "suppressed_by": nil, "silenced_by": nil, "next_reminder_at_ms": nil}
 	silence := object{"id": "deploy", "starts_at_ms": 1700000000000, "ends_at_ms": 1700003600000, "checks": []string{"api"}, "groups": []string{}, "reason": "Planned maintenance", "active": true, "expired": false}
 	notification := object{"id": 1, "event_id": "incident:1:open:alerts", "incident_id": 1, "transition_id": 2, "check_id": "api", "check_name": "api", "destination": "alerts", "destination_kind": "ntfy", "event_kind": "open", "status": "sent", "suppression_reason": nil, "attempt_count": 1, "max_attempts": 5, "created_at_ms": 1700000060000, "next_attempt_at_ms": nil, "completed_at_ms": 1700000060045, "last_status_code": 200, "last_error": nil}
@@ -410,13 +436,13 @@ func document() object {
 			}},
 		server.ReadStatus: {"getStatus", "Server", "Get status snapshot",
 			"Get server uptime, all configured checks, and all registered agents evaluated against a single timestamp for comparing monitors. Use `view=summary` to omit `result`, `detail` and `tls_expires_at_ms` from each latest observation.",
-			"Timestamped snapshot of server, check, and agent status.", server.StatusSnapshot[storage.Sample]{}, object{"captured_at_ms": 1700000090123, "server": serverInfo, "checks": []object{check}, "agents": []object{agent}}},
+			"Timestamped snapshot of server, check, and agent status.", server.StatusSnapshot[storage.Sample]{}, object{"captured_at_ms": 1700000090123, "server": serverInfo, "checks": []object{check}, "agents": []object{agentExample}}},
 		server.ReadChecks: {"listChecks", "Checks", "List checks",
 			"See the latest result for each check. Vigilo lists checks by ID in ascending ASCII order. If no checks are configured, the list is empty.\n\nA pending check has no current observation and returns `null` for `latest`. Reported checks keep their current state independently of sample history.",
 			"Configured checks and their latest results.", server.CheckList{}, object{"checks": []object{check}}},
 		server.ReadCheck: {"getCheck", "Checks", "Get a check",
 			"See the check settings and current observation. Vigilo keeps the target URL or address private.\n\nFor HTTP and TCP probes, `latest` is the newest retained sample and `availability` measures elapsed uptime over known monitored time in the past 24 hours, seven days and 30 days. For agent contact checks, `availability` is null. For reported checks, `latest` can remain available after history expires or show a missed deadline despite newer deliveries. If the ID doesn’t match a configured check, Vigilo returns `404`.",
-			"Check settings, latest result and elapsed availability.", server.CheckDetail{}, object{"availability": availability, "alert_policy": object{"name": "renew", "certificate_within_ms": 1209600000}, "id": "api", "name": "api", "kind": "http", "group": nil, "link": nil, "source": "server", "report_within_ms": nil, "success_within_ms": nil, "interval_ms": 30000, "timeout_ms": 5000, "expected_status": nil, "follow_redirects": false, "failure_threshold": 3, "recovery_threshold": 2, "reminder_interval_ms": nil, "depends_on": []string{}, "guest": nil, "stale": false, "latest": nil}},
+			"Check settings, latest result and elapsed availability.", server.CheckDetail{}, object{"availability": availability, "alert_policy": object{"name": "renew", "certificate_within_ms": 1209600000}, "id": "api", "name": "api", "kind": "http", "group": nil, "link": nil, "source": agent.ServerSource, "report_within_ms": nil, "success_within_ms": nil, "interval_ms": 30000, "timeout_ms": 5000, "expected_status": nil, "follow_redirects": false, "failure_threshold": 3, "recovery_threshold": 2, "reminder_interval_ms": nil, "depends_on": []string{}, "guest": nil, "stale": false, "latest": nil}},
 		server.ReadHistory: {"getCheckHistory", "Checks", "Get check history",
 			fmt.Sprintf("Browse up to %d results per page. Vigilo shows the results it saved most recently first, even when two checks started at the same time.\n\nTo load older results, copy `next_cursor` into the `cursor` parameter for the same check. Stop when `next_cursor` is `null`. Refresh the first page to see new results. Older results may expire between requests. After upgrading to database schema 13, restart at the first page. Earlier history cursors return `400`.\n\nIf no results remain, `samples` is empty and `next_cursor` is `null`. An unknown check ID returns `404`.", storage.HistoryLimit),
 			"The retained check results, their cutoff and a cursor to the next page.", server.HistoryPage{}, object{"samples": []object{sample}, "next_cursor": nil, "retained_since_ms": 1699395200000}},
@@ -470,17 +496,20 @@ func document() object {
 			"Expected checks and freshness.", server.SourceInfo{}, source},
 		server.ReadAgents: {"listAgents", "Agents", "List agents",
 			"See which agents are online and when each one last reported. Vigilo lists all registered agents by name in ascending ASCII order, even those that haven’t reported yet. If no agents are registered, the list is empty.",
-			"Registered agents and their last contact times.", server.AgentList{}, object{"agents": []object{agent}}},
+			"Registered agents and their last contact times.", server.AgentList{}, object{"agents": []object{agentExample}}},
 		server.ReadAgent: {"getAgent", "Agents", "Get an agent",
-			"See when an agent last reported and whether Vigilo considers it online. An agent stays online through its configured offline threshold (90 seconds by default) after contact. Vigilo determines this before rounding the timestamp to milliseconds.\n\nIf the agent has never reported, `last_contact_ms` is `null` and `online` is `false`. An unknown agent name returns `404`.",
-			"Last contact and server-computed online state.", server.AgentInfo{}, agent},
+			fmt.Sprintf("See when an agent last reported and whether Vigilo considers it online. An agent stays online through its configured offline threshold (%g seconds by default) after contact. Vigilo determines this before rounding the timestamp to milliseconds.\n\nIf the agent has never reported, `last_contact_ms` is `null` and `online` is `false`. An unknown agent name returns `404`.", server.DefaultOfflineAfter.Seconds()),
+			"Last contact and server-computed online state.", server.AgentInfo{}, agentExample},
 	}
 	failures := object{}
 	paths := object{}
-	identity := object{"type": "string", "pattern": "^[a-z0-9_-]+$"}
+	identity := object{"type": "string", "pattern": identityPattern}
 	cursor := object{"type": "string", "minLength": 1}
-	notificationStatuses := []string{"pending", "sent", "failed", "dry_run", "suppressed"}
-	automationStatuses := []string{"pending", "in_flight", "succeeded", "failed", "uncertain", "dry_run", "suppressed", "abandoned"}
+	notificationStatuses := wireValues(storage.NotificationStatusVariants())
+	automationStatuses := wireValues(storage.AutomationStatusVariants())
+	transportErrors := []string{"dns", "connect", "tls", "timeout"}
+	actionErrors := slices.Concat(transportErrors, []string{"http_status", "error"})
+	sampleReasons := slices.Concat(transportErrors, []string{"unexpected_response", "error", "job_failed", "local_unhealthy", "local_unavailable", "missing_report", "stale_success"})
 	for _, route := range server.ReadRoutes() {
 		tag := route.Operation.Tag
 		op, ok := operations[tag]
@@ -520,7 +549,7 @@ func document() object {
 				paramExample = source["id"]
 			} else if key == "name" {
 				description = "Use the `name` from the list of agents."
-				paramExample = agent["name"]
+				paramExample = agentExample["name"]
 			}
 			params = append(params, object{"in": "path", "name": key, "description": description, "required": true, "schema": paramSchema, "example": paramExample})
 		}
@@ -577,6 +606,10 @@ func document() object {
 				object{"name": "cursor", "in": "query", "description": "Use `next_cursor` from a previous page to load older automation executions.", "schema": cursor},
 			)
 		}
+		hasQuery := slices.ContainsFunc(params, func(p object) bool { return p["in"] == "query" })
+		if hasQuery != route.AllowsQuery {
+			panic("query parameters disagree with route " + route.Path)
+		}
 		bodyType := reflect.TypeOf(op.body)
 		shape := schema(bodyType)
 		if tag == server.ReadStatus {
@@ -587,11 +620,11 @@ func document() object {
 			constrain(schemaName(bodyType), name, object{"examples": []any{example}})
 		}
 		responses := object{"200": content(op.response, shape, op.example)}
-		for _, reason := range []server.ApiErrorTag{server.ApiErrorInvalid, server.ApiErrorUnauthorized, server.ApiErrorForbidden, server.ApiErrorMissing, server.ApiErrorMethod, server.ApiErrorUnavailable} {
-			if reason == server.ApiErrorMissing && !detail || reason == server.ApiErrorUnavailable && (tag == server.ReadServer || tag == server.ReadReadiness || tag == server.ReadSilences) {
+		for _, reason := range server.ApiErrorVariants() {
+			if reason.Tag == server.ApiErrorMissing && !detail || reason.Tag == server.ApiErrorUnavailable && (tag == server.ReadServer || tag == server.ReadReadiness || tag == server.ReadSilences) {
 				continue
 			}
-			status, code, message := server.ErrorDetails(server.ApiError{Tag: reason})
+			status, code, message := server.ErrorDetails(reason)
 			example := object{"error": object{"code": code, "message": message}}
 			failures[code] = content(message, object{"allOf": []object{schema(reflect.TypeFor[server.ErrorBody]()), {"const": example}}}, example)
 			responses[fmt.Sprint(status)] = object{"$ref": "#/components/responses/" + code}
@@ -692,8 +725,8 @@ func document() object {
 	constrainValue("AvailabilityWindow", "uptime_percent", object{"minimum": 0, "maximum": 100})
 	constrain("CheckDetail", "guest", object{"description": "Shared by a guest runner and its service probes. Null for unrelated checks. Compare the runner state with each probe's own result."})
 	constrain("GuestInfo", "name", object{"description": "Guest name on this host.", "pattern": "^[a-zA-Z0-9_.:-]+$", "maxLength": 239})
-	constrain("GuestInfo", "source", object{"description": "Reporting host ID.", "pattern": "^[a-z0-9_-]+$", "maxLength": 128})
-	constrain("GuestInfo", "runner", object{"description": "Reported systemd check ID.", "pattern": "^[a-z0-9_-]+$", "maxLength": 128})
+	constrain("GuestInfo", "source", object{"description": "Reporting host ID.", "pattern": identityPattern, "maxLength": ascii.MaxProtocolIdBytes})
+	constrain("GuestInfo", "runner", object{"description": "Reported systemd check ID.", "pattern": identityPattern, "maxLength": ascii.MaxProtocolIdBytes})
 	constrain("GuestInfo", "services", object{"description": "Sorted service probe IDs. Empty for guests stopped by design.", "items": identity, "uniqueItems": true})
 	constrain("GuestInfo", "expected", object{"description": "Configured runner expectation.", "enum": []string{"expected-running", "stopped-by-design"}})
 	constrain("GuestInfo", "state", object{"description": "Runner state only. Pending means no report yet. Missing means the host missed its report deadline. Unavailable means no usable runner evidence.", "enum": []string{"pending", "missing", "unavailable", "running", "stopped", "failed", "transitioning"}})
@@ -705,7 +738,7 @@ func document() object {
 	constrainValue("CheckDetail", "reminder_interval_ms", object{"minimum": 1000})
 	constrain("CheckDetail", "depends_on", object{"description": "Sorted IDs of upstream checks whose firing incidents suppress notifications for this check.", "items": identity})
 	for _, name := range []string{"Sample", "HistorySample", "SampleSummary", "IncidentInfo", "IncidentTransitionInfo", "CheckIncidentInfo"} {
-		reasons := []string{"dns", "connect", "tls", "timeout", "unexpected_response", "error", "job_failed", "local_unhealthy", "local_unavailable", "missing_report", "stale_success"}
+		reasons := sampleReasons
 		if name != "Sample" && name != "HistorySample" && name != "SampleSummary" {
 			reasons = append(reasons, "certificate_expiring", "certificate_unverified", "measurement_threshold", "measurement_missing")
 		}
@@ -773,10 +806,11 @@ func document() object {
 	constrain("SilenceInfo", "expired", object{"description": "Whether the silence end time has passed."})
 	constrain("SilenceList", "silences", object{"description": "All configured maintenance silences in ascending ID order."})
 	constrain("AgentInfo", "last_contact_ms", object{"description": "When the agent last reported, in Unix milliseconds. This is `null` until the first report."})
-	constrain("AgentInfo", "online", object{"description": "Vigilo marks the agent online if it last reported within its configured offline threshold (default 90 seconds), inclusive. It uses the full timestamp before rounding to milliseconds."})
+	constrain("AgentInfo", "online", object{"description": fmt.Sprintf("Vigilo marks the agent online if it last reported within its configured offline threshold (default %g seconds), inclusive. It uses the full timestamp before rounding to milliseconds.", server.DefaultOfflineAfter.Seconds())})
 	constrain("CheckList", "checks", object{"description": "All configured checks in ascending ID order, including pending checks."})
 	constrain("AgentList", "agents", object{"description": "All registered agents in ascending name order, including those never seen."})
-	const graceDefault = " The grace period defaults to three times `server.readiness.interval` (15 seconds with the default interval)."
+	defaults := server.ReadinessSettings{}.WithDefaults()
+	graceDefault := fmt.Sprintf(" The grace period defaults to three times `server.readiness.interval` (%g seconds with the default interval).", defaults.Grace.Seconds())
 	constrain("Readiness", "ready", object{"description": "Whether GET /readyz would succeed at capture time."})
 	constrain("Readiness", "captured_at_ms", object{"description": "Request snapshot time in Unix milliseconds."})
 	constrain("Readiness", "storage", object{"description": "Unused without a database, failed after a write or sampling error, stale when the last sample is older than `server.readiness.grace`, or writable." + graceDefault, "enum": []string{"unused", "failed", "stale", "writable"}})
@@ -832,15 +866,12 @@ func document() object {
 	constrain("ExpectedCheck", "collector", object{"description": "Registered collector, or null for a job."})
 	constrainValue("ExpectedCheck", "collector", object{"enum": append([]string{"file", "mount", "systemd", "script"}, resourceCollectors...)})
 	for _, name := range []string{"JobResult", "ScriptResult", "SystemdResult", "FileResult", "MountResult", "ResourceResult"} {
-		constrain(name, "source", object{"description": "Source that reported this result.", "not": object{"const": "server"}, "pattern": "^[a-z0-9_-]+$", "maxLength": 128})
-		constrain(name, "check", object{"description": "Configured check ID.", "pattern": "^[a-z0-9_-]+$", "maxLength": 128})
-		constrain(name, "run_id", object{"description": "Stable execution ID reused on retry.", "pattern": "^[a-zA-Z0-9._-]+$", "maxLength": 128})
+		constrain(name, "source", object{"description": "Source that reported this result.", "not": object{"const": agent.ServerSource}, "pattern": identityPattern, "maxLength": ascii.MaxProtocolIdBytes})
+		constrain(name, "check", object{"description": "Configured check ID.", "pattern": identityPattern, "maxLength": ascii.MaxProtocolIdBytes})
+		constrain(name, "run_id", object{"description": "Stable execution ID reused on retry.", "pattern": "^[a-zA-Z0-9._-]+$", "maxLength": agent.MaxRunIdBytes})
 		constrain(name, "observed_at_ms", object{"description": "Original observation time in Unix milliseconds.", "minimum": 1})
 	}
-	localSchema("ScriptResult", "script",
-		observation("healthy", object{"type": "null"}, "passed"),
-		observation("unhealthy", object{"type": "null"}, "failed"),
-		observation("unavailable", object{"type": "null"}, "unobserved", "refused", "timeout", "invalid_evidence", "uncertain", "interrupted"))
+	localSchema("ScriptResult", "script")
 	systemdSchema()
 	filesystemSchemas()
 	resourceSchema()
@@ -868,7 +899,7 @@ func document() object {
 	constrain("AgentInfo", "name", identity)
 	constrain("AgentInfo", "name", object{"description": "Registered agent name."})
 	constrain("ServerInfo", "uptime_ms", object{"description": "How long the server has been running, in milliseconds. The dashboard shows whole seconds.", "minimum": 0})
-	constrain("CheckDetail", "source", object{"description": "The assigned reporting source, or server for HTTP, TCP and agent contact checks.", "pattern": "^[a-z0-9_-]+$", "maxLength": 128})
+	constrain("CheckDetail", "source", object{"description": "The assigned reporting source, or server for HTTP, TCP and agent contact checks.", "pattern": identityPattern, "maxLength": ascii.MaxProtocolIdBytes})
 	constrain("CheckDetail", "report_within_ms", object{"description": "Maximum interval between reports in milliseconds, or null when disabled."})
 	constrain("CheckDetail", "success_within_ms", object{"description": "Maximum interval between successes in milliseconds, or null when disabled."})
 	for _, field := range []string{"report_within_ms", "success_within_ms"} {
@@ -891,7 +922,7 @@ func document() object {
 	constrain("NotificationInfo", "destination", identity)
 	constrain("NotificationInfo", "destination", object{"description": "Configured notification destination ID."})
 	constrain("NotificationInfo", "destination_kind", object{"description": "Notification transport kind (`ntfy` or `webhook`).", "enum": []string{"ntfy", "webhook"}})
-	constrain("NotificationInfo", "event_kind", object{"description": "Incident lifecycle event (`open`, `recover`, or `reminder`).", "enum": []string{"open", "recover", "reminder"}})
+	constrain("NotificationInfo", "event_kind", object{"description": "Incident lifecycle event (`open`, `recover`, or `reminder`).", "enum": wireValues(storage.EventKindVariants())})
 	constrain("NotificationInfo", "status", object{"description": "Notification status.", "enum": notificationStatuses})
 	constrain("NotificationInfo", "suppression_reason", object{"description": "Why the notification was suppressed, or `null`."})
 	constrainValue("NotificationInfo", "suppression_reason", object{"enum": []string{"dependency", "silence", "cooldown", "superseded"}})
@@ -913,13 +944,13 @@ func document() object {
 	constrain("NotificationAttemptInfo", "attempt_number", object{"description": "1-based attempt number for this notification.", "minimum": 1})
 	constrain("NotificationAttemptInfo", "attempted_at_ms", object{"description": "Attempt start timestamp in Unix milliseconds."})
 	constrain("NotificationAttemptInfo", "duration_ms", object{"description": "Attempt duration in milliseconds, or zero when interrupted before the outcome was saved.", "minimum": 0})
-	attemptOutcomes := []string{"sent", "retryable_error", "permanent_error", "interrupted"}
+	attemptOutcomes := wireValues(storage.AttemptResultKindVariants())
 	constrain("NotificationAttemptInfo", "outcome", object{"description": "Outcome classification for this attempt.", "enum": attemptOutcomes})
 	constrainValue("ActionHealth", "last_attempt_outcome", object{"enum": attemptOutcomes})
 	constrain("NotificationAttemptInfo", "status_code", object{"description": "HTTP response status code, or `null`."})
 	constrainValue("NotificationAttemptInfo", "status_code", object{"minimum": 100, "maximum": 999})
 	constrain("NotificationAttemptInfo", "error_code", object{"description": "Sanitized error category, or `null` when sent."})
-	constrainValue("NotificationAttemptInfo", "error_code", object{"enum": []string{"dns", "connect", "tls", "timeout", "http_status", "error"}})
+	constrainValue("NotificationAttemptInfo", "error_code", object{"enum": actionErrors})
 	constrain("NotificationAttemptInfo", "detail", object{"description": "Sanitized failure detail, or `null` when sent."})
 	constrainValue("NotificationAttemptInfo", "detail", object{"minLength": 1, "maxLength": storage.MaxDetailBytes})
 	constrain("NotificationAttemptList", "notification", object{"description": "The notification that owns the returned attempts. Its attempt_count covers all pages."})
@@ -948,7 +979,7 @@ func document() object {
 	constrain("AutomationInfo", "status_code", object{"description": "HTTP response status code, or `null`."})
 	constrainValue("AutomationInfo", "status_code", object{"minimum": 100, "maximum": 999})
 	constrain("AutomationInfo", "error_code", object{"description": "Sanitized error category, or `null` when succeeded."})
-	constrainValue("AutomationInfo", "error_code", object{"enum": []string{"dns", "connect", "tls", "timeout", "http_status", "error"}})
+	constrainValue("AutomationInfo", "error_code", object{"enum": actionErrors})
 	constrain("AutomationInfo", "detail", object{"description": "Sanitized outcome detail, or `null`."})
 	constrainValue("AutomationInfo", "detail", object{"minLength": 1, "maxLength": storage.MaxDetailBytes})
 	constrain("AutomationList", "automations", object{"description": "Matching automation executions in descending ID order."})

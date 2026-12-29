@@ -190,34 +190,24 @@ let
     default = { };
     description = "failure-only automations with credentials loaded via systemd";
   };
-  heartbeatToken = cfg.server.heartbeat.tokenFile;
+  binding = id: path: { inherit id path; };
+  adminPassword = binding "vigilo-admin-password" cfg.server.admin.passwordFile;
+  heartbeatToken = binding "vigilo-heartbeat-token" cfg.server.heartbeat.tokenFile;
+  agentToken = binding "vigilo-agent-token" cfg.agent.tokenFile;
   serverHeartbeat = cfg.server.settings.heartbeat or { };
-  passwordFile = cfg.server.admin.passwordFile;
   serverAdmin = cfg.server.settings.admin or { };
-  loadTokens =
-    primary: previous: entries:
-    lib.concatLists (
-      lib.mapAttrsToList (
-        name: entry:
-        lib.optionals (!entry.revoked) (
-          [ (credential (primary name) entry.tokenFile) ]
-          ++ lib.optional (entry.previousTokenFile != null) (
-            credential (previous name) entry.previousTokenFile
-          )
-        )
-      ) entries
-    );
+  tokenSelectors =
+    role: name: entry:
+    {
+      token_credential = "vigilo-${role}-primary-${name}";
+    }
+    // lib.optionalAttrs (entry.previousTokenFile != null) {
+      previous_token_credential = "vigilo-${role}-previous-${name}";
+    };
   serverReaders = cfg.server.settings.readers or { };
-  readerPrimaryCred = name: "vigilo-reader-primary-${name}";
-  readerPreviousCred = name: "vigilo-reader-previous-${name}";
   managedReaders = lib.mapAttrs (
     name: reader:
-    {
-      token_credential = readerPrimaryCred name;
-    }
-    // lib.optionalAttrs (reader.previousTokenFile != null) {
-      previous_token_credential = readerPreviousCred name;
-    }
+    tokenSelectors "reader" name reader
     // lib.optionalAttrs (reader.scopes != null) {
       inherit (reader) scopes;
     }
@@ -226,17 +216,8 @@ let
     }
   ) cfg.server.readers;
   serverSources = cfg.server.settings.sources or { };
-  sourcePrimaryCred = name: "vigilo-source-primary-${name}";
-  sourcePreviousCred = name: "vigilo-source-previous-${name}";
   managedSources = lib.mapAttrs (
-    name: source:
-    {
-      token_credential = sourcePrimaryCred name;
-      inherit (source) revoked;
-    }
-    // lib.optionalAttrs (source.previousTokenFile != null) {
-      previous_token_credential = sourcePreviousCred name;
-    }
+    name: source: tokenSelectors "source" name source // { inherit (source) revoked; }
   ) cfg.server.sources;
   serverAgents = cfg.server.settings.agents or { };
   managedAgents = lib.mapAttrs (
@@ -248,8 +229,6 @@ let
       offline_after = agent.offlineAfter;
     }
   ) cfg.server.agents;
-  notifTopicCred = name: "vigilo-notif-topic.${name}";
-  notifTokenCred = name: "vigilo-notif-token.${name}";
   secretCredSuffix = key: builtins.substring 0 12 (builtins.hashString "sha256" key);
   mkSecretAttrs =
     credPrefix: entry:
@@ -267,14 +246,6 @@ let
         value_credential = "${credPrefix}.qry.${secretCredSuffix key}";
       }) entry.querySecrets;
     };
-  mkSecretCredentials =
-    credPrefix: entry:
-    lib.mapAttrsToList (
-      key: hs: credential "${credPrefix}.hdr.${secretCredSuffix key}" hs.file
-    ) entry.headerSecrets
-    ++ lib.mapAttrsToList (
-      key: qs: credential "${credPrefix}.qry.${secretCredSuffix key}" qs.file
-    ) entry.querySecrets;
   serverNotifications = cfg.server.settings.notifications or { };
   managedNotifications = lib.mapAttrs (
     name: notif:
@@ -293,8 +264,8 @@ let
       base_url = notif.baseUrl;
       click_url = notif.clickUrl;
     }
-    // lib.optionalAttrs (notif.topicFile != null) { topic_credential = notifTopicCred name; }
-    // lib.optionalAttrs (notif.tokenFile != null) { token_credential = notifTokenCred name; }
+    // lib.optionalAttrs (notif.topicFile != null) { topic_credential = "vigilo-notif-topic.${name}"; }
+    // lib.optionalAttrs (notif.tokenFile != null) { token_credential = "vigilo-notif-token.${name}"; }
     // lib.optionalAttrs (notif.headers != { }) { inherit (notif) headers; }
     // mkSecretAttrs "vigilo-notif.${name}" notif
   ) cfg.server.notifications;
@@ -315,14 +286,14 @@ let
     }) cfg.server.${section};
   serverSettings =
     cfg.server.settings
-    // lib.optionalAttrs (passwordFile != null) {
+    // lib.optionalAttrs (adminPassword.path != null) {
       admin = serverAdmin // {
-        password_credential = "vigilo-admin-password";
+        password_credential = adminPassword.id;
       };
     }
-    // lib.optionalAttrs (heartbeatToken != null) {
+    // lib.optionalAttrs (heartbeatToken.path != null) {
       heartbeat = serverHeartbeat // {
-        token_credential = "vigilo-heartbeat-token";
+        token_credential = heartbeatToken.id;
       };
     }
     // lib.optionalAttrs (cfg.server.readers != { }) {
@@ -340,10 +311,62 @@ let
     // lib.optionalAttrs (cfg.server.automations != { }) {
       automations = serverAutomations // managedAutomations;
     };
-  tokenFile = cfg.agent.tokenFile;
   agentSettings =
     cfg.agent.settings
-    // lib.optionalAttrs (tokenFile != null) { token_credential = "vigilo-agent-token"; };
+    // lib.optionalAttrs (agentToken.path != null) { token_credential = agentToken.id; };
+  tokenBindings =
+    settings: entries:
+    lib.concatLists (
+      lib.mapAttrsToList (
+        name: entry:
+        let
+          token = id: path: {
+            inherit id path;
+            inherit (entry) revoked;
+          };
+        in
+        [ (token settings.${name}.token_credential entry.tokenFile) ]
+        ++ lib.optional (entry.previousTokenFile != null) (
+          token settings.${name}.previous_token_credential entry.previousTokenFile
+        )
+      ) entries
+    );
+  secretBindings =
+    settings: entry:
+    lib.mapAttrsToList (
+      key: secret: binding settings.header_secrets.${key}.value_credential secret.file
+    ) entry.headerSecrets
+    ++ lib.mapAttrsToList (
+      key: secret: binding settings.query_secrets.${key}.value_credential secret.file
+    ) entry.querySecrets;
+  serverCredentials = [
+    adminPassword
+    heartbeatToken
+  ]
+  ++ lib.mapAttrsToList (
+    name: agent: binding managedAgents.${name}.token_credential agent.tokenFile
+  ) cfg.server.agents
+  ++ tokenBindings managedReaders cfg.server.readers
+  ++ tokenBindings managedSources cfg.server.sources
+  ++ lib.concatLists (
+    lib.mapAttrsToList (
+      name: notif:
+      let
+        settings = managedNotifications.${name};
+      in
+      lib.optional (notif.topicFile != null) (binding settings.topic_credential notif.topicFile)
+      ++ lib.optional (notif.tokenFile != null) (binding settings.token_credential notif.tokenFile)
+      ++ secretBindings settings notif
+    ) cfg.server.notifications
+  )
+  ++ lib.concatLists (
+    lib.mapAttrsToList (
+      name: entry: secretBindings managedAutomations.${name} entry
+    ) cfg.server.automations
+  );
+  agentCredentials = [ agentToken ];
+  # inactive credentials must remain inaccessible to scripts during rotation.
+  managedFiles = map (item: item.path) (serverCredentials ++ agentCredentials);
   checkedConfig =
     role: service: settings:
     pkgs.runCommand "vigilo-${role}.toml" { } ''
@@ -355,6 +378,7 @@ let
       role,
       service,
       settings,
+      credentials,
       after ? [ ],
       serviceConfig ? { },
       assertions ? [ ],
@@ -383,6 +407,9 @@ let
         serviceConfig = {
           Type = "simple";
           ExecStart = "${lib.getExe service.package} ${role} ${configFile}";
+          LoadCredential = map (item: credential item.id item.path) (
+            builtins.filter (item: !(item.revoked or false) && item.path != null) credentials
+          );
           User = name;
           Group = name;
           Restart = "on-failure";
@@ -409,7 +436,7 @@ let
 in
 {
   imports = [
-    (import ./checks.nix { inherit defaultPackage checkedConfig; })
+    (import ./checks.nix { inherit defaultPackage checkedConfig managedFiles; })
     (import ./reporter.nix { inherit defaultPackage credential checkedConfig; })
   ];
   options.services.vigilo = {
@@ -442,15 +469,17 @@ in
       role = "server";
       service = cfg.server;
       settings = serverSettings;
+      credentials = serverCredentials;
       assertions = [
         {
           assertion =
-            passwordFile == null || (!(serverAdmin ? password_file) && !(serverAdmin ? password_credential));
+            adminPassword.path == null
+            || (!(serverAdmin ? password_file) && !(serverAdmin ? password_credential));
           message = "services.vigilo.server.admin.passwordFile conflicts with settings.admin password selectors";
         }
         {
           assertion =
-            heartbeatToken == null
+            heartbeatToken.path == null
             || (!(serverHeartbeat ? token_file) && !(serverHeartbeat ? token_credential));
           message = "services.vigilo.server.heartbeat.tokenFile conflicts with settings.heartbeat token selectors";
         }
@@ -464,33 +493,13 @@ in
         ExecReload = "${pkgs.coreutils}/bin/kill -HUP $MAINPID";
         StateDirectory = "vigilo";
         StateDirectoryMode = "0700";
-        LoadCredential =
-          lib.optional (passwordFile != null) (credential "vigilo-admin-password" passwordFile)
-          ++ lib.optional (heartbeatToken != null) (credential "vigilo-heartbeat-token" heartbeatToken)
-          ++ lib.mapAttrsToList (
-            name: agent: credential "vigilo-agent-${name}" agent.tokenFile
-          ) cfg.server.agents
-          ++ loadTokens readerPrimaryCred readerPreviousCred cfg.server.readers
-          ++ loadTokens sourcePrimaryCred sourcePreviousCred cfg.server.sources
-          ++ lib.concatLists (
-            lib.mapAttrsToList (
-              name: notif:
-              lib.optional (notif.topicFile != null) (credential (notifTopicCred name) notif.topicFile)
-              ++ lib.optional (notif.tokenFile != null) (credential (notifTokenCred name) notif.tokenFile)
-              ++ mkSecretCredentials "vigilo-notif.${name}" notif
-            ) cfg.server.notifications
-          )
-          ++ lib.concatLists (
-            lib.mapAttrsToList (
-              name: automation: mkSecretCredentials "vigilo-automation.${name}" automation
-            ) cfg.server.automations
-          );
       };
     })
     (mkRole {
       role = "agent";
       service = cfg.agent;
       settings = agentSettings;
+      credentials = agentCredentials;
       after = lib.optional cfg.server.enable "vigilo-server.service";
       assertions = [
         {
@@ -499,14 +508,13 @@ in
         }
         {
           assertion =
-            tokenFile == null
+            agentToken.path == null
             || (!(cfg.agent.settings ? token_file) && !(cfg.agent.settings ? token_credential));
           message = "services.vigilo.agent.tokenFile conflicts with settings token selectors";
         }
       ];
       serviceConfig = {
         InaccessiblePaths = [ "-/var/lib/vigilo" ];
-        LoadCredential = lib.optional (tokenFile != null) (credential "vigilo-agent-token" tokenFile);
       };
     })
   ];

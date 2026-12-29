@@ -1,8 +1,9 @@
 // Generate both representations from the files exercised by Vigilo's tests.
-import { copyFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { parseFrontmatter } from "astro/markdown";
 import { docs } from "../astro.config.ts";
+import { writeExamples } from "./write-examples.mjs";
 
 const examples = {
   "source-toml": ["source.toml", "toml"],
@@ -18,35 +19,17 @@ const examples = {
   "python-response": ["integrations/python/response.json", "json"],
 };
 
-const partials = "src/content/partials/examples";
-mkdirSync(partials, { recursive: true });
-for (const [id, [file, language]] of Object.entries(examples)) {
-  const source = join("src/examples", file);
-  const download = join("public/examples", file);
-  mkdirSync(dirname(download), { recursive: true });
-  copyFileSync(source, download);
-
-  const title = file.replace(/^integrations\//, "");
-  const code = readFileSync(source, "utf8").trimEnd();
-  const markdown = [
-    '```' + language + ' title="' + title + '"',
-    code,
-    "```",
-    "",
-    `[Download ${title}](/examples/${file})`,
-    "",
-  ];
-  writeFileSync(join(partials, id + ".md"), markdown.join("\n"));
-}
+const site = join(import.meta.dirname, "..");
+writeExamples(site, examples);
 
 // Give the Guides page and its Markdown export the same list, in sidebar order.
 const escapeMdx = (text) => text.replace(/[\\`*_[\]{}<&]/g, "\\$&");
 const groups = docs.sidebar.items.flatMap(({ label, items }) => {
   const links = items.flatMap((id) => {
-    const source = readFileSync(`src/content/docs/${id}.mdx`, "utf8");
+    const source = readFileSync(join(site, `src/content/docs/${id}.mdx`), "utf8");
     const { title, description, draft } = parseFrontmatter(source).frontmatter;
     return draft ? [] : [`- [<GuideIcon href="${id}" /> **${escapeMdx(title)}** ${escapeMdx(description)}](/${id}/)`];
   });
   return links.length ? [`## ${escapeMdx(label)}`, links.join("\n")] : [];
 });
-writeFileSync("src/content/partials/guide-list.mdx", groups.join("\n\n") + "\n");
+writeFileSync(join(site, "src/content/partials/guide-list.mdx"), groups.join("\n\n") + "\n");

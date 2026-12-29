@@ -1,5 +1,3 @@
-import "go:crypto/sha256"
-import "go:encoding/hex"
 import "go:errors"
 import "go:maps"
 import "go:path/filepath"
@@ -10,21 +8,15 @@ import "ascii"
 import "config"
 import "secret"
 
-fn digest(value: string) -> string {
-  hex.EncodeToString(sha256.Sum256(value.bytes()).to_slice())
-}
-
 fn safe_path(value: string) -> bool {
   filepath.IsAbs(value) && filepath.Clean(value) == value &&
   ascii.only_alnum(value, "/._+-")
 }
 
-fn reporter(source: string) -> string {
-  "vigilo-r-" + (digest(source).bytes()[..16] as string)
-}
-
-fn prefix(source: string) -> string {
-  "vigilo-" + (digest(source).bytes()[..16] as string) + "-"
+pub struct UnitSet {
+  reporter: config.Reporter,
+  token: string,
+  files: Map<string, string>,
 }
 
 // PrivateNetwork remounts sysfs. bind only the configured host interfaces
@@ -46,8 +38,6 @@ fn network_bindings(plan: config.Plan) -> string {
   settings
 }
 
-pub struct UnitSet { token: string, files: Map<string, string> }
-
 // only the delivery service runs with access to the reporting credential.
 // a template instance preserves systemd's completion metadata for each job.
 pub fn render(
@@ -68,15 +58,13 @@ pub fn render(
   ) {
     return Err(errors.New("unsafe systemd path or origin"))
   }
-  let source = plan.source
-  let base = prefix(source)
-  let account = reporter(source)
-  let state = f"vigilo-reports-{source}"
-  let queue = f"--source {source} --queue /var/lib/{state}/queue.db"
+  let reporter = config.reporter_for(plan.source)?
+  let base = reporter.unit_prefix
+  let queue = f"--source {reporter.source} --queue {reporter.queue}"
   let service = f"[Service]
-User={account}
-Group={account}
-StateDirectory={state}
+User={reporter.account}
+Group={reporter.account}
+StateDirectory={reporter.state_directory}
 StateDirectoryMode=0700
 UMask=0077
 NoNewPrivileges=yes
@@ -174,5 +162,5 @@ ExecStart={binary} report --systemd --check {check} {queue}
   files["timers.target.d/" + base + "timers.conf"] = "[Unit]\nWants=" +
   strings.Join(timers, " ") +
   "\n"
-  Ok(UnitSet { token, files })
+  Ok(UnitSet { reporter, token, files })
 }

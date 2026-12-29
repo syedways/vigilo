@@ -1,7 +1,7 @@
 { lib, mkCollectionPlan }:
 { sources }:
 let
-  inherit (import ./job-types.nix lib) validId;
+  inherit (import ./job-types.nix lib) validId validScriptId;
   seconds =
     value:
     let
@@ -170,7 +170,7 @@ let
         if
           (fields ? script) == (fields ? command)
           || removeAttrs fields allowed != { }
-          || builtins.match "[a-z0-9][a-z0-9_-]{0,63}" name == null
+          || !validScriptId name
           || within <= period
           || within > 9223372036
           || !validId id

@@ -1,3 +1,5 @@
+import "go:crypto/sha256"
+import "go:encoding/hex"
 import "go:errors"
 import "go:golang.org/x/sys/unix"
 import "go:maps"
@@ -46,7 +48,8 @@ fn directory(path: string) -> Result<(), error> {
 }
 
 fn contents(source: string, name: string, body: string) -> string {
-  f"# managed by vigilo {source} {name} {digest(body)}\n{body}"
+  let checksum = hex.EncodeToString(sha256.Sum256(body.bytes()).to_slice())
+  f"# managed by vigilo {source} {name} {checksum}\n{body}"
 }
 
 fn current(
@@ -85,19 +88,16 @@ fn entries(path: string) -> Result<Slice<string>, error> {
   }
 }
 
-fn inspect(
-  root: string,
-  source: string,
-  files: Map<string, string>,
-) -> Result<Slice<Edit>, error> {
+fn inspect(root: string, units: UnitSet) -> Result<Slice<Edit>, error> {
+  let source = units.reporter.source
   let mut names = Map.new<string, bool>()
-  for (name, body) in files {
+  for (name, body) in units.files {
     if contents(source, name, body).length() > 65536 {
       return Err(errors.New(f"generated unit too large: {name}"))
     }
     names[name] = true
   }
-  let base = prefix(source)
+  let base = units.reporter.unit_prefix
   for name in entries(root)? {
     if name.starts_with(base) && (strings.HasSuffix(name, ".service") ||
     strings.HasSuffix(name, ".timer")) {
@@ -116,7 +116,7 @@ fn inspect(
   let mut changes = Slice.new<Edit>()
   for name in slices.Sorted(maps.Keys(names)) {
     let old = current(root, source, name)?
-    let wanted = files.get(name)
+    let wanted = units.files.get(name)
     let action = match (old, wanted) {
       (None, Some(_)) => "create",
       (Some(_), None) => "remove",
@@ -179,7 +179,6 @@ fn publish(
 // concurrent installers and replace individual files atomically.
 pub fn reconcile(
   root: string,
-  source: string,
   units: UnitSet,
   apply: bool,
 ) -> Result<Slice<Change>, error> {
@@ -191,8 +190,7 @@ pub fn reconcile(
   let lock = os.Open(root)?
   defer lock.Close()
   unix.Flock(lock.Fd() as int, unix.LOCK_EX | unix.LOCK_NB)?
-  let files = units.files
-  let edits = inspect(root, source, files)?
+  let edits = inspect(root, units)?
   let mut changes = edits.map(|edit| edit.change)
   if root == "/etc/systemd/system" {
     // systemd recursively imports a directory supplied to LoadCredential.
@@ -203,7 +201,7 @@ pub fn reconcile(
         "expected a private regular token file owned by root",
       ))
     }
-    let account = reporter(source)
+    let account = units.reporter.account
     if let Err(err) = user.Lookup(account) {
       if assert_type<user.UnknownUserError>(err).is_none() { return Err(err) }
       changes = changes.append(Change { action: "create-user", path: account })
@@ -227,9 +225,10 @@ pub fn reconcile(
     }
   }
   if apply {
+    let source = units.reporter.source
     for edit in edits {
       let name = edit.change.path
-      match files.get(name) {
+      match units.files.get(name) {
         None => {
           unchanged(root, source, edit)?
           os.Remove(root + "/" + name)?

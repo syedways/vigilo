@@ -225,7 +225,7 @@ impl Plan {
       let id = identity(unit, name)?
       observed = Some(id)
       require(
-        data as string == record("ready", self.gate, id.invocation),
+        data as string == record(READY_CHANNEL, self.gate, id.invocation),
         "readiness",
       )?
       if self.gate.fault == "missing-rules" {
@@ -243,7 +243,7 @@ impl Plan {
       // commit can block. verify again before writing the permission.
       verify()?
       require(!canceled()?, "canceled")?
-      send(release.local, record("release", self.gate, id.invocation))?
+      send(release.local, record(RELEASE_CHANNEL, self.gate, id.invocation))?
       unix.Shutdown(release.local.Fd() as int, unix.SHUT_WR)?
       let active = running()?
       if active {

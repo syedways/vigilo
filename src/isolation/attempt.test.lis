@@ -105,7 +105,12 @@ fn elapsed_deadline_applies_to_evidence_and_cancellation() -> Result<(), error> 
       .sample()
       .checked())
     assert expired.Error() == "check timed out"
-    let assert Ok(true) = execution.reserve(db, request, 900)
+    let assert Ok(execution.Reservation.Reserved) = execution.reserve(
+      db,
+      request,
+      None,
+      || Ok(900),
+    )
     let assert Ok(true) = execution.ready(db, run, runtime)
     if run == "release" {
       let assert Ok(false) = execution.release(db, run, || plan.policy(

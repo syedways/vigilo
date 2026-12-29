@@ -89,7 +89,7 @@ fn availability_and_latest_sample_share_a_snapshot_during_recovery() -> Result<(
     let _ = storage.record_observation(writer, ctx, failed)?
     let recovery = storage.Observation {
       sample: storage.Sample {
-        source: storage.SERVER_SOURCE,
+        source: agent.SERVER_SOURCE,
         checked_at_ms: now.UnixMilli() - 1000,
         outcome: "up",
         ..,
@@ -309,7 +309,7 @@ fn check_stale_tracks_sample_age_and_startup_grace() {
   let stagger = 250 * time.Millisecond
   let first_due = started_at.Add(grace).Add(stagger)
   let sample = storage.Sample {
-    source: storage.SERVER_SOURCE,
+    source: agent.SERVER_SOURCE,
     checked_at_ms: started_at.Add(12 * time.Second).UnixMilli(),
     duration_ms: 5,
     outcome: "up",
@@ -400,12 +400,7 @@ fn selected_history_and_current_result_agree_during_an_incoming_report() -> Resu
         check: "daily",
         run_id: "one",
         observed_at_ms: at + 500,
-        data: agent.ReportData.Job {
-          outcome: "success",
-          stage: "",
-          exit_status: None,
-          duration_ms: None,
-        },
+        data: agent.ReportData.Job { outcome: "success", .. },
       },
     ],
     ..,
@@ -536,7 +531,12 @@ fn clock_rollback_never_restores_an_expired_local_run_to_history() -> Result<(),
 
 #[test]
 fn one_report_evaluation_cannot_mix_silences_across_reload() -> Result<(), error> {
-  let window = Silence { id: "work", groups: ["servers"], ends_at_ms: 2000, .. }
+  let window = Silence {
+    id: "work",
+    selection: CheckSelection { groups: ["servers"], .. },
+    ends_at_ms: 2000,
+    ..,
+  }
   let initial = AccessSnapshot { auth: Auth.Disabled, silences: [window], .. }
   let (get, replace) = new_access_store(initial)
   let mut checks = Map.new<string, Check>()
@@ -712,11 +712,30 @@ fn sources_share_one_snapshot_and_keep_empty_registrations() -> Result<(), error
 }
 
 #[test]
+fn retained_records_use_current_check_names_and_fall_back_to_ids() {
+  let mut checks = Map.new<string, Check>()
+  checks["api"] = api_tcp_check()
+  for (id, expected) in [("api", "Public API"), ("retired", "retired")] {
+    let incident = storage.IncidentRecord { check_name: id, .. }
+    let notification = storage.NotificationRecord { check_name: id, .. }
+    let automation = storage.AutomationRecord { check_name: id, .. }
+    assert incident_info(incident, checks).check_name == expected
+    assert notification_info(notification, checks).check_name == expected
+    assert automation_info(automation, checks).check_name == expected
+  }
+}
+
+#[test]
 fn monitoring_evaluates_contacts_received_during_reads_at_one_time() -> Result<(), error> {
   let start = time.Unix(1000, 0)
   let contact = start.Add(time.Second)
+  let earlier = contact.Add(-2 * time.Second)
   let mut now = start
   let mut registrations = Map.new<string, AgentRegistration>()
+  registrations["db"] = AgentRegistration {
+    offline_after: 2 * time.Second,
+    token: secret.Source.File("/unused-db"),
+  }
   registrations["web"] = AgentRegistration {
     offline_after: time.Second,
     token: secret.Source.File("/unused"),
@@ -724,12 +743,13 @@ fn monitoring_evaluates_contacts_received_during_reads_at_one_time() -> Result<(
   let mut handler = new_handler_at(Auth.Disabled, start, 0)?
   handler.agents = Some(
     Agents {
-      names: ["web"],
+      names: ["db", "web"],
       registrations,
       record: |_, _| Ok(()),
       contacts: |_| {
         now = contact
         let mut contacts = Map.new<string, time.Time>()
+        contacts["db"] = earlier
         contacts["web"] = contact
         Ok(contacts)
       },
@@ -739,30 +759,45 @@ fn monitoring_evaluates_contacts_received_during_reads_at_one_time() -> Result<(
   for (path, operation) in [
     ("/api/v1/status", Read.Status),
     ("/api/v1/agents", Read.Agents),
+    ("/api/v1/agents/web", Read.Agent),
   ] {
     now = start
-    let assert Some((route, _)) = read_route(handler.read_routes, path)
+    let assert Some((route, key)) = read_route(handler.read_routes, path)
     assert route.operation == operation
-    let req = ReadRequest { route, .. }
+    let req = ReadRequest { route, key, .. }
+    let mut clock_reads = 0
     let assert Ok(body) = monitoring_read(
       handler,
       (handler.access)(),
       ctx,
       req,
-      || now,
+      || {
+        clock_reads += 1
+        now
+      },
     )
-    let agents = if operation == Read.Status {
-      let assert Some(snapshot) = assert_type<StatusSnapshot<storage.Sample>>(
-        body,
-      )
-      assert snapshot.captured_at_ms == contact.UnixMilli()
-      assert snapshot.server.uptime_ms == 1000
-      snapshot.agents
+    assert clock_reads == 1
+    let web = if operation == Read.Agent {
+      let assert Some(info) = assert_type<AgentInfo>(body)
+      info
     } else {
-      let assert Some(list) = assert_type<AgentList>(body)
-      list.agents
+      let agents = if operation == Read.Status {
+        let assert Some(snapshot) = assert_type<StatusSnapshot<storage.Sample>>(
+          body,
+        )
+        assert snapshot.captured_at_ms == contact.UnixMilli()
+        assert snapshot.server.uptime_ms == 1000
+        snapshot.agents
+      } else {
+        let assert Some(list) = assert_type<AgentList>(body)
+        list.agents
+      }
+      let assert [db, current] = agents
+      assert db.name == "db" && db.last_contact_ms == Some(earlier.UnixMilli())
+      assert db.online
+      current
     }
-    let assert [web] = agents
+    assert web.name == "web"
     assert web.last_contact_ms == Some(contact.UnixMilli())
     assert web.online
   }

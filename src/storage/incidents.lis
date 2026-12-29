@@ -3,6 +3,8 @@ import "go:database/sql"
 import "go:encoding/json"
 import "go:errors"
 
+import "agent"
+
 pub const INCIDENTS_LIMIT = 100
 
 pub struct IncidentPolicy {
@@ -185,7 +187,7 @@ fn evaluate_incident(
   let transition = Change.Transition(current.phase)
   let still_firing = |incident_id, deadline| {
     // reported runs and their synthetic deadlines share one timer at batch end.
-    if sample.source != SERVER_SOURCE {
+    if sample.source != agent.SERVER_SOURCE {
       return (current.phase, Change.Unchanged)
     }
     let (next_reminder_at_ms, due) = reminder_deadline(interval, deadline, now)
@@ -776,13 +778,7 @@ pub fn incident_by_id(
   ctx: context.Context,
   id: int64,
 ) -> Result<Option<IncidentRecord>, error> {
-  let query = f"{SELECT_INCIDENT_FIELDS} WHERE id = ?"
-  let mut row = db.QueryRowContext(ctx, query, id)
-  match scan_incident(row) {
-    Ok((_, record)) => Ok(Some(record)),
-    Err(err) if errors.Is(err, sql.ErrNoRows) => Ok(None),
-    Err(err) => Err(err),
-  }
+  read_by_id(db, ctx, SELECT_INCIDENT_FIELDS, id, scan_incident)
 }
 
 pub fn read_incident_page(

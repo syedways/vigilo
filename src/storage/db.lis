@@ -9,6 +9,8 @@ import "go:runtime"
 import "go:strings"
 import "go:time"
 
+import "agent"
+
 pub const DEFAULT_BUSY_TIMEOUT: time.Duration = 5 * time.Second
 
 pub const MIN_BUSY_TIMEOUT: time.Duration = time.Second
@@ -360,7 +362,7 @@ fn repair_success_counts(tx: mut Ref<sql.Tx>) -> Result<(), error> {
            AND NOT EXISTS(SELECT 1 FROM reporting_runs AS f
              WHERE f.check_name=r.check_name AND f.failed_at_ms=r.succeeded_at_ms)
        )",
-    SERVER_SOURCE,
+    agent.SERVER_SOURCE,
   )?
   Ok(())
 }

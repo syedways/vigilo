@@ -252,7 +252,7 @@ fn classifies_probe_errors_without_leaking_targets() {
     ),
     (
       &net.DNSError { Name: secret_host, IsTimeout: true, .. },
-      FailureReason.Timeout,
+      FailureReason.DnsTimeout,
       "DNS lookup timed out",
     ),
     (context.DeadlineExceeded, FailureReason.Timeout, "probe timed out"),

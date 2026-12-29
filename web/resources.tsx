@@ -2,8 +2,8 @@
 /** @jsx h */
 import { type Child, h } from "./dom";
 import { DataTable, setFilter, viewParams } from "./controls";
-import { type FetchPage, startAfterPress, startLive } from "./live";
-import { reportId } from "./model";
+import { startAfterPress, startLive } from "./live";
+import type { FetchPage } from "./connection";
 import { rememberView } from "./selection";
 import { localizeTimes, relative } from "./time";
 import {
@@ -12,8 +12,7 @@ import {
   type ResourceHistory,
   type ResourceList,
   type WindowSize,
-  isResourceHistory,
-  isResourceList,
+  readResources,
   metrics,
   named,
   scopes,
@@ -444,26 +443,9 @@ export function initResources(doc: Document = document, fetchFn: FetchPage = fet
         note.removeAttribute("hidden");
       }
       try {
-        const list = await load("/api/v1/resources", isResourceList);
-        signal.throwIfAborted();
-        const next = new Map(bindings);
-        for (const row of list.resources) {
-          const binding = row.source + "/" + (row.scope === "guest" ? "service" : row.scope);
-          if (next.has(row.id) && next.get(row.id) !== binding) throw new Error("Resource identity changed");
-          next.set(row.id, binding);
-        }
-        const selected = list.resources.find((row) => row.id === id);
-        let detail;
-        if (selected && reportId(id)) {
-          detail = await load(
-            "/api/v1/resources/" + id + "?window=" + size,
-            (v): v is ResourceHistory =>
-              isResourceHistory(v, id, size) && v.source === selected.source && v.scope === selected.scope,
-          );
-        }
+        const { view, next } = await readResources(load, signal, bindings, id, size);
         await beforeCommit(signal);
         signal.throwIfAborted();
-        const view = { list, id, size, detail };
         note.setAttribute("hidden", "");
         render(view, navigation ? "navigate" : "refresh");
         snapshot = view;

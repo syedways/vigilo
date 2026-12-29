@@ -5,7 +5,8 @@ import { rememberSelection, rememberView } from "./selection";
 import { localizeTimes, relative, time } from "./time";
 import { DataTable, limitList } from "./controls";
 import { Fragment, h } from "./dom";
-import { type FetchPage, startAfterPress, startLive } from "./live";
+import { startAfterPress, startLive } from "./live";
+import type { FetchPage } from "./connection";
 import { formatUptime, formatDurationMs, probeDetail, reasonLabel } from "./model";
 import { type Incident, parentKey, incidentTitle } from "./incident";
 import {

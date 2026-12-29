@@ -235,7 +235,10 @@ describe("Overview", () => {
       { ...probe(3), id: "backup", name: "Backup", kind: "reported", stale: true, latest: null },
       { ...probe(1), id: "job-1", kind: "reported", stale: true, latest: null },
       { ...probe(2), id: "job-2", kind: "reported", stale: true, latest: { ...up, source: "host", duration_ms: 0 } },
+      { ...probe(3), id: "job-3", kind: "reported", stale: true,
+        latest: { ...up, source: "host", duration_ms: 0, outcome: "skipped" } },
       { ...probe(0), latest: null },
+      { ...probe(1), stale: true, latest: { ...up, outcome: "down", reason: "timeout" } },
     ];
     incidents = [incident, { ...incident, id: 3, check_id: "job-2", check_name: "Probe 2", reason: "stale_success" },
       { ...incident, id: 2, check_id: "removed", check_name: "removed" }];
@@ -250,7 +253,9 @@ describe("Overview", () => {
     expect(document.activeElement).toBe(warning);
     expect(ui.main.textContent).toContain("Missing report");
     expect(ui.main.textContent).toContain("Success overdue");
-    expect(ui.main.querySelectorAll('[data-group="attention"] tbody tr')).toHaveLength(3);
+    expect(warning.textContent).toBe("1 failed, 5 stale, 1 skipped");
+    expect(ui.get(".metrics a[href*=pending]").textContent).toBe("1 pending");
+    expect(ui.main.querySelectorAll('[data-group="attention"] tbody tr')).toHaveLength(5);
     expect(ui.main.querySelectorAll('[data-group="pending"] tbody tr')).toHaveLength(1);
     expect(ui.get('[data-group="pending"] tbody tr:last-child').textContent).toContain("Startup grace");
     ui.get("article a").focus();

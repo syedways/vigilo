@@ -14,6 +14,8 @@ import "integration"
 
 const STATE = "/var/lib/vigilo-checks"
 
+const RETAINED_ATTEMPTS = 128
+
 fn journal() -> Result<mut Ref<sql.DB>, error> {
   require(os.Geteuid() == 0, "requires root")?
   if let Err(err) = os.Mkdir("/run/vigilo-checks", 0o700) {
@@ -80,7 +82,7 @@ pub fn recover_installed() -> Result<(), error> {
   defer db.Close()
   let complete = sweep(db).map_err(|_| failure)?
   let forwarded = drain(db)
-  execution.compact(db, 128).map_err(|_| failure)?
+  execution.compact(db, RETAINED_ATTEMPTS).map_err(|_| failure)?
   if !complete { return Err(failure) }
   forwarded
 }
@@ -146,7 +148,7 @@ fn reserve(
   }
   let until = time.Now().Add(5 * time.Second)
   loop {
-    match execution.reserve_with(db, request, destination, now) {
+    match execution.reserve(db, request, destination, now) {
       Ok(execution.Reservation.Reserved) => return Ok(()),
       Ok(execution.Reservation.Expired) => return Err(failure(
         execution.Outcome.Timeout,
@@ -254,7 +256,7 @@ pub fn run_installed(
   if scheduled && binding.is_some() && drain(db).is_err() {
     let _ = fmt.Fprintln(os.Stderr, "script reports pending, run check recover")
   }
-  if execution.compact(db, 128).is_err() {
+  if execution.compact(db, RETAINED_ATTEMPTS).is_err() {
     let _ = fmt.Fprintln(
       os.Stderr,
       "journal compaction pending, run check recover",

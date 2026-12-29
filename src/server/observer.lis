@@ -5,13 +5,11 @@ import "go:os"
 import "go:time"
 
 import "agent"
-import "secret"
 
 pub struct Heartbeat {
-  pub server_url: string,
+  pub destination: agent.Destination,
   pub source: string,
   pub check: string,
-  pub token: secret.Source,
   pub interval: time.Duration,
   pub timeout: time.Duration,
 }

@@ -6,6 +6,7 @@ import "go:os"
 import "go:path/filepath"
 import "go:strings"
 
+import "agent"
 import "config"
 import "isolation"
 import "server"
@@ -57,7 +58,7 @@ fn config_command() -> Command {
 }
 
 fn config_lookup_help() -> string {
-  f"Config lookup order: [path], then nonempty VIGILO_CONFIG_PATH, then {config.SYSTEM_CONFIG_PATH}."
+  f"Config lookup order: [path], then nonempty {config.CONFIG_PATH_ENV}, then {config.SYSTEM_CONFIG_PATH}."
 }
 
 fn config_path(args: Slice<string>) -> Result<string, error> {
@@ -124,7 +125,7 @@ fn effective(check: server.Check) -> EffectiveCheck {
     },
     _ => EffectiveCheck {
       kind: server.probe_kind_code(server.check_kind(check)),
-      source: "server",
+      source: agent.SERVER_SOURCE,
       ..common,
     },
   }
@@ -180,7 +181,7 @@ fn systemd_units(args: Slice<string>) -> Result<(), error> {
     (local, Some(pin))
   }
   let files = units.render(checked, os.Executable()?, path, revision)?
-  let changes = units.reconcile(root.*, checked.source, files, apply.*)?
+  let changes = units.reconcile(root.*, files, apply.*)?
   let data = json.Marshal(changes)?
   output(data as string, Ok(()))
 }

@@ -387,7 +387,7 @@ fn pending_policy_replacement_keeps_certificate_and_contact_success() -> Result<
     defer db.Close()
     let alert = AlertPolicy { name: "original", condition }
     let owner = Registration {
-      source: SERVER_SOURCE,
+      source: agent.SERVER_SOURCE,
       collector,
       alert: Some(&alert),
     }
@@ -403,7 +403,12 @@ fn pending_policy_replacement_keeps_certificate_and_contact_success() -> Result<
     let sample = if collector == "" {
       Sample { tls_expires_at_ms: Some(at + 60001), ..up_sample(at) }
     } else {
-      Sample { source: SERVER_SOURCE, checked_at_ms: at, outcome: "up", .. }
+      Sample {
+        source: agent.SERVER_SOURCE,
+        checked_at_ms: at,
+        outcome: "up",
+        ..,
+      }
     }
     let obs = Observation { check_name: "site", sample, policy, .. }
     let _ = record_observation(db, ctx, obs)?
@@ -540,7 +545,7 @@ fn contact_alert_serializes_first_deadline_and_heartbeat() -> Result<(), error> 
   let check = ContactCheck { id: "contact", name: "web", silent_after }
   let mut owners = Map.new<string, Registration>()
   owners[check.id] = Registration {
-    source: SERVER_SOURCE,
+    source: agent.SERVER_SOURCE,
     collector: "agent/web",
     ..,
   }
@@ -553,7 +558,11 @@ fn contact_alert_serializes_first_deadline_and_heartbeat() -> Result<(), error> 
   register_checks(db, ctx, owners, START_MS + 500)?
   for collector in ["agent/other", ""] {
     let mut changed = Map.new<string, Registration>()
-    changed[check.id] = Registration { source: SERVER_SOURCE, collector, .. }
+    changed[check.id] = Registration {
+      source: agent.SERVER_SOURCE,
+      collector,
+      ..,
+    }
     assert register_checks(db, ctx, changed, START_MS + 501).is_err()
   }
   let observe = |sample| Observation {

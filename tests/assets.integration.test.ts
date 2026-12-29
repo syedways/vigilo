@@ -1,6 +1,6 @@
 import { $ } from "bun";
 import { describe, expect, it } from "bun:test";
-import { readFile } from "node:fs/promises";
+import { readdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { gzipSync } from "node:zlib";
 
@@ -9,12 +9,19 @@ import { isReadiness } from "../web/readiness";
 import { checkServer, request, temporaryDirectory, testTimeoutMs, writeConfig } from "./fixtures";
 
 describe("Embedded dashboard assets", () => {
+  const releaseOrder = [
+    "app.css", "charts.css", "metrics.css", "app.js", "agents.js", "sources.js", "checks.js", "incidents.js",
+    "renderer.js", "runtime.js", "resources.js", "resources.css",
+  ];
+
   it("matches checked-in assets to tools/build-web.ts and enforces size budgets", async () => {
     await using scratch = await temporaryDirectory();
     await $`bun run tools/build-web.ts --out-dir ${scratch.path}`.quiet();
 
     const parser = new Bun.Transpiler({ loader: "js" });
+    const measured: string[] = [];
     async function measure(file: string) {
+      measured.push(file);
       const checkedIn = await readFile(join("assets/dist", file));
       const rebuilt = await readFile(join(scratch.path, file));
       expect(Buffer.compare(checkedIn, rebuilt), `${file} drifted from web/ sources`).toBe(0);
@@ -57,6 +64,18 @@ describe("Embedded dashboard assets", () => {
     }
     expect(total).toBeLessThanOrEqual(192 * 1024);
 
+    // Every file built, tracked or embedded must be counted in the budget.
+    measured.sort();
+    expect(releaseOrder.toSorted()).toEqual(measured);
+    expect((await readdir(scratch.path)).sort(), "bundler outputs").toEqual(measured);
+    expect((await readdir("assets/dist")).sort(), "dashboard distribution").toEqual(measured);
+    const format = "{{range .EmbedFiles}}{{println .}}{{end}}";
+    const embedded = await $`go -C assets list -f ${format} .`.text();
+    expect(embedded.trim().split("\n").sort()).toEqual(measured.map(file => "dist/" + file));
+    expect(Bun.TOML.parse(await readFile(".mise/config.toml", "utf8"))).toMatchObject({
+      tasks: { "web:build": { outputs: measured.map(file => "assets/dist/" + file) } },
+    });
+
     const css = await readFile("web/styles.css", "utf8");
     expect(css).toContain("color-scheme: light dark");
     expect(css).toContain(":focus-visible");
@@ -89,18 +108,6 @@ describe("Embedded dashboard assets", () => {
     const readerHeaders = { authorization: `Bearer ${readerToken}` };
 
     await checkServer(configPath, async (address) => {
-      expect((await request(address, "/assets/app.js")).status).toBe(401);
-      for (const name of ["renderer.js", "runtime.js", "resources.css", "metrics.css", "charts.css"]) {
-        const path = "/assets/" + name;
-        expect((await request(address, path, { headers: readerHeaders })).status).toBe(401);
-        const shared = await request(address, path, { headers: adminHeaders });
-        expect(shared.status).toBe(200);
-        expect(shared.headers.get("content-type")).toBe(name.endsWith(".css") ? "text/css; charset=utf-8" : "text/javascript; charset=utf-8");
-        expect(shared.body).toBe(await readFile("assets/dist/" + name, "utf8"));
-      }
-      expect((await request(address, "/assets/app.js", { headers: readerHeaders })).status).toBe(401);
-      expect((await request(address, "/assets/app.css", { headers: readerHeaders })).status).toBe(401);
-
       const overview = await request(address, "/", { headers: adminHeaders });
       expect(overview.status).toBe(200);
       expect(overview.body).toContain("class='skip-link'");
@@ -112,18 +119,34 @@ describe("Embedded dashboard assets", () => {
 
       const cssVersion = /\/assets\/app\.css\?v=([0-9a-f]+)/.exec(overview.body)?.[1];
       const jsVersion = /\/assets\/app\.js\?v=([0-9a-f]+)/.exec(overview.body)?.[1];
-      expect(jsVersion).toBeDefined();
+      expect(jsVersion).toMatch(/^[0-9a-f]{12}$/);
       expect(cssVersion).toBe(jsVersion);
 
-      const jsRes = await request(address, `/assets/app.js?v=${jsVersion}`, { headers: adminHeaders });
-      expect(jsRes.status).toBe(200);
-      expect(jsRes.headers.get("content-type")).toBe("text/javascript; charset=utf-8");
-      expect(jsRes.headers.get("cache-control")).toBe("private, no-cache");
-      const etag = jsRes.headers.get("etag") ?? "";
-      expect(etag).toMatch(/^"sha256-[0-9a-f]{16}"$/);
+      // Each file has an independent validator. The page version covers
+      // every stylesheet and script in the order used by load_assets.
+      const version = new Bun.CryptoHasher("sha256");
+      for (const file of releaseOrder) {
+        const path = "/assets/" + file;
+        expect((await request(address, path)).status, path).toBe(401);
+        expect((await request(address, path, { headers: readerHeaders })).status, path).toBe(401);
+        const res = await request(address, path + "?v=" + jsVersion, { headers: adminHeaders });
+        expect(res.status, path).toBe(200);
+        expect(res.body, path).toBe(await readFile("assets/dist/" + file, "utf8"));
+        const type = file.endsWith(".css") ? "text/css" : "text/javascript";
+        expect(res.headers.get("content-type")).toBe(type + "; charset=utf-8");
+        expect(res.headers.get("cache-control")).toBe("private, no-cache");
+        expect(res.headers.get("x-content-type-options")).toBe("nosniff");
+        const tag = res.headers.get("etag") ?? "";
+        expect(tag).toBe(`"sha256-${Bun.SHA256.hash(res.body, "hex").slice(0, 16)}"`);
+        version.update(":" + tag);
+      }
+      expect(jsVersion).toBe(version.digest("hex").slice(0, 12));
 
       const asset = (headers: Record<string, string>) =>
         request(address, "/assets/app.js", { headers: { ...adminHeaders, ...headers } });
+      const jsRes = await asset({});
+      expect(jsRes.status).toBe(200);
+      const etag = jsRes.headers.get("etag") ?? "";
       const denied = await request(address, "/assets/app.js", {
         headers: { ...readerHeaders, "if-none-match": etag, range: "bytes=2-9" },
       });
@@ -168,30 +191,29 @@ describe("Embedded dashboard assets", () => {
       expect(readiness).toMatchObject({ ready: true, storage: "writable", active_probes: 1 });
 
       const agentsPage = await request(address, "/agents", { headers: adminHeaders });
-      expect(agentsPage.status).toBe(200);
       expect(agentsPage.body).toContain("data-vigilo-page='agents'");
       expect(agentsPage.body).toContain("Never seen");
       const checksPage = await request(address, "/checks?check=downcheck", { headers: adminHeaders });
       const sourcesPage = await request(address, "/sources", { headers: adminHeaders });
       expect(sourcesPage.body).toContain("No sources configured.");
       const resourcesPage = await request(address, "/resources", { headers: adminHeaders });
-      expect(resourcesPage.status).toBe(200);
+      const incidentsPage = await request(address, "/incidents", { headers: adminHeaders });
       expect(resourcesPage.body).toContain("No resources configured.");
       expect(resourcesPage.body).toContain("/assets/resources.css?v=" + jsVersion);
       expect((await request(address, "/resources", { headers: readerHeaders })).status).toBe(401);
-      for (const [page, expected] of [[overview, "metrics"], [agentsPage, ""], [checksPage, "charts"], [resourcesPage, "charts"], [sourcesPage, ""]] as const) {
+      for (const [page, expected] of [[overview, "metrics"], [agentsPage, ""], [checksPage, "charts"], [resourcesPage, "charts"], [sourcesPage, ""], [incidentsPage, ""]] as const) {
         for (const style of ["metrics", "charts"]) {
           expect(page.body.includes(`/assets/${style}.css?v=${jsVersion}`)).toBe(expected === style);
         }
       }
-      for (const [page, name] of [[agentsPage, "agents"], [checksPage, "checks"], [sourcesPage, "sources"], [resourcesPage, "resources"]] as const) {
+      for (const [page, name] of [
+        [agentsPage, "agents"], [checksPage, "checks"], [sourcesPage, "sources"], [incidentsPage, "incidents"],
+        [resourcesPage, "resources"],
+      ] as const) {
+        expect(page.status, name).toBe(200);
         const path = "/assets/" + name + ".js";
         expect(page.body).toContain(path + "?v=" + jsVersion);
         expect(page.body).not.toContain("/assets/app.js");
-        expect((await request(address, path, { headers: readerHeaders })).status).toBe(401);
-        const script = await request(address, path, { headers: adminHeaders });
-        expect(script.status).toBe(200);
-        expect(script.body).toBe(await readFile("assets/dist/" + name + ".js", "utf8"));
       }
     });
   }, testTimeoutMs);

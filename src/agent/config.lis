@@ -8,32 +8,33 @@ import "go:time"
 import "ascii"
 import "secret"
 
+// local probes use this source in persisted history and API responses.
+pub const SERVER_SOURCE = "server"
+
 pub const MIN_HEARTBEAT_INTERVAL: time.Duration = time.Second
 
 pub const MAX_HEARTBEAT_BYTES = 1024
 
-pub const HEARTBEAT_PATH = "/api/v1/report/heartbeat"
-
 // the compact heartbeat JSON adds 11 bytes around the ASCII name.
-const MAX_NAME_BYTES: int = MAX_HEARTBEAT_BYTES - 11
+pub const MAX_NAME_BYTES: int = MAX_HEARTBEAT_BYTES - 11
 
 pub struct Config {
   pub machine_name: string,
   pub reporting: Option<Reporting>,
 }
 
-pub struct Reporting {
-  pub endpoint: string,
-  pub heartbeat_interval: time.Duration,
+pub struct Destination {
+  pub origin: string,
   pub token: secret.Source,
 }
 
-pub fn valid_report_id(id: string) -> bool {
-  !id.is_empty() && id.length() <= 128 && ascii.only_lower_alnum(id, "-_")
+pub struct Reporting {
+  pub destination: Destination,
+  pub heartbeat_interval: time.Duration,
 }
 
 pub fn validate_source(source: string) -> Result<(), error> {
-  if source == "server" || !valid_report_id(source) {
+  if source == SERVER_SOURCE || !ascii.valid_protocol_id(source) {
     return Err(errors.New("invalid reporting source"))
   }
   Ok(())
@@ -73,11 +74,7 @@ impl ReportingUrlError {
   }
 }
 
-pub fn reporting_url(address: string) -> Result<string, ReportingUrlError> {
-  endpoint(address, HEARTBEAT_PATH)
-}
-
-fn endpoint(address: string, path: string) -> Result<string, ReportingUrlError> {
+pub fn reporting_origin(address: string) -> Result<string, ReportingUrlError> {
   let mut parsed = url
     .Parse(address)
     .map_err(|_| ReportingUrlError.InvalidOrigin)?
@@ -100,6 +97,6 @@ fn endpoint(address: string, path: string) -> Result<string, ReportingUrlError> 
     .map_or(true, |n| n == 0) {
     return Err(ReportingUrlError.InvalidPort)
   }
-  parsed.Path = path
+  parsed.Path = ""
   Ok(parsed.String())
 }

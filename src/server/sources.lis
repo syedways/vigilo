@@ -1,6 +1,5 @@
 import "go:context"
 import "go:fmt"
-import "go:io"
 import "go:net/http"
 import "go:os"
 import "go:strings"
@@ -218,69 +217,37 @@ fn list_sources(
   Ok(SourceList { sources })
 }
 
-fn serve_results(
+fn handle_results(
   reports: Option<Reports>,
   access: AccessSnapshot,
   response: http.ResponseWriter,
-  request: mut Ref<http.Request>,
-) {
-  if !allow_method(response, request.Method, "POST") { return }
-  let Some(source) = bearer_identity(access.source_tokens, request) else {
-    response.Header().Set("WWW-Authenticate", "Bearer")
-    http.Error(response, "unauthorized", http.StatusUnauthorized)
-    return
-  }
-  let Some(body) = request.Body else {
-    http.Error(response, "missing body", http.StatusBadRequest)
-    return
-  }
-  let limited = http.MaxBytesReader(
+  request: Ref<http.Request>,
+) -> Result<(), (int, string)> {
+  let (source, contents) = read_report(
+    agent.ReportRoute.Results,
+    access.source_tokens,
     response,
-    body,
-    agent.MAX_RESULTS_BYTES as int64,
-  )
-  let contents = match io.ReadAll(limited) {
-    Partial.Ok(contents) => contents,
-    Partial.Err(err) | Partial.Both(_, err) => {
-      if assert_type<Ref<http.MaxBytesError>>(err).is_some() {
-        http.Error(
-          response,
-          "results too large",
-          http.StatusRequestEntityTooLarge,
-        )
-      } else {
-        http.Error(response, "invalid body", http.StatusBadRequest)
-      }
-      return
-    },
-  }
-  let Ok(results) = agent.decode_results(contents) else {
-    http.Error(response, "invalid results", http.StatusBadRequest)
-    return
-  }
-  let Some(configured) = reports else {
-    http.Error(response, "forbidden", http.StatusForbidden)
-    return
-  }
+    request,
+  )?
+  let results = agent
+    .decode_results(contents)
+    .map_err(|_| (http.StatusBadRequest, "invalid results"))?
+  let forbidden = (http.StatusForbidden, "forbidden")
+  let configured = reports.ok_or(forbidden)?
   let now = time.Now().UnixMilli()
   let mut positions = Map.new<string, int>()
   let mut jobs = Slice.new<storage.Job>()
   for result in results {
     let id = result.check
-    if result.source != source {
-      http.Error(response, "forbidden", http.StatusForbidden)
-      return
-    }
+    if result.source != source { return Err(forbidden) }
     let index = match positions.get(id) {
       Some(index) => index,
       None => {
-        let Some(job) = configured.jobs
+        let job = configured.jobs
           .get(id)
           .map(|plan| plan(access.silences))
-          .filter(|job| job.source == source) else {
-          http.Error(response, "forbidden", http.StatusForbidden)
-          return
-        }
+          .filter(|job| job.source == source)
+          .ok_or(forbidden)?
         let next = jobs.length()
         positions[id] = next
         jobs = jobs.append(job)
@@ -288,29 +255,21 @@ fn serve_results(
       },
     }
     if result.data.collector() != jobs[index].collector {
-      http.Error(response, "forbidden", http.StatusForbidden)
-      return
+      return Err(forbidden)
     }
     if result.observed_at_ms > now {
-      response.Header().Set("Retry-After", "1")
-      http.Error(response, "future observation", http.StatusBadRequest)
-      return
+      response.Header().Set("Retry-After", agent.CLOCK_SKEW_RETRY_AFTER)
+      return Err((http.StatusBadRequest, "future observation"))
     }
     jobs[index].results = jobs[index].results.append(result)
   }
-  if let Err(err) = (configured.save)(request.Context(), jobs, now) {
+  (configured.save)(request.Context(), jobs, now).map_err(|err| {
     if assert_type<storage.RunConflict>(err).is_some() {
-      http.Error(response, "conflicting run ID", http.StatusBadRequest)
+      (http.StatusBadRequest, "conflicting run ID")
     } else {
-      http.Error(
-        response,
-        "reporting unavailable",
-        http.StatusServiceUnavailable,
-      )
+      (http.StatusServiceUnavailable, "reporting unavailable")
     }
-    return
-  }
-  response.WriteHeader(http.StatusNoContent)
+  })
 }
 
 fn job_duration(report: agent.Report) -> Option<string> {

@@ -3,10 +3,12 @@ import {
   type CheckDetail, type CheckInfo, type HistorySample, type Sample, type StatusSnapshot, UNGROUPED_KEY,
   checkOutcomeLabel, checkOutcomeTone, configuredGroups, filterAgents, filterChecks,
   formatDurationMs, formatExpectedStatus, formatTlsExpiry, formatUptime, historyFor, inventoryRows,
-  isDetail, isGauge, isReport, isStatus, kindLabel, reasonLabel, safeHttpUrl,
+  isDetail, isStatus, kindLabel, reasonLabel, safeHttpUrl,
 } from "../../web/model";
+import { isGauge, isReport } from "../../web/report";
+import { nonnegative, record, timestamp } from "../../web/guards";
 import {
-  currentUptimeMs, deriveConnectionState, freezeUptimeClock,
+  createLoader, currentUptimeMs, deriveConnectionState, freezeUptimeClock,
   nextBackoffMs, selectStatusMessage, syncUptimeClock,
 } from "../../web/connection";
 import {
@@ -16,6 +18,19 @@ import { policy, reportedPolicy, sampleDefaults, server } from "./fixtures";
 import { api, db, inventory, now, queue } from "./inventory";
 
 describe("Monitoring responses", () => {
+  it("distinguishes objects, safe counters and signed dates at their limits", () => {
+    expect(record({})).toBe(true);
+    expect(record(null)).toBe(false);
+    expect(record([])).toBe(false);
+    expect(nonnegative(0)).toBe(true);
+    expect(nonnegative(Number.MAX_SAFE_INTEGER)).toBe(true);
+    for (const value of [-1, 0.5, Number.MAX_SAFE_INTEGER + 1]) expect(nonnegative(value)).toBe(false);
+    for (const sign of [-1, 1]) {
+      expect(timestamp(sign * 8.64e15)).toBe(true);
+      expect(timestamp(sign * (8.64e15 + 1))).toBe(false);
+    }
+  });
+
   it("rejects resource totals that cannot come from the reported inventory", () => {
     const resources = { total: 1, current: 0, highest_load_1m: null, least_free_percent: null, largest_cgroup_bytes: null };
     expect(isStatus({ ...inventory, resources })).toBe(false);
@@ -131,6 +146,9 @@ describe("Monitoring responses", () => {
     const accepts = (...ids: unknown[]) => historyFor("db")({
       samples: ids.map((id, i) => ({ ...sample, id, checked_at_ms: i + 1 })), next_cursor: null, retained_since_ms: 0,
     });
+    const page = Array.from({ length: 100 }, (_, i) => 101 - i);
+    expect(accepts(...page)).toBe(true);
+    expect(accepts(...page, 1)).toBe(false);
     expect(accepts(8, 5, 1)).toBe(true);
     expect(accepts(8, 8)).toBe(false);
     expect(accepts(8, 5, 6)).toBe(false);
@@ -472,6 +490,18 @@ describe("History", () => {
 });
 
 describe("Live status", () => {
+  it("discards a response superseded while reading its body", async () => {
+    const controller = new AbortController();
+    const reason = new Error("superseded");
+    const response = new Response();
+    response.json = async () => {
+      controller.abort(reason);
+      return {};
+    };
+    const load = createLoader(async () => response, controller.signal, () => {});
+    await expect(load("/status", record)).rejects.toBe(reason);
+  });
+
   it("keeps uptime monotonic across small delays, resets on restart and freezes when offline", () => {
     expect(formatUptime(3_661_000)).toBe("1h1m1s");
     const started = { ...inventory.server, started_at_ms: 1000 };
