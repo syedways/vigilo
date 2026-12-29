@@ -18,6 +18,7 @@ import {
   checkOutcomeLabel,
   checkOutcomeTone,
   configuredGroups,
+  isProbe,
   probeDuration,
   inventoryRows,
   type SortOrder,
@@ -242,7 +243,7 @@ export function groupRenderer(
         </td>
       ) : (
         <td {...observation} data-field="duration" data-label="Duration">
-          {trend?.line.includes("L") && !trend.previous && (
+          {isProbe(kind) && trend?.line.includes("L") && !trend.previous && (
             <svg
               class="spark"
               stroke-width="1.7"

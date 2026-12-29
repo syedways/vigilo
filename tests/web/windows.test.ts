@@ -3,7 +3,7 @@ import { describe, expect, it } from "bun:test";
 import type { CheckDetail, CheckInfo, Sample } from "../../web/model";
 import { localTime } from "../../web/time";
 import {
-  clickAndWait, createDomHarness, emptyIncidents, forbidden, get, jsonResponse, nextTurn, overviewPath, policy, reportedPolicy,
+  clickAndWait, createDomHarness, emptyIncidents, forbidden, get, jsonResponse, nextTurn, overviewPath, readinessPath, policy, reportedPolicy,
   sampleDefaults, server, statusPath,
 } from "./fixtures";
 
@@ -39,20 +39,21 @@ function job(source: string, time: number, skip: boolean) {
 const reportedCheck = (latest: Sample | null) => ({ ...check, kind: "reported", id: "archive", latest } satisfies CheckInfo<Sample>);
 
 type ServerSelection = { rows: string; selector: string; start: number; end: number };
-type PageOptions = { selected?: CheckDetail; query?: string; initial?: ServerSelection; page?: "overview" | "checks" };
+type PageOptions = { selected?: CheckDetail; query?: string; initial?: ServerSelection; page?: "overview" | "checks"; readiness?: () => Response };
 
 async function inventoryPage(
   checks: readonly CheckInfo[],
   history: (path: string, signal: AbortSignal) => Response | Promise<Response>,
-  { selected, query, initial, page = "checks" }: PageOptions = {},
+  { selected, query, initial, page = "checks", readiness }: PageOptions = {},
 ) {
   const url = new URL(page === "checks" ? "http://localhost/checks" : "http://localhost/");
   if (query) url.searchParams.set("q", query);
   if (selected) url.searchParams.set("check", selected.id);
   const ui = createDomHarness(page, url.href);
   ui.main.tabIndex = -1;
-  if (page === "overview") ui.get("[data-vigilo-monitor]").remove();
-  else ui.root.insertAdjacentHTML("afterbegin", `
+  if (page === "overview") {
+    if (!readiness) ui.get("[data-vigilo-monitor]").remove();
+  } else ui.root.insertAdjacentHTML("afterbegin", `
     <div class="page-title" data-page="Checks"><div class="crumb" hidden><a>Checks</a></div><h1>Checks</h1><p></p></div>`);
   if (initial && selected) {
     const panel = ui.get("[data-check-settings]");
@@ -62,6 +63,7 @@ async function inventoryPage(
   const paths: string[] = [];
   const live = ui.start(async (path, { signal }) => {
     paths.push(path);
+    if (path === readinessPath && readiness) return readiness();
     if (path === overviewPath) return jsonResponse(emptyIncidents);
     if (path === statusPath) return jsonResponse({ captured_at_ms: 101_000, server, checks, agents: [] });
     if (selected && !checks.some(check => check.id === selected.id)) return jsonResponse({}, 404);
@@ -312,6 +314,48 @@ describe("Dashboard result windows", () => {
     await nextTurn();
     expect(link.isConnected).toBe(true);
     expect(ui.main.querySelector(".pass-rate")?.textContent).toBe(end === "hidden" ? undefined : "100%");
+  });
+
+  it("paints a held refresh without restarting history after Pause", async () => {
+    const checks = [check];
+    using ui = await inventoryPage(checks, () => result([pass]));
+    await inventoryWindow(15, "100%");
+    const pause = get("button", ui.live);
+    pause.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
+    checks[0] = { ...check, name: "Updated" };
+    const held = ui.refresh();
+    await nextTurn();
+    pause.click();
+    window.dispatchEvent(new Event("blur"));
+    await held;
+    const reads = () => ui.paths.filter(path => path.endsWith("/history?limit=15")).length;
+    expect(ui.live.dataset.state).toBe("paused");
+    expect(ui.get("tr[data-check-id] a").textContent).toBe("Updated");
+    expect(reads()).toBe(1);
+    await ui.refresh();
+    expect(reads()).toBe(2);
+    await clickAndWait(pause);
+    expect(reads()).toBe(3);
+  });
+
+  it("keeps visible history current when only monitor diagnostics fail", async () => {
+    using ui = await inventoryPage([{ ...check, latest: fail }], () => result([fail, pass]), {
+      page: "overview", readiness: () => jsonResponse({}, 503),
+    });
+    expect(ui.live.dataset.state).toBe("disconnected");
+    await inventoryWindow(15, "50%");
+    await ui.refresh();
+    expect(ui.get(".pass-rate").textContent).toBe("50%");
+  });
+
+  it("shows contact results without plotting sentinel durations", async () => {
+    const contact = { ...pass, duration_ms: 0, status_code: null };
+    using ui = await inventoryPage([{ ...check, kind: "agent", latest: contact }],
+      () => result([contact, { ...contact, checked_at_ms: 99_000 }]));
+    await inventoryWindow(15, "100%");
+    const duration = ui.get('[data-label="Duration"][data-field]');
+    expect(duration.textContent).toBe("—");
+    expect(duration.querySelector("svg")).toBeNull();
   });
 
   it("ignores a late history after Pause and clears private content when an optional view loses access", async () => {

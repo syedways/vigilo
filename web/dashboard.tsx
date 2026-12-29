@@ -384,7 +384,7 @@ export function initDashboard(doc: Document = document, fetchFn: FetchPage = fet
       main.replaceChildren();
     },
     suspend: () => groups.recent.suspend(),
-    async update(load, signal, beforeCommit, loader) {
+    async update(load, signal, beforeCommit, background) {
       const [statusRes, firingRes, readinessRes] = await Promise.allSettled([
         readSummary(load),
         load(`/api/v1/incidents?state=firing&limit=${OVERVIEW_INCIDENT_LIMIT}`, isIncidents),
@@ -411,10 +411,10 @@ export function initDashboard(doc: Document = document, fetchFn: FetchPage = fet
       uptimeClock = syncUptimeClock(uptimeClock, status.server, performance.now());
       state.checks = status.checks;
       state.agents = status.agents;
-      groups.recent.update(loader, known, beforeCommit);
+      groups.recent.update(background(), known, beforeCommit);
       updateResources(status.resources);
       updateView(Boolean(firing.next_cursor));
-      if (readinessRes.status === "rejected") throw readinessRes.reason;
+      if (readinessRes.status === "rejected") return "partial";
     },
   });
 }

@@ -42,7 +42,7 @@ describe("Embedded dashboard assets", () => {
       "agents.js": [66, 22],
       "sources.js": [70, 23],
       "resources.js": [80, 28],
-      "checks.js": [103, 36],
+      "checks.js": [103, 37],
       "incidents.js": [69, 22],
     } as const;
     const styles = await measure("app.css");

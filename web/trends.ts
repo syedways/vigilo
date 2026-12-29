@@ -119,8 +119,8 @@ export function recentResults(host: Element, state: Inventory, render: () => voi
       cache.clear();
       render();
     },
-    update(loader: Loader, known: Bindings, beforeCommit: BeforeCommit) {
-      context = { loader, known, beforeCommit };
+    update(loader: Loader | undefined, known: Bindings, beforeCommit: BeforeCommit) {
+      context = loader && { loader, known, beforeCommit };
       poll++;
     },
     suspend() {

@@ -336,7 +336,7 @@ export function initChecks(doc: Document = document, fetchFn: FetchPage = fetch)
       main.replaceChildren();
     },
     suspend: () => groups.recent.suspend(),
-    async update(load, signal, beforeCommit, loader) {
+    async update(load, signal, beforeCommit, background) {
       if (retry.isConnected) retry.replaceWith(loading);
       const issued = state.selection;
       const target = issued.id;
@@ -387,7 +387,7 @@ export function initChecks(doc: Document = document, fetchFn: FetchPage = fetch)
       commitBindings(known, next);
       state.server = status.server;
       state.checks = status.checks;
-      groups.recent.update(loader, known, beforeCommit);
+      groups.recent.update(background(), known, beforeCommit);
       updateView();
     },
   });

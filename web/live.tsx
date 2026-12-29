@@ -35,7 +35,12 @@ export function startAfterPress(start: () => void) {
 
 interface LiveView {
   popstate?(): void;
-  update(load: Load, signal: AbortSignal, beforeCommit: BeforeCommit, loader: Loader): Promise<void>;
+  update(
+    load: Load,
+    signal: AbortSignal,
+    beforeCommit: BeforeCommit,
+    background: () => Loader | undefined,
+  ): Promise<void | "partial">;
   suspend?(): void;
   unauthorized(): void;
   tick?(state: ConnectionState, nowMs: number, refreshing: boolean): void;
@@ -200,9 +205,18 @@ export function startLive(doc: Document, fetchFn: FetchPage, view: LiveView) {
     refreshing = true;
     const { signal } = inflight;
 
+    // A held snapshot may paint after Pause, but only an explicit refresh
+    // started while paused may start new background reads then.
+    const startedPaused = paused;
+    const background = () => (paused && !startedPaused ? undefined : loader);
+    let complete = false;
     try {
-      await view.update(loader(signal), signal, beforeCommit, loader);
-      if (signal.aborted) return;
+      complete = (await view.update(loader(signal), signal, beforeCommit, background)) !== "partial";
+    } catch {
+      if (!signal.aborted) view.suspend?.();
+    }
+    if (signal.aborted) return;
+    if (complete) {
       conn = "live";
       failures = 0;
       lastOkMs = Date.now();
@@ -210,9 +224,7 @@ export function startLive(doc: Document, fetchFn: FetchPage, view: LiveView) {
       ageMs = 0;
       updated.textContent = localTime(lastOkMs);
       pillEl.setAttribute("title", "Updated " + updated.textContent);
-    } catch {
-      if (signal.aborted) return;
-      view.suspend?.();
+    } else {
       conn = "disconnected";
       failures++;
     }
