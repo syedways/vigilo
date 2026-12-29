@@ -46,6 +46,9 @@ const ratio = (view: "desktop" | "phone") => {
     -webkit-backdrop-filter: blur(5px);
     backdrop-filter: blur(5px);
   }
+  :global([data-mode="dark"]) .preview {
+    box-shadow: 0 0 0 1px #0004, 0 16px 38px -14px #0007, 0 4px 10px #0004;
+  }
   .preview figure { position: relative; overflow: clip; background: var(--nb-card); border: 1px solid var(--nb-border); border-radius: .9375rem; }
   .capture { aspect-ratio: var(--overview-ratio); background: var(--overview-light) center / contain no-repeat; }
   :global([data-mode="dark"]) .capture { background-image: var(--overview-dark); }

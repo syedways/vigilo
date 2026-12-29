@@ -13,7 +13,7 @@ import { ApiCodeRail } from "@/components/ui/api-code-rail";
 import { Banner } from "@/components/ui/banner";
 import { Pagination } from "@/components/ui/pagination";
 import ApiBody from "./ApiBody.astro";
-import { TOC } from "@/components/ui/toc";
+import { TOC, MobileTOC } from "@/components/ui/toc";
 import { cn } from "@/lib/cn";
 import { getApiVersionHead, getVersionStatus, withBase } from "@cloudflare/nimbus-docs/runtime";
 import type { ApiNav, ApiPageProps } from "@cloudflare/nimbus-docs/api";
@@ -101,82 +101,88 @@ if (versionStatus?.isHidden || homePart) {
     readers reach it before the navigation. From md up a grid places the rail
     in the first column: its tracks are set before either child arrives, so a
     streamed body never reflows sideways when the rail is parsed. */}
-<div class="mx-auto w-full max-w-[96rem] md:grid md:grid-cols-[15rem_minmax(0,1fr)] lg:grid-cols-[var(--nb-sidebar-width)_minmax(0,1fr)]">
-  {/* Reserve both desktop tracks before the streamed body/rail HTML arrives.
-      Flex only reserves the rail's width once its later sibling is parsed,
-      making long API bodies reflow sideways during navigation. */}
-  <div data-api-layout class={cn(
-    "flex min-w-0 flex-1 flex-col md:col-start-2 md:row-start-1",
-    !hasRail && tocHeadings.length > 0 && "xl:grid xl:grid-cols-[minmax(0,1fr)_var(--nb-toc-width)]",
-    hasRail && "min-[90rem]:grid min-[90rem]:justify-center min-[90rem]:[--nb-content-max:40rem] min-[90rem]:grid-cols-[minmax(0,var(--nb-content-max))_29rem] 2xl:grid-cols-[minmax(0,var(--nb-content-max))_var(--nb-code-rail-width)]",
-  )}>
-    {/* With a rail, the request sample is rendered right after the page header
-        (ApiBody's `sample` slot): on one column it reads title → endpoint →
-        actions → description → sample → fields. From 90rem the body and its
-        padding box become a subgrid of this grid (a 40rem text column and the
-        rail, centred): the header and body stack in the text column and the
-        same sample element sits beside them from the top, sticky. */}
-    <main id="main-content" tabindex="-1" class={cn("min-w-0 flex-1", hasRail && "min-[90rem]:col-span-2 min-[90rem]:grid min-[90rem]:grid-cols-subgrid")} {...pagefindAttrs}>
-      <div class={cn(
-        "mx-auto max-w-(--nb-content-max) px-4 md:px-8 2xl:px-16 pt-8 pb-12",
-        hasRail && [
-          "min-[90rem]:col-span-2 min-[90rem]:grid min-[90rem]:grid-cols-subgrid min-[90rem]:content-start min-[90rem]:mx-0 min-[90rem]:max-w-none min-[90rem]:px-0 2xl:px-0 min-[90rem]:pb-0",
-          // Everything but the rail and previous/next stacks in the text column.
-          "min-[90rem]:[&>:not([data-api-place])]:col-start-1 min-[90rem]:[&>:not([data-api-place])]:px-8",
-        ],
-      )}>
-        {pagefindDeprecated && <span hidden data-pagefind-filter="status:deprecated"></span>}
-        {versionStatus?.isDeprecated && (
-          <div data-pagefind-ignore>
-            <Banner
-              variant="caution"
-              class="mt-0 mb-6"
-              content={`<strong>${versionStatus.version}</strong> is deprecated. <a href="${currentSiblingHref}">See the latest version</a>.`}
-            />
-          </div>
-        )}
-        <ApiBody page={page} home={home}>
-          {hasRail && (
-            <div slot="sample" data-api-place="rail" data-pagefind-ignore class="mt-8 min-[90rem]:col-start-2 min-[90rem]:row-span-12 min-[90rem]:row-start-1 min-[90rem]:-mt-8 min-[90rem]:self-start min-[90rem]:sticky min-[90rem]:top-(--nb-header-height) min-[90rem]:h-[calc(100vh-var(--nb-header-height))] min-[90rem]:w-[29rem] min-[90rem]:flex min-[90rem]:flex-col min-[90rem]:overflow-y-auto min-[90rem]:pt-8 min-[90rem]:pe-6 min-[90rem]:pb-8 min-[90rem]:ps-1 2xl:w-(--nb-code-rail-width)">
-              <ApiCodeRail
-                responses={page.responses}
-                samples={page.samples}
-                method={page.method}
-                coordinate={page.coordinate}
-              >
-                {hasTryIt && <slot name="try-it" slot="try-it" />}
-              </ApiCodeRail>
+<div class="api-shell">
+  <div class:list={[
+    "grid grid-cols-1",
+    hasRail
+      ? "md:grid-cols-[var(--nb-sidebar-width)_minmax(0,1fr)] md:gap-x-[clamp(1.25rem,2.5vw,2.25rem)]"
+      : "md:grid-cols-[var(--nb-sidebar-width)_minmax(0,1fr)] md:gap-x-[clamp(1.25rem,3.4vw,3.875rem)]",
+  ]}>
+    {/* Reserve both desktop tracks before the streamed body/rail HTML arrives.
+        Flex only reserves the rail's width once its later sibling is parsed,
+        making long API bodies reflow sideways during navigation. */}
+    <div data-api-layout class={cn(
+      "flex min-w-0 flex-1 flex-col md:col-start-2 md:row-start-1",
+      !hasRail && tocHeadings.length > 0 && "xl:grid xl:grid-cols-[minmax(0,1fr)_var(--nb-toc-width)] xl:gap-x-[clamp(1.25rem,3.4vw,3.875rem)]",
+      hasRail && "min-[82rem]:grid min-[82rem]:grid-cols-[minmax(0,1fr)_25rem] 2xl:grid-cols-[minmax(0,1fr)_26.25rem] min-[82rem]:gap-x-8",
+    )}>
+      {/* With a rail, the request sample is rendered right after the page header
+          (ApiBody's `sample` slot): on one column it reads title → endpoint →
+          actions → description → sample → fields. From 82rem the body and its
+          padding box become a subgrid of this grid: the header and body stack
+          in the text column and the same sample element sits beside them from
+          the top, sticky. */}
+      <main id="main-content" tabindex="-1" class={cn("min-w-0 flex-1", hasRail && "min-[82rem]:col-span-2 min-[82rem]:grid min-[82rem]:grid-cols-subgrid")} {...pagefindAttrs}>
+        <div class={cn(
+          "pt-8 pb-12",
+          hasRail && [
+            "min-[82rem]:col-span-2 min-[82rem]:grid min-[82rem]:grid-cols-subgrid min-[82rem]:content-start min-[82rem]:pb-0",
+            // Everything but the rail and previous/next stacks in the text column.
+            "min-[82rem]:[&>:not([data-api-place])]:col-start-1",
+          ],
+        )}>
+          {pagefindDeprecated && <span hidden data-pagefind-filter="status:deprecated"></span>}
+          {versionStatus?.isDeprecated && (
+            <div data-pagefind-ignore>
+              <Banner
+                variant="caution"
+                class="mt-0 mb-6"
+                content={`<strong>${versionStatus.version}</strong> is deprecated. <a href="${currentSiblingHref}">See the latest version</a>.`}
+              />
             </div>
           )}
-        </ApiBody>
-        {nav.prevNext && !hasRail && <Pagination prevNext={nav.prevNext} data-pagefind-ignore />}
-        {/* With a rail, previous/next comes after the body. From 90rem it takes
-            the grid's last row (13, after the rail's rows 1 to 12; a rail
-            taller than the remaining page can still reach over it while pinned,
-            as before) from the body text's left edge (the body's padding
-            plus its centring inset in the first column) to the rail card's right
-            edge. */}
-        {hasRail && (
-          <div data-api-place="pager" class="min-[90rem]:col-span-2 min-[90rem]:col-start-1 min-[90rem]:row-start-13 min-[90rem]:self-end min-[90rem]:pb-12 min-[90rem]:pe-6 min-[90rem]:ps-[calc(max(0px,(100%-29rem-var(--nb-content-max))/2)+2rem)] 2xl:ps-[calc(max(0px,(100%-var(--nb-code-rail-width)-var(--nb-content-max))/2)+2rem)]">
-            {nav.prevNext && <Pagination prevNext={nav.prevNext} data-pagefind-ignore />}
-          </div>
-        )}
-      </div>
-    </main>
+          {!hasRail && tocHeadings.length > 0 && (
+            <div class="border-border bg-background/95 supports-[backdrop-filter]:bg-background/80 sticky top-(--nb-header-height) z-20 mb-5 border-y py-2 backdrop-blur xl:hidden">
+              <MobileTOC headings={tocHeadings} />
+            </div>
+          )}
+          <ApiBody page={page} home={home}>
+            {hasRail && (
+              <div slot="sample" data-api-place="rail" data-pagefind-ignore class="mt-8 min-[82rem]:col-start-2 min-[82rem]:row-span-12 min-[82rem]:row-start-1 min-[82rem]:-mt-8 min-[82rem]:self-start min-[82rem]:sticky min-[82rem]:top-(--nb-header-height) min-[82rem]:h-[calc(100vh-var(--nb-header-height))] min-[82rem]:w-full min-[82rem]:flex min-[82rem]:flex-col min-[82rem]:overflow-y-auto min-[82rem]:pt-8 min-[82rem]:pb-8">
+                <ApiCodeRail
+                  responses={page.responses}
+                  samples={page.samples}
+                  method={page.method}
+                  coordinate={page.coordinate}
+                >
+                  {hasTryIt && <slot name="try-it" slot="try-it" />}
+                </ApiCodeRail>
+              </div>
+            )}
+          </ApiBody>
+          {nav.prevNext && !hasRail && <Pagination prevNext={nav.prevNext} data-pagefind-ignore />}
+          {hasRail && (
+            <div data-api-place="pager" class="min-[82rem]:col-start-1 min-[82rem]:row-start-13 min-[82rem]:self-end min-[82rem]:pb-12">
+              {nav.prevNext && <Pagination prevNext={nav.prevNext} data-pagefind-ignore />}
+            </div>
+          )}
+        </div>
+      </main>
 
-    {!hasRail && tocHeadings.length > 0 && (
-      <div data-nb-toc-scroll-host class="hidden xl:block w-(--nb-toc-width) shrink-0 sticky top-(--nb-header-height) h-[calc(100vh-var(--nb-header-height))] overflow-y-auto">
-        <div class="pt-8 pb-8 ps-8 pe-6"><TOC headings={tocHeadings} /></div>
-      </div>
-    )}
+      {!hasRail && tocHeadings.length > 0 && (
+        <div data-nb-toc-scroll-host class="hidden xl:block sticky top-(--nb-header-height) h-[calc(100vh-var(--nb-header-height))] overflow-y-auto">
+          <div class="pt-8 pb-8"><TOC headings={tocHeadings} /></div>
+        </div>
+      )}
 
+    </div>
+    {/* The rail keeps its open groups and scroll across pages: the inline script
+        below restores them before paint, and `initNavSidebar` records them. */}
+    <aside
+      aria-label="Sidebar"
+      class="order-first sticky top-(--nb-header-height) hidden h-[calc(100vh-var(--nb-header-height))] flex-col bg-background relative md:col-start-1 md:row-start-1 md:flex"
+    >
+      <ApiSidebarPanel nav={nav} version={version} />
+    </aside>
   </div>
-  {/* The rail keeps its open groups and scroll across pages: the inline script
-      below restores them before paint, and `initNavSidebar` records them. */}
-  <aside
-    aria-label="Sidebar"
-    class="sticky top-(--nb-header-height) hidden h-[calc(100vh-var(--nb-header-height))] w-60 shrink-0 flex-col border-e border-border bg-background md:col-start-1 md:row-start-1 md:flex lg:w-(--nb-sidebar-width)"
-  >
-    <ApiSidebarPanel nav={nav} version={version} />
-  </aside>
 </div>
