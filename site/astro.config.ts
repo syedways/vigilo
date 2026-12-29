@@ -8,7 +8,7 @@ import { tableScroll } from "@cloudflare/nimbus-docs/markdown";
 export const docs = defineNimbusConfig({
   site: "https://vigilo.syed.page",
   title: "Vigilo",
-  description: "Monitor websites, services and scheduled jobs with Vigilo.",
+  description: "Monitor websites, services, and scheduled jobs with Vigilo.",
   locale: "en",
   github: "https://github.com/syedways/vigilo",
   editPattern: "https://github.com/syedways/vigilo/edit/main/site/{path}",
@@ -30,7 +30,7 @@ export const docs = defineNimbusConfig({
         ],
       },
       {
-        label: "Monitor systems",
+        label: "Set up checks",
         collapsed: true,
         items: [
           "monitor/http-tcp", "monitor/machines", "monitor/systemd",
@@ -38,7 +38,7 @@ export const docs = defineNimbusConfig({
         ],
       },
       {
-        label: "Notifications and automation",
+        label: "Notifications and automations",
         collapsed: true,
         items: [
           "notify/first-notification", "notify/ntfy", "notify/webhooks", "notify/automations",
@@ -75,6 +75,7 @@ export const docs = defineNimbusConfig({
         operations: {
           getCheckHistory: "checks/history",
           getCheckIncident: "checks/incident",
+          exportIncidents: "incidents/export",
           listIncidentTransitions: "incidents/transitions",
           listNotificationAttempts: "notifications/attempts",
           getReadiness: "readiness/retrieve",
