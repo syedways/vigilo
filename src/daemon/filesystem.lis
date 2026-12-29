@@ -93,6 +93,13 @@ fn observe_filesystem(
   kind: string,
   check: agent.FilesystemCheck,
 ) -> FilesystemObservation {
+  let target = match check.requirement {
+    agent.Requirement.Mounted(options) if options.sentinel != "" => {
+      filepath.Join(check.path, options.sentinel)
+    },
+    _ => check.path,
+  }
+  if masked_by_network_view(target) { return unavailable("query_failed") }
   let fd = match open_path(unix.AT_FDCWD, check.path, 0) {
     Ok(fd) => fd,
     Err(err) => {

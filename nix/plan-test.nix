@@ -14,6 +14,35 @@ let
       inherit (example) checks;
     };
   };
+  resources = mkPlan {
+    sources.host.checks = {
+      machine.resource = "host";
+      uplink = {
+        resource = "network";
+        device = "private0";
+      };
+      drive = {
+        resource = "disk";
+        device = "sda";
+      };
+      sensor = {
+        resource = "temperature";
+        sensor = "hwmon0/temp1_input";
+      };
+      root = {
+        resource = "filesystem";
+        path = "/private";
+        btrfsQgroup = "12345678-90ab-cdef-0123-456789abcdef/0_5";
+      };
+    };
+  };
+  resourceSettings = resources.reporters.host.checks;
+  collector = (pkgs.formats.toml { }).generate "collect.toml" {
+    collect = {
+      source = "host";
+      checks = resourceSettings;
+    };
+  };
   long = lib.strings.replicate 64 "a";
   names = mkPlan {
     sources.local.checks = {
@@ -57,6 +86,29 @@ let
   rejects =
     spec: !(builtins.tryEval (builtins.deepSeq (mkPlan { sources.host = spec; }) true)).success;
 in
+assert resources.checks.host-machine.collector == "host";
+assert resourceSettings.host-drive.device == "sda";
+assert resourceSettings.host-uplink.device == "private0";
+assert resourceSettings.host-sensor.sensor == "hwmon0/temp1_input";
+assert resourceSettings.host-root.path == "/private";
+assert resourceSettings.host-root.btrfs_qgroup == "12345678-90ab-cdef-0123-456789abcdef/0_5";
+assert !(lib.hasInfix "private" (builtins.toJSON resources.summary));
+assert !(lib.hasInfix "private" (builtins.toJSON resources.checks));
+assert rejects { checks.foo.resource = "systemd"; };
+assert rejects { checks.foo.resource = "temperature"; };
+assert rejects {
+  checks.foo = {
+    resource = "host";
+    device = "sda";
+  };
+};
+assert rejects {
+  checks.foo = {
+    resource = "network";
+    device = "lo";
+    btrfsQgroup = "0_5";
+  };
+};
 assert example.sources.nas.tokenFile == reporter.tokenFile;
 assert reporter.serverUrl == "https://monitor.example.org";
 assert reporter.checks.nas-nginx.expect == "active";
@@ -146,6 +198,7 @@ assert rejects {
 };
 pkgs.runCommand "vigilo-plan" { } ''
   set -e
+  ${lib.getExe vigilo} config check ${collector}
   ${lib.getExe vigilo} config show ${generated} > nix.json
   ${lib.getExe vigilo} config show ${../site/src/examples/source.toml} > standalone.json
   diff -u nix.json standalone.json

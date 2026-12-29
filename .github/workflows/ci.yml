@@ -47,6 +47,7 @@ jobs:
           || 'go,lisette,bun,hk,arbitre,betterleaks,pkl,ruff,taplo,vacuum,uv,pypi:schemathesis' }}
       MISE_LOCKED: "1"
       MISE_NO_HOOKS: "1"
+      MISE_SKILLS_FETCH: "0"
     steps:
       - name: Check out the repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

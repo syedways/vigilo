@@ -21,8 +21,9 @@ pub struct Report {
 }
 
 pub enum ReportData {
-  Job { outcome: string, stage: string, exit_status: Option<int> },
+  Job { outcome: string, stage: string, exit_status: Option<int>, duration_ms: Option<int64> },
   Script(ScriptResult),
+  Resource(Ref<ResourceEvidence>),
   Systemd { health: Health, unit: UnitEvidence },
   File { reason: string, modified_at_ms: Option<int64> },
   Mount { reason: string, stage: string },
@@ -66,6 +67,7 @@ impl ReportData {
     match self {
       ReportData.Job { .. } => "",
       ReportData.Script(_) => "script",
+      ReportData.Resource(reading) => reading.scope,
       ReportData.Systemd { .. } => "systemd",
       ReportData.File { .. } => "file",
       ReportData.Mount { .. } => "mount",
@@ -77,6 +79,7 @@ impl ReportData {
     match self {
       ReportData.Job { outcome, .. } => (outcome, ""),
       ReportData.Script(result) => result.status(),
+      ReportData.Resource(_) => ("healthy", "measured"),
       ReportData.Systemd { health, .. } => health.status(),
       ReportData.File { reason, .. } | ReportData.Mount { reason, .. } => {
         (filesystem_outcome(reason), reason)
@@ -117,7 +120,9 @@ impl ReportData {
       ),
       ReportData.Mount { stage: "mount", .. } => reason,
       ReportData.Mount { stage, .. } => f"{stage} · {reason}",
-      ReportData.Script(_) | ReportData.Unavailable { .. } => reason,
+      ReportData.Resource(_) |
+      ReportData.Script(_) |
+      ReportData.Unavailable { .. } => reason,
     }
   }
 }
@@ -140,7 +145,7 @@ impl Report {
   #[allow(non_snake_case_function)]
   pub fn MarshalJSON(self) -> Result<Slice<byte>, error> {
     match self.data {
-      ReportData.Job { outcome, stage, exit_status } => json.Marshal(
+      ReportData.Job { outcome, stage, exit_status, duration_ms } => json.Marshal(
         JobResult {
           source: self.source,
           check: self.check,
@@ -149,8 +154,10 @@ impl Report {
           outcome,
           stage,
           exit_status,
+          duration_ms,
         },
       ),
+      ReportData.Resource(reading) => json.Marshal(self.local(Some(reading))),
       ReportData.Systemd { unit, .. } => json.Marshal(self.local(Some(unit))),
       ReportData.File { modified_at_ms, .. } => json.Marshal(self.local(Some(
         FilesystemEvidence { stage: "file", modified_at_ms },

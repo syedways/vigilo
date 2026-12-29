@@ -3,7 +3,7 @@ import {
   type CheckDetail, type CheckInfo, type Sample, type StatusSnapshot, UNGROUPED_KEY,
   checkOutcomeLabel, checkOutcomeTone, configuredGroups, filterAgents, filterChecks,
   formatDurationMs, formatExpectedStatus, formatTlsExpiry, formatUptime, historyFor, inventoryRows,
-  isDetail, isStatus, kindLabel, reasonLabel, safeHttpUrl,
+  isDetail, isGauge, isReport, isStatus, kindLabel, reasonLabel, safeHttpUrl,
 } from "../../web/model";
 import {
   currentUptimeMs, deriveConnectionState, freezeUptimeClock,
@@ -16,6 +16,72 @@ import { policy, reportedPolicy, sampleDefaults, server } from "./fixtures";
 import { api, db, inventory, now, queue } from "./inventory";
 
 describe("Monitoring responses", () => {
+  it("rejects resource totals that cannot come from the reported inventory", () => {
+    const resources = { total: 1, current: 0, highest_load_1m: null, least_free_percent: null, largest_cgroup_bytes: null };
+    expect(isStatus({ ...inventory, resources })).toBe(false);
+    const checks = [{ ...queue, kind: "reported" }];
+    expect(isStatus({ ...inventory, checks, resources })).toBe(true);
+    expect(isStatus({ ...inventory, checks, resources: { ...resources, current: 1 } })).toBe(false);
+  });
+
+  it("accepts threshold gauges only for their declared collector", () => {
+    for (const [scope, name] of [
+      ["host", "load_1_milli"], ["host", "memory_pressure_milli_percent"],
+      ["filesystem", "available_bytes"], ["filesystem", "available_inodes"],
+      ["filesystem", "quota_limit_bytes"], ["filesystem", "read_only"],
+      ["temperature", "temperature_millicelsius"], ["systemd", "memory_current_bytes"],
+    ] as const) {
+      expect(isGauge(scope, name)).toBe(true);
+      expect(isGauge("network", name)).toBe(false);
+    }
+    expect(isGauge("host", "cpu_busy_ticks")).toBe(false);
+    expect(isGauge("host", "available_bytes")).toBe(false);
+    expect(isGauge("disk", "read_bytes")).toBe(false);
+    expect(isGauge("network", "received_bytes")).toBe(false);
+    expect(isGauge("systemd", "cpu_usage_ms")).toBe(false);
+    expect(isGauge("file", "available_bytes")).toBe(false);
+  });
+
+  function reading(collector: string, evidence: unknown) {
+    const result = {
+      source: "nas", check: "sample", run_id: "run", observed_at_ms: 1, outcome: "healthy",
+      collector, reason: collector === "systemd" ? "active" : "measured", evidence,
+    };
+    return isReport(result, result.source, result.check);
+  }
+
+  it("validates filesystem capacity pairs without dropping false or zero", () => {
+    const fs = { total_bytes: 12, available_bytes: 0, read_only: false };
+    expect(reading("filesystem", fs)).toBe(true);
+    expect(reading("filesystem", {
+      ...fs, total_inodes: 1, available_inodes: 0, quota_used_bytes: 0, quota_limit_bytes: 0,
+    })).toBe(true);
+    for (const patch of [
+      { available_bytes: 13 }, { read_only: 0 }, { available_inodes: 0 }, { total_inodes: 1 },
+      { total_inodes: 1, available_inodes: 2 }, { quota_limit_bytes: 0 }, { load_1_milli: 0 },
+    ]) {
+      expect(reading("filesystem", { ...fs, ...patch }), JSON.stringify(patch)).toBe(false);
+    }
+    expect(reading("disk", fs)).toBe(false);
+  });
+
+  it("requires device epochs and accepts service epochs only with CPU evidence", () => {
+    const epoch = "ab".repeat(16);
+    const disk = { read_bytes: 0, write_bytes: 1 };
+    expect(reading("disk", { ...disk, epoch })).toBe(true);
+    expect(reading("disk", disk)).toBe(false);
+    expect(reading("network", { ...disk, epoch })).toBe(false);
+    const service = {
+      load_state: "loaded", active_state: "active", service_type: "simple", result: "success", start_monotonic_us: 1,
+    };
+    expect(reading("systemd", { ...service, epoch })).toBe(false);
+    expect(reading("systemd", { ...service, cpu_usage_ms: 0, epoch })).toBe(true);
+    for (const invalid of [epoch.slice(1), epoch.toUpperCase(), "g".repeat(32)]) {
+      expect(reading("disk", { ...disk, epoch: invalid })).toBe(false);
+      expect(reading("systemd", { ...service, cpu_usage_ms: 0, epoch: invalid })).toBe(false);
+    }
+  });
+
   it("requires strictly increasing ASCII check IDs and agent names", () => {
     const status = { captured_at_ms: 10, server, checks: [], agents: [] };
     for (const [ids, valid] of [
@@ -61,6 +127,32 @@ describe("Monitoring responses", () => {
   const snapshot = { captured_at_ms: 10, server, checks: [tcp], agents: [] } satisfies StatusSnapshot;
   const history = (item: unknown) => historyFor("db")({ samples: [item], next_cursor: null });
 
+  it("requires ordered, nested availability windows with matching time totals and uptime", () => {
+    const day = 86_400_000;
+    const windows = policy.availability.windows.map(({ days }) => ({
+      days, up_ms: 8, down_ms: 1, unknown_ms: days * day - 9, uptime_percent: 800 / 9,
+    }));
+    const valid = (rows: unknown, captured_at_ms = 0) =>
+      isDetail({ ...tcp, availability: { captured_at_ms, windows: rows } });
+    expect(valid(windows)).toBe(true);
+    expect(valid(windows, Number.NaN)).toBe(false);
+    expect(isDetail({ ...tcp, availability: null })).toBe(false);
+    expect(isDetail({ ...tcp, ...reportedPolicy, kind: "reported", timeout_ms: 0, latest: null,
+      availability: tcp.availability })).toBe(false);
+    for (const rows of [null, [], windows.slice(1), windows.toReversed(), [...windows, null]]) {
+      expect(valid(rows)).toBe(false);
+    }
+    for (const patch of [
+      { up_ms: 0 }, { down_ms: -1 }, { unknown_ms: day }, { uptime_percent: 88.9 }, { uptime_percent: null },
+      { up_ms: 0, down_ms: 0, unknown_ms: 7 * day, uptime_percent: 0 },
+      { up_ms: 9, down_ms: 0, uptime_percent: 100 },
+      { up_ms: 7, down_ms: 2, uptime_percent: 700 / 9 },
+      { up_ms: 7 * day - 1, down_ms: 1, unknown_ms: 0, uptime_percent: 100 * (7 * day - 1) / (7 * day) },
+    ]) {
+      expect(valid([windows[0], { ...windows[1], ...patch }, windows[2]]), JSON.stringify(patch)).toBe(false);
+    }
+  });
+
   it("validates thresholds, dependencies and the bounds on probe times and statuses", () => {
     expect(history(sample)).toBe(true);
     expect(history({ ...sample, duration_ms: -1 })).toBe(false);
@@ -94,6 +186,65 @@ describe("Monitoring responses", () => {
       expect(isStatus({ ...snapshot, checks: [check] })).toBe(valid);
       expect(isDetail(check)).toBe(valid);
     }
+  });
+
+  it("uses the same raw limits for measured values and alert thresholds", () => {
+    const reported = { ...tcp, ...reportedPolicy, kind: "reported", timeout_ms: 0, latest: null };
+    const host = {
+      epoch: "ab".repeat(16), cpu_busy_ticks: 0, cpu_total_ticks: 1, memory_total_bytes: 1, memory_available_bytes: 0,
+      load_1_milli: 0, load_5_milli: 0, load_15_milli: 0,
+    };
+    for (const [collector, measurement, data, min, max] of [
+      ["host", "memory_pressure_milli_percent", host, 0, 100000],
+      ["temperature", "temperature_millicelsius", {}, -273150, 1000000],
+    ] as const) {
+      for (const value of [min - 1, min, 0.5, max, max + 1]) {
+        const valid = value === min || value === max;
+        const alert_policy = { name: "limit", collector, measurement, above: value, clear_at: min, sustain_ms: 0 };
+        expect(reading(collector, { ...data, [measurement]: value })).toBe(valid);
+        expect(isDetail({ ...reported, alert_policy })).toBe(valid);
+      }
+    }
+  });
+
+  it("checks alert variants against the registered input and timing", () => {
+    const http = { ...tcp, kind: "http", follow_redirects: false };
+    const contact = { ...tcp, kind: "agent", availability: null, timeout_ms: 0, latest: null };
+    const reported = { ...tcp, ...reportedPolicy, kind: "reported", timeout_ms: 0, latest: null };
+    const cert = { name: "expiry", certificate_within_ms: 1000 };
+    const silence = { name: "heartbeat", agent: "host", silent_after_ms: 1000 };
+    const age = { name: "daily", success_within_ms: 2000 };
+    const memory = { name: "pressure", measurement: "memory_current_bytes", collector: "systemd", above: 100, clear_at: 0, sustain_ms: 0 };
+    expect(isDetail({ ...http, alert_policy: cert })).toBe(true);
+    expect(isDetail({ ...contact, alert_policy: silence })).toBe(true);
+    const timing = { captured_at_ms: 2100, last_success_at_ms: null, success_due_at_ms: 2100, report_due_at_ms: 180100 };
+    const job = { ...reported, success_within_ms: 2000, alert_policy: age, job_timing: timing };
+    expect(isDetail(job)).toBe(true);
+    const deadline = { ...sampleDefaults, source: "host", checked_at_ms: 2100, duration_ms: 0, outcome: "down", reason: "stale_success" };
+    for (const report_due_at_ms of [180099, 180100, 180101]) {
+      const job_timing = { ...timing, last_success_at_ms: 100, report_due_at_ms };
+      expect(isDetail({ ...job, latest: deadline, job_timing })).toBe(report_due_at_ms >= 180100);
+    }
+    expect(isDetail({ ...reported, alert_policy: memory })).toBe(true);
+    for (const invalid of [
+      { ...tcp, alert_policy: cert }, { ...http, alert_policy: { ...cert, above: 1 } }, contact,
+      { ...contact, alert_policy: { ...silence, silent_after_ms: 999 } },
+      { ...contact, alert_policy: silence, latest: sample },
+      { ...contact, alert_policy: silence, availability: policy.availability },
+      { ...reported, alert_policy: age, success_within_ms: 1000 },
+      { ...reported, job_timing: timing }, { ...job, job_timing: undefined },
+      { ...job, stale: false }, { ...job, job_timing: { ...timing, last_success_at_ms: 101 } },
+      { ...job, job_timing: { ...timing, last_success_at_ms: 100 } },
+      { ...job, job_timing: { ...timing, report_due_at_ms: 180101 } },
+      { ...job, job_timing: { ...timing, report_due_at_ms: null } },
+      { ...reported, alert_policy: { ...memory, below: 1 } },
+      { ...reported, alert_policy: { ...memory, collector: "file" } },
+      { ...reported, alert_policy: { ...memory, measurement: "unregistered" } },
+      { ...reported, alert_policy: { ...memory, collector: "filesystem", measurement: "read_only" } },
+      { ...reported, alert_policy: { ...memory, clear_at: 101 } },
+      { ...reported, alert_policy: { ...memory, sustain_ms: -1 } },
+    ]) expect(isDetail(invalid)).toBe(false);
+    expect(history({ ...sample, outcome: "down", reason: "certificate_expiring" })).toBe(false);
   });
 
   it("accepts summaries for status and requires complete samples for details and history", () => {

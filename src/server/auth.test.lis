@@ -220,6 +220,30 @@ fn reload_requires_the_running_endpoint_storage_and_agent_names() {
 }
 
 #[test]
+fn reloading_access_cannot_replace_or_remove_an_alert() {
+  let config = |window| {
+    let assert Ok(policy) = parse_alert(
+      "renew",
+      AlertSpec { certificate_within: Some(window), .. },
+    )
+    let mut checks = Map.new<string, Check>()
+    let probe = Probe.Http {
+      url: "https://example.org/",
+      expected_status: None,
+      follow_redirects: false,
+    }
+    checks["site"] = Check { probe, alert: Some(policy), .. }
+    Config { auth: AuthConfig.Disabled, checks, .. }
+  }
+  let initial = config("1m")
+  assert validate_reload(initial, config("60s")).is_ok()
+  assert validate_reload(initial, config("2m")).is_err()
+  let removed = Config { checks: Map.new(), ..initial }
+  assert validate_reload(initial, removed).is_err()
+  assert validate_reload(removed, initial).is_err()
+}
+
+#[test]
 fn ordered_silences_use_the_first_active_match_at_observation_time() -> Result<(), error> {
   let mut silences = Map.new<string, Silence>()
   silences["zone"] = Silence { id: "zone", ends_at_ms: 30, .. }

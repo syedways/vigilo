@@ -124,7 +124,7 @@ fn initialize(db: mut Ref<sql.DB>) -> Result<(), error> {
   Ok(())
 }
 
-const SERVER_SCHEMA_VERSION = 9
+const SERVER_SCHEMA_VERSION = 12
 
 fn migrate(db: mut Ref<sql.DB>) -> Result<(), error> {
   let mut tx = db.Begin()?
@@ -143,12 +143,14 @@ fn migrate(db: mut Ref<sql.DB>) -> Result<(), error> {
   }
   if version == SERVER_SCHEMA_VERSION { return tx.Commit() }
 
-  if version == 0 {
-    create_history_schema(tx, "check_results")?
-  } else {
-    rebuild_history(tx, version)?
+  if version < 9 {
+    if version == 0 {
+      create_history_schema(tx, "check_results")?
+    } else {
+      rebuild_history(tx, version)?
+    }
+    create_history_indexes(tx)?
   }
-  create_history_indexes(tx)?
   if version < 2 { create_agent_contacts_schema(tx)? }
   if version < 4 { create_incidents_schema(tx)? }
   if version < 5 { create_actions_schema(tx)? }
@@ -228,6 +230,43 @@ fn migrate(db: mut Ref<sql.DB>) -> Result<(), error> {
         id INTEGER PRIMARY KEY CHECK(id = 1),
         checked_at_ms INTEGER NOT NULL
       )",
+    )?
+  }
+  if version < 10 {
+    let _ = tx.Exec(
+      "CREATE TABLE probe_intervals (
+        check_name TEXT NOT NULL,
+        start_ms INTEGER NOT NULL,
+        end_ms INTEGER NOT NULL CHECK(end_ms > start_ms),
+        up INTEGER NOT NULL CHECK(up IN (0,1)),
+        PRIMARY KEY(check_name, start_ms)
+      ) WITHOUT ROWID",
+    )?
+    let _ = tx.Exec("CREATE INDEX probe_expiry ON probe_intervals(end_ms)")?
+  }
+  if version < 11 {
+    // older rows have no reliable registration boundary after a clock step.
+    let _ = tx.Exec(
+      "ALTER TABLE check_results ADD COLUMN current_registration INTEGER NOT NULL DEFAULT 0",
+    )?
+    let _ = tx.Exec(
+      "CREATE INDEX reported_observations ON check_results(check_name,checked_at_ms)
+       WHERE result IS NOT NULL",
+    )?
+  }
+  if version < 12 {
+    let _ = tx.Exec(
+      "CREATE TABLE check_alerts (
+        check_name TEXT PRIMARY KEY REFERENCES check_registrations(check_name),
+        definition TEXT NOT NULL,
+        observed_at_ms INTEGER,
+        breached_at_ms INTEGER,
+        latched INTEGER NOT NULL DEFAULT 0 CHECK(latched IN (0,1)),
+        prior_latched INTEGER NOT NULL DEFAULT 0 CHECK(prior_latched IN (0,1)),
+        prior_failures INTEGER NOT NULL DEFAULT 0 CHECK(prior_failures >= 0),
+        archived_credit_at_ms INTEGER,
+        CHECK(breached_at_ms IS NULL OR (observed_at_ms IS NOT NULL AND breached_at_ms <= observed_at_ms))
+      ) WITHOUT ROWID",
     )?
   }
   let _ = tx.Exec(f"PRAGMA user_version = {SERVER_SCHEMA_VERSION}")?

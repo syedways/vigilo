@@ -17,13 +17,20 @@ struct FilesystemJob {
 enum LocalJob {
   Systemd { unit: string, checks: Slice<(string, agent.Expectation)> },
   Filesystem(FilesystemJob),
+  Resource { target: config.Resource, ids: Slice<string> },
 }
 
 fn local_jobs(checks: Map<string, config.Collector>) -> Slice<LocalJob> {
   let mut units = Map.new<string, Slice<(string, agent.Expectation)>>()
   let mut files = Map.new<agent.FilesystemCheck, FilesystemJob>()
+  let mut resources = Map.new<config.Resource, Slice<string>>()
   for (id, collector) in checks {
     match collector {
+      config.Collector.Resource(target) => {
+        let mut ids = resources.get(target).unwrap_or([])
+        ids = ids.append(id)
+        resources[target] = ids
+      },
       config.Collector.Systemd { unit, expected } => {
         let mut group = units.get(unit).unwrap_or([])
         group = group.append((id, expected))
@@ -53,7 +60,12 @@ fn local_jobs(checks: Map<string, config.Collector>) -> Slice<LocalJob> {
       },
     }
   }
-  let mut jobs = Slice.new<LocalJob>().reserve(units.length() + files.length())
+  let mut jobs = Slice
+    .new<LocalJob>()
+    .reserve(units.length() + files.length() + resources.length())
+  for (target, ids) in resources {
+    jobs = jobs.append(LocalJob.Resource { target, ids })
+  }
   for (unit, checks) in units {
     jobs = jobs.append(LocalJob.Systemd { unit, checks })
   }
@@ -123,8 +135,15 @@ fn observe_local(
   report: fn(string, int64, agent.ReportData),
 ) {
   match job {
+    LocalJob.Resource { target, ids } => {
+      let data = run_resource(slots, target)
+      let observed_at_ms = time.Now().UnixMilli()
+      for id in ids {
+        report(id, observed_at_ms, data)
+      }
+    },
     LocalJob.Systemd { unit, checks } => {
-      let observation = observe_unit(slots, unit)
+      let observation = observe_unit(slots, unit, true)
       let observed_at_ms = time.Now().UnixMilli()
       for (id, expected) in checks {
         let data = match observation {

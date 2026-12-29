@@ -59,10 +59,12 @@ it("rejects ambiguous declarations and invalid schedules without reading secrets
   const file = join(fixture.path, "invalid.toml");
   const service = "[checks.web]\nservice = 'web.service'\n";
   const job = "[jobs.x]\nunit = 'x.service'\ninterval = '2h'";
+  const ambiguous = "select one of service, file, mount, command or resource";
   for (const [bad, diagnostic] of [
     ["[checks.x]\ncommand = ['/bin/check']\nreport_within = '5m'", "script report_within must exceed interval"],
-    [service + "mount = '/private'", "select one of service, file, mount or command"],
-    [service + "command = ['/private']", "select one of service, file, mount or command"],
+    [service + "mount = '/private'", ambiguous],
+    [service + "command = ['/private']", ambiguous],
+    [service + "resource = 'host'", ambiguous],
     [service + "max_age = '10m'", "invalid collector settings"],
     [service + "failure_threshold = 0", "failure_threshold must be between"],
     [service + "id = 'local-copy'\n[checks.copy]\nfile = '/x'", "duplicate check ID local-copy"],

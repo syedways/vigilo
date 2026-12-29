@@ -21,8 +21,8 @@ repository-relative path. If you add checks, set `server.storage.path` to an
 absolute path where Vigilo can write its database.
 
 To explore a dashboard like the one in the [README](README.md), stop the
-development server and run the demo with synthetic HTTP and TCP checks and
-agents. Both commands use port 8080 by default.
+development server and run the demo with synthetic checks, agents and
+resource reports. Both commands use port 8080 by default.
 
 ```sh
 mise run dev:demo
@@ -32,6 +32,11 @@ Wait for the demo to announce its URL. On **Agents**, look for `dedi`
 (**Online**), `nuc` (**Offline**) and `archive` (**Never seen**).
 If the server rejects either initial heartbeat, the demo stops before
 loading sample history.
+
+Open **Resources** and select **CPU package** to see a day of temperature
+readings with a gap in sensor coverage. Compare it with **Host usage** to
+distinguish a missing sensor from a gap in all reports. **Web VM** links
+the runner's resource usage to the HTTP check for its service.
 
 Run `mise tasks` to list available tasks. For one-off commands, use
 `mise run vigilo --help` or `mise run vigilo config check path/to/vigilo.toml`.

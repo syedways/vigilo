@@ -3,7 +3,6 @@ import "go:fmt"
 import "go:io"
 import "go:net/http"
 import "go:os"
-import "go:reflect"
 import "go:strings"
 import "go:time"
 
@@ -46,21 +45,6 @@ struct SourceInfo {
 
 #[json]
 struct SourceList { sources: Slice<SourceInfo> }
-
-fn reported_checks(checks: Map<string, Check>) -> Map<string, Check> {
-  let mut jobs = Map.new<string, Check>()
-  for (id, check) in checks {
-    if let Probe.Reported { .. } = check.probe { jobs[id] = check }
-  }
-  jobs
-}
-
-fn same_reported_checks(
-  initial: Map<string, Check>,
-  next: Map<string, Check>,
-) -> bool {
-  reflect.DeepEqual(reported_checks(initial), reported_checks(next))
-}
 
 fn checks_by_source(
   checks: Map<string, Check>,
@@ -318,6 +302,14 @@ fn serve_results(
   response.WriteHeader(http.StatusNoContent)
 }
 
+fn job_duration(report: agent.Report) -> Option<string> {
+  let agent.ReportData.Job { duration_ms: Some(ms), .. } = report.data else {
+    return None
+  }
+  if ms < 1000 { return Some(f"{ms} ms") }
+  Some(((ms as time.Duration) * time.Millisecond).String())
+}
+
 const SOURCES_CONTENT = "{{define \"content\"}}
 <h1>Sources</h1>
 <div data-vigilo-sources>
@@ -381,6 +373,9 @@ fn job_row(check: ExpectedCheck) -> JobRow {
     row.outcome = outcome
     row.observed = format_utc_timestamp(result.observed_at_ms)
     row.evidence = strings.ReplaceAll(result.data.evidence(), " · ", " ")
+    if let Some(duration) = job_duration(result) {
+      row.evidence = strings.TrimSpace(f"{row.evidence} duration {duration}")
+    }
     if let agent.ReportData.Systemd { unit, .. } = result.data {
       if let Some(ms) = unit.cpu_usage_ms {
         let value = if ms < 1000 {

@@ -1,0 +1,32 @@
+import "config"
+
+#[test]
+fn only_script_timers_spread_starts() -> Result<(), error> {
+  let source = "[source]
+id = 'nas'
+server_url = 'https://monitor.example.org'
+token_file = '/run/token'
+[checks.backup]
+command = ['/bin/check']
+interval = '17s'"
+  let assert config.Config.Local(plan) = config.parse(source.bytes())?
+  let units = render(plan, "/bin/vigilo", "/etc/check.toml", Some("pin"))?
+  let base = prefix(plan.source)
+  let assert Some(script) = units.files.get(base + "check-backup.timer")
+  assert script ==
+  "[Timer]
+OnBootSec=17000ms
+OnUnitInactiveSec=17000ms
+AccuracySec=100ms
+RandomizedDelaySec=2s
+FixedRandomDelay=yes
+"
+  let assert Some(delivery) = units.files.get(base + "deliver.timer")
+  assert delivery ==
+  "[Timer]
+OnBootSec=1min
+OnUnitInactiveSec=1min
+AccuracySec=1s
+"
+  Ok(())
+}

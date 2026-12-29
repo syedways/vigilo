@@ -12,7 +12,7 @@ without a running agent. They never launch the job.
 
 ```sh
 vigilo report --source nas --check backup --outcome failure \
-  --stage copy --exit-status 23
+  --stage copy --exit-status 23 --duration-ms 41203
 ```
 
 This writes one JSON object to standard output. Without delivery options,
@@ -27,6 +27,7 @@ neither a configuration file nor a credential is needed.
 | `--observed-at-ms` | Positive Unix timestamp in decimal milliseconds. Leading zeros are allowed. Defaults to the current time. |
 | `--stage` | Optional stage identifier, such as `copy` or `verify`. |
 | `--exit-status` | Optional integer between 0 and 255. |
+| `--duration-ms` | Optional elapsed job time in whole milliseconds, from 0 to 9,223,372,036,854. Omit if unknown. |
 | `--systemd` | Derive the outcome and evidence from the unit's completion metadata. |
 
 Use up to 128 lowercase ASCII letters, digits, hyphens or underscores for each
@@ -41,7 +42,9 @@ failure. It records a numeric exit status for a normal exit. It uses the
 invocation ID when available unless you specify a run ID. If
 `MONITOR_SERVICE_RESULT` is present and nonempty, Vigilo uses the monitored
 unit's `MONITOR_*` variables together. Otherwise it reads `SERVICE_RESULT`,
-`EXIT_CODE`, `EXIT_STATUS` and `INVOCATION_ID`.
+`EXIT_CODE`, `EXIT_STATUS` and `INVOCATION_ID`. Completion metadata has
+no elapsed time. Supply `--duration-ms` only if you measured it for this run.
+See [scheduled restore drills](/monitor/jobs/#verify-a-scheduled-restore).
 
 For an [isolated script](/monitor/scripts/#report-script-results),
 use the script's source binding. The scheduler queues a single `script`
@@ -80,6 +83,8 @@ Vigilo queries each systemd unit once per run and evaluates each check's
 expectation separately. Checks for the same file share a read when their
 `expect` values match. Each `present` check applies its own `max_age`.
 Mount checks share a read only when the path and all mount options match.
+Resource checks share a reading when the resource kind, target and Btrfs
+qgroup all match.
 
 Vigilo runs up to eight queries concurrently, giving each three seconds
 from the start of its turn. A timed-out query keeps its slot until cleanup

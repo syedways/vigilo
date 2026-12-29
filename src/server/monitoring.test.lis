@@ -64,6 +64,80 @@ fn overview_keeps_elapsed_milliseconds_and_startup_grace() {
 }
 
 #[test]
+fn availability_and_latest_sample_share_a_snapshot_during_recovery() -> Result<(), error> {
+  let dir = os.MkdirTemp("", "vigilo-snapshot-")?
+  defer {
+    let _ = os.RemoveAll(dir)
+  }
+  let mut db = open_test_db(dir)?
+  defer db.Close()
+  let mut writer = open_test_db(dir)?
+  defer writer.Close()
+  let ctx = context.Background()
+  let now = time.UnixMilli(4102444800000)
+  let mut handler = new_handler_at(Auth.Disabled, now, 0)?
+  for id in ["api", "page"] {
+    let mut checks = Map.new<string, Check>()
+    checks[id] = Check { interval: time.Minute, ..api_tcp_check() }
+    let history = History { db, checks, check_ids: [id], .. }
+    handler.history = Some(history)
+    let failed = storage.Observation {
+      probe_valid_until_ms: Some(now.UnixMilli() + 10000),
+      ..opening(id, now.UnixMilli() - 2000, storage.DispatchPlan { .. }),
+    }
+    let _ = storage.record_observation(writer, ctx, failed)?
+    let recovery = storage.Observation {
+      sample: storage.Sample {
+        source: storage.SERVER_SOURCE,
+        checked_at_ms: now.UnixMilli() - 1000,
+        outcome: "up",
+        ..,
+      },
+      ..failed,
+    }
+    // commit on a second WAL connection between the sample and interval reads.
+    let mut committed = false
+    let clock = || {
+      committed = storage.record_observation(writer, ctx, recovery).is_ok()
+      now
+    }
+    let detail = if id == "api" {
+      let assert Some((route, key)) = read_route(
+        handler.read_routes,
+        "/api/v1/checks/api",
+      )
+      let assert Ok(body) = monitoring_read(
+        handler,
+        (handler.access)(),
+        ctx,
+        ReadRequest { route, key, .. },
+        clock,
+      )
+      let assert Some(value) = assert_type<CheckDetail>(body)
+      value
+    } else {
+      let page = check_snapshot(history, ctx, id, clock)?
+      let assert [previous] = page.samples
+      assert previous.outcome == "down"
+      page.settings
+    }
+    assert committed
+    let assert Some(latest) = detail.latest
+    assert latest.outcome == "down"
+    let assert Some(summary) = detail.availability
+    let assert [day, ..] = summary.windows
+    assert day.down_ms == 2000 && day.up_ms == 0
+    let next = check_snapshot(history, ctx, id, || now)?.settings
+    let assert Some(updated) = next.latest
+    assert updated.outcome == "up"
+    let assert Some(current) = next.availability
+    let assert [recent, ..] = current.windows
+    assert recent.down_ms == 1000 && recent.up_ms == 1000
+  }
+  Ok(())
+}
+
+#[test]
 fn check_snapshot_reuses_selected_history_and_keeps_pending_checks() -> Result<(), error> {
   let mut checks = Map.new<string, Check>()
   checks["web"] = Check {
@@ -113,7 +187,10 @@ fn check_snapshot_reuses_selected_history_and_keeps_pending_checks() -> Result<(
   )?
   let ctx = context.Background()
   let snapshot = check_snapshot(history, ctx, "api", || now)?
-  assert reads == 2
+  // no reads outside the transaction.
+  assert reads == 0
+  let assert Some(availability) = snapshot.settings.availability
+  assert availability.captured_at_ms == now.UnixMilli()
   assert snapshot.selected == "api"
   assert snapshot.settings.name == "API Health"
   assert snapshot.in_startup_grace
@@ -137,6 +214,8 @@ fn check_snapshot_reuses_selected_history_and_keeps_pending_checks() -> Result<(
   assert rendered.has_groups
   let ungrouped = CheckSnapshot { checks: [first], ..snapshot }
   assert !checks_page(ungrouped, url.Values(Map.new())).has_groups
+  let assert [day, _, _] = rendered.availability
+  assert day.uptime == "No coverage"
   assert rendered.checks[0].kind == "HTTP"
   assert rendered.checks[0].group == ""
   assert rendered.checks[0].outcome == "Up"
@@ -152,10 +231,31 @@ fn check_snapshot_reuses_selected_history_and_keeps_pending_checks() -> Result<(
   assert rendered.samples[2].status_code == "302"
   assert rendered.samples[2].detail == "unexpected redirect (HTTP 302)"
 
-  reads = 0
-  let selected = history.load(ctx, ["api"], Some("api"))?
+  let repeated = CheckSnapshot {
+    checks: [
+      first,
+      CheckStatus { name: first.name, ..second },
+      CheckStatus { id: "other", name: "API Health (api)", ..second },
+      CheckStatus { id: "copy", name: "API  Health\t(web)", ..second },
+    ],
+    ..snapshot,
+  }
+  let page = checks_page(repeated, url.Values(Map.new()))
+  let assert [api, web, other, copy] = page.checks
+  assert api.name == "API Health (api)"
+  assert web.name == "API Health (web)"
+  assert other.name == "API Health (api) (other)"
+  assert copy.name == "API  Health\t(web) (copy)"
+  assert page.selected_name == api.name
+
+  let selected = history.load(history.db, ctx, ["api"], Some("api"))?
   assert reads == 1
   assert selected.probes.get("api") == first.latest
+
+  reads = 0
+  // selected history and one batch for all other probes.
+  let _ = history.load(history.db, ctx, history.check_ids, Some("api"))?
+  assert reads == 2
 
   reads = 0
   let inventory = check_snapshot(history, ctx, "", || now)?
@@ -191,6 +291,10 @@ fn check_stale_tracks_sample_age_and_startup_grace() {
 
   let sample_time = time.UnixMilli(sample.checked_at_ms)
   let max_age = 65 * time.Second
+  let long = Check { interval: 2000000 * time.Hour, ..check }
+  assert probe_deadline(long, sample.checked_at_ms).After(sample_time.Add(
+    long.interval,
+  ))
   assert !check_stale(check, Some(sample), first_due, sample_time.Add(max_age))
   let stale_time = sample_time.Add(max_age + time.Millisecond)
   assert check_stale(check, Some(sample), first_due, stale_time)
@@ -291,6 +395,8 @@ fn sources_share_one_snapshot_and_keep_empty_registrations() -> Result<(), error
   queries = 0
   let page = check_snapshot(history, ctx, "a", || now)?
   assert page.checks.length() == 3
+  assert queries == 0
+  let _ = history.load(history.db, ctx, order, Some("a"))?
   // selected history and one batch of job states
   assert queries == 2
   Ok(())

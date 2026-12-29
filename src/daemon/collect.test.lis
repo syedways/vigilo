@@ -2,12 +2,20 @@ import "agent"
 import "config"
 
 #[test]
-fn filesystem_jobs_only_share_equivalent_reads() -> Result<(), error> {
+fn local_jobs_only_share_equivalent_reads() -> Result<(), error> {
   let file = "collector = 'file'\npath = '/data'\nexpect = 'present'"
   let absent = "collector = 'file'\npath = '/data'\nexpect = 'absent'"
   let mount = "collector = 'mount'\npath = '/data'"
   let sentinel = f"{mount}\nsentinel = '.ready'"
+  let disk = "collector = 'disk'\ndevice = 'sda'"
+  let pool = "collector = 'filesystem'\npath = '/data'"
+  let group = f"{pool}\nbtrfs_qgroup = '12345678-90ab-cdef-0123-456789abcdef/0_5'"
   for (first, second, count) in [
+    (disk, disk, 1),
+    (disk, "collector = 'network'\ndevice = 'sda'", 2),
+    (disk, "collector = 'disk'\ndevice = 'sdb'", 2),
+    (group, group, 1),
+    (pool, group, 2),
     (file, file, 1),
     (file, f"{file}\nmax_age = '1ns'", 1),
     (absent, absent, 1),

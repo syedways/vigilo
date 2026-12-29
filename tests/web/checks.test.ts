@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { describe, expect, it } from "bun:test";
+import { describe, expect, it, onTestFinished, setSystemTime } from "bun:test";
 import type { CheckDetail, CheckInfo, Sample } from "../../web/model";
 import { configuredGroups, historyFor, isDetail, isStatus } from "../../web/model";
 import {
@@ -9,6 +9,7 @@ import {
   forbidden,
   invalidDiagnostics,
   jsonResponse,
+  nextFrame,
   nextTurn,
   overviewPath,
   policy,
@@ -67,14 +68,31 @@ describe("Checks dashboard", () => {
     const live = ui.start(async () => status([check, other]));
     await live.refresh();
     const selection = document.getSelection()!;
-    const code = () => ui.get('[data-check-id="a"] td:nth-last-child(2)');
-    selection.selectAllChildren(code());
+    const link = ui.get('[data-check-id="a"] a');
+    const code = ui.get('[data-check-id="a"] [data-field="status"]');
+    link.focus();
+    selection.selectAllChildren(code);
     for (const [group, columns] of [["Hosts", 7], [null, 6]] as const) {
+      const row = ui.get('[data-check-id="a"]');
+      const before = row.children.length;
+      const pointer = (type: string, pointerId: number) =>
+        link.dispatchEvent(new PointerEvent(type, { bubbles: true, pointerId }));
+      pointer("pointerdown", 1);
+      pointer("pointerdown", 2);
       other.group = group;
       await live.refresh();
-      expect(ui.get('[data-check-id="a"]').children).toHaveLength(columns);
+      expect(row.children).toHaveLength(before);
+      pointer("pointercancel", 2);
+      await nextFrame();
+      expect(row.children).toHaveLength(before);
+      pointer("pointerup", 1);
+      expect(row.children).toHaveLength(before);
+      await nextFrame();
+      expect(row.children).toHaveLength(columns);
+      expect(document.activeElement).toBe(link);
+      expect(ui.get('[data-check-id="a"] a')).toBe(link);
       expect(selection.toString()).toBe("503");
-      expect(code().contains(selection.anchorNode)).toBe(true);
+      expect(code.isConnected && code.contains(selection.anchorNode)).toBe(true);
     }
   });
 
@@ -95,6 +113,298 @@ describe("Checks dashboard", () => {
     expect(document.activeElement).toBe(ui.get("#check-search"));
     expect(ui.get("tbody th a").textContent).toBe("db");
     if (group) expect(ui.get("tbody tr").textContent).toContain("Hosts");
+  });
+
+  it("uses the configured certificate lead time for the TLS badge", async () => {
+    using ui = createDomHarness("checks", "http://localhost/checks?check=web");
+    const now = 1_700_000_000_000;
+    const day = 86_400_000;
+    onTestFinished(() => setSystemTime());
+    setSystemTime(now);
+    const latest = {
+      ...sampleDefaults, source: "server", outcome: "up", checked_at_ms: now, duration_ms: 2,
+      status_code: 200, tls_expires_at_ms: now + 20 * day,
+    };
+    const check = { ...tcp("web"), kind: "http", latest };
+    const alert = { name: "expiry", certificate_within_ms: 30 * day };
+    const live = ui.start(async path => {
+      if (path === statusPath) return status([check], now);
+      if (path.endsWith("/web")) return jsonResponse({
+        ...check, ...probeSettings, follow_redirects: false, alert_policy: alert,
+      });
+      return historyPage([latest]);
+    });
+    for (const [remaining, lead, tone] of [
+      [20 * day, 30 * day, "warn"], [10 * day, 7 * day, "ok"], [7 * day, 7 * day, "warn"],
+      [7 * day + 1, 7 * day, "ok"], [0, 7 * day, "bad"],
+    ] as const) {
+      latest.tls_expires_at_ms = now + remaining;
+      alert.certificate_within_ms = lead;
+      await live.refresh();
+      expect(ui.live.textContent).toContain("Live");
+      expect(ui.get(".detail-grid .pill").dataset.tone).toBe(tone);
+    }
+  });
+
+  it("preserves elapsed coverage independently of the sample filter and rejects broken refreshes", async () => {
+    using ui = createDomHarness("checks", "http://localhost/checks?check=db");
+    const check = tcp("db");
+    const availability = structuredClone(policy.availability);
+    let windows: unknown = availability.windows;
+    const live = ui.start(async input => {
+      if (input === statusPath) return status([check]);
+      if (input === "/api/v1/checks/db") return jsonResponse({
+        ...check, ...probeSettings, availability: { ...availability, windows },
+      });
+      return historyPage([timeout(5)]);
+    });
+    await live.refresh();
+    const first = () => ui.get("[data-availability] strong");
+    const settings = ui.get("#settings");
+    settings.focus();
+    expect(first().textContent).toBe("No coverage");
+    windows = availability.windows.map(({ days }) => ({
+      days, up_ms: 9999, down_ms: 1, unknown_ms: days * 86_400_000 - 10000, uptime_percent: 99.99,
+    }));
+    await live.refresh();
+    expect(first().textContent).toBe(">99.9% uptime");
+    expect(ui.get("#settings")).toBe(settings);
+    expect(document.activeElement).toBe(settings);
+    expect(ui.get("svg.avail-svg title").textContent).toContain("0.0% (0 of 1 passed)");
+    ui.get('button[data-focus="failures"]').click();
+    expect(first().textContent).toBe(">99.9% uptime");
+    const reading = first();
+    document.getSelection()!.selectAllChildren(reading);
+    availability.captured_at_ms++;
+    await live.refresh();
+    expect(document.getSelection()?.toString()).toBe(">99.9% uptime");
+    expect(first()).toBe(reading);
+    expect(ui.get("#settings")).toBe(settings);
+    windows = [];
+    await live.refresh();
+    expect(ui.live.textContent).toContain("Disconnected");
+    expect(first().textContent).toBe(">99.9% uptime");
+  });
+
+  it.each(["agent", "tcp"])("keeps %s samples bound to their original target across refreshes", async initial => {
+    using ui = createDomHarness("checks", "http://localhost/checks?check=contact");
+    const agents = ["host", "other"].map(name => ({ name, last_contact_ms: null, online: false }));
+    const latest = { ...timeout(7), duration_ms: 0 };
+    let kind = initial;
+    let agent = "host";
+    const live = ui.start(async path => {
+      const check = { ...tcp("contact"), kind, latest };
+      if (path === statusPath) return jsonResponse({ server, captured_at_ms: 10, checks: [check], agents });
+      if (path.endsWith("/contact")) return jsonResponse(kind === "tcp" ? { ...check, ...probeSettings } : {
+        ...check, ...probeSettings, availability: null, timeout_ms: 0, alert_policy: { name: "heartbeat", agent, silent_after_ms: 2000 },
+      });
+      return historyPage([latest]);
+    });
+    await live.refresh();
+    expect(ui.live.textContent).toContain("Live");
+    const panel = ui.get(".check-detail");
+    const duration = initial === "agent" ? "—" : "0 ms";
+    expect(ui.get('[data-check-id="contact"] [data-field="duration"]').textContent).toBe(duration);
+    expect(ui.get("[data-vigilo-history] tbody td:nth-child(6)").textContent).toBe(duration);
+    const summary = ui.get(".avail-bar").getAttribute("aria-label");
+    expect(summary).toContain("Timed out");
+    if (initial === "agent") {
+      expect(summary).not.toContain("0 ms");
+      expect(ui.main.querySelector("#latency")).toBeNull();
+      const settings = ui.get(".settings");
+      expect(settings.textContent).toContain("heartbeat");
+      expect(settings.textContent).toContain("host");
+      expect(settings.textContent).not.toContain("Timeout");
+      for (agent of ["unknown", "other"]) {
+        await live.refresh();
+        expect(ui.live.textContent).toContain("Disconnected");
+        expect(ui.get(".check-detail")).toBe(panel);
+        expect(settings.textContent).not.toContain(agent);
+      }
+      agent = "host";
+    } else expect(summary).toContain("0 ms");
+    kind = initial === "agent" ? "tcp" : "agent";
+    await live.refresh();
+    expect(ui.live.textContent).toContain("Disconnected");
+    expect(ui.get(".check-detail")).toBe(panel);
+    kind = initial;
+    await live.refresh();
+    expect(ui.live.textContent).toContain("Live");
+  });
+
+  it("shows current contact age with overdue and unknown heartbeat evaluations", async () => {
+    using ui = createDomHarness("checks", "http://localhost/checks?check=contact");
+    const check = { ...tcp("contact"), kind: "agent" };
+    let last: number | null = null;
+    let captured_at_ms = 10100;
+    const live = ui.start(async path => {
+      if (path === statusPath) return jsonResponse({
+        server, captured_at_ms, checks: [check], agents: [{ name: "host", last_contact_ms: last, online: last !== null }],
+      });
+      if (path.endsWith("/contact")) return jsonResponse({
+        ...check, ...probeSettings, availability: null, timeout_ms: 0, alert_policy: { name: "heartbeat", agent: "host", silent_after_ms: 2000 },
+      });
+      return historyPage(last === null ? [] : [
+        { ...timeout(9000), duration_ms: 0 }, { ...timeout(1000), duration_ms: 0, reason: "error" },
+      ]);
+    });
+    await live.refresh();
+    expect(ui.get("[data-policy-trend]").textContent).toContain("Never seen");
+    last = 10000;
+    await live.refresh();
+    const trend = ui.get("[data-policy-trend]");
+    expect(trend.querySelector("a")?.getAttribute("href")).toBe("/agents?q=host");
+    for (const text of ["100 ms", "Overdue", "After gap", "Unknown"]) expect(trend.textContent).toContain(text);
+    const link = ui.get('[data-focus="policy-link"]');
+    link.focus();
+    captured_at_ms = 11100;
+    await live.refresh();
+    expect(ui.get('[data-field="Last contact"]').textContent).toContain("1s ago");
+    expect(ui.get('[data-focus="policy-link"]')).toBe(link);
+    expect(document.activeElement).toBe(link);
+    link.dispatchEvent(new Event("pointerdown", { bubbles: true }));
+    last = 10750;
+    await live.refresh();
+    expect(ui.get('[data-focus="policy-link"]')).toBe(link);
+    link.dispatchEvent(new Event("pointerup", { bubbles: true }));
+    expect(link.isConnected).toBe(true);
+    await new Promise(window.requestAnimationFrame.bind(window));
+    expect(ui.get('[data-field="Last contact"]').textContent).toContain("350 ms ago");
+    expect(document.activeElement).toBe(ui.get('[data-focus="policy-link"]'));
+  });
+
+  it("keeps the header and server link in place through a press during hydration", async () => {
+    using ui = createDomHarness("checks", "http://localhost/checks?check=api");
+    const check = { ...tcp("api"), kind: "http" };
+    const settings = ui.get("[data-check-settings]");
+    settings.dataset.checkSettings = check.id;
+    settings.innerHTML = '<a data-focus="policy-link" href="/incidents?check=api">View incidents</a>';
+    const link = ui.get("a", settings);
+    const live = ui.start(async path => {
+      if (path === statusPath) return status([check]);
+      if (path.endsWith("/api")) return jsonResponse({
+        ...check, ...probeSettings, follow_redirects: false, alert_policy: { name: "renew", certificate_within_ms: 5000 },
+      });
+      return historyPage();
+    });
+    link.dispatchEvent(new Event("pointerdown", { bubbles: true }));
+    await live.refresh();
+    expect(link.isConnected).toBe(true);
+    expect(ui.get(".freshness").hidden).toBe(true);
+    link.dispatchEvent(new Event("pointerup", { bubbles: true }));
+    expect(link.isConnected).toBe(true);
+    await new Promise(window.requestAnimationFrame.bind(window));
+    expect(link.isConnected).toBe(false);
+    expect(ui.get(".freshness").hidden).toBe(false);
+    expect(ui.get('[data-focus="policy-link"]').getAttribute("href")).toBe(link.getAttribute("href"));
+  });
+
+  it("shows verified lead at each check with gaps and unknown readings", async () => {
+    using ui = createDomHarness("checks", "http://localhost/checks?check=api&history=failures");
+    const samples = [10000, 4000, 3000, 2000, 1000, 500].map((checked_at_ms, i) => ({
+      ...sampleDefaults, source: "server", checked_at_ms, duration_ms: 1, outcome: "up", status_code: 200,
+      tls_expires_at_ms: i ? null : checked_at_ms + 86_401_000,
+    }));
+    const check = { ...tcp("api"), kind: "http", latest: samples[0] };
+    const settings = ui.get("[data-check-settings]");
+    settings.dataset.checkSettings = "api";
+    settings.innerHTML = '<dl><div data-owner="trend:api:10000:"><dd>1d 1s · After gap</dd></div></dl>';
+    const gap = () => ui.get('[data-owner="trend:api:10000:"] dd').firstChild!;
+    const selected = document.getSelection()!;
+    selected.setBaseAndExtent(gap(), "1d 1s · ".length, gap(), "1d 1s · After gap".length);
+    const live = ui.start(async path => {
+      if (path === statusPath) return status([check], 10000);
+      if (path.endsWith("/api")) return jsonResponse({
+        ...check, ...probeSettings, follow_redirects: false, alert_policy: { name: "renew", certificate_within_ms: 5000 },
+      });
+      return historyPage(samples);
+    });
+    await live.refresh();
+    const trend = ui.get("[data-policy-trend]");
+    expect(trend.querySelectorAll("time")).toHaveLength(5);
+    expect(trend.textContent).toContain("1d 1s · After gap");
+    expect(selected.toString()).toBe("After gap");
+    expect(selected.anchorNode).toBe(gap());
+    expect(trend.textContent).toContain("Unknown");
+    expect(trend.querySelector("a")?.getAttribute("href")).toBe("/incidents?check=api");
+    selected.selectAllChildren(trend.querySelectorAll("dd").item(1));
+    samples.unshift({ ...samples[0]!, checked_at_ms: 11000 });
+    await live.refresh();
+    expect(selected.toString()).toBe("Unknown");
+    expect(selected.anchorNode).toBe(ui.get("[data-policy-trend]").querySelectorAll("dd").item(2));
+  });
+
+  const host = {
+    epoch: "ab".repeat(16), cpu_busy_ticks: 2, cpu_total_ticks: 10,
+    memory_total_bytes: 200, memory_available_bytes: 130, load_1_milli: 1250, load_5_milli: 0, load_15_milli: 5,
+  };
+  const disk = { total_bytes: 50, available_bytes: 25, read_only: false, total_inodes: 20, available_inodes: 2 };
+  it.each([
+    ["load_1_milli", "1.25 tasks", "host", host, "load_1m"],
+    ["load_5_milli", "0 tasks", "host", host, "load_5m"],
+    ["load_15_milli", "0.005 tasks", "host", host, "load_15m"],
+    ["memory_total_bytes", "200 B", "host", host, "memory_total_bytes"],
+    ["memory_pressure_milli_percent", "1.75%", "host", { ...host, memory_pressure_milli_percent: 1750 }, "memory_pressure"],
+    ["memory_pressure_milli_percent", "Unknown", "host", host, "memory_pressure"],
+    ["available_inodes", "2 inodes", "filesystem", disk, "available_inodes"],
+    ["read_only", "0 (writable)", "filesystem", disk, "read_only"],
+    ["temperature_millicelsius", "-5.5 °C", "temperature", { temperature_millicelsius: -5500 }, "temperature"],
+  ] as const)("shows %s as %s and links to that series", async (measurement, label, collector, evidence, metric) => {
+    using ui = createDomHarness("checks", "http://localhost/checks?check=gauge");
+    const result = { source: "host", check: "gauge", run_id: "one", observed_at_ms: 100, outcome: "healthy", reason: "measured",
+      collector, evidence };
+    const sample = { ...sampleDefaults, source: "host", checked_at_ms: 100, duration_ms: 0, outcome: "up", result, detail: "measured" };
+    const check = { ...tcp("gauge"), kind: "reported", latest: sample };
+    const alert_policy = { name: "limit", collector, measurement, above: 1, clear_at: 0, sustain_ms: 1000 };
+    const live = ui.start(async path => {
+      if (path === statusPath) return status([check], 101);
+      if (path.endsWith("/gauge")) return jsonResponse({ ...check, ...reportedSettings, alert_policy });
+      return historyPage([sample]);
+    });
+    await live.refresh();
+    const trend = ui.get("[data-policy-trend]");
+    expect(trend.querySelector("dd")?.textContent).toBe(label);
+    expect(trend.querySelector("a")?.getAttribute("href")).toBe("/resources?resource=gauge&metric=" + metric);
+  });
+
+  it("uses the server's success deadline even with a newer reported success", async () => {
+    using ui = createDomHarness("checks", "http://localhost/checks?check=backup");
+    const result = { source: "host", check: "backup", run_id: "late", outcome: "success", observed_at_ms: 5000 };
+    const sample = { ...sampleDefaults, source: "host", checked_at_ms: 5000, duration_ms: 0, outcome: "up", result };
+    const skipped = { ...sample, outcome: "skipped", checked_at_ms: 6000, detail: "run skip",
+      result: { ...result, outcome: "skipped", run_id: "skip", observed_at_ms: 6000 } };
+    const check = { ...tcp("backup"), kind: "reported", stale: true, latest: skipped };
+    const job_timing = { captured_at_ms: 11000, last_success_at_ms: 1000, success_due_at_ms: 4000, report_due_at_ms: 186000 };
+    const live = ui.start(async path => {
+      if (path === statusPath) return status([check], job_timing.captured_at_ms);
+      if (path.endsWith("/backup")) return jsonResponse({
+        ...check, ...reportedSettings, success_within_ms: 3000, alert_policy: { name: "daily", success_within_ms: 3000 }, job_timing,
+      });
+      return historyPage([skipped, sample]);
+    });
+    await live.refresh();
+    const panel = ui.get("[data-policy-trend]");
+    expect(panel.querySelector('[data-field="Last success"]')?.textContent).toContain("10s");
+    expect(panel.querySelector('[data-field="Success due"]')?.textContent).toContain("Overdue");
+    expect(panel.querySelector('[data-field="Report due"]')?.textContent).not.toContain("Overdue");
+    expect(panel.textContent).toContain("Reported success");
+    const link = ui.get('[data-focus="policy-link"]');
+    expect(link.getAttribute("href")).toBe("/sources?q=backup");
+    const chart = ui.get(".charts-grid");
+    link.focus();
+    for (const now of [185999, 186000]) {
+      job_timing.captured_at_ms = now;
+      await live.refresh();
+      expect(ui.get('[data-field="Report due"]').textContent.includes("Overdue")).toBe(now >= 186000);
+      expect(ui.get('[data-focus="policy-link"]')).toBe(link);
+      expect(document.activeElement).toBe(link);
+      expect(ui.get(".charts-grid")).toBe(chart);
+    }
+    job_timing.last_success_at_ms = 6000;
+    job_timing.success_due_at_ms = 9000;
+    await live.refresh();
+    expect(ui.get("[data-policy-trend]")).toBe(panel);
+    expect(ui.live.textContent).toContain("Disconnected");
   });
 
   it.each(["all", "failures"])("keeps %s group and history disclosures independent", async filter => {
@@ -185,6 +495,154 @@ describe("Checks dashboard", () => {
     expect(ui.main.querySelector(".history-actions button")?.textContent).toBe("Retry");
   });
 
+  it("retains check links while refreshing the group, name and external target", async () => {
+    using ui = createDomHarness("checks");
+    const check = { ...tcp("probe"), group: "Edge", link: "https://one.example/" };
+    const live = ui.start(async () => status([check]));
+    await live.refresh();
+    const primary = ui.get('[data-check-id="probe"] th > a');
+    const target = ui.get("[data-check-ext] a");
+    target.focus();
+    check.group = "Hosts";
+    await live.refresh();
+    expect(ui.get('[data-check-id="probe"] td').textContent).toBe("Hosts");
+    expect(ui.get("[data-check-ext] a")).toBe(target);
+    expect(document.activeElement).toBe(target);
+
+    primary.focus();
+    check.link = "https://two.example/";
+    await live.refresh();
+    expect(ui.get("[data-check-ext] a").getAttribute("href")).toBe(check.link);
+    expect(ui.get('[data-check-id="probe"] th > a')).toBe(primary);
+    expect(document.activeElement).toBe(primary);
+    check.name = "Renamed";
+    await live.refresh();
+    expect(primary.textContent).toBe("Renamed");
+    expect(document.activeElement).toBe(primary);
+  });
+
+  it("distinguishes repeated names even when a filter hides the other check", async () => {
+    using ui = createDomHarness("checks");
+    const first = tcp("edge-a", "Edge");
+    const second = tcp("edge-b", "Backup");
+    const third = tcp("edge-c", "Edge (edge-b)");
+    const fourth = tcp("edge-d", "Edge \t (edge-a)");
+    const live = ui.start(async () => status([first, second, third, fourth]));
+    await live.refresh();
+    const link = ui.get('[data-check-id="edge-a"] th > a');
+    link.focus();
+    expect(link.textContent).toBe("Edge");
+    second.name = first.name;
+    await live.refresh();
+    expect(link.textContent).toBe("Edge (edge-a)");
+    expect(ui.get('[data-check-id="edge-b"] th > a').textContent).toBe("Edge (edge-b)");
+    expect(ui.get('[data-check-id="edge-c"] th > a').textContent).toBe("Edge (edge-b) (edge-c)");
+    expect(ui.get('[data-check-id="edge-d"] th > a').textContent).toBe("Edge \t (edge-a) (edge-d)");
+    expect(document.activeElement).toBe(link);
+    ui.triggerPopState("/checks?q=edge-a");
+    expect(ui.main.querySelector('[data-check-id="edge-b"]')).toBeNull();
+    expect(link.textContent).toBe("Edge (edge-a)");
+    second.name = "Backup";
+    await live.refresh();
+    expect(ui.get('[data-check-id="edge-a"] th > a')).toBe(link);
+    expect(link.textContent).toBe("Edge");
+    expect(document.activeElement).toBe(link);
+  });
+
+  it("keeps the middle row connected while duration sorting reverses its neighbours", async () => {
+    using ui = createDomHarness("checks", "http://localhost/checks?sort=duration");
+    const probes = ["a", "b", "c"].map((id, i) => ({ ...tcp(id), latest: { ...timeout(5), duration_ms: 3 - i } }));
+    const live = ui.start(async () => status(probes));
+    await live.refresh();
+    const ids = () => Array.from(ui.main.querySelectorAll("[data-check-id]"), row => row.getAttribute("data-check-id"));
+    expect(ids()).toEqual(["a", "b", "c"]);
+    const middle = ui.get('[data-check-id="b"]');
+    const link = ui.get("a", middle);
+    link.focus();
+    // reattaching even the original node would interrupt the native click.
+    const changes: MutationRecord[] = [];
+    const observer = new MutationObserver(records => changes.push(...records));
+    observer.observe(middle.parentElement!, { childList: true });
+    probes[0]!.latest = { ...timeout(6), duration_ms: 1 };
+    probes[2]!.latest = { ...timeout(6), duration_ms: 3 };
+    await live.refresh();
+    changes.push(...observer.takeRecords());
+    observer.disconnect();
+    expect(ids()).toEqual(["c", "b", "a"]);
+    expect(changes.some(change => Array.from(change.removedNodes).includes(middle))).toBe(false);
+    expect(document.activeElement).toBe(link);
+  });
+
+  it("keeps a moved check visible past the inventory limit and preserves the group's scroll position", async () => {
+    using ui = createDomHarness("checks");
+    const failures = Array.from({ length: 12 }, (_, i) => ({
+      ...tcp("probe-" + (i + 10)), link: i === 0 ? "https://example.org/" : null, latest: timeout(5),
+    }));
+    const pending: CheckInfo = tcp("probe-22");
+    const live = ui.start(async () => status([...failures, pending]));
+    await live.refresh();
+    const scroll = () => ui.get('[data-group="attention"] .table-scroll');
+    const toggle = () => ui.get<HTMLButtonElement>('[data-group="attention"] .show-more');
+    const first = ui.get('[data-check-id="probe-10"] a');
+    const target = ui.get('[data-check-id="probe-10"] [data-check-ext] a');
+    const duration = () => ui.get('[data-check-id="probe-10"] [data-field="duration"]');
+    scroll().scrollLeft = 47;
+    const more = toggle();
+    expect(more.textContent).toBe("Show more (2 need attention)");
+    ui.triggerPopState("/checks?sort=name");
+    // a native click must still land on the same link if a poll finishes
+    // between pointerdown and pointerup, including a modified click.
+    for (const [index, link] of [first, target].entries()) {
+      link.focus();
+      failures[0]!.latest = { ...timeout(6 + index), duration_ms: 3 + index };
+      await live.refresh();
+      expect(document.activeElement).toBe(link);
+      expect(ui.get('[data-check-id="probe-10"] a')).toBe(first);
+      expect(ui.get('[data-check-id="probe-10"] [data-check-ext] a')).toBe(target);
+      expect(first.getAttribute("href")).toBe("/checks?sort=name&check=probe-10");
+      expect(target.getAttribute("href")).toBe("https://example.org/");
+      expect(duration().textContent).toBe((3 + index) + " ms");
+      expect(duration().dataset.version).toBe("server:" + (6 + index));
+    }
+    failures[11]!.latest = { ...timeout(6), duration_ms: 4 };
+    await live.refresh();
+    expect(toggle()).toBe(more);
+    more.click();
+    const updated = ui.get('[data-check-id="probe-21"]');
+    expect(updated.hidden).toBe(false);
+    expect(updated.textContent).toContain("4 ms");
+    more.click();
+    expect(updated.hidden).toBe(true);
+
+    const moved = () => ui.get('[data-check-id="probe-22"]');
+    const table = scroll();
+    ui.get("a", moved()).focus();
+    pending.latest = timeout(7);
+    await live.refresh();
+    expect(moved().hidden).toBe(false);
+    expect(document.activeElement).toBe(moved().querySelector("a"));
+    expect(scroll()).toBe(table);
+    expect(scroll().scrollLeft).toBe(47);
+    expect(ui.get('[data-check-id="probe-10"] a')).toBe(first);
+    expect(toggle().textContent).toBe("Show less");
+    toggle().click();
+    expect(document.activeElement).toBe(toggle());
+    expect(moved().hidden).toBe(true);
+    expect(toggle().textContent).toBe("Show more (3 need attention)");
+
+    const removed = failures.splice(0, 3);
+    await live.refresh();
+    expect(ui.main.querySelector(".show-more")).toBeNull();
+    expect(moved().hidden).toBe(false);
+    expect(document.activeElement).toBe(ui.get("#check-search"));
+    failures.unshift(...removed);
+    await live.refresh();
+    expect(toggle().textContent).toBe("Show more (3 need attention)");
+    expect(moved().hidden).toBe(true);
+    toggle().click();
+    expect(moved().hidden).toBe(false);
+  });
+
   it("switches pending checks on Back without replacing server evidence before validation", async () => {
     using ui = createDomHarness("checks", "http://localhost/checks?check=b&q=b");
     const checks = [tcp("a"), tcp("b")];
@@ -253,6 +711,7 @@ describe("Checks dashboard", () => {
     const panel = ui.get(".check-detail");
     expect(panel.querySelector("h2")?.textContent).toBe("First");
     expect(window.location.href).toBe(currentLink.href);
+    expect(currentLink.getAttribute("aria-current")).toBe("true");
     expect(window.location.search).toBe("?group=group%3AWeb&sort=name&check=a");
     expect(document.activeElement).toBe(ui.main.querySelector("[data-vigilo-detail]"));
     const before = [requests.length, history.length];
@@ -267,6 +726,7 @@ describe("Checks dashboard", () => {
     await nextTurn();
     expect(ui.main.querySelector(".check-detail")).toBeNull();
     expect(ui.get<HTMLSelectElement>('[aria-label^="Sort checks"]').value).toBe("name");
+    expect(currentLink.hasAttribute("aria-current")).toBe(false);
   });
 
   it("drops the selection and pending page only when the inventory and both reads confirm removal", async () => {
@@ -394,8 +854,11 @@ describe("Checks dashboard", () => {
     expect(panel().textContent).toContain("Guest App.1 on host");
     expect(panel().textContent).toContain("runner running");
     expect(panel().textContent).toContain("Website Down");
+    dns.name = web.name;
     patch = { services: ["dns", "web"] };
     await live.refresh();
+    expect(ui.get('[data-check="dns"]', panel()).textContent).toBe("Website (dns)");
+    expect(ui.get('[data-check="web"]', panel()).textContent).toBe("Website (web)");
     const selected = document.getSelection()!;
     selected.selectAllChildren(ui.get('[data-check="dns"] + span', panel()));
     expect(selected.toString()).toBe("Down");
@@ -403,6 +866,7 @@ describe("Checks dashboard", () => {
     await live.refresh();
     expect(selected.toString()).toBe("Down");
     expect(panel().querySelector('[data-check="dns"] + span')!.contains(selected.anchorNode)).toBe(true);
+    dns.name = "DNS";
     patch = {};
     await live.refresh();
     expect(panel().querySelector('[data-check="dns"]')).toBeNull();
@@ -573,15 +1037,16 @@ describe("Checks dashboard", () => {
     mismatch = {};
     check = { ...check, latest: null, stale: false };
     history = [{ ...latest, checked_at_ms: now - 1, outcome: "up", reason: null, detail: null,
-      result: { ...result, observed_at_ms: now - 1, run_id: "previous", outcome: "success" } }];
+      result: { ...result, observed_at_ms: now - 1, run_id: "previous", outcome: "success", duration_ms: 62_345 } }];
     await live.refresh();
     const pending = ui.get(".check-detail");
     expect(pending.querySelector(".detail-badges")?.textContent).toContain("Pending");
     expect(pending.querySelector(".check-detail > .detail-grid")?.textContent).not.toContain("Latest check");
     expect(pending.querySelector("tbody")?.textContent).toContain("Up");
+    expect(pending.querySelector("tbody")?.textContent).toContain("1m2.345s");
 
     const skipped: Sample = { ...latest, outcome: "skipped", reason: null, detail: "run 2", checked_at_ms: now + 1,
-      result: { ...result, outcome: "skipped", run_id: "2", observed_at_ms: now + 1 } };
+      result: { ...result, outcome: "skipped", run_id: "2", observed_at_ms: now + 1, duration_ms: 0 } };
     check = { ...check, latest: skipped };
     history = [skipped, ...history];
     await live.refresh();
@@ -589,6 +1054,7 @@ describe("Checks dashboard", () => {
     expect(updated.querySelector(".detail-badges")?.textContent).toContain("Skipped");
     expect(updated.querySelector(".diag-callout")).toBeNull();
     expect(updated.querySelector("tbody")?.textContent).toContain("Skipped");
+    expect(updated.querySelector("tbody")?.textContent).toContain("0 ms");
     expect(updated.querySelector("svg.avail-svg")?.textContent).toContain("100.0% (1 of 1 passed)");
     const failures = ui.get<HTMLButtonElement>('.history-header [data-focus="failures"]', updated);
     failures.click();
@@ -900,7 +1366,7 @@ describe("Checks dashboard", () => {
     for (const latest of [up, down]) {
       check.latest = latest;
       await live.refresh();
-      expect(selection.toString()).toBe("Shared name");
+      expect(selection.toString()).toBe("Shared name (a)");
       expect(link().contains(selection.anchorNode)).toBe(true);
     }
     for (const index of [0, 1, 2, 3]) {

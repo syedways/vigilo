@@ -43,11 +43,48 @@ and agents at one instant. Read `stale` alongside each check’s `latest`. A
 last known success can be out of date. Before the first result, `latest`
 can be null. Omit `view` to include `detail`, `result` and `tls_expires_at_ms`.
 
+Both status views include `resources` when resource or systemd checks are
+configured. Compare `current` (checks with measurements before their report
+deadline) with `total` before using `highest_load_1m` (tasks),
+`least_free_percent` (available filesystem bytes as a share of total bytes)
+or `largest_cgroup_bytes` (service or guest memory). Each uses only current
+readings. An unavailable value or a fraction with a zero denominator is null.
+
 Reads return JSON with `Cache-Control: no-store`. Timestamps are Unix
 milliseconds. Configured checks, sources and agents appear in ascending
 ASCII order, even before first contact. An unconfigured list is empty.
 For one machine, [get the agent](api.ref:api:getAgent) and compare
 `last_contact_ms` with the last report from its source.
+
+## Elapsed availability
+
+Read `availability` on [check details](api.ref:api:getCheck). HTTP and TCP
+probes return `captured_at_ms` and three `windows`, in order of increasing
+`days` (1, 7 and 30). Each rolling window ends at the same capture time.
+A day is exactly 24 hours. Reported checks return `null` for `availability`.
+Use their reporting and success deadlines instead.
+
+Each window divides elapsed time into `up_ms`, `down_ms` and `unknown_ms`.
+Coverage is `up_ms + down_ms`. Vigilo returns `uptime_percent` as
+`100 × up_ms / (up_ms + down_ms)`, or `null` without coverage. For example,
+eight hours up, one hour down and one hour unknown in ten hours of monitoring
+give 88.9% uptime, even if 96 of 100 samples passed. Any earlier unmonitored
+time in the window is also unknown.
+
+- A result applies from the probe start until the next result or its freshness
+  deadline, whichever comes first. The deadline uses twice the interval plus
+  the timeout in force when the probe ran. The last saved result wins a tie.
+- A result from before a window contributes only its overlap. Gaps, the wait
+  for the first result and periods without monitoring count as unknown.
+  A skipped result ends coverage. Silencing notifications leaves coverage intact.
+- A clean stop ends coverage. If Vigilo cannot save the cutoff during
+  shutdown, it exits with an error. After a crash or a failed cutoff write,
+  the last result expires at its original deadline or the next startup,
+  whichever comes first. Restarting with changed settings never extends a
+  previous result.
+- Coverage starts with the first probe recorded after upgrading. Older raw
+  samples lack historical freshness settings. Loading or filtering sample
+  pages has no effect on the windows.
 
 ## Trace an incident
 
@@ -72,6 +109,11 @@ In [history](api.ref:api:getCheckHistory), `result` holds the
 probes and generated deadline failures. A `local_unhealthy` result failed
 its expectation. With `local_unavailable`, the collector couldn't evaluate
 it. A `missing_report` means the deadline passed.
+
+A job's optional `result.duration_ms` measures that run, including failures
+and skips. [Source details](api.ref:api:getSource) exposes the same value as
+`latest.duration_ms`. Omission means unknown. The sample's own `duration_ms`
+measures probe latency and stays zero for reported checks.
 
 Every sample with `outcome: "down"` has a failure `reason`. For `up` and
 `skipped`, `reason` is null. **Checks** excludes skipped jobs from the
@@ -128,6 +170,72 @@ of history and each registered agent. The client follows every history cursor.
 
 <Render file="examples/read-monitoring" />
 
+## Export incident changes
+
+Give your exporter a reader token with the `incidents` scope. Start with
+[`GET /api/v1/incidents/export?limit=100`](api.ref:api:exportIncidents).
+The `transitions` array lists changes in ascending transition ID order,
+including pending changes without an incident ID and recoveries of earlier
+incidents. Use each transition's `id` within this database to deduplicate
+retries. Observation times can tie or arrive out of order.
+
+After the destination accepts a whole page, save `next_after`. Send that
+value as `after` on the next request to read changes with higher IDs. An
+empty page keeps the checkpoint. Poll again later. If a write fails, retry
+from the last saved checkpoint.
+
+Keep a separate checkpoint per server. When restoring a database, resume
+from a matching checkpoint. The endpoint only reads state. Vigilo makes
+no connection to your metrics or logging service.
+
+## Read an alert policy
+
+[Check details](api.ref:api:getCheck) include `alert_policy` when a
+[named policy](/reference/server/#reuse-an-alert-policy) applies. Use
+`name` to identify the rule. Durations are in milliseconds.
+
+| Policy | What to compare |
+| --- | --- |
+| Certificate | `certificate_within_ms` and the remaining life of the earliest certificate in the verified chain. |
+| Job | `success_within_ms` and the age of the last qualifying success. |
+| Agent | `silent_after_ms` and the time since the server received a heartbeat from `agent`. |
+| Measurement | `measurement` from `collector` against a strict `above` or `below` limit, inclusive `clear_at` and required `sustain_ms`. Use [raw reported units](/reference/server/#measurement-thresholds) even when the resource API scales a value. |
+
+A successful HTTPS probe or healthy measurement can still count as a
+failure for [incident state](api.ref:api:getCheckIncident). Look for
+`certificate_expiring`, `certificate_unverified`, `measurement_threshold`
+or `measurement_missing` there. [History](api.ref:api:getCheckHistory)
+retains the original outcome. A certificate alert leaves elapsed HTTP
+uptime unchanged.
+
+A check with `kind: "agent"` evaluates contact on the server and records
+a timeout for a missed heartbeat. Its results are separate from reports
+submitted by a source. Both agent and reported checks return null for
+`availability`. Use their contact, reporting or success deadlines.
+
+### Interpret policy timing
+
+For a named job age policy, [check details](api.ref:api:getCheck) also
+include `job_timing`. Subtract `last_success_at_ms` from `captured_at_ms`
+to get the age of the success used for the current deadline. A failure at
+the same timestamp disqualifies a success. If no success qualifies,
+`last_success_at_ms` is null and the success deadline starts at registration.
+
+Compare `success_due_at_ms` and, when set, `report_due_at_ms` with
+`captured_at_ms`. Each deadline is overdue at or after its due time.
+A late report can move the deadline without resolving an incident. Read
+`job_timing` for the current deadline and [incident state](api.ref:api:getCheckIncident)
+for recovery. Individual history rows cannot establish either.
+
+For an agent, subtract its `last_contact_ms` from `captured_at_ms` in
+the same [status snapshot](api.ref:api:getStatus). A null contact means
+the server has never seen the agent. Historical contact checks record
+whether the agent met its deadline at each evaluation.
+
+For a certificate, subtract `checked_at_ms` from `tls_expires_at_ms` in
+the same [history sample](api.ref:api:getCheckHistory) to get its lead
+time at that check. A missing expiry gives no lead time.
+
 ## Errors
 
 Read `error.code` to decide how to respond. For example, an unknown
@@ -165,3 +273,69 @@ flag. Linking checks leaves thresholds and notification dependencies unchanged.
 before the first report. A delayed delivery or agent heartbeat cannot
 refresh it. Runner state says nothing about guest disk space or application
 health. Inspect the service's own `latest` result for HTTP or TCP evidence.
+
+## Resource measurements
+
+With the `monitoring` scope, [list resources](api.ref:api:listResources)
+to find a check ID and its latest readings. Use `source` and `id` together
+to identify the resource. The display name and group can change.
+
+Read `scope` to see what the check measures. A `guest` measures its runner
+on the host. To check whether an application inside the guest is reachable,
+follow the check IDs in `services` and inspect those probes separately.
+
+The `service` scope includes other systemd services and timers. Only loaded
+services can report cgroup counters. An active timer can have a recent
+`observed_at_ms` and an empty `measurements` list.
+
+### Read a history window
+
+For [resource history](api.ref:api:getResourceHistory), replace `{id}` in
+`GET /api/v1/resources/{id}` with the check ID. Set `window` to choose
+the interval and resolution.
+
+| Window | Bucket size | Points |
+| --- | --- | ---: |
+| `1h` | 1 minute | 60 |
+| `24h` (default) | 5 minutes | 288 |
+| `7d` | 1 hour | 168 |
+
+Read `observed_at_ms` and each series' `values` from oldest to newest.
+Each bucket excludes its start and includes its end. For bucket `i`,
+counting from zero, the end is `start_at_ms + (i + 1) * step_ms`. The last
+bucket ends at `captured_at_ms`. Vigilo uses the last observation in each
+bucket, ordered by completion time on the source and then by insertion ID.
+For individual observations, use [check history](api.ref:api:getCheckHistory).
+
+A `null` timestamp means no observation landed in that bucket. A `null`
+value means the measurement or rate was unavailable. An absent series has
+no usable values in the window. Leave gaps empty. The minimum, maximum,
+mean and count describe only the displayed values that aren't `null`.
+
+### Interpret units and rates
+
+Each measurement names its unit. For example, `cpu_usage_ms` counts CPU
+milliseconds across all cores. `cpu_cores` divides the change by elapsed
+wall-clock milliseconds, so two busy cores can report `2`. Memory is a
+gauge in bytes. For `read_only`, `1` means true and `0` means false.
+
+Rates use the preceding retained observation, even if both samples landed
+in the same bucket. A counter reset, a change of identity, identical
+timestamps, missing evidence or a gap at least as long as the reporting
+deadline makes the rate unavailable.
+
+For current readings, check `observed_at_ms` and `stale`. The resource
+list selects the same latest observation as **Sources**, where a failure
+wins a tie. If the server clock moves backward and that observation is
+later than `captured_at_ms`, **Sources** still shows it. The resource list
+returns a null timestamp and no measurements until the clock catches up.
+
+A stale reading can remain visible after its raw history expires.
+Removing and re-enabling the check clears the current reading until the
+collector reports again.
+
+A current rate requires two observations from the current registration,
+both newer than the last missed deadline. A delayed batch can still supply
+a historical rate across that deadline. After upgrading from a version
+without resource history, wait for two new observations before relying
+on current rates. Older reports still contribute to historical rates.

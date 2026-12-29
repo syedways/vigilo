@@ -1,0 +1,164 @@
+import "go:context"
+import "go:database/sql"
+import "go:net/http"
+import "go:net/url"
+import "go:strconv"
+import "go:strings"
+import "go:time"
+
+const RESOURCES_CONTENT = "{{define \"content\"}}
+<h1>Resources</h1>
+<div data-vigilo-resources>
+{{if .Selected}}
+  <section class='check-detail' data-owner='detail:{{.Selected}}'>
+    <div class='history-header'>
+      <h2 id='resource-heading' tabindex='-1'>History for {{.Selected}}</h2>
+      <a href='/resources' data-focus='close-resource'>All resources</a>
+    </div>
+    <p><a data-focus='resource-check' href='/checks?check={{.Selected}}'>Check diagnostics</a> · <a data-focus='resource-sources' href='/sources'>Sources</a></p>
+    <p>Window {{.Window}} · through {{template \"stamp\" .Captured}}</p>
+    <p><a data-focus='window:1h' href='/resources?resource={{.Selected}}&amp;window=1h'>1 hour</a> · <a data-focus='window:24h' href='/resources?resource={{.Selected}}&amp;window=24h'>24 hours</a> · <a data-focus='window:7d' href='/resources?resource={{.Selected}}&amp;window=7d'>7 days</a></p>
+    {{if .Series}}
+    <div class='table-scroll' data-focus='resource-history' tabindex='0'>
+      <table>
+        <thead><tr><th scope='col'>Measurement</th><th scope='col'>Unit</th><th scope='col'>Minimum</th><th scope='col'>Mean</th><th scope='col'>Maximum</th><th scope='col'>Readings</th></tr></thead>
+        <tbody>{{range .Series}}<tr><th scope='row'>{{.Metric}}</th><td>{{.Unit}}</td><td>{{.Minimum}}</td><td>{{.Mean}}</td><td>{{.Maximum}}</td><td>{{.Count}} / {{$.Buckets}}</td></tr>{{end}}</tbody>
+      </table>
+    </div>
+    <p>Each bucket contributes its last reading. Gaps are excluded.</p>
+    {{else}}<p>No measurements in this window.</p>{{end}}
+  </section>
+{{end}}
+{{if .Rows}}
+  <div class='table-scroll' tabindex='0' data-focus='resource-list'>
+    <table>
+      <thead><tr><th scope='col'>Resource</th><th scope='col'>Source</th><th scope='col'>Scope</th><th scope='col'>Observed</th><th scope='col'>Readings</th></tr></thead>
+      <tbody>{{range .Rows}}
+        <tr data-owner='resource:{{.Id}}'>
+          <th scope='row'><a data-focus='open:{{.Id}}' href='/resources?resource={{.Id}}'>{{.Name}}</a>{{if ne .Name .Id}}<small>{{.Id}}</small>{{end}}</th>
+          <td data-label='Source'>{{.Source}}</td>
+          <td data-label='Scope'>{{.Scope}}{{if .Guest}} · {{.Guest}}{{end}}{{range .Services}}<div><a data-focus='row-service:{{.}}' href='/checks?check={{.}}'>{{.}}</a></div>{{end}}</td>
+          <td data-label='Observed'>{{.Status}}{{if .Observed}}<br>{{template \"stamp\" .Observed}}{{end}}</td>
+          <td>{{range .Readings}}<div>{{.}}</div>{{else}}&mdash;{{end}}</td>
+        </tr>
+      {{end}}</tbody>
+    </table>
+  </div>
+{{else}}<p>No resources configured.</p>{{end}}
+</div>
+{{end}}"
+
+pub struct ResourceRow {
+  pub id: string,
+  pub name: string,
+  pub source: string,
+  pub scope: string,
+  pub guest: string,
+  pub services: Slice<string>,
+  pub status: string,
+  pub observed: string,
+  pub readings: Slice<string>,
+}
+
+pub struct ResourcePage {
+  pub title: string,
+  pub rows: Slice<ResourceRow>,
+  pub selected: string,
+  pub captured: string,
+  pub window: string,
+  pub series: Slice<ResourceSeries>,
+  pub buckets: int,
+}
+
+fn resource_row(info: ResourceInfo) -> ResourceRow {
+  let status = if info.observed_at_ms.is_none() {
+    "No reading"
+  } else if info.stale {
+    "Stale"
+  } else if info.measurements.is_empty() { "Unavailable" } else { "Current" }
+  let readings = info.measurements.map(|m| {
+    if m.unit == "boolean" {
+      if m.value == 0.0 { "Read-write" } else { "Read-only" }
+    } else {
+      let name = strings.ReplaceAll(m.metric, "_", " ")
+      let value = strconv.FormatFloat(m.value, 'f' as byte, -1, 64)
+      let unit = strings.ReplaceAll(m.unit, "_", " ")
+      f"{name} · {value} {unit}"
+    }
+  })
+  ResourceRow {
+    id: info.id,
+    name: info.name,
+    source: info.source,
+    scope: info.scope,
+    guest: info.guest.unwrap_or(""),
+    services: info.services,
+    status,
+    observed: info.observed_at_ms.map_or("", format_utc_timestamp),
+    readings,
+  }
+}
+
+fn resources_page(
+  history: Option<History>,
+  ctx: context.Context,
+  params: url.Values,
+  clock: fn() -> time.Time,
+) -> Result<ResourcePage, ApiError> {
+  let selected = params.Get("resource")
+  let page = ResourcePage { title: "Resources", selected, .. }
+  if selected == "" {
+    let list = resource_list(history, ctx, clock).map_err(storage_unavailable)?
+    return Ok(ResourcePage { rows: list.resources.map(resource_row), ..page })
+  }
+  let requested = params.Get("window")
+  let window = if requested == "" { "24h" } else { requested }
+  let choice = resource_window(f"window={url.QueryEscape(window)}")?
+  let h = history.ok_or(ApiError.Missing)?
+  // keep delayed reports from changing the chart after reading the inventory.
+  let options = sql.TxOptions { ReadOnly: true, .. }
+  let mut tx = h.db.BeginTx(ctx, Some(&options)).map_err(storage_unavailable)?
+  defer tx.Rollback()
+  let records = Records { db: tx, checks: h.checks }
+  let list = resource_inventory(records, h.check_ids, ctx, clock).map_err(
+    storage_unavailable,
+  )?
+  let data = resource_history(
+    records,
+    ctx,
+    selected,
+    choice,
+    list.captured_at_ms,
+  )?
+  Ok(
+    ResourcePage {
+      rows: list.resources.map(resource_row),
+      captured: format_utc_timestamp(list.captured_at_ms),
+      window,
+      series: data.series,
+      buckets: data.observed_at_ms.length(),
+      ..page,
+    },
+  )
+}
+
+fn serve_resources(
+  handler: Handler,
+  response: http.ResponseWriter,
+  request: Ref<http.Request>,
+  params: url.Values,
+) {
+  let data = resources_page(
+    handler.history,
+    request.Context(),
+    params,
+    time.Now,
+  )
+  match data {
+    Ok(page) => render_page(handler.resources_page, response, page),
+    Err(reason) => {
+      let (status, _, message) = error_details(reason)
+      http.Error(response, message, status)
+    },
+  }
+}

@@ -1,0 +1,303 @@
+import "go:errors"
+import "go:reflect"
+import "go:strings"
+import "go:time"
+
+import "agent"
+import "storage"
+
+#[json]
+struct AlertSettings {
+  name: string,
+  #[json(omitempty)]
+  certificate_within_ms: Option<int64>,
+  #[json(omitempty)]
+  success_within_ms: Option<int64>,
+  #[json(omitempty)]
+  agent: string,
+  #[json(omitempty)]
+  silent_after_ms: Option<int64>,
+  #[json(omitempty)]
+  collector: string,
+  #[json(omitempty)]
+  measurement: string,
+  #[json(omitempty)]
+  below: Option<int64>,
+  #[json(omitempty)]
+  above: Option<int64>,
+  #[json(omitempty)]
+  clear_at: Option<int64>,
+  #[json(omitempty)]
+  sustain_ms: Option<int64>,
+}
+
+#[json]
+struct JobTiming {
+  captured_at_ms: int64,
+  last_success_at_ms: Option<int64>,
+  success_due_at_ms: int64,
+  report_due_at_ms: Option<int64>,
+}
+
+fn job_timing(
+  policy: Option<Ref<storage.AlertPolicy>>,
+  freshness: storage.Freshness,
+  last_success_at_ms: Option<int64>,
+  captured_at_ms: int64,
+) -> Option<JobTiming> {
+  let storage.AlertCondition.JobAge(_) = policy?.condition else {
+    return None
+  }
+  Some(
+    JobTiming {
+      captured_at_ms,
+      last_success_at_ms,
+      success_due_at_ms: freshness.success_due_at_ms?,
+      report_due_at_ms: freshness.report_due_at_ms,
+    },
+  )
+}
+
+fn alert_settings(check: Check) -> Option<AlertSettings> {
+  let policy = check.alert?
+  let name = policy.name
+  let settings = match (policy.condition, check.probe) {
+    (storage.AlertCondition.Certificate(ms), _) => AlertSettings {
+      name,
+      certificate_within_ms: Some(ms),
+      ..,
+    },
+    (storage.AlertCondition.JobAge(age), _) => AlertSettings {
+      name,
+      success_within_ms: Some(age.Milliseconds()),
+      ..,
+    },
+    (
+      storage.AlertCondition.Silence(silence),
+      Probe.Contact { name: agent_name, .. },
+    ) => AlertSettings {
+      name,
+      agent: agent_name,
+      silent_after_ms: Some(silence.Milliseconds()),
+      ..,
+    },
+    (storage.AlertCondition.Measurement(rule), Probe.Reported { collector, .. }) => {
+      let (above, below) = if rule.above {
+        (Some(rule.limit), None)
+      } else {
+        (None, Some(rule.limit))
+      }
+      AlertSettings {
+        name,
+        collector,
+        measurement: rule.measurement,
+        above,
+        below,
+        clear_at: Some(rule.clear_at),
+        sustain_ms: Some(rule.sustain_ms),
+        ..,
+      }
+    },
+    _ => return None,
+  }
+  Some(settings)
+}
+
+fn fixed_checks(checks: Map<string, Check>) -> Map<string, Check> {
+  let mut active = Map.new<string, Check>()
+  for (id, check) in checks {
+    if check.alert.is_some() || check_kind(check) == ProbeKind.Reported {
+      active[id] = check
+    }
+  }
+  active
+}
+
+fn same_fixed_checks(
+  initial: Map<string, Check>,
+  next: Map<string, Check>,
+) -> bool {
+  reflect.DeepEqual(fixed_checks(initial), fixed_checks(next))
+}
+
+pub struct AlertSpec {
+  pub certificate_within: Option<string>,
+  pub success_within: Option<string>,
+  pub silent_after: Option<string>,
+  pub measurement: Option<string>,
+  pub below: Option<int64>,
+  pub above: Option<int64>,
+  pub clear_at: Option<int64>,
+  pub sustain: Option<string>,
+}
+
+pub fn parse_alert(
+  name: string,
+  spec: AlertSpec,
+) -> Result<Ref<storage.AlertPolicy>, error> {
+  if !valid_identity(name) || name.length() > MAX_NAME_BYTES {
+    return Err(errors.New("invalid alert policy name"))
+  }
+  let duration = DurationRule { minimum: time.Second, .. }
+  let condition = match (
+    spec.certificate_within,
+    spec.success_within,
+    spec.silent_after,
+    spec.measurement,
+  ) {
+    (Some(raw), None, None, None) => storage.AlertCondition.Certificate(
+      duration.parse(Some(raw), "certificate_within")?.Milliseconds(),
+    ),
+    (None, Some(raw), None, None) => storage.AlertCondition.JobAge(
+      duration.parse(Some(raw), "success_within")?,
+    ),
+    (None, None, Some(raw), None) => storage.AlertCondition.Silence(
+      duration.parse(Some(raw), "silent_after")?,
+    ),
+    (None, None, None, Some(measurement)) => storage.AlertCondition.Measurement(
+      parse_threshold_rule(measurement, spec)?,
+    ),
+    _ => return Err(errors.New(
+      "choose one of certificate_within, success_within, silent_after or measurement",
+    )),
+  }
+  if spec.measurement.is_none() && (spec.below.is_some() || spec.above.is_some() ||
+  spec.clear_at.is_some() ||
+  spec.sustain.is_some()) {
+    return Err(errors.New("threshold settings require a measurement"))
+  }
+  let policy = storage.AlertPolicy { name, condition }
+  Ok(&policy)
+}
+
+fn parse_threshold_rule(
+  measurement: string,
+  spec: AlertSpec,
+) -> Result<storage.Threshold, error> {
+  if agent.gauge_collector(measurement).is_none() {
+    return Err(errors.New("expected a supported gauge measurement"))
+  }
+  let (above, limit) = match (spec.below, spec.above) {
+    (Some(value), None) => (false, value),
+    (None, Some(value)) => (true, value),
+    _ => return Err(errors.New(
+      "measurement requires exactly one of below or above",
+    )),
+  }
+  let clear_at = spec.clear_at.unwrap_or(limit)
+  if !agent.valid_resource_value(measurement, limit) || !agent.valid_resource_value(
+    measurement,
+    clear_at,
+  ) {
+    return Err(errors.New(
+      "measurement threshold is outside its supported range",
+    ))
+  }
+  if (above && clear_at > limit) || (!above && clear_at < limit) {
+    return Err(errors.New(
+      "clear_at must be on the healthy side of the threshold",
+    ))
+  }
+  let sustain = DurationRule { .. }.parse(spec.sustain, "sustain")?
+  if sustain % time.Millisecond != 0 {
+    return Err(errors.New("sustain must be a whole number of milliseconds"))
+  }
+  Ok(
+    storage.Threshold {
+      measurement,
+      above,
+      limit,
+      clear_at,
+      sustain_ms: sustain.Milliseconds(),
+    },
+  )
+}
+
+fn parse_check_target(
+  spec: CheckSpec,
+  interval: time.Duration,
+) -> Result<(Probe, time.Duration), error> {
+  let condition = spec.alert.map(|rule| rule.condition)
+  let is_reported = spec.kind == Some("reported")
+  let is_contact = spec.kind == Some("agent")
+  if !is_contact && spec.agent.is_some() {
+    return Err(errors.New("only agent checks accept agent"))
+  }
+  if !is_reported && (spec.collector.is_some() || spec.source.is_some() ||
+  spec.report_within.is_some() ||
+  spec.success_within.is_some()) {
+    return Err(errors.New(
+      "only reported checks accept source, collector and freshness settings",
+    ))
+  }
+  if is_reported || is_contact {
+    if spec.address.is_some() || spec.url.is_some() || spec.timeout.is_some() || spec.expected_status.is_some() || spec.follow_redirects.is_some() {
+      return Err(errors.New(
+        "reported and agent checks do not accept probe settings",
+      ))
+    }
+    if is_contact {
+      let Some(name) = spec.agent else {
+        return Err(errors.New("agent check requires agent"))
+      }
+      agent.validate_name(name)?
+      let Some(storage.AlertCondition.Silence(silent_after)) = condition else {
+        return Err(errors.New(
+          "agent check requires a silent_after alert policy",
+        ))
+      }
+      if silent_after < interval {
+        return Err(errors.New(
+          "silent_after must be at least the check interval",
+        ))
+      }
+      return Ok((Probe.Contact { name, silent_after }, 0 as time.Duration))
+    }
+    let success_ms = match condition {
+      Some(storage.AlertCondition.JobAge(age)) => {
+        if spec.collector.is_some() || spec.success_within.is_some() {
+          return Err(errors.New(
+            "a success_within alert requires a job without an inline success_within",
+          ))
+        }
+        if age < interval {
+          return Err(errors.New(
+            "success_within must be at least the check interval",
+          ))
+        }
+        Some(age.Milliseconds())
+      },
+      Some(storage.AlertCondition.Measurement(threshold)) => {
+        if agent.gauge_collector(threshold.measurement) != spec.collector {
+          return Err(errors.New(
+            "measurement does not match the configured collector",
+          ))
+        }
+        None
+      },
+      Some(_) => return Err(errors.New(
+        "reported check needs a job age or measurement alert policy",
+      )),
+      None => None,
+    }
+    return Ok((parse_reported(spec, interval, success_ms)?, 0 as time.Duration))
+  }
+  let timeout_rule = DurationRule {
+    fallback: 5 * time.Second,
+    minimum: time.Millisecond,
+    ..,
+  }
+  let timeout = timeout_rule.parse(spec.timeout, "timeout")?
+  let probe = parse_probe(spec)?
+  match (condition, probe) {
+    (Some(storage.AlertCondition.Certificate(_)), Probe.Http { url, .. }) if strings.HasPrefix(
+      url,
+      "https://",
+    ) => (),
+    (None, _) => (),
+    _ => return Err(errors.New(
+      "only HTTPS checks accept a certificate alert policy",
+    )),
+  }
+  Ok((probe, timeout))
+}

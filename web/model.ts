@@ -4,7 +4,17 @@ type SampleSummary = { source: string; checked_at_ms: number; duration_ms: numbe
   { outcome: "skipped" | "up"; reason: null } | { outcome: "down"; reason: FailureReason }
 );
 
-const collectors = ["systemd", "file", "mount", "script"] as const;
+const collectors = [
+  "systemd",
+  "file",
+  "mount",
+  "script",
+  "host",
+  "disk",
+  "network",
+  "filesystem",
+  "temperature",
+] as const;
 export type Collector = (typeof collectors)[number];
 type ReportResult = { run_id: string; observed_at_ms: number; collector?: Collector };
 export type Sample = SampleSummary & { tls_expires_at_ms: number | null; detail: string | null; result: Report | null };
@@ -12,7 +22,7 @@ export type Sample = SampleSummary & { tls_expires_at_ms: number | null; detail:
 export interface CheckInfo<T = SampleSummary> {
   id: string;
   name: string;
-  kind: "http" | "tcp" | "reported";
+  kind: "http" | "tcp" | "reported" | "agent";
   group: string | null;
   link: string | null;
   stale: boolean;
@@ -30,7 +40,38 @@ interface GuestInfo {
   observed_at_ms: number | null;
 }
 
+const availabilityDays = [1, 7, 30] as const;
+
+export interface Availability {
+  captured_at_ms: number;
+  windows: {
+    days: (typeof availabilityDays)[number];
+    up_ms: number;
+    down_ms: number;
+    unknown_ms: number;
+    uptime_percent: number | null;
+  }[];
+}
+
+type AlertPolicy = { name: string } & (
+  | { certificate_within_ms: number }
+  | { success_within_ms: number }
+  | { agent: string; silent_after_ms: number }
+  | ({ measurement: Gauge; collector: Collector; clear_at: number; sustain_ms: number } & (
+      { below: number } | { above: number }
+    ))
+);
+
+export type ContactTiming = { captured_at_ms: number; last_contact_ms: number | null };
+
 export type CheckDetail = CheckInfo<Sample> & {
+  job_timing?: {
+    captured_at_ms: number;
+    last_success_at_ms: number | null;
+    success_due_at_ms: number;
+    report_due_at_ms: number | null;
+  };
+  alert_policy?: AlertPolicy;
   guest: GuestInfo | null;
   source: string;
   interval_ms: number;
@@ -42,8 +83,9 @@ export type CheckDetail = CheckInfo<Sample> & {
   reminder_interval_ms: number | null;
   depends_on: string[];
 } & (
-    | { kind: "http"; expected_status: number[] | null; follow_redirects: boolean }
-    | { kind: "tcp" | "reported"; expected_status: null; follow_redirects: null }
+    | { kind: "http"; availability: Availability; expected_status: number[] | null; follow_redirects: boolean }
+    | { kind: "tcp"; availability: Availability; expected_status: null; follow_redirects: null }
+    | { kind: "reported" | "agent"; availability: null; expected_status: null; follow_redirects: null }
   );
 
 export interface ServerInfo {
@@ -64,7 +106,16 @@ export interface HistoryPage {
   next_cursor: string | null;
 }
 
+export interface ResourceSummary {
+  total: number;
+  current: number;
+  highest_load_1m: number | null;
+  least_free_percent: number | null;
+  largest_cgroup_bytes: number | null;
+}
+
 export interface StatusSnapshot {
+  resources?: ResourceSummary;
   captured_at_ms: number;
   server: ServerInfo;
   checks: CheckInfo[];
@@ -89,12 +140,16 @@ export function checkGroup(check: CheckInfo): StatusGroup {
   return check.latest.outcome === "up" ? "up" : "attention";
 }
 
-export function probeDuration(sample?: SampleSummary | null): string | null {
-  return sample?.source === "server" ? `${sample.duration_ms} ms` : null;
+export function isProbe(kind: CheckInfo["kind"]) {
+  return kind === "http" || kind === "tcp";
+}
+
+export function probeDuration(kind: CheckInfo["kind"], sample: SampleSummary | null): string | null {
+  return sample && isProbe(kind) ? `${sample.duration_ms} ms` : null;
 }
 
 export function kindLabel(kind: string): string {
-  return kind.toUpperCase();
+  return kind === "agent" ? "Agent" : kind.toUpperCase();
 }
 
 export function outcomeLabel(sample?: SampleSummary | null): string {
@@ -115,6 +170,8 @@ export function checkOutcomeTone(check: CheckInfo): Tone {
 }
 
 const REPORTED_REASONS = {
+  measurement_threshold: "Measurement threshold",
+  measurement_missing: "Measurement unavailable",
   local_unavailable: "Collector unavailable",
   local_unhealthy: "Local check failed",
   job_failed: "Job failed",
@@ -126,6 +183,8 @@ const REASON_LABELS = {
   ...REPORTED_REASONS,
   dns: "DNS",
   connect: "Connection failed",
+  certificate_expiring: "Certificate expiring",
+  certificate_unverified: "Certificate unverified",
   tls: "TLS",
   timeout: "Timed out",
   unexpected_response: "Unexpected response",
@@ -218,11 +277,15 @@ function duration(value: unknown): value is number {
   return nonnegative(value) && value <= 9_223_372_036_854;
 }
 
-export function timestamp(value: unknown): value is number {
-  return typeof value === "number" && Number.isInteger(value) && Math.abs(value) <= 8.64e15;
+function integer(value: unknown): value is number {
+  return typeof value === "number" && Number.isInteger(value);
 }
 
-export function isFailure(source: string, reason: unknown, status: unknown) {
+export function timestamp(value: unknown): value is number {
+  return integer(value) && Math.abs(value) <= 8.64e15;
+}
+
+export function isFailure(source: string, reason: unknown, status: unknown): reason is FailureReason {
   return (
     isReason(reason) &&
     Object.hasOwn(REPORTED_REASONS, reason) === (source !== "server") &&
@@ -238,7 +301,9 @@ function isSummary(value: unknown): value is SampleSummary {
     if (duration_ms !== 0 || (value.checked_at_ms <= 0 && reason !== "missing_report" && reason !== "stale_success"))
       return false;
   } else if (!duration(duration_ms)) return false;
-  if (outcome === "down") return isFailure(value.source, reason, status_code);
+  // alert failures belong to incident state only.
+  if (outcome === "down")
+    return isFailure(value.source, reason, status_code) && !/^(certificate|measurement)_/.test(reason);
   return (
     reason === null &&
     (outcome === "up" || (reported && outcome === "skipped")) &&
@@ -247,10 +312,10 @@ function isSummary(value: unknown): value is SampleSummary {
 }
 
 const reportFields = ["check", "source", "run_id", "observed_at_ms", "outcome"];
-const jobFields = [...reportFields, "stage", "exit_status"];
+const jobFields = [...reportFields, "stage", "exit_status", "duration_ms"];
 const localFields = [...reportFields, "collector", "reason", "evidence"];
 
-function onlyFields(value: Record<string, unknown>, fields: string[]) {
+function onlyFields(value: Record<string, unknown>, fields: readonly string[]) {
   return Object.keys(value).every((key) => fields.includes(key));
 }
 
@@ -286,13 +351,19 @@ function isSample(value: unknown, id: string): value is Sample {
 }
 
 export type Report = ReportResult & { source: string; check: string } & (
-    | { collector?: undefined; outcome: "success" | "failure" | "skipped"; stage?: string; exit_status?: number }
+    | {
+        collector?: undefined;
+        outcome: "success" | "failure" | "skipped";
+        stage?: string;
+        exit_status?: number;
+        duration_ms?: number;
+      }
     | { collector: "script"; evidence: null; reason: string; outcome: "healthy" | "unhealthy" | "unavailable" }
     | {
         collector: Exclude<Collector, "script">;
         outcome: "healthy" | "unhealthy" | "unavailable";
         reason: string;
-        evidence: Record<string, string | number> | null;
+        evidence: Record<string, string | number | boolean> | null;
       }
   );
 
@@ -313,11 +384,12 @@ export function isReport(result: unknown, source: string, id: string): result is
     return false;
   const { outcome, collector, reason: cause, evidence } = result;
   if (collector === undefined) {
-    const { stage, exit_status } = result;
+    const { stage, exit_status, duration_ms } = result;
     if (
       !onlyFields(result, jobFields) ||
       (stage !== undefined && (!identity(stage) || stage.length > 64)) ||
-      (exit_status !== undefined && (!nonnegative(exit_status) || exit_status > 255))
+      (exit_status !== undefined && (!nonnegative(exit_status) || exit_status > 255)) ||
+      (duration_ms !== undefined && !duration(duration_ms))
     )
       return false;
     return outcome === "success" || outcome === "failure" || outcome === "skipped";
@@ -335,6 +407,85 @@ export function isReport(result: unknown, source: string, id: string): result is
   if (outcome !== "healthy" && outcome !== "unhealthy") return false;
   if (collector === "script") return evidence === null && cause === (outcome === "healthy" ? "passed" : "failed");
   return record(evidence) && matchesEvidence(collector, outcome === "healthy", cause, evidence, result.observed_at_ms);
+}
+
+const filesystemOptions = [
+  "total_inodes",
+  "available_inodes",
+  "quota_used_bytes",
+  "quota_limit_bytes",
+  "read_only",
+] as const;
+const resources = {
+  host: ["memory_total_bytes", "memory_available_bytes", "load_1_milli", "load_5_milli", "load_15_milli"],
+  disk: ["read_bytes", "write_bytes"],
+  network: ["received_bytes", "transmitted_bytes"],
+  filesystem: ["total_bytes", "available_bytes"],
+  temperature: ["temperature_millicelsius"],
+} as const;
+
+const pressureGauge = "memory_pressure_milli_percent";
+const memoryGauge = "memory_current_bytes";
+export type Gauge =
+  | (typeof resources)["host" | "temperature" | "filesystem"][number]
+  | (typeof filesystemOptions)[number]
+  | typeof pressureGauge
+  | typeof memoryGauge;
+
+export function isGauge(collector: Collector, name: string): name is Gauge {
+  const matches = (fields: readonly string[]) => fields.includes(name);
+  switch (collector) {
+    case "systemd":
+      return name === memoryGauge;
+    case "host":
+      return matches(resources.host) || name === pressureGauge;
+    case "filesystem":
+      return matches(resources.filesystem) || matches(filesystemOptions);
+    case "temperature":
+      return matches(resources.temperature);
+    case "disk":
+    case "network":
+    case "script":
+    case "file":
+    case "mount":
+      return false;
+  }
+}
+
+const epoch = (value: unknown) => typeof value === "string" && /^[0-9a-f]{32}$/.test(value);
+
+function validResourceValue(name: string, value: unknown): value is number {
+  if (name === "temperature_millicelsius") return integer(value) && value >= -273150 && value <= 1000000;
+  if (!nonnegative(value)) return false;
+  if (name === "read_only") return value <= 1;
+  return name !== pressureGauge || value <= 100000;
+}
+
+function matchesResource(kind: keyof typeof resources, data: Record<string, unknown>): boolean {
+  const required = kind === "host" ? ["cpu_busy_ticks", "cpu_total_ticks", ...resources.host] : resources[kind];
+  if (!required.every((name) => validResourceValue(name, data[name]))) return false;
+  if (kind === "temperature") return onlyFields(data, required);
+  if (kind === "filesystem") {
+    const { total_inodes, available_inodes, quota_used_bytes, quota_limit_bytes, read_only } = data;
+    return (
+      onlyFields(data, [...required, ...filesystemOptions]) &&
+      typeof read_only === "boolean" &&
+      Number(data.available_bytes) <= Number(data.total_bytes) &&
+      ((total_inodes === undefined && available_inodes === undefined) ||
+        (nonnegative(total_inodes) && nonnegative(available_inodes) && available_inodes <= total_inodes)) &&
+      (quota_used_bytes === undefined || nonnegative(quota_used_bytes)) &&
+      (quota_limit_bytes === undefined || (quota_used_bytes !== undefined && nonnegative(quota_limit_bytes)))
+    );
+  }
+  if (!epoch(data.epoch)) return false;
+  if (kind !== "host") return onlyFields(data, [...required, "epoch"]);
+  const pressure = data.memory_pressure_milli_percent;
+  return (
+    onlyFields(data, [...required, "epoch", pressureGauge]) &&
+    Number(data.cpu_busy_ticks) <= Number(data.cpu_total_ticks) &&
+    Number(data.memory_available_bytes) <= Number(data.memory_total_bytes) &&
+    (pressure === undefined || validResourceValue(pressureGauge, pressure))
+  );
 }
 
 function matchesUnit(healthy: boolean, cause: string, unit: Record<string, unknown>) {
@@ -361,13 +512,14 @@ function matchesUnit(healthy: boolean, cause: string, unit: Record<string, unkno
         "service_type",
         "start_monotonic_us",
         "cpu_usage_ms",
-        "memory_current_bytes",
+        "epoch",
+        memoryGauge,
       ]) ||
+      (unit.epoch !== undefined && (unit.cpu_usage_ms === undefined || !epoch(unit.epoch))) ||
       [unit.cpu_usage_ms, unit.memory_current_bytes].some((value) => value !== undefined && !nonnegative(value)) ||
       !identity(service_type) ||
       !/^(simple|forking|oneshot|dbus|notify|notify-reload|idle|exec)$/.test(service_type) ||
-      typeof start_monotonic_us !== "number" ||
-      !Number.isInteger(start_monotonic_us) ||
+      !integer(start_monotonic_us) ||
       start_monotonic_us < 0 ||
       start_monotonic_us > 2 ** 64 ||
       !/^(success|resources|start-limit-hit|protocol|timeout|exit-code|signal|core-dump|watchdog|oom-kill|exec-condition)$/.test(
@@ -399,28 +551,25 @@ function matchesEvidence(
   at: number,
 ) {
   const { stage, modified_at_ms } = evidence;
-  switch (collector) {
-    case "systemd":
-      return matchesUnit(healthy, cause, evidence);
-    case "file":
-      return (
-        onlyFields(evidence, ["stage", "modified_at_ms"]) &&
-        stage === "file" &&
-        (healthy ? /^(present|absent)$/ : /^(missing|stale|unexpected_entry|wrong_type|unsafe_path)$/).test(cause) &&
-        (cause === "present" || cause === "stale"
-          ? typeof modified_at_ms === "number" &&
-            Number.isInteger(modified_at_ms) &&
-            Math.abs(modified_at_ms) <= 2 ** 63 &&
-            (cause !== "stale" || modified_at_ms <= at)
-          : modified_at_ms === undefined)
-      );
-    case "mount":
-      if (!onlyFields(evidence, ["stage"])) return false;
-      if (healthy) return stage === "mount" && cause === "mounted";
-      if (stage === "access") return cause === "not_writable";
-      if (/^(missing|wrong_type|unsafe_path)$/.test(cause)) return stage === "mount" || stage === "sentinel";
-      return stage === "mount" && /^(not_mounted|wrong_source|wrong_fs_type)$/.test(cause);
+  if (collector === "systemd") return matchesUnit(healthy, cause, evidence);
+  if (collector === "file") {
+    return (
+      onlyFields(evidence, ["stage", "modified_at_ms"]) &&
+      stage === "file" &&
+      (healthy ? /^(present|absent)$/ : /^(missing|stale|unexpected_entry|wrong_type|unsafe_path)$/).test(cause) &&
+      (cause === "present" || cause === "stale"
+        ? integer(modified_at_ms) && Math.abs(modified_at_ms) <= 2 ** 63 && (cause !== "stale" || modified_at_ms <= at)
+        : modified_at_ms === undefined)
+    );
   }
+  if (collector === "mount") {
+    if (!onlyFields(evidence, ["stage"])) return false;
+    if (healthy) return stage === "mount" && cause === "mounted";
+    if (stage === "access") return cause === "not_writable";
+    if (/^(missing|wrong_type|unsafe_path)$/.test(cause)) return stage === "mount" || stage === "sentinel";
+    return stage === "mount" && /^(not_mounted|wrong_source|wrong_fs_type)$/.test(cause);
+  }
+  return healthy && cause === "measured" && matchesResource(collector, evidence);
 }
 
 // undefined means a new ID. null means a reported check awaiting its first source.
@@ -448,7 +597,7 @@ function mergeKind(known: ReportKind | undefined, incoming: ReportKind): ReportK
 }
 
 export function createBindings(sources?: ReadonlyMap<string, string | null>) {
-  return { sources: new Map(sources), kinds: new Map<string, ReportKind>() };
+  return { sources: new Map(sources), kinds: new Map<string, ReportKind>(), targets: new Map<string, string | null>() };
 }
 
 type Bindings = ReturnType<typeof createBindings>;
@@ -463,22 +612,37 @@ export function prepareBindings(
     incidents: readonly { check_id: string; reason: string | null }[];
   },
 ) {
-  const { sources, kinds } = createBindings(firing?.sources);
+  const { sources, kinds, targets } = createBindings(firing?.sources);
   const kindFor = (id: string) => kinds.get(id) ?? known.kinds.get(id);
   function observe(id: string, reason: string | null, skipped = false) {
     let kind: ReportKind;
     if (reason === "job_failed" || skipped) kind = "job";
-    else if (reason === "local_unavailable" || reason === "local_unhealthy") kind = "local";
+    else if (reason === "local_unavailable" || reason === "local_unhealthy" || reason?.startsWith("measurement_"))
+      kind = "local";
     else return;
     kinds.set(id, mergeKind(kindFor(id), kind));
   }
-  for (const incident of firing?.incidents ?? []) observe(incident.check_id, incident.reason);
   for (const check of checks) {
     const { id, latest } = check;
     sources.set(id, checkSource(check, sources.get(id) ?? known.sources.get(id)));
+    if (check.kind !== "reported") {
+      // null identifies a probe. a contact gets its agent name on the first successful detail load.
+      const bound = known.targets.get(id);
+      const probe = isProbe(check.kind);
+      if (bound !== undefined && (bound === null) !== probe) throw new Error("Invalid check kind");
+      targets.set(id, probe ? null : (bound ?? ""));
+    }
     if (latest) observe(id, latest.reason, latest.outcome === "skipped");
   }
-  return { sources, kinds, kindFor };
+  for (const { check_id: id, reason } of firing?.incidents ?? []) {
+    if (sources.get(id) === "server" && !contactReason(reason)) {
+      if (typeof (targets.get(id) ?? known.targets.get(id)) === "string") throw new Error("Invalid contact");
+      // a removed check can still have a firing incident that identifies it as a probe.
+      targets.set(id, null);
+    }
+    observe(id, reason);
+  }
+  return { sources, kinds, targets, kindFor };
 }
 
 type PendingBindings = ReturnType<typeof prepareBindings>;
@@ -486,6 +650,7 @@ type PendingBindings = ReturnType<typeof prepareBindings>;
 export function commitBindings(known: Bindings, next: PendingBindings) {
   for (const [id, source] of next.sources) known.sources.set(id, source);
   for (const [id, kind] of next.kinds) known.kinds.set(id, kind);
+  for (const [id, name] of next.targets) known.targets.set(id, name);
 }
 
 export function bindDetail(
@@ -511,7 +676,7 @@ export function bindDetail(
   if (
     !sources.has(runner) ||
     !matchesSource(sources.get(runner), source) ||
-    services.some((id) => sources.get(id) !== "server")
+    services.some((id) => sources.get(id) !== "server" || checks.find((item) => item.id === id)?.kind === "agent")
   )
     throw new Error("Invalid guest checks");
   kinds.set(runner, mergeKind(kindFor(runner), "systemd"));
@@ -547,7 +712,11 @@ function addRun(runs: Map<string, ReportResult>, key: string, result: ReportResu
 // compare every available result for this check and source before deduplicating or dropping old rows.
 export function checkReports(detail: CheckDetail, known: ReportKind | undefined, samples: readonly (Sample | null)[]) {
   const runs = new Map<string, ReportResult>();
+  const alert = detail.alert_policy;
+  if (alert && "collector" in alert) known = mergeKind(known, alert.collector);
+  if (alert && "success_within_ms" in alert) known = mergeKind(known, "job");
   for (const sample of samples) {
+    if (sample && detail.kind === "agent" && !contactSample(sample)) throw new Error("Invalid contact");
     if (sample && sample.source !== detail.source) throw new Error("Invalid check source");
     const result = sample?.result;
     if (!result) continue;
@@ -558,6 +727,19 @@ export function checkReports(detail: CheckDetail, known: ReportKind | undefined,
   return known;
 }
 
+function contactReason(reason: string | null) {
+  return reason === "timeout" || reason === "error";
+}
+
+function contactSample(sample: SampleSummary) {
+  return (
+    sample.duration_ms === 0 &&
+    sample.status_code === null &&
+    (sample.reason === null || contactReason(sample.reason)) &&
+    (!("tls_expires_at_ms" in sample) || sample.tls_expires_at_ms === null)
+  );
+}
+
 function isCheck<T extends SampleSummary>(
   value: unknown,
   valid: (sample: unknown, id: string) => sample is T,
@@ -565,12 +747,16 @@ function isCheck<T extends SampleSummary>(
   if (!record(value)) return false;
   const { id, kind, name, group, link, latest } = value;
   return (
-    ((kind === "reported" && reportId(id)) || ((kind === "http" || kind === "tcp") && identity(id))) &&
+    ((kind === "reported" && reportId(id)) ||
+      ((kind === "http" || kind === "tcp" || kind === "agent") && identity(id))) &&
     isCheckName(name, id) &&
     typeof value.stale === "boolean" &&
     (group === null || label(group, 64)) &&
     (link === null || safeHttpUrl(link) !== null) &&
-    (latest === null || (valid(latest, id) && (kind === "reported") === (latest.source !== "server")))
+    (latest === null ||
+      (valid(latest, id) &&
+        (kind === "reported") === (latest.source !== "server") &&
+        (kind !== "agent" || contactSample(latest))))
   );
 }
 
@@ -579,7 +765,7 @@ function threshold(value: unknown) {
 }
 
 // Only compare evidence from the runner's own response. Service detail and status refresh separately.
-function observedRunnerState(unit: Record<string, string | number> | null) {
+function observedRunnerState(unit: Record<string, unknown> | null) {
   if (!unit?.service_type || unit.active_state === "maintenance") return "unavailable";
   if (unit.active_state === "active") return "running";
   if (unit.active_state === "inactive") return "stopped";
@@ -620,6 +806,95 @@ function validGuest(guest: unknown, check: CheckInfo<Sample>, source: string, ha
   );
 }
 
+function validAvailability(value: unknown): value is Availability {
+  if (!record(value) || !timestamp(value.captured_at_ms)) return false;
+  const { windows } = value;
+  if (!Array.isArray(windows) || windows.length !== availabilityDays.length) return false;
+  // longer windows include all the elapsed time in shorter ones.
+  let previousUp = 0;
+  let previousDown = 0;
+  let previousUnknown = 0;
+  for (const [i, days] of availabilityDays.entries()) {
+    const row: unknown = windows[i];
+    if (!record(row) || row.days !== days) return false;
+    const { up_ms: up, down_ms: down, unknown_ms: unknown, uptime_percent } = row;
+    if (!duration(up) || !duration(down) || !duration(unknown)) return false;
+    const known = up + down;
+    if (
+      up < previousUp ||
+      down < previousDown ||
+      unknown < previousUnknown ||
+      known + unknown !== days * 86_400_000 ||
+      uptime_percent !== (known ? (100 * up) / known : null)
+    )
+      return false;
+    previousUp = up;
+    previousDown = down;
+    previousUnknown = unknown;
+  }
+  return true;
+}
+
+function validAlert(rule: unknown, check: CheckInfo<Sample>, interval: number, report: unknown, success: unknown) {
+  if (rule === undefined) return check.kind !== "agent";
+  if (!record(rule) || !reportId(rule.name)) return false;
+  const count = Object.keys(rule).length;
+  const { certificate_within_ms, agent, silent_after_ms, collector, measurement, above, below, clear_at, sustain_ms } =
+    rule;
+  if (check.kind === "agent")
+    return (
+      count === 3 && identity(agent) && agent.length <= 1013 && duration(silent_after_ms) && silent_after_ms >= interval
+    );
+  if (check.kind === "http") return count === 2 && duration(certificate_within_ms) && certificate_within_ms >= 1000;
+  if (check.kind !== "reported") return false;
+  const result = check.latest?.result;
+  if (count === 2) return success !== null && rule.success_within_ms === success && !result?.collector;
+  if (
+    count !== 6 ||
+    !report ||
+    !isCollector(collector) ||
+    !reportId(measurement) ||
+    !isGauge(collector, measurement) ||
+    (result && collector !== result.collector)
+  )
+    return false;
+  if (!duration(sustain_ms) || !validResourceValue(measurement, clear_at)) return false;
+  return validResourceValue(measurement, above)
+    ? clear_at <= above
+    : validResourceValue(measurement, below) && clear_at >= below;
+}
+
+function validJobTiming(value: unknown, policy: unknown, check: CheckInfo<Sample>, report: unknown) {
+  if (!record(policy) || !("success_within_ms" in policy)) return value === undefined;
+  if (!record(value) || !duration(policy.success_within_ms)) return false;
+  const { captured_at_ms: at, last_success_at_ms: last, success_due_at_ms: due, report_due_at_ms: next } = value;
+  const result = check.latest?.result;
+  // a deadline sample can hide earlier reports. with a null latest sample both deadlines use registration.
+  const pending = check.latest === null;
+  return (
+    timestamp(at) &&
+    timestamp(due) &&
+    due > policy.success_within_ms &&
+    (last === null ||
+      (!pending &&
+        timestamp(last) &&
+        last > 0 &&
+        last + policy.success_within_ms === due &&
+        (!result ||
+          last < result.observed_at_ms ||
+          (last === result.observed_at_ms && result.outcome === "success")))) &&
+    (report === null
+      ? next === null
+      : timestamp(next) &&
+        duration(report) &&
+        next > report &&
+        (last === null || next - report >= last) &&
+        (!result || next === result.observed_at_ms + report) &&
+        (!pending || next - report === due - policy.success_within_ms)) &&
+    check.stale === (at >= due || (timestamp(next) && at >= next))
+  );
+}
+
 export function isDetail(value: unknown): value is CheckDetail {
   if (!record(value)) return false;
   const {
@@ -641,9 +916,13 @@ export function isDetail(value: unknown): value is CheckDetail {
     duration(interval_ms) &&
     interval_ms >= 1000 &&
     duration(timeout_ms) &&
-    (timeout_ms === 0) === reported &&
+    (timeout_ms === 0) === (reported || value.kind === "agent") &&
+    validAlert(value.alert_policy, value, interval_ms, report, success) &&
+    validJobTiming(value.job_timing, value.alert_policy, value, report) &&
+    (value.kind !== "agent" || value.guest === null) &&
     reportId(source) &&
     (source !== "server") === reported &&
+    (reported || value.kind === "agent" ? value.availability === null : validAvailability(value.availability)) &&
     validGuest(value.guest, value, source, success !== null) &&
     (!reported || value.guest === null || report !== null) &&
     (!value.latest || value.latest.source === source) &&
@@ -704,6 +983,28 @@ function isAgent(value: unknown, capturedAt: number): value is AgentInfo {
   return online ? age >= 0 : age <= 0 || age >= 1000;
 }
 
+export const MAX_LOAD = Number.MAX_SAFE_INTEGER / 1000;
+
+function isResourceSummary(value: unknown, checks: CheckInfo[]) {
+  if (value === undefined) return true;
+  if (!record(value)) return false;
+  const { total, current, highest_load_1m: load, least_free_percent: free, largest_cgroup_bytes: memory } = value;
+  const reported = checks.filter((check) => check.kind === "reported");
+  const gauge = (v: unknown, max: number) => v === null || (typeof v === "number" && v >= 0 && v <= max);
+  return (
+    nonnegative(total) &&
+    total > 0 &&
+    total <= reported.length &&
+    nonnegative(current) &&
+    current <= total &&
+    current <= reported.filter((check) => check.latest !== null).length &&
+    gauge(load, MAX_LOAD) &&
+    gauge(free, 100) &&
+    (memory === null || nonnegative(memory)) &&
+    [load, free, memory].filter((v) => v !== null).length <= current
+  );
+}
+
 export function isStatus(value: unknown): value is StatusSnapshot {
   if (!record(value) || !record(value.server)) return false;
   const { captured_at_ms, checks, agents } = value;
@@ -721,6 +1022,7 @@ export function isStatus(value: unknown): value is StatusSnapshot {
       (item) => isCheck(item, isSummary),
       (check) => check.id,
     ) &&
+    isResourceSummary(value.resources, checks) &&
     ordered(
       agents,
       (item) => isAgent(item, captured_at_ms),
@@ -769,6 +1071,18 @@ function groupKey(label: string | null): string {
   return label ? "group:" + label : UNGROUPED_KEY;
 }
 
+export function checkLabels(checks: readonly CheckInfo[]) {
+  const withId = (name: string, id: string) => `${name} (${id})`;
+  const visible = (text: string) => text.replace(/[ \t]+/g, " ");
+  const counts = new Map<string, number>();
+  // a configured name can also be another check's label with its ID.
+  for (const check of checks) {
+    const name = visible(check.name);
+    for (const text of [name, withId(name, check.id)]) counts.set(text, (counts.get(text) ?? 0) + 1);
+  }
+  return ({ name, id }: CheckInfo) => (name !== id && (counts.get(visible(name)) ?? 0) > 1 ? withId(name, id) : name);
+}
+
 export function filterChecks(
   checks: readonly CheckInfo[],
   query: string,
@@ -796,7 +1110,7 @@ export function inventoryRows(
   group: string,
   sort: SortOrder,
 ) {
-  const duration = (check: CheckInfo) => (check.latest?.source === "server" ? check.latest.duration_ms : -1);
+  const duration = (check: CheckInfo) => (check.latest && isProbe(check.kind) ? check.latest.duration_ms : -1);
   return filterChecks(checks, query, status, group).sort((a, b) => {
     const priority = STATUS_GROUP_ORDER.indexOf(checkGroup(a)) - STATUS_GROUP_ORDER.indexOf(checkGroup(b));
     if (priority) return priority;
@@ -835,11 +1149,17 @@ export function filterAgents(agents: readonly AgentInfo[], query: string, filter
   });
 }
 
-export function formatUptime(ms: number): string {
+export function jobDuration(report?: Report | null): string | null {
+  if (!report || report.collector || report.duration_ms === undefined) return null;
+  const ms = report.duration_ms;
+  return ms < 1000 ? `${ms} ms` : formatUptime(ms, true);
+}
+
+export function formatUptime(ms: number, includeMillis = false): string {
   const secs = Math.max(0, Math.floor(ms / 1000));
   const h = Math.floor(secs / 3600);
   const m = Math.floor((secs % 3600) / 60);
-  const s = secs % 60;
+  const s = includeMillis ? (ms % 60_000) / 1000 : secs % 60;
   if (h > 0) return `${h}h${m}m${s}s`;
   if (m > 0) return `${m}m${s}s`;
   return `${s}s`;
@@ -855,13 +1175,15 @@ export function formatDurationMs(ms: number): string {
 export function formatTlsExpiry(
   expiresAtMs: number,
   nowMs: number,
+  policy?: AlertPolicy,
 ): { expiresAtMs: number; summary: string; tone: Tone } {
   const diff = expiresAtMs - nowMs;
   const days = Math.floor(Math.abs(diff) / 86_400_000);
   if (diff <= 0) {
     return { expiresAtMs, summary: days ? `Expired ${days}d ago` : "Expired", tone: "bad" };
   }
-  return { expiresAtMs, summary: days ? `${days}d remaining` : "Expires in <1d", tone: days <= 14 ? "warn" : "ok" };
+  const warn = policy && "certificate_within_ms" in policy ? diff <= policy.certificate_within_ms : days <= 14;
+  return { expiresAtMs, summary: days ? `${days}d remaining` : "Expires in <1d", tone: warn ? "warn" : "ok" };
 }
 
 export function formatExpectedStatus(codes: readonly number[] | null): string {
