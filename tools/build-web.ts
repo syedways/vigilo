@@ -25,6 +25,9 @@ const root = resolve(import.meta.dir, "..");
 const targetDir = resolve(root, outDir);
 await mkdir(targetDir, { recursive: true });
 
+// the development watcher checks the emitted bytes against the files on disk.
+export const builtAssets = new Map<string, string>();
+
 // the DOM views share their live runtime. Preact views use a smaller
 // tree-shaken subset of those helpers and share the renderer instead.
 const runtime: Bun.BunPlugin = {
@@ -55,7 +58,12 @@ async function buildEntry(entry: string, outName: string, plugin?: Bun.BunPlugin
     process.exit(1);
   }
   const text = (await artifact.text()).replace(/[ \t]+$/gm, "").replace(/\s+$/, "") + "\n";
-  await writeFile(join(targetDir, outName), text, "utf8");
+  await emit(outName, text);
+}
+
+async function emit(outName: string, text: string) {
+  await writeFile(join(targetDir, outName), text);
+  if (!import.meta.main) builtAssets.set(outName, text);
 }
 
 await buildEntry("web/renderer.ts", "renderer.js");
@@ -68,5 +76,5 @@ await buildEntry("web/agents.tsx", "agents.js", renderer);
 await buildEntry("web/incidents.tsx", "incidents.js", runtime);
 for (const file of ["app.css", "charts.css", "metrics.css", "events.css", "inventory.css", "reports.css", "resources.css"]) {
   const css = await $`tailwindcss --input ${"web/" + file} --minify --silent`.cwd(root).text();
-  await writeFile(join(targetDir, file), css.trimEnd() + "\n");
+  await emit(file, css.trimEnd() + "\n");
 }

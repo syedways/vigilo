@@ -1,9 +1,11 @@
 import { $ } from "bun";
 import { describe, expect, it } from "bun:test";
-import { readdir, readFile } from "node:fs/promises";
+import { renameSync } from "node:fs";
+import { readdir, readFile, rename, unlink, utimes } from "node:fs/promises";
 import { join } from "node:path";
 import { gzipSync } from "node:zlib";
 
+import { refreshWebAssets } from "../tools/dev-web";
 import { historyFor, isDetail, isStatus } from "../web/model";
 import { isReadiness } from "../web/readiness";
 import { checkServer, request, temporaryDirectory, testTimeoutMs, writeConfig } from "./fixtures";
@@ -20,6 +22,142 @@ describe("Embedded dashboard assets", () => {
     "Inter_Variable.woff2", "dm-mono-OFL.txt", "dm-sans-OFL.txt",
     "inter-OFL.txt",
   ];
+
+  it("reuses development assets only while the sources and completed bundle still match", async () => {
+    await using dir = await temporaryDirectory();
+    const source = join(dir.path, "web/view.tsx");
+    const asset = join(dir.path, "assets/dist/app.js");
+    const bundler = join(dir.path, "tools/build-web.ts");
+    await Bun.write(source, "first");
+    await Bun.write(bundler, "build");
+
+    let builds = 0;
+    const build = async () => {
+      builds++;
+      const text = await Bun.file(source).text();
+      await Bun.write(asset, text);
+      return new Map([["app.js", text]]);
+    };
+    const refresh = () => refreshWebAssets(dir.path, build);
+
+    // replace the source before the first asynchronous marker read resumes.
+    const replacement = join(dir.path, "replacement");
+    await Bun.write(replacement, "draft");
+    const pending = refresh();
+    renameSync(replacement, source);
+    await pending;
+    expect(await Bun.file(asset).text()).toBe("draft");
+    await Bun.write(source, "first");
+    await refresh();
+    expect(await Bun.file(asset).text()).toBe("first");
+
+    await Bun.write(join(dir.path, "src/main.lis"), "changed");
+    await Bun.write(join(dir.path, "vigilo.dev.toml"), "changed");
+    await refresh();
+    expect(builds).toBe(2);
+
+    await Bun.write(replacement, "later");
+    await utimes(replacement, 0, 0);
+    await rename(replacement, source);
+    await refresh();
+    expect(await Bun.file(asset).text()).toBe("later");
+
+    await unlink(asset);
+    await refreshWebAssets(dir.path, async () => {
+      await Bun.write(source, "draft");
+      const emitted = await build();
+      await Bun.write(replacement, "later");
+      await rename(replacement, source);
+      return emitted;
+    });
+    expect(await Bun.file(asset).text()).toBe("draft");
+    await refresh();
+    expect(await Bun.file(asset).text()).toBe("later");
+
+    await Bun.write(bundler, "changed");
+    await expect(
+      refreshWebAssets(dir.path, async () => {
+        await Bun.write(asset, "partial");
+        throw new Error("build failed");
+      }),
+    ).rejects.toThrow("build failed");
+    await refresh();
+    expect(await Bun.file(asset).text()).toBe("later");
+  });
+
+  it("rebuilds styles for Tailwind inputs but reuses them for separately embedded artwork", async () => {
+    await using dir = await temporaryDirectory();
+    const template = join(dir.path, "src/server/ui.lis");
+    const css = join(dir.path, "assets/dist/app.css");
+    const lock = join(dir.path, ".mise/mise.lock");
+    await Bun.write(join(dir.path, "tools/build-web.ts"), "build");
+    await Bun.write(template, "first");
+    await Bun.write(lock, "first");
+    let builds = 0;
+    const refresh = () => refreshWebAssets(dir.path, async () => {
+      builds++;
+      const text = await Bun.file(template).text();
+      await Bun.write(css, text);
+      return new Map([["app.css", text]]);
+    });
+    await refresh();
+    await Bun.write(join(dir.path, "assets/lookout/day.webp"), "new artwork");
+    await refresh();
+    expect(builds).toBe(1);
+    await Bun.write(template, "new class");
+    await refresh();
+    expect(await Bun.file(css).text()).toBe("new class");
+    await Bun.write(lock, "new toolchain");
+    await refresh();
+    expect(builds).toBe(3);
+    await Bun.write(css, "damaged");
+    await refresh();
+    expect(await Bun.file(css).text()).toBe("new class");
+  });
+
+  it("retries after a temporary source shadows an import during bundling", async () => {
+    await using dir = await temporaryDirectory();
+    const source = join(dir.path, "web/incident.ts");
+    const shadow = source + "x";
+    const asset = join(dir.path, "assets/dist/app.js");
+    await Bun.write(join(dir.path, "tools/build-web.ts"), "build");
+    await Bun.write(source, "original");
+    const emit = async (path: string) => {
+      const text = await Bun.file(path).text();
+      await Bun.write(asset, text);
+      return new Map([["app.js", text]]);
+    };
+    await refreshWebAssets(dir.path, async () => {
+      await Bun.write(shadow, "temporary");
+      const emitted = await emit(shadow);
+      await unlink(shadow);
+      return emitted;
+    });
+    await refreshWebAssets(dir.path, () => emit(source));
+    expect(await Bun.file(asset).text()).toBe("original");
+  });
+
+  it.each(["removed", "replaced"])("retries if a development asset is %s while bundling", async (change) => {
+    await using dir = await temporaryDirectory();
+    const asset = join(dir.path, "assets/dist/app.js");
+    await Bun.write(join(dir.path, "tools/build-web.ts"), "build");
+    const build = async () => {
+      await Bun.write(asset, "expected");
+      return new Map([["app.js", "expected"]]);
+    };
+
+    await expect(
+      refreshWebAssets(dir.path, async () => {
+        const emitted = await build();
+        if (change === "removed") await unlink(asset);
+        else await Bun.write(asset, "unexpected");
+        return emitted;
+      }),
+    ).rejects.toThrow("app.js changed during the build");
+
+    await refreshWebAssets(dir.path, build);
+    expect(await Bun.file(asset).text()).toBe("expected");
+  });
 
   it("matches checked-in assets to tools/build-web.ts and enforces size budgets", async () => {
     await using scratch = await temporaryDirectory();

@@ -16,9 +16,12 @@ mise run dev
 Open <http://127.0.0.1:8080/>. The default [development configuration](vigilo.dev.toml)
 listens on loopback, disables authentication, and starts with no checks.
 
-The watcher rebuilds the dashboard and restarts Vigilo when you change
-dashboard sources, the bundler (`tools/build-web.ts`), Lisette sources,
-`lisette.toml`, or the server configuration.
+The watcher builds the dashboard on startup. It restarts Vigilo when you
+change dashboard sources, artwork or fonts, the build scripts, Lisette
+sources, `lisette.toml`, or the server configuration. It reuses the last
+successful JavaScript and CSS build when its inputs and outputs still match.
+Editing `src/server/ui.lis` triggers a rebuild because Tailwind scans it for
+classes. Artwork and fonts are embedded separately.
 To use your own configuration, run `mise run dev <path>` with an absolute or
 repository-relative path. If you add checks, set `server.storage.path` to an
 absolute path where Vigilo can write its database.
