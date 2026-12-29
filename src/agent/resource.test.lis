@@ -1,0 +1,122 @@
+import "go:encoding/json"
+import "go:strings"
+
+fn resource_sample(data: ResourceEvidence) -> Report {
+  Report {
+    source: "monitor",
+    check: "usage",
+    run_id: "first",
+    observed_at_ms: 100,
+    data: ReportData.Resource(&data),
+  }
+}
+
+#[test]
+fn resource_measurements_preserve_missing_zero_and_signed_gauges() -> Result<(), error> {
+  let volume = ResourceEvidence {
+    scope: "filesystem",
+    total_bytes: Some(10),
+    available_bytes: Some(0),
+    read_only: Some(false),
+    ..,
+  }
+  let original = resource_sample(volume)
+  let wire = json.Marshal(original)?
+  let assert [report] = decode_results(wire)?
+  let assert ReportData.Resource(reading) = report.data
+  assert reading.scope == "filesystem"
+  let assert Some(0) = report.data.available_bytes()
+  assert report.data.gauge("total_inodes").is_none()
+  let assert [("total_bytes", 10), ("available_bytes", 0), ("read_only", 0)] = reading.measurements()
+  let encoded = json.Marshal(report)?
+  assert encoded as string == wire as string
+  let sensor = resource_sample(
+    ResourceEvidence {
+      scope: "temperature",
+      temperature_millicelsius: Some(-12500),
+      ..,
+    },
+  )
+  let assert Some(-12500) = sensor.data.gauge("temperature_millicelsius")
+  assert sensor.data.available_bytes().is_none()
+  let failed = ReportData.Unavailable {
+    kind: "temperature",
+    problem: Unavailable.QueryFailed,
+  }
+  assert failed.gauge("temperature_millicelsius").is_none()
+  for counter in [
+    "read_bytes",
+    "cpu_total_ticks",
+    "received_bytes",
+    "cpu_usage_ms",
+  ] {
+    assert gauge_collector(counter).is_none()
+  }
+  Ok(())
+}
+
+#[test]
+fn resource_reports_reject_impossible_totals_duplicates_and_extra_evidence() -> Result<(), error> {
+  let volume = resource_sample(
+    ResourceEvidence {
+      scope: "filesystem",
+      total_bytes: Some(8),
+      available_bytes: Some(2),
+      read_only: Some(true),
+      ..,
+    },
+  )
+  let body = json.Marshal(volume)? as string
+  for replacement in [
+    "\"available_bytes\":9",
+    "\"available_bytes\":0,\"available_inodes\":2,\"total_inodes\":1",
+    "\"available_bytes\":0,\"available_bytes\":0",
+    "\"Available_bytes\":0",
+    "\"available_bytes\":null",
+    "\"available_bytes\":0,\"scope\":\"disk\"",
+    "\"available_bytes\":0,\"received_bytes\":1",
+  ] {
+    let invalid = strings.Replace(body, "\"available_bytes\":2", replacement, 1)
+    assert decode_results(invalid.bytes()).is_err()
+  }
+  Ok(())
+}
+
+#[test]
+fn largest_native_resource_batch_fits_the_reporting_limit() -> Result<(), error> {
+  let max_value = Some(MAX_COUNTER as int64)
+  let reading = ResourceEvidence {
+    scope: "host",
+    epoch: strings.Repeat("a", 32),
+    cpu_busy_ticks: max_value,
+    cpu_total_ticks: max_value,
+    memory_total_bytes: max_value,
+    memory_available_bytes: max_value,
+    load_1_milli: max_value,
+    load_5_milli: max_value,
+    load_15_milli: max_value,
+    memory_pressure_milli_percent: Some(100000),
+    ..,
+  }
+  let mut batch = Slice.new<Report>()
+  let original = resource_sample(reading)
+  let source = strings.Repeat("a", 128)
+  let prefix = strings.Repeat("b", 126)
+  let run_id = strings.Repeat("r", 32)
+  for i in 0..MAX_RESULTS {
+    batch = batch.append(
+      Report {
+        source,
+        check: f"{prefix}{i}",
+        run_id,
+        observed_at_ms: 9007199254740991,
+        ..original,
+      },
+    )
+  }
+  let body = json.Marshal(batch)?
+  assert body.length() <= MAX_RESULTS_BYTES
+  let results = decode_results(body)?
+  assert results.length() == MAX_RESULTS
+  Ok(())
+}

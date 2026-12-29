@@ -8,6 +8,7 @@ import {
   forbidden,
   jsonResponse,
   nextTurn,
+  nextFrame,
   overviewPath,
   readinessPath,
   ready,
@@ -216,18 +217,35 @@ describe("Readiness diagnostics", () => {
     expect(ui.main.querySelector("[data-vigilo-monitor]")?.textContent).toContain("Storage writable");
 
     // 403 clears protected monitor diagnostics immediately while leaving Overview checks live.
-    ui.get("#monitor-summary").focus();
+    const summary = ui.get("#monitor-summary");
+    summary.focus();
+    summary.dispatchEvent(new Event("pointerdown", { bubbles: true }));
+    mode = "ok";
+    void handle.refresh();
+    await nextTurn();
     mode = "forbidden";
-    await handle.refresh();
+    void handle.refresh();
+    await nextTurn();
+    expect(ui.main.querySelector("[data-vigilo-monitor]")).toBeNull();
+    window.dispatchEvent(new Event("pointercancel"));
+    await nextFrame();
     expect(ui.live.textContent).toContain("Live");
     expect(ui.main.querySelector("[data-vigilo-monitor]")).toBeNull();
     expect(ui.main.querySelector('[data-check-id="backup"]')).not.toBeNull();
     expect(document.activeElement).toBe(ui.main.querySelector("#check-search"));
 
-    // 401 on readiness halts polling and clears all Overview content.
+    // 401 on readiness also cancels pending refreshes before the pointer is released.
+    ui.get("#check-search").dispatchEvent(new Event("pointerdown", { bubbles: true }));
+    mode = "ok";
+    void handle.refresh();
+    await nextTurn();
+    expect(ui.main.querySelector("[data-vigilo-monitor]")).toBeNull();
     mode = "unauthorized";
     await handle.refresh();
     expect(ui.live.textContent).toContain("Sign in required");
+    expect(ui.main.textContent).toBe("");
+    window.dispatchEvent(new Event("pointerup"));
+    await nextFrame();
     expect(ui.main.textContent).toBe("");
   });
 

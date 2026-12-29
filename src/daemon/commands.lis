@@ -28,6 +28,9 @@ pub fn run(
   binary_name: string,
   args: Slice<string>,
 ) -> Result<Option<string>, error> {
+  if let ["__resource", kind, target, qgroup] = args {
+    return resource_worker(kind, target, qgroup)
+  }
   if let ["__filesystem", kind, ..rest] = args {
     return filesystem_worker(kind, rest)
   }

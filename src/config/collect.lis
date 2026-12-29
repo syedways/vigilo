@@ -8,7 +8,8 @@ struct CollectInput { source: string, checks: Map<string, Fields> }
 
 pub enum Collector {
   Systemd { unit: string, expected: agent.Expectation },
-  Filesystem { kind: string, args: Slice<string> },
+  Filesystem { kind: string, args: Slice<string>, check: agent.FilesystemCheck },
+  Resource(Resource),
 }
 
 fn validate_collection(input: CollectInput) -> Result<Config, error> {
@@ -38,6 +39,24 @@ fn validate_collector(fields: Fields) -> Result<Collector, error> {
   }
   let kind = text("collector")?
   let invalid = errors.New("invalid collector settings")
+  if agent.resource_collector(kind) {
+    let target = match kind {
+      "host" => "",
+      "filesystem" => text("path")?,
+      "temperature" => text("sensor")?,
+      _ => text("device")?,
+    }
+    let qgroup = if fields.get("btrfs_qgroup").is_some() {
+      text("btrfs_qgroup")?
+    } else {
+      ""
+    }
+    let length = if kind == "host" {
+      1
+    } else if qgroup.is_empty() { 2 } else { 3 }
+    if fields.length() != length { return Err(invalid) }
+    return Ok(Collector.Resource(parse_resource(kind, target, qgroup)?))
+  }
   if kind == "systemd" {
     let unit = text("unit")?
     let expected = agent.parse_unit_expectation(unit, text("expect")?)?
@@ -64,6 +83,10 @@ fn validate_collector(fields: Fields) -> Result<Collector, error> {
     }
   }
   args = args.append(text("path")?)
-  let _ = agent.parse_filesystem(kind, args)?
-  Ok(Collector.Filesystem { kind, args })
+  let check = agent.parse_filesystem(kind, args)?
+  // age limits belong to individual checks, never to the shared worker.
+  if let agent.Requirement.Present(Some(_)) = check.requirement {
+    args = ["--expect", "present", check.path]
+  }
+  Ok(Collector.Filesystem { kind, args, check })
 }

@@ -283,7 +283,8 @@ in
         timerConfig = {
           OnBootSec = cfg.interval;
           OnUnitInactiveSec = cfg.interval;
-          AccuracySec = "1s";
+          # keep the fixed delays from coalescing into one-second bursts
+          AccuracySec = "100ms";
           RandomizedDelaySec = "2s";
           FixedRandomDelay = true;
         };

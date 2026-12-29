@@ -57,6 +57,11 @@ struct GuestInfo {
 
 #[json]
 struct CheckDetail {
+  availability: Option<storage.Availability>,
+  #[json(omitempty)]
+  alert_policy: Option<AlertSettings>,
+  #[json(omitempty)]
+  job_timing: Option<JobTiming>,
   guest: Option<GuestInfo>,
   id: string,
   name: string,
@@ -80,6 +85,7 @@ struct CheckDetail {
 
 fn check_settings(id: string, check: Check) -> CheckDetail {
   let common = CheckDetail {
+    alert_policy: alert_settings(check),
     id,
     name: check.name,
     kind: probe_kind_code(check_kind(check)),
@@ -106,7 +112,7 @@ fn check_settings(id: string, check: Check) -> CheckDetail {
       success_within_ms: deadlines.success_ms,
       ..common,
     },
-    Probe.Tcp { .. } => common,
+    Probe.Tcp { .. } | Probe.Contact { .. } => common,
   }
 }
 
@@ -125,6 +131,8 @@ struct StatusSnapshot<T> {
   server: ServerInfo,
   checks: Slice<CheckInfo<T>>,
   agents: Slice<AgentInfo>,
+  #[json(omitempty)]
+  resources: Option<ResourceSummary>,
 }
 
 #[json]
@@ -177,6 +185,12 @@ struct IncidentTransitionInfo {
   detail: Option<string>,
   suppressed_by: Option<string>,
   silenced_by: Option<string>,
+}
+
+#[json]
+struct IncidentExport {
+  transitions: Slice<IncidentTransitionInfo>,
+  next_after: int64,
 }
 
 #[json]
@@ -309,7 +323,10 @@ pub enum Read {
   Checks,
   Check,
   History,
+  Resources,
+  ResourceHistory,
   Incidents,
+  IncidentExport,
   Incident,
   IncidentTransitions,
   CheckIncident,
@@ -353,12 +370,23 @@ pub fn read_routes() -> Slice<ReadRoute> {
           ReadScope.Monitoring,
           true,
         ),
+        Read.Resources => ("/api/v1/resources", ReadScope.Monitoring, false),
+        Read.ResourceHistory => (
+          "/api/v1/resources/{id}",
+          ReadScope.Monitoring,
+          true,
+        ),
         Read.CheckIncident => (
           "/api/v1/checks/{id}/incident",
           ReadScope.Incidents,
           false,
         ),
         Read.Incidents => ("/api/v1/incidents", ReadScope.Incidents, true),
+        Read.IncidentExport => (
+          "/api/v1/incidents/export",
+          ReadScope.Incidents,
+          true,
+        ),
         Read.Incident => ("/api/v1/incidents/{id}", ReadScope.Incidents, false),
         Read.IncidentTransitions => (
           "/api/v1/incidents/{id}/transitions",
@@ -526,6 +554,18 @@ fn monitoring_read(
       if history.checks.get(key).is_none() { return Err(ApiError.Missing) }
       Ok(read_history(history, ctx, key, query)?)
     },
+    Read.Resources => Ok(
+      resource_list(handler.history, ctx, clock).map_err(storage_unavailable)?,
+    ),
+    Read.ResourceHistory => Ok(
+      resource_history(
+        records.ok_or(ApiError.Missing)?,
+        ctx,
+        key,
+        resource_window(query)?,
+        clock().UnixMilli(),
+      )?,
+    ),
     Read.Server => Ok(server_info(handler.overview, clock())),
     Read.Readiness => Ok(handler.readiness(clock)),
     Read.Status => {
@@ -542,12 +582,19 @@ fn monitoring_read(
       let server = server_info(handler.overview, now)
       let agents = agent_list(handler.agents, contacts, now)
       let captured_at_ms = now.UnixMilli()
+      let resources = handler.history.and_then(|h| resource_summary(
+        h.checks,
+        samples.jobs,
+        captured_at_ms,
+      ))
       if summary {
         let checks = check_list(handler.history, samples, now, sample_summary)?
-        return Ok(StatusSnapshot { captured_at_ms, server, checks, agents })
+        return Ok(
+          StatusSnapshot { captured_at_ms, server, checks, agents, resources },
+        )
       }
       let checks = check_list(handler.history, samples, now, |s| s)?
-      Ok(StatusSnapshot { captured_at_ms, server, checks, agents })
+      Ok(StatusSnapshot { captured_at_ms, server, checks, agents, resources })
     },
     Read.Checks => {
       let samples = check_samples(handler.history, ctx)?
@@ -558,16 +605,13 @@ fn monitoring_read(
       let id = key
       let history = handler.history.ok_or(ApiError.Missing)?
       let check = history.checks.get(id).ok_or(ApiError.Missing)?
-      let mut ids = [id]
-      if let Some(guest) = check.guest {
-        if guest.runner != id { ids = ids.append(guest.runner) }
-      }
-      let samples = history.load(ctx, ids, None).map_err(storage_unavailable)?
-      Ok(
-        history.detail(id, check, samples, clock()).map_err(storage_unavailable)?,
-      )
+      let (settings, _, _) = history
+        .detail(ctx, id, check, CheckView.Api, clock)
+        .map_err(storage_unavailable)?
+      Ok(settings)
     },
     Read.Incidents => Ok(list_incidents(records, ctx, parse_incidents(query)?)?),
+    Read.IncidentExport => Ok(export_incidents(records, ctx, query)?),
     Read.Incident => {
       let id = parse_positive_id(key)?
       let incidents = records.ok_or(ApiError.Missing)?
@@ -913,6 +957,31 @@ fn get_incident(
   record.ok_or(ApiError.Missing)
 }
 
+fn export_incidents(
+  records: Option<Records>,
+  ctx: context.Context,
+  query: string,
+) -> Result<IncidentExport, ApiError> {
+  let mut limit = storage.INCIDENTS_LIMIT
+  let mut after: int64 = 0
+  for (param, value) in parse_params(query)? {
+    match param {
+      "limit" => limit = parse_limit(value, storage.INCIDENTS_LIMIT)?,
+      "after" if value != "0" => after = parse_positive_id(value)?,
+      "after" => (),
+      _ => return Err(ApiError.Invalid),
+    }
+  }
+  let Some(data) = records else {
+    return Ok(IncidentExport { transitions: [], next_after: after })
+  }
+  let rows = storage
+    .export_transitions(data.db, ctx, after, limit)
+    .map_err(storage_unavailable)?
+  let next_after = rows.get(rows.length() - 1).map_or(after, |last| last.id)
+  Ok(IncidentExport { transitions: rows.map(transition_info), next_after })
+}
+
 fn transition_key(id: int64) -> string {
   f"incident:{id}"
 }
@@ -1248,7 +1317,7 @@ fn read_history(
   id: string,
   query: string,
 ) -> Result<HistoryPage, ApiError> {
-  // cursors from before schema 10 may refer to positions already reused.
+  // cursors from before schema 13 may refer to positions already reused.
   let key = f"history:{id}"
   let (limit, before) = parse_page_query(query, key, storage.HISTORY_LIMIT)?
   let request = storage.HistoryQuery { limit, before, ..storage.recent(id) }

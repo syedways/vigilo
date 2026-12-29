@@ -4,7 +4,7 @@ import { rememberView } from "./selection";
 import { localTime, localizeTimes, relative } from "./time";
 import { type Incident, isIncidents, incidentTitle, overviewSources } from "./incident";
 import { inventory, type Inventory } from "./inventory";
-import { type FetchPage, startLive } from "./live";
+import { type FetchPage, startAfterPress, startLive } from "./live";
 import { type Child, h } from "./dom";
 import {
   attemptOutcomeLabel,
@@ -20,6 +20,7 @@ import {
   checkGroup,
   agentCounts,
   type AgentInfo,
+  type ResourceSummary,
   createBindings,
   commitBindings,
   prepareBindings,
@@ -166,6 +167,31 @@ export function initDashboard(doc: Document = document, fetchFn: FetchPage = fet
       {agentNotes}
     </a>
   );
+  const coverage = <strong />;
+  const peaks = <span />;
+  const resources = (
+    <a href="/resources" hidden>
+      <span>Current resources</span>
+      {coverage}
+      {peaks}
+    </a>
+  );
+  function updateResources(summary?: ResourceSummary) {
+    if (!summary && doc.activeElement === resources) doc.getElementById("check-search")?.focus();
+    resources.toggleAttribute("hidden", !summary);
+    if (!summary) return;
+    const { current, total, highest_load_1m: load, least_free_percent: free, largest_cgroup_bytes: memory } = summary;
+    coverage.textContent = `${current} / ${total}`;
+    coverage.dataset.tone = current < total ? "warn" : "ok";
+    peaks.textContent =
+      [
+        load !== null && `Peak 1m load ${load.toFixed(2)}`,
+        free !== null && `Least space ${free.toFixed(1)}% free`,
+        memory !== null && `Largest cgroup ${(memory / 1048576).toFixed(1)} MiB`,
+      ]
+        .filter(Boolean)
+        .join(" · ") || "Compare readings";
+  }
   const health = doc.createElement("progress");
   health.setAttribute("aria-label", "Healthy checks");
   const uptimeEl = <span />;
@@ -185,6 +211,7 @@ export function initDashboard(doc: Document = document, fetchFn: FetchPage = fet
           {incidentsCount}
         </a>
         {agentsEl}
+        {resources}
       </div>
       <section class="open-incidents">
         <h2 id="open-incidents">Latest open incidents</h2>
@@ -358,10 +385,11 @@ export function initDashboard(doc: Document = document, fetchFn: FetchPage = fet
       uptimeClock = syncUptimeClock(uptimeClock, status.server, performance.now());
       state.checks = status.checks;
       state.agents = status.agents;
+      updateResources(status.resources);
       updateView(Boolean(firing.next_cursor));
       if (readinessRes.status === "rejected") throw readinessRes.reason;
     },
   });
 }
 
-if (typeof document !== "undefined") initDashboard();
+startAfterPress(initDashboard);

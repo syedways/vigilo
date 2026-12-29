@@ -537,7 +537,7 @@ fn send_http_request(
   timeout: time.Duration,
   req: mut Ref<http.Request>,
 ) -> Result<int, error> {
-  let response = new_http_client(timeout, false).Do(req)?
+  let response = new_http_client(timeout, RedirectMode.Stop).Do(req)?
   if let Some(body) = response.Body { let _ = body.Close() }
   Ok(response.StatusCode)
 }

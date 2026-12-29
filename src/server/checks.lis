@@ -172,7 +172,8 @@ fn sample_once(
 struct CheckRunner {
   ctx: context.Context,
   slots: Channel<()>,
-  record: fn(context.Context, storage.Observation) -> Result<storage.EvaluationOutcome, error>,
+  record: fn(context.Context, storage.Observation) -> Result<(), error>,
+  contact: fn(context.Context, storage.ContactCheck, fn(storage.Sample) -> storage.Observation) -> Result<(), error>,
   silence: fn(string, Option<string>, int64) -> Option<string>,
   dispatch: fn(string, Check) -> storage.DispatchPlan,
 }
@@ -181,35 +182,66 @@ impl CheckRunner {
   fn run(self, name: string, check: Check, first_due: time.Time) {
     let ctx = self.ctx
     let timeout = check.timeout
-    let probe_once: fn() -> ProbeResult = match check.probe {
+    let policy = check.policy()
+    let dispatch = (self.dispatch)(name, check)
+    let observe = |sample: storage.Sample, probe_valid_until_ms| storage.Observation {
+      check_name: name,
+      sample,
+      probe_valid_until_ms,
+      policy,
+      silenced_by: (self.silence)(name, check.group, sample.checked_at_ms),
+      dispatch,
+    }
+    let run_probe = |probe_once| sample_once(ctx, self.slots, probe_once).map(
+      |(started, sample)| {
+        let until = probe_deadline(check, sample.checked_at_ms).UnixMilli()
+        (started, (self.record)(ctx, observe(sample, Some(until))))
+      },
+    )
+    let tick: fn() -> Option<(time.Time, Result<(), error>)> = match check.probe {
       Probe.Http { url, expected_status, follow_redirects } => {
-        let client = new_http_client(timeout, follow_redirects)
-        || probe_http(ctx, &client, url, expected_status, follow_redirects)
+        let redirects = match (follow_redirects, check.alert) {
+          (false, _) => RedirectMode.Stop,
+          (true, None) => RedirectMode.Follow,
+          (true, Some(_)) => RedirectMode.VerifyChain,
+        }
+        let client = new_http_client(timeout, redirects)
+        || run_probe(|| probe_http(
+          ctx,
+          &client,
+          url,
+          expected_status,
+          redirects,
+        ))
+      },
+      Probe.Contact { name: target, silent_after } => {
+        let contact = storage.ContactCheck {
+          id: name,
+          name: target,
+          silent_after,
+        }
+        || {
+          let started = time.Now()
+          Some((
+            started,
+            (self.contact)(ctx, contact, |sample| observe(sample, None)),
+          ))
+        }
       },
       Probe.Reported { .. } => {
         return
       },
       Probe.Tcp { address } => {
         let dialer = new_tcp_dialer(timeout)
-        || probe_tcp(ctx, &dialer, address)
+        || run_probe(|| probe_tcp(ctx, &dialer, address))
       },
     }
-    let policy = check.policy()
-    let dispatch = (self.dispatch)(name, check)
     if !wait_delay(ctx, time.Until(first_due)) { return }
     while ctx.Err().is_none() {
-      let Some((started, sample)) = sample_once(ctx, self.slots, probe_once) else {
+      let Some((started, result)) = tick() else {
         return
       }
-      let silenced_by = (self.silence)(name, check.group, sample.checked_at_ms)
-      let obs = storage.Observation {
-        check_name: name,
-        sample,
-        policy,
-        silenced_by,
-        dispatch,
-      }
-      if let Err(err) = (self.record)(ctx, obs) {
+      if let Err(err) = result {
         if ctx.Err().is_some() { return }
         let _ = fmt.Fprintln(os.Stderr, f"record check {name}: {err}")
       }
@@ -222,6 +254,7 @@ impl CheckRunner {
 impl Check {
   fn policy(self) -> storage.IncidentPolicy {
     storage.IncidentPolicy {
+      alert: self.alert,
       failure_threshold: self.incident.failure_threshold,
       recovery_threshold: self.incident.recovery_threshold,
       reminder_interval_ms: self.incident.reminder_interval_ms(),
@@ -254,19 +287,24 @@ fn reject_redirect(
   Err(http.ErrUseLastResponse)
 }
 
+enum RedirectMode {
+  Stop,
+  Follow,
+  VerifyChain,
+}
+
 fn new_http_client(
   timeout: time.Duration,
-  follow_redirects: bool,
+  redirects: RedirectMode,
 ) -> http.Client {
   let mut transport = http.Transport {
     DisableKeepAlives: true,
     ForceAttemptHTTP2: true,
     ..,
   }
-  let check_redirect = if follow_redirects {
-    follow_redirect
-  } else {
-    reject_redirect
+  let check_redirect = match redirects {
+    RedirectMode.Stop => reject_redirect,
+    RedirectMode.Follow | RedirectMode.VerifyChain => follow_redirect,
   }
   http.Client {
     Transport: Some(&transport),
@@ -285,13 +323,12 @@ fn status_matches(status: int, expected: Option<Slice<int>>) -> bool {
 
 fn unexpected_status_detail(
   response: Ref<http.Response>,
-  follow_redirects: bool,
+  redirects: RedirectMode,
 ) -> string {
   let status = response.StatusCode
-  if !follow_redirects && [301, 302, 303, 307, 308].contains(status) && response.Header.map_or(
-    false,
-    |h| h.Get("Location") != "",
-  ) {
+  if redirects == RedirectMode.Stop && [301, 302, 303, 307, 308].contains(
+    status,
+  ) && response.Header.map_or(false, |h| h.Get("Location") != "") {
     return f"unexpected redirect (HTTP {status})"
   }
   f"unexpected HTTP status {status}"
@@ -311,6 +348,24 @@ fn verified_tls_expiry(state: Option<Ref<tls.ConnectionState>>) -> Option<int64>
       }
     })
     .map(|expiry| expiry.UnixMilli())
+}
+
+// the HTTP client bounds the redirect chain. a certificate policy needs
+// verified evidence at every hop, including the configured endpoint.
+fn verified_response_expiry(
+  response: Ref<http.Response>,
+  redirects: RedirectMode,
+) -> Option<int64> {
+  let mut expiry = verified_tls_expiry(response.TLS)?
+  if redirects == RedirectMode.VerifyChain {
+    let mut prior = response.Request.and_then(|request| request.Response)
+    while let Some(hop) = prior {
+      let verified = verified_tls_expiry(hop.TLS)?
+      expiry = min(expiry, verified)
+      prior = hop.Request.and_then(|request| request.Response)
+    }
+  }
+  Some(expiry)
 }
 
 fn classify_probe_error(err: error) -> (FailureReason, string) {
@@ -395,7 +450,7 @@ fn probe_http(
   client: Ref<http.Client>,
   endpoint: string,
   expected_status: Option<Slice<int>>,
-  follow_redirects: bool,
+  redirects: RedirectMode,
 ) -> ProbeResult {
   let Ok(request) = http.NewRequestWithContext(ctx, "GET", endpoint, None) else {
     let outcome = Outcome.Down {
@@ -409,7 +464,7 @@ fn probe_http(
     Err(err) => return probe_failure(err),
   }
   if let Some(body) = response.Body { let _ = body.Close() }
-  let tls_expires_at_ms = verified_tls_expiry(response.TLS)
+  let tls_expires_at_ms = verified_response_expiry(response, redirects)
   let status = response.StatusCode
   if status < 100 || status > 999 {
     let outcome = Outcome.Down {
@@ -421,7 +476,7 @@ fn probe_http(
   let outcome = if status_matches(status, expected_status) {
     Outcome.Up
   } else {
-    let detail = unexpected_status_detail(response, follow_redirects)
+    let detail = unexpected_status_detail(response, redirects)
     Outcome.Down { reason: FailureReason.UnexpectedResponse, detail }
   }
   ProbeResult { outcome, status_code: Some(status), tls_expires_at_ms }

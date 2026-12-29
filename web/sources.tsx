@@ -5,8 +5,8 @@ import { h, Fragment } from "preact";
 import { Table, Stamp, render as draw } from "./tables";
 import { listFilters } from "./controls";
 import { rememberInventory } from "./inventory";
-import { type FetchPage, startLive } from "./live";
-import { type Report, isCollector, isReport, ordered, record, reportId, timestamp } from "./model";
+import { type FetchPage, startAfterPress, startLive } from "./live";
+import { type Report, isCollector, isReport, jobDuration, ordered, record, reportId, timestamp } from "./model";
 import { type Decoded, bool, exact, nullable } from "./guards";
 import { localizeTimes } from "./time";
 
@@ -98,10 +98,16 @@ function measurement(value: number, scale: number, unit: string, larger: string)
 }
 
 function evidence(report: Report) {
-  if (!report.collector)
-    return [report.stage, report.exit_status === undefined ? null : `exit ${report.exit_status}`]
+  if (!report.collector) {
+    const duration = jobDuration(report);
+    return [
+      report.stage,
+      report.exit_status === undefined ? null : `exit ${report.exit_status}`,
+      duration && `duration ${duration}`,
+    ]
       .filter(Boolean)
       .join(" ");
+  }
   const { reason, evidence: data } = report;
   if (!data) return reason;
   switch (report.collector) {
@@ -121,6 +127,12 @@ function evidence(report: Report) {
       return data.modified_at_ms === undefined ? reason : `${reason} modified ${data.modified_at_ms} ms`;
     case "mount":
       return data.stage === "mount" ? reason : `${data.stage} ${reason}`;
+    case "host":
+    case "disk":
+    case "network":
+    case "filesystem":
+    case "temperature":
+      return reason;
   }
 }
 
@@ -267,4 +279,4 @@ export function initSources(doc: Document = document, fetchFn: FetchPage = fetch
   });
 }
 
-if (typeof document !== "undefined") initSources();
+startAfterPress(initSources);

@@ -61,8 +61,8 @@ fn insert_history_row(
     ctx,
     "INSERT INTO check_results (
        check_name, source, checked_at_ms, duration_ms,
-       outcome, reason, status_code, tls_expires_at_ms, detail, result
-     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+       outcome, reason, status_code, tls_expires_at_ms, detail, result, current_registration
+     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
     name,
     sample.source,
     sample.checked_at_ms,
@@ -73,6 +73,7 @@ fn insert_history_row(
     to_sql_null(sample.tls_expires_at_ms),
     to_sql_null(sample.detail),
     to_sql_null(result),
+    result.is_some(),
   )?
   Ok(())
 }

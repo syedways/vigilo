@@ -136,6 +136,10 @@ built-in authentication is disabled.
 Use [readiness checks](/operate/readiness/) to diagnose stale samples,
 overdue checks or storage failures.
 
+An index on reported observations supports
+[resource history](/reference/monitoring-api/#resource-measurements)
+without storing a second copy of each sample.
+
 | Key | Default | Accepted values |
 | --- | --- | --- |
 | `server.storage.path` | `"/var/lib/vigilo/vigilo.db"` | Absolute SQLite database path for check history, agent contacts, incident state, transitions and action history. |
@@ -156,7 +160,7 @@ to initialize a nonempty database without a schema version. A current
 server database must contain its check history and registration tables
 with the expected columns.
 
-On startup, Vigilo upgrades the server database to schema 10. This adds
+On startup, Vigilo upgrades the server database to schema 13. This adds
 a retention clock to check registrations and prevents reuse of history
 IDs after samples expire. The upgrade clears obsolete cooldown links on
 finished notifications. Every `down` result must have a failure reason.
@@ -170,6 +174,13 @@ been archived, it restarts those counts with the successes credited after
 the last recorded failure. Older records may lack enough evidence to
 reconstruct an exact streak. Closed incidents and their transitions keep
 their original counts.
+
+Vigilo keeps 30 days of probe intervals for
+[elapsed availability](/reference/monitoring-api/#elapsed-availability)
+separately from seven days of raw samples. Consecutive observations
+with the same state share one interval while coverage lasts. Frequent
+state changes and gaps require more space. Coverage starts with the
+first observation after upgrade.
 
 Before upgrading, stop the server and save a consistent backup of the
 database, including any remaining SQLite WAL, with the matching binary
@@ -189,8 +200,8 @@ report the first affected ID. Recover the missing reasons from reliable
 evidence or restore a known-good backup before retrying. Versions 1 and
 2 store the failure type in the outcome and upgrade automatically.
 
-For versions 1 through 9, allow time and extra disk space to rebuild
-the history table and both indexes in one transaction. Budget for the
+For versions 1 through 12, allow time and extra disk space to rebuild
+the history table and its indexes in one transaction. Budget for the
 working database, its journal or WAL, the saved backup and a fresh
 restore alongside the upgraded database. After a long outage,
 [cleanup runs in batches](/reference/agent-protocol/#local-observations).
@@ -243,7 +254,9 @@ for failure reasons.
 | --- | --- | --- |
 | `server.startup_grace` | `"0s"` | Non-negative duration to wait after server start before the first probes, such as `"10s"`. |
 | `server.max_concurrent_probes` | `16` | Integer from `1` to `1024` bounding concurrent active probes. |
-| `server.checks.<name>.kind` | Inferred from target | `"http"`, `"tcp"` or `"reported"`. Optional when only `url` or `address` is set. |
+| `server.checks.<name>.kind` | Inferred from target | `"http"`, `"tcp"`, `"reported"` or `"agent"`. Optional when only `url` or `address` is set. |
+| `server.checks.<name>.alert_policy` | Required for agent checks, optional otherwise | ID of one compatible [alert policy](#reuse-an-alert-policy). |
+| `server.checks.<name>.agent` | Required for agent checks | Registered agent name. Agent checks exclude probe targets, timeouts, HTTP settings and reporting settings. |
 | `server.checks.<name>.name` | Check key (`<name>`) | Optional non-empty display label. The 128-byte limit applies only to an explicit label after trimming whitespace. Vigilo uses it in the ntfy title, so ASCII control characters other than horizontal tabs are invalid. |
 | `server.checks.<name>.group` | None | Optional non-empty single-line group label up to 64 bytes after trimming whitespace. |
 | `server.checks.<name>.link` | None | Optional HTTP or HTTPS reference URL without credentials, up to 2,048 bytes before Vigilo applies URL escaping. |
@@ -286,9 +299,9 @@ checks or adjusting deadlines.
 | `server.sources.<id>.revoked` | `false` | Disable both tokens. |
 | `server.checks.<name>.source` | Required for reported checks | Registered source ID. Reported checks exclude probe targets, timeouts and HTTP settings. |
 | `server.checks.<name>.guest` | None | [Guest name, expectation and service IDs](#link-a-guest-to-service-checks) for a reported systemd runner. |
-| `server.checks.<name>.collector` | Omit for jobs | For reported local checks choose `systemd`, `file`, `mount` or `script`. |
+| `server.checks.<name>.collector` | Omit for jobs | For reported local checks choose `systemd`, `file`, `mount`, `script` or a [resource collector](/reference/agent-protocol/#resource-observations). |
 | `server.checks.<name>.report_within` | Required for local checks | Maximum silence since the last observation. Jobs require this or `success_within` or both. Each must be at least the expected interval. |
-| `server.checks.<name>.success_within` | None | Maximum age of a successful observation. |
+| `server.checks.<name>.success_within` | None | Maximum age of a successful observation. A job can use a [named success deadline](#job-age-and-agent-silence) instead of this inline setting. |
 
 ### Expect results from a job
 
@@ -312,6 +325,9 @@ as a report and leaves failure and recovery counts unchanged. Missing
 either [deadline](/concepts/deadlines/) opens an incident immediately,
 even before the first report. The server checks deadlines every second,
 on startup and when accepting results.
+
+Give [scheduled restore drills](/monitor/jobs/#verify-a-scheduled-restore)
+a separate check so backups cannot advance the last verified restore time.
 
 ### Expect local observations
 
@@ -409,6 +425,168 @@ password prevents startup, even if the hex case differs.
 | `server.readers.<name>.previous_token_credential` | None | systemd credential for the previous token. |
 | `server.readers.<name>.token_file` | None | Absolute path to the reader token file. Choose one source per reader. |
 | `server.readers.<name>.token_credential` | None | systemd credential name for the reader token. |
+
+## Reuse an alert policy
+
+Define one condition under `[server.alert_policies.<id>]`. Use up to 128
+lowercase ASCII letters, digits, hyphens or underscores for the ID. Set
+`alert_policy` on each check that should use the rule. Each check keeps
+its own incident, counters and history. Checks without a policy keep their
+existing behavior.
+
+| Key | Default | Accepted values |
+| --- | --- | --- |
+| `server.alert_policies.<id>.certificate_within` | None | HTTPS certificate lead time of at least `"1s"`. |
+| `server.alert_policies.<id>.success_within` | None | Job success deadline, at least the check interval. |
+| `server.alert_policies.<id>.silent_after` | None | Agent silence limit, at least the check interval. |
+| `server.alert_policies.<id>.measurement` | None | A [gauge](#measurement-thresholds) from the check’s collector. |
+| `server.alert_policies.<id>.above` or `.below` | One required for a measurement | Strict integer limit in the gauge’s raw units. |
+| `server.alert_policies.<id>.clear_at` | The limit | Inclusive recovery value at or below an upper limit, or at or above a lower limit. |
+| `server.alert_policies.<id>.sustain` | `"0s"` | Nonnegative duration outside the limit, in whole milliseconds. |
+
+The usual [incident thresholds](#incident-policy-and-maintenance), silences
+and actions apply. The server stores policy state across restarts. [Restart
+the server](/operate/reload/#when-to-restart) to change a rule or its
+assignment. A changed rule starts new failure and recovery counts. A firing
+incident still needs fresh evidence to recover.
+
+### Certificate lead time
+
+Add the policy and both checks to the server configuration. Replace the
+example URLs with the HTTPS endpoints to monitor.
+
+```toml
+[server.alert_policies.renew]
+certificate_within = "336h"
+
+[server.checks.homepage]
+url = "https://example.com/"
+alert_policy = "renew"
+
+[server.checks.api]
+url = "https://api.example.com/health"
+alert_policy = "renew"
+```
+
+Each check counts a failure when the earliest certificate expiry in a
+verified chain is 14 days away or sooner. If you follow redirects, every
+hop must supply a verified chain. A failed request keeps its original
+reason. A successful response without a verified expiry counts as
+`certificate_unverified`. The HTTP result stays `up` in history.
+
+On NixOS, place the same settings under `services.vigilo.server.settings`.
+
+```nix
+services.vigilo.server.settings = {
+  alert_policies.renew.certificate_within = "336h";
+  checks.homepage = {
+    url = "https://example.com/";
+    alert_policy = "renew";
+  };
+};
+```
+
+### Job age and agent silence
+
+Register the [source](#register-a-reporting-source) and
+[agent](#agent-registrations) separately. This example uses the `nas`
+source for the `backup` job and `web-01` for the agent.
+
+```toml
+[server.alert_policies.daily]
+success_within = "24h"
+
+[server.checks.backup]
+kind = "reported"
+source = "nas"
+interval = "6h"
+report_within = "8h"
+alert_policy = "daily"
+
+[server.alert_policies.contact]
+silent_after = "3m"
+
+[server.checks.web-contact]
+kind = "agent"
+agent = "web-01"
+interval = "30s"
+alert_policy = "contact"
+```
+
+- The `daily` policy supplies the [job’s success deadline](#expect-results-from-a-job).
+  Omit `success_within` on the check. A skipped run can satisfy
+  `report_within` without refreshing the last success.
+- The `web-contact` check evaluates the server’s last heartbeat receipt
+  every 30 seconds. Before the first contact, the server allows three
+  minutes from registration, including restarts. Longer silence counts
+  as a timeout. The agent’s `offline_after` controls its displayed status.
+  Registering an agent alone creates no incident. The database binds the
+  check ID to that agent permanently. Choose a new ID to monitor a different
+  agent or run a probe.
+
+### Measurement thresholds
+
+Choose an integer gauge from the [local check’s collector](#expect-local-observations).
+Use the raw [reported units](/reference/agent-protocol/#local-observations)
+even when the resource API scales the value for display. For example,
+`80000` on `temperature_millicelsius` means 80 °C.
+
+| Collector | Accepted measurements |
+| --- | --- |
+| `systemd` | `memory_current_bytes` |
+| `host` | `memory_total_bytes`, `memory_available_bytes`, `memory_pressure_milli_percent`, `load_1_milli`, `load_5_milli`, `load_15_milli` |
+| `filesystem` | `total_bytes`, `available_bytes`, `total_inodes`, `available_inodes`, `quota_used_bytes`, `quota_limit_bytes`, `read_only` (0 for writable, 1 for read-only) |
+| `temperature` | `temperature_millicelsius` |
+
+Cumulative CPU, disk and network counters and derived rates cannot serve
+as threshold measurements.
+
+These checks use the registered `nas` source. Configure the corresponding
+[local collectors](/reference/local-checks/) on that host.
+
+```toml
+[server.alert_policies.memory]
+measurement = "memory_current_bytes"
+above = 536870912
+clear_at = 419430400
+sustain = "5m"
+
+[server.checks.worker]
+kind = "reported"
+source = "nas"
+collector = "systemd"
+interval = "1m"
+report_within = "3m"
+alert_policy = "memory"
+
+[server.alert_policies.headroom]
+measurement = "available_bytes"
+below = 10737418240
+clear_at = 12884901888
+sustain = "5m"
+
+[server.checks.data]
+kind = "reported"
+source = "nas"
+collector = "filesystem"
+interval = "1m"
+report_within = "3m"
+alert_policy = "headroom"
+```
+
+- For `worker`, the first reading above 512 MiB starts a timer. A fresh
+  reading still above 512 MiB at least five minutes later counts as a
+  failure. Recovery requires a reading at or below 400 MiB.
+- For `data`, available space below 10 GiB for five minutes counts as a
+  failure on the next reading still below the limit. Recovery requires
+  at least 12 GiB of free space.
+
+A gap of at least `report_within`, a return within limits or an unavailable
+measurement interrupts the timer. An omitted gauge on a healthy report
+counts as `measurement_missing`. A measured zero is valid. A collector
+failure keeps its own reason. Duplicates and older observations cannot
+advance the timer or recover an incident. [Check history](api.ref:api:getCheckHistory)
+keeps the original observation.
 
 ## Incident policy and maintenance
 

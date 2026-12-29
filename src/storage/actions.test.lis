@@ -24,6 +24,7 @@ fn single_policy(reminder_interval_ms: Option<int64>) -> IncidentPolicy {
     recovery_threshold: 1,
     reminder_interval_ms,
     depends_on: [],
+    ..,
   }
 }
 
@@ -57,6 +58,7 @@ fn observation(
   Observation {
     check_name,
     sample: test_sample(ts, outcome),
+    probe_valid_until_ms: None,
     policy,
     dispatch,
     silenced_by: None,

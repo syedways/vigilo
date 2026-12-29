@@ -5,7 +5,7 @@ import { Table, Stamp, render as draw } from "./tables";
 import { rememberInventory } from "./inventory";
 import { localizeTimes } from "./time";
 import { listFilters, mountPage } from "./controls";
-import { type FetchPage, startLive } from "./live";
+import { type FetchPage, startAfterPress, startLive } from "./live";
 import {
   type AgentFilter,
   type AgentInfo,
@@ -116,4 +116,4 @@ export function initAgents(doc: Document = document, fetchFn: FetchPage = fetch)
   });
 }
 
-if (typeof document !== "undefined") initAgents();
+startAfterPress(initAgents);

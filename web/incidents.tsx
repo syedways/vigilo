@@ -5,7 +5,7 @@ import { rememberSelection, rememberView } from "./selection";
 import { localizeTimes, relative, time } from "./time";
 import { DataTable, limitList } from "./controls";
 import { Fragment, h } from "./dom";
-import { type FetchPage, startLive } from "./live";
+import { type FetchPage, startAfterPress, startLive } from "./live";
 import { formatUptime, formatDurationMs, probeDetail, reasonLabel } from "./model";
 import { type Incident, parentKey, incidentTitle } from "./incident";
 import {
@@ -666,4 +666,4 @@ export function initIncidents(doc: Document = document, fetchFn: FetchPage = fet
   };
 }
 
-if (typeof document !== "undefined") initIncidents();
+startAfterPress(initIncidents);

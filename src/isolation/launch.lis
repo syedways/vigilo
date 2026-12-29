@@ -53,30 +53,65 @@ pub struct Evidence {
   pub response: Option<Slice<byte>>,
 }
 
+const GUARD_INTERVAL: time.Duration = 100 * time.Millisecond
+
+const FINAL_POLL_WINDOW: time.Duration = 2 * GUARD_INTERVAL
+
+// refresh before the next check would cross the one-second limit.
+// in the last two intervals read at every check in case a signal was lost.
+fn refresh_due(now: time.Time, refresh: time.Time, deadline: time.Time) -> bool {
+  refresh.Sub(now) < GUARD_INTERVAL || deadline.Sub(now) <= FINAL_POLL_WINDOW
+}
+
+// a notification must not push back the next regular check.
+fn next_guard(now: time.Time, guard: time.Time) -> time.Time {
+  if now.Before(guard) { guard } else { now.Add(GUARD_INTERVAL) }
+}
+
 fn wait(
-  unit: dbus.BusObject,
-  id: execution.Runtime,
   plan: Plan,
+  expected: string,
+  changes: Option<UnitChanges>,
+  properties: fn(string) -> Result<Map<string, dbus.Variant>, error>,
   canceled: fn() -> Result<bool, error>,
 ) -> Result<Exit, error> {
+  let mut guard = time.Now()
+  let mut refresh = guard
   loop {
     let timely = plan.in_time()?
     if !timely { return Ok(Exit.Timeout) }
-    let info = attributes(unit, UNIT)?
-    require(
-      hex.EncodeToString(field<Slice<byte>>(info, "InvocationID")?) ==
-      id.invocation,
-      "unit changed",
-    )?
+    let now = time.Now()
+    let info = if changes.is_none() || refresh_due(now, refresh, plan.deadline) {
+      let snapshot = properties(UNIT)?
+      require(
+        hex.EncodeToString(field<Slice<byte>>(snapshot, "InvocationID")?) ==
+        expected,
+        "unit changed",
+      )?
+      refresh = time.Now().Add(time.Second)
+      Some(snapshot)
+    } else {
+      None
+    }
     let cancel = canceled()?
     if cancel { return Ok(Exit.Canceled) }
     let remaining = time.Until(plan.deadline)
     if remaining <= 0 { return Ok(Exit.Timeout) }
-    let state = field<string>(info, "ActiveState")?
-    if state == "inactive" || state == "failed" { break }
-    time.Sleep(min(remaining, 100 * time.Millisecond))
+    if let Some(snapshot) = info {
+      let state = field<string>(snapshot, "ActiveState")?
+      if state == "inactive" || state == "failed" { break }
+    }
+    // cancellation, network policy and elapsed limits need independent checks.
+    if let Some(events) = changes {
+      guard = next_guard(now, guard)
+      if events.changed(min(remaining, time.Until(guard))) {
+        refresh = time.Now()
+      }
+    } else {
+      time.Sleep(min(remaining, GUARD_INTERVAL))
+    }
   }
-  let result = attributes(unit, SERVICE)?
+  let result = properties(SERVICE)?
   let code = field<int32>(result, "ExecMainCode")?
   let status = field<int32>(result, "ExecMainStatus")? as int
   Ok(exit_reason(field<string>(result, "Result")?, code, status))
@@ -158,7 +193,8 @@ impl Plan {
     require(self.in_time()?, "expired")?
     self.prepare()?
     if self.gate.fault == "setup" { os.Exit(77) }
-    let mut bus = dbus.ConnectSystemBus()?
+    let changes = UnitChanges { pending: Channel.buffered<()>(1) }
+    let mut bus = dbus.ConnectSystemBus(dbus.WithSignalHandler(changes))?
     defer bus.Close()
     let ready = stream()?
     defer ready.close()
@@ -211,7 +247,8 @@ impl Plan {
       unix.Shutdown(release.local.Fd() as int, unix.SHUT_WR)?
       let active = running()?
       if active {
-        wait(unit, id, self, || {
+        let updates = changes.subscribe(bus, unit, self.deadline)
+        wait(self, id.invocation, updates, |iface| attributes(unit, iface), || {
           if !network_intact(name, expected) { return Ok(true) }
           canceled()
         })?

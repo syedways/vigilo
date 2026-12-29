@@ -133,13 +133,13 @@ describe("Live Sources", () => {
 
   it("separates source run evidence from stable check metadata", async () => {
     using ui = createDomHarness("sources");
-    const current = { ...latest };
+    const current = { ...latest, duration_ms: 62_345 };
     const live = ui.start(async () => jsonResponse({ sources: [{ ...nas, checks: [{ ...backup, latest: current }] }] }));
     const selection = document.getSelection()!;
     await live.refresh();
     for (const selector of ["a", "td:nth-child(4)"]) {
       selection.selectAllChildren(ui.get(selector));
-      expect(selection.toString()).toBe(selector === "a" ? "backup" : "copy exit 23");
+      expect(selection.toString()).toBe(selector === "a" ? "backup" : "copy exit 23 duration 1m2.345s");
       current.run_id += "a";
       await live.refresh();
       expect(selection.toString()).toBe(selector === "a" ? "backup" : "");

@@ -51,10 +51,16 @@ struct History {
   staggers: Map<string, time.Duration>,
 }
 
+enum CheckView {
+  Api,
+  Page,
+}
+
 struct CheckSamples {
   probes: Map<string, storage.Sample>,
   jobs: Map<string, storage.JobState>,
   selected: storage.SamplePage,
+  last_contact_ms: Option<int64>,
 }
 
 struct CheckQuery {
@@ -88,8 +94,14 @@ impl CheckQuery {
         probes[id] = sample.Sample
       }
     }
-    Ok(CheckSamples { probes, jobs, selected })
+    Ok(CheckSamples { probes, jobs, selected, last_contact_ms: None })
   }
+}
+
+struct CurrentCheck {
+  latest: Option<storage.Sample>,
+  stale: bool,
+  job_timing: Option<JobTiming>,
 }
 
 impl History {
@@ -109,7 +121,7 @@ impl History {
       let Some(check) = self.checks.get(id) else {
         continue
       }
-      let (latest, stale) = self.current(id, check, loaded, now)?
+      let current = self.current(id, check, loaded, now)?
       checks = checks.append(project(
         CheckStatus {
           id,
@@ -117,8 +129,8 @@ impl History {
           kind: check_kind(check),
           group: check.group,
           link: check.link,
-          stale,
-          latest,
+          stale: current.stale,
+          latest: current.latest,
         },
       ))
     }
@@ -171,14 +183,32 @@ impl History {
     check: Check,
     samples: CheckSamples,
     now: time.Time,
-  ) -> Result<(Option<storage.Sample>, bool), error> {
+  ) -> Result<CurrentCheck, error> {
     if let Probe.Reported { source, deadlines, .. } = check.probe {
       let state = registered_job(samples.jobs, id)?
-      let freshness = state.freshness(deadlines, now.UnixMilli())
-      return Ok((state.sample(source), freshness.missing || freshness.stale))
+      let captured = now.UnixMilli()
+      let freshness = state.freshness(deadlines, captured)
+      return Ok(
+        CurrentCheck {
+          latest: state.sample(source),
+          stale: freshness.missing || freshness.stale,
+          job_timing: job_timing(
+            check.alert,
+            freshness,
+            state.last_success_at_ms,
+            captured,
+          ),
+        },
+      )
     }
     let latest = samples.probes.get(id)
-    Ok((latest, check_stale(check, latest, self.first_probe_at(id), now)))
+    Ok(
+      CurrentCheck {
+        latest,
+        stale: check_stale(check, latest, self.first_probe_at(id), now),
+        job_timing: None,
+      },
+    )
   }
 
   fn first_probe_at(self, id: string) -> time.Time {
@@ -189,12 +219,36 @@ impl History {
 
   fn detail(
     self,
+    ctx: context.Context,
     id: string,
     check: Check,
-    samples: CheckSamples,
-    now: time.Time,
-  ) -> Result<CheckDetail, error> {
-    let (latest, stale) = self.current(id, check, samples, now)?
+    view: CheckView,
+    clock: fn() -> time.Time,
+  ) -> Result<(CheckDetail, CheckSamples, time.Time), error> {
+    let (ids, selected) = match view {
+      CheckView.Page => (self.check_ids, Some(storage.recent(id))),
+      CheckView.Api => {
+        let mut ids = [id]
+        if let Some(guest) = check.guest {
+          if guest.runner != id { ids = ids.append(guest.runner) }
+        }
+        (ids, None)
+      },
+    }
+    // read contact times and availability in the same snapshot as the samples.
+    let mut tx = self.snapshot(ctx)?
+    defer tx.Rollback()
+    let mut samples = self.query(ids, selected).read(tx, ctx)?
+    if let (CheckView.Page, Probe.Contact { name, .. }) = (view, check.probe) {
+      samples.last_contact_ms = storage.last_contact_ms(tx, ctx, name)?
+    }
+    let now = clock()
+    let CurrentCheck { latest, stale, job_timing } = self.current(
+      id,
+      check,
+      samples,
+      now,
+    )?
     let guest = if let Some(link) = check.guest {
       let host = registered_job(samples.jobs, link.runner)?
       Some(
@@ -211,7 +265,21 @@ impl History {
     } else {
       None
     }
-    Ok(CheckDetail { guest, latest, stale, ..check_settings(id, check) })
+    let availability = match check.probe {
+      Probe.Http { .. } | Probe.Tcp { .. } => Some(
+        storage.read_availability(tx, ctx, id, now.UnixMilli())?,
+      ),
+      Probe.Reported { .. } | Probe.Contact { .. } => None,
+    }
+    let settings = CheckDetail {
+      availability,
+      guest,
+      latest,
+      stale,
+      job_timing,
+      ..check_settings(id, check),
+    }
+    Ok((settings, samples, now))
   }
 
   fn in_startup_grace(self, now: time.Time) -> bool {
@@ -230,11 +298,22 @@ struct CheckStatus {
 }
 
 struct CheckSnapshot {
+  captured_at_ms: int64,
+  last_contact_ms: Option<int64>,
   checks: Slice<CheckStatus>,
   selected: string,
   settings: CheckDetail,
   in_startup_grace: bool,
   samples: Slice<storage.HistorySample>,
+}
+
+// add each duration separately. their sum can exceed time.Duration.
+fn probe_deadline(check: Check, checked_at_ms: int64) -> time.Time {
+  time
+    .UnixMilli(checked_at_ms)
+    .Add(check.interval)
+    .Add(check.interval)
+    .Add(check.timeout)
 }
 
 fn check_stale(
@@ -246,11 +325,16 @@ fn check_stale(
   if let Some(sample) = latest {
     if sample.checked_at_ms > now.UnixMilli() { return true }
   }
-  // each duration fits individually, but their sum can overflow.
-  let base = latest.map_or(first_due, |sample| {
-    time.UnixMilli(sample.checked_at_ms).Add(check.interval)
-  })
-  now.After(base.Add(check.interval).Add(check.timeout))
+  latest.map_or_else(
+    || {
+      let grace = match check.probe {
+        Probe.Contact { silent_after, .. } => silent_after,
+        _ => check.timeout,
+      }
+      now.After(first_due.Add(check.interval).Add(grace))
+    },
+    |sample| now.After(probe_deadline(check, sample.checked_at_ms)),
+  )
 }
 
 fn check_snapshot(
@@ -276,11 +360,25 @@ fn check_snapshot(
   let check = history.checks
     .get(selected)
     .ok_or_else(|| errors.New("unknown check"))?
-  let loaded = history.load(ctx, names, Some(storage.recent(selected)))?
-  let now = clock()
+  let (settings, loaded, now) = history.detail(
+    ctx,
+    selected,
+    check,
+    CheckView.Page,
+    clock,
+  )?
   let in_startup_grace = history.in_startup_grace(now)
-  let settings = history.detail(selected, check, loaded, now)?
   let samples = loaded.selected.items
   let checks = history.map_statuses(loaded, now, |status| status)?
-  Ok(CheckSnapshot { checks, selected, settings, in_startup_grace, samples })
+  Ok(
+    CheckSnapshot {
+      checks,
+      selected,
+      settings,
+      in_startup_grace,
+      samples,
+      captured_at_ms: now.UnixMilli(),
+      last_contact_ms: loaded.last_contact_ms,
+    },
+  )
 }

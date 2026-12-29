@@ -8,6 +8,73 @@ import "config"
 
 const MAX_LOCAL_WORKERS = 8
 
+struct FilesystemJob {
+  kind: string,
+  args: Slice<string>,
+  checks: Slice<(string, Option<time.Duration>)>,
+}
+
+enum LocalJob {
+  Systemd { unit: string, checks: Slice<(string, agent.Expectation)> },
+  Filesystem(FilesystemJob),
+  Resource { target: config.Resource, ids: Slice<string> },
+}
+
+fn local_jobs(checks: Map<string, config.Collector>) -> Slice<LocalJob> {
+  let mut units = Map.new<string, Slice<(string, agent.Expectation)>>()
+  let mut files = Map.new<agent.FilesystemCheck, FilesystemJob>()
+  let mut resources = Map.new<config.Resource, Slice<string>>()
+  for (id, collector) in checks {
+    match collector {
+      config.Collector.Resource(target) => {
+        let mut ids = resources.get(target).unwrap_or([])
+        ids = ids.append(id)
+        resources[target] = ids
+      },
+      config.Collector.Systemd { unit, expected } => {
+        let mut group = units.get(unit).unwrap_or([])
+        group = group.append((id, expected))
+        units[unit] = group
+      },
+      config.Collector.Filesystem { kind, args, check } => {
+        // age only affects the verdict. absence skips statx and mount options
+        // can change which paths or permissions the worker inspects.
+        let (target, age) = match check.requirement {
+          agent.Requirement.Present(age) => (
+            agent.FilesystemCheck {
+              requirement: agent.Requirement.Present(None),
+              ..check,
+            },
+            age,
+          ),
+          agent.Requirement.Absent | agent.Requirement.Mounted(_) => (
+            check,
+            None,
+          ),
+        }
+        let mut group = files
+          .get(target)
+          .unwrap_or(FilesystemJob { kind, args, checks: [] })
+        group.checks = group.checks.append((id, age))
+        files[target] = group
+      },
+    }
+  }
+  let mut jobs = Slice
+    .new<LocalJob>()
+    .reserve(units.length() + files.length() + resources.length())
+  for (target, ids) in resources {
+    jobs = jobs.append(LocalJob.Resource { target, ids })
+  }
+  for (unit, checks) in units {
+    jobs = jobs.append(LocalJob.Systemd { unit, checks })
+  }
+  for (_, group) in files {
+    jobs = jobs.append(LocalJob.Filesystem(group))
+  }
+  jobs
+}
+
 fn collect_local(
   path: string,
   source: string,
@@ -26,19 +93,24 @@ fn collect_local(
   }
   let run_id = rand.Text()
   let slots = Channel.buffered<()>(MAX_LOCAL_WORKERS)
-  let pending = Channel.new<(string, config.Collector)>()
+  let jobs = local_jobs(checks)
+  let pending = Channel.new<LocalJob>()
   let done = Channel.buffered<agent.Report>(checks.length())
+  let report = |check: string, observed_at_ms: int64, data: agent.ReportData| {
+    let _ = done.send(
+      agent.Report { source, check, run_id, observed_at_ms, data },
+    )
+  }
   let mut workers = sync.WaitGroup { .. }
-  for _ in 0..min(MAX_LOCAL_WORKERS, checks.length()) {
+  for _ in 0..min(MAX_LOCAL_WORKERS, jobs.length()) {
     workers.Go(|| {
-      for (check, collector) in pending {
-        let (observed_at_ms, data) = observe_local(slots, collector)
-        done.send(agent.Report { source, check, run_id, observed_at_ms, data })
+      for job in pending {
+        observe_local(slots, job, report)
       }
     })
   }
-  for (check, collector) in checks {
-    pending.send((check, collector))
+  for job in jobs {
+    pending.send(job)
   }
   pending.close()
   workers.Wait()
@@ -59,43 +131,59 @@ fn local_batch(
 
 fn observe_local(
   slots: Channel<()>,
-  collector: config.Collector,
-) -> (int64, agent.ReportData) {
-  match collector {
-    config.Collector.Systemd { unit, expected } => {
-      let data = match observe_unit(slots, unit) {
-        Ok(evidence) => agent.ReportData.Systemd {
-          unit: evidence,
-          health: agent.unit_health(expected, evidence),
-        },
-        Err(problem) => agent.ReportData.Unavailable {
-          kind: "systemd",
-          problem,
-        },
+  job: LocalJob,
+  report: fn(string, int64, agent.ReportData),
+) {
+  match job {
+    LocalJob.Resource { target, ids } => {
+      let data = run_resource(slots, target)
+      let observed_at_ms = time.Now().UnixMilli()
+      for id in ids {
+        report(id, observed_at_ms, data)
       }
-      (time.Now().UnixMilli(), data)
     },
-    config.Collector.Filesystem { kind, args } => {
-      let result = run_filesystem(slots, kind, args)
-      let data = match result.evidence {
-        Some(evidence) => agent.filesystem_result(
-          kind,
-          result.outcome,
-          result.reason,
-          evidence,
-          result.observed_at_ms,
-        ),
-        None => agent.unavailable_result(kind, result.reason),
-      }
-      (
-        result.observed_at_ms,
-        data.unwrap_or(
-          agent.ReportData.Unavailable {
-            kind,
-            problem: agent.Unavailable.InvalidEvidence,
+    LocalJob.Systemd { unit, checks } => {
+      let observation = observe_unit(slots, unit, true)
+      let observed_at_ms = time.Now().UnixMilli()
+      for (id, expected) in checks {
+        let data = match observation {
+          Ok(evidence) => agent.ReportData.Systemd {
+            unit: evidence,
+            health: agent.unit_health(expected, evidence),
           },
-        ),
-      )
+          Err(problem) => agent.ReportData.Unavailable {
+            kind: "systemd",
+            problem,
+          },
+        }
+        report(id, observed_at_ms, data)
+      }
+    },
+    LocalJob.Filesystem(group) => {
+      let observation = run_filesystem(slots, group.kind, group.args)
+      for (id, age) in group.checks {
+        let result = observation.result(age)
+        report(id, result.observed_at_ms, filesystem_data(group.kind, result))
+      }
     },
   }
+}
+
+fn filesystem_data(kind: string, result: FilesystemResult) -> agent.ReportData {
+  let data = match result.evidence {
+    Some(evidence) => agent.filesystem_result(
+      kind,
+      result.outcome,
+      result.reason,
+      evidence,
+      result.observed_at_ms,
+    ),
+    None => agent.unavailable_result(kind, result.reason),
+  }
+  data.unwrap_or(
+    agent.ReportData.Unavailable {
+      kind,
+      problem: agent.Unavailable.InvalidEvidence,
+    },
+  )
 }

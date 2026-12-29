@@ -1,0 +1,78 @@
+.metrics {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 15rem), 1fr));
+  gap: 1rem;
+  margin: 1rem 0 1.4rem;
+}
+.metrics > * {
+  display: flex;
+  flex-direction: column;
+  align-items: start;
+  justify-content: flex-start;
+  gap: 0.35rem;
+  color: inherit;
+  text-decoration: none;
+  margin: 0;
+}
+.metrics > a span:first-child {
+  color: var(--accent);
+  text-decoration: underline;
+}
+.metrics strong {
+  font-size: 1.7rem;
+  line-height: 1.3;
+  letter-spacing: -0.02em;
+  font-variant-numeric: tabular-nums;
+}
+.metrics progress {
+  width: 100%;
+  height: 0.55rem;
+  accent-color: var(--ok);
+}
+.overview .metrics:has(a[href="/resources"]:not([hidden])) {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+@media (max-width: 61rem) {
+  .overview .metrics:has(a[href="/resources"]:not([hidden])) {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+@media (max-width: 760px) {
+  .metrics {
+    gap: 0.6rem;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .overview .metrics:not(:has(a[href="/resources"]:not([hidden]))) > div:first-child {
+    grid-column: 1/-1;
+  }
+  .metrics strong {
+    font-size: 1.3rem;
+  }
+  .metrics > * {
+    font-size: 0.9rem;
+  }
+}
+[data-vigilo-monitor] dl,
+.monitor-links {
+  margin-top: 0.75rem;
+}
+.open-incidents h2 {
+  margin: 0 0 0.5rem;
+}
+[data-vigilo-monitor] > details > summary {
+  padding: 0;
+  color: inherit;
+  font-weight: 600;
+}
+.monitor-heading {
+  display: inline-flex;
+}
+.monitor-summary {
+  font-weight: 400;
+}
+@media (max-width: 760px) {
+  .open-incidents .event {
+    display: grid;
+    gap: 0.1rem;
+  }
+}

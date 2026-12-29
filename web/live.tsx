@@ -37,6 +37,20 @@ function createLoader(fetchFn: FetchPage, signal: AbortSignal, stopUnauthorized:
 
 type BeforeCommit = (signal: AbortSignal) => Promise<void> | undefined;
 
+// a press on a server-rendered link can start before the module loads.
+export function startAfterPress(start: () => void) {
+  if (typeof document === "undefined") return;
+  if (!document.querySelector("main a:active")) return start();
+  const gesture = new AbortController();
+  const release = () => {
+    gesture.abort();
+    window.requestAnimationFrame(() => startAfterPress(start));
+  };
+  for (const name of ["pointerup", "pointercancel", "blur"]) {
+    window.addEventListener(name, release, { capture: name !== "blur", signal: gesture.signal });
+  }
+}
+
 interface LiveView {
   popstate?(): void;
   update(load: Load, signal: AbortSignal, beforeCommit: BeforeCommit): Promise<void>;
@@ -73,8 +87,9 @@ export function startLive(doc: Document, fetchFn: FetchPage, view: LiveView) {
       aria-pressed="false"
       onClick={() => {
         paused = !paused;
-        if (paused) cancel();
-        else void poll(true);
+        if (!paused) void poll(true);
+        else if (waiting) clearTimeout(timer);
+        else cancel();
         syncStatusUi();
       }}>
       Pause
@@ -101,6 +116,7 @@ export function startLive(doc: Document, fetchFn: FetchPage, view: LiveView) {
     // the wall clock can go backwards, and the monotonic clock can pause during sleep.
     ageMs = Math.max(ageMs, nowMs - (lastOkMs ?? connectedAt), performance.now() - started);
     const eff = deriveConnectionState(conn, paused, ageMs);
+    if (held && eff === "live") return;
     view.tick?.(eff, nowMs, refreshing);
     const { label, tone, banner } = selectStatusMessage(eff, failures);
     const show = lastOkMs !== undefined && conn !== "unauthorized";
@@ -132,6 +148,7 @@ export function startLive(doc: Document, fetchFn: FetchPage, view: LiveView) {
   const inactive = () => lifetime.aborted || hidden() || conn === "unauthorized";
 
   function cancel() {
+    waiting = false;
     refreshing = false;
     inflight?.abort();
     clearTimeout(timer);
@@ -150,18 +167,19 @@ export function startLive(doc: Document, fetchFn: FetchPage, view: LiveView) {
 
   // A refresh can move or replace a pressed link before the browser sends click.
   // Read and handle access loss immediately, only delay committing the view.
-  let pointer: number | undefined;
+  const pressed = new Set<number>();
   let held: AbortController | undefined;
+  let waiting = false;
   function endPress() {
-    pointer = undefined;
+    pressed.clear();
     held?.abort();
     held = undefined;
   }
   function release(e: PointerEvent) {
-    if (pointer !== e.pointerId) return;
-    pointer = undefined;
-    setTimeout(() => {
-      if (pointer === undefined) endPress();
+    if (!pressed.delete(e.pointerId) || pressed.size) return;
+    // allow the browser to dispatch the native click before rows move.
+    win?.requestAnimationFrame(() => {
+      if (!pressed.size) endPress();
     });
   }
   function schedule(delay: number) {
@@ -170,7 +188,11 @@ export function startLive(doc: Document, fetchFn: FetchPage, view: LiveView) {
   function beforeCommit(signal: AbortSignal) {
     // Keep polling during a long press. The next poll supersedes this one.
     if (!held || signal.aborted) return;
-    if (signal === inflight?.signal) schedule(POLL_INTERVAL_MS);
+    if (signal === inflight?.signal) {
+      waiting = true;
+      syncStatusUi();
+      schedule(POLL_INTERVAL_MS);
+    }
     const finished = AbortSignal.any([held.signal, signal]);
     return new Promise<void>((resolve) => {
       finished.onabort = () => resolve();
@@ -200,6 +222,7 @@ export function startLive(doc: Document, fetchFn: FetchPage, view: LiveView) {
       failures++;
     }
     clearTimeout(timer);
+    waiting = false;
     refreshing = false;
     syncStatusUi();
     schedule(nextBackoffMs(failures));
@@ -223,8 +246,8 @@ export function startLive(doc: Document, fetchFn: FetchPage, view: LiveView) {
     win?.addEventListener(name, handle, options);
   }
   listen("pointerdown", (event) => {
-    if (!event.isPrimary || event.button > 1) return;
-    pointer = event.pointerId;
+    if (event.button > 1) return;
+    pressed.add(event.pointerId);
     held ??= new AbortController();
   });
   listen("pointerup", release);

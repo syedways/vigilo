@@ -88,6 +88,7 @@ fn owners_for(jobs: Slice<Job>) -> Map<string, Registration> {
   let mut owners = Map.new<string, Registration>()
   for job in jobs {
     owners[job.id] = Registration {
+      alert: job.policy.alert,
       source: job.source,
       collector: job.collector,
     }
@@ -101,7 +102,7 @@ fn completed_job(job: Job, run_id: string, at: int64, outcome: string) -> Job {
     check: job.id,
     run_id,
     observed_at_ms: at,
-    data: agent.ReportData.Job { outcome, stage: "", exit_status: None },
+    data: agent.ReportData.Job { outcome, .. },
   }
   Job { results: [result], ..job }
 }

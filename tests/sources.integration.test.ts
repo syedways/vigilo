@@ -45,7 +45,7 @@ it("authorizes entire batches and exposes original evidence through sources, che
     expect(await post({ ...result, stderr: "unexpected" })).toBe(400);
     expect(await post("x".repeat(65536))).toBe(413);
     const pending = await read("/checks/backup");
-    expect(pending).toMatchObject({ source: "storage", report_within_ms: 8 * 3600000,
+    expect(pending).toMatchObject({ source: "storage", availability: null, report_within_ms: 8 * 3600000,
       success_within_ms: null, latest: null, failure_threshold: 1, recovery_threshold: 1 });
     expect(isDetail(pending)).toBe(true);
     const fallback = (await request(address, "/checks?check=backup", admin)).body;
@@ -105,6 +105,49 @@ it("authorizes entire batches and exposes original evidence through sources, che
     const skippedPage = (await request(address, "/checks?check=backup", admin)).body;
     expect(skippedPage).toContain("<td data-field='outcome' data-version='" + check.latest.source + ":" + check.latest.checked_at_ms + "'><span>Skipped</span></td>");
     expect(skippedPage.match(/<td>Skipped<\/td>/g)).toHaveLength(2);
+  });
+});
+
+it("keeps restore duration and the last verified success independent across a restart", async () => {
+  await using fixture = await temporaryDirectory();
+  const token = "ef".repeat(32);
+  const config = await writeConfig(fixture.path, {
+    auth: "none",
+    storage: { path: join(fixture.path, "db") },
+    sources: { storage: await tokenFile(fixture.path, "source", token) },
+    checks: { restore: { ...backupCheck, interval: "168h", report_within: "192h", success_within: "216h" } },
+  });
+  const day = 86_400_000;
+  const now = Date.now();
+  const job = { source: "storage", check: "restore" };
+  const verified = { ...job, run_id: "verified", observed_at_ms: now - 10 * day, outcome: "success" };
+  const failed = { ...job, run_id: "failed", observed_at_ms: now - day, outcome: "failure", duration_ms: 62_345 };
+  const skipped = { ...job, run_id: "skipped", observed_at_ms: now, outcome: "skipped", duration_ms: 0 };
+  await checkServer(config, async address => {
+    expect(await postTo(address, token)([verified, failed, skipped])).toBe(204);
+  });
+  await checkServer(config, async address => {
+    const post = postTo(address, token);
+    expect(await post(skipped)).toBe(204);
+    expect(await post({ ...skipped, duration_ms: undefined })).toBe(400);
+    const read = readFrom(address);
+    const sources = await read("/sources");
+    expect(isSources(sources)).toBe(true);
+    expect(sources.sources[0].checks[0]).toMatchObject({
+      latest: skipped, last_success_at_ms: verified.observed_at_ms,
+      report_due_at_ms: now + 8 * day, success_due_at_ms: now - day, missing: false, stale: true,
+    });
+    const page = (await request(address, "/sources")).body;
+    expect(page).toContain("Success overdue");
+    expect(page).toContain("<td>duration 0 ms</td>");
+    expect(page).toContain(new Date(verified.observed_at_ms).toISOString());
+    const history = (await read("/checks/restore/history")).samples;
+    expect(history).not.toContainEqual(expect.objectContaining({ checked_at_ms: verified.observed_at_ms }));
+    expect(history).toContainEqual(expect.objectContaining({ result: failed, duration_ms: 0, outcome: "down" }));
+    expect(history).toContainEqual(expect.objectContaining({ result: skipped, duration_ms: 0, outcome: "skipped" }));
+    const checks = (await request(address, "/checks?check=restore")).body;
+    expect(checks).toContain("<td>1m2.345s</td>");
+    expect(checks).toContain("<td>0 ms</td>");
   });
 });
 
@@ -454,6 +497,8 @@ it("uses the same job and collector evidence variants for ingestion, monitoring 
       file: { ...hostCheck, collector: "file" },
       systemd: { ...hostCheck, collector: "systemd" },
       script: { ...hostCheck, collector: "script" },
+      ...Object.fromEntries(["host", "disk", "network", "filesystem", "temperature"]
+        .map(collector => [collector, { ...hostCheck, collector }])),
     },
   });
   const job = { outcome: "failure", stage: "copy", exit_status: 0 };
@@ -468,8 +513,20 @@ it("uses the same job and collector evidence variants for ingestion, monitoring 
   const file = { collector: "file", outcome: "healthy", reason: "present", evidence: { stage: "file", modified_at_ms: 1 } };
   const unavailable = { ...file, outcome: "unavailable", reason: "query_failed", evidence: null };
   const script = { collector: "script", outcome: "healthy", reason: "passed", evidence: null };
+  const epoch = "0123456789abcdef".repeat(2);
+  const disk = { collector: "disk", outcome: "healthy", reason: "measured", evidence: { epoch, read_bytes: 1, write_bytes: 2 } };
+  const host = { ...disk, collector: "host", evidence: { epoch, cpu_busy_ticks: 10, cpu_total_ticks: 12,
+    memory_total_bytes: 1024, memory_available_bytes: 512, load_1_milli: 0, load_5_milli: 1, load_15_milli: 2 } };
+  const filesystem = { ...disk, collector: "filesystem", evidence: { read_only: false, total_bytes: 2, available_bytes: 0 } };
   const valid = [
-    job, { outcome: "success" }, { outcome: "skipped", exit_status: 255 },
+    disk, host, { ...host, evidence: { ...host.evidence, memory_pressure_milli_percent: 100000 } },
+    filesystem, { ...filesystem, evidence: { ...filesystem.evidence, read_only: true, total_inodes: 10, available_inodes: 0,
+      quota_used_bytes: 21, quota_limit_bytes: 20 } },
+    { ...disk, collector: "network", evidence: { epoch, received_bytes: 0, transmitted_bytes: Number.MAX_SAFE_INTEGER } },
+    { ...disk, collector: "temperature", evidence: { temperature_millicelsius: -12000 } },
+    { ...unavailable, collector: "temperature" },
+    { ...service, evidence: { ...completed, cpu_usage_ms: 0, epoch } },
+    job, { outcome: "success", duration_ms: 0 }, { outcome: "skipped", exit_status: 255, duration_ms: 9_223_372_036_854 },
     script, { ...script, outcome: "unhealthy", reason: "failed" },
     ...["refused", "unobserved", "timeout", "invalid_evidence", "interrupted", "uncertain"].map(reason => ({
       ...script, outcome: "unavailable", reason,
@@ -487,7 +544,19 @@ it("uses the same job and collector evidence variants for ingestion, monitoring 
     { ...file, reason: "stale", outcome: "unhealthy" }, unavailable,
   ];
   const invalid = [
+    { ...disk, collector: "network" }, { ...disk, reason: "invalid_evidence" }, { ...disk, outcome: "unhealthy" },
+    { ...disk, evidence: { ...disk.evidence, epoch: "invalid" } },
+    { ...disk, evidence: { ...disk.evidence, read_bytes: 2 ** 53 } },
+    { ...disk, evidence: { ...disk.evidence, device: "private" } },
+    { ...host, evidence: { ...host.evidence, memory_pressure_milli_percent: 100001 } },
+    { ...filesystem, evidence: { ...filesystem.evidence, total_inodes: 2 } },
+    { ...filesystem, evidence: { ...filesystem.evidence, quota_limit_bytes: 42 } },
+    { ...filesystem, evidence: { ...filesystem.evidence, read_only: 0 } },
+    { ...disk, collector: "temperature", evidence: { temperature_millicelsius: -273151 } },
+    { ...service, evidence: { ...completed, epoch } },
     ...[null, -1, 256, 3.5, "0"].map(exit_status => ({ ...job, exit_status })),
+    ...[null, -1, 9_223_372_036_855, 3.5, "0"].map(duration_ms => ({ ...job, duration_ms })),
+    { ...script, duration_ms: 0 },
     ...[null, "", "Stage", "a".repeat(65), 0].map(stage => ({ ...job, stage })),
     { ...script, evidence: {} }, { ...script, evidence: { stdout: "private" } },
     { ...script, reason: "failed" }, { ...script, reason: "timeout" }, { ...script, outcome: "unhealthy" },
@@ -532,7 +601,7 @@ it("uses the same job and collector evidence variants for ingestion, monitoring 
           outcome, status_code: null, result, detail: fields.outcome === "success" ? null : "run " + result.run_id,
           reason: outcome !== "down" ? null : check === "job" ? "job_failed" : "local_" + fields.outcome,
         };
-        const detail = { kind: "reported", id: check, name: check, latest: sample, group: null, link: null, stale: false,
+        const detail = { kind: "reported", availability: null, id: check, name: check, latest: sample, group: null, link: null, stale: false,
           source: "host", report_within_ms: 120000, success_within_ms: null, failure_threshold: 3,
           guest: null, recovery_threshold: 2, reminder_interval_ms: null, depends_on: [],
           timeout_ms: 0, interval_ms: 60000, follow_redirects: null, expected_status: null };

@@ -12,6 +12,7 @@ pub struct Deadlines {
 }
 
 pub struct Registration {
+  pub alert: Option<Ref<AlertPolicy>>,
   pub source: string,
   pub collector: string,
 }
@@ -165,7 +166,7 @@ fn job_sample(result: agent.Report) -> Sample {
     ..,
   }
   match result.data {
-    agent.ReportData.Job { outcome, stage, exit_status } => {
+    agent.ReportData.Job { outcome, stage, exit_status, .. } => {
       if outcome == "success" { return sample }
       sample.outcome = "down"
       if outcome == "skipped" {
@@ -271,6 +272,8 @@ pub fn register_checks(
 ) -> Result<(), error> {
   let mut tx = db.BeginTx(ctx, None)?
   defer tx.Rollback()
+  // every startup ends the previous monitoring period, including removed checks.
+  close_intervals(tx, ctx, now)?
   for (id, owner) in owners {
     let inserted = tx.ExecContext(
       ctx,
@@ -282,19 +285,26 @@ pub fn register_checks(
       now,
     )?
     let count = inserted.RowsAffected()?
+    let mut previous = ""
+    let mut paused = false
     if count == 0 {
-      let mut paused = false
       tx
         .QueryRowContext(
           ctx,
-          "SELECT paused FROM check_registrations WHERE check_name=? AND source=? AND collector=?",
+          "SELECT paused, COALESCE(definition, '') FROM check_registrations
+             LEFT JOIN check_alerts USING(check_name) WHERE check_name=? AND source=? AND collector=?",
           id,
           owner.source,
           owner.collector,
         )
-        .Scan(&paused)
+        .Scan(&paused, &previous)
         .wrap_err(f"check {id} cannot change source or collector")?
       if paused { resume_local(tx, ctx, id, now)? }
+    }
+    let definition = owner.alert.map_or("", |policy| policy.definition())
+    if definition != previous || (paused && definition != "") {
+      let measurement = measurement_threshold(owner.alert).is_some()
+      replace_alert(tx, ctx, id, definition, measurement)?
     }
   }
   // retain ownership and run history. local checks restart their clocks after maintenance.
@@ -323,7 +333,21 @@ fn resume_local(
     now,
     id,
   )?
+  // a clock rollback can put old evidence after the new registration.
+  // earlier rows are already excluded by the contact cutoff.
+  let _ = tx.ExecContext(
+    ctx,
+    "UPDATE check_results SET current_registration=0
+     WHERE check_name=? AND result IS NOT NULL AND checked_at_ms>=? AND current_registration",
+    id,
+    now,
+  )?
   // keep retry fingerprints but discard eligibility from the previous registration.
+  let _ = tx.ExecContext(
+    ctx,
+    "UPDATE check_alerts SET archived_credit_at_ms=NULL WHERE check_name=?",
+    id,
+  )?
   let _ = tx.ExecContext(
     ctx,
     "UPDATE reporting_runs SET failed_at_ms=NULL, succeeded_at_ms=NULL, credited=0
@@ -419,7 +443,9 @@ const PRUNE_LOCAL_RUNS = "WITH expired AS (
   WHERE local_at_ms < ? ORDER BY local_at_ms, check_name, run_id LIMIT ?
 )
 DELETE FROM reporting_runs WHERE (check_name, run_id) IN expired
-RETURNING check_name, succeeded_at_ms"
+RETURNING check_name, succeeded_at_ms, credited"
+
+struct ExpiredSuccess { raw: Option<int64>, credited: Option<int64> }
 
 // expire the oldest fingerprints, or just the key a new observation needs.
 // returning the deleted rows keeps the archive and writer clocks in sync even
@@ -436,24 +462,30 @@ fn prune_local_runs(
     Some((name, run)) => tx.QueryContext(
       ctx,
       "DELETE FROM reporting_runs WHERE check_name=? AND run_id=? AND local_at_ms < ?
-       RETURNING check_name, succeeded_at_ms",
+       RETURNING check_name, succeeded_at_ms, credited",
       name,
       run,
       cutoff,
     )?,
   }
   defer rows.Close()
-  let mut expired = Map.new<string, Option<int64>>()
+  let mut expired = Map.new<string, ExpiredSuccess>()
   while rows.Next() {
     let mut name = ""
     let mut success: sql.Null<int64> = sql.Null { .. }
-    rows.Scan(&name, &success)?
-    let prior = expired.get(name).unwrap_or(None)
-    expired[name] = if success.Valid {
-      Some(max(success.V, prior.unwrap_or(success.V)))
-    } else {
-      prior
+    let mut credited = false
+    rows.Scan(&name, &success, &credited)?
+    let mut prior = expired.get(name).unwrap_or(ExpiredSuccess { .. })
+    if success.Valid {
+      prior.raw = Some(max(success.V, prior.raw.unwrap_or(success.V)))
+      if credited {
+        prior.credited = Some(max(
+          success.V,
+          prior.credited.unwrap_or(success.V),
+        ))
+      }
     }
+    expired[name] = prior
   }
   if let Some(err) = rows.Err() { return Err(err) }
   for (name, success) in expired {
@@ -464,9 +496,18 @@ fn prune_local_runs(
            THEN archived_success_at_ms ELSE ?2 END
        WHERE check_name=?3",
       now,
-      to_sql_null(success),
+      to_sql_null(success.raw),
       name,
     )?
+    if let Some(credit) = success.credited {
+      let _ = tx.ExecContext(
+        ctx,
+        "UPDATE check_alerts SET archived_credit_at_ms=?1 WHERE check_name=?2
+           AND (archived_credit_at_ms IS NULL OR archived_credit_at_ms < ?1)",
+        credit,
+        name,
+      )?
+    }
   }
   Ok(!expired.is_empty())
 }
@@ -670,7 +711,7 @@ pub fn process_jobs(
 }
 
 enum JobEvidence {
-  LimitSuccesses(int),
+  LimitSuccesses(int64, int),
   RestorePending(int),
   Observation(Sample),
   ExpiredSuccess(int64),
@@ -705,7 +746,10 @@ fn process_job(
         |at| at >= result.observed_at_ms,
       ) {
         if let Some(count) = revoke_success(tx, ctx, result)? {
-          evidence = evidence.append(JobEvidence.LimitSuccesses(count))
+          evidence = evidence.append(JobEvidence.LimitSuccesses(
+            result.observed_at_ms,
+            count,
+          ))
         }
       }
       accepted = accepted.append((result, encoded))
@@ -880,9 +924,22 @@ fn evaluate_deadlines(
   }
   let mut wake = false
   let mut revised = false
+  let measurement = measurement_threshold(job.policy.alert)
   for item in evidence {
     let sample = match item {
-      JobEvidence.LimitSuccesses(count) => {
+      JobEvidence.LimitSuccesses(at, count) => {
+        if let Some(rule) = measurement {
+          if rule.sustain_ms > 0 { revise_sustain(tx, ctx, job.id, at)? }
+          if current.last_success_at_ms == Some(at) {
+            current.last_success_at_ms = latest_credit(
+              tx,
+              ctx,
+              job.id,
+              Some(at),
+            )?
+            revised = true
+          }
+        }
         // the live check keeps counting after recovery. the closed incident is immutable.
         if current.consecutive_successes > count {
           current.consecutive_successes = count
@@ -896,14 +953,19 @@ fn evaluate_deadlines(
         }
         continue
       },
-      JobEvidence.Observation(sample) => {
+      JobEvidence.Observation(raw) => {
+        let sample = match measurement {
+          Some(rule) => measurement_alert(tx, ctx, &job, rule, raw, &current)?,
+          None => raw,
+        }
         if sample.outcome == "up" && current.phase == IncidentPhase.Pending && sample.result == state.latest {
           state.pending_before_success = current.consecutive_failures
         }
         sample
       },
       JobEvidence.ExpiredSuccess(at) => {
-        if current.phase == IncidentPhase.Pending {
+        // an expired collector success carries no usable measurement.
+        if measurement.is_none() && current.phase == IncidentPhase.Pending {
           if state.latest.map_or(false, |last| last.observed_at_ms == at) {
             state.pending_before_success = current.consecutive_failures
           }
@@ -918,6 +980,7 @@ fn evaluate_deadlines(
       policy: job.policy,
       dispatch: job.dispatch,
       silenced_by: job.silenced_by,
+      probe_valid_until_ms: None,
     }
     let write = IncidentWrite { obs: &obs, suppressed_by }
     let outcome = write.apply(tx, ctx, current)?
@@ -931,21 +994,26 @@ fn evaluate_deadlines(
     if job.collector == "" {
       state.deadline = Some(DeadlineFailure { at_ms: now, reason: failure })
     }
-    current.last_success_at_ms = state.last_success_at_ms
+    if measurement.is_none() {
+      current.last_success_at_ms = state.last_success_at_ms
+    }
     let obs = Observation {
       check_name: job.id,
       sample,
       policy: IncidentPolicy { failure_threshold: 1, ..job.policy },
       dispatch: job.dispatch,
       silenced_by: job.silenced_by,
+      probe_valid_until_ms: None,
     }
     let write = IncidentWrite { obs: &obs, suppressed_by }
     let outcome = write.apply(tx, ctx, current)?
     current = outcome.next_state
     wake = wake || outcome.enqueued_work
-  } else if revised || state.last_success_at_ms != current.last_success_at_ms {
-    // synchronize delayed evidence even when no observation changed the phase.
-    current.last_success_at_ms = state.last_success_at_ms
+  } else if revised || (measurement.is_none() &&
+  state.last_success_at_ms != current.last_success_at_ms) {
+    if measurement.is_none() {
+      current.last_success_at_ms = state.last_success_at_ms
+    }
     upsert_state_in_tx(tx, ctx, current)?
     if let IncidentPhase.Firing { incident_id, .. } = current.phase {
       let _ = tx.ExecContext(

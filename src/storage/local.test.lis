@@ -432,8 +432,6 @@ fn reactivation_keeps_open_incidents_but_resets_recovery() -> Result<(), error> 
   Ok(())
 }
 
-const DAY_MS: int64 = 86400000
-
 fn infrequent_mount(id: string, day: int64, outcome: string) -> Job {
   Job {
     deadlines: Deadlines {

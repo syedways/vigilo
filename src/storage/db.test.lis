@@ -72,6 +72,77 @@ fn test_database() -> Result<(mut Ref<sql.DB>, fn()), error> {
   ))
 }
 
+fn table_schema(db: mut Ref<sql.DB>, name: string) -> Result<string, error> {
+  let mut schema = ""
+  db
+    .QueryRow(
+      "SELECT group_concat(sql ORDER BY name) FROM sqlite_schema WHERE tbl_name=?",
+      name,
+    )
+    .Scan(&schema)?
+  Ok(schema)
+}
+
+#[test]
+fn alert_state_migration_retains_existing_registrations_and_coverage() -> Result<(), error> {
+  let (path, cleanup) = test_database_path("vigilo-alerts-upgrade-")?
+  defer cleanup()
+  let mut original = open(path)?
+  defer original.Close()
+  let fresh = table_schema(original, "check_alerts")?
+  let _ = original.Exec(
+    "ALTER TABLE check_registrations DROP COLUMN retention_at_ms;
+     PRAGMA user_version=11;
+     INSERT INTO check_registrations(check_name,source,collector,registered_at_ms)
+       VALUES('site','server','',1000);
+     INSERT INTO probe_intervals VALUES('site',1000,2000,1);
+     INSERT INTO check_registrations(check_name,source,collector,registered_at_ms)
+       VALUES('service','storage','systemd',1000);
+     INSERT INTO reporting_runs(check_name,run_id,digest,succeeded_at_ms,credited,local_at_ms)
+       VALUES('service','initial',X'010203',2000,1,2000)",
+  )?
+  // a conflicting table must leave the previous schema and history intact.
+  assert migrate(original).is_err()
+  let mut version = 0
+  original.QueryRow("PRAGMA user_version").Scan(&version)?
+  assert version == 11
+  let _ = original.Exec("DROP TABLE check_alerts")?
+  original.Close()?
+
+  let mut upgraded = open(path)?
+  defer upgraded.Close()
+  let job = memory_job(100)
+  register_jobs(upgraded, [job], 3000)?
+  upgraded.Close()?
+
+  let mut db = open(path)?
+  defer db.Close()
+  let schema = table_schema(db, "check_alerts")?
+  assert schema == fresh
+  db.QueryRow("PRAGMA user_version").Scan(&version)?
+  assert version == SERVER_SCHEMA_VERSION
+  let mut retained = 0
+  db
+    .QueryRow(
+      "SELECT count(*) FROM check_registrations JOIN probe_intervals USING(check_name)
+     LEFT JOIN check_alerts USING(check_name)
+     WHERE check_name='site' AND definition IS NULL AND end_ms=2000",
+    )
+    .Scan(&retained)?
+  assert retained == 1
+  let mut credit: int64 = 0
+  db
+    .QueryRow(
+      "SELECT succeeded_at_ms FROM reporting_runs JOIN check_alerts USING(check_name)
+       WHERE check_name='service' AND credited AND prior_failures=0 AND prior_latched=0 AND latched=0",
+    )
+    .Scan(&credit)?
+  assert credit == 2000
+  assert db.Exec("UPDATE check_alerts SET prior_failures=-1").is_err()
+  assert db.Exec("UPDATE check_alerts SET breached_at_ms=1").is_err()
+  Ok(())
+}
+
 #[test]
 fn version_seven_gains_a_single_durable_monitor_row() -> Result<(), error> {
   let (connection, cleanup) = test_database()?
@@ -80,6 +151,8 @@ fn version_seven_gains_a_single_durable_monitor_row() -> Result<(), error> {
   let ctx = context.Background()
   let _ = db.Exec(
     "DROP TABLE monitor_write;
+     DROP TABLE check_alerts;
+     DROP TABLE probe_intervals;
      ALTER TABLE check_registrations DROP COLUMN retention_at_ms;
      PRAGMA user_version = 7",
   )?
@@ -552,7 +625,9 @@ fn version_eight_requires_a_reason_before_upgrading_history(
   defer old.Close()
   migrate(old)?
   let _ = old.Exec(
-    f"ALTER TABLE check_registrations DROP COLUMN retention_at_ms;
+    f"DROP TABLE check_alerts;
+     DROP TABLE probe_intervals;
+     ALTER TABLE check_registrations DROP COLUMN retention_at_ms;
      DROP TABLE check_results;
      {OLD_REPORT_HISTORY}
      INSERT INTO check_results VALUES
@@ -587,7 +662,8 @@ fn version_eight_requires_a_reason_before_upgrading_history(
       "SELECT group_concat(name ORDER BY name) FROM pragma_index_list('check_results')",
     )
     .Scan(&indexes)?
-  assert indexes == "check_results_history,check_results_retention"
+  assert indexes ==
+  "check_results_history,check_results_retention,reported_observations"
   upgraded.Close()?
   let mut reopened = open(path)?
   defer reopened.Close()
@@ -602,20 +678,52 @@ fn version_eight_requires_a_reason_before_upgrading_history(
 }
 
 #[test]
+fn version_twelve_retains_registration_boundaries_and_history_ids() -> Result<(), error> {
+  let (connection, cleanup) = test_database()?
+  let mut db = connection
+  defer cleanup()
+  let _ = db.Exec(
+    "ALTER TABLE check_registrations DROP COLUMN retention_at_ms;
+     INSERT INTO check_results(id,check_name,source,checked_at_ms,duration_ms,outcome,current_registration)
+       VALUES(41,'disk','host',100,0,'up',0),(42,'disk','host',101,0,'up',1);
+     PRAGMA user_version=12",
+  )?
+  migrate(db)?
+  let mut retained = 0
+  db
+    .QueryRow(
+      "SELECT count(*) FROM check_results WHERE current_registration = id-41",
+    )
+    .Scan(&retained)?
+  assert retained == 2
+  let _ = db.Exec("DELETE FROM check_results WHERE id=42")?
+  let inserted = db.Exec(
+    "INSERT INTO check_results(check_name,source,checked_at_ms,duration_ms,outcome)
+     VALUES('disk','host',102,0,'up')",
+  )?
+  let id = inserted.LastInsertId()?
+  assert id > 42
+  let _ = db.Exec("DROP INDEX reported_observations")?
+  Ok(())
+}
+
+#[test]
 fn version_nine_preserves_deadlines_history_and_retry_detection() -> Result<(), error> {
   let (path, cleanup) = test_database_path("vigilo-clocks-")?
   defer cleanup()
   let job = local_check()
   let mut old = open(path)?
   defer old.Close()
-  let _ = old.Exec(f"DROP TABLE check_results; {OLD_REPORT_HISTORY}")?
   register_jobs(old, [job], START_MS)?
   let sent = observed_mount("before", 10, "healthy")
   let at = START_MS + 10
   step_jobs(old, [sent], at)?
   let state = job_state(old, job)?
+  let _ = old.Exec("ALTER TABLE check_results DROP COLUMN current_registration")?
   let _ = old.Exec(
-    "ALTER TABLE check_registrations DROP COLUMN retention_at_ms;
+    "DROP TABLE check_alerts;
+     DROP TABLE probe_intervals;
+     ALTER TABLE check_registrations DROP COLUMN retention_at_ms;
      PRAGMA user_version = 9",
   )?
   old.Close()?
@@ -651,7 +759,6 @@ fn version_nine_repairs_only_obsolete_waiters_and_impossible_streaks() -> Result
   defer cleanup()
   let mut old = open(path)?
   defer old.Close()
-  let _ = old.Exec(f"DROP TABLE check_results; {OLD_REPORT_HISTORY}")?
   let ctx = context.Background()
   let obs = cooldown_observation("api")
   let _ = record_observation(old, ctx, obs)?
@@ -676,6 +783,8 @@ fn version_nine_repairs_only_obsolete_waiters_and_impossible_streaks() -> Result
   let _ = old.Exec(
     "INSERT INTO check_incident_state(check_name,state,consecutive_failures,consecutive_successes)
      VALUES ('disputed','unknown',0,1);
+     DROP TABLE check_alerts;
+     DROP TABLE probe_intervals;
      ALTER TABLE check_registrations DROP COLUMN retention_at_ms;
      PRAGMA user_version = 9",
   )?
@@ -718,7 +827,6 @@ fn version_nine_repairs_disputed_streaks_with_a_last_success() -> Result<(), err
   let archived = infrequent_mount("archived", 1, "healthy")
   let mut old = open(path)?
   defer old.Close()
-  let _ = old.Exec(f"DROP TABLE check_results; {OLD_REPORT_HISTORY}")?
   register_jobs(old, [fallback, later, untied, archived], START_MS)?
   let opening = same_check([
     completed_job(later, "a", START_MS, "failure"),
@@ -751,6 +859,8 @@ fn version_nine_repairs_disputed_streaks_with_a_last_success() -> Result<(), err
      WHERE check_name IN ('fallback','later');
      UPDATE reporting_runs SET credited=1,succeeded_at_ms=?
      WHERE check_name='later' AND run_id='second';
+     DROP TABLE check_alerts;
+     DROP TABLE probe_intervals;
      ALTER TABLE check_registrations DROP COLUMN retention_at_ms;
      PRAGMA user_version = 9",
     at + 2,
@@ -968,14 +1078,23 @@ fn history_retention_hides_the_backlog_and_prunes_oldest_first(
 }
 
 #[test]
-fn local_retention_uses_indexed_keys_without_scanning_job_history() -> Result<(), error> {
+fn retention_uses_indexed_keys_without_scanning_history(
+  t: TestContext,
+) -> Result<(), error> {
   let mut db = memory_database()?
   defer db.Close()
-  let mut rows = db.Query(
-    f"EXPLAIN QUERY PLAN {PRUNE_LOCAL_RUNS}",
-    START_MS,
-    LOCAL_PRUNE_LIMIT,
-  )?
+  check_prune_plan(t, db, PRUNE_LOCAL_RUNS, "reporting_runs", "local_retention")?
+  check_prune_plan(t, db, PRUNE_INTERVALS, "probe_intervals", "probe_expiry")
+}
+
+fn check_prune_plan(
+  t: TestContext,
+  db: mut Ref<sql.DB>,
+  query: string,
+  table: string,
+  index: string,
+) -> Result<(), error> {
+  let mut rows = db.Query(f"EXPLAIN QUERY PLAN {query}", START_MS, 256)?
   defer rows.Close()
   let mut keyed = false
   let mut indexed = false
@@ -985,10 +1104,10 @@ fn local_retention_uses_indexed_keys_without_scanning_job_history() -> Result<()
     let mut unused = 0
     let mut detail = ""
     rows.Scan(&id, &parent, &unused, &detail)?
-    assert !detail.contains("SCAN reporting_runs")
+    assert !detail.contains(f"SCAN {table}")
     assert !detail.contains("TEMP B-TREE")
     if detail.contains("USING PRIMARY KEY") { keyed = true }
-    if detail.contains("INDEX local_retention") { indexed = true }
+    if detail.contains(f"INDEX {index}") { indexed = true }
   }
   if let Some(err) = rows.Err() { return Err(err) }
   assert keyed && indexed

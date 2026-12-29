@@ -140,7 +140,7 @@ fn initialize(db: mut Ref<sql.DB>) -> Result<(), error> {
   Ok(())
 }
 
-const SERVER_SCHEMA_VERSION = 10
+const SERVER_SCHEMA_VERSION = 13
 
 pub struct DatabaseSchema {
   pub marker: int,
@@ -188,9 +188,10 @@ fn migrate(db: mut Ref<sql.DB>) -> Result<(), error> {
       )
       .Scan(&tables)?
     if tables != 2 { return Err(errors.New("expected a server database")) }
-    let retention = if version >= 10 { ", retention_at_ms" } else { "" }
+    let registration = if version >= 11 { ", current_registration" } else { "" }
+    let retention = if version >= 13 { ", retention_at_ms" } else { "" }
     for query in [
-      f"SELECT id, check_name, {SAMPLE_COLUMNS} FROM check_results",
+      f"SELECT id, check_name, {SAMPLE_COLUMNS}{registration} FROM check_results",
       f"SELECT {JOB_COLUMNS}, source, collector, paused, archived_success_at_ms, next_due_ms{retention}
         FROM check_registrations",
     ] {
@@ -289,8 +290,35 @@ fn migrate(db: mut Ref<sql.DB>) -> Result<(), error> {
       )",
     )?
   }
-  // retained history spans local registrations. only deadline evaluation restarts.
   if version < 10 {
+    let _ = tx.Exec(
+      "CREATE TABLE probe_intervals (
+        check_name TEXT NOT NULL,
+        start_ms INTEGER NOT NULL,
+        end_ms INTEGER NOT NULL CHECK(end_ms > start_ms),
+        up INTEGER NOT NULL CHECK(up IN (0,1)),
+        PRIMARY KEY(check_name, start_ms)
+      ) WITHOUT ROWID",
+    )?
+    let _ = tx.Exec("CREATE INDEX probe_expiry ON probe_intervals(end_ms)")?
+  }
+  if version < 12 {
+    let _ = tx.Exec(
+      "CREATE TABLE check_alerts (
+        check_name TEXT PRIMARY KEY REFERENCES check_registrations(check_name),
+        definition TEXT NOT NULL,
+        observed_at_ms INTEGER,
+        breached_at_ms INTEGER,
+        latched INTEGER NOT NULL DEFAULT 0 CHECK(latched IN (0,1)),
+        prior_latched INTEGER NOT NULL DEFAULT 0 CHECK(prior_latched IN (0,1)),
+        prior_failures INTEGER NOT NULL DEFAULT 0 CHECK(prior_failures >= 0),
+        archived_credit_at_ms INTEGER,
+        CHECK(breached_at_ms IS NULL OR (observed_at_ms IS NOT NULL AND breached_at_ms <= observed_at_ms))
+      ) WITHOUT ROWID",
+    )?
+  }
+  // retained history spans local registrations. only deadline evaluation restarts.
+  if version < 13 {
     let _ = tx.Exec(
       "ALTER TABLE check_registrations ADD COLUMN retention_at_ms INTEGER NOT NULL DEFAULT 0",
     )?
@@ -534,7 +562,8 @@ fn create_history_schema(
       detail TEXT CHECK(
         detail IS NULL OR ((outcome != 'up' OR (source != 'server' AND result IS NOT NULL))
           AND length(detail) > 0 AND length(CAST(detail AS BLOB)) <= 256)
-      )
+      ),
+      current_registration INTEGER NOT NULL DEFAULT 0
     )",
   )?
   Ok(())
@@ -547,11 +576,17 @@ fn create_history_indexes(tx: mut Ref<sql.Tx>) -> Result<(), error> {
   let _ = tx.Exec(
     "CREATE INDEX check_results_retention ON check_results(checked_at_ms)",
   )?
+  let _ = tx.Exec(
+    "CREATE INDEX reported_observations ON check_results(check_name,checked_at_ms)
+     WHERE result IS NOT NULL",
+  )?
   Ok(())
 }
 
 fn rebuild_history(tx: mut Ref<sql.Tx>, version: int) -> Result<(), error> {
-  create_history_schema(tx, "check_results_v10")?
+  create_history_schema(tx, "check_results_v13")?
+  // older rows have no reliable registration boundary after a clock step.
+  let registration = if version >= 11 { "current_registration" } else { "0" }
   let columns = if version < 3 {
     "'server', checked_at_ms, duration_ms,
      CASE WHEN outcome = 'up' THEN 'up' ELSE 'down' END,
@@ -569,10 +604,10 @@ fn rebuild_history(tx: mut Ref<sql.Tx>, version: int) -> Result<(), error> {
       status_code, tls_expires_at_ms, detail"
   }
   if let Err(err) = tx.Exec(
-    f"INSERT INTO check_results_v10 (
+    f"INSERT INTO check_results_v13 (
        id, check_name, source, checked_at_ms, duration_ms, outcome,
-       result, reason, status_code, tls_expires_at_ms, detail
-     ) SELECT id, check_name, {columns} FROM check_results",
+       result, reason, status_code, tls_expires_at_ms, detail, current_registration
+     ) SELECT id, check_name, {columns}, {registration} FROM check_results",
   ) {
     // only scan the old history for missing reasons if the copy failed.
     if version >= 3 {
@@ -587,6 +622,6 @@ fn rebuild_history(tx: mut Ref<sql.Tx>, version: int) -> Result<(), error> {
     return Err(err)
   }
   let _ = tx.Exec("DROP TABLE check_results")?
-  let _ = tx.Exec("ALTER TABLE check_results_v10 RENAME TO check_results")?
+  let _ = tx.Exec("ALTER TABLE check_results_v13 RENAME TO check_results")?
   Ok(())
 }
