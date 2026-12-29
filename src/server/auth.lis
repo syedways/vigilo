@@ -62,9 +62,20 @@ fn load_access(
   dir: string,
   outbound: Option<Array<byte, 32>>,
 ) -> Result<AccessSnapshot, error> {
-  let agent_tokens = load_agent_tokens(settings.agents, dir)?
-  let readers = load_readers(settings.readers, dir)?
-  let source_tokens = load_sources(settings.sources, dir)?
+  let agent_tokens = load_grants(settings.agents, dir, "agent", |name, entry| {
+    (TokenRegistration { primary: entry.token, .. }, name)
+  })?
+  let readers = load_grants(settings.readers, dir, "reader", |name, entry| {
+    (entry.tokens, ReaderGrant { name, scopes: entry.scopes })
+  })?
+  let source_tokens = load_grants(
+    settings.sources,
+    dir,
+    "source",
+    |name, entry| {
+      (entry, name)
+    },
+  )?
   for (digest, _) in source_tokens {
     if agent_tokens.get(digest).is_some() {
       return Err(errors.New("sources and agents must use distinct tokens"))
@@ -84,99 +95,52 @@ fn load_access(
   Ok(AccessSnapshot { auth, readers, agent_tokens, source_tokens, silences })
 }
 
-fn load_readers(
-  configs: Map<string, ReaderConfig>,
-  credentials_dir: string,
-) -> Result<ReaderTokens, error> {
-  let mut tokens = Map.new<Array<byte, 32>, ReaderGrant>()
-  for (name, cfg) in configs {
-    if cfg.revoked { continue }
-    let grant = ReaderGrant { name, scopes: cfg.scopes }
-    for (label, source_opt) in [
-      ("token", Some(cfg.primary)),
-      ("previous token", cfg.previous),
-    ] {
-      let Some(source) = source_opt else {
-        continue
-      }
-      let token = secret
-        .read_token(source, credentials_dir)
-        .wrap_err(f"load {label} for reader {name}")?
-      let digest = secret.digest_token(token)
-      if let Some(existing) = tokens.get(digest) {
-        if existing.name != name {
-          return Err(errors.New("reader registrations must use distinct tokens"))
-        }
-      }
-      tokens[digest] = grant
-    }
-  }
-  Ok(tokens)
-}
-
-fn load_sources(
-  sources: Map<string, SourceConfig>,
+fn load_grants<C, G>(
+  entries: Map<string, C>,
   dir: string,
-) -> Result<Tokens, error> {
-  let mut tokens = Map.new<Array<byte, 32>, string>()
-  for (name, cfg) in sources {
-    if cfg.revoked { continue }
-    for source in [Some(cfg.primary), cfg.previous] {
-      let Some(selector) = source else {
+  role: string,
+  resolve: fn(string, C) -> (TokenRegistration, G),
+) -> Result<Map<Array<byte, 32>, G>, error> {
+  let mut grants = Map.new<Array<byte, 32>, G>()
+  let previous_label = if role == "reader" { "previous token" } else { "token" }
+  for (name, entry) in entries {
+    let (registration, grant) = resolve(name, entry)
+    if registration.revoked { continue }
+    let mut current = None
+    for (label, selector) in [
+      ("token", Some(registration.primary)),
+      (previous_label, registration.previous),
+    ] {
+      let Some(source) = selector else {
         continue
       }
       let token = secret
-        .read_token(selector, dir)
-        .wrap_err(f"load token for source {name}")?
+        .read_token(source, dir)
+        .wrap_err(f"load {label} for {role} {name}")?
       let digest = secret.digest_token(token)
-      if let Some(other) = tokens.get(digest) {
-        if other != name {
-          return Err(errors.New("source registrations must use distinct tokens"))
-        }
+      // rotation may temporarily point both selectors at the same token.
+      if current == Some(digest) { continue }
+      if grants.get(digest).is_some() {
+        return Err(errors.New(f"{role} registrations must use distinct tokens"))
       }
-      tokens[digest] = name
+      grants[digest] = grant
+      current = Some(digest)
     }
   }
-  Ok(tokens)
+  Ok(grants)
 }
 
-fn load_agent_tokens(
-  agents: Map<string, AgentRegistration>,
-  credentials_dir: string,
-) -> Result<Tokens, error> {
-  let mut tokens = Map.new<Array<byte, 32>, string>()
-  for (name, agent) in agents {
-    let token = secret
-      .read_token(agent.token, credentials_dir)
-      .wrap_err(f"load token for agent {name}")?
-    let digest = secret.digest_token(token)
-    if tokens.get(digest).is_some() {
-      return Err(errors.New("agent registrations must use distinct tokens"))
-    }
-    tokens[digest] = name
-  }
-  Ok(tokens)
-}
-
-fn bearer_token_digest(request: Ref<http.Request>) -> Option<Array<byte, 32>> {
+fn bearer_grant<T>(
+  tokens: Map<Array<byte, 32>, T>,
+  request: Ref<http.Request>,
+) -> Option<T> {
   let [header] = request.Header?.Values("Authorization") else {
     return None
   }
   let (scheme, token, _) = strings.Cut(header, " ")
   if !strings.EqualFold(scheme, "Bearer") { return None }
   let decoded = secret.decode_token(token).ok()?
-  Some(secret.digest_token(decoded))
-}
-
-fn bearer_identity(tokens: Tokens, request: Ref<http.Request>) -> Option<string> {
-  bearer_token_digest(request).and_then(|digest| tokens.get(digest))
-}
-
-fn bearer_reader(
-  tokens: ReaderTokens,
-  request: Ref<http.Request>,
-) -> Option<ReaderGrant> {
-  bearer_token_digest(request).and_then(|digest| tokens.get(digest))
+  tokens.get(secret.digest_token(decoded))
 }
 
 fn load_auth(

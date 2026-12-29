@@ -28,7 +28,7 @@ fn queue_reuses_one_connection_and_closes_it_on_return() -> Result<(), error> {
   let mut receiver = httptest.NewUnstartedServer(Some(http.HandlerFunc(
     |w: http.ResponseWriter, r: mut Ref<http.Request>| {
       let auth = r.Header.map_or("", |h| h.Get("Authorization"))
-      if r.RequestURI != agent.RESULTS_PATH || auth != f"Bearer {token}" {
+      if r.RequestURI != agent.ReportRoute.Results.path() || auth != f"Bearer {token}" {
         w.WriteHeader(http.StatusForbidden)
         return
       }

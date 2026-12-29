@@ -1,4 +1,8 @@
-{ defaultPackage, checkedConfig }:
+{
+  defaultPackage,
+  checkedConfig,
+  managedFiles,
+}:
 {
   config,
   lib,
@@ -8,6 +12,7 @@
 }:
 let
   inherit (lib) types mkOption;
+  inherit (import ./job-types.nix lib) reporterNames validScriptId;
   checks = config.services.vigilo.checks;
   check = types.submodule {
     # allow importing a standalone [checks.id] table directly with builtins.fromTOML
@@ -149,7 +154,7 @@ in
     type = types.attrsOf check;
     apply =
       entries:
-      assert lib.assertMsg (lib.all (id: builtins.match "[a-z0-9][a-z0-9_-]{0,63}" id != null) (
+      assert lib.assertMsg (lib.all validScriptId (
         builtins.attrNames entries
       )) "services.vigilo.checks requires valid check IDs";
       entries;
@@ -162,8 +167,6 @@ in
         reporters = config.services.vigilo.reporters;
         normalize = path: toString (/. + path);
         inherit (config.services.vigilo) server agent;
-        registered = builtins.attrValues server.sources ++ builtins.attrValues server.readers;
-        actions = builtins.attrValues server.notifications ++ builtins.attrValues server.automations;
         settingsFiles =
           value:
           if builtins.isList value then
@@ -180,28 +183,11 @@ in
             )
           else
             [ ];
-        # include inactive credentials so staging a rotation never grants access.
-        secrets = [
-          server.admin.passwordFile
-          agent.tokenFile
-        ]
-        ++ settingsFiles server.settings
-        ++ settingsFiles agent.settings
-        ++ (map (entry: entry.tokenFile) (
-          builtins.attrValues reporters ++ builtins.attrValues server.agents
-        ))
-        ++ lib.concatMap (entry: [
-          entry.tokenFile
-          entry.previousTokenFile
-        ]) registered
-        ++ lib.concatMap (entry: [
-          entry.topicFile
-          entry.tokenFile
-        ]) (builtins.attrValues server.notifications)
-        ++ lib.concatMap (
-          entry:
-          map (v: v.file) (builtins.attrValues entry.headerSecrets ++ builtins.attrValues entry.querySecrets)
-        ) actions;
+        secrets =
+          managedFiles
+          ++ settingsFiles server.settings
+          ++ settingsFiles agent.settings
+          ++ map (entry: entry.tokenFile) (builtins.attrValues reporters);
         tokens = map normalize (builtins.filter (path: path != null) secrets);
         bindings = lib.filterAttrs (_: cfg: cfg.report != null) checks;
       in
@@ -258,7 +244,7 @@ in
     // lib.mapAttrs' (
       id: cfg:
       let
-        deliver = lib.optional (cfg.report != null) "vigilo-deliver-${cfg.report.source}.service";
+        deliver = lib.optional (cfg.report != null) "${(reporterNames cfg.report.source).delivery}.service";
       in
       lib.nameValuePair (unit id) {
         onSuccess = deliver;

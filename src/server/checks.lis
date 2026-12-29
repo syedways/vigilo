@@ -9,6 +9,7 @@ import "go:os"
 import "go:syscall"
 import "go:time"
 
+import "agent"
 import "storage"
 
 const MAX_REDIRECTS = 10
@@ -17,7 +18,9 @@ const MAX_STAGGER_STEP: time.Duration = 250 * time.Millisecond
 
 enum FailureReason {
   Dns,
+  DnsTimeout,
   Connect,
+  Reset,
   Tls,
   Timeout,
   UnexpectedResponse,
@@ -38,9 +41,9 @@ struct ProbeResult {
 fn failure_reason_code(reason: FailureReason) -> string {
   match reason {
     FailureReason.Dns => "dns",
-    FailureReason.Connect => "connect",
+    FailureReason.Connect | FailureReason.Reset => "connect",
     FailureReason.Tls => "tls",
-    FailureReason.Timeout => "timeout",
+    FailureReason.Timeout | FailureReason.DnsTimeout => "timeout",
     FailureReason.UnexpectedResponse => "unexpected_response",
     FailureReason.Error => "error",
   }
@@ -59,7 +62,7 @@ fn probe_sample(
     },
   }
   storage.Sample {
-    source: storage.SERVER_SOURCE,
+    source: agent.SERVER_SOURCE,
     checked_at_ms: started.UnixMilli(),
     duration_ms,
     outcome: outcome_code,
@@ -381,9 +384,7 @@ fn transport_error(err: error) -> Option<(FailureReason, string)> {
     .or_else(|| {
       classify_tls_error(err).map(|detail| (FailureReason.Tls, detail))
     })
-    .or_else(|| {
-      classify_connect_error(err).map(|detail| (FailureReason.Connect, detail))
-    })
+    .or_else(|| classify_connect_error(err))
 }
 
 fn match_error<E: error>(err: error, detail: string) -> Option<string> {
@@ -394,7 +395,7 @@ fn classify_dns_or_timeout(err: error) -> Option<(FailureReason, string)> {
   errors
     .AsType<Ref<net.DNSError>>(err)
     .map(|dns| match (dns.Timeout(), dns.IsNotFound) {
-      (true, _) => (FailureReason.Timeout, "DNS lookup timed out"),
+      (true, _) => (FailureReason.DnsTimeout, "DNS lookup timed out"),
       (false, true) => (FailureReason.Dns, "DNS host not found"),
       (false, false) => (FailureReason.Dns, "DNS lookup failed"),
     })
@@ -427,22 +428,24 @@ fn classify_tls_error(err: error) -> Option<string> {
     .or_else(|| match_error<tls.AlertError>(err, "TLS handshake alert"))
 }
 
-fn classify_connect_error(err: error) -> Option<string> {
+fn classify_connect_error(err: error) -> Option<(FailureReason, string)> {
+  // a joined error can have a more specific diagnostic and still include a
+  // reset, which leaves the outcome of an automation uncertain.
+  let reset = errors.Is(err, syscall.ECONNRESET)
+  let reason = if reset { FailureReason.Reset } else { FailureReason.Connect }
   let known: Slice<(error, string)> = [
     (syscall.ECONNREFUSED, "connection refused"),
     (syscall.ENETUNREACH, "network unreachable"),
     (syscall.EHOSTUNREACH, "host unreachable"),
-    (syscall.ECONNRESET, "connection reset"),
   ]
-  known
-    .find(|(target, _)| errors.Is(err, target))
-    .map(|(_, detail)| detail)
-    .or_else(|| {
-      errors
-        .AsType<Ref<net.OpError>>(err)
-        .filter(|op| op.Op == "dial")
-        .map(|_| "TCP connection failed")
-    })
+  for (target, detail) in known {
+    if errors.Is(err, target) { return Some((reason, detail)) }
+  }
+  if reset { return Some((reason, "connection reset")) }
+  errors
+    .AsType<Ref<net.OpError>>(err)
+    .filter(|op| op.Op == "dial")
+    .map(|_| (reason, "TCP connection failed"))
 }
 
 fn probe_http(

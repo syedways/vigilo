@@ -30,7 +30,7 @@ fn server_command() -> Command {
     let reload = || -> Result<server.Config, error> {
       extract_server_config(config.load(path)?, path)
     }
-    server.run_with_reload(ctx, settings, creds, Some(reload))
+    server.run(ctx, settings, creds, Some(reload))
   })
 }
 

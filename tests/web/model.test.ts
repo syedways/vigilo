@@ -3,8 +3,10 @@ import {
   type CheckDetail, type CheckInfo, type HistorySample, type Sample, type StatusSnapshot, UNGROUPED_KEY,
   checkOutcomeLabel, checkOutcomeTone, configuredGroups, filterAgents, filterChecks,
   formatDurationMs, formatExpectedStatus, formatTlsExpiry, formatUptime, historyFor, inventoryRows,
-  isDetail, isGauge, isReport, isStatus, kindLabel, reasonLabel, safeHttpUrl,
+  isDetail, isStatus, kindLabel, reasonLabel, safeHttpUrl,
 } from "../../web/model";
+import { isGauge, isReport } from "../../web/report";
+import { nonnegative, record, timestamp } from "../../web/guards";
 import {
   currentUptimeMs, deriveConnectionState, freezeUptimeClock,
   nextBackoffMs, selectStatusMessage, syncUptimeClock,
@@ -16,6 +18,19 @@ import { policy, reportedPolicy, sampleDefaults, server } from "./fixtures";
 import { api, db, inventory, now, queue } from "./inventory";
 
 describe("Monitoring responses", () => {
+  it("distinguishes objects, safe counters and signed dates at their limits", () => {
+    expect(record({})).toBe(true);
+    expect(record(null)).toBe(false);
+    expect(record([])).toBe(false);
+    expect(nonnegative(0)).toBe(true);
+    expect(nonnegative(Number.MAX_SAFE_INTEGER)).toBe(true);
+    for (const value of [-1, 0.5, Number.MAX_SAFE_INTEGER + 1]) expect(nonnegative(value)).toBe(false);
+    for (const sign of [-1, 1]) {
+      expect(timestamp(sign * 8.64e15)).toBe(true);
+      expect(timestamp(sign * (8.64e15 + 1))).toBe(false);
+    }
+  });
+
   it("rejects resource totals that cannot come from the reported inventory", () => {
     const resources = { total: 1, current: 0, highest_load_1m: null, least_free_percent: null, largest_cgroup_bytes: null };
     expect(isStatus({ ...inventory, resources })).toBe(false);

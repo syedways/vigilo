@@ -1,5 +1,16 @@
-import { identity, nonnegative, ordered, timestamp, type Tone } from "./model";
-import { type Decoded, bool, exact, isAttemptOutcome, maybeTime, nullable } from "./guards";
+import type { Tone } from "./model";
+import {
+  type Decoded,
+  bool,
+  exact,
+  identity,
+  isAttemptOutcome,
+  maybeTime,
+  nonnegative,
+  nullable,
+  ordered,
+  timestamp,
+} from "./guards";
 
 const isStorage = (v: unknown) => v === "unused" || v === "failed" || v === "stale" || v === "writable";
 type StorageReadiness = Decoded<typeof isStorage>;

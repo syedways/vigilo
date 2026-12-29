@@ -1,25 +1,28 @@
 import "go:context"
 import "go:errors"
+import "go:io"
 import "go:net/http"
 import "go:net/http/httptest"
 import "go:strings"
+import "go:testing/iotest"
 import "go:time"
 
 import "agent"
 import "secret"
 
-fn send_heartbeat(
-  tokens: Tokens,
-  agents: Option<Agents>,
+fn send_report(
+  handler: Handler,
+  route: agent.ReportRoute,
   method: string,
   auth: string,
-  body: string,
+  body: Option<io.Reader>,
 ) -> mut Ref<httptest.ResponseRecorder> {
   let mut req = httptest.NewRequest(
     method,
-    agent.HEARTBEAT_PATH,
-    Some(strings.NewReader(body)),
+    "http://127.0.0.1" + route.path(),
+    body,
   )
+  if body.is_none() { req.Body = None }
   if auth != "" {
     if let Some(headers) = req.Header {
       let mut h = headers
@@ -27,24 +30,106 @@ fn send_heartbeat(
     }
   }
   let mut res = httptest.NewRecorder()
-  serve_heartbeat(agents, tokens, res, req)
+  handler.ServeHTTP(res, req)
   res
+}
+
+fn report_tokens(name: string, token: string) -> Result<Tokens, error> {
+  let mut tokens = Map.new<Array<byte, 32>, string>()
+  tokens[secret.digest_token(secret.decode_token(token)?)] = name
+  Ok(tokens)
+}
+
+#[test]
+fn report_bodies_require_complete_reads_within_each_endpoint_limit() -> Result<(), error> {
+  let agent_token = strings.Repeat("a", 64)
+  let source_token = strings.Repeat("b", 64)
+  let snapshot = AccessSnapshot {
+    agent_tokens: report_tokens("web", agent_token)?,
+    source_tokens: report_tokens("nas", source_token)?,
+    ..disabled_snapshot([]),
+  }
+  let mut handler = new_handler_with_access(|| snapshot, time.Now(), 0)?
+  let mut recorded = 0
+  handler.agents = Some(
+    Agents {
+      record: |_, _| {
+        recorded += 1
+        Ok(())
+      },
+      contacts: |_| Ok(Map.new()),
+      ..,
+    },
+  )
+  let heartbeat = "{\"name\":\"web\"}"
+  let result = "{\"source\":\"nas\",\"check\":\"job\",\"run_id\":\"1\",\"observed_at_ms\":1,\"outcome\":\"success\"}"
+  for (route, token, payload, limit) in [
+    (agent.ReportRoute.Heartbeat, agent_token, heartbeat, 1024),
+    (agent.ReportRoute.Results, source_token, result, 65536),
+  ] {
+    let (missing, invalid, large) = match route {
+      agent.ReportRoute.Heartbeat => (
+        "invalid heartbeat",
+        "invalid heartbeat",
+        "heartbeat too large",
+      ),
+      agent.ReportRoute.Results => (
+        "missing body",
+        "invalid body",
+        "results too large",
+      ),
+    }
+    let post = |body| send_report(
+      handler,
+      route,
+      "POST",
+      f"Bearer {token}",
+      body,
+    )
+    let absent = post(None)
+    assert absent.Code == http.StatusBadRequest
+    assert absent.Body.map_or("", |b| b.String()) == missing + "\n"
+
+    // a complete JSON value followed by an I/O error must never be admitted.
+    let broken = io.MultiReader(
+      strings.NewReader(payload),
+      iotest.ErrReader(io.ErrUnexpectedEOF),
+    )
+    let interrupted = post(Some(broken))
+    assert interrupted.Code == http.StatusBadRequest
+    assert interrupted.Body.map_or("", |b| b.String()) == invalid + "\n"
+    let exact = payload + strings.Repeat(" ", limit - payload.length())
+    let oversized = post(Some(strings.NewReader(exact + " ")))
+    assert oversized.Code == http.StatusRequestEntityTooLarge
+    assert oversized.Body.map_or("", |b| b.String()) == large + "\n"
+    let allowed = post(Some(strings.NewReader(exact)))
+    // results reach the configured jobs check only after successful decoding.
+    if route == agent.ReportRoute.Heartbeat {
+      assert allowed.Code == http.StatusNoContent
+    } else {
+      assert allowed.Code == http.StatusForbidden
+    }
+  }
+  assert recorded == 1
+  Ok(())
 }
 
 #[test]
 fn heartbeat_enforces_method_auth_before_body_and_strict_payload() -> Result<(), error> {
   let raw_token = strings.Repeat("a", 64)
   let other_token = strings.Repeat("b", 64)
-  let digest = secret.digest_token(secret.decode_token(raw_token)?)
-  let mut tokens = Map.new<Array<byte, 32>, string>()
-  tokens[digest] = "web"
+  let tokens = report_tokens("web", raw_token)?
 
-  let mut request = httptest.NewRequest("POST", agent.HEARTBEAT_PATH, None)
+  let mut request = httptest.NewRequest(
+    "POST",
+    agent.ReportRoute.Heartbeat.path(),
+    None,
+  )
   let assert Some(headers) = request.Header
   let mut values = headers
   values.Add("Authorization", f"Bearer {raw_token}")
   values.Add("Authorization", f"Bearer {other_token}")
-  assert bearer_identity(tokens, request).is_none()
+  assert bearer_grant(tokens, request).is_none()
 
   let mut recorded: Slice<string> = []
   let configured = Agents {
@@ -57,7 +142,21 @@ fn heartbeat_enforces_method_auth_before_body_and_strict_payload() -> Result<(),
     contacts: |_| Ok(Map.new<string, time.Time>()),
   }
 
-  let mut get_res = send_heartbeat(tokens, Some(configured), "GET", "", "")
+  let snapshot = AccessSnapshot {
+    agent_tokens: tokens,
+    ..disabled_snapshot([]),
+  }
+  let base = new_handler_with_access(|| snapshot, time.Now(), 0)?
+  let send_heartbeat = |agents, method, auth, body| {
+    send_report(
+      Handler { agents, ..base },
+      agent.ReportRoute.Heartbeat,
+      method,
+      auth,
+      Some(strings.NewReader(body)),
+    )
+  }
+  let mut get_res = send_heartbeat(Some(configured), "GET", "", "")
   assert get_res.Code == http.StatusMethodNotAllowed
   assert get_res.Header().Get("Allow") == "POST"
 
@@ -68,19 +167,13 @@ fn heartbeat_enforces_method_auth_before_body_and_strict_payload() -> Result<(),
     (Some(configured), f"Bearer {other_token}", strings.Repeat(" ", 1025)),
     (Some(configured), "Basic dXNlcjpwYXNz", "{\"name\":\"web\"}"),
   ] {
-    let mut res = send_heartbeat(tokens, agents, "POST", auth, body)
+    let mut res = send_heartbeat(agents, "POST", auth, body)
     assert res.Code == http.StatusUnauthorized
     assert res.Header().Get("WWW-Authenticate") == "Bearer"
   }
 
   let bearer = f"Bearer {raw_token}"
-  let post = |body| send_heartbeat(
-    tokens,
-    Some(configured),
-    "POST",
-    bearer,
-    body,
-  )
+  let post = |body| send_heartbeat(Some(configured), "POST", bearer, body)
   // authenticated requests reject malformed or unexpected JSON shapes.
   for body in [
     "{\"name\":\"web\",\"extra\":\"1\"}",

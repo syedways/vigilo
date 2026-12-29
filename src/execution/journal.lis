@@ -2,6 +2,7 @@ import "go:database/sql"
 import "go:errors"
 
 import "agent"
+import "ascii"
 import "storage"
 
 // sqlite application id for the private execution journal (vigx).
@@ -82,14 +83,6 @@ pub enum Reservation {
 pub fn reserve(
   db: mut Ref<sql.DB>,
   request: Request,
-  now_ms: int64,
-) -> Result<bool, error> {
-  Ok(reserve_with(db, request, None, || Ok(now_ms))? == Reservation.Reserved)
-}
-
-pub fn reserve_with(
-  db: mut Ref<sql.DB>,
-  request: Request,
   destination: Option<Destination>,
   now: fn() -> Result<int64, error>,
 ) -> Result<Reservation, error> {
@@ -98,7 +91,7 @@ pub fn reserve_with(
   defer tx.Rollback()
   if let Some(target) = destination {
     agent.validate_source(target.source)?
-    if !agent.valid_report_id(target.check) {
+    if !ascii.valid_protocol_id(target.check) {
       return Err(errors.New("invalid check destination"))
     }
     let mut full = false

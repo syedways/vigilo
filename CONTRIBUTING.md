@@ -1,5 +1,8 @@
 # Contributing to Vigilo
 
+See the [architecture guide](ARCHITECTURE.md) for package dependencies,
+state ownership and where to test a change.
+
 ## Run the development server
 
 Install [mise](https://mise.jdx.dev/getting-started.html) and run these

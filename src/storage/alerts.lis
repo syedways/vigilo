@@ -3,6 +3,8 @@ import "go:database/sql"
 import "go:errors"
 import "go:time"
 
+import "agent"
+
 pub struct AlertPolicy {
   pub name: string,
   pub condition: AlertCondition,
@@ -300,7 +302,7 @@ pub fn check_contact(
     return Ok(false)
   }
   let sample = Sample {
-    source: SERVER_SOURCE,
+    source: agent.SERVER_SOURCE,
     checked_at_ms: now.UnixMilli(),
     outcome: "up",
     ..,

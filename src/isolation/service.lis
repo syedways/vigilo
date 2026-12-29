@@ -175,8 +175,11 @@ impl Plan {
       ),
       property("StandardErrorFileDescriptor", dbus.UnixFD(stderr.fd() as int32)),
       property("ExtraFileDescriptors", [
-        Descriptor { fd: dbus.UnixFD(ready.fd() as int32), name: "ready" },
-        Descriptor { fd: dbus.UnixFD(release.fd() as int32), name: "release" },
+        Descriptor { fd: dbus.UnixFD(ready.fd() as int32), name: READY_CHANNEL },
+        Descriptor {
+          fd: dbus.UnixFD(release.fd() as int32),
+          name: RELEASE_CHANNEL,
+        },
       ]),
     ]
     if self.gate.fault == "extra-mount" {

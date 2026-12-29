@@ -3,7 +3,7 @@
 import { rememberView } from "./selection";
 import { localTime, localizeTimes, relative } from "./time";
 import { type Incident, isIncidents, incidentTitle, overviewSources } from "./incident";
-import { inventory, type Inventory } from "./inventory";
+import { inventory } from "./inventory";
 import { type FetchPage, startAfterPress, startLive } from "./live";
 import { type Child, h } from "./dom";
 import {
@@ -17,7 +17,8 @@ import {
   storageTone,
 } from "./readiness";
 import {
-  checkGroup,
+  type Inventory,
+  checkCounts,
   agentCounts,
   type AgentInfo,
   type ResourceSummary,
@@ -270,11 +271,7 @@ export function initDashboard(doc: Document = document, fetchFn: FetchPage = fet
 
   function updateSummary(more: boolean) {
     const { checks, agents, incidents } = state;
-    const healthy = checks.filter((c) => checkGroup(c) === "up").length;
-    const pending = checks.filter((c) => checkGroup(c) === "pending").length;
-    const stale = checks.filter((c) => c.stale).length;
-    const skipped = checks.filter((c) => c.latest?.outcome === "skipped").length;
-    const failed = checks.filter((c) => c.latest?.outcome === "down").length;
+    const { healthy, pending, stale, skipped, failed } = checkCounts(checks);
     checkCount.textContent = checks.length ? `${healthy} / ${checks.length}` : "No checks";
     health.hidden = !checks.length;
     health.max = checks.length || 1;

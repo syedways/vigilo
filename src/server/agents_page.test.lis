@@ -13,27 +13,18 @@ fn agent_status_uses_the_registered_boundary() {
     time.FixedZone("PKT", 5 * 3600),
   )
   let window = 4 * time.Minute
-  let never = agent_row("web", None, contact, window)
+  let row = |last, now| agent_row(agent_info("web", last, now, window))
+  let never = row(None, contact)
   assert never.status == "Never seen"
   assert never.contact == ""
   let boundary = contact.Add(window)
-  let online = agent_row("web", Some(contact), boundary, window)
+  let online = row(Some(contact), boundary)
   assert online.status == "Online"
   assert online.contact == "2026-11-22T20:02:03.000Z"
-  let offline = agent_row(
-    "web",
-    Some(contact),
-    boundary.Add(time.Nanosecond),
-    window,
-  )
+  let offline = row(Some(contact), boundary.Add(time.Nanosecond))
   assert offline.status == "Offline"
   assert !agent_info("web", Some(contact), boundary, time.Minute).online
   assert agent_info("web", Some(boundary), boundary, time.Minute).online
-  let clock_behind = agent_row(
-    "web",
-    Some(contact),
-    contact.Add(-time.Second),
-    window,
-  )
+  let clock_behind = row(Some(contact), contact.Add(-time.Second))
   assert clock_behind.status == "Offline"
 }

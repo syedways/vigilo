@@ -76,6 +76,22 @@ fn collection_requires_one_source_and_one_batch_of_checks() {
 }
 
 #[test]
+fn reporter_paths_require_a_valid_reporting_source() {
+  for invalid in [
+    "",
+    "server",
+    "../other",
+    "bad name",
+    strings.Repeat("x", 129),
+  ] {
+    assert reporter_for(invalid).is_err()
+  }
+  // an outbox entry need not be a local TOML declaration.
+  let assert Ok(reporter) = reporter_for("_type")
+  assert reporter.queue == "/var/lib/vigilo-reports-_type/queue.db"
+}
+
+#[test]
 fn local_fields_are_specific_to_the_collector() {
   let unit = "collector = 'systemd'\nunit = 'x.service'\nexpect = 'active'"
   let mount = "collector = 'mount'\npath = '/private'"

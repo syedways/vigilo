@@ -4,12 +4,12 @@
 import { axisTime, localTime, time } from "./time";
 import { DataTable, limitList, ToggleGroup } from "./controls";
 import { type Child, Fragment, h } from "./dom";
+import type { Gauge } from "./report";
 import { gaugeMetric } from "./resource-api";
 import {
   type Availability,
   type CheckDetail,
   type ContactTiming,
-  type Gauge,
   type CheckInfo,
   type HistoryFilter,
   type HistorySample,

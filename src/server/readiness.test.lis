@@ -11,6 +11,20 @@ import "secret"
 import "storage"
 
 #[test]
+fn readiness_defaults_follow_the_sampling_interval() {
+  let defaults = new_progress(ReadinessSettings { .. })
+  assert defaults.interval == 5 * time.Second
+  assert defaults.grace == 15 * time.Second
+  let wide = new_progress(ReadinessSettings { interval: 45 * time.Second, .. })
+  assert wide.grace == 135 * time.Second
+  let grace_only = new_progress(
+    ReadinessSettings { grace: 10 * time.Second, .. },
+  )
+  assert grace_only.interval == defaults.interval
+  assert grace_only.grace == 10 * time.Second
+}
+
+#[test]
 fn readiness_captures_time_after_a_concurrent_recovery() -> Result<(), error> {
   let start = time.UnixMilli(100000)
   let recovered = start.Add(time.Minute)
@@ -56,7 +70,7 @@ fn stalled_probes_fail_readiness_while_http_and_other_probes_continue() -> Resul
   progress.expect_probe("later", delayed)
   progress.expect_probe("web", now)
   progress.expect_probe("api", now)
-  let deadline = now.Add(PROGRESS_GRACE)
+  let deadline = now.Add(progress.grace)
   progress.publish(deadline, sample)
   assert progress.snapshot(|| deadline, false).ready
   let late = deadline.Add(time.Millisecond)
@@ -94,7 +108,7 @@ fn evaluation_and_storage_must_progress_even_without_new_reports() {
   let sample = Some(storage.MonitorSample { .. })
   progress.publish(start, sample)
   progress.evaluated_at(start)
-  let deadline = start.Add(PROGRESS_GRACE)
+  let deadline = start.Add(progress.grace)
   let ready = progress.snapshot(|| deadline, true)
   assert ready.ready
   assert ready.heartbeat_at(0) == Some(start.UnixMilli())
@@ -169,10 +183,12 @@ fn heartbeat_discards_failed_sends_and_pauses_while_unready() -> Result<(), erro
   let mut index = 0
   let mut sent: Slice<agent.JobResult> = []
   let target = Heartbeat {
-    server_url: "https://observer.example",
+    destination: agent.Destination {
+      origin: "https://observer.example",
+      token: secret.Source.File("/unused"),
+    },
     source: "primary",
     check: "progress",
-    token: secret.Source.File("/unused"),
     interval: time.Millisecond,
     timeout: 5 * time.Second,
   }
@@ -363,10 +379,12 @@ fn custom_readiness_grace_and_reload_boundaries_apply() {
     readiness: settings,
     heartbeat: Some(
       Heartbeat {
-        server_url: "https://observer.example",
+        destination: agent.Destination {
+          origin: "https://observer.example",
+          token: secret.Source.Credential("observer"),
+        },
         source: "primary",
         check: "progress",
-        token: secret.Source.Credential("observer"),
         interval: 5 * time.Second,
         timeout: 5 * time.Second,
       },
@@ -384,20 +402,7 @@ fn custom_readiness_grace_and_reload_boundaries_apply() {
   ] {
     assert validate_reload(base, Config { readiness, ..base }).is_err()
   }
-  assert validate_reload(
-    base,
-    Config {
-      heartbeat: Some(
-        Heartbeat {
-          server_url: "https://observer.example",
-          source: "primary",
-          check: "progress",
-          token: secret.Source.Credential("observer"),
-          interval: 5 * time.Second,
-          timeout: time.Second,
-        },
-      ),
-      ..base,
-    },
-  ).is_err()
+  let assert Some(heartbeat) = base.heartbeat
+  let faster = Heartbeat { timeout: time.Second, ..heartbeat }
+  assert validate_reload(base, Config { heartbeat: Some(faster), ..base }).is_err()
 }

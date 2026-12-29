@@ -30,6 +30,7 @@ pub enum ReportData {
   Unavailable { kind: string, problem: Unavailable },
 }
 
+#[iterate]
 pub enum ScriptResult {
   Passed,
   Failed,
@@ -37,8 +38,8 @@ pub enum ScriptResult {
   Refused,
   Timeout,
   InvalidEvidence,
-  Interrupted,
   Uncertain,
+  Interrupted,
 }
 
 impl ScriptResult {
@@ -50,8 +51,8 @@ impl ScriptResult {
       ScriptResult.Refused => ("unavailable", "refused"),
       ScriptResult.Timeout => ("unavailable", "timeout"),
       ScriptResult.InvalidEvidence => ("unavailable", "invalid_evidence"),
-      ScriptResult.Interrupted => ("unavailable", "interrupted"),
       ScriptResult.Uncertain => ("unavailable", "uncertain"),
+      ScriptResult.Interrupted => ("unavailable", "interrupted"),
     }
   }
 }

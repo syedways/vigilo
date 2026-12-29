@@ -3,7 +3,7 @@ import { describe, expect, it } from "bun:test";
 import { join } from "node:path";
 import { gzipSync } from "node:zlib";
 import {
-  checkServer, openServerDatabase, postResults, request, temporaryDirectory, tokenFile, waitUntil, writeConfig,
+  checkServer, openServerDatabase, postResults, request, temporaryDirectory, testTimeoutMs, tokenFile, waitUntil, writeConfig,
 } from "./fixtures";
 import { spec, validate } from "./openapi";
 import type { Incident } from "../web/incident";
@@ -319,7 +319,7 @@ describe("Live dashboard integration", () => {
       ui.main.querySelectorAll("button")[1]!.click();
       expect(cells().map(row => row[1])).toEqual(workload === "jobs" ? ["failure", "failure"] : ["unavailable", "unhealthy"]);
     });
-  });
+  }, testTimeoutMs);
 
   it.each(["admin", "none"])("matches SSR and live monitor visibility with %s auth", async auth => {
     await using fixture = await temporaryDirectory();
@@ -369,5 +369,5 @@ describe("Live dashboard integration", () => {
         expect(ui.main.querySelector('[data-check-id="probe"]')).not.toBeNull();
       }
     });
-  });
+  }, testTimeoutMs);
 });

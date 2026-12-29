@@ -50,12 +50,10 @@ Use --status with --queue to inspect capacity. --quiesce stops enqueueing and
   }
 }
 
-struct Destination { server: string, token: secret.Source }
-
 struct Options {
   source: string,
   queue: Option<string>,
-  destination: Option<Destination>,
+  destination: Option<agent.Destination>,
 }
 
 fn nonempty_flag(
@@ -97,11 +95,11 @@ fn options(
     (_, None, None) => return Err(errors.New(
       "missing --token-file or --token-credential",
     )),
-    (Some(url), Some(path), None) => Some(
-      Destination { server: url, token: secret.Source.File(path) },
+    (Some(origin), Some(path), None) => Some(
+      agent.Destination { origin, token: secret.Source.File(path) },
     ),
-    (Some(url), None, Some(name)) => Some(
-      Destination { server: url, token: secret.Source.Credential(name) },
+    (Some(origin), None, Some(name)) => Some(
+      agent.Destination { origin, token: secret.Source.Credential(name) },
     ),
     _ => return Err(errors.New("choose one reporting credential")),
   }
@@ -282,8 +280,8 @@ fn deliver(
   defer {
     if let Some(close) = close_idle { close() }
   }
-  let sender = agent
-    .queue_sender(dest.server, dest.token, os.Getenv("CREDENTIALS_DIRECTORY"))
+  let sender = dest
+    .queue_sender(os.Getenv("CREDENTIALS_DIRECTORY"))
     .map(|delivery| |body| {
       close_idle = Some(delivery.close_idle)
       (delivery.send)(ctx, body)

@@ -4,7 +4,9 @@ import "go:errors"
 
 import "ascii"
 
-pub const RESULTS_PATH = "/api/v1/report/results"
+pub const MAX_RUN_ID_BYTES = 128
+
+pub const MAX_STAGE_BYTES = 64
 
 pub const MAX_RESULTS_BYTES = 65536
 
@@ -30,11 +32,14 @@ pub struct JobResult {
 
 fn validate_identity(result: JobResult) -> Result<(), error> {
   validate_source(result.source)?
-  if !valid_report_id(result.check) {
+  if !ascii.valid_protocol_id(result.check) {
     return Err(errors.New("invalid reported check"))
   }
   let run = result.run_id
-  if run.is_empty() || run.length() > 128 || !ascii.only_alnum(run, "-_.") {
+  if run.is_empty() || run.length() > MAX_RUN_ID_BYTES || !ascii.only_alnum(
+    run,
+    "-_.",
+  ) {
     return Err(errors.New("invalid run ID"))
   }
   validate_observation_time(result.observed_at_ms)
@@ -50,7 +55,10 @@ pub fn validate_result(result: JobResult) -> Result<(), error> {
   let "success" | "failure" | "skipped" = result.outcome else {
     return Err(errors.New("expected success, failure or skipped"))
   }
-  if result.stage.length() > 64 || !ascii.only_lower_alnum(result.stage, "-_") {
+  if result.stage.length() > MAX_STAGE_BYTES || !ascii.only_lower_alnum(
+    result.stage,
+    "-_",
+  ) {
     return Err(errors.New("invalid reporting stage"))
   }
   if let Some(ms) = result.duration_ms {
@@ -115,19 +123,11 @@ fn local_data(
   let invalid = errors.New("invalid collector evidence")
   if collector == "script" {
     if raw as string != "null" { return Err(invalid) }
-    let result = match reason {
-      "passed" => ScriptResult.Passed,
-      "failed" => ScriptResult.Failed,
-      "unobserved" => ScriptResult.Unobserved,
-      "refused" => ScriptResult.Refused,
-      "timeout" => ScriptResult.Timeout,
-      "invalid_evidence" => ScriptResult.InvalidEvidence,
-      "interrupted" => ScriptResult.Interrupted,
-      "uncertain" => ScriptResult.Uncertain,
-      _ => return Err(invalid),
-    }
-    if result.status() != (outcome, reason) { return Err(invalid) }
-    return Ok(ReportData.Script(result))
+    return ScriptResult
+      .variants()
+      .find(|result| result.status() == (outcome, reason))
+      .map(ReportData.Script)
+      .ok_or(invalid)
   }
   let resource = resource_collector(collector)
   if !resource && !["systemd", "file", "mount"].contains(collector) {

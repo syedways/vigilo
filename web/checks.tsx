@@ -1,5 +1,6 @@
 /** @jsxRuntime classic */
 /** @jsx h */
+import { rememberInventory } from "./row-focus";
 import { rememberSelection, rememberView } from "./selection";
 import { localizeTimes } from "./time";
 import {
@@ -11,7 +12,7 @@ import {
   updatePolicyTimes,
 } from "./charts";
 import { mountPage, setFilter, viewParams } from "./controls";
-import { rememberInventory, inventory, type Inventory } from "./inventory";
+import { inventory } from "./inventory";
 import { type FetchPage, startAfterPress, startLive } from "./live";
 import { h } from "./dom";
 import {
@@ -24,6 +25,7 @@ import {
   commitBindings,
   prepareBindings,
   checkReports,
+  type Inventory,
   type HistoryFilter,
   type HistoryPage,
   type HistorySample,
@@ -230,7 +232,7 @@ export function initChecks(doc: Document = document, fetchFn: FetchPage = fetch)
   };
 
   const updateView = () => {
-    const previous = mounted ? undefined : rememberInventory(doc, main);
+    const previous = mounted ? undefined : rememberInventory(main);
     if (!mounted) {
       mountPage(main, detailHost, groups.toolbar, groups.host);
       mounted = true;

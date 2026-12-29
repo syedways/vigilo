@@ -5,6 +5,7 @@ import "go:path/filepath"
 import "go:strings"
 import "go:time"
 
+import "agent"
 import "secret"
 
 #[test]
@@ -120,26 +121,32 @@ fn reader_loading_supports_rotation_revocation_and_collision_rejection() -> Resu
 
   let mut readers_cfg = Map.new<string, ReaderConfig>()
   readers_cfg["ops"] = ReaderConfig {
-    primary: secret.Source.File(p_cur),
-    previous: Some(secret.Source.File(p_prev)),
+    tokens: TokenRegistration {
+      primary: secret.Source.File(p_cur),
+      previous: Some(secret.Source.File(p_prev)),
+      ..,
+    },
     scopes: [ReadScope.Monitoring, ReadScope.Incidents],
-    revoked: false,
   }
   // revoked reader ignores missing files and registers zero tokens.
   readers_cfg["retired"] = ReaderConfig {
-    primary: secret.Source.File(filepath.Join(dir, "missing")),
-    previous: None,
+    tokens: TokenRegistration {
+      primary: secret.Source.File(filepath.Join(dir, "missing")),
+      previous: Some(secret.Source.File(filepath.Join(dir, "missing-old"))),
+      revoked: true,
+    },
     scopes: [ReadScope.Monitoring],
-    revoked: true,
   }
-  let loaded = load_readers(readers_cfg, "")?
+  let settings = Config { auth: AuthConfig.Disabled, readers: readers_cfg, .. }
+  let loaded = load_access(settings, "", None)?.readers
+  assert loaded.length() == 2
   for tok in [tok_cur, tok_prev] {
     let mut req = httptest.NewRequest("GET", "/api/v1/incidents", None)
     if let Some(headers) = req.Header {
       let mut h = headers
       h.Set("Authorization", f"Bearer {tok}")
     }
-    let assert Some(grant) = bearer_reader(loaded, req)
+    let assert Some(grant) = bearer_grant(loaded, req)
     assert grant.name == "ops"
     assert grant.has_scope(ReadScope.Incidents)
     assert !grant.has_scope(ReadScope.Actions)
@@ -147,32 +154,25 @@ fn reader_loading_supports_rotation_revocation_and_collision_rejection() -> Resu
 
   // two distinct non-revoked readers cannot share a token.
   readers_cfg["dup"] = ReaderConfig {
-    primary: secret.Source.File(p_prev),
-    previous: None,
+    tokens: TokenRegistration { primary: secret.Source.File(p_prev), .. },
     scopes: [ReadScope.Monitoring],
-    revoked: false,
   }
-  assert load_readers(readers_cfg, "").is_err()
+  let assert Err(collision) = load_access(settings, "", None)
+  assert collision.Error() == "reader registrations must use distinct tokens"
 
   // distinct reader token succeeds, and agent collision fails in load_auth.
   readers_cfg["dup"] = ReaderConfig {
-    primary: secret.Source.File(p_other),
-    previous: None,
+    tokens: TokenRegistration { primary: secret.Source.File(p_other), .. },
     scopes: [ReadScope.Monitoring],
-    revoked: false,
   }
-  let valid_readers = load_readers(readers_cfg, "")?
-  let mut reporters = Map.new<Array<byte, 32>, string>()
-  reporters[secret.digest_token(secret.decode_token(tok_other)?)] = "web"
-  let assert Err(err) = load_auth(
-    AuthConfig.Disabled,
-    "",
-    valid_readers,
-    reporters,
-    Map.new(),
-    None,
-  )
+  let mut agents = Map.new<string, AgentRegistration>()
+  agents["web"] = AgentRegistration { token: secret.Source.File(p_other), .. }
+  let assert Err(err) = load_access(Config { agents, ..settings }, "", None)
   assert err.Error().contains("readers and reporters must use distinct tokens")
+
+  os.Remove(p_prev)?
+  let assert Err(missing) = load_access(settings, "", None)
+  assert missing.Error().contains("load previous token for reader ops")
   Ok(())
 }
 
@@ -216,7 +216,9 @@ fn reload_requires_the_running_endpoint_storage_and_agent_names() {
   candidate.actions.dry_run = true
   assert validate_reload(initial, candidate).is_err()
   candidate = initial
-  candidate.heartbeat = Some(Heartbeat { token: source, .. })
+  candidate.heartbeat = Some(
+    Heartbeat { destination: agent.Destination { token: source, .. }, .. },
+  )
   assert validate_reload(initial, candidate).is_err()
 }
 
@@ -231,14 +233,22 @@ fn reload_keeps_silences_bound_to_the_running_probe_plan() -> Result<(), error> 
   checks["db"] = probe
   let initial = Config { auth: AuthConfig.Disabled, checks, .. }
   let mut silences = Map.new<string, Silence>()
-  let work = Silence { id: "work", ends_at_ms: 100, groups: ["new"], .. }
+  let work = Silence {
+    id: "work",
+    ends_at_ms: 100,
+    selection: CheckSelection { groups: ["new"], .. },
+    ..,
+  }
   silences["work"] = work
   let mut moved = checks.clone()
   moved["db"] = Check { group: Some("new"), ..probe }
   let candidate = Config { checks: moved, silences, ..initial }
   assert reload_access(initial, "", None, || Ok(candidate)).is_err()
   let mut matching = Map.new<string, Silence>()
-  matching["work"] = Silence { groups: ["old"], ..work }
+  matching["work"] = Silence {
+    selection: CheckSelection { groups: ["old"], .. },
+    ..work,
+  }
   let valid = Config { checks: checks.clone(), silences: matching, ..initial }
   let access = reload_access(initial, "", None, || Ok(valid))?
   assert matching_silence(access.silences, "db", probe.group, 99) ==
@@ -286,7 +296,7 @@ fn ordered_silences_use_the_first_active_match_at_observation_time() -> Result<(
   silences["zone"] = Silence { id: "zone", ends_at_ms: 30, .. }
   silences["deploy"] = Silence {
     id: "deploy",
-    checks: ["api"],
+    selection: CheckSelection { checks: ["api"], .. },
     starts_at_ms: Some(10),
     ends_at_ms: 20,
     ..,
@@ -316,12 +326,12 @@ fn source_grants_rotate_and_revoke_without_cross_role_reuse() -> Result<(), erro
   os.WriteFile(primary, strings.Repeat("1", 64).bytes(), 0o600)?
   os.WriteFile(previous, strings.Repeat("2", 64).bytes(), 0o600)?
   let token = secret.Source.File(primary)
-  let grant = SourceConfig {
+  let grant = TokenRegistration {
     primary: token,
     previous: Some(secret.Source.File(previous)),
     revoked: false,
   }
-  let mut sources = Map.new<string, SourceConfig>()
+  let mut sources = Map.new<string, TokenRegistration>()
   sources["backup"] = grant
   let settings = Config { auth: AuthConfig.Disabled, sources, .. }
   let access = load_access(settings, "", None)?
@@ -332,7 +342,10 @@ fn source_grants_rotate_and_revoke_without_cross_role_reuse() -> Result<(), erro
     secret.decode_token(strings.Repeat("3", 64))?,
   ))
   let target = Heartbeat {
-    token: secret.Source.File(filepath.Join(dir, "outbound")),
+    destination: agent.Destination {
+      token: secret.Source.File(filepath.Join(dir, "outbound")),
+      ..,
+    },
     ..,
   }
   let running = Config { heartbeat: Some(target), ..settings }
@@ -344,15 +357,25 @@ fn source_grants_rotate_and_revoke_without_cross_role_reuse() -> Result<(), erro
   agents["backup"] = AgentRegistration { token, .. }
   assert load_access(Config { agents, ..settings }, "", None).is_err()
   let mut readers = Map.new<string, ReaderConfig>()
-  readers["ops"] = ReaderConfig { primary: token, .. }
+  readers["ops"] = ReaderConfig {
+    tokens: TokenRegistration { primary: token, .. },
+    ..,
+  }
   assert load_access(Config { readers, ..settings }, "", None).is_err()
   let auth = AuthConfig.Password { username: "admin", source: token }
   assert load_access(Config { auth, ..settings }, "", None).is_err()
   sources["duplicate"] = grant
-  assert load_sources(sources, "").is_err()
+  let assert Err(collision) = load_access(settings, "", None)
+  assert collision.Error() == "source registrations must use distinct tokens"
   sources.delete("duplicate")
-  sources["backup"] = SourceConfig { revoked: true, ..grant }
-  let revoked = load_sources(sources, "")?
-  assert revoked.is_empty()
+  os.WriteFile(previous, strings.Repeat("1", 64).bytes(), 0o600)?
+  let same = load_access(settings, "", None)?
+  assert same.source_tokens.length() == 1
+  os.Remove(previous)?
+  let assert Err(missing) = load_access(settings, "", None)
+  assert missing.Error().contains("load token for source backup")
+  sources["backup"] = TokenRegistration { revoked: true, ..grant }
+  let revoked = load_access(settings, "", None)?
+  assert revoked.source_tokens.is_empty()
   Ok(())
 }

@@ -27,6 +27,23 @@ fn result_round_trip() -> Result<(), error> {
 }
 
 #[test]
+fn evidence_free_results_round_trip_without_losing_their_reason() -> Result<(), error> {
+  let assert [base] = decode_results(SAMPLE.bytes())?
+  let scripts = ScriptResult.variants().map(ReportData.Script)
+  let unavailable = Unavailable
+    .variants()
+    .map(|problem| {
+      ReportData.Unavailable { kind: "file", problem }
+    })
+  for data in scripts.append(unavailable...) {
+    let report = Report { data, ..base }
+    let assert [decoded] = decode_results(json.Marshal(report)?)?
+    assert decoded == report
+  }
+  Ok(())
+}
+
+#[test]
 fn invalid_results() {
   for key in ["Source", "stage", "stderr", "token"] {
     let extra = strings.Replace(SAMPLE, "{", f"{{\"{key}\":\"bad\",", 1)
@@ -65,15 +82,28 @@ fn batch_size_limit() {
 }
 
 #[test]
-fn rejects_invalid_job_fields() -> Result<(), error> {
+fn validates_job_field_boundaries() -> Result<(), error> {
   let mut valid = JobResult { .. }
   json.Unmarshal(SAMPLE.bytes(), &valid)?
-  validate_result(JobResult { exit_status: Some(255), ..valid })?
+  let longest = strings.Repeat("a", 128)
+  validate_result(
+    JobResult {
+      source: longest,
+      check: longest,
+      run_id: strings.Repeat("A.", 64),
+      stage: strings.Repeat("_", 64),
+      exit_status: Some(255),
+      ..valid,
+    },
+  )?
+  validate_result(JobResult { source: "_", check: "server", ..valid })?
   for invalid in [
     JobResult { source: "server", ..valid },
     JobResult { source: "Invalid", ..valid },
-    JobResult { source: strings.Repeat("a", 129), ..valid },
+    JobResult { source: longest + "a", ..valid },
     JobResult { check: "", ..valid },
+    JobResult { check: longest + "a", ..valid },
+    JobResult { check: "A.", ..valid },
     JobResult { check: "other/id", ..valid },
     JobResult { run_id: "bad id", ..valid },
     JobResult { run_id: strings.Repeat("1", 129), ..valid },

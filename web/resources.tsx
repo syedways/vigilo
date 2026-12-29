@@ -3,7 +3,7 @@
 import { type Child, h } from "./dom";
 import { DataTable, setFilter, viewParams } from "./controls";
 import { type FetchPage, startAfterPress, startLive } from "./live";
-import { reportId } from "./model";
+import { reportId } from "./guards";
 import { rememberView } from "./selection";
 import { localizeTimes, relative } from "./time";
 import {
