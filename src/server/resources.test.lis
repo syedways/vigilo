@@ -169,6 +169,7 @@ fn resource_inventory_captures_time_after_observations_arrive() -> Result<(), er
   owners["web"] = storage.Registration {
     source: "node",
     collector: "temperature",
+    ..,
   }
   storage.register_checks(db, ctx, owners, 1000)?
   let deadlines = storage.Deadlines { report_ms: Some(1000), .. }

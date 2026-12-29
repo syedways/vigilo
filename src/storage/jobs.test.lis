@@ -88,6 +88,7 @@ fn owners_for(jobs: Slice<Job>) -> Map<string, Registration> {
   let mut owners = Map.new<string, Registration>()
   for job in jobs {
     owners[job.id] = Registration {
+      alert: job.policy.alert,
       source: job.source,
       collector: job.collector,
     }

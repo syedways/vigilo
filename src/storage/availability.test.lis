@@ -1,5 +1,4 @@
 import "go:context"
-import "go:database/sql"
 
 #[test]
 fn availability_uses_elapsed_time_instead_of_sample_counts() -> Result<(), error> {
@@ -207,27 +206,18 @@ fn availability_pruning_is_bounded_and_keeps_overlapping_runs() -> Result<(), er
   Ok(())
 }
 
-fn availability_schema(db: mut Ref<sql.DB>) -> Result<string, error> {
-  let mut schema = ""
-  db
-    .QueryRow(
-      "SELECT group_concat(sql ORDER BY name) FROM sqlite_schema WHERE tbl_name='probe_intervals'",
-    )
-    .Scan(&schema)?
-  Ok(schema)
-}
-
 #[test]
 fn availability_migration_preserves_history_without_inventing_coverage() -> Result<(), error> {
   let (connection, cleanup) = test_database()?
   let mut db = connection
   defer cleanup()
-  let fresh = availability_schema(db)?
+  let fresh = table_schema(db, "probe_intervals")?
   let history_page = "SELECT rootpage FROM sqlite_schema WHERE name='check_results'"
   let mut old_page = 0
   db.QueryRow(history_page).Scan(&old_page)?
   let _ = db.Exec(
-    "DROP INDEX reported_observations;
+    "DROP TABLE check_alerts;
+     DROP INDEX reported_observations;
      ALTER TABLE check_results DROP COLUMN current_registration;
      DROP TABLE probe_intervals;
      PRAGMA user_version = 9;
@@ -246,7 +236,7 @@ fn availability_migration_preserves_history_without_inventing_coverage() -> Resu
   let mut new_page = 0
   db.QueryRow(history_page).Scan(&new_page)?
   assert old_page == new_page
-  let upgraded = availability_schema(db)?
+  let upgraded = table_schema(db, "probe_intervals")?
   assert upgraded == fresh
   let mut count = 0
   db

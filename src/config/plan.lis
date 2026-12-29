@@ -213,7 +213,7 @@ fn local_plan(input: SectionsInput, fields: Fields) -> Result<Plan, error> {
   let mut projection = ServerInput { .. }
   toml.Unmarshal(toml.Marshal(normalized)?, &projection)?
   let defaults = server.parse_incident_defaults(server.IncidentSpec { .. })?
-  let checks = validate_checks(projection.checks, normalized, defaults)?
+  let checks = validate_checks(&projection, normalized, defaults)?
   Ok(
     Plan {
       source,

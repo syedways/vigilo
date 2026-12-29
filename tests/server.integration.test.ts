@@ -399,16 +399,29 @@ describe("Server integration", () => {
   it("records verified TLS expiry and classifies untrusted TLS failures", async () => {
     await using fixture = await temporaryDirectory();
     const { certPath, keyPath } = await certificate(fixture.path);
+    using intermediate = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch: (): Response => Response.redirect(target.url.href),
+    });
     using target = Bun.serve({
       hostname: "127.0.0.1",
       port: 0,
       tls: { cert: Bun.file(certPath), key: Bun.file(keyPath) },
-      fetch: () => new Response("secure"),
+      fetch: (req): Response => new URL(req.url).pathname === "/redirect"
+        ? Response.redirect(intermediate.url.href) : new Response("secure"),
     });
     const configPath = await writeConfig(fixture.path, {
       auth: "none",
       storage: { path: join(fixture.path, "tls.db") },
-      checks: { https_site: { url: target.url.href, interval: "1h" } },
+      alert_policies: { renew: { certificate_within: "48h" } },
+      checks: {
+        https_site: { url: target.url.href, interval: "1h", alert_policy: "renew", failure_threshold: 1 },
+        mixed: {
+          url: new URL("/redirect", target.url).href, interval: "1h",
+          follow_redirects: true, alert_policy: "renew", failure_threshold: 1,
+        },
+      },
     });
 
     await checkServer(configPath, async (address) => {
@@ -416,6 +429,11 @@ describe("Server integration", () => {
       expect(sample).toMatchObject({ outcome: "up", reason: null, status_code: 200 });
       if (sample.tls_expires_at_ms === null) throw new Error("missing certificate expiry");
       expect(sample.tls_expires_at_ms).toBeGreaterThan(Date.now());
+      const read = readFrom(address);
+      expect((await read("/checks/https_site")).alert_policy).toEqual({ name: "renew", certificate_within_ms: 172_800_000 });
+      expect(await read("/checks/https_site/incident")).toMatchObject({ state: "firing", reason: "certificate_expiring" });
+      expect(await latest(address, "mixed")).toMatchObject({ outcome: "up", reason: null, tls_expires_at_ms: null });
+      expect(await read("/checks/mixed/incident")).toMatchObject({ state: "firing", reason: "certificate_unverified" });
       const page = (await request(address, "/checks?check=https_site")).body;
       const expiryIso = new Date(sample.tls_expires_at_ms).toISOString();
       expect(page).toContain(`<time datetime='${expiryIso}'>${expiryIso} UTC</time>`);

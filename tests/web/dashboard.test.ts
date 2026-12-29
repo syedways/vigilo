@@ -233,6 +233,50 @@ describe("Overview", () => {
     expect(Array.from(ui.main.querySelectorAll("thead th"), cell => cell.textContent)).not.toContain("Group");
   });
 
+  it("rejects probe incidents for current and removed agent contacts until recovery", async () => {
+    using ui = createDomHarness("overview");
+    const contact = { ...queue, id: "heartbeat", name: "heartbeat", kind: "agent" };
+    const firing = { ...incident, check_id: contact.id, check_name: contact.name, source: "server", reason: "timeout" };
+    let checks = [contact];
+    const live = ui.start(overview(() => ({ checks, incidents: [firing] })));
+    await live.refresh();
+    const article = ui.get("article");
+    const row = ui.get('[data-check-id="heartbeat"]');
+    expect(article.textContent).toContain("Timed out");
+    for (checks of [[contact], []]) {
+      for (const reason of ["certificate_expiring", "connect"]) {
+        firing.reason = reason;
+        await live.refresh();
+        expect(ui.live.textContent).toContain("Disconnected");
+        expect(ui.get("article")).toBe(article);
+        expect(ui.get('[data-check-id="heartbeat"]')).toBe(row);
+      }
+    }
+    firing.reason = "error";
+    await live.refresh();
+    expect(ui.live.textContent).toContain("Live");
+    expect(ui.main.querySelector('[data-check-id="heartbeat"]')).toBeNull();
+  });
+
+  it("keeps a removed probe distinct from agent contacts when the check reappears", async () => {
+    using ui = createDomHarness("overview");
+    const probe = { ...queue, id: "edge", name: "edge", kind: "agent" };
+    const firing = { ...incident, check_id: probe.id, check_name: probe.name, source: "server", reason: "connect" };
+    let checks: unknown[] = [];
+    const live = ui.start(overview(() => ({ checks, incidents: [firing] })));
+    await live.refresh();
+    expect(ui.live.textContent).toContain("Live");
+    firing.reason = "timeout";
+    checks = [probe];
+    await live.refresh();
+    expect(ui.live.textContent).toContain("Disconnected");
+    expect(ui.main.querySelector('[data-check-id="edge"]')).toBeNull();
+    for (probe.kind of ["http", "tcp"]) {
+      await live.refresh();
+      expect(ui.live.textContent).toContain("Live");
+    }
+  });
+
   it("validates firing evidence before learning a pending check's source", async () => {
     using ui = createDomHarness("overview");
     let checks: unknown[] = [backup];

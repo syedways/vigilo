@@ -180,6 +180,53 @@ describe("Monitoring responses", () => {
     }
   });
 
+  it("uses the same raw limits for measured values and alert thresholds", () => {
+    const reported = { ...tcp, ...reportedPolicy, kind: "reported", timeout_ms: 0, latest: null };
+    const host = {
+      epoch: "ab".repeat(16), cpu_busy_ticks: 0, cpu_total_ticks: 1, memory_total_bytes: 1, memory_available_bytes: 0,
+      load_1_milli: 0, load_5_milli: 0, load_15_milli: 0,
+    };
+    for (const [collector, measurement, data, min, max] of [
+      ["host", "memory_pressure_milli_percent", host, 0, 100000],
+      ["temperature", "temperature_millicelsius", {}, -273150, 1000000],
+    ] as const) {
+      for (const value of [min - 1, min, 0.5, max, max + 1]) {
+        const valid = value === min || value === max;
+        const alert_policy = { name: "limit", collector, measurement, above: value, clear_at: min, sustain_ms: 0 };
+        expect(reading(collector, { ...data, [measurement]: value })).toBe(valid);
+        expect(isDetail({ ...reported, alert_policy })).toBe(valid);
+      }
+    }
+  });
+
+  it("checks alert variants against the registered input and timing", () => {
+    const http = { ...tcp, kind: "http", follow_redirects: false };
+    const contact = { ...tcp, kind: "agent", availability: null, timeout_ms: 0, latest: null };
+    const reported = { ...tcp, ...reportedPolicy, kind: "reported", timeout_ms: 0, latest: null };
+    const cert = { name: "expiry", certificate_within_ms: 1000 };
+    const silence = { name: "heartbeat", agent: "host", silent_after_ms: 1000 };
+    const age = { name: "daily", success_within_ms: 2000 };
+    const memory = { name: "pressure", measurement: "memory_current_bytes", collector: "systemd", above: 100, clear_at: 0, sustain_ms: 0 };
+    expect(isDetail({ ...http, alert_policy: cert })).toBe(true);
+    expect(isDetail({ ...contact, alert_policy: silence })).toBe(true);
+    expect(isDetail({ ...reported, success_within_ms: 2000, alert_policy: age })).toBe(true);
+    expect(isDetail({ ...reported, alert_policy: memory })).toBe(true);
+    for (const invalid of [
+      { ...tcp, alert_policy: cert }, { ...http, alert_policy: { ...cert, above: 1 } }, contact,
+      { ...contact, alert_policy: { ...silence, silent_after_ms: 999 } },
+      { ...contact, alert_policy: silence, latest: sample },
+      { ...contact, alert_policy: silence, availability: policy.availability },
+      { ...reported, alert_policy: age, success_within_ms: 1000 },
+      { ...reported, alert_policy: { ...memory, below: 1 } },
+      { ...reported, alert_policy: { ...memory, collector: "file" } },
+      { ...reported, alert_policy: { ...memory, measurement: "unregistered" } },
+      { ...reported, alert_policy: { ...memory, collector: "filesystem", measurement: "read_only" } },
+      { ...reported, alert_policy: { ...memory, clear_at: 101 } },
+      { ...reported, alert_policy: { ...memory, sustain_ms: -1 } },
+    ]) expect(isDetail(invalid)).toBe(false);
+    expect(history({ ...sample, outcome: "down", reason: "certificate_expiring" })).toBe(false);
+  });
+
   it("accepts summaries for status and requires complete samples for details and history", () => {
     expect(isStatus(snapshot)).toBe(true);
     const { detail, tls_expires_at_ms, ...summary } = sample;

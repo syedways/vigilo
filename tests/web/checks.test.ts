@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { describe, expect, it } from "bun:test";
+import { describe, expect, it, onTestFinished, setSystemTime } from "bun:test";
 import type { CheckDetail, CheckInfo, Sample } from "../../web/model";
 import { configuredGroups, historyFor, isDetail, isStatus } from "../../web/model";
 import {
@@ -115,6 +115,37 @@ describe("Checks dashboard", () => {
     if (group) expect(ui.get("tbody tr").textContent).toContain("Hosts");
   });
 
+  it("uses the configured certificate lead time for the TLS badge", async () => {
+    using ui = createDomHarness("checks", "http://localhost/checks?check=web");
+    const now = 1_700_000_000_000;
+    const day = 86_400_000;
+    onTestFinished(() => setSystemTime());
+    setSystemTime(now);
+    const latest = {
+      ...sampleDefaults, source: "server", outcome: "up", checked_at_ms: now, duration_ms: 2,
+      status_code: 200, tls_expires_at_ms: now + 20 * day,
+    };
+    const check = { ...tcp("web"), kind: "http", latest };
+    const alert = { name: "expiry", certificate_within_ms: 30 * day };
+    const live = ui.start(async path => {
+      if (path === statusPath) return status([check], now);
+      if (path.endsWith("/web")) return jsonResponse({
+        ...check, ...probeSettings, follow_redirects: false, alert_policy: alert,
+      });
+      return historyPage([latest]);
+    });
+    for (const [remaining, lead, tone] of [
+      [20 * day, 30 * day, "warn"], [10 * day, 7 * day, "ok"], [7 * day, 7 * day, "warn"],
+      [7 * day + 1, 7 * day, "ok"], [0, 7 * day, "bad"],
+    ] as const) {
+      latest.tls_expires_at_ms = now + remaining;
+      alert.certificate_within_ms = lead;
+      await live.refresh();
+      expect(ui.live.textContent).toContain("Live");
+      expect(ui.get(".detail-grid .pill").dataset.tone).toBe(tone);
+    }
+  });
+
   it("preserves elapsed coverage independently of the sample filter and rejects broken refreshes", async () => {
     using ui = createDomHarness("checks", "http://localhost/checks?check=db");
     const check = tcp("db");
@@ -153,6 +184,52 @@ describe("Checks dashboard", () => {
     await live.refresh();
     expect(ui.live.textContent).toContain("Disconnected");
     expect(first().textContent).toBe(">99.9% uptime");
+  });
+
+  it.each(["agent", "tcp"])("keeps %s samples bound to their original target across refreshes", async initial => {
+    using ui = createDomHarness("checks", "http://localhost/checks?check=contact");
+    const agents = ["host", "other"].map(name => ({ name, last_contact_ms: null, online: false }));
+    const latest = { ...timeout(7), duration_ms: 0 };
+    let kind = initial;
+    let agent = "host";
+    const live = ui.start(async path => {
+      const check = { ...tcp("contact"), kind, latest };
+      if (path === statusPath) return jsonResponse({ server, captured_at_ms: 10, checks: [check], agents });
+      if (path.endsWith("/contact")) return jsonResponse(kind === "tcp" ? { ...check, ...probeSettings } : {
+        ...check, ...probeSettings, availability: null, timeout_ms: 0, alert_policy: { name: "heartbeat", agent, silent_after_ms: 2000 },
+      });
+      return historyPage([latest]);
+    });
+    await live.refresh();
+    expect(ui.live.textContent).toContain("Live");
+    const panel = ui.get(".check-detail");
+    const duration = initial === "agent" ? "—" : "0 ms";
+    expect(ui.get('[data-check-id="contact"] [data-field="duration"]').textContent).toBe(duration);
+    expect(ui.get("[data-vigilo-history] tbody td:nth-child(6)").textContent).toBe(duration);
+    const summary = ui.get(".avail-bar").getAttribute("aria-label");
+    expect(summary).toContain("Timed out");
+    if (initial === "agent") {
+      expect(summary).not.toContain("0 ms");
+      expect(ui.main.querySelector("#latency")).toBeNull();
+      const settings = ui.get(".settings");
+      expect(settings.textContent).toContain("heartbeat");
+      expect(settings.textContent).toContain("host");
+      expect(settings.textContent).not.toContain("Timeout");
+      for (agent of ["unknown", "other"]) {
+        await live.refresh();
+        expect(ui.live.textContent).toContain("Disconnected");
+        expect(ui.get(".check-detail")).toBe(panel);
+        expect(settings.textContent).not.toContain(agent);
+      }
+      agent = "host";
+    } else expect(summary).toContain("0 ms");
+    kind = initial === "agent" ? "tcp" : "agent";
+    await live.refresh();
+    expect(ui.live.textContent).toContain("Disconnected");
+    expect(ui.get(".check-detail")).toBe(panel);
+    kind = initial;
+    await live.refresh();
+    expect(ui.live.textContent).toContain("Live");
   });
 
   it.each(["all", "failures"])("keeps %s group and history disclosures independent", async filter => {

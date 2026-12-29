@@ -22,7 +22,7 @@ export type Sample = SampleSummary & { tls_expires_at_ms: number | null; detail:
 export interface CheckInfo<T = SampleSummary> {
   id: string;
   name: string;
-  kind: "http" | "tcp" | "reported";
+  kind: "http" | "tcp" | "reported" | "agent";
   group: string | null;
   link: string | null;
   stale: boolean;
@@ -53,7 +53,17 @@ export interface Availability {
   }[];
 }
 
+type AlertPolicy = { name: string } & (
+  | { certificate_within_ms: number }
+  | { success_within_ms: number }
+  | { agent: string; silent_after_ms: number }
+  | ({ measurement: string; collector: Collector; clear_at: number; sustain_ms: number } & (
+      { below: number } | { above: number }
+    ))
+);
+
 export type CheckDetail = CheckInfo<Sample> & {
+  alert_policy?: AlertPolicy;
   guest: GuestInfo | null;
   source: string;
   interval_ms: number;
@@ -67,7 +77,7 @@ export type CheckDetail = CheckInfo<Sample> & {
 } & (
     | { kind: "http"; availability: Availability; expected_status: number[] | null; follow_redirects: boolean }
     | { kind: "tcp"; availability: Availability; expected_status: null; follow_redirects: null }
-    | { kind: "reported"; availability: null; expected_status: null; follow_redirects: null }
+    | { kind: "reported" | "agent"; availability: null; expected_status: null; follow_redirects: null }
   );
 
 export interface ServerInfo {
@@ -113,12 +123,16 @@ export function checkGroup(check: CheckInfo): StatusGroup {
   return check.latest.outcome === "up" ? "up" : "attention";
 }
 
-export function probeDuration(sample?: SampleSummary | null): string | null {
-  return sample?.source === "server" ? `${sample.duration_ms} ms` : null;
+export function isProbe(kind: CheckInfo["kind"]) {
+  return kind === "http" || kind === "tcp";
+}
+
+export function probeDuration(kind: CheckInfo["kind"], sample: SampleSummary | null): string | null {
+  return sample && isProbe(kind) ? `${sample.duration_ms} ms` : null;
 }
 
 export function kindLabel(kind: string): string {
-  return kind.toUpperCase();
+  return kind === "agent" ? "Agent" : kind.toUpperCase();
 }
 
 export function outcomeLabel(sample?: SampleSummary | null): string {
@@ -139,6 +153,8 @@ export function checkOutcomeTone(check: CheckInfo): Tone {
 }
 
 const REPORTED_REASONS = {
+  measurement_threshold: "Measurement threshold",
+  measurement_missing: "Measurement unavailable",
   local_unavailable: "Collector unavailable",
   local_unhealthy: "Local check failed",
   job_failed: "Job failed",
@@ -150,6 +166,8 @@ const REASON_LABELS = {
   ...REPORTED_REASONS,
   dns: "DNS",
   connect: "Connection failed",
+  certificate_expiring: "Certificate expiring",
+  certificate_unverified: "Certificate unverified",
   tls: "TLS",
   timeout: "Timed out",
   unexpected_response: "Unexpected response",
@@ -250,7 +268,7 @@ export function timestamp(value: unknown): value is number {
   return integer(value) && Math.abs(value) <= 8.64e15;
 }
 
-export function isFailure(source: string, reason: unknown, status: unknown) {
+export function isFailure(source: string, reason: unknown, status: unknown): reason is FailureReason {
   return (
     isReason(reason) &&
     Object.hasOwn(REPORTED_REASONS, reason) === (source !== "server") &&
@@ -266,7 +284,9 @@ function isSummary(value: unknown): value is SampleSummary {
     if (duration_ms !== 0 || (value.checked_at_ms <= 0 && reason !== "missing_report" && reason !== "stale_success"))
       return false;
   } else if (!duration(duration_ms)) return false;
-  if (outcome === "down") return isFailure(value.source, reason, status_code);
+  // alert failures belong to incident state only.
+  if (outcome === "down")
+    return isFailure(value.source, reason, status_code) && !/^(certificate|measurement)_/.test(reason);
   return (
     reason === null &&
     (outcome === "up" || (reported && outcome === "skipped")) &&
@@ -402,13 +422,17 @@ export function isGauge(collector: Collector, name: string): boolean {
 
 const epoch = (value: unknown) => typeof value === "string" && /^[0-9a-f]{32}$/.test(value);
 
+function validResourceValue(name: string, value: unknown): value is number {
+  if (name === "temperature_millicelsius") return integer(value) && value >= -273150 && value <= 1000000;
+  if (!nonnegative(value)) return false;
+  if (name === "read_only") return value <= 1;
+  return name !== "memory_pressure_milli_percent" || value <= 100000;
+}
+
 function matchesResource(kind: keyof typeof resources, data: Record<string, unknown>): boolean {
   const required = kind === "host" ? ["cpu_busy_ticks", "cpu_total_ticks", ...resources.host] : resources[kind];
-  if (kind === "temperature") {
-    const temperature = data.temperature_millicelsius;
-    return onlyFields(data, required) && integer(temperature) && temperature >= -273150 && temperature <= 1000000;
-  }
-  if (!required.every((name) => nonnegative(data[name]))) return false;
+  if (!required.every((name) => validResourceValue(name, data[name]))) return false;
+  if (kind === "temperature") return onlyFields(data, required);
   if (kind === "filesystem") {
     const { total_inodes, available_inodes, quota_used_bytes, quota_limit_bytes, read_only } = data;
     return (
@@ -428,7 +452,7 @@ function matchesResource(kind: keyof typeof resources, data: Record<string, unkn
     onlyFields(data, [...required, "epoch", "memory_pressure_milli_percent"]) &&
     Number(data.cpu_busy_ticks) <= Number(data.cpu_total_ticks) &&
     Number(data.memory_available_bytes) <= Number(data.memory_total_bytes) &&
-    (pressure === undefined || (nonnegative(pressure) && pressure <= 100000))
+    (pressure === undefined || validResourceValue("memory_pressure_milli_percent", pressure))
   );
 }
 
@@ -541,7 +565,7 @@ function mergeKind(known: ReportKind | undefined, incoming: ReportKind): ReportK
 }
 
 export function createBindings(sources?: ReadonlyMap<string, string | null>) {
-  return { sources: new Map(sources), kinds: new Map<string, ReportKind>() };
+  return { sources: new Map(sources), kinds: new Map<string, ReportKind>(), targets: new Map<string, string | null>() };
 }
 
 type Bindings = ReturnType<typeof createBindings>;
@@ -556,22 +580,37 @@ export function prepareBindings(
     incidents: readonly { check_id: string; reason: string | null }[];
   },
 ) {
-  const { sources, kinds } = createBindings(firing?.sources);
+  const { sources, kinds, targets } = createBindings(firing?.sources);
   const kindFor = (id: string) => kinds.get(id) ?? known.kinds.get(id);
   function observe(id: string, reason: string | null, skipped = false) {
     let kind: ReportKind;
     if (reason === "job_failed" || skipped) kind = "job";
-    else if (reason === "local_unavailable" || reason === "local_unhealthy") kind = "local";
+    else if (reason === "local_unavailable" || reason === "local_unhealthy" || reason?.startsWith("measurement_"))
+      kind = "local";
     else return;
     kinds.set(id, mergeKind(kindFor(id), kind));
   }
-  for (const incident of firing?.incidents ?? []) observe(incident.check_id, incident.reason);
   for (const check of checks) {
     const { id, latest } = check;
     sources.set(id, checkSource(check, sources.get(id) ?? known.sources.get(id)));
+    if (check.kind !== "reported") {
+      // null identifies a probe. a contact gets its agent name on the first successful detail load.
+      const bound = known.targets.get(id);
+      const probe = isProbe(check.kind);
+      if (bound !== undefined && (bound === null) !== probe) throw new Error("Invalid check kind");
+      targets.set(id, probe ? null : (bound ?? ""));
+    }
     if (latest) observe(id, latest.reason, latest.outcome === "skipped");
   }
-  return { sources, kinds, kindFor };
+  for (const { check_id: id, reason } of firing?.incidents ?? []) {
+    if (sources.get(id) === "server" && !contactReason(reason)) {
+      if (typeof (targets.get(id) ?? known.targets.get(id)) === "string") throw new Error("Invalid contact");
+      // a removed check can still have a firing incident that identifies it as a probe.
+      targets.set(id, null);
+    }
+    observe(id, reason);
+  }
+  return { sources, kinds, targets, kindFor };
 }
 
 type PendingBindings = ReturnType<typeof prepareBindings>;
@@ -579,6 +618,7 @@ type PendingBindings = ReturnType<typeof prepareBindings>;
 export function commitBindings(known: Bindings, next: PendingBindings) {
   for (const [id, source] of next.sources) known.sources.set(id, source);
   for (const [id, kind] of next.kinds) known.kinds.set(id, kind);
+  for (const [id, name] of next.targets) known.targets.set(id, name);
 }
 
 export function bindDetail(
@@ -604,7 +644,7 @@ export function bindDetail(
   if (
     !sources.has(runner) ||
     !matchesSource(sources.get(runner), source) ||
-    services.some((id) => sources.get(id) !== "server")
+    services.some((id) => sources.get(id) !== "server" || checks.find((item) => item.id === id)?.kind === "agent")
   )
     throw new Error("Invalid guest checks");
   kinds.set(runner, mergeKind(kindFor(runner), "systemd"));
@@ -640,7 +680,11 @@ function addRun(runs: Map<string, ReportResult>, key: string, result: ReportResu
 // compare every available result for this check and source before deduplicating or dropping old rows.
 export function checkReports(detail: CheckDetail, known: ReportKind | undefined, samples: readonly (Sample | null)[]) {
   const runs = new Map<string, ReportResult>();
+  const alert = detail.alert_policy;
+  if (alert && "collector" in alert) known = mergeKind(known, alert.collector);
+  if (alert && "success_within_ms" in alert) known = mergeKind(known, "job");
   for (const sample of samples) {
+    if (sample && detail.kind === "agent" && !contactSample(sample)) throw new Error("Invalid contact");
     if (sample && sample.source !== detail.source) throw new Error("Invalid check source");
     const result = sample?.result;
     if (!result) continue;
@@ -651,6 +695,19 @@ export function checkReports(detail: CheckDetail, known: ReportKind | undefined,
   return known;
 }
 
+function contactReason(reason: string | null) {
+  return reason === "timeout" || reason === "error";
+}
+
+function contactSample(sample: SampleSummary) {
+  return (
+    sample.duration_ms === 0 &&
+    sample.status_code === null &&
+    (sample.reason === null || contactReason(sample.reason)) &&
+    (!("tls_expires_at_ms" in sample) || sample.tls_expires_at_ms === null)
+  );
+}
+
 function isCheck<T extends SampleSummary>(
   value: unknown,
   valid: (sample: unknown, id: string) => sample is T,
@@ -658,12 +715,16 @@ function isCheck<T extends SampleSummary>(
   if (!record(value)) return false;
   const { id, kind, name, group, link, latest } = value;
   return (
-    ((kind === "reported" && reportId(id)) || ((kind === "http" || kind === "tcp") && identity(id))) &&
+    ((kind === "reported" && reportId(id)) ||
+      ((kind === "http" || kind === "tcp" || kind === "agent") && identity(id))) &&
     isCheckName(name, id) &&
     typeof value.stale === "boolean" &&
     (group === null || label(group, 64)) &&
     (link === null || safeHttpUrl(link) !== null) &&
-    (latest === null || (valid(latest, id) && (kind === "reported") === (latest.source !== "server")))
+    (latest === null ||
+      (valid(latest, id) &&
+        (kind === "reported") === (latest.source !== "server") &&
+        (kind !== "agent" || contactSample(latest))))
   );
 }
 
@@ -742,6 +803,35 @@ function validAvailability(value: unknown): value is Availability {
   return true;
 }
 
+function validAlert(rule: unknown, check: CheckInfo<Sample>, interval: number, report: unknown, success: unknown) {
+  if (rule === undefined) return check.kind !== "agent";
+  if (!record(rule) || !reportId(rule.name)) return false;
+  const count = Object.keys(rule).length;
+  const { certificate_within_ms, agent, silent_after_ms, collector, measurement, above, below, clear_at, sustain_ms } =
+    rule;
+  if (check.kind === "agent")
+    return (
+      count === 3 && identity(agent) && agent.length <= 1013 && duration(silent_after_ms) && silent_after_ms >= interval
+    );
+  if (check.kind === "http") return count === 2 && duration(certificate_within_ms) && certificate_within_ms >= 1000;
+  if (check.kind !== "reported") return false;
+  const result = check.latest?.result;
+  if (count === 2) return success !== null && rule.success_within_ms === success && !result?.collector;
+  if (
+    count !== 6 ||
+    !report ||
+    !isCollector(collector) ||
+    !reportId(measurement) ||
+    !isGauge(collector, measurement) ||
+    (result && collector !== result.collector)
+  )
+    return false;
+  if (!duration(sustain_ms) || !validResourceValue(measurement, clear_at)) return false;
+  return validResourceValue(measurement, above)
+    ? clear_at <= above
+    : validResourceValue(measurement, below) && clear_at >= below;
+}
+
 export function isDetail(value: unknown): value is CheckDetail {
   if (!record(value)) return false;
   const {
@@ -763,10 +853,12 @@ export function isDetail(value: unknown): value is CheckDetail {
     duration(interval_ms) &&
     interval_ms >= 1000 &&
     duration(timeout_ms) &&
-    (timeout_ms === 0) === reported &&
+    (timeout_ms === 0) === (reported || value.kind === "agent") &&
+    validAlert(value.alert_policy, value, interval_ms, report, success) &&
+    (value.kind !== "agent" || value.guest === null) &&
     reportId(source) &&
     (source !== "server") === reported &&
-    (reported ? value.availability === null : validAvailability(value.availability)) &&
+    (reported || value.kind === "agent" ? value.availability === null : validAvailability(value.availability)) &&
     validGuest(value.guest, value, source, success !== null) &&
     (!reported || value.guest === null || report !== null) &&
     (!value.latest || value.latest.source === source) &&
@@ -931,7 +1023,7 @@ export function inventoryRows(
   group: string,
   sort: SortOrder,
 ) {
-  const duration = (check: CheckInfo) => (check.latest?.source === "server" ? check.latest.duration_ms : -1);
+  const duration = (check: CheckInfo) => (check.latest && isProbe(check.kind) ? check.latest.duration_ms : -1);
   return filterChecks(checks, query, status, group).sort((a, b) => {
     const priority = STATUS_GROUP_ORDER.indexOf(checkGroup(a)) - STATUS_GROUP_ORDER.indexOf(checkGroup(b));
     if (priority) return priority;
@@ -996,13 +1088,15 @@ export function formatDurationMs(ms: number): string {
 export function formatTlsExpiry(
   expiresAtMs: number,
   nowMs: number,
+  policy?: AlertPolicy,
 ): { expiresAtMs: number; summary: string; tone: Tone } {
   const diff = expiresAtMs - nowMs;
   const days = Math.floor(Math.abs(diff) / 86_400_000);
   if (diff <= 0) {
     return { expiresAtMs, summary: days ? `Expired ${days}d ago` : "Expired", tone: "bad" };
   }
-  return { expiresAtMs, summary: days ? `${days}d remaining` : "Expires in <1d", tone: days <= 14 ? "warn" : "ok" };
+  const warn = policy && "certificate_within_ms" in policy ? diff <= policy.certificate_within_ms : days <= 14;
+  return { expiresAtMs, summary: days ? `${days}d remaining` : "Expires in <1d", tone: warn ? "warn" : "ok" };
 }
 
 export function formatExpectedStatus(codes: readonly number[] | null): string {

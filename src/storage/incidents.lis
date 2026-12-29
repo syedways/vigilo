@@ -6,6 +6,7 @@ import "go:errors"
 pub const INCIDENTS_LIMIT = 100
 
 pub struct IncidentPolicy {
+  pub alert: Option<Ref<AlertPolicy>>,
   pub failure_threshold: int,
   pub recovery_threshold: int,
   pub reminder_interval_ms: Option<int64>,
@@ -256,6 +257,16 @@ pub fn record_observation(
 ) -> Result<EvaluationOutcome, error> {
   let mut tx = db.BeginTx(ctx, None)?
   defer tx.Rollback()
+  let outcome = record_probe(tx, ctx, obs)?
+  commit_history(tx, ctx)?
+  Ok(outcome)
+}
+
+fn record_probe(
+  tx: mut Ref<sql.Tx>,
+  ctx: context.Context,
+  obs: Observation,
+) -> Result<EvaluationOutcome, error> {
   insert_sample(tx, ctx, obs.check_name, obs.sample)?
   if let Some(until) = obs.probe_valid_until_ms {
     record_interval(
@@ -269,10 +280,18 @@ pub fn record_observation(
   }
   let current = read_check_incident_state(tx, ctx, obs.check_name)?
   let suppressed_by = active_dependency_failure(tx, ctx, obs.policy.depends_on)?
+  if let Some(AlertCondition.Certificate(window)) = obs.policy.alert.map(
+    |alert| alert.condition,
+  ) {
+    let input = Observation {
+      sample: certificate_alert(obs.sample, window),
+      ..obs,
+    }
+    let write = IncidentWrite { obs: &input, suppressed_by }
+    return write.apply(tx, ctx, current)
+  }
   let write = IncidentWrite { obs: &obs, suppressed_by }
-  let outcome = write.apply(tx, ctx, current)?
-  commit_history(tx, ctx)?
-  Ok(outcome)
+  write.apply(tx, ctx, current)
 }
 
 struct IncidentWrite { obs: Ref<Observation>, suppressed_by: Option<string> }

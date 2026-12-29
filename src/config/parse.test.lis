@@ -843,6 +843,15 @@ fn guest_services_require_a_unique_runner_and_independent_probes() {
     f"{config}\nguest.name = 'app'\nguest.expected = 'stopped-by-design'\nguest.services = ['web']",
     f"{config}\n{guest}\nguest.services = ['absent']",
     f"{config}\n{guest}\nguest.services = ['runner']",
+    f"{config}\n{guest}\nguest.services = ['contact']
+    [server.agents.node]
+    token_credential = 'node'
+    [server.alert_policies.pulse]
+    silent_after = '3m'
+    [server.checks.contact]
+    kind = 'agent'
+    agent = 'node'
+    alert_policy = 'pulse'",
     f"{config}\n{guest}\nguest.services = ['web', 'web']",
     f"{linked}\n[server.checks.other]\n{runner}\n{guest}",
     f"{linked}\n[server.checks.other]\n{runner}\nguest.name = 'other'\nguest.expected = 'expected-running'\nguest.services = ['web']",

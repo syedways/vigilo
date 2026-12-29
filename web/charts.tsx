@@ -16,6 +16,7 @@ import {
   formatUptime,
   formatExpectedStatus,
   formatTlsExpiry,
+  isProbe,
   jobDuration,
   kindLabel,
   outcomeLabel,
@@ -38,14 +39,14 @@ function chartReadout() {
   return <div class="chart-readout" aria-live="polite" />;
 }
 
-type SampleStats = ReturnType<typeof summarizeSamples>;
+type ChartProps = { stats: ReturnType<typeof summarizeSamples>; kind: CheckInfo["kind"] };
 
 function HistoryTable({
   check,
   samples,
   emptyText = "No results in the loaded history.",
 }: {
-  check: string;
+  check: CheckInfo;
   samples: readonly Sample[];
   emptyText?: string | undefined;
 }) {
@@ -55,7 +56,7 @@ function HistoryTable({
       <DataTable columns={["Time", "Result", "Reason", "HTTP status", "TLS expiry", "Duration", "Detail"]}>
         {samples.map((sample) => (
           <tr
-            data-owner={["sample", check, sample.source, sample.checked_at_ms, sample.result?.run_id].join(":")}
+            data-owner={["sample", check.id, sample.source, sample.checked_at_ms, sample.result?.run_id].join(":")}
             data-attention={sample.outcome === "down"}>
             {[
               time(sample.checked_at_ms),
@@ -63,7 +64,7 @@ function HistoryTable({
               reasonLabel(sample.reason) || "—",
               sample.status_code ?? "—",
               time(sample.tls_expires_at_ms),
-              jobDuration(sample.result) ?? probeDuration(sample) ?? "—",
+              jobDuration(sample.result) ?? probeDuration(check.kind, sample) ?? "—",
               probeDetail(sample) ?? "—",
             ].map((cell) => (
               <td>{cell}</td>
@@ -75,18 +76,18 @@ function HistoryTable({
   );
 }
 
-function formatSlotSummary(slot: AvailabilitySlot): string {
-  if (slot.total === 1) return formatSampleSummary(slot.samples[0]!);
+function formatSlotSummary(slot: AvailabilitySlot, kind: CheckInfo["kind"]): string {
+  if (slot.total === 1) return formatSampleSummary(slot.samples[0]!, kind);
   const range = `${localTime(slot.startMs)} to ${localTime(slot.endMs)}`;
   return `${range} with ${slot.up} of ${slot.total} up`;
 }
 
-function formatSampleSummary(sample: Sample): string {
+function formatSampleSummary(sample: Sample, kind: CheckInfo["kind"]): string {
   const reason = reasonLabel(sample.reason);
   const parts = [
     localTime(sample.checked_at_ms),
     outcomeLabel(sample),
-    jobDuration(sample.result) ?? probeDuration(sample),
+    jobDuration(sample.result) ?? probeDuration(kind, sample),
     sample.status_code != null ? `HTTP ${sample.status_code}` : null,
     reason || null,
   ].filter(Boolean);
@@ -237,7 +238,7 @@ function uptimeLabel(rate: number | null) {
   return (Math.round(rate * 10) / 10).toFixed(1) + "% uptime";
 }
 
-function AvailabilityStrip({ stats }: { stats: SampleStats }) {
+function AvailabilityStrip({ stats, kind }: ChartProps) {
   const slots = buildAvailabilitySlots(stats.chronological);
   const pctLabel = `${stats.availabilityPct!.toFixed(1)}%`;
   const countLabel = `${stats.up} of ${stats.total} passed`;
@@ -260,7 +261,7 @@ function AvailabilityStrip({ stats }: { stats: SampleStats }) {
         <desc>{`${stats.up} passing and ${stats.down} failing samples. Short bars failed. Medium bars are mixed.`}</desc>
         {slots.map((slot, idx) => {
           const x = round1(idx * step + gap / 2);
-          const summary = formatSlotSummary(slot);
+          const summary = formatSlotSummary(slot, kind);
           const barHeight = slot.tone === "ok" ? 32 : slot.tone === "warn" ? 22 : 12;
           return bindPoint(
             <rect
@@ -282,7 +283,7 @@ function AvailabilityStrip({ stats }: { stats: SampleStats }) {
   );
 }
 
-function LatencyChart({ stats }: { stats: SampleStats }) {
+function LatencyChart({ stats, kind }: ChartProps) {
   const width = 600;
   const height = 170;
   // Allow an extra digit when rounding up the scale, plus the unit and gap.
@@ -312,7 +313,7 @@ function LatencyChart({ stats }: { stats: SampleStats }) {
         ))}
         {series.linePath ? <path class="chart-line" d={series.linePath} /> : null}
         {series.points.map((pt, idx) => {
-          const summary = formatSampleSummary(pt.sample);
+          const summary = formatSampleSummary(pt.sample, kind);
           return bindPoint(
             <rect
               class="chart-point"
@@ -417,6 +418,8 @@ export function CheckDetailPanel({
   const outcomeTone = checkOutcomeTone(source);
 
   const { messages, tone } = buildDiagnostics(source, detail);
+  const alert = detail?.alert_policy;
+  const probe = isProbe(source.kind);
   const stats = summarizeSamples(samples);
   const last = stats.chronological.at(-1);
   const separate =
@@ -428,7 +431,7 @@ export function CheckDetailPanel({
     const failures = filter === "failures" && samples.length > 0;
     const historyTable = (
       <HistoryTable
-        check={source!.id}
+        check={source!}
         samples={failures ? samples.filter((s) => s.outcome === "down") : samples}
         emptyText={failures ? "No failed samples in the loaded history." : undefined}
       />
@@ -503,7 +506,25 @@ export function CheckDetailPanel({
           </summary>
           <dl class="detail-grid">
             {detailRow("Interval", formatDurationMs(detail.interval_ms))}
-            {detail.kind !== "reported" && detailRow("Timeout", formatDurationMs(detail.timeout_ms))}
+            {probe && detailRow("Timeout", formatDurationMs(detail.timeout_ms))}
+            {alert && detailRow("Alert policy", alert.name)}
+            {alert &&
+              "certificate_within_ms" in alert &&
+              detailRow("Certificate lead time", formatDurationMs(alert.certificate_within_ms))}
+            {alert && "agent" in alert && (
+              <>
+                {detailRow("Agent", alert.agent)}
+                {detailRow("Silent after", formatDurationMs(alert.silent_after_ms))}
+              </>
+            )}
+            {alert && "measurement" in alert && (
+              <>
+                {detailRow("Measurement", alert.measurement)}
+                {"above" in alert ? detailRow("Above", alert.above) : detailRow("Below", alert.below)}
+                {detailRow("Clear at", alert.clear_at)}
+                {detailRow("Sustain", formatDurationMs(alert.sustain_ms))}
+              </>
+            )}
             {detail.report_within_ms && detailRow("Report within", formatDurationMs(detail.report_within_ms))}
             {detail.success_within_ms && detailRow("Success within", formatDurationMs(detail.success_within_ms))}
             {detailRow("Failure threshold", detail.failure_threshold)}
@@ -524,7 +545,7 @@ export function CheckDetailPanel({
       )}
       <dl class="detail-grid" {...observation}>
         {latest && detailRow("Latest check", time(latest.checked_at_ms))}
-        {source.kind !== "reported" && separate && detailRow("Duration", probeDuration(latest))}
+        {probe && separate && detailRow("Duration", probeDuration(source.kind, latest))}
         {latest?.status_code != null && separate && detailRow("HTTP status", latest.status_code)}
         {tls &&
           detailRow(
@@ -550,8 +571,8 @@ export function CheckDetailPanel({
       )}
       {stats.total > 0 && (
         <div class="charts-grid">
-          <AvailabilityStrip stats={stats} />
-          {source.kind !== "reported" && <LatencyChart stats={stats} />}
+          <AvailabilityStrip stats={stats} kind={source.kind} />
+          {probe && <LatencyChart stats={stats} kind={source.kind} />}
         </div>
       )}
 

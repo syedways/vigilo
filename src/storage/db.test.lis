@@ -71,6 +71,76 @@ fn test_database() -> Result<(mut Ref<sql.DB>, fn()), error> {
   ))
 }
 
+fn table_schema(db: mut Ref<sql.DB>, name: string) -> Result<string, error> {
+  let mut schema = ""
+  db
+    .QueryRow(
+      "SELECT group_concat(sql ORDER BY name) FROM sqlite_schema WHERE tbl_name=?",
+      name,
+    )
+    .Scan(&schema)?
+  Ok(schema)
+}
+
+#[test]
+fn alert_state_migration_retains_existing_registrations_and_coverage() -> Result<(), error> {
+  let (path, cleanup) = test_database_path("vigilo-alerts-upgrade-")?
+  defer cleanup()
+  let mut original = open(path)?
+  defer original.Close()
+  let fresh = table_schema(original, "check_alerts")?
+  let _ = original.Exec(
+    "PRAGMA user_version=11;
+     INSERT INTO check_registrations(check_name,source,collector,registered_at_ms)
+       VALUES('site','server','',1000);
+     INSERT INTO probe_intervals VALUES('site',1000,2000,1);
+     INSERT INTO check_registrations(check_name,source,collector,registered_at_ms)
+       VALUES('service','storage','systemd',1000);
+     INSERT INTO reporting_runs(check_name,run_id,digest,succeeded_at_ms,credited,local_at_ms)
+       VALUES('service','initial',X'010203',2000,1,2000)",
+  )?
+  // a conflicting table must leave the previous schema and history intact.
+  assert migrate(original).is_err()
+  let mut version = 0
+  original.QueryRow("PRAGMA user_version").Scan(&version)?
+  assert version == 11
+  let _ = original.Exec("DROP TABLE check_alerts")?
+  original.Close()?
+
+  let mut upgraded = open(path)?
+  defer upgraded.Close()
+  let job = memory_job(100)
+  register_jobs(upgraded, [job], 3000)?
+  upgraded.Close()?
+
+  let mut db = open(path)?
+  defer db.Close()
+  let schema = table_schema(db, "check_alerts")?
+  assert schema == fresh
+  db.QueryRow("PRAGMA user_version").Scan(&version)?
+  assert version == SERVER_SCHEMA_VERSION
+  let mut retained = 0
+  db
+    .QueryRow(
+      "SELECT count(*) FROM check_registrations JOIN probe_intervals USING(check_name)
+     LEFT JOIN check_alerts USING(check_name)
+     WHERE check_name='site' AND definition IS NULL AND end_ms=2000",
+    )
+    .Scan(&retained)?
+  assert retained == 1
+  let mut credit: int64 = 0
+  db
+    .QueryRow(
+      "SELECT succeeded_at_ms FROM reporting_runs JOIN check_alerts USING(check_name)
+       WHERE check_name='service' AND credited AND prior_failures=0 AND prior_latched=0 AND latched=0",
+    )
+    .Scan(&credit)?
+  assert credit == 2000
+  assert db.Exec("UPDATE check_alerts SET prior_failures=-1").is_err()
+  assert db.Exec("UPDATE check_alerts SET breached_at_ms=1").is_err()
+  Ok(())
+}
+
 #[test]
 fn version_seven_gains_a_single_durable_monitor_row() -> Result<(), error> {
   let (connection, cleanup) = test_database()?
@@ -78,7 +148,7 @@ fn version_seven_gains_a_single_durable_monitor_row() -> Result<(), error> {
   defer cleanup()
   let ctx = context.Background()
   let _ = db.Exec(
-    "DROP INDEX reported_observations; DROP TABLE probe_intervals; DROP TABLE monitor_write; PRAGMA user_version = 7",
+    "DROP TABLE check_alerts; DROP INDEX reported_observations; DROP TABLE probe_intervals; DROP TABLE monitor_write; PRAGMA user_version = 7",
   )?
   migrate(db)?
   let _ = sample_monitor(db, ctx, 20000, 5000)?
@@ -125,7 +195,7 @@ fn disk_database_configures_every_connection() -> Result<(), error> {
       ("foreign_keys", 1),
       ("busy_timeout", 5000),
       ("wal_autocheckpoint", 1000),
-      ("user_version", 11),
+      ("user_version", SERVER_SCHEMA_VERSION),
     ] {
       let mut actual = 0
       db.QueryRow(f"PRAGMA {pragma}").Scan(&actual)?
