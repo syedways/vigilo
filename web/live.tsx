@@ -33,7 +33,75 @@ function createLoader(fetchFn: FetchPage, signal: AbortSignal, stopUnauthorized:
   return load;
 }
 
+function afterPointer(win: Window, draw: () => void, pressed?: Set<number>) {
+  const gesture = new AbortController();
+  const release = (event: Event) => {
+    if (pressed && event instanceof PointerEvent) {
+      pressed.delete(event.pointerId);
+      if (pressed.size) return;
+    }
+    pressed?.clear();
+    gesture.abort();
+    win.requestAnimationFrame(() => draw());
+  };
+  for (const name of ["pointerup", "pointercancel", "blur"]) {
+    win.addEventListener(name, release, { capture: name !== "blur", signal: gesture.signal });
+  }
+  return gesture;
+}
+
+// a press on a server-rendered link can start before the module loads.
+export function startAfterPress(start: () => void) {
+  if (typeof document === "undefined") return;
+  if (document.querySelector("main a:active")) afterPointer(window, () => startAfterPress(start));
+  else start();
+}
+
+export function pointerGuard(host: HTMLElement) {
+  // keep polling for permission changes and paint only the latest response after activation.
+  let pointer: AbortController | undefined;
+  type Part = "view" | "status" | "monitor" | "freshness";
+  const pending = new Map<Part, () => void>();
+  const pressed = new Set<number>();
+  function press(event: PointerEvent) {
+    const win = host.ownerDocument.defaultView;
+    if (!win) return;
+    pressed.add(event.pointerId);
+    if (pointer && !pointer.signal.aborted) return;
+    const gesture = afterPointer(
+      win,
+      () => {
+        if (pointer !== gesture) return;
+        pointer = undefined;
+        for (const draw of pending.values()) draw();
+        pending.clear();
+      },
+      pressed,
+    );
+    pointer = gesture;
+  }
+  host.addEventListener("pointerdown", press);
+  return {
+    held: () => !!pointer,
+    render(draw: () => void, part: Part = "view", immediate = false) {
+      if (pointer && !immediate) pending.set(part, draw);
+      else {
+        pending.delete(part);
+        draw();
+      }
+    },
+    destroy() {
+      host.removeEventListener("pointerdown", press);
+      pointer?.abort();
+      pressed.clear();
+      pointer = undefined;
+      pending.clear();
+    },
+  };
+}
+
 interface LiveView {
+  pointer?: ReturnType<typeof pointerGuard>;
   popstate?(): void;
   update(load: Load, signal: AbortSignal): Promise<void>;
   unauthorized(): void;
@@ -45,7 +113,7 @@ export function startLive(doc: Document, fetchFn: FetchPage, view: LiveView) {
   const liveHost = host("live");
   const bannerHost = host("banner");
   const announceHost = host("announce");
-  if (!liveHost || !bannerHost || !announceHost) return;
+  if (!liveHost || !bannerHost || !announceHost) return view.pointer?.destroy();
 
   let paused = false;
   let conn: Connection = { kind: "connecting" };
@@ -92,6 +160,11 @@ export function startLive(doc: Document, fetchFn: FetchPage, view: LiveView) {
   const syncStatusUi = () => {
     const nowMs = Date.now();
     const eff = deriveConnectionState({ paused, conn: conn.kind, sinceMs: lastOkMs ?? connectedAt, nowMs });
+    // freshness can wrap the header and move a pressed link. show warnings immediately.
+    if (view.pointer) view.pointer.render(() => drawStatus(eff, nowMs), "status", eff !== "live");
+    else drawStatus(eff, nowMs);
+  };
+  const drawStatus = (eff: ConnectionState, nowMs: number) => {
     view.tick?.(eff, nowMs);
     const info = selectStatusMessage(eff, failures());
     const last = lastOkMs;
@@ -143,6 +216,7 @@ export function startLive(doc: Document, fetchFn: FetchPage, view: LiveView) {
   function stopUnauthorized() {
     cancel();
     conn = { kind: "unauthorized" };
+    view.pointer?.destroy();
     view.unauthorized();
     syncStatusUi();
   }
@@ -160,9 +234,19 @@ export function startLive(doc: Document, fetchFn: FetchPage, view: LiveView) {
       await view.update(loader(signal), signal);
       if (signal.aborted) return;
       conn = { kind: "live" };
-      lastOkMs = Date.now();
-      updated.textContent = localTime(lastOkMs);
-      pillEl.setAttribute("title", "Updated " + updated.textContent);
+      // a successful poll can still be waiting for a pressed link to be released.
+      const received = Date.now();
+      const painted = () => {
+        lastOkMs = received;
+        updated.textContent = localTime(received);
+        pillEl.setAttribute("title", "Updated " + updated.textContent);
+      };
+      if (view.pointer?.held()) {
+        view.pointer.render(() => {
+          painted();
+          syncStatusUi();
+        }, "freshness");
+      } else painted();
     } catch {
       if (signal.aborted) return;
       conn = { kind: "disconnected", failures: failures() + 1 };
@@ -196,6 +280,7 @@ export function startLive(doc: Document, fetchFn: FetchPage, view: LiveView) {
     loader,
     refresh: () => poll(true),
     destroy() {
+      view.pointer?.destroy();
       lifecycle.abort();
       cancel();
       clearInterval(tickTimer);

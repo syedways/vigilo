@@ -9,6 +9,7 @@ import {
   forbidden,
   invalidDiagnostics,
   jsonResponse,
+  nextFrame,
   nextTurn,
   overviewPath,
   policy,
@@ -67,14 +68,31 @@ describe("Checks dashboard", () => {
     const live = ui.start(async () => status([check, other]));
     await live.refresh();
     const selection = document.getSelection()!;
-    const code = () => ui.get('[data-check-id="a"] td:nth-last-child(2)');
-    selection.selectAllChildren(code());
+    const link = ui.get('[data-check-id="a"] a');
+    const code = ui.get('[data-check-id="a"] [data-field="status"]');
+    link.focus();
+    selection.selectAllChildren(code);
     for (const [group, columns] of [["Hosts", 7], [null, 6]] as const) {
+      const row = ui.get('[data-check-id="a"]');
+      const before = row.children.length;
+      const pointer = (type: string, pointerId: number) =>
+        link.dispatchEvent(new PointerEvent(type, { bubbles: true, pointerId }));
+      pointer("pointerdown", 1);
+      pointer("pointerdown", 2);
       other.group = group;
       await live.refresh();
-      expect(ui.get('[data-check-id="a"]').children).toHaveLength(columns);
+      expect(row.children).toHaveLength(before);
+      pointer("pointercancel", 2);
+      await nextFrame();
+      expect(row.children).toHaveLength(before);
+      pointer("pointerup", 1);
+      expect(row.children).toHaveLength(before);
+      await nextFrame();
+      expect(row.children).toHaveLength(columns);
+      expect(document.activeElement).toBe(link);
+      expect(ui.get('[data-check-id="a"] a')).toBe(link);
       expect(selection.toString()).toBe("503");
-      expect(code().contains(selection.anchorNode)).toBe(true);
+      expect(code.isConnected && code.contains(selection.anchorNode)).toBe(true);
     }
   });
 
@@ -225,6 +243,154 @@ describe("Checks dashboard", () => {
     expect(ui.main.querySelector(".history-actions button")?.textContent).toBe("Retry");
   });
 
+  it("retains check links while refreshing the group, name and external target", async () => {
+    using ui = createDomHarness("checks");
+    const check = { ...tcp("probe"), group: "Edge", link: "https://one.example/" };
+    const live = ui.start(async () => status([check]));
+    await live.refresh();
+    const primary = ui.get('[data-check-id="probe"] th > a');
+    const target = ui.get("[data-check-ext] a");
+    target.focus();
+    check.group = "Hosts";
+    await live.refresh();
+    expect(ui.get('[data-check-id="probe"] td').textContent).toBe("Hosts");
+    expect(ui.get("[data-check-ext] a")).toBe(target);
+    expect(document.activeElement).toBe(target);
+
+    primary.focus();
+    check.link = "https://two.example/";
+    await live.refresh();
+    expect(ui.get("[data-check-ext] a").getAttribute("href")).toBe(check.link);
+    expect(ui.get('[data-check-id="probe"] th > a')).toBe(primary);
+    expect(document.activeElement).toBe(primary);
+    check.name = "Renamed";
+    await live.refresh();
+    expect(primary.textContent).toBe("Renamed");
+    expect(document.activeElement).toBe(primary);
+  });
+
+  it("distinguishes repeated names even when a filter hides the other check", async () => {
+    using ui = createDomHarness("checks");
+    const first = tcp("edge-a", "Edge");
+    const second = tcp("edge-b", "Backup");
+    const third = tcp("edge-c", "Edge (edge-b)");
+    const fourth = tcp("edge-d", "Edge \t (edge-a)");
+    const live = ui.start(async () => status([first, second, third, fourth]));
+    await live.refresh();
+    const link = ui.get('[data-check-id="edge-a"] th > a');
+    link.focus();
+    expect(link.textContent).toBe("Edge");
+    second.name = first.name;
+    await live.refresh();
+    expect(link.textContent).toBe("Edge (edge-a)");
+    expect(ui.get('[data-check-id="edge-b"] th > a').textContent).toBe("Edge (edge-b)");
+    expect(ui.get('[data-check-id="edge-c"] th > a').textContent).toBe("Edge (edge-b) (edge-c)");
+    expect(ui.get('[data-check-id="edge-d"] th > a').textContent).toBe("Edge \t (edge-a) (edge-d)");
+    expect(document.activeElement).toBe(link);
+    ui.triggerPopState("/checks?q=edge-a");
+    expect(ui.main.querySelector('[data-check-id="edge-b"]')).toBeNull();
+    expect(link.textContent).toBe("Edge (edge-a)");
+    second.name = "Backup";
+    await live.refresh();
+    expect(ui.get('[data-check-id="edge-a"] th > a')).toBe(link);
+    expect(link.textContent).toBe("Edge");
+    expect(document.activeElement).toBe(link);
+  });
+
+  it("keeps the middle row connected while duration sorting reverses its neighbours", async () => {
+    using ui = createDomHarness("checks", "http://localhost/checks?sort=duration");
+    const probes = ["a", "b", "c"].map((id, i) => ({ ...tcp(id), latest: { ...timeout(5), duration_ms: 3 - i } }));
+    const live = ui.start(async () => status(probes));
+    await live.refresh();
+    const ids = () => Array.from(ui.main.querySelectorAll("[data-check-id]"), row => row.getAttribute("data-check-id"));
+    expect(ids()).toEqual(["a", "b", "c"]);
+    const middle = ui.get('[data-check-id="b"]');
+    const link = ui.get("a", middle);
+    link.focus();
+    // reattaching even the original node would interrupt the native click.
+    const changes: MutationRecord[] = [];
+    const observer = new MutationObserver(records => changes.push(...records));
+    observer.observe(middle.parentElement!, { childList: true });
+    probes[0]!.latest = { ...timeout(6), duration_ms: 1 };
+    probes[2]!.latest = { ...timeout(6), duration_ms: 3 };
+    await live.refresh();
+    changes.push(...observer.takeRecords());
+    observer.disconnect();
+    expect(ids()).toEqual(["c", "b", "a"]);
+    expect(changes.some(change => Array.from(change.removedNodes).includes(middle))).toBe(false);
+    expect(document.activeElement).toBe(link);
+  });
+
+  it("keeps a moved check visible past the inventory limit and preserves the group's scroll position", async () => {
+    using ui = createDomHarness("checks");
+    const failures = Array.from({ length: 12 }, (_, i) => ({
+      ...tcp("probe-" + (i + 10)), link: i === 0 ? "https://example.org/" : null, latest: timeout(5),
+    }));
+    const pending: CheckInfo = tcp("probe-22");
+    const live = ui.start(async () => status([...failures, pending]));
+    await live.refresh();
+    const scroll = () => ui.get('[data-group="attention"] .table-scroll');
+    const toggle = () => ui.get<HTMLButtonElement>('[data-group="attention"] .show-more');
+    const first = ui.get('[data-check-id="probe-10"] a');
+    const target = ui.get('[data-check-id="probe-10"] [data-check-ext] a');
+    const duration = () => ui.get('[data-check-id="probe-10"] [data-field="duration"]');
+    scroll().scrollLeft = 47;
+    const more = toggle();
+    expect(more.textContent).toBe("Show more (2 need attention)");
+    ui.triggerPopState("/checks?sort=name");
+    // a native click must still land on the same link if a poll finishes
+    // between pointerdown and pointerup, including a modified click.
+    for (const [index, link] of [first, target].entries()) {
+      link.focus();
+      failures[0]!.latest = { ...timeout(6 + index), duration_ms: 3 + index };
+      await live.refresh();
+      expect(document.activeElement).toBe(link);
+      expect(ui.get('[data-check-id="probe-10"] a')).toBe(first);
+      expect(ui.get('[data-check-id="probe-10"] [data-check-ext] a')).toBe(target);
+      expect(first.getAttribute("href")).toBe("/checks?sort=name&check=probe-10");
+      expect(target.getAttribute("href")).toBe("https://example.org/");
+      expect(duration().textContent).toBe((3 + index) + " ms");
+      expect(duration().dataset.version).toBe("server:" + (6 + index));
+    }
+    failures[11]!.latest = { ...timeout(6), duration_ms: 4 };
+    await live.refresh();
+    expect(toggle()).toBe(more);
+    more.click();
+    const updated = ui.get('[data-check-id="probe-21"]');
+    expect(updated.hidden).toBe(false);
+    expect(updated.textContent).toContain("4 ms");
+    more.click();
+    expect(updated.hidden).toBe(true);
+
+    const moved = () => ui.get('[data-check-id="probe-22"]');
+    const table = scroll();
+    ui.get("a", moved()).focus();
+    pending.latest = timeout(7);
+    await live.refresh();
+    expect(moved().hidden).toBe(false);
+    expect(document.activeElement).toBe(moved().querySelector("a"));
+    expect(scroll()).toBe(table);
+    expect(scroll().scrollLeft).toBe(47);
+    expect(ui.get('[data-check-id="probe-10"] a')).toBe(first);
+    expect(toggle().textContent).toBe("Show less");
+    toggle().click();
+    expect(document.activeElement).toBe(toggle());
+    expect(moved().hidden).toBe(true);
+    expect(toggle().textContent).toBe("Show more (3 need attention)");
+
+    const removed = failures.splice(0, 3);
+    await live.refresh();
+    expect(ui.main.querySelector(".show-more")).toBeNull();
+    expect(moved().hidden).toBe(false);
+    expect(document.activeElement).toBe(ui.get("#check-search"));
+    failures.unshift(...removed);
+    await live.refresh();
+    expect(toggle().textContent).toBe("Show more (3 need attention)");
+    expect(moved().hidden).toBe(true);
+    toggle().click();
+    expect(moved().hidden).toBe(false);
+  });
+
   it("switches pending checks on Back without replacing server evidence before validation", async () => {
     using ui = createDomHarness("checks", "http://localhost/checks?check=b&q=b");
     const checks = [tcp("a"), tcp("b")];
@@ -293,6 +459,7 @@ describe("Checks dashboard", () => {
     const panel = ui.get(".check-detail");
     expect(panel.querySelector("h2")?.textContent).toBe("First");
     expect(window.location.href).toBe(currentLink.href);
+    expect(currentLink.getAttribute("aria-current")).toBe("true");
     expect(window.location.search).toBe("?group=group%3AWeb&sort=name&check=a");
     expect(document.activeElement).toBe(ui.main.querySelector("[data-vigilo-detail]"));
     const before = [requests.length, history.length];
@@ -307,6 +474,7 @@ describe("Checks dashboard", () => {
     await nextTurn();
     expect(ui.main.querySelector(".check-detail")).toBeNull();
     expect(ui.get<HTMLSelectElement>('[aria-label^="Sort checks"]').value).toBe("name");
+    expect(currentLink.hasAttribute("aria-current")).toBe(false);
   });
 
   it("drops the selection and pending page only when the inventory and both reads confirm removal", async () => {
@@ -434,8 +602,11 @@ describe("Checks dashboard", () => {
     expect(panel().textContent).toContain("Guest App.1 on host");
     expect(panel().textContent).toContain("runner running");
     expect(panel().textContent).toContain("Website Down");
+    dns.name = web.name;
     patch = { services: ["dns", "web"] };
     await live.refresh();
+    expect(ui.get('[data-check="dns"]', panel()).textContent).toBe("Website (dns)");
+    expect(ui.get('[data-check="web"]', panel()).textContent).toBe("Website (web)");
     const selected = document.getSelection()!;
     selected.selectAllChildren(ui.get('[data-check="dns"] + span', panel()));
     expect(selected.toString()).toBe("Down");
@@ -443,6 +614,7 @@ describe("Checks dashboard", () => {
     await live.refresh();
     expect(selected.toString()).toBe("Down");
     expect(panel().querySelector('[data-check="dns"] + span')!.contains(selected.anchorNode)).toBe(true);
+    dns.name = "DNS";
     patch = {};
     await live.refresh();
     expect(panel().querySelector('[data-check="dns"]')).toBeNull();
@@ -942,7 +1114,7 @@ describe("Checks dashboard", () => {
     for (const latest of [up, down]) {
       check.latest = latest;
       await live.refresh();
-      expect(selection.toString()).toBe("Shared name");
+      expect(selection.toString()).toBe("Shared name (a)");
       expect(link().contains(selection.anchorNode)).toBe(true);
     }
     for (const index of [0, 1, 2, 3]) {

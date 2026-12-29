@@ -1,10 +1,11 @@
 // @vitest-environment happy-dom
-import { describe, expect, it } from "bun:test";
+import { describe, expect, it, onTestFinished, setSystemTime } from "bun:test";
+import { STALE_AFTER_MS } from "../../web/connection";
 import { type AgentInfo, type CheckInfo, type Sample, type StatusSnapshot, UNGROUPED_KEY } from "../../web/model";
 import { localTime } from "../../web/time";
 import {
   backup, checkOverviewBudget, clickAndWait, createDomHarness, emptyIncidents, forbidden, get, incident, incidentFields,
-  invalidDiagnostics, jsonResponse, nextTurn, overviewPath, readinessPath, ready, sampleDefaults, server, statusPath,
+  invalidDiagnostics, jsonResponse, nextFrame, nextTurn, overviewPath, readinessPath, ready, sampleDefaults, server, statusPath,
 } from "./fixtures";
 import { api, db, inventory, now, queue } from "./inventory";
 
@@ -46,6 +47,55 @@ describe("Overview", () => {
     expect(get(".pill", ui.live).title).toContain("Updated");
   });
 
+  it("warns about a stalled refresh while a link is pressed", async () => {
+    using ui = createDomHarness("overview");
+    onTestFinished(() => setSystemTime());
+    setSystemTime(now);
+    const read = overview(() => ({ checks: [backup] }));
+    const stalled = Promise.withResolvers<Response>();
+    let hold = false;
+    const live = ui.start(path => hold && path === statusPath ? stalled.promise : read(path));
+    await live.refresh();
+    const link = ui.get(".metrics a");
+    link.dispatchEvent(new Event("pointerdown", { bubbles: true }));
+    hold = true;
+    const pending = live.refresh();
+    setSystemTime(now + STALE_AFTER_MS + 1);
+    // visibility runs the same status tick as the one-second timer.
+    ui.setVisibility("visible");
+    expect(get(".pill", ui.live).textContent).toBe("Stale");
+    expect(ui.banner.textContent).toBe("Waiting for fresh data.");
+    link.dispatchEvent(new Event("pointerup", { bubbles: true }));
+    stalled.resolve(await read(statusPath));
+    await pending;
+  });
+
+  it("ages the displayed snapshot while successful polls wait for release", async () => {
+    using ui = createDomHarness("overview");
+    onTestFinished(() => setSystemTime());
+    setSystemTime(now);
+    const agents = [{ name: "host", last_contact_ms: 1, online: true }];
+    const live = ui.start(overview(() => ({ checks: [], agents, captured_at_ms: 10 })));
+    await live.refresh();
+    const link = ui.get<HTMLAnchorElement>('a[href="/agents"]');
+    const pill = get(".pill", ui.live);
+    const original = pill.title;
+    link.dispatchEvent(new Event("pointerdown", { bubbles: true }));
+    agents.pop();
+    for (const elapsed of [5000, STALE_AFTER_MS + 1]) {
+      setSystemTime(now + elapsed);
+      await live.refresh();
+      expect(link.hidden).toBe(false);
+      expect(pill.title).toBe(original);
+    }
+    expect(pill.textContent).toBe("Stale");
+    link.dispatchEvent(new Event("pointerup", { bubbles: true }));
+    await nextFrame();
+    expect(link.hidden).toBe(true);
+    expect(pill.textContent).toBe("Live");
+    expect(pill.title).toBe("Updated " + localTime(now + STALE_AFTER_MS + 1));
+  });
+
   it("restores pending overview filters and moves focus when the agents link disappears", async () => {
     using ui = createDomHarness("overview");
     const agents = [{ name: "host", last_contact_ms: 1, online: true }];
@@ -59,8 +109,12 @@ describe("Overview", () => {
     expect(link.querySelector("strong")?.textContent).toBe("1 / 1");
     expect(link.textContent).not.toContain("All connected");
     link.focus();
+    link.dispatchEvent(new Event("pointerdown", { bubbles: true }));
     agents.pop();
     await live.refresh();
+    expect(link.hidden).toBe(false);
+    link.dispatchEvent(new Event("pointerup", { bubbles: true }));
+    await nextFrame();
     expect(link.hidden).toBe(true);
     expect(document.activeElement).toBe(search);
   });

@@ -892,6 +892,18 @@ function groupKey(label: string | null): string {
   return label ? "group:" + label : UNGROUPED_KEY;
 }
 
+export function checkLabels(checks: readonly CheckInfo[]) {
+  const withId = (name: string, id: string) => `${name} (${id})`;
+  const visible = (text: string) => text.replace(/[ \t]+/g, " ");
+  const counts = new Map<string, number>();
+  // a configured name can also be another check's label with its ID.
+  for (const check of checks) {
+    const name = visible(check.name);
+    for (const text of [name, withId(name, check.id)]) counts.set(text, (counts.get(text) ?? 0) + 1);
+  }
+  return ({ name, id }: CheckInfo) => (name !== id && (counts.get(visible(name)) ?? 0) > 1 ? withId(name, id) : name);
+}
+
 export function filterChecks(
   checks: readonly CheckInfo[],
   query: string,

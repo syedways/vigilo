@@ -305,6 +305,25 @@ fn check_href(id: string, params: url.Values) -> string {
 }
 
 fn checks_page(snapshot: CheckSnapshot, params: url.Values) -> ChecksPage {
+  let with_id = |name: string, id: string| f"{name} ({id})"
+  // match how HTML renders runs of spaces and tabs while keeping the configured name.
+  let visible = |text: string| {
+    if !text.contains("  ") && !text.contains("\t") { return text }
+    strings.Join(strings.FieldsFunc(text, |r| r == ' ' || r == '\t'), " ")
+  }
+  let mut counts = Map.new<string, int>()
+  for check in snapshot.checks {
+    let name = visible(check.name)
+    counts[name] += 1
+    counts[with_id(name, check.id)] += 1
+  }
+  let label = |name: string, id: string| {
+    if name != id && counts[visible(name)] > 1 {
+      with_id(name, id)
+    } else {
+      name
+    }
+  }
   let checks = snapshot.checks.map(|check| CheckSummary {
     version: check.latest.map_or(
       "",
@@ -312,7 +331,7 @@ fn checks_page(snapshot: CheckSnapshot, params: url.Values) -> ChecksPage {
     ),
     href: check_href(check.id, params),
     id: check.id,
-    name: check.name,
+    name: label(check.name, check.id),
     kind: kind_label(check.kind),
     group: check.group.unwrap_or(""),
     link: check.link.unwrap_or(""),
@@ -338,7 +357,7 @@ fn checks_page(snapshot: CheckSnapshot, params: url.Values) -> ChecksPage {
     checks,
     has_groups: checks.any(|check| check.group != ""),
     selected: snapshot.selected,
-    selected_name: snapshot.settings.name,
+    selected_name: label(snapshot.settings.name, snapshot.selected),
     guest: snapshot.settings.guest.map_or(GuestRow { .. }, |guest| GuestRow {
       name: guest.name,
       source: guest.source,

@@ -28,11 +28,13 @@ export function limitList(
   keepVisible?: ReadonlySet<string>,
 ) {
   if (list.children.length <= 10) return;
-  const rows = Array.from(list.children);
-  const extra = newestLast ? rows.slice(0, -10) : rows.slice(10);
+  function extraRows() {
+    const rows = Array.from(list.children);
+    return newestLast ? rows.slice(0, -10) : rows.slice(10);
+  }
   if (
     keepVisible &&
-    extra.some((item) => Array.from(item.querySelectorAll("[id]")).some((node) => keepVisible.has(node.id)))
+    extraRows().some((item) => Array.from(item.querySelectorAll("[id]")).some((node) => keepVisible.has(node.id)))
   )
     expanded.add(key);
   const button = (
@@ -40,6 +42,12 @@ export function limitList(
   );
 
   function update() {
+    const extra = extraRows();
+    if (!extra.length) {
+      button.remove();
+      return;
+    }
+    if (!button.parentNode) (list.closest(".table-scroll") ?? list).after(button);
     const open = expanded.has(key);
     const hiddenAlerts = extra.filter(
       (item) => item.hasAttribute("data-attention") || item.querySelector("[data-attempt-error]"),
@@ -54,12 +62,14 @@ export function limitList(
   }
   list.addEventListener("attemptstatus", update);
   button.addEventListener("click", () => {
-    if (expanded.has(key)) expanded.delete(key);
-    else expanded.add(key);
+    if (expanded.has(key)) {
+      if (list.contains(document.activeElement)) button.focus({ preventScroll: true });
+      expanded.delete(key);
+    } else expanded.add(key);
     update();
   });
   update();
-  (list.closest(".table-scroll") ?? list).after(button);
+  return update;
 }
 
 type FilterOption<T extends string> = [value: T, label: string, count?: HTMLElement];
@@ -92,9 +102,17 @@ export function ToggleGroup<T extends string>(props: {
   );
 }
 
-export function DataTable({ columns, children }: { columns: string[]; children?: Child }) {
+export function DataTable({
+  columns,
+  children,
+  labelledBy,
+}: {
+  columns: string[];
+  children?: Child;
+  labelledBy?: string;
+}) {
   return (
-    <table>
+    <table aria-labelledby={labelledBy}>
       <thead>
         <tr>
           {columns.map((title) => (
