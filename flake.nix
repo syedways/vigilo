@@ -24,7 +24,7 @@
       # and it does not embed dashboard assets so web edits do not rebuild it.
       stubAssets = pkgs.runCommand "vigilo-stub-assets" { } ''
         mkdir -p "$out/dist"
-        touch "$out/dist"/{app.js,agents.js,sources.js,checks.js,incidents.js,app.css}
+        touch "$out/dist"/{app.js,agents.js,sources.js,checks.js,incidents.js,renderer.js,app.css}
       '';
       launcher = vigilo.overrideAttrs {
         pname = "vigilo-isolation-test";
