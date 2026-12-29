@@ -1,0 +1,99 @@
+import "go:errors"
+import "go:net/http"
+import "go:net/http/httptest"
+import "go:os"
+import "go:path/filepath"
+import "go:strings"
+import "go:time"
+
+import "agent"
+import "daemon"
+import "storage"
+
+#[test]
+fn queue_reuses_one_connection_and_closes_it_on_return() -> Result<(), error> {
+  let dir = os.MkdirTemp("", "vigilo-delivery-")?
+  defer {
+    let _ = os.RemoveAll(dir)
+  }
+  let path = filepath.Join(dir, "queue.db")
+  let mut db = storage.open_queue(path, "nas")?
+  defer db.Close()
+  let file = filepath.Join(dir, "token")
+  let token = strings.Repeat("a", 64)
+  os.WriteFile(file, token.bytes(), 0o600)?
+
+  let replies = Channel.buffered<int>(2)
+  let states = Channel.buffered<http.ConnState>(8)
+  let mut receiver = httptest.NewUnstartedServer(Some(http.HandlerFunc(
+    |w: http.ResponseWriter, r: mut Ref<http.Request>| {
+      let auth = r.Header.map_or("", |h| h.Get("Authorization"))
+      if r.RequestURI != agent.RESULTS_PATH || auth != f"Bearer {token}" {
+        w.WriteHeader(http.StatusForbidden)
+        return
+      }
+      let code = select {
+        let Some(reply) = replies.receive() => reply,
+        _ => http.StatusInternalServerError,
+      }
+      if code == http.StatusTemporaryRedirect {
+        w.Header().Set("Location", "/elsewhere")
+      }
+      w.WriteHeader(code)
+    },
+  )))
+  let mut config = receiver.Config.ok_or_else(|| errors.New(
+    "missing server config",
+  ))?
+  config.ConnState = Some(|_, state| {
+    if state != http.StateIdle { let _ = states.send(state) }
+  })
+  receiver.Start()
+  defer receiver.Close()
+  let args = [
+    "collect",
+    "--source",
+    "nas",
+    "--queue",
+    path,
+    "--flush",
+    "--server-url",
+    receiver.URL,
+    "--token-file",
+    file,
+  ]
+
+  for last in [http.StatusNoContent, http.StatusTemporaryRedirect] {
+    storage.enqueue(db, "first")?
+    storage.enqueue(db, "second")?
+    replies.send(http.StatusNoContent)
+    replies.send(last)
+    let result = daemon.run("vigilo", args)
+    if last == http.StatusNoContent {
+      let assert Ok(None) = result
+    } else {
+      let assert Err(err) = result
+      assert err.Error().contains("HTTP 307")
+    }
+    let limit = time.After(2 * time.Second)
+    for expected in [
+      http.StateNew,
+      http.StateActive,
+      http.StateActive,
+      http.StateClosed,
+    ] {
+      let actual = select {
+        match states.receive() {
+          Some(state) => Some(state),
+          None => None,
+        },
+        match limit.receive() {
+          Some(_) => None,
+          None => None,
+        },
+      }
+      assert actual == Some(expected)
+    }
+  }
+  Ok(())
+}
