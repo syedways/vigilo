@@ -115,6 +115,28 @@ describe("Embedded dashboard assets", () => {
     expect(await Bun.file(css).text()).toBe("new class");
   });
 
+  it("retries after a temporary source shadows an import during bundling", async () => {
+    await using dir = await temporaryDirectory();
+    const source = join(dir.path, "web/incident.ts");
+    const shadow = source + "x";
+    const asset = join(dir.path, "assets/dist/app.js");
+    await Bun.write(join(dir.path, "tools/build-web.ts"), "build");
+    await Bun.write(source, "original");
+    const emit = async (path: string) => {
+      const text = await Bun.file(path).text();
+      await Bun.write(asset, text);
+      return new Map([["app.js", text]]);
+    };
+    await refreshWebAssets(dir.path, async () => {
+      await Bun.write(shadow, "temporary");
+      const emitted = await emit(shadow);
+      await unlink(shadow);
+      return emitted;
+    });
+    await refreshWebAssets(dir.path, () => emit(source));
+    expect(await Bun.file(asset).text()).toBe("original");
+  });
+
   it.each(["removed", "replaced"])("retries if a development asset is %s while bundling", async (change) => {
     await using dir = await temporaryDirectory();
     const asset = join(dir.path, "assets/dist/app.js");

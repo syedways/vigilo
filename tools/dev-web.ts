@@ -1,5 +1,5 @@
 import { readFileSync, statSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 
 export async function refreshWebAssets(root: string, build: () => Promise<ReadonlyMap<string, string>>) {
   const files = (pattern: string) => new Bun.Glob(pattern).scanSync({ cwd: root, dot: true, followSymlinks: true });
@@ -19,7 +19,9 @@ export async function refreshWebAssets(root: string, build: () => Promise<Readon
     ...files(".mise/mise.lock"),
     ...files("web/**/*.{ts,tsx,css,js,mjs,cjs,json,lock,toml}"),
   ];
-  const versions = sources.map((path) => {
+  // A temporary sibling can shadow an import and disappear before the build ends.
+  const directories = new Set(sources.map(dirname));
+  const versions = [...sources, ...directories].map((path) => {
     const file = join(root, path);
     return { file, before: statSync(file, { bigint: true }) };
   });
