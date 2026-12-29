@@ -28,8 +28,9 @@ expect = 'on-demand'"
   let assert Some(Collector.Systemd { unit, expected }) = checks.get("scrub")
   assert unit == "scrub.service"
   assert expected == agent.Expectation.OnDemand
-  let assert Some(Collector.Filesystem { kind, args }) = checks.get("storage")
-  let mount = agent.parse_filesystem(kind, args)?
+  let assert Some(Collector.Filesystem { check: mount, .. }) = checks.get(
+    "storage",
+  )
   assert mount.path == "/mnt/data"
   let assert agent.Requirement.Mounted(options) = mount.requirement
   assert options ==
@@ -39,12 +40,12 @@ expect = 'on-demand'"
     sentinel: "ready",
     writable: true,
   }
-  let assert Some(Collector.Filesystem { kind: file, args: file_args }) = checks.get(
+  let assert Some(Collector.Filesystem { check, args, .. }) = checks.get(
     "snapshot",
   )
-  let check = agent.parse_filesystem(file, file_args)?
   assert check.path == "/mnt/data/last"
   assert check.requirement == agent.Requirement.Present(Some(12 * time.Hour))
+  assert args.equals(["--expect", "present", check.path])
   Ok(())
 }
 

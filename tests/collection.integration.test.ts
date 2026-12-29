@@ -17,6 +17,7 @@ it("runs only checks declared for the selected source and prints replayable evid
   await utimes(snapshot, 123, 123);
   const checks = {
     snapshot: { collector: "file", expect: "present", path: snapshot, max_age: "24h" },
+    exists: { collector: "file", expect: "present", path: snapshot },
     marker: { collector: "file", expect: "absent", path: join(dir, "private") },
     volume: { collector: "mount", path: "/proc", mount_source: "private" },
     service: { collector: "systemd", unit: "private.service", expect: "active" },
@@ -38,20 +39,27 @@ it("runs only checks declared for the selected source and prints replayable evid
   const { stdout, stderr } = runVigilo([...collect, "--config", file], 0, "invalid stdin");
   expect(stdout + stderr).not.toContain("private");
   const batch = JSON.parse(stdout);
-  expect(batch).toHaveLength(4);
+  expect(batch).toHaveLength(5);
   expect(batch).toEqual(expect.arrayContaining([
     expect.objectContaining({
       check: "snapshot", outcome: "unhealthy", reason: "stale",
+      evidence: { stage: "file", modified_at_ms: 123000 },
+    }),
+    expect.objectContaining({
+      check: "exists", outcome: "healthy", reason: "present",
       evidence: { stage: "file", modified_at_ms: 123000 },
     }),
     expect.objectContaining({ check: "marker", outcome: "healthy", reason: "absent", evidence: { stage: "file" } }),
     expect.objectContaining({ check: "volume", outcome: "unhealthy", reason: "wrong_source", evidence: { stage: "mount" } }),
     expect.objectContaining({ check: "service", outcome: "unavailable", reason: "query_failed", evidence: null }),
   ]));
+  const fileTimes = new Set<number>();
   for (const item of batch) {
     expect(item.source).toBe("nas");
     expect(item.run_id).toBe(batch[0].run_id);
+    if (item.check === "snapshot" || item.check === "exists") fileTimes.add(item.observed_at_ms);
   }
+  expect(fileTimes.size).toBe(1);
   expect(JSON.parse(runVigilo(collect, 0, stdout).stdout)).toEqual(batch);
 });
 
@@ -59,6 +67,7 @@ it("keeps resource selectors local and distinguishes unsupported readings from z
   await using fixture = await temporaryDirectory();
   const checks = {
     host: { resource: "host" },
+    duplicate: { resource: "host" },
     sample: { resource: "filesystem", path: fixture.path },
     missing: { resource: "network", device: "vigilo-absent" },
     gone: { resource: "disk", device: "vigilo-absent" },
@@ -76,7 +85,10 @@ it("keeps resource selectors local and distinguishes unsupported readings from z
     expect(exported + summary + stdout + stderr).not.toContain(selector);
   }
   const batch: unknown = JSON.parse(stdout);
-  expect(batch).toHaveLength(5);
+  expect(batch).toHaveLength(6);
+  if (!Array.isArray(batch)) throw new Error("expected resource reports");
+  const host = batch.find(row => row.check === "bench-host");
+  expect(batch).toContainEqual({ ...host, check: "bench-duplicate" });
   expect(batch).toContainEqual(expect.objectContaining({
     check: "bench-host", collector: "host", outcome: "healthy", reason: "measured",
     evidence: expect.objectContaining({
@@ -97,8 +109,8 @@ it("runs eight workers in parallel and fits a full batch with maximum length IDs
   const dir = fixture.path;
   const source = "s".repeat(128);
   const ids = Array.from({ length: 64 }, (_, index) => String(index).padStart(128, "x"));
-  const checks = Object.fromEntries(ids.map(id => [id, {
-    collector: "systemd", unit: "private.service", expect: "active",
+  const checks = Object.fromEntries(ids.map((id, index) => [id, {
+    collector: "systemd", unit: `private-${index}.service`, expect: "active",
   }]));
   const file = await writeToml(dir, "collect.toml", { collect: { source, checks } });
   const release = join(dir, "release");
@@ -129,6 +141,7 @@ ExecMainStartTimestampMonotonic=1234567890123456'
   }
   const { stdout, stderr, exitCode } = await output;
   expect(exitCode, stderr).toBe(0);
+  expect((await readdir(dir)).filter(name => name.startsWith("worker-"))).toHaveLength(ids.length);
   expect(stdout.length).toBeLessThanOrEqual(65536);
   expect(stdout).not.toContain("private");
   const results: { check: string; reason: string }[] = JSON.parse(stdout);
@@ -137,10 +150,54 @@ ExecMainStartTimestampMonotonic=1234567890123456'
   expect(JSON.parse(runVigilo(collect, 0, stdout).stdout)).toEqual(results);
 }, testTimeoutMs);
 
+it("queries a unit once per run and evaluates every expectation against the same evidence", async () => {
+  await using fixture = await temporaryDirectory();
+  const dir = fixture.path;
+  const service = { collector: "systemd", unit: "private.service" };
+  const checks = {
+    running: { ...service, expect: "active" },
+    idle: { ...service, expect: "on-demand" },
+    finished: { ...service, expect: "oneshot" },
+  };
+  const file = await writeToml(dir, "collect.toml", { collect: { source: "nas", checks } });
+  const calls = join(dir, "calls");
+  await writeFile(join(dir, "systemctl"), `#!/bin/sh
+echo called >> "${calls}"
+echo 'LoadState=loaded
+ActiveState=inactive
+Type=oneshot
+Result=success
+ExecMainStartTimestampMonotonic=123'
+`, { mode: 0o700 });
+  const runs = new Set<string>();
+  for (const count of [1, 2]) {
+    const child = Bun.spawn([binary, "collect", "--source", "nas", "--config", file], {
+      env: { PATH: dir }, stdout: "pipe", stderr: "pipe", timeout: 5_000,
+    });
+    const { stdout, stderr, exitCode } = await readProcess(child);
+    expect(exitCode, stderr).toBe(0);
+    expect(await readFile(calls, "utf8")).toBe("called\n".repeat(count));
+    const batch = JSON.parse(stdout);
+    expect(batch).toHaveLength(3);
+    expect(batch).toEqual(expect.arrayContaining([
+      expect.objectContaining({ check: "running", outcome: "unhealthy", reason: "unexpected_state" }),
+      expect.objectContaining({ check: "idle", outcome: "healthy", reason: "idle" }),
+      expect.objectContaining({ check: "finished", outcome: "healthy", reason: "completed" }),
+    ]));
+    const { run_id, observed_at_ms, evidence } = batch[0];
+    runs.add(run_id);
+    expect(runs.size).toBe(count);
+    for (const item of batch) {
+      expect(item).toMatchObject({ source: "nas", run_id, observed_at_ms, evidence });
+    }
+  }
+});
+
 it("terminates stalled systemctl queries at the deadline and on parent death", async () => {
   await using fixture = await temporaryDirectory();
   const dir = fixture.path;
-  const checks = { service: { collector: "systemd", unit: "busy.service", expect: "active" } };
+  const service = { collector: "systemd", unit: "busy.service", expect: "active" };
+  const checks = { service, demand: { ...service, expect: "on-demand" } };
   const file = await writeToml(dir, "collect.toml", { collect: { source: "nas", checks } });
   for (const cancel of [false, true]) {
     const pidFile = join(dir, "pid-" + cancel);
@@ -168,9 +225,11 @@ exec ${Bun.which("sleep")} 20
       expect(child.signalCode).toBe("SIGKILL");
     } else {
       expect(exitCode, stderr).toBe(0);
-      expect(JSON.parse(stdout)).toMatchObject([
-        { outcome: "unavailable", reason: "timeout", evidence: null },
-      ]);
+      const batch = JSON.parse(stdout);
+      expect(batch).toHaveLength(2);
+      expect(batch).toEqual(expect.arrayContaining(["service", "demand"].map(check =>
+        expect.objectContaining({ check, outcome: "unavailable", reason: "timeout", evidence: null }),
+      )));
     }
     await waitUntil(async () => {
       try {

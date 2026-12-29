@@ -8,7 +8,7 @@ struct CollectInput { source: string, checks: Map<string, Fields> }
 
 pub enum Collector {
   Systemd { unit: string, expected: agent.Expectation },
-  Filesystem { kind: string, args: Slice<string> },
+  Filesystem { kind: string, args: Slice<string>, check: agent.FilesystemCheck },
   Resource(Resource),
 }
 
@@ -83,6 +83,10 @@ fn validate_collector(fields: Fields) -> Result<Collector, error> {
     }
   }
   args = args.append(text("path")?)
-  let _ = agent.parse_filesystem(kind, args)?
-  Ok(Collector.Filesystem { kind, args })
+  let check = agent.parse_filesystem(kind, args)?
+  // age limits belong to individual checks, never to the shared worker.
+  if let agent.Requirement.Present(Some(_)) = check.requirement {
+    args = ["--expect", "present", check.path]
+  }
+  Ok(Collector.Filesystem { kind, args, check })
 }
