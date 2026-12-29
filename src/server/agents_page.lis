@@ -3,9 +3,8 @@ import "go:net/http"
 import "go:time"
 
 const AGENTS_CONTENT = "{{define \"content\"}}
-<h1>Agents</h1>
 {{if .Agents}}
-<div class='table-scroll'>
+<div class='table-scroll' tabindex='0'>
 <table>
   <thead><tr><th scope='col'>Agent</th><th scope='col'>Status</th><th scope='col'>Last contact</th></tr></thead>
   <tbody>{{range .Agents}}
@@ -27,21 +26,17 @@ pub struct AgentRow {
   pub contact: string,
 }
 
-fn agent_row(
-  name: string,
-  contact: Option<time.Time>,
-  now: time.Time,
-  offline_after: time.Duration,
-) -> AgentRow {
-  let Some(last) = contact else {
-    return AgentRow { name, status: "Never seen", contact: "" }
+fn agent_row(info: AgentInfo) -> AgentRow {
+  let status = match info.last_contact_ms {
+    None => "Never seen",
+    Some(_) if info.online => "Online",
+    Some(_) => "Offline",
   }
-  let status = if agent_online(last, now, offline_after) {
-    "Online"
-  } else {
-    "Offline"
+  AgentRow {
+    name: info.name,
+    status,
+    contact: info.last_contact_ms.map_or("", format_utc_timestamp),
   }
-  AgentRow { name, status, contact: format_utc_timestamp(last.UnixMilli()) }
 }
 
 fn serve_agents(
@@ -50,23 +45,14 @@ fn serve_agents(
   response: http.ResponseWriter,
   request: Ref<http.Request>,
 ) {
-  let mut rows: Slice<AgentRow> = []
-  if let Some(configured) = agents {
-    let Ok(contacts) = (configured.contacts)(request.Context()) else {
-      http.Error(
-        response,
-        "agent contacts unavailable",
-        http.StatusServiceUnavailable,
-      )
-      return
-    }
-    let now = time.Now()
-    rows = configured.names.map(|name| agent_row(
-      name,
-      contacts.get(name),
-      now,
-      configured.window(name),
-    ))
+  let Ok(contacts) = agent_contacts(agents, request.Context()) else {
+    http.Error(
+      response,
+      "agent contacts unavailable",
+      http.StatusServiceUnavailable,
+    )
+    return
   }
+  let rows = map_agents(agents, contacts, time.Now(), agent_row)
   render_page(page, response, AgentsPage { title: "Agents", agents: rows })
 }

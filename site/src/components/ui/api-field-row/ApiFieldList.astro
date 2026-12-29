@@ -50,12 +50,12 @@ const flag = required === true ? "required" : required === false ? "optional" : 
 {/* A titled section's anchor is on its heading, which then gets a "#" link. */}
 <section
   id={title ? undefined : anchor}
-  class:list={["fl-root scroll-mt-24", className]}
+  class:list={["fl-root scroll-mt-[calc(var(--nb-header-height)+1.5rem)]", className]}
   data-api-section
 >
   {(title || badge || showControls || required !== undefined) && (
     <div class="fl-head">
-      <TitleTag id={title ? anchor : undefined} class="fl-title scroll-mt-24">
+      <TitleTag id={title ? anchor : undefined} class="fl-title scroll-mt-[calc(var(--nb-header-height)+1.5rem)]">
         {/* Each label starts with a space so search reads "Request body JSON required";
             the title is flex, so the space takes no room. */}
         {title}

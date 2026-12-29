@@ -1,5 +1,6 @@
 import "go:database/sql"
 import "go:errors"
+import "go:golang.org/x/sys/unix"
 import "go:io/fs"
 import "go:net/url"
 import "go:os"
@@ -8,12 +9,29 @@ import "go:runtime"
 import "go:strings"
 import "go:time"
 
+import "agent"
+
 pub const DEFAULT_BUSY_TIMEOUT: time.Duration = 5 * time.Second
 
 pub const MIN_BUSY_TIMEOUT: time.Duration = time.Second
 
 pub fn open(path: string) -> Result<mut Ref<sql.DB>, error> {
   open_with_busy_timeout(path, DEFAULT_BUSY_TIMEOUT)
+}
+
+// startup reconciles every outstanding claim. keep ownership through worker
+// shutdown and close this descriptor only after SQLite has closed the database.
+pub fn lock_server(path: string) -> Result<mut Ref<os.File>, error> {
+  prepare_database(path)?
+  let mut owner = os.OpenFile(path, os.O_RDWR | unix.O_NOFOLLOW, 0)?
+  if let Err(err) = unix.Flock(owner.Fd() as int, unix.LOCK_EX | unix.LOCK_NB) {
+    let _ = owner.Close()
+    if errors.Is(err, unix.EWOULDBLOCK) {
+      return Err(errors.New("database is already in use by another server"))
+    }
+    return Err(err).wrap_err("lock server database")
+  }
+  Ok(owner)
 }
 
 pub fn open_with_busy_timeout(
@@ -55,9 +73,6 @@ fn connect(
   synchronous: Synchronous,
   busy_timeout: time.Duration,
 ) -> Result<mut Ref<sql.DB>, error> {
-  if !filepath.IsAbs(path) || strings.ContainsRune(path, '\0') {
-    return Err(errors.New("database path must be absolute and contain no NUL"))
-  }
   prepare_database(path)?
   let sync_pragma = match synchronous {
     Synchronous.Full => "_pragma=synchronous(FULL)",
@@ -89,6 +104,9 @@ fn connect(
 }
 
 fn prepare_database(path: string) -> Result<(), error> {
+  if !filepath.IsAbs(path) || strings.ContainsRune(path, '\0') {
+    return Err(errors.New("database path must be absolute and contain no NUL"))
+  }
   for suffix in ["-wal", "-shm", "-journal"] {
     match os.Lstat(f"{path}{suffix}") {
       Ok(info) => validate_database_file(info).wrap_err(f"SQLite {suffix} file")?,
@@ -124,26 +142,70 @@ fn initialize(db: mut Ref<sql.DB>) -> Result<(), error> {
   Ok(())
 }
 
-const SERVER_SCHEMA_VERSION = 9
+const SERVER_SCHEMA_VERSION = 13
+
+pub struct DatabaseSchema {
+  pub marker: int,
+  pub version: int,
+  pub empty: bool,
+}
+
+impl DatabaseSchema {
+  pub fn uninitialized(self) -> bool {
+    self.marker == 0 && self.version == 0 && self.empty
+  }
+}
+
+// each opener decides whether to initialize or resume under its writer lock.
+pub fn read_schema(tx: mut Ref<sql.Tx>) -> Result<DatabaseSchema, error> {
+  let mut schema = DatabaseSchema { .. }
+  tx
+    .QueryRow(
+      "SELECT application_id, user_version, NOT EXISTS(SELECT 1 FROM sqlite_schema)
+       FROM pragma_application_id, pragma_user_version",
+    )
+    .Scan(&schema.marker, &schema.version, &schema.empty)?
+  Ok(schema)
+}
 
 fn migrate(db: mut Ref<sql.DB>) -> Result<(), error> {
   let mut tx = db.Begin()?
   defer tx.Rollback()
-  let mut marker = 0
-  tx.QueryRow("PRAGMA application_id").Scan(&marker)?
+  let DatabaseSchema { marker, version, empty } = read_schema(tx)?
   if marker == QUEUE_APPLICATION_ID || marker == OLD_QUEUE_ID {
     return Err(errors.New("server storage cannot use a reporting queue"))
   }
   if marker != 0 { return Err(errors.New("expected a server database")) }
-  let mut version = 0
-  tx.QueryRow("PRAGMA user_version").Scan(&version)?
   if version < 0 { return Err(errors.New("invalid database schema version")) }
   if version > SERVER_SCHEMA_VERSION {
     return Err(errors.New("database schema is newer than this binary"))
   }
-  if version == SERVER_SCHEMA_VERSION { return tx.Commit() }
-
+  if version >= 9 {
+    // check both tables before accepting or upgrading an unmarked database.
+    let mut tables = 0
+    tx
+      .QueryRow(
+        "SELECT count(*) FROM sqlite_schema WHERE type='table'
+         AND name IN ('check_results','check_registrations')",
+      )
+      .Scan(&tables)?
+    if tables != 2 { return Err(errors.New("expected a server database")) }
+    let registration = if version >= 11 { ", current_registration" } else { "" }
+    let retention = if version >= 13 { ", retention_at_ms" } else { "" }
+    for query in [
+      f"SELECT id, check_name, {SAMPLE_COLUMNS}{registration} FROM check_results",
+      f"SELECT {JOB_COLUMNS}, source, collector, paused, archived_success_at_ms, next_due_ms{retention}
+        FROM check_registrations",
+    ] {
+      let mut rows = tx.Query(f"{query} LIMIT 0")?
+      rows.Close()?
+    }
+    if version == SERVER_SCHEMA_VERSION { return tx.Commit() }
+  }
   if version == 0 {
+    if !empty {
+      return Err(errors.New("expected an empty or versioned server database"))
+    }
     create_history_schema(tx, "check_results")?
   } else {
     rebuild_history(tx, version)?
@@ -230,8 +292,79 @@ fn migrate(db: mut Ref<sql.DB>) -> Result<(), error> {
       )",
     )?
   }
+  if version < 10 {
+    let _ = tx.Exec(
+      "CREATE TABLE probe_intervals (
+        check_name TEXT NOT NULL,
+        start_ms INTEGER NOT NULL,
+        end_ms INTEGER NOT NULL CHECK(end_ms > start_ms),
+        up INTEGER NOT NULL CHECK(up IN (0,1)),
+        PRIMARY KEY(check_name, start_ms)
+      ) WITHOUT ROWID",
+    )?
+    let _ = tx.Exec("CREATE INDEX probe_expiry ON probe_intervals(end_ms)")?
+  }
+  if version < 12 {
+    let _ = tx.Exec(
+      "CREATE TABLE check_alerts (
+        check_name TEXT PRIMARY KEY REFERENCES check_registrations(check_name),
+        definition TEXT NOT NULL,
+        observed_at_ms INTEGER,
+        breached_at_ms INTEGER,
+        latched INTEGER NOT NULL DEFAULT 0 CHECK(latched IN (0,1)),
+        prior_latched INTEGER NOT NULL DEFAULT 0 CHECK(prior_latched IN (0,1)),
+        prior_failures INTEGER NOT NULL DEFAULT 0 CHECK(prior_failures >= 0),
+        archived_credit_at_ms INTEGER,
+        CHECK(breached_at_ms IS NULL OR (observed_at_ms IS NOT NULL AND breached_at_ms <= observed_at_ms))
+      ) WITHOUT ROWID",
+    )?
+  }
+  // retained history spans local registrations. only deadline evaluation restarts.
+  if version < 13 {
+    let _ = tx.Exec(
+      "ALTER TABLE check_registrations ADD COLUMN retention_at_ms INTEGER NOT NULL DEFAULT 0",
+    )?
+    // old writers could leave a superseded waiter attached to a live attempt.
+    if version >= 5 {
+      let _ = tx.Exec(
+        "UPDATE notifications SET cooldown_blocked_by=NULL
+         WHERE status!='pending' AND cooldown_blocked_by IS NOT NULL",
+      )?
+    }
+    if version >= 6 { repair_success_counts(tx)? }
+  }
   let _ = tx.Exec(f"PRAGMA user_version = {SERVER_SCHEMA_VERSION}")?
   tx.Commit()
+}
+
+fn repair_success_counts(tx: mut Ref<sql.Tx>) -> Result<(), error> {
+  let _ = tx.Exec(
+    "UPDATE check_incident_state SET consecutive_successes=0
+     WHERE last_success_at_ms IS NULL AND consecutive_successes>0",
+  )?
+  // a dispute can leave a valid earlier timestamp but more successes than
+  // all remaining credits. restart only those impossible streaks after the
+  // last known failure. archived local credits cannot be counted reliably.
+  let _ = tx.Exec(
+    "UPDATE check_incident_state AS s SET consecutive_successes=(
+       SELECT COUNT(*) FROM reporting_runs
+       WHERE check_name=s.check_name AND credited AND succeeded_at_ms>COALESCE((
+         SELECT MAX(failed_at_ms) FROM reporting_runs
+         WHERE check_name=s.check_name AND failed_at_ms IS NOT NULL
+       ),0)
+     )
+     FROM check_registrations AS c
+     WHERE c.check_name=s.check_name AND c.source!=? AND c.archived_success_at_ms IS NULL
+       AND s.state IN ('unknown','recovered') AND s.consecutive_successes>0
+       AND s.consecutive_successes>(
+         SELECT COUNT(*) FROM reporting_runs AS r
+         WHERE r.check_name=s.check_name AND r.succeeded_at_ms IS NOT NULL AND r.credited
+           AND NOT EXISTS(SELECT 1 FROM reporting_runs AS f
+             WHERE f.check_name=r.check_name AND f.failed_at_ms=r.succeeded_at_ms)
+       )",
+    agent.SERVER_SOURCE,
+  )?
+  Ok(())
 }
 
 fn create_actions_schema(tx: mut Ref<sql.Tx>) -> Result<(), error> {
@@ -412,9 +545,10 @@ fn create_history_schema(
   tx: mut Ref<sql.Tx>,
   table: string,
 ) -> Result<(), error> {
+  // history cursors must remain exclusive even when pruning deletes the highest id.
   let _ = tx.Exec(
     f"CREATE TABLE {table} (
-      id INTEGER PRIMARY KEY,
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
       check_name TEXT NOT NULL,
       source TEXT NOT NULL CHECK(length(source) > 0),
       checked_at_ms INTEGER NOT NULL,
@@ -430,7 +564,8 @@ fn create_history_schema(
       detail TEXT CHECK(
         detail IS NULL OR ((outcome != 'up' OR (source != 'server' AND result IS NOT NULL))
           AND length(detail) > 0 AND length(CAST(detail AS BLOB)) <= 256)
-      )
+      ),
+      current_registration INTEGER NOT NULL DEFAULT 0
     )",
   )?
   Ok(())
@@ -443,11 +578,17 @@ fn create_history_indexes(tx: mut Ref<sql.Tx>) -> Result<(), error> {
   let _ = tx.Exec(
     "CREATE INDEX check_results_retention ON check_results(checked_at_ms)",
   )?
+  let _ = tx.Exec(
+    "CREATE INDEX reported_observations ON check_results(check_name,checked_at_ms)
+     WHERE result IS NOT NULL",
+  )?
   Ok(())
 }
 
 fn rebuild_history(tx: mut Ref<sql.Tx>, version: int) -> Result<(), error> {
-  create_history_schema(tx, "check_results_v9")?
+  create_history_schema(tx, "check_results_v13")?
+  // older rows have no reliable registration boundary after a clock step.
+  let registration = if version >= 11 { "current_registration" } else { "0" }
   let columns = if version < 3 {
     "'server', checked_at_ms, duration_ms,
      CASE WHEN outcome = 'up' THEN 'up' ELSE 'down' END,
@@ -465,10 +606,10 @@ fn rebuild_history(tx: mut Ref<sql.Tx>, version: int) -> Result<(), error> {
       status_code, tls_expires_at_ms, detail"
   }
   if let Err(err) = tx.Exec(
-    f"INSERT INTO check_results_v9 (
+    f"INSERT INTO check_results_v13 (
        id, check_name, source, checked_at_ms, duration_ms, outcome,
-       result, reason, status_code, tls_expires_at_ms, detail
-     ) SELECT id, check_name, {columns} FROM check_results",
+       result, reason, status_code, tls_expires_at_ms, detail, current_registration
+     ) SELECT id, check_name, {columns}, {registration} FROM check_results",
   ) {
     // only scan the old history for missing reasons if the copy failed.
     if version >= 3 {
@@ -483,6 +624,6 @@ fn rebuild_history(tx: mut Ref<sql.Tx>, version: int) -> Result<(), error> {
     return Err(err)
   }
   let _ = tx.Exec("DROP TABLE check_results")?
-  let _ = tx.Exec("ALTER TABLE check_results_v9 RENAME TO check_results")?
+  let _ = tx.Exec("ALTER TABLE check_results_v13 RENAME TO check_results")?
   Ok(())
 }

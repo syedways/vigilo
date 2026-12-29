@@ -6,6 +6,7 @@ fn completion_uses_one_service_invocation() -> Result<(), error> {
     source: "host",
     check: "copy",
     observed_at_ms: 10,
+    duration_ms: Some(7),
     ..,
   }
   for (stage, code, status, outcome, expected) in [
@@ -27,6 +28,7 @@ fn completion_uses_one_service_invocation() -> Result<(), error> {
       let job = completion(result, env)?
       assert job.run_id == "original"
       assert job.observed_at_ms == 10
+      assert job.duration_ms == result.duration_ms
       assert job.stage == stage
       assert job.outcome == outcome
       assert job.exit_status == expected

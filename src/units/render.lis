@@ -1,5 +1,3 @@
-import "go:crypto/sha256"
-import "go:encoding/hex"
 import "go:errors"
 import "go:maps"
 import "go:path/filepath"
@@ -10,24 +8,35 @@ import "ascii"
 import "config"
 import "secret"
 
-fn digest(value: string) -> string {
-  hex.EncodeToString(sha256.Sum256(value.bytes()).to_slice())
-}
-
 fn safe_path(value: string) -> bool {
   filepath.IsAbs(value) && filepath.Clean(value) == value &&
   ascii.only_alnum(value, "/._+-")
 }
 
-fn reporter(source: string) -> string {
-  "vigilo-r-" + (digest(source).bytes()[..16] as string)
+pub struct UnitSet {
+  reporter: config.Reporter,
+  token: string,
+  files: Map<string, string>,
 }
 
-fn prefix(source: string) -> string {
-  "vigilo-" + (digest(source).bytes()[..16] as string) + "-"
+// PrivateNetwork remounts sysfs. bind only the configured host interfaces
+// and let the batch continue if a device disappears.
+fn network_bindings(plan: config.Plan) -> string {
+  let mut devices = Map.new<string, bool>()
+  for (_, check) in plan.native {
+    if let config.Collector.Resource(resource) = check {
+      if resource.kind == "network" { devices[resource.target] = true }
+    }
+  }
+  // an empty view shields the private loopback if the source gains its
+  // first network check before reconciliation.
+  let mut settings = "Environment=VIGILO_NETWORK_VIEW=1\n"
+  settings += "TemporaryFileSystem=/run/vigilo-network:ro,nosuid,nodev,noexec\n"
+  for device in slices.Sorted(maps.Keys(devices)) {
+    settings += f"BindReadOnlyPaths=-/sys/class/net/{device}:/run/vigilo-network/{device}:norbind\n"
+  }
+  settings
 }
-
-pub struct UnitSet { token: string, files: Map<string, string> }
 
 // only the delivery service runs with access to the reporting credential.
 // a template instance preserves systemd's completion metadata for each job.
@@ -49,15 +58,13 @@ pub fn render(
   ) {
     return Err(errors.New("unsafe systemd path or origin"))
   }
-  let source = plan.source
-  let base = prefix(source)
-  let account = reporter(source)
-  let state = f"vigilo-reports-{source}"
-  let queue = f"--source {source} --queue /var/lib/{state}/queue.db"
+  let reporter = config.reporter_for(plan.source)?
+  let base = reporter.unit_prefix
+  let queue = f"--source {reporter.source} --queue {reporter.queue}"
   let service = f"[Service]
-User={account}
-Group={account}
-StateDirectory={state}
+User={reporter.account}
+Group={reporter.account}
+StateDirectory={reporter.state_directory}
 StateDirectoryMode=0700
 UMask=0077
 NoNewPrivileges=yes
@@ -70,12 +77,15 @@ PrivateDevices=yes
 "
   let mut files = Map.new<string, string>()
   let mut timers = Slice.new<string>()
-  let timer = |id: string, period: string| {
+  let standard = "AccuracySec=1s"
+  // avoid coalescing the fixed script delays into one-second bursts.
+  let spread = "AccuracySec=100ms\nRandomizedDelaySec=2s\nFixedRandomDelay=yes"
+  let timer = |id: string, period: string, timing: string| {
     timers = timers.append(id + ".timer")
     files[id + ".timer"] = f"[Timer]
 OnBootSec={period}
 OnUnitInactiveSec={period}
-AccuracySec=1s
+{timing}
 "
   }
   // a scheduled script needs the reporter's state directory before its first
@@ -89,7 +99,7 @@ StartLimitIntervalSec=0
 {protected}LoadCredential=token:{token}
 ExecStart={binary} collect --flush --due-only {queue} --server-url {connection.origin} --token-credential token
 "
-  timer(delivery, "1min")
+  timer(delivery, "1min", standard)
   for (name, script) in plan.scripts {
     let pin = revision.ok_or_else(|| errors.New("expected a pinned deployment"))?
     let supervise = base + "check-" + name
@@ -110,10 +120,7 @@ RuntimeDirectoryPreserve=yes
 ExecStart={binary} check schedule {name} --revision {pin}
 ExecStopPost=-{binary} check recover
 "
-    timer(supervise, f"{script.interval.Milliseconds()}ms")
-    let key = supervise + ".timer"
-    files[key] = files.get(key).unwrap_or("") +
-    "RandomizedDelaySec=2s\nFixedRandomDelay=yes\n"
+    timer(supervise, f"{script.interval.Milliseconds()}ms", spread)
   }
   if !plan.native.is_empty() {
     let collect = base + "collect"
@@ -122,14 +129,14 @@ StartLimitIntervalSec=0
 OnSuccess={delivery}.service
 {service}Type=oneshot
 PrivateNetwork=yes
-LoadCredential=source.toml:{path}
+{network_bindings(plan)}LoadCredential=source.toml:{path}
 ExecStart={binary} collect {queue} --config %d/source.toml
 "
     let ids = slices.Sorted(maps.Keys(plan.native))
     let Some(check) = plan.checks.get(ids[0]) else {
       return Err(errors.New("missing collection schedule"))
     }
-    timer(collect, f"{check.interval.Milliseconds()}ms")
+    timer(collect, f"{check.interval.Milliseconds()}ms", standard)
   }
   for (check, unit) in plan.jobs {
     // monitoring a generated recorder or sender would recursively report delivery.
@@ -155,5 +162,5 @@ ExecStart={binary} report --systemd --check {check} {queue}
   files["timers.target.d/" + base + "timers.conf"] = "[Unit]\nWants=" +
   strings.Join(timers, " ") +
   "\n"
-  Ok(UnitSet { token, files })
+  Ok(UnitSet { reporter, token, files })
 }

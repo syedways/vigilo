@@ -8,6 +8,41 @@ function agentList(agents: AgentInfo[], captured_at_ms = 3) {
 }
 
 describe("Agents dashboard", () => {
+  it.each([["th", "tor"], ["td", "eve"]])("preserves a partial selection in the server-rendered %s label", async (cell, selected) => {
+    using ui = createDomHarness("agents");
+    ui.get(".table-scroll").innerHTML = '<table><tbody><tr data-owner="agent:storage"><th>storage</th><td>Never seen</td></tr></tbody></table>';
+    const selection = ui.selectText(ui.get("tbody " + cell), 1, 4);
+    const live = ui.start(async () => agentList([{ name: "storage", last_contact_ms: null, online: false }]));
+    await live.refresh();
+    expect(selection.toString()).toBe(selected);
+    expect(ui.get("tbody " + cell).contains(selection.anchorNode)).toBe(true);
+  });
+
+  it("keeps a selected name on reorder but drops a changed contact observation", async () => {
+    using ui = createDomHarness("agents");
+    const backup = { name: "backup", online: true, last_contact_ms: 1 };
+    const storage = { name: "storage", online: true, last_contact_ms: 2 };
+    const live = ui.start(async () => agentList([backup, storage], 2002));
+    await live.refresh();
+    const search = ui.get("#agent-search");
+    search.focus();
+    const selection = document.getSelection()!;
+    const row = () => ui.get('[data-agent-name="storage"]');
+    selection.selectAllChildren(ui.get("th", row()));
+    storage.online = false;
+    await live.refresh();
+    expect(ui.get("[data-agent-name]")).toBe(row());
+    expect(selection.toString()).toBe("storage");
+    expect(row().contains(selection.anchorNode)).toBe(true);
+    expect(document.activeElement).toBe(search);
+    selection.selectAllChildren(ui.get("time", row()));
+    expect(selection.toString()).not.toBe("");
+    storage.last_contact_ms++;
+    await live.refresh();
+    expect(selection.toString()).toBe("");
+    expect(document.activeElement).toBe(search);
+  });
+
   it("prioritizes newly offline agents and flags additional exceptions", async () => {
     using ui = createDomHarness("agents");
     const agents: AgentInfo[] = Array.from({ length: 11 }, (_, i) => ({ name: "host-" + (10 + i), last_contact_ms: 1, online: true }));
@@ -94,8 +129,8 @@ describe("Agents dashboard", () => {
     let calls = 0;
     const live = ui.start(async (path, options) => {
       expect(path).toBe("/api/v1/agents");
-      expect(options.credentials).toBe("same-origin");
       expect(options.cache).toBe("no-store");
+      expect(options.credentials).toBe("same-origin");
       calls++;
       return denied ? forbidden() : agentList(agents);
     });

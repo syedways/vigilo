@@ -387,7 +387,7 @@ fn read_cooldown(
         ctx,
         "SELECT id, status FROM notifications
          WHERE destination = ? AND destination_fingerprint = ? AND check_name = ? AND event_kind = ?
-           AND created_at_ms > ? AND (status = 'dry_run') = ?
+           AND created_at_ms > ? AND created_at_ms <= ? AND (status = 'dry_run') = ?
            AND cooldown_blocked_by IS NULL
            AND (status IN ('pending', 'sent', 'dry_run') OR claimed_at_ms IS NOT NULL)
          ORDER BY status = 'suppressed', id DESC LIMIT 1",
@@ -396,6 +396,7 @@ fn read_cooldown(
         input.check_name,
         input.event_kind.as_str(),
         input.occurred_at_ms - rule.cooldown_ms,
+        input.occurred_at_ms,
         input.plan.dry_run,
       )
       .Scan(&id, &status) {
@@ -447,7 +448,7 @@ impl NotificationDispatch {
 }
 
 const SUPERSEDE = "UPDATE notifications SET status = 'suppressed', suppression_reason = 'superseded',
-                   next_attempt_at_ms = NULL, completed_at_ms = ? WHERE status = 'pending' AND "
+                   cooldown_blocked_by = NULL, next_attempt_at_ms = NULL, completed_at_ms = ? WHERE status = 'pending' AND "
 
 pub fn enqueue_dispatch_in_tx(
   tx: mut Ref<sql.Tx>,
@@ -641,6 +642,13 @@ pub fn reconcile_actions_on_startup(
 ) -> Result<(), error> {
   let mut tx = db.BeginTx(ctx, None)?
   defer tx.Rollback()
+  // a poll corrects first attempts without visiting every scheduled retry.
+  let _ = tx.ExecContext(
+    ctx,
+    "CREATE INDEX IF NOT EXISTS notifications_first
+     ON notifications(status, attempt_count, next_attempt_at_ms)
+     WHERE status = 'pending' AND attempt_count = 0 AND claimed_at_ms IS NULL",
+  )?
   let changes = restart_changes(tx, ctx, dry_run, fingerprints)?
   for previous in [AutomationStatus.Pending, AutomationStatus.InFlight] {
     let Some((status, code, detail)) = restart_automation(previous) else {
@@ -774,46 +782,51 @@ fn scan_notification(
   Ok((rec.id, rec))
 }
 
-pub fn claim_due_notification(
+pub enum NotificationPoll {
+  Waiting(Option<int64>),
+  Claimed(NotificationRecord),
+}
+
+pub fn poll_notification(
   db: mut Ref<sql.DB>,
   ctx: context.Context,
-  now_ms: int64,
-) -> Result<Option<NotificationRecord>, error> {
+  clock: fn() -> int64,
+  max_backoff_ms: int64,
+) -> Result<NotificationPoll, error> {
   let mut tx = db.BeginTx(ctx, None)?
   defer tx.Rollback()
+  // correct the schedule before choosing work, even if the queue never goes
+  // idle. sample under the writer lock so new inserts cannot look premature.
+  let now = clock()
+  // separate range seeks on notifications_first and notifications_pending.
+  let cap = "UPDATE notifications SET next_attempt_at_ms = ?1
+             WHERE status = 'pending' AND claimed_at_ms IS NULL AND next_attempt_at_ms > ?1"
+  let _ = tx.ExecContext(ctx, f"{cap} AND attempt_count = 0", now)?
+  let _ = tx.ExecContext(ctx, cap, now + max_backoff_ms)?
   let query = f"{SELECT_NOTIFICATION_FIELDS}
-    WHERE status = 'pending' AND claimed_at_ms IS NULL
-      AND next_attempt_at_ms IS NOT NULL AND next_attempt_at_ms <= ?
+    WHERE status = 'pending' AND claimed_at_ms IS NULL AND next_attempt_at_ms IS NOT NULL
     ORDER BY next_attempt_at_ms ASC, id ASC LIMIT 1"
-  let mut row = tx.QueryRowContext(ctx, query, now_ms)
+  let mut row = tx.QueryRowContext(ctx, query)
   let record = match scan_notification(row) {
     Ok((_, record)) => record,
-    Err(err) if errors.Is(err, sql.ErrNoRows) => return Ok(None),
+    Err(err) if errors.Is(err, sql.ErrNoRows) => return Ok(
+      NotificationPoll.Waiting(None),
+    ),
     Err(err) => return Err(err),
+  }
+  if record.next_attempt_at_ms.map_or(false, |due| due > now) {
+    tx.Commit()?
+    return Ok(NotificationPoll.Waiting(record.next_attempt_at_ms))
   }
   let _ = tx.ExecContext(
     ctx,
     "UPDATE notifications SET claimed_at_ms = ?
      WHERE id = ? AND status = 'pending' AND claimed_at_ms IS NULL",
-    now_ms,
+    now,
     record.id,
   )?
   tx.Commit()?
-  Ok(Some(record))
-}
-
-pub fn next_pending_wakeup_ms(
-  db: mut Ref<sql.DB>,
-  ctx: context.Context,
-) -> Result<Option<int64>, error> {
-  let mut next_ms: sql.Null<int64> = sql.Null { .. }
-  db
-    .QueryRowContext(
-      ctx,
-      "SELECT MIN(next_attempt_at_ms) FROM notifications WHERE status = 'pending' AND claimed_at_ms IS NULL",
-    )
-    .Scan(&next_ms)?
-  Ok(from_sql_null(next_ms))
+  Ok(NotificationPoll.Claimed(record))
 }
 
 pub fn record_notification_attempt(
@@ -902,10 +915,11 @@ pub fn record_notification_attempt(
     },
   }
   if completion == Completion.Sent {
+    // a retried write can confirm delivery before the waiting event even existed.
     let _ = tx.ExecContext(
       ctx,
       "UPDATE notifications SET cooldown_blocked_by = NULL, status = 'suppressed',
-        suppression_reason = 'cooldown', completed_at_ms = ?, next_attempt_at_ms = NULL
+        suppression_reason = 'cooldown', completed_at_ms = MAX(created_at_ms, ?), next_attempt_at_ms = NULL
         WHERE status = 'pending' AND cooldown_blocked_by = ?",
       finished,
       record.notification_id,
@@ -1045,13 +1059,7 @@ pub fn notification_by_id(
   ctx: context.Context,
   id: int64,
 ) -> Result<Option<NotificationRecord>, error> {
-  let query = f"{SELECT_NOTIFICATION_FIELDS} WHERE id = ?"
-  let mut row = db.QueryRowContext(ctx, query, id)
-  match scan_notification(row) {
-    Ok((_, record)) => Ok(Some(record)),
-    Err(err) if errors.Is(err, sql.ErrNoRows) => Ok(None),
-    Err(err) => Err(err),
-  }
+  read_by_id(db, ctx, SELECT_NOTIFICATION_FIELDS, id, scan_notification)
 }
 
 interface ActionStatus {
@@ -1164,13 +1172,7 @@ pub fn automation_by_id(
   ctx: context.Context,
   id: int64,
 ) -> Result<Option<AutomationRecord>, error> {
-  let query = f"{SELECT_AUTOMATION_FIELDS} WHERE id = ?"
-  let mut row = db.QueryRowContext(ctx, query, id)
-  match scan_automation(row) {
-    Ok((_, record)) => Ok(Some(record)),
-    Err(err) if errors.Is(err, sql.ErrNoRows) => Ok(None),
-    Err(err) => Err(err),
-  }
+  read_by_id(db, ctx, SELECT_AUTOMATION_FIELDS, id, scan_automation)
 }
 
 pub fn read_automation_page(

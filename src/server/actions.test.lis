@@ -13,6 +13,7 @@ import "go:path/filepath"
 import "go:syscall"
 import "go:time"
 
+import "agent"
 import "secret"
 import "storage"
 
@@ -45,8 +46,7 @@ fn ntfy_config(
       priority: 3,
       click_url: None,
     },
-    checks,
-    groups: [],
+    selection: CheckSelection { checks, groups: [] },
     events: [storage.EventKind.Open],
     cooldown: 0,
     timeout: 2 * time.Second,
@@ -194,8 +194,7 @@ fn action_and_automation_builders_and_error_classification_redact_secrets() -> R
       priority: 4,
       click_url: Some("https://vigilo.example.test"),
     },
-    checks: [],
-    groups: [],
+    selection: CheckSelection { .. },
     events: [storage.EventKind.Open, storage.EventKind.Recover],
     cooldown: 0,
     timeout: 2 * time.Second,
@@ -335,43 +334,81 @@ fn transport_failures_preserve_automation_uncertainty_through_wrapping() {
     Err: syscall.ECONNRESET,
     ..,
   }
-  let cases: Slice<(error, string, bool)> = [
-    (&net.DNSError { IsNotFound: true, .. }, "dns", false),
-    (&net.DNSError { IsTimeout: true, .. }, "timeout", false),
-    (context.DeadlineExceeded, "timeout", true),
-    (x509.UnknownAuthorityError { .. }, "tls", false),
-    (syscall.ECONNREFUSED, "connect", false),
-    (syscall.ENETUNREACH, "connect", false),
-    (syscall.EHOSTUNREACH, "connect", false),
-    (syscall.ECONNRESET, "connect", true),
-    (reset, "connect", true),
-    (io.EOF, "error", true),
-    (io.ErrUnexpectedEOF, "error", true),
+  let uncertain_timeout = Some("automation timed out; outcome uncertain")
+  let uncertain_reset = Some("connection reset; outcome uncertain")
+  let interrupted = Some("connection interrupted; outcome uncertain")
+  let dns_timeout = &net.DNSError { IsTimeout: true, .. }
+  let assert Some(joined_timeout) = errors.Join(
+    dns_timeout,
+    context.DeadlineExceeded,
+  )
+  let assert Some(joined_reset) = errors.Join(
+    syscall.ECONNREFUSED,
+    syscall.ECONNRESET,
+  )
+  let cases: Slice<(error, string, string, Option<string>)> = [
+    (&net.DNSError { IsNotFound: true, .. }, "dns", "DNS host not found", None),
+    (dns_timeout, "timeout", "DNS lookup timed out", None),
+    (joined_timeout, "timeout", "DNS lookup timed out", None),
+    (context.DeadlineExceeded, "timeout", "probe timed out", uncertain_timeout),
+    (
+      x509.UnknownAuthorityError { .. },
+      "tls",
+      "TLS certificate authority unknown",
+      None,
+    ),
+    (syscall.ECONNREFUSED, "connect", "connection refused", None),
+    (syscall.ENETUNREACH, "connect", "network unreachable", None),
+    (syscall.EHOSTUNREACH, "connect", "host unreachable", None),
+    (syscall.ECONNRESET, "connect", "connection reset", uncertain_reset),
+    (reset, "connect", "connection reset", uncertain_reset),
+    (joined_reset, "connect", "connection refused", uncertain_reset),
+    (io.EOF, "error", "notification request failed", interrupted),
+    (io.ErrUnexpectedEOF, "error", "notification request failed", interrupted),
+    (
+      errors.New("secret"),
+      "error",
+      "notification request failed",
+      Some("transport error; outcome uncertain"),
+    ),
   ]
-  for (cause, expected, uncertain) in cases {
+  for (cause, code, detail, uncertain) in cases {
+    let failure = storage.RequestFailure.Transport { code, detail }
+    let expected = uncertain.map_or_else(
+      || storage.AutomationResult.Failed(failure),
+      |message| storage.AutomationResult.Uncertain { code, detail: message },
+    )
     let wrapped = &url.Error { Op: "Get", URL: "https://secret", Err: cause }
     let errors_to_check: Slice<error> = [cause, wrapped]
     for err in errors_to_check {
-      let assert NotificationResult.Retryable(
-        storage.RequestFailure.Transport { code, detail },
-      ) = classify_notification_result(Err(err))
-      assert code == expected && !detail.contains("secret")
-      let result = classify_automation_error(err)
-      if uncertain {
-        let assert storage.AutomationResult.Uncertain {
-          code: kind,
-          detail: message,
-        } = result
-        assert kind == expected && !message.contains("secret")
-      } else {
-        let assert storage.AutomationResult.Failed(failure) = result
-        let assert storage.RequestFailure.Transport {
-          code: kind,
-          detail: message,
-        } = failure
-        assert kind == expected && message == detail
-      }
+      assert classify_notification_result(Err(err)) ==
+      NotificationResult.Retryable(failure)
+      assert classify_automation_error(err) == expected
     }
+  }
+}
+
+#[test]
+fn notification_retries_preserve_http_failures_without_replaying_automations() {
+  let settings = ActionSettings {
+    initial_backoff: 2 * time.Second,
+    max_backoff: 10 * time.Second,
+    ..,
+  }
+  for status in [408, 429, 500, 599] {
+    let failure = storage.RequestFailure.Http(status)
+    let result = classify_notification_result(Ok(status))
+    assert decide_attempt(result, 1, 2, 1000, settings) ==
+    storage.AttemptDecision.Retry { failure, at: 3000 }
+    assert decide_attempt(result, 2, 2, 3000, settings) ==
+    storage.AttemptDecision.Exhausted(failure)
+    assert classify_automation_result(Ok(status)) ==
+    storage.AutomationResult.Failed(failure)
+  }
+  for status in [407, 409, 428, 430, 499, 600] {
+    let failure = storage.RequestFailure.Http(status)
+    assert classify_notification_result(Ok(status)) ==
+    NotificationResult.Permanent(failure)
   }
 }
 
@@ -386,7 +423,7 @@ fn dispatch_orders_matching_destinations_independently_of_insertion() -> Result<
       let endpoint = f"https://example.test/{id}"
       notifications[id] = NotificationConfig {
         id,
-        checks,
+        selection: CheckSelection { checks, .. },
         cooldown: time.Minute,
         target: NotificationTarget.Webhook { url: endpoint, method: "POST", .. },
         ..,
@@ -422,7 +459,7 @@ fn opening(
     check_name,
     dispatch,
     sample: storage.Sample {
-      source: storage.SERVER_SOURCE,
+      source: agent.SERVER_SOURCE,
       checked_at_ms,
       duration_ms: 5,
       outcome: "down",
@@ -520,7 +557,7 @@ fn worker_buffers_unsaved_attempts_with_backoff_instead_of_resending() -> Result
     assert worker.unsaved_attempt.is_none()
     assert hits.length() == 1
     let assert Poll.Processed = worker.process_one()?
-    let assert Poll.Idle = worker.process_one()?
+    let assert Poll.Idle(None) = worker.process_one()?
     assert hits.length() == 2
 
     let ids = match queue {
@@ -591,8 +628,7 @@ fn runtime_fingerprints_detect_resolved_secret_rotation_without_leaking() -> Res
       header_secrets: Map.new(),
       query_secrets: qsecrets,
     },
-    checks: ["api"],
-    groups: [],
+    selection: CheckSelection { checks: ["api"], groups: [] },
     events: [storage.EventKind.Open],
     cooldown: 0,
     timeout: 2 * time.Second,
@@ -672,11 +708,17 @@ fn mismatch_persists_and_canceled_action_consumes_one_attempt() -> Result<(), er
   )
   let runtime = load_action_runtime(settings, "")?
 
-  // a destination mismatch also needs a durable outcome.
   let ctx = context.Background()
+  let poll = |at| storage.poll_notification(
+    db,
+    ctx,
+    || at,
+    runtime.settings.max_backoff.Milliseconds(),
+  )
+  // a destination mismatch also needs a durable outcome.
   let plan = dispatch_plan_for_check(settings, runtime, "api", check)
   let _ = storage.record_observation(db, ctx, opening("api", 1000, plan))?
-  let assert Some(due) = storage.claim_due_notification(db, ctx, 1000)?
+  let assert storage.NotificationPoll.Claimed(due) = poll(1000)?
   let stale_notif = storage.NotificationRecord {
     destination_fingerprint: "stale-fingerprint",
     ..due,
@@ -701,7 +743,7 @@ fn mismatch_persists_and_canceled_action_consumes_one_attempt() -> Result<(), er
   // shutdown leaves the reservation for startup reconciliation.
   let plan2 = dispatch_plan_for_check(settings, runtime, "web", check)
   let _ = storage.record_observation(db, ctx, opening("web", 2000, plan2))?
-  let assert Some(due2) = storage.claim_due_notification(db, ctx, 2000)?
+  let assert storage.NotificationPoll.Claimed(due2) = poll(2000)?
   let done = Channel.buffered<()>(1)
   task {
     worker.send_notification(due2)
@@ -711,7 +753,7 @@ fn mismatch_persists_and_canceled_action_consumes_one_attempt() -> Result<(), er
   cancel_worker()
   assert wait_signal(done, 2 * time.Second)
   assert worker.unsaved_attempt.is_none()
-  let assert None = storage.claim_due_notification(db, ctx, 2000)?
+  let assert storage.NotificationPoll.Waiting(None) = poll(2000)?
   storage.reconcile_actions_on_startup(
     db,
     ctx,
@@ -719,7 +761,7 @@ fn mismatch_persists_and_canceled_action_consumes_one_attempt() -> Result<(), er
     false,
     runtime_fingerprints(runtime),
   )?
-  let assert Some(reclaimed) = storage.claim_due_notification(db, ctx, 2000)?
+  let assert storage.NotificationPoll.Claimed(reclaimed) = poll(2000)?
   assert reclaimed.id == due2.id
   assert reclaimed.attempt_count == 1
   Ok(())

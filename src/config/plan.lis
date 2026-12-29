@@ -1,3 +1,5 @@
+import "go:crypto/sha256"
+import "go:encoding/hex"
 import "go:errors"
 import "go:github.com/pelletier/go-toml/v2"
 import "go:path/filepath"
@@ -5,6 +7,7 @@ import "go:strings"
 import "go:time"
 
 import "agent"
+import "ascii"
 import "secret"
 import "server"
 
@@ -34,20 +37,40 @@ struct JobInput {
   link: string,
 }
 
-pub struct Delivery {
-  pub origin: string,
-  pub token: secret.Source,
-}
-
 pub struct Plan {
   pub source: string,
   pub explicit_source: bool,
-  pub delivery: Option<Delivery>,
+  pub delivery: Option<agent.Destination>,
   pub jobs: Map<string, string>,
   pub native: Map<string, Collector>,
   pub scripts: Map<string, Script>,
   expectations: Fields,
   pub checks: Map<string, server.Check>,
+}
+
+// installed units and credential-free forwarding must use the same queue owner.
+pub struct Reporter {
+  pub source: string,
+  pub account: string,
+  pub state_directory: string,
+  pub queue: string,
+  pub unit_prefix: string,
+}
+
+pub fn reporter_for(source: string) -> Result<Reporter, error> {
+  agent.validate_source(source)?
+  let hash = sha256.Sum256(source.bytes()).to_slice()
+  let suffix = hex.EncodeToString(hash[..8])
+  let state_directory = f"vigilo-reports-{source}"
+  Ok(
+    Reporter {
+      source,
+      account: f"vigilo-r-{suffix}",
+      state_directory,
+      queue: f"/var/lib/{state_directory}/queue.db",
+      unit_prefix: f"vigilo-{suffix}-",
+    },
+  )
 }
 
 fn local_plan(input: SectionsInput, fields: Fields) -> Result<Plan, error> {
@@ -62,9 +85,9 @@ fn local_plan(input: SectionsInput, fields: Fields) -> Result<Plan, error> {
   let delivery = if ["server_url", "token_file", "token_credential"].any(
     |key| source_table.get(key).is_some(),
   ) {
-    let _ = agent.reporting_url(settings.server_url)?
+    let _ = agent.reporting_origin(settings.server_url)?
     let token = select_source(source_table, "token", "source.token")?
-    Some(Delivery { origin: settings.server_url, token })
+    Some(agent.Destination { origin: settings.server_url, token })
   } else {
     None
   }
@@ -96,7 +119,7 @@ fn local_plan(input: SectionsInput, fields: Fields) -> Result<Plan, error> {
       f"expected a table for {section}.{name}",
     )?
     let id = present(entry, "id", override_id).unwrap_or(f"{source}-{name}")
-    if !agent.valid_report_id(name) || !agent.valid_report_id(id) || id == "_type" {
+    if !ascii.valid_protocol_id(name) || !ascii.valid_protocol_id(id) || id == "_type" {
       return Err(errors.New("invalid local name or check ID"))
     }
     if ids.get(id).is_some() {
@@ -122,15 +145,26 @@ fn local_plan(input: SectionsInput, fields: Fields) -> Result<Plan, error> {
   }
   for (name, check) in input.checks {
     let (id, entry) = identity("checks", name, check.id)?
-    let kinds = ["service", "file", "mount", "command"].filter(|key| entry
-      .get(key)
-      .is_some())
+    let kinds = ["service", "file", "mount", "command", "resource"].filter(
+      |key| entry.get(key).is_some(),
+    )
     let [kind] = kinds else {
-      return Err(errors.New("select one of service, file, mount or command"))
+      return Err(errors.New(
+        "select one of service, file, mount, command or resource",
+      ))
     }
     let mut local = Map.new<string, Unknown>()
     for (key, value) in entry {
       if key != "id" && !policy_keys().contains(key) { local[key] = value }
+    }
+    if kind == "resource" {
+      if !agent.resource_collector(check.resource) {
+        return Err(errors.New("unknown resource type"))
+      }
+    } else if ["device", "sensor", "path", "btrfs_qgroup"].any(|key| local
+      .get(key)
+      .is_some()) {
+      return Err(errors.New("unexpected resource selector"))
     }
     if kind == "command" {
       if !valid_check_id(name) || [
@@ -148,7 +182,7 @@ fn local_plan(input: SectionsInput, fields: Fields) -> Result<Plan, error> {
       let script = validate_script(name, id, check, local).wrap_err(
         f"checks.{name}",
       )?
-      if let Some(Delivery { token: secret.Source.File(path), .. }) = delivery {
+      if let Some(agent.Destination { token: secret.Source.File(path), .. }) = delivery {
         if script.read_only_paths.any(|file| overlap(file, filepath.Clean(path))) {
           return Err(errors.New("reporting token cannot be a check input"))
         }
@@ -172,14 +206,19 @@ fn local_plan(input: SectionsInput, fields: Fields) -> Result<Plan, error> {
       continue
     }
     local.delete(kind)
-    let collector = if kind == "service" { "systemd" } else { kind }
-    local["collector"] = collector
-    if kind == "service" {
-      local["unit"] = check.service
-    } else {
-      local["path"] = if kind == "file" { check.file } else { check.mount }
+    let collector = match kind {
+      "resource" => check.resource,
+      "service" => "systemd",
+      _ => kind,
     }
-    if kind != "mount" && local.get("expect").is_none() {
+    local["collector"] = collector
+    match kind {
+      "service" => local["unit"] = check.service,
+      "file" => local["path"] = check.file,
+      "mount" => local["path"] = check.mount,
+      _ => (),
+    }
+    if (kind == "service" || kind == "file") && local.get("expect").is_none() {
       local["expect"] = if kind == "service" { "active" } else { "present" }
     }
     native[id] = validate_collector(local).wrap_err(f"checks.{name}")?
@@ -197,7 +236,7 @@ fn local_plan(input: SectionsInput, fields: Fields) -> Result<Plan, error> {
   let mut projection = ServerInput { .. }
   toml.Unmarshal(toml.Marshal(normalized)?, &projection)?
   let defaults = server.parse_incident_defaults(server.IncidentSpec { .. })?
-  let checks = validate_checks(projection.checks, normalized, defaults)?
+  let checks = validate_checks(&projection, normalized, defaults)?
   Ok(
     Plan {
       source,

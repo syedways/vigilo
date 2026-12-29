@@ -1,128 +1,37 @@
-/** @jsxRuntime automatic */
-/** @jsxImportSource preact */
-import { Table, Stamp, render as draw } from "./tables";
-import { listFilters } from "./controls";
-import { rememberInventory } from "./inventory";
-import { type FetchPage, startLive } from "./live";
-import { type Report, isCollector, isReport, ordered, record, reportId, timestamp } from "./model";
-import { type Decoded, bool, exact, nullable } from "./guards";
+/** @jsxRuntime classic */
+/** @jsx h */
+/** @jsxFrag Fragment */
+import { h, Fragment } from "preact";
+import { countLabel, pageTitle } from "./shell";
+import { sourceIcon, Icon, Table, Stamp, render as draw } from "./tables";
+import { rowToggle, listFilters } from "./controls";
+import { rememberInventory } from "./row-focus";
+import { startAfterPress, startLive } from "./live";
+import type { FetchPage } from "./connection";
+import {
+  type ExpectedCheck,
+  type Source,
+  type SourceFilter,
+  isSources,
+  matches,
+  needsAttention,
+  sourceRows,
+} from "./source";
+import { reportEvidence } from "./model";
 import { localizeTimes } from "./time";
 
-function instant(value: unknown): value is number | null {
-  return value === null || (timestamp(value) && value > 0);
-}
-
-const checkFields = exact({
-  id: reportId,
-  collector: nullable(isCollector),
-  latest: nullable(record),
-  last_success_at_ms: instant,
-  report_due_at_ms: instant,
-  success_due_at_ms: instant,
-  missing: bool,
-  stale: bool,
+const timestamps = Object.entries({
+  Observed: (check: ExpectedCheck) => check.latest?.observed_at_ms ?? null,
+  "Last success": (check: ExpectedCheck) => check.last_success_at_ms,
+  "Report due": (check: ExpectedCheck) => check.report_due_at_ms,
+  "Success due": (check: ExpectedCheck) => check.success_due_at_ms,
 });
-const sourceFields = exact({ id: reportId, last_report_at_ms: instant, checks: Array.isArray });
-const sourceList = exact({ sources: Array.isArray });
-
-// a report can only be validated in the context of its owning source and check.
-type ExpectedCheck = Decoded<typeof checkFields> & { latest: Report | null };
-type Source = Omit<Decoded<typeof sourceFields>, "checks"> & { checks: ExpectedCheck[] };
-
-export function isSources(value: unknown): value is { sources: Source[] } {
-  if (!sourceList(value)) return false;
-  const ids = new Set<string>();
-  // all flags come from one server clock reading, independent of the browser clock.
-  let overdue = 0;
-  let upcoming = Infinity;
-  function deadline(at: number | null, expired: boolean, since: number | null) {
-    if (at === null) return !expired;
-    if (expired) overdue = Math.max(overdue, at);
-    else upcoming = Math.min(upcoming, at);
-    return at > (since ?? 0) && overdue < upcoming;
-  }
-  function source(row: unknown): row is Source {
-    if (!sourceFields(row)) return false;
-    const { id, last_report_at_ms: received, checks } = row;
-    if (id === "server" || (!checks.length && received !== null)) return false;
-    const expected = (check: unknown): check is ExpectedCheck => {
-      if (!checkFields(check)) return false;
-      const {
-        id: name,
-        latest,
-        collector,
-        last_success_at_ms: success,
-        report_due_at_ms: reportDue,
-        success_due_at_ms: successDue,
-      } = check;
-      if (ids.has(name)) return false;
-      ids.add(name);
-      if (reportDue === null && (collector !== null || successDue === null)) return false;
-      if (latest === null) {
-        if (success !== null) return false;
-      } else {
-        if (
-          received === null ||
-          !isReport(latest, id, name) ||
-          (latest.collector ?? null) !== collector ||
-          latest.observed_at_ms > received
-        )
-          return false;
-        // delayed contact may advance the report deadline without earning success.
-        if (
-          success !== null &&
-          (success > latest.observed_at_ms ||
-            (success === latest.observed_at_ms && latest.outcome !== "success" && latest.outcome !== "healthy"))
-        )
-          return false;
-      }
-      return (
-        deadline(reportDue, check.missing, latest?.observed_at_ms ?? null) && deadline(successDue, check.stale, success)
-      );
-    };
-    return ordered(checks, expected, (check) => check.id);
-  }
-  return ordered(value.sources, source, (row) => row.id);
-}
-
-function measurement(value: number, scale: number, unit: string, larger: string) {
-  const exact = `${value} ${unit}`;
-  return value < scale ? exact : `${Math.floor(value / scale)} ${larger} (${exact})`;
-}
-
-function evidence(report: Report) {
-  if (!report.collector)
-    return [report.stage, report.exit_status === undefined ? null : `exit ${report.exit_status}`]
-      .filter(Boolean)
-      .join(" ");
-  const { reason, evidence: data } = report;
-  if (!data) return reason;
-  switch (report.collector) {
-    case "systemd":
-      return [
-        reason !== data.active_state && reason,
-        data.load_state,
-        data.active_state,
-        data.result,
-        data.cpu_usage_ms !== undefined && `CPU time ${measurement(Number(data.cpu_usage_ms), 1000, "ms", "s")}`,
-        data.memory_current_bytes !== undefined &&
-          `memory ${measurement(Number(data.memory_current_bytes), 1048576, "B", "MiB")}`,
-      ]
-        .filter(Boolean)
-        .join(" ");
-    case "file":
-      return data.modified_at_ms === undefined ? reason : `${reason} modified ${data.modified_at_ms} ms`;
-    case "mount":
-      return data.stage === "mount" ? reason : `${data.stage} ${reason}`;
-  }
-}
-
-function needsAttention(check: ExpectedCheck) {
-  return check.missing || check.stale || matches(check, "failures");
-}
+const columns = ["Check", "Outcome", "Latest run", "Evidence", ...timestamps.map(([label]) => label)];
 
 function checkRow(check: ExpectedCheck, hidden: boolean) {
   const { id, latest, collector } = check;
+  const outcome = latest?.outcome;
+  const tone = matches(check, "failures") ? "bad" : outcome === "success" || outcome === "healthy" ? "ok" : undefined;
   return (
     <tr
       key={id}
@@ -130,29 +39,39 @@ function checkRow(check: ExpectedCheck, hidden: boolean) {
       data-owner={"check:" + id}
       data-version={latest && [latest.source, latest.run_id, new Date(latest.observed_at_ms).toISOString()].join(":")}
       hidden={hidden}>
-      <th scope="row">
+      <th scope="row" data-label="Check" class="flex items-center gap-1.5 has-aria-expanded:flex-wrap">
         <a href={`/checks?check=${encodeURIComponent(id)}`}>{id}</a>
-        <span> {collector ?? "Job"}</span>
-        {check.missing && <div data-tone="warn">Missing report</div>}
-        {check.stale && <div data-tone="warn">Success overdue</div>}
+        <button {...rowToggle(id, id)} />
+        <span class="collector text-small text-muted"> {collector ?? "Job"}</span>
+        {check.missing && (
+          <span data-tone="warn">
+            Missing<span> report</span>
+          </span>
+        )}
+        {check.stale && (
+          <span data-tone="warn">
+            <span>Success </span>overdue
+          </span>
+        )}
       </th>
-      <td>{latest?.outcome ?? "No current result"}</td>
-      <td>{latest?.run_id}</td>
-      <td>{latest && evidence(latest)}</td>
-      <td>{<Stamp ms={latest?.observed_at_ms ?? null} />}</td>
-      <td>{<Stamp ms={check.last_success_at_ms} />}</td>
-      <td>{<Stamp ms={check.report_due_at_ms} />}</td>
-      <td>{<Stamp ms={check.success_due_at_ms} />}</td>
+      <td data-label="Outcome">
+        <span class="pill" data-tone={tone}>
+          {outcome ?? (
+            <span>
+              No <span>current </span>result
+            </span>
+          )}
+        </span>
+      </td>
+      <td data-label="Latest run">{latest?.run_id}</td>
+      <td data-label="Evidence">{latest && reportEvidence(latest)}</td>
+      {timestamps.map(([label, read]) => (
+        <td key={label} data-label={label}>
+          <Stamp ms={read(check)} />
+        </td>
+      ))}
     </tr>
   );
-}
-
-type Filter = "all" | "failures" | "missing" | "stale";
-function matches(check: ExpectedCheck, filter: Filter) {
-  if (filter === "all") return true;
-  if (filter !== "failures") return check[filter];
-  const outcome = check.latest?.outcome;
-  return outcome === "failure" || outcome === "unhealthy" || outcome === "unavailable";
 }
 
 export function initSources(doc: Document = document, fetchFn: FetchPage = fetch) {
@@ -164,17 +83,18 @@ export function initSources(doc: Document = document, fetchFn: FetchPage = fetch
   const expanded = new Set<string>();
   function render() {
     if (!sources || !host) return;
-    const { restore } = rememberInventory(doc, host, "#source-search");
+    const { restore } = rememberInventory(host, "#source-search");
     const groups = [];
-    const { query, filter } = state;
-    const search = query.trim().toLowerCase();
+    const search = state.query.trim().toLowerCase();
     for (const source of sources) {
-      const match = source.id.includes(search);
-      const rows = source.checks.filter((check) => (match || check.id.includes(search)) && matches(check, filter));
-      if (!rows.length && (source.checks.length || !match || filter !== "all")) continue;
+      const rows = sourceRows(source, search, state.filter);
+      if (!rows) continue;
       groups.push(
         <section key={source.id} data-source={source.id}>
-          <h2 data-owner={"source:" + source.id}>{source.id}</h2>
+          <h2 data-owner={"source:" + source.id}>
+            {source.id}
+            <Icon path={sourceIcon} />
+          </h2>
           {rows.length ? (
             <>
               <div data-owner={"delivery:" + source.id}>
@@ -183,22 +103,13 @@ export function initSources(doc: Document = document, fetchFn: FetchPage = fetch
               </div>
               <Table
                 id={source.id}
-                rows={rows.sort((a, b) => Number(needsAttention(b)) - Number(needsAttention(a)))}
+                rows={rows}
                 attention={needsAttention}
                 row={checkRow}
                 expanded={expanded}
                 refresh={render}
                 focus={"source:" + source.id}
-                columns={[
-                  "Check",
-                  "Outcome",
-                  "Latest run",
-                  "Evidence",
-                  "Observed",
-                  "Last success",
-                  "Report due",
-                  "Success due",
-                ]}
+                columns={columns}
               />
             </>
           ) : (
@@ -215,6 +126,7 @@ export function initSources(doc: Document = document, fetchFn: FetchPage = fetch
       if (left) scroll.set(section.dataset.source!, left);
     }
     if (!mounted) {
+      host.before(toolbar);
       host.replaceChildren();
       mounted = true;
     }
@@ -226,7 +138,7 @@ export function initSources(doc: Document = document, fetchFn: FetchPage = fetch
     }
   }
 
-  const { state, toolbar, popstate } = listFilters<Filter>(
+  const { state, toolbar, popstate } = listFilters<SourceFilter>(
     doc,
     {
       id: "source-search",
@@ -244,12 +156,14 @@ export function initSources(doc: Document = document, fetchFn: FetchPage = fetch
   );
   return startLive(doc, fetchFn, {
     popstate,
-    async update(load, signal) {
+    async update(load, signal, beforeCommit) {
       const body = await load("/api/v1/sources", isSources);
+      await beforeCommit(signal);
       signal.throwIfAborted();
-      if (!sources) host.before(toolbar);
       sources = body.sources;
       render();
+      const checks = sources.reduce((sum, source) => sum + source.checks.length, 0);
+      pageTitle(doc, countLabel(sources.length, "reporting source") + " · " + countLabel(checks, "expected check"));
     },
     unauthorized() {
       sources = undefined;
@@ -259,4 +173,4 @@ export function initSources(doc: Document = document, fetchFn: FetchPage = fetch
   });
 }
 
-if (typeof document !== "undefined") initSources();
+startAfterPress(initSources);

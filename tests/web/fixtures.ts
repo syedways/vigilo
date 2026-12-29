@@ -5,10 +5,10 @@ import { spec } from "../openapi";
 import { initAgents } from "../../web/agents";
 import { initChecks } from "../../web/checks";
 import { initDashboard } from "../../web/dashboard";
+import { initResources } from "../../web/resources";
 import { initIncidents } from "../../web/incidents";
 import { initSources } from "../../web/sources";
-import type { FetchPage } from "../../web/live";
-import { POLL_INTERVAL_MS } from "../../web/connection";
+import { type FetchPage, POLL_INTERVAL_MS } from "../../web/connection";
 import type { Readiness } from "../../web/readiness";
 
 declare global {
@@ -18,11 +18,17 @@ declare global {
 }
 
 export const policy = {
+  availability: {
+    captured_at_ms: 1700000100000,
+    windows: ([1, 7, 30] as const).map(days => ({
+      days, up_ms: 0, down_ms: 0, unknown_ms: days * 86_400_000, uptime_percent: null,
+    })),
+  },
   guest: null,
   source: "server", report_within_ms: null, success_within_ms: null,
   failure_threshold: 3, recovery_threshold: 2, reminder_interval_ms: null, depends_on: [] as string[],
 };
-export const reportedPolicy = { ...policy, source: "host", report_within_ms: 180000 };
+export const reportedPolicy = { ...policy, availability: null, source: "host", report_within_ms: 180000 };
 export const statusPath = "/api/v1/status?view=summary";
 export const overviewPath = "/api/v1/incidents?state=firing&limit=3";
 export const readinessPath = "/api/v1/readiness";
@@ -40,7 +46,7 @@ export const incidentFields = {
 const action = { check_id: "backup", suppression_reason: null, completed_at_ms: null };
 export const result = { duration_ms: null, status_code: null, error_code: null, detail: null };
 export const notification = {
-  ...action, event_kind: "open", destination: "alerts", destination_kind: "ntfy",
+  ...action, event_id: "incident:4:open:alerts", event_kind: "open", destination: "alerts", destination_kind: "ntfy",
   last_status_code: null, last_error: null, next_attempt_at_ms: null,
 };
 export const automation = { id: 1, ...action, ...result, kind: "http_get", attempted_at_ms: null };
@@ -82,6 +88,7 @@ export function get<T extends Element = HTMLElement>(selector: string, root: Par
 }
 
 export const nextTurn = () => Bun.sleep(0);
+export const nextFrame = () => new Promise(window.requestAnimationFrame.bind(window));
 
 export function clickAndWait(element: HTMLElement) {
   element.click();
@@ -92,7 +99,7 @@ const table = '<div class="table-scroll"></div>';
 const pages = {
   overview: {
     init: initDashboard,
-    html: '<div data-vigilo-overview></div><footer data-vigilo-server-meta><dl><dt>Uptime</dt><dd>0s</dd></dl></footer>',
+    html: '<section data-vigilo-monitor></section><div data-vigilo-overview></div><footer data-vigilo-server-meta><dl><dt>Uptime</dt><dd>0s</dd></dl></footer>',
   },
   checks: {
     init: initChecks,
@@ -105,6 +112,7 @@ const pages = {
     </select></form><div data-vigilo-incidents></div>`,
   },
   agents: { init: initAgents, html: table },
+  resources: { init: initResources, html: "<div data-vigilo-resources></div>" },
   sources: { init: initSources, html: "<div data-vigilo-sources></div>" },
 };
 
@@ -127,6 +135,12 @@ export function createDomHarness(page: keyof typeof pages, href = "http://127.0.
       handle = init(document, fetch);
       if (!handle) throw new Error(`could not initialize ${page}`);
       return handle;
+    },
+    selectText(element: Element, start: number, end: number) {
+      const selection = document.getSelection()!;
+      const text = element.firstChild!;
+      selection.setBaseAndExtent(text, start, text, end);
+      return selection;
     },
     initialHistoryLength: history.length,
     setVisibility(value: DocumentVisibilityState) {

@@ -1,46 +1,90 @@
 /** @jsxRuntime classic */
 /** @jsx h */
-import { rememberView } from "./selection";
+import { rememberInventory } from "./row-focus";
+import { rememberSelection, rememberView } from "./selection";
+import { countLabel, pageTitle } from "./shell";
 import { localizeTimes } from "./time";
-import { chartFocus, CheckDetailPanel, historyKey, rememberInspection } from "./charts";
+import {
+  availabilityRows,
+  chartFocus,
+  CheckDetailPanel,
+  historyKey,
+  rememberInspection,
+  updatePolicyTimes,
+} from "./charts";
 import { mountPage, setFilter, viewParams } from "./controls";
-import { rememberInventory, inventory, type Inventory } from "./inventory";
-import { type FetchPage, startLive } from "./live";
+import { inventory } from "./inventory";
+import { readChecks, readOlderHistory } from "./check-api";
+import { startAfterPress, startLive } from "./live";
+import type { FetchPage } from "./connection";
 import { h } from "./dom";
 import {
   type CheckDetail,
+  type CheckInfo,
+  checkLabels,
+  type ContactTiming,
   bindDetail,
   createBindings,
   commitBindings,
   prepareBindings,
   checkReports,
+  type Inventory,
   type HistoryFilter,
   type HistoryPage,
-  type Sample,
-  isDetail,
-  historyFor,
-  isStatus,
+  type HistorySample,
   formatTlsExpiry,
 } from "./model";
 import { MAX_HISTORY_SAMPLES, mergeHistorySamples } from "./history";
 
-type Selection =
-  | { kind: "pending"; id: string }
-  | { kind: "latest" | "paged"; id: string; detail: CheckDetail; samples: Sample[]; cursor: string | null };
+interface Loaded {
+  kind: "latest" | "paged";
+  id: string;
+  detail: CheckDetail;
+  contact?: ContactTiming | undefined;
+  samples: HistorySample[];
+  cursor: string | null;
+  cutoff: number;
+}
+
+type Selection = { kind: "pending"; id: string } | Loaded;
 
 function evidence(selection: Selection) {
   return selection.kind === "pending" ? [] : [selection.detail.latest, ...selection.samples];
 }
 
-function refreshSelection(current: Selection, detail: CheckDetail, history: HistoryPage): Selection {
-  if (current.kind === "paged")
-    return { ...current, detail, samples: mergeHistorySamples(history.samples, current.samples) };
+function overlaps(recent: HistorySample[], tail: HistorySample[], cutoff = 0) {
+  const first = tail.find((sample) => sample.checked_at_ms >= cutoff);
+  return recent.some((sample) => sample.id === first?.id);
+}
+
+export function refreshSelection(
+  issued: Selection,
+  current: Selection,
+  detail: CheckDetail,
+  history: HistoryPage,
+  contact?: ContactTiming,
+): Selection {
+  // only an overlapping page can have observed a later expiry than this refresh.
+  const cutoff =
+    current !== issued && current.kind === "paged"
+      ? Math.max(current.cutoff, history.retained_since_ms)
+      : history.retained_since_ms;
+  const retained = (sample: HistorySample) => sample.checked_at_ms >= cutoff;
+  const recent = history.samples.filter(retained);
+  if (current.kind === "paged" && history.next_cursor && cutoff >= current.cutoff) {
+    const tail = current.samples.filter(retained);
+    // a full panel may have truncated its last page. restart if it shrinks or a poll skips a page.
+    if ((current.samples.length < MAX_HISTORY_SAMPLES || tail.length === MAX_HISTORY_SAMPLES) && overlaps(recent, tail))
+      return { ...current, detail, contact, cutoff, samples: mergeHistorySamples(recent, tail) };
+  }
   return {
     kind: "latest",
     id: detail.id,
     detail,
-    samples: mergeHistorySamples(history.samples),
+    contact,
+    samples: mergeHistorySamples(recent),
     cursor: history.next_cursor,
+    cutoff,
   };
 }
 
@@ -55,10 +99,10 @@ export function initChecks(doc: Document = document, fetchFn: FetchPage = fetch)
     checks: [],
   };
   let known = createBindings();
-  let page: "ready" | "failed" | AbortController = "ready";
+  let page: { from: Loaded; request?: AbortController } | undefined;
   function cancelPage() {
-    if (typeof page !== "string") page.abort();
-    page = "ready";
+    page?.request?.abort();
+    page = undefined;
   }
   let destroyed = false;
 
@@ -70,6 +114,7 @@ export function initChecks(doc: Document = document, fetchFn: FetchPage = fetch)
       return;
     }
     cancelPage();
+    limit = 0;
     state.selection = { kind: "pending", id };
     if (mounted) updateView();
     if (href) detailHost.focus();
@@ -77,63 +122,121 @@ export function initChecks(doc: Document = document, fetchFn: FetchPage = fetch)
     void live?.refresh();
   }
 
-  const groups = inventory(doc, state, selectCheck);
+  const groups = inventory(doc, state, selectCheck, (back) => {
+    const source = state.checks.find((c) => c.id === state.selection.id);
+    back.delete("check");
+    back.delete("history");
+    pageTitle(
+      doc,
+      source
+        ? [source.name !== source.id && source.id, source.group].filter(Boolean).join(" · ")
+        : countLabel(state.checks.length, "check"),
+      source ? { title: source.name, back: "/checks" + (back.size ? "?" + back.toString() : "") } : undefined,
+    );
+  });
   const detailHost = doc.createElement("div");
+  const loading = <p role="status">Loading check details…</p>;
+  const retry = <p role="status">Select Refresh to retry.</p>;
   detailHost.dataset.vigiloDetail = "";
   detailHost.tabIndex = -1;
 
   let mounted = false;
   const expanded = new Set<string>();
   let lastSignature = "";
+  let limit = 0;
+  let lastWindows = "";
   let initial = main.querySelector<HTMLElement>("[data-check-settings]");
   let renderedCheck = initial?.dataset.checkSettings;
   const renderDetail = () => {
     const selected = state.selection.kind === "pending" ? undefined : state.selection;
     const samples = selected?.samples ?? [];
     const check = selected?.detail;
+    const contact = selected?.contact;
     // reported checks can have historical runs without a current result.
     const detail =
       check && check.kind !== "reported" && !check.latest && samples[0] ? { ...check, latest: samples[0] } : check;
-    const source = detail ?? state.checks.find((c) => c.id === state.selection.id);
+    // coverage can change on every poll without a new observation.
+    const source = detail
+      ? { ...detail, availability: undefined }
+      : state.checks.find((c) => c.id === state.selection.id);
     detailHost.hidden = !state.selection.id;
     const now = Date.now();
     const expiry = detail?.latest?.tls_expires_at_ms;
-    const tls = expiry != null ? formatTlsExpiry(expiry, now) : null;
-    const ids = new Set(detail?.guest?.services);
-    const services = ids.size
-      ? state.checks.filter((item) => ids.has(item.id)).map((item) => (item.id === detail?.id ? detail : item))
-      : [];
+    const tls = expiry != null ? formatTlsExpiry(expiry, now, detail?.alert_policy) : null;
+    const services: CheckInfo[] = [];
+    if (detail?.guest) {
+      const ids = new Set(detail.guest.services);
+      const label = checkLabels(state.checks);
+      for (const item of state.checks) {
+        if (!ids.has(item.id)) continue;
+        const service = item.id === source?.id ? source : item;
+        services.push({ ...item, name: label(service), stale: service.stale, latest: service.latest });
+      }
+    }
     const pageState =
       selected?.cursor && samples.length < MAX_HISTORY_SAMPLES
-        ? typeof page === "string"
-          ? page
-          : "loading"
+        ? page?.request
+          ? "loading"
+          : page
+            ? "failed"
+            : "ready"
         : undefined;
+    // a clock tick changes the age or deadline text without replacing active links and charts.
+    const timing = detail?.job_timing;
     const signature = JSON.stringify([
       services,
-      source,
+      state.selection.id,
+      contact?.last_contact_ms,
+      timing ? { ...source, job_timing: { ...timing, captured_at_ms: undefined } } : source,
       state.selection.kind,
       samples,
+      limit,
       pageState,
       state.server?.in_startup_grace,
       tls,
     ]);
-    if (signature === lastSignature) return;
+    const windows = JSON.stringify(detail?.availability?.windows);
+    if (signature === lastSignature) {
+      if (detail?.availability && windows !== lastWindows) {
+        const list = detailHost.querySelector("[data-availability]")!;
+        const restore = rememberSelection(list);
+        list.replaceChildren(...availabilityRows(detail.id, detail.availability));
+        restore?.();
+        lastWindows = windows;
+      }
+      const captured = contact?.captured_at_ms ?? timing?.captured_at_ms;
+      if (captured !== undefined) updatePolicyTimes(detailHost, captured);
+      return;
+    }
     const sameCheck = renderedCheck === state.selection.id;
     const restore = sameCheck && rememberView(detailHost, ".history-section");
-    const scroll = sameCheck && (initial ?? detailHost).querySelector(".table-scroll")?.scrollLeft;
+    const previous = initial ?? detailHost;
+    const scroll = sameCheck && previous.querySelector(".table-scroll")?.scrollLeft;
     const active = doc.activeElement;
     const focus = chartFocus(active, detailHost);
     const inspection = sameCheck && rememberInspection(detailHost);
+    const settings = sameCheck && detailHost.querySelector<HTMLDetailsElement>(".settings");
+    if (!mounted) {
+      mountPage(main, detailHost, groups.toolbar, groups.host);
+      mounted = true;
+    }
+    detailHost.hidden = !state.selection.id;
     detailHost.replaceChildren(
       <CheckDetailPanel
+        host={previous}
         expanded={expanded}
         source={source}
         detail={detail}
+        contact={contact}
         services={services}
         tls={tls}
         inStartupGrace={Boolean(state.server?.in_startup_grace)}
         samples={samples}
+        limit={limit}
+        onLimit={(value) => {
+          limit = value;
+          renderDetail();
+        }}
         historyFilter={state.historyFilter}
         page={pageState}
         onHistoryFilter={(next) => {
@@ -146,7 +249,10 @@ export function initChecks(doc: Document = document, fetchFn: FetchPage = fetch)
         }}
       />,
     );
+    if (settings && !settings.open) detailHost.querySelector(".settings")?.removeAttribute("open");
+    if (!selected && state.selection.id) detailHost.append(loading);
     lastSignature = signature;
+    lastWindows = windows;
     renderedCheck = state.selection.id;
     const table = detailHost.querySelector(".table-scroll");
     if (scroll && table) table.scrollLeft = scroll;
@@ -155,17 +261,7 @@ export function initChecks(doc: Document = document, fetchFn: FetchPage = fetch)
   };
 
   const updateView = () => {
-    const previous = mounted ? undefined : rememberInventory(doc, main);
-    if (!mounted) {
-      mountPage(main, detailHost, groups.toolbar, groups.host);
-      mounted = true;
-      main.querySelector("h1")?.after(
-        <a href="#check-search" data-find-check="">
-          Find a check
-        </a>,
-      );
-    }
-    main.querySelector("[data-find-check]")?.toggleAttribute("hidden", !state.selection.id);
+    const previous = mounted ? undefined : rememberInventory(main, state.checks.length ? undefined : "main");
     renderDetail();
     initial?.remove();
     initial = null;
@@ -175,18 +271,16 @@ export function initChecks(doc: Document = document, fetchFn: FetchPage = fetch)
 
   async function loadMoreHistory() {
     const previous = state.selection;
-    if (!live || destroyed || typeof page !== "string" || previous.kind === "pending" || !previous.cursor) return;
+    if (!live || destroyed || page?.request || previous.kind === "pending" || !previous.cursor) return;
     // Opening older results applies to this filter. Later choices survive the response.
     expanded.add(historyKey(previous.id, state.historyFilter));
-    page = new AbortController();
-    const { signal } = page;
+    const request = new AbortController();
+    page = { from: previous, request };
+    const { signal } = request;
     updateView();
     try {
-      const path = `/api/v1/checks/${encodeURIComponent(previous.id)}/history?limit=100`;
-      const older = await live.loader(signal)(
-        path + "&cursor=" + encodeURIComponent(previous.cursor),
-        historyFor(previous.id),
-      );
+      const older = await readOlderHistory(live.loader(signal), previous.id, previous.cursor);
+      await live.beforeCommit(signal);
       signal.throwIfAborted();
       // a poll can advance the first page while its cursor is in flight
       const current = state.selection;
@@ -197,15 +291,25 @@ export function initChecks(doc: Document = document, fetchFn: FetchPage = fetch)
         ...older.samples,
       ]);
       // The cursor extends the page that issued it. Only a concurrent refresh can overlap it.
-      const extended = [...previous.samples, ...older.samples];
-      const samples = mergeHistorySamples(current === previous ? [] : current.samples, extended);
-      const cursor = samples.length >= MAX_HISTORY_SAMPLES ? null : older.next_cursor;
-      if (kind) known.kinds.set(current.id, kind);
-      state.selection = { ...current, kind: "paged", samples, cursor };
-      page = "ready";
+      const last = previous.samples.at(-1);
+      if (last && older.samples[0] && older.samples[0].id >= last.id) throw new Error("Invalid history order");
+      const cutoff = Math.max(current.cutoff, older.retained_since_ms);
+      const retained = (sample: HistorySample) => sample.checked_at_ms >= cutoff;
+      const extended = [...previous.samples, ...older.samples].filter(retained);
+      const head = current === previous ? [] : current.samples.filter(retained);
+      // a wider window may now contain rows above the old cursor.
+      if (current !== previous && (cutoff < previous.cutoff || !overlaps(head, extended))) {
+        state.selection = { ...current, samples: head, cutoff };
+      } else {
+        if (kind) known.kinds.set(current.id, kind);
+        const samples = mergeHistorySamples(head, extended);
+        state.selection = { ...current, kind: "paged", samples, cursor: older.next_cursor, cutoff };
+      }
+      page = undefined;
     } catch {
+      await live.beforeCommit(signal);
       if (signal.aborted) return;
-      page = "failed";
+      page = { from: previous };
     }
     updateView();
   }
@@ -222,23 +326,35 @@ export function initChecks(doc: Document = document, fetchFn: FetchPage = fetch)
 
   const live = startLive(doc, fetchFn, {
     popstate: onPopState,
+    tick(_state, _now, refreshing) {
+      if (loading.isConnected && !refreshing) loading.replaceWith(retry);
+    },
     unauthorized() {
+      groups.recent.clear();
       known = createBindings();
       cancelPage();
-      main.replaceChildren(<h1>Checks</h1>);
+      main.replaceChildren();
     },
-    async update(load, signal) {
-      const target = state.selection.id;
-      const path = `/api/v1/checks/${encodeURIComponent(target)}`;
-      const [status, detail, history] = await Promise.all([
-        load("/api/v1/status?view=summary", isStatus),
-        target ? load(path, (body): body is CheckDetail => isDetail(body) && body.id === target, 404) : null,
-        target ? load(path + "/history?limit=100", historyFor(target), 404) : null,
-      ]);
+    suspend: () => groups.recent.suspend(),
+    async update(load, signal, beforeCommit, background) {
+      if (retry.isConnected) retry.replaceWith(loading);
+      const issued = state.selection;
+      const target = issued.id;
+      const [status, detail, history] = await readChecks(load, target);
+      await beforeCommit(signal);
       signal.throwIfAborted();
       const next = prepareBindings(known, status.checks);
       if (detail && history) {
         bindDetail(next, status.checks, detail);
+        const rule = detail.alert_policy;
+        let timing: ContactTiming | undefined;
+        if (rule && "agent" in rule) {
+          const bound = next.targets.get(detail.id);
+          const agent = status.agents.find((item) => item.name === rule.agent);
+          if (!agent || (bound && bound !== rule.agent)) throw new Error("Invalid agent");
+          next.targets.set(detail.id, rule.agent);
+          timing = { captured_at_ms: status.captured_at_ms, last_contact_ms: agent.last_contact_ms };
+        }
         const current = state.selection;
         const kind = checkReports(detail, next.kindFor(detail.id), [
           detail.latest,
@@ -246,12 +362,23 @@ export function initChecks(doc: Document = document, fetchFn: FetchPage = fetch)
           ...evidence(current),
         ]);
         if (kind) next.kinds.set(detail.id, kind);
-        state.selection = refreshSelection(current, detail, history);
+        // several polls can pass while a page stalls. compare with the snapshot that issued it.
+        const from = page?.from;
+        const { next_cursor, retained_since_ms } = history;
+        if (
+          from &&
+          (!next_cursor ||
+            retained_since_ms < from.cutoff ||
+            (next_cursor !== from.cursor && !overlaps(history.samples, from.samples, retained_since_ms)))
+        )
+          cancelPage();
+        state.selection = refreshSelection(issued, current, detail, history, timing);
       } else if (target) {
-        // a partial miss can be a race between snapshots. only drop a confirmed removal.
+        // A partial miss can be a race between snapshots. Only drop a confirmed removal.
         if (detail || history || next.sources.has(target)) throw new Error("Inconsistent check removal");
         setFilter(doc, "check", "");
         cancelPage();
+        limit = 0;
         state.selection = { kind: "pending", id: "" };
         if (detailHost.contains(doc.activeElement) || doc.activeElement?.hasAttribute("data-find-check"))
           doc.getElementById("check-search")?.focus();
@@ -260,6 +387,7 @@ export function initChecks(doc: Document = document, fetchFn: FetchPage = fetch)
       commitBindings(known, next);
       state.server = status.server;
       state.checks = status.checks;
+      groups.recent.update(background(), known, beforeCommit);
       updateView();
     },
   });
@@ -268,6 +396,7 @@ export function initChecks(doc: Document = document, fetchFn: FetchPage = fetch)
     refresh: live.refresh,
     destroy() {
       destroyed = true;
+      groups.recent.clear();
       known = createBindings();
       cancelPage();
       live.destroy();
@@ -275,4 +404,4 @@ export function initChecks(doc: Document = document, fetchFn: FetchPage = fetch)
   };
 }
 
-if (typeof document !== "undefined") initChecks();
+startAfterPress(initChecks);

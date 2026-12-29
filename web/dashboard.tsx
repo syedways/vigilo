@@ -1,10 +1,13 @@
 /** @jsxRuntime classic */
 /** @jsx h */
+import { rowToggle } from "./controls";
 import { rememberView } from "./selection";
-import { localTime, localizeTimes, relative } from "./time";
-import { type Incident, isIncidents, incidentTitle, overviewSources } from "./incident";
-import { inventory, type Inventory } from "./inventory";
-import { type FetchPage, startLive } from "./live";
+import { countLabel, pageTitle } from "./shell";
+import { absolute, localizeTimes, relative } from "./time";
+import { type Incident, OVERVIEW_INCIDENT_LIMIT, isIncidents, incidentTitle, overviewSources } from "./incident";
+import { inventory } from "./inventory";
+import { readSummary } from "./check-api";
+import { startAfterPress, startLive } from "./live";
 import { type Child, h } from "./dom";
 import {
   attemptOutcomeLabel,
@@ -17,18 +20,19 @@ import {
   storageTone,
 } from "./readiness";
 import {
-  checkGroup,
+  type Inventory,
+  checkCounts,
   agentCounts,
   type AgentInfo,
+  type ResourceSummary,
   createBindings,
   commitBindings,
   prepareBindings,
   formatUptime,
-  isStatus,
   reasonLabel,
   type Tone,
 } from "./model";
-import { type UptimeClock, currentUptimeMs, freezeUptimeClock, syncUptimeClock } from "./connection";
+import { type FetchPage, type UptimeClock, currentUptimeMs, freezeUptimeClock, syncUptimeClock } from "./connection";
 
 function pill(text: string, tone?: Tone) {
   return tone ? (
@@ -139,10 +143,9 @@ export function initDashboard(doc: Document = document, fetchFn: FetchPage = fet
   const monitorBody = <div data-owner="monitor" />;
   const monitorDetails = doc.createElement("details");
   monitorDetails.append(monitorSummary, monitorBody);
-  const monitorSection = main.querySelector<HTMLElement>("[data-vigilo-monitor]") ?? (
-    <section data-vigilo-monitor="" aria-label="Monitor diagnostics" />
-  );
-  monitorSection.addEventListener("click", (event) => {
+  // Only administrators receive monitor diagnostics in the initial page.
+  const monitorSection = main.querySelector<HTMLElement>("[data-vigilo-monitor]");
+  monitorSection?.addEventListener("click", (event) => {
     if (event.target instanceof Element && event.target.closest("#monitor-summary")) monitorToggled = true;
   });
 
@@ -166,13 +169,39 @@ export function initDashboard(doc: Document = document, fetchFn: FetchPage = fet
       {agentNotes}
     </a>
   );
+  const coverage = <strong />;
+  const peaks = <span />;
+  const resources = (
+    <a href="/resources" hidden>
+      <span>Current resources</span>
+      {coverage}
+      {peaks}
+    </a>
+  );
+  function updateResources(summary?: ResourceSummary) {
+    if (!summary && doc.activeElement === resources) focusInventory();
+    resources.toggleAttribute("hidden", !summary);
+    if (!summary) return;
+    const { current, total, highest_load_1m: load, least_free_percent: free, largest_cgroup_bytes: memory } = summary;
+    coverage.textContent = `${current} / ${total}`;
+    coverage.dataset.tone = current < total ? "warn" : "ok";
+    peaks.textContent =
+      [
+        load !== null && `Peak 1m load ${load.toFixed(2)}`,
+        free !== null && `Least space ${free.toFixed(1)}% free`,
+        memory !== null && `Largest cgroup ${(memory / 1048576).toFixed(1)} MiB`,
+      ]
+        .filter(Boolean)
+        .join(" · ") || "Compare readings";
+  }
   const health = doc.createElement("progress");
   health.setAttribute("aria-label", "Healthy checks");
   const uptimeEl = <span />;
-  const started = <span />;
+  const started = <div />;
+  let startMs: number | undefined;
 
   const overview = (
-    <div class="overview">
+    <div class="stack">
       <div class="metrics">
         <div>
           <a href="/checks?status=up">Healthy checks</a>
@@ -185,26 +214,33 @@ export function initDashboard(doc: Document = document, fetchFn: FetchPage = fet
           {incidentsCount}
         </a>
         {agentsEl}
+        {resources}
       </div>
-      <section class="open-incidents">
+      <section class="open-incidents panel">
         <h2 id="open-incidents">Latest open incidents</h2>
         {incidentsHost}
       </section>
       {groups.toolbar}
       {groups.host}
-      <div class="server-meta">
+      <div class="server-meta text-[.82rem]">
         <span>Server uptime {uptimeEl}</span>
         {started}
       </div>
     </div>
   );
 
+  const focusInventory = () => {
+    const search = doc.getElementById("check-search");
+    (!search || search.closest("[hidden]") ? main : search).focus();
+  };
+
   const updateMonitor = (next: Readiness | null) => {
+    if (!monitorSection) return;
     if (!next) {
       renderedReadiness = "";
       renderedMonitorSummary = "";
       if (monitorSection.contains(doc.activeElement)) {
-        (doc.getElementById("check-search") ?? main).focus();
+        focusInventory();
       }
       monitorSection.remove();
       return;
@@ -231,9 +267,10 @@ export function initDashboard(doc: Document = document, fetchFn: FetchPage = fet
     if (renderedMonitorSummary !== nextSummary || !monitorSummary.childNodes.length) {
       renderedMonitorSummary = nextSummary;
       monitorSummary.replaceChildren(
-        <span class="monitor-heading">
+        <span class="monitor-heading min-w-0">
           <span>Monitor</span> {next.ready ? pill("Ready", "ok") : pill("Not ready", "bad")}
-          {next.dry_run && [" ", pill("Dry run", "warn")]} <span class="monitor-summary">{summaryText}</span>
+          {next.dry_run && [" ", pill("Dry run", "warn")]}{" "}
+          <span class="monitor-summary phone:basis-full">{summaryText}</span>
         </span>,
       );
     }
@@ -241,14 +278,17 @@ export function initDashboard(doc: Document = document, fetchFn: FetchPage = fet
     restore();
   };
 
-  function updateSummary(more: boolean) {
+  const updateSummary = (more: boolean) => {
     const { checks, agents, incidents } = state;
-    const healthy = checks.filter((c) => checkGroup(c) === "up").length;
-    const pending = checks.filter((c) => checkGroup(c) === "pending").length;
-    const stale = checks.filter((c) => c.stale).length;
-    const skipped = checks.filter((c) => c.latest?.outcome === "skipped").length;
-    const failed = checks.filter((c) => c.latest?.outcome === "down").length;
-    checkCount.textContent = checks.length ? `${healthy} / ${checks.length}` : "No checks";
+    pageTitle(doc, countLabel(checks.length, "check") + " · " + countLabel(agents.length, "agent"));
+    const { healthy, pending, stale, skipped, failed } = checkCounts(checks);
+    const checksCard = checkCount.parentElement!;
+    const metrics = checksCard.parentElement!;
+    const empty = !checks.length && !agents.length && !incidents.length && resources.hasAttribute("hidden");
+    if (!checks.length && (empty ? metrics : checksCard).contains(doc.activeElement)) main.focus();
+    checksCard.hidden = !checks.length;
+    metrics.hidden = empty;
+    checkCount.textContent = `${healthy} / ${checks.length}`;
     health.hidden = !checks.length;
     health.max = checks.length || 1;
     health.value = healthy;
@@ -256,14 +296,14 @@ export function initDashboard(doc: Document = document, fetchFn: FetchPage = fet
       .filter(Boolean)
       .join(", ");
     if ((doc.activeElement === issues && !issueText) || (doc.activeElement === pendingLink && !pending))
-      doc.getElementById("check-search")?.focus();
+      focusInventory();
     issues.toggleAttribute("hidden", !issueText);
     issues.textContent = issueText;
     checkNotes.toggleAttribute("hidden", !issueText && !pending);
     pendingLink.toggleAttribute("hidden", !pending);
     pendingLink.textContent = pending ? pending + " pending" : "";
     incidentsCount.textContent = more ? "More than " + incidents.length : String(incidents.length);
-    incidentsCount.dataset.tone = incidents.length ? "bad" : "ok";
+    incidentsCount.dataset.tone = incidents.length ? "bad" : checks.length ? "ok" : "";
     const { online, offline, never_seen: never } = agentCounts(agents);
     onlineCount.textContent = `${online} / ${agents.length}`;
     agentNotes.textContent = [offline && offline + " offline", never && never + " never seen"]
@@ -271,24 +311,30 @@ export function initDashboard(doc: Document = document, fetchFn: FetchPage = fet
       .join(", ");
     agentNotes.toggleAttribute("hidden", !offline && !never);
     onlineCount.dataset.tone = offline || never ? "warn" : "ok";
-  }
+  };
   let renderedIncidents = "";
   function renderIncidents() {
     const next = JSON.stringify(state.incidents);
     if (renderedIncidents === next) return;
     renderedIncidents = next;
-    const restore = rememberView(incidentsHost);
+    const restore = rememberView(incidentsHost, groups.toolbar.hasAttribute("hidden") ? "main" : undefined);
     incidentsHost.replaceChildren(
       ...state.incidents.map((item) => (
-        <article class="event history-header" data-owner={"open:" + item.id}>
+        <article class="event incident-row" data-owner={"open:" + item.id}>
           <a data-focus={item.id} href={`/incidents?incident=${item.id}`}>
             {incidentTitle(item)}
           </a>
-          <strong data-owner={"evidence:" + item.id + ":" + item.last_evidence_at_ms}>
-            {reasonLabel(item.reason)}
+          <strong data-http={item.status_code} data-owner={"evidence:" + item.id + ":" + item.last_evidence_at_ms}>
+            <span>{reasonLabel(item.reason)}</span>
             {item.status_code && " HTTP " + item.status_code}
           </strong>
-          <div>Opened {relative(item.opened_at_ms, "opened-" + item.id)}</div>
+          <div class="card-label">
+            <div>Opened {relative(item.opened_at_ms, "opened-" + item.id)}</div>
+          </div>
+          <small>
+            Check {item.check_id} · Source {item.source}
+          </small>
+          <button {...rowToggle(String(item.id), incidentTitle(item))} />
         </article>
       )),
     );
@@ -301,12 +347,15 @@ export function initDashboard(doc: Document = document, fetchFn: FetchPage = fet
       (!state.incidents.length && section.contains(doc.activeElement)) ||
       (!state.agents.length && doc.activeElement === agentsEl)
     )
-      doc.getElementById("check-search")?.focus();
+      focusInventory();
     section.hidden = !state.incidents.length;
     renderIncidents();
     footerMeta?.remove();
-    if (state.server) {
-      started.textContent = "Started " + localTime(state.server.started_at_ms);
+    if (state.server && startMs !== state.server.started_at_ms) {
+      startMs = state.server.started_at_ms;
+      const restore = rememberView(started);
+      started.replaceChildren("Started ", absolute(startMs, "server-started"));
+      restore();
     }
     agentsEl.toggleAttribute("hidden", !state.agents.length);
     updateSummary(more);
@@ -317,12 +366,14 @@ export function initDashboard(doc: Document = document, fetchFn: FetchPage = fet
     popstate() {
       if (groups.restoreFilters() && overview.isConnected) groups.render();
     },
-    tick(eff, nowMs) {
+    tick(eff) {
       if (!uptimeClock) return;
+      const nowMs = performance.now();
       if (eff !== "live") uptimeClock = freezeUptimeClock(uptimeClock, nowMs);
       uptimeEl.textContent = formatUptime(currentUptimeMs(uptimeClock, eff, nowMs));
     },
     unauthorized() {
+      groups.recent.clear();
       known = createBindings();
       renderedIncidents = "";
       renderedReadiness = "";
@@ -332,14 +383,22 @@ export function initDashboard(doc: Document = document, fetchFn: FetchPage = fet
       state.agents = [];
       main.replaceChildren();
     },
-    async update(load, signal) {
+    suspend: () => groups.recent.suspend(),
+    async update(load, signal, beforeCommit, background) {
       const [statusRes, firingRes, readinessRes] = await Promise.allSettled([
-        load("/api/v1/status?view=summary", isStatus),
-        load("/api/v1/incidents?state=firing&limit=3", isIncidents),
-        load("/api/v1/readiness", isReadiness, 403),
+        readSummary(load),
+        load(`/api/v1/incidents?state=firing&limit=${OVERVIEW_INCIDENT_LIMIT}`, isIncidents),
+        monitorSection
+          ? load("/api/v1/readiness", isReadiness, 403).then((result) => {
+              // losing access takes effect even if another request never settles.
+              if (!result && !signal.aborted) updateMonitor(null);
+              return result;
+            })
+          : null,
       ]);
+      await beforeCommit(signal);
       signal.throwIfAborted();
-      if (readinessRes.status === "fulfilled") updateMonitor(readinessRes.value);
+      if (readinessRes.status === "fulfilled" && readinessRes.value) updateMonitor(readinessRes.value);
       if (statusRes.status === "rejected") throw statusRes.reason;
       if (firingRes.status === "rejected") throw firingRes.reason;
       const status = statusRes.value;
@@ -349,13 +408,15 @@ export function initDashboard(doc: Document = document, fetchFn: FetchPage = fet
       commitBindings(known, next);
       state.incidents = firing.incidents;
       state.server = status.server;
-      uptimeClock = syncUptimeClock(uptimeClock, status.server, Date.now());
+      uptimeClock = syncUptimeClock(uptimeClock, status.server, performance.now());
       state.checks = status.checks;
       state.agents = status.agents;
+      groups.recent.update(background(), known, beforeCommit);
+      updateResources(status.resources);
       updateView(Boolean(firing.next_cursor));
-      if (readinessRes.status === "rejected") throw readinessRes.reason;
+      if (readinessRes.status === "rejected") return "partial";
     },
   });
 }
 
-if (typeof document !== "undefined") initDashboard();
+startAfterPress(initDashboard);

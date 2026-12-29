@@ -9,6 +9,7 @@ import "go:strconv"
 import "go:strings"
 import "go:time"
 
+import "agent"
 import "ascii"
 import "secret"
 import "storage"
@@ -58,11 +59,15 @@ pub fn parse_read_scopes(
   Ok(scopes)
 }
 
-pub struct ReaderConfig {
+pub struct TokenRegistration {
   pub primary: secret.Source,
   pub previous: Option<secret.Source>,
-  pub scopes: Slice<ReadScope>,
   pub revoked: bool,
+}
+
+pub struct ReaderConfig {
+  pub tokens: TokenRegistration,
+  pub scopes: Slice<ReadScope>,
 }
 
 pub struct IncidentSettings {
@@ -83,12 +88,24 @@ pub struct IncidentSpec {
   pub reminder_interval: Option<string>,
 }
 
+pub struct CheckSelection {
+  pub checks: Slice<string>,
+  pub groups: Slice<string>,
+}
+
+impl CheckSelection {
+  fn matches(self, check_id: string, group: Option<string>) -> bool {
+    if self.checks.is_empty() && self.groups.is_empty() { return true }
+    if self.checks.contains(check_id) { return true }
+    group.map_or(false, |name| self.groups.contains(name))
+  }
+}
+
 pub struct Silence {
   pub id: string,
   pub starts_at_ms: Option<int64>,
   pub ends_at_ms: int64,
-  pub checks: Slice<string>,
-  pub groups: Slice<string>,
+  pub selection: CheckSelection,
   pub reason: Option<string>,
 }
 
@@ -101,12 +118,6 @@ pub struct SilenceSpec {
 }
 
 impl Silence {
-  pub fn matches(self, check_id: string, group: Option<string>) -> bool {
-    if self.checks.is_empty() && self.groups.is_empty() { return true }
-    if self.checks.contains(check_id) { return true }
-    group.map_or(false, |name| self.groups.contains(name))
-  }
-
   pub fn is_active(self, now_ms: int64) -> bool {
     let started = self.starts_at_ms.map_or(true, |start| now_ms >= start)
     started && now_ms < self.ends_at_ms
@@ -125,7 +136,8 @@ pub fn matching_silence(
 ) -> Option<string> {
   silences
     .find(
-      |silence| silence.is_active(now_ms) && silence.matches(check_id, group),
+      |silence| silence.is_active(now_ms) &&
+      silence.selection.matches(check_id, group),
     )
     .map(|silence| silence.id)
 }
@@ -164,8 +176,7 @@ pub enum NotificationTarget {
 pub struct NotificationConfig {
   pub id: string,
   pub target: NotificationTarget,
-  pub checks: Slice<string>,
-  pub groups: Slice<string>,
+  pub selection: CheckSelection,
   pub events: Slice<storage.EventKind>,
   pub cooldown: time.Duration,
   pub timeout: time.Duration,
@@ -177,12 +188,6 @@ impl NotificationConfig {
       NotificationTarget.Ntfy { .. } => "ntfy",
       NotificationTarget.Webhook { .. } => "webhook",
     }
-  }
-
-  pub fn matches(self, check_id: string, group: Option<string>) -> bool {
-    if self.checks.is_empty() && self.groups.is_empty() { return true }
-    if self.checks.contains(check_id) { return true }
-    group.map_or(false, |name| self.groups.contains(name))
   }
 }
 
@@ -215,12 +220,6 @@ pub struct AutomationConfig {
   pub timeout: time.Duration,
 }
 
-impl AutomationConfig {
-  pub fn matches(self, check_id: string) -> bool {
-    self.checks.contains(check_id)
-  }
-}
-
 pub struct AutomationSpec {
   pub kind: Option<string>,
   pub checks: Option<Slice<string>>,
@@ -235,12 +234,6 @@ pub struct AgentRegistration {
   pub offline_after: time.Duration,
 }
 
-pub struct SourceConfig {
-  pub primary: secret.Source,
-  pub previous: Option<secret.Source>,
-  pub revoked: bool,
-}
-
 pub struct Config {
   pub listen: string,
   pub storage_path: string,
@@ -250,12 +243,14 @@ pub struct Config {
   pub startup_grace: time.Duration,
   pub max_concurrent_probes: int,
   pub readiness: ReadinessSettings,
+  // Reload compares defaults even when every check overrides them.
+  // Running checks use their own resolved incident policy.
   pub incidents: IncidentSettings,
   pub actions: ActionSettings,
   pub heartbeat: Option<Heartbeat>,
   pub readers: Map<string, ReaderConfig>,
   pub agents: Map<string, AgentRegistration>,
-  pub sources: Map<string, SourceConfig>,
+  pub sources: Map<string, TokenRegistration>,
   pub checks: Map<string, Check>,
   pub silences: Map<string, Silence>,
   pub notifications: Map<string, NotificationConfig>,
@@ -278,12 +273,14 @@ pub fn validate_reader(name: string) -> Result<(), error> {
 }
 
 pub enum ProbeKind {
+  Contact,
   Reported,
   Http,
   Tcp,
 }
 
 pub enum Probe {
+  Contact { name: string, silent_after: time.Duration },
   Reported { source: string, collector: string, deadlines: storage.Deadlines },
   Http { url: string, expected_status: Option<Slice<int>>, follow_redirects: bool },
   Tcp { address: string },
@@ -306,6 +303,7 @@ pub struct Guest {
 }
 
 pub struct Check {
+  pub alert: Option<Ref<storage.AlertPolicy>>,
   pub guest: Option<Ref<Guest>>,
   pub probe: Probe,
   pub name: string,
@@ -318,6 +316,8 @@ pub struct Check {
 }
 
 pub struct CheckSpec {
+  pub alert: Option<Ref<storage.AlertPolicy>>,
+  pub agent: Option<string>,
   pub collector: Option<string>,
   pub source: Option<string>,
   pub report_within: Option<string>,
@@ -332,14 +332,13 @@ pub struct CheckSpec {
   pub timeout: Option<string>,
   pub expected_status: Option<Slice<int>>,
   pub follow_redirects: Option<bool>,
-  pub failure_threshold: Option<int>,
-  pub recovery_threshold: Option<int>,
-  pub reminder_interval: Option<string>,
+  pub incident: IncidentSpec,
   pub depends_on: Option<Slice<string>>,
 }
 
 pub fn check_kind(check: Check) -> ProbeKind {
   match check.probe {
+    Probe.Contact { .. } => ProbeKind.Contact,
     Probe.Http { .. } => ProbeKind.Http,
     Probe.Reported { .. } => ProbeKind.Reported,
     Probe.Tcp { .. } => ProbeKind.Tcp,
@@ -348,6 +347,7 @@ pub fn check_kind(check: Check) -> ProbeKind {
 
 pub fn probe_kind_code(kind: ProbeKind) -> string {
   match kind {
+    ProbeKind.Contact => "agent",
     ProbeKind.Http => "http",
     ProbeKind.Reported => "reported",
     ProbeKind.Tcp => "tcp",
@@ -414,35 +414,21 @@ pub fn parse_check(
   let name = label(spec.name, "check name", MAX_NAME_BYTES)?.unwrap_or(id)
   let group = label(spec.group, "check group", MAX_GROUP_BYTES)?
   let link = parse_check_link(spec.link)?
-  let (probe, timeout) = if spec.kind == Some("reported") {
-    if id.length() > 128 {
-      return Err(errors.New("reported check IDs must be at most 128 bytes"))
-    }
-    (parse_reported(spec, interval)?, 0 as time.Duration)
-  } else {
-    if spec.collector.is_some() || spec.source.is_some() || spec.report_within.is_some() || spec.success_within.is_some() {
-      return Err(errors.New(
-        "only reported checks accept source, collector and freshness settings",
-      ))
-    }
-    let timeout_rule = DurationRule {
-      fallback: 5 * time.Second,
-      minimum: time.Millisecond,
-      ..,
-    }
-    let timeout = timeout_rule.parse(spec.timeout, "timeout")?
-    (parse_probe(spec)?, timeout)
+  if spec.kind == Some("reported") && id.length() > ascii.MAX_PROTOCOL_ID_BYTES {
+    return Err(errors.New(
+      f"reported check IDs must be at most {ascii.MAX_PROTOCOL_ID_BYTES} bytes",
+    ))
   }
-  let inc_spec = IncidentSpec {
-    failure_threshold: spec.failure_threshold,
-    recovery_threshold: spec.recovery_threshold,
-    reminder_interval: spec.reminder_interval,
-  }
-  let prefix = f"check {id} "
-  let incident = parse_incident_settings(inc_spec, prefix, defaults)?
+  let (probe, timeout) = parse_check_target(spec, interval)?
+  let incident = parse_incident_settings(
+    spec.incident,
+    f"check {id} ",
+    defaults,
+  )?
   let depends_on = parse_depends_on(id, spec.depends_on)?
   Ok(
     Check {
+      alert: spec.alert,
       probe,
       name,
       group,
@@ -481,6 +467,14 @@ fn label(
   let Some(text) = raw else {
     return Ok(None)
   }
+  Ok(Some(required_label(text, field, max_bytes)?))
+}
+
+fn required_label(
+  text: string,
+  field: string,
+  max_bytes: int,
+) -> Result<string, error> {
   let trimmed = strings.TrimSpace(text)
   if trimmed.is_empty() || strings.ContainsAny(text, "\r\n\0") {
     return Err(errors.New(
@@ -490,7 +484,7 @@ fn label(
   if trimmed.length() > max_bytes {
     return Err(errors.New(f"{field} must be at most {max_bytes} bytes"))
   }
-  Ok(Some(trimmed))
+  Ok(trimmed)
 }
 
 fn parse_check_link(raw: Option<string>) -> Result<Option<string>, error> {
@@ -561,21 +555,20 @@ impl DurationRule {
 fn parse_reported(
   spec: CheckSpec,
   interval: time.Duration,
+  success_ms: Option<int64>,
 ) -> Result<Probe, error> {
-  if spec.address.is_some() || spec.url.is_some() || spec.timeout.is_some() || spec.expected_status.is_some() || spec.follow_redirects.is_some() {
-    return Err(errors.New("reported checks do not accept probe settings"))
-  }
   let source = spec.source.ok_or_else(|| errors.New(
     "reported checks require a source",
   ))?
-  if spec.report_within.is_none() && spec.success_within.is_none() {
+  if spec.report_within.is_none() && spec.success_within.is_none() && success_ms.is_none() {
     return Err(errors.New(
       "reported checks require report_within or success_within",
     ))
   }
   if let Some(kind) = spec.collector {
-    let "file" | "systemd" | "mount" | "script" = kind else {
-      return Err(errors.New("expected collector systemd, file, mount or script"))
+    let local = ["file", "systemd", "mount", "script"]
+    if !local.contains(kind) && !agent.resource_collector(kind) {
+      return Err(errors.New("unknown reported collector"))
     }
     if spec.report_within.is_none() {
       return Err(errors.New("local checks require report_within"))
@@ -583,9 +576,13 @@ fn parse_reported(
   }
   let collector = spec.collector.unwrap_or("")
   let deadline = DurationRule { minimum: interval, .. }
+  let success = match success_ms {
+    Some(_) => success_ms,
+    None => deadline.optional_ms(spec.success_within, "success_within")?,
+  }
   let deadlines = storage.Deadlines {
     report_ms: deadline.optional_ms(spec.report_within, "report_within")?,
-    success_ms: deadline.optional_ms(spec.success_within, "success_within")?,
+    success_ms: success,
   }
   Ok(Probe.Reported { source, deadlines, collector })
 }
@@ -594,7 +591,7 @@ fn parse_probe(spec: CheckSpec) -> Result<Probe, error> {
   match spec.kind {
     Some("http") => parse_http_probe(spec),
     Some("tcp") => parse_tcp_probe(spec),
-    Some(_) => Err(errors.New("check kind must be http, tcp or reported")),
+    Some(_) => Err(errors.New("check kind must be http, tcp, reported or agent")),
     None => match (spec.url, spec.address) {
       (Some(_), None) => parse_http_probe(spec),
       (None, Some(_)) => parse_tcp_probe(spec),
@@ -709,11 +706,6 @@ fn is_loopback_ip(host: string) -> bool {
   netip
     .ParseAddr(host)
     .map_or(false, |ip| ip.Zone() == "" && ip.Unmap().IsLoopback())
-}
-
-pub fn validate_listen(address: string) -> Result<(), error> {
-  let _ = listen_host(address)?
-  Ok(())
 }
 
 fn listen_host(address: string) -> Result<string, error> {
@@ -858,7 +850,7 @@ pub fn link_guests(
       let Some(service) = checks.get(id) else {
         return Err(errors.New(f"unknown guest service {id} on check {runner}"))
       }
-      if check_kind(service) == ProbeKind.Reported || service.guest.is_some() {
+      if check_kind(service) == ProbeKind.Reported || check_kind(service) == ProbeKind.Contact || service.guest.is_some() {
         return Err(errors.New(
           f"guest service {id} must be an HTTP or TCP probe on a single guest",
         ))
@@ -945,12 +937,15 @@ pub fn parse_silence(
     },
     None => None,
   }
-  let check_ids = parse_target_checks(spec.checks, prefix, checks, false)?
-  let groups = parse_target_groups(spec.groups, "silence group", prefix)?
+  let selection = parse_selection(
+    spec.checks,
+    spec.groups,
+    checks,
+    prefix,
+    "silence group",
+  )?
   let reason = label(spec.reason, "silence reason", MAX_REASON_BYTES)?
-  Ok(
-    Silence { id, starts_at_ms, ends_at_ms, checks: check_ids, groups, reason },
-  )
+  Ok(Silence { id, starts_at_ms, ends_at_ms, selection, reason })
 }
 
 pub fn default_action_settings() -> ActionSettings {
@@ -1011,8 +1006,13 @@ pub fn parse_notification(
 ) -> Result<NotificationConfig, error> {
   if !valid_identity(id) { return Err(invalid_identity("notification IDs")) }
   let prefix = f"notification {id}"
-  let check_ids = parse_target_checks(spec.checks, prefix, checks, false)?
-  let groups = parse_target_groups(spec.groups, "notification group", prefix)?
+  let selection = parse_selection(
+    spec.checks,
+    spec.groups,
+    checks,
+    prefix,
+    "notification group",
+  )?
   let events = parse_notification_events(id, spec.events)?
   let cooldown = parse_reminder_interval(
       spec.cooldown,
@@ -1027,17 +1027,7 @@ pub fn parse_notification(
     Some("webhook") => parse_webhook_target(id, spec)?,
     _ => return Err(errors.New(f"{prefix} kind must be ntfy or webhook")),
   }
-  Ok(
-    NotificationConfig {
-      id,
-      target,
-      checks: check_ids,
-      groups,
-      events,
-      cooldown,
-      timeout,
-    },
-  )
+  Ok(NotificationConfig { id, target, selection, events, cooldown, timeout })
 }
 
 pub fn parse_automation(
@@ -1052,7 +1042,13 @@ pub fn parse_automation(
   if kind != "http_get" {
     return Err(errors.New(f"{prefix} kind must be http_get"))
   }
-  let check_ids = parse_target_checks(spec.checks, prefix, checks, true)?
+  let Some(items) = spec.checks else {
+    return Err(errors.New(f"{prefix} requires checks"))
+  }
+  if items.is_empty() {
+    return Err(errors.New(f"{prefix} checks must not be empty"))
+  }
+  let check_ids = parse_target_checks(items, prefix, checks)?
   let Some(raw_url) = spec.url else {
     return Err(errors.New(f"{prefix} requires url"))
   }
@@ -1093,18 +1089,10 @@ impl ActionSettings {
 }
 
 fn parse_target_checks(
-  raw: Option<Slice<string>>,
+  items: Slice<string>,
   prefix: string,
   checks: Map<string, Check>,
-  required: bool,
 ) -> Result<Slice<string>, error> {
-  let Some(items) = raw else {
-    if required { return Err(errors.New(f"{prefix} requires checks")) }
-    return Ok([])
-  }
-  if required && items.is_empty() {
-    return Err(errors.New(f"{prefix} checks must not be empty"))
-  }
   for check_id in items {
     if !valid_identity(check_id) || checks.get(check_id).is_none() {
       return Err(errors.New(f"{prefix} references unknown check {check_id}"))
@@ -1113,22 +1101,21 @@ fn parse_target_checks(
   sort_unique(items, f"{prefix} checks")
 }
 
-fn parse_target_groups(
-  raw: Option<Slice<string>>,
-  label_field: string,
+fn parse_selection(
+  raw_checks: Option<Slice<string>>,
+  raw_groups: Option<Slice<string>>,
+  configured: Map<string, Check>,
   prefix: string,
-) -> Result<Slice<string>, error> {
-  let Some(items) = raw else {
-    return Ok([])
-  }
+  group_field: string,
+) -> Result<CheckSelection, error> {
+  let checks = parse_target_checks(raw_checks.unwrap_or([]), prefix, configured)?
   let mut trimmed = Slice.new<string>()
-  for item in items {
-    let Some(name) = label(Some(item), label_field, MAX_GROUP_BYTES)? else {
-      continue
-    }
+  for item in raw_groups.unwrap_or([]) {
+    let name = required_label(item, group_field, MAX_GROUP_BYTES)?
     trimmed = trimmed.append(name)
   }
-  sort_unique(trimmed, f"{prefix} groups")
+  let groups = sort_unique(trimmed, f"{prefix} groups")?
+  Ok(CheckSelection { checks, groups })
 }
 
 fn parse_notification_events(

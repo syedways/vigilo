@@ -34,7 +34,7 @@ interval gives 30 seconds.
 | Field | What to investigate |
 | --- | --- |
 | `storage` | A failed write reports `failed`. An old successful sample becomes `stale` after the grace period. Check write permissions, free space and competing writers. |
-| `overdue_probes` | HTTP or TCP probes missed their next result. A recorded failure still counts as progress. |
+| `overdue_probes` | An HTTP, TCP or [agent contact check](/reference/server/#job-age-and-agent-silence) missed its next result. A recorded failure still counts as progress. |
 | `evaluation_overdue` | The deadline evaluator hasn’t completed a successful pass within the grace period. |
 | `overdue_reports` | Deadlines still awaiting processing beyond the grace period. A missing report that Vigilo has processed doesn’t affect readiness. |
 | `actions` | Backlog and last recorded notification attempt across all destinations. A delivery failure alone leaves the server ready. |

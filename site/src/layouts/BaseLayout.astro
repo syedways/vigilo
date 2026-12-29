@@ -5,8 +5,7 @@ import { getImage } from "astro:assets";
 import { overview } from "../components/dashboard";
 import day from "../assets/day.webp";
 import night from "../assets/night.webp";
-import bodyFont from "../assets/fonts/Inter_400Regular.woff2?url";
-import boldFont from "../assets/fonts/Inter_700Bold.woff2?url";
+import bodyFont from "../assets/fonts/Inter_Variable.woff2?url";
 import monoFont from "../assets/fonts/DMMono_400Regular.woff2?url";
 import titleFont from "../assets/fonts/DMSans_700Bold.woff2?url";
 import { ClientRouter } from "astro:transitions";
@@ -43,47 +42,74 @@ function agentUrl(path?: string | null) {
 }
 
 // Phones reuse the article banner on the homepage.
-const landscape = (width: number) =>
-  Promise.all([day, night].map(src => getImage({ src, width, format: "avif", quality: 48 })));
-const [dayBanner, nightBanner] = await landscape(640);
-const [dayHero, nightHero] = Astro.url.pathname === baseUrl ? await landscape(1600) : [];
-// Keep the full-size demo captures for the gallery.
-const [overviewLight, overviewDark, phoneLight, phoneDark] = dayHero ? await Promise.all([
-  overview.light.desktop, overview.dark.desktop, overview.light.phone, overview.dark.phone,
-].map(src => getImage({ src, format: "avif", quality: 60 }))) : [];
+const landscape = (width: number, quality = 58) =>
+  Promise.all([day, night].map(src => getImage({ src, width, format: "avif", quality })));
+const [dayBanner, nightBanner] = await landscape(720, 58);
+const [dayBanner2x, nightBanner2x] = await landscape(1440, 62);
+const isHome = Astro.url.pathname === baseUrl;
+const [dayHero, nightHero] = isHome ? await landscape(1600, 60) : [];
+const [dayHeroWide, nightHeroWide] = isHome ? await landscape(1920, 66) : [];
+// Keep full-size lossless 2x WebPs for 2x displays and gallery; emit compact 1x AVIFs for 1x previews.
+const [overviewLight, overviewDark, phoneLight, phoneDark] = isHome ? await Promise.all(([
+  [overview.light.desktop, 1152],
+  [overview.dark.desktop, 1152],
+  [overview.light.phone, 448],
+  [overview.dark.phone, 448],
+] as const).map(([src, width]) => getImage({ src, width: Math.min(src.width, width), format: "avif", quality: 72 }))) : [];
+const [overviewLight2x, overviewDark2x] = isHome
+  ? [overview.light.desktop, overview.dark.desktop]
+  : [];
+const [phoneLight2x, phoneDark2x] = isHome ? await Promise.all(([
+  overview.light.phone,
+  overview.dark.phone,
+] as const).map((src) =>
+  getImage({ src, width: Math.min(src.width, 740), format: "avif", quality: 72 })
+)) : [];
+const imgSet = (x1?: { src: string }, x2?: { src: string }) =>
+  x1 && x2 && x1.src !== x2.src ? `image-set(url(${x1.src}) 1x, url(${x2.src}) 2x)` : x1 && `url(${x1.src})`;
 ---
 
 <!doctype html>
 <html lang={lang} dir={dir} style={{
   "--lookout-day": `url(${dayBanner.src})`,
   "--lookout-night": `url(${nightBanner.src})`,
-  "--hero-day": dayHero && `url(${dayHero.src})`,
-  "--hero-night": nightHero && `url(${nightHero.src})`,
-  "--overview-light": overviewLight && `url(${overviewLight.src})`,
-  "--overview-dark": overviewDark && `url(${overviewDark.src})`,
-  "--phone-light": phoneLight && `url(${phoneLight.src})`,
-  "--phone-dark": phoneDark && `url(${phoneDark.src})`,
+  "--lookout-day-hi": imgSet(dayBanner, dayBanner2x),
+  "--lookout-night-hi": imgSet(nightBanner, nightBanner2x),
+  "--hero-day": imgSet(dayHero, dayHeroWide),
+  "--hero-night": imgSet(nightHero, nightHeroWide),
+  "--hero-day-wide": dayHeroWide && `url(${dayHeroWide.src})`,
+  "--hero-night-wide": nightHeroWide && `url(${nightHeroWide.src})`,
+  "--overview-light": imgSet(overviewLight, overviewLight2x),
+  "--overview-dark": imgSet(overviewDark, overviewDark2x),
+  "--phone-light": imgSet(phoneLight, phoneLight2x),
+  "--phone-dark": imgSet(phoneDark, phoneDark2x),
 }}>
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <link rel="preload" href={bodyFont} as="font" type="font/woff2" crossorigin />
     <link rel="preload" href={titleFont} as="font" type="font/woff2" crossorigin />
-    {/* Compact headers hide the keyboard hint. The API uses bold Inter in its desktop rail. */}
+    {/* Compact headers hide the keyboard hint. */}
     <link rel="preload" href={monoFont} as="font" type="font/woff2" crossorigin
-      media={dayHero || showSidebar ? undefined : "(min-width: 40rem)"} />
-    {showSidebar && <link rel="preload" href={boldFont} as="font" type="font/woff2" crossorigin
-      media={collection === "api" ? "(min-width: 54.4375rem)" : undefined} />}
+      media={isHome || showSidebar ? undefined : "(min-width: 40rem)"} />
 
     <script is:inline
       data-light={collection && dayBanner.src}
       data-dark={collection && nightBanner.src}
-      data-light-wide={dayHero?.src}
-      data-dark-wide={nightHero?.src}
+      data-light-banner2x={collection && dayBanner2x.src}
+      data-dark-banner2x={collection && nightBanner2x.src}
+      data-light-hero={dayHero?.src}
+      data-dark-hero={nightHero?.src}
+      data-light-wide={dayHeroWide?.src}
+      data-dark-wide={nightHeroWide?.src}
       data-light-overview={overviewLight?.src}
       data-dark-overview={overviewDark?.src}
+      data-light-overview2x={overviewLight2x?.src}
+      data-dark-overview2x={overviewDark2x?.src}
       data-light-phone={phoneLight?.src}
       data-dark-phone={phoneDark?.src}
+      data-light-phone2x={phoneLight2x?.src}
+      data-dark-phone2x={phoneDark2x?.src}
     >
       (() => {
         const KEY = "ui-mode";
@@ -125,12 +151,20 @@ const [overviewLight, overviewDark, phoneLight, phoneDark] = dayHero ? await Pro
 
         applyTheme();
 
-        // Preload only the visible artwork. The saved theme can override the OS.
+        // Preload only the visible artwork matching the active viewport and density.
         const art = document.currentScript.dataset;
         const theme = document.documentElement.style.colorScheme;
-        const wide = art[theme + "Wide"];
-        const banner = wide && matchMedia("(min-width: 50rem)").matches ? wide : art[theme];
-        const demo = wide && art[theme + (matchMedia("(max-width: 40rem)").matches ? "Phone" : "Overview")];
+        const hi = window.devicePixelRatio > 1;
+        const isDesktopHero = art[theme + "Hero"] && matchMedia("(min-width: 50rem)").matches;
+        const isWideHero = art[theme + "Wide"] && matchMedia("(min-width: 100rem)").matches;
+        const isDesktopBanner = matchMedia("(min-width: 40.6875rem)").matches;
+        const banner = isWideHero
+          ? art[theme + "Wide"]
+          : isDesktopHero
+            ? (hi ? art[theme + "Wide"] : art[theme + "Hero"])
+            : (isDesktopBanner && hi ? art[theme + "Banner2x"] : art[theme]);
+        const demoKey = matchMedia("(max-width: 40rem)").matches ? "Phone" : "Overview";
+        const demo = art[theme + "Hero"] && art[theme + demoKey + (hi ? "2x" : "")];
         for (const src of [banner, demo]) {
           if (!src) continue;
           const link = document.createElement("link");
@@ -196,7 +230,7 @@ const [overviewLight, overviewDark, phoneLight, phoneDark] = dayHero ? await Pro
       headingAnchors();
     </script>
   </head>
-  <body class="min-h-screen bg-background text-foreground antialiased">
+  <body class="min-h-screen bg-background text-foreground">
     <a
       href="#main-content"
       class="sr-only focus:not-sr-only focus:absolute focus:start-2 focus:top-2 focus:z-100 focus:rounded-md focus:bg-primary focus:px-4 focus:py-2 focus:text-sm focus:font-medium focus:text-primary-foreground focus:no-underline focus-visible:outline-2 focus-visible:outline-ring focus-visible:outline-offset-2"
