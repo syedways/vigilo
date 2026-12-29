@@ -195,9 +195,18 @@ def wait_readiness(mode, arg=None):
     threshold = int(arg) if arg is not None else None
 
     first_evaluation = None
+    started_ms = time.time_ns() // 1_000_000
+    local_seen_ms = None
 
     def match_state():
-        nonlocal first_evaluation
+        nonlocal first_evaluation, local_seen_ms
+        # Storage can recover just before the old local probe deadline expires.
+        # Wait for a fresh result, then a readiness sample taken after we saw it.
+        if mode == "recovered" and local_seen_ms is None:
+            latest = api_get("/api/v1/checks/local")["latest"]
+            if latest and latest["checked_at_ms"] > started_ms:
+                local_seen_ms = time.time_ns() // 1_000_000
+            return None
         s = api_get("/api/v1/readiness")
         match mode:
             case "stalled":
@@ -210,7 +219,12 @@ def wait_readiness(mode, arg=None):
             case "stalled-next":
                 ok = (not s["ready"]) and s["sampled_at_ms"] > threshold
             case "recovered":
-                ok = s["ready"] and s["storage"] == "writable" and s["overdue_probes"] == []
+                ok = (
+                    s["sampled_at_ms"] > local_seen_ms
+                    and s["ready"]
+                    and s["storage"] == "writable"
+                    and s["overdue_probes"] == []
+                )
             case "blocked":
                 ok = (
                     (not s["ready"])

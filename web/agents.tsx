@@ -1,10 +1,13 @@
-/** @jsxRuntime automatic */
-/** @jsxImportSource preact */
-import { Table, Stamp, render as draw } from "./tables";
-import { rememberInventory } from "./inventory";
+/** @jsxRuntime classic */
+/** @jsx h */
+import { h } from "preact";
+import { countLabel, pageTitle } from "./shell";
+import { agentIcon, Icon, Table, Stamp, render as draw } from "./tables";
+import { rememberInventory } from "./row-focus";
 import { localizeTimes } from "./time";
-import { listFilters, mountPage } from "./controls";
-import { type FetchPage, startLive } from "./live";
+import { rowToggle, listFilters, mountPage } from "./controls";
+import { startAfterPress, startLive } from "./live";
+import type { FetchPage } from "./connection";
 import {
   type AgentFilter,
   type AgentInfo,
@@ -13,7 +16,7 @@ import {
   agentCounts,
   agentStatus,
   filterAgents,
-  isStatus,
+  isAgentList,
 } from "./model";
 
 export function initAgents(doc: Document = document, fetchFn: FetchPage = fetch) {
@@ -30,7 +33,7 @@ export function initAgents(doc: Document = document, fetchFn: FetchPage = fetch)
     doc.createElement("strong"),
   ]);
   const renderAgents = () => {
-    const { restore } = rememberInventory(doc, agentsHost, "#agent-search");
+    const { restore } = rememberInventory(agentsHost, "#agent-search");
     const filtered = filterAgents(agents, state.query, state.filter);
     const counts = agentCounts(agents);
     for (const [key, , count] of options) {
@@ -48,13 +51,17 @@ export function initAgents(doc: Document = document, fetchFn: FetchPage = fetch)
           data-version={agent.last_contact_ms && new Date(agent.last_contact_ms).toISOString()}
           hidden={hidden}
           tabIndex={-1}>
-          <th scope="row">{agent.name}</th>
-          <td>
+          <th scope="row" data-label="Agent" class="identity">
+            <span class="overflow-hidden text-ellipsis">{agent.name}</span>
+            <Icon path={agentIcon} />
+            <button {...rowToggle(agent.name, agent.name)} />
+          </th>
+          <td data-label="Status">
             <span class="pill" data-tone={status.tone}>
               {status.label}
             </span>
           </td>
-          <td>
+          <td data-label="Last contact">
             <Stamp ms={agent.last_contact_ms} />
           </td>
         </tr>
@@ -94,24 +101,25 @@ export function initAgents(doc: Document = document, fetchFn: FetchPage = fetch)
   let mounted = false;
   return startLive(doc, fetchFn, {
     popstate,
-    async update(load, signal) {
-      const status = await load("/api/v1/status?view=summary", isStatus);
+    async update(load, signal, beforeCommit) {
+      const list = await load("/api/v1/agents", isAgentList);
+      await beforeCommit(signal);
       signal.throwIfAborted();
-      const previous = !mounted && rememberInventory(doc, main, "#agent-search");
+      const previous = !mounted && rememberInventory(main, "#agent-search");
       if (!mounted) {
         mountPage(main, toolbar, agentsHost);
         mounted = true;
       }
-      agents = status.agents;
+      agents = list.agents;
+      pageTitle(doc, countLabel(agents.length, "agent") + " configured");
       renderAgents();
       if (previous) previous.restore();
     },
     unauthorized() {
       agents = [];
       main.replaceChildren();
-      draw(<h1>Agents</h1>, main);
     },
   });
 }
 
-if (typeof document !== "undefined") initAgents();
+startAfterPress(initAgents);

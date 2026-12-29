@@ -85,6 +85,30 @@ let
       };
     in
     map (a: a.message) (builtins.filter (a: !a.assertion) host.config.assertions);
+  managed = {
+    heartbeat.tokenFile = "/data/./heartbeat";
+    agents.host.tokenFile = "/data/agent%token";
+    readers.ops = {
+      tokenFile = "/data/reader";
+      previousTokenFile = "/data/reader-old";
+    };
+    sources.other = {
+      tokenFile = "/data/current";
+      previousTokenFile = "/data/previous";
+      revoked = true;
+    };
+    notifications.notice = {
+      kind = "webhook";
+      headerSecrets."X-Auth".file = "/data/auth";
+      querySecrets.token.file = "/data/query";
+    };
+  };
+  server =
+    (eval {
+      services.vigilo.server = managed // {
+        enable = true;
+      };
+    }).config.systemd.services.vigilo-server.serviceConfig;
   conflicts =
     checks: reporter:
     let
@@ -93,11 +117,9 @@ let
           inherit checks;
           reporters.nas = plan.reporters.nas // reporter;
           agent.settings.token_file = "/data/agent";
-          server.settings.admin.password_file = "/data/admin";
-          server.settings.notifications.notice.header_secrets.auth.value_file = "/data/header";
-          server.sources.other = {
-            tokenFile = "/data/current";
-            previousTokenFile = "/data/previous";
+          server = managed // {
+            settings.admin.password_file = "/data/admin";
+            settings.notifications.raw.header_secrets.auth.value_file = "/data/header";
           };
         };
       };
@@ -110,10 +132,14 @@ let
       )
     ) host.config.assertions;
   bound = plan.scripts.nas.ready;
-  timer =
+  scheduled =
     (eval {
       services.vigilo.checks.ready = bound;
-    }).config.systemd.timers.vigilo-check-ready.timerConfig;
+      services.vigilo.reporters = plan.reporters;
+    }).config.systemd;
+  timer = scheduled.timers.vigilo-check-ready.timerConfig;
+  check = scheduled.services.vigilo-check-ready;
+  delivery = scheduled.services.vigilo-deliver-nas.serviceConfig;
   rejects =
     id: cfg:
     let
@@ -124,6 +150,16 @@ let
     !(builtins.tryEval host.config.environment.etc."vigilo/checks/${id}".source.drvPath).success;
 in
 assert serverConflicts "-other" == [ ];
+assert lib.assertMsg (
+  server.LoadCredential == [
+    "vigilo-heartbeat-token:/data/./heartbeat"
+    "vigilo-agent-host:/data/agent%%token"
+    "vigilo-reader-primary-ops:/data/reader"
+    "vigilo-reader-previous-ops:/data/reader-old"
+    "vigilo-notif.notice.hdr.eeec55609384:/data/auth"
+    "vigilo-notif.notice.qry.3c469e9d6c58:/data/query"
+  ]
+) "Load active credentials in order, escape systemd paths and skip revoked sources";
 assert
   serverConflicts "-key" == map (
     section:
@@ -132,10 +168,20 @@ assert
 assert lib.assertMsg (
   timer.OnBootSec == bound.interval
   && timer.OnUnitInactiveSec == bound.interval
-  && timer.AccuracySec == "1s"
+  && timer.AccuracySec == "100ms"
   && timer.RandomizedDelaySec == "2s"
   && timer.FixedRandomDelay
-) "Scheduled checks must retain their configured interval and stable fleet jitter";
+) "Scheduled checks must preserve their interval and spread starts with stable jitter";
+assert lib.assertMsg (
+  check.onSuccess == [ plan.summary.nas.units.delivery.service ] && check.onFailure == check.onSuccess
+) "A completed script check must trigger its source's delivery service";
+assert lib.assertMsg (
+  delivery.User == "vigilo-r-047de0f543c7e359"
+  && delivery.Group == delivery.User
+  && delivery.StateDirectory == "vigilo-reports-nas"
+  && lib.hasInfix "--source nas --queue /var/lib/vigilo-reports-nas/queue.db" delivery.ExecStart
+  && builtins.elem "d /var/lib/vigilo-reports-nas 0700 ${delivery.User} ${delivery.Group} -" scheduled.tmpfiles.rules
+) "The reporter and script supervisor must agree on the queue and its owner";
 assert lib.assertMsg (
   !conflicts {
     local = {
@@ -156,13 +202,19 @@ assert lib.assertMsg (lib.all
     } { }
   )
   [
+    "/data/heartbeat"
+    "/data/agent%token"
+    "/data/reader"
+    "/data/reader-old"
     "/data/current"
     "/data/previous"
     "/data/admin"
     "/data/header"
     "/data/agent"
+    "/data/auth"
+    "/data/query"
   ]
-) "Local scripts must not read either server reporting credential";
+) "Local scripts must not read active, rotated or revoked credentials";
 assert lib.assertMsg (
   conflicts {
     a = bound;
@@ -178,6 +230,8 @@ assert lib.assertMsg (
 ) "Direct bindings cannot shadow another script or job";
 assert lib.assertMsg (
   rejects "../other" { script = "true"; }
+  && rejects "_name" { script = "true"; }
+  && rejects (lib.strings.replicate 65 "a") { script = "true"; }
   && rejects "both" {
     script = "true";
     command = [ "/bin/true" ];

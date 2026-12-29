@@ -9,9 +9,11 @@ import (
 	"maps"
 	"os"
 	"reflect"
+	"slices"
 	"strings"
 
 	"vigilo/agent"
+	"vigilo/ascii"
 	"vigilo/server"
 	"vigilo/storage"
 )
@@ -19,6 +21,14 @@ import (
 type object = map[string]any
 
 var schemas = object{}
+
+func wireValues[T interface{ AsStr() string }](variants []T) []string {
+	values := make([]string, len(variants))
+	for i, variant := range variants {
+		values[i] = variant.AsStr()
+	}
+	return values
+}
 
 // give each wire projection a stable name independent of Go type arguments
 func schemaName(t reflect.Type) string {
@@ -55,6 +65,8 @@ func schema(t reflect.Type) object {
 		return object{"type": "integer", "minimum": 0}
 	case reflect.Int64:
 		return object{"type": "integer", "format": "int64"}
+	case reflect.Float64:
+		return object{"type": "number", "format": "double"}
 	case reflect.Slice:
 		return object{"type": "array", "items": schema(t.Elem())}
 	case reflect.Struct:
@@ -65,6 +77,7 @@ func schema(t reflect.Type) object {
 				namedSchema("SystemdResult", reflect.TypeFor[agent.LocalResult[agent.UnitEvidence]]()),
 				namedSchema("FileResult", reflect.TypeFor[agent.LocalResult[agent.FilesystemEvidence]]()),
 				namedSchema("MountResult", reflect.TypeFor[agent.LocalResult[agent.FilesystemEvidence]]()),
+				namedSchema("ResourceResult", reflect.TypeFor[agent.LocalResult[agent.ResourceEvidence]]()),
 			}}
 		}
 		return namedSchema(schemaName(t), t)
@@ -81,7 +94,11 @@ func namedSchema(name string, t reflect.Type) object {
 	props := object{}
 	required := []string{}
 	schemas[name] = object{"type": "object", "properties": props, "additionalProperties": false}
-	for field := range t.Fields() {
+	for _, field := range reflect.VisibleFields(t) {
+		// history promotes the JSON fields of its embedded observation.
+		if field.Anonymous && field.Type == reflect.TypeFor[storage.Sample]() && field.Tag.Get("json") == "" {
+			continue
+		}
 		key, option, _ := strings.Cut(field.Tag.Get("json"), ",")
 		if key == "-" {
 			continue
@@ -141,18 +158,91 @@ func observation(outcome string, data object, reasons ...string) object {
 }
 
 func localSchema(name, collector string, variants ...object) {
+	outcomes := []string{"healthy", "unhealthy", "unavailable"}
 	constrain(name, "collector", object{"description": "Registered local collector.", "const": collector})
-	constrain(name, "outcome", object{"description": "The observed health or collector availability.", "enum": []string{"healthy", "unhealthy", "unavailable"}})
+	constrain(name, "outcome", object{"description": "The observed health or collector availability.", "enum": outcomes})
 	constrain(name, "reason", object{"description": "Collector-specific reason for the outcome."})
-	constrain(name, "evidence", object{"description": "Sanitized observations, or null when the collector is unavailable."})
+	constrain(name, "evidence", object{"description": "Check results, or `null` when the collector is unavailable."})
 	if collector == "script" {
 		properties := schemas[name].(object)["properties"].(object)
 		properties["evidence"] = object{"type": "null", "description": "Individual outputs remain on the source."}
-		schemas[name].(object)["oneOf"] = variants
-		return
+		reasons := map[string][]string{}
+		for _, result := range agent.ScriptResultVariants() {
+			outcome, reason := result.Status()
+			if !slices.Contains(outcomes, outcome) {
+				panic("unknown script outcome " + outcome)
+			}
+			reasons[outcome] = append(reasons[outcome], reason)
+		}
+		for _, outcome := range outcomes {
+			if len(reasons[outcome]) == 0 {
+				panic("missing script reasons for " + outcome)
+			}
+			variants = append(variants, observation(outcome, object{"type": "null"}, reasons[outcome]...))
+		}
+	} else {
+		variants = append(variants, observation("unavailable", object{"type": "null"}, wireValues(agent.UnavailableVariants())...))
 	}
-	schemas[name].(object)["oneOf"] = append(variants,
-		observation("unavailable", object{"type": "null"}, "query_failed", "invalid_evidence", "timeout"))
+	schemas[name].(object)["oneOf"] = variants
+}
+
+const identityPattern = "^[a-z0-9_-]+$"
+
+func jobSchema() {
+	constrain("JobResult", "outcome", object{"description": "Source-reported completion state.", "enum": []string{"success", "failure", "skipped"}})
+	constrain("JobResult", "stage", object{"description": "Short stage identifier.", "pattern": identityPattern, "maxLength": agent.MaxStageBytes})
+	constrain("JobResult", "exit_status", object{"description": "Numeric exit status when available."})
+	constrainValue("JobResult", "exit_status", object{"minimum": 0, "maximum": 255})
+	constrain("JobResult", "duration_ms", object{"description": "Elapsed job time in whole milliseconds when measured. Omit when unknown. Does not affect success or deadlines.", "minimum": 0, "maximum": agent.MaxJobDurationMs})
+}
+
+func alertSchema() {
+	constrain("CheckDetail", "job_timing", object{
+		"description": "Current deadlines and the success used to calculate job age. Only present for a named job age policy.",
+		"examples": []any{object{
+			"captured_at_ms": 1700000100000, "last_success_at_ms": 1700000000000,
+			"success_due_at_ms": 1700093600000, "report_due_at_ms": 1700000180000,
+		}},
+	})
+	constrain("JobTiming", "captured_at_ms", object{"description": "Later of the server clock and the last committed evaluation for this check, in Unix milliseconds."})
+	constrain("JobTiming", "last_success_at_ms", object{"description": "Success timestamp used for the current age deadline in Unix milliseconds, or `null` when none qualifies. A failure at the same timestamp disqualifies a success. This timestamp does not establish incident recovery."})
+	constrain("JobTiming", "success_due_at_ms", object{"description": "Success deadline in Unix milliseconds, based on registration when no success qualifies."})
+	constrain("JobTiming", "report_due_at_ms", object{"description": "Reporting deadline in Unix milliseconds, or `null` when not configured."})
+	constrain("CheckDetail", "alert_policy", object{"description": "The configured named alert rule. Omitted for checks without a named policy."})
+	constrain("AlertSettings", "name", object{"description": "The configured policy identifier.", "pattern": identityPattern, "maxLength": server.MaxNameBytes})
+	constrain("AlertSettings", "certificate_within_ms", object{"description": "Alert at or below this remaining verified TLS lifetime in milliseconds.", "minimum": 1000})
+	constrain("AlertSettings", "success_within_ms", object{"description": "Job success deadline in milliseconds. Independent of reporting freshness.", "minimum": 1000})
+	constrain("AlertSettings", "agent", object{"description": "Registered agent whose contact is sampled.", "pattern": identityPattern, "maxLength": agent.MaxNameBytes})
+	constrain("AlertSettings", "silent_after_ms", object{"description": "Maximum time since agent contact or initial registration, in milliseconds.", "minimum": 1000})
+	gauges := []string{"memory_current_bytes"}
+	scopes := []string{"systemd"}
+	for _, scope := range resourceCollectors {
+		seen := false
+		for _, name := range agent.ResourceFields(scope) {
+			if owner, ok := agent.GaugeCollector(name); ok && owner == scope {
+				gauges = append(gauges, name)
+				seen = true
+			}
+		}
+		if seen {
+			scopes = append(scopes, scope)
+		}
+	}
+	constrain("AlertSettings", "collector", object{"description": "Local collector that supplies the gauge.", "enum": scopes})
+	constrain("AlertSettings", "measurement", object{"description": "Gauge field in the collector's evidence. Thresholds use this field's raw units. For `read_only`, use 0 for writable or 1 for read-only.", "enum": gauges})
+	constrain("AlertSettings", "above", object{"description": "A higher value breaches the rule.", "minimum": -273150, "maximum": agent.MaxCounter})
+	constrain("AlertSettings", "below", object{"description": "A lower value breaches the rule.", "minimum": -273150, "maximum": agent.MaxCounter})
+	constrain("AlertSettings", "clear_at", object{"description": "Recovery starts when the measurement reaches or passes this value in the healthy direction.", "minimum": -273150, "maximum": agent.MaxCounter})
+	constrain("AlertSettings", "sustain_ms", object{"description": "Continuous observed breach required before counting failures, in milliseconds.", "minimum": 0})
+	var variants []object
+	for _, fields := range [][]string{
+		{"certificate_within_ms"}, {"success_within_ms"}, {"agent", "silent_after_ms"},
+		{"collector", "measurement", "above", "clear_at", "sustain_ms"},
+		{"collector", "measurement", "below", "clear_at", "sustain_ms"},
+	} {
+		variants = append(variants, object{"required": fields, "maxProperties": len(fields) + 1})
+	}
+	schemas["AlertSettings"].(object)["oneOf"] = variants
 }
 
 func filesystemSchemas() {
@@ -173,7 +263,62 @@ func filesystemSchemas() {
 		observation("unhealthy", at("access"), "not_writable"))
 }
 
+var resourceCollectors = []string{"host", "disk", "network", "filesystem", "temperature"}
+
+func resourceSchema() {
+	props := schemas["ResourceEvidence"].(object)["properties"].(object)
+	for key, field := range props {
+		switch key {
+		case "epoch":
+			maps.Copy(field.(object), object{"pattern": "^[0-9a-f]{32}$", "description": "Opaque boot and device identity. A change interrupts rate calculations."})
+		case "read_only":
+			field.(object)["description"] = "Whether the observed filesystem is mounted read-only."
+		case "temperature_millicelsius":
+			maps.Copy(field.(object), object{"minimum": -273150, "maximum": 1000000, "description": "Temperature in thousandths of a degree Celsius."})
+		case "memory_pressure_milli_percent":
+			maps.Copy(field.(object), object{"minimum": 0, "maximum": 100000, "description": "Ten-second average of Linux `some` memory pressure, in thousandths of a percent."})
+		default:
+			maps.Copy(field.(object), object{"minimum": 0, "maximum": agent.MaxCounter})
+		}
+	}
+	constrain("ResourceResult", "collector", object{"enum": resourceCollectors, "description": "Resource collector configured for this check."})
+	constrain("ResourceResult", "outcome", object{"enum": []string{"healthy", "unavailable"}})
+	constrain("ResourceResult", "reason", object{"description": "Whether the collector returned a measurement or why it failed."})
+	constrain("ResourceResult", "evidence", object{"description": "Readings for this resource, or `null` on collection failure."})
+	variants := []object{observation("unavailable", object{"type": "null"}, wireValues(agent.UnavailableVariants())...)}
+	for _, scope := range resourceCollectors {
+		fields := object{}
+		required := []string{}
+		for _, name := range agent.ResourceFields(scope) {
+			fields[name] = object{}
+			switch name {
+			case "memory_pressure_milli_percent", "total_inodes", "available_inodes", "quota_used_bytes", "quota_limit_bytes":
+			default:
+				required = append(required, name)
+			}
+		}
+		if scope == "host" || scope == "network" || scope == "disk" {
+			fields["epoch"] = object{}
+			required = append(required, "epoch")
+		}
+		shape := closedEvidence(fields, required...)
+		if scope == "filesystem" {
+			shape["dependentRequired"] = object{
+				"available_inodes":  []string{"total_inodes"},
+				"total_inodes":      []string{"available_inodes"},
+				"quota_limit_bytes": []string{"quota_used_bytes"},
+			}
+		}
+		variant := observation("healthy", shape, "measured")
+		variant["properties"].(object)["collector"] = object{"const": scope}
+		variants = append(variants, variant)
+	}
+	schemas["ResourceResult"].(object)["oneOf"] = variants
+}
+
 func systemdSchema() {
+	constrain("UnitEvidence", "epoch", object{"pattern": "^[0-9a-f]{32}$", "description": "Opaque boot identity for cumulative service CPU time."})
+	schemas["UnitEvidence"].(object)["dependentRequired"] = object{"epoch": []string{"cpu_usage_ms"}}
 	constrain("UnitEvidence", "cpu_usage_ms", object{"description": "Cumulative host CPU time for this service cgroup in whole milliseconds, when available.", "maximum": agent.MaxCounter})
 	constrain("UnitEvidence", "memory_current_bytes", object{"description": "Current host memory charged to the service cgroup in bytes, when available.", "maximum": agent.MaxCounter})
 	loaded := object{"const": "loaded"}
@@ -221,50 +366,100 @@ func content(description string, shape, example object) object {
 	return object{"description": description, "content": object{"application/json": object{"schema": shape, "example": example}}}
 }
 
+func describeMeasurements(identity object) {
+	for _, name := range []string{"ResourceInfo", "ResourceHistory"} {
+		constrain(name, "id", identity)
+		constrain(name, "id", object{"description": "Stable configured check ID."})
+		constrain(name, "source", object{"description": "Reporting host ID.", "pattern": identityPattern, "maxLength": ascii.MaxProtocolIdBytes})
+		constrain(name, "scope", object{"description": "Guest values measure the runner on the host. The service scope includes other systemd services and timers. Only loaded services can supply cgroup counters.", "enum": []string{"host", "disk", "network", "filesystem", "temperature", "guest", "service"}})
+	}
+	for _, name := range []string{"ResourceList", "ResourceHistory"} {
+		constrain(name, "captured_at_ms", object{"description": "Common end time in Unix milliseconds."})
+	}
+	constrain("ResourceList", "resources", object{"description": "Resources in ascending check ID order."})
+	constrain("ResourceInfo", "name", object{"description": "Current display name.", "minLength": 1})
+	constrain("ResourceInfo", "guest", object{"description": "Configured guest name on this host, or `null`."})
+	constrain("ResourceInfo", "services", object{"description": "Independent service check IDs linked to this guest.", "items": identity, "uniqueItems": true})
+	constrain("ResourceInfo", "observed_at_ms", object{"description": "Time of the current observation in Unix milliseconds, even when no measurement is available. The value is `null` if the observation is missing or later than `captured_at_ms`."})
+	constrain("ResourceInfo", "stale", object{"description": "True if no reading remains or its reporting deadline has passed. Moving the clock back doesn't make an overdue reading fresh again."})
+	constrain("ResourceInfo", "measurements", object{"description": "Values supported by the last observation. Unavailable values are omitted.", "maxItems": 9})
+	constrain("ResourceHistory", "start_at_ms", object{"description": "Exclusive start time in Unix milliseconds."})
+	constrain("ResourceHistory", "step_ms", object{"description": "Time spanned by one bucket in milliseconds.", "enum": []int{60000, 300000, 3600000}})
+	constrain("ResourceHistory", "observed_at_ms", object{"description": "Last observation per bucket in Unix milliseconds, oldest first. Each empty bucket has a `null` timestamp.", "minItems": 60, "maxItems": 288})
+	constrain("ResourceHistory", "series", object{"description": "Each series shares the bucket timestamps. Absent measurements have no usable values in this window.", "maxItems": 9})
+	for _, name := range []string{"Measurement", "ResourceSeries"} {
+		constrain(name, "metric", object{"description": "Stable measurement name.", "enum": []string{"cpu_usage_ms", "cpu_cores", "memory_current_bytes", "cpu_busy_ticks", "cpu_total_ticks", "cpu_utilization", "memory_total_bytes", "memory_available_bytes", "memory_pressure", "load_1m", "load_5m", "load_15m", "read_bytes", "write_bytes", "read_bytes_per_second", "write_bytes_per_second", "received_bytes", "transmitted_bytes", "received_bytes_per_second", "transmitted_bytes_per_second", "total_bytes", "available_bytes", "total_inodes", "available_inodes", "quota_used_bytes", "quota_limit_bytes", "read_only", "temperature"}})
+		constrain(name, "unit", object{"description": "Unit shared by every value. Boolean measurements use 1 for true and 0 for false.", "enum": []string{"milliseconds", "cores", "bytes", "ticks", "percent", "tasks", "bytes_per_second", "inodes", "boolean", "celsius"}})
+	}
+	constrain("Measurement", "value", object{"description": "Observed value or rate."})
+	constrain("ResourceSeries", "values", object{"description": "One value per bucket. A gap, reset, or missing sensor yields `null`.", "minItems": 60, "maxItems": 288})
+	constrain("ResourceSeries", "minimum", object{"description": "Minimum non-null bucket value."})
+	constrain("ResourceSeries", "maximum", object{"description": "Maximum non-null bucket value."})
+	constrain("ResourceSeries", "mean", object{"description": "Arithmetic mean of non-null bucket values."})
+	constrain("ResourceSeries", "count", object{"description": "Number of non-null bucket values.", "minimum": 1, "maximum": 288})
+}
+
 func document() object {
-	source := object{"id": "storage", "last_report_at_ms": nil, "checks": []object{{"id": "backup", "collector": nil, "latest": nil, "last_success_at_ms": nil, "report_due_at_ms": 1700028800000, "success_due_at_ms": nil, "missing": false, "stale": false}}}
+	source := object{"id": "storage", "last_report_at_ms": nil, "checks": []object{{"id": "backup", "collector": nil, "latest": nil, "processed_at_ms": 1700000000000, "last_success_at_ms": nil, "report_due_at_ms": 1700028800000, "success_due_at_ms": nil, "missing": false, "stale": false}}}
+	availability := object{"captured_at_ms": 1700000100000, "windows": []object{
+		{"days": 1, "up_ms": 0, "down_ms": 0, "unknown_ms": 86400000, "uptime_percent": nil},
+		{"days": 7, "up_ms": 0, "down_ms": 0, "unknown_ms": 604800000, "uptime_percent": nil},
+		{"days": 30, "up_ms": 0, "down_ms": 0, "unknown_ms": 2592000000, "uptime_percent": nil},
+	}}
 	actionCounts := storage.IncidentActionSummary{Sent: 1}
 	actionSummary := object{"incident_id": 1, "counts": actionCounts}
-	agent := object{"name": "web", "last_contact_ms": nil, "online": false}
+	agentExample := object{"name": "web", "last_contact_ms": nil, "online": false}
 	check := object{"id": "api", "name": "api", "kind": "http", "group": nil, "link": nil, "stale": false, "latest": nil}
-	sample := object{"source": "server", "checked_at_ms": 1700000090000, "duration_ms": 7, "outcome": "up", "result": nil, "reason": nil, "status_code": 200, "tls_expires_at_ms": nil, "detail": nil}
+	sample := object{"id": 42, "source": agent.ServerSource, "checked_at_ms": 1700000090000, "duration_ms": 7, "outcome": "up", "result": nil, "reason": nil, "status_code": 200, "tls_expires_at_ms": nil, "detail": nil}
 	serverInfo := object{"started_at_ms": 1700000000122, "uptime_ms": 90001, "startup_grace_ms": 0, "in_startup_grace": false}
-	incident := object{"id": 1, "check_id": "api", "check_name": "api", "source": "server", "state": "firing", "opened_at_ms": 1700000060000, "recovered_at_ms": nil, "last_success_at_ms": 1700000000000, "last_evidence_at_ms": 1700000090000, "consecutive_failures": 3, "consecutive_successes": 0, "reason": "unexpected_response", "status_code": 503, "detail": "unexpected HTTP status 503", "suppressed_by": nil, "silenced_by": nil, "next_reminder_at_ms": nil}
-	transition := object{"id": 2, "incident_id": 1, "check_id": "api", "source": "server", "from_state": "pending", "to_state": "firing", "occurred_at_ms": 1700000060000, "consecutive_failures": 3, "consecutive_successes": 0, "reason": "unexpected_response", "status_code": 503, "detail": "unexpected HTTP status 503", "suppressed_by": nil, "silenced_by": nil}
+	incident := object{"id": 1, "check_id": "api", "check_name": "api", "source": agent.ServerSource, "state": "firing", "opened_at_ms": 1700000060000, "recovered_at_ms": nil, "last_success_at_ms": 1700000000000, "last_evidence_at_ms": 1700000090000, "consecutive_failures": 3, "consecutive_successes": 0, "reason": "unexpected_response", "status_code": 503, "detail": "unexpected HTTP status 503", "suppressed_by": nil, "silenced_by": nil, "next_reminder_at_ms": nil}
+	transition := object{"id": 2, "incident_id": 1, "check_id": "api", "source": agent.ServerSource, "from_state": "pending", "to_state": "firing", "occurred_at_ms": 1700000060000, "consecutive_failures": 3, "consecutive_successes": 0, "reason": "unexpected_response", "status_code": 503, "detail": "unexpected HTTP status 503", "suppressed_by": nil, "silenced_by": nil}
 	checkIncident := object{"check_id": "api", "check_name": "api", "state": "firing", "incident_id": 1, "consecutive_failures": 3, "consecutive_successes": 0, "last_success_at_ms": 1700000000000, "last_transition_at_ms": 1700000060000, "last_evidence_at_ms": 1700000090000, "reason": "unexpected_response", "status_code": 503, "detail": "unexpected HTTP status 503", "suppressed_by": nil, "silenced_by": nil, "next_reminder_at_ms": nil}
 	silence := object{"id": "deploy", "starts_at_ms": 1700000000000, "ends_at_ms": 1700003600000, "checks": []string{"api"}, "groups": []string{}, "reason": "Planned maintenance", "active": true, "expired": false}
 	notification := object{"id": 1, "event_id": "incident:1:open:alerts", "incident_id": 1, "transition_id": 2, "check_id": "api", "check_name": "api", "destination": "alerts", "destination_kind": "ntfy", "event_kind": "open", "status": "sent", "suppression_reason": nil, "attempt_count": 1, "max_attempts": 5, "created_at_ms": 1700000060000, "next_attempt_at_ms": nil, "completed_at_ms": 1700000060045, "last_status_code": 200, "last_error": nil}
 	attempt := object{"id": 1, "notification_id": 1, "attempt_number": 1, "attempted_at_ms": 1700000060010, "duration_ms": 35, "outcome": "sent", "status_code": 200, "error_code": nil, "detail": nil}
 	automation := object{"id": 1, "event_id": "automation:1:wake", "incident_id": 1, "transition_id": 2, "check_id": "api", "check_name": "api", "automation": "wake", "kind": "http_get", "status": "succeeded", "suppression_reason": nil, "created_at_ms": 1700000060000, "attempted_at_ms": 1700000060005, "completed_at_ms": 1700000060020, "duration_ms": 15, "status_code": 200, "error_code": nil, "detail": nil}
 	actionHealth := object{"pending_notifications": 1, "pending_automations": 0, "last_attempt_at_ms": 1700000090000, "last_attempt_outcome": "retryable_error"}
+	resource := object{"id": "worker", "name": "Worker", "source": "host", "scope": "service", "guest": nil, "services": []string{}, "observed_at_ms": 1700000090000, "stale": false, "measurements": []object{{"metric": "memory_current_bytes", "unit": "bytes", "value": 4096}}}
+	times, memory := make([]any, 60), make([]any, 60)
+	times[59], memory[59] = resource["observed_at_ms"], 4096
 	operations := map[server.ReadTag]operation{
-		server.ReadServer: {"getServer", "Server", "Get server uptime",
-			"See when Vigilo started and how long it has been running. Uptime resets each time the server restarts. The dashboard shows both values in whole seconds.",
-			"Start time and uptime in milliseconds.", server.ServerInfo{}, serverInfo},
-		server.ReadReadiness: {"getReadiness", "Server", "Inspect monitor readiness",
-			"Requires admin credentials, even on loopback. Inspect storage writes, active probe scheduling, reported check evaluation and action delivery. A monitored outage or provider error alone does not affect readiness. For an unauthenticated pass or fail response use GET /readyz.",
-			"Current diagnostics, including when the monitor is unready.", server.Readiness{}, object{
+		server.ReadServer: {"getServer", "Server", "Get server status and uptime",
+			"See when Vigilo started, how long it has been running, and whether active probes are waiting for the startup grace period to end. Uptime resets on restart.",
+			"Server start time, uptime, and startup grace period.", server.ServerInfo{}, serverInfo},
+		server.ReadReadiness: {"getReadiness", "Server", "Get readiness diagnostics",
+			"Use admin credentials to see whether Vigilo can write to storage, run probes on schedule, and evaluate reported checks on time. You can also inspect pending actions. A monitored outage or a delivery error alone doesn't make the server unready. For a pass or fail response without authentication, use `GET /readyz`.",
+			"Server diagnostics, even when the server isn't ready.", server.Readiness{}, object{
 				"ready": false, "captured_at_ms": 1700000100000, "storage": "writable", "sampled_at_ms": 1700000099000,
 				"active_probes": 3, "overdue_probes": []string{"api"}, "last_evaluation_at_ms": 1700000099500, "evaluation_overdue": false,
 				"overdue_reports": 0, "dry_run": false, "actions": actionHealth,
 			}},
-		server.ReadStatus: {"getStatus", "Server", "Get status snapshot",
-			"Get server uptime, all configured checks, and all registered agents evaluated against a single timestamp for comparing monitors. Use `view=summary` to omit `result`, `detail` and `tls_expires_at_ms` from each latest observation.",
-			"Timestamped snapshot of server, check, and agent status.", server.StatusSnapshot[storage.Sample]{}, object{"captured_at_ms": 1700000090123, "server": serverInfo, "checks": []object{check}, "agents": []object{agent}}},
+		server.ReadStatus: {"getStatus", "Server", "Get a status snapshot",
+			"Compare server uptime, check results, and agent status at the same point in time. Use `view=summary` to omit `result`, `detail`, and `tls_expires_at_ms` from each check's latest result.",
+			"Timestamped snapshot of server, check, and agent status.", server.StatusSnapshot[storage.Sample]{}, object{"captured_at_ms": 1700000090123, "server": serverInfo, "checks": []object{check}, "agents": []object{agentExample}}},
 		server.ReadChecks: {"listChecks", "Checks", "List checks",
-			"See the latest result for each check. Vigilo lists checks by ID in ascending ASCII order. If no checks are configured, the list is empty.\n\nA pending check has no current observation and returns `null` for `latest`. Reported checks keep their current state independently of sample history.",
+			"See the latest result for each check. Vigilo lists checks by ID in ascending ASCII order. If no checks are configured, the list is empty.\n\nFor a pending check, `latest` is `null`. Reported checks keep their current state even after older results expire.",
 			"Configured checks and their latest results.", server.CheckList{}, object{"checks": []object{check}}},
 		server.ReadCheck: {"getCheck", "Checks", "Get a check",
-			"See the check settings and current observation. Vigilo keeps the target URL or address private.\n\nFor probes, `latest` is the newest retained sample. For reported checks, it can remain available after history expires or show a missed deadline despite newer deliveries. If the ID doesn’t match a configured check, Vigilo returns `404`.",
-			"Check settings and latest result.", server.CheckDetail{}, object{"id": "api", "name": "api", "kind": "http", "group": nil, "link": nil, "source": "server", "report_within_ms": nil, "success_within_ms": nil, "interval_ms": 30000, "timeout_ms": 5000, "expected_status": nil, "follow_redirects": false, "failure_threshold": 3, "recovery_threshold": 2, "reminder_interval_ms": nil, "depends_on": []string{}, "guest": nil, "stale": false, "latest": nil}},
+			"Review the check's settings and latest result. Vigilo keeps the target URL or address private.\n\nFor HTTP and TCP probes, `latest` is the newest retained sample and `availability` measures elapsed uptime over known monitored time in the past 24 hours, seven days, and 30 days. For agent contact checks, `availability` is `null`. For reported checks, `latest` can remain available after history expires or show a missed deadline despite newer deliveries. If the ID doesn't match a configured check, Vigilo returns `404`.",
+			"Check settings, latest result, and availability.", server.CheckDetail{}, object{"availability": availability, "alert_policy": object{"name": "renew", "certificate_within_ms": 1209600000}, "id": "api", "name": "api", "kind": "http", "group": nil, "link": nil, "source": agent.ServerSource, "report_within_ms": nil, "success_within_ms": nil, "interval_ms": 30000, "timeout_ms": 5000, "expected_status": nil, "follow_redirects": false, "failure_threshold": 3, "recovery_threshold": 2, "reminder_interval_ms": nil, "depends_on": []string{}, "guest": nil, "stale": false, "latest": nil}},
 		server.ReadHistory: {"getCheckHistory", "Checks", "Get check history",
-			fmt.Sprintf("Browse up to %d results per page. Vigilo shows the results it saved most recently first, even when two checks started at the same time.\n\nTo load older results, copy `next_cursor` into the `cursor` parameter for the same check. Stop when `next_cursor` is `null`. Refresh the first page to see new results. Older results may expire between requests.\n\nIf no results remain, `samples` is empty and `next_cursor` is `null`. An unknown check ID returns `404`.", storage.HistoryLimit),
-			"The check results for this page and a cursor to the next page.", server.HistoryPage{}, object{"samples": []object{sample}, "next_cursor": nil}},
-		server.ReadCheckIncident: {"getCheckIncident", "Incidents", "Get check incident state",
-			"See the current incident state machine status, consecutive counters, last success, and suppression details for a configured check.",
+			fmt.Sprintf("Browse up to %d results per page. Results appear in descending ID order, even when timestamps match.\n\nTo load older results, copy `next_cursor` into the `cursor` parameter for the same check. Stop when `next_cursor` is `null`. Refresh the first page to see new results. Older results may expire between requests. After a server upgrade, start again at the first page. A cursor from an older version may return `400`.\n\nIf no results remain, `samples` is empty and `next_cursor` is `null`. An unknown check ID returns `404`.", storage.HistoryLimit),
+			"Check results, the retention cutoff, and a cursor for older results.", server.HistoryPage{}, object{"samples": []object{sample}, "next_cursor": nil, "retained_since_ms": 1699395200000}},
+		server.ReadResources: {"listResources", "Resources", "List resources",
+			"Find resources by host and check ID. See the latest readings, how fresh they are, and which service checks belong to each guest.",
+			"Resources and their latest readings at the time of the request.", server.ResourceList{}, object{"captured_at_ms": 1700000100000, "resources": []object{resource}}},
+		server.ReadResourceHistory: {"getResourceHistory", "Resources", "Get resource history",
+			"Choose `1h` for 60 one-minute buckets, `24h` for 288 five-minute buckets, or `7d` for 168 hourly buckets. Each bucket uses its last observation. Vigilo calculates rates from consecutive observations within the reporting deadline and excludes gaps (`null`) from summary statistics.",
+			"Readings by time bucket and summary statistics for each measurement.", server.ResourceHistory{}, object{"id": "worker", "source": "host", "scope": "service", "start_at_ms": 1699996500000, "captured_at_ms": 1700000100000, "step_ms": 60000, "observed_at_ms": times, "series": []object{{"metric": "memory_current_bytes", "unit": "bytes", "values": memory, "count": 1, "minimum": 4096, "maximum": 4096, "mean": 4096}}}},
+		server.ReadIncidentExport: {"exportIncidents", "Incidents", "Export incident changes",
+			"Read transitions in ascending ID order, including recoveries and pending changes without an incident ID. Once the destination accepts the whole page, save `next_after` and pass it as `after` on the next request. An empty page keeps the same checkpoint.",
+			"Transitions following the supplied checkpoint.", server.IncidentExport{}, object{"transitions": []object{transition}, "next_after": 2}},
+		server.ReadCheckIncident: {"getCheckIncident", "Incidents", "Get incident state for a check",
+			"See the check's incident state, streaks of failures and successes, last success, and reasons for suppressing alerts. A late failure at the same time as a reported success can shorten the current success streak. Previously closed incidents keep the counts recorded at recovery.",
 			"Current incident state for the check.", server.CheckIncidentInfo{}, checkIncident},
 		server.ReadIncidents: {"listIncidents", "Incidents", "List incidents",
-			fmt.Sprintf("Browse up to %d incidents per page in descending ID order. Filter optionally by `state` or `check`.", storage.IncidentsLimit),
+			fmt.Sprintf("Browse up to %d incidents per page in descending ID order. Filter by `state` or `check`.", storage.IncidentsLimit),
 			"Incidents matching the request and a cursor to older incidents.", server.IncidentList{}, object{"incidents": []object{incident}, "next_cursor": nil}},
 		server.ReadIncident: {"getIncident", "Incidents", "Get an incident",
 			"Retrieve a single incident by numeric ID.",
@@ -273,45 +468,48 @@ func document() object {
 			fmt.Sprintf("Browse up to %d recorded state transitions for an incident in descending ID order.", storage.IncidentsLimit),
 			"State transitions for the incident and a cursor to older transitions.", server.TransitionPage{}, object{"transitions": []object{transition}, "next_cursor": nil}},
 		server.ReadSilences: {"listSilences", "Silences", "List maintenance silences",
-			"List configured maintenance silences in ascending ID order with active and expired evaluation.",
+			"See which maintenance silences are active, scheduled, or expired. Vigilo lists them in ascending ID order.",
 			"Configured maintenance silences.", server.SilenceList{}, object{"silences": []object{silence}}},
-		server.ReadActionSummaries: {"listActionSummaries", "Actions", "Count actions by incident",
-			"Requires the actions scope. Returns one row per requested incident ID in request order. IDs with no actions, including unknown IDs, have zero counts. In-flight automations count as pending. Omit incidents to read only the current dry-run setting.",
+		server.ReadActionSummaries: {"listActionSummaries", "Actions", "List action summaries",
+			"Get notification and automation counts for each incident in the order requested. IDs with no actions, including unknown IDs, have zero counts. Automations in progress count as pending. Omit `incidents` to see only the current dry-run setting.",
 			"Notification and automation counts.", server.ActionSummaryList{}, object{"dry_run": false, "summaries": []object{actionSummary}}},
 		server.ReadNotifications: {"listNotifications", "Actions", "List notifications",
-			fmt.Sprintf("Browse up to %d incident notifications per page in descending ID order. Filter optionally by `incident`, `check`, `destination`, or `status`.", storage.IncidentsLimit),
+			fmt.Sprintf("Browse up to %d incident notifications per page in descending ID order. Filter by `incident`, `check`, `destination`, or `status`.", storage.IncidentsLimit),
 			"Notifications matching the request and a cursor to older notifications.", server.NotificationList{}, object{"dry_run": false, "notifications": []object{notification}, "next_cursor": nil}},
 		server.ReadNotification: {"getNotification", "Actions", "Get a notification",
-			"Retrieve a single incident notification and its current notification status by numeric ID.",
-			"Notification record.", server.NotificationInfo{}, notification},
+			"Look up a notification by numeric ID to see its delivery status.",
+			"Notification details and delivery status.", server.NotificationInfo{}, notification},
 		server.ReadNotificationAttempts: {"listNotificationAttempts", "Actions", "List notification attempts",
-			fmt.Sprintf("Browse up to %d notification attempts for a notification in descending ID order.", storage.IncidentsLimit),
-			"Notification attempts for the notification and a cursor to older attempts.", server.NotificationAttemptList{}, object{"attempts": []object{attempt}, "next_cursor": nil}},
+			fmt.Sprintf("Browse up to %d delivery attempts for one notification per page in descending ID order.", storage.IncidentsLimit),
+			"The notification, its delivery attempts, and a cursor for older attempts.", server.NotificationAttemptList{}, object{"notification": notification, "attempts": []object{attempt}, "next_cursor": nil}},
 		server.ReadAutomations: {"listAutomations", "Actions", "List automation executions",
-			fmt.Sprintf("Browse up to %d failure-only automation executions per page in descending ID order. Filter optionally by `incident`, `check`, `automation`, or `status`.", storage.IncidentsLimit),
+			fmt.Sprintf("Automations run only when an incident opens. Browse up to %d executions per page in descending ID order. Filter by `incident`, `check`, `automation`, or `status`.", storage.IncidentsLimit),
 			"Automation executions matching the request and a cursor to older executions.", server.AutomationList{}, object{"automations": []object{automation}, "next_cursor": nil}},
 		server.ReadAutomation: {"getAutomation", "Actions", "Get an automation execution",
-			"Retrieve a single failure-only automation execution and its outcome by numeric ID.",
-			"Automation execution record.", server.AutomationInfo{}, automation},
+			"Look up an automation execution by numeric ID to see what happened when the incident opened.",
+			"Automation details and outcome.", server.AutomationInfo{}, automation},
 		server.ReadSources: {"listSources", "Sources", "List reporting sources",
-			"List registered sources and their expected checks, including sources that have never reported.",
+			"See the expected checks and last delivery for each registered source. The list includes sources that haven't reported yet.",
 			"Reporting status ordered by source ID.", server.SourceList{}, object{"sources": []object{source}}},
 		server.ReadSource: {"getSource", "Sources", "Get a reporting source",
-			"Inspect the latest observations and reporting deadlines for a source. Agent heartbeats are independent.",
-			"Expected checks and freshness.", server.SourceInfo{}, source},
+			"Review the latest results and deadlines for each expected check. Agent heartbeats update the agent's online status. They don't count as source reports or extend check deadlines.",
+			"Last delivery, expected checks, and reporting deadlines.", server.SourceInfo{}, source},
 		server.ReadAgents: {"listAgents", "Agents", "List agents",
-			"See which agents are online and when each one last reported. Vigilo lists all registered agents by name in ascending ASCII order, even those that haven’t reported yet. If no agents are registered, the list is empty.",
-			"Registered agents and their last contact times.", server.AgentList{}, object{"agents": []object{agent}}},
+			"See which agents are online and when each one last reported. Vigilo lists all registered agents by name in ascending ASCII order, even those that haven't reported yet. If no agents are registered, the list is empty.",
+			"Registered agents and their last contact times.", server.AgentList{}, object{"captured_at_ms": 1700000090123, "agents": []object{agentExample}}},
 		server.ReadAgent: {"getAgent", "Agents", "Get an agent",
-			"See when an agent last reported and whether Vigilo considers it online. An agent stays online through its configured offline threshold (90 seconds by default) after contact. Vigilo determines this before rounding the timestamp to milliseconds.\n\nIf the agent has never reported, `last_contact_ms` is `null` and `online` is `false`. An unknown agent name returns `404`.",
-			"Last contact and server-computed online state.", server.AgentInfo{}, agent},
+			fmt.Sprintf("See when an agent last reported and whether Vigilo considers it online. An agent stays online through its configured offline threshold (%g seconds by default) after contact. Vigilo determines this before rounding the timestamp to milliseconds.\n\nIf the agent has never reported, `last_contact_ms` is `null` and `online` is `false`. An unknown agent name returns `404`.", server.DefaultOfflineAfter.Seconds()),
+			"Last contact and online status.", server.AgentInfo{}, agentExample},
 	}
 	failures := object{}
 	paths := object{}
-	identity := object{"type": "string", "pattern": "^[a-z0-9_-]+$"}
+	identity := object{"type": "string", "pattern": identityPattern}
 	cursor := object{"type": "string", "minLength": 1}
-	notificationStatuses := []string{"pending", "sent", "failed", "dry_run", "suppressed"}
-	automationStatuses := []string{"pending", "in_flight", "succeeded", "failed", "uncertain", "dry_run", "suppressed", "abandoned"}
+	notificationStatuses := wireValues(storage.NotificationStatusVariants())
+	automationStatuses := wireValues(storage.AutomationStatusVariants())
+	transportErrors := []string{"dns", "connect", "tls", "timeout"}
+	actionErrors := slices.Concat(transportErrors, []string{"http_status", "error"})
+	sampleReasons := slices.Concat(transportErrors, []string{"unexpected_response", "error", "job_failed", "local_unhealthy", "local_unavailable", "missing_report", "stale_success"})
 	for _, route := range server.ReadRoutes() {
 		tag := route.Operation.Tag
 		op, ok := operations[tag]
@@ -343,18 +541,28 @@ func document() object {
 				description = "Use the numeric `id` of the incident."
 				paramSchema = object{"type": "integer", "format": "int64", "minimum": 1}
 				paramExample = 1
+			} else if tag == server.ReadResourceHistory {
+				description = "Use the `id` from the list of resources."
+				paramExample = resource["id"]
 			} else if tag == server.ReadSource {
-				description = "Use the ID from the list of sources."
+				description = "Use the `id` from the list of sources."
 				paramExample = source["id"]
 			} else if key == "name" {
 				description = "Use the `name` from the list of agents."
-				paramExample = agent["name"]
+				paramExample = agentExample["name"]
 			}
 			params = append(params, object{"in": "path", "name": key, "description": description, "required": true, "schema": paramSchema, "example": paramExample})
 		}
 		switch tag {
 		case server.ReadStatus:
 			params = append(params, object{"name": "view", "in": "query", "description": "Request a compact snapshot for polling. Omit for full observations.", "schema": object{"type": "string", "enum": []string{"summary"}}})
+		case server.ReadResourceHistory:
+			params = append(params, object{"name": "window", "in": "query", "description": "Choose how much resource history to include, ending at the time of the request.", "schema": object{"type": "string", "enum": []string{"1h", "24h", "7d"}, "default": "24h"}, "example": "1h"})
+		case server.ReadIncidentExport:
+			params = append(params,
+				object{"name": "after", "in": "query", "description": "Use `next_after` from the last page to get transitions with higher IDs.", "schema": object{"type": "integer", "format": "int64", "minimum": 0, "default": 0}},
+				object{"name": "limit", "in": "query", "description": "Choose how many transitions to return per page.", "schema": object{"type": "integer", "minimum": 1, "maximum": storage.IncidentsLimit, "default": storage.IncidentsLimit}},
+			)
 		case server.ReadHistory:
 			params = append(params,
 				object{"name": "limit", "in": "query", "description": "Choose how many results to return per page.", "example": 1, "schema": object{"type": "integer", "minimum": 1, "maximum": storage.HistoryLimit, "default": storage.HistoryLimit}},
@@ -398,6 +606,10 @@ func document() object {
 				object{"name": "cursor", "in": "query", "description": "Use `next_cursor` from a previous page to load older automation executions.", "schema": cursor},
 			)
 		}
+		hasQuery := slices.ContainsFunc(params, func(p object) bool { return p["in"] == "query" })
+		if hasQuery != route.AllowsQuery {
+			panic("query parameters disagree with route " + route.Path)
+		}
 		bodyType := reflect.TypeOf(op.body)
 		shape := schema(bodyType)
 		if tag == server.ReadStatus {
@@ -408,11 +620,11 @@ func document() object {
 			constrain(schemaName(bodyType), name, object{"examples": []any{example}})
 		}
 		responses := object{"200": content(op.response, shape, op.example)}
-		for _, reason := range []server.ApiErrorTag{server.ApiErrorInvalid, server.ApiErrorUnauthorized, server.ApiErrorForbidden, server.ApiErrorMissing, server.ApiErrorMethod, server.ApiErrorUnavailable} {
-			if reason == server.ApiErrorMissing && !detail || reason == server.ApiErrorUnavailable && (tag == server.ReadServer || tag == server.ReadReadiness || tag == server.ReadSilences) {
+		for _, reason := range server.ApiErrorVariants() {
+			if reason.Tag == server.ApiErrorMissing && !detail || reason.Tag == server.ApiErrorUnavailable && (tag == server.ReadServer || tag == server.ReadReadiness || tag == server.ReadSilences) {
 				continue
 			}
-			status, code, message := server.ErrorDetails(server.ApiError{Tag: reason})
+			status, code, message := server.ErrorDetails(reason)
 			example := object{"error": object{"code": code, "message": message}}
 			failures[code] = content(message, object{"allOf": []object{schema(reflect.TypeFor[server.ErrorBody]()), {"const": example}}}, example)
 			responses[fmt.Sprint(status)] = object{"$ref": "#/components/responses/" + code}
@@ -427,57 +639,74 @@ func document() object {
 		panic("documentation for unregistered reads")
 	}
 	for name, description := range map[string]string{
-		"SourceList":              "Reporting registrations ordered by source ID.",
-		"SourceInfo":              "One reporting identity and its allowed checks.",
-		"ExpectedCheck":           "A registered expectation with separate deadlines for silence and success.",
+		"Measurement":             "A gauge, counter, or calculated rate.",
+		"ResourceInfo":            "A configured resource and its latest measurements.",
+		"ResourceList":            "Current resource measurements by reporting host and check ID.",
+		"ResourceHistory":         "Resource history for the selected time window.",
+		"ResourceSeries":          "Measurements and summary statistics for the selected time buckets.",
+		"IncidentExport":          "One page of incident changes in ascending transition ID order.",
+		"SourceList":              "Registered sources in ascending ID order.",
+		"SourceInfo":              "A reporting source, its last delivery, and its expected checks.",
+		"ExpectedCheck":           "An expected check with separate deadlines for missing reports and overdue successes.",
 		"ScriptResult":            "Aggregate health of an isolated script. Individual outputs remain local.",
 		"SystemdResult":           "An observation of a local systemd service or timer.",
-		"FileResult":              "An observation of file presence, absence or freshness.",
-		"MountResult":             "An observation of a mount, its sentinel or write access.",
-		"UnitEvidence":            "Sanitized systemd state. Loaded services include service type and startup time.",
+		"FileResult":              "An observation of file presence, absence, or freshness.",
+		"MountResult":             "An observation of a mount, its sentinel, or write access.",
+		"ResourceResult":          "An observation of a configured host, disk, network interface, filesystem, or temperature sensor.",
+		"ResourceEvidence":        "Cumulative CPU ticks and device bytes, instantaneous capacity and temperature, or load averages in thousandths. Optional measurements are omitted when unsupported. Available values cannot exceed totals.",
+		"UnitEvidence":            "State of the systemd unit. Loaded services include service type and startup time.",
 		"FilesystemEvidence":      "The stage of a filesystem check, with modification time for a regular file.",
-		"JobResult":               "A typed job outcome recorded by its source.",
-		"AutomationInfo":          "A recorded failure-only automation execution and its outcome.",
+		"JobResult":               "The job outcome reported by its source.",
+		"AutomationInfo":          "The outcome of an automation triggered by an incident opening.",
 		"AutomationList":          "One page of automation executions and a cursor to load older records.",
 		"AgentInfo":               "A registered agent's last contact and current online state.",
 		"AgentList":               "Registered agents in ascending ASCII order by name.",
-		"GuestInfo": "The configured guest, its host observation and its independent HTTP or TCP checks.",
-		"CheckDetail":             "A check's configuration, incident policy and current observation.",
-		"CheckIncidentInfo":       "Current incident state machine status for one check.",
+		"GuestInfo":               "The configured guest, its host observation, and its independent HTTP or TCP checks.",
+		"CheckDetail":             "A check's configuration, incident policy, current observation, and availability.",
+		"Availability":            "Elapsed service availability measured at a single point in time.",
+		"AvailabilityWindow":      "Elapsed time in a rolling window. Up, down, and unknown milliseconds sum to the full window.",
+		"JobTiming":               "The server's current evaluation of a job age policy.",
+		"AlertSettings":           "A named alert rule. Check observations remain independent of the resulting incident.",
+		"CheckIncidentInfo":       "The current incident state for one check.",
 		"CheckInfo":               "A summary of one check and its current observation.",
 		"CheckOverview":           "A check with its current status for polling.",
 		"SampleSummary":           "An observation without detailed evidence.",
+		"ResourceSummary":         "Resource counts and the highest and lowest readings. Vigilo excludes missing, future, and overdue results from these measurements.",
 		"StatusSummary":           "A timestamped snapshot with compact check observations.",
 		"CheckList":               "Configured checks in ascending ASCII order by ID.",
 		"NotificationAttemptInfo": "One attempt to send an incident notification.",
-		"NotificationAttemptList": "One page of notification attempts and a cursor to load older records.",
+		"NotificationAttemptList": "A notification and one page of its attempts from the same database snapshot.",
 		"ErrorBody":               "Response body for a failed monitoring request.",
 		"Failure":                 "Use the error code to handle the failure in your client. The message is safe to display.",
 		"HistoryPage":             "One page of check results and a cursor you can use to request older results.",
+		"HistorySample":           "A saved observation with its history row ID.",
 		"ActionSummaryList":       "Current dry-run setting and action counts in request order.",
 		"ActionSummaryInfo":       "Action counts for an incident.",
-		"IncidentActionSummary":   "Notification counts by status and automation counts by status prefixed with automation_.",
+		"IncidentActionSummary":   "Notification and automation counts by status. Automation fields start with `automation_`.",
 		"IncidentInfo":            "An incident record and its latest evidence.",
 		"IncidentList":            "One page of incidents and a cursor to load older records.",
 		"IncidentTransitionInfo":  "A recorded incident state transition.",
-		"NotificationInfo":        "An incident notification record and its latest notification status.",
+		"NotificationInfo":        "An incident notification and its delivery status.",
 		"NotificationList":        "One page of notifications and a cursor to load older records.",
-		"Sample":                  "The outcome of one check observation, including timing, failure classification, HTTP status, verified TLS expiry, and bounded diagnostics.",
-		"ServerInfo":              "Start time and elapsed uptime of the current Vigilo process.",
-		"Readiness":               "Monitor progress and the most recent storage check.",
+		"Sample":                  "A check result with timing, failure details, HTTP status, and verified TLS certificate expiration.",
+		"ServerInfo":              "Server start time, uptime, and startup grace period.",
+		"Readiness":               "Server readiness, including the latest storage check and overdue work.",
 		"ActionHealth":            "Action backlog and latest recorded notification attempt across destinations.",
-		"SilenceInfo":             "A configured maintenance silence window and evaluation status.",
+		"SilenceInfo":             "A maintenance window and its current status.",
 		"SilenceList":             "Configured maintenance silences in ascending ID order.",
 		"StatusSnapshot":          "Timestamped status snapshot of server uptime, configured checks, and registered agents.",
 		"TransitionPage":          "One page of incident transitions and a cursor to load older transitions.",
 	} {
 		schemas[name].(object)["description"] = description
 	}
+	describeMeasurements(identity)
+	constrain("IncidentExport", "next_after", object{"description": "Pass this value as `after` to request the next page.", "minimum": 0})
+	constrain("IncidentExport", "transitions", object{"description": "Incident state changes in ascending transition ID order.", "maxItems": storage.IncidentsLimit})
 	for _, name := range []string{"CheckDetail", "CheckInfo", "CheckOverview"} {
 		constrain(name, "id", identity)
 		constrain(name, "id", object{"description": "Configured check ID."})
 		constrain(name, "name", object{"description": "Display label for the check. Defaults to the full check ID.", "minLength": 1})
-		constrain(name, "kind", object{"description": "Configured check kind.", "enum": []string{"http", "tcp", "reported"}})
+		constrain(name, "kind", object{"description": "Configured check kind.", "enum": []string{"http", "tcp", "reported", "agent"}})
 		constrain(name, "group", object{"description": "Optional group label for organizing checks, or `null` when unset."})
 		constrainValue(name, "group", object{"minLength": 1, "maxLength": server.MaxGroupBytes})
 		constrain(name, "link", object{"description": "HTTP or HTTPS reference link, or `null` when unset. Percent-encoding can make the URL longer than the configured value."})
@@ -485,21 +714,35 @@ func document() object {
 		constrain(name, "stale", object{"description": "Whether a scheduled probe is overdue or a reporting deadline has expired."})
 		constrain(name, "latest", object{"description": "The newest retained probe sample or the current reported check state, including any applicable deadline failure. Pending checks return `null`."})
 	}
-	constrain("CheckDetail", "guest", object{"description": "Shared by a guest runner and its service probes. Null for unrelated checks. Compare the runner state with each probe's own result."})
+	constrain("CheckDetail", "availability", object{"description": "Elapsed availability for an HTTP or TCP probe. Reported and agent contact checks return `null`."})
+	constrain("Availability", "captured_at_ms", object{"description": "Exclusive end of all three windows, in Unix milliseconds."})
+	constrain("Availability", "windows", object{"description": "The past day, seven days, and 30 days, in that order.", "minItems": 3, "maxItems": 3})
+	constrain("AvailabilityWindow", "days", object{"description": "Length in 24-hour days.", "enum": []int{1, 7, 30}})
+	constrain("AvailabilityWindow", "up_ms", object{"description": "Milliseconds covered by passing observations.", "minimum": 0})
+	constrain("AvailabilityWindow", "down_ms", object{"description": "Milliseconds covered by failing observations.", "minimum": 0})
+	constrain("AvailabilityWindow", "unknown_ms", object{"description": "Milliseconds without a fresh result, including unmonitored periods.", "minimum": 0})
+	constrain("AvailabilityWindow", "uptime_percent", object{"description": "`100 × up_ms / (up_ms + down_ms)`, or `null` without known time."})
+	constrainValue("AvailabilityWindow", "uptime_percent", object{"minimum": 0, "maximum": 100})
+	constrain("CheckDetail", "guest", object{"description": "Shared by a guest runner and its service probes. The value is `null` for unrelated checks. Compare the runner state with each probe's own result."})
 	constrain("GuestInfo", "name", object{"description": "Guest name on this host.", "pattern": "^[a-zA-Z0-9_.:-]+$", "maxLength": 239})
-	constrain("GuestInfo", "source", object{"description": "Reporting host ID.", "pattern": "^[a-z0-9_-]+$", "maxLength": 128})
-	constrain("GuestInfo", "runner", object{"description": "Reported systemd check ID.", "pattern": "^[a-z0-9_-]+$", "maxLength": 128})
+	constrain("GuestInfo", "source", object{"description": "Reporting host ID.", "pattern": identityPattern, "maxLength": ascii.MaxProtocolIdBytes})
+	constrain("GuestInfo", "runner", object{"description": "Reported systemd check ID.", "pattern": identityPattern, "maxLength": ascii.MaxProtocolIdBytes})
 	constrain("GuestInfo", "services", object{"description": "Sorted service probe IDs. Empty for guests stopped by design.", "items": identity, "uniqueItems": true})
 	constrain("GuestInfo", "expected", object{"description": "Configured runner expectation.", "enum": []string{"expected-running", "stopped-by-design"}})
 	constrain("GuestInfo", "state", object{"description": "Runner state only. Pending means no report yet. Missing means the host missed its report deadline. Unavailable means no usable runner evidence.", "enum": []string{"pending", "missing", "unavailable", "running", "stopped", "failed", "transitioning"}})
-	constrain("GuestInfo", "observed_at_ms", object{"description": "Last runner observation in Unix milliseconds, even when overdue. Null before the first report."})
+	constrain("GuestInfo", "observed_at_ms", object{"description": "Last runner observation in Unix milliseconds, even when overdue. The value is `null` before the first report."})
+	alertSchema()
 	constrain("CheckDetail", "failure_threshold", object{"description": "Consecutive failed observations required before firing an incident.", "minimum": 1, "maximum": server.MaxThreshold})
 	constrain("CheckDetail", "recovery_threshold", object{"description": "Consecutive successful observations required before recovering a firing incident.", "minimum": 1, "maximum": server.MaxThreshold})
 	constrain("CheckDetail", "reminder_interval_ms", object{"description": "Configured repeat reminder interval in milliseconds, or `null` when disabled."})
 	constrainValue("CheckDetail", "reminder_interval_ms", object{"minimum": 1000})
 	constrain("CheckDetail", "depends_on", object{"description": "Sorted IDs of upstream checks whose firing incidents suppress notifications for this check.", "items": identity})
-	for _, name := range []string{"Sample", "SampleSummary", "IncidentInfo", "IncidentTransitionInfo", "CheckIncidentInfo"} {
-		constrainValue(name, "reason", object{"enum": []string{"dns", "connect", "tls", "timeout", "unexpected_response", "error", "job_failed", "local_unhealthy", "local_unavailable", "missing_report", "stale_success"}})
+	for _, name := range []string{"Sample", "HistorySample", "SampleSummary", "IncidentInfo", "IncidentTransitionInfo", "CheckIncidentInfo"} {
+		reasons := sampleReasons
+		if name != "Sample" && name != "HistorySample" && name != "SampleSummary" {
+			reasons = append(reasons, "certificate_expiring", "certificate_unverified", "measurement_threshold", "measurement_missing")
+		}
+		constrainValue(name, "reason", object{"enum": reasons})
 		constrainValue(name, "status_code", object{"minimum": 100, "maximum": 999})
 		if name != "SampleSummary" {
 			constrainValue(name, "detail", object{"minLength": 1, "maxLength": storage.MaxDetailBytes})
@@ -512,7 +755,7 @@ func document() object {
 		constrain(name, "consecutive_successes", object{"description": "Consecutive successful observations.", "minimum": 0})
 		constrain(name, "reason", object{"description": "Failure category, or `null`."})
 		constrain(name, "status_code", object{"description": "HTTP response status code, or `null`."})
-		constrain(name, "detail", object{"description": "Sanitized failure detail, or `null`."})
+		constrain(name, "detail", object{"description": "Failure details, or `null`."})
 		constrain(name, "suppressed_by", object{"description": "Upstream check ID responsible for suppression, or `null`."})
 		constrain(name, "silenced_by", object{"description": "Matching maintenance silence ID, or `null`."})
 	}
@@ -545,7 +788,7 @@ func document() object {
 	constrain("TransitionPage", "transitions", object{"description": "Recorded transitions in descending ID order."})
 	constrain("TransitionPage", "next_cursor", object{"description": "Cursor for older transitions, or `null` at the end."})
 	constrain("CheckIncidentInfo", "check_name", object{"description": "Display label for the check.", "minLength": 1})
-	constrain("CheckIncidentInfo", "state", object{"description": "Current state machine phase (`unknown`, `pending`, `firing`, or `recovered`).", "enum": []string{"unknown", "pending", "firing", "recovered"}})
+	constrain("CheckIncidentInfo", "state", object{"description": "Current incident state (`unknown`, `pending`, `firing`, or `recovered`).", "enum": []string{"unknown", "pending", "firing", "recovered"}})
 	constrain("CheckIncidentInfo", "incident_id", object{"description": "Latest or active incident ID, or `null`."})
 	constrainValue("CheckIncidentInfo", "incident_id", object{"minimum": 1})
 	constrain("CheckIncidentInfo", "last_success_at_ms", object{"description": "Most recent successful sample timestamp in Unix milliseconds, or `null`."})
@@ -563,67 +806,76 @@ func document() object {
 	constrain("SilenceInfo", "expired", object{"description": "Whether the silence end time has passed."})
 	constrain("SilenceList", "silences", object{"description": "All configured maintenance silences in ascending ID order."})
 	constrain("AgentInfo", "last_contact_ms", object{"description": "When the agent last reported, in Unix milliseconds. This is `null` until the first report."})
-	constrain("AgentInfo", "online", object{"description": "Vigilo marks the agent online if it last reported within its configured offline threshold (default 90 seconds), inclusive. It uses the full timestamp before rounding to milliseconds."})
+	constrain("AgentInfo", "online", object{"description": fmt.Sprintf("Vigilo marks the agent online if it last reported within its configured offline threshold (default %g seconds), inclusive. It uses the full timestamp before rounding to milliseconds.", server.DefaultOfflineAfter.Seconds())})
 	constrain("CheckList", "checks", object{"description": "All configured checks in ascending ID order, including pending checks."})
+	constrain("AgentList", "captured_at_ms", object{"description": "Unix timestamp in milliseconds when Vigilo evaluated all agents' online status after reading their last contact times."})
 	constrain("AgentList", "agents", object{"description": "All registered agents in ascending name order, including those never seen."})
-	const graceDefault = " The grace period defaults to three times `server.readiness.interval` (15 seconds with the default interval)."
-	constrain("Readiness", "ready", object{"description": "Whether GET /readyz would succeed at capture time."})
+	defaults := server.ReadinessSettings{}.WithDefaults()
+	graceDefault := fmt.Sprintf(" The grace period defaults to three times `server.readiness.interval` (%g seconds with the default interval).", defaults.Grace.Seconds())
+	constrain("Readiness", "ready", object{"description": "Whether `GET /readyz` would succeed at capture time."})
 	constrain("Readiness", "captured_at_ms", object{"description": "Request snapshot time in Unix milliseconds."})
-	constrain("Readiness", "storage", object{"description": "Unused without a database, failed after a write or sampling error, stale when the last sample is older than `server.readiness.grace`, or writable." + graceDefault, "enum": []string{"unused", "failed", "stale", "writable"}})
-	constrain("Readiness", "sampled_at_ms", object{"description": "Start of the most recent completed storage check, or null without a database."})
+	constrain("Readiness", "storage", object{"description": "Storage is `unused` without a database, `failed` after a write or sampling error, `stale` when the last sample is older than `server.readiness.grace`, or `writable` otherwise." + graceDefault, "enum": []string{"unused", "failed", "stale", "writable"}})
+	constrain("Readiness", "sampled_at_ms", object{"description": "Start of the most recent completed storage check, or `null` without a database."})
 	constrain("Readiness", "active_probes", object{"description": "Number of scheduled HTTP and TCP probes.", "minimum": 0})
 	constrain("Readiness", "overdue_probes", object{"description": "Sorted IDs of active probes missing a committed result beyond their scheduling allowance."})
-	constrain("Readiness", "last_evaluation_at_ms", object{"description": "Last successful evaluation of reported check deadlines, or null without reported checks."})
+	constrain("Readiness", "last_evaluation_at_ms", object{"description": "Last successful evaluation of reported check deadlines, or `null` without reported checks."})
 	constrain("Readiness", "evaluation_overdue", object{"description": "Whether reported check evaluation has stalled for longer than `server.readiness.grace`." + graceDefault})
-	constrain("Readiness", "overdue_reports", object{"description": "Report deadlines left unprocessed for longer than `server.readiness.grace` at sampling, or null without a sample." + graceDefault})
+	constrain("Readiness", "overdue_reports", object{"description": "Report deadlines left unprocessed for longer than `server.readiness.grace` at sampling, or `null` without a sample." + graceDefault})
 	constrainValue("Readiness", "overdue_reports", object{"minimum": 0})
 	constrain("Readiness", "dry_run", object{"description": "Whether the server simulates actions."})
-	constrain("Readiness", "actions", object{"description": "Action diagnostics at sampling, or null without a sample."})
+	constrain("Readiness", "actions", object{"description": "Action diagnostics at sampling, or `null` without a sample."})
 	schemas["ActionHealth"].(object)["examples"] = []any{actionHealth}
 	for field, example := range actionHealth {
 		constrain("ActionHealth", field, object{"examples": []any{example}})
 	}
 	constrain("ActionHealth", "pending_notifications", object{"description": "Pending notifications, including retries and claimed work.", "minimum": 0})
 	constrain("ActionHealth", "pending_automations", object{"description": "Pending and in-flight automation executions.", "minimum": 0})
-	constrain("ActionHealth", "last_attempt_at_ms", object{"description": "Start time of the last recorded notification attempt, or null before the first attempt."})
-	constrain("ActionHealth", "last_attempt_outcome", object{"description": "Result of that attempt, or null before the first attempt."})
+	constrain("ActionHealth", "last_attempt_at_ms", object{"description": "Start time of the last recorded notification attempt, or `null` before the first attempt."})
+	constrain("ActionHealth", "last_attempt_outcome", object{"description": "Result of that attempt, or `null` before the first attempt."})
 	constrain("ServerInfo", "started_at_ms", object{"description": "Server process start time in Unix milliseconds."})
 	constrain("ServerInfo", "startup_grace_ms", object{"description": "Configured startup grace period before active probes begin, in milliseconds.", "minimum": 0})
 	constrain("ServerInfo", "in_startup_grace", object{"description": "Whether the server is currently inside its configured startup grace period."})
+	constrain("ResourceSummary", "total", object{"minimum": 1, "description": "Configured resource and systemd checks."})
+	constrain("ResourceSummary", "current", object{"minimum": 0, "description": "Checks with current measurements."})
+	constrainValue("ResourceSummary", "highest_load_1m", object{"minimum": 0, "description": "Largest one-minute host load in tasks."})
+	constrainValue("ResourceSummary", "least_free_percent", object{"minimum": 0, "maximum": 100, "description": "Smallest percentage of available filesystem bytes among nonempty filesystems."})
+	constrainValue("ResourceSummary", "largest_cgroup_bytes", object{"minimum": 0, "description": "Largest measured guest or service memory usage in bytes."})
 	for _, name := range []string{"StatusSnapshot", "StatusSummary"} {
+		constrain(name, "resources", object{"description": "Omitted without resource or systemd checks. Unavailable measurements are `null`.", "examples": []any{object{"total": 3, "current": 2, "highest_load_1m": 0.83, "least_free_percent": 24.5, "largest_cgroup_bytes": nil}}})
 		constrain(name, "captured_at_ms", object{"description": "Unix timestamp in milliseconds when Vigilo evaluated this snapshot."})
 		constrain(name, "server", object{"description": "Server process uptime and startup grace status at `captured_at_ms`."})
-		constrain(name, "checks", object{"description": "All configured checks in ascending ID order, evaluated at `captured_at_ms`."})
+		constrain(name, "checks", object{"description": "All configured checks in ascending ID order. Reported check deadlines also respect the last committed evaluation time."})
 		constrain(name, "agents", object{"description": "All registered agents in ascending name order, evaluated at `captured_at_ms`."})
 	}
-	constrain("HistoryPage", "samples", object{"description": "Vigilo lists the last result it saved first, even when timestamps match."})
+	constrain("HistoryPage", "samples", object{"description": "Results in descending ID order, even when timestamps match or the clock moves backward.", "maxItems": storage.HistoryLimit})
+	constrain("HistorySample", "id", object{"description": "Stable result ID within this database. Use it to recognize the same result across pages. Use `next_cursor` for pagination.", "minimum": 1})
+	constrain("HistoryPage", "retained_since_ms", object{"description": "Earliest possible `checked_at_ms` on this page. Discard cached samples older than this cutoff."})
 	constrain("SourceList", "sources", object{"description": "All registered sources in ascending ID order."})
 	constrain("SourceInfo", "id", identity)
 	constrain("SourceInfo", "id", object{"description": "Registered source ID."})
-	constrain("SourceInfo", "last_report_at_ms", object{"description": "Latest server receipt of a new run for a configured check in Unix milliseconds, or null before first contact."})
-	constrain("SourceInfo", "checks", object{"description": "Allowed checks ordered by ID."})
+	constrain("SourceInfo", "last_report_at_ms", object{"description": "Last delivery time in Unix milliseconds, or `null` before the first delivery. Vigilo records when the server receives a new run for a configured check."})
+	constrain("SourceInfo", "checks", object{"description": "Expected checks in ascending ID order."})
 	constrain("ExpectedCheck", "id", identity)
 	constrain("ExpectedCheck", "id", object{"description": "Configured check ID."})
 	constrain("ExpectedCheck", "latest", object{"description": "Latest accepted result by observation time. Older deliveries and observations superseded by a deadline remain in history."})
-	constrain("ExpectedCheck", "last_success_at_ms", object{"description": "Latest accepted success in Unix milliseconds, or null if none."})
-	constrain("ExpectedCheck", "report_due_at_ms", object{"description": "Deadline for a new report in Unix milliseconds, or null if disabled."})
-	constrain("ExpectedCheck", "success_due_at_ms", object{"description": "Deadline for a successful result in Unix milliseconds, or null if disabled."})
+	constrain("ExpectedCheck", "processed_at_ms", object{"description": "Earliest time the server can use to evaluate deadlines, in Unix milliseconds. Re-enabling a local check restarts this clock and preserves the history cutoff."})
+	constrain("ExpectedCheck", "last_success_at_ms", object{"description": "Latest accepted success in Unix milliseconds, or `null` if none."})
+	constrain("ExpectedCheck", "report_due_at_ms", object{"description": "Deadline for a new report in Unix milliseconds, or `null` if disabled."})
+	constrain("ExpectedCheck", "success_due_at_ms", object{"description": "Deadline for a successful result in Unix milliseconds, or `null` if disabled."})
 	constrain("ExpectedCheck", "missing", object{"description": "The reporting deadline has arrived without a new report."})
 	constrain("ExpectedCheck", "stale", object{"description": "The success deadline has arrived without a fresh success."})
-	constrain("ExpectedCheck", "collector", object{"description": "Registered collector, or null for a job."})
-	constrainValue("ExpectedCheck", "collector", object{"enum": []string{"file", "mount", "systemd", "script"}})
-	for _, name := range []string{"JobResult", "ScriptResult", "SystemdResult", "FileResult", "MountResult"} {
-		constrain(name, "source", object{"description": "Source that reported this result.", "not": object{"const": "server"}, "pattern": "^[a-z0-9_-]+$", "maxLength": 128})
-		constrain(name, "check", object{"description": "Configured check ID.", "pattern": "^[a-z0-9_-]+$", "maxLength": 128})
-		constrain(name, "run_id", object{"description": "Stable execution ID reused on retry.", "pattern": "^[a-zA-Z0-9._-]+$", "maxLength": 128})
+	constrain("ExpectedCheck", "collector", object{"description": "Registered collector, or `null` for a job."})
+	constrainValue("ExpectedCheck", "collector", object{"enum": append([]string{"file", "mount", "systemd", "script"}, resourceCollectors...)})
+	for _, name := range []string{"JobResult", "ScriptResult", "SystemdResult", "FileResult", "MountResult", "ResourceResult"} {
+		constrain(name, "source", object{"description": "Source that reported this result.", "not": object{"const": agent.ServerSource}, "pattern": identityPattern, "maxLength": ascii.MaxProtocolIdBytes})
+		constrain(name, "check", object{"description": "Configured check ID.", "pattern": identityPattern, "maxLength": ascii.MaxProtocolIdBytes})
+		constrain(name, "run_id", object{"description": "Stable execution ID reused on retry.", "pattern": "^[a-zA-Z0-9._-]+$", "maxLength": agent.MaxRunIdBytes})
 		constrain(name, "observed_at_ms", object{"description": "Original observation time in Unix milliseconds.", "minimum": 1})
 	}
-	localSchema("ScriptResult", "script",
-		observation("healthy", object{"type": "null"}, "passed"),
-		observation("unhealthy", object{"type": "null"}, "failed"),
-		observation("unavailable", object{"type": "null"}, "unobserved", "refused", "timeout", "invalid_evidence", "uncertain", "interrupted"))
+	localSchema("ScriptResult", "script")
 	systemdSchema()
 	filesystemSchemas()
+	resourceSchema()
 	constrain("FilesystemEvidence", "stage", object{"description": "Stage that produced the observation.", "enum": []string{"file", "mount", "sentinel", "access"}})
 	constrain("FilesystemEvidence", "modified_at_ms", object{"description": "Modification time in Unix milliseconds for a present or stale file. A stale file was modified at or before the observation time.", "minimum": int64(-1 << 63), "maximum": int64(1<<63 - 1)})
 	constrain("UnitEvidence", "load_state", object{"description": "LoadState from the local system manager.", "enum": []string{"loaded", "not-found", "bad-setting", "error", "masked", "merged", "stub"}})
@@ -631,36 +883,35 @@ func document() object {
 	constrain("UnitEvidence", "service_type", object{"description": "Service type for a loaded service.", "enum": []string{"simple", "forking", "oneshot", "dbus", "notify", "notify-reload", "idle", "exec"}})
 	constrain("UnitEvidence", "result", object{"description": "Systemd result for a loaded unit.", "enum": []string{"success", "resources", "start-limit-hit", "protocol", "timeout", "exit-code", "signal", "core-dump", "watchdog", "oom-kill", "exec-condition"}})
 	constrain("UnitEvidence", "start_monotonic_us", object{"description": "Main process start time in microseconds on the host monotonic clock.", "maximum": ^uint64(0)})
-	constrain("JobResult", "outcome", object{"description": "Source-reported completion state.", "enum": []string{"success", "failure", "skipped"}})
-	constrain("JobResult", "stage", object{"description": "Short stage identifier.", "pattern": "^[a-z0-9_-]+$", "maxLength": 64})
-	constrain("JobResult", "exit_status", object{"description": "Numeric exit status when available."})
-	constrainValue("JobResult", "exit_status", object{"minimum": 0, "maximum": 255})
-	constrain("Sample", "result", object{"description": "Original reported result, or null for probes and generated deadline failures."})
-	for _, name := range []string{"Sample", "SampleSummary"} {
+	jobSchema()
+	for _, name := range []string{"Sample", "HistorySample"} {
+		constrain(name, "result", object{"description": "Original reported result, or `null` for probes and generated deadline failures."})
+		constrain(name, "tls_expires_at_ms", object{"description": "Earliest verified TLS certificate expiration in Unix milliseconds, or `null` when unverified or not HTTPS."})
+		constrain(name, "detail", object{"description": "Diagnostic message for local, failed, or skipped results, or `null` when absent."})
+	}
+	for _, name := range []string{"Sample", "HistorySample", "SampleSummary"} {
 		constrain(name, "source", object{"description": "Identity of the source that recorded this observation.", "minLength": 1})
 		constrain(name, "checked_at_ms", object{"description": "Unix time in milliseconds when a probe started or a source recorded a result. For missed deadlines, the current state of a local check uses the due time. History and job checks use the time the server detected the missed deadline."})
 		constrain(name, "outcome", object{"description": "Whether the observation succeeded (`up`), failed (`down`), or was skipped.", "enum": []string{"up", "down", "skipped"}})
 		constrain(name, "reason", object{"description": "Structured failure category when `outcome` is `down`, otherwise `null`."})
 		constrain(name, "status_code", object{"description": "The HTTP status code the target returned, or `null` when unavailable."})
-		constrain(name, "duration_ms", object{"description": "Probe duration in milliseconds, or zero for reported checks and deadline failures.", "minimum": 0})
+		constrain(name, "duration_ms", object{"description": "Probe duration in milliseconds, or zero for reported checks, agent contact, and deadline failures.", "minimum": 0})
 	}
 	constrain("AgentInfo", "name", identity)
 	constrain("AgentInfo", "name", object{"description": "Registered agent name."})
-	constrain("Sample", "tls_expires_at_ms", object{"description": "Earliest verified TLS certificate expiration in Unix milliseconds, or `null` when unverified or not HTTPS."})
-	constrain("Sample", "detail", object{"description": "Bounded diagnostic message for local, failed or skipped observations, or `null` when absent."})
 	constrain("ServerInfo", "uptime_ms", object{"description": "How long the server has been running, in milliseconds. The dashboard shows whole seconds.", "minimum": 0})
-	constrain("CheckDetail", "source", object{"description": "The assigned reporting source, or server for HTTP and TCP probes.", "pattern": "^[a-z0-9_-]+$", "maxLength": 128})
-	constrain("CheckDetail", "report_within_ms", object{"description": "Maximum interval between reports in milliseconds, or null when disabled."})
-	constrain("CheckDetail", "success_within_ms", object{"description": "Maximum interval between successes in milliseconds, or null when disabled."})
+	constrain("CheckDetail", "source", object{"description": "The assigned reporting source, or `server` for HTTP, TCP, and agent contact checks.", "pattern": identityPattern, "maxLength": ascii.MaxProtocolIdBytes})
+	constrain("CheckDetail", "report_within_ms", object{"description": "Maximum interval between reports in milliseconds, or `null` when disabled."})
+	constrain("CheckDetail", "success_within_ms", object{"description": "Maximum interval between successes in milliseconds, or `null` when disabled."})
 	for _, field := range []string{"report_within_ms", "success_within_ms"} {
 		constrainValue("CheckDetail", field, object{"minimum": 1000})
 	}
 	constrain("CheckDetail", "interval_ms", object{"description": "Configured probe interval or expected interval between reported results, in milliseconds.", "minimum": 1000})
-	constrain("CheckDetail", "timeout_ms", object{"description": "Maximum probe duration in milliseconds, or zero for a reported check.", "minimum": 0})
-	constrain("CheckDetail", "expected_status", object{"description": "Sorted list of accepted HTTP status codes, or `null` for the default 2xx range, TCP checks and reported checks."})
+	constrain("CheckDetail", "timeout_ms", object{"description": "Maximum probe duration in milliseconds, or zero for reported and agent contact checks.", "minimum": 0})
+	constrain("CheckDetail", "expected_status", object{"description": "Sorted list of accepted HTTP status codes, or `null` for the default 2xx range and all non-HTTP checks."})
 	constrainValue("CheckDetail", "expected_status", object{"minItems": 1, "uniqueItems": true, "items": object{"type": "integer", "minimum": 100, "maximum": 599}})
-	constrain("CheckDetail", "follow_redirects", object{"description": "Whether HTTP redirects are followed, or `null` for TCP and reported checks."})
-	constrain("HistoryPage", "next_cursor", object{"description": "Use this value as `cursor` to fetch older results for the same check. A value of `null` means you’ve reached the end."})
+	constrain("CheckDetail", "follow_redirects", object{"description": "Whether HTTP redirects are followed, or `null` for non-HTTP checks."})
+	constrain("HistoryPage", "next_cursor", object{"description": "Use this value as `cursor` to fetch older results for the same check. A value of `null` means you've reached the end."})
 	constrain("NotificationInfo", "id", object{"description": "Numeric notification identifier.", "minimum": 1})
 	constrain("NotificationInfo", "event_id", object{"description": "Stable event identifier sent in `X-Vigilo-Event-Id`.", "minLength": 1})
 	constrain("NotificationInfo", "incident_id", object{"description": "Associated incident identifier.", "minimum": 1})
@@ -672,7 +923,7 @@ func document() object {
 	constrain("NotificationInfo", "destination", identity)
 	constrain("NotificationInfo", "destination", object{"description": "Configured notification destination ID."})
 	constrain("NotificationInfo", "destination_kind", object{"description": "Notification transport kind (`ntfy` or `webhook`).", "enum": []string{"ntfy", "webhook"}})
-	constrain("NotificationInfo", "event_kind", object{"description": "Incident lifecycle event (`open`, `recover`, or `reminder`).", "enum": []string{"open", "recover", "reminder"}})
+	constrain("NotificationInfo", "event_kind", object{"description": "Incident lifecycle event (`open`, `recover`, or `reminder`).", "enum": wireValues(storage.EventKindVariants())})
 	constrain("NotificationInfo", "status", object{"description": "Notification status.", "enum": notificationStatuses})
 	constrain("NotificationInfo", "suppression_reason", object{"description": "Why the notification was suppressed, or `null`."})
 	constrainValue("NotificationInfo", "suppression_reason", object{"enum": []string{"dependency", "silence", "cooldown", "superseded"}})
@@ -683,7 +934,7 @@ func document() object {
 	constrain("NotificationInfo", "completed_at_ms", object{"description": "Completion timestamp in Unix milliseconds, or `null` while pending."})
 	constrain("NotificationInfo", "last_status_code", object{"description": "HTTP status code from the most recent attempt, or `null`."})
 	constrainValue("NotificationInfo", "last_status_code", object{"minimum": 100, "maximum": 999})
-	constrain("NotificationInfo", "last_error", object{"description": "Sanitized failure summary from the latest attempt or startup reconciliation, or `null`."})
+	constrain("NotificationInfo", "last_error", object{"description": "Failure summary from the latest attempt or from recovery after a server restart, or `null`."})
 	constrainValue("NotificationInfo", "last_error", object{"minLength": 1, "maxLength": storage.MaxDetailBytes})
 	constrain("NotificationList", "dry_run", object{"description": "Whether the server currently simulates notifications and automations, independent of the records on this page."})
 	constrain("NotificationList", "notifications", object{"description": "Matching notifications in descending ID order."})
@@ -694,15 +945,16 @@ func document() object {
 	constrain("NotificationAttemptInfo", "attempt_number", object{"description": "1-based attempt number for this notification.", "minimum": 1})
 	constrain("NotificationAttemptInfo", "attempted_at_ms", object{"description": "Attempt start timestamp in Unix milliseconds."})
 	constrain("NotificationAttemptInfo", "duration_ms", object{"description": "Attempt duration in milliseconds, or zero when interrupted before the outcome was saved.", "minimum": 0})
-	attemptOutcomes := []string{"sent", "retryable_error", "permanent_error", "interrupted"}
+	attemptOutcomes := wireValues(storage.AttemptResultKindVariants())
 	constrain("NotificationAttemptInfo", "outcome", object{"description": "Outcome classification for this attempt.", "enum": attemptOutcomes})
 	constrainValue("ActionHealth", "last_attempt_outcome", object{"enum": attemptOutcomes})
 	constrain("NotificationAttemptInfo", "status_code", object{"description": "HTTP response status code, or `null`."})
 	constrainValue("NotificationAttemptInfo", "status_code", object{"minimum": 100, "maximum": 999})
-	constrain("NotificationAttemptInfo", "error_code", object{"description": "Sanitized error category, or `null` when sent."})
-	constrainValue("NotificationAttemptInfo", "error_code", object{"enum": []string{"dns", "connect", "tls", "timeout", "http_status", "error"}})
-	constrain("NotificationAttemptInfo", "detail", object{"description": "Sanitized failure detail, or `null` when sent."})
+	constrain("NotificationAttemptInfo", "error_code", object{"description": "Error category, or `null` when sent."})
+	constrainValue("NotificationAttemptInfo", "error_code", object{"enum": actionErrors})
+	constrain("NotificationAttemptInfo", "detail", object{"description": "Failure details, or `null` when sent."})
 	constrainValue("NotificationAttemptInfo", "detail", object{"minLength": 1, "maxLength": storage.MaxDetailBytes})
+	constrain("NotificationAttemptList", "notification", object{"description": "The notification that owns the returned attempts. Its attempt_count covers all pages."})
 	constrain("NotificationAttemptList", "attempts", object{"description": "Recorded attempts in descending ID order."})
 	constrain("NotificationAttemptList", "next_cursor", object{"description": "Cursor for older attempts, or `null` at the end."})
 
@@ -727,28 +979,49 @@ func document() object {
 	constrainValue("AutomationInfo", "duration_ms", object{"minimum": 0})
 	constrain("AutomationInfo", "status_code", object{"description": "HTTP response status code, or `null`."})
 	constrainValue("AutomationInfo", "status_code", object{"minimum": 100, "maximum": 999})
-	constrain("AutomationInfo", "error_code", object{"description": "Sanitized error category, or `null` when succeeded."})
-	constrainValue("AutomationInfo", "error_code", object{"enum": []string{"dns", "connect", "tls", "timeout", "http_status", "error"}})
-	constrain("AutomationInfo", "detail", object{"description": "Sanitized outcome detail, or `null`."})
+	constrain("AutomationInfo", "error_code", object{"description": "Error category, or `null` on success."})
+	constrainValue("AutomationInfo", "error_code", object{"enum": actionErrors})
+	constrain("AutomationInfo", "detail", object{"description": "Outcome details, or `null`."})
 	constrainValue("AutomationInfo", "detail", object{"minLength": 1, "maxLength": storage.MaxDetailBytes})
 	constrain("AutomationList", "automations", object{"description": "Matching automation executions in descending ID order."})
 	constrain("AutomationList", "next_cursor", object{"description": "Cursor for older automation executions, or `null` at the end."})
 	return object{
 		"openapi": "3.1.0",
-		"info":    object{"title": "Vigilo monitoring reads", "version": "1.0.0-pre", "description": "Use the monitoring API to check server uptime, review check results, inspect incidents, silences, notifications, notification attempts, and automation executions, and see when agents last reported. This API is in preview. Agent reporting has its own version.\n\nIf your server uses password authentication, send either a scoped read-only bearer token (`monitoring`, `incidents`, `actions`) or your admin credentials with HTTP Basic authentication. Use only one per request. If you’ve disabled authentication on a trusted loopback address, omit the Authorization header. The readiness diagnostics endpoint requires HTTP Basic admin credentials and is unavailable when authentication is disabled.\n\nTimestamps count milliseconds since January 1, 1970 at midnight UTC. Each endpoint accepts only the query parameters listed on its page. Specify each parameter once."},
+		"info": object{
+			"title":   "Vigilo Monitoring API",
+			"version": "1.0.0-preview",
+			"description": "Use this read-only API to monitor server readiness and uptime, browse check results and resource history, and track incidents. Review actions such as notifications and automations, see which maintenance silences are active, and compare source deliveries with agent heartbeats.\n\n" +
+				"The monitoring API is in preview. To send agent heartbeats or report results from a source, use the [agent protocol](/reference/agent-protocol/), which has its own version.\n\n" +
+				"In password mode, send either a reader token or your admin credentials. If you've disabled authentication on a trusted loopback address, omit the `Authorization` header. Readiness diagnostics require admin credentials and are unavailable when authentication is disabled.\n\n" +
+				"Timestamps count milliseconds since midnight UTC on January 1, 1970. Use only the query parameters listed for each endpoint and specify each one once.",
+		},
 		"servers": []object{{"url": "/", "description": "Use your Vigilo server's origin."}},
 		"tags": []object{
-			{"name": "Server", "description": "Inspect monitor readiness, check uptime and capture a timestamped status snapshot."},
-			{"name": "Checks", "description": "Review the latest results or browse a check’s history."},
-			{"name": "Incidents", "description": "Inspect incidents, state transitions, and per-check incident status."},
-			{"name": "Actions", "description": "Inspect incident notifications, notification attempts, and automation outcomes."},
+			{"name": "Server", "description": "Review server uptime, diagnose readiness issues, and get a status snapshot."},
+			{"name": "Checks", "description": "Review the latest results or browse a check's history."},
+			{"name": "Resources", "description": "Compare current readings and explore resource history."},
+			{"name": "Incidents", "description": "Review incidents, see each check's state, and export changes."},
+			{"name": "Actions", "description": "Review notifications, delivery attempts, and automation outcomes."},
 			{"name": "Silences", "description": "Review configured maintenance silences."},
-			{"name": "Sources", "description": "Review expected reported checks, outcomes and deadlines."},
+			{"name": "Sources", "description": "Review each source's expected checks, latest results, and deadlines."},
 			{"name": "Agents", "description": "Find out which agents are online and when they last reported."},
 		},
-		"security":   []object{{"reader": []string{}}, {"admin": []string{}}},
-		"paths":      paths,
-		"components": object{"schemas": schemas, "responses": failures, "securitySchemes": object{"reader": object{"type": "http", "scheme": "bearer", "description": "Send a scoped read-only token (`monitoring` for server/check/agent/source reads, `incidents` for incident/silence reads, `actions` for action reads) as `Authorization: Bearer <token>`. Agent and source tokens cannot read monitoring data."}, "admin": object{"type": "http", "scheme": "basic", "description": "Use HTTP Basic authentication with the configured admin username and password."}}},
+		"security": []object{{"reader": []string{}}, {"admin": []string{}}},
+		"paths":    paths,
+		"components": object{
+			"schemas":   schemas,
+			"responses": failures,
+			"securitySchemes": object{
+				"reader": object{
+					"type": "http", "scheme": "bearer",
+					"description": "Use a reader token with the scope for this endpoint. `monitoring` covers server status, checks, resources, sources, and agents. `incidents` covers incidents and silences. `actions` covers action summaries, notifications, delivery attempts, and automations. Agent and source tokens can't read monitoring data.",
+				},
+				"admin": object{
+					"type": "http", "scheme": "basic",
+					"description": "Use your Vigilo admin username and password with HTTP Basic authentication. Admins can access every endpoint, including readiness diagnostics.",
+				},
+			},
+		},
 	}
 }
 

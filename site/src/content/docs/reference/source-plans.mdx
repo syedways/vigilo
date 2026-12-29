@@ -1,6 +1,6 @@
 ---
 title: Source plans
-description: Define the checks a machine runs and the results the server expects from it.
+description: Define jobs, services, files, mounts, and Linux resources on a machine and register the results the server expects.
 aiGenerated: true
 ---
 
@@ -145,6 +145,27 @@ Successful collection queues all observations, including failed checks,
 and triggers delivery. A separate timer retries eligible batches every
 minute by default. Open **Sources** and compare observation and receipt times.
 
+### Add Linux resource checks
+
+To collect host totals and filesystem capacity, add these entries inside
+`sources.nas.checks` in `source.nix`. Replace `/srv/data` with the exact
+mountpoint on `nas`.
+
+```nix
+machine.resource = "host";
+capacity = {
+  resource = "filesystem";
+  path = "/srv/data";
+};
+```
+
+See [Linux resource readings](/reference/local-checks/#linux-resource-readings)
+for disk, interface and temperature selectors. Set `btrfsQgroup` on a
+filesystem check to read a named Btrfs quota group. Network checks bind
+only the selected host interfaces into the collection service, read-only.
+Use the built-in checks for systemd units, file freshness, mounts and
+resource readings. For a custom condition, [schedule a script](/monitor/scripts/).
+
 ## Inspect the generated plan
 
 Expose `collectionSummary = plan.summary;` in your flake outputs. From the
@@ -182,10 +203,14 @@ and configure [notification routes](/notify/first-notification/) on the server.
 - In TOML the source defaults to `local`. Check IDs default to
   `<source>-<name>`. Use `id` to keep an existing binding or resolve a
   collision. Give each check a unique ID across all sources.
-- Choose `service`, `file` or `mount` for each built-in check. Services
+- Choose `service`, `file`, `mount` or `resource` for each built-in check. Services
   default to `active` and files to `present`. For [file and mount checks](/monitor/files-and-mounts/),
   TOML uses `max_age`, `fs_type` and `mount_source`. The Nix equivalents are
-  `maxAge`, `fsType` and `mountSource`. Set `interval` (default `2m`)
+  `maxAge`, `fsType` and `mountSource`.
+- Set `resource` to `host`, `disk`, `network`, `temperature` or `filesystem`.
+  For [Btrfs quotas](/reference/local-checks/#optional-btrfs-quotas), use
+  `btrfs_qgroup` in TOML or `btrfsQgroup` in Nix.
+- For built-in checks, set `interval` (default `2m`)
   and `report_within` (default `5m`) on the source. Use a positive whole
   number followed by `s`, `m` or `h`. Allow extra time for timer accuracy,
   collection and delivery. A source can collect up to 64 built-in checks

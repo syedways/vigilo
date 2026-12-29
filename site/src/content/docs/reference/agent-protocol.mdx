@@ -15,8 +15,9 @@ credentials.
 
 ## Agent heartbeat
 
-`POST /api/v1/report/heartbeat` accepts a JSON body of up to 1 KiB with the
-configured machine name, such as `{"name":"web-01"}`. Send the machine's token
+`POST /api/v1/report/heartbeat` accepts one JSON object of up to 1 KiB with
+exactly one `name` field, such as `{"name":"web-01"}`. Duplicate fields
+are invalid, even when their values match. Send the machine's token
 in the `Authorization: Bearer <token>` header. Vigilo uses the server’s clock to record
 contact times. Vigilo can acknowledge retries less than 500 milliseconds after
 the same agent’s recorded contact without updating the timestamp again.
@@ -42,7 +43,7 @@ up to 64 KiB total. Use HTTPS outside loopback. Send one source per request.
 
 ```json
 [
-  {"source":"nas","check":"backup","run_id":"2026-01-01.1","observed_at_ms":1767225600000,"outcome":"failure","stage":"copy","exit_status":23},
+  {"source":"nas","check":"backup","run_id":"2026-01-01.1","observed_at_ms":1767225600000,"outcome":"failure","stage":"copy","exit_status":23,"duration_ms":41203},
   {"source":"nas","check":"manifest","run_id":"2026-01-01.1","observed_at_ms":1767225600000,"outcome":"success"}
 ]
 ```
@@ -51,10 +52,19 @@ Register both checks to use this example. Use the original completion time
 in positive Unix milliseconds, never a future time. Choose `success`,
 `failure` or `skipped`. A run ID is 1 to 128 ASCII letters, digits, dots,
 hyphens or underscores. Reuse it for independent outcomes from one execution
-and retry the exact same object for each check. The only optional fields are
-`exit_status` (integer 0 to 255) and `stage` (1 to 64 lowercase ASCII letters,
-digits, hyphens or underscores). Use short public identifiers. Keep command
-lines, secrets and logs out of all fields.
+and retry the exact same object for each check. Job results accept three
+optional fields.
+
+- `exit_status` is an integer from 0 to 255.
+- `stage` is 1 to 64 lowercase ASCII letters, digits, hyphens or underscores.
+- `duration_ms` is elapsed job time in whole milliseconds, from 0 to
+  9,223,372,036,854. Omit it when unknown. Zero records a measured duration
+  under one millisecond. Explicit `null` is invalid.
+
+Use short public identifiers. Keep command lines, secrets and logs out of
+all fields. Duration is evidence only. It never changes the outcome or
+deadlines. Upgrade the server before sending job duration. Older versions
+reject unknown fields.
 
 ### Replay and ordering
 
@@ -90,10 +100,10 @@ second failure against the incident.
 A tied success cannot extend the
 success deadline, even if it arrived first. The server uses the most
 recent eligible success without a tied failure, or registration time if
-there is none. A tied failure also breaks an unfinished recovery streak
+there is none. A tied failure breaks the check’s current success streak
 at that time, even if a newer run was skipped. Successes after the tie
-still count. A failure cannot undo an already committed recovery or
-recall its notifications.
+still count. A completed recovery and its recorded counts stay intact.
+Vigilo cannot recall its notifications.
 
 ### Job retention
 
@@ -104,22 +114,27 @@ record per distinct check and run ID indefinitely. Each record stores
 the IDs, a digest of the result and, when applicable, a failure or success
 timestamp. Plan for database growth with the number of distinct runs.
 
-## Local observations
+<div id="local-observations" class="scroll-mt-32" />
+
+## Local check results
 
 A [local check](/reference/local-checks/) uses the same endpoint, authorization,
-batch limits, source, check ID, run ID and observation time as a job. Set
-`collector` to the registered `systemd`, `file`, `mount` or `script` value. Include only
-the collector's `outcome`, `reason` and `evidence` from the local result.
+batch limits, source, check ID, run ID, and observation time as a job. Set
+`collector` to the type registered for that check. Include only
+the collector's `outcome`, `reason`, and `evidence` from the local result.
 Omit unit names, expectations, paths, mount sources, command output, job
-fields and credentials. Each result must match its collector's vocabulary
-and evidence shape. Unknown, repeated or inconsistent fields fail the batch.
+fields, and credentials. Each result must match its collector's vocabulary
+and evidence shape. Unknown, repeated, or inconsistent fields fail the batch.
 A `stale` file must have a `modified_at_ms` at or before `observed_at_ms`.
 A `present` file can have a later modification time.
 
 Loaded systemd services can include `cpu_usage_ms` and `memory_current_bytes`
 in `evidence`. Each is an optional integer from 0 to 9007199254740991.
 Omit unavailable counters. Timers and unloaded units cannot include them.
-The monitoring API preserves the values in source and check results.
+With `cpu_usage_ms`, a source can also send a boot-specific
+[`epoch`](#resource-observations). A change in the epoch or the service's
+start time breaks the CPU counter series. The monitoring API preserves
+these fields in source and check results.
 
 Upgrade the server before upgrading systemd collectors. Collectors send
 available counters automatically. A server that does not recognize them
@@ -142,10 +157,45 @@ batches](/reference/reporting-cli/#resolve-delivery-errors) with
 
 | Result | Effect on health and freshness |
 | --- | --- |
-| `healthy` | Advances the success clock and counts toward recovery. |
+| `healthy` | Advances the success clock. With a [measurement policy](/reference/server/#measurement-thresholds), the gauge must also reach its recovery value to count toward recovery. |
 | `unhealthy` | Counts toward the failure threshold. |
 | `unavailable` | Counts toward failure with a distinct reason. Native checks use null evidence and `query_failed`, `invalid_evidence` or `timeout`. |
 | No timely report | Fires immediately when the reporting deadline expires, including before the first observation. |
+
+### Resource observations
+
+Each [resource check](/reference/local-checks/#linux-resource-readings)
+identifies one resource on a source. Assign a new check ID when you replace
+the resource. The registered `collector` determines the fields in `evidence`.
+A successful read has outcome `healthy` and reason `measured`. An unavailable
+reading uses `null` evidence and a native failure reason. Omit optional
+fields when the sensor doesn't supply them. Zero is a measured value.
+
+| Collector | Required fields | Optional fields |
+| --- | --- | --- |
+| `host` | `epoch`, `cpu_busy_ticks`, `cpu_total_ticks`, `memory_total_bytes`, `memory_available_bytes`, `load_1_milli`, `load_5_milli`, `load_15_milli` | `memory_pressure_milli_percent` |
+| `disk` | `epoch`, `read_bytes`, `write_bytes` | None |
+| `network` | `epoch`, `received_bytes`, `transmitted_bytes` | None |
+| `filesystem` | `total_bytes`, `available_bytes`, `read_only` | `total_inodes` and `available_inodes` together, `quota_used_bytes`, `quota_limit_bytes` with usage |
+| `temperature` | `temperature_millicelsius` | None |
+
+Use nonnegative integers up to 9007199254740991 except for these fields.
+
+- `epoch` is an opaque string of 32 lowercase hexadecimal characters.
+  It identifies a counter series within a boot and device lifetime. Never
+  send the machine ID, boot ID, device name, sensor path or filesystem path.
+- `read_only` is a boolean describing the observed mount.
+- Temperature is a signed integer from −273150 to 1000000 in thousandths
+  of a degree Celsius.
+
+CPU counters are cumulative Linux clock ticks across all CPUs. Busy time
+excludes idle and I/O wait. Disk and network byte counts are cumulative.
+Compute rates only between ordered readings with the same epoch and
+nondecreasing counters. Load averages for one, five and fifteen minutes
+are in thousandths. Memory pressure is the ten-second `some` average in
+thousandths of a percent, from 0 to 100000. Available bytes and inodes
+cannot exceed their respective totals. Btrfs quotas report referenced
+bytes and an optional configured limit, independently of free space.
 
 ### Script evidence
 
@@ -168,17 +218,19 @@ order. A healthy observation that predates the latest result can still enter
 history. It does not advance the success deadline or count toward recovery.
 
 If observations share a timestamp, failure takes precedence, even across
-requests. A tied failure invalidates the success at that time and breaks an
-unfinished recovery streak. Later successes still count. A completed recovery
-stands. Repeated deliveries never count twice.
+requests. A tied failure invalidates the success at that time and breaks
+the current success streak. Later successes still count. A completed
+recovery stands. Repeated deliveries never count twice.
 
 ### Local retention
 
-For local observations, the seven-day window for history and retry detection
+For local check results, the seven-day window for history and retry detection
 starts at `observed_at_ms`. The server acknowledges older observations without
 recording them or using them to update health.
 
-Expired samples disappear from history immediately. SQLite cleanup runs in
+Expired samples disappear from history immediately. Once a check has
+processed an expiration, setting the clock back cannot bring the observation
+back into its history. SQLite cleanup runs in
 batches, oldest first. Saving a probe result, accepting a batch of named
 results or evaluating a reported check’s deadlines removes up to 4,096
 expired samples per transaction. The last two operations also remove up to
@@ -217,8 +269,14 @@ retain the time the server detected the failure.
 Before removing a local check, stop collecting it and drain its queue.
 An unregistered check causes the server to reject its entire batch. Removing
 it from the server stops deadline checks without closing an open incident.
-Restoring it with the same source and collector restarts the deadlines and
-requires fresh results to confirm recovery.
+Restoring it with the same source and collector restarts the deadlines
+at registration, even after a clock correction. The check’s success count
+starts at zero. Recovery requires fresh results. Completed incidents keep
+their original evidence.
+
+The seven-day retention cutoff still applies across registrations.
+If the clock moves back past that cutoff, the server ignores observations
+until their timestamps reach it.
 
 ## Result responses
 

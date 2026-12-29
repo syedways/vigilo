@@ -2,6 +2,7 @@ import "go:database/sql"
 import "go:errors"
 
 import "agent"
+import "ascii"
 import "storage"
 
 // sqlite application id for the private execution journal (vigx).
@@ -18,16 +19,8 @@ pub fn open(path: string) -> Result<mut Ref<sql.DB>, error> {
 fn initialize(db: mut Ref<sql.DB>) -> Result<(), error> {
   let mut tx = db.Begin()?
   defer tx.Rollback()
-  let mut marker = 0
-  let mut version = 0
-  let mut empty = false
-  tx
-    .QueryRow(
-      "SELECT application_id, user_version, NOT EXISTS(SELECT 1 FROM sqlite_schema)
-     FROM pragma_application_id, pragma_user_version",
-    )
-    .Scan(&marker, &version, &empty)?
-  if marker == 0 && version == 0 && empty {
+  let schema = storage.read_schema(tx)?
+  if schema.uninitialized() {
     let _ = tx.Exec(f"PRAGMA application_id = {APPLICATION_ID}")?
     let _ = tx.Exec("PRAGMA user_version = 2")?
     let _ = tx.Exec(
@@ -70,9 +63,12 @@ fn initialize(db: mut Ref<sql.DB>) -> Result<(), error> {
         check_id TEXT NOT NULL, payload TEXT NOT NULL DEFAULT ''
       ) STRICT",
     )?
-  } else if marker != APPLICATION_ID || version != 2 || empty {
+  } else if schema.marker != APPLICATION_ID || schema.version != 2 || schema.empty {
     return Err(errors.New("expected an execution journal"))
   }
+  // include reservations for the per-source limit. sqlite breaks ties by rowid.
+  // existing version 2 journals can add this index without rewriting reports.
+  let _ = tx.Exec("CREATE INDEX IF NOT EXISTS outbox_source ON outbox(source)")?
   tx.Commit()
 }
 
@@ -87,14 +83,6 @@ pub enum Reservation {
 pub fn reserve(
   db: mut Ref<sql.DB>,
   request: Request,
-  now_ms: int64,
-) -> Result<bool, error> {
-  Ok(reserve_with(db, request, None, || Ok(now_ms))? == Reservation.Reserved)
-}
-
-pub fn reserve_with(
-  db: mut Ref<sql.DB>,
-  request: Request,
   destination: Option<Destination>,
   now: fn() -> Result<int64, error>,
 ) -> Result<Reservation, error> {
@@ -103,7 +91,7 @@ pub fn reserve_with(
   defer tx.Rollback()
   if let Some(target) = destination {
     agent.validate_source(target.source)?
-    if !agent.valid_report_id(target.check) {
+    if !ascii.valid_protocol_id(target.check) {
       return Err(errors.New("invalid check destination"))
     }
     let mut full = false

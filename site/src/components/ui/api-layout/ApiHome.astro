@@ -342,7 +342,8 @@ if (rows.length > 0 && !home) {
     z-index: 5;
     margin: 0 0 -1.5rem;
     padding: 0.5rem 0;
-    background: var(--nb-background);
+    background: color-mix(in srgb, var(--nb-background) 92%, transparent);
+    backdrop-filter: blur(8px);
   }
   .nb-ix-filter {
     display: flex;
@@ -356,7 +357,9 @@ if (rows.length > 0 && !home) {
     color: var(--nb-muted-foreground);
   }
   .nb-ix-filter:focus-within {
-    box-shadow: var(--nb-shadow-sm), 0 0 0 1px var(--nb-border-strong), 0 0 0 4px var(--nb-ring);
+    box-shadow: var(--nb-shadow-sm), 0 0 0 1px var(--nb-border-strong);
+    outline: 2px solid var(--nb-ring);
+    outline-offset: 2px;
   }
   .nb-ix-filter svg {
     width: 1rem;

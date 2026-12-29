@@ -12,7 +12,7 @@ without a running agent. They never launch the job.
 
 ```sh
 vigilo report --source nas --check backup --outcome failure \
-  --stage copy --exit-status 23
+  --stage copy --exit-status 23 --duration-ms 41203
 ```
 
 This writes one JSON object to standard output. Without delivery options,
@@ -27,6 +27,7 @@ neither a configuration file nor a credential is needed.
 | `--observed-at-ms` | Positive Unix timestamp in decimal milliseconds. Leading zeros are allowed. Defaults to the current time. |
 | `--stage` | Optional stage identifier, such as `copy` or `verify`. |
 | `--exit-status` | Optional integer between 0 and 255. |
+| `--duration-ms` | Optional elapsed job time in whole milliseconds, from 0 to 9,223,372,036,854. Omit if unknown. |
 | `--systemd` | Derive the outcome and evidence from the unit's completion metadata. |
 
 Use up to 128 lowercase ASCII letters, digits, hyphens or underscores for each
@@ -41,7 +42,9 @@ failure. It records a numeric exit status for a normal exit. It uses the
 invocation ID when available unless you specify a run ID. If
 `MONITOR_SERVICE_RESULT` is present and nonempty, Vigilo uses the monitored
 unit's `MONITOR_*` variables together. Otherwise it reads `SERVICE_RESULT`,
-`EXIT_CODE`, `EXIT_STATUS` and `INVOCATION_ID`.
+`EXIT_CODE`, `EXIT_STATUS` and `INVOCATION_ID`. Completion metadata has
+no elapsed time. Supply `--duration-ms` only if you measured it for this run.
+See [scheduled restore drills](/monitor/jobs/#verify-a-scheduled-restore).
 
 For an [isolated script](/monitor/scripts/#report-script-results),
 use the script's source binding. The scheduler queues a single `script`
@@ -76,15 +79,23 @@ vigilo config check /etc/vigilo/collect.toml
 vigilo collect --config /etc/vigilo/collect.toml --source nas
 ```
 
-The command runs up to eight checks concurrently, giving each three seconds
-from the start of its turn. A timed-out check keeps its slot until cleanup
-finishes. If all slots stay occupied for a check's entire turn, that check
-reports `timeout` without starting a process.
+Vigilo queries each systemd unit once per run and evaluates each check's
+expectation separately. Checks for the same file share a read when their
+`expect` values match. Each `present` check applies its own `max_age`.
+Mount checks share a read only when the path and all mount options match.
+Resource checks share a reading when the resource kind, target and Btrfs
+qgroup all match.
 
-Results share a fresh run ID and retain their individual observation times.
-Match them by check ID in the JSON array. If any `observed_at_ms` is zero
-or negative, Vigilo rejects the entire batch before printing or queueing it.
-Correct the host clock and run the command again.
+Vigilo runs up to eight queries concurrently, giving each three seconds
+from the start of its turn. A timed-out query keeps its slot until cleanup
+finishes. If all slots stay occupied for a query's entire turn, its checks
+report `timeout` without starting a process.
+
+The JSON array contains one result per check ID. All results share a fresh
+run ID. Results from the same query also share an observation time.
+If any `observed_at_ms` is zero or negative, Vigilo rejects the entire
+batch before printing or queueing it. Correct the host clock and run
+the command again.
 
 An unhealthy or unavailable result is valid evidence and exits successfully.
 Use [`vigilo check`](/reference/local-checks/) for a local prerequisite that
@@ -184,6 +195,10 @@ not exist, `collect --flush` creates an empty queue so the timer can run
 before the first report. A typo in the filename can therefore make the
 flush succeed while results remain in the original queue.
 
+Choose a private file for each source. Vigilo initializes a new queue only
+when the file has no schema objects, application ID or schema version.
+An existing queue keeps its source binding even after it drains.
+
 You can also add these queue, server and token options to a normal `report`
 or `collect` invocation. Vigilo stores the new evidence first and tries to
 deliver pending batches in insertion order. Each request has a five-second
@@ -213,7 +228,9 @@ shows a missing result, check the job, collector or supervisor journal.
 For scripts, [recover any saved results](/monitor/scripts/#recover-or-retire-a-check).
 Check the source and deadline in **Sources**.
 
-### Quiesce a source
+<div id="quiesce-a-source" class="scroll-mt-32" />
+
+### Pause and drain a source
 
 Before retiring an expectation, stop its producers and wait for running jobs.
 For scripts, run recovery until the journal is drained. Then run the command

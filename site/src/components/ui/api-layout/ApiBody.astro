@@ -12,10 +12,11 @@
  * auth→field projection lives in the co-located `./auth`. The operation's
  * request line is the `ApiEndpointCard` component.
  *
- * From 90rem `ApiLayout` lays this body out as a subgrid: each top-level child
+ * From 82rem `ApiLayout` lays this body out as a subgrid: each top-level child
  * takes a row, the rail spans rows 1 to 12 and previous/next sits in row 13.
  * Keep it to 12 top-level children (it has 5), or raise both numbers there.
  */
+import { capabilities } from "virtual:nimbus/agent-capabilities";
 import { Banner } from "@/components/ui/banner";
 import { Breadcrumbs } from "@/components/ui/breadcrumbs";
 import { ApiFieldList, ApiUnionExplorer } from "@/components/ui/api-field-row";
@@ -116,14 +117,16 @@ const deprecationHtml = page.deprecated
   : null;
 ---
 
-<div data-pagefind-ignore>
-  {deprecationHtml && <Banner variant="caution" content={deprecationHtml} />}
-</div>
+{deprecationHtml && (
+  <div data-pagefind-ignore>
+    <Banner variant="caution" content={deprecationHtml} />
+  </div>
+)}
 
 {/* Header: title → endpoint → page actions. The description follows on its
     own, so a long one never pushes the endpoint down; on one column the request
     sample (the `sample` slot, with Try it) comes next, on the first screen. From
-    90rem the sample sits beside the header instead (ApiLayout). */}
+    82rem the sample sits beside the header instead (ApiLayout). */}
 <div data-slot="page-header" class="flex flex-col gap-4">
   <div class="ridge">
     <Breadcrumbs items={page.breadcrumbs} endsAtCurrentPage={false} class="pb-2" data-pagefind-ignore />
@@ -135,15 +138,35 @@ const deprecationHtml = page.deprecated
   )}
 
   {!homeChunk && (
-    <PageActions markdownUrl={markdownUrl}>
-      <ConnectMcp />
-      {page.kind === "api" && (
-        <>
-          <a class="px-2 py-1 underline hover:text-foreground" href="/reference/monitoring-api/">Authentication and examples</a>
-          <a class="px-2 py-1 underline hover:text-foreground" href="/openapi.json" download>Download OpenAPI</a>
-        </>
-      )}
-    </PageActions>
+    <>
+      <PageActions markdownUrl={markdownUrl}>
+        <ConnectMcp />
+        {page.kind === "api" && (
+          <>
+            {capabilities.mcpUrl && (
+              <span aria-hidden="true" data-slot="page-actions-separator" class="hidden select-none text-muted-foreground/40 sm:inline">|</span>
+            )}
+            <a
+              class="inline-flex cursor-pointer items-center gap-1.5 rounded-md bg-transparent px-2 py-1 text-muted-foreground no-underline transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring focus-visible:outline-offset-2"
+              href={withBase("/reference/monitoring-api/", import.meta.env.BASE_URL)}
+            >
+              <Icon name="ph:key" class="w-3.5 h-3.5" />
+              API guide &amp; examples
+            </a>
+            <span aria-hidden="true" data-slot="page-actions-separator" class="hidden select-none text-muted-foreground/40 sm:inline">|</span>
+            <a
+              class="inline-flex cursor-pointer items-center gap-1.5 rounded-md bg-transparent px-2 py-1 text-muted-foreground no-underline transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring focus-visible:outline-offset-2"
+              href={withBase("/openapi.json", import.meta.env.BASE_URL)}
+              download
+            >
+              <Icon name="ph:download-simple" class="w-3.5 h-3.5" />
+              Download OpenAPI spec
+            </a>
+          </>
+        )}
+      </PageActions>
+      <div class="h-px w-full bg-border" role="none" />
+    </>
   )}
 </div>
 
@@ -184,7 +207,7 @@ const deprecationHtml = page.deprecated
 
       {requestExamples.length > 0 && (
         <section
-          class="scroll-mt-24"
+          class="scroll-mt-[calc(var(--nb-header-height)+1.5rem)]"
           data-request-examples={requestExamples.length > 1 ? "" : undefined}
         >
           <div class="mb-3 flex flex-wrap items-center justify-between gap-3">
@@ -228,7 +251,7 @@ const deprecationHtml = page.deprecated
       )}
 
       {page.additionalBodies?.map((body) => (
-        <section id={body.anchor} class="scroll-mt-24">
+        <section id={body.anchor} class="scroll-mt-[calc(var(--nb-header-height)+1.5rem)]">
           <div class="mb-2 flex items-center gap-2">
             <h2 class="fl-title" aria-label={`Request body (${body.mediaType})`}>Request body</h2>
             <span class="font-mono text-[0.6875rem] text-muted-foreground">{mediaBadge(body.mediaType)}</span>
@@ -248,8 +271,8 @@ const deprecationHtml = page.deprecated
       ))}
 
       {page.responses.length > 0 && (
-        <section class="scroll-mt-24" data-api-responses>
-          <h2 id="responses" class="fl-title mb-3 scroll-mt-24">Returns</h2>
+        <section class="scroll-mt-[calc(var(--nb-header-height)+1.5rem)]" data-api-responses>
+          <h2 id="responses" class="fl-title mb-3 scroll-mt-[calc(var(--nb-header-height)+1.5rem)]">Responses</h2>
           <div class="flex flex-col gap-6">
             {page.responses.map((r) => {
               // Error responses start closed so the success shape leads; a
@@ -264,8 +287,8 @@ const deprecationHtml = page.deprecated
                 : undefined;
               const bodyDescription = collapsed && inline === undefined ? r.descriptionHtml : undefined;
               return (
-              <Response id={r.anchor} class="group/response scroll-mt-24">
-                {/* The status is the response's heading (h3, under the Returns h2);
+              <Response id={r.anchor} class="group/response scroll-mt-[calc(var(--nb-header-height)+1.5rem)]">
+                {/* The status is the response's heading (h3, under the Responses h2);
                     the JSON badge on the body list marks it, so no "Body" label is
                     needed. Description sits inline as a sibling, not inside the h3. */}
                 <Head
@@ -293,7 +316,7 @@ const deprecationHtml = page.deprecated
                       media type: its type when it has no fields, its fields, then
                       its union's options. */}
                   {responseBodies(r).map((b) => (
-                    <div id={b.anchor} class="scroll-mt-24">
+                    <div id={b.anchor} class="scroll-mt-[calc(var(--nb-header-height)+1.5rem)]">
                       {b.union || b.scalar || b.fields.length > 0 ? (
                         <ApiFieldList badge={mediaBadge(b.mediaType)} fields={b.fields.length > 0 ? b.fields : undefined} truncated={b.truncated} collapsible={b.union ? true : undefined}>
                           {b.scalar && <ApiScalarType scalar={b.scalar} />}
@@ -327,7 +350,7 @@ const deprecationHtml = page.deprecated
 
       {/* A schema's own fields, then its union's options, which add to them. */}
       {page.union && (
-        <section class="scroll-mt-24">
+        <section class="scroll-mt-[calc(var(--nb-header-height)+1.5rem)]">
           <ApiUnionExplorer union={page.union} afterFields={page.fields.length > 0} />
         </section>
       )}
@@ -415,12 +438,12 @@ const deprecationHtml = page.deprecated
     margin: 0.5rem 0 0;
   }
   .nb-md a {
-    color: var(--color-info);
+    color: var(--nb-brand);
     text-decoration: underline;
     text-underline-offset: 2px;
   }
   .nb-md a:hover {
-    color: var(--color-foreground);
+    color: var(--nb-primary-hover);
   }
   .nb-md ul,
   .nb-md ol {
@@ -456,10 +479,9 @@ const deprecationHtml = page.deprecated
     font-weight: 550;
   }
   .nb-md :not(pre) > code {
-    padding: 0.0625rem 0.3125rem;
-    border: 1px solid var(--color-border);
+    padding: 0.125rem 0.3125rem;
     border-radius: 0.25rem;
-    background: var(--color-muted);
+    background: var(--nb-code-tint);
   }
   /* The page's own description reads as prose, with more room than a field's.
      Last, so it wins over the rules above at the same specificity. */

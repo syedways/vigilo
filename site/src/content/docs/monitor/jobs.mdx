@@ -1,6 +1,6 @@
 ---
 title: Scheduled jobs
-description: Record each backup.service completion and detect a late report or a backup that hasn't succeeded in a day.
+description: Track backup runs and detect missing reports or a full day without a successful backup.
 aiGenerated: true
 ---
 
@@ -214,3 +214,78 @@ Use at most 245 characters and keep the instance name. For
 `watch@nginx.service.service`, use `watch@nginx.service`. Bare templates
 such as `backup@` and prefixes such as `backup-` can match several
 services, so the module rejects them.
+
+## Verify a scheduled restore
+
+A successful backup tells you that the copy finished. To find out when
+someone last restored and checked it, give the drill its own job ID.
+For a weekly drill run by the same backup owner, add this check to the
+[server configuration](/reference/server/#expect-results-from-a-job)
+alongside `backup`. Keep the existing `nas` source. Validate the configuration
+and restart the server.
+
+```toml
+[server.checks.restore]
+kind = "reported"
+source = "nas"
+interval = "168h"
+report_within = "192h"
+success_within = "216h"
+failure_threshold = 1
+recovery_threshold = 1
+```
+
+Keep scheduling, restore credentials and retention with the backup owner.
+Have the existing scheduler run the drill once a week, even when the
+previous backup failed.
+
+1. Select a recovery point and record its identity privately. Start an
+   elapsed timer with a monotonic clock. Restore into a disposable target
+   isolated from production data, traffic and credentials.
+2. Check the restored data against independent expectations. For example,
+   verify a file manifest and open the restored database to check a known
+   record. Count a missing recovery point or failed validation as a failure.
+3. Clean up the target and retain the drill log under your own policy.
+   Measure the elapsed time through cleanup. Record `success` only after
+   the restore and all required checks pass. Use `skipped` for a deliberate
+   skip. Leave the check silent if no run took place.
+
+On the drill host, create a private queue directory writable by the job.
+Configure a separate [delivery timer](/reference/reporting-cli/#queue-and-retry)
+with the same queue path and the `nas` token. Retry the original report
+unchanged. Keep the recovery point, file paths and validation output out of
+the report.
+
+At completion, have the owner's job pass its outcome, a short public stage
+such as `restore` or `verify`, and a unique run ID. Use the original completion
+time in Unix milliseconds. Omit `--duration-ms` if no measurement is available.
+Save the drill's exit status in `drill_status` before calling the reporter.
+The job can queue the result without access to the reporting token.
+
+```sh
+if ! vigilo report --source nas --check restore --run-id "$run_id" \
+    --outcome "$outcome" --stage "$stage" --observed-at-ms "$finished_ms" \
+    --duration-ms "$elapsed_ms" --queue /var/lib/vigilo-restore/results.db
+then
+  printf '%s\n' 'Could not record restore result' >&2
+fi
+exit "$drill_status"
+```
+
+Open **Sources** and find `restore` under `nas`. **Evidence** shows the latest
+accepted result and its duration if measured. **Last success** shows the
+completion time of the most recent restore that counted toward the success
+deadline. A later failure or skip cannot advance that time.
+
+**Checks** keeps seven days of sample history. A run can disappear from
+history before either deadline in this example. **Sources** retains the
+latest result and last success time beyond those seven days. Keep private
+drill logs for older runs and their validation evidence.
+
+A failure opens an incident immediately. **Missing report**
+appears after eight days without a report. **Success overdue** appears
+after nine days without a verified restore, even if skips keep arriving.
+Both clocks start at registration. A successful backup cannot reset either
+clock for the drill. A queued result recorded before Vigilo detected
+a missed deadline can appear in history while the alert stays open.
+Run a fresh drill to verify recovery.

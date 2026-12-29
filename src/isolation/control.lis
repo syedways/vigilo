@@ -13,6 +13,15 @@ import "integration"
 
 const CONTROL_LIMIT = 256
 
+const READY_CHANNEL = "ready"
+
+const RELEASE_CHANNEL = "release"
+
+// systemd assigns the ordered control descriptors immediately after stderr.
+const READY_FD: uintptr = 3
+
+const RELEASE_FD: uintptr = READY_FD + 1
+
 pub fn boottime_ms() -> Result<int64, error> {
   let mut ts = unix.Timespec { .. }
   unix.ClockGettime(unix.CLOCK_BOOTTIME as int32, &ts)?
@@ -159,7 +168,7 @@ fn permission(
   invocation: string,
 ) -> Result<(), error> {
   let decision = bounded(source, CONTROL_LIMIT)? as string
-  require(decision == record("release", gate, invocation), "permission")
+  require(decision == record(RELEASE_CHANNEL, gate, invocation), "permission")
 }
 
 pub fn helper(encoded: string) -> Result<(), error> {
@@ -168,6 +177,12 @@ pub fn helper(encoded: string) -> Result<(), error> {
 
 pub fn fixture_helper(encoded: string) -> Result<(), error> {
   run_helper(encoded, true)
+}
+
+fn valid_control_descriptors(count: string, names: string) -> bool {
+  let expected = [READY_CHANNEL, RELEASE_CHANNEL]
+  count == strconv.Itoa(expected.length()) &&
+  names == strings.Join(expected, ":")
 }
 
 fn run_helper(encoded: string, fixture: bool) -> Result<(), error> {
@@ -181,8 +196,10 @@ fn run_helper(encoded: string, fixture: bool) -> Result<(), error> {
   let invocation = os.Getenv("INVOCATION_ID")
   require(
     os.Getenv("LISTEN_PID") == strconv.Itoa(os.Getpid()) &&
-    os.Getenv("LISTEN_FDS") == "2" &&
-    os.Getenv("LISTEN_FDNAMES") == "ready:release" &&
+    valid_control_descriptors(
+      os.Getenv("LISTEN_FDS"),
+      os.Getenv("LISTEN_FDNAMES"),
+    ) &&
     invocation.length() == 32,
     "control descriptors",
   )?
@@ -195,14 +212,14 @@ fn run_helper(encoded: string, fixture: bool) -> Result<(), error> {
     )?
   }
   let ready = os
-    .NewFile(3, "ready")
+    .NewFile(READY_FD, READY_CHANNEL)
     .ok_or_else(|| errors.New("missing descriptor"))?
   let release = os
-    .NewFile(4, "release")
+    .NewFile(RELEASE_FD, RELEASE_CHANNEL)
     .ok_or_else(|| errors.New("missing descriptor"))?
   // signal eof even if the helper rejects the environment before writing.
   let announced = announce(gate, invocation, ready, release)
-  unix.Shutdown(3, unix.SHUT_WR)?
+  unix.Shutdown(READY_FD as int, unix.SHUT_WR)?
   ready.Close()?
   announced?
   let decision = permission(release, gate, invocation)
@@ -239,7 +256,7 @@ fn announce(
     unix.EPERM
   }
   denied_socket(unix.Socket(unix.AF_UNIX, unix.SOCK_STREAM, 0), local_denial)?
-  let expected = record("ready", gate, invocation)
+  let expected = record(READY_CHANNEL, gate, invocation)
   let message = match gate.fault {
     "silent" | "short-silent" => {
       os.WriteFile("/tmp/waiting", [], 0o600)?
@@ -251,7 +268,7 @@ fn announce(
     "oversize" => strings.Repeat("x", CONTROL_LIMIT + 1),
     "duplicate" => expected + expected,
     "version" => strings.Replace(expected, "ready 1", "ready 2", 1),
-    "stale" => record("ready", gate, "old"),
+    "stale" => record(READY_CHANNEL, gate, "old"),
     _ => expected,
   }
   send(ready, message)

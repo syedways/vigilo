@@ -1,0 +1,107 @@
+import "go:golang.org/x/sys/unix"
+import "go:os"
+import "go:path/filepath"
+import "go:strings"
+
+import "agent"
+
+struct Quota { used: int64, limit: Option<int64> }
+
+fn read_quota(
+  root: string,
+  group: string,
+  read: fn(string) -> Option<string>,
+) -> Option<Quota> {
+  let active = || read(root + "/enabled") == Some("1") &&
+  read(root + "/inconsistent") == Some("0")
+  if !active() { return None }
+  let path = f"{root}/{group}/"
+  let used = reading(read(path + "referenced")?)?
+  let flags = reading(read(path + "limit_flags")?)?
+  // BTRFS_QGROUP_LIMIT_MAX_RFER distinguishes an unset limit from a zero quota.
+  let limit = if flags & 1 == 1 {
+    Some(reading(read(path + "max_referenced")?)?)
+  } else {
+    None
+  }
+  // clearing a limit resets max_referenced to zero. discard the quota if
+  // the flags or accounting state changed while reading the counters.
+  let after = reading(read(path + "limit_flags")?)?
+  if after != flags || !active() { return None }
+  Some(Quota { used, limit })
+}
+
+fn btrfs_quota(source: string, qgroup: string) -> Option<Quota> {
+  let (uuid, group, _) = strings.Cut(qgroup, "/")
+  let root = f"/sys/fs/btrfs/{uuid}"
+  // verify that the mounted block device belongs to this filesystem.
+  let mut device = unix.Stat_t { .. }
+  unix.Stat(source, &device).ok()?
+  if (device.Mode as int) & unix.S_IFMT != unix.S_IFBLK { return None }
+  let number = f"{unix.Major(device.Rdev)}:{unix.Minor(device.Rdev)}"
+  let name = filepath.Base(os.Readlink("/sys/dev/block/" + number).ok()?)
+  let member = kernel_text(f"{root}/devices/{name}/dev")?
+  if member != number { return None }
+  read_quota(root + "/qgroups", group, kernel_text)
+}
+
+fn volume_capacity(
+  stats: Ref<unix.Statfs_t>,
+  quota: Option<Quota>,
+) -> Option<agent.ResourceEvidence> {
+  let size = if stats.Frsize > 0 { stats.Frsize } else { stats.Bsize }
+  if size <= 0 || stats.Blocks == 0 || stats.Bavail > stats.Blocks {
+    return None
+  }
+  let total = scaled_bytes(stats.Blocks, size as uint64)?
+  let available = scaled_bytes(stats.Bavail, size as uint64)?
+  // some filesystems, including btrfs, do not have a finite inode pool.
+  let inodes = stats.Files > 0 && stats.Files <= agent.MAX_COUNTER &&
+  stats.Ffree <= stats.Files
+  let (total_inodes, available_inodes) = if inodes {
+    (Some(stats.Files as int64), Some(stats.Ffree as int64))
+  } else {
+    (None, None)
+  }
+  Some(
+    agent.ResourceEvidence {
+      scope: "filesystem",
+      total_bytes: Some(total),
+      available_bytes: Some(available),
+      total_inodes,
+      available_inodes,
+      read_only: Some((stats.Flags as int) & unix.ST_RDONLY != 0),
+      quota_used_bytes: quota.map(|q| q.used),
+      quota_limit_bytes: quota.and_then(|q| q.limit),
+      ..,
+    },
+  )
+}
+
+fn filesystem_reading(
+  path: string,
+  qgroup: string,
+) -> Option<agent.ResourceEvidence> {
+  if masked_by_network_view(path) { return None }
+  let fd = open_path(unix.AT_FDCWD, path, 0).ok()?
+  defer {
+    let _ = unix.Close(fd)
+  }
+  let mut stat = unix.Statx_t { .. }
+  let mask = unix.STATX_TYPE | unix.STATX_MNT_ID
+  unix.Statx(fd, "", unix.AT_EMPTY_PATH, mask, &stat).ok()?
+  if stat.Mask & (mask as uint32) != mask as uint32 || (stat.Mode as int) & unix.S_IFMT != unix.S_IFDIR {
+    return None
+  }
+  // inspect the pinned mount only. a missing mount must never report its parent.
+  let mount = mounted_at(kernel_text("/proc/self/mountinfo")?, stat.Mnt_id)?
+  if mount.path != path { return None }
+  let mut stats = unix.Statfs_t { .. }
+  unix.Fstatfs(fd, &stats).ok()?
+  let quota = if stats.Type == unix.BTRFS_SUPER_MAGIC as int64 && !qgroup.is_empty() {
+    btrfs_quota(mount.source, qgroup)
+  } else {
+    None
+  }
+  volume_capacity(&stats, quota)
+}

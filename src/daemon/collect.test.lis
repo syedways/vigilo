@@ -1,4 +1,47 @@
 import "agent"
+import "config"
+
+#[test]
+fn local_jobs_only_share_equivalent_reads() -> Result<(), error> {
+  let file = "collector = 'file'\npath = '/data'\nexpect = 'present'"
+  let absent = "collector = 'file'\npath = '/data'\nexpect = 'absent'"
+  let mount = "collector = 'mount'\npath = '/data'"
+  let sentinel = f"{mount}\nsentinel = '.ready'"
+  let disk = "collector = 'disk'\ndevice = 'sda'"
+  let pool = "collector = 'filesystem'\npath = '/data'"
+  let group = f"{pool}\nbtrfs_qgroup = '12345678-90ab-cdef-0123-456789abcdef/0_5'"
+  for (first, second, count) in [
+    (disk, disk, 1),
+    (disk, "collector = 'network'\ndevice = 'sda'", 2),
+    (disk, "collector = 'disk'\ndevice = 'sdb'", 2),
+    (group, group, 1),
+    (pool, group, 2),
+    (file, file, 1),
+    (file, f"{file}\nmax_age = '1ns'", 1),
+    (absent, absent, 1),
+    (file, absent, 2),
+    (file, "collector = 'file'\npath = '/other'\nexpect = 'present'", 2),
+    (file, mount, 2),
+    (sentinel, f"{sentinel}\nwritable = false", 1),
+    (mount, f"{mount}\nfs_type = 'nfs'", 2),
+    (mount, f"{mount}\nmount_source = 'server:/data'", 2),
+    (mount, sentinel, 2),
+    (sentinel, f"{mount}\nsentinel = 'other'", 2),
+    (sentinel, f"{sentinel}\nwritable = true", 2),
+  ] {
+    let input = f"[collect]
+source = 'nas'
+[collect.checks.first]
+{first}
+[collect.checks.second]
+{second}"
+    let assert config.Config.Collect { checks, .. } = config.parse(
+      input.bytes(),
+    )?
+    assert local_jobs(checks).length() == count
+  }
+  Ok(())
+}
 
 #[test]
 fn invalid_observation_time_rejects_the_whole_local_batch() {

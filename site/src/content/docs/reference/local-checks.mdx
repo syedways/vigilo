@@ -1,6 +1,6 @@
 ---
 title: Local checks
-description: Check files, mounts, systemd units and installed scripts offline.
+description: Check files, mounts, systemd units, Linux resources, and installed scripts offline.
 aiGenerated: true
 ---
 
@@ -13,6 +13,8 @@ with status 0 for `healthy` or 1 for `unhealthy` and `unavailable`.
 Invalid arguments exit 1 and print a diagnostic on stderr without JSON.
 Use [`vigilo collect --config`](/reference/reporting-cli/#run-local-checks)
 to run these checks together and optionally queue or deliver the results.
+For [Linux resource readings](#linux-resource-readings), use `vigilo collect`
+with a configuration file.
 
 ## Files
 
@@ -194,7 +196,7 @@ writable = true
 without querying a unit, inspecting a path or loading a reporting token.
 
 The [reporting CLI example](/reference/reporting-cli/#run-local-checks)
-registers only `snapshot`. For delivery, [register each local check ID](/reference/server/#expect-local-observations)
+registers only `snapshot`. For delivery, [register each local check ID](/reference/server/#receive-local-check-results)
 on the server with the same `source` and `collector`. If any registration
 is missing or mismatched, the server rejects the entire batch with HTTP 403.
 
@@ -203,6 +205,120 @@ is missing or mismatched, the server rejects the entire batch with HTTP 403.
 | `systemd` | `unit`, `expect` (`active`, `oneshot` or `on-demand`) | None |
 | `file` | `path`, `expect` (`present` or `absent`) | `max_age` for `present` only |
 | `mount` | `path` | `fs_type`, `mount_source`, `sentinel`, `writable` (defaults to `false`) |
+| `host` | None | None |
+| `disk` | `device` (whole block device) | None |
+| `network` | `device` (interface) | None |
+| `temperature` | `sensor` | None |
+| `filesystem` | `path` (exact mountpoint) | `btrfs_qgroup` |
+
+In `[collect.checks.<id>]`, set `collector` to the value in the first column.
+In a [source plan](/reference/source-plans/), use `resource` for the five
+Linux resource types in the table.
+
+## Linux resource readings
+
+Use a [source plan](/reference/source-plans/) to collect readings on a
+Linux machine. Each check reads one resource. Save the following example
+as `source.toml` on the source. Keep only the checks you need. Replace the
+disk, interface and temperature input with names from that machine.
+
+```toml title="source.toml"
+[source]
+id = "nas"
+
+[checks.machine]
+resource = "host"
+
+[checks.capacity]
+resource = "filesystem"
+path = "/"
+
+[checks.drive]
+resource = "disk"
+device = "nvme0n1"
+
+[checks.uplink]
+resource = "network"
+device = "eth0"
+
+[checks.cpu_temp]
+resource = "temperature"
+sensor = "hwmon0/temp1_input"
+```
+
+On the source, validate the plan and inspect one batch as the reporting user.
+
+```sh
+vigilo config check source.toml
+vigilo collect --source nas --config source.toml
+```
+
+The source and check ID identify the resource. Use a new ID if you switch
+to a different resource. Paths, device names, sensor names and quota group
+IDs stay local. To deliver a batch, register each ID and its collector on
+the server. `vigilo config export source.toml` prints these expectations.
+
+A successful read has outcome `healthy` and reason `measured`,
+even when available space is zero. If a required input is missing or the
+reporter can't read it, the outcome is `unavailable` with `null` evidence.
+Vigilo omits unsupported optional measurements. See the
+[reported fields and units](/reference/agent-protocol/#resource-observations).
+
+### Choose the inputs
+
+- **Host** reads CPU ticks, total and available memory and load averages
+  from `/proc`. Memory pressure is optional. Its ten-second average tracks the
+  percentage of time at least one task stalled on memory.
+- **Disk** reads the selected whole device in `/sys/class/block`. Choose a
+  device that exposes `diskseq` and `stat`. The counters use bytes, with
+  512 bytes per sector even on devices with larger physical sectors.
+- **Network** reads receive and transmit counters from `/sys/class/net`.
+  Use the exact interface name. Generated services keep their private
+  network namespace and bind the selected interfaces read-only under
+  `/run/vigilo-network`. After adding or changing an interface, [apply the
+  standalone plan again](/reference/source-plans/#install-systemd-units).
+  A missing binding reports `unavailable`, even for `lo`. While the private
+  view is mounted, file, mount, sentinel and capacity checks at or below
+  `/run/vigilo-network` report `unavailable` because the host path is hidden.
+  Direct checks outside the service still see the host path.
+- **Temperature** accepts `hwmonN/tempM_input` or `thermal_zoneN` under
+  the corresponding `/sys/class` directory. Choose an input that reports
+  thousandths of a degree Celsius. Check the hardware labels after reboot
+  since the kernel can assign different numbers. The `_fault` and `_enable`
+  files are optional. An unreadable status file or a disabled or faulty
+  hwmon input reports `unavailable`.
+- **Filesystem** requires an absolute mountpoint without symlinks. A
+  missing mount cannot fall back to its parent. Available bytes exclude
+  reserved blocks. The read-only flag describes the mount, independent
+  of the reporter's write permissions. Inode counts appear only when the
+  filesystem exposes a finite total.
+
+Disk and network names accept ASCII letters, digits, dots, underscores
+and hyphens, excluding `.` and `..`. Use at most 255 characters for a disk
+and 15 for an interface. A boot change, new disk sequence or new interface
+index starts a new counter series. Never treat an absent rate as zero.
+
+### Optional Btrfs quotas
+
+For a mounted Btrfs filesystem, replace the `[checks.capacity]` table
+above with one like this. Set `path` to the mountpoint. Replace the example
+selector with the lowercase filesystem UUID followed by the quota group's
+`level_id` directory name from `/sys/fs/btrfs/<uuid>/qgroups/`.
+
+```toml
+[checks.capacity]
+resource = "filesystem"
+path = "/srv/data"
+btrfs_qgroup = "12345678-90ab-cdef-0123-456789abcdef/0_256"
+```
+
+Vigilo reads the selected group's referenced bytes and its configured
+maximum, if any. Verify that the group covers the intended subvolume.
+The mount's available bytes describe the whole filesystem and can exceed
+the remaining quota. Quota fields are omitted if the device membership
+cannot be verified, quotas are disabled or inconsistent, the limit flags
+change during collection, or the kernel does not expose readable counters.
+Collection never enables quotas or starts a rescan.
 
 ## Install a standalone script
 

@@ -1,0 +1,91 @@
+@reference "./theme.css";
+
+@layer components {
+  .metrics > * {
+    @apply min-w-0 flex-1 content-start gap-[.45rem_.9rem] text-[.94rem] text-muted;
+    @apply tablet:gap-[.3rem_.55rem] tablet:text-[.85rem];
+  }
+  .metrics > :not([hidden]) + * {
+    border-left: var(--rule);
+    @apply pl-(--pad) tablet:pl-3;
+  }
+  :where(.metrics) strong {
+    @apply -order-1 mr-[.1rem] text-[clamp(1.4rem,2.2vw,1.8rem)] text-ink tablet:text-[1.36rem];
+  }
+  strong[data-tone] {
+    background: transparent;
+  }
+  .metrics > * > span:last-child {
+    @apply flex basis-full flex-wrap gap-[.4rem] text-[.86rem];
+  }
+  @variant tablet {
+    .metrics:has(> div:not([hidden])):has(> a[hidden]) > div {
+      @apply col-span-full border-b border-hair pb-3;
+    }
+    .metrics:has(> div:not([hidden])):has(> a[hidden]) > div + a,
+    .metrics:not(:has(> a[hidden])) > :nth-child(odd),
+    .metrics:has(> div[hidden]) > :nth-child(odd of :not([hidden])) {
+      @apply border-0 pl-0;
+    }
+    .metrics > :nth-child(1 of :not([hidden])):not(:has(~ :not([hidden]))) {
+      @apply col-span-full;
+    }
+  }
+  .metrics progress {
+    @apply h-[.35rem] w-full overflow-hidden rounded-full border-0 bg-neutral-bg accent-bar;
+  }
+  .metrics progress::-webkit-progress-bar {
+    background: var(--color-neutral-bg);
+  }
+  .metrics progress::-webkit-progress-value {
+    background: var(--color-bar);
+  }
+  .metrics progress::-moz-progress-bar {
+    background: var(--color-bar);
+  }
+  [data-vigilo-monitor]:has([data-tone="bad"]) {
+    border-color: var(--color-fail);
+  }
+  [data-vigilo-monitor] summary {
+    @apply flex items-baseline gap-2 text-ink;
+  }
+  [data-vigilo-monitor] summary::before {
+    content: "▸";
+    color: var(--color-soft);
+  }
+  [data-vigilo-monitor] details[open] summary::before {
+    content: "▾";
+  }
+  .monitor-heading > :first-child {
+    font: 700 1.1rem var(--font-heading);
+  }
+  [data-vigilo-monitor] dl {
+    @apply mt-4 grid gap-4 border-t border-hair pt-4;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 13rem), 1fr));
+  }
+  .metrics a[href$="=attention"] {
+    @apply text-bad;
+  }
+  .metrics a[href$="=pending"] {
+    @apply text-warn;
+  }
+  .metrics > a > span:first-child,
+  .metrics > div > a {
+    @apply font-bold text-brand underline;
+  }
+  .metrics {
+    @apply flex gap-(--pad) tablet:grid tablet:grid-cols-2 tablet:gap-[.8rem] phone:gap-[.65rem] phone:p-[.85rem] short:py-4;
+  }
+  .metrics > div {
+    @apply grow-[1.35];
+  }
+  .open-incidents {
+    @apply short:py-4;
+  }
+  #open-incidents {
+    @apply mb-4;
+  }
+  .open-incidents small {
+    @apply col-span-full;
+  }
+}

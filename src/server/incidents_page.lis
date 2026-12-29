@@ -1,5 +1,4 @@
 import "go:context"
-import "go:database/sql"
 import "go:net/http"
 import "go:net/url"
 import "go:slices"
@@ -10,7 +9,6 @@ import "go:time"
 import "storage"
 
 const INCIDENTS_CONTENT = "{{define \"content\"}}
-<h1>Incidents</h1>
 <form class='toolbar' action='/incidents' method='get'>
   <input name='check' type='search' aria-label='Filter by exact check ID' placeholder='Filter by exact check ID' pattern='[a-z0-9_\\-]+' value='{{.Check}}'>
   <select name='state' aria-label='Filter by incident state'>
@@ -28,7 +26,7 @@ const INCIDENTS_CONTENT = "{{define \"content\"}}
   {{range .Sections}}
     {{$mixed := not .Filter}}
     {{if .Heading}}<h2 id='incidents-{{.Filter}}'>{{.Heading}}</h2>{{end}}
-    <div class='table-scroll'>
+    <div class='table-scroll' tabindex='0'>
       <table{{if .Heading}} aria-labelledby='incidents-{{.Filter}}'{{end}}>
         <thead>
           <tr>
@@ -71,7 +69,7 @@ const INCIDENTS_CONTENT = "{{define \"content\"}}
   <h3>Transitions</h3>
   {{if .TransitionResetHref}}<p><a id='latest-transitions' href='{{.TransitionResetHref}}'>Latest transitions</a></p>{{end}}
   {{if .Transitions}}
-    <div class='table-scroll'>
+    <div class='table-scroll' tabindex='0'>
       <table>
         <thead>
           <tr>
@@ -108,7 +106,7 @@ const INCIDENTS_CONTENT = "{{define \"content\"}}
   <h3>Notifications</h3>
   {{if .NotifResetHref}}<p><a id='latest-notifications' href='{{.NotifResetHref}}'>Latest notifications</a></p>{{end}}
   {{if .Notifications}}
-    <div class='table-scroll'>
+    <div class='table-scroll' tabindex='0'>
       <table>
         <thead>
           <tr>
@@ -180,7 +178,7 @@ const INCIDENTS_CONTENT = "{{define \"content\"}}
   <h3>Automations</h3>
   {{if .AutomationResetHref}}<p><a id='latest-automations' href='{{.AutomationResetHref}}'>Latest automations</a></p>{{end}}
   {{if .Automations}}
-    <div class='table-scroll'>
+    <div class='table-scroll' tabindex='0'>
       <table>
         <thead>
           <tr>
@@ -212,7 +210,7 @@ const INCIDENTS_CONTENT = "{{define \"content\"}}
 {{end}}
 {{if .Silences}}
 <h2>Maintenance silences</h2>
-  <div class='table-scroll'>
+  <div class='table-scroll' tabindex='0'>
     <table>
       <thead>
         <tr>
@@ -540,10 +538,7 @@ fn incidents_page(
     return Ok(page)
   }
   // pin lists, totals and histories to the same committed state. release before rendering.
-  let options = sql.TxOptions { ReadOnly: true, .. }
-  let mut tx = history.db
-    .BeginTx(ctx, Some(&options))
-    .map_err(storage_unavailable)?
+  let mut tx = history.snapshot(ctx).map_err(storage_unavailable)?
   defer tx.Rollback()
   let records = Records { db: tx, checks: history.checks }
   let filters = if state == "" && cursor == "" {
@@ -595,7 +590,7 @@ fn incidents_page(
     ""
   } else {
     let item = incident_info(
-      get_incident(records, ctx, selected)?,
+      require_record(storage.incident_by_id(records.db, ctx, selected))?,
       records.checks,
     )
     selected_parent = incident_parent(item)
@@ -739,7 +734,7 @@ fn notification_summary(
   })
   slices.Reverse(attempt_rows)
   NotificationSummary {
-    identity: f"{item.incident_id}:{item.destination}:{item.destination_kind}:{item.event_kind}:{item.created_at_ms}:{item.max_attempts}",
+    identity: f"{item.incident_id}:{item.check_id}:{item.event_id}:{item.destination}:{item.destination_kind}:{item.event_kind}:{item.created_at_ms}:{item.max_attempts}",
     id: item.id,
     destination: item.destination,
     kind: item.destination_kind,

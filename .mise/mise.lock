@@ -124,6 +124,23 @@ url = "https://github.com/ivov/lisette/releases/download/lisette-v0.13.2/lisette
 url_api = "https://api.github.com/repos/ivov/lisette/releases/assets/837712840"
 provenance = "github-attestations"
 
+[[tools.nixfmt]]
+version = "1.5.0"
+backend = "github:NixOS/nixfmt"
+specifiers = ["1.5.0"]
+
+[tools.nixfmt."platforms.linux-x64"]
+checksum = "sha256:aa029247ab89c897e2f3948463967553f902f86e86e3402fa28cb29c4a44f745"
+checksum_source = "mise-versions"
+url = "https://github.com/NixOS/nixfmt/releases/download/v1.5.0/nixfmt"
+url_api = "https://api.github.com/repos/NixOS/nixfmt/releases/assets/556098499"
+
+[tools.nixfmt."platforms.linux-x64-musl"]
+checksum = "sha256:aa029247ab89c897e2f3948463967553f902f86e86e3402fa28cb29c4a44f745"
+checksum_source = "mise-versions"
+url = "https://github.com/NixOS/nixfmt/releases/download/v1.5.0/nixfmt"
+url_api = "https://api.github.com/repos/NixOS/nixfmt/releases/assets/556098499"
+
 [[tools.node]]
 version = "26.15.0"
 backend = "core:node"
@@ -176,6 +193,23 @@ checksum = "sha256:f1be1196d663ca7cb4809fdb9fa1739987e6b4bde5a34b3b699d489199cdc
 url = "https://github.com/astral-sh/ruff/releases/download/0.17.7/ruff-x86_64-unknown-linux-musl.tar.gz"
 url_api = "https://api.github.com/repos/astral-sh/ruff/releases/assets/861230413"
 provenance = "github-attestations"
+
+[[tools.tailwindcss]]
+version = "4.3.5"
+backend = "aqua:tailwindlabs/tailwindcss"
+specifiers = ["4.3.5"]
+
+[tools.tailwindcss."platforms.linux-x64"]
+checksum = "sha256:e47695cee3f0d90623a91f3939b08bdee610eb5ad99340adff9d4145b284d6cc"
+checksum_source = "mise-versions"
+url = "https://github.com/tailwindlabs/tailwindcss/releases/download/v4.3.5/tailwindcss-linux-x64"
+url_api = "https://api.github.com/repos/tailwindlabs/tailwindcss/releases/assets/717514854"
+
+[tools.tailwindcss."platforms.linux-x64-musl"]
+checksum = "sha256:bb050edd13f15006d872a9bb1772b908618a8df6806d30bf095cba26a09e640b"
+checksum_source = "mise-versions"
+url = "https://github.com/tailwindlabs/tailwindcss/releases/download/v4.3.5/tailwindcss-linux-x64-musl"
+url_api = "https://api.github.com/repos/tailwindlabs/tailwindcss/releases/assets/717514862"
 
 [[tools.taplo]]
 version = "0.10.0"
