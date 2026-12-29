@@ -211,7 +211,7 @@ nav a[aria-current] {
 .footbar a {
   color: var(--color-ink);
   line-height: 2.5rem;
-  -webkit-text-stroke: 0.02em;
+  font-weight: 500;
 }
 @variant tablet {
   .page-title[data-long]::before {

@@ -54,13 +54,8 @@
 
 @font-face {
   font-family: Inter;
-  src: url("/assets/Inter_400Regular.woff2") format("woff2");
-  font-display: swap;
-}
-@font-face {
-  font-family: Inter;
-  src: url("/assets/Inter_700Bold.woff2") format("woff2");
-  font-weight: 700;
+  src: url("/assets/Inter_Variable.woff2") format("woff2");
+  font-weight: 400 700;
   font-display: swap;
 }
 @font-face {
@@ -121,7 +116,7 @@
     margin: 0;
   }
   body {
-    @apply wrap-anywhere antialiased;
+    @apply wrap-anywhere;
     letter-spacing: -0.02em;
     font-variant-numeric: tabular-nums;
   }

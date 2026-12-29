@@ -29,8 +29,7 @@ const PAGE = "<!doctype html>
   artwork.href = dark ? '/assets/night.webp' : '/assets/day.webp'
   document.head.append(artwork)
 </script>
-<link rel='preload' href='/assets/Inter_400Regular.woff2' as='font' type='font/woff2' crossorigin>
-<link rel='preload' href='/assets/Inter_700Bold.woff2' as='font' type='font/woff2' crossorigin>
+<link rel='preload' href='/assets/Inter_Variable.woff2' as='font' type='font/woff2' crossorigin>
 <link rel='preload' href='/assets/DMSans_700Bold.woff2' as='font' type='font/woff2' crossorigin>
 <link rel='stylesheet' href='/assets/app.css?v=__ASSET_VERSION__'>
 <script type='module' fetchpriority='low' src='/assets/__SCRIPT__.js?v=__ASSET_VERSION__'></script>

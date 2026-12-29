@@ -120,7 +120,7 @@ describe("Embedded dashboard assets", () => {
         sizeOnDisk += bytes.length;
       }
       // Count all packaged themes and notices, even though a cold load uses just one theme.
-      expect(sizeOnDisk).toBeLessThanOrEqual(144 * 1024);
+      expect(sizeOnDisk).toBeLessThanOrEqual(224 * 1024);
 
       const cssVersion = /\/assets\/app\.css\?v=([0-9a-f]+)/.exec(overview.body)?.[1];
       const jsVersion = /\/assets\/app\.js\?v=([0-9a-f]+)/.exec(overview.body)?.[1];
