@@ -1,3 +1,4 @@
+import type { Load } from "./connection";
 import { identity, nonnegative, ordered, record, reportId, timestamp } from "./guards";
 import { MAX_LOAD, isCheckName } from "./model";
 import { type Gauge, SERVER_SOURCE } from "./report";
@@ -299,4 +300,33 @@ export function isResourceHistory(value: unknown, id: string, size: WindowSize):
       series.every((s) => s.values[i] === null) ||
       validMeasurements(scope, (key) => values.get(key)?.[i]),
   );
+}
+
+// Bind history to a validated list entry. Only publish new identities with a complete view.
+export async function readResources(
+  load: Load,
+  signal: AbortSignal,
+  bindings: ReadonlyMap<string, string>,
+  id: string,
+  size: WindowSize,
+) {
+  const list = await load("/api/v1/resources", isResourceList);
+  signal.throwIfAborted();
+  const next = new Map(bindings);
+  let selected: Resource | undefined;
+  for (const row of list.resources) {
+    const binding = row.source + "/" + (row.scope === "guest" ? "service" : row.scope);
+    if (next.has(row.id) && next.get(row.id) !== binding) throw new Error("Resource identity changed");
+    next.set(row.id, binding);
+    if (row.id === id) selected = row;
+  }
+  let detail;
+  if (selected) {
+    detail = await load(
+      "/api/v1/resources/" + selected.id + "?window=" + size,
+      (v): v is ResourceHistory =>
+        isResourceHistory(v, id, size) && v.source === selected.source && v.scope === selected.scope,
+    );
+  }
+  return { view: { list, id, size, detail }, next };
 }

@@ -1,7 +1,7 @@
 import { expect, it } from "bun:test";
 import { randomBytes } from "node:crypto";
 import { join } from "node:path";
-import { checkServer, readProcess, request, temporaryDirectory, tokenFile, waitUntil, writeConfig } from "./fixtures";
+import { checkServer, localReceiver, request, temporaryDirectory, tokenFile, waitUntil, writeConfig } from "./fixtures";
 
 // Give each role its own server lifetime. A slow reader pass must not leave
 // the readiness check talking to a server that has already shut down.
@@ -16,13 +16,7 @@ it.each(["reader", "admin"])("checks monitoring reads against OpenAPI with Schem
   await Bun.write(join(dir, "admin"), password);
   await Bun.write(join(dir, "ntfy-topic"), "schemathesis-alerts");
   await Bun.write(join(dir, "wake-token"), "schemathesis-automation-secret");
-  using receiver = Bun.serve({
-    hostname: "127.0.0.1",
-    port: 0,
-    fetch() {
-      return new Response("ok", { status: 200 });
-    },
-  });
+  using receiver = localReceiver(() => new Response("ok", { status: 200 }));
   const receiverUrl = receiver.url.origin;
   const config = await writeConfig(dir, {
     storage: { path: join(dir, "state.db") },
@@ -64,8 +58,8 @@ it.each(["reader", "admin"])("checks monitoring reads against OpenAPI with Schem
       },
     },
   });
-  const signal = AbortSignal.timeout(contractTimeoutMs);
-  await checkServer(config, async (address) => {
+  const deadline = AbortSignal.timeout(contractTimeoutMs);
+  await checkServer(config, async (address, { runClient }) => {
     const headers = { authorization: "Bearer " + token };
     await waitUntil(async () => {
       const [incident, notif, automation] = await Promise.all([
@@ -83,14 +77,13 @@ it.each(["reader", "admin"])("checks monitoring reads against OpenAPI with Schem
     const admin = role === "admin";
     if (admin) expect((await request(address, diagnostics, { headers })).status).toBe(403);
     const authorization = admin ? "Basic " + basic : headers.authorization;
-    const child = Bun.spawn([
+    const { exitCode, stdout, stderr } = await runClient([
       "st", "run", spec, "--url", address, admin ? "--include-path" : "--exclude-path", diagnostics,
       "--header", "Authorization: " + authorization,
       "--phases", "examples,coverage", "--mode", "positive",
       "--checks", "not_a_server_error,status_code_conformance,content_type_conformance,response_schema_conformance",
       "--generation-deterministic", "--no-color",
-    ], { cwd: dir, signal, killSignal: "SIGKILL", stdout: "pipe", stderr: "pipe", env: { PATH: process.env.PATH, HOME: dir } });
-    const { exitCode, stdout, stderr } = await readProcess(child);
+    ], deadline, { cwd: dir, env: { PATH: process.env.PATH, HOME: dir } });
     const output = (stdout + stderr).replaceAll(token, "[reader]").replaceAll(basic, "[admin]").replaceAll(password, "[password]");
     expect(exitCode, output).toBe(0);
     console.log(output);

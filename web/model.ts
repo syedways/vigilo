@@ -708,13 +708,20 @@ export function isDetail(value: unknown): value is CheckDetail {
   );
 }
 
+export const HISTORY_PAGE_SIZE = 100;
+
 export function historyFor(id: string) {
   return (value: unknown): value is HistoryPage => {
     // a single page cannot span a run id's expiration and reuse.
     const runs = new Map<string, Report>();
     if (!record(value)) return false;
     const { samples, retained_since_ms, next_cursor } = value;
-    if (!timestamp(retained_since_ms) || !Array.isArray(samples) || samples.length > 100 || !cursor(next_cursor))
+    if (
+      !timestamp(retained_since_ms) ||
+      !Array.isArray(samples) ||
+      samples.length > HISTORY_PAGE_SIZE ||
+      !cursor(next_cursor)
+    )
       return false;
     let previous = Infinity;
     for (const sample of samples) {

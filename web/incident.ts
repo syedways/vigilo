@@ -57,6 +57,8 @@ export function parentKey(item: Incident) {
   return [item.id, item.check_id, item.source, item.opened_at_ms].join(":");
 }
 
+export const OVERVIEW_INCIDENT_LIMIT = 3;
+
 export function overviewSources(
   inventory: CheckInfo[],
   firing: Decoded<typeof isIncidents>,
@@ -67,8 +69,8 @@ export function overviewSources(
   // even a removed check can have a stored incident under its id.
   const sources = new Map<string, string | null>(incidents.map((item) => [item.check_id, item.source]));
   if (
-    incidents.length > 3 ||
-    (next_cursor && incidents.length !== 3) ||
+    incidents.length > OVERVIEW_INCIDENT_LIMIT ||
+    (next_cursor && incidents.length !== OVERVIEW_INCIDENT_LIMIT) ||
     sources.size !== incidents.length ||
     incidents.some(
       (item, index) =>

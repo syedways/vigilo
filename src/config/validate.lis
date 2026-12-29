@@ -272,7 +272,11 @@ fn validate_incident_defaults(
     return server.parse_incident_defaults(server.IncidentSpec { .. })
   }
   let table = require_table(value, "server.incidents must be a table")?
-  let spec = server.IncidentSpec {
+  server.parse_incident_defaults(incident_spec(input, table))
+}
+
+fn incident_spec(input: IncidentsInput, table: Fields) -> server.IncidentSpec {
+  server.IncidentSpec {
     failure_threshold: present(
       table,
       "failure_threshold",
@@ -289,7 +293,6 @@ fn validate_incident_defaults(
       input.reminder_interval,
     ),
   }
-  server.parse_incident_defaults(spec)
 }
 
 fn validate_checks(
@@ -332,6 +335,11 @@ fn validate_checks(
       None
     }
     if entry.get("guest").is_some() { guests[name] = check.guest }
+    let overrides = IncidentsInput {
+      failure_threshold: check.failure_threshold,
+      recovery_threshold: check.recovery_threshold,
+      reminder_interval: check.reminder_interval,
+    }
     let spec = server.CheckSpec {
       alert,
       agent: present(entry, "agent", check.agent),
@@ -353,21 +361,7 @@ fn validate_checks(
         "follow_redirects",
         check.follow_redirects,
       ),
-      failure_threshold: present(
-        entry,
-        "failure_threshold",
-        check.failure_threshold,
-      ),
-      recovery_threshold: present(
-        entry,
-        "recovery_threshold",
-        check.recovery_threshold,
-      ),
-      reminder_interval: present(
-        entry,
-        "reminder_interval",
-        check.reminder_interval,
-      ),
+      incident: incident_spec(overrides, entry),
       depends_on: present(entry, "depends_on", check.depends_on),
     }
     checks[name] = server.parse_check(name, spec, defaults)?

@@ -5,35 +5,15 @@ import { localTime, relativeTime } from "./time";
 import { h } from "./dom";
 import {
   type Connection,
+  type FetchPage,
+  type Load,
+  createLoader,
   POLL_INTERVAL_MS,
   type ConnectionState,
   deriveConnectionState,
   nextBackoffMs,
   selectStatusMessage,
 } from "./connection";
-import type { Guard } from "./guards";
-
-export type FetchPage = (path: string, options: RequestInit) => Promise<Response>;
-export type Load = ReturnType<typeof createLoader>;
-
-function createLoader(fetchFn: FetchPage, signal: AbortSignal, stopUnauthorized: () => void) {
-  async function load<T>(path: string, valid: Guard<T>): Promise<T>;
-  async function load<T>(path: string, valid: Guard<T>, optional: 403 | 404): Promise<T | null>;
-  async function load<T>(path: string, valid: Guard<T>, optional?: 403 | 404): Promise<T | null> {
-    signal.throwIfAborted();
-    const response = await fetchFn(path, { credentials: "same-origin", cache: "no-store", signal });
-    signal.throwIfAborted();
-    const { status } = response;
-    if (status === optional) return null;
-    if (status === 401 || status === 403) stopUnauthorized();
-    if (!response.ok) throw new Error(`HTTP ${status}`);
-    const body: unknown = await response.json();
-    signal.throwIfAborted();
-    if (!valid(body)) throw new Error("Invalid response");
-    return body;
-  }
-  return load;
-}
 
 type BeforeCommit = (signal: AbortSignal) => Promise<void> | undefined;
 

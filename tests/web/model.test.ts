@@ -8,7 +8,7 @@ import {
 import { isGauge, isReport } from "../../web/report";
 import { nonnegative, record, timestamp } from "../../web/guards";
 import {
-  currentUptimeMs, deriveConnectionState, freezeUptimeClock,
+  createLoader, currentUptimeMs, deriveConnectionState, freezeUptimeClock,
   nextBackoffMs, selectStatusMessage, syncUptimeClock,
 } from "../../web/connection";
 import {
@@ -146,6 +146,9 @@ describe("Monitoring responses", () => {
     const accepts = (...ids: unknown[]) => historyFor("db")({
       samples: ids.map((id, i) => ({ ...sample, id, checked_at_ms: i + 1 })), next_cursor: null, retained_since_ms: 0,
     });
+    const page = Array.from({ length: 100 }, (_, i) => 101 - i);
+    expect(accepts(...page)).toBe(true);
+    expect(accepts(...page, 1)).toBe(false);
     expect(accepts(8, 5, 1)).toBe(true);
     expect(accepts(8, 8)).toBe(false);
     expect(accepts(8, 5, 6)).toBe(false);
@@ -487,6 +490,18 @@ describe("History", () => {
 });
 
 describe("Live status", () => {
+  it("discards a response superseded while reading its body", async () => {
+    const controller = new AbortController();
+    const reason = new Error("superseded");
+    const response = new Response();
+    response.json = async () => {
+      controller.abort(reason);
+      return {};
+    };
+    const load = createLoader(async () => response, controller.signal, () => {});
+    await expect(load("/status", record)).rejects.toBe(reason);
+  });
+
   it("keeps uptime monotonic across small delays, resets on restart and freezes when offline", () => {
     expect(formatUptime(3_661_000)).toBe("1h1m1s");
     const started = { ...inventory.server, started_at_ms: 1000 };

@@ -2,9 +2,10 @@
 /** @jsx h */
 import { rememberView } from "./selection";
 import { localTime, localizeTimes, relative } from "./time";
-import { type Incident, isIncidents, incidentTitle, overviewSources } from "./incident";
+import { type Incident, OVERVIEW_INCIDENT_LIMIT, isIncidents, incidentTitle, overviewSources } from "./incident";
 import { inventory } from "./inventory";
-import { type FetchPage, startAfterPress, startLive } from "./live";
+import { readSummary } from "./check-api";
+import { startAfterPress, startLive } from "./live";
 import { type Child, h } from "./dom";
 import {
   attemptOutcomeLabel,
@@ -26,11 +27,10 @@ import {
   commitBindings,
   prepareBindings,
   formatUptime,
-  isStatus,
   reasonLabel,
   type Tone,
 } from "./model";
-import { type UptimeClock, currentUptimeMs, freezeUptimeClock, syncUptimeClock } from "./connection";
+import { type FetchPage, type UptimeClock, currentUptimeMs, freezeUptimeClock, syncUptimeClock } from "./connection";
 
 function pill(text: string, tone?: Tone) {
   return tone ? (
@@ -359,8 +359,8 @@ export function initDashboard(doc: Document = document, fetchFn: FetchPage = fet
     },
     async update(load, signal, beforeCommit) {
       const [statusRes, firingRes, readinessRes] = await Promise.allSettled([
-        load("/api/v1/status?view=summary", isStatus),
-        load("/api/v1/incidents?state=firing&limit=3", isIncidents),
+        readSummary(load),
+        load(`/api/v1/incidents?state=firing&limit=${OVERVIEW_INCIDENT_LIMIT}`, isIncidents),
         load("/api/v1/readiness", isReadiness, 403).then((result) => {
           // losing access takes effect even if another request never settles.
           if (!result && !signal.aborted) updateMonitor(null);

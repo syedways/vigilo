@@ -153,7 +153,7 @@ fn initialize(args: Slice<string>) -> Result<(), error> {
   }
   if urls.is_empty() { return Err(errors.New("expected at least one URL")) }
   let dir = setup_path(directory)?
-  let data = starter(dir, "127.0.0.1:8080", urls, false)?
+  let data = starter(dir, config.DEFAULT_LISTEN, urls, false)?
   let _ = config.parse(data)?
   let container = open_directory(unix.AT_FDCWD, filepath.Dir(dir))?
   defer container.Close()

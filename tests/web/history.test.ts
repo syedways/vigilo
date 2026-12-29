@@ -27,6 +27,8 @@ function chartLabel(point: Element) {
   return label;
 }
 
+const retryCursor = "retry+&%#=";
+
 function startHistory(ui: ReturnType<typeof checksPage>) {
   const detail = {
     ...api, ...policy, interval_ms: 15_000, timeout_ms: 5_000, expected_status: [200, 204],
@@ -53,7 +55,7 @@ function startHistory(ui: ReturnType<typeof checksPage>) {
     }
     if (input === historyPath) return jsonResponse(recent);
     if (input === historyPath + "&cursor=page2") return new Response(null, { status: 503 });
-    if (input === historyPath + "&cursor=retry") return jsonResponse(older);
+    if (input === historyPath + "&cursor=retry%2B%26%25%23%3D") return jsonResponse(older);
     if (input === historyPath + "&cursor=another" && signal) {
       requests.pending = signal;
       return new Promise<Response>((_, reject) => signal.addEventListener("abort", () => reject(signal.reason)));
@@ -213,7 +215,7 @@ describe("Check history", () => {
     expect(rows()).toHaveLength(2);
     // identical probes can straddle the cursor and shift off the first page during a poll.
     older.samples.unshift({ ...previous, id: 149 });
-    recent.next_cursor = "retry";
+    recent.next_cursor = retryCursor;
     await refresh();
     await clickAndWait(ui.get(".history-actions button"));
     expect(rows()).toHaveLength(4);
@@ -347,7 +349,7 @@ describe("Check history", () => {
   it("keeps the next page focused, then cancels its request when access is lost", async () => {
     using ui = checksPage(filters);
     const { refresh, recent, older, requests } = startHistory(ui);
-    recent.next_cursor = "retry";
+    recent.next_cursor = retryCursor;
     recent.samples = Array.from({ length: 10 }, (_, i) => ({ ...failureSample, id: 200 - i, checked_at_ms: now - i * 1000 }));
     older.samples = [{ ...failureSample, id: 190, checked_at_ms: now - 20_000, duration_ms: 187 }];
     older.next_cursor = "another";

@@ -20,14 +20,32 @@ export function openServerDatabase(path: string) {
   return db;
 }
 
+function cliOptions(input?: string) {
+  return { ...processOptions, stdin: input === undefined ? "ignore" : Buffer.from(input) } as const;
+}
+
+function checkExit(child: Bun.SyncSubprocess | Bun.Subprocess, expectedCode: number, stderr: string) {
+  const { exitCode, signalCode } = child;
+  expect(exitCode, signalCode ? `vigilo received ${signalCode}: ${stderr}` : stderr).toBe(expectedCode);
+}
+
 export function runVigilo(args: string[], expectedCode = 0, input?: string) {
-  const { exitCode, signalCode, stdout, stderr } = Bun.spawnSync([binary, ...args], {
-    ...processOptions,
-    stdin: input === undefined ? "ignore" : Buffer.from(input),
-  });
-  const error = stderr.toString();
-  expect(exitCode, signalCode ? `vigilo received ${signalCode}: ${error}` : error).toBe(expectedCode);
-  return { stdout: stdout.toString(), stderr: error };
+  const child = Bun.spawnSync([binary, ...args], cliOptions(input));
+  const stderr = child.stderr.toString();
+  checkExit(child, expectedCode, stderr);
+  return { stdout: child.stdout.toString(), stderr };
+}
+
+// let the in-process HTTP receiver run while the command awaits its response
+export async function runVigiloAsync(
+  args: string[],
+  expectedCode: number,
+  { input, timeout = processOptions.timeout }: { input?: string; timeout?: number } = {},
+) {
+  const child = Bun.spawn([binary, ...args], { ...cliOptions(input), timeout });
+  const { stdout, stderr } = await readProcess(child);
+  checkExit(child, expectedCode, stderr);
+  return { stdout, stderr };
 }
 
 // drain both pipes while the child can still be writing
@@ -40,7 +58,17 @@ export async function readProcess(child: Bun.ReadableSubprocess) {
   return { exitCode, stdout, stderr };
 }
 
-type Check = (match: string, reload: () => void, stderr: () => string) => Promise<void>;
+interface ProcessControls {
+  reload: () => void;
+  stderr: () => string;
+  runClient: (
+    command: string[],
+    deadline: AbortSignal,
+    options?: { cwd?: string; env?: NodeJS.ProcessEnv },
+  ) => ReturnType<typeof readProcess>;
+}
+
+type Check = (match: string, controls: ProcessControls) => Promise<void>;
 
 function capture(stream: ReadableStream<Uint8Array<ArrayBuffer>>, onText?: (text: string) => void) {
   let text = "";
@@ -71,7 +99,10 @@ export async function checkProcess(
   check: Check,
   { signal = "SIGTERM", shutdownError, ...options }: ProcessOptions = {},
 ) {
-  const child = Bun.spawn([binary, role, configPath], { ...processOptions, ...options });
+  const stopped = new AbortController();
+  const child = Bun.spawn([binary, role, configPath], {
+    ...processOptions, ...options, onExit: () => stopped.abort(),
+  });
   const stderr = capture(child.stderr);
   const ready = Promise.withResolvers<string>();
   const stdout = capture(child.stdout, (output) => {
@@ -85,7 +116,15 @@ export async function checkProcess(
       throw new Error(`${role} did not announce readiness\n${stdout.text()}${stderr.text()}`);
     }
 
-    await check(address, () => child.kill("SIGHUP"), stderr.text);
+    await check(address, {
+      reload: () => child.kill("SIGHUP"),
+      stderr: stderr.text,
+      runClient(command, deadline, options) {
+        const signal = AbortSignal.any([deadline, stopped.signal]);
+        signal.throwIfAborted();
+        return readProcess(Bun.spawn(command, { ...options, stderr: "pipe", signal, killSignal: "SIGKILL" }));
+      },
+    });
     child.kill(signal);
     const [exitCode] = await Promise.all([child.exited, stderr.done]);
     expect(exitCode, `${role} exited on ${signal}: ${stderr.text()}`).toBe(shutdownError ? 1 : 0);
@@ -163,6 +202,10 @@ export async function reporter(dir: string) {
       expect(res.status, res.body).toBe(204);
     },
   };
+}
+
+export function localReceiver(fetch: (req: Request) => Response | Promise<Response>) {
+  return Bun.serve({ hostname: "127.0.0.1", port: 0, fetch });
 }
 
 // respond if the client misses its deadline, finish early when it cancels
