@@ -8,7 +8,11 @@ const timeout = 30_000;
 const media = '[data-check-id="media-volume"]';
 const focused = (element: Element) => element === document.activeElement;
 
-const it = test.extend<{ browser: Browser; dashboard: { page: Page; recover: () => Promise<void> } }>({
+const it = test.extend<{
+  browser: Browser;
+  dashboard: { page: Page; recover: () => Promise<void> };
+  resources: { page: Page; reportZero: () => Promise<void> };
+}>({
   browser: [async ({}, use) => {
     await using browser = await chromium.launch();
     await use(browser);
@@ -33,15 +37,11 @@ const it = test.extend<{ browser: Browser; dashboard: { page: Page; recover: () 
     await checkServer(config, async address => {
       const now = Date.now();
       const mount = { source: "storage", check: "media-volume", collector: "mount" };
-      const submit = async (results: unknown[]) => {
-        const response = await postResults(address, token, results);
-        expect(response.status, response.body).toBe(204);
-      };
-      await submit([
+      await submit(address, token, [
         { ...mount, run_id: "a", observed_at_ms: now - 12_000, outcome: "unavailable", reason: "timeout", evidence: null },
         { source: "storage", check: "nightly-backup", run_id: "backup", observed_at_ms: now - 3 * 3600_000, outcome: "success" },
       ]);
-      const recover = () => submit([{
+      const recover = () => submit(address, token, [{
         ...mount, run_id: "b", observed_at_ms: now, outcome: "healthy", reason: "mounted", evidence: { stage: "mount" },
       }]);
       // Place the diagnostic beyond the ten rows initially visible in the live table.
@@ -52,17 +52,56 @@ const it = test.extend<{ browser: Browser; dashboard: { page: Page; recover: () 
           iif(i = 11, 'down', 'up'), iif(i = 11, 'unexpected_response', NULL), iif(i = 11, 503, 200),
           iif(i = 11, 'upstream HTTP status 503', NULL)
         FROM seq ORDER BY i DESC`, [now]);
-      await using page = await browser.newPage({
-        baseURL: address, hasTouch: true, viewport: { width: 390, height: 844 }, reducedMotion: "reduce",
+      await withPage(browser, address, page => use({ page, recover }));
+    }, { timeout });
+  },
+  resources: async ({ browser }, use) => {
+    await using dir = await temporaryDirectory();
+    const token = randomBytes(32).toString("hex");
+    const job = { kind: "reported", source: "storage", interval: "1m", report_within: "10m" };
+    const config = await writeConfig(dir.path, {
+      auth: "none", storage: { path: join(dir.path, "state.db") },
+      sources: { storage: await tokenFile(dir.path, "storage", token) },
+      checks: {
+        drive: { ...job, collector: "disk" },
+        sensor: { ...job, collector: "temperature" },
+        spare: { ...job, collector: "disk" },
+      },
+    });
+    await checkServer(config, async address => {
+      // Center observations in the last six one-minute buckets for the duration of the test.
+      const latest = Date.now() - 30_000;
+      const disk = (minutesAgo: number, bytes: number) => ({
+        source: "storage", check: "drive", collector: "disk", run_id: "disk-" + minutesAgo,
+        observed_at_ms: latest - minutesAgo * 60_000, outcome: "healthy", reason: "measured",
+        evidence: { epoch: "ab".repeat(16), read_bytes: bytes, write_bytes: 0 },
       });
-      page.setDefaultTimeout(5_000);
-      const errors: string[] = [];
-      page.on("pageerror", error => errors.push(error.message));
-      await use({ page, recover });
-      expect(errors).toEqual([]);
+      await submit(address, token, [
+        disk(5, 0), disk(4, 60), disk(2, 300), disk(1, 0),
+        { source: "storage", check: "sensor", collector: "temperature", run_id: "missing",
+          observed_at_ms: latest, outcome: "unavailable", reason: "query_failed", evidence: null },
+      ]);
+      const reportZero = () => submit(address, token, [disk(0, 0)]);
+      await withPage(browser, address, page => use({ page, reportZero }));
     }, { timeout });
   },
 });
+
+async function submit(address: string, token: string, results: unknown[]) {
+  const response = await postResults(address, token, results);
+  expect(response.status, response.body).toBe(204);
+}
+
+async function withPage(browser: Browser, address: string, use: (page: Page) => Promise<void>) {
+  await using page = await browser.newPage({
+    baseURL: address, hasTouch: true, viewport: { width: 390, height: 844 }, reducedMotion: "reduce",
+  });
+  page.setDefaultTimeout(5_000);
+  const errors: string[] = [];
+  page.on("pageerror", error => errors.push(error.message));
+  await use(page);
+  expect(errors).toEqual([]);
+}
 
 async function visit(page: Page, path: string) {
   await page.goto(path);
@@ -97,6 +136,87 @@ async function expectLine(label: Locator, text: string) {
 }
 
 describe("Embedded dashboard in Chromium", () => {
+  for (const width of [320, 1366]) {
+    it(`shows an empty resource inventory at ${width}px when no resources are configured`, async ({ dashboard: { page } }) => {
+      await page.setViewportSize({ width, height: 844 });
+      await visit(page, "/resources");
+      await page.getByText("No resources configured.").waitFor();
+      expect(await page.getByRole("table").count()).toBe(0);
+    }, timeout);
+
+    it(`preserves selection and keyboard navigation for a missing sensor at ${width}px`, async ({ resources: { page } }) => {
+      await page.setViewportSize({ width, height: 844 });
+      const source = page.locator('[data-owner="resource:sensor"] [data-label="Source"]');
+      await selectBeforeLoad(page, "/resources", "**/api/v1/resources", source, "stor");
+      await page.locator('[data-resource="spare"]').getByText("No reading", { exact: true }).waitFor();
+      const sensor = page.locator('[data-resource="sensor"]');
+      await sensor.getByText("Unavailable", { exact: true }).waitFor();
+      await sensor.getByRole("link").press("Enter");
+      await page.getByText("No measurements in this window.").waitFor();
+      expect(await page.getByRole("slider").count()).toBe(0);
+      await page.getByRole("link", { name: "All resources" }).press("Enter");
+      await page.locator(".resource-detail").waitFor({ state: "detached" });
+      expect(await page.getByRole("searchbox").evaluate(focused)).toBe(true);
+    }, timeout);
+
+    it(`keeps resource gaps and counter resets inspectable at ${width}px`, async ({ resources: { page, reportZero } }) => {
+      await page.setViewportSize({ width, height: 844 });
+      await visit(page, "/resources");
+      await page.getByRole("link", { name: "drive", exact: true }).press("Enter");
+      const hour = page.getByRole("link", { name: "1 hour" });
+      await hour.waitFor();
+      expect(await page.locator("#resource-heading").evaluate(focused)).toBe(true);
+      await hour.press("Enter");
+      const slider = page.getByRole("slider", { name: "Inspect Read rate" });
+      const plot = page.getByRole("figure");
+      await plot.getByText("2 / 60 readings").waitFor();
+      const theme = page.getByRole("button", { name: "Dark theme" });
+      const colors = new Set<string>();
+      for (const dark of [false, true]) {
+        if (dark) await theme.press("Space");
+        expect(await theme.getAttribute("aria-pressed")).toBe(String(dark));
+        colors.add(await plot.evaluate(element => getComputedStyle(element).backgroundColor));
+        expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+        expect(await plot.locator("circle:visible").count()).toBe(2);
+        expect(await slider.isVisible()).toBe(true);
+      }
+      expect(colors.size).toBe(2);
+      const reading = plot.locator("output");
+      await plot.locator("svg").tap();
+      expect(await reading.innerText()).toMatch(/^Bucket ending .+ · No reading$/);
+      expect(await slider.evaluate(focused)).toBe(true);
+      await page.keyboard.press("End");
+      await page.keyboard.press("ArrowLeft");
+      const reset = await reading.innerText();
+      expect(reset).toEndWith(" · No reading");
+      expect(reset).not.toStartWith("Bucket ending ");
+      expect(await slider.getAttribute("aria-valuetext")).toBe(reset);
+
+      // A new zero rate must not replace the inspected reset or steal focus.
+      await reportZero();
+      await page.getByRole("button", { name: "Refresh" }).dispatchEvent("click");
+      await plot.getByText("3 / 60 readings").waitFor();
+      expect(await slider.evaluate(focused)).toBe(true);
+      expect(await reading.innerText()).toBe(reset);
+      await page.keyboard.press("ArrowRight");
+      expect(await reading.innerText()).toEndWith(" · 0 bytes per second");
+      await page.keyboard.press("ArrowLeft");
+      await page.keyboard.press("ArrowLeft");
+      expect(await reading.innerText()).toEndWith(" · 2 bytes per second");
+      await page.keyboard.press("ArrowLeft");
+      expect(await reading.innerText()).toMatch(/^Bucket ending .+ · No reading$/);
+      await page.keyboard.press("Tab");
+      expect(await plot.locator("summary").evaluate(focused)).toBe(true);
+      await page.keyboard.press("Enter");
+      const rows = plot.locator("tbody tr");
+      await rows.last().waitFor();
+      expect(await rows.count()).toBe(60);
+      expect(await rows.nth(56).locator("td").allInnerTexts()).toEqual(["—", "No reading"]);
+      expect((await rows.nth(58).locator("td").allInnerTexts()).join(" · ")).toBe(reset);
+      expect(await rows.last().locator("td").last().innerText()).toBe("0 bytes per second");
+    }, timeout);
+  }
+
   it("keeps check identities and source warnings readable from phone to desktop", async ({ dashboard: { page } }) => {
     await visit(page, "/checks?by=group");
     for (const width of [320, 375, 390, 450, 451, 920, 1024, 1440]) {
