@@ -15,12 +15,13 @@ pub struct Heartbeat {
 }
 
 impl Readiness {
-  // never turn a cached sample into new evidence of progress.
+  // the sole sampler publishes in sequence, but its wall clock can move
+  // backwards. never resend a cached sample or wait for the clock to catch up.
   fn heartbeat_at(self, last_attempt: int64) -> Option<int64> {
     let Some(at) = self.sampled_at_ms else {
       return None
     }
-    if self.ready && at > last_attempt { Some(at) } else { None }
+    if self.ready && at > 0 && at != last_attempt { Some(at) } else { None }
   }
 }
 

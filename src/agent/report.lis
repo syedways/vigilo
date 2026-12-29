@@ -55,7 +55,7 @@ pub fn run(
     reporting.destination.token,
     credentials_dir,
     ReportRoute.Heartbeat,
-    DEFAULT_REPORT_TIMEOUT,
+    Delivery.Periodic(DEFAULT_REPORT_TIMEOUT),
   )?
   let ticker = time.NewTicker(reporting.heartbeat_interval)
   defer ticker.Stop()
@@ -86,16 +86,37 @@ pub fn run(
 pub struct ReportSender {
   pub token_digest: Array<byte, 32>,
   pub send: fn(context.Context, string) -> Result<(), error>,
+  pub close_idle: fn(),
+}
+
+enum Delivery {
+  Periodic(time.Duration),
+  Queue,
 }
 
 impl Destination {
+  pub fn queue_sender(
+    self,
+    credentials_dir: string,
+  ) -> Result<ReportSender, error> {
+    self.results(credentials_dir, Delivery.Queue)
+  }
+
   pub fn result_sender(
     self,
     credentials_dir: string,
     timeout: time.Duration,
   ) -> Result<ReportSender, error> {
+    self.results(credentials_dir, Delivery.Periodic(timeout))
+  }
+
+  fn results(
+    self,
+    credentials_dir: string,
+    delivery: Delivery,
+  ) -> Result<ReportSender, error> {
     let origin = reporting_origin(self.origin)?
-    sender(origin, self.token, credentials_dir, ReportRoute.Results, timeout)
+    sender(origin, self.token, credentials_dir, ReportRoute.Results, delivery)
   }
 }
 
@@ -104,24 +125,25 @@ fn sender(
   source: secret.Source,
   credentials_dir: string,
   route: ReportRoute,
-  timeout: time.Duration,
+  delivery: Delivery,
 ) -> Result<ReportSender, error> {
   let url = origin + route.path()
   let raw = secret.read_token(source, credentials_dir)?
   let token = hex.EncodeToString(raw)
   let mut transport = http.Transport {
-    DisableKeepAlives: true,
+    DisableKeepAlives: delivery != Delivery.Queue,
+    MaxIdleConns: 1,
+    IdleConnTimeout: DEFAULT_REPORT_TIMEOUT,
     ForceAttemptHTTP2: true,
     ..,
   }
-  let effective_timeout = if timeout > 0 {
-    timeout
-  } else {
-    DEFAULT_REPORT_TIMEOUT
+  let timeout = match delivery {
+    Delivery.Periodic(limit) if limit > 0 => limit,
+    _ => DEFAULT_REPORT_TIMEOUT,
   }
   let client = http.Client {
     Transport: Some(&transport),
-    Timeout: effective_timeout,
+    Timeout: timeout,
     CheckRedirect: Some(|_, _| Err(http.ErrUseLastResponse)),
     ..,
   }
@@ -129,6 +151,7 @@ fn sender(
     ReportSender {
       token_digest: secret.digest_token(raw),
       send: |ctx, body| report(ctx, &client, url, token, route, body),
+      close_idle: client.CloseIdleConnections,
     },
   )
 }

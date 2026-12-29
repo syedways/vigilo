@@ -168,10 +168,10 @@ assert
 assert lib.assertMsg (
   timer.OnBootSec == bound.interval
   && timer.OnUnitInactiveSec == bound.interval
-  && timer.AccuracySec == "1s"
+  && timer.AccuracySec == "100ms"
   && timer.RandomizedDelaySec == "2s"
   && timer.FixedRandomDelay
-) "Scheduled checks must retain their configured interval and stable fleet jitter";
+) "Scheduled checks must preserve their interval and spread starts with stable jitter";
 assert lib.assertMsg (
   check.onSuccess == [ plan.summary.nas.units.delivery.service ] && check.onFailure == check.onSuccess
 ) "A completed script check must trigger its source's delivery service";

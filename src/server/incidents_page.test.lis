@@ -320,7 +320,7 @@ fn incidents_page_renders_incidents_transitions_silences_and_404() -> Result<(),
   let notification_id = storage.INCIDENTS_LIMIT + 1
   let notification = row(f"notification:{notification_id}")
   assert notification.contains(
-    "data-notification='4:ntfy_alerts:ntfy:open:1000:5'",
+    f"data-notification='4:api:notification-{notification_id}:ntfy_alerts:ntfy:open:1000:5'",
   )
   assert notification.contains("<th scope='row'>ntfy_alerts</th>")
   assert body.contains("<details>")

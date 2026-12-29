@@ -10,6 +10,7 @@ import "go:net"
 import "go:net/http"
 import "go:os"
 import "go:os/signal"
+import "go:reflect"
 import "go:slices"
 import "go:strings"
 import "go:sync"
@@ -92,12 +93,16 @@ pub fn run(
             states: |_, _| Ok(Map.new()),
           },
         )
-        return serve_http(ctx, listener, handler, scheme)
+        return serve_http(ctx, listener, handler, scheme, None)
       },
       Err(err) => return Err(err).wrap_err("inspect server database"),
     }
   }
 
+  let owner = storage
+    .lock_server(settings.storage_path)
+    .wrap_err("open server database")?
+  defer owner.Close()
   let mut db = storage
     .open_with_busy_timeout(
       settings.storage_path,
@@ -108,11 +113,18 @@ pub fn run(
   let mut owners = Map.new<string, storage.Registration>()
   for (id, check) in checks {
     owners[id] = match check.probe {
+      Probe.Contact { name, .. } => storage.Registration {
+        source: agent.SERVER_SOURCE,
+        collector: f"agent/{name}",
+        alert: check.alert,
+      },
       Probe.Reported { source, collector, .. } => storage.Registration {
+        alert: check.alert,
         source,
         collector,
       },
       Probe.Http { .. } | Probe.Tcp { .. } => storage.Registration {
+        alert: check.alert,
         source: agent.SERVER_SOURCE,
         ..,
       },
@@ -160,9 +172,25 @@ pub fn run(
   }
   let (checks_ctx, stop_checks) = context.WithCancel(ctx)
   let mut probe_workers = sync.WaitGroup { .. }
-  defer {
+  let mut cutoff = None
+  // route every exit below through finish so a failed cutoff reaches the caller.
+  let finish = |result: Result<(), error>| -> Result<(), error> {
+    let stopped = cutoff.unwrap_or_else(|| time.Now().UnixMilli())
     stop_checks()
     probe_workers.Wait()
+    let (close_ctx, cancel) = context.WithTimeout(
+      context.Background(),
+      5 * time.Second,
+    )
+    defer cancel()
+    let closed = storage
+      .end_monitoring(db, close_ctx, stopped)
+      .wrap_err("end probe coverage")
+    if let (Err(primary), Err(cleanup)) = (result, closed) {
+      return Err(fmt.Errorf("%w\n%w", primary, cleanup))
+    }
+    result?
+    closed
   }
   let max_concurrent = if settings.max_concurrent_probes > 0 {
     settings.max_concurrent_probes
@@ -176,19 +204,27 @@ pub fn run(
   }
   let mut progress = new_progress(settings.readiness)
   handler.progress = Some(|clock| progress.snapshot(clock, dry_run))
+  let recorded = |name, wake| {
+    if let Some(check) = checks.get(name) {
+      progress.expect_probe(
+        name,
+        time.Now().Add(check.interval).Add(check.timeout),
+      )
+    }
+    if wake { wake_actions() }
+  }
   let runner = CheckRunner {
     ctx: checks_ctx,
     slots: Channel.buffered<()>(max_concurrent),
     record: |c, obs| {
       let outcome = storage.record_observation(db, c, obs)?
-      if let Some(check) = checks.get(obs.check_name) {
-        progress.expect_probe(
-          obs.check_name,
-          time.Now().Add(check.interval).Add(check.timeout),
-        )
-      }
-      if outcome.enqueued_work { wake_actions() }
-      Ok(outcome)
+      recorded(obs.check_name, outcome.enqueued_work)
+      Ok(())
+    },
+    contact: |c, contact, observe| {
+      let wake = storage.check_contact(db, c, contact, time.Now, observe)?
+      recorded(contact.id, wake)
+      Ok(())
     },
     silence: |id, group, now| matching_silence(
       get_access().silences,
@@ -213,7 +249,8 @@ pub fn run(
   if !by_source.is_empty() {
     let reports = Reports {
       ctx: checks_ctx,
-      jobs: reporting_jobs(checks, runner),
+      jobs: reporting_jobs(checks, runner.dispatch),
+      silences: || get_access().silences,
       due: |c, now| storage.due_jobs(db, c, now),
       evaluated: |now| progress.evaluated_at(now),
       save: |c, jobs, now| {
@@ -222,18 +259,28 @@ pub fn run(
         Ok(())
       },
     }
-    reports.evaluate(check_ids, started_at.UnixMilli())?
+    if let Err(err) = reports.evaluate(check_ids, started_at.UnixMilli()) {
+      return finish(Err(err))
+    }
     handler.reports = Some(reports)
     probe_workers.Go(|| reports.watch())
+  }
+  let history = History {
+    db,
+    checks,
+    check_ids,
+    started_at,
+    startup_grace: grace,
+    staggers,
   }
   for name in check_ids {
     let Some(check) = checks.get(name) else {
       continue
     }
     if let Probe.Reported { .. } = check.probe { continue }
-    let delay = grace + staggers.get(name).unwrap_or(0)
-    progress.expect_probe(name, time.Now().Add(delay).Add(check.timeout))
-    probe_workers.Go(|| runner.run(name, check, delay))
+    let due = history.first_probe_at(name)
+    progress.expect_probe(name, due.Add(check.timeout))
+    probe_workers.Go(|| runner.run(name, check, due))
   }
   progress.refresh(checks_ctx, db)
   probe_workers.Go(|| {
@@ -245,16 +292,7 @@ pub fn run(
     let snapshot = || progress.snapshot(time.Now, dry_run)
     probe_workers.Go(|| target.run(checks_ctx, snapshot, sender.send))
   }
-  handler.history = Some(
-    History {
-      db,
-      checks,
-      check_ids,
-      started_at,
-      startup_grace: grace,
-      staggers,
-    },
-  )
+  handler.history = Some(history)
   if !names.is_empty() {
     let write = |c, name| storage.record_contact(db, c, name, time.Now)
     let record = coalesce_records(write, time.Now)
@@ -263,7 +301,17 @@ pub fn run(
       Agents { names, registrations: settings.agents, record, contacts },
     )
   }
-  serve_http(ctx, listener, handler, scheme)
+  // cancellation stops probe workers before in-flight HTTP responses drain.
+  let result = serve_http(
+    ctx,
+    listener,
+    handler,
+    scheme,
+    Some(|| {
+      cutoff = Some(time.Now().UnixMilli())
+    }),
+  )
+  finish(result)
 }
 
 fn start_reload_watcher(ctx: context.Context, reload: fn()) {
@@ -308,8 +356,14 @@ fn validate_reload(initial: Config, next: Config) -> Result<(), error> {
       "agent membership or offline threshold changes require a restart",
     ))
   }
-  if !same_reported_checks(initial.checks, next.checks) {
-    return Err(errors.New("reported check changes require a restart"))
+  if initial.startup_grace != next.startup_grace || initial.max_concurrent_probes != next.max_concurrent_probes {
+    return Err(errors.New("probe scheduling changes require a restart"))
+  }
+  if initial.incidents != next.incidents || !reflect.DeepEqual(
+    initial.checks,
+    next.checks,
+  ) {
+    return Err(errors.New("check or incident policy changes require a restart"))
   }
   if !maps.EqualFunc(initial.sources, next.sources, |_, _| true) {
     return Err(errors.New("source membership changes require a restart"))
@@ -339,8 +393,9 @@ fn reload_access(
 fn serve_http(
   ctx: context.Context,
   listener: net.Listener,
-  handler: Handler,
+  handler: http.Handler,
   scheme: string,
+  before_drain: Option<fn()>,
 ) -> Result<(), error> {
   let Some(address) = listener.Addr() else {
     return Err(errors.New("listener has no address"))
@@ -370,6 +425,7 @@ fn serve_http(
         "unexpected value on context cancellation channel",
       )),
       None => {
+        if let Some(stopping) = before_drain { stopping() }
         let (shutdown_ctx, cancel) = context.WithTimeout(
           context.Background(),
           5 * time.Second,
@@ -395,6 +451,7 @@ struct Handler {
   read_routes: Slice<ReadRoute>,
   overview: Overview,
   checks_page: Ref<template.Template>,
+  resources_page: Ref<template.Template>,
   history: Option<History>,
   progress: Option<fn(fn() -> time.Time) -> Readiness>,
   incidents_page: Ref<template.Template>,
@@ -415,6 +472,7 @@ fn new_handler_with_access(
   let ver = assets.version
   let overview = new_overview(started_at, startup_grace, ver)?
   let checks_page = parse_page(CHECKS_CONTENT, "checks", ver)?
+  let resources_page = parse_page(RESOURCES_CONTENT, "resources", ver)?
   let incidents_page = parse_page(INCIDENTS_CONTENT, "incidents", ver)?
   let sources_page = parse_page(SOURCES_CONTENT, "sources", ver)?
   let agents_page = parse_page(AGENTS_CONTENT, "agents", ver)?
@@ -425,6 +483,7 @@ fn new_handler_with_access(
       read_routes: read_routes(),
       overview,
       checks_page,
+      resources_page,
       incidents_page,
       sources_page,
       agents_page,
@@ -464,7 +523,7 @@ impl Handler {
       let accepted = if heartbeat {
         handle_heartbeat(self.agents, access.agent_tokens, response, request)
       } else {
-        handle_results(self.reports, access.source_tokens, response, request)
+        handle_results(self.reports, access, response, request)
       }
       if let Err((status, message)) = accepted {
         if status == http.StatusUnauthorized {
@@ -513,6 +572,11 @@ impl Handler {
             request,
             url.Query(),
           )
+        }
+      },
+      "/resources" => {
+        if allow_method(response, request.Method, "GET") {
+          serve_resources(self, response, request, url.Query())
         }
       },
       "/incidents" => {

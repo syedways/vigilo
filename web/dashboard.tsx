@@ -4,7 +4,7 @@ import { rememberView } from "./selection";
 import { localTime, localizeTimes, relative } from "./time";
 import { type Incident, isIncidents, incidentTitle, overviewSources } from "./incident";
 import { inventory } from "./inventory";
-import { type FetchPage, startLive } from "./live";
+import { type FetchPage, startAfterPress, startLive } from "./live";
 import { type Child, h } from "./dom";
 import {
   attemptOutcomeLabel,
@@ -21,6 +21,7 @@ import {
   checkCounts,
   agentCounts,
   type AgentInfo,
+  type ResourceSummary,
   createBindings,
   commitBindings,
   prepareBindings,
@@ -167,6 +168,31 @@ export function initDashboard(doc: Document = document, fetchFn: FetchPage = fet
       {agentNotes}
     </a>
   );
+  const coverage = <strong />;
+  const peaks = <span />;
+  const resources = (
+    <a href="/resources" hidden>
+      <span>Current resources</span>
+      {coverage}
+      {peaks}
+    </a>
+  );
+  function updateResources(summary?: ResourceSummary) {
+    if (!summary && doc.activeElement === resources) doc.getElementById("check-search")?.focus();
+    resources.toggleAttribute("hidden", !summary);
+    if (!summary) return;
+    const { current, total, highest_load_1m: load, least_free_percent: free, largest_cgroup_bytes: memory } = summary;
+    coverage.textContent = `${current} / ${total}`;
+    coverage.dataset.tone = current < total ? "warn" : "ok";
+    peaks.textContent =
+      [
+        load !== null && `Peak 1m load ${load.toFixed(2)}`,
+        free !== null && `Least space ${free.toFixed(1)}% free`,
+        memory !== null && `Largest cgroup ${(memory / 1048576).toFixed(1)} MiB`,
+      ]
+        .filter(Boolean)
+        .join(" · ") || "Compare readings";
+  }
   const health = doc.createElement("progress");
   health.setAttribute("aria-label", "Healthy checks");
   const uptimeEl = <span />;
@@ -186,6 +212,7 @@ export function initDashboard(doc: Document = document, fetchFn: FetchPage = fet
           {incidentsCount}
         </a>
         {agentsEl}
+        {resources}
       </div>
       <section class="open-incidents">
         <h2 id="open-incidents">Latest open incidents</h2>
@@ -314,8 +341,9 @@ export function initDashboard(doc: Document = document, fetchFn: FetchPage = fet
     popstate() {
       if (groups.restoreFilters() && overview.isConnected) groups.render();
     },
-    tick(eff, nowMs) {
+    tick(eff) {
       if (!uptimeClock) return;
+      const nowMs = performance.now();
       if (eff !== "live") uptimeClock = freezeUptimeClock(uptimeClock, nowMs);
       uptimeEl.textContent = formatUptime(currentUptimeMs(uptimeClock, eff, nowMs));
     },
@@ -329,14 +357,19 @@ export function initDashboard(doc: Document = document, fetchFn: FetchPage = fet
       state.agents = [];
       main.replaceChildren();
     },
-    async update(load, signal) {
+    async update(load, signal, beforeCommit) {
       const [statusRes, firingRes, readinessRes] = await Promise.allSettled([
         load("/api/v1/status?view=summary", isStatus),
         load("/api/v1/incidents?state=firing&limit=3", isIncidents),
-        load("/api/v1/readiness", isReadiness, 403),
+        load("/api/v1/readiness", isReadiness, 403).then((result) => {
+          // losing access takes effect even if another request never settles.
+          if (!result && !signal.aborted) updateMonitor(null);
+          return result;
+        }),
       ]);
+      await beforeCommit(signal);
       signal.throwIfAborted();
-      if (readinessRes.status === "fulfilled") updateMonitor(readinessRes.value);
+      if (readinessRes.status === "fulfilled" && readinessRes.value) updateMonitor(readinessRes.value);
       if (statusRes.status === "rejected") throw statusRes.reason;
       if (firingRes.status === "rejected") throw firingRes.reason;
       const status = statusRes.value;
@@ -346,13 +379,14 @@ export function initDashboard(doc: Document = document, fetchFn: FetchPage = fet
       commitBindings(known, next);
       state.incidents = firing.incidents;
       state.server = status.server;
-      uptimeClock = syncUptimeClock(uptimeClock, status.server, Date.now());
+      uptimeClock = syncUptimeClock(uptimeClock, status.server, performance.now());
       state.checks = status.checks;
       state.agents = status.agents;
+      updateResources(status.resources);
       updateView(Boolean(firing.next_cursor));
       if (readinessRes.status === "rejected") throw readinessRes.reason;
     },
   });
 }
 
-if (typeof document !== "undefined") initDashboard();
+startAfterPress(initDashboard);

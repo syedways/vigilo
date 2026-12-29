@@ -7,6 +7,8 @@ import {
   emptyIncidents,
   forbidden,
   jsonResponse,
+  nextTurn,
+  nextFrame,
   overviewPath,
   readinessPath,
   ready,
@@ -215,19 +217,68 @@ describe("Readiness diagnostics", () => {
     expect(ui.main.querySelector("[data-vigilo-monitor]")?.textContent).toContain("Storage writable");
 
     // 403 clears protected monitor diagnostics immediately while leaving Overview checks live.
-    ui.get("#monitor-summary").focus();
+    const summary = ui.get("#monitor-summary");
+    summary.focus();
+    summary.dispatchEvent(new Event("pointerdown", { bubbles: true }));
+    mode = "ok";
+    void handle.refresh();
+    await nextTurn();
     mode = "forbidden";
-    await handle.refresh();
+    void handle.refresh();
+    await nextTurn();
+    expect(ui.main.querySelector("[data-vigilo-monitor]")).toBeNull();
+    window.dispatchEvent(new Event("pointercancel"));
+    await nextFrame();
     expect(ui.live.textContent).toContain("Live");
     expect(ui.main.querySelector("[data-vigilo-monitor]")).toBeNull();
     expect(ui.main.querySelector('[data-check-id="backup"]')).not.toBeNull();
     expect(document.activeElement).toBe(ui.main.querySelector("#check-search"));
 
-    // 401 on readiness halts polling and clears all Overview content.
+    // 401 on readiness also cancels pending refreshes before the pointer is released.
+    ui.get("#check-search").dispatchEvent(new Event("pointerdown", { bubbles: true }));
+    mode = "ok";
+    void handle.refresh();
+    await nextTurn();
+    expect(ui.main.querySelector("[data-vigilo-monitor]")).toBeNull();
     mode = "unauthorized";
     await handle.refresh();
     expect(ui.live.textContent).toContain("Sign in required");
     expect(ui.main.textContent).toBe("");
+    window.dispatchEvent(new Event("pointerup"));
+    await nextFrame();
+    expect(ui.main.textContent).toBe("");
+  });
+
+  it("clears denied diagnostics before a stalled refresh is paused and ignores obsolete denials", async () => {
+    using ui = createDomHarness("overview");
+    const status = { captured_at_ms: 3000, checks: [backup], agents: [], server };
+    const stalled = Promise.withResolvers<Response>();
+    const obsolete = Promise.withResolvers<Response>();
+    let mode: "ok" | "stall" | "obsolete" = "ok";
+    const handle = ui.start(async path => {
+      if (path === overviewPath) return jsonResponse(emptyIncidents);
+      if (path === statusPath) return mode === "stall" ? stalled.promise : jsonResponse(status);
+      if (mode === "obsolete") return obsolete.promise;
+      return mode === "stall" ? forbidden() : jsonResponse(healthy);
+    });
+    await handle.refresh();
+    mode = "obsolete";
+    const old = handle.refresh();
+    mode = "ok";
+    await handle.refresh();
+    obsolete.resolve(forbidden());
+    await old;
+    expect(ui.get("[data-vigilo-monitor]").textContent).toContain("Storage writable");
+
+    mode = "stall";
+    const poll = handle.refresh();
+    await nextTurn();
+    ui.get("button", ui.live).click();
+    stalled.resolve(jsonResponse(status));
+    await poll;
+    expect(ui.live.textContent).toContain("Paused");
+    expect(ui.main.querySelector("[data-vigilo-monitor]")).toBeNull();
+    expect(ui.main.querySelector('[data-check-id="backup"]')).not.toBeNull();
   });
 
   it("respects a collapsed server-rendered monitor when the first refresh is unready", async () => {

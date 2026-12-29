@@ -6,13 +6,14 @@ import { clickAndWait, createDomHarness, forbidden, get, jsonResponse, nextTurn,
 import { api, db, inventory, now, queue } from "./inventory";
 
 const expires = now + 5 * 86_400_000;
-const failureSample = {
+const failure = {
   ...sampleDefaults, source: "server", checked_at_ms: now, duration_ms: 42, outcome: "down",
   reason: "unexpected_response", status_code: 503, tls_expires_at_ms: expires, detail: "expected 200, got 503",
 } satisfies Sample;
+const failureSample = { ...failure, id: 200 };
 const success = {
-  ...failureSample, checked_at_ms: now + 15_000, outcome: "up", reason: null, status_code: 200, detail: null,
-} satisfies Sample;
+  ...failureSample, id: 201, checked_at_ms: now + 15_000, outcome: "up", reason: null, status_code: 200, detail: null,
+} as const;
 const dbDetail = {
   ...db, ...policy, interval_ms: 30_000, timeout_ms: 2_000, expected_status: null, follow_redirects: null,
   latest: { ...sampleDefaults, source: "server", checked_at_ms: now, duration_ms: 9, outcome: "up" },
@@ -29,12 +30,13 @@ function chartLabel(point: Element) {
 function startHistory(ui: ReturnType<typeof checksPage>) {
   const detail = {
     ...api, ...policy, interval_ms: 15_000, timeout_ms: 5_000, expected_status: [200, 204],
-    follow_redirects: false, latest: { ...failureSample },
+    follow_redirects: false, latest: { ...failure },
   } satisfies CheckDetail;
-  const previous = { ...success, checked_at_ms: now - 15_000, duration_ms: 19 };
-  const recent: HistoryPage = { samples: [failureSample, previous], next_cursor: "page2" };
+  const previous = { ...success, id: 150, checked_at_ms: now - 15_000, duration_ms: 19 };
+  const recent: HistoryPage = { samples: [failureSample, previous], next_cursor: "page2", retained_since_ms: 0 };
   const older: HistoryPage = {
-    samples: [{ ...success, checked_at_ms: now - 30_000, duration_ms: 24 }], next_cursor: null,
+    retained_since_ms: 0,
+    samples: [{ ...success, id: 100, checked_at_ms: now - 30_000, duration_ms: 24 }], next_cursor: null,
   };
   // extra fields on a summary cannot establish a valid check detail.
   const summary = { ...db, ...policy, interval_ms: 1000, timeout_ms: 200, follow_redirects: false, expected_status: [204] };
@@ -47,7 +49,7 @@ function startHistory(ui: ReturnType<typeof checksPage>) {
     if (input === "/api/v1/checks/api") return jsonResponse(detail);
     if (input === "/api/v1/checks/db") return jsonResponse(dbDetail);
     if (input === "/api/v1/checks/db/history?limit=100") {
-      return jsonResponse({ samples: [dbDetail.latest], next_cursor: null });
+      return jsonResponse({ samples: [{ ...dbDetail.latest, id: 1 }], next_cursor: null, retained_since_ms: 0 });
     }
     if (input === historyPath) return jsonResponse(recent);
     if (input === historyPath + "&cursor=page2") return new Response(null, { status: 503 });
@@ -76,6 +78,7 @@ describe("Check history", () => {
     scroller().focus();
     scroller().scrollLeft = 60;
     previous.checked_at_ms = now;
+    previous.id++;
     await refresh();
     expect(document.activeElement).toBe(scroller());
     expect(scroller().scrollLeft).toBe(60);
@@ -83,6 +86,7 @@ describe("Check history", () => {
     previous.checked_at_ms = now - 15_000;
     for (const [ms, tick] of [[5001, 10000], [9_223_372_036_854, 10_000_000_000_000]] as const) {
       previous.duration_ms = ms;
+      previous.id++;
       await refresh();
       const axis = ui.get(".chart-svg .chart-axis");
       expect(axis.textContent).toBe(tick + " ms");
@@ -96,7 +100,7 @@ describe("Check history", () => {
     const { refresh, recent } = startHistory(ui);
     recent.samples = [
       { ...failureSample, detail: "unexpected HTTP status 503" },
-      { ...failureSample, checked_at_ms: now - 15_000, status_code: 302, detail: "unexpected redirect (HTTP 302)" },
+      { ...failureSample, id: 199, checked_at_ms: now - 15_000, status_code: 302, detail: "unexpected redirect (HTTP 302)" },
     ];
     await refresh();
     const rows = ui.main.querySelectorAll("[data-vigilo-history] tbody tr");
@@ -208,7 +212,7 @@ describe("Check history", () => {
     expect(ui.get(".history-actions [role=alert]").textContent).toContain("Could not load older results.");
     expect(rows()).toHaveLength(2);
     // identical probes can straddle the cursor and shift off the first page during a poll.
-    older.samples.unshift({ ...previous });
+    older.samples.unshift({ ...previous, id: 149 });
     recent.next_cursor = "retry";
     await refresh();
     await clickAndWait(ui.get(".history-actions button"));
@@ -233,7 +237,7 @@ describe("Check history", () => {
     ui.get(".history-header button").focus();
     await refresh();
     expect(ui.main.querySelector("details.chart-alt")).toBe(breakdown);
-    recent.samples = [{ ...failureSample, checked_at_ms: now + 15_000 }, failureSample];
+    recent.samples = [{ ...failureSample, id: 201, checked_at_ms: now + 15_000 }, failureSample];
     await refresh();
     expect(rows()).toHaveLength(5);
     expect(ui.get<HTMLDetailsElement>("details.chart-alt").open).toBe(true);
@@ -268,7 +272,7 @@ describe("Check history", () => {
     const slotReadout = () => ui.get(".avail-svg + .chart-readout").textContent;
     const resize = async (length: number) => {
       recent.samples = Array.from({ length }, (_, i) => ({
-        ...success, checked_at_ms: now - (100 - length + i) * 1000,
+        ...success, id: length - i, checked_at_ms: now - (100 - length + i) * 1000,
       }));
       await refresh();
     };
@@ -283,9 +287,13 @@ describe("Check history", () => {
     await resize(63);
     expect(document.activeElement?.getAttribute("aria-label")).toBe(focused);
     expect(slotReadout()).toBe(hovered);
-    recent.samples = [success, success];
+    // the two readings are identical, even their times. keep the actual focused row.
+    recent.samples = [{ ...success, id: 202 }, success];
     await refresh();
     slot(1).focus();
+    recent.samples.unshift({ ...success, id: 203 });
+    await refresh();
+    expect(document.activeElement).toBe(slot(1));
     recent.samples = [success];
     await refresh();
     expect(document.activeElement).toBe(ui.main.querySelector(".history-section"));
@@ -296,12 +304,12 @@ describe("Check history", () => {
     using ui = checksPage(filters);
     const { refresh, recent } = startHistory(ui);
     recent.samples = Array.from({ length: 100 }, (_, i) => ({
-      ...(i === 49 ? failureSample : success), checked_at_ms: now - i * 1000,
+      ...(i === 49 ? failureSample : success), id: 100 - i, checked_at_ms: now - i * 1000,
     }));
     await refresh();
     const roll = async (step: number) => {
       recent.samples.pop();
-      recent.samples.unshift({ ...success, checked_at_ms: now + step * 1000 });
+      recent.samples.unshift({ ...success, id: 100 + step, checked_at_ms: now + step * 1000 });
       await refresh();
     };
     const failure = () => ui.get<SVGElement>('.chart-point[data-tone="bad"]');
@@ -340,8 +348,8 @@ describe("Check history", () => {
     using ui = checksPage(filters);
     const { refresh, recent, older, requests } = startHistory(ui);
     recent.next_cursor = "retry";
-    recent.samples = Array.from({ length: 10 }, (_, i) => ({ ...failureSample, checked_at_ms: now - i * 1000 }));
-    older.samples = [{ ...failureSample, checked_at_ms: now - 20_000, duration_ms: 187 }];
+    recent.samples = Array.from({ length: 10 }, (_, i) => ({ ...failureSample, id: 200 - i, checked_at_ms: now - i * 1000 }));
+    older.samples = [{ ...failureSample, id: 190, checked_at_ms: now - 20_000, duration_ms: 187 }];
     older.next_cursor = "another";
     await refresh();
     const olderButton = ui.get<HTMLButtonElement>(".history-actions button");

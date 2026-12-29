@@ -9,6 +9,7 @@ fn scheduled_reports_survive_recovery_and_compaction() -> Result<(), error> {
   let (path, cleanup) = journal_path()?
   defer cleanup()
   let mut db = open(path)?
+  defer db.Close()
   let target = Destination { source: "nas", check: "status" }
   let scheduled = |id: string| Request { trigger: id, ..request(id) }
   let first = scheduled("first")
@@ -25,12 +26,16 @@ fn scheduled_reports_survive_recovery_and_compaction() -> Result<(), error> {
     |_| (Outcome.Exited(1, true), 1500),
   )
   cleaned(db, first.run)?
+  // acceptance can survive a crash before the journal removes the report.
+  let _ = db.Exec(
+    "CREATE TEMP TRIGGER fail_delete BEFORE DELETE ON outbox BEGIN SELECT RAISE(ABORT, 'interrupted'); END",
+  )?
   let mut frozen = ""
-  let blocked = forward(context.Background(), db, |_, payload| {
+  let assert Err(err) = forward(context.Background(), db, |_, payload| {
     frozen = payload
-    Err(errors.New("queue full"))
+    Ok(())
   })
-  assert blocked.is_err()
+  assert err.Error().contains("interrupted")
   let decoded = agent.stored_report(frozen.bytes())?
   assert decoded.source == "nas" && decoded.check == "status" &&
   decoded.run_id == first.trigger
@@ -92,6 +97,86 @@ fn queue_refusal(
   let assert Reservation.Reserved = reservation
   let _ = finish(db, run.run, Outcome.Refused, 1100)?
   cleaned(db, run.run)
+}
+
+#[test]
+fn reopening_a_version_two_journal_indexes_pending_and_reserved_reports(
+  t: TestContext,
+) -> Result<(), error> {
+  let (path, cleanup) = journal_path()?
+  defer cleanup()
+  let mut db = open(path)?
+  defer db.Close()
+  let _ = db.Exec("DROP INDEX outbox_source")?
+  let held = Request { task_id: "waiting", trigger: "held", ..request("held") }
+  let target = Destination { source: "a", check: "status" }
+  let assert Ok(Reservation.Reserved) = reserve(db, held, Some(target), || Ok(
+    1000,
+  ))
+  for source in ["a", "b"] {
+    let run = Request { trigger: source, ..request(source) }
+    queue_refusal(t, db, run, source)?
+  }
+  let _ = db.Exec("UPDATE rotation SET source = 'a'")?
+  db.Close()?
+
+  let mut upgraded = open(path)?
+  defer upgraded.Close()
+  let mut column = ""
+  upgraded
+    .QueryRow("SELECT name FROM pragma_index_info('outbox_source')")
+    .Scan(&column)?
+  assert column == "source"
+  let mut order = Slice.new<string>()
+  let send = |_: string, payload: string| -> Result<(), error> {
+    let report = agent.stored_report(payload.bytes())?
+    order = order.append(report.run_id)
+    Ok(())
+  }
+  forward(context.Background(), upgraded, send)?
+  let assert ["b", "a"] = order
+  let assert Outcome.Refused = finish(upgraded, held.run, Outcome.Refused, 1100)?
+  forward(context.Background(), upgraded, send)?
+  let assert ["b", "a", "held"] = order
+  Ok(())
+}
+
+#[test]
+fn forwarding_skips_a_failed_source_and_sees_new_reports_between_turns(
+  t: TestContext,
+) -> Result<(), error> {
+  let (path, cleanup) = journal_path()?
+  defer cleanup()
+  let mut db = open(path)?
+  defer db.Close()
+  let mut writer = open(path)?
+  defer writer.Close()
+  let queue = |source: string, id: string| {
+    queue_refusal(t, writer, Request { trigger: id, ..request(id) }, source)
+  }
+  queue("a", "a2")?
+  queue("a", "a1")?
+  queue("b", "b2")?
+  queue("b", "b1")?
+  queue("c", "c1")?
+  let mut order = Slice.new<string>()
+  let result = forward(context.Background(), db, |source, payload| {
+    let report = agent.stored_report(payload.bytes())?
+    order = order.append(report.run_id)
+    if source == "a" { return Err(errors.New("queue full")) }
+    if source == "c" { queue("d", "d1")? }
+    Ok(())
+  })
+  assert result.is_err()
+  let assert ["a2", "b2", "c1", "d1", "b1"] = order
+  let mut retried = Slice.new<string>()
+  forward(context.Background(), db, |_, payload| {
+    let report = agent.stored_report(payload.bytes())?
+    retried = retried.append(report.run_id)
+    Ok(())
+  })?
+  let assert ["a2", "a1"] = retried
+  Ok(())
 }
 
 #[test]

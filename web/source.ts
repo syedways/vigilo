@@ -9,6 +9,7 @@ const checkFields = exact({
   id: reportId,
   collector: nullable(isCollector),
   latest: nullable(record),
+  processed_at_ms: timestamp,
   last_success_at_ms: instant,
   report_due_at_ms: instant,
   success_due_at_ms: instant,
@@ -25,14 +26,16 @@ export type Source = Omit<Decoded<typeof sourceFields>, "checks"> & { checks: Ex
 export function isSources(value: unknown): value is { sources: Source[] } {
   if (!sourceList(value)) return false;
   const ids = new Set<string>();
-  // all flags come from one server clock reading, independent of the browser clock.
+  // each check has a durable lower bound on the shared server clock reading.
   let overdue = 0;
   let upcoming = Infinity;
-  function deadline(at: number | null, expired: boolean, since: number | null) {
+  function deadline(at: number | null, expired: boolean, since: number | null, processed: number) {
     if (at === null) return !expired;
+    if (at <= (since ?? 0)) return false;
+    if (at <= processed) return expired;
     if (expired) overdue = Math.max(overdue, at);
     else upcoming = Math.min(upcoming, at);
-    return at > (since ?? 0) && overdue < upcoming;
+    return overdue < upcoming;
   }
   function source(row: unknown): row is Source {
     if (!sourceFields(row)) return false;
@@ -44,6 +47,7 @@ export function isSources(value: unknown): value is { sources: Source[] } {
         id: name,
         latest,
         collector,
+        processed_at_ms: processed,
         last_success_at_ms: success,
         report_due_at_ms: reportDue,
         success_due_at_ms: successDue,
@@ -70,7 +74,8 @@ export function isSources(value: unknown): value is { sources: Source[] } {
           return false;
       }
       return (
-        deadline(reportDue, check.missing, latest?.observed_at_ms ?? null) && deadline(successDue, check.stale, success)
+        deadline(reportDue, check.missing, latest?.observed_at_ms ?? null, processed) &&
+        deadline(successDue, check.stale, success, processed)
       );
     };
     return ordered(checks, expected, (check) => check.id);

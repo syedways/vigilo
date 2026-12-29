@@ -1,11 +1,14 @@
-/** @jsxRuntime automatic */
-/** @jsxImportSource preact */
+/** @jsxRuntime classic */
+/** @jsx h */
+/** @jsxFrag Fragment */
+import { h, Fragment } from "preact";
 import { Table, Stamp, render as draw } from "./tables";
 import { listFilters } from "./controls";
-import { rememberInventory } from "./selection";
-import { type FetchPage, startLive } from "./live";
+import { rememberInventory } from "./row-focus";
+import { type FetchPage, startAfterPress, startLive } from "./live";
 import type { Report } from "./report";
 import { type ExpectedCheck, type Source, type SourceFilter, isSources, needsAttention, sourceRows } from "./source";
+import { jobDuration } from "./model";
 import { localizeTimes } from "./time";
 
 function measurement(value: number, scale: number, unit: string, larger: string) {
@@ -14,10 +17,16 @@ function measurement(value: number, scale: number, unit: string, larger: string)
 }
 
 function evidence(report: Report) {
-  if (!report.collector)
-    return [report.stage, report.exit_status === undefined ? null : `exit ${report.exit_status}`]
+  if (!report.collector) {
+    const duration = jobDuration(report);
+    return [
+      report.stage,
+      report.exit_status === undefined ? null : `exit ${report.exit_status}`,
+      duration && `duration ${duration}`,
+    ]
       .filter(Boolean)
       .join(" ");
+  }
   const { reason, evidence: data } = report;
   if (!data) return reason;
   switch (report.collector) {
@@ -37,6 +46,12 @@ function evidence(report: Report) {
       return data.modified_at_ms === undefined ? reason : `${reason} modified ${data.modified_at_ms} ms`;
     case "mount":
       return data.stage === "mount" ? reason : `${data.stage} ${reason}`;
+    case "host":
+    case "disk":
+    case "network":
+    case "filesystem":
+    case "temperature":
+      return reason;
   }
 }
 
@@ -153,8 +168,9 @@ export function initSources(doc: Document = document, fetchFn: FetchPage = fetch
   );
   return startLive(doc, fetchFn, {
     popstate,
-    async update(load, signal) {
+    async update(load, signal, beforeCommit) {
       const body = await load("/api/v1/sources", isSources);
+      await beforeCommit(signal);
       signal.throwIfAborted();
       if (!sources) host.before(toolbar);
       sources = body.sources;
@@ -168,4 +184,4 @@ export function initSources(doc: Document = document, fetchFn: FetchPage = fetch
   });
 }
 
-if (typeof document !== "undefined") initSources();
+startAfterPress(initSources);

@@ -46,7 +46,7 @@ fn serve_agents(
   response: http.ResponseWriter,
   request: Ref<http.Request>,
 ) {
-  let Ok((_, rows)) = map_agents(agents, request.Context(), time.Now, agent_row) else {
+  let Ok(contacts) = agent_contacts(agents, request.Context()) else {
     http.Error(
       response,
       "agent contacts unavailable",
@@ -54,5 +54,6 @@ fn serve_agents(
     )
     return
   }
+  let rows = map_agents(agents, contacts, time.Now(), agent_row)
   render_page(page, response, AgentsPage { title: "Agents", agents: rows })
 }

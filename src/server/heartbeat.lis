@@ -1,5 +1,4 @@
 import "go:context"
-import "go:encoding/json"
 import "go:net/http"
 import "go:sync"
 import "go:time"
@@ -85,15 +84,9 @@ fn handle_heartbeat(
     response,
     request,
   )?
-  // map decoding enforces the exact lowercase "name" key and a string value.
-  let mut payload = Map.new<string, string>()
-  let result = json.Unmarshal(contents, &payload)
-  let name = payload.get("name").unwrap_or("")
-  if result.is_err() || payload.length() != 1 || agent
-    .validate_name(name)
-    .is_err() {
-    return Err((http.StatusBadRequest, INVALID_HEARTBEAT))
-  }
+  let name = agent
+    .decode_heartbeat(contents)
+    .map_err(|_| (http.StatusBadRequest, INVALID_HEARTBEAT))?
   if name != expected_name { return Err(unauthorized) }
   (configured.record)(request.Context(), name).map_err(|_| {
     (http.StatusServiceUnavailable, "heartbeat storage unavailable")

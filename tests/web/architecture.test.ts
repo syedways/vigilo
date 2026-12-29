@@ -15,9 +15,9 @@ async function dependencies(...entries: string[]) {
 
 it("keeps monitoring data and request logic independent of rendering", async () => {
   const inputs = await dependencies(
-    "model.ts", "source.ts", "history.ts", "incident-api.ts", "readiness.ts", "connection.ts",
+    "model.ts", "source.ts", "resource-api.ts", "history.ts", "incident-api.ts", "readiness.ts", "connection.ts",
   );
-  expect(inputs.filter(file => /\.tsx$|^(dom|selection)\.ts$|\/preact\//.test(file))).toEqual([]);
+  expect(inputs.filter(file => /\.tsx$|^(dom|selection|row-focus)\.ts$|\/preact\//.test(file))).toEqual([]);
 });
 
 it("keeps the check inventory out of agent and source tables", async () => {
