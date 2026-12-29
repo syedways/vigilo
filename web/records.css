@@ -1,0 +1,180 @@
+/* Live tables share column tracks. A disclosure reveals the original cells, so
+   copying, links and exact timestamps still work regardless of available width. */
+.records {
+  @apply grid @max-[23rem]:text-[.86rem];
+  /* The name gets the remaining space. Unused tracks collapse to zero. */
+  grid-template-columns: minmax(0, 1fr) repeat(7, max-content);
+}
+.records :is(thead, tbody, tr) {
+  @apply col-span-full grid grid-cols-subgrid;
+}
+.records tr {
+  @apply relative items-center pr-(--toggle-width);
+}
+.records tbody tr {
+  @apply min-h-13;
+}
+.records [data-label] {
+  padding: 0.48rem clamp(0.3rem, 1cqi, 0.7rem);
+  @apply min-w-0 whitespace-nowrap @max-[23rem]:px-[.18rem];
+}
+.records tbody [data-label],
+[data-source] th a {
+  @apply overflow-hidden text-ellipsis;
+}
+.records :focus-visible {
+  outline-offset: -2px;
+}
+.records .identity {
+  @apply flex items-center gap-[.55rem];
+  font-weight: 700;
+}
+.records .pill {
+  white-space: nowrap;
+}
+.row-toggle {
+  @apply absolute grid w-(--toggle-width) place-items-center border-0 bg-transparent p-0 text-muted hover:bg-ok-bg;
+  inset: 50% 0 auto auto;
+  translate: 0 -50%;
+}
+.row-toggle::before {
+  content: "";
+  @apply mb-[.24rem] size-[.48rem];
+  border: solid currentColor;
+  border-width: 0 1.5px 1.5px 0;
+  rotate: 45deg;
+}
+.row-toggle[aria-expanded="true"]::before {
+  rotate: 225deg;
+  margin-block: 0.24rem 0;
+}
+.records tr:has(.row-toggle[aria-expanded="true"]) {
+  grid-template-columns: repeat(auto-fit, minmax(min(12.5rem, 100%), 1fr));
+  @apply items-start bg-subtle py-2 @max-md:grid-cols-2;
+  & > [data-label] {
+    @apply col-auto block w-auto max-w-none overflow-visible text-left whitespace-pre-wrap;
+  }
+  & > :is([data-label="Recent results"], [data-label="Latest run"], [data-label="Run ID"]),
+  & > :is([data-label="Evidence"], [data-label="Detail"], .outcome, th) {
+    @apply @max-md:col-span-full;
+  }
+  & > [data-label]::before {
+    content: attr(data-label);
+    @apply mb-1 block text-soft;
+    font: 0.8rem/1.5 var(--font-sans);
+  }
+  :is(.check-group, .check-reason, .check-reason > span, [data-check-ext], .collector, [data-tone] span) {
+    display: inline;
+  }
+  :is(.check-id, .check-group)::before {
+    content: " · ";
+  }
+  .row-toggle {
+    top: 0.4rem;
+    translate: none;
+  }
+}
+[id^="history-"] .records {
+  grid-template-columns: max-content minmax(0, 1fr) repeat(4, max-content);
+}
+.records [data-label="Detail"] {
+  width: 26cqi;
+}
+.group [data-label="Source"],
+.records [data-label="Run ID"],
+[data-vigilo-history] [data-label="Evidence"] {
+  width: 16cqi;
+}
+.records td:is([data-label="Run ID"], [data-label="Latest run"], [data-label="Evidence"]) {
+  font: 0.84rem/1.5 var(--font-mono);
+}
+@container (width < 23rem) {
+  .records .pill {
+    padding: 0.22rem 0.34rem;
+  }
+}
+@container (width < 20rem) {
+  .records tr {
+    --toggle-width: 1.65rem;
+  }
+  .records .pill::before,
+  .records .recent[colspan],
+  [data-label="Pass rate"],
+  [data-vigilo-history] :is([data-label="Duration"], [data-label="HTTP status"]) {
+    display: none;
+  }
+}
+.with-history :where(table:has([data-kind="reported"])) :is([data-label="Pass rate"], .recent[colspan]) {
+  @apply @max-[26rem]:hidden;
+}
+[data-vigilo-history] table:has([data-label="HTTP status"]) [data-label="Duration"],
+:is(.group, [id^="history-"]) [data-label="HTTP status"],
+.records :is([data-label="Source"], [data-label="Evidence"]) {
+  @apply @max-lg:hidden;
+}
+:is(.group, [id^="history-"]) [data-label^="Duration"],
+.group :where(table:has(th[data-label="Duration / Source"])) [data-label="Source"],
+.records [data-label="Observed"] {
+  @apply @max-xl:hidden;
+}
+[data-label="Reason"],
+[data-label="Recent results"]:not([colspan]) {
+  @apply @max-2xl:hidden;
+}
+.recent[colspan],
+.pass-rate:has(small) {
+  @apply @max-2xl:max-w-[5.2rem];
+}
+@container (width >= 42rem) {
+  .recent[colspan] {
+    grid-column: span 2;
+  }
+  /* Let secondary columns shrink before clipping a check name and its ID. */
+  .group .records {
+    --result-columns: repeat(2, max-content) minmax(0, var(--detail-width, 22cqi)) repeat(2, max-content);
+    grid-template-columns: minmax(8rem, 1fr) var(--result-columns);
+  }
+  .with-history .records {
+    --detail-width: 27cqi;
+  }
+  [data-vigilo-history] .records {
+    grid-template-columns: max-content max-content minmax(0, 1fr) repeat(4, max-content);
+  }
+}
+:is([data-label="Group"], [data-label="Detail"], [data-label="Run ID"]) {
+  @apply @max-[50rem]:hidden;
+}
+@container (width >= 50rem) {
+  .group .records:has(th[data-label="Group"]) {
+    grid-template-columns: minmax(8rem, 1fr) minmax(4rem, 15cqi) var(--result-columns);
+  }
+}
+.with-history :where(table:has(th[data-label="Source"])) [data-label="Source"],
+[data-label="TLS expiry"] {
+  @apply @max-[58rem]:hidden;
+}
+/* Keep server-rendered tables readable until the live controls are available. */
+table:not(.records) {
+  :is(td, th) {
+    @apply px-3 py-[.6rem] align-middle;
+  }
+  td {
+    min-width: 6rem;
+  }
+  tbody :is(th, td) {
+    height: 3.5rem;
+  }
+  tbody tr + tr > * {
+    border-top: var(--rule);
+  }
+}
+table:not(.records) :is(time, thead th),
+[data-source] table:not(.records) td:nth-child(2) {
+  white-space: nowrap;
+}
+table:not(.records) [data-field="detail"] {
+  min-width: 10rem;
+}
+main > .table-scroll table {
+  min-width: 42rem;
+}

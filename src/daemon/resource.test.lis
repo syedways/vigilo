@@ -1,0 +1,261 @@
+import "go:golang.org/x/sys/unix"
+
+const BOOT = "00000000-0000-0000-0000-000000000001"
+
+#[test]
+fn host_counters_exclude_guest_duplicates_and_preserve_optional_pressure() {
+  let stat = "cpu 10 4 2 100 3 2 1 1 7 2"
+  let memory = "MemTotal: 128 kB\nMemFree: 11 kB\nMemAvailable: 0 kB"
+  let load = "0.00 1.50 12.34 1/100 42"
+  let pressure = Some(
+    "some avg10=13.25 avg60=0.99 avg300=0.00 total=3\nfull avg10=0.01",
+  )
+  let assert Some(host) = host_reading("boot", stat, memory, load, pressure)
+  let assert Some(20) = host.cpu_busy_ticks
+  let assert Some(123) = host.cpu_total_ticks
+  let assert Some(131072) = host.memory_total_bytes
+  let assert Some(0) = host.memory_available_bytes
+  let assert Some(13250) = host.memory_pressure_milli_percent
+  let assert Some(0) = host.load_1_milli
+  let assert Some(1500) = host.load_5_milli
+  let assert Some(12340) = host.load_15_milli
+  let assert Some(without) = host_reading("boot", stat, memory, load, None)
+  assert without.memory_pressure_milli_percent.is_none()
+  assert pressure_average("some avg10=100.01").is_none()
+  assert pressure_average("full avg10=11.01").is_none()
+  assert cpu_ticks("cpu 1 0 0 0 0 0 0").is_none()
+  assert cpu_ticks("cpu 9007199254740991 0 0 1 0 0 0 0").is_none()
+  assert memory_bytes("MemTotal: 4 kB\nMemAvailable: 40 kB").is_none()
+  assert memory_bytes("MemTotal: 4 kB\nMemAvailable: 4 MB").is_none()
+  assert memory_bytes(memory + "\nMemAvailable: 1 kB").is_none()
+  for malformed in [
+    "00.000",
+    "",
+    ".01",
+    "-1.00",
+    "0.0",
+    "0.x0",
+    "9007199254740991.00",
+  ] {
+    assert thousandths(malformed).is_none()
+  }
+}
+
+#[test]
+fn device_identity_breaks_counter_continuity_on_reboot_reuse_and_interrupted_read() {
+  let mut index = "12"
+  let mut replaced = false
+  let read = |path: string| -> Option<string> {
+    match path {
+      "/net/eth0/ifindex" => Some(index),
+      "/net/eth0/statistics/rx_bytes" => Some("0"),
+      "/net/eth0/statistics/tx_bytes" => {
+        if replaced { index = "44" }
+        Some("1200")
+      },
+      _ => None,
+    }
+  }
+  let lookup = |boot| device_reading("network", "eth0", "/net", boot, read)
+  let assert Some(initial) = lookup(BOOT)
+  let assert Some(same) = lookup(BOOT)
+  assert same.epoch == initial.epoch
+  assert initial.epoch.length() == 32
+  let assert Some(0) = initial.received_bytes
+  let assert Some(1200) = initial.transmitted_bytes
+  let assert Some(rebooted) = lookup("00000000-0000-0000-0000-000000000002")
+  assert rebooted.epoch != initial.epoch
+  index = "13"
+  let assert Some(reused) = lookup(BOOT)
+  assert reused.epoch != initial.epoch
+  replaced = true
+  assert lookup(BOOT).is_none()
+  assert lookup("").is_none()
+  assert lookup("00000000-0000-0000-0000-00000000000z").is_none()
+  assert lookup("00000000000000000000000000000000").is_none()
+  assert device_reading("network", "eth1", "/net", BOOT, read).is_none()
+}
+
+#[test]
+fn missing_interface_binding_cannot_substitute_the_isolated_loopback() {
+  let view = unix.Statfs_t {
+    Type: unix.TMPFS_MAGIC as int64,
+    Flags: unix.ST_RDONLY as int64,
+    ..,
+  }
+  let read = |path: string| -> Option<string> {
+    match path {
+      "/sys/class/net/lo/ifindex" => Some("1"),
+      "/sys/class/net/lo/statistics/rx_bytes" |
+      "/sys/class/net/lo/statistics/tx_bytes" => Some("0"),
+      _ => None,
+    }
+  }
+  let lookup = |root| device_reading("network", "lo", root, BOOT, read)
+  assert lookup("/sys/class/net").is_some()
+  let assert Some(root) = managed_interface_root(&view)
+  assert root == NETWORK_VIEW
+  assert lookup(root).is_none()
+  let ordinary = unix.Statfs_t { Flags: 0, ..view }
+  assert managed_interface_root(&ordinary).is_none()
+}
+
+#[test]
+fn block_statistics_use_fixed_size_sectors_and_require_a_device_generation() {
+  let stat = "42 0 14 80 51 9 9 777 2 400 390 3 0 0 0 0 0"
+  let assert Some((7168, 4608)) = disk_bytes(stat)
+  assert disk_bytes("1 2 3").is_none()
+  assert disk_bytes("0 0 17592186044416 0 0 0 1 0 0 0 0").is_none()
+  let read = |path: string| -> Option<string> {
+    match path {
+      "/block/sda/diskseq" => Some("128"),
+      "/block/sda/stat" | "/block/sdb/stat" => Some(stat),
+      _ => None,
+    }
+  }
+  let assert Some(disk) = device_reading("disk", "sda", "/block", BOOT, read)
+  let assert Some(7168) = disk.read_bytes
+  let assert Some(4608) = disk.write_bytes
+  assert device_reading("disk", "sdb", "/block", BOOT, read).is_none()
+}
+
+#[test]
+fn missing_disabled_and_faulty_temperature_sensors_do_not_report_zero() {
+  let mut status = "0"
+  let read = |path: string| -> Result<string, error> {
+    match path {
+      "/sys/class/thermal/thermal_zone0/temp" => Ok("-20"),
+      "/sys/class/hwmon/hwmon1/temp1_input" |
+      "/sys/class/hwmon/hwmon1/temp2_enable" => Ok("0"),
+      "/sys/class/hwmon/hwmon1/temp1_fault" => Ok(status),
+      "/sys/class/hwmon/hwmon1/temp2_input" => Ok("42"),
+      _ => Err(unix.ENOENT),
+    }
+  }
+  let assert Some(zone) = temperature_reading("thermal_zone0", read)
+  let assert Some(-20) = zone.temperature_millicelsius
+  let assert Some(sensor) = temperature_reading("hwmon1/temp1_input", read)
+  let assert Some(0) = sensor.temperature_millicelsius
+  status = "1"
+  assert temperature_reading("hwmon1/temp1_input", read).is_none()
+  assert temperature_reading("hwmon1/temp2_input", read).is_none()
+  assert temperature_reading("thermal_zone44", read).is_none()
+}
+
+#[test]
+fn temperature_status_files_are_optional_only_when_absent() {
+  let mut broken = ""
+  let read = |path: string| -> Result<string, error> {
+    if path == broken {
+      if path.ends_with("_fault") { return Err(unix.EIO) }
+      return Err(unix.EACCES)
+    }
+    if path.ends_with("_input") { return Ok("42000") }
+    Err(unix.ENOENT)
+  }
+  let sample = || temperature_reading("hwmon1/temp1_input", read)
+  let assert Some(sensor) = sample()
+  let assert Some(42000) = sensor.temperature_millicelsius
+  broken = "/sys/class/hwmon/hwmon1/temp1_fault"
+  assert sample().is_none()
+  broken = "/sys/class/hwmon/hwmon1/temp1_enable"
+  assert sample().is_none()
+}
+
+#[test]
+fn filesystem_headroom_uses_available_blocks_and_preserves_read_only_and_unknown_inodes() {
+  let stats = unix.Statfs_t {
+    Bsize: 4096,
+    Frsize: 1024,
+    Blocks: 200,
+    Bfree: 80,
+    Bavail: 0,
+    Files: 300,
+    Ffree: 12,
+    Flags: unix.ST_RDONLY as int64,
+    ..,
+  }
+  let assert Some(reading) = volume_capacity(&stats, None)
+  let assert Some(204800) = reading.total_bytes
+  let assert Some(0) = reading.available_bytes
+  let assert Some(true) = reading.read_only
+  let assert Some(300) = reading.total_inodes
+  let assert Some(12) = reading.available_inodes
+  assert reading.quota_used_bytes.is_none()
+  let no_inodes = unix.Statfs_t {
+    Files: 0,
+    Ffree: 0,
+    Flags: 0,
+    Frsize: 0,
+    ..stats,
+  }
+  let assert Some(pool) = volume_capacity(
+    &no_inodes,
+    Some(Quota { used: 100, limit: Some(50) }),
+  )
+  let assert Some(819200) = pool.total_bytes
+  let assert Some(false) = pool.read_only
+  assert pool.total_inodes.is_none() && pool.available_inodes.is_none()
+  let assert Some(100) = pool.quota_used_bytes
+  let assert Some(50) = pool.quota_limit_bytes
+  let no_capacity = unix.Statfs_t { Blocks: 0, ..stats }
+  assert volume_capacity(&no_capacity, None).is_none()
+  let too_large = unix.Statfs_t { Blocks: 9007199254740991, ..stats }
+  assert volume_capacity(&too_large, None).is_none()
+}
+
+#[test]
+fn qgroups_keep_unlimited_distinct_from_zero_and_skip_inconsistent_counts() {
+  let mut flags = "0"
+  let mut state = "0"
+  let read = |path: string| -> Option<string> {
+    match path {
+      "/q/enabled" => Some("1"),
+      "/q/inconsistent" => Some(state),
+      "/q/0_5/referenced" => Some("42"),
+      "/q/0_5/limit_flags" => Some(flags),
+      "/q/0_5/max_referenced" => Some("0"),
+      _ => None,
+    }
+  }
+  let assert Some(Quota { used: 42, limit: None }) = read_quota(
+    "/q",
+    "0_5",
+    read,
+  )
+  flags = "1"
+  let assert Some(Quota { used: 42, limit: Some(0) }) = read_quota(
+    "/q",
+    "0_5",
+    read,
+  )
+  assert read_quota("/q", "0_6", read).is_none()
+  state = "1"
+  assert read_quota("/q", "0_5", read).is_none()
+}
+
+#[test]
+fn qgroups_discard_a_limit_cleared_or_invalidated_during_collection() {
+  for (changed, value) in [
+    ("/q/enabled", "0"),
+    ("/q/inconsistent", "1"),
+    ("/q/0_5/limit_flags", "0"),
+  ] {
+    let mut cleared = false
+    let read = |path: string| -> Option<string> {
+      if cleared && path == changed { return Some(value) }
+      match path {
+        "/q/enabled" | "/q/0_5/limit_flags" => Some("1"),
+        "/q/inconsistent" => Some("0"),
+        "/q/0_5/referenced" => Some("42"),
+        "/q/0_5/max_referenced" => {
+          cleared = true
+          Some("0")
+        },
+        _ => None,
+      }
+    }
+    assert read_quota("/q", "0_5", read).is_none()
+    assert cleared
+  }
+}

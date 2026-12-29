@@ -14,13 +14,18 @@ in
     source:
     let
       prefix = builtins.substring 0 16 (builtins.hashString "sha256" source);
+      state = "vigilo-reports-${source}";
+      directory = "/var/lib/${state}";
     in
     {
+      inherit state directory;
+      queue = "${directory}/queue.db";
       account = "vigilo-r-${prefix}";
       delivery = "vigilo-deliver-${source}";
       collect = "vigilo-collect-${source}";
       record = check: "vigilo-record-${prefix}-${check}";
     };
   validId = id.check;
+  validScriptId = (lib.types.strMatching "[a-z0-9][a-z0-9_-]{0,63}").check;
   validSource = source: id.check source && source != "server";
 }

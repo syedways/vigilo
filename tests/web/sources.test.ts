@@ -1,27 +1,35 @@
 // @vitest-environment happy-dom
 import { describe, expect, it } from "bun:test";
-import { isSources } from "../../web/sources";
-import { dateFormats, localTime, relativeTime } from "../../web/time";
+import { isSources } from "../../web/source";
+import { dateFormats, localTime, relativeTime, shortTime } from "../../web/time";
 import { createDomHarness, jsonResponse, nextTurn } from "./fixtures";
 
 it("formats local midnight and distinguishes the repeated hour by offset", () => {
   const ny = dateFormats("en-US", "America/New_York");
   const tokyo = dateFormats("en-GB", "Asia/Tokyo");
   const midnight = Date.parse("2026-11-01T04:00:00Z");
-  expect(ny.axis(midnight - 1000)).toContain("10/31");
-  expect(ny.axis(midnight)).toContain("11/1");
+  expect(ny.axis(midnight - 1000)).toBe("Oct 31 · 23:59:59");
+  expect(ny.axis(midnight)).toBe("Nov 1 · 00:00:00");
+  expect(tokyo.dated(midnight)).toBe("1 Nov 2026 · 13:00:00");
+  const now = Date.now();
+  expect(shortTime(now)).toBe(dateFormats().axis(now));
+  expect(shortTime(0)).toBe(dateFormats().dated(0));
   expect(tokyo.full(midnight)).toContain("13:00:00 GMT+9");
-  expect(ny.full(midnight + 5_400_000)).toContain("1:30:00 AM GMT-4");
-  expect(ny.full(midnight + 9_000_000)).toContain("1:30:00 AM GMT-5");
+  expect(ny.full(midnight + 5_400_000)).toContain("01:30:00 GMT-4");
+  expect(ny.full(midnight + 9_000_000)).toContain("01:30:00 GMT-5");
   expect(dateFormats("en", "invalid").full(midnight)).toBe("2026-11-01T04:00:00.000Z UTC");
 });
 
 describe("Live Sources", () => {
   const latest = { source: "nas", check: "backup", run_id: "run-1", outcome: "failure", stage: "copy", exit_status: 23, observed_at_ms: 1000 };
-  const backup = { id: "backup", collector: null, latest, last_success_at_ms: 900,
+  const backup = { id: "backup", collector: null, latest, last_success_at_ms: 900, processed_at_ms: 1500,
     report_due_at_ms: 2000, success_due_at_ms: 3000, missing: true, stale: true };
   const nas = { id: "nas", last_report_at_ms: 1500, checks: [backup] };
   const unused = { id: "unused", last_report_at_ms: null, checks: [] };
+  const quiet = {
+    ...backup, latest: null, last_success_at_ms: null, missing: false, stale: false,
+    report_due_at_ms: 5000, success_due_at_ms: null,
+  };
 
   it("validates the entire ordered snapshot, including contact, ownership, evidence and independent deadlines", () => {
     const valid = (change: object) => isSources({ sources: [{ ...nas, checks: [{ ...backup, ...change }] }] });
@@ -59,14 +67,14 @@ describe("Live Sources", () => {
     const remote = { ...unused, checks: [check] };
     expect(isSources({ sources: [remote] })).toBe(true);
     expect(isSources({ sources: [nas, remote] })).toBe(false);
+    // only the check which committed the deadline before a rollback is overdue.
+    const advanced = { ...nas, checks: [{ ...backup, processed_at_ms: 3000 }] };
+    expect(isSources({ sources: [advanced, remote] })).toBe(true);
+    expect(isSources({ sources: [advanced, { ...remote, checks: [{ ...check, processed_at_ms: 3000 }] }] })).toBe(false);
   });
 
   it("brings a new failure or deadline breach into the source summary", async () => {
     using ui = createDomHarness("sources");
-    const quiet = {
-      ...backup, latest: null, last_success_at_ms: null, missing: false, stale: false,
-      report_due_at_ms: 5000, success_due_at_ms: null,
-    };
     const others = Array.from({ length: 10 }, (_, i) => ({ ...quiet, id: "a" + i }));
     let last: object = quiet;
     const live = ui.start(async () => jsonResponse({ sources: [{ ...nas, checks: [...others, last] }] }));
@@ -129,17 +137,35 @@ describe("Live Sources", () => {
 
   it("separates source run evidence from stable check metadata", async () => {
     using ui = createDomHarness("sources");
-    const current = { ...latest };
+    const current = { ...latest, duration_ms: 62_345 };
     const live = ui.start(async () => jsonResponse({ sources: [{ ...nas, checks: [{ ...backup, latest: current }] }] }));
     const selection = document.getSelection()!;
     await live.refresh();
     for (const selector of ["a", "td:nth-child(4)"]) {
       selection.selectAllChildren(ui.get(selector));
-      expect(selection.toString()).toBe(selector === "a" ? "backup" : "copy exit 23");
+      expect(selection.toString()).toBe(selector === "a" ? "backup" : "copy exit 23 duration 1m2.345s");
       current.run_id += "a";
       await live.refresh();
       expect(selection.toString()).toBe(selector === "a" ? "backup" : "");
     }
+  });
+
+  it("puts failing collectors first and still filters each check by name", async () => {
+    using ui = createDomHarness("sources");
+    const collector = (id: string, outcome: "unhealthy" | "unavailable") => ({
+      ...quiet, id, collector: "script",
+      latest: { source: "nas", check: id, run_id: id, observed_at_ms: 1000, collector: "script",
+        outcome, reason: outcome === "unhealthy" ? "failed" : "timeout", evidence: null },
+    });
+    const checks = [quiet, collector("copy", "unhealthy"), collector("verify", "unavailable")];
+    const live = ui.start(async () => jsonResponse({ sources: [{ ...nas, checks }] }));
+    await live.refresh();
+    const names = () => [...ui.main.querySelectorAll("a")].map(link => link.textContent);
+    expect(names()).toEqual(["copy", "verify", "backup"]);
+    ui.triggerPopState("/sources?status=failures");
+    expect(names()).toEqual(["copy", "verify"]);
+    ui.triggerPopState("/sources?status=failures&q=ver");
+    expect(names()).toEqual(["verify"]);
   });
 
   it("filters overdue checks independently of the outcome and restores focus if a row disappears", async () => {
@@ -177,6 +203,7 @@ describe("Live Sources", () => {
     const click = (name: string) => [...document.querySelectorAll("button")].find(b => b.textContent === name)!.click();
     await nextTurn();
     expect(ui.get("time").textContent).toBe(localTime(Date.parse(iso)));
+    expect(ui.get("time").title).toBe(localTime(Date.parse(iso)));
     expect(ui.get("time").getAttribute("datetime")).toBe(iso);
     expect(ui.live.textContent).toContain("Disconnected");
     if (denied === 401) {

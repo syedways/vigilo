@@ -2,6 +2,8 @@ import "go:encoding/json"
 import "go:errors"
 import "go:math"
 
+import "ascii"
+
 pub enum Mode {
   Json,
   ExitStatus,
@@ -74,7 +76,9 @@ pub fn new_measurement(
     "number" => Kind.Number,
     _ => return Err(errors.New("invalid measurement type")),
   }
-  if !valid_id(unit) { return Err(errors.New("invalid measurement unit")) }
+  if !ascii.valid_protocol_id(unit) {
+    return Err(errors.New("invalid measurement unit"))
+  }
   let min = kind.bound(lower)?
   let max = kind.bound(upper)?
   if min > max { return Err(errors.New("inverted measurement bounds")) }
@@ -93,7 +97,7 @@ pub fn parse_manifest(contents: Slice<byte>) -> Result<Manifest, error> {
   let [namespace, local] = name.split(".") else {
     return Err(errors.New("expected a namespaced integration ID"))
   }
-  if !valid_id(namespace) || !valid_id(local) {
+  if !ascii.valid_protocol_id(namespace) || !ascii.valid_protocol_id(local) {
     return Err(errors.New("invalid integration ID"))
   }
   let versions = object(fields["protocol"], ["min", "max"])?

@@ -14,6 +14,7 @@ on:
       - .mise/mise.lock
       - assets/go.mod
       - assets/assets.go
+      - assets/lookout/**
       - src/**
       - tools/build-web.ts
       - web/**
@@ -42,11 +43,12 @@ jobs:
         check: ${{ fromJSON(github.event_name == 'pull_request' && '["Lint","Test and build"]' || '["Seed CI caches"]') }}
     env:
       MISE_ENABLE_TOOLS: >-
-        ${{ matrix.check == 'Lint' && 'go,lisette,bun,hk,arbitre,betterleaks,pkl,ruff,taplo,vacuum'
-          || matrix.check == 'Test and build' && 'go,lisette,bun,uv,pypi:schemathesis'
-          || 'go,lisette,bun,hk,arbitre,betterleaks,pkl,ruff,taplo,vacuum,uv,pypi:schemathesis' }}
+        ${{ matrix.check == 'Lint' && 'go,lisette,bun,hk,nixfmt,arbitre,betterleaks,pkl,ruff,taplo,vacuum'
+          || matrix.check == 'Test and build' && 'go,lisette,bun,tailwindcss,uv,pypi:schemathesis'
+          || 'go,lisette,bun,tailwindcss,hk,nixfmt,arbitre,betterleaks,pkl,ruff,taplo,vacuum,uv,pypi:schemathesis' }}
       MISE_LOCKED: "1"
       MISE_NO_HOOKS: "1"
+      MISE_SKILLS_FETCH: "0"
     steps:
       - name: Check out the repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -108,6 +110,12 @@ jobs:
       - name: Test and build
         if: ${{ matrix.check == 'Test and build' }}
         run: mise run test:all
+
+      - name: Test the embedded dashboard in Chromium
+        if: ${{ matrix.check == 'Test and build' }}
+        run: |
+          mise exec -- bun run --cwd tests --bun playwright install --with-deps --only-shell chromium
+          mise run test:browser
 
       - name: Warm Go caches
         id: warm

@@ -4,11 +4,18 @@ import "go:errors"
 
 import "ascii"
 
-pub const RESULTS_PATH = "/api/v1/report/results"
+pub const MAX_RUN_ID_BYTES = 128
 
-pub const MAX_RESULTS_BYTES = 65536
+pub const MAX_STAGE_BYTES = 64
+
+pub const MAX_RESULTS_KIB = 64
+
+pub const MAX_RESULTS_BYTES: int = MAX_RESULTS_KIB * 1024
 
 pub const MAX_RESULTS = 64
+
+// largest time.Duration expressed in whole milliseconds.
+pub const MAX_JOB_DURATION_MS: int64 = 9223372036854
 
 #[json]
 pub struct JobResult {
@@ -21,15 +28,20 @@ pub struct JobResult {
   pub stage: string,
   #[json(omitempty)]
   pub exit_status: Option<int>,
+  #[json(omitempty)]
+  pub duration_ms: Option<int64>,
 }
 
 fn validate_identity(result: JobResult) -> Result<(), error> {
   validate_source(result.source)?
-  if !valid_report_id(result.check) {
+  if !ascii.valid_protocol_id(result.check) {
     return Err(errors.New("invalid reported check"))
   }
   let run = result.run_id
-  if run.is_empty() || run.length() > 128 || !ascii.only_alnum(run, "-_.") {
+  if run.is_empty() || run.length() > MAX_RUN_ID_BYTES || !ascii.only_alnum(
+    run,
+    "-_.",
+  ) {
     return Err(errors.New("invalid run ID"))
   }
   validate_observation_time(result.observed_at_ms)
@@ -45,8 +57,18 @@ pub fn validate_result(result: JobResult) -> Result<(), error> {
   let "success" | "failure" | "skipped" = result.outcome else {
     return Err(errors.New("expected success, failure or skipped"))
   }
-  if result.stage.length() > 64 || !ascii.only_lower_alnum(result.stage, "-_") {
+  if result.stage.length() > MAX_STAGE_BYTES || !ascii.only_lower_alnum(
+    result.stage,
+    "-_",
+  ) {
     return Err(errors.New("invalid reporting stage"))
+  }
+  if let Some(ms) = result.duration_ms {
+    if ms < 0 || ms > MAX_JOB_DURATION_MS {
+      return Err(errors.New(
+        f"expected duration in milliseconds between 0 and {MAX_JOB_DURATION_MS}",
+      ))
+    }
   }
   match result.exit_status {
     Some(code) if code < 0 || code > 255 => Err(errors.New(
@@ -78,6 +100,21 @@ fn fields(
   Ok(())
 }
 
+pub fn decode_heartbeat(contents: Slice<byte>) -> Result<string, error> {
+  let invalid = errors.New("invalid heartbeat")
+  if contents.length() > MAX_HEARTBEAT_BYTES || !json.Valid(contents) {
+    return Err(invalid)
+  }
+  let mut decoder = json.NewDecoder(bytes.NewReader(contents))
+  let mut name = ""
+  fields(decoder, |key| {
+    if key != "name" { return Err(invalid) }
+    decoder.Decode(&name)
+  })?
+  validate_name(name)?
+  Ok(name)
+}
+
 fn local_data(
   collector: string,
   outcome: string,
@@ -88,21 +125,14 @@ fn local_data(
   let invalid = errors.New("invalid collector evidence")
   if collector == "script" {
     if raw as string != "null" { return Err(invalid) }
-    let result = match reason {
-      "passed" => ScriptResult.Passed,
-      "failed" => ScriptResult.Failed,
-      "unobserved" => ScriptResult.Unobserved,
-      "refused" => ScriptResult.Refused,
-      "timeout" => ScriptResult.Timeout,
-      "invalid_evidence" => ScriptResult.InvalidEvidence,
-      "interrupted" => ScriptResult.Interrupted,
-      "uncertain" => ScriptResult.Uncertain,
-      _ => return Err(invalid),
-    }
-    if result.status() != (outcome, reason) { return Err(invalid) }
-    return Ok(ReportData.Script(result))
+    return ScriptResult
+      .variants()
+      .find(|result| result.status() == (outcome, reason))
+      .map(ReportData.Script)
+      .ok_or(invalid)
   }
-  let "systemd" | "file" | "mount" = collector else {
+  let resource = resource_collector(collector)
+  if !resource && !["systemd", "file", "mount"].contains(collector) {
     return Err(invalid)
   }
   if outcome == "unavailable" {
@@ -110,6 +140,10 @@ fn local_data(
     return unavailable_result(collector, reason).ok_or(invalid)
   }
   let mut decoder = json.NewDecoder(bytes.NewReader(raw))
+  if resource {
+    if outcome != "healthy" || reason != "measured" { return Err(invalid) }
+    return read_resource(collector, decoder)
+  }
   if collector == "systemd" {
     let mut unit = UnitEvidence { .. }
     fields(decoder, |key| {
@@ -123,6 +157,10 @@ fn local_data(
         "result" => {
           decoder.Decode(&unit.result)?
           if unit.result.is_empty() { return Err(invalid) }
+        },
+        "epoch" => {
+          decoder.Decode(&unit.epoch)?
+          if !valid_epoch(unit.epoch) { return Err(invalid) }
         },
         "cpu_usage_ms" => {
           decoder.Decode(&unit.cpu_usage_ms)?
@@ -140,6 +178,9 @@ fn local_data(
       }
       Ok(())
     })?
+    if !unit.epoch.is_empty() && unit.cpu_usage_ms.is_none() {
+      return Err(invalid)
+    }
     return unit_result(unit, outcome, reason).ok_or(invalid)
   }
   let mut evidence = FilesystemEvidence { .. }
@@ -180,6 +221,10 @@ fn read_result(decoder: mut Ref<json.Decoder>) -> Result<Report, error> {
         decoder.Decode(&result.exit_status)?
         if result.exit_status.is_none() { return Err(invalid) }
       },
+      "duration_ms" => {
+        decoder.Decode(&result.duration_ms)?
+        if result.duration_ms.is_none() { return Err(invalid) }
+      },
       "collector" => {
         decoder.Decode(&collector)?
         if collector.is_empty() { return Err(invalid) }
@@ -201,13 +246,16 @@ fn read_result(decoder: mut Ref<json.Decoder>) -> Result<Report, error> {
     outcome,
     stage,
     exit_status,
+    duration_ms,
   } = result
   let data = if collector == "" {
     if reason != "" || evidence as string != "" { return Err(invalid) }
     validate_result(result)?
-    ReportData.Job { outcome, stage, exit_status }
+    ReportData.Job { outcome, stage, exit_status, duration_ms }
   } else {
-    if stage != "" || exit_status.is_some() { return Err(invalid) }
+    if stage != "" || exit_status.is_some() || duration_ms.is_some() {
+      return Err(invalid)
+    }
     validate_identity(result)?
     local_data(collector, outcome, reason, evidence, observed_at_ms)?
   }
@@ -221,7 +269,9 @@ pub fn stored_report(contents: Slice<byte>) -> Result<Report, error> {
 
 pub fn decode_results(contents: Slice<byte>) -> Result<Slice<Report>, error> {
   if contents.length() > MAX_RESULTS_BYTES || !json.Valid(contents) {
-    return Err(errors.New("expected a JSON result or batch up to 64 KiB"))
+    return Err(errors.New(
+      f"expected a JSON result or batch up to {MAX_RESULTS_KIB} KiB",
+    ))
   }
   let data = bytes.TrimSpace(contents)
   let mut decoder = json.NewDecoder(bytes.NewReader(data))

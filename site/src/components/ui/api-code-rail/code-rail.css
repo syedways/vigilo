@@ -11,10 +11,9 @@
  * an `is:global` block would.
  */
 [data-nb-api-coderail] {
-  --nb-cr-border: color-mix(in oklab, var(--nb-foreground) 14%, transparent);
-  /* Focus-ring fallback accent — the house info token (blue); used only where
-     `--color-ring` isn't set. Sourced from the token so it follows the theme. */
-  --nb-cr-accent: var(--color-info);
+  --nb-cr-border: var(--nb-border);
+  /* Focus-ring fallback accent matching the site ring token. */
+  --nb-cr-accent: var(--nb-ring);
   font-size: 0.8125rem;
 }
 /* LayerCard sets text-sm; keep the rail's tighter size on its subtree. */
@@ -36,7 +35,7 @@
   min-width: 0;
   display: inline-flex;
   align-items: center;
-  gap: 0.375rem;
+  gap: 0.5rem;
 }
 [data-nb-api-coderail] .nb-cr-title {
   min-width: 0;
@@ -44,6 +43,7 @@
   text-overflow: ellipsis;
   white-space: nowrap;
   font-weight: 500;
+  letter-spacing: 0;
   color: var(--color-foreground);
 }
 /* Language selector — a native <select> sitting where the static "HTTP" label
@@ -64,7 +64,7 @@
   /* Centred by line-height so its baseline matches the title's. */
   line-height: calc(1.75rem - 2px);
   background-color: var(--nb-background);
-  background-image: url("data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20viewBox='0%200%2024%2024'%20fill='none'%20stroke='%23888'%20stroke-width='2'%20stroke-linecap='round'%20stroke-linejoin='round'%3E%3Cpath%20d='m6%209%206%206%206-6'/%3E%3C/svg%3E");
+  background-image: url("data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20viewBox='0%200%2024%2024'%20fill='none'%20stroke='%23596d63'%20stroke-width='2'%20stroke-linecap='round'%20stroke-linejoin='round'%3E%3Cpath%20d='m6%209%206%206%206-6'/%3E%3C/svg%3E");
   background-repeat: no-repeat;
   background-position: right 0.375rem center;
   background-size: 12px;
@@ -75,7 +75,7 @@
   cursor: pointer;
 }
 [data-nb-api-coderail] .nb-cr-langselect:hover {
-  border-color: color-mix(in oklab, var(--nb-foreground) 28%, transparent);
+  border-color: var(--nb-border-strong);
 }
 [data-nb-api-coderail] .nb-cr-langselect:focus-visible {
   outline: 2px solid var(--color-ring, var(--nb-cr-accent));
@@ -84,7 +84,7 @@
 /* A native <select> can't paint its chevron from `currentColor`, so the arrow
    is a data-URI stroke; a dark-mode override keeps it legible on dark chrome. */
 [data-mode="dark"] [data-nb-api-coderail] .nb-cr-langselect {
-  background-image: url("data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20viewBox='0%200%2024%2024'%20fill='none'%20stroke='%23a1a1aa'%20stroke-width='2'%20stroke-linecap='round'%20stroke-linejoin='round'%3E%3Cpath%20d='m6%209%206%206%206-6'/%3E%3C/svg%3E");
+  background-image: url("data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20viewBox='0%200%2024%2024'%20fill='none'%20stroke='%23a2bbb3'%20stroke-width='2'%20stroke-linecap='round'%20stroke-linejoin='round'%3E%3Cpath%20d='m6%209%206%206%206-6'/%3E%3C/svg%3E");
 }
 /* A hidden sample panel drops out entirely — no stray copy button, no gap. */
 [data-nb-api-coderail] [data-nb-choice-panel][hidden] {
@@ -113,6 +113,7 @@
    clips it to the card's rounded bottom corners. */
 [data-nb-api-coderail] .nb-cr-respcontent {
   overflow: hidden;
+  border-top: 1px solid var(--nb-border);
 }
 [data-nb-api-coderail] .nb-cr-resphead {
   display: flex;
@@ -128,8 +129,9 @@
 [data-nb-api-coderail] .nb-cr-resptext {
   color: color-mix(in oklch, var(--color-muted-foreground) 85%, var(--color-foreground));
   font-weight: 500;
+  letter-spacing: 0;
 }
-/* Status toggle — a compact segmented control: a recessed track with 6px
+/* Status toggle — a compact segmented control: a contrasting track with 6px
    corners; the selected status sits on a raised 4px pill in its class colour
    (2xx success, 3xx info, 4xx/5xx danger). */
 [data-nb-api-coderail] .nb-cr-respswitch {
@@ -138,7 +140,7 @@
   align-items: stretch;
   padding: 0 0.125rem;
   border-radius: 6px;
-  background: var(--nb-muted);
+  background: var(--nb-background);
   box-shadow: 0 0 0 1px var(--nb-border);
 }
 [data-nb-api-coderail] .nb-cr-respbtn {
@@ -275,7 +277,21 @@
      match. right leaves an ~8px gap to the select (reserved by .nb-cr-head). */
   top: 0.5rem;
   right: 0.5rem;
+  border: 1px solid var(--nb-cr-border);
+  border-radius: 6px;
+  background: var(--nb-background);
+  color: var(--nb-muted-foreground);
+  transition: color 120ms ease, border-color 120ms ease;
   opacity: 1;
+}
+[data-nb-api-coderail] .nb-code-copy:hover {
+  border-color: var(--nb-border-strong);
+  background: var(--nb-background);
+  color: var(--nb-foreground);
+}
+[data-nb-api-coderail] .nb-code-copy[data-state="copied"] {
+  border-color: var(--nb-success);
+  color: var(--nb-success);
 }
 
 /* Code you can scroll is a focus stop: give it a visible ring. */
@@ -285,13 +301,20 @@
   outline-offset: -2px;
 }
 
-/* Beside the page (90rem+), the rail fits the viewport: the header and the
+/* A line's full-width highlight bleeds by the pre's own padding (0.75rem
+   here, not the 1rem elsewhere), so code that fits never scrolls sideways. */
+[data-nb-api-coderail] pre.astro-code .line {
+  margin-inline: -0.75rem;
+  padding-inline: 0.75rem;
+}
+
+/* Beside the page (82rem+), the rail fits the viewport: the header and the
    response keep their size, and the request sample scrolls inside the rest,
    one box that scrolls both ways so both scrollbars stay in view. The layout's
    rail wrapper is a flex column at this width (ApiLayout.astro). Under 42rem
    tall the card can't fit with a usable sample, so it keeps its own height and
    the wrapper scrolls. */
-@media (min-width: 90rem) and (min-height: 42rem) {
+@media (min-width: 82rem) and (min-height: 42rem) {
   [data-nb-api-coderail] {
     flex: 1 1 0%;
     min-height: 0;
@@ -312,11 +335,5 @@
     overflow: visible;
     width: max-content;
     min-width: 100%;
-  }
-  /* A line's full-width highlight bleeds by the pre's own padding (0.75rem
-     here, not the 1rem elsewhere), so code that fits never scrolls sideways. */
-  [data-nb-api-coderail] pre.astro-code .line {
-    margin-inline: -0.75rem;
-    padding-inline: 0.75rem;
   }
 }
