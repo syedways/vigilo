@@ -17,7 +17,7 @@ describe("Embedded dashboard assets", () => {
   const artwork = [
     "day.webp", "night.webp", "lake.webp", "fav.svg",
     "vigilo-logo-wordmark.svg", "vigilo-light-wordmark.svg", "DMMono_400Regular.woff2", "DMSans_700Bold.woff2",
-    "Inter_400Regular.woff2", "Inter_700Bold.woff2", "dm-mono-OFL.txt", "dm-sans-OFL.txt",
+    "Inter_Variable.woff2", "dm-mono-OFL.txt", "dm-sans-OFL.txt",
     "inter-OFL.txt",
   ];
 
@@ -199,7 +199,7 @@ describe("Embedded dashboard assets", () => {
         sizeOnDisk += bytes.length;
       }
       // Count all packaged themes and notices, even though a cold load uses just one theme.
-      expect(sizeOnDisk).toBeLessThanOrEqual(144 * 1024);
+      expect(sizeOnDisk).toBeLessThanOrEqual(224 * 1024);
 
       expect(jsVersion).toBe(version.digest("hex").slice(0, 12));
 

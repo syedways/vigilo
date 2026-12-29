@@ -29,8 +29,7 @@ const PAGE = "<!doctype html>
   artwork.href = dark ? '/assets/night.webp' : '/assets/day.webp'
   document.head.append(artwork)
 </script>
-<link rel='preload' href='/assets/Inter_400Regular.woff2' as='font' type='font/woff2' crossorigin>
-<link rel='preload' href='/assets/Inter_700Bold.woff2' as='font' type='font/woff2' crossorigin>
+<link rel='preload' href='/assets/Inter_Variable.woff2' as='font' type='font/woff2' crossorigin>
 <link rel='preload' href='/assets/DMSans_700Bold.woff2' as='font' type='font/woff2' crossorigin>
 <link rel='stylesheet' href='/assets/app.css?v=__ASSET_VERSION__'>
 {{if eq .Title \"Checks\"}}<link rel='stylesheet' href='/assets/charts.css?v=__ASSET_VERSION__'>{{end}}
@@ -73,7 +72,7 @@ const PAGE = "<!doctype html>
 <main id='main-content' class='wrap stack' tabindex='-1' data-vigilo-page='__PAGE_ID__'>{{template \"content\" .}}</main>
 <footer class='landscape footer'>
   <div class='footbar wrap flow'>
-    <a class='brand h-10 w-26' href='/' aria-label='Vigilo home'><span class='sr-only'>Vigilo</span></a>
+    <a class='brand h-[2.05rem] w-26' href='/' aria-label='Vigilo home'><span class='sr-only'>Vigilo</span></a>
     <div class='flow'>
       <a href='__DOCS_URL__/start/introduction/' rel='noopener noreferrer'>Docs</a>
       <a href='__DOCS_URL__/api/' rel='noopener noreferrer'>API reference</a>

@@ -188,6 +188,7 @@ tr:has([aria-current]),
 }
 nav a {
   @apply -mb-px flex items-center py-[.82rem] text-[.96rem] text-muted;
+  font-weight: 500;
   border-bottom: 2px solid transparent;
   @apply phone:py-[.7rem] phone:text-[.875rem] max-[451px]:justify-center max-[451px]:py-2;
 }
@@ -195,7 +196,7 @@ nav a:is([aria-current], :hover) {
   @apply border-current text-brand no-underline;
 }
 nav a[aria-current] {
-  font-weight: 700;
+  font-weight: 600;
 }
 .landscape {
   background: linear-gradient(var(--color-paper), var(--color-sky));
@@ -206,12 +207,13 @@ nav a[aria-current] {
   mask-image: linear-gradient(transparent 5%, black 52%);
   filter: var(--lake-filter);
   opacity: var(--lake);
+  mix-blend-mode: var(--lake-blend);
   @apply low:hidden;
 }
 .footbar a {
   color: var(--color-ink);
   line-height: 2.5rem;
-  -webkit-text-stroke: 0.02em;
+  font-weight: 500;
 }
 @variant tablet {
   .page-title[data-long]::before {
