@@ -13,12 +13,14 @@ const url = (path: string) => withBase(path, import.meta.env.BASE_URL);
     <Image src={lake} alt="" loading="lazy" fetchpriority="low"
       format="avif" quality={62} widths={[800, 1200, 1600, 2172]} sizes="(max-width: 40.625rem) 165vw, 100vw" />
   </div>
-  <div class="inner">
+  <div class="footer-inner">
     <a href={url("/")} aria-label="Vigilo home"><Logo /></a>
     <nav aria-label="Footer">
       <a href={url("/start/introduction/")}>Docs</a>
+      <a href={url("/guides/")}>Guides</a>
       <a href={url("/api/")}>API reference</a>
       {config.github && <a href={config.github}>GitHub</a>}
+      <span class="sep" aria-hidden="true"></span>
       <ThemeToggle />
     </nav>
   </div>
@@ -31,16 +33,23 @@ const url = (path: string) => withBase(path, import.meta.env.BASE_URL);
   }
   .lake img { position: absolute; bottom: 0; width: 100%; max-width: none; object-fit: cover; object-position: bottom center; }
   :global([data-mode="dark"]) .lake { filter: invert(1) hue-rotate(145deg); opacity: .36; mix-blend-mode: screen; }
-  .inner, nav { display: flex; align-items: center; justify-content: space-between; }
-  .inner { --wordmark-width: 6.5625rem; padding-top: 2rem; border-top: 1px solid var(--nb-border); }
+  .footer-inner, nav { display: flex; align-items: center; justify-content: space-between; }
+  .footer-inner {
+    width: min(var(--site-width), 92%);
+    margin-inline: auto;
+    --wordmark-width: 6.5625rem;
+    padding-top: 2rem;
+    border-top: 1px solid var(--nb-border);
+  }
   nav { gap: clamp(1rem,2.5vw,2.375rem); font-weight: 500; }
   a:hover { color: var(--nb-brand); }
-  nav :global(button) { border-left: 1px solid var(--nb-border); border-radius: 0; padding-left: 1rem; width: 2.5rem; }
+  .sep { width: 1px; height: 1.25rem; background: var(--nb-border); margin-inline-end: -.5rem; }
   @media (min-width: 106.25rem) { .lake img { height: 30rem; } }
   @media (max-width: 40.625rem) {
     footer { padding-bottom: 26vw; margin-top: 2.875rem; }
     .lake img { width: 165%; left: -32.5%; }
-    .inner { flex-direction: column; gap: 1.25rem; padding-top: 1.625rem; }
-    nav { font-size: .9rem; }
+    .footer-inner { flex-direction: column; gap: 1.25rem; padding-top: 1.625rem; }
+    nav { flex-wrap: wrap; justify-content: center; font-size: .9rem; }
+    .sep { margin-inline-end: 0; }
   }
 </style>
