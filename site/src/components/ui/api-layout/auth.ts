@@ -1,5 +1,12 @@
 import type { ApiAuthView, ApiFieldView } from "@cloudflare/nimbus-docs/api";
 
+function authName(a: ApiAuthView): string {
+  if (a.label) return a.label;
+  if (a.scheme === "reader") return "Reader token";
+  if (a.scheme === "admin") return "Admin credentials";
+  return a.scheme;
+}
+
 function authTypeLabel(a: ApiAuthView): string {
   if (a.type === "http") {
     if (a.httpScheme === "bearer") return a.bearerFormat ? `HTTP Bearer (${a.bearerFormat})` : "HTTP Bearer";
@@ -51,7 +58,7 @@ function toField(agg: AuthAgg): ApiFieldView {
   const html = [parts.length > 0 ? `<p>${parts.join(" · ")}</p>` : "", a.descriptionHtml ?? ""].join("");
   return {
     coordinate: `auth:${a.scheme}`,
-    name: a.label ?? a.scheme,
+    name: authName(a),
     type: authTypeLabel(a),
     required: agg.required,
     anchor: authAnchor(a.scheme),

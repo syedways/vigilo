@@ -1,6 +1,6 @@
 ---
 title: Self-hosted monitoring for Linux
-description: Monitor websites, services and scheduled jobs with Vigilo. Try it locally or deploy on NixOS.
+description: Monitor websites, services, and scheduled jobs with Vigilo. Try it locally or deploy on NixOS.
 mode: custom
 sidebar:
   hidden: true
@@ -43,10 +43,10 @@ import IncidentTimeline from "../../components/IncidentTimeline.astro";
       <nav class="guide-grid" aria-label="Monitoring guides">
         - [<GuideIcon href="start/first-website" /> **Monitor a website** Check HTTP status codes and response times for a URL.](/start/first-website/)
         - [<GuideIcon href="monitor/systemd" /> **Watch a systemd service** Get an alert when a service like nginx stops running.](/monitor/systemd/)
-        - [<GuideIcon href="monitor/jobs" /> **Track a backup** Set deadlines for reports and successful runs.](/monitor/jobs/)
-        - [<GuideIcon href="monitor/scripts" /> **Run a custom check** Use a script’s exit status to report whether a check passed.](/monitor/scripts/)
+        - [<GuideIcon href="monitor/jobs" /> **Track a backup** Detect missing reports and overdue backups.](/monitor/jobs/)
+        - [<GuideIcon href="monitor/scripts" /> **Run a custom check** Turn a script's exit status into a check result.](/monitor/scripts/)
         - [<GuideIcon href="notify/first-notification" /> **Set up notifications** Send a test alert to make sure notifications reach you.](/notify/first-notification/)
-        - [<GuideIcon href="operate/missing-reports" /> **Find a missing report** Trace an overdue result back to the job or check that sends it.](/operate/missing-reports/)
+        - [<GuideIcon href="operate/missing-reports" /> **Find a missing report** Check the job schedule and retry queued reports.](/operate/missing-reports/)
       </nav>
     </section>
   </div>

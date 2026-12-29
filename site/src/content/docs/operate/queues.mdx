@@ -33,7 +33,7 @@ queue at the wrong path and leave the real backlog untouched.
 | `next_attempt_ms` | Unix time in milliseconds when the first eligible batch can be tried. Zero means no delay or no eligible batch. |
 | `rejected`, `last_rejection_http` | Check the rejection count and most recent rejection status. |
 | `exhausted` | Batches that reached 32 failed requests. Timers skip them. |
-| `quiesced` | New writes are frozen for this source. Check whether someone is [retiring a check](/reference/reporting-cli/#quiesce-a-source). |
+| `quiesced` | New writes are frozen for this source. Check whether someone is [retiring a check](/reference/reporting-cli/#pause-and-drain-a-source). |
 
 ## Retry delivery
 

@@ -114,15 +114,15 @@ record per distinct check and run ID indefinitely. Each record stores
 the IDs, a digest of the result and, when applicable, a failure or success
 timestamp. Plan for database growth with the number of distinct runs.
 
-## Local observations
+## Local check results
 
 A [local check](/reference/local-checks/) uses the same endpoint, authorization,
-batch limits, source, check ID, run ID and observation time as a job. Set
+batch limits, source, check ID, run ID, and observation time as a job. Set
 `collector` to the type registered for that check. Include only
-the collector's `outcome`, `reason` and `evidence` from the local result.
+the collector's `outcome`, `reason`, and `evidence` from the local result.
 Omit unit names, expectations, paths, mount sources, command output, job
-fields and credentials. Each result must match its collector's vocabulary
-and evidence shape. Unknown, repeated or inconsistent fields fail the batch.
+fields, and credentials. Each result must match its collector's vocabulary
+and evidence shape. Unknown, repeated, or inconsistent fields fail the batch.
 A `stale` file must have a `modified_at_ms` at or before `observed_at_ms`.
 A `present` file can have a later modification time.
 
@@ -222,7 +222,7 @@ recovery stands. Repeated deliveries never count twice.
 
 ### Local retention
 
-For local observations, the seven-day window for history and retry detection
+For local check results, the seven-day window for history and retry detection
 starts at `observed_at_ms`. The server acknowledges older observations without
 recording them or using them to update health.
 

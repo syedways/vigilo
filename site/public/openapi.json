@@ -193,7 +193,7 @@
                 "type": "null"
               }
             ],
-            "description": "Start time of the last recorded notification attempt, or null before the first attempt.",
+            "description": "Start time of the last recorded notification attempt, or `null` before the first attempt.",
             "examples": [
               1700000090000
             ]
@@ -213,7 +213,7 @@
                 "type": "null"
               }
             ],
-            "description": "Result of that attempt, or null before the first attempt.",
+            "description": "Result of that attempt, or `null` before the first attempt.",
             "examples": [
               "retryable_error"
             ]
@@ -502,7 +502,7 @@
             "type": "string"
           },
           "measurement": {
-            "description": "Gauge field in the collector's evidence. Thresholds use this field's raw units. For read_only, use 0 for writable or 1 for read-only.",
+            "description": "Gauge field in the collector's evidence. Thresholds use this field's raw units. For `read_only`, use 0 for writable or 1 for read-only.",
             "enum": [
               "memory_current_bytes",
               "memory_total_bytes",
@@ -554,7 +554,7 @@
       },
       "AutomationInfo": {
         "additionalProperties": false,
-        "description": "A recorded failure-only automation execution and its outcome.",
+        "description": "The outcome of an automation triggered by an incident opening.",
         "properties": {
           "attempted_at_ms": {
             "anyOf": [
@@ -629,7 +629,7 @@
                 "type": "null"
               }
             ],
-            "description": "Sanitized outcome detail, or `null`.",
+            "description": "Outcome details, or `null`.",
             "examples": [
               null
             ]
@@ -667,7 +667,7 @@
                 "type": "null"
               }
             ],
-            "description": "Sanitized error category, or `null` when succeeded.",
+            "description": "Error category, or `null` on success.",
             "examples": [
               null
             ]
@@ -862,7 +862,7 @@
             "type": "integer"
           },
           "windows": {
-            "description": "The past day, seven days and 30 days, in that order.",
+            "description": "The past day, seven days, and 30 days, in that order.",
             "items": {
               "$ref": "#/components/schemas/AvailabilityWindow"
             },
@@ -879,7 +879,7 @@
       },
       "AvailabilityWindow": {
         "additionalProperties": false,
-        "description": "Elapsed time in a rolling window. Up, down and unknown milliseconds sum to the full window.",
+        "description": "Elapsed time in a rolling window. Up, down, and unknown milliseconds sum to the full window.",
         "properties": {
           "days": {
             "description": "Length in 24-hour days.",
@@ -920,7 +920,7 @@
                 "type": "null"
               }
             ],
-            "description": "100 × up_ms / (up_ms + down_ms), or `null` without known time."
+            "description": "`100 × up_ms / (up_ms + down_ms)`, or `null` without known time."
           }
         },
         "required": [
@@ -934,7 +934,7 @@
       },
       "CheckDetail": {
         "additionalProperties": false,
-        "description": "A check's configuration, incident policy, current observation and availability.",
+        "description": "A check's configuration, incident policy, current observation, and availability.",
         "properties": {
           "alert_policy": {
             "$ref": "#/components/schemas/AlertSettings",
@@ -1065,7 +1065,7 @@
                 "type": "null"
               }
             ],
-            "description": "Shared by a guest runner and its service probes. Null for unrelated checks. Compare the runner state with each probe's own result.",
+            "description": "Shared by a guest runner and its service probes. The value is `null` for unrelated checks. Compare the runner state with each probe's own result.",
             "examples": [
               null
             ]
@@ -1185,13 +1185,13 @@
                 "type": "null"
               }
             ],
-            "description": "Maximum interval between reports in milliseconds, or null when disabled.",
+            "description": "Maximum interval between reports in milliseconds, or `null` when disabled.",
             "examples": [
               null
             ]
           },
           "source": {
-            "description": "The assigned reporting source, or server for HTTP, TCP and agent contact checks.",
+            "description": "The assigned reporting source, or `server` for HTTP, TCP, and agent contact checks.",
             "examples": [
               "server"
             ],
@@ -1217,7 +1217,7 @@
                 "type": "null"
               }
             ],
-            "description": "Maximum interval between successes in milliseconds, or null when disabled.",
+            "description": "Maximum interval between successes in milliseconds, or `null` when disabled.",
             "examples": [
               null
             ]
@@ -1258,7 +1258,7 @@
       },
       "CheckIncidentInfo": {
         "additionalProperties": false,
-        "description": "Current incident state machine status for one check.",
+        "description": "The current incident state for one check.",
         "properties": {
           "check_id": {
             "description": "Configured check ID.",
@@ -1303,7 +1303,7 @@
                 "type": "null"
               }
             ],
-            "description": "Sanitized failure detail, or `null`.",
+            "description": "Failure details, or `null`.",
             "examples": [
               "unexpected HTTP status 503"
             ]
@@ -1430,7 +1430,7 @@
             ]
           },
           "state": {
-            "description": "Current state machine phase (`unknown`, `pending`, `firing`, or `recovered`).",
+            "description": "Current incident state (`unknown`, `pending`, `firing`, or `recovered`).",
             "enum": [
               "unknown",
               "pending",
@@ -1689,7 +1689,7 @@
       },
       "ExpectedCheck": {
         "additionalProperties": false,
-        "description": "A registered expectation with separate deadlines for silence and success.",
+        "description": "An expected check with separate deadlines for missing reports and overdue successes.",
         "properties": {
           "collector": {
             "anyOf": [
@@ -1711,7 +1711,7 @@
                 "type": "null"
               }
             ],
-            "description": "Registered collector, or null for a job."
+            "description": "Registered collector, or `null` for a job."
           },
           "id": {
             "description": "Configured check ID.",
@@ -1728,7 +1728,7 @@
                 "type": "null"
               }
             ],
-            "description": "Latest accepted success in Unix milliseconds, or null if none."
+            "description": "Latest accepted success in Unix milliseconds, or `null` if none."
           },
           "latest": {
             "anyOf": [
@@ -1765,7 +1765,7 @@
             "type": "boolean"
           },
           "processed_at_ms": {
-            "description": "Committed time floor for deadline evaluation in Unix milliseconds. Re-enabling a local check restarts this clock and preserves the history cutoff.",
+            "description": "Earliest time the server can use to evaluate deadlines, in Unix milliseconds. Re-enabling a local check restarts this clock and preserves the history cutoff.",
             "format": "int64",
             "type": "integer"
           },
@@ -1779,7 +1779,7 @@
                 "type": "null"
               }
             ],
-            "description": "Deadline for a new report in Unix milliseconds, or null if disabled."
+            "description": "Deadline for a new report in Unix milliseconds, or `null` if disabled."
           },
           "stale": {
             "description": "The success deadline has arrived without a fresh success.",
@@ -1795,7 +1795,7 @@
                 "type": "null"
               }
             ],
-            "description": "Deadline for a successful result in Unix milliseconds, or null if disabled."
+            "description": "Deadline for a successful result in Unix milliseconds, or `null` if disabled."
           }
         },
         "required": [
@@ -1830,7 +1830,7 @@
       },
       "FileResult": {
         "additionalProperties": false,
-        "description": "An observation of file presence, absence or freshness.",
+        "description": "An observation of file presence, absence, or freshness.",
         "oneOf": [
           {
             "properties": {
@@ -1971,7 +1971,7 @@
                 "type": "null"
               }
             ],
-            "description": "Sanitized observations, or null when the collector is unavailable."
+            "description": "Check results, or `null` when the collector is unavailable."
           },
           "observed_at_ms": {
             "description": "Original observation time in Unix milliseconds.",
@@ -2049,7 +2049,7 @@
       },
       "GuestInfo": {
         "additionalProperties": false,
-        "description": "The configured guest, its host observation and its independent HTTP or TCP checks.",
+        "description": "The configured guest, its host observation, and its independent HTTP or TCP checks.",
         "properties": {
           "expected": {
             "description": "Configured runner expectation.",
@@ -2075,7 +2075,7 @@
                 "type": "null"
               }
             ],
-            "description": "Last runner observation in Unix milliseconds, even when overdue. Null before the first report."
+            "description": "Last runner observation in Unix milliseconds, even when overdue. The value is `null` before the first report."
           },
           "runner": {
             "description": "Reported systemd check ID.",
@@ -2136,13 +2136,13 @@
                 "type": "null"
               }
             ],
-            "description": "Use this value as `cursor` to fetch older results for the same check. A value of `null` means you’ve reached the end.",
+            "description": "Use this value as `cursor` to fetch older results for the same check. A value of `null` means you've reached the end.",
             "examples": [
               null
             ]
           },
           "retained_since_ms": {
-            "description": "Inclusive lower bound on checked_at_ms for this page. Discard cached samples older than this cutoff.",
+            "description": "Earliest possible `checked_at_ms` on this page. Discard cached samples older than this cutoff.",
             "examples": [
               1699395200000
             ],
@@ -2201,16 +2201,16 @@
                 "type": "null"
               }
             ],
-            "description": "Bounded diagnostic message for local, failed or skipped observations, or `null` when absent."
+            "description": "Diagnostic message for local, failed, or skipped results, or `null` when absent."
           },
           "duration_ms": {
-            "description": "Probe duration in milliseconds, or zero for reported checks, agent contact and deadline failures.",
+            "description": "Probe duration in milliseconds, or zero for reported checks, agent contact, and deadline failures.",
             "format": "int64",
             "minimum": 0,
             "type": "integer"
           },
           "id": {
-            "description": "Stable row ID within this database. Use it to recognize the same observation across pages. Continue pagination with next_cursor.",
+            "description": "Stable result ID within this database. Use it to recognize the same result across pages. Use `next_cursor` for pagination.",
             "format": "int64",
             "minimum": 1,
             "type": "integer"
@@ -2276,7 +2276,7 @@
                 "type": "null"
               }
             ],
-            "description": "Original reported result, or null for probes and generated deadline failures."
+            "description": "Original reported result, or `null` for probes and generated deadline failures."
           },
           "source": {
             "description": "Identity of the source that recorded this observation.",
@@ -2325,7 +2325,7 @@
       },
       "IncidentActionSummary": {
         "additionalProperties": false,
-        "description": "Notification counts by status and automation counts by status prefixed with automation_.",
+        "description": "Notification and automation counts by status. Automation fields start with `automation_`.",
         "properties": {
           "automation_abandoned": {
             "minimum": 0,
@@ -2394,10 +2394,10 @@
       },
       "IncidentExport": {
         "additionalProperties": false,
-        "description": "An ordered page of incident transitions for external ingestion.",
+        "description": "One page of incident changes in ascending transition ID order.",
         "properties": {
           "next_after": {
-            "description": "Exclusive checkpoint for the next request.",
+            "description": "Pass this value as `after` to request the next page.",
             "examples": [
               2
             ],
@@ -2487,7 +2487,7 @@
                 "type": "null"
               }
             ],
-            "description": "Sanitized failure detail, or `null`.",
+            "description": "Failure details, or `null`.",
             "examples": [
               "unexpected HTTP status 503"
             ]
@@ -2763,7 +2763,7 @@
                 "type": "null"
               }
             ],
-            "description": "Sanitized failure detail, or `null`."
+            "description": "Failure details, or `null`."
           },
           "from_state": {
             "description": "State before the transition.",
@@ -2898,7 +2898,7 @@
       },
       "JobResult": {
         "additionalProperties": false,
-        "description": "A typed job outcome recorded by its source.",
+        "description": "The job outcome reported by its source.",
         "properties": {
           "check": {
             "description": "Configured check ID.",
@@ -2984,7 +2984,7 @@
                 "type": "null"
               }
             ],
-            "description": "Success timestamp used for the current age deadline in Unix milliseconds, or null when none qualifies. A failure at the same timestamp disqualifies a success. This timestamp does not establish incident recovery."
+            "description": "Success timestamp used for the current age deadline in Unix milliseconds, or `null` when none qualifies. A failure at the same timestamp disqualifies a success. This timestamp does not establish incident recovery."
           },
           "report_due_at_ms": {
             "anyOf": [
@@ -2996,7 +2996,7 @@
                 "type": "null"
               }
             ],
-            "description": "Reporting deadline in Unix milliseconds, or null when not configured."
+            "description": "Reporting deadline in Unix milliseconds, or `null` when not configured."
           },
           "success_due_at_ms": {
             "description": "Success deadline in Unix milliseconds, based on registration when no success qualifies.",
@@ -3014,7 +3014,7 @@
       },
       "Measurement": {
         "additionalProperties": false,
-        "description": "A typed gauge, counter or derived rate.",
+        "description": "A gauge, counter, or calculated rate.",
         "properties": {
           "metric": {
             "description": "Stable measurement name.",
@@ -3081,7 +3081,7 @@
       },
       "MountResult": {
         "additionalProperties": false,
-        "description": "An observation of a mount, its sentinel or write access.",
+        "description": "An observation of a mount, its sentinel, or write access.",
         "oneOf": [
           {
             "properties": {
@@ -3224,7 +3224,7 @@
                 "type": "null"
               }
             ],
-            "description": "Sanitized observations, or null when the collector is unavailable."
+            "description": "Check results, or `null` when the collector is unavailable."
           },
           "observed_at_ms": {
             "description": "Original observation time in Unix milliseconds.",
@@ -3298,7 +3298,7 @@
                 "type": "null"
               }
             ],
-            "description": "Sanitized failure detail, or `null` when sent."
+            "description": "Failure details, or `null` when sent."
           },
           "duration_ms": {
             "description": "Attempt duration in milliseconds, or zero when interrupted before the outcome was saved.",
@@ -3323,7 +3323,7 @@
                 "type": "null"
               }
             ],
-            "description": "Sanitized error category, or `null` when sent."
+            "description": "Error category, or `null` when sent."
           },
           "id": {
             "description": "Numeric notification attempt identifier.",
@@ -3450,7 +3450,7 @@
       },
       "NotificationInfo": {
         "additionalProperties": false,
-        "description": "An incident notification record and its latest notification status.",
+        "description": "An incident notification and its delivery status.",
         "properties": {
           "attempt_count": {
             "description": "Recorded attempts, including interruptions reconciled at startup.",
@@ -3567,7 +3567,7 @@
                 "type": "null"
               }
             ],
-            "description": "Sanitized failure summary from the latest attempt or startup reconciliation, or `null`.",
+            "description": "Failure summary from the latest attempt or from recovery after a server restart, or `null`.",
             "examples": [
               null
             ]
@@ -3750,7 +3750,7 @@
       },
       "Readiness": {
         "additionalProperties": false,
-        "description": "Monitor progress and the most recent storage check.",
+        "description": "Server readiness, including the latest storage check and overdue work.",
         "properties": {
           "actions": {
             "anyOf": [
@@ -3761,7 +3761,7 @@
                 "type": "null"
               }
             ],
-            "description": "Action diagnostics at sampling, or null without a sample.",
+            "description": "Action diagnostics at sampling, or `null` without a sample.",
             "examples": [
               {
                 "last_attempt_at_ms": 1700000090000,
@@ -3811,7 +3811,7 @@
                 "type": "null"
               }
             ],
-            "description": "Last successful evaluation of reported check deadlines, or null without reported checks.",
+            "description": "Last successful evaluation of reported check deadlines, or `null` without reported checks.",
             "examples": [
               1700000099500
             ]
@@ -3838,13 +3838,13 @@
                 "type": "null"
               }
             ],
-            "description": "Report deadlines left unprocessed for longer than `server.readiness.grace` at sampling, or null without a sample. The grace period defaults to three times `server.readiness.interval` (15 seconds with the default interval).",
+            "description": "Report deadlines left unprocessed for longer than `server.readiness.grace` at sampling, or `null` without a sample. The grace period defaults to three times `server.readiness.interval` (15 seconds with the default interval).",
             "examples": [
               0
             ]
           },
           "ready": {
-            "description": "Whether GET /readyz would succeed at capture time.",
+            "description": "Whether `GET /readyz` would succeed at capture time.",
             "examples": [
               false
             ],
@@ -3860,13 +3860,13 @@
                 "type": "null"
               }
             ],
-            "description": "Start of the most recent completed storage check, or null without a database.",
+            "description": "Start of the most recent completed storage check, or `null` without a database.",
             "examples": [
               1700000099000
             ]
           },
           "storage": {
-            "description": "Unused without a database, failed after a write or sampling error, stale when the last sample is older than `server.readiness.grace`, or writable. The grace period defaults to three times `server.readiness.interval` (15 seconds with the default interval).",
+            "description": "Storage is `unused` without a database, `failed` after a write or sampling error, `stale` when the last sample is older than `server.readiness.grace`, or `writable` otherwise. The grace period defaults to three times `server.readiness.interval` (15 seconds with the default interval).",
             "enum": [
               "unused",
               "failed",
@@ -3952,7 +3952,7 @@
             "type": "integer"
           },
           "memory_pressure_milli_percent": {
-            "description": "Ten-second some memory pressure average in thousandths of one percent.",
+            "description": "Ten-second average of Linux `some` memory pressure, in thousandths of a percent.",
             "format": "int64",
             "maximum": 100000,
             "minimum": 0,
@@ -4029,7 +4029,7 @@
       },
       "ResourceHistory": {
         "additionalProperties": false,
-        "description": "A bounded rolling series for one resource.",
+        "description": "Resource history for the selected time window.",
         "properties": {
           "captured_at_ms": {
             "description": "Common end time in Unix milliseconds.",
@@ -4048,7 +4048,7 @@
             "type": "string"
           },
           "observed_at_ms": {
-            "description": "Last observation per bucket in Unix milliseconds, oldest first. Null for an empty bucket.",
+            "description": "Last observation per bucket in Unix milliseconds, oldest first. Each empty bucket has a `null` timestamp.",
             "examples": [
               [
                 null,
@@ -4282,7 +4282,7 @@
                 "type": "null"
               }
             ],
-            "description": "Configured guest name on this host, or null."
+            "description": "Configured guest name on this host, or `null`."
           },
           "id": {
             "description": "Stable configured check ID.",
@@ -4312,7 +4312,7 @@
                 "type": "null"
               }
             ],
-            "description": "Time of the current observation in Unix milliseconds, even when no measurement is available. Null if the latest observation is missing or later than captured_at_ms."
+            "description": "Time of the current observation in Unix milliseconds, even when no measurement is available. The value is `null` if the observation is missing or later than `captured_at_ms`."
           },
           "scope": {
             "description": "Guest values measure the runner on the host. The service scope includes other systemd services and timers. Only loaded services can supply cgroup counters.",
@@ -4343,7 +4343,7 @@
             "type": "string"
           },
           "stale": {
-            "description": "True if no reading remains or its reporting deadline has passed. A clock rollback cannot undo a committed deadline.",
+            "description": "True if no reading remains or its reporting deadline has passed. Moving the clock back doesn't make an overdue reading fresh again.",
             "type": "boolean"
           }
         },
@@ -4409,7 +4409,7 @@
       },
       "ResourceResult": {
         "additionalProperties": false,
-        "description": "An observation of a configured host, disk, network interface, filesystem or temperature sensor.",
+        "description": "An observation of a configured host, disk, network interface, filesystem, or temperature sensor.",
         "oneOf": [
           {
             "properties": {
@@ -4610,7 +4610,7 @@
             "type": "string"
           },
           "collector": {
-            "description": "Registered resource scope.",
+            "description": "Resource collector configured for this check.",
             "enum": [
               "host",
               "disk",
@@ -4629,7 +4629,7 @@
                 "type": "null"
               }
             ],
-            "description": "Typed readings for this scope, or null on collection failure."
+            "description": "Readings for this resource, or `null` on collection failure."
           },
           "observed_at_ms": {
             "description": "Original observation time in Unix milliseconds.",
@@ -4645,7 +4645,7 @@
             "type": "string"
           },
           "reason": {
-            "description": "A measurement or a bounded collector failure.",
+            "description": "Whether the collector returned a measurement or why it failed.",
             "type": "string"
           },
           "run_id": {
@@ -4752,7 +4752,7 @@
             "type": "string"
           },
           "values": {
-            "description": "One value per bucket. A gap, reset or missing sensor yields null.",
+            "description": "One value per bucket. A gap, reset, or missing sensor yields `null`.",
             "items": {
               "anyOf": [
                 {
@@ -4782,7 +4782,7 @@
       },
       "ResourceSummary": {
         "additionalProperties": false,
-        "description": "Resource coverage and extrema across fresh observations only. Excludes missing, future and overdue evidence.",
+        "description": "Resource counts and the highest and lowest readings. Vigilo excludes missing, future, and overdue results from these measurements.",
         "properties": {
           "current": {
             "description": "Checks with current measurements.",
@@ -4846,7 +4846,7 @@
       },
       "Sample": {
         "additionalProperties": false,
-        "description": "The outcome of one check observation, including timing, failure classification, HTTP status, verified TLS expiry, and bounded diagnostics.",
+        "description": "A check result with timing, failure details, HTTP status, and verified TLS certificate expiration.",
         "properties": {
           "checked_at_ms": {
             "description": "Unix time in milliseconds when a probe started or a source recorded a result. For missed deadlines, the current state of a local check uses the due time. History and job checks use the time the server detected the missed deadline.",
@@ -4864,10 +4864,10 @@
                 "type": "null"
               }
             ],
-            "description": "Bounded diagnostic message for local, failed or skipped observations, or `null` when absent."
+            "description": "Diagnostic message for local, failed, or skipped results, or `null` when absent."
           },
           "duration_ms": {
-            "description": "Probe duration in milliseconds, or zero for reported checks, agent contact and deadline failures.",
+            "description": "Probe duration in milliseconds, or zero for reported checks, agent contact, and deadline failures.",
             "format": "int64",
             "minimum": 0,
             "type": "integer"
@@ -4933,7 +4933,7 @@
                 "type": "null"
               }
             ],
-            "description": "Original reported result, or null for probes and generated deadline failures."
+            "description": "Original reported result, or `null` for probes and generated deadline failures."
           },
           "source": {
             "description": "Identity of the source that recorded this observation.",
@@ -4989,7 +4989,7 @@
             "type": "integer"
           },
           "duration_ms": {
-            "description": "Probe duration in milliseconds, or zero for reported checks, agent contact and deadline failures.",
+            "description": "Probe duration in milliseconds, or zero for reported checks, agent contact, and deadline failures.",
             "format": "int64",
             "minimum": 0,
             "type": "integer"
@@ -5179,7 +5179,7 @@
       },
       "ServerInfo": {
         "additionalProperties": false,
-        "description": "Start time and elapsed uptime of the current Vigilo process.",
+        "description": "Server start time, uptime, and startup grace period.",
         "properties": {
           "in_startup_grace": {
             "description": "Whether the server is currently inside its configured startup grace period.",
@@ -5225,7 +5225,7 @@
       },
       "SilenceInfo": {
         "additionalProperties": false,
-        "description": "A configured maintenance silence window and evaluation status.",
+        "description": "A maintenance window and its current status.",
         "properties": {
           "active": {
             "description": "Whether the silence is currently in effect.",
@@ -5333,10 +5333,10 @@
       },
       "SourceInfo": {
         "additionalProperties": false,
-        "description": "One reporting identity and its allowed checks.",
+        "description": "A reporting source, its last delivery, and its expected checks.",
         "properties": {
           "checks": {
-            "description": "Allowed checks ordered by ID.",
+            "description": "Expected checks in ascending ID order.",
             "examples": [
               [
                 {
@@ -5375,7 +5375,7 @@
                 "type": "null"
               }
             ],
-            "description": "Latest server receipt of a new run for a configured check in Unix milliseconds, or null before first contact.",
+            "description": "Last delivery time in Unix milliseconds, or `null` before the first delivery. Vigilo records when the server receives a new run for a configured check.",
             "examples": [
               null
             ]
@@ -5390,7 +5390,7 @@
       },
       "SourceList": {
         "additionalProperties": false,
-        "description": "Reporting registrations ordered by source ID.",
+        "description": "Registered sources in ascending ID order.",
         "properties": {
           "sources": {
             "description": "All registered sources in ascending ID order.",
@@ -5476,7 +5476,7 @@
           },
           "resources": {
             "$ref": "#/components/schemas/ResourceSummary",
-            "description": "Omitted without resource or systemd checks. Unavailable extrema are null.",
+            "description": "Omitted without resource or systemd checks. Unavailable measurements are `null`.",
             "examples": [
               {
                 "current": 2,
@@ -5533,7 +5533,7 @@
           },
           "resources": {
             "$ref": "#/components/schemas/ResourceSummary",
-            "description": "Omitted without resource or systemd checks. Unavailable extrema are null.",
+            "description": "Omitted without resource or systemd checks. Unavailable measurements are `null`.",
             "examples": [
               {
                 "current": 2,
@@ -5911,7 +5911,7 @@
                 "type": "null"
               }
             ],
-            "description": "Sanitized observations, or null when the collector is unavailable."
+            "description": "Check results, or `null` when the collector is unavailable."
           },
           "observed_at_ms": {
             "description": "Original observation time in Unix milliseconds.",
@@ -6019,7 +6019,7 @@
             "cpu_usage_ms"
           ]
         },
-        "description": "Sanitized systemd state. Loaded services include service type and startup time.",
+        "description": "State of the systemd unit. Loaded services include service type and startup time.",
         "oneOf": [
           {
             "additionalProperties": false,
@@ -6164,27 +6164,27 @@
     },
     "securitySchemes": {
       "admin": {
-        "description": "Use HTTP Basic authentication with the configured admin username and password.",
+        "description": "Use your Vigilo admin username and password with HTTP Basic authentication. Admins can access every endpoint, including readiness diagnostics.",
         "scheme": "basic",
         "type": "http"
       },
       "reader": {
-        "description": "Send a scoped read-only token (`monitoring` for server/check/agent/source/resource reads, `incidents` for incident/silence reads, `actions` for action reads) as `Authorization: Bearer \u003ctoken\u003e`. Agent and source tokens cannot read monitoring data.",
+        "description": "Use a reader token with the scope for this endpoint. `monitoring` covers server status, checks, resources, sources, and agents. `incidents` covers incidents and silences. `actions` covers action summaries, notifications, delivery attempts, and automations. Agent and source tokens can't read monitoring data.",
         "scheme": "bearer",
         "type": "http"
       }
     }
   },
   "info": {
-    "description": "Use the monitoring API to check server uptime, review check results, inspect incidents, silences, notifications, notification attempts, and automation executions, and see when agents last reported. This API is in preview. Agent reporting has its own version.\n\nIf your server uses password authentication, send either a scoped read-only bearer token (`monitoring`, `incidents`, `actions`) or your admin credentials with HTTP Basic authentication. Use only one per request. If you’ve disabled authentication on a trusted loopback address, omit the Authorization header. The readiness diagnostics endpoint requires HTTP Basic admin credentials and is unavailable when authentication is disabled.\n\nTimestamps count milliseconds since January 1, 1970 at midnight UTC. Each endpoint accepts only the query parameters listed on its page. Specify each parameter once.",
-    "title": "Vigilo monitoring reads",
-    "version": "1.0.0-pre"
+    "description": "Use this read-only API to monitor server readiness and uptime, browse check results and resource history, and track incidents. Review actions such as notifications and automations, see which maintenance silences are active, and compare source deliveries with agent heartbeats.\n\nThe monitoring API is in preview. To send agent heartbeats or report results from a source, use the [agent protocol](/reference/agent-protocol/), which has its own version.\n\nIn password mode, send either a reader token or your admin credentials. If you've disabled authentication on a trusted loopback address, omit the `Authorization` header. Readiness diagnostics require admin credentials and are unavailable when authentication is disabled.\n\nTimestamps count milliseconds since midnight UTC on January 1, 1970. Use only the query parameters listed for each endpoint and specify each one once.",
+    "title": "Vigilo Monitoring API",
+    "version": "1.0.0-preview"
   },
   "openapi": "3.1.0",
   "paths": {
     "/api/v1/action-summaries": {
       "get": {
-        "description": "Requires the actions scope. Returns one row per requested incident ID in request order. IDs with no actions, including unknown IDs, have zero counts. In-flight automations count as pending. Omit incidents to read only the current dry-run setting.",
+        "description": "Get notification and automation counts for each incident in the order requested. IDs with no actions, including unknown IDs, have zero counts. Automations in progress count as pending. Omit `incidents` to see only the current dry-run setting.",
         "operationId": "listActionSummaries",
         "parameters": [
           {
@@ -6247,7 +6247,7 @@
             "$ref": "#/components/responses/unavailable"
           }
         },
-        "summary": "Count actions by incident",
+        "summary": "List action summaries",
         "tags": [
           "Actions"
         ]
@@ -6255,7 +6255,7 @@
     },
     "/api/v1/agents": {
       "get": {
-        "description": "See which agents are online and when each one last reported. Vigilo lists all registered agents by name in ascending ASCII order, even those that haven’t reported yet. If no agents are registered, the list is empty.",
+        "description": "See which agents are online and when each one last reported. Vigilo lists all registered agents by name in ascending ASCII order, even those that haven't reported yet. If no agents are registered, the list is empty.",
         "operationId": "listAgents",
         "parameters": [],
         "responses": {
@@ -6331,7 +6331,7 @@
                 }
               }
             },
-            "description": "Last contact and server-computed online state."
+            "description": "Last contact and online status."
           },
           "400": {
             "$ref": "#/components/responses/invalid_request"
@@ -6360,7 +6360,7 @@
     },
     "/api/v1/automations": {
       "get": {
-        "description": "Browse up to 100 failure-only automation executions per page in descending ID order. Filter optionally by `incident`, `check`, `automation`, or `status`.",
+        "description": "Automations run only when an incident opens. Browse up to 100 executions per page in descending ID order. Filter by `incident`, `check`, `automation`, or `status`.",
         "operationId": "listAutomations",
         "parameters": [
           {
@@ -6490,7 +6490,7 @@
     },
     "/api/v1/automations/{id}": {
       "get": {
-        "description": "Retrieve a single failure-only automation execution and its outcome by numeric ID.",
+        "description": "Look up an automation execution by numeric ID to see what happened when the incident opened.",
         "operationId": "getAutomation",
         "parameters": [
           {
@@ -6534,7 +6534,7 @@
                 }
               }
             },
-            "description": "Automation execution record."
+            "description": "Automation details and outcome."
           },
           "400": {
             "$ref": "#/components/responses/invalid_request"
@@ -6563,7 +6563,7 @@
     },
     "/api/v1/checks": {
       "get": {
-        "description": "See the latest result for each check. Vigilo lists checks by ID in ascending ASCII order. If no checks are configured, the list is empty.\n\nA pending check has no current observation and returns `null` for `latest`. Reported checks keep their current state independently of sample history.",
+        "description": "See the latest result for each check. Vigilo lists checks by ID in ascending ASCII order. If no checks are configured, the list is empty.\n\nFor a pending check, `latest` is `null`. Reported checks keep their current state even after older results expire.",
         "operationId": "listChecks",
         "parameters": [],
         "responses": {
@@ -6614,7 +6614,7 @@
     },
     "/api/v1/checks/{id}": {
       "get": {
-        "description": "See the check settings and current observation. Vigilo keeps the target URL or address private.\n\nFor HTTP and TCP probes, `latest` is the newest retained sample and `availability` measures elapsed uptime over known monitored time in the past 24 hours, seven days and 30 days. For agent contact checks, `availability` is null. For reported checks, `latest` can remain available after history expires or show a missed deadline despite newer deliveries. If the ID doesn’t match a configured check, Vigilo returns `404`.",
+        "description": "Review the check's settings and latest result. Vigilo keeps the target URL or address private.\n\nFor HTTP and TCP probes, `latest` is the newest retained sample and `availability` measures elapsed uptime over known monitored time in the past 24 hours, seven days, and 30 days. For agent contact checks, `availability` is `null`. For reported checks, `latest` can remain available after history expires or show a missed deadline despite newer deliveries. If the ID doesn't match a configured check, Vigilo returns `404`.",
         "operationId": "getCheck",
         "parameters": [
           {
@@ -6689,7 +6689,7 @@
                 }
               }
             },
-            "description": "Check settings, latest result and elapsed availability."
+            "description": "Check settings, latest result, and availability."
           },
           "400": {
             "$ref": "#/components/responses/invalid_request"
@@ -6718,7 +6718,7 @@
     },
     "/api/v1/checks/{id}/history": {
       "get": {
-        "description": "Browse up to 100 results per page. Vigilo shows the results it saved most recently first, even when two checks started at the same time.\n\nTo load older results, copy `next_cursor` into the `cursor` parameter for the same check. Stop when `next_cursor` is `null`. Refresh the first page to see new results. Older results may expire between requests. After upgrading to database schema 13, restart at the first page. Earlier history cursors return `400`.\n\nIf no results remain, `samples` is empty and `next_cursor` is `null`. An unknown check ID returns `404`.",
+        "description": "Browse up to 100 results per page. Results appear in descending ID order, even when timestamps match.\n\nTo load older results, copy `next_cursor` into the `cursor` parameter for the same check. Stop when `next_cursor` is `null`. Refresh the first page to see new results. Older results may expire between requests. After a server upgrade, start again at the first page. A cursor from an older version may return `400`.\n\nIf no results remain, `samples` is empty and `next_cursor` is `null`. An unknown check ID returns `404`.",
         "operationId": "getCheckHistory",
         "parameters": [
           {
@@ -6781,7 +6781,7 @@
                 }
               }
             },
-            "description": "The retained check results, their cutoff and a cursor to the next page."
+            "description": "Check results, the retention cutoff, and a cursor for older results."
           },
           "400": {
             "$ref": "#/components/responses/invalid_request"
@@ -6810,7 +6810,7 @@
     },
     "/api/v1/checks/{id}/incident": {
       "get": {
-        "description": "See the current incident state, consecutive counts, last success and suppression details for a configured check. A late failure at the same time as a reported success can shorten the current success streak. Previously closed incidents keep the counts recorded at recovery.",
+        "description": "See the check's incident state, streaks of failures and successes, last success, and reasons for suppressing alerts. A late failure at the same time as a reported success can shorten the current success streak. Previously closed incidents keep the counts recorded at recovery.",
         "operationId": "getCheckIncident",
         "parameters": [
           {
@@ -6872,7 +6872,7 @@
             "$ref": "#/components/responses/unavailable"
           }
         },
-        "summary": "Get check incident state",
+        "summary": "Get incident state for a check",
         "tags": [
           "Incidents"
         ]
@@ -6880,7 +6880,7 @@
     },
     "/api/v1/incidents": {
       "get": {
-        "description": "Browse up to 100 incidents per page in descending ID order. Filter optionally by `state` or `check`.",
+        "description": "Browse up to 100 incidents per page in descending ID order. Filter by `state` or `check`.",
         "operationId": "listIncidents",
         "parameters": [
           {
@@ -6985,11 +6985,11 @@
     },
     "/api/v1/incidents/export": {
       "get": {
-        "description": "Requires the incidents scope. Read committed transitions in ascending ID order, including recoveries and pending changes with no incident ID. Store next_after after downstream delivery. An empty page keeps the same checkpoint.",
+        "description": "Read transitions in ascending ID order, including recoveries and pending changes without an incident ID. Once the destination accepts the whole page, save `next_after` and pass it as `after` on the next request. An empty page keeps the same checkpoint.",
         "operationId": "exportIncidents",
         "parameters": [
           {
-            "description": "Return transitions with IDs greater than this checkpoint.",
+            "description": "Use `next_after` from the last page to get transitions with higher IDs.",
             "in": "query",
             "name": "after",
             "schema": {
@@ -7000,7 +7000,7 @@
             }
           },
           {
-            "description": "Maximum changes in one page.",
+            "description": "Choose how many transitions to return per page.",
             "in": "query",
             "name": "limit",
             "schema": {
@@ -7236,7 +7236,7 @@
     },
     "/api/v1/notifications": {
       "get": {
-        "description": "Browse up to 100 incident notifications per page in descending ID order. Filter optionally by `incident`, `check`, `destination`, or `status`.",
+        "description": "Browse up to 100 incident notifications per page in descending ID order. Filter by `incident`, `check`, `destination`, or `status`.",
         "operationId": "listNotifications",
         "parameters": [
           {
@@ -7365,7 +7365,7 @@
     },
     "/api/v1/notifications/{id}": {
       "get": {
-        "description": "Retrieve a single incident notification and its current notification status by numeric ID.",
+        "description": "Look up a notification by numeric ID to see its delivery status.",
         "operationId": "getNotification",
         "parameters": [
           {
@@ -7410,7 +7410,7 @@
                 }
               }
             },
-            "description": "Notification record."
+            "description": "Notification details and delivery status."
           },
           "400": {
             "$ref": "#/components/responses/invalid_request"
@@ -7439,7 +7439,7 @@
     },
     "/api/v1/notifications/{id}/attempts": {
       "get": {
-        "description": "Browse up to 100 notification attempts for a notification in descending ID order.",
+        "description": "Browse up to 100 delivery attempts for one notification per page in descending ID order.",
         "operationId": "listNotificationAttempts",
         "parameters": [
           {
@@ -7521,7 +7521,7 @@
                 }
               }
             },
-            "description": "The notification, its attempts and a cursor to older attempts."
+            "description": "The notification, its delivery attempts, and a cursor for older attempts."
           },
           "400": {
             "$ref": "#/components/responses/invalid_request"
@@ -7550,7 +7550,7 @@
     },
     "/api/v1/readiness": {
       "get": {
-        "description": "Requires admin credentials, even on loopback. Inspect storage writes, active probe scheduling, reported check evaluation and action delivery. A monitored outage or provider error alone does not affect readiness. For an unauthenticated pass or fail response use GET /readyz.",
+        "description": "Use admin credentials to see whether Vigilo can write to storage, run probes on schedule, and evaluate reported checks on time. You can also inspect pending actions. A monitored outage or a delivery error alone doesn't make the server unready. For a pass or fail response without authentication, use `GET /readyz`.",
         "operationId": "getReadiness",
         "parameters": [],
         "responses": {
@@ -7582,7 +7582,7 @@
                 }
               }
             },
-            "description": "Current diagnostics, including when the monitor is unready."
+            "description": "Server diagnostics, even when the server isn't ready."
           },
           "400": {
             "$ref": "#/components/responses/invalid_request"
@@ -7602,7 +7602,7 @@
             "admin": []
           }
         ],
-        "summary": "Inspect monitor readiness",
+        "summary": "Get readiness diagnostics",
         "tags": [
           "Server"
         ]
@@ -7610,7 +7610,7 @@
     },
     "/api/v1/resources": {
       "get": {
-        "description": "Requires the monitoring scope. Locate a configured resource by host and check ID. Inspect supported measurements, links and freshness without reading raw reports.",
+        "description": "Find resources by host and check ID. See the latest readings, how fresh they are, and which service checks belong to each guest.",
         "operationId": "listResources",
         "parameters": [],
         "responses": {
@@ -7644,7 +7644,7 @@
                 }
               }
             },
-            "description": "Resource inventory at one capture time."
+            "description": "Resources and their latest readings at the time of the request."
           },
           "400": {
             "$ref": "#/components/responses/invalid_request"
@@ -7662,7 +7662,7 @@
             "$ref": "#/components/responses/unavailable"
           }
         },
-        "summary": "List current resource readings",
+        "summary": "List resources",
         "tags": [
           "Resources"
         ]
@@ -7670,11 +7670,11 @@
     },
     "/api/v1/resources/{id}": {
       "get": {
-        "description": "Requires the monitoring scope. Use 1h, 24h or 7d for 60 one-minute, 288 five-minute or 168 hourly buckets. The last observation in each bucket supplies its values. Rates compare consecutive retained observations within the reporting deadline. Gaps are null and excluded from aggregates.",
+        "description": "Choose `1h` for 60 one-minute buckets, `24h` for 288 five-minute buckets, or `7d` for 168 hourly buckets. Each bucket uses its last observation. Vigilo calculates rates from consecutive observations within the reporting deadline and excludes gaps (`null`) from summary statistics.",
         "operationId": "getResourceHistory",
         "parameters": [
           {
-            "description": "Use the check ID from the resource inventory.",
+            "description": "Use the `id` from the list of resources.",
             "example": "worker",
             "in": "path",
             "name": "id",
@@ -7685,7 +7685,7 @@
             }
           },
           {
-            "description": "Choose a rolling window ending at capture time.",
+            "description": "Choose how much resource history to include, ending at the time of the request.",
             "example": "1h",
             "in": "query",
             "name": "window",
@@ -7851,7 +7851,7 @@
                 }
               }
             },
-            "description": "Downsampled readings with observation times and per-metric aggregates."
+            "description": "Readings by time bucket and summary statistics for each measurement."
           },
           "400": {
             "$ref": "#/components/responses/invalid_request"
@@ -7872,7 +7872,7 @@
             "$ref": "#/components/responses/unavailable"
           }
         },
-        "summary": "Read a resource time series",
+        "summary": "Get resource history",
         "tags": [
           "Resources"
         ]
@@ -7880,7 +7880,7 @@
     },
     "/api/v1/server": {
       "get": {
-        "description": "See when Vigilo started and how long it has been running. Uptime resets each time the server restarts. The dashboard shows both values in whole seconds.",
+        "description": "See when Vigilo started, how long it has been running, and whether active probes are waiting for the startup grace period to end. Uptime resets on restart.",
         "operationId": "getServer",
         "parameters": [],
         "responses": {
@@ -7898,7 +7898,7 @@
                 }
               }
             },
-            "description": "Start time and uptime in milliseconds."
+            "description": "Server start time, uptime, and startup grace period."
           },
           "400": {
             "$ref": "#/components/responses/invalid_request"
@@ -7913,7 +7913,7 @@
             "$ref": "#/components/responses/method_not_allowed"
           }
         },
-        "summary": "Get server uptime",
+        "summary": "Get server status and uptime",
         "tags": [
           "Server"
         ]
@@ -7921,7 +7921,7 @@
     },
     "/api/v1/silences": {
       "get": {
-        "description": "List configured maintenance silences in ascending ID order with active and expired evaluation.",
+        "description": "See which maintenance silences are active, scheduled, or expired. Vigilo lists them in ascending ID order.",
         "operationId": "listSilences",
         "parameters": [],
         "responses": {
@@ -7972,7 +7972,7 @@
     },
     "/api/v1/sources": {
       "get": {
-        "description": "List registered sources and their expected checks, including sources that have never reported.",
+        "description": "See the expected checks and last delivery for each registered source. The list includes sources that haven't reported yet.",
         "operationId": "listSources",
         "parameters": [],
         "responses": {
@@ -8031,11 +8031,11 @@
     },
     "/api/v1/sources/{id}": {
       "get": {
-        "description": "Inspect the latest observations and reporting deadlines for a source. Agent heartbeats are independent.",
+        "description": "Review the latest results and deadlines for each expected check. Agent heartbeats update the agent's online status. They don't count as source reports or extend check deadlines.",
         "operationId": "getSource",
         "parameters": [
           {
-            "description": "Use the ID from the list of sources.",
+            "description": "Use the `id` from the list of sources.",
             "example": "storage",
             "in": "path",
             "name": "id",
@@ -8072,7 +8072,7 @@
                 }
               }
             },
-            "description": "Expected checks and freshness."
+            "description": "Last delivery, expected checks, and reporting deadlines."
           },
           "400": {
             "$ref": "#/components/responses/invalid_request"
@@ -8101,7 +8101,7 @@
     },
     "/api/v1/status": {
       "get": {
-        "description": "Get server uptime, all configured checks, and all registered agents evaluated against a single timestamp for comparing monitors. Use `view=summary` to omit `result`, `detail` and `tls_expires_at_ms` from each latest observation.",
+        "description": "Compare server uptime, check results, and agent status at the same point in time. Use `view=summary` to omit `result`, `detail`, and `tls_expires_at_ms` from each check's latest result.",
         "operationId": "getStatus",
         "parameters": [
           {
@@ -8177,7 +8177,7 @@
             "$ref": "#/components/responses/unavailable"
           }
         },
-        "summary": "Get status snapshot",
+        "summary": "Get a status snapshot",
         "tags": [
           "Server"
         ]
@@ -8200,23 +8200,23 @@
   ],
   "tags": [
     {
-      "description": "Inspect monitor readiness, check uptime and capture a timestamped status snapshot.",
+      "description": "Review server uptime, diagnose readiness issues, and get a status snapshot.",
       "name": "Server"
     },
     {
-      "description": "Review the latest results or browse a check’s history.",
+      "description": "Review the latest results or browse a check's history.",
       "name": "Checks"
     },
     {
-      "description": "Compare resource readings and inspect retained measurements.",
+      "description": "Compare current readings and explore resource history.",
       "name": "Resources"
     },
     {
-      "description": "Inspect incidents, state transitions, and per-check incident status.",
+      "description": "Review incidents, see each check's state, and export changes.",
       "name": "Incidents"
     },
     {
-      "description": "Inspect incident notifications, notification attempts, and automation outcomes.",
+      "description": "Review notifications, delivery attempts, and automation outcomes.",
       "name": "Actions"
     },
     {
@@ -8224,7 +8224,7 @@
       "name": "Silences"
     },
     {
-      "description": "Review expected reported checks, outcomes and deadlines.",
+      "description": "Review each source's expected checks, latest results, and deadlines.",
       "name": "Sources"
     },
     {
