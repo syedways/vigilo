@@ -370,3 +370,51 @@ fn firing_row_without_incident_id_rejects_observation_atomically() -> Result<(),
   let assert None = opened.next_state.suppressed_by
   Ok(())
 }
+
+#[test]
+fn dependency_failures_follow_policy_order_in_the_current_transaction() -> Result<(), error> {
+  let mut db = memory_database()?
+  defer db.Close()
+  let ctx = context.Background()
+  let mut tx = db.BeginTx(ctx, None)?
+  defer tx.Rollback()
+  for check_name in ["alpha", "zulu", "damaged", "last"] {
+    let obs = Observation {
+      check_name,
+      sample: connection_failure(1000),
+      policy: single_policy(None),
+      ..,
+    }
+    let write = IncidentWrite { obs: &obs, suppressed_by: None }
+    let _ = write.apply(tx, ctx, empty_check_state(check_name))?
+  }
+  let _ = tx.Exec(
+    "UPDATE check_incident_state SET incident_id = NULL WHERE check_name = 'damaged'",
+  )?
+
+  // sorting array indexes 2 and 11 as text would put alpha before zulu.
+  let mut names = ["a", "b", "c", "d", "damaged", "missing", "zulu"]
+  for index in 0..8 {
+    names = names.append(f"gap-{index}")
+  }
+  names = names.append("alpha")
+  // leave one failure after a full batch of missing names.
+  for index in 0..64 {
+    names = names.append(f"extra-{index}")
+  }
+  names = names.append("last")
+
+  for expected in ["zulu", "alpha", "last"] {
+    let assert Some(name) = active_dependency_failure(tx, ctx, names)?
+    assert name == expected
+    let _ = tx.Exec(
+      "UPDATE check_incident_state SET state = 'recovered' WHERE check_name = ?",
+      expected,
+    )?
+  }
+  let assert None = active_dependency_failure(tx, ctx, names)?
+  let (canceled, cancel) = context.WithCancel(ctx)
+  cancel()
+  assert active_dependency_failure(tx, canceled, names).is_err()
+  Ok(())
+}

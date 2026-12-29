@@ -73,6 +73,9 @@ fn initialize(db: mut Ref<sql.DB>) -> Result<(), error> {
   } else if marker != APPLICATION_ID || version != 2 || empty {
     return Err(errors.New("expected an execution journal"))
   }
+  // include reservations for the per-source limit. sqlite breaks ties by rowid.
+  // existing version 2 journals can add this index without rewriting reports.
+  let _ = tx.Exec("CREATE INDEX IF NOT EXISTS outbox_source ON outbox(source)")?
   tx.Commit()
 }
 

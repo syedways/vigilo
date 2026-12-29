@@ -70,12 +70,15 @@ PrivateDevices=yes
 "
   let mut files = Map.new<string, string>()
   let mut timers = Slice.new<string>()
-  let timer = |id: string, period: string| {
+  let standard = "AccuracySec=1s"
+  // avoid coalescing the fixed script delays into one-second bursts.
+  let spread = "AccuracySec=100ms\nRandomizedDelaySec=2s\nFixedRandomDelay=yes"
+  let timer = |id: string, period: string, timing: string| {
     timers = timers.append(id + ".timer")
     files[id + ".timer"] = f"[Timer]
 OnBootSec={period}
 OnUnitInactiveSec={period}
-AccuracySec=1s
+{timing}
 "
   }
   // a scheduled script needs the reporter's state directory before its first
@@ -89,7 +92,7 @@ StartLimitIntervalSec=0
 {protected}LoadCredential=token:{token}
 ExecStart={binary} collect --flush --due-only {queue} --server-url {connection.origin} --token-credential token
 "
-  timer(delivery, "1min")
+  timer(delivery, "1min", standard)
   for (name, script) in plan.scripts {
     let pin = revision.ok_or_else(|| errors.New("expected a pinned deployment"))?
     let supervise = base + "check-" + name
@@ -110,10 +113,7 @@ RuntimeDirectoryPreserve=yes
 ExecStart={binary} check schedule {name} --revision {pin}
 ExecStopPost=-{binary} check recover
 "
-    timer(supervise, f"{script.interval.Milliseconds()}ms")
-    let key = supervise + ".timer"
-    files[key] = files.get(key).unwrap_or("") +
-    "RandomizedDelaySec=2s\nFixedRandomDelay=yes\n"
+    timer(supervise, f"{script.interval.Milliseconds()}ms", spread)
   }
   if !plan.native.is_empty() {
     let collect = base + "collect"
@@ -129,7 +129,7 @@ ExecStart={binary} collect {queue} --config %d/source.toml
     let Some(check) = plan.checks.get(ids[0]) else {
       return Err(errors.New("missing collection schedule"))
     }
-    timer(collect, f"{check.interval.Milliseconds()}ms")
+    timer(collect, f"{check.interval.Milliseconds()}ms", standard)
   }
   for (check, unit) in plan.jobs {
     // monitoring a generated recorder or sender would recursively report delivery.
