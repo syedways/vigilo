@@ -1,13 +1,14 @@
 ---
 title: Monitoring API
-description: Authenticate a read-only client, poll status and trace an incident through delivery.
+description: Authenticate a read-only client, poll status, and trace an incident through delivery.
 aiGenerated: true
 ---
 
 Use the [endpoint reference](/api/) for parameters and response fields.
-The [OpenAPI contract](/openapi.json) tracks `main`. Match the client to
+The [OpenAPI spec](/openapi.json) tracks `main`. Match the client to
 your server revision until the first stable release. The
-[agent protocol](/reference/agent-protocol/) has its own version.
+[agent protocol](/reference/agent-protocol/) for heartbeats and source
+reports has its own version.
 
 ## Authentication
 
@@ -18,10 +19,10 @@ Authorization header.
 
 | Access | What you can read |
 | --- | --- |
-| `monitoring` (default reader scope) | [Server uptime](api.ref:api:getServer), [status](api.ref:api:getStatus), [checks](api.ref:api:listChecks), history, [sources](api.ref:api:listSources) and [agents](api.ref:api:listAgents) |
-| `incidents` | [Incident state](api.ref:api:getCheckIncident), [incidents](api.ref:api:listIncidents), transitions and [silences](api.ref:api:listSilences) |
-| `actions` | [Action summaries](api.ref:api:listActionSummaries), notifications, attempts and [automations](api.ref:api:listAutomations) |
-| Admin | All reads, the dashboard and [readiness diagnostics](api.ref:api:getReadiness) |
+| `monitoring` (default reader scope) | [Server status and uptime](api.ref:api:getServer), [status snapshots](api.ref:api:getStatus), [checks](api.ref:api:listChecks), check history, [resources](api.ref:api:listResources), [resource history](api.ref:api:getResourceHistory), [sources](api.ref:api:listSources), and [agents](api.ref:api:listAgents) |
+| `incidents` | [Incident state](api.ref:api:getCheckIncident), [incidents](api.ref:api:listIncidents), [transitions](api.ref:api:listIncidentTransitions), [incident exports](api.ref:api:exportIncidents), and [silences](api.ref:api:listSilences) |
+| `actions` | [Action summaries](api.ref:api:listActionSummaries), notifications, attempts, and [automations](api.ref:api:listAutomations) |
+| Admin | All monitoring data, the dashboard, and [readiness diagnostics](api.ref:api:getReadiness) |
 
 A reader can't trigger actions or submit reports. With `auth = "none"`, any
 process that can reach the loopback listener can open the dashboard and
@@ -38,10 +39,10 @@ replace `admin` with the configured username. curl prompts for the password.
 curl --fail-with-body --user admin 'https://monitor.example.org/api/v1/status?view=summary'
 ```
 
-The [status snapshot](api.ref:api:getStatus) evaluates server uptime, checks
+The [status snapshot](api.ref:api:getStatus) evaluates server uptime, checks,
 and agents at one instant. Read `stale` alongside each check’s `latest`. A
 last known success can be out of date. Before the first result, `latest`
-can be null. Omit `view` to include `detail`, `result` and `tls_expires_at_ms`.
+can be null. Omit `view` to include `detail`, `result`, and `tls_expires_at_ms`.
 
 Both status views include `resources` when resource or systemd checks are
 configured. Compare `current` (checks with measurements before their report
@@ -51,7 +52,7 @@ or `largest_cgroup_bytes` (service or guest memory). Each uses only current
 readings. An unavailable value or a fraction with a zero denominator is null.
 
 Reads return JSON with `Cache-Control: no-store`. Timestamps are Unix
-milliseconds. Configured checks, sources and agents appear in ascending
+milliseconds. Configured checks, sources, and agents appear in ascending
 ASCII order, even before first contact. An unconfigured list is empty.
 
 To poll only agent heartbeats, [list agents](api.ref:api:listAgents).
@@ -96,8 +97,9 @@ time in the window is also unknown.
    Compare its thresholds and dependencies with the consecutive counts
    and suppression details in [incident state](api.ref:api:getCheckIncident).
 2. For a reported check such as `backup`, [inspect its source](api.ref:api:getSource).
-   Compare `observed_at_ms` (completion) with `last_report_at_ms` (receipt)
-   to identify late delivery. Compare the deadlines with the configured
+   Use `observed_at_ms` to see when the check ran. **Last delivery**
+   (`last_report_at_ms`) covers the whole source, so a recent delivery
+   could belong to a different check. Compare the deadlines with the configured
    `report_within_ms` and `success_within_ms` windows. If the server clock
    moves backwards, deadline evaluation uses the later of the current
    time and the last committed `processed_at_ms` for this registration.
@@ -157,16 +159,16 @@ before recording the outcome.
 
 ## Pagination
 
-Check history, incidents, transitions, notifications, attempts and
+Check history, incidents, transitions, notifications, attempts, and
 automations return the newest records first. Set `limit` for the page size.
 Pass each `next_cursor` as a URL-encoded `cursor` to the same endpoint
 with the same filters. Stop when `next_cursor` is null. Refresh the first
 page to see new records. Older samples can expire between requests.
 
 New check results stay out of older pages even if all the original samples
-expire. After the server upgrades to database schema 13, discard saved
-check history cursors and start at the first page. Earlier check history
-cursors return `400`.
+expire. After a server upgrade, discard saved check history cursors and
+start again at the first page. A cursor from an older version may return
+`400`.
 
 Each sample in check history has a positive integer `id`. IDs decrease
 within a page and can have gaps. Use the ID to recognize a saved sample

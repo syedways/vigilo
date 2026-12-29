@@ -1,6 +1,6 @@
 ---
 title: Local checks
-description: Check files, mounts, systemd units, Linux resources and installed scripts offline.
+description: Check files, mounts, systemd units, Linux resources, and installed scripts offline.
 aiGenerated: true
 ---
 
@@ -196,7 +196,7 @@ writable = true
 without querying a unit, inspecting a path or loading a reporting token.
 
 The [reporting CLI example](/reference/reporting-cli/#run-local-checks)
-registers only `snapshot`. For delivery, [register each local check ID](/reference/server/#expect-local-observations)
+registers only `snapshot`. For delivery, [register each local check ID](/reference/server/#receive-local-check-results)
 on the server with the same `source` and `collector`. If any registration
 is missing or mismatched, the server rejects the entire batch with HTTP 403.
 
