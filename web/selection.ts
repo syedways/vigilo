@@ -1,4 +1,4 @@
-import { expandRow, OPEN_ROW } from "./controls";
+import { expandRow, OPEN_ROW } from "./disclosure";
 
 const hidden = "[hidden],.sr-only,details:not([open]) > :not(summary)";
 

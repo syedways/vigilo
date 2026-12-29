@@ -1,10 +1,14 @@
 import "go:context"
 import "go:database/sql"
+import "go:encoding/json"
 import "go:errors"
+
+import "agent"
 
 pub const INCIDENTS_LIMIT = 100
 
 pub struct IncidentPolicy {
+  pub alert: Option<Ref<AlertPolicy>>,
   pub failure_threshold: int,
   pub recovery_threshold: int,
   pub reminder_interval_ms: Option<int64>,
@@ -112,6 +116,7 @@ struct Evaluation { evidence: IncidentEvidence, phase: NextPhase }
 pub struct Observation {
   pub check_name: string,
   pub sample: Sample,
+  pub probe_valid_until_ms: Option<int64>,
   pub policy: IncidentPolicy,
   pub silenced_by: Option<string>,
   pub dispatch: DispatchPlan,
@@ -180,6 +185,15 @@ fn evaluate_incident(
     ..,
   }
   let transition = Change.Transition(current.phase)
+  let still_firing = |incident_id, deadline| {
+    // reported runs and their synthetic deadlines share one timer at batch end.
+    if sample.source != agent.SERVER_SOURCE {
+      return (current.phase, Change.Unchanged)
+    }
+    let (next_reminder_at_ms, due) = reminder_deadline(interval, deadline, now)
+    let change = if due { Change.Reminder } else { Change.Unchanged }
+    (IncidentPhase.Firing { incident_id, next_reminder_at_ms }, change)
+  }
   let (phase, change) = if sample.outcome == "up" {
     evidence.consecutive_successes = current.consecutive_successes + 1
     evidence.last_success_at_ms = Some(sample.result.map_or(
@@ -193,7 +207,7 @@ fn evaluate_incident(
         IncidentPhase.Recovered(Some(incident_id)),
         transition,
       ),
-      IncidentPhase.Firing { .. } => {
+      IncidentPhase.Firing { incident_id, next_reminder_at_ms } => {
         // retain failure evidence while confirming recovery
         evidence = IncidentEvidence {
           consecutive_failures: 0,
@@ -202,7 +216,7 @@ fn evaluate_incident(
           last_evidence_at_ms: Some(now),
           ..current.IncidentEvidence,
         }
-        (current.phase, Change.Unchanged)
+        still_firing(incident_id, next_reminder_at_ms)
       },
       IncidentPhase.Unknown | IncidentPhase.Recovered(_) => (
         current.phase,
@@ -216,14 +230,8 @@ fn evaluate_incident(
     evidence.suppressed_by = suppressed_by
     evidence.silenced_by = silenced_by
     match current.phase {
-      IncidentPhase.Firing { incident_id, next_reminder_at_ms: deadline } => {
-        let (next_reminder_at_ms, due) = reminder_deadline(
-          interval,
-          deadline,
-          now,
-        )
-        let change = if due { Change.Reminder } else { Change.Unchanged }
-        (IncidentPhase.Firing { incident_id, next_reminder_at_ms }, change)
+      IncidentPhase.Firing { incident_id, next_reminder_at_ms } => {
+        still_firing(incident_id, next_reminder_at_ms)
       },
       _ if evidence.consecutive_failures >= policy.failure_threshold => {
         evidence.last_transition_at_ms = Some(now)
@@ -254,13 +262,41 @@ pub fn record_observation(
 ) -> Result<EvaluationOutcome, error> {
   let mut tx = db.BeginTx(ctx, None)?
   defer tx.Rollback()
-  insert_sample(tx, ctx, obs.check_name, obs.sample)?
-  let current = read_check_incident_state(tx, ctx, obs.check_name)?
-  let suppressed_by = active_dependency_failure(tx, ctx, obs.policy.depends_on)?
-  let write = IncidentWrite { obs: &obs, suppressed_by }
-  let outcome = write.apply(tx, ctx, current)?
+  let outcome = record_probe(tx, ctx, obs)?
   commit_history(tx, ctx)?
   Ok(outcome)
+}
+
+fn record_probe(
+  tx: mut Ref<sql.Tx>,
+  ctx: context.Context,
+  obs: Observation,
+) -> Result<EvaluationOutcome, error> {
+  insert_sample(tx, ctx, obs.check_name, obs.sample)?
+  if let Some(until) = obs.probe_valid_until_ms {
+    record_interval(
+      tx,
+      ctx,
+      obs.check_name,
+      obs.sample.checked_at_ms,
+      until,
+      obs.sample.outcome,
+    )?
+  }
+  let current = read_check_incident_state(tx, ctx, obs.check_name)?
+  let suppressed_by = active_dependency_failure(tx, ctx, obs.policy.depends_on)?
+  if let Some(AlertCondition.Certificate(window)) = obs.policy.alert.map(
+    |alert| alert.condition,
+  ) {
+    let input = Observation {
+      sample: certificate_alert(obs.sample, window),
+      ..obs,
+    }
+    let write = IncidentWrite { obs: &input, suppressed_by }
+    return write.apply(tx, ctx, current)
+  }
+  let write = IncidentWrite { obs: &obs, suppressed_by }
+  write.apply(tx, ctx, current)
 }
 
 struct IncidentWrite { obs: Ref<Observation>, suppressed_by: Option<string> }
@@ -328,6 +364,7 @@ fn refresh_reminder(
     policy: job.policy,
     dispatch: job.dispatch,
     silenced_by: job.silenced_by,
+    probe_valid_until_ms: None,
   }
   let suppressed_by = if due { (job.dependency)()? } else { None }
   let write = IncidentWrite { obs: &obs, suppressed_by }
@@ -529,19 +566,41 @@ impl IncidentWrite {
   }
 }
 
+// a damaged dependency cannot suppress observations for other checks
+const ACTIVE_DEPENDENCY = "state = 'firing' AND incident_id IS NOT NULL"
+
 fn active_dependency_failure(
   tx: mut Ref<sql.Tx>,
   ctx: context.Context,
   depends_on: Slice<string>,
 ) -> Result<Option<string>, error> {
-  // a damaged dependency cannot suppress observations for other checks
-  let query = "SELECT check_name FROM check_incident_state
-    WHERE check_name = ? AND state = 'firing' AND incident_id IS NOT NULL"
-  for dep in depends_on {
+  let mut start = 0
+  while start < depends_on.length() {
+    // direct lookups keep early failures cheap and beat a join for short tails.
+    let (query, arg, next) = if start < 4 || depends_on.length() - start < 4 {
+      (
+        f"SELECT check_name FROM check_incident_state
+          WHERE check_name = ? AND {ACTIVE_DEPENDENCY}",
+        depends_on[start],
+        start + 1,
+      )
+    } else {
+      // ordering scans the whole batch. stop at the first 16 names before taking larger batches.
+      let limit = if start < 16 { 16 } else { start + 64 }
+      let end = min(limit, depends_on.length())
+      (
+        f"SELECT check_name FROM json_each(?) AS deps
+          JOIN check_incident_state ON check_name = deps.value
+          WHERE {ACTIVE_DEPENDENCY}
+          ORDER BY deps.key LIMIT 1",
+        json.Marshal(depends_on[start..end])? as string,
+        end,
+      )
+    }
     let mut name = ""
-    match tx.QueryRowContext(ctx, query, dep).Scan(&name) {
+    match tx.QueryRowContext(ctx, query, arg).Scan(&name) {
       Ok(()) => return Ok(Some(name)),
-      Err(e) if errors.Is(e, sql.ErrNoRows) => continue,
+      Err(e) if errors.Is(e, sql.ErrNoRows) => start = next,
       Err(e) => return Err(e),
     }
   }
@@ -719,13 +778,7 @@ pub fn incident_by_id(
   ctx: context.Context,
   id: int64,
 ) -> Result<Option<IncidentRecord>, error> {
-  let query = f"{SELECT_INCIDENT_FIELDS} WHERE id = ?"
-  let mut row = db.QueryRowContext(ctx, query, id)
-  match scan_incident(row) {
-    Ok((_, record)) => Ok(Some(record)),
-    Err(err) if errors.Is(err, sql.ErrNoRows) => Ok(None),
-    Err(err) => Err(err),
-  }
+  read_by_id(db, ctx, SELECT_INCIDENT_FIELDS, id, scan_incident)
 }
 
 pub fn read_incident_page(
@@ -748,19 +801,49 @@ pub fn read_incident_page(
   )
 }
 
+const SELECT_TRANSITIONS = "SELECT id, incident_id, check_name, source, from_state, to_state, occurred_at_ms,
+     consecutive_failures, consecutive_successes, reason, detail, status_code, suppressed_by, silenced_by
+     FROM incident_transitions"
+
+pub fn export_transitions(
+  db: Reader,
+  ctx: context.Context,
+  after: int64,
+  limit: int,
+) -> Result<Slice<IncidentTransition>, error> {
+  let mut rows = db.QueryContext(
+    ctx,
+    f"{SELECT_TRANSITIONS} WHERE id > ? ORDER BY id LIMIT ?",
+    after,
+    limit,
+  )?
+  defer rows.Close()
+  let mut items = Slice.new<IncidentTransition>()
+  while rows.Next() {
+    let (_, item) = scan_transition(rows)?
+    items = items.append(item)
+  }
+  if let Some(err) = rows.Err() { return Err(err) }
+  Ok(items)
+}
+
 pub fn incident_transitions_page(
   db: Reader,
   ctx: context.Context,
   request: TransitionQuery,
 ) -> Result<Page<IncidentTransition>, error> {
-  let base = "SELECT id, incident_id, check_name, source, from_state, to_state, occurred_at_ms,
-     consecutive_failures, consecutive_successes, reason, detail, status_code, suppressed_by, silenced_by
-     FROM incident_transitions"
   let filters = [
     condition("incident_id = ?", Some(request.incident_id)),
     condition("id < ?", request.before),
   ]
-  read_page(db, ctx, base, filters, request.limit, scan_transition)
+  read_page(
+    db,
+    ctx,
+    SELECT_TRANSITIONS,
+    filters,
+    request.limit,
+    scan_transition,
+  )
 }
 
 fn scan_transition(

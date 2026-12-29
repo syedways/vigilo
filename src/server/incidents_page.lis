@@ -1,5 +1,4 @@
 import "go:context"
-import "go:database/sql"
 import "go:net/http"
 import "go:net/url"
 import "go:slices"
@@ -539,10 +538,7 @@ fn incidents_page(
     return Ok(page)
   }
   // pin lists, totals and histories to the same committed state. release before rendering.
-  let options = sql.TxOptions { ReadOnly: true, .. }
-  let mut tx = history.db
-    .BeginTx(ctx, Some(&options))
-    .map_err(storage_unavailable)?
+  let mut tx = history.snapshot(ctx).map_err(storage_unavailable)?
   defer tx.Rollback()
   let records = Records { db: tx, checks: history.checks }
   let filters = if state == "" && cursor == "" {
@@ -594,7 +590,7 @@ fn incidents_page(
     ""
   } else {
     let item = incident_info(
-      get_incident(records, ctx, selected)?,
+      require_record(storage.incident_by_id(records.db, ctx, selected))?,
       records.checks,
     )
     selected_parent = incident_parent(item)
@@ -738,7 +734,7 @@ fn notification_summary(
   })
   slices.Reverse(attempt_rows)
   NotificationSummary {
-    identity: f"{item.incident_id}:{item.destination}:{item.destination_kind}:{item.event_kind}:{item.created_at_ms}:{item.max_attempts}",
+    identity: f"{item.incident_id}:{item.check_id}:{item.event_id}:{item.destination}:{item.destination_kind}:{item.event_kind}:{item.created_at_ms}:{item.max_attempts}",
     id: item.id,
     destination: item.destination,
     kind: item.destination_kind,

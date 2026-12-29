@@ -1,11 +1,12 @@
 // @vitest-environment happy-dom
-import { describe, expect, it } from "bun:test";
+import { describe, expect, it, onTestFinished, setSystemTime, spyOn } from "bun:test";
+import { STALE_AFTER_MS } from "../../web/connection";
 import { type AgentInfo, type CheckInfo, type Sample, type StatusSnapshot, UNGROUPED_KEY } from "../../web/model";
 import { bindTheme } from "../../web/shell";
 import { localTime } from "../../web/time";
 import {
   backup, checkOverviewBudget, clickAndWait, createDomHarness, emptyIncidents, forbidden, get, incident, incidentFields,
-  invalidDiagnostics, jsonResponse, nextTurn, overviewPath, readinessPath, ready, sampleDefaults, server, statusPath,
+  invalidDiagnostics, jsonResponse, nextFrame, nextTurn, overviewPath, readinessPath, ready, sampleDefaults, server, statusPath,
 } from "./fixtures";
 import { api, db, inventory, now, queue } from "./inventory";
 
@@ -92,6 +93,58 @@ describe("Overview", () => {
     }
   });
 
+  it("expires the last refresh even when the wall clock goes backwards", async () => {
+    using ui = createDomHarness("overview");
+    const timer = spyOn(performance, "now").mockReturnValue(1000);
+    onTestFinished(() => {
+      timer.mockRestore();
+      setSystemTime();
+    });
+    setSystemTime(now);
+    const live = ui.start(overview(() => ({ checks: [] })));
+    await live.refresh();
+    ui.setVisibility("hidden");
+    timer.mockReturnValue(32_000);
+    setSystemTime(now - 3_600_000);
+    ui.setVisibility("visible");
+    expect(get(".pill", ui.live).textContent).toBe("Stale");
+    expect(get("summary", ui.live).textContent).toBe("Updated 31 seconds ago");
+    await nextTurn();
+    expect(get(".pill", ui.live).textContent).toBe("Live");
+    expect(get("summary", ui.live).textContent).toBe("Updated now");
+  });
+
+  it("links current readings, preserves valid coverage on failure and hides absent resources", async () => {
+    using ui = createDomHarness("overview");
+    const measured = { total: 3, current: 2, highest_load_1m: 0, least_free_percent: 17.4, largest_cgroup_bytes: null };
+    let resources: unknown = measured;
+    const checks = ["disk", "host", "service"].map(id => ({
+      ...backup, id, name: id, stale: false,
+      latest: { source: "node", checked_at_ms: now, duration_ms: 0, outcome: "up", reason: null, status_code: null },
+    }));
+    const handle = ui.start(overview(() => ({ ...inventory, checks, resources })));
+    await nextTurn();
+    const link = get('a[href="/resources"]');
+    expect(link.hidden).toBe(false);
+    expect(link.textContent).toContain("2 / 3");
+    expect(link.textContent).toContain("Peak 1m load 0.00");
+    expect(link.textContent).toContain("17.4% free");
+    expect(link.textContent).not.toContain("MiB");
+    for (resources of [{ ...measured, total: 4 }, { ...measured, current: 4 }, { ...measured, least_free_percent: 101 }, { ...measured, current: 0 }]) {
+      await handle.refresh();
+      expect(link.textContent).toContain("2 / 3");
+      expect(ui.banner.hidden).toBe(false);
+    }
+    resources = { ...measured, current: 3, largest_cgroup_bytes: 1048576 };
+    await handle.refresh();
+    expect(link.textContent).toContain("1.0 MiB");
+    link.focus();
+    resources = undefined;
+    await handle.refresh();
+    expect(link.hidden).toBe(true);
+    expect(document.activeElement?.id).toBe("check-search");
+  });
+
   it("keeps a pending first poll in the connecting state until it succeeds", async () => {
     using ui = createDomHarness("overview");
     const first = Promise.withResolvers<Response>();
@@ -109,6 +162,56 @@ describe("Overview", () => {
     expect(get(".pill", ui.live).title).toContain("Updated");
   });
 
+  it("warns about a stalled refresh while a link is pressed", async () => {
+    using ui = createDomHarness("overview");
+    onTestFinished(() => setSystemTime());
+    setSystemTime(now);
+    const read = overview(() => ({ checks: [backup] }));
+    const stalled = Promise.withResolvers<Response>();
+    let hold = false;
+    const live = ui.start(path => hold && path === statusPath ? stalled.promise : read(path));
+    await live.refresh();
+    const link = ui.get(".metrics a");
+    link.dispatchEvent(new Event("pointerdown", { bubbles: true }));
+    hold = true;
+    const pending = live.refresh();
+    setSystemTime(now + STALE_AFTER_MS + 1);
+    // visibility runs the same status tick as the one-second timer.
+    ui.setVisibility("visible");
+    expect(get(".pill", ui.live).textContent).toBe("Stale");
+    expect(ui.banner.textContent).toBe("Waiting for fresh data.");
+    link.dispatchEvent(new Event("pointerup", { bubbles: true }));
+    stalled.resolve(await read(statusPath));
+    await pending;
+  });
+
+  it("ages the displayed snapshot while successful polls wait for release", async () => {
+    using ui = createDomHarness("overview");
+    onTestFinished(() => setSystemTime());
+    setSystemTime(now);
+    const agents = [{ name: "host", last_contact_ms: 1, online: true }];
+    const live = ui.start(overview(() => ({ checks: [], agents, captured_at_ms: 10 })));
+    await live.refresh();
+    const link = ui.get<HTMLAnchorElement>('a[href="/agents"]');
+    const pill = get(".pill", ui.live);
+    const original = pill.title;
+    link.dispatchEvent(new Event("pointerdown", { bubbles: true }));
+    agents.pop();
+    for (const elapsed of [5000, STALE_AFTER_MS + 1]) {
+      setSystemTime(now + elapsed);
+      void live.refresh();
+      await nextTurn();
+      expect(link.hidden).toBe(false);
+      expect(pill.title).toBe(original);
+    }
+    expect(pill.textContent).toBe("Stale");
+    link.dispatchEvent(new Event("pointerup", { bubbles: true }));
+    await nextFrame();
+    expect(link.hidden).toBe(true);
+    expect(pill.textContent).toBe("Live");
+    expect(pill.title).toBe("Updated " + localTime(now + STALE_AFTER_MS + 1));
+  });
+
   it("restores pending overview filters and moves focus when the agents link disappears", async () => {
     using ui = createDomHarness("overview");
     const agents = [{ name: "host", last_contact_ms: 1, online: true }];
@@ -122,8 +225,13 @@ describe("Overview", () => {
     expect(link.querySelector("strong")?.textContent).toBe("1 / 1");
     expect(link.textContent).not.toContain("All connected");
     link.focus();
+    link.dispatchEvent(new Event("pointerdown", { bubbles: true }));
     agents.pop();
-    await live.refresh();
+    void live.refresh();
+    await nextTurn();
+    expect(link.hidden).toBe(false);
+    link.dispatchEvent(new Event("pointerup", { bubbles: true }));
+    await nextFrame();
     expect(link.hidden).toBe(true);
     expect(document.activeElement).toBe(search);
   });
@@ -191,7 +299,10 @@ describe("Overview", () => {
       { ...probe(3), id: "backup", name: "Backup", kind: "reported", stale: true, latest: null },
       { ...probe(1), id: "job-1", kind: "reported", stale: true, latest: null },
       { ...probe(2), id: "job-2", kind: "reported", stale: true, latest: { ...up, source: "host", duration_ms: 0 } },
+      { ...probe(3), id: "job-3", kind: "reported", stale: true,
+        latest: { ...up, source: "host", duration_ms: 0, outcome: "skipped" } },
       { ...probe(0), latest: null },
+      { ...probe(1), stale: true, latest: { ...up, outcome: "down", reason: "timeout" } },
     ];
     incidents = [incident, { ...incident, id: 3, check_id: "job-2", check_name: "Probe 2", reason: "stale_success" },
       { ...incident, id: 2, check_id: "removed", check_name: "removed" }];
@@ -207,7 +318,9 @@ describe("Overview", () => {
     expect(document.activeElement).toBe(warning);
     expect(ui.main.textContent).toContain("Missing report");
     expect(ui.main.textContent).toContain("Success overdue");
-    expect(ui.main.querySelectorAll('[data-group="attention"] tbody tr')).toHaveLength(3);
+    expect(warning.textContent).toBe("1 failed, 5 stale, 1 skipped");
+    expect(ui.get(".metrics a[href*=pending]").textContent).toBe("1 pending");
+    expect(ui.main.querySelectorAll('[data-group="attention"] tbody tr')).toHaveLength(5);
     expect(ui.main.querySelectorAll('[data-group="pending"] tbody tr')).toHaveLength(1);
     expect(ui.get('[data-group="pending"] tbody tr:last-child').textContent).toContain("Startup grace");
     ui.get("article a").focus();
@@ -242,6 +355,50 @@ describe("Overview", () => {
     expect(select.hidden).toBe(true);
     expect(document.activeElement).toBe(search);
     expect(Array.from(ui.main.querySelectorAll("thead th"), cell => cell.textContent)).not.toContain("Group");
+  });
+
+  it("rejects probe incidents for current and removed agent contacts until recovery", async () => {
+    using ui = createDomHarness("overview");
+    const contact = { ...queue, id: "heartbeat", name: "heartbeat", kind: "agent" };
+    const firing = { ...incident, check_id: contact.id, check_name: contact.name, source: "server", reason: "timeout" };
+    let checks = [contact];
+    const live = ui.start(overview(() => ({ checks, incidents: [firing] })));
+    await live.refresh();
+    const article = ui.get("article");
+    const row = ui.get('[data-check-id="heartbeat"]');
+    expect(article.textContent).toContain("Timed out");
+    for (checks of [[contact], []]) {
+      for (const reason of ["certificate_expiring", "connect"]) {
+        firing.reason = reason;
+        await live.refresh();
+        expect(ui.live.textContent).toContain("Disconnected");
+        expect(ui.get("article")).toBe(article);
+        expect(ui.get('[data-check-id="heartbeat"]')).toBe(row);
+      }
+    }
+    firing.reason = "error";
+    await live.refresh();
+    expect(ui.live.textContent).toContain("Live");
+    expect(ui.main.querySelector('[data-check-id="heartbeat"]')).toBeNull();
+  });
+
+  it("keeps a removed probe distinct from agent contacts when the check reappears", async () => {
+    using ui = createDomHarness("overview");
+    const probe = { ...queue, id: "edge", name: "edge", kind: "agent" };
+    const firing = { ...incident, check_id: probe.id, check_name: probe.name, source: "server", reason: "connect" };
+    let checks: unknown[] = [];
+    const live = ui.start(overview(() => ({ checks, incidents: [firing] })));
+    await live.refresh();
+    expect(ui.live.textContent).toContain("Live");
+    firing.reason = "timeout";
+    checks = [probe];
+    await live.refresh();
+    expect(ui.live.textContent).toContain("Disconnected");
+    expect(ui.main.querySelector('[data-check-id="edge"]')).toBeNull();
+    for (probe.kind of ["http", "tcp"]) {
+      await live.refresh();
+      expect(ui.live.textContent).toContain("Live");
+    }
   });
 
   it("validates firing evidence before learning a pending check's source", async () => {

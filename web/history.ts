@@ -1,21 +1,16 @@
-import { type FailureReason, type Sample, type Tone, reasonLabel, sampleKey } from "./model";
+import { type FailureReason, type HistorySample, type Tone, reasonLabel, sampleKey } from "./model";
 
 export const MAX_HISTORY_SAMPLES = 500;
 export const RESULT_WINDOWS = [15, 30, 60, 90] as const;
 
-export function mergeHistorySamples(...pages: (readonly Sample[])[]): Sample[] {
-  const seen = new Map<string, number>();
-  const merged: Sample[] = [];
+export function mergeHistorySamples(...pages: (readonly HistorySample[])[]): HistorySample[] {
+  const seen = new Set<number | string>();
+  const merged: HistorySample[] = [];
   for (const list of pages) {
-    // Refreshes overlap. Keep the largest observed multiplicity of a probe,
-    // but a reported run is always one observation.
-    const counts = new Map<string, number>();
     for (const sample of list) {
       const key = sampleKey(sample);
-      const count = sample.result ? 1 : (counts.get(key) ?? 0) + 1;
-      counts.set(key, count);
-      if (count <= (seen.get(key) ?? 0)) continue;
-      seen.set(key, count);
+      if (seen.has(key)) continue;
+      seen.add(key);
       merged.push(sample);
       if (merged.length >= MAX_HISTORY_SAMPLES) return merged;
     }
@@ -23,7 +18,7 @@ export function mergeHistorySamples(...pages: (readonly Sample[])[]): Sample[] {
   return merged;
 }
 
-export function latencyStats(samples: readonly Sample[]) {
+export function latencyStats(samples: readonly HistorySample[]) {
   const durations = samples.map((sample) => sample.duration_ms).sort((a, b) => a - b);
   const n = durations.length;
   if (!n) return null;
@@ -34,7 +29,7 @@ export function latencyStats(samples: readonly Sample[]) {
   };
 }
 
-export function scoredSamples(samples: readonly Sample[]) {
+export function scoredSamples(samples: readonly HistorySample[]) {
   // history arrives in descending row order, so reverse before the stable timestamp sort
   return samples
     .filter((s) => s.outcome !== "skipped")
@@ -42,7 +37,7 @@ export function scoredSamples(samples: readonly Sample[]) {
     .sort((a, b) => a.checked_at_ms - b.checked_at_ms);
 }
 
-export function summarizeSamples(samples: readonly Sample[]) {
+export function summarizeSamples(samples: readonly HistorySample[]) {
   const chronological = scoredSamples(samples);
   const latest = chronological.at(-1);
   let up = 0;
@@ -88,10 +83,10 @@ export interface AvailabilitySlot {
   total: number;
   up: number;
   tone: Tone;
-  samples: readonly Sample[];
+  samples: readonly HistorySample[];
 }
 
-export function buildAvailabilitySlots(samples: readonly Sample[], maxSlots = 60): AvailabilitySlot[] {
+export function buildAvailabilitySlots(samples: readonly HistorySample[], maxSlots = 60): AvailabilitySlot[] {
   const count = Math.min(maxSlots, samples.length);
   const boundary = (index: number) => Math.floor((index * samples.length) / count);
   return Array.from({ length: count }, (_, i) => {

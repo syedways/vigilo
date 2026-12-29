@@ -1,17 +1,22 @@
+import { type CheckInfo, isCheckName, isFailure, matchesSource } from "./model";
+import { SERVER_SOURCE } from "./report";
 import {
-  type CheckInfo,
-  identity,
-  reportId,
-  isCheckName,
-  isDiagnostic,
-  isFailure,
-  matchesSource,
+  type Decoded,
   cursor,
-  timestamp,
-  nonnegative,
+  identity,
+  isDiagnostic,
+  list,
+  maybeStatus,
+  maybeTime,
   nonemptyText,
-} from "./model";
-import { type Decoded, list, maybeStatus, maybeTime, nullable, positive, shape, text } from "./guards";
+  nonnegative,
+  nullable,
+  positive,
+  reportId,
+  shape,
+  text,
+  timestamp,
+} from "./guards";
 
 export const evidenceFields = {
   source: reportId,
@@ -52,6 +57,8 @@ export function parentKey(item: Incident) {
   return [item.id, item.check_id, item.source, item.opened_at_ms].join(":");
 }
 
+export const OVERVIEW_INCIDENT_LIMIT = 3;
+
 export function overviewSources(
   inventory: CheckInfo[],
   firing: Decoded<typeof isIncidents>,
@@ -62,13 +69,13 @@ export function overviewSources(
   // even a removed check can have a stored incident under its id.
   const sources = new Map<string, string | null>(incidents.map((item) => [item.check_id, item.source]));
   if (
-    incidents.length > 3 ||
-    (next_cursor && incidents.length !== 3) ||
+    incidents.length > OVERVIEW_INCIDENT_LIMIT ||
+    (next_cursor && incidents.length !== OVERVIEW_INCIDENT_LIMIT) ||
     sources.size !== incidents.length ||
     incidents.some(
       (item, index) =>
         previous.some((old) => old.id === item.id && parentKey(old) !== parentKey(item)) ||
-        (item.source !== "server" && !reportId(item.check_id)) ||
+        (item.source !== SERVER_SOURCE && !reportId(item.check_id)) ||
         !isFailure(item.source, item.reason, item.status_code) ||
         !matchesSource(known.get(item.check_id), item.source) ||
         item.state !== "firing" ||

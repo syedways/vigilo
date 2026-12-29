@@ -43,6 +43,32 @@ let
         mount = "/mnt/data";
         writable = true;
       };
+      checks.capacity = {
+        resource = "filesystem";
+        path = "/mnt/data";
+      };
+      checks.machine.resource = "host";
+      checks.masked-file = {
+        file = "/run/vigilo-network/hidden";
+        expect = "absent";
+      };
+      checks.masked-mount.mount = "/run/vigilo-network";
+      checks.masked-sentinel = {
+        mount = "/run";
+        sentinel = "vigilo-network/hidden";
+      };
+      checks.masked-capacity = {
+        resource = "filesystem";
+        path = "/run/vigilo-network";
+      };
+      checks.loopback = {
+        resource = "network";
+        device = "lo";
+      };
+      checks.removed = {
+        resource = "network";
+        device = "absent0";
+      };
       vms = {
         running.autostart = true;
         stopped.autostart = false;
@@ -207,6 +233,9 @@ in
       source = "machine"
       [collect.checks.volume]
       collector = "mount"
+      path = "/"
+      [collect.checks.capacity]
+      collector = "filesystem"
       path = "/"
       [collect.checks.service]
       collector = "systemd"
@@ -403,11 +432,10 @@ in
     machine.wait_for_open_port(8080, addr="127.0.0.1", timeout=timeout)
 
     with subtest("loaded service accounting reaches local evidence"):
-        usage = json.loads(machine.succeed(
-            f"${lib.getExe nodes.machine.services.vigilo.server.package} check systemd --expect active {server}",
+        machine.succeed(
+            "${pkgs.python3}/bin/python3 -u ${./test.py} accounting ${lib.getExe nodes.machine.services.vigilo.server.package}",
             timeout=timeout,
-        ))["evidence"]
-        assert usage["cpu_usage_ms"] >= 0 and usage["memory_current_bytes"] > 0, usage
+        )
 
     with subtest("host and server configurations reflect absent, running and stopped guests"):
         binary = "${lib.getExe nodes.machine.services.vigilo.server.package}"
@@ -428,7 +456,7 @@ in
 
     with subtest("offline file and mount checks as an unprivileged user"):
         machine.succeed(
-            "${pkgs.python3}/bin/python3 -u ${./test.py} storage ${lib.getExe nodes.machine.services.vigilo.server.package}",
+            "unshare --mount --propagation private ${pkgs.python3}/bin/python3 -u ${./test.py} storage ${lib.getExe nodes.machine.services.vigilo.server.package}",
             timeout=timeout,
         )
 
@@ -463,8 +491,9 @@ in
                 assert json.loads(stdout)["reason"] == "timeout", stdout
             if expected == 0:
                 batch = {item["check"]: item for item in json.loads(stdout)}
-                assert batch["volume"]["outcome"] == "unavailable", batch
-                assert batch["volume"]["reason"] == "timeout", batch
+                for check in ("volume", "capacity"):
+                    assert batch[check]["outcome"] == "unavailable", batch
+                    assert batch[check]["reason"] == "timeout", batch
                 assert batch["service"]["reason"] == "active", batch
                 assert batch["service"]["observed_at_ms"] < batch["volume"]["observed_at_ms"], batch
             machine.wait_until_succeeds(
@@ -534,7 +563,20 @@ in
             "hypervisor-runner-stopped": "idle",
             runner: "active",
             "hypervisor-data": "mounted",
+            "hypervisor-capacity": "measured",
+            "hypervisor-machine": "measured",
+            "hypervisor-loopback": "measured",
+            "hypervisor-removed": "query_failed",
+            "hypervisor-masked-file": "query_failed",
+            "hypervisor-masked-mount": "query_failed",
+            "hypervisor-masked-sentinel": "query_failed",
+            "hypervisor-masked-capacity": "query_failed",
         }, observed
+        assert unit_property(collector, "PrivateNetwork") == "yes"
+        # delivery uses the host loopback while the isolated loopback stays idle.
+        assert observed["hypervisor-loopback"]["evidence"]["received_bytes"] > 0
+        assert observed["hypervisor-capacity"]["evidence"]["read_only"] is False
+        assert observed["hypervisor-machine"]["evidence"]["memory_total_bytes"] > 0
         web = detail("web")
         assert web["latest"]["reason"] == "connect", web
         assert web["guest"] == detail(runner)["guest"]

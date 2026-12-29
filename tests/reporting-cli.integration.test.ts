@@ -4,11 +4,12 @@ import { randomBytes } from "node:crypto";
 import { stat } from "node:fs/promises";
 import { join } from "node:path";
 import {
-  binary, checkServer, readProcess, runVigilo, tcpClient, tcpListener, temporaryDirectory, testTimeoutMs,
+  binary, checkServer, localReceiver, runVigilo, runVigiloAsync, tcpClient, tcpListener, temporaryDirectory, testTimeoutMs,
   writeConfig,
 } from "./fixtures";
 import { readFrom } from "./openapi";
-import type { HistoryPage, Report } from "../web/model";
+import type { HistoryPage } from "../web/model";
+import type { Report } from "../web/report";
 
 it("parses observation times as positive decimal milliseconds", () => {
   const report = ["report", "--source", "nas", "--check", "backup", "--outcome", "success", "--observed-at-ms"];
@@ -20,6 +21,17 @@ it("parses observation times as positive decimal milliseconds", () => {
   }
 });
 
+it("records measured zero separately from an omitted job duration", () => {
+  const report = ["report", "--source", "nas", "--check", "restore", "--outcome", "skipped"];
+  const omitted: unknown = JSON.parse(runVigilo(report).stdout);
+  const measured: unknown = JSON.parse(runVigilo([...report, "--duration-ms", "0"]).stdout);
+  expect(omitted).not.toHaveProperty("duration_ms");
+  expect(measured).toHaveProperty("duration_ms", 0);
+  for (const value of ["", "-1", "1.5", "0x10"]) {
+    expect(runVigilo([...report, "--duration-ms", value], 1).stdout).toBe("");
+  }
+});
+
 it("preserves local observations through offline delivery, rotation and replay", async () => {
   await using fixture = await temporaryDirectory();
   const token = randomBytes(32).toString("hex");
@@ -28,11 +40,11 @@ it("preserves local observations through offline delivery, rotation and replay",
   const source = "nas";
   const observed = Date.now();
   const common = ["--source", source, "--run-id", "run-1", "--observed-at-ms", String(observed)];
-  const first = runVigilo(["report", ...common, "--check", "backup", "--outcome", "failure", "--stage", "copy", "--exit-status", "23"]);
+  const first = runVigilo(["report", ...common, "--check", "backup", "--outcome", "failure", "--stage", "copy", "--exit-status", "23", "--duration-ms", "041203"]);
   const second = runVigilo(["report", ...common, "--check", "cleanup", "--outcome", "success"]);
   const results = [JSON.parse(first.stdout), JSON.parse(second.stdout)];
   const input = JSON.stringify(results);
-  expect(results[0]).toMatchObject({ run_id: "run-1", observed_at_ms: observed, exit_status: 23 });
+  expect(results[0]).toMatchObject({ run_id: "run-1", observed_at_ms: observed, exit_status: 23, duration_ms: 41_203 });
   const local = ["collect", "--source", source, "--queue", queue];
   const report = ["report", ...common, "--check", "backup", "--outcome", "success"];
   for (const flags of [
@@ -125,26 +137,19 @@ it("preserves local observations through offline delivery, rotation and replay",
 
     const requests: { body: string; authorized: boolean }[] = [];
     let savedBeforeSecondResponse = false;
-    using receiver = Bun.serve({
-      hostname: "127.0.0.1", port: 0,
-      async fetch(request) {
-        requests.push({
-          body: await request.text(),
-          authorized: request.headers.get("authorization") === "Bearer " + newToken,
-        });
-        if (requests.length === 1) {
-          await Bun.write(tokenFile, token);
-          return new Response(null, { status: 204 });
-        }
-        savedBeforeSecondResponse = !!db.query("SELECT 1 FROM batches WHERE payload=?").get(next);
-        return new Response(null, { status: 503 });
-      },
+    using receiver = localReceiver(async (request) => {
+      requests.push({
+        body: await request.text(),
+        authorized: request.headers.get("authorization") === "Bearer " + newToken,
+      });
+      if (requests.length === 1) {
+        await Bun.write(tokenFile, token);
+        return new Response(null, { status: 204 });
+      }
+      savedBeforeSecondResponse = !!db.query("SELECT 1 FROM batches WHERE payload=?").get(next);
+      return new Response(null, { status: 503 });
     });
-    const partial = Bun.spawn([binary, ...remote, receiver.url.origin], {
-      env: {}, stdin: Buffer.from(next), stdout: "pipe", stderr: "pipe", timeout: 8_000,
-    });
-    const { exitCode, stdout, stderr } = await readProcess(partial);
-    expect(exitCode).toBe(1);
+    const { stdout, stderr } = await runVigiloAsync([...remote, receiver.url.origin], 1, { input: next });
     expect(stderr).toContain("retained for retry");
     expect(stdout.trim()).toBe(next);
     expect(requests).toEqual(ready.map(body => ({ body, authorized: true })));
@@ -176,20 +181,14 @@ it("skips rejected batches, observes retry deadlines and drains before retiremen
   await Bun.write(token, randomBytes(32).toString("hex"));
   const checks: string[] = [];
   let response = 400;
-  using receiver = Bun.serve({
-    hostname: "127.0.0.1", port: 0,
-    async fetch(request) {
-      const batch = await request.json() as { check: string };
-      checks.push(batch.check);
-      const status = batch.check === "good" ? 204 : response;
-      return new Response(null, { status, headers: status === 400 ? { "Retry-After": "1" } : {} });
-    },
+  using receiver = localReceiver(async (request) => {
+    const batch = await request.json() as { check: string };
+    checks.push(batch.check);
+    const status = batch.check === "good" ? 204 : response;
+    return new Response(null, { status, headers: status === 400 ? { "Retry-After": "1" } : {} });
   });
   async function send(code: number, flag = "--due-only") {
-    const proc = Bun.spawn([binary, ...args, "--flush", flag, "--server-url", receiver.url.origin, "--token-file", token],
-      { env: {}, stderr: "pipe", timeout: 8000 });
-    const { exitCode, stderr } = await readProcess(proc);
-    expect(exitCode, stderr).toBe(code);
+    await runVigiloAsync([...args, "--flush", flag, "--server-url", receiver.url.origin, "--token-file", token], code);
   }
   await send(1);
   expect(status().next_attempt_ms).toBeGreaterThan(0);

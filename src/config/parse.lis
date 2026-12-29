@@ -6,7 +6,7 @@ import "go:strings"
 import "agent"
 import "server"
 
-const DEFAULT_LISTEN = "127.0.0.1:8080"
+pub const DEFAULT_LISTEN = "127.0.0.1:8080"
 
 const DEFAULT_STORAGE_PATH = "/var/lib/vigilo/vigilo.db"
 
@@ -42,6 +42,7 @@ struct ServerInput {
   actions: ActionInput,
   heartbeat: HeartbeatInput,
   checks: Map<string, CheckInput>,
+  alert_policies: Map<string, AlertInput>,
   silences: Map<string, SilenceInput>,
   notifications: Map<string, NotificationInput>,
   automations: Map<string, AutomationInput>,
@@ -123,7 +124,21 @@ struct AutomationInput {
 }
 
 #[toml]
+struct AlertInput {
+  certificate_within: string,
+  success_within: string,
+  silent_after: string,
+  measurement: string,
+  below: int64,
+  above: int64,
+  clear_at: int64,
+  sustain: string,
+}
+
+#[toml]
 struct CheckInput {
+  alert_policy: string,
+  agent: string,
   guest: server.GuestSpec,
   collector: string,
   source: string,

@@ -26,6 +26,7 @@ env:
   MISE_ENABLE_TOOLS: node,aube
   MISE_LOCKED: "1"
   MISE_NO_HOOKS: "1"
+  MISE_SKILLS_FETCH: "0"
 
 jobs:
   build:

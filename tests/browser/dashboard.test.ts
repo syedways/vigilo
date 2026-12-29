@@ -38,7 +38,7 @@ const it = test.extend<{ browser: Browser; dashboard: { page: Page; recover: () 
         expect(response.status, response.body).toBe(204);
       };
       await submit([
-        { ...mount, run_id: "a", observed_at_ms: now - 1000, outcome: "unavailable", reason: "timeout", evidence: null },
+        { ...mount, run_id: "a", observed_at_ms: now - 12_000, outcome: "unavailable", reason: "timeout", evidence: null },
         { source: "storage", check: "nightly-backup", run_id: "backup", observed_at_ms: now - 3 * 3600_000, outcome: "success" },
       ]);
       const recover = () => submit([{
@@ -99,8 +99,13 @@ async function expectLine(label: Locator, text: string) {
 describe("Embedded dashboard in Chromium", () => {
   it("keeps check identities and source warnings readable from phone to desktop", async ({ dashboard: { page } }) => {
     await visit(page, "/checks?by=group");
-    for (const width of [320, 390, 920, 1440]) {
+    for (const width of [320, 375, 390, 450, 451, 920, 1024, 1440]) {
       await page.setViewportSize({ width, height: 844 });
+      const rows = await page.locator("nav a").evaluateAll(links => {
+        const top = links.map(link => link.getBoundingClientRect().top);
+        return top.map(y => top.filter(t => t === y).length);
+      });
+      expect(rows).toEqual(Array(6).fill(width <= 450 ? 3 : 6));
       for (const [id, type] of [["api", "HTTP"], ["ssh", "TCP"]] as const) {
         const row = page.locator(`[data-check-id="${id}"]`);
         await expectLine(row.locator(".check-id"), id);
@@ -114,7 +119,7 @@ describe("Embedded dashboard in Chromium", () => {
     await page.getByRole("button", { name: "Dark theme" }).click();
     await visit(page, "/sources");
     expect(await page.locator("html").getAttribute("data-theme")).toBe("dark");
-    for (const width of [320, 390, 670, 1078, 1440]) {
+    for (const width of [320, 390, 670, 735, 1078, 1440]) {
       await page.setViewportSize({ width, height: 844 });
       await expectLine(page.locator(media + " .pill"), "unavailable");
       const backup = page.locator('[data-check-id="nightly-backup"]');
@@ -124,11 +129,17 @@ describe("Embedded dashboard in Chromium", () => {
     }
   }, timeout);
 
-  it("aligns durations when a history request fails in a narrow table", async ({ dashboard: { page } }) => {
+  it("distinguishes failed samples and keeps durations aligned if a history request fails", async ({ dashboard: { page } }) => {
     await page.setViewportSize({ width: 720, height: 844 });
     await visit(page, "/checks?by=group&q=Edge");
+    const resultWindow = page.getByLabel("Inventory result window");
+    await resultWindow.selectOption("30");
+    const bars = page.locator('[data-check-id="api"] .recent svg path');
+    await bars.nth(1).waitFor({ state: "attached" });
+    const strokes = await bars.evaluateAll(paths => paths.map(path => getComputedStyle(path).stroke));
+    expect(new Set(strokes).size).toBe(2);
     await page.route("**/api/v1/checks/api/history?limit=15", route => route.fulfill({ status: 503 }));
-    await page.getByLabel("Inventory result window").selectOption("15");
+    await resultWindow.selectOption("15");
     await page.getByText("History unavailable").waitFor();
     const cells = page.locator('[data-label="Duration"]:visible');
     const positions = await cells.evaluateAll(items => items.map(item => item.getBoundingClientRect().x));

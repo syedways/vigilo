@@ -1,0 +1,89 @@
+import "go:github.com/godbus/dbus/v5"
+import "go:time"
+
+import "integration"
+
+#[test]
+fn missed_unit_changes_keep_the_final_guard_checks() {
+  let refresh = time.UnixMilli(1000)
+  let deadline = time.UnixMilli(450)
+  assert !refresh_due(time.UnixMilli(200), refresh, deadline)
+  assert refresh_due(time.UnixMilli(300), refresh, deadline)
+  // a wake at 350 ms can still precede an exit at 360 ms.
+  let regular = time.UnixMilli(400)
+  let early = time.UnixMilli(350)
+  let next = next_guard(early, regular)
+  assert next.Equal(regular)
+  assert refresh_due(next, early.Add(time.Second), deadline)
+  assert next_guard(next, regular).Equal(time.UnixMilli(500))
+  // an earlier signal at 50 ms brings the fallback to 1050 ms. refresh
+  // on the 1000 ms check without shifting the 1100 ms check.
+  let later = time.UnixMilli(1450)
+  let fallback = time.UnixMilli(1050)
+  assert !refresh_due(time.UnixMilli(900), fallback, later)
+  assert refresh_due(refresh, fallback, later)
+  assert next_guard(refresh, refresh).Equal(time.UnixMilli(1100))
+}
+
+#[test]
+fn unit_wakeups_recheck_identity_and_cancellation() -> Result<(), error> {
+  let changes = UnitChanges { pending: Channel.buffered<()>(1) }
+  let signal = dbus.Signal { .. }
+  changes.DeliverSignal(PROPERTIES, "NameAcquired", &signal)
+  changes.DeliverSignal("other", "PropertiesChanged", &signal)
+  assert changes.pending.is_empty()
+  let plan = Plan {
+    programs: Programs.Store("/bin"),
+    manifest: integration.exit_manifest("check")?,
+    deadline: time.Now().Add(time.Hour),
+    gate: Gate { until_ms: boottime_ms()? + 3600000, .. },
+    ..,
+  }
+  let expected = "00000000000000000000000000000000"
+  for scenario in ["complete", "changed", "cancel"] {
+    let mut reads = 0
+    let mut guards = 0
+    let properties = |iface: string| -> Result<Map<string, dbus.Variant>, error> {
+      reads += 1
+      if iface == SERVICE {
+        return Ok(Map.from([
+          ("ExecMainCode", dbus.MakeVariant(1 as int32)),
+          ("ExecMainStatus", dbus.MakeVariant(0 as int32)),
+          ("Result", dbus.MakeVariant("success")),
+        ]))
+      }
+      let mut bytes = Slice.make<byte>(16)
+      if reads == 2 && scenario == "changed" { bytes[0] = 1 }
+      let state = if reads == 1 { "active" } else { "inactive" }
+      Ok(Map.from([
+        ("InvocationID", dbus.MakeVariant(bytes)),
+        ("ActiveState", dbus.MakeVariant(state)),
+      ]))
+    }
+    let result = wait(plan, expected, Some(changes), properties, || {
+      guards += 1
+      if guards == 1 {
+        changes.DeliverSignal(PROPERTIES, "PropertiesChanged", &signal)
+        changes.DeliverSignal(PROPERTIES, "PropertiesChanged", &signal)
+      }
+      Ok(guards == 2 && scenario == "cancel")
+    })
+    assert changes.pending.is_empty()
+    match scenario {
+      "complete" => {
+        let assert Ok(Exit.Normal(0)) = result
+        assert reads == 3 && guards == 2
+      },
+      "changed" => {
+        let assert Err(err) = result
+        assert err.Error() == "unit changed"
+        assert reads == 2 && guards == 1
+      },
+      _ => {
+        let assert Ok(Exit.Canceled) = result
+        assert reads == 2 && guards == 2
+      },
+    }
+  }
+  Ok(())
+}

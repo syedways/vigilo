@@ -3,6 +3,8 @@ import "go:errors"
 import "go:maps"
 import "go:slices"
 
+import "ascii"
+
 #[json]
 struct Request {
   protocol: int,
@@ -12,7 +14,9 @@ struct Request {
 }
 
 pub fn exit_manifest(key: string) -> Result<Manifest, error> {
-  if !valid_id(key) { return Err(errors.New("invalid output ID")) }
+  if !ascii.valid_protocol_id(key) {
+    return Err(errors.New("invalid output ID"))
+  }
   let outputs = Map.from([(key, Map.new<string, MeasurementSpec>())])
   Ok(
     Manifest {
@@ -27,7 +31,7 @@ pub fn exit_manifest(key: string) -> Result<Manifest, error> {
 fn check_ids<T>(entries: Map<string, T>) -> Result<(), error> {
   if entries.length() > MAX_ENTRIES { return Err(errors.New("too many IDs")) }
   for (key, _) in entries {
-    if !valid_id(key) { return Err(errors.New("invalid ID")) }
+    if !ascii.valid_protocol_id(key) { return Err(errors.New("invalid ID")) }
   }
   Ok(())
 }
@@ -37,7 +41,9 @@ pub fn structured(
   settings: Map<string, string>,
   outputs: Map<string, Map<string, MeasurementSpec>>,
 ) -> Result<(Manifest, Slice<byte>), error> {
-  if !valid_id(instance) { return Err(errors.New("invalid instance ID")) }
+  if !ascii.valid_protocol_id(instance) {
+    return Err(errors.New("invalid instance ID"))
+  }
   if outputs.is_empty() {
     return Err(errors.New("missing output declarations"))
   }

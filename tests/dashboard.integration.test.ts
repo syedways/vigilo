@@ -3,11 +3,11 @@ import { describe, expect, it } from "bun:test";
 import { join } from "node:path";
 import { gzipSync } from "node:zlib";
 import {
-  checkServer, openServerDatabase, postResults, request, temporaryDirectory, tokenFile, waitUntil, writeConfig,
+  checkServer, openServerDatabase, postResults, request, temporaryDirectory, testTimeoutMs, tokenFile, waitUntil, writeConfig,
 } from "./fixtures";
 import { spec, validate } from "./openapi";
 import type { Incident } from "../web/incident";
-import type { AgentInfo, CheckInfo, Sample, StatusSnapshot } from "../web/model";
+import { type AgentInfo, type CheckInfo, isDetail, isStatus, type Sample, type StatusSnapshot } from "../web/model";
 import { isReadiness } from "../web/readiness";
 import { checkOverviewBudget, createDomHarness, overviewPath, readinessPath, statusPath } from "./web/fixtures";
 
@@ -18,6 +18,155 @@ function mainContent(html: string) {
 }
 
 describe("Live dashboard integration", () => {
+  it("hydrates the server resource view from the published inventory and time series", async () => {
+    await using fixture = await temporaryDirectory();
+    const token = "ab".repeat(32);
+    const config = await writeConfig(fixture.path, {
+      auth: "none", storage: { path: join(fixture.path, "state.db") },
+      sources: { host: await tokenFile(fixture.path, "source", token) },
+      checks: { volume: { kind: "reported", source: "host", collector: "filesystem",
+        name: "Archive & logs", interval: "1m", report_within: "5m" } },
+    });
+    await checkServer(config, async address => {
+      const route = "/resources?resource=volume&window=1h";
+      using ui = createDomHarness("resources", address + route);
+      const at = Date.now() - 5000;
+      const response = await postResults(address, token, {
+        source: "host", check: "volume", observed_at_ms: at, collector: "filesystem", run_id: "first",
+        outcome: "healthy", reason: "measured",
+        evidence: { read_only: true, total_bytes: 4096, available_bytes: 1024, total_inodes: 100, available_inodes: 0 },
+      });
+      expect(response.status, response.body).toBe(204);
+      const page = await request(address, route);
+      expect(page.status, page.body).toBe(200);
+      expect((await request(address, "/resources?resource=unknown")).status).toBe(404);
+      expect((await request(address, "/resources?resource=volume&window=1y")).status).toBe(400);
+      const summary: unknown = JSON.parse((await request(address, statusPath)).body);
+      if (!isStatus(summary)) throw new Error("unexpected resource status");
+      expect(summary.resources).toMatchObject({ total: 1, current: 1, least_free_percent: 25 });
+      ui.main.innerHTML = mainContent(page.body);
+      expect(ui.get('[data-focus="open:volume"]').textContent).toBe("Archive & logs");
+      const link = () => ui.get('[data-focus="window:7d"]');
+      const links = () => ["resource-sources", "window:1h", "window:24h", "window:7d"].map(key =>
+        ui.get(`[data-focus="${key}"]`).textContent);
+      const serverLinks = links();
+      expect(ui.get('[data-focus="resource-history"]').textContent).toContain("1 / 60");
+      expect(ui.get('[data-focus="resource-list"]').textContent).toContain("1024 bytes");
+      const requestPaths: string[] = [];
+      link().focus();
+      ui.start(async (path, options) => {
+        requestPaths.push(path);
+        return fetch(new URL(path, address), options);
+      });
+      await waitUntil(() => ui.live.textContent.includes("Live"), "resource hydration");
+      expect(requestPaths).toEqual(["/api/v1/resources", "/api/v1/resources/volume?window=1h"]);
+      expect(document.activeElement).toBe(link());
+      expect(links()).toEqual(serverLinks);
+      expect(ui.get(".resource-plot").textContent).toContain("1 / 60");
+      expect(ui.get(".resource-space").textContent).toContain("25%");
+      expect(ui.get(".resource-space").textContent).toContain("0%");
+      expect(ui.get('[data-field="read_only"]').textContent).toContain("Yes");
+      expect(ui.get("#resource-reading").textContent).toContain("1024 bytes");
+    });
+  });
+
+  it("preserves selected policy evidence through first refresh after a tied failure revokes a success", async () => {
+    await using fixture = await temporaryDirectory();
+    const token = "ab".repeat(32);
+    const config = await writeConfig(fixture.path, {
+      auth: "none", storage: { path: join(fixture.path, "state.db") },
+      sources: { host: await tokenFile(fixture.path, "source", token) },
+      alert_policies: { daily: { success_within: "26h" } },
+      checks: { backup: { kind: "reported", source: "host", report_within: "3m", alert_policy: "daily" } },
+    });
+    await checkServer(config, async address => {
+      window.happyDOM.setURL(address);
+      const timing = async () => {
+        const response = await request(address, "/api/v1/checks/backup");
+        expect(response.status).toBe(200);
+        const detail: unknown = JSON.parse(response.body);
+        if (!isDetail(detail) || !detail.job_timing) throw new Error("missing backup timing");
+        return detail.job_timing;
+      };
+      const registered = await timing();
+      const observed_at_ms = Date.now() - 1000;
+      const report = { source: "host", check: "backup", observed_at_ms };
+      for (const outcome of ["success", "failure"]) {
+        const res = await postResults(address, token, { ...report, outcome, run_id: outcome });
+        expect(res.status, res.body).toBe(204);
+        expect((await timing()).last_success_at_ms).toBe(outcome === "success" ? observed_at_ms : null);
+      }
+      expect((await timing()).success_due_at_ms).toBe(registered.success_due_at_ms);
+
+      const history = await request(address, "/api/v1/checks/backup/history");
+      const success = JSON.parse(history.body).samples.find(
+        (sample: { result: { run_id: string } | null }) => sample.result?.run_id === "success",
+      );
+      const route = "/checks?check=backup";
+      const html = mainContent((await request(address, route)).body);
+      for (const [selector, text] of [
+        ['[data-field="Last success"]', "No qualifying success"],
+        ['[data-owner="trend:backup:' + success.id + '"] dd', "Reported success"],
+      ] as const) {
+        using ui = createDomHarness("checks", address + route);
+        ui.main.innerHTML = html;
+        const before = ui.get(selector);
+        expect(before.textContent).toBe(text);
+        const link = () => ui.get('[data-focus="policy-link"]');
+        link().focus();
+        const selected = document.getSelection();
+        if (!selected) throw new Error("missing policy selection");
+        selected.selectAllChildren(before);
+        ui.start((path, options) => fetch(new URL(path, address), options));
+        await waitUntil(() => ui.live.textContent.includes("Live"), "policy hydration");
+        expect(document.activeElement).toBe(link());
+        expect(before.isConnected).toBe(false);
+        expect(selected.toString()).toBe(text);
+        expect(selected.anchorNode).toBe(ui.get(selector));
+      }
+    });
+  });
+
+  it("matches elapsed availability in the public API, server rendering and live detail", async () => {
+    await using fixture = await temporaryDirectory();
+    const dbPath = join(fixture.path, "state.db");
+    const config = await writeConfig(fixture.path, {
+      auth: "none", startup_grace: "1h", storage: { path: dbPath }, checks: { api: { address: "127.0.0.1:1" } },
+    });
+    await checkServer(config, async address => {
+      using db = openServerDatabase(dbPath);
+      const now = Date.now();
+      const hour = 3_600_000;
+      // both renderers must round the 6.25% tie in the longer windows the same way.
+      db.run("INSERT INTO probe_intervals VALUES ('api',?,?,0)", [now - 145 * hour, now - 26 * hour]);
+      db.run("INSERT INTO probe_intervals VALUES ('api',?1,?2,1),('api',?2,?3,0)", [
+        now - 10 * hour, now - 2 * hour, now - hour,
+      ]);
+      using ui = createDomHarness("checks", address + "/checks?check=api");
+      const api = await request(address, "/api/v1/checks/api");
+      const detail: unknown = JSON.parse(api.body);
+      validate(spec.components.schemas.CheckDetail, detail);
+      if (!isDetail(detail)) throw new Error("unexpected probe detail");
+      expect(detail.availability?.windows[0]).toEqual({
+        days: 1, up_ms: 8 * hour, down_ms: hour, unknown_ms: 15 * hour, uptime_percent: 800 / 9,
+      });
+      ui.main.innerHTML = mainContent((await request(address, "/checks?check=api")).body);
+      const rows = () => Array.from(ui.main.querySelectorAll("[data-availability] > div"), row =>
+        Array.from(row.children, cell => cell.textContent));
+      const initial = rows();
+      expect(initial).toHaveLength(3);
+      expect(initial[0]).toEqual(["24 hours", "88.9% uptime", "8h up · 1h down", "9h covered · 15h unknown"]);
+      expect(initial[1]![1]).toBe("6.3% uptime");
+      const live = ui.start(async path => {
+        const res = await request(address, path);
+        return new Response(res.body, { status: res.status, headers: { "content-type": "application/json" } });
+      });
+      await live.refresh();
+      expect(ui.live.textContent).toContain("Live");
+      expect(rows()).toEqual(initial);
+    });
+  });
+
   it.each(["jobs", "mixed"])("budgets a live refresh for 23 probes, 23 reported checks (%s) and six agents", async workload => {
     await using fixture = await temporaryDirectory();
     const dbPath = join(fixture.path, "state.db");
@@ -97,6 +246,9 @@ describe("Live dashboard integration", () => {
       const summary: StatusSnapshot = JSON.parse(status.body);
       validate(spec.components.schemas.StatusSummary, summary);
       expect(summary.checks).toHaveLength(46);
+      expect(summary.resources).toEqual(workload === "jobs" ? undefined : {
+        total: 4, current: 0, highest_load_1m: null, least_free_percent: null, largest_cgroup_bytes: null,
+      });
       expect(summary.agents).toEqual(full.agents);
       expect(summary.agents.filter(agent => agent.online)).toHaveLength(6);
       expect(summary.checks).toEqual(full.checks.map(({ latest, ...check }) => {
@@ -167,7 +319,7 @@ describe("Live dashboard integration", () => {
       ui.main.querySelectorAll("button")[1]!.click();
       expect(cells().map(row => row[1])).toEqual(workload === "jobs" ? ["failure", "failure"] : ["unavailable", "unhealthy"]);
     });
-  });
+  }, testTimeoutMs);
 
   it.each(["admin", "none"])("matches SSR and live monitor visibility with %s auth", async auth => {
     await using fixture = await temporaryDirectory();
@@ -220,5 +372,5 @@ describe("Live dashboard integration", () => {
         expect(ui.main.querySelector('[data-check-id="probe"]')).not.toBeNull();
       }
     });
-  });
+  }, testTimeoutMs);
 });
