@@ -187,7 +187,8 @@ tr:has([aria-current]),
   @apply phone:w-[46%] phone:bg-size-[350px_auto];
 }
 nav a {
-  @apply -mb-px flex items-center py-[.82rem] text-[.96rem] font-medium text-muted;
+  @apply -mb-px flex items-center py-[.82rem] text-[.96rem] text-muted;
+  font-weight: 500;
   border-bottom: 2px solid transparent;
   @apply phone:py-[.7rem] phone:text-[clamp(.75rem,3.53vw,.875rem)];
 }

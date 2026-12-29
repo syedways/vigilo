@@ -16,7 +16,7 @@
   @apply max-w-full gap-[.15rem] rounded-lg bg-subtle p-0.75 phone:flex-auto phone:justify-between phone:gap-0;
   button {
     @apply min-h-8 rounded-md border-transparent bg-transparent px-2 py-1 text-muted wrap-normal;
-    @apply hover:border-transparent hover:text-brand hover:underline phone:min-h-9.5 phone:flex-auto phone:px-1.5 phone:text-small;
+    @apply hover:text-brand hover:underline phone:min-h-9.5 phone:flex-auto phone:px-1.5 phone:text-small;
   }
   button[aria-pressed="true"] {
     @apply border-line bg-panel text-brand;
