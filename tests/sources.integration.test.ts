@@ -45,7 +45,7 @@ it("authorizes entire batches and exposes original evidence through sources, che
     expect(await post({ ...result, stderr: "unexpected" })).toBe(400);
     expect(await post("x".repeat(65536))).toBe(413);
     const pending = await read("/checks/backup");
-    expect(pending).toMatchObject({ source: "storage", report_within_ms: 8 * 3600000,
+    expect(pending).toMatchObject({ source: "storage", availability: null, report_within_ms: 8 * 3600000,
       success_within_ms: null, latest: null, failure_threshold: 1, recovery_threshold: 1 });
     expect(isDetail(pending)).toBe(true);
     const fallback = (await request(address, "/checks?check=backup", admin)).body;
@@ -531,7 +531,7 @@ it("uses the same job and collector evidence variants for ingestion, monitoring 
           outcome, status_code: null, result, detail: fields.outcome === "success" ? null : "run " + result.run_id,
           reason: outcome !== "down" ? null : check === "job" ? "job_failed" : "local_" + fields.outcome,
         };
-        const detail = { kind: "reported", id: check, name: check, latest: sample, group: null, link: null, stale: false,
+        const detail = { kind: "reported", availability: null, id: check, name: check, latest: sample, group: null, link: null, stale: false,
           source: "host", report_within_ms: 120000, success_within_ms: null, failure_threshold: 3,
           guest: null, recovery_threshold: 2, reminder_interval_ms: null, depends_on: [],
           timeout_ms: 0, interval_ms: 60000, follow_redirects: null, expected_status: null };

@@ -49,6 +49,36 @@ ASCII order, even before first contact. An unconfigured list is empty.
 For one machine, [get the agent](api.ref:api:getAgent) and compare
 `last_contact_ms` with the last report from its source.
 
+## Elapsed availability
+
+Read `availability` on [check details](api.ref:api:getCheck). HTTP and TCP
+probes return `captured_at_ms` and three `windows`, in order of increasing
+`days` (1, 7 and 30). Each rolling window ends at the same capture time.
+A day is exactly 24 hours. Reported checks return `null` for `availability`.
+Use their reporting and success deadlines instead.
+
+Each window divides elapsed time into `up_ms`, `down_ms` and `unknown_ms`.
+Coverage is `up_ms + down_ms`. Vigilo returns `uptime_percent` as
+`100 × up_ms / (up_ms + down_ms)`, or `null` without coverage. For example,
+eight hours up, one hour down and one hour unknown in ten hours of monitoring
+give 88.9% uptime, even if 96 of 100 samples passed. Any earlier unmonitored
+time in the window is also unknown.
+
+- A result applies from the probe start until the next result or its freshness
+  deadline, whichever comes first. The deadline uses twice the interval plus
+  the timeout in force when the probe ran. The last saved result wins a tie.
+- A result from before a window contributes only its overlap. Gaps, the wait
+  for the first result and periods without monitoring count as unknown.
+  A skipped result ends coverage. Silencing notifications leaves coverage intact.
+- A clean stop ends coverage. If Vigilo cannot save the cutoff during
+  shutdown, it exits with an error. After a crash or a failed cutoff write,
+  the last result expires at its original deadline or the next startup,
+  whichever comes first. Restarting with changed settings never extends a
+  previous result.
+- Coverage starts with the first probe recorded after upgrading. Older raw
+  samples lack historical freshness settings. Loading or filtering sample
+  pages has no effect on the windows.
+
 ## Trace an incident
 
 1. For a check such as `homepage`, [get the check](api.ref:api:getCheck).

@@ -113,6 +113,7 @@ struct Evaluation { evidence: IncidentEvidence, phase: NextPhase }
 pub struct Observation {
   pub check_name: string,
   pub sample: Sample,
+  pub probe_valid_until_ms: Option<int64>,
   pub policy: IncidentPolicy,
   pub silenced_by: Option<string>,
   pub dispatch: DispatchPlan,
@@ -256,6 +257,16 @@ pub fn record_observation(
   let mut tx = db.BeginTx(ctx, None)?
   defer tx.Rollback()
   insert_sample(tx, ctx, obs.check_name, obs.sample)?
+  if let Some(until) = obs.probe_valid_until_ms {
+    record_interval(
+      tx,
+      ctx,
+      obs.check_name,
+      obs.sample.checked_at_ms,
+      until,
+      obs.sample.outcome,
+    )?
+  }
   let current = read_check_incident_state(tx, ctx, obs.check_name)?
   let suppressed_by = active_dependency_failure(tx, ctx, obs.policy.depends_on)?
   let write = IncidentWrite { obs: &obs, suppressed_by }
@@ -329,6 +340,7 @@ fn refresh_reminder(
     policy: job.policy,
     dispatch: job.dispatch,
     silenced_by: job.silenced_by,
+    probe_valid_until_ms: None,
   }
   let suppressed_by = if due { (job.dependency)()? } else { None }
   let write = IncidentWrite { obs: &obs, suppressed_by }

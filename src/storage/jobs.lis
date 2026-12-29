@@ -260,6 +260,8 @@ pub fn register_checks(
 ) -> Result<(), error> {
   let mut tx = db.BeginTx(ctx, None)?
   defer tx.Rollback()
+  // every startup ends the previous monitoring period, including removed checks.
+  close_intervals(tx, ctx, now)?
   for (id, owner) in owners {
     let inserted = tx.ExecContext(
       ctx,
@@ -891,6 +893,7 @@ fn evaluate_deadlines(
       policy: job.policy,
       dispatch: job.dispatch,
       silenced_by: job.silenced_by,
+      probe_valid_until_ms: None,
     }
     let write = IncidentWrite { obs: &obs, suppressed_by }
     let outcome = write.apply(tx, ctx, current)?
@@ -911,6 +914,7 @@ fn evaluate_deadlines(
       policy: IncidentPolicy { failure_threshold: 1, ..job.policy },
       dispatch: job.dispatch,
       silenced_by: job.silenced_by,
+      probe_valid_until_ms: None,
     }
     let write = IncidentWrite { obs: &obs, suppressed_by }
     let outcome = write.apply(tx, ctx, current)?

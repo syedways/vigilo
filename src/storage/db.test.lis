@@ -77,7 +77,9 @@ fn version_seven_gains_a_single_durable_monitor_row() -> Result<(), error> {
   let mut db = connection
   defer cleanup()
   let ctx = context.Background()
-  let _ = db.Exec("DROP TABLE monitor_write; PRAGMA user_version = 7")?
+  let _ = db.Exec(
+    "DROP TABLE probe_intervals; DROP TABLE monitor_write; PRAGMA user_version = 7",
+  )?
   migrate(db)?
   let _ = sample_monitor(db, ctx, 20000, 5000)?
   migrate(db)?
@@ -123,7 +125,7 @@ fn disk_database_configures_every_connection() -> Result<(), error> {
       ("foreign_keys", 1),
       ("busy_timeout", 5000),
       ("wal_autocheckpoint", 1000),
-      ("user_version", 9),
+      ("user_version", 10),
     ] {
       let mut actual = 0
       db.QueryRow(f"PRAGMA {pragma}").Scan(&actual)?
@@ -489,7 +491,7 @@ fn version_eight_requires_a_reason_before_upgrading_history(
   let mut upgraded = open(path)?
   defer upgraded.Close()
   upgraded.QueryRow("PRAGMA user_version").Scan(&version)?
-  assert version == 9
+  assert version == 10
   let mut indexes = ""
   upgraded
     .QueryRow(
@@ -698,14 +700,23 @@ fn history_retention_hides_the_backlog_and_prunes_oldest_first(
 }
 
 #[test]
-fn local_retention_uses_indexed_keys_without_scanning_job_history() -> Result<(), error> {
+fn retention_uses_indexed_keys_without_scanning_history(
+  t: TestContext,
+) -> Result<(), error> {
   let mut db = memory_database()?
   defer db.Close()
-  let mut rows = db.Query(
-    f"EXPLAIN QUERY PLAN {PRUNE_LOCAL_RUNS}",
-    START_MS,
-    LOCAL_PRUNE_LIMIT,
-  )?
+  check_prune_plan(t, db, PRUNE_LOCAL_RUNS, "reporting_runs", "local_retention")?
+  check_prune_plan(t, db, PRUNE_INTERVALS, "probe_intervals", "probe_expiry")
+}
+
+fn check_prune_plan(
+  t: TestContext,
+  db: mut Ref<sql.DB>,
+  query: string,
+  table: string,
+  index: string,
+) -> Result<(), error> {
+  let mut rows = db.Query(f"EXPLAIN QUERY PLAN {query}", START_MS, 256)?
   defer rows.Close()
   let mut keyed = false
   let mut indexed = false
@@ -715,10 +726,10 @@ fn local_retention_uses_indexed_keys_without_scanning_job_history() -> Result<()
     let mut unused = 0
     let mut detail = ""
     rows.Scan(&id, &parent, &unused, &detail)?
-    assert !detail.contains("SCAN reporting_runs")
+    assert !detail.contains(f"SCAN {table}")
     assert !detail.contains("TEMP B-TREE")
     if detail.contains("USING PRIMARY KEY") { keyed = true }
-    if detail.contains("INDEX local_retention") { indexed = true }
+    if detail.contains(f"INDEX {index}") { indexed = true }
   }
   if let Some(err) = rows.Err() { return Err(err) }
   assert keyed && indexed

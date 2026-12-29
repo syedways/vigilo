@@ -97,6 +97,46 @@ describe("Checks dashboard", () => {
     if (group) expect(ui.get("tbody tr").textContent).toContain("Hosts");
   });
 
+  it("preserves elapsed coverage independently of the sample filter and rejects broken refreshes", async () => {
+    using ui = createDomHarness("checks", "http://localhost/checks?check=db");
+    const check = tcp("db");
+    const availability = structuredClone(policy.availability);
+    let windows: unknown = availability.windows;
+    const live = ui.start(async input => {
+      if (input === statusPath) return status([check]);
+      if (input === "/api/v1/checks/db") return jsonResponse({
+        ...check, ...probeSettings, availability: { ...availability, windows },
+      });
+      return historyPage([timeout(5)]);
+    });
+    await live.refresh();
+    const first = () => ui.get("[data-availability] strong");
+    const settings = ui.get("#settings");
+    settings.focus();
+    expect(first().textContent).toBe("No coverage");
+    windows = availability.windows.map(({ days }) => ({
+      days, up_ms: 9999, down_ms: 1, unknown_ms: days * 86_400_000 - 10000, uptime_percent: 99.99,
+    }));
+    await live.refresh();
+    expect(first().textContent).toBe(">99.9% uptime");
+    expect(ui.get("#settings")).toBe(settings);
+    expect(document.activeElement).toBe(settings);
+    expect(ui.get("svg.avail-svg title").textContent).toContain("0.0% (0 of 1 passed)");
+    ui.get('button[data-focus="failures"]').click();
+    expect(first().textContent).toBe(">99.9% uptime");
+    const reading = first();
+    document.getSelection()!.selectAllChildren(reading);
+    availability.captured_at_ms++;
+    await live.refresh();
+    expect(document.getSelection()?.toString()).toBe(">99.9% uptime");
+    expect(first()).toBe(reading);
+    expect(ui.get("#settings")).toBe(settings);
+    windows = [];
+    await live.refresh();
+    expect(ui.live.textContent).toContain("Disconnected");
+    expect(first().textContent).toBe(">99.9% uptime");
+  });
+
   it.each(["all", "failures"])("keeps %s group and history disclosures independent", async filter => {
     using ui = createDomHarness("checks", "http://localhost/checks?check=group&by=group&history=" + filter);
     const checks = Array.from({ length: 11 }, (_, i) => ({

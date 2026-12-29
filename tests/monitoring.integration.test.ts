@@ -147,6 +147,10 @@ it("reads monitoring data through the published contract across inserts and rest
     using db = openServerDatabase(dbPath);
     const results = db.query("SELECT id FROM check_results");
     await waitUntil(() => results.all().length === 2, "both initial probes", 1_000);
+    const failed = await read("/checks/api");
+    const { captured_at_ms, windows } = failed.availability;
+    expect(windows[0].up_ms).toBe(0);
+    expect(windows[0].down_ms).toBe(captured_at_ms - failed.latest.checked_at_ms);
     db.run("DELETE FROM check_results");
     expect(await read(history)).toEqual({ samples: [], next_cursor: null });
     const pendingChecks = [

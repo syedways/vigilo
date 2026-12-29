@@ -5,8 +5,8 @@ import { join } from "node:path";
 
 import type { CheckInfo, HistoryPage, Sample } from "../web/model";
 import {
-  certificate, checkServer, delayResponse, readinessLine, request, runVigilo, tcpClient, tcpListener, temporaryDirectory,
-  testTimeoutMs, waitFor, waitUntil, writeConfig, writeToml,
+  certificate, checkServer, delayResponse, openServerDatabase, readinessLine, request, runVigilo, tcpClient, tcpListener,
+  temporaryDirectory, testTimeoutMs, waitFor, waitUntil, writeConfig, writeToml,
 } from "./fixtures";
 import { reader, readFrom } from "./openapi";
 
@@ -239,6 +239,43 @@ describe("Server integration", () => {
     }, { timeout: 2 * testTimeoutMs });
   }, 2 * testTimeoutMs);
 
+  it("reports a failed coverage cutoff and closes the interval on restart", async () => {
+    await using fixture = await temporaryDirectory();
+    using target = tcpListener();
+    const path = join(fixture.path, "checks.db");
+    const settings = {
+      auth: "none",
+      storage: { path },
+      checks: { site: { address: `127.0.0.1:${target.port}`, interval: "1h", timeout: "1s" } },
+    };
+    const config = await writeConfig(fixture.path, settings);
+    let start = 0;
+    await checkServer(config, async (address) => {
+      const sample = await latest(address, "site");
+      expect(sample.outcome).toBe("up");
+      start = sample.checked_at_ms;
+      const read = readFrom(address);
+      await waitUntil(async () => (await read("/status")).captured_at_ms > start, "a live coverage interval");
+      using db = openServerDatabase(path);
+      db.run("CREATE TRIGGER reject_cutoff BEFORE UPDATE OF end_ms ON probe_intervals " +
+        "BEGIN SELECT RAISE(ABORT, 'cutoff rejected'); END");
+    }, { shutdownError: /end probe coverage: .*cutoff rejected/ });
+
+    {
+      using db = openServerDatabase(path);
+      expect(db.query("SELECT start_ms, end_ms FROM probe_intervals WHERE check_name='site'").get())
+        .toEqual({ start_ms: start, end_ms: start + 7_201_000 });
+      db.run("DROP TRIGGER reject_cutoff");
+    }
+    const restart = await writeConfig(fixture.path, { ...settings, startup_grace: "1h" });
+    await checkServer(restart, async (address) => {
+      const read = readFrom(address);
+      const { started_at_ms } = await read("/server");
+      const { availability } = await read("/checks/site");
+      expect(availability.windows[0]).toMatchObject({ up_ms: started_at_ms - start, down_ms: 0 });
+    });
+  }, testTimeoutMs);
+
   it("keeps authenticated HTTP check history across a restart", async () => {
     await using fixture = await temporaryDirectory();
     let status = 200;
@@ -304,7 +341,7 @@ describe("Server integration", () => {
     const dbPath = join(fixture.path, "checks.db");
     {
       using database = new Database(dbPath);
-      database.run("PRAGMA user_version = 10");
+      database.run("PRAGMA user_version = 11");
     }
     await chmod(dbPath, 0o600);
     const configPath = await writeConfig(fixture.path, {
@@ -318,7 +355,7 @@ describe("Server integration", () => {
     expect(stdout).not.toMatch(readinessLine);
 
     using database = new Database(dbPath, { readonly: true });
-    expect(database.query("PRAGMA user_version").get()).toEqual({ user_version: 10 });
+    expect(database.query("PRAGMA user_version").get()).toEqual({ user_version: 11 });
     expect(database.query("PRAGMA journal_mode").get()).toEqual({ journal_mode: "delete" });
     expect(database.query("SELECT name FROM sqlite_schema WHERE type = 'table'").all()).toEqual([]);
   }, testTimeoutMs);

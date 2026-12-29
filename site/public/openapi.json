@@ -713,10 +713,129 @@
         ],
         "type": "object"
       },
+      "Availability": {
+        "additionalProperties": false,
+        "description": "Elapsed service availability measured at a single point in time.",
+        "properties": {
+          "captured_at_ms": {
+            "description": "Exclusive end of all three windows, in Unix milliseconds.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "windows": {
+            "description": "The past day, seven days and 30 days, in that order.",
+            "items": {
+              "$ref": "#/components/schemas/AvailabilityWindow"
+            },
+            "maxItems": 3,
+            "minItems": 3,
+            "type": "array"
+          }
+        },
+        "required": [
+          "captured_at_ms",
+          "windows"
+        ],
+        "type": "object"
+      },
+      "AvailabilityWindow": {
+        "additionalProperties": false,
+        "description": "Elapsed time in a rolling window. Up, down and unknown milliseconds sum to the full window.",
+        "properties": {
+          "days": {
+            "description": "Length in 24-hour days.",
+            "enum": [
+              1,
+              7,
+              30
+            ],
+            "type": "integer"
+          },
+          "down_ms": {
+            "description": "Milliseconds covered by failing observations.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "unknown_ms": {
+            "description": "Milliseconds without a fresh result, including unmonitored periods.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "up_ms": {
+            "description": "Milliseconds covered by passing observations.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "uptime_percent": {
+            "anyOf": [
+              {
+                "format": "double",
+                "maximum": 100,
+                "minimum": 0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "100 × up_ms / (up_ms + down_ms), or `null` without known time."
+          }
+        },
+        "required": [
+          "days",
+          "up_ms",
+          "down_ms",
+          "unknown_ms",
+          "uptime_percent"
+        ],
+        "type": "object"
+      },
       "CheckDetail": {
         "additionalProperties": false,
-        "description": "A check's configuration, incident policy and current observation.",
+        "description": "A check's configuration, incident policy, current observation and availability.",
         "properties": {
+          "availability": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Availability"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Elapsed availability for an HTTP or TCP probe. Reported checks return `null`.",
+            "examples": [
+              {
+                "captured_at_ms": 1700000100000,
+                "windows": [
+                  {
+                    "days": 1,
+                    "down_ms": 0,
+                    "unknown_ms": 86400000,
+                    "up_ms": 0,
+                    "uptime_percent": null
+                  },
+                  {
+                    "days": 7,
+                    "down_ms": 0,
+                    "unknown_ms": 604800000,
+                    "up_ms": 0,
+                    "uptime_percent": null
+                  },
+                  {
+                    "days": 30,
+                    "down_ms": 0,
+                    "unknown_ms": 2592000000,
+                    "up_ms": 0,
+                    "uptime_percent": null
+                  }
+                ]
+              }
+            ]
+          },
           "depends_on": {
             "description": "Sorted IDs of upstream checks whose firing incidents suppress notifications for this check.",
             "examples": [
@@ -952,6 +1071,7 @@
           }
         },
         "required": [
+          "availability",
           "guest",
           "id",
           "name",
@@ -4964,7 +5084,7 @@
     },
     "/api/v1/checks/{id}": {
       "get": {
-        "description": "See the check settings and current observation. Vigilo keeps the target URL or address private.\n\nFor probes, `latest` is the newest retained sample. For reported checks, it can remain available after history expires or show a missed deadline despite newer deliveries. If the ID doesn’t match a configured check, Vigilo returns `404`.",
+        "description": "See the check settings and current observation. Vigilo keeps the target URL or address private.\n\nFor probes, `latest` is the newest retained sample and `availability` measures elapsed uptime over known monitored time in the past 24 hours, seven days and 30 days. For reported checks, `latest` can remain available after history expires or show a missed deadline despite newer deliveries. If the ID doesn’t match a configured check, Vigilo returns `404`.",
         "operationId": "getCheck",
         "parameters": [
           {
@@ -4984,6 +5104,32 @@
             "content": {
               "application/json": {
                 "example": {
+                  "availability": {
+                    "captured_at_ms": 1700000100000,
+                    "windows": [
+                      {
+                        "days": 1,
+                        "down_ms": 0,
+                        "unknown_ms": 86400000,
+                        "up_ms": 0,
+                        "uptime_percent": null
+                      },
+                      {
+                        "days": 7,
+                        "down_ms": 0,
+                        "unknown_ms": 604800000,
+                        "up_ms": 0,
+                        "uptime_percent": null
+                      },
+                      {
+                        "days": 30,
+                        "down_ms": 0,
+                        "unknown_ms": 2592000000,
+                        "up_ms": 0,
+                        "uptime_percent": null
+                      }
+                    ]
+                  },
                   "depends_on": [],
                   "expected_status": null,
                   "failure_threshold": 3,
@@ -5009,7 +5155,7 @@
                 }
               }
             },
-            "description": "Check settings and latest result."
+            "description": "Check settings, latest result and elapsed availability."
           },
           "400": {
             "$ref": "#/components/responses/invalid_request"

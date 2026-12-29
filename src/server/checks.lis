@@ -205,6 +205,7 @@ impl CheckRunner {
       let obs = storage.Observation {
         check_name: name,
         sample,
+        probe_valid_until_ms: Some(probe_deadline(check, sample.checked_at_ms).UnixMilli()),
         policy,
         silenced_by,
         dispatch,

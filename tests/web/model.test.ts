@@ -61,6 +61,32 @@ describe("Monitoring responses", () => {
   const snapshot = { captured_at_ms: 10, server, checks: [tcp], agents: [] } satisfies StatusSnapshot;
   const history = (item: unknown) => historyFor("db")({ samples: [item], next_cursor: null });
 
+  it("requires ordered, nested availability windows with matching time totals and uptime", () => {
+    const day = 86_400_000;
+    const windows = policy.availability.windows.map(({ days }) => ({
+      days, up_ms: 8, down_ms: 1, unknown_ms: days * day - 9, uptime_percent: 800 / 9,
+    }));
+    const valid = (rows: unknown, captured_at_ms = 0) =>
+      isDetail({ ...tcp, availability: { captured_at_ms, windows: rows } });
+    expect(valid(windows)).toBe(true);
+    expect(valid(windows, Number.NaN)).toBe(false);
+    expect(isDetail({ ...tcp, availability: null })).toBe(false);
+    expect(isDetail({ ...tcp, ...reportedPolicy, kind: "reported", timeout_ms: 0, latest: null,
+      availability: tcp.availability })).toBe(false);
+    for (const rows of [null, [], windows.slice(1), windows.toReversed(), [...windows, null]]) {
+      expect(valid(rows)).toBe(false);
+    }
+    for (const patch of [
+      { up_ms: 0 }, { down_ms: -1 }, { unknown_ms: day }, { uptime_percent: 88.9 }, { uptime_percent: null },
+      { up_ms: 0, down_ms: 0, unknown_ms: 7 * day, uptime_percent: 0 },
+      { up_ms: 9, down_ms: 0, uptime_percent: 100 },
+      { up_ms: 7, down_ms: 2, uptime_percent: 700 / 9 },
+      { up_ms: 7 * day - 1, down_ms: 1, unknown_ms: 0, uptime_percent: 100 * (7 * day - 1) / (7 * day) },
+    ]) {
+      expect(valid([windows[0], { ...windows[1], ...patch }, windows[2]]), JSON.stringify(patch)).toBe(false);
+    }
+  });
+
   it("validates thresholds, dependencies and the bounds on probe times and statuses", () => {
     expect(history(sample)).toBe(true);
     expect(history({ ...sample, duration_ms: -1 })).toBe(false);

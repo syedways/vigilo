@@ -104,7 +104,7 @@ pub fn run_with_reload(
             states: |_, _| Ok(Map.new()),
           },
         )
-        return serve_http(ctx, listener, handler, scheme)
+        return serve_http(ctx, listener, handler, scheme, None)
       },
       Err(err) => return Err(err).wrap_err("inspect server database"),
     }
@@ -172,9 +172,25 @@ pub fn run_with_reload(
   }
   let (checks_ctx, stop_checks) = context.WithCancel(ctx)
   let mut probe_workers = sync.WaitGroup { .. }
-  defer {
+  let mut cutoff = None
+  // route every exit below through finish so a failed cutoff reaches the caller.
+  let finish = |result: Result<(), error>| -> Result<(), error> {
+    let stopped = cutoff.unwrap_or_else(|| time.Now().UnixMilli())
     stop_checks()
     probe_workers.Wait()
+    let (close_ctx, cancel) = context.WithTimeout(
+      context.Background(),
+      5 * time.Second,
+    )
+    defer cancel()
+    let closed = storage
+      .end_monitoring(db, close_ctx, stopped)
+      .wrap_err("end probe coverage")
+    if let (Err(primary), Err(cleanup)) = (result, closed) {
+      return Err(fmt.Errorf("%w\n%w", primary, cleanup))
+    }
+    result?
+    closed
   }
   let max_concurrent = if settings.max_concurrent_probes > 0 {
     settings.max_concurrent_probes
@@ -234,7 +250,9 @@ pub fn run_with_reload(
         Ok(())
       },
     }
-    reports.evaluate(check_ids, started_at.UnixMilli())?
+    if let Err(err) = reports.evaluate(check_ids, started_at.UnixMilli()) {
+      return finish(Err(err))
+    }
     handler.reports = Some(reports)
     probe_workers.Go(|| reports.watch())
   }
@@ -275,7 +293,17 @@ pub fn run_with_reload(
       Agents { names, registrations: settings.agents, record, contacts },
     )
   }
-  serve_http(ctx, listener, handler, scheme)
+  // cancellation stops probe workers before in-flight HTTP responses drain.
+  let result = serve_http(
+    ctx,
+    listener,
+    handler,
+    scheme,
+    Some(|| {
+      cutoff = Some(time.Now().UnixMilli())
+    }),
+  )
+  finish(result)
 }
 
 fn start_reload_watcher(ctx: context.Context, reload: fn()) {
@@ -351,8 +379,9 @@ fn reload_access(
 fn serve_http(
   ctx: context.Context,
   listener: net.Listener,
-  handler: Handler,
+  handler: http.Handler,
   scheme: string,
+  before_drain: Option<fn()>,
 ) -> Result<(), error> {
   let Some(address) = listener.Addr() else {
     return Err(errors.New("listener has no address"))
@@ -382,6 +411,7 @@ fn serve_http(
         "unexpected value on context cancellation channel",
       )),
       None => {
+        if let Some(stopping) = before_drain { stopping() }
         let (shutdown_ctx, cancel) = context.WithTimeout(
           context.Background(),
           5 * time.Second,
