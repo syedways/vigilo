@@ -35,9 +35,17 @@ export function reader(authorization: string) {
     if (!operation) throw new Error(`undocumented route: ${path}`);
     if (status === 200) {
       const params = operation.pattern.exec(url.pathname)?.groups;
+      for (const name of url.searchParams.keys()) {
+        const documented = operation.get.parameters.some(field => field.in === "query" && field.name === name);
+        expect(documented, "undocumented query parameter " + name + " on " + operation.path).toBe(true);
+      }
       for (const field of operation.get.parameters) {
         const value = field.in === "path" ? params?.[field.name] : url.searchParams.get(field.name);
-        if (value !== null) validate(field.schema, field.schema.type === "integer" ? Number(value) : value);
+        if (value == null) {
+          if ("required" in field && field.required) throw new Error("missing required parameter " + field.name);
+          continue;
+        }
+        validate(field.schema, field.schema.type === "integer" ? Number(value) : value);
       }
     }
     const res = await request(address, path, { headers, method });
