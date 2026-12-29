@@ -1,5 +1,6 @@
 import "go:context"
 import "go:database/sql"
+import "go:encoding/json"
 import "go:errors"
 
 pub const INCIDENTS_LIMIT = 100
@@ -529,19 +530,41 @@ impl IncidentWrite {
   }
 }
 
+// a damaged dependency cannot suppress observations for other checks
+const ACTIVE_DEPENDENCY = "state = 'firing' AND incident_id IS NOT NULL"
+
 fn active_dependency_failure(
   tx: mut Ref<sql.Tx>,
   ctx: context.Context,
   depends_on: Slice<string>,
 ) -> Result<Option<string>, error> {
-  // a damaged dependency cannot suppress observations for other checks
-  let query = "SELECT check_name FROM check_incident_state
-    WHERE check_name = ? AND state = 'firing' AND incident_id IS NOT NULL"
-  for dep in depends_on {
+  let mut start = 0
+  while start < depends_on.length() {
+    // direct lookups keep early failures cheap and beat a join for short tails.
+    let (query, arg, next) = if start < 4 || depends_on.length() - start < 4 {
+      (
+        f"SELECT check_name FROM check_incident_state
+          WHERE check_name = ? AND {ACTIVE_DEPENDENCY}",
+        depends_on[start],
+        start + 1,
+      )
+    } else {
+      // ordering scans the whole batch. stop at the first 16 names before taking larger batches.
+      let limit = if start < 16 { 16 } else { start + 64 }
+      let end = min(limit, depends_on.length())
+      (
+        f"SELECT check_name FROM json_each(?) AS deps
+          JOIN check_incident_state ON check_name = deps.value
+          WHERE {ACTIVE_DEPENDENCY}
+          ORDER BY deps.key LIMIT 1",
+        json.Marshal(depends_on[start..end])? as string,
+        end,
+      )
+    }
     let mut name = ""
-    match tx.QueryRowContext(ctx, query, dep).Scan(&name) {
+    match tx.QueryRowContext(ctx, query, arg).Scan(&name) {
       Ok(()) => return Ok(Some(name)),
-      Err(e) if errors.Is(e, sql.ErrNoRows) => continue,
+      Err(e) if errors.Is(e, sql.ErrNoRows) => start = next,
       Err(e) => return Err(e),
     }
   }
