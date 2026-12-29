@@ -1,6 +1,7 @@
 /** @jsxRuntime classic */
 /** @jsx h */
 import { type Child, h } from "./dom";
+export { rowToggle } from "./disclosure";
 
 export function viewParams(doc: Document) {
   return new URLSearchParams(doc.defaultView?.location.search);
@@ -15,6 +16,18 @@ export function setFilter(doc: Document, key: string, value: string) {
   win.history.replaceState(win.history.state, "", url);
 }
 
+// A check's source stays selectable when its latest observation changes.
+// Incidents restore focus by ID instead of the check's data-focus key.
+export function sourceLink(source: string, id?: string) {
+  if (source === "server") return id ? "Vigilo server" : <span data-version="">Vigilo server</span>;
+  const focus = id ? { id } : { "data-focus": "source", "data-version": "" };
+  return (
+    <a {...focus} href={"/sources?q=" + encodeURIComponent(source)}>
+      {source}
+    </a>
+  );
+}
+
 export function statusFilter<T extends string>(params: URLSearchParams, options: readonly T[]): T | "all" {
   return options.find((key) => key === params.get("status")) ?? "all";
 }
@@ -24,18 +37,16 @@ export function limitList(
   list: Element,
   expanded: Set<string>,
   key: string,
+  keepVisible: ReadonlySet<string>,
   newestLast = false,
-  keepVisible?: ReadonlySet<string>,
+  visibilityChanged?: () => void,
 ) {
   if (list.children.length <= 10) return;
   function extraRows() {
     const rows = Array.from(list.children);
     return newestLast ? rows.slice(0, -10) : rows.slice(10);
   }
-  if (
-    keepVisible &&
-    extraRows().some((item) => Array.from(item.querySelectorAll("[id]")).some((node) => keepVisible.has(node.id)))
-  )
+  if (keepVisible.size && extraRows().some((item) => keepVisible.has(item.getAttribute("data-owner") ?? "")))
     expanded.add(key);
   const button = (
     <button type="button" class="show-more" id={"more-" + encodeURIComponent(key)} data-focus={"more:" + key} />
@@ -67,6 +78,7 @@ export function limitList(
       expanded.delete(key);
     } else expanded.add(key);
     update();
+    visibilityChanged?.();
   });
   update();
   return update;
@@ -96,7 +108,7 @@ export function ToggleGroup<T extends string>(props: {
     </button>
   ));
   return (
-    <div class="filter-group" role="group" aria-label={props.label}>
+    <div class="filter-group flow" role="group" aria-label={props.label}>
       {buttons}
     </div>
   );
@@ -106,17 +118,21 @@ export function DataTable({
   columns,
   children,
   labelledBy,
+  records = true,
 }: {
   columns: string[];
   children?: Child;
   labelledBy?: string;
+  records?: boolean;
 }) {
   return (
-    <table aria-labelledby={labelledBy}>
+    <table class={records ? "records" : undefined} aria-labelledby={labelledBy}>
       <thead>
         <tr>
           {columns.map((title) => (
-            <th scope="col">{title}</th>
+            <th scope="col" data-label={title}>
+              {title}
+            </th>
           ))}
         </tr>
       </thead>

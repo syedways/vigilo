@@ -84,7 +84,7 @@ export function isSources(value: unknown): value is { sources: Source[] } {
 }
 
 export type SourceFilter = "all" | "failures" | "missing" | "stale";
-function matches(check: ExpectedCheck, filter: SourceFilter) {
+export function matches(check: ExpectedCheck, filter: SourceFilter) {
   if (filter === "all") return true;
   if (filter !== "failures") return check[filter];
   const outcome = check.latest?.outcome;

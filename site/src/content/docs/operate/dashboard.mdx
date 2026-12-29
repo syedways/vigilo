@@ -80,10 +80,18 @@ time alongside uptime. For a probe you just added, 100% uptime may cover
 only a few seconds. The dashboard rounds durations down. Use
 [check details](api.ref:api:getCheck) for exact milliseconds.
 
-**Sample pass rate** is the percentage of loaded results that passed,
-excluding skipped runs. Use **Show older results** to extend the history
-up to 500 samples. Loading more results can change the pass rate without
-changing [elapsed availability](/reference/monitoring-api/#elapsed-availability).
+**Sample pass rate** shows the percentage of results that passed. The
+charts start with **All loaded results**. To focus on recent activity,
+choose the last 15, 30, 60 or 90 results received by the server. Vigilo
+excludes skipped results after it picks that window. The **Latest results**
+menu above the check list changes only the list.
+
+Expand a row in **History** to see exact timestamps and any fields hidden
+on smaller screens. Use **Show older results** to load up to 500 samples.
+Check the timestamps for gaps. A high pass rate alone can’t tell you how
+long a site was available.
+Loading more results can change the pass rate without changing
+[elapsed availability](/reference/monitoring-api/#elapsed-availability).
 
 If enough results arrive during a pause to fill a new page, the dashboard
 starts again at the latest page. Select **Show older results** to continue

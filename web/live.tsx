@@ -1,5 +1,6 @@
 /** @jsxRuntime classic */
 /** @jsx h */
+import { bindTheme, pageTitle } from "./shell";
 import { followRow } from "./selection";
 import { localTime, relativeTime } from "./time";
 import { h } from "./dom";
@@ -15,7 +16,8 @@ import {
   selectStatusMessage,
 } from "./connection";
 
-type BeforeCommit = (signal: AbortSignal) => Promise<void> | undefined;
+export type Loader = (signal: AbortSignal) => Load;
+export type BeforeCommit = (signal: AbortSignal) => Promise<void> | undefined;
 
 // a press on a server-rendered link can start before the module loads.
 export function startAfterPress(start: () => void) {
@@ -33,7 +35,13 @@ export function startAfterPress(start: () => void) {
 
 interface LiveView {
   popstate?(): void;
-  update(load: Load, signal: AbortSignal, beforeCommit: BeforeCommit): Promise<void>;
+  update(
+    load: Load,
+    signal: AbortSignal,
+    beforeCommit: BeforeCommit,
+    background: () => Loader | undefined,
+  ): Promise<void | "partial">;
+  suspend?(): void;
   unauthorized(): void;
   tick?(state: ConnectionState, nowMs: number, refreshing: boolean): void;
 }
@@ -68,8 +76,10 @@ export function startLive(doc: Document, fetchFn: FetchPage, view: LiveView) {
       onClick={() => {
         paused = !paused;
         if (!paused) void poll(true);
-        else if (waiting) clearTimeout(timer);
-        else cancel();
+        else if (waiting) {
+          clearTimeout(timer);
+          view.suspend?.();
+        } else cancel();
         syncStatusUi();
       }}>
       Pause
@@ -91,6 +101,7 @@ export function startLive(doc: Document, fetchFn: FetchPage, view: LiveView) {
   const lifecycle = new AbortController();
   const { signal: lifetime } = lifecycle;
 
+  bindTheme(doc, lifetime);
   const syncStatusUi = () => {
     const nowMs = Date.now();
     // the wall clock can go backwards, and the monotonic clock can pause during sleep.
@@ -98,7 +109,12 @@ export function startLive(doc: Document, fetchFn: FetchPage, view: LiveView) {
     const eff = deriveConnectionState(conn, paused, ageMs);
     if (held && eff === "live") return;
     view.tick?.(eff, nowMs, refreshing);
-    const { label, tone, banner } = selectStatusMessage(eff, failures);
+    liveHost.dataset.state = eff;
+    const { label, tone, banner: messageText } = selectStatusMessage(eff, failures);
+    const banner =
+      eff === "disconnected" && lastOkMs === undefined
+        ? `Couldn’t load current monitoring data (retry #${failures}). Select Refresh to try again.`
+        : messageText;
     const show = lastOkMs !== undefined && conn !== "unauthorized";
     freshness.toggleAttribute("hidden", !show);
     if (show) {
@@ -127,7 +143,8 @@ export function startLive(doc: Document, fetchFn: FetchPage, view: LiveView) {
   const hidden = () => doc.visibilityState === "hidden";
   const inactive = () => lifetime.aborted || hidden() || conn === "unauthorized";
 
-  function cancel() {
+  function cancel(suspend = true) {
+    if (suspend) view.suspend?.();
     waiting = false;
     refreshing = false;
     inflight?.abort();
@@ -137,6 +154,8 @@ export function startLive(doc: Document, fetchFn: FetchPage, view: LiveView) {
   function stopUnauthorized() {
     cancel();
     endPress();
+    pageTitle(doc, "");
+    pillEl.removeAttribute("title");
     conn = "unauthorized";
     failures = 0;
     view.unauthorized();
@@ -181,14 +200,23 @@ export function startLive(doc: Document, fetchFn: FetchPage, view: LiveView) {
 
   async function poll(force = false) {
     if (inactive() || (!force && paused)) return;
-    cancel();
+    cancel(false);
     inflight = new AbortController();
     refreshing = true;
     const { signal } = inflight;
 
+    // A held snapshot may paint after Pause, but only an explicit refresh
+    // started while paused may start new background reads then.
+    const startedPaused = paused;
+    const background = () => (paused && !startedPaused ? undefined : loader);
+    let complete = false;
     try {
-      await view.update(loader(signal), signal, beforeCommit);
-      if (signal.aborted) return;
+      complete = (await view.update(loader(signal), signal, beforeCommit, background)) !== "partial";
+    } catch {
+      if (!signal.aborted) view.suspend?.();
+    }
+    if (signal.aborted) return;
+    if (complete) {
       conn = "live";
       failures = 0;
       lastOkMs = Date.now();
@@ -196,8 +224,7 @@ export function startLive(doc: Document, fetchFn: FetchPage, view: LiveView) {
       ageMs = 0;
       updated.textContent = localTime(lastOkMs);
       pillEl.setAttribute("title", "Updated " + updated.textContent);
-    } catch {
-      if (signal.aborted) return;
+    } else {
       conn = "disconnected";
       failures++;
     }

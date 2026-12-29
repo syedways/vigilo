@@ -1,6 +1,7 @@
 import { type FailureReason, type HistorySample, type Tone, reasonLabel, sampleKey } from "./model";
 
 export const MAX_HISTORY_SAMPLES = 500;
+export const RESULT_WINDOWS = [15, 30, 60, 90] as const;
 
 export function mergeHistorySamples(...pages: (readonly HistorySample[])[]): HistorySample[] {
   const seen = new Set<number | string>();
@@ -28,12 +29,16 @@ export function latencyStats(samples: readonly HistorySample[]) {
   };
 }
 
-export function summarizeSamples(samples: readonly HistorySample[]) {
+export function scoredSamples(samples: readonly HistorySample[]) {
   // history arrives in descending row order, so reverse before the stable timestamp sort
-  const chronological = samples
+  return samples
     .filter((s) => s.outcome !== "skipped")
     .reverse()
     .sort((a, b) => a.checked_at_ms - b.checked_at_ms);
+}
+
+export function summarizeSamples(samples: readonly HistorySample[]) {
+  const chronological = scoredSamples(samples);
   const latest = chronological.at(-1);
   let up = 0;
   let maxMs = 0;

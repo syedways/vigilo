@@ -99,7 +99,7 @@ const table = '<div class="table-scroll"></div>';
 const pages = {
   overview: {
     init: initDashboard,
-    html: '<div data-vigilo-overview></div><footer data-vigilo-server-meta><dl><dt>Uptime</dt><dd>0s</dd></dl></footer>',
+    html: '<section data-vigilo-monitor></section><div data-vigilo-overview></div><footer data-vigilo-server-meta><dl><dt>Uptime</dt><dd>0s</dd></dl></footer>',
   },
   checks: {
     init: initChecks,
@@ -135,6 +135,12 @@ export function createDomHarness(page: keyof typeof pages, href = "http://127.0.
       handle = init(document, fetch);
       if (!handle) throw new Error(`could not initialize ${page}`);
       return handle;
+    },
+    selectText(element: Element, start: number, end: number) {
+      const selection = document.getSelection()!;
+      const text = element.firstChild!;
+      selection.setBaseAndExtent(text, start, text, end);
+      return selection;
     },
     initialHistoryLength: history.length,
     setVisibility(value: DocumentVisibilityState) {

@@ -10,8 +10,15 @@ import { checkServer, request, temporaryDirectory, testTimeoutMs, writeConfig } 
 
 describe("Embedded dashboard assets", () => {
   const releaseOrder = [
-    "app.css", "charts.css", "metrics.css", "app.js", "agents.js", "sources.js", "checks.js", "incidents.js",
+    "app.css", "charts.css", "metrics.css", "events.css", "inventory.css", "reports.css", "app.js", "agents.js", "sources.js", "checks.js", "incidents.js",
     "renderer.js", "runtime.js", "resources.js", "resources.css",
+  ];
+
+  const artwork = [
+    "day.webp", "night.webp", "lake.webp", "fav.svg",
+    "vigilo-logo-wordmark.svg", "vigilo-light-wordmark.svg", "DMMono_400Regular.woff2", "DMSans_700Bold.woff2",
+    "Inter_Variable.woff2", "dm-mono-OFL.txt", "dm-sans-OFL.txt",
+    "inter-OFL.txt",
   ];
 
   it("matches checked-in assets to tools/build-web.ts and enforces size budgets", async () => {
@@ -31,22 +38,25 @@ describe("Embedded dashboard assets", () => {
 
     // count every module a page loads, but only once in the binary.
     const budgets = {
-      "app.js": [52, 20],
-      "agents.js": [38, 15],
-      "sources.js": [42, 16],
-      "resources.js": [42, 16],
-      "checks.js": [66, 25],
-      "incidents.js": [38, 15],
+      "app.js": [92, 32],
+      "agents.js": [66, 22],
+      "sources.js": [70, 23],
+      "resources.js": [80, 28],
+      "checks.js": [103, 37],
+      "incidents.js": [69, 22],
     } as const;
     const styles = await measure("app.css");
     const renderer = await measure("renderer.js");
     const runtime = await measure("runtime.js");
     const charts = await measure("charts.css");
+    const events = await measure("events.css");
+    const inventory = await measure("inventory.css");
+    const reports = await measure("reports.css");
     const metrics = await measure("metrics.css");
     const resources = await measure("resources.css");
     expect(renderer.imports).toEqual([]);
     expect(runtime.imports).toEqual([]);
-    let total = styles.raw + renderer.raw + runtime.raw + charts.raw + metrics.raw + resources.raw;
+    let total = events.raw + inventory.raw + reports.raw + styles.raw + renderer.raw + runtime.raw + charts.raw + metrics.raw + resources.raw;
     for (const [file, [rawKiB, gzipKiB]] of Object.entries(budgets)) {
       const script = await measure(file);
       // link the rebuilt module to catch missing named exports.
@@ -56,13 +66,16 @@ describe("Embedded dashboard assets", () => {
       const preact = file === "agents.js" || file === "sources.js";
       expect([...modules], file).toEqual([preact ? "./renderer.js" : "./runtime.js"]);
       const loaded = [script, styles, preact ? renderer : runtime];
+      if (file === "app.js" || file === "incidents.js") loaded.push(events);
+      if (file === "app.js" || file === "checks.js") loaded.push(inventory);
+      if (preact) loaded.push(reports);
       if (file === "app.js") loaded.push(metrics);
-      if (file === "checks.js" || file === "resources.js") loaded.push(charts);
+      if (file === "checks.js") loaded.push(charts);
       if (file === "resources.js") loaded.push(resources);
       expect(loaded.reduce((n, asset) => n + asset.raw, 0), file).toBeLessThanOrEqual(rawKiB * 1024);
       expect(loaded.reduce((n, asset) => n + asset.gzip, 0), file).toBeLessThanOrEqual(gzipKiB * 1024);
     }
-    expect(total).toBeLessThanOrEqual(192 * 1024);
+    expect(total).toBeLessThanOrEqual(288 * 1024);
 
     // Every file built, tracked or embedded must be counted in the budget.
     measured.sort();
@@ -71,18 +84,21 @@ describe("Embedded dashboard assets", () => {
     expect((await readdir("assets/dist")).sort(), "dashboard distribution").toEqual(measured);
     const format = "{{range .EmbedFiles}}{{println .}}{{end}}";
     const embedded = await $`go -C assets list -f ${format} .`.text();
-    expect(embedded.trim().split("\n").sort()).toEqual(measured.map(file => "dist/" + file));
+    expect((await readdir("assets/lookout")).sort()).toEqual(artwork.toSorted());
+    expect(embedded.trim().split("\n").sort()).toEqual([
+      ...measured.map(file => "dist/" + file), ...artwork.toSorted().map(file => "lookout/" + file),
+    ]);
     expect(Bun.TOML.parse(await readFile(".mise/config.toml", "utf8"))).toMatchObject({
       tasks: { "web:build": { outputs: measured.map(file => "assets/dist/" + file) } },
     });
 
-    const css = await readFile("web/styles.css", "utf8");
-    expect(css).toContain("color-scheme: light dark");
+    const css = await readFile("assets/dist/app.css", "utf8");
+    expect(css).toContain("color-scheme:light dark");
     expect(css).toContain(":focus-visible");
     expect(css).toContain(".skip-link");
-    expect(css).toContain("@media (max-width: 600px)");
-    const extraStyles = await Promise.all(["metrics", "charts", "resources"].map(name =>
-      readFile(`web/${name}.css`, "utf8")
+    expect(css).toContain("@media (max-width:600px)");
+    const extraStyles = await Promise.all(["metrics", "charts", "resources", "events", "inventory", "reports"].map(name =>
+      readFile(`assets/dist/${name}.css`, "utf8")
     ));
     expect(css + extraStyles.join("\n")).not.toMatch(/(?:animation|transition)(?:-[a-z-]+)?\s*:/);
   }, testTimeoutMs);
@@ -110,20 +126,37 @@ describe("Embedded dashboard assets", () => {
     await checkServer(configPath, async (address) => {
       const overview = await request(address, "/", { headers: adminHeaders });
       expect(overview.status).toBe(200);
-      expect(overview.body).toContain("class='skip-link'");
+      expect(overview.body).toContain("class='skip-link' href='#main-content'>Skip to main content</a>");
       expect(overview.body).toContain("aria-current='page'");
       expect(overview.body).toContain("data-vigilo-page='overview'");
-      expect(overview.body).toContain("data-vigilo-live");
+      const header = overview.body.split("<div class='page-title ")[0]!;
+      expect(header).toContain("class='brand'");
+      expect(header).toContain("<nav aria-label='Main'");
+      expect(header).toContain("data-vigilo-live");
+      expect(header).toContain("<meta name='description'");
+      expect(overview.body).not.toContain(">Dashboard<");
       expect(overview.body).toContain("data-vigilo-monitor");
       expect(overview.body).toContain("data-vigilo-overview");
+      expect(overview.body).toContain("/assets/fav.svg");
+      expect(header).toContain("aria-label='Dark theme'");
+      const footer = overview.body.split("<footer class='landscape ")[1]!;
+      const docs = /href='(https:\/\/[^']+\/)start\/introduction\/' rel='noopener noreferrer'>Docs<\/a>/.exec(footer)?.[1];
+      expect(docs).toBeDefined();
+      expect(footer).toContain(`href='${docs}api/' rel='noopener noreferrer'>API reference</a>`);
+      expect(footer).toContain("href='https://github.com/syedways/vigilo' rel='noopener noreferrer'>GitHub</a>");
+      expect(footer).toMatch(/href='#top'[^>]*>Back to Top<\/a>/);
 
+      const stylesheet = await request(address, "/assets/app.css", { headers: adminHeaders });
+      expect(stylesheet.body).toBe(await readFile("assets/dist/app.css", "utf8"));
+      // Tailwind's license comment includes a URL. All resources must still be local.
+      expect(stylesheet.body.replace(/^\/\*![^*]*\*\//, "")).not.toMatch(/(?:https?:|data:|@import)/);
       const cssVersion = /\/assets\/app\.css\?v=([0-9a-f]+)/.exec(overview.body)?.[1];
       const jsVersion = /\/assets\/app\.js\?v=([0-9a-f]+)/.exec(overview.body)?.[1];
       expect(jsVersion).toMatch(/^[0-9a-f]{12}$/);
       expect(cssVersion).toBe(jsVersion);
 
       // Each file has an independent validator. The page version covers
-      // every stylesheet and script in the order used by load_assets.
+      // every packaged file in the order used by load_assets.
       const version = new Bun.CryptoHasher("sha256");
       for (const file of releaseOrder) {
         const path = "/assets/" + file;
@@ -140,6 +173,34 @@ describe("Embedded dashboard assets", () => {
         expect(tag).toBe(`"sha256-${Bun.SHA256.hash(res.body, "hex").slice(0, 16)}"`);
         version.update(":" + tag);
       }
+      const types = new Map([
+        ["svg", "image/svg+xml"], ["webp", "image/webp"], ["woff2", "font/woff2"], ["txt", "text/plain; charset=utf-8"],
+      ]);
+      let sizeOnDisk = 0;
+      for (const file of artwork) {
+        const path = "/assets/" + file;
+        expect((await request(address, path)).status, path).toBe(401);
+        expect((await request(address, path, { headers: readerHeaders })).status, path).toBe(401);
+        const type = types.get(file.split(".").pop()!);
+        expect(type).toBeDefined();
+        if (!file.endsWith(".txt") && file !== "fav.svg") expect(stylesheet.body).toContain(path);
+        const response = await fetch(new URL(path, address), {
+          headers: adminHeaders, proxy: false, signal: AbortSignal.timeout(2_000),
+        });
+        expect(response.status, file).toBe(200);
+        expect(response.headers.get("content-type")).toBe(type!);
+        expect(response.headers.get("cache-control")).toBe("private, no-cache");
+        expect(response.headers.get("etag")).toMatch(/^"sha256-[0-9a-f]{16}"$/);
+        const bytes = await readFile(join("assets/lookout", file));
+        expect(Buffer.compare(Buffer.from(await response.arrayBuffer()), bytes), file).toBe(0);
+        const tag = response.headers.get("etag");
+        expect(tag).toBe(`"sha256-${Bun.SHA256.hash(bytes, "hex").slice(0, 16)}"`);
+        version.update(":" + tag);
+        sizeOnDisk += bytes.length;
+      }
+      // Count all packaged themes and notices, even though a cold load uses just one theme.
+      expect(sizeOnDisk).toBeLessThanOrEqual(224 * 1024);
+
       expect(jsVersion).toBe(version.digest("hex").slice(0, 12));
 
       const asset = (headers: Record<string, string>) =>
@@ -201,10 +262,13 @@ describe("Embedded dashboard assets", () => {
       expect(resourcesPage.body).toContain("No resources configured.");
       expect(resourcesPage.body).toContain("/assets/resources.css?v=" + jsVersion);
       expect((await request(address, "/resources", { headers: readerHeaders })).status).toBe(401);
-      for (const [page, expected] of [[overview, "metrics"], [agentsPage, ""], [checksPage, "charts"], [resourcesPage, "charts"], [sourcesPage, ""], [incidentsPage, ""]] as const) {
-        for (const style of ["metrics", "charts"]) {
-          expect(page.body.includes(`/assets/${style}.css?v=${jsVersion}`)).toBe(expected === style);
-        }
+      for (const [page, expected] of [
+        [overview, ["metrics", "inventory", "events"]], [agentsPage, ["reports"]], [checksPage, ["inventory", "charts"]],
+        [resourcesPage, ["resources"]], [sourcesPage, ["reports"]], [incidentsPage, ["events"]],
+      ] as const) {
+        const styles = Array.from(page.body.matchAll(/href='\/assets\/(\w+)\.css\?v=([0-9a-f]+)'/g));
+        expect(styles.map(match => match[1]).sort()).toEqual(["app", ...expected].sort());
+        for (const match of styles) expect(match[2]).toBe(jsVersion);
       }
       for (const [page, name] of [
         [agentsPage, "agents"], [checksPage, "checks"], [sourcesPage, "sources"], [incidentsPage, "incidents"],

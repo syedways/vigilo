@@ -1,78 +1,91 @@
-.metrics {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 15rem), 1fr));
-  gap: 1rem;
-  margin: 1rem 0 1.4rem;
-}
-.metrics > * {
-  display: flex;
-  flex-direction: column;
-  align-items: start;
-  justify-content: flex-start;
-  gap: 0.35rem;
-  color: inherit;
-  text-decoration: none;
-  margin: 0;
-}
-.metrics > a span:first-child {
-  color: var(--accent);
-  text-decoration: underline;
-}
-.metrics strong {
-  font-size: 1.7rem;
-  line-height: 1.3;
-  letter-spacing: -0.02em;
-  font-variant-numeric: tabular-nums;
-}
-.metrics progress {
-  width: 100%;
-  height: 0.55rem;
-  accent-color: var(--ok);
-}
-.overview .metrics:has(a[href="/resources"]:not([hidden])) {
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-}
-@media (max-width: 61rem) {
-  .overview .metrics:has(a[href="/resources"]:not([hidden])) {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-}
-@media (max-width: 760px) {
-  .metrics {
-    gap: 0.6rem;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-  .overview .metrics:not(:has(a[href="/resources"]:not([hidden]))) > div:first-child {
-    grid-column: 1/-1;
-  }
-  .metrics strong {
-    font-size: 1.3rem;
-  }
+@reference "./theme.css";
+
+@layer components {
   .metrics > * {
-    font-size: 0.9rem;
+    @apply min-w-0 flex-1 content-start gap-[.45rem_.9rem] text-[.94rem] text-muted;
+    @apply tablet:gap-[.3rem_.55rem] tablet:text-[.85rem];
   }
-}
-[data-vigilo-monitor] dl,
-.monitor-links {
-  margin-top: 0.75rem;
-}
-.open-incidents h2 {
-  margin: 0 0 0.5rem;
-}
-[data-vigilo-monitor] > details > summary {
-  padding: 0;
-  color: inherit;
-  font-weight: 600;
-}
-.monitor-heading {
-  display: inline-flex;
-}
-.monitor-summary {
-  font-weight: 400;
-}
-@media (max-width: 760px) {
-  .open-incidents .event {
-    display: grid;
-    gap: 0.1rem;
+  .metrics > :not([hidden]) + * {
+    border-left: var(--rule);
+    @apply pl-(--pad) tablet:pl-3;
+  }
+  :where(.metrics) strong {
+    @apply -order-1 mr-[.1rem] text-[clamp(1.4rem,2.2vw,1.8rem)] text-ink tablet:text-[1.36rem];
+  }
+  strong[data-tone] {
+    background: transparent;
+  }
+  .metrics > * > span:last-child {
+    @apply flex basis-full flex-wrap gap-[.4rem] text-[.86rem];
+  }
+  @variant tablet {
+    .metrics:has(> div:not([hidden])):has(> a[hidden]) > div {
+      @apply col-span-full border-b border-hair pb-3;
+    }
+    .metrics:has(> div:not([hidden])):has(> a[hidden]) > div + a,
+    .metrics:not(:has(> a[hidden])) > :nth-child(odd),
+    .metrics:has(> div[hidden]) > :nth-child(odd of :not([hidden])) {
+      @apply border-0 pl-0;
+    }
+    .metrics > :nth-child(1 of :not([hidden])):not(:has(~ :not([hidden]))) {
+      @apply col-span-full;
+    }
+  }
+  .metrics progress {
+    @apply h-[.35rem] w-full overflow-hidden rounded-full border-0 bg-neutral-bg accent-bar;
+  }
+  .metrics progress::-webkit-progress-bar {
+    background: var(--color-neutral-bg);
+  }
+  .metrics progress::-webkit-progress-value {
+    background: var(--color-bar);
+  }
+  .metrics progress::-moz-progress-bar {
+    background: var(--color-bar);
+  }
+  [data-vigilo-monitor]:has([data-tone="bad"]) {
+    border-color: var(--color-fail);
+  }
+  [data-vigilo-monitor] summary {
+    @apply flex items-baseline gap-2 text-ink;
+  }
+  [data-vigilo-monitor] summary::before {
+    content: "▸";
+    color: var(--color-soft);
+  }
+  [data-vigilo-monitor] details[open] summary::before {
+    content: "▾";
+  }
+  .monitor-heading > :first-child {
+    font: 700 1.1rem var(--font-heading);
+  }
+  [data-vigilo-monitor] dl {
+    @apply mt-4 grid gap-4 border-t border-hair pt-4;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 13rem), 1fr));
+  }
+  .metrics a[href$="=attention"] {
+    @apply text-bad;
+  }
+  .metrics a[href$="=pending"] {
+    @apply text-warn;
+  }
+  .metrics > a > span:first-child,
+  .metrics > div > a {
+    @apply font-bold text-brand underline;
+  }
+  .metrics {
+    @apply flex gap-(--pad) tablet:grid tablet:grid-cols-2 tablet:gap-[.8rem] phone:gap-[.65rem] phone:p-[.85rem] short:py-4;
+  }
+  .metrics > div {
+    @apply grow-[1.35];
+  }
+  .open-incidents {
+    @apply short:py-4;
+  }
+  #open-incidents {
+    @apply mb-4;
+  }
+  .open-incidents small {
+    @apply col-span-full;
   }
 }

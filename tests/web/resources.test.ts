@@ -239,16 +239,18 @@ describe("Resources", () => {
     expect(get(".resource-plot path").getAttribute("d")?.match(/L/g)).toHaveLength(1);
     expect(document.querySelectorAll(".resource-plot circle")).toHaveLength(1);
     expect(get(".resource-plot").textContent).toContain("3 / 60 readings");
+    const inventory = get("[data-resource]");
     const slider = get<HTMLInputElement>("#resource-sample");
     slider.focus();
     slider.value = "56";
     slider.dispatchEvent(new Event("input"));
     expect(get("#resource-reading").textContent).toContain("0 percent");
     await handle.refresh();
-    expect(document.activeElement?.id).toBe("resource-sample");
+    expect(document.activeElement).toBe(slider);
     expect(get<HTMLInputElement>("#resource-sample").value).toBe("56");
     data.observed_at_ms[56] = now-180_001;
     await handle.refresh();
+    expect(get("[data-resource]")).toBe(inventory);
     expect(get<HTMLInputElement>("#resource-sample").value).toBe("59");
     const select = get<HTMLInputElement>("#resource-sample");
     select.value = "58";
@@ -347,8 +349,8 @@ describe("Resources", () => {
     await nextTurn();
     expect(get(".resource-space").textContent).toContain("150%");
     expect(get(".resource-space").textContent).toContain("25%");
-    expect(get('.check-detail [data-field="read_only"]').textContent).toContain("Yes");
-    expect(get(".check-detail").textContent).toContain("No measurements in this window.");
+    expect(get('.resource-detail [data-field="read_only"]').textContent).toContain("Yes");
+    expect(get(".resource-detail").textContent).toContain("No measurements in this window.");
     expect(document.querySelector(".resource-plot")).toBeNull();
   });
 

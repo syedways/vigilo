@@ -2,6 +2,7 @@
 /** @jsx h */
 import { rememberInventory } from "./row-focus";
 import { rememberSelection, rememberView } from "./selection";
+import { countLabel, pageTitle } from "./shell";
 import { localizeTimes } from "./time";
 import {
   availabilityRows,
@@ -113,6 +114,7 @@ export function initChecks(doc: Document = document, fetchFn: FetchPage = fetch)
       return;
     }
     cancelPage();
+    limit = 0;
     state.selection = { kind: "pending", id };
     if (mounted) updateView();
     if (href) detailHost.focus();
@@ -120,7 +122,18 @@ export function initChecks(doc: Document = document, fetchFn: FetchPage = fetch)
     void live?.refresh();
   }
 
-  const groups = inventory(doc, state, selectCheck);
+  const groups = inventory(doc, state, selectCheck, (back) => {
+    const source = state.checks.find((c) => c.id === state.selection.id);
+    back.delete("check");
+    back.delete("history");
+    pageTitle(
+      doc,
+      source
+        ? [source.name !== source.id && source.id, source.group].filter(Boolean).join(" · ")
+        : countLabel(state.checks.length, "check"),
+      source ? { title: source.name, back: "/checks" + (back.size ? "?" + back.toString() : "") } : undefined,
+    );
+  });
   const detailHost = doc.createElement("div");
   const loading = <p role="status">Loading check details…</p>;
   const retry = <p role="status">Select Refresh to retry.</p>;
@@ -130,6 +143,7 @@ export function initChecks(doc: Document = document, fetchFn: FetchPage = fetch)
   let mounted = false;
   const expanded = new Set<string>();
   let lastSignature = "";
+  let limit = 0;
   let lastWindows = "";
   let initial = main.querySelector<HTMLElement>("[data-check-settings]");
   let renderedCheck = initial?.dataset.checkSettings;
@@ -171,10 +185,12 @@ export function initChecks(doc: Document = document, fetchFn: FetchPage = fetch)
     const timing = detail?.job_timing;
     const signature = JSON.stringify([
       services,
+      state.selection.id,
       contact?.last_contact_ms,
       timing ? { ...source, job_timing: { ...timing, captured_at_ms: undefined } } : source,
       state.selection.kind,
       samples,
+      limit,
       pageState,
       state.server?.in_startup_grace,
       tls,
@@ -194,12 +210,20 @@ export function initChecks(doc: Document = document, fetchFn: FetchPage = fetch)
     }
     const sameCheck = renderedCheck === state.selection.id;
     const restore = sameCheck && rememberView(detailHost, ".history-section");
-    const scroll = sameCheck && (initial ?? detailHost).querySelector(".table-scroll")?.scrollLeft;
+    const previous = initial ?? detailHost;
+    const scroll = sameCheck && previous.querySelector(".table-scroll")?.scrollLeft;
     const active = doc.activeElement;
     const focus = chartFocus(active, detailHost);
     const inspection = sameCheck && rememberInspection(detailHost);
+    const settings = sameCheck && detailHost.querySelector<HTMLDetailsElement>(".settings");
+    if (!mounted) {
+      mountPage(main, detailHost, groups.toolbar, groups.host);
+      mounted = true;
+    }
+    detailHost.hidden = !state.selection.id;
     detailHost.replaceChildren(
       <CheckDetailPanel
+        host={previous}
         expanded={expanded}
         source={source}
         detail={detail}
@@ -208,6 +232,11 @@ export function initChecks(doc: Document = document, fetchFn: FetchPage = fetch)
         tls={tls}
         inStartupGrace={Boolean(state.server?.in_startup_grace)}
         samples={samples}
+        limit={limit}
+        onLimit={(value) => {
+          limit = value;
+          renderDetail();
+        }}
         historyFilter={state.historyFilter}
         page={pageState}
         onHistoryFilter={(next) => {
@@ -220,6 +249,7 @@ export function initChecks(doc: Document = document, fetchFn: FetchPage = fetch)
         }}
       />,
     );
+    if (settings && !settings.open) detailHost.querySelector(".settings")?.removeAttribute("open");
     if (!selected && state.selection.id) detailHost.append(loading);
     lastSignature = signature;
     lastWindows = windows;
@@ -231,17 +261,7 @@ export function initChecks(doc: Document = document, fetchFn: FetchPage = fetch)
   };
 
   const updateView = () => {
-    const previous = mounted ? undefined : rememberInventory(main);
-    if (!mounted) {
-      mountPage(main, detailHost, groups.toolbar, groups.host);
-      mounted = true;
-      main.querySelector("h1")?.after(
-        <a href="#check-search" data-find-check="">
-          Find a check
-        </a>,
-      );
-    }
-    main.querySelector("[data-find-check]")?.toggleAttribute("hidden", !state.selection.id);
+    const previous = mounted ? undefined : rememberInventory(main, state.checks.length ? undefined : "main");
     renderDetail();
     initial?.remove();
     initial = null;
@@ -310,11 +330,13 @@ export function initChecks(doc: Document = document, fetchFn: FetchPage = fetch)
       if (loading.isConnected && !refreshing) loading.replaceWith(retry);
     },
     unauthorized() {
+      groups.recent.clear();
       known = createBindings();
       cancelPage();
-      main.replaceChildren(<h1>Checks</h1>);
+      main.replaceChildren();
     },
-    async update(load, signal, beforeCommit) {
+    suspend: () => groups.recent.suspend(),
+    async update(load, signal, beforeCommit, background) {
       if (retry.isConnected) retry.replaceWith(loading);
       const issued = state.selection;
       const target = issued.id;
@@ -352,10 +374,11 @@ export function initChecks(doc: Document = document, fetchFn: FetchPage = fetch)
           cancelPage();
         state.selection = refreshSelection(issued, current, detail, history, timing);
       } else if (target) {
-        // a partial miss can be a race between snapshots. only drop a confirmed removal.
+        // A partial miss can be a race between snapshots. Only drop a confirmed removal.
         if (detail || history || next.sources.has(target)) throw new Error("Inconsistent check removal");
         setFilter(doc, "check", "");
         cancelPage();
+        limit = 0;
         state.selection = { kind: "pending", id: "" };
         if (detailHost.contains(doc.activeElement) || doc.activeElement?.hasAttribute("data-find-check"))
           doc.getElementById("check-search")?.focus();
@@ -364,6 +387,7 @@ export function initChecks(doc: Document = document, fetchFn: FetchPage = fetch)
       commitBindings(known, next);
       state.server = status.server;
       state.checks = status.checks;
+      groups.recent.update(background(), known, beforeCommit);
       updateView();
     },
   });
@@ -372,6 +396,7 @@ export function initChecks(doc: Document = document, fetchFn: FetchPage = fetch)
     refresh: live.refresh,
     destroy() {
       destroyed = true;
+      groups.recent.clear();
       known = createBindings();
       cancelPage();
       live.destroy();

@@ -146,8 +146,8 @@ it("keeps restore duration and the last verified success independent across a re
     expect(history).toContainEqual(expect.objectContaining({ result: failed, duration_ms: 0, outcome: "down" }));
     expect(history).toContainEqual(expect.objectContaining({ result: skipped, duration_ms: 0, outcome: "skipped" }));
     const checks = (await request(address, "/checks?check=restore")).body;
-    expect(checks).toContain("<td>1m2.345s</td>");
-    expect(checks).toContain("<td>0 ms</td>");
+    expect(checks).toContain("<td data-field='duration'>1m2.345s</td>");
+    expect(checks).toContain("<td data-field='duration'>0 ms</td>");
   });
 });
 

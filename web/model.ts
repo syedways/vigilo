@@ -140,7 +140,7 @@ export interface StatusSnapshot {
 export interface Inventory {
   checks: CheckInfo[];
   server?: ServerInfo;
-  selection?: { id: string };
+  selection?: { id: string; samples?: HistorySample[] };
 }
 
 export const STATUS_GROUP_ORDER = ["attention", "pending", "up"] as const;
@@ -189,7 +189,7 @@ export function probeDuration(kind: CheckInfo["kind"], sample: SampleSummary | n
 }
 
 export function kindLabel(kind: string): string {
-  return kind === "agent" ? "Agent" : kind.toUpperCase();
+  return kind === "agent" ? "Agent" : kind === "reported" ? "Reported" : kind.toUpperCase();
 }
 
 export function outcomeLabel(sample?: SampleSummary | null): string {
@@ -359,7 +359,7 @@ export function createBindings(sources?: ReadonlyMap<string, string | null>) {
   return { sources: new Map(sources), kinds: new Map<string, ReportKind>(), targets: new Map<string, string | null>() };
 }
 
-type Bindings = ReturnType<typeof createBindings>;
+export type Bindings = ReturnType<typeof createBindings>;
 
 // stage only this poll's checks and firing incidents. removed checks retain their old bindings
 // but can't satisfy a dependency or guest relationship in the current inventory.
@@ -474,21 +474,40 @@ export function checkReports(
   known: ReportKind | undefined,
   samples: readonly (Sample | HistorySample | null)[],
 ) {
-  const runs = new Map<string, Report>();
-  const rows = new Map<number, HistorySample>();
   const alert = detail.alert_policy;
   if (alert && "collector" in alert) known = mergeKind(known, alert.collector);
   if (alert && "success_within_ms" in alert) known = mergeKind(known, "job");
+  known = historyKind(detail.source, detail.kind === "agent", known, samples);
+  if (known && known !== "job" && !detail.report_within_ms) throw new Error("Invalid report kind");
+  return known;
+}
+
+export function bindHistory({ sources, kinds, targets }: Bindings, id: string, samples: readonly HistorySample[]) {
+  const source = samples[0]?.source;
+  if (!source) return;
+  if (!matchesSource(sources.get(id), source)) throw new Error("Invalid check source");
+  const kind = historyKind(source, typeof targets.get(id) === "string", kinds.get(id), samples);
+  sources.set(id, source);
+  if (kind) kinds.set(id, kind);
+}
+
+function historyKind(
+  source: string,
+  contact: boolean,
+  known: ReportKind | undefined,
+  samples: readonly (Sample | HistorySample | null)[],
+) {
+  const runs = new Map<string, Report>();
+  const rows = new Map<number, HistorySample>();
   for (const sample of samples) {
-    if (sample && detail.kind === "agent" && !contactSample(sample)) throw new Error("Invalid contact");
-    if (sample && sample.source !== detail.source) throw new Error("Invalid check source");
+    if (sample && contact && !contactSample(sample)) throw new Error("Invalid contact");
+    if (sample && sample.source !== source) throw new Error("Invalid check source");
     if (sample && "id" in sample && !consistent(rows, sample.id, sample)) throw new Error("Conflicting sample");
     const result = sample?.result;
     if (!result) continue;
     known = mergeKind(known, result.collector ?? "job");
     if (!consistent(runs, runKey(result), result)) throw new Error("Conflicting run");
   }
-  if (known && known !== "job" && !detail.report_within_ms) throw new Error("Invalid report kind");
   return known;
 }
 
@@ -951,4 +970,48 @@ export function formatTlsExpiry(
 
 export function formatExpectedStatus(codes: readonly number[] | null): string {
   return codes ? codes.join(", ") : "2xx (default)";
+}
+
+function measurement(value: number, scale: number, unit: string, larger: string) {
+  const exact = `${value} ${unit}`;
+  return value < scale ? exact : `${Math.floor(value / scale)} ${larger} (${exact})`;
+}
+
+export function reportEvidence(report: Report) {
+  if (!report.collector) {
+    const duration = jobDuration(report);
+    return [
+      report.stage,
+      report.exit_status === undefined ? null : `exit ${report.exit_status}`,
+      duration && `duration ${duration}`,
+    ]
+      .filter(Boolean)
+      .join(" ");
+  }
+  const { reason, evidence: data } = report;
+  if (!data) return reason;
+  switch (report.collector) {
+    case "systemd":
+      return [
+        reason !== data.active_state && reason,
+        data.load_state,
+        data.active_state,
+        data.result,
+        data.cpu_usage_ms !== undefined && `CPU time ${measurement(Number(data.cpu_usage_ms), 1000, "ms", "s")}`,
+        data.memory_current_bytes !== undefined &&
+          `memory ${measurement(Number(data.memory_current_bytes), 1048576, "B", "MiB")}`,
+      ]
+        .filter(Boolean)
+        .join(" ");
+    case "file":
+      return data.modified_at_ms === undefined ? reason : `${reason} modified ${data.modified_at_ms} ms`;
+    case "mount":
+      return data.stage === "mount" ? reason : `${data.stage} ${reason}`;
+    case "host":
+    case "disk":
+    case "network":
+    case "filesystem":
+    case "temperature":
+      return reason;
+  }
 }

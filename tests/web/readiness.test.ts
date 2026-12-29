@@ -284,10 +284,7 @@ describe("Readiness diagnostics", () => {
   it("respects a collapsed server-rendered monitor when the first refresh is unready", async () => {
     using ui = createDomHarness("overview");
     ui.main.setAttribute("tabindex", "-1");
-    ui.main.insertAdjacentHTML(
-      "afterbegin",
-      `<section data-vigilo-monitor><details open><summary id="monitor-summary">Monitor Not ready</summary></details></section>`,
-    );
+    ui.get("[data-vigilo-monitor]").innerHTML = `<details open><summary id="monitor-summary">Monitor Not ready</summary></details>`;
     const status = { captured_at_ms: 3000, checks: [], agents: [], server };
     const first = Promise.withResolvers<Response>();
     let firstDone = false;
@@ -310,10 +307,7 @@ describe("Readiness diagnostics", () => {
   it("moves focus from the server-rendered monitor to main on initial 403", async () => {
     using ui = createDomHarness("overview");
     ui.main.setAttribute("tabindex", "-1");
-    ui.main.insertAdjacentHTML(
-      "afterbegin",
-      `<section data-vigilo-monitor><details><summary id="monitor-summary">Monitor Ready</summary></details></section>`,
-    );
+    ui.get("[data-vigilo-monitor]").innerHTML = `<details><summary id="monitor-summary">Monitor Ready</summary></details>`;
     ui.get("#monitor-summary").focus();
     const handle = ui.start(async path => {
       if (path === readinessPath) return forbidden();

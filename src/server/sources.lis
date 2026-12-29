@@ -281,7 +281,6 @@ fn job_duration(report: agent.Report) -> Option<string> {
 }
 
 const SOURCES_CONTENT = "{{define \"content\"}}
-<h1>Sources</h1>
 <div data-vigilo-sources>
 {{range .Sources}}
 <section data-source='{{.Id}}'>

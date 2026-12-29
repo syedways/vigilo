@@ -49,14 +49,14 @@ function plot(series: Series, width: number, height: number) {
   for (const [i, v] of values.entries()) {
     if (v === null) continue;
     if (values[i - 1] == null && values[i + 1] == null) {
-      isolated.push(<circle cx={x(i)} cy={y(v)} r={height > 50 ? 3 : 1.6} fill="var(--accent)" />);
+      isolated.push(<circle cx={x(i)} cy={y(v)} r={height > 50 ? 3 : 1.6} class="fill-bar" />);
     } else {
       line += (values[i - 1] == null ? "M" : "L") + x(i).toFixed(2) + "," + y(v).toFixed(2);
     }
   }
   return (
     <svg aria-hidden="true" viewBox={`-4 -4 ${width + 8} ${height + 8}`}>
-      <path class="chart-line" d={line} />
+      <path class="fill-none stroke-bar stroke-2" d={line} />
       {isolated}
     </svg>
   );
@@ -155,7 +155,7 @@ export function historyChart(
     if (alternative.querySelector("table")) return;
     alternative.append(
       <div class="table-scroll" tabindex="0" data-focus="resource-history">
-        <DataTable columns={["Bucket end", "Observation", label]}>
+        <DataTable records={false} columns={["Bucket end", "Observation", label]}>
           {values.map((_, i) => (
             <tr data-owner={key + ":" + (times[i] ?? "gap-" + i)}>
               <th scope="row">{localTime(start + (i + 1) * step)}</th>
@@ -178,7 +178,7 @@ export function historyChart(
   });
   const average = unit === "boolean" ? amount(mean * 100) + "% read-only" : "Mean " + reading(mean, unit);
   return (
-    <figure class="resource-plot" data-owner={"plot:" + key}>
+    <figure class="resource-plot min-w-0 rounded-panel bg-subtle p-4" data-owner={"plot:" + key}>
       <figcaption>
         <h3>{label}</h3>
         <p class="chart-summary">

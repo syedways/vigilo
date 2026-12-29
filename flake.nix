@@ -28,9 +28,11 @@
           names = map baseNameOf tasks."web:build".outputs;
         in
         pkgs.runCommand "vigilo-stub-assets" { } ''
-          mkdir -p "$out/dist"
+          mkdir -p "$out"/{dist,lookout}
           cd "$out/dist"
           touch -- ${nixpkgs.lib.escapeShellArgs names}
+          cd "$out/lookout"
+          touch -- ${nixpkgs.lib.escapeShellArgs (builtins.attrNames (builtins.readDir ./assets/lookout))}
         '';
       launcher = vigilo.overrideAttrs {
         pname = "vigilo-isolation-test";

@@ -1,3 +1,4 @@
+import { $ } from "bun";
 import { mkdir, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 
@@ -29,7 +30,7 @@ await mkdir(targetDir, { recursive: true });
 const runtime: Bun.BunPlugin = {
   name: "shared-runtime",
   setup(build) {
-    build.onResolve({ filter: /^\.\/(dom|live|selection|time)$/ }, () => ({ path: "./runtime.js", external: true }));
+    build.onResolve({ filter: /^\.\/(dom|live|selection|time|shell|disclosure)$/ }, () => ({ path: "./runtime.js", external: true }));
   },
 };
 
@@ -61,11 +62,11 @@ await buildEntry("web/renderer.ts", "renderer.js");
 await buildEntry("web/runtime.ts", "runtime.js");
 await buildEntry("web/dashboard.tsx", "app.js", runtime);
 await buildEntry("web/resources.tsx", "resources.js", runtime);
-await buildEntry("web/resources.css", "resources.css");
 await buildEntry("web/checks.tsx", "checks.js", runtime);
 await buildEntry("web/sources.tsx", "sources.js", renderer);
 await buildEntry("web/agents.tsx", "agents.js", renderer);
 await buildEntry("web/incidents.tsx", "incidents.js", runtime);
-await buildEntry("web/styles.css", "app.css");
-await buildEntry("web/charts.css", "charts.css");
-await buildEntry("web/metrics.css", "metrics.css");
+for (const file of ["app.css", "charts.css", "metrics.css", "events.css", "inventory.css", "reports.css", "resources.css"]) {
+  const css = await $`tailwindcss --input ${"web/" + file} --minify --silent`.cwd(root).text();
+  await writeFile(join(targetDir, file), css.trimEnd() + "\n");
+}

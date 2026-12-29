@@ -4,6 +4,7 @@ import { setFilter, statusFilter, viewParams, FilterToolbar, ToggleGroup } from 
 import { h } from "./dom";
 import { rememberInventory } from "./row-focus";
 import { groupRenderer } from "./groups";
+import { recentResults } from "./trends";
 import {
   type CheckFilter,
   type Inventory,
@@ -15,15 +16,21 @@ import {
   GROUP_TITLES,
 } from "./model";
 
-export function inventory(doc: Document, state: Inventory, select?: (id: string, href: string) => void) {
+export function inventory(
+  doc: Document,
+  state: Inventory,
+  select?: (id: string, href: string) => void,
+  onRender?: (params: URLSearchParams) => void,
+) {
   let sort: SortOrder;
-  const renderGroups = groupRenderer(state, checkHref, select);
   let query: string;
   let checkFilter: CheckFilter;
   let groupFilter: string;
   let groupMode: GroupMode;
   let syncGroupSelect: (groups: ReturnType<typeof configuredGroups>) => void;
   const host = <div data-vigilo-groups="" />;
+  const recent = recentResults(host, state, renderCheckGroups, (id) => renderer.updateTrend(id));
+  const renderer = groupRenderer(state, recent, checkHref, select);
 
   let renderedSearch: string | undefined;
   let search: URLSearchParams;
@@ -37,11 +44,16 @@ export function inventory(doc: Document, state: Inventory, select?: (id: string,
     renderedSearch = doc.defaultView?.location.search;
     search = select ? viewParams(doc) : new URLSearchParams();
     if (select) {
+      onRender?.(new URLSearchParams(search));
       for (const link of doc.querySelectorAll<HTMLAnchorElement>(".guest-details a"))
         link.href = checkHref(link.dataset.check!);
     }
-    const { check, restore } = rememberInventory(host);
-    renderGroups(host, groups, {
+    const toolbarHidden = toolbar.toggleAttribute(
+      "hidden",
+      !state.checks.length && !query && checkFilter === "all" && !toolbar.contains(doc.activeElement),
+    );
+    const { check, restore } = rememberInventory(host, toolbarHidden ? "main" : undefined);
+    renderer.renderGroups(host, groups, {
       focused: initial || check || "",
       query,
       status: checkFilter,
@@ -50,6 +62,7 @@ export function inventory(doc: Document, state: Inventory, select?: (id: string,
       sort,
     });
     restore();
+    recent.sync();
   }
 
   function makeCheckToolbar() {
@@ -61,6 +74,7 @@ export function inventory(doc: Document, state: Inventory, select?: (id: string,
     groupMode = params.get("by") === "group" ? "group" : "status";
     const groupSelectEl = doc.createElement("select");
     groupSelectEl.id = "check-group-filter";
+    groupSelectEl.className = "max-w-[min(100%,13rem)] phone:max-w-full";
     groupSelectEl.setAttribute("aria-label", "Filter checks by configured group");
     groupSelectEl.hidden = true;
     groupSelectEl.addEventListener("change", () => {
@@ -150,5 +164,5 @@ export function inventory(doc: Document, state: Inventory, select?: (id: string,
     toolbar.replaceChildren(...makeCheckToolbar().childNodes);
     return true;
   }
-  return { host, toolbar, render: renderCheckGroups, restoreFilters };
+  return { host, toolbar, recent, render: renderCheckGroups, restoreFilters };
 }

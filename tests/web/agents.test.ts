@@ -8,6 +8,16 @@ function status(agents: AgentInfo[], captured_at_ms = 3) {
 }
 
 describe("Agents dashboard", () => {
+  it.each([["th", "tor"], ["td", "eve"]])("preserves a partial selection in the server-rendered %s label", async (cell, selected) => {
+    using ui = createDomHarness("agents");
+    ui.get(".table-scroll").innerHTML = '<table><tbody><tr data-owner="agent:storage"><th>storage</th><td>Never seen</td></tr></tbody></table>';
+    const selection = ui.selectText(ui.get("tbody " + cell), 1, 4);
+    const live = ui.start(async () => status([{ name: "storage", last_contact_ms: null, online: false }]));
+    await live.refresh();
+    expect(selection.toString()).toBe(selected);
+    expect(ui.get("tbody " + cell).contains(selection.anchorNode)).toBe(true);
+  });
+
   it("keeps a selected name on reorder but drops a changed contact observation", async () => {
     using ui = createDomHarness("agents");
     const backup = { name: "backup", online: true, last_contact_ms: 1 };

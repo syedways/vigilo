@@ -1,0 +1,94 @@
+@reference "./theme.css";
+@import "tailwindcss/utilities.css" layer(utilities) source(none);
+@source "./{groups,inventory}.tsx";
+@source not inline("filter blur visible table");
+
+@layer components {
+  .group + .group {
+    margin-top: var(--gap);
+  }
+
+  .group > h2,
+  :is(.group, .history-section) > .history-header {
+    margin-bottom: 1rem;
+  }
+  .group > h2 {
+    @apply flex items-center gap-[.65rem];
+  }
+  .group > h2::before {
+    content: "";
+    @apply ml-1 size-[.65rem] flex-none rounded-full;
+  }
+  .group td[data-tone],
+  .records tr[data-attention] td[data-label="HTTP status"]:not([data-blank]) {
+    @apply bg-transparent text-bad;
+    font-weight: 700;
+  }
+  .group [data-label="Duration"] {
+    text-align: right;
+  }
+  :is(.check-group, .check-reason, .check-reason > span),
+  .records [data-check-ext] {
+    display: none;
+  }
+  .pass-rate {
+    line-height: 1.25;
+  }
+  .with-history [data-label^="Duration"] {
+    @apply @[58rem]:w-42;
+  }
+  .group [data-label="Type"] {
+    @apply @5xl:w-20;
+  }
+  .group [data-label="Status"] {
+    @apply @5xl:w-34;
+  }
+  .with-history [data-label="Status"] {
+    @apply @[50rem]:max-w-[28cqi] @5xl:w-56;
+  }
+  .recent {
+    @apply text-[.85rem] text-soft;
+  }
+  .recent svg {
+    @apply h-[22px] w-full stroke-bar;
+  }
+  .pass-rate small {
+    @apply text-[.82rem]/[1.2] whitespace-nowrap text-muted;
+  }
+  .result-tools small {
+    @apply tablet:order-1 tablet:basis-full;
+  }
+  .result-tools {
+    @apply -mt-[.55rem] mb-[.8rem] gap-[.4rem_.9rem];
+  }
+  .result-tools select {
+    @apply ms-auto text-label;
+  }
+  .empty h2 {
+    @apply mt-[.8rem] mb-[.6rem] text-ink;
+  }
+  [data-check-id] th > a > span {
+    @apply overflow-hidden text-ellipsis;
+  }
+  [data-check-id] th > a {
+    @apply inline-flex min-w-0 max-w-full items-center gap-[.55rem] align-middle;
+  }
+  .group [data-field="kind"] {
+    @apply text-small text-muted;
+  }
+  .check-reason {
+    @apply ml-[.45rem] @[50rem]:inline;
+  }
+  .spark {
+    @apply float-left hidden h-[22px] w-16 fill-none stroke-bar @[58rem]:block;
+  }
+  .check-id {
+    @apply max-w-1/2 flex-none overflow-hidden text-ellipsis text-muted;
+  }
+  .group-health {
+    @apply in-[summary]:ml-[.65rem] phone:block;
+  }
+  .group summary {
+    @apply py-[.8rem];
+  }
+}
