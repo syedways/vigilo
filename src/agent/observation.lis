@@ -21,7 +21,7 @@ pub struct Report {
 }
 
 pub enum ReportData {
-  Job { outcome: string, stage: string, exit_status: Option<int> },
+  Job { outcome: string, stage: string, exit_status: Option<int>, duration_ms: Option<int64> },
   Script(ScriptResult),
   Systemd { health: Health, unit: UnitEvidence },
   File { reason: string, modified_at_ms: Option<int64> },
@@ -140,7 +140,7 @@ impl Report {
   #[allow(non_snake_case_function)]
   pub fn MarshalJSON(self) -> Result<Slice<byte>, error> {
     match self.data {
-      ReportData.Job { outcome, stage, exit_status } => json.Marshal(
+      ReportData.Job { outcome, stage, exit_status, duration_ms } => json.Marshal(
         JobResult {
           source: self.source,
           check: self.check,
@@ -149,6 +149,7 @@ impl Report {
           outcome,
           stage,
           exit_status,
+          duration_ms,
         },
       ),
       ReportData.Systemd { unit, .. } => json.Marshal(self.local(Some(unit))),

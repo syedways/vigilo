@@ -2515,6 +2515,13 @@
             "pattern": "^[a-z0-9_-]+$",
             "type": "string"
           },
+          "duration_ms": {
+            "description": "Elapsed job time in whole milliseconds when measured. Omit when unknown. Does not affect success or deadlines.",
+            "format": "int64",
+            "maximum": 9223372036854,
+            "minimum": 0,
+            "type": "integer"
+          },
           "exit_status": {
             "description": "Numeric exit status when available.",
             "maximum": 255,

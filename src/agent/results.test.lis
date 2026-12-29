@@ -7,11 +7,16 @@ const SAMPLE = "{\"source\":\"storage\",\"check\":\"backup\",\"run_id\":\"run-1\
 fn result_round_trip() -> Result<(), error> {
   let results = decode_results(SAMPLE.bytes())?
   let assert [result] = results
-  let assert ReportData.Job { exit_status: Some(0), .. } = result.data
+  let assert ReportData.Job { exit_status: Some(0), duration_ms: None, .. } = result.data
   let encoded = json.Marshal(result)?
   assert (encoded as string) == SAMPLE
+  let timed = strings.Replace(SAMPLE, "}", ",\"duration_ms\":0}", 1)
+  let assert [measured] = decode_results(timed.bytes())?
+  let assert ReportData.Job { duration_ms: Some(0), .. } = measured.data
+  let measured_body = json.Marshal(measured)?
+  assert (measured_body as string) == timed
   let bare = Report {
-    data: ReportData.Job { outcome: "failure", stage: "", exit_status: None },
+    data: ReportData.Job { outcome: "failure", .. },
     ..result,
   }
   let body = json.Marshal([bare])?
@@ -105,6 +110,7 @@ fn local_results_require_exact_evidence_for_the_outcome_and_collector() -> Resul
     for extra in [
       "\"stage\":\"backup\"",
       "\"exit_status\":0",
+      "\"duration_ms\":0",
       "\"collector\":\"file\"",
       "\"unit\":\"secret\"",
     ] {

@@ -157,6 +157,14 @@ func localSchema(name, collector string, variants ...object) {
 		observation("unavailable", object{"type": "null"}, "query_failed", "invalid_evidence", "timeout"))
 }
 
+func jobSchema() {
+	constrain("JobResult", "outcome", object{"description": "Source-reported completion state.", "enum": []string{"success", "failure", "skipped"}})
+	constrain("JobResult", "stage", object{"description": "Short stage identifier.", "pattern": "^[a-z0-9_-]+$", "maxLength": 64})
+	constrain("JobResult", "exit_status", object{"description": "Numeric exit status when available."})
+	constrainValue("JobResult", "exit_status", object{"minimum": 0, "maximum": 255})
+	constrain("JobResult", "duration_ms", object{"description": "Elapsed job time in whole milliseconds when measured. Omit when unknown. Does not affect success or deadlines.", "minimum": 0, "maximum": agent.MaxJobDurationMs})
+}
+
 func filesystemSchemas() {
 	const file = "file"
 	timed := evidence(object{"stage": object{"const": file}}, "modified_at_ms")
@@ -649,10 +657,7 @@ func document() object {
 	constrain("UnitEvidence", "service_type", object{"description": "Service type for a loaded service.", "enum": []string{"simple", "forking", "oneshot", "dbus", "notify", "notify-reload", "idle", "exec"}})
 	constrain("UnitEvidence", "result", object{"description": "Systemd result for a loaded unit.", "enum": []string{"success", "resources", "start-limit-hit", "protocol", "timeout", "exit-code", "signal", "core-dump", "watchdog", "oom-kill", "exec-condition"}})
 	constrain("UnitEvidence", "start_monotonic_us", object{"description": "Main process start time in microseconds on the host monotonic clock.", "maximum": ^uint64(0)})
-	constrain("JobResult", "outcome", object{"description": "Source-reported completion state.", "enum": []string{"success", "failure", "skipped"}})
-	constrain("JobResult", "stage", object{"description": "Short stage identifier.", "pattern": "^[a-z0-9_-]+$", "maxLength": 64})
-	constrain("JobResult", "exit_status", object{"description": "Numeric exit status when available."})
-	constrainValue("JobResult", "exit_status", object{"minimum": 0, "maximum": 255})
+	jobSchema()
 	constrain("Sample", "result", object{"description": "Original reported result, or null for probes and generated deadline failures."})
 	for _, name := range []string{"Sample", "SampleSummary"} {
 		constrain(name, "source", object{"description": "Identity of the source that recorded this observation.", "minLength": 1})

@@ -10,6 +10,9 @@ pub const MAX_RESULTS_BYTES = 65536
 
 pub const MAX_RESULTS = 64
 
+// largest time.Duration expressed in whole milliseconds.
+pub const MAX_JOB_DURATION_MS: int64 = 9223372036854
+
 #[json]
 pub struct JobResult {
   pub source: string,
@@ -21,6 +24,8 @@ pub struct JobResult {
   pub stage: string,
   #[json(omitempty)]
   pub exit_status: Option<int>,
+  #[json(omitempty)]
+  pub duration_ms: Option<int64>,
 }
 
 fn validate_identity(result: JobResult) -> Result<(), error> {
@@ -47,6 +52,13 @@ pub fn validate_result(result: JobResult) -> Result<(), error> {
   }
   if result.stage.length() > 64 || !ascii.only_lower_alnum(result.stage, "-_") {
     return Err(errors.New("invalid reporting stage"))
+  }
+  if let Some(ms) = result.duration_ms {
+    if ms < 0 || ms > MAX_JOB_DURATION_MS {
+      return Err(errors.New(
+        f"expected duration in milliseconds between 0 and {MAX_JOB_DURATION_MS}",
+      ))
+    }
   }
   match result.exit_status {
     Some(code) if code < 0 || code > 255 => Err(errors.New(
@@ -180,6 +192,10 @@ fn read_result(decoder: mut Ref<json.Decoder>) -> Result<Report, error> {
         decoder.Decode(&result.exit_status)?
         if result.exit_status.is_none() { return Err(invalid) }
       },
+      "duration_ms" => {
+        decoder.Decode(&result.duration_ms)?
+        if result.duration_ms.is_none() { return Err(invalid) }
+      },
       "collector" => {
         decoder.Decode(&collector)?
         if collector.is_empty() { return Err(invalid) }
@@ -201,13 +217,16 @@ fn read_result(decoder: mut Ref<json.Decoder>) -> Result<Report, error> {
     outcome,
     stage,
     exit_status,
+    duration_ms,
   } = result
   let data = if collector == "" {
     if reason != "" || evidence as string != "" { return Err(invalid) }
     validate_result(result)?
-    ReportData.Job { outcome, stage, exit_status }
+    ReportData.Job { outcome, stage, exit_status, duration_ms }
   } else {
-    if stage != "" || exit_status.is_some() { return Err(invalid) }
+    if stage != "" || exit_status.is_some() || duration_ms.is_some() {
+      return Err(invalid)
+    }
     validate_identity(result)?
     local_data(collector, outcome, reason, evidence, observed_at_ms)?
   }

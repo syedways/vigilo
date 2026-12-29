@@ -328,7 +328,9 @@ fn checks_page(snapshot: CheckSnapshot, params: url.Values) -> ChecksPage {
     reason: reason_label(sample.reason),
     status_code: sample.status_code.map_or("", strconv.Itoa),
     tls_expires_at: sample.tls_expires_at_ms.map_or("", format_utc_timestamp),
-    duration: probe_duration(sample),
+    duration: sample.result
+      .and_then(job_duration)
+      .unwrap_or_else(|| probe_duration(sample)),
     detail: probe_detail(sample.reason, sample.status_code, sample.detail),
   })
   ChecksPage {

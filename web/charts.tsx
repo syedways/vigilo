@@ -16,6 +16,7 @@ import {
   formatUptime,
   formatExpectedStatus,
   formatTlsExpiry,
+  jobDuration,
   kindLabel,
   outcomeLabel,
   probeDetail,
@@ -62,7 +63,7 @@ function HistoryTable({
               reasonLabel(sample.reason) || "—",
               sample.status_code ?? "—",
               time(sample.tls_expires_at_ms),
-              probeDuration(sample) ?? "—",
+              jobDuration(sample.result) ?? probeDuration(sample) ?? "—",
               probeDetail(sample) ?? "—",
             ].map((cell) => (
               <td>{cell}</td>
@@ -85,7 +86,7 @@ function formatSampleSummary(sample: Sample): string {
   const parts = [
     localTime(sample.checked_at_ms),
     outcomeLabel(sample),
-    probeDuration(sample),
+    jobDuration(sample.result) ?? probeDuration(sample),
     sample.status_code != null ? `HTTP ${sample.status_code}` : null,
     reason || null,
   ].filter(Boolean);

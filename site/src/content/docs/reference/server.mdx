@@ -298,6 +298,9 @@ either [deadline](/concepts/deadlines/) opens an incident immediately,
 even before the first report. The server checks deadlines every second,
 on startup and when accepting results.
 
+Give [scheduled restore drills](/monitor/jobs/#verify-a-scheduled-restore)
+a separate check so backups cannot advance the last verified restore time.
+
 ### Expect local observations
 
 Register a [local check](/reference/local-checks/) with its collector type.

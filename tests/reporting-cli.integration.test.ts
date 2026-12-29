@@ -20,6 +20,17 @@ it("parses observation times as positive decimal milliseconds", () => {
   }
 });
 
+it("records measured zero separately from an omitted job duration", () => {
+  const report = ["report", "--source", "nas", "--check", "restore", "--outcome", "skipped"];
+  const omitted: unknown = JSON.parse(runVigilo(report).stdout);
+  const measured: unknown = JSON.parse(runVigilo([...report, "--duration-ms", "0"]).stdout);
+  expect(omitted).not.toHaveProperty("duration_ms");
+  expect(measured).toHaveProperty("duration_ms", 0);
+  for (const value of ["", "-1", "1.5", "0x10"]) {
+    expect(runVigilo([...report, "--duration-ms", value], 1).stdout).toBe("");
+  }
+});
+
 it("preserves local observations through offline delivery, rotation and replay", async () => {
   await using fixture = await temporaryDirectory();
   const token = randomBytes(32).toString("hex");
@@ -28,11 +39,11 @@ it("preserves local observations through offline delivery, rotation and replay",
   const source = "nas";
   const observed = Date.now();
   const common = ["--source", source, "--run-id", "run-1", "--observed-at-ms", String(observed)];
-  const first = runVigilo(["report", ...common, "--check", "backup", "--outcome", "failure", "--stage", "copy", "--exit-status", "23"]);
+  const first = runVigilo(["report", ...common, "--check", "backup", "--outcome", "failure", "--stage", "copy", "--exit-status", "23", "--duration-ms", "041203"]);
   const second = runVigilo(["report", ...common, "--check", "cleanup", "--outcome", "success"]);
   const results = [JSON.parse(first.stdout), JSON.parse(second.stdout)];
   const input = JSON.stringify(results);
-  expect(results[0]).toMatchObject({ run_id: "run-1", observed_at_ms: observed, exit_status: 23 });
+  expect(results[0]).toMatchObject({ run_id: "run-1", observed_at_ms: observed, exit_status: 23, duration_ms: 41_203 });
   const local = ["collect", "--source", source, "--queue", queue];
   const report = ["report", ...common, "--check", "backup", "--outcome", "success"];
   for (const flags of [

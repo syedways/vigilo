@@ -107,6 +107,49 @@ it("authorizes entire batches and exposes original evidence through sources, che
   });
 });
 
+it("keeps restore duration and the last verified success independent across a restart", async () => {
+  await using fixture = await temporaryDirectory();
+  const token = "ef".repeat(32);
+  const config = await writeConfig(fixture.path, {
+    auth: "none",
+    storage: { path: join(fixture.path, "db") },
+    sources: { storage: await tokenFile(fixture.path, "source", token) },
+    checks: { restore: { ...backupCheck, interval: "168h", report_within: "192h", success_within: "216h" } },
+  });
+  const day = 86_400_000;
+  const now = Date.now();
+  const job = { source: "storage", check: "restore" };
+  const verified = { ...job, run_id: "verified", observed_at_ms: now - 10 * day, outcome: "success" };
+  const failed = { ...job, run_id: "failed", observed_at_ms: now - day, outcome: "failure", duration_ms: 62_345 };
+  const skipped = { ...job, run_id: "skipped", observed_at_ms: now, outcome: "skipped", duration_ms: 0 };
+  await checkServer(config, async address => {
+    expect(await postTo(address, token)([verified, failed, skipped])).toBe(204);
+  });
+  await checkServer(config, async address => {
+    const post = postTo(address, token);
+    expect(await post(skipped)).toBe(204);
+    expect(await post({ ...skipped, duration_ms: undefined })).toBe(400);
+    const read = readFrom(address);
+    const sources = await read("/sources");
+    expect(isSources(sources)).toBe(true);
+    expect(sources.sources[0].checks[0]).toMatchObject({
+      latest: skipped, last_success_at_ms: verified.observed_at_ms,
+      report_due_at_ms: now + 8 * day, success_due_at_ms: now - day, missing: false, stale: true,
+    });
+    const page = (await request(address, "/sources")).body;
+    expect(page).toContain("Success overdue");
+    expect(page).toContain("<td>duration 0 ms</td>");
+    expect(page).toContain(new Date(verified.observed_at_ms).toISOString());
+    const history = (await read("/checks/restore/history")).samples;
+    expect(history).not.toContainEqual(expect.objectContaining({ checked_at_ms: verified.observed_at_ms }));
+    expect(history).toContainEqual(expect.objectContaining({ result: failed, duration_ms: 0, outcome: "down" }));
+    expect(history).toContainEqual(expect.objectContaining({ result: skipped, duration_ms: 0, outcome: "skipped" }));
+    const checks = (await request(address, "/checks?check=restore")).body;
+    expect(checks).toContain("<td>1m2.345s</td>");
+    expect(checks).toContain("<td>0 ms</td>");
+  });
+});
+
 it("explains a failed job, overdue backup and never-seen sender through recovery", async () => {
   await using fixture = await temporaryDirectory();
   const dir = fixture.path;
@@ -468,7 +511,7 @@ it("uses the same job and collector evidence variants for ingestion, monitoring 
   const unavailable = { ...file, outcome: "unavailable", reason: "query_failed", evidence: null };
   const script = { collector: "script", outcome: "healthy", reason: "passed", evidence: null };
   const valid = [
-    job, { outcome: "success" }, { outcome: "skipped", exit_status: 255 },
+    job, { outcome: "success", duration_ms: 0 }, { outcome: "skipped", exit_status: 255, duration_ms: 9_223_372_036_854 },
     script, { ...script, outcome: "unhealthy", reason: "failed" },
     ...["refused", "unobserved", "timeout", "invalid_evidence", "interrupted", "uncertain"].map(reason => ({
       ...script, outcome: "unavailable", reason,
@@ -487,6 +530,8 @@ it("uses the same job and collector evidence variants for ingestion, monitoring 
   ];
   const invalid = [
     ...[null, -1, 256, 3.5, "0"].map(exit_status => ({ ...job, exit_status })),
+    ...[null, -1, 9_223_372_036_855, 3.5, "0"].map(duration_ms => ({ ...job, duration_ms })),
+    { ...script, duration_ms: 0 },
     ...[null, "", "Stage", "a".repeat(65), 0].map(stage => ({ ...job, stage })),
     { ...script, evidence: {} }, { ...script, evidence: { stdout: "private" } },
     { ...script, reason: "failed" }, { ...script, reason: "timeout" }, { ...script, outcome: "unhealthy" },

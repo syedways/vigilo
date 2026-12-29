@@ -261,7 +261,7 @@ function isSummary(value: unknown): value is SampleSummary {
 }
 
 const reportFields = ["check", "source", "run_id", "observed_at_ms", "outcome"];
-const jobFields = [...reportFields, "stage", "exit_status"];
+const jobFields = [...reportFields, "stage", "exit_status", "duration_ms"];
 const localFields = [...reportFields, "collector", "reason", "evidence"];
 
 function onlyFields(value: Record<string, unknown>, fields: string[]) {
@@ -300,7 +300,13 @@ function isSample(value: unknown, id: string): value is Sample {
 }
 
 export type Report = ReportResult & { source: string; check: string } & (
-    | { collector?: undefined; outcome: "success" | "failure" | "skipped"; stage?: string; exit_status?: number }
+    | {
+        collector?: undefined;
+        outcome: "success" | "failure" | "skipped";
+        stage?: string;
+        exit_status?: number;
+        duration_ms?: number;
+      }
     | { collector: "script"; evidence: null; reason: string; outcome: "healthy" | "unhealthy" | "unavailable" }
     | {
         collector: Exclude<Collector, "script">;
@@ -327,11 +333,12 @@ export function isReport(result: unknown, source: string, id: string): result is
     return false;
   const { outcome, collector, reason: cause, evidence } = result;
   if (collector === undefined) {
-    const { stage, exit_status } = result;
+    const { stage, exit_status, duration_ms } = result;
     if (
       !onlyFields(result, jobFields) ||
       (stage !== undefined && (!identity(stage) || stage.length > 64)) ||
-      (exit_status !== undefined && (!nonnegative(exit_status) || exit_status > 255))
+      (exit_status !== undefined && (!nonnegative(exit_status) || exit_status > 255)) ||
+      (duration_ms !== undefined && !duration(duration_ms))
     )
       return false;
     return outcome === "success" || outcome === "failure" || outcome === "skipped";
@@ -879,11 +886,17 @@ export function filterAgents(agents: readonly AgentInfo[], query: string, filter
   });
 }
 
-export function formatUptime(ms: number): string {
+export function jobDuration(report?: Report | null): string | null {
+  if (!report || report.collector || report.duration_ms === undefined) return null;
+  const ms = report.duration_ms;
+  return ms < 1000 ? `${ms} ms` : formatUptime(ms, true);
+}
+
+export function formatUptime(ms: number, includeMillis = false): string {
   const secs = Math.max(0, Math.floor(ms / 1000));
   const h = Math.floor(secs / 3600);
   const m = Math.floor((secs % 3600) / 60);
-  const s = secs % 60;
+  const s = includeMillis ? (ms % 60_000) / 1000 : secs % 60;
   if (h > 0) return `${h}h${m}m${s}s`;
   if (m > 0) return `${m}m${s}s`;
   return `${s}s`;

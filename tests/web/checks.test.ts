@@ -613,15 +613,16 @@ describe("Checks dashboard", () => {
     mismatch = {};
     check = { ...check, latest: null, stale: false };
     history = [{ ...latest, checked_at_ms: now - 1, outcome: "up", reason: null, detail: null,
-      result: { ...result, observed_at_ms: now - 1, run_id: "previous", outcome: "success" } }];
+      result: { ...result, observed_at_ms: now - 1, run_id: "previous", outcome: "success", duration_ms: 62_345 } }];
     await live.refresh();
     const pending = ui.get(".check-detail");
     expect(pending.querySelector(".detail-badges")?.textContent).toContain("Pending");
     expect(pending.querySelector(".check-detail > .detail-grid")?.textContent).not.toContain("Latest check");
     expect(pending.querySelector("tbody")?.textContent).toContain("Up");
+    expect(pending.querySelector("tbody")?.textContent).toContain("1m2.345s");
 
     const skipped: Sample = { ...latest, outcome: "skipped", reason: null, detail: "run 2", checked_at_ms: now + 1,
-      result: { ...result, outcome: "skipped", run_id: "2", observed_at_ms: now + 1 } };
+      result: { ...result, outcome: "skipped", run_id: "2", observed_at_ms: now + 1, duration_ms: 0 } };
     check = { ...check, latest: skipped };
     history = [skipped, ...history];
     await live.refresh();
@@ -629,6 +630,7 @@ describe("Checks dashboard", () => {
     expect(updated.querySelector(".detail-badges")?.textContent).toContain("Skipped");
     expect(updated.querySelector(".diag-callout")).toBeNull();
     expect(updated.querySelector("tbody")?.textContent).toContain("Skipped");
+    expect(updated.querySelector("tbody")?.textContent).toContain("0 ms");
     expect(updated.querySelector("svg.avail-svg")?.textContent).toContain("100.0% (1 of 1 passed)");
     const failures = ui.get<HTMLButtonElement>('.history-header [data-focus="failures"]', updated);
     failures.click();

@@ -25,6 +25,7 @@ fn report_command() -> Command {
     action: Action.Run {
       args_usage: "--source ID --check ID (--outcome success|failure|skipped | --systemd) [options]",
       details: f"Use --stage ID and --exit-status N for evidence, or --systemd for completion metadata.
+Add --duration-ms MS if you measured elapsed job time.
 Set --run-id ID and --observed-at-ms MS to preserve an earlier observation.
 {DELIVERY_HELP}",
       handler: report,
@@ -117,6 +118,11 @@ fn report(args: Slice<string>) -> Result<(), error> {
   let stage = flags.String("stage", "", "stage ID")
   let status = flags.String("exit-status", "", "exit status")
   let run = flags.String("run-id", "", "run ID")
+  let mut duration_ms = None
+  flags.Func("duration-ms", "elapsed job time in milliseconds", |text| {
+    duration_ms = Some(strconv.ParseInt(text, 10, 64)?)
+    Ok(())
+  })
   let mut observed_at_ms = time.Now().UnixMilli()
   flags.Func("observed-at-ms", "Unix milliseconds", |text| {
     observed_at_ms = strconv.ParseInt(text, 10, 64)?
@@ -129,6 +135,7 @@ fn report(args: Slice<string>) -> Result<(), error> {
     check: check.*,
     run_id: run.*,
     observed_at_ms,
+    duration_ms,
     outcome: outcome.*,
     stage: stage.*,
     ..,
