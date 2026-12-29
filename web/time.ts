@@ -10,9 +10,11 @@ export function dateFormats(locale?: string, timeZone?: string) {
       minute: "2-digit",
       second: "2-digit",
     };
-    const axis = new Intl.DateTimeFormat(locale, parts);
-    const full = new Intl.DateTimeFormat(locale, { ...parts, year: "numeric", timeZoneName: "shortOffset" });
-    return { axis: (ms: number) => axis.format(ms), full: (ms: number) => full.format(ms) };
+    function format(options: Intl.DateTimeFormatOptions) {
+      const dates = new Intl.DateTimeFormat(locale, options);
+      return (ms: number) => dates.format(ms);
+    }
+    return { axis: format(parts), full: format({ ...parts, year: "numeric", timeZoneName: "shortOffset" }) };
   } catch {
     const utc = (ms: number) => new Date(ms).toISOString() + " UTC";
     return { axis: utc, full: utc };
@@ -57,7 +59,7 @@ export function time(ms: number | null) {
 
 export function localizeTimes(main: HTMLElement) {
   for (const element of main.querySelectorAll("time")) {
-    const ms = Date.parse(element.getAttribute("datetime") ?? "");
+    const ms = Date.parse(element.dateTime);
     if (Number.isFinite(ms)) element.textContent = localTime(ms);
   }
 }

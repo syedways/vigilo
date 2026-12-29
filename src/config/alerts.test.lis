@@ -1,0 +1,139 @@
+import "go:time"
+
+import "server"
+import "storage"
+
+const ALERT_SERVER = "[server]
+auth = 'none'
+[server.agents.web]
+token_credential = 'agent'
+[server.sources.host]
+token_credential = 'host'
+[server.alert_policies.renew]
+certificate_within = '336h'
+[server.alert_policies.daily]
+success_within = '26h'
+[server.alert_policies.contact]
+silent_after = '120.0005s'
+[server.alert_policies.memory]
+measurement = 'memory_current_bytes'
+above = 1024
+clear_at = 0
+sustain = '5m'
+"
+
+#[test]
+fn named_policies_resolve_without_reading_secrets() {
+  let file = ALERT_SERVER +
+  "
+[server.checks.web]
+url = 'https://example.org/'
+alert_policy = 'renew'
+[server.checks.api]
+url = 'https://example.org/api'
+alert_policy = 'renew'
+[server.checks.nightly]
+kind = 'reported'
+source = 'host'
+report_within = '2h'
+alert_policy = 'daily'
+[server.checks.job]
+kind = 'reported'
+source = 'host'
+alert_policy = 'daily'
+[server.checks.web-contact]
+kind = 'agent'
+agent = 'web'
+alert_policy = 'contact'
+[server.checks.service]
+kind = 'reported'
+collector = 'systemd'
+source = 'host'
+report_within = '3m'
+alert_policy = 'memory'
+"
+  let assert Ok(Config.Server(settings)) = parse(file.bytes())
+  let check = |id| {
+    let assert Some(item) = settings.checks.get(id)
+    item
+  }
+  assert check("api").alert == check("web").alert
+  let assert Some(rule) = check("api").alert
+  assert rule.condition == storage.AlertCondition.Certificate(1209600000)
+  let assert server.Probe.Reported { deadlines, .. } = check("nightly").probe
+  assert deadlines.report_ms == Some(7200000 as int64)
+  assert deadlines.success_ms == Some(93600000 as int64)
+  let assert server.Probe.Reported { deadlines: job, .. } = check("job").probe
+  assert job.report_ms.is_none()
+  let assert server.Probe.Contact { name: "web", silent_after } = check(
+    "web-contact",
+  ).probe
+  assert silent_after == 2 * time.Minute + 500 * time.Microsecond
+  let assert Some(policy) = check("service").alert
+  let assert storage.AlertCondition.Measurement(threshold) = policy.condition
+  assert threshold.clear_at == 0
+  assert threshold.sustain_ms == 300000
+}
+
+#[test]
+fn named_deadlines_compare_the_full_interval() {
+  for (field, target) in [
+    ("silent_after", "kind='agent'\nagent='web'"),
+    ("success_within", "kind='reported'\nsource='host'"),
+  ] {
+    for duration in ["1s", "1.0004s", "1.0005s", "1.001s"] {
+      let config = f"{ALERT_SERVER}[server.alert_policies.minimum]
+{field} = '{duration}'
+[server.checks.monitor]
+{target}
+interval = '1.0005s'
+alert_policy = 'minimum'"
+      assert parse(config.bytes()).is_ok() ==
+      (duration == "1.0005s" || duration == "1.001s")
+    }
+  }
+}
+
+#[test]
+fn named_alert_policies_reject_ambiguous_or_incompatible_rules() {
+  for rule in [
+    "",
+    "certificate_within = '0s'",
+    "success_within = '1s'\nsilent_after = '30s'",
+    "silent_after = '30s'\nsustain = '1m'",
+    "below = 0",
+    "measurement = 'memory_current_bytes'",
+    "measurement = 'cpu_usage_ms'\nabove = 2",
+    "measurement = 'memory_current_bytes'\nabove = -1",
+    "measurement = 'memory_pressure_milli_percent'\nabove = 100001",
+    "measurement = 'read_only'\nbelow = 1\nclear_at = 2",
+    "measurement = 'temperature_millicelsius'\nabove = 1000001",
+    "measurement = 'temperature_millicelsius'\nbelow = -273151",
+    "measurement = 'cpu_total_ticks'\nabove = 10",
+    "measurement = 'read_bytes'\nabove = 10",
+    "measurement = 'memory_current_bytes'\nbelow = 9007199254740992",
+    "measurement = 'memory_current_bytes'\nbelow = 10\nabove = 12",
+    "measurement = 'memory_current_bytes'\nbelow = 10\nclear_at = 9",
+    "measurement = 'memory_current_bytes'\nabove = 10\nclear_at = 11",
+    "measurement = 'memory_current_bytes'\nabove = 10\nsustain = '1us'",
+  ] {
+    let config = f"{ALERT_SERVER}[server.alert_policies.invalid]\n{rule}"
+    assert parse(config.bytes()).is_err()
+  }
+  for check in [
+    "url = 'https://example.org/'\nalert_policy = 'missing'",
+    "url = 'http://example.org/'\nalert_policy = 'renew'",
+    "url = 'https://example.org/'\nagent = 'web'",
+    "address = 'example.org:443'\nalert_policy = 'renew'",
+    "kind = 'agent'\nagent = 'web'",
+    "kind = 'agent'\nagent = 'unknown'\nalert_policy = 'contact'",
+    "kind = 'agent'\nagent = 'web'\nalert_policy = 'contact'\ninterval = '3m'",
+    "kind = 'agent'\nagent = 'web'\nalert_policy = 'contact'\ntimeout = '2s'",
+    "kind = 'reported'\nsource = 'host'\nalert_policy = 'daily'\nsuccess_within = '1h'",
+    "kind = 'reported'\nsource = 'host'\ncollector = 'file'\nreport_within = '2m'\nalert_policy = 'memory'",
+    "kind = 'reported'\nsource = 'host'\nreport_within = '5m'\nalert_policy = 'contact'",
+  ] {
+    let config = f"{ALERT_SERVER}[server.checks.invalid]\n{check}"
+    assert parse(config.bytes()).is_err()
+  }
+}

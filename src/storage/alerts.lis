@@ -1,0 +1,378 @@
+import "go:context"
+import "go:database/sql"
+import "go:errors"
+import "go:time"
+
+import "agent"
+
+pub struct AlertPolicy {
+  pub name: string,
+  pub condition: AlertCondition,
+}
+
+pub enum AlertCondition {
+  Certificate(int64),
+  JobAge(time.Duration),
+  Silence(time.Duration),
+  Measurement(Threshold),
+}
+
+pub struct Threshold {
+  pub measurement: string,
+  pub above: bool,
+  pub limit: int64,
+  pub clear_at: int64,
+  pub sustain_ms: int64,
+}
+
+impl AlertPolicy {
+  fn definition(self) -> string {
+    match self.condition {
+      AlertCondition.Certificate(ms) => f"{self.name}/certificate/{ms}",
+      AlertCondition.JobAge(duration) => f"{self.name}/age/{duration.Milliseconds()}",
+      AlertCondition.Silence(duration) => f"{self.name}/silence/{duration.Nanoseconds()}ns",
+      AlertCondition.Measurement(rule) => f"{self.name}/{rule.measurement}/{rule.above}/{rule.limit}/{rule.clear_at}/{rule.sustain_ms}",
+    }
+  }
+}
+
+fn measurement_threshold(alert: Option<Ref<AlertPolicy>>) -> Option<Threshold> {
+  match alert?.condition {
+    AlertCondition.Measurement(rule) => Some(rule),
+    _ => None,
+  }
+}
+
+fn alert_failure(sample: Sample, reason: string, detail: string) -> Sample {
+  Sample {
+    outcome: "down",
+    status_code: None,
+    reason: Some(reason),
+    detail: Some(detail),
+    ..sample,
+  }
+}
+
+fn certificate_alert(sample: Sample, window: int64) -> Sample {
+  if sample.outcome != "up" { return sample }
+  let Some(expiry) = sample.tls_expires_at_ms else {
+    return alert_failure(
+      sample,
+      "certificate_unverified",
+      "no verified certificate expiry",
+    )
+  }
+  let remaining = expiry - sample.checked_at_ms
+  if remaining > window { return sample }
+  alert_failure(
+    sample,
+    "certificate_expiring",
+    f"certificate has {remaining} ms left (threshold {window} ms)",
+  )
+}
+
+struct GaugeState {
+  observed_at_ms: Option<int64>,
+  breached_at_ms: Option<int64>,
+  latched: bool,
+}
+
+enum GaugeDecision {
+  Healthy,
+  Missing,
+  Breach(int64),
+}
+
+impl Threshold {
+  fn evaluate(
+    self,
+    prior: GaugeState,
+    at: int64,
+    max_gap: int64,
+    value: Option<int64>,
+    firing: bool,
+  ) -> (GaugeState, GaugeDecision) {
+    let next = GaugeState { observed_at_ms: Some(at), .. }
+    let Some(reading) = value else {
+      return (
+        GaugeState { latched: prior.latched, ..next },
+        GaugeDecision.Missing,
+      )
+    }
+    let clear = if self.above {
+      reading <= self.clear_at
+    } else {
+      reading >= self.clear_at
+    }
+    if clear { return (next, GaugeDecision.Healthy) }
+    if prior.latched || firing {
+      return (
+        GaugeState { latched: true, ..next },
+        GaugeDecision.Breach(reading),
+      )
+    }
+    let breach = if self.above {
+      reading > self.limit
+    } else {
+      reading < self.limit
+    }
+    if !breach { return (next, GaugeDecision.Healthy) }
+    let continuous = prior.observed_at_ms.map_or(
+      false,
+      |last| at > last && at - last < max_gap,
+    )
+    let start = if continuous { prior.breached_at_ms.unwrap_or(at) } else { at }
+    let latched = at - start >= self.sustain_ms
+    let decision = if latched {
+      GaugeDecision.Breach(reading)
+    } else {
+      GaugeDecision.Healthy
+    }
+    (GaugeState { latched, breached_at_ms: Some(start), ..next }, decision)
+  }
+}
+
+// only fresh, advancing observations reach this decision. retries and deadline
+// sweeps cannot extend a sustained breach or clear a firing alert.
+fn measurement_alert(
+  tx: mut Ref<sql.Tx>,
+  ctx: context.Context,
+  job: Ref<JobEvaluation>,
+  rule: Threshold,
+  sample: Sample,
+  current: mut Ref<CheckIncidentState>,
+) -> Result<Sample, error> {
+  let Some(max_gap) = job.deadlines.report_ms else {
+    return Err(errors.New("measurement alert requires a reporting deadline"))
+  }
+  let mut observed: sql.Null<int64> = sql.Null { .. }
+  let mut breached: sql.Null<int64> = sql.Null { .. }
+  let mut latched = false
+  let mut prior_latched = false
+  let mut prior_failures = 0
+  tx
+    .QueryRowContext(
+      ctx,
+      "SELECT observed_at_ms,breached_at_ms,latched,prior_latched,prior_failures
+       FROM check_alerts WHERE check_name=?",
+      job.id,
+    )
+    .Scan(&observed, &breached, &latched, &prior_latched, &prior_failures)?
+  // a collector failure supersedes a reading at the same time. replace its
+  // contribution to the streak and discard any provisional latch or clear.
+  if from_sql_null(observed) == Some(sample.checked_at_ms) {
+    current.consecutive_failures = prior_failures
+    latched = prior_latched
+  }
+  let prior = GaugeState {
+    observed_at_ms: from_sql_null(observed),
+    breached_at_ms: from_sql_null(breached),
+    latched,
+  }
+  let value = sample.result
+    .filter(|_| sample.outcome == "up")
+    .and_then(|result| result.data.gauge(rule.measurement))
+  let firing = match current.phase {
+    IncidentPhase.Firing { .. } => true,
+    _ => false,
+  }
+  let (next, decision) = rule.evaluate(
+    prior,
+    sample.checked_at_ms,
+    max_gap,
+    value,
+    firing,
+  )
+  let _ = tx.ExecContext(
+    ctx,
+    "UPDATE check_alerts SET observed_at_ms=?,breached_at_ms=?,latched=?,
+       prior_latched=?,prior_failures=? WHERE check_name=?",
+    to_sql_null(next.observed_at_ms),
+    to_sql_null(next.breached_at_ms),
+    next.latched,
+    prior.latched,
+    current.consecutive_failures,
+    job.id,
+  )?
+  if sample.outcome != "up" { return Ok(sample) }
+  let evaluated = match decision {
+    GaugeDecision.Healthy => sample,
+    GaugeDecision.Missing => alert_failure(
+      sample,
+      "measurement_missing",
+      f"{rule.measurement} unavailable",
+    ),
+    GaugeDecision.Breach(reading) => alert_failure(
+      sample,
+      "measurement_threshold",
+      f"{rule.measurement} is {reading} (threshold {rule.limit}, clear at {rule.clear_at})",
+    ),
+  }
+  if evaluated.outcome != "up" {
+    // keep the raw success for freshness. only a healthy reading earns
+    // recovery credit or can become a fallback after a disputed report.
+    let _ = tx.ExecContext(
+      ctx,
+      "UPDATE reporting_runs SET credited=0 WHERE check_name=? AND succeeded_at_ms=?",
+      job.id,
+      sample.checked_at_ms,
+    )?
+  }
+  Ok(evaluated)
+}
+
+// a late tie breaks continuity even when a newer reading owns the display.
+// keep the undisputed suffix of a running timer, bounded by the last evaluation.
+fn revise_sustain(
+  tx: mut Ref<sql.Tx>,
+  ctx: context.Context,
+  id: string,
+  at: int64,
+) -> Result<(), error> {
+  let _ = tx.ExecContext(
+    ctx,
+    "UPDATE check_alerts SET breached_at_ms=(
+       SELECT MIN(succeeded_at_ms) FROM reporting_runs
+       WHERE check_name=?1 AND credited AND succeeded_at_ms > ?2 AND succeeded_at_ms <= observed_at_ms
+     ) WHERE check_name=?1 AND NOT latched AND breached_at_ms <= ?2 AND observed_at_ms > ?2",
+    id,
+    at,
+  )?
+  Ok(())
+}
+
+fn latest_credit(
+  tx: mut Ref<sql.Tx>,
+  ctx: context.Context,
+  id: string,
+  before: Option<int64>,
+) -> Result<Option<int64>, error> {
+  let mut success: sql.Null<int64> = sql.Null { .. }
+  tx
+    .QueryRowContext(
+      ctx,
+      "SELECT MAX(at_ms) FROM (
+       SELECT MAX(succeeded_at_ms) AS at_ms FROM reporting_runs
+         WHERE check_name=?1 AND succeeded_at_ms IS NOT NULL AND credited
+           AND (?2 IS NULL OR succeeded_at_ms < ?2)
+       UNION ALL SELECT archived_credit_at_ms FROM check_alerts WHERE check_name=?1)",
+      id,
+      to_sql_null(before),
+    )
+    .Scan(&success)?
+  Ok(from_sql_null(success))
+}
+
+pub struct ContactCheck {
+  pub id: string,
+  pub name: string,
+  pub silent_after: time.Duration,
+}
+
+// read the current heartbeat and the clock under the same writer lock used
+// to update incident state. the first contact deadline survives restarts.
+pub fn check_contact(
+  db: mut Ref<sql.DB>,
+  ctx: context.Context,
+  check: ContactCheck,
+  clock: fn() -> time.Time,
+  observe: fn(Sample) -> Observation,
+) -> Result<bool, error> {
+  let mut tx = db.BeginTx(ctx, None)?
+  defer tx.Rollback()
+  let mut registered: int64 = 0
+  let mut contact: sql.Null<int64> = sql.Null { .. }
+  tx
+    .QueryRowContext(
+      ctx,
+      "SELECT registered_at_ms,contacted_at_ns FROM check_registrations
+       LEFT JOIN agent_contacts ON name=? WHERE check_name=? AND source='server' AND collector=? AND NOT paused",
+      check.name,
+      check.id,
+      f"agent/{check.name}",
+    )
+    .Scan(&registered, &contact)?
+  let now = clock()
+  let last = from_sql_null(contact).map_or_else(
+    || time.UnixMilli(registered),
+    |ns| time.Unix(0, ns),
+  )
+  let age = now.Sub(last)
+  if !contact.Valid && age >= 0 && age <= check.silent_after {
+    return Ok(false)
+  }
+  let sample = Sample {
+    source: agent.SERVER_SOURCE,
+    checked_at_ms: now.UnixMilli(),
+    outcome: "up",
+    ..,
+  }
+  let result = if age < 0 {
+    alert_failure(sample, "error", "agent contact time is in the future")
+  } else if age > check.silent_after {
+    alert_failure(sample, "timeout", "agent heartbeat overdue")
+  } else {
+    sample
+  }
+  let outcome = record_probe(tx, ctx, observe(result))?
+  commit_history_at(tx, ctx, retention_cutoff(now.UnixMilli()))?
+  Ok(outcome.enqueued_work)
+}
+
+// a changed rule starts new streaks. an open incident still needs healthy evidence.
+fn replace_alert(
+  tx: mut Ref<sql.Tx>,
+  ctx: context.Context,
+  id: string,
+  definition: string,
+  measurement: bool,
+) -> Result<(), error> {
+  // keep the archive when disabling a policy. rebinding must never turn an
+  // old threshold failure into a healthy reading after its raw run expires.
+  let _ = tx.ExecContext(
+    ctx,
+    "INSERT INTO check_alerts(check_name,definition,archived_credit_at_ms)
+       SELECT check_name,?1,archived_success_at_ms FROM check_registrations WHERE check_name=?2
+       ON CONFLICT(check_name) DO UPDATE SET definition=excluded.definition,
+         observed_at_ms=NULL,breached_at_ms=NULL,latched=0,prior_latched=0,prior_failures=0",
+    definition,
+    id,
+  )?
+  let credit = if measurement {
+    latest_credit(tx, ctx, id, None)?
+  } else {
+    None
+  }
+  let _ = tx.ExecContext(
+    ctx,
+    "UPDATE check_registrations SET pending_before_success=0 WHERE check_name=?",
+    id,
+  )?
+  // drop stale failure evidence but keep the row and its last healthy
+  // observation. gauges restore their eligible success in the update below.
+  let _ = tx.ExecContext(
+    ctx,
+    "UPDATE check_incident_state SET state='unknown',incident_id=NULL,
+       last_transition_at_ms=NULL,last_evidence_at_ms=NULL,last_reason=NULL,last_detail=NULL,
+       last_status_code=NULL,suppressed_by=NULL,silenced_by=NULL,next_reminder_at_ms=NULL
+     WHERE check_name=? AND state='pending'",
+    id,
+  )?
+  let _ = tx.ExecContext(
+    ctx,
+    "UPDATE check_incident_state SET consecutive_failures=0,consecutive_successes=0,
+       last_success_at_ms=CASE WHEN ? THEN ? ELSE last_success_at_ms END WHERE check_name=?",
+    measurement,
+    to_sql_null(credit),
+    id,
+  )?
+  let _ = tx.ExecContext(
+    ctx,
+    "UPDATE incidents SET consecutive_failures=0,consecutive_successes=0,
+       last_success_at_ms=CASE WHEN ? THEN ? ELSE last_success_at_ms END WHERE check_name=? AND state='firing'",
+    measurement,
+    to_sql_null(credit),
+    id,
+  )?
+  Ok(())
+}

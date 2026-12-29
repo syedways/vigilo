@@ -8,17 +8,34 @@ import {
   type FetchPage,
   type Load,
   createLoader,
+  POLL_INTERVAL_MS,
   type ConnectionState,
   deriveConnectionState,
   nextBackoffMs,
   selectStatusMessage,
 } from "./connection";
 
+type BeforeCommit = (signal: AbortSignal) => Promise<void> | undefined;
+
+// a press on a server-rendered link can start before the module loads.
+export function startAfterPress(start: () => void) {
+  if (typeof document === "undefined") return;
+  if (!document.querySelector("main a:active")) return start();
+  const gesture = new AbortController();
+  const release = () => {
+    gesture.abort();
+    window.requestAnimationFrame(() => startAfterPress(start));
+  };
+  for (const name of ["pointerup", "pointercancel", "blur"]) {
+    window.addEventListener(name, release, { capture: name !== "blur", signal: gesture.signal });
+  }
+}
+
 interface LiveView {
   popstate?(): void;
-  update(load: Load, signal: AbortSignal): Promise<void>;
+  update(load: Load, signal: AbortSignal, beforeCommit: BeforeCommit): Promise<void>;
   unauthorized(): void;
-  tick?(state: ConnectionState, nowMs: number): void;
+  tick?(state: ConnectionState, nowMs: number, refreshing: boolean): void;
 }
 
 export function startLive(doc: Document, fetchFn: FetchPage, view: LiveView) {
@@ -29,10 +46,12 @@ export function startLive(doc: Document, fetchFn: FetchPage, view: LiveView) {
   if (!liveHost || !bannerHost || !announceHost) return;
 
   let paused = false;
-  let conn: Connection = { kind: "connecting" };
+  let conn: Connection = "connecting";
+  let failures = 0;
   const connectedAt = Date.now();
   let lastOkMs: number | undefined;
-  const failures = () => (conn.kind === "disconnected" ? conn.failures : 0);
+  let started = performance.now();
+  let ageMs = 0;
   const pillEl = <span class="pill">Connecting</span>;
   const ageLabel = <summary />;
   const updated = <small />;
@@ -48,8 +67,9 @@ export function startLive(doc: Document, fetchFn: FetchPage, view: LiveView) {
       aria-pressed="false"
       onClick={() => {
         paused = !paused;
-        if (paused) cancel();
-        else void poll(true);
+        if (!paused) void poll(true);
+        else if (waiting) clearTimeout(timer);
+        else cancel();
         syncStatusUi();
       }}>
       Pause
@@ -66,34 +86,36 @@ export function startLive(doc: Document, fetchFn: FetchPage, view: LiveView) {
 
   let timer: ReturnType<typeof setTimeout> | undefined;
   let inflight: AbortController | undefined;
+  let refreshing = false;
   let lastMessage = "";
   const lifecycle = new AbortController();
   const { signal: lifetime } = lifecycle;
 
   const syncStatusUi = () => {
     const nowMs = Date.now();
-    const eff = deriveConnectionState({ paused, conn: conn.kind, sinceMs: lastOkMs ?? connectedAt, nowMs });
-    view.tick?.(eff, nowMs);
-    const info = selectStatusMessage(eff, failures());
-    const last = lastOkMs;
-    const show = last !== undefined && conn.kind !== "unauthorized";
+    // the wall clock can go backwards, and the monotonic clock can pause during sleep.
+    ageMs = Math.max(ageMs, nowMs - (lastOkMs ?? connectedAt), performance.now() - started);
+    const eff = deriveConnectionState(conn, paused, ageMs);
+    if (held && eff === "live") return;
+    view.tick?.(eff, nowMs, refreshing);
+    const { label, tone, banner } = selectStatusMessage(eff, failures);
+    const show = lastOkMs !== undefined && conn !== "unauthorized";
     freshness.toggleAttribute("hidden", !show);
     if (show) {
-      const age = "Updated " + relativeTime(last, nowMs);
+      const age = "Updated " + relativeTime(0, ageMs);
       if (ageLabel.textContent !== age) ageLabel.textContent = age;
     }
     for (const node of doc.querySelectorAll<HTMLElement>("time[data-relative]")) {
       const label = relativeTime(Number(node.dataset.relative), nowMs);
       if (node.firstChild && node.textContent !== label) node.firstChild.nodeValue = label;
     }
-    pillEl.textContent = info.label;
-    pillEl.dataset.tone = info.tone;
+    pillEl.textContent = label;
+    pillEl.dataset.tone = tone;
     pauseBtn.textContent = paused ? "Resume" : "Pause";
     pauseBtn.setAttribute("aria-pressed", String(paused));
 
-    const banner = info.banner ?? "";
     bannerHost.hidden = !banner;
-    if (banner) bannerHost.dataset.tone = info.tone;
+    if (banner) bannerHost.dataset.tone = tone;
     bannerHost.textContent = banner;
     const message = banner || (paused ? "Live updates paused." : "");
     if (lastMessage !== message) {
@@ -102,81 +124,134 @@ export function startLive(doc: Document, fetchFn: FetchPage, view: LiveView) {
     }
   };
 
-  function clearTimer() {
-    clearTimeout(timer);
-    timer = undefined;
-  }
-
   const hidden = () => doc.visibilityState === "hidden";
-  const inactive = () => lifetime.aborted || hidden() || conn.kind === "unauthorized";
-
-  function scheduleNext() {
-    clearTimer();
-    if (paused || inactive()) return;
-    timer = setTimeout(() => void poll(), nextBackoffMs(failures()));
-  }
+  const inactive = () => lifetime.aborted || hidden() || conn === "unauthorized";
 
   function cancel() {
+    waiting = false;
+    refreshing = false;
     inflight?.abort();
-    clearTimer();
+    clearTimeout(timer);
   }
 
   function stopUnauthorized() {
     cancel();
-    conn = { kind: "unauthorized" };
+    endPress();
+    conn = "unauthorized";
+    failures = 0;
     view.unauthorized();
     syncStatusUi();
   }
 
   const loader = (signal: AbortSignal) => createLoader(fetchFn, signal, stopUnauthorized);
 
+  // A refresh can move or replace a pressed link before the browser sends click.
+  // Read and handle access loss immediately, only delay committing the view.
+  const pressed = new Set<number>();
+  let held: AbortController | undefined;
+  let waiting = false;
+  function endPress() {
+    pressed.clear();
+    held?.abort();
+    held = undefined;
+  }
+  function release(e: PointerEvent) {
+    if (!pressed.delete(e.pointerId) || pressed.size) return;
+    // allow the browser to dispatch the native click before rows move.
+    win?.requestAnimationFrame(() => {
+      if (!pressed.size) endPress();
+    });
+  }
+  function schedule(delay: number) {
+    if (!paused && !inactive()) timer = setTimeout(() => void poll(), delay);
+  }
+  function beforeCommit(signal: AbortSignal) {
+    // Keep polling during a long press. The next poll supersedes this one.
+    if (!held || signal.aborted) return;
+    if (signal === inflight?.signal) {
+      waiting = true;
+      syncStatusUi();
+      schedule(POLL_INTERVAL_MS);
+    }
+    const finished = AbortSignal.any([held.signal, signal]);
+    return new Promise<void>((resolve) => {
+      finished.onabort = () => resolve();
+    });
+  }
+
   async function poll(force = false) {
-    if (inactive()) return;
-    if (!force && paused) return;
+    if (inactive() || (!force && paused)) return;
     cancel();
     inflight = new AbortController();
+    refreshing = true;
     const { signal } = inflight;
 
     try {
-      await view.update(loader(signal), signal);
+      await view.update(loader(signal), signal, beforeCommit);
       if (signal.aborted) return;
-      conn = { kind: "live" };
+      conn = "live";
+      failures = 0;
       lastOkMs = Date.now();
+      started = performance.now();
+      ageMs = 0;
       updated.textContent = localTime(lastOkMs);
       pillEl.setAttribute("title", "Updated " + updated.textContent);
     } catch {
       if (signal.aborted) return;
-      conn = { kind: "disconnected", failures: failures() + 1 };
+      conn = "disconnected";
+      failures++;
     }
+    clearTimeout(timer);
+    waiting = false;
+    refreshing = false;
     syncStatusUi();
-    scheduleNext();
+    schedule(nextBackoffMs(failures));
   }
 
   const onVisibility = () => {
     if (hidden()) {
       cancel();
+      endPress();
     } else {
       syncStatusUi();
       void poll();
     }
   };
   const pop = () => {
-    if (conn.kind !== "unauthorized") view.popstate?.();
+    if (conn !== "unauthorized") view.popstate?.();
   };
   const options = { signal: lifetime };
-  doc.defaultView?.addEventListener("popstate", pop, options);
+  const win = doc.defaultView;
+  function listen<K extends keyof WindowEventMap>(name: K, handle: (event: WindowEventMap[K]) => void) {
+    win?.addEventListener(name, handle, options);
+  }
+  listen("pointerdown", (event) => {
+    if (event.button > 1) return;
+    pressed.add(event.pointerId);
+    held ??= new AbortController();
+  });
+  listen("pointerup", release);
+  listen("pointercancel", release);
+  // The pointer can return after a release outside the window.
+  listen("pointermove", (e) => {
+    if (!e.buttons) release(e);
+  });
+  listen("blur", endPress);
+  listen("popstate", pop);
   doc.addEventListener("visibilitychange", onVisibility, options);
-  doc.addEventListener("click", followRow, options);
-  doc.addEventListener("auxclick", followRow, options);
+  listen("click", followRow);
+  listen("auxclick", followRow);
   const tickTimer = setInterval(syncStatusUi, 1000);
 
-  if (!hidden()) void poll();
-  else syncStatusUi();
+  if (hidden()) syncStatusUi();
+  else void poll();
 
   return {
     loader,
+    beforeCommit,
     refresh: () => poll(true),
     destroy() {
+      endPress();
       lifecycle.abort();
       cancel();
       clearInterval(tickTimer);

@@ -1,0 +1,87 @@
+import "go:strings"
+
+import "agent"
+
+fn cpu_ticks(raw: string) -> Option<(int64, int64)> {
+  // guest and guest_nice are included in user and nice.
+  let ["cpu", user, nice, system, idle, waiting, irq, softirq, steal, ..] = strings.Fields(
+    raw,
+  ) else {
+    return None
+  }
+  let busy = reading(user)? + reading(nice)? + reading(system)? + reading(irq)? +
+  reading(softirq)? +
+  reading(steal)?
+  let total = busy + reading(idle)? + reading(waiting)?
+  if total > agent.MAX_COUNTER as int64 { return None }
+  Some((busy, total))
+}
+
+fn memory_bytes(raw: string) -> Option<(int64, int64)> {
+  let mut total = None
+  let mut available = None
+  for line in strings.SplitSeq(raw, "\n") {
+    let (name, rest, _) = strings.Cut(line, ":")
+    let "MemTotal" | "MemAvailable" = name else {
+      continue
+    }
+    let [size, "kB"] = strings.Fields(rest) else {
+      return None
+    }
+    let value = scaled_bytes(reading(size)? as uint64, 1024)?
+    match name {
+      "MemTotal" if total.is_none() => total = Some(value),
+      "MemAvailable" if available.is_none() => available = Some(value),
+      _ => return None,
+    }
+  }
+  let capacity = total?
+  let headroom = available?
+  if capacity < headroom { return None }
+  Some((capacity, headroom))
+}
+
+fn thousandths(raw: string) -> Option<int64> {
+  let (whole, fraction, found) = strings.Cut(raw, ".")
+  if !found || fraction.length() != 2 { return None }
+  let result = reading(whole)? * 1000 + reading(fraction)? * 10
+  if result > agent.MAX_COUNTER as int64 { return None }
+  Some(result)
+}
+
+fn pressure_average(raw: string) -> Option<int64> {
+  let ["some", value, ..] = strings.Fields(raw) else {
+    return None
+  }
+  if !value.starts_with("avg10=") { return None }
+  thousandths(strings.TrimPrefix(value, "avg10=")).filter(|n| n <= 100000)
+}
+
+fn host_reading(
+  epoch: string,
+  stat: string,
+  memory: string,
+  load: string,
+  pressure: Option<string>,
+) -> Option<agent.ResourceEvidence> {
+  let (busy, total) = cpu_ticks(stat)?
+  let (capacity, available) = memory_bytes(memory)?
+  let [one, five, fifteen, ..] = strings.Fields(load) else {
+    return None
+  }
+  Some(
+    agent.ResourceEvidence {
+      scope: "host",
+      epoch,
+      cpu_busy_ticks: Some(busy),
+      cpu_total_ticks: Some(total),
+      memory_total_bytes: Some(capacity),
+      memory_available_bytes: Some(available),
+      memory_pressure_milli_percent: pressure.and_then(pressure_average),
+      load_1_milli: Some(thousandths(one)?),
+      load_5_milli: Some(thousandths(five)?),
+      load_15_milli: Some(thousandths(fifteen)?),
+      ..,
+    },
+  )
+}

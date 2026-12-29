@@ -83,9 +83,14 @@ let
             "systemd"
             "mount"
             "file"
+            "host"
+            "disk"
+            "network"
+            "filesystem"
+            "temperature"
           ]
         then
-          throw "Expected a systemd, mount or file collector for ${id}"
+          throw "Unknown local collector for ${id}"
         else
           {
             inherit id settings;

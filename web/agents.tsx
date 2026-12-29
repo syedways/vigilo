@@ -1,11 +1,12 @@
-/** @jsxRuntime automatic */
-/** @jsxImportSource preact */
+/** @jsxRuntime classic */
+/** @jsx h */
+import { h } from "preact";
 import { Table, Stamp, render as draw } from "./tables";
-import { rememberInventory } from "./selection";
+import { rememberInventory } from "./row-focus";
 import { localizeTimes } from "./time";
 import { listFilters, mountPage } from "./controls";
 import { readSummary } from "./check-api";
-import { startLive } from "./live";
+import { startAfterPress, startLive } from "./live";
 import type { FetchPage } from "./connection";
 import {
   type AgentFilter,
@@ -95,8 +96,9 @@ export function initAgents(doc: Document = document, fetchFn: FetchPage = fetch)
   let mounted = false;
   return startLive(doc, fetchFn, {
     popstate,
-    async update(load, signal) {
+    async update(load, signal, beforeCommit) {
       const status = await readSummary(load);
+      await beforeCommit(signal);
       signal.throwIfAborted();
       const previous = !mounted && rememberInventory(main, "#agent-search");
       if (!mounted) {
@@ -115,4 +117,4 @@ export function initAgents(doc: Document = document, fetchFn: FetchPage = fetch)
   });
 }
 
-if (typeof document !== "undefined") initAgents();
+startAfterPress(initAgents);

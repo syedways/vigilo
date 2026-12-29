@@ -48,6 +48,7 @@ it.each(["reader", "admin"])("checks monitoring reads against OpenAPI with Schem
         failure_threshold: 1,
       },
       tcp: { address: "127.0.0.1:1", interval: "1h" },
+      worker: { kind: "reported", source: "storage", collector: "systemd", interval: "1m", report_within: "5m" },
     },
     silences: {
       planned: {

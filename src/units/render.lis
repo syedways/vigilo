@@ -19,6 +19,25 @@ pub struct UnitSet {
   files: Map<string, string>,
 }
 
+// PrivateNetwork remounts sysfs. bind only the configured host interfaces
+// and let the batch continue if a device disappears.
+fn network_bindings(plan: config.Plan) -> string {
+  let mut devices = Map.new<string, bool>()
+  for (_, check) in plan.native {
+    if let config.Collector.Resource(resource) = check {
+      if resource.kind == "network" { devices[resource.target] = true }
+    }
+  }
+  // an empty view shields the private loopback if the source gains its
+  // first network check before reconciliation.
+  let mut settings = "Environment=VIGILO_NETWORK_VIEW=1\n"
+  settings += "TemporaryFileSystem=/run/vigilo-network:ro,nosuid,nodev,noexec\n"
+  for device in slices.Sorted(maps.Keys(devices)) {
+    settings += f"BindReadOnlyPaths=-/sys/class/net/{device}:/run/vigilo-network/{device}:norbind\n"
+  }
+  settings
+}
+
 // only the delivery service runs with access to the reporting credential.
 // a template instance preserves systemd's completion metadata for each job.
 pub fn render(
@@ -58,12 +77,15 @@ PrivateDevices=yes
 "
   let mut files = Map.new<string, string>()
   let mut timers = Slice.new<string>()
-  let timer = |id: string, period: string| {
+  let standard = "AccuracySec=1s"
+  // avoid coalescing the fixed script delays into one-second bursts.
+  let spread = "AccuracySec=100ms\nRandomizedDelaySec=2s\nFixedRandomDelay=yes"
+  let timer = |id: string, period: string, timing: string| {
     timers = timers.append(id + ".timer")
     files[id + ".timer"] = f"[Timer]
 OnBootSec={period}
 OnUnitInactiveSec={period}
-AccuracySec=1s
+{timing}
 "
   }
   // a scheduled script needs the reporter's state directory before its first
@@ -77,7 +99,7 @@ StartLimitIntervalSec=0
 {protected}LoadCredential=token:{token}
 ExecStart={binary} collect --flush --due-only {queue} --server-url {connection.origin} --token-credential token
 "
-  timer(delivery, "1min")
+  timer(delivery, "1min", standard)
   for (name, script) in plan.scripts {
     let pin = revision.ok_or_else(|| errors.New("expected a pinned deployment"))?
     let supervise = base + "check-" + name
@@ -98,10 +120,7 @@ RuntimeDirectoryPreserve=yes
 ExecStart={binary} check schedule {name} --revision {pin}
 ExecStopPost=-{binary} check recover
 "
-    timer(supervise, f"{script.interval.Milliseconds()}ms")
-    let key = supervise + ".timer"
-    files[key] = files.get(key).unwrap_or("") +
-    "RandomizedDelaySec=2s\nFixedRandomDelay=yes\n"
+    timer(supervise, f"{script.interval.Milliseconds()}ms", spread)
   }
   if !plan.native.is_empty() {
     let collect = base + "collect"
@@ -110,14 +129,14 @@ StartLimitIntervalSec=0
 OnSuccess={delivery}.service
 {service}Type=oneshot
 PrivateNetwork=yes
-LoadCredential=source.toml:{path}
+{network_bindings(plan)}LoadCredential=source.toml:{path}
 ExecStart={binary} collect {queue} --config %d/source.toml
 "
     let ids = slices.Sorted(maps.Keys(plan.native))
     let Some(check) = plan.checks.get(ids[0]) else {
       return Err(errors.New("missing collection schedule"))
     }
-    timer(collect, f"{check.interval.Milliseconds()}ms")
+    timer(collect, f"{check.interval.Milliseconds()}ms", standard)
   }
   for (check, unit) in plan.jobs {
     // monitoring a generated recorder or sender would recursively report delivery.

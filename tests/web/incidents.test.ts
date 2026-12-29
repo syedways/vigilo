@@ -305,7 +305,8 @@ describe("Incidents dashboard", () => {
     });
     await nextTurn();
     expect(ui.live.textContent).toContain("Live");
-    expect(requests).toHaveLength(7);
+    expect(requests).toHaveLength(8);
+    expect(requests.at(-1)).toBe("/api/v1/incidents?state=firing");
     expect(requests).toContain("/api/v1/action-summaries?incidents=2%2C4");
     expect(ui.main.querySelectorAll("#incident-4")).toHaveLength(1);
     const opened = () => ui.get("#opened-2");
@@ -383,7 +384,8 @@ describe("Incidents dashboard", () => {
     ];
     const incidents = [newest];
     const notifications = [{ ...alert, incident_id: 2 }];
-    const read = mock(() => page({ attempts: attemptsPage }));
+    const owner = { ...alert, incident_id: 2, attempt_count: 3, status: "sent" };
+    const read = mock(() => jsonResponse({ notification: owner, attempts: attemptsPage, next_cursor: null }));
     const { live, requests, summary } = startHistory(ui, {
       "/api/v1/incidents": firingPage(incidents, "old+"),
       "/api/v1/notifications": () => page({ notifications }, notifications.length === 1 ? "n/1" : null),
@@ -420,7 +422,9 @@ describe("Incidents dashboard", () => {
     await clickAndWait(attempts);
     expect(ui.get("#retry-7").textContent).toContain("Retry loading attempts");
     attempts.click();
-    read.mockReturnValueOnce(page({ attempts: attemptsPage.map(row => ({ ...row, notification_id: 99 })) }));
+    read.mockReturnValueOnce(jsonResponse({
+      notification: owner, attempts: attemptsPage.map(row => ({ ...row, notification_id: 99 })), next_cursor: null,
+    }));
     await clickAndWait(attempts);
     expect(ui.get("#retry-7").textContent).toContain("Retry loading attempts");
     expect(ui.main.querySelector('[data-owner="attempt:7:1"]')).toBeNull();
@@ -586,6 +590,57 @@ describe("Incidents dashboard", () => {
     ["queued automation", "/api/v1/automations", { automation_abandoned: 1 }, { automations: [abandoned] }],
   ] as const;
 
+  it("rechecks selected totals when an older notification page hides a recovery", async () => {
+    using ui = createDomHarness("incidents", "http://localhost/incidents?state=firing&incident=4&notif_cursor=older");
+    const opening = { ...transition, id: 1, from_state: "pending", to_state: "firing", occurred_at_ms: 1000 };
+    const read = Promise.withResolvers<void>();
+    let closed = false;
+    ui.start(incidentApi({
+      "/api/v1/incidents": () => page({ incidents: closed ? [] : [firing] }),
+      "/api/v1/incidents/4": () => jsonResponse(recovered),
+      "/api/v1/incidents/4/transitions": () => {
+        read.resolve();
+        return page({ transitions: closed ? [{ ...transition, id: 2 }, opening] : [opening] });
+      },
+      "/api/v1/action-summaries": async query => {
+        if (!query.has("incidents")) return summaries([]);
+        await read.promise;
+        closed = true;
+        return summaries([4], { sent: 102 });
+      },
+      "/api/v1/notifications": () => page({ notifications: [
+        { ...suppressed, status: "sent", created_at_ms: 1000, attempt_count: 1, last_status_code: 200 },
+      ] }),
+    }));
+    await nextTurn();
+    expect(ui.live.textContent).toContain("Live");
+    expect(ui.main.querySelector("#incident-4")).toBeNull();
+    expect(ui.main.textContent).not.toContain("102 sent");
+    expect(ui.get(".detail-header .pill").textContent).toBe("Recovered");
+  });
+
+  it("retries when an unselected incident recovers between the list and action counts", async () => {
+    using ui = createDomHarness("incidents", "http://localhost/incidents?state=firing&incident=4");
+    const other = { ...firing, check_id: "api", check_name: "API", id: 3 };
+    let closed = false;
+    const live = ui.start(incidentApi({
+      "/api/v1/incidents": () => page({ incidents: closed ? [firing] : [firing, other] }),
+      "/api/v1/action-summaries": query => {
+        // recovery committed a second delivery for #3 after the first list read.
+        closed = true;
+        const rows = [{ incident_id: 4, counts: zeroCounts }];
+        if (query.get("incidents") === "4,3") rows.push({ incident_id: 3, counts: { ...zeroCounts, sent: 2 } });
+        return jsonResponse({ dry_run: false, summaries: rows });
+      },
+    }));
+    await nextTurn();
+    expect(ui.live.textContent).toContain("Live");
+    expect(ui.main.querySelector("#incident-3")).toBeNull();
+    expect(ui.main.textContent).not.toContain("2 sent");
+    await live.refresh();
+    expect(ui.get("#incident-detail").textContent).toStartWith("#4 ");
+  });
+
   for (const [evidence, path, counts, rows] of recoverySignals) {
     it("retries a filtered firing list when recovery appears in a " + evidence, async () => {
       using ui = createDomHarness("incidents", "http://localhost/incidents?state=firing&incident=4");
@@ -731,7 +786,7 @@ describe("Incidents dashboard", () => {
     expect(reads).toBe(7);
     olderNotifications = true;
     await live.refresh();
-    expect(reads).toBe(9);
+    expect(reads).toBe(10);
     expect(ui.main.textContent).toContain("2 sent, 1 automation failed");
     expect(ui.main.textContent).toContain("Older notifications");
     expect(ui.live.textContent).toContain("Live");
@@ -828,12 +883,41 @@ describe("Incidents dashboard", () => {
   const attempt = { ...result, duration_ms: 0, notification_id: 7, outcome: "interrupted" };
   const latest = { ...attempt, id: 3, attempt_number: 2, attempted_at_ms: 2000 };
   const earliest = { ...attempt, id: 1, attempt_number: 1, attempted_at_ms: 1000 };
-  const validAttempts = () => page({ attempts: [latest, earliest] });
+  const owner = { ...suppressed, status: "sent", attempt_count: 2, max_attempts: 2 };
+  function attemptPage(attempts: unknown[], next_cursor: string | null = null) {
+    return jsonResponse({ notification: owner, attempts, next_cursor });
+  }
+  const validAttempts = () => attemptPage([latest, earliest]);
+
+  it("rejects attempts for a reused notification id after a restore while paused", async () => {
+    using ui = createDomHarness("incidents", "http://localhost/incidents?incident=4");
+    let parent = owner;
+    ui.start(incidentApi({
+      "/api/v1/incidents": firingPage([firing]),
+      "/api/v1/action-summaries": () => summaries([4], { sent: 1 }),
+      "/api/v1/notifications": () => page({ notifications: [owner] }),
+      "/api/v1/notifications/7/attempts": () => jsonResponse({
+        notification: parent, attempts: [latest, earliest], next_cursor: null,
+      }),
+    }));
+    await nextTurn();
+    ui.get("button", ui.live).click();
+    for (const change of [{ check_id: "api" }, { incident_id: 8 }, { event_id: "other" }, { attempt_count: 1 }]) {
+      parent = { ...owner, ...change };
+      await clickAndWait(ui.get("#attempts-7"));
+      expect(ui.main.querySelector('[data-owner="attempt:7:1"]')).toBeNull();
+      expect(ui.get("#retry-7").textContent).toContain("Retry");
+      ui.get("#attempts-7").click();
+    }
+    parent = owner;
+    await clickAndWait(ui.get("#attempts-7"));
+    expectInterruptedAttempt(ui.main);
+  });
 
   function serverHistory(ui: ReturnType<typeof createDomHarness>) {
     const host = ui.get("[data-vigilo-incidents]");
     host.innerHTML = `
-      <article data-owner="notification:7" data-notification="4:alerts:ntfy:open:2000:2">
+      <article data-owner="notification:7" data-notification="4:backup:incident:4:open:alerts:alerts:ntfy:open:2000:2">
         <details open><summary id="attempts-7" tabindex="0">1/2</summary>
           <div id="history-7" class="table-scroll" tabindex="0"><table>
             <tr data-owner="attempt:7:2"><td>Obsolete attempt</td></tr>
@@ -971,12 +1055,12 @@ describe("Incidents dashboard", () => {
     expect(host.textContent).toContain("Could not load attempts");
 
     const malformed = {
-      duplicate: () => page({ attempts: [{ ...latest, id: 1 }, earliest] }),
-      ascending: () => page({ attempts: [latest, { ...earliest, id: 4 }] }),
-      numbers: () => page({ attempts: [{ ...latest, attempt_number: 1 }, { ...earliest, attempt_number: 2 }] }),
-      gap: () => page({ attempts: [{ ...latest, attempt_number: 3 }, earliest] }),
-      outcome: () => page({ attempts: [{ ...latest, outcome: "unknown" }, earliest] }),
-      cursor: () => page({ attempts: [latest, earliest] }, "more"),
+      duplicate: () => attemptPage([{ ...latest, id: 1 }, earliest]),
+      ascending: () => attemptPage([latest, { ...earliest, id: 4 }]),
+      numbers: () => attemptPage([{ ...latest, attempt_number: 1 }, { ...earliest, attempt_number: 2 }]),
+      gap: () => attemptPage([{ ...latest, attempt_number: 3 }, earliest]),
+      outcome: () => attemptPage([{ ...latest, outcome: "unknown" }, earliest]),
+      cursor: () => attemptPage([latest, earliest], "more"),
     };
     for (const [fault, invalid] of Object.entries(malformed)) {
       attempts.mockImplementationOnce(invalid);

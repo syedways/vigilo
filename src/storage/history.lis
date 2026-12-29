@@ -11,7 +11,7 @@ pub const HISTORY_LIMIT = 100
 
 pub const MAX_DETAIL_BYTES = 256
 
-const RETENTION_DAYS = 7
+const RETENTION_MS: int64 = 7 * DAY_MS
 
 const HISTORY_PRUNE_LIMIT = 4096
 
@@ -60,8 +60,8 @@ fn insert_history_row(
     ctx,
     "INSERT INTO check_results (
        check_name, source, checked_at_ms, duration_ms,
-       outcome, reason, status_code, tls_expires_at_ms, detail, result
-     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+       outcome, reason, status_code, tls_expires_at_ms, detail, result, current_registration
+     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
     name,
     sample.source,
     sample.checked_at_ms,
@@ -72,6 +72,7 @@ fn insert_history_row(
     to_sql_null(sample.tls_expires_at_ms),
     to_sql_null(sample.detail),
     to_sql_null(result),
+    result.is_some(),
   )?
   Ok(())
 }
@@ -115,15 +116,27 @@ pub struct HistoryQuery {
   pub name: string,
   pub limit: int,
   pub before: Option<int64>,
+  pub retention_at_ms: int64,
 }
 
 pub fn recent(name: string) -> HistoryQuery {
-  HistoryQuery { name, limit: HISTORY_LIMIT, before: None }
+  HistoryQuery { name, limit: HISTORY_LIMIT, before: None, retention_at_ms: 0 }
 }
 
 pub struct Page<T> {
   pub items: Slice<T>,
   pub next_before: Option<int64>,
+}
+
+#[json]
+pub struct HistorySample {
+  pub id: int64,
+  embed Sample,
+}
+
+pub struct SamplePage {
+  embed Page<HistorySample>,
+  pub retained_since_ms: int64,
 }
 
 const SAMPLE_COLUMNS = "source, checked_at_ms, duration_ms, outcome, reason, status_code, tls_expires_at_ms, detail, result"
@@ -132,17 +145,24 @@ pub fn history_page(
   db: Reader,
   ctx: context.Context,
   request: HistoryQuery,
-) -> Result<Page<Sample>, error> {
+) -> Result<SamplePage, error> {
+  // never reveal a pruned run identity again after its check's clock advanced.
+  let retained_since_ms = retention_cutoff(max(
+    time.Now().UnixMilli(),
+    request.retention_at_ms,
+  ))
   let base = f"SELECT id, {SAMPLE_COLUMNS} FROM check_results"
   let filters = [
     condition("check_name = ?", Some(request.name)),
-    condition(
-      "checked_at_ms >= ?",
-      Some(retention_cutoff(time.Now().UnixMilli())),
-    ),
+    condition("checked_at_ms >= ?", Some(retained_since_ms)),
     condition("id < ?", request.before),
   ]
-  read_page(db, ctx, base, filters, request.limit, sample_scanner<int64>())
+  let scan = sample_scanner<int64>()
+  let rows = read_page(db, ctx, base, filters, request.limit, |row| {
+    let (id, sample) = scan(row)?
+    Ok((id, HistorySample { id, Sample: sample }))
+  })?
+  Ok(SamplePage { Page: rows, retained_since_ms })
 }
 
 // seek the newest retained row per name, even when the clock moved backwards.
@@ -334,5 +354,5 @@ fn decode_result(raw: sql.Null<string>) -> Result<Option<agent.Report>, error> {
 }
 
 fn retention_cutoff(now: int64) -> int64 {
-  now - ((RETENTION_DAYS * 24) as time.Duration * time.Hour).Milliseconds()
+  now - RETENTION_MS
 }

@@ -57,8 +57,17 @@ export function statusCode(value: unknown): value is number {
   return nonnegative(value) && value >= 100 && value <= 999;
 }
 
+export function duration(value: unknown): value is number {
+  // maximum time.Duration converted from nanoseconds to milliseconds.
+  return nonnegative(value) && value <= 9_223_372_036_854;
+}
+
+export function integer(value: unknown): value is number {
+  return typeof value === "number" && Number.isInteger(value);
+}
+
 export function timestamp(value: unknown): value is number {
-  return typeof value === "number" && Number.isInteger(value) && Math.abs(value) <= 8.64e15;
+  return integer(value) && Math.abs(value) <= 8.64e15;
 }
 
 export function ordered<T>(rows: unknown, valid: Guard<T>, key: (row: T) => string): rows is T[] {

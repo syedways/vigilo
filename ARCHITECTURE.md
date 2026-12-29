@@ -67,7 +67,9 @@ On a readiness 403, Overview clears protected diagnostics and keeps
 showing checks. The [Checks requests](web/check-api.ts) let a poll
 distinguish removal from a failed read. Following a history cursor
 requires a page. The [history merge](web/history.ts) has a separate
-limit for samples retained across pages.
+limit for samples retained across pages. [Resources](web/resource-api.ts)
+reads the list first and fetches history only for a selected entry.
+The source, scope and time window must match before the view updates.
 
 [Check summaries](web/model.ts), [source snapshots](web/source.ts) and
 [incident reads](web/incident-api.ts) validate data before a page commits

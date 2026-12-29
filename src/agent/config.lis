@@ -16,7 +16,7 @@ pub const MIN_HEARTBEAT_INTERVAL: time.Duration = time.Second
 pub const MAX_HEARTBEAT_BYTES = 1024
 
 // the compact heartbeat JSON adds 11 bytes around the ASCII name.
-const MAX_NAME_BYTES: int = MAX_HEARTBEAT_BYTES - 11
+pub const MAX_NAME_BYTES: int = MAX_HEARTBEAT_BYTES - 11
 
 pub struct Config {
   pub machine_name: string,

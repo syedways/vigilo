@@ -18,7 +18,7 @@ it("formats local midnight and distinguishes the repeated hour by offset", () =>
 
 describe("Live Sources", () => {
   const latest = { source: "nas", check: "backup", run_id: "run-1", outcome: "failure", stage: "copy", exit_status: 23, observed_at_ms: 1000 };
-  const backup = { id: "backup", collector: null, latest, last_success_at_ms: 900,
+  const backup = { id: "backup", collector: null, latest, last_success_at_ms: 900, processed_at_ms: 1500,
     report_due_at_ms: 2000, success_due_at_ms: 3000, missing: true, stale: true };
   const nas = { id: "nas", last_report_at_ms: 1500, checks: [backup] };
   const unused = { id: "unused", last_report_at_ms: null, checks: [] };
@@ -63,6 +63,10 @@ describe("Live Sources", () => {
     const remote = { ...unused, checks: [check] };
     expect(isSources({ sources: [remote] })).toBe(true);
     expect(isSources({ sources: [nas, remote] })).toBe(false);
+    // only the check which committed the deadline before a rollback is overdue.
+    const advanced = { ...nas, checks: [{ ...backup, processed_at_ms: 3000 }] };
+    expect(isSources({ sources: [advanced, remote] })).toBe(true);
+    expect(isSources({ sources: [advanced, { ...remote, checks: [{ ...check, processed_at_ms: 3000 }] }] })).toBe(false);
   });
 
   it("brings a new failure or deadline breach into the source summary", async () => {
@@ -129,13 +133,13 @@ describe("Live Sources", () => {
 
   it("separates source run evidence from stable check metadata", async () => {
     using ui = createDomHarness("sources");
-    const current = { ...latest };
+    const current = { ...latest, duration_ms: 62_345 };
     const live = ui.start(async () => jsonResponse({ sources: [{ ...nas, checks: [{ ...backup, latest: current }] }] }));
     const selection = document.getSelection()!;
     await live.refresh();
     for (const selector of ["a", "td:nth-child(4)"]) {
       selection.selectAllChildren(ui.get(selector));
-      expect(selection.toString()).toBe(selector === "a" ? "backup" : "copy exit 23");
+      expect(selection.toString()).toBe(selector === "a" ? "backup" : "copy exit 23 duration 1m2.345s");
       current.run_id += "a";
       await live.refresh();
       expect(selection.toString()).toBe(selector === "a" ? "backup" : "");

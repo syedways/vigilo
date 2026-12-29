@@ -25,6 +25,7 @@ fn report_command() -> Command {
     action: Action.Run {
       args_usage: "--source ID --check ID (--outcome success|failure|skipped | --systemd) [options]",
       details: f"Use --stage ID and --exit-status N for evidence, or --systemd for completion metadata.
+Add --duration-ms MS if you measured elapsed job time.
 Set --run-id ID and --observed-at-ms MS to preserve an earlier observation.
 {DELIVERY_HELP}",
       handler: report,
@@ -115,6 +116,11 @@ fn report(args: Slice<string>) -> Result<(), error> {
   let stage = flags.String("stage", "", "stage ID")
   let status = flags.String("exit-status", "", "exit status")
   let run = flags.String("run-id", "", "run ID")
+  let mut duration_ms = None
+  flags.Func("duration-ms", "elapsed job time in milliseconds", |text| {
+    duration_ms = Some(strconv.ParseInt(text, 10, 64)?)
+    Ok(())
+  })
   let mut observed_at_ms = time.Now().UnixMilli()
   flags.Func("observed-at-ms", "Unix milliseconds", |text| {
     observed_at_ms = strconv.ParseInt(text, 10, 64)?
@@ -127,6 +133,7 @@ fn report(args: Slice<string>) -> Result<(), error> {
     check: check.*,
     run_id: run.*,
     observed_at_ms,
+    duration_ms,
     outcome: outcome.*,
     stage: stage.*,
     ..,
@@ -268,12 +275,17 @@ fn deliver(
     15 * time.Second,
   )
   defer cancel()
+  // closing an unused transport would initialize HTTP/2 even for an empty queue.
+  let mut close_idle: Option<fn()> = None
+  defer {
+    if let Some(close) = close_idle { close() }
+  }
   let sender = dest
-    .result_sender(
-      os.Getenv("CREDENTIALS_DIRECTORY"),
-      agent.DEFAULT_REPORT_TIMEOUT,
-    )
-    .map(|delivery| |body| (delivery.send)(ctx, body))
+    .queue_sender(os.Getenv("CREDENTIALS_DIRECTORY"))
+    .map(|delivery| |body| {
+      close_idle = Some(delivery.close_idle)
+      (delivery.send)(ctx, body)
+    })
   if let Some(body) = waiting {
     // make room and save before sending any more queued batches.
     let drained = sender.and_then(|send| storage.flush_queue(

@@ -3,6 +3,7 @@ import "go:net/http/httptest"
 import "go:os"
 import "go:path/filepath"
 import "go:strings"
+import "go:time"
 
 import "agent"
 import "secret"
@@ -219,6 +220,74 @@ fn reload_requires_the_running_endpoint_storage_and_agent_names() {
     Heartbeat { destination: agent.Destination { token: source, .. }, .. },
   )
   assert validate_reload(initial, candidate).is_err()
+}
+
+#[test]
+fn reload_keeps_silences_bound_to_the_running_probe_plan() -> Result<(), error> {
+  let probe = Check {
+    probe: Probe.Tcp { address: "127.0.0.1:22" },
+    group: Some("old"),
+    ..,
+  }
+  let mut checks = Map.new<string, Check>()
+  checks["db"] = probe
+  let initial = Config { auth: AuthConfig.Disabled, checks, .. }
+  let mut silences = Map.new<string, Silence>()
+  let work = Silence {
+    id: "work",
+    ends_at_ms: 100,
+    selection: CheckSelection { groups: ["new"], .. },
+    ..,
+  }
+  silences["work"] = work
+  let mut moved = checks.clone()
+  moved["db"] = Check { group: Some("new"), ..probe }
+  let candidate = Config { checks: moved, silences, ..initial }
+  assert reload_access(initial, "", None, || Ok(candidate)).is_err()
+  let mut matching = Map.new<string, Silence>()
+  matching["work"] = Silence {
+    selection: CheckSelection { groups: ["old"], .. },
+    ..work,
+  }
+  let valid = Config { checks: checks.clone(), silences: matching, ..initial }
+  let access = reload_access(initial, "", None, || Ok(valid))?
+  assert matching_silence(access.silences, "db", probe.group, 99) ==
+  Some("work")
+  for changed in [
+    Config { startup_grace: time.Second, ..initial },
+    Config { max_concurrent_probes: 2, ..initial },
+    Config {
+      incidents: IncidentSettings { recovery_threshold: 2, .. },
+      ..initial,
+    },
+  ] {
+    assert validate_reload(initial, changed).is_err()
+  }
+  Ok(())
+}
+
+#[test]
+fn reloading_access_cannot_replace_or_remove_an_alert() {
+  let config = |window| {
+    let assert Ok(policy) = parse_alert(
+      "renew",
+      AlertSpec { certificate_within: Some(window), .. },
+    )
+    let mut checks = Map.new<string, Check>()
+    let probe = Probe.Http {
+      url: "https://example.org/",
+      expected_status: None,
+      follow_redirects: false,
+    }
+    checks["site"] = Check { probe, alert: Some(policy), .. }
+    Config { auth: AuthConfig.Disabled, checks, .. }
+  }
+  let initial = config("1m")
+  assert validate_reload(initial, config("60s")).is_ok()
+  assert validate_reload(initial, config("2m")).is_err()
+  let removed = Config { checks: Map.new(), ..initial }
+  assert validate_reload(initial, removed).is_err()
+  assert validate_reload(removed, initial).is_err()
 }
 
 #[test]
