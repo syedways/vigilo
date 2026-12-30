@@ -447,12 +447,12 @@ pub fn flush_queue(
     if let QueueCompletion.Sent = completion {
       if mode == FlushMode.One { return item.finish(db, completion) }
       next = claim_after(db, now_ms, due_only, Some((item, ctx)))?
+      if let (None, Some(err)) = (next, ctx.Err()) { return Err(err) }
     } else {
       item.finish(db, completion)?
       if let Some(err) = ctx.Err() { return Err(err) }
       next = claim(db, now_ms, due_only)?
     }
   }
-  if let Some(err) = ctx.Err() { return Err(err) }
   Ok(())
 }
