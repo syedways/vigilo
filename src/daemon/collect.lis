@@ -22,7 +22,9 @@ enum LocalJob {
 
 fn local_jobs(checks: Map<string, config.Collector>) -> Slice<LocalJob> {
   let mut units = Map.new<string, Slice<(string, agent.Expectation)>>()
-  let mut files = Map.new<agent.FilesystemCheck, FilesystemJob>()
+  let mut present = Map.new<string, FilesystemJob>()
+  let mut absent = Map.new<string, FilesystemJob>()
+  let mut mounts = Map.new<(string, agent.MountOptions), FilesystemJob>()
   let mut resources = Map.new<config.Resource, Slice<string>>()
   for (id, collector) in checks {
     match collector {
@@ -37,39 +39,46 @@ fn local_jobs(checks: Map<string, config.Collector>) -> Slice<LocalJob> {
         units[unit] = group
       },
       config.Collector.Filesystem { kind, args, check } => {
+        let add = |existing: Option<FilesystemJob>, age: Option<time.Duration>| {
+          let mut group = existing.unwrap_or(
+            FilesystemJob { kind, args, checks: [] },
+          )
+          group.checks = group.checks.append((id, age))
+          group
+        }
         // age only affects the verdict. absence skips statx and mount options
         // can change which paths or permissions the worker inspects.
-        let (target, age) = match check.requirement {
-          agent.Requirement.Present(age) => (
-            agent.FilesystemCheck {
-              requirement: agent.Requirement.Present(None),
-              ..check,
-            },
+        let path = check.path
+        match check.requirement {
+          agent.Requirement.Present(age) => present[path] = add(
+            present.get(path),
             age,
           ),
-          agent.Requirement.Absent | agent.Requirement.Mounted(_) => (
-            check,
-            None,
-          ),
+          agent.Requirement.Absent => absent[path] = add(absent.get(path), None),
+          agent.Requirement.Mounted(options) => {
+            let target = (path, options)
+            mounts[target] = add(mounts.get(target), None)
+          },
         }
-        let mut group = files
-          .get(target)
-          .unwrap_or(FilesystemJob { kind, args, checks: [] })
-        group.checks = group.checks.append((id, age))
-        files[target] = group
       },
     }
   }
+  let files = present.length() + absent.length() + mounts.length()
   let mut jobs = Slice
     .new<LocalJob>()
-    .reserve(units.length() + files.length() + resources.length())
+    .reserve(units.length() + files + resources.length())
   for (target, ids) in resources {
     jobs = jobs.append(LocalJob.Resource { target, ids })
   }
   for (unit, checks) in units {
     jobs = jobs.append(LocalJob.Systemd { unit, checks })
   }
-  for (_, group) in files {
+  for groups in [present, absent] {
+    for (_, group) in groups {
+      jobs = jobs.append(LocalJob.Filesystem(group))
+    }
+  }
+  for (_, group) in mounts {
     jobs = jobs.append(LocalJob.Filesystem(group))
   }
   jobs
