@@ -24,7 +24,7 @@ pub fn parse_filesystem(
   kind: string,
   args: Slice<string>,
 ) -> Result<FilesystemCheck, error> {
-  let invalid = errors.New("invalid filesystem check arguments")
+  let invalid = || errors.New("invalid filesystem check arguments")
   let mut options = MountOptions { .. }
   let mut expectation = ""
   let mut age = None
@@ -39,36 +39,36 @@ pub fn parse_filesystem(
         match (kind, flag) {
           ("file", "--expect") if expectation == "" => expectation = value,
           ("file", "--max-age") if age.is_none() => {
-            let duration = time.ParseDuration(value).map_err(|_| invalid)?
-            if duration <= 0 { return Err(invalid) }
+            let duration = time.ParseDuration(value).map_err(|_| invalid())?
+            if duration <= 0 { return Err(invalid()) }
             age = Some(duration)
           },
           ("mount", "--fs-type") if options.fs_type == "" => options.fs_type = value,
           ("mount", "--mount-source") if options.source == "" => options.source = value,
           ("mount", "--sentinel") if options.sentinel == "" => {
             if !filepath.IsLocal(value) || filepath.Clean(value) != value || value == "." {
-              return Err(invalid)
+              return Err(invalid())
             }
             options.sentinel = value
           },
-          _ => return Err(invalid),
+          _ => return Err(invalid()),
         }
         rest = tail
       },
-      _ => return Err(invalid),
+      _ => return Err(invalid()),
     }
   }
   let [path] = rest else {
-    return Err(invalid)
+    return Err(invalid())
   }
   if !filepath.IsAbs(path) || filepath.Clean(path) != path {
-    return Err(invalid)
+    return Err(invalid())
   }
   let requirement = match (kind, expectation) {
     ("file", "present") => Requirement.Present(age),
     ("file", "absent") if age.is_none() => Requirement.Absent,
     ("mount", _) => Requirement.Mounted(options),
-    _ => return Err(invalid),
+    _ => return Err(invalid()),
   }
   Ok(FilesystemCheck { path, requirement })
 }

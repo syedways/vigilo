@@ -48,9 +48,9 @@ pub fn contacts(
   )?
   defer rows.Close()
   let mut latest = Map.new<string, time.Time>()
+  let mut name = ""
+  let mut ns: int64 = 0
   while rows.Next() {
-    let mut name = ""
-    let mut ns: int64 = 0
     rows.Scan(&name, &ns)?
     latest[name] = time.Unix(0, ns)
   }
@@ -90,8 +90,8 @@ fn contact_names(
   let mut rows = tx.QueryContext(ctx, "SELECT name FROM agent_contacts")?
   defer rows.Close()
   let mut names = Slice.new<string>()
+  let mut name = ""
   while rows.Next() {
-    let mut name = ""
     rows.Scan(&name)?
     names = names.append(name)
   }

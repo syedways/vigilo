@@ -55,7 +55,7 @@ fn register_jobs(
 }
 
 fn job_state(db: mut Ref<sql.DB>, job: Job) -> Result<JobState, error> {
-  read_job_state(db, context.Background(), job.id, job.source)
+  job_state_reader(db, context.Background())(job.id, job.source)
 }
 
 fn check_state(
@@ -113,6 +113,27 @@ fn same_check(runs: Slice<Job>) -> Slice<Job> {
     results = results.append(run.results...)
   }
   [Job { results, ..runs[0] }]
+}
+
+#[test]
+fn batch_reader_keeps_reports_separate_across_empty_rows() -> Result<(), error> {
+  let first = expected_job("first", Some(1000), None)
+  let empty = expected_job("empty", Some(1000), None)
+  let mut db = registered_db([first, empty])?
+  defer db.Close()
+  let success = completed_job(first, "run", START_MS, "success")
+  step_jobs(db, [success], START_MS)?
+  let read = job_state_reader(db, context.Background())
+  let saved = read(first.id, first.source)?
+  let pending = read(empty.id, empty.source)?
+  assert pending.latest.is_none()
+  assert pending.last_success_at_ms.is_none()
+  assert pending.received_at_ms.is_none()
+  assert saved.latest == success.results.get(0)
+  assert saved.last_success_at_ms == Some(START_MS)
+  let repeated = read(first.id, first.source)?
+  assert repeated == saved
+  Ok(())
 }
 
 #[test]

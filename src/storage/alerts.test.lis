@@ -127,7 +127,7 @@ fn memory_observation(job: Job, offset: int64, value: Option<uint64>) -> Job {
     check: job.id,
     run_id: f"memory-{offset}",
     observed_at_ms: START_MS + offset,
-    data: agent.ReportData.Systemd { health: agent.Health.Active, unit },
+    data: agent.ReportData.Systemd { health: agent.Health.Active, unit: &unit },
   }
   Job { results: [report], ..job }
 }

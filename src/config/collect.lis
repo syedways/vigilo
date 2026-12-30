@@ -39,7 +39,7 @@ fn validate_collector(fields: Fields) -> Result<Collector, error> {
     Ok(value)
   }
   let kind = text("collector")?
-  let invalid = errors.New("invalid collector settings")
+  let invalid = || errors.New("invalid collector settings")
   if agent.resource_collector(kind) {
     let target = match kind {
       "host" => "",
@@ -55,17 +55,17 @@ fn validate_collector(fields: Fields) -> Result<Collector, error> {
     let length = if kind == "host" {
       1
     } else if qgroup.is_empty() { 2 } else { 3 }
-    if fields.length() != length { return Err(invalid) }
+    if fields.length() != length { return Err(invalid()) }
     return Ok(Collector.Resource(parse_resource(kind, target, qgroup)?))
   }
   if kind == "systemd" {
     let unit = text("unit")?
     let expected = agent.parse_unit_expectation(unit, text("expect")?)?
-    if fields.length() != 3 { return Err(invalid) }
+    if fields.length() != 3 { return Err(invalid()) }
     return Ok(Collector.Systemd { unit, expected })
   }
   let "file" | "mount" = kind else {
-    return Err(invalid)
+    return Err(invalid())
   }
   let mut args = Slice.new<string>()
   for (key, value) in fields {
@@ -77,10 +77,10 @@ fn validate_collector(fields: Fields) -> Result<Collector, error> {
         args = args.append(flag, text(key)?)
       },
       ("mount", "writable") => {
-        let writable = assert_type<bool>(value).ok_or(invalid)?
+        let writable = assert_type<bool>(value).ok_or_else(invalid)?
         if writable { args = args.append("--writable") }
       },
-      _ => return Err(invalid),
+      _ => return Err(invalid()),
     }
   }
   args = args.append(text("path")?)

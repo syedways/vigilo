@@ -124,12 +124,12 @@ fn local_plan(input: SectionsInput, fields: Fields) -> Result<Plan, error> {
   let reported = CheckInput { kind: "reported", source, .. }
   let identity = |section: string, name: string, override_id: string| -> Result<(string, Fields), error> {
     let table = require_table_field(fields, section, "expected declarations")?
-    let entry = require_table_field(
-      table,
-      name,
-      f"expected a table for {section}.{name}",
-    )?
-    let id = present(entry, "id", override_id).unwrap_or(f"{source}-{name}")
+    let Some(entry) = table.get(name).and_then(|raw| assert_type<Fields>(raw)) else {
+      return Err(errors.New(f"expected a table for {section}.{name}"))
+    }
+    let id = present(entry, "id", override_id).unwrap_or_else(
+      || f"{source}-{name}",
+    )
     if !ascii.valid_protocol_id(name) || !ascii.valid_protocol_id(id) || id == "_type" {
       return Err(errors.New("invalid local name or check ID"))
     }

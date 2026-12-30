@@ -429,15 +429,16 @@ fn resume_local(
   Ok(())
 }
 
-fn read_job_state(
+fn job_state_reader(
   db: Reader,
   ctx: context.Context,
-  id: string,
-  source: string,
-) -> Result<JobState, error> {
+) -> fn(string, string) -> Result<JobState, error> {
   let query = select_jobs("check_name = ? AND source = ?")
-  let mut row = db.QueryRowContext(ctx, query, id, source)
-  job_scanner(None)(row)
+  let scan = job_scanner(None)
+  |id, source| {
+    let mut row = db.QueryRowContext(ctx, query, id, source)
+    scan(row)
+  }
 }
 
 // one statement gives every check the same view of a committed batch.
@@ -737,8 +738,8 @@ fn has_failure(
 // configuration rejects cycles. only dependencies in this transaction need ordering.
 fn visit_job(
   id: string,
-  pending: mut Map<string, Job>,
-  ordered: mut Ref<mut Slice<Job>>,
+  pending: mut Map<string, Ref<Job>>,
+  ordered: mut Ref<mut Slice<Ref<Job>>>,
 ) {
   let Some(batch) = pending.get(id) else {
     return
@@ -750,12 +751,12 @@ fn visit_job(
   ordered.* = ordered.*.append(batch)
 }
 
-fn ordered_jobs(jobs: Slice<Job>) -> Slice<Job> {
-  let mut pending = Map.new<string, Job>()
-  for job in jobs {
-    pending[job.id] = job
+fn ordered_jobs(jobs: Slice<Job>) -> Slice<Ref<Job>> {
+  let mut pending = Map.new<string, Ref<Job>>()
+  for i in 0..jobs.length() {
+    pending[jobs[i].id] = &jobs[i]
   }
-  let mut ordered = Slice.new<Job>().reserve(pending.length())
+  let mut ordered = Slice.new<Ref<Job>>().reserve(pending.length())
   for job in jobs {
     visit_job(job.id, pending, &ordered)
   }
@@ -779,9 +780,11 @@ pub fn process_jobs(
     ctx,
     batches.length() > 1 || batches[0].results.length() > 1,
   )
+  let read = job_state_reader(tx, ctx)
   let mut wake = false
   for batch in batches {
-    let enqueued = process_job(tx, ctx, exec, batch, now)?
+    let initial = read(batch.id, batch.source)?
+    let enqueued = process_job(tx, ctx, exec, batch.*, initial, now)?
     if enqueued { wake = true }
   }
   commit_history_at(tx, ctx, cutoff)?
@@ -800,10 +803,10 @@ fn process_job(
   ctx: context.Context,
   exec: WriteSQL,
   job: Job,
+  initial: JobState,
   received: int64,
 ) -> Result<bool, error> {
   let results = job.results
-  let initial = read_job_state(tx, ctx, job.id, job.source)?
   let mut state = initial
   // a request can wait for the writer behind a newer deadline scan.
   let now = max(received, state.processed_at_ms)

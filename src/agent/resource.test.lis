@@ -27,7 +27,9 @@ fn resource_measurements_preserve_missing_zero_and_signed_gauges() -> Result<(),
   assert reading.scope == "filesystem"
   let assert Some(0) = report.data.available_bytes()
   assert report.data.gauge("total_inodes").is_none()
-  let assert [("total_bytes", 10), ("available_bytes", 0), ("read_only", 0)] = reading.measurements()
+  let assert [("total_bytes", 10), ("available_bytes", 0), ("read_only", 0)] = reading.map_measurements(
+    |name, value| (name, value),
+  )
   let sensor = resource_sample(
     ResourceEvidence {
       scope: "temperature",

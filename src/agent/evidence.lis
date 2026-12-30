@@ -146,7 +146,7 @@ pub struct FilesystemEvidence {
 // only accept a combination that the local collector can actually return.
 // the source chooses the expectation and keeps the unit name private.
 fn unit_result(
-  unit: UnitEvidence,
+  unit: Ref<UnitEvidence>,
   outcome: string,
   reason: string,
 ) -> Option<ReportData> {
@@ -179,7 +179,7 @@ fn unit_result(
     Expectation.Oneshot,
   ] {
     if !service && expected != Expectation.Active { break }
-    let health = unit_health(expected, unit)
+    let health = unit_health(expected, unit.*)
     if health.status() == (outcome, reason) {
       return Some(ReportData.Systemd { health, unit })
     }
