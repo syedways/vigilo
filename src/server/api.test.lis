@@ -1,0 +1,51 @@
+import "go:encoding/json"
+import "go:net/http"
+import "go:net/http/httptest"
+
+import "storage"
+
+#[test]
+fn status_responses_match_the_nullable_snapshot_encoding() -> Result<(), error> {
+  let sample = storage.Sample {
+    source: "server",
+    checked_at_ms: 42,
+    duration_ms: 7,
+    outcome: "down",
+    reason: Some("status"),
+    status_code: Some(503),
+    detail: Some("a < b & c"),
+    ..,
+  }
+  let check = CheckInfo {
+    id: "api",
+    name: "API",
+    kind: "http",
+    group: Some("web"),
+    link: Some("https://example.org/"),
+    stale: true,
+    latest: Some(sample),
+  }
+  let full = StatusSnapshot {
+    captured_at_ms: 50,
+    server: ServerInfo { uptime_ms: 10, .. },
+    checks: [check],
+    agents: [AgentInfo { name: "host", .. }],
+    resources: Some(ResourceSummary { total: 1, .. }),
+  }
+  let summary = StatusSnapshot {
+    checks: [CheckInfo { id: "api", latest: Some(sample_summary(sample)), .. }],
+    ..,
+  }
+  let partial = StatusSnapshot {
+    checks: [check, CheckInfo { id: "pending", .. }],
+    ..full,
+  }
+  for body in [full as Unknown, summary as Unknown, partial as Unknown] {
+    let mut response = httptest.NewRecorder()
+    api_json(response, http.StatusOK, body)
+    let assert Some(buffer) = response.Body
+    let expected = json.Marshal(body)? as string
+    assert buffer.String() == expected + "\n"
+  }
+  Ok(())
+}
