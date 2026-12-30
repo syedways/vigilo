@@ -896,6 +896,59 @@ it.each(["success", "failure", "restart"] as const)(
   40_000,
 );
 
+it("delivers an unrelated notification after a stalled attempt and before its retry", async () => {
+  await using fixture = await temporaryDirectory();
+  const { sources, check, report } = await reporter(fixture.path);
+  const release = Promise.withResolvers<void>();
+  const calls: string[] = [];
+  using failing = localReceiver(async () => {
+    calls.push("failing");
+    await release.promise;
+    return new Response(null, { status: 503 });
+  });
+  using healthy = localReceiver(() => {
+    calls.push("healthy");
+    return new Response(null, { status: 204 });
+  });
+  const config = await writeConfig(fixture.path, {
+    auth: "none",
+    storage: { path: join(fixture.path, "state.db") },
+    incidents: { failure_threshold: 1 },
+    sources,
+    checks: { api: check, web: check },
+    actions: { initial_backoff: "100ms", max_attempts: 2, timeout: "20s" },
+    notifications: {
+      failing: { ...webhook(failing), checks: ["api"] },
+      healthy: { ...webhook(healthy), checks: ["web"] },
+    },
+  });
+
+  await checkServer(config, async (address) => {
+    try {
+      await report(address, "api", "failure");
+      await waitUntil(() => calls.length > 0, "first webhook started");
+      await report(address, "web", "failure");
+      const queued = (await notifications(address)).find(row => row.destination === "healthy");
+      expect(queued).toMatchObject({ status: "pending", attempt_count: 0 });
+      expect(calls).toEqual(["failing"]);
+    } finally {
+      release.resolve();
+    }
+
+    const rows = await waitFor(async () => {
+      const page = await notifications(address);
+      return page.length === 2 && page.every(row => row.status !== "pending") ? page : undefined;
+    }, "healthy delivery and exhausted retry");
+    expect(calls).toEqual(["failing", "healthy", "failing"]);
+    expect(rows.find(row => row.destination === "healthy")).toMatchObject({
+      status: "sent", attempt_count: 1, last_status_code: 204,
+    });
+    expect(rows.find(row => row.destination === "failing")).toMatchObject({
+      status: "failed", attempt_count: 2, last_status_code: 503,
+    });
+  }, { timeout: 20_000 });
+}, 25_000);
+
 it("retries a notification while an automation is blocked and records uncertainty on shutdown", async () => {
   await using fixture = await temporaryDirectory();
   using target = localReceiver(() => new Response(null, { status: 503 }));
