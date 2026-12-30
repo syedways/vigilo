@@ -83,7 +83,7 @@ const RESOURCE_BUCKETS = "WITH RECURSIVE retained(cutoff) AS (
 // registrations resolve ties and reset observations after a pause, even
 // after raw history expires. keep the predecessor after the contact cutoff
 // and apply time bounds after the read.
-const RESOURCE_LATEST = "SELECT names.value, job.latest, prior.result,
+const RESOURCE_LATEST = "SELECT names.key, job.latest, prior.result,
     coalesce(job.registered_at_ms, 0), job.last_success_at_ms,
     coalesce(job.processed_at_ms, 0), coalesce(job.retention_at_ms, 0)
   FROM json_each(?1) AS names
@@ -104,7 +104,9 @@ pub fn latest_resources(
   names: Slice<string>,
 ) -> Result<Slice<ResourceReading>, error> {
   if names.is_empty() { return Ok([]) }
-  let mut name = ""
+  // json_each returns the index in the input array, so readings can
+  // reuse the requested names without scanning a second copy.
+  let mut index = 0
   let mut current = zero<sql.Null<string>>()
   let mut prior = zero<sql.Null<string>>()
   let mut registered_at_ms: int64 = 0
@@ -112,7 +114,7 @@ pub fn latest_resources(
   let mut retention_at_ms: int64 = 0
   let mut success = zero<sql.Null<int64>>()
   let fields: mut Slice<mut Unknown> = [
-    &name,
+    &index,
     &current,
     &prior,
     &registered_at_ms,
@@ -136,7 +138,13 @@ pub fn latest_resources(
         latest: decode_result(current)?,
         ..,
       }
-      Ok(ResourceReading { id: name, state, prior: decode_result(prior)? })
+      Ok(
+        ResourceReading {
+          id: names[index],
+          state,
+          prior: decode_result(prior)?,
+        },
+      )
     },
   )
 }
