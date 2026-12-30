@@ -199,15 +199,75 @@ struct Delivery {
   retry_at: int64,
 }
 
-// only the head can be claimed. a crash before acknowledgement allows replay
-// once the lease expires, with the original run ID and timestamp.
+const DELETE_SENT = "DELETE FROM batches WHERE id = ? AND generation = ?"
+
+enum Claim {
+  Ready(Delivery),
+  Idle,
+  Leased,
+  Held(int),
+}
+
 fn claim(
   db: mut Ref<sql.DB>,
   clock: fn() -> int64,
   due_only: bool,
 ) -> Result<Option<Delivery>, error> {
+  claim_after(db, clock, due_only, None)
+}
+
+// commit an acknowledgement and the next lease together, before sending
+// again. isolate recoverable claim errors with a savepoint. losing the
+// whole transaction still permits replay after lease expiry.
+fn claim_after(
+  db: mut Ref<sql.DB>,
+  clock: fn() -> int64,
+  due_only: bool,
+  sent: Option<(Delivery, context.Context)>,
+) -> Result<Option<Delivery>, error> {
   let mut tx = db.Begin()?
   defer tx.Rollback()
+  if let Some((previous, ctx)) = sent {
+    let changed = tx.Exec(DELETE_SENT, previous.id, previous.generation)?
+    let rows = changed.RowsAffected()?
+    if rows == 0 {
+      return Err(errors.New(f"batch {previous.id} claim superseded"))
+    }
+    // the writer wait may have consumed the rest of the flush deadline.
+    if let Some(err) = ctx.Err() {
+      tx.Commit()?
+      return Err(err)
+    }
+    let _ = tx.Exec("SAVEPOINT next_claim")?
+  }
+  let next = match claim_head(tx, clock, due_only) {
+    Ok(next) => next,
+    Err(err) => {
+      if sent.is_some() {
+        let _ = tx.Exec("ROLLBACK TO next_claim")?
+        tx.Commit()?
+      }
+      return Err(err)
+    },
+  }
+  tx.Commit()?
+  match next {
+    Claim.Ready(item) => Ok(Some(item)),
+    Claim.Idle => Ok(None),
+    Claim.Leased => Err(errors.New("queued delivery already in progress")),
+    Claim.Held(count) => Err(errors.New(
+      f"{count} queued batches rejected or exhausted retries, inspect collect --status",
+    )),
+  }
+}
+
+// only the head can be claimed. a crash before acknowledgement allows replay
+// once the lease expires, with the original run ID and timestamp.
+fn claim_head(
+  tx: mut Ref<sql.Tx>,
+  clock: fn() -> int64,
+  due_only: bool,
+) -> Result<Claim, error> {
   let now = bound_waits(tx, clock)?
   let mut item = Delivery { .. }
   let row = tx.QueryRow(
@@ -223,10 +283,7 @@ fn claim(
     &item.retry_at,
   ) {
     if !errors.Is(err, sql.ErrNoRows) { return Err(err) }
-  } else if item.lease > now {
-    tx.Commit()?
-    return Err(errors.New("queued delivery already in progress"))
-  }
+  } else if item.lease > now { return Ok(Claim.Leased) }
   if item.id == 0 || (due_only && item.retry_at > now) {
     let mut count = 0
     tx
@@ -235,13 +292,8 @@ fn claim(
         MAX_ATTEMPTS,
       )
       .Scan(&count)?
-    tx.Commit()?
-    if count > 0 {
-      return Err(errors.New(
-        f"{count} queued batches rejected or exhausted retries, inspect collect --status",
-      ))
-    }
-    return Ok(None)
+    if count > 0 { return Ok(Claim.Held(count)) }
+    return Ok(Claim.Idle)
   }
   item.lease = now + LEASE_MS
   // a clock correction can repeat a lease expiry. identify each claim independently.
@@ -253,8 +305,7 @@ fn claim(
       item.id,
     )
     .Scan(&item.generation)?
-  tx.Commit()?
-  Ok(Some(item))
+  Ok(Claim.Ready(item))
 }
 
 enum QueueCompletion {
@@ -279,11 +330,7 @@ impl Delivery {
     completion: QueueCompletion,
   ) -> Result<(), error> {
     let changed = match completion {
-      QueueCompletion.Sent => db.Exec(
-        "DELETE FROM batches WHERE id = ? AND generation = ?",
-        self.id,
-        self.generation,
-      ),
+      QueueCompletion.Sent => db.Exec(DELETE_SENT, self.id, self.generation),
       QueueCompletion.Failed(_, at) => db.Exec(
         "UPDATE batches SET lease_until = 0, failures = failures + 1, retry_at = ?
         WHERE id = ? AND generation = ?",
@@ -375,11 +422,10 @@ pub fn flush_queue(
     )?
     tx.Commit()?
   }
-  loop {
-    if let Some(err) = ctx.Err() { return Err(err) }
-    let Some(item) = claim(db, now_ms, mode == FlushMode.Due)? else {
-      return Ok(())
-    }
+  let due_only = mode == FlushMode.Due
+  if let Some(err) = ctx.Err() { return Err(err) }
+  let mut next = claim(db, now_ms, due_only)?
+  while let Some(item) = next {
     // waiting for the writer can consume the rest of the flush deadline.
     if let Some(err) = ctx.Err() {
       return item.finish(db, QueueCompletion.Canceled(err))
@@ -398,9 +444,15 @@ pub fn flush_queue(
         }
       },
     }
-    item.finish(db, completion)?
-    if mode == FlushMode.One {
-      if let QueueCompletion.Sent = completion { return Ok(()) }
+    if let QueueCompletion.Sent = completion {
+      if mode == FlushMode.One { return item.finish(db, completion) }
+      next = claim_after(db, now_ms, due_only, Some((item, ctx)))?
+      if let (None, Some(err)) = (next, ctx.Err()) { return Err(err) }
+    } else {
+      item.finish(db, completion)?
+      if let Some(err) = ctx.Err() { return Err(err) }
+      next = claim(db, now_ms, due_only)?
     }
   }
+  Ok(())
 }

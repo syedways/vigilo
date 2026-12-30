@@ -392,6 +392,7 @@ fn dependency_failures_follow_policy_order_in_the_current_transaction() -> Resul
   let ctx = context.Background()
   let mut tx = db.BeginTx(ctx, None)?
   defer tx.Rollback()
+  let exec = transaction_writer(tx, ctx, true)
   for check_name in ["alpha", "zulu", "damaged", "last"] {
     let obs = Observation {
       check_name,
@@ -399,7 +400,7 @@ fn dependency_failures_follow_policy_order_in_the_current_transaction() -> Resul
       policy: single_policy(None),
       ..,
     }
-    let write = IncidentWrite { obs: &obs, suppressed_by: None }
+    let write = IncidentWrite { obs: &obs, suppressed_by: None, exec }
     let _ = write.apply(tx, ctx, empty_check_state(check_name))?
   }
   let _ = tx.Exec(

@@ -11,6 +11,14 @@ fn worker_result<T>(completion: T, remaining: time.Duration) -> Option<T> {
   if remaining <= 0 { None } else { Some(completion) }
 }
 
+fn worker_environment(executable: string, managed: bool) -> mut Slice<string> {
+  if executable != "/proc/self/exe" { return [] }
+  // each child takes one sample. the parent already runs samples in parallel.
+  let mut env = ["GOMAXPROCS=1"]
+  if managed { env = env.append("VIGILO_NETWORK_VIEW=1") }
+  env
+}
+
 fn run_worker<T>(
   slots: Channel<()>,
   executable: string,
@@ -40,12 +48,7 @@ fn run_worker<T>(
     runtime.LockOSThread()
     defer runtime.UnlockOSThread()
     let mut command = exec.CommandContext(ctx, executable, args...)
-    // only our own observation workers need to know about the private mount.
-    command.Env = if executable == "/proc/self/exe" && managed_network() {
-      ["VIGILO_NETWORK_VIEW=1"]
-    } else {
-      []
-    }
+    command.Env = worker_environment(executable, managed_network())
     let mut attributes = syscall.SysProcAttr { Pdeathsig: syscall.SIGKILL, .. }
     command.SysProcAttr = Some(&attributes)
     done.send(run(command))
