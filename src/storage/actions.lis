@@ -787,6 +787,8 @@ pub enum NotificationPoll {
   Claimed(NotificationRecord),
 }
 
+const UNCLAIMED_NOTIFICATION = "status = 'pending' AND claimed_at_ms IS NULL"
+
 pub fn poll_notification(
   db: mut Ref<sql.DB>,
   ctx: context.Context,
@@ -798,13 +800,31 @@ pub fn poll_notification(
   // correct the schedule before choosing work, even if the queue never goes
   // idle. sample under the writer lock so new inserts cannot look premature.
   let now = clock()
-  // separate range seeks on notifications_first and notifications_pending.
-  let cap = "UPDATE notifications SET next_attempt_at_ms = ?1
-             WHERE status = 'pending' AND claimed_at_ms IS NULL AND next_attempt_at_ms > ?1"
-  let _ = tx.ExecContext(ctx, f"{cap} AND attempt_count = 0", now)?
-  let _ = tx.ExecContext(ctx, cap, now + max_backoff_ms)?
+  // probe the two index ranges before preparing updates. normally neither
+  // first attempts nor retries need a clock correction.
+  let latest = now + max_backoff_ms
+  let mut adjust_first = false
+  let mut adjust_backoff = false
+  tx
+    .QueryRowContext(
+      ctx,
+      f"SELECT
+         EXISTS(SELECT 1 FROM notifications
+                WHERE {UNCLAIMED_NOTIFICATION} AND attempt_count = 0 AND next_attempt_at_ms > ?),
+         EXISTS(SELECT 1 FROM notifications
+                WHERE {UNCLAIMED_NOTIFICATION} AND next_attempt_at_ms > ?)",
+      now,
+      latest,
+    )
+    .Scan(&adjust_first, &adjust_backoff)?
+  let cap = f"UPDATE notifications SET next_attempt_at_ms = ?1
+              WHERE {UNCLAIMED_NOTIFICATION} AND next_attempt_at_ms > ?1"
+  if adjust_first {
+    let _ = tx.ExecContext(ctx, f"{cap} AND attempt_count = 0", now)?
+  }
+  if adjust_backoff { let _ = tx.ExecContext(ctx, cap, latest)? }
   let query = f"{SELECT_NOTIFICATION_FIELDS}
-    WHERE status = 'pending' AND claimed_at_ms IS NULL AND next_attempt_at_ms IS NOT NULL
+    WHERE {UNCLAIMED_NOTIFICATION} AND next_attempt_at_ms IS NOT NULL
     ORDER BY next_attempt_at_ms ASC, id ASC LIMIT 1"
   let mut row = tx.QueryRowContext(ctx, query)
   let record = match scan_notification(row) {
@@ -820,8 +840,8 @@ pub fn poll_notification(
   }
   let _ = tx.ExecContext(
     ctx,
-    "UPDATE notifications SET claimed_at_ms = ?
-     WHERE id = ? AND status = 'pending' AND claimed_at_ms IS NULL",
+    f"UPDATE notifications SET claimed_at_ms = ?
+      WHERE id = ? AND {UNCLAIMED_NOTIFICATION}",
     now,
     record.id,
   )?
@@ -836,14 +856,18 @@ pub fn record_notification_attempt(
 ) -> Result<(), error> {
   let mut tx = db.BeginTx(ctx, None)?
   defer tx.Rollback()
+  let id = record.notification_id
   let mut raw_status = ""
+  let mut has_waiters = false
   tx
     .QueryRowContext(
       ctx,
-      "SELECT status FROM notifications WHERE id = ?",
-      record.notification_id,
+      "SELECT status, EXISTS(
+         SELECT 1 FROM notifications WHERE status = 'pending' AND cooldown_blocked_by = ?1
+       ) FROM notifications WHERE id = ?1",
+      id,
     )
-    .Scan(&raw_status)?
+    .Scan(&raw_status, &has_waiters)?
   let completion = complete_attempt(
     parse_notification_status(raw_status)?,
     record.decision,
@@ -870,7 +894,7 @@ pub fn record_notification_attempt(
        notification_id, attempt_number, attempted_at_ms, duration_ms,
        outcome, status_code, error_code, detail
      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-    record.notification_id,
+    id,
     record.attempt_number,
     record.attempted_at_ms,
     record.duration_ms,
@@ -879,41 +903,33 @@ pub fn record_notification_attempt(
     to_sql_null(error_code),
     to_sql_null(detail),
   )?
-  let _ = tx.ExecContext(
-    ctx,
-    "UPDATE notifications SET attempt_count = ?, claimed_at_ms = NULL,
-    last_status_code = ?, last_error = ? WHERE id = ?",
+  let common: Slice<Unknown> = [
     record.attempt_number,
     to_sql_null(status_code),
     to_sql_null(detail),
-    record.notification_id,
-  )?
-  match completion {
-    Completion.KeepSuppressed => (),
-    Completion.Retry(at) => {
-      let _ = tx.ExecContext(
-        ctx,
-        "UPDATE notifications SET next_attempt_at_ms = ? WHERE id = ?",
-        at,
-        record.notification_id,
-      )?
-    },
+  ]
+  let (changes, args) = match completion {
+    Completion.KeepSuppressed => ("", common.append(id)),
+    Completion.Retry(at) => (", next_attempt_at_ms = ?", common.append(at, id)),
     Completion.Sent | Completion.Failed => {
       let status = if completion == Completion.Sent {
         NotificationStatus.Sent
       } else {
         NotificationStatus.Failed
       }
-      let _ = tx.ExecContext(
-        ctx,
-        "UPDATE notifications SET status = ?, suppression_reason = NULL,
-        next_attempt_at_ms = NULL, completed_at_ms = ? WHERE id = ?",
-        status.as_str(),
-        finished,
-        record.notification_id,
-      )?
+      (
+        ", status = ?, suppression_reason = NULL, next_attempt_at_ms = NULL, completed_at_ms = ?",
+        common.append(status.as_str(), finished, id),
+      )
     },
   }
+  let _ = tx.ExecContext(
+    ctx,
+    f"UPDATE notifications SET attempt_count = ?, claimed_at_ms = NULL,
+      last_status_code = ?, last_error = ?{changes} WHERE id = ?",
+    args...,
+  )?
+  if !has_waiters { return tx.Commit() }
   if completion == Completion.Sent {
     // a retried write can confirm delivery before the waiting event even existed.
     let _ = tx.ExecContext(
@@ -922,14 +938,14 @@ pub fn record_notification_attempt(
         suppression_reason = 'cooldown', completed_at_ms = MAX(created_at_ms, ?), next_attempt_at_ms = NULL
         WHERE status = 'pending' AND cooldown_blocked_by = ?",
       finished,
-      record.notification_id,
+      id,
     )?
   } else {
     let _ = tx.ExecContext(
       ctx,
       "UPDATE notifications SET cooldown_blocked_by = NULL,
         next_attempt_at_ms = created_at_ms WHERE status = 'pending' AND cooldown_blocked_by = ?",
-      record.notification_id,
+      id,
     )?
   }
   tx.Commit()
