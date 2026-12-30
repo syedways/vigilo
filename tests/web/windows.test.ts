@@ -313,7 +313,9 @@ describe("Dashboard result windows", () => {
     expect(frame).toHaveBeenCalledTimes(1);
     expect(ui.main.querySelector(".pass-rate")).toBeNull();
     const link = ui.get("tr[data-check-id] a");
-    const selection = ui.selectText(get("span", link), 0, 6);
+    const duration = () => ui.get('[data-check-id="a"] [data-field="duration"]');
+    const before = duration();
+    const selection = ui.selectText(before, 0, 2);
     link.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
     paint(0);
     await nextTurn();
@@ -328,7 +330,11 @@ describe("Dashboard result windows", () => {
     await nextTurn();
     expect(Array.from(ui.main.querySelectorAll(".pass-rate"), cell => cell.textContent))
       .toEqual(end === "release" ? ["100%", "100%"] : []);
-    if (end === "release") expect(selection.toString()).toBe("Public");
+    if (end === "release") {
+      expect(duration()).not.toBe(before);
+      expect(selection.toString()).toBe("42");
+      expect(selection.anchorNode).toBe(duration().firstChild);
+    }
     slow.resolve(result([fail]));
     await nextTurn();
   });
