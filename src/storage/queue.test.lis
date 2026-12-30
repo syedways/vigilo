@@ -99,6 +99,43 @@ fn queue_bounds_and_retains_exhausted_deliveries(
 }
 
 #[test]
+fn failed_next_claim_preserves_the_acknowledgement() -> Result<(), error> {
+  let mut db = memory_queue()?
+  defer db.Close()
+  enqueue(db, "first")?
+  enqueue(db, "next")?
+  // incrementing the largest integer returns a real that cannot scan into
+  // the generation. roll back that lease even though the update ran.
+  let _ = db.Exec(
+    "UPDATE batches SET generation=9223372036854775807 WHERE payload='next'",
+  )?
+  let mut delivered = Slice.new<string>()
+  for _ in 0..2 {
+    let assert Err(_) = flush_queue(
+      db,
+      context.Background(),
+      FlushMode.Pending,
+      |body| {
+        delivered = delivered.append(body)
+        Ok(())
+      },
+    )
+    let mut pending = 0
+    db
+      .QueryRow(
+        "SELECT COUNT(*) FROM batches WHERE payload='next'
+       AND lease_until=0 AND generation=9223372036854775807",
+      )
+      .Scan(&pending)?
+    assert pending == 1
+    let info = queue_status(db, None)?
+    assert info.queued == 1
+  }
+  let assert ["first"] = delivered
+  Ok(())
+}
+
+#[test]
 fn canceled_flush_preserves_the_next_batch_final_attempt() -> Result<(), error> {
   let mut db = memory_queue()?
   defer db.Close()
