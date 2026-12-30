@@ -611,10 +611,10 @@ fn restart_changes(
   )?
   defer rows.Close()
   let mut changes = Slice.new<(int64, RestartDecision)>()
+  let mut id: int64 = 0
+  let mut dest = ""
+  let mut pending = PendingNotification { .. }
   while rows.Next() {
-    let mut id: int64 = 0
-    let mut dest = ""
-    let mut pending = PendingNotification { .. }
     rows.Scan(
       &id,
       &dest,
@@ -1234,11 +1234,11 @@ pub fn action_summaries_for_incidents(
   let bindings = args.append(args...)
   let mut rows = db.QueryContext(ctx, query, bindings...)?
   defer rows.Close()
+  let mut id: int64 = 0
+  let mut automation = false
+  let mut status = ""
+  let mut count = 0
   while rows.Next() {
-    let mut id: int64 = 0
-    let mut automation = false
-    let mut status = ""
-    let mut count = 0
     rows.Scan(&id, &automation, &status, &count)?
     let mut summary = out.get(id).unwrap_or(IncidentActionSummary { .. })
     if automation {

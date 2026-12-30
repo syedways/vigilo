@@ -22,12 +22,13 @@ pub struct Report {
 
 pub enum ReportData {
   Job { outcome: string, stage: string, exit_status: Option<int>, duration_ms: Option<int64> },
+  // keep the small health, script and problem tags adjacent in each report.
+  Systemd { unit: Ref<UnitEvidence>, health: Health },
   Script(ScriptResult),
+  Unavailable { problem: Unavailable, kind: string },
   Resource(Ref<ResourceEvidence>),
-  Systemd { health: Health, unit: UnitEvidence },
   File { reason: string, modified_at_ms: Option<int64> },
   Mount { reason: string, stage: string },
-  Unavailable { kind: string, problem: Unavailable },
 }
 
 #[iterate]

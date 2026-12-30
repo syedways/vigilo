@@ -109,7 +109,7 @@ impl Reports {
   fn evaluate(self, ids: Slice<string>, now: int64) -> Result<(), error> {
     // pin the rules once per scan. storage still chooses each effective time.
     let silences = (self.silences)()
-    let mut jobs = Slice.new<storage.Job>()
+    let mut jobs = Slice.new<storage.Job>().reserve(ids.length())
     for id in ids {
       if let Some(plan) = self.jobs.get(id) {
         jobs = jobs.append(plan(silences))

@@ -52,18 +52,16 @@ fn invalid_observation_time_rejects_the_whole_local_batch() {
     observed_at_ms: 1,
     data: agent.ReportData.File { reason: "absent", modified_at_ms: None },
   }
+  let unit = agent.UnitEvidence {
+    load_state: "loaded",
+    active_state: "active",
+    result: "success",
+    ..,
+  }
   for data in [
     valid.data,
     agent.ReportData.Mount { stage: "mount", reason: "mounted" },
-    agent.ReportData.Systemd {
-      health: agent.Health.Active,
-      unit: agent.UnitEvidence {
-        load_state: "loaded",
-        active_state: "active",
-        result: "success",
-        ..,
-      },
-    },
+    agent.ReportData.Systemd { health: agent.Health.Active, unit: &unit },
     agent.ReportData.Unavailable {
       kind: "systemd",
       problem: agent.Unavailable.Timeout,

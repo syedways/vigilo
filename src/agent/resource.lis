@@ -154,12 +154,15 @@ impl ResourceEvidence {
     }
   }
 
-  pub fn measurements(self: Ref<ResourceEvidence>) -> Slice<(string, int64)> {
+  pub fn map_measurements<T>(
+    self: Ref<ResourceEvidence>,
+    project: fn(string, int64) -> T,
+  ) -> mut Slice<T> {
     let names = resource_fields(self.scope)
-    let mut result = Slice.new<(string, int64)>().reserve(names.length())
+    let mut result = Slice.new<T>().reserve(names.length())
     for name in names {
       if let Some(value) = self.value(name) {
-        result = result.append((name, value))
+        result = result.append(project(name, value))
       }
     }
     result
@@ -206,11 +209,11 @@ fn resource_number(
   decoder: mut Ref<json.Decoder>,
   key: string,
 ) -> Result<int64, error> {
-  let invalid = errors.New("invalid resource measurement")
+  let invalid = || errors.New("invalid resource measurement")
   let mut raw: Option<int64> = None
   decoder.Decode(&raw)?
-  let value = raw.ok_or(invalid)?
-  if !valid_resource_value(key, value) { return Err(invalid) }
+  let value = raw.ok_or_else(invalid)?
+  if !valid_resource_value(key, value) { return Err(invalid()) }
   Ok(value)
 }
 
@@ -228,18 +231,18 @@ pub fn read_resource(
   scope: string,
   decoder: mut Ref<json.Decoder>,
 ) -> Result<ReportData, error> {
-  let invalid = errors.New("invalid resource evidence")
+  let invalid = || errors.New("invalid resource evidence")
   let mut data = ResourceEvidence { scope, .. }
   let names = resource_fields(scope)
   fields(decoder, |key| {
     if key == "epoch" {
       let "host" | "disk" | "network" = scope else {
-        return Err(invalid)
+        return Err(invalid())
       }
       decoder.Decode(&data.epoch)?
       return Ok(())
     }
-    if !names.contains(key) { return Err(invalid) }
+    if !names.contains(key) { return Err(invalid()) }
     if key == "read_only" {
       decoder.Decode(&data.read_only)?
       return Ok(())
@@ -265,10 +268,10 @@ pub fn read_resource(
       "quota_used_bytes" => data.quota_used_bytes = value,
       "quota_limit_bytes" => data.quota_limit_bytes = value,
       "temperature_millicelsius" => data.temperature_millicelsius = value,
-      _ => return Err(invalid),
+      _ => return Err(invalid()),
     }
     Ok(())
   })?
-  if !resource_shape(&data) { return Err(invalid) }
+  if !resource_shape(&data) { return Err(invalid()) }
   Ok(ReportData.Resource(&data))
 }
