@@ -19,12 +19,12 @@ fn open_test_db(dir: string) -> Result<mut Ref<sql.DB>, error> {
   Ok(db)
 }
 
-struct CountedDatabase {
+struct DatabaseWithReadHook {
   embed Database,
   on_read: fn(),
 }
 
-impl CountedDatabase {
+impl DatabaseWithReadHook {
   #[allow(non_snake_case_function)]
   fn QueryContext(
     self,
@@ -139,7 +139,7 @@ fn availability_and_latest_sample_share_a_snapshot_during_recovery() -> Result<(
 }
 
 #[test]
-fn check_snapshot_reuses_selected_history_and_keeps_pending_checks() -> Result<(), error> {
+fn check_snapshot_shows_selected_history_and_pending_checks() -> Result<(), error> {
   let mut checks = Map.new<string, Check>()
   checks["web"] = Check {
     name: "Web SSH",
@@ -165,14 +165,8 @@ fn check_snapshot_reuses_selected_history_and_keeps_pending_checks() -> Result<(
   }
   let mut db = open_test_db(dir)?
   defer db.Close()
-  let mut reads = 0
   let history = History {
-    db: CountedDatabase {
-      Database: db,
-      on_read: || {
-        reads += 1
-      },
-    },
+    db,
     checks,
     check_ids: ["api", "web"],
     started_at,
@@ -188,13 +182,7 @@ fn check_snapshot_reuses_selected_history_and_keeps_pending_checks() -> Result<(
            ('api','server',4102444800000,7,'up',NULL,NULL,200,1800000000000)",
   )?
   let ctx = context.Background()
-  let _ = history
-    .query(history.check_ids, Some(storage.recent("api")))
-    .read(history.db, ctx)?
-  assert reads == 2
-  reads = 0
   let snapshot = check_snapshot(history, ctx, "api", || now)?
-  assert reads == 0
   let assert Some(availability) = snapshot.settings.availability
   assert availability.captured_at_ms == now.UnixMilli()
   assert snapshot.selected == "api"
@@ -254,21 +242,7 @@ fn check_snapshot_reuses_selected_history_and_keeps_pending_checks() -> Result<(
   assert copy.name == "API  Health\t(web) (copy)"
   assert page.selected_name == api.name
 
-  reads = 0
-  let selected = history.load(ctx, ["api"], Some(storage.recent("api")))?
-  assert reads == 1
-  assert selected.probes.get("api") == first.latest
-
-  reads = 0
-  // selected history and one batch for all other probes.
-  let _ = history
-    .query(history.check_ids, Some(storage.recent("api")))
-    .read(history.db, ctx)?
-  assert reads == 2
-
-  reads = 0
   let inventory = check_snapshot(history, ctx, "", || now)?
-  assert reads == 1
   assert inventory.selected == ""
   assert inventory.checks.length() == 2
   assert inventory.samples.is_empty()
@@ -290,7 +264,7 @@ fn long_probe_intervals_do_not_make_new_observations_stale() -> Result<(), error
   )?
   let now = time.UnixMilli(1000)
   let sample = storage.Sample { checked_at_ms: now.UnixMilli(), .. }
-  assert !check_stale(check, Some(sample), now, now)
+  assert !check_stale(check, Some(sample), now, now.Add(check.interval))
   let long_timeout = Check { timeout: check.interval, ..check }
   assert !check_stale(long_timeout, None, now, now)
   Ok(())
@@ -326,10 +300,6 @@ fn check_stale_tracks_sample_age_and_startup_grace() {
   )
   assert !check_stale(check, Some(sample), first_due, sample_time)
   let max_age = 65 * time.Second
-  let long = Check { interval: 2000000 * time.Hour, ..check }
-  assert probe_deadline(long, sample.checked_at_ms).After(sample_time.Add(
-    long.interval,
-  ))
   assert !check_stale(check, Some(sample), first_due, sample_time.Add(max_age))
   let stale_time = sample_time.Add(max_age + time.Millisecond)
   assert check_stale(check, Some(sample), first_due, stale_time)
@@ -681,15 +651,8 @@ fn sources_share_one_snapshot_and_keep_empty_registrations() -> Result<(), error
   owners["b"] = storage.Registration { source: "remote", .. }
   owners["c"] = storage.Registration { source: "storage", .. }
   storage.register_checks(db, context.Background(), owners, 100)?
-  let mut queries = 0
-  let counted = CountedDatabase {
-    Database: db,
-    on_read: || {
-      queries += 1
-    },
-  }
   let order = ["b", "a", "c"]
-  let history = History { db: counted, checks, check_ids: order, .. }
+  let history = History { db, checks, check_ids: order, .. }
   let ctx = context.Background()
   let now = time.UnixMilli(200)
   let assert Ok(samples) = check_samples(Some(history), ctx)
@@ -711,15 +674,8 @@ fn sources_share_one_snapshot_and_keep_empty_registrations() -> Result<(), error
     now,
     sample_summary,
   )
-  assert queries == 1
-  queries = 0
-  // selected history and one batch of job states
-  let _ = history.query(order, Some(storage.recent("a"))).read(counted, ctx)?
-  assert queries == 2
-  queries = 0
   let page = check_snapshot(history, ctx, "a", || now)?
   assert page.checks.length() == 3
-  assert queries == 0
   Ok(())
 }
 

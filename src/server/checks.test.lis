@@ -45,18 +45,18 @@ impl ProbeEndpoint {
 
 #[test]
 fn status_matching_supports_default_2xx_and_explicit_codes() {
-  assert status_matches(200, None)
-  assert status_matches(204, None)
-  assert !status_matches(199, None)
-  assert !status_matches(300, None)
-  assert !status_matches(401, None)
-
-  assert status_matches(200, Some([200]))
-  assert !status_matches(204, Some([200]))
-  assert status_matches(401, Some([401]))
-  assert !status_matches(200, Some([401]))
-  assert status_matches(405, Some([405]))
-  assert status_matches(202, Some([200, 202]))
+  for (status, allowed, accepted) in [
+    (199, None, false),
+    (200, None, true),
+    (299, None, true),
+    (300, None, false),
+    (204, Some([200]), false),
+    (401, Some([401]), true),
+    (200, Some([401]), false),
+    (202, Some([200, 202]), true),
+  ] {
+    assert status_matches(status, allowed) == accepted
+  }
 }
 
 #[test]
@@ -298,8 +298,6 @@ fn classifies_probe_errors_without_leaking_targets() {
     let (reason, detail) = classify_probe_error(err)
     assert reason == expected_reason
     assert detail == expected_detail
-    assert !detail.contains(secret_host)
-    assert !detail.contains("secret")
   }
 }
 

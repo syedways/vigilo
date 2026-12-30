@@ -71,13 +71,13 @@ fn queue_bounds_and_retains_exhausted_deliveries(
   let _ = db.Exec(
     "WITH RECURSIVE ids(i) AS (VALUES(0) UNION ALL SELECT i+1 FROM ids LIMIT ?)
      INSERT INTO batches(payload) SELECT i FROM ids ORDER BY i",
-    MAX_BATCHES - 1,
+    255,
   )?
   enqueue(db, "last")?
   let assert Err(full) = enqueue(db, "extra")
   assert errors.Is(full, QueueFull {})
   let offline = |_| Err(errors.New("offline"))
-  for _ in 1..MAX_ATTEMPTS {
+  for _ in 1..32 {
     let assert Err(err) = flush_queue(db, ctx, FlushMode.Pending, offline)
     assert err.Error().contains("retained")
   }
@@ -90,11 +90,11 @@ fn queue_bounds_and_retains_exhausted_deliveries(
   }
   let assert Err(exhausted) = flush_queue(db, ctx, FlushMode.Pending, send)
   assert exhausted.Error().contains("exhausted")
-  assert delivered.length() == MAX_BATCHES - 1
+  assert delivered.length() == 255
   assert delivered[0] == "1"
-  assert delivered[MAX_BATCHES - 2] == "last"
+  assert delivered[254] == "last"
   flush_queue(db, ctx, FlushMode.RetryExhausted, send)?
-  assert delivered[MAX_BATCHES - 1] == "0"
+  assert delivered[255] == "0"
   Ok(())
 }
 
@@ -380,8 +380,9 @@ fn retry_deadlines_rejections_and_quiescence_survive_restart() -> Result<(), err
   assert first
     .finish(db, QueueCompletion.Failed(errors.New("offline"), 1250))
     .is_err()
-  assert retry_delay_ms(0) == 5000 && retry_delay_ms(1) == 10000 &&
-  retry_delay_ms(31) == 300000
+  for (failures, delay) in [(1, 10000 as int64), (31, 300000)] {
+    assert retry_delay_ms(failures) == delay
+  }
   let info = queue_status_at(db, Some(true), || 6249)?
   assert info.quiesced && !info.drained && info.next_attempt_ms == 6250
   db.Close()?

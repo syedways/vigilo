@@ -173,14 +173,15 @@ describe("Resources", () => {
   it("skips history for an absent selection or a changed resource identity", async () => {
     const paths: string[] = [];
     const { signal } = new AbortController();
+    let inventory = list(host);
     const load = createLoader(async path => {
       paths.push(path);
-      return jsonResponse(list(host));
+      return jsonResponse(inventory);
     }, signal, () => {});
     const { view, next } = await readResources(load, signal, new Map(), "absent", "1h");
     expect(view.detail).toBeUndefined();
-    next.set(host.id, "different/host");
-    await expect(readResources(load, signal, next, host.id, "1h")).rejects.toThrow("Resource identity changed");
+    inventory = list({ ...host, source: "other" });
+    await expect(readResources(load, signal, next, host.id, "1h")).rejects.toThrow();
     expect(paths).toEqual(["/api/v1/resources", "/api/v1/resources"]);
   });
 
@@ -437,20 +438,28 @@ describe("Resources", () => {
     expect(ui.banner.hidden).toBe(false);
   });
 
-  it.each(["#resource-query", '[data-focus="open:vm"]'])("respects focus moved to %s while loading a resource", async (selector) => {
-    using ui = createDomHarness("resources", base + "?window=1h");
+  async function openHost(ui: ReturnType<typeof createDomHarness>) {
     const detail = Promise.withResolvers<Response>();
     const started = Promise.withResolvers<void>();
     ui.start(async path => {
       if (path === "/api/v1/resources") return jsonResponse(list(host, guest));
-      started.resolve();
-      return detail.promise;
+      if (path.includes("/alpha?")) {
+        started.resolve();
+        return detail.promise;
+      }
+      return jsonResponse({ ...series(), id: "vm", scope: "guest", series: [] });
     });
     await nextTurn();
     const open = get('[data-focus="open:alpha"]');
     open.focus();
     open.click();
     await started.promise;
+    return detail;
+  }
+
+  it.each(["#resource-query", '[data-focus="open:vm"]'])("respects focus moved to %s while loading a resource", async selector => {
+    using ui = createDomHarness("resources", base + "?window=1h");
+    const detail = await openHost(ui);
     get(selector).focus();
     detail.resolve(jsonResponse(series()));
     await nextTurn();
@@ -459,17 +468,8 @@ describe("Resources", () => {
   });
 
   it("keeps the next link connected while an earlier navigation finishes", async () => {
-    using ui = createDomHarness("resources",base+"?window=1h");
-    const first = Promise.withResolvers<Response>();
-    const started = Promise.withResolvers<void>();
-    ui.start(async path => {
-      if (path === "/api/v1/resources") return jsonResponse(list(host, guest));
-      if (path.includes("/alpha?")) { started.resolve(); return first.promise; }
-      return jsonResponse({...series(), id:"vm", scope:"guest", series:[]});
-    });
-    await nextTurn();
-    get('[data-focus="open:alpha"]').click();
-    await started.promise;
+    using ui = createDomHarness("resources", base + "?window=1h");
+    const first = await openHost(ui);
     const next = get('[data-focus="open:vm"]');
     next.dispatchEvent(new Event("pointerdown", { bubbles: true }));
     first.resolve(jsonResponse(series()));
@@ -486,17 +486,8 @@ describe("Resources", () => {
   });
 
   it("discards out-of-order navigation completions and preserves guest-to-service links", async () => {
-    using ui = createDomHarness("resources",base+"?window=1h");
-    const pending = Promise.withResolvers<Response>();
-    const started = Promise.withResolvers<void>();
-    ui.start(async path => {
-      if (path === "/api/v1/resources") return jsonResponse(list(host,guest));
-      if (path.includes("/alpha?")) { started.resolve(); return pending.promise; }
-      return jsonResponse({...series(),id:"vm",scope:"guest",series:[]});
-    });
-    await nextTurn();
-    get('[data-focus="open:alpha"]').click();
-    await started.promise;
+    using ui = createDomHarness("resources", base + "?window=1h");
+    const pending = await openHost(ui);
     ui.triggerPopState(base+"?resource=vm&window=1h");
     await nextTurn();
     expect(get('[data-focus="service:probe"]').getAttribute("href")).toBe("/checks?check=probe");

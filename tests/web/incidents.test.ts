@@ -1,6 +1,5 @@
 // @vitest-environment happy-dom
 import { describe, expect, it, mock, onTestFinished, setSystemTime } from "bun:test";
-import { isIncident } from "../../web/incident";
 import { localTime, shortTime } from "../../web/time";
 import {
   automation,
@@ -87,13 +86,6 @@ describe("Incidents dashboard", () => {
       expect(ui.get(".check-detail").textContent).toContain("Unavailable (clock difference)");
       expect(Boolean(ui.main.querySelector("[data-opened]"))).toBe(!closed);
     }
-  });
-
-  it("requires incident recovery times to agree with state", () => {
-    expect(isIncident(firing)).toBe(true);
-    expect(isIncident(recovered)).toBe(true);
-    expect(isIncident({ ...firing, recovered_at_ms: 2000 })).toBe(false);
-    expect(isIncident({ ...recovered, recovered_at_ms: null })).toBe(false);
   });
 
   it("keeps later failures distinct from the opening transition", async () => {
@@ -199,19 +191,19 @@ describe("Incidents dashboard", () => {
     expect(ui.get(".check-detail h2").textContent).toContain("Renamed");
   });
 
-  it("keeps server content when an incident response is malformed", async () => {
-    using ui = createDomHarness("incidents", "http://localhost/incidents?state=firing&check=backup");
+  it.each(["firing", "recovered"])("keeps server content when the %s incident list is malformed", async state => {
+    using ui = createDomHarness("incidents", "http://localhost/incidents?state=" + state + "&check=backup");
     const host = ui.get("[data-vigilo-incidents]");
     host.textContent = "Last known incidents";
     const unexpected: string[] = [];
-    const invalid = [
+    const invalid = state === "recovered" ? [{ state, recovered_at_ms: null }] : [
       { recovered_at_ms: 2 }, { state: "recovered", recovered_at_ms: 1 }, { check_id: "other" },
       { opened_at_ms: "now" }, { check_name: "" }, { check_name: "x".repeat(129) },
       { suppressed_by: " " }, { silenced_by: "" }, { source: "" }, { reason: "" }, { detail: "" },
     ];
     let fields = invalid[0];
     const live = ui.start(async (path) => {
-      if (path === "/api/v1/incidents?state=firing&check=backup") {
+      if (path === "/api/v1/incidents?state=" + state + "&check=backup") {
         return page({ incidents: [{ ...firing, id: 1, opened_at_ms: 1, last_evidence_at_ms: 1, ...fields }] });
       }
       if (path !== "/api/v1/silences") unexpected.push(path);

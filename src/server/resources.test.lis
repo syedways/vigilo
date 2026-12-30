@@ -207,7 +207,7 @@ fn resource_inventory_captures_time_after_observations_arrive() -> Result<(), er
   let mut handler = new_handler_at(Auth.Disabled, now, 0)?
   handler.history = Some(
     History {
-      db: CountedDatabase {
+      db: DatabaseWithReadHook {
         Database: db,
         on_read: || {
           now = time.UnixMilli(1200)

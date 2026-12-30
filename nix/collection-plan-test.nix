@@ -23,7 +23,6 @@ let
     vms.app.config = throw "guest configuration evaluated";
   };
   plan = spec: mkCollectionPlan { sources.host = spec; };
-  current = plan base;
   added = plan (
     base
     // {
@@ -38,6 +37,7 @@ let
       };
     }
   );
+  guests = count: lib.genAttrs (builtins.genList toString count) (_: { });
   stopped = plan { vms.app.autostart = false; };
   runners =
     source: guest:
@@ -110,7 +110,7 @@ let
   };
 in
 assert
-  current.checks.host-data == {
+  added.checks.host-data == {
     kind = "reported";
     collector = "mount";
     source = "host";
@@ -191,20 +191,22 @@ assert decoded.jobs.checks.custom-job.report_within == "2h";
 assert decoded.jobs.checks.custom-job.success_within == "2h30m";
 assert !(decoded.jobs.checks.jobs-success ? report_within);
 assert decoded.jobs.checks.jobs-success.success_within == "2h.5s";
-assert rejectsJobSummary { interval = "https://private.invalid"; };
-assert rejectsJobSummary { interval = "/run/private"; };
-assert rejectsJobSummary { interval = withContext "1h"; };
-assert rejectsJobSummary { reportWithin = withContext "2h"; };
-assert rejectsJobSummary { successWithin = withContext "3h"; };
-assert rejectsJobSummary { unit = withContext "copy"; };
+assert lib.all rejectsJobSummary [
+  { interval = "https://private.invalid"; }
+  { interval = "/run/private"; }
+  { interval = withContext "1h"; }
+  { reportWithin = withContext "2h"; }
+  { successWithin = withContext "3h"; }
+  { unit = withContext "copy"; }
+];
 assert rejectsSummary {
   checks.data = mount // {
     collector = withContext "mount";
   };
 };
-assert current.reporters.host.checks.host-data == mount;
-assert current.reporters.host.jobs.host-copy == "copy";
-assert current.reporters.host.intervalSec == 120;
+assert added.reporters.host.checks.host-data == mount;
+assert added.reporters.host.jobs.host-copy == "copy";
+assert added.reporters.host.intervalSec == 120;
 assert
   builtins.attrNames added.checks == [
     "host-copy"
@@ -232,7 +234,6 @@ assert
   };
 assert stopped.checks.host-runner-app.guest.expected == "stopped-by-design";
 assert stopped.reporters.host.checks.host-runner-app.expect == "on-demand";
-assert (plan { checks.data = mount; }).checks == { inherit (current.checks) host-data; };
 assert
   (plan {
     vms.app = { };
@@ -246,16 +247,12 @@ assert
 assert builtins.match "runner-[a-f0-9]{64}" (id "host" longest) != null;
 assert id "host" "A.b:1" != id "host" "a.b:1";
 assert id "host" "A.b:1" != id "other" "A.b:1";
-assert rejects {
-  host = base // {
-    checks.runner-app = mount;
-  };
-};
-assert rejects {
-  host = base // {
-    jobs.runner-app = job;
-  };
-};
+assert lib.all (extra: rejects { host = base // extra; }) [
+  { checks.runner-app = mount; }
+  { jobs.runner-app = job; }
+  { intervalSec = 300; }
+  { intervalSec = 0; }
+];
 assert rejects {
   host = base;
   backup.checks.duplicate = mount // {
@@ -269,27 +266,12 @@ assert rejects {
     id = "host-a";
   };
 };
-assert rejects {
-  host = base // {
-    intervalSec = 300;
-  };
-};
-assert rejects {
-  host = base // {
-    intervalSec = 0;
-  };
-};
-assert rejects {
-  host.checks.data = mount // {
-    id = "_type";
-  };
-};
-assert rejects {
-  host.checks.data = mount // {
-    collector = "other";
-  };
-};
-assert rejects { host.vms = lib.genAttrs (builtins.genList toString 65) (_: { }); };
+assert lib.all (fields: rejects { host.checks.data = mount // fields; }) [
+  { id = "_type"; }
+  { collector = "other"; }
+];
+assert builtins.length (builtins.attrNames (plan { vms = guests 64; }).reporters.host.checks) == 64;
+assert rejects { host.vms = guests 65; };
 pkgs.runCommand "vigilo-collection-plan" { } ''
   ${lib.getExe vigilo} config check ${localConfig}
   ${lib.getExe vigilo} config check ${serverConfig}

@@ -42,9 +42,12 @@ fn resource_reads_choose_bucket_ends_and_adjacent_evidence() -> Result<(), error
     now,
     observation_ids,
   )
-  for window in [ResourceWindow.Hour, ResourceWindow.Day, ResourceWindow.Week] {
+  for (window, count) in [
+    (ResourceWindow.Hour, 60),
+    (ResourceWindow.Day, 288),
+    (ResourceWindow.Week, 168),
+  ] {
     let points = series(ctx, window)?
-    let (_, count) = window.resolution()
     assert points.length() == count
     assert points[count - 1] == ("latest", "late")
     if window == ResourceWindow.Hour {

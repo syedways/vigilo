@@ -41,20 +41,24 @@ fn run_validates_reporting_before_reading_the_token() {
   let assert Err(name_err) = run(ctx, bad_name, "")
   assert name_err.Error().contains("agent.name")
 
-  let bad_endpoint = config("web", "http://example.com")
-  let assert Err(url_err) = run(ctx, bad_endpoint, "")
-  assert errors.Is(url_err, ReportingUrlError.InvalidOrigin)
-  let extra_path = config("web", "https://example.com/api/v1/report/heartbeat")
-  let assert Err(path_err) = run(ctx, extra_path, "").wrap_err(
-    "validate reporting endpoint",
-  )
-  assert errors.Is(path_err, url_err)
-  assert url_err.Error().contains("HTTPS origin or a loopback HTTP origin")
-
-  let bad_port = config("web", "https://example.com:0")
-  let assert Err(port_err) = run(ctx, bad_port, "")
-  assert errors.Is(port_err, ReportingUrlError.InvalidPort)
-  assert port_err.Error() == "agent.server_url port must be between 1 and 65535"
+  let invalid_origin = "agent.server_url must be an HTTPS origin or a loopback HTTP origin"
+  for (address, expected, message) in [
+    ("http://example.com", ReportingUrlError.InvalidOrigin, invalid_origin),
+    (
+      "https://example.com/api/v1/report/heartbeat",
+      ReportingUrlError.InvalidOrigin,
+      invalid_origin,
+    ),
+    (
+      "https://example.com:0",
+      ReportingUrlError.InvalidPort,
+      "agent.server_url port must be between 1 and 65535",
+    ),
+  ] {
+    let assert Err(err) = run(ctx, config("web", address), "")
+    assert errors.Is(err, expected)
+    assert err.Error() == message
+  }
 }
 
 #[test]

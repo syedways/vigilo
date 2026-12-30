@@ -54,17 +54,19 @@ fn headroom_requires_continuous_evidence_then_an_inclusive_clear() {
   let start = GaugeState { .. }
   let (one, early) = rule.evaluate(start, 10, 15, Some(0), false)
   assert early == GaugeDecision.Healthy
-  assert one.breached_at_ms == Some(10 as int64)
   let (reset, _) = rule.evaluate(one, 11, 15, Some(100), false)
-  assert reset.breached_at_ms.is_none()
   for at in [5 as int64, 10, 25, 30] {
     let (broken, verdict) = rule.evaluate(one, at, 15, Some(1), false)
     assert verdict == GaugeDecision.Healthy
-    assert broken.breached_at_ms == Some(at)
+    let (_, sustained) = rule.evaluate(broken, at + 10, 15, Some(1), false)
+    assert sustained == GaugeDecision.Breach(1)
   }
   let (lost, missing) = rule.evaluate(one, 19, 15, None, false)
   assert missing == GaugeDecision.Missing
-  assert lost.breached_at_ms.is_none()
+  for interrupted in [reset, lost] {
+    let (_, verdict) = rule.evaluate(interrupted, 20, 15, Some(98), false)
+    assert verdict == GaugeDecision.Healthy
+  }
   let (opened, breach) = rule.evaluate(one, 20, 15, Some(98), false)
   assert breach == GaugeDecision.Breach(98)
   let (unknown, _) = rule.evaluate(opened, 21, 15, None, true)
@@ -72,9 +74,13 @@ fn headroom_requires_continuous_evidence_then_an_inclusive_clear() {
   assert verdict == GaugeDecision.Breach(119)
   let (cleared, clear) = rule.evaluate(held, 23, 15, Some(120), true)
   assert clear == GaugeDecision.Healthy
-  assert !cleared.latched
-  let (_, returned) = rule.evaluate(cleared, 24, 15, Some(115), true)
-  assert returned == GaugeDecision.Breach(115)
+  for (firing, expected) in [
+    (false, GaugeDecision.Healthy),
+    (true, GaugeDecision.Breach(115)),
+  ] {
+    let (_, returned) = rule.evaluate(cleared, 24, 15, Some(115), firing)
+    assert returned == expected
+  }
 }
 
 fn memory_job(limit: int64) -> Job {
