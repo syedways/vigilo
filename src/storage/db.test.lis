@@ -497,13 +497,19 @@ fn latest_samples_use_insertion_order_within_retention() -> Result<(), error> {
   let latest = latest_samples(db, ctx, ["pending", "a", "expired", "b"])?
   assert latest.length() == 2
   let single = latest_samples(db, ctx, ["a"])?
-  for a in [single["a"].sample(), latest["a"].sample()] {
-    assert a.duration_ms == 3
-    assert a.status_code == Some(200)
+  let expected = Sample {
+    source: "server",
+    checked_at_ms: 4102444800000,
+    duration_ms: 3,
+    outcome: "up",
+    status_code: Some(200),
+    ..,
   }
-  let b = latest["b"].sample()
-  assert b.duration_ms == 2
-  assert b.status_code.is_none()
+  for samples in [single, latest] {
+    assert samples["a"].sample() == expected
+  }
+  assert latest["b"].sample() ==
+  Sample { duration_ms: 2, status_code: None, ..expected }
 
   let (canceled, cancel) = context.WithCancel(ctx)
   cancel()
