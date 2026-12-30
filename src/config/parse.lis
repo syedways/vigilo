@@ -147,17 +147,11 @@ struct CheckInput {
   kind: string,
   url: string,
   address: string,
-  name: string,
-  group: string,
-  link: string,
   interval: string,
   timeout: string,
   expected_status: Slice<int>,
   follow_redirects: bool,
-  failure_threshold: int,
-  recovery_threshold: int,
-  reminder_interval: string,
-  depends_on: Slice<string>,
+  embed CheckPolicy,
 }
 
 #[toml]
