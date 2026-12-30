@@ -273,18 +273,27 @@ describe("Server integration", () => {
     });
   }, testTimeoutMs);
 
-  it("keeps authenticated HTTP check history across a restart", async () => {
+  it("keeps HTTP failure and recovery history across a restart after init", async () => {
     await using fixture = await temporaryDirectory();
     let status = 200;
-    using target = localReceiver(() => new Response("fixture", { status }));
-    const passwordPath = join(fixture.path, "admin-password");
-    const password = "integration-test-password";
-    await Bun.write(passwordPath, password);
-    const configPath = await writeConfig(fixture.path, {
-      admin: { username: "admin", password_file: passwordPath },
-      storage: { path: join(fixture.path, "checks.db") },
-      checks: { site: { url: target.url.href, interval: "1s" } },
+    using target = localReceiver(() => new Response(null, { status }));
+    const dir = join(fixture.path, "monitor");
+    runVigilo(["init", dir, target.url.href]);
+    const configPath = join(dir, "vigilo.toml");
+    const password = (await Bun.file(join(dir, "admin.password")).text()).trim();
+    const ids = Object.keys(JSON.parse(runVigilo(["config", "show", configPath]).stdout));
+    expect(ids).toEqual([expect.stringMatching(/^site-/)]);
+
+    // choose a stable ID before the first run and keep the live test short and isolated
+    const config = (await Bun.file(configPath).text())
+      .replace(`[server.checks.${ids[0]}]`, "[server.checks.site]")
+      .replace("127.0.0.1:8080", "127.0.0.1:0")
+      .replace("interval = '30s'", "interval = '1s'");
+    expect(Bun.TOML.parse(config)).toMatchObject({
+      server: { listen: "127.0.0.1:0", storage: { path: join(dir, "vigilo.db") } },
     });
+    await Bun.write(configPath, config);
+    runVigilo(["config", "check", configPath]);
     const route = "/api/v1/checks/site/history";
     const headers = { authorization: `Basic ${btoa(`admin:${password}`)}` };
     const { read } = reader(headers.authorization);
@@ -294,7 +303,10 @@ describe("Server integration", () => {
     }
 
     function waitForSample(address: string, code: number) {
-      return waitFor(async () => (await history(address)).find((row) => row.status_code === code), `HTTP status ${code}`, 4_000);
+      return waitFor(async () => {
+        const [latest] = await history(address);
+        return latest?.status_code === code ? latest : undefined;
+      }, `latest HTTP status ${code}`, 4_000);
     }
 
     let beforeRestart: Sample[] = [];
@@ -309,10 +321,18 @@ describe("Server integration", () => {
       const down = await waitForSample(address, 503);
       expect(down).toMatchObject({ outcome: "down", reason: "unexpected_response", detail: "unexpected HTTP status 503" });
       expect(down.duration_ms).toBeGreaterThanOrEqual(0);
-      beforeRestart = [up, down];
-    });
+      status = 200;
+      const recovered = await waitForSample(address, 200);
+      expect(recovered.outcome).toBe("up");
+      expect(recovered.id).toBeGreaterThan(down.id);
+      beforeRestart = [up, down, recovered];
+    }, { signal: "SIGINT" });
+
+    status = 204;
     await checkServer(configPath, async (address) => {
-      expect(await history(address)).toEqual(expect.arrayContaining(beforeRestart));
+      const fresh = await waitForSample(address, 204);
+      expect(fresh.outcome).toBe("up");
+      expect(await history(address)).toEqual(expect.arrayContaining([...beforeRestart, fresh]));
       const overview = await request(address, "/", { headers });
       expect(overview.body).toContain("href='/checks'");
       const checks = await request(address, "/checks?check=site", { headers });
@@ -324,6 +344,7 @@ describe("Server integration", () => {
       expect(checks.body).toContain("<td>Down</td>");
       expect(checks.body).toContain("<td>Unexpected response</td>");
       expect(checks.body).toContain("<td>503</td>");
+      expect(checks.body).toContain("<td>204</td>");
       expect(checks.body).not.toContain("unexpected HTTP status 503");
       expect((await request(address, "/checks?check=unknown", { headers })).status).toBe(404);
     });
@@ -363,18 +384,34 @@ describe("Server integration", () => {
     expect(stdout).not.toMatch(readinessLine);
   }, testTimeoutMs);
 
-  it("enforces the configured HTTP timeout", async () => {
+  it("shares the HTTP timeout across redirects and recovers on the next probe", async () => {
     await using fixture = await temporaryDirectory();
+    let canceled = false;
     using target = localReceiver(async (req) => {
-      await delayResponse(req, 200);
+      if (canceled) return new Response(null, { status: 204 });
+      // Each response fits the timeout alone, but the pair exceeds it.
+      if (new URL(req.url).pathname === "/") {
+        await delayResponse(req, 300);
+        return Response.redirect(new URL("/slow", req.url).href);
+      }
+      await delayResponse(req, 500);
+      canceled = req.signal.aborted;
       return new Response("late");
     });
     const config = await writeConfig(fixture.path, {
       auth: "none", storage: { path: join(fixture.path, "probes.db") },
-      checks: { slow: { url: target.url.href, interval: "1h", timeout: "40ms" } },
+      max_concurrent_probes: 1,
+      checks: { slow: { url: target.url.href, follow_redirects: true, interval: "2s", timeout: "600ms" } },
     });
     await checkServer(config, async (address) => {
-      expect(await latest(address, "slow")).toMatchObject({ outcome: "down", reason: "timeout", status_code: null });
+      const read = readFrom(address);
+      const [second, first] = await waitFor(async () => {
+        const { samples }: HistoryPage = await read("/checks/slow/history");
+        return samples.length >= 2 ? samples.slice(-2) : undefined;
+      }, "first two HTTP probes", 5_000);
+      expect(first).toMatchObject({ outcome: "down", reason: "timeout", status_code: null });
+      expect(canceled).toBe(true);
+      expect(second).toMatchObject({ outcome: "up", reason: null, status_code: 204 });
     });
   }, testTimeoutMs);
 

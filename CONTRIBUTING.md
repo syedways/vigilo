@@ -47,6 +47,14 @@ the runner's resource usage to the HTTP check for its service.
 Run `mise tasks` to list available tasks. For one-off commands, use
 `mise run vigilo --help` or `mise run vigilo config check path/to/vigilo.toml`.
 
+## Design the monitoring API first
+
+For every new or changed monitoring view, design the documented API
+contract first. An authorized external client must be able to reconstruct
+the entire view from the public API. Check that the responses expose the
+same evidence and health decisions the dashboard shows, and test access
+with the required reader scopes.
+
 ## Check your changes
 
 `mise install` installs the Git hooks automatically.

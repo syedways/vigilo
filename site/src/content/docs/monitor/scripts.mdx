@@ -240,15 +240,14 @@ script, set `script = builtins.readFile ./backup.sh;` and list its tools,
 for example `runtimeInputs = [ pkgs.jq ];`. Include `pkgs` in the module
 arguments. Keep secrets out of the script, settings and Nix store.
 
-To use a program directly, replace `script` with
-`command = [ "/bin/test" "-s" "/vigilo-example/index" ];` and supply
-`runtimeInputs = [ pkgs.coreutils ];`. Keep the same `readOnlyPaths`.
 For a package with several outputs, see the
 [Python collector](/reference/integration-protocol/).
 
-To share a TOML declaration with NixOS, save the command and file grant
-in the flake. Supply the runtime separately. Use this in place of the
-inline declaration for `nonempty`.
+### Compare TOML and Nix
+
+For a **local-only** check, run the file test without a shell script. Both
+declarations below run `/bin/test` with two arguments, grant access to
+one file and produce a single result named `nonempty`.
 
 ```toml title="checks.toml"
 [checks.nonempty]
@@ -256,14 +255,28 @@ command = ["/bin/test", "-s", "/vigilo-example/index"]
 read_only_paths = ["/vigilo-example/index"]
 ```
 
+```nix title="NixOS module"
+services.vigilo.checks.nonempty = {
+  command = [ "/bin/test" "-s" "/vigilo-example/index" ];
+  readOnlyPaths = [ "/vigilo-example/index" ];
+  runtimeInputs = [ pkgs.coreutils ];
+};
+```
+
+On standalone Linux, save the TOML as `check.toml`, supply a static
+`bin/test` in the check directory and
+[approve the deployment](/reference/local-checks/#install-a-standalone-script).
+On NixOS, `runtimeInputs` supplies the program. Replace the inline check
+with the Nix declaration above or import `checks.toml` beside your module.
+
 ```nix
 services.vigilo.checks.nonempty =
   (builtins.fromTOML (builtins.readFile ./checks.toml)).checks.nonempty
   // { runtimeInputs = [ pkgs.coreutils ]; };
 ```
 
-Add `checks.toml` to Git if your flake is Git-backed. Rebuild and run
-the service to verify the new program.
+If you import `checks.toml` in a Git-backed flake, add it to Git.
+Rebuild and run the service to verify the new program.
 
 ## Recover or retire a check
 

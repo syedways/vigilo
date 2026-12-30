@@ -8,6 +8,23 @@ A source plan pairs two configurations. The source keeps the paths, units and
 commands it needs to run. The server gets each check's ID, source, type,
 timing and incident policy.
 
+## Choose what to monitor
+
+An [agent](/monitor/machines/) sends a heartbeat every
+30 seconds by default. You can run it alone or collect results without
+an agent. Choose each integration on the machine that owns the work.
+
+| Integration | What runs by default | How to opt out |
+| --- | --- | --- |
+| Built-in checks | Every two minutes the collector checks the units, files, mounts and [resources](#add-linux-resource-checks) you list. Host usage and filesystem capacity need separate entries. | Omit individual entries. Leave out all built-in checks and runners if you only need job reports. |
+| [Jobs](/monitor/jobs/) | Hooks report the outcome of each declared job. Its existing timer controls when it runs. | Omit the job to keep its schedule without reporting results. |
+| [Custom scripts](/monitor/scripts/) | A standalone local install runs on request. A NixOS check gets a five-minute timer. Both keep results local until you configure reporting. | Leave reporting unconfigured for local tests. To stop scheduled runs, [retire the check](/monitor/scripts/#recover-or-retire-a-check). |
+| [MicroVMs](/monitor/microvms/) | Passing `vms` to `mkPlan` includes each declared guest. Disabling autostart still checks the runner. | Use `maintenance` to pause checks and keep the guest in inventory, or `exclude` to omit it. |
+
+For an existing source, pause affected timers and [drain the queue](/operate/queues/)
+before removing checks. Update both the source and server so the server
+stops expecting reports for retired checks.
+
 ## Describe a source in TOML
 
 Save this example as `source.toml` on the machine that runs

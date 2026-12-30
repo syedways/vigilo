@@ -99,6 +99,68 @@ fn queue_bounds_and_retains_exhausted_deliveries(
 }
 
 #[test]
+fn failed_next_claim_preserves_the_acknowledgement() -> Result<(), error> {
+  let mut db = memory_queue()?
+  defer db.Close()
+  enqueue(db, "first")?
+  enqueue(db, "next")?
+  // incrementing the largest integer returns a real that cannot scan into
+  // the generation. roll back that lease even though the update ran.
+  let _ = db.Exec(
+    "UPDATE batches SET generation=9223372036854775807 WHERE payload='next'",
+  )?
+  let mut delivered = Slice.new<string>()
+  for _ in 0..2 {
+    let assert Err(_) = flush_queue(
+      db,
+      context.Background(),
+      FlushMode.Pending,
+      |body| {
+        delivered = delivered.append(body)
+        Ok(())
+      },
+    )
+    let mut pending = 0
+    db
+      .QueryRow(
+        "SELECT COUNT(*) FROM batches WHERE payload='next'
+       AND lease_until=0 AND generation=9223372036854775807",
+      )
+      .Scan(&pending)?
+    assert pending == 1
+    let info = queue_status(db, None)?
+    assert info.queued == 1
+  }
+  let assert ["first"] = delivered
+  Ok(())
+}
+
+#[test]
+fn empty_claim_completes_if_canceled_waiting_for_the_writer() -> Result<(), error> {
+  let mut db = memory_queue()?
+  defer db.Close()
+  let mut barrier = db.Begin()?
+  defer barrier.Rollback()
+  let (ctx, cancel) = context.WithCancel(context.Background())
+  defer cancel()
+  let flushed = Channel.buffered<Result<(), error>>(1)
+  let deadline = time.Now().Add(2 * time.Second)
+  task {
+    flushed.send(flush_queue(db, ctx, FlushMode.Pending, |_| Err(errors.New(
+      "unexpected send",
+    ))))
+  }
+  while db.Stats().WaitCount == 0 {
+    assert time.Now().Before(deadline)
+    runtime.Gosched()
+  }
+  cancel()
+  barrier.Commit()?
+  let assert Some(Ok(())) = flushed.receive()
+  Ok(())
+}
+
+#[test]
 fn canceled_flush_preserves_the_next_batch_final_attempt() -> Result<(), error> {
   let mut db = memory_queue()?
   defer db.Close()
@@ -118,6 +180,7 @@ fn canceled_flush_preserves_the_next_batch_final_attempt() -> Result<(), error> 
   assert errors.Is(err, context.Canceled)
   let assert Some(next) = claim(db, || 1000, false)?
   assert next.payload == "next"
+  assert next.generation == 1
   assert next.failures == MAX_ATTEMPTS - 1
   Ok(())
 }

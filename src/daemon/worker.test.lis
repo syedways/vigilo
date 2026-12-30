@@ -1,6 +1,16 @@
 import "go:time"
 
 #[test]
+fn only_observation_workers_get_runtime_settings() {
+  let assert ["GOMAXPROCS=1"] = worker_environment("/proc/self/exe", false)
+  let assert ["GOMAXPROCS=1", "VIGILO_NETWORK_VIEW=1"] = worker_environment(
+    "/proc/self/exe",
+    true,
+  )
+  assert worker_environment("systemctl", true).is_empty()
+}
+
+#[test]
 fn worker_completion_must_beat_the_timeout() {
   for success in [true, false] {
     assert worker_result(success, 1) == Some(success)
