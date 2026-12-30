@@ -795,6 +795,47 @@ fn changing_deadlines_on_restart_preserves_recorded_failure() -> Result<(), erro
 }
 
 #[test]
+fn recovery_requires_success_after_deadline_detection() -> Result<(), error> {
+  let report = expected_job("report", Some(1000), Some(2000))
+  let success = expected_job("success", Some(1000), Some(1000))
+  let mut db = registered_db([report, success])?
+  defer db.Close()
+  let last = START_MS + 100
+  let skipped = last + 200
+  for (job, due, reason) in [
+    (report, skipped + 1000, "missing_report"),
+    (success, last + 1000, "stale_success"),
+  ] {
+    let ok = completed_job(job, "ok", last, "success")
+    let failed = completed_job(job, "failed", last + 100, "failure")
+    let skip = completed_job(job, "skip", skipped, "skipped")
+    step_jobs(db, same_check([ok, failed, skip]), skipped)?
+    step_jobs(db, [job], due - 1)?
+    let before = check_state(db, job.id)?
+    let assert IncidentPhase.Pending = before.phase
+    assert before.consecutive_failures == 1
+
+    let boundary = completed_job(job, "boundary", due, "success")
+    step_jobs(db, [boundary], due)?
+    let opened = check_state(db, job.id)?
+    let assert IncidentPhase.Firing { incident_id, .. } = opened.phase
+    assert opened.last_reason == Some(reason)
+    assert opened.last_success_at_ms == Some(last)
+    assert opened.consecutive_successes == 0
+    let state = job_state(db, job)?
+    assert state.last_success_at_ms == Some(last)
+    assert state.overdue.reason() == Some(reason)
+
+    let fresh = completed_job(job, "fresh", due + 1, "success")
+    step_jobs(db, [fresh], due + 1)?
+    let recovered = check_state(db, job.id)?
+    assert recovered.phase == IncidentPhase.Recovered(Some(incident_id))
+    assert recovered.last_success_at_ms == Some(due + 1)
+  }
+  Ok(())
+}
+
+#[test]
 fn a_missed_success_deadline_does_not_discard_a_timely_report() -> Result<(), error> {
   let mut db = memory_database()?
   defer db.Close()
