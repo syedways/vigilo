@@ -29,7 +29,7 @@ export function inventory(
   let groupMode: GroupMode;
   let syncGroupSelect: (groups: ReturnType<typeof configuredGroups>) => void;
   const host = <div data-vigilo-groups="" />;
-  const recent = recentResults(host, state, renderCheckGroups, (id) => renderer.updateTrend(id));
+  const recent = recentResults(host, state, renderCheckGroups, (ids) => renderer.updateTrends(host, ids));
   const renderer = groupRenderer(state, recent, checkHref, select);
 
   let renderedSearch: string | undefined;
