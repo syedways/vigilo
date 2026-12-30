@@ -277,6 +277,32 @@ plus the timeout, or if its timestamp is in the future.
 History excludes samples older than seven days. Vigilo deletes expired
 samples in batches as it records new results.
 
+### Expect a 401 or 405 response
+
+Vigilo sends a `GET`. If the response you want is a refusal, set
+`expected_status` to that code alone. This replaces the default 2xx
+range, so an unexpected `200` fails either check. Replace the URLs
+with endpoints you operate.
+
+```toml
+[server.checks.private_api]
+url = "https://api.example.org/account"
+expected_status = [401]
+
+[server.checks.webhook]
+url = "https://api.example.org/hooks/orders"
+expected_status = [405]
+```
+
+- `401` shows that the responder required authentication for this
+  request. You still need a separate test for authenticated access.
+- `405` shows that the responder rejected `GET` at the webhook URL.
+  It leaves `POST` requests and order processing untested.
+
+A reverse proxy can return either code before the application sees the
+request. To check the application itself, probe its
+[aggregate health](/monitor/http-tcp/#check-aggregate-health).
+
 ## Register a reporting source
 
 Give each source a [separate token](/operate/credentials/). You can

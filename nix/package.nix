@@ -71,6 +71,8 @@ let
       root = ../.;
       fileset = lib.fileset.unions [
         ../lisette.toml
+        ../go.mod
+        ../manifest.go
         src
         ../assets/go.mod
         ../assets/assets.go
@@ -254,6 +256,9 @@ stdenvNoCC.mkDerivation (finalAttrs: {
     runHook preCheck
     go version -m target/vigilo | grep -q 'CGO_ENABLED=0'
     runHook postCheck
+  '';
+  postCheck = ''
+    test "$(target/vigilo --version)" = "vigilo v${finalAttrs.version}"
   '';
   installPhase = ''
     runHook preInstall

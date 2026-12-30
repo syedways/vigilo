@@ -42,6 +42,31 @@ gives the operator somewhere to go when the check fails.
 port can still reject logins. Use a [script](/monitor/scripts/) to check
 a condition on the SSH host itself.
 
+## Check aggregate health
+
+An order processor can keep shipping orders while its invoice queue
+stalls. Give the application a read-only health endpoint that returns
+`200` when both queues are keeping up and `503` when the oldest pending
+item in either queue exceeds your limit. The check can fail while workers keep
+processing other orders.
+
+Replace the URL with your application's endpoint and add this table to
+the server configuration.
+
+```toml
+[server.checks.orders]
+url = "https://orders.example.org/health"
+expected_status = [200]
+```
+
+After [applying the check](#apply-the-checks) in a test environment,
+pause invoice processing with an invoice pending.
+After the limit passes, look for `503` and **Down** in **Checks**.
+Resume processing and watch for `200` after the backlog clears. Vigilo
+doesn't inspect the response body. A `200` with an error in the body
+still passes. Use [diagnostics](/concepts/checks-and-results/#investigate-and-repair)
+such as worker logs to identify the stalled queue.
+
 ## Apply the checks
 
 On standalone Linux, run `vigilo config check /etc/vigilo/vigilo.toml`
