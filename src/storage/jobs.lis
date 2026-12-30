@@ -456,9 +456,15 @@ pub fn read_job_states(
   reports: Option<ReportReader>,
 ) -> Result<Map<string, JobState>, error> {
   let mut states = Map.new<string, JobState>()
-  if ids.is_empty() { return Ok(states) }
-  let query = select_jobs("check_name IN (SELECT value FROM json_each(?))")
-  let mut rows = db.QueryContext(ctx, query, json.Marshal(ids)? as string)?
+  let (query, arg) = match ids {
+    [] => return Ok(states),
+    [id] => (select_jobs("check_name = ?"), id),
+    _ => (
+      select_jobs("check_name IN (SELECT value FROM json_each(?))"),
+      json.Marshal(ids)? as string,
+    ),
+  }
+  let mut rows = db.QueryContext(ctx, query, arg)?
   defer rows.Close()
   let scan = job_scanner(reports)
   while rows.Next() {

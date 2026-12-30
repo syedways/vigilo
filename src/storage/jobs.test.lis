@@ -248,6 +248,10 @@ fn summaries_revalidate_changed_reports_and_reread_deadlines() -> Result<(), err
   step_jobs(db, [failed], START_MS)?
   let first = read()?
   let state = first[job.id]
+  let single = read_job_states(db, ctx, [job.id], reader)?
+  assert single.length() == 1 && single[job.id] == state
+  let absent = read_job_states(db, ctx, ["absent"], reader)?
+  assert absent.is_empty()
   let assert Some(summary) = state.summary(job.source)
   assert summary.reason == Some("job_failed")
   assert summary.result.is_none() && summary.detail.is_none()
