@@ -31,6 +31,22 @@ For a job, use **Sources** to match the run ID to the job log.
 A `skipped` run accounts for a report but gives you no new successful backup.
 [Reporting deadlines](/concepts/deadlines/) let you distinguish those cases.
 
+## Investigate and repair
+
+When an [order processor](/monitor/http-tcp/#check-aggregate-health)
+reports a problem, separate three steps.
+
+1. **Observe.** The probe records an HTTP `503` for the health endpoint.
+   That observation tells you the application failed its health check.
+2. **Diagnose.** Compare queue ages and inspect worker logs. A diagnostic
+   such as a database timeout can explain why invoices stopped moving.
+   Keep sensitive details in the local logs.
+3. **Repair.** Restore the database connection and let the workers catch
+   up. Keep changes out of the check itself. If you use an
+   [incident automation](/notify/automations/), configure the action and
+   its credentials separately. Confirm recovery with fresh observations
+   even when the repair request succeeded.
+
 ## Follow a failure over time
 
 One failed result can appear in history before an incident opens. The server
