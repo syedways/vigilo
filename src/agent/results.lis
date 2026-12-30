@@ -200,44 +200,57 @@ fn local_data(
   )
 }
 
-fn read_result(decoder: mut Ref<json.Decoder>) -> Result<Report, error> {
+struct ResultFields {
+  job: JobResult,
+  collector: string,
+  reason: string,
+  buffer: json.RawMessage,
+}
+
+fn read_result(
+  decoder: mut Ref<json.Decoder>,
+  row: mut Ref<ResultFields>,
+) -> Result<Report, error> {
   let invalid = || errors.New("invalid reported result")
-  let mut result = JobResult { .. }
-  let mut collector = ""
-  let mut reason = ""
+  // reuse only the raw buffer. missing fields must start empty on every result.
+  row.* = ResultFields { buffer: row.buffer, .. }
   let mut evidence = zero<json.RawMessage>()
   fields(decoder, |name| {
     match name {
-      "source" => decoder.Decode(&result.source)?,
-      "check" => decoder.Decode(&result.check)?,
-      "run_id" => decoder.Decode(&result.run_id)?,
-      "observed_at_ms" => decoder.Decode(&result.observed_at_ms)?,
-      "outcome" => decoder.Decode(&result.outcome)?,
+      "source" => decoder.Decode(&row.job.source)?,
+      "check" => decoder.Decode(&row.job.check)?,
+      "run_id" => decoder.Decode(&row.job.run_id)?,
+      "observed_at_ms" => decoder.Decode(&row.job.observed_at_ms)?,
+      "outcome" => decoder.Decode(&row.job.outcome)?,
       "stage" => {
-        decoder.Decode(&result.stage)?
-        if result.stage.is_empty() { return Err(invalid()) }
+        decoder.Decode(&row.job.stage)?
+        if row.job.stage.is_empty() { return Err(invalid()) }
       },
       "exit_status" => {
-        decoder.Decode(&result.exit_status)?
-        if result.exit_status.is_none() { return Err(invalid()) }
+        decoder.Decode(&row.job.exit_status)?
+        if row.job.exit_status.is_none() { return Err(invalid()) }
       },
       "duration_ms" => {
-        decoder.Decode(&result.duration_ms)?
-        if result.duration_ms.is_none() { return Err(invalid()) }
+        decoder.Decode(&row.job.duration_ms)?
+        if row.job.duration_ms.is_none() { return Err(invalid()) }
       },
       "collector" => {
-        decoder.Decode(&collector)?
-        if collector.is_empty() { return Err(invalid()) }
+        decoder.Decode(&row.collector)?
+        if row.collector.is_empty() { return Err(invalid()) }
       },
       "reason" => {
-        decoder.Decode(&reason)?
-        if reason.is_empty() { return Err(invalid()) }
+        decoder.Decode(&row.reason)?
+        if row.reason.is_empty() { return Err(invalid()) }
       },
-      "evidence" => decoder.Decode(&evidence)?,
+      "evidence" => {
+        decoder.Decode(&row.buffer)?
+        evidence = row.buffer
+      },
       _ => return Err(invalid()),
     }
     Ok(())
   })?
+  let ResultFields { job: result, collector, reason, .. } = row.*
   let JobResult {
     source,
     check,
@@ -264,7 +277,8 @@ fn read_result(decoder: mut Ref<json.Decoder>) -> Result<Report, error> {
 
 pub fn stored_report(contents: Slice<byte>) -> Result<Report, error> {
   let mut decoder = json.NewDecoder(bytes.NewReader(contents))
-  read_result(decoder)
+  let mut row = ResultFields { .. }
+  read_result(decoder, &row)
 }
 
 pub fn decode_results(contents: Slice<byte>) -> Result<Slice<Report>, error> {
@@ -274,23 +288,24 @@ pub fn decode_results(contents: Slice<byte>) -> Result<Slice<Report>, error> {
     ))
   }
   let data = bytes.TrimSpace(contents)
+  if data[0] != '[' as byte { return Ok([stored_report(data)?]) }
   let mut decoder = json.NewDecoder(bytes.NewReader(data))
-  if data[0] != '[' as byte { return Ok([read_result(decoder)?]) }
   let _ = decoder.Token()?
+  if !decoder.More() { return Err(errors.New("empty result batch")) }
+  let mut row = ResultFields { .. }
   let mut results = Slice.new<Report>()
-  let mut seen = Map.new<(string, string), bool>()
   while decoder.More() {
     if results.length() == MAX_RESULTS {
       return Err(errors.New("too many results"))
     }
-    let result = read_result(decoder)?
-    let key = (result.check, result.run_id)
-    if seen.get(key).is_some() {
-      return Err(errors.New("duplicate result in batch"))
+    let result = read_result(decoder, &row)?
+    // at most 64 results. compare in place without a second index or report copies.
+    for i in 0..results.length() {
+      if results[i].check == result.check && results[i].run_id == result.run_id {
+        return Err(errors.New("duplicate result in batch"))
+      }
     }
-    seen[key] = true
     results = results.append(result)
   }
-  if results.is_empty() { return Err(errors.New("empty result batch")) }
   Ok(results)
 }

@@ -205,18 +205,6 @@ fn resource_shape(data: Ref<ResourceEvidence>) -> bool {
   }
 }
 
-fn resource_number(
-  decoder: mut Ref<json.Decoder>,
-  key: string,
-) -> Result<int64, error> {
-  let invalid = || errors.New("invalid resource measurement")
-  let mut raw: Option<int64> = None
-  decoder.Decode(&raw)?
-  let value = raw.ok_or_else(invalid)?
-  if !valid_resource_value(key, value) { return Err(invalid()) }
-  Ok(value)
-}
-
 // configuration and observations use the same raw units and ranges.
 pub fn valid_resource_value(name: string, value: int64) -> bool {
   match name {
@@ -234,6 +222,7 @@ pub fn read_resource(
   let invalid = || errors.New("invalid resource evidence")
   let mut data = ResourceEvidence { scope, .. }
   let names = resource_fields(scope)
+  let mut value: Option<int64> = None
   fields(decoder, |key| {
     if key == "epoch" {
       let "host" | "disk" | "network" = scope else {
@@ -247,7 +236,10 @@ pub fn read_resource(
       decoder.Decode(&data.read_only)?
       return Ok(())
     }
-    let value = Some(resource_number(decoder, key)?)
+    decoder.Decode(&value)?
+    if value.filter(|n| valid_resource_value(key, n)).is_none() {
+      return Err(errors.New("invalid resource measurement"))
+    }
     match key {
       "cpu_busy_ticks" => data.cpu_busy_ticks = value,
       "cpu_total_ticks" => data.cpu_total_ticks = value,
