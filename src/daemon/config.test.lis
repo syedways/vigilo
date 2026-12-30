@@ -56,11 +56,15 @@ fn help_lists_immediate_commands_and_keeps_lookup_order_on_leaves() {
   assert !root.contains("  systemd ")
   assert !root.contains("VIGILO_CONFIG_PATH")
   assert root.contains("vigilo <command> --help")
+  assert root.contains("vigilo --version")
+  assert run("vigilo", ["--version", "extra"]).is_err()
+  assert run("vigilo", ["config", "--version"]).is_err()
 
   let assert Ok(Some(group)) = run("vigilo", ["config", "--help"])
   assert group.contains("  check  Validate a configuration file")
   assert !group.contains("VIGILO_CONFIG_PATH")
   assert group.contains("vigilo config <command> --help")
+  assert !group.contains("--version")
 
   let lookup = "[path], then nonempty VIGILO_CONFIG_PATH, then /etc/vigilo/vigilo.toml"
   let assert Ok(Some(check)) = run("vigilo", ["config", "check", "--help"])
