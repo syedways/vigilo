@@ -24,6 +24,7 @@ reminder_interval = '1h'
 depends_on = ['local-disk', 'local-backup']"
   let assert Config.Local(plan) = parse(contents.bytes())?
   let exported = export_plan(plan)? as string
+  assert exported.contains("depends_on = ['local-disk', 'local-backup']")
   let registered = strings.Replace(
     exported,
     "[server]",
