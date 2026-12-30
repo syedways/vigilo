@@ -37,6 +37,7 @@
       launcher = vigilo.overrideAttrs {
         pname = "vigilo-isolation-test";
         assetsDir = stubAssets;
+        postCheck = ""; # the fixture replaces the CLI
         postPatch = "cp ${./nix/isolation/main.lis} src/main.lis";
       };
       vmTests =

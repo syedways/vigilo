@@ -59,7 +59,7 @@ export const docs = defineNimbusConfig({
         items: [
           "reference/server", "reference/agent", "reference/source-plans",
           "reference/local-checks", "reference/reporting-cli", "reference/integration-protocol",
-          "reference/agent-protocol", "reference/monitoring-api",
+          "reference/agent-protocol", "reference/monitoring-api", "reference/compatibility",
         ],
       },
     ],

@@ -1,5 +1,13 @@
 import "go:errors"
+import "go:github.com/pelletier/go-toml/v2"
 import "go:strings"
+import "go:vigilo.local/manifest"
+
+#[toml]
+struct Manifest { project: Project }
+
+#[toml]
+struct Project { version: string }
 
 struct Command { name: string, desc: string, action: Action }
 
@@ -28,6 +36,17 @@ pub fn run(
   binary_name: string,
   args: Slice<string>,
 ) -> Result<Option<string>, error> {
+  if let ["--version"] = args {
+    let mut build = Manifest { .. }
+    toml.Unmarshal(manifest.TOML.bytes(), &build)?
+    return Ok(Some(f"vigilo v{build.project.version}"))
+  }
+  if let [] | ["--help"] = args {
+    let help = group_help(root_commands(), binary_name)
+    return Ok(Some(
+      f"{help}\nRun '{binary_name} --version' for the build version.",
+    ))
+  }
   if let ["__resource", kind, target, qgroup] = args {
     return resource_worker(kind, target, qgroup)
   }
