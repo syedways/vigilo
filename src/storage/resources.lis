@@ -149,8 +149,11 @@ pub fn resource_series<T>(
   project: fn(Option<agent.Report>, Option<agent.Report>) -> T,
 ) -> Result<Slice<T>, error> {
   let (step, count) = window.resolution()
+  let mut last_raw = ""
+  let mut last: Option<agent.Report> = None
   let mut current = zero<sql.Null<string>>()
   let mut prior = zero<sql.Null<string>>()
+  let fields: mut Slice<mut Unknown> = [&current, &prior]
   read_resource_rows(
     db,
     ctx,
@@ -165,8 +168,20 @@ pub fn resource_series<T>(
     ],
     count,
     |row| {
-      row.Scan(&current, &prior)?
-      Ok(project(decode_result(current)?, decode_result(prior)?))
+      row.Scan(fields...)?
+      let report = decode_result(current)?
+      // a bucket's predecessor can be the last nonempty bucket's report.
+      // compare the full stored value since ties and extra reports are possible.
+      let previous = if prior.Valid && last.is_some() && prior.V == last_raw {
+        last
+      } else {
+        decode_result(prior)?
+      }
+      if current.Valid {
+        last_raw = current.V
+        last = report
+      }
+      Ok(project(report, previous))
     },
   )
 }

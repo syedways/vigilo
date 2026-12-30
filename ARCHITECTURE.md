@@ -48,6 +48,10 @@ import cycles.
 
 ### Serve one monitoring contract
 
+Vigilo is API-first. Design the documented monitoring contract before
+building a view. An authorized external client must be able to reconstruct
+every monitoring view from the public API alone.
+
 [Routes and response types](src/server/api.lis) feed the
 [OpenAPI generator](tools/openapi.go) and the [published schema](site/public/openapi.json).
 Keep HTML routes separate. Server-rendered pages share application reads

@@ -22,6 +22,7 @@ fn resource_reads_choose_bucket_ends_and_adjacent_evidence() -> Result<(), error
     observed_mount("latest", 3600000, "healthy"),
     observed_mount("late", 3599999, "healthy"),
     observed_mount("tie", 60000, "unavailable"),
+    observed_mount("after-gap", 180000, "healthy"),
   ]
   step_jobs(db, same_check(runs), now)?
   // a replay must not create an extra predecessor.
@@ -33,32 +34,36 @@ fn resource_reads_choose_bucket_ends_and_adjacent_evidence() -> Result<(), error
     (reading.id, observation_ids(current, prior))
   })
   let assert [("volume", ("latest", "late")), ("unknown", ("", ""))] = list
+  let series = |read_ctx, window| resource_series(
+    db,
+    read_ctx,
+    "volume",
+    window,
+    now,
+    observation_ids,
+  )
   for window in [ResourceWindow.Hour, ResourceWindow.Day, ResourceWindow.Week] {
-    let points = resource_series(
-      db,
-      ctx,
-      "volume",
-      window,
-      now,
-      observation_ids,
-    )?
+    let points = series(ctx, window)?
     let (_, count) = window.resolution()
     assert points.length() == count
     assert points[count - 1] == ("latest", "late")
     if window == ResourceWindow.Hour {
       assert points[0] == ("tie", "edge")
       assert points[1] == ("", "")
+      assert points[2] == ("after-gap", "tie")
     }
   }
   let (current, prior, _) = latest[0].at(now + DAY_MS * 7 + 2, Deadlines { .. })
   assert observation_ids(current, prior) == ("latest", "")
   let (canceled, cancel) = context.WithCancel(ctx)
   cancel()
+  assert series(canceled, ResourceWindow.Hour).is_err()
   assert latest_resources(db, canceled, names).is_err()
   let _ = db.Exec(
     "UPDATE check_results SET result = 'invalid' WHERE checked_at_ms = ?",
     now - 1,
   )?
+  assert series(ctx, ResourceWindow.Hour).is_err()
   assert latest_resources(db, ctx, names).is_err()
   Ok(())
 }

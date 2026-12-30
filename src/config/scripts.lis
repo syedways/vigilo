@@ -23,13 +23,6 @@ struct LocalInput {
   mount_source: string,
   sentinel: string,
   writable: bool,
-  failure_threshold: int,
-  recovery_threshold: int,
-  reminder_interval: string,
-  depends_on: Slice<string>,
-  name: string,
-  group: string,
-  link: string,
   report_within: string,
   command: Slice<string>,
   read_only_paths: Slice<string>,
@@ -37,6 +30,7 @@ struct LocalInput {
   timeout: string,
   settings: Map<string, string>,
   outputs: Map<string, Map<string, MeasurementInput>>,
+  embed CheckPolicy,
 }
 
 #[toml]

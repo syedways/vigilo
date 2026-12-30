@@ -3,8 +3,8 @@ import { expect, it } from "bun:test";
 import { readdir, readFile, utimes, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import {
-  binary, checkServer, readProcess, runVigilo, tcpClient, tcpListener, temporaryDirectory, testTimeoutMs,
-  tokenFile, waitFor, waitUntil, writeConfig, writeToml,
+  binary, checkServer, localReceiver, readProcess, reporter, request, runVigilo, runVigiloAsync, tcpClient,
+  tcpListener, temporaryDirectory, testTimeoutMs, tokenFile, waitFor, waitUntil, writeConfig, writeToml,
 } from "./fixtures";
 import { readFrom } from "./openapi";
 import type { HistoryPage } from "../web/model";
@@ -305,4 +305,61 @@ it("saves original local results across failed delivery, restart, replay and a f
   const full = runVigilo([...local, ...observe], 1);
   expect(full.stderr).toContain("queue full");
   expect(JSON.parse(full.stdout)).toMatchObject([{ check: "marker", reason: "present" }]);
+}, testTimeoutMs);
+
+it("replays a committed report once after the reporter dies before acknowledgement", async () => {
+  await using fixture = await temporaryDirectory();
+  const { sources, check } = await reporter(fixture.path);
+  const config = await writeConfig(fixture.path, {
+    auth: "none",
+    storage: { path: join(fixture.path, "state.db") },
+    sources,
+    checks: { backup: { ...check, failure_threshold: 1 } },
+  });
+  const queue = join(fixture.path, "queue.db");
+  const local = ["--source", check.source, "--queue", queue];
+  await checkServer(config, async address => {
+    const attempts: string[] = [];
+    using proxy = localReceiver(async req => {
+      const body = await req.text();
+      attempts.push(body);
+      const { status } = await request(address, new URL(req.url).pathname, {
+        method: req.method, headers: req.headers, body,
+      });
+      if (attempts.length === 1 && status === 204) {
+        // withhold even the response headers until the reporter is gone
+        child.kill("SIGKILL");
+        await child.exited;
+      }
+      return new Response(null, { status });
+    });
+    const send = [...local, "--server-url", proxy.url.origin, "--token-file", sources.runner.token_file];
+    const observed = Date.now() - 60_000;
+    const child = Bun.spawn([
+      binary, "report", ...send, "--check", "backup", "--outcome", "failure", "--observed-at-ms", String(observed),
+    ], { env: {}, stdout: "pipe", stderr: "pipe", timeout: 4_000 });
+    const { stdout, stderr } = await readProcess(child);
+    expect(child.signalCode, stderr).toBe("SIGKILL");
+    const original = stdout.trim();
+    expect(attempts).toEqual([original]);
+
+    const read = readFrom(address);
+    const { samples }: HistoryPage = await read("/checks/backup/history");
+    expect(samples.map(sample => sample.result)).toEqual([JSON.parse(original)]);
+    expect(samples[0]?.result).toMatchObject({ run_id: expect.any(String), observed_at_ms: observed });
+    const { incidents } = await read("/incidents");
+    expect(incidents).toHaveLength(1);
+    expect(incidents[0]).toMatchObject({ state: "firing", reason: "job_failed" });
+
+    // expire the abandoned claim without waiting for the lease deadline
+    using db = new Database(queue, { create: false });
+    const expired = db.query(`UPDATE batches SET lease_until = 1
+      WHERE lease_until > 0 AND failures = 0 RETURNING payload`).all();
+    expect(expired).toEqual([{ payload: original }]);
+    await runVigiloAsync(["collect", ...send, "--flush", "--due-only"], 0);
+    expect(attempts).toEqual([original, original]);
+    expect(JSON.parse(runVigilo(["collect", ...local, "--status"]).stdout)).toMatchObject({ queued: 0 });
+    expect((await read("/checks/backup/history")).samples).toEqual(samples);
+    expect((await read("/incidents")).incidents).toEqual(incidents);
+  });
 }, testTimeoutMs);
