@@ -282,6 +282,9 @@ fn migrations_are_idempotent_and_preserve_data() -> Result<(), error> {
   // the cooldown must use the same wall clock as contacts read from sqlite.
   assert saved == contact
   let _ = record_contact(reopened, ctx, "worker", || later)?
+  let both = contacts(reopened, ctx)?
+  assert both["web"].Equal(first)
+  assert both["worker"].Equal(later)
   prune_contacts(reopened, ctx, ["web"])?
   let pruned = contacts(reopened, ctx)?
   assert pruned.get("web").is_some()
@@ -1015,7 +1018,7 @@ fn version_six_history_preserves_reports_and_run_identity() -> Result<(), error>
   let _ = process_jobs(db, ctx, [failed], now + 1)?
   let conflict = completed_job(job, "one", now, "success")
   assert process_jobs(db, ctx, [conflict], now + 2).is_err()
-  let state = read_job_state(db, ctx, job.id, job.source)?
+  let state = job_state(db, job)?
   assert state.latest == failed.results.get(0)
   assert state.received_at_ms == Some(now)
   let assert ["backup"] = due_jobs(db, ctx, now + 1000)?

@@ -62,11 +62,11 @@ fn observation(
     return Ok(Observation { key, reason, evidence: Evidence.Unavailable })
   }
   let readings = object(result["measurements"], [])?
-  let mismatch = errors.New("measurements must match declarations")
-  if readings.length() != specs.length() { return Err(mismatch) }
+  let mismatch = || errors.New("measurements must match declarations")
+  if readings.length() != specs.length() { return Err(mismatch()) }
   let mut values = Map.new<string, Measurement>()
   for (name, reading) in readings {
-    let spec = specs.get(name).ok_or(mismatch)?
+    let spec = specs.get(name).ok_or_else(mismatch)?
     values[name] = spec.measure(reading)?
   }
   let evidence = match state {
@@ -119,11 +119,11 @@ impl Manifest {
   ) -> Result<Slice<Observation>, error> {
     let response = self.json_message(contents, ["protocol", "results"])?
     let results = object(response["results"], [])?
-    let mismatch = errors.New("results must match declarations")
-    if results.length() != self.outputs.length() { return Err(mismatch) }
+    let mismatch = || errors.New("results must match declarations")
+    if results.length() != self.outputs.length() { return Err(mismatch()) }
     let mut observations = Slice.new<Observation>().reserve(results.length())
     for key in slices.Sorted(maps.Keys(results)) {
-      let specs = self.outputs.get(key).ok_or(mismatch)?
+      let specs = self.outputs.get(key).ok_or_else(mismatch)?
       observations = observations.append(observation(key, specs, results[key])?)
     }
     Ok(observations)

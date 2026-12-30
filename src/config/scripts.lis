@@ -107,12 +107,14 @@ fn script_duration(
   let Some(text) = raw else {
     return Ok(fallback)
   }
-  let invalid = errors.New("expected a positive integer followed by s, m or h")
+  let invalid = || errors.New(
+    "expected a positive integer followed by s, m or h",
+  )
   let unit = strings.TrimLeft(text, "0123456789")
   if text.starts_with("0") || !["s", "m", "h"].contains(unit) {
-    return Err(invalid)
+    return Err(invalid())
   }
-  time.ParseDuration(text).map_err(|_| invalid)
+  time.ParseDuration(text).map_err(|_| invalid())
 }
 
 fn validate_script(

@@ -298,9 +298,7 @@ fn resource_point(
       }
     },
     agent.ReportData.Resource(data) => {
-      for (metric, value) in data.measurements() {
-        measurements = measurements.append(raw_measurement(metric, value))
-      }
+      measurements = data.map_measurements(raw_measurement)
     },
     _ => (),
   }

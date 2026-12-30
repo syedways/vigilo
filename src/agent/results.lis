@@ -84,15 +84,15 @@ fn fields(
   decoder: mut Ref<json.Decoder>,
   read: fn(string) -> Result<(), error>,
 ) -> Result<(), error> {
-  let invalid = errors.New("invalid result field")
+  let invalid = || errors.New("invalid result field")
   let opening = decoder.Token()?
   if assert_type<json.Delim>(opening) != Some('{' as json.Delim) {
-    return Err(invalid)
+    return Err(invalid())
   }
   let mut seen = Map.new<string, bool>()
   while decoder.More() {
-    let name = assert_type<string>(decoder.Token()?).ok_or(invalid)?
-    if seen.get(name).is_some() { return Err(invalid) }
+    let name = assert_type<string>(decoder.Token()?).ok_or_else(invalid)?
+    if seen.get(name).is_some() { return Err(invalid()) }
     seen[name] = true
     read(name)?
   }
@@ -101,14 +101,14 @@ fn fields(
 }
 
 pub fn decode_heartbeat(contents: Slice<byte>) -> Result<string, error> {
-  let invalid = errors.New("invalid heartbeat")
+  let invalid = || errors.New("invalid heartbeat")
   if contents.length() > MAX_HEARTBEAT_BYTES || !json.Valid(contents) {
-    return Err(invalid)
+    return Err(invalid())
   }
   let mut decoder = json.NewDecoder(bytes.NewReader(contents))
   let mut name = ""
   fields(decoder, |key| {
-    if key != "name" { return Err(invalid) }
+    if key != "name" { return Err(invalid()) }
     decoder.Decode(&name)
   })?
   validate_name(name)?
@@ -122,26 +122,26 @@ fn local_data(
   raw: json.RawMessage,
   observed_at_ms: int64,
 ) -> Result<ReportData, error> {
-  let invalid = errors.New("invalid collector evidence")
+  let invalid = || errors.New("invalid collector evidence")
   if collector == "script" {
-    if raw as string != "null" { return Err(invalid) }
+    if raw as string != "null" { return Err(invalid()) }
     return ScriptResult
       .variants()
       .find(|result| result.status() == (outcome, reason))
       .map(ReportData.Script)
-      .ok_or(invalid)
+      .ok_or_else(invalid)
   }
   let resource = resource_collector(collector)
   if !resource && !["systemd", "file", "mount"].contains(collector) {
-    return Err(invalid)
+    return Err(invalid())
   }
   if outcome == "unavailable" {
-    if raw as string != "null" { return Err(invalid) }
-    return unavailable_result(collector, reason).ok_or(invalid)
+    if raw as string != "null" { return Err(invalid()) }
+    return unavailable_result(collector, reason).ok_or_else(invalid)
   }
   let mut decoder = json.NewDecoder(bytes.NewReader(raw))
   if resource {
-    if outcome != "healthy" || reason != "measured" { return Err(invalid) }
+    if outcome != "healthy" || reason != "measured" { return Err(invalid()) }
     return read_resource(collector, decoder)
   }
   if collector == "systemd" {
@@ -152,36 +152,36 @@ fn local_data(
         "active_state" => decoder.Decode(&unit.active_state)?,
         "service_type" => {
           decoder.Decode(&unit.service_type)?
-          if unit.service_type.is_empty() { return Err(invalid) }
+          if unit.service_type.is_empty() { return Err(invalid()) }
         },
         "result" => {
           decoder.Decode(&unit.result)?
-          if unit.result.is_empty() { return Err(invalid) }
+          if unit.result.is_empty() { return Err(invalid()) }
         },
         "epoch" => {
           decoder.Decode(&unit.epoch)?
-          if !valid_epoch(unit.epoch) { return Err(invalid) }
+          if !valid_epoch(unit.epoch) { return Err(invalid()) }
         },
         "cpu_usage_ms" => {
           decoder.Decode(&unit.cpu_usage_ms)?
-          if unit.cpu_usage_ms.is_none() { return Err(invalid) }
+          if unit.cpu_usage_ms.is_none() { return Err(invalid()) }
         },
         "memory_current_bytes" => {
           decoder.Decode(&unit.memory_current_bytes)?
-          if unit.memory_current_bytes.is_none() { return Err(invalid) }
+          if unit.memory_current_bytes.is_none() { return Err(invalid()) }
         },
         "start_monotonic_us" => {
           decoder.Decode(&unit.start_monotonic_us)?
-          if unit.start_monotonic_us.is_none() { return Err(invalid) }
+          if unit.start_monotonic_us.is_none() { return Err(invalid()) }
         },
-        _ => return Err(invalid),
+        _ => return Err(invalid()),
       }
       Ok(())
     })?
     if !unit.epoch.is_empty() && unit.cpu_usage_ms.is_none() {
-      return Err(invalid)
+      return Err(invalid())
     }
-    return unit_result(unit, outcome, reason).ok_or(invalid)
+    return unit_result(&unit, outcome, reason).ok_or_else(invalid)
   }
   let mut evidence = FilesystemEvidence { .. }
   fields(decoder, |key| {
@@ -189,19 +189,19 @@ fn local_data(
       "stage" => decoder.Decode(&evidence.stage)?,
       "modified_at_ms" => {
         decoder.Decode(&evidence.modified_at_ms)?
-        if evidence.modified_at_ms.is_none() { return Err(invalid) }
+        if evidence.modified_at_ms.is_none() { return Err(invalid()) }
       },
-      _ => return Err(invalid),
+      _ => return Err(invalid()),
     }
     Ok(())
   })?
-  filesystem_result(collector, outcome, reason, evidence, observed_at_ms).ok_or(
+  filesystem_result(collector, outcome, reason, evidence, observed_at_ms).ok_or_else(
     invalid,
   )
 }
 
 fn read_result(decoder: mut Ref<json.Decoder>) -> Result<Report, error> {
-  let invalid = errors.New("invalid reported result")
+  let invalid = || errors.New("invalid reported result")
   let mut result = JobResult { .. }
   let mut collector = ""
   let mut reason = ""
@@ -215,26 +215,26 @@ fn read_result(decoder: mut Ref<json.Decoder>) -> Result<Report, error> {
       "outcome" => decoder.Decode(&result.outcome)?,
       "stage" => {
         decoder.Decode(&result.stage)?
-        if result.stage.is_empty() { return Err(invalid) }
+        if result.stage.is_empty() { return Err(invalid()) }
       },
       "exit_status" => {
         decoder.Decode(&result.exit_status)?
-        if result.exit_status.is_none() { return Err(invalid) }
+        if result.exit_status.is_none() { return Err(invalid()) }
       },
       "duration_ms" => {
         decoder.Decode(&result.duration_ms)?
-        if result.duration_ms.is_none() { return Err(invalid) }
+        if result.duration_ms.is_none() { return Err(invalid()) }
       },
       "collector" => {
         decoder.Decode(&collector)?
-        if collector.is_empty() { return Err(invalid) }
+        if collector.is_empty() { return Err(invalid()) }
       },
       "reason" => {
         decoder.Decode(&reason)?
-        if reason.is_empty() { return Err(invalid) }
+        if reason.is_empty() { return Err(invalid()) }
       },
       "evidence" => decoder.Decode(&evidence)?,
-      _ => return Err(invalid),
+      _ => return Err(invalid()),
     }
     Ok(())
   })?
@@ -249,12 +249,12 @@ fn read_result(decoder: mut Ref<json.Decoder>) -> Result<Report, error> {
     duration_ms,
   } = result
   let data = if collector == "" {
-    if reason != "" || evidence as string != "" { return Err(invalid) }
+    if reason != "" || evidence as string != "" { return Err(invalid()) }
     validate_result(result)?
     ReportData.Job { outcome, stage, exit_status, duration_ms }
   } else {
     if stage != "" || exit_status.is_some() || duration_ms.is_some() {
-      return Err(invalid)
+      return Err(invalid())
     }
     validate_identity(result)?
     local_data(collector, outcome, reason, evidence, observed_at_ms)?

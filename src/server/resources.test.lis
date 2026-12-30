@@ -22,16 +22,14 @@ fn service_counters(
   cpu: uint64,
   memory: Option<uint64>,
 ) -> agent.ReportData {
-  agent.ReportData.Systemd {
-    health: agent.Health.Active,
-    unit: agent.UnitEvidence {
-      epoch: "0123456789abcdef0123456789abcdef",
-      start_monotonic_us: Some(start),
-      cpu_usage_ms: Some(cpu),
-      memory_current_bytes: memory,
-      ..,
-    },
+  let unit = agent.UnitEvidence {
+    epoch: "0123456789abcdef0123456789abcdef",
+    start_monotonic_us: Some(start),
+    cpu_usage_ms: Some(cpu),
+    memory_current_bytes: memory,
+    ..,
   }
+  agent.ReportData.Systemd { health: agent.Health.Active, unit: &unit }
 }
 
 #[test]
@@ -44,7 +42,7 @@ fn active_timers_have_observation_times_without_cgroup_readings() {
   }
   let report = counted_report(
     1000,
-    agent.ReportData.Systemd { health: agent.Health.Active, unit: timer },
+    agent.ReportData.Systemd { health: agent.Health.Active, unit: &timer },
   )
   let point = resource_point(Some(report), None, 1000)
   assert point.at == Some(report.observed_at_ms)

@@ -26,14 +26,14 @@ fn object(
   fields: Slice<string>,
 ) -> Result<Map<string, json.RawMessage>, error> {
   let mut decoder = json.NewDecoder(bytes.NewReader(data))
-  let invalid = errors.New("expected an object")
-  let opening = decoder.Token().map_err(|_| invalid)?
+  let invalid = || errors.New("expected an object")
+  let opening = decoder.Token().map_err(|_| invalid())?
   if assert_type<json.Delim>(opening) != Some('{' as json.Delim) {
-    return Err(invalid)
+    return Err(invalid())
   }
   let mut entries = Map.new<string, json.RawMessage>()
   while decoder.More() {
-    let key = assert_type<string>(decoder.Token()?).ok_or(invalid)?
+    let key = assert_type<string>(decoder.Token()?).ok_or_else(invalid)?
     if entries.get(key).is_some() { return Err(errors.New("duplicate field")) }
     if fields.is_empty() {
       if entries.length() == MAX_ENTRIES || !ascii.valid_protocol_id(key) {

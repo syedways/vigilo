@@ -143,13 +143,15 @@ fn observe_local(
       }
     },
     LocalJob.Systemd { unit, checks } => {
-      let observation = observe_unit(slots, unit, true)
+      let observation = observe_unit(slots, unit, true).map(
+        |evidence| &evidence,
+      )
       let observed_at_ms = time.Now().UnixMilli()
       for (id, expected) in checks {
         let data = match observation {
           Ok(evidence) => agent.ReportData.Systemd {
             unit: evidence,
-            health: agent.unit_health(expected, evidence),
+            health: agent.unit_health(expected, evidence.*),
           },
           Err(problem) => agent.ReportData.Unavailable {
             kind: "systemd",
