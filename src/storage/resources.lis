@@ -111,6 +111,15 @@ pub fn latest_resources(
   let mut processed_at_ms: int64 = 0
   let mut retention_at_ms: int64 = 0
   let mut success = zero<sql.Null<int64>>()
+  let fields: mut Slice<mut Unknown> = [
+    &name,
+    &current,
+    &prior,
+    &registered_at_ms,
+    &success,
+    &processed_at_ms,
+    &retention_at_ms,
+  ]
   read_resource_rows(
     db,
     ctx,
@@ -118,15 +127,7 @@ pub fn latest_resources(
     [json.Marshal(names)? as string],
     names.length(),
     |row| {
-      row.Scan(
-        &name,
-        &current,
-        &prior,
-        &registered_at_ms,
-        &success,
-        &processed_at_ms,
-        &retention_at_ms,
-      )?
+      row.Scan(fields...)?
       let state = JobState {
         registered_at_ms,
         processed_at_ms,
