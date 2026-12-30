@@ -285,6 +285,7 @@ fn record_probe(
   }
   let current = read_check_incident_state(tx, ctx, obs.check_name)?
   let suppressed_by = active_dependency_failure(tx, ctx, obs.policy.depends_on)?
+  let exec = transaction_writer(tx, ctx, false)
   if let Some(AlertCondition.Certificate(window)) = obs.policy.alert.map(
     |alert| alert.condition,
   ) {
@@ -292,14 +293,18 @@ fn record_probe(
       sample: certificate_alert(obs.sample, window),
       ..obs,
     }
-    let write = IncidentWrite { obs: &input, suppressed_by }
+    let write = IncidentWrite { obs: &input, suppressed_by, exec }
     return write.apply(tx, ctx, current)
   }
-  let write = IncidentWrite { obs: &obs, suppressed_by }
+  let write = IncidentWrite { obs: &obs, suppressed_by, exec }
   write.apply(tx, ctx, current)
 }
 
-struct IncidentWrite { obs: Ref<Observation>, suppressed_by: Option<string> }
+struct IncidentWrite {
+  obs: Ref<Observation>,
+  suppressed_by: Option<string>,
+  exec: WriteSQL,
+}
 
 // an expired success breaks consecutive failures but cannot confirm recovery.
 fn clear_pending_failures(
@@ -327,7 +332,7 @@ fn clear_pending_failures(
     sample: Sample { source: job.source, checked_at_ms: now, outcome: "up", .. },
     ..,
   }
-  let write = IncidentWrite { obs: &obs, suppressed_by: None }
+  let write = IncidentWrite { obs: &obs, suppressed_by: None, exec: job.exec }
   let outcome = write.persist(tx, ctx, evaluation)?
   Ok(outcome.next_state)
 }
@@ -367,7 +372,7 @@ fn refresh_reminder(
     probe_valid_until_ms: None,
   }
   let suppressed_by = if due { (job.dependency)()? } else { None }
-  let write = IncidentWrite { obs: &obs, suppressed_by }
+  let write = IncidentWrite { obs: &obs, suppressed_by, exec: job.exec }
   let outcome = write.persist(tx, ctx, evaluation)?
   Ok((deadline, outcome.enqueued_work))
 }
@@ -493,7 +498,7 @@ impl IncidentWrite {
     }
     let next_state = CheckIncidentState { phase, IncidentEvidence: evidence }
     let mut transition_id: Option<int64> = None
-    upsert_state_in_tx(tx, ctx, next_state)?
+    upsert_state_in_tx(self.exec, next_state)?
     if let Change.Transition(previous) = change {
       let from_state = previous.name()
       let (to_state, incident_id, _) = phase.columns()
@@ -683,13 +688,11 @@ pub fn read_check_incident_state(
 }
 
 fn upsert_state_in_tx(
-  tx: mut Ref<sql.Tx>,
-  ctx: context.Context,
+  exec: WriteSQL,
   state: CheckIncidentState,
 ) -> Result<(), error> {
   let (phase, incident_id, next_reminder_at_ms) = state.phase.columns()
-  let _ = tx.ExecContext(
-    ctx,
+  let _ = exec(
     "INSERT INTO check_incident_state (
        check_name, state, incident_id, consecutive_failures, consecutive_successes,
        last_success_at_ms, last_transition_at_ms, last_evidence_at_ms,
