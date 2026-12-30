@@ -457,6 +457,31 @@ fn history_cursor_excludes_new_runs_after_a_retry_prunes_every_row() -> Result<(
 }
 
 #[test]
+fn latest_samples_keep_stored_reports_across_probe_changes() -> Result<(), error> {
+  let mut db = memory_database()?
+  defer db.Close()
+  let ctx = context.Background()
+  let at: int64 = 4102444800000
+  let job = expected_job("previous", None, None)
+  let run = completed_job(job, "run", at, "success")
+  let sample = job_sample(run.results[0])
+  let probe = Sample {
+    source: "server",
+    checked_at_ms: at,
+    outcome: "down",
+    reason: Some("timeout"),
+    detail: Some("probe timed out"),
+    ..,
+  }
+  record(db, ctx, job.id, sample)?
+  record(db, ctx, "native", probe)?
+  let latest = latest_samples(db, ctx, [job.id, "native"])?
+  assert latest[job.id].sample() == sample
+  assert latest["native"].sample() == probe
+  Ok(())
+}
+
+#[test]
 fn latest_samples_use_insertion_order_within_retention() -> Result<(), error> {
   let mut db = memory_database()?
   defer db.Close()
@@ -472,12 +497,13 @@ fn latest_samples_use_insertion_order_within_retention() -> Result<(), error> {
   let latest = latest_samples(db, ctx, ["pending", "a", "expired", "b"])?
   assert latest.length() == 2
   let single = latest_samples(db, ctx, ["a"])?
-  for samples in [single, latest] {
-    assert samples["a"].duration_ms == 3
-    assert samples["a"].status_code == Some(200)
+  for a in [single["a"].sample(), latest["a"].sample()] {
+    assert a.duration_ms == 3
+    assert a.status_code == Some(200)
   }
-  assert latest["b"].duration_ms == 2
-  assert latest["b"].status_code.is_none()
+  let b = latest["b"].sample()
+  assert b.duration_ms == 2
+  assert b.status_code.is_none()
 
   let (canceled, cancel) = context.WithCancel(ctx)
   cancel()

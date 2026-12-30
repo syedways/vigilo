@@ -412,6 +412,41 @@ fn outbox_enqueues_suppresses_claims_and_reconciles_automations() -> Result<(), 
 }
 
 #[test]
+fn action_summaries_filter_both_groups_by_exact_incident_id() -> Result<(), error> {
+  let mut db = memory_database()?
+  defer db.Close()
+  let ctx = context.Background()
+  // allow corrupt statuses and adjacent ids beyond exact float64 precision
+  let _ = db.Exec(
+    "CREATE TEMP TABLE notifications (incident_id INTEGER, status TEXT);
+     CREATE TEMP TABLE automation_executions (incident_id INTEGER, status TEXT);
+     INSERT INTO notifications VALUES
+       (7, 'sent'), (9007199254740993, 'pending'), (9007199254740992, 'invalid');
+     INSERT INTO automation_executions VALUES
+       (7, 'failed'), (9007199254740993, 'pending'), (9007199254740993, 'in_flight'),
+       (8, 'invalid')",
+  )?
+  let large: int64 = 9007199254740993
+  let mut ids = [large, 7, large]
+  for id in 10..INCIDENTS_LIMIT {
+    ids = ids.append(id as int64)
+  }
+  let summaries = action_summaries_for_incidents(db, ctx, ids)?
+  assert summaries.length() == 2
+  let assert Some(first) = summaries.get(large)
+  assert first.pending == 1 && first.automation_pending == 2
+  let assert Some(second) = summaries.get(7)
+  assert second.sent == 1 && second.automation_failed == 1
+
+  assert action_summaries_for_incidents(db, ctx, ids.append(large - 1)).is_err()
+  assert action_summaries_for_incidents(db, ctx, ids.append(8)).is_err()
+  let (canceled, cancel) = context.WithCancel(ctx)
+  cancel()
+  assert action_summaries_for_incidents(db, canceled, ids).is_err()
+  Ok(())
+}
+
+#[test]
 fn reconciler_and_recovery_silence_prevent_unexpected_sends() -> Result<(), error> {
   let mut db = memory_database()?
   defer db.Close()

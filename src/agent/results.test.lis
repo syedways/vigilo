@@ -29,7 +29,7 @@ fn job_results_preserve_omitted_and_measured_zero_fields() -> Result<(), error> 
 
 #[test]
 fn invalid_results() {
-  for key in ["Source", "stage", "stderr", "token"] {
+  for key in ["Source", "so\\u0075rce", "stage", "stderr", "token"] {
     let extra = strings.Replace(SAMPLE, "{", f"{{\"{key}\":\"bad\",", 1)
     assert decode_results(extra.bytes()).is_err()
   }
@@ -53,6 +53,29 @@ fn invalid_results() {
   assert decode_results(at_limit.bytes()).is_ok()
   let assert Err(err) = decode_results(f"{at_limit} ".bytes())
   assert err.Error() == "expected a JSON result or batch up to 64 KiB"
+}
+
+#[test]
+fn batch_fields_belong_to_one_result() -> Result<(), error> {
+  let identity = |run: int| f"\"source\":\"storage\",\"check\":\"marker\",\"run_id\":\"run-{run}\",\"observed_at_ms\":100"
+  let file = |run: int| f"{identity(run)},\"collector\":\"file\",\"outcome\":\"healthy\",\"reason\":\"present\""
+  let reading = |run: int, ms: int| f"{{\"evidence\":{{\"stage\":\"file\",\"modified_at_ms\":{ms}}},{file(run)}}}"
+  let job = f"{{{identity(3)},\"outcome\":\"success\"}}"
+  let batch = f"[{reading(1, 0)},{reading(2, 9)},{SAMPLE},{job}]"
+  let assert [first, next, full_job, bare_job] = decode_results(batch.bytes())?
+  let assert ReportData.File { modified_at_ms: Some(0), .. } = first.data
+  let assert ReportData.File { modified_at_ms: Some(9), .. } = next.data
+  let full = json.Marshal(full_job)?
+  assert full as string == SAMPLE
+  let bare = json.Marshal(bare_job)?
+  assert bare as string == job
+
+  let missing = f"[{reading(1, 0)},{{{file(2)}}}]"
+  assert decode_results(missing.bytes()).is_err()
+  let duplicate = f"[{reading(1, 0)},{SAMPLE},{reading(1, 9)}]"
+  let assert Err(err) = decode_results(duplicate.bytes())
+  assert err.Error() == "duplicate result in batch"
+  Ok(())
 }
 
 #[test]

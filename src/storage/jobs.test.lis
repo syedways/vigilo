@@ -248,6 +248,10 @@ fn summaries_revalidate_changed_reports_and_reread_deadlines() -> Result<(), err
   step_jobs(db, [failed], START_MS)?
   let first = read()?
   let state = first[job.id]
+  let single = read_job_states(db, ctx, [job.id], reader)?
+  assert single.length() == 1 && single[job.id] == state
+  let absent = read_job_states(db, ctx, ["absent"], reader)?
+  assert absent.is_empty()
   let assert Some(summary) = state.summary(job.source)
   assert summary.reason == Some("job_failed")
   assert summary.result.is_none() && summary.detail.is_none()
@@ -648,6 +652,42 @@ fn a_backlog_with_a_fresh_completion_cannot_create_a_false_deadline() -> Result<
 }
 
 #[test]
+fn canceling_a_later_job_rolls_back_the_whole_batch() -> Result<(), error> {
+  let (path, cleanup) = test_database_path("vigilo-cancel-jobs-")?
+  defer cleanup()
+  let first = expected_job("first", None, None)
+  let second = expected_job("second", None, None)
+  let mut db = registered_fast_open(path, [first, second])?
+  defer db.Close()
+  let failed = completed_job(first, "a", START_MS, "failure")
+  let next = completed_job(second, "b", START_MS, "success")
+  let (ctx, cancel) = context.WithCancel(context.Background())
+  defer cancel()
+  let interrupted = Job {
+    silence: |_| {
+      cancel()
+      None
+    },
+    ..next,
+  }
+  assert process_jobs(db, ctx, [failed, interrupted], START_MS).is_err()
+  assert ctx.Err().is_some()
+  let rolled_back = check_state(db, first.id)?
+  assert rolled_back == empty_check_state(first.id)
+  let mut count = 0
+  db.QueryRow("SELECT COUNT(*) FROM check_results").Scan(&count)?
+  assert count == 0
+
+  step_jobs(db, [failed, next], START_MS)?
+  let retried = check_state(db, first.id)?
+  let assert IncidentPhase.Pending = retried.phase
+  assert retried.last_detail == Some("run a")
+  let saved = job_state(db, next)?
+  assert saved.latest == next.results.get(0)
+  Ok(())
+}
+
+#[test]
 fn reported_dependencies_settle_before_dependents_in_batches_and_scans(
   t: TestContext,
 ) -> Result<(), error> {
@@ -902,6 +942,7 @@ fn backlog_failures_open_before_the_success_deadline_is_applied() -> Result<(), 
   let assert Some(opening) = claim_due_notification(db, ctx, now)?
   assert opening.event_kind == EventKind.Open
   assert opening.reason == Some("job_failed")
+  assert opening.detail == Some("run second")
   assert opening.consecutive_failures == 2
   let state = check_state(db, job.id)?
   assert state.last_reason == Some("stale_success")

@@ -71,6 +71,7 @@ fn resource_reports_reject_impossible_totals_duplicates_and_extra_evidence() -> 
     "\"available_bytes\":9",
     "\"available_bytes\":0,\"available_inodes\":2,\"total_inodes\":1",
     "\"available_bytes\":0,\"available_bytes\":0",
+    "\"available_bytes\":0,\"available_\\u0062ytes\":1",
     "\"Available_bytes\":0",
     "\"available_bytes\":null",
     "\"available_bytes\":0,\"scope\":\"disk\"",

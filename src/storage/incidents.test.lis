@@ -400,14 +400,14 @@ fn dependency_failures_follow_policy_order_in_the_current_transaction() -> Resul
       policy: single_policy(None),
       ..,
     }
-    let write = IncidentWrite { obs: &obs, suppressed_by: None, exec }
+    let write = IncidentWrite { obs, suppressed_by: None, exec }
     let _ = write.apply(tx, ctx, empty_check_state(check_name))?
   }
   let _ = tx.Exec(
     "UPDATE check_incident_state SET incident_id = NULL WHERE check_name = 'damaged'",
   )?
 
-  // sorting array indexes 2 and 11 as text would put alpha before zulu.
+  // sorting array indexes 4 and 13 as text would put alpha before zulu.
   let mut names = ["a", "b", "c", "d", "damaged", "missing", "zulu"]
   for index in 0..8 {
     names = names.append(f"gap-{index}")

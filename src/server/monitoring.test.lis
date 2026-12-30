@@ -128,6 +128,30 @@ fn availability_and_latest_sample_share_a_snapshot_during_recovery() -> Result<(
 }
 
 #[test]
+fn history_query_keeps_each_group_in_order_and_skips_selected_probes() -> Result<(), error> {
+  let mut db = sql.Open("sqlite", ":memory:")?
+  defer db.Close()
+  let mut checks = Map.new<string, Check>()
+  for id in ["a", "b", "c"] {
+    checks[id] = Check { probe: Probe.Tcp { address: "localhost:22" }, .. }
+  }
+  for id in ["x", "y"] {
+    checks[id] = Check { probe: Probe.Reported { source: "host", .. }, .. }
+  }
+  let history = History { db, checks, .. }
+  let ids = ["y", "b", "unknown", "c", "x", "a"]
+  let query = history.query(ids, Some(storage.recent("c")))
+  assert query.native.equals(["b", "a"])
+  assert query.reported.equals(["y", "x"])
+  assert query.selected_probe == Some("c")
+  let selected_job = history.query(ids, Some(storage.recent("x")))
+  assert selected_job.native.equals(["b", "c", "a"])
+  assert selected_job.reported.equals(["y", "x"])
+  assert selected_job.selected_probe.is_none()
+  Ok(())
+}
+
+#[test]
 fn check_snapshot_shows_selected_history_and_pending_checks() -> Result<(), error> {
   let mut checks = Map.new<string, Check>()
   checks["web"] = Check {

@@ -34,15 +34,17 @@ struct SampleSummary {
   status_code: Option<int>,
 }
 
+type CheckInfo<T> = CheckFields<Option<T>>
+
 #[json]
-struct CheckInfo<T> {
+struct CheckFields<L> {
   id: string,
   name: string,
   kind: string,
   group: Option<string>,
   link: Option<string>,
   stale: bool,
-  latest: Option<T>,
+  latest: L,
 }
 
 #[json]
@@ -123,11 +125,13 @@ struct CheckList { checks: Slice<CheckInfo<storage.Sample>> }
 #[json]
 struct AgentList { captured_at_ms: int64, agents: Slice<AgentInfo> }
 
+type StatusSnapshot<T> = StatusBody<Option<T>>
+
 #[json]
-struct StatusSnapshot<T> {
+struct StatusBody<L> {
   captured_at_ms: int64,
   server: ServerInfo,
-  checks: Slice<CheckInfo<T>>,
+  checks: Slice<CheckFields<L>>,
   agents: Slice<AgentInfo>,
   #[json(omitempty)]
   resources: Option<ResourceSummary>,
@@ -456,11 +460,42 @@ pub enum ApiError {
   Unavailable,
 }
 
+// each present Option would marshal its sample into a separate buffer for
+// the outer encoder to parse again. check for missing samples before
+// allocating so partial snapshots keep the original nullable representation.
+fn complete_status<T>(snapshot: StatusSnapshot<T>) -> Option<Unknown> {
+  let StatusBody { captured_at_ms, server, checks, agents, resources } = snapshot
+  if checks.is_empty() || checks.any(|check| check.latest.is_none()) {
+    return None
+  }
+
+  let mut rows = Slice.new<CheckFields<T>>().reserve(checks.length())
+  for check in checks {
+    let CheckFields { id, name, kind, group, link, stale, latest } = check
+    rows = rows.append(
+      CheckFields { id, name, kind, group, link, stale, latest: latest? },
+    )
+  }
+  Some(
+    StatusBody { captured_at_ms, server, checks: rows, agents, resources } as Unknown,
+  )
+}
+
+fn api_json_body(body: Unknown) -> Unknown {
+  if let Some(summary) = assert_type<StatusSnapshot<SampleSummary>>(body) {
+    return complete_status(summary).unwrap_or(body)
+  }
+  if let Some(full) = assert_type<StatusSnapshot<storage.Sample>>(body) {
+    return complete_status(full).unwrap_or(body)
+  }
+  body
+}
+
 fn api_json(response: http.ResponseWriter, status: int, body: Unknown) {
   response.Header().Set("Content-Type", "application/json")
   response.Header().Set("Cache-Control", "no-store")
   response.WriteHeader(status)
-  let _ = json.NewEncoder(response).Encode(body)
+  let _ = json.NewEncoder(response).Encode(api_json_body(body))
 }
 
 pub fn error_details(reason: ApiError) -> (int, string, string) {
