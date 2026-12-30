@@ -217,20 +217,26 @@ fn claim(
 }
 
 // commit an acknowledgement and the next lease together, before sending
-// again. a broken next row must not undo the previous acknowledgement.
+// again. isolate recoverable claim errors with a savepoint. losing the
+// whole transaction still permits replay after lease expiry.
 fn claim_after(
   db: mut Ref<sql.DB>,
   clock: fn() -> int64,
   due_only: bool,
-  sent: Option<Delivery>,
+  sent: Option<(Delivery, context.Context)>,
 ) -> Result<Option<Delivery>, error> {
   let mut tx = db.Begin()?
   defer tx.Rollback()
-  if let Some(previous) = sent {
+  if let Some((previous, ctx)) = sent {
     let changed = tx.Exec(DELETE_SENT, previous.id, previous.generation)?
     let rows = changed.RowsAffected()?
     if rows == 0 {
       return Err(errors.New(f"batch {previous.id} claim superseded"))
+    }
+    // the writer wait may have consumed the rest of the flush deadline.
+    if let Some(err) = ctx.Err() {
+      tx.Commit()?
+      return Err(err)
     }
     let _ = tx.Exec("SAVEPOINT next_claim")?
   }
@@ -440,11 +446,7 @@ pub fn flush_queue(
     }
     if let QueueCompletion.Sent = completion {
       if mode == FlushMode.One { return item.finish(db, completion) }
-      if let Some(err) = ctx.Err() {
-        item.finish(db, completion)?
-        return Err(err)
-      }
-      next = claim_after(db, now_ms, due_only, Some(item))?
+      next = claim_after(db, now_ms, due_only, Some((item, ctx)))?
     } else {
       item.finish(db, completion)?
       if let Some(err) = ctx.Err() { return Err(err) }

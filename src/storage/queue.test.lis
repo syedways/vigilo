@@ -155,6 +155,7 @@ fn canceled_flush_preserves_the_next_batch_final_attempt() -> Result<(), error> 
   assert errors.Is(err, context.Canceled)
   let assert Some(next) = claim(db, || 1000, false)?
   assert next.payload == "next"
+  assert next.generation == 1
   assert next.failures == MAX_ATTEMPTS - 1
   Ok(())
 }
