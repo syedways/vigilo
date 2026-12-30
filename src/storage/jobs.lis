@@ -210,6 +210,13 @@ fn job_sample(result: agent.Report) -> Sample {
       f"{local.collector()} · {local.evidence()} · run {result.run_id}",
     ),
   }
+  job_sample_with_detail(result, detail)
+}
+
+fn job_sample_with_detail(
+  result: agent.Report,
+  detail: Option<string>,
+) -> Sample {
   Sample { result: Some(result), detail, ..job_summary(result) }
 }
 
@@ -794,7 +801,7 @@ pub fn process_jobs(
 enum JobEvidence {
   LimitSuccesses(int64, int),
   RestorePending(int),
-  Observation(Sample),
+  Observation { report: Ref<agent.Report>, detail: Option<string> },
   ExpiredSuccess(int64),
 }
 
@@ -812,15 +819,18 @@ fn process_job(
   let now = max(received, state.processed_at_ms)
   state.processed_at_ms = now
   let mut prior: Option<JobDecision> = None
-  // record all new runs before resolving ties, including failures from earlier batches.
+  // accepted runs and their evidence borrow the immutable input until this job is saved.
   let mut accepted = Slice
-    .new<(agent.Report, string)>()
+    .new<(Ref<agent.Report>, string)>()
     .reserve(results.length())
   let mut evidence = Slice.new<JobEvidence>()
   let local = job.collector != ""
   let retention = max(now, state.retention_at_ms)
   let cutoff = retention_cutoff(retention)
-  for result in results {
+  // record all new runs before resolving ties, including failures from earlier batches.
+  for i in 0..results.length() {
+    let report = &results[i]
+    let result = report.*
     if local && result.observed_at_ms < cutoff { continue }
     if let Some(encoded) = new_run(tx, ctx, exec, result, retention)? {
       if result.data.verdict() == agent.Verdict.Failure && state.last_success_at_ms.map_or(
@@ -834,15 +844,16 @@ fn process_job(
           ))
         }
       }
-      accepted = accepted.append((result, encoded))
+      accepted = accepted.append((report, encoded))
     }
   }
   if !results.is_empty() && accepted.is_empty() { return Ok(false) }
   // dependencies have settled for this transaction. share the first lookup across observations and reminders.
+  let depends_on = job.policy.depends_on
   let mut cached: Option<Option<string>> = None
   let dependency = || -> Result<Option<string>, error> {
     if let Some(value) = cached { return Ok(value) }
-    let value = active_dependency_failure(tx, ctx, job.policy.depends_on)?
+    let value = active_dependency_failure(tx, ctx, depends_on)?
     cached = Some(value)
     Ok(value)
   }
@@ -877,7 +888,8 @@ fn process_job(
     state.last_success_at_ms = untied_success(tx, ctx, job.id)?
   }
   let mut latest = None
-  for (result, encoded) in accepted {
+  for (report, encoded) in accepted {
+    let result = report.*
     let sample = job_sample(result)
     insert_history_row(tx, ctx, job.id, sample, Some(encoded))?
     let at = result.observed_at_ms
@@ -932,7 +944,9 @@ fn process_job(
       latest = Some(encoded)
       if late || result.data.verdict() == agent.Verdict.Skipped { continue }
     }
-    evidence = evidence.append(JobEvidence.Observation(sample))
+    evidence = evidence.append(
+      JobEvidence.Observation { report, detail: sample.detail },
+    )
   }
   if latest.is_some() { state.pending_before_success = 0 }
   // reuse the initial decision when only receipt time and history changed.
@@ -1036,7 +1050,8 @@ fn evaluate_deadlines(
         }
         continue
       },
-      JobEvidence.Observation(raw) => {
+      JobEvidence.Observation { report, detail } => {
+        let raw = job_sample_with_detail(report.*, detail)
         let sample = match measurement {
           Some(rule) => measurement_alert(tx, ctx, &job, rule, raw, &current)?,
           None => raw,
@@ -1065,7 +1080,7 @@ fn evaluate_deadlines(
       silenced_by: job.silenced_by,
       probe_valid_until_ms: None,
     }
-    let write = IncidentWrite { obs: &obs, suppressed_by, exec: job.exec }
+    let write = IncidentWrite { obs, suppressed_by, exec: job.exec }
     let outcome = write.apply(tx, ctx, current)?
     current = outcome.next_state
     revised = false
@@ -1088,7 +1103,7 @@ fn evaluate_deadlines(
       silenced_by: job.silenced_by,
       probe_valid_until_ms: None,
     }
-    let write = IncidentWrite { obs: &obs, suppressed_by, exec: job.exec }
+    let write = IncidentWrite { obs, suppressed_by, exec: job.exec }
     let outcome = write.apply(tx, ctx, current)?
     current = outcome.next_state
     wake = wake || outcome.enqueued_work
