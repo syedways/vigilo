@@ -35,17 +35,6 @@ impl DatabaseWithReadHook {
     (self.on_read)()
     self.Database.QueryContext(ctx, query, args...)
   }
-
-  #[allow(non_snake_case_function)]
-  fn QueryRowContext(
-    self,
-    ctx: context.Context,
-    query: string,
-    args: VarArgs<Unknown>,
-  ) -> mut Ref<sql.Row> {
-    (self.on_read)()
-    self.Database.QueryRowContext(ctx, query, args...)
-  }
 }
 
 #[test]
