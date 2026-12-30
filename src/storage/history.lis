@@ -159,10 +159,23 @@ pub fn history_page(
   ]
   let scan = sample_scanner<int64>()
   let rows = read_page(db, ctx, base, filters, request.limit, |row| {
-    let (id, sample) = scan(row)?
-    Ok((id, HistorySample { id, Sample: sample }))
+    let (id, values, result) = scan(row)?
+    Ok((id, HistorySample { id, Sample: values.sample(result) }))
   })?
   Ok(SamplePage { Page: rows, retained_since_ms })
+}
+
+// native probes rarely carry a report. keep its payload out of the map
+// entry, but preserve validated results from earlier registrations.
+pub struct LatestSample {
+  values: SampleValues,
+  result: Option<Ref<agent.Report>>,
+}
+
+impl LatestSample {
+  pub fn sample(self) -> Sample {
+    self.values.sample(self.result.map(|report| report.*))
+  }
 }
 
 // seek the newest retained row per name, even when the clock moved backwards.
@@ -170,8 +183,8 @@ pub fn latest_samples(
   db: Reader,
   ctx: context.Context,
   names: Slice<string>,
-) -> Result<mut Map<string, Sample>, error> {
-  let mut samples = Map.new<string, Sample>()
+) -> Result<Map<string, LatestSample>, error> {
+  let mut samples = Map.new<string, LatestSample>()
   let (query, arg) = match names {
     [] => return Ok(samples),
     [name] => (
@@ -195,8 +208,11 @@ pub fn latest_samples(
   defer rows.Close()
   let scan = sample_scanner<string>()
   while rows.Next() {
-    let (name, sample) = scan(rows)?
-    samples[name] = sample
+    let (name, values, result) = scan(rows)?
+    samples[name] = LatestSample {
+      values,
+      result: result.map(|report| &report),
+    }
   }
   if let Some(err) = rows.Err() { return Err(err) }
   Ok(samples)
@@ -289,6 +305,11 @@ fn read_page<T: Zeroable>(
 // the first column is a history cursor or a check name.
 struct SampleRow<K> {
   key: K,
+  embed SampleValues,
+  result: sql.Null<string>,
+}
+
+struct SampleValues {
   source: string,
   checked_at_ms: int64,
   duration_ms: int64,
@@ -297,11 +318,26 @@ struct SampleRow<K> {
   status_code: sql.Null<int>,
   tls_expires_at_ms: sql.Null<int64>,
   detail: sql.Null<string>,
-  result: sql.Null<string>,
+}
+
+impl SampleValues {
+  fn sample(self, result: Option<agent.Report>) -> Sample {
+    Sample {
+      source: self.source,
+      checked_at_ms: self.checked_at_ms,
+      duration_ms: self.duration_ms,
+      outcome: self.outcome,
+      reason: from_sql_null(self.reason),
+      status_code: from_sql_null(self.status_code),
+      tls_expires_at_ms: from_sql_null(self.tls_expires_at_ms),
+      detail: from_sql_null(self.detail),
+      result,
+    }
+  }
 }
 
 // bind the scan destinations once per nonempty query. each sample owns its values.
-fn sample_scanner<K: Zeroable>() -> fn(mut RowScanner) -> Result<(K, Sample), error> {
+fn sample_scanner<K: Zeroable>() -> fn(mut RowScanner) -> Result<(K, SampleValues, Option<agent.Report>), error> {
   let mut targets = None
   |row| {
     let (data, fields) = targets.unwrap_or_else(|| {
@@ -324,20 +360,7 @@ fn sample_scanner<K: Zeroable>() -> fn(mut RowScanner) -> Result<(K, Sample), er
     })
     row.Scan(fields...)?
     let result = decode_result(data.result)?
-    Ok((
-      data.key,
-      Sample {
-        source: data.source,
-        checked_at_ms: data.checked_at_ms,
-        duration_ms: data.duration_ms,
-        outcome: data.outcome,
-        reason: from_sql_null(data.reason),
-        status_code: from_sql_null(data.status_code),
-        tls_expires_at_ms: from_sql_null(data.tls_expires_at_ms),
-        detail: from_sql_null(data.detail),
-        result,
-      },
-    ))
+    Ok((data.key, data.SampleValues, result))
   }
 }
 

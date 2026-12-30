@@ -295,6 +295,22 @@ fn incident_spec(input: IncidentsInput, table: Fields) -> server.IncidentSpec {
   }
 }
 
+fn policy_spec(policy: CheckPolicy, entry: Fields) -> server.CheckSpec {
+  let overrides = IncidentsInput {
+    failure_threshold: policy.failure_threshold,
+    recovery_threshold: policy.recovery_threshold,
+    reminder_interval: policy.reminder_interval,
+  }
+  server.CheckSpec {
+    name: present(entry, "name", policy.name),
+    group: present(entry, "group", policy.group),
+    link: present(entry, "link", policy.link),
+    incident: incident_spec(overrides, entry),
+    depends_on: present(entry, "depends_on", policy.depends_on),
+    ..,
+  }
+}
+
 fn validate_checks(
   inputs: Ref<ServerInput>,
   fields: Fields,
@@ -335,11 +351,6 @@ fn validate_checks(
       None
     }
     if entry.get("guest").is_some() { guests[name] = check.guest }
-    let overrides = IncidentsInput {
-      failure_threshold: check.failure_threshold,
-      recovery_threshold: check.recovery_threshold,
-      reminder_interval: check.reminder_interval,
-    }
     let spec = server.CheckSpec {
       alert,
       agent: present(entry, "agent", check.agent),
@@ -350,9 +361,6 @@ fn validate_checks(
       kind: present(entry, "kind", check.kind),
       url: present(entry, "url", check.url),
       address: present(entry, "address", check.address),
-      name: present(entry, "name", check.name),
-      group: present(entry, "group", check.group),
-      link: present(entry, "link", check.link),
       interval: present(entry, "interval", check.interval),
       timeout: present(entry, "timeout", check.timeout),
       expected_status: present(entry, "expected_status", check.expected_status),
@@ -361,8 +369,7 @@ fn validate_checks(
         "follow_redirects",
         check.follow_redirects,
       ),
-      incident: incident_spec(overrides, entry),
-      depends_on: present(entry, "depends_on", check.depends_on),
+      ..policy_spec(check.CheckPolicy, entry),
     }
     checks[name] = server.parse_check(name, spec, defaults)?
   }

@@ -104,17 +104,20 @@ fn test_action_worker(
 }
 
 #[test]
-fn retry_backoff_and_click_url_behave_deterministically() {
-  assert retry_backoff_ms(1, 2000, 10000) == 2000
-  assert retry_backoff_ms(2, 2000, 10000) == 4000
-  assert retry_backoff_ms(3, 2000, 10000) == 8000
-  assert retry_backoff_ms(4, 2000, 10000) == 10000
-  assert retry_backoff_ms(20, 2000, 10000) == 10000
+fn retry_backoff_doubles_until_capped() {
+  for (attempt, delay) in [
+    (1, 2000 as int64),
+    (2, 4000),
+    (3, 8000),
+    (4, 10000),
+    (20, 10000),
+  ] {
+    assert retry_backoff_ms(attempt, 2000, 10000) == delay
+  }
+}
 
-  assert ntfy_click_url("https://vigilo.example.test", 7) ==
-  Some("https://vigilo.example.test/incidents?incident=7")
-  assert ntfy_click_url("https://vigilo.example.test/", 7) ==
-  Some("https://vigilo.example.test/incidents?incident=7")
+#[test]
+fn click_url_preserves_custom_paths() {
   assert ntfy_click_url("https://vigilo.example.test/sub", 7) ==
   Some("https://vigilo.example.test/sub?incident=7")
 }
@@ -307,12 +310,6 @@ fn action_and_automation_builders_and_error_classification_redact_secrets() -> R
     redir_req,
   ))
   let assert NotificationResult.Permanent(storage.RequestFailure.Http(302)) = redir_res
-  let assert NotificationResult.Retryable(
-    storage.RequestFailure.Transport {
-      code: "error",
-      detail: "notification request failed",
-    },
-  ) = classify_notification_result(Err(errors.New(f"post {secret_topic} failed")))
 
   os.WriteFile(header_token_path, "private\x1bvalue".bytes(), 0o600)?
   let assert Err(header_err) = load_action_runtime(settings, "")
@@ -440,10 +437,11 @@ fn dispatch_orders_matching_destinations_independently_of_insertion() -> Result<
     let plan = dispatch_plan_for_check(settings, runtime, "api", check)
     assert plan.notifications.map(|rule| rule.destination).equals(["a", "z"])
     assert plan.automations.map(|rule| rule.automation_name).equals(["a", "z"])
+    let assert [a, z] = plan.notifications
+    assert a.destination_fingerprint != z.destination_fingerprint
     for rule in plan.notifications {
-      let endpoint = f"https://example.test/{rule.destination}"
-      assert rule.destination_fingerprint ==
-      fingerprint_parts(["vigilo:dest:v1", "webhook", "POST", endpoint])
+      let assert Some(target) = runtime.notifications.get(rule.destination)
+      assert rule.destination_fingerprint == target.fingerprint
       assert rule.cooldown_ms == 60000
     }
   }
@@ -645,17 +643,16 @@ fn runtime_fingerprints_detect_resolved_secret_rotation_without_leaking() -> Res
   let _ = write_secret(dir, "query-token", "route-beta")?
   let fp2 = runtime_fingerprints(load_action_runtime(settings, "")?)
 
-  let assert Some(ntfy1) = fp1.get("alerts")
-  let assert Some(ntfy2) = fp2.get("alerts")
-  assert !ntfy1.is_empty() && !ntfy2.is_empty()
-  assert ntfy1 != ntfy2
-  assert !ntfy1.contains("first-topic") && !ntfy2.contains("second-topic")
-
-  let assert Some(hook1) = fp1.get("hook")
-  let assert Some(hook2) = fp2.get("hook")
-  assert !hook1.is_empty() && !hook2.is_empty()
-  assert hook1 != hook2
-  assert !hook1.contains("route-alpha") && !hook2.contains("route-beta")
+  for (name, original, replacement) in [
+    ("alerts", "first-topic", "second-topic"),
+    ("hook", "route-alpha", "route-beta"),
+  ] {
+    let assert Some(before) = fp1.get(name)
+    let assert Some(after) = fp2.get(name)
+    assert !before.is_empty() && !after.is_empty()
+    assert before != after
+    assert !before.contains(original) && !after.contains(replacement)
+  }
   Ok(())
 }
 

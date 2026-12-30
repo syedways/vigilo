@@ -201,19 +201,28 @@ fn resource_inventory_captures_time_after_observations_arrive() -> Result<(), er
     },
     ..,
   }
+  let mut inventory_checks = checks.clone()
+  inventory_checks["pending"] = Check {
+    probe: Probe.Reported { source: "other", collector: "host", deadlines },
+    ..,
+  }
+  inventory_checks["ping"] = Check {
+    probe: Probe.Tcp { address: "localhost:80" },
+    ..,
+  }
   let mut now = time.UnixMilli(1150)
   let mut handler = new_handler_at(Auth.Disabled, now, 0)?
   handler.history = Some(
     History {
-      db: CountedDatabase {
+      db: DatabaseWithReadHook {
         Database: db,
         on_read: || {
           now = time.UnixMilli(1200)
           assert record(1200, 42000).is_ok()
         },
       },
-      checks,
-      check_ids: ["web"],
+      checks: inventory_checks,
+      check_ids: ["web", "unknown", "ping", "pending"],
       ..,
     },
   )
@@ -231,7 +240,12 @@ fn resource_inventory_captures_time_after_observations_arrive() -> Result<(), er
   )
   let assert Some(list) = assert_type<ResourceList>(body)
   assert list.captured_at_ms == 1200
-  let assert [resource] = list.resources
+  let assert [resource, pending] = list.resources
+  assert pending.id == "pending" && pending.source == "other" &&
+  pending.scope == "host"
+  assert pending.stale && pending.observed_at_ms.is_none() &&
+  pending.measurements.is_empty()
+  assert resource.id == "web"
   assert resource.observed_at_ms == Some(list.captured_at_ms)
   assert !resource.stale
   let assert [Measurement { metric: "temperature", .. }] = resource.measurements

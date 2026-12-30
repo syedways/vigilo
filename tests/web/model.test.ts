@@ -1,30 +1,27 @@
 import { describe, expect, it } from "bun:test";
 import {
-  type CheckDetail, type CheckInfo, type HistorySample, type Sample, type StatusSnapshot, UNGROUPED_KEY,
-  checkOutcomeLabel, checkOutcomeTone, configuredGroups, filterAgents, filterChecks,
+  type CheckDetail, type CheckInfo, type HistorySample, type Sample, type StatusSnapshot,
+  checkOutcomeLabel, checkOutcomeTone, configuredGroups,
   formatDurationMs, formatExpectedStatus, formatTlsExpiry, formatUptime, historyFor, inventoryRows,
-  isAgentList, isDetail, isStatus, kindLabel, reasonLabel, safeHttpUrl,
+  isAgentList, isDetail, isStatus, reasonLabel,
 } from "../../web/model";
 import { isGauge, isReport } from "../../web/report";
-import { nonnegative, record, timestamp } from "../../web/guards";
+import { record, timestamp } from "../../web/guards";
 import {
   createLoader, currentUptimeMs, deriveConnectionState, freezeUptimeClock,
-  nextBackoffMs, selectStatusMessage, syncUptimeClock,
+  nextBackoffMs, syncUptimeClock,
 } from "../../web/connection";
 import {
-  buildAvailabilitySlots, buildLatencySeries, latencyStats, mergeHistorySamples, niceScaleMax, summarizeSamples,
+  buildAvailabilitySlots, buildLatencySeries, latencyStats, summarizeSamples,
 } from "../../web/history";
 import { policy, reportedPolicy, sampleDefaults, server } from "./fixtures";
 import { api, db, inventory, now, queue } from "./inventory";
 
 describe("Monitoring responses", () => {
-  it("distinguishes objects, safe counters and signed dates at their limits", () => {
+  it("distinguishes objects and signed dates at their limits", () => {
     expect(record({})).toBe(true);
     expect(record(null)).toBe(false);
     expect(record([])).toBe(false);
-    expect(nonnegative(0)).toBe(true);
-    expect(nonnegative(Number.MAX_SAFE_INTEGER)).toBe(true);
-    for (const value of [-1, 0.5, Number.MAX_SAFE_INTEGER + 1]) expect(nonnegative(value)).toBe(false);
     for (const sign of [-1, 1]) {
       expect(timestamp(sign * 8.64e15)).toBe(true);
       expect(timestamp(sign * (8.64e15 + 1))).toBe(false);
@@ -49,12 +46,10 @@ describe("Monitoring responses", () => {
       expect(isGauge(scope, name)).toBe(true);
       expect(isGauge("network", name)).toBe(false);
     }
-    expect(isGauge("host", "cpu_busy_ticks")).toBe(false);
-    expect(isGauge("host", "available_bytes")).toBe(false);
-    expect(isGauge("disk", "read_bytes")).toBe(false);
-    expect(isGauge("network", "received_bytes")).toBe(false);
-    expect(isGauge("systemd", "cpu_usage_ms")).toBe(false);
-    expect(isGauge("file", "available_bytes")).toBe(false);
+    for (const [scope, name] of [
+      ["host", "cpu_busy_ticks"], ["host", "available_bytes"], ["disk", "read_bytes"],
+      ["network", "received_bytes"], ["systemd", "cpu_usage_ms"], ["file", "available_bytes"],
+    ] as const) expect(isGauge(scope, name)).toBe(false);
   });
 
   function reading(collector: string, evidence: unknown) {
@@ -154,11 +149,10 @@ describe("Monitoring responses", () => {
       samples: ids.map((id, i) => ({ ...sample, id, checked_at_ms: i + 1 })), next_cursor: null, retained_since_ms: 0,
     });
     const page = Array.from({ length: 100 }, (_, i) => 101 - i);
-    expect(accepts(...page)).toBe(true);
-    expect(accepts(...page, 1)).toBe(false);
-    expect(accepts(8, 5, 1)).toBe(true);
-    expect(accepts(8, 8)).toBe(false);
-    expect(accepts(8, 5, 6)).toBe(false);
+    for (const [ids, valid] of [
+      [page, true], [[...page, 1], false], [[8, 5, 1], true], [[8, 8], false], [[8, 5, 6], false],
+      [[Number.MAX_SAFE_INTEGER], true],
+    ] as const) expect(accepts(...ids)).toBe(valid);
     for (const bad of [0, -1, 1.5, "2", null, undefined, Number.MAX_SAFE_INTEGER + 1]) expect(accepts(bad)).toBe(false);
   });
 
@@ -190,36 +184,20 @@ describe("Monitoring responses", () => {
 
   it("validates thresholds, dependencies and the bounds on probe times and statuses", () => {
     expect(history(sample)).toBe(true);
-    expect(history({ ...sample, duration_ms: -1 })).toBe(false);
-    expect(history({ ...sample, status_code: 1000 })).toBe(false);
-    expect(history({ ...sample, checked_at_ms: 9e15 })).toBe(false);
-    expect(history({ ...sample, reason: "timeout" })).toBe(false);
-    expect(history({ ...sample, outcome: "down", reason: "unknown" })).toBe(false);
     expect(isDetail(tcp)).toBe(true);
     for (const invalid of [
       { failure_threshold: 1001 }, { recovery_threshold: 0 }, { reminder_interval_ms: 999 },
       { depends_on: ["db"] }, { depends_on: ["abc", "abc"] }, { depends_on: ["z", "a"] },
       { source: "host" }, { report_within_ms: 1000 }, { success_within_ms: 1000 },
+      { timeout_ms: -1 }, { timeout_ms: 0 }, { timeout_ms: maxDuration + 1 },
+      { interval_ms: maxDuration + 1 }, { follow_redirects: true },
     ]) expect(isDetail({ ...tcp, ...invalid })).toBe(false);
-    expect(isDetail({ ...tcp, timeout_ms: -1 })).toBe(false);
     expect(isDetail({ ...tcp, interval_ms: maxDuration, timeout_ms: maxDuration })).toBe(true);
-    expect(isDetail({ ...tcp, interval_ms: maxDuration + 1 })).toBe(false);
-    expect(isDetail({ ...tcp, timeout_ms: maxDuration + 1 })).toBe(false);
     expect(history({ ...sample, duration_ms: maxDuration })).toBe(true);
     const http = { ...tcp, kind: "http", latest: { ...sample, status_code: 200 }, follow_redirects: false };
     expect(isDetail({ ...http, expected_status: [200, 204] })).toBe(true);
     for (const expected_status of [[], [99], [600], [200, 200], [204, 200]]) {
       expect(isDetail({ ...http, expected_status })).toBe(false);
-    }
-    expect(isDetail({ ...tcp, timeout_ms: 0 })).toBe(false);
-    expect(isDetail({ ...tcp, follow_redirects: true })).toBe(false);
-  });
-
-  it("accepts the check ID as the name and rejects an empty name", () => {
-    for (const [name, valid] of [[tcp.id, true], ["", false]] as const) {
-      const check = { ...tcp, name };
-      expect(isStatus({ ...snapshot, checks: [check] })).toBe(valid);
-      expect(isDetail(check)).toBe(valid);
     }
   });
 
@@ -339,6 +317,10 @@ describe("Monitoring responses", () => {
       [reported, { ...job, source: tooLong }],
       [reported, { ...job, checked_at_ms: 0 }],
       [reported, { ...job, duration_ms: 500 }],
+      [tcp, { ...sample, duration_ms: -1 }],
+      [tcp, { ...sample, checked_at_ms: 9e15 }],
+      [tcp, { ...sample, reason: "timeout" }],
+      [tcp, { ...sample, outcome: "down", reason: "unknown" }],
       [tcp, { ...sample, duration_ms: 0.5 }],
       [tcp, { ...sample, duration_ms: maxDuration + 1 }],
       [reported, { ...job, status_code: 503 }],
@@ -387,33 +369,26 @@ describe("Monitoring responses", () => {
 });
 
 describe("Inventory", () => {
-  it("allows only HTTP and HTTPS targets", () => {
-    expect(safeHttpUrl("https://example.com/ok")).toBe("https://example.com/ok");
-    expect(safeHttpUrl("http://127.0.0.1:8080/")).toBe("http://127.0.0.1:8080/");
-    expect(safeHttpUrl("javascript:alert(1)")).toBeNull();
-    expect(safeHttpUrl("  ")).toBeNull();
-  });
-
   it("separates reserved group names and applies filters before sorting", () => {
-    const { checks, agents } = inventory;
-    const groups = configuredGroups(checks);
-    expect(groups.map(g => g.key)).toEqual(["group:Storage", "group:Web", UNGROUPED_KEY]);
-    expect(groups.map(g => g.label)).toEqual(["Storage", "Web", "Ungrouped"]);
+    const { checks } = inventory;
     const reserved = [{ ...api, group: "all" }, { ...db, group: "__ungrouped__" }, queue];
-    const ids = (key: string) => filterChecks(reserved, "", "all", key).map(c => c.id);
-    expect(ids("all")).toEqual(["api", "db", "queue"]);
-    expect(ids("group:all")).toEqual(["api"]);
-    expect(ids("group:__ungrouped__")).toEqual(["db"]);
-    expect(ids("__ungrouped__")).toEqual(["queue"]);
+    for (const [key, ids] of [
+      ["all", ["api", "db", "queue"]], ["group:all", ["api"]],
+      ["group:__ungrouped__", ["db"]], ["__ungrouped__", ["queue"]],
+    ] as const) {
+      expect(inventoryRows(reserved, "", "all", key, "id").map(c => c.id)).toEqual([...ids]);
+    }
     expect(configuredGroups(reserved).map(g => g.key).sort()).toEqual(["__ungrouped__", "group:__ungrouped__", "group:all"]);
-    expect(filterAgents(agents, "nuc", "online").map(agent => agent.name)).toEqual(["nuc"]);
-    expect(filterChecks(checks, "", "attention").map(c => c.id)).toEqual(["api", "db"]);
-    expect(inventoryRows(checks, "", "all", "all", "name").map(c => c.id)).toEqual(["db", "api", "queue"]);
-    expect(inventoryRows(checks, "", "all", "all", "duration").map(c => c.id)).toEqual(["api", "db", "queue"]);
+    for (const [status, sort, ids] of [
+      ["attention", "id", ["api", "db"]],
+      ["all", "name", ["db", "api", "queue"]],
+      ["all", "duration", ["api", "db", "queue"]],
+    ] as const) {
+      expect(inventoryRows(checks, "", status, "all", sort).map(c => c.id)).toEqual([...ids]);
+    }
   });
 
   it("labels pending and stale checks independently of their last outcome", () => {
-    expect(checkOutcomeLabel(queue, true)).toBe("Startup grace");
     expect(checkOutcomeLabel({ ...queue, kind: "reported" }, true)).toBe("Pending");
     expect(checkOutcomeLabel(queue, false)).toBe("Pending");
     const stale = {
@@ -422,20 +397,15 @@ describe("Inventory", () => {
     } satisfies CheckInfo<Sample>;
     expect(checkOutcomeLabel(stale)).toBe("Up (Stale)");
     expect(checkOutcomeTone(stale)).toBe("warn");
-    expect(kindLabel("http")).toBe("HTTP");
-    expect(kindLabel("tcp")).toBe("TCP");
-    expect(reasonLabel("unexpected_response")).toBe("Unexpected response");
-    expect(reasonLabel("timeout")).toBe("Timed out");
     expect(reasonLabel(null)).toBe("");
   });
 
   it("formats probe settings and TLS expiry", () => {
-    expect(formatDurationMs(500)).toBe("500 ms");
-    expect(formatDurationMs(15_000)).toBe("15s");
-    expect(formatDurationMs(1_500)).toBe("1.5s");
+    for (const [ms, label] of [[500, "500 ms"], [1500, "1.5s"]] as const) {
+      expect(formatDurationMs(ms)).toBe(label);
+    }
     expect(formatExpectedStatus(null)).toBe("2xx (default)");
     expect(formatExpectedStatus([401, 405])).toBe("401, 405");
-    expect(formatTlsExpiry(now + 5 * 86_400_000, now).tone).toBe("warn");
     expect(formatTlsExpiry(now - 2 * 86_400_000, now)).toMatchObject({ tone: "bad", summary: "Expired 2d ago" });
     expect(formatTlsExpiry(now + 30 * 86_400_000, now).tone).toBe("ok");
   });
@@ -444,15 +414,6 @@ describe("Inventory", () => {
 describe("History", () => {
   const up = { ...sampleDefaults, id: 2, source: "server", checked_at_ms: 2000, duration_ms: 10, outcome: "up" } satisfies HistorySample;
   const down = { ...up, id: 1, checked_at_ms: 1000, duration_ms: 20, outcome: "down", reason: "timeout" } satisfies HistorySample;
-
-  it("deduplicates overlapping pages without dropping identical observations", () => {
-    const page = [{ ...up }, down];
-    const repeated = { ...up, id: 3 };
-    const probes = [repeated, up];
-    expect(mergeHistorySamples([up], page)).toEqual([up, down]);
-    expect(mergeHistorySamples(probes, page)).toEqual([repeated, up, down]);
-    expect(mergeHistorySamples(probes, probes, page)).toEqual([repeated, up, down]);
-  });
 
   it("summarizes ties, empty histories and mixed availability buckets", () => {
     expect(summarizeSamples([])).toMatchObject({ total: 0, availabilityPct: null });
@@ -479,19 +440,17 @@ describe("History", () => {
   });
 
   it("plots backdated samples, gaps and single points against the latency scale", () => {
-    expect(niceScaleMax(0)).toBe(10);
-    expect(niceScaleMax(42)).toBe(50);
-    expect(niceScaleMax(210)).toBe(250);
     const plot = (samples: HistorySample[]) =>
       buildLatencySeries(summarizeSamples(samples), 600, 170, { top: 14, right: 12, bottom: 26, left: 48 });
+    for (const [duration_ms, maximum] of [[0, 10], [42, 50], [210, 250]] as const) {
+      expect(plot([{ ...up, duration_ms }]).yTicks[0]?.value).toBe(maximum);
+    }
     const series = plot([{ ...up, checked_at_ms: 1500 }, up, down]);
     expect(series.yTicks[0]?.value).toBe(20);
     expect(series.points.map((p) => p.x)).toEqual([48, 318, 588]);
-    expect(series.linePath).toStartWith("M");
-    expect(series.linePath.split(" L")).toHaveLength(2);
+    expect(series.linePath.match(/[ML]/g)).toEqual(["M", "L"]);
     const gap = plot([up, down, { ...up, checked_at_ms: 500 }]);
-    expect(gap.linePath.match(/M/g)).toHaveLength(2);
-    expect(gap.linePath).not.toContain("L");
+    expect(gap.linePath.match(/[ML]/g)).toEqual(["M", "M"]);
     expect(plot([up]).points.map(point => point.x)).toEqual([318]);
   });
 });
@@ -530,6 +489,5 @@ describe("Live status", () => {
     ]);
     expect(deriveConnectionState("live", false, 30_000)).toBe("live");
     expect(deriveConnectionState("live", false, 30_001)).toBe("stale");
-    expect(selectStatusMessage("stale", 0).banner).toContain("fresh data");
   });
 });

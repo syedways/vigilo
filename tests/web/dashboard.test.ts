@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, describe, expect, it, jest, mock, onTestFinished, setSystemTime, spyOn } from "bun:test";
 import { STALE_AFTER_MS } from "../../web/connection";
-import { type AgentInfo, type CheckInfo, type Sample, type StatusSnapshot, UNGROUPED_KEY } from "../../web/model";
+import { type AgentInfo, type CheckInfo, type Sample, type StatusSnapshot } from "../../web/model";
 import { bindTheme } from "../../web/shell";
 import { localTime } from "../../web/time";
 import {
@@ -137,21 +137,29 @@ describe("Live timers", () => {
     expect(polls).toHaveLength(5);
   });
 
-  it("clears evidence immediately on a denied retry even with a hung sibling", async () => {
+  it.each([401, 403])("clears evidence and stops polling on a %i retry even with a hung sibling", async status => {
     using ui = createDomHarness("overview");
     const stalled = Promise.withResolvers<Response>();
     let polls = 0;
-    ui.start(async path => {
+    const fetch = mock(async (path: string) => {
       if (path === statusPath && ++polls > 1) return stalled.promise;
-      if (path === overviewPath && polls === 3) return forbidden();
+      if (path === overviewPath && polls === 3) return new Response(null, { status });
       return read(path);
     });
+    ui.start(fetch);
     await jest.advanceTimersByTimeAsync(44_999);
     expect(ui.main.textContent).toContain("Backup");
     await jest.advanceTimersByTimeAsync(1);
     expect(ui.live.dataset.state).toBe("unauthorized");
     expect(ui.main.textContent).toBe("");
+    expect(get(".pill", ui.live).textContent).toBe("Sign in required");
     expect(jest.getTimerCount()).toBe(0);
+    fetch.mockClear();
+    ui.setVisibility("hidden");
+    ui.setVisibility("visible");
+    jest.advanceTimersByTime(5_000);
+    expect(jest.getTimerCount()).toBe(0);
+    expect(fetch).not.toHaveBeenCalled();
   });
 
   it("catches up timestamps and shows stale data before the first returning poll finishes", async () => {
@@ -201,21 +209,6 @@ describe("Live timers", () => {
     expect(fetch).not.toHaveBeenCalled();
     pause.click();
     expect(fetch).toHaveBeenCalled();
-  });
-
-  it.each([401, 403])("stops timers after a %i and stays stopped on visibility", async status => {
-    using ui = createDomHarness("overview");
-    const fetch = mock(async () => new Response(null, { status }));
-    ui.start(fetch);
-    await jest.advanceTimersByTimeAsync(0);
-    expect(get(".pill", ui.live).textContent).toBe("Sign in required");
-    expect(jest.getTimerCount()).toBe(0);
-    fetch.mockClear();
-    ui.setVisibility("hidden");
-    ui.setVisibility("visible");
-    jest.advanceTimersByTime(5_000);
-    expect(jest.getTimerCount()).toBe(0);
-    expect(fetch).not.toHaveBeenCalled();
   });
 });
 
@@ -374,14 +367,21 @@ describe("Overview", () => {
     await pending;
   });
 
-  it("ages the displayed snapshot while successful polls wait for release", async () => {
+  it("ages a held snapshot and restores focus to the pending filter when the agents link disappears", async () => {
     using ui = createDomHarness("overview");
     onTestFinished(() => setSystemTime());
     setSystemTime(now);
     const agents = [{ name: "host", last_contact_ms: 1, online: true }];
     const live = ui.start(overview(() => ({ checks: [], agents, captured_at_ms: 10 })));
-    await live.refresh();
+    ui.triggerPopState("/?q=backup");
+    expect(ui.main.querySelector("#check-search")).toBeNull();
+    await nextTurn();
+    const search = ui.get<HTMLInputElement>("#check-search");
+    expect(search.value).toBe("backup");
     const link = ui.get<HTMLAnchorElement>('a[href="/agents"]');
+    expect(link.querySelector("strong")?.textContent).toBe("1 / 1");
+    expect(link.textContent).not.toContain("All connected");
+    link.focus();
     const pill = get(".pill", ui.live);
     const original = pill.title;
     link.dispatchEvent(new Event("pointerdown", { bubbles: true }));
@@ -399,29 +399,6 @@ describe("Overview", () => {
     expect(link.hidden).toBe(true);
     expect(pill.textContent).toBe("Live");
     expect(pill.title).toBe("Updated " + localTime(now + STALE_AFTER_MS + 1));
-  });
-
-  it("restores pending overview filters and moves focus when the agents link disappears", async () => {
-    using ui = createDomHarness("overview");
-    const agents = [{ name: "host", last_contact_ms: 1, online: true }];
-    const live = ui.start(overview(() => ({ checks: [], agents, captured_at_ms: 10 })));
-    ui.triggerPopState("/?q=backup");
-    expect(ui.main.querySelector("#check-search")).toBeNull();
-    await nextTurn();
-    const search = ui.get<HTMLInputElement>("#check-search");
-    expect(search.value).toBe("backup");
-    const link = ui.get<HTMLAnchorElement>('a[href="/agents"]');
-    expect(link.querySelector("strong")?.textContent).toBe("1 / 1");
-    expect(link.textContent).not.toContain("All connected");
-    link.focus();
-    link.dispatchEvent(new Event("pointerdown", { bubbles: true }));
-    agents.pop();
-    void live.refresh();
-    await nextTurn();
-    expect(link.hidden).toBe(false);
-    link.dispatchEvent(new Event("pointerup", { bubbles: true }));
-    await nextFrame();
-    expect(link.hidden).toBe(true);
     expect(document.activeElement).toBe(search);
   });
 
@@ -930,8 +907,9 @@ describe("Overview", () => {
 
     const select = ui.get<HTMLSelectElement>("#check-group-filter");
     expect(select.hidden).toBe(false);
-    const keys = ["group:Storage", "group:Web", UNGROUPED_KEY];
+    const keys = ["group:Storage", "group:Web", "__ungrouped__"];
     expect(Array.from(select.options, option => option.value)).toEqual(["all", ...keys]);
+    expect(Array.from(select.options, option => option.textContent)).toEqual(["All groups", "Storage", "Web", "Ungrouped"]);
     ui.get('tr[data-check-id="api"] a').focus();
     button("By group").click();
     expect(button("By group").getAttribute("aria-pressed")).toBe("true");
@@ -953,7 +931,7 @@ describe("Overview", () => {
       return rows();
     };
     expect(selectGroup("group:Storage")).toEqual(["db"]);
-    expect(selectGroup(UNGROUPED_KEY)).toEqual(["queue"]);
+    expect(selectGroup("__ungrouped__")).toEqual(["queue"]);
     expect(selectGroup("all")).toEqual(["db", "api", "queue"]);
     expect(window.location.search).toBe("?by=group");
     button("By status").click();

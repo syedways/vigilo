@@ -19,15 +19,25 @@ fn host_counters_exclude_guest_duplicates_and_preserve_optional_pressure() {
   let assert Some(0) = host.load_1_milli
   let assert Some(1500) = host.load_5_milli
   let assert Some(12340) = host.load_15_milli
-  let assert Some(without) = host_reading("boot", stat, memory, load, None)
-  assert without.memory_pressure_milli_percent.is_none()
-  assert pressure_average("some avg10=100.01").is_none()
-  assert pressure_average("full avg10=11.01").is_none()
-  assert cpu_ticks("cpu 1 0 0 0 0 0 0").is_none()
-  assert cpu_ticks("cpu 9007199254740991 0 0 1 0 0 0 0").is_none()
-  assert memory_bytes("MemTotal: 4 kB\nMemAvailable: 40 kB").is_none()
-  assert memory_bytes("MemTotal: 4 kB\nMemAvailable: 4 MB").is_none()
-  assert memory_bytes(memory + "\nMemAvailable: 1 kB").is_none()
+  for optional in [None, Some("some avg10=100.01"), Some("full avg10=11.01")] {
+    let assert Some(without) = host_reading(
+      "boot",
+      stat,
+      memory,
+      load,
+      optional,
+    )
+    assert without.memory_pressure_milli_percent.is_none()
+  }
+  for (cpu, mem) in [
+    ("cpu 1 0 0 0 0 0 0", memory),
+    ("cpu 9007199254740991 0 0 1 0 0 0 0", memory),
+    (stat, "MemTotal: 4 kB\nMemAvailable: 40 kB"),
+    (stat, "MemTotal: 4 kB\nMemAvailable: 4 MB"),
+    (stat, memory + "\nMemAvailable: 1 kB"),
+  ] {
+    assert host_reading("boot", cpu, mem, load, pressure).is_none()
+  }
   for malformed in [
     "00.000",
     "",
@@ -37,7 +47,13 @@ fn host_counters_exclude_guest_duplicates_and_preserve_optional_pressure() {
     "0.x0",
     "9007199254740991.00",
   ] {
-    assert thousandths(malformed).is_none()
+    assert host_reading(
+      "boot",
+      stat,
+      memory,
+      f"{malformed} 1.50 12.34",
+      pressure,
+    ).is_none()
   }
 }
 
@@ -70,9 +86,13 @@ fn device_identity_breaks_counter_continuity_on_reboot_reuse_and_interrupted_rea
   assert reused.epoch != initial.epoch
   replaced = true
   assert lookup(BOOT).is_none()
-  assert lookup("").is_none()
-  assert lookup("00000000-0000-0000-0000-00000000000z").is_none()
-  assert lookup("00000000000000000000000000000000").is_none()
+  for boot in [
+    "",
+    "00000000-0000-0000-0000-00000000000z",
+    "00000000000000000000000000000000",
+  ] {
+    assert lookup(boot).is_none()
+  }
   assert device_reading("network", "eth1", "/net", BOOT, read).is_none()
 }
 
@@ -137,9 +157,9 @@ fn missing_disabled_and_faulty_temperature_sensors_do_not_report_zero() {
   let assert Some(sensor) = temperature_reading("hwmon1/temp1_input", read)
   let assert Some(0) = sensor.temperature_millicelsius
   status = "1"
-  assert temperature_reading("hwmon1/temp1_input", read).is_none()
-  assert temperature_reading("hwmon1/temp2_input", read).is_none()
-  assert temperature_reading("thermal_zone44", read).is_none()
+  for name in ["hwmon1/temp1_input", "hwmon1/temp2_input", "thermal_zone44"] {
+    assert temperature_reading(name, read).is_none()
+  }
 }
 
 #[test]

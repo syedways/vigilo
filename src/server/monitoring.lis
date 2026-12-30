@@ -1,6 +1,7 @@
 import "go:context"
 import "go:database/sql"
 import "go:errors"
+import "go:slices"
 import "go:time"
 
 import "storage"
@@ -102,10 +103,20 @@ enum CheckView {
 
 struct CheckSamples {
   summary: bool,
-  probes: Map<string, storage.Sample>,
+  probes: Map<string, storage.LatestSample>,
   jobs: Map<string, storage.JobState>,
   selected: storage.SamplePage,
+  selected_probe: Option<string>,
   last_contact_ms: Option<int64>,
+}
+
+impl CheckSamples {
+  fn latest_probe(self, id: string) -> Option<storage.Sample> {
+    if self.selected_probe == Some(id) {
+      return self.selected.items.get(0).map(|item| item.Sample)
+    }
+    self.probes.get(id).map(|row| row.sample())
+  }
 }
 
 struct CheckQuery {
@@ -123,7 +134,7 @@ impl CheckQuery {
     ctx: context.Context,
   ) -> Result<CheckSamples, error> {
     let jobs = storage.read_job_states(db, ctx, self.reported, self.reports)?
-    let mut probes = storage.latest_samples(db, ctx, self.native)?
+    let probes = storage.latest_samples(db, ctx, self.native)?
     let mut selected = storage.SamplePage { .. }
     if let Some(page) = self.selected {
       let retention_at_ms = if self.selected_probe.is_some() {
@@ -136,11 +147,16 @@ impl CheckQuery {
         ctx,
         storage.HistoryQuery { retention_at_ms, ..page },
       )?
-      if let (Some(id), [sample, ..]) = (self.selected_probe, selected.items) {
-        probes[id] = sample.Sample
-      }
     }
-    Ok(CheckSamples { probes, jobs, selected, .. })
+    Ok(
+      CheckSamples {
+        probes,
+        jobs,
+        selected,
+        selected_probe: self.selected_probe,
+        ..,
+      },
+    )
   }
 }
 
@@ -202,22 +218,31 @@ impl History {
   ) -> CheckQuery {
     let selected_id = selected.map(|page| page.name)
     let mut selected_probe = None
-    let mut native = Slice.new<string>()
-    let mut reported = Slice.new<string>()
+    // fill from both ends so a mixed batch needs only one allocation.
+    let mut names = Slice.make<string>(ids.length())
+    let mut native = 0
+    let mut reported = ids.length()
     for id in ids {
       let Some(check) = self.checks.get(id) else {
         continue
       }
       match check.probe {
-        Probe.Reported { .. } => reported = reported.append(id),
+        Probe.Reported { .. } => {
+          reported -= 1
+          names[reported] = id
+        },
         _ if selected_id == Some(id) => selected_probe = Some(id),
-        _ => native = native.append(id),
+        _ => {
+          names[native] = id
+          native += 1
+        },
       }
     }
+    slices.Reverse(names[reported..])
     CheckQuery {
       reports: self.reports,
-      native,
-      reported,
+      native: names[..native],
+      reported: names[reported..],
       selected,
       selected_probe,
     }
@@ -268,7 +293,7 @@ impl History {
         },
       )
     }
-    let latest = samples.probes.get(id)
+    let latest = samples.latest_probe(id)
     Ok(
       CurrentCheck {
         latest,

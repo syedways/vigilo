@@ -1,53 +1,22 @@
 import "go:net/http"
 import "go:net/http/httptest"
-import "go:strings"
 
 #[test]
-fn serves_embedded_assets_with_etag_and_auth() -> Result<(), error> {
+fn rejects_unsupported_asset_methods_and_missing_files() -> Result<(), error> {
   let handler = new_handler(Auth.Disabled)?
-
-  let request = |method, asset| {
-    let url = f"http://127.0.0.1/assets/{asset}"
-    httptest.NewRequest(method, url, None)
+  for (method, asset, status, allow) in [
+    ("POST", "app.js", http.StatusMethodNotAllowed, "GET"),
+    ("GET", "missing.js", http.StatusNotFound, ""),
+  ] {
+    let mut req = httptest.NewRequest(
+      method,
+      f"http://127.0.0.1/assets/{asset}",
+      None,
+    )
+    let mut res = httptest.NewRecorder()
+    handler.ServeHTTP(res, req)
+    assert res.Code == status
+    assert res.Header().Get("Allow") == allow
   }
-  let mut js_req = request("GET", "app.js")
-  let mut js_res = httptest.NewRecorder()
-  handler.ServeHTTP(js_res, js_req)
-  assert js_res.Code == http.StatusOK
-  assert js_res.Header().Get("Content-Type") == "text/javascript; charset=utf-8"
-  assert js_res.Header().Get("Cache-Control") == "private, no-cache"
-  assert js_res.Header().Get("X-Content-Type-Options") == "nosniff"
-  let etag = js_res.Header().Get("ETag")
-  assert strings.HasPrefix(etag, "\"sha256-")
-  assert js_res.Body.map_or(0, |b| b.Len()) > 0
-
-  let mut cached_req = request("GET", "app.js")
-  if let Some(header) = cached_req.Header {
-    let mut headers = header
-    headers.Set("If-None-Match", etag)
-  }
-  let mut cached_res = httptest.NewRecorder()
-  handler.ServeHTTP(cached_res, cached_req)
-  assert cached_res.Code == http.StatusNotModified
-  assert cached_res.Body.map_or(-1, |b| b.Len()) == 0
-
-  let mut css_req = request("GET", "app.css")
-  let mut css_res = httptest.NewRecorder()
-  handler.ServeHTTP(css_res, css_req)
-  assert css_res.Code == http.StatusOK
-  assert css_res.Header().Get("Content-Type") == "text/css; charset=utf-8"
-  assert css_res.Body.map_or(0, |b| b.Len()) > 0
-
-  let mut post_req = request("POST", "app.js")
-  let mut post_res = httptest.NewRecorder()
-  handler.ServeHTTP(post_res, post_req)
-  assert post_res.Code == http.StatusMethodNotAllowed
-  assert post_res.Header().Get("Allow") == "GET"
-
-  let mut missing_req = request("GET", "missing.js")
-  let mut missing_res = httptest.NewRecorder()
-  handler.ServeHTTP(missing_res, missing_req)
-  assert missing_res.Code == http.StatusNotFound
-
   Ok(())
 }

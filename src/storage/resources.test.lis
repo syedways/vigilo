@@ -27,13 +27,17 @@ fn resource_reads_choose_bucket_ends_and_adjacent_evidence() -> Result<(), error
   step_jobs(db, same_check(runs), now)?
   // a replay must not create an extra predecessor.
   step_jobs(db, [runs[2]], now)?
-  let names = ["volume", "unknown"]
+  let names = ["unknown", "volume", "unknown"]
   let latest = latest_resources(db, ctx, names)?
   let list = latest.map(|reading| {
     let (current, prior, _) = reading.at(now, local_check().deadlines)
     (reading.id, observation_ids(current, prior))
   })
-  let assert [("volume", ("latest", "late")), ("unknown", ("", ""))] = list
+  let assert [
+    ("unknown", ("", "")),
+    ("volume", ("latest", "late")),
+    ("unknown", ("", "")),
+  ] = list
   let series = |read_ctx, window| resource_series(
     db,
     read_ctx,
@@ -42,9 +46,12 @@ fn resource_reads_choose_bucket_ends_and_adjacent_evidence() -> Result<(), error
     now,
     observation_ids,
   )
-  for window in [ResourceWindow.Hour, ResourceWindow.Day, ResourceWindow.Week] {
+  for (window, count) in [
+    (ResourceWindow.Hour, 60),
+    (ResourceWindow.Day, 288),
+    (ResourceWindow.Week, 168),
+  ] {
     let points = series(ctx, window)?
-    let (_, count) = window.resolution()
     assert points.length() == count
     assert points[count - 1] == ("latest", "late")
     if window == ResourceWindow.Hour {
@@ -53,7 +60,7 @@ fn resource_reads_choose_bucket_ends_and_adjacent_evidence() -> Result<(), error
       assert points[2] == ("after-gap", "tie")
     }
   }
-  let (current, prior, _) = latest[0].at(now + DAY_MS * 7 + 2, Deadlines { .. })
+  let (current, prior, _) = latest[1].at(now + DAY_MS * 7 + 2, Deadlines { .. })
   assert observation_ids(current, prior) == ("latest", "")
   let (canceled, cancel) = context.WithCancel(ctx)
   cancel()

@@ -14,13 +14,13 @@ import "ascii"
 import "secret"
 import "storage"
 
-pub const DEFAULT_MAX_PROBES = 16
+const DEFAULT_MAX_PROBES = 16
 
-pub const MAX_NAME_BYTES = 128
+const MAX_NAME_BYTES = 128
 
-pub const MAX_GROUP_BYTES = 64
+const MAX_GROUP_BYTES = 64
 
-pub const MAX_LINK_BYTES = 2048
+const MAX_LINK_BYTES = 2048
 
 pub const MAX_THRESHOLD = 1000
 
