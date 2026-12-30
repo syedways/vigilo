@@ -54,11 +54,11 @@ const disk: Resource = { ...host, scope: "disk", measurements: [
 function list(...resources: Resource[]) {
   return { captured_at_ms: now, resources };
 }
-function series(): ResourceHistory {
+function series({ id, source, scope, measurements } = host): ResourceHistory {
   return {
-    id: "alpha", source: "server1", scope: "host", captured_at_ms: now, start_at_ms: now - 3_600_000,
+    id, source, scope, captured_at_ms: now, start_at_ms: now - 3_600_000,
     step_ms: 60_000, observed_at_ms: [...Array(56).fill(null), now-180_000, now-120_000, null, now],
-    series: host.measurements.map(({ metric, unit, value }) => {
+    series: measurements.map(({ metric, unit, value }) => {
       const [first, second]: [number, number] = metric === "cpu_utilization" || metric === "cpu_busy_ticks"
         ? [0, 38] : metric === "cpu_total_ticks" ? [100, 200] : [value, value];
       return {
@@ -411,6 +411,12 @@ describe("Resources", () => {
     await clickAndWait(open);
     expect(ui.main.textContent).toContain("Requested view unavailable");
     expect(document.querySelector(".resource-plot")).toBeNull();
+    const wrongScope = series(disk);
+    expect(isResourceHistory(wrongScope, host.id, "1h")).toBe(true);
+    response = () => jsonResponse(wrongScope);
+    await handle.refresh();
+    expect(ui.main.textContent).toContain("Requested view unavailable");
+    expect(document.querySelector(".resource-detail")).toBeNull();
     response = () => jsonResponse(series());
     await handle.refresh();
     expect(document.activeElement?.id).toBe("resource-heading");
