@@ -94,6 +94,66 @@ describe("Live timers", () => {
     expect(polls).toEqual([0, 10_000, 40_000, 45_000]);
   });
 
+  it("retries hung reads and ignores late replies after recovering without input", async () => {
+    using ui = createDomHarness("overview");
+    const headers = Promise.withResolvers<Response>();
+    const body = Promise.withResolvers<unknown>();
+    const polls: AbortSignal[] = [];
+    ui.start(async (path, options) => {
+      if (path !== statusPath) return read(path);
+      polls.push(options.signal!);
+      if (polls.length === 2) return headers.promise;
+      if (polls.length === 3) {
+        const response = new Response();
+        response.json = () => body.promise;
+        return response;
+      }
+      return read(path);
+    });
+
+    await jest.advanceTimersByTimeAsync(31_000);
+    expect(ui.live.dataset.state).toBe("stale");
+    const evidence = ui.get("#opened-4");
+    await jest.advanceTimersByTimeAsync(4_000);
+    expect(ui.live.dataset.state).toBe("disconnected");
+    expect(ui.get("#opened-4")).toBe(evidence);
+    expect(polls[1]?.aborted).toBe(true);
+    await jest.advanceTimersByTimeAsync(10_000);
+    expect(polls).toHaveLength(3);
+    await jest.advanceTimersByTimeAsync(30_000);
+    expect(polls[2]?.aborted).toBe(true);
+    expect(ui.banner.textContent).toContain("retry #2");
+    await jest.advanceTimersByTimeAsync(19_999);
+    expect(polls).toHaveLength(3);
+    await jest.advanceTimersByTimeAsync(1);
+    expect(ui.live.dataset.state).toBe("live");
+
+    headers.resolve(forbidden());
+    body.resolve({ captured_at_ms: 3000, checks: [], agents: [], server });
+    await jest.advanceTimersByTimeAsync(0);
+    expect(ui.live.dataset.state).toBe("live");
+    expect(ui.get("[data-check-id=backup]").textContent).toContain("Backup");
+    await jest.advanceTimersByTimeAsync(5_000);
+    expect(polls).toHaveLength(5);
+  });
+
+  it("clears evidence immediately on a denied retry even with a hung sibling", async () => {
+    using ui = createDomHarness("overview");
+    const stalled = Promise.withResolvers<Response>();
+    let polls = 0;
+    ui.start(async path => {
+      if (path === statusPath && ++polls > 1) return stalled.promise;
+      if (path === overviewPath && polls === 3) return forbidden();
+      return read(path);
+    });
+    await jest.advanceTimersByTimeAsync(44_999);
+    expect(ui.main.textContent).toContain("Backup");
+    await jest.advanceTimersByTimeAsync(1);
+    expect(ui.live.dataset.state).toBe("unauthorized");
+    expect(ui.main.textContent).toBe("");
+    expect(jest.getTimerCount()).toBe(0);
+  });
+
   it("catches up timestamps and shows stale data before the first returning poll finishes", async () => {
     using ui = createDomHarness("overview");
     ui.start(read);
