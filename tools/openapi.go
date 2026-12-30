@@ -1,3 +1,5 @@
+//go:build ignore
+
 // Run from the emitted Go module with mise run openapi.
 package main
 
