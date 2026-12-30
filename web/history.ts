@@ -69,7 +69,7 @@ export function summarizeSamples(samples: readonly HistorySample[]) {
   };
 }
 
-export function niceScaleMax(maxValue: number): number {
+function niceScaleMax(maxValue: number): number {
   if (!(maxValue > 0)) return 10;
   const mag = 10 ** Math.floor(Math.log10(maxValue));
   const norm = maxValue / mag;

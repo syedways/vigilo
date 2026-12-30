@@ -57,7 +57,7 @@ function overlaps(recent: HistorySample[], tail: HistorySample[], cutoff = 0) {
   return recent.some((sample) => sample.id === first?.id);
 }
 
-export function refreshSelection(
+function refreshSelection(
   issued: Selection,
   current: Selection,
   detail: CheckDetail,

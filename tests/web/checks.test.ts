@@ -1,8 +1,7 @@
 // @vitest-environment happy-dom
 import { describe, expect, it, onTestFinished, setSystemTime } from "bun:test";
 import type { CheckDetail, CheckInfo, Sample } from "../../web/model";
-import { configuredGroups, historyFor, isDetail, isStatus } from "../../web/model";
-import { refreshSelection } from "../../web/checks";
+import { configuredGroups, isDetail, isStatus } from "../../web/model";
 import {
   clickAndWait,
   createDomHarness,
@@ -42,6 +41,15 @@ function saved(samples: unknown[], newest: number) {
 
 function historyPage(samples: unknown[] = [], next_cursor: string | null = null, retained_since_ms = 0) {
   return jsonResponse({ samples: saved(samples, 1000), next_cursor, retained_since_ms });
+}
+
+function startHistory(ui: ReturnType<typeof createDomHarness>, read: (path: string) => Promise<Response>) {
+  const check = tcp("a");
+  return ui.start(async path => {
+    if (path === statusPath) return status([check]);
+    if (path === "/api/v1/checks/a") return jsonResponse({ ...check, ...probeSettings });
+    return read(path);
+  });
 }
 
 describe("Checks dashboard", () => {
@@ -880,59 +888,38 @@ describe("Checks dashboard", () => {
     expect(ui.main.querySelectorAll("[data-vigilo-history] tbody tr")).toHaveLength(1);
   });
 
-  it.each(["cached", "in flight"])("drops %s older results when a fresh page is complete", async order => {
+  it.each([
+    ["cached", "complete"], ["in flight", "complete"],
+    ["cached", "overlapping"], ["in flight", "overlapping"],
+  ])("reconciles %s older probes when the fresh page is %s", async (order, fresh) => {
     using ui = createDomHarness("checks", "http://localhost/checks?check=a");
-    const check = tcp("a");
-    const older = Promise.withResolvers<Response>();
-    let expired = false;
-    const live = ui.start(async path => {
-      if (path === statusPath) return status([check]);
-      if (path === "/api/v1/checks/a") return jsonResponse({ ...check, ...probeSettings });
-      if (path.includes("cursor=")) return older.promise;
-      return expired ? historyPage([], null, 6) : historyPage([timeout(5)], "older");
-    });
-    await live.refresh();
-    ui.get(".history-actions button").click();
-    const rows = () => ui.main.querySelectorAll("[data-vigilo-history] tbody tr");
-    if (order === "cached") {
-      older.resolve(historyPage(saved([timeout(4)], 999)));
-      await nextTurn();
-      expect(rows()).toHaveLength(2);
-    }
-    expired = true;
-    await live.refresh();
-    if (order === "in flight") {
-      older.resolve(historyPage(saved([timeout(4)], 999)));
-      await nextTurn();
-    }
-    expect(rows()).toHaveLength(0);
-    expect(ui.get(".check-detail").textContent).toContain("No results in the loaded history");
-  });
-
-  it.each(["cached", "in flight"])("keeps distinct identical probes across a refresh with %s history", async order => {
-    using ui = createDomHarness("checks", "http://localhost/checks?check=a");
-    const check = tcp("a");
     const older = Promise.withResolvers<Response>();
     const repeat = timeout(1);
     const head = { ...timeout(3), id: 3 };
     let samples = [head, { ...timeout(2), id: 2 }];
-    const live = ui.start(async path => {
-      if (path === statusPath) return status([check]);
-      if (path === "/api/v1/checks/a") return jsonResponse({ ...check, ...probeSettings });
+    const live = startHistory(ui, async path => {
       if (path.includes("cursor=")) return older.promise;
-      return historyPage(samples, "more");
+      return samples.length ? historyPage(samples, "more") : historyPage([], null, 6);
     });
-    await live.refresh();
-    ui.get(".history-actions button").click();
+    const rows = () => Array.from(ui.main.querySelectorAll<HTMLElement>("[data-vigilo-history] tbody tr"), row => row.dataset.owner);
     const finish = async () => {
       older.resolve(historyPage([{ ...repeat, id: 1 }]));
       await nextTurn();
     };
-    if (order === "cached") await finish();
-    samples = [{ ...repeat, id: 4 }, head];
+    await live.refresh();
+    ui.get(".history-actions button").click();
+    if (order === "cached") {
+      await finish();
+      expect(rows()).toHaveLength(3);
+    }
+    samples = fresh === "complete" ? [] : [{ ...repeat, id: 4 }, head];
     await live.refresh();
     if (order === "in flight") await finish();
-    const rows = () => Array.from(ui.main.querySelectorAll<HTMLElement>("[data-vigilo-history] tbody tr"), row => row.dataset.owner);
+    if (fresh === "complete") {
+      expect(rows()).toHaveLength(0);
+      expect(ui.get(".check-detail").textContent).toContain("No results in the loaded history");
+      return;
+    }
     const owners = [4, 3, 2, 1].map(id => "sample:a:" + id);
     expect(rows()).toEqual(owners);
     await live.refresh();
@@ -994,12 +981,9 @@ describe("Checks dashboard", () => {
 
   it("discards an old cursor when the retention window widens in flight", async () => {
     using ui = createDomHarness("checks", "http://localhost/checks?check=a");
-    const check = tcp("a");
     const older = Promise.withResolvers<Response>();
     let corrected = false;
-    const live = ui.start(async path => {
-      if (path === statusPath) return status([check]);
-      if (path === "/api/v1/checks/a") return jsonResponse({ ...check, ...probeSettings });
+    const live = startHistory(ui, async path => {
       if (path.endsWith("cursor=old")) return older.promise;
       if (path.endsWith("cursor=new")) return historyPage(saved([timeout(1), timeout(4)], 3), "more", 1);
       // in insertion order: 5, 2, 1, 4, 3. after rollback the old cursor skips two visible rows.
@@ -1020,28 +1004,40 @@ describe("Checks dashboard", () => {
     expect(rows()).toHaveLength(4);
   });
 
-  it("restarts from the latest cursor after expiry shrinks a full panel", () => {
-    const detail = { ...tcp("a"), ...probeSettings } satisfies CheckDetail;
-    const samples = Array.from({ length: 500 }, (_, i) => ({ ...timeout(510 - i), id: 500 - i }));
-    // the last page may have been truncated. a delayed observation expires before its neighbors.
-    samples[350] = { ...timeout(1), id: 150 };
-    const full = { kind: "paged", detail, samples, cursor: null, id: "a", cutoff: 0 } as const;
-    const first = { samples: samples.slice(0, 100), next_cursor: "new", retained_since_ms: 0 };
-    expect(refreshSelection(full, full, detail, first)).toEqual(full);
-    const refreshed = refreshSelection(full, full, detail, { ...first, retained_since_ms: 2 });
-    expect(refreshed).toMatchObject({ kind: "latest", samples: first.samples, cursor: "new", cutoff: 2 });
+  it("restarts from the latest cursor after expiry shrinks a full panel", async () => {
+    using ui = createDomHarness("checks", "http://localhost/checks?check=a&history=failures");
+    const samples = Array.from({ length: 500 }, (_, i) => ({
+      ...sampleDefaults, source: "server", outcome: "up", duration_ms: 2, checked_at_ms: 510 - i, id: 500 - i,
+    }));
+    // A delayed observation in a potentially truncated page expires before its neighbors.
+    samples[350]!.checked_at_ms = 1;
+    let cutoff = 0;
+    const live = startHistory(ui, async path => {
+      const cursor = new URL(path, window.location.href).searchParams.get("cursor");
+      if (cutoff && cursor && cursor !== "new") throw new Error("Expired cursor");
+      const offset = cursor === "new" ? 100 : Number(cursor);
+      const next = cutoff && !cursor ? "new" : String(offset + 100);
+      return historyPage(samples.slice(offset, offset + 100), offset === 400 ? null : next, cutoff);
+    });
+    const more = () => clickAndWait(ui.get(".history-actions button"));
+    await live.refresh();
+    for (let i = 0; i < 4; i++) await more();
+    await live.refresh();
+    expect(ui.get("#latency").textContent).toBe("Latency for 500 samples");
+    cutoff = 2;
+    await live.refresh();
+    expect(ui.get("#latency").textContent).toBe("Latency for 100 samples");
+    await more();
+    expect(ui.get("#latency").textContent).toBe("Latency for 200 samples");
   });
 
   it.each(["first", "older"])("honors the cutoff if the %s page arrives last", async last => {
     using ui = createDomHarness("checks", "http://localhost/checks?check=a");
-    const check = tcp("a");
     const older = Promise.withResolvers<Response>();
     const first = Promise.withResolvers<Response>();
     let overlap = false;
     let cutoff = 1;
-    const live = ui.start(async path => {
-      if (path === statusPath) return status([check]);
-      if (path === "/api/v1/checks/a") return jsonResponse({ ...check, ...probeSettings });
+    const live = startHistory(ui, async path => {
       if (path.includes("cursor=")) return older.promise;
       if (overlap) return first.promise;
       return historyPage(cutoff === 1 ? [timeout(8), timeout(2)] : [timeout(8)], "older", cutoff);
@@ -1151,7 +1147,9 @@ describe("Checks dashboard", () => {
     const probe = { ...tcp(id), ...probeSettings, timeout_ms: 2 };
     const boundary = { name: "é".repeat(64), group: "😀".repeat(16), link: "https://example.com/" + "%C3%A9".repeat(400) };
     for (const [fields, valid] of [
-      [{}, true], [boundary, true],
+      [{}, true], [boundary, true], [{ name: "" }, false],
+      [{ link: "https://example.com/ok" }, true], [{ link: "http://127.0.0.1:8080/" }, true],
+      [{ link: "  " }, false],
       [{ name: "a\tb", group: "\uFEFF", link: "http://[fe80::1%25eth0]:80/path@host?q=a b" }, true],
       [{ group: "" }, false], [{ group: "g".repeat(65) }, false], [{ group: boundary.group + "x" }, false],
       [{ group: "\u0085" }, false], [{ group: " g" }, false], [{ group: "g\nh" }, false],
@@ -1619,7 +1617,7 @@ describe("Checks dashboard", () => {
     }).reverse()) };
     const check = { id: "log", name: "Log", kind: "reported", group: null, link: null, stale: false };
     let latest = first;
-    let samples: unknown[] = [first, file("a", 3)];
+    let samples: unknown[] = [];
     let refresh: Promise<Response> | undefined;
     let page = Promise.withResolvers<Response>();
     const cursors: string[] = [];
@@ -1636,39 +1634,33 @@ describe("Checks dashboard", () => {
     });
     const rows = () => ui.main.querySelectorAll("[data-vigilo-history] tbody tr").length;
     const more = () => ui.get<HTMLButtonElement>(".history-actions button").click();
-    await live.refresh();
-    expect(ui.live.textContent).toContain("Disconnected");
-    expect(rows()).toBe(0);
-    const valid = historyFor("log");
-    const fields = { next_cursor: null, retained_since_ms: 0 };
-    expect(valid({ samples: saved(samples, 10), ...fields })).toBe(false);
-    expect(valid({ samples: saved([first, file("a", 4, 2)], 10), ...fields })).toBe(false);
-    expect(valid({ samples: saved([file("a", afterRetention)], 10), ...fields })).toBe(true);
+    for (const conflict of [file("a", 3), file("a", 4, 2)]) {
+      samples = [first, conflict];
+      await live.refresh();
+      expect(ui.live.textContent).toContain("Disconnected");
+      expect(rows()).toBe(0);
+    }
     samples = [first, retry, file("b", 4)];
-    expect(valid({ samples: saved(samples, 10), ...fields })).toBe(true);
     await live.refresh();
     expect(ui.live.textContent).toContain("Live");
     expect(rows()).toBe(2);
 
     // the poll finishes first. the requested page must agree with both snapshots.
-    more();
-    latest = file("a", afterRetention);
-    samples = [latest];
-    await live.refresh();
-    expect(ui.live.textContent).toContain("Live");
-    page.resolve(historyPage([file("a", 4, 2)]));
-    await nextTurn();
-    expect(ui.get(".history-actions [role=alert]").textContent).toContain("Could not load older results.");
-    expect(rows()).toBe(1);
-    page = Promise.withResolvers<Response>();
-    more();
-    latest = file("c", afterRetention + 1);
-    samples = [latest];
-    await live.refresh();
-    page.resolve(historyPage([file("c", afterRetention + 1, 2)]));
-    await nextTurn();
-    expect(ui.get(".history-actions [role=alert]").textContent).toContain("Could not load older results.");
-    expect(rows()).toBe(1);
+    for (const [snapshot, conflict] of [
+      [file("a", afterRetention), file("a", 4, 2)],
+      [file("c", afterRetention + 1), file("c", afterRetention + 1, 2)],
+    ] as const) {
+      page = Promise.withResolvers<Response>();
+      more();
+      latest = snapshot;
+      samples = [latest];
+      await live.refresh();
+      expect(ui.live.textContent).toContain("Live");
+      page.resolve(historyPage([conflict]));
+      await nextTurn();
+      expect(ui.get(".history-actions [role=alert]").textContent).toContain("Could not load older results.");
+      expect(rows()).toBe(1);
+    }
 
     // the page finishes first. a bad poll cannot overwrite the paged panel or advance its cursor.
     page = Promise.withResolvers<Response>();

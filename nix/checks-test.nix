@@ -229,9 +229,11 @@ assert lib.assertMsg (
   } { tokenFile = "/data/./report-token"; }
 ) "Direct bindings cannot shadow another script or job";
 assert lib.assertMsg (
-  rejects "../other" { script = "true"; }
-  && rejects "_name" { script = "true"; }
-  && rejects (lib.strings.replicate 65 "a") { script = "true"; }
+  lib.all (id: rejects id { script = "true"; }) [
+    "../other"
+    "_name"
+    (lib.strings.replicate 65 "a")
+  ]
   && rejects "both" {
     script = "true";
     command = [ "/bin/true" ];

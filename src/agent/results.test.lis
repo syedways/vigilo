@@ -4,48 +4,32 @@ import "go:strings"
 const SAMPLE = "{\"source\":\"storage\",\"check\":\"backup\",\"run_id\":\"run-1\",\"observed_at_ms\":100,\"outcome\":\"failure\",\"stage\":\"copy\",\"exit_status\":0}"
 
 #[test]
-fn result_round_trip() -> Result<(), error> {
-  let results = decode_results(SAMPLE.bytes())?
-  let assert [result] = results
-  let assert ReportData.Job { exit_status: Some(0), duration_ms: None, .. } = result.data
-  let encoded = json.Marshal(result)?
-  assert (encoded as string) == SAMPLE
+fn job_results_preserve_omitted_and_measured_zero_fields() -> Result<(), error> {
+  // Stored replay identities depend on the exact serialized bytes.
+  let bare = strings.Replace(
+    SAMPLE,
+    ",\"stage\":\"copy\",\"exit_status\":0",
+    "",
+    1,
+  )
   let timed = strings.Replace(SAMPLE, "}", ",\"duration_ms\":0}", 1)
-  let assert [measured] = decode_results(timed.bytes())?
-  let assert ReportData.Job { duration_ms: Some(0), .. } = measured.data
-  let measured_body = json.Marshal(measured)?
-  assert (measured_body as string) == timed
-  let bare = Report {
-    data: ReportData.Job { outcome: "failure", .. },
-    ..result,
-  }
-  let body = json.Marshal([bare])?
-  assert !(body as string).contains("exit_status")
-  let assert [decoded] = decode_results(body)?
-  assert decoded == bare
-  Ok(())
-}
-
-#[test]
-fn evidence_free_results_round_trip_without_losing_their_reason() -> Result<(), error> {
-  let assert [base] = decode_results(SAMPLE.bytes())?
-  let scripts = ScriptResult.variants().map(ReportData.Script)
-  let unavailable = Unavailable
-    .variants()
-    .map(|problem| {
-      ReportData.Unavailable { kind: "file", problem }
-    })
-  for data in scripts.append(unavailable...) {
-    let report = Report { data, ..base }
-    let assert [decoded] = decode_results(json.Marshal(report)?)?
-    assert decoded == report
+  for (wire, exit, duration) in [
+    (bare, None, None),
+    (SAMPLE, Some(0), None),
+    (timed, Some(0), Some(0 as int64)),
+  ] {
+    let assert [report] = decode_results(wire.bytes())?
+    let assert ReportData.Job { exit_status, duration_ms, .. } = report.data
+    assert exit_status == exit && duration_ms == duration
+    let encoded = json.Marshal(report)?
+    assert encoded as string == wire
   }
   Ok(())
 }
 
 #[test]
 fn invalid_results() {
-  for key in ["Source", "stage", "stderr", "token"] {
+  for key in ["Source", "so\\u0075rce", "stage", "stderr", "token"] {
     let extra = strings.Replace(SAMPLE, "{", f"{{\"{key}\":\"bad\",", 1)
     assert decode_results(extra.bytes()).is_err()
   }
@@ -69,6 +53,29 @@ fn invalid_results() {
   assert decode_results(at_limit.bytes()).is_ok()
   let assert Err(err) = decode_results(f"{at_limit} ".bytes())
   assert err.Error() == "expected a JSON result or batch up to 64 KiB"
+}
+
+#[test]
+fn batch_fields_belong_to_one_result() -> Result<(), error> {
+  let identity = |run: int| f"\"source\":\"storage\",\"check\":\"marker\",\"run_id\":\"run-{run}\",\"observed_at_ms\":100"
+  let file = |run: int| f"{identity(run)},\"collector\":\"file\",\"outcome\":\"healthy\",\"reason\":\"present\""
+  let reading = |run: int, ms: int| f"{{\"evidence\":{{\"stage\":\"file\",\"modified_at_ms\":{ms}}},{file(run)}}}"
+  let job = f"{{{identity(3)},\"outcome\":\"success\"}}"
+  let batch = f"[{reading(1, 0)},{reading(2, 9)},{SAMPLE},{job}]"
+  let assert [first, next, full_job, bare_job] = decode_results(batch.bytes())?
+  let assert ReportData.File { modified_at_ms: Some(0), .. } = first.data
+  let assert ReportData.File { modified_at_ms: Some(9), .. } = next.data
+  let full = json.Marshal(full_job)?
+  assert full as string == SAMPLE
+  let bare = json.Marshal(bare_job)?
+  assert bare as string == job
+
+  let missing = f"[{reading(1, 0)},{{{file(2)}}}]"
+  assert decode_results(missing.bytes()).is_err()
+  let duplicate = f"[{reading(1, 0)},{SAMPLE},{reading(1, 9)}]"
+  let assert Err(err) = decode_results(duplicate.bytes())
+  assert err.Error() == "duplicate result in batch"
+  Ok(())
 }
 
 #[test]
@@ -122,7 +129,8 @@ fn validates_job_field_boundaries() -> Result<(), error> {
 #[test]
 fn local_results_require_exact_evidence_for_the_outcome_and_collector() -> Result<(), error> {
   let fields = "\"source\":\"host\",\"check\":\"sample\",\"run_id\":\"run\",\"observed_at_ms\":42"
-  let unavailable = "\"outcome\":\"unavailable\",\"reason\":\"query_failed\",\"evidence\":null"
+  let no_evidence = |outcome, reason| f"\"outcome\":\"{outcome}\",\"reason\":\"{reason}\",\"evidence\":null"
+  let unavailable = no_evidence("unavailable", "query_failed")
   let active = "\"outcome\":\"healthy\",\"reason\":\"active\",\"evidence\":{\"load_state\":\"loaded\",\"active_state\":\"active\",\"result\":\"success\"}"
   let file = "\"outcome\":\"healthy\",\"reason\":\"present\",\"evidence\":{\"stage\":\"file\",\"modified_at_ms\":0}"
   let mount = "\"outcome\":\"unhealthy\",\"reason\":\"missing\",\"evidence\":{\"stage\":\"sentinel\"}"
@@ -133,6 +141,16 @@ fn local_results_require_exact_evidence_for_the_outcome_and_collector() -> Resul
     ("systemd", unavailable),
     ("file", unavailable),
     ("mount", unavailable),
+    ("file", no_evidence("unavailable", "invalid_evidence")),
+    ("file", no_evidence("unavailable", "timeout")),
+    ("script", no_evidence("healthy", "passed")),
+    ("script", no_evidence("unhealthy", "failed")),
+    ("script", no_evidence("unavailable", "unobserved")),
+    ("script", no_evidence("unavailable", "refused")),
+    ("script", no_evidence("unavailable", "timeout")),
+    ("script", no_evidence("unavailable", "invalid_evidence")),
+    ("script", no_evidence("unavailable", "uncertain")),
+    ("script", no_evidence("unavailable", "interrupted")),
   ] {
     let raw = f"{{{fields},\"collector\":\"{kind}\",{payload}}}"
     let assert [report] = decode_results(raw.bytes())?

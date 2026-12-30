@@ -1,5 +1,6 @@
 import "go:context"
 import "go:database/sql"
+import "go:encoding/json"
 import "go:errors"
 import "go:strings"
 
@@ -1219,7 +1220,16 @@ pub fn action_summaries_for_incidents(
 ) -> Result<Map<int64, IncidentActionSummary>, error> {
   let mut out = Map.new<int64, IncidentActionSummary>()
   if ids.is_empty() { return Ok(out) }
-  let (placeholders, args) = in_clause(ids)
+
+  // direct bindings are faster for short lists. for larger pages, bind the
+  // ids once and reuse the same parameter in both halves of the query.
+  let (placeholders, bindings) = if ids.length() <= 16 {
+    let (params, args) = in_clause(ids)
+    (params, args.append(args...))
+  } else {
+    let encoded = json.Marshal(ids)? as string
+    ("SELECT value FROM json_each(?1)", [encoded as Unknown])
+  }
 
   // recovery changes both tables together, so read both groups in one statement
   let query = f"SELECT incident_id, 0 AS automation, status, COUNT(*)
@@ -1231,7 +1241,6 @@ pub fn action_summaries_for_incidents(
     FROM automation_executions
     WHERE incident_id IN ({placeholders})
     GROUP BY incident_id, status"
-  let bindings = args.append(args...)
   let mut rows = db.QueryContext(ctx, query, bindings...)?
   defer rows.Close()
   let mut id: int64 = 0

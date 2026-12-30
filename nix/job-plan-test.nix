@@ -63,24 +63,21 @@ assert
   };
 assert plan.checks.lab-snapshot.source == "lab" && !(plan.checks.lab-snapshot ? report_within);
 assert plan.checks.offsite.source == "lab" && !(plan.checks.offsite ? success_within);
-assert rejects {
-  a-b.jobs.c = snapshot;
-  a.jobs.b-c = snapshot;
-};
-assert rejects {
-  nas.jobs.snapshot = snapshot;
-  lab.jobs.copy = snapshot // {
-    id = "nas-snapshot";
-  };
-};
-assert rejects { server.jobs.snapshot = snapshot; };
-assert rejects { nas.jobs.${lib.strings.replicate 128 "a"} = snapshot; };
-assert rejects {
-  nas.jobs.snapshot = removeAttrs snapshot [
-    "reportWithin"
-    "successWithin"
-  ];
-};
+assert lib.all rejects [
+  {
+    a-b.jobs.c = snapshot;
+    a.jobs.b-c = snapshot;
+  }
+  {
+    nas.jobs.snapshot = snapshot;
+    lab.jobs.copy = snapshot // {
+      id = "nas-snapshot";
+    };
+  }
+  { server.jobs.snapshot = snapshot; }
+  { nas.jobs.${lib.strings.replicate 128 "a"} = snapshot; }
+  { nas.jobs.snapshot = { inherit (snapshot) unit interval; }; }
+];
 assert lib.all (override: rejects { nas.jobs.snapshot = snapshot // override; }) [
   { id = "bad/id"; }
   {

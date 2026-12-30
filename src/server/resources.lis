@@ -339,31 +339,37 @@ fn resource_inventory(
   ctx: context.Context,
   clock: fn() -> time.Time,
 ) -> Result<ResourceList, error> {
-  let mut targets = Map.new<string, ResourceTarget>()
+  // keep only ids across the read. the same checks snapshot supplies
+  // the target for each returned row.
   let mut ids = Slice.new<string>()
   for id in check_ids {
     let Some(check) = records.checks.get(id) else {
       continue
     }
-    if let Some(target) = resource_target(id, check) {
-      targets[id] = target
-      ids = ids.append(id)
-    }
+    if resource_target(id, check).is_some() { ids = ids.append(id) }
   }
   let readings = storage.latest_resources(records.db, ctx, ids)?
   // a report can commit while the request waits for the database.
   let now = clock().UnixMilli()
-  let resources = readings.map(|reading| {
-    let target = targets[reading.id]
+  let mut resources = Slice.new<ResourceInfo>().reserve(readings.length())
+  for reading in readings {
+    let Some(check) = records.checks.get(reading.id) else {
+      continue
+    }
+    let Some(target) = resource_target(reading.id, check) else {
+      continue
+    }
     let (current, prior, stale) = reading.at(now, target.deadlines)
     let point = resource_point(current, prior, target.report_ms)
-    ResourceInfo {
-      observed_at_ms: point.at,
-      measurements: point.measurements,
-      stale,
-      ..target.info,
-    }
-  })
+    resources = resources.append(
+      ResourceInfo {
+        observed_at_ms: point.at,
+        measurements: point.measurements,
+        stale,
+        ..target.info,
+      },
+    )
+  }
   Ok(ResourceList { captured_at_ms: now, resources })
 }
 

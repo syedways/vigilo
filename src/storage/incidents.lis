@@ -293,15 +293,15 @@ fn record_probe(
       sample: certificate_alert(obs.sample, window),
       ..obs,
     }
-    let write = IncidentWrite { obs: &input, suppressed_by, exec }
+    let write = IncidentWrite { obs: input, suppressed_by, exec }
     return write.apply(tx, ctx, current)
   }
-  let write = IncidentWrite { obs: &obs, suppressed_by, exec }
+  let write = IncidentWrite { obs, suppressed_by, exec }
   write.apply(tx, ctx, current)
 }
 
 struct IncidentWrite {
-  obs: Ref<Observation>,
+  obs: Observation,
   suppressed_by: Option<string>,
   exec: WriteSQL,
 }
@@ -332,7 +332,7 @@ fn clear_pending_failures(
     sample: Sample { source: job.source, checked_at_ms: now, outcome: "up", .. },
     ..,
   }
-  let write = IncidentWrite { obs: &obs, suppressed_by: None, exec: job.exec }
+  let write = IncidentWrite { obs, suppressed_by: None, exec: job.exec }
   let outcome = write.persist(tx, ctx, evaluation)?
   Ok(outcome.next_state)
 }
@@ -372,7 +372,7 @@ fn refresh_reminder(
     probe_valid_until_ms: None,
   }
   let suppressed_by = if due { (job.dependency)()? } else { None }
-  let write = IncidentWrite { obs: &obs, suppressed_by, exec: job.exec }
+  let write = IncidentWrite { obs, suppressed_by, exec: job.exec }
   let outcome = write.persist(tx, ctx, evaluation)?
   Ok((deadline, outcome.enqueued_work))
 }
@@ -400,7 +400,7 @@ impl IncidentWrite {
     evaluation: Evaluation,
   ) -> Result<EvaluationOutcome, error> {
     let check_name = self.obs.check_name
-    let sample = &self.obs.sample
+    let sample = self.obs.sample
     let evidence = evaluation.evidence
     let (phase, change, event) = match evaluation.phase {
       NextPhase.Opening { from, next_reminder_at_ms } => {
@@ -582,7 +582,7 @@ fn active_dependency_failure(
   let mut start = 0
   while start < depends_on.length() {
     // direct lookups keep early failures cheap and beat a join for short tails.
-    let (query, arg, next) = if start < 4 || depends_on.length() - start < 4 {
+    let (query, arg, next) = if start < 2 || depends_on.length() - start < 4 {
       (
         f"SELECT check_name FROM check_incident_state
           WHERE check_name = ? AND {ACTIVE_DEPENDENCY}",
@@ -617,43 +617,50 @@ const SELECT_STATE_SQL = "SELECT state, incident_id, consecutive_failures, conse
   last_reason, last_detail, last_status_code, suppressed_by, silenced_by, next_reminder_at_ms
   FROM check_incident_state WHERE check_name = ?"
 
+struct CheckStateRow {
+  phase_name: string,
+  incident_id: sql.Null<int64>,
+  consecutive_failures: int,
+  consecutive_successes: int,
+  last_success_at_ms: sql.Null<int64>,
+  last_transition_at_ms: sql.Null<int64>,
+  last_evidence_at_ms: sql.Null<int64>,
+  last_reason: sql.Null<string>,
+  last_detail: sql.Null<string>,
+  last_status_code: sql.Null<int>,
+  suppressed_by: sql.Null<string>,
+  silenced_by: sql.Null<string>,
+  next_reminder_at_ms: sql.Null<int64>,
+}
+
 fn scan_check_state_row(
   row: mut RowScanner,
   check_name: string,
 ) -> Result<CheckIncidentState, error> {
-  let mut state = empty_check_state(check_name)
-  let mut phase_name = ""
-  let mut incident_id: sql.Null<int64> = sql.Null { .. }
-  let mut last_success_at_ms: sql.Null<int64> = sql.Null { .. }
-  let mut last_transition_at_ms: sql.Null<int64> = sql.Null { .. }
-  let mut last_evidence_at_ms: sql.Null<int64> = sql.Null { .. }
-  let mut last_reason: sql.Null<string> = sql.Null { .. }
-  let mut last_detail: sql.Null<string> = sql.Null { .. }
-  let mut last_status_code: sql.Null<int> = sql.Null { .. }
-  let mut suppressed_by: sql.Null<string> = sql.Null { .. }
-  let mut silenced_by: sql.Null<string> = sql.Null { .. }
-  let mut next_reminder_at_ms: sql.Null<int64> = sql.Null { .. }
+  let mut fields = CheckStateRow { .. }
   if let Err(err) = row.Scan(
-    &phase_name,
-    &incident_id,
-    &state.consecutive_failures,
-    &state.consecutive_successes,
-    &last_success_at_ms,
-    &last_transition_at_ms,
-    &last_evidence_at_ms,
-    &last_reason,
-    &last_detail,
-    &last_status_code,
-    &suppressed_by,
-    &silenced_by,
-    &next_reminder_at_ms,
+    &fields.phase_name,
+    &fields.incident_id,
+    &fields.consecutive_failures,
+    &fields.consecutive_successes,
+    &fields.last_success_at_ms,
+    &fields.last_transition_at_ms,
+    &fields.last_evidence_at_ms,
+    &fields.last_reason,
+    &fields.last_detail,
+    &fields.last_status_code,
+    &fields.suppressed_by,
+    &fields.silenced_by,
+    &fields.next_reminder_at_ms,
   ) {
-    if errors.Is(err, sql.ErrNoRows) { return Ok(state) }
+    if errors.Is(err, sql.ErrNoRows) {
+      return Ok(empty_check_state(check_name))
+    }
     return Err(err)
   }
-  let id = from_sql_null(incident_id)
-  let deadline = from_sql_null(next_reminder_at_ms)
-  state.phase = match phase_name {
+  let id = from_sql_null(fields.incident_id)
+  let deadline = from_sql_null(fields.next_reminder_at_ms)
+  let phase = match fields.phase_name {
     "unknown" => IncidentPhase.Unknown,
     "pending" => IncidentPhase.Pending,
     "firing" => {
@@ -665,17 +672,22 @@ fn scan_check_state_row(
       IncidentPhase.Firing { incident_id, next_reminder_at_ms: deadline }
     },
     "recovered" => IncidentPhase.Recovered(id),
-    _ => return Err(errors.New(f"invalid incident state: {phase_name}")),
+    _ => return Err(errors.New(f"invalid incident state: {fields.phase_name}")),
   }
-  state.last_success_at_ms = from_sql_null(last_success_at_ms)
-  state.last_transition_at_ms = from_sql_null(last_transition_at_ms)
-  state.last_evidence_at_ms = from_sql_null(last_evidence_at_ms)
-  state.last_reason = from_sql_null(last_reason)
-  state.last_detail = from_sql_null(last_detail)
-  state.last_status_code = from_sql_null(last_status_code)
-  state.suppressed_by = from_sql_null(suppressed_by)
-  state.silenced_by = from_sql_null(silenced_by)
-  Ok(state)
+  let evidence = IncidentEvidence {
+    check_name,
+    consecutive_failures: fields.consecutive_failures,
+    consecutive_successes: fields.consecutive_successes,
+    last_success_at_ms: from_sql_null(fields.last_success_at_ms),
+    last_transition_at_ms: from_sql_null(fields.last_transition_at_ms),
+    last_evidence_at_ms: from_sql_null(fields.last_evidence_at_ms),
+    last_reason: from_sql_null(fields.last_reason),
+    last_detail: from_sql_null(fields.last_detail),
+    last_status_code: from_sql_null(fields.last_status_code),
+    suppressed_by: from_sql_null(fields.suppressed_by),
+    silenced_by: from_sql_null(fields.silenced_by),
+  }
+  Ok(CheckIncidentState { phase, IncidentEvidence: evidence })
 }
 
 pub fn read_check_incident_state(

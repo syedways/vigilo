@@ -68,7 +68,7 @@ fn collection_requires_one_source_and_one_batch_of_checks() {
     assert parse(invalid.bytes()).is_err()
   }
   let mut full = header
-  for index in 0..agent.MAX_RESULTS {
+  for index in 0..64 {
     full += f"[collect.checks.file{index}]\n{check}"
   }
   assert parse(full.bytes()).is_ok()

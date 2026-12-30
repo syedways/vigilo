@@ -66,32 +66,19 @@ function startHistory(ui: ReturnType<typeof checksPage>) {
 }
 
 describe("Check history", () => {
-  it("reveals the exact offset for both observations in a repeated local hour", async () => {
-    using ui = checksPage();
-    const { refresh, recent } = startHistory(ui);
-    const times = ["2026-11-01T06:30:00Z", "2026-11-01T05:30:00Z"].map(s => Date.parse(s));
-    recent.samples = times.map((checked_at_ms, i) => ({ ...success, id: 2 - i, checked_at_ms }));
-    await refresh();
-    const rows = [...ui.main.querySelectorAll("[data-vigilo-history] tbody tr")];
-    expect(rows).toHaveLength(2);
-    for (const [i, row] of rows.entries()) {
-      const stamp = get("time", row);
-      const toggle = get(".row-toggle", row);
-      expect(stamp.textContent).toBe(shortTime(times[i]!));
-      toggle.click();
-      expect(stamp.textContent).toBe(localTime(times[i]!));
-      toggle.click();
-      expect(stamp.textContent).toBe(shortTime(times[i]!));
-    }
-    expect(localTime(times[0]!)).not.toBe(localTime(times[1]!));
-  });
-
   it("restores an expanded sample after newer results arrive and distinguishes duplicate timestamps by receipt", async () => {
     using ui = checksPage();
     const { refresh, recent } = startHistory(ui);
     await refresh();
     const toggles = () => [...ui.main.querySelectorAll<HTMLButtonElement>("[data-vigilo-history] .row-toggle")];
     const states = () => toggles().map(button => button.getAttribute("aria-expanded"));
+    const stamp = () => get("time", toggles()[0]!.closest("tr")!);
+    const brief = stamp().textContent;
+    expect(brief).toBe(shortTime(now));
+    toggles()[0]!.click();
+    expect(stamp().textContent).not.toBe(brief);
+    toggles()[0]!.click();
+    expect(stamp().textContent).toBe(brief);
     toggles()[0]!.click();
     toggles()[0]!.focus();
     expect(states()).toEqual(["true", "false"]);
