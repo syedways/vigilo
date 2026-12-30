@@ -8,6 +8,14 @@ Use `vigilo integration check` to validate saved evidence offline. To
 install or run a program, see [Custom scripts](/monitor/scripts/).
 The examples below use paths relative to your working directory.
 
+Start with one [exit-status check](#check-a-script-by-exit-status).
+You can [declare the same check in TOML or Nix](/monitor/scripts/#compare-toml-and-nix).
+Use [structured results](#return-structured-results) for measurements or
+multiple outputs. Scheduled reporting sends one outcome for the whole
+check. Any unavailable output makes the result unavailable. Otherwise,
+one unhealthy output makes it unhealthy. Keep independent alerts on
+separate checks.
+
 ## Check a script by exit status
 
 To check that the backup index is nonempty, use a Bash script and a
