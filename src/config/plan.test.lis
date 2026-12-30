@@ -34,3 +34,51 @@ depends_on = ['local-disk', 'local-backup']"
   assert reflect.DeepEqual(plan.checks, settings.checks)
   Ok(())
 }
+
+#[test]
+fn plan_export_keeps_explicit_empty_dependencies_and_omits_local_settings() -> Result<(), error> {
+  let contents = "[jobs.backup]
+unit = 'private.service'
+interval = '2h'
+success_within = '3h'
+depends_on = []
+reminder_interval = '0'"
+  let assert Config.Local(plan) = parse(contents.bytes())?
+  let expected = "[server]
+[server.checks]
+[server.checks.local-backup]
+depends_on = []
+interval = '2h'
+kind = 'reported'
+reminder_interval = '0'
+source = 'local'
+success_within = '3h'
+"
+  let exported = export_plan(plan)? as string
+  assert exported == expected
+  Ok(())
+}
+
+#[test]
+fn local_policy_rejects_explicit_empty_or_zero_values() {
+  let job = "[jobs.backup]
+unit = 'backup.service'
+interval = '2h'
+success_within = '3h'"
+  for field in ["report_within = ''", "recovery_threshold = 0", "group = ''"] {
+    assert parse(f"{job}\n{field}".bytes()).is_err()
+  }
+}
+
+#[test]
+fn duplicate_local_ids_take_precedence_over_missing_job_deadlines() {
+  let contents = "[jobs.backup]
+unit = 'backup.service'
+interval = '2h'
+
+[checks.disk]
+id = 'local-backup'
+file = '/data'"
+  let assert Err(err) = parse(contents.bytes())
+  assert err.Error() == "duplicate check ID local-backup"
+}
