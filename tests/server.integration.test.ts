@@ -363,18 +363,34 @@ describe("Server integration", () => {
     expect(stdout).not.toMatch(readinessLine);
   }, testTimeoutMs);
 
-  it("enforces the configured HTTP timeout", async () => {
+  it("shares the HTTP timeout across redirects and recovers on the next probe", async () => {
     await using fixture = await temporaryDirectory();
+    let canceled = false;
     using target = localReceiver(async (req) => {
-      await delayResponse(req, 200);
+      if (canceled) return new Response(null, { status: 204 });
+      // Each response fits the timeout alone, but the pair exceeds it.
+      if (new URL(req.url).pathname === "/") {
+        await delayResponse(req, 300);
+        return Response.redirect(new URL("/slow", req.url).href);
+      }
+      await delayResponse(req, 500);
+      canceled = req.signal.aborted;
       return new Response("late");
     });
     const config = await writeConfig(fixture.path, {
       auth: "none", storage: { path: join(fixture.path, "probes.db") },
-      checks: { slow: { url: target.url.href, interval: "1h", timeout: "40ms" } },
+      max_concurrent_probes: 1,
+      checks: { slow: { url: target.url.href, follow_redirects: true, interval: "2s", timeout: "600ms" } },
     });
     await checkServer(config, async (address) => {
-      expect(await latest(address, "slow")).toMatchObject({ outcome: "down", reason: "timeout", status_code: null });
+      const read = readFrom(address);
+      const [second, first] = await waitFor(async () => {
+        const { samples }: HistoryPage = await read("/checks/slow/history");
+        return samples.length >= 2 ? samples.slice(-2) : undefined;
+      }, "first two HTTP probes", 5_000);
+      expect(first).toMatchObject({ outcome: "down", reason: "timeout", status_code: null });
+      expect(canceled).toBe(true);
+      expect(second).toMatchObject({ outcome: "up", reason: null, status_code: 204 });
     });
   }, testTimeoutMs);
 
