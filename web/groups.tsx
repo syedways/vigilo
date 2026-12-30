@@ -259,13 +259,20 @@ export function groupRenderer(
     );
   }
 
-  function updateTrend(id: string) {
-    const row = rows.get(id);
-    if (row) {
-      const restore = rememberSelection(row.element);
-      draw(row);
-      restore?.();
+  function updateTrends(host: Element, ids: ReadonlySet<string>) {
+    // read selection once before any row writes force layout. resolve the
+    // selected row by owner from its enclosing inventory.
+    const pending: Row[] = [];
+    for (const id of ids) {
+      const row = rows.get(id);
+      if (row) pending.push(row);
     }
+    const selection = host.ownerDocument.getSelection();
+    const selected = selection && !selection.isCollapsed && selection.getRangeAt(0).commonAncestorContainer;
+    const restore =
+      selected && pending.some((row) => row.element.contains(selected)) ? rememberSelection(host) : undefined;
+    for (const row of pending) draw(row);
+    restore?.();
   }
 
   function renderGroups(
@@ -465,5 +472,5 @@ export function groupRenderer(
     arrange(host, content);
     tables = nextTables;
   }
-  return { renderGroups, updateTrend };
+  return { renderGroups, updateTrends };
 }

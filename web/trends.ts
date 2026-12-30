@@ -33,13 +33,44 @@ type Context = { loader: Loader; beforeCommit: BeforeCommit; known: Bindings };
 
 // A delayed report or retention can change history without moving the latest
 // observation. Refresh visible windows independently, keeping older work first.
-export function recentResults(host: Element, state: Inventory, render: () => void, update: (id: string) => void) {
+export function recentResults(
+  host: Element,
+  state: Inventory,
+  render: () => void,
+  update: (ids: ReadonlySet<string>) => void,
+) {
   let limit = 0;
   let context: Context | undefined;
   let poll = 0;
   const cache = new Map<string, { poll: number; value: Trend | null }>();
   // Updating a Map entry in place keeps the active reads at the head of the FIFO.
   const queue = new Map<string, AbortController | undefined>();
+
+  // batch completed reads until the queue drains or the next frame, whichever comes first.
+  const changed = new Set<string>();
+  let paint: AbortController | undefined;
+
+  function flush() {
+    paint?.abort();
+    paint = undefined;
+    update(changed);
+    changed.clear();
+  }
+
+  function schedule(id: string, beforeCommit: BeforeCommit) {
+    changed.add(id);
+    if (!queue.size) return flush();
+    if (paint) return;
+    paint = new AbortController();
+    const { signal } = paint;
+    async function commit() {
+      // a new press can begin between the response and the frame.
+      await beforeCommit(signal);
+      if (!signal.aborted) flush();
+    }
+    const frame = window.requestAnimationFrame(() => void commit());
+    signal.onabort = () => window.cancelAnimationFrame(frame);
+  }
 
   function read({ id }: CheckInfo): Trend | null | undefined {
     const selected = state.selection;
@@ -69,7 +100,7 @@ export function recentResults(host: Element, state: Inventory, render: () => voi
     queue.delete(id);
     // Keep late evidence visible while queuing a current read behind the other rows.
     cache.set(id, { poll: started, value });
-    update(id);
+    schedule(id, beforeCommit);
     if (started !== poll) queue.set(id, undefined);
     drain();
   }
@@ -91,7 +122,12 @@ export function recentResults(host: Element, state: Inventory, render: () => voi
       const id = row.dataset.checkId!;
       if (id !== state.selection?.id && !row.closest("details:not([open])")) visible.add(id);
     }
-    for (const id of cache.keys()) if (!visible.has(id)) cache.delete(id);
+    for (const id of cache.keys()) {
+      if (!visible.has(id)) {
+        cache.delete(id);
+        changed.delete(id);
+      }
+    }
     for (const id of visible) if (cache.get(id)?.poll !== poll && !queue.has(id)) queue.set(id, undefined);
     for (const [id, request] of queue) {
       if (!visible.has(id)) {
@@ -103,6 +139,9 @@ export function recentResults(host: Element, state: Inventory, render: () => voi
   }
 
   function cancel() {
+    paint?.abort();
+    paint = undefined;
+    changed.clear();
     for (const request of queue.values()) request?.abort();
     queue.clear();
   }
