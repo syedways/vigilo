@@ -31,6 +31,7 @@ pub struct Job {
 
 struct JobEvaluation {
   embed Job,
+  exec: WriteSQL,
   now: int64,
   silenced_by: Option<string>,
   dependency: fn() -> Result<Option<string>, error>,
@@ -566,9 +567,30 @@ fn prune_local_runs(
   Ok(!expired.is_empty())
 }
 
+type WriteSQL = fn(string, VarArgs<Unknown>) -> Result<sql.Result, error>
+
+// prepare only statements reached by the batch. commit or rollback closes them.
+fn transaction_writer(
+  tx: mut Ref<sql.Tx>,
+  ctx: context.Context,
+  batch: bool,
+) -> WriteSQL {
+  if !batch { return |query, args| tx.ExecContext(ctx, query, args...) }
+  let mut statements = Map.new<string, mut Ref<sql.Stmt>>()
+  |query, args| {
+    if let Some(stmt) = statements.get(query) {
+      return stmt.ExecContext(ctx, args...)
+    }
+    let mut stmt = tx.PrepareContext(ctx, query)?
+    statements[query] = stmt
+    stmt.ExecContext(ctx, args...)
+  }
+}
+
 fn new_run(
   tx: mut Ref<sql.Tx>,
   ctx: context.Context,
+  exec: WriteSQL,
   result: agent.Report,
   now: int64,
 ) -> Result<Option<string>, error> {
@@ -584,8 +606,7 @@ fn new_run(
   } else {
     None
   }
-  let insert = || tx.ExecContext(
-    ctx,
+  let insert = || exec(
     "INSERT INTO reporting_runs(check_name,run_id,digest,failed_at_ms,local_at_ms) VALUES(?,?,?,?,?)
      ON CONFLICT(check_name,run_id) DO NOTHING",
     result.check,
@@ -623,13 +644,11 @@ fn new_run(
 
 // only eligible successes can become the fallback when a later request breaks a tie.
 fn record_success(
-  tx: mut Ref<sql.Tx>,
-  ctx: context.Context,
+  exec: WriteSQL,
   result: agent.Report,
   credited: bool,
 ) -> Result<bool, error> {
-  let updated = tx.ExecContext(
-    ctx,
+  let updated = exec(
     "UPDATE reporting_runs SET succeeded_at_ms=?, credited=? WHERE check_name=? AND run_id=?
      AND NOT EXISTS(SELECT 1 FROM reporting_runs WHERE check_name=? AND failed_at_ms=?)",
     result.observed_at_ms,
@@ -755,9 +774,14 @@ pub fn process_jobs(
   defer tx.Rollback()
   let cutoff = retention_cutoff(now)
   let _ = prune_local_runs(tx, ctx, now, None)?
+  let exec = transaction_writer(
+    tx,
+    ctx,
+    batches.length() > 1 || batches[0].results.length() > 1,
+  )
   let mut wake = false
   for batch in batches {
-    let enqueued = process_job(tx, ctx, batch, now)?
+    let enqueued = process_job(tx, ctx, exec, batch, now)?
     if enqueued { wake = true }
   }
   commit_history_at(tx, ctx, cutoff)?
@@ -774,6 +798,7 @@ enum JobEvidence {
 fn process_job(
   tx: mut Ref<sql.Tx>,
   ctx: context.Context,
+  exec: WriteSQL,
   job: Job,
   received: int64,
 ) -> Result<bool, error> {
@@ -794,7 +819,7 @@ fn process_job(
   let cutoff = retention_cutoff(retention)
   for result in results {
     if local && result.observed_at_ms < cutoff { continue }
-    if let Some(encoded) = new_run(tx, ctx, result, retention)? {
+    if let Some(encoded) = new_run(tx, ctx, exec, result, retention)? {
       if result.data.verdict() == agent.Verdict.Failure && state.last_success_at_ms.map_or(
         false,
         |at| at >= result.observed_at_ms,
@@ -820,6 +845,7 @@ fn process_job(
   }
   let evaluation = JobEvaluation {
     Job: job,
+    exec,
     now,
     silenced_by: (job.silence)(now),
     dependency,
@@ -879,7 +905,7 @@ fn process_job(
       ))
       let freshness = candidate.freshness(job.deadlines, now)
       let credited = advances && !freshness.missing && !freshness.stale
-      let eligible = record_success(tx, ctx, result, credited)?
+      let eligible = record_success(exec, result, credited)?
       if !eligible { continue }
       state = candidate
       if !advances { continue }
@@ -924,7 +950,7 @@ fn process_job(
     decision.incident,
   )?
   let next = decision.freshness.next(now, reminder)
-  save_job(tx, ctx, job.id, decision.state, latest, next)?
+  save_job(exec, job.id, decision.state, latest, next)?
   Ok(reminded || decision.wake || prior.map_or(false, |before| before.wake))
 }
 
@@ -1036,7 +1062,7 @@ fn evaluate_deadlines(
       silenced_by: job.silenced_by,
       probe_valid_until_ms: None,
     }
-    let write = IncidentWrite { obs: &obs, suppressed_by }
+    let write = IncidentWrite { obs: &obs, suppressed_by, exec: job.exec }
     let outcome = write.apply(tx, ctx, current)?
     current = outcome.next_state
     revised = false
@@ -1059,7 +1085,7 @@ fn evaluate_deadlines(
       silenced_by: job.silenced_by,
       probe_valid_until_ms: None,
     }
-    let write = IncidentWrite { obs: &obs, suppressed_by }
+    let write = IncidentWrite { obs: &obs, suppressed_by, exec: job.exec }
     let outcome = write.apply(tx, ctx, current)?
     current = outcome.next_state
     wake = wake || outcome.enqueued_work
@@ -1068,7 +1094,7 @@ fn evaluate_deadlines(
     if measurement.is_none() {
       current.last_success_at_ms = state.last_success_at_ms
     }
-    upsert_state_in_tx(tx, ctx, current)?
+    upsert_state_in_tx(job.exec, current)?
     if let IncidentPhase.Firing { incident_id, .. } = current.phase {
       let _ = tx.ExecContext(
         ctx,
@@ -1083,15 +1109,13 @@ fn evaluate_deadlines(
 }
 
 fn save_job(
-  tx: mut Ref<sql.Tx>,
-  ctx: context.Context,
+  exec: WriteSQL,
   id: string,
   state: JobState,
   latest: Option<string>,
   next: Option<int64>,
 ) -> Result<(), error> {
-  let _ = tx.ExecContext(
-    ctx,
+  let _ = exec(
     "UPDATE check_registrations SET processed_at_ms=?, received_at_ms=?, last_success_at_ms=?, latest=COALESCE(?,latest),
      pending_before_success=?, missing=?, stale=?, deadline_at_ms=?, deadline_reason=?, ignore_through_ms=?, next_due_ms=? WHERE check_name=?",
     state.processed_at_ms,
