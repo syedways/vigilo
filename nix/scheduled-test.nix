@@ -41,6 +41,21 @@ let
       };
     };
   };
+  offline = mkPlan {
+    sources.machine = {
+      serverUrl = "http://127.0.0.1:8080";
+      tokenFile = "/run/unit-report-token";
+      checks.portable = {
+        command = [ "/bin/probe" ];
+        runtimeInputs = [ (pkgs.writeShellScriptBin "probe" (builtins.readFile ./isolation/offline.sh)) ];
+        interval = "15s";
+        # keep both unsampled checks current through the emulated timer cycles
+        reportWithin = "15m";
+        failureThreshold = 2;
+        readOnlyPaths = [ index ];
+      };
+    };
+  };
   standalone = builtins.fromTOML ''
     [checks.standalone]
     command = ["/bin/test", "-s", "${index}"]
@@ -64,6 +79,12 @@ in
       RandomizedDelaySec = lib.mkForce "0";
       AccuracySec = lib.mkForce "1ms";
     };
+    # compare both server projections before the first offline observation
+    systemd.timers.vigilo-check-portable.wantedBy = lib.mkForce [ ];
+    environment.systemPackages = [
+      pkgs.python3
+      pkgs.util-linux
+    ];
     systemd.tmpfiles.rules = [
       "d /data 0700 root root -"
       "d /data/backup 0700 root root -"
@@ -71,11 +92,13 @@ in
       ''f ${status} 0600 root root - {"ready":true}''
       "f /data/other 0644 root root - private"
       "f /run/test-admin 0600 root root - test-admin-password"
+      "f /run/unit-report-token 0600 root root - ${lib.strings.replicate 32 "cd"}"
       "f ${tokenFile} 0600 root root - ${lib.strings.replicate 32 "ab"}"
     ];
     services.vigilo = {
       checks = {
         ready = plan.scripts.nas.ready;
+        portable = offline.scripts.machine.portable;
         blocked = {
           script = "true";
           report = {
@@ -110,12 +133,13 @@ in
         retryInterval = "1h";
       };
       reporters.nas = plan.reporters.nas;
+      reporters.machine = offline.reporters.machine;
       server = {
         enable = true;
         admin.passwordFile = "/run/test-admin";
         settings.admin.username = "admin";
-        inherit (plan) sources;
-        settings.checks = plan.checks;
+        sources = plan.sources // offline.sources;
+        settings.checks = plan.checks // offline.checks;
       };
     };
   };
@@ -223,5 +247,10 @@ in
     journal = machine.succeed(f"journalctl -b -u {unit}.service -o cat")
     assert '"status":"unavailable"' in journal
     assert "private-output" not in journal and "private-error" not in journal
+    machine.succeed(
+        "python -u ${./isolation/offline.py} ${lib.getExe vigilo} ${./isolation/offline.toml} "
+        "${pkgs.writeText "checks.json" (builtins.toJSON offline.checks)}",
+        timeout=timedelta(seconds=150),
+    )
   '';
 }

@@ -16,6 +16,9 @@ let
       ++ lib.optionals admission [
         ./installed.py
         ./units.py
+        ./offline.py
+        ./offline.sh
+        ./offline.toml
       ]
     );
   };

@@ -1,9 +1,9 @@
 // @vitest-environment happy-dom
-import { describe, expect, it } from "bun:test";
+import { describe, expect, it, spyOn } from "bun:test";
 import type { CheckDetail, CheckInfo, Sample } from "../../web/model";
 import { localTime } from "../../web/time";
 import {
-  clickAndWait, createDomHarness, emptyIncidents, forbidden, get, jsonResponse, nextTurn, overviewPath, readinessPath, policy, reportedPolicy,
+  clickAndWait, createDomHarness, emptyIncidents, forbidden, get, jsonResponse, nextFrame, nextTurn, overviewPath, readinessPath, policy, reportedPolicy,
   sampleDefaults, server, statusPath,
 } from "./fixtures";
 
@@ -231,6 +231,7 @@ describe("Dashboard result windows", () => {
     loads[0]!.resolve(result([fail, pass]));
     await nextTurn();
     expect(loads[3]!.path).toBe("/api/v1/checks/d/history?limit=15");
+    await nextFrame();
     const rate = () => ui.get('[data-check-id="a"] .pass-rate').textContent;
     expect(rate()).toContain("Previous");
     expect(ui.get('[data-check-id="a"] .recent svg').getAttribute("aria-label")).toBe("Previous · 1 of 2 passed");
@@ -240,6 +241,7 @@ describe("Dashboard result windows", () => {
     expect(loads[4]!.path).toBe(loads[0]!.path);
     loads[4]!.resolve(result([checks[0]!.latest, fail, pass, { ...pass, checked_at_ms: 99_999 }]));
     await nextTurn();
+    await nextFrame();
     expect(rate()).toBe("50%");
     expect(ui.main.querySelector(".spark")).not.toBeNull();
     await ui.refresh();
@@ -294,6 +296,47 @@ describe("Dashboard result windows", () => {
     choose(0);
     expect(ui.main.querySelector(".recent")).toBeNull();
     expect(ui.get('td[data-label="HTTP status"]').textContent).toBe("503");
+  });
+
+  it.each(["release", "pause", "denied", "window"])("protects a queued trend frame through %s", async end => {
+    const slow = Promise.withResolvers<Response>();
+    const rows = ["a", "b", "slow"].map(id => ({ ...check, id }));
+    using ui = await inventoryPage(rows, path => path.includes("/slow/") ? slow.promise : result([pass]));
+    const queued = Promise.withResolvers<FrameRequestCallback>();
+    using frame = spyOn(window, "requestAnimationFrame").mockImplementationOnce(callback => {
+      queued.resolve(callback);
+      return 42;
+    });
+    choose(15);
+    const paint = await queued.promise;
+    await nextTurn();
+    expect(frame).toHaveBeenCalledTimes(1);
+    expect(ui.main.querySelector(".pass-rate")).toBeNull();
+    const link = ui.get("tr[data-check-id] a");
+    const duration = () => ui.get('[data-check-id="a"] [data-field="duration"]');
+    const before = duration();
+    const selection = ui.selectText(before, 0, 2);
+    link.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
+    paint(0);
+    await nextTurn();
+    expect(ui.main.querySelector(".pass-rate")).toBeNull();
+    if (end === "denied") {
+      slow.resolve(forbidden());
+      await nextTurn();
+      expect(ui.main.textContent).toBe("");
+    } else if (end === "pause") get("button", ui.live).click();
+    else if (end === "window") choose(0);
+    window.dispatchEvent(new Event("blur"));
+    await nextTurn();
+    expect(Array.from(ui.main.querySelectorAll(".pass-rate"), cell => cell.textContent))
+      .toEqual(end === "release" ? ["100%", "100%"] : []);
+    if (end === "release") {
+      expect(duration()).not.toBe(before);
+      expect(selection.toString()).toBe("42");
+      expect(selection.anchorNode).toBe(duration().firstChild);
+    }
+    slow.resolve(result([fail]));
+    await nextTurn();
   });
 
   it.each(["release", "hidden", "denied"])("holds trend updates during a press until %s", async end => {
