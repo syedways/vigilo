@@ -73,24 +73,23 @@ fn invalid_results() {
 
 #[test]
 fn batch_fields_belong_to_one_result() -> Result<(), error> {
-  let identity = "\"source\":\"storage\",\"check\":\"marker\",\"run_id\":\"run-1\",\"observed_at_ms\":100"
-  let file = f"{identity},\"collector\":\"file\",\"outcome\":\"healthy\",\"reason\":\"present\""
-  let reading = f"{{\"evidence\":{{\"stage\":\"file\",\"modified_at_ms\":0}},{file}}}"
-  let next = strings.Replace(identity, "run-1", "run-2", 1)
-  let job = f"{{{next},\"outcome\":\"success\"}}"
-  let batch = f"[{reading},{SAMPLE},{job}]"
-  let assert [first, second, third] = decode_results(batch.bytes())?
-  assert first.data.collector() == "file"
-  let full = json.Marshal(second)?
+  let identity = |run: int| f"\"source\":\"storage\",\"check\":\"marker\",\"run_id\":\"run-{run}\",\"observed_at_ms\":100"
+  let file = |run: int| f"{identity(run)},\"collector\":\"file\",\"outcome\":\"healthy\",\"reason\":\"present\""
+  let reading = |run: int, ms: int| f"{{\"evidence\":{{\"stage\":\"file\",\"modified_at_ms\":{ms}}},{file(run)}}}"
+  let job = f"{{{identity(3)},\"outcome\":\"success\"}}"
+  let batch = f"[{reading(1, 0)},{reading(2, 9)},{SAMPLE},{job}]"
+  let assert [first, next, full_job, bare_job] = decode_results(batch.bytes())?
+  let assert ReportData.File { modified_at_ms: Some(0), .. } = first.data
+  let assert ReportData.File { modified_at_ms: Some(9), .. } = next.data
+  let full = json.Marshal(full_job)?
   assert full as string == SAMPLE
-  let bare = json.Marshal(third)?
+  let bare = json.Marshal(bare_job)?
   assert bare as string == job
 
-  let missing = strings.Replace(file, "run-1", "run-2", 1)
-  assert decode_results(f"[{reading},{{{missing}}}]".bytes()).is_err()
-  let assert Err(err) = decode_results(
-    f"[{reading},{SAMPLE},{reading}]".bytes(),
-  )
+  let missing = f"[{reading(1, 0)},{{{file(2)}}}]"
+  assert decode_results(missing.bytes()).is_err()
+  let duplicate = f"[{reading(1, 0)},{SAMPLE},{reading(1, 9)}]"
+  let assert Err(err) = decode_results(duplicate.bytes())
   assert err.Error() == "duplicate result in batch"
   Ok(())
 }
