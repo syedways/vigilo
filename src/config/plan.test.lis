@@ -1,0 +1,36 @@
+import "go:reflect"
+import "go:strings"
+
+#[test]
+fn local_checks_match_the_exported_server_policy() -> Result<(), error> {
+  let contents = "[jobs.backup]
+unit = 'backup.service'
+interval = '6h'
+success_within = '12h'
+name = 'Nightly'
+recovery_threshold = 3
+
+[checks.disk]
+file = '/private/data'
+group = 'Storage'
+failure_threshold = 2
+
+[checks.verify]
+command = ['/private/check']
+interval = '4m'
+report_within = '15m'
+link = 'https://example.org/status'
+reminder_interval = '1h'
+depends_on = ['local-disk', 'local-backup']"
+  let assert Config.Local(plan) = parse(contents.bytes())?
+  let exported = export_plan(plan)? as string
+  let registered = strings.Replace(
+    exported,
+    "[server]",
+    "[server]\nauth = 'none'\nsources.local.token_file = '/run/absent'",
+    1,
+  )
+  let assert Config.Server(settings) = parse(registered.bytes())?
+  assert reflect.DeepEqual(plan.checks, settings.checks)
+  Ok(())
+}
