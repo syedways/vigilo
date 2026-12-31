@@ -22,7 +22,7 @@ fn queue_reuses_one_connection_and_closes_it_on_return() -> Result<(), error> {
     storage.enqueue(db, "first")?
     storage.enqueue(db, "second")
   }
-  let queue_state = |path: string, started: int64| -> Result<(int, int), error> {
+  let queue_state = |path: string, earliest_retry: int64| -> Result<(int, int), error> {
     let mut db = storage.existing_queue(path, "nas")?
     defer db.Close()
     let mut queued = 0
@@ -30,10 +30,10 @@ fn queue_reuses_one_connection_and_closes_it_on_return() -> Result<(), error> {
     db
       .QueryRow(
         "SELECT COUNT(*), COUNT(*) FILTER (
-          WHERE payload = 'second' AND failures = 1 AND retry_at > ?
+          WHERE payload = 'second' AND failures = 1 AND retry_at >= ?
           AND lease_until = 0 AND rejected = 0
         ) FROM batches",
-        started,
+        earliest_retry,
       )
       .Scan(&queued, &retrying)?
     Ok((queued, retrying))
@@ -93,9 +93,9 @@ fn queue_reuses_one_connection_and_closes_it_on_return() -> Result<(), error> {
     seed(path)?
     replies.send(http.StatusNoContent)
     replies.send(last)
-    let started = time.Now().UnixMilli()
+    let earliest_retry = time.Now().Add(5 * time.Second).UnixMilli()
     let result = daemon.run("vigilo", args(path))
-    let (queued, retrying) = queue_state(path, started)?
+    let (queued, retrying) = queue_state(path, earliest_retry)?
     if last == http.StatusNoContent {
       let assert Ok(None) = result
       assert queued == 0
