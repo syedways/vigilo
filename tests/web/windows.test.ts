@@ -54,7 +54,7 @@ async function inventoryPage(
   if (page === "overview") {
     if (!readiness) ui.get("[data-vigilo-monitor]").remove();
   } else ui.root.insertAdjacentHTML("afterbegin", `
-    <div class="page-title" data-page="Checks"><div class="crumb" hidden><a>Checks</a></div><h1>Checks</h1><p></p></div>`);
+    <div class="page-title" data-page="Checks"><div class="crumb" hidden><a>Checks</a></div><h1>Checks</h1></div>`);
   if (initial && selected) {
     const panel = ui.get("[data-check-settings]");
     panel.dataset.checkSettings = selected.id;
@@ -98,6 +98,7 @@ describe("Dashboard result windows", () => {
     using ui = await inventoryPage([check], () => result(samples), { selected: detail, query: "api" });
     expect(ui.get("h1").textContent).toBe("Public <API>");
     expect(document.querySelector("h1 api")).toBeNull();
+    expect(ui.get(".detail-badges .detail-id").textContent).toBe("api");
     expect(ui.get(".crumb a").getAttribute("href")).toBe("/checks?q=api");
     expect(ui.get('[data-focus="incidents"]').getAttribute("href")).toBe("/incidents?check=api");
     ui.paths.length = 0;

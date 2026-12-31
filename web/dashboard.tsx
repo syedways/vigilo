@@ -2,7 +2,6 @@
 /** @jsx h */
 import { rowToggle } from "./controls";
 import { rememberView } from "./selection";
-import { countLabel, pageTitle } from "./shell";
 import { localizeTimes, relative, time } from "./time";
 import { type Incident, OVERVIEW_INCIDENT_LIMIT, isIncidents, incidentTitle, overviewSources } from "./incident";
 import { inventory } from "./inventory";
@@ -170,7 +169,7 @@ export function initDashboard(doc: Document = document, fetchFn: FetchPage = fet
     <a href="/resources" hidden>
       <span>Resource gaps</span>
       {gaps}
-      <span>Checks without fresh readings</span>
+      <span>Without fresh readings</span>
     </a>
   );
   function updateResources(summary?: ResourceSummary) {
@@ -271,11 +270,6 @@ export function initDashboard(doc: Document = document, fetchFn: FetchPage = fet
     const { healthy, pending, stale, skipped, failed } = checkCounts(checks);
     // A stale check can also have failed or skipped its last run.
     const attention = checks.length - healthy - pending;
-    const total = countLabel(checks.length, "check");
-    const summary = attention
-      ? attention + " of " + total + (attention === 1 ? " needs" : " need") + " attention"
-      : total;
-    pageTitle(doc, summary + " · " + countLabel(agents.length, "agent"));
     const checksCard = checkCount.parentElement!;
     const metrics = checksCard.parentElement!;
     const empty = !checks.length && !agents.length && !incidents.length && resources.hasAttribute("hidden");
@@ -286,9 +280,13 @@ export function initDashboard(doc: Document = document, fetchFn: FetchPage = fet
     health.hidden = !checks.length;
     health.max = checks.length || 1;
     health.value = healthy;
-    const issueText = [failed && failed + " failed", stale && stale + " stale", skipped && skipped + " skipped"]
-      .filter(Boolean)
-      .join(", ");
+    const reasons = [failed && failed + " failed", stale && stale + " stale", skipped && skipped + " skipped"].filter(
+      Boolean,
+    );
+    const issueText =
+      reasons.length > 1
+        ? attention + (attention === 1 ? " needs" : " need") + " attention (" + reasons.join(", ") + ")"
+        : reasons.join("");
     if ((doc.activeElement === issues && !issueText) || (doc.activeElement === pendingLink && !pending))
       focusInventory();
     issues.toggleAttribute("hidden", !issueText);

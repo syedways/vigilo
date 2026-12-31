@@ -64,7 +64,6 @@ const PAGE = "<!doctype html>
   <div class='page-title wrap' data-page='{{.Title}}'>
     <div class='crumb' hidden><a>{{.Title}}</a> / Details</div>
     <h1>{{.Title}}</h1>
-    <p>{{if eq .Title \"Overview\"}}Server overview{{else if eq .Title \"Checks\"}}Network probes and reported checks{{else if eq .Title \"Incidents\"}}Incident history and actions{{else if eq .Title \"Sources\"}}Reported checks and delivery deadlines{{else if eq .Title \"Resources\"}}CPU, memory and storage usage{{else}}Reporting agents and last contact{{end}}</p>
   </div>
 </header>
 <div class='sr-only' aria-live='polite' data-vigilo-announce></div>

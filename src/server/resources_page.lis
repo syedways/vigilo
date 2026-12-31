@@ -17,12 +17,16 @@ const RESOURCES_CONTENT = "{{define \"content\"}}
     </div>
     <p><a data-focus='resource-check' href='/checks?check={{.Selected}}'>Check diagnostics</a> · <a data-focus='resource-sources' href='/sources?q={{.Source}}'>View source</a></p>
     <p>Window {{.Window}} · through {{template \"stamp\" .Captured}}</p>
-    <p><a data-focus='window:1h' href='/resources?resource={{.Selected}}&amp;window=1h'>1 hour</a> · <a data-focus='window:24h' href='/resources?resource={{.Selected}}&amp;window=24h'>24 hours</a> · <a data-focus='window:7d' href='/resources?resource={{.Selected}}&amp;window=7d'>7 days</a></p>
+    <p>
+      <a data-focus='window:1h' href='/resources?resource={{.Selected}}{{if .Metric}}&amp;metric={{.Metric}}{{end}}&amp;window=1h'>1 hour</a> ·
+      <a data-focus='window:24h' href='/resources?resource={{.Selected}}{{if .Metric}}&amp;metric={{.Metric}}{{end}}&amp;window=24h'>24 hours</a> ·
+      <a data-focus='window:7d' href='/resources?resource={{.Selected}}{{if .Metric}}&amp;metric={{.Metric}}{{end}}&amp;window=7d'>7 days</a>
+    </p>
     {{if .Series}}
     <div class='table-scroll' data-focus='resource-history' tabindex='0'>
       <table>
-        <thead><tr><th scope='col'>Measurement</th><th scope='col'>Unit</th><th scope='col'>Minimum</th><th scope='col'>Mean</th><th scope='col'>Maximum</th><th scope='col'>Readings</th></tr></thead>
-        <tbody>{{range .Series}}<tr><th scope='row'>{{.Metric}}</th><td>{{.Unit}}</td><td>{{.Minimum}}</td><td>{{.Mean}}</td><td>{{.Maximum}}</td><td>{{.Count}} / {{$.Buckets}}</td></tr>{{end}}</tbody>
+        <thead><tr><th scope='col'>Measurement</th><th scope='col'>Minimum</th><th scope='col'>Mean</th><th scope='col'>Maximum</th><th scope='col'>Readings</th></tr></thead>
+        <tbody>{{range .Series}}<tr><th scope='row'>{{.Label}}</th><td>{{.Minimum}}</td><td>{{.Mean}}</td><td>{{.Maximum}}</td><td>{{.Count}} / {{$.Buckets}}</td></tr>{{end}}</tbody>
       </table>
     </div>
     <p>Each bucket contributes its last reading. Gaps are excluded.</p>
@@ -34,18 +38,17 @@ const RESOURCES_CONTENT = "{{define \"content\"}}
     {{$grouped := gt (len .Groups) 1}}
     {{range .Groups}}
     {{if $grouped}}
-    <details data-owner='source:{{.Source}}'{{if .Issues}} open{{end}}>
-      <summary data-focus='source:{{.Source}}' id='source:{{.Source}}'>
-        <strong>{{.Source}}</strong> · {{len .Rows}} resource{{if ne (len .Rows) 1}}s{{end}}{{if .Issues}}<span class='resource-warning'> · {{.Issues}} issue{{if ne .Issues 1}}s{{end}}</span>{{end}}{{if .WithoutCounters}} · {{.WithoutCounters}} without counters{{end}}
+    <details data-owner='source:{{.Source}}'{{if .Issues}} open data-open{{end}}>
+      <summary data-focus='source:{{.Source}}'>
+        <strong id='source:{{.Source}}'>{{.Source}}</strong> · {{len .Rows}} resource{{if ne (len .Rows) 1}}s{{end}}{{if .Issues}}<span class='resource-warning'> · {{.Issues}} issue{{if ne .Issues 1}}s{{end}}</span>{{end}}{{if .WithoutCounters}} · {{.WithoutCounters}} without counters{{end}}
       </summary>
     {{end}}
     <table{{if $grouped}} aria-labelledby='source:{{.Source}}'{{end}}>
-      <thead><tr><th scope='col'>Resource</th>{{if not $grouped}}<th scope='col' data-label='Source'>Source</th>{{end}}<th scope='col'>Observed</th><th scope='col'>Readings</th></tr></thead>
+      <thead><tr><th scope='col'>Resource</th><th scope='col' data-label='Observed'>Observed</th><th scope='col'>Readings</th></tr></thead>
       <tbody>{{range .Rows}}
-        <tr data-owner='resource:{{.Id}}'>
-          <th scope='row'><a data-focus='open:{{.Id}}' href='/resources?resource={{.Id}}'>{{.Name}}</a><small>{{.Scope}}{{if .Guest}} · {{.Guest}}{{end}}{{if ne .Name .Id}} · {{.Id}}{{end}}</small>
-          {{range .Services}}<div><a data-focus='row-service:{{.}}' href='/checks?check={{.}}'>{{.}}</a></div>{{end}}</th>
-          {{if not $grouped}}<td data-label='Source'>{{.Source}}</td>{{end}}
+        <tr data-owner='resource:{{.Id}}'{{if or .Warning (and .Status (ne .Status \"No counters\"))}} data-issue{{end}}>
+          <th scope='row'><a data-focus='open:{{.Id}}' href='/resources?resource={{.Id}}{{if and $.Window (ne $.Window \"24h\")}}&amp;window={{$.Window}}{{end}}'>{{.Name}}</a><div><small>{{if not $grouped}}<strong data-label='Source'>{{.Source}}</strong> · {{end}}{{.Scope}}{{if .Guest}} · {{.Guest}}{{end}}{{if ne .Name .Id}} · {{.Id}}{{end}}</small>
+          {{range .Services}}<div><a data-focus='row-service:{{.}}' href='/checks?check={{.}}'>{{.}}</a></div>{{end}}</div></th>
           <td data-label='Observed'>
             {{if .Status}}<span class='pill'{{if ne .Status \"No counters\"}} data-tone='warn'{{end}}>{{.Status}}</span> {{end}}{{if .Observed}}<time datetime='{{.Observed}}'>{{.DisplayTime}} UTC</time>{{end}}
           </td>
@@ -54,7 +57,7 @@ const RESOURCES_CONTENT = "{{define \"content\"}}
             {{if .Readings}}<div class='resource-measures grid gap-3'>
               {{$id := .Id}}{{range .Readings}}
                 <div data-field='{{.Metric}}' title='{{.Exact}}'>
-                  <a data-focus='reading:{{$id}}:{{.Metric}}' href='/resources?resource={{$id}}&amp;metric={{.Metric}}'>
+                  <a data-focus='reading:{{$id}}:{{.Metric}}' href='/resources?resource={{$id}}&amp;metric={{.Metric}}{{if and $.Window (ne $.Window \"24h\")}}&amp;window={{$.Window}}{{end}}'>
                     <span>{{.Label}}</span><strong>{{.Text}}</strong>{{if .Share}}<small>{{.Share}}</small>{{end}}
                   </a>
                 </div>
@@ -100,14 +103,23 @@ pub struct ResourceGroup {
   pub without_counters: int,
 }
 
+pub struct ResourceRange {
+  pub label: string,
+  pub minimum: string,
+  pub mean: string,
+  pub maximum: string,
+  pub count: int,
+}
+
 pub struct ResourcePage {
   pub title: string,
   pub groups: Slice<ResourceGroup>,
   pub selected: string,
+  pub metric: string,
   pub source: string,
   pub captured: string,
   pub window: string,
-  pub series: Slice<ResourceSeries>,
+  pub series: Slice<ResourceRange>,
   pub buckets: int,
 }
 
@@ -116,7 +128,17 @@ fn resource_amount(value: float64) -> string {
     return strconv.FormatFloat(value, 'g' as byte, 2, 64)
   }
   let number = strconv.FormatFloat(value, 'f' as byte, 2, 64)
-  strings.TrimSuffix(strings.TrimRight(number, "0"), ".")
+  let text = strings.TrimSuffix(strings.TrimRight(number, "0"), ".")
+  if value < 1000.0 { return text }
+  let (whole, fraction, decimal) = strings.Cut(text, ".")
+  let digits = whole.bytes()
+  let mut end = digits.length()
+  let mut suffix = if decimal { f".{fraction}" } else { "" }
+  while end > 3 {
+    suffix = "," + (digits[end - 3..end] as string) + suffix
+    end -= 3
+  }
+  (digits[..end] as string) + suffix
 }
 
 fn resource_value(m: Measurement) -> string {
@@ -142,6 +164,44 @@ fn resource_value(m: Measurement) -> string {
   f"{resource_amount(amount)}{suffix}"
 }
 
+// Match the primary readings in the live inventory. Keep the remaining
+// counters and capacity fields available without scripting.
+fn reading_rank(metric: string) -> int {
+  match metric {
+    "cpu_utilization" |
+    "cpu_cores" |
+    "available_bytes" |
+    "read_bytes_per_second" |
+    "received_bytes_per_second" => 0,
+    "load_1m" |
+    "memory_current_bytes" |
+    "available_inodes" |
+    "write_bytes_per_second" |
+    "transmitted_bytes_per_second" => 1,
+    "memory_available_bytes" | "quota_used_bytes" => 2,
+    "memory_pressure" => 3,
+    _ => 4,
+  }
+}
+
+fn resource_range(series: ResourceSeries) -> ResourceRange {
+  let format = |value: float64| resource_value(
+    Measurement { value, unit: series.unit, .. },
+  )
+  let mean = if series.unit == "boolean" {
+    f"{resource_amount(series.mean * 100.0)}% read-only"
+  } else {
+    format(series.mean)
+  }
+  ResourceRange {
+    label: resource_label(series.metric),
+    minimum: format(series.minimum),
+    mean,
+    maximum: format(series.maximum),
+    count: series.count,
+  }
+}
+
 fn resource_row(info: ResourceInfo) -> ResourceRow {
   let status = if info.observed_at_ms.is_none() {
     "No reading"
@@ -158,13 +218,13 @@ fn resource_row(info: ResourceInfo) -> ResourceRow {
   let capacity = info.measurements.find(
     |m| m.metric == "total_bytes" && m.value > 0.0,
   )
-  let readings = info.measurements.map(|m| {
+  let mut readings = info.measurements.map(|m| {
     let raw = strconv.FormatFloat(m.value, 'f' as byte, -1, 64)
     let unit = strings.ReplaceAll(m.unit, "_", " ")
     let share = match (capacity, m.metric) {
       (Some(total), "available_bytes") => {
         let percent = resource_amount(m.value * 100.0 / total.value)
-        f"{percent}% free"
+        f"{percent}%"
       },
       _ => "",
     }
@@ -176,16 +236,26 @@ fn resource_row(info: ResourceInfo) -> ResourceRow {
       share,
     }
   })
+  slices.SortStableFunc(
+    readings,
+    |a, b| reading_rank(a.metric) - reading_rank(b.metric),
+  )
   let warning = if info.stale && info.warning != "" {
     f"Last report · {info.warning}"
   } else {
     info.warning
   }
+  let bytes = info.scope.bytes()
+  let scope = if bytes.is_empty() {
+    ""
+  } else {
+    strings.ToUpper(bytes[..1] as string) + (bytes[1..] as string)
+  }
   ResourceRow {
     id: info.id,
     name: info.name,
     source: info.source,
-    scope: info.scope,
+    scope,
     guest: info.guest.unwrap_or(""),
     services: info.services,
     status,
@@ -269,13 +339,20 @@ fn resources_page(
     choice,
     list.captured_at_ms,
   )?
+  let requested_metric = params.Get("metric")
+  let rank = |s: ResourceSeries| {
+    if s.metric == requested_metric { -1 } else { reading_rank(s.metric) }
+  }
+  let mut series = data.series.clone()
+  slices.SortStableFunc(series, |a, b| rank(a) - rank(b))
   Ok(
     ResourcePage {
       groups: resource_groups(list),
       source: data.source,
+      metric: requested_metric,
       captured: format_utc_timestamp(list.captured_at_ms),
       window,
-      series: data.series,
+      series: series.map(resource_range),
       buckets: data.observed_at_ms.length(),
       ..page,
     },

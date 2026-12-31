@@ -77,7 +77,7 @@
     @apply @[58rem]:w-42;
   }
   .group [data-label="Type"] {
-    @apply @5xl:w-20;
+    @apply @5xl:w-20 @max-[23rem]:pr-2.5;
   }
   .group [data-label="Status"] {
     @apply @5xl:w-34;

@@ -40,22 +40,21 @@ export function bindTheme(doc: Document, signal: AbortSignal) {
   button.hidden = false;
 }
 
-export function pageTitle(doc: Document, description: string, detail?: { title: string; back: string }) {
+export function pageTitle(doc: Document, detail?: { title: string; back: string }) {
   const band = doc.querySelector<HTMLElement>(".page-title");
   if (!band) return;
   const heading = band.querySelector("h1")!;
-  const sub = band.querySelector("p")!;
   const crumb = band.querySelector<HTMLElement>(".crumb")!;
   const title = detail?.title ?? band.dataset.page!;
-  band.toggleAttribute("data-long", title.length > 36 || description.length > 58);
+  band.toggleAttribute("data-long", title.length > 36);
   if (heading.textContent !== title) {
     heading.textContent = title;
     doc.title = title + " (Vigilo)";
   }
-  if (sub.textContent !== description) sub.textContent = description;
   if (!detail && crumb.contains(doc.activeElement)) doc.querySelector<HTMLElement>("main")?.focus();
   crumb.hidden = !detail;
   const link = crumb.querySelector("a")!;
+  if (link.textContent !== band.dataset.page) link.textContent = band.dataset.page!;
   if (detail) link.href = detail.back;
   else link.removeAttribute("href");
 }

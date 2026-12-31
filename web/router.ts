@@ -1,4 +1,5 @@
 import type { FetchPage } from "./connection";
+import { pageTitle } from "./shell";
 
 export type PageId = "overview" | "checks" | "resources" | "incidents" | "sources" | "agents";
 
@@ -8,26 +9,24 @@ interface Route {
   readonly script: string;
   readonly init: string;
   readonly title: string;
-  readonly subtitle: string;
   readonly styles: readonly string[];
 }
 
 const ROUTES: readonly Route[] = (
   [
-    ["overview", "initDashboard", "Overview", "Server overview", "metrics inventory events"],
-    ["checks", "initChecks", "Checks", "Network probes and reported checks", "inventory charts"],
-    ["resources", "initResources", "Resources", "CPU, memory and storage usage", "resources"],
-    ["incidents", "initIncidents", "Incidents", "Incident history and actions", "events"],
-    ["sources", "initSources", "Sources", "Reported checks and delivery deadlines", "reports"],
-    ["agents", "initAgents", "Agents", "Reporting agents and last contact", "reports"],
+    ["overview", "initDashboard", "Overview", "metrics inventory events"],
+    ["checks", "initChecks", "Checks", "inventory charts"],
+    ["resources", "initResources", "Resources", "resources"],
+    ["incidents", "initIncidents", "Incidents", "events"],
+    ["sources", "initSources", "Sources", "reports"],
+    ["agents", "initAgents", "Agents", "reports"],
   ] as const
-).map(([page, init, title, subtitle, styles]) => ({
+).map(([page, init, title, styles]) => ({
   path: page === "overview" ? "/" : "/" + page,
   page,
   script: page === "overview" ? "app" : page,
   init,
   title,
-  subtitle,
   styles: styles.split(" "),
 }));
 
@@ -237,18 +236,7 @@ function updateChrome(doc: Document, route: Route) {
   const band = doc.querySelector<HTMLElement>(".page-title");
   if (band) {
     band.dataset.page = route.title;
-    band.removeAttribute("data-long");
-    const h1 = band.querySelector("h1");
-    const sub = band.querySelector("p");
-    const crumb = band.querySelector<HTMLElement>(".crumb");
-    const crumbLink = crumb?.querySelector("a");
-    if (h1) h1.textContent = route.title;
-    if (sub) sub.textContent = route.subtitle;
-    if (crumb) crumb.hidden = true;
-    if (crumbLink) {
-      crumbLink.textContent = route.title;
-      crumbLink.removeAttribute("href");
-    }
+    pageTitle(doc);
   }
   doc.title = route.title + " (Vigilo)";
 }

@@ -94,7 +94,7 @@ describe("Live dashboard integration", () => {
       });
       await view("resources", "/resources?resource=volume&metric=available_bytes&window=1h", ui => {
         expect(ui.get(".resource-plot").textContent).toContain("2 / 60 readings");
-        expect(ui.get("#resource-reading").textContent).toContain("50 bytes");
+        expect(ui.get("#resource-reading").textContent).toContain("50 B");
         const warning = ui.get('[data-resource="volume"] .resource-warning');
         expect(warning.textContent).toBe("Free space below 100 B");
         expect(warning.getAttribute("href")).toBe("/checks?check=volume");
@@ -159,7 +159,7 @@ describe("Live dashboard integration", () => {
       },
     });
     await checkServer(config, async address => {
-      const route = "/resources?resource=volume&window=1h";
+      const route = "/resources?resource=volume&window=1h&metric=available_bytes";
       using ui = createDomHarness("resources", address + route);
       const at = Date.now() - 5000;
       const response = await postResults(address, token, {
@@ -181,14 +181,21 @@ describe("Live dashboard integration", () => {
       const links = () => ["resource-sources", "window:1h", "window:24h", "window:7d"].map(key =>
         ui.get(`[data-focus="${key}"]`).textContent);
       const serverLinks = links();
+      const selected = () => new URL(link().getAttribute("href")!, address).searchParams.get("metric");
+      expect(selected()).toBe("available_bytes");
       const group = () => ui.get<HTMLDetailsElement>('[data-owner="source:spare"]');
       expect(group().open).toBe(true);
       group().open = false;
       expect(ui.get('[data-focus="resource-history"]').textContent).toContain("1 / 60");
+      expect(ui.get('[data-focus="resource-history"] tbody th').textContent).toBe("Free space");
+      expect(ui.get('[data-owner="resource:volume"] [data-field]').getAttribute("data-field")).toBe("available_bytes");
       const observed = () => ui.get('[data-focus="reading:volume:available_bytes"]');
+      for (const a of [ui.get('[data-focus="open:volume"]'), observed()]) {
+        expect(new URL(a.getAttribute("href")!, address).searchParams.get("window")).toBe("1h");
+      }
       expect(observed().closest("[data-field]")?.getAttribute("title")).toBe("1024 bytes");
       expect(observed().textContent).toContain("1 KiB");
-      expect(observed().textContent).toContain("25% free");
+      expect(observed().textContent).toContain("25%");
       const warning = () => ui.get('[data-focus="check:volume"]');
       expect(warning().textContent).toBe("No free inodes");
       const requestPaths: string[] = [];
@@ -201,13 +208,15 @@ describe("Live dashboard integration", () => {
       expect(requestPaths).toEqual(["/api/v1/resources", "/api/v1/resources/volume?window=1h"]);
       expect(document.activeElement).toBe(link());
       expect(links()).toEqual(serverLinks);
+      expect(selected()).toBe("available_bytes");
       expect(group().open).toBe(false);
       expect(ui.get(".resource-plot").textContent).toContain("1 / 60");
-      expect(observed().textContent).toContain("25% free");
+      expect(observed().textContent).toContain("25%");
       expect(warning().textContent).toBe("No free inodes");
       expect(ui.get(".resource-detail .resource-measures").textContent).toContain("0% free");
       expect(ui.get('[data-field="read_only"]').textContent).toContain("Yes");
-      expect(ui.get("#resource-reading").textContent).toContain("1024 bytes");
+      expect(ui.get("#resource-reading").textContent).toContain("1 KiB");
+      expect(ui.get("#resource-reading").title).toBe("1024 bytes");
     });
   });
 

@@ -7,13 +7,16 @@ export function dateFormats(locale?: string, timeZone?: string) {
     const hours = format(clock);
     const resolved = hours.resolvedOptions().timeZone;
     const zone = resolved === "Etc/UTC" ? "UTC" : resolved || "UTC";
-    function combine(day: Intl.DateTimeFormat, time = hours) {
-      return (ms: number) => day.format(ms) + " · " + time.format(ms);
+    function combine(day: Intl.DateTimeFormat, time = hours, suffix = "") {
+      return (ms: number) => day.format(ms) + " · " + time.format(ms) + suffix;
     }
     return {
       axis: combine(format(date)),
       dated: combine(dated),
-      full: combine(dated, format({ ...clock, timeZoneName: "shortOffset" })),
+      full:
+        zone === "UTC"
+          ? combine(dated, hours, " UTC")
+          : combine(dated, format({ ...clock, timeZoneName: "shortOffset" })),
       zone,
     };
   } catch {
@@ -31,7 +34,7 @@ export function shortTime(ms: number) {
 
 const relativeFormat = new Intl.RelativeTimeFormat("en");
 
-export function relativeTime(ms: number, now = Date.now()) {
+export function relativeTime(ms: number, now = Date.now(), compact = false) {
   const delta = ms - now;
   const distance = Math.abs(delta);
   for (const [unit, size] of [
@@ -40,15 +43,19 @@ export function relativeTime(ms: number, now = Date.now()) {
     ["minute", 60000],
     ["second", 1000],
   ] as const) {
-    if (distance >= size) return relativeFormat.format(Math.trunc(delta / size), unit);
+    if (distance >= size) {
+      const amount = Math.trunc(delta / size);
+      return compact && amount < 0 ? -amount + unit[0]! : relativeFormat.format(amount, unit);
+    }
   }
   return "now";
 }
 
-export function relative(ms: number) {
+export function relative(ms: number, compact = false) {
   const stamp = time(ms);
   stamp.dataset.relative = String(ms);
-  stamp.textContent = relativeTime(ms);
+  stamp.toggleAttribute("data-compact", compact);
+  stamp.textContent = relativeTime(ms, Date.now(), compact);
   return stamp;
 }
 

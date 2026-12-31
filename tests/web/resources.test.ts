@@ -217,7 +217,7 @@ describe("Resources", () => {
     expect(document.querySelectorAll("[data-resource]")).toHaveLength(1);
     expect(get('[data-focus="open:vm"]').getAttribute("href")).toContain("q=Web.1");
     expect(get('[data-focus="row-service:probe"]').getAttribute("href")).toBe("/checks?check=probe");
-    get<HTMLButtonElement>(".toolbar > button").click();
+    get<HTMLButtonElement>('[aria-label="Clear filters"]').click();
     expect(document.activeElement).toBe(query);
     expect(location.search).toBe("?sort=load_1m");
     expect(document.querySelectorAll("[data-resource]")).toHaveLength(16);
@@ -239,8 +239,9 @@ describe("Resources", () => {
     expect(first().textContent).toBe("storage · 2 resources · 2 issues");
     expect(group("storage").open).toBe(true);
     expect(group("server1").open).toBe(false);
-    expect(get(".result-count").textContent).toContain("3 resources · 2 sources · 1 without fresh readings");
-    expect(get("table", group("storage")).getAttribute("aria-labelledby")).toBe(first().id);
+    expect(get(".result-count").textContent).toBe("3 resources · 2 sources · 1 gap");
+    const title = get("table", group("storage")).getAttribute("aria-labelledby")!;
+    expect(first().contains(document.getElementById(title))).toBe(true);
     expect(get("td", group("storage")).textContent).toContain("Stale");
     expect(get(".resource-warning", get("table", group("storage"))).textContent).toContain("Last report");
     group("storage").open = false;
@@ -269,6 +270,30 @@ describe("Resources", () => {
     expect(get("[data-resource]").dataset.resource).toBe("archive");
   });
 
+  it("expands new issues and drops automatic filter expansion when the filter clears", async () => {
+    using ui = createDomHarness("resources", base);
+    const second = { ...host, id: "beta", source: "server2" };
+    let data = list(host, second);
+    const handle = ui.start(async () => jsonResponse(data));
+    await nextTurn();
+    const open = () => Array.from(document.querySelectorAll(".resource-list details[open]"), d => d.getAttribute("data-owner"));
+    expect(open()).toEqual([]);
+    const scope = get<HTMLSelectElement>('select[aria-label="Filter by scope"]');
+    scope.value = "host";
+    scope.dispatchEvent(new Event("change"));
+    expect(open()).toEqual(["source:server1", "source:server2"]);
+    get<HTMLButtonElement>('[aria-label="Clear filters"]').click();
+    expect(open()).toEqual([]);
+
+    data = list(host, { ...second, stale: true });
+    await handle.refresh();
+    expect(open()).toEqual(["source:server2"]);
+    get<HTMLDetailsElement>('[data-owner="source:server2"]').open = false;
+    data = list(host, { ...second, stale: true, name: "Standby" });
+    await handle.refresh();
+    expect(open()).toEqual([]);
+  });
+
   it("distinguishes bytes from percentage, excluding overdue readings and undefined shares from those rankings", async () => {
     using ui = createDomHarness("resources", base + "?scope=filesystem&sort=available_percent");
     function filesystem(id: string, free: number, size: number): Resource {
@@ -285,12 +310,17 @@ describe("Resources", () => {
     const first = () => get("tr[data-resource]").dataset.resource;
     expect(first()).toBe("big");
     const space = get('[data-focus="reading:big:available_bytes"]');
-    expect(space.textContent).toContain("1% free");
+    expect(get("strong", space).textContent).toBe("1.00%");
+    expect(get("small", space).textContent).toBe("100 B");
+    expect(space.parentElement?.hasAttribute("data-ranked")).toBe(true);
+    expect(get('[data-resource="old"] [data-field="available_bytes"]').hasAttribute("data-ranked")).toBe(false);
+    expect(get('[data-resource="big"] th small').textContent).toBe("server1 · big");
     expect(space.getAttribute("href")).toBe("/resources?scope=filesystem&sort=available_percent&resource=big&metric=available_bytes");
     const sort = get<HTMLSelectElement>('select[aria-label="Sort resources"]');
     sort.value = "available_bytes";
     sort.dispatchEvent(new Event("change"));
     expect(first()).toBe("cache");
+    expect(get('[data-focus="reading:cache:available_bytes"] strong').textContent).toBe("20 B");
     current.resources.unshift(filesystem("absent", 0, 0));
     await handle.refresh();
     expect(first()).toBe("absent");
@@ -301,7 +331,7 @@ describe("Resources", () => {
     current.resources[0] = filesystem("absent", 0, 40);
     await handle.refresh();
     expect(first()).toBe("absent");
-    expect(get('[data-focus="reading:absent:available_bytes"]').textContent).toContain("0% free");
+    expect(get('[data-focus="reading:absent:available_bytes"]').textContent).toContain("0.00%");
   });
 
   it("keeps a focused metric with its resource as a failed unit with fresh counters moves up", async () => {
@@ -318,7 +348,7 @@ describe("Resources", () => {
     await handle.refresh();
     expect(first()).toBe("vm");
     expect(document.activeElement).toBe(reading());
-    expect(get(".result-count").textContent).not.toContain("without fresh readings");
+    expect(get(".result-count").textContent).not.toContain("gap");
     expect(get(".resource-warning").getAttribute("href")).toBe("/checks?check=vm");
     data = list(host, { ...failed, warning: "" });
     await handle.refresh();
@@ -342,7 +372,7 @@ describe("Resources", () => {
     expect(badge.textContent).toBe("No counters");
     expect(badge.hasAttribute("data-tone")).toBe(false);
     expect(get('[data-focus="source:timers"]').textContent).toBe("timers · 1 resource · 1 without counters");
-    expect(get(".result-count").textContent).toContain("1 without fresh readings");
+    expect(get(".result-count").textContent).toContain("1 gap");
   });
 
   it("retains the server content on a bad response and presents a complete empty view on recovery", async () => {
@@ -369,6 +399,41 @@ describe("Resources", () => {
     expect(get('[data-label="Observed"] time').dataset.relative).toBe(String(now));
   });
 
+  it("keeps the active chart first and groups host readings, counters and secondary constants", async () => {
+    using ui = createDomHarness("resources", base + "?resource=alpha&window=1h");
+    const data = series();
+    const handle = ui.start(async path => jsonResponse(path === "/api/v1/resources" ? list(host) : data));
+    await nextTurn();
+    const current = get(".resource-detail dl");
+    expect(get('[data-field="memory_available_bytes"] dd', current).textContent).toContain("10 B of 100 B");
+    expect(get('[data-field="load_1m"] dd', current).textContent).toBe("1 / 1 / 1");
+    expect(current.querySelectorAll("dt")).toHaveLength(3);
+    const raw = get("#resource-counters-alpha").closest("details")!;
+    expect(raw.open).toBe(false);
+    expect(raw.textContent).toContain("120 ticks");
+    const trends = get(".resource-series");
+    expect(trends.compareDocumentPosition(get(".resource-plot")) & Node.DOCUMENT_POSITION_PRECEDING).toBeTruthy();
+    expect(trends.textContent).not.toContain("readings");
+    expect(trends.querySelectorAll("svg")).toHaveLength(3);
+    const extra = () => get("#resource-more-alpha").closest("details")!;
+    expect(extra().open).toBe(false);
+    expect(extra().textContent).toContain("Total memory");
+    expect(extra().querySelector("svg")).toBeNull();
+    extra().open = true;
+    const ticks = get('[data-focus="metric:cpu_busy_ticks"]', extra());
+    ticks.focus();
+    await clickAndWait(ticks);
+    expect(document.activeElement).toBe(get("#resource-sample"));
+    expect(get(".resource-plot h3").textContent).toBe("Busy CPU time");
+    expect(location.search).toContain("metric=cpu_busy_ticks");
+    data.captured_at_ms++;
+    data.start_at_ms++;
+    await handle.refresh();
+    expect(ui.banner.hidden).toBe(true);
+    expect(extra().open).toBe(true);
+    expect(get(".resource-plot h3").textContent).toBe("Busy CPU time");
+  });
+
   it("draws breaks and single points, retains a selected zero on refresh, and exposes a keyboard table", async () => {
     using ui = createDomHarness("resources",base+"?resource=alpha&window=1h");
     const data = series();
@@ -382,7 +447,8 @@ describe("Resources", () => {
     slider.focus();
     slider.value = "56";
     slider.dispatchEvent(new Event("input"));
-    expect(get("#resource-reading").textContent).toContain("0 percent");
+    expect(get("#resource-reading").textContent).toContain("0%");
+    expect(get("#resource-reading").title).toBe("0 percent");
     await handle.refresh();
     expect(document.activeElement).toBe(slider);
     expect(get<HTMLInputElement>("#resource-sample").value).toBe("56");

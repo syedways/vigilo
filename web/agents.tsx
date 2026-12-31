@@ -1,7 +1,6 @@
 /** @jsxRuntime classic */
 /** @jsx h */
 import { h } from "preact";
-import { countLabel, pageTitle } from "./shell";
 import { agentIcon, Icon, Table, Stamp, render as draw } from "./tables";
 import { rememberInventory } from "./row-focus";
 import { localizeTimes } from "./time";
@@ -122,7 +121,6 @@ export function initAgents(doc: Document = document, fetchFn: FetchPage = fetch)
         mounted = true;
       }
       agents = list.agents;
-      pageTitle(doc, countLabel(agents.length, "agent") + " configured");
       renderAgents();
       if (previous) previous.restore();
     },
