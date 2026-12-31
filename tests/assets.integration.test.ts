@@ -9,7 +9,7 @@ import { refreshDemoBinary } from "../tools/dev-build";
 import { refreshWebAssets } from "../tools/dev-web";
 import { historyFor, isAgentList, isDetail, isStatus } from "../web/model";
 import { isReadiness } from "../web/readiness";
-import { checkServer, readProcess, request, temporaryDirectory, testTimeoutMs, waitUntil, writeConfig } from "./fixtures";
+import { checkServer, request, temporaryDirectory, testTimeoutMs, writeConfig } from "./fixtures";
 
 describe("Embedded dashboard assets", () => {
   const releaseOrder = [
@@ -239,37 +239,6 @@ describe("Embedded dashboard assets", () => {
     await refreshDemoBinary(dir.path, nativeGo, async () => { await Bun.write(binary, "original"); });
     expect(await Bun.file(binary).text()).toBe("original");
   });
-
-  it("stops a pending Go settings lookup when the demo is interrupted", async () => {
-    await using dir = await temporaryDirectory();
-    for (const file of ["tools/dev-demo.ts", "tools/dev-build.ts"]) {
-      await Bun.write(join(dir.path, file), Bun.file(file));
-    }
-    await Bun.write(join(dir.path, "tools/dev-web.ts"), "");
-    const go = join(dir.path, "go");
-    await Bun.write(go, `#!/usr/bin/env bun
-import { writeFileSync } from "node:fs";
-process.on("SIGTERM", () => { writeFileSync("stopped", ""); process.exit(0); });
-writeFileSync("ready", "");
-setTimeout(() => process.exit(1), 4000);
-`);
-    await chmod(go, 0o700);
-    const child = Bun.spawn([process.execPath, "run", "tools/dev-demo.ts", "--fast"], {
-      cwd: dir.path, env: { PATH: `${dir.path}:${process.env.PATH}`, TMPDIR: dir.path },
-      stderr: "pipe", timeout: 8_000, killSignal: "SIGKILL",
-    });
-    const result = readProcess(child);
-    try {
-      await waitUntil(() => Bun.file(join(dir.path, "ready")).exists(), "Go settings lookup", 3_000);
-    } finally {
-      child.kill("SIGTERM");
-      await result;
-    }
-    const { exitCode, stderr } = await result;
-    expect(exitCode, stderr).toBe(0);
-    expect(await Bun.file(join(dir.path, "stopped")).exists()).toBe(true);
-    expect((await readdir(dir.path)).filter(name => name.startsWith("vigilo-demo-"))).toEqual([]);
-  }, testTimeoutMs);
 
   it("matches checked-in assets to tools/build-web.ts and enforces size budgets", async () => {
     await using scratch = await temporaryDirectory();

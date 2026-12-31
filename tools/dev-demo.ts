@@ -231,23 +231,31 @@ function measurements(i: number) {
   return values;
 }
 
-async function sendMeasurements(url: string, latest: number, count: number) {
-  const reports = Array.from({ length: count }, (_, index) => measurements(latest - index)).flat();
-  const response = await fetch(url + "/api/v1/report/results", {
-    method: "POST", signal, proxy: false,
-    headers: { "content-type": "application/json", authorization: "Bearer " + sourceToken },
-    body: JSON.stringify(reports),
+const serverUrl = `http://127.0.0.1:${port}`;
+const stopped = new AbortController();
+const reportSignal = AbortSignal.any([signal, stopped.signal]);
+
+async function sendReport(route: "heartbeat" | "results", token: string, data: unknown, label: string) {
+  const response = await fetch(`${serverUrl}/api/v1/report/${route}`, {
+    method: "POST", signal: reportSignal, proxy: false, redirect: "manual",
+    headers: { "content-type": "application/json", authorization: "Bearer " + token },
+    body: JSON.stringify(data),
   });
-  if (response.status !== 204) throw new Error(`demo measurements failed with HTTP ${response.status}`);
+  if (response.status !== 204) throw new Error(`${label} failed with HTTP ${response.status}`);
 }
 
-function spawn(cmd: string[], stdout: "inherit" | "pipe" = "inherit") {
-  signal.throwIfAborted();
-  return Bun.spawn(cmd, { cwd: root, stdout, stderr: "inherit", signal });
+function sendMeasurements(latest: number, count: number) {
+  const reports = Array.from({ length: count }, (_, index) => measurements(latest - index)).flat();
+  return sendReport("results", sourceToken, reports, "demo measurements");
+}
+
+function sendHeartbeat(name: keyof typeof tokens) {
+  return sendReport("heartbeat", tokens[name], { name }, `${name} heartbeat`);
 }
 
 async function runStep(cmd: string[], label: string, stdout: "inherit" | "pipe" = "inherit") {
-  const child = spawn(cmd, stdout);
+  signal.throwIfAborted();
+  const child = Bun.spawn(cmd, { cwd: root, stdout, stderr: "inherit", signal });
   const [code, output] = await Promise.all([
     child.exited,
     child.stdout ? new Response(child.stdout).text() : "",
@@ -257,18 +265,25 @@ async function runStep(cmd: string[], label: string, stdout: "inherit" | "pipe" 
   return output;
 }
 
-async function waitForServer(server: Bun.Subprocess, url: string) {
-  for (let i = 0; i < 60; i++) {
-    signal.throwIfAborted();
-    if (server.exitCode !== null || server.signalCode !== null) break;
-    const response = await fetch(`${url}/healthz`, { proxy: false, signal }).catch(() => undefined);
-    if (response?.ok) return;
-    await Bun.sleep(100);
-  }
-  throw new Error("vigilo demo server did not become ready");
+// A successful health check could belong to another process on the requested port.
+function watchServer(stdout: ReadableStream<Uint8Array<ArrayBuffer>>) {
+  const started = Promise.withResolvers<boolean>();
+  let firstLine = "";
+  const done = stdout.pipeThrough(new TextDecoderStream()).pipeTo(new WritableStream<string>({
+    write(chunk) {
+      process.stdout.write(chunk);
+      if (firstLine.includes("\n")) return;
+      firstLine += chunk;
+      if (firstLine.includes("\n")) started.resolve(firstLine.startsWith(`server: listening on ${serverUrl}\n`));
+    },
+  }));
+  const timeout = setTimeout(() => started.resolve(false), 6_000);
+  const ready = Promise.race([started.promise, done]).finally(() => clearTimeout(timeout));
+  return { ready, done };
 }
 
-let server: Bun.Subprocess | undefined;
+let server: Bun.Subprocess<"ignore", "pipe", "inherit"> | undefined;
+let output: ReturnType<typeof watchServer> | undefined;
 let heartbeatTimer: ReturnType<typeof setInterval> | undefined;
 let reportTimer: ReturnType<typeof setInterval> | undefined;
 
@@ -284,29 +299,21 @@ try {
 
   // a cold build can outlast a whole fast cycle.
   if (fast) flakyStartedAt = Date.now();
-  server = spawn([binary, "server", configPath]);
-  const serverUrl = `http://127.0.0.1:${port}`;
-  await waitForServer(server, serverUrl);
-
-  async function sendHeartbeat(name: keyof typeof tokens): Promise<void> {
-    const response = await fetch(`${serverUrl}/api/v1/report/heartbeat`, {
-      method: "POST",
-      signal,
-      proxy: false,
-      headers: { "content-type": "application/json", authorization: `Bearer ${tokens[name]}` },
-      body: JSON.stringify({ name }),
-    });
-    if (response.status !== 204) throw new Error(`${name} heartbeat failed with HTTP ${response.status}`);
-  }
+  signal.throwIfAborted();
+  server = Bun.spawn([binary, "server", configPath], {
+    cwd: root, env: {}, signal, onExit: () => stopped.abort(),
+  });
+  output = watchServer(server.stdout);
+  if (!(await output.ready)) throw new Error("vigilo demo server did not become ready");
 
   await sendHeartbeat("dedi");
   await sendHeartbeat("nuc");
   seedHistory();
   // backfill the last day, newest first, within the 64-result batch limit.
-  for (let i = 288; i > 0; i -= 16) await sendMeasurements(serverUrl, i, 16);
+  for (let i = 288; i > 0; i -= 16) await sendMeasurements(i, 16);
   reportTimer = setInterval(() => {
     const latest = 288 + Math.floor((Date.now() - startedAt) / fiveMinutes);
-    void sendMeasurements(serverUrl, latest, 1).catch(() => {});
+    void sendMeasurements(latest, 1).catch(() => {});
   }, fiveMinutes);
 
   heartbeatTimer = setInterval(() => void sendHeartbeat("dedi").catch(() => {}), 25_000);
@@ -327,6 +334,6 @@ try {
   clearInterval(reportTimer);
   clearInterval(heartbeatTimer);
   lifetime.abort();
-  await server?.exited;
+  await Promise.all([server?.exited, output?.done]);
   await httpFixture.stop(true);
 }
