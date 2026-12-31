@@ -520,6 +520,15 @@ describe("Incidents dashboard", () => {
     ui.triggerPopState("/incidents?incident=abc");
     expect(ui.main.querySelector(".check-detail")).toBeNull();
     await live.refresh();
+
+    // Navigating from a non-first incident back to /incidents resets to the page's default incident (#3).
+    ui.triggerPopState("/incidents?incident=2");
+    await nextTurn();
+    expectDetail(2);
+    ui.triggerPopState("/incidents");
+    expect(ui.main.querySelector(".check-detail")).toBeNull();
+    await nextTurn();
+    expectDetail(3);
   });
 
   it("protects paused navigation during interruptions, retries and access loss", async () => {

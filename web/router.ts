@@ -54,7 +54,7 @@ export interface LiveControls {
 export interface LiveStage {
   readonly main: HTMLElement;
   readonly url: URL;
-  commit(unauthorized: boolean, activate: () => void): void;
+  commit(activate: () => void): void;
   fail(): void;
   afterRender(): void;
   controls?: LiveControls | undefined;
@@ -387,7 +387,7 @@ export function installRouter(doc: Document, options: RouterOptions = {}): Route
       const currentStage: LiveStage = {
         main: newMain,
         url,
-        commit(unauthorized, activate) {
+        commit(activate) {
           if (committed || stale()) return;
           committed = true;
           cleanup();
@@ -406,7 +406,6 @@ export function installRouter(doc: Document, options: RouterOptions = {}): Route
           state.active = nextHandle;
           state.activeControls = currentStage.controls;
           activate();
-          if (unauthorized) return;
         },
         afterRender() {
           if (url.hash) doc.getElementById(url.hash.slice(1))?.scrollIntoView();
@@ -447,6 +446,9 @@ export function installRouter(doc: Document, options: RouterOptions = {}): Route
     },
     destroy() {
       state.pending?.cancel();
+      state.active?.destroy();
+      state.active = undefined;
+      state.activeControls = undefined;
       lifecycle.abort();
       if (win[ROUTER_KEY] === state) delete win[ROUTER_KEY];
     },
@@ -533,7 +535,7 @@ export function bootPage(page: PageId, init: PageInit) {
   const router = installRouter(document);
   if (page === "overview") setMonitorAllowed(document, Boolean(main.querySelector("[data-vigilo-monitor]")));
   const run = () => {
-    if (!main.isConnected || (router && router.seq > 0)) return;
+    if (!main.isConnected || (router && (router.pending || router.active))) return;
     if (!document.querySelector("main a:active")) {
       const handle = init(document, fetch);
       if (handle) bindInitialHandle(document, handle);

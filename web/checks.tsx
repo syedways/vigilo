@@ -341,32 +341,38 @@ export function initChecks(doc: Document = document, fetchFn: FetchPage = fetch)
       const issued = state.selection;
       const target = issued.id;
       const [status, detail, history] = await readChecks(load, target);
-      const next = prepareBindings(known, status.checks);
-      let timing: ContactTiming | undefined;
-      if (detail && history) {
-        bindDetail(next, status.checks, detail);
-        const rule = detail.alert_policy;
-        if (rule && "agent" in rule) {
-          const bound = next.targets.get(detail.id);
-          const agent = status.agents.find((item) => item.name === rule.agent);
-          if (!agent || (bound && bound !== rule.agent)) throw new Error("Invalid agent");
-          next.targets.set(detail.id, rule.agent);
-          timing = { captured_at_ms: status.captured_at_ms, last_contact_ms: agent.last_contact_ms };
+      const validate = (current: Selection) => {
+        const next = prepareBindings(known, status.checks);
+        let timing: ContactTiming | undefined;
+        if (detail && history) {
+          bindDetail(next, status.checks, detail);
+          const rule = detail.alert_policy;
+          if (rule && "agent" in rule) {
+            const bound = next.targets.get(detail.id);
+            const agent = status.agents.find((item) => item.name === rule.agent);
+            if (!agent || (bound && bound !== rule.agent)) throw new Error("Invalid agent");
+            next.targets.set(detail.id, rule.agent);
+            timing = { captured_at_ms: status.captured_at_ms, last_contact_ms: agent.last_contact_ms };
+          }
+          const kind = checkReports(detail, next.kindFor(detail.id), [
+            detail.latest,
+            ...history.samples,
+            ...evidence(current),
+          ]);
+          if (kind) next.kinds.set(detail.id, kind);
+        } else if (target && (detail || history || next.sources.has(target))) {
+          // A partial miss can be a race between snapshots. Only drop a confirmed removal.
+          throw new Error("Inconsistent check removal");
         }
-      } else if (target && (detail || history || next.sources.has(target))) {
-        // A partial miss can be a race between snapshots. Only drop a confirmed removal.
-        throw new Error("Inconsistent check removal");
-      }
+        return { next, timing };
+      };
+      // Validate staged cross-endpoint snapshots before committing the new main element.
+      const staged = !mounted ? validate(issued) : undefined;
       await beforeCommit(signal);
       signal.throwIfAborted();
+      const { next, timing } = staged ?? validate(state.selection);
       if (detail && history) {
         const current = state.selection;
-        const kind = checkReports(detail, next.kindFor(detail.id), [
-          detail.latest,
-          ...history.samples,
-          ...evidence(current),
-        ]);
-        if (kind) next.kinds.set(detail.id, kind);
         // several polls can pass while a page stalls. compare with the snapshot that issued it.
         const from = page?.from;
         const { next_cursor, retained_since_ms } = history;

@@ -31,20 +31,6 @@ export { bootPage, currentHref, currentSearch, setMonitorAllowed, stageMain };
 export type Loader = (signal: AbortSignal) => Load;
 export type BeforeCommit = (signal: AbortSignal) => Promise<void> | undefined;
 
-// a press on a server-rendered link can start before the module loads.
-export function startAfterPress(start: () => void) {
-  if (typeof document === "undefined") return;
-  if (!document.querySelector("main a:active")) return start();
-  const gesture = new AbortController();
-  const release = () => {
-    gesture.abort();
-    window.requestAnimationFrame(() => startAfterPress(start));
-  };
-  for (const name of ["pointerup", "pointercancel", "blur"]) {
-    window.addEventListener(name, release, { capture: name !== "blur", signal: gesture.signal });
-  }
-}
-
 interface LiveView {
   popstate?(): void;
   update(
@@ -180,7 +166,7 @@ export function startLive(doc: Document, fetchFn: FetchPage, view: LiveView) {
   function stopUnauthorized() {
     if (stage && !stageCommitted) {
       stageCommitted = true;
-      stage.commit(true, () => activate(true));
+      stage.commit(() => activate(true));
     }
     suspend();
     pageTitle(doc, "");
@@ -228,7 +214,7 @@ export function startLive(doc: Document, fetchFn: FetchPage, view: LiveView) {
     }
     if (stage && !stageCommitted && !signal.aborted) {
       stageCommitted = true;
-      stage.commit(false, () => activate(false));
+      stage.commit(() => activate(false));
     }
   }
 

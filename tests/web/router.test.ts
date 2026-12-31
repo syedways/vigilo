@@ -340,15 +340,15 @@ describe("Shell router", () => {
         initialBooted = true;
         return { destroy() {} };
       });
-      // Release pointer and immediately navigate before the deferred animation frame runs.
+      const installed = installRouter(document);
+      if (!installed) throw new Error("missing router");
+      // Release pointer and start a pending navigation before the deferred animation frame runs.
       active = false;
       window.dispatchEvent(new Event("pointerup"));
-      const router = installRouter(document);
-      if (!router) throw new Error("missing router");
-      router.seq = 1;
+      installed.pending = { cancel() {} };
       await new Promise<void>((resolve) => window.requestAnimationFrame(() => resolve()));
       expect(initialBooted).toBe(false);
-      router.destroy();
+      installed.destroy();
     } finally {
       document.querySelector = originalQuery;
       document.head.replaceChildren();

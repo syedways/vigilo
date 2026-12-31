@@ -408,13 +408,18 @@ export function initDashboard(doc: Document = document, fetchFn: FetchPage = fet
         if (statusRes.status === "rejected") throw statusRes.reason;
         if (firingRes.status === "rejected") throw firingRes.reason;
       }
+      const status = statusRes.value;
+      const firing = firingRes.value;
+      const validate = () => {
+        const sources = overviewSources(status.checks, firing, known.sources, state.incidents);
+        return prepareBindings(known, status.checks, { sources, incidents: firing.incidents });
+      };
+      // Validate staged cross-endpoint snapshots before committing the new main element.
+      const staged = !overview.isConnected ? validate() : undefined;
       await beforeCommit(signal);
       signal.throwIfAborted();
       if (readinessRes.status === "fulfilled" && readinessRes.value) updateMonitor(readinessRes.value);
-      const status = statusRes.value;
-      const firing = firingRes.value;
-      const sources = overviewSources(status.checks, firing, known.sources, state.incidents);
-      const next = prepareBindings(known, status.checks, { sources, incidents: firing.incidents });
+      const next = staged ?? validate();
       commitBindings(known, next);
       state.incidents = firing.incidents;
       state.server = status.server;

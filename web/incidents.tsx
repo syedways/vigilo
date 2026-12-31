@@ -373,6 +373,7 @@ export function initIncidents(doc: Document = document, fetchFn: FetchPage = fet
     stateInput.value = params.get("state") ?? "";
     const hasIncident = params.has("incident");
     const requestedIncident = Number(params.get("incident")) || 0;
+    const defaultIncident = lastData?.lists.flatMap((page) => page.incidents)[0]?.id ?? 0;
     const detailPaged = Boolean(
       params.get("transition_cursor") || params.get("notif_cursor") || params.get("automation_cursor"),
     );
@@ -381,7 +382,9 @@ export function initIncidents(doc: Document = document, fetchFn: FetchPage = fet
       !lastDetailPaged &&
       !detailPaged &&
       listKey(params) === lastListKey &&
-      (!hasIncident || (requestedIncident > 0 && lastData?.detail?.item.id === requestedIncident));
+      (hasIncident
+        ? requestedIncident > 0 && lastData?.detail?.item.id === requestedIncident
+        : (lastData?.detail?.item.id ?? 0) === defaultIncident);
     clearLoadingTimer();
     signature = "";
     focusAfterNavigation = focus;
