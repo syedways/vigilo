@@ -58,7 +58,7 @@
   & > [data-label] {
     @apply col-auto block w-auto max-w-none overflow-visible text-left whitespace-pre-wrap;
   }
-  & > :is([data-label="Recent results"], [data-label="Latest run"], [data-label="Run ID"]),
+  & > :is([data-label="Recent results"], [data-label="Run ID"]),
   & > :is([data-label="Evidence"], [data-label="Detail"], .outcome, th) {
     @apply @max-md:col-span-full;
   }
@@ -67,7 +67,7 @@
     @apply mb-1 block text-soft;
     font: 0.8rem/1.5 var(--font-sans);
   }
-  :is(.check-group, .check-reason, .check-reason > span, [data-check-ext], .collector, [data-tone] span) {
+  :is(.check-group, .check-reason, .check-reason > span, [data-check-ext], [data-tone] span) {
     display: inline;
   }
   :is(.check-id, .check-group)::before {
@@ -89,7 +89,7 @@
 [data-vigilo-history] [data-label="Evidence"] {
   width: 16cqi;
 }
-.records td:is([data-label="Run ID"], [data-label="Latest run"], [data-label="Evidence"]) {
+.records td:is([data-label="Run ID"], [data-label="Evidence"]) {
   font: 0.84rem/1.5 var(--font-mono);
 }
 @container (width < 23rem) {

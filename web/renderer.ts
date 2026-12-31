@@ -2,9 +2,18 @@ import { inspectedRows, rememberView } from "./selection";
 
 export { Fragment, h } from "./dom";
 export { bootPage, stageMain, startLive } from "./live";
-export { pageTitle, countLabel } from "./shell";
 export { arrange, listFilters, mountPage, rowToggle } from "./controls";
-export { age, localizeReports, relativeLabel, exactTime, reportTable, reportCount, setText, setCount } from "./tables";
+export {
+  age,
+  localizeReports,
+  relativeLabel,
+  exactTime,
+  reportTable,
+  reportTotals,
+  reportCount,
+  setText,
+  setCount,
+} from "./tables";
 
 // Each reporting record owns a summary row and a detail row in the same tbody.
 // Keep the visible interaction in view if a priority change moves the record.

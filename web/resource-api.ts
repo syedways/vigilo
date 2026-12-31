@@ -1,5 +1,5 @@
 import type { Load } from "./connection";
-import { identity, nonnegative, ordered, record, reportId, timestamp } from "./guards";
+import { boundedText, identity, nonnegative, ordered, record, reportId, timestamp } from "./guards";
 import { MAX_LOAD, isCheckName } from "./model";
 import { type Gauge, SERVER_SOURCE } from "./report";
 
@@ -81,6 +81,7 @@ export interface Resource {
   services: string[];
   observed_at_ms: number | null;
   stale: boolean;
+  warning?: string;
   measurements: Reading[];
 }
 
@@ -169,6 +170,7 @@ function isResource(item: unknown, now: number): item is Resource {
     !named(scopes, scope) ||
     !ordered(services, identity, (id) => id) ||
     typeof stale !== "boolean" ||
+    (item.warning !== undefined && (at === null || !boundedText(item.warning, 256))) ||
     !fields<Reading>(measurements, scope, (m, unit) => validReading(m.value, unit))
   )
     return false;

@@ -71,6 +71,13 @@ export function startLive(doc: Document, fetchFn: FetchPage, view: LiveView) {
   let started = performance.now();
   let ageMs = 0;
   const pillEl = <span class="pill">Connecting</span>;
+  const pauseText = <span>Pause</span>;
+  const playback = <path />;
+  const icon = (path: JSX.Element) => (
+    <svg aria-hidden="true" class="icon" viewBox="0 0 24 24">
+      {path}
+    </svg>
+  );
   const pauseBtn = (
     <button
       type="button"
@@ -84,12 +91,14 @@ export function startLive(doc: Document, fetchFn: FetchPage, view: LiveView) {
         } else cancel();
         syncStatusUi(!paused);
       }}>
-      Pause
+      {icon(playback)}
+      {pauseText}
     </button>
   );
   const refreshBtn = (
-    <button type="button" onClick={refresh}>
-      Refresh
+    <button type="button" title="Refresh" onClick={refresh}>
+      {icon(<path d="M21 4v6h-6M21 10a9 9 0 1 0-.8 6" />)}
+      <span>Refresh</span>
     </button>
   );
 
@@ -125,12 +134,17 @@ export function startLive(doc: Document, fetchFn: FetchPage, view: LiveView) {
     for (const node of doc.querySelectorAll<HTMLElement>("time[data-relative]")) {
       // Replacing even part of a selected text node collapses the browser's range.
       if (range?.intersectsNode(node)) continue;
-      const label = (view.relativeLabel ?? relativeTime)(Number(node.dataset.relative), nowMs, node);
+      const ms = Number(node.dataset.relative);
+      const label = view.relativeLabel
+        ? view.relativeLabel(ms, nowMs, node)
+        : relativeTime(ms, nowMs, node.hasAttribute("data-compact"));
       if (node.firstChild && node.textContent !== label) node.firstChild.nodeValue = label;
     }
     pillEl.textContent = label;
     pillEl.dataset.tone = tone;
-    pauseBtn.textContent = paused ? "Resume" : "Pause";
+    pauseText.textContent = paused ? "Resume" : "Pause";
+    pauseBtn.setAttribute("title", pauseText.textContent);
+    playback.setAttribute("d", paused ? "M6 4v16l14-8z" : "M7 5v14h1V5zM16 5v14h1V5z");
     pauseBtn.setAttribute("aria-pressed", String(paused));
 
     bannerHost.hidden = !banner;

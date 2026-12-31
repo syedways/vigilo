@@ -662,14 +662,14 @@ export function CheckDetailPanel({
   const summary = (
     <>
       <div class="detail-header">
-        <div class="check-identity">
-          <h2 id="check-name">{source.name}</h2>
-          {source.name !== source.id ? <code class="detail-id">{source.id}</code> : null}
-        </div>
+        <h2 class="check-identity" id="check-name">
+          {source.name}
+        </h2>
         <div class="detail-badges">
           <span {...observation} class="pill" data-tone={outcomeTone}>
             {outcomeText}
           </span>
+          {source.name !== source.id && <code class="detail-id">{source.id}</code>}
           <span>{report ? (report.collector ?? "Job") : kindLabel(source.kind)}</span>
           {source.group ? <span>{source.group}</span> : null}
           <a data-focus="incidents" href={"/incidents?check=" + encodeURIComponent(source.id)}>
@@ -680,10 +680,10 @@ export function CheckDetailPanel({
               Open target
             </a>
           ) : null}
+          <a href="#check-search" data-focus="find" data-find-check="">
+            Find a check
+          </a>
         </div>
-        <a href="#check-search" data-focus="find" data-find-check="">
-          Find a check
-        </a>
       </div>
 
       {messages.length > 0 ? (

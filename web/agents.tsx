@@ -5,7 +5,7 @@ import {
   age,
   exactTime,
   relativeLabel,
-  pageTitle,
+  reportTotals,
   rowToggle,
   listFilters,
   mountPage,
@@ -110,7 +110,7 @@ export function initAgents(doc: Document = document, fetchFn: FetchPage = fetch)
       mounted = true;
     }
     const filtered = filterAgents(agents, state.query, state.filter);
-    pageTitle(doc, reportCount(agents.length, filtered.length, "agent"));
+    reportTotals(doc, reportCount(agents.length, filtered.length, "agent"));
     if (filtered.length) {
       if (table.scroll.parentElement !== agentsHost) agentsHost.replaceChildren(table.scroll);
       table.update(filtered, visible);

@@ -32,7 +32,7 @@ function mountShell(href = "http://127.0.0.1:8080/") {
       </nav>
       <div class="crumb" hidden><a>Overview</a> / Details</div>
       <h1>Overview</h1>
-      <p>Server overview</p>
+      <p role="status"></p>
     </div>
     </header>
     <div data-vigilo-announce></div>
@@ -109,6 +109,8 @@ describe("Shell router", () => {
       expect(get("main").dataset.vigiloPage).toBe("agents");
       expect(get("main").textContent).toContain("archive");
       expect(document.title).toBe("Agent check-ins (Vigilo)");
+      expect(get(".crumb a").textContent).toBe("Reporting");
+      expect(get(".page-title [role=status]").textContent).toBe("1 agent");
       expect(agentsLink.getAttribute("aria-current")).toBe("page");
       expect(agentsLink.closest("nav")!.hidden).toBe(false);
       expect(get("[data-reporting]").getAttribute("aria-current")).toBe("true");
@@ -126,6 +128,7 @@ describe("Shell router", () => {
       expect(get("h1").textContent).toBe("Overview");
       expect(get('header nav a[href="/"]').getAttribute("aria-current")).toBe("page");
       expect(agentsLink.closest("nav")!.hidden).toBe(true);
+      expect(get(".page-title [role=status]").textContent).toBe("");
       expect(get("[data-reporting]").hasAttribute("aria-current")).toBe(false);
     } finally {
       router.destroy();

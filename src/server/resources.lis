@@ -17,6 +17,8 @@ struct ResourceInfo {
   services: Slice<string>,
   observed_at_ms: Option<int64>,
   stale: bool,
+  #[json(omitempty)]
+  warning: string,
   measurements: Slice<Measurement>,
 }
 
@@ -333,6 +335,123 @@ fn resource_list(
   )
 }
 
+// describe only this observation. sustained breaches, recovery and open
+// incidents have separate state and cannot be inferred from the latest value.
+fn resource_warning(
+  report: agent.Report,
+  policy: Option<Ref<storage.AlertPolicy>>,
+) -> string {
+  match report.data {
+    agent.ReportData.Unavailable { problem, .. } => return match problem {
+      agent.Unavailable.Timeout => "Collector timed out",
+      agent.Unavailable.QueryFailed => "Collector query failed",
+      agent.Unavailable.InvalidEvidence => "Invalid collector data",
+    },
+    agent.ReportData.Systemd { unit, health } => match health {
+      agent.Health.Missing => return "Unit not found",
+      agent.Health.NotLoaded => return "Unit not loaded",
+      agent.Health.WrongType => return "Unexpected unit type",
+      agent.Health.NeverStarted => return "Unit never started",
+      agent.Health.UnexpectedState => return f"Unexpected unit state · {unit.active_state}",
+      agent.Health.Failed => return if unit.result == "" || unit.result == "success" {
+        "Unit failed"
+      } else {
+        f"Unit failed · {unit.result}"
+      },
+      _ => (),
+    },
+    _ => (),
+  }
+  if let Some(storage.AlertCondition.Measurement(rule)) = policy.map(
+    |p| p.condition,
+  ) {
+    let (metric, _) = measurement_info(rule.measurement)
+    let name = resource_label(metric)
+    let Some(value) = report.data.gauge(rule.measurement) else {
+      return f"{name} unavailable"
+    }
+    if (rule.above && value > rule.limit) || (!rule.above && value < rule.limit) {
+      if rule.measurement == "read_only" {
+        return if value == 1 {
+          "Mount is read-only"
+        } else {
+          "Mount is writable"
+        }
+      }
+      let direction = if rule.above { "above" } else { "below" }
+      let limit = resource_limit(rule)
+      return f"{name} {direction} {limit}"
+    }
+  }
+  if let agent.ReportData.Resource(data) = report.data {
+    if data.available_bytes == Some(0 as int64) && data.total_bytes.unwrap_or(0) > 0 {
+      return "No free space"
+    }
+    if data.available_inodes == Some(0 as int64) && data.total_inodes.unwrap_or(
+      0,
+    ) > 0 {
+      return "No free inodes"
+    }
+    if let (Some(used), Some(limit)) = (
+      data.quota_used_bytes,
+      data.quota_limit_bytes,
+    ) {
+      if used >= limit && limit > 0 { return "Quota reached" }
+    }
+  }
+  ""
+}
+
+// keep the comparison exact. use a larger unit only for whole multiples.
+fn resource_limit(rule: storage.Threshold) -> string {
+  let (_, unit) = measurement_info(rule.measurement)
+  if unit == "bytes" && rule.limit > 0 {
+    let mut amount = rule.limit
+    let mut scale = "B"
+    for suffix in ["KiB", "MiB", "GiB", "TiB", "PiB"] {
+      if amount % 1024 != 0 { break }
+      amount /= 1024
+      scale = suffix
+    }
+    return f"{amount} {scale}"
+  }
+  gauge_label(rule.measurement, rule.limit)
+}
+
+fn resource_label(metric: string) -> string {
+  match metric {
+    "load_1m" => "1m load",
+    "load_5m" => "5m load",
+    "load_15m" => "15m load",
+    "memory_available_bytes" => "Available memory",
+    "memory_total_bytes" => "Total memory",
+    "memory_current_bytes" => "Cgroup memory",
+    "memory_pressure" => "Memory pressure",
+    "temperature" => "Temperature",
+    "available_bytes" => "Free space",
+    "total_bytes" => "Capacity",
+    "available_inodes" => "Free inodes",
+    "total_inodes" => "Total inodes",
+    "quota_used_bytes" => "Quota used",
+    "quota_limit_bytes" => "Quota limit",
+    "read_only" => "Read-only",
+    "cpu_utilization" => "CPU utilization",
+    "cpu_busy_ticks" => "Busy CPU time",
+    "cpu_total_ticks" => "Total CPU time",
+    "cpu_usage_ms" => "Cumulative CPU",
+    "cpu_cores" => "CPU usage",
+    "read_bytes_per_second" => "Read rate",
+    "write_bytes_per_second" => "Write rate",
+    "received_bytes_per_second" => "Receive rate",
+    "transmitted_bytes_per_second" => "Send rate",
+    "read_bytes" => "Bytes read",
+    "write_bytes" => "Bytes written",
+    "received_bytes" => "Bytes received",
+    "transmitted_bytes" => "Bytes sent",
+    _ => metric,
+  }
+}
+
 fn resource_inventory(
   records: Records,
   check_ids: Slice<string>,
@@ -364,6 +483,10 @@ fn resource_inventory(
     resources = resources.append(
       ResourceInfo {
         observed_at_ms: point.at,
+        warning: current.map_or("", |report| resource_warning(
+          report,
+          check.alert,
+        )),
         measurements: point.measurements,
         stale,
         ..target.info,

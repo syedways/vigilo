@@ -419,6 +419,7 @@ func describeMeasurements(identity object) {
 	constrain("ResourceInfo", "services", object{"description": "Independent service check IDs linked to this guest.", "items": identity, "uniqueItems": true})
 	constrain("ResourceInfo", "observed_at_ms", object{"description": "Time of the current observation in Unix milliseconds, even when no measurement is available. The value is `null` if the observation is missing or later than `captured_at_ms`."})
 	constrain("ResourceInfo", "stale", object{"description": "True if no reading remains or its reporting deadline has passed. Moving the clock back doesn't make an overdue reading fresh again."})
+	constrain("ResourceInfo", "warning", object{"description": "A problem observed in the last report, such as a failed unit, exhausted capacity, or a reading outside its configured limit. A limit comparison uses the current policy and does not indicate whether an incident is open. Omitted when there is no observation or warning.", "minLength": 1, "maxLength": 256})
 	constrain("ResourceInfo", "measurements", object{"description": "Values supported by the last observation. Unavailable values are omitted.", "maxItems": 9})
 	constrain("ResourceHistory", "start_at_ms", object{"description": "Exclusive start time in Unix milliseconds."})
 	constrain("ResourceHistory", "step_ms", object{"description": "Time spanned by one bucket in milliseconds.", "enum": []int{60000, 300000, 3600000}})

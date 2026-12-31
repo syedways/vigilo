@@ -2,8 +2,7 @@
 
 @layer components {
   .page-title[data-page="Reporting"] {
-    @apply grid min-h-0 items-baseline gap-x-4 gap-y-1 pb-0;
-    grid-template-columns: max-content 1fr;
+    @apply min-h-0 flex-row flex-wrap items-baseline justify-start gap-x-4 gap-y-1 pb-0;
     > * {
       max-width: none;
     }
@@ -11,10 +10,10 @@
       @apply text-label;
     }
     nav {
-      @apply col-span-full gap-6;
+      @apply basis-full gap-6;
     }
     nav a {
-      @apply py-2.5;
+      @apply py-2.5 phone:text-label;
     }
     @media (width <= 600px) {
       &::before {

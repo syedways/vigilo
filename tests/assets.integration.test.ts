@@ -201,12 +201,12 @@ describe("Embedded dashboard assets", () => {
       await import(join(scratch.path, file));
       total += script.raw;
       const modules = new Set(script.imports);
-      const preact = file === "agents.js" || file === "sources.js";
-      expect([...modules], file).toEqual([preact ? "./renderer.js" : "./runtime.js"]);
-      const loaded = [script, styles, preact ? renderer : runtime];
+      const reporting = file === "agents.js" || file === "sources.js";
+      expect([...modules], file).toEqual([reporting ? "./renderer.js" : "./runtime.js"]);
+      const loaded = [script, styles, reporting ? renderer : runtime];
       if (file === "app.js" || file === "incidents.js") loaded.push(events);
       if (file === "app.js" || file === "checks.js") loaded.push(inventory);
-      if (preact) loaded.push(reports);
+      if (reporting) loaded.push(reports);
       if (file === "app.js") loaded.push(metrics);
       if (file === "checks.js") loaded.push(charts);
       if (file === "resources.js") loaded.push(resources);

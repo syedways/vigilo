@@ -13,7 +13,7 @@ configuration and results. It cannot change checks or run actions.
 | --- | --- |
 | What needs attention now? | On **Overview**, choose **Needs attention**. Switch to **By group** to see whether failures cluster together. |
 | How long has a website been slow? | In **Checks**, select the website. Compare **Probe durations**, **Failure breakdown** and **History**. |
-| Which disk is nearly full? | In **Resources**, choose **Filesystem** and sort by **Least free space**. |
+| Which disk is nearly full? | In **Resources**, choose **Filesystem** and sort by **Least free (%)**. Compare the free bytes before deciding where to make room. |
 | Did the outage trigger an alert? | Open the record in [Incidents](/operate/investigate/) and inspect the attempts. |
 | Is a machine still checking in? | In **Reporting**, choose **Agent check-ins**. Compare **Last contact** with **Offline after**. **Never seen** means the server has no heartbeat on record. |
 | Did the server receive a report? | In **Reporting**, choose **Source reports**. Find the check and read **Received**. |
@@ -25,11 +25,11 @@ also report results without an agent. Even if both are named `nas`, their
 
 ## Triage an outage
 
-1. Read the number of checks that need attention under **Overview**.
-   It counts each check once. A failed or skipped check can also be stale,
-   so adding the reasons under **Healthy checks** can overcount. A pending
-   check has no result yet and hasn't been marked stale.
-2. Select the combined failure, skip, and stale counts to see all checks
+1. On **Overview**, look under **Healthy checks** for failed, stale or
+   skipped checks. When several reasons appear, the first number counts
+   each affected check once. A failed or skipped check can also be stale.
+   Pending checks have no result yet and haven't been marked stale.
+2. Select the failure, stale or skip count to see all checks
    that need attention. Choose **By group** to compare sources when several
    checks fail together. Expand a row to read
    the check ID, failure reason, and fields hidden on a small screen.
@@ -77,9 +77,9 @@ link above its name to return to the filtered inventory. Use your browser's
 Back button to return to **Overview**. Bookmark the filtered URL to repeat
 the investigation with current data.
 
-Choose **Clear filters** to remove the search and filters together.
-In the check list this keeps your sorting and grouping. In **Resources**
-it keeps the sort order and the selected resource.
+Choose **Clear filters** in the check list to remove the search and
+filters while keeping your sorting and grouping. In **Resources**, use
+**Clear** beside the count to keep the sort order and selected resource.
 
 ## Inspect check-ins and reports
 
@@ -162,25 +162,50 @@ exists, the group filter resets. Choose **Clear filters** to see all checks.
 
 ## Compare resource usage
 
-[Configure Linux resource checks](/reference/local-checks/#linux-resource-readings)
-on each host. On **Overview**, **Current resources** counts fresh readings
-and shows the highest one-minute load, the lowest percentage of free space
-and the largest cgroup when available.
+Open **Resources** to compare [Linux resource checks](/reference/local-checks/#linux-resource-readings).
+When several sources report, **Group by source** puts sources with
+issues first and expands them. Open any other source to see its readings.
+Each affected resource counts once, even if its last report is both stale
+and marked with a warning.
 
-Open **Resources** to compare hosts or devices. Filter by scope, search by
-source and sort by the measurement you care about. **Least free space**
-sorts filesystems by available bytes. A large volume that’s 95% full
-can have more bytes free than a small volume that’s half full. Stale and
-missing readings stay visible but cannot set the highest or lowest value.
+Choose **Issues first** to see a single list across sources, or sort by a
+measurement to compare hosts and disks directly. Search by name, source,
+check ID, guest, linked service, or warning. Search includes closed groups.
 
-Select a resource, then choose a measurement and a time window. Use the
-arrow keys on the slider to inspect one interval at a time or expand the
-table for all readings. A gap can mean an unsupported sensor, a late report
-or a counter reset. See [how Vigilo calculates rates and gaps](/reference/monitoring-api/#resource-measurements).
+- **No reading** means there is no usable observation. **Unavailable**
+  means a report arrived without usable measurements.
+- **No counters** means a service or guest reported without CPU or
+  memory counters. This is normal for a systemd timer.
+- **Stale** marks an overdue report. You can still inspect its last
+  readings. When you sort by a measurement, only fresh values compete
+  for the highest or lowest position.
+- Follow a warning to the check's diagnostics. A unit can fail while
+  still reporting its memory usage. A reading can also cross a configured
+  limit before it has stayed there long enough to open an incident.
+  Check **Incidents** to see which alerts are open.
 
-For a filesystem, compare free bytes with free inodes and the optional
-quota. For a guest, the chart shows what its runner used on the host.
-Follow a service link to check whether the guest answered a probe.
+A **gap** in the resource list means a check has no fresh measurements.
+The count follows the active filters. **Overview** shows **Resource gaps**
+only when this affects at least one check across all sources. A failed
+service with fresh counters can still cause an issue without a gap.
+
+For a filesystem, compare **Least free (bytes)** with **Least free (%)**.
+The highlighted value comes first. A 1 TiB volume with 10 GiB free is
+fuller than a 4 GiB volume with 2 GiB free, but the smaller volume has
+fewer bytes left.
+Select the resource to check free inodes, quota usage, and mount mode.
+For a guest, the readings describe its runner on the host. Follow the
+linked service checks to see whether the guest answered a probe.
+
+Select a reading to open its history. Choose a time window and use the
+arrow keys on the slider to inspect one interval at a time. Expand the
+table below the slider for exact values. A gap in a chart can mean an
+unsupported sensor, a late report, or a counter reset.
+
+Select a smaller chart to switch measurements. Expand **more series**
+to inspect constant capacity limits or cumulative counters. Expand
+**Raw counters** for the latest totals behind the rates.
+See [how Vigilo calculates rates and gaps](/reference/monitoring-api/#resource-measurements).
 
 ## Hold a view while you investigate
 

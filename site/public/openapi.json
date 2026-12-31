@@ -4540,6 +4540,12 @@
           "stale": {
             "description": "True if no reading remains or its reporting deadline has passed. Moving the clock back doesn't make an overdue reading fresh again.",
             "type": "boolean"
+          },
+          "warning": {
+            "description": "A problem observed in the last report, such as a failed unit, exhausted capacity, or a reading outside its configured limit. A limit comparison uses the current policy and does not indicate whether an incident is open. Omitted when there is no observation or warning.",
+            "maxLength": 256,
+            "minLength": 1,
+            "type": "string"
           }
         },
         "required": [

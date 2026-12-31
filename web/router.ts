@@ -1,4 +1,5 @@
 import type { FetchPage } from "./connection";
+import { pageTitle } from "./shell";
 
 export type PageId = "overview" | "checks" | "resources" | "incidents" | "sources" | "agents";
 
@@ -8,26 +9,24 @@ interface Route {
   readonly script: string;
   readonly init: string;
   readonly title: string;
-  readonly subtitle: string;
   readonly styles: readonly string[];
 }
 
 const ROUTES: readonly Route[] = (
   [
-    ["overview", "initDashboard", "Overview", "Server overview", "metrics inventory events"],
-    ["checks", "initChecks", "Checks", "Network probes and reported checks", "inventory charts"],
-    ["resources", "initResources", "Resources", "CPU, memory and storage usage", "resources"],
-    ["incidents", "initIncidents", "Incidents", "Incident history and actions", "events"],
-    ["sources", "initSources", "Source reports", "Delivery and success deadlines", "reports"],
-    ["agents", "initAgents", "Agent check-ins", "Last contact with each agent", "reports"],
+    ["overview", "initDashboard", "Overview", "metrics inventory events"],
+    ["checks", "initChecks", "Checks", "inventory charts"],
+    ["resources", "initResources", "Resources", "resources"],
+    ["incidents", "initIncidents", "Incidents", "events"],
+    ["sources", "initSources", "Source reports", "reports"],
+    ["agents", "initAgents", "Agent check-ins", "reports"],
   ] as const
-).map(([page, init, title, subtitle, styles]) => ({
+).map(([page, init, title, styles]) => ({
   path: page === "overview" ? "/" : "/" + page,
   page,
   script: page === "overview" ? "app" : page,
   init,
   title,
-  subtitle,
   styles: styles.split(" "),
 }));
 
@@ -239,18 +238,7 @@ function updateChrome(doc: Document, route: Route) {
   if (band) {
     band.dataset.page = reporting ? "Reporting" : route.title;
     band.querySelector("nav")?.toggleAttribute("hidden", !reporting);
-    band.removeAttribute("data-long");
-    const h1 = band.querySelector("h1");
-    const sub = band.querySelector("p");
-    const crumb = band.querySelector<HTMLElement>(".crumb");
-    const crumbLink = crumb?.querySelector("a");
-    if (h1) h1.textContent = band.dataset.page;
-    if (sub) sub.textContent = route.subtitle;
-    if (crumb) crumb.hidden = true;
-    if (crumbLink) {
-      crumbLink.textContent = route.title;
-      crumbLink.removeAttribute("href");
-    }
+    pageTitle(doc, "");
   }
   doc.title = route.title + " (Vigilo)";
 }

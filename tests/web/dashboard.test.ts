@@ -349,7 +349,7 @@ describe("Overview", () => {
     expect(get(".pill", ui.live).title).toBe("Updated " + localTime(now - 3_600_000));
   });
 
-  it("links current readings, preserves valid coverage on failure and hides absent resources", async () => {
+  it("shows only gaps in resource coverage, keeps them on errors and restores focus on recovery", async () => {
     using ui = createDomHarness("overview");
     const measured = { total: 3, current: 2, highest_load_1m: 0, least_free_percent: 17.4, largest_cgroup_bytes: null };
     let resources: unknown = measured;
@@ -361,18 +361,23 @@ describe("Overview", () => {
     await nextTurn();
     const link = get('a[href="/resources"]');
     expect(link.hidden).toBe(false);
-    expect(link.textContent).toContain("2 / 3");
-    expect(link.textContent).toContain("Peak 1m load 0.00");
-    expect(link.textContent).toContain("17.4% free");
-    expect(link.textContent).not.toContain("MiB");
+    expect(link.textContent).toContain("1 of 3");
+    expect(link.textContent).toContain("Without fresh readings");
+    expect(link.textContent).not.toContain("17.4%");
     for (resources of [{ ...measured, total: 4 }, { ...measured, current: 4 }, { ...measured, least_free_percent: 101 }, { ...measured, current: 0 }]) {
       await handle.refresh();
-      expect(link.textContent).toContain("2 / 3");
+      expect(link.textContent).toContain("1 of 3");
       expect(ui.banner.hidden).toBe(false);
     }
+    link.focus();
     resources = { ...measured, current: 3, largest_cgroup_bytes: 1048576 };
     await handle.refresh();
-    expect(link.textContent).toContain("1.0 MiB");
+    expect(link.hidden).toBe(true);
+    expect(document.activeElement?.id).toBe("check-search");
+    resources = { ...measured, current: 0, highest_load_1m: null, least_free_percent: null };
+    await handle.refresh();
+    expect(link.hidden).toBe(false);
+    expect(link.textContent).toContain("3 of 3");
     link.focus();
     resources = undefined;
     await handle.refresh();
@@ -492,6 +497,7 @@ describe("Overview", () => {
     expect(hosts().open).toBe(true);
     expect(ungrouped().open).toBe(false);
     expect(document.activeElement).toBe(hosts().querySelector("summary"));
+    expect(ui.get(".metrics a[href*=attention]").textContent).toBe("1 failed");
     const failed = ui.get('[data-group="attention"] a');
     expect(failed.getAttribute("href")).toBe("/checks?check=probe-00");
     const timeline = ui.get("article a");
@@ -514,7 +520,6 @@ describe("Overview", () => {
     expect(ui.main.querySelector('[data-group="attention"]')).toBeNull();
     expect(document.activeElement).toBe(ui.main.querySelector('details[open] [data-check-id="probe-00"] a'));
 
-    ui.main.insertAdjacentHTML("beforebegin", '<header class="page-title" data-page="Overview"><div class="crumb"><a></a></div><h1></h1><p></p></header>');
     checks = [
       { ...probe(3), id: "backup", name: "Backup", kind: "reported", stale: true, latest: null },
       { ...probe(1), id: "job-1", kind: "reported", stale: true, latest: null },
@@ -538,8 +543,7 @@ describe("Overview", () => {
     expect(document.activeElement).toBe(warning);
     expect(ui.main.textContent).toContain("Missing report");
     expect(ui.main.textContent).toContain("Success overdue");
-    expect(warning.textContent).toBe("1 failed, 5 stale, 1 skipped");
-    expect(ui.get(".page-title p").textContent).toContain("5 of 6 checks need attention");
+    expect(warning.textContent).toBe("5 need attention (1 failed, 5 stale, 1 skipped)");
     expect(ui.get(".metrics a[href*=pending]").textContent).toBe("1 pending");
     expect(ui.main.querySelectorAll('[data-group="attention"] tbody tr')).toHaveLength(5);
     expect(ui.main.querySelectorAll('[data-group="pending"] tbody tr')).toHaveLength(1);

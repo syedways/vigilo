@@ -3,7 +3,7 @@
 import { h } from "./dom";
 import { arrange } from "./controls";
 import { countLabel } from "./shell";
-import { localTime, localizeTimes } from "./time";
+import { localTime, localizeTimes, relativeTime } from "./time";
 
 export function setText(node: Element, text: string) {
   if (node.textContent !== text) node.textContent = text;
@@ -19,22 +19,21 @@ export function reportCount(total: number, shown: number, noun: string) {
   return (shown === total ? "" : shown + " of ") + countLabel(total, noun);
 }
 
+export function reportTotals(doc: Document, count: string, checks = "") {
+  const totals = doc.querySelector(".page-title [role=status]");
+  if (totals && totals.textContent !== count + checks)
+    totals.replaceChildren(count, <span class="phone:sr-only">{checks}</span>);
+}
+
 // The server decides whether a deadline has expired, even across clock rollback.
 export function relativeLabel(ms: number, now: number, stamp: HTMLElement) {
   const delta = now - ms;
   const overdue = stamp.hasAttribute("data-overdue");
   if (overdue && delta < 1000) return "Overdue";
   if (!overdue && stamp.hasAttribute("data-due") && delta >= 0) return "Due now";
-  const seconds = Math.floor(Math.abs(delta) / 1000);
-  if (seconds === 0) return "now";
-  const value =
-    seconds >= 86400
-      ? Math.floor(seconds / 86400) + "d"
-      : seconds >= 3600
-        ? Math.floor(seconds / 3600) + "h"
-        : seconds >= 60
-          ? Math.floor(seconds / 60) + "m"
-          : seconds + "s";
+  // Use the shared compact duration and give deadlines their own direction.
+  const value = relativeTime(0, Math.abs(delta), true);
+  if (value === "now") return value;
   return overdue ? value + " overdue" : delta > 0 ? value + " ago" : "in " + value;
 }
 

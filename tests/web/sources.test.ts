@@ -16,6 +16,7 @@ it("formats local midnight and distinguishes the repeated hour by offset", () =>
   expect(shortTime(now)).toBe(dateFormats().axis(now));
   expect(shortTime(0)).toBe(dateFormats().dated(0));
   expect(tokyo.full(midnight)).toContain("13:00:00 GMT+9");
+  expect(dateFormats("en-US", "UTC").full(midnight)).toContain("04:00:00 UTC");
   expect(ny.full(midnight + 5_400_000)).toContain("01:30:00 GMT-4");
   expect(ny.full(midnight + 9_000_000)).toContain("01:30:00 GMT-5");
   expect(ny.zone).toBe("America/New_York");
@@ -375,6 +376,8 @@ describe("Live Sources", () => {
 
   it.each([401, 403])("keeps SSR and live filters through failed refreshes, then clears access on %i", async denied => {
     using ui = createDomHarness("sources");
+    ui.main.insertAdjacentHTML("beforebegin", '<header class="page-title" data-page="Reporting"><div class="crumb"><a></a></div><h1>Reporting</h1><p role="status">2 sources</p></header>');
+    const totals = () => ui.get(".page-title [role=status]").textContent;
     const iso = "2026-11-01T05:30:00.123Z";
     ui.main.innerHTML = `<div data-vigilo-sources><time datetime="${iso}">${iso} UTC</time>private</div>`;
     let response = jsonResponse({}, 503);
@@ -393,6 +396,7 @@ describe("Live Sources", () => {
       response = jsonResponse({ sources: [nas, unused] });
       await live.refresh();
       expect(ui.main.querySelectorAll("section[data-source]:not(:has(table))")).toHaveLength(1);
+      expect(totals()).toBe("2 sources · 1 expected check");
       const emptySource = ui.get('[data-source="unused"]');
       expect(emptySource.textContent).toContain("No expected checks");
       expect(emptySource.textContent).not.toContain("Last delivery");
@@ -400,8 +404,9 @@ describe("Live Sources", () => {
       search.value = "BaCK";
       search.dispatchEvent(new Event("input"));
       expect(ui.main.textContent).not.toContain("unused");
+      expect(totals()).toBe("1 of 2 sources · 1 expected check");
       click("Failed 1");
-      const link = ui.get("a");
+      const link = ui.get("a", ui.main);
       link.focus();
       response = jsonResponse({ sources: [unused, nas] });
       await live.refresh();
@@ -427,6 +432,7 @@ describe("Live Sources", () => {
     response = jsonResponse({}, denied);
     await live.refresh();
     expect(ui.live.textContent).toContain("Sign in required");
+    expect(totals()).toBe("");
     const count = polls;
     ui.setVisibility("hidden");
     ui.setVisibility("visible");
@@ -455,4 +461,6 @@ it("keeps relative times directional at unit boundaries", () => {
   expect(relativeTime(900_000, 0)).toBe("in 15 minutes");
   expect(relativeTime(1, 1_001)).toBe("1 second ago");
   expect(relativeTime(99, 99)).toBe("now");
+  expect(relativeTime(0, 18_000, true)).toBe("18s");
+  expect(relativeTime(0, 3_601_000, true)).toBe("1h");
 });

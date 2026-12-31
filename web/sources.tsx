@@ -4,7 +4,7 @@
 import {
   h,
   Fragment,
-  pageTitle,
+  reportTotals,
   age,
   exactTime,
   relativeLabel,
@@ -226,6 +226,7 @@ export function initSources(doc: Document = document, fetchFn: FetchPage = fetch
   localizeReports(host);
   let mounted = false;
   let sources: Source[] | undefined;
+  let totalChecks = 0;
   let sections = new Map<string, ReturnType<typeof sourceSection>>();
   let bindings = new Map<string, SourceBinding>();
   for (const row of host.querySelectorAll<HTMLElement>("[data-check-id]")) {
@@ -245,7 +246,12 @@ export function initSources(doc: Document = document, fetchFn: FetchPage = fetch
     if (!sources || !host) return;
     const { visible, restore } = rememberReports(host, "#source-search");
     const matches = reportGroups(sources, state.query, state.filter);
-    pageTitle(doc, reportCount(sources.length, matches.length, "source"));
+    const shown = matches.reduce((sum, group) => sum + group.rows.length, 0);
+    reportTotals(
+      doc,
+      reportCount(sources.length, matches.length, "source"),
+      " · " + reportCount(totalChecks, shown, "expected check"),
+    );
     const next = new Map<string, ReturnType<typeof sourceSection>>();
     const scroll = new Map<JSX.Element, number>();
     const groups = matches.map((group) => {
@@ -329,8 +335,9 @@ export function initSources(doc: Document = document, fetchFn: FetchPage = fetch
       signal.throwIfAborted();
       bindings = sourceBindings(bindings, body.sources);
       sources = body.sources;
-      render();
       const counts = reportCounts(sources.flatMap((source) => source.checks));
+      totalChecks = counts.all;
+      render();
       for (const [key, , count] of options)
         setCount(count, counts[key], key === "all" ? undefined : key === "failures" ? "bad" : "warn");
     },

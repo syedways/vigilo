@@ -2,7 +2,7 @@
 /** @jsx h */
 import { rememberInventory } from "./row-focus";
 import { rememberSelection, rememberView } from "./selection";
-import { countLabel, pageTitle } from "./shell";
+import { pageTitle } from "./shell";
 import { localizeTimes } from "./time";
 import {
   availabilityRows,
@@ -128,9 +128,7 @@ export function initChecks(doc: Document = document, fetchFn: FetchPage = fetch)
     back.delete("history");
     pageTitle(
       doc,
-      source
-        ? [source.name !== source.id && source.id, source.group].filter(Boolean).join(" · ")
-        : countLabel(state.checks.length, "check"),
+      "",
       source ? { title: source.name, back: "/checks" + (back.size ? "?" + back.toString() : "") } : undefined,
     );
   });

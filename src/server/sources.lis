@@ -313,9 +313,9 @@ const SOURCES_CONTENT = "{{define \"content\"}}
     </div>{{end -}}
   </th>
   <td>{{.Outcome}}</td><td data-field='Latest run'>{{if .Run}}{{.Run}}{{else}}&mdash;{{end}}</td><td data-field='Evidence'>{{if .Evidence}}{{.Evidence}}{{else}}&mdash;{{end}}</td>
-  <td data-field='Observed'>{{if .Observed}}{{template \"stamp\" .Observed}}{{else}}&mdash;{{end}}</td>
-  <td data-field='Received'>{{if .Received}}{{template \"stamp\" .Received}}{{else}}&mdash;{{end}}</td>
-  <td data-field='Last success'>{{if .Success}}{{template \"stamp\" .Success}}{{else}}&mdash;{{end}}</td>
+  <td data-field='Observed'>{{template \"stamp\" .Observed}}</td>
+  <td data-field='Received'>{{template \"stamp\" .Received}}</td>
+  <td data-field='Last success'>{{template \"stamp\" .Success}}</td>
   <td data-field='Report due'{{if .Missing}} data-overdue{{end}}>{{if .ReportDue}}{{template \"stamp\" .ReportDue}}{{else}}Not set{{end}}</td>
   <td data-field='Success due'{{if .Stale}} data-overdue{{end}}>{{if .SuccessDue}}{{template \"stamp\" .SuccessDue}}{{else}}Not set{{end}}</td>
 </tr>
@@ -330,6 +330,7 @@ const SOURCES_CONTENT = "{{define \"content\"}}
 pub struct SourcesPage {
   pub title: string,
   pub sources: Slice<SourceRow>,
+  pub expected: int,
 }
 
 pub struct SourceRow {
@@ -457,6 +458,10 @@ fn serve_sources(
   render_page(
     handler.sources_page,
     response,
-    SourcesPage { title: "Source reports", sources },
+    SourcesPage {
+      title: "Source reports",
+      sources,
+      expected: sources.fold(0, |sum, row| sum + row.checks.length()),
+    },
   )
 }

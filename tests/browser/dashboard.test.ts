@@ -66,6 +66,7 @@ const it = test.extend<{
         drive: { ...job, collector: "disk" },
         sensor: { ...job, collector: "temperature" },
         spare: { ...job, collector: "disk" },
+        data: { ...job, collector: "filesystem" },
       },
     });
     await checkServer(config, async address => {
@@ -78,6 +79,10 @@ const it = test.extend<{
       });
       await submit(address, token, [
         disk(5, 0), disk(4, 60), disk(2, 300), disk(1, 0),
+        { source: "storage", check: "data", collector: "filesystem", run_id: "volume",
+          observed_at_ms: latest, outcome: "healthy", reason: "measured",
+          evidence: { read_only: false, total_bytes: 2 ** 40, available_bytes: 2 ** 35,
+            total_inodes: 8_000_000, available_inodes: 1_998_100, quota_used_bytes: 2 ** 34, quota_limit_bytes: 2 ** 37 } },
         { source: "storage", check: "sensor", collector: "temperature", run_id: "missing",
           observed_at_ms: latest, outcome: "unavailable", reason: "query_failed", evidence: null },
       ]);
@@ -189,6 +194,54 @@ describe("Embedded dashboard in Chromium", () => {
     expect(failure.message).toContain("sample page error");
   }, timeout);
 
+  it("fits the filters and the ranked readings above the fold, with direct access to the chart", async ({ resources: { page } }) => {
+    await visit(page, "/resources?scope=filesystem&sort=available_percent");
+    const row = page.locator('[data-resource="data"]');
+    const free = row.getByRole("link", { name: /Free space/ });
+    const top = (el: Locator) => el.evaluate(node => node.getBoundingClientRect().top);
+    for (const width of [320, 375]) {
+      await page.setViewportSize({ width, height: 720 });
+      expect(await top(page.getByLabel("Filter by scope"))).toBe(await top(page.getByLabel("Sort resources")));
+      const count = page.locator(".result-count");
+      const clear = page.getByRole("button", { name: "Clear filters" });
+      expect(Math.abs(await top(count) - await top(clear))).toBeLessThan(15);
+      const numbers = row.locator(".resource-measures strong");
+      expect(await numbers.allInnerTexts()).toEqual(["3.13%", "1,998,100", "16 GiB"]);
+      const boxes = await numbers.evaluateAll(els => els.map(el => {
+        const { top, height, bottom, right } = el.getBoundingClientRect();
+        return { top, height, bottom, right };
+      }));
+      expect(new Set(boxes.map(box => box.top)).size).toBe(1);
+      expect(boxes.every(box => box.height < 26 && box.bottom < 720 && box.right <= width)).toBe(true);
+      expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+    }
+    await free.tap();
+    const slider = page.getByRole("slider", { name: "Inspect Free space" });
+    await slider.waitFor();
+    expect(await slider.evaluate(focused)).toBe(true);
+    expect(await top(page.locator(".resource-plot"))).toBeLessThan(await top(page.locator(".resource-series").first()));
+    expect(await page.locator("#resource-reading").innerText()).toEndWith(" · 32 GiB");
+    await page.goBack();
+    await page.getByRole("button", { name: "Clear filters" }).tap();
+    expect(await page.getByRole("searchbox").evaluate(focused)).toBe(true);
+  }, timeout);
+
+  it("keeps the full server timestamp inside its resource cell before hydration", async ({ resources: { page } }) => {
+    await page.setViewportSize({ width: 768, height: 844 });
+    await duringRead(page, "**/assets/resources.js?*", () => page.goto("/resources", { waitUntil: "commit" }), async () => {
+      const stamp = page.locator('[data-owner="resource:drive"] time');
+      await stamp.waitFor();
+      await page.evaluate(() => document.fonts.ready.then(() => undefined));
+      const observed = await stamp.getAttribute("datetime");
+      expect(await stamp.innerText()).toBe(observed!.replace("T", " ").replace("Z", " UTC"));
+      expect(await stamp.evaluate(time => {
+        const cell = time.closest("td")!;
+        return cell.scrollWidth <= cell.clientWidth;
+      })).toBe(true);
+    });
+    await page.locator('[data-state="live"]').waitFor();
+  }, timeout);
+
   for (const width of [320, 1366]) {
     it(`shows an empty resource inventory at ${width}px when no resources are configured`, async ({ dashboard: { page } }) => {
       await page.setViewportSize({ width, height: 844 });
@@ -204,7 +257,8 @@ describe("Embedded dashboard in Chromium", () => {
       await page.locator('[data-resource="spare"]').getByText("No reading", { exact: true }).waitFor();
       const sensor = page.locator('[data-resource="sensor"]');
       await sensor.getByText("Unavailable", { exact: true }).waitFor();
-      await sensor.getByRole("link").press("Enter");
+      expect(await sensor.getByRole("link", { name: "Collector query failed" }).getAttribute("href")).toBe("/checks?check=sensor");
+      await sensor.getByRole("link", { name: "sensor", exact: true }).press("Enter");
       await page.getByText("No measurements in this window.").waitFor();
       expect(await page.getByRole("slider").count()).toBe(0);
       await page.getByRole("link", { name: "All resources" }).press("Enter");
@@ -252,10 +306,10 @@ describe("Embedded dashboard in Chromium", () => {
       expect(await slider.evaluate(focused)).toBe(true);
       expect(await reading.innerText()).toBe(reset);
       await page.keyboard.press("ArrowRight");
-      expect(await reading.innerText()).toEndWith(" · 0 bytes per second");
+      expect(await reading.innerText()).toEndWith(" · 0 B/s");
       await page.keyboard.press("ArrowLeft");
       await page.keyboard.press("ArrowLeft");
-      expect(await reading.innerText()).toEndWith(" · 2 bytes per second");
+      expect(await reading.innerText()).toEndWith(" · 2 B/s");
       await page.keyboard.press("ArrowLeft");
       expect(await reading.innerText()).toMatch(/^Bucket ending .+ · No reading$/);
       await page.keyboard.press("Tab");
@@ -267,36 +321,82 @@ describe("Embedded dashboard in Chromium", () => {
       expect(await rows.nth(56).locator("td").allInnerTexts()).toEqual(["—", "No reading"]);
       expect((await rows.nth(58).locator("td").allInnerTexts()).join(" · ")).toBe(reset);
       expect(await rows.last().locator("td").last().innerText()).toBe("0 bytes per second");
+
+      // A reading below the open chart should bring its own series into view.
+      const write = page.locator('[data-resource="drive"]').getByRole("link", { name: /Write rate.*0 B/ });
+      await write.press("Enter");
+      await page.getByRole("slider", { name: "Inspect Write rate" }).and(page.locator(":focus")).waitFor();
+      expect(new URL(page.url()).searchParams.get("metric")).toBe("write_bytes_per_second");
+      await page.goBack();
+      await slider.waitFor();
+      expect(new URL(page.url()).searchParams.get("window")).toBe("1h");
     }, timeout);
   }
 
-  it("aligns overview counts under their labels", async ({ dashboard: { page } }) => {
+  it("centers overview counts and labels in the same row on tablets and desktops", async ({ dashboard: { page } }) => {
     await page.emulateMedia({ colorScheme: "dark" });
-    await page.setViewportSize({ width: 1152, height: 768 });
     await visit(page, "/");
-    const metrics = await page.locator(".metrics > :not([hidden])").evaluateAll(cells => cells.map(cell => {
-      const label = cell.firstElementChild!.getBoundingClientRect();
-      const count = cell.querySelector("strong")!.getBoundingClientRect();
-      return { label: label.top, count: count.top, above: label.bottom <= count.top };
-    }));
-    expect(metrics.length).toBeGreaterThan(1);
-    expect(new Set(metrics.map(metric => metric.label)).size).toBe(1);
-    expect(new Set(metrics.map(metric => metric.count)).size).toBe(1);
-    expect(metrics.every(metric => metric.above)).toBe(true);
+    for (const width of [768, 1152]) {
+      await page.setViewportSize({ width, height: 768 });
+      const metrics = await page.locator(".metrics > :not([hidden])").evaluateAll(cells => cells.map(cell => {
+        const label = cell.firstElementChild!.getBoundingClientRect();
+        const count = cell.querySelector("strong")!.getBoundingClientRect();
+        const center = (box: DOMRect) => box.left + box.width / 2;
+        const x = center(cell.getBoundingClientRect());
+        const centered = [label, count].every(box => Math.abs(center(box) - x) <= 1);
+        return { label: label.top, count: count.top, above: label.bottom <= count.top, centered };
+      }));
+      expect(metrics.length).toBeGreaterThan(1);
+      expect(new Set(metrics.map(metric => metric.label)).size).toBe(1);
+      expect(new Set(metrics.map(metric => metric.count)).size).toBe(1);
+      expect(metrics.every(metric => metric.above && metric.centered)).toBe(true);
+    }
+
+    await page.setViewportSize({ width: 375, height: 812 });
+    const agents = page.locator('.metrics a[href="/agents"]');
+    const row = await agents.evaluate(link => {
+      const label = link.firstElementChild!.getBoundingClientRect();
+      const count = link.querySelector("strong")!.getBoundingClientRect();
+      return {
+        inline: label.right < count.left, height: link.getBoundingClientRect().height,
+        fits: link.scrollWidth <= link.clientWidth,
+      };
+    });
+    expect(row.height).toBeGreaterThanOrEqual(44);
+    expect(row.inline && row.fits).toBe(true);
   }, timeout);
 
-  it("keeps the live status on one line when sign-in is required on a phone", async ({ dashboard: { page } }) => {
+  it("keeps the live controls in place across pause, resume and sign-in on a phone", async ({ dashboard: { page } }) => {
     await page.setViewportSize({ width: 320, height: 640 });
     await visit(page, "/");
     const status = page.locator("[data-vigilo-live] .pill");
     const before = await status.boundingBox();
+    const control = (name: string) => page.getByRole("button", { name, exact: true });
+    const pause = control("Pause");
+    const box = await pause.boundingBox();
+    expect(box!.width).toBeGreaterThanOrEqual(40);
+    expect(box!.height).toBeGreaterThanOrEqual(40);
+    await pause.tap();
+    const resume = control("Resume");
+    expect(await resume.boundingBox()).toEqual(box);
+    expect(await resume.locator("svg").isVisible()).toBe(true);
+    await resume.press("Enter");
+    await page.locator('[data-vigilo-live][data-state="live"]').waitFor();
+    expect(await pause.boundingBox()).toEqual(box);
     await page.route("**/api/v1/status?*", route => route.fulfill({ status: 403 }));
-    await page.getByRole("button", { name: "Refresh", exact: true }).click();
+    await control("Refresh").tap();
     await page.getByText("Sign in required", { exact: true }).waitFor();
     expect(await status.boundingBox()).toEqual(before);
+    expect(await pause.boundingBox()).toEqual(box);
+
+    const session = await page.context().newCDPSession(page);
+    await session.send("Page.setFontSizes", { fontSizes: { standard: 24 } });
+    const logo = await page.getByRole("link", { name: "Vigilo home" }).first().boundingBox();
+    expect((await status.boundingBox())!.x).toBeGreaterThanOrEqual(logo!.x + logo!.width);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(320);
   }, timeout);
 
-  it("marks the selected filter after focus moves in forced colors", async ({ dashboard: { page } }) => {
+  it("marks the current page and selected filter after focus moves in forced colors", async ({ dashboard: { page } }) => {
     await page.emulateMedia({ forcedColors: "active" });
     await visit(page, "/checks");
     const filters = page.getByRole("group", { name: "Filter checks by status" });
@@ -306,6 +406,12 @@ describe("Embedded dashboard in Chromium", () => {
       buttons.filter(button => getComputedStyle(button).textDecorationLine.includes("underline")).map(button => button.textContent),
     );
     expect(marked).toEqual(["Needs attention"]);
+    const nav = page.getByRole("navigation", { name: "Main" });
+    const active = await nav.locator("a[aria-current]").evaluate(link => getComputedStyle(link).borderBottomColor);
+    const others = await nav.locator("a:not([aria-current])").evaluateAll(links =>
+      links.map(link => getComputedStyle(link).borderBottomColor),
+    );
+    expect(others).not.toContain(active);
   }, timeout);
 
   it("keeps related check filters together as Clear filters appears", async ({ dashboard: { page } }) => {
@@ -329,13 +435,17 @@ describe("Embedded dashboard in Chromium", () => {
 
   it("keeps check identities and source warnings readable from phone to desktop", async ({ dashboard: { page } }) => {
     await visit(page, "/checks?by=group");
-    for (const width of [320, 375, 390, 450, 451, 920, 1024, 1440]) {
+    for (const width of [320, 375, 450, 767, 768, 991, 992, 1024, 1440]) {
       await page.setViewportSize({ width, height: 844 });
-      const rows = await page.locator(".topbar nav a").evaluateAll(links => {
-        const top = links.map(link => link.getBoundingClientRect().top);
-        return top.map(y => top.filter(t => t === y).length);
-      });
-      expect(rows).toEqual(width <= 450 ? [3, 3, 3, 2, 2] : [5, 5, 5, 5, 5]);
+      const nav = page.getByRole("navigation", { name: "Main" });
+      const links = await nav.getByRole("link").evaluateAll(items => items.map(item => {
+        const box = item.getBoundingClientRect();
+        return { top: box.top, fits: box.left >= 0 && box.right <= innerWidth && item.scrollWidth <= item.clientWidth + 1 };
+      }));
+      expect(links).toHaveLength(5);
+      expect(new Set(links.map(item => item.top)).size).toBe(1);
+      expect(links.every(item => item.fits)).toBe(true);
+      expect((await page.locator(".topbar").boundingBox())!.height).toBeLessThan(width < 768 ? 100 : 80);
       for (const [id, type] of [["api", "HTTP"], ["ssh", "TCP"]] as const) {
         const row = page.locator(`[data-check-id="${id}"]`);
         await expectLine(row.locator(".check-id"), id);
@@ -623,7 +733,7 @@ describe("Embedded dashboard in Chromium", () => {
     await incident.press("Enter");
     expect(await page.locator("#incident-detail:visible").evaluate(focused)).toBe(true);
     const timestamp = page.locator(".incident-facts time").first();
-    expect(await timestamp.getAttribute("title")).toContain("GMT");
+    expect(await timestamp.getAttribute("title")).toMatch(/GMT|UTC/);
     expect(await page.locator("[data-vigilo-tz]").innerText()).toMatch(/^Times in \S+$/);
     expect(await page.locator(".stamp, .freshness").count()).toBe(0);
     await page.goBack();
