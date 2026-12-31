@@ -248,6 +248,18 @@ describe("Embedded dashboard in Chromium", () => {
     expect(await status.boundingBox()).toEqual(before);
   }, timeout);
 
+  it("marks the selected filter after focus moves in forced colors", async ({ dashboard: { page } }) => {
+    await page.emulateMedia({ forcedColors: "active" });
+    await visit(page, "/checks");
+    const filters = page.getByRole("group", { name: "Filter checks by status" });
+    await filters.getByRole("button", { name: "Needs attention" }).press("Space");
+    await page.getByLabel("Search checks").focus();
+    const marked = await filters.getByRole("button").evaluateAll(buttons =>
+      buttons.filter(button => getComputedStyle(button).textDecorationLine.includes("underline")).map(button => button.textContent),
+    );
+    expect(marked).toEqual(["Needs attention"]);
+  }, timeout);
+
   it("keeps related check filters together as Clear filters appears", async ({ dashboard: { page } }) => {
     await page.route("**/api/v1/status?*", async route => {
       const response = await route.fetch();

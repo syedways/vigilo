@@ -284,6 +284,10 @@ nav a[aria-current] {
     background: #165e4d;
     color: white;
     border-color: light-dark(transparent, #419d82);
+    @media (forced-colors: active) {
+      text-decoration: underline 2px;
+      text-underline-offset: 0.2em;
+    }
     strong {
       color: inherit;
     }
