@@ -99,7 +99,12 @@ async function withPage(browser: Browser, address: string, use: (page: Page) => 
   page.setDefaultTimeout(5_000);
   const errors: string[] = [];
   page.on("pageerror", error => errors.push(error.message));
-  await use(page);
+  try {
+    await use(page);
+  } finally {
+    // A navigation can show cached data while a routed refresh is still in flight.
+    await page.unrouteAll({ behavior: "wait" });
+  }
   expect(errors).toEqual([]);
 }
 
