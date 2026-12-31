@@ -40,7 +40,7 @@ interface LiveView {
     signal: AbortSignal,
     beforeCommit: BeforeCommit,
     background: () => Loader | undefined,
-  ): Promise<void | "partial">;
+  ): Promise<void | string>;
   suspend?(): void;
   unauthorized(): void;
   tick?(state: ConnectionState, nowMs: number, refreshing: boolean): void;
@@ -56,6 +56,7 @@ export function startLive(doc: Document, fetchFn: FetchPage, view: LiveView) {
   let paused = false;
   let conn: Connection = "connecting";
   let failures = 0;
+  let partial: string | undefined;
   const connectedAt = Date.now();
   let lastOkMs: number | undefined;
   let started = performance.now();
@@ -110,12 +111,13 @@ export function startLive(doc: Document, fetchFn: FetchPage, view: LiveView) {
     const eff = deriveConnectionState(conn, paused, ageMs);
     if (held && eff === "live") return;
     view.tick?.(eff, nowMs, refreshing);
-    liveHost.dataset.state = eff;
+    liveHost.dataset.state = partial && !paused ? "partial" : eff;
     const { label, tone, banner: messageText } = selectStatusMessage(eff, failures);
     const banner =
-      eff === "disconnected" && lastOkMs === undefined
+      partial ??
+      (eff === "disconnected" && lastOkMs === undefined
         ? `Couldn’t load current monitoring data (retry #${failures}). Select Refresh to try again.`
-        : messageText;
+        : messageText);
     const show = lastOkMs !== undefined && conn !== "unauthorized";
     freshness.toggleAttribute("hidden", !show);
     if (show) {
@@ -126,7 +128,7 @@ export function startLive(doc: Document, fetchFn: FetchPage, view: LiveView) {
       const label = relativeTime(Number(node.dataset.relative), nowMs);
       if (node.firstChild && node.textContent !== label) node.firstChild.nodeValue = label;
     }
-    pillEl.textContent = label;
+    pillEl.textContent = partial && !paused ? "Partial" : label;
     pillEl.dataset.tone = tone;
     pauseBtn.textContent = paused ? "Resume" : "Pause";
     pauseBtn.setAttribute("aria-pressed", String(paused));
@@ -163,6 +165,7 @@ export function startLive(doc: Document, fetchFn: FetchPage, view: LiveView) {
     suspend();
     pageTitle(doc, "");
     pillEl.removeAttribute("title");
+    partial = undefined;
     conn = "unauthorized";
     failures = 0;
     view.unauthorized();
@@ -217,12 +220,15 @@ export function startLive(doc: Document, fetchFn: FetchPage, view: LiveView) {
     const startedPaused = paused;
     const background = () => (paused && !startedPaused ? undefined : loader);
     let complete = false;
+    let warning: string | void = undefined;
     try {
-      complete = (await view.update(loader(signal), signal, beforeCommit, background)) !== "partial";
+      warning = await view.update(loader(signal), signal, beforeCommit, background);
+      complete = !warning;
     } catch {
       if (!signal.aborted) view.suspend?.();
     }
     if (signal.aborted) return;
+    partial = warning || undefined;
     if (complete) {
       conn = "live";
       failures = 0;

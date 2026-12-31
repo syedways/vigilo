@@ -60,6 +60,10 @@ Sign in at [127.0.0.1:8080](http://127.0.0.1:8080/) as `admin` with the
 password in `monitor/admin.password`. Keep that file private. Your configuration
 and check history stay in `monitor/` across restarts.
 
+In [the dashboard](https://vigilo.syed.page/operate/dashboard/), open **Checks**
+and select the ID from your configuration. Compare two results in **History**.
+If a request failed, expand its row to see the reason and any diagnostic detail.
+
 ## What you can monitor
 
 - **[Websites and ports](https://vigilo.syed.page/monitor/http-tcp/)** — Check HTTP responses and TCP connections, then compare response times across recent probes.

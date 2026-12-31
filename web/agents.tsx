@@ -80,7 +80,18 @@ export function initAgents(doc: Document = document, fetchFn: FetchPage = fetch)
           refresh={renderAgents}
         />
       ) : (
-        <p>{agents.length ? "No agents match the active filter." : "No agents configured."}</p>
+        <p>
+          {agents.length ? (
+            "No agents match the active filter."
+          ) : (
+            <span>
+              No agents configured.{" "}
+              <a href="https://vigilo.syed.page/reference/server/#agent-registrations" rel="noopener noreferrer">
+                Register an agent
+              </a>
+            </span>
+          )}
+        </p>
       ),
       agentsHost,
     );

@@ -84,6 +84,7 @@ describe("Incidents dashboard", () => {
       await live.refresh();
       expect(ui.live.textContent).toContain("Live");
       expect(ui.get(".check-detail").textContent).toContain("Unavailable (clock difference)");
+      expect(ui.get(".incident-facts").textContent).toContain("No notifications or automations recorded.");
       expect(Boolean(ui.main.querySelector("[data-opened]"))).toBe(!closed);
     }
   });
@@ -269,6 +270,7 @@ describe("Incidents dashboard", () => {
   function expectDetail(id: number) {
     expect(get("#incident-detail").textContent).toStartWith(`#${id} `);
     expect(get("#notifications").textContent).toBe("Notifications");
+    expect(get("#jump-notifications").getAttribute("href")).toBe("#notifications");
   }
 
   it("shows a recovery once across list reads and keeps the last consistent detail", async () => {
@@ -401,6 +403,7 @@ describe("Incidents dashboard", () => {
     newest.id = 3;
     const beforeExpand = requests.length;
     const attempts = ui.get("#attempts-7");
+    expect(attempts.textContent).toContain("notification #7");
     attempts.focus();
     await clickAndWait(attempts);
     expect(document.activeElement).toBe(ui.main.querySelector("#attempts-7"));
@@ -425,6 +428,7 @@ describe("Incidents dashboard", () => {
     expect(attempts.getAttribute("aria-expanded")).toBe("false");
     await clickAndWait(attempts);
     expect(ui.get("#retry-7").textContent).toContain("Retry loading attempts");
+    expect(ui.get("#retry-7").textContent).toContain("notification #7");
     attempts.click();
     read.mockReturnValueOnce(jsonResponse({
       notification: owner, attempts: attemptsPage.map(row => ({ ...row, notification_id: 99 })), next_cursor: null,

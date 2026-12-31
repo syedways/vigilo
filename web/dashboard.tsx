@@ -280,8 +280,14 @@ export function initDashboard(doc: Document = document, fetchFn: FetchPage = fet
 
   const updateSummary = (more: boolean) => {
     const { checks, agents, incidents } = state;
-    pageTitle(doc, countLabel(checks.length, "check") + " · " + countLabel(agents.length, "agent"));
     const { healthy, pending, stale, skipped, failed } = checkCounts(checks);
+    // A stale check can also have failed or skipped its last run.
+    const attention = checks.length - healthy - pending;
+    const total = countLabel(checks.length, "check");
+    const summary = attention
+      ? attention + " of " + total + (attention === 1 ? " needs" : " need") + " attention"
+      : total;
+    pageTitle(doc, summary + " · " + countLabel(agents.length, "agent"));
     const checksCard = checkCount.parentElement!;
     const metrics = checksCard.parentElement!;
     const empty = !checks.length && !agents.length && !incidents.length && resources.hasAttribute("hidden");
@@ -331,6 +337,12 @@ export function initDashboard(doc: Document = document, fetchFn: FetchPage = fet
           <div class="card-label">
             <div>Opened {relative(item.opened_at_ms, "opened-" + item.id)}</div>
           </div>
+          {item.consecutive_successes > 0 && (
+            <small>
+              Still open · {item.consecutive_successes} consecutive{" "}
+              {item.consecutive_successes === 1 ? "success" : "successes"}
+            </small>
+          )}
           <small>
             Check {item.check_id} · Source {item.source}
           </small>
@@ -414,7 +426,7 @@ export function initDashboard(doc: Document = document, fetchFn: FetchPage = fet
       groups.recent.update(background(), known, beforeCommit);
       updateResources(status.resources);
       updateView(Boolean(firing.next_cursor));
-      if (readinessRes.status === "rejected") return "partial";
+      if (readinessRes.status === "rejected") return "Monitor diagnostics may be out of date. Select Refresh to retry.";
     },
   });
 }

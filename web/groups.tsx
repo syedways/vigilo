@@ -120,7 +120,12 @@ export function groupRenderer(
         <path d={checkIcons.forest} />
       </svg>
       <h2 role="status">No checks configured.</h2>
-      <p>Configured checks will appear here after the server loads them.</p>
+      <p>
+        Add a check to the server configuration to start monitoring.{" "}
+        <a href="https://vigilo.syed.page/start/first-website/" rel="noopener noreferrer">
+          Monitor your first website
+        </a>
+      </p>
     </section>
   );
 

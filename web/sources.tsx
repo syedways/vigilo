@@ -119,7 +119,22 @@ export function initSources(doc: Document = document, fetchFn: FetchPage = fetch
       );
     }
     if (!groups.length)
-      groups.push(<p>{sources.length ? "No sources match the active filter." : "No sources configured."}</p>);
+      groups.push(
+        <p>
+          {sources.length ? (
+            "No sources match the active filter."
+          ) : (
+            <span>
+              No sources configured.{" "}
+              <a
+                href="https://vigilo.syed.page/reference/server/#register-a-reporting-source"
+                rel="noopener noreferrer">
+                Register a reporting source
+              </a>
+            </span>
+          )}
+        </p>,
+      );
     const scroll = new Map<string, number>();
     for (const section of host.querySelectorAll<HTMLElement>("section[data-source]")) {
       const left = section.querySelector(".table-scroll")?.scrollLeft;
