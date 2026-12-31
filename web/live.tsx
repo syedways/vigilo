@@ -5,6 +5,16 @@ import { followRow } from "./selection";
 import { localTime, relativeTime } from "./time";
 import { h } from "./dom";
 import {
+  bindInitialControls,
+  bootPage,
+  claimStage,
+  currentHref,
+  currentSearch,
+  hasRouter,
+  setMonitorAllowed,
+  stageMain,
+} from "./router";
+import {
   type Connection,
   type FetchPage,
   type Load,
@@ -16,22 +26,10 @@ import {
   selectStatusMessage,
 } from "./connection";
 
+export { bootPage, currentHref, currentSearch, setMonitorAllowed, stageMain };
+
 export type Loader = (signal: AbortSignal) => Load;
 export type BeforeCommit = (signal: AbortSignal) => Promise<void> | undefined;
-
-// a press on a server-rendered link can start before the module loads.
-export function startAfterPress(start: () => void) {
-  if (typeof document === "undefined") return;
-  if (!document.querySelector("main a:active")) return start();
-  const gesture = new AbortController();
-  const release = () => {
-    gesture.abort();
-    window.requestAnimationFrame(() => startAfterPress(start));
-  };
-  for (const name of ["pointerup", "pointercancel", "blur"]) {
-    window.addEventListener(name, release, { capture: name !== "blur", signal: gesture.signal });
-  }
-}
 
 interface LiveView {
   popstate?(): void;
@@ -53,6 +51,9 @@ export function startLive(doc: Document, fetchFn: FetchPage, view: LiveView) {
   const announceHost = host("announce");
   if (!liveHost || !bannerHost || !announceHost) return;
 
+  const stage = claimStage(doc);
+  let stageCommitted = !stage;
+  let navPaused = false;
   let paused = false;
   let conn: Connection = "connecting";
   let failures = 0;
@@ -85,13 +86,10 @@ export function startLive(doc: Document, fetchFn: FetchPage, view: LiveView) {
       Pause
     </button>
   );
-  liveHost.replaceChildren(
-    pillEl,
-    freshness,
-    pauseBtn,
+  const refreshBtn = (
     <button type="button" onClick={() => void poll(true)}>
       Refresh
-    </button>,
+    </button>
   );
 
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -102,8 +100,8 @@ export function startLive(doc: Document, fetchFn: FetchPage, view: LiveView) {
   const lifecycle = new AbortController();
   const { signal: lifetime } = lifecycle;
 
-  bindTheme(doc, lifetime);
   const syncStatusUi = () => {
+    if (!stageCommitted) return;
     const nowMs = Date.now();
     // the wall clock can go backwards, and the monotonic clock can pause during sleep.
     ageMs = Math.max(ageMs, nowMs - (lastOkMs ?? connectedAt), performance.now() - started);
@@ -131,9 +129,14 @@ export function startLive(doc: Document, fetchFn: FetchPage, view: LiveView) {
     pauseBtn.textContent = paused ? "Resume" : "Pause";
     pauseBtn.setAttribute("aria-pressed", String(paused));
 
-    bannerHost.hidden = !banner;
-    if (banner) bannerHost.dataset.tone = tone;
-    bannerHost.textContent = banner;
+    if (banner || !bannerHost.dataset.navError) {
+      bannerHost.hidden = !banner;
+      if (banner) {
+        delete bannerHost.dataset.navError;
+        bannerHost.dataset.tone = tone;
+      }
+      bannerHost.textContent = banner;
+    }
     const message = banner || (paused ? "Live updates paused." : "");
     if (lastMessage !== message) {
       lastMessage = message;
@@ -142,7 +145,8 @@ export function startLive(doc: Document, fetchFn: FetchPage, view: LiveView) {
   };
 
   const hidden = () => doc.visibilityState === "hidden";
-  const inactive = () => lifetime.aborted || hidden() || conn === "unauthorized";
+  const stagedPending = () => Boolean(stage && !stageCommitted);
+  const inactive = () => lifetime.aborted || (!stagedPending() && hidden()) || conn === "unauthorized" || navPaused;
 
   function cancel(suspend = true) {
     if (suspend) view.suspend?.();
@@ -160,6 +164,10 @@ export function startLive(doc: Document, fetchFn: FetchPage, view: LiveView) {
   }
 
   function stopUnauthorized() {
+    if (stage && !stageCommitted) {
+      stageCommitted = true;
+      stage.commit(() => activate(true));
+    }
     suspend();
     pageTitle(doc, "");
     pillEl.removeAttribute("title");
@@ -191,22 +199,31 @@ export function startLive(doc: Document, fetchFn: FetchPage, view: LiveView) {
   function schedule(delay: number) {
     if (!paused && !inactive()) timer = setTimeout(() => void poll(), delay);
   }
-  function beforeCommit(signal: AbortSignal) {
+  async function beforeCommit(signal: AbortSignal) {
     // Keep polling during a long press. The next poll supersedes this one.
-    if (!held || signal.aborted) return;
-    if (signal === inflight?.signal) {
-      waiting = true;
-      syncStatusUi();
-      schedule(POLL_INTERVAL_MS);
+    if (held && !signal.aborted) {
+      if (signal === inflight?.signal) {
+        waiting = true;
+        syncStatusUi();
+        schedule(POLL_INTERVAL_MS);
+      }
+      const finished = AbortSignal.any([held.signal, signal]);
+      await new Promise<void>((resolve) => {
+        finished.onabort = () => resolve();
+      });
     }
-    const finished = AbortSignal.any([held.signal, signal]);
-    return new Promise<void>((resolve) => {
-      finished.onabort = () => resolve();
-    });
+    if (stage && !stageCommitted && !signal.aborted) {
+      stageCommitted = true;
+      stage.commit(() => activate(false));
+    }
   }
 
   async function poll(force = false) {
     if (inactive() || (!force && paused)) return;
+    if (force && bannerHost?.dataset.navError) {
+      delete bannerHost.dataset.navError;
+      bannerHost.hidden = true;
+    }
     cancel(false);
     inflight = new AbortController();
     refreshing = true;
@@ -217,12 +234,21 @@ export function startLive(doc: Document, fetchFn: FetchPage, view: LiveView) {
     const startedPaused = paused;
     const background = () => (paused && !startedPaused ? undefined : loader);
     let complete = false;
+    const wasStaged = Boolean(stage && !stageCommitted);
     try {
       complete = (await view.update(loader(signal), signal, beforeCommit, background)) !== "partial";
     } catch {
+      if (stage && !stageCommitted) {
+        if (!signal.aborted) stage.fail();
+        return;
+      }
       if (!signal.aborted) view.suspend?.();
     }
     if (signal.aborted) return;
+    if (stage && !stageCommitted) {
+      stage.fail();
+      return;
+    }
     if (complete) {
       conn = "live";
       failures = 0;
@@ -239,6 +265,7 @@ export function startLive(doc: Document, fetchFn: FetchPage, view: LiveView) {
     waiting = false;
     refreshing = false;
     syncStatusUi();
+    if (wasStaged) stage?.afterRender();
     schedule(nextBackoffMs(failures));
   }
 
@@ -257,24 +284,61 @@ export function startLive(doc: Document, fetchFn: FetchPage, view: LiveView) {
   function listen<K extends keyof WindowEventMap>(name: K, handle: (event: WindowEventMap[K]) => void) {
     win?.addEventListener(name, handle, options);
   }
-  listen("pointerdown", (event) => {
-    if (event.button > 1) return;
-    pressed.add(event.pointerId);
-    held ??= new AbortController();
-  });
-  listen("pointerup", release);
-  listen("pointercancel", release);
-  // The pointer can return after a release outside the window.
-  listen("pointermove", (e) => {
-    if (!e.buttons) release(e);
-  });
-  listen("blur", endPress);
-  listen("popstate", pop);
-  doc.addEventListener("visibilitychange", onVisibility, options);
-  listen("click", followRow);
-  listen("auxclick", followRow);
-  if (hidden()) syncStatusUi();
-  else onVisibility();
+  const controls = {
+    pauseForNav() {
+      navPaused = true;
+      suspend();
+    },
+    resumeAfterNav() {
+      if (!navPaused) return;
+      navPaused = false;
+      if (inactive()) return;
+      tickTimer ??= setInterval(syncStatusUi, 1000);
+      syncStatusUi();
+      schedule(POLL_INTERVAL_MS);
+    },
+    popstate: pop,
+  };
+  let activated = false;
+  function activate(unauthorized: boolean) {
+    if (activated) return;
+    activated = true;
+    liveHost!.replaceChildren(pillEl, freshness, pauseBtn, refreshBtn);
+    bindTheme(doc, lifetime);
+    listen("pointerdown", (event) => {
+      if (event.button > 1) return;
+      pressed.add(event.pointerId);
+      held ??= new AbortController();
+    });
+    listen("pointerup", release);
+    listen("pointercancel", release);
+    // The pointer can return after a release outside the window.
+    listen("pointermove", (e) => {
+      if (!e.buttons) release(e);
+    });
+    listen("blur", endPress);
+    if (!hasRouter(doc)) listen("popstate", pop);
+    doc.addEventListener("visibilitychange", onVisibility, options);
+    listen("click", followRow);
+    listen("auxclick", followRow);
+    if (!unauthorized && stage) {
+      conn = "live";
+      lastOkMs = Date.now();
+      started = performance.now();
+      ageMs = 0;
+      if (!hidden()) tickTimer ??= setInterval(syncStatusUi, 1000);
+    }
+  }
+
+  if (stage) {
+    stage.controls = controls;
+    void poll(true);
+  } else {
+    activate(false);
+    bindInitialControls(doc, controls);
+    if (hidden()) syncStatusUi();
+    else onVisibility();
+  }
 
   return {
     loader,
