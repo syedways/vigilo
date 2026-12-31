@@ -108,8 +108,9 @@ export function reportTable<T>(
       class="show-more"
       data-focus={"more:" + id}
       onClick={() => {
-        if (expanded.has(id)) expanded.delete(id);
-        else expanded.add(id);
+        if (expanded.delete(id)) {
+          if (table.contains(document.activeElement)) more.focus({ preventScroll: true });
+        } else expanded.add(id);
         limit();
       }}
     />
@@ -130,7 +131,7 @@ export function reportTable<T>(
     setText(more, open ? "Show less" : "Show " + extra + " more" + note);
     more.setAttribute("aria-expanded", String(open));
   }
-  function update(items: T[]) {
+  function update(items: T[], visible?: ReadonlySet<string>) {
     const next = new Map<string, View<T>>();
     rows = items.map((item) => {
       const name = key(item);
@@ -139,6 +140,8 @@ export function reportTable<T>(
       return view(item);
     });
     views = next;
+    // A recovered row can move below the cutoff. Keep the investigation visible.
+    if (visible?.size && rows.slice(10).some((row) => visible.has(row.dataset.owner!))) expanded.add(id);
     arrange(table, [header, ...rows]);
     limit();
   }

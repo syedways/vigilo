@@ -218,8 +218,11 @@ describe("Live Sources", () => {
     link.focus();
     last = delayed;
     await live.refresh();
+    expect(row().hidden).toBe(false);
+    expect(document.activeElement).toBe(link);
+    expect(ui.get(".show-more").textContent).toBe("Show less");
+    ui.get(".show-more").click();
     expect(row().hidden).toBe(true);
-    expect(document.activeElement).toBe(ui.main.querySelector(".show-more"));
     last = backup;
     await live.refresh();
     ui.get(".row-toggle", row()).focus();
@@ -233,6 +236,27 @@ describe("Live Sources", () => {
     expect(ui.main.querySelector('[data-check-id="backup"]')).toBeNull();
     ui.triggerPopState("/sources");
     expect(row().hidden).toBe(false);
+  });
+
+  it.each(["selected", "expanded"])("keeps the %s check visible when it recovers below the cutoff", async mode => {
+    using ui = createDomHarness("sources");
+    const others = Array.from({ length: 10 }, (_, i) => ({ ...quiet, id: "a" + i }));
+    let last: object = backup;
+    const live = ui.start(async () => jsonResponse({ sources: [{ ...nas, checks: [...others, last] }] }));
+    await live.refresh();
+    const row = ui.get('[data-check-id="backup"]');
+    const toggle = ui.get(".row-toggle", row);
+    if (mode === "expanded") toggle.click();
+    else document.getSelection()!.selectAllChildren(ui.get("a", row));
+    last = { ...quiet, received_at_ms: 1500 };
+    await live.refresh();
+    expect(row.hidden).toBe(false);
+    if (mode === "expanded") expect(toggle.getAttribute("aria-expanded")).toBe("true");
+    else expect(document.getSelection()!.toString()).toBe("backup");
+    const more = ui.get(".show-more");
+    more.click();
+    await live.refresh();
+    expect(row.hidden).toBe(true);
   });
 
   it("labels each table with its source even when the ID matches a toolbar control", async () => {

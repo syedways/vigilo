@@ -102,13 +102,18 @@ export function initAgents(doc: Document = document, fetchFn: FetchPage = fetch)
     agentRow,
     new Set(),
   );
-  function renderAgents() {
-    const restore = rememberReports(agentsHost, "#agent-search");
+  let mounted = false;
+  const renderAgents = () => {
+    const { visible, restore } = rememberReports(mounted ? agentsHost : main, "#agent-search");
+    if (!mounted) {
+      mountPage(main, toolbar, agentsHost);
+      mounted = true;
+    }
     const filtered = filterAgents(agents, state.query, state.filter);
     pageTitle(doc, reportCount(agents.length, filtered.length, "agent"));
     if (filtered.length) {
       if (table.scroll.parentElement !== agentsHost) agentsHost.replaceChildren(table.scroll);
-      table.update(filtered);
+      table.update(filtered, visible);
     } else {
       table.update([]);
       agentsHost.replaceChildren(
@@ -127,7 +132,7 @@ export function initAgents(doc: Document = document, fetchFn: FetchPage = fetch)
       );
     }
     restore();
-  }
+  };
 
   const { state, toolbar, popstate } = listFilters<AgentFilter>(
     doc,
@@ -140,7 +145,6 @@ export function initAgents(doc: Document = document, fetchFn: FetchPage = fetch)
     },
     renderAgents,
   );
-  let mounted = false;
   return startLive(doc, fetchFn, {
     popstate,
     relativeLabel,
@@ -148,11 +152,6 @@ export function initAgents(doc: Document = document, fetchFn: FetchPage = fetch)
       const list = await load("/api/v1/agents", isAgentList);
       await beforeCommit(signal);
       signal.throwIfAborted();
-      const previous = !mounted && rememberReports(main, "#agent-search");
-      if (!mounted) {
-        mountPage(main, toolbar, agentsHost);
-        mounted = true;
-      }
       agents = list.agents;
       const counts = agentCounts(agents);
       for (const [key, , count] of options) {
@@ -160,7 +159,6 @@ export function initAgents(doc: Document = document, fetchFn: FetchPage = fetch)
         else setCount(count, counts[key], AGENT_STATUS[key].tone);
       }
       renderAgents();
-      if (previous) previous();
     },
     unauthorized() {
       agents = [];

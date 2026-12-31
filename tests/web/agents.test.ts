@@ -89,8 +89,15 @@ describe("Agents dashboard", () => {
     host19.online = true;
     agents[10] = { name: "host-20", online: false, offline_after_ms: 2000, last_contact_ms: null };
     await live.refresh();
+    expect(toggle.closest("tbody")!.hidden).toBe(false);
+    expect(document.activeElement).toBe(toggle);
+    const more = ui.get<HTMLButtonElement>(".show-more");
+    expect(more.textContent).toBe("Show less");
+    toggle.click();
+    more.click();
+    await live.refresh();
     expect(toggle.closest("tbody")!.hidden).toBe(true);
-    expect(document.activeElement).toBe(ui.main.querySelector(".show-more"));
+    expect(document.activeElement).toBe(more);
     const first = ui.get('[data-agent-name="host-10"]');
     ui.get(".row-toggle", first).focus();
     agents[0] = { name: "host-10", online: false, offline_after_ms: 2000, last_contact_ms: null };

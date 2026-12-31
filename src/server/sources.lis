@@ -306,7 +306,7 @@ const SOURCES_CONTENT = "{{define \"content\"}}
 <thead><tr><th scope='col'>Check</th><th scope='col'>Outcome</th><th scope='col'>Latest run</th><th scope='col'>Evidence</th><th scope='col'>Observed</th><th scope='col'>Received</th><th scope='col'>Last success</th><th scope='col'>Report due</th><th scope='col'>Success due</th></tr></thead>
 <tbody>{{$source := .Id}}{{range .Checks}}
 <tr data-check-id='{{.Id}}' data-owner='check:{{.Id}}'{{if .Run}} data-version='{{$source}}:{{.Run}}:{{.Observed}}'{{end}}>
-  <th scope='row'><a href='/checks?check={{.Id}}'>{{.Id}}</a><small class='collector'> {{if .Collector}}{{.Collector}}{{else}}Job{{end}}</small>
+  <th scope='row'><a data-focus='report:{{.Id}}' href='/checks?check={{.Id}}'>{{.Id}}</a><small class='collector'> {{if .Collector}}{{.Collector}}{{else}}Job{{end}}</small>
     {{- if or .Missing .Stale}}<div class='warnings'>
       {{- if .Missing}}<span data-tone='warn'>Missing report</span>{{end}}
       {{- if .Stale}}<span data-tone='warn'>Success overdue</span>{{end -}}

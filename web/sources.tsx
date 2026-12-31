@@ -67,7 +67,9 @@ function createRow(id: string) {
     <tbody data-check-id={id} data-owner={"check:" + id}>
       <tr>
         <th scope="row" data-label="Check">
-          <a href={"/checks?check=" + encodeURIComponent(id)}>{id}</a>
+          <a data-focus={"report:" + id} href={"/checks?check=" + encodeURIComponent(id)}>
+            {id}
+          </a>
           <button {...rowToggle(id, id, drawer)} />
           {collector}
           {warnings}
@@ -175,7 +177,7 @@ function sourceSection(id: string, expanded: Set<string>) {
       loaded = true;
     }
   });
-  function update(group: Group, open?: boolean) {
+  function update(group: Group, open: boolean | undefined, visible: ReadonlySet<string>) {
     const { source, rows, counts } = group;
     if (open !== undefined) details.open = open;
     const received = source.last_report_at_ms;
@@ -209,7 +211,7 @@ function sourceSection(id: string, expanded: Set<string>) {
       );
     previous = group;
     if (details.open || loaded) {
-      table.update(rows);
+      table.update(rows, visible);
       loaded = true;
     }
     return container;
@@ -241,7 +243,7 @@ export function initSources(doc: Document = document, fetchFn: FetchPage = fetch
   );
   function render(filtered = false) {
     if (!sources || !host) return;
-    const restore = rememberReports(host, "#source-search");
+    const { visible, restore } = rememberReports(host, "#source-search");
     const matches = reportGroups(sources, state.query, state.filter);
     pageTitle(doc, reportCount(sources.length, matches.length, "source"));
     const next = new Map<string, ReturnType<typeof sourceSection>>();
@@ -266,7 +268,7 @@ export function initSources(doc: Document = document, fetchFn: FetchPage = fetch
         if (offset) scroll.set(view.scroll, offset);
         if (!state.query && state.filter === "all") open = previous?.querySelector("details")?.open ?? open;
       }
-      return view.update(group, open);
+      return view.update(group, open, visible);
     });
     sections = next;
     if (groups.length > 4) groups.unshift(header);
