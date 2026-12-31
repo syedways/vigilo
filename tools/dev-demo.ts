@@ -1,4 +1,3 @@
-import { $ } from "bun";
 import { Database } from "bun:sqlite";
 import { randomBytes } from "node:crypto";
 import { chmod, mkdtempDisposable } from "node:fs/promises";
@@ -242,14 +241,20 @@ async function sendMeasurements(url: string, latest: number, count: number) {
   if (response.status !== 204) throw new Error(`demo measurements failed with HTTP ${response.status}`);
 }
 
-function spawn(cmd: string[]) {
-  return Bun.spawn(cmd, { cwd: root, stdout: "inherit", stderr: "inherit", signal });
+function spawn(cmd: string[], stdout: "inherit" | "pipe" = "inherit") {
+  signal.throwIfAborted();
+  return Bun.spawn(cmd, { cwd: root, stdout, stderr: "inherit", signal });
 }
 
-async function runStep(cmd: string[], label: string) {
-  const code = await spawn(cmd).exited;
+async function runStep(cmd: string[], label: string, stdout: "inherit" | "pipe" = "inherit") {
+  const child = spawn(cmd, stdout);
+  const [code, output] = await Promise.all([
+    child.exited,
+    child.stdout ? new Response(child.stdout).text() : "",
+  ]);
   signal.throwIfAborted();
   if (code !== 0) throw new Error(`${label} failed with exit code ${code}`);
+  return output;
 }
 
 async function waitForServer(server: Bun.Subprocess, url: string) {
@@ -270,8 +275,12 @@ let reportTimer: ReturnType<typeof setInterval> | undefined;
 try {
   await runStep(["bun", "run", "tools/dev-web.ts"], "web:build");
   // Include effective settings, even when configured with go env -w.
-  const goSettings = await $`go env -json GOVERSION GOOS GOARCH GOAMD64 GOARM64 CGO_ENABLED GOEXPERIMENT GOFLAGS GOWORK`.cwd(root).text();
-  const binary = await refreshDemoBinary(root, goSettings, () => runStep(["lis", "build", "--go-flags", "-trimpath"], "lis build"));
+  const goSettings = await runStep([
+    "go", "env", "-json", "GOVERSION", "GOOS", "GOARCH", "GOAMD64", "GOARM64", "CGO_ENABLED", "GOEXPERIMENT", "GOFLAGS", "GOWORK",
+  ], "go env", "pipe");
+  const binary = await refreshDemoBinary(root, JSON.parse(goSettings), async () => {
+    await runStep(["lis", "build", "--go-flags", "-trimpath"], "lis build");
+  });
 
   // a cold build can outlast a whole fast cycle.
   if (fast) flakyStartedAt = Date.now();

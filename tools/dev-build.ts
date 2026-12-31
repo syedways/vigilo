@@ -19,7 +19,7 @@ export async function refreshBuild(
   sources: string[],
   outputs: () => Map<string, string>,
   build: () => Promise<Map<string, string>>,
-  settings = "",
+  settings: string | null = "",
 ) {
   mkdirSync(join(root, "target"), { recursive: true });
   // A temporary sibling can shadow an import and disappear before the build ends.
@@ -36,15 +36,16 @@ export async function refreshBuild(
   const state = (actual: Map<string, string>) => Bun.SHA256.hash(settings + JSON.stringify([...inputs, ...actual]), "hex");
   const previous = Bun.file(join(root, "target", marker));
   const recorded = (await previous.exists()) ? await previous.text() : "";
-  if (recorded === state(outputs()) && unchanged()) return;
+  const current = outputs();
+  if (settings !== null && recorded === state(current) && unchanged()) return;
 
   await Bun.write(previous, "");
   const actual = await build();
   // An edit can be undone while the tools read it. Leave the next restart uncached.
-  if (unchanged()) await Bun.write(previous, state(actual));
+  if (settings !== null && unchanged()) await Bun.write(previous, state(actual));
 }
 
-export async function refreshDemoBinary(root: string, goSettings: string, build: () => Promise<void>) {
+export async function refreshDemoBinary(root: string, goSettings: unknown, build: () => Promise<void>) {
   const path = "target/.lisette/bin/vigilo";
   const binary = join(root, path);
   const outputs = () => {
@@ -59,12 +60,16 @@ export async function refreshDemoBinary(root: string, goSettings: string, build:
     return snapshot(root, [path]);
   };
 
+  // Workspaces and flags such as -overlay can refer to files outside this checkout.
+  const local = typeof goSettings === "object" && goSettings !== null
+    && "GOWORK" in goSettings && (goSettings.GOWORK === "" || goSettings.GOWORK === "off")
+    && "GOFLAGS" in goSettings && goSettings.GOFLAGS === "";
   // The two local Go modules embed the manifest, dashboard and artwork.
   const sources = [
     "lisette.toml",
     ...files(root, "src/**/*.lis"),
     ...files(root, "assets/**/*"),
-    ...files(root, "{*.go,go.mod,go.sum,go.work,go.work.sum}"),
+    ...files(root, "{*.go,go.mod,go.sum}"),
     ...files(root, ".mise/{config.toml,mise.lock}"),
     ...files(root, "tools/{dev-build,dev-demo}.ts"),
   ];
@@ -73,6 +78,6 @@ export async function refreshDemoBinary(root: string, goSettings: string, build:
     const actual = outputs();
     if (!actual.size) throw new Error(`Expected an executable at ${path} after building the demo`);
     return actual;
-  }, JSON.stringify([Bun.which("lis"), goSettings]));
+  }, local ? JSON.stringify([Bun.which("lis"), goSettings]) : null);
   return binary;
 }
