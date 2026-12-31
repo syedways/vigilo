@@ -39,6 +39,20 @@ Wait for the demo to announce its URL. On **Agents**, look for `dedi`
 If the server rejects either initial heartbeat, the demo stops before
 loading sample history.
 
+For repeated screenshots, run the demo once to build the dashboard and
+server. After stopping it, you can reuse that build and speed up the checks
+that trigger incidents.
+
+```sh
+VIGILO_DEMO_REUSE_BUILD=1 VIGILO_DEMO_FAST=1 mise run dev:demo
+```
+
+Either setting works on its own. Reuse requires an executable
+`target/.lisette/bin/vigilo` and skips both builds. Omit it after source
+changes so the binary and embedded dashboard stay current. Fast mode checks
+failing services every second, toggles **Flaky edge** every five seconds
+and shortens **Cold warmup** to two seconds.
+
 Open **Resources** and select **CPU package** to see a day of temperature
 readings with a gap in sensor coverage. Compare it with **Host usage** to
 distinguish a missing sensor from a gap in all reports. **Web VM** links
@@ -72,6 +86,13 @@ with the required reader scopes.
 
 Run `mise run verify` before submitting changes. It runs lint, unit tests and
 integration tests. CI runs Chromium separately.
+
+The dashboard and integration suites each use four Bun workers by default.
+When working in several checkouts, you can limit each suite independently.
+
+```sh
+VIGILO_WEB_TEST_WORKERS=2 VIGILO_INTEGRATION_TEST_WORKERS=2 mise run verify
+```
 
 ### Test the dashboard
 

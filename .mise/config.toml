@@ -192,11 +192,11 @@ depends = ["build"]
 run = "go -C target run -trimpath ../tools/openapi.go"
 
 [tasks."test:integration"]
-description = "Build Vigilo and run the server and agent integration tests"
+description = "Build Vigilo and run the server and agent integration tests (set VIGILO_INTEGRATION_TEST_WORKERS to limit parallelism)"
 depends = ["build", "web:deps", "test:deps"]
 run = [
   "go -C target run -trimpath ../tools/openapi.go -check",
-  "bun test --parallel=4 ./tests/*.integration.test.ts",
+  'bun test --parallel="${VIGILO_INTEGRATION_TEST_WORKERS:-4}" ./tests/*.integration.test.ts',
 ]
 
 [tasks."test:browser"]
