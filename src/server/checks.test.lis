@@ -61,40 +61,41 @@ fn status_matching_supports_default_2xx_and_explicit_codes() {
 
 #[test]
 fn classifies_timeout_without_an_http_status() {
-  let client = http.Client {
-    Transport: Some(ProbeEndpoint { status: None, location: None }),
-    Timeout: time.Millisecond,
-    ..,
+  for redirects in [RedirectMode.Stop, RedirectMode.Follow] {
+    let client = HttpClient {
+      transport: ProbeEndpoint { status: None, location: None },
+      timeout: time.Millisecond,
+      redirects,
+    }
+    let result = probe_http(
+      context.Background(),
+      client,
+      "http://example.test",
+      None,
+    )
+    let assert ProbeResult {
+      outcome: Outcome.Down {
+        reason: FailureReason.Timeout,
+        detail: "probe timed out",
+      },
+      status_code: None,
+      ..,
+    } = result
   }
-  let result = probe_http(
-    context.Background(),
-    &client,
-    "http://example.test",
-    None,
-    RedirectMode.Stop,
-  )
-  let assert ProbeResult {
-    outcome: Outcome.Down {
-      reason: FailureReason.Timeout,
-      detail: "probe timed out",
-    },
-    status_code: None,
-    ..,
-  } = result
 }
 
 #[test]
 fn records_an_out_of_range_status_as_a_request_error() {
-  let client = http.Client {
-    Transport: Some(ProbeEndpoint { status: Some(99), location: None }),
-    ..,
+  let client = HttpClient {
+    transport: ProbeEndpoint { status: Some(99), location: None },
+    timeout: time.Second,
+    redirects: RedirectMode.Stop,
   }
   let result = probe_http(
     context.Background(),
-    &client,
+    client,
     "http://example.test",
     None,
-    RedirectMode.Stop,
   )
   let assert ProbeResult {
     outcome: Outcome.Down {
@@ -110,67 +111,34 @@ fn records_an_out_of_range_status_as_a_request_error() {
 fn http_redirects_respect_policy_and_scheme() {
   let ctx = context.Background()
   let endpoint = "http://example.test/start"
-  let redirect = ProbeEndpoint {
-    status: Some(302),
-    location: Some("http://example.test/final"),
+  let probe = |location, redirects, expected| {
+    let client = HttpClient {
+      transport: ProbeEndpoint { status: Some(302), location: Some(location) },
+      timeout: time.Second,
+      redirects,
+    }
+    probe_http(ctx, client, endpoint, expected)
   }
-  let reject_client = http.Client {
-    Transport: Some(redirect),
-    CheckRedirect: Some(reject_redirect),
-    ..,
+  for location in ["http://example.test/final", "/%"] {
+    let rejected = probe(location, RedirectMode.Stop, None)
+    let assert ProbeResult {
+      outcome: Outcome.Down {
+        reason: FailureReason.UnexpectedResponse,
+        detail: "unexpected redirect (HTTP 302)",
+      },
+      status_code: Some(302),
+      ..,
+    } = rejected
+    let expected = probe(location, RedirectMode.Stop, Some([302]))
+    let assert ProbeResult { outcome: Outcome.Up, status_code: Some(302), .. } = expected
   }
-  let rejected = probe_http(
-    ctx,
-    &reject_client,
-    endpoint,
-    None,
-    RedirectMode.Stop,
-  )
-  let assert ProbeResult {
-    outcome: Outcome.Down {
-      reason: FailureReason.UnexpectedResponse,
-      detail: "unexpected redirect (HTTP 302)",
-    },
-    status_code: Some(302),
-    ..,
-  } = rejected
 
-  let expected = probe_http(
-    ctx,
-    &reject_client,
-    endpoint,
-    Some([302]),
-    RedirectMode.Stop,
-  )
-  let assert ProbeResult { outcome: Outcome.Up, status_code: Some(302), .. } = expected
-
-  let follow_client = http.Client {
-    CheckRedirect: Some(follow_redirect),
-    ..reject_client,
-  }
-  let followed = probe_http(
-    ctx,
-    &follow_client,
-    endpoint,
-    None,
-    RedirectMode.Follow,
-  )
+  let followed = probe("http://example.test/final", RedirectMode.Follow, None)
   let assert ProbeResult { outcome: Outcome.Up, status_code: Some(200), .. } = followed
-
-  let ftp_endpoint = ProbeEndpoint {
-    location: Some("ftp://secret.example/file"),
-    ..redirect,
-  }
-  let ftp_client = http.Client {
-    Transport: Some(ftp_endpoint),
-    ..follow_client,
-  }
-  let wrong_protocol = probe_http(
-    ctx,
-    &ftp_client,
-    endpoint,
-    None,
+  let wrong_protocol = probe(
+    "ftp://secret.example/file",
     RedirectMode.Follow,
+    None,
   )
   let assert Outcome.Down {
     reason: FailureReason.Error,
@@ -181,19 +149,18 @@ fn http_redirects_respect_policy_and_scheme() {
 #[test]
 fn http_probes_follow_up_to_ten_redirects() {
   // each relative redirect drops one /hop segment until /final returns 200.
-  let client = http.Client {
-    Transport: Some(ProbeEndpoint { location: Some("../final"), .. }),
-    CheckRedirect: Some(follow_redirect),
-    ..,
+  let client = HttpClient {
+    transport: ProbeEndpoint { location: Some("../final"), .. },
+    timeout: time.Second,
+    redirects: RedirectMode.Follow,
   }
   let probe = |count: int| {
     let path = strings.Repeat("/hop", count)
     probe_http(
       context.Background(),
-      &client,
+      client,
       f"http://example.test{path}/final",
       None,
-      RedirectMode.Follow,
     )
   }
   for count in [9, 10] {
@@ -216,22 +183,16 @@ fn http_probes_distinguish_unexpected_statuses_from_redirects() {
     (302, None),
     (307, None),
   ] {
-    let client = http.Client {
-      Transport: Some(ProbeEndpoint { status: Some(status), location }),
-      CheckRedirect: Some(reject_redirect),
-      ..,
+    let client = HttpClient {
+      transport: ProbeEndpoint { status: Some(status), location },
+      timeout: time.Second,
+      redirects: RedirectMode.Stop,
     }
-    let result = probe_http(ctx, &client, endpoint, None, RedirectMode.Stop)
+    let result = probe_http(ctx, client, endpoint, None)
     let assert Outcome.Down { reason: FailureReason.UnexpectedResponse, detail } = result.outcome
     assert detail == f"unexpected HTTP status {status}"
     assert result.status_code == Some(status)
-    let accepted = probe_http(
-      ctx,
-      &client,
-      endpoint,
-      Some([status]),
-      RedirectMode.Stop,
-    )
+    let accepted = probe_http(ctx, client, endpoint, Some([status]))
     let assert Outcome.Up = accepted.outcome
   }
 }

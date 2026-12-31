@@ -209,13 +209,7 @@ impl CheckRunner {
           (true, Some(_)) => RedirectMode.VerifyChain,
         }
         let client = new_http_client(timeout, redirects)
-        || run_probe(|| probe_http(
-          ctx,
-          &client,
-          url,
-          expected_status,
-          redirects,
-        ))
+        || run_probe(|| probe_http(ctx, client, url, expected_status))
       },
       Probe.Contact { name: target, silent_after } => {
         let contact = storage.ContactCheck {
@@ -283,37 +277,53 @@ fn follow_redirect(
   Err(RedirectPolicyError.NonHttpTarget)
 }
 
-fn reject_redirect(
-  _: mut Ref<http.Request>,
-  _: mut Slice<mut Ref<http.Request>>,
-) -> Result<(), error> {
-  Err(http.ErrUseLastResponse)
-}
-
 enum RedirectMode {
   Stop,
   Follow,
   VerifyChain,
 }
 
+struct HttpClient {
+  transport: http.RoundTripper,
+  timeout: time.Duration,
+  redirects: RedirectMode,
+}
+
 fn new_http_client(
   timeout: time.Duration,
   redirects: RedirectMode,
-) -> http.Client {
+) -> HttpClient {
   let mut transport = http.Transport {
     DisableKeepAlives: true,
     ForceAttemptHTTP2: true,
     ..,
   }
-  let check_redirect = match redirects {
-    RedirectMode.Stop => reject_redirect,
-    RedirectMode.Follow | RedirectMode.VerifyChain => follow_redirect,
-  }
-  http.Client {
-    Transport: Some(&transport),
-    CheckRedirect: Some(check_redirect),
-    Timeout: timeout,
-    ..,
+  HttpClient { transport: &transport, timeout, redirects }
+}
+
+impl HttpClient {
+  fn response_metadata(
+    self,
+    request: Ref<http.Request>,
+  ) -> Result<Ref<http.Response>, error> {
+    let (ctx, cancel) = context.WithTimeout(request.Context(), self.timeout)
+    defer cancel()
+    let mut bounded = request.WithContext(ctx)
+    let response = match self.redirects {
+      // Client.Do parses Location before CheckRedirect can stop it. keep
+      // the original status even when the redirect target is malformed.
+      RedirectMode.Stop => self.transport.RoundTrip(bounded)?,
+      RedirectMode.Follow | RedirectMode.VerifyChain => {
+        let client = http.Client {
+          Transport: Some(self.transport),
+          CheckRedirect: Some(follow_redirect),
+          ..,
+        }
+        client.Do(bounded)?
+      },
+    }
+    if let Some(body) = response.Body { let _ = body.Close() }
+    Ok(response)
   }
 }
 
@@ -450,10 +460,9 @@ fn classify_connect_error(err: error) -> Option<(FailureReason, string)> {
 
 fn probe_http(
   ctx: context.Context,
-  client: Ref<http.Client>,
+  client: HttpClient,
   endpoint: string,
   expected_status: Option<Slice<int>>,
-  redirects: RedirectMode,
 ) -> ProbeResult {
   let Ok(request) = http.NewRequestWithContext(ctx, "GET", endpoint, None) else {
     let outcome = Outcome.Down {
@@ -462,12 +471,11 @@ fn probe_http(
     }
     return ProbeResult { outcome, .. }
   }
-  let response = match client.Do(request) {
+  let response = match client.response_metadata(request) {
     Ok(response) => response,
     Err(err) => return probe_failure(err),
   }
-  if let Some(body) = response.Body { let _ = body.Close() }
-  let tls_expires_at_ms = verified_response_expiry(response, redirects)
+  let tls_expires_at_ms = verified_response_expiry(response, client.redirects)
   let status = response.StatusCode
   if status < 100 || status > 999 {
     let outcome = Outcome.Down {
@@ -479,7 +487,7 @@ fn probe_http(
   let outcome = if status_matches(status, expected_status) {
     Outcome.Up
   } else {
-    let detail = unexpected_status_detail(response, redirects)
+    let detail = unexpected_status_detail(response, client.redirects)
     Outcome.Down { reason: FailureReason.UnexpectedResponse, detail }
   }
   ProbeResult { outcome, status_code: Some(status), tls_expires_at_ms }
