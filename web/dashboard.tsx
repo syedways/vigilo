@@ -401,7 +401,8 @@ export function initDashboard(doc: Document = document, fetchFn: FetchPage = fet
     suspend: () => groups.recent.suspend(),
     async update(load, signal, beforeCommit, background) {
       const [statusRes, firingRes, readinessRes] = await Promise.allSettled([
-        readSummary(load),
+        // Diagnostics and user input can hold an already-received inventory before it paints.
+        readSummary(load).then((status) => ({ status, receivedAt: Date.now(), tick: performance.now() })),
         load(`/api/v1/incidents?state=firing&limit=${OVERVIEW_INCIDENT_LIMIT}`, isIncidents),
         monitorSection
           ? load("/api/v1/readiness", isReadiness, 403).then((result) => {
@@ -420,7 +421,7 @@ export function initDashboard(doc: Document = document, fetchFn: FetchPage = fet
         if (statusRes.status === "rejected") throw statusRes.reason;
         if (firingRes.status === "rejected") throw firingRes.reason;
       }
-      const status = statusRes.value;
+      const { status, receivedAt, tick } = statusRes.value;
       const firing = firingRes.value;
       const validate = () => {
         const sources = overviewSources(status.checks, firing, known.sources, state.incidents);
@@ -435,13 +436,13 @@ export function initDashboard(doc: Document = document, fetchFn: FetchPage = fet
       commitBindings(known, next);
       state.incidents = firing.incidents;
       state.server = status.server;
-      uptimeClock = syncUptimeClock(uptimeClock, status.server, performance.now());
+      uptimeClock = syncUptimeClock(uptimeClock, status.server, tick);
       state.checks = status.checks;
       state.agents = status.agents;
       groups.recent.update(background(), known, beforeCommit);
       updateResources(status.resources);
       updateView(Boolean(firing.next_cursor));
-      if (readinessRes.status === "rejected") return "partial";
+      return { receivedAt, tick, partial: readinessRes.status === "rejected" };
     },
   });
 }

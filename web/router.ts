@@ -47,7 +47,7 @@ export interface LiveHandle {
 
 export interface LiveControls {
   pauseForNav(): void;
-  resumeAfterNav(): void;
+  resumeAfterNav(error?: string): void;
   popstate(): void;
 }
 
@@ -359,11 +359,6 @@ export function installRouter(doc: Document, options: RouterOptions = {}): Route
       };
       state.pending = pending;
       state.activeControls?.pauseForNav();
-      const prevBanner = doc.querySelector<HTMLElement>("[data-vigilo-banner]");
-      if (prevBanner?.dataset.navError) {
-        delete prevBanner.dataset.navError;
-        prevBanner.hidden = true;
-      }
       oldMain.inert = true;
       oldMain.setAttribute("aria-busy", "true");
 
@@ -420,14 +415,14 @@ export function installRouter(doc: Document, options: RouterOptions = {}): Route
           nextHandle?.destroy();
           releaseOld();
           if (mode === "pop") return win.location.reload();
-          state.activeControls?.resumeAfterNav();
-          const message = `Couldn’t load ${route.title}. Select Refresh or try again.`;
+          const message = `Couldn’t load ${route.title}. Try opening it again.`;
+          if (state.activeControls) return state.activeControls.resumeAfterNav(message);
+          // The initial page can still be waiting for a server-rendered link press to finish.
           const banner = doc.querySelector<HTMLElement>("[data-vigilo-banner]");
           const announce = doc.querySelector<HTMLElement>("[data-vigilo-announce]");
           if (banner) {
             banner.hidden = false;
             banner.dataset.tone = "bad";
-            banner.dataset.navError = "1";
             banner.textContent = message;
           }
           if (announce) announce.textContent = message;
