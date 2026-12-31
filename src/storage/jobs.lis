@@ -334,9 +334,9 @@ pub fn register_checks(
   defer tx.Rollback()
   // every startup ends the previous monitoring period, including removed checks.
   close_intervals(tx, ctx, now)?
+  let statements = transaction_statements(tx, ctx, owners.length() > 1)
   for (id, owner) in owners {
-    let inserted = tx.ExecContext(
-      ctx,
+    let inserted = (statements.exec)(
       "INSERT INTO check_registrations(check_name,source,collector,registered_at_ms) VALUES(?,?,?,?)
        ON CONFLICT(check_name) DO NOTHING",
       id,
@@ -348,16 +348,14 @@ pub fn register_checks(
     let mut previous = ""
     let mut paused = false
     if count == 0 {
-      tx
-        .QueryRowContext(
-          ctx,
-          "SELECT paused, COALESCE(definition, '') FROM check_registrations
-             LEFT JOIN check_alerts USING(check_name) WHERE check_name=? AND source=? AND collector=?",
-          id,
-          owner.source,
-          owner.collector,
-        )
-        .Scan(&paused, &previous)
+      (statements.query_row)(
+        "SELECT paused, COALESCE(definition, '') FROM check_registrations
+           LEFT JOIN check_alerts USING(check_name) WHERE check_name=? AND source=? AND collector=?",
+        id,
+        owner.source,
+        owner.collector,
+      )
+        .and_then(|row| row.Scan(&paused, &previous))
         .wrap_err(f"check {id} cannot change source or collector")?
       if paused { resume_local(tx, ctx, id, now)? }
     }
@@ -826,15 +824,16 @@ pub fn process_jobs(
     let enqueued = process_job(tx, ctx, statements, batch.*, initial, now)?
     if enqueued { wake = true }
   }
-  // a late job can add an already expired sample in this transaction.
-  let expired_history = has_expired(
-    "SELECT EXISTS(SELECT id FROM check_results WHERE checked_at_ms < ?)",
-  )?
-  if expired_history {
-    commit_history_at(tx, ctx, cutoff)?
+  // check history after ingestion, since late samples can already be expired.
+  // when local runs expire, go straight to the bounded history delete.
+  let prune_history = if expired_runs {
+    true
   } else {
-    tx.Commit()?
+    has_expired(
+      "SELECT EXISTS(SELECT id FROM check_results WHERE checked_at_ms < ?)",
+    )?
   }
+  if prune_history { commit_history_at(tx, ctx, cutoff)? } else { tx.Commit()? }
   Ok(wake)
 }
 

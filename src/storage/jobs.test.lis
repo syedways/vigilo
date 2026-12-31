@@ -120,6 +120,25 @@ fn same_check(runs: Slice<Job>) -> Slice<Job> {
 }
 
 #[test]
+fn registering_a_batch_rejects_a_changed_owner_without_adding_checks() -> Result<(), error> {
+  let first = expected_job("backup", None, None)
+  let second = expected_job("sync", None, None)
+  let added = expected_job("verify", None, None)
+  let mut db = registered_db([first, second])?
+  defer db.Close()
+  let changed = Job { source: "other", ..second }
+  let assert Err(err) = register_jobs(db, [first, added, changed], START_MS + 1)
+  assert err.Error().contains("check sync cannot change source or collector")
+  assert job_state(db, added).is_err()
+  register_jobs(db, [second, added, first], START_MS + 2)?
+  let saved = job_state(db, second)?
+  let fresh = job_state(db, added)?
+  assert saved.registered_at_ms == START_MS
+  assert fresh.registered_at_ms == START_MS + 2
+  Ok(())
+}
+
+#[test]
 fn batch_reader_keeps_reports_separate_across_empty_rows() -> Result<(), error> {
   let first = expected_job("first", Some(1000), None)
   let empty = expected_job("empty", Some(1000), None)
