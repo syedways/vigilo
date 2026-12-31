@@ -15,7 +15,7 @@
   content: "";
   position: absolute;
   inset: 0 0 auto;
-  height: calc(41.3rem + 2.6vw);
+  height: calc(39.5rem + 2.6vw);
   mask-image: linear-gradient(black calc(100% - 4rem), transparent);
   background: linear-gradient(var(--sky), transparent 28%), var(--land) center bottom / 100% auto no-repeat, var(--sky);
   z-index: -1;
@@ -64,9 +64,9 @@
   align-items: center;
   grid-template-columns: 42% 50%;
   justify-content: space-between;
-  margin: 4.125rem auto 0;
+  margin: 3rem auto 0;
   border-top: 1px solid var(--nb-border);
-  padding-top: 5rem;
+  padding-top: 3.5rem;
 }
 .vigilo-home .story h2 { font-size: clamp(2.6rem,3.8vw,3.5rem); line-height: 1.04; letter-spacing: -.055em; }
 .vigilo-home .story h2 em { font-size: 1.12em; }
@@ -75,9 +75,9 @@
 .vigilo-home .story p:last-child { margin: 0; font-size: 1rem; }
 .vigilo-home :is(.story,.guide-heading) a { color: var(--nb-brand); font-weight: 600; }
 .vigilo-home :is(.story,.guide-heading) a:hover { text-decoration: underline; text-underline-offset: .25rem; }
-.vigilo-home .tasks { margin-top: 5.375rem; }
+.vigilo-home .tasks { margin-top: 4rem; }
 .guide-heading { display: flex; justify-content: space-between; align-items: center; gap: 1.25rem; flex-wrap: wrap; }
-.guide-heading h2 { font-size: clamp(2.15rem,3.5vw,3.1rem); letter-spacing: -.055em; line-height: 1.12; }
+.guide-heading h2 { font-size: min(15vw,clamp(2.15rem,3.5vw,3.1rem)); letter-spacing: -.055em; line-height: 1.12; }
 .vigilo-home .guide-grid { margin-top: 2.25rem; }
 
 @media (min-width: 106.25rem) {
@@ -86,45 +86,44 @@
 @media (max-width: 75rem) {
   .vigilo-home .intro { padding-top: 2.8125rem; }
   .vigilo-home .intro p { margin-top: 1.125rem; }
-  .vigilo-home::before { height: 38.75rem; }
+  .vigilo-home::before { height: 36.875rem; }
   .vigilo-home .story { grid-template-columns: 40% 55%; }
 }
 @media (max-width: 66.25rem) {
-  .vigilo-home::before { height: 36.5625rem; }
+  .vigilo-home::before { height: 34.75rem; }
   .vigilo-home .story { padding-top: 4.0625rem; margin-top: 3.375rem; grid-template-columns: 41% 54%; }
   .vigilo-home .story p { font-size: 1.04rem; margin: 1.25rem 0; }
-  .vigilo-home .tasks { margin-top: 4rem; }
 }
 @media (max-width: 54.375rem) {
-  .vigilo-home::before { height: 34.75rem; }
+  .vigilo-home::before { height: 33.25rem; }
   .vigilo-home .intro { padding-top: 2.25rem; }
   .vigilo-home h1 { font-size: clamp(3rem,7.65vw,4rem); }
   .vigilo-home .intro p { font-size: 1.045rem; }
-  .vigilo-home .story { max-width: 40.3125rem; grid-template-columns: 1fr; gap: 1.875rem; }
+  .vigilo-home .story { max-width: 40.3125rem; grid-template-columns: minmax(0, 1fr); gap: 1.875rem; }
   .vigilo-home .story p { max-width: none; }
   .vigilo-home .story h2 em { display: inline; }
 }
 @media (max-width: 40.625rem) {
   .vigilo-home::before { height: 25rem; background: var(--sky); }
-  .vigilo-home .intro { position: relative; isolation: isolate; background: var(--sky); padding: 2.3125rem 1.125rem 27vw; }
+  .vigilo-home .intro { position: relative; isolation: isolate; background: var(--sky); padding: 1.5rem 1.125rem 23vw; }
   .vigilo-home .intro::before {
     content: "";
     position: absolute;
     z-index: -1;
     inset: auto 0 -38px;
-    height: calc(27vw + 72px);
+    height: calc(23vw + 72px);
     mask-image: linear-gradient(black calc(100% - 38px), transparent);
     background: linear-gradient(var(--sky),transparent 25%), var(--land) center bottom / 100% auto no-repeat;
   }
-  .vigilo-home h1 { font-size: clamp(2.7rem,9.15vw,3.5rem); max-width: 11.2ch; margin: auto; line-height: 1.03; text-wrap: balance; }
-  .vigilo-home .intro p { font-size: 1rem; max-width: 37ch; margin: 1.25rem auto 0; text-wrap: balance; }
+  .vigilo-home h1 { font-size: min(17.5vw, clamp(2.7rem,9.15vw,3.5rem)); max-width: 11.2ch; margin: auto; line-height: 1.03; text-wrap: balance; }
+  .vigilo-home .intro p { font-size: 1rem; max-width: 37ch; margin: 1rem auto 0; text-wrap: balance; }
   .vigilo-home .intro p br { display: none; }
-  .vigilo-home .intro nav { margin-top: 1.375rem; }
+  .vigilo-home .intro nav { margin-top: 1.125rem; }
   .vigilo-home .intro nav, .vigilo-home .intro nav p { gap: .5625rem; }
   .vigilo-home .intro a { font-size: .94rem; gap: .4375rem; padding-inline: .875rem; min-height: 2.9375rem; }
   .vigilo-home .intro a svg { width: 1.125rem; }
-  .vigilo-home .story { margin-top: 2.25rem; padding-top: 2.625rem; }
-  .vigilo-home .story h2 { font-size: 2.38rem; }
+  .vigilo-home .story { margin-top: 2rem; padding-top: 2rem; }
+  .vigilo-home .story h2 { font-size: min(15vw,2.38rem); }
   .vigilo-home .story h2 em { display: block; line-height: 1.13; }
   .vigilo-home .story > div { padding-inline: .3125rem; }
   .vigilo-home .story p { font-size: 1rem; }

@@ -33,7 +33,7 @@ const variant = methodVariant(method);
 ---
 
 {/* The method and URL read as one line of code, left to right in every language. */}
-<div class={className}>
+<div class:list={["request-line", className]}>
 <LayerCard orientation="horizontal" dir="ltr">
   <LayerCardHeader class="py-2 ps-2 pe-3">
     <ApiMethodChip method={method} display="glyph" size="md" decorative />
@@ -66,6 +66,13 @@ const variant = methodVariant(method);
   </LayerCardContent>
 </LayerCard>
 </div>
+
+<style>
+  .request-line { container-type: inline-size; }
+  @container (width < 18rem) {
+    .request-line :global([data-slot="layer-card"]) { flex-direction: column; }
+  }
+</style>
 
 <script>
   // Copy the request URL. mount() re-binds per navigation.

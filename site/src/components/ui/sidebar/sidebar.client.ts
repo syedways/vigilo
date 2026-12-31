@@ -8,6 +8,7 @@
 
 import { mount, onShortcut, syncShortcutHints } from "@cloudflare/nimbus-docs/client";
 import { shortcuts } from "@/lib/shortcuts";
+import { clearOnEscape } from "@/components/ui/search/clear-on-escape";
 
 const STORAGE_KEY = "sidebar-state";
 
@@ -52,29 +53,27 @@ function initFilter(root: HTMLElement): (() => void) | null {
   // Its key's hint and `aria-keyshortcuts` follow the platform and the reader.
   syncShortcutHints(inputElement.parentElement ?? inputElement);
 
+  const status = inputElement.closest("[data-nb-sidebar-tree], [data-nb-api-tree]")?.querySelector("[data-nb-nav-status]");
   function handleInput() {
     const query = inputElement!.value.trim().toLowerCase();
     if (!query) {
       resetFilter(root);
+      if (status) status.textContent = "";
       return;
     }
     applyFilter(root, query);
-  }
-
-  function handleKeydown(e: KeyboardEvent) {
-    if (e.key === "Escape") {
-      inputElement!.value = "";
-      handleInput();
-      inputElement!.blur();
+    if (status) {
+      const count = root.querySelectorAll("li > a:not([data-nb-sidebar-hidden])").length;
+      status.textContent = count === 0 ? "No matching pages" : count === 1 ? "1 page" : `${count} pages`;
     }
   }
 
   inputElement.addEventListener("input", handleInput);
-  inputElement.addEventListener("keydown", handleKeydown);
+  inputElement.addEventListener("keydown", clearOnEscape);
 
   return () => {
     inputElement.removeEventListener("input", handleInput);
-    inputElement.removeEventListener("keydown", handleKeydown);
+    inputElement.removeEventListener("keydown", clearOnEscape);
     resetFilter(root);
   };
 }

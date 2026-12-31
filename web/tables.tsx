@@ -1,19 +1,9 @@
 /** @jsxRuntime classic */
 /** @jsx h */
 import { h } from "./dom";
-import { arrange } from "./controls";
+import { arrange, setText, tableHead } from "./controls";
 import { countLabel } from "./shell";
-import { localTime, localizeTimes, relativeTime } from "./time";
-
-export function setText(node: Element, text: string) {
-  if (node.textContent !== text) node.textContent = text;
-}
-
-export function setCount(node: HTMLElement, n: number, tone?: string) {
-  setText(node, String(n));
-  if (n && tone) node.dataset.tone = tone;
-  else delete node.dataset.tone;
-}
+import { localTime, localizeTimes, relativeTime, time } from "./time";
 
 export function reportCount(total: number, shown: number, noun: string) {
   return (shown === total ? "" : shown + " of ") + countLabel(total, noun);
@@ -58,12 +48,12 @@ export function exactTime(ms: number | null, empty = "—") {
 }
 
 export function age(ms: number | null, empty = "—", expired?: boolean) {
-  const stamp = exactTime(ms, empty);
-  if (typeof stamp === "string") return stamp;
+  if (ms === null) return empty;
+  const stamp = time(ms);
   stamp.dataset.relative = String(ms);
   stamp.toggleAttribute("data-due", expired !== undefined);
   stamp.toggleAttribute("data-overdue", !!expired);
-  stamp.textContent = relativeLabel(Number(ms), Date.now(), stamp);
+  stamp.textContent = relativeLabel(ms, Date.now(), stamp);
   return stamp;
 }
 
@@ -79,13 +69,7 @@ export function reportTable<T>(
 ) {
   const header = (
     <thead>
-      <tr>
-        {columns.map((label) => (
-          <th scope="col" data-label={label}>
-            {label}
-          </th>
-        ))}
-      </tr>
+      <tr>{tableHead(columns)}</tr>
     </thead>
   );
   const table = (

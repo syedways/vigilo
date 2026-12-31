@@ -39,14 +39,16 @@ If you see the outage under **Latest open incidents** on **Overview**,
 select its number and go to step 3. Choose **Open incidents** to see
 all ongoing outages.
 
-1. For an older outage, open **Incidents**. Enter your check ID
-   (`homepage` for the local exercise) in **Filter by exact check ID**.
-   Choose **All states** and select **Apply filters** to include recoveries.
-2. Select the incident number matching the outage time. Use **Older open
+1. Open **Incidents**. From a check’s details, **Incidents** fills in the
+   check ID for you. Otherwise, enter `homepage` or your own ID in **Exact check ID**.
+   Choose **All states** and select **Apply** to include recoveries.
+2. Compare the check ID, source and failure reason. Expand a row for exact
+   times. Select the incident number matching the outage. Use **Older open
    incidents** or **Older recovered incidents** to go further back and
    **Latest incidents** to return. Save the incident URL to share the
    selection with another admin.
 3. Read **Opened**, **Recovered** if present, and **Last evidence**.
+   When several events share a timestamp, Vigilo lists their labels together.
    Under **Transitions**, look for the move to **Open**. Check its
    failure count and HTTP status. Then find the recovery and its success
    count. A later success can replace the latest evidence while the

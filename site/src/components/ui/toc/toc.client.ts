@@ -26,6 +26,7 @@ function initToc(root: HTMLElement): () => void {
     .map((slug, index) => ({ el: document.getElementById(slug), index }))
     .filter((o): o is { el: HTMLElement; index: number } => o.el !== null);
   if (observed.length === 0) return () => {};
+  const feed = observed[0].el.closest<HTMLElement>("[data-nb-ix-feed]");
   const indexOfEl = new Map<HTMLElement, number>(
     observed.map((o) => [o.el, o.index]),
   );
@@ -152,6 +153,7 @@ function initToc(root: HTMLElement): () => void {
     const activeLink = links[index] ?? null;
     activeLink?.setAttribute("aria-current", "true");
     currentLink = activeLink;
+    activePath!.style.visibility = activeLink ? "" : "hidden";
     if (activeLink) revealActiveLink(activeLink);
 
     applyActive(index, !hasApplied);
@@ -165,6 +167,9 @@ function initToc(root: HTMLElement): () => void {
   let pinnedEnteredViewport = false;
 
   function resolve() {
+    // Filtering replaces the API sections with a flat list. Hidden headings
+    // all measure at the top of the page, but none is the current section.
+    if (feed?.hidden) return setActive(-1);
     if (pinnedIndex !== null) {
       setActive(pinnedIndex);
       return;
@@ -248,6 +253,11 @@ function initToc(root: HTMLElement): () => void {
   }
 
   function onLayoutChange() {
+    if (feed?.hidden) {
+      releasePin();
+      resolve();
+      return;
+    }
     buildRail();
     updateObservedIndex();
     updateBottom();
@@ -262,19 +272,21 @@ function initToc(root: HTMLElement): () => void {
 
   const controller = new AbortController();
 
+  function pin(slug: string) {
+    const index = slugs.indexOf(slug);
+    if (index === -1) return releasePin();
+    pinnedIndex = index;
+    const rect = document.getElementById(slug)?.getBoundingClientRect();
+    pinnedEnteredViewport = !!rect && rect.height > 0 && rect.bottom >= 0 && rect.top <= window.innerHeight;
+    resolve();
+  }
+
   nav.addEventListener(
     "click",
     (e) => {
       if (e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
       const link = (e.target as Element).closest<HTMLElement>("[data-nb-toc-link]");
-      if (!link) return;
-      const i = slugs.indexOf(link.dataset.nbSlug!);
-      if (i === -1) return;
-      pinnedIndex = i;
-      const heading = document.getElementById(slugs[i]);
-      const rect = heading?.getBoundingClientRect();
-      pinnedEnteredViewport = !!rect && rect.bottom >= 0 && rect.top <= window.innerHeight;
-      resolve();
+      if (link) pin(link.dataset.nbSlug!);
     },
     { signal: controller.signal },
   );
@@ -344,11 +356,20 @@ function initToc(root: HTMLElement): () => void {
 
   const ro = new ResizeObserver(onLayoutChange);
   ro.observe(nav);
+  if (feed) ro.observe(feed);
 
   buildRail();
   updateObservedIndex();
   updateBottom();
   resolve();
+
+  // Several short API sections can share the final screen. A fragment
+  // reached through history should select the same section as a click.
+  if (feed) {
+    const pinTarget = () => pin(document.querySelector(":target")?.id ?? "");
+    window.addEventListener("hashchange", pinTarget, { signal: controller.signal });
+    pinTarget();
+  }
 
   return () => {
     controller.abort();

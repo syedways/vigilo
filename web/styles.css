@@ -59,54 +59,6 @@
 [data-tone="warn"] {
   @apply bg-warn-bg fill-amber text-warn;
 }
-.metrics > * > :first-child {
-  @apply flex items-center gap-[.4rem] text-muted uppercase;
-  font-size: 0.73rem;
-  font-weight: 650;
-  letter-spacing: 0.075em;
-  @variant tablet {
-    font-size: 0.69rem;
-    letter-spacing: 0.04em;
-  }
-  &::after {
-    content: "";
-    @apply mr-0.5 size-1.5 flex-none rotate-45 text-brand;
-    border: solid;
-    border-width: 1px 1px 0 0;
-  }
-}
-.metrics > a:hover {
-  text-decoration: none;
-  & > :first-child {
-    text-decoration: underline;
-  }
-}
-.metrics strong {
-  font-weight: 550;
-  font-size: clamp(1.35rem, 2.3vw, 1.9rem);
-  line-height: 1.16;
-  letter-spacing: -0.04em;
-  background: transparent;
-}
-:where(.metrics) strong,
-.metrics strong[data-tone="ok"] {
-  color: var(--color-ink);
-}
-.group > h2::before,
-.timeline li[data-state="recovered"]::after {
-  background: var(--color-bar);
-  box-shadow: 0 0 0 4px var(--color-ok-bg);
-}
-.group[data-group="attention"] > h2::before,
-.timeline li[data-state="firing"]::after {
-  background: var(--color-fail);
-  box-shadow: 0 0 0 4px var(--color-bad-bg);
-}
-.group[data-group="pending"] > h2::before,
-.timeline li::after {
-  background: var(--color-amber);
-  box-shadow: 0 0 0 4px var(--color-warn-bg);
-}
 :is(.show-more, .history-actions, .monitor-links) {
   margin-top: 0.8rem;
 }
@@ -189,9 +141,6 @@ noscript:has(p) + .skeleton,
   stroke-width: 1.6;
   stroke-linecap: round;
   stroke-linejoin: round;
-}
-.empty .icon {
-  @apply size-8 text-ink;
 }
 .brand {
   @apply h-[2.4rem] w-29.5;
@@ -300,9 +249,6 @@ nav a[aria-current] {
   strong {
     background: transparent;
   }
-}
-.filter-group:has(> :nth-child(4)) {
-  @apply phone:grid phone:grid-cols-2;
 }
 
 #top {

@@ -13,8 +13,8 @@ throughout. Avoid starting the backup again until you know what happened.
 ## Check the deadlines
 
 In **Reporting**, open **Source reports**. Choose **All** and search
-for `nas`. Expand `backup` and compare **Report due** and **Success due**
-with the current time.
+for `nas`. Open the source if it’s collapsed. Expand `backup` and check
+**Received**, **Report due** and **Success due**.
 
 | What you see | What to check |
 | --- | --- |
@@ -27,6 +27,13 @@ The last delivery beside the source can come from another check on
 `nas`. Look at **Received** on the backup row. If it's recent but
 **Observed** is old, a queued run may have just arrived. Note **Latest run**
 and **Observed** before opening the logs.
+
+For example, suppose the server just received a failed run observed
+three hours ago. With a two-hour reporting window, the report is already
+one hour overdue. If the last qualifying success was 29 hours ago and
+the success window is 24 hours, the job is five hours overdue too.
+The same check appears under **Failed**, **Missing** and **Overdue**.
+An online agent on `nas` only confirms that its heartbeat is current.
 
 If several sources stopped advancing together, run the following on
 the Vigilo server, using its actual origin.

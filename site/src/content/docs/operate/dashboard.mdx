@@ -4,20 +4,19 @@ description: Locate failures, compare resource usage and probe history, and tell
 aiGenerated: true
 ---
 
-Open **Overview** and check the connection status before reading the counts.
-If you see **No checks configured**, add a check to
-the [server configuration](/start/first-website/). The dashboard reads the
-configuration and results. It cannot change checks or run actions.
+On **Overview**, check the [connection status](#hold-a-view-while-you-investigate)
+before reading the counts. If you see **No checks configured**, [add your
+first check](/start/first-website/). The dashboard is read-only.
 
 | Question | Where to look |
 | --- | --- |
-| What needs attention now? | On **Overview**, choose **Needs attention**. Switch to **By group** to see whether failures cluster together. |
-| How long has a website been slow? | In **Checks**, select the website. Compare **Probe durations**, **Failure breakdown** and **History**. |
-| Which disk is nearly full? | In **Resources**, choose **Filesystem** and sort by **Least free (%)**. Compare the free bytes before deciding where to make room. |
-| Did the outage trigger an alert? | Open the record in [Incidents](/operate/investigate/) and inspect the attempts. |
-| Is a machine still checking in? | In **Reporting**, choose **Agent check-ins**. Compare **Last contact** with **Offline after**. **Never seen** means the server has no heartbeat on record. |
-| Did the server receive a report? | In **Reporting**, choose **Source reports**. Find the check and read **Received**. |
-| Did a job succeed on time? | In **Source reports**, expand the job. Compare **Outcome**, **Observed** and **Last success** with the [two deadlines](/operate/missing-reports/). |
+| What needs attention? | On **Overview**, choose [**Attention**](#triage-an-outage). |
+| When did a site slow down? | Open the check and compare **Probe durations** with **History**. |
+| Which disk is nearly full? | In [**Resources**](#compare-resource-usage), choose **Filesystem** and sort by **Least free (%)**. |
+| Did an alert go out? | Open the incident and [inspect the delivery attempts](/operate/investigate/#trace-an-alert). |
+| Is a machine checking in? | In [**Reporting**](#inspect-check-ins-and-reports), choose **Agent check-ins** and read **Last contact**. |
+| Did a report arrive? | In **Source reports**, open the source and read **Received** on the check. |
+| Did the job succeed on time? | Expand the job and compare **Last success** with [**Success due**](/operate/missing-reports/). |
 
 An agent can be online while a backup on that host is overdue. A source can
 also report results without an agent. Even if both are named `nas`, their
@@ -29,14 +28,14 @@ also report results without an agent. Even if both are named `nas`, their
    skipped checks. When several reasons appear, the first number counts
    each affected check once. A failed or skipped check can also be stale.
    Pending checks have no result yet and haven't been marked stale.
-2. Select the failure, stale or skip count to see all checks
-   that need attention. Choose **By group** to compare sources when several
-   checks fail together. Expand a row to read
-   the check ID, failure reason, and fields hidden on a small screen.
+2. Select the count to see the affected checks. Open **View options** and
+   choose **By group** to spot failures in the same group. Expand a row to
+   see the check ID and the exact time of the latest result. When names
+   repeat, the ID is always visible. Select the name to open the check.
 3. Choose **Open incidents** for the full list. **Latest open incidents**
    shows at most three. An incident can stay open after a successful
    result while Vigilo waits for more consecutive successes. Compare the
-   count with **Recovery threshold** in the check's settings.
+   count with **Recovery threshold** under **Check settings**.
 4. If the checks look healthy but you missed an alert, [trace its delivery](/operate/investigate/#trace-an-alert).
    Admins can also expand [**Monitor**](/operate/readiness/) to check the
    server's storage, overdue probes, and pending actions.
@@ -66,26 +65,33 @@ for the API fields.
 
 ## Narrow the list
 
-On **Overview**, **Needs attention** includes stale checks and overdue
-reports. Choose **By group** to see each group’s checks together.
-**Ungrouped** lists checks without a group. If you named a group
-`Ungrouped`, it appears as **Group “Ungrouped”**.
+In **Overview** or **Checks**, search by name, ID or group. Choose
+**Attention** to see failed, skipped and stale checks, including overdue
+reports. The number beside each filter counts all configured checks.
+The count below the filters shows how many match. The summary and open
+incidents on **Overview** still cover the whole server.
 
-Search and filters affect the check list. The summary and incidents on
-**Overview** still cover all checks. Select a check, then use the **Checks**
-link above its name to return to the filtered inventory. Use your browser's
-Back button to return to **Overview**. Bookmark the filtered URL to repeat
-the investigation with current data.
+Open **View options** to select a configured group, change the sort order
+or compare recent results. **By group** keeps each group’s checks together.
+**Ungrouped** lists checks without a group. A group named `Ungrouped`
+appears as **Group “Ungrouped”**.
 
-Choose **Clear filters** in the check list to remove the search and
-filters while keeping your sorting and grouping. In **Resources**, use
-**Clear** beside the count to keep the sort order and selected resource.
+Clear the search box to remove just the text. When a status or group
+filter is active, **Clear filters** resets all three and keeps your
+sorting and grouping. In **Resources**, **Clear** beside the count keeps
+the sort order and selected resource.
+
+Select a check, then use **Checks** above its name to return to the filtered
+list. Use your browser’s Back button to return to **Overview** if you
+started there. Bookmark the filtered URL to repeat the investigation
+with current data.
 
 ## Inspect check-ins and reports
 
 Open **Reporting** and choose **Agent check-ins** to filter machines by
 status. Offline machines come first, followed by those that have never
-checked in, then online machines. Expand a row for the exact contact time.
+checked in, then online machines. **Never seen** means the server has no
+heartbeat on record. Expand a row for the exact contact time.
 On a phone, the row also reveals **Offline after**. **Agents online** on
 **Overview** takes you straight to this list.
 
@@ -122,7 +128,8 @@ the search box to remove a name. When a status filter is active, choose
 
 Open **Checks** and search by name, ID or group. If you already have a
 check open, **Find a check** jumps to the search box. Select a check to
-see its settings, latest result and recent samples.
+see its latest result. Expand **Check settings** for the interval,
+thresholds and alert policy. Choose **History** to jump to individual results.
 
 For HTTP and TCP checks, **Elapsed availability** shows uptime and
 coverage for the past 24 hours, seven days and 30 days. Read the unknown
@@ -133,8 +140,9 @@ only a few seconds. The dashboard rounds durations down. Use
 **Sample pass rate** shows the percentage of results that passed. The
 charts start with **All loaded results**. To focus on recent activity,
 choose the last 15, 30, 60 or 90 results received by the server. Vigilo
-excludes skipped results after it picks that window. The **Latest results**
-menu above the check list changes only the list.
+excludes skipped results after it picks that window. To compare several
+checks over the same number of results, open **View options** above the
+check list and change **Latest results**. This leaves the charts unchanged.
 
 Expand a row in **History** to see exact timestamps and any fields hidden
 on smaller screens. **Show more** reveals rows already loaded beyond

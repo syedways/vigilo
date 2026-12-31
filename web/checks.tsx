@@ -213,7 +213,6 @@ export function initChecks(doc: Document = document, fetchFn: FetchPage = fetch)
     const active = doc.activeElement;
     const focus = chartFocus(active, detailHost);
     const inspection = sameCheck && rememberInspection(detailHost);
-    const settings = sameCheck && detailHost.querySelector<HTMLDetailsElement>(".settings");
     if (!mounted) {
       mountPage(main, detailHost, groups.toolbar, groups.host);
       mounted = true;
@@ -247,7 +246,6 @@ export function initChecks(doc: Document = document, fetchFn: FetchPage = fetch)
         }}
       />,
     );
-    if (settings && !settings.open) detailHost.querySelector(".settings")?.removeAttribute("open");
     if (!selected && state.selection.id) detailHost.append(loading);
     lastSignature = signature;
     lastWindows = windows;

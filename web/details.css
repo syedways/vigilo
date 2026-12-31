@@ -6,7 +6,7 @@
   border-top: var(--rule);
   @apply grid items-baseline gap-[.8rem] py-[.8rem] phone:gap-2;
 }
-.check-detail dl:not(.settings[open] + .latest) {
+.check-detail dl:not(.latest) {
   margin-top: 1rem;
 }
 .check-detail dl:not(.settings dl) > div:last-child {

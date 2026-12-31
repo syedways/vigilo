@@ -69,4 +69,12 @@ const events = [
     .recovered { padding: .25rem .5rem; }
     strong { font-size: 1rem; }
   }
+  @container (width < 18rem) {
+    figcaption { flex-wrap: wrap; padding-block: .5rem; }
+    .recovered { margin-left: 0; }
+    li { flex-wrap: wrap; padding-block: .5rem; }
+    i { order: -1; }
+    li:not(:last-child) i::after { display: none; }
+    li > span { flex-basis: 100%; }
+  }
 </style>

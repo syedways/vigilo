@@ -420,12 +420,12 @@ describe("Embedded dashboard in Chromium", () => {
     await page.emulateMedia({ forcedColors: "active" });
     await visit(page, "/checks");
     const filters = page.getByRole("group", { name: "Filter checks by status" });
-    await filters.getByRole("button", { name: "Needs attention" }).press("Space");
+    await filters.getByRole("button", { name: /^Attention \d+$/ }).press("Space");
     await page.getByLabel("Search checks").focus();
     const marked = await filters.getByRole("button").evaluateAll(buttons =>
-      buttons.filter(button => getComputedStyle(button).textDecorationLine.includes("underline")).map(button => button.textContent),
+      buttons.filter(button => getComputedStyle(button).textDecorationLine.includes("underline")).map(button => button.getAttribute("data-focus")),
     );
-    expect(marked).toEqual(["Needs attention"]);
+    expect(marked).toEqual(["attention"]);
     const nav = page.getByRole("navigation", { name: "Main" });
     const active = await nav.locator("a[aria-current]").evaluate(link => getComputedStyle(link).borderBottomColor);
     const others = await nav.locator("a:not([aria-current])").evaluateAll(links =>
@@ -443,18 +443,48 @@ describe("Embedded dashboard in Chromium", () => {
     });
     await page.setViewportSize({ width: 768, height: 844 });
     await visit(page, "/checks");
-    const top = (name: string) => page.getByLabel(name, { exact: true }).evaluate(el => el.getBoundingClientRect().top);
-    expect(await top("Filter checks by configured group")).toBe(await top("Sort checks within each status"));
-    await page.getByRole("button", { name: "Needs attention", exact: true }).click();
-    await page.getByRole("button", { name: "Clear filters" }).waitFor();
-    for (const width of [768, 1366]) {
+    const options = page.getByRole("button", { name: "View options" });
+    const group = page.getByLabel("Filter checks by configured group");
+    const sort = page.getByLabel("Sort checks within each status");
+    const search = page.getByLabel("Search checks");
+    const clear = page.getByRole("button", { name: "Clear filters" });
+    const filters = page.getByRole("group", { name: "Filter checks by status" });
+    expect(await group.isVisible()).toBe(false);
+    await options.press("Enter");
+    expect((await group.boundingBox())!.y).toBe((await sort.boundingBox())!.y);
+    await sort.selectOption("name");
+    await options.press("Space");
+    await search.fill("media-volume");
+    expect(await page.locator(".result-tools [role=status]").textContent()).toMatch(/^1 of \d+ checks$/);
+    expect(await clear.isVisible()).toBe(false);
+    await filters.getByRole("button", { name: /^Attention \d+$/ }).click();
+    await clear.waitFor();
+    for (const width of [320, 375, 768, 1366]) {
       await page.setViewportSize({ width, height: 844 });
-      expect(await top("Group checks by")).toBe(await top("Filter checks by status"));
+      const tops = await filters.getByRole("button").evaluateAll(items => items.map(item => item.getBoundingClientRect().top));
+      expect(tops).toHaveLength(4);
+      expect(new Set(tops).size).toBe(1);
+      expect((await clear.boundingBox())!.height).toBeLessThanOrEqual(48);
+      expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
     }
+    await clear.press("Enter");
+    expect(await search.evaluate(focused)).toBe(true);
+    expect(new URL(page.url()).search).toBe("?sort=name");
+
+    await page.setViewportSize({ width: 320, height: 760 });
+    await options.press("Enter");
+    const session = await page.context().newCDPSession(page);
+    await session.send("Page.setFontSizes", { fontSizes: { standard: 32 } });
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(320);
+    const clipped = await page.locator(".group tbody th, .group .pill, .check-id").evaluateAll(nodes =>
+      nodes.filter(node => node.clientWidth && node.scrollWidth > node.clientWidth + 1).map(node => node.textContent));
+    expect(clipped).toEqual([]);
   }, timeout);
 
   it("keeps check identities and source warnings readable from phone to desktop", async ({ dashboard: { page } }) => {
     await visit(page, "/checks?by=group");
+    const result = page.locator(media);
+    await result.getByRole("button").tap();
     for (const width of [320, 375, 450, 767, 768, 991, 992, 1024, 1440]) {
       await page.setViewportSize({ width, height: 844 });
       const nav = page.getByRole("navigation", { name: "Main" });
@@ -466,6 +496,10 @@ describe("Embedded dashboard in Chromium", () => {
       expect(new Set(links.map(item => item.top)).size).toBe(1);
       expect(links.every(item => item.fits)).toBe(true);
       expect((await page.locator(".topbar").boundingBox())!.height).toBeLessThan(width < 768 ? 100 : 80);
+      const pill = (await result.locator(".pill").boundingBox())!;
+      const sample = (await result.locator('[data-field="sample"]').boundingBox())!;
+      expect(sample.y).toBeGreaterThanOrEqual(pill.y + pill.height - 1);
+      expect(sample.x + sample.width).toBeLessThanOrEqual(width);
       for (const [id, type] of [["api", "HTTP"], ["ssh", "TCP"]] as const) {
         const row = page.locator(`[data-check-id="${id}"]`);
         await expectLine(row.locator(".check-id"), id);
@@ -627,6 +661,7 @@ describe("Embedded dashboard in Chromium", () => {
   it("distinguishes failed samples and keeps durations aligned if a history request fails", async ({ dashboard: { page } }) => {
     await page.setViewportSize({ width: 720, height: 844 });
     await visit(page, "/checks?by=group&q=Edge");
+    await page.getByRole("button", { name: "View options" }).press("Enter");
     const resultWindow = page.getByLabel("Inventory result window");
     await resultWindow.selectOption("30");
     const bars = page.locator('[data-check-id="api"] .recent svg path');
@@ -640,6 +675,56 @@ describe("Embedded dashboard in Chromium", () => {
     const positions = await cells.evaluateAll(items => items.map(item => item.getBoundingClientRect().x));
     expect(positions).toHaveLength(3);
     expect(new Set(positions).size).toBe(1);
+  }, timeout);
+
+  it("keeps an inspected check link in view as live details move the list below the fold", async ({ dashboard: { page } }) => {
+    await page.setViewportSize({ width: 375, height: 740 });
+    const link = page.locator('[data-check-id="ssh"] th a').first();
+    await duringRead(page, "**/api/v1/checks/api/history?limit=100", () => page.goto("/checks?check=api"), async () => {
+      await link.focus();
+      expect(await link.evaluate(inViewport)).toBe(true);
+    });
+    await page.locator('[data-state="live"]').waitFor();
+    expect(await link.evaluate(focused)).toBe(true);
+    expect(await link.evaluate(inViewport)).toBe(true);
+  }, timeout);
+
+  it("jumps to history and keeps an expanded sample aligned with its result", async ({ dashboard: { page } }) => {
+    await page.setViewportSize({ width: 320, height: 844 });
+    await visit(page, "/checks?check=api");
+    await page.getByRole("link", { name: "History", exact: true }).tap();
+    const history = page.locator("#check-history");
+    const row = history.locator("tbody tr").first();
+    expect(await row.evaluate(inViewport)).toBe(true);
+    await row.getByRole("button").tap();
+    const stamp = row.locator('[data-label="Time"] time');
+    const offset = await stamp.evaluate((element: HTMLTimeElement) => {
+      const format = new Intl.DateTimeFormat("en", { timeZoneName: "shortOffset" });
+      return ["Etc/UTC", "UTC"].includes(format.resolvedOptions().timeZone) ? " UTC"
+        : format.formatToParts(Date.parse(element.dateTime)).find(part => part.type === "timeZoneName")!.value;
+    });
+    expect(await stamp.innerText()).toContain(offset);
+    expect(await stamp.getAttribute("title")).toBe(await stamp.innerText());
+    expect(await row.locator('[data-label="HTTP status"]').isVisible()).toBe(true);
+    for (const width of [320, 1366]) {
+      await page.setViewportSize({ width, height: 844 });
+      const columns = history.locator('[data-label="Result"]:visible');
+      const positions = await columns.evaluateAll(cells => cells.map(cell => cell.getBoundingClientRect().left));
+      expect(positions.length).toBeGreaterThan(2);
+      expect(new Set(positions).size).toBe(1);
+    }
+  }, timeout);
+
+  it("keeps a setting selected when the live detail replaces the server snapshot", async ({ dashboard: { page } }) => {
+    const loaded = "**/api/v1/checks/api/history?limit=100";
+    await duringRead(page, loaded, () => page.goto("/checks?check=api"), async () => {
+      await page.locator("#settings").press("Enter");
+      await page.locator('[data-field="Interval"] dd').evaluate(cell => window.getSelection()!.selectAllChildren(cell));
+      expect(await page.evaluate(() => window.getSelection()?.toString())).toBe("1h");
+    });
+    await page.locator('[data-state="live"]').waitFor();
+    expect(await page.locator(".settings[open] [data-field=Interval]").isVisible()).toBe(true);
+    expect(await page.evaluate(() => window.getSelection()?.toString())).toBe("1h");
   }, timeout);
 
   it("reveals a selected server diagnostic past row ten in a hidden column", async ({ dashboard: { page } }) => {
@@ -677,7 +762,7 @@ describe("Embedded dashboard in Chromium", () => {
     const opened = Number(await first.getAttribute("data-relative"));
     await page.clock.setFixedTime(opened + 59_001);
     await page.clock.runFor(1_000);
-    expect(await stamps.allTextContents()).toEqual(["59 seconds ago", "59 seconds ago"]);
+    expect(await stamps.allTextContents()).toEqual(["59s ago", "59s ago"]);
     await first.evaluate(element => {
       const text = element.firstChild!;
       getSelection()!.setBaseAndExtent(text, 0, text, 2);
@@ -688,10 +773,10 @@ describe("Embedded dashboard in Chromium", () => {
     await page.clock.setFixedTime(opened + 60_001);
     await page.clock.runFor(1_000);
     expect(await selected()).toBe("59");
-    expect(await stamps.allTextContents()).toEqual(["59 seconds ago", "1 minute ago"]);
+    expect(await stamps.allTextContents()).toEqual(["59s ago", "1m ago"]);
     await page.evaluate(() => getSelection()?.removeAllRanges());
     await page.clock.runFor(1_000);
-    expect(await first.textContent()).toBe("1 minute ago");
+    expect(await first.textContent()).toBe("1m ago");
   }, timeout);
 
   it("shows pending delivery on a recovered incident before expansion at phone width", async ({ dashboard: { page, recover } }) => {
@@ -732,7 +817,7 @@ describe("Embedded dashboard in Chromium", () => {
       const json = await response.json();
       await route.fulfill({ response, json: { ...json, checks: [] } });
     });
-    await visit(page, "/checks?q=retired");
+    await visit(page, "/checks?q=retired&status=attention");
     await page.getByRole("button", { name: "Clear filters" }).press("Enter");
     expect(await page.getByLabel("Search checks").isVisible()).toBe(false);
     expect(await page.getByRole("main").evaluate(focused)).toBe(true);
@@ -752,7 +837,7 @@ describe("Embedded dashboard in Chromium", () => {
     await row.waitFor();
     await page.locator('[data-state="live"]').waitFor();
     expect(await page.getByLabel("Search checks").inputValue()).toBe("media");
-    expect(await page.getByRole("button", { name: "Needs attention" }).getAttribute("aria-pressed")).toBe("true");
+    expect(await page.getByRole("button", { name: /^Attention \d+$/ }).getAttribute("aria-pressed")).toBe("true");
     await page.getByRole("button", { name: "Clear filters" }).tap();
     expect(await page.getByLabel("Search checks").evaluate(focused)).toBe(true);
     expect(new URL(page.url()).search).toBe("?by=group");
@@ -806,6 +891,18 @@ describe("Embedded dashboard in Chromium", () => {
       await page.keyboard.press(key);
       expect(await bars.nth(index).getAttribute("aria-label")).toBe(await readout.innerText());
       expect(await bars.nth(index).evaluate(focused)).toBe(true);
+    }
+    // Changing the responsive layout must move the markers with their plot.
+    const chart = page.locator(".chart-svg");
+    for (const width of [1366, 375, 1366]) {
+      await page.setViewportSize({ width, height: 840 });
+      const right = await chart.evaluate(svg => {
+        const mark = svg.querySelectorAll(".chart-point");
+        const last = mark[mark.length - 1]!.getBoundingClientRect();
+        return svg.getBoundingClientRect().right - last.left - last.width / 2;
+      });
+      expect(right).toBeGreaterThanOrEqual(0);
+      expect(right).toBeLessThan(20);
     }
   }, timeout);
 

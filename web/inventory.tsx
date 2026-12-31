@@ -1,6 +1,6 @@
 /** @jsxRuntime classic */
 /** @jsx h */
-import { clearFilters, setFilter, statusFilter, viewParams, FilterToolbar, ToggleGroup } from "./controls";
+import { clearFilters, setCount, setFilter, statusFilter, viewParams, FilterToolbar, ToggleGroup } from "./controls";
 import { h } from "./dom";
 import { currentSearch } from "./live";
 import { rememberInventory } from "./row-focus";
@@ -14,7 +14,7 @@ import {
   sortOrder,
   STATUS_GROUP_ORDER,
   configuredGroups,
-  GROUP_TITLES,
+  checkGroup,
 } from "./model";
 
 export function inventory(
@@ -35,7 +35,15 @@ export function inventory(
   });
   const host = <div data-vigilo-groups="" />;
   const recent = recentResults(host, state, renderCheckGroups, (ids) => renderer.updateTrends(host, ids));
-  const renderer = groupRenderer(state, recent, checkHref, select);
+  const renderer = groupRenderer(state, recent, clear, checkHref, select);
+  const filters: [CheckFilter, string, HTMLElement][] = (
+    [
+      ["all", "All"],
+      ["attention", "Attention"],
+      ["pending", "Pending"],
+      ["up", "Healthy"],
+    ] as const
+  ).map((option) => [...option, doc.createElement("strong")]);
 
   let renderedSearch: string | undefined;
   let search: URLSearchParams;
@@ -57,11 +65,19 @@ export function inventory(
       for (const link of doc.querySelectorAll<HTMLAnchorElement>(".guest-details a"))
         link.href = checkHref(link.dataset.check!);
     }
-    clear.toggleAttribute("hidden", !query && checkFilter === "all" && groupFilter === "all");
-    const toolbarHidden = toolbar.toggleAttribute(
-      "hidden",
-      !state.checks.length && !query && checkFilter === "all" && !toolbar.contains(doc.activeElement),
-    );
+    const all = state.checks.length;
+    const counts = { all, attention: 0, pending: 0, up: 0 };
+    for (const check of state.checks) counts[checkGroup(check)]++;
+    for (const [key, , count] of filters)
+      setCount(
+        count,
+        counts[key],
+        key === "all" ? undefined : key === "up" ? "ok" : key === "pending" ? "warn" : "bad",
+      );
+    clear.toggleAttribute("hidden", checkFilter === "all" && groupFilter === "all");
+    const empty = !all && !query && checkFilter === "all";
+    if (empty && doc.activeElement?.closest("#check-view")) doc.querySelector<HTMLElement>("main")?.focus();
+    const toolbarHidden = toolbar.toggleAttribute("hidden", empty && !toolbar.contains(doc.activeElement));
     const { check, restore } = rememberInventory(host, toolbarHidden ? "main" : undefined);
     renderer.renderGroups(host, groups, {
       focused: initial || check || "",
@@ -111,46 +127,63 @@ export function inventory(
       groupSelectEl.value = groupFilter;
     };
 
-    const sortControl = doc.createElement("select");
-    sortControl.setAttribute("aria-label", "Sort checks within each status");
-    sortControl.append(
-      <option value="id">Check ID</option>,
-      <option value="name">Name</option>,
-      <option value="duration">Longest duration</option>,
-    );
     sort = sortOrder(params.get("sort"));
-    sortControl.value = sort;
-    sortControl.addEventListener("change", () => {
-      sort = sortOrder(sortControl.value);
-      setFilter(doc, "sort", sort === "id" ? "" : sort);
-      renderCheckGroups();
-    });
+    const options = (
+      <div class="flow" id="check-view" hidden>
+        <select
+          aria-label="Sort checks within each status"
+          onChange={(event: Event & { currentTarget: HTMLSelectElement }) => {
+            sort = sortOrder(event.currentTarget.value);
+            setFilter(doc, "sort", sort === "id" ? "" : sort);
+            renderCheckGroups();
+          }}>
+          <option value="id" selected={sort === "id"}>
+            Check ID
+          </option>
+          <option value="name" selected={sort === "name"}>
+            Name
+          </option>
+          <option value="duration" selected={sort === "duration"}>
+            Longest duration
+          </option>
+        </select>
+        {groupSelectEl}
+        {renderer.windowSelect}
+        <ToggleGroup<GroupMode>
+          label="Group checks by"
+          options={[
+            ["status", "By status"],
+            ["group", "By group"],
+          ]}
+          selected={groupMode}
+          onChange={(mode) => {
+            setFilter(doc, "by", mode === "group" ? mode : "");
+            groupMode = mode;
+            renderCheckGroups();
+          }}
+        />
+      </div>
+    );
     const extraControls = [
-      sortControl,
-      groupSelectEl,
-      clear,
-      <ToggleGroup<GroupMode>
-        label="Group checks by"
-        options={[
-          ["status", "By status"],
-          ["group", "By group"],
-        ]}
-        selected={groupMode}
-        onChange={(mode) => {
-          setFilter(doc, "by", mode === "group" ? mode : "");
-          groupMode = mode;
-          renderCheckGroups();
-        }}
-      />,
+      <button
+        type="button"
+        aria-controls="check-view"
+        aria-expanded="false"
+        onClick={(event) =>
+          event.currentTarget.setAttribute("aria-expanded", String(!options.toggleAttribute("hidden")))
+        }>
+        View options
+      </button>,
+      options,
     ];
 
     return (
       <FilterToolbar
         id="check-search"
-        placeholder="Filter by name, ID, or group"
+        placeholder="Name, ID, or group"
         label="Search checks"
         groupLabel="Filter checks by status"
-        options={[["all", "All"], ...STATUS_GROUP_ORDER.map((key): [CheckFilter, string] => [key, GROUP_TITLES[key]])]}
+        options={filters}
         search={query}
         initialFilter={checkFilter}
         extra={extraControls}

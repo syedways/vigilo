@@ -186,9 +186,9 @@
 }
 .fl-sig-tail {
   display: inline-flex;
+  flex-wrap: wrap;
   align-items: baseline;
   gap: 6px;
-  white-space: nowrap;
 }
 .fl-required {
   font-size: 0.875rem;
@@ -342,6 +342,15 @@
 }
 .fl-children--union {
   border-style: dashed;
+}
+
+/* At high text zoom nested fields leave little room for the variant toggle.
+   Keep it in normal flow under the description, as in the anchor fallback. */
+@media (width < 20rem) {
+  .fl-root { --fl-indent: 9px; }
+  .fl-body { overflow-wrap: anywhere; }
+  .fl-count-spacer { display: none; }
+  .fl-expandable > .fl-count { position: static; }
 }
 
 /* ---- Child items (reduced sizing) ---- */

@@ -5,7 +5,9 @@ import { shortTime } from "./time";
 export function expandRow(button: Element | null | undefined, expanded = true) {
   if (!button) return;
   button.setAttribute("aria-expanded", String(expanded));
-  for (const stamp of button.closest("tr")?.querySelectorAll<HTMLTimeElement>("time:not([data-relative])") ?? []) {
+  for (const stamp of button
+    .closest("tr,.incident-row")
+    ?.querySelectorAll<HTMLTimeElement>("time:not([data-relative])") ?? []) {
     const text = expanded ? stamp.title : shortTime(Date.parse(stamp.dateTime));
     if (stamp.textContent !== text) stamp.textContent = text;
   }

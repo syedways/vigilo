@@ -48,10 +48,12 @@ const CHECKS_CONTENT = "{{define \"content\"}}
   </dl>
   {{end}}
   {{end}}
-  <h2>Settings for {{.SelectedName}}</h2>
-  <dl class='detail-grid'>
-    {{range .Settings}}<div><dt>{{.Label}}</dt><dd>{{.Value}}</dd></div>{{end}}
-  </dl>
+  <details class='settings'>
+    <summary id='settings'>Settings for {{.SelectedName}}</summary>
+    <dl class='detail-grid'>
+      {{range .Settings}}<div data-field='{{.Label}}'><dt>{{.Label}}</dt><dd>{{.Value}}</dd></div>{{end}}
+    </dl>
+  </details>
   {{if .Availability}}
   <h2>Elapsed availability</h2>
   <dl data-availability>

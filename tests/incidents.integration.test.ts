@@ -121,7 +121,16 @@ it("tracks incidents across flapping, restart, recovery, dependencies, silences,
 
     const html = await request(address, "/incidents", adminAuth);
     expect(html.status).toBe(200);
-    expect(html.body).toMatch(/>Open incidents<\/h2>.*?<td>Original API<\/td>/s);
+    expect(html.body).toMatch(/>Open incidents<\/h2>.*?>Original API<\/strong> <small>api · Source runner<\/small>/s);
+    expect(html.body).toContain("href='/incidents' hidden>Clear filters");
+    expect(html.body).toContain("href='/checks?q=api'>Find check");
+    expect(html.body).toContain("href='/sources?q=runner'>runner</a>");
+    const missing = await request(address, "/incidents?check=ap", adminAuth);
+    expect(missing.status).toBe(200);
+    expect(missing.body).toContain("value='ap'");
+    expect(missing.body).toContain("href='/incidents'>Clear filters");
+    expect(missing.body).toContain("No incidents match the active filters.");
+    expect(missing.body).not.toContain("Original API");
     expect(html.body).toContain("Planned window");
     expect(html.body).toContain("Retired window");
 
@@ -219,7 +228,8 @@ it("tracks incidents across flapping, restart, recovery, dependencies, silences,
     const html = await request(address, "/incidents", adminAuth);
     expect(html.status).toBe(200);
     const [open, recovered] = html.body.split(">Recovered incidents</h2>");
-    expect(open).toMatch(/>Open incidents<\/h2>.*?>#2<\/a>.*?<td>api<\/td>/s);
+    expect(open).toMatch(/>Open incidents<\/h2>.*?>#2<\/a>.*?>api<\/strong> <small>Source runner<\/small>/s);
+    expect(recovered).toContain("data-field='recovered'>Recovered <time");
     expect(recovered).toContain(">#1</a>");
   });
 

@@ -156,6 +156,15 @@
   .warnings > span {
     @apply rounded-md px-1.5 py-0.5 text-[.8rem];
   }
+  [data-source] th a {
+    @apply overflow-hidden text-ellipsis;
+  }
+  .records [data-label="Observed"] {
+    @apply @max-xl:hidden;
+  }
+  [data-source] table:not(.records) td:nth-child(2) {
+    white-space: nowrap;
+  }
   [data-source] table:not(.records) {
     min-width: 76rem;
   }
@@ -168,9 +177,6 @@
     font-weight: 600;
   }
   .report-table {
-    .pill::before {
-      display: block;
-    }
     tbody th[data-label="Check"],
     tbody:has([aria-expanded="true"]) th {
       @apply whitespace-normal;

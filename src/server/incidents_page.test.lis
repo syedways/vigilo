@@ -315,7 +315,7 @@ fn incidents_page_renders_incidents_transitions_silences_and_404() -> Result<(),
   assert !incident.contains("<td>Open</td>")
   assert body.contains("Dry-run mode")
   assert body.contains(
-    "1 pending, 99 failed, 1 dry run, 100 automation ok, 1 automation dry run",
+    "<span data-tone='warn'>1 pending</span>, <span data-tone='bad'>99 failed</span>, 1 dry run, 100 automation ok, 1 automation dry run",
   )
   assert body.contains("<a href='#notifications'>Notifications</a>")
   assert body.contains(
@@ -336,6 +336,7 @@ fn incidents_page_renders_incidents_transitions_silences_and_404() -> Result<(),
   assert first_attempt < second_attempt
   for number in [1, 2] {
     let attempt = row(f"attempt:{notification_id}:{number}")
+    assert attempt.contains("Retryable error")
     assert attempt.contains("<td>503</td>")
     assert strings.Count(attempt, "http_status") == 1
     assert !attempt.contains("HTTP 503")
@@ -427,7 +428,9 @@ fn assert_recovery_snapshot(t: TestContext, state: string) -> Result<(), error> 
   )
   assert during_code == http.StatusOK
   if state == "firing" {
-    assert pinned.contains("1 pending, 99 failed, 1 dry run")
+    assert pinned.contains("1 pending")
+    assert pinned.contains("99 failed")
+    assert pinned.contains("1 dry run")
   } else {
     // Outside the filtered list, the heading needs a separate read by ID.
     assert pinned.contains("No incidents on this page.")

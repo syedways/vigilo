@@ -1,5 +1,6 @@
 // @vitest-environment happy-dom
 import { describe, expect, it, onTestFinished, setSystemTime } from "bun:test";
+import { localTime } from "../../web/time";
 import type { CheckDetail, CheckInfo, Sample } from "../../web/model";
 import { configuredGroups, isDetail, isStatus } from "../../web/model";
 import {
@@ -70,8 +71,11 @@ describe("Checks dashboard", () => {
     toggle().click();
     expect(window.location.search).toBe("");
     expect(toggle().getAttribute("aria-expanded")).toBe("true");
+    const sampled = () => ui.get('[data-check-id="db"] [data-field="sample"]').textContent;
+    expect(sampled()).toBe("No results yet");
     check.latest = timeout(8);
     await live.refresh();
+    expect(sampled()).toBe("Latest check · " + localTime(8));
     expect(document.activeElement).toBe(toggle());
     expect(toggle().getAttribute("aria-expanded")).toBe("true");
     expect(ui.get('[data-check-id="replica"] .row-toggle').getAttribute("aria-expanded")).toBe("false");
@@ -238,6 +242,27 @@ describe("Checks dashboard", () => {
     expect(document.activeElement).toBe(ui.get("#check-search"));
     expect(ui.get("tbody th a").textContent).toBe("db");
     if (group) expect(ui.get("tbody tr").textContent).toContain("Hosts");
+  });
+
+  it("keeps settings and the failure breakdown open as new results arrive", async () => {
+    using ui = createDomHarness("checks", "http://localhost/checks?check=a");
+    const samples = [timeout(8)];
+    const live = startHistory(ui, async () => historyPage(saved(samples, samples.length)));
+    await live.refresh();
+    const settings = () => ui.get<HTMLDetailsElement>(".settings");
+    const breakdown = () => ui.get<HTMLDetailsElement>(".chart-alt");
+    expect(settings().open).toBe(false);
+    expect(ui.get('[href="#check-history"]').textContent).toBe("History");
+    expect(ui.get("#check-history").getAttribute("tabindex")).toBe("-1");
+    settings().open = true;
+    breakdown().open = true;
+    ui.get("#settings").focus();
+    samples.unshift(timeout(9));
+    await live.refresh();
+    expect(ui.get(".chart-summary").textContent).toContain("0 of 2 passed");
+    expect(settings().open).toBe(true);
+    expect(breakdown().open).toBe(true);
+    expect(document.activeElement).toBe(ui.get("#settings"));
   });
 
   it("uses the configured certificate lead time for the TLS badge", async () => {
@@ -518,17 +543,18 @@ describe("Checks dashboard", () => {
     await live.refresh();
     const panel = ui.get("[data-policy-trend]");
     expect(panel.querySelector('[data-field="Last success"]')?.textContent).toContain("10s");
-    expect(panel.querySelector('[data-field="Success due"]')?.textContent).toContain("Overdue");
-    expect(panel.querySelector('[data-field="Report due"]')?.textContent).not.toContain("Overdue");
+    expect(panel.querySelector('[data-field="Success due"]')?.textContent).toContain("7s overdue");
+    expect(panel.querySelector('[data-field="Report due"] [data-policy-clock]')?.textContent).toBe("");
+    expect(ui.get(".check-detail").textContent).not.toContain("Report or success overdue");
     expect(panel.textContent).toContain("Reported success");
     const link = ui.get('[data-focus="policy-link"]');
     expect(link.getAttribute("href")).toBe("/sources?q=backup");
     const chart = ui.get(".charts-grid");
     link.focus();
-    for (const now of [185999, 186000]) {
+    for (const [now, late] of [[185999, ""], [186000, "Overdue"], [3786000, "1h overdue"]] as const) {
       job_timing.captured_at_ms = now;
       await live.refresh();
-      expect(ui.get('[data-field="Report due"]').textContent.includes("Overdue")).toBe(now >= 186000);
+      expect(ui.get('[data-field="Report due"] [data-policy-clock]').textContent).toBe(late);
       expect(ui.get('[data-focus="policy-link"]')).toBe(link);
       expect(document.activeElement).toBe(link);
       expect(ui.get(".charts-grid")).toBe(chart);
@@ -1713,7 +1739,7 @@ describe("Checks dashboard", () => {
       await live.refresh();
       expect(selection.toString()).toBe("Shared name");
       expect(link().getAttribute("aria-label")).toBe("Shared name (a)");
-      expect(link().nextElementSibling?.textContent).toBe("a");
+      expect(link().closest("th")?.querySelector(".check-id:not(.check-extra)")?.textContent).toBe("a");
       expect(link().contains(selection.anchorNode)).toBe(true);
     }
     for (const index of [0, 1, 2, 3]) {

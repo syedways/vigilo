@@ -165,7 +165,8 @@ const imgSet = (x1?: { src: string }, x2?: { src: string }) =>
             : (isDesktopBanner && hi ? art[theme + "Banner2x"] : art[theme]);
         const demoKey = matchMedia("(max-width: 40rem)").matches ? "Phone" : "Overview";
         const demo = art[theme + "Hero"] && art[theme + demoKey + (hi ? "2x" : "")];
-        for (const src of [banner, demo]) {
+        // Only the homepage keeps its landscape on a phone.
+        for (const src of [isDesktopBanner || demo ? banner : null, demo]) {
           if (!src) continue;
           const link = document.createElement("link");
           link.rel = "preload";

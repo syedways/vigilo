@@ -21,16 +21,11 @@
   padding: 0.48rem clamp(0.3rem, 1cqi, 0.7rem);
   @apply min-w-0 whitespace-nowrap @max-[23rem]:px-[.18rem];
 }
-.records tbody [data-label],
-[data-source] th a {
+.records tbody [data-label] {
   @apply overflow-hidden text-ellipsis;
 }
 .records :focus-visible {
   outline-offset: -2px;
-}
-.records .identity {
-  @apply flex items-center gap-[.55rem];
-  font-weight: 700;
 }
 .records .pill {
   white-space: nowrap;
@@ -52,42 +47,21 @@
   rotate: 225deg;
   margin-block: 0.24rem 0;
 }
+/* Expanded rows share the same column tracks as the summaries.
+   Cells that don't fit at this width move below them with their labels. */
 .records tr:has(.in-row[aria-expanded="true"]) {
-  grid-template-columns: repeat(auto-fit, minmax(min(12.5rem, 100%), 1fr));
-  @apply items-start bg-subtle py-2 @max-md:grid-cols-2;
-  & > [data-label] {
-    @apply col-auto block w-auto max-w-none overflow-visible text-left whitespace-pre-wrap;
-  }
-  & > :is([data-label="Recent results"], [data-label="Run ID"]),
-  & > :is([data-label="Evidence"], [data-label="Detail"], .outcome, th) {
-    @apply @max-md:col-span-full;
-  }
-  & > [data-label]::before {
-    content: attr(data-label);
-    @apply mb-1 block text-soft;
-    font: 0.8rem/1.5 var(--font-sans);
-  }
-  :is(.check-group, .check-reason, .check-reason > span, [data-check-ext], [data-tone] span) {
-    display: inline;
-  }
-  :is(.check-id, .check-group)::before {
-    content: " · ";
+  --reveal: block;
+  @apply bg-subtle;
+  > [data-label] {
+    @apply overflow-visible whitespace-pre-wrap;
   }
   .row-toggle {
-    top: 0.4rem;
+    top: 0.35rem;
     translate: none;
   }
 }
-[id^="history-"] .records {
-  grid-template-columns: max-content minmax(0, 1fr) repeat(4, max-content);
-}
-.records [data-label="Detail"] {
-  width: 26cqi;
-}
-.group [data-label="Source"],
-.records [data-label="Run ID"],
-[data-vigilo-history] [data-label="Evidence"] {
-  width: 16cqi;
+.records [data-label="Time"] {
+  @apply max-w-44 whitespace-normal;
 }
 .records td:is([data-label="Run ID"], [data-label="Evidence"]) {
   font: 0.84rem/1.5 var(--font-mono);
@@ -104,41 +78,54 @@
   .records tr {
     --toggle-width: 1.65rem;
   }
-  .records .pill::before,
-  .records .recent[colspan],
-  [data-label="Pass rate"],
-  [data-vigilo-history] :is([data-label="Duration"], [data-label="HTTP status"]) {
+}
+@container (width >= 58rem) {
+  [data-label="Detail"] {
+    width: 24cqi;
+  }
+  :is([data-label="Run ID"], [data-label="Evidence"]) {
+    width: 16cqi;
+  }
+}
+@container (width < 58rem) {
+  :is([data-label="Detail"], [data-label="Run ID"], [data-label="Evidence"], [data-label="TLS expiry"]) {
+    @apply order-last col-span-full;
+    display: var(--reveal, none);
+    &::before {
+      content: attr(data-label) " · ";
+      color: var(--color-soft);
+    }
+  }
+}
+@container (width < 36rem) {
+  :is([data-vigilo-history], [id^="history-"]) :is([data-label="Duration"], [data-label="HTTP status"]) {
+    @apply order-1 col-span-full;
+    display: var(--reveal, none);
+    &::before {
+      content: attr(data-label) " · ";
+      color: var(--color-soft);
+    }
+  }
+  [data-vigilo-history] [data-label="Reason"] {
+    @apply order-1 col-span-full pt-0 text-small whitespace-normal;
+  }
+  [data-vigilo-history] :is(th[data-label="Reason"], [data-blank]) {
     display: none;
   }
 }
-.with-history :where(table:has([data-kind="reported"])) :is([data-label="Pass rate"], .recent[colspan]) {
-  @apply @max-[26rem]:hidden;
-}
-[data-vigilo-history] table:has([data-label="HTTP status"]) [data-label="Duration"],
-:is(.group, [id^="history-"]) [data-label="HTTP status"],
-.records :is([data-label="Source"], [data-label="Evidence"]) {
-  @apply @max-lg:hidden;
-}
-:is(.group, [id^="history-"]) [data-label^="Duration"],
-.group :where(table:has(th[data-label="Duration / Source"])) [data-label="Source"],
-.records [data-label="Observed"] {
-  @apply @max-xl:hidden;
-}
-[data-label="Reason"],
-[data-label="Recent results"]:not([colspan]) {
-  @apply @max-2xl:hidden;
-}
-.recent[colspan],
-.pass-rate:has(small) {
-  @apply @max-2xl:max-w-[5.2rem];
-}
-@container (width >= 42rem) {
-  .recent[colspan] {
-    grid-column: span 2;
+@container (width < 16rem) {
+  :is([data-vigilo-history], [id^="history-"]) .records {
+    grid-template-columns: minmax(0, 1fr);
+    thead {
+      @apply sr-only;
+    }
+    tbody tr {
+      padding-block: 0.4rem;
+    }
+    td[data-label] {
+      @apply py-0.5 whitespace-normal;
+    }
   }
-}
-:is([data-label="Group"], [data-label="Detail"], [data-label="Run ID"]) {
-  @apply @max-[50rem]:hidden;
 }
 /* Keep server-rendered tables readable until the live controls are available. */
 table:not(.records) {
@@ -155,8 +142,7 @@ table:not(.records) {
     border-top: var(--rule);
   }
 }
-table:not(.records) :is(time, thead th),
-[data-source] table:not(.records) td:nth-child(2) {
+table:not(.records) :is(time, thead th) {
   white-space: nowrap;
 }
 table:not(.records) [data-field="detail"] {

@@ -58,6 +58,29 @@ test("error responses with variable messages document both required fields", () 
   }
 });
 
+test("guide topic links reach every generated section in order", () => {
+  const html = read("guides/index.html");
+  const jumps = html.match(/<nav\b[^>]*aria-label="Guide topics"[^>]*>([\s\S]*?)<\/nav>/)?.[1];
+  assert.ok(jumps, "missing topic navigation");
+  const sections = Array.from(html.matchAll(/<h2\b[^>]*id="([^"]+)"/g), ([, id]) => id);
+  assert.ok(sections.length > 0);
+  assert.deepEqual(Array.from(jumps.matchAll(/href="#([^"]+)"/g), ([, id]) => id), sections);
+});
+
+test("each dashboard screenshot has a phone image in both themes", () => {
+  const gallery = pages.home.match(/<dialog\b[^>]*id="demo"[^>]*>([\s\S]*?)<\/dialog>/)?.[1];
+  assert.ok(gallery);
+  const slides = Array.from(gallery.matchAll(/<figure\b[^>]*>([\s\S]*?)<\/figure>/g));
+  assert.ok(slides.length > 1);
+  for (const [, slide] of slides) {
+    const pictures = Array.from(slide.matchAll(/<picture\b[^>]*data-theme="([^"]+)"[^>]*>([\s\S]*?)<\/picture>/g));
+    assert.deepEqual(pictures.map(([, theme]) => theme).sort(), ["dark", "light"]);
+    for (const [, , picture] of pictures) {
+      assert.match(picture, /<source\b[^>]*media="\(max-width:[^"]+\)"[^>]*srcset="[^"]+"/);
+    }
+  }
+});
+
 test("the homepage inlines the same stylesheets that articles persist across navigation", () => {
   const { home } = pages;
   const sheets = new Set();

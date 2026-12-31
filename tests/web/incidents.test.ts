@@ -65,10 +65,74 @@ function incidentApi(routes: Record<string, Route>) {
 }
 
 function expectInterruptedAttempt(root: ParentNode) {
-  expect(get('[data-owner="attempt:7:1"] td:nth-child(4)', root).textContent).toBe("interrupted");
+  expect(get('[data-owner="attempt:7:1"] td:nth-child(4)', root).textContent).toBe("Interrupted");
 }
 
 describe("Incidents dashboard", () => {
+  it("distinguishes an empty history from an exact check filter across submission and Back", async () => {
+    using ui = createDomHarness("incidents", "http://localhost/incidents");
+    const form = ui.get("form");
+    form.insertAdjacentHTML("beforeend", '<a href="/incidents">Clear filters</a>');
+    const clear = ui.get("form a");
+    const check = ui.get<HTMLInputElement>("[name=check]");
+    const state = ui.get<HTMLSelectElement>("[name=state]");
+    const searches: string[] = [];
+    ui.start(incidentApi({
+      "/api/v1/incidents": query => {
+        searches.push(query.toString());
+        return page({ incidents: [] });
+      },
+      "/api/v1/action-summaries": () => summaries([]),
+    }));
+    await nextTurn();
+    expect(ui.get("#incident-list").textContent).toBe("No incidents recorded.");
+    expect(clear.hidden).toBe(true);
+    check.value = "nightly-02";
+    form.dispatchEvent(new Event("submit", { cancelable: true }));
+    await nextTurn();
+    expect(searches.slice(-2)).toEqual(["state=firing&check=nightly-02", "state=recovered&check=nightly-02"]);
+    expect(ui.get("#incident-list").textContent).toBe("No incidents match the active filters.");
+    expect(clear.hidden).toBe(false);
+    ui.triggerPopState("/incidents?state=firing");
+    await nextTurn();
+    expect(check.value).toBe("");
+    expect(state.value).toBe("firing");
+    expect(clear.hidden).toBe(false);
+    ui.triggerPopState("/incidents");
+    await nextTurn();
+    expect(state.value).toBe("");
+    expect(clear.hidden).toBe(true);
+    expect(ui.get("#incident-list").textContent).toBe("No incidents recorded.");
+  });
+
+  it("counts recovered incidents beyond the fold and surfaces a failed delivery under a shared name", async () => {
+    using ui = createDomHarness("incidents", "http://localhost/incidents?state=recovered");
+    const rows = elevenIncidents().map(row => ({
+      ...row, state: "recovered", recovered_at_ms: 2000, check_id: "backup-" + row.id, source: "host-" + row.id,
+    }));
+    ui.start(incidentApi({
+      "/api/v1/incidents": () => page({ incidents: rows }, "older"),
+      "/api/v1/action-summaries": () => jsonResponse({
+        dry_run: false,
+        summaries: rows.map(({ id }) => ({ incident_id: id, counts: { ...zeroCounts, failed: id === 14 ? 1 : 0 } })),
+      }),
+    }));
+    await nextTurn();
+    expect(ui.get("#incident-list h2").textContent).toBe("Recovered incidents More than 11");
+    const more = ui.get("#more-incidents-recovered");
+    expect(more.textContent).toContain("1 needs attention");
+    more.click();
+    const row = ui.get('[data-owner="incident:14"]');
+    expect(row.hidden).toBe(false);
+    expect(get(".history-header", row).textContent).toContain("backup-14 · Source host-14");
+    expect(get('[data-tone="bad"]', row).textContent).toBe("1 failed");
+    expect(get("time[data-relative]", row).getAttribute("datetime")).toBe("1970-01-01T00:00:02.000Z");
+    get("button", row).click();
+    expect(get('[data-field="opened"] time', row).title).toBe(localTime(1000));
+    expect(get('[data-field="recovered"] time', row).title).toBe(localTime(2000));
+    expect(get("#older-recovered").getAttribute("href")).toBe("/incidents?state=recovered&cursor=older");
+  });
+
   it("shows clock differences for open and recovered incidents without clamping to zero", async () => {
     using ui = createDomHarness("incidents", "http://localhost/incidents?incident=1");
     const future = Date.now() + 60_000;
@@ -311,7 +375,7 @@ describe("Incidents dashboard", () => {
     fields().focus();
     fields().click();
     expect(fields().getAttribute("aria-expanded")).toBe("true");
-    expect(ui.get('[data-owner="incident:2"] [data-field="opened"] time').title).toBe(localTime(now));
+    expect(ui.get('[data-owner="incident:2"] [data-field="opened"] time').textContent).toBe(localTime(now));
     await live.refresh();
     expect(document.activeElement).toBe(fields());
     expect(fields().getAttribute("aria-expanded")).toBe("true");
@@ -357,6 +421,9 @@ describe("Incidents dashboard", () => {
     }
     expect(requests.some(p => p.endsWith("/attempts"))).toBe(false);
     const text = ui.main.textContent;
+    const failedCounts = Array.from(ui.main.querySelectorAll('.incident-row [data-tone="bad"]'), node => node.textContent);
+    expect(failedCounts).toContain("2 failed");
+    expect(failedCounts.join()).not.toContain("automation ok");
     for (const part of ["Dry-run mode", "future_code", "private evidence", "2 failed, 1 automation ok",
       "Suppressed by router", "Silenced by deploy", "Planned window", "Next reminder",
       "Uncertain", "Suppressed", "Dry run", "Succeeded"]) expect(text).toContain(part);
@@ -404,7 +471,7 @@ describe("Incidents dashboard", () => {
     const attemptTime = ui.main.querySelector(`time[datetime="${new Date(now + 100).toISOString()}"]`);
     expect(attemptTime?.textContent).toBe(shortTime(now + 100));
     const failed = ui.get('[data-owner="attempt:7:2"]');
-    expect(Array.from(failed.children, cell => cell.textContent).slice(-3)).toEqual(["retryable_error", "502", "http_status"]);
+    expect(Array.from(failed.children, cell => cell.textContent).slice(-3)).toEqual(["Retryable error", "502", "http_status"]);
     expect(requests.slice(beforeExpand)).toEqual(["/api/v1/notifications/7/attempts"]);
     expect(ui.main.querySelector("#incident-3")).toBeNull();
     expect(ui.main.textContent).not.toContain("newer-attempt");
@@ -520,6 +587,7 @@ describe("Incidents dashboard", () => {
     await clickAndWait(ui.get("#older-firing"));
     await live.refresh();
     expect(window.location.href).toContain("cursor=old%2B");
+    expect(ui.get("#incident-list h2").textContent).toBe("Open incidents 1 on this page");
     expect(ui.main.querySelector("#incident-1")).not.toBeNull();
     ui.triggerPopState("/incidents?incident=2");
     await nextTurn();
@@ -1295,7 +1363,7 @@ describe("Incidents dashboard", () => {
     alerts.unshift(alerts.pop()!);
     first.destination = "reassigned";
     await refreshAndExpect(live, "Disconnected");
-    expect(host.textContent).toContain("interrupted");
+    expect(host.textContent).toContain("Interrupted");
     first.destination = "alerts";
     first.attempt_count = 0;
     await live.refresh();

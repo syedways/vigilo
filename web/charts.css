@@ -2,7 +2,7 @@
 
 @layer components {
   .settings > summary {
-    font: 700 1.4rem/1.3 var(--font-heading);
+    font: 700 1.08rem/1.4 var(--font-heading);
     color: var(--color-ink);
     letter-spacing: -0.04em;
 
@@ -11,9 +11,39 @@
       color: var(--color-soft);
     }
   }
-  .check-detail .latest + h3,
+  .settings {
+    @apply mt-4 pt-3;
+    border-top: var(--rule);
+  }
+  .check-detail dl > div {
+    @apply gap-y-1 py-2;
+  }
+  @media (width < 19rem) {
+    .check-detail dl > div {
+      grid-template-columns: minmax(0, 1fr);
+    }
+    .check-detail dd {
+      text-align: left;
+    }
+  }
+  .latest > div:first-child {
+    border: 0;
+    padding-top: 0;
+  }
+  :is([data-availability], [data-policy-trend]) [data-owner] {
+    text-wrap: balance;
+    grid-template-columns: 1fr 1fr;
+  }
+  [data-policy-clock] {
+    display: inline-block;
+  }
+  [data-policy-clock="due"] {
+    font-weight: 600;
+    color: var(--color-warn);
+  }
+  .latest + :is(h3, section),
   [data-check-settings] h2:not(:first-child) {
-    margin-top: 1.5rem;
+    margin-top: 1rem;
   }
 
   [data-check-settings] dl {
@@ -47,14 +77,14 @@
   .skipped {
     color: var(--color-muted);
   }
-  .chart-readout {
-    @apply order-1 mt-3.5 min-h-[2.9em] text-label;
+  .chart-readout:not(:empty) {
+    @apply order-1 mt-3 text-label;
   }
   figure.panel {
     @apply flex flex-col;
   }
   .numbers {
-    @apply my-4 justify-between gap-1.5 phone:my-3.5;
+    @apply my-3 justify-between gap-1;
   }
   .numbers strong {
     @apply text-[1.68rem];
@@ -96,20 +126,19 @@
   [data-focus="window"] {
     @apply text-label;
   }
-  .detail-header {
+  .detail-header,
+  .guest-details,
+  .history-section {
     @apply col-span-full;
   }
   .detail-badges {
-    @apply w-full text-label;
+    @apply w-full gap-x-3 gap-y-1 text-label;
   }
-  [data-find-check] {
-    @apply ml-auto;
+  .detail-badges .flow {
+    @apply ml-auto gap-2 tablet:ml-0;
   }
   .diag-callout {
-    @apply col-span-full grid gap-2.5;
-  }
-  .guest-details {
-    @apply col-span-full;
+    @apply col-span-full grid gap-2 py-3;
   }
   .guest-details dl {
     @apply max-w-[45rem];
@@ -118,10 +147,7 @@
     @apply mb-3.5;
   }
   .check-detail {
-    @apply items-start;
-  }
-  .history-section {
-    @apply col-span-full;
+    @apply grid-cols-1 items-start min-[46rem]:grid-cols-[minmax(19rem,1fr)_minmax(0,1.7fr)];
   }
   .history-section .history-header {
     @apply phone:*:flex-initial;

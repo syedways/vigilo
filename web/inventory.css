@@ -1,61 +1,41 @@
 @reference "./theme.css";
 @import "tailwindcss/utilities.css" layer(utilities) source(none);
 @source "./{groups,inventory}.tsx";
-@source not inline("filter blur visible table");
+@source not inline("filter blur hidden visible table");
 
 @layer components {
-  @media (width > 1260px) {
-    #check-group-filter {
-      max-width: 10rem;
+  .toolbar {
+    input {
+      @apply tablet:basis-36;
+    }
+    > button::after {
+      content: " ▾";
+    }
+    > button[aria-expanded="true"]::after {
+      content: " ▴";
+    }
+    > .filter-group {
+      @apply flex-nowrap overflow-x-auto tablet:basis-full;
+      button {
+        @apply flex-auto whitespace-nowrap phone:px-1 max-[355px]:text-[.78rem];
+      }
     }
   }
-  /* Keep grouping and status on one row, even when Clear filters appears. */
-  @media (600px < width <= 1260px) {
-    .toolbar {
-      display: grid;
-      grid-template-columns: 37% 1fr 1fr;
-      &:has(> button:not([hidden])) {
-        grid-template-columns: 37% 1fr 1fr auto;
-      }
-      .filter-group {
-        grid-column: 1;
-        &:last-child {
-          grid-column: 2 / -1;
-        }
-        button {
-          flex: auto;
-        }
-      }
-      &:has(select[hidden]) input {
-        grid-column: span 2;
-      }
-      @variant tablet {
-        #check-search {
-          grid-column: 1 / -1;
-        }
-        select + select {
-          grid-column: span 2;
-        }
-        select:has(+ select[hidden]) {
-          grid-column: span 3;
-        }
-      }
+  #check-view {
+    @apply order-last min-w-0 basis-full gap-2;
+    select {
+      flex: 1 1 9rem;
     }
   }
   .group + .group {
-    margin-top: calc(1.5 * var(--gap));
+    margin-top: var(--gap);
   }
-
   .group > h2,
   :is(.group, .history-section) > .history-header {
-    margin-bottom: 1rem;
+    margin-bottom: 0.65rem;
   }
   .group > h2 {
-    @apply flex items-center gap-[.65rem];
-  }
-  .group > h2::before {
-    content: "";
-    @apply ml-1 size-[.65rem] flex-none rounded-full;
+    @apply text-[1.08rem];
   }
   .group td[data-tone],
   .records tr[data-attention] td[data-label="HTTP status"]:not([data-blank]) {
@@ -66,24 +46,11 @@
   .group [data-label="Duration"] {
     text-align: right;
   }
-  :is(.check-group, .check-reason, .check-reason > span),
-  .records [data-check-ext] {
-    display: none;
-  }
-  .pass-rate {
-    line-height: 1.25;
-  }
-  .with-history [data-label^="Duration"] {
-    @apply @[58rem]:w-42;
-  }
-  .group [data-label="Type"] {
-    @apply @5xl:w-20 @max-[23rem]:pr-2.5;
-  }
-  .group [data-label="Status"] {
-    @apply @5xl:w-34;
-  }
-  .with-history [data-label="Status"] {
-    @apply @[50rem]:max-w-[28cqi] @5xl:w-56;
+  .check-reason,
+  .check-reason > span,
+  .records [data-check-ext],
+  .check-extra {
+    display: var(--reveal, none);
   }
   .recent {
     font-size: 0.85rem;
@@ -101,65 +68,149 @@
   .pass-rate small {
     @apply text-[.82rem]/[1.2] whitespace-nowrap;
   }
-  .result-tools small {
-    @apply tablet:order-1 tablet:basis-full;
-  }
   .result-tools {
-    @apply -mt-[.55rem] mb-[.8rem] gap-[.4rem_.9rem];
-  }
-  .result-tools select {
-    @apply ms-auto text-label;
+    @apply -mt-2 mb-3 justify-between gap-2;
   }
   .empty h2 {
-    @apply mt-[.8rem] mb-[.6rem] text-ink;
+    @apply mb-2 text-ink;
   }
-  [data-check-id] th > a > span {
-    @apply overflow-hidden text-ellipsis;
+  .group tbody th[data-label] {
+    white-space: normal;
   }
-  [data-check-id] th > a {
-    @apply inline-flex min-w-0 max-w-full items-center gap-[.55rem] align-middle;
-  }
-  .group [data-field="kind"] {
+  .group [data-field="kind"],
+  .check-reason {
     @apply text-small;
   }
-  .check-reason {
-    @apply ml-[.45rem] @[50rem]:inline;
-  }
   .spark {
-    @apply float-left hidden h-[22px] w-16 fill-none stroke-bar @[58rem]:block;
+    display: none;
+    @apply float-left h-[22px] w-16 fill-none stroke-bar @[58rem]:block;
   }
   .check-id {
-    @apply max-w-1/2 flex-none overflow-hidden text-ellipsis;
+    @apply text-[.8rem] text-balance;
+    &:not(.check-extra) {
+      display: block;
+    }
+  }
+  .group tr:has([aria-expanded="true"]) th {
+    display: contents;
+    > a {
+      padding: inherit;
+      flex: 1 1 7rem;
+    }
+    > span {
+      padding: inherit;
+      padding-top: 0;
+      font-weight: 400;
+      @apply order-4 col-span-full flex basis-full flex-wrap items-baseline gap-x-3;
+    }
+  }
+  .group tr:has([aria-expanded="true"]) .check-reason span {
+    display: inline;
   }
   .group-health {
-    @apply in-[summary]:ml-[.65rem] phone:block;
+    @apply in-[summary]:ml-2;
   }
   .group summary {
-    padding-block: 0.8rem;
+    padding-block: 0.65rem;
     &:hover {
       color: var(--color-brand);
     }
   }
-  @container (width >= 42rem) {
-    /* Let secondary columns shrink before clipping a check name and its ID. */
-    .group .records {
-      --result-columns: repeat(2, max-content) minmax(0, var(--detail-width, 22cqi)) repeat(2, max-content);
-      grid-template-columns: minmax(8rem, 1fr) var(--result-columns);
+  .group :is([data-label="Source"], [data-label^="Duration"]) {
+    max-width: min(17cqi, 11rem);
+  }
+  @container (width < 58rem) {
+    .group [data-label="Group"] {
+      @apply order-last col-span-full text-small text-muted;
+      display: var(--reveal, none);
+      &::before {
+        content: "Group · ";
+      }
     }
-    .with-history .records {
-      --detail-width: 27cqi;
+  }
+  @container (width < 36rem) {
+    .group thead {
+      @apply sr-only;
+    }
+    .group tbody tr {
+      @apply flex flex-wrap content-center gap-x-2 py-2 pl-3;
+      &::before {
+        content: "";
+        @apply order-1 basis-full;
+      }
+      > [data-label] {
+        @apply max-w-none p-0;
+      }
+      th {
+        flex: 1 1 7rem;
+      }
+      .recent {
+        @apply flex-1;
+      }
+      .pill {
+        @apply whitespace-normal wrap-anywhere;
+      }
+      td:not(.outcome) {
+        @apply order-2 text-small;
+      }
+      td[data-label="Group"] {
+        @apply order-last basis-full;
+      }
+      [data-field="reason"] {
+        @apply flex-auto whitespace-normal;
+      }
+      [data-field="status"]::before {
+        content: "HTTP ";
+      }
+      [data-blank] {
+        display: none;
+      }
+      :is([data-label="Source"], [data-field="duration"]) {
+        display: var(--reveal, none);
+        @apply mt-1 basis-full text-left;
+        &::before {
+          content: attr(data-label) " · ";
+        }
+      }
+    }
+    .group tr:has([aria-expanded="true"]) .outcome {
+      display: contents;
+      .check-reason {
+        @apply order-3 basis-full;
+      }
+    }
+  }
+  @container (width >= 36rem) {
+    .group .records {
+      --columns: max-content max-content minmax(0, 1fr) repeat(2, max-content);
+      grid-template-columns: minmax(0, 1.4fr) var(--columns);
+    }
+    .group :is(thead th, [data-label="Reason"], [data-label="Group"], .recent) {
+      white-space: normal;
+    }
+    .group .outcome {
+      max-width: 9rem;
+    }
+    .recent[colspan] {
+      grid-column: span 2;
     }
     [data-vigilo-history] .records {
       grid-template-columns: max-content max-content minmax(0, 1fr) repeat(4, max-content);
     }
-  }
-  @container (width >= 50rem) {
-    .group .records:has(th[data-label="Group"]) {
-      grid-template-columns: minmax(8rem, 1fr) minmax(4rem, 15cqi) var(--result-columns);
+    [data-vigilo-history] [data-label="Reason"] {
+      white-space: normal;
     }
   }
-  .with-history :where(table:has(th[data-label="Source"])) [data-label="Source"],
-  [data-label="TLS expiry"] {
-    @apply @max-[58rem]:hidden;
+  @container (width >= 58rem) {
+    .group .records:has(th[data-label="Group"]) {
+      grid-template-columns: minmax(0, 1.4fr) 13cqi var(--columns);
+    }
+    .group .outcome {
+      max-width: 12rem;
+    }
+    .group .check-reason {
+      display: block;
+      white-space: normal;
+    }
   }
 }

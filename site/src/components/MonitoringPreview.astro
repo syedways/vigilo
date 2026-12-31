@@ -16,31 +16,41 @@ const ratio = (view: "desktop" | "phone") => {
 <ScreenshotCarousel>
   <div slot="preview" class="preview">
     <figure>
-      <div class="capture" role="img" aria-label={screenshots[0].alt}
-        style={{ "--overview-ratio": ratio("desktop"), "--phone-ratio": ratio("phone") }}></div>
       <figcaption>
         <span><Icon name="ph:database" class="size-4" /> Sample data</span>
         <button type="button" popovertarget="demo" aria-haspopup="dialog">
           View screenshots <Icon name="ph:arrows-out" class="size-[1.125rem]" />
         </button>
       </figcaption>
+      <div class="capture" role="img" aria-label={screenshots[0].alt}
+        style={{ "--overview-ratio": ratio("desktop"), "--phone-ratio": ratio("phone") }}></div>
     </figure>
   </div>
   {screenshots.map(({ title, alt, images }, i) => (
     <figure>
-      <DashboardPicture images={images} alt={alt} />
+      <div class="frame">
+        <DashboardPicture images={images} alt={alt} />
+      </div>
       <figcaption>{title} <span>{i + 1} / {screenshots.length}</span></figcaption>
     </figure>
   ))}
 </ScreenshotCarousel>
 
-<ul class="facts">
-  {facts.map(([icon, label]) => <li><Icon name={`ph:${icon}`} class="size-[1.3125rem]" />{label}</li>)}
-</ul>
+<div class="facts">
+  <ul>
+    {facts.map(([icon, label]) => <li><Icon name={`ph:${icon}`} class="size-[1.3125rem]" />{label}</li>)}
+  </ul>
+  <slot />
+</div>
 
 <style>
+  /* A long phone capture scrolls inside the gallery, keeping its controls in view. */
+  .frame {
+    max-width: 100%; max-height: 100%; overflow: auto; overscroll-behavior: contain;
+    pointer-events: auto; border-radius: .75rem; outline-offset: -2px;
+  }
   .preview {
-    background: var(--veil); margin: 4.875rem auto 0; border-radius: 1.44rem; padding: .5rem;
+    background: var(--veil); margin: 3rem auto 0; border-radius: 1.44rem; padding: .5rem;
     border: 1px solid color-mix(in srgb,var(--nb-card) 80%,transparent);
     box-shadow: 0 0 0 1px #0e35251a,0 15px 36px -14px #0e35251f,0 4px 8px #0e35250b;
     -webkit-backdrop-filter: blur(5px);
@@ -56,33 +66,35 @@ const ratio = (view: "desktop" | "phone") => {
     .capture { aspect-ratio: var(--phone-ratio); background-image: var(--phone-light); }
     :global([data-mode="dark"]) .capture { background-image: var(--phone-dark); }
   }
-  .preview figcaption, .preview span, button, .facts, .facts li { display: flex; align-items: center; }
-  .preview figcaption { justify-content: space-between; padding: .25rem 1.5rem; color: var(--ink-muted); font-size: .9rem; border-top: 1px solid var(--nb-border); }
-  .preview span, button { gap: .5rem; }
-  button { margin-left: auto; color: var(--nb-brand); font-weight: 500; cursor: pointer; min-height: 2.75rem; }
+  .preview figcaption, .preview span, button, .facts, .facts ul, .facts li { display: flex; align-items: center; }
+  .preview figcaption { flex-wrap: wrap; justify-content: space-between; padding: 0 1.25rem; color: var(--ink-muted); font-size: .9rem; border-bottom: 1px solid var(--nb-border); }
+  .preview span, button { gap: .5rem; min-height: 2.75rem; }
+  button { margin-left: auto; color: var(--nb-brand); font-weight: 500; cursor: pointer; }
+  .preview button:focus-visible { outline-offset: -2px; }
   .preview button::after { content: ""; position: absolute; inset: 0; cursor: zoom-in; }
-  .preview button:hover { text-decoration: underline; text-underline-offset: .25rem; }
-  .facts { justify-content: space-evenly; gap: .625rem; margin: 2.5rem auto 0; padding: 0 1%; color: var(--ink-muted); font-size: .99rem; }
-  .facts li { gap: .625rem; width: 25%; justify-content: center; }
-  .facts li + li { border-left: 1px solid var(--nb-border); }
-  .facts :global(svg) { color: var(--nb-brand); }
-  @media (max-width: 75rem) {
-    .preview { margin-top: 3.875rem; }
+  .preview button:hover, .facts :global(a:hover) { text-decoration: underline; text-underline-offset: .25rem; }
+  .facts { justify-content: space-between; gap: 1rem; margin: 1.5rem auto 0; color: var(--ink-muted); }
+  .facts ul { flex: 1; justify-content: space-between; gap: .625rem; }
+  .facts li { gap: .5rem; }
+  .facts :global(svg) { color: var(--nb-brand); flex: none; }
+  .facts :global(a) { display: inline-block; padding: .625rem 0; color: var(--nb-brand); font-weight: 600; }
+  @media (max-width: 62rem) {
+    .facts { flex-direction: column-reverse; gap: .75rem; margin-top: .625rem; }
+    .facts ul { width: 100%; }
   }
   @media (max-width: 54.375rem) {
-    .preview { margin-top: 5.5rem; }
-    .facts { display: grid; grid-template-columns: 1fr 1fr; row-gap: 1.25rem; max-width: 32rem; }
-    .facts li { width: auto; justify-content: start; padding-left: 20%; }
-    .facts li + li { border: none; }
+    .preview { margin-top: 4rem; }
   }
   @media (max-width: 40.625rem) {
     .preview { margin-top: 0; padding: 5px; border-radius: 1.0625rem; }
-    .preview figcaption { font-size: .8125rem; padding: 0 .875rem; }
-    .facts { font-size: .9rem; row-gap: .875rem; margin-top: 1.875rem; }
-    .facts li { padding-left: 7%; gap: .4375rem; }
+    .preview figcaption { font-size: .875rem; padding-inline: .875rem; }
+    .facts ul { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .875rem; max-width: 24rem; font-size: .9375rem; }
+    .facts li { gap: .4375rem; justify-content: center; }
+  }
+  @media (width < 19rem) {
+    .facts ul { grid-template-columns: 1fr; }
   }
   @media (max-width: 23rem) {
-    .facts li { padding: 0; }
     .preview figcaption { padding-inline: .625rem; }
     .preview span :global(svg) { display: none; }
   }

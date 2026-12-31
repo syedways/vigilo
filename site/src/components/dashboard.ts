@@ -8,6 +8,8 @@ import phoneLight from "../../public/demo/phone-light.webp";
 import phoneDark from "../../public/demo/phone-dark.webp";
 import incidentLight from "../../public/demo/incident-light.webp";
 import incidentDark from "../../public/demo/incident-dark.webp";
+import incidentPhoneLight from "../../public/demo/incident-phone-light.webp";
+import incidentPhoneDark from "../../public/demo/incident-phone-dark.webp";
 
 export const overview = {
   light: { desktop: overviewLight, phone: overviewPhoneLight },
@@ -17,7 +19,7 @@ export const overview = {
 export const screenshots = [
   {
     title: "Overview",
-    alt: "Vigilo’s server overview shows healthy checks, open incidents, agents online, and the latest incident details.",
+    alt: "Overview shows failed checks and open incidents. One agent is online, one is offline, and one has never checked in.",
     images: overview,
   },
   {
@@ -32,8 +34,8 @@ export const screenshots = [
     title: "Incident details",
     alt: "The Flaky edge incident opened after three failures and recovered after two successes.",
     images: {
-      light: { desktop: incidentLight },
-      dark: { desktop: incidentDark },
+      light: { desktop: incidentLight, phone: incidentPhoneLight },
+      dark: { desktop: incidentDark, phone: incidentPhoneDark },
     },
   },
 ];
