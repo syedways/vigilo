@@ -114,6 +114,30 @@ async function visit(page: Page, path: string) {
   await page.evaluate(() => document.fonts.ready.then(() => undefined));
 }
 
+function afterPaint(page: Page) {
+  return page.evaluate(() => new Promise<void>(resolve => {
+    requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+  }));
+}
+
+async function duringRead(
+  page: Page, path: string, navigate: () => Promise<unknown>, inspect: () => Promise<void>, failure?: number,
+) {
+  const gate = Promise.withResolvers<void>();
+  await page.route(path, async route => {
+    await gate.promise;
+    if (failure) await route.fulfill({ status: failure });
+    else await route.continue();
+  }, { times: 1 });
+  try {
+    await Promise.all([page.waitForRequest(path), navigate()]);
+    await afterPaint(page);
+    await inspect();
+  } finally {
+    gate.resolve();
+  }
+}
+
 async function selectBeforeLoad(page: Page, path: string, api: string, cell: Locator, selected: string) {
   await page.route(api, async route => {
     await cell.evaluate((element, text) => {
@@ -464,12 +488,76 @@ describe("Embedded dashboard in Chromium", () => {
     }
   }, timeout);
 
+  for (const overview of ["/", "/?q=Edge"]) {
+    it(`keeps Checks and its URL together when a repeat click cancels Back to ${overview}`, async ({ dashboard: { page } }) => {
+      await visit(page, overview);
+      const start = page.url();
+      const checks = page.getByRole("navigation").getByRole("link", { name: "Checks" });
+      const main = page.locator('main[data-vigilo-page="checks"]');
+      await checks.click();
+      await main.waitFor();
+      await checks.click(); // An ordinary repeat must not insert another history entry.
+      await duringRead(page, "**/api/v1/incidents?*", () => page.goBack(), async () => {
+        expect(page.url()).toBe(start);
+        expect(await main.getAttribute("aria-busy")).toBe("true");
+        await checks.click();
+      });
+      expect(await main.getAttribute("aria-busy")).toBeNull();
+      expect(await main.getAttribute("inert")).toBeNull();
+      expect(await checks.getAttribute("aria-current")).toBe("page");
+      expect(await page.title()).toBe("Checks (Vigilo)");
+      const target = new URL("/checks", start).href;
+      expect(page.url()).toBe(target);
+      await page.goBack();
+      await page.locator('main[data-vigilo-page="overview"]').waitFor();
+      expect(page.url()).toBe(start);
+      await page.goForward();
+      await main.waitFor();
+      expect(page.url()).toBe(target);
+    }, timeout);
+  }
+
+  for (const destination of ["link", "main", "header"]) {
+    it(`leaves focus on the ${destination} after a failed check navigation`, async ({ dashboard: { page } }) => {
+      await visit(page, "/sources");
+      const link = page.locator(media).getByRole("link", { name: "media-volume" });
+      const refresh = page.getByRole("button", { name: "Refresh", exact: true });
+      await duringRead(page, "**/api/v1/checks/media-volume", () => link.press("Enter"), async () => {
+        if (destination === "main") await link.evaluate(node => node.remove());
+        if (destination === "header") await refresh.focus();
+      }, 503);
+      await page.locator("[data-vigilo-banner]:visible").filter({ hasText: "Couldn’t load Checks" }).waitFor();
+      expect(new URL(page.url()).pathname).toBe("/sources");
+      const main = page.locator('main[data-vigilo-page="sources"]');
+      expect(await main.getAttribute("aria-busy")).toBeNull();
+      expect(await main.getAttribute("inert")).toBeNull();
+      const target = destination === "link" ? link : destination === "main" ? main : refresh;
+      expect(await target.evaluate(focused)).toBe(true);
+      if (destination === "link") {
+        await page.keyboard.press("Enter");
+        await page.locator('main[data-vigilo-page="checks"] [data-vigilo-detail]').waitFor();
+        expect(new URL(page.url()).searchParams.get("check")).toBe("media-volume");
+      }
+    }, timeout);
+  }
+
   it("navigates across tabs and cross-page links without reloading the document or flashing skeletons", async ({ dashboard: { page } }) => {
     await page.setViewportSize({ width: 1366, height: 844 });
     await visit(page, "/");
-    // Sentinel survives only if the browser keeps the same document across navigations.
-    await page.evaluate(() => {
-      (window as unknown as { __vigiloStay?: string }).__vigiloStay = "same-doc";
+    // The handle also proves navigation stayed in the same document.
+    const stopWatching = await page.evaluateHandle(() => {
+      let flashed = false;
+      function sample() {
+        flashed ||= Array.from(document.querySelectorAll(".skeleton")).some(node =>
+          node.checkVisibility({ opacityProperty: true, visibilityProperty: true }),
+        );
+        frame = requestAnimationFrame(sample);
+      }
+      let frame = requestAnimationFrame(sample);
+      return () => {
+        cancelAnimationFrame(frame);
+        return flashed;
+      };
     });
     const nav = page.getByRole("navigation");
     const activeStyles = () =>
@@ -483,14 +571,17 @@ describe("Embedded dashboard in Chromium", () => {
 
     await nav.getByRole("link", { name: "Checks" }).click();
     await page.locator('main[data-vigilo-page="checks"]').waitFor();
-    expect(await page.evaluate(() => (window as unknown as { __vigiloStay?: string }).__vigiloStay)).toBe("same-doc");
     expect(await activeStyles()).toEqual(["app", "charts", "inventory"]);
     expect(await page.locator('[data-vigilo-live]').getAttribute("data-state")).toBe("live");
 
-    await nav.getByRole("link", { name: "Incidents" }).click();
+    const incidents = nav.getByRole("link", { name: "Incidents" });
+    await duringRead(page, "**/api/v1/incidents?state=firing", () => incidents.click(), async () => {
+      expect(await page.locator('main[data-vigilo-page="checks"][aria-busy="true"]').isVisible()).toBe(true);
+    });
     await page.locator('main[data-vigilo-page="incidents"]').waitFor();
     expect(await activeStyles()).toEqual(["app", "events"]);
-    await page.locator(".incident-row").getByRole("link", { name: /media-volume/ }).click();
+    // Use the detail already in the snapshot. Other incidents can legitimately show loading progress.
+    await page.locator('.incident-row a[aria-current="true"]').click();
     await page.locator("#incident-detail").waitFor();
     expect(await page.locator(".skeleton").count()).toBe(0);
 
@@ -505,12 +596,12 @@ describe("Embedded dashboard in Chromium", () => {
 
     await page.goBack();
     await page.locator('main[data-vigilo-page="sources"]').waitFor();
-    expect(await page.evaluate(() => (window as unknown as { __vigiloStay?: string }).__vigiloStay)).toBe("same-doc");
     expect(await activeStyles()).toEqual(["app", "reports"]);
 
     await nav.getByRole("link", { name: "Overview" }).click();
     await page.locator('main[data-vigilo-page="overview"]').waitFor();
-    expect(await page.evaluate(() => (window as unknown as { __vigiloStay?: string }).__vigiloStay)).toBe("same-doc");
     expect(await activeStyles()).toEqual(["app", "events", "inventory", "metrics"]);
+    await afterPaint(page);
+    expect(await stopWatching.evaluate(stop => stop())).toBe(false);
   }, timeout);
 });

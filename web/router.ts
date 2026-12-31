@@ -14,32 +14,24 @@ interface Route {
 
 const ROUTES: readonly Route[] = (
   [
-    ["/", "overview", "app", "initDashboard", "Overview", "Server overview", "metrics inventory events"],
-    ["/checks", "checks", "checks", "initChecks", "Checks", "Network probes and reported checks", "inventory charts"],
-    [
-      "/resources",
-      "resources",
-      "resources",
-      "initResources",
-      "Resources",
-      "CPU, memory and storage usage",
-      "resources",
-    ],
-    ["/incidents", "incidents", "incidents", "initIncidents", "Incidents", "Incident history and actions", "events"],
-    ["/sources", "sources", "sources", "initSources", "Sources", "Reported checks and delivery deadlines", "reports"],
-    ["/agents", "agents", "agents", "initAgents", "Agents", "Reporting agents and last contact", "reports"],
+    ["overview", "initDashboard", "Overview", "Server overview", "metrics inventory events"],
+    ["checks", "initChecks", "Checks", "Network probes and reported checks", "inventory charts"],
+    ["resources", "initResources", "Resources", "CPU, memory and storage usage", "resources"],
+    ["incidents", "initIncidents", "Incidents", "Incident history and actions", "events"],
+    ["sources", "initSources", "Sources", "Reported checks and delivery deadlines", "reports"],
+    ["agents", "initAgents", "Agents", "Reporting agents and last contact", "reports"],
   ] as const
-).map(([path, page, script, init, title, subtitle, styles]) => ({
-  path,
+).map(([page, init, title, subtitle, styles]) => ({
+  path: page === "overview" ? "/" : "/" + page,
   page,
-  script,
+  script: page === "overview" ? "app" : page,
   init,
   title,
   subtitle,
   styles: styles.split(" "),
 }));
 
-const ROUTE_STYLES = new Set(["metrics", "inventory", "events", "charts", "reports", "resources"]);
+const ROUTE_STYLES = new Set(ROUTES.flatMap((route) => route.styles));
 
 export interface LiveHandle {
   destroy(): void;
@@ -320,6 +312,7 @@ export function installRouter(doc: Document, options: RouterOptions = {}): Route
   const lifecycle = new AbortController();
   const { signal } = lifecycle;
 
+  const push = (url: URL) => win.history.pushState(null, "", url.pathname + url.search + url.hash);
   const state: RouterState = {
     pathname: win.location.pathname,
     version: assetVersion(doc),
@@ -336,7 +329,11 @@ export function installRouter(doc: Document, options: RouterOptions = {}): Route
       const oldMain = doc.querySelector<HTMLElement>("main[data-vigilo-page]");
       if (!oldMain) return win.location.assign(url.href);
 
-      const fromMain = Boolean(trigger && oldMain.contains(trigger)) || oldMain.contains(doc.activeElement);
+      const origin = trigger && oldMain.contains(trigger) ? trigger : doc.activeElement;
+      const fromMain = oldMain.contains(origin);
+      const focusIfLost = (target: HTMLElement) => {
+        if (fromMain && (!doc.activeElement || doc.activeElement === doc.body)) target.focus({ preventScroll: true });
+      };
       let nextHandle: LiveHandle | undefined;
       let stage: LiveStage | undefined;
       let cancelled = false;
@@ -403,7 +400,7 @@ export function installRouter(doc: Document, options: RouterOptions = {}): Route
           state.active = undefined;
           state.activeControls = undefined;
           prev?.destroy();
-          if (mode === "push") win.history.pushState(null, "", url.pathname + url.search + url.hash);
+          if (mode === "push") push(url);
           state.pathname = url.pathname;
           if (!options.skipStyles) {
             const wanted = new Set(route.styles);
@@ -418,8 +415,7 @@ export function installRouter(doc: Document, options: RouterOptions = {}): Route
         afterRender() {
           if (url.hash) doc.getElementById(url.hash.slice(1))?.scrollIntoView();
           else if (mode === "push") win.scrollTo(0, 0);
-          if (fromMain && (!doc.activeElement || doc.activeElement === doc.body))
-            newMain.focus({ preventScroll: true });
+          focusIfLost(newMain);
         },
         fail() {
           if (committed || stale()) return;
@@ -428,6 +424,9 @@ export function installRouter(doc: Document, options: RouterOptions = {}): Route
           nextHandle?.destroy();
           releaseOld();
           if (mode === "pop") return win.location.reload();
+          // Inert drops keyboard focus. Try the link first, then the retained main if it can no longer take focus.
+          if (origin instanceof HTMLElement && oldMain.contains(origin)) focusIfLost(origin);
+          focusIfLost(oldMain);
           const message = `Couldn’t load ${route.title}. Try opening it again.`;
           if (state.activeControls) return state.activeControls.resumeAfterNav(message);
           // Preserve the failure until a deferred first render takes ownership.
@@ -499,14 +498,15 @@ export function installRouter(doc: Document, options: RouterOptions = {}): Route
           state.pending.cancel();
           state.activeControls?.resumeAfterNav();
         }
-        if (url.search === win.location.search) {
+        // Back or Forward can move the address before the new view commits.
+        if (url.pathname === win.location.pathname && url.search === win.location.search) {
           if (url.hash) return;
           event.preventDefault();
           win.scrollTo(0, 0);
           return;
         }
         event.preventDefault();
-        win.history.pushState(null, "", url.pathname + url.search + url.hash);
+        push(url);
         state.activeControls?.popstate();
         if (!url.hash) win.scrollTo(0, 0);
         return;
