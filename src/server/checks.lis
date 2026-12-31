@@ -421,6 +421,9 @@ fn classify_dns_or_timeout(err: error) -> Option<(FailureReason, string)> {
 }
 
 fn classify_tls_error(err: error) -> Option<string> {
+  // Client.Do translates a plaintext HTTP reply during the TLS handshake.
+  let invalid_record = "invalid TLS record"
+  if errors.Is(err, http.ErrSchemeMismatch) { return Some(invalid_record) }
   match_error<x509.HostnameError>(err, "TLS hostname mismatch")
     .or_else(|| match_error<x509.UnknownAuthorityError>(
       err,
@@ -434,7 +437,7 @@ fn classify_tls_error(err: error) -> Option<string> {
       err,
       "TLS certificate verification failed",
     ))
-    .or_else(|| match_error<tls.RecordHeaderError>(err, "invalid TLS record"))
+    .or_else(|| match_error<tls.RecordHeaderError>(err, invalid_record))
     .or_else(|| match_error<tls.AlertError>(err, "TLS handshake alert"))
 }
 

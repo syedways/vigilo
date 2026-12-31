@@ -359,6 +359,7 @@ fn transport_failures_preserve_automation_uncertainty_through_wrapping() {
       "TLS certificate authority unknown",
       None,
     ),
+    (http.ErrSchemeMismatch, "tls", "invalid TLS record", None),
     (syscall.ECONNREFUSED, "connect", "connection refused", None),
     (syscall.ENETUNREACH, "connect", "network unreachable", None),
     (syscall.EHOSTUNREACH, "connect", "host unreachable", None),

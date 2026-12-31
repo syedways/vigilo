@@ -242,6 +242,7 @@ fn classifies_probe_errors_without_leaking_targets() {
       FailureReason.Tls,
       "invalid TLS record",
     ),
+    (http.ErrSchemeMismatch, FailureReason.Tls, "invalid TLS record"),
     (tls.AlertError(40), FailureReason.Tls, "TLS handshake alert"),
     (syscall.ECONNREFUSED, FailureReason.Connect, "connection refused"),
     (
