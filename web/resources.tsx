@@ -5,6 +5,7 @@ import { clearFilters, DataTable, setFilter, viewParams } from "./controls";
 import { bootPage, stageMain, startLive } from "./live";
 import type { FetchPage } from "./connection";
 import { rememberView } from "./selection";
+import { countLabel } from "./shell";
 import { localizeTimes, relative, time } from "./time";
 import {
   type Metric,
@@ -22,14 +23,15 @@ import { type Inspection, exactReading, historyChart, inspecting, reading, spark
 
 const order = Object.keys(metrics).filter((key) => named(metrics, key));
 const sortOptions = {
-  source: "Source",
+  source: "Group by source",
+  attention: "Issues first",
   name: "Resource name",
-  attention: "Missing or stale first",
   cpu_utilization: "Highest CPU utilization",
   memory_pressure: "Highest memory pressure",
   load_1m: "Highest 1m load",
-  memory_current_bytes: "Largest cgroup",
-  available_bytes: "Least free space",
+  memory_current_bytes: "Most cgroup memory",
+  available_bytes: "Least free space (bytes)",
+  available_percent: "Least free space (%)",
   available_inodes: "Fewest free inodes",
   temperature: "Highest temperature",
 } as const;
@@ -46,76 +48,131 @@ type Link = (
 ) => JSX.Element;
 type Snapshot = { list: ResourceList; detail: ResourceHistory | undefined; id: string; size: WindowSize };
 
-function status(row: Resource) {
+function gap(row: Resource) {
   if (row.observed_at_ms === null) return "No reading";
   if (row.stale) return "Stale";
-  return row.measurements.length ? "Current" : "Unavailable";
+  if (row.measurements.length) return "";
+  return !row.warning && (row.scope === "service" || row.scope === "guest") ? "No counters" : "Unavailable";
 }
 
-function value(row: Resource, key: Metric) {
+function priority(row: Resource) {
+  const label = gap(row);
+  if (label === "No counters") return 2;
+  return label ? 0 : row.warning ? 1 : 3;
+}
+
+function value(row: Resource, key: Metric | "available_percent"): number | undefined {
+  if (key === "available_percent") {
+    const free = value(row, "available_bytes");
+    const total = value(row, "total_bytes");
+    return free !== undefined && total ? (100 * free) / total : undefined;
+  }
   return row.measurements.find((m) => m.metric === key)?.value;
 }
 
 function compare(by: Sort, a: Resource, b: Resource) {
-  if (by === "source" || by === "name") return a[by].localeCompare(b[by]);
-  if (by === "attention") return Number(status(a) === "Current") - Number(status(b) === "Current");
+  if (by === "name") return a.name.localeCompare(b.name);
+  if (by === "attention" || by === "source") {
+    return priority(a) - priority(b) || Number(a.source > b.source) - Number(a.source < b.source);
+  }
   const x = a.stale ? undefined : value(a, by),
     y = b.stale ? undefined : value(b, by);
   if (x === undefined || y === undefined) return Number(x === undefined) - Number(y === undefined);
-  return by === "available_bytes" || by === "available_inodes" ? x - y : y - x;
+  return by === "available_bytes" || by === "available_percent" || by === "available_inodes" ? x - y : y - x;
 }
 
 function stamp(row: Resource) {
-  const label = status(row);
+  const label = gap(row);
   return (
-    <span class="pill" data-tone={label === "Current" ? "ok" : "warn"}>
-      {label}
-    </span>
+    label && (
+      <span class="pill" data-tone={label === "No counters" ? undefined : "warn"}>
+        {label}
+      </span>
+    )
   );
 }
 
-function currentValues(row: Resource, sort?: Sort) {
-  const keys = named(metrics, sort) ? [sort, ...order.filter((key) => key !== sort)] : order;
-  const values = keys.flatMap((key) => {
-    const v = value(row, key);
-    if (v === undefined) return [];
-    const [label, unit] = metrics[key];
-    return [
-      <div data-field={key} title={exactReading(v, unit)}>
-        <dt>{label}</dt>
-        <dd>{reading(v, unit)}</dd>
-      </div>,
-    ];
-  });
-  if (!values.length) return <span>No supported measurements</span>;
-  return <dl class="resource-measures grid gap-3">{sort ? values.slice(0, 3) : values}</dl>;
+function highlights(row: Resource): Metric[] {
+  switch (row.scope) {
+    case "host":
+      return ["cpu_utilization", "load_1m", "memory_available_bytes", "memory_pressure"];
+    case "filesystem":
+      return ["available_bytes", "available_inodes", "quota_used_bytes"];
+    case "service":
+    case "guest":
+      return [value(row, "cpu_cores") === undefined ? "cpu_usage_ms" : "cpu_cores", "memory_current_bytes"];
+    case "disk":
+      return value(row, "read_bytes_per_second") === undefined
+        ? ["read_bytes", "write_bytes"]
+        : ["read_bytes_per_second", "write_bytes_per_second"];
+    case "network":
+      return value(row, "received_bytes_per_second") === undefined
+        ? ["received_bytes", "transmitted_bytes"]
+        : ["received_bytes_per_second", "transmitted_bytes_per_second"];
+    case "temperature":
+      return ["temperature"];
+  }
 }
 
-function breakdown(row: Resource) {
-  if (row.scope !== "filesystem") return;
+function readings(row: Resource, sort: Sort, size: WindowSize, link: Link) {
+  const keys = highlights(row);
+  const first = sort === "available_percent" ? "available_bytes" : sort;
+  if (named(metrics, first)) keys.sort((a, b) => Number(b === first) - Number(a === first));
   return (
-    <div class="resource-space">
-      {(
-        [
-          ["Space available", "available_bytes", "total_bytes"],
-          ["Inodes available", "available_inodes", "total_inodes"],
-          ["Quota used", "quota_used_bytes", "quota_limit_bytes"],
-        ] as const
-      ).map(([label, part, total]) => {
-        const current = value(row, part);
-        const limit = value(row, total);
-        if (current === undefined || limit === undefined || !limit) return;
-        const unit = metrics[part][1];
-        const share = (current * 100) / limit;
+    <div class="resource-measures grid gap-3">
+      {keys.map((key) => {
+        const v = value(row, key);
+        if (v === undefined) return;
+        const [label, unit] = metrics[key];
+        const free = key === "available_bytes" ? value(row, "available_percent") : undefined;
         return (
-          <div>
-            <strong>{label}</strong>
-            <meter min="0" max={limit} value={Math.min(limit, current)} aria-label={label} />
-            {reading(current, unit)} / {reading(limit, unit)} · {reading(share, "percent")}
+          <div data-field={key} title={exactReading(v, unit)}>
+            {link(row.id, key, size, "reading:" + row.id + ":" + key, [
+              <span>{label}</span>,
+              <strong>{reading(v, unit)}</strong>,
+              free !== undefined && <small>{reading(free, "percent")} free</small>,
+            ])}
           </div>
         );
       })}
     </div>
+  );
+}
+
+const capacities = {
+  available_bytes: "total_bytes",
+  available_inodes: "total_inodes",
+  quota_used_bytes: "quota_limit_bytes",
+} as const;
+
+const totals = new Set<Metric>(Object.values(capacities));
+
+function currentValues(row: Resource) {
+  if (!row.measurements.length) return <p>No measurements available.</p>;
+  return (
+    <dl class="resource-measures grid gap-3">
+      {order.map((key) => {
+        const v = value(row, key);
+        if (v === undefined || totals.has(key)) return;
+        const [label, unit] = metrics[key];
+        const limit = named(capacities, key) ? value(row, capacities[key]) : undefined;
+        return (
+          <div data-field={key} title={exactReading(v, unit)}>
+            <dt>{label}</dt>
+            <dd>
+              {reading(v, unit)}
+              {limit !== undefined && <span title={exactReading(limit, unit)}> of {reading(limit, unit)}</span>}
+              {limit !== undefined && limit > 0 && (
+                <small>
+                  {" "}
+                  {reading((v * 100) / limit, "percent")} {key === "quota_used_bytes" ? "used" : "free"}
+                </small>
+              )}
+            </dd>
+          </div>
+        );
+      })}
+    </dl>
   );
 }
 
@@ -152,8 +209,8 @@ function detailView(
           Check diagnostics
         </a>
         {" · "}
-        <a href="/sources" data-focus="resource-sources">
-          Sources
+        <a href={"/sources?q=" + row.source} data-focus="resource-sources">
+          View source
         </a>
         {row.services.map((service) => [
           " · ",
@@ -166,8 +223,13 @@ function detailView(
       {row.stale && row.observed_at_ms !== null && (
         <p data-tone="warn">These readings are overdue and excluded from comparisons.</p>
       )}
+      {row.warning && (
+        <p class="resource-warning">
+          {row.stale && "Last report · "}
+          {row.warning}
+        </p>
+      )}
       {currentValues(row)}
-      {breakdown(row)}
       <div class="history-header">
         <h3>History</h3>
         <div class="resource-windows">
@@ -214,59 +276,49 @@ function detailView(
   );
 }
 
-function comparison(rows: Resource[], link: Link, id: string, size: WindowSize, sort: Sort) {
-  const extremes = (["cpu_utilization", "memory_pressure", "available_bytes", "temperature"] as const).flatMap((by) => {
-    const first = rows.reduce<Resource | undefined>(
-      (best, row) => (compare(by, row, best ?? row) < 0 ? row : (best ?? row)),
-      undefined,
-    );
-    if (!first || first.stale) return [];
-    const top = value(first, by);
-    if (top === undefined) return [];
-    return [
-      link(first.id, by, size, "peak:" + by, [
-        <small>{sortOptions[by]}</small>,
-        <strong>{reading(top, metrics[by][1])}</strong>,
-        <span>
-          {first.name} · {first.source}
-        </span>,
-      ]),
-    ];
-  });
-  return [
-    extremes.length ? <div class="resource-peaks">{extremes}</div> : null,
-    <div class="table-scroll" data-focus="resource-list" tabindex="0">
-      <DataTable records={false} columns={["Resource", "Source", "Scope", "Observed", "Key readings"]}>
-        {rows.map((row) => (
-          <tr data-owner={"resource:" + row.id} data-resource={row.id}>
-            <th scope="row">
-              {link(row.id, "", size, "open:" + row.id, row.name, id === row.id)}
-              {row.id !== row.name && <small>{row.id}</small>}
-            </th>
-            <td data-label="Source">{row.source}</td>
-            <td data-label="Scope">
+function comparison(rows: Resource[], link: Link, id: string, size: WindowSize, sort: Sort, group?: string) {
+  const columns = ["Resource", "Observed", "Readings"];
+  if (!group) columns.splice(1, 0, "Source");
+  return (
+    <DataTable records={false} columns={columns} {...(group && { labelledBy: group })}>
+      {rows.map((row) => (
+        <tr data-owner={"resource:" + row.id} data-resource={row.id}>
+          <th scope="row">
+            {link(row.id, "", size, "open:" + row.id, row.name, id === row.id)}
+            <small>
               {scopes[row.scope]}
               {row.guest && " · " + row.guest}
-              {row.services.map((service) => (
-                <div>
-                  <a data-focus={"row-service:" + service} href={"/checks?check=" + service}>
-                    {service}
-                  </a>
-                </div>
-              ))}
-            </td>
-            <td data-label="Observed">
-              {stamp(row)}
-              {row.observed_at_ms !== null && relative(row.observed_at_ms)}
-            </td>
-            <td data-label="Key readings" data-version={row.observed_at_ms}>
-              {currentValues(row, sort)}
-            </td>
-          </tr>
-        ))}
-      </DataTable>
-    </div>,
-  ];
+              {row.id !== row.name && " · " + row.id}
+              {value(row, "read_only") === 1 && " · Read-only"}
+            </small>
+            {row.services.map((service) => (
+              <div>
+                <a data-focus={"row-service:" + service} href={"/checks?check=" + service}>
+                  {service}
+                </a>
+              </div>
+            ))}
+          </th>
+          {!group && <td data-label="Source">{row.source}</td>}
+          <td data-label="Observed">
+            {stamp(row)} {row.observed_at_ms !== null && relative(row.observed_at_ms)}
+          </td>
+          <td data-version={row.observed_at_ms}>
+            {(row.warning || gap(row)) && (
+              <a
+                data-focus={"check:" + row.id}
+                href={"/checks?check=" + row.id}
+                class={row.warning && "resource-warning"}>
+                {row.stale && row.warning && "Last report · "}
+                {row.warning || "Check diagnostics"}
+              </a>
+            )}
+            {row.measurements.length > 0 && readings(row, sort, size, link)}
+          </td>
+        </tr>
+      ))}
+    </DataTable>
+  );
 }
 
 function requested(doc: Document) {
@@ -293,10 +345,10 @@ export function initResources(doc: Document = document, fetchFn: FetchPage = fet
   search.type = "search";
   search.id = "resource-query";
   search.setAttribute("aria-label", "Search resources and sources");
-  search.placeholder = "Resource, source or guest";
+  search.placeholder = "Resource, source or warning";
   const sort = select(doc, "Sort resources", sortOptions);
   const scope = select(doc, "Filter by scope", { "": "All scopes", ...scopes });
-  const count = <p class="result-count text-label text-muted" role="status" />;
+  const count = <p class="result-count text-label text-muted mb-3" role="status" />;
   const clear = clearFilters(doc, search.id, ["q", "scope"], () => {
     restoreControls();
     if (snapshot) render(snapshot, "filter");
@@ -315,7 +367,7 @@ export function initResources(doc: Document = document, fetchFn: FetchPage = fet
   let listKey = "";
   let detailKey = "";
   let inspection: Inspection | undefined;
-  let navigation: { focus: Element | null } | undefined;
+  let navigation: { focus: Element | null; listTarget?: string } | undefined;
   let bindings = new Map<string, string>();
 
   function restoreControls() {
@@ -349,31 +401,77 @@ export function initResources(doc: Document = document, fetchFn: FetchPage = fet
           event.preventDefault();
           const win = doc.defaultView;
           if (!win) return;
+          const fromList = focus.startsWith("reading:") || focus.startsWith("open:");
           if (win.location.href !== new URL(href, win.location.href).href) win.history.pushState(null, "", href);
-          else if (current || !metric) return;
-          if (!navigation && snapshot?.id === id && snapshot.size === windowSize) render(snapshot, "navigate");
-          else changeView();
+          else if (!fromList && (current || !metric)) return;
+          const cached = !navigation && snapshot?.id === id && snapshot.size === windowSize ? snapshot : undefined;
+          navigation = { focus: doc.activeElement, ...(fromList && { listTarget: metric }) };
+          if (cached) render(cached, "navigate");
+          else refreshView();
         }}>
         {body}
       </a>
     );
   };
 
-  function renderList(state: Snapshot) {
+  function renderList(state: Snapshot, previous: Map<string, boolean>) {
     const query = search.value.trim().toLowerCase();
     const order = named(sortOptions, sort.value) ? sort.value : "source";
     clear.toggleAttribute("hidden", !scope.value && !search.value);
     const rows = state.list.resources.filter(
       (row) =>
         (!scope.value || scope.value === row.scope) &&
-        [row.name, row.source, row.id, row.guest, ...row.services].some((text) => text?.toLowerCase().includes(query)),
+        [row.name, row.source, row.id, row.guest, row.warning, ...row.services].some((text) =>
+          text?.toLowerCase().includes(query),
+        ),
     );
-    rows.sort((a, b) => compare(order, a, b) || a.id.localeCompare(b.id));
-    const current = rows.filter((row) => status(row) === "Current").length;
-    count.textContent = `${rows.length} of ${state.list.resources.length} resources · ${current} current · ${rows.length - current} stale or missing`;
-    if (rows.length)
-      results.replaceChildren(...comparison(rows, link, state.id, state.size, order).filter((node) => node !== null));
-    else
+    rows.sort((a, b) => compare(order, a, b));
+    const groups = new Map<string, Resource[]>();
+    if (order === "source") {
+      // Insertion order puts the source with the most urgent row first.
+      for (const row of rows) {
+        const group = groups.get(row.source);
+        if (group) group.push(row);
+        else groups.set(row.source, [row]);
+      }
+    }
+    const total = state.list.resources.length;
+    const gaps = rows.filter(gap).length;
+    count.textContent = [
+      (rows.length === total ? "" : rows.length + " of ") + countLabel(total, "resource"),
+      groups.size > 1 && countLabel(groups.size, "source"),
+      gaps && gaps + " without fresh readings",
+      rows.some((row) => row.measurements.length) && "Select a reading for history",
+    ]
+      .filter(Boolean)
+      .join(" · ");
+    if (rows.length) {
+      const table = (items: Resource[], group?: string) => comparison(items, link, state.id, state.size, order, group);
+      const body =
+        groups.size < 2
+          ? table(rows)
+          : Array.from(groups, ([source, items]) => {
+              const key = "source:" + source;
+              const issues = items.filter((row) => priority(row) < 2).length;
+              const withoutCounters = items.filter((row) => gap(row) === "No counters").length;
+              const open = previous.get(key) ?? Boolean(query || scope.value || issues);
+              return (
+                <details data-owner={key} open={open}>
+                  <summary data-focus={key} id={key}>
+                    <strong>{source}</strong> · {countLabel(items.length, "resource")}
+                    {issues > 0 && <span class="resource-warning"> · {countLabel(issues, "issue")}</span>}
+                    {withoutCounters > 0 && " · " + withoutCounters + " without counters"}
+                  </summary>
+                  {table(items, key)}
+                </details>
+              );
+            });
+      results.replaceChildren(
+        <div class="resource-list table-scroll" data-focus="resource-list" tabindex="0">
+          {body}
+        </div>,
+      );
+    } else
       results.replaceChildren(
         <p>
           {state.list.resources.length ? (
@@ -393,7 +491,11 @@ export function initResources(doc: Document = document, fetchFn: FetchPage = fet
   }
 
   const render = (state: Snapshot, reason: RenderReason) => {
-    const moveFocus = reason === "navigate" && state.id !== snapshot?.id && doc.activeElement === navigation?.focus;
+    const listTarget = navigation?.listTarget;
+    const moveFocus =
+      reason === "navigate" &&
+      (state.id !== snapshot?.id || listTarget !== undefined) &&
+      doc.activeElement === navigation?.focus;
     // The inventory clock advances even if every reading stays the same.
     // History buckets can move independently of the latest reading.
     const row = state.list.resources.find((r) => r.id === state.id);
@@ -403,6 +505,11 @@ export function initResources(doc: Document = document, fetchFn: FetchPage = fet
     const updateDetail = reason !== "refresh" || detail !== detailKey;
     if (!updateList && !updateDetail) return;
     const restore = rememberView(host, "#resource-query");
+    const previous = new Map<string, boolean>();
+    if (updateList && reason !== "filter" && (toolbar.isConnected || !(search.value || scope.value))) {
+      for (const group of host.querySelectorAll<HTMLDetailsElement>("details[data-owner]"))
+        previous.set(group.dataset.owner!, group.open);
+    }
     const scroll = Array.from(host.querySelectorAll<HTMLElement>(".table-scroll[data-focus]"), (el) => ({
       key: el.dataset.focus,
       left: el.scrollLeft,
@@ -432,10 +539,20 @@ export function initResources(doc: Document = document, fetchFn: FetchPage = fet
       } else detailHost.replaceChildren();
       if (!state.detail?.series.length) inspection = undefined;
     }
-    if (updateList) renderList(state);
+    if (updateList) renderList(state, previous);
     listKey = list;
     detailKey = detail;
-    restore(moveFocus ? () => (doc.getElementById("resource-heading") ?? search).focus() : undefined);
+    restore(
+      moveFocus
+        ? () => {
+            // A counter reset or a short window can leave only a different series.
+            const sample = state.detail?.series.some((s) => s.metric === listTarget)
+              ? doc.getElementById("resource-sample")
+              : null;
+            (sample ?? doc.getElementById("resource-heading") ?? search).focus();
+          }
+        : undefined,
+    );
     for (const table of host.querySelectorAll<HTMLElement>(".table-scroll[data-focus]")) {
       const position = scroll.find(({ key }) => key === table.dataset.focus);
       if (position) {
@@ -456,13 +573,15 @@ export function initResources(doc: Document = document, fetchFn: FetchPage = fet
       if (snapshot) render(snapshot, "filter");
     });
   }
-  function changeView() {
-    navigation = { focus: doc.activeElement };
+  function refreshView() {
     restoreControls();
     void handle?.refresh();
   }
   const handle = startLive(doc, fetchFn, {
-    popstate: changeView,
+    popstate() {
+      navigation = { focus: doc.activeElement };
+      refreshView();
+    },
     unauthorized() {
       snapshot = undefined;
       detailKey = listKey = "";

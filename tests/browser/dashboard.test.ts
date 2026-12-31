@@ -188,6 +188,22 @@ describe("Embedded dashboard in Chromium", () => {
     expect(failure.message).toContain("sample page error");
   }, timeout);
 
+  it("keeps the full server timestamp inside its resource cell before hydration", async ({ resources: { page } }) => {
+    await page.setViewportSize({ width: 768, height: 844 });
+    await duringRead(page, "**/assets/resources.js?*", () => page.goto("/resources", { waitUntil: "commit" }), async () => {
+      const stamp = page.locator('[data-owner="resource:drive"] time');
+      await stamp.waitFor();
+      await page.evaluate(() => document.fonts.ready.then(() => undefined));
+      const observed = await stamp.getAttribute("datetime");
+      expect(await stamp.innerText()).toBe(observed!.replace("T", " ").replace("Z", " UTC"));
+      expect(await stamp.evaluate(time => {
+        const cell = time.closest("td")!;
+        return cell.scrollWidth <= cell.clientWidth;
+      })).toBe(true);
+    });
+    await page.locator('[data-state="live"]').waitFor();
+  }, timeout);
+
   for (const width of [320, 1366]) {
     it(`shows an empty resource inventory at ${width}px when no resources are configured`, async ({ dashboard: { page } }) => {
       await page.setViewportSize({ width, height: 844 });
@@ -203,7 +219,8 @@ describe("Embedded dashboard in Chromium", () => {
       await page.locator('[data-resource="spare"]').getByText("No reading", { exact: true }).waitFor();
       const sensor = page.locator('[data-resource="sensor"]');
       await sensor.getByText("Unavailable", { exact: true }).waitFor();
-      await sensor.getByRole("link").press("Enter");
+      expect(await sensor.getByRole("link", { name: "Collector query failed" }).getAttribute("href")).toBe("/checks?check=sensor");
+      await sensor.getByRole("link", { name: "sensor", exact: true }).press("Enter");
       await page.getByText("No measurements in this window.").waitFor();
       expect(await page.getByRole("slider").count()).toBe(0);
       await page.getByRole("link", { name: "All resources" }).press("Enter");
@@ -266,22 +283,49 @@ describe("Embedded dashboard in Chromium", () => {
       expect(await rows.nth(56).locator("td").allInnerTexts()).toEqual(["—", "No reading"]);
       expect((await rows.nth(58).locator("td").allInnerTexts()).join(" · ")).toBe(reset);
       expect(await rows.last().locator("td").last().innerText()).toBe("0 bytes per second");
+
+      // A reading below the open chart should bring its own series into view.
+      const write = page.locator('[data-resource="drive"]').getByRole("link", { name: /Write rate.*0 B/ });
+      await write.press("Enter");
+      await page.getByRole("slider", { name: "Inspect Write rate" }).and(page.locator(":focus")).waitFor();
+      expect(new URL(page.url()).searchParams.get("metric")).toBe("write_bytes_per_second");
+      await page.goBack();
+      await slider.waitFor();
+      expect(new URL(page.url()).searchParams.get("window")).toBe("1h");
     }, timeout);
   }
 
-  it("aligns overview counts under their labels", async ({ dashboard: { page } }) => {
+  it("centers overview counts and labels in the same row on tablets and desktops", async ({ dashboard: { page } }) => {
     await page.emulateMedia({ colorScheme: "dark" });
-    await page.setViewportSize({ width: 1152, height: 768 });
     await visit(page, "/");
-    const metrics = await page.locator(".metrics > :not([hidden])").evaluateAll(cells => cells.map(cell => {
-      const label = cell.firstElementChild!.getBoundingClientRect();
-      const count = cell.querySelector("strong")!.getBoundingClientRect();
-      return { label: label.top, count: count.top, above: label.bottom <= count.top };
-    }));
-    expect(metrics.length).toBeGreaterThan(1);
-    expect(new Set(metrics.map(metric => metric.label)).size).toBe(1);
-    expect(new Set(metrics.map(metric => metric.count)).size).toBe(1);
-    expect(metrics.every(metric => metric.above)).toBe(true);
+    for (const width of [768, 1152]) {
+      await page.setViewportSize({ width, height: 768 });
+      const metrics = await page.locator(".metrics > :not([hidden])").evaluateAll(cells => cells.map(cell => {
+        const label = cell.firstElementChild!.getBoundingClientRect();
+        const count = cell.querySelector("strong")!.getBoundingClientRect();
+        const center = (box: DOMRect) => box.left + box.width / 2;
+        const x = center(cell.getBoundingClientRect());
+        const centered = [label, count].every(box => Math.abs(center(box) - x) <= 1);
+        return { label: label.top, count: count.top, above: label.bottom <= count.top, centered };
+      }));
+      expect(metrics.length).toBeGreaterThan(1);
+      expect(new Set(metrics.map(metric => metric.label)).size).toBe(1);
+      expect(new Set(metrics.map(metric => metric.count)).size).toBe(1);
+      expect(metrics.every(metric => metric.above && metric.centered)).toBe(true);
+    }
+
+    await page.setViewportSize({ width: 375, height: 812 });
+    const agents = page.locator('.metrics a[href="/agents"]');
+    const row = await agents.evaluate(link => {
+      const label = link.firstElementChild!.getBoundingClientRect();
+      const count = link.querySelector("strong")!.getBoundingClientRect();
+      return {
+        inline: label.right < count.left, height: link.getBoundingClientRect().height,
+        fits: link.scrollWidth <= link.clientWidth,
+      };
+    });
+    expect(row.height).toBeGreaterThanOrEqual(44);
+    expect(row.inline && row.fits).toBe(true);
   }, timeout);
 
   it("keeps the live status on one line when sign-in is required on a phone", async ({ dashboard: { page } }) => {

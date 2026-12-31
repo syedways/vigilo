@@ -17,7 +17,7 @@ export const overview = {
 export const screenshots = [
   {
     title: "Overview",
-    alt: "Vigilo’s server overview shows healthy checks, open incidents, agents online, current resources and the latest incident details.",
+    alt: "Vigilo’s server overview shows healthy checks, open incidents, agents online, and the latest incident details.",
     images: overview,
   },
   {

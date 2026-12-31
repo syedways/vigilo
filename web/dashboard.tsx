@@ -165,30 +165,19 @@ export function initDashboard(doc: Document = document, fetchFn: FetchPage = fet
       {agentNotes}
     </a>
   );
-  const coverage = <strong />;
-  const peaks = <span />;
+  const gaps = <strong />;
   const resources = (
     <a href="/resources" hidden>
-      <span>Current resources</span>
-      {coverage}
-      {peaks}
+      <span>Resource gaps</span>
+      {gaps}
+      <span>Checks without fresh readings</span>
     </a>
   );
   function updateResources(summary?: ResourceSummary) {
-    if (!summary && doc.activeElement === resources) focusInventory();
-    resources.toggleAttribute("hidden", !summary);
-    if (!summary) return;
-    const { current, total, highest_load_1m: load, least_free_percent: free, largest_cgroup_bytes: memory } = summary;
-    coverage.textContent = `${current} / ${total}`;
-    coverage.dataset.tone = current < total ? "warn" : "ok";
-    peaks.textContent =
-      [
-        load !== null && `Peak 1m load ${load.toFixed(2)}`,
-        free !== null && `Least space ${free.toFixed(1)}% free`,
-        memory !== null && `Largest cgroup ${(memory / 1048576).toFixed(1)} MiB`,
-      ]
-        .filter(Boolean)
-        .join(" · ") || "Compare readings";
+    const missing = summary ? summary.total - summary.current : 0;
+    if (!missing && doc.activeElement === resources) focusInventory();
+    resources.toggleAttribute("hidden", !missing);
+    if (missing && summary) gaps.textContent = `${missing} of ${summary.total}`;
   }
   const health = doc.createElement("progress");
   health.setAttribute("aria-label", "Healthy checks");

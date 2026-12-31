@@ -59,8 +59,7 @@
 [data-tone="warn"] {
   @apply bg-warn-bg fill-amber text-warn;
 }
-/* Summary links pair a label with a numeric value on Overview and Resources. */
-:is(.metrics, .resource-peaks) > * > :first-child {
+.metrics > * > :first-child {
   @apply flex items-center gap-[.4rem] text-muted uppercase;
   font-size: 0.73rem;
   font-weight: 650;
@@ -76,20 +75,20 @@
     border-width: 1px 1px 0 0;
   }
 }
-:is(.metrics, .resource-peaks) > a:hover {
+.metrics > a:hover {
   text-decoration: none;
   & > :first-child {
     text-decoration: underline;
   }
 }
-:is(.metrics, .resource-peaks) strong {
+.metrics strong {
   font-weight: 550;
   font-size: clamp(1.35rem, 2.3vw, 1.9rem);
   line-height: 1.16;
   letter-spacing: -0.04em;
   background: transparent;
 }
-:where(.metrics, .resource-peaks) strong,
+:where(.metrics) strong,
 .metrics strong[data-tone="ok"] {
   color: var(--color-ink);
 }
@@ -125,7 +124,7 @@ dt {
   scrollbar-color: var(--color-soft) var(--color-subtle);
 }
 :is(.group, [data-vigilo-agents], [data-source]) .table-scroll,
-[data-focus="resource-list"] {
+.resource-list {
   border: var(--border);
   @apply rounded-panel bg-panel;
 }

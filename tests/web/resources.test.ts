@@ -74,6 +74,8 @@ describe("Resource responses", () => {
   it("rejects changed units, duplicate identities, impossible capacities, and conflicting guest services", () => {
     expect(isResourceList(list(host, volume, guest))).toBe(true);
     for (const rows of [
+      [{ ...host, warning: "" }], [{ ...host, warning: 1 }], [{ ...host, warning: "x".repeat(257) }],
+      [{ ...host, warning: "No free space", observed_at_ms: null, stale: true, measurements: [] }],
       [host,host], [guest,volume], [{ ...guest, services: ["vm"] }],
       [host,{ ...guest, services: ["alpha"] }], [{ ...host, guest: "Web.1" }],
       [{ ...host, observed_at_ms: now+1 }], [{ ...host, observed_at_ms: null }],
@@ -186,7 +188,7 @@ describe("Resources", () => {
     expect(paths).toEqual(["/api/v1/resources", "/api/v1/resources"]);
   });
 
-  it("filters every row, excludes stale peaks and keeps sorting in browser history", async () => {
+  it("filters every row, ranks fresh readings first and keeps sorting in browser history", async () => {
     using ui = createDomHarness("resources",base);
     const sorted = Array.from({length:14},(_,i): Resource => ({
       ...host, id: "box-" + String(i).padStart(2,"0"), source: "box" + i, name: "Host " + i, stale: i === 13,
@@ -195,12 +197,14 @@ describe("Resources", () => {
     ui.start(async () => jsonResponse(list(volume,...sorted,guest)));
     await nextTurn();
     const first = () => get("tr[data-resource]").dataset.resource;
-    expect(get('[data-focus="peak:cpu_utilization"]').textContent).toContain("Host 12");
-    expect(get('[data-focus="peak:available_bytes"]').textContent).toContain("0 B");
+    expect(first()).toBe("box-13");
+    expect(get('tr[data-resource]').textContent).toContain("Stale");
+    expect(get('[data-focus="reading:archive:available_bytes"]').textContent).toContain("0 B");
     const sort = get<HTMLSelectElement>('select[aria-label="Sort resources"]');
     sort.value = "cpu_utilization";
     sort.dispatchEvent(new Event("change"));
     expect(first()).toBe("box-12");
+    expect(get('tr[data-resource] th').textContent).toContain("Host 12");
     expect(location.search).toBe("?sort=cpu_utilization");
     sort.value = "load_1m";
     sort.dispatchEvent(new Event("change"));
@@ -221,6 +225,124 @@ describe("Resources", () => {
     await nextTurn();
     expect(query.value).toBe("");
     expect(first()).toBe("archive");
+  });
+
+  it("groups by source, ranks each affected check once and preserves disclosure choices on refresh", async () => {
+    using ui = createDomHarness("resources", base);
+    const archive = { ...volume, source: "storage", stale: true, warning: "No free space" };
+    const failed = { ...guest, source: "storage", warning: "Unit failed" };
+    let data = list(host, archive, failed);
+    const handle = ui.start(async () => jsonResponse(data));
+    await nextTurn();
+    const group = (source: string) => get<HTMLDetailsElement>('[data-owner="source:' + source + '"]');
+    const first = () => get(".resource-list summary");
+    expect(first().textContent).toBe("storage · 2 resources · 2 issues");
+    expect(group("storage").open).toBe(true);
+    expect(group("server1").open).toBe(false);
+    expect(get(".result-count").textContent).toContain("3 resources · 2 sources · 1 without fresh readings");
+    expect(get("table", group("storage")).getAttribute("aria-labelledby")).toBe(first().id);
+    expect(get("td", group("storage")).textContent).toContain("Stale");
+    expect(get(".resource-warning", get("table", group("storage"))).textContent).toContain("Last report");
+    group("storage").open = false;
+    group("server1").open = true;
+    first().focus();
+    data = list(host, archive, { ...guest, source: "storage" });
+    await handle.refresh();
+    expect(group("storage").open).toBe(false);
+    expect(group("server1").open).toBe(true);
+    expect(first().textContent).toContain("1 issue");
+    expect(document.activeElement).toBe(first());
+
+    const sort = get<HTMLSelectElement>('select[aria-label="Sort resources"]');
+    sort.value = "attention";
+    sort.dispatchEvent(new Event("change"));
+    expect(location.search).toBe("?sort=attention");
+    expect(document.querySelector(".resource-list details")).toBeNull();
+    expect(get('[data-resource="archive"] [data-label="Source"]').textContent).toBe("storage");
+    sort.value = "source";
+    sort.dispatchEvent(new Event("change"));
+    expect(location.search).toBe("");
+    const query = get<HTMLInputElement>("#resource-query");
+    query.value = "no free";
+    query.dispatchEvent(new Event("input"));
+    expect(document.querySelectorAll("tr[data-resource]")).toHaveLength(1);
+    expect(get("[data-resource]").dataset.resource).toBe("archive");
+  });
+
+  it("distinguishes bytes from percentage, excluding overdue readings and undefined shares from those rankings", async () => {
+    using ui = createDomHarness("resources", base + "?scope=filesystem&sort=available_percent");
+    function filesystem(id: string, free: number, size: number): Resource {
+      return { ...volume, id, measurements: [
+        { metric: "total_bytes", unit: "bytes", value: size },
+        { metric: "available_bytes", unit: "bytes", value: free },
+        { metric: "read_only", unit: "boolean", value: 0 },
+      ] };
+    }
+    const stale = { ...filesystem("old", 0, 100), stale: true };
+    const current = list(filesystem("big", 100, 10000), filesystem("cache", 20, 40), stale);
+    const handle = ui.start(async () => jsonResponse(current));
+    await nextTurn();
+    const first = () => get("tr[data-resource]").dataset.resource;
+    expect(first()).toBe("big");
+    const space = get('[data-focus="reading:big:available_bytes"]');
+    expect(space.textContent).toContain("1% free");
+    expect(space.getAttribute("href")).toBe("/resources?scope=filesystem&sort=available_percent&resource=big&metric=available_bytes");
+    const sort = get<HTMLSelectElement>('select[aria-label="Sort resources"]');
+    sort.value = "available_bytes";
+    sort.dispatchEvent(new Event("change"));
+    expect(first()).toBe("cache");
+    current.resources.unshift(filesystem("absent", 0, 0));
+    await handle.refresh();
+    expect(first()).toBe("absent");
+    expect(get('[data-focus="reading:absent:available_bytes"]').textContent).not.toContain("%");
+    sort.value = "available_percent";
+    sort.dispatchEvent(new Event("change"));
+    expect(first()).toBe("big");
+    current.resources[0] = filesystem("absent", 0, 40);
+    await handle.refresh();
+    expect(first()).toBe("absent");
+    expect(get('[data-focus="reading:absent:available_bytes"]').textContent).toContain("0% free");
+  });
+
+  it("keeps a focused metric with its resource as a failed unit with fresh counters moves up", async () => {
+    using ui = createDomHarness("resources", base);
+    let data = list(host, guest);
+    const handle = ui.start(async () => jsonResponse(data));
+    await nextTurn();
+    const first = () => get("tr[data-resource]").dataset.resource;
+    expect(first()).toBe("alpha");
+    const reading = () => get('[data-focus="reading:vm:cpu_cores"]');
+    reading().focus();
+    const failed = { ...guest, warning: "Unit failed · oom-kill" };
+    data = list(host, failed);
+    await handle.refresh();
+    expect(first()).toBe("vm");
+    expect(document.activeElement).toBe(reading());
+    expect(get(".result-count").textContent).not.toContain("without fresh readings");
+    expect(get(".resource-warning").getAttribute("href")).toBe("/checks?check=vm");
+    data = list(host, { ...failed, warning: "" });
+    await handle.refresh();
+    expect(ui.banner.hidden).toBe(false);
+    expect(get(".resource-warning").textContent).toContain("oom-kill");
+    data = list(host, guest);
+    await handle.refresh();
+    expect(first()).toBe("alpha");
+    expect(document.activeElement).toBe(reading());
+    expect(document.querySelector(".resource-warning")).toBeNull();
+  });
+
+  it("distinguishes a timer without counters from a failed service", async () => {
+    using ui = createDomHarness("resources", base);
+    const timer: Resource = { ...host, source: "timers", scope: "service", measurements: [] };
+    const failed = { ...guest, warning: "Unit failed" };
+    ui.start(async () => jsonResponse(list(timer, failed)));
+    await nextTurn();
+    expect(get("tr[data-resource]").dataset.resource).toBe("vm");
+    const badge = get('[data-resource="alpha"] .pill');
+    expect(badge.textContent).toBe("No counters");
+    expect(badge.hasAttribute("data-tone")).toBe(false);
+    expect(get('[data-focus="source:timers"]').textContent).toBe("timers · 1 resource · 1 without counters");
+    expect(get(".result-count").textContent).toContain("1 without fresh readings");
   });
 
   it("retains the server content on a bad response and presents a complete empty view on recovery", async () => {
@@ -357,14 +479,31 @@ describe("Resources", () => {
     expect(table().open).toBe(false);
   });
 
+  it("shows the fallback explanation when the chosen reading is missing in the requested window", async () => {
+    using ui = createDomHarness("resources", base + "?resource=alpha&window=1h");
+    const data = series();
+    data.series = data.series.filter(s => s.metric !== "cpu_utilization");
+    ui.start(async path => jsonResponse(path === "/api/v1/resources" ? list(host) : data));
+    await nextTurn();
+    await clickAndWait(get('[data-focus="reading:alpha:cpu_utilization"]'));
+    expect(get(".resource-detail").textContent).toContain("Requested measurement unavailable. Showing Available memory.");
+    expect(document.activeElement).toBe(get("#resource-heading"));
+    await clickAndWait(get('[data-focus="open:alpha"]'));
+    expect(document.activeElement).toBe(get("#resource-heading"));
+    const row = get('[data-focus="open:alpha"]');
+    row.focus();
+    await clickAndWait(row);
+    expect(document.activeElement).toBe(get("#resource-heading"));
+  });
+
   it("shows capacity, inodes, an exceeded quota, and mount mode without inventing unavailable history", async () => {
     using ui = createDomHarness("resources",base+"?resource=archive&window=1h");
     ui.start(async path => jsonResponse(path === "/api/v1/resources" ? list(volume) : {
       ...series(), scope:"filesystem", id:"archive", series:[],
     }));
     await nextTurn();
-    expect(get(".resource-space").textContent).toContain("150%");
-    expect(get(".resource-space").textContent).toContain("25%");
+    expect(get(".resource-detail .resource-measures").textContent).toContain("150%");
+    expect(get(".resource-detail .resource-measures").textContent).toContain("25%");
     expect(get('.resource-detail [data-field="read_only"]').textContent).toContain("Yes");
     expect(get(".resource-detail").textContent).toContain("No measurements in this window.");
     expect(document.querySelector(".resource-plot")).toBeNull();
