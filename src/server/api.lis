@@ -10,6 +10,8 @@ import "go:time"
 import "agent"
 import "storage"
 
+const UNKNOWN_QUERY = "Unknown query parameter. See GET /api/v1 for accepted names"
+
 const INCIDENTS_CURSOR = "incidents:list"
 
 const NOTIFICATIONS_CURSOR = "notifications:list"
@@ -319,6 +321,7 @@ struct ErrorBody { error: Failure }
 
 #[iterate]
 pub enum Read {
+  Index,
   Server,
   Readiness,
   Status,
@@ -345,86 +348,145 @@ pub enum Read {
   Agent,
 }
 
+pub const API_ROOT = "/api/v1"
+
+pub enum ReadAccess {
+  AnyReader,
+  Scope(ReadScope),
+  Admin,
+}
+
+impl ReadAccess {
+  pub fn name(self) -> string {
+    match self {
+      ReadAccess.AnyReader => "reader",
+      ReadAccess.Scope(ReadScope.Monitoring) => "monitoring",
+      ReadAccess.Scope(ReadScope.Incidents) => "incidents",
+      ReadAccess.Scope(ReadScope.Actions) => "actions",
+      ReadAccess.Admin => "admin",
+    }
+  }
+}
+
+enum ReadClient {
+  Reader(ReaderGrant),
+  Local,
+  Admin,
+}
+
+impl ReadClient {
+  fn allows(self, access: ReadAccess) -> bool {
+    match (access, self) {
+      (ReadAccess.AnyReader, _) => true,
+      (ReadAccess.Scope(scope), ReadClient.Reader(grant)) => grant.has_scope(
+        scope,
+      ),
+      (ReadAccess.Scope(_), ReadClient.Local | ReadClient.Admin) => true,
+      (ReadAccess.Admin, ReadClient.Admin) => true,
+      (ReadAccess.Admin, _) => false,
+    }
+  }
+}
+
 pub struct ReadRoute {
   pub path: string,
   pub operation: Read,
-  pub reader_scope: Option<ReadScope>,
-  pub allows_query: bool,
+  pub access: ReadAccess,
+  pub query: Slice<string>,
 }
 
 pub fn read_routes() -> Slice<ReadRoute> {
+  let monitoring = ReadAccess.Scope(ReadScope.Monitoring)
+  let incidents = ReadAccess.Scope(ReadScope.Incidents)
+  let actions = ReadAccess.Scope(ReadScope.Actions)
+  let page = ["limit", "cursor"]
   Read
     .variants()
     .map(|operation| {
-      let (path, scope, allows_query) = match operation {
-        Read.Server => ("/api/v1/server", ReadScope.Monitoring, false),
-        Read.Readiness => return ReadRoute {
-          path: "/api/v1/readiness",
-          operation,
-          reader_scope: None,
-          allows_query: false,
-        },
-        Read.Status => ("/api/v1/status", ReadScope.Monitoring, true),
-        Read.Checks => ("/api/v1/checks", ReadScope.Monitoring, false),
-        Read.Check => ("/api/v1/checks/{id}", ReadScope.Monitoring, false),
-        Read.History => (
-          "/api/v1/checks/{id}/history",
-          ReadScope.Monitoring,
-          true,
-        ),
-        Read.Resources => ("/api/v1/resources", ReadScope.Monitoring, false),
+      let (path, access, query) = match operation {
+        Read.Index => (API_ROOT, ReadAccess.AnyReader, []),
+        Read.Server => ("/api/v1/server", monitoring, []),
+        Read.Readiness => ("/api/v1/readiness", ReadAccess.Admin, []),
+        Read.Status => ("/api/v1/status", monitoring, ["view"]),
+        Read.Checks => ("/api/v1/checks", monitoring, []),
+        Read.Check => ("/api/v1/checks/{id}", monitoring, []),
+        Read.History => ("/api/v1/checks/{id}/history", monitoring, page),
+        Read.Resources => ("/api/v1/resources", monitoring, []),
         Read.ResourceHistory => (
           "/api/v1/resources/{id}",
-          ReadScope.Monitoring,
-          true,
+          monitoring,
+          ["window"],
         ),
-        Read.CheckIncident => (
-          "/api/v1/checks/{id}/incident",
-          ReadScope.Incidents,
-          false,
+        Read.CheckIncident => ("/api/v1/checks/{id}/incident", incidents, []),
+        Read.Incidents => (
+          "/api/v1/incidents",
+          incidents,
+          ["state", "check", "limit", "cursor"],
         ),
-        Read.Incidents => ("/api/v1/incidents", ReadScope.Incidents, true),
         Read.IncidentExport => (
           "/api/v1/incidents/export",
-          ReadScope.Incidents,
-          true,
+          incidents,
+          ["after", "limit"],
         ),
-        Read.Incident => ("/api/v1/incidents/{id}", ReadScope.Incidents, false),
+        Read.Incident => ("/api/v1/incidents/{id}", incidents, []),
         Read.IncidentTransitions => (
           "/api/v1/incidents/{id}/transitions",
-          ReadScope.Incidents,
-          true,
+          incidents,
+          page,
         ),
-        Read.Silences => ("/api/v1/silences", ReadScope.Incidents, false),
+        Read.Silences => ("/api/v1/silences", incidents, []),
         Read.ActionSummaries => (
           "/api/v1/action-summaries",
-          ReadScope.Actions,
-          true,
+          actions,
+          ["incidents"],
         ),
-        Read.Notifications => ("/api/v1/notifications", ReadScope.Actions, true),
-        Read.Notification => (
-          "/api/v1/notifications/{id}",
-          ReadScope.Actions,
-          false,
+        Read.Notifications => (
+          "/api/v1/notifications",
+          actions,
+          ["incident", "check", "destination", "status", "limit", "cursor"],
         ),
+        Read.Notification => ("/api/v1/notifications/{id}", actions, []),
         Read.NotificationAttempts => (
           "/api/v1/notifications/{id}/attempts",
-          ReadScope.Actions,
-          true,
+          actions,
+          page,
         ),
-        Read.Automations => ("/api/v1/automations", ReadScope.Actions, true),
-        Read.Automation => (
-          "/api/v1/automations/{id}",
-          ReadScope.Actions,
-          false,
+        Read.Automations => (
+          "/api/v1/automations",
+          actions,
+          ["incident", "check", "automation", "status", "limit", "cursor"],
         ),
-        Read.Sources => ("/api/v1/sources", ReadScope.Monitoring, false),
-        Read.Source => ("/api/v1/sources/{id}", ReadScope.Monitoring, false),
-        Read.Agents => ("/api/v1/agents", ReadScope.Monitoring, false),
-        Read.Agent => ("/api/v1/agents/{name}", ReadScope.Monitoring, false),
+        Read.Automation => ("/api/v1/automations/{id}", actions, []),
+        Read.Sources => ("/api/v1/sources", monitoring, []),
+        Read.Source => ("/api/v1/sources/{id}", monitoring, []),
+        Read.Agents => ("/api/v1/agents", monitoring, []),
+        Read.Agent => ("/api/v1/agents/{name}", monitoring, []),
       }
-      ReadRoute { path, operation, reader_scope: Some(scope), allows_query }
+      ReadRoute { path, operation, access, query }
     })
+}
+
+#[json]
+struct Endpoint { path: string, access: string, query: Slice<string> }
+
+#[json]
+struct EndpointList { endpoints: Slice<Endpoint> }
+
+fn list_endpoints(routes: Slice<ReadRoute>, client: ReadClient) -> EndpointList {
+  let mut endpoints = Slice.new<Endpoint>()
+  for route in routes {
+    if route.operation == Read.Index || !client.allows(route.access) {
+      continue
+    }
+    endpoints = endpoints.append(
+      Endpoint {
+        path: route.path,
+        access: route.access.name(),
+        query: route.query,
+      },
+    )
+  }
+  EndpointList { endpoints }
 }
 
 // monitoring reads have at most one identity segment.
@@ -450,11 +512,10 @@ fn read_route(
   None
 }
 
-#[iterate]
 pub enum ApiError {
-  Invalid,
+  Invalid(string),
   Unauthorized,
-  Forbidden,
+  Forbidden(string),
   Missing,
   Method,
   Unavailable,
@@ -498,13 +559,33 @@ fn api_json(response: http.ResponseWriter, status: int, body: Unknown) {
   let _ = json.NewEncoder(response).Encode(api_json_body(body))
 }
 
+// representative responses for the monitoring API reference
+pub fn api_error_examples() -> Slice<ApiError> {
+  [
+    ApiError.Invalid("Specify each query parameter only once"),
+    ApiError.Unauthorized,
+    ApiError.Forbidden("Check the required reader scope or admin access"),
+    ApiError.Missing,
+    ApiError.Method,
+    ApiError.Unavailable,
+  ]
+}
+
 pub fn error_details(reason: ApiError) -> (int, string, string) {
   match reason {
-    ApiError.Invalid => (400, "invalid_request", "Invalid request"),
-    ApiError.Unauthorized => (401, "unauthorized", "Unauthorized"),
-    ApiError.Forbidden => (403, "forbidden", "Forbidden"),
+    ApiError.Invalid(message) => (400, "invalid_request", message),
+    ApiError.Unauthorized => (
+      401,
+      "unauthorized",
+      "Send one reader token or admin credentials",
+    ),
+    ApiError.Forbidden(message) => (403, "forbidden", message),
     ApiError.Missing => (404, "not_found", "Resource not found"),
-    ApiError.Method => (405, "method_not_allowed", "Method not allowed"),
+    ApiError.Method => (
+      405,
+      "method_not_allowed",
+      "Use GET for monitoring requests",
+    ),
     ApiError.Unavailable => (
       503,
       "unavailable",
@@ -526,13 +607,13 @@ fn serve_monitoring(
   path: string,
   query: string,
 ) {
-  let admin_ok = permits(access.auth, request)
-  let grant = if admin_ok {
-    None
+  let client = if let Auth.Disabled = access.auth {
+    ReadClient.Local
+  } else if permits(access.auth, request) {
+    ReadClient.Admin
+  } else if let Some(grant) = bearer_grant(access.readers, request) {
+    ReadClient.Reader(grant)
   } else {
-    bearer_grant(access.readers, request)
-  }
-  if !admin_ok && grant.is_none() {
     response.Header().Add("WWW-Authenticate", "Bearer")
     response
       .Header()
@@ -549,24 +630,27 @@ fn serve_monitoring(
     api_error(response, ApiError.Missing)
     return
   }
-  let permitted = match (route.reader_scope, access.auth) {
-    (Some(scope), _) => admin_ok ||
-    grant.map_or(false, |reader| reader.has_scope(scope)),
-    (None, Auth.Password { .. }) => admin_ok,
-    (None, Auth.Disabled) => false,
-  }
-  if !permitted {
-    api_error(response, ApiError.Forbidden)
+  if !client.allows(route.access) {
+    let message = match route.access {
+      ReadAccess.Admin => "Readiness diagnostics require admin credentials",
+      _ => f"Use a reader token with the {route.access.name()} scope or admin credentials",
+    }
+    api_error(response, ApiError.Forbidden(message))
     return
   }
-  let req = ReadRequest { route, key, query }
+  let req = ReadRequest { route, key, query, client }
   match monitoring_read(handler, access, request.Context(), req, time.Now) {
     Ok(body) => api_json(response, http.StatusOK, body),
     Err(reason) => api_error(response, reason),
   }
 }
 
-struct ReadRequest { route: ReadRoute, key: string, query: string }
+struct ReadRequest {
+  route: ReadRoute,
+  key: string,
+  query: string,
+  client: ReadClient,
+}
 
 fn storage_unavailable(_err: error) -> ApiError {
   ApiError.Unavailable
@@ -583,10 +667,13 @@ fn monitoring_read(
   req: ReadRequest,
   clock: fn() -> time.Time,
 ) -> Result<Unknown, ApiError> {
-  let ReadRequest { route, key, query } = req
-  if query != "" && !route.allows_query { return Err(ApiError.Invalid) }
+  let ReadRequest { route, key, query, client } = req
+  if query != "" && route.query.is_empty() {
+    return Err(ApiError.Invalid("This endpoint accepts no query parameters"))
+  }
   let records = handler.history.map(|h| Records { db: h.db, checks: h.checks })
   match route.operation {
+    Read.Index => Ok(list_endpoints(handler.read_routes, client)),
     Read.History => {
       let history = handler.history.ok_or(ApiError.Missing)?
       if history.checks.get(key).is_none() { return Err(ApiError.Missing) }
@@ -611,7 +698,9 @@ fn monitoring_read(
       if summary {
         let params = parse_params(query)?
         if params.length() != 1 || params.get("view") != Some("summary") {
-          return Err(ApiError.Invalid)
+          return Err(ApiError.Invalid(
+            "Use view=summary or omit view for a full snapshot",
+          ))
         }
       }
       let (samples, contacts) = status_evidence(handler, ctx)?
@@ -922,13 +1011,15 @@ fn parse_incidents(query: string) -> Result<storage.IncidentQuery, ApiError> {
       "cursor" => request.before = Some(parse_cursor(INCIDENTS_CURSOR, value)?),
       "state" => match value {
         "firing" | "recovered" => request.state = Some(value),
-        _ => return Err(ApiError.Invalid),
+        _ => return Err(ApiError.Invalid("Use state=firing or state=recovered")),
       },
       "check" => {
-        if !valid_identity(value) { return Err(ApiError.Invalid) }
+        if !valid_identity(value) {
+          return Err(ApiError.Invalid("Use a valid check ID for check"))
+        }
         request.check_name = Some(value)
       },
-      _ => return Err(ApiError.Invalid),
+      _ => return Err(ApiError.Invalid(UNKNOWN_QUERY)),
     }
   }
   Ok(request)
@@ -960,9 +1051,13 @@ fn export_incidents(
   for (param, value) in parse_params(query)? {
     match param {
       "limit" => limit = parse_limit(value, storage.INCIDENTS_LIMIT)?,
-      "after" if value != "0" => after = parse_positive_id(value)?,
+      "after" if value != "0" => after = parse_positive_id(value).map_err(
+        |_| ApiError.Invalid(
+          "Use zero or next_after from the last export page for after",
+        ),
+      )?,
       "after" => (),
-      _ => return Err(ApiError.Invalid),
+      _ => return Err(ApiError.Invalid(UNKNOWN_QUERY)),
     }
   }
   let Some(data) = records else {
@@ -1075,19 +1170,29 @@ fn parse_action_list_params<S>(
     match key {
       "limit" => out.limit = parse_limit(value, storage.INCIDENTS_LIMIT)?,
       "cursor" => out.before = Some(parse_cursor(cursor_key, value)?),
-      "incident" => out.incident_id = Some(parse_positive_id(value)?),
+      "incident" => out.incident_id = Some(
+        parse_positive_id(value).map_err(|_| ApiError.Invalid(
+          "Use a positive integer for incident",
+        ))?,
+      ),
       "check" => {
-        if !valid_identity(value) { return Err(ApiError.Invalid) }
+        if !valid_identity(value) {
+          return Err(ApiError.Invalid("Use a valid check ID for check"))
+        }
         out.check_name = Some(value)
       },
       _ if key == target_param => {
-        if !valid_identity(value) { return Err(ApiError.Invalid) }
+        if !valid_identity(value) {
+          return Err(ApiError.Invalid(f"Use a valid ID for {target_param}"))
+        }
         out.target_name = Some(value)
       },
       "status" => out.status = Some(
-        parse_status(value).map_err(|_| ApiError.Invalid)?,
+        parse_status(value).map_err(|_| ApiError.Invalid(
+          "Use a listed status for this endpoint",
+        ))?,
       ),
-      _ => return Err(ApiError.Invalid),
+      _ => return Err(ApiError.Invalid(UNKNOWN_QUERY)),
     }
   }
   Ok(out)
@@ -1123,16 +1228,19 @@ fn list_action_summaries(
   ctx: context.Context,
   query: string,
 ) -> Result<ActionSummaryList, ApiError> {
+  let invalid = || ApiError.Invalid(
+    f"Use up to {MAX_SUMMARY_IDS} distinct positive IDs separated by commas for incidents",
+  )
   let mut ids: Slice<int64> = []
   for (key, value) in parse_params(query)? {
     if key != "incidents" || value.length() > MAX_SUMMARY_IDS * 20 {
-      return Err(ApiError.Invalid)
+      return Err(invalid())
     }
     let mut seen = Map.new<int64, bool>()
     for raw in strings.SplitSeq(value, ",") {
-      let id = parse_positive_id(raw)?
+      let id = parse_positive_id(raw).map_err(|_| invalid())?
       if ids.length() >= MAX_SUMMARY_IDS || seen.get(id).is_some() {
-        return Err(ApiError.Invalid)
+        return Err(invalid())
       }
       seen[id] = true
       ids = ids.append(id)
@@ -1225,32 +1333,40 @@ fn cursor_for(id: string, before: int64) -> string {
 }
 
 fn parse_cursor(id: string, cursor: string) -> Result<int64, ApiError> {
+  let invalid = ApiError.Invalid(
+    "Use next_cursor from this endpoint with the same filters, or omit cursor to start over",
+  )
   let bytes = match hex.DecodeString(cursor) {
     Partial.Ok(decoded) => decoded,
-    Partial.Err(_) | Partial.Both(_, _) => return Err(ApiError.Invalid),
+    Partial.Err(_) | Partial.Both(_, _) => return Err(invalid),
   }
   let Some(number) = strings.CutPrefix(bytes as string, f"{id}:") else {
-    return Err(ApiError.Invalid)
+    return Err(invalid)
   }
-  let before = parse_positive_id(number)?
-  if cursor_for(id, before) != cursor { return Err(ApiError.Invalid) }
+  let before = parse_positive_id(number).map_err(|_| invalid)?
+  if cursor_for(id, before) != cursor { return Err(invalid) }
   Ok(before)
 }
 
 fn parse_positive_id(raw: string) -> Result<int64, ApiError> {
-  let id = strconv.ParseInt(raw, 10, 64).map_err(|_| ApiError.Invalid)?
-  if id <= 0 || strconv.FormatInt(id, 10) != raw {
-    return Err(ApiError.Invalid)
-  }
+  let invalid = ApiError.Invalid(
+    "Use a positive integer ID without leading zeros",
+  )
+  let id = strconv.ParseInt(raw, 10, 64).map_err(|_| invalid)?
+  if id <= 0 || strconv.FormatInt(id, 10) != raw { return Err(invalid) }
   Ok(id)
 }
 
 fn parse_params(query: string) -> Result<Map<string, string>, ApiError> {
-  let params = url.ParseQuery(query).map_err(|_| ApiError.Invalid)?
+  let params = url
+    .ParseQuery(query)
+    .map_err(|_| ApiError.Invalid(
+      "Check query encoding and separate parameters with &",
+    ))?
   let mut single = Map.new<string, string>()
   for (key, values) in (params as Map<string, Slice<string>>) {
     let [value] = values else {
-      return Err(ApiError.Invalid)
+      return Err(ApiError.Invalid("Specify each query parameter only once"))
     }
     single[key] = value
   }
@@ -1258,9 +1374,12 @@ fn parse_params(query: string) -> Result<Map<string, string>, ApiError> {
 }
 
 fn parse_limit(value: string, maximum: int) -> Result<int, ApiError> {
-  let limit = strconv.Atoi(value).map_err(|_| ApiError.Invalid)?
+  let invalid = || ApiError.Invalid(
+    f"Use an integer from 1 to {maximum} without leading zeros for limit",
+  )
+  let limit = strconv.Atoi(value).map_err(|_| invalid())?
   if limit < 1 || limit > maximum || strconv.Itoa(limit) != value {
-    return Err(ApiError.Invalid)
+    return Err(invalid())
   }
   Ok(limit)
 }
@@ -1276,7 +1395,7 @@ fn parse_page_query(
     match param {
       "limit" => limit = parse_limit(value, maximum)?,
       "cursor" => before = Some(parse_cursor(key, value)?),
-      _ => return Err(ApiError.Invalid),
+      _ => return Err(ApiError.Invalid(UNKNOWN_QUERY)),
     }
   }
   Ok((limit, before))

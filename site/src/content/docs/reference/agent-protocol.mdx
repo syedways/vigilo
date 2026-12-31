@@ -11,7 +11,16 @@ checks which machine or results each token can report.
 
 Use an agent built for your server's reporting protocol. The
 [monitoring API](/reference/monitoring-api/) has its own version and
-credentials.
+credentials. Give the reporting CLI a server origin such as
+`https://monitor.example.org`. A direct HTTP client needs the full
+endpoint path and `Content-Type: application/json`.
+
+Both endpoints return an empty `204` on success and plain text on
+errors. Use the status and headers to decide what to retry. If a result
+request times out, retry the original batch with the same run IDs.
+Check [result responses](#result-responses) before retrying a rejection.
+The [reporting CLI](/reference/reporting-cli/#resolve-delivery-errors)
+handles retries for queued results.
 
 ## Agent heartbeat
 
@@ -29,6 +38,7 @@ can retry immediately.
 | `204` | Vigilo accepted the heartbeat. The response body is empty. |
 | `400` | Invalid JSON or heartbeat payload. |
 | `401` | Unknown machine, missing or invalid token, or a token assigned to another machine. |
+| `403` | The Host header must identify a loopback host when authentication is disabled. |
 | `405` | Request method other than `POST`. |
 | `413` | Request body exceeds 1 KiB. |
 | `503` | The server could not write the heartbeat to SQLite. |
@@ -280,7 +290,7 @@ until their timestamps reach it.
 | `204` | Accepted or already recorded. |
 | `400` | Invalid fields, invalid batch or conflicting run ID. A future timestamp adds `Retry-After: 1` so the sender can retry after the server clock catches up. |
 | `401` | Missing, invalid or revoked source token. |
-| `403` | The source, check or collector is outside the token's allowed set. |
+| `403` | The source, check or collector is outside the token's allowed set, or the loopback Host check failed. |
 | `405` | Use POST. |
 | `413` | Request exceeds 64 KiB. |
 | `503` | Storage unavailable. Retry the original results. |

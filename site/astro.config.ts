@@ -73,6 +73,7 @@ export const docs = defineNimbusConfig({
         convention: "resource-action-v2",
         stripPathPrefixes: ["/api/v1"],
         operations: {
+          listEndpoints: "endpoints/list",
           getCheckHistory: "checks/history",
           getCheckIncident: "checks/incident",
           exportIncidents: "incidents/export",

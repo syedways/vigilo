@@ -7,27 +7,49 @@
             "example": {
               "error": {
                 "code": "forbidden",
-                "message": "Forbidden"
+                "message": "Check the required reader scope or admin access"
               }
             },
             "schema": {
-              "allOf": [
-                {
-                  "$ref": "#/components/schemas/ErrorBody"
-                },
-                {
-                  "const": {
-                    "error": {
+              "additionalProperties": false,
+              "properties": {
+                "error": {
+                  "additionalProperties": false,
+                  "examples": [
+                    {
                       "code": "forbidden",
-                      "message": "Forbidden"
+                      "message": "Check the required reader scope or admin access"
                     }
-                  }
+                  ],
+                  "properties": {
+                    "code": {
+                      "const": "forbidden",
+                      "type": "string"
+                    },
+                    "message": {
+                      "description": "A human-readable explanation. Use `code` for automation.",
+                      "examples": [
+                        "Check the required reader scope or admin access"
+                      ],
+                      "minLength": 1,
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "code",
+                    "message"
+                  ],
+                  "type": "object"
                 }
-              ]
+              },
+              "required": [
+                "error"
+              ],
+              "type": "object"
             }
           }
         },
-        "description": "Forbidden"
+        "description": "Check the required reader scope, admin access, or loopback host."
       },
       "invalid_request": {
         "content": {
@@ -35,27 +57,49 @@
             "example": {
               "error": {
                 "code": "invalid_request",
-                "message": "Invalid request"
+                "message": "Specify each query parameter only once"
               }
             },
             "schema": {
-              "allOf": [
-                {
-                  "$ref": "#/components/schemas/ErrorBody"
-                },
-                {
-                  "const": {
-                    "error": {
+              "additionalProperties": false,
+              "properties": {
+                "error": {
+                  "additionalProperties": false,
+                  "examples": [
+                    {
                       "code": "invalid_request",
-                      "message": "Invalid request"
+                      "message": "Specify each query parameter only once"
                     }
-                  }
+                  ],
+                  "properties": {
+                    "code": {
+                      "const": "invalid_request",
+                      "type": "string"
+                    },
+                    "message": {
+                      "description": "A human-readable explanation. Use `code` for automation.",
+                      "examples": [
+                        "Specify each query parameter only once"
+                      ],
+                      "minLength": 1,
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "code",
+                    "message"
+                  ],
+                  "type": "object"
                 }
-              ]
+              },
+              "required": [
+                "error"
+              ],
+              "type": "object"
             }
           }
         },
-        "description": "Invalid request"
+        "description": "Check the path and query parameters. The message explains which rule failed."
       },
       "method_not_allowed": {
         "content": {
@@ -63,7 +107,7 @@
             "example": {
               "error": {
                 "code": "method_not_allowed",
-                "message": "Method not allowed"
+                "message": "Use GET for monitoring requests"
               }
             },
             "schema": {
@@ -75,7 +119,7 @@
                   "const": {
                     "error": {
                       "code": "method_not_allowed",
-                      "message": "Method not allowed"
+                      "message": "Use GET for monitoring requests"
                     }
                   }
                 }
@@ -83,7 +127,17 @@
             }
           }
         },
-        "description": "Method not allowed"
+        "description": "Use GET for monitoring requests",
+        "headers": {
+          "Allow": {
+            "description": "Monitoring endpoints accept GET.",
+            "required": true,
+            "schema": {
+              "const": "GET",
+              "type": "string"
+            }
+          }
+        }
       },
       "not_found": {
         "content": {
@@ -119,7 +173,7 @@
             "example": {
               "error": {
                 "code": "unauthorized",
-                "message": "Unauthorized"
+                "message": "Send one reader token or admin credentials"
               }
             },
             "schema": {
@@ -131,7 +185,7 @@
                   "const": {
                     "error": {
                       "code": "unauthorized",
-                      "message": "Unauthorized"
+                      "message": "Send one reader token or admin credentials"
                     }
                   }
                 }
@@ -139,7 +193,16 @@
             }
           }
         },
-        "description": "Unauthorized"
+        "description": "Send one reader token or admin credentials",
+        "headers": {
+          "WWW-Authenticate": {
+            "description": "Vigilo sends separate Bearer and Basic challenges.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        }
       },
       "unavailable": {
         "content": {
@@ -1683,6 +1746,103 @@
         ],
         "type": "object"
       },
+      "Endpoint": {
+        "additionalProperties": false,
+        "description": "One GET endpoint and its access requirement.",
+        "properties": {
+          "access": {
+            "description": "Required reader scope, or `admin` for admin-only diagnostics.",
+            "enum": [
+              "monitoring",
+              "incidents",
+              "actions",
+              "admin"
+            ],
+            "type": "string"
+          },
+          "path": {
+            "description": "Path on this server. Replace each placeholder with a URL-encoded identifier.",
+            "pattern": "^/api/v1/",
+            "type": "string"
+          },
+          "query": {
+            "description": "Optional query parameter names. Specify each at most once.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "uniqueItems": true
+          }
+        },
+        "required": [
+          "path",
+          "access",
+          "query"
+        ],
+        "type": "object"
+      },
+      "EndpointList": {
+        "additionalProperties": false,
+        "description": "Monitoring endpoints available to this caller.",
+        "properties": {
+          "endpoints": {
+            "description": "Other GET endpoints available with these credentials.",
+            "examples": [
+              [
+                {
+                  "path": "/api/v1/incidents",
+                  "access": "incidents",
+                  "query": [
+                    "state",
+                    "check",
+                    "limit",
+                    "cursor"
+                  ]
+                },
+                {
+                  "path": "/api/v1/incidents/export",
+                  "access": "incidents",
+                  "query": [
+                    "after",
+                    "limit"
+                  ]
+                },
+                {
+                  "path": "/api/v1/incidents/{id}",
+                  "access": "incidents",
+                  "query": []
+                },
+                {
+                  "path": "/api/v1/incidents/{id}/transitions",
+                  "access": "incidents",
+                  "query": [
+                    "limit",
+                    "cursor"
+                  ]
+                },
+                {
+                  "path": "/api/v1/checks/{id}/incident",
+                  "access": "incidents",
+                  "query": []
+                },
+                {
+                  "path": "/api/v1/silences",
+                  "access": "incidents",
+                  "query": []
+                }
+              ]
+            ],
+            "items": {
+              "$ref": "#/components/schemas/Endpoint"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "endpoints"
+        ],
+        "type": "object"
+      },
       "ErrorBody": {
         "additionalProperties": false,
         "description": "Response body for a failed monitoring request.",
@@ -1828,6 +1988,8 @@
             "type": "string"
           },
           "message": {
+            "description": "A human-readable explanation. Use `code` for automation.",
+            "minLength": 1,
             "type": "string"
           }
         },
@@ -6178,33 +6340,125 @@
         "type": "http"
       },
       "reader": {
-        "description": "Use a reader token with the scope for this endpoint. `monitoring` covers server status, checks, resources, sources, and agents. `incidents` covers incidents and silences. `actions` covers action summaries, notifications, delivery attempts, and automations. Agent and source tokens can't read monitoring data.",
+        "description": "Use a reader token with the listed scope. Any reader can list available endpoints. Agent and source tokens can't read monitoring data.",
         "scheme": "bearer",
         "type": "http"
       }
     }
   },
   "info": {
-    "description": "Use this read-only API to monitor server readiness and uptime, browse check results and resource history, and track incidents. Review actions such as notifications and automations, see which maintenance silences are active, and compare source deliveries with agent heartbeats.\n\nThe monitoring API is in preview. To send agent heartbeats or report results from a source, use the [agent protocol](/reference/agent-protocol/), which has its own version.\n\nIn password mode, send either a reader token or your admin credentials. If you've disabled authentication on a trusted loopback address, omit the `Authorization` header. Readiness diagnostics require admin credentials and are unavailable when authentication is disabled.\n\nTimestamps count milliseconds since midnight UTC on January 1, 1970. Use only the query parameters listed for each endpoint and specify each one once.",
+    "description": "Start with `GET /api/v1` to see which endpoints you can read. Poll `GET /api/v1/status?view=summary` for a compact snapshot of checks and agents. Follow an incident through recovery or export changes for another system.\n\nThe monitoring API is in preview. To send heartbeats or results, use the [agent protocol](/reference/agent-protocol/). To validate a local script, see the [integration protocol](/reference/integration-protocol/).\n\nIn password mode, send either a reader token or your admin credentials. If you've disabled authentication on a trusted loopback address, omit the `Authorization` header. Readiness diagnostics require admin credentials and are unavailable when authentication is disabled.\n\nTimestamps count milliseconds since midnight UTC on January 1, 1970. Use only the query parameters listed for each endpoint and specify each one once.",
     "title": "Vigilo Monitoring API",
     "version": "1.0.0-preview"
   },
   "openapi": "3.1.0",
   "paths": {
+    "/api/v1": {
+      "get": {
+        "description": "Start here with any reader token or admin credentials. The response lists the other GET endpoints you can use, including path templates and optional query parameters. This example uses a token with only the `incidents` scope.",
+        "operationId": "listEndpoints",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "endpoints": [
+                    {
+                      "path": "/api/v1/incidents",
+                      "access": "incidents",
+                      "query": [
+                        "state",
+                        "check",
+                        "limit",
+                        "cursor"
+                      ]
+                    },
+                    {
+                      "path": "/api/v1/incidents/export",
+                      "access": "incidents",
+                      "query": [
+                        "after",
+                        "limit"
+                      ]
+                    },
+                    {
+                      "path": "/api/v1/incidents/{id}",
+                      "access": "incidents",
+                      "query": []
+                    },
+                    {
+                      "path": "/api/v1/incidents/{id}/transitions",
+                      "access": "incidents",
+                      "query": [
+                        "limit",
+                        "cursor"
+                      ]
+                    },
+                    {
+                      "path": "/api/v1/checks/{id}/incident",
+                      "access": "incidents",
+                      "query": []
+                    },
+                    {
+                      "path": "/api/v1/silences",
+                      "access": "incidents",
+                      "query": []
+                    }
+                  ]
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/EndpointList"
+                }
+              }
+            },
+            "description": "Endpoints available with the supplied credentials."
+          },
+          "400": {
+            "$ref": "#/components/responses/invalid_request"
+          },
+          "401": {
+            "$ref": "#/components/responses/unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/forbidden"
+          },
+          "405": {
+            "$ref": "#/components/responses/method_not_allowed"
+          }
+        },
+        "summary": "List available endpoints",
+        "tags": [
+          "Server"
+        ]
+      }
+    },
     "/api/v1/action-summaries": {
       "get": {
         "description": "Get notification and automation counts for each incident in the order requested. IDs with no actions, including unknown IDs, have zero counts. Automations in progress count as pending. Omit `incidents` to see only the current dry-run setting.",
         "operationId": "listActionSummaries",
         "parameters": [
           {
-            "description": "Comma-separated list of distinct positive incident IDs.",
-            "example": "1",
+            "description": "Supply up to 200 distinct positive incident IDs separated by commas.",
+            "example": [
+              1
+            ],
+            "explode": false,
             "in": "query",
             "name": "incidents",
             "schema": {
-              "pattern": "^[1-9][0-9]{0,18}(,[1-9][0-9]{0,18}){0,199}$",
-              "type": "string"
-            }
+              "items": {
+                "format": "int64",
+                "maximum": 9223372036854775807,
+                "minimum": 1,
+                "type": "integer"
+              },
+              "maxItems": 200,
+              "minItems": 1,
+              "type": "array",
+              "uniqueItems": true
+            },
+            "style": "form"
           }
         ],
         "responses": {
@@ -6256,6 +6510,16 @@
             "$ref": "#/components/responses/unavailable"
           }
         },
+        "security": [
+          {
+            "reader": [
+              "actions"
+            ]
+          },
+          {
+            "admin": []
+          }
+        ],
         "summary": "List action summaries",
         "tags": [
           "Actions"
@@ -6304,6 +6568,16 @@
             "$ref": "#/components/responses/unavailable"
           }
         },
+        "security": [
+          {
+            "reader": [
+              "monitoring"
+            ]
+          },
+          {
+            "admin": []
+          }
+        ],
         "summary": "List agents",
         "tags": [
           "Agents"
@@ -6362,6 +6636,16 @@
             "$ref": "#/components/responses/unavailable"
           }
         },
+        "security": [
+          {
+            "reader": [
+              "monitoring"
+            ]
+          },
+          {
+            "admin": []
+          }
+        ],
         "summary": "Get an agent",
         "tags": [
           "Agents"
@@ -6432,7 +6716,7 @@
             }
           },
           {
-            "description": "Use `next_cursor` from a previous page to load older automation executions.",
+            "description": "Omit on the first request. For older records, pass `next_cursor` from the previous page with the same filters. Stop at `null`.",
             "in": "query",
             "name": "cursor",
             "schema": {
@@ -6492,6 +6776,16 @@
             "$ref": "#/components/responses/unavailable"
           }
         },
+        "security": [
+          {
+            "reader": [
+              "actions"
+            ]
+          },
+          {
+            "admin": []
+          }
+        ],
         "summary": "List automation executions",
         "tags": [
           "Actions"
@@ -6565,6 +6859,16 @@
             "$ref": "#/components/responses/unavailable"
           }
         },
+        "security": [
+          {
+            "reader": [
+              "actions"
+            ]
+          },
+          {
+            "admin": []
+          }
+        ],
         "summary": "Get an automation execution",
         "tags": [
           "Actions"
@@ -6616,6 +6920,16 @@
             "$ref": "#/components/responses/unavailable"
           }
         },
+        "security": [
+          {
+            "reader": [
+              "monitoring"
+            ]
+          },
+          {
+            "admin": []
+          }
+        ],
         "summary": "List checks",
         "tags": [
           "Checks"
@@ -6720,6 +7034,16 @@
             "$ref": "#/components/responses/unavailable"
           }
         },
+        "security": [
+          {
+            "reader": [
+              "monitoring"
+            ]
+          },
+          {
+            "admin": []
+          }
+        ],
         "summary": "Get a check",
         "tags": [
           "Checks"
@@ -6755,7 +7079,7 @@
             }
           },
           {
-            "description": "Leave this out on the first request. For older results, use `next_cursor` from the previous page for this check.",
+            "description": "Omit on the first request. For older records, pass `next_cursor` from the previous page with the same filters. Stop at `null`.",
             "in": "query",
             "name": "cursor",
             "schema": {
@@ -6812,6 +7136,16 @@
             "$ref": "#/components/responses/unavailable"
           }
         },
+        "security": [
+          {
+            "reader": [
+              "monitoring"
+            ]
+          },
+          {
+            "admin": []
+          }
+        ],
         "summary": "Get check history",
         "tags": [
           "Checks"
@@ -6882,6 +7216,16 @@
             "$ref": "#/components/responses/unavailable"
           }
         },
+        "security": [
+          {
+            "reader": [
+              "incidents"
+            ]
+          },
+          {
+            "admin": []
+          }
+        ],
         "summary": "Get incident state for a check",
         "tags": [
           "Incidents"
@@ -6927,7 +7271,7 @@
             }
           },
           {
-            "description": "Use `next_cursor` from a previous page to load older incidents.",
+            "description": "Omit on the first request. For older records, pass `next_cursor` from the previous page with the same filters. Stop at `null`.",
             "in": "query",
             "name": "cursor",
             "schema": {
@@ -6987,6 +7331,16 @@
             "$ref": "#/components/responses/unavailable"
           }
         },
+        "security": [
+          {
+            "reader": [
+              "incidents"
+            ]
+          },
+          {
+            "admin": []
+          }
+        ],
         "summary": "List incidents",
         "tags": [
           "Incidents"
@@ -6999,7 +7353,7 @@
         "operationId": "exportIncidents",
         "parameters": [
           {
-            "description": "Use `next_after` from the last page to get transitions with higher IDs.",
+            "description": "After saving the whole page, pass `next_after` to get transitions with higher IDs. An empty page keeps the same checkpoint.",
             "in": "query",
             "name": "after",
             "schema": {
@@ -7069,6 +7423,16 @@
             "$ref": "#/components/responses/unavailable"
           }
         },
+        "security": [
+          {
+            "reader": [
+              "incidents"
+            ]
+          },
+          {
+            "admin": []
+          }
+        ],
         "summary": "Export incident changes",
         "tags": [
           "Incidents"
@@ -7142,6 +7506,16 @@
             "$ref": "#/components/responses/unavailable"
           }
         },
+        "security": [
+          {
+            "reader": [
+              "incidents"
+            ]
+          },
+          {
+            "admin": []
+          }
+        ],
         "summary": "Get an incident",
         "tags": [
           "Incidents"
@@ -7178,7 +7552,7 @@
             }
           },
           {
-            "description": "Use `next_cursor` from a previous page to load older transitions.",
+            "description": "Omit on the first request. For older records, pass `next_cursor` from the previous page with the same filters. Stop at `null`.",
             "in": "query",
             "name": "cursor",
             "schema": {
@@ -7238,6 +7612,16 @@
             "$ref": "#/components/responses/unavailable"
           }
         },
+        "security": [
+          {
+            "reader": [
+              "incidents"
+            ]
+          },
+          {
+            "admin": []
+          }
+        ],
         "summary": "List incident transitions",
         "tags": [
           "Incidents"
@@ -7305,7 +7689,7 @@
             }
           },
           {
-            "description": "Use `next_cursor` from a previous page to load older notifications.",
+            "description": "Omit on the first request. For older records, pass `next_cursor` from the previous page with the same filters. Stop at `null`.",
             "in": "query",
             "name": "cursor",
             "schema": {
@@ -7367,6 +7751,16 @@
             "$ref": "#/components/responses/unavailable"
           }
         },
+        "security": [
+          {
+            "reader": [
+              "actions"
+            ]
+          },
+          {
+            "admin": []
+          }
+        ],
         "summary": "List notifications",
         "tags": [
           "Actions"
@@ -7441,6 +7835,16 @@
             "$ref": "#/components/responses/unavailable"
           }
         },
+        "security": [
+          {
+            "reader": [
+              "actions"
+            ]
+          },
+          {
+            "admin": []
+          }
+        ],
         "summary": "Get a notification",
         "tags": [
           "Actions"
@@ -7477,7 +7881,7 @@
             }
           },
           {
-            "description": "Use `next_cursor` from a previous page to load older notification attempts.",
+            "description": "Omit on the first request. For older records, pass `next_cursor` from the previous page with the same filters. Stop at `null`.",
             "in": "query",
             "name": "cursor",
             "schema": {
@@ -7552,6 +7956,16 @@
             "$ref": "#/components/responses/unavailable"
           }
         },
+        "security": [
+          {
+            "reader": [
+              "actions"
+            ]
+          },
+          {
+            "admin": []
+          }
+        ],
         "summary": "List notification attempts",
         "tags": [
           "Actions"
@@ -7672,6 +8086,16 @@
             "$ref": "#/components/responses/unavailable"
           }
         },
+        "security": [
+          {
+            "reader": [
+              "monitoring"
+            ]
+          },
+          {
+            "admin": []
+          }
+        ],
         "summary": "List resources",
         "tags": [
           "Resources"
@@ -7882,6 +8306,16 @@
             "$ref": "#/components/responses/unavailable"
           }
         },
+        "security": [
+          {
+            "reader": [
+              "monitoring"
+            ]
+          },
+          {
+            "admin": []
+          }
+        ],
         "summary": "Get resource history",
         "tags": [
           "Resources"
@@ -7923,6 +8357,16 @@
             "$ref": "#/components/responses/method_not_allowed"
           }
         },
+        "security": [
+          {
+            "reader": [
+              "monitoring"
+            ]
+          },
+          {
+            "admin": []
+          }
+        ],
         "summary": "Get server status and uptime",
         "tags": [
           "Server"
@@ -7974,6 +8418,16 @@
             "$ref": "#/components/responses/method_not_allowed"
           }
         },
+        "security": [
+          {
+            "reader": [
+              "incidents"
+            ]
+          },
+          {
+            "admin": []
+          }
+        ],
         "summary": "List maintenance silences",
         "tags": [
           "Silences"
@@ -8033,6 +8487,16 @@
             "$ref": "#/components/responses/unavailable"
           }
         },
+        "security": [
+          {
+            "reader": [
+              "monitoring"
+            ]
+          },
+          {
+            "admin": []
+          }
+        ],
         "summary": "List reporting sources",
         "tags": [
           "Sources"
@@ -8103,6 +8567,16 @@
             "$ref": "#/components/responses/unavailable"
           }
         },
+        "security": [
+          {
+            "reader": [
+              "monitoring"
+            ]
+          },
+          {
+            "admin": []
+          }
+        ],
         "summary": "Get a reporting source",
         "tags": [
           "Sources"
@@ -8187,6 +8661,16 @@
             "$ref": "#/components/responses/unavailable"
           }
         },
+        "security": [
+          {
+            "reader": [
+              "monitoring"
+            ]
+          },
+          {
+            "admin": []
+          }
+        ],
         "summary": "Get a status snapshot",
         "tags": [
           "Server"

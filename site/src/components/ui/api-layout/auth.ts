@@ -53,7 +53,7 @@ function toField(agg: AuthAgg): ApiFieldView {
   // the page renders, which on a request-rendered site is the server bundle.
   const parts = [
     example ? code(example) : "",
-    scopes.length > 0 ? `Scopes: ${scopes.map(code).join(", ")}` : "",
+    scopes.length > 0 ? `Requires the ${scopes.map(code).join(", ")} ${scopes.length === 1 ? "scope" : "scopes"}.` : "",
   ].filter(Boolean);
   const html = [parts.length > 0 ? `<p>${parts.join(" · ")}</p>` : "", a.descriptionHtml ?? ""].join("");
   return {

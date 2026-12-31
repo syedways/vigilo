@@ -19,6 +19,13 @@ it("matches all monitoring examples to their OpenAPI schemas", () => {
 }, testTimeoutMs);
 
 it("enforces evidence and configuration limits in the published schemas", () => {
+  const batch = spec.paths["/api/v1/action-summaries"].get.parameters[0]!;
+  expect(batch).toMatchObject({ style: "form", explode: false });
+  validate(batch.schema, [42, 1]);
+  for (const ids of [[], [1, 1], [0], [1.5], Array.from({ length: 201 }, (_, i) => i + 1)]) {
+    validate(batch.schema, ids, false);
+  }
+
   const schemas = spec.components.schemas;
   const detailed = [schemas.Sample, schemas.IncidentInfo, schemas.IncidentTransitionInfo, schemas.CheckIncidentInfo];
   const policyReasons = ["certificate_expiring", "certificate_unverified", "measurement_threshold", "measurement_missing"];
@@ -45,6 +52,40 @@ it("enforces evidence and configuration limits in the published schemas", () => 
   }
   expect(schemas.SilenceInfo.properties.reason.anyOf).toContainEqual({ type: "string", minLength: 1, maxLength: 256 });
 });
+
+it("lists permitted endpoints with their documented scopes and query parameters", async () => {
+  await using fixture = await temporaryDirectory();
+  const dir = fixture.path;
+  const incidents = "ef".repeat(32);
+  const credential = await tokenFile(dir, "incidents", incidents);
+  await Bun.write(join(dir, "password"), "password");
+  const config = await writeConfig(dir, {
+    admin: { username: "admin", password_file: join(dir, "password") },
+    readers: { inc: { ...credential, scopes: ["incidents"] } },
+  });
+
+  await checkServer(config, async (address, { runClient }) => {
+    const all = await readFrom(address, "Basic " + btoa("admin:password"))("");
+    expect(all.endpoints).toHaveLength(operations.length - 1);
+    for (const { path, get } of operations) {
+      if (path === "/api/v1") continue;
+      const query = get.parameters.filter(field => field.in === "query").map(field => field.name);
+      const scopes = "security" in get ? get.security.flatMap(grant => "reader" in grant ? grant.reader : []) : [];
+      const access = scopes[0] ?? "admin";
+      expect(all.endpoints).toContainEqual({ path, access, query });
+    }
+
+    const incidentIndex = await reader("Bearer " + incidents).read(address, "");
+    expect(incidentIndex).toEqual(spec.paths["/api/v1"].get.responses["200"].content["application/json"].example);
+    expect(incidentIndex.endpoints).toContainEqual({ path: "/api/v1/checks/{id}/incident", access: "incidents", query: [] });
+    const rejected = await runClient(
+      [process.execPath, "site/src/examples/read-monitoring.mjs", address, credential.token_file], AbortSignal.timeout(2_000),
+    );
+    expect(rejected.exitCode).not.toBe(0);
+    expect(rejected.stderr).toContain("GET /api/v1/server returned HTTP 403 (forbidden)");
+    expect(rejected.stderr).not.toContain(incidents);
+  });
+}, testTimeoutMs);
 
 it("projects effective alert settings without altering reported observations", async () => {
   await using fixture = await temporaryDirectory();
@@ -299,8 +340,17 @@ it("reads monitoring data through the published contract across inserts and rest
     const read = (route: string, status = 200, method = "GET", bearer = token) =>
       readValidated(address, route, status, { authorization: "Bearer " + bearer }, method);
 
+    const { endpoints } = await read("");
+    expect(endpoints).toContainEqual({ path: "/api/v1/status", access: "monitoring", query: ["view"] });
+    expect(endpoints).toContainEqual({ path: "/api/v1/checks/{id}/history", access: "monitoring", query: ["limit", "cursor"] });
+    expect(new Set(endpoints.map((endpoint: { access: string }) => endpoint.access))).toEqual(new Set(["monitoring"]));
+    await read("", 401, "GET", "cd".repeat(32));
+    await read("", 401, "GET", "ef".repeat(32));
+    await read("", 405, "POST");
+    await read("?extra=x", 400);
+
     const server = await read("/server");
-    await read("/readiness", 403);
+    expect((await read("/readiness", 403)).error.message).toContain("admin");
     await read("/readiness", 401, "GET", "cd".repeat(32));
     await read("/readiness", 401, "GET", "ef".repeat(32));
     await readValidated(address, "/readiness?extra=1", 400, admin.headers);
@@ -329,8 +379,14 @@ it("reads monitoring data through the published contract across inserts and rest
     await read("/status", 401, "GET", "invalid");
     await read("/status", 405, "POST");
     await read("/status?view=summary", 401, "GET", "ef".repeat(32));
-    for (const query of ["filter=x", "view=", "view=full", "view=summary&extra=x", "view=summary&view=summary", "view=%ZZ"]) {
-      await read("/status?" + query, 400);
+    for (const [query, hint] of [
+      ["filter=x", "view=summary"], ["view=", "view=summary"], ["view=full", "view=summary"], ["view=private", "view=summary"],
+      ["view=summary&extra=x", "view=summary"], ["view=summary&view=summary", "only once"], ["view=%ZZ", "encoding"],
+    ] as const) {
+      const { error } = await read("/status?" + query, 400);
+      expect(error.code).toBe("invalid_request");
+      expect(error.message).toContain(hint);
+      expect(error.message).not.toContain("private");
     }
     await read("/agents", 401, "GET", "cd".repeat(32));
     await read("/agents/unknown", 404);
@@ -340,8 +396,11 @@ it("reads monitoring data through the published contract across inserts and rest
     expect(await read("/sources/jobs")).toEqual(source);
     expect(await read("/sources")).toEqual({ sources: [source] });
     await read("/checks/unknown/history", 404);
-    for (const query of ["limit=0", "limit=101", "limit=1&limit=2", "cursor=", "cursor=bad", "limit=%ZZ", "extra=x"]) {
-      await read(history + "?" + query, 400);
+    for (const [query, hint] of [
+      ["limit=0", "1 to 100"], ["limit=101", "1 to 100"], ["limit=1&limit=2", "only once"],
+      ["cursor=", "next_cursor"], ["cursor=bad", "next_cursor"], ["limit=%ZZ", "encoding"], ["extra=x", "GET /api/v1"],
+    ] as const) {
+      expect((await read(history + "?" + query, 400)).error.message).toContain(hint);
     }
     const unseen = { name: "web", last_contact_ms: null, online: false };
     expect(await read("/agents/web")).toEqual(unseen);
@@ -436,20 +495,15 @@ it("reads monitoring data through the published contract across inserts and rest
     expect(lines[0].started_at_ms).toBe(start);
     expect(lines.filter((row) => row.id === "api" && row.samples).map((row) => row.samples.length)).toEqual([50, 2]);
     expect(lines.at(-1)).toEqual(await read("/agents/web"));
-    await read("/incidents", 403);
+    expect(lines.filter(row => row.samples).every(row => Number.isInteger(row.retained_since_ms))).toBe(true);
+    expect((await read("/incidents", 403)).error.message).toContain("incidents");
     await read("/silences", 403);
     await read("/notifications", 403);
     await read("/automations", 403);
-    const monitoringPaths = Object.keys(spec.paths).filter(
-      (path) =>
-        !path.includes("/incidents") &&
-        !path.includes("/resources") &&
-        !path.includes("/action-summaries") &&
-        !path.includes("/silences") &&
-        !path.endsWith("/incident") &&
-        !path.includes("/notifications") &&
-        !path.includes("/automations"),
-    );
+    const monitoringPaths = [
+      "/api/v1", "/api/v1/readiness",
+      ...endpoints.map((endpoint: { path: string }) => endpoint.path).filter((path: string) => !path.includes("/resources")),
+    ];
     expect([...covered].sort()).toEqual(monitoringPaths.sort());
   });
   await checkServer(config, async (address) => {
@@ -498,6 +552,9 @@ it.each([true, false])("returns empty collections without a database with dry_ru
     expect(statusBody.agents).toEqual([]);
     expect(statusBody.captured_at_ms).toBeGreaterThanOrEqual(statusBody.server.started_at_ms);
     validate(spec.paths["/api/v1/status"].get.responses["200"].content["application/json"].schema, statusBody);
+    const { endpoints } = await readFrom(address)("");
+    expect(endpoints).toHaveLength(operations.length - 2);
+    expect(endpoints).not.toContainEqual(expect.objectContaining({ access: "admin" }));
     const forbidden = await request(address, "/api/v1/server", { headers: { host: "example.com" } });
     expect(forbidden.status).toBe(403);
     validate(spec.components.responses.forbidden.content["application/json"].schema, JSON.parse(forbidden.body));

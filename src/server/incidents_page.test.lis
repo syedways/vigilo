@@ -61,7 +61,7 @@ fn record_lookups_distinguish_missing_rows_from_interrupted_reads() -> Result<()
     "/api/v1/automations/1",
   ] {
     let assert Some((route, key)) = read_route(handler.read_routes, path)
-    let request = ReadRequest { route, key, .. }
+    let request = ReadRequest { route, key, client: ReadClient.Admin, .. }
     let read = |request_ctx| monitoring_read(
       handler,
       access,

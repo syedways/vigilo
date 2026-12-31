@@ -31,6 +31,33 @@ test("published API schemas and linked examples retain the source bytes", () => 
   }
 });
 
+test("API request examples use the server origin and the permitted credentials", () => {
+  function requestSample(path) {
+    const html = read(`api/${path}/index.html`);
+    const sample = html.match(/<pre\b[^>]*>[\s\S]*?<\/pre>/)?.[0] ?? "";
+    return sample.replace(/<[^>]+>/g, "").replace(/&(?:lt|#x3c);/gi, "<").replace(/&(?:gt|#x3e);/gi, ">");
+  }
+  const history = requestSample("checks/history");
+  assert.ok(history.includes("<base-url>/api/v1/checks/api/history"), history);
+  assert.ok(history.includes("Authorization: Bearer <token>"), history);
+  const readiness = requestSample("readiness/retrieve");
+  assert.ok(readiness.includes("<base-url>/api/v1/readiness"), readiness);
+  assert.ok(readiness.includes("Authorization: Basic <credentials>"), readiness);
+  assert.ok(!readiness.includes("Bearer"), readiness);
+  const incident = read("api/checks/incident/index.html");
+  assert.ok(incident.includes("Requires the <code>incidents</code> scope."));
+  assert.ok(pages.operation.includes("Requires the <code>monitoring</code> scope."));
+});
+
+test("error responses with variable messages document both required fields", () => {
+  const status = read("api/status/retrieve/index.md");
+  for (const code of [400, 403]) {
+    for (const field of ["code", "message"]) {
+      assert.ok(status.includes("getStatus.response." + code + ".error." + field + "`; string, required)"));
+    }
+  }
+});
+
 test("the homepage inlines the same stylesheets that articles persist across navigation", () => {
   const { home } = pages;
   const sheets = new Set();
