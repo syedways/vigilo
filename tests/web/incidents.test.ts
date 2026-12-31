@@ -551,6 +551,11 @@ describe("Incidents dashboard", () => {
     expectDetail(2);
     const releaseNavigation = holdNextRead();
     ui.triggerPopState("/incidents?incident=3");
+    // Fast navigation keeps the list mounted without flashing a skeleton while dropping stale detail.
+    expect(ui.main.querySelector(".skeleton")).toBeNull();
+    expect(ui.main.querySelector("#incident-list")).not.toBeNull();
+    expect(ui.main.querySelector(".check-detail")).toBeNull();
+    await Bun.sleep(160);
     expectLoading();
     releaseNavigation();
     await nextTurn();

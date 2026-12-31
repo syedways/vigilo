@@ -7,7 +7,7 @@ import { absolute, localizeTimes, relative } from "./time";
 import { type Incident, OVERVIEW_INCIDENT_LIMIT, isIncidents, incidentTitle, overviewSources } from "./incident";
 import { inventory } from "./inventory";
 import { readSummary } from "./check-api";
-import { startAfterPress, startLive } from "./live";
+import { bootPage, setMonitorAllowed, stageMain, startLive } from "./live";
 import { type Child, h } from "./dom";
 import {
   attemptOutcomeLabel,
@@ -125,7 +125,7 @@ function monitorFields(status: Readiness) {
 }
 
 export function initDashboard(doc: Document = document, fetchFn: FetchPage = fetch) {
-  const main = doc.querySelector<HTMLElement>('main[data-vigilo-page="overview"]');
+  const main = stageMain(doc, "overview");
   if (!main) return;
   localizeTimes(main);
 
@@ -237,6 +237,7 @@ export function initDashboard(doc: Document = document, fetchFn: FetchPage = fet
   const updateMonitor = (next: Readiness | null) => {
     if (!monitorSection) return;
     if (!next) {
+      setMonitorAllowed(doc, false);
       renderedReadiness = "";
       renderedMonitorSummary = "";
       if (monitorSection.contains(doc.activeElement)) {
@@ -245,6 +246,8 @@ export function initDashboard(doc: Document = document, fetchFn: FetchPage = fet
       monitorSection.remove();
       return;
     }
+    setMonitorAllowed(doc, true);
+    monitorSection.hidden = false;
     const serialized = JSON.stringify(next);
     if (renderedReadiness === serialized && monitorSection.isConnected && monitorDetails.isConnected) return;
     renderedReadiness = serialized;
@@ -396,11 +399,18 @@ export function initDashboard(doc: Document = document, fetchFn: FetchPage = fet
             })
           : null,
       ]);
+      if (statusRes.status === "rejected" || firingRes.status === "rejected") {
+        if (overview.isConnected) {
+          await beforeCommit(signal);
+          signal.throwIfAborted();
+          if (readinessRes.status === "fulfilled" && readinessRes.value) updateMonitor(readinessRes.value);
+        }
+        if (statusRes.status === "rejected") throw statusRes.reason;
+        if (firingRes.status === "rejected") throw firingRes.reason;
+      }
       await beforeCommit(signal);
       signal.throwIfAborted();
       if (readinessRes.status === "fulfilled" && readinessRes.value) updateMonitor(readinessRes.value);
-      if (statusRes.status === "rejected") throw statusRes.reason;
-      if (firingRes.status === "rejected") throw firingRes.reason;
       const status = statusRes.value;
       const firing = firingRes.value;
       const sources = overviewSources(status.checks, firing, known.sources, state.incidents);
@@ -419,4 +429,4 @@ export function initDashboard(doc: Document = document, fetchFn: FetchPage = fet
   });
 }
 
-startAfterPress(initDashboard);
+bootPage("overview", initDashboard);

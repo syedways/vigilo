@@ -2,6 +2,7 @@
 /** @jsx h */
 import { setFilter, statusFilter, viewParams, FilterToolbar, ToggleGroup } from "./controls";
 import { h } from "./dom";
+import { currentSearch } from "./live";
 import { rememberInventory } from "./row-focus";
 import { groupRenderer } from "./groups";
 import { recentResults } from "./trends";
@@ -41,7 +42,7 @@ export function inventory(
   function renderCheckGroups(initial?: string) {
     const groups = configuredGroups(state.checks);
     syncGroupSelect(groups);
-    renderedSearch = doc.defaultView?.location.search;
+    renderedSearch = currentSearch(doc);
     search = select ? viewParams(doc) : new URLSearchParams();
     if (select) {
       onRender?.(new URLSearchParams(search));
@@ -66,7 +67,7 @@ export function inventory(
   }
 
   function makeCheckToolbar() {
-    renderedSearch = doc.defaultView?.location.search;
+    renderedSearch = currentSearch(doc);
     const params = viewParams(doc);
     query = params.get("q") ?? "";
     checkFilter = statusFilter(params, STATUS_GROUP_ORDER);
