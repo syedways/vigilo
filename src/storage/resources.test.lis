@@ -187,41 +187,11 @@ fn current_resource_rates_expire_before_the_background_deadline_scan() -> Result
 }
 
 #[test]
-fn resource_index_upgrades_transactionally_and_serves_current_and_history_reads(
+fn resource_index_serves_current_and_history_reads(
   t: TestContext,
 ) -> Result<(), error> {
-  let (connection, cleanup) = test_database()?
-  let mut db = connection
-  defer cleanup()
-  let sql = "SELECT sql FROM sqlite_schema WHERE name = 'reported_observations'"
-  let mut fresh = ""
-  db.QueryRow(sql).Scan(&fresh)?
-  let _ = db.Exec(
-    "DROP TABLE check_alerts;
-     ALTER TABLE check_registrations DROP COLUMN retention_at_ms;
-     DROP INDEX reported_observations;
-     ALTER TABLE check_results DROP COLUMN current_registration;
-     PRAGMA user_version = 10;
-     CREATE TABLE reported_observations(id INTEGER);
-     INSERT INTO check_results(check_name, source, checked_at_ms, duration_ms, outcome)
-     VALUES ('existing', 'server', 100, 5, 'up')",
-  )?
-  assert migrate(db).is_err()
-  let mut version = 0
-  db.QueryRow("PRAGMA user_version").Scan(&version)?
-  assert version == 10
-  let _ = db.Exec("DROP TABLE reported_observations")?
-  migrate(db)?
-  let mut upgraded = ""
-  db.QueryRow(sql).Scan(&upgraded)?
-  assert fresh == upgraded
-  let mut retained = 0
-  db
-    .QueryRow(
-      "SELECT COUNT(*) FROM check_results WHERE check_name = 'existing'",
-    )
-    .Scan(&retained)?
-  assert retained == 1
+  let mut db = memory_database()?
+  defer db.Close()
   resource_seeks(
     t,
     db,

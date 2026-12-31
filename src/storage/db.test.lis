@@ -1,6 +1,6 @@
 import _ "go:modernc.org/sqlite"
+import "go:bytes"
 import "go:context"
-import "go:crypto/sha256"
 import "go:database/sql"
 import "go:errors"
 import "go:net/url"
@@ -74,28 +74,14 @@ fn test_database() -> Result<(mut Ref<sql.DB>, fn()), error> {
   ))
 }
 
-fn table_schema(db: mut Ref<sql.DB>, name: string) -> Result<string, error> {
-  let mut schema = ""
-  db
-    .QueryRow(
-      "SELECT group_concat(sql ORDER BY name) FROM sqlite_schema WHERE tbl_name=?",
-      name,
-    )
-    .Scan(&schema)?
-  Ok(schema)
-}
-
 #[test]
-fn alert_state_migration_retains_existing_registrations_and_coverage() -> Result<(), error> {
-  let (path, cleanup) = test_database_path("vigilo-alerts-upgrade-")?
+fn alert_state_and_coverage_survive_restart() -> Result<(), error> {
+  let (path, cleanup) = test_database_path("vigilo-alerts-")?
   defer cleanup()
   let mut original = open(path)?
   defer original.Close()
-  let fresh = table_schema(original, "check_alerts")?
   let _ = original.Exec(
-    "ALTER TABLE check_registrations DROP COLUMN retention_at_ms;
-     PRAGMA user_version=11;
-     INSERT INTO check_registrations(check_name,source,collector,registered_at_ms)
+    "INSERT INTO check_registrations(check_name,source,collector,registered_at_ms)
        VALUES('site','server','',1000);
      INSERT INTO probe_intervals VALUES('site',1000,2000,1);
      INSERT INTO check_registrations(check_name,source,collector,registered_at_ms)
@@ -103,26 +89,11 @@ fn alert_state_migration_retains_existing_registrations_and_coverage() -> Result
      INSERT INTO reporting_runs(check_name,run_id,digest,succeeded_at_ms,credited,local_at_ms)
        VALUES('service','initial',X'010203',2000,1,2000)",
   )?
-  // a conflicting table must leave the previous schema and history intact.
-  assert migrate(original).is_err()
-  let mut version = 0
-  original.QueryRow("PRAGMA user_version").Scan(&version)?
-  assert version == 11
-  let _ = original.Exec("DROP TABLE check_alerts")?
+  register_jobs(original, [memory_job(100)], 3000)?
   original.Close()?
-
-  let mut upgraded = open(path)?
-  defer upgraded.Close()
-  let job = memory_job(100)
-  register_jobs(upgraded, [job], 3000)?
-  upgraded.Close()?
 
   let mut db = open(path)?
   defer db.Close()
-  let schema = table_schema(db, "check_alerts")?
-  assert schema == fresh
-  db.QueryRow("PRAGMA user_version").Scan(&version)?
-  assert version == SERVER_SCHEMA_VERSION
   let mut retained = 0
   db
     .QueryRow(
@@ -146,21 +117,12 @@ fn alert_state_migration_retains_existing_registrations_and_coverage() -> Result
 }
 
 #[test]
-fn version_seven_gains_a_single_durable_monitor_row() -> Result<(), error> {
+fn monitor_reuses_one_row_and_recovers_from_write_failure() -> Result<(), error> {
   let (connection, cleanup) = test_database()?
   let mut db = connection
   defer cleanup()
   let ctx = context.Background()
-  let _ = db.Exec(
-    "DROP TABLE monitor_write;
-     DROP TABLE check_alerts;
-     DROP TABLE probe_intervals;
-     ALTER TABLE check_registrations DROP COLUMN retention_at_ms;
-     PRAGMA user_version = 7",
-  )?
-  migrate(db)?
   let _ = sample_monitor(db, ctx, 20000, 5000)?
-  migrate(db)?
   let _ = sample_monitor(db, ctx, 25000, 10000)?
   let mut count = 0
   let mut latest: int64 = 0
@@ -203,7 +165,7 @@ fn disk_database_configures_every_connection() -> Result<(), error> {
         ("foreign_keys", 1),
         ("busy_timeout", timeout),
         ("wal_autocheckpoint", 1000),
-        ("user_version", SERVER_SCHEMA_VERSION),
+        ("user_version", 1),
       ] {
         let mut actual = 0
         db.QueryRow(f"PRAGMA {pragma}").Scan(&actual)?
@@ -222,100 +184,38 @@ fn disk_database_configures_every_connection() -> Result<(), error> {
   Ok(())
 }
 
-fn create_v1_schema(tx: mut Ref<sql.Tx>) -> Result<(), error> {
-  let _ = tx.Exec(
-    "CREATE TABLE check_results (
-      id INTEGER PRIMARY KEY,
-      check_name TEXT NOT NULL,
-      checked_at_ms INTEGER NOT NULL,
-      duration_ms INTEGER NOT NULL CHECK(duration_ms >= 0),
-      outcome TEXT NOT NULL CHECK(outcome IN ('up', 'down', 'timeout', 'error')),
-      status_code INTEGER NOT NULL
-    )",
-  )?
-  let _ = tx.Exec(
-    "CREATE INDEX check_results_history ON check_results(check_name, id DESC)",
-  )?
-  let _ = tx.Exec(
-    "CREATE INDEX check_results_retention ON check_results(checked_at_ms)",
-  )?
-  Ok(())
-}
-
 #[test]
-fn migrations_are_idempotent_and_preserve_data() -> Result<(), error> {
-  let (path, cleanup) = test_database_path("vigilo-migrations-")?
-  defer cleanup()
-  prepare_database(path)?
-  let mut db = sql.Open("sqlite", path)?
+fn contacts_follow_wall_time_and_prune_removed_agents() -> Result<(), error> {
+  let mut db = memory_database()?
   defer db.Close()
-  let mut tx = db.Begin()?
-  create_v1_schema(tx)?
-  let _ = tx.Exec("PRAGMA user_version = 1")?
-  tx.Commit()?
-  let now = time.Now().UnixMilli()
   let ctx = context.Background()
-  let insert = "INSERT INTO check_results (check_name, checked_at_ms, duration_ms, outcome, status_code) VALUES (?, ?, ?, ?, ?)"
-  for (duration, outcome, status) in [
-    (12, "up", 200),
-    (15, "down", 503),
-    (5000, "timeout", 0),
-    (2, "error", 0),
-  ] {
-    let _ = db.ExecContext(ctx, insert, "site", now, duration, outcome, status)?
-  }
-  migrate(db)?
-  migrate(db)?
-  db.Close()?
-  let mut reopened = open(path)?
-  defer reopened.Close()
-  let history = history_page(reopened, ctx, recent("site"))?.items.map(
-    |row| row.Sample,
-  )
-  let assert [
-    Sample { outcome: "down", reason: Some("error"), status_code: None, .. },
-    Sample { reason: Some("timeout"), status_code: None, .. },
-    Sample { reason: Some("unexpected_response"), status_code: Some(503), .. },
-    Sample { outcome: "up", reason: None, status_code: Some(200), source, .. },
-  ] = history
-  assert source == agent.SERVER_SOURCE
-
   let later = time.Now()
   let first = later.Add(-time.Nanosecond)
-  let _ = record_contact(reopened, ctx, "web", || later)?
-  let saved = record_contact(reopened, ctx, "web", || first)?
-  let latest = contacts(reopened, ctx)?
+  let _ = record_contact(db, ctx, "web", || later)?
+  let saved = record_contact(db, ctx, "web", || first)?
+  let latest = contacts(db, ctx)?
   let assert Some(contact) = latest.get("web")
   assert contact.Equal(first)
   // the cooldown must use the same wall clock as contacts read from sqlite.
   assert saved == contact
-  let _ = record_contact(reopened, ctx, "worker", || later)?
-  let both = contacts(reopened, ctx)?
+  let _ = record_contact(db, ctx, "worker", || later)?
+  let both = contacts(db, ctx)?
   assert both["web"].Equal(first)
   assert both["worker"].Equal(later)
-  prune_contacts(reopened, ctx, ["web"])?
-  let pruned = contacts(reopened, ctx)?
+  prune_contacts(db, ctx, ["web"])?
+  let pruned = contacts(db, ctx)?
   assert pruned.get("web").is_some()
   assert pruned.get("worker").is_none()
-  prune_contacts(reopened, ctx, [])?
-  let remaining = contacts(reopened, ctx)?
+  prune_contacts(db, ctx, [])?
+  let remaining = contacts(db, ctx)?
   assert remaining.is_empty()
   Ok(())
 }
 
 #[test]
-fn records_nullable_sample_fields_and_enforces_constraints(
-  t: TestContext,
-) -> Result<(), error> {
+fn records_nullable_sample_fields_and_enforces_constraints() -> Result<(), error> {
   let mut db = memory_database()?
   defer db.Close()
-  check_sample_constraints(t, db)
-}
-
-fn check_sample_constraints(
-  t: TestContext,
-  db: mut Ref<sql.DB>,
-) -> Result<(), error> {
   let ctx = context.Background()
   let now = time.Now().UnixMilli()
   let success = Sample {
@@ -522,7 +422,7 @@ fn latest_samples_use_insertion_order_within_retention() -> Result<(), error> {
 }
 
 #[test]
-fn server_refuses_an_unrelated_database_before_migration_or_wal() -> Result<(), error> {
+fn server_refuses_an_unrelated_database_before_initialization_or_wal() -> Result<(), error> {
   let (path, cleanup) = test_database_path("vigilo-foreign-")?
   defer cleanup()
   prepare_database(path)?
@@ -531,7 +431,7 @@ fn server_refuses_an_unrelated_database_before_migration_or_wal() -> Result<(), 
   let _ = other.Exec("CREATE TABLE check_registrations (name TEXT)")?
   for name in ["photos", "check_results"] {
     let _ = other.Exec(f"CREATE TABLE {name} (name TEXT)")?
-    for version in [0, 9, SERVER_SCHEMA_VERSION] {
+    for version in [-1, 0, 1, 2] {
       let _ = other.Exec(f"PRAGMA user_version = {version}")?
       if let Ok(server) = open(path) {
         let _ = server.Close()
@@ -553,33 +453,44 @@ fn server_refuses_an_unrelated_database_before_migration_or_wal() -> Result<(), 
 }
 
 #[test]
-fn failed_migration_rolls_back_schema_and_version() -> Result<(), error> {
+fn server_checks_both_tables_before_accepting_the_current_version() -> Result<(), error> {
+  let verify = |table: string, column: string| -> Result<(), error> {
+    let (path, cleanup) = test_database_path("vigilo-incomplete-")?
+    defer cleanup()
+    let mut db = connect(path, Synchronous.Full, DEFAULT_BUSY_TIMEOUT)?
+    defer db.Close()
+    migrate(db)?
+    let _ = db.Exec(f"ALTER TABLE {table} DROP COLUMN {column}")?
+    db.Close()?
+    let before = os.ReadFile(path)?
+    let assert Err(_) = open(path)
+    let after = os.ReadFile(path)?
+    assert bytes.Equal(before, after)
+    Ok(())
+  }
+  verify("check_results", "current_registration")?
+  verify("check_registrations", "retention_at_ms")
+}
+
+#[test]
+fn failed_initialization_leaves_an_empty_database_for_retry() -> Result<(), error> {
   let (path, cleanup) = test_database_path("vigilo-rollback-")?
   defer cleanup()
-  let mut db = sql.Open("sqlite", path)?
+  let mut db = connect(path, Synchronous.Full, DEFAULT_BUSY_TIMEOUT)?
   defer db.Close()
-  // conflict after a recognized history table has been rebuilt.
-  let mut tx = db.Begin()?
-  create_v1_schema(tx)?
-  let _ = tx.Exec("PRAGMA user_version = 1")?
-  create_agent_contacts_schema(tx)?
-  tx.Commit()?
+  // run out of space after the first tables and indexes have been created.
+  let _ = db.Exec("PRAGMA max_page_count = 8")?
   let assert Err(_) = migrate(db)
-  let mut version = 0
-  db.QueryRow("PRAGMA user_version").Scan(&version)?
-  assert version == 1
-  let mut count = 0
-  db
-    .QueryRow(
-      "SELECT count(*) FROM pragma_table_info('check_results') WHERE name = 'source'",
-    )
-    .Scan(&count)?
-  assert count == 0
-  let _ = db.Exec(
-    "INSERT INTO check_results(check_name,checked_at_ms,duration_ms,outcome,status_code)
-     VALUES ('web',1,0,'timeout',0)",
-  )?
-  Ok(())
+  db.Close()?
+
+  let mut retry = connect(path, Synchronous.Full, DEFAULT_BUSY_TIMEOUT)?
+  defer retry.Close()
+  let mut tx = retry.Begin()?
+  defer tx.Rollback()
+  let schema = read_schema(tx)?
+  assert schema.uninitialized()
+  tx.Rollback()?
+  migrate(retry)
 }
 
 #[test]
@@ -633,89 +544,18 @@ fn database_rejects_symlinks_to_files() -> Result<(), error> {
   Ok(())
 }
 
-const OLD_REPORT_HISTORY = "CREATE TABLE check_results (
-      id INTEGER PRIMARY KEY, check_name TEXT, source TEXT, checked_at_ms INTEGER,
-      duration_ms INTEGER, outcome TEXT, result TEXT, reason TEXT,
-      status_code INTEGER, tls_expires_at_ms INTEGER, detail TEXT
-    );"
-
 #[test]
-fn version_eight_requires_a_reason_before_upgrading_history(
-  t: TestContext,
-) -> Result<(), error> {
-  let (path, cleanup) = test_database_path("vigilo-reasons-")?
-  defer cleanup()
-  let mut old = connect(path, Synchronous.Full, DEFAULT_BUSY_TIMEOUT)?
-  defer old.Close()
-  migrate(old)?
-  let _ = old.Exec(
-    f"DROP TABLE check_alerts;
-     DROP TABLE probe_intervals;
-     ALTER TABLE check_registrations DROP COLUMN retention_at_ms;
-     DROP TABLE check_results;
-     {OLD_REPORT_HISTORY}
-     INSERT INTO check_results VALUES
-       (12,'web','server',100,5,'up',NULL,NULL,200,NULL,NULL),
-       (42,'web','server',101,6,'down',NULL,NULL,NULL,NULL,'probe timed out');
-     PRAGMA user_version = 8",
-  )?
-  let assert Err(err) = open(path)
-  assert err
-    .Error()
-    .contains("check_results id 42 has a down outcome without a reason")
-  let mut version = 0
-  old.QueryRow("PRAGMA user_version").Scan(&version)?
-  assert version == 8
-  let mut broken = 0
-  old
-    .QueryRow(
-      "SELECT count(*) FROM check_results WHERE id = 42 AND reason IS NULL",
-    )
-    .Scan(&broken)?
-  assert broken == 1
-  let _ = old.Exec("UPDATE check_results SET reason = 'timeout' WHERE id = 42")?
-  old.Close()?
-
-  let mut upgraded = open(path)?
-  defer upgraded.Close()
-  upgraded.QueryRow("PRAGMA user_version").Scan(&version)?
-  assert version == SERVER_SCHEMA_VERSION
-  let mut indexes = ""
-  upgraded
-    .QueryRow(
-      "SELECT group_concat(name ORDER BY name) FROM pragma_index_list('check_results')",
-    )
-    .Scan(&indexes)?
-  assert indexes ==
-  "check_results_history,check_results_retention,reported_observations"
-  upgraded.Close()?
-  let mut reopened = open(path)?
-  defer reopened.Close()
-  let mut rows = ""
-  reopened
-    .QueryRow(
-      "SELECT group_concat(id || ':' || coalesce(reason, outcome) ORDER BY id) FROM check_results",
-    )
-    .Scan(&rows)?
-  assert rows == "12:up,42:timeout"
-  check_sample_constraints(t, reopened)
-}
-
-#[test]
-fn version_twelve_preserves_resource_run_identity() -> Result<(), error> {
+fn restart_preserves_resource_run_identity() -> Result<(), error> {
   let (path, cleanup) = test_database_path("vigilo-resource-replay-")?
   defer cleanup()
   let mut old = open(path)?
   defer old.Close()
-  // pin the compact JSON and SHA-256 of the filesystem sample from
-  // 6a2fc4c:src/agent/resource.test.lis independently of today's encoder.
+  // pin the compact json and digest independently of the encoder.
   let payload = "{\"source\":\"monitor\",\"check\":\"usage\",\"run_id\":\"first\",\"observed_at_ms\":100,\"collector\":\"filesystem\",\"outcome\":\"healthy\",\"reason\":\"measured\",\"evidence\":{\"total_bytes\":10,\"available_bytes\":0,\"read_only\":false}}"
   let _ = old.Exec(
-    "ALTER TABLE check_registrations DROP COLUMN retention_at_ms;
-     PRAGMA user_version=12;
-     INSERT INTO check_registrations(check_name,source,collector,registered_at_ms,
-       processed_at_ms,received_at_ms,last_success_at_ms,latest)
-       VALUES('usage','monitor','filesystem',90,100,100,100,?);
+    "INSERT INTO check_registrations(check_name,source,collector,registered_at_ms,
+       processed_at_ms,retention_at_ms,received_at_ms,last_success_at_ms,latest)
+       VALUES('usage','monitor','filesystem',90,100,100,100,100,?);
      INSERT INTO reporting_runs(check_name,run_id,digest,succeeded_at_ms,credited,local_at_ms)
        VALUES('usage','first',X'97cb5b6e5d051aa02b18c8e335cd6e26811c3c005ec14b15614a1471d1dd097b',100,1,100);
      INSERT INTO check_results(check_name,source,checked_at_ms,duration_ms,outcome,result,current_registration)
@@ -757,24 +597,14 @@ fn version_twelve_preserves_resource_run_identity() -> Result<(), error> {
 }
 
 #[test]
-fn version_twelve_retains_registration_boundaries_and_history_ids() -> Result<(), error> {
+fn pruning_the_newest_sample_does_not_reuse_its_id() -> Result<(), error> {
   let (connection, cleanup) = test_database()?
   let mut db = connection
   defer cleanup()
   let _ = db.Exec(
-    "ALTER TABLE check_registrations DROP COLUMN retention_at_ms;
-     INSERT INTO check_results(id,check_name,source,checked_at_ms,duration_ms,outcome,current_registration)
-       VALUES(41,'disk','host',100,0,'up',0),(42,'disk','host',101,0,'up',1);
-     PRAGMA user_version=12",
+    "INSERT INTO check_results(id,check_name,source,checked_at_ms,duration_ms,outcome)
+     VALUES(41,'disk','host',100,0,'up'),(42,'disk','host',101,0,'up')",
   )?
-  migrate(db)?
-  let mut retained = 0
-  db
-    .QueryRow(
-      "SELECT count(*) FROM check_results WHERE current_registration = id-41",
-    )
-    .Scan(&retained)?
-  assert retained == 2
   let _ = db.Exec("DELETE FROM check_results WHERE id=42")?
   let inserted = db.Exec(
     "INSERT INTO check_results(check_name,source,checked_at_ms,duration_ms,outcome)
@@ -786,7 +616,7 @@ fn version_twelve_retains_registration_boundaries_and_history_ids() -> Result<()
 }
 
 #[test]
-fn version_nine_preserves_deadlines_history_and_retry_detection() -> Result<(), error> {
+fn restart_preserves_deadlines_history_and_retry_detection() -> Result<(), error> {
   let (path, cleanup) = test_database_path("vigilo-clocks-")?
   defer cleanup()
   let job = local_check()
@@ -797,23 +627,13 @@ fn version_nine_preserves_deadlines_history_and_retry_detection() -> Result<(), 
   let at = START_MS + 10
   step_jobs(old, [sent], at)?
   let state = job_state(old, job)?
-  let _ = old.Exec("ALTER TABLE check_results DROP COLUMN current_registration")?
-  let _ = old.Exec(
-    "DROP TABLE check_alerts;
-     DROP TABLE probe_intervals;
-     ALTER TABLE check_registrations DROP COLUMN retention_at_ms;
-     PRAGMA user_version = 9",
-  )?
   old.Close()?
 
   let mut db = open(path)?
   defer db.Close()
-  let mut version = 0
-  db.QueryRow("PRAGMA user_version").Scan(&version)?
-  assert version == SERVER_SCHEMA_VERSION
   step_jobs(db, [sent], at + 1)?
-  let migrated = job_state(db, job)?
-  assert migrated == state
+  let retried = job_state(db, job)?
+  assert retried == state
   let assert ["volume"] = due_checks(db, at + 1000)?
   let mut count = 0
   db.QueryRow("SELECT count(*) FROM check_results").Scan(&count)?
@@ -823,293 +643,6 @@ fn version_nine_preserves_deadlines_history_and_retry_detection() -> Result<(), 
   let restored = job_state(db, job)?
   assert restored.retention_at_ms == at
   assert restored.processed_at_ms == START_MS
-  Ok(())
-}
-
-#[test]
-fn version_nine_repairs_only_obsolete_waiters_and_impossible_streaks() -> Result<(), error> {
-  let (path, cleanup) = test_database_path("vigilo-upgrade-state-")?
-  defer cleanup()
-  let mut old = open(path)?
-  defer old.Close()
-  let ctx = context.Background()
-  let obs = cooldown_observation("api")
-  let _ = record_observation(old, ctx, obs)?
-  let assert Some(first) = claim_due_notification(old, ctx, 1000)?
-  for (at, outcome) in [
-    (2000, "up"),
-    (3000, "down"),
-    (4000, "up"),
-    (5000, "down"),
-  ] {
-    let _ = record_at(old, obs, at as int64, outcome)?
-  }
-  let assert [waiting, obsolete, ..] = check_notifications(old, "api")?
-  assert waiting.status == NotificationStatus.Pending
-  assert obsolete.suppression_reason == Some("superseded")
-  // reproduce the version 9 leftovers after supersession and a disputed success.
-  let _ = old.Exec(
-    "UPDATE notifications SET cooldown_blocked_by=? WHERE id=?",
-    first.id,
-    obsolete.id,
-  )?
-  let _ = old.Exec(
-    "INSERT INTO check_incident_state(check_name,state,consecutive_failures,consecutive_successes)
-     VALUES ('disputed','unknown',0,1);
-     DROP TABLE check_alerts;
-     DROP TABLE probe_intervals;
-     ALTER TABLE check_registrations DROP COLUMN retention_at_ms;
-     PRAGMA user_version = 9",
-  )?
-  old.Close()?
-
-  let mut db = open(path)?
-  defer db.Close()
-  let mut id: int64 = 0
-  let mut blocker: int64 = 0
-  let mut count = 0
-  db
-    .QueryRow(
-      "SELECT count(*) FROM notifications WHERE cooldown_blocked_by IS NOT NULL",
-    )
-    .Scan(&count)?
-  assert count == 1
-  db
-    .QueryRow(
-      "SELECT id,cooldown_blocked_by FROM notifications WHERE cooldown_blocked_by IS NOT NULL",
-    )
-    .Scan(&id, &blocker)?
-  assert id == waiting.id && blocker == first.id
-  let corrected = check_state(db, "disputed")?
-  assert corrected.consecutive_successes == 0 &&
-  corrected.last_success_at_ms.is_none()
-  reconcile_actions_on_startup(db, ctx, 6000, false, fingerprints("hook", "fp"))?
-  let assert Some(resumed) = claim_due_notification(db, ctx, 6000)?
-  assert resumed.id == waiting.id
-  let assert None = claim_due_notification(db, ctx, 6000)?
-  Ok(())
-}
-
-#[test]
-fn version_nine_repairs_disputed_streaks_with_a_last_success() -> Result<(), error> {
-  let (path, cleanup) = test_database_path("vigilo-upgrade-credits-")?
-  defer cleanup()
-  let fallback = expected_job("fallback", Some(20 * DAY_MS), None)
-  let later = Job { id: "later", ..fallback }
-  let untied = Job { id: "untied", ..fallback }
-  let archived = infrequent_mount("archived", 1, "healthy")
-  let mut old = open(path)?
-  defer old.Close()
-  register_jobs(old, [fallback, later, untied, archived], START_MS)?
-  let opening = same_check([
-    completed_job(later, "a", START_MS, "failure"),
-    completed_job(later, "b", START_MS + 1, "failure"),
-  ])
-  step_jobs(old, opening, START_MS + 1)?
-  step_jobs(old, [archived], START_MS + DAY_MS)?
-  // pruning removes the local credit but its archived success still counts.
-  let at = START_MS + 9 * DAY_MS
-  let dispute = |job| completed_job(job, "failure", at + 2, "failure")
-  for job in [fallback, later, untied] {
-    let mut runs = [completed_job(job, "first", at + 1, "success")]
-    if job.id != untied.id {
-      runs = runs.append(completed_job(job, "second", at + 2, "success"))
-    }
-    if job.id != fallback.id {
-      runs = runs.append(completed_job(job, "third", at + 3, "success"))
-    }
-    let skip = completed_job(job, "skip", at + 4, "skipped")
-    step_jobs(old, same_check(runs.append(skip)), at + 4)?
-    step_jobs(old, [dispute(job)], at + 4)?
-  }
-  let ctx = context.Background()
-  let assert Some(closed) = incident_by_id(old, ctx, 1)?
-  assert closed.state == "recovered"
-  // version 9 left these counters unchanged. a job carried forward from
-  // version 6 can also retain both timestamps of the disputed credit.
-  let _ = old.Exec(
-    "UPDATE check_incident_state SET consecutive_successes=consecutive_successes+2
-     WHERE check_name IN ('fallback','later');
-     UPDATE reporting_runs SET credited=1,succeeded_at_ms=?
-     WHERE check_name='later' AND run_id='second';
-     DROP TABLE check_alerts;
-     DROP TABLE probe_intervals;
-     ALTER TABLE check_registrations DROP COLUMN retention_at_ms;
-     PRAGMA user_version = 9",
-    at + 2,
-  )?
-  old.Close()?
-
-  let mut db = open(path)?
-  defer db.Close()
-  let retained = check_state(db, archived.id)?
-  assert retained.consecutive_successes == 1
-  for (job, count, last) in [(fallback, 0, 1), (later, 1, 3), (untied, 2, 3)] {
-    step_jobs(db, [dispute(job)], at + 5)?
-    let current = check_state(db, job.id)?
-    assert current.last_success_at_ms == Some(at + last as int64)
-    assert current.consecutive_successes == count
-    let next = completed_job(job, "next", at + 5, "success")
-    step_jobs(db, [next], at + 5)?
-    let updated = check_state(db, job.id)?
-    assert updated.consecutive_successes == count + 1
-  }
-  let unchanged = incident_by_id(db, ctx, closed.id)?
-  assert unchanged == Some(closed)
-  Ok(())
-}
-
-#[test]
-fn version_five_history_keeps_probe_ownership_after_upgrade() -> Result<(), error> {
-  let (path, cleanup) = test_database_path("vigilo-ownership-")?
-  defer cleanup()
-  let mut old = connect(path, Synchronous.Full, DEFAULT_BUSY_TIMEOUT)?
-  defer old.Close()
-  let mut tx = old.Begin()?
-  create_incidents_schema(tx)?
-  create_actions_schema(tx)?
-  let _ = tx.Exec(
-    "CREATE TABLE check_results (
-    id INTEGER PRIMARY KEY, check_name TEXT, source TEXT, checked_at_ms INTEGER,
-    duration_ms INTEGER, outcome TEXT, reason TEXT, status_code INTEGER,
-    tls_expires_at_ms INTEGER, detail TEXT
-  )",
-  )?
-  let _ = tx.Exec(
-    "INSERT INTO check_results VALUES (42, 'web', 'server', ?, 5, 'up', NULL, 200, NULL, NULL)",
-    time.Now().UnixMilli(),
-  )?
-  let _ = tx.Exec("PRAGMA user_version = 5")?
-  tx.Commit()?
-  old.Close()?
-  let ctx = context.Background()
-  let mut db = open(path)?
-  defer db.Close()
-  let mut has_defaults = false
-  db
-    .QueryRow(
-      "SELECT collector = '' AND paused = 0 AND archived_success_at_ms IS NULL
-       FROM check_registrations WHERE check_name = 'web'",
-    )
-    .Scan(&has_defaults)?
-  assert has_defaults
-  let assert [sample] = history_page(db, ctx, recent("web"))?.items
-  assert sample.status_code == Some(200)
-  assert sample.result.is_none()
-  let mut owners = Map.new<string, Registration>()
-  owners["web"] = Registration { source: "remote", .. }
-  assert register_checks(db, ctx, owners, 10).is_err()
-  owners["web"] = Registration { source: agent.SERVER_SOURCE, .. }
-  owners["backup"] = Registration { source: "remote", .. }
-  register_checks(db, ctx, owners, 10)?
-  db.Close()?
-  let mut again = open(path)?
-  defer again.Close()
-  owners["backup"] = Registration { source: agent.SERVER_SOURCE, .. }
-  assert register_checks(again, ctx, owners, 20).is_err()
-  owners["backup"] = Registration { source: "remote", .. }
-  register_checks(again, ctx, owners, 20)?
-  Ok(())
-}
-
-#[test]
-fn version_six_history_preserves_reports_and_run_identity() -> Result<(), error> {
-  let (path, cleanup) = test_database_path("vigilo-reports-")?
-  defer cleanup()
-  let mut old = connect(path, Synchronous.Full, DEFAULT_BUSY_TIMEOUT)?
-  defer old.Close()
-  let mut tx = old.Begin()?
-  create_incidents_schema(tx)?
-  create_actions_schema(tx)?
-  let now = time.Now().UnixMilli()
-  let result = f"{{\"source\":\"storage\",\"check\":\"backup\",\"run_id\":\"one\",\"observed_at_ms\":{now},\"outcome\":\"failure\"}}"
-  let _ = tx.Exec(
-    f"{OLD_REPORT_HISTORY}
-    CREATE TABLE check_registrations (
-      check_name TEXT PRIMARY KEY, source TEXT, registered_at_ms INTEGER,
-      processed_at_ms INTEGER, received_at_ms INTEGER, last_success_at_ms INTEGER,
-      latest TEXT, pending_before_success INTEGER, missing INTEGER, stale INTEGER,
-      deadline_at_ms INTEGER, deadline_reason TEXT, ignore_through_ms INTEGER, next_due_ms INTEGER
-    );
-    CREATE TABLE reporting_runs (
-      check_name TEXT REFERENCES check_registrations(check_name), run_id TEXT,
-      digest BLOB, failed_at_ms INTEGER, succeeded_at_ms INTEGER, credited INTEGER,
-      PRIMARY KEY (check_name, run_id)
-    ) WITHOUT ROWID;
-    PRAGMA user_version=6",
-  )?
-  let _ = tx.Exec(
-    "INSERT INTO check_registrations VALUES
-      ('web','server',0,0,NULL,NULL,NULL,0,0,0,NULL,NULL,NULL,NULL),
-      ('backup','storage',?1,?1,?1,NULL,?2,0,0,0,NULL,NULL,NULL,?3)",
-    now,
-    result,
-    now + 1000,
-  )?
-  let _ = tx.Exec(
-    "INSERT INTO check_results VALUES
-      (42,'web','server',?1,5,'up',NULL,NULL,200,?2,NULL),
-      (55,'backup','storage',?1,0,'down',?3,'job_failed',NULL,NULL,'run one')",
-    now,
-    now + 4000,
-    result,
-  )?
-  let _ = tx.Exec(
-    "INSERT INTO reporting_runs VALUES ('backup','one',?,?,NULL,0)",
-    sha256.Sum256(result.bytes()).to_slice(),
-    now,
-  )?
-  tx.Commit()?
-  old.Close()?
-  let mut db = open(path)?
-  defer db.Close()
-  let ctx = context.Background()
-  let mut is_remote = false
-  db
-    .QueryRow(
-      "SELECT local_at_ms IS NULL FROM reporting_runs
-       WHERE check_name = 'backup' AND run_id = 'one'",
-    )
-    .Scan(&is_remote)?
-  assert is_remote
-  let job = expected_job("backup", Some(1000), None)
-  let failed = completed_job(job, "one", now, "failure")
-  let web = Job { id: "web", source: agent.SERVER_SOURCE, ..job }
-  register_checks(db, ctx, owners_for([job, web]), now + 1)?
-  for changed in [
-    Job { source: "other", ..job },
-    Job { collector: "file", ..job },
-    Job { source: "storage", ..web },
-  ] {
-    assert register_checks(db, ctx, owners_for([changed]), now + 1).is_err()
-  }
-  let _ = process_jobs(db, ctx, [failed], now + 1)?
-  let conflict = completed_job(job, "one", now, "success")
-  assert process_jobs(db, ctx, [conflict], now + 2).is_err()
-  let state = job_state(db, job)?
-  assert state.latest == failed.results.get(0)
-  assert state.received_at_ms == Some(now)
-  let assert ["backup"] = due_jobs(db, ctx, now + 1000)?
-  let assert [probe] = history_page(db, ctx, recent("web"))?.items
-  assert probe.status_code == Some(200)
-  assert probe.tls_expires_at_ms == Some(now + 4000)
-  let assert [sample] = history_page(db, ctx, recent(job.id))?.items
-  assert sample.id == 55
-  assert sample.Sample ==
-  Sample {
-    source: "storage",
-    checked_at_ms: now,
-    outcome: "down",
-    reason: Some("job_failed"),
-    detail: Some("run one"),
-    result: failed.results.get(0),
-    ..,
-  }
-  let mut ids = ""
-  db
-    .QueryRow("SELECT group_concat(id ORDER BY id) FROM check_results")
-    .Scan(&ids)?
-  assert ids == "42,55"
   Ok(())
 }
 

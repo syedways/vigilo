@@ -87,8 +87,7 @@ time in the window is also unknown.
   the last result expires at its original deadline or the next startup,
   whichever comes first. Restarting with changed settings never extends a
   previous result.
-- Coverage starts with the first probe recorded after upgrading. Older raw
-  samples lack historical freshness settings. Loading or filtering sample
+- Coverage starts with the first recorded probe. Loading or filtering sample
   pages has no effect on the windows.
 
 ## Trace an incident
@@ -166,9 +165,8 @@ with the same filters. Stop when `next_cursor` is null. Refresh the first
 page to see new records. Older samples can expire between requests.
 
 New check results stay out of older pages even if all the original samples
-expire. After a server upgrade, discard saved check history cursors and
-start again at the first page. A cursor from an older version may return
-`400`.
+expire. If you replace or restore the database, start again at the first
+page.
 
 Each sample in check history has a positive integer `id`. IDs decrease
 within a page and can have gaps. Use the ID to recognize a saved sample
@@ -368,6 +366,4 @@ collector reports again.
 
 A current rate requires two observations from the current registration,
 both newer than the last missed deadline. A delayed batch can still supply
-a historical rate across that deadline. After upgrading from a version
-without resource history, wait for two new observations before relying
-on current rates. Older reports still contribute to historical rates.
+a historical rate across that deadline.

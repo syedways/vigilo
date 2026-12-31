@@ -1,4 +1,5 @@
 import _ "go:modernc.org/sqlite"
+import "go:bytes"
 import "go:database/sql"
 import "go:os"
 import "go:path/filepath"
@@ -58,6 +59,32 @@ fn prepare(
 ) -> Result<(), error> {
   let assert Ok(Reservation.Reserved) = reserve_at(db, request(run), 1000)
   let assert Ok(true) = ready(db, run, helper())
+  Ok(())
+}
+
+#[test]
+fn journal_refuses_foreign_and_unsupported_databases_without_changes() -> Result<(), error> {
+  let (path, cleanup) = journal_path()?
+  defer cleanup()
+  let mut db = open(path)?
+  defer db.Close()
+  let mut version = 0
+  db.QueryRow("PRAGMA user_version").Scan(&version)?
+  assert version == 1
+  for (id, revision) in [(1234, 1), (APPLICATION_ID, 0), (APPLICATION_ID, 2)] {
+    let _ = db.Exec(
+      f"PRAGMA application_id = {id}; PRAGMA user_version = {revision}",
+    )?
+    let before = os.ReadFile(path)?
+    let assert Err(_) = open(path)
+    let after = os.ReadFile(path)?
+    assert bytes.Equal(before, after)
+  }
+  let _ = db.Exec("PRAGMA user_version = 1; DROP INDEX outbox_source")?
+  let before = os.ReadFile(path)?
+  let assert Err(_) = open(path)
+  let after = os.ReadFile(path)?
+  assert bytes.Equal(before, after)
   Ok(())
 }
 

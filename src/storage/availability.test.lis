@@ -208,37 +208,13 @@ fn availability_pruning_is_bounded_and_keeps_overlapping_runs() -> Result<(), er
 }
 
 #[test]
-fn availability_migration_preserves_history_without_inventing_coverage() -> Result<(), error> {
-  let (connection, cleanup) = test_database()?
-  let mut db = connection
-  defer cleanup()
-  let fresh = table_schema(db, "probe_intervals")?
+fn raw_samples_alone_do_not_establish_coverage() -> Result<(), error> {
+  let mut db = memory_database()?
+  defer db.Close()
   let _ = db.Exec(
-    "DROP TABLE check_alerts;
-     ALTER TABLE check_registrations DROP COLUMN retention_at_ms;
-     DROP INDEX reported_observations;
-     ALTER TABLE check_results DROP COLUMN current_registration;
-     DROP TABLE probe_intervals;
-     PRAGMA user_version = 9;
-     INSERT INTO check_results(check_name,source,checked_at_ms,duration_ms,outcome)
-     VALUES('api','server',1000,0,'up');
-     CREATE INDEX probe_expiry ON monitor_write(checked_at_ms)",
+    "INSERT INTO check_results(check_name,source,checked_at_ms,duration_ms,outcome)
+     VALUES('api','server',1000,0,'up')",
   )?
-  assert migrate(db).is_err()
-  let mut version = 0
-  db.QueryRow("PRAGMA user_version").Scan(&version)?
-  assert version == 9
-  let _ = db.Exec("DROP INDEX probe_expiry")?
-  migrate(db)?
-  db.QueryRow("PRAGMA user_version").Scan(&version)?
-  assert version == SERVER_SCHEMA_VERSION
-  let upgraded = table_schema(db, "probe_intervals")?
-  assert upgraded == fresh
-  let mut count = 0
-  db
-    .QueryRow("SELECT count(*) FROM check_results WHERE outcome='up'")
-    .Scan(&count)?
-  assert count == 1
   let assert [day, ..] = read_availability(
     db,
     context.Background(),

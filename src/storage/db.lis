@@ -9,8 +9,6 @@ import "go:runtime"
 import "go:strings"
 import "go:time"
 
-import "agent"
-
 pub const DEFAULT_BUSY_TIMEOUT: time.Duration = 5 * time.Second
 
 pub const MIN_BUSY_TIMEOUT: time.Duration = time.Second
@@ -142,7 +140,7 @@ fn initialize(db: mut Ref<sql.DB>) -> Result<(), error> {
   Ok(())
 }
 
-const SERVER_SCHEMA_VERSION = 13
+const SERVER_SCHEMA_VERSION = 1
 
 pub struct DatabaseSchema {
   pub marker: int,
@@ -172,7 +170,7 @@ fn migrate(db: mut Ref<sql.DB>) -> Result<(), error> {
   let mut tx = db.Begin()?
   defer tx.Rollback()
   let DatabaseSchema { marker, version, empty } = read_schema(tx)?
-  if marker == QUEUE_APPLICATION_ID || marker == OLD_QUEUE_ID {
+  if marker == QUEUE_APPLICATION_ID {
     return Err(errors.New("server storage cannot use a reporting queue"))
   }
   if marker != 0 { return Err(errors.New("expected a server database")) }
@@ -180,8 +178,8 @@ fn migrate(db: mut Ref<sql.DB>) -> Result<(), error> {
   if version > SERVER_SCHEMA_VERSION {
     return Err(errors.New("database schema is newer than this binary"))
   }
-  if version >= 9 {
-    // check both tables before accepting or upgrading an unmarked database.
+  if version == SERVER_SCHEMA_VERSION {
+    // validate both tables before switching an unmarked database to wal.
     let mut tables = 0
     tx
       .QueryRow(
@@ -190,33 +188,31 @@ fn migrate(db: mut Ref<sql.DB>) -> Result<(), error> {
       )
       .Scan(&tables)?
     if tables != 2 { return Err(errors.New("expected a server database")) }
-    let registration = if version >= 11 { ", current_registration" } else { "" }
-    let retention = if version >= 13 { ", retention_at_ms" } else { "" }
     for query in [
-      f"SELECT id, check_name, {SAMPLE_COLUMNS}{registration} FROM check_results",
-      f"SELECT {JOB_COLUMNS}, source, collector, paused, archived_success_at_ms, next_due_ms{retention}
+      f"SELECT id, check_name, {SAMPLE_COLUMNS}, current_registration FROM check_results",
+      f"SELECT {JOB_COLUMNS}, source, collector, paused, archived_success_at_ms, next_due_ms, retention_at_ms
         FROM check_registrations",
     ] {
       let mut rows = tx.Query(f"{query} LIMIT 0")?
       rows.Close()?
     }
-    if version == SERVER_SCHEMA_VERSION { return tx.Commit() }
+    return tx.Commit()
   }
-  if version == 0 {
-    if !empty {
-      return Err(errors.New("expected an empty or versioned server database"))
-    }
-    create_history_schema(tx, "check_results")?
-  } else {
-    rebuild_history(tx, version)?
+  if version != 0 || !empty {
+    return Err(errors.New("expected an empty or versioned server database"))
   }
-  create_history_indexes(tx)?
-  if version < 2 { create_agent_contacts_schema(tx)? }
-  if version < 4 { create_incidents_schema(tx)? }
-  if version < 5 { create_actions_schema(tx)? }
-  if version < 6 {
-    let _ = tx.Exec(
-      "CREATE TABLE check_registrations (
+  create_history_schema(tx)?
+  create_agent_contacts_schema(tx)?
+  create_incidents_schema(tx)?
+  create_actions_schema(tx)?
+  create_reporting_schema(tx)?
+  let _ = tx.Exec(f"PRAGMA user_version = {SERVER_SCHEMA_VERSION}")?
+  tx.Commit()
+}
+
+fn create_reporting_schema(tx: mut Ref<sql.Tx>) -> Result<(), error> {
+  let _ = tx.Exec(
+    "CREATE TABLE check_registrations (
       check_name TEXT PRIMARY KEY,
       source TEXT NOT NULL,
       registered_at_ms INTEGER NOT NULL,
@@ -234,21 +230,16 @@ fn migrate(db: mut Ref<sql.DB>) -> Result<(), error> {
       collector TEXT NOT NULL DEFAULT '',
       paused INTEGER NOT NULL DEFAULT 0,
       archived_success_at_ms INTEGER,
+      retention_at_ms INTEGER NOT NULL DEFAULT 0,
       CHECK ((deadline_at_ms IS NULL) = (deadline_reason IS NULL))
     )",
-    )?
-    let _ = tx.Exec(
-      "CREATE INDEX reporting_due ON check_registrations(next_due_ms,check_name)
-       WHERE next_due_ms IS NOT NULL",
-    )?
-    // before reporting, every persisted check belonged to the server.
-    let _ = tx.Exec(
-      "INSERT INTO check_registrations(check_name,source,registered_at_ms)
-       SELECT check_name,'server',0 FROM check_results
-       UNION SELECT check_name,'server',0 FROM check_incident_state",
-    )?
-    let _ = tx.Exec(
-      "CREATE TABLE reporting_runs (
+  )?
+  let _ = tx.Exec(
+    "CREATE INDEX reporting_due ON check_registrations(next_due_ms,check_name)
+     WHERE next_due_ms IS NOT NULL",
+  )?
+  let _ = tx.Exec(
+    "CREATE TABLE reporting_runs (
       check_name TEXT NOT NULL REFERENCES check_registrations(check_name),
       run_id TEXT NOT NULL,
       digest BLOB NOT NULL,
@@ -258,111 +249,46 @@ fn migrate(db: mut Ref<sql.DB>) -> Result<(), error> {
       local_at_ms INTEGER,
       PRIMARY KEY (check_name, run_id)
     ) WITHOUT ROWID",
-    )?
-    let _ = tx.Exec(
-      "CREATE INDEX reporting_failures ON reporting_runs(check_name,failed_at_ms)
-       WHERE failed_at_ms IS NOT NULL",
-    )?
-    let _ = tx.Exec(
-      "CREATE INDEX reporting_successes ON reporting_runs(check_name,succeeded_at_ms)
-       WHERE succeeded_at_ms IS NOT NULL",
-    )?
-  } else if version == 6 {
-    let _ = tx.Exec(
-      "ALTER TABLE check_registrations ADD COLUMN collector TEXT NOT NULL DEFAULT ''",
-    )?
-    let _ = tx.Exec(
-      "ALTER TABLE check_registrations ADD COLUMN paused INTEGER NOT NULL DEFAULT 0",
-    )?
-    let _ = tx.Exec(
-      "ALTER TABLE check_registrations ADD COLUMN archived_success_at_ms INTEGER",
-    )?
-    let _ = tx.Exec("ALTER TABLE reporting_runs ADD COLUMN local_at_ms INTEGER")?
-  }
-  if version < 7 {
-    let _ = tx.Exec(
-      "CREATE INDEX local_retention ON reporting_runs(local_at_ms) WHERE local_at_ms IS NOT NULL",
-    )?
-  }
-  if version < 8 {
-    let _ = tx.Exec(
-      "CREATE TABLE monitor_write (
-        id INTEGER PRIMARY KEY CHECK(id = 1),
-        checked_at_ms INTEGER NOT NULL
-      )",
-    )?
-  }
-  if version < 10 {
-    let _ = tx.Exec(
-      "CREATE TABLE probe_intervals (
-        check_name TEXT NOT NULL,
-        start_ms INTEGER NOT NULL,
-        end_ms INTEGER NOT NULL CHECK(end_ms > start_ms),
-        up INTEGER NOT NULL CHECK(up IN (0,1)),
-        PRIMARY KEY(check_name, start_ms)
-      ) WITHOUT ROWID",
-    )?
-    let _ = tx.Exec("CREATE INDEX probe_expiry ON probe_intervals(end_ms)")?
-  }
-  if version < 12 {
-    let _ = tx.Exec(
-      "CREATE TABLE check_alerts (
-        check_name TEXT PRIMARY KEY REFERENCES check_registrations(check_name),
-        definition TEXT NOT NULL,
-        observed_at_ms INTEGER,
-        breached_at_ms INTEGER,
-        latched INTEGER NOT NULL DEFAULT 0 CHECK(latched IN (0,1)),
-        prior_latched INTEGER NOT NULL DEFAULT 0 CHECK(prior_latched IN (0,1)),
-        prior_failures INTEGER NOT NULL DEFAULT 0 CHECK(prior_failures >= 0),
-        archived_credit_at_ms INTEGER,
-        CHECK(breached_at_ms IS NULL OR (observed_at_ms IS NOT NULL AND breached_at_ms <= observed_at_ms))
-      ) WITHOUT ROWID",
-    )?
-  }
-  // retained history spans local registrations. only deadline evaluation restarts.
-  if version < 13 {
-    let _ = tx.Exec(
-      "ALTER TABLE check_registrations ADD COLUMN retention_at_ms INTEGER NOT NULL DEFAULT 0",
-    )?
-    // old writers could leave a superseded waiter attached to a live attempt.
-    if version >= 5 {
-      let _ = tx.Exec(
-        "UPDATE notifications SET cooldown_blocked_by=NULL
-         WHERE status!='pending' AND cooldown_blocked_by IS NOT NULL",
-      )?
-    }
-    if version >= 6 { repair_success_counts(tx)? }
-  }
-  let _ = tx.Exec(f"PRAGMA user_version = {SERVER_SCHEMA_VERSION}")?
-  tx.Commit()
-}
-
-fn repair_success_counts(tx: mut Ref<sql.Tx>) -> Result<(), error> {
-  let _ = tx.Exec(
-    "UPDATE check_incident_state SET consecutive_successes=0
-     WHERE last_success_at_ms IS NULL AND consecutive_successes>0",
   )?
-  // a dispute can leave a valid earlier timestamp but more successes than
-  // all remaining credits. restart only those impossible streaks after the
-  // last known failure. archived local credits cannot be counted reliably.
   let _ = tx.Exec(
-    "UPDATE check_incident_state AS s SET consecutive_successes=(
-       SELECT COUNT(*) FROM reporting_runs
-       WHERE check_name=s.check_name AND credited AND succeeded_at_ms>COALESCE((
-         SELECT MAX(failed_at_ms) FROM reporting_runs
-         WHERE check_name=s.check_name AND failed_at_ms IS NOT NULL
-       ),0)
-     )
-     FROM check_registrations AS c
-     WHERE c.check_name=s.check_name AND c.source!=? AND c.archived_success_at_ms IS NULL
-       AND s.state IN ('unknown','recovered') AND s.consecutive_successes>0
-       AND s.consecutive_successes>(
-         SELECT COUNT(*) FROM reporting_runs AS r
-         WHERE r.check_name=s.check_name AND r.succeeded_at_ms IS NOT NULL AND r.credited
-           AND NOT EXISTS(SELECT 1 FROM reporting_runs AS f
-             WHERE f.check_name=r.check_name AND f.failed_at_ms=r.succeeded_at_ms)
-       )",
-    agent.SERVER_SOURCE,
+    "CREATE INDEX reporting_failures ON reporting_runs(check_name,failed_at_ms)
+     WHERE failed_at_ms IS NOT NULL",
+  )?
+  let _ = tx.Exec(
+    "CREATE INDEX reporting_successes ON reporting_runs(check_name,succeeded_at_ms)
+     WHERE succeeded_at_ms IS NOT NULL",
+  )?
+  let _ = tx.Exec(
+    "CREATE INDEX local_retention ON reporting_runs(local_at_ms) WHERE local_at_ms IS NOT NULL",
+  )?
+  let _ = tx.Exec(
+    "CREATE TABLE monitor_write (
+      id INTEGER PRIMARY KEY CHECK(id = 1),
+      checked_at_ms INTEGER NOT NULL
+    )",
+  )?
+  let _ = tx.Exec(
+    "CREATE TABLE probe_intervals (
+      check_name TEXT NOT NULL,
+      start_ms INTEGER NOT NULL,
+      end_ms INTEGER NOT NULL CHECK(end_ms > start_ms),
+      up INTEGER NOT NULL CHECK(up IN (0,1)),
+      PRIMARY KEY(check_name, start_ms)
+    ) WITHOUT ROWID",
+  )?
+  let _ = tx.Exec("CREATE INDEX probe_expiry ON probe_intervals(end_ms)")?
+  let _ = tx.Exec(
+    "CREATE TABLE check_alerts (
+      check_name TEXT PRIMARY KEY REFERENCES check_registrations(check_name),
+      definition TEXT NOT NULL,
+      observed_at_ms INTEGER,
+      breached_at_ms INTEGER,
+      latched INTEGER NOT NULL DEFAULT 0 CHECK(latched IN (0,1)),
+      prior_latched INTEGER NOT NULL DEFAULT 0 CHECK(prior_latched IN (0,1)),
+      prior_failures INTEGER NOT NULL DEFAULT 0 CHECK(prior_failures >= 0),
+      archived_credit_at_ms INTEGER,
+      CHECK(breached_at_ms IS NULL OR (observed_at_ms IS NOT NULL AND breached_at_ms <= observed_at_ms))
+    ) WITHOUT ROWID",
   )?
   Ok(())
 }
@@ -541,13 +467,10 @@ fn create_agent_contacts_schema(tx: mut Ref<sql.Tx>) -> Result<(), error> {
   Ok(())
 }
 
-fn create_history_schema(
-  tx: mut Ref<sql.Tx>,
-  table: string,
-) -> Result<(), error> {
+fn create_history_schema(tx: mut Ref<sql.Tx>) -> Result<(), error> {
   // history cursors must remain exclusive even when pruning deletes the highest id.
   let _ = tx.Exec(
-    f"CREATE TABLE {table} (
+    "CREATE TABLE check_results (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       check_name TEXT NOT NULL,
       source TEXT NOT NULL CHECK(length(source) > 0),
@@ -568,10 +491,6 @@ fn create_history_schema(
       current_registration INTEGER NOT NULL DEFAULT 0
     )",
   )?
-  Ok(())
-}
-
-fn create_history_indexes(tx: mut Ref<sql.Tx>) -> Result<(), error> {
   let _ = tx.Exec(
     "CREATE INDEX check_results_history ON check_results(check_name, id DESC)",
   )?
@@ -582,48 +501,5 @@ fn create_history_indexes(tx: mut Ref<sql.Tx>) -> Result<(), error> {
     "CREATE INDEX reported_observations ON check_results(check_name,checked_at_ms)
      WHERE result IS NOT NULL",
   )?
-  Ok(())
-}
-
-fn rebuild_history(tx: mut Ref<sql.Tx>, version: int) -> Result<(), error> {
-  create_history_schema(tx, "check_results_v13")?
-  // older rows have no reliable registration boundary after a clock step.
-  let registration = if version >= 11 { "current_registration" } else { "0" }
-  let columns = if version < 3 {
-    "'server', checked_at_ms, duration_ms,
-     CASE WHEN outcome = 'up' THEN 'up' ELSE 'down' END,
-     NULL,
-     CASE outcome
-       WHEN 'up' THEN NULL
-       WHEN 'down' THEN 'unexpected_response'
-       WHEN 'timeout' THEN 'timeout'
-       ELSE 'error'
-     END,
-     NULLIF(status_code, 0), NULL, NULL"
-  } else {
-    let result = if version < 6 { "NULL" } else { "result" }
-    f"source, checked_at_ms, duration_ms, outcome, {result}, reason,
-      status_code, tls_expires_at_ms, detail"
-  }
-  if let Err(err) = tx.Exec(
-    f"INSERT INTO check_results_v13 (
-       id, check_name, source, checked_at_ms, duration_ms, outcome,
-       result, reason, status_code, tls_expires_at_ms, detail, current_registration
-     ) SELECT id, check_name, {columns}, {registration} FROM check_results",
-  ) {
-    // only scan the old history for missing reasons if the copy failed.
-    if version >= 3 {
-      let mut id: int64 = 0
-      let query = "SELECT id FROM check_results WHERE outcome = 'down' AND reason IS NULL ORDER BY id LIMIT 1"
-      if tx.QueryRow(query).Scan(&id).is_ok() {
-        return Err(err).wrap_err(
-          f"check_results id {id} has a down outcome without a reason",
-        )
-      }
-    }
-    return Err(err)
-  }
-  let _ = tx.Exec("DROP TABLE check_results")?
-  let _ = tx.Exec("ALTER TABLE check_results_v13 RENAME TO check_results")?
   Ok(())
 }
