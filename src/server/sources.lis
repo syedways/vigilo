@@ -286,7 +286,7 @@ fn job_duration(report: agent.Report) -> Option<string> {
 const SOURCES_CONTENT = "{{define \"content\"}}
 <div data-vigilo-sources>
 {{$small := le (len .Sources) 4}}
-{{if not $small}}<div class='source-head' aria-hidden='true'><span>Source</span><span>Checks</span><span>Needs attention</span><span>Last delivery across checks</span></div>{{end}}
+{{if not $small}}<div class='source-head' aria-hidden='true'><span>Source</span><span>Checks</span><span>Needs attention</span><span>Last delivery</span></div>{{end}}
 {{range .Sources}}
 <section data-source='{{.Id}}'>
 {{if .Checks}}
@@ -295,11 +295,11 @@ const SOURCES_CONTENT = "{{define \"content\"}}
   <h2 id='reports-for-{{.Id}}' data-owner='source:{{.Id}}'>{{.Id}}</h2>
   <span class='source-count'>{{len .Checks}}<span class='source-context'> check{{if ne (len .Checks) 1}}s{{end}}</span></span>
   <span class='warnings'>
-    {{- if .Failures}}<span data-tone='bad'>{{.Failures}} failure{{if ne .Failures 1}}s{{end}}</span>{{end}}
-    {{- if .Missing}}<span data-tone='warn'>{{.Missing}} missing report{{if ne .Missing 1}}s{{end}}</span>{{end}}
+    {{- if .Failures}}<span data-tone='bad'>{{.Failures}} failed</span>{{end}}
+    {{- if .Missing}}<span data-tone='warn'>{{.Missing}} missing</span>{{end}}
     {{- if .Stale}}<span data-tone='warn'>{{.Stale}} success{{if ne .Stale 1}}es{{end}} overdue</span>{{end -}}
   </span>
-  <span data-owner='delivery:{{.Id}}'><span class='source-context'>Last delivery across checks · </span>{{if .Received}}{{template \"stamp\" .Received}}{{else}}Never seen{{end}}</span>
+  <span data-owner='delivery:{{.Id}}'><span class='source-context'>Last delivery · </span>{{if .Received}}{{template \"stamp\" .Received}}{{else}}Never seen{{end}}</span>
 </summary>
 <div class='table-scroll' tabindex='0' data-focus='source:{{.Id}}'>
 <table aria-labelledby='reports-for-{{.Id}}'>
@@ -312,16 +312,16 @@ const SOURCES_CONTENT = "{{define \"content\"}}
       {{- if .Stale}}<span data-tone='warn'>Success overdue</span>{{end -}}
     </div>{{end -}}
   </th>
-  <td>{{.Outcome}}</td><td>{{.Run}}</td><td>{{.Evidence}}</td>
-  <td>{{if .Observed}}{{template \"stamp\" .Observed}}{{else}}None{{end}}</td>
-  <td>{{if .Received}}{{template \"stamp\" .Received}}{{else}}None{{end}}</td>
-  <td>{{if .Success}}{{template \"stamp\" .Success}}{{else}}None{{end}}</td>
-  <td>{{if .ReportDue}}{{template \"stamp\" .ReportDue}}{{else}}Not set{{end}}</td>
-  <td>{{if .SuccessDue}}{{template \"stamp\" .SuccessDue}}{{else}}Not set{{end}}</td>
+  <td>{{.Outcome}}</td><td data-field='Latest run'>{{if .Run}}{{.Run}}{{else}}&mdash;{{end}}</td><td data-field='Evidence'>{{if .Evidence}}{{.Evidence}}{{else}}&mdash;{{end}}</td>
+  <td data-field='Observed'>{{if .Observed}}{{template \"stamp\" .Observed}}{{else}}&mdash;{{end}}</td>
+  <td data-field='Received'>{{if .Received}}{{template \"stamp\" .Received}}{{else}}&mdash;{{end}}</td>
+  <td data-field='Last success'>{{if .Success}}{{template \"stamp\" .Success}}{{else}}&mdash;{{end}}</td>
+  <td data-field='Report due'{{if .Missing}} data-overdue{{end}}>{{if .ReportDue}}{{template \"stamp\" .ReportDue}}{{else}}Not set{{end}}</td>
+  <td data-field='Success due'{{if .Stale}} data-overdue{{end}}>{{if .SuccessDue}}{{template \"stamp\" .SuccessDue}}{{else}}Not set{{end}}</td>
 </tr>
 {{end}}</tbody></table></div>
 </details>
-{{else}}<h2 data-owner='source:{{.Id}}'>{{.Id}}</h2><p>No expected checks.</p>{{end}}
+{{else}}<h2 data-owner='source:{{.Id}}'>{{.Id}}</h2><p>No expected checks</p>{{end}}
 </section>
 {{else}}<p>No sources configured.</p>{{end}}
 </div>
@@ -372,7 +372,15 @@ fn job_row(check: ExpectedCheck) -> JobRow {
   if let Some(result) = check.latest {
     row.run = result.run_id
     let (outcome, _) = result.data.status()
-    row.outcome = outcome
+    row.outcome = match outcome {
+      "failure" => "Failure",
+      "success" => "Success",
+      "skipped" => "Skipped",
+      "healthy" => "Healthy",
+      "unhealthy" => "Unhealthy",
+      "unavailable" => "Unavailable",
+      _ => outcome,
+    }
     row.observed = format_utc_timestamp(result.observed_at_ms)
     row.evidence = strings.ReplaceAll(result.data.evidence(), " · ", " ")
     if let Some(duration) = job_duration(result) {
@@ -401,8 +409,8 @@ fn job_row(check: ExpectedCheck) -> JobRow {
 }
 
 fn failed_job(row: JobRow) -> bool {
-  row.outcome == "failure" || row.outcome == "unhealthy" ||
-  row.outcome == "unavailable"
+  row.outcome == "Failure" || row.outcome == "Unhealthy" ||
+  row.outcome == "Unavailable"
 }
 
 fn report_priority(failing: bool, overdue: bool) -> int {

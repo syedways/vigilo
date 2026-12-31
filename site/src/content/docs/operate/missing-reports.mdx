@@ -12,7 +12,7 @@ throughout. Avoid starting the backup again until you know what happened.
 
 ## Check the deadlines
 
-In **Reporting**, open **Source reports**. Choose **All checks** and search
+In **Reporting**, open **Source reports**. Choose **All** and search
 for `nas`. Expand `backup` and compare **Report due** and **Success due**
 with the current time.
 
@@ -23,7 +23,7 @@ with the current time.
 | Both warnings | Restore reporting, then verify a fresh successful run. |
 | **No current result** | Check the source ID, check ID and first scheduled run. Deadlines start at registration. |
 
-A recent **Last delivery across checks** can come from another check on
+The last delivery beside the source can come from another check on
 `nas`. Look at **Received** on the backup row. If it's recent but
 **Observed** is old, a queued run may have just arrived. Note **Latest run**
 and **Observed** before opening the logs.

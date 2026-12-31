@@ -162,7 +162,8 @@ async function expectLine(label: Locator, text: string) {
     const range = document.createRange();
     range.selectNodeContents(element);
     const box = range.getBoundingClientRect();
-    const cell = element.closest("th, td")!.getBoundingClientRect();
+    const parent = element.closest("th, td")!;
+    const cell = (getComputedStyle(parent).display === "contents" ? parent.closest("tr")! : parent).getBoundingClientRect();
     const visible = box.width > 0 && box.left >= cell.left - 1 && box.right <= Math.min(cell.right + 1, innerWidth);
     return { lines: range.getClientRects().length, visible, clipped: element.scrollWidth > element.clientWidth + 1 };
   });
@@ -350,10 +351,15 @@ describe("Embedded dashboard in Chromium", () => {
     expect(await page.locator("html").getAttribute("data-theme")).toBe("dark");
     for (const width of [320, 390, 670, 735, 1078, 1440]) {
       await page.setViewportSize({ width, height: 844 });
-      await expectLine(page.locator(media + " .pill"), "unavailable");
+      await expectLine(page.locator(media + " .pill"), "Unavailable");
+      const filterRows = await page.locator(".filter-group button").evaluateAll(items =>
+        new Set(items.map(item => item.getBoundingClientRect().top)).size);
+      expect(filterRows).toBe(1);
       const backup = page.locator('[data-check-id="nightly-backup"]');
       await expectLine(backup.locator("th a"), "nightly-backup");
       expect(await backup.locator('[data-tone="warn"]').isVisible()).toBe(true);
+      expect(await backup.locator(".pill").evaluate(item => getComputedStyle(item, "::before").display)).not.toBe("none");
+      expect(await page.locator(".table-scroll").evaluate(table => table.scrollWidth <= table.clientWidth)).toBe(true);
       expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
     }
   }, timeout);
@@ -397,37 +403,63 @@ describe("Embedded dashboard in Chromium", () => {
         await selectBeforeLoad(page, "/agents?q=nas", "**/api/v1/agents", machine.locator("th"), "as");
         expect(await page.title()).toBe("Agent check-ins (Vigilo)");
         await expectLine(machine.locator(".pill"), "Online");
-        await expectLine(machine.locator('[data-label="Offline after"]'), "2m30s");
+        await machine.getByRole("button", { name: "Details for nas" }).tap();
+        await expectLine(machine.locator(".mobile-window + dd"), "2m30s");
+        const clear = page.getByRole("button", { name: "Clear filters" });
+        expect(await clear.isVisible()).toBe(false);
+        await page.setViewportSize({ width: 375, height: 844 });
+        await page.locator('[data-focus="online"]').tap();
+        expect(await clear.evaluate(element => element.getBoundingClientRect().height)).toBeLessThan(50);
+        await clear.tap();
+        const name = page.getByRole("searchbox");
+        expect(await name.inputValue()).toBe("");
+        await name.fill("nas");
         const reporting = page.getByRole("navigation", { name: "Reporting" });
         await reporting.getByRole("link", { name: "Source reports" }).tap();
+        const search = page.getByRole("searchbox");
+        await search.fill("nas");
+        expect(await clear.isVisible()).toBe(false);
+        expect(await page.locator(".page-title").innerText()).toContain("1 of 21 sources");
+        await search.fill("");
         const summary = page.locator("main summary").first();
         expect(await summary.locator("h2").innerText()).toBe("nas");
         expect(await summary.locator(".warnings > span").allTextContents()).toEqual([
-          "1 failure", "1 missing report", "1 success overdue",
+          "1 failed", "1 missing", "1 success overdue",
         ]);
         const row = page.locator('[data-source="nas"] [data-check-id="backup"]');
         expect(await row.isVisible()).toBe(false);
         await summary.tap();
-        await expectLine(row.locator(".pill"), "failure");
+        await expectLine(row.locator(".pill"), "Failure");
         expect(await page.title()).toBe("Source reports (Vigilo)");
         await expectLine(row.getByText("Missing report"), "Missing report");
         await expectLine(row.getByText("Success overdue"), "Success overdue");
         const received = row.locator('[data-label="Received"] time');
         expect(await received.isVisible()).toBe(true);
         expect(await received.evaluate((stamp: HTMLTimeElement) => Date.parse(stamp.dateTime))).toBeGreaterThanOrEqual(now);
+        const summaryRow = row.locator("tr").first();
+        const columns = () => summaryRow.locator(":scope > *").evaluateAll(cells =>
+          cells.map(cell => [cell.getBoundingClientRect().left, cell.getBoundingClientRect().width]));
+        const before = await columns();
         await row.getByRole("button", { name: "Details for backup" }).tap();
+        expect(await columns()).toEqual(before);
+        expect(await received.isVisible()).toBe(true);
         for (const [label, hours] of [["Observed", 3], ["Last success", 29], ["Report due", 1], ["Success due", 5]] as const) {
-          const time = row.locator('[data-label="' + label + '"] time');
+          const time = row.locator('[data-field="' + label + '"] time');
           expect(await time.getAttribute("datetime")).toBe(new Date(now - hours * hour).toISOString());
-          expect(await time.innerText()).toContain("GMT");
+          expect(await time.getAttribute("title")).toMatch(/GMT|UTC/);
+          expect(await time.evaluate(stamp => stamp.getClientRects().length)).toBe(1);
         }
+        await page.setViewportSize({ width: 1366, height: 844 });
+        await expectLine(row.locator('[data-label="Report due"] time[data-overdue]'), "1h overdue");
+        await expectLine(row.locator('[data-label="Success due"] time[data-overdue]'), "5h overdue");
+        await page.setViewportSize({ width: 390, height: 844 });
         // Recovery moves nas behind twenty other sources. Keep the open row in view.
         const link = row.getByRole("link", { name: "backup" });
         await link.focus();
         await link.evaluate(element => element.scrollIntoView({ block: "center" }));
         await submit(address, source, [{ ...job, run_id: "recovered", observed_at_ms: Date.now(), outcome: "success" }]);
         await page.getByRole("button", { name: "Refresh" }).dispatchEvent("click");
-        await row.getByText("success", { exact: true }).waitFor();
+        await row.getByText("Success", { exact: true }).waitFor();
         expect(await page.locator("main summary h2").last().innerText()).toBe("nas");
         expect(await link.evaluate(focused)).toBe(true);
         expect(await link.evaluate(element => {
@@ -475,7 +507,7 @@ describe("Embedded dashboard in Chromium", () => {
     await recover();
     // Trigger a real refresh without moving keyboard focus to its button.
     await page.getByRole("button", { name: "Refresh" }).dispatchEvent("click");
-    await row.getByText("healthy", { exact: true }).waitFor();
+    await row.getByText("Healthy", { exact: true }).waitFor();
     expect(await toggle.evaluate(focused)).toBe(true);
     expect(await toggle.getAttribute("aria-expanded")).toBe("true");
     await toggle.press("Enter");

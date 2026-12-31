@@ -52,7 +52,7 @@
   rotate: 225deg;
   margin-block: 0.24rem 0;
 }
-.records tr:has(.row-toggle[aria-expanded="true"]) {
+.records tr:has(.in-row[aria-expanded="true"]) {
   grid-template-columns: repeat(auto-fit, minmax(min(12.5rem, 100%), 1fr));
   @apply items-start bg-subtle py-2 @max-md:grid-cols-2;
   & > [data-label] {

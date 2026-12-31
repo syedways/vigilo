@@ -20,8 +20,8 @@ All times in this example use the same time zone.
 | Monday 12:00, backup failed | Monday 20:00 | Tuesday 06:00 |
 | Monday 18:00, backup skipped | Tuesday 02:00 | Tuesday 06:00 |
 
-If no more runs arrive, **Missing reports** includes the check at 02:00 on
-Tuesday. At 06:00 it also appears under **Success overdue**. If failures
+If no more runs arrive, **Missing** includes the check at 02:00 on
+Tuesday. At 06:00 it also appears under **Overdue**. If failures
 keep arriving every six hours, only the success deadline expires.
 A failure can also [open an incident](/concepts/incidents/) before either
 deadline passes.
@@ -32,7 +32,7 @@ Before the first observation, the server counts from registration. That
 lets it detect a timer that never started. Afterward it uses observation
 times for the check and keeps a separate time for its last success.
 
-**Last delivery across checks** can advance when another check on `nas`
+The last delivery beside `nas` can advance when another check on it
 reports. On the backup row, **Received** records the latest new delivery
 for that check. **Observed** shows when the current run finished. If a
 queue delivers an older run today, **Received** can advance while

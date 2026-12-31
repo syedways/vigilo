@@ -941,10 +941,10 @@ export function configuredGroups(checks: readonly CheckInfo[]) {
 
 export function filterAgents(agents: readonly AgentInfo[], query: string, filter: AgentFilter): AgentInfo[] {
   const needle = query.trim().toLowerCase();
-  return agents.filter((agent) => {
-    if (needle && !agent.name.toLowerCase().includes(needle)) return false;
-    return filter === "all" || agentStatus(agent) === filter;
-  });
+  const rank = (agent: AgentInfo) => (agent.name === needle ? -1 : AGENT_STATUS[agentStatus(agent)].rank);
+  return agents
+    .filter((agent) => agent.name.includes(needle) && (filter === "all" || agentStatus(agent) === filter))
+    .sort((a, b) => rank(a) - rank(b));
 }
 
 export function jobDuration(report?: Report | null): string | null {

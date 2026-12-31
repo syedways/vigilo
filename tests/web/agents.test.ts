@@ -26,16 +26,16 @@ describe("Agents dashboard", () => {
     const live = ui.start(async () => agentList([agent], Date.now()));
     await live.refresh();
     const stamp = ui.get("tbody time");
-    expect(stamp.textContent).toBe("59 seconds ago");
+    expect(stamp.textContent).toBe("59s ago");
     const selection = ui.selectText(stamp, 0, 2);
     expect(selection.toString()).toBe("59");
     setSystemTime(61_000);
     await live.refresh();
     expect(selection.toString()).toBe("59");
-    expect(stamp.textContent).toBe("59 seconds ago");
+    expect(stamp.textContent).toBe("59s ago");
     selection.removeAllRanges();
     ui.setVisibility("visible");
-    expect(stamp.textContent).toBe("1 minute ago");
+    expect(stamp.textContent).toBe("1m ago");
   });
 
   it("keeps a selected name on reorder but drops a changed contact observation", async () => {
@@ -89,7 +89,7 @@ describe("Agents dashboard", () => {
     host19.online = true;
     agents[10] = { name: "host-20", online: false, offline_after_ms: 2000, last_contact_ms: null };
     await live.refresh();
-    expect(toggle.closest("tr")!.hidden).toBe(true);
+    expect(toggle.closest("tbody")!.hidden).toBe(true);
     expect(document.activeElement).toBe(ui.main.querySelector(".show-more"));
     const first = ui.get('[data-agent-name="host-10"]');
     ui.get(".row-toggle", first).focus();
@@ -117,8 +117,26 @@ describe("Agents dashboard", () => {
     expect(ui.get("[data-agent-name]").dataset.agentName).toBe("web");
     expect(ui.get(".show-more").textContent).toContain("23 more");
     ui.get('button[data-focus="offline"]').click();
-    expect(ui.main.querySelectorAll("tbody tr")).toHaveLength(1);
+    expect(ui.main.querySelectorAll("[data-agent-name]")).toHaveLength(1);
     expect(ui.get("tbody time").getAttribute("datetime")).toBe(new Date(1000).toISOString());
+  });
+
+  it("keeps an exact machine link visible among similar names while respecting status", async () => {
+    using ui = createDomHarness("agents");
+    const nas = { name: "nas", online: true, offline_after_ms: 90_000, last_contact_ms: 1 };
+    const others = Array.from({ length: 12 }, (_, i) => ({
+      ...nas, name: "nas-" + (i + 10), online: false, last_contact_ms: null,
+    }));
+    const live = ui.start(async () => agentList([nas, ...others]));
+    await live.refresh();
+    const machine = () => ui.main.querySelector<HTMLElement>('[data-agent-name="nas"]');
+    expect(machine()!.hidden).toBe(true);
+    ui.triggerPopState("/agents?q=NAS");
+    expect(ui.get("[data-agent-name]")).toBe(machine()!);
+    expect(machine()!.hidden).toBe(false);
+    expect(ui.get(".toolbar > button").hidden).toBe(true);
+    ui.triggerPopState("/agents?q=NAS&status=never_seen");
+    expect(machine()).toBeNull();
   });
 
   it("restores shared agent filters and searches beyond the first ten rows", async () => {
@@ -131,14 +149,14 @@ describe("Agents dashboard", () => {
     const search = ui.get<HTMLInputElement>("#agent-search");
     expect(search.value).toBe("host");
     expect(ui.main.querySelector("[aria-pressed=true]")?.textContent).toBe("Online 11");
-    expect(ui.main.querySelectorAll("tbody tr:not([hidden])")).toHaveLength(10);
+    expect(ui.main.querySelectorAll("[data-agent-name]:not([hidden])")).toHaveLength(10);
     expect(ui.main.querySelector('[data-agent-name="host-10"]')).toBeNull();
     const more = ui.get<HTMLButtonElement>(".show-more");
     more.focus();
     more.click();
     await live.refresh();
     expect(document.activeElement?.textContent).toBe("Show less");
-    expect(ui.main.querySelectorAll("tbody tr:not([hidden])")).toHaveLength(11);
+    expect(ui.main.querySelectorAll("[data-agent-name]:not([hidden])")).toHaveLength(11);
     search.focus();
     search.value = "host-21";
     search.dispatchEvent(new Event("input"));
@@ -148,19 +166,23 @@ describe("Agents dashboard", () => {
     expect(ui.main.querySelector(".show-more")).toBeNull();
     expect(window.location.search).toBe("?q=host-21&status=online");
     ui.triggerPopState("/agents");
-    expect(ui.main.querySelectorAll("tbody tr")).toHaveLength(12);
+    expect(ui.main.querySelectorAll("[data-agent-name]")).toHaveLength(12);
     ui.triggerPopState("/agents?q=host-21&status=online#main-content");
     expect(ui.get<HTMLInputElement>("#agent-search").value).toBe("host-21");
     expect(ui.main.querySelector("[aria-pressed=true]")?.textContent).toBe("Online 11");
     ui.get('button[data-focus="offline"]').click();
-    expect(ui.main.querySelector("tbody tr")).toBeNull();
+    expect(ui.main.querySelector("[data-agent-name]")).toBeNull();
     expect(ui.main.textContent).toContain("No agents match the active filter.");
     ui.get('button[data-focus="all"]').click();
-    expect(ui.main.querySelectorAll("tbody tr")).toHaveLength(1);
-    ui.get<HTMLButtonElement>(".toolbar > button").click();
+    expect(ui.main.querySelectorAll("[data-agent-name]")).toHaveLength(1);
+    expect(ui.get(".toolbar > button").hidden).toBe(true);
+    ui.get('button[data-focus="online"]').click();
+    const clear = ui.get<HTMLButtonElement>(".toolbar > button");
+    expect(clear.hidden).toBe(false);
+    clear.click();
     expect(window.location.search).toBe("");
     expect(window.location.hash).toBe("#main-content");
-    expect(ui.main.querySelectorAll("tbody tr")).toHaveLength(12);
+    expect(ui.main.querySelectorAll("[data-agent-name]")).toHaveLength(12);
     expect(document.activeElement).toBe(ui.get("#agent-search"));
   });
 
@@ -178,12 +200,12 @@ describe("Agents dashboard", () => {
       return denied ? forbidden() : agentList(agents);
     });
     await live.refresh();
-    expect(ui.main.querySelectorAll("tbody tr")).toHaveLength(2);
-    const row = () => ui.get('[data-agent-name="storage"]');
+    expect(ui.main.querySelectorAll("[data-agent-name]")).toHaveLength(2);
+    const row = () => ui.get('[data-agent-name="storage"] .row-toggle');
     const search = ui.get<HTMLInputElement>("#agent-search");
     search.value = "sto";
     search.dispatchEvent(new Event("input"));
-    expect(ui.main.querySelectorAll("tbody tr")).toHaveLength(1);
+    expect(ui.main.querySelectorAll("[data-agent-name]")).toHaveLength(1);
     row().focus();
     await live.refresh();
     expect(document.activeElement).toBe(row());

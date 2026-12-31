@@ -40,6 +40,7 @@ interface InventoryRefresh {
 
 interface LiveView {
   popstate?(): void;
+  relativeLabel?(ms: number, now: number, stamp: HTMLElement): string;
   update(
     load: Load,
     signal: AbortSignal,
@@ -121,10 +122,10 @@ export function startLive(doc: Document, fetchFn: FetchPage, view: LiveView) {
       (eff === "stale" || eff === "disconnected") && lastOkMs !== undefined
         ? `${baseBanner} Last updated ${relativeTime(0, ageMs)} (${shortTime(lastOkMs)}).`
         : baseBanner;
-    for (const node of doc.querySelectorAll<HTMLElement>("time[data-relative]:not([data-exact])")) {
+    for (const node of doc.querySelectorAll<HTMLElement>("time[data-relative]")) {
       // Replacing even part of a selected text node collapses the browser's range.
       if (range?.intersectsNode(node)) continue;
-      const label = relativeTime(Number(node.dataset.relative), nowMs);
+      const label = (view.relativeLabel ?? relativeTime)(Number(node.dataset.relative), nowMs, node);
       if (node.firstChild && node.textContent !== label) node.firstChild.nodeValue = label;
     }
     pillEl.textContent = label;

@@ -84,36 +84,39 @@ it keeps the sort order and the selected resource.
 ## Inspect check-ins and reports
 
 Open **Reporting** and choose **Agent check-ins** to filter machines by
-status. Offline machines come first, then machines that have never checked
-in, then online machines. The counts cover all agents, even when you search
-by name. **Agents online** on **Overview** takes you straight to this list.
+status. Offline machines come first, followed by those that have never
+checked in, then online machines. Expand a row for the exact contact time.
+On a phone, the row also reveals **Offline after**. **Agents online** on
+**Overview** takes you straight to this list.
 
-Choose **Source reports** to search by source or check ID. Matching ignores
-case. Sources with failures come first, followed by those with overdue
-checks. Open a source to see its checks in the same order. When four or
-fewer sources match, their checks open automatically.
+Choose **Source reports** to search by source or check ID. Sources with
+failures come first, followed by those with overdue checks. Open a source
+to see its checks in the same order. When four or fewer sources match,
+their checks open automatically.
 
-The filter counts cover every source, even during a search. **All checks**
-includes checks still waiting for their first report. Counts can overlap.
+Both searches ignore case and put exact matches first. The count beside
+**Reporting** shows how many sources or agents match. The filters on each
+tab count the whole list, even during a search. In **Source reports** the
+filters count checks. **All** includes checks waiting for a first report.
 A backup that failed yesterday and hasn't run since can appear under all
-three filters.
+three of these filters.
 
-- **Failures** includes a failed job, an unhealthy local target or a
-  collector that couldn't get a result (`unavailable`).
-- **Missing reports** shows checks that reached **Report due**.
-- **Success overdue** shows checks that reached **Success due**.
+- **Failed** includes a failed job, an unhealthy local target or a
+  collector that couldn't get a result (**Unavailable**).
+- **Missing** shows checks that reached **Report due**.
+- **Overdue** shows checks that reached **Success due**.
 
-**Last delivery across checks** can advance when any check on the source
-reports. **Received** is the last time the server accepted a new run for
-this check. A delayed run can arrive after a newer observation. Expand
-the row to compare exact times and read **Latest run** and **Evidence**.
-**None** means there's no recorded time. **Not set** means the check
-has no deadline of that kind.
+The time beside a source shows its last delivery. Any check on the
+source can advance it. **Received** is the last time the server accepted
+a new run for this check. A delayed run can arrive after a newer
+observation. Expand the row to compare exact times and read **Latest run**
+and **Evidence**. A dash means there's no recorded value. **Not set**
+means the check has no deadline of that kind.
 
 Select a check ID for its history. Long lists show ten agents or ten
-checks per source at first. Search and filters include the rest. Choose
-**Clear filters** to see every source, including those without expected
-checks.
+checks per source at first. Search and filters include the rest. Clear
+the search box to remove a name. When a status filter is active, choose
+**Clear filters** to reset both controls and see every registration.
 
 ## Read a check’s history
 

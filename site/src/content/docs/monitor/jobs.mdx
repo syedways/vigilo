@@ -133,7 +133,7 @@ a minute.
 
 <Render file="source-sign-in" />
 
-In **Reporting**, open **Source reports**. Choose **All checks** and
+In **Reporting**, open **Source reports**. Choose **All** and
 expand `backup` under `nas`.
 Registration starts both deadlines. Expect **No current result** until
 the first completion. Wait for the next scheduled run. The steps below
@@ -146,7 +146,7 @@ systemctl show backup.service -p Result -p InvocationID
 
 Compare the outcome, finish time and invocation ID, if retained, with
 **Outcome**, **Observed** and **Latest run**. A successful backup should
-show `success` and advance **Last success**. For `failure`, check
+show **Success** and advance **Last success**. For **Failure**, check
 **Evidence** for the systemd result and exit status, then inspect the
 backup's own journal. Confirm that the next successful run recovers
 the incident.

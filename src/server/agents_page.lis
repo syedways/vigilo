@@ -9,7 +9,7 @@ const AGENTS_CONTENT = "{{define \"content\"}}
 <table>
   <thead><tr><th scope='col'>Agent</th><th scope='col'>Status</th><th scope='col'>Last contact</th><th scope='col'>Offline after</th></tr></thead>
   <tbody>{{range .Agents}}
-    <tr data-owner='agent:{{.Name}}'{{if .Contact}} data-version='{{.Contact}}'{{end}}><th scope='row'>{{.Name}}</th><td>{{.Status}}</td><td>{{template \"stamp\" .Contact}}</td><td>{{.OfflineAfter}}</td></tr>
+    <tr data-owner='agent:{{.Name}}'{{if .Contact}} data-version='{{.Contact}}'{{end}}><th scope='row'>{{.Name}}</th><td>{{.Status}}</td><td data-field='Last contact'>{{template \"stamp\" .Contact}}</td><td>{{.OfflineAfter}}</td></tr>
   {{end}}</tbody>
 </table>
 </div>

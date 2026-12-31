@@ -28,7 +28,7 @@ await mkdir(targetDir, { recursive: true });
 // the development watcher checks the emitted bytes against the files on disk.
 export const builtAssets = new Map<string, string>();
 
-// The two reporting views share live controls. Only the agent list needs Preact.
+// Reporting shares its tables, controls and clock independently of the check inventory.
 const runtime: Bun.BunPlugin = {
   name: "shared-runtime",
   setup(build) {
@@ -39,7 +39,7 @@ const runtime: Bun.BunPlugin = {
 const renderer: Bun.BunPlugin = {
   name: "shared-renderer",
   setup(build) {
-    build.onResolve({ filter: /^\.\/(dom|live|renderer)$/ }, () => ({ path: "./renderer.js", external: true }));
+    build.onResolve({ filter: /^\.\/renderer$/ }, () => ({ path: "./renderer.js", external: true }));
   },
 };
 

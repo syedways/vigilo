@@ -1,5 +1,6 @@
 // @vitest-environment happy-dom
 import { describe, expect, it } from "bun:test";
+import { relativeLabel, reportTime } from "../../web/tables";
 import { isSources } from "../../web/source";
 import { dateFormats, localTime, relativeTime, shortTime } from "../../web/time";
 import { createDomHarness, jsonResponse, nextTurn } from "./fixtures";
@@ -126,7 +127,7 @@ describe("Live Sources", () => {
     expect(isSources({ sources })).toBe(true);
     await live.refresh();
     expect(ui.live.dataset.state).toBe("disconnected");
-    expect(ui.main.textContent).toContain("No expected checks.");
+    expect(ui.main.textContent).toContain("No expected checks");
 
     sources = [{ ...nas, checks: [archive, backup] }];
     await live.refresh();
@@ -146,13 +147,35 @@ describe("Live Sources", () => {
     await nextTurn();
     ui.setVisibility("hidden");
     await held;
-    expect(ui.main.textContent).toContain("No expected checks.");
+    expect(ui.main.textContent).toContain("No expected checks");
 
     sources = [nas];
     ui.setVisibility("visible");
     await nextTurn();
     expect(ui.live.dataset.state).toBe("live");
     expect(ui.main.textContent).toContain("copy exit 23");
+  });
+
+  it("opens exact source and check links even when other matches have higher priority", async () => {
+    using ui = createDomHarness("sources");
+    const others = Array.from({ length: 12 }, (_, i) => ({
+      id: "nas-" + (i + 10), last_report_at_ms: null,
+      checks: [{ ...quiet, id: "backup-" + (i + 10), missing: true, report_due_at_ms: 2000 }],
+    }));
+    const live = ui.start(async () => jsonResponse({
+      sources: [{ ...nas, last_report_at_ms: null, checks: [quiet] }, ...others],
+    }));
+    await live.refresh();
+    expect(ui.get("summary h2").textContent).toBe("nas-10");
+    for (const query of ["NAS", "backup"]) {
+      ui.triggerPopState("/sources?q=" + query);
+      expect(ui.get("summary h2").textContent).toBe("nas");
+      expect(ui.main.querySelectorAll("details[open]")).toHaveLength(1);
+      expect(ui.get("details[open] a").textContent).toBe("backup");
+      expect(ui.get(".toolbar > button").hidden).toBe(true);
+    }
+    ui.triggerPopState("/sources?q=nas&status=missing");
+    expect(ui.main.querySelector('[data-source="nas"]')).toBeNull();
   });
 
   it("brings a new failure or deadline breach into the source summary", async () => {
@@ -165,7 +188,7 @@ describe("Live Sources", () => {
     const row = () => ui.get('[data-check-id="backup"]');
     expect(row().hidden).toBe(true);
     for (const [change, evidence] of [
-      [{ latest }, "failure"],
+      [{ latest }, "Failure"],
       [{ missing: true, report_due_at_ms: 2000 }, "Missing report"],
       [{ stale: true, success_due_at_ms: 3000 }, "Success overdue"],
     ] as const) {
@@ -177,11 +200,11 @@ describe("Live Sources", () => {
     }
     last = { ...backup, latest: { ...latest, outcome: "success", stage: undefined, exit_status: undefined }, last_success_at_ms: 1000 };
     await live.refresh();
-    expect(row().querySelector("td")?.textContent).toBe("success");
+    expect(row().querySelector("td")?.textContent).toBe("Success");
     expect(row().querySelector("th")?.textContent).toContain("Missing report");
     expect(row().querySelector("th")?.textContent).toContain("Success overdue");
-    expect(row().querySelectorAll("td:nth-last-child(-n+2) time")).toHaveLength(2);
-    expect(ui.get("td:last-child time", row()).title).toBe(localTime(3000));
+    expect(row().querySelectorAll("td[data-label$=' due'] time")).toHaveLength(2);
+    expect(ui.get('[data-label="Success due"] time', row()).title).toBe(localTime(3000));
     const link = ui.get("a", row());
     link.focus();
     await live.refresh();
@@ -236,8 +259,10 @@ describe("Live Sources", () => {
     expect(ui.main.querySelectorAll("details[open]")).toHaveLength(0);
     const group = ui.get<HTMLDetailsElement>('[data-source="nas"] details');
     const labels = group.querySelectorAll("summary .warnings > span");
-    expect([...labels].map(item => item.textContent)).toEqual(["1 failure", "1 missing report", "1 success overdue"]);
+    expect([...labels].map(item => item.textContent)).toEqual(["1 failed", "1 missing", "1 success overdue"]);
+    expect(group.querySelector("tbody")).toBeNull();
     group.open = true;
+    group.dispatchEvent(new Event("toggle"));
     const link = ui.get('[data-check-id="backup"] a');
     link.focus();
     sources = [...others, archive, nas];
@@ -265,7 +290,7 @@ describe("Live Sources", () => {
     const live = ui.start(async () => jsonResponse({ sources: [{ ...nas, checks: [{ ...backup, latest: current }] }] }));
     const selection = document.getSelection()!;
     await live.refresh();
-    for (const selector of ["a", "td:nth-child(4)"]) {
+    for (const selector of ["a", '[data-field="Evidence"]']) {
       selection.selectAllChildren(ui.get(selector));
       expect(selection.toString()).toBe(selector === "a" ? "backup" : "copy exit 23 duration 1m2.345s");
       current.run_id += "a";
@@ -304,16 +329,16 @@ describe("Live Sources", () => {
     const live = ui.start(async () => jsonResponse({ sources: [{ ...nas, checks }] }));
     await nextTurn();
     const waitingRow = ui.get('[data-check-id="wait"]');
-    expect(ui.get('[data-label="Received"]', waitingRow).textContent).toBe("None");
-    expect(ui.get('[data-label="Last success"]', waitingRow).textContent).toBe("None");
+    expect(ui.get('[data-label="Received"]', waitingRow).textContent).toBe("—");
+    expect(ui.get('[data-label="Last success"]', waitingRow).textContent).toBe("—");
     expect(ui.get('[data-label="Success due"]', waitingRow).textContent).toBe("Not set");
     const name = ui.get('[data-check-id="backup"] th');
     expect(name.textContent).toContain("Missing report");
     expect(name.textContent).toContain("Success overdue");
-    expect(ui.main.querySelector('[data-check-id="backup"] td')?.textContent).toBe("failure");
+    expect(ui.main.querySelector('[data-check-id="backup"] td')?.textContent).toBe("Failure");
     for (const [label, ids] of [
-      ["Failures 1", ["backup"]], ["Missing reports 2", ["backup", "wait"]],
-      ["Success overdue 2", ["backup", "skip"]], ["All checks 3", ["backup", "skip", "wait"]],
+      ["Failed 1", ["backup"]], ["Missing 2", ["backup", "wait"]],
+      ["Overdue 2", ["backup", "skip"]], ["All 3", ["backup", "skip", "wait"]],
     ] as const) {
       [...ui.main.querySelectorAll("button")].find(button => button.textContent === label)!.click();
       expect([...ui.main.querySelectorAll("a")].map(link => link.textContent)).toEqual([...ids]);
@@ -333,7 +358,7 @@ describe("Live Sources", () => {
     const live = ui.start(async () => { polls++; return response; });
     const click = (name: string) => [...document.querySelectorAll("button")].find(b => b.textContent === name)!.click();
     await nextTurn();
-    expect(ui.get("time").textContent).toBe(localTime(Date.parse(iso)));
+    expect(ui.get("time").textContent).toBe(reportTime(Date.parse(iso)));
     expect(ui.get("time").title).toBe(localTime(Date.parse(iso)));
     expect(ui.get("time").getAttribute("datetime")).toBe(iso);
     expect(ui.live.textContent).toContain("Disconnected");
@@ -345,13 +370,13 @@ describe("Live Sources", () => {
       await live.refresh();
       expect(ui.main.querySelectorAll("section[data-source]:not(:has(table))")).toHaveLength(1);
       const emptySource = ui.get('[data-source="unused"]');
-      expect(emptySource.textContent).toContain("No expected checks.");
+      expect(emptySource.textContent).toContain("No expected checks");
       expect(emptySource.textContent).not.toContain("Last delivery");
       const search = ui.get<HTMLInputElement>("input");
       search.value = "BaCK";
       search.dispatchEvent(new Event("input"));
       expect(ui.main.textContent).not.toContain("unused");
-      click("Failures 1");
+      click("Failed 1");
       const link = ui.get("a");
       link.focus();
       response = jsonResponse({ sources: [unused, nas] });
@@ -363,7 +388,7 @@ describe("Live Sources", () => {
       expect(ui.live.textContent).toContain("Live");
       expect(document.activeElement?.textContent).toBe("backup");
       expect(search.value).toBe("BaCK");
-      expect(ui.main.querySelector('[aria-pressed=true]')?.textContent).toBe("Failures 1");
+      expect(ui.main.querySelector('[aria-pressed=true]')?.textContent).toBe("Failed 1");
       click("Pause");
       response = jsonResponse({ sources: [unused] });
       click("Refresh");
@@ -385,6 +410,20 @@ describe("Live Sources", () => {
     expect(polls).toBe(count);
     expect(ui.main.textContent).toBe("");
   });
+});
+
+it("keeps report deadlines distinct from event ages and waits for server confirmation", () => {
+  const stamp = document.createElement("time");
+  const hour = 3_600_000;
+  expect(relativeLabel(hour, 2 * hour, stamp)).toBe("1h ago");
+  stamp.dataset.due = "";
+  expect(relativeLabel(hour, hour - 60_000, stamp)).toBe("in 1m");
+  expect(relativeLabel(hour, hour, stamp)).toBe("Due now");
+  expect(relativeLabel(hour, 2 * hour, stamp)).toBe("Due now");
+  stamp.dataset.overdue = "";
+  expect(relativeLabel(hour, hour, stamp)).toBe("Overdue");
+  expect(relativeLabel(hour, hour - 1, stamp)).toBe("Overdue");
+  expect(relativeLabel(hour, 2 * hour, stamp)).toBe("1h overdue");
 });
 
 it("keeps relative times directional at unit boundaries", () => {

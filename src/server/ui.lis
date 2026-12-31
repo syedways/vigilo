@@ -67,7 +67,7 @@ const PAGE = "{{- $sources := eq .Title \"Source reports\" -}}
   <div class='page-title wrap' data-page='{{$heading}}'>
     <div class='crumb' hidden><a>{{.Title}}</a> / Details</div>
     <h1>{{$heading}}</h1>
-    <p>{{if eq .Title \"Overview\"}}Server overview{{else if eq .Title \"Checks\"}}Network probes and reported checks{{else if eq .Title \"Incidents\"}}Incident history and actions{{else if $sources}}Delivery and success deadlines{{else if eq .Title \"Resources\"}}CPU, memory and storage usage{{else}}Last contact with each agent{{end}}</p>
+    <p>{{if eq .Title \"Overview\"}}Server overview{{else if eq .Title \"Checks\"}}Network probes and reported checks{{else if eq .Title \"Incidents\"}}Incident history and actions{{else if $sources}}{{len .Sources}} source{{if ne (len .Sources) 1}}s{{end}}{{else if eq .Title \"Resources\"}}CPU, memory and storage usage{{else}}{{len .Agents}} agent{{if ne (len .Agents) 1}}s{{end}}{{end}}</p>
     <nav aria-label='Reporting' class='flow'{{if not $reporting}} hidden{{end}}>
       <a href='/sources'{{if $sources}} aria-current='page'{{end}}>Source reports</a>
       <a href='/agents'{{if $agents}} aria-current='page'{{end}}>Agent check-ins</a>

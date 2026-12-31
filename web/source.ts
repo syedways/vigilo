@@ -119,7 +119,8 @@ function priority(failing: boolean, overdue: boolean) {
   return failing ? 0 : overdue ? 1 : 2;
 }
 
-function checkRank(check: ExpectedCheck) {
+function checkRank(check: ExpectedCheck, search: string) {
+  if (check.id === search) return -1;
   return priority(matches(check, "failures"), check.missing || check.stale);
 }
 
@@ -127,7 +128,7 @@ function sourceRows(source: Source, search: string, filter: SourceFilter) {
   const match = source.id.includes(search);
   const rows = source.checks.filter((check) => (match || check.id.includes(search)) && matches(check, filter));
   if (!rows.length && (source.checks.length || !match || filter !== "all")) return;
-  return rows.sort((a, b) => checkRank(a) - checkRank(b));
+  return rows.sort((a, b) => checkRank(a, search) - checkRank(b, search));
 }
 
 export function reportCounts(rows: ExpectedCheck[]) {
@@ -147,8 +148,10 @@ export function reportGroups(sources: Source[], query: string, filter: SourceFil
     const rows = sourceRows(source, search, filter);
     if (!rows) continue;
     const counts = reportCounts(rows);
-    const rank = priority(counts.failures > 0, counts.missing + counts.stale > 0);
-    groups.push({ source, rows, counts, rank });
+    // An inbound check or source link can also match dozens of similar names.
+    const exact = source.id === search || rows[0]?.id === search;
+    const rank = exact ? -1 : priority(counts.failures > 0, counts.missing + counts.stale > 0);
+    groups.push({ source, rows, counts, rank, exact });
   }
   return groups.sort((a, b) => a.rank - b.rank);
 }
