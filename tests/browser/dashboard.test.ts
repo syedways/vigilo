@@ -589,8 +589,9 @@ describe("Embedded dashboard in Chromium", () => {
     await incident.press("Enter");
     expect(await page.locator("#incident-detail:visible").evaluate(focused)).toBe(true);
     const timestamp = page.locator(".incident-facts time").first();
-    expect(await timestamp.getAttribute("title")).toContain("GMT");
-    expect(await page.locator("[data-vigilo-tz]").innerText()).toMatch(/^Times in \S+$/);
+    const zone = await page.locator("[data-vigilo-tz]").innerText();
+    expect(zone).toMatch(/^Times in \S+$/);
+    expect(await timestamp.getAttribute("title")).toContain(zone === "Times in UTC" ? " UTC" : "GMT");
     expect(await page.locator(".stamp, .freshness").count()).toBe(0);
     await page.goBack();
     await incident.waitFor();
