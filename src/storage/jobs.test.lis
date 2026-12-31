@@ -213,6 +213,57 @@ fn job_retention_prunes_only_samples_older_than_the_cutoff_on_arrival() -> Resul
 }
 
 #[test]
+fn failed_history_pruning_rolls_back_the_local_sweep_and_ingestion() -> Result<(), error> {
+  let old = infrequent_mount("old", 0, "healthy")
+  let fresh = infrequent_mount("fresh", 8, "healthy")
+  let now = START_MS + 8 * DAY_MS
+  let mut db = registered_db([old])?
+  defer db.Close()
+  step_jobs(db, [old], START_MS)?
+
+  let verify = |expected: Job, archive: Option<int64>| -> Result<(), error> {
+    let assert [report] = expected.results
+    let state = job_state(db, expected)?
+    assert state.latest == Some(report)
+    assert state.last_success_at_ms == Some(report.observed_at_ms)
+    assert state.retention_at_ms == report.observed_at_ms
+    let mut archived: sql.Null<int64> = sql.Null { .. }
+    db
+      .QueryRow("SELECT archived_success_at_ms FROM check_registrations")
+      .Scan(&archived)?
+    assert from_sql_null(archived) == archive
+
+    let mut count = 0
+    let mut run_id = ""
+    db
+      .QueryRow("SELECT count(*), min(run_id) FROM reporting_runs")
+      .Scan(&count, &run_id)?
+    assert count == 1 && run_id == report.run_id
+    let mut at: int64 = 0
+    db
+      .QueryRow("SELECT count(*), min(checked_at_ms) FROM check_results")
+      .Scan(&count, &at)?
+    assert count == 1 && at == report.observed_at_ms
+    Ok(())
+  }
+
+  // only abort once the sweep and the new success are both visible.
+  let _ = db.Exec(
+    "CREATE TRIGGER reject_prune BEFORE DELETE ON check_results
+     WHEN EXISTS (SELECT 1 FROM check_registrations
+       WHERE archived_success_at_ms = OLD.checked_at_ms AND last_success_at_ms > OLD.checked_at_ms)
+     BEGIN SELECT RAISE(ABORT, 'history prune rejected'); END",
+  )?
+  let assert Err(err) = step_jobs(db, [fresh], now)
+  assert err.Error().contains("history prune rejected")
+  verify(old, None)?
+
+  let _ = db.Exec("DROP TRIGGER reject_prune")?
+  step_jobs(db, [fresh], now)?
+  verify(fresh, Some(START_MS))
+}
+
+#[test]
 fn never_seen_and_last_success_deadlines_survive_restart() -> Result<(), error> {
   let dir = os.MkdirTemp("", "vigilo-jobs-")?
   defer {
